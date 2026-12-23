@@ -997,6 +997,11 @@ function listProjectScopeSettingsMappingsForScopes(
 		});
 }
 
+/** Without their Spaces, which only label warnings: listing those can create the system Spaces. */
+function readStoredMappings(db: Database): ProjectScopeSettingsMapping[] {
+	return listProjectScopeSettingsMappingsForScopes(db, []);
+}
+
 function getProjectScopeSettingsMappingById(
 	db: Database,
 	id: number,
@@ -1050,7 +1055,7 @@ function projectScopeMappingByWorkspace(
 ): ProjectScopeSettingsMapping | null {
 	if (!workspaceIdentity) return null;
 	return (
-		(mappings ?? listProjectScopeSettingsMappings(db)).find(
+		(mappings ?? readStoredMappings(db)).find(
 			(mapping) =>
 				normalizeRepositoryWorkspaceIdentity(mapping.workspace_identity) === workspaceIdentity,
 		) ?? null
@@ -2861,8 +2866,7 @@ function checkInventoryProjectName(
 
 function inventorySessions(db: Database, workspaceIdentity: string): ProjectScopeCandidateRow[] {
 	const rows = projectRowsForScopeReassignment(db);
-	// Without its Spaces, which only label warnings: listing those can create the system Spaces.
-	const mappings = listProjectScopeSettingsMappingsForScopes(db, []);
+	const mappings = readStoredMappings(db);
 	const repositoryIdentityByCwd = repositoryIdentitiesByCwd(db, rows, mappings);
 	const matched = rows.filter((row) => {
 		const identity = workspaceIdentityForRow(identifyRepositoryRow(row, repositoryIdentityByCwd));
@@ -2934,17 +2938,12 @@ function assertSessionMemoryWritesAllowed(
 	);
 }
 
-function upsertProjectScopeSettingsMappingInTransaction(
-	db: Database,
-	input: UpsertProjectScopeMappingInput,
-): ProjectScopeSettingsMapping {
-	ensureScopeBackfillScopes(db);
-	const draft = resolveProjectScopeMappingDraft(db, input);
-	const scopeId = draft.scopeId;
+/** Denies values that no mapping on this device may have. */
+function assertAssignableMapping(db: Database, draft: ProjectScopeMappingDraft): void {
+	const { scopeId, workspaceIdentity, projectPattern, priority } = draft;
 	if (!scopeId) throw new Error("scope_id must be a non-empty string");
-	assertActiveScope(db, scopeId);
-
-	const { existing, workspaceIdentity } = draft;
+	// Every store has this Space, but the first settings read is what creates its row.
+	if (scopeId !== LOCAL_DEFAULT_SCOPE_ID) assertActiveScope(db, scopeId);
 	if (workspaceIdentity?.startsWith("unmapped:")) {
 		throw new Error("unmapped projects cannot be assigned to a Sharing domain");
 	}
@@ -2954,16 +2953,57 @@ function upsertProjectScopeSettingsMappingInTransaction(
 	) {
 		throw new Error("peer-received projects cannot be assigned on this device");
 	}
-	const projectPattern = draft.projectPattern;
 	if (!projectPattern) throw new Error("project_pattern or workspace_identity is required");
 	assertCanonicalPattern(workspaceIdentity, projectPattern);
+	if (!Number.isInteger(priority)) throw new Error("priority must be an integer");
+}
 
-	const priority = draft.priority;
-	if (!Number.isFinite(priority) || !Number.isInteger(priority)) {
-		throw new Error("priority must be an integer");
-	}
+/** The mappings a request can mean: the one it names, or every one for its folder or pattern. */
+function mappingsForRequest(
+	input: UpsertProjectScopeMappingInput,
+	draft: ProjectScopeMappingDraft,
+	mappings: ProjectScopeSettingsMapping[],
+): ProjectScopeSettingsMapping[] {
+	if (input.id != null) return mappings.filter((mapping) => mapping.id === Number(input.id));
+	return mappings.filter(
+		(mapping) =>
+			mapping.workspace_identity === draft.workspaceIdentity &&
+			(draft.workspaceIdentity !== null || mapping.project_pattern === draft.projectPattern),
+	);
+}
 
-	const source = draft.source;
+/** The stored mapping that already says what the request asks for. Anything else is refused. */
+function storedMappingForRequest(
+	db: Database,
+	input: UpsertProjectScopeMappingInput,
+	canWriteScope: UpsertProjectScopeMappingInput["canWriteScope"],
+): ProjectScopeSettingsMapping {
+	const mappings = readStoredMappings(db);
+	const draft = resolveProjectScopeMappingDraft(db, input, mappings);
+	assertAssignableMapping(db, draft);
+	assertScopeWritesAllowed([draft.scopeId], canWriteScope);
+	const [stored, another] = mappingsForRequest(input, draft, mappings);
+	const source = clean(input.source);
+	const unchanged =
+		stored !== undefined &&
+		another === undefined &&
+		stored.workspace_identity === draft.workspaceIdentity &&
+		stored.project_pattern === draft.projectPattern &&
+		stored.scope_id === draft.scopeId &&
+		stored.priority === draft.priority &&
+		(source === null || stored.source === source);
+	if (!unchanged) throw new ProjectMappingChangeUnavailableError();
+	return { ...stored, guardrail_warnings: [] };
+}
+
+function upsertProjectScopeSettingsMappingInTransaction(
+	db: Database,
+	input: UpsertProjectScopeMappingInput,
+): ProjectScopeSettingsMapping {
+	ensureScopeBackfillScopes(db);
+	const draft = resolveProjectScopeMappingDraft(db, input);
+	assertAssignableMapping(db, draft);
+	const { existing, workspaceIdentity, projectPattern, scopeId, priority, source } = draft;
 	const now = new Date().toISOString();
 	const previousMappings = listProjectScopeSettingsMappings(db);
 	if (existing) {
@@ -3001,27 +3041,17 @@ export function upsertProjectScopeSettingsMapping(
 		.immediate();
 }
 
+/** Answers for several mappings at once. One that isn't stored as requested refuses them all. */
 export function upsertProjectScopeSettingsMappings(
 	db: Database,
 	inputs: UpsertProjectScopeMappingInput[],
-	options: { deviceId: string; canWriteScope?: (scopeId: string | null) => boolean },
+	options: { canWriteScope?: (scopeId: string | null) => boolean } = {},
 ): ProjectScopeSettingsMapping[] {
 	return db
-		.transaction(() => {
-			const previousMappings = listProjectScopeSettingsMappings(db);
-			const saved = inputs.map((input) =>
-				upsertProjectScopeSettingsMappingInTransaction(db, { ...input, deviceId: null }),
-			);
-			propagateProjectScopeMappingsToSourceOwnedMemories(
-				db,
-				saved,
-				options.deviceId,
-				previousMappings,
-				options.canWriteScope,
-			);
-			return saved;
-		})
-		.immediate();
+		.transaction(() =>
+			inputs.map((input) => storedMappingForRequest(db, input, options.canWriteScope)),
+		)
+		.deferred();
 }
 
 /**

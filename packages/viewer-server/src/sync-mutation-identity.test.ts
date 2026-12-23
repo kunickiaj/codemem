@@ -468,30 +468,12 @@ it("keeps the denied Space and missing Project answers when the database has two
 	expect(await missing.json()).toEqual({ error: "project identity not found" });
 });
 
-it("uses ensured membership for save after viewer startup", async () => {
-	// Arrange: only the newly persisted device has proof bound to its actual signing key.
-	await refreshManagedScopeFixture(store.db, { keysDir, deviceId, scopeIds: [scopeId] });
-	store.db.prepare("UPDATE memory_items SET scope_id = 'local-default' WHERE id = ?").run(memoryId);
-	const before = snapshot();
-	// Act.
-	const response = await mutate("save");
-	// Assert: authorization and propagation use the same enrolled device.
-	expect(response.status, JSON.stringify(await response.clone().json())).toBe(200);
-	expect(store.deviceId).toBe(deviceId);
-	expect(store.actorId).toBe(`local:${deviceId}`);
-	expect(store.db.prepare("SELECT scope_id FROM memory_items WHERE id = ?").get(memoryId)).toEqual({
-		scope_id: scopeId,
-	});
-	expect(snapshot().sync_device).toEqual(before.sync_device);
-	expect(globalThis.fetch).not.toHaveBeenCalled();
-});
-
-it("uses ensured membership for delete after viewer startup", async () => {
+it.each(spaceChanges)("uses ensured membership for %s after viewer startup", async (mutation) => {
 	// Arrange: only the newly persisted device has proof bound to its actual signing key.
 	await refreshManagedScopeFixture(store.db, { keysDir, deviceId, scopeIds: [scopeId] });
 	const before = snapshot();
 	// Act: past the permission check, a confirmation doesn't allow the change.
-	const response = await mutate("delete");
+	const response = await mutate(mutation);
 	// Assert.
 	expect(response.status).toBe(409);
 	expect(await response.json()).toMatchObject({ code: "project_mapping_change_unavailable" });
@@ -534,7 +516,7 @@ it.each(denied)(
 		const publicKeyBefore = readFileSync(join(keysDir, "device.key.pub"));
 		// Act.
 		const response = await mutate(mutation);
-		// Assert: no propagation, policy wake, operation, or identity/key repair follows denial.
+		// Assert: no write, operation, or identity/key repair follows denial.
 		expect(response.status).toBe(400);
 		expect(await response.json()).toEqual({ error: "unauthorized_scope" });
 		expect(store.deviceId).toBe(mutation === "reassign" ? "local" : deviceId);

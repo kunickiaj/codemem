@@ -13,7 +13,6 @@ import {
 	listProjectScopeCandidates,
 	listProjectScopeInventory,
 	upsertProjectScopeSettingsMapping,
-	upsertProjectScopeSettingsMappings,
 } from "./project-scope-settings.js";
 import { repositoryDiscoveryRevision } from "./repository-discovery-index.js";
 import {
@@ -905,16 +904,7 @@ function expectBulkSkipsIntermediateScopeExposure(store: MemoryStore, tmpDir: st
 			.get(cwd),
 	);
 	const sessionId = store.startSession({ cwd, project: "bulk-intermediate-scope" });
-	const memoryId = store.remember(
-		sessionId,
-		"discovery",
-		"intermediate scope",
-		"intermediate scope",
-	);
-	const importKey = store.db
-		.prepare("SELECT import_key FROM memory_items WHERE id = ?")
-		.pluck()
-		.get(memoryId) as string;
+	store.remember(sessionId, "discovery", "intermediate scope", "intermediate scope");
 	const inputs = [0, 10].map((priority) => ({
 		id: mappingId,
 		workspace_identity: cwd,
@@ -931,18 +921,6 @@ function expectBulkSkipsIntermediateScopeExposure(store: MemoryStore, tmpDir: st
 			.flatMap((analysis) => analysis.warnings)
 			.some((warning) => warning.code === "scope_reassignment_old_copies"),
 	).toBe(false);
-	upsertProjectScopeSettingsMappings(store.db, inputs, { deviceId: store.deviceId });
-	expect(
-		store.db.prepare("SELECT scope_id FROM memory_items WHERE id = ?").pluck().get(memoryId),
-	).toBe("bulk-intermediate-a");
-	expect(
-		store.db
-			.prepare(
-				"SELECT COUNT(*) FROM replication_ops WHERE entity_id = ? AND scope_id = ? AND op_type = 'upsert'",
-			)
-			.pluck()
-			.get(importKey, "bulk-intermediate-b"),
-	).toBe(0);
 }
 
 function expectMovingSoleRepositoryMappingPreservesEvidence(

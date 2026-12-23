@@ -1752,25 +1752,6 @@ async function aliasesPreUpgradeSharesToRepositoryProjects(
 // Tests
 // ---------------------------------------------------------------------------
 
-async function saveMappingWithConfirmation(
-	request: (input: Record<string, unknown>) => Promise<Response>,
-	input: Record<string, unknown>,
-): Promise<Response> {
-	const preview = await request(input);
-	expect(preview.status).toBe(409);
-	const challenge = (await preview.json()) as {
-		required_guardrails: string[];
-		required_guardrail_tokens: string[];
-	};
-	expect(challenge.required_guardrails).toContain("scope_reassignment_old_copies");
-	const saved = await request({
-		...input,
-		confirmed_guardrail_tokens: challenge.required_guardrail_tokens,
-	});
-	expect(saved.status, JSON.stringify(await saved.clone().json())).toBe(200);
-	return saved;
-}
-
 /** Invitation imports here come from a user who confirmed joining the coordinator. */
 function confirmedJoin(body: Record<string, unknown>): string {
 	return JSON.stringify({ ...body, confirm_coordinator_join: true });
@@ -1880,124 +1861,6 @@ it("wakes affected recipient policies after an actor merge", async () => {
 			store.db
 				.prepare(
 					"SELECT last_attempt_at FROM recipient_policy_authority_states WHERE canonical_project_identity = 'merge-wake-project'",
-				)
-				.pluck()
-				.get(),
-		).toBeNull();
-	} finally {
-		cleanup();
-	}
-});
-
-it("wakes recipient policies after single and bulk Project remaps", async () => {
-	const { app, ensureStore, cleanup } = createTestApp(ADMIN_APP);
-	try {
-		const store = ensureStore();
-		const now = new Date().toISOString();
-		for (const scopeId of ["mapping-wake-a", "mapping-wake-b"]) {
-			store.db
-				.prepare(`INSERT INTO replication_scopes(
-				scope_id, label, kind, authority_type, coordinator_id, group_id,
-				membership_epoch, status, created_at, updated_at
-			) VALUES (?, ?, 'managed_project', 'coordinator', 'coordinator', 'group',
-			1, 'active', ?, ?)`)
-				.run(scopeId, scopeId, now, now);
-		}
-		const projects = ["https://example.test/acme/single.git", "https://example.test/acme/bulk.git"];
-		const insertAuthority = store.db.prepare(`INSERT INTO recipient_policy_authority_states(
-			canonical_project_identity, authority_state, generation, state_changed_at,
-			last_attempt_at, created_at, updated_at
-		) VALUES (?, 'active', 1, ?, ?, ?, ?)`);
-		for (const project of projects) {
-			insertAuthority.run(project, now, now, now, now);
-		}
-		const request = (path: string, mappings: unknown) =>
-			app.request(path, {
-				method: "PUT",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify(mappings),
-			});
-		const singleResponse = await request("/api/sync/sharing-domains/project-mappings", {
-			workspace_identity: projects[0],
-			project_pattern: projects[0],
-			scope_id: "mapping-wake-a",
-		});
-		expect(singleResponse.status).toBe(200);
-		expect(
-			(
-				await request("/api/sync/sharing-domains/project-mappings/bulk", {
-					mappings: [
-						{
-							workspace_identity: projects[1],
-							project_pattern: projects[1],
-							scope_id: "mapping-wake-b",
-						},
-					],
-				})
-			).status,
-		).toBe(200);
-		expect(
-			store.db
-				.prepare(
-					"SELECT last_attempt_at FROM recipient_policy_authority_states ORDER BY canonical_project_identity",
-				)
-				.pluck()
-				.all(),
-		).toEqual([null, null]);
-	} finally {
-		cleanup();
-	}
-});
-
-it("wakes old-scope siblings when an ID-less remap uses a normalized identity", async () => {
-	const { app, ensureStore, cleanup } = createTestApp(ADMIN_APP);
-	try {
-		const store = ensureStore();
-		const now = new Date().toISOString();
-		for (const scopeId of ["normalized-old", "normalized-new"]) {
-			store.db
-				.prepare(`INSERT INTO replication_scopes(
-					scope_id, label, kind, authority_type, coordinator_id, group_id,
-					membership_epoch, status, created_at, updated_at
-				 ) VALUES (?, ?, 'managed_project', 'coordinator', 'coordinator', 'group',
-					1, 'active', ?, ?) `)
-				.run(scopeId, scopeId, now, now);
-		}
-		const insertMapping = store.db.prepare(`INSERT INTO project_scope_mappings(
-			workspace_identity, project_pattern, scope_id, priority, source, created_at, updated_at
-		 ) VALUES (?, ?, 'normalized-old', 0, 'test', ?, ?)`);
-		insertMapping.run("/repo", "/repo", now, now);
-		insertMapping.run("project-old-sibling", "project-old-sibling", now, now);
-		store.db
-			.prepare(`INSERT INTO recipient_policy_authority_states(
-			canonical_project_identity, authority_state, generation, state_changed_at,
-			last_attempt_at, created_at, updated_at
-		 ) VALUES ('project-old-sibling', 'active', 1, ?, ?, ?, ?)`)
-			.run(now, now, now, now);
-		const request = (confirmedGuardrailTokens: string[] = []) =>
-			app.request("/api/sync/sharing-domains/project-mappings", {
-				method: "PUT",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify({
-					confirmed_guardrail_tokens: confirmedGuardrailTokens,
-					workspace_identity: "/repo/",
-					project_pattern: "/repo/",
-					scope_id: "normalized-new",
-				}),
-			});
-		const unconfirmedResponse = await request();
-		expect(unconfirmedResponse.status).toBe(409);
-		const unconfirmed = (await unconfirmedResponse.json()) as {
-			required_guardrail_tokens: string[];
-		};
-
-		const response = await request(unconfirmed.required_guardrail_tokens);
-
-		expect(response.status).toBe(200);
-		expect(
-			store.db
-				.prepare(
-					"SELECT last_attempt_at FROM recipient_policy_authority_states WHERE canonical_project_identity = 'project-old-sibling'",
 				)
 				.pluck()
 				.get(),
@@ -15334,47 +15197,6 @@ describe("viewer-server", () => {
 			}
 		});
 
-		it("preflights bulk project mappings before writing any mappings", async () => {
-			const { app, ensureStore, cleanup } = createTestApp(ADMIN_APP);
-			try {
-				const store = ensureStore();
-				const now = new Date().toISOString();
-				store.db
-					.prepare(
-						`INSERT INTO replication_scopes(
-							scope_id, label, kind, authority_type, membership_epoch, status, created_at, updated_at
-						 ) VALUES ('acme-work', 'Acme Work', 'team', 'coordinator', 1, 'active', ?, ?)`,
-					)
-					.run(now, now);
-
-				const res = await app.request("/api/sync/sharing-domains/project-mappings/bulk", {
-					method: "PUT",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						mappings: [
-							{
-								project_pattern: "safe-api",
-								scope_id: "acme-work",
-								workspace_identity: "git:https://git.example.invalid/acme/safe-api.git",
-							},
-							{
-								project_pattern: "unknown",
-								scope_id: "acme-work",
-								workspace_identity: "unmapped:abc123",
-							},
-						],
-					}),
-				});
-				expect(res.status).toBe(400);
-				const mappings = store.db
-					.prepare("SELECT COUNT(*) AS n FROM project_scope_mappings")
-					.get() as { n: number };
-				expect(mappings.n).toBe(0);
-			} finally {
-				cleanup();
-			}
-		});
-
 		it("forgets locally owned project memories while leaving peer-owned copies", async () => {
 			const { app, ensureStore, cleanup } = createTestApp();
 			try {
@@ -15498,141 +15320,6 @@ describe("viewer-server", () => {
 			}
 		});
 
-		it("requires confirmation before saving risky Sharing domain mappings", async () => {
-			const { app, ensureStore, cleanup } = createTestApp(ADMIN_APP);
-			try {
-				const store = ensureStore();
-				const now = new Date().toISOString();
-				store.db
-					.prepare(
-						`INSERT INTO replication_scopes(
-							scope_id, label, kind, authority_type, membership_epoch, status, created_at, updated_at
-						 ) VALUES ('acme-work', 'Acme Work', 'team', 'coordinator', 1, 'active', ?, ?)`,
-					)
-					.run(now, now);
-
-				const unconfirmedRes = await app.request("/api/sync/sharing-domains/project-mappings", {
-					method: "PUT",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						project_pattern: "/home/fixture-user/*",
-						scope_id: "acme-work",
-					}),
-				});
-				expect(unconfirmedRes.status).toBe(409);
-				const unconfirmed = (await unconfirmedRes.json()) as {
-					error: string;
-					required_guardrails: string[];
-					required_guardrail_tokens: string[];
-					guardrail_warnings: Array<{
-						code: string;
-						confirmation_token: string;
-						requires_confirmation: boolean;
-					}>;
-				};
-				expect(unconfirmed).toMatchObject({
-					error: "guardrail_confirmation_required",
-					required_guardrails: ["broad_org_domain_pattern", "home_directory_org_domain_pattern"],
-				});
-				expect(unconfirmed.guardrail_warnings).toEqual(
-					expect.arrayContaining([
-						expect.objectContaining({
-							code: "broad_org_domain_pattern",
-							confirmation_token: expect.stringMatching(/^psg_/),
-						}),
-						expect.objectContaining({
-							code: "home_directory_org_domain_pattern",
-							confirmation_token: expect.stringMatching(/^psg_/),
-						}),
-					]),
-				);
-				const codeOnlyRes = await app.request("/api/sync/sharing-domains/project-mappings", {
-					method: "PUT",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						confirmed_guardrails: ["broad_org_domain_pattern", "home_directory_org_domain_pattern"],
-						project_pattern: "/home/fixture-user/*",
-						scope_id: "acme-work",
-					}),
-				});
-				expect(codeOnlyRes.status).toBe(409);
-				const staleTokenRes = await app.request("/api/sync/sharing-domains/project-mappings", {
-					method: "PUT",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						confirmed_guardrail_tokens: unconfirmed.required_guardrail_tokens,
-						project_pattern: "/Users/bob/*",
-						scope_id: "acme-work",
-					}),
-				});
-				expect(staleTokenRes.status).toBe(409);
-
-				const confirmedRes = await app.request("/api/sync/sharing-domains/project-mappings", {
-					method: "PUT",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						confirmed_guardrail_tokens: unconfirmed.required_guardrail_tokens,
-						project_pattern: "/home/fixture-user/*",
-						scope_id: "acme-work",
-					}),
-				});
-				expect(confirmedRes.status).toBe(200);
-				const confirmed = (await confirmedRes.json()) as {
-					mapping: { scope_id: string };
-					guardrail_warnings: Array<{ code: string }>;
-				};
-				expect(confirmed.mapping.scope_id).toBe("acme-work");
-				expect(confirmed.guardrail_warnings.map((warning) => warning.code)).toEqual([
-					"broad_org_domain_pattern",
-					"home_directory_org_domain_pattern",
-				]);
-			} finally {
-				cleanup();
-			}
-		});
-
-		it("rejects bulk project mappings before writing any partial updates", async () => {
-			const { app, ensureStore, cleanup } = createTestApp(ADMIN_APP);
-			try {
-				const store = ensureStore();
-				const now = new Date().toISOString();
-				store.db
-					.prepare(
-						`INSERT INTO replication_scopes(
-							scope_id, label, kind, authority_type, membership_epoch, status, created_at, updated_at
-						 ) VALUES ('acme-work', 'Acme Work', 'team', 'coordinator', 1, 'active', ?, ?)`,
-					)
-					.run(now, now);
-
-				const res = await app.request("/api/sync/sharing-domains/project-mappings/bulk", {
-					method: "PUT",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						mappings: [
-							{
-								project_pattern: "safe-project",
-								scope_id: "acme-work",
-								workspace_identity: "workspace:safe-project",
-							},
-							{
-								project_pattern: "/home/fixture-user/*",
-								scope_id: "acme-work",
-							},
-						],
-					}),
-				});
-
-				expect(res.status).toBe(409);
-				expect(await res.json()).toMatchObject({ error: "guardrail_confirmation_required" });
-				const saved = store.db
-					.prepare("SELECT COUNT(*) AS n FROM project_scope_mappings WHERE scope_id = ?")
-					.get("acme-work") as { n: number };
-				expect(saved.n).toBe(0);
-			} finally {
-				cleanup();
-			}
-		});
-
 		it("blocks unmapped projects from non-local Sharing domain assignment", async () => {
 			const { app, ensureStore, cleanup } = createTestApp(ADMIN_APP);
 			try {
@@ -15700,117 +15387,6 @@ describe("viewer-server", () => {
 				});
 				expect(byIdRes.status).toBe(400);
 				expect(await byIdRes.json()).toMatchObject({ error: "unmapped_project_local_only" });
-			} finally {
-				cleanup();
-			}
-		});
-
-		it("requires confirmation before reassigning an existing project mapping", async () => {
-			const { app, ensureStore, cleanup } = createTestApp(ADMIN_APP);
-			try {
-				const store = ensureStore();
-				const sessionId = insertTestSession(store.db);
-				insertTestMemory(store, {
-					sessionId,
-					kind: "discovery",
-					title: "reassignment candidate",
-					metadata: {},
-				});
-				const now = new Date().toISOString();
-				store.db
-					.prepare(
-						`INSERT INTO replication_scopes(
-							scope_id, label, kind, authority_type, membership_epoch, status, created_at, updated_at
-						 ) VALUES ('acme-work', 'Acme Work', 'team', 'coordinator', 1, 'active', ?, ?)`,
-					)
-					.run(now, now);
-				store.db
-					.prepare(
-						`INSERT INTO replication_scopes(
-							scope_id, label, kind, authority_type, membership_epoch, status, created_at, updated_at
-						 ) VALUES ('personal-devices', 'Personal Devices', 'personal', 'local', 1, 'active', ?, ?)`,
-					)
-					.run(now, now);
-				store.db
-					.prepare(
-						`INSERT INTO replication_scopes(
-							scope_id, label, kind, authority_type, membership_epoch, status, created_at, updated_at
-						 ) VALUES ('oss-codemem', 'OSS codemem', 'team', 'coordinator', 1, 'active', ?, ?)`,
-					)
-					.run(now, now);
-				await grantVisibleReaderScope(store, ["acme-work", "oss-codemem"]);
-				const settingsRes = await app.request("/api/sync/sharing-domains/settings");
-				const settings = (await settingsRes.json()) as {
-					projects: Array<{ display_project: string; workspace_identity: string }>;
-				};
-				const project = settings.projects.find((item) => item.display_project === "test-project");
-				if (!project) throw new Error("project missing");
-				const createRes = await saveMappingWithConfirmation(
-					(input) =>
-						app.request("/api/sync/sharing-domains/project-mappings", {
-							method: "PUT",
-							headers: { "Content-Type": "application/json" },
-							body: JSON.stringify(input),
-						}),
-					{
-						workspace_identity: project.workspace_identity,
-						project_pattern: project.display_project,
-						scope_id: "acme-work",
-					},
-				);
-				const created = (await createRes.json()) as { mapping: { id: number } };
-
-				const unconfirmedRes = await app.request("/api/sync/sharing-domains/project-mappings", {
-					method: "PUT",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						id: created.mapping.id,
-						scope_id: "personal-devices",
-					}),
-				});
-				expect(unconfirmedRes.status).toBe(409);
-				const unconfirmed = (await unconfirmedRes.json()) as {
-					required_guardrails: string[];
-					required_guardrail_tokens: string[];
-				};
-				expect(unconfirmed).toMatchObject({
-					error: "guardrail_confirmation_required",
-					required_guardrails: ["scope_reassignment_old_copies"],
-				});
-				expect(unconfirmed.required_guardrail_tokens).toEqual([expect.stringMatching(/^psg_/)]);
-				store.db
-					.prepare("UPDATE project_scope_mappings SET scope_id = ? WHERE id = ?")
-					.run("oss-codemem", created.mapping.id);
-				const staleTokenRes = await app.request("/api/sync/sharing-domains/project-mappings", {
-					method: "PUT",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						confirmed_guardrail_tokens: unconfirmed.required_guardrail_tokens,
-						id: created.mapping.id,
-						scope_id: "personal-devices",
-					}),
-				});
-				expect(staleTokenRes.status).toBe(409);
-				const staleTokenBody = (await staleTokenRes.json()) as {
-					required_guardrail_tokens: string[];
-				};
-				expect(staleTokenBody.required_guardrail_tokens).not.toEqual(
-					unconfirmed.required_guardrail_tokens,
-				);
-
-				const confirmedRes = await app.request("/api/sync/sharing-domains/project-mappings", {
-					method: "PUT",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						confirmed_guardrail_tokens: staleTokenBody.required_guardrail_tokens,
-						id: created.mapping.id,
-						scope_id: "personal-devices",
-					}),
-				});
-				expect(confirmedRes.status).toBe(200);
-				expect(await confirmedRes.json()).toMatchObject({
-					mapping: { id: created.mapping.id, scope_id: "personal-devices" },
-				});
 			} finally {
 				cleanup();
 			}
@@ -22061,12 +21637,13 @@ describe("Project mapping changes need a device with the admin secret", () => {
 			"/api/sync/sharing-domains/project-mappings/bulk",
 			{ mappings: [{ project_pattern: "git:x", scope_id: "local-default" }] },
 		],
-	])("lets any device move a Project to local-only through %s", async (path, body) => {
+	])("gives any device the same local-only answer through %s", async (path, body) => {
 		const { app, cleanup } = createTestApp({ readCoordinatorConfig: memberConfig });
 		try {
 			const response = await send(app, "PUT", path, body);
 
-			expect(response.status).not.toBe(403);
+			expect(response.status).toBe(409);
+			expect(await response.json()).toMatchObject({ code: "project_mapping_change_unavailable" });
 		} finally {
 			cleanup();
 		}
@@ -22211,45 +21788,6 @@ describe("Project mapping saves that only look local", () => {
 		}
 	});
 
-	it("rechecks a save that a concurrent save made stale", async () => {
-		// Arrange: the next mapping ID is predictable, so a second request can target it.
-		const { app, cleanup, ensureStore } = createTestApp({ readCoordinatorConfig: memberConfig });
-		try {
-			const db = ensureStore().db;
-			const nextId =
-				Number(
-					db.prepare("SELECT COALESCE(MAX(id), 0) FROM project_scope_mappings").pluck().get(),
-				) + 1;
-
-			// Act: both pass the gate while mapping nextId does not exist yet.
-			const [first, second] = await Promise.all([
-				put(app, "/api/sync/sharing-domains/project-mappings", {
-					workspace_identity: "git:b",
-					project_pattern: "git:b",
-					scope_id: "local-default",
-				}),
-				put(app, "/api/sync/sharing-domains/project-mappings", {
-					id: nextId,
-					workspace_identity: "git:a",
-					project_pattern: "git:a",
-					scope_id: "local-default",
-				}),
-			]);
-
-			// Assert: the first pin stays on Project B.
-			expect(first.status).toBe(200);
-			expect(second.status).not.toBe(200);
-			expect(
-				db
-					.prepare("SELECT workspace_identity FROM project_scope_mappings WHERE id = ?")
-					.pluck()
-					.get(nextId),
-			).toBe("git:b");
-		} finally {
-			cleanup();
-		}
-	});
-
 	it.each([
 		["pattern", { project_pattern: "git:other" }],
 		["priority", { priority: -5 }],
@@ -22384,13 +21922,11 @@ describe("Saves to the device-local Space through an existing mapping on a devic
 		);
 	}
 
-	/** The Projects tab's save for an existing mapping, then its confirmation. */
-	async function saveLocalOnly(app: ReturnType<typeof createTestApp>["app"], id: number) {
-		const challenge = await put(app, { id, scope_id: "local-default" });
-		const { required_guardrail_tokens: tokens } = (await challenge.json()) as {
-			required_guardrail_tokens: string[];
-		};
-		return put(app, { id, scope_id: "local-default", confirmed_guardrail_tokens: tokens });
+	/** An earlier Projects tab's save for an existing mapping. It passes the gate, then is refused. */
+	async function refusesLocalOnly(app: ReturnType<typeof createTestApp>["app"], id: number) {
+		const response = await put(app, { id, scope_id: "local-default" });
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({ code: "project_mapping_change_unavailable" });
 	}
 
 	function storedMapping(store: MemoryStore, id: number) {
@@ -22407,13 +21943,12 @@ describe("Saves to the device-local Space through an existing mapping on a devic
 			const store = ensureStore();
 			const id = seedSharedMapping(store, "git:example/api", "old-api-name");
 
-			const saved = await saveLocalOnly(app, id);
+			await refusesLocalOnly(app, id);
 
-			expect(saved.status).toBe(200);
 			expect(storedMapping(store, id)).toEqual({
 				workspace_identity: "git:example/api",
 				project_pattern: "old-api-name",
-				scope_id: "local-default",
+				scope_id: "scope-team",
 			});
 		} finally {
 			cleanup();
@@ -22433,15 +21968,14 @@ describe("Saves to the device-local Space through an existing mapping on a devic
 				workspace_identity: "https://github.com/acme/service.git",
 				scope_id: "local-default",
 			});
-			const saved = await saveLocalOnly(app, id);
 
 			// Assert
 			expect(repointed.status).toBe(403);
-			expect(saved.status).toBe(200);
+			await refusesLocalOnly(app, id);
 			expect(storedMapping(store, id)).toEqual({
 				workspace_identity: "/work/acme/service",
 				project_pattern: "/work/acme/service",
-				scope_id: "local-default",
+				scope_id: "scope-team",
 			});
 		} finally {
 			cleanup();
