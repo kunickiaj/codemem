@@ -127,6 +127,14 @@ function registerContractProbeRoutes(app: ReturnType<typeof createApp>) {
 	app.get("/api/sync/review.v1", (context) => context.json({}));
 }
 
+/** An earlier Viewer still sends these, and each answers with the reason for its refusal. */
+const earlierViewerRequests = {
+	saveMapping: { method: "PUT", path: "/api/sync/sharing-domains/project-mappings" },
+	saveMappings: { method: "PUT", path: "/api/sync/sharing-domains/project-mappings/bulk" },
+	checkMappings: { method: "POST", path: "/api/sync/sharing-domains/project-mappings/bulk/check" },
+	removeMapping: { method: "DELETE", path: "/api/sync/sharing-domains/project-mappings/1" },
+};
+
 const syncRequestCases = {
 	loadSyncStatus: syncRequestCase("GET", "/api/sync/status", () => {
 		const includeDiagnostics = false;
@@ -417,6 +425,8 @@ const syncRequestCases = {
 		syncApi.triggerSync({ peerDeviceId: "peer" }),
 	),
 };
+
+const routedRequests = Object.entries({ ...syncRequestCases, ...earlierViewerRequests });
 
 function mockBrowserDeadlineTimers() {
 	const descriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -2515,15 +2525,7 @@ describe("viewer-server", () => {
 			expect(fetchMock).toHaveBeenCalledTimes(cases.length);
 			expect(outcomes.map((outcome) => outcome.status)).toEqual(cases.map(() => "rejected"));
 			expect(requests).toEqual(cases.map(([, { method, path }]) => ({ method, path })));
-			for (const [name, request] of cases) expect(hasRoute(request), name).toBe(true);
-			// An earlier Viewer still sends these, and each answers with the reason for its refusal.
-			for (const [method, path] of [
-				["PUT", "/api/sync/sharing-domains/project-mappings"],
-				["PUT", "/api/sync/sharing-domains/project-mappings/bulk"],
-				["POST", "/api/sync/sharing-domains/project-mappings/bulk/check"],
-				["DELETE", "/api/sync/sharing-domains/project-mappings/1"],
-			] as const)
-				expect(hasRoute({ method, path }), `${method} ${path}`).toBe(true);
+			for (const [name, request] of routedRequests) expect(hasRoute(request), name).toBe(true);
 			expect(hasRoute({ method: "GET", path: "/api/sync/review.v1" })).toBe(true);
 			expect(hasRoute({ method: "GET", path: "/api/sync/reviewXv1" })).toBe(false);
 			expect(hasRoute({ method: "GET", path: "/api/sync/not-a-route" })).toBe(false);
