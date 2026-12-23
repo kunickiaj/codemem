@@ -4,7 +4,10 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toJson } from "./db.js";
-import { seedEarlierProjectMapping } from "./earlier-project-mapping-test-fixtures.js";
+import {
+	seedEarlierMappingMove,
+	seedEarlierProjectMapping,
+} from "./earlier-project-mapping-test-fixtures.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import { ProjectChangeUnavailableError } from "./project-change-unavailable.js";
 import {
@@ -165,56 +168,6 @@ function listsDistinctManagedReceivedProjectOrigins(): void {
 	} finally {
 		db.close();
 	}
-}
-
-function propagateHistoricalRepositoryMapping(db: InstanceType<typeof Database>): void {
-	insertScope(db, { scopeId: "acme-work", label: "Acme Work" });
-	const cwd = "/workspace/work/exampleco/historical-api";
-	const repositoryIdentity = "https://git.example.invalid/exampleco/historical-api.git";
-	const historicalSession = insertSession(db, {
-		cwd,
-		gitBranch: null,
-		gitRemote: null,
-		project: "api",
-	});
-	const historicalMemoryId = insertMemory(db, historicalSession, {
-		originDeviceId: "source-device",
-		project: "api",
-		scopeId: LOCAL_DEFAULT_SCOPE_ID,
-	});
-	const reusedRemoteSession = insertSession(db, {
-		cwd,
-		gitBranch: null,
-		gitRemote: "https://git.example.invalid/exampleco/older-api.git",
-		project: "older-api",
-	});
-	const reusedRemoteMemoryId = insertMemory(db, reusedRemoteSession, {
-		originDeviceId: "source-device",
-		project: "older-api",
-		scopeId: LOCAL_DEFAULT_SCOPE_ID,
-	});
-	const discoveredSession = insertSession(db, {
-		cwd,
-		gitBranch: null,
-		gitRemote: null,
-		project: "api",
-	});
-	db.prepare("UPDATE sessions SET metadata_json = ? WHERE id = ?").run(
-		toJson({ [REPOSITORY_IDENTITY_METADATA_KEY]: repositoryIdentity }),
-		discoveredSession,
-	);
-	upsertProjectScopeSettingsMapping(db, {
-		deviceId: "source-device",
-		workspace_identity: repositoryIdentity,
-		project_pattern: "api",
-		scope_id: "acme-work",
-	});
-	expect(
-		db.prepare("SELECT scope_id, rev FROM memory_items WHERE id = ?").get(historicalMemoryId),
-	).toMatchObject({ rev: 0, scope_id: LOCAL_DEFAULT_SCOPE_ID });
-	expect(
-		db.prepare("SELECT scope_id, rev FROM memory_items WHERE id = ?").get(reusedRemoteMemoryId),
-	).toMatchObject({ rev: 0, scope_id: LOCAL_DEFAULT_SCOPE_ID });
 }
 
 describe("received project origin devices", () => {
@@ -1119,7 +1072,7 @@ describe("project scope settings", () => {
 		);
 	});
 
-	it("assigns a canonical project identity without granting membership", () => {
+	it("resolves a stored Project mapping without granting membership", () => {
 		const sessionId = insertSession(db);
 		insertMemory(db, sessionId);
 		db.prepare(
@@ -1130,26 +1083,25 @@ describe("project scope settings", () => {
 
 		const [project] = listProjectScopeCandidates(db);
 		if (!project) throw new Error("project missing");
-		const mapping = upsertProjectScopeSettingsMapping(db, {
-			workspace_identity: project.workspace_identity,
-			project_pattern: project.display_project,
-			scope_id: "acme-work",
+		const mappingId = seedEarlierProjectMapping(db, {
+			workspaceIdentity: project.workspace_identity,
+			projectPattern: project.display_project,
+			scopeId: "acme-work",
 		});
 		const [resolved] = listProjectScopeCandidates(db);
 		const memberships = db.prepare("SELECT COUNT(*) AS n FROM scope_memberships").get() as {
 			n: number;
 		};
 
-		expect(mapping).toMatchObject({ scope_id: "acme-work", source: "user" });
 		expect(resolved).toMatchObject({
 			resolved_scope_id: "acme-work",
 			resolution_reason: "exact_mapping",
-			mapping_id: mapping.id,
+			mapping_id: mappingId,
 		});
 		expect(memberships.n).toBe(0);
 	});
 
-	it("propagates source-owned project Space assignments into syncable memory ops", () => {
+	it("records a memory that moves to another Space as syncable memory ops", () => {
 		insertScope(db, { scopeId: "acme-work", label: "Acme Work" });
 		const localSession = insertSession(db, {
 			cwd: "/workspace/work/exampleco/api",
@@ -1162,31 +1114,18 @@ describe("project scope settings", () => {
 			project: "api",
 			scopeId: LOCAL_DEFAULT_SCOPE_ID,
 		});
-		const peerSession = insertSession(db, {
-			cwd: "/workspace/work/exampleco/api-peer-copy",
-			gitRemote: "https://git.example.invalid/exampleco/api.git",
-			project: "api",
-		});
-		const peerMemoryId = insertMemory(db, peerSession, {
-			originDeviceId: "peer-device",
-			project: "api",
-			scopeId: LOCAL_DEFAULT_SCOPE_ID,
-		});
 
-		const mapping = upsertProjectScopeSettingsMapping(db, {
+		seedEarlierMappingMove(db, {
+			memoryId: localMemoryId,
+			mappingId: 1,
 			deviceId: "source-device",
-			workspace_identity: "https://git.example.invalid/exampleco/api.git",
-			project_pattern: "api",
-			scope_id: "acme-work",
+			oldScopeId: LOCAL_DEFAULT_SCOPE_ID,
+			newScopeId: "acme-work",
 		});
 
-		expect(mapping.scope_id).toBe("acme-work");
 		expect(
 			db.prepare("SELECT scope_id, rev FROM memory_items WHERE id = ?").get(localMemoryId),
 		).toMatchObject({ rev: 2, scope_id: "acme-work" });
-		expect(
-			db.prepare("SELECT scope_id, rev FROM memory_items WHERE id = ?").get(peerMemoryId),
-		).toMatchObject({ rev: 0, scope_id: LOCAL_DEFAULT_SCOPE_ID });
 		const ops = db
 			.prepare(
 				`SELECT op_type, scope_id, clock_rev, clock_device_id, payload_json
@@ -1231,131 +1170,17 @@ describe("project scope settings", () => {
 		});
 	});
 
-	it("propagates rows that matched a project Space mapping before it was edited", () => {
-		insertScope(db, { scopeId: "acme-work", label: "Acme Work" });
-		const sessionId = insertSession(db, {
-			cwd: "/workspace/work/exampleco/api",
-			gitRemote: "https://git.example.invalid/exampleco/api.git",
-			project: "api",
-		});
-		const memoryId = insertMemory(db, sessionId, {
-			importKey: "key:edited-api",
-			originDeviceId: "source-device",
-			project: "api",
-			scopeId: LOCAL_DEFAULT_SCOPE_ID,
-		});
-		const mapping = upsertProjectScopeSettingsMapping(db, {
-			deviceId: "source-device",
-			workspace_identity: "https://git.example.invalid/exampleco/api.git",
-			project_pattern: "api",
-			scope_id: "acme-work",
-		});
-
-		upsertProjectScopeSettingsMapping(db, {
-			deviceId: "source-device",
-			id: mapping.id,
-			workspace_identity: "https://git.example.invalid/exampleco/other.git",
-			project_pattern: "other",
-			scope_id: "acme-work",
-		});
-
-		expect(
-			db.prepare("SELECT scope_id, rev FROM memory_items WHERE id = ?").get(memoryId),
-		).toMatchObject({ rev: 4, scope_id: LOCAL_DEFAULT_SCOPE_ID });
-		const ops = db
-			.prepare(
-				`SELECT op_type, scope_id, clock_rev, clock_device_id, payload_json
-				 FROM replication_ops
-				 WHERE entity_id = ?
-				 ORDER BY clock_rev, op_type`,
-			)
-			.all("key:edited-api") as Array<{
-			clock_device_id: string;
-			clock_rev: number;
-			op_type: string;
-			payload_json: string | null;
-			scope_id: string;
-		}>;
-		expect(ops).toEqual([
-			expect.objectContaining({
-				clock_device_id: "source-device",
-				clock_rev: 1,
-				op_type: "access_cleanup",
-				scope_id: LOCAL_DEFAULT_SCOPE_ID,
-			}),
-			expect.objectContaining({
-				clock_device_id: "source-device",
-				clock_rev: 1,
-				op_type: "delete",
-				scope_id: LOCAL_DEFAULT_SCOPE_ID,
-			}),
-			expect.objectContaining({
-				clock_device_id: "source-device",
-				clock_rev: 2,
-				op_type: "upsert",
-				scope_id: "acme-work",
-			}),
-			expect.objectContaining({
-				clock_device_id: "source-device",
-				clock_rev: 3,
-				op_type: "access_cleanup",
-				scope_id: LOCAL_DEFAULT_SCOPE_ID,
-			}),
-			expect.objectContaining({
-				clock_device_id: "source-device",
-				clock_rev: 3,
-				op_type: "delete",
-				scope_id: "acme-work",
-			}),
-			expect.objectContaining({
-				clock_device_id: "source-device",
-				clock_rev: 4,
-				op_type: "upsert",
-				scope_id: LOCAL_DEFAULT_SCOPE_ID,
-			}),
-		]);
-		expect(JSON.parse(ops[3]?.payload_json ?? "{}")).toMatchObject({
-			cleanup_scope_id: "acme-work",
-			reason: "project_scope_reassignment",
-		});
-	});
-
-	it("normalizes incoming workspace identities before matching existing mappings", () => {
-		insertScope(db, { scopeId: "acme-work", label: "Acme Work" });
-		insertScope(db, { scopeId: "acme-oss", label: "Acme OSS" });
-
-		const first = upsertProjectScopeSettingsMapping(db, {
-			workspace_identity: "C:\\workspace\\work\\exampleco\\api\\",
-			project_pattern: "api",
-			scope_id: "acme-work",
-		});
-		const second = upsertProjectScopeSettingsMapping(db, {
-			workspace_identity: "C:/workspace/work/exampleco/api",
-			project_pattern: "api",
-			scope_id: "acme-oss",
-		});
-		const rows = db.prepare("SELECT COUNT(*) AS n FROM project_scope_mappings").get() as {
-			n: number;
-		};
-
-		expect(second.id).toBe(first.id);
-		expect(second).toMatchObject({
-			scope_id: "acme-oss",
-			workspace_identity: "C:/workspace/work/exampleco/api",
-		});
-		expect(rows.n).toBe(1);
-	});
-
-	it("warns before saving broad home-directory patterns to org domains", () => {
+	it("warns about broad home-directory patterns to org domains", () => {
 		insertScope(db, { scopeId: "acme-work", label: "Acme Work" });
 
 		const analysis = analyzeProjectScopeMappingChangeGuardrails(db, {
 			project_pattern: "/home/fixture-user/*",
 			scope_id: "acme-work",
 		});
-		const mapping = upsertProjectScopeSettingsMapping(db, {
-			project_pattern: "/home/fixture-user/*",
-			scope_id: "acme-work",
+		seedEarlierProjectMapping(db, {
+			workspaceIdentity: null,
+			projectPattern: "/home/fixture-user/*",
+			scopeId: "acme-work",
 		});
 		const [listed] = listProjectScopeSettingsMappings(db);
 
@@ -1367,7 +1192,6 @@ describe("project scope settings", () => {
 			analysis.warnings.every((warning) => warning.confirmation_token?.startsWith("psg_")),
 		).toBe(true);
 		expect(new Set(analysis.warnings.map((warning) => warning.confirmation_token)).size).toBe(2);
-		expect(mapping.scope_id).toBe("acme-work");
 		expect(listed?.guardrail_warnings.map((warning) => warning.code)).toEqual([
 			"broad_org_domain_pattern",
 			"home_directory_org_domain_pattern",
@@ -1789,7 +1613,7 @@ describe("project scope settings", () => {
 		).toThrow(/peer-received projects cannot be assigned/);
 	});
 
-	it("keeps reserved-prefix identities editable after local memories become inactive", () => {
+	it("accepts a stored reserved-prefix mapping after local memories become inactive", () => {
 		insertScope(db, { scopeId: "exampleco-work", label: "ExampleCo Work" });
 		const localSession = insertSession(db, {
 			cwd: null,
@@ -1802,13 +1626,19 @@ describe("project scope settings", () => {
 			workspaceId: "peer-received:peer-a:project:codemem",
 		});
 
+		const mappingId = seedEarlierProjectMapping(db, {
+			workspaceIdentity: "peer-received:peer-a:project:codemem",
+			projectPattern: "codemem",
+			scopeId: "exampleco-work",
+		});
+
 		const mapping = upsertProjectScopeSettingsMapping(db, {
 			project_pattern: "codemem",
 			scope_id: "exampleco-work",
 			workspace_identity: "peer-received:peer-a:project:codemem",
 		});
 
-		expect(mapping.scope_id).toBe("exampleco-work");
+		expect(mapping.id).toBe(mappingId);
 	});
 
 	it("does not let peer-received duplicates inherit local mapping semantics", () => {
@@ -2161,18 +1991,6 @@ describe("empty Projects in a group", () => {
 	});
 });
 
-describe("historical repository scope propagation", () => {
-	it("keeps cwd-only memories local when repository history is ambiguous", () => {
-		const db = new Database(":memory:");
-		try {
-			initTestSchema(db);
-			propagateHistoricalRepositoryMapping(db);
-		} finally {
-			db.close();
-		}
-	});
-});
-
 describe("historical repository project reassignment", () => {
 	it("checks the names of inferred cwd-only members", () => {
 		const db = new Database(":memory:");
@@ -2339,7 +2157,7 @@ describe("device-local Space name", () => {
 	});
 });
 
-describe("Save Space and memories written before sync was set up", () => {
+describe("moving memories written before sync was set up", () => {
 	let db: InstanceType<typeof Database>;
 	beforeEach(() => {
 		db = new Database(":memory:");
@@ -2349,7 +2167,7 @@ describe("Save Space and memories written before sync was set up", () => {
 		db.close();
 	});
 
-	it("claims a memory written before this device had a sync id when Save Space moves it", () => {
+	it("claims a memory written before this device had a sync id when it moves to another Space", () => {
 		insertScope(db, { scopeId: "acme-work", label: "Acme Work" });
 		const session = insertSession(db, {
 			cwd: "/workspace/work/exampleco/api",
@@ -2363,11 +2181,12 @@ describe("Save Space and memories written before sync was set up", () => {
 			scopeId: LOCAL_DEFAULT_SCOPE_ID,
 		});
 
-		upsertProjectScopeSettingsMapping(db, {
+		seedEarlierMappingMove(db, {
+			memoryId,
+			mappingId: 1,
 			deviceId: "source-device",
-			workspace_identity: "https://git.example.invalid/exampleco/api.git",
-			project_pattern: "api",
-			scope_id: "acme-work",
+			oldScopeId: LOCAL_DEFAULT_SCOPE_ID,
+			newScopeId: "acme-work",
 		});
 
 		expect(

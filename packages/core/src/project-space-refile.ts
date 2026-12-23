@@ -1,9 +1,9 @@
 /**
  * Refiles the memories this device wrote for a Project when its record changes (ADR 0009 Decision
  * 6). Each notice names a Project whose record changed. The device moves its own memories of that
- * Project to where the record now puts them, as Save Space does: a delete in the old Space and an
- * upsert in the new one. Copies it received from other devices stay put, because removal notices
- * drop those and each author refiles its own.
+ * Project to where the record now puts them, as saving a folder's Space once did: a delete in the
+ * old Space and an upsert in the new one. Copies it received from other devices stay put, because
+ * removal notices drop those and each author refiles its own.
  *
  * The target is read from the current records, not from the change, so applying a notice again
  * moves nothing and several changes to one Project move each memory once.

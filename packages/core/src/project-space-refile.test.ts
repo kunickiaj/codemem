@@ -150,7 +150,7 @@ describe("refiling this device's memories when a Project's record changes", () =
 			"own-unapproved": SPACE_A,
 			received: SPACE_A,
 		});
-		// As Save Space does, the old Space's copies are also cleaned up.
+		// The old Space's copies are also cleaned up.
 		expect(ops()).toEqual([
 			"access_cleanup own-chosen local-default",
 			"delete own-chosen space-a",

@@ -6,7 +6,9 @@ import { seedEarlierProjectMapping } from "./earlier-project-mapping-test-fixtur
 import { ProjectMappingChangeUnavailableError } from "./project-change-unavailable.js";
 import {
 	deleteProjectScopeSettingsMapping,
+	projectScopeMappingSavesOnlyNarrow,
 	type UpsertProjectScopeMappingInput,
+	upsertProjectScopeSettingsMapping,
 	upsertProjectScopeSettingsMappings,
 } from "./project-scope-settings.js";
 import { initTestSchema } from "./test-utils.js";
@@ -14,6 +16,7 @@ import { initTestSchema } from "./test-utils.js";
 const NOW = "2026-12-23T00:00:00.000Z";
 const DEVICE = "source-device";
 const ALPHA = "https://git.example.invalid/site/alpha.git";
+const PATTERN = "/work/clients/*";
 let db: InstanceType<typeof Database>;
 
 beforeEach(() => {
@@ -72,8 +75,146 @@ const forAlpha = (request: Request = {}) => ({
 	scope_id: "team",
 	...request,
 });
+const save = (request: Request) =>
+	upsertProjectScopeSettingsMapping(db, { scope_id: "team", ...request });
 const expectRefused = (request: () => unknown) =>
 	withoutWrites(() => expect(request).toThrow(ProjectMappingChangeUnavailableError));
+
+const STORED = {
+	workspace_identity: ALPHA,
+	project_pattern: "Alpha",
+	scope_id: "team",
+	priority: 5,
+	source: "reviewed_team_setup",
+	created_at: NOW,
+	updated_at: NOW,
+	guardrail_warnings: [],
+};
+
+describe("a mapping that is already stored as requested", () => {
+	it.each<[string, (id: number) => Request]>([
+		["its ID and Space", (id) => ({ id })],
+		["its folder and Space", () => ({ workspace_identity: ALPHA })],
+		["its folder with other separators", () => forAlpha({ workspace_identity: `${ALPHA}//` })],
+		["every field", (id) => forAlpha({ id, priority: 5, source: "reviewed_team_setup" })],
+		["every field but its source", (id) => forAlpha({ id, priority: 5 })],
+		["the device that asks", (id) => forAlpha({ id, deviceId: DEVICE })],
+	])("is returned as it is when the request gives %s", (_given, request) => {
+		const id = store();
+		expect(withoutWrites(() => save(request(id)))).toEqual({ id, ...STORED });
+	});
+
+	it("is returned for a folder an earlier version stored with its own separators", () => {
+		const id = store({ workspaceIdentity: "C:\\work\\alpha\\", projectPattern: "Alpha" });
+		const request = { workspace_identity: "C:/work/alpha", project_pattern: "Alpha" };
+		expect(withoutWrites(() => save(request))).toEqual({
+			id,
+			...STORED,
+			workspace_identity: "C:/work/alpha",
+		});
+	});
+
+	it("is returned for a pattern without a folder", () => {
+		const pattern = { workspaceIdentity: null, priority: 0 };
+		const id = store({ ...pattern, projectPattern: PATTERN });
+		store({ ...pattern, projectPattern: "/work/other/*" });
+		expect(withoutWrites(() => save({ project_pattern: PATTERN }))).toMatchObject({ id });
+	});
+
+	it("is returned for the device's own Space before the store has that Space's row", () => {
+		const id = store({ scopeId: "local-default" });
+		expect(withoutWrites(() => save({ id, scope_id: "local-default" }))).toMatchObject({ id });
+	});
+
+	it("is returned by its ID when the folder has another mapping with a higher priority", () => {
+		const id = store();
+		const rival = store({ scopeId: "other-team", priority: 9 });
+		expect(withoutWrites(() => save(forAlpha({ id })))).toEqual({ id, ...STORED });
+		expect(withoutWrites(() => save({ id: rival, scope_id: "other-team" }))).toMatchObject({
+			id: rival,
+			priority: 9,
+		});
+	});
+});
+
+/** Each asks for something other than what is stored. */
+const CHANGES: Record<string, () => Request> = {
+	"a folder's first Space": () => forAlpha(),
+	"a folder's first Space, kept on this device": () => forAlpha({ scope_id: "local-default" }),
+	"a pattern's first Space": () => ({ project_pattern: PATTERN }),
+	"another Space": () => ({ id: store(), scope_id: "other-team" }),
+	"another Space, by folder": () => {
+		store();
+		return forAlpha({ scope_id: "other-team" });
+	},
+	"the device's own Space": () => ({ id: store(), scope_id: "local-default" }),
+	"another folder": () => ({ id: store(), workspace_identity: "/work/beta" }),
+	"another pattern": () => ({ id: store(), project_pattern: "Beta" }),
+	"another priority": () => ({ id: store(), priority: 6 }),
+	"another source": () => ({ id: store(), source: "user" }),
+	"an ID that is gone, though the folder has the mapping": () => forAlpha({ id: store() + 1 }),
+	"another folder's ID": () => {
+		store();
+		return forAlpha({ id: store({ workspaceIdentity: "/work/beta" }) });
+	},
+	"a folder with two mappings, without saying which": () => {
+		store();
+		store({ priority: 9 });
+		return forAlpha();
+	},
+	"a folder with two equal mappings, without saying which": () => {
+		store();
+		store();
+		return forAlpha();
+	},
+	"a folder with two spellings, without saying which": () => {
+		store();
+		store({ workspaceIdentity: `${ALPHA}/`, scopeId: "other-team" });
+		return forAlpha();
+	},
+	"a pattern with two mappings, without saying which": () => {
+		store({ workspaceIdentity: null, projectPattern: PATTERN, priority: 0 });
+		store({ workspaceIdentity: null, projectPattern: PATTERN, priority: 0 });
+		return { project_pattern: PATTERN };
+	},
+	"the Space of a mapping stored with spaces around it": () => ({
+		id: store({ scopeId: " team " }),
+	}),
+	"the pattern of a mapping stored with spaces around it": () => ({
+		id: store({ projectPattern: " Alpha " }),
+		project_pattern: "Alpha",
+	}),
+};
+
+describe("a request for a change", () => {
+	it.each(Object.keys(CHANGES))("is refused without a write for %s", (name) => {
+		const request = CHANGES[name]?.() ?? {};
+		for (const deviceId of [undefined, DEVICE]) expectRefused(() => save({ ...request, deviceId }));
+	});
+
+	it("is refused with one message that names no folder, Space or device", () => {
+		const refusals = Object.values(CHANGES).map((change) => {
+			db.exec("DELETE FROM project_scope_mappings");
+			const request = change();
+			try {
+				save(request);
+			} catch (error) {
+				return JSON.stringify({ ...(error as Error), message: String(error) });
+			}
+			throw new Error("Not refused");
+		});
+		expect(new Set(refusals).size).toBe(1);
+		expect(refusals[0]).toContain("Nothing changed.");
+		expect(refusals[0]).not.toMatch(/alpha|team|clients|source-device/iu);
+	});
+
+	it("is refused when the mapping changed after it was listed", () => {
+		const id = store();
+		expect(save({ id })).toMatchObject({ id });
+		db.prepare("UPDATE project_scope_mappings SET scope_id = 'other-team'").run();
+		expectRefused(() => save({ id }));
+	});
+});
 
 describe("a batch", () => {
 	const local = (id: number) => ({ id, scope_id: "local-default" });
@@ -111,13 +252,33 @@ describe("removing a mapping", () => {
 	});
 });
 
-it("denies removing a mapping whose Space the device may not write to", () => {
-	const id = store();
-	const canWriteScope = (scopeId: string | null) => scopeId === "local-default";
-	withoutWrites(() => {
-		const remove = (target: number) =>
-			deleteProjectScopeSettingsMapping(db, target, { canWriteScope });
-		expect(() => remove(id)).toThrow("unauthorized_scope");
-		expect(remove(id + 1)).toBe(false);
+describe("a Space the device may not write to", () => {
+	it("is denied whether or not the mapping is stored that way", () => {
+		const id = store();
+		const canWriteScope = (scopeId: string | null) => scopeId === "local-default";
+		withoutWrites(() => {
+			for (const request of [{ id }, { id, priority: 9 }, { workspace_identity: "/work/beta" }]) {
+				const input = { scope_id: "team", ...request };
+				expect(() => save({ ...input, canWriteScope })).toThrow("unauthorized_scope");
+				expect(() => upsertProjectScopeSettingsMappings(db, [input], { canWriteScope })).toThrow(
+					"unauthorized_scope",
+				);
+			}
+		});
+		expectRefused(() => save({ id, scope_id: "local-default", canWriteScope }));
+		withoutWrites(() => {
+			const remove = (target: number) =>
+				deleteProjectScopeSettingsMapping(db, target, { canWriteScope });
+			expect(() => remove(id)).toThrow("unauthorized_scope");
+			expect(remove(id + 1)).toBe(false);
+		});
 	});
+});
+
+it("decides whether a save only narrows access without creating the system Spaces", () => {
+	store({ scopeId: "local-default" });
+	const input = { workspace_identity: ALPHA, scope_id: "local-default" };
+	expect(withoutWrites(() => projectScopeMappingSavesOnlyNarrow(db, [input]))).toBe(true);
+	const repointed = [{ ...input, project_pattern: "Beta" }];
+	expect(withoutWrites(() => projectScopeMappingSavesOnlyNarrow(db, repointed))).toBe(false);
 });

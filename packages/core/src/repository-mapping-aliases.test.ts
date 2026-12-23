@@ -192,64 +192,7 @@ function expectExactConflictsFailClosed(store: MemoryStore, tmpDir: string): voi
 	});
 }
 
-function expectConflictPropagationFailsClosed(store: MemoryStore, tmpDir: string): void {
-	const { mainRepo, worktree } = createLinkedWorktree(
-		tmpDir,
-		"propagation-conflict",
-		"https://example.test/acme/propagation-conflict.git",
-	);
-	insertScope(store, "propagation-a");
-	insertScope(store, "propagation-b");
-	const sessionId = store.startSession({ cwd: mainRepo, project: "propagation-conflict" });
-	const worktreeSessionId = store.startSession({ cwd: worktree, project: "propagation-conflict" });
-	const memoryId = store.remember(sessionId, "discovery", "propagation", "propagation");
-	const worktreeMemoryId = store.remember(
-		worktreeSessionId,
-		"discovery",
-		"worktree propagation",
-		"worktree propagation",
-	);
-	upsertProjectScopeSettingsMapping(store.db, {
-		deviceId: store.deviceId,
-		workspace_identity: mainRepo,
-		project_pattern: mainRepo,
-		scope_id: "propagation-a",
-	});
-	expect(
-		store.db.prepare("SELECT scope_id FROM memory_items WHERE id = ?").pluck().get(memoryId),
-	).toBe("propagation-a");
-	upsertProjectScopeSettingsMapping(store.db, {
-		deviceId: store.deviceId,
-		workspace_identity: worktree,
-		project_pattern: worktree,
-		scope_id: "propagation-b",
-	});
-	expect(
-		store.db.prepare("SELECT scope_id FROM memory_items WHERE id = ?").pluck().get(memoryId),
-	).toBe("local-default");
-	expect(
-		store.db
-			.prepare("SELECT scope_id FROM memory_items WHERE id = ?")
-			.pluck()
-			.get(worktreeMemoryId),
-	).toBe("local-default");
-	upsertProjectScopeSettingsMapping(store.db, {
-		deviceId: store.deviceId,
-		workspace_identity: mainRepo,
-		project_pattern: mainRepo,
-		scope_id: "propagation-b",
-	});
-	for (const id of [memoryId, worktreeMemoryId]) {
-		expect(store.db.prepare("SELECT scope_id FROM memory_items WHERE id = ?").pluck().get(id)).toBe(
-			"propagation-b",
-		);
-	}
-}
-
-function expectInsertedPatternClearsConflictForAllMemories(
-	store: MemoryStore,
-	tmpDir: string,
-): void {
+function expectInsertedPatternClearsConflict(store: MemoryStore, tmpDir: string): void {
 	const { mainRepo, worktree } = createLinkedWorktree(
 		tmpDir,
 		"insert-clears-conflict",
@@ -262,26 +205,19 @@ function expectInsertedPatternClearsConflictForAllMemories(
 	const sessionIds = [mainRepo, worktree].map((cwd) =>
 		store.startSession({ cwd, project: "insert-clears-conflict" }),
 	);
-	const memoryIds = sessionIds.map((sessionId, index) =>
-		store.remember(sessionId, "discovery", `insert clear ${index}`, `insert clear ${index}`),
-	);
-	for (const memoryId of memoryIds) {
-		expect(
-			store.db.prepare("SELECT scope_id FROM memory_items WHERE id = ?").pluck().get(memoryId),
-		).toBe("local-default");
+	for (const sessionId of sessionIds) {
+		expect(resolveSessionScopeId(store.db, { sessionId })).toBe("local-default");
 	}
 
-	upsertProjectScopeSettingsMapping(store.db, {
-		deviceId: store.deviceId,
-		project_pattern: mainRepo,
-		scope_id: "insert-clear-b",
+	seedEarlierProjectMapping(store.db, {
+		workspaceIdentity: null,
+		projectPattern: mainRepo,
+		scopeId: "insert-clear-b",
 		priority: 20,
 	});
 
-	for (const memoryId of memoryIds) {
-		expect(
-			store.db.prepare("SELECT scope_id FROM memory_items WHERE id = ?").pluck().get(memoryId),
-		).toBe("insert-clear-b");
+	for (const sessionId of sessionIds) {
+		expect(resolveSessionScopeId(store.db, { sessionId })).toBe("insert-clear-b");
 	}
 }
 
@@ -305,20 +241,9 @@ function expectLegacyRemoteConflictsFailClosed(store: MemoryStore): void {
 				).lastInsertRowid,
 		),
 	);
-	const memoryIds = sessionIds.map((sessionId, index) =>
-		store.remember(sessionId, "discovery", `legacy remote ${index}`, `legacy remote ${index}`),
-	);
-
-	upsertProjectScopeSettingsMapping(store.db, {
-		deviceId: store.deviceId,
-		workspace_identity: main,
-		project_pattern: main,
-		scope_id: "legacy-remote-a",
-	});
-	for (const memoryId of memoryIds) {
-		expect(
-			store.db.prepare("SELECT scope_id FROM memory_items WHERE id = ?").pluck().get(memoryId),
-		).toBe("legacy-remote-a");
+	insertMapping(store, main, "legacy-remote-a");
+	for (const sessionId of sessionIds) {
+		expect(resolveSessionScopeId(store.db, { sessionId })).toBe("legacy-remote-a");
 	}
 	const analysis = analyzeProjectScopeMappingChangeGuardrails(store.db, {
 		project_pattern: worktree,
@@ -333,19 +258,9 @@ function expectLegacyRemoteConflictsFailClosed(store: MemoryStore): void {
 		]),
 	);
 
-	upsertProjectScopeSettingsMapping(store.db, {
-		deviceId: store.deviceId,
-		workspace_identity: worktree,
-		project_pattern: worktree,
-		scope_id: "legacy-remote-b",
-	});
+	insertMapping(store, worktree, "legacy-remote-b");
 	for (const sessionId of sessionIds) {
 		expect(resolveSessionScopeId(store.db, { sessionId })).toBe("local-default");
-	}
-	for (const memoryId of memoryIds) {
-		expect(
-			store.db.prepare("SELECT scope_id FROM memory_items WHERE id = ?").pluck().get(memoryId),
-		).toBe("local-default");
 	}
 	const project = listProjectScopeInventory(store.db, { limit: 10 }).projects.find(
 		(item) => item.workspace_identity === repositoryIdentity,
@@ -599,7 +514,7 @@ function expectBulkNormalizedLookupMatchesPersistence(store: MemoryStore): void 
 		.run("/workspace/normalized-existing/");
 	const input = {
 		workspace_identity: "/workspace/normalized-existing",
-		project_pattern: "/workspace/normalized-existing",
+		project_pattern: "/workspace/normalized-existing/",
 		scope_id: "normalized-existing",
 	};
 	const [analysis] = analyzeProjectScopeMappingChangesGuardrails(store.db, [input]);
@@ -851,43 +766,6 @@ function expectInsertMappingRequiresScopeConfirmation(store: MemoryStore, tmpDir
 	).toBe("local-default");
 }
 
-function expectFailedMappingUpdateRollsBack(store: MemoryStore, tmpDir: string): void {
-	const cwd = join(tmpDir, "failed-mapping-update");
-	insertScope(store, "failed-update-a");
-	insertScope(store, "failed-update-b");
-	insertMapping(store, cwd, "failed-update-a");
-	const sessionId = store.startSession({ cwd, project: "failed-mapping-update" });
-	const memoryId = store.remember(sessionId, "discovery", "failed update", "failed update");
-	const id = Number(
-		store.db
-			.prepare("SELECT id FROM project_scope_mappings WHERE workspace_identity = ?")
-			.pluck()
-			.get(cwd),
-	);
-	store.db.exec(
-		`CREATE TRIGGER reject_scope_move BEFORE UPDATE OF scope_id ON memory_items WHEN NEW.id = ${memoryId} BEGIN SELECT RAISE(ABORT, 'forced scope update failure'); END`,
-	);
-	try {
-		expect(() =>
-			upsertProjectScopeSettingsMapping(store.db, {
-				id,
-				deviceId: store.deviceId,
-				workspace_identity: cwd,
-				project_pattern: cwd,
-				scope_id: "failed-update-b",
-			}),
-		).toThrow("forced scope update failure");
-		expect(
-			store.db.prepare("SELECT scope_id FROM project_scope_mappings WHERE id = ?").pluck().get(id),
-		).toBe("failed-update-a");
-		expect(
-			store.db.prepare("SELECT scope_id FROM memory_items WHERE id = ?").pluck().get(memoryId),
-		).toBe("failed-update-a");
-	} finally {
-		store.db.exec("DROP TRIGGER reject_scope_move");
-	}
-}
-
 function expectBulkSkipsIntermediateScopeExposure(store: MemoryStore, tmpDir: string): void {
 	const cwd = join(tmpDir, "bulk-intermediate-scope");
 	insertScope(store, "bulk-intermediate-a");
@@ -921,47 +799,6 @@ function expectBulkSkipsIntermediateScopeExposure(store: MemoryStore, tmpDir: st
 			.flatMap((analysis) => analysis.warnings)
 			.some((warning) => warning.code === "scope_reassignment_old_copies"),
 	).toBe(false);
-}
-
-function expectMovingSoleRepositoryMappingPreservesEvidence(
-	store: MemoryStore,
-	tmpDir: string,
-): void {
-	const remote = "https://example.test/acme/moving-sole-repository.git";
-	const { mainRepo, worktree } = createLinkedWorktree(tmpDir, "moving-sole-repository", remote);
-	insertScope(store, "moving-repository-a");
-	insertScope(store, "moving-repository-b");
-	insertMapping(store, remote, "moving-repository-a");
-	for (const cwd of [mainRepo, worktree])
-		store.db
-			.prepare(
-				"INSERT INTO sessions(started_at, cwd, project, metadata_json) VALUES (?, ?, ?, '{}')",
-			)
-			.run("2026-09-24T00:00:00.000Z", cwd, "moving-sole-repository");
-	const id = Number(
-		store.db
-			.prepare("SELECT id FROM project_scope_mappings WHERE workspace_identity = ?")
-			.pluck()
-			.get(remote),
-	);
-	upsertProjectScopeSettingsMapping(store.db, {
-		id,
-		workspace_identity: "/workspace/elsewhere",
-		project_pattern: "/workspace/elsewhere",
-		scope_id: "moving-repository-a",
-	});
-	insertPatternMapping(store, mainRepo, "moving-repository-a");
-	insertPatternMapping(store, worktree, "moving-repository-b");
-	for (const cwd of [mainRepo, worktree]) {
-		const sessionId = Number(
-			store.db
-				.prepare(
-					"INSERT INTO sessions(started_at, cwd, project, metadata_json) VALUES (?, ?, ?, '{}')",
-				)
-				.run("2026-09-24T01:00:00.000Z", cwd, "moving-sole-repository").lastInsertRowid,
-		);
-		expect(resolveSessionScopeId(store.db, { sessionId })).toBe("local-default");
-	}
 }
 
 function expectDeleteClearingConflictWarns(store: MemoryStore, tmpDir: string): void {
@@ -1647,12 +1484,8 @@ describe("repository mapping aliases", () => {
 		expectExactConflictsFailClosed(store, tmpDir);
 	});
 
-	it("moves historical memories local when a mapping creates a repository conflict", () => {
-		expectConflictPropagationFailsClosed(store, tmpDir);
-	});
-
-	it("reconsiders every repository sibling when an inserted pattern clears a conflict", () => {
-		expectInsertedPatternClearsConflictForAllMemories(store, tmpDir);
+	it("resolves every repository sibling once a stored pattern clears a conflict", () => {
+		expectInsertedPatternClearsConflict(store, tmpDir);
 	});
 
 	it("fails closed for conflicting worktrees recorded only by git remote", () => {
@@ -1681,10 +1514,8 @@ describe("repository mapping aliases", () => {
 		expectDiscoveredSiblingDraftRequiresConflictConfirmation(store, tmpDir);
 		expectPatternOnlyRepositorySeedFailsClosed(store, tmpDir);
 		expectMovedMappingAnalyzesPreviousRepository(store, tmpDir);
-		expectMovingSoleRepositoryMappingPreservesEvidence(store, tmpDir);
 		expectMovingMappingRequiresFallbackConfirmation(store, tmpDir);
 		expectInsertMappingRequiresScopeConfirmation(store, tmpDir);
-		expectFailedMappingUpdateRollsBack(store, tmpDir);
 		expectBulkSkipsIntermediateScopeExposure(store, tmpDir);
 	});
 
