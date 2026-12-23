@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import Database from "better-sqlite3";
 import { afterEach, expect, it, vi } from "vitest";
 import { LEGACY_SOURCE_GENERATION_PARAM } from "../../core/src/legacy-source-generation-wire.js";
 import type { LegacySourceHistoryEntry } from "../../core/src/legacy-source-history.js";
@@ -1804,6 +1805,43 @@ it("merges a populated scope without deleting local rows missing from the peer s
 	expect(ids(f, "client")).toEqual(["local-only", "remote-only"]);
 	assertSignedScope(f);
 });
+
+it.each(["relay", "noise-direct"] as const)(
+	"keeps a memory another process commits right before a first %s snapshot locks the store",
+	async (mode) => {
+		// Arrange: the pass pulls on its own connection, and the arrival commits on the client's.
+		const f = await fixture({ mode });
+		f.seed("remote", "from-peer");
+		let arrived = false;
+		const pulling = new Database(f.options.dbPath, {
+			// Called before each statement runs. The replacement is the first write after a snapshot.
+			verbose: (sql) => {
+				if (sql !== "BEGIN IMMEDIATE" || arrived || !snapshotCount(f.requests)) return;
+				arrived = true;
+				expect(pulling.inTransaction).toBe(false);
+				f.seed("client", "arrived");
+			},
+		});
+		cleanups.push(async () => void pulling.close());
+		const options = { ...f.options, db: pulling };
+		// Act
+		const first = await syncScopedChannelOnce(options);
+		// Assert: the pass fails before it saves or sends anything.
+		expect(arrived).toBe(true);
+		expect(first).toMatchObject({ ok: false, error: "channel pull failed", opsIn: 0, opsOut: 0 });
+		expect(ids(f, "client")).toEqual(["arrived"]);
+		expect(cursor(f)).toEqual([null, null]);
+		expect(selectedProgress(f)).toBeNull();
+		expect(posts(f)).toEqual([]);
+		// Act
+		const next = await syncScopedChannelOnce(options);
+		// Assert: the next pass merges the peer's memory and delivers the arrival.
+		expect(next).toMatchObject({ ok: true, bootstrapped: true, opsIn: 1, opsOut: 1 });
+		expect(ids(f, "client")).toEqual(["arrived", "from-peer"]);
+		expect(ids(f, "remote")).toEqual(["arrived", "from-peer"]);
+		assertSignedScope(f);
+	},
+);
 
 it.each(["missing local", "missing peer", "revoked local"])(
 	"rejects %s scope proof before opening a channel",
