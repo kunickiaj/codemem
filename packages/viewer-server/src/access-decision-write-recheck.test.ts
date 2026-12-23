@@ -197,14 +197,20 @@ describe("access decisions when the admin secret goes while the body arrives", (
 		expect(accessState()).toEqual(before);
 	});
 
-	it("still saves a mapping that only narrows access", async () => {
-		const response = await sendWhileSecretIsRemoved(
-			"PUT",
-			"/api/sync/sharing-domains/project-mappings",
-			{ workspace_identity: "git:new", project_pattern: "git:new", scope_id: "local-default" },
-		);
+	it("still answers for a mapping that only narrows access", async () => {
+		const id = insertLocalMapping("git:x");
+		const before = accessState();
+		const save = (mapping: Record<string, unknown>) =>
+			sendWhileSecretIsRemoved("PUT", "/api/sync/sharing-domains/project-mappings", mapping);
 
-		expect(response.status).toBe(200);
+		const stored = await save({ id, scope_id: "local-default" });
+		adminSecret = "fixture-admin-secret";
+		const added = await save({ workspace_identity: "git:new", scope_id: "local-default" });
+
+		expect(stored.status).toBe(200);
+		expect(added.status).toBe(409);
+		expect(await added.json()).toMatchObject({ code: "project_mapping_change_unavailable" });
+		expect(accessState()).toEqual(before);
 	});
 
 	it("refuses removing a mapping and keeps it", async () => {
@@ -413,8 +419,7 @@ describe("on a store with more than one device identity", () => {
 		expect(accessState()).toEqual(before);
 	});
 
-	it("refuses a save confirmed for the device it analyzed when another would be written for", async () => {
-		// Nothing needs confirming for the analyzed device, so only the write's device decides.
+	it("refuses a save for a folder without a mapping before it is compared", async () => {
 		const response = await app.request("/api/sync/sharing-domains/project-mappings", {
 			method: "PUT",
 			headers: { "Content-Type": "application/json" },
@@ -430,11 +435,11 @@ describe("on a store with more than one device identity", () => {
 	});
 });
 
-it("refuses a save whose guardrails change between the review and the write", async () => {
+it("compares a save with the mapping as it is stored at the last authority check", async () => {
 	const id = insertLocalMapping("git:x");
 	const before = accessState();
 	let moved = false;
-	// Inside the write, the mapping moves to another scope, so keeping it now needs confirming.
+	// The mapping moves to another scope after the request matched it, so keeping it is a change.
 	app = createApp({
 		storeFactory: () => store,
 		readCoordinatorConfig: () => {
@@ -466,7 +471,9 @@ it("refuses a save whose guardrails change between the review and the write", as
 
 	expect(moved).toBe(true);
 	expect(response.status).toBe(409);
-	expect(await response.json()).toMatchObject({ error: "guardrail_confirmation_required" });
+	expect(await response.json()).toMatchObject({
+		code: "project_mapping_change_unavailable",
+	});
 	expect(accessState()).toEqual(before);
 });
 

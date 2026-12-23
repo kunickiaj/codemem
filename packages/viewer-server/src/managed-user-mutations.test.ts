@@ -759,7 +759,7 @@ it("requires the existing legacy-review token and reassigns with active V1 targe
 	);
 });
 
-function mappingRequest(tokens: string[] = []) {
+function mappingRequest() {
 	return app.request("/api/sync/sharing-domains/project-mappings", {
 		method: "PUT",
 		headers: { "Content-Type": "application/json" },
@@ -767,17 +767,8 @@ function mappingRequest(tokens: string[] = []) {
 			workspace_identity: fixtureProjectIdentity,
 			project_pattern: fixtureProjectIdentity,
 			scope_id: "managed-write",
-			confirmed_guardrail_tokens: tokens,
 		}),
 	});
-}
-
-async function mappingTokens() {
-	const response = await mappingRequest();
-	if (response.status === 200) return [];
-	expect(response.status).toBe(409);
-	return ((await response.json()) as { required_guardrail_tokens: string[] })
-		.required_guardrail_tokens;
 }
 
 it.each<State>(["missing scope proof", "wrong scope key"])(
@@ -794,13 +785,8 @@ it.each<State>(["missing scope proof", "wrong scope key"])(
 		await setState(state);
 		const before = snapshot();
 		const mappings = store.db.prepare("SELECT * FROM project_scope_mappings").all();
-		// Act: supply any existing scope-change confirmation challenge, never bypass it.
-		const challenge = await mappingRequest();
-		let response = challenge;
-		if (challenge.status === 409) {
-			const tokens = (await challenge.json()) as { required_guardrail_tokens: string[] };
-			response = await mappingRequest(tokens.required_guardrail_tokens);
-		}
+		// Act.
+		const response = await mappingRequest();
 		// Assert: mapping configuration cannot relocate content under denied target authority.
 		expect(response.status).toBe(400);
 		expect(await response.json()).toEqual({ error: "unauthorized_scope" });
@@ -809,20 +795,9 @@ it.each<State>(["missing scope proof", "wrong scope key"])(
 	},
 );
 
-it("resolves mapping batch authority once inside the write transaction with actual-key V1 proof", async () => {
-	// Arrange: preserve local content and remove only the project mapping.
-	store.db.prepare("DELETE FROM project_scope_mappings").run();
-	ensureScopeBackfillScopes(store.db);
-	store.reassignMemoryScope(historyId, "local-default");
-	const sessionId = store.get(historyId)?.session_id;
-	if (!sessionId) throw new Error("Missing fixture session");
-	const memoryIds = [historyId];
-	for (const title of ["Mapping sibling one", "Mapping sibling two"]) {
-		memoryIds.push(store.rememberForUser(sessionId, "decision", title, title));
-	}
-	pinProjectIdentity();
-	// Act.
-	const tokens = await mappingTokens();
+it("resolves mapping batch authority once inside the transaction with actual-key V1 proof", async () => {
+	// Arrange: a batch that restates two stored mappings.
+	const [stored] = store.db.prepare("SELECT id, scope_id FROM project_scope_mappings").all();
 	const actualContext = store.scopeResolutionDeviceContext.bind(store);
 	const loadKey = vi.fn(() => {
 		expect(store.db.inTransaction).toBe(true);
@@ -832,16 +807,18 @@ it("resolves mapping batch authority once inside the write transaction with actu
 		expect(store.db.inTransaction).toBe(true);
 		return { loadExpectedPublicKey: loadKey };
 	});
-	const response = await mappingRequest(tokens);
+	const before = store.db.serialize();
+	// Act.
+	const response = await app.request("/api/sync/sharing-domains/project-mappings/bulk", {
+		method: "PUT",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ mappings: [stored, stored] }),
+	});
 	// Assert.
 	expect(response.status).toBe(200);
 	expect(context).toHaveBeenCalledTimes(1);
 	expect(loadKey).toHaveBeenCalledTimes(1);
-	for (const memoryId of memoryIds) {
-		expect(
-			store.db.prepare("SELECT scope_id FROM memory_items WHERE id = ?").get(memoryId),
-		).toEqual({ scope_id: "managed-write" });
-	}
+	expect(store.db.serialize().equals(before)).toBe(true);
 });
 
 it.each(["manual", "private"])(

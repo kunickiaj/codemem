@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureDeviceIdentity, MemoryStore } from "@codemem/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { seedEarlierProjectMapping } from "../../../core/src/earlier-project-mapping-test-fixtures.js";
 import { syncRoutes } from "./sync.js";
 
 const NOW = "2026-10-01T00:00:00.000Z";
@@ -93,7 +94,7 @@ describe("saving a Space for a folded Project group", () => {
 			status: res.status,
 			body: (await res.json()) as {
 				accepted: boolean;
-				guardrail_warnings: Array<{ code: string; requires_confirmation: boolean }>;
+				refusal: { code: string; error: string } | null;
 			},
 		};
 	}
@@ -104,7 +105,7 @@ describe("saving a Space for a folded Project group", () => {
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify(mappings(entries, scopeId)),
 		});
-		return { status: res.status, body: (await res.json()) as { error?: string } };
+		return { status: res.status, body: (await res.json()) as { code?: string; error?: string } };
 	}
 
 	it("lists the two folders as one row with no name review of their own", async () => {
@@ -116,37 +117,40 @@ describe("saving a Space for a folded Project group", () => {
 		expect(entries.flatMap((entry) => entry.guardrail_warnings)).toEqual([]);
 	});
 
-	it("says a Team Space needs review, and the bulk save refuses it the same way", async () => {
+	it("says a first Space isn't available, and the bulk save refuses it the same way", async () => {
 		// Arrange
 		const entries = await inventory();
+		const before = store.db.serialize();
 
 		// Act
-		const checked = await check(entries, "fixture-team");
-		const saved = await save(entries, "fixture-team");
+		const checked = await check(entries, "local-default");
+		const saved = await save(entries, "local-default");
 
-		// Assert: the mapping analysis still wants the name confirmed, which a bulk save can't do.
+		// Assert
 		expect(checked.status).toBe(200);
-		expect(checked.body.accepted).toBe(false);
-		expect(
-			checked.body.guardrail_warnings.some(
-				(warning) => warning.code === "basename_collision_review" && warning.requires_confirmation,
-			),
-		).toBe(true);
-		expect(saved).toMatchObject({
-			status: 409,
-			body: { error: "guardrail_confirmation_required" },
+		expect(checked.body).toMatchObject({
+			accepted: false,
+			refusal: { code: "project_mapping_change_unavailable" },
 		});
-		expect(store.db.prepare("SELECT count(*) FROM project_scope_mappings").pluck().get()).toBe(0);
+		expect(saved).toEqual({ status: 409, body: checked.body.refusal });
+		expect(store.db.serialize().equals(before)).toBe(true);
 	});
 
-	it("says a Space that needs no confirmation can be saved, and the bulk save accepts it", async () => {
+	it("says the Space the group already has can be saved, and the bulk save accepts it", async () => {
 		const entries = await inventory();
+		for (const entry of entries)
+			seedEarlierProjectMapping(store.db, {
+				workspaceIdentity: entry.workspace_identity,
+				projectPattern: entry.display_project,
+				scopeId: "local-default",
+			});
+		const before = store.db.serialize();
 
 		const checked = await check(entries, "local-default");
 		const saved = await save(entries, "local-default");
 
-		expect(checked.body.accepted).toBe(true);
+		expect(checked.body).toMatchObject({ accepted: true, refusal: null });
 		expect(saved.status).toBe(200);
-		expect(store.db.prepare("SELECT count(*) FROM project_scope_mappings").pluck().get()).toBe(2);
+		expect(store.db.serialize().equals(before)).toBe(true);
 	});
 });

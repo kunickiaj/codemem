@@ -119,7 +119,6 @@ function mutate(action: string) {
 			store.db,
 			[{ workspace_identity: "/fixture/project", scope_id: "local-default" }],
 			{
-				deviceId: store.deviceId,
 				canWriteScope,
 			},
 		);
@@ -149,6 +148,7 @@ const actions = [
 /** Allowed by the scope, but refused because the devices that receive the memory could change. */
 const pausedActions: Record<string, string> = {
 	inventory: "Project change unavailable",
+	"mapping batch": "Space change unavailable",
 	"mapping delete": "Space change unavailable",
 };
 const deniedCases = [null, "", "  "].flatMap((scope) =>

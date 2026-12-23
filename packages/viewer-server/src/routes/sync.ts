@@ -22,7 +22,6 @@ import type {
 	LegacyPairingAssignmentConversionResult,
 	MaintenanceJobSnapshot,
 	MemoryStore,
-	ProjectScopeGuardrailWarning,
 	ProjectScopeInventoryProject,
 	ProjectWithdrawalState,
 	ReassignScopeCapability,
@@ -48,8 +47,6 @@ import type {
 import {
 	ACCESS_CLEANUP_OP_TYPE,
 	addSyncScopeToBoundary,
-	analyzeProjectScopeMappingChangeGuardrails,
-	analyzeProjectScopeMappingChangesGuardrails,
 	applyPeerReplicationOps,
 	assertLocalCaptureAdoptionActors,
 	buildAuthHeaders,
@@ -260,7 +257,6 @@ import {
 	verifyRecipientReviewedIntent,
 	verifySignature,
 	wakeRecipientPoliciesForIdentities,
-	wakeRecipientPoliciesForProjectIdentities,
 } from "@codemem/core";
 import type { SyncPeerReachabilityResolver } from "@codemem/core/internal/relay-runtime";
 import {
@@ -837,22 +833,6 @@ function optionalViewerStrictString(body: Record<string, unknown>, key: string):
 	return value.trim() || null;
 }
 
-function optionalViewerStringList(body: Record<string, unknown>, key: string): string[] {
-	const value = body[key];
-	if (value == null) return [];
-	if (!Array.isArray(value)) throw new Error(`${key} must be an array of strings`);
-	return [
-		...new Set(
-			value
-				.map((item) => {
-					if (typeof item !== "string") throw new Error(`${key} must be an array of strings`);
-					return item.trim();
-				})
-				.filter(Boolean),
-		),
-	];
-}
-
 function optionalViewerNumber(body: Record<string, unknown>, key: string): number | null {
 	const value = body[key];
 	if (value == null || value === "") return null;
@@ -902,75 +882,6 @@ function optionalViewerInteger(body: Record<string, unknown>, key: string): numb
 	return Number.isInteger(number) ? number : Number.NaN;
 }
 
-function missingGuardrailConfirmations(
-	warnings: ProjectScopeGuardrailWarning[],
-	confirmedTokens: string[],
-): ProjectScopeGuardrailWarning[] {
-	const confirmed = new Set(confirmedTokens);
-	return warnings.filter(
-		(warning) =>
-			warning.requires_confirmation &&
-			(!warning.confirmation_token || !confirmed.has(warning.confirmation_token)),
-	);
-}
-
-function mappingGuardrailChallenge(
-	warnings: ProjectScopeGuardrailWarning[],
-	missing: ProjectScopeGuardrailWarning[],
-) {
-	return {
-		error: "guardrail_confirmation_required",
-		required_guardrails: [...new Set(missing.map((warning) => warning.code))],
-		required_guardrail_tokens: [
-			...new Set(missing.map((warning) => warning.confirmation_token)),
-		].filter((token): token is string => typeof token === "string" && token.length > 0),
-		guardrail_warnings: warnings,
-	};
-}
-
-type BulkProjectMappingRefusal = {
-	status: 400 | 409;
-	body: Record<string, unknown>;
-};
-
-/**
- * Whether the bulk mapping save accepts these mappings. It cannot carry confirmations, so any
- * warning that requires one refuses it, and the person saves those entries one at a time.
- */
-function bulkProjectMappingVerdict(
-	store: MemoryStore,
-	mappingInputs: ReturnType<typeof parseViewerProjectMappingInputs>,
-	deviceId: string,
-): { refusal: BulkProjectMappingRefusal | null; warnings: ProjectScopeGuardrailWarning[] } {
-	const analyses = analyzeProjectScopeMappingChangesGuardrails(
-		store.db,
-		mappingInputs.map((input) => ({ ...input, deviceId })),
-	);
-	const warnings = analyses.flatMap((analysis) => analysis.warnings);
-	const unmapped = analyses.find((analysis) =>
-		analysis.requested_workspace_identity?.startsWith("unmapped:"),
-	);
-	if (unmapped) {
-		return {
-			warnings,
-			refusal: {
-				status: 400,
-				body: {
-					error: "unmapped_project_local_only",
-					message:
-						"Unmapped projects need a stable path, git remote, or workspace id before assigning a Sharing domain.",
-					guardrail_warnings: unmapped.warnings,
-				},
-			},
-		};
-	}
-	const missing = analyses.flatMap((analysis) =>
-		missingGuardrailConfirmations(analysis.warnings, []),
-	);
-	if (missing.length === 0) return { refusal: null, warnings };
-	return { warnings, refusal: { status: 409, body: mappingGuardrailChallenge(warnings, missing) } };
-}
-
 function parseViewerProjectMappingInput(body: Record<string, unknown>) {
 	const id = optionalViewerInteger(body, "id");
 	const priority = optionalViewerInteger(body, "priority");
@@ -982,7 +893,7 @@ function parseViewerProjectMappingInput(body: Record<string, unknown>) {
 		project_pattern: optionalViewerStrictString(body, "project_pattern"),
 		scope_id: optionalViewerStrictString(body, "scope_id") ?? "",
 		priority,
-		source: optionalViewerStrictString(body, "source") ?? "user",
+		source: optionalViewerStrictString(body, "source"),
 	};
 }
 
@@ -4147,11 +4058,10 @@ class DeviceIdentityUnavailableError extends Error {
 }
 
 /**
- * The one device identity this store already has and runs as. Mapping changes
- * analyze and write for the same device, so they never create or adopt an
- * identity or pick one of several: each would change which device the confirmed
- * guardrails were for. A store that still runs as the placeholder device has not
- * adopted its identity yet; loading Devices does that.
+ * The one device identity this store already has and runs as. Mapping requests are
+ * answered for that device, so they never create or adopt an identity or pick one
+ * of several. A store that still runs as the placeholder device has not adopted its
+ * identity yet; loading Devices does that.
  */
 function requireExistingDeviceIdentity(store: MemoryStore): string {
 	const rows = store.db.prepare("SELECT device_id FROM sync_device LIMIT 2").pluck().all();
@@ -4163,16 +4073,6 @@ function requireExistingDeviceIdentity(store: MemoryStore): string {
 		throw new DeviceIdentityUnavailableError("device_identity_ambiguous");
 	}
 	return store.deviceId;
-}
-
-/** Thrown inside a mapping write when the guardrails no longer match what was confirmed. */
-class MappingGuardrailsChangedError extends Error {
-	constructor(
-		readonly warnings: ProjectScopeGuardrailWarning[],
-		readonly missing: ProjectScopeGuardrailWarning[],
-	) {
-		super("guardrail_confirmation_required");
-	}
 }
 
 function ensureStableStoreDeviceIdentity(store: MemoryStore): string {
@@ -7144,109 +7044,26 @@ function finishActorMerge(
 	wakeRecipientPoliciesForIdentities(store.db, [primaryActorId, secondaryActorId], now);
 }
 
-interface PolicyWakeMapping {
-	id: number;
-	scope_id: string;
-	workspace_identity: string | null;
-}
-
-function policyWakeMappings(store: MemoryStore): PolicyWakeMapping[] {
-	return store.db
-		.prepare("SELECT id, scope_id, workspace_identity FROM project_scope_mappings ORDER BY id")
-		.all() as PolicyWakeMapping[];
-}
-
-function existingRequestedMappings(
-	mappings: PolicyWakeMapping[],
-	inputs: Array<ReturnType<typeof parseViewerProjectMappingInput>>,
-): PolicyWakeMapping[] {
-	const requestedIds = new Set(inputs.map((input) => input.id).filter((id) => id != null));
-	const requestedIdentities = new Set(
-		inputs
-			.map((input) => input.workspace_identity)
-			.filter((identity): identity is string => identity != null)
-			.map((identity) => canonicalWorkspaceIdentity({ cwd: identity }).value),
-	);
-	return mappings.filter((mapping) => {
-		if (requestedIds.has(mapping.id)) return true;
-		if (!mapping.workspace_identity) return false;
-		return requestedIdentities.has(
-			canonicalWorkspaceIdentity({ cwd: mapping.workspace_identity }).value,
-		);
-	});
-}
-
-function mappedProjectsInScopes(
-	mappings: PolicyWakeMapping[],
-	scopeIds: ReadonlySet<string>,
-): string[] {
-	return mappings
-		.filter((mapping) => scopeIds.has(mapping.scope_id))
-		.map((mapping) => mapping.workspace_identity)
-		.filter((identity): identity is string => identity != null);
-}
-
-function wakeRecipientPolicyProjects(
-	store: MemoryStore,
-	projectIdentities: Iterable<string>,
-	now: string,
-): void {
-	wakeRecipientPoliciesForProjectIdentities(store.db, [...new Set(projectIdentities)], now);
-}
-
 /**
- * The guardrails, computed again inside the write for the device it writes for,
- * must need no confirmation beyond the ones the request carries.
+ * Answers whether the folder mappings are already stored as requested. Any change is refused, so
+ * this writes nothing and changes nobody's access: see upsertProjectScopeSettingsMappings.
  */
-function requireConfirmedGuardrails(
+function storedProjectMappings(
 	store: MemoryStore,
-	deviceId: string,
-	mappingInputs: Array<ReturnType<typeof parseViewerProjectMappingInput>>,
-	confirmedGuardrailTokens: string[],
-): void {
-	const warnings = analyzeProjectScopeMappingChangesGuardrails(
-		store.db,
-		mappingInputs.map((input) => ({ ...input, deviceId })),
-	).flatMap((analysis) => analysis.warnings);
-	const missing = missingGuardrailConfirmations(warnings, confirmedGuardrailTokens);
-	if (missing.length > 0) throw new MappingGuardrailsChangedError(warnings, missing);
-}
-
-function saveProjectMappingsAndWakePolicies(
-	store: MemoryStore,
-	deviceId: string,
-	mappingInputs: Array<ReturnType<typeof parseViewerProjectMappingInput>>,
-	confirmedGuardrailTokens: string[],
+	mappingInputs: ReturnType<typeof parseViewerProjectMappingInputs>,
 ) {
+	requireExistingDeviceIdentity(store);
 	return store.db
 		.transaction(() => {
 			requireNarrowingWhenGated(store, mappingInputs);
-			requireConfirmedGuardrails(store, deviceId, mappingInputs, confirmedGuardrailTokens);
-			const before = policyWakeMappings(store);
-			const previousMappings = existingRequestedMappings(before, mappingInputs);
 			const writableScopeIds = new Set(
 				resolveVisibleScopeIds(store.db, store.deviceId, store.scopeResolutionDeviceContext()),
 			);
-			const mappings = upsertProjectScopeSettingsMappings(store.db, mappingInputs, {
-				deviceId,
+			return upsertProjectScopeSettingsMappings(store.db, mappingInputs, {
 				canWriteScope: (scopeId) => writableScopeIds.has(scopeId ?? ""),
 			});
-			const after = policyWakeMappings(store);
-			const changedScopeIds = new Set([
-				...previousMappings.map((mapping) => mapping.scope_id),
-				...mappings.map((mapping) => mapping.scope_id),
-			]);
-			wakeRecipientPolicyProjects(
-				store,
-				[
-					...mappedProjectsInScopes(before, changedScopeIds),
-					...mappedProjectsInScopes(after, changedScopeIds),
-				],
-				new Date().toISOString(),
-			);
-			return mappings;
 		})
-		.immediate();
+		.deferred();
 }
 
 /** Answers that a mapping is already gone. Removing a stored one is refused. */
@@ -7936,6 +7753,12 @@ function accessRefusalOr(c: Context, message: string, status: 400 | 404) {
 	return c.json({ error: message }, status);
 }
 
+const UNMAPPED_PROJECT_REFUSAL = {
+	error: "unmapped_project_local_only",
+	message:
+		"Unmapped projects need a stable path, git remote, or workspace id before assigning a Sharing domain.",
+};
+
 function isMappingChangeUnavailable(error: unknown): error is Error {
 	return (
 		error instanceof Error && "code" in error && error.code === "project_mapping_change_unavailable"
@@ -7947,16 +7770,15 @@ function mappingChangeRefusal(error: Error) {
 	return { error: error.message, code: "project_mapping_change_unavailable" };
 }
 
-/** A mapping change refused for this device's identity, its guardrails, or its authority. */
+/** A mapping request refused for this device's identity or authority, its values, or its change. */
 function mappingChangeError(c: Context, error: unknown) {
 	if (error instanceof DeviceIdentityUnavailableError) {
 		return c.json({ error: error.code, message: DEVICE_IDENTITY_UNAVAILABLE[error.code] }, 409);
 	}
-	if (error instanceof MappingGuardrailsChangedError) {
-		return c.json(mappingGuardrailChallenge(error.warnings, error.missing), 409);
-	}
 	if (isMappingChangeUnavailable(error)) return c.json(mappingChangeRefusal(error), 409);
-	return accessRefusalOr(c, error instanceof Error ? error.message : String(error), 400);
+	const message = error instanceof Error ? error.message : String(error);
+	if (message.startsWith("unmapped projects")) return c.json(UNMAPPED_PROJECT_REFUSAL, 400);
+	return accessRefusalOr(c, message, 400);
 }
 
 function canChangeRecipientAccess(readConfig: typeof readCoordinatorSyncConfig): boolean {
@@ -8285,9 +8107,9 @@ function peerEnrollmentHandler(getStore: StoreFactory) {
 
 /**
  * The gate's config reader, set while a mapping save or delete that passed the
- * gate is handled. The body, the publication lock and another save can all land
- * between the gate and the write, so the write checks again inside its
- * transaction: a device that is no longer the admin device may still only narrow.
+ * gate is handled. The body and another change can land between the gate and the
+ * answer, so the answer checks again in the snapshot it reads: a device that is no
+ * longer the admin device may still only ask to narrow.
  */
 const mappingWriteAuthority = new AsyncLocalStorage<typeof readCoordinatorSyncConfig>();
 
@@ -9523,45 +9345,11 @@ export function syncRoutes(
 		const store = getStore();
 		const body = await parseViewerJsonBody(c);
 		if (!body) return c.json({ error: "invalid json" }, 400);
-		let releasePublicationMutation: (() => void) | undefined;
 		try {
-			const confirmedGuardrailTokens = optionalViewerStringList(body, "confirmed_guardrail_tokens");
-			const mappingInput = parseViewerProjectMappingInput(body);
-			releasePublicationMutation = await claimRecipientPolicyPublicationMutation(store.db);
-			const deviceId = requireExistingDeviceIdentity(store);
-			const analysis = analyzeProjectScopeMappingChangeGuardrails(store.db, {
-				...mappingInput,
-				deviceId,
-			});
-			if (analysis.requested_workspace_identity?.startsWith("unmapped:")) {
-				return c.json(
-					{
-						error: "unmapped_project_local_only",
-						message:
-							"Unmapped projects need a stable path, git remote, or workspace id before assigning a Sharing domain.",
-						guardrail_warnings: analysis.warnings,
-					},
-					400,
-				);
-			}
-			const missingConfirmations = missingGuardrailConfirmations(
-				analysis.warnings,
-				confirmedGuardrailTokens,
-			);
-			if (missingConfirmations.length > 0) {
-				return c.json(mappingGuardrailChallenge(analysis.warnings, missingConfirmations), 409);
-			}
-			const [mapping] = saveProjectMappingsAndWakePolicies(
-				store,
-				deviceId,
-				[mappingInput],
-				confirmedGuardrailTokens,
-			);
-			return c.json({ ok: true, mapping, guardrail_warnings: analysis.warnings });
+			const [mapping] = storedProjectMappings(store, [parseViewerProjectMappingInput(body)]);
+			return c.json({ ok: true, mapping, guardrail_warnings: [] });
 		} catch (error) {
 			return mappingChangeError(c, error);
-		} finally {
-			releasePublicationMutation?.();
 		}
 	});
 
@@ -9569,44 +9357,31 @@ export function syncRoutes(
 		const store = getStore();
 		const body = await parseViewerJsonBody(c);
 		if (!body) return c.json({ error: "invalid json" }, 400);
-		let releasePublicationMutation: (() => void) | undefined;
 		try {
-			const mappingInputs = parseViewerProjectMappingInputs(body);
-			releasePublicationMutation = await claimRecipientPolicyPublicationMutation(store.db);
-			const deviceId = requireExistingDeviceIdentity(store);
-			const verdict = bulkProjectMappingVerdict(store, mappingInputs, deviceId);
-			if (verdict.refusal) return c.json(verdict.refusal.body, verdict.refusal.status);
-			return c.json({
-				ok: true,
-				// The bulk save accepts no confirmations, so any guardrail needing one refuses it.
-				mappings: saveProjectMappingsAndWakePolicies(store, deviceId, mappingInputs, []),
-				guardrail_warnings: verdict.warnings,
-			});
+			const mappings = storedProjectMappings(store, parseViewerProjectMappingInputs(body));
+			return c.json({ ok: true, mappings, guardrail_warnings: [] });
 		} catch (error) {
 			return mappingChangeError(c, error);
-		} finally {
-			releasePublicationMutation?.();
 		}
 	});
 
-	// Answers whether the bulk save above would accept these mappings, using the same analysis,
-	// without writing anything. The Projects list asks before it offers a group assignment.
+	// Answers whether the bulk save above would accept these mappings, from the same comparison.
+	// Earlier Projects pages ask before they offer a group assignment.
 	app.post("/api/sync/sharing-domains/project-mappings/bulk/check", async (c) => {
 		const store = getStore();
 		const body = await parseViewerJsonBody(c);
 		if (!body) return c.json({ error: "invalid json" }, 400);
 		try {
-			const mappingInputs = parseViewerProjectMappingInputs(body);
-			const deviceId = requireExistingDeviceIdentity(store);
-			const verdict = bulkProjectMappingVerdict(store, mappingInputs, deviceId);
+			storedProjectMappings(store, parseViewerProjectMappingInputs(body));
+			return c.json({ ok: true, accepted: true, refusal: null, guardrail_warnings: [] });
+		} catch (error) {
+			if (!isMappingChangeUnavailable(error)) return mappingChangeError(c, error);
 			return c.json({
 				ok: true,
-				accepted: verdict.refusal === null,
-				refusal: verdict.refusal?.body ?? null,
-				guardrail_warnings: verdict.warnings,
+				accepted: false,
+				refusal: mappingChangeRefusal(error),
+				guardrail_warnings: [],
 			});
-		} catch (error) {
-			return mappingChangeError(c, error);
 		}
 	});
 
