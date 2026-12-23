@@ -507,26 +507,30 @@ function validateSnapshotScopes(
 	}
 }
 
-const bootstrapSessionCache = new Map<string, number>();
+/** The sessions one snapshot uses, by Project. Null means no Project, so it never equals a name. */
+const bootstrapSessionCache = new Map<string | null, number>();
 
 function ensureSessionForBootstrap(
 	d: ReturnType<typeof drizzle>,
 	updatedAt: string,
-	project?: string | null,
+	project: string | null,
 ): number {
-	const projectKey = project ?? "__none__";
-	const cached = bootstrapSessionCache.get(projectKey);
+	const cached = bootstrapSessionCache.get(project);
 	if (cached != null) return cached;
 
 	const cwd = project ? `${SYNC_BOOTSTRAP_CWD_PREFIX}:${project}` : SYNC_BOOTSTRAP_CWD_PREFIX;
+	// A session's Project can change while its cwd keeps the earlier name, so both must match.
+	const namesProject = project
+		? eq(schema.sessions.project, project)
+		: isNull(schema.sessions.project);
 	const existing = d
 		.select({ id: schema.sessions.id })
 		.from(schema.sessions)
-		.where(eq(schema.sessions.cwd, cwd))
+		.where(and(eq(schema.sessions.cwd, cwd), namesProject))
 		.limit(1)
 		.get();
 	if (existing) {
-		bootstrapSessionCache.set(projectKey, existing.id);
+		bootstrapSessionCache.set(project, existing.id);
 		return existing.id;
 	}
 
@@ -535,14 +539,14 @@ function ensureSessionForBootstrap(
 		.values({
 			started_at: updatedAt,
 			cwd,
-			project: project ?? null,
+			project,
 			user: "sync",
 			tool_version: "bootstrap",
 		})
 		.returning({ id: schema.sessions.id })
 		.all();
 	const id = rows[0]?.id ?? 0;
-	bootstrapSessionCache.set(projectKey, id);
+	bootstrapSessionCache.set(project, id);
 	return id;
 }
 
