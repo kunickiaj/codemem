@@ -1,3 +1,4 @@
+import { MEMORY_TOOL_CONTRACTS } from "@codemem/memory-tools";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { jsonContent } from "../content.js";
@@ -45,11 +46,7 @@ const MEMORY_LEARN_GUIDANCE = {
 			"Obsolete or incorrect items that should no longer surface.",
 			"Items that should be soft-deleted; soft deletion is not secure erasure.",
 		],
-		how: [
-			"Call memory_forget(memory_id) to mark the item inactive.",
-			"Optional filters constrain the exact-ID lookup; a filter mismatch returns not_found.",
-			"Do not treat memory_forget as secure erasure or a user-data erasure guarantee.",
-		],
+		how: [MEMORY_TOOL_CONTRACTS.memory_forget.description],
 		examples: ["memory_forget(memory_id=123)"],
 	},
 	prompt_hint:
@@ -78,7 +75,7 @@ const MEMORY_LEARN_GUIDANCE = {
 		"- ALWAYS pass the project parameter if known.",
 		"",
 		"Safety:",
-		"- Use memory_forget(memory_id) to soft-delete incorrect or obsolete items; this is not secure erasure.",
+		`- memory_forget(memory_id): ${MEMORY_TOOL_CONTRACTS.memory_forget.description}`,
 		"",
 		"Examples:",
 		'- memory_search_index(query="billing cache bug")',

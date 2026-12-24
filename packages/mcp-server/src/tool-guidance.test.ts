@@ -106,7 +106,22 @@ function assertDirectIdGuidance(tools: ListedTool[]): void {
 	expect(forget.description).toMatch(/soft-delete/i);
 	expect(forget.description).toMatch(/not secure erasure/i);
 	expect(forget.description).toMatch(/filters must match.*not_found/i);
+	expect(forget.description).toMatch(FORGET_DEVICE_NOTICE);
 	expect(directMany.description).toMatch(/missing or filtered-out IDs are omitted/i);
+}
+
+const FORGET_DEVICE_NOTICE =
+	/inactive on this device.*Earlier copies may still be readable on other devices/i;
+
+function assertLearnForgetNotice(guidance: unknown): void {
+	const { forget, recommended_system_prompt: prompt } = guidance as {
+		forget: { how: string[] };
+		recommended_system_prompt: string;
+	};
+
+	expect(forget.how.join("\n")).toMatch(FORGET_DEVICE_NOTICE);
+	expect(prompt).toMatch(FORGET_DEVICE_NOTICE);
+	expect(prompt).toMatch(/soft-delete.*not secure erasure/i);
 }
 
 describe("registered MCP tool guidance", () => {
@@ -163,6 +178,7 @@ describe("registered MCP tool guidance", () => {
 		);
 
 		assertLearnGuidance(tools, guidance);
+		assertLearnForgetNotice(guidance);
 	});
 
 	it("documents direct-ID project scope and forget semantics", async () => {

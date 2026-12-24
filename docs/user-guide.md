@@ -1368,7 +1368,7 @@ A pairing authenticates the two devices to each other. With a coordinator, it mo
 
 Once a release starts it, two of your devices that never used a coordinator will sync with each other after you pair them with `codemem sync pair`:
 
-- Only shared memories that a device wrote itself move, and so do their deletions: a memory you forget on one device is forgotten on the other. Private memories never leave their device.
+- Each device sends only shared memories it wrote itself. It also syncs **Forget** for those memories. An earlier copy can stay readable if codemem can't verify which copy to remove. Private memories never leave their device.
 - They move only over the encrypted direct connection. Plain HTTP carries none of them.
 - Both devices must have no coordinator configured. Joining a coordinator on either device ends this for that device's key permanently, which is why the join asks you to confirm.
 - Project filters on the pairing still apply.
@@ -1937,6 +1937,7 @@ The wire error is intentionally generic. Check the peer serving the bootstrap sn
 3. **Does the grant's worker device match the bootstrapping device?** The `worker_device_id` on the grant must match the device ID of the worker attempting bootstrap. A mismatch (e.g., using a grant issued for a different worker) will be rejected.
 
 ## Retrieval scope
+- **Forget** removes the memory from normal search results on this device and keeps an inactive record. If you shared it before Spaces, codemem may not be able to tell which other devices received it. Earlier copies may still be readable there.
 - New memories are stamped with the Sharing domain resolved from their project mapping; unmapped projects stay in the device's own Space (**Paired devices** or **This device only**).
 - Owned feed items expose a visibility control so you can explicitly switch a memory between `Only me` and `Share with peers`.
 - Choosing `Only me` keeps the memory local; choosing `Share with peers` keeps it eligible only for peers authorized for the memory's Sharing domain.

@@ -169,7 +169,8 @@ function ForgetConfirmation({
 	return (
 		<div className="settings-note project-guardrail-confirmation" role="alert">
 			<strong>Forget local memories?</strong>
-			<p>{`This deletes ${localText} from this device. ${peerText}.`}</p>
+			<p>{`This marks ${localText} inactive on this device. ${peerText}.`}</p>
+			<p>Earlier copies may still be readable on other devices.</p>
 			<button
 				className="settings-button danger"
 				onClick={() =>

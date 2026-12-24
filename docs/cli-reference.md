@@ -23,9 +23,12 @@ The visible roots are `memory`, `session`, `service`, `status`, `sync`,
 | `update` | `check`, `install` | Check for or install an eligible release. |
 | `mcp` | `http` | Start the stdio server or local Streamable HTTP MCP server. |
 
-`memory forget` and `maintenance memory prune` deactivate rows. They do not delete
-the stored record. Operations that delete rows identify that consequence in their
-own help text. `memory distill`, `maintenance embeddings`, extraction benchmarks,
+`memory forget <id>` marks the selected memory inactive on this device. Earlier
+copies may still be readable on other devices. Both `memory forget` and
+`maintenance memory prune` keep the inactive records in the database. Commands
+that delete records say so in their help text.
+
+`memory distill`, `maintenance embeddings`, extraction benchmarks,
 and other observer-backed operations can consume configured model usage or incur
 model costs.
 
