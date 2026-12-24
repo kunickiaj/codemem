@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as p from "@clack/prompts";
 import { connect, initDatabase, MemoryStore } from "@codemem/core";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import * as embeddings from "../../../core/src/embeddings.js";
 import { DATABASE_BUSY_MESSAGE } from "../database-busy.js";
 import {
@@ -1004,6 +1004,115 @@ describe("memory forget device notice", () => {
 
 		expect(printed).toEqual([JSON.stringify({ id: memoryId, status: "forgotten" })]);
 		expect(successes).toEqual([]);
+	});
+});
+
+describe("memory forget repeated", () => {
+	/** The memory, every op and every tombstone, read through a store of its own. */
+	function readForgetState(dbPath: string, memoryId: number) {
+		const store = new MemoryStore(dbPath);
+		try {
+			return {
+				memory: store.get(memoryId),
+				ops: store.db.prepare("SELECT * FROM replication_ops ORDER BY op_id").all(),
+				tombstones: store.db.prepare("SELECT * FROM memory_tombstones").all(),
+			};
+		} finally {
+			store.close();
+		}
+	}
+
+	/** Saves a memory. `forget` runs the command and returns what it printed, by stream. */
+	async function saveMemory(flags: string[], prepare?: (store: MemoryStore) => void) {
+		const tmpDir = mkdtempSync(join(tmpdir(), "codemem-memory-command-forget-again-"));
+		const dbPath = join(tmpDir, "test.sqlite");
+		initDatabase(dbPath);
+		const store = new MemoryStore(dbPath);
+		const sessionId = store.startSession({ cwd: process.cwd(), project: "codemem" });
+		const memoryId = store.remember(sessionId, "discovery", "Forgotten twice", "Body");
+		await store.flushPendingVectorWrites();
+		prepare?.(store);
+		store.close();
+		const spies = {
+			log: vi.spyOn(console, "log").mockImplementation(() => {}),
+			success: vi.spyOn(p.log, "success").mockImplementation(() => {}),
+			error: vi.spyOn(p.log, "error").mockImplementation(() => {}),
+		};
+		const originalExitCode = process.exitCode;
+		process.exitCode = undefined;
+		onTestFinished(() => {
+			process.exitCode = originalExitCode;
+			for (const spy of Object.values(spies)) spy.mockRestore();
+			rmSync(tmpDir, { recursive: true, force: true });
+		});
+		// Each command opens the database again, as a new process does.
+		const forget = async () => {
+			for (const spy of Object.values(spies)) spy.mockClear();
+			await forgetMemoryCommand.parseAsync([String(memoryId), "--db-path", dbPath, ...flags], {
+				from: "user",
+			});
+			const { log, success, error } = spies;
+			return {
+				log: log.mock.calls.flat(),
+				success: success.mock.calls.flat(),
+				error: error.mock.calls.flat(),
+			};
+		};
+		return { forget, read: () => readForgetState(dbPath, memoryId) };
+	}
+
+	it.each([
+		{ output: "text", flags: [] },
+		{ output: "JSON", flags: ["--json"] },
+	])("succeeds again in $output without a newer deletion", async ({ flags }) => {
+		const { forget, read } = await saveMemory(flags);
+
+		const first = await forget();
+		const deleted = read();
+		const repeated = await forget();
+
+		expect([...first.log, ...first.success]).toHaveLength(1);
+		expect(first.error).toEqual([]);
+		expect(repeated).toEqual(first);
+		expect(process.exitCode).toBeUndefined();
+		expect(deleted.memory).toMatchObject({ active: 0, rev: 2 });
+		expect(read()).toEqual(deleted);
+	});
+
+	const REFUSALS = [
+		{
+			error: "forget_history_uncertain",
+			message:
+				"This memory is already inactive on this device, but codemem can't verify that it was forgotten. Nothing changed, and no new deletion was sent.",
+			// An imported copy can look like this, with no op that shows whether a Forget hid it.
+			history: "DELETE FROM replication_ops",
+		},
+		{
+			error: "forget_memory_moved",
+			message: "This memory moved. Try Forget again on a device where you can see it now.",
+			history: `UPDATE replication_ops SET op_type = 'reassign_scope',
+				payload_json = json_object('side', 'old', 'new_scope_id', 'fixture-destination')`,
+		},
+	].flatMap(({ error, message, history }) => {
+		const json = JSON.stringify({ error, message });
+		return [
+			{ error, history, flags: [], printed: { log: [], success: [], error: [message] } },
+			{ error, history, flags: ["--json"], printed: { log: [json], success: [], error: [] } },
+		];
+	});
+
+	it.each(REFUSALS)("reports $error with $flags without a write", async (refusal) => {
+		const { forget, read } = await saveMemory(refusal.flags, ({ db }) => {
+			db.prepare("UPDATE memory_items SET active = 0, deleted_at = updated_at").run();
+			db.prepare(refusal.history).run();
+		});
+		const before = read();
+		expect(before).toMatchObject({ memory: { active: 0, rev: 1 }, tombstones: [] });
+
+		expect(await forget()).toEqual(refusal.printed);
+
+		expect(process.exitCode).toBe(1);
+		expect(read()).toEqual(before);
 	});
 });
 

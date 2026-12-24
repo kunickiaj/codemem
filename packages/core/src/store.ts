@@ -54,6 +54,7 @@ import {
 	recordLocalCreationSnapshot,
 } from "./memory-creation-provenance.js";
 import { buildMemoryDedupKey, normalizeMemoryDedupTitle } from "./memory-dedup.js";
+import { isDeletedCopy } from "./memory-forget-history.js";
 import { validateMemoryKind } from "./memory-kinds.js";
 import {
 	adoptLocalCapture,
@@ -1730,7 +1731,14 @@ export class MemoryStore {
 
 	// forget
 
-	/** Recheck user write authority after taking the write lock, before any delete effects. */
+	/**
+	 * Recheck user write authority after taking the write lock, before any delete effects.
+	 *
+	 * Repeating this on a deleted copy succeeds without a write. A newer deletion would hide
+	 * what another device did to the memory since the first. It doesn't restore a missing op.
+	 * Throws, also without a write, ForgetMemoryMovedError when a move to another Space left this
+	 * copy behind, and ForgetHistoryUncertainError when nothing here shows what hid it.
+	 */
 	forgetForUser(memoryId: number): boolean {
 		return saveForget(
 			this.db.transaction(() => {
@@ -1741,6 +1749,9 @@ export class MemoryStore {
 					.where(eq(schema.memoryItems.id, memoryId))
 					.get();
 				if (!row || !this.memoryOwnedBySelf(row)) return false;
+				// While sync pauses Forget, say nothing about this copy's history either.
+				this.assertSharedMutationAllowed(row.visibility);
+				if (isDeletedCopy(this.db, row, this.deviceId)) return true;
 				this.forget(memoryId);
 				return true;
 			}),
