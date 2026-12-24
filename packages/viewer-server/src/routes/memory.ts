@@ -8,6 +8,8 @@ import {
 	buildFilterBranchesWithContext,
 	buildFilterClausesWithContext,
 	canonicalMemoryKind,
+	ForgetHistoryUncertainError,
+	ForgetMemoryMovedError,
 	fromJson,
 	normalizeHumanPresentationName,
 	parsePositiveMemoryId,
@@ -1038,12 +1040,9 @@ function registerForget(app: Hono, getStore: StoreFactory) {
 		if (!store.memoryOwnedBySelf(row as Record<string, unknown>)) {
 			return c.json({ error: "memory not owned by this device" }, 403);
 		}
-		if (Number(row.active ?? 1) === 0 || row.deleted_at != null) {
-			return c.json({ status: "ok" });
-		}
 
 		try {
-			forgetMemoryForViewer(store, memoryId);
+			forgetMemoryForViewer(store, memoryId, forgetSafetyFilters(body));
 			return c.json({ status: "ok" });
 		} catch (err) {
 			return c.json(...forgetFailure(err, forgetSafetyFilters(body)));
@@ -1051,13 +1050,19 @@ function registerForget(app: Hono, getStore: StoreFactory) {
 	});
 }
 
+/** Earlier Feed clients display only the error field. */
 function forgetFailure(
 	err: unknown,
 	filters: MemoryFilters,
-): [body: { error: string }, status: 400 | 403 | 404 | 409 | 503] {
+): [body: { error: string; code?: string }, status: 400 | 403 | 404 | 409 | 503] {
+	if (err instanceof ForgetHistoryUncertainError || err instanceof ForgetMemoryMovedError) {
+		return [{ error: err.message, code: err.code }, 409];
+	}
 	const msg = err instanceof Error ? err.message : String(err);
-	if (err instanceof Error && "code" in err && err.code === "forget_not_saved") {
-		return [{ error: msg }, 503];
+	const code = err instanceof Error && "code" in err ? String(err.code) : "";
+	// With filters, taking the lock and committing happen here, outside the errors core reports.
+	if (code === "forget_not_saved" || code.startsWith("SQLITE_")) {
+		return [{ error: "Could not forget this memory. Nothing changed. Try again." }, 503];
 	}
 	if (msg.includes("not found")) return forgetNotFound(filters);
 	if (msg.includes("not owned")) return [{ error: msg }, 403];
@@ -1086,6 +1091,15 @@ function forgetTargetExists(store: MemoryStore, memoryId: number, filters: Memor
 	return store.get(memoryId) != null;
 }
 
-function forgetMemoryForViewer(store: MemoryStore, memoryId: number): void {
-	if (!store.forgetForUser(memoryId)) throw new Error("memory not found");
+/**
+ * Filters are checked again under the write lock. Core doesn't know them, so it would record a
+ * Forget of a memory that maintenance hid, or that changed, after the first check.
+ */
+function forgetMemoryForViewer(store: MemoryStore, memoryId: number, filters: MemoryFilters): void {
+	const forgetMatch = store.db.transaction(
+		() => forgetTargetExists(store, memoryId, filters) && store.forgetForUser(memoryId),
+	);
+	const isFiltered = Object.keys(filters).length > 0;
+	const forgotten = isFiltered ? forgetMatch.immediate() : store.forgetForUser(memoryId);
+	if (!forgotten) throw new Error("memory not found");
 }
