@@ -152,3 +152,16 @@ export function requestReplicationBackfillRecheck(db: Database): void {
 		metadata: stateMetadata({ ...state, checkedThroughId: 0 }),
 	});
 }
+
+/**
+ * Have the backfill check again the memories whose `updated_at` is at or after this one. Called
+ * for a memory that took the time of another device's change, which can be earlier than the
+ * position the backfill has reached, without the op for that change.
+ */
+export function requestReplicationBackfillFrom(db: Database, updatedAt: string): void {
+	const state = readBackfillState(db);
+	if (!state || state.updatedAt < updatedAt) return;
+	updateMaintenanceJob(db, REPLICATION_BACKFILL_JOB, {
+		metadata: stateMetadata({ ...state, updatedAt, updatedId: 0 }),
+	});
+}

@@ -86,8 +86,9 @@ export function recordOpCopy(db: Database, opId: string, memoryId: number): void
 }
 
 /**
- * Records for good that another device changed this copy, if it was created here. Only for a
- * change that takes no new revision: schema step 35 records the others.
+ * Records for good that another device changed this copy, if it was created here. Schema step 35
+ * records a new revision together with its op. This is for a change that takes no new revision, or
+ * whose op isn't here yet.
  */
 export function recordForeignCopyChange(db: Database, memoryId: number): void {
 	db.prepare(`INSERT INTO memory_copy_foreign_writes(copy_id, op_id)

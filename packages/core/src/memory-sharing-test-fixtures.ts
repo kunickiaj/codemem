@@ -11,15 +11,17 @@ import {
 	recordTestLocalIdentity,
 } from "./scope-membership-cache-test-fixtures.js";
 import { MemoryStore } from "./store.js";
-import { applyBootstrapSnapshot } from "./sync-bootstrap.js";
+import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
 import {
 	applyReplicationOps,
 	filterReplicationOpsForSync,
+	getReplicationCursor,
 	getSyncResetState,
 	loadMemorySnapshotPageForPeer,
 	loadReplicationOpsSince,
 	recordReplicationOp,
 } from "./sync-replication.js";
+import type { SyncMemorySnapshotItem } from "./types.js";
 
 const scope = cacheScope();
 const AUTHOR = "device-author";
@@ -121,7 +123,8 @@ function receive(store: MemoryStore, from: MemoryStore): number {
 	return store.db.prepare("SELECT id FROM memory_items").pluck().get() as number;
 }
 
-function deliver(from: MemoryStore, to: MemoryStore): void {
+/** Sends the one op a store wrote in the shared Space to another, which must take it. */
+export function deliver(from: MemoryStore, to: MemoryStore): void {
 	const localDeviceId = from.deviceId;
 	const [stored] = loadReplicationOpsSince(from.db, null, 100, localDeviceId, scope.scope_id);
 	const [ops] = filterReplicationOpsForSync(from.db, stored, to.deviceId, { localDeviceId });
@@ -158,6 +161,37 @@ export function replaceFromSecond(
 		throw new Error(`Fixture snapshot: ${JSON.stringify(result)}`);
 }
 
+/** The member who had not synced, once it received the author's memory over ordinary replication. */
+export async function openHolder(
+	author: MemoryStore,
+): Promise<{ holder: MemoryStore; id: number }> {
+	const holder = await openMember(NEWCOMER);
+	vi.stubEnv("CODEMEM_DEVICE_ID", "");
+	return { holder, id: receive(holder, author) };
+}
+
+/** Merges one store's snapshot of the shared Space into another that already holds rows there. */
+export function mergeSnapshot(
+	from: MemoryStore,
+	to: MemoryStore,
+	change: (item: SyncMemorySnapshotItem) => SyncMemorySnapshotItem = (item) => item,
+) {
+	const { items, boundary } = snapshotPage(from, to.deviceId, scope.scope_id);
+	if (items.length !== 1) throw new Error(`Fixture snapshot: ${JSON.stringify(items)}`);
+	const baseline_cursor = "2026-01-02T00:00:00.000Z|baseline-op";
+	const result = mergeBootstrapSnapshot(to.db, from.deviceId, items.map(change), {
+		...boundary,
+		baseline_cursor,
+		scope_id: scope.scope_id,
+		reset_required: true,
+		reason: "initial_bootstrap",
+	});
+	const [cursor] = getReplicationCursor(to.db, from.deviceId, scope.scope_id);
+	if (!result.ok || cursor !== baseline_cursor)
+		throw new Error(`Fixture merge: ${JSON.stringify({ result, cursor })}`);
+	return result;
+}
+
 /** Every item this store would now send the member who has not synced, over ops and a snapshot. */
 export const offeredToNewcomer = (store: MemoryStore) => offered(store, NEWCOMER, scope.scope_id);
 /** The same for the peer with a grant for the author's personal Space. */
@@ -183,6 +217,7 @@ function snapshotPage(
 		generation: boundary.generation,
 		snapshotId: boundary.snapshot_id,
 		baselineCursor: boundary.baseline_cursor,
+		projectMoveEvidence: true,
 	});
 	return { items, boundary };
 }
