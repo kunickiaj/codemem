@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 import type { Database } from "./db.js";
-import { isWithdrawnPolicyIdentity } from "./policy-team-device-eligibility.js";
+import {
+	derivePolicyTeamDeviceEligibility,
+	isWithdrawnPolicyIdentity,
+	type PolicyTeamDeviceEligibilityDevice,
+	type PolicyTeamDeviceEligibilityIdentity,
+} from "./policy-team-device-eligibility.js";
 import {
 	getProjectBoundaryMigrationHold,
 	PROJECT_MOVE_RECIPIENTS_PENDING,
@@ -15,6 +20,7 @@ import {
 	listPendingRecipientPolicyRefreshSteps,
 	listPendingRecipientPolicyRevocationRefreshSteps,
 	listRecipientPolicyDenyOverlays,
+	possibleProjectRecipientIds,
 	pruneRecipientPolicyReconciliationSteps,
 	pruneSupersededRecipientPolicyCapabilitySteps,
 	putRecipientPolicyDenyOverlay,
@@ -28,6 +34,8 @@ import {
 	repositoryIdentitiesByWorkspace,
 } from "./repository-mapping-aliases.js";
 import { SCOPE_MEMBERSHIP_REVOCATION_LIMITATION } from "./scope-membership-semantics.js";
+import { readEffectiveTeamDeviceDecisions } from "./team-recovery-exclusions.js";
+import { readEffectivePolicyTeams } from "./team-recovery-holds.js";
 
 export type RecipientPolicyPeerCapability = "supported" | "unsupported" | "undetermined";
 
@@ -123,6 +131,8 @@ export interface ReconcileRecipientPolicyProjectInput {
 	canonicalProjectIdentity: string;
 	leaseOwner: string;
 	leaseDurationMs?: number;
+	/** Once aborted, the pass sends no further grants. */
+	signal?: AbortSignal;
 }
 
 interface ManagedProjectBoundary {
@@ -159,6 +169,7 @@ const SAFE_RECONCILIATION_ERRORS = new Set([
 	"recipient_policy_exact_mapping_required",
 	"recipient_policy_generation_conflict",
 	"recipient_policy_generation_stale",
+	"recipient_policy_grant_revoked",
 	"recipient_policy_lease_lost",
 	"recipient_policy_owner_identity_required",
 	"recipient_policy_parity_evidence_conflict",
@@ -320,6 +331,9 @@ function mappedProjectsForScope(
  */
 export const RECIPIENT_POLICY_SHARED_SCOPE_CODE = "recipient_policy_shared_scope_boundary";
 
+/** What a grant effect throws when the coordinator revoked this device's access to the Space. */
+export const RECIPIENT_POLICY_GRANT_REVOKED_CODE = "recipient_policy_grant_revoked";
+
 interface BoundaryInputs {
 	repositoryIdentities: ReadonlyMap<string, string>;
 	mappings: Array<{ workspace_identity: string | null; project_pattern: string; scope_id: string }>;
@@ -467,6 +481,14 @@ function hasActiveUserRecipient(db: Database, projectId: string): boolean {
 
 const BOUNDARY_MEMBERSHIP_PENDING = "recipient_policy_boundary_membership_pending";
 
+function desiredDevicesUnchanged(
+	run: RecipientPolicyReconciliationRun,
+	desiredDevicesDigest: string | undefined,
+): boolean {
+	const current = deriveRecipientPolicyEffectiveDevicesFromDatabase(run.db, run.projectId);
+	return current.status === "eligible" && current.desiredDevicesDigest === desiredDevicesDigest;
+}
+
 /**
  * Throws when the recipients derive different devices than the ones the pass verified the
  * boundary's members against. Called inside the transaction that moves memories, so a removal
@@ -476,8 +498,7 @@ function assertDesiredUnchanged(
 	run: RecipientPolicyReconciliationRun,
 	verifiedDigest: string | undefined,
 ): void {
-	const current = deriveRecipientPolicyEffectiveDevicesFromDatabase(run.db, run.projectId);
-	if (current.status !== "eligible" || current.desiredDevicesDigest !== verifiedDigest) {
+	if (!desiredDevicesUnchanged(run, verifiedDigest)) {
 		throw new Error("recipient_policy_generation_stale");
 	}
 }
@@ -1205,6 +1226,7 @@ interface RecipientPolicyReconciliationRun {
 	leaseOwner: string;
 	lease: Lease;
 	effects: RecipientPolicyReconcilerEffects;
+	signal?: AbortSignal;
 	activeGeneration: number;
 	revokedDeviceIds: string[];
 	grantedDeviceIds: string[];
@@ -1309,6 +1331,14 @@ interface GrantEffectInput {
 	grantDeviceIds: string[];
 	passKey: string;
 	desiredIdentityByDeviceId: Map<string, string>;
+	desiredDevicesDigest: string;
+}
+
+interface GrantOutcome {
+	grantedDeviceIds: string[];
+	refusedDeviceIds: string[];
+	/** Approved devices with access now: those that already had it, then those granted here. */
+	memberDeviceIds: string[];
 }
 
 async function capabilityFailure(
@@ -1373,41 +1403,81 @@ async function staleGrantEnrollment(
 	);
 }
 
+async function applyGrantStep(
+	run: RecipientPolicyReconciliationRun,
+	input: GrantEffectInput,
+	deviceId: string,
+): Promise<boolean> {
+	return step(
+		run.db,
+		{
+			projectId: run.projectId,
+			generation: run.activeGeneration,
+			stepKey: `grant:${input.snapshotStateKey}:${deviceId}`,
+			payload: { scopeId: input.scopeId, deviceId, role: "member" },
+			leaseOwner: run.leaseOwner,
+			lease: run.lease,
+			now: run.effects.now,
+		},
+		async (effectId) => {
+			const receipt = await run.effects.grant({
+				effectId,
+				canonicalProjectIdentity: run.projectId,
+				generation: run.activeGeneration,
+				scopeId: input.scopeId,
+				deviceId,
+				role: "member",
+			});
+			validateReceipt(receipt, {
+				effectId,
+				scopeId: input.scopeId,
+				deviceId,
+				status: "active",
+			});
+		},
+	);
+}
+
+function isRevokedGrant(error: unknown): boolean {
+	return error instanceof Error && error.message === RECIPIENT_POLICY_GRANT_REVOKED_CODE;
+}
+
+/**
+ * Grants each device. If a device's access to this Space was revoked, the coordinator
+ * refuses it on every pass, so that refusal must not keep the other devices out. Any other
+ * failure stops the batch. A recipient can be withdrawn while a refused request is in
+ * flight, so after a refusal the batch goes on only while the policy still derives the
+ * same devices. A shutdown also ends the batch, because the store can stay open for a while.
+ */
 async function applyGrantSteps(
 	run: RecipientPolicyReconciliationRun,
 	input: GrantEffectInput,
-): Promise<void> {
+): Promise<GrantOutcome> {
+	const requested = new Set(input.grantDeviceIds);
+	const outcome: GrantOutcome = {
+		grantedDeviceIds: [],
+		refusedDeviceIds: [],
+		memberDeviceIds: input.expectedDeviceIds.filter((deviceId) => !requested.has(deviceId)),
+	};
 	for (const deviceId of input.grantDeviceIds) {
-		const changed = await step(
-			run.db,
-			{
-				projectId: run.projectId,
-				generation: run.activeGeneration,
-				stepKey: `grant:${input.snapshotStateKey}:${deviceId}`,
-				payload: { scopeId: input.scopeId, deviceId, role: "member" },
-				leaseOwner: run.leaseOwner,
-				lease: run.lease,
-				now: run.effects.now,
-			},
-			async (effectId) => {
-				const receipt = await run.effects.grant({
-					effectId,
-					canonicalProjectIdentity: run.projectId,
-					generation: run.activeGeneration,
-					scopeId: input.scopeId,
-					deviceId,
-					role: "member",
-				});
-				validateReceipt(receipt, {
-					effectId,
-					scopeId: input.scopeId,
-					deviceId,
-					status: "active",
-				});
-			},
-		);
-		if (changed) run.grantedDeviceIds.push(deviceId);
+		if (run.signal?.aborted) break;
+		if (
+			outcome.refusedDeviceIds.length > 0 &&
+			!desiredDevicesUnchanged(run, input.desiredDevicesDigest)
+		) {
+			break;
+		}
+		try {
+			const changed = await applyGrantStep(run, input, deviceId);
+			if (changed) run.grantedDeviceIds.push(deviceId);
+			outcome.grantedDeviceIds.push(deviceId);
+			outcome.memberDeviceIds.push(deviceId);
+		} catch (error) {
+			if (!isRevokedGrant(error)) throw error;
+			outcome.refusedDeviceIds.push(deviceId);
+		}
 	}
+	return outcome;
 }
 
 function stageGrantRefresh(run: RecipientPolicyReconciliationRun, input: GrantEffectInput): void {
@@ -1434,28 +1504,27 @@ function stageGrantRefresh(run: RecipientPolicyReconciliationRun, input: GrantEf
 async function checkCapabilitiesAndApplyGrants(
 	run: RecipientPolicyReconciliationRun,
 	input: GrantEffectInput,
-): Promise<RecipientPolicyReconcileResult | null> {
+): Promise<ReconciliationStage<GrantOutcome>> {
 	const capabilityOutcome = await capabilityFailure(run, input);
-	if (capabilityOutcome) return capabilityOutcome;
+	if (capabilityOutcome) return { kind: "complete", result: capabilityOutcome };
 	const staleOutcome = await staleGrantEnrollment(run, input);
-	if (staleOutcome) return staleOutcome;
+	if (staleOutcome) return { kind: "complete", result: staleOutcome };
 	stageGrantRefresh(run, input);
-	await applyGrantSteps(run, input);
-	return null;
+	return { kind: "continue", value: await applyGrantSteps(run, input) };
 }
 
-async function revokeChangedGrantBindings(
+async function changedGrantBindings(
 	run: RecipientPolicyReconciliationRun,
 	input: GrantEffectInput,
-): Promise<RecipientPolicyReconcileResult | null> {
-	if (input.grantDeviceIds.length === 0) return null;
+): Promise<EnrollmentRevocation[]> {
+	if (input.grantDeviceIds.length === 0) return [];
 	const enrollments = boundaryEnrollmentIdentities(
 		await run.effects.listBoundaryEnrollments({
 			canonicalProjectIdentity: run.projectId,
 			scopeId: input.scopeId,
 		}),
 	);
-	const changedBindings: EnrollmentRevocation[] = input.grantDeviceIds.flatMap((deviceId) => {
+	return input.grantDeviceIds.flatMap((deviceId) => {
 		const binding = enrollments.get(deviceId);
 		if (
 			isEnrollmentEnabledForIdentityGrant(binding, input.desiredIdentityByDeviceId.get(deviceId))
@@ -1471,7 +1540,13 @@ async function revokeChangedGrantBindings(
 			},
 		];
 	});
-	if (changedBindings.length === 0) return null;
+}
+
+async function revokeChangedGrantBindings(
+	run: RecipientPolicyReconciliationRun,
+	input: GrantEffectInput,
+	changedBindings: EnrollmentRevocation[],
+): Promise<RecipientPolicyReconcileResult> {
 	await applyEnrollmentRevocations(run.db, {
 		projectId: run.projectId,
 		generation: run.activeGeneration,
@@ -1484,6 +1559,10 @@ async function revokeChangedGrantBindings(
 		lease: run.lease,
 		effects: run.effects,
 	});
+	return staleGrantResult(run);
+}
+
+function staleGrantResult(run: RecipientPolicyReconciliationRun): RecipientPolicyReconcileResult {
 	authority(run, {
 		safeErrorCode: "recipient_policy_generation_stale",
 		now: run.effects.now(),
@@ -1498,12 +1577,127 @@ async function revokeChangedGrantBindings(
 	);
 }
 
+interface GrantRefreshInput extends GrantEffectInput {
+	refusedDeviceIds: string[];
+	memberDeviceIds: string[];
+	revocations: RevocationStep[];
+	replayedRevocationRefresh: boolean;
+}
+
+/** Kept apart by kind, because a person and a Team can have the same id. */
+interface PossibleRecipients {
+	identityIds: string[];
+	teamIds: string[];
+}
+
+type TeamMembership = { teamId: string; identityId: string; status: string };
+
+/**
+ * Whether a device has certainly lost the approval it had through this person. Derivation stops
+ * at anyone's problem, so this reads only what concerns this person and device. Whatever is
+ * unclear about them, or about a Team they are in, counts as still approved.
+ */
+function approvalEnded(
+	db: Database,
+	input: {
+		deviceId: string;
+		identityId: string | undefined;
+		recipients: PossibleRecipients;
+	},
+): boolean {
+	const device = db
+		.prepare(
+			`SELECT identity_id AS identityId, device_id AS deviceId, status,
+			 assignment_version AS assignmentVersion
+			 FROM identity_devices WHERE device_id = ?`,
+		)
+		.get(input.deviceId) as PolicyTeamDeviceEligibilityDevice | undefined;
+	if (!device || device.identityId !== input.identityId) return true;
+	if (device.status === "revoked" || device.status === "removed") return true;
+	if (input.recipients.identityIds.includes(device.identityId)) return false;
+	const memberships = db
+		.prepare(
+			`SELECT team_id AS teamId, identity_id AS identityId, status
+			 FROM policy_team_memberships WHERE identity_id = ?`,
+		)
+		.all(device.identityId) as TeamMembership[];
+	return !memberships.some(
+		(membership) =>
+			input.recipients.teamIds.includes(membership.teamId) &&
+			teamMayApprove(db, membership, device),
+	);
+}
+
+/** Applies the Team's rules to one member's device, whatever state the other members are in. */
+function teamMayApprove(
+	db: Database,
+	membership: TeamMembership,
+	device: PolicyTeamDeviceEligibilityDevice,
+): boolean {
+	const { teamId, identityId } = membership;
+	const team = readEffectivePolicyTeams(db).find((item) => item.team_id === teamId);
+	const eligibility = derivePolicyTeamDeviceEligibility({
+		teamId,
+		mode: team?.device_eligibility_mode ?? "person_all_devices",
+		memberships: [membership],
+		identities: db
+			.prepare(
+				`SELECT actor_id AS identityId, status, merged_into_actor_id AS mergedIntoIdentityId
+				 FROM actors WHERE actor_id = ?`,
+			)
+			.all(identityId) as PolicyTeamDeviceEligibilityIdentity[],
+		devices: [device],
+		decisions: readEffectiveTeamDeviceDecisions(db)
+			.filter((item) => item.team_id === teamId && item.device_id === device.deviceId)
+			.map((item) => ({
+				deviceId: item.device_id,
+				decision: item.decision,
+				assignmentVersion: item.assignment_version,
+			})),
+	});
+	return eligibility.status === "blocked" || eligibility.eligibleDeviceIds.length > 0;
+}
+
+/**
+ * Approval can be withdrawn while this pass waits on the coordinator. The refresh would then
+ * let this device send the Project to a device that lost its approval. Before a refresh, this
+ * denies every such device and returns true, which leaves the refresh for the next pass to run
+ * after it revokes them. While another problem blocks derivation, only the devices whose
+ * approval has certainly ended are denied, because the rest may still be approved.
+ */
+function denyWithdrawnMembers(
+	run: RecipientPolicyReconciliationRun,
+	input: GrantRefreshInput,
+): boolean {
+	if (listPendingRecipientPolicyRefreshSteps(run.db, run.projectId).length === 0) return false;
+	return run.db
+		.transaction(() => {
+			assertLease(run.db, run.projectId, run.leaseOwner, run.effects.now());
+			const current = deriveRecipientPolicyEffectiveDevicesFromDatabase(run.db, run.projectId);
+			const approvedIdentity = new Map(
+				current.devices.map((device) => [device.deviceId, device.identityId]),
+			);
+			const blocked = current.status !== "eligible";
+			const recipients = {
+				identityIds: possibleProjectRecipientIds(run.db, run.projectId, "identity"),
+				teamIds: possibleProjectRecipientIds(run.db, run.projectId, "team"),
+			};
+			const withdrawn = input.memberDeviceIds.filter((deviceId) => {
+				const identityId = input.desiredIdentityByDeviceId.get(deviceId);
+				return blocked
+					? deviceBindingWithdrawn(run.db, deviceId) ||
+							approvalEnded(run.db, { deviceId, identityId, recipients })
+					: approvedIdentity.get(deviceId) !== identityId;
+			});
+			stagePolicyRevocations(run, input.scopeId, withdrawn);
+			return blocked || withdrawn.length > 0;
+		})
+		.immediate();
+}
+
 async function refreshAfterGrantEffects(
 	run: RecipientPolicyReconciliationRun,
-	input: GrantEffectInput & {
-		revocations: RevocationStep[];
-		replayedRevocationRefresh: boolean;
-	},
+	input: GrantRefreshInput,
 ): Promise<void> {
 	const replayedRefresh = await retryPendingRefreshes(run.db, {
 		projectId: run.projectId,
@@ -1532,17 +1726,54 @@ async function refreshAfterGrantEffects(
 	);
 }
 
+function isSnapshotNotFresh(error: unknown): boolean {
+	return error instanceof Error && error.message === "recipient_policy_snapshot_not_fresh";
+}
+
+/**
+ * Checks the new grants and refreshes, unless either one has to wait for the next pass. A
+ * refusal found in this pass is reported even then: a waiting code would leave an active
+ * Project active.
+ */
 async function revalidateGrantsAndRefresh(
 	run: RecipientPolicyReconciliationRun,
-	input: GrantEffectInput & {
-		revocations: RevocationStep[];
-		replayedRevocationRefresh: boolean;
-	},
+	input: GrantRefreshInput,
 ): Promise<RecipientPolicyReconcileResult | null> {
-	const staleOutcome = await revokeChangedGrantBindings(run, input);
-	if (staleOutcome) return staleOutcome;
+	const refused = input.refusedDeviceIds.length > 0;
+	let changedBindings: EnrollmentRevocation[];
+	try {
+		changedBindings = await changedGrantBindings(run, input);
+	} catch (error) {
+		if (!refused || !isSnapshotNotFresh(error)) throw error;
+		denyWithdrawnMembers(run, input);
+		return revokedGrantResult(run);
+	}
+	// Before the revocations, because each of them refreshes too.
+	const refreshMustWait = denyWithdrawnMembers(run, input);
+	if (changedBindings.length > 0) return revokeChangedGrantBindings(run, input, changedBindings);
+	if (refreshMustWait) return refused ? revokedGrantResult(run) : staleGrantResult(run);
 	await refreshAfterGrantEffects(run, input);
-	return null;
+	return refused ? revokedGrantResult(run) : null;
+}
+
+/**
+ * Ends a pass in which the coordinator refused a revoked device. The parity check would
+ * report that device as missing with a code that leaves an active Project active, so this
+ * reports the refusal itself.
+ */
+function revokedGrantResult(run: RecipientPolicyReconciliationRun): RecipientPolicyReconcileResult {
+	authority(run, {
+		safeErrorCode: RECIPIENT_POLICY_GRANT_REVOKED_CODE,
+		now: run.effects.now(),
+	});
+	return result(
+		run.projectId,
+		"needs_attention",
+		run.activeGeneration,
+		RECIPIENT_POLICY_GRANT_REVOKED_CODE,
+		run.revokedDeviceIds,
+		run.grantedDeviceIds,
+	);
 }
 
 interface VerifiedParity {
@@ -1938,13 +2169,7 @@ function staleDesiredResult(
 	run: RecipientPolicyReconciliationRun,
 	initial: InitialReconciliationState,
 ): RecipientPolicyReconcileResult | null {
-	const rederived = deriveRecipientPolicyEffectiveDevicesFromDatabase(run.db, run.projectId);
-	if (
-		rederived.status === "eligible" &&
-		rederived.desiredDevicesDigest === initial.desired.desiredDevicesDigest
-	) {
-		return null;
-	}
+	if (desiredDevicesUnchanged(run, initial.desired.desiredDevicesDigest)) return null;
 	authority(run, {
 		safeErrorCode: "recipient_policy_generation_stale",
 		now: run.effects.now(),
@@ -2107,6 +2332,7 @@ async function prepareGrantEffects(
 				grantDeviceIds: decision.grantDeviceIds,
 				passKey: decision.passKey,
 				desiredIdentityByDeviceId: enrollment.desiredIdentityByDeviceId,
+				desiredDevicesDigest: initial.desired.desiredDevicesDigest,
 			},
 			expectedDigest: decision.expectedDigest,
 			grantEligibleSet: decision.grantEligibleSet,
@@ -2170,10 +2396,13 @@ async function reconcileMembership(
 	const grantStage = await prepareGrantEffects(run, initial);
 	if (grantStage.kind === "complete") return grantStage.result;
 	const prepared = grantStage.value;
-	const grantOutcome = await checkCapabilitiesAndApplyGrants(run, prepared.grantEffectInput);
-	if (grantOutcome) return grantOutcome;
+	const grants = await checkCapabilitiesAndApplyGrants(run, prepared.grantEffectInput);
+	if (grants.kind === "complete") return grants.result;
 	const refreshOutcome = await revalidateGrantsAndRefresh(run, {
 		...prepared.grantEffectInput,
+		grantDeviceIds: grants.value.grantedDeviceIds,
+		refusedDeviceIds: grants.value.refusedDeviceIds,
+		memberDeviceIds: grants.value.memberDeviceIds,
 		revocations: prepared.revocations,
 		replayedRevocationRefresh: initial.replayedRevocationRefresh,
 	});
@@ -2531,6 +2760,7 @@ export async function reconcileRecipientPolicyProject(
 		leaseOwner: input.leaseOwner,
 		lease,
 		effects,
+		signal: input.signal,
 		activeGeneration: getRecipientPolicyAuthorityState(db, projectId)?.generation ?? 0,
 		revokedDeviceIds: [],
 		grantedDeviceIds: [],

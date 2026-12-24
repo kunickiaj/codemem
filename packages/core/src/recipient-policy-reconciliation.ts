@@ -611,6 +611,17 @@ export function activeProjectRecipientIds(
 		.map((row) => row.recipient_id);
 }
 
+/** Recipients of one kind that may still be active. A status that can't be read counts. */
+export function possibleProjectRecipientIds(
+	db: Database,
+	projectIdentity: string,
+	kind: "team" | "identity",
+): string[] {
+	return canonicalProjectRecipientRows(db, projectIdentity)
+		.filter((row) => row.recipient_kind === kind && row.status !== "revoked")
+		.map((row) => row.recipient_id);
+}
+
 export function deriveRecipientPolicyEffectiveDevicesFromDatabase(
 	db: Database,
 	canonicalProjectIdentity: string,
