@@ -75,28 +75,44 @@ export function deactivateLowSignalMemories(
 
 	const rows = db
 		.prepare(
-			`SELECT id, title, body_text
+			`SELECT id, rev, title, body_text
 			 FROM memory_items
 			 WHERE kind IN (${placeholders}) AND active = 1
 			 ORDER BY id DESC
 			 ${limitClause}`,
 		)
-		.all(...params) as Array<{ id: number; title: string | null; body_text: string | null }>;
+		.all(...params) as Array<{
+		id: number;
+		rev: number | null;
+		title: string | null;
+		body_text: string | null;
+	}>;
 
 	const checked = rows.length;
-	const ids = rows
-		.filter((row) => isLowSignalObservation(row.body_text || row.title || ""))
-		.map((row) => Number(row.id));
+	const lowSignal = rows.filter((row) => isLowSignalObservation(row.body_text || row.title || ""));
 
-	if (ids.length === 0 || opts.dryRun === true) {
-		return { checked, deactivated: ids.length };
+	if (lowSignal.length === 0 || opts.dryRun === true) {
+		return { checked, deactivated: lowSignal.length };
 	}
 
 	const now = new Date().toISOString();
+	let deactivated = 0;
 	// Each deactivation is a new revision with its delete op, so peers that hold the memory drop it.
 	db.transaction(() => {
-		for (const memoryId of ids) writeMemoryRevision(db, { memoryId, changes: { active: 0 }, now });
+		for (const { id, rev, title, body_text } of lowSignal) {
+			const written = writeMemoryRevision(db, {
+				memoryId: id,
+				// An import can be active with an old deletion time. Hidden with it, the memory would
+				// look like one the person already forgot.
+				changes: { active: 0, deleted_at: null },
+				// Another process may have forgotten or changed the memory since it was read.
+				expectedRev: rev,
+				expectedValues: { active: 1, title, body_text },
+				now,
+			});
+			if (written) deactivated++;
+		}
 	})();
 
-	return { checked, deactivated: ids.length };
+	return { checked, deactivated };
 }

@@ -17,12 +17,40 @@ export interface DedupNearDuplicatesOptions {
 	dryRun?: boolean;
 }
 
+interface DuplicateRow {
+	id_a: number;
+	conf_a: number;
+	created_a: string;
+	rev_a: number | null;
+	title: string;
+	id_b: number;
+	conf_b: number;
+	created_b: string;
+	rev_b: number | null;
+	title_b: string;
+}
+
+/** Whether the first of a pair is kept: the higher confidence, or on a tie the more recent one. */
+function keepsFirst(row: DuplicateRow): boolean {
+	if (row.conf_a > row.conf_b) return true;
+	if (row.conf_b > row.conf_a) return false;
+	return row.created_a > row.created_b;
+}
+
+/** The duplicate to hide, with the revision and title it was picked by. */
+function duplicateToHide(row: DuplicateRow) {
+	const { id_a, id_b, title } = row;
+	return keepsFirst(row)
+		? { pair: { kept_id: id_a, deactivated_id: id_b, title }, rev: row.rev_b, title: row.title_b }
+		: { pair: { kept_id: id_b, deactivated_id: id_a, title }, rev: row.rev_a, title };
+}
+
 /**
  * Find and deactivate near-duplicate memories: cross-session pairs with
  * identical normalized titles created within a configurable time window.
  *
  * Keeps the higher-confidence member (ties: most recent). Does not delete
- * rows — only sets `active = 0`.
+ * rows: it sets `active = 0` and clears any old deletion time.
  */
 export function dedupNearDuplicateMemories(
 	db: Database,
@@ -37,9 +65,10 @@ export function dedupNearDuplicateMemories(
 	const pairRows = db
 		.prepare(
 			`SELECT
-				a.id AS id_a, a.session_id AS session_a, a.confidence AS conf_a, a.created_at AS created_a,
-				b.id AS id_b, b.session_id AS session_b, b.confidence AS conf_b, b.created_at AS created_b,
-				a.title AS title
+				a.id AS id_a, a.confidence AS conf_a, a.created_at AS created_a,
+				a.rev AS rev_a, a.title AS title,
+				b.id AS id_b, b.confidence AS conf_b, b.created_at AS created_b,
+				b.rev AS rev_b, b.title AS title_b
 			 FROM memory_items a
 			 JOIN memory_items b
 			   ON LOWER(TRIM(a.title)) = LOWER(TRIM(b.title))
@@ -51,53 +80,38 @@ export function dedupNearDuplicateMemories(
 			 ORDER BY a.created_at DESC
 			 ${limitClause}`,
 		)
-		.all(windowSeconds) as Array<{
-		id_a: number;
-		session_a: number;
-		conf_a: number;
-		created_a: string;
-		id_b: number;
-		session_b: number;
-		conf_b: number;
-		created_b: string;
-		title: string;
-	}>;
+		.all(windowSeconds) as DuplicateRow[];
 
 	const checked = pairRows.length;
-	const toDeactivate: number[] = [];
-	const pairs: DedupNearDuplicatesResult["pairs"] = [];
-
+	const duplicates = new Map<number, ReturnType<typeof duplicateToHide>>();
 	for (const row of pairRows) {
-		// Keep higher confidence; on tie, keep the more recent one.
-		let keepId: number;
-		let dropId: number;
-		if (row.conf_a > row.conf_b) {
-			keepId = row.id_a;
-			dropId = row.id_b;
-		} else if (row.conf_b > row.conf_a) {
-			keepId = row.id_b;
-			dropId = row.id_a;
-		} else {
-			// Equal confidence — keep the more recent one
-			keepId = row.created_a > row.created_b ? row.id_a : row.id_b;
-			dropId = keepId === row.id_a ? row.id_b : row.id_a;
-		}
-		if (!toDeactivate.includes(dropId)) {
-			toDeactivate.push(dropId);
-			pairs.push({ kept_id: keepId, deactivated_id: dropId, title: row.title });
-		}
+		const duplicate = duplicateToHide(row);
+		const { deactivated_id } = duplicate.pair;
+		if (!duplicates.has(deactivated_id)) duplicates.set(deactivated_id, duplicate);
 	}
 
-	if (toDeactivate.length === 0 || opts.dryRun === true) {
-		return { checked, deactivated: toDeactivate.length, pairs };
+	if (duplicates.size === 0 || opts.dryRun === true) {
+		const pairs = [...duplicates.values()].map(({ pair }) => pair);
+		return { checked, deactivated: pairs.length, pairs };
 	}
 
 	const now = new Date().toISOString();
+	const pairs: DedupNearDuplicatesResult["pairs"] = [];
 	// Each deactivation is a new revision with its delete op, so peers that hold the memory drop it.
 	db.transaction(() => {
-		for (const memoryId of toDeactivate)
-			writeMemoryRevision(db, { memoryId, changes: { active: 0 }, now });
+		for (const { pair, rev, title } of duplicates.values()) {
+			// The same rules as deactivateLowSignalMemories: no old deletion time stays, and a memory
+			// that another process forgot or changed since it was read is left alone.
+			const written = writeMemoryRevision(db, {
+				memoryId: pair.deactivated_id,
+				changes: { active: 0, deleted_at: null },
+				expectedRev: rev,
+				expectedValues: { active: 1, title },
+				now,
+			});
+			if (written) pairs.push(pair);
+		}
 	})();
 
-	return { checked, deactivated: toDeactivate.length, pairs };
+	return { checked, deactivated: pairs.length, pairs };
 }
