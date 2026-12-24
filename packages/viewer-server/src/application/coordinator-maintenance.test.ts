@@ -7,6 +7,13 @@ import {
 	reconcileRecipientPolicyProjectsOperation,
 } from "./coordinator-maintenance.js";
 
+// Invitations to specific Projects are paused. The tests here that use them cover how they work
+// without the pause, which has its own tests.
+vi.mock("../../../core/src/project-share-policy.js", async (original) => ({
+	...(await original<typeof import("../../../core/src/project-share-policy.js")>()),
+	EXACT_PROJECT_SHARES_PAUSED: false,
+}));
+
 const NOW = "2026-07-22T10:00:00.000Z";
 
 function unusedEffects(): RecipientPolicyReconcilerEffects {

@@ -31,6 +31,13 @@ import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { migrateLegacyImportKeys } from "./sync-replication.js";
 import { initTestSchema } from "./test-utils.js";
 
+// Invitations to specific Projects are paused. The tests here that use them cover how they work
+// without the pause, which has its own tests.
+vi.mock("./project-share-policy.js", async (original) => ({
+	...(await original<typeof import("./project-share-policy.js")>()),
+	EXACT_PROJECT_SHARES_PAUSED: false,
+}));
+
 const createdAt = "2026-07-20T12:00:00.000Z";
 /** Metadata import writes on a memory it adds, including to a session started here. */
 const EXPORTED = '{"source":"export"}';

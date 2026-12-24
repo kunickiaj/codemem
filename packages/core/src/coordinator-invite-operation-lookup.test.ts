@@ -2,6 +2,13 @@ import { describe, expect, it, vi } from "vitest";
 import { createCoordinatorApp } from "./coordinator-api.js";
 import { type Backend, type Store, setupStore } from "./coordinator-auth-store-test-fixtures.js";
 
+// Invitations to specific Projects are paused. The tests here that use them cover how they work
+// without the pause, which has its own tests.
+vi.mock("./project-share-policy.js", async (original) => ({
+	...(await original<typeof import("./project-share-policy.js")>()),
+	EXACT_PROJECT_SHARES_PAUSED: false,
+}));
+
 const GROUP_ID = "lookup-group";
 const OPERATION_ID = `share_${"a".repeat(40)}`;
 const PROJECTS = [

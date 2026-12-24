@@ -24,6 +24,13 @@ import {
 	reconcileConfiguredCoordinatorEnrollment,
 } from "./routes/sync.js";
 
+// Invitations to specific Projects are paused. The tests here that use them cover how they work
+// without the pause, which has its own tests.
+vi.mock("../../core/src/project-share-policy.js", async (original) => ({
+	...(await original<typeof import("../../core/src/project-share-policy.js")>()),
+	EXACT_PROJECT_SHARES_PAUSED: false,
+}));
+
 // These tests cover the plaintext sync protocol, so they run with direct Noise
 // off, as every build did before activation. Noise behavior has its own tests.
 vi.mock("../../core/src/sync-transport-policy.js", async (original) => ({

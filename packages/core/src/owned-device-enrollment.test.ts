@@ -30,6 +30,13 @@ import {
 } from "./shared-owned-device-enrollment-test-harness.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
+// Invitations to specific Projects are paused. The tests here that use them cover how they work
+// without the pause, which has its own tests.
+vi.mock("./project-share-policy.js", async (original) => ({
+	...(await original<typeof import("./project-share-policy.js")>()),
+	EXACT_PROJECT_SHARES_PAUSED: false,
+}));
+
 const forbiddenFetch = vi.fn(async () => {
 	throw new Error("network forbidden");
 });

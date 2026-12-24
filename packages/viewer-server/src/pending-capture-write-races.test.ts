@@ -15,6 +15,13 @@ import * as syncIdentity from "../../core/src/sync-identity.js";
 import { fingerprintPublicKey } from "../../core/src/sync-identity.js";
 import { advanceProjectShareOperation, syncRoutes } from "./routes/sync.js";
 
+// Invitations to specific Projects are paused. The tests here that use them cover how they work
+// without the pause, which has its own tests.
+vi.mock("../../core/src/project-share-policy.js", async (original) => ({
+	...(await original<typeof import("../../core/src/project-share-policy.js")>()),
+	EXACT_PROJECT_SHARES_PAUSED: false,
+}));
+
 const { fixture, rememberScoped, factRows, ledger } = useLocalCaptureFixture();
 const deviceId = "capture-device";
 const actorId = `local:${deviceId}`;

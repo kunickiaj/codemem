@@ -56,6 +56,13 @@ import { managedProjectScopeId, shareProjectSetDigest } from "./share-operation.
 import { verifySignature } from "./sync-auth.js";
 import { ensureDeviceIdentity, fingerprintPublicKey, loadPublicKey } from "./sync-identity.js";
 
+// Invitations to specific Projects are paused. The tests here that use them cover how they work
+// without the pause, which has its own tests.
+vi.mock("./project-share-policy.js", async (original) => ({
+	...(await original<typeof import("./project-share-policy.js")>()),
+	EXACT_PROJECT_SHARES_PAUSED: false,
+}));
+
 /** Invitations here are accepted by a user who confirmed joining the coordinator. */
 const coordinatorImportInviteAction: typeof importInviteAction = (opts) =>
 	importInviteAction({ confirmCoordinatorJoin: true, ...opts });

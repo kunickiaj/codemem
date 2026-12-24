@@ -1,9 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	projectShareLifecycle,
 	SHARE_OPERATION_STALE_AFTER_MS,
 	type ShareOperationLifecycleStepInput,
 } from "./share-operation-lifecycle.js";
+
+// Invitations to specific Projects are paused. The tests here that use them cover how they work
+// without the pause, which has its own tests.
+vi.mock("./project-share-policy.js", async (original) => ({
+	...(await original<typeof import("./project-share-policy.js")>()),
+	EXACT_PROJECT_SHARES_PAUSED: false,
+}));
 
 const now = "2026-07-20T12:20:00.000Z";
 

@@ -6,6 +6,13 @@ import type { RevocationFixture } from "./coordinator-device-revocation-test-har
 import { projectInvite } from "./coordinator-project-revocation-test-harness.js";
 import { recipientInvite } from "./coordinator-recipient-revocation-test-harness.js";
 
+// Invitations to specific Projects are paused. The tests here that use them cover how they work
+// without the pause, which has its own tests.
+vi.mock("./project-share-policy.js", async (original) => ({
+	...(await original<typeof import("./project-share-policy.js")>()),
+	EXACT_PROJECT_SHARES_PAUSED: false,
+}));
+
 const NOW = "2026-10-06T00:00:00.000Z";
 const EXPIRES_AT = "2099-01-01T00:00:00.000Z";
 const ADMIN_SECRET = "disposable-test-credential";
