@@ -6,6 +6,8 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createApp } from "../index.js";
 
+const BOUND_AT = "2026-09-25T00:00:00.000Z";
+
 let dir: string;
 let store: MemoryStore;
 let previousConfig: string | undefined;
@@ -18,7 +20,7 @@ beforeEach(() => {
 	initTestSchema(db);
 	db.close();
 	store = new MemoryStore(dbPath);
-	const now = "2026-09-25T00:00:00.000Z";
+	const now = BOUND_AT;
 	store.db
 		.prepare(
 			`INSERT INTO identity_devices(device_id, identity_id, display_name, status, provenance,
@@ -56,7 +58,7 @@ function savedName(): string {
 		.get() as string;
 }
 
-it("renames an active local Identity device and its paired-peer label without changing ownership", async () => {
+it("renames an active local Identity device and its paired-peer label without changing its ownership or binding time", async () => {
 	store.db
 		.prepare(
 			"INSERT INTO sync_peers(peer_device_id, name, created_at) VALUES ('device-one', 'Old peer', ?)",
@@ -75,10 +77,11 @@ it("renames an active local Identity device and its paired-peer label without ch
 	).toBe("Desk laptop");
 	expect(
 		store.db
-			.prepare("SELECT identity_id FROM identity_devices WHERE device_id = 'device-one'")
-			.pluck()
+			.prepare(
+				"SELECT identity_id, updated_at FROM identity_devices WHERE device_id = 'device-one'",
+			)
 			.get(),
-	).toBe("identity-one");
+	).toEqual({ identity_id: "identity-one", updated_at: BOUND_AT });
 });
 
 it("does not rename revoked or unknown Identity devices", async () => {

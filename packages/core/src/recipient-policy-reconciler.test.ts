@@ -1,10 +1,21 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { wakeRecipientPoliciesForProjectIdentities } from "./device-identity-binding.js";
+import { reconcileCoordinatorEnrollmentSnapshot } from "./coordinator-enrollment-reconciler.js";
+import {
+	commitDeviceIdentityBindings,
+	previewDeviceIdentityBindings,
+	wakeRecipientPoliciesForProjectIdentities,
+} from "./device-identity-binding.js";
+import { assignIdentityDeviceInTransaction } from "./identity-device-assignment.js";
 import { removePairingState } from "./pairing-removal.js";
+import {
+	commitRecipientPolicyEdges,
+	previewRecipientPolicyEdges,
+} from "./recipient-policy-edges.js";
 import {
 	assertLegacyShareGrantAllowed,
 	RECIPIENT_POLICY_GRANT_REVOKED_CODE,
+	type RecipientPolicyBoundaryEnrollment,
 	type RecipientPolicyReconcilerEffects,
 	reconcileRecipientPolicyProject,
 } from "./recipient-policy-reconciler.js";
@@ -19,6 +30,7 @@ import {
 	cacheScope,
 	refreshFixtureScopeMembershipCache,
 } from "./scope-membership-cache-test-fixtures.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { initTestSchema } from "./test-utils.js";
 
 const PROJECT = "https://git.example.invalid/acme/reconciled.git";
@@ -2940,6 +2952,650 @@ describe("recipient-policy reconciler when its caller shuts down", () => {
 		expect(getRecipientPolicyAuthorityState(f.db, PROJECT)?.authorityState).toBe("active");
 	});
 });
+
+const BLOCKED = {
+	status: "needs_attention",
+	safeErrorCode: "recipient_policy_desired_state_invalid",
+	grantedDeviceIds: [],
+};
+
+describe("recipient-policy reconciler when the owner removes a person while blocked", () => {
+	it.each<[string, (db: Db) => void]>([
+		[
+			"before the removal",
+			(db) => {
+				ownerChange(db, 1, ["add", "identity-pending"]);
+				ownerChange(db, 2, ["remove", "identity-b"]);
+			},
+		],
+		[
+			"in the same change as the removal",
+			(db) => ownerChange(db, 1, ["remove", "identity-b"], ["add", "identity-pending"]),
+		],
+		[
+			"after the removal",
+			(db) => {
+				ownerChange(db, 1, ["remove", "identity-b"]);
+				ownerChange(db, 2, ["add", "identity-pending"]);
+			},
+		],
+	])(
+		"revokes only that person's devices when a pending person is added %s",
+		async (_name, change) => {
+			// Arrange: device-c's person and device-unbound were never approved, but nobody removed them.
+			const f = sharedWithPersonB();
+			insertBinding(f.db, "device-b2", "identity-b");
+			enroll(f.effects, "device-b2", "identity-b");
+			const others = ["device-c", "device-keep", "device-unbound"];
+			for (const deviceId of ["device-b2", ...others]) f.members.add(deviceId);
+			change(f.db);
+
+			// Act
+			const first = await reconcileRefused(f.db, f.effects);
+			const second = await reconcileRefused(f.db, f.effects);
+
+			// Assert
+			expect(first).toMatchObject({ ...BLOCKED, revokedDeviceIds: ["device-b", "device-b2"] });
+			expect(second).toMatchObject({ ...BLOCKED, revokedDeviceIds: [] });
+			expect([...f.members].toSorted()).toEqual(others);
+			expect(deniedDevices(f.db)).toEqual(["device-b", "device-b2"]);
+			expect(f.effects.grant).not.toHaveBeenCalled();
+			expect(getRecipientPolicyAuthorityState(f.db, PROJECT)?.safeErrorCode).toBe(
+				BLOCKED.safeErrorCode,
+			);
+		},
+	);
+
+	it("revokes the person's device when a pending person is added during the pass", async () => {
+		const f = sharedWithPersonB();
+		ownerChange(f.db, 1, ["remove", "identity-b"]);
+		duringSnapshot(f.effects, () => ownerChange(f.db, 2, ["add", "identity-pending"]));
+
+		const outcome = await reconcileRefused(f.db, f.effects);
+
+		expect(outcome).toMatchObject({ revokedDeviceIds: ["device-b"], grantedDeviceIds: [] });
+		expect([...f.members]).toEqual(["device-keep"]);
+	});
+
+	it("revokes the person's device and grants the rest when nobody is pending", async () => {
+		const f = sharedWithPersonB();
+		ownerChange(f.db, 1, ["remove", "identity-b"]);
+
+		const outcome = await reconcileRefused(f.db, f.effects);
+
+		expect(outcome).toMatchObject({
+			safeErrorCode: null,
+			revokedDeviceIds: ["device-b"],
+			grantedDeviceIds: ["device-new"],
+		});
+		expect([...f.members].toSorted()).toEqual(["device-keep", "device-new"]);
+	});
+
+	it.each([
+		["in Devices", bindInDevices],
+		["at the coordinator", adoptMove],
+	])("revokes a device that moved to the person %s before the removal", async (_name, move) => {
+		const f = sharedWithPersonB();
+		f.members.add("device-c");
+		enroll(f.effects, "device-c", "identity-b");
+		move(f.db, 1, "device-c", "identity-b");
+		ownerChange(f.db, 2, ["remove", "identity-b"], ["add", "identity-pending"]);
+
+		const outcome = await reconcileRefused(f.db, f.effects);
+
+		expect(outcome).toMatchObject({ ...BLOCKED, revokedDeviceIds: ["device-b", "device-c"] });
+		expect([...f.members]).toEqual(["device-keep"]);
+	});
+});
+
+describe("recipient-policy reconciler when a blocked device may still be approved", () => {
+	it.each<[string, (db: Db) => void]>([
+		["the person was not removed", () => undefined],
+		[
+			"the person was added back",
+			(db) => {
+				ownerChange(db, 1, ["remove", "identity-b"]);
+				ownerChange(db, 2, ["add", "identity-b"]);
+			},
+		],
+		[
+			"the person's recipient status is unknown",
+			(db) => {
+				ownerChange(db, 1, ["remove", "identity-b"]);
+				setRecipientStatus(db, "identity-b", "unknown");
+			},
+		],
+		[
+			"the person's row was revoked by something else",
+			(db) =>
+				db
+					.prepare(
+						`UPDATE project_recipients SET status = 'revoked', provenance = 'review_resolution',
+						 updated_at = ? WHERE recipient_id = 'identity-b'`,
+					)
+					.run(minutesIn(1)),
+		],
+		[
+			"the owner removed a Team with the person's id",
+			(db) => {
+				db.prepare("DELETE FROM project_recipients WHERE recipient_id = 'identity-b'").run();
+				insertTeamRecipient(db, "identity-b", ["identity-a"]);
+				ownerChange(db, 1, ["remove", "identity-b", "team"]);
+			},
+		],
+		[
+			"a Team still approves it",
+			(db) => {
+				insertTeamRecipient(db, "team-b", ["identity-b"]);
+				ownerChange(db, 1, ["remove", "identity-b"]);
+			},
+		],
+		[
+			"its Team's recipient status is unknown",
+			(db) => {
+				insertTeamRecipient(db, "team-b", ["identity-b"]);
+				ownerChange(db, 1, ["remove", "identity-b"]);
+				setRecipientStatus(db, "team-b", "unknown");
+			},
+		],
+		[
+			"its membership in the Team is unclear",
+			(db) => {
+				insertTeamRecipient(db, "team-b", ["identity-b"]);
+				ownerChange(db, 1, ["remove", "identity-b"]);
+				db.prepare("UPDATE policy_team_memberships SET status = 'unknown'").run();
+			},
+		],
+		[
+			"it moved to an approved person",
+			(db) => {
+				ownerChange(db, 1, ["remove", "identity-b"]);
+				bindInDevices(db, 2, "device-b", "identity-a");
+			},
+		],
+		[
+			"it moved to someone who was never a recipient",
+			(db) => {
+				ownerChange(db, 1, ["remove", "identity-b"]);
+				bindInDevices(db, 2, "device-b", "identity-c");
+			},
+		],
+		[
+			"its binding no longer exists",
+			(db) => {
+				ownerChange(db, 1, ["remove", "identity-b"]);
+				db.prepare("DELETE FROM identity_devices WHERE device_id = 'device-b'").run();
+			},
+		],
+		[
+			"its binding had already ended",
+			(db) => {
+				db.prepare(
+					"UPDATE identity_devices SET status = 'removed' WHERE device_id = 'device-b'",
+				).run();
+				ownerChange(db, 1, ["remove", "identity-b"]);
+			},
+		],
+	])("keeps the device's access when %s", async (_name, change) => {
+		// Arrange
+		const f = sharedWithPersonB();
+		ownerChange(f.db, 0, ["add", "identity-pending"]);
+		change(f.db);
+
+		// Act and assert
+		await expectNothingRevoked(f, ["device-b", "device-keep"]);
+	});
+
+	it("keeps the device's access when the owner adds the person back during the pass", async () => {
+		const f = sharedWithPersonB();
+		ownerChange(f.db, 1, ["remove", "identity-b"], ["add", "identity-pending"]);
+		duringSnapshot(f.effects, () => ownerChange(f.db, 2, ["add", "identity-b"]));
+
+		await expectNothingRevoked(f, ["device-b", "device-keep"]);
+	});
+});
+
+describe("recipient-policy reconciler when a device joined the removed person later", () => {
+	it.each<[string, (db: Db) => void]>([
+		["was first bound to them after it", (db) => insertBinding(db, "device-late", "identity-b", 3)],
+		[
+			"moved to them after it",
+			(db) => {
+				insertBinding(db, "device-late", "identity-c");
+				bindInDevices(db, 3, "device-late", "identity-b");
+			},
+		],
+		[
+			"moved to them at the coordinator after it",
+			(db) => {
+				insertBinding(db, "device-late", "identity-c");
+				adoptMove(db, 3, "device-late", "identity-b");
+			},
+		],
+		[
+			"left them before it and came back after it",
+			(db) => {
+				insertBinding(db, "device-late", "identity-b", -1);
+				bindInDevices(db, 0, "device-late", "identity-c");
+				bindInDevices(db, 3, "device-late", "identity-b");
+			},
+		],
+		[
+			"was removed and bound to them again after it",
+			(db) => {
+				insertBinding(db, "device-late", "identity-b");
+				removeDevice(db, 2, "device-late");
+				bindInDevices(db, 3, "device-late", "identity-b");
+				expect(storedBinding(db, "device-late")).toMatchObject({
+					created_at: minutesIn(0),
+					assignment_version: 0,
+				});
+			},
+		],
+		[
+			"had moved to them before it, then was removed and bound to them again",
+			(db) => {
+				insertBinding(db, "device-late", "identity-c");
+				bindInDevices(db, 0, "device-late", "identity-b");
+				removeDevice(db, 2, "device-late");
+				bindInDevices(db, 3, "device-late", "identity-b");
+				expect(storedBinding(db, "device-late")).toMatchObject({
+					created_at: minutesIn(0),
+					assignment_version: 1,
+				});
+			},
+		],
+		[
+			"was bound to them again at the moment of it",
+			(db) => {
+				insertBinding(db, "device-late", "identity-b");
+				removeDevice(db, 0, "device-late");
+				bindInDevices(db, 1, "device-late", "identity-b");
+			},
+		],
+		[
+			"has a binding with no readable time",
+			(db) => {
+				insertBinding(db, "device-late", "identity-b");
+				db.prepare(
+					"UPDATE identity_devices SET updated_at = '' WHERE device_id = 'device-late'",
+				).run();
+			},
+		],
+	])("doesn't treat the removal as covering a device that %s", async (_name, bind) => {
+		// Arrange: the coordinator still lists a device that belongs to the removed person only now.
+		const f = sharedWithPersonB();
+		f.members.delete("device-b");
+		f.members.add("device-late");
+		enroll(f.effects, "device-late", "identity-b");
+		ownerChange(f.db, 1, ["remove", "identity-b"], ["add", "identity-pending"]);
+		bind(f.db);
+
+		// Act and assert
+		await expectNothingRevoked(f, ["device-keep", "device-late"]);
+	});
+
+	it("revokes a device that was removed and bound to them again before the removal", async () => {
+		const f = sharedWithPersonB();
+		removeDevice(f.db, 1, "device-b");
+		bindInDevices(f.db, 2, "device-b", "identity-b");
+		ownerChange(f.db, 3, ["remove", "identity-b"], ["add", "identity-pending"]);
+
+		const outcome = await reconcileRefused(f.db, f.effects);
+
+		expect(outcome).toMatchObject({ ...BLOCKED, revokedDeviceIds: ["device-b"] });
+		expect([...f.members]).toEqual(["device-keep"]);
+	});
+
+	it("keeps waiting for a device bound to them again after the removal and then renamed", async () => {
+		// Arrange
+		const f = sharedWithPersonB();
+		ownerChange(f.db, 1, ["remove", "identity-b"], ["add", "identity-pending"]);
+		removeDevice(f.db, 2, "device-b");
+		await checkEnrollment(f.db, 3, "device-b", "identity-b", "Bound again");
+		await checkEnrollment(f.db, 4, "device-b", "identity-b", "Renamed");
+		expect(storedBinding(f.db, "device-b")).toMatchObject({
+			display_name: "Renamed",
+			status: "active",
+			assignment_version: 0,
+			created_at: minutesIn(0),
+		});
+
+		// Act and assert
+		await expectNothingRevoked(f, ["device-b", "device-keep"]);
+	});
+});
+
+describe("recipient-policy reconciler when the coordinator must confirm a removed person's device", () => {
+	it.each<[string, (listed: Enrollments) => Enrollments]>([
+		["moved it to an approved person", (listed) => relist(listed, { identityId: "identity-a" })],
+		["moved it to someone else", (listed) => relist(listed, { identityId: "identity-c" })],
+		["lists it without a person", (listed) => relist(listed, { identityId: null })],
+		["disabled it", (listed) => relist(listed, { enabled: false })],
+		["no longer lists it", (listed) => listed.filter((item) => item.deviceId !== "device-b")],
+		["lists it twice", (listed) => [...listed, enrollment("device-b", "identity-b")]],
+		[
+			"can't be read",
+			() => {
+				throw new Error("recipient_policy_snapshot_not_fresh");
+			},
+		],
+	])("keeps the device's access when the coordinator %s", async (_name, change) => {
+		const f = sharedWithPersonB();
+		ownerChange(f.db, 1, ["remove", "identity-b"], ["add", "identity-pending"]);
+		onListing(f.effects, change);
+
+		await expectNothingRevoked(f, ["device-b", "device-keep"]);
+	});
+
+	it("revokes only the device that is still theirs at the coordinator", async () => {
+		const f = sharedWithPersonB();
+		insertBinding(f.db, "device-b2", "identity-b");
+		f.members.add("device-b2");
+		enroll(f.effects, "device-b2", "identity-a");
+		ownerChange(f.db, 1, ["remove", "identity-b"], ["add", "identity-pending"]);
+
+		const outcome = await reconcileRefused(f.db, f.effects);
+
+		expect(outcome).toMatchObject({ ...BLOCKED, revokedDeviceIds: ["device-b"] });
+		expect([...f.members].toSorted()).toEqual(["device-b2", "device-keep"]);
+		expect(deniedDevices(f.db)).toEqual(["device-b"]);
+	});
+
+	it("still revokes a deactivated person's device when enrollments can't be read", async () => {
+		// Arrange
+		const f = sharedWithPersonB();
+		f.members.add("device-c");
+		f.db.prepare("UPDATE actors SET status = 'deactivated' WHERE actor_id = 'identity-c'").run();
+		ownerChange(f.db, 1, ["remove", "identity-b"], ["add", "identity-pending"]);
+		let readable = false;
+		onListing(f.effects, (listed) => {
+			if (!readable) throw new Error("recipient_policy_snapshot_not_fresh");
+			return listed;
+		});
+
+		// Act
+		const unread = await reconcileRefused(f.db, f.effects);
+		readable = true;
+		const read = await reconcileRefused(f.db, f.effects);
+
+		// Assert
+		expect(unread).toMatchObject({ ...BLOCKED, revokedDeviceIds: ["device-c"] });
+		expect(read).toMatchObject({ ...BLOCKED, revokedDeviceIds: ["device-b"] });
+		expect([...f.members]).toEqual(["device-keep"]);
+	});
+
+	it("reads enrollments once for this Space however many devices are removed", async () => {
+		const f = sharedWithPersonB();
+		for (const deviceId of ["device-b2", "device-b3"]) {
+			insertBinding(f.db, deviceId, "identity-b");
+			f.members.add(deviceId);
+			enroll(f.effects, deviceId, "identity-b");
+		}
+		ownerChange(f.db, 1, ["remove", "identity-b"], ["add", "identity-pending"]);
+
+		const outcome = await reconcileRefused(f.db, f.effects);
+
+		expect(outcome.revokedDeviceIds).toEqual(["device-b", "device-b2", "device-b3"]);
+		expect(f.listings.mock.calls).toEqual([
+			[{ canonicalProjectIdentity: PROJECT, scopeId: SCOPE }],
+		]);
+
+		// Act and assert: with no removed device left on the Project, there is nothing to confirm.
+		await reconcileRefused(f.db, f.effects);
+		expect(f.listings).toHaveBeenCalledOnce();
+	});
+
+	it("reads no enrollments for a deactivated person's device", async () => {
+		const f = sharedWithPersonB();
+		ownerChange(f.db, 0, ["add", "identity-pending"]);
+		f.db.prepare("UPDATE actors SET status = 'deactivated' WHERE actor_id = 'identity-b'").run();
+
+		const outcome = await reconcileRefused(f.db, f.effects);
+
+		expect(outcome).toMatchObject({ ...BLOCKED, revokedDeviceIds: ["device-b"] });
+		expect(f.listings).not.toHaveBeenCalled();
+	});
+
+	it.each<[string, (db: Db) => void]>([
+		["the owner adds the person back", (db) => ownerChange(db, 2, ["add", "identity-b"])],
+		["the device moves", (db) => bindInDevices(db, 2, "device-b", "identity-c")],
+		[
+			"the device moves to another person whom the owner removes",
+			(db) => {
+				ownerChange(db, 2, ["add", "identity-c"]);
+				bindInDevices(db, 3, "device-b", "identity-c");
+				ownerChange(db, 4, ["remove", "identity-c"]);
+			},
+		],
+		[
+			"the device is removed and bound to the person again",
+			(db) => {
+				removeDevice(db, 2, "device-b");
+				bindInDevices(db, 3, "device-b", "identity-b");
+			},
+		],
+		[
+			"an approved Team gains the person",
+			(db) => insertTeamRecipient(db, "team-b", ["identity-b"]),
+		],
+	])("keeps the device's access when %s during the enrollment read", async (_name, change) => {
+		const f = sharedWithPersonB();
+		ownerChange(f.db, 1, ["remove", "identity-b"], ["add", "identity-pending"]);
+		onListing(f.effects, (listed) => {
+			change(f.db);
+			return listed;
+		});
+
+		await expectNothingRevoked(f, ["device-b", "device-keep"]);
+	});
+});
+
+type Enrollments = RecipientPolicyBoundaryEnrollment[];
+
+/** The listing with what the coordinator now holds for device-b. */
+function relist(
+	listed: Enrollments,
+	changes: Partial<RecipientPolicyBoundaryEnrollment>,
+): Enrollments {
+	return listed.map((item) => (item.deviceId === "device-b" ? { ...item, ...changes } : item));
+}
+
+function onListing(
+	effects: RecipientPolicyReconcilerEffects,
+	change: (listed: Enrollments) => Enrollments,
+): void {
+	const enrolled = effects.listBoundaryEnrollments;
+	effects.listBoundaryEnrollments = async (input) => change(await enrolled(input));
+}
+
+/** One blocked pass that leaves the coordinator and the local denials alone. */
+async function expectNothingRevoked(
+	f: ReturnType<typeof sharedWithPersonB>,
+	members: string[],
+): Promise<void> {
+	const outcome = await reconcileRefused(f.db, f.effects);
+
+	expect(outcome).toMatchObject({ ...BLOCKED, revokedDeviceIds: [] });
+	expect(f.effects.revoke).not.toHaveBeenCalled();
+	expect([...f.members].toSorted()).toEqual(members);
+	expect(deniedDevices(f.db)).toEqual([]);
+}
+
+/**
+ * A Project shared with identity-a and identity-b, whose devices have access and are enrolled
+ * as theirs. identity-c and identity-pending are known people who don't receive it.
+ */
+function sharedWithPersonB() {
+	const db = new Database(":memory:");
+	opened.push(db);
+	initTestSchema(db);
+	insertPolicyGraph(db);
+	insertDirectRecipient(db, "identity-b", "device-b");
+	const now = minutesIn(0);
+	const insertPerson = db.prepare(
+		`INSERT INTO actors(actor_id, display_name, is_local, status, created_at, updated_at)
+		 VALUES (?, ?, 0, ?, ?, ?)`,
+	);
+	insertPerson.run("identity-c", "identity-c", "active", now, now);
+	insertPerson.run("identity-pending", "identity-pending", "pending", now, now);
+	insertBinding(db, "device-c", "identity-c");
+	const f = harness(["device-b", "device-keep"]);
+	const listings = vi.mocked(f.effects.listBoundaryEnrollments);
+	enroll(f.effects, "device-b", "identity-b");
+	return { db, ...f, listings };
+}
+
+function minutesIn(minutes: number): string {
+	return new Date(BASE_TIME + minutes * 60_000).toISOString();
+}
+
+function insertBinding(db: Db, deviceId: string, identityId: string, minute = 0): void {
+	db.prepare(
+		`INSERT INTO identity_devices(
+		 device_id, identity_id, display_name, status, provenance, revision, migration_state,
+		 idempotency_key, created_at, updated_at
+		 ) VALUES (?, ?, ?, 'active', 'test', '1', 'native', ?, ?, ?)`,
+	).run(deviceId, identityId, deviceId, `device:${deviceId}`, minutesIn(minute), minutesIn(minute));
+}
+
+/** Changes recipients through the review and commit the owner uses. */
+function ownerChange(
+	db: Db,
+	minute: number,
+	...changes: Array<[action: "add" | "remove", recipientId: string, kind?: "identity" | "team"]>
+): void {
+	const request = {
+		version: 1,
+		changes: changes.map(([action, id, kind]) => ({
+			canonicalProjectIdentity: PROJECT,
+			recipient:
+				kind === "team"
+					? { recipientKind: "team", teamId: id }
+					: { recipientKind: "identity", identityId: id },
+			action,
+		})),
+	};
+	const { reviewedPolicyDigest } = previewRecipientPolicyEdges(db, request);
+	const committed = commitRecipientPolicyEdges(
+		db,
+		{ ...request, reviewedPolicyDigest },
+		{ now: () => minutesIn(minute) },
+	);
+	expect(committed.status).toBe("applied");
+}
+
+function atMinute<T>(minute: number, work: () => T): T {
+	vi.useFakeTimers({ toFake: ["Date"], now: BASE_TIME + minute * 60_000 });
+	try {
+		return work();
+	} finally {
+		vi.useRealTimers();
+	}
+}
+
+/** Pairs the device if needed and binds it through the review and confirmation in Devices. */
+function bindInDevices(db: Db, minute: number, deviceId: string, identityId: string): void {
+	const inventory = {
+		localDeviceId: "device-keep",
+		coordinator: { availability: "available" as const, safeErrorCode: null, enrollments: [] },
+	};
+	const request = {
+		bindings: [{ deviceId, targetIdentityId: identityId, confirmed: true, allowRebind: true }],
+	};
+	const committed = atMinute(minute, () => {
+		db.prepare(
+			`INSERT OR IGNORE INTO sync_peers(peer_device_id, name, public_key, pinned_fingerprint, created_at)
+			 VALUES (?, ?, ?, ?, ?)`,
+		).run(
+			deviceId,
+			deviceId,
+			`pk-${deviceId}`,
+			fingerprintPublicKey(`pk-${deviceId}`),
+			minutesIn(minute),
+		);
+		const { reviewedInventoryDigest } = previewDeviceIdentityBindings(db, inventory, request);
+		return commitDeviceIdentityBindings(
+			db,
+			{ localActorId: "identity-a", localDeviceId: "device-keep" },
+			inventory,
+			{ ...request, reviewedInventoryDigest },
+		);
+	});
+	expect(committed).toMatchObject({ status: "applied", writeCount: 1 });
+	expect(storedBinding(db, deviceId)).toMatchObject({
+		identity_id: identityId,
+		status: "active",
+		updated_at: minutesIn(minute),
+	});
+}
+
+/** Moves a device as the enrollment check does for a coordinator rebind, which records no review. */
+function adoptMove(db: Db, minute: number, deviceId: string, identityId: string): void {
+	const before = db
+		.prepare(
+			`SELECT identity_id AS identityId, assignment_version AS assignmentVersion
+			 FROM identity_devices WHERE device_id = ?`,
+		)
+		.get(deviceId) as { identityId: string; assignmentVersion: number };
+	const moved = db.transaction(() =>
+		assignIdentityDeviceInTransaction(db, {
+			deviceId,
+			targetIdentityId: identityId,
+			expectation: { kind: "existing", ...before },
+			now: minutesIn(minute),
+		}),
+	)();
+	expect(moved.changed).toBe(true);
+}
+
+/** One enrollment check that finds the device listed for this person under this name. */
+async function checkEnrollment(
+	db: Db,
+	minute: number,
+	deviceId: string,
+	identityId: string,
+	displayName: string,
+): Promise<void> {
+	const checked = await reconcileCoordinatorEnrollmentSnapshot(db, {
+		coordinatorId: "coord",
+		groupId: "group",
+		now: minutesIn(minute),
+		consumedTeamInvites: [],
+		enrollments: [
+			{
+				group_id: "group",
+				device_id: deviceId,
+				public_key: `pk-${deviceId}`,
+				fingerprint: `fp-${deviceId}`,
+				identity_id: identityId,
+				display_name: displayName,
+				enabled: 1,
+				created_at: minutesIn(minute),
+			},
+		],
+	});
+	expect(checked.issues).toEqual([]);
+}
+
+/** Removes a device as its owner does, which ends its binding but keeps the row. */
+function removeDevice(db: Db, minute: number, deviceId: string): void {
+	const input = { localDeviceId: "device-keep", reason: "local", deviceIds: [deviceId] } as const;
+	atMinute(minute, () => removePairingState(db, input));
+	expect(storedBinding(db, deviceId)).toMatchObject({ status: "removed" });
+}
+
+function storedBinding(db: Db, deviceId: string): unknown {
+	return db.prepare("SELECT * FROM identity_devices WHERE device_id = ?").get(deviceId);
+}
+
+function duringSnapshot(effects: RecipientPolicyReconcilerEffects, work: () => void): void {
+	const snapshot = effects.snapshot;
+	effects.snapshot = async (input) => {
+		work();
+		return snapshot(input);
+	};
+}
 
 function revokeBinding(db: Db, deviceId: string): void {
 	db.prepare("UPDATE identity_devices SET status = 'revoked' WHERE device_id = ?").run(deviceId);

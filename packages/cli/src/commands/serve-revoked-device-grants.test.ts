@@ -3,9 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	BetterSqliteCoordinatorStore,
+	commitRecipientPolicyEdges,
 	connect,
 	coordinatorRevokeScopeMembershipAction,
 	MemoryStore,
+	previewRecipientPolicyEdges,
 } from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createCoordinatorApp } from "../../../core/src/coordinator-api.js";
@@ -21,6 +23,7 @@ import {
 	advancePendingProjectSharesOperation,
 	reconcileRecipientPolicyProjectsOperation,
 } from "../../../viewer-server/src/application/coordinator-maintenance.js";
+import { deviceRenameRoutes } from "../../../viewer-server/src/routes/device-rename.js";
 import {
 	advanceProjectShareOperation,
 	convertLegacyPairingAssignmentsOperation,
@@ -62,6 +65,8 @@ const maintenance: Parameters<typeof runServeCoordinatorMaintenance>[1] = {
 
 let directory: string;
 let duringRefusal: () => void;
+/** How many of the coordinator's next device listings fail. */
+let failedDeviceListings: number;
 const cleanups: (() => unknown)[] = [];
 
 /** Saves the coordinator settings that every maintenance run reads. */
@@ -86,6 +91,7 @@ beforeEach(() => {
 	const keysDir = join(directory, "keys");
 	mkdirSync(keysDir);
 	duringRefusal = () => undefined;
+	failedDeviceListings = 0;
 	writeCoordinatorConfig();
 	vi.stubEnv("CODEMEM_CONFIG", join(directory, "config.json"));
 	vi.stubEnv("CODEMEM_KEYS_DIR", keysDir);
@@ -113,7 +119,12 @@ async function startCoordinator(people: Person[]) {
 	});
 	vi.stubGlobal("fetch", async (...args: Parameters<typeof fetch>) => {
 		const request = new Request(...args);
-		if (new URL(request.url).origin !== ORIGIN) throw new Error("peer_unreachable");
+		const url = new URL(request.url);
+		if (url.origin !== ORIGIN) throw new Error("peer_unreachable");
+		if (request.method === "GET" && url.pathname === "/v1/admin/devices" && failedDeviceListings) {
+			failedDeviceListings -= 1;
+			return Response.json({ error: "unavailable" }, { status: 503 });
+		}
 		const response = await app.request(request);
 		if (response.status === 409) duringRefusal();
 		return response;
@@ -226,6 +237,73 @@ async function setup(deviceIds: DeviceIds) {
 			store.db
 				.prepare("UPDATE project_recipients SET status = 'revoked' WHERE recipient_id = ?")
 				.run(`identity-${role}`);
+		},
+		/** The owner's reviewed change: takes one person off and adds one who hasn't joined yet. */
+		replaceWithPendingPerson(role: Role) {
+			const at = new Date().toISOString();
+			store.db
+				.prepare(
+					`INSERT INTO actors(actor_id, display_name, is_local, status, created_at, updated_at)
+					 VALUES ('identity-pending', 'Pending', 0, 'pending', ?, ?)`,
+				)
+				.run(at, at);
+			const change = (action: "add" | "remove", identityId: string) => ({
+				canonicalProjectIdentity: PROJECT,
+				recipient: { recipientKind: "identity", identityId },
+				action,
+			});
+			const request = {
+				version: 1,
+				changes: [change("remove", `identity-${role}`), change("add", "identity-pending")],
+			};
+			const { reviewedPolicyDigest } = previewRecipientPolicyEdges(store.db, request);
+			const committed = commitRecipientPolicyEdges(store.db, { ...request, reviewedPolicyDigest });
+			expect(committed.status).toBe("applied");
+		},
+		/**
+		 * Moves a person's device to someone else at the coordinator, as a finished rebind leaves it.
+		 * A rebind writes a device's first ownership record, and this one was enrolled with a record.
+		 */
+		rebindAtCoordinator(role: Role, target: Role) {
+			coordinator.db.exec("DROP TRIGGER coordinator_device_ownership_immutable_update");
+			for (const table of ["enrolled_devices", "coordinator_device_ownership_bindings"]) {
+				const moved = coordinator.db
+					.prepare(`UPDATE ${table} SET identity_id = ? WHERE device_id = ?`)
+					.run(`identity-${target}`, deviceIds[role]);
+				expect(moved.changes).toBe(1);
+			}
+		},
+		/** Drops the seeded binding, so the next enrollment check binds the device itself. */
+		unbind(role: Role) {
+			const dropped = store.db
+				.prepare("DELETE FROM identity_devices WHERE device_id = ?")
+				.run(deviceIds[role]);
+			expect(dropped.changes).toBe(1);
+		},
+		async renameInDevices(role: Role, name: string) {
+			const path = `/api/sync/recipient-policy/v1/devices/${deviceIds[role]}/rename`;
+			const response = await deviceRenameRoutes(() => store).request(path, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ display_name: name }),
+			});
+			expect(response.status).toBe(200);
+		},
+		async renameAtCoordinator(role: Role, name: string) {
+			expect(await coordinator.renameDevice(GROUP, deviceIds[role], name)).toBe(true);
+		},
+		nameOf(role: Role) {
+			return store.db
+				.prepare("SELECT display_name FROM identity_devices WHERE device_id = ?")
+				.pluck()
+				.get(deviceIds[role]);
+		},
+		/** Who this device's own records say has the person's device. */
+		holderOf(role: Role) {
+			return store.db
+				.prepare("SELECT identity_id FROM identity_devices WHERE device_id = ?")
+				.pluck()
+				.get(deviceIds[role]);
 		},
 		/** One timer run, late enough that the retry delay after the last one has passed. */
 		async runTimer(signal?: AbortSignal) {
@@ -397,4 +475,100 @@ it("grants nothing more when the Viewer starts shutting down during a refusal", 
 	// Act and assert: the next start grants the device.
 	await f.runTimer(new AbortController().signal);
 	expect(await f.access()).toMatchObject({ newcomer: "active@1" });
+});
+
+const BLOCKED = {
+	authority_state: "rolled_back",
+	safe_error_code: "recipient_policy_desired_state_invalid",
+};
+
+/** Everyone but `revoked` has the Project, until the owner removes `member` and adds a pending person. */
+async function setupRemovalWhileBlocked() {
+	const f = await setup(REVOKED_FIRST);
+	f.unbind("member");
+	for (const role of ["owner", "member", "newcomer"] as const) f.approve(role);
+	for (let run = 0; run < 3; run += 1) await f.runTimer();
+	expect(f.project()).toEqual({ authority_state: "active", safe_error_code: null });
+	f.replaceWithPendingPerson("member");
+	return f;
+}
+
+it("revokes a removed person's device while a pending person blocks the Project", async () => {
+	// Arrange
+	const f = await setupRemovalWhileBlocked();
+
+	// Act and assert: the first run revokes only that device, and later runs keep the blocker.
+	for (let run = 0; run < 3; run += 1) {
+		await f.runTimer();
+		expect(await f.access()).toEqual({
+			owner: "active@1",
+			newcomer: "active@1",
+			member: "revoked@2",
+		});
+		expect(f.sendsTo()).toEqual(["newcomer", "owner"]);
+		expect(f.project()).toEqual(BLOCKED);
+	}
+});
+
+it.each([
+	["in Devices", "renameInDevices"],
+	["at the coordinator", "renameAtCoordinator"],
+] as const)(
+	"revokes a removed person's device that was renamed %s after the removal",
+	async (_name, rename) => {
+		const f = await setupRemovalWhileBlocked();
+		vi.setSystemTime(Date.now() + 1_000);
+		await f[rename]("member", "Travel laptop");
+
+		await f.runTimer();
+
+		expect(f.nameOf("member")).toBe("Travel laptop");
+		expect(await f.access()).toEqual({
+			owner: "active@1",
+			newcomer: "active@1",
+			member: "revoked@2",
+		});
+		expect(f.project()).toEqual(BLOCKED);
+	},
+);
+
+const EVERYONE = { owner: "active@1", newcomer: "active@1", member: "active@1" };
+
+it("keeps a removed person's former device that the coordinator already moved", async () => {
+	// Arrange: the device now belongs to an approved person, but this device hasn't learned that.
+	const f = await setupRemovalWhileBlocked();
+	f.rebindAtCoordinator("member", "newcomer");
+
+	// Act and assert: the enrollment check fails, and the policies still run after it.
+	failedDeviceListings = 1;
+	await expect(f.runTimer()).rejects.toThrow("coordinator enrollment maintenance failed");
+	expect(failedDeviceListings).toBe(0);
+	expect(f.holderOf("member")).toBe("identity-member");
+	expect(await f.access()).toEqual(EVERYONE);
+	expect(f.denied()).toEqual([]);
+	expect(f.project()).toEqual(BLOCKED);
+
+	// Act and assert: the next check succeeds and moves the device here too.
+	await f.runTimer();
+	expect(f.holderOf("member")).toBe("identity-newcomer");
+	expect(await f.access()).toEqual(EVERYONE);
+	expect(f.sendsTo()).toEqual(["member", "newcomer", "owner"]);
+	expect(f.project()).toEqual(BLOCKED);
+});
+
+it("waits to revoke a removed person's device until the coordinator lists devices again", async () => {
+	const f = await setupRemovalWhileBlocked();
+
+	// Act and assert: both the enrollment check and the policies fail to read the listing.
+	failedDeviceListings = 2;
+	await expect(f.runTimer()).rejects.toThrow("coordinator enrollment maintenance failed");
+	expect(failedDeviceListings).toBe(0);
+	expect(await f.access()).toEqual(EVERYONE);
+	expect(f.denied()).toEqual([]);
+	expect(f.project()).toEqual(BLOCKED);
+
+	// Act and assert
+	await f.runTimer();
+	expect(await f.access()).toEqual({ ...EVERYONE, member: "revoked@2" });
+	expect(f.project()).toEqual(BLOCKED);
 });

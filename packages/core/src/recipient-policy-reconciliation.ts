@@ -622,6 +622,27 @@ export function possibleProjectRecipientIds(
 		.map((row) => row.recipient_id);
 }
 
+/**
+ * People the owner removed from a Project, and when. Only the reviewed owner change leaves a
+ * direct row revoked with this provenance, and it does that only to an active row. A person
+ * merge or a row revoked any other way doesn't count.
+ */
+export function ownerRemovedProjectIdentities(
+	db: Database,
+	projectIdentity: string,
+): Map<string, string> {
+	return new Map(
+		canonicalProjectRecipientRows(db, projectIdentity)
+			.filter(
+				(row) =>
+					row.recipient_kind === "identity" &&
+					row.status === "revoked" &&
+					row.provenance === "user",
+			)
+			.map((row) => [row.recipient_id, row.updated_at]),
+	);
+}
+
 export function deriveRecipientPolicyEffectiveDevicesFromDatabase(
 	db: Database,
 	canonicalProjectIdentity: string,

@@ -21,6 +21,7 @@ import {
 	listPendingRecipientPolicyRefreshSteps,
 	listPendingRecipientPolicyRevocationRefreshSteps,
 	listRecipientPolicyDenyOverlays,
+	ownerRemovedProjectIdentities,
 	possibleProjectRecipientIds,
 	pruneRecipientPolicyReconciliationSteps,
 	pruneSupersededRecipientPolicyCapabilitySteps,
@@ -1591,6 +1592,13 @@ interface PossibleRecipients {
 	teamIds: string[];
 }
 
+function possibleRecipients(db: Database, projectId: string): PossibleRecipients {
+	return {
+		identityIds: possibleProjectRecipientIds(db, projectId, "identity"),
+		teamIds: possibleProjectRecipientIds(db, projectId, "team"),
+	};
+}
+
 type TeamMembership = { teamId: string; identityId: string; status: string };
 
 /**
@@ -1679,10 +1687,7 @@ function denyWithdrawnMembers(
 				current.devices.map((device) => [device.deviceId, device.identityId]),
 			);
 			const blocked = current.status !== "eligible";
-			const recipients = {
-				identityIds: possibleProjectRecipientIds(run.db, run.projectId, "identity"),
-				teamIds: possibleProjectRecipientIds(run.db, run.projectId, "team"),
-			};
+			const recipients = possibleRecipients(run.db, run.projectId);
 			const withdrawn = input.memberDeviceIds.filter((deviceId) => {
 				const identityId = input.desiredIdentityByDeviceId.get(deviceId);
 				return blocked
@@ -1999,20 +2004,107 @@ function deviceBindingWithdrawn(db: Database, deviceId: string): boolean {
 }
 
 /**
+ * Active bindings and when each was last written. Binding, moving, removing and bringing back a
+ * device all set `updated_at`, and renaming it doesn't. A device brought back for the same person
+ * keeps its `created_at` and assignment version, so those can't show that it was gone in between.
+ */
+const ACTIVE_BINDING_SQL = `SELECT device_id AS deviceId, identity_id AS identityId,
+	updated_at AS updatedAt FROM identity_devices WHERE status = 'active'`;
+
+type ActiveBinding = { deviceId: string; identityId: string; updatedAt: string };
+
+/** The person each device belongs to. */
+type DevicePeople = ReadonlyMap<string, string>;
+
+/**
+ * Devices the owner took off this Project by removing their person. The current binding must be
+ * older than the removal, because who holds a device now doesn't show whose approval ended. The
+ * device must also have no other approval left, and anything unclear counts as one. A device
+ * that doesn't qualify is left for full derivation to decide.
+ */
+function ownerRemovedDevices(db: Database, projectId: string): DevicePeople {
+	const removals = ownerRemovedProjectIdentities(db, projectId);
+	if (removals.size === 0) return new Map();
+	const recipients = possibleRecipients(db, projectId);
+	const bindings = db.prepare(ACTIVE_BINDING_SQL).all() as ActiveBinding[];
+	return new Map(
+		bindings
+			.filter(({ deviceId, identityId, updatedAt }) => {
+				// An unknown or unreadable time parses to NaN, which never compares as earlier.
+				const boundBeforeRemoval =
+					Date.parse(updatedAt) < Date.parse(removals.get(identityId) ?? "");
+				return boundBeforeRemoval && approvalEnded(db, { deviceId, identityId, recipients });
+			})
+			.map(({ deviceId, identityId }) => [deviceId, identityId]),
+	);
+}
+
+/**
+ * The devices that the coordinator lists right now as the same person's. It can have moved one
+ * to an approved person before this device learned of it, for example when the last enrollment
+ * check failed. One listing covers every device, and without a usable one none is confirmed.
+ * The blocker is still reported, and a later pass asks again.
+ */
+async function confirmedByCoordinator(
+	run: RecipientPolicyReconciliationRun,
+	scopeId: string,
+	devices: DevicePeople,
+): Promise<DevicePeople> {
+	if (devices.size === 0) return devices;
+	try {
+		const enrollments = boundaryEnrollmentIdentities(
+			await run.effects.listBoundaryEnrollments({
+				canonicalProjectIdentity: run.projectId,
+				scopeId,
+			}),
+		);
+		return new Map(
+			[...devices].filter(([deviceId, identityId]) =>
+				isEnrollmentEnabledForIdentityGrant(enrollments.get(deviceId), identityId),
+			),
+		);
+	} catch {
+		return new Map();
+	}
+}
+
+interface WithdrawnDeviceInput {
+	scopeId: string;
+	/** Devices of people the owner removed, each confirmed by the coordinator in this pass. */
+	ownerRemovedDevices: DevicePeople;
+}
+
+/** Whether the owner's removal still covers the device, for the person the coordinator confirmed. */
+function ownerRemovalStands(
+	run: RecipientPolicyReconciliationRun,
+	confirmed: DevicePeople,
+	deviceId: string,
+): boolean {
+	const identityId = confirmed.get(deviceId);
+	return (
+		identityId !== undefined &&
+		ownerRemovedDevices(run.db, run.projectId).get(deviceId) === identityId
+	);
+}
+
+/**
  * Stages a deny overlay for a device only if this worker still holds the lease and
- * the device is still bound to a withdrawn Identity, all in one transaction, so a
- * binding change or another worker's takeover can't slip in between.
+ * the device is still withdrawn, all in one transaction, so a binding or recipient
+ * change or another worker's takeover can't slip in between.
  */
 function denyIfStillWithdrawn(
 	run: RecipientPolicyReconciliationRun,
-	scopeId: string,
+	input: WithdrawnDeviceInput,
 	deviceId: string,
 ): boolean {
 	return run.db
 		.transaction(() => {
 			assertLease(run.db, run.projectId, run.leaseOwner, run.effects.now());
-			if (!deviceBindingWithdrawn(run.db, deviceId)) return false;
-			stagePolicyRevocations(run, scopeId, [deviceId]);
+			const withdrawn =
+				deviceBindingWithdrawn(run.db, deviceId) ||
+				ownerRemovalStands(run, input.ownerRemovedDevices, deviceId);
+			if (!withdrawn) return false;
+			stagePolicyRevocations(run, input.scopeId, [deviceId]);
 			return true;
 		})
 		.immediate();
@@ -2023,7 +2115,7 @@ function isLeaseLost(error: unknown): boolean {
 }
 
 /**
- * Revokes withdrawn devices one at a time. A binding can change while this pass
+ * Revokes withdrawn devices one at a time. Policy can change while this pass
  * waits on the coordinator, so each device is checked again immediately before
  * its deny overlay is staged; staging and starting the revoke run without yielding.
  * After a failed revoke, the remaining withdrawn devices are still denied locally,
@@ -2032,12 +2124,12 @@ function isLeaseLost(error: unknown): boolean {
  */
 async function revokeWithdrawnDevices(
 	run: RecipientPolicyReconciliationRun,
-	input: { scopeId: string; snapshotStateKey: string; candidateDeviceIds: string[] },
+	input: WithdrawnDeviceInput & { snapshotStateKey: string; candidateDeviceIds: string[] },
 ): Promise<void> {
 	let revokeError: unknown = null;
 	let refreshError: unknown = null;
 	for (const deviceId of input.candidateDeviceIds) {
-		if (!denyIfStillWithdrawn(run, input.scopeId, deviceId) || revokeError) continue;
+		if (!denyIfStillWithdrawn(run, input, deviceId) || revokeError) continue;
 		try {
 			const error = await applyPolicyRevocation(run, {
 				scopeId: input.scopeId,
@@ -2064,8 +2156,9 @@ async function revokeWithdrawnDevices(
 
 /**
  * Full derivation is blocked, so nothing is granted and the blocker is reported.
- * Deactivating or merging a person still revokes their devices here (ADR 0007
- * Decision 6) instead of waiting for the unrelated blocker to be repaired.
+ * Deactivating or merging a person (ADR 0007 Decision 6), or removing them from the
+ * Project, still revokes their devices here instead of waiting for the unrelated
+ * blocker to be repaired.
  */
 async function blockedDerivationResult(
 	run: RecipientPolicyReconciliationRun,
@@ -2076,17 +2169,27 @@ async function blockedDerivationResult(
 		safeErrorCode: "recipient_policy_desired_state_invalid",
 		now: run.effects.now(),
 	});
-	if (hasWithdrawnBinding(run.db)) {
+	const ownerRemoved = ownerRemovedDevices(run.db, run.projectId);
+	if (ownerRemoved.size > 0 || hasWithdrawnBinding(run.db)) {
 		const snapshot = await run.effects.snapshot({
 			canonicalProjectIdentity: run.projectId,
 			scopeId: managedBoundary.scopeId,
 		});
+		const candidateDeviceIds = activeSnapshotDevices(snapshot, managedBoundary.scopeId, startedAt);
+		const ownerRemovedMembers = new Map(
+			[...ownerRemoved].filter(([deviceId]) => candidateDeviceIds.includes(deviceId)),
+		);
 		await revokeWithdrawnDevices(run, {
 			scopeId: managedBoundary.scopeId,
 			snapshotStateKey: digest("recipient-policy-snapshot-state-v1", {
 				fingerprint: snapshot.fingerprint,
 			}),
-			candidateDeviceIds: activeSnapshotDevices(snapshot, managedBoundary.scopeId, startedAt),
+			candidateDeviceIds,
+			ownerRemovedDevices: await confirmedByCoordinator(
+				run,
+				managedBoundary.scopeId,
+				ownerRemovedMembers,
+			),
 		});
 	}
 	return result(

@@ -13,6 +13,9 @@ import { deriveRecipientPolicyEffectiveDevicesFromDatabase } from "./recipient-p
 import { claimRecipientPolicyPublicationMutation } from "./recipient-policy-team-metadata.js";
 
 const NOW = "2026-07-26T00:00:00.000Z";
+const LATER = "2026-07-26T01:00:00.000Z";
+const DEVICE_NAMES_AND_BINDING_TIMES =
+	"SELECT device_id, display_name, updated_at FROM identity_devices ORDER BY device_id";
 
 /**
  * Each check here read the group's removals successfully, and the group has
@@ -847,13 +850,11 @@ describe("reconcileCoordinatorEnrollmentSnapshot", () => {
 
 		await reconcileCoordinatorEnrollmentSnapshot(db, input);
 		input.enrollments[0].display_name = "Renamed device";
-		await reconcileCoordinatorEnrollmentSnapshot(db, input);
+		await reconcileCoordinatorEnrollmentSnapshot(db, { ...input, now: LATER });
 
-		expect(
-			db.prepare("SELECT device_id, display_name FROM identity_devices ORDER BY device_id").all(),
-		).toEqual([
-			{ device_id: "device-coordinator", display_name: "Renamed device" },
-			{ device_id: "device-local", display_name: "My custom name" },
+		expect(db.prepare(DEVICE_NAMES_AND_BINDING_TIMES).all()).toEqual([
+			{ device_id: "device-coordinator", display_name: "Renamed device", updated_at: NOW },
+			{ device_id: "device-local", display_name: "My custom name", updated_at: NOW },
 		]);
 
 		await reconcileCoordinatorEnrollmentSnapshot(db, {
