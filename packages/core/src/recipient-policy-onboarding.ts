@@ -1196,18 +1196,36 @@ function applyReviewedTeamInviteDecision(
 	return result.changes;
 }
 
+const directProjectRecipientMetadata = (
+	invitationId: string,
+	projectId: string,
+	revisionIdentity: unknown,
+) =>
+	relationshipMetadata("project-recipient", revisionIdentity, [
+		"direct_project",
+		invitationId,
+		"project",
+		projectId,
+	]);
+
+/**
+ * The key on the recipient row that accepting this invitation wrote for this Project. It still
+ * says which invitation added the person when the invitation's own name for the Project doesn't.
+ */
+export const directProjectRecipientKey = (invitationId: string, projectId: string): string =>
+	directProjectRecipientMetadata(invitationId, projectId, null).idempotencyKey;
+
 function projectRow(
 	request: NormalizedRequest & { journey: "direct_project" },
 	projectId: string,
 	now: string,
 ): IntentRow {
 	const identity = [request.journey, request.binding, projectId];
-	const metadata = relationshipMetadata("project-recipient", identity, [
-		request.journey,
+	const metadata = directProjectRecipientMetadata(
 		request.binding.invitationId,
-		"project",
 		projectId,
-	]);
+		identity,
+	);
 	const values = baseValues({
 		provenance: "exact_project_invite",
 		revision: metadata.revision,

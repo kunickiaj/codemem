@@ -10,6 +10,7 @@ import {
 	getProjectBoundaryMigrationHold,
 	PROJECT_MOVE_RECIPIENTS_PENDING,
 } from "./project-boundary-migration-hold.js";
+import { pausedShareRecipientIds } from "./project-share-pause.js";
 import { isStrictRecipientPolicyId } from "./recipient-policy-identifiers.js";
 import {
 	clearRecipientPolicyDenyOverlay,
@@ -2257,6 +2258,7 @@ interface GrantDecision {
 function decideGrantEffects(
 	initial: InitialReconciliationState,
 	enrollment: EnrollmentReconciliationState,
+	pausedShareRecipients: ReadonlySet<string>,
 ): GrantDecision {
 	const grantEligibleDeviceIds = initial.desired.devices
 		.filter((device) =>
@@ -2264,6 +2266,12 @@ function decideGrantEffects(
 				enrollment.enrollmentIdentities.get(device.deviceId),
 				device.identityId,
 			),
+		)
+		// A device that already has access is left out too: it counts below, as a current member.
+		.filter(
+			(device) =>
+				!pausedShareRecipients.has(device.identityId) ||
+				device.sources.some((source) => source.kind === "team_membership"),
 		)
 		.map((device) => device.deviceId)
 		.toSorted();
@@ -2295,7 +2303,11 @@ async function prepareGrantEffects(
 	const enrollmentStage = await reconcileEnrollmentState(run, initial);
 	if (enrollmentStage.kind === "complete") return enrollmentStage;
 	const enrollment = enrollmentStage.value;
-	const decision = decideGrantEffects(initial, enrollment);
+	const decision = decideGrantEffects(
+		initial,
+		enrollment,
+		pausedShareRecipientIds(run.db, run.projectId),
+	);
 	fenceGrantPreparation(run, {
 		scopeId: initial.managedBoundary.scopeId,
 		expectedDigest: decision.expectedDigest,

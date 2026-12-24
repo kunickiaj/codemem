@@ -1273,6 +1273,11 @@ export {
 	listProjectScopeWithdrawals,
 	withdrawProjectScope,
 } from "./project-scope-withdrawal.js";
+export {
+	EXACT_PROJECT_SHARES_PAUSED,
+	PROJECT_SHARES_PAUSED_REFUSAL,
+	ProjectSharesPausedError,
+} from "./project-share-policy.js";
 export { approvedRemoteForm, PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
 export { refreshRequestedProjectSpaces } from "./project-space-sync-refresh.js";
 export {

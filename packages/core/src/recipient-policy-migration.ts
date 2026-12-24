@@ -223,6 +223,21 @@ function projectRecipientRow(input: {
 	};
 }
 
+/** The keys that this and earlier versions put on the row of a person added by a saved review. */
+export function reviewedRecipientKeys(
+	projectId: string,
+	identityId: string,
+	reviewFingerprint: string,
+): string[] {
+	const { idempotencyKey, releasedV1Metadata } = relationshipMetadata(
+		"project-recipient",
+		[projectId, "identity", identityId],
+		"review_resolution",
+		reviewFingerprint,
+	);
+	return [idempotencyKey, releasedV1Metadata.idempotencyKey];
+}
+
 function identityDeviceRow(input: {
 	deviceId: string;
 	identityId: string;
