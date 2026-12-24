@@ -69,6 +69,7 @@ import {
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
 import {
 	arrivalRefusal,
+	copyAwaitsFirstRecord,
 	copySendRefusal,
 	followsProjectRecords,
 	loadProjectSpaceRules,
@@ -3176,7 +3177,9 @@ function storedCopyRefusal(
 /**
  * With a coordinator, a copy's content goes out in a Space only where its Project's record puts
  * it (ADR 0009 Decision 4). Unconfirmed records hold the op for a later pass instead of skipping
- * it. A deletion carries no content and goes as before.
+ * it. So does a Project with no record yet, because skipping would lose a change queued before the
+ * upgrade that needs records: the record that later admits it writes no new op for a copy already
+ * in its Space. A deletion carries no content and goes as before.
  */
 function projectSpaceCopyRefusal(
 	db: Database,
@@ -3189,7 +3192,7 @@ function projectSpaceCopyRefusal(
 	return {
 		reason: "scope_filter",
 		scope_id: copy.scopeId,
-		projectMoveHeld: refusal === "unconfirmed",
+		projectMoveHeld: refusal === "unconfirmed" || copyAwaitsFirstRecord(db, projectSpaces, copy),
 	};
 }
 

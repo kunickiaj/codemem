@@ -20,7 +20,12 @@ import {
 	refreshProjectSpaceCache,
 } from "./project-space-cache.js";
 import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
-import { applyProjectSpaceRemovals, PROJECT_SPACE_RECHECK_ERROR } from "./project-space-send.js";
+import {
+	applyProjectSpaceRemovals,
+	copySendRefusal,
+	loadProjectSpaceRules,
+	PROJECT_SPACE_RECHECK_ERROR,
+} from "./project-space-send.js";
 import {
 	refreshProjectSpacesForSync,
 	refreshRequestedProjectSpaces,
@@ -276,6 +281,130 @@ describe("the send rule in a coordinator Space", () => {
 		const ops = Object.values(seedCopies());
 		useConfig({});
 		expect(sendable(ops)).toEqual(ops.map((op) => op.entity_id));
+	});
+});
+
+describe("a copy whose Project has never had a record", () => {
+	const orchard = { project: "orchard", origin: LOCAL, chosen: true };
+	/** What the send filter does with these ops: the keys it sends and the ops it holds. */
+	const decide = (ops: ReplicationOp[]) => {
+		const held: string[] = [];
+		return { sent: sendable(ops, held), held };
+	};
+	const entered = (project: string, scopeId: string, revision: number) => ({
+		revision,
+		project_name: project,
+		left_scope_id: null,
+		entered_scope_id: scopeId,
+	});
+
+	it("waits for the first record while a deletion and another Project go out", async () => {
+		const waiting = memory("key:waiting", orchard);
+		const other = memory("key:other", { project: "garden", origin: LOCAL, chosen: true });
+		const deletion: ReplicationOp = {
+			...upsertOp("key:deleted", "orchard", LOCAL),
+			op_type: "delete",
+			payload_json: null,
+		};
+		await recordProjects(RECORDS);
+		const ops = [waiting, deletion, other];
+		expect(decide(ops)).toEqual({
+			sent: ["key:deleted", "key:other"],
+			held: [waiting.op_id],
+		});
+
+		await recordProjects({ ...RECORDS, orchard: SPACE_A }, [entered("orchard", SPACE_A, 1)]);
+		expect(decide(ops)).toEqual({ sent: ["key:waiting", "key:deleted", "key:other"], held: [] });
+	});
+
+	it("reads as unrecorded to callers other than the send filter", async () => {
+		memory("key:waiting", orchard);
+		await recordProjects(RECORDS);
+		const memoryId = db.prepare("SELECT id FROM memory_items").pluck().get() as number;
+		const refusal = copySendRefusal(db, loadProjectSpaceRules(db), { memoryId, scopeId: SPACE_A });
+		expect(refusal).toBe("unrecorded");
+	});
+
+	it("is not held once a change took the Project out of its Space", async () => {
+		const op = memory("key:removed", orchard);
+		await recordProjects({ ...RECORDS, orchard: SPACE_A }, [entered("orchard", SPACE_A, 1)]);
+		await recordProjects(RECORDS, [
+			{ revision: 2, project_name: "orchard", left_scope_id: SPACE_A },
+		]);
+		expect(decide([op])).toEqual({ sent: [], held: [] });
+	});
+
+	it("is not held when this device reads the first record and its removal together", async () => {
+		const op = memory("key:removed", orchard);
+		await recordProjects(RECORDS, [
+			entered("orchard", SPACE_A, 1),
+			{ revision: 2, project_name: "orchard", left_scope_id: SPACE_A },
+		]);
+		expect(decide([op])).toEqual({ sent: [], held: [] });
+	});
+
+	it("is not held when the first record names another Space", async () => {
+		const op = memory("key:elsewhere", orchard);
+		await recordProjects({ ...RECORDS, orchard: SPACE_B }, [entered("orchard", SPACE_B, 1)]);
+		expect(decide([op])).toEqual({ sent: [], held: [] });
+	});
+
+	it("is not held when the first record does not approve where the copy came from", async () => {
+		const op = memory("key:unapproved", {
+			project: "orchard",
+			origin: LOCAL,
+			identity: "https://example.test/team/orchard.git",
+		});
+		await recordProjects({ ...RECORDS, orchard: SPACE_A }, [entered("orchard", SPACE_A, 1)]);
+		expect(decide([op])).toEqual({ sent: [], held: [] });
+	});
+
+	it("is not held when its groups put the Project in different Spaces", async () => {
+		const op = memory("key:disputed", orchard);
+		useConfig({ sync_coordinator_url: COORDINATOR, sync_coordinator_groups: [GROUP, "group-2"] });
+		await recordProjects({ orchard: SPACE_A });
+		await confirmTestProjectSpaces(db, {
+			coordinatorUrl: COORDINATOR,
+			groupId: "group-2",
+			records: { orchard: SPACE_B },
+		});
+		expect(decide([op])).toEqual({ sent: [], held: [] });
+	});
+
+	it("is not held after a removal read by a release candidate that kept no refile notices", async () => {
+		const op = memory("key:removed", orchard);
+		await recordProjects(RECORDS, [
+			{ revision: 1, project_name: "orchard", left_scope_id: SPACE_A },
+		]);
+		db.prepare("DELETE FROM project_space_refiles").run();
+		expect(decide([op])).toEqual({ sent: [], held: [] });
+	});
+
+	it("is not held when its Project was recorded in a Space this device has left", async () => {
+		const op = memory("key:elsewhere", orchard);
+		await recordProjects(RECORDS, [entered("orchard", SPACE_B, 1)]);
+		expect(decide([op])).toEqual({ sent: [], held: [] });
+	});
+
+	it("is held while only its session's Project is recorded in its Space", async () => {
+		const op = memory("key:two-names", orchard);
+		db.prepare("UPDATE sessions SET project = 'garden'").run();
+		await recordProjects(RECORDS);
+		expect(decide([op])).toEqual({ sent: [], held: [op.op_id] });
+	});
+
+	it("is not held when its session's Project is recorded elsewhere", async () => {
+		const op = memory("key:two-names", orchard);
+		db.prepare("UPDATE sessions SET project = 'meadow'").run();
+		await recordProjects(RECORDS);
+		expect(decide([op])).toEqual({ sent: [], held: [] });
+	});
+
+	it("is left out of a snapshot, which other Projects still get", async () => {
+		memory("key:waiting", orchard);
+		memory("key:other", { project: "garden", origin: LOCAL, chosen: true });
+		await recordProjects(RECORDS);
+		expect(snapshotKeys()).toEqual(["key:other"]);
 	});
 });
 

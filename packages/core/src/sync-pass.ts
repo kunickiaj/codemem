@@ -2921,8 +2921,8 @@ interface PushedDefaultOps {
 /**
  * How far a push that held back paused scopes has scanned past its acknowledged
  * cursor, per store and peer. From `from` through `through`, the peer has
- * acknowledged every op outside `held`, so a later pass resends only the held
- * scopes' ops in that range and scans on past it. Without it, a held op at the
+ * acknowledged every op outside `held` and `heldOps`, so a later pass decides
+ * only those again in that range and scans on past it. Without it, a held op at the
  * front of a full page would keep later pages, and other Projects' ops, from
  * ever being sent. It lives in memory: after a restart the range is sent once
  * more, and the peer applies it again without effect.
@@ -2931,6 +2931,7 @@ interface HeldPushScan {
 	from: string | null;
 	through: string;
 	held: ReadonlySet<string>;
+	/** Ops the peer didn't acknowledge, including refused ones, which its filter may allow later. */
 	heldOps?: ReadonlySet<string>;
 }
 const heldScansByPath = new Map<string, Map<string, HeldPushScan>>();
@@ -3029,6 +3030,8 @@ function pushBatches(ops: ReplicationOp[], push: PushRequest, first: boolean) {
 
 interface PushedDefaultPage {
 	window: ReplicationOp[];
+	/** The ops in the window that no earlier scan had finished with. */
+	decided: string[];
 	/** Where the next page starts. */
 	cursor: string | null;
 	/** How far this page may acknowledge when nothing in it is held. */
@@ -3070,20 +3073,25 @@ async function pushDefaultPage(
 			),
 		},
 	);
-	const { scanned } = page;
+	const undecided = (op: ReplicationOp) => shouldAttemptScannedOp(op, page.scanned, push.selected);
 	// Ops the peer acknowledged on an earlier pass are not sent again.
-	const attempted = withoutOpsPeerAlreadyHolds(context, peer, allowedOps).filter((op) =>
-		shouldAttemptScannedOp(op, scanned, push.selected),
-	);
+	const attempted = withoutOpsPeerAlreadyHolds(context, peer, allowedOps).filter(undecided);
 	// An idle sender still verifies the signed POST path without claiming any transfer.
 	await pushHoldingPausedScopes(push, pushBatches(attempted, push, page.first), page.held);
 	return {
 		window,
+		decided: window.filter(undecided).map((op) => op.op_id),
 		cursor,
 		end: filteredCursor ?? cursor,
 		full: window.length >= context.limit,
 		skipped,
 	};
+}
+
+function withoutAcknowledged(opIds: string[], acknowledged: ReplicationOp[]): Set<string> {
+	const rest = new Set(opIds);
+	for (const op of acknowledged) rest.delete(op.op_id);
+	return rest;
 }
 
 function shouldAttemptScannedOp(
@@ -3149,6 +3157,7 @@ async function pushDefaultScope(
 	};
 	const push = defaultPushRequest(context, peer, outboundOps, onProjectMoveHeld);
 	const held = new Set<string>();
+	const decided: string[] = [];
 	let skippedOutbound: FilterReplicationSkipped | null | undefined;
 	let opsSkipped = 0;
 	let from = lastAcked;
@@ -3164,6 +3173,7 @@ async function pushDefaultScope(
 			onProjectMoveHeld,
 		});
 		const hasHeld = held.size > 0 || heldMoves.size > 0;
+		decided.push(...page.decided);
 		skippedOutbound ??= page.skipped;
 		opsSkipped += page.skipped?.skipped_count ?? 0;
 		// Once an op is held, the acknowledgement stays before it.
@@ -3184,7 +3194,7 @@ async function pushDefaultScope(
 		from: nextLastAcked,
 		through: nextLastAcked !== ackCursor ? null : scanEnd,
 		held: context.directPost ? held : new Set([...held, ...heldMoves.values()]),
-		heldOps: context.directPost ? new Set(heldMoves.keys()) : undefined,
+		heldOps: ackStopped ? withoutAcknowledged(decided, outboundOps) : undefined,
 	});
 	return { outboundOps, skippedOutbound, opsSkipped, lastAcked: nextLastAcked };
 }
