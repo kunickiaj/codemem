@@ -68,6 +68,8 @@ function explicitPairingRefusal(peer: PeerLike): UiPeerTrustSummary | null {
 }
 
 const FIX_ADDRESS = "Fix address";
+const HTTPS_ADDRESS_HELP =
+	"Direct sync can't use the saved https:// address. Use the other device's http:// sync address or a relay available to both devices. Sync is encrypted either way.";
 
 /** What each direct sync refusal means for the person, and what to do. Matches `codemem sync doctor`. */
 const DIRECT_SYNC_REFUSAL_SUMMARIES: Record<DirectSyncRefusal, UiPeerTrustSummary> = {
@@ -80,9 +82,9 @@ const DIRECT_SYNC_REFUSAL_SUMMARIES: Record<DirectSyncRefusal, UiPeerTrustSummar
 	},
 	legacy_not_allowed: {
 		state: "needs-review",
-		badgeLabel: "Needs update",
+		badgeLabel: "Encrypted sync failed",
 		description:
-			"The other device doesn't offer encrypted sync, so this device won't sync with it directly. Update codemem on the other device. Until then, it can sync only through a relay.",
+			"The devices couldn't open an encrypted connection. Check that both devices run the latest codemem. If they do, check the saved address and network connection.",
 		isWarning: true,
 	},
 	noise_required: {
@@ -102,15 +104,13 @@ const DIRECT_SYNC_REFUSAL_SUMMARIES: Record<DirectSyncRefusal, UiPeerTrustSummar
 	https_not_allowed: {
 		state: "needs-review",
 		badgeLabel: FIX_ADDRESS,
-		description:
-			"A saved address for the other device uses https://, and encrypted sync needs its http:// address. Pair again using the http:// address, or turn on sync_allow_legacy_plaintext to keep syncing over HTTPS.",
+		description: HTTPS_ADDRESS_HELP,
 		isWarning: true,
 	},
 	noise_required_https: {
 		state: "needs-review",
 		badgeLabel: FIX_ADDRESS,
-		description:
-			"A saved address for the other device uses https://, and this device syncs with it only over an encrypted connection, which needs its http:// address. Pair again using the http:// address, or sync through a relay.",
+		description: HTTPS_ADDRESS_HELP,
 		isWarning: true,
 	},
 };

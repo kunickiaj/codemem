@@ -274,17 +274,24 @@ pnpm exec tsx e2e/scripts/serving-proof-matrix.ts --releases "$RELEASE_BUILDS"
 The matrix runs each released CLI against its matching server and against the
 current server. It also runs the current CLI against each released server.
 Peers use disposable homes, file-backed keys, loopback listeners, and a
-disconnected coordinator. The listener records the direction and exact synthetic
-body IDs without saving payloads. The controls require each new memory to
-arrive before preparation and after crash recovery. The harness kills the
-preparing process both during the legacy purge and immediately before the
-first envelope insert. It also kills the process after the table changes and
-purge in the exclusive transaction. Recovery must restore the old table names
-and searchable history. After a
-successful retry, both the offline exchange and the exchange after a released
-client attempts a refresh must keep the bodies off the wire. The command exits
-nonzero if any pairing fails. It does not start production preparation, test
-online proof issuance, or decide proof freshness.
+disconnected coordinator. The listener records the HTTP method, path, response
+status and the direction and IDs of synthetic bodies. It saves no payloads.
+Two peers on the same released version must deliver each new memory before
+preparation and after crash recovery. In both runs, the current server must
+reject the released client's status request (401). The released server must
+reject the current client's encrypted connection request (404). On every
+refusal, the harness checks that no memory bodies crossed the connection,
+queued edits survived and neither peer advanced its sync position.
+
+The harness interrupts preparation at three points: during the purge, just
+before the first envelope insert, and after the table changes and purge in
+the exclusive transaction. Recovery must restore the old table names and
+searchable history. The harness then prepares the receiver first so a matching
+released client can verify that its listener refuses to open the prepared
+store. After both peers finish preparation, the harness repeats the refusal
+checks offline and after a released client attempts a refresh. The command
+exits nonzero if any pairing fails. It does not start production preparation,
+test online proof issuance, or decide proof freshness.
 
 For each tag the harness checks that `memory list`, `memory show`, `memory
 search`, `memory export` and the Viewer's observations route can return a known
@@ -318,14 +325,19 @@ pnpm exec tsx e2e/scripts/serving-proof-freshness.ts
 
 The script needs `openssl`. It runs an HTTPS stub coordinator with a self-signed
 certificate that the peer processes trust, and it echoes each request's nonce.
-Two current-build peers transition, then exchange with `codemem sync once`. Each
-peer opens its window only with a refresh in its own process. Memories must move
-both ways after both refresh, and nothing may be stored or served while the
-receiver runs again without a refresh, or while the coordinator replays earlier
-answers. Once the coordinator answers normally again, every held memory must
-arrive. The sender's cursors must not move while work is held. The script counts
-memory bodies on the connection, so both peers set
-`CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT=1` and sync outside the Noise channel.
+Two current-build peers transition, then exchange with `codemem sync once`.
+After both refresh, memories must move both ways. When the receiver restarts
+without refreshing, it serves and stores nothing. The sender still pushes two
+bodies to it. The test counts both, so a pass does not prove that a receiver
+without current permissions sees no content. When the coordinator replays
+earlier answers, neither side may send a body. Once the coordinator answers
+normally again, every held memory must arrive. The sender's cursors must not
+move while work is held.
+
+The peers sync over direct Noise. The receiver counts memory bodies inside
+the encrypted channel, and a separate check verifies that no body is readable
+on the connection. The stub keeps the Projects' Space assignments current
+even when it replays earlier membership answers.
 
 To check the maintenance window separately, run:
 

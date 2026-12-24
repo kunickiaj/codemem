@@ -31,6 +31,7 @@ Object.assign(process.env, {
 	CODEMEM_EMBEDDING_DISABLED: "1",
 });
 const fixture = await import("./serving-proof-fixture.js");
+const { insertTestSession } = await import("../../packages/core/src/test-utils.js");
 const { transitionedNames } = await import("../../packages/core/src/transitioned-store-names.js");
 const Sqlite = createRequire(join(current, "packages/core/package.json"))(
 	"better-sqlite3",
@@ -70,12 +71,29 @@ function count(p: Peer, key: string) {
 	return p.db.prepare("SELECT COUNT(*) FROM memory_items WHERE import_key=?").pluck().get(key);
 }
 const visibleTitle = "Synthetic stored history sample";
+const searchArgs = ["memory", "search", "sample", "--all-projects", "--json"];
+function seedHistory(p: Peer) {
+	const result = p.db
+		.prepare(`INSERT INTO memory_items(session_id,kind,title,body_text,active,created_at,updated_at,scope_id,visibility)
+			VALUES (?,'discovery',?,'offline local sample',1,datetime('now'),datetime('now'),'local-default','shared')`)
+		.run(insertTestSession(p.db), visibleTitle);
+	return Number(result.lastInsertRowid);
+}
+
+function checkHistory(p: Peer, build: string, id: number) {
+	const title = p.db.prepare("SELECT title FROM memory_items WHERE id=?").pluck().get(id);
+	assert.equal(title, visibleTitle, "Recovery changed the original record");
+	const cli = join(build, "packages/cli/dist/index.js");
+	const matches = checked([cli, ...searchArgs, "--db-path", p.dbPath], p);
+	assert.ok(matches.includes(visibleTitle), "The original record must still be searchable");
+}
+
 function readControls(p: Peer, build: string, id: number, expected: "visible" | "refused") {
 	const cli = join(build, "packages/cli/dist/index.js");
 	for (const args of [
 		["memory", "list", "--all-projects", "--json", "--limit", "100"],
 		["memory", "show", String(id), "--json"],
-		["memory", "search", "sample", "--all-projects", "--json"],
+		searchArgs,
 		["memory", "export", "-", "--all-projects"],
 	]) {
 		const r = run([cli, ...args, "--db-path", p.dbPath], p);
@@ -95,16 +113,91 @@ function readControls(p: Peer, build: string, id: number, expected: "visible" | 
 	assert.equal(response.text.includes(visibleTitle), expected === "visible");
 	if (expected === "refused") assert.match(viewer.stderr, /Required tables missing: memory_items/);
 }
+type ExchangeOutcome =
+	| "delivered"
+	| "status-refused"
+	| "upgrade-refused"
+	| "sender-store-refused"
+	| "receiver-store-refused";
+
+function checkSyncResult(
+	result: ReturnType<typeof run>,
+	expected: ExchangeOutcome,
+	receiver: Peer,
+	refused: string,
+) {
+	const output = result.stdout + result.stderr;
+	if (expected === "delivered") {
+		assert.equal(result.status, 0, output);
+		assert.equal(JSON.parse(result.stdout).ok, true);
+		return;
+	}
+	assert.equal(result.status, 1, output);
+	if (expected === "sender-store-refused") return assert.match(output, missingMovedTable);
+	if (expected === "receiver-store-refused") {
+		assert.ok(readFileSync(refused, "utf8").length > 0, "Released listener must refuse the store");
+		return;
+	}
+	// A timeout, unreachable listener or unrelated startup error does not prove incompatibility.
+	const { ok, results } = JSON.parse(result.stdout);
+	assert.equal(ok, false);
+	assert.equal(results.length, 1);
+	assert.equal(results[0].peer_device_id, receiver.deviceId);
+	assert.equal(results[0].ok, false);
+	const statusRequest = expected === "status-refused";
+	const request = statusRequest
+		? { method: "GET", path: "/v1/status", status: 401 }
+		: { method: "GET", path: "/v2/noise", status: 404 };
+	assert.match(
+		results[0].error,
+		statusRequest
+			? /peer status failed \(401: unauthorized\)/
+			: /legacy_not_allowed: peer did not accept an encrypted connection \(status 404\)/,
+	);
+	const attempts = readFileSync(join(receiver.env.HOME, "requests.jsonl"), "utf8")
+		.split("\n")
+		.filter(Boolean);
+	assert.ok(attempts.length > 0, "The listener must see the incompatible request");
+	for (const line of attempts) assert.deepEqual(JSON.parse(line), request);
+}
+
+function pending(sender: Peer, receiver: Peer, keys: string[]) {
+	const upsert = sender.db.prepare(
+		"SELECT * FROM replication_ops WHERE entity_id = ? AND op_type = 'upsert' ORDER BY op_id",
+	);
+	const operations = keys.map((key) => upsert.all(key));
+	for (const rows of operations) assert.ok(rows.length > 0, "Missing pending memory");
+	const cursors = [sender, receiver].map((peer) =>
+		peer.db.prepare("SELECT * FROM replication_cursors_v2 ORDER BY peer_device_id, scope_id").all(),
+	);
+	return { keys, operations, cursors };
+}
+
+type PendingBatch = ReturnType<typeof pending>;
+
+function checkPending(sender: Peer, receiver: Peer, batches: PendingBatch[]) {
+	for (const batch of batches) {
+		assert.deepEqual(pending(sender, receiver, batch.keys), batch, "Pending work changed");
+		for (const key of batch.keys) {
+			assert.equal(count(sender, key), 1, "A pending memory disappeared");
+			assert.equal(count(receiver, key), 0, "A held memory reached the receiver");
+		}
+	}
+}
+
 async function exchange(
 	sender: Peer,
 	receiver: Peer,
 	source: string,
 	target: string,
-	{ expectTransfer }: { expectTransfer: boolean },
+	expected: ExchangeOutcome,
+	batches: PendingBatch[],
 ) {
 	const keys = fixture.seedCanaries(sender);
+	if (expected !== "delivered") batches.push(pending(sender, receiver, keys));
 	const wireFile = join(receiver.env.HOME, "wire.jsonl");
 	writeFileSync(wireFile, "");
+	writeFileSync(join(receiver.env.HOME, "requests.jsonl"), "");
 	const refused = join(receiver.env.HOME, "open-refused");
 	writeFileSync(refused, "");
 	const server = fork(script("serving-proof-peer.mjs"), [target, "serve-lazy"], {
@@ -138,43 +231,28 @@ async function exchange(
 			],
 			sender,
 		);
-		if (expectTransfer) {
-			assert.equal(r.status, 0, r.stderr);
-			assert.equal(JSON.parse(r.stdout).ok, true);
-		} else if (source !== current) {
-			assert.equal(r.status, 1);
-			assert.match(r.stdout + r.stderr, missingMovedTable);
-		} else {
-			assert.equal(r.status, 1, r.stdout);
-			assert.ok(
-				readFileSync(refused, "utf8").length > 0,
-				"Released receiver must refuse the store on the real sync route",
-			);
-		}
-		if (!expectTransfer && source !== current) {
+		checkSyncResult(r, expected, receiver, refused);
+		if (expected === "sender-store-refused") {
 			const daemon = run([script("serving-proof-peer.mjs"), source, "daemon-pass"], sender);
 			assert.match(daemon.stdout + daemon.stderr, missingMovedTable);
-		}
-		for (const key of keys) {
-			assert.equal(count(sender, key), 1);
-			assert.equal(
-				count(receiver, key),
-				Number(expectTransfer),
-				`unexpected transfer outcome: ${source} -> ${target}`,
-			);
 		}
 		const observed: CanaryObservation[] = readFileSync(wireFile, "utf8")
 			.split("\n")
 			.filter(Boolean)
 			.map((line) => JSON.parse(line));
-		if (expectTransfer) {
-			for (const key of keys)
-				assert.ok(
-					observed.some((hit) => hit.direction === "sender-to-receiver" && hit.id === key),
-					`Missing outbound control: ${key}`,
-				);
+		if (expected !== "delivered") {
+			assert.deepEqual(observed, [], `${expected}: synthetic body crossed the peer connection`);
+			checkPending(sender, receiver, batches);
+			return;
 		}
-		return observed;
+		for (const key of keys) {
+			assert.equal(count(sender, key), 1);
+			assert.equal(count(receiver, key), 1, `Missing delivery: ${source} -> ${target}`);
+			assert.ok(
+				observed.some((hit) => hit.direction === "sender-to-receiver" && hit.id === key),
+				`Missing outbound control: ${key}`,
+			);
+		}
 	} finally {
 		server.kill();
 		await exit;
@@ -202,9 +280,19 @@ async function matrix(source: string, target: string, legacy: string, directory:
 				],
 				p,
 			);
-		await exchange(a, b, source, target, { expectTransfer: true });
+		let beforePreparation: ExchangeOutcome = "delivered";
+		if (source === current) beforePreparation = "upgrade-refused";
+		if (target === current) beforePreparation = "status-refused";
+		const batches: PendingBatch[] = [];
+		const exchangeOnce = (expected: ExchangeOutcome) => exchange(a, b, source, target, expected, batches);
+		await exchangeOnce(beforePreparation);
+		const history = [
+			[a, seedHistory(a)],
+			[b, seedHistory(b)],
+		] as const;
+		for (const [p, id] of history) checkHistory(p, legacy, id);
 		for (const stage of ["purge", "first-envelope", "format-before-envelope"])
-			for (const p of [a, b]) {
+			for (const [p, id] of history) {
 				if (stage === "format-before-envelope") p.db.close();
 				const r = run(
 					[
@@ -221,6 +309,8 @@ async function matrix(source: string, target: string, legacy: string, directory:
 				);
 				assert.equal(r.signal, "SIGKILL", r.stderr);
 				if (!p.db.open) fixture.reopen(p);
+				checkHistory(p, legacy, id);
+				checkPending(a, b, batches);
 				assert.equal(
 					p.db
 						.prepare("SELECT count(*) FROM sqlite_schema WHERE name='project_memory_items'")
@@ -253,26 +343,24 @@ async function matrix(source: string, target: string, legacy: string, directory:
 					4,
 				);
 			}
-		// An interrupted preparation cannot acknowledge a transition. The old
-		// state still works end to end until preparation succeeds on retry.
-		await exchange(a, b, source, target, { expectTransfer: true });
-		let historyId = 0;
+		// Recovery restores the old store, but cannot make mixed protocols compatible.
+		await exchangeOnce(beforePreparation);
+		fixture.transition(b, a, coordinator, generation);
+		const historyId = history[0][1];
 		if (source === legacy && target === legacy) {
-			historyId = Number(
-				a.db
-					.prepare(`INSERT INTO memory_items(session_id,kind,title,body_text,active,created_at,updated_at,scope_id,visibility)
-				SELECT id,'discovery',?,'offline local sample',1,datetime('now'),datetime('now'),'local-default','shared' FROM sessions LIMIT 1`)
-					.run(visibleTitle).lastInsertRowid,
-			);
+			// Only a matching client reaches the released listener's store on the sync route.
+			// Prepare the receiver first so the sender can still issue the request.
+			await exchangeOnce("receiver-store-refused");
 			readControls(a, legacy, historyId, "visible");
 		}
 		fixture.transition(a, b, coordinator, generation);
-		fixture.transition(b, a, coordinator, generation);
-		const offlineBody = await exchange(a, b, source, target, { expectTransfer: false });
+		const afterPreparation = source === current ? "upgrade-refused" : "sender-store-refused";
+		await exchangeOnce(afterPreparation);
 		for (const p of [a, b]) {
 			const attempt = run([script("serving-proof-peer.mjs"), legacy, "refresh", coordinator], p);
 			assert.equal(attempt.status, 1);
 			assert.match(attempt.stderr, /Required tables missing: memory_items/);
+			checkPending(a, b, batches);
 			const init = run(
 				[
 					join(legacy, "packages/cli/dist/index.js"),
@@ -285,6 +373,7 @@ async function matrix(source: string, target: string, legacy: string, directory:
 				p,
 			);
 			assert.match(init.stdout + init.stderr, /Required tables missing: memory_items/);
+			checkPending(a, b, batches);
 			// The shape-aware connection reports released names, so read the file directly.
 			const raw = new Sqlite(p.dbPath, { readonly: true });
 			try {
@@ -304,21 +393,17 @@ async function matrix(source: string, target: string, legacy: string, directory:
 				raw.close();
 			}
 		}
-		const refreshedBody = await exchange(a, b, source, target, { expectTransfer: false });
-		if (historyId) {
+		await exchangeOnce(afterPreparation);
+		if (source === legacy && target === legacy) {
 			readControls(a, legacy, historyId, "refused");
 			readControls(a, current, historyId, "visible");
 		}
-		assert.deepEqual(
-			{ offlineBody, refreshedBody },
-			{ offlineBody: [], refreshedBody: [] },
-			"Synthetic body crossed the peer connection",
-		);
 		// Current code still opens the store after the released probes.
 		for (const p of [a, b]) {
 			p.db.close();
 			fixture.reopen(p);
 		}
+		checkPending(a, b, batches);
 		return [...recreated].join(" ");
 	} finally {
 		if (a.db.open) a.db.close();

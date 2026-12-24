@@ -826,7 +826,12 @@ describe("peers this device won't sync with directly", () => {
 			"Needs re-pairing",
 			"Pair again using a pairing code from the other device.",
 		],
-		["legacy_not_allowed", "needs-review", "Needs update", "Update codemem on the other device."],
+		[
+			"legacy_not_allowed",
+			"needs-review",
+			"Encrypted sync failed",
+			"Check that both devices run the latest codemem.",
+		],
 		[
 			"noise_required",
 			"needs-review",
@@ -839,8 +844,8 @@ describe("peers this device won't sync with directly", () => {
 			"Fix address",
 			"Pair again using the address without the path.",
 		],
-		["https_not_allowed", "needs-review", "Fix address", "or turn on sync_allow_legacy_plaintext"],
-		["noise_required_https", "needs-review", "Fix address", "or sync through a relay."],
+		["https_not_allowed", "needs-review", "Fix address", "http:// sync address"],
+		["noise_required_https", "needs-review", "Fix address", "http:// sync address"],
 	])("shows %s with its next step, not Offline", (error, state, badgeLabel, nextStep) => {
 		const peer = refused(error);
 
@@ -848,6 +853,7 @@ describe("peers this device won't sync with directly", () => {
 		const summary = derivePeerTrustSummary(peer);
 		expect(summary).toMatchObject({ state, badgeLabel, isWarning: true });
 		expect(summary.description).toContain(nextStep);
+		expect(summary.description).not.toMatch(/sync_allow_legacy_plaintext|only through a relay/);
 	});
 
 	it("keeps a peer with no refusal, or one this Viewer doesn't know, Offline", () => {

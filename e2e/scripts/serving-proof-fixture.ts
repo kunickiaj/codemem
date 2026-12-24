@@ -19,6 +19,10 @@ import { prepareOfflineScopeServingStore } from "../../packages/core/src/offline
 
 export const scopes = ["fixture-team", "fixture-project"];
 export const groupId = "fixture-group";
+/** Current builds send a memory in a Space only when its Project is recorded there. */
+export const projectSpaces: Record<string, string> = Object.fromEntries(
+	scopes.map((scopeId) => [`${scopeId}-sample`, scopeId]),
+);
 export function peer(home: string, coordinator: string) {
 	mkdirSync(home);
 	const dbPath = join(home, "fixture.sqlite");
@@ -85,9 +89,12 @@ export async function prime(p: Peer, other: Peer, coordinatorId: string) {
 }
 
 export function seedCanaries(p: Peer) {
-	const sessionId = insertTestSession(p.db);
 	const now = new Date().toISOString();
-	return scopes.map((scopeId) => {
+	return Object.entries(projectSpaces).map(([project, scopeId]) => {
+		const sessionId = insertTestSession(p.db);
+		p.db
+			.prepare("UPDATE sessions SET project=?, metadata_json=? WHERE id=?")
+			.run(project, JSON.stringify({ project_name_source: "chosen" }), sessionId);
 		const key = `memory-source-v1:${Buffer.from(p.deviceId).toString("base64url")}:${randomUUID()}`;
 		const row = p.db
 			.prepare(`INSERT INTO memory_items(session_id,kind,title,body_text,confidence,active,created_at,updated_at,

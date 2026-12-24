@@ -232,7 +232,11 @@ function clientFactory(
 	deviceIds: DeviceIds,
 ) {
 	const clients: RelayPeerClient[] = [];
-	function client(deviceId: "source" | "target", overrides: Partial<RelayPeerClientOptions> = {}) {
+	function client(
+		deviceId: "source" | "target",
+		overrides: Partial<RelayPeerClientOptions> = {},
+		create = createRelayPeerClient,
+	) {
 		const options: RelayPeerClientOptions = {
 			enabled: true,
 			...base,
@@ -245,7 +249,7 @@ function clientFactory(
 			},
 			...overrides,
 		};
-		const result = createRelayPeerClient(options);
+		const result = create(options);
 		clients.push(result);
 		return result;
 	}
