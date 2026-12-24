@@ -25,6 +25,12 @@ export interface PeerHttpServerResponse {
 	readonly status: number;
 	readonly headers?: Readonly<Record<string, string>>;
 	readonly bodyBytes: Uint8Array;
+	/**
+	 * Repeats the checks that allowed this response, against current state. It runs once,
+	 * immediately before the first write. A refusal it returns replaces the whole response.
+	 * If it throws, nothing is sent.
+	 */
+	readonly recheck?: () => PeerHttpServerResponse | null;
 }
 
 export interface PeerHttpServerOptions {
@@ -271,19 +277,25 @@ async function dispatchRequest(
 	await writePeerResponse(response, await lifetime.wait(options.dispatch(dto)), lifetime);
 }
 
+function captureReply(result: PeerHttpServerResponse, lifetime: PeerHttpLifetime) {
+	try {
+		return capturePeerHttpResponse(result);
+	} catch (error) {
+		throw lifetime.fail(error instanceof PeerHttpExchangeError ? error.code : "framing");
+	}
+}
+
 async function writePeerResponse(
 	response: ServerResponse,
 	result: PeerHttpServerResponse,
 	lifetime: PeerHttpLifetime,
 ) {
 	lifetime.check();
-	let captured: ReturnType<typeof capturePeerHttpResponse>;
-	try {
-		captured = capturePeerHttpResponse(result);
-	} catch (error) {
-		throw lifetime.fail(error instanceof PeerHttpExchangeError ? error.code : "framing");
-	}
-	await writeResponse(response, captured, lifetime);
+	const captured = captureReply(result, lifetime);
+	// Nothing may be awaited between this check and the first write, or access could change
+	// in between and the prepared response would still go out.
+	const refusal = result.recheck?.();
+	await writeResponse(response, refusal ? captureReply(refusal, lifetime) : captured, lifetime);
 }
 
 async function dispatchOwnedResponse(

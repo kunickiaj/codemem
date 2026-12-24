@@ -294,6 +294,7 @@ import {
 	entryByteLimit,
 	noiseActive,
 	PLAIN_DIRECT_MODE,
+	type ReadRefusal,
 	requiresScope,
 	type SyncServerMode,
 } from "../sync-server-mode.js";
@@ -5996,6 +5997,49 @@ function scopeOf(c: Context): { requestedScopeId?: string } {
 	return { requestedScopeId: c.req.query(SYNC_SCOPE_QUERY_PARAM) };
 }
 
+/** The refusal for a prepared read, or null while this peer may still have it. */
+function currentReadRefusal(
+	store: MemoryStore,
+	auth: AuthenticatedSyncPeer,
+	checkScope: () => ReturnType<typeof parseSyncScopeRequest>,
+): ReadRefusal | null {
+	const peer = checkedCurrentPeerKey(store, auth.deviceId);
+	if (!peer.ok || peer.publicKey !== auth.authenticatedPeerSigningKey)
+		return { status: 401, error: "unauthorized" };
+	const scope = checkScope();
+	if (scope.ok) return null;
+	if (scope.reason === TRANSFER_PAUSED_ERROR)
+		return { status: TRANSFER_PAUSED_STATUS, error: TRANSFER_PAUSED_ERROR };
+	// The first check answers with a reset, which makes the receiver clear its cursor. Here
+	// the receiver only has to drop this one response, so it gets a refusal that keeps it.
+	return { status: 403, error: "scope_rejected" };
+}
+
+/**
+ * Checks Space access for a read. A channel repeats the check, with the same peer key, local
+ * identity and Space, just before it sends the response, because access can be withdrawn while
+ * the response waits to be written.
+ */
+function openPeerRead(
+	c: Context,
+	store: MemoryStore,
+	auth: AuthenticatedSyncPeer,
+	mode: SyncServerMode,
+) {
+	const rawScopeId = c.req.query(SYNC_SCOPE_QUERY_PARAM);
+	const provided = syncScopeProvided(rawScopeId !== undefined, requiresScope(mode));
+	const [localDeviceId] = ensureDeviceIdentity(store.db, { keysDir: syncKeysDir() });
+	const context = {
+		...syncScopeAuthorizationContext(store, auth, localDeviceId),
+		negotiatedCapability: negotiatedSyncCapability(c),
+	};
+	const checkScope = () => parseSyncScopeRequest(rawScopeId, provided, context);
+	const scope = checkScope();
+	if (scope.ok && mode.kind !== "plain-direct")
+		mode.recheckBeforeSending?.(c.req.raw, () => currentReadRefusal(store, auth, checkScope));
+	return { localDeviceId, scope };
+}
+
 interface DirectReadSelection {
 	selected?: ReadonlySet<string>;
 	other?: ReadonlySet<string>;
@@ -6005,24 +6049,11 @@ function serveAuthorizedSnapshot(
 	c: Context,
 	store: MemoryStore,
 	auth: AuthenticatedSyncPeer,
-	options: DirectReadSelection & {
-		requireScope?: boolean;
-		maxEntryBytes?: number;
-		sourceOnly?: boolean;
-	} = {},
+	options: DirectReadSelection & { mode: SyncServerMode; sourceOnly?: boolean },
 ) {
 	const peerDeviceId = auth.deviceId;
 	const read = () => {
-		const rawScopeId = c.req.query(SYNC_SCOPE_QUERY_PARAM);
-		const [localDeviceId] = ensureDeviceIdentity(store.db, { keysDir: syncKeysDir() });
-		const scopeRequest = parseSyncScopeRequest(
-			rawScopeId,
-			syncScopeProvided(rawScopeId !== undefined, options.requireScope),
-			{
-				...syncScopeAuthorizationContext(store, auth, localDeviceId),
-				negotiatedCapability: negotiatedSyncCapability(c),
-			},
-		);
+		const { localDeviceId, scope: scopeRequest } = openPeerRead(c, store, auth, options.mode);
 		if (!scopeRequest.ok) return syncScopeResetResponse(c, scopeRequest.reason);
 		const cutoff = directReadCutoff(c, store.db, scopeRequest.scope_id, auth, options);
 		const pageRequest = checkedSnapshotPageRequest(
@@ -6032,7 +6063,7 @@ function serveAuthorizedSnapshot(
 		);
 		const result = loadMemorySnapshotPageForPeer(store.db, {
 			...pageRequest,
-			maxEntryBytes: options.maxEntryBytes,
+			maxEntryBytes: entryByteLimit(options.mode),
 			peerDeviceId,
 			localDeviceId,
 			legacySourceCutoff: cutoff,
@@ -6103,7 +6134,7 @@ async function serveDirectSnapshotRequest(
 		refuseVerified,
 	});
 	if (read instanceof Response) return read;
-	return serveAuthorizedSnapshot(c, store, read.auth, { selected, other });
+	return serveAuthorizedSnapshot(c, store, read.auth, { mode, selected, other });
 }
 
 /** Ops a channel can carry, or a typed refusal naming the one it cannot. */
@@ -6208,16 +6239,7 @@ function serveAuthenticatedPeerOps(
 	{ mode, selected, other }: DirectReadSelection & { mode: SyncServerMode },
 ) {
 	const read = () => {
-		const rawScopeId = c.req.query(SYNC_SCOPE_QUERY_PARAM);
-		const [localDeviceId] = ensureDeviceIdentity(store.db, { keysDir: syncKeysDir() });
-		const scope = parseSyncScopeRequest(
-			rawScopeId,
-			syncScopeProvided(rawScopeId !== undefined, requiresScope(mode)),
-			{
-				...syncScopeAuthorizationContext(store, auth, localDeviceId),
-				negotiatedCapability: negotiatedSyncCapability(c),
-			},
-		);
+		const { localDeviceId, scope } = openPeerRead(c, store, auth, mode);
 		if (!scope.ok) return syncScopeResetResponse(c, scope.reason);
 		const cutoff = directReadCutoff(c, store.db, scope.scope_id, auth, { selected, other });
 		return servePeerPullWindow(
@@ -6340,17 +6362,14 @@ async function serveChannelRead(
 	if (limited) return limited;
 	if (c.req.path === PRIVATE_PROJECT_ASSIGNMENT_PATH)
 		return servePrivateProjectAssignment(c, store, auth, readSources.selected);
-	const requireScope = requiresScope(mode);
-	const maxEntryBytes = entryByteLimit(mode);
 	if (c.req.path !== "/v1/status")
 		return serveAuthorizedSnapshot(c, store, auth, {
-			requireScope,
-			maxEntryBytes,
+			mode,
 			sourceOnly: true,
 			selected: readSources.other,
 			other: readSources.selected,
 		});
-	if (requireScope) return serveScopedStatus(c, store, auth);
+	if (requiresScope(mode)) return serveScopedStatus(c, store, auth);
 	return serveAuthenticatedStatus(c, store, auth);
 }
 

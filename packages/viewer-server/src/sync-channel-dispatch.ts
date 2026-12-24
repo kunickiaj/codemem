@@ -2,7 +2,12 @@ import { COORDINATOR_FREE_LANE, type MemoryStore } from "@codemem/core";
 import { PRIVATE_PROJECT_ASSIGNMENT_PATH } from "@codemem/core/internal/relay-runtime";
 import type { InMemoryRequestRateLimiter } from "./request-rate-limit.js";
 import { createSyncApp } from "./sync-app.js";
-import type { NoiseChannelPeer, SyncServerMode } from "./sync-server-mode.js";
+import type {
+	KeepReadRecheck,
+	NoiseChannelPeer,
+	ReadRecheck,
+	RecheckedChannelMode,
+} from "./sync-server-mode.js";
 
 export interface SyncChannelRequest {
 	readonly method: "GET" | "POST";
@@ -20,6 +25,11 @@ export interface SyncChannelResponse {
 	readonly status: number;
 	readonly headers?: Readonly<Record<string, string>>;
 	readonly bodyBytes: Uint8Array;
+	/**
+	 * Present on ops and snapshot reads. The channel runs it immediately before its first
+	 * write and sends the refusal it returns, if any, in place of this response.
+	 */
+	readonly recheck?: () => SyncChannelResponse | null;
 }
 
 const MAX_REQUEST_BYTES = 1024 * 1024;
@@ -143,11 +153,21 @@ function prepareChannelRequest(
 function channelMode(
 	kind: "relay" | "noise-direct",
 	peers: WeakMap<Request, NoiseChannelPeer>,
-	maxEntryBytes: number | undefined,
-): SyncServerMode {
+	shared: { maxEntryBytes: number | undefined; recheckBeforeSending: KeepReadRecheck },
+): RecheckedChannelMode {
 	if (kind === "relay")
-		return { kind, maxEntryBytes, peerPin: (request) => peers.get(request)?.pin ?? null };
-	return { kind, maxEntryBytes, peer: (request) => peers.get(request) ?? null };
+		return { kind, ...shared, peerPin: (request) => peers.get(request)?.pin ?? null };
+	return { kind, ...shared, peer: (request) => peers.get(request) ?? null };
+}
+
+function recheckField(recheck: ReadRecheck | undefined): Pick<SyncChannelResponse, "recheck"> {
+	if (!recheck) return {};
+	return {
+		recheck: () => {
+			const refusal = recheck();
+			return refusal && errorResponse(refusal.status, refusal.error);
+		},
+	};
 }
 
 export function createSyncChannelDispatcher(options: {
@@ -165,11 +185,15 @@ export function createSyncChannelDispatcher(options: {
 }): (request: SyncChannelRequest) => Promise<SyncChannelResponse> {
 	const storeFactory = options.storeFactory.bind(options);
 	const peers = new WeakMap<Request, NoiseChannelPeer>();
+	const rechecks = new WeakMap<Request, ReadRecheck>();
 	// Relay and direct channels are both Noise sessions with the requesting device's pinned key.
 	const privateProjectAssignment = options.privateProjectAssignment === true;
 	const app = createSyncApp({
 		storeFactory,
-		mode: channelMode(options.mode ?? "relay", peers, options.maxEntryBytes),
+		mode: channelMode(options.mode ?? "relay", peers, {
+			maxEntryBytes: options.maxEntryBytes,
+			recheckBeforeSending: (request, recheck) => rechecks.set(request, recheck),
+		}),
 		privateProjectAssignment,
 		legacySourceChannelOpsScopeIds: options.legacySourceChannelOpsScopeIds,
 		legacySourceChannelSnapshotScopeIds: options.legacySourceChannelSnapshotScopeIds,
@@ -186,9 +210,15 @@ export function createSyncChannelDispatcher(options: {
 			checkCancellation(signal);
 			const response = await app.fetch(request);
 			const bodyBytes = await collectResponse(response, signal);
-			return { status: response.status, headers: Object.fromEntries(response.headers), bodyBytes };
+			return {
+				status: response.status,
+				headers: Object.fromEntries(response.headers),
+				bodyBytes,
+				...recheckField(rechecks.get(request)),
+			};
 		} finally {
 			peers.delete(request);
+			rechecks.delete(request);
 		}
 	};
 }

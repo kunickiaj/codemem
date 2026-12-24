@@ -38,6 +38,7 @@ import {
 } from "./relay-reachability-test-fixtures.js";
 import { channelStore, SCOPE } from "./sync-channel-dispatch-test-fixtures.js";
 import { passFixture } from "./sync-channel-pass-test-fixtures.js";
+import { observePageReplies, withdrawBeforeWrite } from "./sync-withdrawal-test-fixtures.js";
 
 const GROUP = "team-a";
 const config = {
@@ -202,6 +203,23 @@ describe("explicit scoped relay reachability", () => {
 		},
 		60000,
 	);
+
+	it("sends only a refusal when the target loses the source's access after building its page", async () => {
+		const t = await targetDevice();
+		await t.register();
+		t.f.seed("remote", "withdrawn-before-write");
+		const page = { path: "/v1/snapshot", scopeId: SCOPE } as const;
+		const replies = observePageReplies(page);
+		const prepared = withdrawBeforeWrite(t.f.remote.store, t.f.remote.peerDeviceId, page);
+
+		const result = await t.syncFromSource();
+
+		expect(prepared).toEqual([expect.stringContaining("withdrawn-before-write")]);
+		expect(replies).toEqual([[403, { error: "scope_rejected" }]]);
+		expect(result.ok).toBe(false);
+		expect(t.f.client.db.prepare("SELECT title FROM memory_items").pluck().all()).toEqual([]);
+		expect(targetDiagnostics(t)).toEqual([]);
+	}, 60000);
 
 	it("waits rather than falling back to direct when a scoped relay is unavailable", async () => {
 		const f = await passFixture();

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import dns from "node:dns";
-import { Server } from "node:http";
+import { Server, ServerResponse } from "node:http";
 import { Socket } from "node:net";
 import { performance } from "node:perf_hooks";
 import { afterEach, expect, it, vi } from "vitest";
@@ -204,4 +204,103 @@ it("preserves the response side after request EOF while asynchronous dispatch is
 		await f.close();
 		await Promise.allSettled([serving]);
 	}
+});
+
+const refusal = (): PeerHttpServerResponse => ({
+	status: 403,
+	headers: { "content-type": "application/json" },
+	bodyBytes: Buffer.from('{"error":"scope_rejected"}'),
+});
+
+it("sends a recheck's refusal alone, with its own length and none of the prepared reply", async () => {
+	// Arrange
+	const f = await pair();
+	const capture = captureServerWire(f.source);
+	const recheck = vi.fn(refusal);
+	const serving = observe(
+		servePeerHttpConnection(f.targetOwner, {
+			origin: ORIGIN,
+			dispatch: async () => ({
+				status: 200,
+				headers: { "x-prepared": "prepared-header", "cache-control": "no-store" },
+				bodyBytes: Buffer.from('{"items":["prepared-body"]}'),
+				recheck,
+			}),
+		}),
+	);
+	// Act
+	await writeServerRequest(f.source, requestWire());
+	const wire = await capture.complete;
+	f.source.end();
+	await serving;
+	// Assert
+	expect(recheck).toHaveBeenCalledTimes(1);
+	expect(wire.toString("latin1").split("\r\n")).toEqual([
+		"HTTP/1.1 403 Forbidden",
+		"content-type: application/json",
+		"content-length: 26",
+		"connection: close",
+		"",
+		'{"error":"scope_rejected"}',
+	]);
+	assertReleased(f);
+});
+
+it("sends nothing and ends the exchange when the recheck throws", async () => {
+	const f = await pair();
+	const capture = captureServerWire(f.source);
+	void capture.complete.catch(() => {});
+	const serving = observe(
+		servePeerHttpConnection(f.targetOwner, {
+			origin: ORIGIN,
+			dispatch: async () => ({
+				...reply(),
+				recheck: () => {
+					throw new Error("The database connection is not open");
+				},
+			}),
+		}),
+	);
+
+	await writeServerRequest(f.source, requestWire());
+
+	await expect(serving).rejects.toMatchObject({ code: "transport" });
+	expect(capture.bytes()).toHaveLength(0);
+});
+
+it("writes an approved reply in the same turn as its recheck", async () => {
+	// Arrange: a microtask queued by the check marks the first point other work could run.
+	const f = await pair();
+	const events: string[] = [];
+	for (const method of ["writeHead", "write"] as const) {
+		const original = ServerResponse.prototype[method];
+		vi.spyOn(ServerResponse.prototype, method).mockImplementation(function (
+			this: ServerResponse,
+			...args: unknown[]
+		) {
+			events.push(method);
+			return Reflect.apply(original, this, args);
+		} as never);
+	}
+	const serving = observe(
+		servePeerHttpConnection(f.targetOwner, {
+			origin: ORIGIN,
+			dispatch: async () => ({
+				...reply(),
+				recheck: () => {
+					events.push("recheck");
+					queueMicrotask(() => events.push("other work"));
+					return null;
+				},
+			}),
+		}),
+	);
+	const execute = createPeerHttpExecutor({ factory: { open: async () => f.sourceOwner } });
+	// Act
+	const result = await execute("GET", ORIGIN + TARGET, {});
+	await serving;
+	// Assert
+	expect(result).toEqual([200, { ok: true }]);
+	expect(events).toEqual(["recheck", "writeHead", "write", "other work"]);
+	assertReleased(f);
 });
