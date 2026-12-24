@@ -5,9 +5,12 @@ import {
 	revocationInput,
 } from "../../core/src/coordinator-device-revocation-test-harness.js";
 import {
+	acceptProjectInStore,
 	LIFT_NOW,
 	liftTables,
 	registerInvitationLiftContract,
+	registerPausedProjectJoinContract,
+	registerProjectInvitationLiftContract,
 } from "../../core/src/coordinator-invitation-lift-test-harness.js";
 import { D1CoordinatorStore } from "../../core/src/d1-coordinator-store.js";
 import { verifyCloudflareCoordinatorRequest } from "../src/request-verifier.js";
@@ -53,4 +56,14 @@ describe("native D1 signed invitation removal lift", () => {
 		}
 	});
 	registerInvitationLiftContract(test, verifyCloudflareCoordinatorRequest);
+	registerPausedProjectJoinContract(test, verifyCloudflareCoordinatorRequest);
+	// The route refuses Project invitations, so these run the D1 statements behind it. Core's
+	// coordinator-invitation-lift.test.ts runs the same contract over the route without the pause.
+	describe("Project invitations accepted in the store", () => {
+		registerProjectInvitationLiftContract(
+			test,
+			verifyCloudflareCoordinatorRequest,
+			acceptProjectInStore,
+		);
+	});
 });

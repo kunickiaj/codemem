@@ -4,6 +4,7 @@ import {
 	type CoordinatorPeerRecord,
 	fingerprintPublicKey,
 	type InvitePayload,
+	PROJECT_SHARES_PAUSED_REFUSAL,
 	recipientReviewedIntentDigest,
 	type RecipientReviewedIntentV1,
 	SIGNATURE_VERSION,
@@ -18,6 +19,7 @@ import {
 	sign,
 } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
+import { D1CoordinatorStore } from "../../core/src/d1-coordinator-store.js";
 import { resetEnrollments } from "./enrollment-reset.js";
 
 interface TestIdentity {
@@ -91,6 +93,97 @@ function signHeaders(identity: TestIdentity, method: string, url: string, body: 
 		"X-Opencode-Nonce": nonce,
 		"X-Opencode-Signature": `${SIGNATURE_VERSION}:${signature}`,
 	};
+}
+
+const ADMIN_HEADERS = { "X-Codemem-Coordinator-Admin": "test-secret" };
+
+function postJson(path: string, body: unknown, headers: Record<string, string> = {}): Promise<Response> {
+	return exports.default.fetch(`https://example.com${path}`, {
+		method: "POST",
+		headers: { "content-type": "application/json", ...headers },
+		body: JSON.stringify(body),
+	});
+}
+
+const PROJECT_OPERATION_ID = `share_${"a".repeat(40)}`;
+const PROJECT_INTENT = [
+	{
+		canonical_identity: "git:https://example.test/codemem",
+		display_name: "codemem",
+		existing_memory_count: 3,
+	},
+];
+
+/** A Project invitation that an earlier version created, before the routes refused them. */
+async function storedProjectInvitation(inviterDeviceId: string) {
+	const store = new D1CoordinatorStore(env.COORDINATOR_DB);
+	await store.createGroup("g1", "Team Alpha");
+	const { token } = await store.createInvite({
+		groupId: "g1",
+		policy: "auto_admit",
+		expiresAt: "2099-01-01T00:00:00Z",
+		operationId: PROJECT_OPERATION_ID,
+		reviewedProjectSetDigest: acceptedProjectIntentDigest(PROJECT_INTENT),
+		inviterActorId: "actor-adam",
+		inviterDisplayName: "Adam",
+		inviterDeviceId,
+		pendingPersonId: "pending-brian",
+		projectSummaries: [{ display_name: "codemem", existing_memory_count: 3 }],
+		projectIntent: PROJECT_INTENT,
+	});
+	return { store, token };
+}
+
+/** What a device sends to accept the stored Project invitation. */
+function projectJoinRequest(token: string, joiner: TestIdentity) {
+	return {
+		token,
+		operation_id: PROJECT_OPERATION_ID,
+		device_id: joiner.deviceId,
+		public_key: joiner.publicKey,
+		fingerprint: joiner.fingerprint,
+		recipient_actor_id: "actor-brian",
+		recipient_display_name: "Brian",
+		device_display_name: "Brian's Test Mac",
+	};
+}
+
+/** The same acceptance as the route hands it to the store. */
+function projectAcceptance(token: string, joiner: TestIdentity) {
+	return {
+		token,
+		operationId: PROJECT_OPERATION_ID,
+		deviceId: joiner.deviceId,
+		publicKey: joiner.publicKey,
+		fingerprint: joiner.fingerprint,
+		recipientActorId: "actor-brian",
+		recipientDisplayName: "Brian",
+		deviceDisplayName: "Brian's Test Mac",
+		now: new Date().toISOString(),
+	};
+}
+
+/** Every row that creating or accepting an invitation can write. */
+function invitationRows() {
+	return Promise.all(
+		[
+			"groups",
+			"coordinator_invites",
+			"coordinator_join_requests",
+			"coordinator_bootstrap_grants",
+			"enrolled_devices",
+		].map(async (table) =>
+			(await env.COORDINATOR_DB.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()).results,
+		),
+	);
+}
+
+async function expectProjectSharesPaused(send: () => Promise<Response>) {
+	const before = await invitationRows();
+	const response = await send();
+	expect(response.status).toBe(409);
+	expect(await response.json()).toEqual(PROJECT_SHARES_PAUSED_REFUSAL);
+	expect(await invitationRows()).toEqual(before);
 }
 
 	describe("workers vitest + local D1 validation", () => {
@@ -229,108 +322,81 @@ function signHeaders(identity: TestIdentity, method: string, url: string, body: 
 		expect(await replayRes.json()).toEqual({ error: "nonce_replay" });
 	});
 
-	it("atomically accepts project invites while preserving legacy join behavior after migration 0008", async () => {
-		const legacyJoiner = createIdentity();
+	it("refuses paused project invites without changes while preserving legacy join behavior after migration 0008", async () => {
 		const projectInviter = createIdentity();
 		const projectJoiner = createIdentity();
-		const conflictingJoiner = createIdentity();
-		const adminHeaders = {
-			"content-type": "application/json",
-			"X-Codemem-Coordinator-Admin": "test-secret",
-		};
-		await env.COORDINATOR_DB.prepare(
-			"INSERT INTO groups (group_id, display_name, created_at) VALUES (?, ?, ?)",
-		)
-			.bind("g1", "Team Alpha", "2026-03-28T00:00:00Z")
-			.run();
-
-		const legacyInviteResponse = await exports.default.fetch(
-			"https://example.com/v1/admin/invites",
-			{
-				method: "POST",
-				headers: adminHeaders,
-				body: JSON.stringify({
-					group_id: "g1",
-					policy: "auto_admit",
-					expires_at: "2099-01-01T00:00:00Z",
-					coordinator_url: "https://example.com",
-				}),
-			},
-		);
-		const legacyInvite = (await legacyInviteResponse.json()) as { payload: InvitePayload };
-		const legacyJoinResponse = await exports.default.fetch("https://example.com/v1/join", {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({
-				token: legacyInvite.payload.token,
-				device_id: legacyJoiner.deviceId,
-				public_key: legacyJoiner.publicKey,
-				fingerprint: legacyJoiner.fingerprint,
-			}),
-		});
-		expect(legacyJoinResponse.status).toBe(200);
-		expect(await legacyJoinResponse.json()).toMatchObject({ status: "enrolled" });
-
-		const operationId = `share_${"a".repeat(40)}`;
-		const projectIntent = [
-			{
-				canonical_identity: "git:https://example.test/codemem",
-				display_name: "codemem",
-				existing_memory_count: 3,
-			},
-		];
-		const reviewedProjectSetDigest = acceptedProjectIntentDigest(projectIntent);
+		const legacyJoiner = createIdentity();
+		const { token } = await storedProjectInvitation(projectInviter.deviceId);
 		const projectInviteBody = {
 			group_id: "g1",
 			policy: "auto_admit",
 			expires_at: "2099-01-01T00:00:00Z",
 			coordinator_url: "https://example.com",
-			operation_id: operationId,
-			reviewed_project_set_digest: reviewedProjectSetDigest,
+			operation_id: PROJECT_OPERATION_ID,
+			reviewed_project_set_digest: acceptedProjectIntentDigest(PROJECT_INTENT),
 			inviter_actor_id: "actor-adam",
 			inviter_display_name: "Adam",
 			inviter_device_id: projectInviter.deviceId,
 			pending_person_id: "pending-brian",
 			project_summaries: [{ display_name: "codemem", existing_memory_count: 3 }],
-			project_intent: projectIntent,
+			project_intent: PROJECT_INTENT,
 		};
-		const projectInviteResponse = await exports.default.fetch(
-			"https://example.com/v1/admin/invites",
-			{
-				method: "POST",
-				headers: adminHeaders,
-				body: JSON.stringify(projectInviteBody),
-			},
+
+		// A new invitation, and a repeat of the request that created the stored one.
+		for (const operation_id of [`share_${"b".repeat(40)}`, PROJECT_OPERATION_ID]) {
+			await expectProjectSharesPaused(() =>
+				postJson("/v1/admin/invites", { ...projectInviteBody, operation_id }, ADMIN_HEADERS),
+			);
+		}
+		await expectProjectSharesPaused(() => postJson("/v1/invites/inspect", { token }));
+		await expectProjectSharesPaused(() =>
+			exports.default.fetch(
+				`https://example.com/v1/admin/project-invites/${PROJECT_OPERATION_ID}?group_id=g1`,
+				{ headers: ADMIN_HEADERS },
+			),
 		);
-		expect(projectInviteResponse.status).toBe(200);
-		const projectInvite = (await projectInviteResponse.json()) as { payload: InvitePayload };
-		const retryResponse = await exports.default.fetch("https://example.com/v1/admin/invites", {
-			method: "POST",
-			headers: adminHeaders,
-			body: JSON.stringify(projectInviteBody),
+		const joinRequest = projectJoinRequest(token, projectJoiner);
+		await expectProjectSharesPaused(() => postJson("/v1/join", joinRequest));
+		await expectProjectSharesPaused(() =>
+			postJson("/v1/join", { ...joinRequest, projects: [{ canonical_identity: "attacker-controlled" }] }),
+		);
+
+		// A key that doesn't match its fingerprint is refused before the invitation is read.
+		const before = await invitationRows();
+		const mismatch = await postJson("/v1/join", {
+			...joinRequest,
+			fingerprint: legacyJoiner.fingerprint,
 		});
-		expect(retryResponse.status).toBe(200);
-		expect((await retryResponse.json()) as { payload: InvitePayload }).toMatchObject({
-			payload: { token: projectInvite.payload.token },
+		expect(mismatch.status).toBe(400);
+		expect(await mismatch.json()).toEqual({ error: "fingerprint_mismatch" });
+		expect(await invitationRows()).toEqual(before);
+
+		const legacyInviteResponse = await postJson(
+			"/v1/admin/invites",
+			{
+				group_id: "g1",
+				policy: "auto_admit",
+				expires_at: "2099-01-01T00:00:00Z",
+				coordinator_url: "https://example.com",
+			},
+			ADMIN_HEADERS,
+		);
+		expect(legacyInviteResponse.status).toBe(200);
+		const legacyInvite = (await legacyInviteResponse.json()) as { payload: InvitePayload };
+		const legacyJoinResponse = await postJson("/v1/join", {
+			token: legacyInvite.payload.token,
+			device_id: legacyJoiner.deviceId,
+			public_key: legacyJoiner.publicKey,
+			fingerprint: legacyJoiner.fingerprint,
 		});
-		const conflictResponse = await exports.default.fetch("https://example.com/v1/admin/invites", {
-			method: "POST",
-			headers: adminHeaders,
-			body: JSON.stringify({
-				...projectInviteBody,
-				reviewed_project_set_digest: "c".repeat(64),
-			}),
-		});
-		expect(conflictResponse.status).toBe(409);
-		expect(await conflictResponse.json()).toEqual({ error: "invite_operation_intent_conflict" });
-		expect(
-			await env.COORDINATOR_DB.prepare(
-				`SELECT operation_id, reviewed_project_set_digest
-				 FROM coordinator_invites WHERE operation_id = ?`,
-			)
-				.bind(operationId)
-				.first(),
-		).toEqual({ operation_id: operationId, reviewed_project_set_digest: reviewedProjectSetDigest });
+		expect(legacyJoinResponse.status).toBe(200);
+		expect(await legacyJoinResponse.json()).toMatchObject({ status: "enrolled" });
+	});
+
+	it("grants a stored project acceptance once in D1, and never through the paused routes", async () => {
+		const projectInviter = createIdentity();
+		const projectJoiner = createIdentity();
+		const { store, token } = await storedProjectInvitation(projectInviter.deviceId);
 		await expect(
 			env.COORDINATOR_DB.prepare(
 				`INSERT INTO coordinator_invites(
@@ -345,151 +411,70 @@ function signHeaders(identity: TestIdentity, method: string, url: string, body: 
 					"auto_admit",
 					"2099-01-01T00:00:00Z",
 					"2026-03-28T00:00:00Z",
-					operationId,
-					reviewedProjectSetDigest,
+					PROJECT_OPERATION_ID,
+					acceptedProjectIntentDigest(PROJECT_INTENT),
 				)
 				.run(),
-		).rejects.toThrow();
+		).rejects.toThrow(/UNIQUE constraint failed: coordinator_invites\.operation_id/u);
 
-		const tamperedJoinResponse = await exports.default.fetch("https://example.com/v1/join", {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({
-				token: projectInvite.payload.token,
-				operation_id: operationId,
-				device_id: projectJoiner.deviceId,
-				public_key: projectJoiner.publicKey,
-				fingerprint: projectJoiner.fingerprint,
-				recipient_actor_id: "actor-brian",
-				recipient_display_name: "Brian",
-				device_display_name: "Brian's Test Mac",
-				projects: [{ canonical_identity: "attacker-controlled" }],
-			}),
+		// An earlier version accepted the invitation before the inviter's device was enrolled.
+		const acceptance = projectAcceptance(token, projectJoiner);
+		expect(await store.consumeProjectInvite(acceptance)).toMatchObject({
+			status: "accepted",
+			invite: { operation_id: PROJECT_OPERATION_ID, trust_state: "pending_inviter_device" },
+			bootstrap_grant: null,
 		});
-		expect(tamperedJoinResponse.status).toBe(400);
-		expect(await tamperedJoinResponse.json()).toEqual({
-			error: "unexpected_project_invite_fields",
-		});
-
-		const fingerprintMismatchResponse = await exports.default.fetch(
-			"https://example.com/v1/join",
+		const inviterEnrollment = await postJson(
+			"/v1/admin/devices",
 			{
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify({
-					token: projectInvite.payload.token,
-					operation_id: operationId,
-					device_id: projectJoiner.deviceId,
-					public_key: projectJoiner.publicKey,
-					fingerprint: conflictingJoiner.fingerprint,
-					recipient_actor_id: "actor-brian",
-					recipient_display_name: "Brian",
-					device_display_name: "Brian's Test Mac",
-				}),
-			},
-		);
-		expect(fingerprintMismatchResponse.status).toBe(400);
-		expect(await fingerprintMismatchResponse.json()).toEqual({ error: "fingerprint_mismatch" });
-
-		const projectJoinResponse = await exports.default.fetch("https://example.com/v1/join", {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({
-				token: projectInvite.payload.token,
-				operation_id: operationId,
-				device_id: projectJoiner.deviceId,
-				public_key: projectJoiner.publicKey,
-				fingerprint: projectJoiner.fingerprint,
-				recipient_actor_id: "actor-brian",
-				recipient_display_name: "Brian",
-				device_display_name: "Brian's Test Mac",
-			}),
-		});
-		const projectJoinBody = (await projectJoinResponse.json()) as Record<string, unknown>;
-		expect(projectJoinResponse.status, JSON.stringify(projectJoinBody)).toBe(200);
-		expect(projectJoinBody).toMatchObject({
-			status: "pending_setup",
-			operation_id: operationId,
-			trust_state: "pending_inviter_device",
-		});
-		const inviterEnrollment = await exports.default.fetch(
-			"https://example.com/v1/admin/devices",
-			{
-				method: "POST",
-				headers: adminHeaders,
-				body: JSON.stringify({
-					group_id: "g1",
-					device_id: projectInviter.deviceId,
-					public_key: projectInviter.publicKey,
-					fingerprint: projectInviter.fingerprint,
-					display_name: "Adam's Mac",
-				}),
-			},
-		);
-		expect(inviterEnrollment.status).toBe(200);
-		const retry = await exports.default.fetch("https://example.com/v1/join", {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({
-				token: projectInvite.payload.token,
-				operation_id: operationId,
-				device_id: projectJoiner.deviceId,
-				public_key: projectJoiner.publicKey,
-				fingerprint: projectJoiner.fingerprint,
-				recipient_actor_id: "actor-brian",
-				recipient_display_name: "Brian",
-				device_display_name: "Brian's Test Mac",
-			}),
-		});
-		expect(await retry.json()).toMatchObject({
-			status: "pending_setup",
-			trust_state: "bootstrap_grant_created",
-			bootstrap_grant_id: expect.any(String),
-			inviter_device: {
+				group_id: "g1",
 				device_id: projectInviter.deviceId,
 				public_key: projectInviter.publicKey,
 				fingerprint: projectInviter.fingerprint,
+				display_name: "Adam's Mac",
 			},
-		});
-		expect(
-			await env.COORDINATOR_DB.prepare(
-				"SELECT COUNT(*) AS total FROM coordinator_bootstrap_grants WHERE worker_device_id = ?",
-			)
-				.bind(projectJoiner.deviceId)
-				.first(),
-		).toEqual({ total: 1 });
-		const conflictingJoinResponse = await exports.default.fetch(
-			"https://example.com/v1/join",
-			{
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify({
-					token: projectInvite.payload.token,
-					operation_id: operationId,
-					device_id: conflictingJoiner.deviceId,
-					public_key: conflictingJoiner.publicKey,
-					fingerprint: conflictingJoiner.fingerprint,
-					recipient_actor_id: "actor-brian",
-					recipient_display_name: "Brian",
-					device_display_name: "Brian's Other Mac",
-				}),
-			},
+			ADMIN_HEADERS,
 		);
-		expect(conflictingJoinResponse.status).toBe(409);
-		expect(await conflictingJoinResponse.json()).toEqual({ error: "invite_already_bound" });
+		expect(inviterEnrollment.status).toBe(200);
+
+		// Repeating that acceptance would now create the grant, so the pause refuses the repeat too.
+		await expectProjectSharesPaused(() =>
+			postJson("/v1/join", projectJoinRequest(token, projectJoiner)),
+		);
+		expect(await store.listBootstrapGrants("g1")).toEqual([]);
+
+		// The D1 statements behind the route still create it exactly once.
+		for (let repeat = 0; repeat < 2; repeat += 1) {
+			expect(await store.consumeProjectInvite(acceptance)).toMatchObject({
+				status: "existing",
+				invite: { trust_state: "bootstrap_grant_created" },
+				bootstrap_grant: { grant_id: expect.any(String) },
+				seed_enrollment: {
+					device_id: projectInviter.deviceId,
+					public_key: projectInviter.publicKey,
+					fingerprint: projectInviter.fingerprint,
+				},
+			});
+		}
+		expect(await store.listBootstrapGrants("g1")).toMatchObject([
+			{ seed_device_id: projectInviter.deviceId, worker_device_id: projectJoiner.deviceId },
+		]);
+		await expect(
+			store.consumeProjectInvite(projectAcceptance(token, createIdentity())),
+		).rejects.toThrow(/^invite_already_bound$/u);
 		expect(
 			await env.COORDINATOR_DB.prepare(
 				`SELECT token, token_digest, bound_device_id, recipient_actor_id, project_intent_json
 				 FROM coordinator_invites WHERE operation_id = ?`,
 			)
-				.bind(operationId)
+				.bind(PROJECT_OPERATION_ID)
 				.first(),
 		).toEqual({
 			token: expect.stringMatching(/^consumed:/),
 			token_digest: expect.any(String),
 			bound_device_id: projectJoiner.deviceId,
 			recipient_actor_id: "actor-brian",
-			project_intent_json: JSON.stringify(projectInviteBody.project_intent),
+			project_intent_json: JSON.stringify(PROJECT_INTENT),
 		});
 	});
 

@@ -6,6 +6,7 @@ import type { RecordProjectSpacesInput } from "./managed-project-record.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
 import { memoryWrittenHere } from "./memory-copy-provenance.js";
 import { projectNameFromRemote } from "./project.js";
+import { EXACT_PROJECT_SHARES_PAUSED, ProjectSharesPausedError } from "./project-share-policy.js";
 import { approvedRemoteForm, memoryFilingCheck } from "./project-space-filing.js";
 import { assertLegacyShareGrantAllowed } from "./recipient-policy-reconciler.js";
 import { serializeRecipientPolicyPublicationMutation } from "./recipient-policy-team-metadata.js";
@@ -1490,11 +1491,13 @@ async function executeShareProvisioningWithStableMappings(
 	return { ...plan, superseded: activation.changes === 0 };
 }
 
-export function executeShareProvisioning(
+export async function executeShareProvisioning(
 	db: Database,
 	input: { operationId: string; initiatingDeviceId: string },
 	dependencies: ShareProvisioningDependencies,
 ): Promise<ShareProvisioningPlan & { superseded: boolean }> {
+	// Also for a finished share: running its steps again would mark it unfinished first.
+	if (EXACT_PROJECT_SHARES_PAUSED) throw new ProjectSharesPausedError();
 	return serializeRecipientPolicyPublicationMutation(db, () =>
 		executeShareProvisioningWithStableMappings(db, input, dependencies),
 	);

@@ -279,9 +279,9 @@ export function buildManualChecklist(): string {
 
 Manual invitation checklist:
   1. Assign the selected Project to the test Team in the Owner A UI (38881).
-  2. In the Owner A UI (38881), choose Create an invitation → Invite Team member. Do not choose Share exact Projects at this step. Accept it in the Teammate B UI (38882).
+  2. In the Owner A UI (38881), choose Create an invitation → Invite Team member. Accept it in the Teammate B UI (38882).
   3. If the teammate UI reports that restart is required, run: pnpm run dogfood -- restart teammate
-  4. In the Owner A UI (38881), choose Create an invitation → Share exact Projects; accept it in the same Teammate B profile (38882).
+  4. In the Owner A UI (38881), choose Create an invitation → Project invitations paused… and confirm that it explains the pause and creates nothing.
   5. In the Teammate B UI (38882), choose Create an invitation → Add a device for that Identity.
   6. Accept the add-device invitation in the Second device C UI (38883).
   7. Restart the second device by running: pnpm run dogfood -- restart second-device

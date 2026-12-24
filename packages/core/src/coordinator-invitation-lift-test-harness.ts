@@ -6,6 +6,7 @@ import type {
 } from "./coordinator-device-revocation-test-harness.js";
 import { projectInvite } from "./coordinator-project-revocation-test-harness.js";
 import { recipientInvite } from "./coordinator-recipient-revocation-test-harness.js";
+import { PROJECT_SHARES_PAUSED_REFUSAL } from "./project-share-policy.js";
 import { recipientReviewedIntentDigest } from "./recipient-reviewed-intent.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
@@ -250,8 +251,6 @@ export function registerInvitationLiftContract(
 	registerPreRemovalAuthorityDenials(test, verifier);
 	registerPreRemovalRequestDenial(test, verifier);
 	registerPreRemovalProjectDenials(test, verifier);
-	registerProjectLift(test, verifier);
-	registerProjectLiftRollback(test, verifier);
 	test("a zero-row enrollment after lifting rolls back the invitation and every tombstone", async ({
 		fixture: f,
 	}) => {
@@ -300,22 +299,115 @@ async function arrangeProjectLift(f: RevocationFixture, verifier: CoordinatorReq
 		recipient_display_name: input.recipientDisplayName,
 		device_display_name: input.deviceDisplayName,
 	};
-	return { ...a, ...project, body };
+	return { ...a, ...project, body, teamBody: a.body };
+}
+
+/** Accepts the arranged Project invitation. Answers what the route does, or the refusal's code. */
+interface ProjectAcceptance {
+	accept: (
+		f: RevocationFixture,
+		a: Awaited<ReturnType<typeof arrangeProjectLift>>,
+		scenario: Scenario,
+	) => Promise<Record<string, unknown>>;
+	/** The ways this acceptance can lack proof that the device holds its key. */
+	unproven: readonly Scenario[];
+}
+
+/** Accepts through /v1/join, which only works while Project invitations aren't paused. */
+export const acceptProjectOverHttp: ProjectAcceptance = {
+	accept: async (_f, a, scenario) => {
+		const response = await signedJoin(a, scenario);
+		const body = (await response.json()) as Record<string, unknown>;
+		expect(response.status, JSON.stringify(body)).toBe(body.error ? 403 : 200);
+		return body;
+	},
+	unproven: ["unsigned", "wrong device header", "tampered token"],
+};
+
+/**
+ * Accepts in the store behind /v1/join, which stays testable while the route is paused. The route
+ * checks the signature and tells the store only whether it was valid.
+ */
+export const acceptProjectInStore: ProjectAcceptance = {
+	accept: async (f, a, scenario) => {
+		try {
+			const { invite, bootstrap_grant } = await f.store.consumeProjectInvite({
+				...a.input,
+				now: LIFT_NOW,
+				joinProofVerified: scenario !== "unsigned",
+			});
+			const { group_id, operation_id } = invite;
+			return { ok: true, group_id, operation_id, bootstrap_grant_id: bootstrap_grant?.grant_id };
+		} catch (error) {
+			if (!(error instanceof Error)) throw error;
+			return { error: error.message };
+		}
+	},
+	unproven: ["unsigned"],
+};
+
+/** How accepting a Project invitation lifts removals. */
+export function registerProjectInvitationLiftContract(
+	test: ReturnType<typeof revocationHarness>,
+	verifier: CoordinatorRequestVerifier,
+	acceptance: ProjectAcceptance,
+) {
+	registerProjectLift(test, verifier, acceptance);
+	registerProjectLiftRollback(test, verifier, acceptance);
+}
+
+/** What /v1/join does with a Project invitation under the policy that ships. */
+export function registerPausedProjectJoinContract(
+	test: ReturnType<typeof revocationHarness>,
+	verifier: CoordinatorRequestVerifier,
+) {
+	const expectRefused = async (
+		f: RevocationFixture,
+		a: Awaited<ReturnType<typeof arrangeProjectLift>>,
+		scenario: Scenario,
+	) => {
+		const before = await snapshot(f);
+		const response = await signedJoin(a, scenario);
+		expect(response.status).toBe(409);
+		expect(await response.json()).toEqual(PROJECT_SHARES_PAUSED_REFUSAL);
+		expect(await snapshot(f)).toEqual(before);
+	};
+	test("a paused Project join changes nothing, and a Team invitation still lifts the removal", async ({
+		fixture: f,
+	}) => {
+		const a = await arrangeProjectLift(f, verifier);
+		await expectRefused(f, a, "unsigned");
+		await expectRefused(f, a, "eligible");
+		const joined = await signedJoin({ ...a, body: a.teamBody }, "eligible");
+		expect(joined.status).toBe(200);
+		expect(await joined.json()).toMatchObject({ ok: true, status: "accepted" });
+		expect(await f.rows("coordinator_device_removals")).toMatchObject(
+			Array.from({ length: 3 }, () => ({ lifted_by_invite_id: a.fresh.invite.invite_id })),
+		);
+	});
+	test("a paused Project join repeats no earlier acceptance and lifts no second removal", async ({
+		fixture: f,
+	}) => {
+		const a = await arrangeProjectLift(f, verifier);
+		// An earlier version accepted this invitation before Project invitations were paused.
+		expect(await acceptProjectInStore.accept(f, a, "eligible")).toMatchObject({ ok: true });
+		await expectRefused(f, a, "eligible");
+		expect(await f.store.removeDevice(f.input.groupId, f.input.deviceId)).toBe(true);
+		await expectRefused(f, a, "eligible");
+	});
 }
 
 function registerProjectLift(
 	test: ReturnType<typeof revocationHarness>,
 	verifier: CoordinatorRequestVerifier,
+	{ accept, unproven }: ProjectAcceptance,
 ) {
 	test("a fresh signed Project invitation lifts all matching removals and enrolls only in its group", async ({
 		fixture: f,
 	}) => {
 		const a = await arrangeProjectLift(f, verifier);
 		const memberships = await f.rows("coordinator_scope_memberships");
-		const accepted = await signedJoin(a, "eligible");
-		const payload = await accepted.json();
-		expect(accepted.status, JSON.stringify(payload)).toBe(200);
-		expect(payload).toMatchObject({
+		expect(await accept(f, a, "eligible")).toMatchObject({
 			ok: true,
 			group_id: f.input.groupId,
 			operation_id: a.input.operationId,
@@ -334,15 +426,10 @@ function registerProjectLift(
 		expect(await f.rows("coordinator_scope_memberships")).toEqual(memberships);
 		expect(await f.rows("request_nonces")).toEqual([]);
 		const after = await snapshot(f);
-		expect((await signedJoin(a, "eligible")).status).toBe(200);
+		expect(await accept(f, a, "eligible")).toMatchObject({ ok: true });
 		expect(await snapshot(f)).toEqual(after);
 	});
-	for (const scenario of [
-		"unsigned",
-		"wrong device header",
-		"tampered token",
-		"permanent block",
-	] as const) {
+	for (const scenario of [...unproven, "permanent block" as const]) {
 		test(`a ${scenario} Project join leaves the removed device and invitation unchanged`, async ({
 			fixture: f,
 		}) => {
@@ -356,9 +443,7 @@ function registerProjectLift(
 				).toMatchObject({ kind: "revoked" });
 			}
 			const before = await snapshot(f);
-			const response = await signedJoin(a, scenario);
-			expect(response.status).toBe(403);
-			expect(await response.json()).toEqual({
+			expect(await accept(f, a, scenario)).toEqual({
 				error: scenario === "permanent block" ? "device_revoked" : "device_removed",
 			});
 			expect(await snapshot(f)).toEqual(before);
@@ -369,6 +454,7 @@ function registerProjectLift(
 function registerProjectLiftRollback(
 	test: ReturnType<typeof revocationHarness>,
 	verifier: CoordinatorRequestVerifier,
+	{ accept }: ProjectAcceptance,
 ) {
 	test("Project lift rolls back when the enrollment writes no row", async ({ fixture: f }) => {
 		const a = await arrangeProjectLift(f, verifier);
@@ -378,9 +464,7 @@ function registerProjectLiftRollback(
 			 WHERE t.device_id = NEW.device_id AND t.lifted_by_invite_id IS NOT NULL)
 			BEGIN SELECT RAISE(IGNORE); END`);
 		try {
-			const response = await signedJoin(a, "eligible");
-			expect(response.status).toBe(403);
-			expect(await response.json()).toEqual({ error: "device_removed" });
+			expect(await accept(f, a, "eligible")).toEqual({ error: "device_removed" });
 			expect(await snapshot(f)).toEqual(before);
 		} finally {
 			await f.exec("DROP TRIGGER fixture_ignore_project_enrollment");
@@ -388,12 +472,10 @@ function registerProjectLiftRollback(
 	});
 	test("a signed Project retry never lifts a second removal", async ({ fixture: f }) => {
 		const a = await arrangeProjectLift(f, verifier);
-		expect((await signedJoin(a, "eligible")).status).toBe(200);
+		expect(await accept(f, a, "eligible")).toMatchObject({ ok: true });
 		expect(await f.store.removeDevice(f.input.groupId, f.input.deviceId)).toBe(true);
 		const before = await snapshot(f);
-		const retry = await signedJoin(a, "eligible");
-		expect(retry.status).toBe(403);
-		expect(await retry.json()).toEqual({ error: "device_removed" });
+		expect(await accept(f, a, "eligible")).toEqual({ error: "device_removed" });
 		expect(await snapshot(f)).toEqual(before);
 	});
 	test("a fresh signed Project invitation cannot lift while its inviter is disabled", async ({
@@ -402,9 +484,7 @@ function registerProjectLiftRollback(
 		const a = await arrangeProjectLift(f, verifier);
 		await f.store.setDeviceEnabled(a.seed.groupId, a.seed.deviceId, false);
 		const before = await snapshot(f);
-		const response = await signedJoin(a, "eligible");
-		expect(response.status).toBe(403);
-		expect(await response.json()).toEqual({ error: "device_removed" });
+		expect(await accept(f, a, "eligible")).toEqual({ error: "device_removed" });
 		expect(await snapshot(f)).toEqual(before);
 	});
 }

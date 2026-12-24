@@ -1,15 +1,25 @@
 import { describe, expect, vi } from "vitest";
+import type { CoordinatorRequestVerifier } from "./coordinator-api.js";
 import { setupStore } from "./coordinator-auth-store-test-fixtures.js";
 import {
 	revocationHarness,
 	revocationInput,
 } from "./coordinator-device-revocation-test-harness.js";
 import {
+	acceptProjectOverHttp,
 	LIFT_NOW,
 	liftTables,
 	registerInvitationLiftContract,
+	registerProjectInvitationLiftContract,
 } from "./coordinator-invitation-lift-test-harness.js";
 import { verifySignature } from "./sync-auth.js";
+
+// Invitations to specific Projects are paused. The tests here that use them cover how they work
+// without the pause, which has its own tests.
+vi.mock("./project-share-policy.js", async (original) => ({
+	...(await original<typeof import("./project-share-policy.js")>()),
+	EXACT_PROJECT_SHARES_PAUSED: false,
+}));
 
 describe.each(["SQLite", "D1"] as const)("%s signed invitation removal lift", (backend) => {
 	const test = revocationHarness(async (use) => {
@@ -34,7 +44,8 @@ describe.each(["SQLite", "D1"] as const)("%s signed invitation removal lift", (b
 			if (local.db.open) local.db.close();
 		}
 	});
-	registerInvitationLiftContract(test, (input) =>
-		verifySignature({ ...input, bodyBytes: Buffer.from(input.bodyBytes) }),
-	);
+	const verifier: CoordinatorRequestVerifier = (input) =>
+		verifySignature({ ...input, bodyBytes: Buffer.from(input.bodyBytes) });
+	registerInvitationLiftContract(test, verifier);
+	registerProjectInvitationLiftContract(test, verifier, acceptProjectOverHttp);
 });

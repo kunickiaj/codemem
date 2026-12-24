@@ -123,6 +123,10 @@ import {
 } from "./project-invite-identity.js";
 import { acceptedProjectIntentDigest, parseAcceptedProjectIntent } from "./project-share-intent.js";
 import {
+	EXACT_PROJECT_SHARES_PAUSED,
+	PROJECT_SHARES_PAUSED_REFUSAL,
+} from "./project-share-policy.js";
+import {
 	RecipientReviewedIntentError,
 	type RecipientReviewedIntentV1,
 	verifyRecipientReviewedIntent,
@@ -939,6 +943,73 @@ async function peerDiscoveryResponse(
 	} catch {
 		return c.json({ error: "peer_discovery_unavailable" }, 503);
 	}
+}
+
+/** Refuses an unknown invitation kind, a paused one, or one that doesn't match its operation. */
+function inviteKindRefusal(
+	c: Context,
+	inviteKind: CoordinatorInviteKind,
+	operationId: string | null,
+): Response | null {
+	if (
+		!(["legacy_enrollment", "project_share", "team_member", "add_device"] as const).includes(
+			inviteKind,
+		)
+	) {
+		return c.json({ error: "invite_kind_invalid" }, 400);
+	}
+	if (EXACT_PROJECT_SHARES_PAUSED && inviteKind === "project_share") {
+		return c.json(PROJECT_SHARES_PAUSED_REFUSAL, 409);
+	}
+	if (inviteKind === "project_share" ? !operationId : Boolean(operationId)) {
+		return c.json({ error: "invite_kind_intent_mismatch" }, 400);
+	}
+	return null;
+}
+
+/**
+ * Refuses to describe a paused invitation or an expired one. An accepted invitation to specific
+ * Projects doesn't expire, so its recipient can repeat the acceptance.
+ */
+function inviteInspectionRefusal(
+	c: Context,
+	invite: CoordinatorInvite,
+	now: string,
+): Response | null {
+	const projectInvite = Boolean(invite.operation_id || invite.reviewed_project_set_digest);
+	if (EXACT_PROJECT_SHARES_PAUSED && projectInvite) {
+		return c.json(PROJECT_SHARES_PAUSED_REFUSAL, 409);
+	}
+	if (new Date(invite.expires_at) <= new Date(now) && (!projectInvite || !invite.consumed_at)) {
+		return c.json({ error: "invite_expired" }, 410);
+	}
+	return null;
+}
+
+const ALLOWED_PROJECT_ACCEPTANCE_FIELDS: ReadonlySet<string> = new Set([
+	"token",
+	"operation_id",
+	"device_id",
+	"public_key",
+	"fingerprint",
+	"display_name",
+	"recipient_actor_id",
+	"recipient_display_name",
+	"device_display_name",
+]);
+
+/** Refuses to accept an invitation to specific Projects while they're paused, or with other fields. */
+function projectAcceptanceRefusal(c: Context, data: Record<string, unknown>): Response | null {
+	// Repeating an acceptance is refused too: it finishes setting up the same share.
+	if (EXACT_PROJECT_SHARES_PAUSED) return c.json(PROJECT_SHARES_PAUSED_REFUSAL, 409);
+	if (Object.keys(data).some((key) => !ALLOWED_PROJECT_ACCEPTANCE_FIELDS.has(key))) {
+		return c.json({ error: "unexpected_project_invite_fields" }, 400);
+	}
+	return null;
+}
+
+function projectInviteState(invite: CoordinatorInvite): "accepted" | "waiting_for_acceptance" {
+	return invite.consumed_at ? "accepted" : "waiting_for_acceptance";
 }
 
 /**
@@ -2504,16 +2575,8 @@ export function createCoordinatorApp(
 		}
 		const inviteKind = (requestedInviteKind ||
 			(operationId ? "project_share" : "legacy_enrollment")) as CoordinatorInviteKind;
-		if (
-			!(["legacy_enrollment", "project_share", "team_member", "add_device"] as const).includes(
-				inviteKind,
-			)
-		) {
-			return c.json({ error: "invite_kind_invalid" }, 400);
-		}
-		if (inviteKind === "project_share" ? !operationId : Boolean(operationId)) {
-			return c.json({ error: "invite_kind_intent_mismatch" }, 400);
-		}
+		const kindRefusal = inviteKindRefusal(c, inviteKind, operationId);
+		if (kindRefusal) return kindRefusal;
 		if (reviewedPreviewDigest && !/^[a-f0-9]{64}$/u.test(reviewedPreviewDigest)) {
 			return c.json({ error: "reviewed_preview_digest_invalid" }, 400);
 		}
@@ -2736,13 +2799,8 @@ export function createCoordinatorApp(
 					return c.json({ error: code }, status);
 				}
 			}
-			const projectInvite = Boolean(invite.operation_id || invite.reviewed_project_set_digest);
-			if (
-				new Date(invite.expires_at) <= new Date(runtime.now()) &&
-				(!projectInvite || !invite.consumed_at)
-			) {
-				return c.json({ error: "invite_expired" }, 410);
-			}
+			const refusal = inviteInspectionRefusal(c, invite, runtime.now());
+			if (refusal) return refusal;
 			if (!invite.operation_id) {
 				return c.json({ kind: "legacy_team_invite", team_name: invite.team_name_snapshot });
 			}
@@ -2801,6 +2859,8 @@ export function createCoordinatorApp(
 		try {
 			const invite = await store.getInviteByOperationId(groupId, operationId);
 			if (!invite) return c.json({ error: "operation_not_found" }, 404);
+			// An owner device on an earlier version finishes a share after reading its acceptance here.
+			if (EXACT_PROJECT_SHARES_PAUSED) return c.json(PROJECT_SHARES_PAUSED_REFUSAL, 409);
 			let projects: ReturnType<typeof storedProjectIntent>;
 			try {
 				projects = storedProjectIntent(invite.project_intent_json);
@@ -2815,7 +2875,7 @@ export function createCoordinatorApp(
 				operation_id: invite.operation_id,
 				group_id: invite.group_id,
 				reviewed_project_set_digest: invite.reviewed_project_set_digest,
-				state: invite.consumed_at ? "accepted" : "waiting_for_acceptance",
+				state: projectInviteState(invite),
 				pending_person_id: invite.pending_person_id,
 				recipient_actor_id: invite.recipient_actor_id,
 				recipient_display_name: invite.recipient_display_name,
@@ -3102,20 +3162,8 @@ export function createCoordinatorApp(
 				});
 			}
 			if (invite.operation_id || invite.reviewed_project_set_digest) {
-				const allowedProjectAcceptanceFields = new Set([
-					"token",
-					"operation_id",
-					"device_id",
-					"public_key",
-					"fingerprint",
-					"display_name",
-					"recipient_actor_id",
-					"recipient_display_name",
-					"device_display_name",
-				]);
-				if (Object.keys(data).some((key) => !allowedProjectAcceptanceFields.has(key))) {
-					return c.json({ error: "unexpected_project_invite_fields" }, 400);
-				}
+				const refusal = projectAcceptanceRefusal(c, data);
+				if (refusal) return refusal;
 				if (!operationId || !recipientActorId || !recipientDisplayName || !deviceDisplayName) {
 					return c.json({ error: "project_invite_identity_required" }, 400);
 				}
