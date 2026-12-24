@@ -152,8 +152,7 @@ function registerForgetTool(server: McpServer, context: ToolRegistrationContext)
 	server.registerTool(
 		"memory_forget",
 		{
-			description:
-				"Soft-delete a memory by exact ID so it no longer appears in normal retrieval; this is not secure erasure. Does not inherit the default project; optional filters must match or the tool returns not_found.",
+			description: MEMORY_TOOL_CONTRACTS.memory_forget.description,
 			inputSchema: z.object(forgetInputSchema),
 			outputSchema: toolOutputSchemas.memory_forget,
 			annotations: toolAnnotations.memory_forget,

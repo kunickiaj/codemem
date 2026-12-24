@@ -143,6 +143,8 @@ function showMemoryAction(idStr: string, opts: DbOpts & JsonOpts): void {
 	}
 }
 
+const FORGET_NOTICE = "Earlier copies may still be readable on other devices.";
+
 function forgetMemoryAction(idStr: string, opts: DbOpts & JsonOpts): void {
 	const memoryId = parseStrictPositiveId(idStr);
 	if (memoryId === null) {
@@ -168,7 +170,7 @@ function forgetMemoryAction(idStr: string, opts: DbOpts & JsonOpts): void {
 		if (opts.json) {
 			console.log(JSON.stringify({ id: memoryId, status: "forgotten" }));
 		} else {
-			p.log.success(`Memory ${memoryId} marked inactive`);
+			p.log.success(`Memory ${memoryId} marked inactive on this device. ${FORGET_NOTICE}`);
 		}
 	} finally {
 		store.close();
@@ -271,7 +273,8 @@ function createShowMemoryCommand(): Command {
 function createForgetMemoryCommand(): Command {
 	const cmd = new Command("forget")
 		.configureHelp(helpStyle)
-		.description("Deactivate a memory")
+		.description("Mark a memory inactive on this device")
+		.addHelpText("after", `\n${FORGET_NOTICE}`)
 		.argument("<id>", "memory ID");
 	addDbOption(cmd);
 	addJsonOption(cmd);

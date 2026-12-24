@@ -3424,10 +3424,13 @@ describe("Projects cached recipient presentation", () => {
 		const updatedRow = document.querySelector<HTMLElement>("[data-project-workspace-identity]");
 		const details = rowPanel(updatedRow);
 		await vi.waitFor(() => expect(panelOpen(details)).toBe(true));
-		const confirmation = details?.querySelector(".project-guardrail-confirmation");
+		const confirmation = details?.querySelector('.project-guardrail-confirmation[role="alert"]');
 		expect(confirmation?.querySelector("strong")?.textContent).toBe("Forget local memories?");
 		expect(confirmation?.querySelector("p")?.textContent).toBe(
-			"This deletes 5 local memories from this device. 2 memories from other devices are excluded.",
+			"This marks 5 local memories inactive on this device. 2 memories from other devices are excluded.",
+		);
+		expect(confirmation?.textContent).toContain(
+			"Earlier copies may still be readable on other devices.",
 		);
 		expect(confirmation?.textContent).not.toContain("Use this only to clean up");
 		const confirm = [...(updatedRow?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
@@ -3468,7 +3471,7 @@ describe("Projects cached recipient presentation", () => {
 
 		await vi.waitFor(() =>
 			expect(document.querySelector(".project-guardrail-confirmation p")?.textContent).toBe(
-				"This deletes 1 local memory from this device. 1 memory from another device is excluded.",
+				"This marks 1 local memory inactive on this device. 1 memory from another device is excluded.",
 			),
 		);
 	});

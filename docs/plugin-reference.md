@@ -405,7 +405,7 @@ Import `--json` preserves the top-level import counters and adds `extraction: {r
 | `memory_get` | One memory by ID |
 | `memory_get_observations` | Several memories by ID |
 | `memory_remember` | Create a memory |
-| `memory_forget` | Soft-delete a memory |
+| `memory_forget` | Mark a memory inactive on this device. Earlier copies may still be readable on other devices. |
 | `memory_learn` | How to use these tools |
 | `memory_schema` | Kinds, fields, and filters |
 | `memory_timeline` | Chronological window around an anchor |

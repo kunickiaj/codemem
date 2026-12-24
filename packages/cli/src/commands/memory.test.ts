@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as p from "@clack/prompts";
 import { initDatabase, MemoryStore } from "@codemem/core";
 import { describe, expect, it, vi } from "vitest";
 import * as embeddings from "../../../core/src/embeddings.js";
@@ -57,6 +58,30 @@ function insertHiddenOwnedMemory(store: MemoryStore): number {
 		.prepare("UPDATE memory_items SET scope_id = ? WHERE id = ?")
 		.run("unauthorized-team", memoryId);
 	return memoryId;
+}
+
+async function forgetVisibleMemory(extraArgs: string[]) {
+	const tmpDir = mkdtempSync(join(tmpdir(), "codemem-memory-command-forget-"));
+	const dbPath = join(tmpDir, "test.sqlite");
+	initDatabase(dbPath);
+	const store = new MemoryStore(dbPath);
+	const sessionId = store.startSession({ cwd: process.cwd(), project: "codemem" });
+	const memoryId = store.remember(sessionId, "discovery", "Forgettable memory", "Body");
+	await store.flushPendingVectorWrites();
+	store.close();
+
+	const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+	const successSpy = vi.spyOn(p.log, "success").mockImplementation(() => {});
+	try {
+		await forgetMemoryCommand.parseAsync([String(memoryId), "--db-path", dbPath, ...extraArgs], {
+			from: "user",
+		});
+		return { memoryId, printed: logSpy.mock.calls.flat(), successes: successSpy.mock.calls.flat() };
+	} finally {
+		logSpy.mockRestore();
+		successSpy.mockRestore();
+		rmSync(tmpDir, { recursive: true, force: true });
+	}
 }
 
 describe("memory command aliases", () => {
@@ -844,6 +869,45 @@ describe("memory remember confidence", () => {
 			logSpy.mockRestore();
 			rmSync(tmpDir, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("memory forget device notice", () => {
+	it("says in forget help that earlier copies may be readable on other devices", () => {
+		const writeSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+		try {
+			// outputHelp includes addHelpText sections; helpInformation leaves them out.
+			forgetMemoryCommand.outputHelp();
+			const help = writeSpy.mock.calls.map(([chunk]) => String(chunk)).join("");
+
+			expect(help).toContain("\nMark a memory inactive on this device\n");
+			expect(help).toContain("\nEarlier copies may still be readable on other devices.\n");
+		} finally {
+			writeSpy.mockRestore();
+		}
+	});
+
+	it("keeps the memory command list summary short", () => {
+		const help = memoryCommand.helpInformation();
+
+		expect(help).toMatch(/forget \[options\] <id> +Mark a memory inactive on this device\n/);
+		expect(help).not.toContain("Earlier copies");
+	});
+
+	it("says after forgetting that earlier copies may be readable on other devices", async () => {
+		const { memoryId, printed, successes } = await forgetVisibleMemory([]);
+
+		expect(successes).toEqual([
+			`Memory ${memoryId} marked inactive on this device. Earlier copies may still be readable on other devices.`,
+		]);
+		expect(printed).toEqual([]);
+	});
+
+	it("keeps forget JSON output free of the notice", async () => {
+		const { memoryId, printed, successes } = await forgetVisibleMemory(["--json"]);
+
+		expect(printed).toEqual([JSON.stringify({ id: memoryId, status: "forgotten" })]);
+		expect(successes).toEqual([]);
 	});
 });
 

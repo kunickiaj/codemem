@@ -3,6 +3,8 @@
  * packages/mcp-server/src/tools/learn.ts (no store access required).
  */
 
+import { MEMORY_TOOL_CONTRACTS } from "@codemem/memory-tools";
+
 export const MEMORY_LEARN_PAYLOAD = {
 	intro: "Use this tool when you're new to codemem or unsure when to recall/persist.",
 	client_hint: "If you are unfamiliar with codemem, call memory.learn first.",
@@ -44,18 +46,15 @@ export const MEMORY_LEARN_PAYLOAD = {
 			"Accidental or sensitive data stored in memory items.",
 			"Obsolete or incorrect items that should no longer surface.",
 		],
-		how: [
-			"Call memory.forget(id) to mark the item inactive.",
-			"Prefer forgetting over overwriting to preserve auditability.",
-		],
-		examples: ["memory.forget(123)"],
+		how: [MEMORY_TOOL_CONTRACTS.memory_forget.description],
+		examples: ["memory_forget(memory_id=123)"],
 	},
 	prompt_hint:
 		"At task start: call memory.search_index; during work: memory.timeline + memory.get_observations; at milestones: memory.remember.",
 	recommended_system_prompt: [
 		"Trigger policy (1-liner): If the user references prior work or starts a task,",
 		"immediately call memory.search_index; then use memory.timeline + memory.get_observations;",
-		"at milestones, call memory.remember; use memory.forget for incorrect/sensitive items.",
+		"at milestones, call memory.remember; use memory_forget for incorrect or obsolete items.",
 		"",
 		"System prompt:",
 		"You have access to codemem memory tools. If unfamiliar, call memory_learn first.",
@@ -74,7 +73,7 @@ export const MEMORY_LEARN_PAYLOAD = {
 		"- ALWAYS pass the project parameter if known.",
 		"",
 		"Safety:",
-		"- Use memory_forget(id) for incorrect or sensitive items.",
+		`- memory_forget(memory_id): ${MEMORY_TOOL_CONTRACTS.memory_forget.description}`,
 		"",
 		"Examples:",
 		'- memory_search_index("billing cache bug")',
@@ -82,6 +81,6 @@ export const MEMORY_LEARN_PAYLOAD = {
 		"- memory_get_observations([123, 456])",
 		'- memory_remember(kind="decision", title="Use async cache", body="Chose async cache to avoid lock contention in X.", project="my-service")',
 		'- memory_remember(kind="change", title="Fixed retry loop", body="Root cause was Y; added guard in Z.", project="my-service")',
-		"- memory_forget(123)",
+		"- memory_forget(memory_id=123)",
 	].join("\n"),
 } as const;

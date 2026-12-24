@@ -6,6 +6,7 @@
 
 import {
 	clampSearchIndexLimit,
+	MEMORY_TOOL_CONTRACTS,
 	projectSearchIndex,
 	SEARCH_INDEX_DEFAULT_LIMIT,
 	SEARCH_INDEX_DESCRIPTION,
@@ -1129,7 +1130,7 @@ function registerMemoryForget(
 		tool({
 			name: "memory_forget",
 			label: "Memory Forget",
-			description: "Soft-delete a memory item. Use for incorrect or sensitive data.",
+			description: MEMORY_TOOL_CONTRACTS.memory_forget.description,
 			parameters: Type.Object({
 				memory_id: Type.Integer({ description: "Memory ID to forget" }),
 				...filterProps,

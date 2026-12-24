@@ -1,3 +1,4 @@
+import { MEMORY_TOOL_CONTRACTS } from "@codemem/memory-tools";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PiCodememClient } from "./client.js";
 import { defaultPiExtensionConfig } from "./config.js";
@@ -9,6 +10,7 @@ const onlineConfig = defaultPiExtensionConfig({ viewerEnabled: true, viewerAutoS
 
 type ToolDef = {
 	name: string;
+	description: string;
 	parameters: { properties?: Record<string, unknown> };
 	execute: (
 		toolCallId: string,
@@ -397,6 +399,29 @@ describe("memory_forget CLI skips forget when show does not match kind/project",
 		expect(cliArgs.some((args) => args[0] === "memory" && args[1] === "forget")).toBe(false);
 		expect(result.details.isError).toBe(true);
 		expect(result.content[0]?.text).toMatch(/not_found/);
+	});
+});
+
+describe("memory_forget device notice", () => {
+	const notice =
+		/inactive on this device\. Earlier copies may still be readable on other devices\. This is not secure erasure\./;
+
+	it("is in the tool description and the learn guidance", async () => {
+		const tools = installTools(new PiCodememClient(offlineConfig, createViewerRuntime()));
+
+		const learn = await tools.memory_learn.execute("t1", {}, undefined);
+		const guidance = JSON.parse(learn.content[0]?.text ?? "") as {
+			forget: { how: string[]; examples: string[] };
+			recommended_system_prompt: string;
+		};
+
+		expect(tools.memory_forget.description).toBe(MEMORY_TOOL_CONTRACTS.memory_forget.description);
+		expect(tools.memory_forget.description).toMatch(notice);
+		expect(guidance.forget.how.join("\n")).toMatch(notice);
+		expect(guidance.forget.examples).toContain("memory_forget(memory_id=123)");
+		expect(guidance.recommended_system_prompt).toContain("memory_forget(memory_id=123)");
+		expect(guidance.recommended_system_prompt).not.toContain("memory.forget");
+		expect(guidance.recommended_system_prompt).toMatch(notice);
 	});
 });
 

@@ -305,7 +305,7 @@ const rememberContract: MemoryToolContract = {
 const forgetContract: MemoryToolContract = {
 	name: "memory_forget",
 	description:
-		"Soft-delete a memory by exact ID so it no longer appears in normal retrieval; this is not secure erasure. Does not inherit the default project; optional filters must match or the tool returns not_found.",
+		"Soft-delete a memory by exact ID. This removes it from normal retrieval and marks it inactive on this device. Earlier copies may still be readable on other devices. This is not secure erasure. The tool does not inherit the default project. Optional filters must match or the tool returns not_found.",
 	input: object(
 		{ memory_id: integer({ description: "Memory ID to forget" }), ...FILTER_PROPERTIES },
 		["memory_id"],
