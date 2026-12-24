@@ -24,7 +24,7 @@ import {
 import type { Database } from "./db.js";
 import {
 	assertSchemaReady,
-	connect,
+	connectUpgraded,
 	DEFAULT_DB_PATH,
 	ensureAdditiveSchemaCompatibility,
 	ensurePlannerStats,
@@ -469,7 +469,7 @@ export class MemoryStore {
 		// Identified around the open, so that later openers of the path can be compared with
 		// the file this connection holds.
 		const fileBeforeOpen = databaseFileAt(path);
-		this.db = connect(path);
+		this.db = connectUpgraded(path);
 		this.openedDatabaseFile = databaseFileOpened(fileBeforeOpen, path);
 		try {
 			loadSqliteVec(this.db);

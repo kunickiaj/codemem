@@ -1,5 +1,45 @@
 # User Guide
 
+## Upgrading a device to 0.52
+
+The first upgrade needs exclusive access to the device database, including when you upgrade from an earlier 0.52 release candidate. An older client with the database open can overwrite newer edits.
+
+If you use the default location, check which file to back up. When `~/.codemem/mem.sqlite` is missing, codemem looks for `~/.codemem.sqlite` first, then `~/.opencode-mem.sqlite`. It uses the first file it finds without moving it. If you set `--db-path` or `CODEMEM_DB` to a different location, back up that file instead.
+
+1. Quit any app that runs a codemem MCP server. Stop the local service with `codemem service stop` and close any standalone Viewer or sync process that uses the same database. Restarting the service alone leaves MCP servers running.
+2. Before opening the database with the new version, make a private backup using a SQLite backup tool. Keep the backup until you've verified the upgrade. A memory export alone won't preserve your pairing or pending changes.
+3. Update the CLI and your integrations. Start the updated service with `codemem service start` if you use it, then reopen your apps.
+
+If codemem reports that the database is in use, close the other clients and retry. After the upgrade, you can run the service and your apps together again.
+
+To go back to an older version, use the backup you made before upgrading. Keep the upgraded database separately. The backup won't include changes made since you took it. Never open the upgraded database with an older client, even if it lets you.
+
+### If codemem asks for a new database file
+
+Some restored databases don't use SQLite's write-ahead log (WAL). SQLite can't tell codemem whether an older client still has one of these files open. Closing the client alone won't let the upgrade proceed. Keep the original untouched and upgrade a separate copy on the same device.
+
+With all clients stopped, use the SQLite CLI to make a backup and restore it into a new WAL database. This fish example assumes your home directory is on a local disk with room for two copies. Set `original` to the absolute path of the database you want to recover. Run the block together so each step depends on the previous one.
+
+```fish
+set original "$HOME/.codemem/mem.sqlite"
+test -s "$original"
+and set recovery (mktemp -d "$HOME/codemem-recovery.XXXXXXXX")
+and cd "$recovery"
+and sqlite3 -readonly -bail "$original" '.backup before.sqlite'
+and sqlite3 -bail mem.sqlite 'PRAGMA journal_mode=WAL;' '.restore before.sqlite' 'PRAGMA journal_mode;' 'PRAGMA quick_check;'
+and pwd
+```
+
+Continue only if you see `wal` twice, `ok`, and the new directory path. If a step fails, keep the original and the backup. Use a fresh directory for any retry.
+
+In the same terminal, upgrade the new copy and check for familiar memories:
+
+```fish
+codemem memory list --all-projects --db-path "$recovery/mem.sqlite"
+```
+
+Before restarting, point **every** client at the new `mem.sqlite`. Use `--db-path` for the CLI and service, or set `CODEMEM_DB` in each app that starts codemem. An explicit `--db-path` takes precedence. Keep the original and `before.sqlite` offline. If the original changed after the backup, stop and recover from the latest copy before you sync.
+
 ## Upgrading from 0.49.1 to 0.50.0
 
 Upgrade the CLI and the OpenCode plugin or Pi extension together, then restart the Viewer and the agent hosts.

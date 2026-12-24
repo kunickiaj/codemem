@@ -920,8 +920,11 @@ function isSqliteVecLoaded(db: Database): boolean {
 	}
 }
 
-export function bootstrapSchema(db: Database): void {
-	db.transaction(() => {
+/** With `onlyIfEmpty`, changes nothing when the store already has something in it. */
+export function bootstrapSchema(db: Database, options: { onlyIfEmpty?: boolean } = {}): void {
+	const create = db.transaction(() => {
+		// The caller's own check held no lock, so another process can have created the store since.
+		if (options.onlyIfEmpty && !canAutoBootstrapSchema(db)) return false;
 		db.exec(TEST_SCHEMA_BASE_DDL);
 		db.exec(SCHEMA_AUX_DDL);
 		ensureLegacyTeamSetupDraftSchema(db);
@@ -954,7 +957,9 @@ export function bootstrapSchema(db: Database): void {
 		ensureCoordinatorHistorySchema(db);
 		assertBootstrapTablesCreated(db);
 		db.pragma(`user_version = ${SCHEMA_VERSION}`);
-	}).immediate();
+		return true;
+	});
+	if (!create.immediate()) return;
 
 	// sqlite-vec support is optional/best-effort. Keep it outside the core
 	// bootstrap transaction so an unavailable extension cannot produce a
@@ -1363,7 +1368,7 @@ export function ensureRawEventCaptureContextSchema(db: Database): void {
  */
 export function ensureSchemaBootstrapped(db: Database): void {
 	if (!isReadonlyDatabase(db) && canAutoBootstrapSchema(db)) {
-		bootstrapSchema(db);
+		bootstrapSchema(db, { onlyIfEmpty: true });
 	}
 }
 

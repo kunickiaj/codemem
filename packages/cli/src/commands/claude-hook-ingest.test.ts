@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect, initTestSchema } from "@codemem/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { connectAsEarlierRelease } from "../../../core/src/exclusive-store-upgrade-test-fixtures.js";
 import { SCHEMA_MIGRATIONS, type SchemaMigration } from "../../../core/src/schema-migrations.js";
 import {
 	claudeHookIngestCommand,
@@ -247,6 +248,28 @@ it("direct enqueue bootstraps fresh databases on demand", () => {
 		}
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+it("keeps the event for later while an earlier release blocks the store's upgrade", async () => {
+	const dbPath = join(sandboxDir, "blocked.sqlite");
+	const earlierClient = connectAsEarlierRelease(dbPath);
+	try {
+		const result = await ingestClaudeHookPayload(
+			{ hook_event_name: "SessionEnd", session_id: "blocked-hook", cwd: "/tmp/demo" },
+			{ host: "127.0.0.1", port: 38888 },
+			{
+				httpIngest: async () => ({ ok: false, inserted: 0, skipped: 0 }),
+				resolveDb: () => dbPath,
+			},
+		);
+
+		expect(result).toEqual({ inserted: 0, skipped: 0, via: "spool" });
+		expect(readFileSync(pluginLogPath, "utf8")).toContain("cause=StoreUpgradeBlockedError");
+		expect(readdirSync(queueDir).filter((name) => name.endsWith(".json"))).toHaveLength(1);
+		expect(earlierClient.prepare("SELECT COUNT(*) FROM raw_events").pluck().get()).toBe(0);
+	} finally {
+		earlierClient.close();
 	}
 });
 

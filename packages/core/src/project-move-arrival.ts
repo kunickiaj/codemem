@@ -1,5 +1,6 @@
 import { type Database, fromJson } from "./db.js";
 import { hasUnattributedOrigin } from "./local-origin-claim.js";
+import { recordForeignCopyChange } from "./memory-copy-provenance.js";
 import { isMemoryScopeRetired } from "./memory-scope-retirement.js";
 import { getVerifiedMemorySource } from "./memory-source-identity.js";
 import { listProjectBoundaryMigrationRecords } from "./project-boundary-migration-records.js";
@@ -313,13 +314,16 @@ export function keepMoveCopy(db: Database, plan: MoveArrivalPlan): void {
 	stampMoveMetadata(metadata, plan.copyScopeId, plan.scopeId);
 	// The delete op that proved this state still carries the older scope.
 	if (plan.heldDeleteClock) markProjectMoveDeletion(metadata, plan.heldDeleteClock);
-	db.prepare(`UPDATE memory_items SET scope_id = ?, metadata_json = ?
-		WHERE id = ? AND scope_id <> ?`).run(
-		plan.scopeId,
-		changesMetadata ? JSON.stringify(metadata) : copy.metadata_json,
-		plan.copyId,
-		plan.scopeId,
-	);
+	const moved = db
+		.prepare(`UPDATE memory_items SET scope_id = ?, metadata_json = ?
+		WHERE id = ? AND scope_id <> ?`)
+		.run(
+			plan.scopeId,
+			changesMetadata ? JSON.stringify(metadata) : copy.metadata_json,
+			plan.copyId,
+			plan.scopeId,
+		);
+	if (moved.changes > 0) recordForeignCopyChange(db, plan.copyId);
 }
 
 export function deleteMoveCopy(db: Database, id: number): void {

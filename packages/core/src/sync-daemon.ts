@@ -24,8 +24,8 @@ import {
 import type { SpaceMigrationSelection } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
 import {
-	connect as connectDb,
 	connectForWrite,
+	connectUpgraded,
 	ensureAdditiveSchemaCompatibility,
 	resolveDbPath,
 } from "./db.js";
@@ -719,7 +719,7 @@ export async function runTickOnce(
 	spaceMigrationSelection?: SpaceMigrationSelection,
 ): Promise<void> {
 	const resolvedKeysDir = resolveSyncDaemonKeysDir(keysDir);
-	const db = connectDb(dbPath);
+	const db = connectUpgraded(dbPath);
 	try {
 		ensureAdditiveSchemaCompatibility(db);
 		ensureDeviceIdentity(db, { keysDir: resolvedKeysDir });

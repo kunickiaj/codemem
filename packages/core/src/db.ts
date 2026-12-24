@@ -33,7 +33,11 @@ import {
 	REQUIRED_TABLES,
 	SCHEMA_VERSION,
 } from "./database-runtime-primitives.js";
-import { openDeviceDatabase } from "./device-database-open.js";
+import {
+	DeviceStoreInUseError,
+	openDeviceDatabase,
+	withOfflineDeviceDatabase,
+} from "./device-database-open.js";
 import { ensureMemoryOwnershipSchemas } from "./memory-ownership-recovery-schema.js";
 import { ensureMemoryReferenceSchema } from "./memory-reference-schema.js";
 import { expandUserPath } from "./observer-config.js";
@@ -61,7 +65,13 @@ import {
 	ensureSyncPeerSignatureStateSchema,
 } from "./schema-bootstrap.js";
 import { columnExists, tableExists } from "./schema-lookups.js";
-import { applySchemaMigrations, hasPendingSchemaMigrations } from "./schema-migrations.js";
+import {
+	applySchemaMigrations,
+	assertOnlyStoreConnection,
+	hasPendingExclusiveMigration,
+	hasPendingSchemaMigrations,
+	StoreUpgradeBlockedError,
+} from "./schema-migrations.js";
 import { ensureSyncStatusIndexes } from "./sync-status-indexes.js";
 import { ensureSyncTransferActivitySchema } from "./sync-transfer-activity.js";
 import { ensureSyncPeerTransportPolicySchema } from "./sync-transport-policy.js";
@@ -262,6 +272,11 @@ export function connect(dbPath: string = DEFAULT_DB_PATH): DatabaseType {
 	return connectWithValidation(dbPath);
 }
 
+/** Like {@link connect}, but first runs the upgrade that an existing store must go through alone. */
+export function connectUpgraded(dbPath: string = DEFAULT_DB_PATH): DatabaseType {
+	return connectAfterUpgrade(dbPath, { open: openUpgradedStore });
+}
+
 /**
  * Open for direct writes. Validate the existing schema before repair, then put
  * the baseline in place before any pending numbered step can run.
@@ -270,7 +285,10 @@ export function connectForWrite(
 	dbPath: string = DEFAULT_DB_PATH,
 	options: { beforeSchemaRepair?: (db: DatabaseType) => void } = {},
 ): DatabaseType {
-	const db = connectWithValidation(dbPath, assertSchemaReady);
+	const db = connectAfterUpgrade(dbPath, {
+		open: (path) => openUpgradedStore(path, options.beforeSchemaRepair),
+		validate: assertSchemaReady,
+	});
 	try {
 		if (hasPendingSchemaMigrations(db)) {
 			// A caller can require evidence from the existing store before repair changes it.
@@ -284,36 +302,174 @@ export function connectForWrite(
 	}
 }
 
+/**
+ * How long an upgrade waits for connections that close on their own, such as a second
+ * codemem starting up. A Viewer or MCP server of an earlier release outlasts it.
+ */
+const UPGRADE_LOCK_WAIT_MS = 2000;
+
+/** Waits 10 to 50 ms, so that processes competing for the store stop colliding. */
+function pauseBeforeUpgradeRetry(): void {
+	const ms = 10 + Math.random() * 40;
+	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** Partial stores are left to the caller's own checks, as numbered steps skip them too. */
+function needsExclusiveUpgrade(db: DatabaseType): boolean {
+	return (
+		hasPendingExclusiveMigration(db) && REQUIRED_TABLES.every((table) => tableExists(db, table))
+	);
+}
+
+/** Opens the store, or returns null when it still has to be upgraded. */
+function openUnlessUpgradePending(dbPath: string): DatabaseType | null {
+	const db = openStore(dbPath);
+	try {
+		if (!needsExclusiveUpgrade(db)) return db;
+	} catch (error) {
+		db.close();
+		throw error;
+	}
+	db.close();
+	return null;
+}
+
+/**
+ * Repairs the baseline and runs every pending step in one transaction on a connection that
+ * locked the store before its first read. A failure or a crash leaves the store as it was.
+ */
+function upgradeStoreExclusively(
+	dbPath: string,
+	beforeSchemaRepair?: (db: DatabaseType) => void,
+): void {
+	withOfflineDeviceDatabase(dbPath, (db) => {
+		// Another process can have upgraded the store before this one locked it.
+		if (!needsExclusiveUpgrade(db)) return;
+		assertSchemaReady(db);
+		beforeSchemaRepair?.(db);
+		ensureAdditiveSchemaCompatibility(db);
+	});
+}
+
+/**
+ * Opens a store after the upgrade that must run alone. The lock decides whether another
+ * process has the store open, so nothing can open it between a check and the upgrade.
+ */
+function openUpgradedStore(
+	dbPath: string,
+	beforeSchemaRepair?: (db: DatabaseType) => void,
+): DatabaseType {
+	const deadline = Date.now() + UPGRADE_LOCK_WAIT_MS;
+	for (;;) {
+		const db = openUnlessUpgradePending(dbPath);
+		if (db) return db;
+		try {
+			upgradeStoreExclusively(dbPath, beforeSchemaRepair);
+			return openStore(dbPath);
+		} catch (error) {
+			if (!(error instanceof DeviceStoreInUseError)) throw error;
+			if (Date.now() >= deadline) throw new StoreUpgradeBlockedError({ cause: error });
+			pauseBeforeUpgradeRetry();
+		}
+	}
+}
+
+function enableWal(db: DatabaseType): void {
+	// In-memory databases cannot use WAL (SQLite reports "memory") and have
+	// no cross-process readers, so skip the pragma and its warning.
+	if (db.memory) return;
+	const journalMode = db.pragma("journal_mode = WAL", { simple: true }) as string;
+	if (journalMode.toLowerCase() !== "wal") {
+		console.warn(
+			`Failed to enable WAL mode (got ${journalMode}). Concurrent access may not work correctly.`,
+		);
+	}
+}
+
+const usesWal = (db: DatabaseType) => db.pragma("journal_mode", { simple: true }) === "wal";
+
+/**
+ * Turns on WAL in a store that is still empty, and leaves any other store as it is. The store stays
+ * locked from the check until the switch is done. Without that, an earlier release could commit its
+ * tables in between. It holds no lock until it turns on WAL itself, so the switch would hide it.
+ */
+function enableWalIfEmpty(db: DatabaseType): void {
+	const lockIfEmpty = db.transaction(() => {
+		const isEmpty = canAutoBootstrapSchema(db);
+		// SQLite can't turn on WAL in a transaction. This keeps the lock after the transaction ends.
+		if (isEmpty) db.pragma("locking_mode = EXCLUSIVE");
+		return isEmpty;
+	});
+	if (!lockIfEmpty.exclusive()) return;
+	// SQLite releases the lock after the next statement that uses the file, which must be the switch.
+	db.pragma("locking_mode = NORMAL");
+	enableWal(db);
+}
+
+/**
+ * Turns on WAL before an empty store gets its first table. Otherwise a store whose creation is
+ * unfinished or was cut short would look like an older one that can't be upgraded safely.
+ */
+function enableWalBeforeCreation(db: DatabaseType): void {
+	const deadline = Date.now() + UPGRADE_LOCK_WAIT_MS;
+	while (canAutoBootstrapSchema(db) && !usesWal(db)) {
+		try {
+			withBusyTimeout(db, 0, () => enableWalIfEmpty(db));
+			return;
+		} catch (error) {
+			// Another process is creating the same store.
+			if (!isSqliteBusy(error) || Date.now() >= deadline) throw error;
+			pauseBeforeUpgradeRetry();
+		}
+	}
+}
+
+/**
+ * The exclusive upgrade relies on WAL mode to reveal idle clients. Switching a store that still
+ * needs it would hide a client that has the store open in its present mode.
+ */
+function mustKeepJournalMode(db: DatabaseType): boolean {
+	return !usesWal(db) && hasPendingExclusiveMigration(db);
+}
+
+interface ConnectSteps {
+	open?: (path: string) => DatabaseType;
+	validate?: (db: DatabaseType) => void;
+}
+
+function connectAfterUpgrade(dbPath: string, steps: ConnectSteps): DatabaseType {
+	const db = connectWithValidation(dbPath, steps);
+	if (!needsExclusiveUpgrade(db)) return db;
+	// This process found the store empty, and then another one created its tables but hasn't
+	// recorded their steps. Opening again waits for that process, or finishes its work.
+	db.close();
+	return connectWithValidation(dbPath, steps);
+}
+
 function connectWithValidation(
 	dbPath: string,
-	validate?: (db: DatabaseType) => void,
+	{ open = openStore, validate }: ConnectSteps = {},
 ): DatabaseType {
 	assertNotRealCodememPath(dbPath, "store");
 	const path = locateWritableStore(dbPath);
 	mkdirSync(dirname(path), { recursive: true });
-	const db = openStore(path);
+	const db = open(path);
 	try {
 		// Match Python's connect() pragmas exactly
 		db.pragma("foreign_keys = ON");
 		db.pragma("busy_timeout = 5000");
-		const configureWal = canAutoBootstrapSchema(db) || hasBootstrappedCodememSchema(db);
+		const isNew = canAutoBootstrapSchema(db);
+		const configureWal = isNew || hasBootstrappedCodememSchema(db);
 
+		if (isNew) enableWalBeforeCreation(db);
 		ensureSchemaBootstrapped(db);
 		validate?.(db);
 		if (!configureWal) return db;
-		ensureRawEventFlushClaimSchema(db);
+		// The upgrade makes this repair on a store that still needs it. A client can have the store
+		// open here, so nothing may change its tables yet.
+		if (!needsExclusiveUpgrade(db)) ensureRawEventFlushClaimSchema(db);
 
-		// In-memory databases cannot use WAL (SQLite reports "memory") and have
-		// no cross-process readers, so skip the pragma and its warning.
-		if (!db.memory) {
-			const journalMode = db.pragma("journal_mode = WAL", { simple: true }) as string;
-			if (journalMode.toLowerCase() !== "wal") {
-				console.warn(
-					`Failed to enable WAL mode (got ${journalMode}). Concurrent access may not work correctly.`,
-				);
-			}
-		}
-
+		if (!isNew && !mustKeepJournalMode(db)) enableWal(db);
 		db.pragma("synchronous = NORMAL");
 
 		// Read tuning for large (multi-GB) databases. The SQLite defaults — a
@@ -444,16 +600,23 @@ export function optimizeWithoutWaiting(db: DatabaseType): void {
 	withoutBusyWait(db, () => db.pragma("optimize"));
 }
 
-/** Run optional write work without waiting on locks; skip it if the database is busy. */
-function withoutBusyWait(db: DatabaseType, work: () => void): void {
+/** Runs work whose statements each wait up to `ms` for a lock, then restores the previous limit. */
+function withBusyTimeout(db: DatabaseType, ms: number, work: () => void): void {
 	const previous = db.pragma("busy_timeout", { simple: true }) as number;
-	db.pragma("busy_timeout = 0");
+	db.pragma(`busy_timeout = ${ms}`);
 	try {
 		work();
-	} catch (error) {
-		if (!isSqliteBusy(error)) throw error;
 	} finally {
 		db.pragma(`busy_timeout = ${Number(previous) || 0}`);
+	}
+}
+
+/** Run optional write work without waiting on locks; skip it if the database is busy. */
+function withoutBusyWait(db: DatabaseType, work: () => void): void {
+	try {
+		withBusyTimeout(db, 0, work);
+	} catch (error) {
+		if (!isSqliteBusy(error)) throw error;
 	}
 }
 
@@ -1247,6 +1410,8 @@ function ensureAlwaysOnSchemaCompatibility(db: DatabaseType): void {
 }
 
 export function ensureAdditiveSchemaCompatibility(db: DatabaseType): void {
+	// Before any repair, so a store that another process has open is not changed.
+	if (needsExclusiveUpgrade(db)) assertOnlyStoreConnection(db);
 	// Older runtimes could mark compatibility after reference-table creation failed.
 	ensureMemoryReferenceSchema(db);
 	ensureAlwaysOnSchemaCompatibility(db);

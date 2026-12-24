@@ -5,6 +5,7 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ensureAdditiveSchemaCompatibility, SCHEMA_VERSION } from "./db.js";
 import { exportMemories } from "./export-import.js";
+import { rewindCopyWrites } from "./learning-capture-fixtures.js";
 import {
 	DEFAULT_RETRIEVAL_LEDGER_RETENTION_DAYS,
 	finalizeRetrievalAttemptRetention,
@@ -176,7 +177,8 @@ function removeDeletedAtForLegacyLedgerSchema(db: Database.Database): void {
 		DROP TRIGGER IF EXISTS clear_memory_corrections;
 		DROP TRIGGER IF EXISTS erase_memory_corrections;
 		DROP TABLE IF EXISTS local_memory_corrections;
-		DELETE FROM schema_migrations WHERE id IN (32,33);
+		${rewindCopyWrites}
+		DELETE FROM schema_migrations WHERE id >= 32;
 		ALTER TABLE memory_items DROP COLUMN deleted_at;
 	`);
 }
@@ -3209,6 +3211,7 @@ describe("retrieval ledger data boundaries", () => {
 		const dbPath = join(dir, "ledger.sqlite");
 		const legacy = new Database(dbPath);
 		try {
+			legacy.pragma("journal_mode = WAL");
 			seed(legacy);
 			removeDeletedAtForLegacyLedgerSchema(legacy);
 		} finally {

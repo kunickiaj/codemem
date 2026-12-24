@@ -26,7 +26,7 @@ import type {
 	MemoryRoleReportComparisonOptions,
 	MemoryRoleReportOptions,
 } from "./types.js";
-import { withDb } from "./with-db.js";
+import { withDb as withExistingDb, withWritableDb } from "./with-db.js";
 
 function inferMemoryRoleForReport(row: {
 	kind: string;
@@ -51,6 +51,16 @@ function inferMemoryRoleForReport(row: {
 export function getMemoryRoleReport(
 	dbPath?: string,
 	opts: MemoryRoleReportOptions = {},
+): MemoryRoleReport {
+	// Probes open a MemoryStore, which can't upgrade the store while this connection has it
+	// open. So a report with probes upgrades it first.
+	return buildMemoryRoleReport(dbPath, opts, opts.probes?.length ? withWritableDb : withExistingDb);
+}
+
+function buildMemoryRoleReport(
+	dbPath: string | undefined,
+	opts: MemoryRoleReportOptions,
+	withDb: typeof withExistingDb,
 ): MemoryRoleReport {
 	return withDb(dbPath, (db, resolvedPath) => {
 		const projectFilter = opts.allProjects ? null : opts.project?.trim() || null;

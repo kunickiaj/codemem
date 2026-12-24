@@ -1,5 +1,15 @@
+/** Removes what schema step 35 adds. The caller drops the step from the ledger. */
+export const rewindCopyWrites = `
+	DROP TRIGGER memory_copy_revision_changed;
+	DROP TRIGGER memory_copy_revision_recorded;
+	DROP TRIGGER memory_copy_revision_linked;
+	DROP TRIGGER memory_copy_prompt_linked;
+	DROP TABLE memory_copy_foreign_writes;
+`;
+
 export const rewindCorrections = `
-	DELETE FROM schema_migrations WHERE id IN (32,33);
+	DELETE FROM schema_migrations WHERE id >= 32;
+	${rewindCopyWrites}
 	DROP TRIGGER clear_memory_corrections;
 	DROP TRIGGER erase_memory_corrections;
 	DROP TABLE local_memory_corrections;
