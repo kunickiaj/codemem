@@ -2569,7 +2569,7 @@ describe("Projects cached recipient presentation", () => {
 		if (!selectedRow) throw new Error("selected project row missing");
 		await expandProject(selectedRow);
 		const share = [...selectedRow.querySelectorAll<HTMLButtonElement>("button")].find(
-			(button) => button.textContent === "Share",
+			(button) => button.textContent === "Project invitations paused…",
 		);
 		if (!share) throw new Error("Share button missing");
 		share.click();

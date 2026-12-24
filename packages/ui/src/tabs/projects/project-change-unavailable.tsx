@@ -33,6 +33,16 @@ export function explainSpaceChangeUnavailable(projectName: string, trigger: HTML
 	});
 }
 
+/** Explains why no one can be invited to specific Projects. Opened by every control that did so. */
+export function explainProjectSharesPaused(trigger: HTMLElement): void {
+	explain({
+		reason:
+			"codemem can't confirm yet that these invitations share a Project's memories only with the devices you reviewed. In this version you can't create one, and ones already sent can't be accepted or finished. Projects you already share keep syncing. A Team invitation still works, but it shares every Project the Team has.",
+		title: "Invitations to specific Projects are paused",
+		trigger,
+	});
+}
+
 /** Sends no request, because a server from an earlier version would make the change. */
 function explain({ reason, title, trigger }: UnavailableChange): void {
 	// Its own mount: Sharing review opens it for a Project that the inventory may not list.

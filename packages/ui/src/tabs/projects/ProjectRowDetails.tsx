@@ -1,5 +1,7 @@
+import { EXACT_PROJECT_SHARES_PAUSED } from "@codemem/core/recipient-policy-contract";
 import type { RefObject } from "preact";
 import { withoutUnavailableAdvice } from "../../lib/unavailable-advice";
+import { PROJECT_SHARES_PAUSED_ACTION } from "../project-share-refusals";
 import type {
 	ProjectInventoryCallbacks,
 	ProjectInventoryProjectViewModel,
@@ -211,7 +213,7 @@ function ProjectDetailsActions(props: DetailsContentProps) {
 					title={view.shareInventoryReady ? undefined : "The complete project list is unavailable."}
 					type="button"
 				>
-					Share
+					{EXACT_PROJECT_SHARES_PAUSED ? PROJECT_SHARES_PAUSED_ACTION : "Share"}
 				</button>
 			) : null}
 			{assignable ? (

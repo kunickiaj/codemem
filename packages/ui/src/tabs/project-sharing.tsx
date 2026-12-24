@@ -1,3 +1,4 @@
+import { EXACT_PROJECT_SHARES_PAUSED } from "@codemem/core/recipient-policy-contract";
 import { render } from "preact";
 import { useEffect, useId, useMemo, useState } from "preact/hooks";
 import { DialogCloseButton } from "../components/primitives/dialog-close-button";
@@ -8,7 +9,15 @@ import type {
 	ProjectInvitePreview,
 	ProjectScopeInventoryProject,
 } from "../lib/api/sync";
-import { PROJECT_IDENTITY_LOCAL_REFUSAL } from "./project-share-refusals";
+import {
+	PROJECT_IDENTITY_LOCAL_REFUSAL,
+	PROJECT_SHARES_PAUSED_ACTION,
+} from "./project-share-refusals";
+import { explainProjectSharesPaused } from "./projects/project-change-unavailable";
+
+const SHARE_PROJECTS_ACTION = EXACT_PROJECT_SHARES_PAUSED
+	? PROJECT_SHARES_PAUSED_ACTION
+	: "Share projects";
 
 type ProjectShareRequest = { projectIds: string[]; teammateName: string };
 
@@ -16,6 +25,11 @@ let pendingOpen: ProjectShareRequest | null = null;
 let requestOpen: ((projectIds: string[], teammateName?: string) => boolean) | null = null;
 
 export function openProjectShareFlow(projectIds: string[] = [], teammateName = ""): boolean {
+	if (EXACT_PROJECT_SHARES_PAUSED) {
+		const focused = document.activeElement;
+		explainProjectSharesPaused(focused instanceof HTMLElement ? focused : document.body);
+		return true;
+	}
 	if (requestOpen) {
 		const opened = requestOpen(projectIds, teammateName);
 		if (!opened) pendingOpen = null;
@@ -260,10 +274,10 @@ function ProjectShareFlow({
 				aria-describedby={inventoryError ? "project-share-inventory-error" : undefined}
 				className="settings-button"
 				disabled={inventoryError || availableProjects.length === 0}
-				onClick={() => requestOpen?.([])}
+				onClick={() => openProjectShareFlow()}
 				type="button"
 			>
-				Share projects
+				{SHARE_PROJECTS_ACTION}
 			</button>
 			{inventoryError ? (
 				<p className="small" id="project-share-inventory-error" role="status">

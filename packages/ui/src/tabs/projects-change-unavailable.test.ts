@@ -217,7 +217,10 @@ it("offers no control that saves, narrows or removes a folder's Space", async ()
 	];
 	const texts = (root: ParentNode | null, selector: string) =>
 		[...(root?.querySelectorAll(selector) ?? [])].map((control) => control.textContent);
-	expect(texts(query(".project-inventory-actions"), "button")).toEqual(["Share", ...actions]);
+	expect(texts(query(".project-inventory-actions"), "button")).toEqual([
+		"Project invitations paused…",
+		...actions,
+	]);
 	expect(query(".project-inventory-details select")).toBeNull();
 	expect(texts(openActionMenu(), '[role="menuitem"]')).toEqual(actions);
 	expect(sent()).toEqual([]);

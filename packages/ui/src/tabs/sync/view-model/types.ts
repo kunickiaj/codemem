@@ -143,6 +143,7 @@ export type TeamSyncProjectOperationState =
 	| "waiting_for_device"
 	| "active"
 	| "needs_attention"
+	| "paused"
 	| "revoking"
 	| "revoked"
 	| "cancelled";

@@ -1,4 +1,5 @@
 export { displayProjectRemote } from "./project-inventory-repository.js";
+export { EXACT_PROJECT_SHARES_PAUSED } from "./project-share-policy.js";
 
 export const RECIPIENT_POLICY_CONTRACT_VERSION = 1 as const;
 

@@ -179,7 +179,7 @@ function button(label: string, root: ParentNode = document): HTMLButtonElement {
 			? new Map([
 					["Invite Team member", "Invite a teammate"],
 					["Review invitation", "Review an invite"],
-					["Share exact Projects", "Share specific projects"],
+					["Share exact Projects", "Project invitations paused…"],
 				]).get(label)
 			: undefined;
 	const match = [...root.querySelectorAll<HTMLButtonElement>("button")].find(

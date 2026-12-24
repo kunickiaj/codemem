@@ -1,3 +1,4 @@
+import { EXACT_PROJECT_SHARES_PAUSED } from "@codemem/core/recipient-policy-contract";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { DialogCloseButton } from "../components/primitives/dialog-close-button";
@@ -16,6 +17,11 @@ import { humanPresentationLabel, isMachinePresentationLabel } from "../lib/ident
 import { setPendingPairingCode } from "../lib/pairing-handoff";
 import { projectIdentityMemorySummaryGroups } from "../lib/project-identity-presentation";
 import { acceptCoordinatorInvite } from "./coordinator-join-confirmation";
+import {
+	PROJECT_INVITE_PAUSED,
+	PROJECT_SHARES_PAUSED_ACTION,
+	PROJECT_SHARES_PAUSED_CODE,
+} from "./project-share-refusals";
 import { openProjectShareFlow } from "./project-sharing";
 
 type CreateKind = "team_member" | "add_device";
@@ -88,7 +94,7 @@ function normalizeProjectShareAcceptance(result: ImportInviteResult): ProjectSha
 	};
 }
 
-/** What to tell the person for each refusal of a Team or add-device invitation. */
+/** What to tell the person for each refusal of an invitation they create or review. */
 const RECIPIENT_INVITE_GUIDANCE: Record<string, string> = {
 	reviewed_onboarding_stale: "Invitation details changed. Review them again before creating it.",
 	recipient_invite_review_unavailable:
@@ -103,6 +109,7 @@ const RECIPIENT_INVITE_GUIDANCE: Record<string, string> = {
 	recipient_display_name_too_long: "Use an Identity display name with 120 characters or fewer.",
 	invite_coordinator_url_refused:
 		"This invitation points to a coordinator address codemem does not use. Ask the owner for an invitation from an https:// coordinator.",
+	[PROJECT_SHARES_PAUSED_CODE]: PROJECT_INVITE_PAUSED,
 };
 
 function errorMessage(cause: unknown, fallback: string): string {
@@ -914,7 +921,7 @@ function InvitationLanding({
 						onClick={() => openProjectShareFlow()}
 						type="button"
 					>
-						Share specific projects
+						{EXACT_PROJECT_SHARES_PAUSED ? PROJECT_SHARES_PAUSED_ACTION : "Share specific projects"}
 					</button>
 				</div>
 				{teams.length === 0 && identities.length === 0 ? (
