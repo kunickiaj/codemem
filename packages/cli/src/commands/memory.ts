@@ -42,6 +42,7 @@ import {
 	scoreExtractionBenchmarkOutput,
 } from "@codemem/core";
 import { Command } from "commander";
+import { DATABASE_BUSY_MESSAGE, isDatabaseBusyError } from "../database-busy.js";
 import { helpStyle } from "../help-style.js";
 import {
 	addDbOption,
@@ -172,9 +173,25 @@ function forgetMemoryAction(idStr: string, opts: DbOpts & JsonOpts): void {
 		} else {
 			p.log.success(`Memory ${memoryId} marked inactive on this device. ${FORGET_NOTICE}`);
 		}
+	} catch (error) {
+		reportForgetNotSaved(error, opts);
 	} finally {
 		store.close();
 	}
+}
+
+/** Reports a Forget that rolled back. Any other error keeps its own handling. */
+function reportForgetNotSaved(error: unknown, opts: JsonOpts): void {
+	if (!(error instanceof Error && "code" in error && error.code === "forget_not_saved")) {
+		throw error;
+	}
+	const message = isDatabaseBusyError(error.cause) ? DATABASE_BUSY_MESSAGE : error.message;
+	if (opts.json) {
+		emitJsonError("forget_not_saved", message);
+		return;
+	}
+	p.log.error(message);
+	process.exitCode = 1;
 }
 
 interface RememberMemoryOptions extends DbOpts, JsonOpts {

@@ -1044,6 +1044,99 @@ async function invokeMutation(endpoint: MutationEndpoint) {
 	return { status: response.status, body: await response.json() };
 }
 
+/** Fails after a delete's sync record is stored, once `saved` earlier deletes have gone through. */
+function failForgetAfterItsSyncRecord({ saved = 0 } = {}) {
+	store.db.exec(`CREATE TRIGGER fixture_failure AFTER INSERT ON replication_ops
+		WHEN NEW.op_type = 'delete'
+			AND (SELECT COUNT(*) FROM replication_ops WHERE op_type = 'delete') > ${saved}
+		BEGIN SELECT RAISE(ABORT, 'fixture_database_detail'); END`);
+}
+
+const deletedMemoryIds = () =>
+	store.db
+		.prepare(`SELECT m.id FROM replication_ops op JOIN memory_items m ON m.import_key = op.entity_id
+			WHERE op.op_type = 'delete' AND op.clock_rev = m.rev AND m.active = 0 ORDER BY m.id`)
+		.pluck()
+		.all();
+
+const forgetNotSaved = "Could not forget this memory. Nothing changed. Try again.";
+it.each([
+	{
+		endpoint: "CLI forget",
+		failed: { error: "forget_not_saved", message: forgetNotSaved },
+		succeeded: { status: "forgotten" },
+	},
+	{ endpoint: "MCP forget", failed: { error: forgetNotSaved }, succeeded: { status: "ok" } },
+	{
+		endpoint: "viewer forget",
+		failed: { status: 503, body: { error: forgetNotSaved } },
+		succeeded: { status: 200, body: { status: "ok" } },
+	},
+] as const)(
+	"$endpoint reports a Forget that wasn't saved, and the same request then works",
+	async ({ endpoint, failed, succeeded }) => {
+		failForgetAfterItsSyncRecord();
+		const before = snapshot();
+
+		expect(await invokeMutation(endpoint)).toEqual(failed);
+		expect(process.exitCode).toBe(endpoint === "CLI forget" ? 1 : undefined);
+		expect(snapshot()).toEqual(before);
+
+		store.db.exec("DROP TRIGGER fixture_failure");
+		expect(await invokeMutation(endpoint)).toMatchObject(succeeded);
+		expect(process.exitCode).toBeUndefined();
+		expect(deletedMemoryIds()).toEqual([historyId]);
+	},
+);
+
+it("still answers a viewer Forget with a conflict while sync needs attention", async () => {
+	store.db.prepare("INSERT INTO sync_daemon_state (id, phase) VALUES (1, 'needs_attention')").run();
+	const before = snapshot();
+
+	expect(await invokeMutation("viewer forget")).toEqual({
+		status: 409,
+		body: { error: "sync_rebootstrap_in_progress" },
+	});
+	expect(snapshot()).toEqual(before);
+});
+
+it.each(["sync record", "commit"])(
+	"forgets none of a Project's memories when one %s fails, and the same request then works",
+	async (stage) => {
+		const sessionId = store.get(historyId)?.session_id;
+		if (!sessionId) throw new Error("Missing fixture session");
+		const second = store.rememberForUser(sessionId, "decision", "Second memory", "Second body");
+		pinProjectIdentity();
+		const request = { workspace_identity: fixtureProjectIdentity };
+		const { preview } = (await (await syncPost("projects/forget", request)).json()) as {
+			preview: { confirmation_token: string };
+		};
+		const { confirmation_token } = preview;
+		const confirmed = { ...request, confirmed: true, confirmation_token };
+		if (stage === "sync record") failForgetAfterItsSyncRecord({ saved: 1 });
+		else
+			store.db.exec(`CREATE TABLE fixture_commit_check (
+					session_id INTEGER REFERENCES sessions(id) DEFERRABLE INITIALLY DEFERRED
+				);
+				CREATE TRIGGER fixture_failure AFTER INSERT ON replication_ops
+				BEGIN INSERT INTO fixture_commit_check VALUES (-1); END`);
+		const before = snapshot();
+
+		const response = await syncPost("projects/forget", confirmed);
+
+		expect(response.status).toBe(503);
+		expect(await response.json()).toEqual({
+			error: "Could not forget this Project's memories. Nothing changed. Try again.",
+		});
+		expect(snapshot()).toEqual(before);
+
+		store.db.exec("DROP TRIGGER fixture_failure");
+		const retried = await syncPost("projects/forget", confirmed);
+		expect(await retried.json()).toMatchObject({ ok: true, forgotten_memory_count: 2 });
+		expect(deletedMemoryIds()).toEqual([historyId, second]);
+	},
+);
+
 it.each(preflightRaces)(
 	"rechecks permission for $endpoint after another SQLite connection commits $change",
 	async ({ endpoint, change }) => {

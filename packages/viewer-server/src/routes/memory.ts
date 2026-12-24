@@ -1046,13 +1046,23 @@ function registerForget(app: Hono, getStore: StoreFactory) {
 			forgetMemoryForViewer(store, memoryId);
 			return c.json({ status: "ok" });
 		} catch (err) {
-			const msg = err instanceof Error ? err.message : String(err);
-			if (msg.includes("not found")) return c.json(...forgetNotFound(forgetSafetyFilters(body)));
-			if (msg.includes("not owned")) return c.json({ error: msg }, 403);
-			if (msg.includes("sync_rebootstrap_in_progress")) return c.json({ error: msg }, 409);
-			return c.json({ error: msg }, 400);
+			return c.json(...forgetFailure(err, forgetSafetyFilters(body)));
 		}
 	});
+}
+
+function forgetFailure(
+	err: unknown,
+	filters: MemoryFilters,
+): [body: { error: string }, status: 400 | 403 | 404 | 409 | 503] {
+	const msg = err instanceof Error ? err.message : String(err);
+	if (err instanceof Error && "code" in err && err.code === "forget_not_saved") {
+		return [{ error: msg }, 503];
+	}
+	if (msg.includes("not found")) return forgetNotFound(filters);
+	if (msg.includes("not owned")) return [{ error: msg }, 403];
+	if (msg.includes("sync_rebootstrap_in_progress")) return [{ error: msg }, 409];
+	return [{ error: msg }, 400];
 }
 
 function forgetNotFound(filters: MemoryFilters): [body: { error: string }, status: 404] {
