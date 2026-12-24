@@ -133,10 +133,20 @@ export const artifacts = sqliteTable(
 export type Artifact = typeof artifacts.$inferSelect;
 export type NewArtifact = typeof artifacts.$inferInsert;
 
+/**
+ * The number of a new memory: one above every number in use or removed since schema step 36.
+ * SQLite alone would reuse the number of the last memory once that is removed. This is evaluated
+ * inside the INSERT, under its write lock, so insert memories through this table only.
+ */
+const nextMemoryId = sql`(SELECT max(memory_id, coalesce((SELECT max(id) FROM memory_items), 0)) + 1
+	FROM memory_highest_removed)`;
+
 export const memoryItems = sqliteTable(
 	"memory_items",
 	{
-		id: integer("id").primaryKey(),
+		id: integer("id")
+			.primaryKey()
+			.$defaultFn(() => nextMemoryId),
 		session_id: integer("session_id")
 			.notNull()
 			.references(() => sessions.id, { onDelete: "cascade" }),
