@@ -10,7 +10,9 @@
  * creation evidence in memory-copy-provenance.ts. Any other row, including an
  * imported or legacy row whose origin is blank or `local`, is changed on this
  * device only: no revision, no op and no new clock, so what it serves of that
- * memory keeps the clock of the device that wrote it.
+ * memory keeps the clock of the device that wrote it. So is a memory created here
+ * that another device deleted, while it stays deleted: a revision would send that
+ * device's deletion again as this one's own, with a newer clock.
  *
  * `memory-revision-writes.test.ts` checks the source for writers that change
  * these fields without a revision.
@@ -18,6 +20,7 @@
 
 import type { Database } from "./db.js";
 import { fromJson, toJson } from "./db.js";
+import { hasUnattributedOrigin } from "./local-origin-claim.js";
 import { memoryWrittenHere } from "./memory-copy-provenance.js";
 import { localReplicationDeviceId, recordReplicationOp } from "./sync-replication.js";
 
@@ -70,11 +73,18 @@ export interface MemoryRevisionWrite {
 	now?: string;
 }
 
-interface RevisionRow {
+interface MemoryActivity {
+	active: number | null;
+	deleted_at: string | null;
+}
+
+interface RevisionRow extends MemoryActivity {
 	rev: number | null;
 	import_key: string | null;
 	metadata_json: string | null;
 }
+
+const isInactive = ({ active, deleted_at }: MemoryActivity) => active === 0 || Boolean(deleted_at);
 
 function assertReplicatedColumns(values: ColumnValues): void {
 	for (const column of Object.keys(values)) {
@@ -114,10 +124,10 @@ function changesWithClock(
 function recordRevisionOp(db: Database, memoryId: number, deviceId: string, now: string): void {
 	const after = db
 		.prepare("SELECT active, deleted_at FROM memory_items WHERE id = ?")
-		.get(memoryId) as { active: number | null; deleted_at: string | null };
+		.get(memoryId) as MemoryActivity;
 	recordReplicationOp(db, {
 		memoryId,
-		opType: after.active === 0 || after.deleted_at ? "delete" : "upsert",
+		opType: isInactive(after) ? "delete" : "upsert",
 		deviceId,
 		clockDeviceId: deviceId,
 		createdAt: now,
@@ -137,6 +147,13 @@ function stillAsRead(db: Database, row: RevisionRow, write: MemoryRevisionWrite)
 	return holdsExpectedValues(db, write.memoryId, write.expectedValues ?? {});
 }
 
+/** Whether another device deleted the memory, by the clock it has now, and the change leaves it so. */
+function staysDeletedElsewhere(row: RevisionRow, changes: ColumnValues, deviceId: string): boolean {
+	if (!isInactive(row) || !isInactive({ ...row, ...changes } as MemoryActivity)) return false;
+	const { clock_device_id: writer } = fromJson(row.metadata_json);
+	return typeof writer === "string" && !hasUnattributedOrigin(writer) && writer !== deviceId;
+}
+
 /** Changes this device's copy only: no revision, no op and the writer's clock left as it was. */
 function writeLocalCopy(db: Database, write: MemoryRevisionWrite): void {
 	const columns = Object.keys(write.changes);
@@ -153,21 +170,24 @@ function writeLocalCopy(db: Database, write: MemoryRevisionWrite): void {
  * Change replicated fields of one memory. Returns false when the memory is gone,
  * its revision is no longer `expectedRev`, or it no longer holds `expectedValues`.
  *
- * On a memory this device created, the change takes the next revision with this
- * device as its clock, and its op is recorded in the same transaction. Before
- * this device has a sync identity, the revision is still taken, and the
- * replication backfill records the op once there is one.
+ * On a memory this device created, unless another device deleted it, the change
+ * takes the next revision with this device as its clock, and its op is recorded in
+ * the same transaction. Before this device has a sync identity, the revision is
+ * still taken, and the replication backfill records the op once there is one.
  */
 export function writeMemoryRevision(db: Database, write: MemoryRevisionWrite): boolean {
 	assertReplicatedColumns(write.changes);
 	assertReplicatedColumns(write.expectedValues ?? {});
 	return db.transaction(() => {
 		const row = db
-			.prepare("SELECT rev, import_key, metadata_json FROM memory_items WHERE id = ?")
+			.prepare(
+				"SELECT rev, import_key, metadata_json, active, deleted_at FROM memory_items WHERE id = ?",
+			)
 			.get(write.memoryId) as RevisionRow | undefined;
 		if (!row || !stillAsRead(db, row, write)) return false;
 		const deviceId = localReplicationDeviceId(db);
-		if (!memoryWrittenHere(db, write.memoryId, deviceId)) {
+		const writtenHere = memoryWrittenHere(db, write.memoryId, deviceId);
+		if (!writtenHere || staysDeletedElsewhere(row, write.changes, deviceId)) {
 			writeLocalCopy(db, write);
 			return true;
 		}

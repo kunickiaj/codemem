@@ -2826,3 +2826,37 @@ describe("scanSecretsRetroactive", () => {
 		}
 	});
 });
+
+describe("scanSecretsRetroactive beside sync", () => {
+	it("rejects updates when another device's version arrives mid-scan at the same rev", async () => {
+		const { SecretScanner } = await import("./secret-scanner.js");
+		const db = new Database(":memory:");
+		try {
+			initTestSchema(db);
+			const pat = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+			const id = seedStructuredMemory(db, seedSession(db), "discovery", pat, "Body");
+			const read = () => db.prepare("SELECT * FROM memory_items WHERE id = ?").get(id);
+			// Two devices' concurrent changes take the same revision, and the later one wins here.
+			const arrive = db.prepare(`UPDATE memory_items SET active = 0, deleted_at = ?, updated_at = ?,
+				metadata_json = '{"clock_device_id":"other-device"}' WHERE id = ?`);
+			let arrived: unknown;
+			class ReceivingScanner extends SecretScanner {
+				override scan(text: string) {
+					if (!arrived && text.includes(pat)) {
+						arrive.run("2026-01-02T00:00:00Z", "2026-01-02T00:00:00Z", id);
+						arrived = read();
+					}
+					return super.scan(text);
+				}
+			}
+
+			const result = scanSecretsRetroactive(db, { scanner: new ReceivingScanner() });
+
+			expect(result).toMatchObject({ updated: 0, staleWrites: 1, samples: [], detections: [] });
+			expect(arrived).toMatchObject({ active: 0 });
+			expect(read()).toEqual(arrived);
+		} finally {
+			db.close();
+		}
+	});
+});
