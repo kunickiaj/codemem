@@ -26,6 +26,7 @@ import {
 	type ProjectSpaceAuthority,
 	projectSpaceCacheConfirmedAt,
 	readCachedProjectSpaces,
+	readEverRecordedProjects,
 	readPendingProjectSpaceRemovals,
 } from "./project-space-cache.js";
 import { memoryFilingCheck } from "./project-space-filing.js";
@@ -47,6 +48,8 @@ export interface ProjectSpaceRules {
 	localDeviceId: string | null;
 	/** The Space the records put this Project in, or null without one or when groups disagree. */
 	recordFor(project: string): CachedProjectSpace | null;
+	/** Whether any group ever recorded this Project, as far as this device read. */
+	everRecorded(project: string): boolean;
 }
 
 export function configuredAuthorities(config: CoordinatorSyncConfig): ProjectSpaceAuthority[] {
@@ -103,6 +106,8 @@ export function readProjectSpaceRules(
 	const confirmedAt = confirmations.every((at) => at !== null)
 		? ((confirmations as string[]).sort()[0] ?? null)
 		: null;
+	// Read on first use, because most decisions never ask.
+	let everRecorded: ReadonlySet<string> | undefined;
 	return {
 		// The oldest group decides, and it must be recent enough to stand for the records now.
 		confirmed: confirmedAt !== null && confirmedRecently(confirmedAt, config),
@@ -111,6 +116,12 @@ export function readProjectSpaceRules(
 		recordFor(project) {
 			const found = groups.flatMap((records) => records.get(project) ?? []);
 			return new Set(found.map((record) => record.scopeId)).size === 1 ? (found[0] ?? null) : null;
+		},
+		everRecorded(project) {
+			everRecorded ??= new Set(
+				authorities.flatMap((authority) => readEverRecordedProjects(db, authority)),
+			);
+			return everRecorded.has(project);
 		},
 	};
 }
@@ -154,6 +165,47 @@ function ownCopyFiles(rules: ProjectSpaceRules, copy: CopyEvidence, scopeId: str
 	return memoryFilingCheck(record, evidence) === "passes";
 }
 
+function readCopyEvidence(db: Database, memoryId: number): CopyEvidence | undefined {
+	return db
+		.prepare(
+			`SELECT m.project AS memory_project, m.origin_device_id, s.project AS session_project,
+				s.git_remote, s.metadata_json, m.metadata_json AS memory_metadata_json
+			 FROM memory_items m LEFT JOIN sessions s ON s.id = m.session_id WHERE m.id = ?`,
+		)
+		.get(memoryId) as CopyEvidence | undefined;
+}
+
+/** Every Project name the copy can be sent under. */
+function copyProjectNames(row: CopyEvidence): string[] {
+	return [...new Set([clean(row.memory_project), clean(row.session_project)])].filter(
+		(name): name is string => name !== null,
+	);
+}
+
+/**
+ * Whether a copy refused as `unrecorded` only waits for its Project's first record, as one queued
+ * before the upgrade that needs records does. Every name the records don't put in the copy's Space
+ * must never have been recorded. A Project that was removed, or recorded in another Space, was
+ * decided, so its copies don't wait.
+ *
+ * A Project recorded only in Spaces this device isn't in reads as never recorded. Its copies wait
+ * too, unsent, because nothing here tells the two apart.
+ */
+export function copyAwaitsFirstRecord(
+	db: Database,
+	rules: ProjectSpaceRules | null,
+	copy: { memoryId: number; scopeId: string | null },
+): boolean {
+	if (!followsProjectRecords(rules, copy.scopeId) || !rules.confirmed) return false;
+	const row = readCopyEvidence(db, copy.memoryId);
+	if (!row) return false;
+	const scopeId = copy.scopeId?.trim();
+	const missing = copyProjectNames(row).filter(
+		(name) => rules.recordFor(name)?.scopeId !== scopeId,
+	);
+	return missing.length > 0 && !missing.some((name) => rules.everRecorded(name));
+}
+
 /**
  * Why a stored copy may not go out in its Space, or null when it may. Every Project name the copy
  * can be sent under must be recorded in that Space.
@@ -165,17 +217,9 @@ export function copySendRefusal(
 ): ProjectSpaceRefusal | null {
 	if (!followsProjectRecords(rules, copy.scopeId)) return null;
 	if (!rules.confirmed) return "unconfirmed";
-	const row = db
-		.prepare(
-			`SELECT m.project AS memory_project, m.origin_device_id, s.project AS session_project,
-				s.git_remote, s.metadata_json, m.metadata_json AS memory_metadata_json
-			 FROM memory_items m LEFT JOIN sessions s ON s.id = m.session_id WHERE m.id = ?`,
-		)
-		.get(copy.memoryId) as CopyEvidence | undefined;
+	const row = readCopyEvidence(db, copy.memoryId);
 	if (!row) return "unrecorded";
-	const names = [...new Set([clean(row.memory_project), clean(row.session_project)])].filter(
-		(name): name is string => name !== null,
-	);
+	const names = copyProjectNames(row);
 	const scopeId = copy.scopeId?.trim() ?? "";
 	if (!names.length || names.some((name) => rules.recordFor(name)?.scopeId !== scopeId))
 		return "unrecorded";

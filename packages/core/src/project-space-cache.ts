@@ -350,6 +350,24 @@ export function readCachedProjectSpaces(
 	);
 }
 
+/**
+ * The Projects this group ever recorded, as far as this device read: those with a record now, and
+ * those a change named, which stay here after their record is removed.
+ */
+export function readEverRecordedProjects(
+	db: Database,
+	{ coordinatorId, groupId }: ProjectSpaceAuthority,
+): string[] {
+	const tables = ["project_space_records", "project_space_refiles", "project_space_removals"];
+	const named = tables.map(
+		(table) => `SELECT project_name FROM ${table} WHERE coordinator_id = ? AND group_id = ?`,
+	);
+	return db
+		.prepare(named.join(" UNION "))
+		.pluck()
+		.all(...tables.flatMap(() => [coordinatorId, groupId])) as string[];
+}
+
 /** Removal notices this device has not applied yet, oldest first. */
 export function readPendingProjectSpaceRemovals(
 	db: Database,

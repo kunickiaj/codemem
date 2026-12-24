@@ -1,4 +1,5 @@
 import { performance } from "node:perf_hooks";
+import { setImmediate } from "node:timers/promises";
 import { UnexpectedPeerError } from "@libp2p/interface";
 import {
 	applyCoordinatorFreeOps,
@@ -510,18 +511,18 @@ function laterCursor(a: string | null, b: string | null): string | null {
 	return aOp >= bOp ? a : b;
 }
 
-function loadOutbound(
+/** Where the peer's copy of this Space's stream ends, so where the next push starts. */
+function outboundStart(
 	context: Context,
 	boundary: SyncChannelBoundary,
 	appliedByPeer: string | null,
-): ReplicationOp[] {
+): string | null {
 	const progress = getSyncChannelProgress(context.db, context.peerDeviceId, context.scopeId);
 	if (!hasCompletedSyncChannelBoundary(progress, boundary))
 		throw new Error("channel progress changed");
 	// The peer may already hold ops this channel never sent, for example from
 	// direct sync before relay. Start after whichever position is later.
-	const cursor = laterCursor(progress?.last_acked_cursor ?? null, appliedByPeer);
-	return loadOutboundPage(context, cursor);
+	return laterCursor(progress?.last_acked_cursor ?? null, appliedByPeer);
 }
 
 function loadOutboundPage(context: Context, cursor: string | null): ReplicationOp[] {
@@ -874,6 +875,120 @@ async function pushFencedOutbound(
 	}
 }
 
+/**
+ * What a push past a held op remembers for the next pass, because the ACK stays before that op. It
+ * lives in memory: after a restart the changes after the ACK go out once more, without effect.
+ */
+interface OutboundScanMemory {
+	/** The pairing, the peer's copy of the Space and the ACK that the rest holds for. */
+	basis: string;
+	/** Ops after the ACK that the peer acknowledged. Every other one is decided again. */
+	delivered: Set<string>;
+	/** Where the last pass ran out of time, and where the stream ended when a pass first did. */
+	resume: { after: string; until: string } | null;
+}
+const outboundScans = new Map<string, OutboundScanMemory>();
+
+interface OutboundScan extends Pick<OutboundScanMemory, "delivered"> {
+	/** Where the next page starts. */
+	from: string | null;
+	/** Where a continued scan ends. */
+	until: string | null;
+	/** Whether an op before `from` may be held, so the ACK can't move. */
+	pastHeld: boolean;
+	/** The later of the saved ACK and the peer's own position. */
+	acked: string | null;
+	/** The last op this pass finished with, whether it was sent, held or refused. */
+	reached: string | null;
+	/** Whether the pass read every page it had to. */
+	ended: boolean;
+}
+
+const opCursor = (op: ReplicationOp) => `${op.created_at}|${op.op_id}`;
+
+/** Sends one page and saves the ACK its peer confirmed, unless an earlier op may be held. */
+async function pushOutboundPage(
+	context: Context,
+	execute: RequestJsonExecutor,
+	features: unknown,
+	boundary: SyncChannelBoundary,
+	scan: OutboundScan,
+) {
+	const { db, peerDeviceId, scopeId, pairingInstanceId } = context;
+	const window = loadOutboundPage(context, scan.from);
+	const fence = projectMoveOutboundFence(window, scan.from);
+	const [ops, cursor] = filterReplicationOpsForSyncWithStatus(db, window, peerDeviceId, {
+		localDeviceId: context.local.device_id,
+		onProjectMoveHeld: fence.record,
+		supportsReassignScope: supportsSyncFeature(features, "reassign_scope"),
+	});
+	const save = (reached: string | null) => {
+		scan.reached = reached;
+		const safe = !scan.pastHeld && reached ? fence.cap(reached) : null;
+		if (!safe) return;
+		for (const op of window)
+			if (laterCursor(safe, opCursor(op)) === safe) scan.delivered.delete(op.op_id);
+		const saved = getSyncChannelProgress(db, peerDeviceId, scopeId)?.last_acked_cursor ?? null;
+		const target = { peerDeviceId, scopeId, boundary, pairingInstanceId };
+		if (safe !== saved) saveSyncChannelOutboundAck(db, { ...target, cursor: safe });
+		scan.acked = safe;
+	};
+	const unsent = ops.filter((op) => !scan.delivered.has(op.op_id));
+	// Each confirmed batch saves its own ACK, so a pass that runs out of time keeps
+	// what the peer already applied instead of resending the whole window next pass.
+	for (const batch of planBatches(scopeId, unsent)) {
+		await pushBatch(context, execute, batch, {
+			decide: (ctx, pending) =>
+				opsStillSendableToPeer(ctx.db, pending, ctx.peerDeviceId, ctx.local.device_id, {
+					onProjectMoveHeld: fence.record,
+				}),
+			acknowledge: (sent) => {
+				db.transaction(() => recordChannelSend(context, sent))();
+				for (const op of sent) scan.delivered.add(op.op_id);
+			},
+		});
+		checkAuthorization(context);
+		const last = batch.at(-1);
+		if (last) save(opCursor(last));
+	}
+	checkAuthorization(context);
+	// The window cursor also covers ops filtered out after the last one sent. An
+	// empty window means the peer's reported position already covers everything.
+	save(laterCursor(cursor, scan.from));
+	scan.pastHeld ||= fence.blocked;
+	return { next: window.length >= context.limit ? cursor : null, sent: unsent.length };
+}
+
+/** Sends one page, or while an op is held or an earlier pass sent past one, every page after it. */
+async function pushOutboundPages(
+	context: Context,
+	execute: RequestJsonExecutor,
+	features: unknown,
+	boundary: SyncChannelBoundary,
+	scan: OutboundScan,
+): Promise<number> {
+	let sent = 0;
+	for (;;) {
+		const page = await pushOutboundPage(context, execute, features, boundary, scan);
+		sent += page.sent;
+		const swept = scan.until !== null && laterCursor(page.next, scan.until) === page.next;
+		scan.ended = !page.next || swept || !(scan.pastHeld || scan.delivered.size);
+		if (scan.ended) return sent;
+		// Pages that send nothing never wait, so let other work and an abort in between them.
+		await setImmediate();
+		context.signal?.throwIfAborted();
+		if (performance.now() >= context.deadlineMs) return sent;
+		scan.from = page.next;
+	}
+}
+
+/**
+ * Pushes the Space's stream from the peer's position. Held ops don't keep a deletion or another
+ * Project's changes after them from going out.
+ *
+ * A pass that runs out of time first is continued by the next, up to where the stream ended then.
+ * The pass after that starts from the ACK again, so new writes can't put off the held ops for good.
+ */
 async function pushOutbound(
 	context: Context,
 	execute: RequestJsonExecutor,
@@ -882,50 +997,56 @@ async function pushOutbound(
 	appliedByPeer: string | null,
 ): Promise<number> {
 	checkAuthorization(context);
-	const window = loadOutbound(context, boundary, appliedByPeer);
-	const fence = projectMoveOutboundFence(window, appliedByPeer);
-	const [ops, cursor] = filterReplicationOpsForSyncWithStatus(
-		context.db,
-		window,
-		context.peerDeviceId,
-		{
-			localDeviceId: context.local.device_id,
-			onProjectMoveHeld: fence.record,
-			supportsReassignScope: supportsSyncFeature(features, "reassign_scope"),
-		},
-	);
-	const save = (acked: string) => {
-		const safe = fence.cap(acked);
-		if (safe)
-			saveSyncChannelOutboundAck(context.db, {
-				peerDeviceId: context.peerDeviceId,
-				scopeId: context.scopeId,
-				boundary,
-				cursor: safe,
-				pairingInstanceId: context.pairingInstanceId,
-			});
+	const start = outboundStart(context, boundary, appliedByPeer);
+	const key = JSON.stringify([context.db.name, context.peerDeviceId, context.scopeId]);
+	const known = outboundScans.get(key);
+	const current = known?.basis === outboundScanBasis(context, boundary, start) ? known : undefined;
+	const { delivered = new Set<string>(), resume = null } = current ?? {};
+	const scan: OutboundScan = {
+		from: resume?.after ?? start,
+		until: resume?.until ?? null,
+		pastHeld: resume !== null,
+		acked: start,
+		reached: null,
+		ended: false,
+		delivered,
 	};
-	// Each confirmed batch saves its own ACK, so a pass that runs out of time keeps
-	// what the peer already applied instead of resending the whole window next pass.
-	for (const batch of planBatches(context.scopeId, ops)) {
-		await pushBatch(context, execute, batch, {
-			decide: (ctx, pending) =>
-				opsStillSendableToPeer(ctx.db, pending, ctx.peerDeviceId, ctx.local.device_id, {
-					onProjectMoveHeld: fence.record,
-				}),
-		});
-		checkAuthorization(context);
-		const last = batch.at(-1);
-		if (last) save(`${last.created_at}|${last.op_id}`);
+	try {
+		return await pushOutboundPages(context, execute, features, boundary, scan);
+	} finally {
+		const next = outboundResume(context, scan);
+		const basis = outboundScanBasis(context, boundary, scan.acked);
+		if (delivered.size || next) outboundScans.set(key, { basis, delivered, resume: next });
+		else outboundScans.delete(key);
 	}
-	checkAuthorization(context);
-	// The window cursor also covers ops filtered out after the last one sent. An
-	// empty window means the peer's reported position already covers everything.
-	const saved = getSyncChannelProgress(context.db, context.peerDeviceId, context.scopeId);
-	const reached = laterCursor(laterCursor(cursor, appliedByPeer), saved?.last_acked_cursor ?? null);
-	// A peer whose reported position is behind the saved ACK changes nothing.
-	if (reached && reached !== saved?.last_acked_cursor) save(reached);
-	return ops.length;
+}
+
+/**
+ * Where the next pass goes on, or null when this one didn't run out of time. A pass that finished
+ * no page leaves no such place either, so a change that times out every time can't keep held ones
+ * from being rechecked.
+ */
+function outboundResume(
+	context: Context,
+	{ acked, ended, reached, until }: OutboundScan,
+): OutboundScanMemory["resume"] {
+	if (ended || performance.now() < context.deadlineMs) return null;
+	if (!reached || laterCursor(acked, reached) === acked) return null;
+	return { after: reached, until: until ?? outboundEnd(context) ?? reached };
+}
+
+function outboundScanBasis(context: Context, boundary: SyncChannelBoundary, ack: string | null) {
+	const { generation, snapshot_id, baseline_cursor } = boundary;
+	return JSON.stringify([context.pairingInstanceId, generation, snapshot_id, baseline_cursor, ack]);
+}
+
+/** The last op now in the stream that this device pushes for the Space. */
+function outboundEnd({ db, local, scopeId }: Context) {
+	return db
+		.prepare(`SELECT created_at || '|' || op_id FROM replication_ops
+			WHERE device_id = ? AND scope_id = ? ORDER BY created_at DESC, op_id DESC LIMIT 1`)
+		.pluck()
+		.get(local.device_id, scopeId) as string | undefined;
 }
 
 function projectMoveOutboundFence(window: ReplicationOp[], from: string | null) {
