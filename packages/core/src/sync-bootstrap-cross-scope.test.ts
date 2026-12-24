@@ -9,6 +9,7 @@ import {
 	LEGACY_SOURCE_HISTORY_SCHEMA_SQL,
 } from "./legacy-source-history-store.js";
 import { LEGACY_SOURCE_RECEIPT_FIELD } from "./legacy-source-receipt.js";
+import { recordCopyCreatedHere } from "./memory-copy-provenance.js";
 import {
 	ensureMemorySourceIdentitySchema,
 	verifyAuthenticatedMemorySource,
@@ -20,13 +21,18 @@ import {
 import { projectMovePairs } from "./project-move-arrival.js";
 import { retainPersonMoveDelete } from "./project-move-deletion-evidence.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
+import { echoesPrivateOriginal } from "./snapshot-private-echo.js";
 import {
 	applyBootstrapSnapshot,
 	type BootstrapApplicationOptions,
 	mergeBootstrapSnapshot,
 } from "./sync-bootstrap.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
-import { getReplicationCursor, setSyncResetState } from "./sync-replication.js";
+import {
+	getReplicationCursor,
+	recordReplicationOp,
+	setSyncResetState,
+} from "./sync-replication.js";
 import { initTestSchema, insertTestSession } from "./test-utils.js";
 import type { SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 
@@ -748,6 +754,45 @@ describe.each(SNAPSHOT_PATHS)(
 		});
 	},
 );
+
+describe("a committed move, merged beside a copy already in the boundary", () => {
+	const merge = (item: SyncMemorySnapshotItem) =>
+		mergeBootstrapSnapshot(db, AUTHOR, [item], resetInfo(BOUNDARY));
+
+	beforeEach(() => {
+		record("committed");
+		holdCopy({ scopeId: SOURCE });
+	});
+
+	it("replaces both copies with one deletion", () => {
+		holdCopy({ scopeId: BOUNDARY, rev: 2 });
+
+		expect(merge(snapshotItem(BOUNDARY, 3, "delete"))).toMatchObject({ applied: 1, deleted: 2 });
+
+		expect(copies()).toEqual([expect.objectContaining({ scope_id: BOUNDARY, rev: 3, active: 0 })]);
+	});
+
+	it("replaces the older copy when the item echoes a private one that this device created", () => {
+		const echo = { ...snapshotItem(BOUNDARY), clock_device_id: LOCAL };
+		holdCopy({ scopeId: BOUNDARY, rev: 4, origin: LOCAL, visibility: "private" });
+		const { id } = db.prepare("SELECT MAX(id) AS id FROM memory_items").get() as { id: number };
+		ensureMemorySourceIdentitySchema(db);
+		db.transaction(() => {
+			recordCopyCreatedHere(db, id);
+			db.prepare(`INSERT INTO memory_source_bindings(entity_id, source_device_id, evidence, created_at)
+				VALUES (?, ?, 'local_creation', ?)`).run(KEY, LOCAL, NOW);
+			const { clock_rev: clockRev, clock_updated_at: clockUpdatedAt } = echo;
+			const payload = JSON.parse(echo.payload_json ?? "{}");
+			const version = { clockRev, clockUpdatedAt, clockDeviceId: LOCAL, payload };
+			recordReplicationOp(db, { memoryId: id, opType: "upsert", deviceId: LOCAL, ...version });
+		})();
+		expect(echoesPrivateOriginal(db, echo, BOUNDARY)).toBe(true);
+
+		expect(merge(echo)).toMatchObject({ applied: 1, deleted: 1 });
+
+		expect(copies()).toEqual([expect.objectContaining({ rev: 4 }), movedCopy]);
+	});
+});
 
 describe.each(SNAPSHOT_PATHS)("a committed move: the older copy is kept ($path)", ({ apply }) => {
 	function pull(from: string, scopeId = BOUNDARY, rev = 3) {
