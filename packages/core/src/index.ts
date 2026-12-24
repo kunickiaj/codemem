@@ -964,6 +964,7 @@ export {
 	listDuplicatedMemoryCopies,
 } from "./memory-duplicate-copies.js";
 export * from "./memory-filter-schema.js";
+export { ForgetHistoryUncertainError, ForgetMemoryMovedError } from "./memory-forget-history.js";
 export * from "./memory-kinds.js";
 export { assertLocalCaptureAdoptionActors } from "./memory-local-capture.js";
 export {

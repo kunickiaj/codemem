@@ -195,16 +195,32 @@ it.each(["full", "sliced"] as const)(
 	},
 );
 
-it("lets another device's delete apply after a failed Forget, and a retry follows it", () => {
+it("lets another device's delete apply after a failed Forget, and a retry changes nothing", () => {
 	store.db.exec(FAILURES["writing the sync record"]);
 	expect(failureOf(() => store.forgetForUser(memoryId))).toMatchObject(NOT_SAVED);
 	restart();
 
 	expect(receiveCompetingDelete()).toMatchObject({ applied: 1, conflicts: 0, errors: [] });
-	expect(ownDeletes()).toEqual([]);
+	const stored = store.db.serialize();
 	expect(store.forgetForUser(memoryId)).toBe(true);
 
-	expect(memoryRow()).toMatchObject({ active: 0, rev: 3 });
+	expect(store.db.serialize().equals(stored), "the stored bytes").toBe(true);
+	expect(memoryRow()).toMatchObject({ active: 0, rev: 2, updated_at: cacheTime });
+	expect(ownDeletes()).toEqual([]);
+});
+
+it("saves the first Forget of a hidden memory after a failure, and only that one", () => {
+	store.db.prepare("UPDATE memory_items SET active = 0 WHERE id = ?").run(memoryId);
+	store.db.exec(FAILURES["writing the sync record"]);
+	expect(failureOf(() => store.forgetForUser(memoryId))).toMatchObject(NOT_SAVED);
+	restart();
+
+	expect(store.forgetForUser(memoryId)).toBe(true);
+	expect(memoryRow()).toMatchObject({ active: 0, rev: 2 });
+	// Repeating it writes nothing, so it succeeds even when a write would fail.
+	store.db.exec(FAILURES["writing the sync record"]);
+	expect(store.forgetForUser(memoryId)).toBe(true);
+
 	expect(ownDeletes()).toEqual([deleteOf(memoryId)]);
 });
 

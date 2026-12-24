@@ -15,6 +15,8 @@ import {
 	type ExtractionStructuralDiagnostics,
 	estimateExtractionModelCost,
 	extractionReplayObserverIdentity,
+	ForgetHistoryUncertainError,
+	ForgetMemoryMovedError,
 	getExtractionBenchmarkProfile,
 	getExtractionModelPricing,
 	getInjectionEvalScenarioPack,
@@ -174,20 +176,28 @@ function forgetMemoryAction(idStr: string, opts: DbOpts & JsonOpts): void {
 			p.log.success(`Memory ${memoryId} marked inactive on this device. ${FORGET_NOTICE}`);
 		}
 	} catch (error) {
-		reportForgetNotSaved(error, opts);
+		reportUnchangedForget(error, opts);
 	} finally {
 		store.close();
 	}
 }
 
-/** Reports a Forget that rolled back. Any other error keeps its own handling. */
-function reportForgetNotSaved(error: unknown, opts: JsonOpts): void {
+/** Reports why a Forget changed nothing. Any other error keeps its own handling. */
+function reportUnchangedForget(error: unknown, opts: JsonOpts): void {
+	if (error instanceof ForgetHistoryUncertainError || error instanceof ForgetMemoryMovedError) {
+		reportForgetFailure(opts, error.code, error.message);
+		return;
+	}
 	if (!(error instanceof Error && "code" in error && error.code === "forget_not_saved")) {
 		throw error;
 	}
 	const message = isDatabaseBusyError(error.cause) ? DATABASE_BUSY_MESSAGE : error.message;
+	reportForgetFailure(opts, "forget_not_saved", message);
+}
+
+function reportForgetFailure(opts: JsonOpts, code: string, message: string): void {
 	if (opts.json) {
-		emitJsonError("forget_not_saved", message);
+		emitJsonError(code, message);
 		return;
 	}
 	p.log.error(message);
