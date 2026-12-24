@@ -96,6 +96,12 @@ function createStoreFixture() {
 	};
 }
 
+function rememberPrivate(store: MemoryStore, sessionId: number): number {
+	return store.remember(sessionId, "discovery", "Title", "Body", 0.5, [], {
+		visibility: "private",
+	});
+}
+
 describe("MemoryStore", () => {
 	let tmpDir: string;
 	let dbPath: string;
@@ -2159,14 +2165,14 @@ describe("MemoryStore", () => {
 			const sessionId = insertTestSession(store.db);
 			const memId = store.remember(sessionId, "discovery", "Title", "Body");
 
-			const updated = store.updateMemoryVisibility(memId, "shared");
+			const updated = store.updateMemoryVisibility(memId, "private");
 			expect(updated.metadata_json.clock_device_id).toBe(store.deviceId);
-			expect(updated.metadata_json.visibility).toBe("shared");
+			expect(updated.metadata_json.visibility).toBe("private");
 		});
 
 		it("updates visibility to shared", () => {
 			const sessionId = insertTestSession(store.db);
-			const memId = store.remember(sessionId, "discovery", "Title", "Body");
+			const memId = rememberPrivate(store, sessionId);
 
 			const updated = store.updateMemoryVisibility(memId, "shared");
 			expect(updated.visibility).toBe("shared");

@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { exportMemories, importMemories } from "./export-import.js";
 import { hasMatchingLocalCreation } from "./memory-creation-provenance.js";
 import { useLocalCaptureFixture } from "./memory-local-capture-test-fixtures.js";
+import { SHARING_REFUSAL } from "./memory-sharing-test-fixtures.js";
 
 const { fixture, remember, row, binding, enroll, ledger, factRows } = useLocalCaptureFixture();
 const marker = `export-session:v1:${"a".repeat(64)}`;
@@ -72,7 +73,10 @@ it("prompt-link import invalidates current creation proof without rewriting its 
 	expect(ledger()).toEqual(facts);
 	expect(binding(id)).toEqual(source);
 	expect(factRows("memory_local_creation_snapshots")).toEqual(snapshots);
+	// It changed this device's own copy, so that copy can't be shared again either.
 	expect(factRows("memory_copy_foreign_writes")).toHaveLength(1);
+	fixture.store.updateMemoryVisibility(id, "private");
+	expect(() => fixture.store.updateMemoryVisibility(id, "shared")).toThrow(SHARING_REFUSAL);
 	// Restoring snapshot content cannot erase the permanent foreign-write fact.
 	db.prepare("UPDATE memory_items SET user_prompt_id = NULL WHERE id = ?").run(id);
 	expect(matches()).toBe(false);
