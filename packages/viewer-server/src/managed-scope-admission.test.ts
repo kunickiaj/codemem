@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
 import { prepareScopeServingStore } from "../../core/src/scope-serving-proof-store.js";
 import { initTestSchema } from "../../core/src/test-utils.js";
+import { memoryRoutes } from "./routes/memory.js";
 import { syncProtocolRoutes, syncRoutes } from "./routes/sync.js";
 
 // These tests cover the plaintext sync protocol, so they run with direct Noise
@@ -818,6 +819,22 @@ function pushMove(ops: unknown[], signingKeys = root.peer.keysDir) {
 	});
 }
 
+/** Forgets in a Viewer opened after setup, so that its store has this device's real identity. */
+async function viewerForget(memoryId: number) {
+	const store = new MemoryStore(join(root.directory, "store.sqlite"));
+	try {
+		expect(store.deviceId).toBe(root.localId);
+		const response = await memoryRoutes(() => store).request("/api/memories/forget", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ memory_id: memoryId }),
+		});
+		return { status: response.status, body: await response.json() };
+	} finally {
+		store.close();
+	}
+}
+
 /** The peer stays enrolled in managed-work, but other-work proves only another key for it. */
 async function unprovePeerInOtherWork() {
 	await root.refresh();
@@ -864,6 +881,38 @@ describe("pushed moves between Projects", () => {
 			scope_id: null,
 		});
 		expect(contentState()).toEqual(before);
+	});
+
+	it("explains a Viewer Forget between the halves of a signed move, then forgets it", async () => {
+		// Arrange: the signing peer is this person's other device, and its move is half delivered.
+		await root.refresh();
+		root.store.db.prepare("UPDATE sync_peers SET claimed_local_actor = 1").run();
+		const memoryId = await seedOtherGroupMemory("viewer-forget-seed");
+		const entityId = "viewer-forget-seed-memory";
+		const { oldOp, newOp } = await moveMirrors("viewer-forget", memoryId);
+		expect(await (await pushMove([oldOp])).json()).toMatchObject({ applied: 1, rejected: 0 });
+		expect(memoryRows(entityId)).toEqual([{ scope_id: "other-work", active: 0 }]);
+		const before = contentState();
+
+		// Act
+		const between = await viewerForget(memoryId);
+		const afterRefusal = contentState();
+		expect(await (await pushMove([newOp])).json()).toMatchObject({ applied: 1, rejected: 0 });
+		const arrived = memoryRows(entityId);
+		const complete = await viewerForget(memoryId);
+
+		// Assert: the refusal writes nothing and doesn't say where the memory went.
+		expect(between).toEqual({
+			status: 409,
+			body: {
+				error: "This memory moved. Try Forget again on a device where you can see it now.",
+				code: "forget_memory_moved",
+			},
+		});
+		expect(afterRefusal).toEqual(before);
+		expect(arrived).toEqual([{ scope_id: "managed-work", active: 1 }]);
+		expect(complete).toEqual({ status: 200, body: { status: "ok" } });
+		expect(memoryRows(entityId)).toEqual([{ scope_id: "managed-work", active: 0 }]);
 	});
 
 	it("moves the stored copy for a sender proven in both Projects", async () => {
