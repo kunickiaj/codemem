@@ -1848,7 +1848,6 @@ export {
 	type DirectSyncRefusalCode,
 	directSyncRefusalCode,
 	httpsAddressMessage,
-	legacyPlaintextAllowed,
 	noiseRequiredHttpsMessage,
 	PEER_KEY_MISSING_MESSAGE,
 	type PeerTransportOptions,

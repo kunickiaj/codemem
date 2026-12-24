@@ -47,16 +47,11 @@ async function pair(options: {
 	onGate?: () => void;
 	gateLimits?: Partial<DirectNoiseGateLimits>;
 	listenerLimits?: Partial<SyncListenerLimits>;
-	/** Plaintext fallback, on both sides, as sync_allow_legacy_plaintext turns on. Off by default. */
-	legacy?: boolean;
 }) {
 	const f = await channelStore();
 	cleanups.push(f.cleanup);
 	const plainPaths: string[] = [];
-	const app = createSyncApp({
-		storeFactory: f.storeFactory,
-		mode: { kind: "plain-direct", allowLegacyPlaintext: options.legacy ?? false },
-	});
+	const app = createSyncApp({ storeFactory: f.storeFactory });
 	const fetch = (request: Request) => {
 		const path = new URL(request.url).pathname;
 		plainPaths.push(path);
@@ -118,7 +113,6 @@ async function pair(options: {
 			keysDir: f.peerKeysDir,
 			dbPath: client.dbPath,
 			scanner: client.scanner,
-			directNoise: { active: true, allowLegacy: options.legacy ?? false },
 		});
 	const policy = () => readPeerTransportPolicy(client.db, f.localDeviceId);
 	return { ...f, client, address, sync, policy, plainPaths };
@@ -156,16 +150,6 @@ it("refuses plaintext to a noise_required peer whose Upgrade is stripped", async
 	expect(syncPaths(p.plainPaths)).toEqual([]);
 });
 
-it("falls back to plaintext once for a legacy peer that does not offer Noise, when fallback is on", async () => {
-	const p = await pair({ gate: false, legacy: true });
-
-	const result = await p.sync();
-
-	expect(result).toMatchObject({ ok: true });
-	expect(syncPaths(p.plainPaths)).toContain("/v1/status");
-	expect(p.policy()).toBe("legacy_plaintext");
-});
-
 it("refuses a snapshot before a status exchange at the same address", async () => {
 	const p = await pair({ gate: true });
 	const execute = peerTransportExecutor({
@@ -173,7 +157,6 @@ it("refuses a snapshot before a status exchange at the same address", async () =
 		peerDeviceId: p.localDeviceId,
 		localDeviceId: p.peerDeviceId,
 		keysDir: p.peerKeysDir,
-		active: true,
 	});
 
 	await expect(
@@ -215,7 +198,7 @@ it("keeps the grant and never fetches a snapshot when a forged pin-only status a
 		p.client.db,
 		p.localDeviceId,
 		[`127.0.0.1:${(forger.address() as AddressInfo).port}`],
-		{ keysDir: p.peerKeysDir, dbPath: p.client.dbPath, directNoise: { active: true } },
+		{ keysDir: p.peerKeysDir, dbPath: p.client.dbPath },
 	);
 
 	expect(result.ok).toBe(false);
@@ -313,34 +296,6 @@ it("refuses plaintext when the peer is promoted while its upgrade is pending", a
 	expect(syncPaths(p.plainPaths)).toEqual([]);
 });
 
-it("does not let a plaintext status unlock a snapshot over Noise", async () => {
-	const p = await pair({ gate: false, legacy: true });
-	const execute = peerTransportExecutor({
-		db: p.client.db,
-		peerDeviceId: p.localDeviceId,
-		localDeviceId: p.peerDeviceId,
-		keysDir: p.peerKeysDir,
-		active: true,
-		allowLegacy: true,
-	});
-	const statusUrl = `http://${p.address}/v1/status`;
-	const headers = buildDirectPeerAuthHeaders({
-		deviceId: p.peerDeviceId,
-		recipientId: p.localDeviceId,
-		method: "GET",
-		url: statusUrl,
-		bodyBytes: Buffer.alloc(0),
-		keysDir: p.peerKeysDir,
-	});
-	expect((await execute("GET", statusUrl, { operation: "status", headers }))[0]).toBe(200);
-	promotePeerToNoiseRequired(p.client.db, p.localDeviceId, "transport_statement");
-
-	await expect(
-		execute("GET", `http://${p.address}/v1/snapshot?limit=1`, { operation: "snapshot" }),
-	).rejects.toThrow(/status_first/);
-	expect(syncPaths(p.plainPaths)).toEqual(["/v1/status"]);
-});
-
 it("sends no inner request and promotes nothing when the pin rotates during the handshake", async () => {
 	let rotate = () => {};
 	const p = await pair({ gate: true, onGate: () => rotate() });
@@ -380,7 +335,6 @@ it("sends no plaintext to any address when a reachability pass meets a required 
 			keysDir: p.peerKeysDir,
 			dbPath: p.client.dbPath,
 			scanner: p.client.scanner,
-			directNoise: { active: true },
 			reachability: { scopeId: SCOPE, logicalOrigin: "https://relay.codemem.invalid" },
 		},
 	);
@@ -419,7 +373,7 @@ it("does not follow a redirect on the plaintext grant status", async () => {
 		p.client.db,
 		p.localDeviceId,
 		[`127.0.0.1:${(redirector.address() as AddressInfo).port}`],
-		{ keysDir: p.peerKeysDir, dbPath: p.client.dbPath, directNoise: { active: true } },
+		{ keysDir: p.peerKeysDir, dbPath: p.client.dbPath },
 	);
 
 	expect(result.ok).toBe(false);
@@ -466,7 +420,6 @@ it.each(["legacy_plaintext", "noise_required"] as const)(
 			peerDeviceId: p.localDeviceId,
 			localDeviceId: p.peerDeviceId,
 			keysDir: p.peerKeysDir,
-			active: true,
 			busyRetry: { attempts: 3, baseMs: 5, maxMs: 20 },
 		});
 
@@ -492,7 +445,6 @@ it("recovers a burst behind one address within the retry bound", async () => {
 		peerDeviceId: p.localDeviceId,
 		localDeviceId: p.peerDeviceId,
 		keysDir: p.peerKeysDir,
-		active: true,
 	});
 
 	const burst = await Promise.all(
@@ -516,7 +468,6 @@ it("sends no plaintext for a legacy peer when the listener's socket cap closes i
 		peerDeviceId: p.localDeviceId,
 		localDeviceId: p.peerDeviceId,
 		keysDir: p.peerKeysDir,
-		active: true,
 		busyRetry: { attempts: 3, baseMs: 5, maxMs: 20 },
 	});
 
@@ -527,7 +478,8 @@ it("sends no plaintext for a legacy peer when the listener's socket cap closes i
 	expect(p.policy()).toBe("legacy_plaintext");
 });
 
-it("refuses plaintext to a legacy peer that does not offer Noise, by default", async () => {
+it("refuses plaintext to a legacy peer that does not offer Noise, even with the retired plaintext setting on", async () => {
+	vi.stubEnv("CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT", "1");
 	const p = await pair({ gate: false });
 
 	const result = await p.sync();

@@ -252,7 +252,6 @@ export const CODEMEM_CONFIG_ENV_OVERRIDES: Record<string, string> = {
 	sync_coordinator_invite_token_key: "CODEMEM_INVITE_TOKEN_KEY",
 	sync_coordinator_invite_token_key_previous: "CODEMEM_INVITE_TOKEN_KEY_PREVIOUS",
 	sync_relay_enabled: "CODEMEM_SYNC_RELAY_ENABLED",
-	sync_allow_legacy_plaintext: "CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT",
 	sync_relay_service_key: "CODEMEM_SYNC_RELAY_SERVICE_KEY",
 	sync_retention_enabled: "CODEMEM_SYNC_RETENTION_ENABLED",
 	sync_retention_max_age_days: "CODEMEM_SYNC_RETENTION_MAX_AGE_DAYS",

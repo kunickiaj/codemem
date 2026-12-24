@@ -31,11 +31,6 @@ export interface SyncBootstrapOptions {
 	json?: boolean;
 }
 
-/** Direct Noise activation. Defaults to the shared switch; tests turn it on. */
-export interface SyncBootstrapTransport {
-	directNoise?: { active?: boolean; allowLegacy?: boolean };
-}
-
 type Boundary = { generation: number; snapshot_id: string; baseline_cursor: string | null };
 type AddressResult = { address: string; result: string };
 type Peer = typeof schema.syncPeers.$inferSelect;
@@ -82,13 +77,8 @@ function bootstrapPeer(store: MemoryStore, peerDeviceId: string, opts: SyncBoots
  * Once direct Noise is on, a peer pinned by fingerprint alone can't be
  * reached. Say how to fix it before any request, including a grant's, leaves.
  */
-function peerKeyReady(
-	store: MemoryStore,
-	peer: Peer,
-	opts: SyncBootstrapOptions,
-	transport: SyncBootstrapTransport,
-): boolean {
-	if (!peerTransportBlocker(store.db, peer.peer_device_id, transport.directNoise)) return true;
+function peerKeyReady(store: MemoryStore, peer: Peer, opts: SyncBootstrapOptions): boolean {
+	if (!peerTransportBlocker(store.db, peer.peer_device_id)) return true;
 	const label = peer.name || peer.peer_device_id;
 	const message = `Peer ${label} has no saved public key, so codemem can't open an encrypted connection to it. On that device, run \`codemem sync pair --payload-only\` and save the output. Then run \`codemem sync pair --accept-file <file>\` here. The payload's public key must match the pinned fingerprint.`;
 	reportError(opts, "peer_key_missing", message);
@@ -231,7 +221,6 @@ function bootstrapExecutor(
 	store: MemoryStore,
 	ids: { peerDeviceId: string; deviceId: string },
 	opts: SyncBootstrapOptions,
-	transport: SyncBootstrapTransport,
 ): RequestJsonExecutor {
 	const grant = opts.bootstrapGrant?.trim();
 	return peerTransportExecutor({
@@ -241,7 +230,6 @@ function bootstrapExecutor(
 		keysDir: opts.keysDir,
 		dbPath: store.dbPath,
 		bootstrapGrantId: grant || undefined,
-		...transport.directNoise,
 	});
 }
 
@@ -249,10 +237,9 @@ async function bootstrapStore(
 	store: MemoryStore,
 	peerDeviceId: string,
 	opts: SyncBootstrapOptions,
-	transport: SyncBootstrapTransport,
 ) {
 	const peer = bootstrapPeer(store, peerDeviceId, opts);
-	if (!peer || !peerKeyReady(store, peer, opts, transport)) return;
+	if (!peer || !peerKeyReady(store, peer, opts)) return;
 	if (!localStateIsClean(store, opts)) return;
 	const keysDir = opts.keysDir ?? undefined;
 	const [deviceId] = ensureDeviceIdentity(store.db, { keysDir });
@@ -262,7 +249,7 @@ async function bootstrapStore(
 		reportError(opts, "no_peer_addresses", message);
 		return;
 	}
-	const execute = bootstrapExecutor(store, { peerDeviceId, deviceId }, opts, transport);
+	const execute = bootstrapExecutor(store, { peerDeviceId, deviceId }, opts);
 	const context = { store, opts, peerDeviceId, deviceId, keysDir, execute };
 	const found = await findBoundary(context, peer, addresses);
 	if (!found.boundary || !found.baseUrl) {
@@ -275,7 +262,6 @@ async function bootstrapStore(
 export async function runSyncBootstrap(
 	peerArg: string | undefined,
 	opts: SyncBootstrapOptions,
-	transport: SyncBootstrapTransport = {},
 ): Promise<void> {
 	// Resolve peer from positional or hidden --peer alias
 	const peerDeviceId = (peerArg || opts.peer || "").trim();
@@ -285,7 +271,7 @@ export async function runSyncBootstrap(
 	}
 	const store = new MemoryStore(resolveDbPath(resolveDbOpt(opts)));
 	try {
-		await bootstrapStore(store, peerDeviceId, opts, transport);
+		await bootstrapStore(store, peerDeviceId, opts);
 	} catch (error) {
 		const code = error instanceof DeviceIdentityError ? error.code : "bootstrap_failed";
 		reportError(opts, code, error instanceof Error ? error.message : "Bootstrap failed");

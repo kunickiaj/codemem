@@ -59,18 +59,14 @@ function persistedAddresses(f: Awaited<ReturnType<typeof fixture>>) {
 
 /**
  * The peer's own sync listener at a direct address. `noise` attaches the upgrade gate a
- * current build serves. Without it the listener is an older build's, which offers only
- * plaintext. `legacy` serves plaintext as sync_allow_legacy_plaintext does.
+ * current build serves. Without it the listener answers the upgrade with a 404.
  */
 async function ordinarySyncServer(
 	f: Awaited<ReturnType<typeof fixture>>,
-	options: { noise: boolean; legacy?: boolean },
+	options: { noise: boolean },
 ) {
 	const serverKeysDir = join(dirname(f.remote.peerKeysDir), "local-keys");
-	const app = createSyncApp({
-		storeFactory: f.remote.storeFactory,
-		...(options.legacy ? { mode: { kind: "plain-direct", allowLegacyPlaintext: true } } : {}),
-	});
+	const app = createSyncApp({ storeFactory: f.remote.storeFactory });
 	const requests: Request[] = [];
 	const createServer = options.noise
 		? createGuardedSyncServer({
@@ -445,8 +441,9 @@ it("selects direct Noise for an authorized Space pull without contacting the ava
 	});
 }, 10000);
 
-it("carries an authorized Space pull over the relay when the direct peer offers no Noise", async () => {
-	// Arrange: the direct address answers as an older build, with plaintext only.
+it("carries an authorized Space pull over the relay when the direct peer offers no Noise, even with the retired plaintext setting on", async () => {
+	// Arrange: the direct address answers the upgrade with a 404.
+	vi.stubEnv("CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT", "1");
 	const f = await fixture();
 	f.seed("remote", "older-peer-item");
 	await f.target.connect(new AbortController().signal, relayDeadline());
@@ -469,47 +466,4 @@ it("carries an authorized Space pull over the relay when the direct peer offers 
 	expect(
 		direct.requests.filter((request) => new URL(request.url).pathname !== "/v1/noise"),
 	).toEqual([]);
-}, 10000);
-
-it("selects plaintext ordinary HTTP for an older peer when sync_allow_legacy_plaintext is on", async () => {
-	// Arrange: ordinary HTTP and the registered relay target are both available with real identities.
-	vi.stubEnv("CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT", "1");
-	const f = await fixture();
-	f.seed("remote", "ordinary-direct-item");
-	await f.target.connect(new AbortController().signal, relayDeadline());
-	const beforeChecks = f.relay.checks.length;
-	const relayWrites = observeRelayWrites();
-	const direct = await ordinarySyncServer(f, { noise: false, legacy: true });
-	// Act: use the public selector and its normal HTTP executor without replacing any capability.
-	const result = await runSyncPass(f.client.db, f.remote.localDeviceId, {
-		keysDir: f.remote.peerKeysDir,
-		dbPath: f.options.dbPath,
-		scanner: f.client.scanner,
-		reachability: {
-			scopeId: SCOPE,
-			logicalOrigin: ORIGIN,
-			relay: f.source,
-			deadlineMs: relayDeadline(),
-		},
-	});
-	// Assert: legacy direct scope behavior pulls the authorized memory and uses both signature versions.
-	expect(result).toMatchObject({ ok: true, transport: "direct", opsIn: 1 });
-	expect(titles(f, "client")).toEqual(["ordinary-direct-item"]);
-	expect(direct.requests.some((request) => new URL(request.url).pathname === "/v1/status")).toBe(
-		true,
-	);
-	for (const request of direct.requests.filter(
-		(request) => new URL(request.url).pathname !== "/v1/noise",
-	)) {
-		expect(request.headers.get("x-opencode-signature")).toBeTruthy();
-		expect(request.headers.get("x-codemem-signature")).toBeTruthy();
-		expect(request.headers.get("x-codemem-recipient")).toBe(f.remote.localDeviceId);
-	}
-	expect(f.relay.checks).toHaveLength(beforeChecks);
-	expect(relayWrites()).toBe(0);
-	expect(f.relay.runtime.counters()).toMatchObject({ sockets: 1, routes: 0, queuedBytes: 0 });
-	expect(persistedAddresses(f)).toMatchObject({
-		addresses_json: JSON.stringify([direct.url]),
-		last_success_address: direct.url,
-	});
 }, 10000);

@@ -1,7 +1,6 @@
 import { CHANNEL_MAX_ENTRY_BYTES } from "@codemem/core";
 import {
 	DIRECT_NOISE_ACTIVE,
-	legacyPlaintextAllowed,
 	PRIVATE_PROJECT_ASSIGNMENT_PATH,
 } from "@codemem/core/internal/relay-runtime";
 
@@ -9,7 +8,8 @@ import {
  * How a sync request reached this device. Each mode states its own rules, and
  * the route code asks the mode instead of inferring them from other options.
  *
- * - plain-direct: the HTTP sync listener. Signed requests, bootstrap grants allowed.
+ * - plain-direct: the HTTP sync listener. With direct Noise on it answers only a
+ *   signed status marked transport=noise1, with the pin, and allows a bootstrap grant there.
  * - relay: a coordinator relay channel. Only scoped status, snapshot and ops,
  *   every request bound to the Noise peer's key, no bootstrap grants.
  * - noise-direct: a direct Noise channel. The plain-direct surface without
@@ -18,13 +18,6 @@ import {
 export type SyncServerMode =
 	| {
 			readonly kind: "plain-direct";
-			/** Whether direct Noise is on for this listener. Defaults to DIRECT_NOISE_ACTIVE. */
-			readonly noiseActive?: boolean;
-			/**
-			 * Whether this listener still serves sync to devices without direct Noise
-			 * in plaintext. Defaults to the sync_allow_legacy_plaintext setting.
-			 */
-			readonly allowLegacyPlaintext?: boolean;
 	  }
 	| {
 			readonly kind: "relay";
@@ -130,20 +123,10 @@ export function channelRouteAllowed(
 }
 
 /**
- * Whether the plain listener runs with direct Noise on. Then a bootstrap grant
- * authorizes only status, and an unmarked grant status from a worker known to
- * speak Noise is refused. Channels never accept grants at all.
+ * Whether this is the plain listener with direct Noise on, a constant of the
+ * build. It then serves no sync data, and a bootstrap grant authorizes only the
+ * marked pin-only status. Channels never accept grants at all.
  */
 export function noiseActive(mode: SyncServerMode): boolean {
-	return mode.kind === "plain-direct" && (mode.noiseActive ?? DIRECT_NOISE_ACTIVE);
-}
-
-/**
- * Whether the plain listener, with direct Noise on, still serves sync in
- * plaintext to devices not recorded as noise_required. Read when the routes
- * are built, so a change to the setting takes effect at the next restart.
- */
-export function servesLegacyPlaintext(mode: SyncServerMode): boolean {
-	if (mode.kind !== "plain-direct") return false;
-	return mode.allowLegacyPlaintext ?? legacyPlaintextAllowed();
+	return mode.kind === "plain-direct" && DIRECT_NOISE_ACTIVE;
 }

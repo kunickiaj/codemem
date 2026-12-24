@@ -1,5 +1,4 @@
 import { peerAddressPath, peerAddressPathMessage } from "./address-utils.js";
-import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
 import {
 	currentPeerPin,
@@ -25,20 +24,15 @@ import {
 } from "./sync-transport-policy.js";
 
 /**
- * The one way a direct sync caller reaches a peer. It picks the transport
- * from the peer's stored policy, never from anything the network says:
+ * The one way a direct sync caller reaches a peer. Every sync request goes over
+ * Noise. A peer or address that can't carry it is refused, and no setting,
+ * option or stored policy sends the request another way. The policy only
+ * decides which refusal is reported, and whether a bootstrap grant's pin-only
+ * status goes first.
  *
- * - noise_required: Noise only. A refused upgrade ends the request, with no
- *   plaintext retry on this or any later request.
- * - legacy_plaintext: one Noise attempt per address. If the peer does not
- *   switch, plaintext for the rest of the executor's life, when legacy is
- *   allowed. The policy is read again just before every plaintext request.
- *
- * A status counts only when it names the peer's current pin. It unlocks
- * snapshots only on the transport that carried it and only while that pin
- * stays current. A status over Noise, on a stream the current pin
- * authenticated, promotes the peer to noise_required. While direct Noise is
- * switched off this returns the plaintext executor unchanged.
+ * A status counts only when it names the peer's current pin, on a stream that
+ * pin authenticated. It unlocks snapshots while that pin stays current, and
+ * promotes the peer to noise_required.
  */
 export interface PeerTransportOptions {
 	readonly db: Database;
@@ -46,12 +40,8 @@ export interface PeerTransportOptions {
 	readonly localDeviceId: string;
 	readonly keysDir?: string;
 	readonly dbPath?: string;
-	/** Plaintext executor for legacy peers. Defaults to requestJson. */
+	/** Sends the bootstrap grant's pin-only status. Defaults to requestJson. */
 	readonly plaintext?: RequestJsonExecutor;
-	/** Defaults to DIRECT_NOISE_ACTIVE. */
-	readonly active?: boolean;
-	/** Whether a legacy_plaintext peer may fall back to plaintext. Defaults to ALLOW_LEGACY_FALLBACK. */
-	readonly allowLegacy?: boolean;
 	/**
 	 * A bootstrap grant this device still holds for the peer. The peer cannot
 	 * admit this device over Noise until the grant pins it, so a pin-only
@@ -92,38 +82,14 @@ export const BUSY_RETRY: BusyRetry = Object.freeze({
 	totalMs: 10_000,
 });
 
-/**
- * Whether direct sync without Noise may run when nothing configures it: to a
- * legacy_plaintext peer whose listener answers the upgrade with a complete
- * 404, or to an https:// address. Off: a peer without direct Noise syncs
- * through the relay until it updates. The
- * sync_allow_legacy_plaintext setting turns it back on for one device, and
- * PeerTransportOptions.allowLegacy overrides both.
- */
-export const ALLOW_LEGACY_FALLBACK = false;
-
-/**
- * The configured plaintext fallback, read once per executor, so once per sync
- * pass. `config` is a config file the caller already loaded, such as one named
- * with --config. Environment overrides apply either way.
- */
-export function legacyPlaintextAllowed(config?: Record<string, unknown>): boolean {
-	try {
-		return readCoordinatorSyncConfig(config).syncAllowLegacyPlaintext || ALLOW_LEGACY_FALLBACK;
-	} catch {
-		return ALLOW_LEGACY_FALLBACK;
-	}
-}
-
 /** A random wait up to baseMs doubled per attempt, never more than maxMs. */
 function busyJitterMs(retry: BusyRetry, attempt: number): number {
 	return Math.min(retry.maxMs, Math.random() * retry.baseMs * 2 ** (attempt - 1));
 }
 
 /**
- * What a non-busy failure becomes. A rejected upgrade never leads to
- * plaintext, and neither does anything after a busy answer in the same
- * request. Only a 404 with no busy answer before it stays a fallback signal.
+ * What a non-busy failure becomes. Only a 404 with no busy answer before it
+ * still reads as a peer without Noise.
  */
 function noBusyRetry(error: unknown, busy: DirectNoiseBusy | null): unknown {
 	if (error instanceof DirectNoiseRejected)
@@ -163,12 +129,11 @@ function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
 	});
 }
 
-type Transport = "noise" | "plaintext";
-
 type AddressState = {
-	mode: "untried" | Transport;
-	/** The transport and pin of the last status that named the current pin. */
-	validated: { transport: Transport; pin: string } | null;
+	/** Whether a request to this address already completed over Noise. */
+	usedNoise: boolean;
+	/** The pin that the last valid status named and its stream proved. */
+	statusPin: string | null;
 	grantPinned: boolean;
 };
 
@@ -183,12 +148,8 @@ export const PEER_KEY_MISSING_MESSAGE =
  * Why the policy cannot reach this peer at all, or null. Checked before any
  * request leaves the device, including a bootstrap grant's pin-only status.
  */
-export function peerTransportBlocker(
-	db: Database,
-	peerDeviceId: string,
-	options: { active?: boolean } = {},
-): string | null {
-	if (!(options.active ?? DIRECT_NOISE_ACTIVE)) return null;
+export function peerTransportBlocker(db: Database, peerDeviceId: string): string | null {
+	if (!DIRECT_NOISE_ACTIVE) return null;
 	return currentPeerPin(db, peerDeviceId) ? null : PEER_KEY_MISSING_MESSAGE;
 }
 
@@ -202,21 +163,6 @@ export class PeerTransportRefused extends Error {
 function endpointOf(url: URL) {
 	const port = Number(url.port || 80);
 	return { host: url.hostname.replace(/^\[|\]$/g, ""), port };
-}
-
-/**
- * Direct Noise runs only over http:// addresses, because it upgrades the raw
- * HTTP/1.1 connection. Sync to an https:// address isn't Noise, so like any
- * other direct sync without Noise it needs the plaintext fallback setting, and
- * a noise_required peer is refused there. Any other scheme is refused.
- */
-type AddressScheme = "http" | "https" | "unsupported";
-
-function addressScheme(url: string): AddressScheme {
-	const protocol = new URL(url).protocol;
-	if (protocol === "http:") return "http";
-	if (protocol === "https:") return "https";
-	return "unsupported";
 }
 
 /**
@@ -252,9 +198,9 @@ export function noiseRequiredHttpsMessage(address: string): string {
 	return `Peer address ${address} uses https://, and this peer uses encrypted direct sync, which needs an http:// address. Save the peer's http:// address, or sync through the relay.`;
 }
 
-/** Why sync without Noise doesn't go to an https:// address. Shared with sync doctor. */
+/** Why direct sync doesn't go to any other peer's https:// address. Shared with sync doctor. */
 export function httpsAddressMessage(address: string): string {
-	return `Peer address ${address} uses https://. Encrypted direct sync needs an http:// address. Save the peer's http:// address, or turn on sync_allow_legacy_plaintext.`;
+	return `Peer address ${address} uses https://. Encrypted direct sync needs an http:// address. Save the peer's http:// address, or use a relay available to both devices.`;
 }
 
 /**
@@ -271,7 +217,7 @@ const ROUTE_SUFFIX = /\/v1\/(?:status|snapshot|ops)$/;
 
 type ExecutorArgs = Parameters<RequestJsonExecutor>;
 type ExecutorResult = Awaited<ReturnType<RequestJsonExecutor>>;
-type Sent = { result: ExecutorResult; transport: Transport; pin: string | null };
+type Sent = { result: ExecutorResult; pin: string };
 
 class PeerTransport {
 	private readonly states = new Map<string, AddressState>();
@@ -296,9 +242,7 @@ class PeerTransport {
 			throw new PeerTransportRefused(
 				`operation_required: ${method} ${new URL(url).pathname} needs the operation of its route`,
 			);
-		const blocker = peerTransportBlocker(this.options.db, this.options.peerDeviceId, {
-			active: true,
-		});
+		const blocker = peerTransportBlocker(this.options.db, this.options.peerDeviceId);
 		if (blocker) throw new PeerTransportRefused(blocker);
 		const base = url.slice(0, url.length - new URL(url).search.length).replace(ROUTE_SUFFIX, "");
 		if (peerAddressPath(base))
@@ -312,8 +256,8 @@ class PeerTransport {
 
 	private stateFor(origin: string): AddressState {
 		const state = this.states.get(origin) ?? {
-			mode: "untried",
-			validated: null,
+			usedNoise: false,
+			statusPin: null,
 			grantPinned: false,
 		};
 		this.states.set(origin, state);
@@ -325,29 +269,26 @@ class PeerTransport {
 	}
 
 	/**
-	 * Snapshots need a status on the same transport, naming the pin that is
-	 * current now. Returns that pin, which a Noise snapshot's handshake must prove.
+	 * Snapshots need an earlier status naming the pin that is current now.
+	 * Returns that pin, which the snapshot's handshake must prove.
 	 */
-	private requireStatusFor(state: AddressState, transport: Transport): string {
+	private requireStatusPin(state: AddressState): string {
 		const pin = currentPeerPin(this.options.db, this.options.peerDeviceId);
-		const validated = state.validated;
-		if (!validated || validated.transport !== transport || validated.pin !== pin)
+		if (!state.statusPin || state.statusPin !== pin)
 			throw new PeerTransportRefused(
 				"status_first: a snapshot needs a status on the same transport and pin",
 			);
-		return validated.pin;
+		return state.statusPin;
 	}
 
 	private recordStatus(state: AddressState, sent: Sent): void {
 		const pin = currentPeerPin(this.options.db, this.options.peerDeviceId);
 		const [status, payload] = sent.result;
-		const names =
-			status === 200 && pin !== null && payload?.fingerprint === fingerprintPublicKey(pin);
-		// A Noise status counts only if the stream that carried it proved the current pin.
-		const valid = names && (sent.transport === "plaintext" || sent.pin === pin);
-		state.validated = valid && pin ? { transport: sent.transport, pin } : null;
-		// Promote only for this request: over Noise, on a stream the current pin authenticated.
-		if (valid && sent.transport === "noise")
+		// The status counts only if the stream that carried it proved the current pin.
+		const valid =
+			status === 200 && sent.pin === pin && payload?.fingerprint === fingerprintPublicKey(pin);
+		state.statusPin = valid ? pin : null;
+		if (valid)
 			promotePeerToNoiseRequired(
 				this.options.db,
 				this.options.peerDeviceId,
@@ -360,34 +301,26 @@ class PeerTransport {
 		request: ExecutorArgs,
 		snapshot: boolean,
 	): Promise<Sent> {
-		const scheme = addressScheme(request[1]);
-		if (scheme === "unsupported")
-			throw new PeerTransportRefused(`unsupported_address: ${new URL(request[1]).protocol}`);
-		if (scheme === "https") return this.overHttps(state, request, snapshot);
-		if (state.mode === "plaintext" && this.policy() !== "noise_required")
-			return this.sendPlaintext(state, request, snapshot);
-		const statusPin = snapshot ? this.requireStatusFor(state, "noise") : null;
+		this.requireHttpAddress(new URL(request[1]));
+		const statusPin = snapshot ? this.requireStatusPin(state) : null;
 		if (this.policy() === "noise_required") await this.pinWithGrant(state, request);
 		try {
 			const sent = await this.overNoiseWhenFree(request, statusPin);
-			state.mode = "noise";
+			state.usedNoise = true;
 			return sent;
 		} catch (error) {
 			if (!(error instanceof DirectNoiseNotOffered)) throw error;
-			if (state.mode === "noise" || this.policy() === "noise_required")
+			if (state.usedNoise || this.policy() === "noise_required")
 				throw new PeerTransportRefused(`noise_required: ${error.message}; plaintext refused`);
-			if (!(this.options.allowLegacy ?? ALLOW_LEGACY_FALLBACK))
-				throw new PeerTransportRefused(`legacy_not_allowed: ${error.message}`);
-			state.mode = "plaintext";
-			return this.sendPlaintext(state, request, snapshot);
+			throw new PeerTransportRefused(`legacy_not_allowed: ${error.message}`);
 		}
 	}
 
 	/**
-	 * A busy listener speaks Noise and is only at a cap, so it never leads to
-	 * plaintext or changes this address's mode. Retry it within the executor's
+	 * A busy listener speaks Noise and is only at a cap, so it never counts as
+	 * a peer without Noise. Retry it within the executor's
 	 * busy budget, then fail the request with the reason. Once any attempt in
-	 * this request was busy, no later answer may lead to plaintext either.
+	 * this request was busy, no later answer counts as one either.
 	 */
 	private async overNoiseWhenFree(request: ExecutorArgs, statusPin: string | null): Promise<Sent> {
 		const retry = { ...BUSY_RETRY, ...this.options.busyRetry };
@@ -448,34 +381,19 @@ class PeerTransport {
 		await sleep(delay, limits.signal);
 	}
 
-	/**
-	 * An https:// address can't carry Noise, so it is sync without Noise: sent
-	 * only while the fallback setting allows it, and never to a noise_required
-	 * peer. sendPlaintext checks the policy again just before sending.
-	 */
-	private overHttps(state: AddressState, request: ExecutorArgs, snapshot: boolean): Promise<Sent> {
-		const origin = new URL(request[1]).origin;
+	/** Noise upgrades the raw HTTP/1.1 connection, so only an http:// address can carry it. */
+	private requireHttpAddress({ protocol, origin }: URL): void {
+		if (protocol === "http:") return;
+		if (protocol !== "https:") throw new PeerTransportRefused(`unsupported_address: ${protocol}`);
 		if (this.policy() === "noise_required")
 			throw new PeerTransportRefused(`noise_required_https: ${noiseRequiredHttpsMessage(origin)}`);
-		if (!(this.options.allowLegacy ?? ALLOW_LEGACY_FALLBACK))
-			throw new PeerTransportRefused(`https_not_allowed: ${httpsAddressMessage(origin)}`);
-		return this.sendPlaintext(state, request, snapshot);
+		throw new PeerTransportRefused(`https_not_allowed: ${httpsAddressMessage(origin)}`);
 	}
 
-	/** Reads the policy immediately before sending, so a promotion during an await still counts. */
-	private async sendPlaintext(
-		state: AddressState,
-		request: ExecutorArgs,
-		snapshot: boolean,
-	): Promise<Sent> {
-		if (this.policy() === "noise_required")
-			throw new PeerTransportRefused("noise_required: plaintext refused");
-		if (snapshot) this.requireStatusFor(state, "plaintext");
-		const [method, url, options] = request;
-		const result = await this.plaintextExecutor(method, url, withoutRedirects(options));
-		return { result, transport: "plaintext", pin: null };
-	}
-
+	/**
+	 * The one request that leaves outside Noise: a signed status marked
+	 * transport=noise1, answered with the peer's pin only. It carries no sync data.
+	 */
 	private async pinWithGrant(state: AddressState, request: ExecutorArgs): Promise<void> {
 		const grantId = this.options.bootstrapGrantId;
 		if (!grantId || state.grantPinned) return;
@@ -531,18 +449,18 @@ class PeerTransport {
 		const pin = factory.authenticatedPin();
 		if (pin !== expectedPin || currentPeerPin(this.options.db, this.options.peerDeviceId) !== pin)
 			throw new PeerTransportRefused("peer key changed while the response was pending");
-		return { result, transport: "noise", pin };
+		return { result, pin };
 	}
 }
 
 export function peerTransportExecutor(options: PeerTransportOptions): RequestJsonExecutor {
-	if (!(options.active ?? DIRECT_NOISE_ACTIVE)) {
+	// A constant of the build. Nothing at runtime turns direct Noise off.
+	if (!DIRECT_NOISE_ACTIVE) {
 		const plaintext = options.plaintext ?? requestJson;
 		return (method, url, requestOptions) =>
 			plaintext(method, url, withoutRedirects(requestOptions));
 	}
-	const allowLegacy = options.allowLegacy ?? legacyPlaintextAllowed();
-	const transport = new PeerTransport({ ...options, allowLegacy });
+	const transport = new PeerTransport(options);
 	return (method, url, requestOptions) => transport.execute(method, url, requestOptions);
 }
 
@@ -554,11 +472,7 @@ export function peerTransportExecutor(options: PeerTransportOptions): RequestJso
 export function peerTransportExecutorFor(
 	db: Database,
 	peerDeviceId: string,
-	options: {
-		keysDir?: string;
-		dbPath?: string;
-		directNoise?: { active?: boolean; allowLegacy?: boolean };
-	} = {},
+	options: { keysDir?: string; dbPath?: string } = {},
 ): RequestJsonExecutor {
 	const local = db.prepare("SELECT device_id FROM sync_device LIMIT 1").pluck().get();
 	const grant = db
@@ -572,6 +486,5 @@ export function peerTransportExecutorFor(
 		bootstrapGrantId: typeof grant === "string" && grant.trim() ? grant.trim() : undefined,
 		keysDir: options.keysDir,
 		dbPath: options.dbPath,
-		...options.directNoise,
 	});
 }

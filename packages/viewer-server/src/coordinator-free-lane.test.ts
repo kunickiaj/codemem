@@ -177,17 +177,16 @@ it("moves nothing when the other device doesn't consider this one eligible", asy
 });
 
 it.each([
-	["refuses", false],
-	["allows", true],
+	["off", false],
+	["on", true],
 ] as const)(
-	"carries nothing over plain HTTP between explicitly paired devices, when the plaintext fallback %s it",
+	"sends nothing over plain HTTP between explicitly paired devices, with the retired plaintext setting %s",
 	async (_label, fallback) => {
 		const server = device("server");
 		const client = device("client");
 		pair(server, client);
 		remember(server, "server shared", "shared");
 		vi.stubEnv("CODEMEM_KEYS_DIR", server.keysDir);
-		// The setting turns plaintext on for both sides: the client's fallback and the listener.
 		vi.stubEnv("CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT", fallback ? "1" : "0");
 		const url = await new Promise<string>((resolve) => {
 			const listener = serve(
@@ -206,10 +205,8 @@ it.each([
 			scanner: client.store.scanner,
 		});
 
-		// This listener offers no encrypted connection. With the fallback off nothing is sent,
-		// and with it on the plaintext exchange runs but carries no paired-device content.
-		if (fallback) expect(result).toMatchObject({ ok: true });
-		else expect(result.error).toContain("legacy_not_allowed");
+		// This listener offers no encrypted connection.
+		expect(result.error).toContain("legacy_not_allowed");
 		expect(titles(client)).toEqual([]);
 	},
 );

@@ -29,8 +29,7 @@ import { createGuardedSyncServer } from "./sync-listener-guard.js";
 
 /**
  * The main sync flows between two real stores, through the real listener and
- * syncOnce, with every switch at this build's defaults: direct Noise on and
- * plaintext fallback off. Nothing here passes a transport override. The
+ * syncOnce, over direct Noise as this build always runs it. The
  * plaintext protocol tests elsewhere mock Noise off. This file keeps the
  * default path covered end to end.
  */
@@ -428,5 +427,51 @@ it("keeps sync over Noise when sync_allow_legacy_plaintext is on", async () => {
 		body_text: "Shared memory",
 	});
 	expect(channel.requests).toContain("GET /v1/status 200");
+	expect(f.plaintext.filter((path) => path !== "/v1/noise")).toEqual([]);
+});
+
+/** The rows a refused pass must leave alone: queued ops, cursors, the pairing and its policy. */
+function savedSyncState(f: Fixture) {
+	return [
+		"SELECT * FROM replication_ops ORDER BY op_id",
+		"SELECT * FROM replication_cursors_v2 ORDER BY peer_device_id, scope_id",
+		"SELECT peer_device_id, public_key, pinned_fingerprint, addresses_json FROM sync_peers",
+		"SELECT * FROM scope_memberships ORDER BY scope_id, device_id",
+		"SELECT * FROM sync_peer_transport_policy ORDER BY peer_device_id",
+	].map((sql) => f.client.db.prepare(sql).all());
+}
+
+it("keeps queued changes while a peer offers no Noise, then sends them once it does", async () => {
+	const f = await defaultsFixture();
+	vi.stubEnv("CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT", "1");
+	f.seed("client", "queued-client");
+	f.seed("remote", "queued-remote");
+	// An older listener has no Noise route, so it answers the upgrade with a 404.
+	const sent: string[] = [];
+	const older = createNetServer((socket) => {
+		socket.once("data", (data) => {
+			sent.push(String(data).split(/[ ?]/)[1] ?? "");
+			socket.end("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+		});
+	});
+	await new Promise<void>((resolve) => older.listen(0, "127.0.0.1", resolve));
+	cleanups.push(() => new Promise((resolve) => older.close(resolve)));
+	const before = savedSyncState(f);
+
+	const refused = await syncOnce(
+		f.client.db,
+		f.remote.localDeviceId,
+		[`127.0.0.1:${(older.address() as AddressInfo).port}`],
+		{ keysDir: f.remote.peerKeysDir, dbPath: f.options.dbPath, scanner: f.client.scanner },
+	);
+
+	expect(refused).toMatchObject({ ok: false, opsIn: 0, opsOut: 0 });
+	expect(refused.error).toContain("legacy_not_allowed");
+	expect(sent).toEqual(["/v1/noise"]);
+	expect(savedSyncState(f)).toEqual(before);
+
+	expect(await f.sync()).toMatchObject({ ok: true });
+	for (const side of ["remote", "client"] as const)
+		expect(f.bodies(side)).toMatchObject([{ title: "queued-client" }, { title: "queued-remote" }]);
 	expect(f.plaintext.filter((path) => path !== "/v1/noise")).toEqual([]);
 });

@@ -1,9 +1,21 @@
 // Test-only Node adapter. Never imported by the Worker or ordinary CLI.
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
 
 const privacy = { "cache-control": "no-store", "referrer-policy": "no-referrer" };
 const limit = 16384;
+
+/** Bundles core with direct Noise off, for fixtures that check the plaintext sync wire. */
+export const plaintextSyncWire = {
+	name: "plaintext-sync-wire",
+	setup(builder) {
+		builder.onLoad({ filter: /core\/src\/sync-transport-policy\.ts$/ }, async ({ path }) => ({
+			contents: (await readFile(path, "utf8")).replace("NOISE_ACTIVE = true", "NOISE_ACTIVE = false"),
+			loader: "ts",
+		}));
+	},
+};
 
 export function ownerHttpRequest(url, { method = "GET", headers = {}, body = "" } = {}) {
 	const target = new URL(url);

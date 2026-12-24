@@ -28,20 +28,12 @@ afterEach(async () => {
  * The default stream's snapshot is empty, so these tests check where the
  * requests went, not what they carried.
  */
-async function seedAndWorker(options: { gate: boolean; legacy?: boolean }) {
+async function seedAndWorker(options: { gate: boolean }) {
 	const f = await channelStore();
 	cleanups.push(f.cleanup);
 	const plainPaths: string[] = [];
 	const plainExchanges: PlainExchange[] = [];
-	// Both switches follow the gate: the plain app's grant handling and the upgrade gate.
-	const app = createSyncApp({
-		storeFactory: f.storeFactory,
-		mode: {
-			kind: "plain-direct",
-			noiseActive: options.gate,
-			allowLegacyPlaintext: options.legacy ?? false,
-		},
-	});
+	const app = createSyncApp({ storeFactory: f.storeFactory });
 	const fetch = async (request: Request) => {
 		const url = new URL(request.url);
 		plainPaths.push(url.pathname);
@@ -85,18 +77,14 @@ async function seedAndWorker(options: { gate: boolean; legacy?: boolean }) {
 		output.push(String(line));
 	});
 	const bootstrap = (extra: { bootstrapGrant?: string } = {}) =>
-		runSyncBootstrap(
-			f.localDeviceId,
-			{
-				pageSize: "100",
-				dbPath: resolveDbPath(workerDbPath),
-				keysDir: f.peerKeysDir,
-				force: true,
-				json: true,
-				...extra,
-			},
-			{ directNoise: { active: true, allowLegacy: options.legacy ?? false } },
-		);
+		runSyncBootstrap(f.localDeviceId, {
+			pageSize: "100",
+			dbPath: resolveDbPath(workerDbPath),
+			keysDir: f.peerKeysDir,
+			force: true,
+			json: true,
+			...extra,
+		});
 	const result = () => JSON.parse(output.at(-1) ?? "{}") as Record<string, unknown>;
 	const policy = () => readPeerTransportPolicy(worker.db, f.localDeviceId);
 	return { ...f, worker, plainPaths, plainExchanges, bootstrap, result, policy };
@@ -132,16 +120,6 @@ it("sends no plaintext to a noise_required seed whose Upgrade is refused", async
 	expect(String(s.result().error)).toContain("noise_required");
 	expect(syncPaths(s.plainPaths)).toEqual([]);
 	expect(process.exitCode).toBe(1);
-});
-
-it("falls back to plaintext once for a legacy seed that does not offer Noise, when fallback is on", async () => {
-	const s = await seedAndWorker({ gate: false, legacy: true });
-
-	await s.bootstrap();
-
-	expect(s.result()).toMatchObject({ ok: true, applied: 0 });
-	expect(syncPaths(s.plainPaths)).toEqual(["/v1/status", "/v1/snapshot"]);
-	expect(s.policy()).toBe("legacy_plaintext");
 });
 
 it("pins with the grant in plaintext, then bootstraps over Noise", async () => {
@@ -227,7 +205,8 @@ it("bootstraps over Noise with this build's defaults", async () => {
 	expect(s.policy()).toBe("noise_required");
 });
 
-it("refuses plaintext to a legacy seed that does not offer Noise, by default", async () => {
+it("copies nothing from a seed that does not offer Noise, even with the retired plaintext setting on", async () => {
+	vi.stubEnv("CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT", "1");
 	const s = await seedAndWorker({ gate: false });
 
 	await s.bootstrap();
@@ -235,6 +214,20 @@ it("refuses plaintext to a legacy seed that does not offer Noise, by default", a
 	expect(s.result()).toMatchObject({ ok: false });
 	expect(String(s.result().error)).toContain("legacy_not_allowed");
 	expect(syncPaths(s.plainPaths)).toEqual([]);
+});
+
+it("sends nothing to a seed saved at an https:// address, with the retired plaintext setting on", async () => {
+	vi.stubEnv("CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT", "1");
+	const s = await seedAndWorker({ gate: true });
+	s.worker.db
+		.prepare("UPDATE sync_peers SET addresses_json = ? WHERE peer_device_id = ?")
+		.run(JSON.stringify(["https://seed.invalid"]), s.localDeviceId);
+	const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("network disabled"));
+
+	await s.bootstrap();
+
+	expect(String(s.result().error)).toContain("https_not_allowed");
+	expect(fetch).not.toHaveBeenCalled();
 });
 
 it("stops before any request when the seed has no saved public key, and says how to fix it", async () => {

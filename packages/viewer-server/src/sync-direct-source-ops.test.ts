@@ -43,6 +43,12 @@ import {
 	signedRequest,
 } from "./sync-channel-dispatch-test-fixtures.js";
 
+// These tests cover the plaintext sync protocol, so they run with direct Noise off.
+vi.mock("../../core/src/sync-transport-policy.js", async (original) => ({
+	...(await original<typeof import("../../core/src/sync-transport-policy.js")>()),
+	DIRECT_NOISE_ACTIVE: false,
+}));
+
 const otherScope = "other-direct-scope";
 const time = "2026-11-27T12:00:00.000Z";
 const cursor = "2026-01-01T00:00:00.000Z|before";
@@ -128,7 +134,6 @@ async function fixture({ opted = true, snapshots = false, posts = false } = {}) 
 		setReplicationCursor(client, f.localDeviceId, { lastApplied: cursor }, scope);
 	const app = createSyncApp({
 		storeFactory: f.storeFactory,
-		mode: { kind: "plain-direct", noiseActive: false, allowLegacyPlaintext: true },
 		legacySourceOpsScopeIds: opted ? selected : undefined,
 		legacySourceSnapshotScopeIds: snapshots ? selected : undefined,
 		legacySourcePostScopeIds: posts ? selected : undefined,

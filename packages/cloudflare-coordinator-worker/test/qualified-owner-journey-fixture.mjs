@@ -7,7 +7,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readD1Migrations } from "@cloudflare/vitest-plugin";
-import { ownerHttpRequest } from "./owner-handoff-fixture.mjs";
+import { ownerHttpRequest, plaintextSyncWire } from "./owner-handoff-fixture.mjs";
 
 const require = createRequire(new URL("../package.json", import.meta.url));
 const coreRequire = createRequire(new URL("../../core/package.json", import.meta.url));
@@ -67,7 +67,7 @@ export { COORDINATOR_OWNER_ENROLLMENT_AUDIT_SCHEMA_SQL } from './coordinator-own
 			"process.env.CODEMEM_EMBEDDING_DISABLED": '"1"',
 			"process.env.CODEMEM_SYNC_KEY_STORE": '"file"',
 		},
-		plugins: [{ name: "fixture-dependencies", setup(builder) {
+		plugins: [plaintextSyncWire, { name: "fixture-dependencies", setup(builder) {
 			builder.onResolve({ filter: /^@codemem\/core\/internal\/cloudflare-coordinator$/ }, () => ({
 				path: join(coreDir, "src/internal/cloudflare-coordinator.ts"),
 			}));
@@ -285,11 +285,7 @@ export async function journeyFixture(t) {
 			return store;
 		},
 		serveProfile: async (store, paths) => {
-			// These fixtures check the plaintext sync wire, so both sides run it with direct Noise off.
-			const app = h.createSyncApp({
-				storeFactory: () => store,
-				mode: { kind: "plain-direct", noiseActive: false },
-			});
+			const app = h.createSyncApp({ storeFactory: () => store });
 			const wires = [];
 			let url;
 			const listener = createServer(async (incoming, response) => {

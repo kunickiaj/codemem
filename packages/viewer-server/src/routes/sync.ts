@@ -199,7 +199,6 @@ import {
 	RemoteCoordinatorRequestError,
 	readCodememConfigFile,
 	readCoordinatorSyncConfig,
-	readPeerTransportPolicy,
 	readViewerPidFile,
 	reassignProjectScopeInventoryProject,
 	recipientInviteAuthoritativeIdentityId,
@@ -296,7 +295,6 @@ import {
 	PLAIN_DIRECT_MODE,
 	requiresScope,
 	type SyncServerMode,
-	servesLegacyPlaintext,
 } from "../sync-server-mode.js";
 import { serveCoordinatorFree } from "./coordinator-free-lane.js";
 import { COORDINATOR_JOIN_CONFIRMATION } from "./coordinator-join-confirmation.js";
@@ -3384,27 +3382,17 @@ function checkedCurrentPeerKey(
 }
 
 /**
- * Returns true when the plain listener must refuse a verified device: every
- * device unless sync_allow_legacy_plaintext is on, and otherwise a device
- * recorded as noise_required. Only exists while direct Noise is on. Auth checks it after the signature verifies and before any nonce or pin
- * is recorded, so only the device itself can learn of the refusal, and it gets
- * the same 401 as every other auth failure.
+ * Returns true when the plain listener must refuse a verified device's request,
+ * which is every request except the marked pin-only status. Only exists while
+ * direct Noise is on. Auth checks it after the signature verifies and before any
+ * nonce or pin is recorded, so only the device itself can learn of the refusal,
+ * and it gets the same 401 as every other auth failure.
  */
-type PlaintextTransportGate = (
-	store: MemoryStore,
-	deviceId: string,
-	request: { method: string; url: string },
-) => boolean;
+type PlaintextTransportGate = (request: { method: string; url: string }) => boolean;
 
 function plaintextTransportGate(mode: SyncServerMode): PlaintextTransportGate | undefined {
 	if (!noiseActive(mode)) return undefined;
-	// Unless the setting allows it, no device gets sync data in plaintext once Noise is on.
-	const servesLegacy = servesLegacyPlaintext(mode);
-	return (store, deviceId, request) => {
-		if (marksNoiseStatusTarget(request)) return false;
-		if (!servesLegacy) return true;
-		return readPeerTransportPolicy(store.db, deviceId) === "noise_required";
-	};
+	return (request) => !marksNoiseStatusTarget(request);
 }
 
 /**
@@ -3457,7 +3445,7 @@ function authorizeSyncRequest(
 	if (!verification.ok) {
 		return { ok: false, reason: verification.reason, deviceId };
 	}
-	if (transportGate?.(store, deviceId, request)) {
+	if (transportGate?.(request)) {
 		return { ok: false, reason: "transport_downgrade_refused", deviceId };
 	}
 
@@ -3739,7 +3727,7 @@ async function authorizeBootstrapGrantRequest(
 	if (!isPeerTrustBindingCompatible(store.db, deviceId, workerPublicKey, workerFingerprint)) {
 		return { ok: false, reason: "bootstrap_grant_peer_trust_conflict", deviceId };
 	}
-	if (options.transportGate?.(store, deviceId, request)) {
+	if (options.transportGate?.(request)) {
 		return { ok: false, reason: "transport_downgrade_refused", deviceId };
 	}
 

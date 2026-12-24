@@ -1256,14 +1256,10 @@ it.each([
 		"the reachability wrapper",
 		(address: string) =>
 			runReachableSyncPass(db, "peer", [address], {
-				directNoise: { active: true },
 				reachability: { scopeId: "space", logicalOrigin: "https://peer.invalid" },
 			}),
 	],
-	[
-		"a plain sync pass",
-		(address: string) => syncOnce(db, "peer", [address], { directNoise: { active: true } }),
-	],
+	["a plain sync pass", (address: string) => syncOnce(db, "peer", [address])],
 ])(
 	"sends nothing to a peer with no saved key at a prefixed HTTPS address through %s",
 	async (_label, run) => {

@@ -1,7 +1,6 @@
 /**
  * How the client reads a listener's answer to a direct Noise upgrade. Only a
- * complete, well-formed 404 means "this listener has no Noise", which is the
- * one answer that may lead a legacy peer to plaintext. Busy answers are
+ * complete, well-formed 404 means "this listener has no Noise". Busy answers are
  * retried. Everything else refuses the request.
  */
 
@@ -33,7 +32,7 @@ export class DirectNoiseBusy extends Error {
 /**
  * Any other answer: another status, a malformed or partial reply, or one that
  * is too large. The listener may speak Noise, or something on the path may
- * have forged or cut the reply, so it never leads to plaintext.
+ * have forged or cut the reply.
  */
 export class DirectNoiseRejected extends Error {
 	constructor(readonly detail: string) {
@@ -45,7 +44,7 @@ export class DirectNoiseRejected extends Error {
 /**
  * No connection to the listener at all: refused, unresolved, unreachable or
  * past its deadline. The device is offline or the address is wrong, so sync
- * reports a connectivity failure. Nothing answered, so it never leads to plaintext.
+ * reports a connectivity failure.
  */
 export class DirectNoiseUnreachable extends Error {
 	constructor(readonly detail: string) {
