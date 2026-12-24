@@ -2,9 +2,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as p from "@clack/prompts";
-import { initDatabase, MemoryStore } from "@codemem/core";
+import { connect, initDatabase, MemoryStore } from "@codemem/core";
 import { describe, expect, it, vi } from "vitest";
 import * as embeddings from "../../../core/src/embeddings.js";
+import { DATABASE_BUSY_MESSAGE } from "../database-busy.js";
 import {
 	createExtractionDiagnosticsCommand,
 	createMemoryDiagnosticsCommand,
@@ -869,6 +870,101 @@ describe("memory remember confidence", () => {
 			logSpy.mockRestore();
 			rmSync(tmpDir, { recursive: true, force: true });
 		}
+	});
+});
+
+/** Runs a real Forget after `prepare` breaks its store, and reports what the person sees. */
+async function forgetFrom(prepare: (store: MemoryStore) => void, extraArgs: string[] = []) {
+	const tmpDir = mkdtempSync(join(tmpdir(), "codemem-memory-command-forget-failure-"));
+	const dbPath = join(tmpDir, "test.sqlite");
+	initDatabase(dbPath);
+	const store = new MemoryStore(dbPath);
+	const sessionId = store.startSession({ cwd: process.cwd(), project: "codemem" });
+	const memoryId = store.remember(sessionId, "discovery", "Forgettable memory", "Body");
+	await store.flushPendingVectorWrites();
+	prepare(store);
+	const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+	const errorSpy = vi.spyOn(p.log, "error").mockImplementation(() => {});
+	const successSpy = vi.spyOn(p.log, "success").mockImplementation(() => {});
+	const originalExitCode = process.exitCode;
+	process.exitCode = undefined;
+	try {
+		await forgetMemoryCommand.parseAsync([String(memoryId), "--db-path", dbPath, ...extraArgs], {
+			from: "user",
+		});
+		return {
+			printed: logSpy.mock.calls.flat(),
+			errors: errorSpy.mock.calls.flat(),
+			successes: successSpy.mock.calls.flat(),
+			exitCode: process.exitCode,
+			active: store.db
+				.prepare("SELECT active FROM memory_items WHERE id = ?")
+				.pluck()
+				.get(memoryId),
+		};
+	} finally {
+		process.exitCode = originalExitCode;
+		vi.restoreAllMocks();
+		store.close();
+		rmSync(tmpDir, { recursive: true, force: true });
+	}
+}
+
+/** Another process takes the write lock just before the command's Forget needs it. */
+function lockBeforeForget(store: MemoryStore) {
+	const actualForget = MemoryStore.prototype.forgetForUser;
+	vi.spyOn(MemoryStore.prototype, "forgetForUser").mockImplementation(function (
+		this: MemoryStore,
+		id,
+	) {
+		this.db.pragma("busy_timeout = 0");
+		const other = connect(store.dbPath);
+		other.exec("BEGIN IMMEDIATE");
+		try {
+			return actualForget.call(this, id);
+		} finally {
+			other.close();
+		}
+	});
+}
+
+describe("memory forget failures", () => {
+	it("says that a Forget wasn't saved, without the database error", async () => {
+		const result = await forgetFrom((store) =>
+			store.db.exec(`CREATE TRIGGER fixture_failure BEFORE INSERT ON replication_ops
+				BEGIN SELECT RAISE(ABORT, 'fixture_database_detail'); END`),
+		);
+
+		expect(result).toEqual({
+			printed: [],
+			errors: ["Could not forget this memory. Nothing changed. Try again."],
+			successes: [],
+			exitCode: 1,
+			active: 1,
+		});
+	});
+
+	it("keeps the busy-database advice when another process holds the write lock", async () => {
+		const failed = { successes: [], exitCode: 1, active: 1 };
+
+		expect(await forgetFrom(lockBeforeForget)).toEqual({
+			...failed,
+			printed: [],
+			errors: [DATABASE_BUSY_MESSAGE],
+		});
+		expect(await forgetFrom(lockBeforeForget, ["--json"])).toEqual({
+			...failed,
+			printed: [JSON.stringify({ error: "forget_not_saved", message: DATABASE_BUSY_MESSAGE })],
+			errors: [],
+		});
+	});
+
+	it("does not report a sync refusal as a failed save", async () => {
+		const attempt = forgetFrom((store) =>
+			store.db.exec("INSERT INTO sync_daemon_state (id, phase) VALUES (1, 'needs_attention')"),
+		);
+
+		await expect(attempt).rejects.toThrow("sync_rebootstrap_in_progress");
 	});
 });
 

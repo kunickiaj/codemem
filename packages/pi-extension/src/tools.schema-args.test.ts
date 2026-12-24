@@ -1,5 +1,7 @@
 import { MEMORY_TOOL_CONTRACTS } from "@codemem/memory-tools";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { DATABASE_BUSY_MESSAGE } from "../../cli/src/database-busy.js";
+import { ForgetNotSavedError } from "../../core/src/forget-not-saved.js";
 import { PiCodememClient } from "./client.js";
 import { defaultPiExtensionConfig } from "./config.js";
 import { registerMemoryTools } from "./tools.js";
@@ -399,6 +401,83 @@ describe("memory_forget CLI skips forget when show does not match kind/project",
 		expect(cliArgs.some((args) => args[0] === "memory" && args[1] === "forget")).toBe(false);
 		expect(result.details.isError).toBe(true);
 		expect(result.content[0]?.text).toMatch(/not_found/);
+	});
+});
+
+describe("memory_forget CLI rejections", () => {
+	const lookup = JSON.stringify({ id: 3, kind: "decision", project: "codemem" });
+	const notSaved = new ForgetNotSavedError(null);
+
+	/** The error execFile gives for `codemem memory forget 3 --json`, which exits 1 when it fails. */
+	const rejected = (stdout: string, exit: Record<string, unknown> = {}) =>
+		Object.assign(new Error("Command failed: codemem memory forget 3 --json"), {
+			code: 1,
+			killed: false,
+			signal: null,
+			stdout,
+			stderr: "fixture_stderr_detail",
+			...exit,
+		});
+
+	async function forgetRejectedAt(action: "show" | "forget", rejection: Error) {
+		const calls: string[] = [];
+		const client = new PiCodememClient(offlineConfig, createViewerRuntime(), {
+			execImpl: async (args) => {
+				calls.push(args[1] ?? "");
+				if (args[1] === action) throw rejection;
+				return { stdout: lookup, stderr: "" };
+			},
+		});
+		const forget = installTools(client).memory_forget;
+		if (!forget) throw new Error("memory_forget is not registered");
+		const params = { memory_id: 3, kind: "decision", project: "codemem" };
+		const result = await forget.execute("t1", params, undefined);
+		return { calls, result };
+	}
+
+	it.each([
+		["a failed save", notSaved.message],
+		["a busy database", DATABASE_BUSY_MESSAGE],
+	])("shows only the CLI's advice after %s, and does not try again", async (_cause, message) => {
+		const payload = JSON.stringify({ error: notSaved.code, message });
+
+		const { calls, result } = await forgetRejectedAt(
+			"forget",
+			rejected(`fixture_log_line\n${payload}\n`),
+		);
+
+		expect(result).toEqual({
+			content: [{ type: "text", text: message }],
+			details: { isError: true },
+		});
+		expect(calls).toEqual(["show", "forget"]);
+	});
+
+	const safe = JSON.stringify({ error: notSaved.code, message: notSaved.message });
+	it.each([
+		["another code", JSON.stringify({ error: "not_found", message: "fixture_stdout_detail" })],
+		["plain output", "forget_not_saved fixture_stdout_detail"],
+		["no message", JSON.stringify({ error: notSaved.code })],
+		["an unreadable message", JSON.stringify({ error: notSaved.code, message: { detail: 1 } })],
+		["another exit status", safe, { code: 2 }],
+		["a cancelled command", safe, { code: null, killed: true, signal: "SIGTERM" }],
+	])("keeps the general error for %s", async (_case, stdout, exit?) => {
+		const rejection = rejected(stdout, exit);
+
+		const { calls, result } = await forgetRejectedAt("forget", rejection);
+
+		expect(result).toEqual({
+			content: [{ type: "text", text: `codemem memory_forget failed: ${rejection.message}` }],
+			details: { isError: true },
+		});
+		expect(calls).toEqual(["show", "forget"]);
+	});
+
+	it("keeps the general error when the lookup before the Forget fails", async () => {
+		const { calls, result } = await forgetRejectedAt("show", rejected(safe));
+
+		expect(result.content[0]?.text).toMatch(/^codemem memory_forget failed: /);
+		expect(calls).toEqual(["show"]);
 	});
 });
 

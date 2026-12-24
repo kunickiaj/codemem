@@ -5419,6 +5419,19 @@ function forgetProjectInventoryLocalMemories(
 	return { confirmed: true, forgotten_memory_count: localRows.length, ...preview };
 }
 
+/** One memory that can't be saved, or a failed commit, rolls back the whole Project's Forget. */
+function projectForgetFailure(error: unknown): [body: { error: string }, status: 400 | 404 | 503] {
+	const code = error instanceof Error && "code" in error ? String(error.code) : "";
+	if (code === "forget_not_saved" || code.startsWith("SQLITE_")) {
+		return [
+			{ error: "Could not forget this Project's memories. Nothing changed. Try again." },
+			503,
+		];
+	}
+	const message = error instanceof Error ? error.message : String(error);
+	return [{ error: message }, message.includes("not found") ? 404 : 400];
+}
+
 function assertLocalDeviceScopeMembership(store: MemoryStore, scopeId: string): void {
 	if (scopeId === LOCAL_DEFAULT_SCOPE_ID) return;
 	const row = store.db
@@ -9108,8 +9121,7 @@ export function syncRoutes(
 			}
 			return c.json({ ok: true, ...result });
 		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			return c.json({ error: message }, message.includes("not found") ? 404 : 400);
+			return c.json(...projectForgetFailure(error));
 		}
 	});
 

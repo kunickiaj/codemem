@@ -750,14 +750,32 @@ async function executeMemoryForget(
 				);
 				const parsed = parseCliJson(stdout);
 				if (!cliItemMatchesFilters(parsed, kind, project)) return errorResult("not_found");
-				const forgotten = await client.execCodemem(
-					["memory", "forget", String(memoryId), "--json"],
-					{ signal },
-				);
-				return jsonResult(parseCliJson(forgotten.stdout) ?? { status: "ok" });
+				try {
+					const forgotten = await client.execCodemem(
+						["memory", "forget", String(memoryId), "--json"],
+						{ signal },
+					);
+					return jsonResult(parseCliJson(forgotten.stdout) ?? { status: "ok" });
+				} catch (err) {
+					const notSaved = forgetNotSavedMessage(err);
+					if (!notSaved) throw err;
+					return errorResult(notSaved);
+				}
 			},
 		);
 	});
+}
+
+/**
+ * The advice `codemem memory forget --json` prints when it rolled back and exits 1. Null for any
+ * other output, exit status or signal, because stdout is only safe to show for this rejection.
+ */
+function forgetNotSavedMessage(err: unknown): string | null {
+	const { code, stdout } = asRecord(err);
+	if (code !== 1 || typeof stdout !== "string") return null;
+	const { error, message } = asRecord(parseCliJson(stdout));
+	if (error !== "forget_not_saved" || typeof message !== "string") return null;
+	return message;
 }
 
 async function executeMemoryLearn(): Promise<ToolResultContent> {

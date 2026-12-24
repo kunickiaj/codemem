@@ -38,6 +38,7 @@ import {
 	toJsonNullable,
 } from "./db.js";
 import { buildFilterBranchesWithContext, type OwnershipFilterContext } from "./filters.js";
+import { saveForget } from "./forget-not-saved.js";
 import {
 	accountCaptureWrite,
 	accountRawEventWrite,
@@ -1731,8 +1732,8 @@ export class MemoryStore {
 
 	/** Recheck user write authority after taking the write lock, before any delete effects. */
 	forgetForUser(memoryId: number): boolean {
-		return this.db
-			.transaction(() => {
+		return saveForget(
+			this.db.transaction(() => {
 				if (!this.getForMutation(memoryId)) return false;
 				const row = this.d
 					.select()
@@ -1742,18 +1743,21 @@ export class MemoryStore {
 				if (!row || !this.memoryOwnedBySelf(row)) return false;
 				this.forget(memoryId);
 				return true;
-			})
-			.immediate();
+			}),
+		);
 	}
 
 	/**
 	 * Soft-delete a memory item (set active = 0, record deleted_at).
 	 * Updates metadata_json with clock_device_id for replication tracing.
 	 * No-op if the memory doesn't exist.
+	 *
+	 * The change and its delete op are saved together or not at all. The backfills can't be relied
+	 * on to add a missing op: another device's delete at the same revision hides the row from them.
 	 */
 	forget(memoryId: number): void {
-		this.db
-			.transaction(() => {
+		saveForget(
+			this.db.transaction(() => {
 				const row = this.d
 					.select({
 						rev: schema.memoryItems.rev,
@@ -1786,14 +1790,10 @@ export class MemoryStore {
 					.where(eq(schema.memoryItems.id, memoryId))
 					.run();
 
-				try {
-					recordReplicationOp(this.db, { memoryId, opType: "delete", deviceId: this.deviceId });
-				} catch {
-					// Non-fatal
-				}
+				recordReplicationOp(this.db, { memoryId, opType: "delete", deviceId: this.deviceId });
 				recordForgottenMemoryTombstone(this.db, memoryId, this.deviceId);
-			})
-			.immediate();
+			}),
+		);
 	}
 
 	// recent
