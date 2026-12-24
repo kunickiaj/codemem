@@ -14,6 +14,14 @@ If codemem reports that the database is in use, close the other clients and retr
 
 To go back to an older version, use the backup you made before upgrading. Keep the upgraded database separately. The backup won't include changes made since you took it. Never open the upgraded database with an older client, even if it lets you.
 
+### Check pending changes after upgrading from 0.51
+
+If you use a coordinator, a successful sync can leave new memories and redactions waiting for the first record of their Project. Other Projects and Forget can still sync. Until the redaction arrives, another device may still show the original text.
+
+In **Projects**, ask a coordinator admin to check the **Space** column. If the Project needs a record, use **Choose Space** to confirm the intended Space and review the Git remotes before saving. Approve only the repositories that belong in that Space. Approving a remote later won’t automatically resend changes that sync already skipped.
+
+Sync the devices again and check the affected memories on each intended recipient. Keep your backup and avoid pruning sync history until you’ve verified delivery. A snapshot can omit waiting changes, and sync needs their original history to send them later.
+
 ### If codemem asks for a new database file
 
 Some restored databases don't use SQLite's write-ahead log (WAL). SQLite can't tell codemem whether an older client still has one of these files open. Closing the client alone won't let the upgrade proceed. Keep the original untouched and upgrade a separate copy on the same device.
