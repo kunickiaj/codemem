@@ -51,6 +51,7 @@ import {
 	SYNC_CAPABILITY_HEADER,
 	SYNC_FEATURES_HEADER,
 	supportsSyncFeature,
+	syncProtocolMismatch,
 } from "./sync-capability.js";
 import {
 	clearSyncChannelProgress,
@@ -1116,6 +1117,7 @@ async function fetchLaneStatus(
 		payload.fingerprint !== context.peer.pinned_fingerprint
 	)
 		throw new ChannelNegotiationError("trust");
+	if (syncProtocolMismatch(payload)) throw new ChannelNegotiationError("compatibility");
 	const lane = payload.coordinator_free as
 		| { consent?: unknown; sync_reset?: unknown; snapshot?: unknown }
 		| undefined;

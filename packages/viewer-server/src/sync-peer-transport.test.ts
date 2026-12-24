@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { type AddressInfo, connect as connectSocket } from "node:net";
 import { dirname, join } from "node:path";
@@ -21,6 +21,7 @@ import { directNoiseConnectionFactory } from "../../core/src/direct-noise-client
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
 import { runReachableSyncPass } from "../../core/src/sync-reachability-pass.js";
 import { promotePeerToNoiseRequired } from "../../core/src/sync-transport-policy.js";
+import { vouchForWorkerGrant } from "./bootstrap-grant-test-fixtures.js";
 import { createSyncApp } from "./sync-app.js";
 import {
 	channelStore,
@@ -118,7 +119,7 @@ async function pair(options: {
 	return { ...f, client, address, sync, policy, plainPaths };
 }
 
-const syncPaths = (paths: string[]) => paths.filter((path) => path !== "/v1/noise");
+const syncPaths = (paths: string[]) => paths.filter((path) => path !== "/v2/noise");
 
 it("syncs two stores over Noise with no plaintext sync request, and promotes the peer", async () => {
 	const p = await pair({ gate: true });
@@ -174,10 +175,10 @@ it("keeps the grant and never fetches a snapshot when a forged pin-only status a
 		)
 		.run(p.localDeviceId);
 	const seen: string[] = [];
-	// An on-path attacker answers the marked status with a full, forged status and offers no Noise.
+	// An on-path attacker answers the pin request with a full, forged status and offers no Noise.
 	const forger = createHttpServer((request, response) => {
 		seen.push(request.url ?? "");
-		if (request.url === "/v1/status?transport=noise1") {
+		if (request.url === "/v2/bootstrap-pin") {
 			response.writeHead(200, { "content-type": "application/json" });
 			response.end(
 				JSON.stringify({
@@ -202,7 +203,7 @@ it("keeps the grant and never fetches a snapshot when a forged pin-only status a
 	);
 
 	expect(result.ok).toBe(false);
-	expect(seen).toEqual(["/v1/status?transport=noise1", expect.stringMatching(/^\/v1\/noise\?/)]);
+	expect(seen).toEqual(["/v2/bootstrap-pin", expect.stringMatching(/^\/v2\/noise\?/)]);
 	expect(
 		p.client.db
 			.prepare("SELECT pending_bootstrap_grant_id FROM sync_peers WHERE peer_device_id = ?")
@@ -213,49 +214,7 @@ it("keeps the grant and never fetches a snapshot when a forged pin-only status a
 
 it("pins with a grant in plaintext, then clears the grant only after a Noise status", async () => {
 	const p = await pair({ gate: true });
-	// The seed does not know the worker yet. A coordinator vouches for the worker's grant.
-	p.store.db.prepare("DELETE FROM sync_peers WHERE peer_device_id = ?").run(p.peerDeviceId);
-	const config = join(dirname(p.peerKeysDir), "config.json");
-	writeFileSync(
-		config,
-		JSON.stringify({
-			sync_coordinator_url: "https://coord.invalid",
-			sync_coordinator_groups: ["g1"],
-		}),
-	);
-	vi.stubEnv("CODEMEM_CONFIG", config);
-	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET", "fixture-secret");
-	const enrollment = (deviceId: string, publicKey: string) => ({
-		group_id: "g1",
-		device_id: deviceId,
-		public_key: publicKey,
-		fingerprint: fingerprintPublicKey(publicKey),
-		enabled: 1,
-		identity_id: null,
-		display_name: null,
-		created_at: "2026-01-01T00:00:00Z",
-	});
-	const receipt = {
-		authorization_version: 1,
-		grant: {
-			grant_id: "grant-1",
-			group_id: "g1",
-			seed_device_id: p.localDeviceId,
-			worker_device_id: p.peerDeviceId,
-			expires_at: "2099-01-01T00:00:00Z",
-			created_at: "2026-01-01T00:00:00Z",
-			created_by: null,
-			revoked_at: null,
-		},
-		seed_enrollment: enrollment(p.localDeviceId, p.localPublicKey),
-		worker_enrollment: enrollment(p.peerDeviceId, p.peerPublicKey),
-	};
-	const realFetch = globalThis.fetch;
-	vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) =>
-		String(input).includes("/v1/admin/bootstrap-grants/grant-1")
-			? new Response(JSON.stringify(receipt), { status: 200 })
-			: realFetch(input, init),
-	);
+	vouchForWorkerGrant(p);
 	promotePeerToNoiseRequired(p.client.db, p.localDeviceId, "transport_statement");
 	p.client.db
 		.prepare(
@@ -266,7 +225,7 @@ it("pins with a grant in plaintext, then clears the grant only after a Noise sta
 	const result = await p.sync();
 
 	expect(result).toMatchObject({ ok: true });
-	expect(p.plainPaths).toEqual(["/v1/status"]);
+	expect(p.plainPaths).toEqual(["/v2/bootstrap-pin"]);
 	expect(
 		p.client.db
 			.prepare("SELECT pending_bootstrap_grant_id FROM sync_peers WHERE peer_device_id = ?")
@@ -282,7 +241,7 @@ it("refuses plaintext when the peer is promoted while its upgrade is pending", a
 	const p = await pair({
 		gate: false,
 		onPlain: (path) => {
-			if (path === "/v1/noise" && client)
+			if (path === "/v2/noise" && client)
 				promotePeerToNoiseRequired(client.db, serverDeviceId, "transport_statement");
 		},
 	});
@@ -344,7 +303,7 @@ it("sends no plaintext to any address when a reachability pass meets a required 
 	expect(syncPaths(second.plainPaths)).toEqual([]);
 });
 
-it("does not follow a redirect on the plaintext grant status", async () => {
+it("does not follow a redirect on the plaintext grant pin request", async () => {
 	const p = await pair({ gate: false });
 	promotePeerToNoiseRequired(p.client.db, p.localDeviceId, "transport_statement");
 	p.client.db
@@ -362,7 +321,7 @@ it("does not follow a redirect on the plaintext grant status", async () => {
 	const targetPort = (target.address() as AddressInfo).port;
 	const redirector = createHttpServer((_request, response) => {
 		response.writeHead(307, {
-			location: `http://127.0.0.1:${targetPort}/v1/status?transport=noise1`,
+			location: `http://127.0.0.1:${targetPort}/v2/bootstrap-pin`,
 		});
 		response.end();
 	});

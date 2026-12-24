@@ -16,6 +16,10 @@ import {
 	DIRECT_NOISE_LOGICAL_ORIGIN,
 	directNoiseUpgradeTarget,
 } from "../../core/src/direct-noise-upgrade.js";
+import {
+	EARLIER_PROTOCOL,
+	earlierUpgradeTarget,
+} from "../../core/src/earlier-peer-stream-test-fixtures.js";
 import { createPeerHttpExecutor } from "../../core/src/peer-http-client.js";
 import { prepareRelayNoiseInitiator } from "../../core/src/relay-noise.js";
 import { ResponseByteBudget } from "./response-byte-budget.js";
@@ -72,6 +76,8 @@ interface UpgradeOptions {
 	recipientId?: string;
 	v2Only?: boolean;
 	target?: (canonical: string) => string;
+	/** Asks for the earlier target, the earlier Upgrade token, or both, as an earlier device does. */
+	earlier?: { target?: boolean; protocol?: boolean };
 	extra?: string;
 	raw?: string;
 }
@@ -89,7 +95,9 @@ async function upgradeRequest(f: Fixture, options: UpgradeOptions = {}) {
 		deadlineMs: performance.now() + 20_000,
 	});
 	const { digest } = await prepared.opening;
-	const canonical = directNoiseUpgradeTarget(sessionId, digest);
+	const targetFor = options.earlier?.target ? earlierUpgradeTarget : directNoiseUpgradeTarget;
+	const canonical = targetFor(sessionId, digest);
+	const protocol = options.earlier?.protocol ? EARLIER_PROTOCOL : "codemem-peer-stream/2";
 	const target = options.target?.(canonical) ?? canonical;
 	const headers: Record<string, string> = buildDirectPeerAuthHeaders({
 		deviceId: f.peerDeviceId,
@@ -106,14 +114,15 @@ async function upgradeRequest(f: Fixture, options: UpgradeOptions = {}) {
 	const lines = Object.entries(headers).map(([name, value]) => `${name}: ${value}`);
 	const raw =
 		options.raw ??
-		`GET ${target} HTTP/1.1\r\nHost: peer\r\nConnection: Upgrade\r\nUpgrade: codemem-peer-stream/1\r\n${lines.join("\r\n")}\r\n\r\n`;
+		`GET ${target} HTTP/1.1\r\nHost: peer\r\nConnection: Upgrade\r\nUpgrade: ${protocol}\r\n${lines.join("\r\n")}\r\n\r\n`;
 	cleanups.push(() => prepared.cancel());
 	return { raw, prepared, wire };
 }
 
 /** Sends raw bytes and resolves with the status line and the socket, positioned after the head. */
 function send(port: number, raw: string, options: { allowHalfOpen?: boolean } = {}) {
-	return new Promise<{ status: number; socket: net.Socket; rest: Buffer }>((resolve, reject) => {
+	type Answer = { status: number; head: string; socket: net.Socket; rest: Buffer };
+	return new Promise<Answer>((resolve, reject) => {
 		const socket = net.connect({ port, host: "127.0.0.1", ...options }, () => socket.write(raw));
 		cleanups.push(() => socket.destroy());
 		let buffered = Buffer.alloc(0);
@@ -123,11 +132,12 @@ function send(port: number, raw: string, options: { allowHalfOpen?: boolean } = 
 			if (end < 0) return;
 			socket.off("data", onData);
 			socket.pause();
-			const status = Number(/^HTTP\/1\.1 (\d{3})/.exec(buffered.toString("latin1"))?.[1] ?? 0);
-			resolve({ status, socket, rest: buffered.subarray(end + 4) });
+			const head = buffered.subarray(0, end).toString("latin1");
+			const status = Number(/^HTTP\/1\.1 (\d{3})/.exec(head)?.[1] ?? 0);
+			resolve({ status, head, socket, rest: buffered.subarray(end + 4) });
 		};
 		socket.on("data", onData);
-		socket.once("close", () => resolve({ status: 0, socket, rest: Buffer.alloc(0) }));
+		socket.once("close", () => resolve({ status: 0, head: "", socket, rest: Buffer.alloc(0) }));
 		socket.once("error", reject);
 	});
 }
@@ -230,7 +240,7 @@ it.each([
 		(t: string) =>
 			t
 				.toUpperCase()
-				.replace("/V1/NOISE?SESSION=", "/v1/noise?session=")
+				.replace("/V2/NOISE?SESSION=", "/v2/noise?session=")
 				.replace("&OPENING=", "&opening="),
 	],
 	["a missing opening", (t: string) => t.replace(/&opening=\w+/, "")],
@@ -241,6 +251,69 @@ it.each([
 	const { status } = await send(f.port, request.raw);
 
 	expect(status).toBe(400);
+	expect(nonceCount(f)).toBe(0);
+});
+
+it("answers a device's signed earlier upgrade 426, and keeps no nonce, stream slot or policy", async () => {
+	// One stream per device, so a slot the refusal kept would block the current upgrade below.
+	const f = await gate({ limits: { streamsPerPeer: 1 } });
+	const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+	const request = await upgradeRequest(f, { earlier: { target: true, protocol: true } });
+
+	const answer = await send(f.port, request.raw);
+
+	expect(answer.status).toBe(426);
+	expect(answer.head).toContain("\r\nUpgrade: codemem-peer-stream/2");
+	expect(answer.rest.toString()).toBe('{"error":"peer_upgrade_required"}');
+	expect(warn).toHaveBeenCalledWith(expect.stringContaining(f.peerDeviceId));
+	expect(nonceCount(f)).toBe(0);
+	expect(readPeerTransportPolicy(f.store.db, f.peerDeviceId)).toBe("legacy_plaintext");
+	expect((await send(f.port, (await upgradeRequest(f)).raw)).status).toBe(101);
+});
+
+it.each([
+	["signed for another device", { recipientId: "some-other-device" }, undefined],
+	["with only a v2 signature", { v2Only: true }, undefined],
+	[
+		"from an unknown device",
+		{},
+		(f: Fixture) =>
+			f.store.db.prepare("DELETE FROM sync_peers WHERE peer_device_id = ?").run(f.peerDeviceId),
+	],
+	[
+		"whose session changed after signing",
+		{ tamper: (raw: string) => raw.replace(/session=\w{8}/, "session=00000000") },
+		undefined,
+	],
+] as const)(
+	"answers an earlier upgrade %s 401, as any unverified request",
+	async (_n, how, prepare) => {
+		const f = await gate();
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		prepare?.(f);
+		const { tamper, ...options } = { tamper: (raw: string) => raw, ...how };
+		const request = await upgradeRequest(f, {
+			...options,
+			earlier: { target: true, protocol: true },
+		});
+
+		const answer = await send(f.port, tamper(request.raw));
+
+		expect(answer.status).toBe(401);
+		expect(answer.rest.toString()).toBe('{"error":"unauthorized"}');
+		expect(warn).not.toHaveBeenCalledWith(expect.stringContaining("earlier sync protocol"));
+		expect(nonceCount(f)).toBe(0);
+	},
+);
+
+it.each([
+	["the earlier target with the current token", { target: true }],
+	["the current target with the earlier token", { protocol: true }],
+])("refuses %s as malformed", async (_name, earlier) => {
+	const f = await gate();
+	const request = await upgradeRequest(f, { earlier });
+
+	expect((await send(f.port, request.raw)).status).toBe(400);
 	expect(nonceCount(f)).toBe(0);
 });
 

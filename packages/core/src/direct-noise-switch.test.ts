@@ -84,7 +84,7 @@ it("reads 429, 503 and a close with no bytes as busy", () => {
 it("reads a clean 101 as switched", () => {
 	expect(
 		read(
-			"HTTP/1.1 101 Switching Protocols\r\nUpgrade: codemem-peer-stream/1\r\nConnection: Upgrade\r\n\r\n",
+			"HTTP/1.1 101 Switching Protocols\r\nUpgrade: codemem-peer-stream/2\r\nConnection: Upgrade\r\n\r\n",
 			false,
 		),
 	).toEqual({

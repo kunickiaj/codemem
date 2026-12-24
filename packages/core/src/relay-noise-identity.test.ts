@@ -174,7 +174,7 @@ describe("relay Noise prologue", () => {
 			// Arrange
 			const backing = Uint8Array.from([255, ...Array.from({ length: 16 }, (_, i) => i), 254]);
 			const sessionId = backing.subarray(1, 17);
-			const expectedHex = `636f64656d656d2d706565722d73747265616d2f31000${transportLabel}000102030405060708090a0b0c0d0e0f`;
+			const expectedHex = `636f64656d656d2d706565722d73747265616d2f32000${transportLabel}000102030405060708090a0b0c0d0e0f`;
 			// Act
 			const prologue = relayNoisePrologue({ transportLabel, sessionId });
 			sessionId.fill(255);

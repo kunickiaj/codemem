@@ -13,6 +13,7 @@ import {
 	type RequestJsonExecutor,
 	resolveDbPath,
 	schema,
+	syncProtocolMismatch,
 } from "@codemem/core";
 import { Command, Option } from "commander";
 import { eq } from "drizzle-orm";
@@ -129,7 +130,7 @@ async function statusAt(
 		});
 		if (code !== 200 || !payload) return `status ${code}`;
 		if (payload.fingerprint !== peer.pinned_fingerprint) return "fingerprint mismatch";
-		return resetBoundary(payload) ?? "missing sync_reset boundary";
+		return syncProtocolMismatch(payload) ?? resetBoundary(payload) ?? "missing sync_reset boundary";
 	} catch (err) {
 		return err instanceof Error ? err.message : String(err);
 	}

@@ -57,6 +57,7 @@ import {
 	SYNC_FEATURES_HEADER,
 	type SyncCapability,
 	supportsSyncFeature,
+	syncProtocolMismatch,
 } from "./sync-capability.js";
 import {
 	getSyncChannelProgress,
@@ -154,9 +155,6 @@ const BOOTSTRAP_REQUEST_TIMEOUT_S = 60;
 
 // Initiated windows share one observation. Only the final receive result resolves errors.
 const RECEIVE_WINDOW_OPTIONS = { activityOptions: { preserveError: true } };
-
-/** Current sync protocol version expected from peers. */
-const EXPECTED_SYNC_PROTOCOL_VERSION = "2";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -2251,11 +2249,8 @@ async function negotiatePeerExchange(
 	persistPeerRuntimeVersion(context.db, context.peerDeviceId, statusPayload);
 	const capabilities = capabilityDiagnostics(statusPayload.sync_capability);
 	try {
-		if (String(statusPayload.protocol_version ?? "") !== EXPECTED_SYNC_PROTOCOL_VERSION) {
-			throw new PeerProtocolMismatchError(
-				`peer protocol mismatch (expected ${EXPECTED_SYNC_PROTOCOL_VERSION}, got ${String(statusPayload.protocol_version ?? "missing")})`,
-			);
-		}
+		const mismatch = syncProtocolMismatch(statusPayload);
+		if (mismatch) throw new PeerProtocolMismatchError(mismatch);
 		const resetBoundary = parsePeerResetBoundary(statusPayload);
 		if (!resetBoundary) throw new Error("peer status missing sync_reset boundary");
 		if (!context.pushOnly) await prepareReceiveAfterStatus(context);

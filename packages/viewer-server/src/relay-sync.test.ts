@@ -464,6 +464,6 @@ it("carries an authorized Space pull over the relay when the direct peer offers 
 	expect(result).toMatchObject({ ok: true, transport: "relay", opsIn: 1 });
 	expect(titles(f, "client")).toEqual(["older-peer-item"]);
 	expect(
-		direct.requests.filter((request) => new URL(request.url).pathname !== "/v1/noise"),
+		direct.requests.filter((request) => new URL(request.url).pathname !== "/v2/noise"),
 	).toEqual([]);
 }, 10000);

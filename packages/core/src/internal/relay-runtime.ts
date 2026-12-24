@@ -3,11 +3,13 @@ export {
 	readRelayClientSettings,
 } from "../coordinator-sync-config.js";
 export {
+	BOOTSTRAP_PIN_PATH,
 	DIRECT_NOISE_LOGICAL_ORIGIN,
 	DIRECT_NOISE_PATH,
 	DIRECT_NOISE_TRANSPORT_LABEL,
 	DIRECT_NOISE_UPGRADE_PROTOCOL,
 	directNoiseUpgradeTarget,
+	isEarlierDirectNoiseUpgrade,
 	parseDirectNoiseUpgradeTarget,
 } from "../direct-noise-upgrade.js";
 export {
