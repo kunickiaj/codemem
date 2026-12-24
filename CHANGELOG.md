@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **Share exact Projects is paused.** You can’t create, accept, finish or retry invitations to specific Projects. Background retries stop too. Upgrade the coordinator and every device. An older owner device can still finish setup if it already recorded the acceptance. Team invitations, adding devices and removing access remain available.
+
+### Known issues
+
+- If a person has both a finished and an unfinished invitation, a new device may miss a Project when older records can’t confirm which Project the owner approved. Devices that already have access keep syncing. See [Share exact Projects](docs/user-guide.md#share-exact-projects).
+
 ### Changed
 
 - You can no longer change the Space assigned to a Project's folders. This includes giving the Project its first Space, keeping it local-only and removing the assignment. Codemem can't confirm that the same devices would keep receiving the Project's memories, so it refuses before it saves anything. In **Projects**, **Space change unavailable…** explains this. Existing assignments keep working. **Choose Space** is a separate control for the coordinator's record of a Project, and it works as before.

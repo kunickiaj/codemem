@@ -249,7 +249,7 @@ For an ongoing group, use two separate steps:
 
 That onboarding invitation does not create Project-to-Team assignments. It links the Identity and device, then inherits every current and future Project already assigned to the Team. Review those Projects before sending or accepting the invitation.
 
-For a direct share:
+For a direct share, which is [paused in 0.52](user-guide.md#share-exact-projects):
 
 1. Choose **Share exact Projects** and select one Identity and the exact Projects.
 2. Review existing-memory counts and future sharing, then send the expiring invitation.
@@ -284,6 +284,11 @@ Operational rules:
 - A new grant or a retry cannot restore revoked access to a domain. If the
   request passes the other grant checks, the coordinator returns
   `scope_membership_revoked`. The device keeps its access to other domains.
+- If a Project is still shared with a revoked device, that refusal does not stop
+  scheduled reconciliation from granting the Project's other approved devices. The
+  Project needs attention until the revoked device is no longer one of its
+  recipients. Codemem checks what every approved device supports before it grants
+  any of them, so new grants still wait while the revoked device is offline.
 - Disabling a device enrollment revokes future delivery only for that coordinator group; merely being offline does not. The global identity device can remain active and retain access through other groups.
 - Re-enabling that group enrollment clears the disabled state. The next owner reconciliation pass grants only the Projects currently authorized through direct shares and Team policies for the group; unrelated Projects stay absent. A Project whose access was already revoked while the enrollment was disabled stays revoked. A global identity-device revocation is separate and is not restored by re-enabling a group enrollment.
 - Project include/exclude filters can only narrow data after the Sharing-domain

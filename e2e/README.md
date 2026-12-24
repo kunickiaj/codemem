@@ -62,9 +62,9 @@ View the isolated peers at fixed loopback URLs:
 Follow this order in the UI:
 
 1. Assign the selected Project to the test Team in the Owner A UI (`38881`).
-2. In the Owner A UI (`38881`), choose **Create an invitation → Invite Team member**. Do not choose **Share exact Projects** at this step. Accept it in the Teammate B UI (`38882`).
+2. In the Owner A UI (`38881`), choose **Create an invitation → Invite Team member**. Accept it in the Teammate B UI (`38882`).
 3. If the teammate UI reports that restart is required, run `pnpm run dogfood -- restart teammate` before continuing.
-4. In the Owner A UI (`38881`), choose **Create an invitation → Share exact Projects**; accept it on that same Teammate B profile (`38882`).
+4. In the Owner A UI (`38881`), choose **Create an invitation → Project invitations paused…** and confirm that it explains the pause and creates nothing.
 5. In the Teammate B UI (`38882`), choose **Create an invitation → Add a device** for that Identity, then accept it in the Second device C UI (`38883`).
 6. Run `pnpm run dogfood -- restart second-device` after add-device acceptance.
 7. Add selected and unrelated future memories, then verify delivery, isolation, offline revocation, recovery, and restart persistence.
@@ -85,6 +85,14 @@ Follow this order in the UI:
 | `pnpm run dogfood -- cleanup` | Remove only `codemem-dogfood` containers, volumes, and `.tmp/dogfood/`. |
 
 Snapshots, copied databases, state, and logs stay under ignored `.tmp/dogfood/`. `cleanup` is idempotent and fixed-target only; it does not discover or delete normal local state.
+
+## Paused Project invitations
+
+Invitations to specific Projects are [paused in 0.52](../docs/user-guide.md#share-exact-projects), and every container runs that source unchanged. No scenario can create, accept or finish one.
+
+The direct-sync, project-withdrawal, pre-sync-share, bootstrap and project-sharing scenarios cover Projects that were shared before the pause. The teammate's device joins through a Team invitation that has no Projects. `e2e/scripts/earlier-project-share.ts` then writes the database rows that an earlier version left on both devices, and the owner adds themselves to each Project through Update sharing. The owner's own maintenance gives each Project its boundary and lets the teammate's device in.
+
+The project-sharing scenario also checks what is paused. The owner can't review or create a new invitation. An invitation that nobody accepted, and a share that was accepted but not finished, can't be continued by the Viewer, the coordinator or the owner's maintenance, and nothing about them changes.
 
 ## Run the smoke scenario
 
