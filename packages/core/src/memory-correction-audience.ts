@@ -7,7 +7,12 @@ import {
 	readCoordinatorSyncConfig,
 } from "./coordinator-sync-config.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
-import { confirmedRecently, copySendRefusal, loadProjectSpaceRules } from "./project-space-send.js";
+import {
+	confirmedRecently,
+	copySendRefusal,
+	loadProjectSpaceRules,
+	recordsMatchCopy,
+} from "./project-space-send.js";
 import {
 	type EffectiveCachedScopeAuthorization,
 	getCachedScopeAuthorization,
@@ -50,6 +55,7 @@ function directAudience(store: MemoryStore, project: string | null, keysDir?: st
 		space: null,
 		devices: configured ? 0 : pairs.length,
 		held,
+		needsProjectConfirmation: false,
 		evidence: { scope, configured, pairs },
 	};
 }
@@ -103,11 +109,12 @@ function spaceAudience(
 	const owner = getEffectiveCachedScopeAuthorization(db, { scopeId, deviceId });
 	if (!owner.authorized || !recentlyConfirmed(owner, config)) throw new Error("memory not found");
 	const members = spaceMembers(store, scopeId, project, config);
-	const held =
-		copySendRefusal(db, loadProjectSpaceRules(db, config), { scopeId, memoryId }) !== null;
+	const rules = loadProjectSpaceRules(db, config);
+	const copy = { scopeId, memoryId };
 	return {
 		space: scope.label,
-		held,
+		held: copySendRefusal(db, rules, copy) !== null,
+		needsProjectConfirmation: !recordsMatchCopy(db, rules, copy),
 		devices: members.filter((member) => member.included).length,
 		evidence: {
 			scope,
@@ -156,13 +163,19 @@ export function correctionAudience(
 ) {
 	const scopeId = resolveMemoryScopeId(store.db, id);
 	if (!scopeId) throw new Error("memory not found");
-	const { space, devices, held, evidence } =
-		scopeId === LOCAL_DEFAULT_SCOPE_ID
-			? directAudience(store, project, keysDir)
-			: spaceAudience(store, scopeId, project, id);
+	// Only a memory in a coordinator Space is checked against the Project records.
+	const {
+		space,
+		devices,
+		held,
+		needsProjectConfirmation = false,
+		evidence,
+	} = scopeId === LOCAL_DEFAULT_SCOPE_ID
+		? directAudience(store, project, keysDir)
+		: spaceAudience(store, scopeId, project, id);
 	// Only the comparison value leaves the store. It cannot authorize a write.
 	const token = createHash("sha256")
 		.update(JSON.stringify([id, store.deviceId, project, scopeId, held, evidence]))
 		.digest("hex");
-	return { space, devices, held, token };
+	return { space, devices, held, needsProjectConfirmation, token };
 }

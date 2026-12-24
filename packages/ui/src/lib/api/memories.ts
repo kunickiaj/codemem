@@ -57,7 +57,14 @@ export async function loadMemoriesPage(
 }
 
 export type MemoryCorrection = {
-	audience: { space: string | null; devices: number; held: boolean; token: string } | null;
+	audience: {
+		space: string | null;
+		devices: number;
+		held: boolean;
+		/** No Project record on the device matches the memory, so a correction is refused. */
+		needsProjectConfirmation?: boolean;
+		token: string;
+	} | null;
 	revision: number;
 	visibility: "private" | "shared";
 	body: string;
@@ -72,6 +79,15 @@ type CorrectionEdit = Omit<MemoryCorrection, "history" | "audience"> & {
 };
 
 export class CorrectionError extends Error {}
+
+export const NO_MATCHING_PROJECT_RECORD =
+	"You can’t correct this shared memory because no Project record on this device matches it. In Projects, a coordinator admin can select the Project’s entry in the Space column to open Choose Space, choose the intended Space, and approve the memory’s recorded Git remote if appropriate. Then sync this device, reopen the memory and try again. If the memory has no recorded Git remote, you may not be able to correct it while it’s shared.";
+
+async function conflictMessage(response: Response) {
+	const { payload } = await readJsonPayload<{ code?: unknown } | null>(response);
+	if (payload?.code === "project_confirmation_required") return NO_MATCHING_PROJECT_RECORD;
+	return "The memory or its audience changed, or sync is paused. Check sync and reopen the memory.";
+}
 
 function validAudience({ visibility, audience }: MemoryCorrection) {
 	if (visibility === "private") return audience === null;
@@ -98,10 +114,7 @@ export async function requestMemoryCorrection(
 		body: JSON.stringify({ memory_id: memoryId, ...("edit" in options ? options.edit : {}) }),
 	});
 	if (response.status === 404) return null;
-	if (response.status === 409)
-		throw new CorrectionError(
-			"The memory or its audience changed, or sync is paused. Check sync and reopen the memory.",
-		);
+	if (response.status === 409) throw new CorrectionError(await conflictMessage(response));
 	if (response.status === 400)
 		throw new CorrectionError("Check the selected text and replacement, then try again.");
 	if (!response.ok) throw new Error("Refresh the Feed and try again.");

@@ -55,6 +55,12 @@ const correctionRequest = z.union([
 		.strict(),
 ]);
 
+const PROJECT_CONFIRMATION_REQUIRED = {
+	code: "project_confirmation_required",
+	error:
+		"No Project record on this device matches this shared memory, so the correction was not saved. In Projects, a coordinator admin can select the Project's entry in the Space column to open Choose Space, choose the intended Space, and approve the memory's recorded Git remote if appropriate. Then sync this device, reopen the memory and try again. If the memory has no recorded Git remote, it may not be possible to correct it while it is shared.",
+};
+
 async function handleCorrection(c: Context, getStore: StoreFactory) {
 	c.header("Cache-Control", "no-store");
 	const parsed = correctionRequest.safeParse(await c.req.json().catch(() => null));
@@ -70,6 +76,8 @@ async function handleCorrection(c: Context, getStore: StoreFactory) {
 			return c.json({ error: "Check the selected text and replacement." }, 400);
 		if (reason === "stale memory" || reason === "sync_rebootstrap_in_progress")
 			return c.json({ error: "Refresh the memory and check sync before saving." }, 409);
+		if (reason === "project confirmation required")
+			return c.json(PROJECT_CONFIRMATION_REQUIRED, 409);
 		return c.json({ error: "Could not load or save the correction." }, 500);
 	}
 }

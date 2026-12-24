@@ -122,6 +122,8 @@ export function memoryCorrection(
 			? correctionAudience(store, id, row.session_project, keysDir)
 			: null;
 	if (edit && edit.audienceToken !== audience?.token) throw new Error("stale memory");
+	// The token can't show this: a preview held for another reason can have the same one.
+	if (edit && audience?.needsProjectConfirmation) throw new Error("project confirmation required");
 	const body = edit ? save(store, id, row, original, edit) : original;
 	const history = db
 		.prepare(`SELECT before_text AS before,after_text AS after,changed_at AS changedAt
