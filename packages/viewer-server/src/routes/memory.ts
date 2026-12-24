@@ -955,13 +955,24 @@ function registerMemoryEdits(app: Hono, getStore: StoreFactory) {
 			const item = store.updateMemoryVisibilityForUser(memoryId, visibility);
 			return c.json({ item });
 		} catch (err) {
-			const msg = err instanceof Error ? err.message : String(err);
-			if (msg.includes("not found")) return c.json({ error: msg }, 404);
-			if (msg.includes("not owned")) return c.json({ error: msg }, 403);
-			return c.json({ error: msg }, 400);
+			return c.json(...visibilityChangeFailure(err));
 		}
 	});
 }
+
+/** The Feed shows only the error field. */
+function visibilityChangeFailure(
+	err: unknown,
+): [body: { error: string; code?: string }, status: 400 | 403 | 404] {
+	const msg = err instanceof Error ? err.message : String(err);
+	if (err instanceof Error && "code" in err && err.code === "memory_sharing_unavailable") {
+		return [{ error: msg, code: err.code }, 403];
+	}
+	if (msg.includes("not found")) return [{ error: msg }, 404];
+	if (msg.includes("not owned")) return [{ error: msg }, 403];
+	return [{ error: msg }, 400];
+}
+
 function registerProjectChange(app: Hono, getStore: StoreFactory) {
 	// POST /api/memories/project
 	app.post("/api/memories/project", async (c) => {

@@ -1136,7 +1136,7 @@ Brian will receive:
 No other projects will be shared.
 ```
 
-Project access uses canonical project identity, not a display name. Selecting `codemem` does not share a similarly named or sibling project in the same Space. **Only me** keeps a memory local, even when its project is shared.
+Project access uses canonical project identity, not a display name. Selecting `codemem` does not share a similarly named or sibling project in the same Space. **Only me** excludes this device's copy from Project sharing. [Earlier copies may still be shared](#retrieval-scope).
 
 A Project with no Git remote can't be shared this way, because the recipient's devices can't match a folder to their copy. The review says so and creates no invitation. Add a Git remote to the repository, then try again.
 
@@ -1461,7 +1461,7 @@ same machine:
 Safe defaults:
 
 - Unknown projects stay in the device's own Space (**Paired devices** or **This device only**).
-- `Only me` keeps a memory local even if the project normally shares.
+- `Only me` excludes this copy from Project sharing. It does not recall earlier copies.
 - Private same-person sync uses a personal Sharing domain, not a broad work or
   coordinator group grant.
 - A peer's project include/exclude list can remove memories from sync, but it
@@ -1533,7 +1533,7 @@ An install that shared memories before Spaces existed shows **Choose where older
 - Historical actor records and `sync_peers.actor_id` remain available to explain provenance and supply setup suggestions. After the one-time conversion described under Same-person device recovery, they do not establish device ownership.
 - Create or rename an actor label here when maintaining legacy provenance, then complete any device ownership choice in Devices. Creating and renaming work only on a device that holds the coordinator admin secret. On other devices, including an install with no coordinator, the section lists people without these controls and says why.
 - Non-local peers receive memories only after Sharing-domain authorization succeeds. Their include/exclude filters can narrow that set, but cannot grant access.
-- Use `Only me` on a memory when it should stay local and not sync to non-local actors.
+- Choose `Only me` to stop sharing this copy with other people.
 - The Sync panel also shows a teammate review card with per-peer counts for memories that will share by default versus memories marked `Only me`, plus a one-click jump into `My memories` in the Feed for review.
 
 ### Compatibility, Spaces, grants, and reassignment
@@ -1979,8 +1979,12 @@ The wire error is intentionally generic. Check the peer serving the bootstrap sn
 ## Retrieval scope
 - **Forget** removes the memory from normal search results on this device and keeps an inactive record. If you shared it before Spaces, codemem may not be able to tell which other devices received it. Earlier copies may still be readable there.
 - New memories are stamped with the Sharing domain resolved from their project mapping; unmapped projects stay in the device's own Space (**Paired devices** or **This device only**).
-- Owned feed items expose a visibility control so you can explicitly switch a memory between `Only me` and `Share with peers`.
-- Choosing `Only me` keeps the memory local; choosing `Share with peers` keeps it eligible only for peers authorized for the memory's Sharing domain.
+- In the Feed, choose **Only me** to stop sharing this copy through its Project. Other devices may still have and share earlier copies.
+- You can switch back to **Synced peers** only on a device that can verify it created this copy. You can't turn sharing back on for an imported or received copy, even if it appears under **Mine**. If you still have the original, try sharing it where you saved it.
+- For older copies, codemem checks that this device made any moves between Spaces. Older versions sometimes discarded part of that history. A copy saved with a record of a move can also fail this check even if it never moved. If codemem can't verify the history, you can't turn sharing back on. Existing sharing continues, and you can still read the copy, choose **Only me** or use **Forget**.
+- If sync adds a separate copy in the same Space, you can't switch back while both copies are there. Once they're in different Spaces or the other copy is gone, you can share the verified original again.
+- If another device or an import changed the original itself, you can't turn sharing back on for that copy, even if you restore the old text. Older versions may not have recorded which copy changed. A missing or changed signing key can also prevent verification. You can still choose **Only me**.
+- **Synced peers** makes the memory eligible for sync. The Project and Space still determine who can receive it.
 - The feed supports `All`, `Mine`, and `Theirs` scopes without splitting memories into separate databases.
 - For non-local peers, Sharing-domain membership is the access boundary. Project and per-peer sync filters narrow the eligible set, and `Only me` acts as a per-memory override.
 

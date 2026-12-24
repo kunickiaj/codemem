@@ -48,6 +48,7 @@ import {
 	rawEventTransaction,
 } from "./learning-capture.js";
 import { assertLocalIdentityCurrent } from "./local-identity-generation.js";
+import { forgetUnrecordedRevision } from "./memory-copy-provenance.js";
 import { type MemoryCorrection, memoryCorrection } from "./memory-correction.js";
 import {
 	recordForeignMemoryRevision,
@@ -71,6 +72,11 @@ import {
 	snapshotOwnershipPredicate,
 } from "./memory-reads.js";
 import { writeMemoryRevision } from "./memory-revision-writes.js";
+import {
+	assertMayTurnOnSharing,
+	hasMemoryVisibility,
+	visibilityWorkspaceIds,
+} from "./memory-sharing.js";
 import { allocateLocalCaptureMemorySource } from "./memory-source-identity.js";
 import { readCodememConfigFile } from "./observer-config.js";
 import type { PackArtifacts, PackAssemblyRequest } from "./pack.js";
@@ -2005,9 +2011,7 @@ export class MemoryStore {
 		return this.db
 			.transaction(() => {
 				if (!this.getForMutation(memoryId)) throw new Error("memory not found");
-				// Keep the authorized assignment stable when visibility changes workspace_id.
-				ensureMemoryScopeId(this.db, memoryId);
-				return this.updateMemoryVisibility(memoryId, visibility);
+				return this.updateMemoryVisibility(memoryId, visibility, { keepScope: true });
 			})
 			.immediate();
 	}
@@ -2015,9 +2019,16 @@ export class MemoryStore {
 	/**
 	 * Update the visibility of an active memory item.
 	 * Throws if visibility is invalid, memory not found, memory is inactive,
-	 * or memory is not owned by this device/actor.
+	 * or memory is not owned by this device/actor. Turning sharing on also throws
+	 * unless this device created the stored copy (memory-sharing.ts).
+	 *
+	 * A memory that already has the visibility is returned without a write.
 	 */
-	updateMemoryVisibility(memoryId: number, visibility: string): MemoryItemResponse {
+	updateMemoryVisibility(
+		memoryId: number,
+		visibility: string,
+		options: { keepScope?: boolean } = {},
+	): MemoryItemResponse {
 		const cleaned = visibility.trim();
 		if (cleaned !== "private" && cleaned !== "shared") {
 			throw new Error("visibility must be private or shared");
@@ -2041,44 +2052,43 @@ export class MemoryStore {
 					throw new Error("memory not owned by this device");
 				}
 
+				const settled = this.settledMemoryVisibility(row, cleaned);
+				if (settled) return settled;
+				// Keep the authorized assignment stable when visibility changes workspace_id.
+				if (options.keepScope) ensureMemoryScopeId(this.db, memoryId);
+
 				const rowActorId = cleanStr(row.actor_id) ?? this.actorId;
 				const workspaceKind = cleaned === "shared" ? "shared" : "personal";
-				const workspaceId =
-					cleaned === "shared" && row.workspace_id?.startsWith("shared:")
-						? row.workspace_id
-						: workspaceKind === "personal"
-							? `personal:${rowActorId}`
-							: "shared:default";
+				const workspaceIds = visibilityWorkspaceIds(row, cleaned, rowActorId);
 
 				const meta = fromJson(row.metadata_json);
 				meta.visibility = cleaned;
 				meta.workspace_kind = workspaceKind;
-				meta.workspace_id = workspaceId;
+				meta.workspace_id = workspaceIds.metadata;
 				meta.clock_device_id = this.deviceId;
 
 				const now = nowIso();
 				const rev = (row.rev ?? 0) + 1;
 
-				this.d
+				const write = this.d
 					.update(schema.memoryItems)
 					.set({
 						visibility: cleaned,
 						workspace_kind: workspaceKind,
-						workspace_id: workspaceId,
+						workspace_id: workspaceIds.row,
 						updated_at: now,
 						metadata_json: toJson(meta),
 						rev,
 					})
-					.where(eq(schema.memoryItems.id, memoryId))
-					.run();
+					.where(eq(schema.memoryItems.id, memoryId));
+				this.runVisibilityWrite(memoryId, cleaned, write);
 
+				const op = { memoryId, opType: "upsert", deviceId: this.deviceId } as const;
 				try {
-					recordReplicationOp(this.db, {
-						memoryId,
-						opType: "upsert",
-						deviceId: this.deviceId,
-					});
+					// The op and the copy it names, or neither.
+					this.db.transaction(() => recordReplicationOp(this.db, op))();
 				} catch (err) {
+					forgetUnrecordedRevision(this.db, memoryId);
 					// Non-fatal for the visibility write itself, but surface
 					// the failure: peers won't learn about this change until
 					// the next reconciliation pass, and a silent swallow
@@ -2095,6 +2105,39 @@ export class MemoryStore {
 				return updated;
 			})
 			.immediate();
+	}
+
+	/**
+	 * Only one active memory per session, kind, visibility and workspace may hold a title's dedup
+	 * key. When a private memory already holds it, Only me drops this memory's key instead of
+	 * failing. The dedup job adds the key back once nothing else holds it.
+	 */
+	private runVisibilityWrite(
+		memoryId: number,
+		visibility: "private" | "shared",
+		write: { run(): unknown },
+	): void {
+		try {
+			write.run();
+		} catch (error) {
+			if (visibility !== "private" || !isSameSessionDedupConstraintError(error)) throw error;
+			this.db.prepare("UPDATE memory_items SET dedup_key = NULL WHERE id = ?").run(memoryId);
+			write.run();
+		}
+	}
+
+	/** The memory as it is when it already has the visibility, or null when it may be changed. */
+	private settledMemoryVisibility(
+		row: MemoryItem,
+		visibility: "private" | "shared",
+	): MemoryItemResponse | null {
+		if (!hasMemoryVisibility(row, visibility)) {
+			if (visibility === "shared") assertMayTurnOnSharing(this, row);
+			return null;
+		}
+		const current = this.get(row.id);
+		if (!current) throw new Error("memory not found");
+		return current;
 	}
 
 	// reassignMemoryScope
