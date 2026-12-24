@@ -5,6 +5,7 @@ import {
 	buildViewerIdentityTarget,
 	classifyPromptTransportFailure,
 	MemoryStore,
+	namesStore,
 	normalizePromptTransportProtocolRange,
 	PROMPT_TRANSPORT_PROTOCOL_RANGE,
 	type PromptTransportDisposition,
@@ -229,7 +230,7 @@ async function fetchViewerPack(
 	) {
 		return { ok: false, disposition: "fallback" };
 	}
-	if (profile.db_path !== dbPath) {
+	if (!namesStore(profile.db_path, dbPath)) {
 		return {
 			ok: false,
 			disposition: classifyPromptTransportFailure({ kind: "database_mismatch" }),

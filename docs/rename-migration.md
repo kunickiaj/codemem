@@ -36,6 +36,6 @@ codemem diagnostics capture status
 
 ## Database migration
 
-The default database is `~/.codemem/mem.sqlite`. When it does not exist, the runtime can migrate `~/.opencode-mem.sqlite` and its SQLite sidecars. If the new default already exists, the legacy database remains untouched; do not overwrite either database to combine histories. Explicit database paths are not a request to migrate the default database.
+The default database is `~/.codemem/mem.sqlite`. If it’s missing, codemem looks for `~/.codemem.sqlite` first, then `~/.opencode-mem.sqlite`. It opens the first database it finds without moving it. If you have more than one database, don’t overwrite one with another to combine their histories.
 
 Confirm that the expected memories appear in the viewer before uninstalling the legacy tool or deleting its files. See [Python-to-TypeScript migration](migration-python-to-ts.md) for runtime history and database compatibility.

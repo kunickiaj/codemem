@@ -4,6 +4,7 @@ import {
 	buildViewerIdentityTarget,
 	dispatchFileContextTransport,
 	MemoryStore,
+	namesStore,
 	parseFileContextTransportRequest,
 	resolveDbPath,
 } from "@codemem/core";
@@ -42,7 +43,7 @@ export function runClaudeFileContextTransport(payload: Record<string, unknown>, 
 	}
 	const dbPath = resolveDbPath(resolveDbOpt(opts));
 	if (
-		resolve(dbPath) !== resolve(request.db_path) ||
+		!namesStore(resolve(request.db_path), resolve(dbPath)) ||
 		!isDeepStrictEqual(buildViewerIdentityTarget(), request.identity_target)
 	) {
 		throw new Error("file-context target mismatch");

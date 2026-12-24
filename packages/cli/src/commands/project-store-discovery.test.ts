@@ -176,9 +176,9 @@ it.each([
 	expect(() => codemem.connectReadOnly(codemem.DEFAULT_DB_PATH)).toThrow(MISSING);
 	await expectRead(expected);
 
-	// The next normal open still upgrades the store that the previews left in place.
+	// A normal open also uses the store where it is.
 	new codemem.MemoryStore(codemem.DEFAULT_DB_PATH).close();
-	expect(existsSync(codemem.DEFAULT_DB_PATH)).toBe(true);
+	expect(existsSync(codemem.DEFAULT_DB_PATH)).toBe(false);
 	await expectRead(expected);
 });
 
@@ -191,7 +191,7 @@ it("reads the current store, or the one it is given, over a legacy store", async
 	await expectRead("first", "--db-path", FIRST);
 
 	vi.stubEnv("CODEMEM_DB", undefined);
-	// Opening an absent default store would move the legacy one here, so put an empty file first.
+	// Opening an absent default store would use the legacy one, so put an empty file there first.
 	mkdirSync(dirname(codemem.DEFAULT_DB_PATH));
 	writeFileSync(codemem.DEFAULT_DB_PATH, "");
 	seed(codemem.DEFAULT_DB_PATH, "current");
