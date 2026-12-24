@@ -22,13 +22,36 @@ export type SyncServerMode =
 	| {
 			readonly kind: "relay";
 			readonly peerPin: (request: Request) => string | null;
+			readonly recheckBeforeSending?: KeepReadRecheck;
 			readonly maxEntryBytes?: number;
 	  }
 	| {
 			readonly kind: "noise-direct";
 			readonly peer: (request: Request) => NoiseChannelPeer | null;
+			readonly recheckBeforeSending?: KeepReadRecheck;
 			readonly maxEntryBytes?: number;
 	  };
+
+/** What a channel answers instead of a prepared response the peer may no longer have. */
+export interface ReadRefusal {
+	readonly status: 401 | 403 | 503;
+	readonly error: string;
+}
+
+/** Repeats the access checks behind a prepared response. Null while they still pass. */
+export type ReadRecheck = () => ReadRefusal | null;
+
+/** Keeps a request's recheck for the channel to run just before it writes the response. */
+export type KeepReadRecheck = (request: Request, recheck: ReadRecheck) => void;
+
+/**
+ * The mode of a channel this package serves, which must repeat the access checks before it
+ * sends a response. The hook is optional on SyncServerMode only because callers of the exported
+ * app factory build modes without it.
+ */
+export type RecheckedChannelMode = Exclude<SyncServerMode, { readonly kind: "plain-direct" }> & {
+	readonly recheckBeforeSending: KeepReadRecheck;
+};
 
 /** The device a direct Noise channel admitted, and the key its handshake proved. */
 export interface NoiseChannelPeer {

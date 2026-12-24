@@ -1,9 +1,12 @@
 import * as core from "@codemem/core";
 import { fingerprintPublicKey, LOCAL_SYNC_CAPABILITY, type MemoryStore } from "@codemem/core";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { recordProjectScopeWithdrawal } from "../../core/src/project-scope-withdrawal.js";
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
+import { prepareScopeServingStore } from "../../core/src/scope-serving-proof-store.js";
 import { insertTestSession } from "../../core/src/test-utils.js";
-import { createSyncApp } from "./index.js";
+import { forgetTransitionedTransferWindows } from "../../core/src/transitioned-transfer-window.js";
+import { type AppOptions, createSyncApp } from "./index.js";
 import { createSyncChannelDispatcher, type SyncChannelRequest } from "./sync-channel-dispatch.js";
 import {
 	bytes,
@@ -63,7 +66,7 @@ async function addOtherScope(f: Awaited<ReturnType<typeof fixture>>) {
 
 function readTarget(
 	f: Awaited<ReturnType<typeof fixture>>,
-	route: (typeof READ_ROUTES)[number],
+	route: (typeof READ_ROUTES)[number] | "/v1/ops",
 	scopeId = SCOPE,
 ) {
 	const boundary = core.getSyncResetState(f.store.db, scopeId);
@@ -320,7 +323,10 @@ it("keeps construction inert and excludes bootstrap, local routes and unsupporte
 		throw new Error("Store must remain unopened");
 	});
 	const dispatch = createSyncChannelDispatcher({ storeFactory });
-	const app = createSyncApp({ storeFactory, mode: { kind: "relay", peerPin: () => "not-used" } });
+	const app = createSyncApp({
+		storeFactory,
+		mode: { kind: "relay", peerPin: () => "not-used" },
+	});
 	const base = {
 		method: "GET" as const,
 		bodyBytes: new Uint8Array(0),
@@ -920,4 +926,222 @@ it("rejects another scope's snapshot boundary and a forged snapshot source", asy
 	expect(json(wrongBoundary)).not.toHaveProperty("items");
 	expect(wrongSource.status).toBe(400);
 	expect(json(wrongSource)).toEqual({ error: "retirement_snapshot_source_required" });
+});
+
+type DispatchFixture = Awaited<ReturnType<typeof fixture>>;
+const revoke = (f: DispatchFixture, scopeId: string, deviceId: string) =>
+	f.store.db
+		.prepare("UPDATE scope_memberships SET status = 'revoked' WHERE scope_id = ? AND device_id = ?")
+		.run(scopeId, deviceId);
+const pinPeerTo = (f: DispatchFixture, publicKey: string) =>
+	f.store.db
+		.prepare(
+			"UPDATE sync_peers SET public_key = ?, pinned_fingerprint = ? WHERE peer_device_id = ?",
+		)
+		.run(publicKey, fingerprintPublicKey(publicKey), f.peerDeviceId);
+
+const SCOPE_REFUSED = { status: 403, error: "scope_rejected" };
+const PEER_REFUSED = { status: 401, error: "unauthorized" };
+const lateChanges: [
+	string,
+	(f: DispatchFixture) => unknown,
+	{ status: number; error: string } | null,
+][] = [
+	["nothing changed", () => {}, null],
+	["another Space was withdrawn", (f) => revoke(f, OTHER_SCOPE, f.peerDeviceId), null],
+	["the peer lost the Space", (f) => revoke(f, SCOPE, f.peerDeviceId), SCOPE_REFUSED],
+	["this device lost the Space", (f) => revoke(f, SCOPE, f.localDeviceId), SCOPE_REFUSED],
+	[
+		"this device left the Project",
+		(f) =>
+			recordProjectScopeWithdrawal(f.store.db, {
+				canonicalProjectIdentity: "fixture",
+				groupId: "fixture-group",
+				scopeId: SCOPE,
+				now: "2026-01-02T00:00:00Z",
+			}),
+		SCOPE_REFUSED,
+	],
+	["the peer was removed", (f) => f.store.db.prepare("DELETE FROM sync_peers").run(), PEER_REFUSED],
+	["the peer was pinned to another key", (f) => pinPeerTo(f, f.localPublicKey), PEER_REFUSED],
+	[
+		"the transfer window closed",
+		() => forgetTransitionedTransferWindows(),
+		{ status: 503, error: "transfer_paused" },
+	],
+];
+
+describe.each(["/v1/ops", "/v1/snapshot"] as const)("the check left with a %s page", (route) => {
+	async function preparedPage() {
+		const f = await fixture();
+		await addOtherScope(f);
+		prepareScopeServingStore(
+			f.store.db,
+			{
+				coordinatorId: "fixture-coordinator",
+				groupId: "fixture-group",
+				generation: "ddc460b1-6dd8-4489-ab5c-799c2319af62",
+			},
+			[],
+		);
+		await refreshTestScopeRows(f.store.db, {
+			[f.localDeviceId]: f.localPublicKey,
+			[f.peerDeviceId]: f.peerPublicKey,
+		});
+		const response = await f.dispatch(signedRequest(f, { target: readTarget(f, route) }));
+		expect(response.status, JSON.stringify(json(response))).toBe(200);
+		return { f, response };
+	}
+
+	it.each(lateChanges)("answers for the current state when %s", async (_name, change, expected) => {
+		const { f, response } = await preparedPage();
+		expect(response.recheck).toBeTypeOf("function");
+		change(f);
+
+		const refusal = response.recheck?.();
+
+		if (!expected) return expect(refusal).toBeNull();
+		// A complete reply of its own, with nothing carried over from the prepared page.
+		expect(Object.keys(refusal ?? {}).sort()).toEqual(["bodyBytes", "headers", "status"]);
+		expect(refusal).toMatchObject({
+			status: expected.status,
+			headers: { "content-type": "application/json" },
+		});
+		expect(Object.keys(refusal?.headers ?? {})).toEqual(["content-type"]);
+		expect(json(refusal as { bodyBytes: Uint8Array })).toEqual({ error: expected.error });
+	});
+
+	it("keeps the identities and store of the first check", async () => {
+		const { f, response } = await preparedPage();
+		const opened = f.storeFactory.mock.calls.length;
+		vi.stubEnv("CODEMEM_KEYS_DIR", f.peerKeysDir);
+		const parse = vi.spyOn(core, "parseSyncScopeRequest");
+
+		expect(response.recheck?.()).toBeNull();
+
+		expect(f.storeFactory).toHaveBeenCalledTimes(opened);
+		expect(parse).toHaveBeenCalledExactlyOnceWith(
+			SCOPE,
+			true,
+			expect.objectContaining({
+				db: f.store.db,
+				localDeviceId: f.localDeviceId,
+				localSigningPublicKey: f.localPublicKey,
+				peerDeviceId: f.peerDeviceId,
+				authenticatedPeerSigningKey: f.peerPublicKey.trim(),
+			}),
+		);
+	});
+
+	it("throws instead of approving the page once the store has closed", async () => {
+		const { f, response } = await preparedPage();
+		f.store.close();
+
+		expect(() => response.recheck?.()).toThrow();
+	});
+});
+
+it("replaces a prepared reset, so a late withdrawal does not clear the peer's cursor", async () => {
+	const f = await fixture();
+	const target = readTarget(f, "/v1/ops").replace(/generation=\d+/, "generation=99");
+	const response = await f.dispatch(signedRequest(f, { target }));
+	expect(response.status).toBe(409);
+	expect(json(response)).toMatchObject({ error: "reset_required", scope_id: SCOPE });
+	expect(response.recheck?.()).toBeNull();
+
+	revoke(f, SCOPE, f.peerDeviceId);
+
+	const refusal = response.recheck?.();
+	expect(refusal?.status).toBe(403);
+	expect(json(refusal as { bodyBytes: Uint8Array })).toEqual({ error: "scope_rejected" });
+});
+
+it("keeps a separate check for each request in flight", async () => {
+	const f = await fixture();
+	await addOtherScope(f);
+	const pages = await Promise.all(
+		[SCOPE, OTHER_SCOPE].map((scopeId) =>
+			f.dispatch(signedRequest(f, { target: readTarget(f, "/v1/ops", scopeId) })),
+		),
+	);
+	expect(pages.map((page) => page.status)).toEqual([200, 200]);
+
+	revoke(f, SCOPE, f.peerDeviceId);
+
+	expect(pages.map((page) => page.recheck?.()?.status ?? null)).toEqual([403, null]);
+});
+
+it("leaves no check with a refused read or a status reply", async () => {
+	const f = await fixture();
+	const status = await f.dispatch(signedRequest(f, { target: readTarget(f, "/v1/status") }));
+	const target = readTarget(f, "/v1/ops");
+	revoke(f, SCOPE, f.peerDeviceId);
+	const refused = await f.dispatch(signedRequest(f, { target }));
+
+	expect([status.status, refused.status]).toEqual([200, 409]);
+	expect(status).not.toHaveProperty("recheck");
+	expect(refused).not.toHaveProperty("recheck");
+});
+
+/** Channel modes as callers of the package built them before the final check existed. */
+const callerModes: ["relay" | "noise-direct", (f: DispatchFixture) => AppOptions["mode"]][] = [
+	["relay", (f) => ({ kind: "relay", peerPin: () => f.peerPin })],
+	[
+		"noise-direct",
+		(f) => ({
+			kind: "noise-direct",
+			peer: () => ({ deviceId: f.peerDeviceId, pin: f.peerPin }),
+		}),
+	],
+];
+
+describe.each(callerModes)("a %s app built by a caller of the package", (kind, mode) => {
+	async function callerApp() {
+		const f = await fixture();
+		const now = "2026-01-01T00:00:00Z";
+		const memory = f.store.db
+			.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
+			 import_key, scope_id, visibility, active, rev)
+			 VALUES (?, 'discovery', 'Caller page', 'body', ?, ?, 'caller-item', ?, 'shared', 1, 1)`)
+			.run(insertTestSession(f.store.db), now, now, SCOPE);
+		core.recordReplicationOp(f.store.db, {
+			memoryId: Number(memory.lastInsertRowid),
+			opType: "upsert",
+			deviceId: f.localDeviceId,
+		});
+		const app = createSyncApp({ storeFactory: f.storeFactory, mode: mode(f) });
+		const get = (target: string) => {
+			const request = signedRequest(f, { target });
+			return app.fetch(new Request(request.url, { headers: request.headers }));
+		};
+		const dispatch = createSyncChannelDispatcher({ storeFactory: f.storeFactory, mode: kind });
+		return { f, get, dispatch };
+	}
+
+	it.each(["/v1/ops", "/v1/snapshot"] as const)(
+		"still serves a signed GET %s without the final check",
+		async (route) => {
+			const { f, get, dispatch } = await callerApp();
+			const target = readTarget(f, route);
+
+			const response = await get(target);
+
+			const page = await response.json();
+			expect(response.status, JSON.stringify(page)).toBe(200);
+			expect(JSON.stringify(page)).toContain("Caller page");
+			// The built-in channel sends the same page, and keeps its final check.
+			const builtIn = await dispatch({
+				...signedRequest(f, { target }),
+				peerDeviceId: f.peerDeviceId,
+			});
+			expect(page).toEqual(json(builtIn));
+			expect(builtIn.recheck?.()).toBeNull();
+			revoke(f, SCOPE, f.peerDeviceId);
+			expect(builtIn.recheck?.()?.status).toBe(403);
+			// Without the hook, access is still checked when the request arrives.
+			const refused = await get(target);
+			expect(refused.status).toBe(409);
+			expect(await refused.json()).not.toHaveProperty("ops");
+		},
+	);
 });

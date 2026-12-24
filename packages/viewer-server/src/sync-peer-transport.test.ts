@@ -31,6 +31,7 @@ import {
 } from "./sync-channel-dispatch-test-fixtures.js";
 import { createGuardedSyncServer, type SyncListenerLimits } from "./sync-listener-guard.js";
 import type { DirectNoiseGateLimits } from "./sync-noise-gate.js";
+import { observePageReplies, withdrawBeforeWrite } from "./sync-withdrawal-test-fixtures.js";
 
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
@@ -121,14 +122,18 @@ async function pair(options: {
 
 const syncPaths = (paths: string[]) => paths.filter((path) => path !== "/v2/noise");
 
-it("syncs two stores over Noise with no plaintext sync request, and promotes the peer", async () => {
-	const p = await pair({ gate: true });
-	// A memory the server authored in the shared Space.
+/** Records a memory the server authored in the shared Space. */
+function seedServerMemory(p: Awaited<ReturnType<typeof pair>>, title: string) {
 	const op = { ...memoryOp(p), op_id: "server-op", device_id: p.localDeviceId };
 	op.clock_device_id = p.localDeviceId;
 	op.entity_id = `memory-source-v1:${Buffer.from(p.localDeviceId).toString("base64url")}:server-memory`;
-	op.payload_json = JSON.stringify({ ...JSON.parse(op.payload_json), title: "From the server" });
+	op.payload_json = JSON.stringify({ ...JSON.parse(op.payload_json), title });
 	expect(applyReplicationOps(p.store.db, [op], p.peerDeviceId, p.store.scanner).applied).toBe(1);
+}
+
+it("syncs two stores over Noise with no plaintext sync request, and promotes the peer", async () => {
+	const p = await pair({ gate: true });
+	seedServerMemory(p, "From the server");
 
 	const result = await p.sync();
 
@@ -138,6 +143,22 @@ it("syncs two stores over Noise with no plaintext sync request, and promotes the
 	);
 	expect(p.plainPaths).toEqual([]);
 	expect(p.policy()).toBe("noise_required");
+});
+
+it("sends only a refusal when the listener loses the peer's access after building its page", async () => {
+	const p = await pair({ gate: true });
+	seedServerMemory(p, "From the server");
+	const page = { path: "/v1/snapshot", scopeId: SCOPE } as const;
+	const replies = observePageReplies(page);
+	const prepared = withdrawBeforeWrite(p.store, p.peerDeviceId, page);
+
+	const result = await p.sync();
+
+	expect(prepared).toEqual([expect.stringContaining("From the server")]);
+	expect(replies).toEqual([[403, { error: "scope_rejected" }]]);
+	expect(result.ok).toBe(false);
+	expect(p.client.db.prepare("SELECT title FROM memory_items").pluck().all()).toEqual([]);
+	expect(p.plainPaths).toEqual([]);
 });
 
 it("refuses plaintext to a noise_required peer whose Upgrade is stripped", async () => {
