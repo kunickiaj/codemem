@@ -264,6 +264,15 @@ function finishRedactionUpdate(
 	return true;
 }
 
+/**
+ * The condition for writing a redaction. Another device's version can arrive during the scan at the
+ * same revision. The metadata names its writer, which the older reading would overwrite.
+ */
+const stillAsScanned = ({ rev, metadata_json }: MemoryRow) => ({
+	expectedRev: rev,
+	expectedValues: { metadata_json },
+});
+
 function historyScanner(db: Database, scanner: SecretScanner) {
 	const entries = db.prepare<[number], { before_text: string; after_text: string }>(
 		"SELECT before_text, after_text FROM local_memory_corrections WHERE memory_id = ?",
@@ -451,7 +460,7 @@ export function scanSecretsRetroactive(
 					actor_display_name: actorNameResult.value,
 					origin_source: originSourceResult.value,
 				},
-				expectedRev: row.rev,
+				...stillAsScanned(row),
 			});
 			const result = { changes: Number(written) };
 			if (!finishRedactionUpdate(db, row.id, result, [titleResult, bodyResult])) return false;

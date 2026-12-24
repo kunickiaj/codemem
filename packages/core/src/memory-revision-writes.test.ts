@@ -124,6 +124,77 @@ describe("writeMemoryRevision on a memory this device created", () => {
 	});
 });
 
+describe("writeMemoryRevision on an inactive memory this device created", () => {
+	/** A memory of this device's that is inactive, or not, at a revision that `writer` made. */
+	function writtenBy(
+		writer: string | null,
+		state = { active: 0, deleted_at: NOW as string | null },
+	) {
+		const memoryId = insertMemory("this device");
+		db.prepare(
+			"UPDATE memory_items SET active = ?, deleted_at = ?, metadata_json = ? WHERE id = ?",
+		).run(
+			state.active,
+			state.deleted_at,
+			JSON.stringify(writer === null ? {} : { clock_device_id: writer }),
+			memoryId,
+		);
+		return memoryId;
+	}
+	const clock = (memoryId: number) =>
+		db
+			.prepare("SELECT updated_at, deleted_at, metadata_json FROM memory_items WHERE id = ?")
+			.get(memoryId);
+	const LATER = "2026-11-28T00:00:00.000Z";
+	const ACTIVE = { active: 1, deleted_at: null };
+
+	it.each([
+		["with a deletion time", { active: 0, deleted_at: NOW }],
+		["with none", { active: 0, deleted_at: null }],
+		["with only a deletion time", { active: 1, deleted_at: NOW }],
+	])("changes this device's copy only once another device deleted it, %s", (_case, state) => {
+		const memoryId = writtenBy("other-device", state);
+		const before = clock(memoryId);
+
+		expect(writeMemoryRevision(db, { memoryId, changes: { narrative: "New" }, now: LATER })).toBe(
+			true,
+		);
+
+		expect(stored(memoryId)).toEqual({ rev: 3, narrative: "New", active: state.active });
+		expect(clock(memoryId)).toEqual(before);
+		expect(ops()).toEqual([]);
+	});
+
+	it.each([
+		["this device", LOCAL],
+		["a device from before identities", "local"],
+		["no recorded device", null],
+	])("takes a revision when the deletion is by %s", (_case, writer) => {
+		const memoryId = writtenBy(writer);
+
+		writeMemoryRevision(db, { memoryId, changes: { narrative: "New" }, now: LATER });
+
+		expect(ops()).toEqual([
+			expect.objectContaining({ op_type: "delete", clock_rev: 4, clock_device_id: LOCAL }),
+		]);
+	});
+
+	it.each([
+		["is still active", ACTIVE, { narrative: "New" }, "upsert"],
+		["becomes active again", { active: 0, deleted_at: NOW }, ACTIVE, "upsert"],
+		["is deactivated here", ACTIVE, { active: 0 }, "delete"],
+	])("takes a revision after another device's change when the memory %s", (...given) => {
+		const [, state, changes, opType] = given;
+		const memoryId = writtenBy("other-device", state);
+
+		writeMemoryRevision(db, { memoryId, changes, now: LATER });
+
+		expect(ops()).toEqual([
+			expect.objectContaining({ op_type: opType, clock_rev: 4, clock_device_id: LOCAL }),
+		]);
+	});
+});
+
 describe("writeMemoryRevision on a memory this device cannot show it created", () => {
 	it.each([
 		["another device's origin", "other-device"],
