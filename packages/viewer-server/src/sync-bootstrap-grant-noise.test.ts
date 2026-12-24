@@ -1,8 +1,7 @@
-import { writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import { buildDirectPeerAuthHeaders, fingerprintPublicKey } from "@codemem/core";
 import { afterEach, expect, it, vi } from "vitest";
 import { promotePeerToNoiseRequired } from "../../core/src/sync-transport-policy.js";
+import { grantEffects, vouchForWorkerGrant } from "./bootstrap-grant-test-fixtures.js";
 import { createSyncApp } from "./sync-app.js";
 import { channelStore, nonceCount, ORIGIN } from "./sync-channel-dispatch-test-fixtures.js";
 
@@ -13,54 +12,11 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 });
 
-function enrollment(role: string, deviceId: string, publicKey: string) {
-	return {
-		group_id: "g1",
-		device_id: deviceId,
-		public_key: publicKey,
-		fingerprint: fingerprintPublicKey(publicKey),
-		enabled: 1,
-		identity_id: null,
-		display_name: role,
-		created_at: "2026-01-01T00:00:00Z",
-	};
-}
-
 /** A seed that does not know the worker yet, and a coordinator that vouches for its grant. */
 async function seed() {
 	const f = await channelStore();
 	cleanups.push(f.cleanup);
-	f.store.db.prepare("DELETE FROM sync_peers WHERE peer_device_id = ?").run(f.peerDeviceId);
-	const config = join(dirname(f.peerKeysDir), "config.json");
-	writeFileSync(
-		config,
-		JSON.stringify({
-			sync_coordinator_url: "https://coord.invalid",
-			sync_coordinator_groups: ["g1"],
-		}),
-	);
-	vi.stubEnv("CODEMEM_CONFIG", config);
-	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET", "fixture-secret");
-	const receipt = {
-		authorization_version: 1,
-		grant: {
-			grant_id: "grant-1",
-			group_id: "g1",
-			seed_device_id: f.localDeviceId,
-			worker_device_id: f.peerDeviceId,
-			expires_at: "2099-01-01T00:00:00Z",
-			created_at: "2026-01-01T00:00:00Z",
-			created_by: "admin",
-			revoked_at: null,
-		},
-		seed_enrollment: enrollment("Seed", f.localDeviceId, f.localPublicKey),
-		worker_enrollment: enrollment("Worker", f.peerDeviceId, f.peerPublicKey),
-	};
-	const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-		if (!String(input).includes("/v1/admin/bootstrap-grants/grant-1"))
-			throw new Error(`unexpected ${String(input)}`);
-		return new Response(JSON.stringify(receipt), { status: 200 });
-	});
+	const lookups = vouchForWorkerGrant(f);
 	const app = createSyncApp({ storeFactory: f.storeFactory });
 	const read = async (target: string, auth: { grant: boolean } = { grant: true }) => {
 		const url = `${ORIGIN}${target}`;
@@ -76,20 +32,25 @@ async function seed() {
 		const response = await app.fetch(new Request(url, { headers }));
 		return { status: response.status, body: (await response.json()) as Record<string, unknown> };
 	};
-	return { ...f, read, fetch };
+	return { ...f, read, lookups };
 }
 
-it("answers a marked grant status with the pin only, and pins the worker", async () => {
+const PIN_PATH = "/v2/bootstrap-pin";
+/** What an earlier worker sends with its grant: the marked status, or an ordinary one. */
+const EARLIER_REQUESTS = ["/v1/status?transport=noise1", "/v1/status"];
+
+const pinOnly = (s: Awaited<ReturnType<typeof seed>>) => ({
+	device_id: s.localDeviceId,
+	fingerprint: fingerprintPublicKey(s.localPublicKey),
+});
+
+it("answers a grant on the pin path with the pin only, and pins the worker", async () => {
 	const s = await seed();
 
-	const { status, body } = await s.read("/v1/status?transport=noise1");
+	const { status, body } = await s.read(PIN_PATH);
 
 	expect(status).toBe(200);
-	expect(body).toEqual({
-		device_id: s.localDeviceId,
-		fingerprint: fingerprintPublicKey(s.localPublicKey),
-		transport: "noise1",
-	});
+	expect(body).toEqual(pinOnly(s));
 	expect(
 		s.store.db
 			.prepare("SELECT public_key FROM sync_peers WHERE peer_device_id = ?")
@@ -98,25 +59,22 @@ it("answers a marked grant status with the pin only, and pins the worker", async
 	).toBe(s.peerPublicKey);
 });
 
-it.each([
-	["a worker known to speak Noise", true],
-	["any other worker, even with the retired plaintext setting on", false],
-])("refuses an unmarked grant status from %s", async (_label, promoted) => {
-	vi.stubEnv("CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT", "1");
-	const on = await seed();
-	if (promoted) promotePeerToNoiseRequired(on.store.db, on.peerDeviceId, "transport_statement");
-	const refused = await on.read("/v1/status");
-	expect(refused).toEqual({ status: 401, body: { error: "unauthorized" } });
-	// The grant verified, but the refusal came before its nonce or pin was recorded.
-	expect(on.fetch).toHaveBeenCalled();
-	expect(nonceCount(on)).toBe(0);
-	expect(
-		on.store.db
-			.prepare("SELECT COUNT(*) FROM sync_peers WHERE peer_device_id = ?")
-			.pluck()
-			.get(on.peerDeviceId),
-	).toBe(0);
-});
+it.each(EARLIER_REQUESTS)(
+	"refuses an earlier worker's grant on %s before any lookup, nonce or pin, then pins it once updated",
+	async (target) => {
+		vi.stubEnv("CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT", "1");
+		const s = await seed();
+		promotePeerToNoiseRequired(s.store.db, s.peerDeviceId, "transport_statement");
+		const before = grantEffects(s);
+
+		const refused = await s.read(target);
+
+		expect(refused).toEqual({ status: 401, body: { error: "unauthorized" } });
+		expect(s.lookups).toEqual([]);
+		expect(grantEffects(s)).toEqual(before);
+		expect(await s.read(PIN_PATH)).toEqual({ status: 200, body: pinOnly(s) });
+	},
+);
 
 it("does not accept a grant on snapshots once Noise is on", async () => {
 	const s = await seed();
@@ -124,36 +82,41 @@ it("does not accept a grant on snapshots once Noise is on", async () => {
 	const { status } = await s.read("/v1/snapshot?generation=1&snapshot_id=x&limit=1");
 
 	expect(status).toBe(401);
-	expect(s.fetch).not.toHaveBeenCalled();
+	expect(s.lookups).toEqual([]);
 });
 
-const pinOnly = (s: Awaited<ReturnType<typeof seed>>) => ({
-	device_id: s.localDeviceId,
-	fingerprint: fingerprintPublicKey(s.localPublicKey),
-	transport: "noise1",
-});
-
-it("answers a pinned worker's marked retry with the pin only, with or without the grant", async () => {
+it("pins nobody on the pin path without a grant or a known key", async () => {
 	const s = await seed();
-	expect((await s.read("/v1/status?transport=noise1")).status).toBe(200);
+	const before = grantEffects(s);
 
-	const signedOnly = await s.read("/v1/status?transport=noise1", { grant: false });
-	const withGrant = await s.read("/v1/status?transport=noise1");
+	const refused = await s.read(PIN_PATH, { grant: false });
+
+	expect(refused).toEqual({ status: 401, body: { error: "unauthorized" } });
+	expect(grantEffects(s)).toEqual(before);
+});
+
+it("answers a pinned worker's retry with the pin only, with or without the grant", async () => {
+	const s = await seed();
+	expect((await s.read(PIN_PATH)).status).toBe(200);
+
+	const signedOnly = await s.read(PIN_PATH, { grant: false });
+	const withGrant = await s.read(PIN_PATH);
 
 	expect(signedOnly).toEqual({ status: 200, body: pinOnly(s) });
 	expect(withGrant).toEqual({ status: 200, body: pinOnly(s) });
 });
 
-it("refuses a pinned noise_required worker's signed plaintext reads once Noise is on", async () => {
+it("refuses a pinned worker's signed plaintext reads once Noise is on", async () => {
 	const s = await seed();
-	expect((await s.read("/v1/status?transport=noise1")).status).toBe(200);
-	promotePeerToNoiseRequired(s.store.db, s.peerDeviceId, "authenticated_exchange");
+	expect((await s.read(PIN_PATH)).status).toBe(200);
+	const before = nonceCount(s);
 
-	const status = await s.read("/v1/status", { grant: false });
-	const snapshot = await s.read("/v1/snapshot?generation=1&snapshot_id=x&limit=1", {
-		grant: false,
-	});
+	for (const target of [...EARLIER_REQUESTS, "/v1/snapshot?generation=1&snapshot_id=x&limit=1"])
+		for (const grant of [true, false])
+			expect(await s.read(target, { grant })).toEqual({
+				status: 401,
+				body: { error: "unauthorized" },
+			});
 
-	expect(status).toEqual({ status: 401, body: { error: "unauthorized" } });
-	expect(snapshot).toEqual({ status: 401, body: { error: "unauthorized" } });
+	expect(nonceCount(s)).toBe(before);
 });

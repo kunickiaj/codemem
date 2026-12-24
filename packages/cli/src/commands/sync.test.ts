@@ -108,6 +108,12 @@ describe("coordinator command parity", () => {
 	});
 });
 
+const BOOTSTRAP_STATUS = {
+	fingerprint: "peer-fingerprint",
+	protocol_version: "2",
+	sync_reset: { generation: 1, snapshot_id: "snapshot-1", baseline_cursor: null },
+};
+
 describe("formatSyncAttempt", () => {
 	it("matches the compact Python-era output shape", () => {
 		expect(
@@ -489,17 +495,7 @@ describe("formatSyncAttempt", () => {
 					"X-Codemem-Signature": expect.stringMatching(/^v3:/),
 				});
 				if (url.pathname === "/v1/status") {
-					return new Response(
-						JSON.stringify({
-							fingerprint: "peer-fingerprint",
-							sync_reset: {
-								generation: 1,
-								snapshot_id: "snapshot-1",
-								baseline_cursor: null,
-							},
-						}),
-						{ status: 200 },
-					);
+					return new Response(JSON.stringify(BOOTSTRAP_STATUS), { status: 200 });
 				}
 				return new Response(
 					JSON.stringify({

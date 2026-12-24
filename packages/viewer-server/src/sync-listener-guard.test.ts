@@ -219,7 +219,7 @@ it("answers an Upgrade request as an ordinary request when nothing handles upgra
 	);
 
 	socket.write(
-		"GET /v1/noise HTTP/1.1\r\nHost: peer\r\nConnection: Upgrade\r\nUpgrade: codemem-peer-stream/1\r\n\r\n",
+		"GET /v2/noise HTTP/1.1\r\nHost: peer\r\nConnection: Upgrade\r\nUpgrade: codemem-peer-stream/2\r\n\r\n",
 	);
 
 	expect(await reply).toMatch(/^HTTP\/1\.1 404 /);

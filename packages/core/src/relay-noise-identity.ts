@@ -2,6 +2,7 @@ import { createPrivateKey, createPublicKey, KeyObject, timingSafeEqual } from "n
 import { privateKeyFromRaw, publicKeyFromRaw } from "@libp2p/crypto/keys";
 import type { PeerId } from "@libp2p/interface";
 import { peerIdFromPublicKey } from "@libp2p/peer-id";
+import { PEER_STREAM_PROTOCOL } from "./direct-noise-upgrade.js";
 import { parseRelayEd25519PublicKey } from "./relay-ed25519.js";
 
 export interface RelayNoiseLocalIdentity {
@@ -92,7 +93,7 @@ export function relayNoisePrologue(context: RelayNoiseContext): Uint8Array {
 		throw new Error("Invalid Noise transport context");
 	}
 	return Buffer.concat([
-		Buffer.from("codemem-peer-stream/1\0", "ascii"),
+		Buffer.from(`${PEER_STREAM_PROTOCOL}\0`, "ascii"),
 		Buffer.from([context.transportLabel]),
 		Buffer.from(context.sessionId),
 	]);

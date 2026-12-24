@@ -10,6 +10,7 @@ import {
 	DIRECT_NOISE_LOGICAL_ORIGIN,
 	DIRECT_NOISE_TRANSPORT_LABEL,
 	DIRECT_NOISE_UPGRADE_PROTOCOL,
+	isEarlierDirectNoiseUpgrade,
 	legacySourceRelayChannelOptions,
 	MANAGED_OPERATION_PATH,
 	MANAGED_SNAPSHOT_PATH,
@@ -24,7 +25,7 @@ import {
 } from "@codemem/core/internal/relay-runtime";
 import type { InMemoryRequestRateLimiter } from "./request-rate-limit.js";
 import { ResponseByteBudget } from "./response-byte-budget.js";
-import { authorizeDirectNoiseUpgrade } from "./routes/sync.js";
+import { authorizeDirectNoiseUpgrade, verifiedEarlierDevice } from "./routes/sync.js";
 import { createSyncChannelDispatcher, type SyncChannelRequest } from "./sync-channel-dispatch.js";
 
 /**
@@ -80,6 +81,8 @@ interface GateContext {
 	readonly pending: Counter;
 	readonly streams: Counter;
 	readonly budget: ResponseByteBudget;
+	/** Devices already reported as needing an update, so a retrying one logs once. */
+	readonly reportedEarlier: Set<string>;
 	readonly dispatch: (request: SyncChannelRequest) => ReturnType<DispatchFn>;
 }
 
@@ -114,7 +117,7 @@ class Counter {
 
 class GateRefusal extends Error {
 	constructor(
-		readonly status: 400 | 401 | 429 | 503,
+		readonly status: 400 | 401 | 426 | 429 | 503,
 		readonly body: string,
 	) {
 		super(body);
@@ -124,6 +127,7 @@ class GateRefusal extends Error {
 const STATUS_TEXT = {
 	400: "Bad Request",
 	401: "Unauthorized",
+	426: "Upgrade Required",
 	429: "Too Many Requests",
 	503: "Service Unavailable",
 };
@@ -138,10 +142,15 @@ const REFUSAL_FLUSH_MS = 1_000;
  */
 function refuse(socket: Socket, refusal: GateRefusal): void {
 	const body = JSON.stringify({ error: refusal.body });
+	// A 426 names the protocol this listener accepts.
+	const connection =
+		refusal.status === 426
+			? `Upgrade, close\r\nUpgrade: ${DIRECT_NOISE_UPGRADE_PROTOCOL}`
+			: "close";
 	const timer = setTimeout(() => socket.destroy(), REFUSAL_FLUSH_MS);
 	timer.unref();
 	socket.write(
-		`HTTP/1.1 ${refusal.status} ${STATUS_TEXT[refusal.status]}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
+		`HTTP/1.1 ${refusal.status} ${STATUS_TEXT[refusal.status]}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: ${connection}\r\n\r\n${body}`,
 		() => {
 			clearTimeout(timer);
 			socket.destroy();
@@ -155,22 +164,45 @@ function headerValue(request: IncomingMessage, name: string): string | undefined
 }
 
 /** A canonical upgrade request with nothing sent after its headers, or a refusal. */
-function parseUpgrade(request: IncomingMessage, head: Buffer) {
+function parseUpgrade(context: GateContext, request: IncomingMessage, head: Buffer) {
 	const target = parseDirectNoiseUpgradeTarget(request.url);
 	const protocol = headerValue(request, "upgrade")?.trim().toLowerCase();
-	if (request.method !== "GET" || protocol !== DIRECT_NOISE_UPGRADE_PROTOCOL || !target)
-		throw new GateRefusal(400, "invalid_upgrade");
 	// The client sends Message A only after 101. Earlier bytes are never Noise.
-	if (head.byteLength !== 0) throw new GateRefusal(400, "invalid_upgrade");
+	if (request.method !== "GET" || head.byteLength !== 0)
+		throw new GateRefusal(400, "invalid_upgrade");
+	if (isEarlierDirectNoiseUpgrade(protocol, request.url)) throw refuseEarlier(context, request);
+	if (protocol !== DIRECT_NOISE_UPGRADE_PROTOCOL || !target)
+		throw new GateRefusal(400, "invalid_upgrade");
 	return target;
 }
 
-function authorize(store: MemoryStore, request: IncomingMessage) {
-	const auth = authorizeDirectNoiseUpgrade(store, {
+function signedUpgrade(request: IncomingMessage) {
+	return {
 		method: "GET",
 		url: `${DIRECT_NOISE_LOGICAL_ORIGIN}${request.url}`,
-		header: (name) => headerValue(request, name),
-	});
+		header: (name: string) => headerValue(request, name),
+	};
+}
+
+/**
+ * The answer to an upgrade in the earlier protocol. Only a paired device that
+ * signed it learns that it must update, and that signature is what lets this
+ * device name it. Anyone else gets the usual auth refusal.
+ */
+function refuseEarlier(context: GateContext, request: IncomingMessage): GateRefusal {
+	const deviceId = verifiedEarlierDevice(context.options.storeFactory(), signedUpgrade(request));
+	if (!deviceId) return new GateRefusal(401, "unauthorized");
+	if (!context.reportedEarlier.has(deviceId)) {
+		context.reportedEarlier.add(deviceId);
+		console.warn(
+			`[sync] device ${deviceId} uses an earlier sync protocol. Update codemem on it to resume syncing.`,
+		);
+	}
+	return new GateRefusal(426, "peer_upgrade_required");
+}
+
+function authorize(store: MemoryStore, request: IncomingMessage) {
+	const auth = authorizeDirectNoiseUpgrade(store, signedUpgrade(request));
 	if (!auth.ok) throw new GateRefusal(auth.busy ? 503 : 401, auth.busy ? "busy" : "unauthorized");
 	return auth;
 }
@@ -340,7 +372,7 @@ async function handleUpgrade(
 	deadline.unref();
 	let releaseStream: (() => void) | null = null;
 	try {
-		const target = parseUpgrade(request, head);
+		const target = parseUpgrade(context, request, head);
 		const peer = authorize(context.options.storeFactory(), request);
 		releaseStream = context.streams.reserve(peer.deviceId);
 		if (!releaseStream) throw new GateRefusal(503, "busy");
@@ -389,6 +421,7 @@ export function attachDirectNoiseGate(
 		pending: new Counter(limits.pendingTotal, limits.pendingPerIp),
 		streams: new Counter(limits.streamsTotal, limits.streamsPerPeer),
 		budget: new ResponseByteBudget(limits.responseBudgetBytes),
+		reportedEarlier: new Set(),
 		dispatch: createSyncChannelDispatcher({
 			storeFactory: () => options.storeFactory(),
 			mode: "noise-direct",

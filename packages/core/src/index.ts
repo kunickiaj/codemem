@@ -1762,6 +1762,7 @@ export {
 	SYNC_FEATURES_HEADER,
 	setLocalSyncFeature,
 	supportsSyncFeature,
+	syncProtocolMismatch,
 } from "./sync-capability.js";
 export type {
 	SyncDaemonOptions,

@@ -47,7 +47,7 @@ vi.mock("./direct-noise-client.js", async (original) => ({
 	}),
 }));
 
-// The grant's pin-only status is signed. These tests check where requests go, so signing needs no key.
+// The grant's pin request is signed. These tests check where requests go, so signing needs no key.
 vi.mock("./sync-auth.js", async (original) => ({
 	...(await original<typeof import("./sync-auth.js")>()),
 	buildDirectPeerAuthHeaders: () => ({}),
@@ -95,7 +95,7 @@ const statusNaming =
 	(pin: string) =>
 	(url: string): [number, Record<string, unknown>] =>
 		new URL(url).pathname.endsWith("/v1/status")
-			? [200, { fingerprint: fingerprintPublicKey(pin) }]
+			? [200, { fingerprint: fingerprintPublicKey(pin), protocol_version: "2" }]
 			: [200, { items: [] }];
 
 it("neither promotes nor unlocks snapshots when the stream proved a different pin than the current one", async () => {
@@ -129,6 +129,26 @@ it("refuses a snapshot after a re-pin, though the earlier status was valid for t
 	).rejects.toThrow(/status_first/);
 	expect(stream.opened).toBe(1);
 });
+
+it.each(["1", "3", undefined])(
+	"neither promotes nor unlocks snapshots on a status naming sync protocol %s",
+	async (protocolVersion) => {
+		const p = pinned("key-a");
+		stream.pin = "key-a";
+		stream.answer = () => [
+			200,
+			{ fingerprint: fingerprintPublicKey("key-a"), protocol_version: protocolVersion },
+		];
+		await p.execute("GET", "http://127.0.0.1:7/v1/status", { operation: "status" });
+
+		await expect(
+			p.execute("GET", "http://127.0.0.1:7/v1/snapshot?limit=1", { operation: "snapshot" }),
+		).rejects.toThrow(/status_first/);
+
+		expect(stream.opened).toBe(1);
+		expect(readPeerTransportPolicy(p.db, "peer")).toBe("legacy_plaintext");
+	},
+);
 
 it("asks the snapshot's handshake to prove the pin its status named", async () => {
 	const p = pinned("key-a");
@@ -191,7 +211,7 @@ function grantHolder() {
 	return p;
 }
 
-it("stops the grant's pin-only status when the pass is cancelled", async () => {
+it("stops the grant's pin request when the pass is cancelled", async () => {
 	const listener = await silentListener();
 	try {
 		const p = grantHolder();
@@ -214,7 +234,7 @@ it("stops the grant's pin-only status when the pass is cancelled", async () => {
 	}
 });
 
-it("holds the grant's pin-only status to the caller's shorter timeout", async () => {
+it("holds the grant's pin request to the caller's shorter timeout", async () => {
 	const listener = await silentListener();
 	try {
 		const p = grantHolder();
@@ -283,7 +303,7 @@ it("sends nothing for a fingerprint-only peer at a prefixed HTTPS address", asyn
 	expect(plaintext).not.toHaveBeenCalled();
 });
 
-it("checks the saved key before sending a bootstrap grant's pin-only status", async () => {
+it("checks the saved key before sending a bootstrap grant's pin request", async () => {
 	const plaintext = recordingPlaintext();
 	const p = pinned("key-a", { plaintext, bootstrapGrantId: "grant-1" });
 	promotePeerToNoiseRequired(p.db, "peer", "transport_statement");

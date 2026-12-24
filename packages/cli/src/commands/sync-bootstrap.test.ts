@@ -15,8 +15,33 @@ import { channelStore } from "../../../viewer-server/src/sync-channel-dispatch-t
 import { createGuardedSyncServer } from "../../../viewer-server/src/sync-listener-guard.js";
 import { runSyncBootstrap } from "./sync-bootstrap.js";
 
+/** Requests served inside the encrypted channel, and a change to what its status says. */
+const channel = vi.hoisted(() => ({
+	paths: [] as string[],
+	status: {} as Record<string, unknown>,
+}));
+vi.mock("../../../viewer-server/src/sync-channel-dispatch.js", async (original) => {
+	const actual =
+		await original<typeof import("../../../viewer-server/src/sync-channel-dispatch.js")>();
+	const createSyncChannelDispatcher: typeof actual.createSyncChannelDispatcher = (options) => {
+		const dispatch = actual.createSyncChannelDispatcher(options);
+		return async (request) => {
+			const response = await dispatch(request);
+			const path = new URL(request.url).pathname;
+			channel.paths.push(path);
+			if (path !== "/v1/status" || Object.keys(channel.status).length === 0) return response;
+			const status = JSON.parse(Buffer.from(response.bodyBytes).toString());
+			const bodyBytes = Buffer.from(JSON.stringify({ ...status, ...channel.status }));
+			return { ...response, bodyBytes };
+		};
+	};
+	return { ...actual, createSyncChannelDispatcher };
+});
+
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
+	channel.paths.length = 0;
+	channel.status = {};
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 	vi.restoreAllMocks();
 	vi.unstubAllEnvs();
@@ -98,7 +123,7 @@ type PlainExchange = {
 	body: string;
 };
 
-const syncPaths = (paths: string[]) => paths.filter((path) => path !== "/v1/noise");
+const syncPaths = (paths: string[]) => paths.filter((path) => path !== "/v2/noise");
 
 it("bootstraps over Noise with no plaintext sync request, and promotes the seed", async () => {
 	const s = await seedAndWorker({ gate: true });
@@ -172,17 +197,16 @@ it("pins with the grant in plaintext, then bootstraps over Noise", async () => {
 	await s.bootstrap({ bootstrapGrant: "grant-1" });
 
 	expect(s.result()).toMatchObject({ ok: true, applied: 0 });
-	// One plaintext request: the signed, marked status, answered with the pin only.
+	// One plaintext request, signed and answered with the pin only.
 	expect(s.plainExchanges).toEqual([
 		{
-			target: "/v1/status?transport=noise1",
+			target: "/v2/bootstrap-pin",
 			grant: "grant-1",
 			signature: expect.stringMatching(/^v3:/),
 			status: 200,
 			body: JSON.stringify({
 				device_id: s.localDeviceId,
 				fingerprint: fingerprintPublicKey(s.localPublicKey),
-				transport: "noise1",
 			}),
 		},
 	]);
@@ -203,6 +227,19 @@ it("bootstraps over Noise with this build's defaults", async () => {
 	expect(s.result()).toMatchObject({ ok: true, applied: 0 });
 	expect(s.plainPaths).toEqual([]);
 	expect(s.policy()).toBe("noise_required");
+});
+
+it("asks for no snapshot when the seed's status names another sync protocol", async () => {
+	const s = await seedAndWorker({ gate: true });
+	channel.status = { protocol_version: "3" };
+
+	await s.bootstrap();
+
+	expect(s.result()).toMatchObject({ ok: false });
+	expect(String(s.result().error)).toContain("peer protocol mismatch (expected 2, got 3)");
+	expect(channel.paths).toEqual(["/v1/status"]);
+	expect(s.policy()).toBe("legacy_plaintext");
+	expect(process.exitCode).toBe(1);
 });
 
 it("copies nothing from a seed that does not offer Noise, even with the retired plaintext setting on", async () => {

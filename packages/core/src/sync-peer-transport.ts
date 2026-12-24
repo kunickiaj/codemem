@@ -7,9 +7,10 @@ import {
 	DirectNoiseRejected,
 	directNoiseConnectionFactory,
 } from "./direct-noise-client.js";
-import { DIRECT_NOISE_LOGICAL_ORIGIN } from "./direct-noise-upgrade.js";
+import { BOOTSTRAP_PIN_PATH, DIRECT_NOISE_LOGICAL_ORIGIN } from "./direct-noise-upgrade.js";
 import { createPeerHttpExecutor } from "./peer-http-client.js";
 import { buildDirectPeerAuthHeaders } from "./sync-auth.js";
+import { syncProtocolMismatch } from "./sync-capability.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import {
 	peerOperationMatches,
@@ -27,12 +28,12 @@ import {
  * The one way a direct sync caller reaches a peer. Every sync request goes over
  * Noise. A peer or address that can't carry it is refused, and no setting,
  * option or stored policy sends the request another way. The policy only
- * decides which refusal is reported, and whether a bootstrap grant's pin-only
- * status goes first.
+ * decides which refusal is reported, and whether a bootstrap grant's request
+ * to be pinned goes first.
  *
- * A status counts only when it names the peer's current pin, on a stream that
- * pin authenticated. It unlocks snapshots while that pin stays current, and
- * promotes the peer to noise_required.
+ * A status counts only when it names this build's sync protocol and the peer's
+ * current pin, on a stream that pin authenticated. It unlocks snapshots while
+ * that pin stays current, and promotes the peer to noise_required.
  */
 export interface PeerTransportOptions {
 	readonly db: Database;
@@ -40,13 +41,13 @@ export interface PeerTransportOptions {
 	readonly localDeviceId: string;
 	readonly keysDir?: string;
 	readonly dbPath?: string;
-	/** Sends the bootstrap grant's pin-only status. Defaults to requestJson. */
+	/** Sends the bootstrap grant's pin request. Defaults to requestJson. */
 	readonly plaintext?: RequestJsonExecutor;
 	/**
 	 * A bootstrap grant this device still holds for the peer. The peer cannot
-	 * admit this device over Noise until the grant pins it, so a pin-only
-	 * plaintext status marked transport=noise1 goes first. Its answer is never
-	 * read: the full status comes over Noise, where the peer proves its key.
+	 * admit this device over Noise until the grant pins it, so a plaintext
+	 * request to BOOTSTRAP_PIN_PATH goes first. Its answer is never read: the
+	 * status comes over Noise, where the peer proves its key and its protocol.
 	 */
 	readonly bootstrapGrantId?: string;
 	/** How a busy listener is retried. Defaults to BUSY_RETRY. */
@@ -146,7 +147,7 @@ export const PEER_KEY_MISSING_MESSAGE =
 
 /**
  * Why the policy cannot reach this peer at all, or null. Checked before any
- * request leaves the device, including a bootstrap grant's pin-only status.
+ * request leaves the device, including a bootstrap grant's pin request.
  */
 export function peerTransportBlocker(db: Database, peerDeviceId: string): string | null {
 	if (!DIRECT_NOISE_ACTIVE) return null;
@@ -286,7 +287,10 @@ class PeerTransport {
 		const [status, payload] = sent.result;
 		// The status counts only if the stream that carried it proved the current pin.
 		const valid =
-			status === 200 && sent.pin === pin && payload?.fingerprint === fingerprintPublicKey(pin);
+			status === 200 &&
+			sent.pin === pin &&
+			payload?.fingerprint === fingerprintPublicKey(pin) &&
+			!syncProtocolMismatch(payload);
 		state.statusPin = valid ? pin : null;
 		if (valid)
 			promotePeerToNoiseRequired(
@@ -391,13 +395,14 @@ class PeerTransport {
 	}
 
 	/**
-	 * The one request that leaves outside Noise: a signed status marked
-	 * transport=noise1, answered with the peer's pin only. It carries no sync data.
+	 * The one request that leaves outside Noise: a signed request to be pinned,
+	 * answered with the peer's pin only. It carries no sync data, and an earlier
+	 * peer has no such route, so its 404 leaves the grant unused on both devices.
 	 */
 	private async pinWithGrant(state: AddressState, request: ExecutorArgs): Promise<void> {
 		const grantId = this.options.bootstrapGrantId;
 		if (!grantId || state.grantPinned) return;
-		const url = `${new URL(request[1]).origin}/v1/status?transport=noise1`;
+		const url = `${new URL(request[1]).origin}${BOOTSTRAP_PIN_PATH}`;
 		const headers = buildDirectPeerAuthHeaders({
 			deviceId: this.options.localDeviceId,
 			recipientId: this.options.peerDeviceId,

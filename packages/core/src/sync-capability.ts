@@ -6,6 +6,16 @@
  * sync contract they understand.
  */
 
+/** The sync protocol a peer's status must name before anything else is exchanged with it. */
+export const SYNC_PROTOCOL_VERSION = "2";
+
+/** How a peer's status differs from this build's sync protocol, or null when they match. */
+export function syncProtocolMismatch(status: Record<string, unknown>): string | null {
+	const named = String(status.protocol_version ?? "missing");
+	if (named === SYNC_PROTOCOL_VERSION) return null;
+	return `peer protocol mismatch (expected ${SYNC_PROTOCOL_VERSION}, got ${named})`;
+}
+
 export const SYNC_CAPABILITIES = ["unsupported", "aware", "enforcing", "scoped"] as const;
 
 export const SYNC_CAPABILITY_HEADER = "X-Codemem-Sync-Capability";

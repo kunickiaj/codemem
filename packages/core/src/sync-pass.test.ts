@@ -522,6 +522,18 @@ function scopedMergeItems(): SyncMemorySnapshotItem[] {
 // syncOnce — edge cases (no network)
 // ---------------------------------------------------------------------------
 
+const GRANT_STATUS = {
+	fingerprint: "expected",
+	protocol_version: "2",
+	sync_capability: "legacy",
+	sync_reset: {
+		generation: 1,
+		snapshot_id: "snap-1",
+		baseline_cursor: null,
+		retained_floor_cursor: null,
+	},
+};
+
 describe("syncOnce", () => {
 	let db: InstanceType<typeof Database>;
 
@@ -641,7 +653,10 @@ describe("syncOnce", () => {
 		).toBeNull();
 	});
 
-	it("retains a pending bootstrap grant when status returns the wrong peer identity", async () => {
+	it.each([
+		["another peer identity", { fingerprint: "unexpected" }],
+		["another sync protocol", { protocol_version: "3" }],
+	])("retains a pending bootstrap grant when status names %s", async (_label, wrong) => {
 		db.prepare(`INSERT INTO sync_peers(
 			peer_device_id, pinned_fingerprint, pending_bootstrap_grant_id, created_at
 		) VALUES (?, ?, ?, ?)`).run("peer-bootstrap", "expected", "grant-1", new Date().toISOString());
@@ -652,17 +667,7 @@ describe("syncOnce", () => {
 		vi.spyOn(syncAuth, "buildDirectPeerAuthHeaders").mockReturnValue({});
 		vi.spyOn(syncHttpClient, "requestJson").mockResolvedValueOnce([
 			200,
-			{
-				fingerprint: "unexpected",
-				protocol_version: "2",
-				sync_capability: "legacy",
-				sync_reset: {
-					generation: 1,
-					snapshot_id: "snap-1",
-					baseline_cursor: null,
-					retained_floor_cursor: null,
-				},
-			},
+			{ ...GRANT_STATUS, ...wrong },
 		]);
 
 		const result = await syncOnce(db, "peer-bootstrap", ["http://127.0.0.1:9090"]);

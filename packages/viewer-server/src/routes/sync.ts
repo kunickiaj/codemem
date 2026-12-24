@@ -259,6 +259,7 @@ import {
 } from "@codemem/core";
 import type { SyncPeerReachabilityResolver } from "@codemem/core/internal/relay-runtime";
 import {
+	BOOTSTRAP_PIN_PATH,
 	type LegacySourceCutoffSelection,
 	legacySourceGenerationFields,
 	PRIVATE_PROJECT_ASSIGNMENT_PATH,
@@ -3382,38 +3383,19 @@ function checkedCurrentPeerKey(
 }
 
 /**
- * Returns true when the plain listener must refuse a verified device's request,
- * which is every request except the marked pin-only status. Only exists while
- * direct Noise is on. Auth checks it after the signature verifies and before any
- * nonce or pin is recorded, so only the device itself can learn of the refusal,
- * and it gets the same 401 as every other auth failure.
+ * Why a request is refused even though its signature verifies: it asks for sync
+ * data in plaintext, or for the earlier encrypted protocol. Auth applies it after
+ * the signature check and before it records any nonce or signature version, so a
+ * refusal changes nothing and only the device itself can learn the reason.
  */
-type PlaintextTransportGate = (request: { method: string; url: string }) => boolean;
-
-function plaintextTransportGate(mode: SyncServerMode): PlaintextTransportGate | undefined {
-	if (!noiseActive(mode)) return undefined;
-	return (request) => !marksNoiseStatusTarget(request);
-}
-
-/**
- * A status request marked transport=noise1 inside its signed target. A grant
- * worker needs this one plaintext answer, the pin only, before Noise can admit it.
- */
-function marksNoiseStatusTarget(request: { method: string; url: string }): boolean {
-	const url = new URL(request.url, "http://sync.invalid");
-	return (
-		request.method === "GET" &&
-		url.pathname === "/v1/status" &&
-		url.searchParams.get("transport") === "noise1"
-	);
-}
+type VerifiedRefusal = "transport_downgrade_refused" | "peer_upgrade_required";
 
 function authorizeSyncRequest(
 	store: MemoryStore,
 	request: { method: string; url: string; raw?: Request; header(name: string): string | undefined },
 	body: Buffer,
 	binding?: ChannelBinding,
-	transportGate?: PlaintextTransportGate,
+	refuseVerified?: VerifiedRefusal,
 ): SyncAuthResult {
 	const deviceId = (request.header("X-Opencode-Device") ?? "").trim();
 	const signature = request.header("X-Opencode-Signature") ?? "";
@@ -3445,9 +3427,7 @@ function authorizeSyncRequest(
 	if (!verification.ok) {
 		return { ok: false, reason: verification.reason, deviceId };
 	}
-	if (transportGate?.(request)) {
-		return { ok: false, reason: "transport_downgrade_refused", deviceId };
-	}
+	if (refuseVerified) return { ok: false, reason: refuseVerified, deviceId };
 
 	const createdAt = new Date().toISOString();
 	const nonceResult = recordSyncAuthNonce(store, deviceId, nonce, createdAt);
@@ -3492,6 +3472,27 @@ export function authorizeDirectNoiseUpgrade(
 		return { ok: false, busy: isSyncAuthStoreBusy(auth) };
 	}
 	return { ok: true, deviceId: auth.deviceId, publicKey: auth.authenticatedPeerSigningKey };
+}
+
+/**
+ * The pinned device that signed an upgrade to the earlier encrypted protocol, or
+ * null when nothing proves who sent it. It passes the same checks as a current
+ * upgrade, is never admitted, and records nothing.
+ */
+export function verifiedEarlierDevice(
+	store: MemoryStore,
+	request: { method: string; url: string; header(name: string): string | undefined },
+): string | null {
+	const auth = authorizeSyncRequest(
+		store,
+		request,
+		Buffer.alloc(0),
+		REQUIRE_DIRECT_SIGNATURE,
+		"peer_upgrade_required",
+	);
+	if (auth.reason === "peer_upgrade_required") return auth.deviceId;
+	logDirectPeerAuthDiagnostic(auth.reason);
+	return null;
 }
 
 function bootstrapPayloadRecord(value: unknown): value is Record<string, unknown> {
@@ -3663,7 +3664,7 @@ async function authorizeBootstrapGrantRequest(
 	store: MemoryStore,
 	request: { method: string; url: string; header(name: string): string | undefined },
 	body: Buffer,
-	options: { requestedScopeId?: string; transportGate?: PlaintextTransportGate } = {},
+	options: { requestedScopeId?: string } = {},
 ): Promise<SyncAuthResult> {
 	const grantId = (request.header("X-Codemem-Bootstrap-Grant") ?? "").trim();
 	const deviceId = (request.header("X-Opencode-Device") ?? "").trim();
@@ -3727,10 +3728,6 @@ async function authorizeBootstrapGrantRequest(
 	if (!isPeerTrustBindingCompatible(store.db, deviceId, workerPublicKey, workerFingerprint)) {
 		return { ok: false, reason: "bootstrap_grant_peer_trust_conflict", deviceId };
 	}
-	if (options.transportGate?.(request)) {
-		return { ok: false, reason: "transport_downgrade_refused", deviceId };
-	}
-
 	const createdAt = new Date().toISOString();
 	const nonceResult = recordSyncAuthNonce(store, deviceId, nonce, createdAt);
 	if (nonceResult) return nonceResult;
@@ -6089,11 +6086,11 @@ async function serveDirectSnapshotRequest(
 		mode,
 		selected,
 		other,
-		transportGate,
+		refuseVerified,
 		rateLimitedResponse,
 	}: DirectReadSelection & {
 		mode: SyncServerMode;
-		transportGate: PlaintextTransportGate | undefined;
+		refuseVerified: VerifiedRefusal | undefined;
 		rateLimitedResponse: SyncChannelReadOptions["rateLimitedResponse"];
 	},
 ): Promise<Response> {
@@ -6103,7 +6100,7 @@ async function serveDirectSnapshotRequest(
 	const read = await authorizePeerRead(c, store, rateLimitedResponse, {
 		allowGrant,
 		scope: true,
-		transportGate,
+		refuseVerified,
 	});
 	if (read instanceof Response) return read;
 	return serveAuthorizedSnapshot(c, store, read.auth, { selected, other });
@@ -6528,10 +6525,10 @@ async function authorizePeerRead(
 	c: Context,
 	store: MemoryStore,
 	rateLimitedResponse: RateLimitedResponse,
-	options: { allowGrant: boolean; scope?: boolean; transportGate?: PlaintextTransportGate },
+	options: { allowGrant: boolean; scope?: boolean; refuseVerified?: VerifiedRefusal },
 ): Promise<PeerRead | Response> {
-	const { transportGate } = options;
-	const device = authorizeSyncRequest(store, c.req, Buffer.alloc(0), undefined, transportGate);
+	const { refuseVerified } = options;
+	const device = authorizeSyncRequest(store, c.req, Buffer.alloc(0), undefined, refuseVerified);
 	if (isSyncAuthStoreBusy(device)) return syncAuthStoreBusyResponse(c);
 	if (device.ok) return admittedPeerRead(c, rateLimitedResponse, device, false);
 	// Unauthenticated bucket with a stable key: caller headers must not pick the rate-limit identity.
@@ -6539,10 +6536,7 @@ async function authorizePeerRead(
 	if (limited) return limited;
 	if (!options.allowGrant) return refusedPeerRead(c, device.reason, device, false);
 	const scope = options.scope ? scopeOf(c) : {};
-	const grant = await authorizeBootstrapGrantRequest(store, c.req, Buffer.alloc(0), {
-		...scope,
-		transportGate,
-	});
+	const grant = await authorizeBootstrapGrantRequest(store, c.req, Buffer.alloc(0), scope);
 	if (isSyncAuthStoreBusy(grant)) return syncAuthStoreBusyResponse(c);
 	if (!grant.ok) return refusedPeerRead(c, device.reason, grant, true);
 	return admittedPeerRead(c, rateLimitedResponse, grant, true);
@@ -6580,18 +6574,6 @@ function refusedPeerRead(
 	return c.json(unauthorizedPayload(), 401);
 }
 
-/**
- * The pin-only answer to a marked status, or null to serve the full status.
- * Only while direct Noise is on, and for either auth path: a worker that the
- * grant already pinned still gets only the pin when it retries. The rest of
- * the status, with its reset metadata, comes over Noise.
- */
-function grantStatusAnswer(c: Context, store: MemoryStore, mode: SyncServerMode): Response | null {
-	if (!noiseActive(mode) || !marksNoiseStatusTarget(c.req)) return null;
-	const [deviceId, fingerprint] = ensureDeviceIdentity(store.db, { keysDir: syncKeysDir() });
-	return c.json({ device_id: deviceId, fingerprint, transport: "noise1" });
-}
-
 function protocolReadSources(
 	mode: SyncServerMode,
 	opts: SyncProtocolRouteOptions,
@@ -6619,12 +6601,31 @@ function protocolPostSelection(
 	return scopeIds.size ? { selected, scopeIds } : undefined;
 }
 
+/**
+ * The one plaintext answer while direct Noise is on: the pin only, for a worker's
+ * bootstrap grant, or for the worker's retry once the grant has pinned it. The
+ * status, with its reset metadata, comes over Noise.
+ */
+function registerBootstrapPin(
+	app: Hono,
+	getStore: StoreFactory,
+	rateLimitedResponse: RateLimitedResponse,
+): void {
+	app.get(BOOTSTRAP_PIN_PATH, async (c) => {
+		const store = getStore();
+		const read = await authorizePeerRead(c, store, rateLimitedResponse, { allowGrant: true });
+		if (read instanceof Response) return read;
+		const [deviceId, fingerprint] = ensureDeviceIdentity(store.db, { keysDir: syncKeysDir() });
+		return c.json({ device_id: deviceId, fingerprint });
+	});
+}
+
 export function syncProtocolRoutes(getStore: StoreFactory, opts: SyncProtocolRouteOptions = {}) {
 	const app = new Hono();
 	const routeRateLimit = opts.routeRateLimit ?? null;
 	const mode = opts.mode ?? PLAIN_DIRECT_MODE;
 	const binding = channelBinding(mode);
-	const transportGate = plaintextTransportGate(mode);
+	const refuseVerified = noiseActive(mode) ? "transport_downgrade_refused" : undefined;
 	const sources = protocolReadSources(mode, opts);
 	const { selected, other: snapshotSources } = sources;
 	registerSyncChannelRestriction(app, { mode, binding, getStore, rateLimitedResponse }, sources);
@@ -6651,19 +6652,19 @@ export function syncProtocolRoutes(getStore: StoreFactory, opts: SyncProtocolRou
 	app.get("/v1/status", (c) => {
 		const store = getStore();
 		return (async () => {
-			const read = await authorizePeerRead(c, store, rateLimitedResponse, {
-				allowGrant: true,
-				transportGate,
-			});
+			const options = { allowGrant: !noiseActive(mode), refuseVerified } as const;
+			const read = await authorizePeerRead(c, store, rateLimitedResponse, options);
 			if (read instanceof Response) return read;
-			return grantStatusAnswer(c, store, mode) ?? serveAuthenticatedStatus(c, store, read.auth);
+			return serveAuthenticatedStatus(c, store, read.auth);
 		})();
 	});
+
+	if (noiseActive(mode)) registerBootstrapPin(app, getStore, rateLimitedResponse);
 
 	// GET /v1/ops (peer sync protocol)
 	app.get("/v1/ops", (c) => {
 		const store = getStore();
-		const auth = authorizeSyncRequest(store, c.req, Buffer.alloc(0), binding, transportGate);
+		const auth = authorizeSyncRequest(store, c.req, Buffer.alloc(0), binding, refuseVerified);
 		if (isSyncAuthStoreBusy(auth)) return syncAuthStoreBusyResponse(c);
 		if (!auth.ok) {
 			logDirectPeerAuthDiagnostic(auth.reason);
@@ -6684,7 +6685,7 @@ export function syncProtocolRoutes(getStore: StoreFactory, opts: SyncProtocolRou
 			mode,
 			selected: snapshotSources,
 			other: selected,
-			transportGate,
+			refuseVerified,
 			rateLimitedResponse,
 		}),
 	);
@@ -6697,7 +6698,7 @@ export function syncProtocolRoutes(getStore: StoreFactory, opts: SyncProtocolRou
 			return c.json({ error: "payload_too_large" }, 413);
 		}
 
-		const auth = authorizeSyncRequest(store, c.req, raw, binding, transportGate);
+		const auth = authorizeSyncRequest(store, c.req, raw, binding, refuseVerified);
 		if (isSyncAuthStoreBusy(auth)) return syncAuthStoreBusyResponse(c);
 		if (!auth.ok) {
 			logDirectPeerAuthDiagnostic(auth.reason);

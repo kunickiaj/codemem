@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	buildDirectPeerAuthHeaders,
+	COORDINATOR_FREE_SNAPSHOT,
 	connect,
 	ensureDeviceIdentity,
 	fingerprintPublicKey,
@@ -175,6 +176,51 @@ it("moves nothing when the other device doesn't consider this one eligible", asy
 	expect(titles(client)).toEqual(["client shared"]);
 	expect(titles(server)).toEqual(["server shared"]);
 });
+
+it.each([
+	["2", true],
+	["1", false],
+	["3", false],
+	[undefined, false],
+] as const)(
+	"when the other device's status names sync protocol %s, memories move: %s",
+	async (protocolVersion, moves) => {
+		const server = device("server");
+		const client = device("client");
+		pair(server, client);
+		remember(server, "server shared", "shared");
+		remember(client, "client shared", "shared");
+		const requests: string[] = [];
+		const status = {
+			device_id: server.deviceId,
+			fingerprint: fingerprintPublicKey(server.publicKey),
+			protocol_version: protocolVersion,
+			coordinator_free: {
+				consent: true,
+				sync_reset: { ...getSyncResetState(server.store.db), scope_id: "local-default" },
+				snapshot: COORDINATOR_FREE_SNAPSHOT,
+			},
+		};
+
+		const result = await exchange(server, client, (request) => {
+			const path = new URL(request.url).pathname;
+			requests.push(path);
+			if (path !== "/v1/status") return null;
+			return {
+				status: 200,
+				headers: { "content-type": "application/json" },
+				bodyBytes: new TextEncoder().encode(JSON.stringify(status)),
+			};
+		});
+
+		const both = ["client shared", "server shared"];
+		expect(titles(client)).toEqual(moves ? both : ["client shared"]);
+		expect(titles(server)).toEqual(moves ? both : ["server shared"]);
+		if (moves) return expect(result.ok).toBe(true);
+		expect(result).toMatchObject({ ok: false, failureCategory: "compatibility" });
+		expect(requests).toEqual(["/v1/status"]);
+	},
+);
 
 it.each([
 	["off", false],

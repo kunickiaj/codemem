@@ -375,7 +375,7 @@ it.each(flows)(
 		const expected = await flow(f);
 
 		expect(channel.requests).toEqual(expect.arrayContaining(expected));
-		expect(f.plaintext.filter((path) => path !== "/v1/noise")).toEqual([]);
+		expect(f.plaintext.filter((path) => path !== "/v2/noise")).toEqual([]);
 		expect(readPeerTransportPolicy(f.client.db, f.remote.localDeviceId)).toBe("noise_required");
 	},
 );
@@ -427,7 +427,7 @@ it("keeps sync over Noise when sync_allow_legacy_plaintext is on", async () => {
 		body_text: "Shared memory",
 	});
 	expect(channel.requests).toContain("GET /v1/status 200");
-	expect(f.plaintext.filter((path) => path !== "/v1/noise")).toEqual([]);
+	expect(f.plaintext.filter((path) => path !== "/v2/noise")).toEqual([]);
 });
 
 /** The rows a refused pass must leave alone: queued ops, cursors, the pairing and its policy. */
@@ -467,11 +467,11 @@ it("keeps queued changes while a peer offers no Noise, then sends them once it d
 
 	expect(refused).toMatchObject({ ok: false, opsIn: 0, opsOut: 0 });
 	expect(refused.error).toContain("legacy_not_allowed");
-	expect(sent).toEqual(["/v1/noise"]);
+	expect(sent).toEqual(["/v2/noise"]);
 	expect(savedSyncState(f)).toEqual(before);
 
 	expect(await f.sync()).toMatchObject({ ok: true });
 	for (const side of ["remote", "client"] as const)
 		expect(f.bodies(side)).toMatchObject([{ title: "queued-client" }, { title: "queued-remote" }]);
-	expect(f.plaintext.filter((path) => path !== "/v1/noise")).toEqual([]);
+	expect(f.plaintext.filter((path) => path !== "/v2/noise")).toEqual([]);
 });

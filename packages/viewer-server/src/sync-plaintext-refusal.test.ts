@@ -43,7 +43,7 @@ const claiming = (deviceId: string) => ({
 it.each([
 	["GET", "/v1/unknown"],
 	["POST", "/v1/status"],
-	["GET", "/v1/noise"],
+	["GET", "/v2/noise"],
 ])(
 	"answers %s %s identically for a Noise-required and an unknown device, without the limiter",
 	async (method, target) => {

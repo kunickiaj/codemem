@@ -8,8 +8,8 @@ import {
  * How a sync request reached this device. Each mode states its own rules, and
  * the route code asks the mode instead of inferring them from other options.
  *
- * - plain-direct: the HTTP sync listener. With direct Noise on it answers only a
- *   signed status marked transport=noise1, with the pin, and allows a bootstrap grant there.
+ * - plain-direct: the HTTP sync listener. With direct Noise on it answers only signed
+ *   requests to BOOTSTRAP_PIN_PATH, with the pin, and allows a bootstrap grant there.
  * - relay: a coordinator relay channel. Only scoped status, snapshot and ops,
  *   every request bound to the Noise peer's key, no bootstrap grants.
  * - noise-direct: a direct Noise channel. The plain-direct surface without
@@ -124,8 +124,8 @@ export function channelRouteAllowed(
 
 /**
  * Whether this is the plain listener with direct Noise on, a constant of the
- * build. It then serves no sync data, and a bootstrap grant authorizes only the
- * marked pin-only status. Channels never accept grants at all.
+ * build. It then serves no sync data, and a bootstrap grant authorizes only a
+ * request to be pinned. Channels never accept grants at all.
  */
 export function noiseActive(mode: SyncServerMode): boolean {
 	return mode.kind === "plain-direct" && DIRECT_NOISE_ACTIVE;
