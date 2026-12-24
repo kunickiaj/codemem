@@ -45,6 +45,7 @@ import {
 	getSyncResetState,
 	loadMemorySnapshotPageForPeer,
 	loadReplicationOpsForPeer,
+	personalScopeGrantStatusForPeer,
 	setReplicationCursor,
 	setSyncResetState,
 } from "../../core/src/sync-replication.js";
@@ -698,16 +699,22 @@ async function preparePrivateCopy(
 		{ [sender.deviceId]: sender.publicKey, [receiver.deviceId]: receiver.publicKey },
 		{ keysDir: senderKeys, now: new Date() },
 	);
-	// Keep the original shared op to exercise the sender's check on the rebuilt payload.
+	const grant = { peerDeviceId: receiver.deviceId, actorId: actor };
+	expect(personalScopeGrantStatusForPeer(db, grant).authorized).toBe(true);
+	// The stored op still says shared and the grant is good, so what refuses the op is that the
+	// current copy is private and filed outside the personal Space.
 	const page = loadReplicationOpsForPeer(db, operationRead(sender.deviceId, null));
 	if (page.reset_required) throw new Error("Expected the fixture operation");
 	expect(page.ops).toHaveLength(1);
-	const [allowed] = filterReplicationOpsForSyncWithStatus(db, page.ops, receiver.deviceId, {
-		localDeviceId: sender.deviceId,
-		applyScopeFilter: true,
-	});
-	expect(allowed).toHaveLength(1);
-	expect(JSON.parse(allowed[0]?.payload_json ?? "null")).toMatchObject({ visibility: "private" });
+	expect(JSON.parse(page.ops[0]?.payload_json ?? "null")).toMatchObject({ visibility: "shared" });
+	const [allowed, , skipped] = filterReplicationOpsForSyncWithStatus(
+		db,
+		page.ops,
+		receiver.deviceId,
+		{ localDeviceId: sender.deviceId, applyScopeFilter: true },
+	);
+	expect(allowed).toEqual([]);
+	expect(skipped).toMatchObject({ reason: "visibility_filter", visibility: "private" });
 }
 
 async function configureOperationsScenario(

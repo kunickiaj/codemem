@@ -1815,16 +1815,17 @@ function snapshotItemForPeer(
 		return null;
 	const payload = unretiredSnapshotPayload(db, row.memory, options.sourceDeviceId);
 	if (!payload) return null;
+	const deleted = sentAsDeletion(row.memory);
 	const copy = {
 		memoryId: row.memory.id,
 		payload: payload as unknown as Record<string, unknown>,
 		project: row.sessionProject,
 		scopeId: cleanText(row.memory.scope_id),
+		deleted,
 	};
 	if (storedCopyRefusal(db, copy, options.peerDeviceId ?? null, duplicated, projectSpaces))
 		return null;
 	if (snapshotCopyCutoffRefuses(db, copy.scopeId, row.memory.id, importKey, options)) return null;
-	const deleted = Boolean(row.memory.deleted_at) || row.memory.active === 0;
 	const clock = [
 		Number(row.memory.rev ?? 0),
 		String(row.memory.updated_at ?? row.memory.created_at ?? new Date().toISOString()),
@@ -3121,6 +3122,16 @@ interface StoredMemoryCopy {
 	payload: Record<string, unknown>;
 	project: string | null;
 	scopeId: string | null;
+	/** From `sentAsDeletion`: the copy goes out without its content. */
+	deleted: boolean;
+}
+
+/**
+ * Whether a stored memory goes out as a deletion, which names it and carries none of its content.
+ * Any other row goes out whole, so the privacy check must follow this same answer.
+ */
+function sentAsDeletion(row: Pick<MemoryItemRow, "active" | "deleted_at">): boolean {
+	return Boolean(row.deleted_at) || row.active === 0;
 }
 
 type OutboundRefusal = { projectMoveHeld?: boolean } & Pick<FilterReplicationSkipped, "reason"> &
@@ -3130,6 +3141,9 @@ type OutboundRefusal = { projectMoveHeld?: boolean } & Pick<FilterReplicationSki
  * Why the peer may not read a stored copy now, by the copy's current visibility,
  * personal scope and Project, or null when it may. Snapshot pages and op content
  * use this one check.
+ *
+ * A private copy's content goes only through its author's personal Space, whatever
+ * other Spaces the peer is in, and only with a grant for that Space.
  */
 function storedCopyRefusal(
 	db: Database,
@@ -3141,9 +3155,12 @@ function storedCopyRefusal(
 	const scope = { scope_id: copy.scopeId };
 	if (storedCopyWithheld(copy, duplicated))
 		return { reason: "scope_filter", scope_id: copy.scopeId };
+	const outsidePersonalSpace =
+		!copy.deleted && privatePayloadOutsidePersonalScope(copy.scopeId, copy.payload);
 	if (
-		memoryPersonalScopeRequirement(scope, copy.payload).private &&
-		!peerCanSyncPrivateOpByPersonalScopeGrant(db, scope, copy.payload, peerDeviceId)
+		outsidePersonalSpace ||
+		(memoryPersonalScopeRequirement(scope, copy.payload).private &&
+			!peerCanSyncPrivateOpByPersonalScopeGrant(db, scope, copy.payload, peerDeviceId))
 	) {
 		const visibility = copy.payload.visibility;
 		return {
@@ -3425,12 +3442,13 @@ function outboundDecision(
 	}
 	if (!payload || !opCarriesMemoryContent(op, payload)) return { op };
 	const copy = currentCopyForOp(page, op);
-	if (!copy || copy.row.active === 0 || copy.row.deleted_at) return { refusal: scopeRefusal };
+	if (!copy || sentAsDeletion(copy.row)) return { refusal: scopeRefusal };
 	const readable = {
 		memoryId: copy.row.id,
 		payload: buildPayloadFromMemoryRow(copy.row) as unknown as Record<string, unknown>,
 		project: copy.sessionProject,
 		scopeId: cleanText(copy.row.scope_id),
+		deleted: false,
 	};
 	const refusal =
 		storedCopyRefusal(db, readable, peerDeviceId, page.duplicated, page.projectSpaces) ??
