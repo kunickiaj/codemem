@@ -34,7 +34,7 @@ function store(config: Record<string, unknown> = {}) {
 				publicKey,
 				JSON.stringify(addresses),
 			);
-	return { db, add, config };
+	return { db, add };
 }
 
 it("names each peer that direct sync can't reach as saved, and what to do", () => {
@@ -50,39 +50,20 @@ it("names each peer that direct sync can't reach as saved, and what to do", () =
 	promotePeerToNoiseRequired(s.db, "tls", "authenticated_exchange");
 	s.add("tls-older", CANONICAL_PUBLIC_KEY, ["https://older.example.test"]);
 
-	expect(directSyncPeerIssues(s.db, s.config)).toEqual([
+	expect(directSyncPeerIssues(s.db)).toEqual([
 		"peer keyless has no saved public key. Import its pairing payload again with `codemem sync pair --accept-file`.",
-		"peer older hasn't synced over an encrypted connection yet. If it runs an older codemem, update it. Until then, it can sync only through a relay.",
+		"peer older hasn't synced over an encrypted connection yet. Check that both devices run the latest codemem, then try `codemem sync once`.",
 		"peer pathed: Peer address http://10.0.0.4:7337/codemem has a path. codemem needs the address without a path, such as http://10.0.0.4:7337.",
 		"peer tls: Peer address https://peer.example.test uses https://, and this peer uses encrypted direct sync, which needs an http:// address. Save the peer's http:// address, or sync through the relay.",
-		"peer tls-older: Peer address https://older.example.test uses https://. Encrypted direct sync needs an http:// address. Save the peer's http:// address, or turn on sync_allow_legacy_plaintext.",
-		"peer tls-older hasn't synced over an encrypted connection yet. If it runs an older codemem, update it. Until then, it can sync only through a relay.",
+		"peer tls-older: Peer address https://older.example.test uses https://. Encrypted direct sync needs an http:// address. Save the peer's http:// address, or use a relay available to both devices.",
+		"peer tls-older hasn't synced over an encrypted connection yet. Check that both devices run the latest codemem, then try `codemem sync once`.",
 	]);
 });
 
-it("doesn't flag a peer without encrypted sync, or one at an https:// address, while plaintext fallback is on", () => {
+it("still flags a peer without encrypted sync, and one at an https:// address, with the retired setting on", () => {
 	const s = store({ sync_allow_legacy_plaintext: true });
 	s.add("older", CANONICAL_PUBLIC_KEY, ["http://10.0.0.5:7337"]);
 	s.add("tls", CANONICAL_PUBLIC_KEY, ["https://peer.example.test"]);
 
-	expect(directSyncPeerIssues(s.db, s.config)).toEqual([]);
-});
-
-it("names an https:// address of a peer that uses encrypted direct sync, even with fallback on", () => {
-	const s = store({ sync_allow_legacy_plaintext: true });
-	s.add("tls", CANONICAL_PUBLIC_KEY, ["https://peer.example.test"]);
-	promotePeerToNoiseRequired(s.db, "tls", "authenticated_exchange");
-
-	expect(directSyncPeerIssues(s.db, s.config)).toEqual([
-		"peer tls: Peer address https://peer.example.test uses https://, and this peer uses encrypted direct sync, which needs an http:// address. Save the peer's http:// address, or sync through the relay.",
-	]);
-});
-
-it("reads the fallback setting from the config doctor loaded, not the default config", () => {
-	// The default config leaves the fallback off. The config named with --config turns it on.
-	const s = store();
-	s.add("older", CANONICAL_PUBLIC_KEY, ["http://10.0.0.5:7337"]);
-	s.add("tls", CANONICAL_PUBLIC_KEY, ["https://peer.example.test"]);
-
-	expect(directSyncPeerIssues(s.db, { sync_allow_legacy_plaintext: true })).toEqual([]);
+	expect(directSyncPeerIssues(s.db)).toHaveLength(3);
 });

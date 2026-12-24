@@ -63,7 +63,7 @@ function connect(endpoint: DirectNoiseEndpoint, signal: AbortSignal): Promise<ne
 		const socket = net.connect({ host: endpoint.host, port: endpoint.port });
 		const fail = (error: Error) => {
 			socket.destroy();
-			// No reply at all is not a 404, so it never leads to plaintext.
+			// No reply at all is not a 404, so it says nothing about the peer's Noise support.
 			reject(new DirectNoiseUnreachable(error.message));
 		};
 		socket.once("connect", () => {
@@ -99,8 +99,8 @@ function readSwitch(socket: net.Socket, signal: AbortSignal): Promise<void> {
 		const onData = (chunk: Buffer) => settle(reader.push(chunk));
 		const onClose = () => settle(reader.close());
 		// A listener that never answers must not hold the socket past the exchange's deadline.
-		// No answer is no evidence about Noise, so it reads as unreachable: never plaintext,
-		// and the reachability pass may still try the relay.
+		// No answer is no evidence about Noise, so it reads as unreachable, and the
+		// reachability pass may still try the relay.
 		const onAbort = () =>
 			finish(new DirectNoiseUnreachable("the encrypted connection upgrade got no answer in time"));
 		if (signal.aborted) return onAbort();

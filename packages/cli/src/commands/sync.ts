@@ -523,7 +523,7 @@ doctorCmd.action(
 				issues.push("daemon error");
 			}
 			if (peers.length === 0) issues.push("no peers");
-			const transportIssues = directSyncPeerIssues(store.db, config);
+			const transportIssues = directSyncPeerIssues(store.db);
 			issues.push(...transportIssues);
 			if (!config.sync_enabled) issues.push("sync is disabled");
 			const coordinatorTransport = checkCoordinatorTransport(store.db, config, issues);

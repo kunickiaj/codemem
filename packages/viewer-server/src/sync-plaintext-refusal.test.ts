@@ -23,7 +23,6 @@ async function listener() {
 	}));
 	const app = createSyncApp({
 		storeFactory: f.storeFactory,
-		mode: { kind: "plain-direct", noiseActive: true },
 		syncRequestRateLimit: { limiter: { check } as unknown as InMemoryRequestRateLimiter },
 	});
 	const send = async (method: string, target: string, headers: Record<string, string>) => {

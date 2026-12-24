@@ -17,6 +17,12 @@ import {
 	TARGET,
 } from "./sync-channel-dispatch-test-fixtures.js";
 
+// The v2 auth test needs an ordinary listener that serves plaintext, so direct Noise is off.
+vi.mock("../../core/src/sync-transport-policy.js", async (original) => ({
+	...(await original<typeof import("../../core/src/sync-transport-policy.js")>()),
+	DIRECT_NOISE_ACTIVE: false,
+}));
+
 const cleanups: (() => void)[] = [];
 afterEach(() => {
 	for (const cleanup of cleanups.splice(0).reverse()) cleanup();
@@ -361,11 +367,7 @@ it.each(["missing", "throws"] as const)(
 			storeFactory: f.storeFactory,
 			mode: { kind: "relay", peerPin: reader },
 		});
-		// The ordinary listener serves plaintext, as sync_allow_legacy_plaintext allows.
-		const ordinaryApp = createSyncApp({
-			storeFactory: f.storeFactory,
-			mode: { kind: "plain-direct", allowLegacyPlaintext: true },
-		});
+		const ordinaryApp = createSyncApp({ storeFactory: f.storeFactory });
 		const clone = original.clone();
 		// Act
 		const denied = await channelApp.fetch(clone);

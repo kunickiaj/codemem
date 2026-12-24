@@ -252,8 +252,6 @@ export interface SyncPassOptions {
 	 * falls back to default rules only and prints a one-time warning.
 	 */
 	scanner?: SecretScanner;
-	/** @internal Direct Noise switches for tests. Production reads DIRECT_NOISE_ACTIVE. */
-	directNoise?: { active?: boolean; allowLegacy?: boolean };
 }
 
 // ---------------------------------------------------------------------------

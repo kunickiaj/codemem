@@ -11,6 +11,13 @@ import {
 	signedRequest,
 } from "./sync-channel-dispatch-test-fixtures.js";
 
+// The plain listener is the reference for each channel's answers, so it runs with
+// direct Noise off. In this build it refuses these requests.
+vi.mock("../../core/src/sync-transport-policy.js", async (original) => ({
+	...(await original<typeof import("../../core/src/sync-transport-policy.js")>()),
+	DIRECT_NOISE_ACTIVE: false,
+}));
+
 const cleanups: (() => void)[] = [];
 afterEach(() => {
 	for (const cleanup of cleanups.splice(0).reverse()) cleanup();
@@ -23,11 +30,7 @@ async function fixture() {
 	cleanups.push(f.cleanup);
 	const relay = createSyncChannelDispatcher({ storeFactory: f.storeFactory });
 	const noise = createSyncChannelDispatcher({ storeFactory: f.storeFactory, mode: "noise-direct" });
-	// The reference listener serves plaintext, as sync_allow_legacy_plaintext allows.
-	const plainApp = createSyncApp({
-		storeFactory: f.storeFactory,
-		mode: { kind: "plain-direct", allowLegacyPlaintext: true },
-	});
+	const plainApp = createSyncApp({ storeFactory: f.storeFactory });
 	const plain = async (dto: SyncChannelRequest) => {
 		const headers = new Headers(dto.headers);
 		for (const name of ["host", "content-length", "connection"]) headers.delete(name);
@@ -129,7 +132,7 @@ it("refuses a relay request whose channel proved another key", async () => {
 });
 
 it.each(["/v1/status", "/v1/snapshot"])(
-	"never tries bootstrap-grant auth for %s over a channel, unlike the plain listener's status",
+	"never tries bootstrap-grant auth for %s over a channel, unlike the plain listener",
 	async (target) => {
 		const f = await fixture();
 		const config = join(dirname(f.store.dbPath), "config.json");
@@ -161,7 +164,6 @@ it.each(["/v1/status", "/v1/snapshot"])(
 		expect(relay.status).toBe(401);
 		expect(noise.status).toBe(401);
 		expect(plain.status).toBe(401);
-		// With Noise on, the plain listener checks a grant only on status, which pins the worker.
-		expect(fetch.mock.calls.length > 0).toBe(target === "/v1/status");
+		expect(fetch).toHaveBeenCalled();
 	},
 );

@@ -27,7 +27,7 @@ function enrollment(role: string, deviceId: string, publicKey: string) {
 }
 
 /** A seed that does not know the worker yet, and a coordinator that vouches for its grant. */
-async function seed(noiseActive: boolean) {
+async function seed() {
 	const f = await channelStore();
 	cleanups.push(f.cleanup);
 	f.store.db.prepare("DELETE FROM sync_peers WHERE peer_device_id = ?").run(f.peerDeviceId);
@@ -61,10 +61,7 @@ async function seed(noiseActive: boolean) {
 			throw new Error(`unexpected ${String(input)}`);
 		return new Response(JSON.stringify(receipt), { status: 200 });
 	});
-	const app = createSyncApp({
-		storeFactory: f.storeFactory,
-		mode: { kind: "plain-direct", noiseActive },
-	});
+	const app = createSyncApp({ storeFactory: f.storeFactory });
 	const read = async (target: string, auth: { grant: boolean } = { grant: true }) => {
 		const url = `${ORIGIN}${target}`;
 		const headers = buildDirectPeerAuthHeaders({
@@ -83,7 +80,7 @@ async function seed(noiseActive: boolean) {
 }
 
 it("answers a marked grant status with the pin only, and pins the worker", async () => {
-	const s = await seed(true);
+	const s = await seed();
 
 	const { status, body } = await s.read("/v1/status?transport=noise1");
 
@@ -101,9 +98,13 @@ it("answers a marked grant status with the pin only, and pins the worker", async
 	).toBe(s.peerPublicKey);
 });
 
-it("refuses an unmarked grant status from a worker known to speak Noise once Noise is on", async () => {
-	const on = await seed(true);
-	promotePeerToNoiseRequired(on.store.db, on.peerDeviceId, "transport_statement");
+it.each([
+	["a worker known to speak Noise", true],
+	["any other worker, even with the retired plaintext setting on", false],
+])("refuses an unmarked grant status from %s", async (_label, promoted) => {
+	vi.stubEnv("CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT", "1");
+	const on = await seed();
+	if (promoted) promotePeerToNoiseRequired(on.store.db, on.peerDeviceId, "transport_statement");
 	const refused = await on.read("/v1/status");
 	expect(refused).toEqual({ status: 401, body: { error: "unauthorized" } });
 	// The grant verified, but the refusal came before its nonce or pin was recorded.
@@ -117,16 +118,8 @@ it("refuses an unmarked grant status from a worker known to speak Noise once Noi
 	).toBe(0);
 });
 
-it("keeps today's full grant status while Noise is off, even for such a worker", async () => {
-	const off = await seed(false);
-	promotePeerToNoiseRequired(off.store.db, off.peerDeviceId, "transport_statement");
-	const served = await off.read("/v1/status");
-	expect(served.status).toBe(200);
-	expect(served.body).toHaveProperty("sync_reset");
-});
-
 it("does not accept a grant on snapshots once Noise is on", async () => {
-	const s = await seed(true);
+	const s = await seed();
 
 	const { status } = await s.read("/v1/snapshot?generation=1&snapshot_id=x&limit=1");
 
@@ -141,7 +134,7 @@ const pinOnly = (s: Awaited<ReturnType<typeof seed>>) => ({
 });
 
 it("answers a pinned worker's marked retry with the pin only, with or without the grant", async () => {
-	const s = await seed(true);
+	const s = await seed();
 	expect((await s.read("/v1/status?transport=noise1")).status).toBe(200);
 
 	const signedOnly = await s.read("/v1/status?transport=noise1", { grant: false });
@@ -152,7 +145,7 @@ it("answers a pinned worker's marked retry with the pin only, with or without th
 });
 
 it("refuses a pinned noise_required worker's signed plaintext reads once Noise is on", async () => {
-	const s = await seed(true);
+	const s = await seed();
 	expect((await s.read("/v1/status?transport=noise1")).status).toBe(200);
 	promotePeerToNoiseRequired(s.store.db, s.peerDeviceId, "authenticated_exchange");
 
@@ -163,17 +156,4 @@ it("refuses a pinned noise_required worker's signed plaintext reads once Noise i
 
 	expect(status).toEqual({ status: 401, body: { error: "unauthorized" } });
 	expect(snapshot).toEqual({ status: 401, body: { error: "unauthorized" } });
-});
-
-it("treats the marker as an ordinary status and serves required workers while Noise is off", async () => {
-	const s = await seed(false);
-	const marked = await s.read("/v1/status?transport=noise1");
-	promotePeerToNoiseRequired(s.store.db, s.peerDeviceId, "authenticated_exchange");
-	const unmarked = await s.read("/v1/status", { grant: false });
-
-	expect(marked.status).toBe(200);
-	expect(marked.body).not.toHaveProperty("transport");
-	expect(marked.body).toHaveProperty("sync_reset");
-	expect(unmarked.status).toBe(200);
-	expect(Object.keys(marked.body).sort()).toEqual(Object.keys(unmarked.body).sort());
 });

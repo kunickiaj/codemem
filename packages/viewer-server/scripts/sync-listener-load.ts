@@ -82,8 +82,7 @@ function prepare(root: string, count: number) {
 		db.prepare(
 			"INSERT INTO sync_peers(peer_device_id, pinned_fingerprint, public_key, created_at) VALUES (?, ?, ?, '2026-01-01T00:00:00Z')",
 		).run(seedId, fingerprintPublicKey(seedKey), seedKey);
-		// Every peer has synced over Noise before, so a refused upgrade fails instead of
-		// falling back to plaintext, as it will for activated peers.
+		// Every peer has synced over Noise before, as an established pairing has.
 		promotePeerToNoiseRequired(db, seedId, "authenticated_exchange");
 		db.close();
 		pin.run(peerId, fingerprintPublicKey(peerKey), peerKey);
@@ -108,7 +107,6 @@ async function runSeed(root: string, limits: Limits): Promise<void> {
 	const storeFactory = () => store;
 	const app = createSyncApp({
 		storeFactory,
-		mode: { kind: "plain-direct", noiseActive: true },
 		syncRequestRateLimit: { limiter },
 	});
 	const createServer = createGuardedSyncServer({
@@ -163,7 +161,6 @@ async function timedSync(peer: Peer, seedId: string, address: string) {
 	const result = await syncOnce(peer.db, seedId, [address], {
 		keysDir: peer.keysDir,
 		dbPath: peer.dbPath,
-		directNoise: { active: true },
 	}).catch((error: unknown) => ({ ok: false, error: String(error) }));
 	return { ms: performance.now() - started, ok: result.ok, error: result.ok ? null : result.error };
 }
@@ -180,7 +177,6 @@ async function floodWorker(peer: Peer, seedId: string, address: string) {
 		localDeviceId: peer.deviceId,
 		keysDir: peer.keysDir,
 		dbPath: peer.dbPath,
-		active: true,
 	});
 	const url = `http://${address}/v1/status`;
 	while (!stop.requested) {

@@ -4,8 +4,7 @@ import { recordOpCopy } from "../../core/src/memory-copy-provenance.js";
 import { syncScopedChannelOnce } from "../../core/src/sync-channel-pass.js";
 import { getSyncChannelProgress } from "../../core/src/sync-channel-progress.js";
 import { getReplicationCursor, setReplicationCursor } from "../../core/src/sync-replication.js";
-import { createSyncApp } from "./sync-app.js";
-import { createSyncChannelDispatcher, type SyncChannelRequest } from "./sync-channel-dispatch.js";
+import { createSyncChannelDispatcher } from "./sync-channel-dispatch.js";
 import {
 	channelStore,
 	json,
@@ -77,7 +76,7 @@ it("refuses an oversized op by name and keeps the inbound cursor where it was", 
 	expect(memoryTitles(f)).not.toContain("z-big-memory");
 });
 
-it("names the op in a channel's 409 while the plain listener still sends it", async () => {
+it("names the op in a channel's 409", async () => {
 	const f = await channelStore();
 	cleanups.push(f.cleanup);
 	// An op the server device authored, which the peer is allowed to pull.
@@ -93,18 +92,6 @@ it("names the op in a channel's 409 while the plain listener still sends it", as
 		.get(op.entity_id) as number;
 	recordOpCopy(f.store.db, op.op_id, memoryId);
 	const options = { storeFactory: f.storeFactory, maxEntryBytes: LIMIT };
-	// The plain listener serves this peer in plaintext only with fallback on.
-	const plainApp = createSyncApp({
-		storeFactory: f.storeFactory,
-		mode: { kind: "plain-direct", allowLegacyPlaintext: true },
-	});
-	const plain = async (dto: SyncChannelRequest) => {
-		const headers = new Headers(dto.headers);
-		for (const name of ["host", "content-length", "connection"]) headers.delete(name);
-		const response = await plainApp.fetch(new Request(dto.url, { headers }));
-		return { status: response.status, bodyBytes: new Uint8Array(await response.arrayBuffer()) };
-	};
-
 	for (const mode of ["relay", "noise-direct"] as const) {
 		const dispatch = createSyncChannelDispatcher({ ...options, mode });
 		const response = await dispatch({ ...signedRequest(f), peerDeviceId: f.peerDeviceId });
@@ -118,11 +105,6 @@ it("names the op in a channel's 409 while the plain listener still sends it", as
 		});
 		expect(json(response)).not.toHaveProperty("next_cursor");
 	}
-	const direct = await plain(signedRequest(f));
-	expect(direct.status).toBe(200);
-	expect((json(direct) as { ops: { op_id: string }[] }).ops.map((o) => o.op_id)).toEqual([
-		"big-op",
-	]);
 });
 
 /** A peer whose pull reply claims a size refusal but carries its own text. */

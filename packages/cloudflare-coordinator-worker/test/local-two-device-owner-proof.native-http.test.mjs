@@ -8,7 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { readD1Migrations } from "@cloudflare/vitest-plugin";
-import { ownerHttpRequest } from "./owner-handoff-fixture.mjs";
+import { ownerHttpRequest, plaintextSyncWire } from "./owner-handoff-fixture.mjs";
 
 const require = createRequire(new URL("../package.json", import.meta.url));
 const coreRequire = createRequire(new URL("../../core/package.json", import.meta.url));
@@ -62,7 +62,7 @@ export { loadReplicationOpsSince, filterReplicationOpsForSyncWithStatus, applyRe
 			"process.env.CODEMEM_EMBEDDING_DISABLED": '"1"',
 			"process.env.CODEMEM_SYNC_KEY_STORE": '"file"',
 		},
-		plugins: [{
+		plugins: [plaintextSyncWire, {
 			name: "fixture-only-dependencies",
 			setup(builder) {
 				// Only terminal interaction is replaced. CLI config/local evidence, backend
@@ -424,11 +424,7 @@ function replicate(f, ops) {
 }
 
 async function syncServer(f) {
-	// These fixtures check the plaintext sync wire, so both sides run it with direct Noise off.
-	const app = f.h.createSyncApp({
-		storeFactory: () => f.b.store,
-		mode: { kind: "plain-direct", noiseActive: false },
-	});
+	const app = f.h.createSyncApp({ storeFactory: () => f.b.store });
 	const requests = [];
 	let url;
 	const server = createServer(async (incoming, response) => {
@@ -865,7 +861,7 @@ async function scopedCaptureAcceptance(f) {
 	// Arrange/Act: owner enrollment alone cannot authenticate signed A-to-B HTTP sync.
 	const server = await syncServer(f);
 	const denied = await f.h.syncOnce(f.a.store.db, f.b.deviceId, [server.url], {
-		keysDir: f.a.keysDir, scanner: f.a.store.scanner, directNoise: { active: false },
+		keysDir: f.a.keysDir, scanner: f.a.store.scanner,
 	});
 	// syncOnce refuses a missing local pin; separately prove the receiver denies signed HTTP.
 	const statusUrl = `${server.url}/v1/status`;
@@ -894,7 +890,7 @@ async function scopedCaptureAcceptance(f) {
 	f.b.store.db.prepare("UPDATE scope_memberships SET status='active' WHERE device_id=?").run(f.b.deviceId);
 	await assert.rejects(globalThis.fetch("https://example.test/not-owned"), /External network forbidden/);
 	const result = await f.h.syncOnce(f.a.store.db, f.b.deviceId, [server.url], {
-		keysDir: f.a.keysDir, scanner: f.a.store.scanner, directNoise: { active: false },
+		keysDir: f.a.keysDir, scanner: f.a.store.scanner,
 	});
 	// Assert: portable fields survive; local session context never crosses the replication wire.
 	assert.equal(result.ok, true, JSON.stringify(result));

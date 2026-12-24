@@ -3,9 +3,9 @@ import { dirname, join } from "node:path";
 import { buildDirectPeerAuthHeaders } from "@codemem/core";
 import { DIRECT_NOISE_ACTIVE } from "@codemem/core/internal/relay-runtime";
 import { afterEach, expect, it, vi } from "vitest";
-import { legacyPlaintextAllowed } from "../../core/src/sync-peer-transport.js";
 import { createSyncApp } from "./sync-app.js";
 import { channelStore, nonceCount, ORIGIN } from "./sync-channel-dispatch-test-fixtures.js";
+import type { SyncServerMode } from "./sync-server-mode.js";
 
 const cleanups: (() => unknown)[] = [];
 afterEach(() => {
@@ -14,60 +14,55 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 });
 
-/** A plain listener with this build's defaults, and a known peer that hasn't used Noise. */
-async function listener(config: Record<string, unknown> = {}) {
+type Retired = { env?: string; config?: Record<string, unknown>; mode?: object };
+
+/** A plain listener with a retired fallback set, and a known peer that hasn't used Noise. */
+async function listener({ env, config = {}, mode }: Retired) {
 	const f = await channelStore();
 	cleanups.push(f.cleanup);
 	const configPath = join(dirname(f.peerKeysDir), "config.json");
 	writeFileSync(configPath, JSON.stringify(config));
 	vi.stubEnv("CODEMEM_CONFIG", configPath);
-	vi.stubEnv("CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT", undefined);
-	const app = createSyncApp({ storeFactory: f.storeFactory });
-	const status = async () => {
-		const url = `${ORIGIN}/v1/status`;
+	vi.stubEnv("CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT", env);
+	const app = createSyncApp({
+		storeFactory: f.storeFactory,
+		mode: mode && ({ kind: "plain-direct", ...mode } as SyncServerMode),
+	});
+	const send = async (method: string, target: string) => {
+		const url = `${ORIGIN}${target}`;
 		const headers = buildDirectPeerAuthHeaders({
 			deviceId: f.peerDeviceId,
 			recipientId: f.localDeviceId,
-			method: "GET",
+			method,
 			url,
 			bodyBytes: Buffer.alloc(0),
 			keysDir: f.peerKeysDir,
 		});
-		const response = await app.fetch(new Request(url, { headers }));
+		const response = await app.fetch(new Request(url, { method, headers }));
 		return response.status;
 	};
-	return { ...f, status };
+	return { ...f, send };
 }
 
-it("turns direct Noise on and plaintext fallback off by default", () => {
-	vi.stubEnv("CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT", undefined);
-	vi.stubEnv("CODEMEM_CONFIG", join(dirname(new URL(import.meta.url).pathname), "missing.json"));
+it("turns direct Noise on by default", () => {
 	expect(DIRECT_NOISE_ACTIVE).toBe(true);
-	expect(legacyPlaintextAllowed()).toBe(false);
 });
 
-it("reads sync_allow_legacy_plaintext from the config and the environment", async () => {
-	const f = await channelStore();
-	cleanups.push(f.cleanup);
-	const configPath = join(dirname(f.peerKeysDir), "config.json");
-	writeFileSync(configPath, JSON.stringify({ sync_allow_legacy_plaintext: true }));
-	vi.stubEnv("CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT", undefined);
-	vi.stubEnv("CODEMEM_CONFIG", configPath);
-	expect(legacyPlaintextAllowed()).toBe(true);
+it.each<[string, Retired]>([
+	["nothing is set", {}],
+	["the retired environment variable is on", { env: "1" }],
+	["the retired config setting is on", { config: { sync_allow_legacy_plaintext: true } }],
+	["a caller passes allowLegacyPlaintext", { mode: { allowLegacyPlaintext: true } }],
+	["a caller passes noiseActive: false", { mode: { noiseActive: false } }],
+])(
+	"serves no plaintext sync to a device that hasn't used Noise, when %s",
+	async (_label, retired) => {
+		const l = await listener(retired);
 
-	vi.stubEnv("CODEMEM_SYNC_ALLOW_LEGACY_PLAINTEXT", "0");
-	expect(legacyPlaintextAllowed()).toBe(false);
-});
-
-it("serves no plaintext sync to a device that hasn't used Noise, by default", async () => {
-	const l = await listener();
-
-	expect(await l.status()).toBe(401);
-	expect(nonceCount(l)).toBe(0);
-});
-
-it("serves plaintext sync to such a device when sync_allow_legacy_plaintext is on", async () => {
-	const l = await listener({ sync_allow_legacy_plaintext: true });
-
-	expect(await l.status()).toBe(200);
-});
+		expect(await l.send("GET", "/v1/status")).toBe(401);
+		expect(await l.send("GET", "/v1/ops")).toBe(401);
+		expect(await l.send("GET", "/v1/snapshot?generation=1&snapshot_id=x&limit=1")).toBe(401);
+		expect(await l.send("POST", "/v1/ops")).toBe(401);
+		expect(nonceCount(l)).toBe(0);
+	},
+);
