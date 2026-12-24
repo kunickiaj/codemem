@@ -5,6 +5,7 @@
 ### Changed
 
 - You can no longer change the Space assigned to a Project's folders. This includes giving the Project its first Space, keeping it local-only and removing the assignment. Codemem can't confirm that the same devices would keep receiving the Project's memories, so it refuses before it saves anything. In **Projects**, **Space change unavailable…** explains this. Existing assignments keep working. **Choose Space** is a separate control for the coordinator's record of a Project, and it works as before.
+- With a coordinator, **Feed** refuses to correct a shared memory in a Space when no Project record on this device matches it, and saves nothing. A coordinator admin can choose the Project's Space and approve the memory's recorded Git remote from the **Space** column in **Projects**. An older memory with no recorded Git remote can't match a record, so you can't correct it while it is shared. You can still correct private memories.
 
 ### Fixed
 

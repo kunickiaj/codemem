@@ -185,6 +185,18 @@ export function copySendRefusal(
 }
 
 /**
+ * Whether the records this device holds put a stored copy in its Space, whether or not the latest
+ * lookup confirmed them. Always true where the records don't apply, as in Local only.
+ */
+export function recordsMatchCopy(
+	db: Database,
+	rules: ProjectSpaceRules | null,
+	copy: { memoryId: number; scopeId: string | null },
+): boolean {
+	return copySendRefusal(db, rules && { ...rules, confirmed: true }, copy) === null;
+}
+
+/**
  * A copy this device wrote, the same rule the removal notices use to keep this device's own
  * copies. One captured before enrollment keeps the origin `local` or none, but a peer's copy can
  * carry those too, so an unattributed origin counts only with local evidence: the copy was created

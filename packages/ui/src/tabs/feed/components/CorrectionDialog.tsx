@@ -5,6 +5,7 @@ import { TextArea } from "../../../components/primitives/text-area";
 import {
 	CorrectionError,
 	type MemoryCorrection,
+	NO_MATCHING_PROJECT_RECORD,
 	requestMemoryCorrection,
 } from "../../../lib/api/memories";
 import { formatDate } from "../../../lib/format";
@@ -195,6 +196,31 @@ function Review({ edit }: { edit: ReturnType<typeof useDraft> }) {
 	);
 }
 
+function DraftStep({
+	memory,
+	edit,
+	review,
+}: {
+	memory: MemoryCorrection;
+	edit: ReturnType<typeof useDraft>;
+	review: boolean;
+}) {
+	if (review) return <Review edit={edit} />;
+	const refused = memory.audience?.needsProjectConfirmation;
+	return (
+		<>
+			{refused && (
+				// Takes the focus the editor would get when the dialog opens.
+				<div role="alert" tabIndex={-1}>
+					{NO_MATCHING_PROJECT_RECORD}
+				</div>
+			)}
+			{!refused && <Editor body={memory.body} edit={edit} />}
+			<History history={memory.history} />
+		</>
+	);
+}
+
 export function CorrectionDialog(props: Props) {
 	const edit = useDraft(props.memory.body);
 	const [review, setReview] = useState(false);
@@ -229,7 +255,7 @@ export function CorrectionDialog(props: Props) {
 			ariaDescribedby="correctionMemory"
 			onOpenAutoFocus={(event) => {
 				event.preventDefault();
-				content.current?.querySelector("textarea")?.focus();
+				content.current?.querySelector<HTMLElement>("textarea, [tabindex]")?.focus();
 			}}
 			onCloseAutoFocus={(event) => {
 				event.preventDefault();
@@ -259,8 +285,7 @@ export function CorrectionDialog(props: Props) {
 							</strong>
 						</div>
 					</div>
-					{review ? <Review edit={edit} /> : <Editor body={props.memory.body} edit={edit} />}
-					{!review && <History history={props.memory.history} />}
+					<DraftStep memory={props.memory} edit={edit} review={review} />
 					{error && <div role="alert">{error}</div>}
 				</div>
 				<div className="modal-footer">

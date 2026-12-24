@@ -200,6 +200,54 @@ it("blocks invalid replacements and keeps private drafts on conflict without dis
 	await vi.waitFor(() => expect(document.activeElement).toBe(mount.querySelector("button")));
 });
 
+/** The refusal gives the admin's steps, then the user's, and says when they may not be enough. */
+function expectRefusalExplained() {
+	const text = document.querySelector('[role="alert"]')?.textContent;
+	expect(text).toContain("no Project record on this device matches it");
+	expect(text).toContain(
+		"In Projects, a coordinator admin can select the Project’s entry in the Space column to open Choose Space, choose the intended Space, and approve the memory’s recorded Git remote if appropriate.",
+	);
+	expect(text).toContain("Then sync this device, reopen the memory and try again.");
+	expect(text).toContain("If the memory has no recorded Git remote, you may not be able to");
+}
+
+it("explains a preview without a matching Project record instead of offering the editor", async () => {
+	const audience = { ...memory.audience, held: true, needsProjectConfirmation: true };
+	request.mockResolvedValueOnce(Response.json({ ...memory, audience }));
+	openActionMenu(mount);
+	await vi.waitFor(() => expect(button("Correct memory…")).toBeDefined());
+	act(() => button("Correct memory…").click());
+	await vi.waitFor(expectRefusalExplained);
+	expect(document.querySelector("textarea")).toBeNull();
+	expect(button("Review correction").disabled).toBe(true);
+	expect(document.querySelector("details")?.textContent).toContain("one hour");
+	expect(document.activeElement).toBe(document.querySelector('[role="alert"]'));
+	act(() => button("Cancel").click());
+	expect(document.querySelector('[role="dialog"]')).toBeNull();
+	expect(request).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the draft and explains a save refused without a matching Project record", async () => {
+	await open();
+	selectText();
+	replace("two days");
+	act(() => button("Review correction").click());
+	request.mockResolvedValueOnce(
+		Response.json(
+			{ code: "project_confirmation_required", error: "server detail" },
+			{ status: 409 },
+		),
+	);
+	act(() => button("Save correction").click());
+	await vi.waitFor(expectRefusalExplained);
+	expect(document.body.textContent).not.toContain("server detail");
+	expect(onSaved).not.toHaveBeenCalled();
+	act(() => button("Back").click());
+	expect(document.querySelector<HTMLTextAreaElement>("#correctionReplacement").value).toBe(
+		"two days",
+	);
+});
+
 it("prevents a result over the body limit and disables review when selection collapses", async () => {
 	request.mockResolvedValueOnce(Response.json({ ...memory, body: body.padEnd(65536, ".") }));
 	openActionMenu(mount);

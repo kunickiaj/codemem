@@ -273,7 +273,9 @@ The Feed shows captured memories in the same order used when packing context: th
 
 For a memory you own and created on this device, choose **Correct memory…** in the card menu. Check the revision and audience, select the passage, enter the replacement, then choose **Review correction**. Correction history stays on this device. A private memory stays private. Its corrected text follows the same rules as the original, including any existing personal Space grants.
 
-For shared memories, the dialog shows potential recipients in the Space or direct pairings for the session’s project. A count does not confirm delivery. **Sync is on hold** means the current project records or device state prevent sending. You can still save locally. Saving grants no new access.
+For shared memories, the dialog shows potential recipients in the Space or direct pairings for the session’s project. A count does not confirm delivery. **Sync is on hold** means the current project records or device state prevent sending. You can still save locally, unless no Project record on this device matches the memory. Saving grants no new access.
+
+With a coordinator, codemem refuses to correct a shared memory in a Space when no Project record on this device matches it, and saves nothing. In **Projects**, a coordinator admin can select the Project's entry in the **Space** column to open **Choose Space**, choose the intended Space, and approve the memory's recorded Git remote if appropriate. After the admin confirms the change, sync this device, reopen the memory and try again. An older memory with no recorded Git remote can't match a record, so you can't correct it while it is shared. You can still correct private memories and forget shared ones.
 
 If the revision or audience changes before you save, reopen the memory and review it again. If Space membership is out of date, refresh sync first.
 
