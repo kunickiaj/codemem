@@ -526,10 +526,10 @@ describe("Devices direct sync refusals", () => {
 		// Assert
 		const row = document.getElementById("device-identity-card-device-address-fingerprint-secret");
 		expect(row?.querySelector(".devices-table-device .sync-health-state")?.textContent).toContain(
-			"Sync: Needs update",
+			"Sync: Encrypted sync failed",
 		);
 		expect(row?.querySelector(".device-sync-refusal")?.textContent).toBe(
-			"The other device doesn't offer encrypted sync, so this device won't sync with it directly. Update codemem on the other device. Until then, it can sync only through a relay.",
+			"The devices couldn't open an encrypted connection. Check that both devices run the latest codemem. If they do, check the saved address and network connection.",
 		);
 	});
 

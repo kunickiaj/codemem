@@ -47,10 +47,14 @@ Key rotation requires explicit trusted re-enrollment and pin review, then closes
 Both roles pass the same `prologueBytes` value:
 
 ```text
-ASCII("codemem-peer-stream/1") || 0x00 || transportLabel[1] || sessionId[16]
+ASCII("codemem-peer-stream/2") || 0x00 || transportLabel[1] || sessionId[16]
 ```
 
-The caller supplies a raw 16-byte random `sessionId`. For relay transport, `transportLabel` is `0x01` and the ID is the admitted route's session ID. A future encrypted direct transport uses label `0x02`: its initiator generates the ID and sends it in that transport's bounded setup message, and the responder uses the same value. The setup also identifies the claimed initiator so the responder can select an existing local pin. Setup fields are untrusted until Noise validates the expected peer and identical prologue. That future direct transport needs no relay or coordinator API. Its wire setup, protection against XX identity disclosure, and activation remain separate work, and current direct sync is unchanged.
+The caller supplies a raw 16-byte random `sessionId`. For relay transport, `transportLabel` is `0x01` and the ID is the admitted route's session ID.
+
+Direct sync uses label `0x02`. The initiator signs `GET /v2/noise?session=<32 hex>&opening=<64 hex>` with the session ID and the digest of its first Noise message. The responder checks the signature against the saved key before upgrading the connection. Both peers must complete the version 2 handshake on each connection before exchanging sync requests.
+
+A worker with a bootstrap grant uses a separate signed `GET /v2/bootstrap-pin` request before opening its first encrypted connection. The plaintext response contains only the device ID and fingerprint. The worker requests status over the encrypted connection.
 
 Coordinator-assisted WebRTC traversal uses label `0x03`. Its source generates a fresh 16-byte session ID and binds it with the exact held Noise Message A digest in PREPARE. The target uses the session ID from its checked packet chain. Label `0x02` remains reserved for coordinator-free encrypted direct setup. Accepting label `0x03` in the prologue codec does not activate a traversal transport or replace either endpoint's coordinator checks.
 

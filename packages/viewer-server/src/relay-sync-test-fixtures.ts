@@ -50,18 +50,25 @@ export async function relaySyncFixture(relayOptions: RelayClientTestOptions = {}
 	relaySyncCleanups.push(() => relay.dispose());
 	const dispatch = createSyncChannelDispatcher({ storeFactory: remote.storeFactory });
 	const control = { interruptPost: false };
-	const target = relay.client("target", {
-		onInbound: async (_connection, context) =>
-			context.serve({
-				origin: ORIGIN,
-				dispatch: async (request) => {
-					vi.stubEnv("CODEMEM_KEYS_DIR", serverKeys);
-					const response = await dispatch(request);
-					if (control.interruptPost && request.method === "POST") await source.close();
-					return response;
-				},
-			}),
-	});
+	/** The serving device's relay client. `create` can come from an earlier version's modules. */
+	const openTarget = (create?: Parameters<typeof relay.client>[2]) =>
+		relay.client(
+			"target",
+			{
+				onInbound: async (_connection, context) =>
+					context.serve({
+						origin: ORIGIN,
+						dispatch: async (request) => {
+							vi.stubEnv("CODEMEM_KEYS_DIR", serverKeys);
+							const response = await dispatch(request);
+							if (control.interruptPost && request.method === "POST") await source.close();
+							return response;
+						},
+					}),
+			},
+			create,
+		);
+	const target = openTarget();
 	const source = relay.client("source");
 	const original = source.factory(remote.localDeviceId, remote.localPublicKey);
 	const factory = {
@@ -69,7 +76,7 @@ export async function relaySyncFixture(relayOptions: RelayClientTestOptions = {}
 		failureReason: original.failureReason,
 	};
 	const options = { ...stores.options, factory };
-	return { ...stores, relay, source, target, options, factory, control };
+	return { ...stores, relay, source, target, openTarget, options, factory, control };
 }
 
 export type RelaySyncFixture = Awaited<ReturnType<typeof relaySyncFixture>>;
