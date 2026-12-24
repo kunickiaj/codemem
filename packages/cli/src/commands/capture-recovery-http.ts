@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
 	arePromptTransportProtocolRangesCompatible,
 	type buildViewerIdentityTarget,
+	namesStore,
 	normalizePromptTransportProtocolRange,
 	PROMPT_TRANSPORT_PROTOCOL_RANGE,
 } from "@codemem/core";
@@ -40,7 +41,7 @@ export function validateRetryProfile(profile: unknown, target: RetryTarget): voi
 	) {
 		throw new RetryError("profile_invalid", "The current viewer profile is incompatible.");
 	}
-	if (profile.db_path !== target.db_path) {
+	if (!namesStore(profile.db_path, target.db_path)) {
 		throw new RetryError("target_mismatch", "The viewer does not serve the selected database.");
 	}
 	if (!isDeepStrictEqual(profile.identity_target, target.identity_target)) {

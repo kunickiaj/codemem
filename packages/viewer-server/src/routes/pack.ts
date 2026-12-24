@@ -20,6 +20,7 @@ import {
 	recordAutomaticRecall,
 	recordPromptPackArtifacts,
 	recordPromptPackTerminal,
+	reportedDbPath,
 	resolveProjectRecallFilter,
 	tryUpdateRetrievalDelivery,
 	withShortPackWriteWait,
@@ -571,7 +572,7 @@ function handleProfileRequest(c: Context, getStore: StoreFactory, options: PackO
 			service: "codemem-viewer",
 			protocol_version: PROMPT_TRANSPORT_PROTOCOL_RANGE.protocolVersion,
 			min_supported_protocol_version: PROMPT_TRANSPORT_PROTOCOL_RANGE.minSupportedProtocolVersion,
-			db_path: resolvePath(store.dbPath),
+			db_path: resolvePath(reportedDbPath(store.dbPath)),
 			identity_target: currentIdentityTarget(),
 			// Optional routes this viewer serves. Clients treat a missing entry
 			// (including older viewers that omit the field) as unsupported.

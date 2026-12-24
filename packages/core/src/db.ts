@@ -1,8 +1,8 @@
 /**
  * Database connection and schema primitives for the codemem store.
  *
- * Owns the `connect()` helper (pragmas, WAL mode, sqlite-vec loading, legacy
- * path migration) and the schema-version introspection helpers
+ * Owns the `connect()` helper (pragmas, WAL mode, sqlite-vec loading, finding
+ * the store) and the schema-version introspection helpers
  * (`getSchemaVersion`, `assertSchemaReady`, `ensureAdditiveSchemaCompatibility`,
  * `ensurePlannerStats`). Schema bootstrap DDL lives in `schema-bootstrap.ts`;
  * `connect()` now enforces the fresh-database bootstrap invariant.
@@ -16,13 +16,13 @@ import {
 	mkdirSync,
 	openSync,
 	readdirSync,
-	renameSync,
+	type Stats,
 	statSync,
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import type { Database as DatabaseType } from "better-sqlite3";
 import { ensureCoordinatorHistorySchema } from "./coordinator-history.js";
 import {
@@ -161,14 +161,16 @@ export const DEFAULT_DB_PATH = join(homedir(), ".codemem", "mem.sqlite");
 /**
  * Resolve the database path from explicit arg → CODEMEM_DB env → default.
  * All TS entry points should use this instead of hardcoding fallback logic.
+ * It returns where the store is, which for the default can be an older install's location.
  */
 export function resolveDbPath(explicit?: string): string {
-	const path = resolveDbPathUnchecked(explicit);
+	const path = requestedDbPath(explicit);
 	assertNotRealCodememPath(path, "store");
-	return path;
+	return locateStore(path);
 }
 
-function resolveDbPathUnchecked(explicit?: string): string {
+/** Like {@link resolveDbPath}, but the path as it was asked for, even when an older store is used. */
+export function requestedDbPath(explicit?: string): string {
 	if (explicit) return expandUserPath(explicit);
 	const envPath = process.env.CODEMEM_DB;
 	if (envPath) return expandUserPath(envPath);
@@ -181,73 +183,78 @@ const LEGACY_DB_PATHS = [
 	join(homedir(), ".opencode-mem.sqlite"),
 ];
 
-/** WAL sidecar extensions for a SQLite database file. */
-const SIDECAR_EXTENSIONS = ["-wal", "-shm"];
+/** A relative path can name the default store too, such as `CODEMEM_DB=.codemem/mem.sqlite`. */
+const isDefaultPath = (path: string) => resolve(path) === DEFAULT_DB_PATH;
 
-/**
- * Move a file and its WAL sidecars to a new location.
- * Falls back to copy+delete if rename fails (cross-device).
- */
-function moveWithSidecars(src: string, dst: string): void {
-	mkdirSync(dirname(dst), { recursive: true });
-	const pairs: [string, string][] = [
-		[src, dst],
-		...SIDECAR_EXTENSIONS.map((ext): [string, string] => [src + ext, dst + ext]),
-	];
-	for (const [srcPath, dstPath] of pairs) {
-		if (!existsSync(srcPath)) continue;
-		try {
-			renameSync(srcPath, dstPath);
-		} catch {
-			try {
-				copyFileSync(srcPath, dstPath);
-				try {
-					unlinkSync(srcPath);
-				} catch {
-					// Best effort — original left in place
-				}
-			} catch (copyErr) {
-				// TOCTOU: source vanished between existsSync and copy (concurrent migration).
-				// If target now exists, another process already migrated — that's fine.
-				if (existsSync(dstPath)) continue;
-				throw copyErr;
-			}
-		}
+/** The older stores that this process has found, which it must not create again. */
+const foundOlderStores = new Set<string>();
+
+function olderStorePath(): string | undefined {
+	const path = LEGACY_DB_PATHS.find((candidate) => existsSync(candidate));
+	if (path) foundOlderStores.add(path);
+	return path;
+}
+
+/** What is at the path, without following a link. Null when that can't be told. */
+function entryAt(path: string): Stats | undefined | null {
+	try {
+		return lstatSync(path, { throwIfNoEntry: false });
+	} catch {
+		return null;
 	}
 }
 
 /**
- * Migrate legacy database paths to the current default location.
- *
- * Only runs when dbPath is the DEFAULT_DB_PATH and doesn't already exist.
- * Matches Python's migrate_legacy_default_db in db.py.
+ * Where the store for dbPath is. An older install's store stands in for the default one when
+ * nothing is there, and is used where it is: moving it could split it from a process of an
+ * earlier release that has it open. A current store that can't be read must fail to open, because
+ * showing an older store instead would hide the problem.
  */
-export function migrateLegacyDbPath(dbPath: string): void {
-	if (dbPath !== DEFAULT_DB_PATH) return;
-	if (existsSync(dbPath)) return;
+function locateStore(dbPath: string): string {
+	if (!isDefaultPath(dbPath) || entryAt(dbPath) !== undefined) return dbPath;
+	return olderStorePath() ?? dbPath;
+}
 
-	for (const legacyPath of LEGACY_DB_PATHS) {
-		if (!existsSync(legacyPath)) continue;
-		moveWithSidecars(legacyPath, dbPath);
-		return;
-	}
+/** Like {@link locateStore}, for a connection that creates a store when there is none. */
+function locateWritableStore(dbPath: string): string {
+	const path = locateStore(dbPath);
+	if (!isDefaultPath(path) || existsSync(path) || !entryAt(path)?.isSymbolicLink()) return path;
+	const older = olderStorePath();
+	if (!older) return path;
+	// SQLite would create a store behind the link, and that one would hide the older one.
+	throw new Error(
+		`${path} links to a missing file, and an older store is at ${older}. Restore the missing file, or remove the link to use the older store.`,
+	);
 }
 
 /**
- * The store {@link migrateLegacyDbPath} would move to dbPath, or dbPath itself. Moves nothing, and
- * counts dbPath as missing only when nothing at all is there. A current store that can't be read
- * must fail to open, because showing an older store instead would hide the problem.
+ * The path that this process's clients know its store by. A plugin that isn't given a path
+ * expects the default one, and doesn't look for an older store.
  */
-function readableStorePath(dbPath: string): string {
-	if (dbPath !== DEFAULT_DB_PATH) return dbPath;
-	if (lstatSync(dbPath, { throwIfNoEntry: false })) return dbPath;
-	return LEGACY_DB_PATHS.find((path) => existsSync(path)) ?? dbPath;
+export function reportedDbPath(storePath: string): string {
+	const configured = requestedDbPath();
+	return locateStore(configured) === storePath ? configured : storePath;
+}
+
+/** Whether a path that another process gave names the store at storePath. */
+export function namesStore(given: unknown, storePath: string): boolean {
+	if (typeof given !== "string") return false;
+	return given === storePath || locateStore(given) === storePath;
+}
+
+/**
+ * Opens a store for writing. An earlier release can move an older store to the default path while
+ * this process uses it, and creating another one in its place would split what is saved later.
+ */
+function openStore(path: string): DatabaseType {
+	if (LEGACY_DB_PATHS.includes(path) && existsSync(path)) foundOlderStores.add(path);
+	return openDeviceDatabase(path, { fileMustExist: foundOlderStores.has(path) });
 }
 
 /**
  * Open a better-sqlite3 connection with the standard codemem pragmas.
  *
- * Migrates legacy DB paths if needed, creates parent directories,
+ * Finds an older install's store if needed, creates parent directories,
  * sets WAL mode, busy timeout, foreign keys, and bootstraps the schema when
  * opening a brand-new or otherwise uninitialized writable database.
  */
@@ -282,9 +289,9 @@ function connectWithValidation(
 	validate?: (db: DatabaseType) => void,
 ): DatabaseType {
 	assertNotRealCodememPath(dbPath, "store");
-	migrateLegacyDbPath(dbPath);
-	mkdirSync(dirname(dbPath), { recursive: true });
-	const db = openDeviceDatabase(dbPath);
+	const path = locateWritableStore(dbPath);
+	mkdirSync(dirname(path), { recursive: true });
+	const db = openStore(path);
 	try {
 		// Match Python's connect() pragmas exactly
 		db.pragma("foreign_keys = ON");
@@ -336,8 +343,6 @@ function connectWithValidation(
  */
 export interface ReadOnlyConnectionOptions {
 	warn?: (message: string) => void;
-	/** Read an older install's store where it is when dbPath is the default and nothing is there. */
-	findLegacyStore?: boolean;
 }
 
 export function connectReadOnly(
@@ -345,8 +350,7 @@ export function connectReadOnly(
 	options: ReadOnlyConnectionOptions = {},
 ): DatabaseType {
 	assertNotRealCodememPath(dbPath, "store");
-	const path = options.findLegacyStore ? readableStorePath(dbPath) : dbPath;
-	const db = openDeviceDatabase(path, { readonly: true, fileMustExist: true });
+	const db = openDeviceDatabase(dbPath, { readonly: true, fileMustExist: true });
 	try {
 		db.pragma("foreign_keys = ON");
 		db.pragma("busy_timeout = 5000");
@@ -466,11 +470,10 @@ export function backupOnFirstAccess(dbPath: string): void {
 	if (existsSync(markerPath)) return;
 
 	// Find the actual DB file to back up. It may be at the target path already,
-	// or at a legacy location that migrateLegacyDbPath() will move later.
-	// Back up whichever exists BEFORE migration runs.
+	// or at an older install's location.
 	let sourceDbPath = dbPath;
 	if (!existsSync(dbPath)) {
-		// Check legacy locations — same order as migrateLegacyDbPath()
+		// Check legacy locations in the order that locateStore() uses.
 		const legacyPaths = [
 			join(dirname(dbPath), "..", ".codemem.sqlite"),
 			join(dirname(dbPath), "..", ".opencode-mem.sqlite"),

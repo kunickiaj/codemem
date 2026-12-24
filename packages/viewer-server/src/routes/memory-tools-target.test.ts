@@ -3,12 +3,12 @@
  * the pi extension's native tools (kunickiaj/codemem#1778 review).
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { initTestSchema, insertTestSession, MemoryStore } from "@codemem/core";
+import { DEFAULT_DB_PATH, initTestSchema, insertTestSession, MemoryStore } from "@codemem/core";
 import Database from "better-sqlite3";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../index.js";
 import { currentIdentityTarget } from "./target-validation.js";
 
@@ -43,7 +43,7 @@ function createTestStore(): { store: MemoryStore; cleanup: () => void } {
 	};
 }
 
-function createTestApp() {
+function createTestApp(createStore = createTestStore) {
 	let store: MemoryStore | null = null;
 	let storeCleanup: (() => void) | null = null;
 	const staticDir = mkdtempSync(join(tmpdir(), "codemem-memory-target-static-"));
@@ -52,7 +52,7 @@ function createTestApp() {
 	process.env.CODEMEM_VIEWER_STATIC_DIR = staticDir;
 	const storeFactory = () => {
 		if (!store) {
-			const created = createTestStore();
+			const created = createStore();
 			store = created.store;
 			storeCleanup = created.cleanup;
 		}
@@ -232,4 +232,46 @@ describe("returns 409 and does not forget when db_path mismatches", () => {
 			cleanup();
 		}
 	});
+});
+
+it("serves an older install's store to clients that ask for the default path", async () => {
+	const older = join(homedir(), ".codemem.sqlite");
+	if (!older.startsWith(tmpdir()) || existsSync(DEFAULT_DB_PATH))
+		throw new Error(`${homedir()} is not this test process's own empty home`);
+	vi.stubEnv("CODEMEM_DB", undefined);
+	const { app, ensureStore, cleanup } = createTestApp(() => {
+		new MemoryStore(older).close();
+		const store = new MemoryStore(DEFAULT_DB_PATH);
+		return {
+			store,
+			cleanup: () => {
+				store.close();
+				for (const suffix of ["", "-wal", "-shm"]) rmSync(`${older}${suffix}`, { force: true });
+			},
+		};
+	});
+	try {
+		expect(ensureStore().dbPath).toBe(older);
+		const profile = await app.request("/api/prompt-pack-profile");
+		expect(await profile.json()).toMatchObject({ db_path: DEFAULT_DB_PATH });
+
+		const remember = async (db_path: string) => {
+			const response = await app.request(
+				`/api/memories/remember?${new URLSearchParams({ db_path })}`,
+				{
+					method: "POST",
+					headers: jsonHeaders(),
+					body: JSON.stringify({ kind: "decision", title: db_path, body: "Kept" }),
+				},
+			);
+			return response.status;
+		};
+		expect(await remember(DEFAULT_DB_PATH)).toBe(200);
+		expect(await remember(older)).toBe(200);
+		expect(await remember("/other.sqlite")).toBe(409);
+		expect(existsSync(DEFAULT_DB_PATH)).toBe(false);
+	} finally {
+		vi.unstubAllEnvs();
+		cleanup();
+	}
 });

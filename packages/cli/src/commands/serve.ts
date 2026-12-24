@@ -22,6 +22,7 @@ import {
 	readViewerWriterLockOwner,
 	recordConfiguredCoordinatorHistory,
 	releaseSpaceMovePauses,
+	requestedDbPath,
 	resolveCodememConfigPath,
 	resolveDbPath,
 	resolveKeyPaths,
@@ -604,7 +605,8 @@ export function buildMaintenanceWorkerArgs(
 	execArgv: string[] = process.execArgv,
 ): string[] {
 	const args = [...execArgv, scriptPath, "maintenance", "worker"];
-	if (invocation.dbPath) args.push("--db-path", invocation.dbPath);
+	// The path in the worker's PID record, because a later stop checks for it on the command line.
+	if (invocation.dbPath) args.push("--db-path", resolveDbPath(invocation.dbPath));
 	if (invocation.configPath) args.push("--config", invocation.configPath);
 	return args;
 }
@@ -1857,7 +1859,11 @@ export async function runServeInvocation(
 		return;
 
 	if (invocation.mode === "start" || invocation.mode === "restart") {
-		await (dependencies.startViewer ?? startViewer)({ ...invocation, dbPath });
+		// The Viewer reports this path, which a plugin compares with the one that it was given.
+		await (dependencies.startViewer ?? startViewer)({
+			...invocation,
+			dbPath: requestedDbPath(invocation.dbPath ?? undefined),
+		});
 	}
 }
 

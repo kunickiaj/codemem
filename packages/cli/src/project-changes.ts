@@ -29,9 +29,9 @@ export function projectChangeRefusal(
 	};
 }
 
-/** Reads on a read-only connection, because opening a store for writing can move or repair it. */
+/** Reads on a read-only connection, because opening a store for writing can repair it. */
 export function readProjectStore<T>(opts: DbOpts, read: (db: Database) => T): T {
-	const db = connectReadOnly(resolveDbPath(resolveDbOpt(opts)), { findLegacyStore: true });
+	const db = connectReadOnly(resolveDbPath(resolveDbOpt(opts)));
 	try {
 		return read(db);
 	} finally {
