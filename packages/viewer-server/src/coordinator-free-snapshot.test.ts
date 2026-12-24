@@ -98,12 +98,13 @@ it("still records that recovery is unavailable with a peer that offers no snapsh
 	const { server, client } = pairedDevices();
 	laneRemember(client, "pruned");
 	setSyncResetState(client.store.db, { retained_floor_cursor: "2000-01-01T00:00:00Z|a" });
-	// The peer answers status as a lane peer from before snapshots.
+	// The peer speaks the current protocol but offers no snapshot.
 	const intercept = (request: SyncChannelRequest) =>
 		request.target.startsWith("/v1/status")
 			? laneReply(200, {
 					device_id: server.deviceId,
 					fingerprint: fingerprintPublicKey(server.publicKey),
+					protocol_version: "2",
 					coordinator_free: {
 						lane: COORDINATOR_FREE_LANE,
 						consent: true,
