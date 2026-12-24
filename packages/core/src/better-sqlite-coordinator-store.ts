@@ -326,6 +326,7 @@ import {
 } from "./coordinator-managed-transfer-window-schema.js";
 import {
 	assertMatchingMembershipEffectReceipt,
+	assertScopeMembershipNotRevoked,
 	type CoordinatorMembershipEffectReceipt,
 	CoordinatorMembershipError,
 	grantMembershipEffectRequestJson,
@@ -4029,6 +4030,9 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 			const receipt = getMembershipEffectReceiptSync(this.db, effectId);
 			if (receipt) {
 				assertMatchingMembershipEffectReceipt(receipt, "grant", requestJson);
+				assertScopeMembershipNotRevoked(
+					this.getScopeMembershipSync(receipt.scope_id, receipt.device_id),
+				);
 				return membershipFromEffectReceipt(receipt);
 			}
 			const deviceId = clean(opts.deviceId);
@@ -4042,6 +4046,9 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 			const write = membershipGrantStatement(normalized, { effectId, now }, scope);
 			const result = this.db.prepare(write.sql).run(...write.values);
 			if (result.changes <= 0) {
+				assertScopeMembershipNotRevoked(
+					this.getScopeMembershipSync(normalized.scopeId, normalized.deviceId),
+				);
 				throw new Error("scope membership grant was not applied.");
 			}
 			const row = this.db

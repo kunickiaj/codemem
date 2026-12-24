@@ -10,7 +10,7 @@ export interface FenceFixture {
 export async function seedFenceScope(f: FenceFixture, scopeId: string) {
 	const groupId = `${scopeId}-group`;
 	await f.store.createGroup(groupId);
-	for (const deviceId of ["device", "second-device"]) {
+	for (const deviceId of ["device", "second-device", "active-device"]) {
 		await f.store.enrollDevice(groupId, {
 			deviceId,
 			fingerprint: `${deviceId}-fingerprint`,
@@ -29,7 +29,7 @@ export async function seedFenceScope(f: FenceFixture, scopeId: string) {
 		oldRevoke: request("old-revoke"),
 		oldNoop: request("old-noop", "missing"),
 		newGrant: request("new-grant", "second-device"),
-		newRevoke: request("new-revoke"),
+		newRevoke: request("new-revoke", "active-device"),
 		newNoop: request("new-noop", "missing"),
 		mark: (coordinatorId = "coordinator") =>
 			f.exec(
@@ -64,18 +64,20 @@ export async function checkLegacyMembershipReplay(f: FenceFixture, scopeId: stri
 	const req = await seedFenceScope(f, scopeId);
 	const original = await f.store.grantScopeMembership(req.oldGrant);
 	expect(original).toMatchObject({ status: "active" });
+	expect(await f.store.grantScopeMembership(req.oldGrant)).toEqual(original);
 	expect(await f.store.revokeScopeMembership(req.oldRevoke)).toBe(true);
 	expect(await f.store.revokeScopeMembership(req.oldNoop)).toBe(false);
 	const before = await membershipFenceSnapshot(f, scopeId);
-	expect(await f.store.grantScopeMembership(req.oldGrant)).toEqual(original);
+	await expect(f.store.grantScopeMembership(req.oldGrant)).rejects.toMatchObject({
+		code: "scope_membership_revoked",
+	});
 	expect(await f.store.revokeScopeMembership(req.oldRevoke)).toBe(true);
 	expect(await f.store.revokeScopeMembership(req.oldNoop)).toBe(false);
 	expect(await membershipFenceSnapshot(f, scopeId)).toEqual(before);
 	// Leave an active membership so a denied revoke would otherwise change a row.
 	await f.store.grantScopeMembership({
-		...req.oldGrant,
-		effectId: `${scopeId}-reactivate`,
-		membershipEpoch: original.membership_epoch + 2,
+		...req.newRevoke,
+		effectId: `${scopeId}-active-grant`,
 	});
 	return req;
 }

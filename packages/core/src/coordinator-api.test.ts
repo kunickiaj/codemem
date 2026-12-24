@@ -3453,6 +3453,52 @@ describe("createCoordinatorApp dependency injection", () => {
 	});
 });
 
+it("answers 409 when an admin grants a device whose access was revoked, after the database is reopened", async () => {
+	const tmpDir = mkdtempSync(join(tmpdir(), "coord-api-revoked-grant-test-"));
+	// Every request opens the database file and closes it again.
+	const openStore = () => new BetterSqliteCoordinatorStore(join(tmpDir, "coordinator.sqlite"));
+	const members = "/v1/admin/groups/g1/scopes/scope-acme/members";
+	const request = async (path: string, body?: Record<string, unknown>) => {
+		const res = await createSharingAdminApp(openStore).request(path, {
+			method: body ? "POST" : "GET",
+			headers: {
+				"Content-Type": "application/json",
+				"X-Codemem-Coordinator-Admin": "test-secret",
+			},
+			body: body && JSON.stringify(body),
+		});
+		return { status: res.status, body: await res.json() };
+	};
+	try {
+		// Arrange
+		const store = openStore();
+		await store.createGroup("g1", "Acme");
+		for (const deviceId of ["device-a", "device-b"]) {
+			await store.enrollDevice("g1", { deviceId, fingerprint: deviceId, publicKey: deviceId });
+		}
+		await store.createScope({ scopeId: "scope-acme", label: "Acme Work", groupId: "g1" });
+		await store.close();
+		const original = { effect_id: "original", device_id: "device-a" };
+		expect((await request(members, original)).status).toBe(201);
+		expect((await request(`${members}/device-a/revoke`, { effect_id: "revoke" })).status).toBe(200);
+		// Act / Assert
+		for (const grant of [
+			original,
+			{ ...original, effect_id: "again" },
+			{ ...original, effect_id: "later", membership_epoch: 50 },
+		]) {
+			expect(await request(members, grant)).toEqual({
+				status: 409,
+				body: { error: "scope_membership_revoked" },
+			});
+		}
+		expect(await request(members)).toEqual({ status: 200, body: { items: [] } });
+		expect((await request(members, { effect_id: "b", device_id: "device-b" })).status).toBe(201);
+	} finally {
+		rmSync(tmpDir, { recursive: true, force: true });
+	}
+});
+
 it.each([
 	["scope_membership_managed", 409],
 	["scope_membership_authority_unavailable", 503],

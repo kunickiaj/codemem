@@ -615,76 +615,45 @@ export function runCoordinatorStoreContract<TStore extends CoordinatorStore>(
 				});
 			});
 
-			it("keeps membership epochs monotonic across revoke and re-grant", async () => {
+			it("keeps membership epochs monotonic and a revoked membership revoked at any epoch", async () => {
 				await withContext(async ({ store }) => {
 					await store.createScope({
 						scopeId: "scope-acme",
 						label: "Acme Work",
 						membershipEpoch: 7,
 					});
-					await store.grantScopeMembership({
-						effectId: nextEffect("grant"),
-						scopeId: "scope-acme",
-						deviceId: "device-a",
-					});
-					expect(
-						await store.revokeScopeMembership({
-							effectId: nextEffect("revoke"),
-							scopeId: "scope-acme",
-							deviceId: "device-a",
-						}),
-					).toBe(true);
-					expect(await store.listScopeMemberships("scope-acme", true)).toEqual([
-						expect.objectContaining({
-							device_id: "device-a",
-							status: "revoked",
-							membership_epoch: 8,
-						}),
-					]);
-					await expect(
+					const grant = (membershipEpoch?: number) =>
 						store.grantScopeMembership({
 							effectId: nextEffect("grant"),
 							scopeId: "scope-acme",
 							deviceId: "device-a",
-							membershipEpoch: 8,
-						}),
-					).rejects.toThrow("membershipEpoch must not move backwards");
-					expect(await store.listScopeMemberships("scope-acme", true)).toEqual([
-						expect.objectContaining({
-							device_id: "device-a",
-							status: "revoked",
-							membership_epoch: 8,
-						}),
-					]);
-
-					const regrant = await store.grantScopeMembership({
-						effectId: nextEffect("grant"),
-						scopeId: "scope-acme",
-						deviceId: "device-a",
-					});
-
-					expect(regrant).toEqual(
-						expect.objectContaining({
-							status: "active",
-							membership_epoch: 9,
-						}),
-					);
-					await expect(
+							membershipEpoch,
+						});
+					expect(await grant()).toMatchObject({ status: "active", membership_epoch: 7 });
+					expect(await grant(9)).toMatchObject({ status: "active", membership_epoch: 9 });
+					await expect(grant(8)).rejects.toThrow("membershipEpoch must not move backwards");
+					const revoke = (membershipEpoch?: number) =>
 						store.revokeScopeMembership({
 							effectId: nextEffect("revoke"),
 							scopeId: "scope-acme",
 							deviceId: "device-a",
-							membershipEpoch: 8,
+							membershipEpoch,
+						});
+					await expect(revoke(9)).rejects.toThrow("membershipEpoch must increase on revoke");
+					expect(await revoke()).toBe(true);
+
+					for (const membershipEpoch of [undefined, 9, 10, 11]) {
+						await expect(grant(membershipEpoch)).rejects.toMatchObject({
+							code: "scope_membership_revoked",
+						});
+					}
+					expect(await store.listScopeMemberships("scope-acme", true)).toEqual([
+						expect.objectContaining({
+							device_id: "device-a",
+							status: "revoked",
+							membership_epoch: 10,
 						}),
-					).rejects.toThrow("membershipEpoch must increase on revoke");
-					await expect(
-						store.grantScopeMembership({
-							effectId: nextEffect("grant"),
-							scopeId: "scope-acme",
-							deviceId: "device-a",
-							membershipEpoch: 8,
-						}),
-					).rejects.toThrow("membershipEpoch must not move backwards");
+					]);
 				});
 			});
 
@@ -820,7 +789,9 @@ export function runCoordinatorStoreContract<TStore extends CoordinatorStore>(
 					};
 					expect(await store.revokeScopeMembership(revoke)).toBe(true);
 					expect(await store.revokeScopeMembership(revoke)).toBe(true);
-					expect(await store.grantScopeMembership(request)).toEqual(first);
+					await expect(store.grantScopeMembership(request)).rejects.toMatchObject({
+						code: "scope_membership_revoked",
+					});
 					expect(await store.listScopeMemberships("scope-replay", true)).toEqual([
 						expect.objectContaining({ status: "revoked", membership_epoch: 5 }),
 					]);

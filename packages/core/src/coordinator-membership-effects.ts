@@ -12,6 +12,7 @@ export type CoordinatorMembershipErrorCode =
 	| "scope_inactive"
 	| "scope_membership_authority_unavailable"
 	| "scope_membership_managed"
+	| "scope_membership_revoked"
 	| "scope_not_found";
 
 const MEMBERSHIP_ERROR_MESSAGES: Record<CoordinatorMembershipErrorCode, string> = {
@@ -20,6 +21,7 @@ const MEMBERSHIP_ERROR_MESSAGES: Record<CoordinatorMembershipErrorCode, string> 
 	scope_inactive: "scope is not active.",
 	scope_membership_authority_unavailable: "scope_membership_authority_unavailable",
 	scope_membership_managed: "scope_membership_managed",
+	scope_membership_revoked: "device access to this scope was revoked and cannot be granted again.",
 	scope_not_found: "scopeId must reference an existing scope.",
 };
 
@@ -30,6 +32,18 @@ export class CoordinatorMembershipError extends Error {
 		super(MEMBERSHIP_ERROR_MESSAGES[code]);
 		this.name = "CoordinatorMembershipError";
 		this.code = code;
+	}
+}
+
+/**
+ * An effect receipt only records that a grant once succeeded. Check the current
+ * row before reporting that grant as active, or a replay hides the revocation.
+ */
+export function assertScopeMembershipNotRevoked(
+	membership: CoordinatorScopeMembership | null,
+): void {
+	if (membership?.status === "revoked") {
+		throw new CoordinatorMembershipError("scope_membership_revoked");
 	}
 }
 

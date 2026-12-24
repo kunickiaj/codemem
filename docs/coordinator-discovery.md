@@ -281,8 +281,11 @@ Operational rules:
 - Membership epochs make cached grants stale after revocation or replacement.
 - Revocation stops future sync after peers refresh membership. It does not erase
   memories already copied to a revoked device.
+- A new grant or a retry cannot restore revoked access to a domain. If the
+  request passes the other grant checks, the coordinator returns
+  `scope_membership_revoked`. The device keeps its access to other domains.
 - Disabling a device enrollment revokes future delivery only for that coordinator group; merely being offline does not. The global identity device can remain active and retain access through other groups.
-- Re-enabling that group enrollment clears the disabled state. The next owner reconciliation pass restores only the Projects currently authorized through direct shares and Team policies for the group; unrelated Projects stay absent. A global identity-device revocation is separate and is not restored by re-enabling a group enrollment.
+- Re-enabling that group enrollment clears the disabled state. The next owner reconciliation pass grants only the Projects currently authorized through direct shares and Team policies for the group; unrelated Projects stay absent. A Project whose access was already revoked while the enrollment was disabled stays revoked. A global identity-device revocation is separate and is not restored by re-enabling a group enrollment.
 - Project include/exclude filters can only narrow data after the Sharing-domain
   membership check passes.
 - Local-only domains and migration review domains are not valid broad sharing

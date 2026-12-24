@@ -413,22 +413,12 @@ function normalizeMembershipEpoch(
 	if (requestedEpoch != null && requestedEpoch < inheritedEpoch) {
 		throw new Error("membershipEpoch must not be lower than the scope membershipEpoch.");
 	}
-	if (requestedEpoch != null && existing) {
-		const minimumEpoch =
-			existing.status === "revoked" ? existing.membership_epoch + 1 : existing.membership_epoch;
-		if (requestedEpoch < minimumEpoch) {
-			throw new Error("membershipEpoch must not move backwards.");
-		}
+	// The write refuses a revoked row at every epoch, so its epoch must not decide the error here.
+	const currentEpoch = existing && existing.status !== "revoked" ? existing.membership_epoch : 0;
+	if (requestedEpoch != null && requestedEpoch < currentEpoch) {
+		throw new Error("membershipEpoch must not move backwards.");
 	}
-	return (
-		requestedEpoch ??
-		(existing
-			? Math.max(
-					inheritedEpoch,
-					existing.membership_epoch + (existing.status === "revoked" ? 1 : 0),
-				)
-			: inheritedEpoch)
-	);
+	return requestedEpoch ?? Math.max(inheritedEpoch, currentEpoch);
 }
 
 export function normalizeCoordinatorAuditLimit(limit: number | null | undefined): number {

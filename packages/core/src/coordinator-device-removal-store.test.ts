@@ -35,6 +35,10 @@ import {
 import { registerEnrollmentWriterContract } from "./coordinator-device-removal-writer-test-harness.js";
 import { revocationInput } from "./coordinator-device-revocation-test-harness.js";
 import { registerMembershipEnrollmentContract } from "./coordinator-membership-enrollment-test-harness.js";
+import {
+	registerMembershipRevocationContract,
+	registerMembershipRevocationRaces,
+} from "./coordinator-membership-revocation-test-harness.js";
 import { registerPeerRemovalQueryContract } from "./coordinator-peer-removal-query-test-harness.js";
 import { projectInvite } from "./coordinator-project-revocation-test-harness.js";
 import {
@@ -108,7 +112,7 @@ describe.each(["SQLite", "D1"] as const)("%s device removal contract", (backend)
 			return (queries: readonly string[]) => {
 				if (done || !queries.some((query) => before.some((text) => query.includes(text)))) return;
 				done = true;
-				change({ prepare });
+				return change({ prepare });
 			};
 		};
 		try {
@@ -146,6 +150,8 @@ describe.each(["SQLite", "D1"] as const)("%s device removal contract", (backend)
 	registerDeviceRemovalCommitContract(test);
 	registerDeviceRemovalListContract(test);
 	registerMembershipEnrollmentContract(test);
+	registerMembershipRevocationContract(test);
+	if (backend === "D1") registerMembershipRevocationRaces(test);
 	registerPeerRemovalQueryContract(test);
 });
 

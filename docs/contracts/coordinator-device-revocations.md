@@ -589,6 +589,16 @@ device in the scope's group, in the same statement. The effect receipt and audit
 row are written only when that statement changed a row. A grant that read the
 enrollment before a removal therefore writes nothing after it.
 
+The same statement never updates a revoked membership, at any epoch. A device
+whose access to a scope was revoked, by an administrator or by a removal, stays
+out of that scope after it enrolls again. For an otherwise valid grant, including
+an exact retry of a grant from before revocation,
+`POST /v1/admin/groups/:group_id/scopes/:scope_id/members` returns
+`409 scope_membership_revoked`. Invalid epochs and conflicting uses of an effect
+ID still return their own errors. No operation restores such a membership
+yet. First grants, updates of active memberships, other devices, and other scopes
+are unaffected.
+
 Account links, browser sessions, Identity-group grants, ownership bindings,
 invitations, and stored memories are not rewritten.
 

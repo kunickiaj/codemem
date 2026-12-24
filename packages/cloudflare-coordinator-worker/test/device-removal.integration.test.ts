@@ -20,6 +20,10 @@ import {
 import { registerDeviceRemovalDependentsContract } from "../../core/src/coordinator-device-removal-dependents-test-harness.js";
 import { registerDeviceRemovalListContract } from "../../core/src/coordinator-device-removal-list-test-harness.js";
 import { registerMembershipEnrollmentContract } from "../../core/src/coordinator-membership-enrollment-test-harness.js";
+import {
+	registerMembershipRevocationContract,
+	registerMembershipRevocationRaces,
+} from "../../core/src/coordinator-membership-revocation-test-harness.js";
 import { registerPeerRemovalQueryContract } from "../../core/src/coordinator-peer-removal-query-test-harness.js";
 import { registerDeviceRemovalCommitContract } from "../../core/src/coordinator-device-removal-commit-test-harness.js";
 import { registerDeviceRemovalPreviewContract } from "../../core/src/coordinator-device-removal-preview-test-harness.js";
@@ -102,6 +106,8 @@ describe("native D1 device removal", () => {
 	registerDeviceRemovalCommitContract(test);
 	registerDeviceRemovalListContract(test);
 	registerMembershipEnrollmentContract(test);
+	registerMembershipRevocationContract(test);
+	registerMembershipRevocationRaces(test);
 	registerPeerRemovalQueryContract(test);
 	test("D5 serves the admin removal listing from native D1", async ({ fixture: f }) => {
 		const removed = await target(f);

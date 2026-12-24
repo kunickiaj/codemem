@@ -227,6 +227,7 @@ import {
 } from "./coordinator-legacy-team-completion.js";
 import {
 	assertMatchingMembershipEffectReceipt,
+	assertScopeMembershipNotRevoked,
 	type CoordinatorMembershipEffectReceipt,
 	CoordinatorMembershipError,
 	grantMembershipEffectRequestJson,
@@ -4352,10 +4353,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 			scopeId,
 			effectId,
 		);
-		if (priorReceipt) {
-			assertMatchingMembershipEffectReceipt(priorReceipt, "grant", requestJson);
-			return membershipFromEffectReceipt(priorReceipt);
-		}
+		if (priorReceipt) return this.membershipFromGrantReceipt(priorReceipt, requestJson);
 		const deviceId = clean(opts.deviceId);
 		const scope = scopeId ? await this.getScope(scopeId) : null;
 		if (!scope) throw new CoordinatorMembershipError("scope_not_found");
@@ -4394,9 +4392,24 @@ export class D1CoordinatorStore implements CoordinatorStore {
 				createdAt: now,
 			}),
 		]);
+		// The receipt can belong to a duplicate request whose grant was revoked in the meantime.
 		const receipt = await getMembershipEffectReceipt(this.db, effectId);
-		if (!receipt) throw new Error("scope membership grant was not applied.");
+		if (receipt) return this.membershipFromGrantReceipt(receipt, requestJson);
+		assertScopeMembershipNotRevoked(
+			await this.getScopeMembership(normalized.scopeId, normalized.deviceId),
+		);
+		throw new Error("scope membership grant was not applied.");
+	}
+
+	/** Reads the current row after the receipt, so a revocation since that grant is seen. */
+	private async membershipFromGrantReceipt(
+		receipt: CoordinatorMembershipEffectReceipt,
+		requestJson: string,
+	): Promise<CoordinatorScopeMembership> {
 		assertMatchingMembershipEffectReceipt(receipt, "grant", requestJson);
+		assertScopeMembershipNotRevoked(
+			await this.getScopeMembership(receipt.scope_id, receipt.device_id),
+		);
 		return membershipFromEffectReceipt(receipt);
 	}
 
