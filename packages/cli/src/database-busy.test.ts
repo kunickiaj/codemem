@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { StoreUpgradeBlockedError } from "@codemem/core";
 import { describe, expect, it, vi } from "vitest";
 import {
 	DATABASE_BUSY_MESSAGE,
@@ -48,6 +49,13 @@ describe("database busy handler", () => {
 			expect(exit).toHaveBeenCalledWith(1);
 		},
 	);
+
+	it("says what to stop, without a stack, when another process blocks an upgrade", () => {
+		const { emitter, writes } = fakeProcess();
+		const blocked = new StoreUpgradeBlockedError();
+		emitter.emit("uncaughtException", blocked);
+		expect(writes).toEqual([`${blocked.message}\n`]);
+	});
 
 	it("keeps the stack for unrelated errors", () => {
 		const { emitter, writes, exit, flush } = fakeProcess();

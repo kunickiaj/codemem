@@ -28,6 +28,7 @@ import {
 	resolveKeyPaths,
 	runSyncDaemon,
 	type SpaceMigrationSelection,
+	StoreUpgradeBlockedError,
 	type SyncDaemonTickCallback,
 	VERSION,
 	type ViewerWriterLock,
@@ -1329,6 +1330,25 @@ function createBoundApp(
 /** Referenced for the process lifetime, so its connection, and the lock, stay open. */
 let heldViewerWriterLock: ViewerWriterLock | null = null;
 
+/** Tells the terminal, and a waiting background start, why this Viewer will not run. */
+function refuseViewerStart(message: string): void {
+	reportViewerStartup({ state: "failed", message });
+	p.intro("codemem viewer");
+	p.log.error(message);
+	process.exitCode = 1;
+}
+
+/** Null when the start is refused because another process keeps the store from being upgraded. */
+function prepareDatabaseOrRefuse(dbPath?: string | null): string | null {
+	try {
+		return prepareViewerDatabase(dbPath);
+	} catch (error) {
+		if (!(error instanceof StoreUpgradeBlockedError)) throw error;
+		refuseViewerStart(error.message);
+		return null;
+	}
+}
+
 /**
  * Takes the database's Viewer lock, then stops a leftover maintenance worker;
  * false when another Viewer holds the lock. The pid file check before it is
@@ -1341,10 +1361,7 @@ async function takeOverViewerRuntime(
 ): Promise<boolean> {
 	const claim = await claimViewerWriterLock(dbPath, target, viewerLockDependencies);
 	if (claim.status === "refused") {
-		reportViewerStartup({ state: "failed", message: claim.message });
-		p.intro("codemem viewer");
-		p.log.error(claim.message);
-		process.exitCode = 1;
+		refuseViewerStart(claim.message);
 		return false;
 	}
 	// Held until this process exits; the OS releases it even after a crash.
@@ -1619,7 +1636,8 @@ async function prepareForegroundRuntime(
 	warnIfViewerExposed(invocation.host, invocation.port);
 	const dbPath = resolveDbPath(invocation.dbPath ?? undefined);
 	if (!(await takeOverViewerRuntime(dbPath, invocation))) return;
-	const preparedDb = prepareViewerDatabase(invocation.dbPath);
+	const preparedDb = prepareDatabaseOrRefuse(invocation.dbPath);
+	if (!preparedDb) return;
 	const observer = new ObserverClient();
 	const store = await openViewerStore(dbPath, { getStore, closeStoreAsync });
 	const rawEventProcessing = startRawEventProcessing(

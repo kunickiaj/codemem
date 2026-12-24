@@ -85,6 +85,26 @@ export function recordOpCopy(db: Database, opId: string, memoryId: number): void
 	accountCaptureWrite(db, result);
 }
 
+/**
+ * Records for good that another device changed this copy, if it was created here. Only for a
+ * change that takes no new revision: schema step 35 records the others.
+ */
+export function recordForeignCopyChange(db: Database, memoryId: number): void {
+	db.prepare(`INSERT INTO memory_copy_foreign_writes(copy_id, op_id)
+		SELECT copy_id, '' FROM memory_copy_identities JOIN memory_copy_creations USING (copy_id)
+		WHERE memory_id = ?
+		ON CONFLICT(copy_id) DO UPDATE SET op_id = ''`).run(memoryId);
+}
+
+/**
+ * Stops waiting for the op of a revision made here, when it could not be recorded. Otherwise
+ * another device's op at the same revision and time would count as the one that made it.
+ */
+export function forgetUnrecordedRevision(db: Database, memoryId: number): void {
+	db.prepare(`DELETE FROM memory_copy_foreign_writes WHERE op_id IS NULL
+		AND copy_id = (SELECT copy_id FROM memory_copy_identities WHERE memory_id = ?)`).run(memoryId);
+}
+
 /** The copy an op was built from, or null for an op recorded before copies had identities. */
 export function opCopyId(db: Database, opId: string): string | null {
 	if (!tableExists(db, "replication_op_copies")) return null;

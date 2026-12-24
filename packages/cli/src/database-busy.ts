@@ -1,3 +1,5 @@
+import { StoreUpgradeBlockedError } from "@codemem/core";
+
 export const DATABASE_BUSY_MESSAGE =
 	"The codemem database is busy: another codemem process is holding a write lock " +
 	"(for example, maintenance after an upgrade). Try again in a minute; " +
@@ -12,18 +14,21 @@ type FatalProcess = Pick<NodeJS.Process, "on" | "exit"> & {
 	stderr: { write(text: string, callback: () => void): unknown };
 };
 
+function fatalErrorText(error: unknown): string {
+	if (isDatabaseBusyError(error)) return DATABASE_BUSY_MESSAGE;
+	if (error instanceof StoreUpgradeBlockedError) return error.message;
+	return error instanceof Error ? (error.stack ?? error.message) : String(error);
+}
+
 /**
- * Report a locked database with a plain message instead of a stack trace.
+ * Report a database that is locked, or that another process keeps from being upgraded, with
+ * a plain message instead of a stack trace.
  * Other uncaught errors keep Node's default output and exit status.
  */
 export function installDatabaseBusyHandler(target: FatalProcess = process): void {
 	const report = (error: unknown): void => {
-		let text = DATABASE_BUSY_MESSAGE;
-		if (!isDatabaseBusyError(error)) {
-			text = error instanceof Error ? (error.stack ?? error.message) : String(error);
-		}
 		// Exit only after stderr flushes; a piped stderr can otherwise drop the message.
-		target.stderr.write(`${text}\n`, () => target.exit(1));
+		target.stderr.write(`${fatalErrorText(error)}\n`, () => target.exit(1));
 	};
 	target.on("uncaughtException", report);
 	target.on("unhandledRejection", report);

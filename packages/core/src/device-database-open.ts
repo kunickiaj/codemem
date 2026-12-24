@@ -34,6 +34,14 @@ export function readDeviceStorageShape(path: string): "legacy" | "transitioned" 
 	}
 }
 
+/** Another connection has the device store open, so work that needs it alone can't start. */
+export class DeviceStoreInUseError extends Error {
+	constructor(options?: ErrorOptions) {
+		super("The device store is in use. Stop its clients before preparing it.", options);
+		this.name = "DeviceStoreInUseError";
+	}
+}
+
 /** The maintenance connection must select exclusive locking before reading even sqlite_schema. */
 export function withOfflineDeviceDatabase(
 	path: string,
@@ -51,9 +59,7 @@ export function withOfflineDeviceDatabase(
 		}).exclusive();
 	} catch (error) {
 		if (error instanceof Database.SqliteError && error.code === "SQLITE_BUSY")
-			throw new Error("The device store is in use. Stop its clients before preparing it.", {
-				cause: error,
-			});
+			throw new DeviceStoreInUseError({ cause: error });
 		throw error;
 	} finally {
 		db.close();

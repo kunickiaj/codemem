@@ -72,6 +72,7 @@ it("prompt-link import invalidates current creation proof without rewriting its 
 	expect(ledger()).toEqual(facts);
 	expect(binding(id)).toEqual(source);
 	expect(factRows("memory_local_creation_snapshots")).toEqual(snapshots);
+	expect(factRows("memory_copy_foreign_writes")).toHaveLength(1);
 	// Restoring snapshot content cannot erase the permanent foreign-write fact.
 	db.prepare("UPDATE memory_items SET user_prompt_id = NULL WHERE id = ?").run(id);
 	expect(matches()).toBe(false);
@@ -151,6 +152,7 @@ it.each(["link", "later summary"])(
 		// Assert
 		expect(row(id)).toEqual(content);
 		expect(factRows("memory_foreign_revisions")).toEqual([]);
+		expect(factRows("memory_copy_foreign_writes")).toEqual([]);
 		expect(factRows("user_prompts")).toEqual(prompts);
 		expect(factRows("session_summaries")).toEqual([]);
 		expect(factRows("replication_ops")).toEqual(operations);

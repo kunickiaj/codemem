@@ -52,6 +52,8 @@ const reviewedMetadata: Record<string, string> = {
 	local_identity_switches: "Identity switch attempts and receipts.",
 	maintenance_jobs: "Job titles, progress and errors from maintenance runs.",
 	memory_copy_creations: "Copy IDs this device created, with times.",
+	memory_copy_foreign_writes:
+		"Copy IDs created here that another device or an import changed, whose earlier moves between Spaces can't be shown to be this device's, or whose last revision has no recorded op, with the op ID, revision and time.",
 	memory_copy_identities: "Random copy ID for each memory row.",
 	memory_foreign_revisions: "Which write path created a received memory.",
 	memory_local_capture: "Capture ID of this store.",

@@ -13,8 +13,10 @@ import type { Database } from "better-sqlite3";
 import { LEARNING_RESTART_CURSOR } from "./learning-checkpoint-restart.js";
 import { installLearningConfirmationSchema } from "./learning-confirmation-store.js";
 import { installLearningRetrySchema } from "./learning-retry-schema.js";
+import { ensureMemoryCopyProvenanceSchema } from "./memory-copy-provenance.js";
 import { MEMORY_FTS_UPDATE_V8 } from "./memory-fts-update.js";
 import { repositoryIdentitySql } from "./project.js";
+import { tableExists } from "./schema-lookups.js";
 
 export interface SchemaMigration {
 	/** Position in the list, counting from 1. A released step keeps its number and name. */
@@ -27,9 +29,17 @@ export interface SchemaMigration {
 	 * a change earlier releases cannot notice, such as a new table.
 	 *
 	 * Every open checks this, and so does each sync pass. A viewer or MCP server of an
-	 * earlier release that already has the store open keeps using it until it restarts.
+	 * earlier release that already has the store open keeps using it until it restarts,
+	 * unless the step also sets `needsExclusiveStore`.
 	 */
 	blocksOlderReleases?: boolean;
+	/**
+	 * True when an earlier release that still has the store open could undo what the step
+	 * protects. An existing store then gets the step only on a connection that has locked
+	 * every other one out, which `connectUpgraded` and `connectForWrite` arrange. Set
+	 * `blocksOlderReleases` too, so that those releases can't open the store afterwards.
+	 */
+	needsExclusiveStore?: boolean;
 	/**
 	 * Makes the change. It runs inside the transaction that records it, with foreign keys
 	 * on, which limits what it can do:
@@ -43,6 +53,9 @@ export interface SchemaMigration {
 	 */
 	up: (db: Database) => void;
 }
+
+/** Names the step that an existing store on disk gets only on an exclusive WAL connection. */
+export const EXCLUSIVE_UPGRADE_STEP = "exclusive_store_upgrade";
 
 /** Every step, oldest first. Append only. */
 export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
@@ -1047,7 +1060,257 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 				BEGIN ${erase} END;`);
 		},
 	},
+	{
+		id: 34,
+		name: EXCLUSIVE_UPGRADE_STEP,
+		blocksOlderReleases: true,
+		needsExclusiveStore: true,
+		up() {
+			// Changes no tables. A process of an earlier release that kept the store open could
+			// undo a correction or a Forget. An existing store is locked exclusively while this
+			// runs, and releases that check the recorded steps refuse to open it afterwards. That
+			// can't show that every earlier writer, such as a paused import, has stopped.
+		},
+	},
+	{
+		id: 35,
+		name: "memory_copy_foreign_writes",
+		up(db) {
+			// Which copies created here another device or an import has changed, for good: the
+			// rows with an op_id. memory_foreign_revisions says only that this happened to some
+			// copy of a memory. Triggers keep the table, so they also run for a writer of an earlier
+			// release. Step 34 makes such a writer less likely but can't rule it out.
+			//
+			// Every release that records copies changes a copy's revision and then records the op
+			// for it, in one transaction. It links its own op to the copy, and never an op it
+			// applied for another device. So a row holds a new revision until its op arrives,
+			// takes that op's ID, and goes when the link does. An op that is stale or repeats
+			// what is stored changes no revision, and finds no row.
+			ensureMemoryCopyProvenanceSchema(db);
+			db.exec(`
+				CREATE TABLE memory_copy_foreign_writes (
+					copy_id TEXT PRIMARY KEY NOT NULL,
+					op_id TEXT,
+					rev INTEGER,
+					updated_at TEXT
+				);
+				CREATE TRIGGER memory_copy_foreign_writes_no_update BEFORE UPDATE ON memory_copy_foreign_writes
+				WHEN OLD.op_id IS NOT NULL AND (NEW.op_id IS NOT '' OR NEW.copy_id <> OLD.copy_id)
+				BEGIN SELECT RAISE(ABORT, 'memory_copy_identity_immutable'); END;
+				CREATE TRIGGER memory_copy_foreign_writes_no_delete BEFORE DELETE ON memory_copy_foreign_writes
+				WHEN OLD.op_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM replication_op_copies
+					WHERE op_id = OLD.op_id AND copy_id = OLD.copy_id)
+				BEGIN SELECT RAISE(ABORT, 'memory_copy_identity_immutable'); END;
+			`);
+			// An earlier foreign write may have changed any copy of its memory, so it counts
+			// against all of them. Without that history, no existing copy is known to be unchanged.
+			const suspects = tableExists(db, "memory_foreign_revisions")
+				? `memory_foreign_revisions JOIN memory_items ON import_key = entity_id
+					JOIN memory_copy_identities ON memory_id = memory_items.id
+					JOIN memory_copy_creations USING (copy_id)`
+				: "memory_copy_creations";
+			db.exec(`INSERT INTO memory_copy_foreign_writes(copy_id, op_id)
+				SELECT DISTINCT copy_id, '' FROM ${suspects}`);
+			recordUnverifiedMoves(db);
+			const createdCopy = `FROM memory_copy_identities JOIN memory_copy_creations USING (copy_id)
+				WHERE memory_id = NEW.id`;
+			db.exec(`
+				-- A capture replaces its own summary under a check that allows no other writes
+				-- (learning-capture.ts). It holds that check only inside its own transaction.
+				CREATE TRIGGER memory_copy_revision_changed AFTER UPDATE OF rev ON memory_items
+				WHEN NOT (NEW.kind = 'session_summary' AND NEW.active = 0
+					AND EXISTS (SELECT 1 FROM project_learning_capture_check))
+				BEGIN
+					INSERT INTO memory_copy_foreign_writes(copy_id, rev, updated_at)
+					SELECT copy_id, NEW.rev, NEW.updated_at ${createdCopy}
+					ON CONFLICT(copy_id) DO UPDATE SET rev = excluded.rev, updated_at = excluded.updated_at
+						WHERE op_id IS NULL;
+				END;
+				-- The same op ID can be recorded and linked again once the op is pruned. That is not
+				-- the write that changed the copy, so the row stops naming an op and stays.
+				CREATE TRIGGER memory_copy_revision_recorded AFTER INSERT ON replication_ops BEGIN
+					UPDATE memory_copy_foreign_writes
+					SET op_id = CASE WHEN op_id IS NULL THEN NEW.op_id ELSE '' END
+					WHERE copy_id IN (SELECT copy_id FROM memory_items
+							JOIN memory_copy_identities ON memory_id = memory_items.id
+							WHERE import_key = NEW.entity_id)
+						AND (op_id = NEW.op_id OR (op_id IS NULL
+							AND rev IS NEW.clock_rev AND updated_at IS NEW.clock_updated_at));
+				END;
+				CREATE TRIGGER memory_copy_revision_linked AFTER INSERT ON replication_op_copies BEGIN
+					DELETE FROM memory_copy_foreign_writes
+					WHERE copy_id = NEW.copy_id AND op_id = NEW.op_id;
+				END;
+				-- An import that links a stored copy to a prompt records an op as if it were an edit
+				-- made here. Nothing else changes a stored copy's prompt but an applied op.
+				CREATE TRIGGER memory_copy_prompt_linked AFTER UPDATE OF user_prompt_id ON memory_items
+				WHEN NEW.user_prompt_id IS NOT NULL AND NEW.user_prompt_id IS NOT OLD.user_prompt_id
+				BEGIN
+					INSERT INTO memory_copy_foreign_writes(copy_id, op_id) SELECT copy_id, '' ${createdCopy}
+					ON CONFLICT(copy_id) DO UPDATE SET op_id = '' WHERE op_id IS NULL;
+				END;
+			`);
+		},
+	},
 ];
+
+/** The metadata keys under which releases before step 35 noted a move made on this device. */
+const LOCAL_MOVE_KEYS = [
+	"last_scope_reassignment",
+	"last_project_scope_mapping",
+	"last_project_space_refile",
+];
+
+interface MovedCopy {
+	copy_id: string;
+	import_key: string;
+	rev: number | null;
+	scope_id: string | null;
+	/** The Space it was created in. */
+	first_scope_id: string | null;
+	metadata: string;
+	/** Whether it was created with a note of a move, by the record of its creation. */
+	created_noted: 0 | 1;
+}
+
+/** What a move writes in the metadata of the copy. A Project move writes it in its two ops too. */
+interface MoveNote {
+	operation_id?: unknown;
+	old_scope_id?: unknown;
+	new_scope_id?: unknown;
+	/** Only a Project move notes its revision, and only the other moves note their time. */
+	revision?: unknown;
+	reassigned_at?: unknown;
+	updated_at?: unknown;
+}
+
+type NotedMetadata = Record<string, MoveNote | null> | null;
+
+interface StoredCopyOp {
+	op_type: string;
+	clock_rev: number;
+	clock_updated_at: string;
+	scope_id: string | null;
+	payload: string | null;
+}
+
+interface CopyOp extends Omit<StoredCopyOp, "payload"> {
+	/** `side` says which half of a Project move the op is, `old` or `new`. */
+	payload: (MoveNote & { side?: unknown; metadata_json?: NotedMetadata }) | null;
+}
+
+/**
+ * Step 35: counts a copy created here as changed by another device when it has moved between
+ * Spaces and this store can't show that this device made every move.
+ *
+ * Earlier releases let an older revision from another device move a copy along with its Project,
+ * with no new revision and no record (keepMoveCopy). Later moves made here, and pruned ops, can
+ * leave the same rows as a copy only this device moved, so some of those are counted too. A store
+ * with no record of a Project's move gets no exception, because 0.50 could delete that record.
+ *
+ * A copy still in its first Space with no note of a local move never moved. Such a Project move
+ * ends in a managed Space, and the coordinator moves no Project out of one.
+ */
+function recordUnverifiedMoves(db: Database): void {
+	if (!tableExists(db, "memory_local_creation_snapshots")) return;
+	const metadata = "CASE WHEN json_valid(metadata_json) THEN metadata_json ELSE '{}' END";
+	const noted = (json: string, path: string) =>
+		LOCAL_MOVE_KEYS.map((key) => `json_type(${json}, '${path}.${key}') IS NOT NULL`).join(" OR ");
+	const copies = db
+		.prepare(`SELECT copy_id, import_key, rev, memory_items.scope_id,
+				creation.scope_id AS first_scope_id, ${metadata} AS metadata,
+				-- The creation record holds the metadata last.
+				(${noted("creation.content_json", "$[#-1]")}) AS created_noted
+			FROM memory_copy_creations JOIN memory_copy_identities USING (copy_id)
+			JOIN memory_items ON memory_items.id = memory_id
+			JOIN memory_local_creation_snapshots AS creation ON creation.entity_id = import_key
+			WHERE memory_items.scope_id IS NOT creation.scope_id OR ${noted(metadata, "$")}`)
+		.all() as MovedCopy[];
+	// An op recorded late names the Space the copy was in by then, not how it got there.
+	const ops = db.prepare(`SELECT op_type, clock_rev, clock_updated_at, scope_id,
+			CASE WHEN json_valid(payload_json) THEN payload_json END AS payload
+		FROM replication_ops JOIN replication_op_copies USING (op_id)
+		WHERE entity_type = 'memory_item' AND entity_id = ? AND copy_id = ?
+			AND op_id NOT LIKE 'backfill:%'
+		ORDER BY clock_rev, json_extract(payload, '$.side') DESC`);
+	const readOps = (copy: MovedCopy): CopyOp[] => {
+		const rows = ops.all(copy.import_key, copy.copy_id) as StoredCopyOp[];
+		return rows.map((op) => ({ ...op, payload: JSON.parse(op.payload ?? "null") }));
+	};
+	const record = db.prepare(
+		"INSERT OR IGNORE INTO memory_copy_foreign_writes(copy_id, op_id) VALUES (?, '')",
+	);
+	for (const copy of copies) {
+		if (notesShowLocalMoves(copy) || opsShowLocalMoves(copy, readOps(copy))) continue;
+		record.run(copy.copy_id);
+	}
+}
+
+function moveNotes(metadata: NotedMetadata | undefined): MoveNote[] {
+	return LOCAL_MOVE_KEYS.map((key) => metadata?.[key]).filter((note) => note != null);
+}
+
+/** Whether what this device noted on the copy is enough to show that it made every move. */
+function notesShowLocalMoves(copy: MovedCopy): boolean {
+	// Whoever saves a memory chooses its metadata, so a note it was created with shows no move.
+	if (copy.created_noted) return false;
+	const notes = moveNotes(JSON.parse(copy.metadata));
+	const arrivals = notes.filter((note) => note.new_scope_id === copy.scope_id);
+	// Each move made here takes a revision and creation is revision 1, so a move that took
+	// revision 2 had none before it.
+	return (
+		notes.length === 1 &&
+		arrivals.some((note) => note.revision === 2 && note.old_scope_id === copy.first_scope_id)
+	);
+}
+
+/**
+ * Whether the ops cover every revision since the copy was created, each in the Space where the
+ * one before it left the copy. The record of its creation stands in for a pruned first op.
+ */
+function opsShowLocalMoves(copy: MovedCopy, ops: CopyOp[]): boolean {
+	let rev = 1;
+	let scopeId = copy.first_scope_id;
+	// The op that left the old Space, until the next one arrives in the new Space.
+	let leaving: CopyOp | undefined;
+	for (const op of ops) {
+		const follows = leaving
+			? isLocalMove(leaving, op)
+			: op.scope_id === scopeId && (op.clock_rev === rev || !notesProjectMove(op));
+		if (!follows || op.clock_rev > rev + 1) return false;
+		// A delete that leaves no Space is Forget, and a forgotten copy can't be shared.
+		leaving = !leaving && op.op_type !== "upsert" ? op : undefined;
+		rev = op.clock_rev;
+		scopeId = op.scope_id;
+	}
+	return !leaving && rev === copy.rev && scopeId === copy.scope_id;
+}
+
+/**
+ * Whether an op shows that a Project move took its revision. Resuming sync of a Project records
+ * an op for the copy as it is by then, so the two ops of the move itself can be gone.
+ */
+function notesProjectMove(op: CopyOp): boolean {
+	return moveNotes(op.payload?.metadata_json).some((note) => note.revision === op.clock_rev);
+}
+
+/**
+ * Whether two ops in a row are the halves of one move this device made. The Spaces and revisions
+ * of the ops don't show that, because the second can be recorded after another device moved the
+ * copy on. What the move wrote in the copy still names the Space it went to.
+ */
+function isLocalMove(leaves: CopyOp, arrives: CopyOp): boolean {
+	const namesMove = (note: MoveNote) =>
+		note.old_scope_id === leaves.scope_id && note.new_scope_id === arrives.scope_id;
+	const arrived = arrives.payload ?? {};
+	if (leaves.payload?.side === "old")
+		return arrived.operation_id === leaves.payload.operation_id && namesMove(arrived);
+	// Any other move notes the time that its delete carries.
+	const notes = moveNotes(arrived.metadata_json).filter(
+		(note) => (note.reassigned_at ?? note.updated_at) === leaves.clock_updated_at,
+	);
+	return notes.length > 0 && notes.every(namesMove);
+}
 
 // Only precomputed tokens are copied. SQLite runs this on ordinary handles, with
 // no runtime functions. Keep refs after a claim is invalidated so erasing its
@@ -1109,6 +1372,31 @@ export class StoreNeedsNewerCodememError extends Error {
 		this.name = "StoreNeedsNewerCodememError";
 		this.stepId = stepId;
 		this.stepName = stepName;
+	}
+}
+
+/** An upgrade that must run alone found the store open in another connection. */
+export class StoreUpgradeBlockedError extends Error {
+	constructor(
+		options?: ErrorOptions,
+		message = "codemem has to upgrade this store once, and another process still has it open. The store was not upgraded. Quit the apps that run codemem's plugin or MCP server, stop the Viewer (`codemem serve stop`) and any codemem background service, then try again.",
+	) {
+		super(message, options);
+		this.name = "StoreUpgradeBlockedError";
+	}
+}
+
+/**
+ * An upgrade that must run alone found a store that isn't in WAL mode. An idle client holds
+ * no lock on such a store, so SQLite can't show whether an earlier release has it open.
+ */
+export class StoreUpgradeNeedsCopyError extends StoreUpgradeBlockedError {
+	constructor() {
+		super(
+			undefined,
+			"codemem has to upgrade this store once, but the store doesn't use SQLite's write-ahead log (WAL), so codemem can't tell whether an older version still has it open. The store was not upgraded. Quit the apps that run codemem, then make a new database file on a local disk, run `PRAGMA journal_mode=WAL;` in it, and restore a SQLite backup of this store into it. Start codemem with `--db-path` or `CODEMEM_DB` set to the new file, and keep this store as it is.",
+		);
+		this.name = "StoreUpgradeNeedsCopyError";
 	}
 }
 
@@ -1203,6 +1491,27 @@ export function hasPendingSchemaMigrations(db: Database): boolean {
 	return SCHEMA_MIGRATIONS.some((migration) => !recorded.has(migration.id));
 }
 
+/** True when a store on disk lacks a step that must run while nothing else has it open. */
+export function hasPendingExclusiveMigration(db: Database): boolean {
+	if (db.memory) return false;
+	const recorded = checkedHistory(db, SCHEMA_MIGRATIONS);
+	return SCHEMA_MIGRATIONS.some(
+		(migration) => migration.needsExclusiveStore && !recorded.has(migration.id),
+	);
+}
+
+/**
+ * Throws unless the connection uses exclusive locking on a store in WAL mode, as the one that
+ * `withOfflineDeviceDatabase` opens on such a store does. A store in memory passes. Never switch
+ * a store to WAL to pass this check: a client that was idle before the switch stays hidden.
+ */
+export function assertOnlyStoreConnection(db: Database): void {
+	if (db.memory) return;
+	if (db.pragma("journal_mode", { simple: true }) !== "wal") throw new StoreUpgradeNeedsCopyError();
+	if (db.pragma("locking_mode", { simple: true }) !== "exclusive")
+		throw new StoreUpgradeBlockedError();
+}
+
 /** Runs one step and records it. A failure names the step, which a raw SQLite error does not. */
 function runStep(db: Database, migration: SchemaMigration): void {
 	try {
@@ -1233,6 +1542,11 @@ function runStep(db: Database, migration: SchemaMigration): void {
  *
  * A store that a newer codemem took further is left as it is, unless one of the newer
  * steps blocks earlier releases, which throws `StoreNeedsNewerCodememError`.
+ *
+ * Throws `StoreUpgradeBlockedError` when a pending step needs the store to itself and
+ * another codemem has already recorded steps in it, or `StoreUpgradeNeedsCopyError` when the
+ * store isn't in WAL mode. An empty record is a store that this connection is creating,
+ * because `ensureAdditiveSchemaCompatibility` refuses older ones.
  */
 export function applySchemaMigrations(
 	db: Database,
@@ -1248,6 +1562,8 @@ export function applySchemaMigrations(
 			assertNoBlockingNewerStep(current, migrations);
 			assertSameHistory(current, migrations);
 			const pending = migrations.filter((migration) => !current.has(migration.id));
+			const needsExclusiveStore = pending.some((migration) => migration.needsExclusiveStore);
+			if (needsExclusiveStore && current.size > 0) assertOnlyStoreConnection(db);
 			for (const migration of pending) runStep(db, migration);
 			return pending.map((migration) => migration.id);
 		})

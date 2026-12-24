@@ -4,7 +4,7 @@
 import { statSync } from "node:fs";
 import {
 	assertSchemaReady,
-	connect,
+	connectUpgraded,
 	ensureAdditiveSchemaCompatibility,
 	getSchemaVersion,
 	resolveDbPath,
@@ -15,7 +15,7 @@ import { withWritableDb } from "./with-db.js";
 
 export function initDatabase(dbPath?: string): { path: string; sizeBytes: number } {
 	const resolvedPath = resolveDbPath(dbPath);
-	const db = connect(resolvedPath);
+	const db = connectUpgraded(resolvedPath);
 	try {
 		if (getSchemaVersion(db) === 0) {
 			throw new Error(
