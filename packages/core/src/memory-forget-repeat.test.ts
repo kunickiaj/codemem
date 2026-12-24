@@ -1,28 +1,39 @@
 /* Forget on a copy that is already deleted. It succeeds without a newer deletion, which would
  * hide what another of the person's devices did to the memory after the first one. */
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
+import { importMemories } from "./export-import.js";
+import { dedupNearDuplicateMemories } from "./maintenance/dedup.js";
 import { deactivateLowSignalMemories } from "./maintenance/low-signal.js";
 import {
 	openSamePersonDevices,
+	replaceFromSecond,
 	type SamePersonDevices,
 	SHARED_TEXT,
 	storedState,
 } from "./memory-sharing-test-fixtures.js";
+import { keepMoveCopy } from "./project-move-arrival.js";
+import { runReplicationBackfillSlice } from "./replication-backfill.js";
 import { backfillScopeIds } from "./scope-backfill.js";
 import { refreshScopeMembershipCache } from "./scope-membership-cache.js";
 import {
 	cacheMember,
 	cacheScope,
 	cacheWireSnapshot,
+	recordTestLocalIdentity,
 } from "./scope-membership-cache-test-fixtures.js";
-import type { MemoryStore } from "./store.js";
-import { mergeBootstrapSnapshot } from "./sync-bootstrap.js";
+import { MemoryStore } from "./store.js";
+import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
 import { setSyncDaemonPhase } from "./sync-daemon.js";
 import {
 	applyReplicationOps,
 	backfillReplicationOps,
 	filterReplicationOpsForSync,
 	getSyncResetState,
+	loadMemorySnapshotPageForPeer,
 	loadReplicationOpsSince,
 	pruneReplicationOps,
 	recordScopeReassignment,
@@ -38,6 +49,7 @@ vi.mock("./vectors.js", () => ({ storeVectors: vi.fn(async () => {}) }));
 const DAY = 24 * 60 * 60;
 let devices: SamePersonDevices;
 let start: number;
+const cleanup: (() => void)[] = [];
 
 beforeEach(async () => {
 	vi.useFakeTimers({ toFake: ["Date"] });
@@ -47,9 +59,17 @@ beforeEach(async () => {
 
 afterEach(() => {
 	devices.close();
+	for (const close of cleanup.splice(0)) close();
 	vi.useRealTimers();
 	vi.unstubAllEnvs();
 });
+
+/** Where a test can keep a database file until it ends. */
+function temporaryPath(): string {
+	const directory = mkdtempSync(join(tmpdir(), "codemem-forget-repeat-"));
+	cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
+	return join(directory, "memory.sqlite");
+}
 
 /** Moves the clock to this many seconds after the memory was saved. */
 const at = (seconds: number) => vi.setSystemTime(start + seconds * 1000);
@@ -198,6 +218,67 @@ function pruneOps(held: Held): void {
 	expect(deleted).toBeGreaterThan(0);
 }
 
+/** Ways the first deletion's op can be missing. Each forgets the memory once. */
+const losses: Record<string, (held: Held) => void> = {
+	"was pruned": (held) => {
+		expect(held.store.forgetForUser(held.id)).toBe(true);
+		pruneOps(held);
+	},
+	// Earlier releases kept a Forget whose op could not be saved.
+	"was never recorded": ({ store, id }) => {
+		expect(store.forgetForUser(id)).toBe(true);
+		const { changes } = store.db.prepare("DELETE FROM replication_ops WHERE clock_rev = 2").run();
+		expect(changes).toBe(1);
+	},
+};
+const backfills: Record<string, (store: MemoryStore) => unknown> = {
+	full: ({ db }) => backfillReplicationOps(db),
+	sliced: ({ db }) => runReplicationBackfillSlice(db),
+};
+const recoveries = Object.keys(losses).flatMap((loss) =>
+	Object.keys(backfills).flatMap((backfill) =>
+		FORGETTERS.map((forgetter) => ({ loss, backfill, forgetter })),
+	),
+);
+
+it.each(recoveries)(
+	"leaves a deletion that $loss on $forgetter to the $backfill backfill",
+	({ loss, backfill, forgetter }) => {
+		const { forgetting, other } = heldBy(forgetter);
+		at(1);
+		losses[loss]?.(forgetting);
+		const deleted = row(forgetting);
+		expect(deleted).toMatchObject({ rev: 2, updated_at: new Date(start + 1000).toISOString() });
+		expect(sendDeletions(forgetting, other).revisions).toEqual([]);
+		// Only the device that created the memory keeps a record of its Forget besides the op.
+		const repeated = forgetter === "the creator" ? SUCCEEDS_UNCHANGED : UNCERTAIN_UNCHANGED;
+
+		expect(forgetAndCompare(forgetting)).toEqual(repeated);
+
+		backfills[backfill]?.(forgetting.store);
+		// The backfilled op repeats the row, so it doesn't show who hid it.
+		expect(forgetAndCompare(forgetting)).toEqual(repeated);
+		expect(row(forgetting)).toEqual(deleted);
+		expect(sendDeletions(forgetting, other)).toMatchObject({ revisions: [2], applied: 1 });
+		expect(row(other)).toMatchObject({ active: 0, rev: 2, updated_at: deleted.updated_at });
+		expect(forgetAndCompare(other)).toEqual(UNCERTAIN_UNCHANGED);
+	},
+);
+
+it("changes nothing when Forget is repeated after a restart", () => {
+	const { author, authoredId: id } = devices;
+	expect(author.forgetForUser(id)).toBe(true);
+	const path = temporaryPath();
+	writeFileSync(path, author.db.serialize());
+	const reopened = new MemoryStore(path, {
+		runtimeSigningKey: { deviceId: author.deviceId, publicKey: CANONICAL_PUBLIC_KEY },
+	});
+	cleanup.unshift(() => reopened.close());
+	expect(reopened.deviceId).toBe(author.deviceId);
+	expect(forgetAndCompare({ store: reopened, id })).toEqual(SUCCEEDS_UNCHANGED);
+	expect(row({ store: reopened, id })).toEqual(row({ store: author, id }));
+});
+
 /** Inactive or deleted-looking rows that no Forget has handled yet. */
 const notYetDeleted: Record<string, (held: Held) => void> = {
 	"maintenance only hid": ({ store }) => {
@@ -286,6 +367,80 @@ it.each(HISTORIES)(
 	},
 );
 
+it("still forgets a separate copy of a memory whose other copy is deleted", () => {
+	const { author, authoredId } = devices;
+	author.updateMemoryVisibility(authoredId, "private");
+	replaceFromSecond(devices, "copy");
+	const separateId = author.db
+		.prepare("SELECT id FROM memory_items WHERE id != ?")
+		.pluck()
+		.get(authoredId) as number;
+	const separate = { store: author, id: separateId };
+	const before = row(separate);
+	expect(author.forgetForUser(authoredId)).toBe(true);
+
+	expect(forgetAndCompare({ store: author, id: authoredId })).toEqual(SUCCEEDS_UNCHANGED);
+	expect(row(separate)).toEqual(before);
+	expect(before).toMatchObject({ active: 1, deleted_at: null });
+
+	expect(author.forgetForUser(separateId)).toBe(true);
+	expect(row(separate)).toMatchObject({ active: 0, rev: Number(before.rev) + 1 });
+});
+
+/** Stores another copy with the same key, revision and time, and an identity of its own. */
+function storeSibling({ store, id }: Held): Held {
+	const names = store.db.prepare("SELECT name FROM pragma_table_info('memory_items')").pluck();
+	const columns = names.all().filter((name) => name !== "id");
+	const { lastInsertRowid } = store.db
+		.prepare(`INSERT INTO memory_items (${columns}) SELECT ${columns} FROM memory_items
+			WHERE id = ?`)
+		.run(id);
+	return { store, id: Number(lastInsertRowid) };
+}
+
+it.each(["kept", "pruned"])(
+	"doesn't take a Forget of one copy for another's at the same revision when its op is %s",
+	(op) => {
+		const { forgetting } = heldBy("the creator");
+		expect(forgetting.store.forgetForUser(forgetting.id)).toBe(true);
+		const sibling = storeSibling(forgetting);
+		if (op === "pruned") pruneOps(forgetting);
+
+		expect(forgetAndCompare(forgetting)).toEqual(SUCCEEDS_UNCHANGED);
+		expect(forgetAndCompare(sibling)).toEqual(UNCERTAIN_UNCHANGED);
+	},
+);
+
+it("can't tell which of two copies at the same revision a received deletion changed", () => {
+	const { forgetting: held } = heldBy("my other device");
+	at(1);
+	receiveDeletion(held, 2);
+	expect(forgetAndCompare(held)).toEqual(SUCCEEDS_UNCHANGED);
+
+	const sibling = storeSibling(held);
+	for (const copy of [sibling, held]) {
+		expect(forgetAndCompare(copy)).toEqual(UNCERTAIN_UNCHANGED);
+	}
+	at(2);
+	held.store.db
+		.prepare("UPDATE memory_items SET updated_at = ? WHERE id = ?")
+		.run(new Date().toISOString(), sibling.id);
+	expect(forgetAndCompare(held)).toEqual(SUCCEEDS_UNCHANGED);
+});
+
+it("doesn't take the record of an earlier Forget for what hid the copy later", () => {
+	const { forgetting: held } = heldBy("the creator");
+	at(1);
+	expect(held.store.forgetForUser(held.id)).toBe(true);
+	at(2);
+	const leaving = { ...deletionOf(held, 3), op_id: "~scope-reassign:move:0-delete" };
+	const { db, deviceId } = held.store;
+	expect(applyReplicationOps(db, [leaving], deviceId)).toMatchObject({ applied: 1 });
+	pruneOps(held);
+
+	expect(forgetAndCompare(held)).toEqual(UNCERTAIN_UNCHANGED);
+});
+
 /** Lets both devices use a second Space. */
 async function addSecondSpace(): Promise<void> {
 	const spaces = [cacheScope(), cacheScope({ scope_id: "scope-b" })];
@@ -329,6 +484,14 @@ function deletionOf(held: Held, revision: number, device = "device-newcomer"): R
 	};
 }
 
+function receiveDeletion(held: Held, revision: number, device?: string): void {
+	const { db, deviceId } = held.store;
+	const deletion = deletionOf(held, revision, device);
+	expect(applyReplicationOps(db, [deletion], deviceId)).toMatchObject({ applied: 1 });
+	const { clock_updated_at: updated_at } = deletion;
+	expect(row(held)).toMatchObject({ active: 0, rev: revision, updated_at });
+}
+
 type Change = (held: Held) => unknown;
 const moveOps: Change = ({ store: { db, deviceId }, id }) =>
 	recordScopeReassignment(db, {
@@ -340,6 +503,8 @@ const moveOps: Change = ({ store: { db, deviceId }, id }) =>
 	});
 /** The older form of a move. A device now withholds its delete, but a peer may already have it. */
 const deleteAndSave: Change = ({ store, id }) => store.reassignMemoryScope(id, "scope-b");
+
+const forget: Change = ({ store, id }) => expect(store.forgetForUser(id)).toBe(true);
 
 /** Moves or forgets the memory, and returns the op that takes it out, then a move's other one. */
 function removeFromFirstSpace(change: Change, held: Held): [ReplicationOp, ReplicationOp] {
@@ -411,6 +576,40 @@ it.each([
 
 	expect(row(held)).toMatchObject({ active: 0, deleted_at: new Date().toISOString() });
 	expect(forgetAndCompare(held)).toEqual(SUCCEEDS_UNCHANGED);
+});
+
+it.each([
+	["at the same revision and time", 2, 1],
+	["at the same revision", 2, 2],
+	["at the same revision, from the device that moved it,", 2, 2, "device-author"],
+	["at the next revision", 3, 2],
+])(
+	"changes nothing when a deletion %s already followed the first half of a move",
+	async (_name, revision, seconds, device?: string) => {
+		const { forgetting, other, arriving } = await receiveRemoval("my other device", moveOps);
+		at(seconds);
+		receiveDeletion(forgetting, revision, device);
+		// The move's marker is still on the row, so only the clock tells the two apart.
+		const deleted = row(forgetting);
+		expect(JSON.parse(String(deleted.metadata_json))).toMatchObject({
+			last_scope_reassignment: { side: "old", revision: 2 },
+		});
+		at(3);
+
+		expect(forgetAndCompare(forgetting)).toEqual(SUCCEEDS_UNCHANGED);
+		expect(send(other, forgetting, [arriving])).toMatchObject({ applied: 0, conflicts: 1 });
+		expect(row(forgetting)).toEqual(deleted);
+	},
+);
+
+it("leaves a half-moved memory alone when an equal deletion lost to the move", async () => {
+	const { forgetting } = await receiveRemoval("my other device", moveOps);
+	const { db, deviceId } = forgetting.store;
+	// The device ID settles the tie, and this one sorts before the creator's.
+	const lost = deletionOf(forgetting, 2, "device-a");
+	expect(applyReplicationOps(db, [lost], deviceId)).toMatchObject({ applied: 0, conflicts: 1 });
+
+	expect(forgetAndCompare(forgetting)).toEqual(MOVED_UNCHANGED);
 });
 
 it("is uncertain when a move and a deletion have the copy's exact revision", async () => {
@@ -506,3 +705,211 @@ it("doesn't take a backfilled deletion for a Forget after it is sent again in it
 	expect(sendDeletions(forgetting, other)).toMatchObject({ revisions: [2, 2], applied: 1 });
 	expect(forgetAndCompare(other)).toEqual(UNCERTAIN_UNCHANGED);
 });
+
+it("leaves a half-moved memory alone after a project move changed its Space", async () => {
+	const { forgetting } = await receiveRemoval("my other device", moveOps);
+	const { store, id } = forgetting;
+	// The marker on the row names two other Spaces now, so only the move's op shows what hid it.
+	const [copyScopeId, scopeId] = ["scope-a", "local-default"];
+	keepMoveCopy(store.db, { action: "move", copyId: id, copyScopeId, scopeId });
+	expect(row(forgetting)).toMatchObject({ active: 0, rev: 2, scope_id: "local-default" });
+
+	expect(forgetAndCompare(forgetting)).toEqual(MOVED_UNCHANGED);
+});
+
+/** Another device of this person, opened later, that gets a copy in a snapshot, as sync sends it. */
+async function openWithSnapshotOf({ store: from, id }: Held, evidence: boolean): Promise<Held> {
+	const { import_key } = row({ store: from, id });
+	const later = await openSamePersonDevices();
+	cleanup.push(later.close);
+	const { deviceId, db } = later.author;
+	const boundary = { ...getSyncResetState(from.db, "scope-a"), scope_id: "scope-a" };
+	const { items } = loadMemorySnapshotPageForPeer(from.db, {
+		peerDeviceId: deviceId,
+		localDeviceId: from.deviceId,
+		scopeId: "scope-a",
+		generation: boundary.generation,
+		snapshotId: boundary.snapshot_id,
+		baselineCursor: boundary.baseline_cursor,
+		projectMoveEvidence: evidence,
+	});
+	const reset = { ...boundary, reset_required: true, reason: "initial_bootstrap" } as const;
+	expect(applyBootstrapSnapshot(db, from.deviceId, items, reset)).toMatchObject({ applied: 1 });
+	const ops = db.prepare("SELECT 1 FROM replication_ops WHERE entity_id = ?").all(import_key);
+	expect(ops).toEqual([]);
+	const find = db.prepare("SELECT id FROM memory_items WHERE import_key = ?").pluck();
+	return { store: later.author, id: find.get(import_key) as number };
+}
+
+const snapshots = [
+	["a Forget", forget],
+	["half a move", moveOps],
+	["half an older move", deleteAndSave],
+] as const;
+
+it.each(
+	// A sender's label can't settle it: a cleanup and a Forget both get "deleted". Older ones send none.
+	[true, false].flatMap((labeled) =>
+		snapshots.map(([name, change]) => ({ name, change, labeled })),
+	),
+)(
+	"is uncertain about a memory hidden in a snapshot after $name, labeled: $labeled",
+	async ({ change, labeled }) => {
+		const { forgetting: sender } = await receiveRemoval("my other device", change);
+		const held = await openWithSnapshotOf(sender, labeled);
+		const { updated_at } = row(sender);
+		expect(row(held)).toMatchObject({ active: 0, rev: 2, updated_at });
+		at(2);
+
+		expect(forgetAndCompare(held)).toEqual(UNCERTAIN_UNCHANGED);
+	},
+);
+
+it.each(["kept", "pruned"])(
+	"tells a deleted memory from one that left its Space in the same moment unless ops are gone: %s",
+	(ops) => {
+		const { author: store, authoredId } = devices;
+		const session = store.startSession({ cwd: "/fixture", project: "fixture" });
+		const movedId = store.remember(session, "discovery", "Test", "Run the tests.", 0.8, [], {
+			visibility: "shared",
+		});
+		const deleted = { store, id: authoredId };
+		const moved = { store, id: movedId };
+		at(1);
+		const leaving = { ...deletionOf(moved, 2), op_id: "~scope-reassign:move:0-delete" };
+		expect(applyReplicationOps(store.db, [leaving], store.deviceId)).toMatchObject({ applied: 1 });
+		receiveDeletion(deleted, 2);
+		if (ops === "pruned") {
+			pruneOps(deleted);
+			for (const held of [deleted, moved]) {
+				expect(forgetAndCompare(held)).toEqual(UNCERTAIN_UNCHANGED);
+			}
+			return;
+		}
+
+		expect(forgetAndCompare(deleted)).toEqual(SUCCEEDS_UNCHANGED);
+		expect(forgetAndCompare(moved)).toEqual(MOVED_UNCHANGED);
+	},
+);
+
+const prunedRemovals: [string, Forgetter, Change][] = [
+	...interruptedMoves,
+	["a Forget on the creator", "my other device", forget],
+	["a Forget on my other device", "the creator", forget],
+];
+
+it.each(
+	["no", ...Object.keys(backfills)].flatMap((backfill) =>
+		prunedRemovals.map((removal) => [backfill, ...removal] as const),
+	),
+)(
+	"is uncertain after a pruned op and %s backfill about %s when %s forgets",
+	async (backfill, _name, forgetter, change) => {
+		const { forgetting } = await receiveRemoval(forgetter, change);
+		pruneOps(forgetting);
+		// This writes the missing op again from the row, so it says nothing about the first one.
+		backfills[backfill]?.(forgetting.store);
+
+		expect(forgetAndCompare(forgetting)).toEqual(UNCERTAIN_UNCHANGED);
+	},
+);
+
+it.each(interruptedMoves)(
+	"is uncertain when a deletion followed the first of %s to %s and both ops are pruned",
+	async (_name, forgetter, move) => {
+		const { forgetting } = await receiveRemoval(forgetter, move);
+		// Only the device ID breaks this tie. The copy still holds the move's marker or op ID.
+		receiveDeletion(forgetting, 2, "device-z");
+		pruneOps(forgetting);
+
+		expect(forgetAndCompare(forgetting)).toEqual(UNCERTAIN_UNCHANGED);
+	},
+);
+
+/** A store that imported one memory with an old deletion time, as releases before 0.20 kept it. */
+function importWithOldDeletion(active: 0 | 1): Held {
+	const dbPath = temporaryPath();
+	const store = new MemoryStore(dbPath);
+	cleanup.unshift(() => store.close());
+	recordTestLocalIdentity(store.db, store.deviceId);
+	const now = new Date().toISOString();
+	const memory = {
+		id: 1,
+		session_id: 1,
+		kind: "discovery",
+		title: "Maintenance",
+		body_text: "No new deliverables",
+		confidence: 0.2,
+		active,
+		rev: 5,
+		actor_id: store.actorId,
+		created_at: now,
+		updated_at: now,
+		deleted_at: "2026-01-01T00:00:00.000Z",
+		import_key: "imported",
+	};
+	const file = {
+		version: "1.0",
+		sessions: [{ id: 1, started_at: now, project: "fixture", cwd: "/fixture" }],
+		memory_items: [memory],
+		session_summaries: [],
+		user_prompts: [],
+	};
+	importMemories(file as unknown as Parameters<typeof importMemories>[0], { dbPath });
+	const id = store.db.prepare("SELECT id FROM memory_items").pluck().get() as number;
+	expect(row({ store, id })).toMatchObject({ active, rev: 5, deleted_at: memory.deleted_at });
+	return { store, id };
+}
+
+const cleanups: Record<string, (held: Held) => { deactivated: number }> = {
+	"low-signal": ({ store }) => deactivateLowSignalMemories(store.db),
+	duplicate: ({ store }) => dedupNearDuplicateMemories(store.db),
+};
+/** Saves a better memory with the same title in another session, for the duplicate cleanup. */
+function saveDuplicateOf({ store }: Held, title: string): void {
+	const session = store.startSession({ cwd: "/other", project: "fixture" });
+	store.remember(session, "decision", title, "Read the release notes first.", 0.99);
+}
+
+it.each(Object.entries(cleanups))(
+	"forgets an import once after the %s cleanup hid it with an old deletion time",
+	(_name, cleanUp) => {
+		const held = importWithOldDeletion(1);
+		saveDuplicateOf(held, "Maintenance");
+		expect(cleanUp(held)).toMatchObject({ deactivated: 1 });
+		expect(row(held)).toMatchObject({ active: 0, rev: 5, deleted_at: null });
+		at(1);
+
+		expect(held.store.forgetForUser(held.id)).toBe(true);
+
+		const now = new Date().toISOString();
+		expect(row(held)).toMatchObject({ active: 0, rev: 6, deleted_at: now });
+		at(2);
+		expect(forgetAndCompare(held)).toEqual(SUCCEEDS_UNCHANGED);
+	},
+);
+
+it("can't tell an import that an earlier release hid from a deleted one", () => {
+	const [hidden, deleted] = [importWithOldDeletion(1), importWithOldDeletion(0)];
+	hideAsBefore(hidden);
+	for (const held of [hidden, deleted]) {
+		expect(forgetAndCompare(held)).toEqual(UNCERTAIN_UNCHANGED);
+	}
+});
+
+it.each(Object.entries(backfills))(
+	"forgets an import once when the %s backfill saw it before an earlier release hid it",
+	(_name, backfill) => {
+		const [hidden, deleted] = [importWithOldDeletion(1), importWithOldDeletion(0)];
+		for (const { store } of [hidden, deleted]) backfill(store);
+		hideAsBefore(hidden);
+		at(1);
+
+		expect(forgetAndCompare(deleted)).toEqual(UNCERTAIN_UNCHANGED);
+		// A deletion takes a new revision, so an op that saved this one active shows a cleanup.
+		expect(hidden.store.forgetForUser(hidden.id)).toBe(true);
+
+		expect(row(hidden)).toMatchObject({ rev: 6, deleted_at: new Date().toISOString() });
+		expect(forgetAndCompare(hidden)).toEqual(SUCCEEDS_UNCHANGED);
+	},
+);

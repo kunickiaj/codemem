@@ -28,6 +28,15 @@ copies may still be readable on other devices. Both `memory forget` and
 `maintenance memory prune` keep the inactive records in the database. Commands
 that delete records say so in their help text.
 
+If codemem can verify that you already forgot this copy, repeating `memory forget`
+succeeds without sending a newer deletion. Two other outcomes leave the copy
+unchanged. With `--json`, the `error` field tells you which one occurred:
+
+- `forget_memory_moved`: Try Forget on a device where you can still see the
+  memory. Use the ID shown on that device.
+- `forget_history_uncertain`: This copy is inactive, but codemem can't verify
+  that you forgot it. No new deletion was sent.
+
 `memory distill`, `maintenance embeddings`, extraction benchmarks,
 and other observer-backed operations can consume configured model usage or incur
 model costs.
