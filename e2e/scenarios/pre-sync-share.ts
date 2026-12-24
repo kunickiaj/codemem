@@ -121,7 +121,6 @@ export async function runPreSyncShareScenario(ctx: ScenarioContext): Promise<voi
 	const { peerAIdentity, peerBIdentity } = await shareFixtureProjectsWithPeerB(ctx, {
 		seedBeforeIdentity: true,
 		afterSeed: () => importOtherDevicesPreSyncMemory(ctx),
-		expectedUnattributedImports: 1,
 	});
 	const ownerId = peerAIdentity.device_id;
 
