@@ -477,6 +477,83 @@ describe("Project move routes", () => {
 	);
 });
 
+describe("Paused invitations to specific Projects", () => {
+	let tmpDir: string;
+	let db: SqliteDatabase;
+	let d1db: D1DatabaseLike;
+
+	beforeEach(() => {
+		tmpDir = mkdtempSync(join(tmpdir(), "cloudflare-project-share-pause-test-"));
+		db = new Database(join(tmpDir, "coordinator.sqlite"));
+		db.exec(readFileSync(join(import.meta.dirname, "../schema.sql"), "utf8"));
+		d1db = sqliteD1(db);
+	});
+
+	afterEach(() => {
+		db.close();
+		rmSync(tmpDir, { recursive: true, force: true });
+	});
+
+	it("creates and accepts no invitation to specific Projects while they are paused", async () => {
+		// Arrange: an invitation that an earlier version created and nobody has accepted.
+		const store = new D1CoordinatorStore(d1db);
+		await store.createGroup("g1", "Team Alpha");
+		const operationId = `share_${"a".repeat(40)}`;
+		const { token } = await store.createInvite({
+			groupId: "g1",
+			policy: "auto_admit",
+			expiresAt: "2099-01-01T00:00:00Z",
+			operationId,
+			reviewedProjectSetDigest: "b".repeat(64),
+		});
+		const stored = () =>
+			["coordinator_invites", "enrolled_devices", "coordinator_bootstrap_grants"].map((table) =>
+				db.prepare(`SELECT * FROM ${table}`).all(),
+			);
+		const before = stored();
+		const post = (path: string, body: Record<string, unknown>) =>
+			createCloudflareCoordinatorWorker().fetch(
+				new Request(`https://coord.example.test${path}`, {
+					method: "POST",
+					headers: {
+						"content-type": "application/json",
+						"X-Codemem-Coordinator-Admin": "test-secret",
+					},
+					body: JSON.stringify(body),
+				}),
+				{ COORDINATOR_DB: d1db, ...INVITE_ADMIN_ENV },
+			);
+		// Act
+		const responses = [
+			await post("/v1/admin/invites", {
+				group_id: "g1",
+				policy: "auto_admit",
+				expires_at: "2099-01-01T00:00:00Z",
+				coordinator_url: "https://coord.example.test",
+				operation_id: `share_${"c".repeat(40)}`,
+				reviewed_project_set_digest: "b".repeat(64),
+			}),
+			await post("/v1/invites/inspect", { token }),
+			await post("/v1/join", {
+				token,
+				operation_id: operationId,
+				device_id: "d1",
+				public_key: LEGACY_COMPLETION_KEY,
+				fingerprint: fingerprintPublicKey(LEGACY_COMPLETION_KEY),
+				recipient_actor_id: "actor-brian",
+				recipient_display_name: "Brian",
+				device_display_name: "Laptop",
+			}),
+		];
+		// Assert
+		for (const response of responses) {
+			expect(response.status).toBe(409);
+			expect(await response.json()).toMatchObject({ error: "project_shares_paused" });
+		}
+		expect(stored()).toEqual(before);
+	});
+});
+
 describe("createCloudflareCoordinatorWorker", () => {
 	let tmpDir: string;
 	let db: SqliteDatabase;
