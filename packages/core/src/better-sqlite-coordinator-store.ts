@@ -4162,6 +4162,10 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		});
 	}
 
+	readDevicePairOwner(input: DevicePairOwnerInput): Promise<DevicePairOwnerResult> {
+		return readDevicePairOwner(this.schemaBackend.readBatch, input);
+	}
+
 	readCommittedManagedTransferPermission(request: ManagedTransferPermissionRequest) {
 		const { readBatch } = this.schemaBackend;
 		if (!readBatch) return Promise.resolve(null);
@@ -4656,6 +4660,11 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	}
 }
 
+import {
+	type DevicePairOwnerInput,
+	type DevicePairOwnerResult,
+	readDevicePairOwner,
+} from "./coordinator-device-pair-owner.js";
 import {
 	type InvitationRemovalFence,
 	type InvitationRemovalState,

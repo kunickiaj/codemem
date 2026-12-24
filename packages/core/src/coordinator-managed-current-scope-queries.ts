@@ -5,10 +5,10 @@ import {
 } from "./coordinator-managed-scope-schema.js";
 import {
 	COORDINATOR_SPACE_KINDS_SQL,
-	ENROLLMENT_FIELDS,
 	MEMBERSHIP_FIELDS,
 	SCOPE_FIELDS,
 } from "./coordinator-scope-authorization.js";
+import { enrollmentPairStatement } from "./coordinator-verified-enrollment.js";
 import type { ManagedTransferScope } from "./managed-transfer-permission-contract.js";
 
 export interface ManagedCurrentScopeInput extends ManagedTransferScope {
@@ -24,20 +24,6 @@ const SCOPE_SQL = `SELECT ${SCOPE_FIELDS.map((field) => `s.${field}`).join(", ")
  LEFT JOIN main.groups g ON g.group_id = s.group_id
  LEFT JOIN main.coordinator_managed_scopes a ON a.scope_id = s.scope_id
  WHERE s.scope_id = ?`;
-
-const PEER_SQL = `SELECT ${ENROLLMENT_FIELDS.map((field) => `e.${field}`).join(", ")},
- e.key_id AS enrollment_key_id, b.device_id AS bound_device_id, b.key_id AS bound_key_id,
- b.coordinator_id AS bound_coordinator_id, b.identity_id AS bound_identity_id,
- b.binding_id, b.provenance, b.source_ref, b.bound_at,
- EXISTS (SELECT 1 FROM main.coordinator_device_revocations r
-  WHERE (r.subject_kind = 'device_id' AND r.subject_value = e.device_id)
-     OR (r.subject_kind = 'ed25519_key' AND r.subject_value = b.key_id)) AS revoked,
- EXISTS (SELECT 1 FROM main.coordinator_device_removals t
-  WHERE t.group_id = e.group_id AND t.lifted_at IS NULL
-    AND (t.device_id = e.device_id OR t.key_id = b.key_id)) AS removed
- FROM main.enrolled_devices e
- LEFT JOIN main.coordinator_device_ownership_bindings b ON b.device_id = e.device_id
- WHERE e.group_id = ? AND e.device_id IN (?, ?)`;
 
 export const MAX_PAIR_VETOES = 128;
 // Join outward from the projection. A broken parent must remain visible, and history on its
@@ -57,7 +43,7 @@ export function managedCurrentScopeStatements(
 	options: { checkTemporaryTriggers?: true },
 ): AuthLinkStatement[] {
 	const { groupId, scopeId, senderDeviceId, receiverDeviceId } = input;
-	const pair = [senderDeviceId, receiverDeviceId];
+	const pair = [senderDeviceId, receiverDeviceId] as const;
 	return [
 		{
 			sql: options.checkTemporaryTriggers
@@ -71,7 +57,7 @@ export function managedCurrentScopeStatements(
 			 WHERE scope_id = ? AND device_id IN (?, ?)`,
 			values: [scopeId, ...pair],
 		},
-		{ sql: PEER_SQL, values: [groupId, ...pair] },
+		enrollmentPairStatement(groupId, pair),
 		{ sql: VETO_SQL, values: [scopeId, ...pair] },
 	];
 }

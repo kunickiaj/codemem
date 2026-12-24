@@ -4511,6 +4511,11 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		return readManagedCurrentScope(createRawD1AuthLinkBackend(this.db).readBatch, input);
 	}
 
+	readDevicePairOwner(input: DevicePairOwnerInput): Promise<DevicePairOwnerResult> {
+		// Use the primary database binding without a D1 read-replica session.
+		return readDevicePairOwner(createRawD1AuthLinkBackend(this.db).readBatch, input);
+	}
+
 	readCommittedManagedTransferPermission(request: ManagedTransferPermissionRequest) {
 		const { readBatch } = createRawD1AuthLinkBackend(this.db);
 		if (!readBatch) return Promise.resolve(null);
@@ -5068,6 +5073,11 @@ export class D1CoordinatorStore implements CoordinatorStore {
 	}
 }
 
+import {
+	type DevicePairOwnerInput,
+	type DevicePairOwnerResult,
+	readDevicePairOwner,
+} from "./coordinator-device-pair-owner.js";
 import {
 	type InvitationRemovalFence,
 	type InvitationRemovalState,

@@ -1,39 +1,34 @@
 import type { AuthLinkBackend } from "./coordinator-auth-link.js";
 import { hash, identifier } from "./coordinator-device-ownership-evidence-classify.js";
-import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
 import {
 	MAX_PAIR_VETOES,
 	type ManagedCurrentScopeInput,
 	managedCurrentScopeStatements,
 } from "./coordinator-managed-current-scope-queries.js";
 import {
-	ENROLLMENT_FIELDS,
 	isCurrentScopeMember,
 	MEMBERSHIP_FIELDS,
 	requireScopeAuthorizationRecord,
 	SCOPE_FIELDS,
 	scopeAuthorizationError,
 } from "./coordinator-scope-authorization.js";
-import type {
-	CoordinatorEnrollment,
-	CoordinatorScope,
-	CoordinatorScopeMembership,
-} from "./coordinator-store-contract.js";
+import type { CoordinatorScope, CoordinatorScopeMembership } from "./coordinator-store-contract.js";
+import {
+	type EnrollmentDenial,
+	type EvidenceRecord as Row,
+	requireEvidence,
+	verifyEnrollment,
+} from "./coordinator-verified-enrollment.js";
 import {
 	isManagedRevision,
 	type ManagedTransferDevicePin,
 	type ManagedTransferScope,
 } from "./managed-transfer-permission-contract.js";
-import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
 export type { ManagedCurrentScopeInput } from "./coordinator-managed-current-scope-queries.js";
 
 type ScopeDenial = "space_inactive" | "group_archived";
-type PeerDenial =
-	| "membership_revoked"
-	| "enrollment_disabled"
-	| "device_revoked"
-	| "device_removed";
+type PeerDenial = "membership_revoked" | EnrollmentDenial;
 
 export type ManagedCurrentScopeResult =
 	| {
@@ -47,18 +42,12 @@ export type ManagedCurrentScopeResult =
 	| { readonly kind: "denied"; readonly reason: ScopeDenial | PeerDenial | "preserved_scope_veto" }
 	| { readonly kind: "unavailable" };
 
-type Row = Record<string, unknown>;
 type ScopeRow = CoordinatorScope & Row;
-type EnrollmentRow = Pick<CoordinatorEnrollment, (typeof ENROLLMENT_FIELDS)[number]> & Row;
 type ReadBatch = NonNullable<AuthLinkBackend["readBatch"]>;
 
 const unavailable = { kind: "unavailable" } as const;
 const denied = (reason: Extract<ManagedCurrentScopeResult, { kind: "denied" }>["reason"]) =>
 	({ kind: "denied", reason }) as const;
-
-function requireEvidence(condition: unknown): asserts condition {
-	if (!condition) throw new Error("managed_current_scope_unavailable");
-}
 
 function captureInput(raw: ManagedCurrentScopeInput): ManagedCurrentScopeInput {
 	const { coordinatorId, groupId, scopeId, senderDeviceId, receiverDeviceId } = raw;
@@ -138,43 +127,6 @@ function validateMembership(row: Row | undefined, scope: CoordinatorScope): bool
 	return true;
 }
 
-function validateEnrollment(row: Row | undefined, deviceId: string, scope: CoordinatorScope) {
-	requireScopeAuthorizationRecord(row, ENROLLMENT_FIELDS);
-	const e = row as EnrollmentRow;
-	requireEvidence(
-		e.device_id === deviceId &&
-			e.group_id === scope.group_id &&
-			e.bound_device_id === deviceId &&
-			e.bound_coordinator_id === scope.coordinator_id &&
-			identifier(e.identity_id) &&
-			e.bound_identity_id === e.identity_id &&
-			identifier(e.binding_id) &&
-			identifier(e.source_ref) &&
-			identifier(e.bound_at) &&
-			(e.provenance === "owner_enrollment" || e.provenance === "reviewed_legacy_migration") &&
-			hash(e.fingerprint) &&
-			hash(e.bound_key_id) &&
-			e.enrollment_key_id === e.bound_key_id &&
-			e.public_key.length <= 4096 &&
-			(e.enabled === 0 || e.enabled === 1) &&
-			(e.revoked === 0 || e.revoked === 1) &&
-			(e.removed === 0 || e.removed === 1),
-	);
-	return {
-		pin: {
-			deviceId: e.device_id,
-			identityId: e.identity_id,
-			bindingId: e.binding_id,
-			keyId: e.bound_key_id,
-			fingerprint: e.fingerprint,
-		},
-		publicKey: e.public_key,
-		enabled: e.enabled === 1,
-		revoked: e.revoked === 1,
-		removed: e.removed === 1,
-	};
-}
-
 async function verifyPeer(
 	deviceId: string,
 	memberships: Row[],
@@ -185,17 +137,8 @@ async function verifyPeer(
 		memberships.find((row) => row.device_id === deviceId),
 		scope,
 	);
-	const e = validateEnrollment(
-		enrollments.find((row) => row.device_id === deviceId),
-		deviceId,
-		scope,
-	);
-	const { pin } = e;
-	const keyId = await ed25519KeyId(e.publicKey);
-	requireEvidence(keyId === pin.keyId && fingerprintPublicKey(e.publicKey) === pin.fingerprint);
-	if (e.revoked) return { pin, denial: "device_revoked" };
-	if (e.removed) return { pin, denial: "device_removed" };
-	if (!e.enabled) return { pin, denial: "enrollment_disabled" };
+	const { pin, denial } = await verifyEnrollment(enrollments, deviceId, scope);
+	if (denial) return { pin, denial };
 	if (!memberActive) return { pin, denial: "membership_revoked" };
 	return { pin, denial: null };
 }
