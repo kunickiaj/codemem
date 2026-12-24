@@ -1,4 +1,5 @@
 import { connect, type Database } from "./db.js";
+import { memoryItems } from "./schema.js";
 import {
 	EXCLUSIVE_UPGRADE_STEP,
 	SCHEMA_MIGRATIONS,
@@ -10,13 +11,25 @@ export const exclusiveUpgradeIndex = SCHEMA_MIGRATIONS.findIndex(
 	(step) => step.name === EXCLUSIVE_UPGRADE_STEP,
 );
 
+/** Every step, for tests that upgrade a store they keep open. A real upgrade refuses to. */
+export const stepsForOpenStore = SCHEMA_MIGRATIONS.map((step) => ({
+	...step,
+	needsExclusiveStore: false,
+}));
+
 /** Runs synchronous `work` as an earlier release, which knows only the first `knownSteps`. */
 export function asEarlierRelease<T>(work: () => T, knownSteps = exclusiveUpgradeIndex): T {
 	const steps = SCHEMA_MIGRATIONS as SchemaMigration[];
 	const later = steps.splice(knownSteps);
+	const memoryId = memoryItems.id as { defaultFn: unknown };
+	const { defaultFn } = memoryId;
+	// Before this step, SQLite picked the number of a new memory.
+	if (later.some((step) => step.name === "memory_numbers_used_once"))
+		memoryId.defaultFn = undefined;
 	try {
 		return work();
 	} finally {
+		memoryId.defaultFn = defaultFn;
 		steps.push(...later);
 	}
 }

@@ -56,6 +56,7 @@ const reviewedMetadata: Record<string, string> = {
 		"Copy IDs created here that another device or an import changed, whose earlier moves between Spaces can't be shown to be this device's, or whose last revision has no recorded op, with the op ID, revision and time.",
 	memory_copy_identities: "Random copy ID for each memory row.",
 	memory_foreign_revisions: "Which write path created a received memory.",
+	memory_highest_removed: "Highest number of a removed memory.",
 	memory_local_capture: "Capture ID of this store.",
 	memory_local_capture_adoption: "Device key that adopted the capture ID.",
 	memory_ownership_recoveries: "Reviewed ownership recovery requests: IDs and digests.",

@@ -491,6 +491,7 @@ describe("the creator step, which runs in the same transaction", () => {
 			...(ledger as unknown[]),
 			expect.objectContaining({ id: 34, blocks_older_releases: 1 }),
 			expect.objectContaining({ id: 35 }),
+			expect.objectContaining({ id: 36, blocks_older_releases: 1 }),
 		]);
 		const store = open();
 		cleanups.push(() => store.close());

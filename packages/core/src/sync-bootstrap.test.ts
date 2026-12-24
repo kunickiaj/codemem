@@ -203,7 +203,8 @@ describe("applyBootstrapSnapshot", () => {
 			retainsMemoryId: false,
 		},
 	])("validates exposure identity when bootstrap reuses a row ID for $name", (fixture) => {
-		db.pragma("foreign_keys = OFF");
+		// Schema step 36 keeps bootstrap from reusing a row ID. This check doesn't rely on it.
+		db.exec("PRAGMA foreign_keys = OFF; DROP TRIGGER memory_number_removed");
 		const oldMemoryId = seedBootstrapExposure(db, sessionId, fixture);
 
 		const result = applyBootstrapSnapshot(
@@ -261,7 +262,7 @@ describe("applyBootstrapSnapshot", () => {
 		).toBeNull();
 		expect(
 			db.prepare("SELECT id FROM memory_items WHERE import_key = 'stable-key'").pluck().get(),
-		).toBe(oldMemoryId);
+		).toBe(oldMemoryId + 1);
 	});
 
 	it("preserves snapshot payload scope_id on inserted memories", () => {

@@ -3504,8 +3504,8 @@ it("resumes local discovery from the opt-in boundary and stops on an identity ch
 		expect(pending()).toEqual([first.id]);
 		store.db.prepare("DELETE FROM memory_items WHERE id=?").run(first.id);
 		expect(pending()).toEqual([]);
-		const next = memory({ text: "Reused row ID." });
-		expect(next.id).toBe(first.id);
+		const next = memory({ text: "After the deletion." });
+		expect(next.id).toBe(first.id + 1);
 		await vi.advanceTimersByTimeAsync(1000);
 		expect(pending()).toEqual([next.id]);
 		store.db.exec("UPDATE local_identity_generation SET generation=3 WHERE id=1");

@@ -3,6 +3,7 @@
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { asEarlierRelease, stepsForOpenStore } from "./exclusive-store-upgrade-test-fixtures.js";
 import { rewindCopyWrites } from "./learning-capture-fixtures.js";
 import { now, reset, useLocalCaptureFixture } from "./memory-local-capture-test-fixtures.js";
 import { SHARING_REFUSAL } from "./memory-sharing-test-fixtures.js";
@@ -411,7 +412,7 @@ describe("a Project move that another device's older revision brings", () => {
 
 /** Takes the store back to the step before copies were marked. */
 function rewind(): void {
-	fixture.store.db.exec(`${rewindCopyWrites} DELETE FROM schema_migrations WHERE id = 35`);
+	fixture.store.db.exec(`${rewindCopyWrites} DELETE FROM schema_migrations WHERE id >= 35`);
 }
 
 describe("upgrading a store", () => {
@@ -422,11 +423,13 @@ describe("upgrading a store", () => {
 		) as [number, number, number];
 		rewind();
 		// The earlier release recorded both of these the same way.
-		visitBySeparateCopy(visited);
-		apply(peerOp(changed));
+		asEarlierRelease(() => {
+			visitBySeparateCopy(visited);
+			apply(peerOp(changed));
+		});
 		const before = [clean, visited, changed].map(row);
 
-		expect(applySchemaMigrations(fixture.store.db)).toEqual([35]);
+		expect(applySchemaMigrations(fixture.store.db, stepsForOpenStore)).toEqual([35, 36]);
 		expect(applySchemaMigrations(fixture.store.db)).toEqual([]);
 
 		expect(marks()).toHaveLength(2);
@@ -442,7 +445,7 @@ describe("upgrading a store", () => {
 		rewind();
 		fixture.store.db.exec("DROP TABLE memory_foreign_revisions");
 
-		applySchemaMigrations(fixture.store.db);
+		applySchemaMigrations(fixture.store.db, stepsForOpenStore);
 
 		expect(marks()).toHaveLength(1);
 		expect(canShare(id)).toBe(false);
@@ -491,7 +494,7 @@ describe("a process of an earlier release that has the store open", () => {
 		rewind();
 		const earlier = openEarlier();
 		try {
-			applySchemaMigrations(fixture.store.db);
+			applySchemaMigrations(fixture.store.db, stepsForOpenStore);
 			work(earlier);
 		} finally {
 			earlier.db.close();

@@ -3,6 +3,7 @@
  * before the step would have left: the same rows, with no record of who moved the copy. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { seedEarlierMappingMove } from "./earlier-project-mapping-test-fixtures.js";
+import { stepsForOpenStore } from "./exclusive-store-upgrade-test-fixtures.js";
 import { rewindCopyWrites } from "./learning-capture-fixtures.js";
 import { now, useLocalCaptureFixture } from "./memory-local-capture-test-fixtures.js";
 import {
@@ -161,8 +162,8 @@ const rejoinProject: Step = () => {
 };
 
 function upgrade({ db }: Pick<MemoryStore, "db">): void {
-	db.exec(`${rewindCopyWrites} DELETE FROM schema_migrations WHERE id = 35`);
-	expect(applySchemaMigrations(db)).toEqual([35]);
+	db.exec(`${rewindCopyWrites} DELETE FROM schema_migrations WHERE id >= 35`);
+	expect(applySchemaMigrations(db, stepsForOpenStore)).toEqual([35, 36]);
 }
 
 /** The note a Project's move leaves on a copy, as whoever saves a memory can also write it. */

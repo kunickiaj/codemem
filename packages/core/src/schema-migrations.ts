@@ -1152,6 +1152,34 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 			`);
 		},
 	},
+	{
+		id: 36,
+		name: "memory_numbers_used_once",
+		// Every other codemem lets SQLite pick the number of a new memory.
+		blocksOlderReleases: true,
+		needsExclusiveStore: true,
+		up(db) {
+			// SQLite numbers a new row one above the highest in the table, so after the highest
+			// memory was removed the next one took its number. A Viewer page that still showed the
+			// removed memory then forgot the other one, here and on the device that wrote it.
+			//
+			// This keeps the highest number removed since the step ran, and `memoryItems.id` in
+			// schema.ts picks a number above it. Numbers removed before the step are not known.
+			db.exec(`
+				CREATE TABLE memory_highest_removed (
+					id INTEGER PRIMARY KEY CHECK (id = 1),
+					memory_id INTEGER NOT NULL
+				) STRICT;
+				INSERT INTO memory_highest_removed(id, memory_id) VALUES (1, 0);
+				-- While a higher number is in use, the next one is above both.
+				CREATE TRIGGER memory_number_removed AFTER DELETE ON memory_items
+				WHEN NOT EXISTS (SELECT 1 FROM memory_items WHERE id > OLD.id)
+				BEGIN
+					UPDATE memory_highest_removed SET memory_id = OLD.id WHERE memory_id < OLD.id;
+				END;
+			`);
+		},
+	},
 ];
 
 /** The metadata keys under which releases before step 35 noted a move made on this device. */
