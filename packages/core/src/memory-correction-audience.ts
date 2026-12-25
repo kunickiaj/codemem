@@ -8,7 +8,9 @@ import {
 } from "./coordinator-sync-config.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
 import {
+	type CopyProjects,
 	confirmedRecently,
+	copyProjectsConflict,
 	copySendRefusal,
 	loadProjectSpaceRules,
 	recordsMatchCopy,
@@ -158,24 +160,27 @@ function spaceMembers(
 export function correctionAudience(
 	store: MemoryStore,
 	id: number,
-	project: string | null,
+	projects: CopyProjects,
 	keysDir?: string,
 ) {
+	const { session_project: project } = projects;
 	const scopeId = resolveMemoryScopeId(store.db, id);
 	if (!scopeId) throw new Error("memory not found");
+	const projectsConflict = copyProjectsConflict(projects);
 	// Only a memory in a coordinator Space is checked against the Project records.
 	const {
 		space,
 		devices,
-		held,
+		held: otherwiseHeld,
 		needsProjectConfirmation = false,
 		evidence,
 	} = scopeId === LOCAL_DEFAULT_SCOPE_ID
 		? directAudience(store, project, keysDir)
 		: spaceAudience(store, scopeId, project, id);
+	const held = otherwiseHeld || projectsConflict;
 	// Only the comparison value leaves the store. It cannot authorize a write.
 	const token = createHash("sha256")
 		.update(JSON.stringify([id, store.deviceId, project, scopeId, held, evidence]))
 		.digest("hex");
-	return { space, devices, held, needsProjectConfirmation, token };
+	return { space, devices, held, needsProjectConfirmation, projectsConflict, token };
 }

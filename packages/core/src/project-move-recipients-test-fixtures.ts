@@ -117,6 +117,10 @@ export type Step =
 	/** Asks for the move with today's methods, which must refuse with this code or message. */
 	| { do: "refused move"; title: string; to: ProjectName; because: string }
 	| { do: "edit"; title: string; body: string }
+	/** Replaces the whole text through the Viewer's method, with the token of a fresh preview. */
+	| { do: "correct"; title: string; body: string }
+	/** Tries the same correction, which must be refused for this reason. */
+	| { do: "refused correction"; title: string; because: string }
 	| ({ do: "roster" } & Roster)
 	/** Applies the sender's next ops, as an ordinary pass does. */
 	| { do: "pull"; from: DeviceId; ops: ReplicationOp[] }
@@ -233,8 +237,15 @@ async function runStep(device: Device, step: Exclude<Step, { do: "report" }>): P
 			return capture(store, step);
 		case "move":
 			return seedEarlierProjectMove(store.db, find(store.db, step.title).id, step.to);
-		case "refused move":
-			return requireRefusal(store, step);
+		case "refused move": {
+			const { id } = find(store.db, step.title);
+			requireRefusal(store, step, () => store.moveMemoryProject(id, step.to));
+			return requireRefusal(store, step, () => store.moveMemoryProjectForUser(id, step.to));
+		}
+		case "correct":
+			return correct(store, step);
+		case "refused correction":
+			return requireRefusal(store, step, () => correct(store, { ...step, body: "refused" }));
 		case "edit": {
 			const memoryId = find(store.db, step.title).id;
 			writeMemoryRevision(store.db, { memoryId, changes: { body_text: step.body } });
@@ -266,22 +277,30 @@ function find(db: Db, title: string): { id: number; session_id: number } {
 	return rows[0] as { id: number; session_id: number };
 }
 
-/** Both public methods must give the reason, without writing a row even in a rolled back change. */
-function requireRefusal(store: MemoryStore, step: Extract<Step, { do: "refused move" }>): void {
-	const { id } = find(store.db, step.title);
-	const written = () => store.db.prepare("SELECT total_changes()").pluck().get();
-	for (const method of ["moveMemoryProject", "moveMemoryProjectForUser"] as const) {
-		const before = written();
-		let answer = "allowed";
-		try {
-			store[method](id, step.to);
-		} catch (error) {
-			const { code, message } = error as Error & { code?: string };
-			answer = code ?? message;
-		}
-		if (answer !== step.because) throw new Error(`${method} answered: ${answer}`);
-		if (written() !== before) throw new Error(`${method} wrote before it refused`);
+/** The attempt must give the reason, without writing a row even in a rolled back change. */
+function requireRefusal(
+	{ db }: MemoryStore,
+	step: { do: string; because: string },
+	attempt: () => unknown,
+): void {
+	const written = () => db.prepare("SELECT total_changes()").pluck().get();
+	const before = written();
+	let answer = "allowed";
+	try {
+		attempt();
+	} catch (error) {
+		const { code, message } = error as Error & { code?: string };
+		answer = code ?? message;
 	}
+	if (answer !== step.because) throw new Error(`The ${step.do} answered: ${answer}`);
+	if (written() !== before) throw new Error(`The ${step.do} wrote before it was refused`);
+}
+
+function correct(store: MemoryStore, { title, body }: { title: string; body: string }): void {
+	const { id } = find(store.db, title);
+	const { audience, history: _, ...reviewed } = store.memoryCorrectionForUser(id);
+	const change = { start: 0, end: reviewed.body.length, replacement: body };
+	store.memoryCorrectionForUser(id, { ...reviewed, audienceToken: audience?.token, ...change });
 }
 
 function capture(store: MemoryStore, step: Extract<Step, { do: "capture" }>): void {

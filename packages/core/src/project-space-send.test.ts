@@ -46,8 +46,12 @@ import { applyBootstrapSnapshot } from "./sync-bootstrap.js";
 import { releaseSpaceMovePauses } from "./sync-daemon.js";
 import {
 	applyReplicationOps,
+	backfillReplicationOps,
 	filterReplicationOpsForSyncWithStatus,
 	loadMemorySnapshotPageForPeer,
+	loadReplicationOpsSince,
+	opsStillSendableToPeer,
+	recordScopeReassignment,
 	setSyncResetState,
 } from "./sync-replication.js";
 import { initTestSchema } from "./test-utils.js";
@@ -86,7 +90,11 @@ const failRefresh = () =>
 		throw new Error("coordinator unreachable");
 	});
 
-function session(project: string, metadataJson: string | null, gitRemote: string | null = null) {
+function session(
+	project: string | null,
+	metadataJson: string | null,
+	gitRemote: string | null = null,
+) {
 	return Number(
 		db
 			.prepare(`INSERT INTO sessions(started_at, cwd, project, git_remote, user, tool_version,
@@ -100,6 +108,8 @@ function memory(
 	key: string,
 	opts: {
 		project: string;
+		/** The session's Project when it isn't the memory's, as after a Project change up to 0.51. */
+		sessionProject?: string | null;
 		origin: string;
 		chosen?: boolean;
 		identity?: string;
@@ -109,7 +119,8 @@ function memory(
 	const identity = opts.identity
 		? toJson({ [REPOSITORY_IDENTITY_METADATA_KEY]: opts.identity })
 		: null;
-	const sessionId = session(opts.project, opts.chosen ? CHOSEN : identity, opts.gitRemote);
+	const { sessionProject = opts.project } = opts;
+	const sessionId = session(sessionProject, opts.chosen ? CHOSEN : identity, opts.gitRemote);
 	const id = Number(
 		db
 			.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
@@ -129,7 +140,8 @@ function memory(
 				toJson({ clock_device_id: opts.origin }),
 			).lastInsertRowid,
 	);
-	const op = upsertOp(key, opts.project, opts.origin);
+	// An op carries its session's Project.
+	const op = upsertOp(key, sessionProject ?? opts.project, opts.origin);
 	recordOpCopy(db, op.op_id, id);
 	return op;
 }
@@ -217,7 +229,9 @@ function sendable(ops: ReplicationOp[], held: string[] = []) {
 	return allowed.map((op) => op.entity_id);
 }
 
-function snapshotKeys(): string[] {
+const snapshotKeys = (): string[] => snapshotItems().map((item) => item.entity_id);
+
+function snapshotItems(): SyncMemorySnapshotItem[] {
 	return loadMemorySnapshotPageForPeer(db, {
 		peerDeviceId: PEER,
 		localDeviceId: LOCAL,
@@ -226,7 +240,7 @@ function snapshotKeys(): string[] {
 		snapshotId: "snap-1",
 		baselineCursor: BASELINE,
 		limit: 50,
-	}).items.map((item) => item.entity_id);
+	}).items;
 }
 
 describe("the send rule in a coordinator Space", () => {
@@ -386,11 +400,11 @@ describe("a copy whose Project has never had a record", () => {
 		expect(decide([op])).toEqual({ sent: [], held: [] });
 	});
 
-	it("is held while only its session's Project is recorded in its Space", async () => {
+	it("is not held when its session names another Project, which no record can settle", async () => {
 		const op = memory("key:two-names", orchard);
 		db.prepare("UPDATE sessions SET project = 'garden'").run();
 		await recordProjects(RECORDS);
-		expect(decide([op])).toEqual({ sent: [], held: [op.op_id] });
+		expect(decide([op])).toEqual({ sent: [], held: [] });
 	});
 
 	it("is not held when its session's Project is recorded elsewhere", async () => {
@@ -405,6 +419,123 @@ describe("a copy whose Project has never had a record", () => {
 		memory("key:other", { project: "garden", origin: LOCAL, chosen: true });
 		await recordProjects(RECORDS);
 		expect(snapshotKeys()).toEqual(["key:other"]);
+	});
+});
+
+/* An earlier version's Project change renamed the session and left the memory's own Project. Both
+ * names can be recorded in one Space whose members filter by Project, so the record check alone
+ * would send the copy to devices that were never approved for it. */
+describe("a copy whose memory and session name different Projects", () => {
+	const BOTH_NAMES = { garden: SPACE_A, orchard: SPACE_A };
+	const own = { origin: LOCAL, chosen: true };
+	const conflicting = (key: string, origin = LOCAL) =>
+		memory(key, { ...own, project: "garden", sessionProject: "orchard", origin });
+	const undisputed = (key: string) => memory(key, { ...own, project: "garden" });
+	const retry = (ops: ReplicationOp[]) =>
+		opsStillSendableToPeer(db, ops, PEER, LOCAL).map((op) => op.entity_id);
+
+	it("stays here while the copies around it go out and the cursor moves past it", async () => {
+		const ops = [undisputed("key:a"), conflicting("key:b"), undisputed("key:c")];
+		await recordProjects(BOTH_NAMES);
+		const held: string[] = [];
+		const [allowed, cursor, skipped] = filterReplicationOpsForSyncWithStatus(db, ops, PEER, {
+			localDeviceId: LOCAL,
+			onProjectMoveHeld: (op) => held.push(op.op_id),
+		});
+		expect(allowed.map((op) => op.entity_id)).toEqual(["key:a", "key:c"]);
+		expect(held).toEqual([]);
+		expect(cursor).toBe(`${STAMP}|op-key:c`);
+		// The peer can read this answer, so it names neither Project.
+		expect(skipped).toMatchObject({ reason: "scope_filter", skipped_count: 1 });
+		expect(skipped).not.toHaveProperty("project");
+		expect(snapshotKeys()).toEqual(["key:a", "key:c"]);
+	});
+
+	it.each([
+		["received from its author", AUTHOR],
+		["with an origin that names no device", "local"],
+	])("is not forwarded when it was %s", async (_, origin) => {
+		const ops = [conflicting("key:relayed", origin)];
+		await recordProjects(BOTH_NAMES);
+		expect(sendable(ops)).toEqual([]);
+		expect(snapshotKeys()).toEqual([]);
+	});
+
+	it("stays here on a device without a coordinator", () => {
+		const ops = [conflicting("key:b"), undisputed("key:c")];
+		useConfig({});
+		expect(sendable(ops)).toEqual(["key:c"]);
+		expect(snapshotKeys()).toEqual(["key:c"]);
+	});
+
+	it("is left out of a batch that was ready before the names came apart", async () => {
+		const ops = [undisputed("key:a"), undisputed("key:b")];
+		await recordProjects(BOTH_NAMES);
+		expect(retry(ops)).toEqual(["key:a", "key:b"]);
+		db.prepare(`UPDATE sessions SET project = 'orchard' WHERE id =
+			(SELECT session_id FROM memory_items WHERE import_key = 'key:b')`).run();
+		expect(retry(ops)).toEqual(["key:a"]);
+	});
+
+	it("stays here when a backfill records an op for it", async () => {
+		conflicting("key:b");
+		undisputed("key:c");
+		db.exec("DELETE FROM replication_op_copies");
+		await recordProjects(BOTH_NAMES);
+		expect(backfillReplicationOps(db)).toBe(2);
+		const [ops] = loadReplicationOpsSince(db, null, 50, LOCAL, SPACE_A);
+		expect(ops.map((op) => op.entity_id).sort()).toEqual(["key:b", "key:c"]);
+		expect(sendable(ops)).toEqual(["key:c"]);
+		expect(retry(ops)).toEqual(["key:c"]);
+	});
+
+	it("leaves its old Space in a move, while its content stays out of the new one", async () => {
+		conflicting("key:b");
+		undisputed("key:c");
+		await recordProjects({ garden: SPACE_B, orchard: SPACE_B });
+		for (const memoryId of db.prepare("SELECT id FROM memory_items").pluck().all() as number[])
+			recordScopeReassignment(db, {
+				memoryId,
+				operationId: `move-${memoryId}`,
+				oldScopeId: SPACE_A,
+				newScopeId: SPACE_B,
+				deviceId: LOCAL,
+			});
+		const sent = (scopeId: string) => {
+			const [ops] = loadReplicationOpsSince(db, null, 50, LOCAL, scopeId);
+			expect(ops).toHaveLength(2);
+			const options = { localDeviceId: LOCAL, supportsReassignScope: true };
+			const [allowed] = filterReplicationOpsForSyncWithStatus(db, ops, PEER, options);
+			return allowed.map((op) => op.entity_id).sort();
+		};
+		expect(sent(SPACE_A)).toEqual(["key:b", "key:c"]);
+		expect(sent(SPACE_B)).toEqual(["key:c"]);
+	});
+
+	it("still sends its deletion, without content", async () => {
+		const op = conflicting("key:b");
+		db.exec(`UPDATE memory_items SET active = 0, deleted_at = '${STAMP}'`);
+		await recordProjects(BOTH_NAMES);
+		expect(sendable([{ ...op, op_type: "delete" }])).toEqual(["key:b"]);
+		expect(snapshotItems()).toMatchObject([{ entity_id: "key:b", op_type: "delete" }]);
+		expect(snapshotItems()[0]?.payload_json).not.toMatch(/body|garden|orchard/);
+	});
+
+	it.each([
+		["the memory names no Project", { project: null }, {}],
+		["the memory's Project is blank", { project: " " }, {}],
+		["the names differ only in surrounding spaces", { project: " garden " }, {}],
+		["the session names no Project", {}, { project: null }],
+	])("goes out as before when %s", async (_, memoryNames, sessionNames) => {
+		const op = undisputed("key:a");
+		for (const [table, names] of [
+			["memory_items", memoryNames],
+			["sessions", sessionNames],
+		] as const)
+			if ("project" in names) db.prepare(`UPDATE ${table} SET project = ?`).run(names.project);
+		await recordProjects(BOTH_NAMES);
+		expect(sendable([op])).toEqual(["key:a"]);
+		expect(snapshotKeys()).toEqual(["key:a"]);
 	});
 });
 

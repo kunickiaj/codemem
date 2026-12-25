@@ -211,13 +211,33 @@ function expectRefusalExplained() {
 	expect(text).toContain("If the memory has no recorded Git remote, you may not be able to");
 }
 
-it("explains a preview without a matching Project record instead of offering the editor", async () => {
-	const audience = { ...memory.audience, held: true, needsProjectConfirmation: true };
+/** No record can settle two names, so this one doesn't send the user to an admin. */
+function expectConflictExplained() {
+	const text = document.querySelector('[role="alert"]')?.textContent;
+	expect(text).toContain("it’s recorded under two different Projects");
+	expect(text).toContain("This device won’t send it to other devices.");
+	expect(text).toContain("You can still read or forget it.");
+	expect(text).not.toContain("coordinator admin");
+}
+
+const NO_RECORD = "without a matching Project record";
+const TWO_NAMES = "of a memory recorded under two Projects";
+
+it.each([
+	[NO_RECORD, { needsProjectConfirmation: true }, expectRefusalExplained],
+	[TWO_NAMES, { projectsConflict: true }, expectConflictExplained],
+	[
+		"with both problems",
+		{ needsProjectConfirmation: true, projectsConflict: true },
+		expectConflictExplained,
+	],
+])("explains a preview %s instead of offering the editor", async (_, refusal, explained) => {
+	const audience = { ...memory.audience, held: true, ...refusal };
 	request.mockResolvedValueOnce(Response.json({ ...memory, audience }));
 	openActionMenu(mount);
 	await vi.waitFor(() => expect(button("Correct memory…")).toBeDefined());
 	act(() => button("Correct memory…").click());
-	await vi.waitFor(expectRefusalExplained);
+	await vi.waitFor(explained);
 	expect(document.querySelector("textarea")).toBeNull();
 	expect(button("Review correction").disabled).toBe(true);
 	expect(document.querySelector("details")?.textContent).toContain("one hour");
@@ -227,19 +247,17 @@ it("explains a preview without a matching Project record instead of offering the
 	expect(request).toHaveBeenCalledTimes(1);
 });
 
-it("keeps the draft and explains a save refused without a matching Project record", async () => {
+it.each([
+	[NO_RECORD, "project_confirmation_required", expectRefusalExplained],
+	[TWO_NAMES, "project_names_conflict", expectConflictExplained],
+])("keeps the draft and explains a refused save %s", async (_, code, explained) => {
 	await open();
 	selectText();
 	replace("two days");
 	act(() => button("Review correction").click());
-	request.mockResolvedValueOnce(
-		Response.json(
-			{ code: "project_confirmation_required", error: "server detail" },
-			{ status: 409 },
-		),
-	);
+	request.mockResolvedValueOnce(Response.json({ code, error: "server detail" }, { status: 409 }));
 	act(() => button("Save correction").click());
-	await vi.waitFor(expectRefusalExplained);
+	await vi.waitFor(explained);
 	expect(document.body.textContent).not.toContain("server detail");
 	expect(onSaved).not.toHaveBeenCalled();
 	act(() => button("Back").click());

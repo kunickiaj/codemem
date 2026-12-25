@@ -88,6 +88,7 @@ import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
 import {
 	arrivalRefusal,
 	copyAwaitsFirstRecord,
+	copyProjectsConflict,
 	copySendRefusal,
 	followsProjectRecords,
 	loadProjectSpaceRules,
@@ -1868,6 +1869,7 @@ function snapshotItemForPeer(
 	const copy = {
 		memoryId: row.memory.id,
 		payload: payload as unknown as Record<string, unknown>,
+		memoryProject: row.memory.project,
 		project: row.sessionProject,
 		scopeId: cleanText(row.memory.scope_id),
 		deleted,
@@ -3172,6 +3174,8 @@ function payloadContradictsOutboundScope(
 interface StoredMemoryCopy {
 	memoryId: number;
 	payload: Record<string, unknown>;
+	memoryProject: string | null;
+	/** Its session's Project, which the peer's filters check. */
 	project: string | null;
 	scopeId: string | null;
 	/** From `sentAsDeletion`: the copy goes out without its content. */
@@ -3267,9 +3271,13 @@ function recordOutboundRefusal(
  * - It still carries the fallback actor this store used before it adopted a
  *   device identity, whatever its origin says. It is served once adoption moves
  *   it to the canonical actor.
+ * - The memory and its session name different Projects (`copyProjectsConflict`).
+ *   Its deletion carries no content and goes as before.
  */
 function storedCopyWithheld(copy: StoredMemoryCopy, duplicated: ReadonlySet<string>): boolean {
 	if (copy.payload.actor_id === FALLBACK_LOCAL_ACTOR_ID) return true;
+	const projects = { memory_project: copy.memoryProject, session_project: copy.project };
+	if (!copy.deleted && copyProjectsConflict(projects)) return true;
 	const importKey = cleanText(copy.payload.import_key as string | null);
 	return importKey != null && duplicated.has(copyScopeKey(importKey, copy.scopeId));
 }
@@ -3500,6 +3508,7 @@ function outboundDecision(
 	const readable = {
 		memoryId: copy.row.id,
 		payload: buildPayloadFromMemoryRow(copy.row) as unknown as Record<string, unknown>,
+		memoryProject: copy.row.project,
 		project: copy.sessionProject,
 		scopeId: cleanText(copy.row.scope_id),
 		deleted: false,

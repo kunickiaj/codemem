@@ -63,6 +63,8 @@ export type MemoryCorrection = {
 		held: boolean;
 		/** No Project record on the device matches the memory, so a correction is refused. */
 		needsProjectConfirmation?: boolean;
+		/** The memory and its session name different Projects, so a correction is refused. */
+		projectsConflict?: boolean;
 		token: string;
 	} | null;
 	revision: number;
@@ -83,9 +85,13 @@ export class CorrectionError extends Error {}
 export const NO_MATCHING_PROJECT_RECORD =
 	"You can’t correct this shared memory because no Project record on this device matches it. In Projects, a coordinator admin can select the Project’s entry in the Space column to open Choose Space, choose the intended Space, and approve the memory’s recorded Git remote if appropriate. Then sync this device, reopen the memory and try again. If the memory has no recorded Git remote, you may not be able to correct it while it’s shared.";
 
+export const CONFLICTING_PROJECT_NAMES =
+	"You can’t correct this shared memory because it’s recorded under two different Projects, and codemem can’t confirm which devices may receive it. This device won’t send it to other devices. You can still read or forget it. To correct it on this device only, first change it to Only me.";
+
 async function conflictMessage(response: Response) {
 	const { payload } = await readJsonPayload<{ code?: unknown } | null>(response);
 	if (payload?.code === "project_confirmation_required") return NO_MATCHING_PROJECT_RECORD;
+	if (payload?.code === "project_names_conflict") return CONFLICTING_PROJECT_NAMES;
 	return "The memory or its audience changed, or sync is paused. Check sync and reopen the memory.";
 }
 

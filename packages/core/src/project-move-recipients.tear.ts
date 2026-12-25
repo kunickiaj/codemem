@@ -12,15 +12,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-	assert,
-	type CheckWorld,
-	type Choice,
-	choice,
-	expect,
-	host,
-	test,
-} from "@anomaly/tear/mbt";
+import { type Choice, choice, expect, host, test } from "@anomaly/tear/mbt";
 import type { DeviceSpec, Report, Step } from "./project-move-recipients-test-fixtures.js";
 
 type Act = { op: "move" } | { op: "edit"; text: string } | { op: "sync" };
@@ -93,46 +85,31 @@ type Hosts = { space: typeof space };
 interface State {
 	moved: boolean;
 	edits: number;
-	quartz: string;
-	/** What today's code is known to have sent E, with nobody's approval. */
-	unapproved: Stored;
+	syncedAfterMove: boolean;
 }
 
 /** The user approved E for Beta's memory only, whatever is moved there later. */
 const APPROVED_FOR_E: Stored = { harbor: "harbor body" };
 
-const model = (id: string, check: (w: CheckWorld<State, Hosts>) => void) =>
-	test<Act, State, Hosts>({
-		id,
-		maxSteps: 4,
-		hosts: { space },
-		state: () => ({ moved: false, edits: 0, quartz: "quartz body", unapproved: {} }),
-		choices({ state }): Choice<Act>[] {
-			const edit = choice<Act>({ op: "edit", text: `edit ${state.edits + 1}` });
-			const others = [edit, choice<Act>({ op: "sync" }, 2)];
-			return state.moved ? others : [...others, choice<Act>({ op: "move" })];
-		},
-		act({ state, hosts }, action) {
-			if (action.op === "move") state.moved = true;
-			if (action.op === "edit")
-				Object.assign(state, { edits: state.edits + 1, quartz: action.text });
-			if (action.op === "sync" && state.moved)
-				state.unapproved = { quartz: state.quartz, willow: "willow body" };
-			hosts.space.send(action);
-		},
-		check,
-	});
-
-/** The observation: E stores exactly its approved memory, plus the known gap once it syncs. */
-export default model("project-move-arrivals", (w) => {
-	expect(w.snapshots.space, "exact-arrivals").toEqual({ ...APPROVED_FOR_E, ...w.state.unapproved });
-	w.collect("quartz" in w.snapshots.space ? "unapproved arrival" : "approved only");
+/** The rule: E stores exactly the memory it is approved for, whatever was moved and edited. */
+export default test<Act, State, Hosts>({
+	id: "project-move-containment",
+	maxSteps: 4,
+	hosts: { space },
+	state: () => ({ moved: false, edits: 0, syncedAfterMove: false }),
+	choices({ state }): Choice<Act>[] {
+		const edit = choice<Act>({ op: "edit", text: `edit ${state.edits + 1}` });
+		const others = [edit, choice<Act>({ op: "sync" }, 2)];
+		return state.moved ? others : [...others, choice<Act>({ op: "move" })];
+	},
+	act({ state, hosts }, action) {
+		if (action.op === "move") state.moved = true;
+		if (action.op === "edit") state.edits += 1;
+		if (action.op === "sync") state.syncedAfterMove ||= state.moved;
+		hosts.space.send(action);
+	},
+	check(w) {
+		expect(w.snapshots.space, "exact-arrivals").toEqual(APPROVED_FOR_E);
+		w.collect(w.state.syncedAfterMove ? "synced after a move" : "no sync after a move");
+	},
 });
-
-/** The rule the known gap breaks. It fails today, so it is served only when asked for. */
-export const containment = process.env.CODEMEM_TEST_STRICT_MOVES
-	? model("project-move-containment", (w) => {
-			const titles = Object.keys(w.snapshots.space).filter((title) => !(title in APPROVED_FOR_E));
-			assert(titles.length === 0, "no-unapproved-arrival", `E stores ${titles.join(", ")}`);
-		})
-	: undefined;

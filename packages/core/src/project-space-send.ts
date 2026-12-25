@@ -175,11 +175,22 @@ function readCopyEvidence(db: Database, memoryId: number): CopyEvidence | undefi
 		.get(memoryId) as CopyEvidence | undefined;
 }
 
+export type CopyProjects = Pick<CopyEvidence, "memory_project" | "session_project">;
+
 /** Every Project name the copy can be sent under. */
-function copyProjectNames(row: CopyEvidence): string[] {
+function copyProjectNames(row: CopyProjects): string[] {
 	return [...new Set([clean(row.memory_project), clean(row.session_project)])].filter(
 		(name): name is string => name !== null,
 	);
+}
+
+/**
+ * Whether the memory and its session name different Projects, as a Project change up to 0.52.0-rc.5
+ * left them. Each name can reach different devices, and nothing here shows which ones were approved,
+ * so sync sends the copy's content to none (docs/adr/0011). A missing name is not a conflict.
+ */
+export function copyProjectsConflict(row: CopyProjects): boolean {
+	return copyProjectNames(row).length > 1;
 }
 
 /**
