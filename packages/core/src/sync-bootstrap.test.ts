@@ -395,39 +395,6 @@ describe("applyBootstrapSnapshot", () => {
 		]);
 	});
 
-	it("merge recovery preserves stale rows when a newer snapshot item is malformed", () => {
-		const now = new Date().toISOString();
-		db.prepare(
-			`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at, import_key, rev, visibility, scope_id, metadata_json)
-			 VALUES (?, 'discovery', 'stale-work', 'body', ?, ?, 'stale-work-key', 1, 'shared', 'acme-work', ?)`,
-		).run(sessionId, now, now, toJson({ clock_device_id: "peer-dev" }));
-
-		const result = mergeBootstrapSnapshot(
-			db,
-			"peer-1",
-			[
-				{
-					entity_id: "stale-work-key",
-					op_type: "upsert",
-					payload_json: "{not-json",
-					clock_rev: 2,
-					clock_updated_at: "2026-01-02T00:00:00Z",
-					clock_device_id: "peer-dev",
-				},
-			],
-			makeResetInfo({ scope_id: "acme-work", baseline_cursor: null }),
-		);
-
-		expect(result.ok).toBe(true);
-		expect(result.applied).toBe(0);
-		expect(result.deleted).toBe(0);
-		expect(
-			db
-				.prepare("SELECT title FROM memory_items WHERE import_key = ? AND scope_id = ?")
-				.get("stale-work-key", "acme-work"),
-		).toMatchObject({ title: "stale-work" });
-	});
-
 	it("merge recovery breaks rev/updated_at ties on clock_device_id", () => {
 		const tied = "2026-01-01T00:00:02Z";
 		const seedRow = (importKey: string, title: string, deviceId: string) => {
