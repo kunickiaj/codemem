@@ -163,7 +163,6 @@ import {
 	lookupCoordinatorPeers,
 	markCoordinatorManaged,
 	mergeAddresses,
-	migrateRecipientPolicyIntent,
 	mutateCodememConfigFile,
 	negotiateSyncCapability,
 	newPairingFiltersNeedAdmin,
@@ -7317,29 +7316,6 @@ async function renameActorRoute(
 	return c.json({ ...result, display_name: displayName, updated_at: updatedAt });
 }
 
-/**
- * Runs the recipient-policy migration, or returns null when this device may no
- * longer change access. A dry run writes nothing, so any device may run one. The
- * gate checked on entry, but reading the body can outlast that, so a migration
- * that writes checks again inside its transaction.
- */
-function migrateIfAllowed(
-	store: MemoryStore,
-	dryRun: boolean,
-	readConfig: typeof readCoordinatorSyncConfig,
-) {
-	const migrate = () =>
-		migrateRecipientPolicyIntent(
-			store.db,
-			{ localActorId: store.actorId, localDeviceId: store.deviceId },
-			{ dryRun },
-		);
-	if (dryRun) return migrate();
-	return store.db
-		.transaction(() => (canChangeRecipientAccess(readConfig) ? migrate() : null))
-		.immediate();
-}
-
 function createActorMutationPreflightRoutes(getStore: StoreFactory) {
 	const app = new Hono();
 	const preflight = async (c: Context, next: () => Promise<void>) => {
@@ -7998,11 +7974,6 @@ function requireAdminWhenGated(): void {
 	}
 }
 
-async function isDryRunMigration(c: Context): Promise<boolean> {
-	const body = await parseViewerJsonBody(c, { allowEmpty: true });
-	return body?.dryRun === true;
-}
-
 /**
  * Reads a mapping save the way its own route does, so a request can't show the
  * gate one shape and the route another. Malformed input passes through to the
@@ -8038,12 +8009,11 @@ export function installRecipientAccessChangeGate(
 	const refuse = (c: Context) => c.json(ACCESS_CHANGE_REFUSAL, 403);
 	const allowed = () => canChangeRecipientAccess(readConfig);
 	// Each of these saves a choice of who receives a Project: recipient edges, review
-	// decisions and the migration that materializes them, moving held-back memories
-	// into a shared scope, merging or removing a person, which moves or ends their
-	// devices' access, and assigning a device to a person, which changes the Projects
-	// it receives. Adding and renaming people need the same device, because people
-	// belong to coordinator setups. Every change to a person or a device's person
-	// checks again inside its write.
+	// decisions, moving held-back memories into a shared scope, merging or removing a
+	// person, which moves or ends their devices' access, and assigning a device to a
+	// person, which changes the Projects it receives. Adding and renaming people need
+	// the same device, because people belong to coordinator setups. Every change to a
+	// person or a device's person checks again inside its write.
 	for (const path of [
 		"/api/sync/recipient-policy/v1/edges/commit",
 		"/api/sync/recipient-policy/v1/device-bindings/commit",
@@ -8058,10 +8028,6 @@ export function installRecipientAccessChangeGate(
 	]) {
 		app.post(path, async (c, next) => (allowed() ? next() : refuse(c)));
 	}
-	// A dry run writes nothing, so any device may preview the migration.
-	app.post("/api/sync/recipient-policy/v1/migrate", async (c, next) =>
-		allowed() || (await isDryRunMigration(c)) ? next() : refuse(c),
-	);
 	const mappingRoutes = [
 		[
 			"/api/sync/sharing-domains/project-mappings",
@@ -8843,31 +8809,6 @@ export function syncRoutes(
 		if (!body) return c.json({ error: "request_invalid" }, 400);
 		const outcome = await createRecipientInvitation(getStore(), body);
 		return c.json(outcome.body, outcome.httpStatus);
-	});
-
-	app.post("/api/sync/recipient-policy/v1/migrate", async (c) => {
-		const store = getStore();
-		const value = await parseViewerJsonBody(c);
-		if (!value || typeof value !== "object" || Array.isArray(value)) {
-			return c.json({ error: "request_invalid" }, 400);
-		}
-		const body = value as Record<string, unknown>;
-		if (
-			Object.keys(body).some((key) => key !== "dryRun") ||
-			(Object.hasOwn(body, "dryRun") && typeof body.dryRun !== "boolean")
-		) {
-			return c.json({ error: "request_invalid" }, 400);
-		}
-		try {
-			const result = migrateIfAllowed(store, body.dryRun === true, readCoordinatorConfig);
-			return result ? c.json(result) : c.json(ACCESS_CHANGE_REFUSAL, 403);
-		} catch (error) {
-			if (isSqliteBusy(error)) {
-				c.header("Retry-After", "1");
-				return c.json({ error: "migration_busy" }, 503);
-			}
-			return c.json({ error: "migration_failed" }, 500);
-		}
 	});
 
 	const parseReviewRequest = (value: unknown): RecipientPolicyReviewResolveRequestV1 | null => {

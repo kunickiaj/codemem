@@ -1397,13 +1397,6 @@ export {
 export type { RecipientPolicyIntentGraphV1 } from "./recipient-policy-intent.js";
 export { listRecipientPolicyIntent } from "./recipient-policy-intent.js";
 export type {
-	RecipientPolicyMigrationOptions,
-	RecipientPolicyMigrationProjectResultV1,
-	RecipientPolicyMigrationProjectStatus,
-	RecipientPolicyMigrationResultV1,
-} from "./recipient-policy-migration.js";
-export { migrateRecipientPolicyIntent } from "./recipient-policy-migration.js";
-export type {
 	RecipientPolicyAddDeviceOnboardingRequestV1,
 	RecipientPolicyDirectProjectOnboardingRequestV1,
 	RecipientPolicyOnboardingBindingV1,

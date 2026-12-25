@@ -7,7 +7,6 @@ import {
 	listRecipientPolicyDenyOverlays,
 	listRecipientPolicyReview,
 	MemoryStore,
-	migrateRecipientPolicyIntent,
 	previewRecipientPolicyOnboarding,
 	reconcileRecipientPolicyProject,
 	recordReplicationOp,
@@ -594,14 +593,10 @@ function keepCurrentProof(store: MemoryStore): Record<string, unknown> {
 		sourceFingerprint: item.sourceFingerprint,
 		decision: "keep_current_setup",
 	});
-	const firstMigration = migrateRecipientPolicyIntent(store.db, context);
-	const secondMigration = migrateRecipientPolicyIntent(store.db, context);
 	const recipientsAfter = countKeepCurrentRecipients();
 	const remaining = listRecipientPolicyReview(store.db, context);
 	return {
 		resolved,
-		first_migration: firstMigration,
-		second_migration: secondMigration,
 		recipient_count_unchanged: recipientsBefore === recipientsAfter,
 		resolution_durable: !remaining.reviewItems.some(
 			(candidate) => candidate.reviewItemId === item.reviewItemId,
