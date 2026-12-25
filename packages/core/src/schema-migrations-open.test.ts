@@ -4,6 +4,9 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+// These tests replace parts of the schema build, so every store needs a real one.
+vi.unmock("./schema-bootstrap.js");
+
 vi.mock("./schema-migrations.js", async (original) => ({
 	...(await original<typeof import("./schema-migrations.js")>()),
 	applySchemaMigrations: vi.fn(() => []),
