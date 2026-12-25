@@ -354,20 +354,29 @@ describe("a deletion the author pushes after this device's Project filter change
 		["blocks its Project", "projects_exclude_json", '["garden"]'],
 		["allows only another Project", "projects_include_json", '["orchard"]'],
 	];
+	const deletion = { op_type: "delete", payload_json: null };
 	const rows = () =>
 		store.db.prepare("SELECT import_key, title, active FROM memory_items ORDER BY id").all();
 
-	/** The peer's memory is stored here, and then the filter changes. */
-	async function holdThenFilter(column: string, list: string): Promise<void> {
+	/** A memory ID that names the device that created the memory, as new memories have. */
+	const idFrom = (deviceId: string) =>
+		`memory-source-v1:${Buffer.from(deviceId).toString("base64url")}:11111111-1111-4111-8111-111111111111`;
+
+	/** The peer sent this memory, it is stored here under this ID, and then the filter changes. */
+	async function holdThenFilter(id: string, column: string, list: string): Promise<void> {
 		await arrange("a current, proven member", peer);
 		expect(await push("held", { scope_id: GATE_SPACE })).toBe("stored");
+		store.db
+			.prepare("UPDATE memory_items SET import_key = ? WHERE import_key = 'held-memory'")
+			.run(id);
 		store.db.prepare(`UPDATE sync_peers SET ${column} = ?`).run(list);
 	}
 
-	function pushOp(memory: string, change: Record<string, unknown>) {
+	function pushOp(id: string, change: Record<string, unknown>) {
 		const op = {
-			...peerOp(memory),
-			op_id: `${memory}-later`,
+			...peerOp("held"),
+			op_id: "held-later",
+			entity_id: id,
 			clock_rev: 9,
 			clock_updated_at: afterConfirmation(1000).toISOString(),
 			...change,
@@ -375,50 +384,57 @@ describe("a deletion the author pushes after this device's Project filter change
 		const body = { sync_capability: "scoped", scope_id: GATE_SPACE, ops: [op] };
 		return request("/v1/ops", body);
 	}
-	const deletion = { op_type: "delete", payload_json: null };
 
-	it.each(FILTERS)("reaches the copy held here when it %s", async (_name, column, list) => {
-		await holdThenFilter(column, list);
-
-		const { payload } = await pushOp("held", deletion);
-
-		expect(payload).toMatchObject({ applied: 1, skipped: 0 });
-		expect(rows()).toContainEqual({ import_key: "held-memory", title: "held", active: 0 });
-	});
-
-	it.each(FILTERS)("leaves the copy alone on an edit when it %s", async (_name, column, list) => {
-		await holdThenFilter(column, list);
+	async function expectSkipped(id: string, change: Record<string, unknown>): Promise<void> {
 		const before = rows();
-
-		const { payload } = await pushOp("held", {});
-
+		const { payload } = await pushOp(id, change);
 		expect(payload).toMatchObject({ applied: 0, skipped: 1 });
 		expect(rows()).toEqual(before);
+		expect(store.db.prepare("SELECT 1 FROM memory_tombstones").all()).toEqual([]);
+	}
+
+	describe.each(FILTERS)("when it %s", (_name, column, list) => {
+		it("reaches the copy held here", async () => {
+			const id = idFrom(peer.deviceId);
+			await holdThenFilter(id, column, list);
+
+			const { payload } = await pushOp(id, deletion);
+
+			expect(payload).toMatchObject({ applied: 1, skipped: 0 });
+			expect(rows()).toContainEqual({ import_key: id, title: "held", active: 0 });
+		});
+
+		it("leaves the copy alone on an edit", async () => {
+			const id = idFrom(peer.deviceId);
+			await holdThenFilter(id, column, list);
+
+			await expectSkipped(id, {});
+		});
+
+		// The stored copy says it came from the sender in each of these.
+		it.each([
+			["this device", () => idFrom(local.deviceId)],
+			["another device", () => idFrom("another-device")],
+			["no device", () => "held-memory"],
+		])("stays skipped when the memory's ID names %s as its creator", async (_creator, id) => {
+			await holdThenFilter(id(), column, list);
+
+			await expectSkipped(id(), deletion);
+		});
+
+		it("stays skipped when this device recorded another creator", async () => {
+			await holdThenFilter("held-memory", column, list);
+			store.db
+				.prepare(`INSERT INTO memory_source_bindings(entity_id, source_device_id, evidence, created_at)
+					VALUES ('held-memory', 'another-device', 'authenticated_namespace', ?)`)
+				.run(GATE_CONFIRMED_AT);
+
+			await expectSkipped("held-memory", deletion);
+		});
 	});
 
-	it.each(FILTERS)(
-		"stays skipped for a memory the sender did not write when it %s",
-		async (_name, column, list) => {
-			for (const author of [local.deviceId, "another-device", "", null]) {
-				store.close();
-				storeCount += 1;
-				store = new MemoryStore(join(directory, `store-${storeCount}.sqlite`));
-				await holdThenFilter(column, list);
-				store.db
-					.prepare("UPDATE memory_items SET origin_device_id = ? WHERE import_key = 'held-memory'")
-					.run(author);
-				const before = rows();
-
-				const { payload } = await pushOp("held", deletion);
-
-				expect(payload).toMatchObject({ applied: 0, skipped: 1 });
-				expect(rows()).toEqual(before);
-			}
-		},
-	);
-
 	it("does not change what a filtered device is sent", async () => {
-		await holdThenFilter("projects_exclude_json", '["garden"]');
+		await holdThenFilter(idFrom(peer.deviceId), "projects_exclude_json", '["garden"]');
 		// The peer's own memory was deleted here, and the pairing still excludes its Project.
 		store.db.prepare("UPDATE memory_items SET active = 0, deleted_at = ?").run(GATE_CONFIRMED_AT);
 

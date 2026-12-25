@@ -3022,7 +3022,7 @@ export interface FilterReplicationSkipped {
 export interface FilterReplicationOpsForSyncOptions {
 	localDeviceId?: string | null;
 	applyScopeFilter?: boolean;
-	/** The peer sent these ops. Its deletion of its own memory passes this device's Project filter. */
+	/** The peer sent these ops. Its deletion of a memory it created passes the Project filter. */
 	received?: boolean;
 	supportsReassignScope?: boolean;
 	onProjectMoveHeld?: (op: ReplicationOp, cursorBefore: string | null) => void;
@@ -3885,20 +3885,19 @@ function existingDeleteRejection(
 					: null,
 		};
 	}
-	if (options.received && everyCopyCameFrom(db, op.entity_id, peerDeviceId)) return null;
+	if (options.received && createdByPeer(db, op.entity_id, peerDeviceId)) return null;
 	if (!syncProjectAllowed(db, existing.project, peerDeviceId))
 		return { reason: "project_filter", project: existing.project };
 	return null;
 }
 
-/** Whether the peer wrote every copy stored under this key, so its deletion concerns no other's. */
-function everyCopyCameFrom(db: Database, importKey: string, peerDeviceId: string | null): boolean {
-	const origins = db
-		.prepare("SELECT origin_device_id FROM memory_items WHERE import_key = ?")
-		.pluck()
-		.all(importKey) as Array<string | null>;
+/**
+ * Whether the peer provably created the memory. A stored copy's origin is no proof, since sync can
+ * change it. This evidence can't change, so the answer still holds when the deletion is applied.
+ */
+function createdByPeer(db: Database, importKey: string, peerDeviceId: string | null): boolean {
 	const peer = cleanText(peerDeviceId);
-	return peer !== null && origins.length > 0 && origins.every((id) => cleanText(id) === peer);
+	return peer !== null && verifiedMemoryCreator(db, importKey) === peer;
 }
 
 /**
