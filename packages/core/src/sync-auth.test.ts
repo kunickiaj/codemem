@@ -495,18 +495,18 @@ describe("sync-auth", () => {
 			},
 		);
 
-		it("rejects expired timestamp", () => {
+		it.each([-600, 600])("rejects a timestamp offset by %i seconds", (offsetSeconds) => {
 			const { db, deviceId, publicKey, keysDir } = setupIdentity();
 			try {
 				const body = Buffer.from("{}");
-				const oldTs = String(Math.floor(Date.now() / 1000) - 600);
+				const timestamp = String(Math.floor(Date.now() / 1000) + offsetSeconds);
 
 				const headers = signRequest({
 					method: "GET",
 					url: "https://example.com/api/test",
 					bodyBytes: body,
 					keysDir,
-					timestamp: oldTs,
+					timestamp,
 				});
 
 				const valid = verifySignature({

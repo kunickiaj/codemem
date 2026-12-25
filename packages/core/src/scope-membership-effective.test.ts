@@ -349,6 +349,21 @@ it.each(["{", "null", "{}"])("denies malformed stored proof JSON %s", async (raw
 	expect(effective).toMatchObject({ authorized: false, state: "not_authorized", keyId: null });
 });
 
+it("denies a retained scope proof whose member has no key ID", async () => {
+	const db = setup();
+	await refresh(db);
+	expect(getEffectiveCachedScopeAuthorization(db, input).authorized).toBe(true);
+	db.exec(
+		`UPDATE ${evidenceTable} SET evidence_json = json_remove(evidence_json, '$.items[0].key_id')`,
+	);
+
+	expect(getEffectiveCachedScopeAuthorization(db, input)).toMatchObject({
+		authorized: false,
+		state: "not_authorized",
+		keyId: null,
+	});
+});
+
 it("retains raw policy-denied diagnostics even with a valid proof", async () => {
 	// Arrange
 	const db = setup();
