@@ -21,7 +21,7 @@ import { authorityId } from "./scope-membership-cache.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { applyBootstrapSnapshot } from "./sync-bootstrap.js";
 import { initTestSchema } from "./test-utils.js";
-import { TransferPausedError } from "./transitioned-transfer-window.js";
+import { TransferPausedError } from "./transfer-paused.js";
 
 const COORDINATOR = "https://coordinator.example.test";
 const GROUP = "group-1";

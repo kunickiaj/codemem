@@ -10,7 +10,7 @@ import {
 } from "./legacy-source-history-store.js";
 import { getVerifiedMemorySource, memorySourceNamespace } from "./memory-source-identity.js";
 import { tableExists } from "./schema-lookups.js";
-import { TransferPausedError } from "./transitioned-transfer-window.js";
+import { TransferPausedError } from "./transfer-paused.js";
 
 export const LEGACY_SOURCE_RECEIPT_FIELD = "legacy_source_receipt";
 

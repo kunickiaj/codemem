@@ -11,7 +11,7 @@ import {
 	managedTransferRequestBody,
 	validManagedTransferContext,
 } from "./managed-transfer-permission-contract.js";
-import { TransferPausedError } from "./transitioned-transfer-window.js";
+import { TransferPausedError } from "./transfer-paused.js";
 
 export interface SignedManagedTransferPage {
 	bytes: Uint8Array;

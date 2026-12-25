@@ -201,9 +201,7 @@ set -x CODEMEM_ALLOW_INSECURE_COORDINATOR_HTTP 1
 ```
 
 It is an environment variable and not a config key, so the viewer and an invitation
-cannot turn it on. The URL still needs its `http://` in front. A group that has moved
-its Projects to their own boundaries renews its transfer window only from an HTTPS
-coordinator, with or without this setting.
+cannot turn it on. The URL still needs its `http://` in front.
 
 ### Tailscale Funnel
 

@@ -1,9 +1,9 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect } from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { prepareScopeServingStore } from "../../../core/src/scope-serving-proof-store.js";
+import { pinLegacySourceTransport } from "../../../core/src/legacy-source-history-store.js";
 
 const mocks = vi.hoisted(() => ({
 	calls: [] as string[],
@@ -55,36 +55,40 @@ it("does not check Project moves before a one-shot sync with the old migration s
 const once = () =>
 	syncCommand.parseAsync(["once", "--db-path", dbPath, "--json"], { from: "user" });
 
-function transition(): void {
+// Only the test attachment keeps a pinned source: a one-shot sync clears pins without it.
+function pinSource(): void {
+	const config = join(dir, "config.json");
+	writeFileSync(
+		config,
+		JSON.stringify({
+			sync_coordinator_url: "https://coordinator.test",
+			sync_coordinator_group: "group-a",
+			sync_test_named_source_scope: "source-space",
+		}),
+	);
+	vi.stubEnv("CODEMEM_CONFIG", config);
+	vi.stubEnv("CODEMEM_TEST_NAMED_ATTACHMENT", "1");
 	const db = connect(dbPath);
 	try {
-		prepareScopeServingStore(
-			db,
-			{
-				coordinatorId: "https://coordinator.test",
-				groupId: "group-a",
-				generation: "ddc460b1-6dd8-4489-ab5c-799c2319af62",
-			},
-			[],
-		);
+		pinLegacySourceTransport(db, "https://coordinator.test", "group-a", new Set(["source-space"]));
 	} finally {
 		db.close();
 	}
 }
 
-it("does not refresh before a one-shot sync when no group has transitioned", async () => {
+it("does not refresh before a one-shot sync when no source is pinned", async () => {
 	await once();
 	expect(mocks.calls).toEqual(["pass:peer-a"]);
 });
 
-it("refreshes coordinator memberships before a one-shot sync of a transitioned store", async () => {
-	transition();
+it("refreshes coordinator memberships before a one-shot sync with a pinned source", async () => {
+	pinSource();
 	await once();
 	expect(mocks.calls).toEqual(["refresh:true", "pass:peer-a"]);
 });
 
-it("still syncs a transitioned store when the coordinator cannot be reached", async () => {
-	transition();
+it("still syncs with a pinned source when the coordinator cannot be reached", async () => {
+	pinSource();
 	mocks.refresh.mockRejectedValueOnce(new Error("fetch failed"));
 	await once();
 	expect(mocks.calls).toEqual(["pass:peer-a"]);

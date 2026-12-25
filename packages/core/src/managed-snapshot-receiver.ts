@@ -21,7 +21,7 @@ import {
 	snapshotScopeBlocked,
 } from "./sync-replication.js";
 import { syncVisibilityAllowed } from "./sync-visibility.js";
-import { TransferPausedError } from "./transitioned-transfer-window.js";
+import { TransferPausedError } from "./transfer-paused.js";
 import type { ReplicationOp } from "./types.js";
 
 type Scanner = Parameters<typeof applyReplicationOps>[3];

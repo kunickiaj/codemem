@@ -1910,7 +1910,6 @@ export {
 	getReplicationCursor,
 	getSyncResetState,
 	hasUnsyncedSharedMemoryChanges,
-	holdPausedOps,
 	isNewerClock,
 	listInboundScopeRejections,
 	loadCoordinatorFreeSnapshotPage,
@@ -2039,13 +2038,7 @@ export type { TeamRecoveryProject } from "./team-recovery-projects.js";
 // Test utilities (exported for consumer packages like viewer-server)
 export type { MixedScopeFixture } from "./test-utils.js";
 export { initTestSchema, insertTestSession, seedMixedScopeFixture } from "./test-utils.js";
-export {
-	hasTransitionedGroup,
-	TRANSITIONED_COORDINATOR_NEEDS_HTTPS,
-	TransferPausedError,
-	transitionedCoordinatorNeedsHttps,
-	transitionedTransferAllowed,
-} from "./transitioned-transfer-window.js";
+export { TransferPausedError } from "./transfer-paused.js";
 export type {
 	Actor,
 	Artifact,

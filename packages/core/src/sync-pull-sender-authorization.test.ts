@@ -21,7 +21,7 @@ import {
 	setReplicationCursor,
 } from "./sync-replication.js";
 import { initTestSchema } from "./test-utils.js";
-import { TransferPausedError } from "./transitioned-transfer-window.js";
+import { TransferPausedError } from "./transfer-paused.js";
 import type { ReplicationOp } from "./types.js";
 
 /*

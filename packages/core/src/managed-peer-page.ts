@@ -14,7 +14,7 @@ import type { ManagedTransferContext } from "./managed-transfer-permission-contr
 import { createPeerHttpExecutor } from "./peer-http-client.js";
 import type { PeerHttpServerOptions } from "./peer-http-server.js";
 import { readAuthenticatedRelayNoisePeerPin } from "./relay-noise.js";
-import { TransferPausedError } from "./transitioned-transfer-window.js";
+import { TransferPausedError } from "./transfer-paused.js";
 
 export type ManagedPeerLocalBoundary = Omit<
 	ManagedTransferPageBoundary,

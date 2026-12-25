@@ -62,7 +62,7 @@ import {
 	setSyncResetState,
 } from "./sync-replication.js";
 import { initTestSchema } from "./test-utils.js";
-import { TransferPausedError } from "./transitioned-transfer-window.js";
+import { TransferPausedError } from "./transfer-paused.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 
 const COORDINATOR = "https://coordinator.example.test";

@@ -13,7 +13,7 @@ import {
 } from "./managed-peer-page.js";
 import type { ManagedTransferContext } from "./managed-transfer-permission-contract.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
-import { TransferPausedError } from "./transitioned-transfer-window.js";
+import { TransferPausedError } from "./transfer-paused.js";
 
 export const MANAGED_OPERATION_PATH = "/v1/managed-operations";
 const operationRequest = {

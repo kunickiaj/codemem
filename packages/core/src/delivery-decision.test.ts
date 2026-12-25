@@ -21,7 +21,6 @@ import {
 	type GateStateName,
 	gateStore,
 	gateStoreIn,
-	storeGateKey,
 } from "./delivery-gate-test-fixtures.js";
 import { type ProjectSpaceRules, readProjectSpaceRules } from "./project-space-send.js";
 import { confirmTestProjectSpaces } from "./project-space-test-fixtures.js";
@@ -29,7 +28,6 @@ import { authorityId } from "./scope-membership-cache.js";
 import { getEffectiveCachedScopeAuthorization } from "./scope-membership-cache-read.js";
 
 const MONTH = 30 * 24 * 60 * 60_000;
-const HOUR = 60 * 60_000;
 const COORDINATOR = "https://coordinator.example.test";
 const GROUP = GATE_AUTHORITY.groupId;
 const OTHER_SPACE = "gate-other-space";
@@ -202,34 +200,6 @@ describe("the decision about a whole Space", () => {
 		const rules = { confirmed: false, confirmedAt: null } as ProjectSpaceRules;
 
 		expect(decide(db, {}, rules)).toEqual({ ...EVIDENCE, answer: "allow" });
-		db.close();
-	});
-});
-
-describe("a transitioned group", () => {
-	it("has no answer once an hour has passed since a refresh this process verified", async () => {
-		const db = await gateStore({ transitioned: true });
-		setAge(HOUR - 1);
-		expect(decide(db).answer).toBe("allow");
-		setAge(HOUR);
-
-		expect(decide(db)).toEqual({ ...EVIDENCE, answer: "unavailable", reason: "window_closed" });
-		db.close();
-	});
-
-	it("still denies a device that lost access while the window is closed", async () => {
-		const { db } = await gateStoreIn("a revoked member", GATE_PEER, { transitioned: true });
-		setAge(HOUR);
-
-		expect(decide(db)).toMatchObject({ answer: "deny", reasons: ["revoked"] });
-		db.close();
-	});
-
-	it("has no answer about the paired device while this device cannot prove itself", async () => {
-		const { db } = await gateStoreIn("a member with no key", GATE_LOCAL, { transitioned: true });
-		storeGateKey(db, GATE_LOCAL, "");
-
-		expect(decide(db)).toMatchObject({ answer: "unavailable", reason: "window_closed" });
 		db.close();
 	});
 });

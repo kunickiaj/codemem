@@ -13,7 +13,7 @@ import {
 	type ManagedTransferContext,
 	managedTransferRequestBody,
 } from "./managed-transfer-permission-contract.js";
-import { TransferPausedError } from "./transitioned-transfer-window.js";
+import { TransferPausedError } from "./transfer-paused.js";
 
 const snapshotRequest = {
 	target: managedSnapshotTarget,

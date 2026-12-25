@@ -7,7 +7,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { canonicalViewerDbPath, connect, isViewerWriterLockHeld } from "@codemem/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { prepareOfflineScopeServingStore } from "../../../core/src/offline-serving-preparation.js";
 import {
 	holdViewerLockInAnotherProcess,
 	stopHolder,
@@ -461,16 +460,10 @@ describe("choosing and signalling a Viewer that holds this database's lock", () 
 
 describe("confirming a Viewer for a transitioned store", () => {
 	beforeEach(() => {
-		connect(dbPath).close();
-		prepareOfflineScopeServingStore(
-			dbPath,
-			{
-				coordinatorId: "fixture",
-				groupId: "team",
-				generation: "ddc460b1-6dd8-4489-ab5c-799c2319af62",
-			},
-			[],
-		);
+		const db = connect(dbPath);
+		// The store check looks for one renamed table.
+		db.exec("CREATE TABLE project_memory_items(id INTEGER)");
+		db.close();
 	});
 
 	it("leaves one running, because those releases cannot read the store, and stops a Viewer that holds the lock", async () => {

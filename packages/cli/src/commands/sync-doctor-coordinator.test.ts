@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect } from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { prepareScopeServingStore } from "../../../core/src/scope-serving-proof-store.js";
 import { syncCommand } from "./sync.js";
 
 let dir = "";
@@ -11,20 +10,7 @@ let dbPath = "";
 beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "sync-doctor-coordinator-"));
 	dbPath = join(dir, "store.sqlite");
-	const db = connect(dbPath);
-	try {
-		prepareScopeServingStore(
-			db,
-			{
-				coordinatorId: "coordinator-1",
-				groupId: "group-a",
-				generation: "ddc460b1-6dd8-4489-ab5c-799c2319af62",
-			},
-			[],
-		);
-	} finally {
-		db.close();
-	}
+	connect(dbPath).close();
 });
 afterEach(() => {
 	vi.unstubAllEnvs();
@@ -59,15 +45,13 @@ it("reports a coordinator URL with no scheme and does not treat it as http", asy
 	expect(report.issues).toContain("The coordinator URL must start with https://.");
 });
 
-it("still reports that a transitioned store needs HTTPS when plain http was allowed", async () => {
+it("accepts plain http when this device allows it", async () => {
 	vi.stubEnv("CODEMEM_ALLOW_INSECURE_COORDINATOR_HTTP", "1");
 	const report = await doctor("http://coordinator.example.test");
-	expect(report.coordinator_transport).toBe("https_required");
-	expect(report.issues).toContain("transitioned groups need an HTTPS coordinator");
+	expect(report.coordinator_transport).toBe("ok");
 });
 
 it("reports nothing for an HTTPS coordinator", async () => {
 	const report = await doctor("https://coordinator.example.test");
 	expect(report.coordinator_transport).toBe("ok");
-	expect(report.issues).not.toContain("transitioned groups need an HTTPS coordinator");
 });

@@ -143,7 +143,7 @@ async function verifyPeer(
 	return { pin, denial: null };
 }
 
-/** Internal read-only evidence. A current pair has no transfer window or permission. */
+/** Internal read-only evidence. A current pair grants no permission. */
 export async function readManagedCurrentScope(
 	readBatch: ReadBatch | undefined,
 	raw: ManagedCurrentScopeInput,

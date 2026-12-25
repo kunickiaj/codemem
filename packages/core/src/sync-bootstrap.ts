@@ -108,7 +108,7 @@ import {
 } from "./sync-transfer-activity.js";
 import { DIRECT_NOISE_ACTIVE } from "./sync-transport-policy.js";
 import { storedSyncVisibilityAllowed, syncVisibilityAllowed } from "./sync-visibility.js";
-import { TransferPausedError } from "./transitioned-transfer-window.js";
+import { TransferPausedError } from "./transfer-paused.js";
 import type { SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 import {
 	queueVectorBackfillForIncrementalSync,
@@ -278,7 +278,7 @@ function snapshotPageFailure(
 	payload: Record<string, unknown> | null,
 	resetInfo: SyncResetRequired,
 ): Error {
-	// The peer's window closed between pages. It is a pause, which changes nothing.
+	// The peer paused between pages. It is a pause, which changes nothing.
 	if (isTransferPausedReply(status, payload))
 		return new TransferPausedError(resetInfo.scope_id ?? "");
 	const tooLarge = parseSyncEntryTooLarge(payload);

@@ -60,14 +60,6 @@ export {
 	scopeAuthorityAllowsPeers,
 } from "./scope-membership-cache-read.js";
 
-import {
-	isHttpsCoordinator,
-	isTransitionedGroup,
-	recordRequestBoundRefresh,
-	TRANSITIONED_COORDINATOR_NEEDS_HTTPS,
-	transitionedWindowOpen,
-} from "./transitioned-transfer-window.js";
-
 /**
  * The nonce a fetcher signs into its coordinator request. A current coordinator
  * echoes it as `request_nonce`, so a response can be matched to this request.
@@ -253,7 +245,7 @@ type LegacySourceHistoryTarget = Pick<LegacySourceHistoryRequest, "groupId" | "s
 
 function sourceHistoryUrl(baseUrl: string, { groupId, sourceScopeId }: LegacySourceHistoryTarget) {
 	const base = buildBaseUrl(baseUrl);
-	if (!isHttpsCoordinator(base)) throw new Error("source_history_requires_https");
+	if (!base.toLowerCase().startsWith("https://")) throw new Error("source_history_requires_https");
 	const url = new URL(base);
 	if (url.username || url.password || url.search || url.hash)
 		throw new Error("source_history_invalid_coordinator_url");
@@ -422,7 +414,7 @@ function reconcileScopeMembershipSnapshot(
 	timestamp: string,
 ): void {
 	const { scope, memberships } = batch;
-	const sourceCoordinatorId = legacySourceAlias(db, batch);
+	const sourceCoordinatorId = legacySourceAlias(batch);
 	// The authorized scope-members endpoint returns the complete membership list
 	// that is active at the current epoch, so absence is fail-closed here.
 	const deviceIds = memberships.map((membership) => membership.device_id);
@@ -644,13 +636,12 @@ async function refreshScopeGroup(
 		// Keep the hold and its refresh revision in the same transaction.
 		const expected = legacySources.size ? db.transaction(begin).immediate() : begin();
 		opts.signal?.throwIfAborted();
-		requireTransitionedTransport(db, authority, opts);
 		const snapshot = await gatherCurrentSnapshots(fetchers, authority, {
 			signal: opts.signal,
 			legacySources,
 		});
 		opts.signal?.throwIfAborted();
-		const error = persistBoundSnapshots(db, snapshot, authority, timestamp, expected);
+		const error = persistCurrentSnapshots(db, snapshot, authority, timestamp, expected);
 		const membershipCount = snapshot.batches.reduce(
 			(count, batch) => count + batch.memberships.length,
 			0,
@@ -672,49 +663,13 @@ async function refreshScopeGroup(
 	}
 }
 
-/**
- * Stores a group's answers and, when that succeeds, opens its transfer window.
- * A transitioned group's answers are stored only when every one echoed its
- * request, so a replayed or cached answer cannot restore what a later answer
- * removed, or renew the window.
- */
-/**
- * A transitioned group renews its window only from a coordinator reached over
- * HTTPS. The coordinator's host, including a TLS terminator in front of it, is
- * trusted to echo the nonce. Over plain HTTP the echo is not asked for at all.
- */
-function requireTransitionedTransport(
-	db: Database,
-	authority: ScopeMembershipCacheAuthority,
-	opts: RefreshScopeMembershipCacheOptions,
-): void {
-	const remote = clean(opts.remoteUrl);
-	if (opts.fetchers || !remote || !isTransitionedGroup(db, authority)) return;
-	if (!isHttpsCoordinator(coordinatorUrl(opts)))
-		throw new Error(TRANSITIONED_COORDINATOR_NEEDS_HTTPS);
-}
-
-function persistBoundSnapshots(
-	db: Database,
-	snapshot: Awaited<ReturnType<typeof gatherCurrentSnapshots>>,
-	authority: ScopeMembershipCacheAuthority,
-	timestamp: string,
-	expected: Parameters<typeof persistCurrentSnapshots>[4],
-): string | null {
-	if (!snapshot.bound && isTransitionedGroup(db, authority))
-		throw new Error("Coordinator responses are not bound to this refresh.");
-	const error = persistCurrentSnapshots(db, snapshot, authority, timestamp, expected);
-	if (error === null) recordRequestBoundRefresh(db, authority);
-	return error;
-}
-
 type CurrentScopeBatch = ReturnType<typeof normalizeScopeSnapshot>;
 
 /**
  * Whether a response answers this request. A response that echoes another
  * nonce is a replay and fails the refresh. One that echoes none came from a
- * coordinator without the echo: it can refresh a group that has not
- * transitioned, and cannot renew a transitioned group's window.
+ * coordinator without the echo: it can refresh the group, and no source
+ * history is read from it.
  */
 function requestBound(response: unknown, request: ScopeMembershipRequest): boolean {
 	const echoed = (response as { request_nonce?: unknown } | null)?.request_nonce;
@@ -778,15 +733,10 @@ async function readSelectedSourceHistories(
 /**
  * The other coordinator ID a refresh may move cached rows from. Stores from
  * before refreshes recorded the configured URL kept the server's coordinator
- * ID, which the answer names, so a group that never transitioned still moves
- * those rows to the configured authority. A transitioned group's recorded
- * authority is never rewritten: transition state is keyed by group ID, and a
- * coordinator URL override must not move its scopes under another authority.
+ * ID, which the answer names, so those rows move to the configured authority.
  */
-function legacySourceAlias(db: Database, batch: CurrentScopeBatch): string | null {
-	const groupId = batch.scope.group_id;
-	if (!groupId || isTransitionedGroup(db, { groupId })) return batch.scope.coordinator_id;
-	return batch.sourceCoordinatorId;
+function legacySourceAlias(batch: CurrentScopeBatch): string | null {
+	return batch.scope.group_id ? batch.sourceCoordinatorId : batch.scope.coordinator_id;
 }
 
 /** Whether a cached row may take this refresh's answer. A mismatch refuses the refresh. */
@@ -805,7 +755,7 @@ function matchesSnapshotSource(
 
 function requireUnsupersededSnapshot(db: Database, batch: CurrentScopeBatch): boolean {
 	const { scope, memberships } = batch;
-	const alias = legacySourceAlias(db, batch);
+	const alias = legacySourceAlias(batch);
 	const stored = loadCachedScope(db, scope.scope_id);
 	if (
 		stored &&
@@ -847,7 +797,7 @@ function migrateSnapshotMembershipAuthority(db: Database, batch: CurrentScopeBat
 		batch.scope.group_id,
 		batch.scope.coordinator_id,
 		batch.scope.coordinator_id,
-		legacySourceAlias(db, batch),
+		legacySourceAlias(batch),
 	);
 }
 
@@ -919,8 +869,6 @@ function configuredScopeCacheNeedsRefresh(db: Database, config: CoordinatorSyncC
 	const coordinatorId = authorityId(config.syncCoordinatorUrl);
 	return groupIds(config.syncCoordinatorGroups).some((groupId) => {
 		const authority = { coordinatorId, groupId };
-		// A transitioned group needs this process's own verified refresh, however recent the cache.
-		if (isTransitionedGroup(db, authority) && !transitionedWindowOpen(db, authority)) return true;
 		return listCachedScopesForDevice(db, local.device_id, { authority }).freshness !== "fresh";
 	});
 }

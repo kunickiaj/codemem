@@ -10,6 +10,7 @@
  */
 
 import type { Database } from "better-sqlite3";
+import { assertNoPreparedServingGroups } from "./device-storage-format.js";
 import { LEARNING_RESTART_CURSOR } from "./learning-checkpoint-restart.js";
 import { installLearningConfirmationSchema } from "./learning-confirmation-store.js";
 import { installLearningRetrySchema } from "./learning-retry-schema.js";
@@ -1224,6 +1225,20 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 				`This store holds memory retirement rows that this version of codemem cannot handle (${held.join(", ")}). The upgrade stopped and deleted nothing. Keep using your previous codemem version and report this at https://github.com/kunickiaj/codemem/issues`,
 			);
 		},
+	},
+	{
+		id: 39,
+		name: "unused_step_39",
+		// Does nothing. The change this number was meant for was withdrawn before any release, and
+		// the runner needs consecutive numbers.
+		up() {},
+	},
+	{
+		id: 40,
+		name: "no_prepared_serving_groups",
+		// The device opener makes the same check on every open, because a row can be added
+		// after this step is recorded.
+		up: (db) => assertNoPreparedServingGroups(db),
 	},
 ];
 
