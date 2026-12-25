@@ -1,0 +1,82 @@
+/** What the harness driver and its processes say to each other. */
+import type { PairingPayload } from "../../../core/src/sync-transport-evidence.js";
+
+export interface CoordinatorSpec {
+	dbPath: string;
+	adminSecret: string;
+	devices: readonly string[];
+	/** The ports to use again, or null to take free ones. */
+	ports: CoordinatorOpened | null;
+	at: number;
+}
+export type CoordinatorCommand =
+	| { do: "open" }
+	| { do: "clock" }
+	/** Where the wire sends connections for a device, or null while the device is stopped. */
+	| { do: "route"; device: string; port: number | null }
+	/** Cuts a device's inbound connections after this many bytes, counted in both directions. */
+	| { do: "allow"; device: string; bytes: number | null };
+export interface CoordinatorOpened {
+	port: number;
+	wirePorts: Record<string, number>;
+}
+
+export interface DeviceSpec {
+	id: string;
+	/** Holds the device's store, keys and config file. */
+	dir: string;
+	/** The address other devices are told, which is the device's wire. */
+	advertise: string;
+	at: number;
+	seed: number;
+}
+export type DeviceCommand =
+	| { do: "open" }
+	| { do: "clock" }
+	/** Accepts another device's pairing payload, as `codemem sync pair --accept` does. */
+	| { do: "pair"; payload: PairingPayload }
+	| { do: "write"; title: string; project: string; text: string }
+	| { do: "edit"; title: string; text: string }
+	| { do: "forget"; title: string }
+	/** One pass of the sync daemon. */
+	| { do: "pass" }
+	| { do: "report" };
+export interface DeviceOpened {
+	port: number;
+	payload: PairingPayload;
+}
+
+/** A stored memory. `live` is false for a forgotten one whose row is still there. */
+export interface StoredCopy {
+	/** The same on every device that holds the memory. */
+	key: string;
+	live: boolean;
+	/** Whether someone using this device may read it. */
+	readable: boolean;
+	text: string;
+	revision: number;
+	space: string;
+	/** Another device wrote it. */
+	received: boolean;
+}
+export interface SyncAttempt {
+	/** Null when it worked. */
+	error: string | null;
+	transport: string | null;
+}
+export interface DeviceReport {
+	/** By title. */
+	memories: Record<string, StoredCopy>;
+	/** The keys of memories this device holds a deletion record for. */
+	deletions: string[];
+	/** The devices this one holds as current members, by Space. */
+	members: Record<string, string[]>;
+	/** This device's last attempt to sync with each peer. */
+	attempts: Record<string, SyncAttempt>;
+}
+
+/** The repository a synthetic Project is checked out from, which its record approves. */
+export const repositoryOf = (project: string): string => `example.test/site/${project}`;
+
+/** The variable that tells a misbehaving device which Space its resets name. */
+export const RESETS_SPACE = "HARNESS_RESETS_SPACE";
