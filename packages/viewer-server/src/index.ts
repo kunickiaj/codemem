@@ -520,7 +520,7 @@ export function createApp(opts?: AppOptions) {
 		storeFactory,
 	});
 	app.route("/", rawEventsRoutes(storeFactory, sweeper, opts?.rawEventInbox, opts?.rawEventTarget));
-	installRecipientAccessChangeGate(app, storeFactory, opts?.readCoordinatorConfig);
+	installRecipientAccessChangeGate(app, opts?.readCoordinatorConfig);
 	registerViewerSyncRoutes(app, storeFactory, opts, () => invalidateTeamSetupSummary());
 	app.get(SPACE_PLACEMENT_PATH, spacePlacementGetHandler(storeFactory));
 	registerViewerDeviceRemoval(app, storeFactory, opts);

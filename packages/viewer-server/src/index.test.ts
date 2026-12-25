@@ -134,14 +134,6 @@ function registerContractProbeRoutes(app: ReturnType<typeof createApp>) {
 	app.get("/api/sync/review.v1", (context) => context.json({}));
 }
 
-/** An earlier Viewer still sends these, and each answers with the reason for its refusal. */
-const earlierViewerRequests = {
-	saveMapping: { method: "PUT", path: "/api/sync/sharing-domains/project-mappings" },
-	saveMappings: { method: "PUT", path: "/api/sync/sharing-domains/project-mappings/bulk" },
-	checkMappings: { method: "POST", path: "/api/sync/sharing-domains/project-mappings/bulk/check" },
-	removeMapping: { method: "DELETE", path: "/api/sync/sharing-domains/project-mappings/1" },
-};
-
 const syncRequestCases = {
 	loadSyncStatus: syncRequestCase("GET", "/api/sync/status", () => {
 		const includeDiagnostics = false;
@@ -422,7 +414,7 @@ const syncRequestCases = {
 	),
 };
 
-const routedRequests = Object.entries({ ...syncRequestCases, ...earlierViewerRequests });
+const routedRequests = Object.entries(syncRequestCases);
 
 function mockBrowserDeadlineTimers() {
 	const descriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -13609,73 +13601,6 @@ describe("viewer-server", () => {
 				const project = settings.projects.find((item) => item.display_project === "test-project");
 				expect(project).toMatchObject({ resolved_scope_id: "local-default" });
 
-				const malformedRes = await app.request("/api/sync/sharing-domains/project-mappings", {
-					method: "PUT",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						workspace_identity: project?.workspace_identity,
-						project_pattern: project?.display_project,
-						scope_id: ["acme-work"],
-					}),
-				});
-				expect(malformedRes.status).toBe(400);
-
-				const emptyScopeRes = await app.request("/api/sync/sharing-domains/project-mappings", {
-					method: "PUT",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						workspace_identity: project?.workspace_identity,
-						project_pattern: project?.display_project,
-						scope_id: "",
-					}),
-				});
-				expect(emptyScopeRes.status).toBe(400);
-
-				const invalidScopeRes = await app.request("/api/sync/sharing-domains/project-mappings", {
-					method: "PUT",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						workspace_identity: project?.workspace_identity,
-						project_pattern: project?.display_project,
-						scope_id: "missing-work-domain",
-					}),
-				});
-				expect(invalidScopeRes.status).toBe(400);
-
-				const unmappedLocalRes = await app.request("/api/sync/sharing-domains/project-mappings", {
-					method: "PUT",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						workspace_identity: "unmapped:abc123",
-						project_pattern: "unknown",
-						scope_id: "local-default",
-					}),
-				});
-				expect(unmappedLocalRes.status).toBe(400);
-
-				const legacyScopeRes = await app.request("/api/sync/sharing-domains/project-mappings", {
-					method: "PUT",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						workspace_identity: project?.workspace_identity,
-						project_pattern: project?.display_project,
-						scope_id: "legacy-shared-review",
-					}),
-				});
-				expect(legacyScopeRes.status).toBe(400);
-
-				const fractionalIdRes = await app.request("/api/sync/sharing-domains/project-mappings", {
-					method: "PUT",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						id: 1.9,
-						workspace_identity: project?.workspace_identity,
-						project_pattern: project?.display_project,
-						scope_id: "acme-work",
-					}),
-				});
-				expect(fractionalIdRes.status).toBe(400);
-
 				if (!project) throw new Error("project missing");
 				const mappingId = seedEarlierProjectMapping(store.db, {
 					workspaceIdentity: project.workspace_identity,
@@ -14758,78 +14683,6 @@ describe("viewer-server", () => {
 						expect.objectContaining({ active: 1, title: "previewed bogus" }),
 					]),
 				);
-			} finally {
-				cleanup();
-			}
-		});
-
-		it("blocks unmapped projects from non-local Sharing domain assignment", async () => {
-			const { app, ensureStore, cleanup } = createTestApp(ADMIN_APP);
-			try {
-				const store = ensureStore();
-				const now = new Date().toISOString();
-				const sessionResult = store.db
-					.prepare(
-						`INSERT INTO sessions(started_at, cwd, project, git_remote, git_branch, user, tool_version)
-						 VALUES (?, NULL, NULL, NULL, NULL, ?, ?)`,
-					)
-					.run(now, "test-user", "test");
-				insertTestMemory(store, {
-					sessionId: Number(sessionResult.lastInsertRowid),
-					kind: "discovery",
-					title: "unmapped project candidate",
-					metadata: {},
-				});
-				store.db
-					.prepare("UPDATE memory_items SET workspace_id = NULL WHERE title = ?")
-					.run("unmapped project candidate");
-				store.db
-					.prepare(
-						`INSERT INTO replication_scopes(
-							scope_id, label, kind, authority_type, membership_epoch, status, created_at, updated_at
-						 ) VALUES ('acme-work', 'Acme Work', 'team', 'coordinator', 1, 'active', ?, ?)`,
-					)
-					.run(now, now);
-
-				const settingsRes = await app.request("/api/sync/sharing-domains/settings");
-				const settings = (await settingsRes.json()) as {
-					projects: Array<{
-						display_project: string;
-						identity_source: string;
-						workspace_identity: string;
-					}>;
-				};
-				const project = settings.projects.find((item) => item.identity_source === "unmapped");
-				expect(project?.workspace_identity).toMatch(/^unmapped:/);
-
-				const res = await app.request("/api/sync/sharing-domains/project-mappings", {
-					method: "PUT",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						workspace_identity: project?.workspace_identity,
-						project_pattern: project?.display_project,
-						scope_id: "acme-work",
-					}),
-				});
-				expect(res.status).toBe(400);
-				expect(await res.json()).toMatchObject({ error: "unmapped_project_local_only" });
-				const mappingResult = store.db
-					.prepare(
-						`INSERT INTO project_scope_mappings(
-							workspace_identity, project_pattern, scope_id, priority, source, created_at, updated_at
-						 ) VALUES (?, ?, ?, 0, 'user', ?, ?)`,
-					)
-					.run(project?.workspace_identity, project?.display_project, "local-default", now, now);
-				const byIdRes = await app.request("/api/sync/sharing-domains/project-mappings", {
-					method: "PUT",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						id: Number(mappingResult.lastInsertRowid),
-						scope_id: "acme-work",
-					}),
-				});
-				expect(byIdRes.status).toBe(400);
-				expect(await byIdRes.json()).toMatchObject({ error: "unmapped_project_local_only" });
 			} finally {
 				cleanup();
 			}
@@ -20887,75 +20740,6 @@ function adminCoordinatorConfig() {
 	});
 }
 
-describe("Project mapping changes need a device with the admin secret", () => {
-	const memberConfig = () =>
-		core.readCoordinatorSyncConfig({
-			sync_coordinator_url: "https://coord.example.test",
-			sync_coordinator_groups: ["group-admin"],
-		});
-	const send = (
-		app: ReturnType<typeof createTestApp>["app"],
-		method: string,
-		path: string,
-		body?: unknown,
-	) =>
-		app.request(path, {
-			method,
-			headers: { "Content-Type": "application/json" },
-			...(body === undefined ? {} : { body: JSON.stringify(body) }),
-		});
-
-	it.each([
-		[
-			"PUT",
-			"/api/sync/sharing-domains/project-mappings",
-			{ project_pattern: "git:x", scope_id: "scope-team" },
-		],
-		[
-			"PUT",
-			"/api/sync/sharing-domains/project-mappings/bulk",
-			{
-				mappings: [
-					{ project_pattern: "git:x", scope_id: "local-default" },
-					{ project_pattern: "git:y", scope_id: "scope-team" },
-				],
-			},
-		],
-		["DELETE", "/api/sync/sharing-domains/project-mappings/1", undefined],
-	])("refuses %s %s on a device without the admin secret", async (method, path, body) => {
-		const { app, cleanup } = createTestApp({ readCoordinatorConfig: memberConfig });
-		try {
-			const response = await send(app, method, path, body);
-
-			expect(response.status).toBe(403);
-			expect(await response.json()).toEqual({ error: "access_change_needs_admin_device" });
-		} finally {
-			cleanup();
-		}
-	});
-
-	it.each([
-		[
-			"/api/sync/sharing-domains/project-mappings",
-			{ project_pattern: "git:x", scope_id: "local-default" },
-		],
-		[
-			"/api/sync/sharing-domains/project-mappings/bulk",
-			{ mappings: [{ project_pattern: "git:x", scope_id: "local-default" }] },
-		],
-	])("gives any device the same local-only answer through %s", async (path, body) => {
-		const { app, cleanup } = createTestApp({ readCoordinatorConfig: memberConfig });
-		try {
-			const response = await send(app, "PUT", path, body);
-
-			expect(response.status).toBe(409);
-			expect(await response.json()).toMatchObject({ code: "project_mapping_change_unavailable" });
-		} finally {
-			cleanup();
-		}
-	});
-});
-
 describe("Merging and removing people need a device with the admin secret", () => {
 	const memberConfig = () =>
 		core.readCoordinatorSyncConfig({
@@ -21060,76 +20844,6 @@ describe("Merging and removing people need a device with the admin secret", () =
 	});
 });
 
-describe("Project mapping saves that only look local", () => {
-	const memberConfig = () =>
-		core.readCoordinatorSyncConfig({
-			sync_coordinator_url: "https://coord.example.test",
-			sync_coordinator_groups: ["group-admin"],
-		});
-	const put = (app: ReturnType<typeof createTestApp>["app"], path: string, body: unknown) =>
-		app.request(path, {
-			method: "PUT",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(body),
-		});
-
-	it.each([
-		["an empty mappings list", { project_pattern: "git:x", scope_id: "scope-team", mappings: [] }],
-		[
-			"a local-only mappings list",
-			{
-				project_pattern: "git:x",
-				scope_id: "scope-team",
-				mappings: [{ project_pattern: "git:x", scope_id: "local-default" }],
-			},
-		],
-	])("checks the single-save target even with %s", async (_label, body) => {
-		const { app, cleanup } = createTestApp({ readCoordinatorConfig: memberConfig });
-		try {
-			const response = await put(app, "/api/sync/sharing-domains/project-mappings", body);
-
-			expect(response.status).toBe(403);
-		} finally {
-			cleanup();
-		}
-	});
-
-	it.each([
-		["pattern", { project_pattern: "git:other" }],
-		["priority", { priority: -5 }],
-	])("refuses re-pointing an existing local mapping's %s", async (_label, change) => {
-		// Arrange: a local-only pin that could expose its Project if moved.
-		const { app, cleanup, ensureStore } = createTestApp({ readCoordinatorConfig: memberConfig });
-		try {
-			const now = "2026-11-18T00:00:00.000Z";
-			const id = Number(
-				ensureStore()
-					.db.prepare(
-						`INSERT INTO project_scope_mappings(
-						 workspace_identity, project_pattern, scope_id, priority, source, created_at, updated_at
-						 ) VALUES ('git:x', 'git:x', 'local-default', 10, 'user', ?, ?)`,
-					)
-					.run(now, now).lastInsertRowid,
-			);
-
-			// Act
-			const response = await put(app, "/api/sync/sharing-domains/project-mappings", {
-				id,
-				workspace_identity: "git:x",
-				project_pattern: "git:x",
-				scope_id: "local-default",
-				priority: 10,
-				...change,
-			});
-
-			// Assert
-			expect(response.status).toBe(403);
-		} finally {
-			cleanup();
-		}
-	});
-});
-
 describe("recipient access changes need a device with the admin secret", () => {
 	const routes = [
 		"/api/sync/recipient-policy/v1/edges/commit",
@@ -21168,104 +20882,6 @@ describe("recipient access changes need a device with the admin secret", () => {
 			});
 
 			expect(response.status).not.toBe(403);
-		} finally {
-			cleanup();
-		}
-	});
-});
-
-describe("Saves to the device-local Space through an existing mapping on a device without the admin secret", () => {
-	const memberConfig = () =>
-		core.readCoordinatorSyncConfig({
-			sync_coordinator_url: "https://coord.example.test",
-			sync_coordinator_groups: ["group-admin"],
-		});
-	const path = "/api/sync/sharing-domains/project-mappings";
-	const put = (app: ReturnType<typeof createTestApp>["app"], body: unknown) =>
-		app.request(path, {
-			method: "PUT",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(body),
-		});
-
-	/** A shared mapping as stored, and its ID. */
-	function seedSharedMapping(
-		store: MemoryStore,
-		workspaceIdentity: string,
-		pattern: string,
-	): number {
-		const now = new Date().toISOString();
-		store.db
-			.prepare(
-				`INSERT INTO replication_scopes(scope_id, label, kind, authority_type, membership_epoch, status, created_at, updated_at)
-				 VALUES ('scope-team', 'Team', 'team', 'coordinator', 1, 'active', ?, ?)`,
-			)
-			.run(now, now);
-		return Number(
-			store.db
-				.prepare(
-					`INSERT INTO project_scope_mappings(workspace_identity, project_pattern, scope_id, priority, source, created_at, updated_at)
-					 VALUES (?, ?, 'scope-team', 0, 'user', ?, ?)`,
-				)
-				.run(workspaceIdentity, pattern, now, now).lastInsertRowid,
-		);
-	}
-
-	/** An earlier Projects tab's save for an existing mapping. It passes the gate, then is refused. */
-	async function refusesLocalOnly(app: ReturnType<typeof createTestApp>["app"], id: number) {
-		const response = await put(app, { id, scope_id: "local-default" });
-		expect(response.status).toBe(409);
-		expect(await response.json()).toMatchObject({ code: "project_mapping_change_unavailable" });
-	}
-
-	function storedMapping(store: MemoryStore, id: number) {
-		return store.db
-			.prepare(
-				"SELECT workspace_identity, project_pattern, scope_id FROM project_scope_mappings WHERE id = ?",
-			)
-			.get(id);
-	}
-
-	it("keeps a pattern that differs from the Project's name", async () => {
-		const { app, ensureStore, cleanup } = createTestApp({ readCoordinatorConfig: memberConfig });
-		try {
-			const store = ensureStore();
-			const id = seedSharedMapping(store, "git:example/api", "old-api-name");
-
-			await refusesLocalOnly(app, id);
-
-			expect(storedMapping(store, id)).toEqual({
-				workspace_identity: "git:example/api",
-				project_pattern: "old-api-name",
-				scope_id: "scope-team",
-			});
-		} finally {
-			cleanup();
-		}
-	});
-
-	it("keeps a cwd identity after the Project gained a repository identity", async () => {
-		const { app, ensureStore, cleanup } = createTestApp({ readCoordinatorConfig: memberConfig });
-		try {
-			// Arrange: stored under the cwd; the inventory now names the Project by its repository.
-			const store = ensureStore();
-			const id = seedSharedMapping(store, "/work/acme/service", "/work/acme/service");
-
-			// Act: restating the repository identity re-points the mapping, which needs the admin device.
-			const repointed = await put(app, {
-				id,
-				workspace_identity: "https://github.com/acme/service.git",
-				scope_id: "local-default",
-			});
-
-			// Assert
-			expect(repointed.status).toBe(403);
-			await refusesLocalOnly(app, id);
-			expect(storedMapping(store, id)).toEqual({
-				workspace_identity: "/work/acme/service",
-				project_pattern: "/work/acme/service",
-				scope_id: "scope-team",
-			});
 		} finally {
 			cleanup();
 		}
