@@ -2806,12 +2806,20 @@ export function syncProjectAllowedByFilters(
  */
 export function syncCopyContentAllowed(
 	db: Database,
-	{ memory_project, session_project }: CopyProjects,
+	projects: CopyProjects,
 	peerDeviceId: string | null,
 ): boolean {
-	if (!syncProjectAllowed(db, session_project, peerDeviceId)) return false;
+	return syncCopyAllowedByFilters(projects, effectiveSyncProjectFilters(db, peerDeviceId));
+}
+
+/** The rule of `syncCopyContentAllowed` for filters the caller has already read. */
+export function syncCopyAllowedByFilters(
+	{ memory_project, session_project }: CopyProjects,
+	filters: { include: string[]; exclude: string[] },
+): boolean {
+	if (!syncProjectAllowedByFilters(session_project, filters)) return false;
 	if (cleanText(session_project)) return true;
-	return syncProjectAllowed(db, memory_project, peerDeviceId);
+	return syncProjectAllowedByFilters(memory_project, filters);
 }
 
 function cleanText(value: unknown): string | null {

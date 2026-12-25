@@ -14,6 +14,7 @@ import { initTestSchema } from "./test-utils.js";
 
 const LAPTOP_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILaptopFixtureKeyNotARealKey00000000000000";
 const STUDIO_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIStudioFixtureKeyNotARealKey00000000000000";
+const TABLET_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITabletFixtureKeyNotARealKey00000000000000";
 
 let directory: string;
 let store: MemoryStore;
@@ -117,6 +118,33 @@ describe("coordinatorJoinPairedPreview", () => {
 				],
 			],
 			["studio", [{ project: "docs", memories: 1 }]],
+		]);
+	});
+
+	it("goes by a memory's own Project when its session names none", () => {
+		// Arrange
+		pair("laptop-id", LAPTOP_KEY, "laptop");
+		pair("studio-id", STUDIO_KEY, "studio");
+		pair("tablet-id", TABLET_KEY, "tablet");
+		setPeerProjectFilter(store.db, "studio-id", { include: null, exclude: ["site"] });
+		setPeerProjectFilter(store.db, "tablet-id", { include: ["site"], exclude: null });
+		remember("site");
+		const id = remember("site");
+		store.db
+			.prepare(`UPDATE sessions SET project = NULL
+				WHERE id = (SELECT session_id FROM memory_items WHERE id = ?)`)
+			.run(id);
+		store.db.prepare("UPDATE memory_items SET project = 'site' WHERE id = ?").run(id);
+
+		// Act
+		const devices = preview().paired_devices;
+
+		// Assert: sync holds the second memory back from studio, and an include list holds back a
+		// memory whose session names no Project.
+		expect(devices.map((device) => [device.name, device.projects])).toEqual([
+			["laptop", [{ project: "site", memories: 2 }]],
+			["studio", []],
+			["tablet", [{ project: "site", memories: 1 }]],
 		]);
 	});
 

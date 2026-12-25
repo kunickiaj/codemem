@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemoryStore, syncProjectAllowed, syncProjectAllowedByFilters } from "@codemem/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { syncCopyContentAllowed } from "../../core/src/sync-replication.js";
 import { syncRoutes } from "./routes/sync.js";
 
 const PEER = "filter-peer";
@@ -149,5 +150,28 @@ describe("the Projects a paired device may get", () => {
 			review: allowedBy(reviewIncludes),
 			settings: allowedBy(shown),
 		}).toEqual(expected);
+	});
+});
+
+describe("a memory that names its Project while its session names none", () => {
+	it.each<[string, Filters["pairing"], number]>([
+		["no filter is set", {}, 1],
+		["the pairing blocks its Project", { exclude: GARDEN }, 0],
+		["the pairing blocks another Project", { exclude: ORCHARD }, 1],
+		// Sync goes by the session here, which names none of the allowed Projects.
+		["the pairing allows only its Project", { include: GARDEN }, 0],
+	])("is in the Sharing review only if sync sends it, when %s", (_label, pairing, count) => {
+		arrange({ pairing });
+		const { db } = store;
+		db.prepare("DELETE FROM memory_items WHERE project = 'orchard'").run();
+		db.prepare("UPDATE sessions SET project = NULL WHERE project = 'garden'").run();
+
+		const projects = { memory_project: "garden", session_project: null };
+		expect(syncCopyContentAllowed(db, projects, PEER)).toBe(count === 1);
+		for (const selected of [null, "garden"]) {
+			const [row] = store.sharingReviewSummary(selected);
+			expect(row?.shareable_count ?? 0).toBe(count);
+		}
+		expect(store.sharingReviewSummary("orchard")).toEqual([]);
 	});
 });
