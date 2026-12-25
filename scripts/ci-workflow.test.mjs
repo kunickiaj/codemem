@@ -643,6 +643,27 @@ describe("Vitest transform cache", () => {
 	});
 });
 
+describe("D1 statement check", () => {
+	it("captures on three runners and compiles every part in one job", () => {
+		// Arrange
+		const capture = getJob(ciWorkflow, "d1-statement-capture");
+		const check = getJob(ciWorkflow, "d1-statement-check");
+		const scoped = /^ {4}if: needs\.d1-scope\.outputs\.run == 'true'$/m;
+		// Assert: each part uploads its own artifact, and a missing capture fails the upload.
+		assert.match(capture, /^ {8}part: \[1, 2, 3\]$/m);
+		assert.match(capture, /^ {10}D1_CAPTURE_SHARD: \$\{\{ matrix\.part \}\}\/3$/m);
+		assert.match(capture, /^ {10}name: d1-statements-\$\{\{ matrix\.part \}\}$/m);
+		assert.match(capture, /^ {10}if-no-files-found: error$/m);
+		assert.match(capture, scoped);
+		// The check waits for every part. A failed part skips it, so it cannot pass on less.
+		assert.match(check, /^ {4}needs: \[d1-scope, d1-statement-capture\]$/m);
+		assert.match(check, scoped);
+		assert.match(check, /^ {10}pattern: d1-statements-\*$/m);
+		assert.doesNotMatch(check, /merge-multiple|always\(\)|continue-on-error/u);
+		assert.match(check, /check:d1-statements:compile "\$RUNNER_TEMP\/d1-statements"$/m);
+	});
+});
+
 describe("Node 26 compatibility job", () => {
 	it("builds and smokes the packed CLI on Node 26, and runs no unit tests", () => {
 		// Arrange
