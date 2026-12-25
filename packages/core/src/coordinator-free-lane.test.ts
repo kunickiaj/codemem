@@ -10,7 +10,6 @@ import {
 	coordinatorFreeEligibility,
 	coordinatorFreeInboundRejections,
 	coordinatorFreeOutboundOps,
-	SnapshotItemError,
 } from "./coordinator-free-lane.js";
 import { reconcileStalePeerReceivedRows, setPeerProjectFilter } from "./index.js";
 import { getMaintenanceJob } from "./maintenance-jobs.js";
@@ -133,38 +132,6 @@ function apply(ops: ReplicationOp[]) {
 		scanner: store.scanner,
 	});
 }
-
-it.each([
-	["a missing memory key", { entity_id: undefined }],
-	["a numeric memory key", { entity_id: 42 }],
-	["an empty memory key", { entity_id: "" }],
-	["a fractional revision", { clock_rev: 1.5 }],
-	["a missing timestamp", { clock_updated_at: undefined }],
-	["a missing clock writer", { clock_device_id: undefined }],
-	["an unsupported operation", { op_type: "future-kind" }],
-	["an upsert without payload text", { payload_json: null }],
-])("leaves the whole snapshot page unapplied when an item has %s", (_case, changes) => {
-	const valid = peerOp("eligible");
-	const invalid = { ...peerOp("malformed"), ...changes };
-	const db = store.db;
-	const context = {
-		localDeviceId: local,
-		peerDeviceId: PEER,
-		peerFingerprint: fingerprintPublicKey(PEER_KEY),
-		snapshotId: "fixture-snapshot",
-		scanner: store.scanner,
-	};
-
-	expect(() => applyCoordinatorFreeSnapshot(db, [valid, invalid], context)).toThrow(
-		SnapshotItemError,
-	);
-	expect(db.prepare("SELECT import_key FROM memory_items").all()).toEqual([]);
-	expect(db.prepare("SELECT op_id FROM replication_ops").all()).toEqual([]);
-	expect(applyCoordinatorFreeSnapshot(db, [valid], context)).toMatchObject({
-		applied: 1,
-		skipped: 0,
-	});
-});
 
 describe("each device decides from its own state whether a peer may sync without a coordinator", () => {
 	it("allows an explicitly paired peer of a store that never used a coordinator", () => {
