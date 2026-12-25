@@ -159,8 +159,11 @@ function received(db: Database, opType: OpType): string {
 	return result.rejections?.[0]?.reason ?? error ?? "skipped";
 }
 
-/** What this device does with an item of a snapshot it asked the peer for. */
-const bootstrapped = (db: Database) =>
+/**
+ * What this device does with an item of a snapshot it asked the peer for. `recordsReread` is the
+ * second try, after the Project records were read again since the snapshot arrived.
+ */
+const applySnapshotItem = (db: Database, { recordsReread }: { recordsReread: boolean }) =>
 	answerOrPause(() => {
 		const op = memoryOp("gate-arrival", "upsert");
 		const item: SyncMemorySnapshotItem = {
@@ -171,16 +174,21 @@ const bootstrapped = (db: Database) =>
 			clock_updated_at: op.clock_updated_at,
 			clock_device_id: op.clock_device_id,
 		};
-		const result = applyBootstrapSnapshot(db, GATE_PEER, [item], {
-			reset_required: true,
-			reason: "stale_cursor",
+		const reset = {
+			reset_required: true as const,
+			reason: "stale_cursor" as const,
 			...BOUNDARY,
 			retained_floor_cursor: null,
 			scope_id: GATE_SPACE,
+		};
+		const result = applyBootstrapSnapshot(db, GATE_PEER, [item], reset, undefined, {
+			recordsReadSinceArrival: () => recordsReread,
 		});
 		if (result.error) return result.error;
 		return holdsActive(db, op.entity_id) ? "applied" : "left out";
 	});
+const bootstrapped = (db: Database) => applySnapshotItem(db, { recordsReread: false });
+const bootstrappedAgain = (db: Database) => applySnapshotItem(db, { recordsReread: true });
 
 let directory: string;
 beforeEach(() => {
@@ -393,14 +401,19 @@ async function storeWithRecords(state: RecordState): Promise<Database> {
 const HELD = { picked: "held", rechecked: "left out", paged: "left out" };
 /** A page cannot leave out what it could not check, so the whole snapshot waits. */
 const PAUSED = { ...HELD, paged: "paused" };
-const RECHECK = { received: "project_space_record_recheck", bootstrapped: "left out" };
+/** Nothing is left out of a snapshot until the records have been read again. */
+const RECHECK = {
+	received: "project_space_record_recheck",
+	bootstrapped: "paused",
+	bootstrappedAgain: "left out",
+};
 
 interface RecordAnswers {
 	/** A received memory, or this device's own whose Project name was chosen for its session. */
 	content: typeof SENT;
 	/** This device's own memory whose Project name nothing vouches for. */
 	ownUnfiled: typeof SENT;
-	arrival: { received: string; bootstrapped: string };
+	arrival: { received: string; bootstrapped: string; bootstrappedAgain: string };
 	/** A deletion on a snapshot page. Pushed and received deletions never read the records. */
 	pagedDeletion: string;
 }
@@ -408,7 +421,7 @@ interface RecordAnswers {
 const RECORDED: RecordAnswers = {
 	content: SENT,
 	ownUnfiled: NOT_SENT,
-	arrival: { received: "applied", bootstrapped: "applied" },
+	arrival: { received: "applied", bootstrapped: "applied", bootstrappedAgain: "applied" },
 	pagedDeletion: "sent",
 };
 const ELSEWHERE: RecordAnswers = {
@@ -420,7 +433,11 @@ const ELSEWHERE: RecordAnswers = {
 const UNCONFIRMED: RecordAnswers = {
 	content: PAUSED,
 	ownUnfiled: PAUSED,
-	arrival: { received: "project_space_records_unconfirmed", bootstrapped: "paused" },
+	arrival: {
+		received: "project_space_records_unconfirmed",
+		bootstrapped: "paused",
+		bootstrappedAgain: "paused",
+	},
 	pagedDeletion: "paused",
 };
 
@@ -455,6 +472,7 @@ describe.each<[string, RecordState, RecordAnswers]>([
 		const arrivals = {
 			received: (db: Database) => received(db, "upsert"),
 			bootstrapped,
+			bootstrappedAgain,
 		};
 
 		expect(await ask(open, arrivals)).toEqual(answers.arrival);
