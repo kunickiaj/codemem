@@ -12,6 +12,7 @@ import {
 	SHARE_HISTORY_POLICY,
 	shareProjectSetDigest,
 } from "./project-share-intent.js";
+import { EXACT_PROJECT_SHARES_PAUSED, ProjectSharesPausedError } from "./project-share-policy.js";
 import { commitDirectProjectSharePolicyInTransaction } from "./recipient-policy-onboarding.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
@@ -245,11 +246,20 @@ export function inviteTokenDigest(token: string): string {
 	return digest(normalized);
 }
 
+function insertPendingPerson(db: Database, plan: ShareOperationPlan): void {
+	db.prepare(
+		`INSERT OR IGNORE INTO actors(
+			actor_id, display_name, is_local, status, merged_into_actor_id, created_at, updated_at
+		 ) VALUES (?, ?, 0, 'pending', NULL, ?, ?)`,
+	).run(plan.personId, plan.teammateName, plan.createdAt, plan.createdAt);
+}
+
 export function persistShareOperation(
 	db: Database,
 	plan: ShareOperationPlan,
 	invite: PersistShareOperationInvite,
 ): void {
+	if (EXACT_PROJECT_SHARES_PAUSED) throw new ProjectSharesPausedError();
 	const save = db.transaction(() => {
 		const existing = db
 			.prepare(
@@ -335,13 +345,7 @@ export function persistShareOperation(
 			);
 			return;
 		}
-		if (plan.personKind === "pending") {
-			db.prepare(
-				`INSERT OR IGNORE INTO actors(
-					actor_id, display_name, is_local, status, merged_into_actor_id, created_at, updated_at
-				 ) VALUES (?, ?, 0, 'pending', NULL, ?, ?)`,
-			).run(plan.personId, plan.teammateName, plan.createdAt, plan.createdAt);
-		}
+		if (plan.personKind === "pending") insertPendingPerson(db, plan);
 		db.prepare(
 			`INSERT INTO share_operations(
 				operation_id, state, inviter_actor_id, inviter_device_ids_json,
@@ -506,10 +510,26 @@ function commitAcceptedDirectProjectPolicy(
 	}
 }
 
+/** The Identity that a user or an accepted invitation already confirmed for this device. */
+function confirmedDeviceIdentity(
+	db: Database,
+	deviceId: string,
+): { identity_id: string } | undefined {
+	return db
+		.prepare(`SELECT identity_id FROM identity_devices
+			WHERE device_id = ? AND status = 'active'
+			AND provenance IN (
+				'user_confirmed_identity_setup', 'recipient_invite',
+				'exact_project_invite', 'review_resolution'
+			)`)
+		.get(deviceId) as { identity_id: string } | undefined;
+}
+
 export function reconcileShareOperationAcceptance(
 	db: Database,
 	input: ShareOperationAcceptanceInput,
 ): void {
+	if (EXACT_PROJECT_SHARES_PAUSED) throw new ProjectSharesPausedError();
 	const acceptedProjects = parseAcceptedProjectIntent(input.projects);
 	const reconcile = db.transaction(() => {
 		const operation = db
@@ -568,14 +588,7 @@ export function reconcileShareOperationAcceptance(
 					claimed_local_actor: number;
 			  }
 			| undefined;
-		const authoritativeBinding = db
-			.prepare(`SELECT identity_id FROM identity_devices
-				WHERE device_id = ? AND status = 'active'
-				AND provenance IN (
-					'user_confirmed_identity_setup', 'recipient_invite',
-					'exact_project_invite', 'review_resolution'
-				)`)
-			.get(input.recipientDeviceId) as { identity_id: string } | undefined;
+		const authoritativeBinding = confirmedDeviceIdentity(db, input.recipientDeviceId);
 		const peerIdentityConflict = authoritativeBinding
 			? authoritativeBinding.identity_id !== input.recipientActorId
 			: existingPeer?.claimed_local_actor === 1 ||

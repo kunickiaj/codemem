@@ -1,3 +1,5 @@
+import { EXACT_PROJECT_SHARES_PAUSED } from "./project-share-policy.js";
+
 export const SHARE_OPERATION_STALE_AFTER_MS = 10 * 60 * 1000;
 export const SHARE_OPERATION_MAX_ATTEMPTS = 3;
 export const SHARE_OPERATION_DEVICE_REACHABLE_WINDOW_MS = 5 * 60 * 1000;
@@ -9,6 +11,7 @@ export type ShareOperationLifecycle =
 	| "waiting_for_device"
 	| "active"
 	| "needs_attention"
+	| "paused"
 	| "revoking"
 	| "revoked"
 	| "cancelled";
@@ -95,12 +98,63 @@ function passive(
 	return { lifecycle, label, explanation, primaryAction: null, failureCode: null };
 }
 
+/** Whether a sync reached the device within the recent window, after setup last waited for it. */
+function reachedSinceWaiting(
+	deviceWait: ShareOperationLifecycleStepInput | undefined,
+	deviceLastReachedAt: string | null | undefined,
+	nowMs: number,
+): boolean {
+	const reachedAt = validTime(deviceLastReachedAt ?? null);
+	const waitedAt = validTime(deviceWait?.updatedAt ?? null);
+	return (
+		reachedAt !== null &&
+		waitedAt !== null &&
+		reachedAt > waitedAt &&
+		reachedAt <= nowMs &&
+		nowMs - reachedAt <= SHARE_OPERATION_DEVICE_REACHABLE_WINDOW_MS
+	);
+}
+
+/**
+ * How a share is shown while exact shares are paused, or null when the pause doesn't change that.
+ * Offers no action, because every action on an exact share would be refused.
+ */
+function pausedShareLifecycle(
+	state: string,
+	personName: string,
+): ShareOperationLifecycleProjection | null {
+	if (!EXACT_PROJECT_SHARES_PAUSED) return null;
+	switch (state) {
+		case "active":
+		case "revoking":
+			return null;
+		case "revoked":
+			return passive("revoked", "Access removed", "Previously copied memories may remain.");
+		case "cancelled":
+			return passive("cancelled", "Invitation cancelled", "No project access was added.");
+		case "waiting_for_acceptance":
+			return passive(
+				"paused",
+				"Paused",
+				`Invitations to specific Projects are paused in this version, so ${personName} can't accept this one.`,
+			);
+		default:
+			return passive(
+				"paused",
+				"Paused",
+				`Invitations to specific Projects are paused in this version, so setup for ${personName} won't continue. Access that ${personName} already has stays until you remove it.`,
+			);
+	}
+}
+
 export function projectShareLifecycle(
 	input: ShareOperationLifecycleInput,
 ): ShareOperationLifecycleProjection {
 	const personName = input.personName.trim() || "your teammate";
 	const deviceName = input.deviceName?.trim() || `${personName}'s device`;
 	const nowMs = validTime(input.now) ?? 0;
+	const paused = pausedShareLifecycle(input.state, personName);
+	if (paused) return paused;
 	if (input.state === "revoking") {
 		return passive("revoking", "Removing future access", "Previously copied memories may remain.");
 	}
@@ -147,16 +201,7 @@ export function projectShareLifecycle(
 		);
 	}
 	const deviceWait = incomplete.find(isDeviceWait);
-	const deviceLastReachedAt = validTime(input.deviceLastReachedAt ?? null);
-	const deviceWaitUpdatedAt = validTime(deviceWait?.updatedAt ?? null);
-	if (
-		deviceWait &&
-		deviceLastReachedAt !== null &&
-		deviceWaitUpdatedAt !== null &&
-		deviceLastReachedAt > deviceWaitUpdatedAt &&
-		deviceLastReachedAt <= nowMs &&
-		nowMs - deviceLastReachedAt <= SHARE_OPERATION_DEVICE_REACHABLE_WINDOW_MS
-	) {
+	if (reachedSinceWaiting(deviceWait, input.deviceLastReachedAt, nowMs)) {
 		return passive(
 			"waiting_for_device",
 			"Finishing project setup",

@@ -112,6 +112,7 @@ import {
 	deleteProjectScopeSettingsMapping,
 	diagnoseStalePeerReceivedRows,
 	directSyncRefusalCode,
+	EXACT_PROJECT_SHARES_PAUSED,
 	ensureDeviceIdentity,
 	entriesWithinLimit,
 	executeShareProvisioning,
@@ -128,6 +129,7 @@ import {
 	getRecipientPolicyAuthorityState,
 	getSyncResetState,
 	type InboundScopeRejectionPeerSummary,
+	type InvitePayload,
 	inviteTokenDigest,
 	isCoordinatorAdminDevice,
 	isPeerTrustBindingCompatible,
@@ -169,6 +171,8 @@ import {
 	normalizeSyncCapability,
 	normalizeSyncFeatures,
 	normalizeTeammateName,
+	PROJECT_SHARES_PAUSED_REFUSAL,
+	ProjectSharesPausedError,
 	parseAcceptedProjectIntent,
 	parseBootstrapExpiry,
 	parseReassignScopePayload,
@@ -1545,16 +1549,21 @@ async function coordinatorProjectInvitePayload(operationId: string): Promise<{
 	return { groupId, config, payload: payload as CoordinatorProjectInvitePayload };
 }
 
-async function reconcileProjectInviteAcceptance(
-	store: MemoryStore,
-	operationId: string,
-): Promise<{ accepted: boolean; payload: CoordinatorProjectInvitePayload }> {
+function assertShareOperationOwner(store: MemoryStore, operationId: string): void {
 	const owner = store.db
 		.prepare("SELECT inviter_actor_id FROM share_operations WHERE operation_id = ?")
 		.pluck()
 		.get(operationId) as string | undefined;
 	if (!owner) throw new Error("operation_not_found");
 	if (owner !== store.actorId) throw new Error("operation_scope_mismatch");
+}
+
+async function reconcileProjectInviteAcceptance(
+	store: MemoryStore,
+	operationId: string,
+): Promise<{ accepted: boolean; payload: CoordinatorProjectInvitePayload }> {
+	assertShareOperationOwner(store, operationId);
+	if (EXACT_PROJECT_SHARES_PAUSED) throw new ProjectSharesPausedError();
 	requireLocalActorRecord(store);
 	const { groupId, payload } = await coordinatorProjectInvitePayload(operationId);
 	if (payload.state === "waiting_for_acceptance") return { accepted: false, payload };
@@ -1643,6 +1652,29 @@ interface ShareOperationReadRow {
 	device_last_reached_at: string | null;
 }
 
+/** Asks the coordinator about an invitation that is still open here, unless exact shares are paused. */
+async function openInvitationStatus(
+	row: ShareOperationReadRow,
+	{ includeInviteLinks }: { includeInviteLinks: boolean },
+): Promise<{ state: string; inviteLink: string | null }> {
+	const recorded = { state: row.state, inviteLink: null };
+	if (EXACT_PROJECT_SHARES_PAUSED || !includeInviteLinks) return recorded;
+	if (row.state !== "waiting_for_acceptance") return recorded;
+	try {
+		const { payload } = await coordinatorProjectInvitePayload(row.operation_id);
+		return {
+			state: payload.state === "accepted" ? "accepted" : row.state,
+			inviteLink:
+				typeof payload.invite_link === "string" && payload.invite_link.trim()
+					? payload.invite_link
+					: null,
+		};
+	} catch {
+		// A read-model refresh remains useful when the coordinator is temporarily unavailable.
+		return recorded;
+	}
+}
+
 async function shareOperationReadModels(
 	store: MemoryStore,
 	operationId?: string,
@@ -1696,20 +1728,7 @@ async function shareOperationReadModels(
 					updatedAt: step.updated_at,
 				}),
 			);
-			let inviteLink: string | null = null;
-			let projectedState = row.state;
-			if (includeInviteLinks && row.state === "waiting_for_acceptance") {
-				try {
-					const remote = await coordinatorProjectInvitePayload(row.operation_id);
-					if (remote.payload.state === "accepted") projectedState = "accepted";
-					inviteLink =
-						typeof remote.payload.invite_link === "string" && remote.payload.invite_link.trim()
-							? remote.payload.invite_link
-							: null;
-				} catch {
-					// A read-model refresh remains useful when the coordinator is temporarily unavailable.
-				}
-			}
+			const { state, inviteLink } = await openInvitationStatus(row, { includeInviteLinks });
 			const personId = row.recipient_actor_id || row.person_id;
 			const personName = row.recipient_display_name || row.actor_display_name || row.teammate_name;
 			const deviceName = row.recipient_device_display_name || row.peer_display_name;
@@ -1720,7 +1739,7 @@ async function shareOperationReadModels(
 				inviteLink,
 				now,
 				personName,
-				state: projectedState,
+				state,
 				steps,
 			});
 			return {
@@ -1875,6 +1894,7 @@ async function executeProjectShareProvisioning(
 	operationId: string,
 	runRefresh: ManualCoordinatorRefresh = runRefreshDirectly,
 ) {
+	if (EXACT_PROJECT_SHARES_PAUSED) throw new ProjectSharesPausedError();
 	const { groupId, config } = projectInviteStatus();
 	const coordinator = managedBoundaryCoordinatorDependencies(store, config, groupId, runRefresh);
 	return executeShareProvisioning(
@@ -1928,6 +1948,12 @@ export async function advanceProjectShareOperation(
 	return { advanced: true, state: "active" };
 }
 
+/** Registered before the routes that only invitations to specific Projects use. */
+async function refuseWhileProjectSharesPaused(c: Context, next: () => Promise<void>) {
+	if (EXACT_PROJECT_SHARES_PAUSED) return c.json(PROJECT_SHARES_PAUSED_REFUSAL, 409);
+	await next();
+}
+
 function projectShareProvisioningFailure(
 	c: Context,
 	store: MemoryStore,
@@ -1940,6 +1966,9 @@ function projectShareProvisioningFailure(
 		.pluck()
 		.get(operationId);
 	if (state === "cancelled") return c.json({ error: "operation_superseded" }, 409);
+	if (error instanceof ProjectSharesPausedError) {
+		return c.json(PROJECT_SHARES_PAUSED_REFUSAL, 409);
+	}
 	return c.json({ error: code }, code === "operation_not_found" ? 404 : 409);
 }
 
@@ -2001,6 +2030,17 @@ function projectInviteOwnerErrorResponse(
 		return { code: "coordinator_unavailable", status: 503 };
 	}
 	return fallback;
+}
+
+function projectInviteReconcileFailure(c: Context, error: unknown): Response {
+	if (error instanceof ProjectSharesPausedError) {
+		return c.json(PROJECT_SHARES_PAUSED_REFUSAL, 409);
+	}
+	const mapped = projectInviteOwnerErrorResponse(error, {
+		code: "operation_reconcile_failed",
+		status: 409,
+	});
+	return c.json({ error: mapped.code }, mapped.status);
 }
 
 export async function advancePendingProjectShares(
@@ -3783,12 +3823,27 @@ const COORDINATOR_RECORD_UNAVAILABLE = {
 		"codemem couldn't save this device's coordinator record. Unlock or repair the keychain, or make the codemem keys folder writable, then try again.",
 };
 
+/** Refuses an invitation to specific Projects while they're paused, before this device acts on it. */
+function refusePausedInvite(payload: InvitePayload): InvitePayload {
+	if (EXACT_PROJECT_SHARES_PAUSED && payload.operation_id) throw new ProjectSharesPausedError();
+	return payload;
+}
+
+function inviteInspectionFailure(c: Context, error: unknown): Response {
+	if (error instanceof ProjectSharesPausedError) {
+		return c.json(PROJECT_SHARES_PAUSED_REFUSAL, 409);
+	}
+	return c.json({ error: safeRecipientInviteError(error) }, 400);
+}
+
 /** The status and body for a failed invitation import. */
 export function inviteImportFailureResponse(
 	error: unknown,
 	invite: { projectInvite: boolean; recipientInvite: boolean },
 ): { status: 400 | 409 | 503; body: Record<string, unknown> } {
 	const code = error instanceof Error ? error.message : String(error);
+	if (error instanceof ProjectSharesPausedError)
+		return { status: 409, body: PROJECT_SHARES_PAUSED_REFUSAL };
 	// The paired devices that would stop receiving Local only memories, for the confirmation.
 	if (error instanceof CoordinatorJoinConfirmationRequiredError)
 		return { status: 409, body: { ...COORDINATOR_JOIN_CONFIRMATION, ...error.preview } };
@@ -9156,6 +9211,11 @@ export function syncRoutes(
 		}
 	});
 
+	app.post("/api/sync/project-invites/preview", refuseWhileProjectSharesPaused);
+	app.post("/api/sync/project-invites", refuseWhileProjectSharesPaused);
+	// The answer would include a link that a device on an earlier version could still accept.
+	app.get("/api/sync/project-invites/:operationId", refuseWhileProjectSharesPaused);
+
 	app.post("/api/sync/project-invites/preview", async (c) => {
 		const store = getStore();
 		const body = await parseViewerJsonBody(c);
@@ -9305,11 +9365,7 @@ export function syncRoutes(
 				state: result.accepted ? "pending_setup" : "waiting_for_acceptance",
 			});
 		} catch (error) {
-			const mapped = projectInviteOwnerErrorResponse(error, {
-				code: "operation_reconcile_failed",
-				status: 409,
-			});
-			return c.json({ error: mapped.code }, mapped.status);
+			return projectInviteReconcileFailure(c, error);
 		}
 	});
 
@@ -9883,7 +9939,7 @@ export function syncRoutes(
 		if (!body || typeof body.invite !== "string") return c.json({ error: "invite_invalid" }, 400);
 		try {
 			// Refuses an invitation whose coordinator address this device will not use.
-			const payload = decodeInviteForImport(body.invite);
+			const payload = refusePausedInvite(decodeInviteForImport(body.invite));
 			const recipientInvite = payload.kind === "team_member" || payload.kind === "add_device";
 			if (recipientInvite) ensureStableStoreDeviceIdentity(store);
 			else ensureStableStoreIdentity(store);
@@ -9975,7 +10031,7 @@ export function syncRoutes(
 				}),
 			});
 		} catch (error) {
-			return c.json({ error: safeRecipientInviteError(error) }, 400);
+			return inviteInspectionFailure(c, error);
 		}
 	});
 
@@ -10041,7 +10097,7 @@ export function syncRoutes(
 		let projectInvite = false;
 		let recipientInvite = false;
 		try {
-			const decoded = decodeInvitePayload(extractInvitePayload(rawValue));
+			const decoded = refusePausedInvite(decodeInvitePayload(extractInvitePayload(rawValue)));
 			projectInvite = Boolean(decoded.operation_id);
 			recipientInvite = decoded.kind === "team_member" || decoded.kind === "add_device";
 			if (recipientInvite) ensureStableStoreDeviceIdentity(store);

@@ -307,6 +307,27 @@ async function assertFolderProjectRefused(ctx: ScenarioContext, project: Invento
 	);
 }
 
+/** Projects → Project invitations paused…: the Viewer refuses the request behind that control. */
+async function assertProjectInvitationRefused(ctx: ScenarioContext, project: InventoryProject): Promise<void> {
+	const refused = await request<{ error?: string }>(ctx, OWNER, "/api/sync/project-invites/preview", "24-preview-project-invite", {
+		teammate_name: "Teammate",
+		project_ids: [project.workspace_identity],
+	});
+	assert(
+		refused.status === 409 && refused.body.error === "project_shares_paused",
+		`an invitation to one Project was not refused: ${refused.status} ${JSON.stringify(refused.body)}`,
+	);
+}
+
+/** A folder Project can't join a Team, and no Project can be shared by its own invitation. */
+async function assertUnavailableSharingRefused(
+	ctx: ScenarioContext,
+	options: { kept: InventoryProject; shared: InventoryProject; teamId: string },
+): Promise<void> {
+	await assertFolderProjectRefused(ctx, options.kept, options.teamId);
+	await assertProjectInvitationRefused(ctx, options.shared);
+}
+
 interface InvitePreview {
 	preview: {
 		reviewedOnboardingDigest: string;
@@ -429,7 +450,7 @@ export async function runViewerOnboardingScenario(ctx: ScenarioContext): Promise
 	// Flow 2: the owner gives a Project that was never shared to a new Team. The owner's device
 	// gives it a boundary while the Team has no other member, and a teammate joins afterwards.
 	const teamId = await createTeamWithProject(ctx, shared);
-	await assertFolderProjectRefused(ctx, kept, teamId);
+	await assertUnavailableSharingRefused(ctx, { kept, shared, teamId });
 	const sharedTitles = await ownerTitlesWith(ctx, "onboarding shared before devices join", "project", "22-owner-shared-titles");
 	const keptTitles = await ownerTitlesWith(ctx, "onboarding kept before devices join", "local", "22-owner-kept-titles");
 	assert(sharedTitles.length > 1 && keptTitles.length > 1, "the fixture Projects have no memories");

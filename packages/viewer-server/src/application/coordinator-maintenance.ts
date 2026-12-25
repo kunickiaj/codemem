@@ -1,6 +1,7 @@
 import {
 	canonicalRepositoryProjectIdentity,
 	createRecipientPolicyBoundaryInspector,
+	EXACT_PROJECT_SHARES_PAUSED,
 	type MemoryStore,
 	RECIPIENT_POLICY_SHARED_SCOPE_CODE,
 	type RecipientPolicyReconcileResult,
@@ -135,6 +136,8 @@ function pendingShareOperationRows(
 	store: MemoryStore,
 	input: { limit: number; maintenanceNow: Date },
 ): Array<{ operation_id: string }> {
+	// Paused shares keep their state, attempt counts and times, so nothing is recorded for them.
+	if (EXACT_PROJECT_SHARES_PAUSED) return [];
 	const placeholders = AUTOMATIC_SHARE_OPERATION_STATES.map(() => "?").join(", ");
 	const waitingAcceptanceRetryBefore = new Date(
 		input.maintenanceNow.getTime() - AUTOMATIC_WAITING_ACCEPTANCE_RETRY_COOLDOWN_MS,

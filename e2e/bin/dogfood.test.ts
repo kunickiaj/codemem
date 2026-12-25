@@ -552,7 +552,7 @@ describe("manual checklist", () => {
 		expect(checklist).toContain("http://127.0.0.1:38883");
 		const teamInvite = "Create an invitation → Invite Team member";
 		const teammateRestart = "pnpm run dogfood -- restart teammate";
-		const projectInvite = "Create an invitation → Share exact Projects";
+		const projectInvite = "Create an invitation → Project invitations paused…";
 		const addDeviceInvite =
 			"In the Teammate B UI (38882), choose Create an invitation → Add a device for that Identity";
 		const addDeviceAccept = "Accept the add-device invitation in the Second device C UI (38883)";
@@ -561,12 +561,11 @@ describe("manual checklist", () => {
 		expect(checklist).toContain("Teammate B: http://127.0.0.1:38882");
 		expect(checklist).toContain("Second device C: http://127.0.0.1:38883");
 		expect(checklist).toContain(teamInvite);
-		expect(checklist).toContain("Do not choose Share exact Projects at this step");
 		expect(checklist).not.toContain("Create a Team invitation");
 		expect(checklist).toContain("If the teammate UI reports that restart is required");
 		expect(checklist).toContain(teammateRestart);
 		expect(checklist).toContain(projectInvite);
-		expect(checklist).toContain("accept it in the same Teammate B profile (38882)");
+		expect(checklist).toContain("confirm that it explains the pause and creates nothing");
 		expect(checklist).toContain(addDeviceInvite);
 		expect(checklist).toContain(addDeviceAccept);
 		expect(checklist).toContain(secondDeviceRestart);

@@ -7,6 +7,22 @@ import {
 	readPeerIdentity,
 	writePeerConfig,
 } from "../lib/coordinator.js";
+import {
+	addOwnerToProjects,
+	joinTeamWithoutProjects,
+	listInventoryProjects,
+	waitForDeviceIdentity,
+} from "../lib/project-share.js";
+import {
+	assertNewInvitationRefused,
+	assertUnfinishedInvitationRefused,
+	assertUnfinishedSharePaused,
+	readShareRecords,
+	runOwnerMaintenance,
+	seedAcceptedShare,
+	seedReceivedShare,
+	seedUnfinishedInvitation,
+} from "../lib/project-share-pause.js";
 import type { ScenarioContext } from "../lib/scenario-context.js";
 import { redactViewerLog } from "../lib/viewer-logs.js";
 import {
@@ -156,6 +172,12 @@ function fixture(ctx: ScenarioContext, service: string, action: string, artifact
 	return parseJson<FixtureSummary>(result.stdout, artifact);
 }
 
+function authorityOf(owner: FixtureSummary, projectIdentity: string) {
+	return owner.policy.authority_states.find(
+		(state) => state.canonical_project_identity === projectIdentity,
+	);
+}
+
 function captureOwnerSnapshotFailureLog(ctx: ScenarioContext, artifact: string): void {
 	const logPath = ctx.compose.getDetachedLogPath("peer-a");
 	if (!logPath) return;
@@ -174,7 +196,7 @@ function captureOwnerSnapshotFailureLog(ctx: ScenarioContext, artifact: string):
 export async function runProjectSharingScenario(ctx: ScenarioContext): Promise<void> {
 	ctx.recordNote(
 		"scenario.txt",
-		"Project-first sharing: two isolated peers, two canonical projects, one reviewed project invite, automatic identity/device linking, exact existing-and-future replication, and source-membership non-inheritance.",
+		"Project-first sharing while Project invitations are paused: isolated peers, two canonical projects, refused new and unfinished invitations, one share from before the pause, exact existing-and-future replication, and source-membership non-inheritance.",
 	);
 	ctx.compose.down("00-compose-down-pre", true);
 	ctx.compose.up(["coordinator", "peer-a", "peer-b", "peer-c"], "01-compose-up");
@@ -261,78 +283,61 @@ export async function runProjectSharingScenario(ctx: ScenarioContext): Promise<v
 			assert(status.body.daemon_state !== "starting", "owner initial sync is still starting");
 			assert(status.body.daemon_last_ok_at, "owner initial sync has not completed");
 		},
-		{ description: "owner initial sync before Project invite", timeoutMs: 120_000, intervalMs: 2_000 },
+		{ description: "owner initial sync before anyone joins", timeoutMs: 120_000, intervalMs: 2_000 },
 	);
 
-	const inventory = await request<{ projects: Array<{ workspace_identity: string; display_project: string }> }>(
-		ctx,
-		"peer-a",
-		"/api/sync/projects?limit=50",
-		"15-project-inventory",
-	);
-	assert(inventory.status === 200, "project inventory failed");
-	assert(inventory.body.projects.length >= 2, "expected at least two canonical projects");
-	const selected = inventory.body.projects.find((project) => project.display_project === "selected");
-	const unrelated = inventory.body.projects.find((project) => project.display_project === "unrelated");
+	const inventory = await listInventoryProjects(ctx, "peer-a", "15-project-inventory");
+	assert(inventory.length >= 2, "expected at least two canonical projects");
+	const selected = inventory.find((project) => project.display_project === "selected");
+	const unrelated = inventory.find((project) => project.display_project === "unrelated");
 	assert(selected && unrelated, "selected/unrelated canonical project fixtures missing");
 
-	const preview = await request<{ reviewed_project_set_digest: string; existing_memory_count: number }>(
-		ctx,
-		"peer-a",
-		"/api/sync/project-invites/preview",
-		"16-preview-share",
-		{ teammate_name: "Brian", project_ids: [selected.workspace_identity] },
+	// Project invitations are paused as shipped: no new one, and none left from an earlier version.
+	await assertNewInvitationRefused(ctx, {
+		owner: "peer-a",
+		projects: [selected],
+		teammateName: "Brian",
+		artifact: "16-new-invitation",
+	});
+	const earlierInvitation = seedUnfinishedInvitation(ctx, {
+		owner: "peer-a",
+		ownerName: "Adam",
+		teammateName: "Casey",
+		projects: [unrelated],
+		artifact: "17-seed-earlier-invitation",
+	});
+	await assertUnfinishedInvitationRefused(ctx, {
+		owner: "peer-a",
+		recipient: "peer-b",
+		recipientIdentity: peerB,
+		invitation: earlierInvitation,
+		artifact: "17-earlier-invitation",
+	});
+	assert(
+		readConfig(ctx, "peer-b", "17-read-peer-b-config-after-refusal").sync_enabled === false,
+		"a refused Project invitation turned on recipient sync",
 	);
-	assert(preview.status === 200, `project invite preview failed: ${JSON.stringify(preview.body)}`);
-	assert(preview.body.existing_memory_count === 1, "preview must count the selected existing memory");
-	const created = await request<{
-		operation_id: string;
-		invite: { encoded: string };
-		projects: Array<{ project_id: string; existing_memory_count: number }>;
-	}>(
-		ctx,
-		"peer-a",
-		"/api/sync/project-invites",
-		"17-create-share",
-		{
-			teammate_name: "Brian",
-			project_ids: [selected.workspace_identity],
-			reviewed_project_set_digest: preview.body.reviewed_project_set_digest,
-		},
-	);
-	assert(created.status === 200, `project invite creation failed: ${JSON.stringify(created.body)}`);
-	assert(created.body.projects.length === 1, "invite must contain exactly one reviewed project");
-	assert(created.body.projects[0]?.project_id === selected.workspace_identity, "invite project changed after review");
-	assert(created.body.projects[0]?.existing_memory_count === 1, "invite lost the reviewed memory count");
 
-	const accepted = await request<Record<string, unknown>>(
-		ctx,
-		"peer-b",
-		"/api/sync/invites/import",
-		"18-accept-share",
-		{
-			invite: created.body.invite.encoded,
-			recipient_name: "Brian",
-			device_name: "Brian's Test Mac",
-			// Joining turns off sync without a coordinator for this key; the scenario accepts that.
-			confirm_coordinator_join: true,
-		},
-	);
-	assert(accepted.status === 200, `project invite acceptance failed: ${JSON.stringify(accepted.body)}`);
+	const accepted = await joinTeamWithoutProjects(ctx, {
+		owner: "peer-a",
+		recipient: "peer-b",
+		teammateName: "Brian",
+		deviceName: "Brian's Test Mac",
+		artifactPrefix: "18-join",
+	});
 	assert(
-		accepted.body.status === "pending_setup" &&
-			accepted.body.sync_enabled === true &&
-			accepted.body.type === "project_share" &&
-			accepted.body.setup_state === "restart_required" &&
-			accepted.body.restart_required === true,
-		"disabled recipient acceptance must remain pending and require restart",
+		accepted.status === "accepted" &&
+			accepted.sync_enabled === true &&
+			accepted.setup_state === "restart_required" &&
+			accepted.restart_required === true,
+		`disabled recipient acceptance must require restart: ${JSON.stringify(accepted)}`,
 	);
 	assert(
-		String(accepted.body.detail ?? "").includes("Restart codemem"),
+		String(accepted.detail ?? "").includes("Restart codemem"),
 		"restart-required acceptance did not provide actionable detail",
 	);
 	const enabledRecipientConfig = readConfig(ctx, "peer-b", "19-read-enabled-peer-b-config");
-	assert(enabledRecipientConfig.sync_enabled === true, "project acceptance did not persist recipient sync");
+	assert(enabledRecipientConfig.sync_enabled === true, "acceptance did not persist recipient sync");
 	restartServer(ctx, "peer-b", "20-restart-peer-b");
 	await waitForServer(ctx, "peer-b", "21-peer-b-ready-after-restart");
 	await waitFor(
@@ -359,60 +364,99 @@ export async function runProjectSharingScenario(ctx: ScenarioContext): Promise<v
 		!startupTitles.includes("unrelated existing"),
 		"unrelated existing memory leaked to peer-b during its startup sync",
 	);
+	const linkedIdentityId = await waitForDeviceIdentity(ctx, {
+		owner: "peer-a",
+		deviceId: peerB.device_id,
+		artifactPrefix: "22-link",
+	});
+	assert(
+		linkedIdentityId === String(enabledRecipientConfig.actor_id ?? "").trim(),
+		"the owner linked the recipient device to another Identity",
+	);
+
+	// A share of the selected Project that Brian accepted on an earlier version, which its owner's
+	// device had not finished.
+	const acceptedShare = {
+		owner: "peer-a",
+		recipient: { identity: peerB, deviceName: "Brian's Test Mac", teammateName: "Brian" },
+		projects: [selected],
+	};
+	const share = seedAcceptedShare(ctx, {
+		...acceptedShare,
+		state: "provisioning",
+		artifact: "22-seed-unfinished-share",
+	});
+	seedReceivedShare(ctx, { recipient: "peer-b", share, artifact: "22-seed-received-share" });
 	await waitForPeerTransport(ctx, {
 		service: "peer-a",
 		peerDeviceId: peerB.device_id,
 		artifact: "23-refresh-owner-presence",
 	});
+	await waitForPeerTransport(ctx, {
+		service: "peer-b",
+		peerDeviceId: peerA.device_id,
+		artifact: "23-refresh-recipient-presence",
+	});
 
-	// The recipient's bootstrap-grant snapshot pull is the pre-provisioning leak window.
+	// Both devices trust each other here, and only the unfinished share keeps the Project back.
 	syncOnce(ctx, "peer-b", "24-sync-recipient-before-provisioning");
 	const preProvisioning = fixture(ctx, "peer-b", "summary", "25-peer-b-pre-provisioning-summary");
 	const preProvisioningTitles = preProvisioning.memories.map((memory) => memory.title);
 	assert(
 		!preProvisioningTitles.includes("selected existing"),
-		"selected existing memory reached peer-b before Project provisioning became active",
+		"selected existing memory reached peer-b while its share was unfinished",
 	);
 	assert(
 		!preProvisioningTitles.includes("unrelated existing"),
-		"unrelated existing memory leaked to peer-b while Project provisioning was non-active",
-	);
-	const preProvisioningOwner = fixture(ctx, "peer-a", "summary", "26-peer-a-pre-provisioning-summary");
-	const pendingOperation = preProvisioningOwner.operations.find(
-		(item) => item.operation_id === created.body.operation_id,
-	);
-	assert(
-		pendingOperation?.state === "waiting_for_acceptance",
-		`owner provisioning advanced before the pre-provisioning sync: ${pendingOperation?.state ?? "missing"}`,
+		"unrelated existing memory leaked to peer-b while its share was unfinished",
 	);
 	assert(
 		preProvisioning.peers.some((peer) => peer.peer_device_id === peerA.device_id),
 		"peer-b has no peer-a record after the pre-provisioning sync",
 	);
-	const reconciled = await request<Record<string, unknown>>(
-		ctx,
-		"peer-a",
-		`/api/sync/project-invites/${created.body.operation_id}/reconcile`,
-		"27-reconcile-owner-after-pre-provisioning-sync",
-		{},
+
+	// Give the Project its own boundary before the owner first sends anything. The owner's
+	// maintenance must let the owner in and still leave the share, and its recipient, out.
+	const holdsBoundary = (owner: FixtureSummary, deviceId: string): boolean =>
+		owner.managed_memberships.some(
+			(member) => member.device_id === deviceId && member.status === "active",
+		);
+	await addOwnerToProjects(ctx, { owner: "peer-a", projects: [selected], artifactPrefix: "26" });
+	await waitFor(
+		async () => {
+			const { advancedShares, policies } = runOwnerMaintenance(ctx, "peer-a", "26-owner-maintenance");
+			assert(advancedShares === 0, "maintenance tried to finish an unfinished share");
+			const owner = fixture(ctx, "peer-a", "summary", "26-peer-a-boundary-summary");
+			assert(
+				authorityOf(owner, selected.workspace_identity)?.authority_state === "active",
+				`the Project's boundary is not settled: ${JSON.stringify(policies)}`,
+			);
+		},
+		{ description: "owner-only Project boundary", timeoutMs: 180_000, intervalMs: 3_000 },
 	);
-	assert(reconciled.status === 200, `acceptance reconciliation failed: ${JSON.stringify(reconciled.body)}`);
-	const provisioningOwner = fixture(ctx, "peer-a", "summary", "28-peer-a-provisioning-summary");
-	const provisioningOperation = provisioningOwner.operations.find(
-		(item) => item.operation_id === created.body.operation_id,
-	);
+	syncOnce(ctx, "peer-b", "26-sync-recipient-after-boundary");
+	const pausedRecipient = fixture(ctx, "peer-b", "summary", "26-peer-b-after-boundary-summary");
 	assert(
-		provisioningOperation?.state === "provisioning",
-		`owner operation did not enter provisioning after reconciliation: ${provisioningOperation?.state ?? "missing"}`,
+		!pausedRecipient.memories.some((memory) => memory.title === "selected existing"),
+		"selected existing memory reached peer-b through its unfinished share",
 	);
+	const pausedOwner = fixture(ctx, "peer-a", "summary", "26-peer-a-after-boundary-summary");
 	assert(
-		provisioningOperation.recipient_device_id === peerB.device_id,
-		"owner reconciliation did not link the recipient device",
+		holdsBoundary(pausedOwner, peerA.device_id) && !holdsBoundary(pausedOwner, peerB.device_id),
+		`the Project should hold only its owner: ${JSON.stringify(pausedOwner.managed_memberships)}`,
 	);
+	await assertUnfinishedSharePaused(ctx, {
+		owner: "peer-a",
+		operationId: share.operationId,
+		artifact: "27-unfinished-share",
+	});
+	const pausedOperation = pausedOwner.operations.find((item) => item.operation_id === share.operationId);
 	assert(
-		provisioningOwner.peers.some((peer) => peer.peer_device_id === peerB.device_id),
-		"peer-a has no peer-b record after reconciliation",
+		pausedOperation?.state === "provisioning" && pausedOperation.recipient_device_id === peerB.device_id,
+		`the unfinished share changed: ${JSON.stringify(pausedOperation)}`,
 	);
+	const lastSyncBeforeOffline =
+		pausedOwner.peers.find((peer) => peer.peer_device_id === peerB.device_id)?.last_sync_at ?? "";
 
 	const recipientBeforeOfflineWait = await request<{ daemon_last_ok_at?: string | null }>(
 		ctx,
@@ -420,32 +464,18 @@ export async function runProjectSharingScenario(ctx: ScenarioContext): Promise<v
 		"/api/sync/status?includeDiagnostics=true",
 		"29-recipient-before-offline-wait",
 	);
-	const stoppedRecipient = ctx.compose.stop("peer-b", "29-stop-recipient-before-provisioning");
-	assertStatus(stoppedRecipient.status, 0, "recipient failed to stop before offline provisioning check");
-	const offlineAdvance = await request<{ error?: string }>(
-		ctx,
-		"peer-a",
-		`/api/sync/share-operations/${created.body.operation_id}/advance`,
-		"29-advance-project-share-offline",
-		{},
-	);
-	assert(
-		offlineAdvance.status === 409 && offlineAdvance.body.error === "waiting_for_device",
-		`offline recipient did not enter a safe waiting state: ${JSON.stringify(offlineAdvance.body)}`,
-	);
-	const waitingOwner = fixture(ctx, "peer-a", "summary", "29-peer-a-waiting-summary");
-	const waitingOperation = waitingOwner.operations.find(
-		(item) => item.operation_id === created.body.operation_id,
-	);
-	assert(
-		waitingOperation?.state === "waiting_for_device",
-		`offline recipient did not persist waiting_for_device: ${waitingOperation?.state ?? "missing"}`,
-	);
+	const stoppedRecipient = ctx.compose.stop("peer-b", "29-stop-recipient");
+	assertStatus(stoppedRecipient.status, 0, "recipient failed to stop before the offline check");
+	await assertUnfinishedSharePaused(ctx, {
+		owner: "peer-a",
+		operationId: share.operationId,
+		artifact: "29-unfinished-share-offline",
+	});
 
-	const startedRecipient = ctx.compose.start("peer-b", "30-start-recipient-for-auto-resume-container");
-	assertStatus(startedRecipient.status, 0, "recipient container failed to start for automatic resume");
-	startServer(ctx, "peer-b", "30-start-recipient-for-auto-resume-server");
-	await waitForServer(ctx, "peer-b", "30-recipient-ready-for-auto-resume");
+	const startedRecipient = ctx.compose.start("peer-b", "30-start-recipient-container");
+	assertStatus(startedRecipient.status, 0, "recipient container failed to start after the offline check");
+	startServer(ctx, "peer-b", "30-start-recipient-server");
+	await waitForServer(ctx, "peer-b", "30-recipient-ready");
 	await waitFor(
 		async () => {
 			const status = await request<{ daemon_state: string; daemon_last_ok_at?: string | null }>(
@@ -464,70 +494,57 @@ export async function runProjectSharingScenario(ctx: ScenarioContext): Promise<v
 		},
 		{ description: "recipient sync readiness after reconnect", timeoutMs: 120_000, intervalMs: 2_000 },
 	);
-	syncOnce(ctx, "peer-a", "30-sync-reconnected-recipient", peerB.device_id);
-	const reconnectReadModel = await request<{
-		lifecycle: { state: string; label: string; explanation: string };
-	}>(
-		ctx,
-		"peer-a",
-		`/api/sync/share-operations/${created.body.operation_id}`,
-		"30-reconnected-operation-read-model",
-	);
-	assert(reconnectReadModel.status === 200, "reconnected operation read model failed");
-	assert(
-		reconnectReadModel.body.lifecycle.label !== "Checking device compatibility",
-		`recipient reachability did not resolve capability preflight: ${JSON.stringify(reconnectReadModel.body.lifecycle)}`,
-	);
-	assert(
-		reconnectReadModel.body.lifecycle.state === "waiting_for_device" &&
-			reconnectReadModel.body.lifecycle.label === "Finishing project setup" &&
-			!reconnectReadModel.body.lifecycle.explanation.includes("Waiting to reach"),
-		`online recipient was still described as offline: ${JSON.stringify(reconnectReadModel.body.lifecycle)}`,
-	);
-	const syncedOwner = fixture(ctx, "peer-a", "summary", "30-peer-a-reconnected-sync-summary");
-	const reconnectedPeer = syncedOwner.peers.find((peer) => peer.peer_device_id === peerB.device_id);
-	assert(
-		reconnectedPeer?.last_sync_at && reconnectedPeer.last_sync_at > waitingOperation.updated_at,
-		`owner did not record successful recipient sync after the wait: ${reconnectedPeer?.last_sync_at ?? "missing"}`,
-	);
-	const ownerConfigBeforeAutoResume = readConfig(
-		ctx,
-		"peer-a",
-		"31-read-owner-config-for-auto-resume",
-	);
-	writePeerConfig(
-		ctx,
-		"peer-a",
-		{ ...ownerConfigBeforeAutoResume, sync_interval_s: 2 },
-		"31-enable-owner-maintenance-for-auto-resume",
-	);
-	restartServer(ctx, "peer-a", "31-restart-owner-for-automatic-maintenance");
-	await waitForServer(ctx, "peer-a", "31-owner-ready-for-automatic-maintenance");
+
+	// The rest covers the other share an upgrade can leave: the same one, already finished. Another
+	// one, of the unrelated Project, stays unfinished while the owner's service runs below.
+	const stillUnfinished = seedAcceptedShare(ctx, {
+		...acceptedShare,
+		projects: [unrelated],
+		state: "provisioning",
+		artifact: "30-seed-second-unfinished-share",
+	});
+	const unfinishedRecords = (artifact: string): string => {
+		const { shares, steps } = readShareRecords(ctx, "peer-a", artifact);
+		return JSON.stringify([...shares, ...steps].filter((row) => row.operation_id !== share.operationId));
+	};
+	const unfinishedBefore = unfinishedRecords("30-unfinished-shares-before");
+	seedAcceptedShare(ctx, { ...acceptedShare, state: "active", artifact: "30-seed-finished-share" });
 	await waitFor(
 		async () => {
-			const resumedOwner = fixture(ctx, "peer-a", "summary", "31-peer-a-auto-resumed-summary");
-			const resumedOperation = resumedOwner.operations.find(
-				(item) => item.operation_id === created.body.operation_id,
-			);
+			const { policies } = runOwnerMaintenance(ctx, "peer-a", "31-owner-maintenance");
+			const owner = fixture(ctx, "peer-a", "summary", "31-peer-a-finished-share-summary");
 			assert(
-				resumedOperation?.state === "active",
-				`project provisioning did not resume automatically: ${resumedOperation?.state ?? "missing"}`,
+				holdsBoundary(owner, peerB.device_id),
+				`maintenance has not let the recipient of a finished share in: ${JSON.stringify(policies)}`,
 			);
 		},
-		{ description: "automatic Project setup resume", timeoutMs: 180_000, intervalMs: 3_000 },
+		{ description: "finished share keeps working", timeoutMs: 180_000, intervalMs: 3_000 },
 	);
-	writePeerConfig(
-		ctx,
-		"peer-a",
-		ownerConfigBeforeAutoResume,
-		"31-restore-owner-config-after-auto-resume",
+	// The recipient's service learns of new access when it syncs, which here is only at startup. The
+	// owner is off meanwhile, so the owner's push delivers the first memory, not a snapshot pull.
+	const stoppedOwner = ctx.compose.stop("peer-a", "31-stop-owner");
+	assertStatus(stoppedOwner.status, 0, "owner failed to stop before the recipient learned its access");
+	restartServer(ctx, "peer-b", "31-restart-recipient-after-access");
+	await waitForServer(ctx, "peer-b", "31-recipient-ready-after-access");
+	await waitFor(
+		async () => {
+			const recipient = fixture(ctx, "peer-b", "summary", "31-peer-b-access-summary");
+			assert(holdsBoundary(recipient, peerB.device_id), "peer-b has not learned of its access");
+		},
+		{ description: "recipient's access on its own device", timeoutMs: 120_000, intervalMs: 2_000 },
 	);
-	// The running daemon captures its interval at startup; restart to keep the owner quiet
-	// until the second-device no-leak check deliberately re-enables reconciliation below.
-	restartServer(ctx, "peer-a", "31-restart-owner-after-auto-resume");
-	await waitForServer(ctx, "peer-a", "31-owner-ready-after-auto-resume");
+	const startedOwner = ctx.compose.start("peer-a", "31-start-owner-container");
+	assertStatus(startedOwner.status, 0, "owner container failed to start after the recipient learned its access");
+	startServer(ctx, "peer-a", "31-start-owner-server");
+	await waitForServer(ctx, "peer-a", "31-owner-ready");
 
 	syncOnce(ctx, "peer-a", "32-sync-existing-a");
+	const syncedOwner = fixture(ctx, "peer-a", "summary", "32-peer-a-reconnected-sync-summary");
+	const reconnectedPeer = syncedOwner.peers.find((peer) => peer.peer_device_id === peerB.device_id);
+	assert(
+		reconnectedPeer?.last_sync_at && reconnectedPeer.last_sync_at > lastSyncBeforeOffline,
+		`owner did not record successful recipient sync after reconnecting: ${reconnectedPeer?.last_sync_at ?? "missing"}`,
+	);
 	syncOnce(ctx, "peer-b", "33-sync-existing-b");
 	await waitFor(
 		async () => {
@@ -555,9 +572,9 @@ export async function runProjectSharingScenario(ctx: ScenarioContext): Promise<v
 	);
 
 	const finalA = fixture(ctx, "peer-a", "summary", "39-peer-a-final-summary");
-	const operation = finalA.operations.find((item) => item.operation_id === created.body.operation_id);
-	assert(operation?.state === "active", `share operation did not become active: ${operation?.state}`);
-	assert(operation.recipient_device_id === peerB.device_id, "recipient device was not linked automatically");
+	const operation = finalA.operations.find((item) => item.operation_id === share.operationId);
+	assert(operation?.state === "active", `the finished share changed: ${operation?.state}`);
+	assert(operation.recipient_device_id === peerB.device_id, "the finished share lost its recipient device");
 	assert(
 		operation.recipient_device_display_name === "Brian's Test Mac",
 		"friendly recipient device name was not preserved",
@@ -590,7 +607,7 @@ export async function runProjectSharingScenario(ctx: ScenarioContext): Promise<v
 				item.recipient_id === finalA.actor_id &&
 				item.status === "active",
 		),
-		"real direct invitation did not preserve the inviter Identity's selected Project access",
+		"the finished share did not preserve the inviter Identity's selected Project access",
 	);
 	assert(
 		finalA.policy.project_recipients.some(
@@ -600,7 +617,7 @@ export async function runProjectSharingScenario(ctx: ScenarioContext): Promise<v
 				item.recipient_id === recipientPeer.actor_id &&
 				item.status === "active",
 		),
-		"real direct invitation did not preserve the recipient Identity's selected Project access",
+		"the finished share did not preserve the recipient Identity's selected Project access",
 	);
 	for (const [deviceId, label] of [
 		[peerA.device_id, "inviter"],
@@ -610,12 +627,12 @@ export async function runProjectSharingScenario(ctx: ScenarioContext): Promise<v
 			finalA.managed_memberships.some(
 				(member) => member.device_id === deviceId && member.status === "active",
 			),
-			`real direct invitation did not keep the ${label} device active`,
+			`the finished share did not keep the ${label} device active`,
 		);
 	}
 
 	const recipientIdentityId = String(enabledRecipientConfig.actor_id ?? "").trim();
-	assert(recipientIdentityId, "recipient Identity was not persisted after direct-share acceptance");
+	assert(recipientIdentityId, "recipient Identity was not persisted after acceptance");
 	const beforeAddDeviceInviterRestart = await request<{ daemon_last_ok_at?: string | null }>(
 		ctx,
 		"peer-b",
@@ -1120,8 +1137,23 @@ export async function runProjectSharingScenario(ctx: ScenarioContext): Promise<v
 	);
 	restartServer(ctx, "peer-a", "39-restart-owner-without-maintenance");
 	await waitForServer(ctx, "peer-a", "39-owner-ready-without-maintenance");
+	// The owner's service ran every two seconds until here, with the recipient reachable.
+	assert(
+		unfinishedRecords("39-unfinished-shares-after") === unfinishedBefore,
+		"the owner's running service changed an unfinished share",
+	);
+	for (const [name, operationId] of [
+		["invitation", earlierInvitation.share.operationId],
+		["share", stillUnfinished.operationId],
+	] as const) {
+		await assertUnfinishedSharePaused(ctx, {
+			owner: "peer-a",
+			operationId,
+			artifact: `39-unfinished-${name}`,
+		});
+	}
 
-	// Arrange: seed isolated recipient intent without changing the real direct-invite Projects.
+	// Arrange: seed isolated recipient intent without changing the Project that was really shared.
 	const seededPolicy = fixture(ctx, "peer-a", "seed-policy", "40-seed-recipient-policy");
 	// Act: read canonical intent and derive effective devices from the persisted graph.
 	const initialIntent = await request<RecipientPolicyIntentGraph>(
@@ -1291,7 +1323,7 @@ export async function runProjectSharingScenario(ctx: ScenarioContext): Promise<v
 					item.identityId === identityId &&
 					item.status === "active",
 			),
-			"synthetic revocation changed real direct-invite recipient access",
+			"synthetic revocation changed the real Project's recipient access",
 		);
 	}
 	assert(

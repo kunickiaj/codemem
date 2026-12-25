@@ -92,6 +92,7 @@ import {
 	normalizeHumanPresentationName,
 	normalizeIdentityDisplayName,
 } from "./project-invite-identity.js";
+import { EXACT_PROJECT_SHARES_PAUSED, ProjectSharesPausedError } from "./project-share-policy.js";
 import {
 	assertAddDeviceIdentityAdoptionAllowed,
 	commitRecipientPolicyOnboardingFromReviewedIntent,
@@ -2078,6 +2079,26 @@ export async function coordinatorRemoveDeviceAction(opts: {
 	}
 }
 
+/** Refuses an invitation to specific Projects while they're paused, or without its reviewed context. */
+function assertProjectInviteAllowed(
+	opts: Parameters<typeof coordinatorCreateInviteAction>[0],
+): void {
+	if (EXACT_PROJECT_SHARES_PAUSED && (opts.operationId || opts.inviteKind === "project_share"))
+		throw new ProjectSharesPausedError();
+	if (
+		opts.operationId &&
+		(!opts.reviewedProjectSetDigest ||
+			!opts.inviterActorId ||
+			!opts.inviterDisplayName ||
+			!opts.inviterDeviceId ||
+			!opts.pendingPersonId ||
+			!opts.projectSummaries?.length ||
+			!opts.projectIntent?.length)
+	) {
+		throw new Error("project_invite_context_required");
+	}
+}
+
 export async function coordinatorCreateInviteAction(opts: {
 	groupId: string;
 	coordinatorUrl?: string | null;
@@ -2106,18 +2127,7 @@ export async function coordinatorCreateInviteAction(opts: {
 	reviewedIntent?: unknown;
 }): Promise<Record<string, unknown>> {
 	if (!VALID_INVITE_POLICIES.has(opts.policy)) throw new Error(`Invalid policy: ${opts.policy}`);
-	if (
-		opts.operationId &&
-		(!opts.reviewedProjectSetDigest ||
-			!opts.inviterActorId ||
-			!opts.inviterDisplayName ||
-			!opts.inviterDeviceId ||
-			!opts.pendingPersonId ||
-			!opts.projectSummaries?.length ||
-			!opts.projectIntent?.length)
-	) {
-		throw new Error("project_invite_context_required");
-	}
+	assertProjectInviteAllowed(opts);
 	const inviteKind = opts.inviteKind ?? (opts.operationId ? "project_share" : "legacy_enrollment");
 	if (
 		(inviteKind === "team_member" &&
@@ -2839,6 +2849,13 @@ function readInviteConfig(configPath?: string | null): Record<string, unknown> {
 	return configPath ? readCodememConfigFileAtPath(configPath) : readCodememConfigFile();
 }
 
+/** Refuses an invitation to specific Projects while they're paused, before this device acts on it. */
+function decodeInviteToAccept(inviteValue: string): InvitePayload {
+	const payload = decodeInviteForImport(inviteValue);
+	if (EXACT_PROJECT_SHARES_PAUSED && payload.operation_id) throw new ProjectSharesPausedError();
+	return payload;
+}
+
 export async function coordinatorImportInviteAction(opts: {
 	inviteValue: string;
 	dbPath?: string | null;
@@ -2851,7 +2868,7 @@ export async function coordinatorImportInviteAction(opts: {
 	/** Joining permanently turns off sync without a coordinator for this device's key. */
 	confirmCoordinatorJoin?: boolean;
 }): Promise<Record<string, unknown>> {
-	const payload = decodeInviteForImport(opts.inviteValue);
+	const payload = decodeInviteToAccept(opts.inviteValue);
 	const recipientInvite = isRecipientInvite(payload);
 	const reviewedOnboardingDigest = String(opts.reviewedOnboardingDigest ?? "").trim();
 	if (recipientInvite && !reviewedOnboardingDigest)
