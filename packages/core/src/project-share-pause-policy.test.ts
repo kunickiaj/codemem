@@ -19,7 +19,6 @@ import {
 	UNFINISHED_SHARE_STATES,
 } from "./exact-share-test-fixtures.js";
 import { legacyRecipientPolicyDigest } from "./recipient-policy-identifiers.js";
-import { migrateRecipientPolicyIntent } from "./recipient-policy-migration.js";
 import {
 	listRecipientPolicyReview,
 	resolveRecipientPolicyReview,
@@ -256,8 +255,9 @@ describe("a share of a folder that stopped naming one Project", () => {
 	);
 });
 
-/** The owner reviews who already has the Project and picks this person. Migration then adds them. */
-function migrateReviewedChoice(): void {
+/** The owner reviews who already has the Project and picks this person, and the rows an earlier
+ * version wrote when it applied that choice are stored. */
+function applyReviewedChoice(): void {
 	db.prepare("DELETE FROM identity_devices WHERE identity_id = 'identity-mate'").run();
 	const session = db
 		.prepare("INSERT INTO sessions(started_at, cwd, project, git_remote) VALUES (?, ?, 'api', ?)")
@@ -291,13 +291,30 @@ function migrateReviewedChoice(): void {
 		decision: "choose_recipients",
 		decisionInput: { recipientIds: ["identity-mate"] },
 	});
-	expect(migrateRecipientPolicyIntent(db, context).results).toMatchObject([{ status: "migrated" }]);
-	expect(
-		db
-			.prepare("SELECT provenance FROM project_recipients WHERE recipient_id = 'identity-mate'")
-			.pluck()
-			.get(),
-	).toBe("review_resolution");
+	const key = legacyRecipientPolicyDigest("recipient-policy-project-recipient-idempotency-v2", {
+		identity: [SHARED_PROJECT, "identity", "identity-mate"],
+		provenance: "review_resolution",
+		sourceFingerprint: item.sourceFingerprint,
+	});
+	// Only the recipient row's key matters to the pause. The device row just has to exist.
+	db.prepare(`INSERT INTO identity_devices(device_id, identity_id, display_name, status,
+		provenance, revision, migration_state, source_fingerprint, idempotency_key, created_at,
+		updated_at) VALUES ('mate-device', 'identity-mate', 'mate-device', 'active',
+		'review_resolution', '1', 'projected', ?, 'device:mate-device', ?, ?)`).run(
+		item.sourceFingerprint,
+		at(),
+		at(),
+	);
+	db.prepare(`INSERT INTO project_recipients(canonical_project_identity, recipient_kind,
+		recipient_id, status, provenance, policy_revision, migration_state, source_fingerprint,
+		idempotency_key, created_at, updated_at) VALUES (?, 'identity', 'identity-mate', 'active',
+		'review_resolution', '1', 'projected', ?, ?, ?, ?)`).run(
+		SHARED_PROJECT,
+		item.sourceFingerprint,
+		key,
+		at(),
+		at(),
+	);
 }
 
 describe("a person the owner picked in a review", () => {
@@ -311,13 +328,13 @@ describe("a person the owner picked in a review", () => {
 		db.prepare(`UPDATE project_recipients SET ${values} WHERE recipient_id = 'identity-mate'`);
 
 	it("still gets another device added while a share with them is unfinished", async () => {
-		migrateReviewedChoice();
+		applyReviewedChoice();
 
 		expect(await membersWithUnfinishedShare()).toContain("mate-second-device");
 	});
 
-	it("still does when an earlier version migrated them", async () => {
-		migrateReviewedChoice();
+	it("still does for the keys an older release wrote", async () => {
+		applyReviewedChoice();
 		changeRecipient("idempotency_key = ?").run(
 			legacyRecipientPolicyDigest("recipient-policy-project-recipient-idempotency-v1", [
 				SHARED_PROJECT,
@@ -330,21 +347,21 @@ describe("a person the owner picked in a review", () => {
 	});
 
 	it("doesn't after merging them with another person", async () => {
-		migrateReviewedChoice();
+		applyReviewedChoice();
 		mergeRecipientRow();
 
 		expect(await membersWithUnfinishedShare()).not.toContain("mate-second-device");
 	});
 
 	it("doesn't when the review isn't saved here", async () => {
-		migrateReviewedChoice();
+		applyReviewedChoice();
 		db.prepare("DELETE FROM recipient_policy_review_resolutions").run();
 
 		expect(await membersWithUnfinishedShare()).not.toContain("mate-second-device");
 	});
 
 	it("doesn't when the review added someone else", async () => {
-		migrateReviewedChoice();
+		applyReviewedChoice();
 		changeRecipient("idempotency_key = ?").run("migrated:identity-friend");
 
 		expect(await membersWithUnfinishedShare()).not.toContain("mate-second-device");

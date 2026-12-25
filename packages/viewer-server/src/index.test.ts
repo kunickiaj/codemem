@@ -2070,7 +2070,7 @@ const localPeerRemovalOptions = {
  * A Project shared with another person through an accepted share, which the
  * recipient-policy migration turns into a Project recipient.
  */
-function seedRecipientMigrationFixture(store: MemoryStore) {
+function seedRecipientIntentFixture(store: MemoryStore) {
 	const now = "2026-07-21T12:00:00.000Z";
 	const projectId = "https://git.example.invalid/acme/intent-route.git";
 	const scopeId = "protected-route-scope";
@@ -2123,6 +2123,25 @@ function seedRecipientMigrationFixture(store: MemoryStore) {
 			 ) VALUES (?, ?, 'active', 1, 'private-coordinator', 'private-group', ?)`,
 		)
 		.run(scopeId, deviceId, now);
+	store.db
+		.prepare(
+			`INSERT INTO project_recipients(
+				canonical_project_identity, recipient_kind, recipient_id, status, provenance,
+				policy_revision, migration_state, source_fingerprint, idempotency_key,
+				created_at, updated_at
+			 ) VALUES (?, 'identity', ?, 'active', 'review_resolution', 'private-revision',
+				'projected', 'private-source-fingerprint', 'private-idempotency', ?, ?)`,
+		)
+		.run(projectId, recipientId, now, now);
+	store.db
+		.prepare(
+			`INSERT INTO identity_devices(
+				device_id, identity_id, display_name, status, provenance, revision,
+				migration_state, source_fingerprint, idempotency_key, created_at, updated_at
+			 ) VALUES (?, ?, 'Route laptop', 'active', 'review_resolution', 'private-revision',
+				'projected', 'private-source-fingerprint', 'private-idempotency', ?, ?)`,
+		)
+		.run(deviceId, recipientId, now, now);
 	const project = {
 		canonicalIdentity: projectId,
 		displayName: "intent-route",
@@ -14427,34 +14446,12 @@ describe("viewer-server", () => {
 			}
 		});
 
-		it("serves safe recipient intent and strictly validates per-Project migration", async () => {
+		it("serves recipient intent without coordinator, scope or transport details", async () => {
 			const { app, ensureStore, cleanup } = createTestApp(ADMIN_APP);
 			try {
 				const store = ensureStore();
-				const { projectId, scopeId, recipientId } = seedRecipientMigrationFixture(store);
+				const { projectId, scopeId, recipientId } = seedRecipientIntentFixture(store);
 
-				const invalid = await app.request("/api/sync/recipient-policy/v1/migrate", {
-					method: "POST",
-					headers: { "content-type": "application/json" },
-					body: JSON.stringify({ dryRun: true, actorId: "client-controlled" }),
-				});
-				expect(invalid.status).toBe(400);
-
-				const dryRun = await app.request("/api/sync/recipient-policy/v1/migrate", {
-					method: "POST",
-					headers: { "content-type": "application/json" },
-					body: JSON.stringify({ dryRun: true }),
-				});
-				expect(dryRun.status).toBe(200);
-				expect(await dryRun.json()).toMatchObject({ dryRun: true });
-				expect(store.db.prepare("SELECT COUNT(*) FROM project_recipients").pluck().get()).toBe(0);
-
-				const migrate = await app.request("/api/sync/recipient-policy/v1/migrate", {
-					method: "POST",
-					headers: { "content-type": "application/json" },
-					body: JSON.stringify({}),
-				});
-				expect(migrate.status).toBe(200);
 				const intentResponse = await app.request("/api/sync/recipient-policy/v1/intent");
 				const intentText = await intentResponse.text();
 				const intent = JSON.parse(intentText) as Record<string, unknown>;
@@ -14470,6 +14467,7 @@ describe("viewer-server", () => {
 						}),
 					],
 				});
+				expect(intentText).toContain("device-route-recipient");
 				for (const forbidden of [
 					scopeId,
 					"private-group",
@@ -14494,104 +14492,6 @@ describe("viewer-server", () => {
 				]) {
 					expect(intentText).not.toContain(forbiddenKey);
 				}
-			} finally {
-				cleanup();
-			}
-		});
-
-		it("refuses a recipient-policy migration when the admin secret is removed while its body is read", async () => {
-			let adminSecret = "fixture-admin-secret";
-			const { app, ensureStore, cleanup } = createTestApp({
-				readCoordinatorConfig: () =>
-					core.readCoordinatorSyncConfig({
-						sync_coordinator_url: "https://coord.example.test",
-						sync_coordinator_groups: ["group-admin"],
-						sync_coordinator_admin_secret: adminSecret,
-					}),
-			});
-			try {
-				const store = ensureStore();
-				seedRecipientMigrationFixture(store);
-				const written = () =>
-					["actors", "identity_devices", "project_recipients"].map((table) =>
-						store.db.prepare(`SELECT * FROM ${table}`).all(),
-					);
-				const before = written();
-				let sendBody = (_text: string) => {};
-				const body = new ReadableStream<Uint8Array>({
-					start(controller) {
-						sendBody = (text) => {
-							controller.enqueue(new TextEncoder().encode(text));
-							controller.close();
-						};
-					},
-				});
-
-				// The gate admits the request; the secret goes before the body arrives.
-				const pending = app.request("/api/sync/recipient-policy/v1/migrate", {
-					method: "POST",
-					headers: { "content-type": "application/json" },
-					body,
-					duplex: "half",
-				} as RequestInit);
-				await new Promise((resolve) => setTimeout(resolve, 10));
-				adminSecret = "";
-				sendBody("{}");
-				const response = await pending;
-
-				expect(response.status).toBe(403);
-				expect(await response.json()).toEqual({ error: "access_change_needs_admin_device" });
-				expect(written()).toEqual(before);
-			} finally {
-				cleanup();
-			}
-		});
-
-		it("returns a structured response when recipient-policy migration cannot acquire its writer lock", async () => {
-			const { app, ensureStore, cleanup } = createTestApp(ADMIN_APP);
-			let competing: InstanceType<typeof Database> | null = null;
-			try {
-				const store = ensureStore();
-				store.db.pragma("busy_timeout = 1");
-				competing = new Database(store.db.name);
-				competing.exec("BEGIN IMMEDIATE");
-
-				const response = await app.request("/api/sync/recipient-policy/v1/migrate", {
-					method: "POST",
-					headers: { "content-type": "application/json" },
-					body: JSON.stringify({}),
-				});
-
-				expect(response.status).toBe(503);
-				expect(response.headers.get("Retry-After")).toBe("1");
-				expect(await response.json()).toEqual({ error: "migration_busy" });
-			} finally {
-				if (competing?.inTransaction) competing.exec("ROLLBACK");
-				competing?.close();
-				cleanup();
-			}
-		});
-
-		it("returns a generic recipient-policy migration failure without leaking details", async () => {
-			const { app, ensureStore, cleanup } = createTestApp(ADMIN_APP);
-			try {
-				const store = ensureStore();
-				const prepare = store.db.prepare.bind(store.db);
-				store.db.prepare = (() => {
-					throw new Error("private SQLite migration detail");
-				}) as typeof store.db.prepare;
-
-				const response = await app.request("/api/sync/recipient-policy/v1/migrate", {
-					method: "POST",
-					headers: { "content-type": "application/json" },
-					body: JSON.stringify({}),
-				});
-				store.db.prepare = prepare;
-				const text = await response.text();
-
-				expect(response.status).toBe(500);
-				expect(JSON.parse(text)).toEqual({ error: "migration_failed" });
-				expect(text).not.toContain("private SQLite migration detail");
 			} finally {
 				cleanup();
 			}
@@ -21698,7 +21598,6 @@ describe("recipient access changes need a device with the admin secret", () => {
 		"/api/sync/recipient-policy/v1/edges/commit",
 		"/api/sync/recipient-policy/v1/review/resolve",
 		"/api/sync/recipient-policy/v1/review/resolve-bulk",
-		"/api/sync/recipient-policy/v1/migrate",
 		"/api/sync/legacy-shared-review/reassign",
 	];
 	const memberConfig = () =>
@@ -21718,21 +21617,6 @@ describe("recipient access changes need a device with the admin secret", () => {
 
 			expect(response.status).toBe(403);
 			expect(await response.json()).toEqual({ error: "access_change_needs_admin_device" });
-		} finally {
-			cleanup();
-		}
-	});
-
-	it("still lets any device run a dry-run migration", async () => {
-		const { app, cleanup } = createTestApp({ readCoordinatorConfig: memberConfig });
-		try {
-			const response = await app.request("/api/sync/recipient-policy/v1/migrate", {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ dryRun: true }),
-			});
-
-			expect(response.status).not.toBe(403);
 		} finally {
 			cleanup();
 		}

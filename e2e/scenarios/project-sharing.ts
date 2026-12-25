@@ -1342,25 +1342,17 @@ export async function runProjectSharingScenario(ctx: ScenarioContext): Promise<v
 		"unrelated Work Project changed during selected Project revocation",
 	);
 
-	// Arrange/Act: resolve one migration review as Keep current and rerun migration.
-	const keepCurrent = fixture(ctx, "peer-a", "keep-current", "51-keep-current-migration");
+	// Arrange/Act: resolve one review as Keep current.
+	const keepCurrent = fixture(ctx, "peer-a", "keep-current", "51-keep-current-review");
 	const keepCurrentProof = keepCurrent.action_result as {
 		resolved?: { status?: string };
 		recipient_count_unchanged?: boolean;
 		resolution_durable?: boolean;
-		first_migration?: { results?: Array<{ status: string; writeCount: number }> };
-		second_migration?: { results?: Array<{ status: string; writeCount: number }> };
 	};
-	// Assert: ambiguous migration under-shares, Keep current is durable, and reruns stay no-op.
+	// Assert: Keep current writes no recipient and the saved review stays resolved.
 	assert(keepCurrentProof.resolved?.status === "applied", "Keep current review was not applied");
-	assert(keepCurrentProof.recipient_count_unchanged === true, "Keep current migration wrote recipients");
+	assert(keepCurrentProof.recipient_count_unchanged === true, "Keep current review wrote recipients");
 	assert(keepCurrentProof.resolution_durable === true, "Keep current review resolution was not durable");
-	assert(
-		keepCurrentProof.second_migration?.results?.every(
-			(item) => item.status !== "migrated" && item.writeCount === 0,
-		) === true,
-		"repeated Keep current migration was not a no-op",
-	);
 
 	// Arrange/Act: exercise deterministic reconciliation against isolated fake coordinator effects.
 	const reconciliation = fixture(

@@ -137,7 +137,7 @@ This scenario reuses one three-peer setup to prove:
 - stale preview rejection without intent mutation
 - revocation plus offline waiting and resume
 - unsupported old-peer rejection before coordinator mutations
-- durable ambiguous-migration `Keep current` decisions
+- durable `Keep current` review decisions
 - rollback visibility through the safe reconciliation API
 
 The disposable peer containers use Docker's init process to forward termination
