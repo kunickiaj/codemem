@@ -1,13 +1,11 @@
 import {
 	type AudienceBoundary,
-	type AudienceDeviceGroup,
 	type AudienceEnrollment,
 	type AudienceRecovery,
 	type AudienceSnapshot,
 	type AudienceTeam,
 	isAudienceId,
 } from "./coordinator-audience-expansion.js";
-import { planCoordinatorDeviceGroupRead } from "./coordinator-device-group-read.js";
 import type { DeviceRemovalBackend } from "./coordinator-device-removal.js";
 import {
 	READ_ACTIVE_COORDINATOR_SPACE_SQL,
@@ -20,11 +18,7 @@ import { teamRosterReadResult, teamRosterReadStatements } from "./coordinator-te
 import { TEAM_ROSTER_STORAGE_PRESENT_SQL } from "./coordinator-team-roster-schema.js";
 
 type Statement = Parameters<DeviceRemovalBackend["batch"]>[0][number];
-type DeviceGroupTarget = Parameters<typeof planCoordinatorDeviceGroupRead>[0];
-type BoundaryTarget = AudienceBoundary & {
-	readonly teamIds: readonly string[];
-	readonly deviceGroupTargets: readonly DeviceGroupTarget[];
-};
+type BoundaryTarget = AudienceBoundary & { readonly teamIds: readonly string[] };
 type FixtureRecovery = ReadonlyMap<string, AudienceRecovery>;
 
 interface AudienceSnapshotPlan {
@@ -108,20 +102,10 @@ function readTeam(
 	};
 }
 
-function planGroupReads(targets: readonly DeviceGroupTarget[]) {
-	const unique = new Map<string, ReturnType<typeof planCoordinatorDeviceGroupRead>>();
-	for (const target of targets) {
-		const key = JSON.stringify([target.ownerIdentityId, target.deviceGroupId]);
-		if (!unique.has(key)) unique.set(key, planCoordinatorDeviceGroupRead(target));
-	}
-	return [...unique.values()];
-}
-
 /**
  * Compose these reads with the membership baseline and fixture Team recovery in
- * one SQLite transaction or D1 batch. Group storage is currently fixture-only.
- * Group owner IDs scope the lookup without authorizing the caller or verifying
- * enrollment. Neither operation produces authority for a later write.
+ * one SQLite transaction or D1 batch. Neither operation produces authority for
+ * a later write.
  */
 export function planCoordinatorAudienceSnapshot(target: BoundaryTarget): AudienceSnapshotPlan {
 	const { scopeId, groupId, coordinatorId } = target;
@@ -129,8 +113,7 @@ export function planCoordinatorAudienceSnapshot(target: BoundaryTarget): Audienc
 	if (![scopeId, groupId, coordinatorId, ...teamIds].every(isAudienceId))
 		throw new Error("audience_boundary_invalid");
 	const boundary = { scopeId, groupId, coordinatorId };
-	const groupReads = planGroupReads(target.deviceGroupTargets);
-	const coreStatements = [
+	const statements = [
 		select(READ_ACTIVE_COORDINATOR_SPACE_SQL, scopeId, groupId, coordinatorId),
 		select(ENROLLMENTS, groupId),
 		select(IDENTITIES, coordinatorId),
@@ -140,26 +123,13 @@ export function planCoordinatorAudienceSnapshot(target: BoundaryTarget): Audienc
 			select(REMOVALS, groupId, teamId),
 		]),
 	];
-	const statements = [...coreStatements, ...groupReads.map(({ statement }) => statement)];
 	return {
 		statements,
 		// Team recovery evidence still comes from fixture results of the same batch.
 		decode(results, fixtureRecoveryByTeam): AudienceSnapshot | null {
 			if (results.length !== statements.length) return null;
 			try {
-				const deviceGroups: AudienceDeviceGroup[] = [];
-				for (const [index, read] of groupReads.entries()) {
-					const result = read.decode(results[coreStatements.length + index]);
-					if (result.kind !== "verified") return null;
-					deviceGroups.push(result.group);
-				}
-				return decodeSnapshot(
-					results.slice(0, coreStatements.length),
-					boundary,
-					teamIds,
-					deviceGroups,
-					fixtureRecoveryByTeam,
-				);
+				return decodeSnapshot(results, boundary, teamIds, fixtureRecoveryByTeam);
 			} catch {
 				return null;
 			}
@@ -171,7 +141,6 @@ function decodeSnapshot(
 	results: readonly unknown[],
 	boundary: AudienceBoundary,
 	teamIds: readonly string[],
-	deviceGroups: readonly AudienceDeviceGroup[],
 	fixtureRecoveryByTeam: FixtureRecovery | undefined,
 ): AudienceSnapshot | null {
 	const [scope, extra] = rows<Record<string, unknown>>(results[0]);
@@ -194,7 +163,6 @@ function decodeSnapshot(
 		enrollments,
 		ledgerIdentityIds,
 		teams,
-		deviceGroups,
 	};
 }
 
