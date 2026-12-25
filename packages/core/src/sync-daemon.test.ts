@@ -49,9 +49,19 @@ const fixtureConfig = {
 	sync_coordinator_groups: ["fixture-group"],
 };
 
-it("ignores the released sync_space_migration setting", () => {
-	const parsed = parseSyncConfig({ ...fixtureConfig, sync_space_migration: "on" });
-	expect(parsed).not.toHaveProperty("syncSpaceMigrationEnabled");
+it("ignores the Space move settings, including the test-only ones", () => {
+	try {
+		vi.stubEnv("CODEMEM_TEST_NAMED_ATTACHMENT", "1");
+		const parsed = parseSyncConfig({
+			...fixtureConfig,
+			sync_space_migration: "on",
+			sync_test_named_source_scope: "fixture-source",
+		});
+		expect(parsed).not.toHaveProperty("syncSpaceMigrationEnabled");
+		expect(parsed).not.toHaveProperty("spaceMigrationSelection");
+	} finally {
+		vi.unstubAllEnvs();
+	}
 });
 
 it("releases a pending 0.51 move's pause in the first tick after the upgrade", async () => {
@@ -61,11 +71,7 @@ it("releases a pending 0.51 move's pause in the first tick after the upgrade", a
 	const configMock = vi.mocked(readCoordinatorSyncConfig);
 	const previousConfig = configMock.getMockImplementation();
 	try {
-		// The removed test settings no longer keep a pin.
-		vi.stubEnv("CODEMEM_TEST_NAMED_ATTACHMENT", "1");
-		configMock.mockReturnValue(
-			parseSyncConfig({ ...fixtureConfig, sync_test_named_source_scope: "paused-space" }),
-		);
+		configMock.mockReturnValue(parseSyncConfig(fixtureConfig));
 		initTestSchema(db);
 		recordTestLocalIdentity(db, "local-device");
 		installTestPendingSpaceMove(db, {
@@ -86,7 +92,6 @@ it("releases a pending 0.51 move's pause in the first tick after the upgrade", a
 		// The device drops the move it can't confirm and records no outcome of its own for it.
 		expect(db.prepare("SELECT state FROM legacy_source_cutoff_attempts").pluck().all()).toEqual([]);
 	} finally {
-		vi.unstubAllEnvs();
 		configMock.mockReset();
 		if (previousConfig) configMock.mockImplementation(previousConfig);
 		db.close();
