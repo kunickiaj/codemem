@@ -158,11 +158,12 @@ describe("concurrent Viewer starts on one database", () => {
 			/Another codemem viewer is already using|Another process holds the viewer lock|is already managed by viewer/,
 		);
 		expect(owner?.port).toBe(winner?.port);
-		// Only the winning start's port has a listener.
-		expect(await canListen(loser?.port as number), transcript).toBe(true);
-		expect(await canListen(winner?.port as number), transcript).toBe(false);
 		// The Viewer writes its record once it serves; the losing start writes none.
 		expect(await waitFor(() => viewerPidRecord() !== null, 30_000), transcript).toBe(true);
 		expect(viewerPidRecord()).toMatchObject({ pid: owner?.pid, port: winner?.port });
+		// Only the winning start's port has a listener. A start can return before its
+		// Viewer serves, so this comes after the record.
+		expect(await canListen(loser?.port as number), transcript).toBe(true);
+		expect(await canListen(winner?.port as number), transcript).toBe(false);
 	}, 120_000);
 });
