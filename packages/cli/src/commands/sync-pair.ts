@@ -3,6 +3,7 @@ import { networkInterfaces } from "node:os";
 import * as p from "@clack/prompts";
 import {
 	buildPairingPayload,
+	coordinatorFreeOpen,
 	DeviceIdentityError,
 	ensureDeviceIdentity,
 	fingerprintPublicKey,
@@ -14,7 +15,9 @@ import {
 	peerProjectFilterChangeOnlyNarrows,
 	readCodememConfigFile,
 	readCodememConfigFileAtPath,
+	readCoordinatorSyncConfig,
 	readPeerProjectFilterAuthority,
+	recordPairAcceptance,
 	recordPairingTransportEvidence,
 	resolveDbPath,
 	setPeerProjectFilterChecked,
@@ -55,6 +58,9 @@ export interface SyncPairOptions {
  */
 const PAIR_FILTERS_REFUSED =
 	"These filters would send this pairing Projects it does not receive now. Only an administrator's device can do that. This device can send less. Nothing was changed.";
+
+const PAIR_ACCEPTED_NOTICE =
+	"Only pair devices you own. Once both devices have accepted, shared memories from every Project this pairing allows can sync between them without a coordinator.";
 
 const STALE_PIN =
 	"Pairing payload conflicts with the existing trusted fingerprint for this device. Remove or repair the old peer before accepting this pairing payload.";
@@ -206,6 +212,8 @@ function savePairing(store: MemoryStore, opts: SyncPairOptions, pairing: ParsedP
 		recordPairingTransportEvidence(db, deviceId, pairing.payload);
 		if (change && setPeerProjectFilterChecked(db, deviceId, change) !== "saved")
 			throw new Error(PAIR_FILTERS_REFUSED);
+		// Running this command is the person's confirmation. Nothing else records it.
+		recordPairAcceptance(db, deviceId);
 	}).immediate();
 }
 
@@ -217,6 +225,10 @@ function acceptPairing(store: MemoryStore, opts: SyncPairOptions, text: string):
 		return;
 	}
 	p.log.success(`Paired with ${pairing.deviceId}`);
+	const config = readCoordinatorSyncConfig(readCliConfig(opts.config));
+	const keysDir = process.env.CODEMEM_KEYS_DIR?.trim() || undefined;
+	if (coordinatorFreeOpen(store.db, { config, attestation: { keysDir } }))
+		p.log.info(PAIR_ACCEPTED_NOTICE);
 }
 
 function readCliConfig(configPath?: string): Record<string, unknown> {

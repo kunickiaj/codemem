@@ -1,9 +1,6 @@
 import type { Database } from "better-sqlite3";
-import {
-	type AttestationOptions,
-	readCoordinatorFreeStatus,
-} from "./coordinator-free-attestation.js";
-import { coordinatorConfigured, explicitlyPaired } from "./coordinator-free-lane.js";
+import type { AttestationOptions } from "./coordinator-free-attestation.js";
+import { coordinatorFreeOpen, explicitlyPaired } from "./coordinator-free-lane.js";
 import { deviceHasCoordinatorHistory } from "./coordinator-history.js";
 import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import { type CopyProjects, copyProjectsConflict } from "./project-space-send.js";
@@ -42,15 +39,6 @@ export interface CoordinatorJoinPairedPreviewInput {
 	/** The codemem config the join would change, before the change. */
 	config: Record<string, unknown>;
 	attestation?: AttestationOptions;
-}
-
-/** Sync without a coordinator still runs for this store: no coordinator, and never managed. */
-function coordinatorFreeOpen(db: Database, input: CoordinatorJoinPairedPreviewInput): boolean {
-	if (coordinatorConfigured(readCoordinatorSyncConfig(input.config))) return false;
-	const status = readCoordinatorFreeStatus(db, input.attestation);
-	// A never-attested store is attested on its first sync without a coordinator, so its
-	// paired devices would receive these memories.
-	return status === "standalone" || status === "unattested";
 }
 
 function pairedDevices(db: Database): Array<{ device_id: string; name: string | null }> {
@@ -109,7 +97,11 @@ export function coordinatorJoinPairedPreview(
 	db: Database,
 	input: CoordinatorJoinPairedPreviewInput,
 ): CoordinatorJoinPairedPreview {
-	if (!coordinatorFreeOpen(db, input)) return { paired_devices: [] };
+	const open = coordinatorFreeOpen(db, {
+		config: readCoordinatorSyncConfig(input.config),
+		attestation: input.attestation,
+	});
+	if (!open) return { paired_devices: [] };
 	const devices = pairedDevices(db);
 	if (devices.length === 0) return { paired_devices: [] };
 	const projects = localOnlyProjects(db, input.localDeviceId);

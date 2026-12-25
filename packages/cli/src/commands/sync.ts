@@ -21,6 +21,7 @@ import {
 	mdnsEnabled,
 	mutateCodememConfigFile,
 	type PeerRemovalResult,
+	pairingsAwaitingAcceptance,
 	readCodememConfigFile,
 	readCodememConfigFileAtPath,
 	readCoordinatorSyncConfig,
@@ -398,6 +399,47 @@ function checkCoordinatorTransport(
 	return { transport: "https_required", refusal };
 }
 
+/** Probes each peer's first address and records an issue for an unreachable or unpinned one. */
+async function checkDoctorPeers(
+	peers: Array<{
+		peer_device_id: string;
+		addresses_json: string | null;
+		pinned_fingerprint: string | null;
+		public_key: string | null;
+	}>,
+	issues: string[],
+) {
+	const details: Array<{
+		peer_device_id: string;
+		addresses: number;
+		reachable: string;
+		pinned: boolean;
+		has_public_key: boolean;
+	}> = [];
+	for (const peer of peers) {
+		const addresses = peer.addresses_json ? (JSON.parse(peer.addresses_json) as string[]) : [];
+		const reach = await doctorPeerReach(addresses[0] ?? "");
+		const pinned = Boolean(peer.pinned_fingerprint);
+		const hasKey = Boolean(peer.public_key);
+		details.push({
+			peer_device_id: peer.peer_device_id,
+			addresses: addresses.length,
+			reachable: reach,
+			pinned,
+			has_public_key: hasKey,
+		});
+		if (reach !== "ok") issues.push(`peer ${peer.peer_device_id} unreachable`);
+		if (!pinned || !hasKey) issues.push(`peer ${peer.peer_device_id} not pinned`);
+	}
+	return details;
+}
+
+async function doctorPeerReach(address: string): Promise<"ok" | "unreachable" | "unknown"> {
+	const endpoint = parseStoredAddressEndpoint(address);
+	if (!endpoint) return "unknown";
+	return (await portOpen(endpoint.host, endpoint.port)) ? "ok" : "unreachable";
+}
+
 /** The last lines of the text report: transport problems, then the verdict. */
 function printDoctorVerdict(report: {
 	transportIssues: readonly string[];
@@ -410,6 +452,14 @@ function printDoctorVerdict(report: {
 		console.log(`WARN: ${[...new Set(report.issues)].slice(0, 3).join(", ")}`);
 	} else {
 		console.log("OK: sync looks healthy");
+	}
+}
+
+function printAwaitingPairings(awaiting: Array<{ peer_device_id: string; name: string | null }>) {
+	for (const peer of awaiting) {
+		console.log(
+			`- Waiting for you to accept: ${peer.name || peer.peer_device_id}. To sync with it without a coordinator, run \`codemem sync pair --accept-file\` with its pairing payload.`,
+		);
 	}
 }
 
@@ -479,35 +529,12 @@ doctorCmd.action(
 			issues.push(...transportIssues);
 			if (!config.sync_enabled) issues.push("sync is disabled");
 			const coordinator = checkCoordinatorTransport(config, issues);
+			const awaiting = pairingsAwaitingAcceptance(store.db, {
+				config: readCoordinatorSyncConfig(config),
+				keysDir: process.env.CODEMEM_KEYS_DIR?.trim() || undefined,
+			});
 
-			const peerDetails: Array<{
-				peer_device_id: string;
-				addresses: number;
-				reachable: string;
-				pinned: boolean;
-				has_public_key: boolean;
-			}> = [];
-
-			for (const peer of peers) {
-				const addresses = peer.addresses_json ? (JSON.parse(peer.addresses_json) as string[]) : [];
-				const endpoint = parseStoredAddressEndpoint(addresses[0] ?? "");
-				const reach = endpoint
-					? (await portOpen(endpoint.host, endpoint.port))
-						? "ok"
-						: "unreachable"
-					: "unknown";
-				const pinned = Boolean(peer.pinned_fingerprint);
-				const hasKey = Boolean(peer.public_key);
-				peerDetails.push({
-					peer_device_id: peer.peer_device_id,
-					addresses: addresses.length,
-					reachable: reach,
-					pinned,
-					has_public_key: hasKey,
-				});
-				if (reach !== "ok") issues.push(`peer ${peer.peer_device_id} unreachable`);
-				if (!pinned || !hasKey) issues.push(`peer ${peer.peer_device_id} not pinned`);
-			}
+			const peerDetails = await checkDoctorPeers(peers, issues);
 
 			const mdnsSource = doctorMdnsSource(config);
 			const mdnsLabel = doctorMdnsLabel(mdnsSource);
@@ -525,6 +552,7 @@ doctorCmd.action(
 						daemon_error: daemonState?.last_error ?? null,
 						peers: peerDetails,
 						coordinator_transport: coordinator.transport,
+						pairings_awaiting_acceptance: awaiting.map((peer) => peer.peer_device_id),
 						issues: [...new Set(issues)],
 						ok: issues.length === 0,
 					}),
@@ -565,6 +593,7 @@ doctorCmd.action(
 				}
 			}
 
+			printAwaitingPairings(awaiting);
 			printDoctorVerdict({ transportIssues, coordinator, issues });
 		} catch (error) {
 			const code = error instanceof DeviceIdentityError ? error.code : "doctor_failed";

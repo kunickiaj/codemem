@@ -16,6 +16,7 @@ import { installLearningConfirmationSchema } from "./learning-confirmation-store
 import { installLearningRetrySchema } from "./learning-retry-schema.js";
 import { ensureMemoryCopyProvenanceSchema } from "./memory-copy-provenance.js";
 import { MEMORY_FTS_UPDATE_V8 } from "./memory-fts-update.js";
+import { addPairAcceptanceSchema } from "./pair-acceptance.js";
 import { repositoryIdentitySql } from "./project.js";
 import { tableExists } from "./schema-lookups.js";
 
@@ -1239,6 +1240,13 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 		// The device opener makes the same check on every open, because a row can be added
 		// after this step is recorded.
 		up: (db) => assertNoPreparedServingGroups(db),
+	},
+	{
+		id: 41,
+		name: "pair_acceptance",
+		// Existing pairings get no acceptance, so none of them sends or applies anything without
+		// a coordinator until a person accepts it again.
+		up: (db) => addPairAcceptanceSchema(db),
 	},
 ];
 

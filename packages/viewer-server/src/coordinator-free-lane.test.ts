@@ -12,6 +12,7 @@ import {
 	LOCAL_SYNC_CAPABILITY,
 	loadPublicKey,
 	MemoryStore,
+	recordPairAcceptance,
 	SYNC_CAPABILITY_HEADER,
 	setPeerProjectFilter,
 	syncOnce,
@@ -29,6 +30,7 @@ import {
 	type SyncChannelResponse,
 } from "./sync-channel-dispatch.js";
 import { openNoisePair } from "./sync-channel-pass-test-fixtures.js";
+import { channelRouteAllowed } from "./sync-server-mode.js";
 
 const ORIGIN = "https://peer.invalid";
 const _CURSOR_SCOPE = "coordinator-free-lane";
@@ -70,12 +72,14 @@ function pair(a: Device, b: Device) {
 	for (const [self, other] of [
 		[a, b],
 		[b, a],
-	] as const)
+	] as const) {
 		updatePeerAddresses(self.store.db, other.deviceId, ["127.0.0.1:7337"], {
 			pinnedFingerprint: fingerprintPublicKey(other.publicKey),
 			publicKey: other.publicKey,
 			replaceTrust: true,
 		});
+		recordPairAcceptance(self.store.db, other.deviceId);
+	}
 }
 
 function remember(d: Device, title: string, visibility?: "private" | "shared") {
@@ -197,6 +201,7 @@ it.each([
 			protocol_version: protocolVersion,
 			coordinator_free: {
 				consent: true,
+				pair_accepted: true,
 				sync_reset: { ...getSyncResetState(server.store.db), scope_id: "local-default" },
 				snapshot: COORDINATOR_FREE_SNAPSHOT,
 			},
@@ -345,7 +350,7 @@ function upsert(from: Device, entityId: string, payload: Record<string, unknown>
 	};
 }
 
-const LANE_OPS = "/v1/ops?lane=coordinator_free_v1";
+const LANE_OPS = "/v1/ops?lane=coordinator_free_v1&pair_accepted=1";
 
 it("refuses a pushed batch with any op the sender may not send, and applies none of it", async () => {
 	const server = device("server");
@@ -556,4 +561,101 @@ it("doesn't let one peer reserve the ID another peer's snapshot item would use",
 
 	expect(result).toMatchObject({ ok: true });
 	expect(titles(server)).toContain("author's memory");
+});
+
+/** A pairing saved on one side by a build that asked nobody, or by the Viewer. */
+function withoutAcceptance(d: Device) {
+	d.store.db
+		.prepare(
+			"UPDATE sync_peers SET pair_accepted_fingerprint = NULL, pair_accepted_instance_id = NULL",
+		)
+		.run();
+}
+
+it.each(["server", "client"] as const)(
+	"moves nothing either way while the %s has not accepted",
+	async (missing) => {
+		const server = device("server");
+		const client = device("client");
+		pair(server, client);
+		withoutAcceptance(missing === "server" ? server : client);
+		remember(server, "server shared", "shared");
+		remember(client, "client shared", "shared");
+
+		await exchange(server, client);
+
+		expect(titles(client)).toEqual(["client shared"]);
+		expect(titles(server)).toEqual(["server shared"]);
+	},
+);
+
+it("starts no transfer on an older peer's affirmative status", async () => {
+	const server = device("server");
+	const client = device("client");
+	pair(server, client);
+	remember(server, "server shared", "shared");
+	remember(client, "client shared", "shared");
+	const requests: string[] = [];
+	// What a build without the confirmation answers for an eligible pairing.
+	const status = {
+		device_id: server.deviceId,
+		fingerprint: fingerprintPublicKey(server.publicKey),
+		protocol_version: "2",
+		coordinator_free: {
+			consent: true,
+			sync_reset: { ...getSyncResetState(server.store.db), scope_id: "local-default" },
+			snapshot: COORDINATOR_FREE_SNAPSHOT,
+		},
+	};
+
+	const result = await exchange(server, client, (request) => {
+		const path = new URL(request.url).pathname;
+		requests.push(path);
+		if (path !== "/v1/status") return null;
+		return {
+			status: 200,
+			headers: { "content-type": "application/json" },
+			bodyBytes: new TextEncoder().encode(JSON.stringify(status)),
+		};
+	});
+
+	expect(result).toMatchObject({ ok: true, opsIn: 0, opsOut: 0 });
+	expect(requests).toEqual(["/v1/status"]);
+	expect(titles(client)).toEqual(["client shared"]);
+	expect(titles(server)).toEqual(["server shared"]);
+});
+
+it.each([
+	["GET", "/v1/ops"],
+	["POST", "/v1/ops"],
+	["GET", "/v1/snapshot"],
+	["POST", "/v1/snapshot"],
+] as const)(
+	"refuses %s %s from a device that doesn't say its person accepted",
+	async (method, path) => {
+		const server = device("server");
+		const client = device("client");
+		pair(server, client);
+		const body = method === "POST" ? {} : undefined;
+
+		for (const query of ["", "&pair_accepted=0"]) {
+			const target = `${path}?lane=coordinator_free_v1${query}`;
+			const reply = await laneRequest(server, client, method, target, body);
+			expect(reply).toMatchObject({
+				status: 403,
+				body: { error: "coordinator_free_not_allowed" },
+			});
+		}
+	},
+);
+
+it.each([
+	["GET", "/v1/status"],
+	["GET", "/v1/ops"],
+	["POST", "/v1/ops"],
+	["GET", "/v1/snapshot"],
+	["POST", "/v1/snapshot"],
+])("never serves %s %s without a coordinator over relay", (method, path) => {
+	const relay = { kind: "relay", peerPin: () => null } as const;
+	expect(channelRouteAllowed(relay, method, path, { lane: true })).toBe(false);
 });

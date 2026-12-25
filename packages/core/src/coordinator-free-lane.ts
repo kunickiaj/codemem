@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Database } from "better-sqlite3";
 import {
+	type AttestationOptions,
 	attestCoordinatorFree,
 	readCoordinatorFreeStatus,
 } from "./coordinator-free-attestation.js";
@@ -9,6 +10,7 @@ import {
 	type CoordinatorSyncConfig,
 	readCoordinatorSyncConfig,
 } from "./coordinator-sync-config.js";
+import { pairAccepted } from "./pair-acceptance.js";
 import { redactMemoryFields, SecretScanner } from "./secret-scanner.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import {
@@ -36,6 +38,13 @@ import { queueVectorBackfillForIncrementalSync } from "./vector-migration.js";
 
 /** Names the lane in channel requests and status. */
 export const COORDINATOR_FREE_LANE = "coordinator_free_v1";
+
+/**
+ * Sent by each side inside the authenticated channel to say its own person accepted this
+ * pairing. A device that predates the confirmation neither sends nor reads it. It can only
+ * withhold: each side still requires its own acceptance.
+ */
+export const COORDINATOR_FREE_PAIR_ACCEPTED_FIELD = "pair_accepted";
 /** The pull and push cursors' key in replication_cursors_v2, apart from the default stream. */
 export const COORDINATOR_FREE_CURSOR_SCOPE = "coordinator-free-lane";
 export const COORDINATOR_FREE_RECOVERY_UNAVAILABLE = "coordinator_free_recovery_unavailable";
@@ -90,7 +99,8 @@ export type CoordinatorFreeIneligibility =
 	| "coordinator_configured"
 	| "store_not_standalone"
 	| "peer_not_explicitly_paired"
-	| "peer_has_coordinator_history";
+	| "peer_has_coordinator_history"
+	| "peer_not_accepted";
 
 export type CoordinatorFreeEligibility =
 	| { eligible: true }
@@ -157,7 +167,38 @@ export function coordinatorFreeEligibility(
 		return { eligible: false, reason: "peer_not_explicitly_paired" };
 	if (deviceHasCoordinatorHistory(db, input.peerDeviceId))
 		return { eligible: false, reason: "peer_has_coordinator_history" };
+	if (!pairAccepted(db, input.peerDeviceId))
+		return { eligible: false, reason: "peer_not_accepted" };
 	return { eligible: true };
+}
+
+/** Sync without a coordinator still runs for this store: no coordinator, and never managed. */
+export function coordinatorFreeOpen(
+	db: Database,
+	input: { config?: CoordinatorSyncConfig; attestation?: AttestationOptions } = {},
+): boolean {
+	if (coordinatorConfigured(input.config ?? readCoordinatorSyncConfig())) return false;
+	const status = readCoordinatorFreeStatus(db, input.attestation);
+	// A store with no identity yet, or never attested, is attested on its first such sync.
+	return status === "standalone" || status === "unattested" || status === "no_device_identity";
+}
+
+/** Pairings that would sync without a coordinator once their person accepts them here. */
+export function pairingsAwaitingAcceptance(
+	db: Database,
+	input: { config?: CoordinatorSyncConfig; keysDir?: string } = {},
+): Array<{ peer_device_id: string; name: string | null }> {
+	const attestation = { keysDir: input.keysDir };
+	if (!coordinatorFreeOpen(db, { config: input.config, attestation })) return [];
+	const rows = db
+		.prepare("SELECT peer_device_id, name FROM sync_peers ORDER BY name, peer_device_id")
+		.all() as Array<{ peer_device_id: string; name: string | null }>;
+	return rows.filter(
+		({ peer_device_id: peer }) =>
+			explicitlyPaired(db, peer) &&
+			!deviceHasCoordinatorHistory(db, peer) &&
+			!pairAccepted(db, peer),
+	);
 }
 
 function parsePayload(op: ReplicationOp): Record<string, unknown> | null {

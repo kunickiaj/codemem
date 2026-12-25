@@ -13,6 +13,7 @@ import {
 } from "./coordinator-free-lane.js";
 import { reconcileStalePeerReceivedRows, setPeerProjectFilter } from "./index.js";
 import { getMaintenanceJob } from "./maintenance-jobs.js";
+import { recordPairAcceptance } from "./pair-acceptance.js";
 import { MemoryStore } from "./store.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { ensureDeviceIdentity, loadPublicKey } from "./sync-identity.js";
@@ -55,6 +56,7 @@ function pairExplicitly(peer = PEER) {
 		publicKey: PEER_KEY,
 		replaceTrust: true,
 	});
+	recordPairAcceptance(store.db, peer);
 }
 
 function eligibility(peer = PEER) {

@@ -6,6 +6,7 @@ import {
 	applyCoordinatorFreeSnapshot,
 	COORDINATOR_FREE_CURSOR_SCOPE,
 	COORDINATOR_FREE_LANE,
+	COORDINATOR_FREE_PAIR_ACCEPTED_FIELD,
 	COORDINATOR_FREE_RECOVERY_UNAVAILABLE,
 	COORDINATOR_FREE_SNAPSHOT,
 	coordinatorFreeEligibility,
@@ -565,7 +566,7 @@ async function pushBatch(
 	// signed only once it is open. This first check only avoids opening a channel
 	// for a batch with nothing left to send. Split retries come back here.
 	if (decide(context, batch).length === 0) return;
-	const lane = context.coordinatorFreeLane ? `?lane=${COORDINATOR_FREE_LANE}` : "";
+	const lane = context.coordinatorFreeLane ? `?${new URLSearchParams(LANE_QUERY)}` : "";
 	const url = `${context.logicalOrigin}/v1/ops${lane}`;
 	let ops: ReplicationOp[] = [];
 	let preparingFailed: unknown;
@@ -1162,7 +1163,11 @@ export async function syncScopedChannelOnce(
 	}
 }
 
-const LANE_QUERY = { lane: COORDINATOR_FREE_LANE };
+// Every lane request follows a check that this device's own acceptance holds.
+const LANE_QUERY = {
+	lane: COORDINATOR_FREE_LANE,
+	[COORDINATOR_FREE_PAIR_ACCEPTED_FIELD]: "1",
+};
 
 /** The peer's boundary and snapshot support when it takes part, or null. */
 async function fetchLaneStatus(
@@ -1181,9 +1186,10 @@ async function fetchLaneStatus(
 		throw new ChannelNegotiationError("trust");
 	if (syncProtocolMismatch(payload)) throw new ChannelNegotiationError("compatibility");
 	const lane = payload.coordinator_free as
-		| { consent?: unknown; sync_reset?: unknown; snapshot?: unknown }
+		| { consent?: unknown; pair_accepted?: unknown; sync_reset?: unknown; snapshot?: unknown }
 		| undefined;
-	if (lane?.consent !== true) return null;
+	// `consent` alone comes from a build that asked nobody, so the peer's acceptance is separate.
+	if (lane?.consent !== true || lane[COORDINATOR_FREE_PAIR_ACCEPTED_FIELD] !== true) return null;
 	return {
 		boundary: checkedBoundary(lane.sync_reset, DEFAULT_SYNC_SCOPE_ID),
 		snapshot: lane.snapshot === COORDINATOR_FREE_SNAPSHOT,

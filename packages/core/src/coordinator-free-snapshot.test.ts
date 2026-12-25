@@ -5,6 +5,7 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyCoordinatorFreeOps, applyCoordinatorFreeSnapshot } from "./coordinator-free-lane.js";
 import { setPeerProjectFilter } from "./index.js";
+import { recordPairAcceptance } from "./pair-acceptance.js";
 import { MemoryStore } from "./store.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { ensureDeviceIdentity } from "./sync-identity.js";
@@ -36,6 +37,7 @@ beforeEach(() => {
 		publicKey: PEER_KEY,
 		replaceTrust: true,
 	});
+	recordPairAcceptance(store.db, PEER);
 });
 
 afterEach(() => {

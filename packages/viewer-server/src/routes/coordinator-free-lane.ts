@@ -2,6 +2,7 @@ import {
 	applyCoordinatorFreeOps,
 	applyCoordinatorFreeSnapshot,
 	COORDINATOR_FREE_LANE,
+	COORDINATOR_FREE_PAIR_ACCEPTED_FIELD,
 	COORDINATOR_FREE_SNAPSHOT,
 	coordinatorFreeEligibility,
 	coordinatorFreeOutboundOps,
@@ -55,6 +56,7 @@ function status(c: Context, input: CoordinatorFreeRequest, consent: boolean): Re
 			? {
 					lane: COORDINATOR_FREE_LANE,
 					consent: true,
+					[COORDINATOR_FREE_PAIR_ACCEPTED_FIELD]: true,
 					sync_reset: laneBoundary(input.store),
 					snapshot: COORDINATOR_FREE_SNAPSHOT,
 				}
@@ -248,7 +250,10 @@ export function serveCoordinatorFree(c: Context, input: CoordinatorFreeRequest):
 	});
 	const path = new URL(c.req.url).pathname;
 	if (path === "/v1/status") return status(c, input, eligibility.eligible);
-	if (!eligibility.eligible) return c.json({ error: "coordinator_free_not_allowed" }, 403);
+	// Content moves only when this device is eligible, its own acceptance included, and the
+	// asking device says its person accepted too.
+	if (!eligibility.eligible || c.req.query(COORDINATOR_FREE_PAIR_ACCEPTED_FIELD) !== "1")
+		return c.json({ error: "coordinator_free_not_allowed" }, 403);
 	if (path === "/v1/ops" && c.req.method === "GET") return pull(c, input);
 	if (path === "/v1/ops" && c.req.method === "POST") return push(c, input);
 	if (path === "/v1/snapshot" && c.req.method === "GET") return snapshot(c, input);

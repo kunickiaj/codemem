@@ -2,6 +2,7 @@
  * directory with its own store, keys and config, and every capture, send, arrival, import and
  * roster refresh runs the shipped functions. Moves are the exception: the shipped one refuses them, so
  * a `move` step seeds what an earlier version stored. Nothing here says who should receive a memory. */
+
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -15,6 +16,7 @@ import { seedEarlierProjectMove } from "./earlier-project-move-test-fixtures.js"
 import { type ExportPayload, exportMemories, importMemories } from "./export-import.js";
 import { memoryWrittenHere } from "./memory-copy-provenance.js";
 import { writeMemoryRevision } from "./memory-revision-writes.js";
+import { recordPairAcceptance } from "./pair-acceptance.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import { confirmTestProjectSpaces } from "./project-space-test-fixtures.js";
 import { runReplicationBackfillSlice } from "./replication-backfill.js";
@@ -174,6 +176,7 @@ function pair(db: Db, peer: DeviceId, { link, filters }: DeviceSpec): void {
 		link === "paired" ? pin : null,
 		peer,
 	);
+	if (link === "paired") recordPairAcceptance(db, peer);
 	if (peer !== "author" && filters !== "none") setPeerProjectFilter(db, peer, FILTERS[peer]);
 }
 

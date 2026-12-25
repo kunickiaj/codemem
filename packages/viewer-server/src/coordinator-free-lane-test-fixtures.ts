@@ -8,6 +8,7 @@ import {
 	initTestSchema,
 	loadPublicKey,
 	MemoryStore,
+	recordPairAcceptance,
 } from "@codemem/core";
 import { vi } from "vitest";
 import type { OwnedPeerHttpConnection } from "../../core/src/peer-http-client.js";
@@ -84,12 +85,14 @@ export function lanePair(a: LaneDevice, b: LaneDevice): void {
 	for (const [self, other] of [
 		[a, b],
 		[b, a],
-	] as const)
+	] as const) {
 		updatePeerAddresses(self.store.db, other.deviceId, ["127.0.0.1:7337"], {
 			pinnedFingerprint: fingerprintPublicKey(other.publicKey),
 			publicKey: other.publicKey,
 			replaceTrust: true,
 		});
+		recordPairAcceptance(self.store.db, other.deviceId);
+	}
 }
 
 /** A memory this device writes, under an import key the test chooses so page order is known. */
