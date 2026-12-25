@@ -80,6 +80,17 @@ const includeAgain = (deviceId: string) =>
 		NOW,
 	);
 
+it("keeps a disabled Team's Space closed to a member with a direct Project grant", () => {
+	includeAgain("device-b");
+	shareDirectly("identity-b");
+	expect(deriveRecipientPolicyEffectiveDevicesFromDatabase(db, PROJECT)).toMatchObject({
+		status: "eligible",
+		devices: expect.arrayContaining([expect.objectContaining({ deviceId: "device-b" })]),
+	});
+
+	expect(refused("device-b")).toBe(true);
+});
+
 describe("Team recovery exclusions", () => {
 	beforeEach(() => {
 		reactivate();
@@ -225,6 +236,28 @@ describe("a setup activation after a Team recovery exclusion", () => {
 
 describe("sync admission for an active reviewed Team", () => {
 	beforeEach(() => reactivate());
+
+	it.each(["excluded", "unresolved", "absent"])(
+		"requires an included device decision even with a direct Project grant (%s)",
+		(decision) => {
+			shareDirectly("identity-b");
+			expect(refused("device-b")).toBe(false);
+			if (decision === "absent") {
+				run("DELETE FROM policy_team_device_decisions WHERE device_id = 'device-b'");
+			} else {
+				run(
+					"UPDATE policy_team_device_decisions SET decision = ? WHERE device_id = 'device-b'",
+					decision,
+				);
+			}
+
+			expect(deriveRecipientPolicyEffectiveDevicesFromDatabase(db, PROJECT)).toMatchObject({
+				status: "eligible",
+				devices: expect.arrayContaining([expect.objectContaining({ deviceId: "device-b" })]),
+			});
+			expect(refused("device-b")).toBe(true);
+		},
+	);
 
 	it.each([
 		[

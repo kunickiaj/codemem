@@ -114,6 +114,42 @@ describe("inbound cleanup of a replica", () => {
 		expect(replicaCount()).toBe(0);
 	});
 
+	it("preserves a replica when the cleanup has no target Space", () => {
+		const id = insertReplica(LEGACY, "creator");
+		db.prepare("UPDATE memory_items SET scope_id = NULL WHERE id = ?").run(id);
+		const notice = { ...cleanupFrom(LEGACY, "creator"), payload_json: "{}" };
+
+		const applied = applyReplicationOps(db, [notice], "receiver");
+
+		expect(applied).toMatchObject({ applied: 0, skipped: 1, errors: [] });
+		expect(replicaCount()).toBe(1);
+	});
+
+	it("records a cleanup for an already absent replica and skips its replay", () => {
+		const notice = cleanupFrom(LEGACY, "creator");
+
+		expect(applyReplicationOps(db, [notice], "receiver")).toMatchObject({
+			applied: 1,
+			skipped: 0,
+			errors: [],
+		});
+		expect(applyReplicationOps(db, [notice], "receiver")).toMatchObject({
+			applied: 0,
+			skipped: 1,
+			errors: [],
+		});
+		expect(replicaCount()).toBe(0);
+	});
+
+	it("preserves a replica whose stored origin is only the local label", () => {
+		insertReplica(LEGACY, "local");
+
+		const applied = applyReplicationOps(db, [cleanupFrom(LEGACY, "local")], "receiver");
+
+		expect(applied).toMatchObject({ applied: 0, skipped: 1, errors: [] });
+		expect(replicaCount()).toBe(1);
+	});
+
 	it("lets an update fill in a missing or local origin, as a claimed origin arrives", () => {
 		const local = insertReplica(LEGACY, "local");
 
