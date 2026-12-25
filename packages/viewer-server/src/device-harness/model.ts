@@ -140,7 +140,7 @@ export interface ModelOptions {
 	reaches?: string;
 }
 
-/** The filed bug behind a deletion that is held without the memory and then not applied. */
+/** The Bead for the known failure that the deletion sequence ends in. */
 export const DELETION_WITHOUT_A_ROW = "codemem-b0snw.5";
 
 export const deviceModel = ({ id, steps, next, reaches }: ModelOptions) =>

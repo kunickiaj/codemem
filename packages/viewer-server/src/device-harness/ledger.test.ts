@@ -118,6 +118,45 @@ describe("the ledger's properties", () => {
 		expect(broken(ledger, kept)).toEqual(["only-members-hold-copies"]);
 	});
 
+	it.each<{ change: string; actions: Action[] }>([
+		{
+			change: "another Space's members change",
+			actions: [{ op: "revoke", space: "blue", device: "bix" }],
+		},
+		{
+			change: "another Project moves",
+			actions: [{ op: "record", project: "beta", space: "green" }],
+		},
+		{ change: "another member is revoked", actions: [revoke] },
+	])("a new memory must still reach the members when $change", ({ actions }) => {
+		const ledger = after(...actions, write, settle);
+		expect(broken(ledger, seen(ledger, { ada: copy() }))).toEqual([
+			"members-hold-the-same-version",
+		]);
+	});
+
+	it("a memory may stay with an author that had not read its Project's new Space", () => {
+		const move: Action = { op: "record", project: "alpha", space: "blue" };
+		const ledger = after(move, write, settle);
+		expect(broken(ledger, seen(ledger, { ada: copy() }))).toEqual([]);
+	});
+
+	it("a memory is withheld from an outsider while devices are behind on another Space", () => {
+		const elsewhere: Action = { op: "revoke", space: "blue", device: "ada" };
+		const ledger = after(revoke, settle, elsewhere, write);
+		expect(broken(ledger, seen(ledger, { ada: copy(), bix: copy() }))).toEqual([
+			"withheld-after-revocation",
+		]);
+	});
+
+	it("a memory may reach a new member before any device has read the grant", () => {
+		const ledger = after(
+			{ op: "grant", space: "blue", device: "cal" },
+			{ ...write, project: "beta" },
+		);
+		expect(broken(ledger, seen(ledger, { ada: copy(), cal: copy() }))).toEqual([]);
+	});
+
 	it("members-were-granted fails when a device lists a member nobody granted", () => {
 		const ledger = newLedger();
 		const observation = seen(ledger, {});

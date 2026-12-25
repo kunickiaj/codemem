@@ -35,9 +35,10 @@ interface Memory {
 	text: string;
 	forgotten: boolean;
 	/**
-	 * Whether its author must have filed it in its Project's Space: the author was in the Space and
-	 * up to date when it wrote the memory, or when the record last changed. A memory written outside
-	 * the Space stays on its device when the author joins, until the next record change (ADR 0009).
+	 * Whether its author must have filed it in its Project's Space: the author knew that Space and
+	 * its own membership when it wrote the memory, or was in it when the record last changed. A
+	 * memory written outside the Space stays on its device when the author joins, until the next
+	 * record change (ADR 0009).
 	 */
 	filed: boolean;
 	/** The author's key for it, which deletion records name. */
@@ -45,10 +46,16 @@ interface Memory {
 	/** The devices seen with its deletion: their copy is inactive, or they hold only the record. */
 	deletedOn: Record<string, "copy" | "record">;
 	/**
-	 * The devices this version must never reach: outside its Space when it was written, with every
-	 * device already told so. A later grant or record change lifts it.
+	 * The devices this version must never reach: outside its Space when it was written, and every
+	 * device knew that. A later grant or record change lifts it.
 	 */
 	withheldFrom: string[];
+}
+
+/** Which Space each Project is in, and who is in each Space. */
+interface Directory {
+	records: Record<string, string>;
+	members: Record<string, string[]>;
 }
 
 export interface Ledger {
@@ -60,8 +67,8 @@ export interface Ledger {
 	granted: string[];
 	removed: string[];
 	stopped: string[];
-	/** The devices that ran a pass since the last coordinator write. */
-	refreshed: string[];
+	/** What each device read from the coordinator on its last pass. */
+	known: Record<string, Directory>;
 	/** Whether the devices settled and nothing has happened since. */
 	settled: boolean;
 	/** Whether the last action was refused. */
@@ -73,15 +80,23 @@ export type LedgerView = DeepReadonly<Ledger>;
 type Observation = DeepReadonly<Observed>;
 type MemoryView = DeepReadonly<Memory>;
 
+const directory = ({ records, members }: Directory): Directory => ({
+	records: { ...records },
+	members: { ...members },
+});
+
 export function newLedger(): Ledger {
-	return {
-		memories: {},
+	const start = {
 		records: { ...PROJECTS },
 		members: Object.fromEntries(Object.entries(SPACES).map(([space, ids]) => [space, [...ids]])),
+	};
+	return {
+		memories: {},
+		...start,
 		granted: Object.entries(SPACES).flatMap(([space, ids]) => ids.map((id) => `${space}/${id}`)),
 		removed: [],
 		stopped: [],
-		refreshed: [...DEVICES],
+		known: Object.fromEntries(DEVICES.map((device) => [device, directory(start)])),
 		settled: true,
 		refused: false,
 	};
@@ -147,11 +162,21 @@ export function possibleActions(ledger: LedgerView): Weighted[] {
 const inGroup = (ledger: LedgerView) =>
 	DEVICES.filter((device) => !ledger.removed.includes(device));
 
-/** The devices outside the memory's Space, once every device has read who is in it. */
+/** The members a device would give a Project's memories to, if it knows the Project's Space. */
+function knownMembers(ledger: LedgerView, device: string, project: string) {
+	const known = ledger.known[device];
+	const space = ledger.records[project] ?? "";
+	return known?.records[project] === space ? known.members[space] : undefined;
+}
+
+/** The devices outside the Project's Space, when every device in the team knows that they are. */
 function outsiders(ledger: LedgerView, project: string): string[] {
-	const told = inGroup(ledger).every((device) => ledger.refreshed.includes(device));
-	const members = ledger.members[ledger.records[project] ?? ""] ?? [];
-	return told ? DEVICES.filter((device) => !members.includes(device)) : [];
+	const lists = inGroup(ledger).map((device) => knownMembers(ledger, device, project));
+	return DEVICES.filter(
+		(device) =>
+			!isMember(ledger, device, project) &&
+			lists.every((members) => members?.includes(device) === false),
+	);
 }
 
 const isMember = (ledger: LedgerView, device: string, project: string): boolean =>
@@ -163,7 +188,6 @@ function widened(ledger: Ledger): void {
 
 function changeRecord(ledger: Ledger, project: string, space: string): void {
 	ledger.records[project] = space;
-	ledger.refreshed = [];
 	widened(ledger);
 	for (const memory of Object.values(ledger.memories))
 		if (memory.project === project) memory.filed = isMember(ledger, memory.author, project);
@@ -171,7 +195,6 @@ function changeRecord(ledger: Ledger, project: string, space: string): void {
 
 function changeMembers(ledger: Ledger, space: string, members: string[]): void {
 	ledger.members[space] = members;
-	ledger.refreshed = [];
 }
 
 function removeDevice(ledger: Ledger, device: string): void {
@@ -188,14 +211,14 @@ function writeVersion(ledger: Ledger, action: Extract<Action, { op: "write" | "e
 	const { title, text, device } = action;
 	const before = ledger.memories[title];
 	const project = action.op === "write" ? action.project : (before?.project ?? "");
-	const upToDate = ledger.refreshed.includes(device);
+	const knewItsSpace = knownMembers(ledger, device, project)?.includes(device) ?? false;
 	ledger.memories[title] = {
 		author: device,
 		project,
 		version: (before?.version ?? 0) + 1,
 		text,
 		forgotten: false,
-		filed: before ? before.filed : upToDate && isMember(ledger, device, project),
+		filed: before ? before.filed : knewItsSpace && isMember(ledger, device, project),
 		key: before?.key ?? "",
 		deletedOn: {},
 		withheldFrom: outsiders(ledger, project).filter((outsider) => outsider !== device),
@@ -240,11 +263,11 @@ export function record(ledger: Ledger, action: Action): void {
 			ledger.stopped = ledger.stopped.filter((device) => device !== action.device);
 			return;
 		case "pass":
-			ledger.refreshed.push(action.device);
+			ledger.known[action.device] = directory(ledger);
 			return;
 		case "settle":
 			ledger.stopped = [];
-			ledger.refreshed = [...DEVICES];
+			for (const device of DEVICES) ledger.known[device] = directory(ledger);
 	}
 }
 
