@@ -80,7 +80,8 @@ interface Repository {
 }
 
 interface Checkout {
-	segments: string[];
+	/** How many path segments its root has. */
+	depth: number;
 	/** Null when the checkout can't be told apart. It still hides the repository around it. */
 	repository: Repository | null;
 	spellings: string[];
@@ -102,8 +103,23 @@ const REDACTED = "[redacted]";
 /** URL already drops the default ports of http and https. */
 const DEFAULT_PORTS: Readonly<Record<string, string>> = { "ssh:": "22", "git:": "9418" };
 
-/** Reads the name from the text that is safe to show, so a token in the address can't become one. */
-function repositoryName(display: string): string | null {
+/**
+ * The last part of a remote's address. It is read from the part that every spelling shares, so they
+ * all give one name. Null when that part could be a token or can't be shown.
+ */
+function remoteName(path: string): string | null {
+	const last = path.split("/").at(-1);
+	if (!last) return null;
+	try {
+		const name = decodeURIComponent(last);
+		const shown = displayProjectRemote(`https://host/${encodeURIComponent(name)}`);
+		return shown.includes(REDACTED) ? null : name;
+	} catch {
+		return null;
+	}
+}
+
+function localName(display: string): string | null {
 	try {
 		// A repository without a remote is known by its git directory, `<folder>/.git`.
 		const name = projectNameFromRemote(display) || projectNameFromRemote(posix.dirname(display));
@@ -123,23 +139,27 @@ function remoteUrl(identity: string): URL | null {
 }
 
 /**
- * Equal for two spellings of one remote. This only compares, so it also reads addresses that would
- * be unsafe to show or send. Two ports can be two servers, and two SSH users two home folders.
+ * The key is equal for two spellings of one remote. It only compares, so it also reads addresses
+ * that would be unsafe to show or send. Two ports can be two servers, and two SSH users two home
+ * folders. Null for a local path and for an address that can't be read.
  */
-function repositoryKey(identity: string): string {
+function readRemote(identity: string): Omit<Repository, "display"> | null {
 	try {
 		const url = remoteUrl(identity);
-		if (!url?.hostname) return identity;
+		if (!url?.hostname) return null;
 		const { protocol, hostname, port, username, pathname } = url;
 		const address = `${protocol}//${hostname}${pathname}`;
-		const key = repositoryComparisonKey({ address, style: "url" });
+		const path = repositoryComparisonKey({ address, style: "url" });
 		// Hosts such as ssh.github.com are the main host's SSH server on port 443, and on no other.
-		const isAlternateHost = !key.startsWith(`${hostname.toLowerCase()}/`);
+		const isAlternateHost = !path.startsWith(`${hostname.toLowerCase()}/`);
 		const expected = isAlternateHost && protocol === "ssh:" ? "443" : DEFAULT_PORTS[protocol];
 		const user = protocol === "ssh:" && username !== "git" ? username : "";
-		return JSON.stringify([key, user, port === expected ? "" : port]);
+		return {
+			key: JSON.stringify([path, user, port === expected ? "" : port]),
+			name: remoteName(path),
+		};
 	} catch {
-		return identity;
+		return null;
 	}
 }
 
@@ -151,11 +171,8 @@ function readRepository(value: string | null): Repository | null {
 		? value.replace(/(?<=.)\/+$/u, "")
 		: normalizePathLike(cleaned);
 	const display = displayProjectRemote(identity);
-	return {
-		key: repositoryKey(identity),
-		name: repositoryName(display),
-		display,
-	};
+	const remote = readRemote(identity) ?? { key: identity, name: localName(display) };
+	return { ...remote, display };
 }
 
 /** Null for a missing or relative path, which says nothing about where the folder is. */
@@ -167,43 +184,43 @@ function pathSegments(path: string | null): string[] | null {
 	return posix.normalize(separated).split("/").filter(Boolean);
 }
 
-/** Compares whole segments, so `/work/shop-tools` is not inside `/work/shop`. */
-function contains(parent: string[], child: string[]): boolean {
-	return (
-		parent.length <= child.length && parent.every((segment, index) => segment === child[index])
-	);
+/**
+ * The entry for the folder itself or the closest one above it. It goes up by whole segments, so
+ * `/work/shop-tools` is not inside `/work/shop`, and its cost doesn't grow with the entries.
+ */
+function innermost<T>(folders: ReadonlyMap<string, T>, path: string[]): T | null {
+	for (let depth = path.length; depth >= 0; depth -= 1) {
+		const found = folders.get(path.slice(0, depth).join("/"));
+		if (found !== undefined) return found;
+	}
+	return null;
 }
 
-function innermost<T extends { segments: string[] }>(candidates: T[], path: string[]): T | null {
-	return candidates
-		.filter((candidate) => contains(candidate.segments, path))
-		.reduce<T | null>(
-			(best, next) => (best && best.segments.length >= next.segments.length ? best : next),
-			null,
-		);
-}
-
-function readCheckouts(checkouts: readonly CheckoutLocation[]): Checkout[] {
-	const listed = checkouts.flatMap(({ root, repository: { identity } }) => {
+/** Checkouts by their root. */
+function readCheckouts(checkouts: readonly CheckoutLocation[]): Map<string, Checkout> {
+	const found = new Map<string, Checkout>();
+	for (const { root, repository: listed } of checkouts) {
 		const segments = pathSegments(root);
-		return segments ? [{ segments, repository: readRepository(identity) }] : [];
-	});
-	return [...Map.groupBy(listed, ({ segments }) => segments.join("/")).values()].flatMap(
-		([first, ...others]) => {
-			if (!first) return [];
-			const { segments, repository } = first;
-			const agrees = others.every((other) => other.repository?.key === repository?.key);
-			const spellings = [first, ...others].flatMap((entry) => entry.repository?.display ?? []);
-			return [{ segments, repository: agrees ? repository : null, spellings }];
-		},
-	);
+		if (!segments) continue;
+		const repository = readRepository(listed.identity);
+		const spellings = repository ? [repository.display] : [];
+		const key = segments.join("/");
+		const earlier = found.get(key);
+		if (!earlier) {
+			found.set(key, { depth: segments.length, repository, spellings });
+			continue;
+		}
+		earlier.spellings.push(...spellings);
+		if (earlier.repository?.key !== repository?.key) earlier.repository = null;
+	}
+	return found;
 }
 
 function sameRepository(one: Checkout, other: Checkout | null): boolean {
 	return one.repository !== null && one.repository.key === other?.repository?.key;
 }
 
-function matchSession(session: SessionLocation, checkouts: Checkout[]): SessionMatch {
+function matchSession(session: SessionLocation, checkouts: Map<string, Checkout>): SessionMatch {
 	const { sessionId } = session;
 	const recorded = readRepository(session.recordedRepository);
 	const recordedOnly: MatchedSession | null = recorded && {
@@ -231,29 +248,22 @@ function matchSession(session: SessionLocation, checkouts: Checkout[]): SessionM
 		evidence: {
 			sessionId,
 			basis: recorded ? "recorded" : "current_checkout",
-			directory: realFolder.slice(checkout.segments.length).join("/"),
+			directory: realFolder.slice(checkout.depth).join("/"),
 		},
 	};
 }
 
 /** Folders below the root where several sessions started. Each session counts for its innermost one. */
 function suggestComponents(evidence: SuggestionEvidence[]): ComponentSuggestion[] {
-	const located = evidence.flatMap((entry) =>
-		entry.directory ? [{ entry, segments: entry.directory.split("/") }] : [],
-	);
-	const starts = Map.groupBy(located, ({ entry }) => entry.directory);
-	const folders = [...starts.values()].flatMap(([first, ...others]) =>
-		first && others.length + 1 >= MIN_COMPONENT_SESSIONS ? [{ segments: first.segments }] : [],
-	);
-	return folders
-		.map((folder) => ({
-			name: folder.segments.at(-1) ?? "",
-			directory: folder.segments.join("/"),
-			evidence: located
-				.filter(({ segments }) => innermost(folders, segments) === folder)
-				.map(({ entry }) => entry),
-		}))
-		.sort((a, b) => compareText(a.directory, b.directory));
+	const folders = new Map<string, ComponentSuggestion>();
+	for (const [directory, starts] of Map.groupBy(evidence, (entry) => entry.directory)) {
+		if (!directory || starts.length < MIN_COMPONENT_SESSIONS) continue;
+		folders.set(directory, { name: posix.basename(directory), directory, evidence: [] });
+	}
+	for (const entry of evidence) {
+		if (entry.directory) innermost(folders, entry.directory.split("/"))?.evidence.push(entry);
+	}
+	return [...folders.values()].sort((a, b) => compareText(a.directory, b.directory));
 }
 
 function compareText(a: string, b: string): number {

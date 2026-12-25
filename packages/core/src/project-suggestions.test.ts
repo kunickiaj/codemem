@@ -220,7 +220,9 @@ describe("the evidence for a suggested Project", () => {
 		expect(projects[0]?.evidence[0]).toEqual({ sessionId: 1, basis: "recorded", directory: null });
 		expect(projects[0]?.components).toEqual([]);
 	});
+});
 
+describe("reading and naming a repository", () => {
 	it("removes credentials from the repositories it shows", () => {
 		const { projects } = suggest(
 			[
@@ -300,6 +302,24 @@ describe("the evidence for a suggested Project", () => {
 		});
 	});
 
+	it("gives one name to equivalent spellings whichever comes first", () => {
+		const spellings = [
+			"git@example.test:acme/c# tools.git",
+			"https://example.test/acme/c%23%20tools.git",
+		];
+		const oneRoot = spellings.map((identity) => checkout("/work/a", identity));
+		const twoRoots = spellings.map((identity, index) => checkout(`/work/${index}`, identity));
+		const names = (sessions: SessionLocation[], checkouts: CheckoutLocation[]) =>
+			suggest(sessions, checkouts).projects.map(({ name }) => name);
+
+		const one = [session(1, "/work/a")];
+		expect(names(one, oneRoot)).toEqual(names(one, oneRoot.toReversed()));
+		// Here the first session's own checkout decides, so swap the sessions.
+		expect(names([session(1, "/work/0"), session(2, "/work/1")], twoRoots)).toEqual(
+			names([session(1, "/work/1"), session(2, "/work/0")], twoRoots),
+		);
+	});
+
 	it("does not depend on input order and leaves the input unchanged", () => {
 		const sessions = [
 			session(1, "/work/suite/client"),
@@ -351,6 +371,20 @@ describe("suggested Components", () => {
 			["shop", [1, 2, 6]],
 			["shop/client", [3, 4, 5]],
 		]);
+	});
+
+	it("handles many suggested folders within the test's time limit", () => {
+		// Comparing every session with every folder for each folder takes far longer than the limit.
+		const folders = Array.from({ length: 2000 }, (_, index) => `/work/suite/part-${index}`);
+		const sessions = folders.flatMap((folder, index) => [
+			session(2 * index, folder),
+			session(2 * index + 1, folder),
+		]);
+
+		const components = suggest(sessions, checkouts).projects[0]?.components;
+
+		expect(components).toHaveLength(2000);
+		expect(components?.every((component) => component.evidence.length === 2)).toBe(true);
 	});
 
 	it("joins the same folder in different worktrees", () => {
