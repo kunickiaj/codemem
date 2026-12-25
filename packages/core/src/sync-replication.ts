@@ -6798,7 +6798,8 @@ function applyAccessCleanupForLocalDevice(
 	},
 ): boolean {
 	const cleanup = parseAccessCleanupPayload(op);
-	if (!cleanup.cleanup_scope_id) return false;
+	// A notice for another device says nothing about this device's copy, whoever sent it here.
+	if (!accessCleanupTargetsPeer(op, context.localDeviceId)) return false;
 	const named = copyNamedByCreator(db, op, cleanup, inboundSender(context.options));
 	const existing = d
 		.select({

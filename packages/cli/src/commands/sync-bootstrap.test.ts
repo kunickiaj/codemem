@@ -2,6 +2,7 @@ import { writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import {
+	connect,
 	fingerprintPublicKey,
 	MemoryStore,
 	readPeerTransportPolicy,
@@ -19,7 +20,24 @@ import { runSyncBootstrap } from "./sync-bootstrap.js";
 const channel = vi.hoisted(() => ({
 	paths: [] as string[],
 	status: {} as Record<string, unknown>,
+	/** Runs on this device once the snapshot has arrived, before it is stored. */
+	afterDownload: undefined as (() => void) | undefined,
+	/** Runs after the command read the peer and before it reads the pairing. */
+	betweenAdmissionReads: undefined as (() => void) | undefined,
 }));
+vi.mock("@codemem/core", async (original) => {
+	const actual = await original<typeof import("@codemem/core")>();
+	const fetchAllSnapshotPages: typeof actual.fetchAllSnapshotPages = async (...args) => {
+		const snapshot = await actual.fetchAllSnapshotPages(...args);
+		channel.afterDownload?.();
+		return snapshot;
+	};
+	const readPairingInstanceId: typeof actual.readPairingInstanceId = (...args) => {
+		channel.betweenAdmissionReads?.();
+		return actual.readPairingInstanceId(...args);
+	};
+	return { ...actual, fetchAllSnapshotPages, readPairingInstanceId };
+});
 vi.mock("../../../viewer-server/src/sync-channel-dispatch.js", async (original) => {
 	const actual =
 		await original<typeof import("../../../viewer-server/src/sync-channel-dispatch.js")>();
@@ -42,6 +60,8 @@ const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
 	channel.paths.length = 0;
 	channel.status = {};
+	channel.afterDownload = undefined;
+	channel.betweenAdmissionReads = undefined;
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 	vi.restoreAllMocks();
 	vi.unstubAllEnvs();
@@ -227,6 +247,68 @@ it("bootstraps over Noise with this build's defaults", async () => {
 	expect(s.result()).toMatchObject({ ok: true, applied: 0 });
 	expect(s.plainPaths).toEqual([]);
 	expect(s.policy()).toBe("noise_required");
+});
+
+const syncProgress = (store: MemoryStore) =>
+	["replication_cursors", "replication_cursors_v2", "sync_reset_state", "sync_reset_state_v2"].map(
+		(table) => store.db.prepare(`SELECT * FROM ${table}`).all(),
+	);
+
+const PAIR_AGAIN = `INSERT INTO sync_peers(peer_device_id, name, pinned_fingerprint, public_key,
+	addresses_json, created_at)
+	SELECT peer_device_id, name, pinned_fingerprint, public_key, addresses_json, created_at
+	FROM paired`;
+
+it.each([
+	{ change: "the pairing was deleted", sql: ["DELETE FROM sync_peers"] },
+	{
+		change: "the seed was paired again under the same key",
+		sql: [
+			"CREATE TEMP TABLE paired AS SELECT * FROM sync_peers",
+			"DELETE FROM sync_peers",
+			PAIR_AGAIN,
+		],
+	},
+	{
+		change: "the seed was paired with another key",
+		sql: ["UPDATE sync_peers SET pinned_fingerprint = 'other'"],
+	},
+])("changes nothing here when $change while the snapshot arrives", async ({ sql }) => {
+	const s = await seedAndWorker({ gate: true });
+	const before = syncProgress(s.worker);
+	channel.afterDownload = () => {
+		for (const statement of sql) s.worker.db.exec(statement);
+	};
+
+	await s.bootstrap();
+
+	expect(channel.paths).toContain("/v1/snapshot");
+	expect(s.result()).toEqual({
+		ok: false,
+		applied: 0,
+		deleted: 0,
+		error:
+			"The pairing with this device changed during the copy, so nothing was copied. Run the command again.",
+	});
+	expect(syncProgress(s.worker)).toEqual(before);
+	expect(process.exitCode).toBe(1);
+});
+
+it("changes nothing here when another process pairs the seed again while the command starts", async () => {
+	const s = await seedAndWorker({ gate: true });
+	const before = syncProgress(s.worker);
+	channel.betweenAdmissionReads = () => {
+		channel.betweenAdmissionReads = undefined;
+		const other = connect(s.worker.dbPath);
+		other.exec(`CREATE TEMP TABLE paired AS SELECT * FROM sync_peers; DELETE FROM sync_peers;`);
+		other.exec(PAIR_AGAIN);
+		other.close();
+	};
+
+	await s.bootstrap();
+
+	expect(s.result()).toMatchObject({ ok: false, applied: 0 });
+	expect(syncProgress(s.worker)).toEqual(before);
 });
 
 it("asks for no snapshot when the seed's status names another sync protocol", async () => {

@@ -25,6 +25,7 @@ import {
 	readCodememConfigFileAtPath,
 	readCoordinatorSyncConfig,
 	readViewerPidFile,
+	recheckRemovalFromSharing,
 	releaseSpaceMovePauses,
 	rememberPeerProjectFilterManagement,
 	removePeerFromThisDevice,
@@ -341,6 +342,8 @@ onceCmd.action(async (opts: { db?: string; dbPath?: string; peer?: string; json?
 			ok: boolean;
 			error?: string;
 		}> = [];
+		const peerDeviceIds = rows.map((row) => row.peer_device_id);
+		await recheckRemovalFromSharing(store, readCoordinatorSyncConfig(), { peerDeviceIds, keysDir });
 		for (const row of rows) {
 			const result = await runSyncPass(store.db, row.peer_device_id, {
 				keysDir,

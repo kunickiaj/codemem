@@ -8,9 +8,11 @@ import {
 	fetchAllSnapshotPages,
 	hasUnsyncedSharedMemoryChanges,
 	MemoryStore,
+	peerPairingChanged,
 	peerTransportBlocker,
 	peerTransportExecutor,
 	type RequestJsonExecutor,
+	readPairingInstanceId,
 	resolveDbPath,
 	schema,
 	syncProtocolMismatch,
@@ -42,9 +44,14 @@ interface BootstrapContext {
 	peerDeviceId: string;
 	deviceId: string;
 	keysDir: string | undefined;
+	/** The pairing that this run started with, checked again when the snapshot is stored. */
+	pairing: Parameters<typeof peerPairingChanged>[1];
 	/** One executor for the status and every snapshot page, so status-first holds. */
 	execute: RequestJsonExecutor;
 }
+
+const PAIRING_CHANGED =
+	"The pairing with this device changed during the copy, so nothing was copied. Run the command again.";
 
 function reportError(opts: SyncBootstrapOptions, code: string, message: string, exitCode = 1) {
 	if (opts.json) {
@@ -210,7 +217,9 @@ async function copyFromPeer(
 	});
 	reportApplied(
 		opts,
-		applyBootstrapSnapshot(store.db, peerDeviceId, items, resetInfo, store.scanner),
+		applyBootstrapSnapshot(store.db, peerDeviceId, items, resetInfo, store.scanner, {
+			refusal: () => (peerPairingChanged(store.db, context.pairing) ? PAIRING_CHANGED : null),
+		}),
 	);
 }
 
@@ -239,9 +248,21 @@ async function bootstrapStore(
 	peerDeviceId: string,
 	opts: SyncBootstrapOptions,
 ) {
-	const peer = bootstrapPeer(store, peerDeviceId, opts);
+	// One read, so the pinned key and the pairing are from the same moment.
+	const [peer, pairingInstanceId] = store.db.transaction(
+		() =>
+			[
+				bootstrapPeer(store, peerDeviceId, opts),
+				readPairingInstanceId(store.db, peerDeviceId),
+			] as const,
+	)();
 	if (!peer || !peerKeyReady(store, peer, opts)) return;
 	if (!localStateIsClean(store, opts)) return;
+	const pairing = {
+		peerDeviceId,
+		pinnedFingerprint: String(peer.pinned_fingerprint),
+		pairingInstanceId,
+	};
 	const keysDir = opts.keysDir ?? undefined;
 	const [deviceId] = ensureDeviceIdentity(store.db, { keysDir });
 	const addresses = JSON.parse(String(peer.addresses_json ?? "[]")) as string[];
@@ -251,7 +272,7 @@ async function bootstrapStore(
 		return;
 	}
 	const execute = bootstrapExecutor(store, { peerDeviceId, deviceId }, opts);
-	const context = { store, opts, peerDeviceId, deviceId, keysDir, execute };
+	const context = { store, opts, peerDeviceId, deviceId, keysDir, pairing, execute };
 	const found = await findBoundary(context, peer, addresses);
 	if (!found.boundary || !found.baseUrl) {
 		reportUnreachable(opts, found.addressResults);

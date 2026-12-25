@@ -1,7 +1,12 @@
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
+import { readCoordinatorSyncConfig } from "./coordinator-runtime.js";
 import type { Database } from "./db.js";
 import { refreshProjectSpacesForSync } from "./project-space-sync-refresh.js";
+import {
+	coordinatorPeersWhileRemoved,
+	REMOVED_FROM_SHARING_REASON,
+} from "./removed-device-peers.js";
 import * as schema from "./schema.js";
 import { recordSyncAttempt, type SyncPassOptions, type SyncResult, syncOnce } from "./sync-pass.js";
 import { runReachableSyncPass } from "./sync-reachability-pass.js";
@@ -19,6 +24,15 @@ export async function runSyncPass(
 	// The pass reads the Project records first, so what it sends in a coordinator Space was
 	// confirmed during the pass. A failed refresh leaves the records unconfirmed.
 	await refreshProjectSpacesForSync(db, { keysDir: options?.keysDir, dbPath: options?.dbPath });
+	// Checked last before contact, because a removal can arrive while this device waits.
+	if (coordinatorPeersWhileRemoved(db, readCoordinatorSyncConfig()).has(peerDeviceId))
+		return {
+			ok: false,
+			error: REMOVED_FROM_SHARING_REASON,
+			opsIn: 0,
+			opsOut: 0,
+			addressErrors: [],
+		};
 	// Load stored addresses for this peer
 	const d = drizzle(db, { schema });
 	const row = d

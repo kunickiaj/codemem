@@ -1067,6 +1067,25 @@ interface ScopedSnapshotAccess {
 }
 
 /** True when the peer's pairing was deleted and created again since the exchange began. */
+/** Whether the peer's pairing or its pinned key is another one than when the exchange started. */
+export function peerPairingChanged(
+	db: Database,
+	started: {
+		peerDeviceId: string;
+		pinnedFingerprint: string;
+		pairingInstanceId: string | null | undefined;
+	},
+): boolean {
+	const pinned = db
+		.prepare("SELECT pinned_fingerprint FROM sync_peers WHERE peer_device_id = ?")
+		.pluck()
+		.get(started.peerDeviceId);
+	return (
+		pairingInstanceChanged(db, started.peerDeviceId, started.pairingInstanceId) ||
+		pinned !== started.pinnedFingerprint
+	);
+}
+
 function pairingInstanceChanged(
 	db: Database,
 	peerDeviceId: string,
@@ -2329,13 +2348,7 @@ function directSnapshotApplication(
 }
 
 function pairingChangedSince(context: SyncExchangeContext): "missing_scope" | null {
-	const pinned = context.db
-		.prepare("SELECT pinned_fingerprint FROM sync_peers WHERE peer_device_id = ?")
-		.pluck()
-		.get(context.peerDeviceId);
-	if (pairingInstanceChanged(context.db, context.peerDeviceId, context.pairingInstanceId))
-		return "missing_scope";
-	return pinned === context.pinnedFingerprint ? null : "missing_scope";
+	return peerPairingChanged(context.db, context) ? "missing_scope" : null;
 }
 
 /** A scoped snapshot the peer named waits on this device. Nothing changes. */

@@ -61,13 +61,17 @@ function updateFrom(memoryId: number, sender: string, origin: string): Replicati
 	};
 }
 
-function cleanupFrom(importKey: string, sender: string): ReplicationOp {
+function cleanupFrom(
+	importKey: string,
+	sender: string,
+	named: { target_peer_device_id?: string } = {},
+): ReplicationOp {
 	return {
 		op_id: `cleanup-${sender}`,
 		entity_type: "memory_item",
 		entity_id: importKey,
 		op_type: "access_cleanup",
-		payload_json: JSON.stringify({ cleanup_scope_id: SCOPE, reason: "scope_revoked" }),
+		payload_json: JSON.stringify({ cleanup_scope_id: SCOPE, reason: "scope_revoked", ...named }),
 		clock_rev: 6,
 		clock_updated_at: NOW,
 		clock_device_id: sender,
@@ -103,6 +107,33 @@ describe("inbound cleanup of a replica", () => {
 		applyReplicationOps(db, [cleanupFrom(QUALIFIED, "member")], "receiver");
 		expect(replicaCount()).toBe(1);
 		applyReplicationOps(db, [cleanupFrom(QUALIFIED, "creator")], "receiver");
+		expect(replicaCount()).toBe(0);
+	});
+
+	it("applies a cleanup that names this device", () => {
+		insertReplica(QUALIFIED, "creator");
+		const notice = cleanupFrom(QUALIFIED, "creator", { target_peer_device_id: "receiver" });
+
+		expect(applyReplicationOps(db, [notice], "receiver")).toMatchObject({ applied: 1, errors: [] });
+		expect(replicaCount()).toBe(0);
+	});
+
+	it("leaves out a cleanup that names another device, and still applies its own later", () => {
+		insertReplica(QUALIFIED, "creator");
+		const forOther = cleanupFrom(QUALIFIED, "creator", { target_peer_device_id: "other-device" });
+
+		expect(applyReplicationOps(db, [forOther], "receiver")).toMatchObject({
+			applied: 0,
+			skipped: 1,
+			errors: [],
+		});
+		expect(replicaCount()).toBe(1);
+
+		const own = {
+			...cleanupFrom(QUALIFIED, "creator", { target_peer_device_id: "receiver" }),
+			op_id: "cleanup-for-receiver",
+		};
+		expect(applyReplicationOps(db, [own], "receiver")).toMatchObject({ applied: 1, errors: [] });
 		expect(replicaCount()).toBe(0);
 	});
 

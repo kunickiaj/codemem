@@ -395,6 +395,22 @@ export async function fetchPeerRemovalLookup(
 }
 
 /**
+ * Whether a configured group accepts this device's signed request. It names no other device,
+ * and it changes no local state. False also means that no answer came.
+ */
+export async function queryAcceptedByCoordinator(
+	store: StoreLike,
+	config: CoordinatorSyncConfig,
+	options: { localDeviceId: string; keysDir?: string },
+): Promise<boolean> {
+	try {
+		return (await firstAuthorizedGroup(store, config, options, [])).kind === "answered";
+	} catch {
+		return false;
+	}
+}
+
+/**
  * Asks the coordinator about one device. No answer covers every case in which
  * the caller must not guess: the coordinator cannot be reached, predates the
  * check, replies with anything but a valid 200, or refuses this device in every
