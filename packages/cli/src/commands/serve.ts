@@ -294,6 +294,24 @@ async function isPortOpen(host: string, port: number): Promise<boolean> {
 	});
 }
 
+/** Released OpenCode plugins look for "Viewer already running" to know they launched nothing. */
+function unconfirmedPortMessage(host: string, port: number): string {
+	return `No Viewer was started. Port ${port} on ${host} is in use, and codemem couldn't confirm a Viewer already running there. Stop the program that holds the port, or choose another with --port.`;
+}
+
+/** A wildcard address is where a Viewer listens, not one that it accepts requests for. */
+const WILDCARD_PROBE_HOSTS: Record<string, string> = { "0.0.0.0": "127.0.0.1", "::": "::1" };
+
+/** What to tell someone whose start found the port taken. */
+async function heldPortMessage(host: string, port: number): Promise<string> {
+	const target = { pid: 0, host: WILDCARD_PROBE_HOSTS[host] ?? host, port };
+	// Another listener could redirect to a Viewer elsewhere.
+	const direct: typeof fetch = (input, init) => fetch(input, { ...init, redirect: "error" });
+	if (await respondsLikeCodememViewer(target, direct))
+		return `Viewer already running at http://${host}:${port}`;
+	return unconfirmedPortMessage(host, port);
+}
+
 async function waitForProcessExit(pid: number, timeoutMs = 30000): Promise<boolean> {
 	const deadline = Date.now() + timeoutMs;
 	while (Date.now() < deadline) {
@@ -751,7 +769,7 @@ async function nativeRuntimeAllowsServeStart(
 
 	const preflight = await preflightServeNativeRuntime(invocation);
 	if (preflight.state === "already_running") {
-		const message = `Viewer already running at http://${invocation.host}:${invocation.port}`;
+		const message = await heldPortMessage(invocation.host, invocation.port);
 		p.log.warn(message);
 		reportViewerStartup({ state: "failed", message });
 		if (!invocation.background) process.exitCode = 1;
@@ -876,7 +894,7 @@ export async function runServeCoordinatorMaintenance(
 async function startBackgroundViewer(invocation: ResolvedServeInvocation): Promise<void> {
 	warnIfViewerExposed(invocation.host, invocation.port);
 	if (await isPortOpen(invocation.host, invocation.port)) {
-		p.log.warn(`Viewer already running at http://${invocation.host}:${invocation.port}`);
+		p.log.warn(await heldPortMessage(invocation.host, invocation.port));
 		return;
 	}
 	const scriptPath = process.argv[1];
@@ -1798,7 +1816,8 @@ function reportViewerListenError(
 	invocation: ResolvedServeInvocation,
 ): void {
 	if (err.code === "EADDRINUSE") {
-		const message = `Viewer already running at http://${invocation.host}:${invocation.port}`;
+		// No probe: a shutdown signal or the parent's startup deadline must not overtake this.
+		const message = unconfirmedPortMessage(invocation.host, invocation.port);
 		p.log.warn(message);
 		reportViewerStartup({ state: "failed", message });
 		return;
