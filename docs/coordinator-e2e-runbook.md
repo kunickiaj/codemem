@@ -233,7 +233,7 @@ discovered device again once the row refreshes.
 
 ## 7. Confirm Project delivery
 
-For the normal teammate workflow, share exact Projects in **Sharing**, then inspect **Devices** and **Health**:
+For the normal teammate workflow, assign Projects to a Team and invite the teammate in **Sharing**, then inspect **Devices** and **Health**. **Share exact Projects** is [paused in 0.52](user-guide.md#share-exact-projects). Check that:
 
 - the device has an owning **Identity**
 - Projects shared directly appear in **Devices** under **Direct Projects**

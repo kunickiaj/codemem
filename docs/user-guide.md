@@ -1053,7 +1053,7 @@ The normal flow is **Projects → Sharing → Devices → Health**, not manual p
   - Accepting the Team invitation links the recipient's Identity and device and inherits every current and future Project assigned to that Team.
   - The invitation does not create Project-to-Team assignments. Manage those separately, and review the Team's Projects before sending or accepting the invitation.
   - Team invitation previews group matching Project display names into one row, combine their memory counts, and show how many distinct Project identities the row covers. This summary does not merge Project identities or change access; matching names alone do not prove that repositories are the same.
-- **Direct Project sharing** — once Team sharing is configured, use **Share exact Projects** to invite one Identity to exact Projects without adding the recipient to the Team.
+- **Direct Project sharing** — **Share exact Projects** invites one Identity to exact Projects without adding the recipient to the Team. These invitations are [paused in 0.52](#share-exact-projects).
 - **Add device** — invite another device for an existing Identity and review the Projects it will inherit from that Identity's direct and Team access.
 
 Team membership organizes people and devices, but it is not permission to every Project—only Projects explicitly assigned to that Team. Project access remains explicit and uses canonical Project identity.
@@ -1131,6 +1131,20 @@ For each configured group, the report shows whether the coordinator has a comple
 
 ### Share exact Projects
 
+**These invitations are paused in 0.52.** codemem can't confirm yet that they share a Project's memories only with the devices you reviewed, so nobody can create, accept, resume or retry one.
+
+- **Project invitations paused…** in **Projects** and **Sharing** explains the pause. It sends nothing.
+- An invitation that is still open, or that was accepted but didn't finish setup, shows **Paused**. codemem doesn't retry it in the background. If its setup already gave someone access, that access stays until you remove them in **Projects → Update sharing**.
+- The pause doesn't cancel an open invitation. You can't cancel an outstanding exact-Project invitation at the coordinator in this version.
+- Devices that already have access keep syncing. You can still add devices, invite Team members and remove access. Check the Team's Projects first. Joining a Team can give someone more access than you intended.
+- Upgrade the coordinator and every device. A coordinator on 0.52 also refuses these invitations from devices on earlier versions. An owner's device on an earlier version can still finish a share if it already recorded the acceptance. A coordinator on an earlier version still accepts these invitations from devices on earlier versions.
+
+**If a new device is missing a Project:** A person can have both a finished invitation and an unfinished one. Older invitations sometimes recorded a folder that later pointed to a different repository. If codemem can't verify which Project the finished invitation covered, it won't use that invitation to give the new device access. Check the person's direct and Team access in **Projects**. Pairing the device again can't recover the original choice.
+
+An older owner device may show **Needs attention** after the coordinator upgrades. Upgrade that device too. Retrying setup won't finish the invitation during the pause.
+
+The rest of this section describes how the invitations work when they aren't paused.
+
 For direct sharing, including after Team onboarding:
 
 1. Choose **Create an invitation → Share exact Projects**.
@@ -1172,7 +1186,8 @@ When you remove someone from a Project, their devices receive nothing more from 
 
 Open **Sharing → Invitations → Review an invite** and paste any code you received. Sharing reviews it and shows what accepting it does:
 
-- **Team, add-device, and Project invitations** show the Projects you will receive before you accept.
+- **Team and add-device invitations** show the Projects you will receive before you accept.
+- **An invitation to specific Projects** can't be accepted in 0.52. Sharing says so and changes nothing. See [Share exact Projects](#share-exact-projects).
 - **A device pairing code** belongs in **Devices**. Choose **Review in Devices**. Devices opens its pairing form with the code already filled in, so you can check the other device before trusting it.
 - **An older connection-only code** connects this device to a coordinator group. It shares no Projects and adds you to no Team. If the group needs an admin's approval, Sharing says the join request was sent. codemem 0.50 no longer creates these codes, and 0.51 stops accepting them. If someone sends you one after you upgrade to 0.51, ask them for a Team invitation instead.
 
@@ -1278,6 +1293,7 @@ Already-paired devices that still need approval on this device remain visible wh
 | Waiting for device | The recipient device is offline. | Wait; sync continues when it reconnects. |
 | Up to date | The selected projects are syncing. | Nothing. |
 | Needs attention | A setup step reached a terminal failure. | Use **Retry setup**. |
+| Paused | An invitation to specific Projects is open or didn't finish setup. In 0.52 this replaces every unfinished status above. | Nothing. See [Share exact Projects](#share-exact-projects). |
 
 An offline device is a passive waiting state, not a failure or revocation. It keeps its current access and catches up after reconnecting. Retry only when codemem shows **Needs attention**; retry preserves completed setup work and resumes from the failed step.
 
@@ -1429,7 +1445,7 @@ Teams, people and sharing a Project with someone else still need a coordinator.
 
 1. In **Devices**, choose **Pair a device** and copy the displayed `codemem sync pair --payload-only` command.
 2. On the device you want to connect, run `codemem sync enable` and `codemem service restart` before running the copied command. Both devices need sync enabled to exchange memories of the Sharing domains they share.
-3. Copy the generated payload and paste it under **Accept a pairing payload** in **Devices**. Choose **Review pairing** to check the device ID, fingerprint, and addresses against the other device, then choose **Save pairing**. A Team or Project invitation pasted here is not a pairing code. Accept it in **Sharing → Invitations**. Accept only a payload from a device you trust; acceptance trusts that device.
+3. Copy the generated payload and paste it under **Accept a pairing payload** in **Devices**. Choose **Review pairing** to check the device ID, fingerprint, and addresses against the other device, then choose **Save pairing**. A Team invitation pasted here is not a pairing code. Accept it in **Sharing → Invitations**. Accept only a payload from a device you trust; acceptance trusts that device.
 4. Repeat in the other direction: enable sync and restart this device, generate its payload, then accept that payload on the other device. Each device must accept the other's payload; one-way acceptance does not complete pairing.
 
 For a CLI-only compatibility flow, generate a payload with `codemem sync pair` on one device and accept it with `codemem sync pair --accept '<payload>'` on the other. Repeat with the devices reversed.
