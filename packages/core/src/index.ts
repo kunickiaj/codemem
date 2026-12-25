@@ -1191,6 +1191,7 @@ export {
 	resolveProjectRecallFilter,
 	resolveProjectRoot,
 } from "./project.js";
+export { LegacySharedReviewReassignmentUnavailableError } from "./project-change-unavailable.js";
 export type { ProjectInventoryReadRequest } from "./project-inventory-read.js";
 export {
 	createProjectInventoryReader,

@@ -643,27 +643,48 @@ it("refuses to correct a project batch even with active actual-key V1 proof", as
 	expect(snapshot()).toEqual(before);
 });
 
-async function legacyPreview() {
-	const response = await syncPost("legacy-shared-review/reassign", {
-		workspace_identity: fixtureProjectIdentity,
-		scope_id: "managed-write",
-	});
-	expect(response.status).toBe(409);
-	const result = (await response.json()) as {
-		error: string;
-		preview: { confirmation_token: string };
+/** The confirmation an earlier version's preview gave for the review's only memory. */
+function earlierLegacyConfirmation() {
+	const { rev } = store.db.prepare("SELECT rev FROM memory_items WHERE id = ?").get(historyId) as {
+		rev: number;
 	};
-	expect(result.error).toBe("legacy_review_confirmation_required");
-	expect(result.preview.confirmation_token).toEqual(expect.any(String));
-	return result.preview.confirmation_token;
+	const row = `${historyId}:${rev}:legacy-shared-review:local`;
+	return Buffer.from(`${fixtureProjectIdentity}|managed-write|${row}`).toString("base64url");
+}
+
+const legacyReviewRefusal = {
+	code: "legacy_shared_review_reassignment_unavailable",
+	error:
+		"Space change unavailable: codemem can't confirm which device wrote these older shared memories or who should receive them. No memories changed.",
+};
+
+/** Asks for a preview, with an unknown confirmation, and with the one an earlier preview gave. */
+async function expectLegacyMovesRefused() {
+	const before = snapshot();
+	const answers: unknown[] = [];
+	for (const confirmation of [
+		{},
+		{ confirmed_old_copies: true, confirmation_token: "stale-token" },
+		{ confirmed_old_copies: true, confirmation_token: earlierLegacyConfirmation() },
+	]) {
+		const response = await syncPost("legacy-shared-review/reassign", {
+			workspace_identity: fixtureProjectIdentity,
+			scope_id: "managed-write",
+			...confirmation,
+		});
+		answers.push({ status: response.status, body: await response.json() });
+	}
+	const refused = { status: 409, body: legacyReviewRefusal };
+	expect(answers).toEqual([refused, refused, refused]);
+	expect(snapshot()).toEqual(before);
 }
 
 it.each<State>(["revoked", "missing scope proof", "wrong scope key"])(
 	"rejects both legacy-review preview and previously confirmed commit with %s target proof",
 	async (state) => {
-		// Arrange: the token was issued while the target had actual-key V1 permission.
+		// Arrange: an earlier version issued the token while the target had actual-key V1 permission.
 		seedLegacyHistory();
-		const token = await legacyPreview();
+		const token = earlierLegacyConfirmation();
 		await setState(state);
 		const before = snapshot();
 		// Act/Assert: a raw active membership is insufficient after proof loss or key mismatch.
@@ -686,7 +707,7 @@ it.each<State>(["revoked", "missing scope proof", "wrong scope key"])(
 it("refuses a confirmed legacy-review reassignment when the admin secret goes while the body arrives", async () => {
 	// Arrange: a confirmed request the real access gate admits; reading its body removes the secret.
 	seedLegacyHistory();
-	const token = await legacyPreview();
+	const token = earlierLegacyConfirmation();
 	const gated = new Hono();
 	installRecipientAccessChangeGate(gated, () => store, adminConfig);
 	gated.route(
@@ -726,37 +747,11 @@ it("refuses a confirmed legacy-review reassignment when the admin secret goes wh
 	expect(state()).toEqual(before);
 });
 
-it("requires the existing legacy-review token and reassigns with active V1 target proof", async () => {
-	// Arrange.
+it("refuses every legacy-review move with active V1 target proof and keeps the memory readable", async () => {
 	seedLegacyHistory();
-	const token = await legacyPreview();
-	const before = snapshot();
-	// Act.
-	const stale = await syncPost("legacy-shared-review/reassign", {
-		workspace_identity: fixtureProjectIdentity,
-		scope_id: "managed-write",
-		confirmed_old_copies: true,
-		confirmation_token: "stale-token",
-	});
-	// Assert: permission does not replace confirmation.
-	expect(stale.status).toBe(400);
-	expect(await stale.json()).toEqual({
-		error: "legacy shared review group changed before reassignment; refresh and try again",
-	});
-	expect(snapshot()).toEqual(before);
-	// Act.
-	const response = await syncPost("legacy-shared-review/reassign", {
-		workspace_identity: fixtureProjectIdentity,
-		scope_id: "managed-write",
-		confirmed_old_copies: true,
-		confirmation_token: token,
-	});
-	// Assert.
-	expect(response.status).toBe(200);
-	expect(await response.json()).toMatchObject({ reassigned_memory_count: 1 });
-	expect(store.db.prepare("SELECT scope_id FROM memory_items WHERE id = ?").get(historyId)).toEqual(
-		{ scope_id: "managed-write" },
-	);
+	expect(store.isScopeWritable("managed-write")).toBe(true);
+	await expectLegacyMovesRefused();
+	await assertSurfaceRead(historyId, "readable");
 });
 
 function mappingRequest() {
@@ -822,7 +817,7 @@ it("resolves mapping batch authority once inside the transaction with actual-key
 });
 
 it.each(["manual", "private"])(
-	"keeps legacy-review reassignment usable for old %s content after a refused project correction",
+	"refuses a legacy-review move for old %s content after a refused project correction",
 	async (control) => {
 		// Arrange: private local content and manual grants need no coordinator proof.
 		ensureScopeBackfillScopes(store.db);
@@ -843,68 +838,44 @@ it.each(["manual", "private"])(
 			project: "corrected-project",
 		});
 		seedLegacyHistory();
-		const token = await legacyPreview();
-		const reassigned = await syncPost("legacy-shared-review/reassign", {
-			workspace_identity: fixtureProjectIdentity,
-			scope_id: "managed-write",
-			confirmed_old_copies: true,
-			confirmation_token: token,
-		});
 		// Assert: scope admission neither requests Google nor changes existing private visibility.
 		expect(corrected.status).toBe(409);
 		expect(await corrected.json()).toEqual(projectChangeRefusal);
-		expect(reassigned.status).toBe(200);
+		await expectLegacyMovesRefused();
 		expect(
 			store.db.prepare("SELECT scope_id, visibility FROM memory_items WHERE id = ?").get(historyId),
 		).toEqual({
-			scope_id: "managed-write",
+			scope_id: "legacy-shared-review",
 			visibility: control === "private" ? "private" : "shared",
 		});
 		expect(globalThis.fetch).not.toHaveBeenCalled();
 	},
 );
 
-it.each(["projects/reassign-project", "legacy-shared-review/reassign"])(
-	"rechecks actual scope proof inside the %s transaction, not only during preflight",
-	async (endpoint) => {
-		// Arrange: preflight sees valid V1 proof; the transaction sees proof withdrawal.
-		let body: Record<string, unknown>;
-		if (endpoint === "projects/reassign-project") {
-			seedMixedProjectBatch();
-			body = { workspace_identity: fixtureProjectIdentity, project: "corrected-project" };
-		} else {
-			seedLegacyHistory();
-			body = {
-				workspace_identity: fixtureProjectIdentity,
-				scope_id: "managed-write",
-				confirmed_old_copies: true,
-				confirmation_token: await legacyPreview(),
-			};
+it("rechecks actual scope proof inside the projects/reassign-project transaction, not only during preflight", async () => {
+	// Arrange: preflight sees valid V1 proof; the transaction sees proof withdrawal.
+	seedMixedProjectBatch();
+	const before = snapshot();
+	const actualPermission = store.isScopeWritable.bind(store);
+	let checkedInTransaction = false;
+	vi.spyOn(store, "isScopeWritable").mockImplementation((scopeId) => {
+		if (scopeId === "managed-write" && store.db.inTransaction) {
+			checkedInTransaction = true;
+			store.db.prepare("DELETE FROM scope_membership_authorization_evidence").run();
 		}
-		const before = snapshot();
-		const actualPermission = store.isScopeWritable.bind(store);
-		let checkedInTransaction = false;
-		vi.spyOn(store, "isScopeWritable").mockImplementation((scopeId) => {
-			if (scopeId === "managed-write" && store.db.inTransaction) {
-				checkedInTransaction = true;
-				store.db.prepare("DELETE FROM scope_membership_authorization_evidence").run();
-			}
-			return actualPermission(scopeId);
-		});
-		// Act: the spy withdraws real proof; it never substitutes an authorization decision.
-		const response = await syncPost(endpoint, body);
-		// Assert: no preflight ownership/read exception can authorize the transaction.
-		expect(checkedInTransaction).toBe(true);
-		expect(response.status).toBe(400);
-		expect(await response.json()).toEqual({
-			error:
-				endpoint === "projects/reassign-project"
-					? "unauthorized_scope"
-					: "local device is not a member of Sharing domain managed-write",
-		});
-		expect(snapshot()).toEqual(before);
-	},
-);
+		return actualPermission(scopeId);
+	});
+	// Act: the spy withdraws real proof; it never substitutes an authorization decision.
+	const response = await syncPost("projects/reassign-project", {
+		workspace_identity: fixtureProjectIdentity,
+		project: "corrected-project",
+	});
+	// Assert: no preflight ownership/read exception can authorize the transaction.
+	expect(checkedInTransaction).toBe(true);
+	expect(response.status).toBe(400);
+	expect(await response.json()).toEqual({ error: "unauthorized_scope" });
+	expect(snapshot()).toEqual(before);
+});
 
 it.each<State>(["revoked", "missing scope proof", "wrong scope key"])(
 	"denies project correction with an empty denormalized change set after %s",

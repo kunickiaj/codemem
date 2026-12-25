@@ -9374,7 +9374,7 @@ describe("viewer-server", () => {
 			}
 		});
 
-		it("returns all legacy shared review groups so every group has an action path", async () => {
+		it("returns every legacy shared review group", async () => {
 			const { app, ensureStore, cleanup } = createTestApp();
 			try {
 				const store = ensureStore();
@@ -9420,9 +9420,10 @@ describe("viewer-server", () => {
 			}
 		});
 
-		it("previews and applies legacy shared review reassignment explicitly", async () => {
+		it("lists legacy shared review groups but refuses to preview or apply their reassignment", async () => {
 			const { app, ensureStore, cleanup } = createTestApp(ADMIN_APP);
 			try {
+				// Arrange: a group with this device's own original, a peer's copy and a possible Space.
 				const store = ensureStore();
 				const now = new Date().toISOString();
 				store.db
@@ -9433,163 +9434,91 @@ describe("viewer-server", () => {
 					)
 					.run(now, now);
 				await grantVisibleReaderScope(store, "oss");
+				const identity = "https://git.example.invalid/oss/dev.git";
+				store.db
+					.prepare(
+						`INSERT INTO project_scope_mappings(
+							workspace_identity, project_pattern, scope_id, priority, source, created_at, updated_at
+						 ) VALUES (?, ?, 'oss', 10, 'user', ?, ?)`,
+					)
+					.run(identity, identity, now, now);
 				const sessionId = insertTestSession(store.db);
 				store.db
 					.prepare("UPDATE sessions SET cwd = ?, git_remote = ?, project = ? WHERE id = ?")
-					.run(
-						"/workspace/oss/dev",
-						"https://git.example.invalid/oss/dev.git",
-						"oss-dev",
-						sessionId,
-					);
-				insertTestMemory(store, {
-					kind: "discovery",
-					scopeId: "legacy-shared-review",
-					sessionId,
-					title: "legacy local shared",
-				});
-				insertTestMemory(store, {
+					.run("/workspace/oss/dev", identity, "oss-dev", sessionId);
+				const legacy = { kind: "discovery", scopeId: "legacy-shared-review", sessionId };
+				const id = insertTestMemory(store, { ...legacy, title: "legacy local shared" });
+				const peerId = insertTestMemory(store, {
+					...legacy,
 					actorId: "remote-actor",
-					kind: "discovery",
 					originDeviceId: "peer-device",
-					scopeId: "legacy-shared-review",
-					sessionId,
 					title: "legacy peer shared",
 				});
-
-				const previewRes = await app.request("/api/sync/legacy-shared-review/reassign", {
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						scope_id: "oss",
-						workspace_identity: "https://git.example.invalid/oss/dev.git",
-					}),
+				const stored = () => ({
+					memories: store.db.prepare("SELECT * FROM memory_items ORDER BY id").all(),
+					ops: store.db.prepare("SELECT * FROM replication_ops ORDER BY op_id").all(),
 				});
-				expect(previewRes.status).toBe(409);
-				const preview = (await previewRes.json()) as {
-					error: string;
-					preview: {
-						confirmation_token: string;
-						memory_count: number;
-						reassignable_memory_count: number;
-						warning: string;
-					};
+				const before = stored();
+				const reassign = (body: Record<string, unknown>) =>
+					app.request("/api/sync/legacy-shared-review/reassign", {
+						method: "POST",
+						headers: { "Content-Type": "application/json" },
+						body: JSON.stringify({ scope_id: "oss", ...body }),
+					});
+				const rows = `${id}:1:legacy-shared-review:local,${peerId}:1:legacy-shared-review:peer`;
+				const earlier = Buffer.from(`${identity}|oss|${rows}`).toString("base64url");
+
+				// Act
+				const answers: unknown[] = [];
+				for (const body of [
+					{ workspace_identity: identity },
+					{
+						workspace_identity: identity,
+						confirmed_old_copies: true,
+						confirmation_token: earlier,
+					},
+					{ workspace_identity: "https://git.example.invalid/oss/unknown.git" },
+				]) {
+					const response = await reassign(body);
+					answers.push({ status: response.status, body: await response.json() });
+				}
+				const status = await app.request("/api/sync/status");
+
+				// Assert: one answer for all three, so it can't show which groups exist or what they hold.
+				const refused = {
+					status: 409,
+					body: {
+						code: "legacy_shared_review_reassignment_unavailable",
+						error: expect.stringMatching(/No memories changed\.$/),
+					},
 				};
-				expect(preview.error).toBe("legacy_review_confirmation_required");
-				expect(preview.preview).toMatchObject({
+				expect(answers).toEqual([refused, refused, refused]);
+				expect(stored()).toEqual(before);
+				expect(((await status.json()) as Record<string, unknown>).legacy_shared_review).toEqual({
+					scope_id: "legacy-shared-review",
 					memory_count: 2,
-					reassignable_memory_count: 1,
+					has_data: true,
+					last_updated_at: expect.any(String),
+					total_group_count: 1,
+					target_scopes: [],
+					groups: [
+						{
+							workspace_identity: identity,
+							identity_source: "git_repository",
+							display_project: "oss-dev",
+							memory_count: 2,
+							peer_owned_memory_count: 1,
+							reassignable_memory_count: 0,
+							last_updated_at: expect.any(String),
+							suggested_scope_id: null,
+							suggestion_reason: null,
+							memory_samples: [
+								expect.objectContaining({ title: "legacy peer shared", ownership: "peer" }),
+								expect.objectContaining({ title: "legacy local shared", ownership: "local" }),
+							],
+						},
+					],
 				});
-				expect(preview.preview.warning).toContain(
-					"Peer-owned copies must be fixed on their source device",
-				);
-
-				const applyRes = await app.request("/api/sync/legacy-shared-review/reassign", {
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						confirmation_token: preview.preview.confirmation_token,
-						confirmed_old_copies: true,
-						scope_id: "oss",
-						workspace_identity: "https://git.example.invalid/oss/dev.git",
-					}),
-				});
-				expect(applyRes.status).toBe(200);
-				const applied = (await applyRes.json()) as {
-					legacy_shared_review: { memory_count: number };
-					reassigned_memory_count: number;
-				};
-				expect(applied.reassigned_memory_count).toBe(1);
-				expect(applied.legacy_shared_review.memory_count).toBe(1);
-				const counts = store.db
-					.prepare("SELECT scope_id, COUNT(*) AS n FROM memory_items GROUP BY scope_id")
-					.all() as Array<{ scope_id: string; n: number }>;
-				expect(counts).toEqual(
-					expect.arrayContaining([
-						expect.objectContaining({ n: 1, scope_id: "oss" }),
-						expect.objectContaining({ n: 1, scope_id: "legacy-shared-review" }),
-					]),
-				);
-				const ops = store.db
-					.prepare("SELECT op_type, scope_id FROM replication_ops ORDER BY op_id")
-					.all() as Array<{ op_type: string; scope_id: string }>;
-				expect(ops).toEqual(
-					expect.arrayContaining([
-						expect.objectContaining({ op_type: "delete", scope_id: "legacy-shared-review" }),
-						expect.objectContaining({ op_type: "upsert", scope_id: "oss" }),
-					]),
-				);
-			} finally {
-				cleanup();
-			}
-		});
-
-		it("rejects stale legacy shared review confirmation when the group changes", async () => {
-			const { app, ensureStore, cleanup } = createTestApp(ADMIN_APP);
-			try {
-				const store = ensureStore();
-				const now = new Date().toISOString();
-				store.db
-					.prepare(
-						`INSERT INTO replication_scopes(
-							scope_id, label, kind, authority_type, membership_epoch, status, created_at, updated_at
-						 ) VALUES ('oss', 'OSS', 'team', 'coordinator', 1, 'active', ?, ?)`,
-					)
-					.run(now, now);
-				await grantVisibleReaderScope(store, "oss");
-				const sessionId = insertTestSession(store.db);
-				store.db
-					.prepare("UPDATE sessions SET git_remote = ?, project = ? WHERE id = ?")
-					.run("https://git.example.invalid/oss/dev.git", "oss-dev", sessionId);
-				insertTestMemory(store, {
-					kind: "discovery",
-					scopeId: "legacy-shared-review",
-					sessionId,
-					title: "previewed legacy shared",
-				});
-
-				const previewRes = await app.request("/api/sync/legacy-shared-review/reassign", {
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						scope_id: "oss",
-						workspace_identity: "https://git.example.invalid/oss/dev.git",
-					}),
-				});
-				expect(previewRes.status).toBe(409);
-				const preview = (await previewRes.json()) as {
-					preview: { confirmation_token: string };
-				};
-				insertTestMemory(store, {
-					kind: "discovery",
-					scopeId: "legacy-shared-review",
-					sessionId,
-					title: "late legacy shared",
-				});
-
-				const applyRes = await app.request("/api/sync/legacy-shared-review/reassign", {
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						confirmation_token: preview.preview.confirmation_token,
-						confirmed_old_copies: true,
-						scope_id: "oss",
-						workspace_identity: "https://git.example.invalid/oss/dev.git",
-					}),
-				});
-				expect(applyRes.status).toBe(400);
-				const body = (await applyRes.json()) as { error: string };
-				expect(body.error).toContain("changed before reassignment");
-				const counts = store.db
-					.prepare("SELECT scope_id, COUNT(*) AS n FROM memory_items GROUP BY scope_id")
-					.all() as Array<{ n: number; scope_id: string }>;
-				expect(counts).toEqual([
-					expect.objectContaining({ n: 2, scope_id: "legacy-shared-review" }),
-				]);
-				const ops = store.db.prepare("SELECT COUNT(*) AS n FROM replication_ops").get() as {
-					n: number;
-				};
-				expect(ops.n).toBe(0);
 			} finally {
 				cleanup();
 			}
@@ -9648,10 +9577,10 @@ describe("viewer-server", () => {
 						workspace_identity: "https://git.example.invalid/oss/inbound.git",
 					}),
 				});
-				expect(previewRes.status).toBe(400);
-				const body = (await previewRes.json()) as { error: string };
-				expect(body.error).toContain("peer-owned memories");
-				expect(body.error).not.toContain("no locally owned memories");
+				expect(previewRes.status).toBe(409);
+				expect(await previewRes.json()).toMatchObject({
+					code: "legacy_shared_review_reassignment_unavailable",
+				});
 			} finally {
 				cleanup();
 			}
@@ -18207,18 +18136,9 @@ describe("viewer-server", () => {
 					.run("2026-07-20T00:00:00Z", "2026-07-20T00:00:00Z");
 				const sessionId = insertTestSession(store.db);
 				setTestSessionRepository(store.db, sessionId, CODEMEM_TEST_REMOTE, "codemem");
-				insertTestMemory(store, {
-					sessionId,
-					kind: "discovery",
-					title: "first",
-					originDeviceId: localDeviceId,
-				});
-				insertTestMemory(store, {
-					sessionId,
-					kind: "decision",
-					title: "second",
-					originDeviceId: localDeviceId,
-				});
+				const local = { sessionId, originDeviceId: localDeviceId, scopeId: "local-default" };
+				insertTestMemory(store, { ...local, kind: "discovery", title: "first" });
+				insertTestMemory(store, { ...local, kind: "decision", title: "second" });
 				insertTestMemory(store, {
 					sessionId,
 					kind: "discovery",
@@ -18238,11 +18158,10 @@ describe("viewer-server", () => {
 					.prepare("UPDATE memory_items SET visibility = 'personal' WHERE title = 'personal'")
 					.run();
 				insertTestMemory(store, {
-					sessionId,
+					...local,
 					kind: "discovery",
 					title: "inactive third",
 					active: false,
-					originDeviceId: localDeviceId,
 				});
 				const inventoryRes = await app.request("/api/sync/projects?q=codemem");
 				const inventory = (await inventoryRes.json()) as {
@@ -18410,12 +18329,7 @@ describe("viewer-server", () => {
 				});
 				expect(changedRes.status).toBe(409);
 				expect(fetchMock).not.toHaveBeenCalled();
-				insertTestMemory(store, {
-					sessionId,
-					kind: "feature",
-					title: "active third",
-					originDeviceId: localDeviceId,
-				});
+				insertTestMemory(store, { ...local, kind: "feature", title: "active third" });
 				const changedCountRes = await app.request("/api/sync/project-invites", {
 					method: "POST",
 					headers: { "Content-Type": "application/json" },
@@ -21277,19 +21191,10 @@ describe("repository Project cleanup inference", () => {
 });
 
 describe("legacy shared review repository inference", () => {
-	it("groups and reassigns historical cwd-only repository memories", async () => {
-		const { app, ensureStore, cleanup } = createTestApp(ADMIN_APP);
+	it("groups historical cwd-only repository memories", async () => {
+		const { app, ensureStore, cleanup } = createTestApp();
 		try {
 			const store = ensureStore();
-			const now = new Date().toISOString();
-			store.db
-				.prepare(
-					`INSERT INTO replication_scopes(
-						scope_id, label, kind, authority_type, membership_epoch, status, created_at, updated_at
-					 ) VALUES ('oss', 'OSS', 'team', 'coordinator', 1, 'active', ?, ?)`,
-				)
-				.run(now, now);
-			await grantVisibleReaderScope(store, "oss");
 			const cwd = "/workspace/oss/inferred";
 			const repositoryIdentity = "https://git.example.invalid/oss/inferred.git";
 			const historicalSessionId = insertTestSession(store.db);
@@ -21320,33 +21225,16 @@ describe("legacy shared review repository inference", () => {
 				title: "repository peer shared",
 			});
 
-			const previewRes = await app.request("/api/sync/legacy-shared-review/reassign", {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ scope_id: "oss", workspace_identity: repositoryIdentity }),
-			});
-			expect(previewRes.status).toBe(409);
-			const preview = (await previewRes.json()) as {
-				preview: {
-					confirmation_token: string;
-					memory_count: number;
-					reassignable_memory_count: number;
-				};
+			const status = (await (await app.request("/api/sync/status")).json()) as {
+				legacy_shared_review: { groups: unknown[] };
 			};
-			expect(preview.preview).toMatchObject({ memory_count: 2, reassignable_memory_count: 1 });
-
-			const applyRes = await app.request("/api/sync/legacy-shared-review/reassign", {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({
-					confirmation_token: preview.preview.confirmation_token,
-					confirmed_old_copies: true,
-					scope_id: "oss",
+			expect(status.legacy_shared_review.groups).toEqual([
+				expect.objectContaining({
 					workspace_identity: repositoryIdentity,
+					memory_count: 2,
+					peer_owned_memory_count: 1,
 				}),
-			});
-			expect(applyRes.status).toBe(200);
-			expect(await applyRes.json()).toMatchObject({ reassigned_memory_count: 1 });
+			]);
 		} finally {
 			cleanup();
 		}
@@ -22107,6 +21995,7 @@ describe("Project invite review under Project records", () => {
 				kind: "discovery",
 				title: "sent",
 				originDeviceId: deviceId,
+				scopeId: "local-default",
 			});
 			// Its name came from a folder, which the record never files.
 			const folderNamed = insertTestMemory(store, {
@@ -22114,6 +22003,7 @@ describe("Project invite review under Project records", () => {
 				kind: "discovery",
 				title: "folder named",
 				originDeviceId: deviceId,
+				scopeId: "local-default",
 			});
 			store.db
 				.prepare("UPDATE memory_items SET metadata_json = ? WHERE id = ?")
@@ -22128,6 +22018,7 @@ describe("Project invite review under Project records", () => {
 				kind: "discovery",
 				title: "no recorded remote",
 				originDeviceId: deviceId,
+				scopeId: "local-default",
 			});
 
 			const preview = await post(app, "/api/sync/project-invites/preview", {

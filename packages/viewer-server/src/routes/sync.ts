@@ -137,6 +137,7 @@ import {
 	isProjectSyncEnablementError,
 	isScopedSyncCapability,
 	LEGACY_SHARED_REVIEW_SCOPE_ID,
+	LegacySharedReviewReassignmentUnavailableError,
 	LOCAL_DEFAULT_SCOPE_ID,
 	LOCAL_SYNC_CAPABILITY,
 	LOCAL_SYNC_FEATURES,
@@ -4977,8 +4978,6 @@ function cleanupDiagnostics(
 	};
 }
 
-type LegacySharedReviewCandidate = ReturnType<typeof listProjectScopeCandidates>[number];
-
 interface LegacySharedReviewGroupAccumulator {
 	display_project: string;
 	identity_source: string;
@@ -4989,36 +4988,19 @@ interface LegacySharedReviewGroupAccumulator {
 		row: LegacySharedReviewSummaryRow;
 	}>;
 	peer_owned_memory_count: number;
-	reassignable_memory_count: number;
-	suggested_scope_id: string | null;
-	suggestion_reason: string | null;
 	workspace_identity: string;
-}
-
-function legacySharedReviewSuggestedScope(candidate: LegacySharedReviewCandidate | undefined) {
-	const resolvedScope = candidate?.resolved_scope_id ?? null;
-	if (
-		resolvedScope &&
-		resolvedScope !== LOCAL_DEFAULT_SCOPE_ID &&
-		resolvedScope !== LEGACY_SHARED_REVIEW_SCOPE_ID
-	) {
-		return resolvedScope;
-	}
-	return candidate?.suggested_scope_id ?? null;
 }
 
 function addLegacySharedReviewRow(
 	groups: Map<string, LegacySharedReviewGroupAccumulator>,
 	row: LegacySharedReviewSummaryRow,
 	identity: ReturnType<typeof canonicalWorkspaceIdentity>,
-	candidate: LegacySharedReviewCandidate | undefined,
 	isOwnedBySelf: boolean,
 ): void {
 	const existing = groups.get(identity.value);
 	if (existing) {
 		existing.memory_count += 1;
-		if (isOwnedBySelf) existing.reassignable_memory_count += 1;
-		else existing.peer_owned_memory_count += 1;
+		if (!isOwnedBySelf) existing.peer_owned_memory_count += 1;
 		if (
 			row.updated_at &&
 			(!existing.last_updated_at || row.updated_at > existing.last_updated_at)
@@ -5030,21 +5012,14 @@ function addLegacySharedReviewRow(
 		}
 		return;
 	}
-	const suggestedScope = legacySharedReviewSuggestedScope(candidate);
 	groups.set(identity.value, {
 		workspace_identity: identity.value,
 		identity_source: identity.source,
 		display_project: identity.displayProject ?? row.project ?? row.cwd ?? identity.value,
 		memory_count: 1,
-		reassignable_memory_count: isOwnedBySelf ? 1 : 0,
 		peer_owned_memory_count: isOwnedBySelf ? 0 : 1,
 		last_updated_at: row.updated_at ?? null,
 		memory_sample_rows: [{ is_owned_by_self: isOwnedBySelf, row }],
-		suggested_scope_id: suggestedScope,
-		suggestion_reason: suggestedScope
-			? (candidate?.suggestion_reason ??
-				"Existing project mapping can be reviewed as a destination, but legacy data is not promoted automatically.")
-			: null,
 	});
 }
 
@@ -5064,12 +5039,6 @@ function collectLegacySharedReviewGroups(store: MemoryStore) {
 	}
 	const ownedBySelf = store.buildOwnershipPredicate();
 	const repositoryIdentities = repositoryIdentitiesByWorkspace(store.db);
-	const candidatesByIdentity = new Map(
-		listProjectScopeCandidates(store.db, { limit: null }).map((candidate) => [
-			candidate.workspace_identity,
-			candidate,
-		]),
-	);
 	const groups = new Map<string, LegacySharedReviewGroupAccumulator>();
 	let memoryCount = 0;
 	let lastUpdatedAt: string | null = null;
@@ -5094,12 +5063,18 @@ function collectLegacySharedReviewGroups(store: MemoryStore) {
 			groups,
 			row,
 			identity,
-			candidatesByIdentity.get(identity.value),
 			ownedBySelf(row as unknown as Record<string, unknown>),
 		);
 	}
 	return { groups, lastUpdatedAt, memoryCount };
 }
+
+/** Reassigning from the review is refused, so no group offers a move or suggests a Space. */
+const NO_LEGACY_REASSIGNMENT = {
+	reassignable_memory_count: 0,
+	suggested_scope_id: null,
+	suggestion_reason: null,
+};
 
 function materializeLegacySharedReviewGroups(
 	store: MemoryStore,
@@ -5114,6 +5089,7 @@ function materializeLegacySharedReviewGroups(
 	return [...groupsByIdentity.values()]
 		.map(({ memory_sample_rows: sampleRows, ...group }) => ({
 			...group,
+			...NO_LEGACY_REASSIGNMENT,
 			memory_samples: sampleRows.map(({ is_owned_by_self: isOwnedBySelf, row }) =>
 				legacySharedReviewMemorySample(
 					{ ...row, body_text: sampleBodies.get(row.id) ?? null },
@@ -5147,17 +5123,6 @@ function syncStatusQuery(query: Record<string, string>, options: { adminReads: b
 function legacySharedReviewSummary(store: MemoryStore): Record<string, unknown> {
 	const collected = collectLegacySharedReviewGroups(store);
 	const groups = materializeLegacySharedReviewGroups(store, collected.groups);
-	const targetScopes = listSharingDomainSettingsScopes(store.db)
-		.filter(
-			(scope) =>
-				scope.scope_id !== LOCAL_DEFAULT_SCOPE_ID &&
-				scope.scope_id !== LEGACY_SHARED_REVIEW_SCOPE_ID,
-		)
-		.map((scope) => ({
-			authority_type: scope.authority_type,
-			label: scope.label || scope.scope_id,
-			scope_id: scope.scope_id,
-		}));
 	return {
 		scope_id: LEGACY_SHARED_REVIEW_SCOPE_ID,
 		memory_count: collected.memoryCount,
@@ -5165,21 +5130,16 @@ function legacySharedReviewSummary(store: MemoryStore): Record<string, unknown> 
 		last_updated_at: collected.lastUpdatedAt,
 		groups,
 		total_group_count: collected.groups.size,
-		target_scopes: targetScopes,
+		target_scopes: [],
 	};
 }
 
-interface LegacySharedReviewReassignmentMemoryRow {
+interface LegacySharedReviewSummaryRow {
 	id: number;
-	rev: number | null;
-	active: number | null;
-	deleted_at: string | null;
 	created_at: string | null;
 	updated_at: string | null;
-	scope_id: string | null;
 	kind: string | null;
 	title: string | null;
-	body_text: string | null;
 	project: string | null;
 	cwd: string | null;
 	git_remote: string | null;
@@ -5190,24 +5150,6 @@ interface LegacySharedReviewReassignmentMemoryRow {
 	metadata_json: string | null;
 	session_metadata_json: string | null;
 }
-
-type LegacySharedReviewSummaryRow = Pick<
-	LegacySharedReviewReassignmentMemoryRow,
-	| "actor_id"
-	| "created_at"
-	| "cwd"
-	| "git_branch"
-	| "git_remote"
-	| "id"
-	| "kind"
-	| "metadata_json"
-	| "origin_device_id"
-	| "project"
-	| "session_metadata_json"
-	| "title"
-	| "updated_at"
-	| "workspace_id"
->;
 
 const LEGACY_SHARED_REVIEW_SAMPLE_LIMIT = 3;
 const LEGACY_SHARED_REVIEW_BODY_PREVIEW_SQL_LIMIT = 360;
@@ -5310,73 +5252,6 @@ function legacySharedReviewSampleBodies(
 		}
 	}
 	return bodies;
-}
-
-function legacySharedReviewRows(store: MemoryStore): LegacySharedReviewReassignmentMemoryRow[] {
-	return store.db
-		.prepare(
-			`SELECT m.id,
-			        m.rev,
-			        m.active,
-			        m.deleted_at,
-			        m.created_at,
-			        m.updated_at,
-			        m.scope_id,
-			        m.kind,
-			        m.title,
-				        substr(m.body_text, 1, ?) AS body_text,
-			        s.project,
-			        s.cwd,
-			        s.git_remote,
-			        s.git_branch,
-			        m.workspace_id,
-			        m.actor_id,
-			        m.origin_device_id,
-			        m.metadata_json,
-			        s.metadata_json AS session_metadata_json
-			 FROM memory_items m
-			 LEFT JOIN sessions s ON s.id = m.session_id
-			 WHERE m.scope_id = ?
-			   AND m.active = 1
-			   AND m.deleted_at IS NULL
-			 ORDER BY COALESCE(m.updated_at, m.created_at, '') DESC, m.id DESC`,
-		)
-		.all(
-			LEGACY_SHARED_REVIEW_BODY_PREVIEW_SQL_LIMIT,
-			LEGACY_SHARED_REVIEW_SCOPE_ID,
-		) as LegacySharedReviewReassignmentMemoryRow[];
-}
-
-function legacySharedReviewConfirmationToken(input: {
-	rows: LegacySharedReviewReassignmentMemoryRow[];
-	scopeId: string;
-	store: MemoryStore;
-	workspaceIdentity: string;
-}): string {
-	const ownedBySelf = input.store.buildOwnershipPredicate();
-	const payload = input.rows
-		.map((row) => {
-			const ownership = ownedBySelf(row as unknown as Record<string, unknown>) ? "local" : "peer";
-			return `${row.id}:${row.rev ?? 0}:${row.scope_id ?? ""}:${ownership}`;
-		})
-		.sort()
-		.join(",");
-	return Buffer.from(`${input.workspaceIdentity}|${input.scopeId}|${payload}`, "utf8").toString(
-		"base64url",
-	);
-}
-
-interface LegacySharedReviewReassignmentPreview {
-	confirmation_token: string;
-	workspace_identity: string;
-	scope_id: string;
-	target_scope_label: string;
-	memory_count: number;
-	reassignable_memory_count: number;
-	skipped_memory_count: number;
-	affected_peer_device_count: number;
-	affected_peer_device_ids: string[];
-	warning: string;
 }
 
 export interface ProjectInventoryMemoryRow {
@@ -5516,72 +5391,14 @@ function assertLocalDeviceScopeMembership(store: MemoryStore, scopeId: string): 
 	}
 }
 
-function legacySharedReviewRowsForWorkspace(
-	store: MemoryStore,
-	workspaceIdentity: string,
-): LegacySharedReviewReassignmentMemoryRow[] {
-	const repositoryIdentities = repositoryIdentitiesByWorkspace(store.db);
-	return legacySharedReviewRows(store).filter((row) => {
-		const identity = canonicalWorkspaceIdentity({
-			cwd: row.cwd,
-			gitBranch: row.git_branch,
-			gitRemote: row.git_remote,
-			repositoryIdentity: repositoryIdentityForWorkspace(repositoryIdentities, {
-				cwd: row.cwd,
-				gitRemote: row.git_remote,
-				metadataJson: row.session_metadata_json,
-			}),
-			project: row.project,
-			workspaceId: row.workspace_id,
-		});
-		return identity.value === workspaceIdentity;
-	});
-}
-
-function reassignableLegacySharedReviewRows(
-	store: MemoryStore,
-	rows: LegacySharedReviewReassignmentMemoryRow[],
-): LegacySharedReviewReassignmentMemoryRow[] {
-	const reassignableRows = rows.filter((row) =>
-		store.memoryOwnedBySelf(row as unknown as Record<string, unknown>),
-	);
-	if (reassignableRows.length === 0) {
-		throw new Error(
-			"This legacy review group contains only peer-owned memories; this device cannot reassign them to a Sharing domain.",
-		);
-	}
-	const currentRows = store.db
-		.prepare(
-			`SELECT id, scope_id, active, deleted_at
-			 FROM memory_items
-			 WHERE id IN (${reassignableRows.map(() => "?").join(",")})`,
-		)
-		.all(...reassignableRows.map((row) => row.id)) as Array<{
-		active: number | null;
-		deleted_at: string | null;
-		id: number;
-		scope_id: string | null;
-	}>;
-	const currentById = new Map(currentRows.map((row) => [Number(row.id), row]));
-	for (const row of reassignableRows) {
-		const current = currentById.get(row.id);
-		if (
-			current?.scope_id !== LEGACY_SHARED_REVIEW_SCOPE_ID ||
-			current.active !== 1 ||
-			current.deleted_at
-		) {
-			throw new Error(
-				"legacy shared review group changed before reassignment; refresh and try again",
-			);
-		}
-	}
-	return reassignableRows;
-}
-
-function legacySharedReviewReassignmentPreview(
+/**
+ * What a request to reassign a review group must get right before it is refused, so a malformed
+ * request or a Space this device isn't in keeps its own answer. None of this reads a memory.
+ */
+function assertLegacySharedReviewRequest(
 	store: MemoryStore,
 	input: { scopeId: string; workspaceIdentity: string },
-): LegacySharedReviewReassignmentPreview {
+): void {
 	if (!input.workspaceIdentity.trim())
 		throw new Error("workspace_identity must be a non-empty string");
 	if (!input.scopeId.trim()) throw new Error("scope_id must be a non-empty string");
@@ -5591,70 +5408,11 @@ function legacySharedReviewReassignmentPreview(
 	if (input.scopeId === LEGACY_SHARED_REVIEW_SCOPE_ID) {
 		throw new Error("legacy-shared-review is a review bucket, not an assignable Sharing domain");
 	}
-	const targetScope = listSharingDomainSettingsScopes(store.db).find(
-		(scope) => scope.scope_id === input.scopeId,
-	);
-	if (!targetScope) throw new Error(`scope_id ${input.scopeId} is not an active Sharing domain`);
+	const scopes = listSharingDomainSettingsScopes(store.db);
+	if (!scopes.some((scope) => scope.scope_id === input.scopeId)) {
+		throw new Error(`scope_id ${input.scopeId} is not an active Sharing domain`);
+	}
 	assertLocalDeviceScopeMembership(store, input.scopeId);
-	const rows = legacySharedReviewRowsForWorkspace(store, input.workspaceIdentity);
-	if (rows.length === 0) throw new Error("legacy shared review group not found");
-	const reassignableRows = reassignableLegacySharedReviewRows(store, rows);
-	const peerDeviceIds = [
-		...new Set(
-			rows
-				.map((row) => String(row.origin_device_id ?? "").trim())
-				.filter((deviceId) => deviceId && deviceId !== store.deviceId),
-		),
-	].sort();
-	return {
-		affected_peer_device_count: peerDeviceIds.length,
-		affected_peer_device_ids: peerDeviceIds.slice(0, 5),
-		confirmation_token: legacySharedReviewConfirmationToken({
-			rows,
-			scopeId: input.scopeId,
-			store,
-			workspaceIdentity: input.workspaceIdentity,
-		}),
-		memory_count: rows.length,
-		reassignable_memory_count: reassignableRows.length,
-		scope_id: input.scopeId,
-		skipped_memory_count: rows.length - reassignableRows.length,
-		target_scope_label: targetScope.label || targetScope.scope_id,
-		warning:
-			"This device can reassign only locally owned memories. Peer-owned copies must be fixed on their source device. Online compatible peers should converge after syncing, but offline devices, backups, copied databases, malicious peers, or old versions may retain old copies.",
-		workspace_identity: input.workspaceIdentity,
-	};
-}
-
-function reassignLegacySharedReviewGroup(
-	store: MemoryStore,
-	input: { confirmationToken?: string | null; scopeId: string; workspaceIdentity: string },
-	stillAllowed: () => boolean,
-): Record<string, unknown> {
-	return store.db
-		.transaction(() => {
-			// The gate checked on entry, but reading the body can outlast that.
-			if (!stillAllowed()) throw new Error("access_change_needs_admin_device");
-			const preview = legacySharedReviewReassignmentPreview(store, input);
-			if (input.confirmationToken !== preview.confirmation_token) {
-				throw new Error(
-					"legacy shared review group changed before reassignment; refresh and try again",
-				);
-			}
-			const rows = reassignableLegacySharedReviewRows(
-				store,
-				legacySharedReviewRowsForWorkspace(store, input.workspaceIdentity),
-			);
-			assertLocalDeviceScopeMembership(store, input.scopeId);
-			for (const row of rows) store.reassignMemoryScope(row.id, input.scopeId);
-			return {
-				ok: true,
-				...preview,
-				reassigned_memory_count: rows.length,
-				legacy_shared_review: legacySharedReviewSummary(store),
-			};
-		})
-		.immediate();
 }
 
 // Aggregate ops_in / ops_out across recent successful sync_attempts per peer.
@@ -9420,33 +9178,18 @@ export function syncRoutes(
 		try {
 			const workspaceIdentity = optionalViewerStrictString(body, "workspace_identity") ?? "";
 			const scopeId = optionalViewerStrictString(body, "scope_id") ?? "";
-			const confirmationToken = optionalViewerStrictString(body, "confirmation_token");
-			const confirmedOldCopies = body.confirmed_old_copies === true;
-			const preview = legacySharedReviewReassignmentPreview(store, {
-				scopeId,
-				workspaceIdentity,
-			});
-			if (!confirmedOldCopies) {
-				return c.json(
-					{
-						error: "legacy_review_confirmation_required",
-						message: preview.warning,
-						preview,
-					},
-					409,
-				);
+			// The gate checked on entry, but reading the body can outlast that.
+			if (!canChangeRecipientAccess(readCoordinatorConfig)) {
+				return c.json(ACCESS_CHANGE_REFUSAL, 403);
 			}
-			return c.json(
-				reassignLegacySharedReviewGroup(
-					store,
-					{ confirmationToken, scopeId, workspaceIdentity },
-					() => canChangeRecipientAccess(readCoordinatorConfig),
-				),
-			);
+			assertLegacySharedReviewRequest(store, { scopeId, workspaceIdentity });
 		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			return accessRefusalOr(c, message, message.includes("not found") ? 404 : 400);
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
 		}
+		// A preview, a confirmation from an earlier version and a group that doesn't exist all get
+		// this answer. Earlier Viewers display only the error field, so it holds the reason.
+		const { code, message } = new LegacySharedReviewReassignmentUnavailableError();
+		return c.json({ error: message, code }, 409);
 	});
 
 	app.put("/api/sync/sharing-domains/project-mappings", async (c) => {
