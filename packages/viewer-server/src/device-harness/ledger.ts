@@ -322,18 +322,13 @@ function copiesOutside(ledger: LedgerView, seen: Observation, title: string, mem
 }
 
 /**
- * Whether no device is left to ask for this one's copies. After a revocation the author's device
+ * Whether no device is left to ask for a copy in this Space. After a revocation the author's device
  * asks, unless it was removed. A record change needs nobody to ask: every member reads its notice.
  */
-function nobodyAsks(
-	{ members, granted, removed }: LedgerView,
-	{ author }: MemoryView,
-	device: string,
-) {
-	const revoked = Object.entries(members).some(
-		([space, current]) => granted.includes(`${space}/${device}`) && !current.includes(device),
-	);
-	return removed.includes(author) && revoked;
+function nobodyAsks(ledger: LedgerView, author: string, device: string, space: string): boolean {
+	const revoked =
+		ledger.granted.includes(`${space}/${device}`) && !ledger.members[space]?.includes(device);
+	return ledger.removed.includes(author) && revoked;
 }
 
 /** Checked when the devices have settled. Removal doesn't erase what a device already holds. */
@@ -347,7 +342,7 @@ const SETTLED: Record<string, Check> = {
 	"only-members-hold-copies": (ledger, seen) =>
 		memoriesOf(ledger).flatMap(([title, memory]) =>
 			copiesOutside(ledger, seen, title, memory)
-				.filter(({ device }) => !nobodyAsks(ledger, memory, device))
+				.filter(({ device, copy }) => !nobodyAsks(ledger, memory.author, device, copy.space))
 				.map(({ device }) => `${device} holds ${title}`),
 		),
 	"members-hold-the-same-version": (ledger, seen) =>

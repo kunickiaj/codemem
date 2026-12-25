@@ -105,6 +105,19 @@ describe("the ledger's properties", () => {
 		expect(broken(ledger, kept(false))).toEqual([]);
 	});
 
+	it("only-members-hold-copies ignores a removed author's revocations in other Spaces", () => {
+		const ledger = after(
+			write,
+			settle,
+			{ op: "remove", device: "ada" },
+			{ op: "revoke", space: "green", device: "bix" },
+			{ op: "record", project: "alpha", space: "green" },
+			settle,
+		);
+		const kept = seen(ledger, { ada: copy(), bix: copy({ readable: false }) });
+		expect(broken(ledger, kept)).toEqual(["only-members-hold-copies"]);
+	});
+
 	it("members-were-granted fails when a device lists a member nobody granted", () => {
 		const ledger = newLedger();
 		const observation = seen(ledger, {});
