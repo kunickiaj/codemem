@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { importCoordinatorInvite, inspectCoordinatorInvite } from "../lib/api/sync";
 import { friendlyError } from "../lib/form";
 import { onPendingPairingCode, takePendingPairingCode } from "../lib/pairing-handoff";
+import { PROJECT_INVITE_PAUSED, PROJECT_SHARES_PAUSED_CODE } from "./project-share-refusals";
 
 type PairingReview = { deviceId: string; fingerprint: string; addresses: string[] };
 
@@ -13,7 +14,11 @@ export interface DevicePairingApi {
 
 export const defaultDevicePairingApi: DevicePairingApi = {
 	review: async (code) => {
-		const inspected = await inspectCoordinatorInvite(code);
+		const inspected = await inspectCoordinatorInvite(code).catch((error: unknown) => {
+			if (error instanceof Error && error.message === PROJECT_SHARES_PAUSED_CODE)
+				throw new Error(PROJECT_INVITE_PAUSED);
+			throw error;
+		});
 		if (inspected.kind !== "pair") return null;
 		return {
 			deviceId: inspected.device_id,
@@ -29,7 +34,7 @@ export const defaultDevicePairingApi: DevicePairingApi = {
 type Message = { text: string; tone: "success" | "warning" };
 
 const NOT_A_PAIRING_CODE =
-	"This is not a device pairing code. Accept Team and Project invitations in Sharing → Invitations.";
+	"This is not a device pairing code. Accept invitations in Sharing → Invitations.";
 const SAVED = "Pairing saved on this device. Team and Project access is unchanged.";
 
 type Review = { code: string; device: PairingReview };

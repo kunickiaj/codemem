@@ -155,6 +155,8 @@ export function relationshipLabel(
 			return `Sharing with ${name}`;
 		case "needs_attention":
 			return `Sharing with ${name} needs attention`;
+		case "paused":
+			return `Sharing setup with ${name} is paused`;
 		case "revoking":
 			return `Removing sharing with ${name}`;
 		case "revoked":

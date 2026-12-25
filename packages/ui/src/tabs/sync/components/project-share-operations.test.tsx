@@ -17,6 +17,7 @@ const labels: Record<ShareOperationLifecycleState, string> = {
 	waiting_for_device: "Waiting for device",
 	active: "Up to date",
 	needs_attention: "Setup needs attention",
+	paused: "Paused",
 	revoking: "Removing future access",
 	revoked: "Access removed",
 	cancelled: "Invitation cancelled",

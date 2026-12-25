@@ -40,6 +40,13 @@ import * as api from "../lib/api";
 import type { ProjectScopeInventoryProject } from "../lib/api/sync";
 import { openProjectShareFlow, renderProjectShareFlow } from "./project-sharing";
 
+// Invitations to specific Projects are paused. The tests here that use them cover how they work
+// without the pause, which has its own tests.
+vi.mock("../../../core/src/project-share-policy.js", async (original) => ({
+	...(await original<typeof import("../../../core/src/project-share-policy.js")>()),
+	EXACT_PROJECT_SHARES_PAUSED: false,
+}));
+
 const project: ProjectScopeInventoryProject = {
 	cwd: "/work/codemem",
 	display_project: "codemem",

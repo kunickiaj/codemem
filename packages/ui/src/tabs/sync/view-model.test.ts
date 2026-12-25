@@ -280,6 +280,23 @@ describe("deriveTeamSyncPrimaryStatus policy precedence", () => {
 		});
 	});
 
+	it("doesn't report a paused share as setup in progress or a problem", () => {
+		const input = {
+			status: { enabled: true, daemon_state: "ok" as const },
+			coordinator: postedCoordinator,
+			peers: [healthyPeer],
+		};
+
+		const view = deriveTeamSyncPrimaryStatus({
+			...input,
+			shareOperations: [
+				{ projects: [{ display_name: "Roadmap" }], lifecycle: { state: "paused" } },
+			],
+		});
+
+		expect(view).toEqual(deriveTeamSyncPrimaryStatus(input));
+	});
+
 	it("keeps owner needs_attention above pending reconciliation and healthy sync", () => {
 		const view = deriveTeamSyncPrimaryStatus({
 			status: { enabled: true, daemon_state: "ok" },

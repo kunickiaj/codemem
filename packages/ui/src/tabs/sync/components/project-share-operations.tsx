@@ -56,6 +56,8 @@ function relationshipLabel(state: ShareOperationReadModel["lifecycle"]["state"])
 			return "Invitation pending";
 		case "active":
 			return "Sharing";
+		case "paused":
+			return "Setup paused";
 		case "revoking":
 			return "Removing sharing";
 		case "revoked":

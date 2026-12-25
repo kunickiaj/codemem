@@ -523,7 +523,7 @@ function testRecipientFocusedNavigation() {
 		clickTab("Invitations");
 		expect(visiblePanel().textContent).toContain("Invite a teammate");
 		expect(visiblePanel().textContent).toContain("Add a device");
-		expect(visiblePanel().textContent).toContain("Share specific projects");
+		expect(visiblePanel().textContent).toContain("Project invitations paused…");
 		expect(visiblePanel().textContent).not.toContain("Older invite codes");
 	});
 

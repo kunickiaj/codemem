@@ -922,7 +922,7 @@ describe("Device pairing entry point", () => {
 		await act(async () => {});
 
 		expect(document.getElementById("devices-pairing-panel")?.textContent).toContain(
-			"Accept Team and Project invitations in Sharing → Invitations.",
+			"Accept invitations in Sharing → Invitations.",
 		);
 		expect(pairingApi.save).not.toHaveBeenCalled();
 	});
