@@ -86,12 +86,12 @@ jobs:
         run: pnpm run test:release && pnpm run test:adapter-normalizers && pnpm run test:ci-workflow && pnpm run test:semantic-installed && pnpm run test:ci:isolated
 
   ts-test-shards:
-    name: TypeScript Test Shard ${{ matrix.shard }}/2
+    name: TypeScript Test Shard ${{ matrix.shard }}/3
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
 
     steps:
       - uses: actions/checkout@v6
@@ -121,11 +121,11 @@ jobs:
         run: pnpm run build
 
       # A pull request runs its affected files; ci:full and non-PR events pass no base and run
-      # the whole parallel suite. Each shard selects the same files and runs its half.
+      # the whole parallel suite. Each shard selects the same files and runs its third.
       - name: Test shard
         env:
           CI_TEST_BASE: ${{ !contains(github.event.pull_request.labels.*.name, 'ci:full') && github.event.pull_request.base.sha || '' }}
-          CI_TEST_SHARD: ${{ matrix.shard }}/2
+          CI_TEST_SHARD: ${{ matrix.shard }}/3
         run: node scripts/ci-changed-tests.mjs test:ci:parallel
 
   ts-test:
