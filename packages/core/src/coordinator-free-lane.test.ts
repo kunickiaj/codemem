@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { markCoordinatorManaged } from "./coordinator-free-attestation.js";
 import {
 	applyCoordinatorFreeOps,
+	applyCoordinatorFreeSnapshot,
 	coordinatorFreeEligibility,
 	coordinatorFreeInboundRejections,
 	coordinatorFreeOutboundOps,
@@ -655,6 +656,59 @@ describe("deletes travel as tombstones that carry no content", () => {
 		expect(
 			store.db.prepare("SELECT COUNT(*) FROM memory_items WHERE active = 1").pluck().get(),
 		).toBe(2);
+	});
+});
+
+describe.each([
+	["blocks its Project", { include: null, exclude: ["lane"] }],
+	["allows only another Project", { include: ["orchard"], exclude: null }],
+])("a deletion that arrives after this device's filter for the peer %s", (_case, filter) => {
+	const read = () =>
+		store.db.prepare("SELECT active, title FROM memory_items ORDER BY import_key").all();
+
+	it("still deletes the copy the peer sent earlier, and takes no edit of it", () => {
+		apply([peerOp("gone")]);
+		setPeerProjectFilter(store.db, PEER, filter);
+		const edit = peerOp("gone", { op_id: "edit", clock_rev: 2 }, { title: "Edited" });
+
+		expect(apply([edit])).toMatchObject({ applied: 0, skipped: 1 });
+		expect(read()).toEqual([{ active: 1, title: "gone" }]);
+		expect(apply([tombstoneFrom("gone")])).toMatchObject({ applied: 1, rejections: [] });
+		expect(read()).toEqual([{ active: 0, title: "gone" }]);
+	});
+
+	it("still deletes it from the peer's snapshot", () => {
+		apply([peerOp("gone")]);
+		setPeerProjectFilter(store.db, PEER, filter);
+		const { entity_id, op_type, clock_rev, clock_updated_at, clock_device_id } =
+			tombstoneFrom("gone");
+		const item = { entity_id, op_type, clock_rev, clock_updated_at, clock_device_id };
+
+		const result = applyCoordinatorFreeSnapshot(store.db, [item], {
+			localDeviceId: local,
+			peerDeviceId: PEER,
+			peerFingerprint: fingerprintPublicKey(PEER_KEY),
+			snapshotId: "snapshot-1",
+		});
+
+		expect(result).toMatchObject({ applied: 1, rejections: [] });
+		expect(read()).toEqual([{ active: 0, title: "gone" }]);
+	});
+
+	it("refuses a deletion of this device's own memory or another device's copy", () => {
+		const mine = remember("mine");
+		apply([peerOp("theirs")]);
+		store.db
+			.prepare("UPDATE memory_items SET origin_device_id = 'other' WHERE import_key = 'theirs'")
+			.run();
+		const key = store.db.prepare("SELECT import_key FROM memory_items WHERE id = ?").pluck();
+		setPeerProjectFilter(store.db, PEER, filter);
+
+		for (const target of [String(key.get(mine.id)), "theirs"])
+			expect(apply([tombstoneFrom(target)]).rejections).toEqual([
+				{ op_id: `${target}-delete`, reason: "target_not_owned_by_sender" },
+			]);
+		expect(store.db.prepare("SELECT MIN(active) FROM memory_items").pluck().get()).toBe(1);
 	});
 });
 

@@ -486,26 +486,17 @@ function forgottenHere(db: Database, importKey: string): boolean {
 	return storedRows(db, importKey).some((row) => row.active === 0 || row.deleted_at != null);
 }
 
-/** The Project of the copy stored here under this key, which a tombstone doesn't name. */
-function storedProject(db: Database, importKey: string): string | null {
-	const project = db
-		.prepare(`SELECT COALESCE(NULLIF(TRIM(memory.project), ''), session.project)
-			FROM memory_items AS memory LEFT JOIN sessions AS session ON session.id = memory.session_id
-			WHERE memory.import_key = ? LIMIT 1`)
-		.pluck()
-		.get(importKey);
-	return typeof project === "string" && project.trim() ? project.trim() : null;
-}
-
 /**
  * Whether to apply this op, read right before it is applied, after the batch's earlier ops: ops
  * for Projects this device holds back from the peer are skipped, and so is an upsert for a memory
  * forgotten here, including by an earlier op in the same batch. An upsert names its Project. A
- * tombstone carries nothing, so it is judged by the Project of the copy it would delete.
+ * tombstone carries nothing and always reaches a copy held here, so a memory its author deleted
+ * doesn't stay because this device excluded its Project since. The batch check already made sure
+ * that the copy is the sender's own.
  */
 function wantedNow(db: Database, op: ReplicationOp, peerDeviceId: string): boolean {
-	const project = op.op_type === "delete" ? storedProject(db, op.entity_id) : projectOf(op);
-	if (!syncProjectAllowed(db, project, peerDeviceId)) return false;
+	if (op.op_type === "delete" && storedRows(db, op.entity_id).length > 0) return true;
+	if (!syncProjectAllowed(db, projectOf(op), peerDeviceId)) return false;
 	return op.op_type !== "upsert" || !forgottenHere(db, op.entity_id);
 }
 
