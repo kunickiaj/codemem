@@ -12,6 +12,7 @@ import { sharedManagedScopes } from "./coordinator-runtime.js";
 import type { Database } from "./db.js";
 import {
 	afterConfirmation,
+	arrangeGateState,
 	GATE_AUTHORITY,
 	GATE_CONFIRMED_AT,
 	GATE_KEY,
@@ -363,5 +364,54 @@ describe.each([
 		expect(windowAllows(untransitioned.db, untransitioned.keys)).toBe(true);
 		db.close();
 		untransitioned.db.close();
+	});
+});
+
+/** A Space with two problems at once. A gate that overlooks one of them must still see the other. */
+describe("the paired device with two problems at once", () => {
+	const LEFT = "a member of a Space this device left locally";
+	const UNKNOWN_AUTHORITY = "a member of a Space with an authority this version does not know";
+	const REVOKED = "a revoked member";
+
+	it.each<[GateStateName, GateStateName, Partial<ExchangeAnswers>]>([
+		[UNKNOWN_AUTHORITY, REVOKED, refused("scope_inactive")],
+		[UNKNOWN_AUTHORITY, "a member at an older epoch than the Space", refused("stale_epoch")],
+		[UNKNOWN_AUTHORITY, "a member this device's sharing rules refuse", refused("missing_scope")],
+		[UNKNOWN_AUTHORITY, LEFT, { requested: "missing_scope", advertised: false }],
+		[LEFT, REVOKED, { ...refused("missing_scope"), pulled: "skipped" }],
+		[LEFT, "a member whose proof is missing", { advertised: false, relayed: "refused" }],
+	])("%s, and %s", async (first, second, answers) => {
+		const { db, keys } = await exchangeIn(first, GATE_PEER);
+		const pulling = await exchangeIn(first, GATE_PEER);
+		for (const store of [db, pulling.db]) arrangeGateState(store, second, GATE_PEER);
+
+		expect({
+			requested: requested(db, keys),
+			advertised: advertised(db, keys),
+			relayed: relayed(db, keys),
+			pulled: await pulled(pulling.db),
+			pushed: await pushed(db),
+		}).toMatchObject(answers);
+		db.close();
+		pulling.db.close();
+	});
+
+	// The pull names the Space's own problem, and the request names the device's.
+	it("a Space this device has no record of, and a revoked membership of its own", async () => {
+		const { db, keys } = await exchangeIn(REVOKED, GATE_LOCAL);
+		arrangeGateState(db, "a member of a Space this device has no record of", GATE_LOCAL);
+
+		expect(requested(db, keys)).toBe("scope_inactive");
+		expect(await pulled(db)).toBe("reset_required:missing_scope");
+		db.close();
+	});
+
+	it("a transitioned group's closed window, and a Space this device left locally", async () => {
+		const { db, keys } = await exchangeIn(LEFT, GATE_PEER, { transitioned: true });
+		expect(relayed(db, keys)).toBe("allowed");
+		setAge(HOUR);
+
+		expect(relayed(db, keys)).toBe("not fresh");
+		db.close();
 	});
 });

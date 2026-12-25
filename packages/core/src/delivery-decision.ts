@@ -208,3 +208,24 @@ export function deliveryDecision(
 	if (recorded.wait) return { ...evidence, answer: "unavailable", reason: recorded.wait };
 	return { ...evidence, answer: "allow" };
 }
+
+/** One device and its key in a Space, without asking about any memory. */
+export type SpaceQuestion = Pick<DeliveryQuestion, "deviceId" | "key" | "scopeId">;
+
+/** The answer about the Space as a whole. It is the same in both directions. */
+export function spaceDecision(db: Database, question: SpaceQuestion): DeliveryDecision {
+	return deliveryDecision(db, { ...question, projectNames: null, direction: "send" });
+}
+
+/**
+ * Why a gate refuses, or an empty list when it lets the exchange go on. `accepted` names the
+ * denials that gate lets pass today, each of which is a difference from the shared decision.
+ * An answer that must wait is not a refusal, so a gate that can pause checks for it itself.
+ */
+export function refusals(
+	decision: DeliveryDecision,
+	accepted: readonly DeliveryDenial[],
+): readonly DeliveryDenial[] {
+	if (decision.answer !== "deny") return [];
+	return decision.reasons.filter((reason) => !accepted.includes(reason));
+}
