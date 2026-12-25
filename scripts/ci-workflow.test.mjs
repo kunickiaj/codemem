@@ -629,7 +629,7 @@ describe("Vitest transform cache", () => {
 	it("saves a cache that starts empty, on main only, from the common job", () => {
 		const common = getJob(ciWorkflow, "ts-test-common");
 		const steps = common.split(/^ {6}- /m);
-		const onMain = /^ {8}if: \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)/m;
+		const onMain = /^ {8}if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'$/m;
 		const step = (name) => steps.find((entry) => entry.startsWith(`name: ${name}\n`));
 		// The common job restores only on pull requests, so main never saves old entries again.
 		assert.match(
