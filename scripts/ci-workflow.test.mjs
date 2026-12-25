@@ -435,21 +435,21 @@ describe("CI sharding contract", () => {
 		assert.doesNotMatch(full, /CI_TEST_BASE|ci-changed-tests/u);
 	});
 
-	it("runs the selected parallel suite on two shards for every event", () => {
+	it("runs the selected parallel suite on three shards for every event", () => {
 		// Arrange
 		const shards = getJob(ciWorkflow, "ts-test-shards");
 		// Act
 		const commands = [...shards.matchAll(/^ {8}run: (.+)$/gm)].map((match) => match[1]);
 		const testCommands = commands.filter((command) => command.includes("test:"));
 		const step = shards.split(/^ {6}- /m).find((entry) => entry.startsWith("name: Test shard\n"));
-		// Assert: both shards apply the same PR selection, then split it; non-PR and ci:full
+		// Assert: every shard applies the same PR selection, then splits it; non-PR and ci:full
 		// events pass no base and split the whole parallel suite.
 		assert.doesNotMatch(shards, /^ {4}if:/m);
 		assert.match(shards, /^ {6}fail-fast: false$/m);
-		assert.match(shards, /^ {8}shard: \[1, 2\]$/m);
+		assert.match(shards, /^ {8}shard: \[1, 2, 3\]$/m);
 		assert.deepEqual(testCommands, ["node scripts/ci-changed-tests.mjs test:ci:parallel"]);
 		assert.ok(step, "expected the Test shard step");
-		assert.match(step, /^ {10}CI_TEST_SHARD: \$\{\{ matrix\.shard \}\}\/2$/m);
+		assert.match(step, /^ {10}CI_TEST_SHARD: \$\{\{ matrix\.shard \}\}\/3$/m);
 		assert.match(
 			step,
 			/^ {10}CI_TEST_BASE: \$\{\{ !contains\(github\.event\.pull_request\.labels\.\*\.name, 'ci:full'\) && github\.event\.pull_request\.base\.sha \|\| '' \}\}$/m,
