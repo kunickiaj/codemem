@@ -121,9 +121,12 @@ async function arrange(state: GateStateName, device: Signer): Promise<void> {
 }
 
 async function request(path: string, body?: Record<string, unknown>) {
+	return signedRequest(path, body ? JSON.stringify(body) : undefined);
+}
+
+async function signedRequest(path: string, text?: string) {
 	const url = `http://localhost${path}`;
-	const method = body ? "POST" : "GET";
-	const text = body && JSON.stringify(body);
+	const method = text === undefined ? "GET" : "POST";
 	const headers = buildDirectPeerAuthHeaders({
 		deviceId: peer.deviceId,
 		recipientId: local.deviceId,
@@ -269,6 +272,66 @@ describe.each([
 		await arrange(state, device());
 
 		expect(await routeAnswers()).toEqual(ROUTE_ANSWERS[state]);
+	});
+});
+
+describe("signed batch inputs", () => {
+	beforeEach(async () => arrange("a current, proven member", peer));
+
+	const stored = (id: string) => ({
+		memory: store.db.prepare("SELECT 1 FROM memory_items WHERE import_key = ?").get(`${id}-memory`),
+		op: store.db.prepare("SELECT 1 FROM replication_ops WHERE op_id = ?").get(id),
+	});
+
+	it.each([
+		["invalid JSON", '{"ops":', "invalid_json"],
+		["a null body", "null", "invalid_json"],
+		["an array body", "[]", "invalid_json"],
+		["a scalar body", "42", "invalid_json"],
+		["a non-array operation list", '{"ops":{}}', "invalid_ops"],
+	])("refuses %s", async (_case, body, error) => {
+		expect(await signedRequest("/v1/ops", body)).toEqual({
+			status: 400,
+			payload: { error },
+		});
+	});
+
+	it("checks the operation count before normalizing a batch", async () => {
+		const id = "counted";
+		const operationLimit = 2_000;
+		const ops = [peerOp(id), ...Array.from({ length: operationLimit }, () => null)];
+
+		expect(await request("/v1/ops", { scope_id: GATE_SPACE, ops })).toEqual({
+			status: 413,
+			payload: { error: "too_many_ops" },
+		});
+		expect(stored(id)).toEqual({ memory: undefined, op: undefined });
+		expect(await push(id, { scope_id: GATE_SPACE })).toBe("stored");
+	});
+
+	it.each(["device_id", "clock_device_id"] as const)(
+		"refuses the entire signed batch if %s names another device",
+		async (field) => {
+			const valid = peerOp("valid");
+			const invalid = { ...peerOp("unmatched"), [field]: local.deviceId };
+			const response = await request("/v1/ops", {
+				scope_id: GATE_SPACE,
+				ops: [valid, invalid],
+			});
+
+			expect(response).toEqual({
+				status: 400,
+				payload: { error: "invalid_op_device", reason: "device_id_mismatch", op_id: invalid.op_id },
+			});
+			expect(stored(valid.op_id)).toEqual({ memory: undefined, op: undefined });
+			expect(stored(invalid.op_id)).toEqual({ memory: undefined, op: undefined });
+		},
+	);
+
+	it("requires a snapshot identifier when serving a page", async () => {
+		const response = await request(`/v1/snapshot?scope_id=${GATE_SPACE}&generation=1`);
+
+		expect(response).toEqual({ status: 400, payload: { error: "missing_snapshot_id" } });
 	});
 });
 
