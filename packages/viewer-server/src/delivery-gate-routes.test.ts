@@ -152,6 +152,7 @@ function peerOp(id: string) {
 			created_at: GATE_CONFIRMED_AT,
 			kind: "discovery",
 			origin_device_id: peer.deviceId,
+			project: "garden",
 			scope_id: GATE_SPACE,
 			title: id,
 			updated_at: GATE_CONFIRMED_AT,
@@ -277,5 +278,20 @@ describe("sync routes long after the last confirmation", () => {
 		vi.setSystemTime(afterConfirmation(MONTH));
 
 		expect(await routeAnswers()).toEqual(ALLOWED);
+	});
+});
+
+describe("sync routes for a pairing whose Project filter blocks the memory's Project", () => {
+	it("list the Space and leave the memory out in both directions", async () => {
+		await arrange("a current, proven member", peer);
+		store.db.prepare("UPDATE sync_peers SET projects_exclude_json = '[\"garden\"]'").run();
+
+		expect(await routeAnswers()).toEqual({
+			listed: true,
+			snapshot: "empty",
+			changes: "empty",
+			push: "not stored",
+			defaultPush: "not stored",
+		});
 	});
 });
