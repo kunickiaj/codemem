@@ -178,9 +178,6 @@ export function ownMemoryCoordinatorSpaces(
 function refileProject(db: Database, rules: ProjectSpaceRules, project: string, now: string) {
 	const deviceId = rules.localDeviceId;
 	if (!deviceId) throw new Error("local_device_id_required");
-	// Such a record says neither where the Project belongs nor that it was withdrawn. The memories
-	// stay where they are, unsent, and the change that repairs the record moves them.
-	if (rules.recordNamesReservedSpace(project)) return [];
 	const record = rules.recordFor(project);
 	const moved: number[] = [];
 	for (const row of ownMemories(db, rules, project, deviceId)) {
@@ -207,6 +204,10 @@ function refileProject(db: Database, rules: ProjectSpaceRules, project: string, 
 /**
  * Applies the refile notices of these groups in one transaction, so a crash leaves them pending
  * and nothing half moved. Returns the ids of the memories it moved.
+ *
+ * A record that names a reserved Space says neither where the Project belongs nor that it was
+ * withdrawn. Its notices stay pending until the record is repaired or gone. The memories stay where
+ * they are, unsent, and `awaitsRefile` keeps a snapshot from replacing them meanwhile.
  */
 function applyRefileNotices(
 	db: Database,
@@ -219,7 +220,7 @@ function applyRefileNotices(
 	);
 	const markApplied = db.prepare(
 		`UPDATE project_space_refiles SET applied_at = ?
-		 WHERE coordinator_id = ? AND group_id = ? AND applied_at IS NULL`,
+		 WHERE coordinator_id = ? AND group_id = ? AND project_name = ? AND applied_at IS NULL`,
 	);
 	return db
 		.transaction(() => {
@@ -227,8 +228,11 @@ function applyRefileNotices(
 			const projects = new Set<string>();
 			for (const authority of authorities) {
 				const key = [authority.coordinatorId, authority.groupId] as const;
-				for (const name of pending.pluck().all(...key) as string[]) projects.add(name);
-				markApplied.run(now, ...key);
+				for (const name of pending.pluck().all(...key) as string[]) {
+					if (rules.recordNamesReservedSpace(name)) continue;
+					projects.add(name);
+					markApplied.run(now, ...key, name);
+				}
 			}
 			return [...projects].flatMap((project) => refileProject(db, rules, project, now));
 		})
