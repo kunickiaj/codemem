@@ -3,12 +3,6 @@ import { getCodememEnvOverrides, readCodememConfigFile } from "./observer-config
 
 type ConfigRecord = Record<string, unknown>;
 
-export interface SpaceMigrationSelection {
-	readonly groupId: string;
-	readonly coordinatorUrl: string;
-	readonly sourceScopeIds: ReadonlySet<string>;
-}
-
 function clean(value: unknown): string {
 	return typeof value === "string" ? value.trim() : "";
 }
@@ -79,7 +73,6 @@ export interface CoordinatorSyncConfig {
 	syncCoordinatorTimeoutS: number;
 	syncCoordinatorPresenceTtlS: number;
 	syncCoordinatorAdminSecret: string;
-	spaceMigrationSelection?: SpaceMigrationSelection;
 }
 
 function readRawSyncConfig(config?: ConfigRecord): ConfigRecord {
@@ -115,7 +108,6 @@ export function readCoordinatorSyncConfig(config?: ConfigRecord): CoordinatorSyn
 	if (syncCoordinatorGroups.length === 0 && syncCoordinatorGroup) {
 		syncCoordinatorGroups.push(syncCoordinatorGroup);
 	}
-	const spaceMigrationSelection = readTestNamedAttachment(raw, syncCoordinatorGroups);
 	const configuredCoordinatorUrl = clean(raw.sync_coordinator_url);
 	const syncCoordinatorUrlRefusal = configuredCoordinatorUrl
 		? coordinatorUrlRefusal(configuredCoordinatorUrl)
@@ -149,35 +141,7 @@ export function readCoordinatorSyncConfig(config?: ConfigRecord): CoordinatorSyn
 		syncCoordinatorTimeoutS: parseIntOr(raw.sync_coordinator_timeout_s, 3),
 		syncCoordinatorPresenceTtlS: parseIntOr(raw.sync_coordinator_presence_ttl_s, 180),
 		syncCoordinatorAdminSecret: clean(raw.sync_coordinator_admin_secret),
-		...(spaceMigrationSelection && { spaceMigrationSelection }),
 	};
-}
-
-function readTestNamedAttachment(
-	raw: ConfigRecord,
-	groups: string[],
-): SpaceMigrationSelection | undefined {
-	const [groupId] = groups;
-	if (process.env.CODEMEM_TEST_NAMED_ATTACHMENT !== "1" || groups.length !== 1 || !groupId) return;
-	const primary = clean(raw.sync_test_named_source_scope);
-	const coordinatorUrl = clean(raw.sync_coordinator_url);
-	const scopes = [primary, ...parseStringList(raw.sync_test_named_additional_source_scopes)];
-	if (
-		!primary ||
-		!isTestAttachmentCoordinator(coordinatorUrl) ||
-		scopes.some((id) => id === "local-default" || id.length > 256 || id.includes("\0"))
-	)
-		return;
-	return { groupId, coordinatorUrl, sourceScopeIds: new Set(scopes) };
-}
-
-function isTestAttachmentCoordinator(value: string): boolean {
-	try {
-		const url = new URL(value);
-		return url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash;
-	} catch {
-		return false;
-	}
 }
 
 export type CoordinatorAdminReadiness = "not_configured" | "partial" | "ready";

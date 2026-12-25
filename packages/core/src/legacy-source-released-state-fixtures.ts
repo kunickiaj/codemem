@@ -3,9 +3,7 @@
  * The tables and rows are written as those releases wrote them, not through current code.
  */
 import { EXPECTED_KEY_ID } from "./coordinator-ed25519-key-id-test-fixtures.js";
-import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
-import { releaseSpaceMovePauses } from "./sync-daemon.js";
 
 /** The same in every release from 0.50.4-rc.1 to 0.52.0. */
 const RELEASED_TABLES = `
@@ -146,20 +144,4 @@ export function writeReleasedSourceState(
 	);
 	if (state.named)
 		insert("legacy_source_private_assignments", ATTEMPT_ID, "released-project", null);
-}
-
-/**
- * What `serve`, the daemon and `sync once` run before they sync, with the settings those
- * releases used still in the config file and the test variable unset. Returns the Spaces
- * those settings select, which is what the relay route and the Project name route need.
- */
-export function startUpAsReleased(db: Database, ids: ReleasedSourceIds) {
-	const config = readCoordinatorSyncConfig({
-		sync_space_migration: "on",
-		sync_test_named_source_scope: ids.sourceScopeId,
-		sync_coordinator_url: ids.coordinatorId,
-		sync_coordinator_group: ids.groupId,
-	});
-	releaseSpaceMovePauses(db, config.spaceMigrationSelection);
-	return config.spaceMigrationSelection;
 }

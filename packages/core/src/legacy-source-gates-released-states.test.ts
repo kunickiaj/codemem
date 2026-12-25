@@ -17,7 +17,6 @@ import {
 	RELEASED_SOURCE_STATES,
 	type ReleasedSourceIds,
 	type ReleasedSourceState,
-	startUpAsReleased,
 	writeReleasedSourceState,
 } from "./legacy-source-released-state-fixtures.js";
 import {
@@ -32,6 +31,7 @@ import { SecretScanner } from "./secret-scanner.js";
 import { MemoryStore } from "./store.js";
 import * as syncAuth from "./sync-auth.js";
 import { applyBootstrapSnapshot } from "./sync-bootstrap.js";
+import { releaseSpaceMovePauses } from "./sync-daemon.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
 import * as identity from "./sync-identity.js";
@@ -106,7 +106,6 @@ function seedCopy(db: MemoryStore["db"], session: number, author: string, suffix
 
 async function openStore(state: ReleasedSourceState | null) {
 	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
-	vi.stubEnv("CODEMEM_TEST_NAMED_ATTACHMENT", "");
 	const directory = mkdtempSync(join(tmpdir(), "released-source-"));
 	const path = join(directory, "device.sqlite");
 	const released = new Database(path);
@@ -288,7 +287,7 @@ it.each(RELEASED_SOURCE_STATES)(
 	async (state) => {
 		const store = await openStore(state);
 
-		expect(startUpAsReleased(store.db, IDS)).toBeUndefined();
+		releaseSpaceMovePauses(store.db);
 
 		expect(pinnedLegacySourceTransports(store.db)).toEqual([]);
 		expect(legacySourceTransportScopes(store.db)).toBeUndefined();

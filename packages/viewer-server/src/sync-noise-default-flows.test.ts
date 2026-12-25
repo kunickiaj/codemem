@@ -194,11 +194,9 @@ it("releases an upgraded device's paused Space, which syncs once the 0.51 peer r
 	f.client.db
 		.prepare("UPDATE sync_peers SET addresses_json = ? WHERE peer_device_id = ?")
 		.run(JSON.stringify([f.address]), f.remote.localDeviceId);
-	vi.stubEnv("CODEMEM_TEST_NAMED_ATTACHMENT", "1");
 	for (const { db } of [f.client, f.remote.store])
 		pinLegacySourceTransport(db, pauseAuthority, pauseGroup, new Set([SCOPE]));
 	installFixtureHistory(f, "prepared");
-	vi.stubEnv("CODEMEM_TEST_NAMED_ATTACHMENT", undefined);
 	const exchanged = () => ({
 		remote: f.bodies("remote").some((row) => (row as { title: string }).title === "queued-client"),
 		client: f.bodies("client").some((row) => (row as { title: string }).title === "queued-remote"),

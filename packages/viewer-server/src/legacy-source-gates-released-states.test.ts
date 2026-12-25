@@ -8,10 +8,10 @@ import {
 	RELEASED_SOURCE_STATES,
 	type ReleasedSourceIds,
 	type ReleasedSourceState,
-	startUpAsReleased,
 	writeReleasedSourceState,
 } from "../../core/src/legacy-source-released-state-fixtures.js";
 import { syncScopedChannelOnce } from "../../core/src/sync-channel-pass.js";
+import { releaseSpaceMovePauses } from "../../core/src/sync-daemon.js";
 import { insertTestSession } from "../../core/src/test-utils.js";
 import { createSyncApp } from "./sync-app.js";
 import {
@@ -31,7 +31,6 @@ vi.mock("../../core/src/sync-transport-policy.js", async (original) => ({
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
-	vi.unstubAllEnvs();
 });
 
 function ids(localDeviceId: string, peerDeviceId: string): ReleasedSourceIds {
@@ -47,7 +46,6 @@ function ids(localDeviceId: string, peerDeviceId: string): ReleasedSourceIds {
 type Store = Awaited<ReturnType<typeof channelStore>>["store"];
 
 function release(store: Store, state: ReleasedSourceState | null, device: ReleasedSourceIds) {
-	vi.stubEnv("CODEMEM_TEST_NAMED_ATTACHMENT", "");
 	if (state) writeReleasedSourceState(store.db, state, device);
 }
 
@@ -165,7 +163,7 @@ it.each(RELEASED_SOURCE_STATES)(
 	async (state) => {
 		const f = await servingStore(state);
 
-		startUpAsReleased(f.store.db, ids(f.localDeviceId, f.peerDeviceId));
+		releaseSpaceMovePauses(f.store.db);
 
 		expect(await observeRoutes(f)).toEqual(ungatedRoutes);
 	},
@@ -175,10 +173,9 @@ it.each(RELEASED_SOURCE_STATES)(
 	"exchanges a channel pass as it does without the state, after startup: $name",
 	async (state) => {
 		const f = await channelPass(state);
-		const { localDeviceId: remote, peerDeviceId: client } = f.remote;
 
-		startUpAsReleased(f.remote.store.db, ids(remote, client));
-		startUpAsReleased(f.client.db, ids(client, remote));
+		releaseSpaceMovePauses(f.remote.store.db);
+		releaseSpaceMovePauses(f.client.db);
 
 		expect(await observeChannel(f)).toEqual(ungatedChannel);
 	},

@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { fixtureSourceScopeIds, serveRelayOptions, syncListenerOptions } from "./serve.js";
+import { syncListenerOptions } from "./serve.js";
 
 it("shares one listener limiter between the sync routes and the guarded server", () => {
 	const limiter = { check: () => ({ allowed: true, retryAfterS: 0 }) };
@@ -25,49 +25,4 @@ it("shares one listener limiter between the sync routes and the guarded server",
 		expect.objectContaining({ limiter, directNoise: expect.objectContaining({ storeFactory }) }),
 	);
 	expect(options).toMatchObject({ hostname: "127.0.0.1", port: 7337, createServer });
-});
-
-it("limits the listener to a test fixture's Spaces", () => {
-	const serverModule = {
-		createSyncListenerLimiter: vi.fn(() => ({ check: () => ({ allowed: true, retryAfterS: 0 }) })),
-		createSyncApp: vi.fn((_options: Record<string, unknown>) => ({ fetch: vi.fn() })),
-		createGuardedSyncServer: vi.fn((_options: { directNoise: Record<string, unknown> }) => vi.fn()),
-	};
-	const selection = {
-		groupId: "group",
-		coordinatorUrl: "https://coordinator.example.test",
-		sourceScopeIds: new Set(["space"]),
-	};
-
-	syncListenerOptions(
-		serverModule as unknown as Parameters<typeof syncListenerOptions>[0],
-		{ storeFactory: vi.fn() } as unknown as Parameters<typeof syncListenerOptions>[1],
-		{ syncHost: "127.0.0.1", syncPort: 7337, spaceMigrationSelection: selection },
-	);
-
-	const app = serverModule.createSyncApp.mock.calls[0]?.[0] ?? {};
-	const server = serverModule.createGuardedSyncServer.mock.calls[0]?.[0];
-	expect("legacySourceOpsScopeIds" in app).toBe(true);
-	expect("legacySourceScopeIds" in (server?.directNoise ?? {})).toBe(true);
-	expect(server?.directNoise.privateProjectAssignment).toBe(true);
-	expect(fixtureSourceScopeIds(selection)).toBe(selection.sourceScopeIds);
-});
-
-it.each([
-	["a test fixture", {}, true],
-	["ordinary sync", undefined, false],
-])("serves the Project name over relay for %s", (_case, kind, served) => {
-	const selection = kind && {
-		groupId: "group",
-		coordinatorUrl: "https://coordinator.example.test",
-		sourceScopeIds: new Set(["space"]),
-		...kind,
-	};
-	const options = serveRelayOptions(
-		{} as Parameters<typeof serveRelayOptions>[0],
-		{},
-		selection,
-		new AbortController().signal,
-	);
-	expect(options.privateProjectAssignment === true).toBe(served);
 });
