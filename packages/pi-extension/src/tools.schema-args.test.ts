@@ -653,6 +653,38 @@ describe("memory_forget replies", () => {
 		expect(result.content[0]?.text).not.toContain("fixture");
 	});
 
+	it.each([
+		'{"status":"ok","error":"fixture_stdout_detail"}',
+		'{"id":3,"status":"forgotten","error":"fixture_stdout_detail"}',
+		'{"id":4,"status":"forgotten"}',
+		'{"status":"ok"}',
+	])("does not report success for the contradictory CLI output %j", async (output) => {
+		const result = await forget(answering(output));
+
+		expect(result.details).toEqual(unconfirmed);
+		expect(result.content[0]?.text).not.toContain("fixture");
+	});
+
+	it("does not report success for a Viewer reply that also holds an error", async () => {
+		const reply = { status: 200, body: { status: "ok", error: "fixture_detail" } };
+
+		const result = await forget(answering(""), reply);
+
+		expect(result.details).toEqual(unconfirmed);
+	});
+
+	it("keeps the sync recovery advice when the CLI can't look the memory up", async () => {
+		const reply = { status: 409, body: { error: "sync_rebootstrap_in_progress" } };
+		const missing = () => {
+			throw new Error("spawn codemem ENOENT");
+		};
+
+		const result = await forget(missing, reply);
+
+		expect(result.details).toEqual({ isError: true, code: "sync_rebootstrap_in_progress" });
+		expect(result.content[0]?.text).toContain("Run `codemem sync attempts`");
+	});
+
 	it("reports success for the replies the CLI and Viewer give", async () => {
 		const cli = await forget(answering('{"id":3,"status":"forgotten"}'));
 		const viewer = await forget(answering(""), { status: 200, body: { status: "ok" } });

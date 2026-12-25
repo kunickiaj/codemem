@@ -17,7 +17,6 @@ import {
 	estimateExtractionModelCost,
 	extractionReplayObserverIdentity,
 	FORGET_FAILED_MESSAGE,
-	ForgetNotSavedError,
 	getExtractionBenchmarkProfile,
 	getExtractionModelPricing,
 	getInjectionEvalScenarioPack,
@@ -185,17 +184,19 @@ function forgetMemoryAction(idStr: string, opts: DbOpts & JsonOpts): void {
 	}
 }
 
+const OPEN_FAILED_MESSAGE =
+	"codemem couldn't open its database, so this memory wasn't forgotten. Check the database path and its permissions, then try again.";
+
 /** Null after it reports why the database didn't open. Nothing is forgotten then. */
 function openStoreForForget(opts: DbOpts & JsonOpts): MemoryStore | null {
 	try {
 		return new MemoryStore(resolveDbPath(resolveDbOpt(opts)));
 	} catch (error) {
 		// An upgrade that another process blocks already says what to do.
-		if (error instanceof StoreUpgradeBlockedError) {
-			reportForgetFailure(opts, "forget_not_saved", error.message);
-		} else {
-			reportUnchangedForget(new ForgetNotSavedError(error), opts);
-		}
+		let message = OPEN_FAILED_MESSAGE;
+		if (error instanceof StoreUpgradeBlockedError) message = error.message;
+		else if (isDatabaseBusyError(error)) message = DATABASE_BUSY_MESSAGE;
+		reportForgetFailure(opts, "forget_not_saved", message);
 		return null;
 	}
 }

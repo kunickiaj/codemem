@@ -992,7 +992,8 @@ describe("memory forget failures", () => {
 				from: "user",
 			});
 
-			const message = "Could not forget this memory. Nothing changed. Try again.";
+			const message =
+				"codemem couldn't open its database, so this memory wasn't forgotten. Check the database path and its permissions, then try again.";
 			expect(log.mock.calls).toEqual([[JSON.stringify({ error: "forget_not_saved", message })]]);
 			expect(process.exitCode).toBe(1);
 		} finally {

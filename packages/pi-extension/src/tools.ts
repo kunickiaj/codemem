@@ -741,9 +741,9 @@ async function executeMemoryForget(
 					body: { memory_id: memoryId, kind, project },
 					signal,
 				});
-				if (res.ok) return forgetSavedResult(res.data);
+				if (res.ok) return viewerForgetSaved(res.data);
 				if (res.status === 404) return errorResult("not_found");
-				const refusal = forgetRefusal(res.code, res.error);
+				const refusal = viewerForgetRefusal(res);
 				if (res.safeFallback) {
 					viewerRefusal = refusal;
 					return null;
@@ -767,7 +767,7 @@ async function executeMemoryForget(
 						["memory", "forget", String(memoryId), "--json"],
 						{ signal },
 					);
-					return forgetSavedResult(parseCliJson(forgotten.stdout));
+					return cliForgetSaved(parseCliJson(forgotten.stdout), memoryId);
 				} catch (err) {
 					return forgetRefusalResult(err) ?? forgetUnconfirmed();
 				}
@@ -789,10 +789,25 @@ function forgetRefusal(code: unknown, message: unknown): ToolResultContent | nul
 	return typeof message === "string" ? errorResult(message, { code }) : null;
 }
 
-/** Success is only the answer the CLI (`forgotten`) or the Viewer (`ok`) gives. */
-function forgetSavedResult(reply: unknown): ToolResultContent {
-	const { status } = asRecord(reply);
-	return status === "forgotten" || status === "ok" ? jsonResult(reply) : forgetUnconfirmed();
+/** The Viewer sends its sync refusal without a code or advice. */
+function viewerForgetRefusal(res: { code?: string; error: string }): ToolResultContent | null {
+	if (res.error !== "sync_rebootstrap_in_progress") return forgetRefusal(res.code, res.error);
+	return errorResult(
+		"Sync on this device needs attention, so this memory wasn't forgotten. Nothing changed. Run `codemem sync attempts` to see why, then try Forget again after sync recovers.",
+		{ code: res.error },
+	);
+}
+
+function viewerForgetSaved(reply: unknown): ToolResultContent {
+	const { status, error } = asRecord(reply);
+	if (status !== "ok" || error !== undefined) return forgetUnconfirmed();
+	return jsonResult({ status });
+}
+
+function cliForgetSaved(reply: unknown, memoryId: number): ToolResultContent {
+	const { id, status, error } = asRecord(reply);
+	if (status !== "forgotten" || id !== memoryId || error !== undefined) return forgetUnconfirmed();
+	return jsonResult({ id, status });
 }
 
 /** The JSON a failed `codemem memory ... --json` command printed. Only an exit status of 1 has one. */
