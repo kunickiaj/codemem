@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { runSyncDaemon } from "@codemem/core";
 import type { AccountContextReaderOptions, AppOptions } from "@codemem/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startForegroundViewer } from "./serve.js";
@@ -33,6 +34,13 @@ const mocks = vi.hoisted(() => {
 		readAtPath: vi.fn(),
 		readConfig: vi.fn(),
 		syncConfig: vi.fn(),
+		reconcilePolicies:
+			vi.fn<
+				(
+					store: unknown,
+					options: { signal?: AbortSignal },
+				) => Promise<{ processed: number; failed: number }>
+			>(),
 		spawn: vi.fn(),
 		spawnSync: vi.fn(),
 		unref: vi.fn(),
@@ -109,7 +117,14 @@ vi.mock("@codemem/server", () => ({
 		stop: mocks.inboxStop,
 	})),
 	convertLegacyPairingAssignmentsOperation: vi.fn(),
-	reconcileConfiguredCoordinatorEnrollment: vi.fn(),
+	reconcileConfiguredCoordinatorEnrollment: vi.fn(async () => ({
+		groupsProcessed: 0,
+		failedGroups: 0,
+	})),
+	advanceProjectShareOperation: vi.fn(),
+	advancePendingProjectSharesOperation: vi.fn(async () => ({ processed: 0, failed: 0 })),
+	createRecipientPolicyReconcilerEffects: vi.fn(),
+	reconcileRecipientPolicyProjectsOperation: mocks.reconcilePolicies,
 }));
 vi.mock("@hono/node-server", () => ({ serve: mocks.serve }));
 
@@ -436,6 +451,41 @@ describe("foreground viewer PID ownership cleanup", () => {
 			expect(forcedRemovals.some(([path]) => path === pidPath)).toBe(owner === "own");
 		},
 	);
+});
+
+it("tells scheduled recipient maintenance about a shutdown while the store is still open", async () => {
+	// Arrange: a maintenance run is waiting on the coordinator when the Viewer is told to stop.
+	mocks.syncConfig.mockReturnValue({ syncEnabled: true, syncHost: "127.0.0.1", syncPort: 7442 });
+	const waiting = deferred();
+	const stopped = deferred();
+	const seen: unknown[] = [];
+	mocks.reconcilePolicies.mockImplementation(async (_store, { signal }) => {
+		seen.push(signal?.aborted);
+		waiting.resolve();
+		await stopped.promise;
+		seen.push(signal?.aborted, mocks.closeStore.mock.calls.length);
+		return { processed: 0, failed: 0 };
+	});
+	const runs: unknown[] = [];
+	vi.mocked(runSyncDaemon).mockImplementationOnce(async (daemon) => {
+		runs.push(daemon?.onAfterCoordinatorRefresh?.({ db: {} as never, dbPath: DB }));
+	});
+	await startForegroundViewer(invocation());
+	listening(1);
+	await vi.advanceTimersByTimeAsync(3000);
+	await waiting.promise;
+
+	// Act: hold the first shutdown step so the store cannot close yet.
+	const closing = deferred();
+	mocks.registryClose.mockReturnValue(closing.promise);
+	const exit = shutdown();
+	stopped.resolve();
+	await Promise.all(runs);
+
+	// Assert
+	expect(seen).toEqual([false, true, 0]);
+	closing.resolve();
+	await exit;
 });
 
 describe("foreground account shutdown wiring", () => {

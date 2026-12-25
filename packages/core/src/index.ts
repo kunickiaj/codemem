@@ -1423,6 +1423,7 @@ export type {
 export {
 	assertLegacyShareGrantAllowed,
 	createRecipientPolicyBoundaryInspector,
+	RECIPIENT_POLICY_GRANT_REVOKED_CODE,
 	RECIPIENT_POLICY_SHARED_SCOPE_CODE,
 	reconcileRecipientPolicyProject,
 } from "./recipient-policy-reconciler.js";

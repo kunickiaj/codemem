@@ -828,7 +828,7 @@ export async function runServeCoordinatorMaintenance(
 		) => Promise<{ processed: number; failed: number }>;
 		reconcileRecipientPolicyProjects: (
 			store: MemoryStore,
-			options: { limit: number },
+			options: { limit: number; signal?: AbortSignal },
 		) => Promise<{ processed: number; failed: number }>;
 		reconcileConfiguredCoordinatorEnrollment: (store: MemoryStore) => Promise<{
 			groupsProcessed: number;
@@ -840,6 +840,7 @@ export async function runServeCoordinatorMaintenance(
 			store: MemoryStore,
 		) => Promise<{ status: string; waitingReason: string | null }>;
 	},
+	options: { signal?: AbortSignal } = {},
 ): Promise<ServeCoordinatorMaintenanceResult> {
 	const projectShares = await dependencies.advancePendingProjectShares(store, { limit: 3 });
 	const coordinatorEnrollment = await dependencies.reconcileConfiguredCoordinatorEnrollment(store);
@@ -848,6 +849,7 @@ export async function runServeCoordinatorMaintenance(
 	const legacyPairingAssignments = await dependencies.convertLegacyPairingAssignments(store);
 	const recipientPolicies = await dependencies.reconcileRecipientPolicyProjects(store, {
 		limit: 3,
+		signal: options.signal,
 	});
 	if (projectShares.failed > 0) {
 		throw new Error(
@@ -1196,7 +1198,7 @@ function startServeSyncDaemon(options: {
 		// silently falling back to the built-in default ruleset.
 		scanner: store.scanner,
 		...serveRelayDaemonOptions(relay, async () => {
-			await runServeCoordinatorMaintenance(store, options.maintenance);
+			await runServeCoordinatorMaintenance(store, options.maintenance, { signal });
 		}),
 		onPhaseChange: (phase) => applySyncPhase(status, phase),
 	})

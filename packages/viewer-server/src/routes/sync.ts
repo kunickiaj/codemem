@@ -190,6 +190,7 @@ import {
 	projectWithdrawalStates,
 	provisionRecipientPolicyBoundary,
 	RECIPIENT_POLICY_BOUNDARY_ASSIGNED_ELSEWHERE,
+	RECIPIENT_POLICY_GRANT_REVOKED_CODE,
 	RECIPIENT_POLICY_GROUP_SELECTION_REQUIRED,
 	RECIPIENT_POLICY_PROJECT_IDENTITY_LOCAL,
 	RECIPIENT_POLICY_PROJECT_MAPPING_CONFLICT,
@@ -2605,6 +2606,38 @@ function recipientPolicySnapshotUnavailable(
 	throw new Error("recipient_policy_snapshot_not_fresh");
 }
 
+/** Names the one refusal that reconciliation may skip, and leaves every other failure as it is. */
+function recipientPolicyGrantFailure(error: unknown): never {
+	const revoked =
+		error instanceof RemoteCoordinatorRequestError &&
+		error.status === 409 &&
+		error.code === "scope_membership_revoked";
+	throw revoked ? new Error(RECIPIENT_POLICY_GRANT_REVOKED_CODE) : error;
+}
+
+/** Sends one grant. The caller must first confirm that it still holds the coordinator authority. */
+async function requestRecipientPolicyGrant(
+	input: Parameters<RecipientPolicyReconcilerEffects["grant"]>[0],
+	targetOptions: RecipientPolicyCoordinatorBoundary & { remoteUrl: string; adminSecret: string },
+): Promise<RecipientPolicyCoordinatorEffectReceipt> {
+	const membership = await coordinatorGrantScopeMembershipAction({
+		effectId: input.effectId,
+		groupId: targetOptions.groupId,
+		scopeId: input.scopeId,
+		deviceId: input.deviceId,
+		role: input.role,
+		coordinatorId: targetOptions.coordinatorId,
+		remoteUrl: targetOptions.remoteUrl,
+		adminSecret: targetOptions.adminSecret,
+	}).catch(recipientPolicyGrantFailure);
+	return {
+		effectId: input.effectId,
+		scopeId: membership.scope_id,
+		deviceId: membership.device_id,
+		status: membership.status === "active" ? "active" : "revoked",
+	};
+}
+
 async function readRecipientPolicyCoordinatorSnapshot<T>(read: () => Promise<T>): Promise<T> {
 	for (let attempt = 0; ; attempt++) {
 		try {
@@ -2634,12 +2667,14 @@ export function createRecipientPolicyReconcilerEffects(
 	store: MemoryStore,
 	options: {
 		config?: ReturnType<typeof readCoordinatorSyncConfig>;
+		readConfig?: typeof readCoordinatorSyncConfig;
 		now?: () => string;
 		listDevices?: typeof coordinatorListDevicesAction;
 		listReviewedRecipientInviteEvidence?: typeof coordinatorListReviewedRecipientInviteEvidenceAction;
 	} = {},
 ): RecipientPolicyReconcilerEffects {
-	const config = options.config ?? readCoordinatorSyncConfig();
+	const readConfig = options.readConfig ?? (() => options.config ?? readCoordinatorSyncConfig());
+	const config = options.config ?? readConfig();
 	const now = options.now ?? (() => new Date().toISOString());
 	const listDevices = options.listDevices ?? coordinatorListDevicesAction;
 	const listReviewedRecipientInviteEvidence =
@@ -2843,23 +2878,11 @@ export function createRecipientPolicyReconcilerEffects(
 			};
 		},
 		grant: async (input): Promise<RecipientPolicyCoordinatorEffectReceipt> => {
-			const targetOptions = coordinatorOptions(input.scopeId);
-			const membership = await coordinatorGrantScopeMembershipAction({
-				effectId: input.effectId,
-				groupId: targetOptions.groupId,
-				scopeId: input.scopeId,
-				deviceId: input.deviceId,
-				role: input.role,
-				coordinatorId: targetOptions.coordinatorId,
-				remoteUrl: targetOptions.remoteUrl,
-				adminSecret: targetOptions.adminSecret,
-			});
-			return {
-				effectId: input.effectId,
-				scopeId: membership.scope_id,
-				deviceId: membership.device_id,
-				status: membership.status === "active" ? "active" : "revoked",
-			};
+			// An earlier request can outlast a settings change that takes this authority away.
+			if (!sameCoordinatorAuthority(readConfig, config)) {
+				throw new Error("recipient_policy_effect_failed");
+			}
+			return requestRecipientPolicyGrant(input, coordinatorOptions(input.scopeId));
 		},
 		refresh: async ({ scopeId }) => {
 			const boundary = target(scopeId);

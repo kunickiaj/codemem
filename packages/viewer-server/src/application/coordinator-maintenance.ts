@@ -446,6 +446,8 @@ export async function reconcileRecipientPolicyProjectsOperation(
 		now?: Date;
 		backoffMs?: number;
 		leaseOwner?: string;
+		/** Once aborted, no further grants are sent. */
+		signal?: AbortSignal;
 		effects: RecipientPolicyReconcilerEffects;
 		reconcileProject?: typeof reconcileRecipientPolicyProject;
 	},
@@ -483,6 +485,7 @@ export async function reconcileRecipientPolicyProjectsOperation(
 					canonicalProjectIdentity: projectId,
 					leaseOwner:
 						options.leaseOwner ?? `recipient-policy-maintenance:${store.deviceId || process.pid}`,
+					signal: options.signal,
 				},
 				options.effects,
 			);
