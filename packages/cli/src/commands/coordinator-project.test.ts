@@ -144,6 +144,15 @@ const lastJson = () => JSON.parse(String(vi.mocked(console.log).mock.calls.at(-1
 const writes = () => requests.filter((request) => request.method === "POST");
 const records = async () => store.listProjectSpaces(GROUP);
 
+/** Marks the database as changed by a release that this one can't open. */
+function upgradeByNewerRelease(path: string): void {
+	const newer = new MemoryStore(path);
+	newer.db
+		.prepare("INSERT INTO schema_migrations VALUES (9999, 'from_a_newer_release', ?, 1)")
+		.run("2026-12-25T00:00:00.000Z");
+	newer.close();
+}
+
 describe("codemem coordinator project", () => {
 	it("sets a record with --yes and prints the preview and result as JSON", async () => {
 		await run(
@@ -897,5 +906,37 @@ describe("codemem coordinator project review", () => {
 		await review("--json");
 
 		expect(lastJson()).toEqual([]);
+	});
+});
+
+describe("a local database that won't open", () => {
+	it.each([
+		["set", ["set", "garden", "space-b", "--yes"]],
+		["delete", ["delete", "garden", "--yes"]],
+		["review", ["review"]],
+	])("is what %s reports, not an unreachable coordinator", async (_action, args) => {
+		rmSync(dbPath, { force: true });
+		mkdirSync(dbPath);
+
+		await run(...args, "--json");
+
+		expect(lastJson()).toEqual({
+			error: "database_unavailable",
+			message:
+				"codemem couldn't open its database, so nothing was changed. Check the database path and its permissions, then try again.",
+		});
+		expect(process.exitCode).toBe(1);
+		expect(writes()).toEqual([]);
+	});
+});
+
+it("tells an older codemem to upgrade when a newer one changed the database", async () => {
+	upgradeByNewerRelease(dbPath);
+
+	await run("set", "garden", "space-b", "--yes", "--json");
+
+	expect(lastJson()).toMatchObject({
+		error: "database_unavailable",
+		message: expect.stringContaining("Upgrade this codemem"),
 	});
 });

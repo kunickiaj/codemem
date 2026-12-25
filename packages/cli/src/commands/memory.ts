@@ -41,6 +41,7 @@ import {
 	replayBatchExtractionWithTierRouting,
 	resolveDbPath,
 	resolveProject,
+	StoreNeedsNewerCodememError,
 	StoreUpgradeBlockedError,
 	scoreExtractionBenchmarkOutput,
 } from "@codemem/core";
@@ -195,6 +196,7 @@ function openStoreForForget(opts: DbOpts & JsonOpts): MemoryStore | null {
 		// An upgrade that another process blocks already says what to do.
 		let message = OPEN_FAILED_MESSAGE;
 		if (error instanceof StoreUpgradeBlockedError) message = error.message;
+		else if (error instanceof StoreNeedsNewerCodememError) message = error.message;
 		else if (isDatabaseBusyError(error)) message = DATABASE_BUSY_MESSAGE;
 		reportForgetFailure(opts, "forget_not_saved", message);
 		return null;
