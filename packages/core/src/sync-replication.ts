@@ -91,7 +91,7 @@ import {
 	pinnedKeyBinding,
 } from "./scope-membership-cache.js";
 import { LEGACY_SHARED_REVIEW_SCOPE_ID } from "./scope-resolution.js";
-import { ensureMemoryScopeId } from "./scope-stamping.js";
+import { ensureBackfilledOpScopeId, ensureMemoryScopeId } from "./scope-stamping.js";
 import { redactMemoryFields, SecretScanner } from "./secret-scanner.js";
 import { snapshotSessionExportKeysForMemoryIds } from "./session-export-identity-mutation.js";
 import { copiesMovedOutOfScope } from "./snapshot-moved-copy-guard.js";
@@ -5176,7 +5176,7 @@ export function insertBackfillReplicationOp(
 		.limit(1)
 		.get();
 	if (exists || !originDeviceId) return false;
-	const scopeId = ensureMemoryScopeId(db, rowId);
+	const scopeId = ensureBackfilledOpScopeId(db, rowId);
 	const payload = buildPayloadFromMemoryRow({ ...row, scope_id: scopeId });
 
 	withOwnOpWriteLock(db, () => {
