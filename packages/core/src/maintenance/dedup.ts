@@ -27,6 +27,7 @@ interface DuplicateRow {
 	updated_a: string;
 	metadata_a: string | null;
 	body_a: string;
+	deleted_a: string | null;
 	title: string;
 	id_b: number;
 	conf_b: number;
@@ -35,6 +36,7 @@ interface DuplicateRow {
 	updated_b: string;
 	metadata_b: string | null;
 	body_b: string;
+	deleted_b: string | null;
 	title_b: string;
 }
 
@@ -54,6 +56,7 @@ interface MemoryAsRead {
 	confidence: number;
 	metadata: string | null;
 	body: string;
+	deletedAt: string | null;
 }
 
 /** A duplicate to hide, and the better memory that is the reason to hide it. */
@@ -72,6 +75,7 @@ function planPair(row: DuplicateRow): PlannedPair {
 		confidence: row.conf_a,
 		metadata: row.metadata_a,
 		body: row.body_a,
+		deletedAt: row.deleted_a,
 	};
 	const second: MemoryAsRead = {
 		id: row.id_b,
@@ -81,6 +85,7 @@ function planPair(row: DuplicateRow): PlannedPair {
 		confidence: row.conf_b,
 		metadata: row.metadata_b,
 		body: row.body_b,
+		deletedAt: row.deleted_b,
 	};
 	const [kept, hidden] = keepsFirst(row) ? [first, second] : [second, first];
 	return { kept, hidden, pair: { kept_id: kept.id, deactivated_id: hidden.id, title: row.title } };
@@ -105,18 +110,34 @@ function isUnchanged(db: Database, memory: MemoryAsRead): boolean {
 }
 
 /**
+ * Whether a memory has a deletion time, even a blank one. An import can leave one on an active
+ * memory. Packs leave such a memory out, so it is no reason to hide another.
+ */
+function isMarkedDeleted(db: Database, id: number): boolean {
+	return (
+		db.prepare("SELECT 1 FROM memory_items WHERE id = ? AND deleted_at IS NOT NULL").get(id) !==
+		undefined
+	);
+}
+
+/**
  * Hide the planned duplicates and return the pairs that were carried out. A pair is left alone when
- * either memory was forgotten or changed since it was read. The caller's transaction must hold the
- * write lock, so that nothing changes between a check and its write.
+ * either memory was forgotten or changed since it was read, or when the better one is now marked
+ * deleted. The caller's transaction must hold the write lock, so that nothing changes between a
+ * check and its write.
  */
 function hideDuplicates(db: Database, planned: PlannedPair[]): PlannedPair["pair"][] {
 	const now = new Date().toISOString();
-	const hiddenHere = new Set<number>();
+	const readableUntilHiddenHere = new Set<number>();
+	const justifiesHiding = (kept: MemoryAsRead) =>
+		// The better memory may itself have been hidden just now, for one that is better still.
+		readableUntilHiddenHere.has(kept.id) ||
+		(isUnchanged(db, kept) && !isMarkedDeleted(db, kept.id));
 	const pairs: PlannedPair["pair"][] = [];
 	for (const { kept, hidden, pair } of planned) {
-		// The better memory may itself have been hidden just now, for one that is better still.
-		if (!hiddenHere.has(kept.id) && !isUnchanged(db, kept)) continue;
-		if (!isUnchanged(db, hidden)) continue;
+		if (!justifiesHiding(kept) || !isUnchanged(db, hidden)) continue;
+		// Hiding the memory clears its deletion time.
+		const wasMarkedDeleted = isMarkedDeleted(db, hidden.id);
 		const written = writeMemoryRevision(db, {
 			memoryId: hidden.id,
 			// As in deactivateLowSignalMemories, no old deletion time stays on a hidden memory.
@@ -124,7 +145,7 @@ function hideDuplicates(db: Database, planned: PlannedPair[]): PlannedPair["pair
 			now,
 		});
 		if (!written) continue;
-		hiddenHere.add(hidden.id);
+		if (!wasMarkedDeleted) readableUntilHiddenHere.add(hidden.id);
 		pairs.push(pair);
 	}
 	return pairs;
@@ -135,8 +156,9 @@ function hideDuplicates(db: Database, planned: PlannedPair[]): PlannedPair["pair
  * identical normalized titles created within a configurable time window.
  *
  * Keeps the higher-confidence member (ties: most recent). Does not delete
- * rows: it sets `active = 0` and clears any old deletion time. Skips a pair when
- * either memory was forgotten or changed after the pair was found.
+ * rows: it sets `active = 0` and clears any old deletion time. Hides nothing for a
+ * better memory that is marked deleted. Skips a pair when either memory was
+ * forgotten or changed after the pair was found.
  */
 export function dedupNearDuplicateMemories(
 	db: Database,
@@ -153,11 +175,11 @@ export function dedupNearDuplicateMemories(
 			`SELECT
 				a.id AS id_a, a.confidence AS conf_a, a.created_at AS created_a,
 				a.rev AS rev_a, a.updated_at AS updated_a, a.metadata_json AS metadata_a,
-				a.body_text AS body_a,
+				a.body_text AS body_a, a.deleted_at AS deleted_a,
 				a.title AS title,
 				b.id AS id_b, b.confidence AS conf_b, b.created_at AS created_b,
 				b.rev AS rev_b, b.updated_at AS updated_b, b.metadata_json AS metadata_b,
-				b.body_text AS body_b,
+				b.body_text AS body_b, b.deleted_at AS deleted_b,
 				b.title AS title_b
 			 FROM memory_items a
 			 JOIN memory_items b
@@ -178,7 +200,9 @@ export function dedupNearDuplicateMemories(
 		const planned = planPair(row);
 		if (!duplicates.has(planned.hidden.id)) duplicates.set(planned.hidden.id, planned);
 	}
-	const planned = [...duplicates.values()];
+	// Dropped only after each memory has its one reason to be hidden. Choosing another reason
+	// instead could hide a memory that would otherwise stay.
+	const planned = [...duplicates.values()].filter(({ kept }) => kept.deletedAt === null);
 
 	if (planned.length === 0 || opts.dryRun === true) {
 		const pairs = planned.map(({ pair }) => pair);

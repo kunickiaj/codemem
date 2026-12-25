@@ -66,7 +66,7 @@ const cleanups: Record<string, Cleanup> = {
 };
 
 /** Imports a memory that is active and has an old deletion time, as releases before 0.20 kept it. */
-function importWithOldDeletion(): number {
+function importWithOldDeletion(confidence = 0.2): number {
 	const now = new Date().toISOString();
 	const memory = {
 		id: 1,
@@ -74,7 +74,7 @@ function importWithOldDeletion(): number {
 		kind: "discovery",
 		title: "Maintenance",
 		body_text: LOW_SIGNAL,
-		confidence: 0.2,
+		confidence,
 		active: 1,
 		rev: 5,
 		actor_id: store.actorId,
@@ -380,4 +380,140 @@ it("lets no other process change a memory between the check and the write", () =
 	}
 	expect(attempt).toBeDefined();
 	expect(row(id)).toMatchObject({ active: 0 });
+});
+
+/** Packs leave out an active memory with any deletion time, even a blank one. */
+const markDeleted = setColumn("deleted_at", "2026-01-01T00:00:00.000Z");
+const deliverable = () =>
+	store.db
+		.prepare("SELECT id FROM memory_items WHERE active = 1 AND deleted_at IS NULL ORDER BY id")
+		.pluck()
+		.all();
+
+it("hides nothing for a better import that is marked deleted", () => {
+	importWithOldDeletion(0.99);
+	const readable = save("decision", "Maintenance", 0.2);
+	const before = stored();
+	const nothing = { checked: 1, deactivated: 0, skipped: 0, pairs: [] };
+
+	expect(dedupNearDuplicateMemories(store.db, { dryRun: true })).toEqual(nothing);
+	expect(dedupNearDuplicateMemories(store.db)).toEqual(nothing);
+
+	expect(stored()).toEqual(before);
+	expect(deliverable()).toEqual([readable]);
+});
+
+it("hides nothing for a better memory with a blank deletion time", () => {
+	const { id, betterId } = saveUnwanted("Release notes");
+	setColumn("deleted_at", "")(betterId);
+
+	const nothing = { checked: 1, deactivated: 0, skipped: 0, pairs: [] };
+
+	expect(dedupNearDuplicateMemories(store.db, { dryRun: true })).toEqual(nothing);
+	expect(dedupNearDuplicateMemories(store.db)).toEqual(nothing);
+
+	expect(deliverable()).toEqual([id]);
+});
+
+const markedChains = [
+	// The worst was to be hidden for the marked best one, and no other reason is chosen for it.
+	{ marked: "best", minutes: [2, 1, 0], hidden: {}, readable: ["middle", "worst"] },
+	{ marked: "best", minutes: [100, 50, 0], hidden: { worst: "middle" }, readable: ["middle"] },
+	{
+		marked: "middle",
+		minutes: [0, 1, 2],
+		hidden: { middle: "best" },
+		readable: ["best", "worst"],
+	},
+	// The best and the worst are too far apart to be a pair.
+	{
+		marked: "middle",
+		minutes: [100, 50, 0],
+		hidden: { middle: "best" },
+		readable: ["best", "worst"],
+	},
+] as const;
+
+it.each(markedChains)(
+	"hides memories only for readable ones when the $marked of three at $minutes is marked deleted",
+	({ marked, minutes, hidden, readable }) => {
+		const ids = saveChain([...minutes]);
+		markDeleted(ids[marked]);
+		const expected = Object.entries(hidden).map(([worse, better]) => ({
+			kept_id: ids[better as keyof typeof ids],
+			deactivated_id: ids[worse as keyof typeof ids],
+			title: "Release notes",
+		}));
+
+		const preview = dedupNearDuplicateMemories(store.db, { dryRun: true });
+		const result = dedupNearDuplicateMemories(store.db);
+
+		expect(result).toEqual(preview);
+		expect(result).toMatchObject({ deactivated: expected.length, skipped: 0 });
+		expect(new Set(result.pairs)).toEqual(new Set(expected));
+		expect(deliverable()).toEqual(readable.map((name) => ids[name]));
+	},
+);
+
+it("chooses no other better memory when the marked one changes while the cleanup runs", () => {
+	const { best, middle, worst } = saveChain([2, 1, 0]);
+	markDeleted(best);
+	let afterChange: unknown;
+
+	const result = cleanUpDuring(
+		() => dedupNearDuplicateMemories(store.db),
+		() => {
+			setColumn("body_text", "Edited.")(best);
+			afterChange = stored();
+		},
+	);
+
+	expect(result).toMatchObject({ deactivated: 0, skipped: 0, pairs: [] });
+	expect(deliverable()).toEqual([middle, worst].sort((a, b) => a - b));
+	// With nothing to hide, cleanup never takes the write lock, so the change never ran.
+	expect(afterChange).toBeUndefined();
+});
+
+it.each(["2026-01-01T00:00:00.000Z", ""])(
+	"skips a pair when the better memory got the deletion time '%s' while the cleanup ran",
+	(deletedAt) => {
+		const { id, betterId } = saveUnwanted("Release notes");
+
+		const result = cleanUpDuring(
+			() => dedupNearDuplicateMemories(store.db),
+			() => setColumn("deleted_at", deletedAt)(betterId),
+		);
+
+		expect(result).toEqual({ checked: 1, deactivated: 0, skipped: 1, pairs: [] });
+		expect(deliverable()).toEqual([id]);
+	},
+);
+
+it.each(Object.entries(chainOrders))(
+	"hides nothing for the middle of three marked deleted while the cleanup ran, with %s",
+	(_order, { minutes, checked }) => {
+		const { best, middle, worst } = saveChain(minutes);
+
+		const result = cleanUpDuring(
+			() => dedupNearDuplicateMemories(store.db),
+			() => markDeleted(middle),
+		);
+
+		// The middle one is still hidden for the best one, and is no reason to hide the worst.
+		const pairs = [{ kept_id: best, deactivated_id: middle, title: "Release notes" }];
+		expect(result).toEqual({ checked, deactivated: 1, skipped: 1, pairs });
+		expect(deliverable()).toEqual([best, worst]);
+	},
+);
+
+it("counts a pair with a better memory marked deleted toward the limit", () => {
+	const older = saveUnwanted("Older notes");
+	vi.setSystemTime(Date.now() + MINUTE);
+	const newer = saveUnwanted("Newer notes");
+	markDeleted(newer.betterId);
+
+	const result = dedupNearDuplicateMemories(store.db, { limit: 1 });
+
+	expect(result).toEqual({ checked: 1, deactivated: 0, skipped: 0, pairs: [] });
+	expect(deliverable()).toEqual([older.id, older.betterId, newer.id]);
 });

@@ -133,6 +133,12 @@ lower confidence, or the older one if their confidence is equal. Hidden memories
 stay in the database. Use `--window <ms>` to change the time limit, and `--dry-run`
 to preview the result without hiding any memories.
 
+An imported memory can be active and still be marked as deleted. The command never
+hides another memory because of such a memory, even when it has the higher confidence,
+and it does not look for another reason to hide that memory. It can still hide the
+marked memory when a better duplicate is not marked as deleted. Pairs left alone for
+this reason count toward `checked` and `--limit`, but not toward `skipped`.
+
 If either memory in a pair is forgotten or changed while the command runs, the
 command does not hide the duplicate. Run it again to check for remaining duplicates.
 With `--json`, `skipped` counts the memories that the command planned to hide but
