@@ -105,6 +105,7 @@ import {
 	createCoordinatorReciprocalApproval,
 	createProjectReaders,
 	DEFAULT_TIME_WINDOW_S,
+	type DeliveryDenial,
 	DeviceIdentityError,
 	decodeInviteForImport,
 	decodeInvitePayload,
@@ -125,7 +126,6 @@ import {
 	formatHostPort,
 	friendlyDeviceName,
 	getCoordinatorGroupPreference,
-	getEffectiveCachedScopeAuthorization,
 	getRecipientPolicyAuthorityState,
 	getSyncResetState,
 	type InboundScopeRejectionPeerSummary,
@@ -217,6 +217,7 @@ import {
 	refreshAuthorizedCoordinatorPeerTrust,
 	refreshConfiguredScopeMembershipCache,
 	refreshRequestedProjectSpaces,
+	refusals,
 	rejectInboundScopeFailures,
 	removePeerFromThisDevice,
 	renameRecipientPolicyTeam,
@@ -235,10 +236,11 @@ import {
 	SYNC_SCOPE_QUERY_PARAM,
 	SyncEntryTooLargeError,
 	schema,
-	scopeAuthorizationFailureReason,
+	scopeResetReason,
 	scopesWrittenByInboundOp,
 	serializeRecipientPolicyTeamMutation,
 	setPeerProjectFilterChecked,
+	spaceDecision,
 	summarizeInboundScopeRejections,
 	supportsSyncFeature,
 	TRANSFER_PAUSED_ERROR,
@@ -5643,6 +5645,9 @@ function pausedInboundBatch(
 	return null;
 }
 
+/** The apply skips a change in a Space this device left, so the batch is not refused for it. */
+const WRITTEN_TODAY: readonly DeliveryDenial[] = ["left_here"];
+
 // Default-lane batches omit body.scope_id; validate all signed operation scopes,
 // including filtered-out rows, before applying any batch, regardless of capability.
 function validateManagedScopes(
@@ -5651,25 +5656,18 @@ function validateManagedScopes(
 ): { scopeId: string; reason: SyncScopeResetReason } | null {
 	for (const scopeId of scopeIds) {
 		if (!scopeId || scopeId === LOCAL_DEFAULT_SCOPE_ID) continue;
-		const localAuthorization = getEffectiveCachedScopeAuthorization(context.db, {
-			deviceId: context.localDeviceId,
-			scopeId,
-			expectedPublicKey: context.localSigningPublicKey?.trim() ?? "",
-		});
-		// Local scopes never sync and unknown authorities fail closed. The helper never
-		// authorizes manual or invite scopes, so they get an unauthorized scope's answer.
-		const authority = localAuthorization.scope?.authority_type;
-		if (authority === "local") continue;
-		if (!authority || !["coordinator", "manual", "invite"].includes(authority))
+		const localKey = { expectedPublicKey: context.localSigningPublicKey?.trim() ?? "" };
+		const local = { deviceId: context.localDeviceId, scopeId, key: localKey };
+		const localDenials = refusals(spaceDecision(context.db, local), WRITTEN_TODAY);
+		// Local scopes never sync, and the apply has its own rule for them.
+		if (localDenials.includes("kept_local")) continue;
+		if (localDenials.includes("space_unknown") || localDenials.includes("unknown_authority"))
 			return { scopeId, reason: "missing_scope" };
-		const localReason = scopeAuthorizationFailureReason(localAuthorization);
+		const localReason = scopeResetReason(localDenials);
 		if (localReason) return { scopeId, reason: localReason };
-		const peerAuthorization = getEffectiveCachedScopeAuthorization(context.db, {
-			deviceId: context.peerDeviceId,
-			scopeId,
-			expectedPublicKey: context.authenticatedPeerSigningKey.trim(),
-		});
-		const peerReason = scopeAuthorizationFailureReason(peerAuthorization);
+		const peerKey = { expectedPublicKey: context.authenticatedPeerSigningKey.trim() };
+		const peer = { deviceId: context.peerDeviceId, scopeId, key: peerKey };
+		const peerReason = scopeResetReason(refusals(spaceDecision(context.db, peer), WRITTEN_TODAY));
 		if (peerReason) return { scopeId, reason: peerReason };
 	}
 	return null;

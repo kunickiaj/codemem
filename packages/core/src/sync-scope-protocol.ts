@@ -1,12 +1,9 @@
 import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { Database } from "./db.js";
-import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
+import { type DeliveryDenial, refusals, spaceDecision } from "./delivery-decision.js";
 import * as schema from "./schema.js";
-import {
-	type CachedScopeAuthorization,
-	getEffectiveCachedScopeAuthorization,
-} from "./scope-membership-cache.js";
+import type { CachedScopeAuthorization } from "./scope-membership-cache-read.js";
 import type { SyncCapability } from "./sync-capability.js";
 import {
 	DEFAULT_SYNC_SCOPE_ID,
@@ -14,7 +11,6 @@ import {
 	getSyncResetState,
 	SCOPED_NULL_BASELINE_BOOTSTRAP_CURSOR_MARKER,
 } from "./sync-replication.js";
-import { transitionedTransferAllowed } from "./transitioned-transfer-window.js";
 
 export const SYNC_SCOPE_QUERY_PARAM = "scope_id";
 
@@ -109,36 +105,35 @@ export function parseSyncScopeRequest(
 		return { ok: false, reason: "missing_scope" };
 	}
 
-	const localAuthorization = getEffectiveCachedScopeAuthorization(db, {
+	const local = spaceDecision(db, {
 		deviceId: localDeviceId,
 		scopeId,
-		expectedPublicKey: context.localSigningPublicKey ?? "",
+		key: { expectedPublicKey: scopeSigningKey(context.localSigningPublicKey) },
 	});
-	const localErrorReason = scopeAuthorizationFailureReason(localAuthorization);
-	if (localErrorReason) {
-		return { ok: false, reason: localErrorReason };
-	}
-	// This device left that Project locally; answer as for a scope it doesn't share.
-	if (isProjectScopeWithdrawn(db, scopeId)) return { ok: false, reason: "missing_scope" };
+	const localReason = scopeResetReason(refusals(local, SERVED_TODAY));
+	if (localReason) return { ok: false, reason: localReason };
 
-	const authorization = getEffectiveCachedScopeAuthorization(db, {
+	const peer = spaceDecision(db, {
 		deviceId: peerDeviceId,
 		scopeId,
-		expectedPublicKey: context.authenticatedPeerSigningKey ?? "",
+		key: { expectedPublicKey: scopeSigningKey(context.authenticatedPeerSigningKey) },
 	});
-	const errorReason = scopeAuthorizationFailureReason(authorization);
-	if (errorReason) {
-		return { ok: false, reason: errorReason };
-	}
-	if (
-		!transitionedTransferAllowed(db, scopeId, {
-			deviceId: peerDeviceId,
-			expectedPublicKey: context.authenticatedPeerSigningKey ?? "",
-		})
-	)
-		return { ok: false, reason: "transfer_paused" };
+	const peerReason = scopeResetReason(refusals(peer, SERVED_TODAY));
+	if (peerReason) return { ok: false, reason: peerReason };
+	if (peer.answer === "unavailable") return { ok: false, reason: "transfer_paused" };
 
 	return { ok: true, mode: "scoped", scope_id: scopeId };
+}
+
+/** Peers may read a Space whose kind of manager this version does not know. */
+const SERVED_TODAY: readonly DeliveryDenial[] = ["unknown_authority"];
+
+/** The reset reason for a gate's refusals, or null when it has none. The first one decides. */
+export function scopeResetReason(denials: readonly DeliveryDenial[]): SyncScopeResetReason | null {
+	const [denial] = denials;
+	if (!denial) return null;
+	if (denial === "older_epoch") return "stale_epoch";
+	return denial === "revoked" || denial === "space_inactive" ? "scope_inactive" : "missing_scope";
 }
 
 /**
@@ -296,41 +291,25 @@ function listAuthorizedScopeMembershipsForPeer(
 
 	const entries: Omit<AuthorizedScopeEntry, "sync_reset">[] = [];
 	for (const local of localMemberships) {
-		// A Project this device left locally is not advertised.
-		if (
-			!local.scope_id ||
-			local.scope_id === DEFAULT_SYNC_SCOPE_ID ||
-			isProjectScopeWithdrawn(db, local.scope_id)
-		) {
-			continue;
-		}
-		const localAuth = getEffectiveCachedScopeAuthorization(db, {
-			deviceId: localDeviceId,
-			scopeId: local.scope_id,
-			expectedPublicKey: scopeSigningKey(options.localSigningPublicKey),
-		});
-		if (!localAuth.authorized || localAuth.scope?.authority_type === "local") continue;
+		const scopeId = local.scope_id;
+		if (!scopeId || scopeId === DEFAULT_SYNC_SCOPE_ID) continue;
+		// This decision also refuses a Space this device left, so it is not advertised.
+		const localKey = { expectedPublicKey: scopeSigningKey(options.localSigningPublicKey) };
+		const localAnswer = spaceDecision(db, { deviceId: localDeviceId, scopeId, key: localKey });
+		if (refusals(localAnswer, SERVED_TODAY).length > 0) continue;
 
-		// Peer must also be an active member of the same scope, at the same
-		// or higher membership_epoch as the local row, before we advertise.
-		const peer = {
-			deviceId: peerDeviceId,
-			expectedPublicKey: scopeSigningKey(options.authenticatedPeerSigningKey),
-		};
-		const peerAuth = getEffectiveCachedScopeAuthorization(db, { ...peer, scopeId: local.scope_id });
-		if (
-			!peerAuth.authorized ||
-			!peerAuth.scope ||
-			peerAuth.scope.status !== "active" ||
-			!transitionedTransferAllowed(db, local.scope_id, peer)
-		)
+		const peerKey = { expectedPublicKey: scopeSigningKey(options.authenticatedPeerSigningKey) };
+		const peerAnswer = spaceDecision(db, { deviceId: peerDeviceId, scopeId, key: peerKey });
+		if (peerAnswer.answer === "unavailable" || refusals(peerAnswer, SERVED_TODAY).length > 0)
 			continue;
+		const scope = peerAnswer.space;
+		if (!scope) continue;
 
 		entries.push({
-			scope_id: local.scope_id,
-			label: peerAuth.scope.label,
-			authority_type: peerAuth.scope.authority_type,
-			membership_epoch: Number(peerAuth.scope.membership_epoch ?? local.membership_epoch ?? 0),
+			scope_id: scopeId,
+			label: scope.label,
+			authority_type: scope.authority_type,
+			membership_epoch: Number(scope.membership_epoch ?? local.membership_epoch ?? 0),
 		});
 	}
 

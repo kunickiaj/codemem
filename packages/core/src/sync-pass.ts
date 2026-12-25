@@ -11,6 +11,7 @@ import { drizzle } from "drizzle-orm/better-sqlite3";
 import { MAX_PEER_ADDRESSES, mergeAddresses } from "./address-utils.js";
 import type { Database } from "./db.js";
 import { ensureAdditiveSchemaCompatibility, ensureSyncAttemptTransportColumn } from "./db.js";
+import { type DeliveryDenial, refusals, spaceDecision } from "./delivery-decision.js";
 import type { HeldPullWaits, PullStream } from "./held-pull-waits.js";
 import {
 	captureLegacySourceAdmission,
@@ -32,12 +33,7 @@ import type { RelayFailureReason } from "./relay-failure-reason.js";
 import { isStableReleaseVersion } from "./release-discovery.js";
 import { runReplicationBackfillSlice } from "./replication-backfill.js";
 import * as schema from "./schema.js";
-import { isScopeDeviceAdmissionRefused } from "./scope-device-admission.js";
-import {
-	getEffectiveCachedScopeAuthorization,
-	pinnedKeyBinding,
-	scopeAuthorityAllowsPeers,
-} from "./scope-membership-cache-read.js";
+import { type PinnedKeyBinding, pinnedKeyBinding } from "./scope-membership-cache-read.js";
 import type { SecretScanner } from "./secret-scanner.js";
 import { clearSnapshotResume, readSnapshotResume, saveSnapshotResume } from "./snapshot-resume.js";
 import { buildDirectPeerAuthHeaders } from "./sync-auth.js";
@@ -103,7 +99,8 @@ import {
 } from "./sync-replication.js";
 import {
 	isTransferPausedReply,
-	scopeAuthorizationFailureReason,
+	type SyncScopeResetReason,
+	scopeResetReason,
 	TRANSFER_PAUSED_ERROR,
 	TRANSFER_PAUSED_STATUS,
 } from "./sync-scope-protocol.js";
@@ -863,55 +860,43 @@ function scopedSnapshotAccessFailure(
 	db: Database,
 	options: ScopedSnapshotAccess,
 ): SyncResetRequired["reason"] | null {
-	const scope = db
-		.prepare(
-			`SELECT authority_type, status, membership_epoch
-			   FROM replication_scopes
-			  WHERE scope_id = ?`,
-		)
-		.get(options.scopeId) as
-		| { authority_type: string | null; status: string | null; membership_epoch: number | null }
-		| undefined;
-	if (!scope) return "missing_scope";
-	if (scope.status !== "active") return "scope_inactive";
-	if (scope.authority_type === "local") return "missing_scope";
-	if (!scopeAuthorityAllowsPeers(scope.authority_type)) return "missing_scope";
-
-	const requiredEpoch = Number(scope.membership_epoch ?? 0);
-	for (const deviceId of [options.localDeviceId, options.peerDeviceId]) {
-		// A local denial holds even while the cached membership still reads active.
-		if (isScopeDeviceAdmissionRefused(db, { scopeId: options.scopeId, deviceId }))
-			return "missing_scope";
-		const membership = db
-			.prepare(
-				`SELECT status, membership_epoch
-				   FROM scope_memberships
-				  WHERE scope_id = ? AND device_id = ?`,
-			)
-			.get(options.scopeId, deviceId) as
-			| { status: string | null; membership_epoch: number | null }
-			| undefined;
-		if (!membership) return "missing_scope";
-		if (membership.status !== "active") return "scope_inactive";
-		if (Number(membership.membership_epoch ?? 0) < requiredEpoch) return "stale_epoch";
-	}
-
-	return servingPeerSnapshotFailure(db, options);
-}
-
-/**
- * The serving peer must still be paired as when the exchange was admitted, and
- * hold a retained proof for its pinned key, as a peer pushing to this device does.
- */
-function servingPeerSnapshotFailure(
-	db: Database,
-	options: ScopedSnapshotAccess,
-): SyncResetRequired["reason"] | null {
+	const { scopeId, localDeviceId, peerDeviceId } = options;
 	const pin = db
 		.prepare("SELECT pinned_fingerprint, public_key FROM sync_peers WHERE peer_device_id = ?")
-		.get(options.peerDeviceId) as
-		| { pinned_fingerprint: string | null; public_key: string | null }
-		| undefined;
+		.get(peerDeviceId) as PeerPin | undefined;
+	const local = spaceDecision(db, { deviceId: localDeviceId, scopeId, key: NO_KEY });
+	// This device may ask with no proof of its own membership. The serving peer decides then.
+	const localFailure = snapshotFailure(refusals(local, ["unproven", ...PULLED_TODAY]));
+	if (localFailure) return localFailure;
+	const key = pinnedKeyBinding(pin) ?? NO_KEY;
+	const peer = spaceDecision(db, { deviceId: peerDeviceId, scopeId, key });
+	return snapshotFailure(refusals(peer, PULLED_TODAY)) ?? servingPairingFailure(db, options, pin);
+}
+
+type PeerPin = { pinned_fingerprint: string | null; public_key: string | null };
+
+/** A key no proof names. */
+const NO_KEY: PinnedKeyBinding = { expectedPublicKey: "" };
+
+/**
+ * A pull accepts a Space whose kind of manager this version does not know. A Space this device
+ * left is skipped before a pull starts, and refused again when a snapshot is applied.
+ */
+const PULLED_TODAY: readonly DeliveryDenial[] = ["unknown_authority", "left_here"];
+
+/** What is wrong with the Space itself is named before any membership reason. */
+function snapshotFailure(denials: readonly DeliveryDenial[]): SyncScopeResetReason | null {
+	if (denials.includes("space_inactive")) return "scope_inactive";
+	if (denials.includes("space_unknown") || denials.includes("unmanaged")) return "missing_scope";
+	return scopeResetReason(denials);
+}
+
+/** The serving peer must still be paired as when the exchange was admitted. */
+function servingPairingFailure(
+	db: Database,
+	options: ScopedSnapshotAccess,
+	pin: PeerPin | undefined,
+): SyncResetRequired["reason"] | null {
 	if (!pin) return "missing_scope";
 	if (
 		options.pinnedFingerprint !== undefined &&
@@ -920,14 +905,7 @@ function servingPeerSnapshotFailure(
 		return "missing_scope";
 	if (pairingInstanceChanged(db, options.peerDeviceId, options.pairingInstanceId))
 		return "missing_scope";
-	const binding = pinnedKeyBinding(pin);
-	if (!binding) return "missing_scope";
-	const authorization = getEffectiveCachedScopeAuthorization(db, {
-		deviceId: options.peerDeviceId,
-		scopeId: options.scopeId,
-		...binding,
-	});
-	return scopeAuthorizationFailureReason(authorization);
+	return pinnedKeyBinding(pin) ? null : "missing_scope";
 }
 
 function scopedSnapshotAccessDeniedResult(
@@ -2927,6 +2905,12 @@ function retractedScope(op: ReplicationOp): string | null {
 }
 
 /**
+ * A push accepts a Space whose kind of manager this version does not know. Content in a Space
+ * this device left is dropped from the batch, and a move out of one still tells the peer.
+ */
+const PUSHED_TODAY: readonly DeliveryDenial[] = ["unknown_authority", "left_here"];
+
+/**
  * Throws when a batch may no longer be sent. The peer's pin must still exist
  * and pin the same key, and the effective authorization the serving routes
  * use, with retained proofs and deny overlays, must still allow every carried
@@ -2954,12 +2938,8 @@ function requirePeerStillAuthorized(context: SyncExchangeContext, ops: Replicati
 	]);
 	if (localScopeIds.size === 0) return;
 	for (const scopeId of scopeIds) {
-		const authorization = getEffectiveCachedScopeAuthorization(context.db, {
-			deviceId: context.peerDeviceId,
-			scopeId,
-			...binding,
-		});
-		if (scopeAuthorizationFailureReason(authorization))
+		const peer = { deviceId: context.peerDeviceId, scopeId, key: binding };
+		if (refusals(spaceDecision(context.db, peer), PUSHED_TODAY).length > 0)
 			throw new Error("peer access ended during push");
 	}
 	const localPublicKey = context.db
@@ -2968,12 +2948,9 @@ function requirePeerStillAuthorized(context: SyncExchangeContext, ops: Replicati
 		.get(context.deviceId) as string | null | undefined;
 	for (const scopeId of localScopeIds) {
 		// An absent key must not match any proof, so it is passed as an empty key.
-		const localAuthorization = getEffectiveCachedScopeAuthorization(context.db, {
-			deviceId: context.deviceId,
-			scopeId,
-			expectedPublicKey: localPublicKey ?? "",
-		});
-		if (scopeAuthorizationFailureReason(localAuthorization))
+		const key = { expectedPublicKey: localPublicKey ?? "" };
+		const local = { deviceId: context.deviceId, scopeId, key };
+		if (refusals(spaceDecision(context.db, local), PUSHED_TODAY).length > 0)
 			throw new Error("this device's access ended during push");
 	}
 	// A retraction changes the peer's copies, so every scope an op touches waits

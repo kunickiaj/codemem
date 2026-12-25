@@ -14,8 +14,8 @@ import type { ReplicationOp } from "./types.js";
 
 /** Every Space whose authorization the sync code checked, in order. */
 const authorizationChecks = vi.hoisted(() => ({ scopes: [] as string[] }));
-vi.mock("./scope-membership-cache.js", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("./scope-membership-cache.js")>();
+vi.mock("./scope-membership-cache-read.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("./scope-membership-cache-read.js")>();
 	return {
 		...actual,
 		getEffectiveCachedScopeAuthorization: (

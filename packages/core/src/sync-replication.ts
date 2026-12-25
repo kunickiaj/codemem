@@ -14,6 +14,7 @@ import { and, desc, eq, gt, isNotNull, isNull, like, notInArray, or, sql } from 
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { Database } from "./db.js";
 import { fromJson, fromJsonStrict, toJson, toJsonNullable } from "./db.js";
+import { refusals, spaceDecision } from "./delivery-decision.js";
 import { accountCaptureWrite } from "./learning-capture.js";
 import { belongsInLegacyReview, type LegacyReviewRow } from "./legacy-memory-scope.js";
 import {
@@ -108,7 +109,6 @@ import {
 } from "./scope-device-admission.js";
 import {
 	getCachedScopeAuthorization,
-	getEffectiveCachedScopeAuthorization,
 	getPeerCachedScopeAuthorization,
 	type PinnedKeyBinding,
 	pinnedKeyBinding,
@@ -7518,16 +7518,14 @@ function inboundSenderScopeFailure(
 ): InboundScopeRejectionReason | null {
 	if (scopeId === DEFAULT_SYNC_SCOPE_ID) return null;
 	if (!scopeId) return "missing_scope";
-	const authorization = getEffectiveCachedScopeAuthorization(db, {
-		deviceId: sender.deviceId,
-		scopeId,
-		...sender.binding,
-	});
-	const authority = authorization.scope?.authority_type;
-	if (authority === "local") return null;
-	// Unknown authorities fail closed, as the serving routes treat them.
-	if (authority && !["coordinator", "manual", "invite"].includes(authority)) return "missing_scope";
-	return authorizationFailureReason(authorization, "sender_not_member");
+	const { deviceId, binding: key } = sender;
+	// The apply skips an op in a Space this device left before it writes anything.
+	const denials = refusals(spaceDecision(db, { deviceId, scopeId, key }), ["left_here"]);
+	const [denial] = denials;
+	if (!denial || denial === "kept_local") return null;
+	if (denials.includes("unknown_authority")) return "missing_scope";
+	const outdated = ["revoked", "older_epoch", "space_inactive"].includes(denial);
+	return outdated || denials.includes("space_unknown") ? "stale_epoch" : "sender_not_member";
 }
 
 /**

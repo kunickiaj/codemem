@@ -246,5 +246,6 @@ it("checks a pushed batch's transitioned scope a fixed number of times, not once
 	});
 
 	expect(result.rejected).toBe(0);
-	expect(admissionChecks.count).toBeLessThanOrEqual(6);
+	// The shared decision looks at the window once more than the gate did by itself.
+	expect(admissionChecks.count).toBeLessThanOrEqual(7);
 });

@@ -514,6 +514,8 @@ export {
 	hasPendingDedupKeyBackfill,
 	runDedupKeyBackfillPass,
 } from "./dedup-key-backfill.js";
+export type { DeliveryDenial } from "./delivery-decision.js";
+export { refusals, spaceDecision } from "./delivery-decision.js";
 export { readDeviceStorageShape } from "./device-database-open.js";
 export type {
 	DeviceIdentityBindingActionV1,
@@ -1947,7 +1949,7 @@ export {
 	PEER_FACING_SCOPE_REFUSAL,
 	parseSyncScopeRequest,
 	SYNC_SCOPE_QUERY_PARAM,
-	scopeAuthorizationFailureReason,
+	scopeResetReason,
 	syncScopeResetRequiredPayload,
 	TRANSFER_PAUSED_ERROR,
 	TRANSFER_PAUSED_STATUS,

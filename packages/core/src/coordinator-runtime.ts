@@ -32,6 +32,12 @@ import {
 	readCoordinatorSyncConfig,
 } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
+import {
+	type DeliveryDecision,
+	type DeliveryDenial,
+	refusals,
+	spaceDecision,
+} from "./delivery-decision.js";
 import { removeRevokedPeers } from "./device-retirement.js";
 import { retainRetirementPeerTrust } from "./memory-retirement-trust.js";
 import { removePairingState } from "./pairing-removal.js";
@@ -40,7 +46,7 @@ import {
 	readPeerRemovalCheckState,
 	storeAppliedRemovalSeq,
 } from "./peer-removal-check-state.js";
-import { getEffectiveCachedScopeAuthorization } from "./scope-membership-cache.js";
+import { DEFAULT_SCOPE_MEMBERSHIP_CACHE_MAX_AGE_MS } from "./scope-membership-cache-read.js";
 import type { MemoryStore } from "./store.js";
 import { buildAuthHeaders } from "./sync-auth.js";
 import { LOCAL_SYNC_CAPABILITY, LOCAL_SYNC_FEATURES, type SyncFeature } from "./sync-capability.js";
@@ -562,6 +568,9 @@ export interface SharedManagedScopesQuery {
 	readonly kinds?: readonly string[];
 }
 
+/** Relay picks a path between two devices. The gates behind it refuse a Space this device left. */
+const RELAYED_TODAY: readonly DeliveryDenial[] = ["left_here"];
+
 /**
  * Every active managed Space that both devices share under one coordinator,
  * with fresh cached authorization for both keys, ordered by scope ID.
@@ -610,26 +619,14 @@ export function sharedManagedScopes(
 		) {
 			continue;
 		}
-		const authority = { coordinatorId, groupId };
-		const localAuthorization = getEffectiveCachedScopeAuthorization(db, {
-			deviceId: localDeviceId,
-			scopeId,
-			authority,
-			expectedPublicKey: localPublicKey ?? "",
-		});
-		const peerAuthorization = getEffectiveCachedScopeAuthorization(db, {
-			deviceId: peerDeviceId,
-			scopeId,
-			authority,
-			expectedPublicKey: peerPublicKey,
-		});
-		if (!localAuthorization.authorized || !peerAuthorization.authorized) continue;
-		const current = relayScopeCurrent(db, scopeId, {
-			local: localAuthorization,
-			peer: peerAuthorization,
-			peerDeviceId,
-			peerPublicKey,
-		});
+		const space = { scopeId, authority: { coordinatorId, groupId } };
+		const localKey = { expectedPublicKey: localPublicKey ?? "" };
+		const local = spaceDecision(db, { ...space, deviceId: localDeviceId, key: localKey });
+		if (refusals(local, RELAYED_TODAY).length > 0) continue;
+		const peerKey = { expectedPublicKey: peerPublicKey };
+		const peer = spaceDecision(db, { ...space, deviceId: peerDeviceId, key: peerKey });
+		if (refusals(peer, RELAYED_TODAY).length > 0) continue;
+		const current = relayScopeCurrent(db, scopeId, { local, peer, peerDeviceId, peerPublicKey });
 		if (current) scopes.push({ scopeId, groupId });
 		else indeterminate = true;
 	}
@@ -646,18 +643,24 @@ function relayScopeCurrent(
 	db: Database,
 	scopeId: string,
 	input: {
-		local: ReturnType<typeof getEffectiveCachedScopeAuthorization>;
-		peer: ReturnType<typeof getEffectiveCachedScopeAuthorization>;
+		local: DeliveryDecision;
+		peer: DeliveryDecision;
 		peerDeviceId: string;
 		peerPublicKey: string;
 	},
 ): boolean {
-	if (isTransitionedScope(db, input.local.scope))
+	if (isTransitionedScope(db, input.local.space))
 		return transitionedTransferAllowed(db, scopeId, {
 			deviceId: input.peerDeviceId,
 			expectedPublicKey: input.peerPublicKey,
 		});
-	return input.local.freshness === "fresh" && input.peer.freshness === "fresh";
+	return recentlyConfirmed(input.local) && recentlyConfirmed(input.peer);
+}
+
+/** A failed refresh leaves no confirmation time, so it is never recent. */
+function recentlyConfirmed({ confirmedAt }: DeliveryDecision): boolean {
+	if (!confirmedAt) return false;
+	return Date.now() - Date.parse(confirmedAt) <= DEFAULT_SCOPE_MEMBERSHIP_CACHE_MAX_AGE_MS;
 }
 
 function sharedManagedScopeState(
