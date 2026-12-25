@@ -1,7 +1,7 @@
 import type { Database } from "./db.js";
 import { EXACT_PROJECT_SHARES_PAUSED } from "./project-share-policy.js";
 import { approvedRemoteForm } from "./project-space-filing.js";
-import { reviewedRecipientKeys } from "./recipient-policy-migration.js";
+import { reviewedRecipientKeys } from "./recipient-policy-identifiers.js";
 import { directProjectRecipientKey } from "./recipient-policy-onboarding.js";
 import {
 	canonicalRepositoryProjectIdentity,

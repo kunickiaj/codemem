@@ -116,6 +116,26 @@ export function legacyRecipientPolicyDigest(prefix: string, value: unknown): str
 }
 
 /**
+ * The keys that earlier releases put on the row of a person added by a saved review.
+ * Stored rows carry them, so neither form may change.
+ */
+export function reviewedRecipientKeys(
+	projectId: string,
+	identityId: string,
+	reviewFingerprint: string,
+): string[] {
+	const identity = [projectId, "identity", identityId];
+	return [
+		legacyRecipientPolicyDigest("recipient-policy-project-recipient-idempotency-v2", {
+			identity,
+			provenance: "review_resolution",
+			sourceFingerprint: reviewFingerprint,
+		}),
+		legacyRecipientPolicyDigest("recipient-policy-project-recipient-idempotency-v1", identity),
+	];
+}
+
+/**
  * Decision and membership provenances owned by the invite flows. Activation
  * deliberately preserves these rows and readiness must tolerate them; every
  * layer that classifies invite ownership must use this single set —
