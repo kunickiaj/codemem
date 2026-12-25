@@ -1180,6 +1180,31 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 			`);
 		},
 	},
+	{
+		id: 37,
+		name: "memory_copy_placements",
+		up(db) {
+			// Which stay in its Space each stored copy belongs to (memory-placement.ts). It starts
+			// empty: nothing already stored, such as a value in a memory's metadata, proves one.
+			//
+			// An ID holds for one copy in one Space, so it goes with the copy and with the Space.
+			ensureMemoryCopyProvenanceSchema(db);
+			db.exec(`
+				CREATE TABLE memory_copy_placements (
+					copy_id TEXT PRIMARY KEY NOT NULL,
+					placement_id TEXT NOT NULL
+				) STRICT;
+				CREATE TRIGGER memory_copy_placements_forget AFTER DELETE ON memory_copy_identities
+				BEGIN DELETE FROM memory_copy_placements WHERE copy_id = OLD.copy_id; END;
+				CREATE TRIGGER memory_copy_placements_end AFTER UPDATE OF scope_id ON memory_items
+				WHEN NEW.scope_id IS NOT OLD.scope_id
+				BEGIN
+					DELETE FROM memory_copy_placements WHERE copy_id =
+						(SELECT copy_id FROM memory_copy_identities WHERE memory_id = NEW.id);
+				END;
+			`);
+		},
+	},
 ];
 
 /** The metadata keys under which releases before step 35 noted a move made on this device. */

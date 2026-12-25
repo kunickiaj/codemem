@@ -1,5 +1,8 @@
-/** Removes what schema steps 35 and 36 add. The caller drops the steps from the ledger. */
+/** Removes what schema steps 35 to 37 add. The caller drops the steps from the ledger. */
 export const rewindCopyWrites = `
+	DROP TRIGGER memory_copy_placements_end;
+	DROP TRIGGER memory_copy_placements_forget;
+	DROP TABLE memory_copy_placements;
 	DROP TRIGGER memory_number_removed;
 	DROP TABLE memory_highest_removed;
 	DROP TRIGGER memory_copy_revision_changed;
