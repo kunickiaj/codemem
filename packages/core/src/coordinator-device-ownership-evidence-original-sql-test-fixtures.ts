@@ -7,7 +7,8 @@
  * coordinator-device-ownership-evidence.ts. Only the class was renamed; its imports of
  * those statements now resolve to the copies above it. Everything else it imports is
  * unchanged since that commit. Do not edit the copy to follow later changes; delete this
- * file with coordinator-device-ownership-evidence-equivalence.test.ts.
+ * file with its last users, coordinator-device-ownership-evidence-snapshot.test.ts and
+ * coordinator-device-ownership-evidence-query-plan.test.ts.
  */
 import {
 	CONTROLLER_HISTORY_CTE,
