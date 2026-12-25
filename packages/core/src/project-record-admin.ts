@@ -27,6 +27,7 @@ import {
 	projectRecordReviewDigest,
 } from "./project-record-review.js";
 import { approvedRemoteForm } from "./project-space-filing.js";
+import { isReservedSpaceId } from "./reserved-space-ids.js";
 
 export interface ProjectRecordAdminTarget {
 	remoteUrl: string;
@@ -83,7 +84,9 @@ export async function readProjectRecordEvidence(
 		projectName,
 	});
 	const scopes = await coordinatorListScopesAction({ ...target, includeInactive: true });
-	if (proposal.scopeId && !scopes.some((scope) => scope.scope_id === proposal.scopeId))
+	// An older coordinator may list a Space with a reserved ID, which no Project may enter.
+	const usable = scopes.filter((scope) => !isReservedSpaceId(scope.scope_id));
+	if (proposal.scopeId && !usable.some((scope) => scope.scope_id === proposal.scopeId))
 		throw new Error("project_space_scope_not_found");
 	const current = records.find((record) => record.project_name === projectName);
 	const affected = [...new Set([current?.scope_id, proposal.scopeId])].filter(
@@ -97,7 +100,7 @@ export async function readProjectRecordEvidence(
 	const listed = new Set(scopes.map((scope) => scope.scope_id));
 	const extras = proposal.extraSourceScopeIds ?? [];
 	const active = new Set(
-		scopes.filter((scope) => scope.status === "active").map((scope) => scope.scope_id),
+		usable.filter((scope) => scope.status === "active").map((scope) => scope.scope_id),
 	);
 	const unknown = extras.find((scopeId) => !active.has(scopeId));
 	if (unknown) throw new ProjectSpaceNotFoundError(unknown);

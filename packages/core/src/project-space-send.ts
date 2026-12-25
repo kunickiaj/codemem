@@ -52,6 +52,8 @@ export interface ProjectSpaceRules {
 	 * record names a Space no coordinator may manage.
 	 */
 	recordFor(project: string): CachedProjectSpace | null;
+	/** Whether some group's record names a Space no coordinator may manage. */
+	recordNamesReservedSpace(project: string): boolean;
 	/** Whether any group ever recorded this Project, as far as this device read. */
 	everRecorded(project: string): boolean;
 }
@@ -122,6 +124,9 @@ export function readProjectSpaceRules(
 			const [record] = found;
 			if (!record || new Set(found.map(({ scopeId }) => scopeId)).size !== 1) return null;
 			return isReservedSpaceId(record.scopeId) ? null : record;
+		},
+		recordNamesReservedSpace(project) {
+			return groups.some((records) => isReservedSpaceId(records.get(project)?.scopeId ?? ""));
 		},
 		everRecorded(project) {
 			everRecorded ??= new Set(

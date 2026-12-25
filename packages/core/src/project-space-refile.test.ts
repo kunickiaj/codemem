@@ -337,15 +337,43 @@ describe("memories shared before Spaces", () => {
 describe("a record that names the review Space, which no coordinator manages", () => {
 	const REVIEW = "legacy-shared-review";
 
-	it("files none of this device's memories into the review", async () => {
+	it("moves none of this device's memories until an admin records a real Space", async () => {
 		memory("own-in-a", { scope: SPACE_A, chosen: true });
 		memory("own-local-only", { scope: "local-default", chosen: true });
+		const before = scopes();
 		await recordProjects({ garden: REVIEW }, [moved(2, SPACE_A, REVIEW)]);
 
+		expect(applyProjectSpaceRefiles(db)).toEqual([]);
+		expect(scopes()).toEqual(before);
+		expect(ops()).toEqual([]);
+
+		await recordProjects({ garden: SPACE_B }, [moved(3, REVIEW, SPACE_B)]);
 		applyProjectSpaceRefiles(db);
 
-		// The Project left Space A, and no other Space on this device has a record for it.
-		expect(scopes()).toEqual({ "own-in-a": "local-default", "own-local-only": "local-default" });
+		expect(scopes()).toEqual({ "own-in-a": SPACE_B, "own-local-only": SPACE_B });
+	});
+
+	it("brings them back to Local only when an admin deletes the record", async () => {
+		memory("own-in-a", { scope: SPACE_A, chosen: true });
+		await recordProjects({ garden: REVIEW }, [moved(2, SPACE_A, REVIEW)]);
+		applyProjectSpaceRefiles(db);
+
+		await recordProjects({}, [moved(3, REVIEW, null)]);
+		applyProjectSpaceRefiles(db);
+
+		expect(scopes()).toEqual({ "own-in-a": "local-default" });
+	});
+
+	it("leaves a memory in a Space this device left when only the record's remotes change", async () => {
+		// Nothing shows how this older memory's Project was named, so no record files it.
+		memory("own-in-a", { scope: SPACE_A });
+		db.prepare("DELETE FROM scope_memberships WHERE scope_id = ?").run(SPACE_A);
+		await recordProjects({ garden: REVIEW }, [moved(2, REVIEW, REVIEW)]);
+
+		expect(applyProjectSpaceRefiles(db)).toEqual([]);
+
+		expect(scopes()).toEqual({ "own-in-a": SPACE_A });
+		expect(ops()).toEqual([]);
 	});
 
 	it("names no reserved Space as one a record change must notify", () => {

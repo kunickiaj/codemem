@@ -178,6 +178,9 @@ export function ownMemoryCoordinatorSpaces(
 function refileProject(db: Database, rules: ProjectSpaceRules, project: string, now: string) {
 	const deviceId = rules.localDeviceId;
 	if (!deviceId) throw new Error("local_device_id_required");
+	// Such a record says neither where the Project belongs nor that it was withdrawn. The memories
+	// stay where they are, unsent, and the change that repairs the record moves them.
+	if (rules.recordNamesReservedSpace(project)) return [];
 	const record = rules.recordFor(project);
 	const moved: number[] = [];
 	for (const row of ownMemories(db, rules, project, deviceId)) {

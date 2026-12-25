@@ -211,6 +211,76 @@ describe("writing a first record of memories already in a Space", () => {
 	});
 });
 
+describe("a record an older coordinator put in a Space with a reserved ID", () => {
+	const REVIEW = "legacy-shared-review";
+	const LOCAL_ONLY = "local-default";
+
+	/** Both reserved IDs name active Spaces, and this device holds a garden memory in each. */
+	beforeEach(async () => {
+		await store.setProjectSpace({ ...garden("space-a"), groupId: GROUP, effectId: "first" });
+		await enroll("orchard", [PROJECT_SPACE_RECORDS_FEATURE], ["space-a"]);
+		store.db.pragma("foreign_keys = OFF");
+		for (const table of ["coordinator_scopes", "coordinator_scope_memberships"])
+			store.db.prepare(`UPDATE ${table} SET scope_id = ? WHERE scope_id = 'space-a'`).run(REVIEW);
+		store.db.prepare("UPDATE coordinator_project_spaces SET scope_id = ?").run(REVIEW);
+		await store.createScope({ scopeId: "old-local", label: "Local", groupId: GROUP });
+		await enroll("meadow", [PROJECT_SPACE_RECORDS_FEATURE], ["old-local"]);
+		for (const table of ["coordinator_scopes", "coordinator_scope_memberships"])
+			store.db
+				.prepare(`UPDATE ${table} SET scope_id = ? WHERE scope_id = 'old-local'`)
+				.run(LOCAL_ONLY);
+		const session = db
+			.prepare(`INSERT INTO sessions(started_at, project, metadata_json)
+				VALUES ('now', 'garden', '{"project_name_source":"chosen"}')`)
+			.run().lastInsertRowid;
+		for (const scopeId of [LOCAL_ONLY, REVIEW])
+			db.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at,
+				updated_at, active, visibility, scope_id, origin_device_id, project)
+				VALUES (?, 'discovery', 't', 'b', 'now', 'now', 1, 'shared', ?, 'admin', 'garden')`).run(
+				session,
+				scopeId,
+			);
+	});
+
+	it.each([
+		["moves to a real Space", "space-b"],
+		["is deleted", null],
+	])("%s from a preview that names no reserved source", async (_name, scopeId) => {
+		const preview = await previewProjectRecord(db, target, garden(scopeId));
+
+		expect(preview.current).toMatchObject({ scope_id: REVIEW });
+		expect(preview.source_scope_ids).toEqual([]);
+		// Only the reserved Space the record names had members who could have received the Project.
+		expect(preview.devices.map((entry) => entry.device_id)).not.toContain("meadow");
+		expect(await confirm(preview)).toBe("recorded");
+		expect(await store.listProjectSpaces(GROUP)).toHaveLength(scopeId ? 1 : 0);
+	});
+
+	it("does not move once the members of the Space it leaves changed", async () => {
+		const preview = await previewProjectRecord(db, target, garden("space-b"));
+		await store.revokeScopeMembership({
+			scopeId: REVIEW,
+			deviceId: "orchard",
+			effectId: "revoke",
+			membershipEpoch: 2,
+		});
+
+		expect(await confirm(preview)).toBe("recipients_changed");
+	});
+
+	it("can't be previewed into a reserved Space or with one as a source", async () => {
+		await expect(previewProjectRecord(db, target, garden(LOCAL_ONLY))).rejects.toThrow(
+			"project_space_scope_not_found",
+		);
+		await expect(
+			previewProjectRecord(db, target, {
+				...garden("space-b"),
+				extraSourceScopeIds: [LOCAL_ONLY],
+			}),
+		).rejects.toThrow();
+	});
+});
+
 describe("an approved form whose port is a scheme's default", () => {
 	it.each([
 		"example.test:443/team/garden",
