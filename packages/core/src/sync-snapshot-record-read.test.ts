@@ -368,6 +368,23 @@ describe("a first snapshot of the Space that the peer's status names", () => {
 	});
 });
 
+it("holds a default reset before download when a shared memory has not synced", async () => {
+	holdRowInSpace(LOCAL);
+	expect(hasUnsyncedSharedMemoryChanges(db).dirty).toBe(true);
+	const boundary = getSyncResetState(db);
+	const rows = db.prepare("SELECT * FROM memory_items ORDER BY id");
+	const copies = rows.all();
+	const requested: string[] = [];
+
+	const result = await pull([[]], { resetScope: null, requested });
+
+	expect(result.ok).toBe(false);
+	expect(result.error).toContain("unsynced shared memory change(s)");
+	expect(requested).toEqual([]);
+	expect(getSyncResetState(db)).toEqual(boundary);
+	expect(rows.all()).toEqual(copies);
+});
+
 describe("memories a device holds when a peer sends a reset or a first snapshot", () => {
 	const page = [item("known", "garden"), item("new", "orchard")];
 
