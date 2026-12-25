@@ -18,7 +18,7 @@ import { SecretScanner } from "./secret-scanner.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import * as replication from "./sync-replication.js";
 import { initTestSchema } from "./test-utils.js";
-import { TransferPausedError } from "./transitioned-transfer-window.js";
+import { TransferPausedError } from "./transfer-paused.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 
 // Envelope and coordinator permit interoperability are covered by the Noise suite.
