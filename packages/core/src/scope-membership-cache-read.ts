@@ -2,6 +2,7 @@
 // runtime-import-boundaries.test.ts enforces this dependency boundary.
 import type { CoordinatorScope, CoordinatorScopeMembership } from "./coordinator-store-contract.js";
 import type { Database } from "./db.js";
+import { isReservedSpaceId } from "./reserved-space-ids.js";
 import { isScopeDeviceAdmissionRefused } from "./scope-device-admission.js";
 import {
 	getRetainedScopeAuthorizationKey,
@@ -254,7 +255,9 @@ export function listCachedScopesForDevice(
 		.all(...params) as JoinedMembershipRow[];
 	const cacheStates = loadCacheStates(db, opts.authority ?? null);
 	const memberships = rows.filter(
-		(row) => !isScopeDeviceAdmissionRefused(db, { scopeId: row.scope_id, deviceId: cleanDeviceId }),
+		(row) =>
+			!isReservedSpaceId(row.scope_id) &&
+			!isScopeDeviceAdmissionRefused(db, { scopeId: row.scope_id, deviceId: cleanDeviceId }),
 	);
 	return {
 		deviceId: cleanDeviceId,
@@ -288,8 +291,11 @@ export function scopeAuthorityAllowsPeers(authorityType: string | null | undefin
 	return !PEER_DENIED_AUTHORITIES.has(authorityType ?? "");
 }
 
+/** Refuses a scope that no coordinator can manage: by its authority, or because its ID is reserved. */
 function withoutUnprovableAuthority(cached: CachedScopeAuthorization): CachedScopeAuthorization {
-	if (!cached.authorized || scopeAuthorityAllowsPeers(cached.scope?.authority_type)) return cached;
+	if (!cached.authorized) return cached;
+	const provable = scopeAuthorityAllowsPeers(cached.scope?.authority_type);
+	if (provable && !isReservedSpaceId(cached.scopeId)) return cached;
 	return { ...cached, authorized: false, state: "not_authorized" };
 }
 

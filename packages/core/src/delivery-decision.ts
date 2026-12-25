@@ -15,6 +15,7 @@ import {
 	loadProjectSpaceRules,
 	type ProjectSpaceRules,
 } from "./project-space-send.js";
+import { isReservedSpaceId } from "./reserved-space-ids.js";
 import {
 	type EffectiveCachedScopeAuthorization,
 	getEffectiveCachedScopeAuthorization,
@@ -43,7 +44,7 @@ export interface DeliveryQuestion {
 
 /** Why the cached answer is no. */
 export type DeliveryDenial =
-	/** The Space never leaves this device. */
+	/** The Space never leaves this device, whatever the stored record of it says. */
 	| "kept_local"
 	/** No coordinator manages the Space, so nothing can prove its members. */
 	| "unmanaged"
@@ -194,8 +195,9 @@ export function deliveryDecision(
 		confirmedAt: asked && records ? oldest([membershipAt, records.confirmedAt]) : membershipAt,
 	};
 
+	const keptLocal = isReservedSpaceId(scopeId) || scope?.authority_type === "local";
 	const found = [
-		scope?.authority_type === "local" ? ("kept_local" as const) : null,
+		keptLocal ? ("kept_local" as const) : null,
 		...accessDenials(authorization),
 		managerDenial(scope?.authority_type),
 		isProjectScopeWithdrawn(db, scopeId) ? ("left_here" as const) : null,

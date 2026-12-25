@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { cleanProjectIdentity } from "./project-identity.js";
+import { LOCAL_DEFAULT_SCOPE_ID } from "./reserved-space-ids.js";
 import { matchesWildcard } from "./wildcard-match.js";
 import {
 	type CanonicalWorkspaceIdentity,
@@ -7,22 +8,13 @@ import {
 	type WorkspaceIdentityInput,
 } from "./workspace-identity.js";
 
+export { LEGACY_SHARED_REVIEW_SCOPE_ID, LOCAL_DEFAULT_SCOPE_ID } from "./reserved-space-ids.js";
 export {
 	type CanonicalWorkspaceIdentity,
 	canonicalWorkspaceIdentity,
 	type WorkspaceIdentityInput,
 	type WorkspaceIdentitySource,
 } from "./workspace-identity.js";
-
-export const LOCAL_DEFAULT_SCOPE_ID = "local-default";
-
-/**
- * Scope id used by the conservative migration backfill for legacy shared
- * memories that cannot yet be assigned to a concrete team/org scope. Single
- * source of truth: filters.ts and scope-backfill.ts re-import this so the
- * read-visibility predicate and the backfill agree on one literal.
- */
-export const LEGACY_SHARED_REVIEW_SCOPE_ID = "legacy-shared-review";
 
 /**
  * Upper bound on how many scope ids we will inline into the index-eligible

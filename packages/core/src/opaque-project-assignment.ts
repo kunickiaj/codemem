@@ -10,6 +10,7 @@ import {
 	readLegacySourceHistoryState,
 	readPreparedLegacyAssignment,
 } from "./legacy-source-history-store.js";
+import { isReservedSpaceId } from "./reserved-space-ids.js";
 import { canonicalKeyId } from "./retired-device-aliases.js";
 import { tableExists } from "./schema-lookups.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
@@ -67,7 +68,7 @@ function validScopeId(id: string): boolean {
 		id.length <= 256 &&
 		id === id.trim() &&
 		!id.includes("\0") &&
-		id !== "local-default"
+		!isReservedSpaceId(id)
 	);
 }
 
