@@ -1,11 +1,5 @@
+import { Buffer } from "node:buffer";
 import { describe, expect, it } from "vitest";
-import {
-	type AccessPreviewFixture,
-	revoke,
-	seedDevice,
-	seedScope,
-	snapshot,
-} from "./coordinator-access-preview-test-harness.js";
 import {
 	type AudienceBoundary,
 	type AudienceProblem,
@@ -13,8 +7,14 @@ import {
 	deriveSpaceMembers,
 } from "./coordinator-audience-derivation.js";
 import { planAudienceEvidence } from "./coordinator-audience-evidence.js";
+import type { DeviceRemovalBackend } from "./coordinator-device-removal.js";
+import { ed25519KeyIdForRevocation } from "./coordinator-ed25519-key-id-compat.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
-type Fixture = AccessPreviewFixture;
+interface Fixture extends Pick<DeviceRemovalBackend, "batch"> {
+	readonly prefix: string;
+	query(sql: string, ...values: (string | number | null)[]): Promise<unknown[]>;
+}
 type Scope = Awaited<ReturnType<typeof seedScope>>;
 type Device = Awaited<ReturnType<typeof seedDevice>>;
 type Options = Parameters<typeof seedDevice>[4];
@@ -41,6 +41,14 @@ const problem = (name: AudienceProblem, subjectId: string | null = null) => ({
 });
 
 const TABLES = [
+	"groups",
+	"enrolled_devices",
+	"coordinator_device_ownership_bindings",
+	"coordinator_device_revocations",
+	"coordinator_scopes",
+	"coordinator_scope_memberships",
+	"coordinator_scope_membership_audit_log",
+	"request_nonces",
 	"coordinator_teams",
 	"coordinator_team_members",
 	"coordinator_team_device_choices",
@@ -49,6 +57,115 @@ const TABLES = [
 	"coordinator_team_recovery_denials",
 	"coordinator_device_removals",
 ];
+
+async function snapshot(db: Fixture) {
+	const schema = await db.query("SELECT * FROM sqlite_schema ORDER BY type, name");
+	const records = await Promise.all(
+		TABLES.map((table) => db.query(`SELECT * FROM ${table} ORDER BY rowid`)),
+	);
+	return { schema, records };
+}
+
+function publicKeyFixture(index: number) {
+	const header = Buffer.from("0000000b7373682d6564323535313900000020", "hex");
+	const bytes = Buffer.alloc(32);
+	bytes.writeUInt32BE(index);
+	return `ssh-ed25519 ${Buffer.concat([header, bytes]).toString("base64")} synthetic`;
+}
+
+async function seedScope(db: Fixture) {
+	const input = {
+		scopeId: `${db.prefix}-space`,
+		groupId: `${db.prefix}-group`,
+		coordinatorId: `${db.prefix}-coordinator`,
+	};
+	const otherGroup = `${db.prefix}-other-group`;
+	await db.query(
+		"INSERT INTO groups (group_id, created_at) VALUES (?, 'then'), (?, 'then')",
+		input.groupId,
+		otherGroup,
+	);
+	await db.query(
+		`INSERT INTO coordinator_scopes (scope_id, label, kind, group_id, coordinator_id,
+		 membership_epoch, created_at, updated_at) VALUES (?, 'Space', 'team', ?, ?, 2, 'then', 'then')`,
+		input.scopeId,
+		input.groupId,
+		input.coordinatorId,
+	);
+	return { ...input, otherGroup };
+}
+
+async function seedDevice(
+	db: Fixture,
+	scope: Scope,
+	suffix: string,
+	keyByte: number,
+	options: {
+		membership?: boolean;
+		otherGroup?: boolean;
+		omitBinding?: boolean;
+		identityId?: string;
+		coordinatorId?: string;
+		keyIdOverride?: string;
+	} = {},
+) {
+	const groupId = options.otherGroup ? scope.otherGroup : scope.groupId;
+	const deviceId = `${db.prefix}-${suffix}`;
+	const ownershipBindingId = `${deviceId}-binding`;
+	const identityId = options.identityId ?? `${deviceId}-identity`;
+	const publicKey = publicKeyFixture(keyByte);
+	const keyFingerprint = fingerprintPublicKey(publicKey);
+	const keyId = options.keyIdOverride ?? (await ed25519KeyIdForRevocation(publicKey));
+	if (!keyId) throw new Error("invalid synthetic fixture key");
+	await db.query(
+		`INSERT INTO enrolled_devices (group_id, device_id, public_key, fingerprint, key_id,
+		 identity_id, created_at) VALUES (?, ?, ?, ?, ?, ?, 'then')`,
+		groupId,
+		deviceId,
+		publicKey,
+		keyFingerprint,
+		keyId,
+		identityId,
+	);
+	if (!options.omitBinding) {
+		await db.query(
+			`INSERT INTO coordinator_device_ownership_bindings
+			 (device_id, key_id, identity_id, coordinator_id, binding_id, provenance, source_ref, bound_at)
+			 VALUES (?, ?, ?, ?, ?, 'owner_enrollment', 'synthetic-source', 'then')`,
+			deviceId,
+			keyId,
+			identityId,
+			options.coordinatorId ?? scope.coordinatorId,
+			ownershipBindingId,
+		);
+	}
+	if (options.membership) {
+		await db.query(
+			`INSERT INTO coordinator_scope_memberships
+			 (scope_id, device_id, membership_epoch, updated_at) VALUES (?, ?, 2, 'then')`,
+			scope.scopeId,
+			deviceId,
+		);
+	}
+	const entry = { kind: "device" as const, deviceId, ownershipBindingId, keyFingerprint };
+	return { entry, publicKey, keyId, groupId, deviceId, identityId };
+}
+
+function revoke(db: Fixture, device: Device, kind: "device_id" | "ed25519_key") {
+	return db.query(
+		`INSERT INTO coordinator_device_revocations
+		 (subject_kind, subject_value, revocation_id, evidence_group_id, evidence_device_id,
+		 evidence_public_key, evidence_fingerprint, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, 'then')`,
+		kind,
+		kind === "device_id" ? device.deviceId : device.keyId,
+		`${device.deviceId}-revocation`,
+		device.groupId,
+		device.deviceId,
+		device.publicKey,
+		device.entry.keyFingerprint,
+	);
+}
 
 const setEnrollment = (db: Fixture, deviceId: string, assignment: string, ...values: string[]) =>
 	db.query(`UPDATE enrolled_devices SET ${assignment} WHERE device_id = ?`, ...values, deviceId);
@@ -140,9 +257,9 @@ async function capture(db: Fixture, boundary: AudienceBoundary, audience: Audien
 		teamIds: audience.flatMap((entry) => (entry.kind === "team" ? [entry.teamId] : [])),
 	});
 	expect(plan.statements.every(({ read, sql }) => read && /^SELECT\b/u.test(sql))).toBe(true);
-	const before = await snapshot(db, TABLES);
+	const before = await snapshot(db);
 	const evidence = plan.decode(await db.batch([...plan.statements]));
-	expect(await snapshot(db, TABLES)).toEqual(before);
+	expect(await snapshot(db)).toEqual(before);
 	return evidence;
 }
 
