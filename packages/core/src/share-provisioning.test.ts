@@ -29,7 +29,7 @@ import {
 	type ShareProvisioningDependencies,
 } from "./share-provisioning.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
-import { migrateLegacyImportKeys } from "./sync-replication.js";
+import { migrateLegacyImportKeys, syncProjectAllowed } from "./sync-replication.js";
 import { initTestSchema } from "./test-utils.js";
 
 // Invitations to specific Projects are paused. The tests here that use them cover how they work
@@ -209,6 +209,28 @@ function testInviterFilterEvidence(
 			db.prepare(
 				"UPDATE sync_peers SET projects_include_json=? WHERE peer_device_id='owner-proven'",
 			).run(JSON.stringify([restriction]));
+			expect(plan).toThrow("inviter_project_access_ambiguous");
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
+	// Sync falls back to this device's own filters for a pairing with none. This check does not.
+	it("reads only the second inviter's own filters, and none it can't read", () => {
+		const { db, operationId } = fixture();
+		vi.stubEnv("CODEMEM_SYNC_PROJECTS_INCLUDE", "other");
+		vi.stubEnv("CODEMEM_SYNC_PROJECTS_EXCLUDE", undefined);
+		try {
+			const plan = () => planShareProvisioning(db, { operationId, initiatingDeviceId: "owner" });
+			const setFilters = db.prepare(
+				"UPDATE sync_peers SET projects_include_json=?, projects_exclude_json=? WHERE peer_device_id='owner-proven'",
+			);
+			setFilters.run(null, null);
+			expect(syncProjectAllowed(db, "api", "owner-proven")).toBe(false);
+			expect(plan).not.toThrow();
+
+			setFilters.run("not a list", null);
+			expect(syncProjectAllowed(db, "api", "owner-proven")).toBe(true);
 			expect(plan).toThrow("inviter_project_access_ambiguous");
 		} finally {
 			vi.unstubAllEnvs();

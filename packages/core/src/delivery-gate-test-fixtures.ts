@@ -240,9 +240,9 @@ export interface GateMemory {
 	key?: string;
 	/** The device that wrote it. This device, unless named. */
 	deviceId?: string;
-	project?: string;
+	project?: string | null;
 	/** Its session's Project, the same one unless named. */
-	sessionProject?: string;
+	sessionProject?: string | null;
 	sessionMetadata?: Record<string, unknown>;
 	deleted?: boolean;
 }
