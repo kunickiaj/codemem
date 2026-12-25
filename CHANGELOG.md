@@ -9,6 +9,7 @@ Codemem 0.52 introduces **Learning**, lets you correct individual passages in me
 ### BREAKING changes
 
 - **Back up each device database before upgrading.** First startup upgrades the database to step 37. Older clients can’t safely use it. A memory export leaves out pairings and pending changes.
+- **With a coordinator, choose a Space for each Project after upgrading.** A Project without one doesn’t sync, and new memories stay on the device that wrote them, until an admin chooses its Space in **Projects**.
 - **Upgrade both ends of every sync connection.** Codemem no longer supports unencrypted sync or legacy HTTPS peer connections, even with `sync_allow_legacy_plaintext`. Keep your pairings. If a peer has only an `https://` address, use its direct `http://` listener address or a relay. Codemem authenticates and encrypts the connection before exchanging memories. Keep HTTPS for the coordinator.
 - **Check the device and Space before revoking access.** Once the coordinator records the revocation, you can’t re-add that device to that Space in 0.52.
 - The `codemem sync migration` commands are gone. Update scripts that use them. With a coordinator, each Project’s record now determines its Space.
