@@ -242,6 +242,7 @@ it.each(["success", "failure", "cancellation"] as const)(
 				ok: false,
 				transport: "wait",
 				error: "Peer sync is already in progress",
+				busy: true,
 			});
 		expect(competing).not.toHaveBeenCalled();
 		expect(otherPeer).toMatchObject({ ok: true, transport: "direct" });
@@ -276,6 +277,7 @@ it("retains same-connection admission when callers provide distinct real relay c
 		ok: false,
 		transport: "wait",
 		error: "Peer sync is already in progress",
+		busy: true,
 	});
 	expect(competing).not.toHaveBeenCalled();
 	expect(completed).toMatchObject({ ok: true, transport: "direct" });

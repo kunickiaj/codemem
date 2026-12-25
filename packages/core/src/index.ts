@@ -1793,6 +1793,7 @@ export {
 	createSerializedDaemonTickRunner,
 	getSyncDaemonPhase,
 	holdSelectedSpaces,
+	isAllPeersFailedDaemonError,
 	refreshCoordinatorForDaemon,
 	releaseSpaceMovePauses,
 	runSyncDaemon,

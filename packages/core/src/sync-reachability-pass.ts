@@ -474,7 +474,7 @@ export async function runReachableSyncPass(
 		}
 	}
 	if (active.has(peerDeviceId) || relayActive?.has(peerDeviceId))
-		return failure("wait", "Peer sync is already in progress");
+		return { ...failure("wait", "Peer sync is already in progress"), busy: true };
 	// Manual and daemon passes can share a relay client through separate DB handles.
 	// Acquire both before direct work so fallback never competes with an admitted pass.
 	active.add(peerDeviceId);

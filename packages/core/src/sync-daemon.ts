@@ -104,6 +104,8 @@ export type SyncDaemonTickCallback = (context: SyncDaemonTickContext) => Promise
 export interface SyncTickResult {
 	ok: boolean;
 	skipped?: boolean;
+	/** Another pass held the peer, so this tick did not attempt it. */
+	busy?: true;
 	reason?: string;
 	error?: string;
 	opsIn?: number;
@@ -424,6 +426,17 @@ function coordinatorPeersWhileRemoved(
 	);
 }
 
+const BACKOFF_SKIP_REASON = "peer offline (backoff)";
+const ALL_PEERS_FAILED_PREFIX = "sync failed for every attempted peer";
+
+/**
+ * Whether a recorded daemon error only says that no peer answered. A later peer
+ * result that asks for attention says more, so status shows that instead.
+ */
+export function isAllPeersFailedDaemonError(error: string | null | undefined): boolean {
+	return error?.startsWith(ALL_PEERS_FAILED_PREFIX) === true;
+}
+
 /** Why this tick does not dial the peer, or null when it should. */
 function tickSkipReason(
 	db: Database,
@@ -437,7 +450,7 @@ function tickSkipReason(
 		(peer.stalePeerKey && stalePeers?.has(peer.stalePeerKey))
 	)
 		return "peer offline (coordinator presence expired)";
-	if (shouldSkipOfflinePeer(db, peer.peerDeviceId)) return "peer offline (backoff)";
+	if (shouldSkipOfflinePeer(db, peer.peerDeviceId)) return BACKOFF_SKIP_REASON;
 	return null;
 }
 
@@ -506,6 +519,7 @@ export async function syncDaemonTick(
 			error: result.error,
 			opsIn: result.opsIn,
 			opsOut: result.opsOut,
+			...(result.busy && { busy: result.busy }),
 		});
 	}
 
@@ -521,6 +535,34 @@ export function namedAttachmentRoute(
 	// The durable source pin now guards the ordinary direct pass. A relay
 	// placeholder must not suppress that pass when the fixture runs without relay.
 	return route.relay ? { ...route, legacySourceScopeIds: selection.sourceScopeIds } : undefined;
+}
+
+/** Records what a finished tick showed about sync. */
+function recordTickOutcome(
+	db: Database,
+	results: SyncTickResult[],
+	options: { callbackFailed: boolean },
+): void {
+	// The reset state stands alone: a generic error would hide its guidance.
+	if (results.some((r) => !r.ok && r.error?.includes("needs_attention"))) {
+		setSyncDaemonPhase(db, "needs_attention");
+		return;
+	}
+	// A callback failure is already recorded, so it is neither overwritten nor cleared here.
+	if (options.callbackFailed) return;
+	// An earlier phase is obsolete whatever this tick says about health, and it blocks writes.
+	setSyncDaemonPhase(db, null);
+	const attempted = results.filter((r) => !r.skipped && !r.busy);
+	if (attempted.length > 0 && attempted.every((r) => !r.ok)) {
+		// Each attempt keeps its own error. Repeating one here could copy a peer's response text.
+		setSyncDaemonError(db, `${ALL_PEERS_FAILED_PREFIX} (${attempted.length})`);
+		return;
+	}
+	// A busy peer has its own pass running, and backoff follows this device's own failed
+	// attempts. Neither proves anything when no peer was attempted.
+	const nothingShown =
+		attempted.length === 0 && results.some((r) => r.busy || r.reason === BACKOFF_SKIP_REASON);
+	if (!nothingShown) setSyncDaemonOk(db);
 }
 
 // ---------------------------------------------------------------------------
@@ -683,6 +725,51 @@ export function createSerializedDaemonTickRunner(
 	};
 }
 
+/** Error class names that are safe to log. Messages can quote a server's response. */
+const LOGGABLE_ERROR_NAMES = new Set([
+	"AbortError",
+	"CoordinatorUrlRefusedError",
+	"Error",
+	"RangeError",
+	"RemoteCoordinatorRequestError",
+	"SqliteError",
+	"SyntaxError",
+	"TimeoutError",
+	"TypeError",
+]);
+
+/** The last logged refresh failure of each database's daemon, until a refresh succeeds. */
+const coordinatorRefreshFailures = new Map<string, string>();
+
+function refreshFailureCategory(error: unknown): string {
+	if (!(error instanceof Error)) return "unknown";
+	const name = LOGGABLE_ERROR_NAMES.has(error.name) ? error.name : "unknown";
+	const status = (error as { status?: unknown }).status;
+	return Number.isInteger(status) ? `${name} ${status}` : name;
+}
+
+/** Logs only when the category changes, so a lasting failure doesn't log on every tick. */
+function noteCoordinatorRefreshFailed(dbPath: string, error: unknown): void {
+	const category = refreshFailureCategory(error);
+	if (coordinatorRefreshFailures.get(dbPath) === category) return;
+	coordinatorRefreshFailures.set(dbPath, category);
+	warnWithoutThrowing(`[codemem] coordinator refresh failed (${category})`);
+}
+
+/** A logger that throws must not stop the tick. */
+function warnWithoutThrowing(message: string): void {
+	try {
+		console.warn(message);
+	} catch {
+		// Nothing else can report it.
+	}
+}
+
+function noteCoordinatorRefreshSucceeded(dbPath: string, refresh: CoordinatorDaemonRefresh): void {
+	if (!coordinatorRefreshFailures.delete(dbPath) || !refresh.refreshed) return;
+	warnWithoutThrowing("[codemem] coordinator refresh recovered");
+}
+
 async function runCoordinatorPhase(
 	context: SyncDaemonTickContext,
 	onAfterCoordinatorRefresh?: SyncDaemonTickCallback,
@@ -691,9 +778,12 @@ async function runCoordinatorPhase(
 	const { db, dbPath, keysDir } = context;
 	let peers: Record<string, unknown>[] | null = null;
 	try {
-		({ peers } = await refreshCoordinatorForDaemon(db, dbPath, keysDir, spaceMigrationSelection));
-	} catch {
+		const refresh = await refreshCoordinatorForDaemon(db, dbPath, keysDir, spaceMigrationSelection);
+		peers = refresh.peers;
+		noteCoordinatorRefreshSucceeded(dbPath, refresh);
+	} catch (error) {
 		// Leave the peer snapshot empty so the stale-peer preflight can read it itself.
+		noteCoordinatorRefreshFailed(dbPath, error);
 	}
 	try {
 		await onAfterCoordinatorRefresh?.(context);
@@ -707,7 +797,8 @@ async function runCoordinatorPhase(
 /**
  * Run a single tick, opening and closing a DB connection.
  *
- * Errors are caught and recorded in sync_daemon_state.
+ * Errors, including a tick in which every attempted peer failed, are recorded in
+ * sync_daemon_state.
  */
 export async function runTickOnce(
 	dbPath: string,
@@ -752,13 +843,7 @@ export async function runTickOnce(
 			reachability,
 			spaceMigrationSelection,
 		);
-		const needsAttention = results.some((r) => !r.ok && r.error?.includes("needs_attention"));
-		if (needsAttention) {
-			setSyncDaemonPhase(db, "needs_attention");
-		} else if (!callbackFailed) {
-			// Clear any prior needs_attention phase — all peers are healthy.
-			setSyncDaemonOk(db);
-		}
+		recordTickOutcome(db, results, { callbackFailed });
 	} catch (error: unknown) {
 		reportSyncDaemonError(db, error, {
 			phase: error instanceof DeviceIdentityError ? "identity_error" : undefined,
