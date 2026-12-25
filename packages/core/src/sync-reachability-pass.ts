@@ -3,7 +3,6 @@ import type { Database } from "./db.js";
 import { DirectNoiseUnreachable } from "./direct-noise-switch.js";
 import { PeerHttpExchangeError } from "./peer-http-policy.js";
 import { isRelayPeerClient, type RelayPeerClient } from "./relay-peer-client.js";
-import { isStableReleaseVersion } from "./release-discovery.js";
 import { supportsSyncFeature } from "./sync-capability.js";
 import { syncScopedChannelOnce } from "./sync-channel-pass.js";
 import {
@@ -354,17 +353,13 @@ const RELAY_UNSUPPORTED_TTL_MS = 24 * 60 * 60_000;
  * A peer that last advertised `relay_aware` without `relay` over direct sync runs
  * no relay client, so the realm has no route for it. That observation expires after
  * a day, because the peer may turn relay on while direct sync is unavailable. A peer
- * without `relay_aware` may still relay on an early build, unless a recent stable
- * version identifies it as pre-0.48. Unknown or expired versions remain eligible.
- * A peer that recently
- * sent REJECTED is retried on a growing schedule, since REJECTED carries no
- * reason and most often means the peer is offline or not on relay.
+ * that recently sent REJECTED is retried on a growing schedule, since REJECTED
+ * carries no reason and most often means the peer is offline or not on relay.
  */
 function relaySkipReason(db: Database, peerDeviceId: string): SyncResult["relaySkipped"] | null {
 	const row = db
 		.prepare(
-			`SELECT sync_features_json, sync_features_observed_at, relay_retry_after,
-			runtime_version, runtime_version_observed_at
+			`SELECT sync_features_json, sync_features_observed_at, relay_retry_after
 			FROM sync_peers WHERE peer_device_id = ?`,
 		)
 		.get(peerDeviceId) as
@@ -372,8 +367,6 @@ function relaySkipReason(db: Database, peerDeviceId: string): SyncResult["relayS
 				sync_features_json: string | null;
 				sync_features_observed_at: string | null;
 				relay_retry_after: string | null;
-				runtime_version: string | null;
-				runtime_version_observed_at: string | null;
 		  }
 		| undefined;
 	if (!row) return null;
@@ -388,22 +381,9 @@ function relaySkipReason(db: Database, peerDeviceId: string): SyncResult["relayS
 		!supportsSyncFeature(features, "relay")
 	)
 		return "relay_peer_unsupported";
-	if (!supportsSyncFeature(features, "relay") && recentlyObservedLegacyPeer(row))
-		return "relay_peer_unsupported";
 	if (row.relay_retry_after && row.relay_retry_after > new Date().toISOString())
 		return "relay_backoff";
 	return null;
-}
-
-function recentlyObservedLegacyPeer(peer: {
-	runtime_version: string | null;
-	runtime_version_observed_at: string | null;
-}): boolean {
-	if (!isStableReleaseVersion(peer.runtime_version)) return false;
-	const age = Date.now() - Date.parse(peer.runtime_version_observed_at ?? "");
-	if (!(age >= 0 && age < RELAY_UNSUPPORTED_TTL_MS)) return false;
-	const parts = peer.runtime_version.split(".");
-	return Number(parts[0]) === 0 && Number(parts[1]) < 48;
 }
 
 function parseJson(text: string): unknown {
