@@ -25,11 +25,11 @@ import {
 import { LEGACY_SHARED_REVIEW_SCOPE_ID, LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 import { resolveMemoryScopeId } from "./scope-stamping.js";
 import type { MemoryStore } from "./store.js";
-import { syncProjectAllowed } from "./sync-replication.js";
+import { syncCopyContentAllowed } from "./sync-replication.js";
 
 // Preview pairings only. Opening a sync channel could attest a store and is
 // never part of reviewing a correction.
-function directAudience(store: MemoryStore, project: string | null, keysDir?: string) {
+function directAudience(store: MemoryStore, projects: CopyProjects, keysDir?: string) {
 	const { db, deviceId } = store;
 	const scope = loadCachedScope(db, LOCAL_DEFAULT_SCOPE_ID);
 	if (scope && (scope.authority_type !== "local" || scope.status !== "active"))
@@ -46,7 +46,7 @@ function directAudience(store: MemoryStore, project: string | null, keysDir?: st
 		({ peer_device_id: peer }) =>
 			explicitlyPaired(db, peer) &&
 			!deviceHasCoordinatorHistory(db, peer) &&
-			syncProjectAllowed(db, project, peer),
+			syncCopyContentAllowed(db, projects, peer),
 	);
 	// The first connection can attest a new store and send the correction immediately.
 	const held =
@@ -79,7 +79,7 @@ function recentlyConfirmed(
 function spaceAudience(
 	store: MemoryStore,
 	scopeId: string,
-	project: string | null,
+	projects: CopyProjects,
 	memoryId: number,
 ) {
 	const { db, deviceId } = store;
@@ -110,7 +110,7 @@ function spaceAudience(
 	const config = readCoordinatorSyncConfig();
 	const owner = getEffectiveCachedScopeAuthorization(db, { scopeId, deviceId });
 	if (!owner.authorized || !recentlyConfirmed(owner, config)) throw new Error("memory not found");
-	const members = spaceMembers(store, scopeId, project, config);
+	const members = spaceMembers(store, scopeId, projects, config);
 	const rules = loadProjectSpaceRules(db, config);
 	const copy = { scopeId, memoryId };
 	return {
@@ -131,7 +131,7 @@ function spaceAudience(
 function spaceMembers(
 	store: MemoryStore,
 	scopeId: string,
-	project: string | null,
+	projects: CopyProjects,
 	config: CoordinatorSyncConfig,
 ) {
 	const { db, deviceId } = store;
@@ -152,7 +152,7 @@ function spaceMembers(
 			membership: current.membership,
 			key: current.keyId,
 			identity: getVerifiedScopeEnrollmentIdentity(db, input),
-			included: current.authorized && syncProjectAllowed(db, project, peer),
+			included: current.authorized && syncCopyContentAllowed(db, projects, peer),
 		};
 	});
 }
@@ -175,8 +175,8 @@ export function correctionAudience(
 		needsProjectConfirmation = false,
 		evidence,
 	} = scopeId === LOCAL_DEFAULT_SCOPE_ID
-		? directAudience(store, project, keysDir)
-		: spaceAudience(store, scopeId, project, id);
+		? directAudience(store, projects, keysDir)
+		: spaceAudience(store, scopeId, projects, id);
 	const held = otherwiseHeld || projectsConflict;
 	// Only the comparison value leaves the store. It cannot authorize a write.
 	const token = createHash("sha256")
