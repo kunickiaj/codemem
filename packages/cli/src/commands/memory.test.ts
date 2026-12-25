@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as p from "@clack/prompts";
@@ -978,6 +978,28 @@ describe("memory forget failures", () => {
 			printed: [JSON.stringify({ error: "sync_rebootstrap_in_progress", message: SYNC_BLOCKED })],
 			errors: [],
 		});
+	});
+
+	it("reports a database that can't be opened without a stack trace", async () => {
+		const log = vi.spyOn(console, "log").mockImplementation(() => {});
+		const exitCode = process.exitCode;
+		const directory = mkdtempSync(join(tmpdir(), "codemem-forget-open-"));
+		try {
+			const file = join(directory, "not-a-directory");
+			writeFileSync(file, "");
+
+			await forgetMemoryCommand.parseAsync(["1", "--db-path", join(file, "db"), "--json"], {
+				from: "user",
+			});
+
+			const message = "Could not forget this memory. Nothing changed. Try again.";
+			expect(log.mock.calls).toEqual([[JSON.stringify({ error: "forget_not_saved", message })]]);
+			expect(process.exitCode).toBe(1);
+		} finally {
+			process.exitCode = exitCode;
+			log.mockRestore();
+			rmSync(directory, { recursive: true, force: true });
+		}
 	});
 
 	it("reports an unexpected error without its details", async () => {

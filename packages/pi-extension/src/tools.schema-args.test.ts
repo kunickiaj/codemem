@@ -453,20 +453,22 @@ describe("memory_forget CLI rejections", () => {
 		expect(calls).toEqual(["show", "forget"]);
 	});
 
-	it.each(["forget_memory_moved", "forget_history_uncertain", "sync_rebootstrap_in_progress"])(
-		"shows the CLI's advice and code for %s, and does not try again",
-		async (error) => {
-			const payload = JSON.stringify({ error, message: "Fixture advice." });
+	it.each([
+		"forget_memory_moved",
+		"forget_history_uncertain",
+		"sync_rebootstrap_in_progress",
+		"forget_failed",
+	])("shows the CLI's advice and code for %s, and does not try again", async (error) => {
+		const payload = JSON.stringify({ error, message: "Fixture advice." });
 
-			const { calls, result } = await forgetRejectedAt("forget", rejected(payload));
+		const { calls, result } = await forgetRejectedAt("forget", rejected(payload));
 
-			expect(result).toEqual({
-				content: [{ type: "text", text: "Fixture advice." }],
-				details: { isError: true, code: error },
-			});
-			expect(calls).toEqual(["show", "forget"]);
-		},
-	);
+		expect(result).toEqual({
+			content: [{ type: "text", text: "Fixture advice." }],
+			details: { isError: true, code: error },
+		});
+		expect(calls).toEqual(["show", "forget"]);
+	});
 
 	const unconfirmed = {
 		content: [
@@ -592,5 +594,84 @@ describe("memory_remember forwards confidence on HTTP and CLI", () => {
 			cliArgs.find((args) => args[0] === "memory" && args[1] === "remember") ?? [];
 		expect(rememberArgs).toContain("--confidence");
 		expect(rememberArgs).toContain("0.9");
+	});
+});
+
+describe("memory_forget replies", () => {
+	const lookup = JSON.stringify({ id: 3, kind: "decision", project: "codemem" });
+	const unconfirmed = { isError: true, code: "forget_unconfirmed" };
+
+	/** Runs a Forget against a Viewer that answers `reply`, or through the CLI without one. */
+	async function forget(
+		cli: (action: string) => string,
+		reply?: { status: number; body: unknown },
+	) {
+		const cwd = process.cwd();
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (input: RequestInfo | URL) => {
+				const url = new URL(String(input));
+				if (url.pathname === "/api/raw-events/status") {
+					return jsonOk({ ingest: { available: true } });
+				}
+				if (url.pathname === "/api/prompt-pack-profile") return matchingProfile(cwd);
+				if (url.pathname !== "/api/memories/forget" || !reply) return jsonErr(404, {});
+				return reply.status < 300 ? jsonOk(reply.body) : jsonErr(reply.status, reply.body);
+			}),
+		);
+		const client = new PiCodememClient(
+			reply ? onlineConfig : offlineConfig,
+			createViewerRuntime(),
+			{
+				cwd,
+				execImpl: async (args) => ({ stdout: cli(args[1] ?? ""), stderr: "" }),
+			},
+		);
+		const tool = installTools(client).memory_forget;
+		if (!tool) throw new Error("memory_forget is not registered");
+		return tool.execute("t1", { memory_id: 3 }, undefined);
+	}
+	const answering = (output: string) => (action: string) => (action === "show" ? lookup : output);
+
+	it.each(["", "fixture_stdout_detail", "<html>fixture</html>", '{"status":"other"}'])(
+		"does not report success for the CLI output %j",
+		async (output) => {
+			const result = await forget(answering(output));
+
+			expect(result.details).toEqual(unconfirmed);
+			expect(result.content[0]?.text).not.toContain("fixture");
+		},
+	);
+
+	it.each([
+		{ status: 200, body: "<html>fixture</html>" },
+		{ status: 500, body: { error: "fixture_detail", code: "fixture_code" } },
+	])("hides an unreadable Viewer reply with status $status", async (reply) => {
+		const result = await forget(answering(""), reply);
+
+		expect(result.details).toEqual(unconfirmed);
+		expect(result.content[0]?.text).not.toContain("fixture");
+	});
+
+	it("reports success for the replies the CLI and Viewer give", async () => {
+		const cli = await forget(answering('{"id":3,"status":"forgotten"}'));
+		const viewer = await forget(answering(""), { status: 200, body: { status: "ok" } });
+
+		expect(cli.details.isError).toBeUndefined();
+		expect(viewer.details.isError).toBeUndefined();
+	});
+
+	it("keeps the Viewer's refusal when the CLI can't look the memory up", async () => {
+		const reply = { status: 409, body: { error: "Fixture refusal.", code: "forget_memory_moved" } };
+		const missing = () => {
+			throw new Error("spawn codemem ENOENT");
+		};
+
+		const result = await forget(missing, reply);
+
+		expect(result).toEqual({
+			content: [{ type: "text", text: "Fixture refusal." }],
+			details: { isError: true, code: "forget_memory_moved" },
+		});
 	});
 });

@@ -17,6 +17,7 @@ import {
 	estimateExtractionModelCost,
 	extractionReplayObserverIdentity,
 	FORGET_FAILED_MESSAGE,
+	ForgetNotSavedError,
 	getExtractionBenchmarkProfile,
 	getExtractionModelPricing,
 	getInjectionEvalScenarioPack,
@@ -41,6 +42,7 @@ import {
 	replayBatchExtractionWithTierRouting,
 	resolveDbPath,
 	resolveProject,
+	StoreUpgradeBlockedError,
 	scoreExtractionBenchmarkOutput,
 } from "@codemem/core";
 import { Command } from "commander";
@@ -159,7 +161,8 @@ function forgetMemoryAction(idStr: string, opts: DbOpts & JsonOpts): void {
 		}
 		return;
 	}
-	const store = new MemoryStore(resolveDbPath(resolveDbOpt(opts)));
+	const store = openStoreForForget(opts);
+	if (!store) return;
 	try {
 		if (!store.forgetForUser(memoryId)) {
 			if (opts.json) {
@@ -179,6 +182,21 @@ function forgetMemoryAction(idStr: string, opts: DbOpts & JsonOpts): void {
 		reportUnchangedForget(error, opts);
 	} finally {
 		store.close();
+	}
+}
+
+/** Null after it reports why the database didn't open. Nothing is forgotten then. */
+function openStoreForForget(opts: DbOpts & JsonOpts): MemoryStore | null {
+	try {
+		return new MemoryStore(resolveDbPath(resolveDbOpt(opts)));
+	} catch (error) {
+		// An upgrade that another process blocks already says what to do.
+		if (error instanceof StoreUpgradeBlockedError) {
+			reportForgetFailure(opts, "forget_not_saved", error.message);
+		} else {
+			reportUnchangedForget(new ForgetNotSavedError(error), opts);
+		}
+		return null;
 	}
 }
 

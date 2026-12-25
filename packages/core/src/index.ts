@@ -752,6 +752,7 @@ export {
 export {
 	describeForgetRefusal,
 	FORGET_FAILED_MESSAGE,
+	ForgetNotSavedError,
 	type ForgetRefusal,
 } from "./forget-not-saved.js";
 export type {
