@@ -146,7 +146,6 @@ import {
 	listAuthorizedScopesForPeer,
 	type listDeviceIdentityInventory,
 	listInboundScopeRejections,
-	listLegacyRecipientPolicyProjections,
 	listPerPeerScopeSyncState,
 	listProjectScopeCandidates,
 	listProjectScopeInventory,
@@ -7280,44 +7279,6 @@ function createActorMutationPreflightRoutes(getStore: StoreFactory) {
 }
 
 /** Creates an older connection-only invitation through the configured coordinator. */
-async function createCoordinatorInviteRoute(c: Context) {
-	let body: Record<string, unknown>;
-	try {
-		body = await c.req.json<Record<string, unknown>>();
-	} catch {
-		return c.json({ error: "invalid json" }, 400);
-	}
-	const groupId = String(body.group_id ?? "").trim();
-	const coordinatorUrl = body.coordinator_url == null ? null : String(body.coordinator_url ?? "");
-	const policy = String(body.policy ?? "auto_admit").trim();
-	const ttlHours = parseInviteTtlHours(body.ttl_hours);
-	if (!groupId) return c.json({ error: "group_id required" }, 400);
-	if (body.coordinator_url != null && typeof body.coordinator_url !== "string") {
-		return c.json({ error: "coordinator_url must be string" }, 400);
-	}
-	if (!["auto_admit", "approval_required"].includes(policy)) {
-		return c.json({ error: "policy must be auto_admit or approval_required" }, 400);
-	}
-	if (ttlHours == null) return c.json({ error: "ttl_hours must be an integer >= 1" }, 400);
-	const config = readCoordinatorSyncConfig();
-	const unavailable = coordinatorAdminUnavailable(coordinatorAdminStatusPayload(config));
-	if (unavailable) return c.json(unavailable.body, unavailable.httpStatus);
-	try {
-		const result = await coordinatorCreateInviteAction({
-			groupId,
-			coordinatorUrl,
-			policy,
-			ttlHours,
-			createdBy: null,
-			remoteUrl: config.syncCoordinatorUrl || null,
-			adminSecret: config.syncCoordinatorAdminSecret || null,
-		});
-		return c.json(result);
-	} catch (error) {
-		return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
-	}
-}
-
 async function revokeBootstrapGrantRoute(c: Context) {
 	let body: Record<string, unknown>;
 	try {
@@ -8660,16 +8621,6 @@ export function syncRoutes(
 
 	app.get("/api/sync/sharing-domains/settings", (c) => sharingDomainSettingsRoute(c, getStore()));
 
-	app.get("/api/sync/recipient-policy/v1/projection", (c) => {
-		const store = getStore();
-		return c.json(
-			listLegacyRecipientPolicyProjections(store.db, {
-				localActorId: store.actorId,
-				localDeviceId: store.deviceId,
-			}),
-		);
-	});
-
 	app.route("/", deviceRenameRoutes(getStore)).get("/api/sync/recipient-policy/v1/intent", (c) => {
 		const store = getStore();
 		return c.json(listRecipientPolicyIntent(store.db));
@@ -9561,8 +9512,6 @@ export function syncRoutes(
 			);
 		}
 	});
-
-	app.post("/api/sync/invites/create", createCoordinatorInviteRoute);
 
 	app.post("/api/sync/invites/inspect", async (c) => {
 		const store = getStore();

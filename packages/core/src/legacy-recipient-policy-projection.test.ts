@@ -668,3 +668,69 @@ describe("legacy recipient-policy repository inference", () => {
 		}
 	});
 });
+
+it("keeps Space identifiers, peer transport data and replication state out of the result", () => {
+	// Arrange: a managed Project whose Space, member device and ops all hold sensitive values.
+	const db = new Database(":memory:");
+	initTestSchema(db);
+	insertScope(db, { scopeId: "local-default", label: "Local", kind: "system" });
+	const scopeId = "sensitive-managed-scope-id";
+	const projectId = insertProject(db, { project: "projection", scopeId });
+	insertScope(db, {
+		scopeId,
+		label: "projection",
+		kind: "managed_project",
+		coordinatorId: "sensitive-coordinator",
+		groupId: "sensitive-group",
+		membershipEpoch: 7,
+	});
+	db.prepare(
+		`UPDATE replication_scopes SET manifest_issuer_device_id = 'sensitive-issuer',
+		 manifest_hash = 'sensitive-manifest'`,
+	).run();
+	mapProject(db, projectId, scopeId);
+	addMembership(db, scopeId, "unassigned-device", 7);
+	db.prepare(
+		`UPDATE scope_memberships SET signed_manifest_json = '{"v":"manifest-payload"}'`,
+	).run();
+	addPeer(db, { deviceId: "unassigned-device", displayName: "Spare laptop" });
+	db.prepare(
+		`UPDATE sync_peers SET public_key = 'sensitive-public-key',
+		 pinned_fingerprint = 'sensitive-fingerprint'`,
+	).run();
+	db.prepare(
+		`INSERT INTO replication_ops(
+			op_id, entity_type, entity_id, op_type, payload_json, clock_rev,
+			clock_updated_at, clock_device_id, device_id, created_at, scope_id
+		 ) VALUES ('op', 'memory_item', 'memory', 'upsert', '{"v":"replication-payload"}', 1,
+			?, 'device-local', 'device-local', ?, ?)`,
+	).run(NOW, NOW, scopeId);
+	db.prepare(
+		`INSERT INTO replication_cursors(
+			peer_device_id, last_applied_cursor, last_acked_cursor, updated_at
+		 ) VALUES ('unassigned-device', 'sensitive-applied-cursor', 'sensitive-acked-cursor', ?)`,
+	).run(NOW);
+
+	// Act
+	const result = projections(db);
+
+	// Assert: the device is listed, and nothing about how it connects comes with it.
+	expect(result[0]?.effectiveDevices).toEqual([
+		expect.objectContaining({ deviceId: "unassigned-device", assignment: "unassigned" }),
+	]);
+	const forbiddenKeys = new Set(
+		"scope_id scopeid address addresses public_key publickey fingerprint manifest manifest_hash membership_epoch epoch cursor invite_token token_digest filter payload".split(
+			" ",
+		),
+	);
+	const keys = new Set<string>();
+	const serialized = JSON.stringify(result, (key, value) => {
+		keys.add(key.toLowerCase());
+		return value;
+	});
+	expect([...keys].filter((key) => forbiddenKeys.has(key))).toEqual([]);
+	for (const forbidden of [scopeId, "sensitive-", "manifest-payload", "replication-payload"]) {
+		expect(serialized).not.toContain(forbidden);
+	}
+	db.close();
+});

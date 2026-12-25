@@ -35,11 +35,6 @@ function send(path: string, body: unknown) {
 
 const routes = [
 	{
-		path: "/api/sync/invites/create",
-		body: { group_id: "group-a", policy: "auto_admit", ttl_hours: 24 },
-		action: () => vi.mocked(core.coordinatorCreateInviteAction),
-	},
-	{
 		path: "/api/sync/bootstrap-grants/revoke",
 		body: { grant_id: "grant-1" },
 		action: () => vi.mocked(core.coordinatorRevokeBootstrapGrantAction),
