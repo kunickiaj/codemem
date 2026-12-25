@@ -169,6 +169,31 @@ it.each([
 	if (keys === "missing") expect(existsSync(keysDir)).toBe(false);
 });
 
+it.each(["stays the same", "changes before the delete"])(
+	"cleanup loads this device's key before it takes the write lock, when the identity %s",
+	(identity) => {
+		const id = createScoped("enrolled device");
+		staleAuthorization("revoked");
+		const foreign = foreignControl();
+		const { db, deviceId } = fixture.store;
+		const key = loadRuntimeSigningPublicKey(db, { deviceId, keysDir: fixture.keysDir });
+		const loadedInTransaction: boolean[] = [];
+		const result = reconcileStalePeerReceivedRows(db, {
+			...options(),
+			loadExpectedPublicKey: () => {
+				loadedInTransaction.push(db.inTransaction);
+				if (identity !== "stays the same")
+					db.prepare("UPDATE sync_device SET fingerprint = 'replaced'").run();
+				return key ?? undefined;
+			},
+		});
+
+		expect(loadedInTransaction).toEqual([false]);
+		expect(result.deleted_memory_ids).toEqual([foreign]);
+		expect(row(id)).toMatchObject({ id });
+	},
+);
+
 it.each(
 	["unsigned capture", "adopted capture", "enrolled device"].flatMap((creator) =>
 		["revoked", "inactive scope", "stale epoch"].map((state) => ({ creator, state })),

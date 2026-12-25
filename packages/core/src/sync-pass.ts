@@ -109,6 +109,7 @@ import {
 	recordSyncTransferReceipts,
 	type SyncTransferErrorCode,
 } from "./sync-transfer-activity.js";
+import { recordSyncTransferFailure } from "./sync-transfer-failure.js";
 import {
 	requireTransitionedTransfer,
 	TransferPausedError,
@@ -3443,7 +3444,8 @@ async function syncAddress(
 			),
 		};
 	} catch (error) {
-		recordSyncTransferObservation(context.db, context.peerDeviceId, direction, {
+		recordSyncTransferFailure(context.db, context.peerDeviceId, direction, {
+			error,
 			errorCode: "exchange_failed",
 		});
 		return { kind: "failure", error };
