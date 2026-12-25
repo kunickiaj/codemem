@@ -1262,16 +1262,6 @@ function recipientInvitePreviewId(kind: RecipientInviteKind, targetId: string): 
 	return `recipient-invite-preview:${kind}:${targetId}`;
 }
 
-export function recipientPolicyCapabilityFromStatus(payload: {
-	sync_capability?: unknown;
-	sync_features?: unknown;
-}): RecipientPolicyPeerCapability {
-	if (payload.sync_capability !== LOCAL_SYNC_CAPABILITY) {
-		return "unsupported";
-	}
-	return supportsSyncFeature(payload.sync_features, "reassign_scope") ? "supported" : "unsupported";
-}
-
 /** The probe reaches the peer through the shared transport policy, like a sync pass. */
 function peerStatusExecutor(store: MemoryStore, peerDeviceId: string, localDeviceId: string) {
 	const execute = peerTransportExecutor({
@@ -1331,13 +1321,6 @@ export async function peerSupportsSyncRequirements(
 				String(payload?.fingerprint ?? "").trim() !== expectedFingerprint
 			) {
 				continue;
-			}
-			if (
-				requirements.scoped &&
-				requirements.reassignScope &&
-				recipientPolicyCapabilityFromStatus(payload ?? {}) !== "supported"
-			) {
-				return "unsupported";
 			}
 			if (requirements.scoped && payload?.sync_capability !== LOCAL_SYNC_CAPABILITY) {
 				return "unsupported";
