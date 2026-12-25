@@ -177,6 +177,8 @@ anything, and on a filesystem without hard links it asks for a configured key in
   lists as "Redacted here only" the memories in a synced scope that this device cannot show it created, because
   peers that received them keep the unredacted copy. Redact them on the device that wrote them, or remove them from
   the peers.
+  If a memory changes while the command scans it, the command tells you how many it couldn't finish. Run the
+  command again to retry what remains.
 - Teams, sharing Projects with people, and assigning devices to people all need a coordinator. Memories move
   between devices only through Sharing domains that a coordinator manages, so two devices paired without one can
   reach each other but still exchange no memories.
