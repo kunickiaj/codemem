@@ -13,6 +13,7 @@ import {
 	confirmTestProjectSpaces,
 	type TestProjectSpaceChange,
 } from "./project-space-test-fixtures.js";
+import { runReplicationBackfillSlice } from "./replication-backfill.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { SecretScanner } from "./secret-scanner.js";
 import * as syncAuth from "./sync-auth.js";
@@ -21,6 +22,8 @@ import * as identity from "./sync-identity.js";
 import { syncOnce } from "./sync-pass.js";
 import {
 	getReplicationCursor,
+	getSyncResetState,
+	hasUnsyncedSharedMemoryChanges,
 	recordReplicationOp,
 	setReplicationCursor,
 } from "./sync-replication.js";
@@ -137,14 +140,18 @@ function item(key: string, project: string): SyncMemorySnapshotItem {
 interface PullOptions {
 	/** Collects the page tokens the pull asked for. */
 	requested?: string[];
-	/** The peer answers the default pull with a reset that names the Space. */
-	resetsSpace?: boolean;
+	/** The peer answers the default pull with a reset that has this scope_id. */
+	resetScope?: string | null;
+	/** The boundary in the peer's status names the Space. */
+	statusNamesSpace?: boolean;
+	/** Runs while the peer serves a snapshot page. */
+	duringSnapshot?: () => void;
 }
 
 /** A peer that serves these snapshot pages. Downloading each one takes a second. */
 function peer(
 	pages: SyncMemorySnapshotItem[][],
-	{ requested = [], resetsSpace = false }: PullOptions,
+	{ requested = [], resetScope, statusNamesSpace = false, duringSnapshot }: PullOptions,
 ): RequestJsonExecutor {
 	return async (method, url) => {
 		const { pathname, searchParams } = new URL(url);
@@ -155,7 +162,7 @@ function peer(
 					fingerprint: FINGERPRINT,
 					protocol_version: "2",
 					sync_capability: "scoped",
-					sync_reset: { ...BOUNDARY, scope_id: null },
+					sync_reset: { ...BOUNDARY, scope_id: statusNamesSpace ? SPACE : null },
 					authorized_scopes: [
 						{
 							scope_id: SPACE,
@@ -172,6 +179,7 @@ function peer(
 			vi.setSystemTime(Date.now() + 1_000);
 			const index = Number(searchParams.get("page_token") ?? 0);
 			requested.push(String(index));
+			duringSnapshot?.();
 			const more = index + 1 < pages.length;
 			return [
 				200,
@@ -184,8 +192,11 @@ function peer(
 				},
 			];
 		}
-		if (resetsSpace)
-			return [409, { ...BOUNDARY, reset_required: true, reason: "stale_cursor", scope_id: SPACE }];
+		if (resetScope !== undefined)
+			return [
+				409,
+				{ ...BOUNDARY, reset_required: true, reason: "stale_cursor", scope_id: resetScope },
+			];
 		return [200, { ...BOUNDARY, reset_required: false, skipped: 0, ops: [], next_cursor: null }];
 	};
 }
@@ -292,27 +303,38 @@ it("keeps a memory written here while the records were read", async () => {
 	expect(position()).toBeNull();
 });
 
-describe("a snapshot of a Space that the peer reset", () => {
+describe("a first snapshot of the Space that the peer's status names", () => {
 	const page = [item("known", "garden"), item("new", "orchard")];
+
+	beforeEach(() => {
+		// Only a device with no progress with the peer takes the snapshot its status names.
+		for (const table of ["replication_cursors", "replication_cursors_v2"])
+			db.prepare(`DELETE FROM ${table} WHERE peer_device_id = ?`).run(PEER);
+	});
 
 	it("stores an item whose Project the coordinator has recorded since", async () => {
 		coordinatorHolds("garden", "orchard");
-		const result = await pull([page], { resetsSpace: true });
+		const result = await pull([page], { statusNamesSpace: true });
 		expect(result.ok, JSON.stringify(result)).toBe(true);
 		expect(titles()).toEqual(["known", "new"]);
 		expect(position()).toBe(BASELINE);
 	});
 
-	it("keeps a change made here while the records were read", async () => {
+	it("keeps a memory written here while the records were read", async () => {
 		readRecords.mockImplementation(async () => {
 			holdRowInSpace(LOCAL);
 			return new Map([[GROUP, await recordProjects("garden", "orchard")]]);
 		});
-		const result = await pull([page], { resetsSpace: true });
-		expect(result.error).toContain("unsynced shared memory change(s) appeared");
+		const result = await pull([page], { statusNamesSpace: true });
+		expect(result.ok).toBe(false);
+		expect(result.error).toContain("shared memory change(s) appeared");
 		expect(titles()).toEqual(["held"]);
 		expect(position()).toBeNull();
 	});
+});
+
+describe("memories a device holds when a peer sends a reset or a first snapshot", () => {
+	const page = [item("known", "garden"), item("new", "orchard")];
 
 	/** This device's own memory of the meadow Project, with its op recorded. */
 	function storeMeadow(scopeId: string): number {
@@ -343,15 +365,80 @@ describe("a snapshot of a Space that the peer reset", () => {
 		entered_scope_id: null,
 	};
 
+	/** Everything a refused reset must leave as it was. */
+	const stored = () =>
+		["memory_items", "replication_cursors", "replication_cursors_v2", "sync_reset_state_v2"].map(
+			(table) => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all(),
+		);
+	const entersSpace = { ...meadowLeft, left_scope_id: null, entered_scope_id: SPACE };
+
+	it.each([
+		{
+			held: "this device's own memory that no peer has received",
+			hold: async () => {
+				storeMeadow(SPACE);
+				await recordProjects("garden", "orchard", "meadow");
+			},
+		},
+		{
+			held: "this device's own memory that the same pass files in the Space",
+			hold: async () => {
+				const memoryId = storeMeadow("local-default");
+				await recordChanges(["garden", "orchard", "meadow"], [entersSpace]);
+				await refreshProjectSpacesForSync(db);
+				expect(spaceOf(memoryId)).toBe(SPACE);
+			},
+		},
+		{
+			held: "a memory that another author wrote",
+			hold: async () => {
+				holdRowInSpace("records-other-author");
+				await recordProjects("garden", "orchard");
+			},
+		},
+	])("fails a default reset that names the Space, and keeps $held", async ({ hold }) => {
+		await hold();
+		// An op for the current revision, so nothing here looks unsent.
+		runReplicationBackfillSlice(db);
+		expect(hasUnsyncedSharedMemoryChanges(db).dirty).toBe(false);
+		const before = stored();
+		const requested: string[] = [];
+
+		const result = await pull([page], { resetScope: ` ${SPACE} `, requested });
+
+		expect(stored()).toEqual(before);
+		expect(requested).toEqual([]);
+		expect(result.ok).toBe(false);
+		expect(result.addressErrors.map(({ error }) => error)).toEqual([
+			"invalid reset response: a reset of the default stream names a Space",
+		]);
+	});
+
+	it.each([null, " "])("completes a default reset with the scope_id %j", async (resetScope) => {
+		storeMeadow(SPACE);
+		const requested: string[] = [];
+		const result = await pull([[]], { resetScope, requested });
+		expect(result.ok, JSON.stringify(result)).toBe(true);
+		expect(requested).toEqual(["0"]);
+		expect(getSyncResetState(db).snapshot_id).toBe(BOUNDARY.snapshot_id);
+		expect(titles()).toEqual(["meadow"]);
+	});
+
+	it("stops a default reset when a memory is written here during its download", async () => {
+		const before = getSyncResetState(db);
+		const result = await pull([[]], {
+			resetScope: null,
+			duringSnapshot: () => holdRowInSpace(LOCAL),
+		});
+		expect(result.error).toContain("unsynced shared memory change(s) appeared");
+		expect(getSyncResetState(db)).toEqual(before);
+	});
+
 	it("keeps this device's own memory whose Project entered the Space in that read", async () => {
 		const memoryId = storeMeadow("local-default");
-		coordinatorChanges(["garden", "orchard", "meadow"], {
-			...meadowLeft,
-			left_scope_id: null,
-			entered_scope_id: SPACE,
-		});
-		// The peer's snapshot was made without this memory, and it replaces what the Space holds.
-		await pull([page], { resetsSpace: true });
+		coordinatorChanges(["garden", "orchard", "meadow"], entersSpace);
+		// The peer's snapshot was made without this memory, and the Space holds no rows yet.
+		await pull([page]);
 		expect(titles()).toEqual(["known", "meadow", "new"]);
 
 		// The next pass files it in the Space.
@@ -359,17 +446,20 @@ describe("a snapshot of a Space that the peer reset", () => {
 		expect(spaceOf(memoryId)).toBe(SPACE);
 	});
 
-	it("keeps this device's own memory whose Project left the Space in that read", async () => {
+	it("pauses a first snapshot while this device's memory waits to leave the Space", async () => {
 		const memoryId = storeMeadow(SPACE);
+		// Until the backfill gives an old memory its import key, the Space counts as empty.
+		db.prepare("UPDATE memory_items SET import_key = NULL WHERE id = ?").run(memoryId);
 		coordinatorChanges(["garden", "orchard"], meadowLeft);
-		await pull([page], { resetsSpace: true });
+		const result = await pull([page]);
+		expect(result.perScopeResults).toMatchObject([{ scope_id: SPACE, ok: false, paused: true }]);
 		expect(titles()).toEqual(["meadow"]);
 		expect(position()).toBeNull();
 
 		// The next pass takes it out of the Space first, and then the snapshot applies.
 		await refreshProjectSpacesForSync(db);
 		expect(spaceOf(memoryId)).toBe("local-default");
-		await pull([page], { resetsSpace: true });
+		await pull([page]);
 		expect(titles()).toEqual(["known", "meadow", "new"]);
 		expect(position()).toBe(BASELINE);
 	});

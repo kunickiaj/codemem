@@ -310,7 +310,7 @@ it.each(["initial", "reset", "scoped bootstrap", "scoped merge"] as const)(
 		const executor = vi.fn<RequestJsonExecutor>(async (_method, url) => {
 			if (url.endsWith("/v1/status")) return [200, statusPayload(flow.startsWith("scoped"))];
 			if (new URL(url).pathname === "/v1/ops") {
-				if (flow === "reset") return [409, reset as unknown as Record<string, unknown>];
+				if (flow === "reset") return [409, { ...reset, scope_id: null }];
 				return [200, emptyOps()];
 			}
 			pages++;
@@ -332,8 +332,10 @@ it.each(["initial", "reset", "scoped bootstrap", "scoped merge"] as const)(
 		]);
 		for (const [method, url, options] of snapshots) {
 			expect(method).toBe("GET");
-			expect(Object.fromEntries(new URL(url).searchParams)).toMatchObject({
-				scope_id: scopeId,
+			// A reset names no Space, and neither do the requests for its snapshot.
+			const params = new URL(url).searchParams;
+			expect(params.get("scope_id")).toBe(flow === "reset" ? null : scopeId);
+			expect(Object.fromEntries(params)).toMatchObject({
 				limit: flow === "reset" ? "200" : "2000",
 				generation: "1",
 				snapshot_id: boundary.snapshot_id,
@@ -378,7 +380,7 @@ it.each(["initial", "reset", "scoped bootstrap", "scoped merge"] as const)(
 		const executor = vi.fn<RequestJsonExecutor>(async (_method, url) => {
 			if (url.endsWith("/v1/status")) return [200, statusPayload(flow.startsWith("scoped"))];
 			if (new URL(url).pathname === "/v1/ops") {
-				if (flow === "reset") return [409, reset as unknown as Record<string, unknown>];
+				if (flow === "reset") return [409, { ...reset, scope_id: null }];
 				return [200, emptyOps()];
 			}
 			throw new Error("fixture snapshot transport failed");

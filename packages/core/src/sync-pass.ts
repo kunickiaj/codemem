@@ -1244,10 +1244,25 @@ async function mergeScopeSnapshotPages(
 const MEMORIES_APPEARED_ERROR = "needs_attention:shared_memories_appeared_during_bootstrap";
 
 /**
- * Replaces an empty Space's rows with a peer's first snapshot. Another process can commit a memory
- * there until this write takes the lock, so the Space is checked for rows inside it. Access
- * and the transfer window are checked first, so losing either is still what the pull reports.
+ * Admission for a first snapshot, which replaces the rows of an empty Space. Another process can
+ * commit a memory there until this write takes the lock, so the Space is checked for rows inside
+ * it. Access and the transfer window are checked first, so losing either is still what the pull
+ * reports.
  */
+function firstSnapshotApplication(
+	db: Database,
+	access: ScopedSnapshotAccess,
+): BootstrapApplicationOptions {
+	const admission = scopedSnapshotApplication(db, access);
+	return {
+		...admission,
+		refusal: () =>
+			admission.refusal?.() ??
+			(hasLocalRowsInScope(db, access.scopeId) ? MEMORIES_APPEARED_ERROR : null),
+	};
+}
+
+/** Applies a peer's first snapshot of a Space. */
 function applyScopeSnapshot(
 	db: Database,
 	access: ScopedSnapshotAccess,
@@ -1255,14 +1270,7 @@ function applyScopeSnapshot(
 	resetInfo: SyncResetRequired,
 	{ scanner, recordsReadSinceArrival }: RecordsRead & { scanner: SecretScanner | undefined },
 ) {
-	const admission = scopedSnapshotApplication(db, access);
-	const application: BootstrapApplicationOptions = {
-		...admission,
-		recordsReadSinceArrival,
-		refusal: () =>
-			admission.refusal?.() ??
-			(hasLocalRowsInScope(db, access.scopeId) ? MEMORIES_APPEARED_ERROR : null),
-	};
+	const application = { ...firstSnapshotApplication(db, access), recordsReadSinceArrival };
 	return pausedOnRefusal(
 		applyBootstrapSnapshot(db, access.peerDeviceId, items, resetInfo, scanner, application),
 		access.scopeId,
@@ -1639,11 +1647,9 @@ async function pullScopedWindow(
 	options.validateCurrentAuthorization?.();
 
 	if (status === 409 && payload?.reset_required === true) {
-		// Per-scope reset requested. Clear the stale scoped cursor so the
-		// next pass picks a fresh bootstrap path instead of replaying the
-		// same invalid boundary forever. We deliberately do not auto-bootstrap from here
-		// to avoid surprising state changes mid-loop; the default-scope
-		// auto-bootstrap path remains the canonical recovery mechanism.
+		// The peer reset this Space. Clear the stale read position so the next pass takes the
+		// Space's snapshot instead of asking from the same invalid boundary forever. That pass
+		// merges it when the Space has rows here, so memories that no peer has are kept.
 		resetScopedPullProgress(db, options);
 		return { result: scopedResetResult(scope, payload) };
 	}
@@ -2349,15 +2355,15 @@ function directSnapshotAccess(context: SyncExchangeContext, scopeId: string): Sc
 }
 
 /**
- * The peer names the boundary of an initial or reset snapshot, so a scoped one
- * gets the scoped pull's admission check again inside the write.
+ * The boundary in a peer's status can name a Space. Its snapshot is then a first snapshot of that
+ * Space, with the same checks inside the write.
  */
 function directSnapshotApplication(
 	context: SyncExchangeContext,
 	reset: SyncResetRequired,
 ): BootstrapApplicationOptions {
 	if (reset.scope_id)
-		return scopedSnapshotApplication(context.db, directSnapshotAccess(context, reset.scope_id));
+		return firstSnapshotApplication(context.db, directSnapshotAccess(context, reset.scope_id));
 	// An unscoped snapshot writes no content but still sets this peer's cursor and the
 	// default boundary, so it needs the pairing that was admitted. A first bootstrap has no proof.
 	return { ...RECEIVE_WINDOW_OPTIONS, refusal: () => pairingChangedSince(context) };
@@ -2446,7 +2452,7 @@ function applyDirectSnapshot(
 	context: SyncExchangeContext,
 	reset: SyncResetRequired,
 	items: SnapshotItems,
-	records: RecordsRead,
+	records: RecordsRead = {},
 ) {
 	return pausedOnRefusal(
 		applyBootstrapSnapshot(context.db, context.peerDeviceId, items, reset, context.scanner, {
@@ -2518,12 +2524,16 @@ async function performInitialBootstrap(
 	const outcome = await applyWithCurrentRecords(context.db, context, (records) => {
 		const appeared = sharedMemoryCount(context.db);
 		if (appeared > 0) return { appeared };
-		return applyDirectSnapshot(context, resetInfo, items, records);
+		const applied = applyDirectSnapshot(context, resetInfo, items, records);
+		// Another process wrote to the Space after that count and before the write took the lock.
+		if (applied.error === MEMORIES_APPEARED_ERROR)
+			return { appeared: sharedMemoryCount(context.db) };
+		return applied;
 	});
 	if ("appeared" in outcome) {
 		context.recordAttempt(context.db, context.peerDeviceId, {
 			ok: false,
-			error: "needs_attention:shared_memories_appeared_during_bootstrap",
+			error: MEMORIES_APPEARED_ERROR,
 			failureCategory: "other",
 		});
 		return {
@@ -2567,12 +2577,24 @@ function resetRequiredFromPayload(payload: Record<string, unknown>): SyncResetRe
 	return {
 		reset_required: true,
 		reason,
-		scope_id: typeof payload.scope_id === "string" ? payload.scope_id : null,
+		scope_id: asOptionalCursor(payload.scope_id),
 		generation: Number(payload.generation ?? 1),
 		snapshot_id: String(payload.snapshot_id ?? ""),
 		baseline_cursor: asOptionalCursor(payload.baseline_cursor),
 		retained_floor_cursor: asOptionalCursor(payload.retained_floor_cursor),
 	};
+}
+
+/**
+ * The reset that answers a pull of the default stream. No release names a Space there. Taking that
+ * Space's snapshot would replace its rows, and some may exist only on this device, so the answer
+ * is invalid and nothing is downloaded or changed.
+ */
+function defaultResetFromPayload(payload: Record<string, unknown>): SyncResetRequired {
+	const reset = resetRequiredFromPayload(payload);
+	if (reset.scope_id)
+		throw new Error("invalid reset response: a reset of the default stream names a Space");
+	return reset;
 }
 
 function resetBlockedResult(
@@ -2618,6 +2640,7 @@ function failedResetBootstrap(
 	};
 }
 
+/** Recovers from a reset of the default stream, which names no Space. */
 async function performResetBootstrap(
 	context: SyncExchangeContext,
 	peer: NegotiatedPeerExchange,
@@ -2633,27 +2656,22 @@ async function performResetBootstrap(
 		return resetBlockedResult(peer.baseUrl, dirtyLocal.count, resetRequired, "before");
 	}
 	try {
-		const accessDenied = snapshotAccessDenied(context, peer, resetRequired);
-		if (accessDenied) return accessDenied;
 		const { items } = await fetchAllSnapshotPages(
 			peer.baseUrl,
 			resetRequired,
 			context.deviceId,
 			directSnapshotFetchOptions(context, resetRequired),
 		);
-		const outcome = await applyWithCurrentRecords(context.db, context, (records) => {
-			const local = hasUnsyncedSharedMemoryChanges(context.db);
-			if (local.dirty) return { unsynced: local.count };
-			return applyDirectSnapshot(context, resetRequired, items, records);
-		});
-		if ("unsynced" in outcome) {
+		const local = hasUnsyncedSharedMemoryChanges(context.db);
+		if (local.dirty) {
 			context.recordAttempt(context.db, context.peerDeviceId, {
 				ok: false,
-				error: `needs_attention:local_unsynced_shared_memory:${outcome.unsynced}`,
+				error: `needs_attention:local_unsynced_shared_memory:${local.count}`,
 				failureCategory: "other",
 			});
-			return resetBlockedResult(peer.baseUrl, outcome.unsynced, resetRequired, "during");
+			return resetBlockedResult(peer.baseUrl, local.count, resetRequired, "during");
 		}
+		const outcome = applyDirectSnapshot(context, resetRequired, items);
 		if (!outcome.ok) throw new Error("bootstrap apply failed");
 		recordPeerSuccess(context.db, context.peerDeviceId, peer.baseUrl);
 		context.recordAttempt(context.db, context.peerDeviceId, {
@@ -2728,7 +2746,7 @@ async function pullDefaultScope(
 	if (status === 409 && payload?.reset_required === true) {
 		return {
 			kind: "result",
-			result: await performResetBootstrap(context, peer, resetRequiredFromPayload(payload)),
+			result: await performResetBootstrap(context, peer, defaultResetFromPayload(payload)),
 		};
 	}
 	if (status !== 200 || payload == null) {

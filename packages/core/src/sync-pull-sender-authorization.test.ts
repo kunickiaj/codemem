@@ -128,8 +128,8 @@ interface PeerAnswers {
 	fingerprint?: string;
 	/** A scoped boundary the peer names for an initial bootstrap. */
 	statusResetScope?: string;
-	/** The default pull answers with a reset to this boundary, scoped or not. */
-	defaultResetScope?: string | null;
+	/** The default pull answers with a reset that names no Space. */
+	defaultResetScope?: null;
 	/** The peer's boundary, when it differs from this device's. */
 	boundary?: typeof BOUNDARY;
 }
@@ -337,20 +337,6 @@ const LOST_DURING_DOWNLOAD = [
 ] as const;
 
 describe("a snapshot to a scoped boundary the peer names", () => {
-	it.each(LOST_DURING_DOWNLOAD)(
-		"replaces nothing in a reset when the pairing is %s during the download",
-		async (_case, lose) => {
-			const result = await pull({
-				defaultResetScope: SHARED,
-				snapshotItems: [snapshotItem],
-				duringSnapshot: lose,
-			});
-
-			expect(result.ok).toBe(false);
-			expect(memory("snapshot-key")).toEqual([]);
-		},
-	);
-
 	it.each(LOST_DURING_DOWNLOAD)(
 		"adds nothing in an initial bootstrap when the pairing is %s during the download",
 		async (_case, lose) => {
