@@ -348,3 +348,82 @@ describe("sync routes for a pairing whose Project filter blocks the memory's Pro
 		});
 	});
 });
+
+describe("a deletion the author pushes after this device's Project filter changed", () => {
+	const FILTERS: Array<[string, string, string]> = [
+		["blocks its Project", "projects_exclude_json", '["garden"]'],
+		["allows only another Project", "projects_include_json", '["orchard"]'],
+	];
+	const rows = () =>
+		store.db.prepare("SELECT import_key, title, active FROM memory_items ORDER BY id").all();
+
+	/** The peer's memory is stored here, and then the filter changes. */
+	async function holdThenFilter(column: string, list: string): Promise<void> {
+		await arrange("a current, proven member", peer);
+		expect(await push("held", { scope_id: GATE_SPACE })).toBe("stored");
+		store.db.prepare(`UPDATE sync_peers SET ${column} = ?`).run(list);
+	}
+
+	function pushOp(memory: string, change: Record<string, unknown>) {
+		const op = {
+			...peerOp(memory),
+			op_id: `${memory}-later`,
+			clock_rev: 9,
+			clock_updated_at: afterConfirmation(1000).toISOString(),
+			...change,
+		};
+		const body = { sync_capability: "scoped", scope_id: GATE_SPACE, ops: [op] };
+		return request("/v1/ops", body);
+	}
+	const deletion = { op_type: "delete", payload_json: null };
+
+	it.each(FILTERS)("reaches the copy held here when it %s", async (_name, column, list) => {
+		await holdThenFilter(column, list);
+
+		const { payload } = await pushOp("held", deletion);
+
+		expect(payload).toMatchObject({ applied: 1, skipped: 0 });
+		expect(rows()).toContainEqual({ import_key: "held-memory", title: "held", active: 0 });
+	});
+
+	it.each(FILTERS)("leaves the copy alone on an edit when it %s", async (_name, column, list) => {
+		await holdThenFilter(column, list);
+		const before = rows();
+
+		const { payload } = await pushOp("held", {});
+
+		expect(payload).toMatchObject({ applied: 0, skipped: 1 });
+		expect(rows()).toEqual(before);
+	});
+
+	it.each(FILTERS)(
+		"stays skipped for a memory the sender did not write when it %s",
+		async (_name, column, list) => {
+			for (const author of [local.deviceId, "another-device", "", null]) {
+				store.close();
+				storeCount += 1;
+				store = new MemoryStore(join(directory, `store-${storeCount}.sqlite`));
+				await holdThenFilter(column, list);
+				store.db
+					.prepare("UPDATE memory_items SET origin_device_id = ? WHERE import_key = 'held-memory'")
+					.run(author);
+				const before = rows();
+
+				const { payload } = await pushOp("held", deletion);
+
+				expect(payload).toMatchObject({ applied: 0, skipped: 1 });
+				expect(rows()).toEqual(before);
+			}
+		},
+	);
+
+	it("does not change what a filtered device is sent", async () => {
+		await holdThenFilter("projects_exclude_json", '["garden"]');
+		// The peer's own memory was deleted here, and the pairing still excludes its Project.
+		store.db.prepare("UPDATE memory_items SET active = 0, deleted_at = ?").run(GATE_CONFIRMED_AT);
+
+		const { payload } = await request(`/v1/ops?${SCOPED}`);
+
+		expect(payload.ops).toEqual([]);
+	});
+});
