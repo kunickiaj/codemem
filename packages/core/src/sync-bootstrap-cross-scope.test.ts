@@ -774,20 +774,21 @@ function recordSharedVersionOfPrivateCopy(): SyncMemorySnapshotItem {
 
 it("does not add a shared echo beside the private original during an ordinary merge", () => {
 	const echo = recordSharedVersionOfPrivateCopy();
-	const before = copies();
+	const held = db.prepare("SELECT * FROM memory_items WHERE import_key = ? ORDER BY id");
+	const before = held.all(KEY);
 
 	const result = mergeBootstrapSnapshot(db, AUTHOR, [echo], resetInfo(BOUNDARY));
 
 	expect(result).toMatchObject({ ok: true, applied: 0, deleted: 0 });
-	expect(copies()).toEqual(before);
+	expect(held.all(KEY)).toEqual(before);
 });
 
 it.each([
-	["the clock writer", AUTHOR, "older title", 0],
-	["a forwarding device", CARRIER, "", 1],
+	["the clock writer", AUTHOR, "older title", "older body", 0],
+	["a forwarding device", CARRIER, "", "", 1],
 ] as const)(
 	"handles a deletion from %s during an ordinary merge",
-	(_case, servingPeer, title, deleted) => {
+	(_case, servingPeer, title, body, deleted) => {
 		holdCopy({ scopeId: BOUNDARY });
 		const deletion = {
 			...snapshotItem(BOUNDARY, 3, "delete"),
@@ -800,6 +801,9 @@ it.each([
 		expect(copies()).toEqual([
 			{ scope_id: BOUNDARY, rev: 3, active: 0, title, origin_device_id: AUTHOR },
 		]);
+		expect(
+			db.prepare("SELECT body_text FROM memory_items WHERE import_key = ?").pluck().get(KEY),
+		).toBe(body);
 	},
 );
 

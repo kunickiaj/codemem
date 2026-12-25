@@ -225,13 +225,14 @@ const snapshotItem = {
 it.each(["{", "[]"])("preserves the current copy for an unreadable payload %j", (payload) => {
 	const op = { ...peerOp("unreadable", SHARED), payload_json: payload };
 	insertHeldRow(op.entity_id, SHARED);
-	const before = memory(op.entity_id);
+	const copy = db.prepare("SELECT * FROM memory_items WHERE import_key = ?");
+	const before = copy.get(op.entity_id);
 
 	const result = applyReplicationOps(db, [op], LOCAL);
 
 	expect(result).toMatchObject({ applied: 0, skipped: 1 });
 	expect(result.errors).toEqual([expect.stringContaining("payload_json is not a valid object")]);
-	expect(memory(op.entity_id)).toEqual(before);
+	expect(copy.get(op.entity_id)).toEqual(before);
 });
 
 describe("applying operations with an exact write Space", () => {

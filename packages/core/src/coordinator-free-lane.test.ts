@@ -147,18 +147,23 @@ it.each([
 	const valid = peerOp("eligible");
 	const invalid = { ...peerOp("malformed"), ...changes };
 	const db = store.db;
+	const context = {
+		localDeviceId: local,
+		peerDeviceId: PEER,
+		peerFingerprint: fingerprintPublicKey(PEER_KEY),
+		snapshotId: "fixture-snapshot",
+		scanner: store.scanner,
+	};
 
-	expect(() =>
-		applyCoordinatorFreeSnapshot(db, [valid, invalid], {
-			localDeviceId: local,
-			peerDeviceId: PEER,
-			peerFingerprint: fingerprintPublicKey(PEER_KEY),
-			snapshotId: "fixture-snapshot",
-			scanner: store.scanner,
-		}),
-	).toThrow(SnapshotItemError);
+	expect(() => applyCoordinatorFreeSnapshot(db, [valid, invalid], context)).toThrow(
+		SnapshotItemError,
+	);
 	expect(db.prepare("SELECT import_key FROM memory_items").all()).toEqual([]);
 	expect(db.prepare("SELECT op_id FROM replication_ops").all()).toEqual([]);
+	expect(applyCoordinatorFreeSnapshot(db, [valid], context)).toMatchObject({
+		applied: 1,
+		skipped: 0,
+	});
 });
 
 describe("each device decides from its own state whether a peer may sync without a coordinator", () => {
