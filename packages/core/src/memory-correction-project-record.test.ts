@@ -1,11 +1,13 @@
 /* With a coordinator, a shared memory can sit in a Space that its Project has no matching record
- * for, such as one shared before an upgrade from 0.51. A new correction to it is refused. */
+ * for, such as one shared before an upgrade from 0.51. A new correction to it is refused. So is one
+ * to a shared memory that an earlier version left with two Project names, whatever the records say. */
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { toJson } from "./db.js";
+import { seedEarlierProjectMove } from "./earlier-project-move-test-fixtures.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import { refreshProjectSpaceCache } from "./project-space-cache.js";
 import { confirmTestProjectSpaces } from "./project-space-test-fixtures.js";
@@ -29,6 +31,7 @@ const PEER = "device-peer";
 const SPACE = "space-a";
 const OTHER_SPACE = "space-b";
 const REFUSED = "project confirmation required";
+const CONFLICT = "project names conflict";
 const remoteOf = (project: string) => `example.test/team/${project}`;
 
 let dir: string;
@@ -88,10 +91,10 @@ function draft(memoryId = id) {
 }
 
 /** Requires a refusal that wrote no row, not even one that was rolled back. */
-function expectRefused(edit: ReturnType<typeof draft>["edit"]) {
+function expectRefused(edit: ReturnType<typeof draft>["edit"], reason = REFUSED) {
 	const writes = () => store.db.prepare("SELECT total_changes()").pluck().get();
 	const [stored, before] = [store.db.serialize(), writes()];
-	expect(() => store.memoryCorrectionForUser(id, edit)).toThrow(REFUSED);
+	expect(() => store.memoryCorrectionForUser(id, edit)).toThrow(reason);
 	expect(writes()).toBe(before);
 	expect(store.db.serialize().equals(stored)).toBe(true);
 }
@@ -191,6 +194,102 @@ describe("a shared memory that no Project record matches", () => {
 		const saved = store.memoryCorrectionForUser(id, edit);
 		expect(saved.body).toBe("Use newtool.");
 		expect(nextSync()).toEqual({ sent: [saved.revision], held: [] });
+	});
+});
+
+describe("a shared memory whose session names another Project", () => {
+	/** Both names are recorded in the Space, and each record approves both remotes. */
+	const lookUpBoth = () => {
+		const remotes = [remoteOf("garden"), remoteOf("orchard")];
+		return confirmTestProjectSpaces(store.db, {
+			coordinatorUrl: COORDINATOR,
+			groupId: GROUP,
+			records: { garden: SPACE, orchard: SPACE },
+			approvedRemotes: { garden: remotes, orchard: remotes },
+		});
+	};
+	const move = () => seedEarlierProjectMove(store.db, id, "orchard");
+
+	it("shows the preview and refuses the correction, though both records match", async () => {
+		await lookUpBoth();
+		move();
+		const { audience, edit } = draft();
+		expect(audience).toMatchObject({
+			space: "Garden",
+			devices: 1,
+			held: true,
+			needsProjectConfirmation: false,
+			projectsConflict: true,
+		});
+		expectRefused(edit, CONFLICT);
+		expect(draft().edit).toEqual(edit);
+	});
+
+	it("refuses a preview from before the names came apart", async () => {
+		await lookUpBoth();
+		const { audience, edit } = draft();
+		expect(audience).toMatchObject({ held: false, projectsConflict: false });
+		move();
+		expectRefused(edit, "stale memory");
+	});
+
+	it("refuses when the memory's name changes and the preview's audience looks unchanged", async () => {
+		await lookUpBoth();
+		await failLookUp();
+		const { audience, edit } = draft();
+		expect(audience).toMatchObject({ held: true, projectsConflict: false });
+		store.db.prepare("UPDATE memory_items SET project = 'orchard' WHERE id = ?").run(id);
+		expect(draft().edit).toEqual(edit);
+		expectRefused(edit, CONFLICT);
+	});
+
+	it.each<[string, () => unknown]>([
+		["on a device without a coordinator", () => useConfig({})],
+		["in Local only", () => store.db.exec("UPDATE memory_items SET scope_id = 'local-default'")],
+		[
+			"when it was shared before Spaces",
+			() => store.db.exec("UPDATE memory_items SET scope_id = 'legacy-shared-review'"),
+		],
+	])("refuses it %s too", (_, prepare) => {
+		move();
+		prepare();
+		const { audience, edit } = draft();
+		expect(audience).toMatchObject({ held: true, projectsConflict: true });
+		expectRefused(edit, CONFLICT);
+	});
+
+	it("corrects a memory captured in the other Project, and sends it", async () => {
+		const other = earlierMemory("orchard");
+		await lookUpBoth();
+		move();
+		const { audience, edit } = draft(other);
+		expect(audience).toMatchObject({ held: false, projectsConflict: false });
+		const { revision } = store.memoryCorrectionForUser(other, edit);
+		expect(nextSync()).toEqual({ sent: [revision], held: [] });
+	});
+
+	it("can still be read, made private and corrected, and forgotten", async () => {
+		await lookUpBoth();
+		move();
+		expect(store.get(id)?.body_text).toBe("Use oldtool.");
+		store.updateMemoryVisibilityForUser(id, "private");
+		const { audience, edit } = draft();
+		expect(audience).toBeNull();
+		expect(store.memoryCorrectionForUser(id, edit).body).toBe("Use newtool.");
+		expect(nextSync()).toEqual({ sent: [], held: [] });
+		expect(store.forgetForUser(id)).toBe(true);
+	});
+
+	it.each([
+		["the memory names none", "UPDATE memory_items SET project = NULL"],
+		["the session names none", "UPDATE sessions SET project = ' '"],
+		["the names differ only in surrounding spaces", "UPDATE sessions SET project = ' garden '"],
+	])("is not in conflict when %s", async (_, change) => {
+		await lookUpBoth();
+		store.db.exec(change);
+		const { audience, edit } = draft();
+		expect(audience).toMatchObject({ projectsConflict: false });
+		expect(store.memoryCorrectionForUser(id, edit).body).toBe("Use newtool.");
 	});
 });
 

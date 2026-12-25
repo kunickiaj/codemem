@@ -3,6 +3,7 @@ import { DialogCloseButton } from "../../../components/primitives/dialog-close-b
 import { RadixDialog, RadixDialogTitle } from "../../../components/primitives/radix-dialog";
 import { TextArea } from "../../../components/primitives/text-area";
 import {
+	CONFLICTING_PROJECT_NAMES,
 	CorrectionError,
 	type MemoryCorrection,
 	NO_MATCHING_PROJECT_RECORD,
@@ -196,6 +197,12 @@ function Review({ edit }: { edit: ReturnType<typeof useDraft> }) {
 	);
 }
 
+/** Why the memory can't be corrected, or null when it can. No record settles two names. */
+function refusal(audience: MemoryCorrection["audience"]): string | null {
+	if (audience?.projectsConflict) return CONFLICTING_PROJECT_NAMES;
+	return audience?.needsProjectConfirmation ? NO_MATCHING_PROJECT_RECORD : null;
+}
+
 function DraftStep({
 	memory,
 	edit,
@@ -206,13 +213,13 @@ function DraftStep({
 	review: boolean;
 }) {
 	if (review) return <Review edit={edit} />;
-	const refused = memory.audience?.needsProjectConfirmation;
+	const refused = refusal(memory.audience);
 	return (
 		<>
 			{refused && (
 				// Takes the focus the editor would get when the dialog opens.
 				<div role="alert" tabIndex={-1}>
-					{NO_MATCHING_PROJECT_RECORD}
+					{refused}
 				</div>
 			)}
 			{!refused && <Editor body={memory.body} edit={edit} />}

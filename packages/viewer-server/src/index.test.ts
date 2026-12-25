@@ -2178,6 +2178,7 @@ it("loads a Feed correction and rejects partial, replayed and cross-site writes"
 			devices: 0,
 			held: true,
 			needsProjectConfirmation: false,
+			projectsConflict: false,
 			token: expect.stringMatching(/^[a-f0-9]{64}$/),
 		});
 		const draft = { body, revision, visibility, start: 0, end: 3, replacement: "new" };

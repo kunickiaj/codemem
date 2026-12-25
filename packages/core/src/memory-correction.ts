@@ -16,6 +16,7 @@ export interface MemoryCorrection {
 }
 
 interface Source {
+	project: string | null;
 	session_project: string | null;
 	title: string;
 	body_text: string;
@@ -117,12 +118,14 @@ export function memoryCorrection(
 		store.scanner.scan(original).redacted !== original
 	)
 		throw new Error("memory not found");
+	const { project: memory_project, session_project } = row;
 	const audience =
 		row.visibility === "shared"
-			? correctionAudience(store, id, row.session_project, keysDir)
+			? correctionAudience(store, id, { memory_project, session_project }, keysDir)
 			: null;
 	if (edit && edit.audienceToken !== audience?.token) throw new Error("stale memory");
-	// The token can't show this: a preview held for another reason can have the same one.
+	// The token can't show these: a preview held for another reason can have the same one.
+	if (edit && audience?.projectsConflict) throw new Error("project names conflict");
 	if (edit && audience?.needsProjectConfirmation) throw new Error("project confirmation required");
 	const body = edit ? save(store, id, row, original, edit) : original;
 	const history = db

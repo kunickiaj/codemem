@@ -63,6 +63,22 @@ const PROJECT_CONFIRMATION_REQUIRED = {
 		"No Project record on this device matches this shared memory, so the correction was not saved. In Projects, a coordinator admin can select the Project's entry in the Space column to open Choose Space, choose the intended Space, and approve the memory's recorded Git remote if appropriate. Then sync this device, reopen the memory and try again. If the memory has no recorded Git remote, it may not be possible to correct it while it is shared.",
 };
 
+const PROJECT_NAMES_CONFLICT = {
+	code: "project_names_conflict",
+	error:
+		"This shared memory is recorded under two different Projects, and codemem can't confirm which devices may receive it, so the correction was not saved. This device won't send the memory to other devices. You can still read or forget it. To correct it on this device only, first change it to Only me.",
+};
+
+const STALE_CORRECTION = { error: "Refresh the memory and check sync before saving." };
+
+/** The 409 answers, by the reason the store gives. */
+const CORRECTION_CONFLICTS = new Map<string, { error: string; code?: string }>([
+	["stale memory", STALE_CORRECTION],
+	["sync_rebootstrap_in_progress", STALE_CORRECTION],
+	["project confirmation required", PROJECT_CONFIRMATION_REQUIRED],
+	["project names conflict", PROJECT_NAMES_CONFLICT],
+]);
+
 async function handleCorrection(c: Context, getStore: StoreFactory) {
 	c.header("Cache-Control", "no-store");
 	const parsed = correctionRequest.safeParse(await c.req.json().catch(() => null));
@@ -76,10 +92,8 @@ async function handleCorrection(c: Context, getStore: StoreFactory) {
 		if (reason === "memory not found") return c.json({ error: "Memory unavailable." }, 404);
 		if (reason === "invalid correction")
 			return c.json({ error: "Check the selected text and replacement." }, 400);
-		if (reason === "stale memory" || reason === "sync_rebootstrap_in_progress")
-			return c.json({ error: "Refresh the memory and check sync before saving." }, 409);
-		if (reason === "project confirmation required")
-			return c.json(PROJECT_CONFIRMATION_REQUIRED, 409);
+		const conflict = CORRECTION_CONFLICTS.get(reason);
+		if (conflict) return c.json(conflict, 409);
 		return c.json({ error: "Could not load or save the correction." }, 500);
 	}
 }

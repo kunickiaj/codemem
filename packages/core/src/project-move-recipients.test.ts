@@ -42,13 +42,15 @@ const IMPORTED = { quartz: "", willow: "", harbor: "" };
 /** `gained` peers would receive a memory without approval. `lost` peers are approved but would not. */
 type Delta = { gained: string; lost: string };
 const KNOWN_GAPS = {
-	/** Snapshots follow the session's new name, for the moved memory and its untouched sibling. */
-	movedSnapshot: { gained: "BE", lost: "AD" },
-	/** An op recorded before the move must pass both names' filters. */
-	movedReplay: { gained: "", lost: "AD" },
-	/** The next edit records an op under the new name only. */
-	editedReplay: { gained: "BE", lost: "AD" },
-	/** A relay that takes a newer or new copy from a snapshot files it under the new name. */
+	/** The moved memory and its untouched sibling have two names, so they go to nobody. The approved
+	 * peers keep what they hold, without later edits. */
+	movedCopy: { gained: "", lost: "ACD" },
+	/** The same, when every peer is approved for both names. */
+	movedCopyForAll: { gained: "", lost: "ABCDE" },
+	/** A relay's copy has two names once it takes an edit an earlier version sent under the new one. */
+	relayedEdit: { gained: "", lost: "AD" },
+	/** A relay that takes a newer or new copy from an earlier version's snapshot files it under the
+	 * new name alone, so nothing it holds shows the conflict. */
 	relayedSnapshot: { gained: "BE", lost: "AD" },
 	/** In a Space, a new capture in the moved session stays local: its name fails the filing check. */
 	laterCapture: { gained: "", lost: "BCE" },
@@ -59,8 +61,6 @@ const KNOWN_GAPS = {
 	/** Imports with this device's origin go wherever their labels reach. */
 	importedAlpha: { gained: "ACD", lost: "" },
 	importedBeta: { gained: "BCE", lost: "" },
-	/** A backfilled op for a moved import must pass both names' filters. */
-	importedMovedReplay: { gained: "C", lost: "" },
 } satisfies Record<string, Delta>;
 
 const without = (peers: string, removed: string) =>
@@ -110,6 +110,12 @@ const UNAVAILABLE = "project_change_unavailable";
 const REFUSED_MOVE: Step = { ...MOVE, do: "refused move", because: UNAVAILABLE };
 const edited = "edited after the move";
 const EDIT: Step = { do: "edit", title: "quartz", body: edited };
+const CORRECT: Step = { ...EDIT, do: "correct" };
+const REFUSED_CORRECTION: Step = {
+	do: "refused correction",
+	title: "quartz",
+	because: "project names conflict",
+};
 const CAPTURE_EMBER: Step = { do: "capture", title: "ember", beside: "quartz" };
 const CAPTURES: Step[] = [
 	{ do: "capture", title: "quartz", project: "Alpha" },
@@ -192,16 +198,18 @@ describe("devices in one Space, each in its own process", () => {
 		expect(offeredTo(author, "unchecked", "D").sort()).toEqual(["quartz", "willow"]);
 	});
 
-	it("keep serving existing memories when a move changes nobody's approval", () => {
-		// The control for continuity: every peer is approved for both names, and none is filtered.
+	it("lose a moved memory's edits even when the move changes nobody's approval", () => {
+		// The cost to continuity: every peer is approved for both names, and none is filtered.
 		const everyone = { quartz: "ABCDE", willow: "ABCDE", harbor: "ABCDE" };
 		const steps = [...CAPTURES, REPORT, MOVE, REPORT, EDIT, CAPTURE_EMBER, REPORT];
 		const reports = runProcess(newDevice("author", { filters: "none" }), steps);
 
 		expect(reports).toHaveLength(3);
-		for (const report of reports) {
-			expectApproved(report, "ops", everyone);
-			expectApproved(report, "snapshot", everyone);
+		const { movedCopyForAll } = KNOWN_GAPS;
+		const gaps = { quartz: movedCopyForAll, willow: movedCopyForAll };
+		for (const [index, report] of reports.entries()) {
+			expectApproved(report, "ops", everyone, index ? gaps : {});
+			expectApproved(report, "snapshot", everyone, index ? gaps : {});
 		}
 		const { quartz } = revisionsIn(reports[0]);
 		expect(revisionIn(reports[2], "quartz")).toEqual({ ...quartz, rev: 2, body: edited });
@@ -212,13 +220,27 @@ describe("devices in one Space, each in its own process", () => {
 });
 
 describe("after a move from Alpha to Beta in a Space, each device in its own process", () => {
-	const { movedSnapshot, movedReplay, editedReplay, relayedSnapshot, laterCapture } = KNOWN_GAPS;
+	const { movedCopy, relayedEdit, relayedSnapshot, laterCapture } = KNOWN_GAPS;
 	let moved: Report | undefined;
 	let later: Report | undefined;
+	/** The author's offers after the same edit without a move. */
+	let unmoved: Report | undefined;
 	beforeAll(() => {
 		const since = offerFor(baseline.shared, "C").cursor;
 		const steps = [MOVE, REPORT, EDIT, CAPTURE_EMBER, { ...REPORT, since }];
 		[moved, later] = runProcess(copyOf(baseline.author), steps);
+		[unmoved] = runProcess(copyOf(baseline.author), [EDIT, { ...REPORT, since }]);
+	});
+	/** What an earlier version's author sends after the move: its session's name on every item. */
+	const sentEarlier = <T extends { payload_json: string | null }>(items: T[]): T[] =>
+		items.map((item) => {
+			const payload = JSON.parse(item.payload_json ?? "{}");
+			return { ...item, payload_json: JSON.stringify({ ...payload, project: "Beta" }) };
+		});
+	const takeEarlier = (how: "merge" | "replace", report: Report | undefined): Step => ({
+		do: how,
+		from: "author",
+		items: sentEarlier(offerFor(report, "C").snapshot),
 	});
 	/** The author's snapshot for the peer, as a step that merges it or replaces the Space with it. */
 	const take = (how: "merge" | "replace", report: Report | undefined, peer: PeerId): Step => ({
@@ -231,23 +253,32 @@ describe("after a move from Alpha to Beta in a Space, each device in its own pro
 
 	it("the author differs from the approvals only by the known gaps", () => {
 		// The Beta memory in its own session is the control: the move changes nothing for it.
-		const gaps = { quartz: movedSnapshot, willow: movedSnapshot };
-		expectApproved(moved, "snapshot", APPROVED, gaps);
-		expectApproved(moved, "ops", APPROVED, { quartz: movedReplay, willow: movedReplay });
-		expectApproved(later, "snapshot", { ember: EMBER_APPROVED }, { ember: laterCapture });
-		expectApproved(later, "ops", { quartz: APPROVED.quartz }, { quartz: editedReplay });
-		expect(titlesOffered(later, "ops"), "a move sends nothing itself").toEqual(["quartz"]);
+		const gaps = { quartz: movedCopy, willow: movedCopy };
+		for (const route of ["ops", "snapshot"] as const) expectApproved(moved, route, APPROVED, gaps);
+		const approvals = { ...APPROVED, ember: EMBER_APPROVED };
+		expectApproved(later, "snapshot", approvals, { ...gaps, ember: laterCapture });
+		expect(titlesOffered(later, "ops"), "nothing new to send").toEqual([]);
 	});
 
-	it("a merged snapshot adds copies E isn't approved for, and D keeps its own without the edit", () => {
+	it("a correction is refused, writes nothing and leaves every offer as it was", () => {
+		const [refused] = runProcess(copyOf(baseline.author), [MOVE, REFUSED_CORRECTION, REPORT]);
+		expect(refused).toEqual(moved);
+
+		// Without the move, the same correction reaches the approved peers and no other.
+		const since = offerFor(baseline.shared, "C").cursor;
+		const [corrected] = runProcess(copyOf(baseline.author), [CORRECT, { ...REPORT, since }]);
+		expect(revisionIn(corrected, "quartz")).toMatchObject({ rev: 2, body: edited });
+		expectApproved(corrected, "ops", { quartz: APPROVED.quartz });
+		expectApproved(corrected, "snapshot", APPROVED);
+	});
+
+	it("a merged snapshot gives E no copy it isn't approved for, and D keeps its own without the edit", () => {
 		const [e] = runProcess(newDevice("E"), [seeded("E"), take("merge", later, "E"), REPORT]);
 		const [d] = runProcess(newDevice("D"), [seeded("D"), take("merge", later, "D"), REPORT]);
 
 		const beta = { memoryLabel: "Beta", sessionLabel: "Beta", writtenHere: false };
 		expect(e?.held).toEqual({
 			harbor: { ...revisionIn(later, "harbor"), ...beta, body: "harbor body" },
-			quartz: { ...revisionIn(later, "quartz"), ...beta, body: edited },
-			willow: { ...revisionIn(later, "willow"), ...beta, body: "willow body" },
 		});
 		const alpha = { memoryLabel: "Alpha", sessionLabel: "Alpha", writtenHere: false };
 		expect(d?.held).toEqual({
@@ -256,9 +287,19 @@ describe("after a move from Alpha to Beta in a Space, each device in its own pro
 		});
 	});
 
-	it("relay C forwards an edit to approved peers or to others, depending on how it arrived", () => {
+	it("relay C gets no edit, and keeps forwarding the copies it had to approved peers", () => {
 		const pull: Step = { do: "pull", from: "author", ops: offerFor(later, "C").ops };
-		const merge = take("merge", later, "C");
+		const steps = [pull, take("merge", later, "C"), REPORT];
+		const [relay] = runProcess(copyOf(baseline.relay), steps);
+		expect(relay).toEqual(baseline.forwarded);
+		expectApproved(relay, "snapshot", ONWARD);
+	});
+
+	it("relay C forwards an earlier version's edit to nobody or to others, depending on how it arrived", () => {
+		const ops = sentEarlier(offerFor(unmoved, "C").ops);
+		expect(ops).toHaveLength(1);
+		const pull: Step = { do: "pull", from: "author", ops };
+		const merge = takeEarlier("merge", unmoved);
 		const [pulled, both] = runProcess(copyOf(baseline.relay), [pull, REPORT, merge, REPORT]);
 		// As an op, the edit changes the memory's label and leaves its session's. A merge of the same
 		// revision afterwards changes nothing.
@@ -266,11 +307,11 @@ describe("after a move from Alpha to Beta in a Space, each device in its own pro
 			const labels = { memoryLabel: "Beta", sessionLabel: "Alpha" };
 			expect(report?.held.quartz).toMatchObject({ ...labels, body: edited });
 			expect(revisionsIn(later)).toMatchObject(revisionsIn(report));
-			expectApproved(report, "snapshot", ONWARD);
+			expectApproved(report, "snapshot", ONWARD, { quartz: relayedEdit });
 		}
 
 		// Merged, the unchanged copies stay as they were and the edited one is replaced.
-		const steps = [take("merge", moved, "C"), REPORT, merge, REPORT];
+		const steps = [takeEarlier("merge", baseline.shared), REPORT, merge, REPORT];
 		const [unedited, merged] = runProcess(copyOf(baseline.relay), steps);
 		expectApproved(unedited, "snapshot", ONWARD);
 		expect(revisionsIn(unedited)).toEqual(revisionsIn(moved));
@@ -281,7 +322,9 @@ describe("after a move from Alpha to Beta in a Space, each device in its own pro
 	});
 
 	it("a replacement, which a pass makes only in an empty Space, files every copy anew", () => {
-		const [first] = runProcess(newDevice("C"), [take("replace", later, "C"), REPORT]);
+		const [current] = runProcess(newDevice("C"), [take("replace", later, "C"), REPORT]);
+		expect(revisionsIn(current)).toEqual({ harbor: revisionIn(later, "harbor") });
+		const [first] = runProcess(newDevice("C"), [takeEarlier("replace", unmoved), REPORT]);
 		expectApproved(first, "snapshot", ONWARD, { quartz: relayedSnapshot, willow: relayedSnapshot });
 		expect(revisionsIn(later)).toMatchObject(revisionsIn(first));
 
@@ -349,8 +392,8 @@ describe("a move that is refused today, each device in its own process", () => {
 });
 
 describe("devices paired without a coordinator, each in its own process", () => {
-	const { importedAlpha, importedBeta, importedMovedReplay, movedSnapshot, movedReplay } =
-		KNOWN_GAPS;
+	const { importedAlpha, importedBeta, movedCopy } = KNOWN_GAPS;
+	const none: Delta = { gained: "", lost: "" };
 	const paired = { link: "paired" } as const;
 	const fileOf = (name: "unmoved" | "moved") => join(root, `${name}.json`);
 	beforeAll(() => {
@@ -374,23 +417,22 @@ describe("devices paired without a coordinator, each in its own process", () => 
 		const approvals = { ...APPROVED, ember: EMBER_APPROVED };
 		expectApproved(shared, "ops", APPROVED);
 		expectApproved(shared, "snapshot", APPROVED);
-		expectApproved(moved, "ops", approvals, { quartz: movedReplay, willow: movedReplay });
-		expectApproved(moved, "snapshot", approvals, { quartz: movedSnapshot, willow: movedSnapshot });
+		const gaps = { quartz: movedCopy, willow: movedCopy };
+		for (const route of ["ops", "snapshot"] as const) expectApproved(moved, route, approvals, gaps);
 	});
 
 	describe.each(["full", "slice"] as const)("importing a file and running a %s backfill", (by) => {
 		it.each([
 			{
 				name: "unmoved",
-				snapshot: importedAlpha,
-				replay: importedAlpha,
+				alpha: importedAlpha,
 				arrivals: { D: ["cedar", "quartz", "willow"], E: ["harbor"] },
 			},
 			{
 				name: "moved",
-				snapshot: importedBeta,
-				replay: importedMovedReplay,
-				arrivals: { D: ["cedar"], E: ["harbor", "quartz", "willow"] },
+				// The moved ones have two names, so only harbor goes out.
+				alpha: none,
+				arrivals: { D: ["cedar"], E: ["harbor"] },
 			},
 		] as const)("publishes $name copies it can't prove it wrote", (file) => {
 			const { imported, backfilled } = importInto("author", file.name, by);
@@ -398,13 +440,11 @@ describe("devices paired without a coordinator, each in its own process", () => 
 			const unproven = { quartz: false, willow: false, harbor: false };
 			expect(Object.fromEntries(proof)).toEqual({ ...unproven, cedar: true });
 
-			const { snapshot, replay } = file;
-			const snapshots = { quartz: snapshot, willow: snapshot, harbor: importedBeta };
-			const replays = { quartz: replay, willow: replay, harbor: importedBeta };
+			const gaps = { quartz: file.alpha, willow: file.alpha, harbor: importedBeta };
 			expectApproved(imported, "ops", IMPORTED);
-			expectApproved(imported, "snapshot", IMPORTED, snapshots);
-			expectApproved(backfilled, "ops", IMPORTED, replays);
-			expectApproved(backfilled, "snapshot", IMPORTED, snapshots);
+			expectApproved(imported, "snapshot", IMPORTED, gaps);
+			expectApproved(backfilled, "ops", IMPORTED, gaps);
+			expectApproved(backfilled, "snapshot", IMPORTED, gaps);
 			// Continuity: what this store did write reaches its approved peers throughout.
 			for (const report of [imported, backfilled])
 				for (const route of ["ops", "snapshot"] as const)
@@ -457,13 +497,17 @@ interface Memory {
 	title: string;
 	approved: string;
 	session: Session;
-	/** Its session was renamed after the capture. */
+	/** The name it was captured under, which a move leaves. */
+	label: ProjectName;
+	/** Its session was renamed after the capture, even if it has its first name back. */
 	contested: boolean;
 	/** The name its latest op was recorded under, or null for a capture that stays local. */
 	recorded: ProjectName | null;
 	edits: number;
-	/** The relay's copy: the name of its session there, and the edits it includes. */
-	relayed: { name: ProjectName; edits: number } | null;
+	/** That op is new since the relay last synced. */
+	queued: boolean;
+	/** The edits the relay's copy includes, or null when it has none. */
+	relayed: number | null;
 }
 type World = Awaited<ReturnType<typeof openWorld>>;
 
@@ -483,10 +527,9 @@ async function openWorld() {
 	const alpha: Session = { first: "quartz", repository: "Alpha", name: "Alpha" };
 	const beta: Session = { first: "harbor", repository: "Beta", name: "Beta" };
 	const seeded = (title: keyof typeof APPROVED, session: Session): Memory => {
-		const { name } = session;
-		const relayed = { name, edits: 0 };
-		const approved = APPROVED[title];
-		return { title, approved, session, contested: false, recorded: name, edits: 0, relayed };
+		const { name: label } = session;
+		const history = { contested: false, recorded: label, edits: 0, queued: false, relayed: 0 };
+		return { title, approved: APPROVED[title], session, label, ...history };
 	};
 	return {
 		author: await openDevice(copyOf(baseline.author)),
@@ -516,7 +559,7 @@ function authorStep(world: World, action: Exclude<Action, { op: "sync" }>, moves
 	}
 	if (action.op === "edit") {
 		const memory = world.memories[action.memory % world.memories.length] as Memory;
-		if (memory.recorded) memory.recorded = memory.session.name;
+		if (memory.recorded) Object.assign(memory, { recorded: memory.session.name, queued: true });
 		memory.edits += 1;
 		return { do: "edit", title: memory.title, body: `edit ${memory.edits}` };
 	}
@@ -526,8 +569,8 @@ function authorStep(world: World, action: Exclude<Action, { op: "sync" }>, moves
 		const title = LATER[world.memories.length - 3] as string;
 		const recorded = name === repository ? name : null;
 		const approved = NEW_CAPTURE_APPROVED[name];
-		const memory = { title, approved, session, contested: false, recorded, edits: 0 };
-		world.memories.push({ ...memory, relayed: null });
+		const memory = { title, approved, session, label: name, contested: false, recorded, edits: 0 };
+		world.memories.push({ ...memory, queued: recorded !== null, relayed: null });
 		return { do: "capture", title, beside: first };
 	}
 	const to = name === "Alpha" ? "Beta" : "Alpha";
@@ -556,12 +599,14 @@ async function syncRelay(world: World, by: "ops" | "merge"): Promise<void> {
 	]);
 	world.since = cursor;
 	for (const memory of world.memories.filter(({ recorded }) => recorded)) {
-		const { relayed, edits, session } = memory;
-		// An op keeps the copy's session. A merge files a newer revision under the current name.
-		const refiled = !relayed || (by === "merge" && relayed.edits < edits);
-		memory.relayed = { name: refiled ? session.name : relayed.name, edits };
+		// The relay reads past an op it isn't sent, so only a merge brings that edit later.
+		if (named(memory) && (by === "merge" || memory.queued)) memory.relayed = memory.edits;
+		memory.queued = false;
 	}
 }
+
+/** The one name of both the memory and its session, or null while they differ. */
+const named = ({ label, session }: Memory) => (session.name === label ? label : null);
 
 /** The author holds each memory's latest edit, and the relay the one it last took. */
 function checkCopies({ memories }: World, author?: Report, relay?: Report): void {
@@ -569,7 +614,7 @@ function checkCopies({ memories }: World, author?: Report, relay?: Report): void
 		const at = (n: number) => ({ rev: 1 + n, body: n ? `edit ${n}` : `${title} body` });
 		const { key, ...latest } = revisionIn(author, title);
 		expect(latest, `the author's ${title}`).toEqual(at(edits));
-		const taken = relayed ? { key, ...at(relayed.edits) } : undefined;
+		const taken = relayed === null ? undefined : { key, ...at(relayed) };
 		expect(revisionsIn(relay)[title], `the relay's ${title}`).toEqual(taken);
 	}
 }
@@ -580,16 +625,20 @@ async function checkOffers(world: World, rule: Rule): Promise<void> {
 	checkCopies(world, author, relay);
 	const removed = world.removed.join("");
 	const relayRemoved = world.relayRemoved.join("");
-	for (const { title, session, recorded, relayed, contested, ...memory } of world.memories) {
+	for (const memory of world.memories) {
+		const { title, label, recorded, relayed, contested } = memory;
 		const approved = without(memory.approved, removed);
 		const check = (where: string, actual: string, today: string, settled: string | null) => {
 			const what = `${where} of ${title}`;
+			// A gap leaves approved peers out or keeps serving a removed one. None adds a peer.
+			expect(without(actual, memory.approved), `${what}: peers never approved`).toBe("");
 			if (rule === "containment")
 				return expect(without(actual, approved), `${what}: unapproved peers`).toBe("");
 			expect(actual, `${what}: known gaps only`).toBe(today);
 			if (settled !== null) expect(actual, `${what}: every approved peer`).toBe(settled);
 		};
-		const current = recorded ? LABEL_REACHES[session.name] : "";
+		const name = named(memory);
+		const current = recorded && name ? LABEL_REACHES[name] : "";
 		const both = recorded ? without(current, without(current, LABEL_REACHES[recorded])) : "";
 		const settled = recorded && !contested ? approved : null;
 		check(
@@ -599,8 +648,8 @@ async function checkOffers(world: World, rule: Rule): Promise<void> {
 			settled,
 		);
 		check("author replay", recipients(author, "ops", title), without(both, removed), settled);
-		const serves = relayed && !relayRemoved.includes("C");
-		const onward = serves ? without(LABEL_REACHES[relayed.name], `C${relayRemoved}`) : "";
+		const serves = relayed !== null && !relayRemoved.includes("C");
+		const onward = serves ? without(LABEL_REACHES[label], `C${relayRemoved}`) : "";
 		const upToDate = serves && !contested && relayRemoved === removed;
 		const relaySettled = upToDate ? without(approved, "C") : null;
 		check("relay snapshot", recipients(relay, "snapshot", title), onward, relaySettled);
@@ -635,7 +684,7 @@ describe("after each action in any sequence of captures, moves, edits, removals 
 	propTest("memories reach their approved peers, apart from the known gaps", options, earlier);
 	propTest("no refused move changes who receives a memory", options, covered("refused"));
 
-	// The rule KNOWN_GAPS breaks. CODEMEM_TEST_STRICT_MOVES=1 runs it and prints the shortest trace.
+	// The rule a stale relay breaks. CODEMEM_TEST_STRICT_MOVES=1 runs it and prints the shortest trace.
 	const strictTest = process.env.CODEMEM_TEST_STRICT_MOVES ? propTest : propTest.skip;
 	const containment = sequences({ rule: "containment", moves: "earlier" });
 	strictTest("no memory reaches a peer its approval leaves out", options, containment);

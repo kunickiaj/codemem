@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { MemoryStore } from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "../../core/src/coordinator-ed25519-key-id-test-fixtures.js";
+import { seedEarlierProjectMove } from "../../core/src/earlier-project-move-test-fixtures.js";
 import { confirmTestProjectSpaces } from "../../core/src/project-space-test-fixtures.js";
 import {
 	recordTestLocalIdentity,
@@ -89,6 +90,11 @@ const REFUSED = {
 	},
 };
 
+const STALE = {
+	status: 409,
+	body: { error: "Refresh the memory and check sync before saving." },
+};
+
 it("refuses without a matching record, then accepts the retry once one matches", async () => {
 	await lookUp({});
 	const { audience, edit } = await draft();
@@ -113,12 +119,29 @@ it("gives the same answer when the Project has its Space but the memory has no r
 	expect(await correct(edit)).toEqual(REFUSED);
 });
 
+it("refuses a memory an earlier version left with two Project names, and saves nothing", async () => {
+	await lookUp({ garden: SPACE, orchard: SPACE });
+	const reviewed = await draft();
+	seedEarlierProjectMove(store.db, memoryId, "orchard");
+	const { audience, edit } = await draft();
+	expect(audience).toMatchObject({ projectsConflict: true, needsProjectConfirmation: false });
+	const stored = store.db.serialize();
+
+	expect(await correct(edit)).toEqual({
+		status: 409,
+		body: {
+			code: "project_names_conflict",
+			error:
+				"This shared memory is recorded under two different Projects, and codemem can't confirm which devices may receive it, so the correction was not saved. This device won't send the memory to other devices. You can still read or forget it. To correct it on this device only, first change it to Only me.",
+		},
+	});
+	expect(await correct(reviewed.edit)).toEqual(STALE);
+	expect(store.db.serialize().equals(stored)).toBe(true);
+});
+
 it("keeps the answer for a stale preview apart from the Project refusal", async () => {
 	await lookUp({ garden: SPACE });
 	const { edit } = await draft();
 	await lookUp({});
-	expect(await correct(edit)).toEqual({
-		status: 409,
-		body: { error: "Refresh the memory and check sync before saving." },
-	});
+	expect(await correct(edit)).toEqual(STALE);
 });
