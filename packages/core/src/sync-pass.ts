@@ -172,6 +172,8 @@ export interface SyncResult {
 	transport?: "direct" | "traversal" | "relay" | "wait";
 	/** Why a `wait` result skipped relay on purpose. The direct attempt record stands alone. */
 	relaySkipped?: "relay_peer_unsupported" | "relay_backoff";
+	/** Another pass holds this peer, so this one exchanged nothing and says nothing about it. */
+	busy?: true;
 	error?: string;
 	failureCategory?: SyncFailureCategory;
 	receiveFailureCode?: SyncTransferErrorCode;
@@ -1748,11 +1750,8 @@ async function syncRegularScope(
 		}
 
 		const ops = extractReplicationOps(payload);
-		const mismatched = ops.find(
-			(op) => op.device_id !== peerDeviceId || op.clock_device_id !== peerDeviceId,
-		);
-		if (mismatched) {
-			const error = `inbound op device mismatch:${mismatched.op_id}`;
+		const error = scopedWindowError(ops, payload.ops.length, peerDeviceId);
+		if (error) {
 			return {
 				scope_id: scopeId,
 				label: scope.label,
@@ -1851,6 +1850,16 @@ async function syncRegularScope(
 			bootstrapped: false,
 		});
 	}
+}
+
+/** Why a pulled scoped window can't be applied, or null when it can. */
+function scopedWindowError(ops: ReplicationOp[], received: number, peerDeviceId: string) {
+	// Extraction drops malformed ops, so saving the position would skip them for good.
+	if (ops.length !== received) return "scoped ops response has malformed ops";
+	const mismatched = ops.find(
+		(op) => op.device_id !== peerDeviceId || op.clock_device_id !== peerDeviceId,
+	);
+	return mismatched ? `inbound op device mismatch:${mismatched.op_id}` : null;
 }
 
 function scopedOpsHeaders(options: ScopedPeerPullOptions, url: string) {
@@ -2687,6 +2696,8 @@ async function pullDefaultScope(
 	}
 	if (!isValidIncrementalOpsResponse(payload)) throw new Error("invalid ops response");
 	const ops = extractReplicationOps(payload);
+	// Extraction drops malformed ops, so saving the position would skip them for good.
+	if (ops.length !== payload.ops.length) throw new Error("ops response has malformed ops");
 	const mismatchedOp = ops.find(
 		(op) => op.device_id !== context.peerDeviceId || op.clock_device_id !== context.peerDeviceId,
 	);

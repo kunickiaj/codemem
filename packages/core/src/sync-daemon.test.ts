@@ -1342,6 +1342,258 @@ describe("createSerializedDaemonTickRunner", () => {
 	});
 });
 
+// Daemon tick health fixture: a store whose last OK tick was at EARLIER, at the pinned time NOW.
+const EARLIER = "2026-01-01T00:00:00.000Z";
+const NOW = "2026-01-02T00:00:00.000Z";
+let healthDir: string;
+let healthDbPath: string;
+
+async function setUpHealthStore() {
+	await resetReachabilityMocks();
+	vi.useFakeTimers({ toFake: ["Date"] });
+	vi.setSystemTime(new Date(NOW));
+	healthDir = mkdtempSync(join(tmpdir(), "codemem-sync-daemon-health-"));
+	healthDbPath = join(healthDir, "mem.sqlite");
+	const db = new Database(healthDbPath);
+	initTestSchema(db);
+	db.prepare("INSERT INTO sync_daemon_state (id, last_ok_at) VALUES (1, ?)").run(EARLIER);
+	db.close();
+}
+
+async function tearDownHealthStore() {
+	const { shouldSkipOfflinePeer } = await import("./sync-pass.js");
+	vi.mocked(shouldSkipOfflinePeer).mockReturnValue(false);
+	vi.mocked(runSyncPass).mockResolvedValue({
+		ok: true,
+		opsIn: 0,
+		opsOut: 0,
+		addressErrors: [],
+	});
+	vi.mocked(coordinatorEnabled).mockReturnValue(false);
+	vi.useRealTimers();
+	vi.restoreAllMocks();
+	rmSync(healthDir, { recursive: true, force: true });
+}
+
+function passResults(outcomes: Record<string, boolean>) {
+	vi.mocked(runSyncPass).mockImplementation(async (_db, peer) => ({
+		ok: outcomes[peer] === true,
+		error: outcomes[peer] ? undefined : "connection refused",
+		opsIn: 0,
+		opsOut: 0,
+		addressErrors: [],
+	}));
+}
+
+async function tickState(...peers: string[]) {
+	await runTickOnce(healthDbPath, join(healthDir, "keys"), undefined, insertPeers(...peers));
+	const db = new Database(healthDbPath);
+	try {
+		return db.prepare("SELECT last_ok_at, last_error FROM sync_daemon_state").get() as {
+			last_ok_at: string;
+			last_error: string | null;
+		};
+	} finally {
+		db.close();
+	}
+}
+
+function seedPhase() {
+	const db = new Database(healthDbPath);
+	setSyncDaemonPhase(db, "needs_attention");
+	db.close();
+}
+
+function phase() {
+	const db = new Database(healthDbPath);
+	try {
+		return getSyncDaemonPhase(db);
+	} finally {
+		db.close();
+	}
+}
+
+/** Peers in `busy` report a pass that another caller already holds. */
+function passResultsWithBusy(busy: string[], outcomes: Record<string, boolean> = {}) {
+	vi.mocked(runSyncPass).mockImplementation(async (_db, peer) => ({
+		ok: outcomes[peer] === true,
+		...(busy.includes(peer) ? { transport: "wait" as const, busy: true as const } : {}),
+		error: outcomes[peer] ? undefined : "connection refused",
+		opsIn: 0,
+		opsOut: 0,
+		addressErrors: [],
+	}));
+}
+
+async function skipInBackoff(...peers: string[]) {
+	const { shouldSkipOfflinePeer } = await import("./sync-pass.js");
+	vi.mocked(shouldSkipOfflinePeer).mockImplementation((_db, peer) => peers.includes(peer));
+}
+
+async function failRefresh(failure: Error) {
+	const { registerCoordinatorPresence } = await import("./coordinator-runtime.js");
+	vi.mocked(coordinatorEnabled).mockReturnValue(true);
+	vi.mocked(registerCoordinatorPresence).mockRejectedValueOnce(failure);
+}
+
+async function succeedRefresh() {
+	const { refreshAuthorizedCoordinatorPeerTrust } = await import("./coordinator-runtime.js");
+	vi.mocked(coordinatorEnabled).mockReturnValue(true);
+	vi.mocked(refreshAuthorizedCoordinatorPeerTrust).mockResolvedValueOnce({
+		peers: [],
+		trusted: 0,
+	});
+}
+
+describe("daemon tick health", () => {
+	beforeEach(setUpHealthStore);
+	afterEach(tearDownHealthStore);
+
+	it("records an error, not OK, when every attempted peer failed", async () => {
+		passResults({});
+		await skipInBackoff("peer-c");
+
+		const state = await tickState("peer-a", "peer-b", "peer-c");
+
+		expect(state.last_ok_at).toBe(EARLIER);
+		expect(state.last_error).toBe("sync failed for every attempted peer (2)");
+	});
+
+	it("records OK when at least one attempted peer succeeded", async () => {
+		passResults({ "peer-b": true });
+
+		const state = await tickState("peer-a", "peer-b");
+
+		expect(state.last_ok_at).toBe(NOW);
+		expect(state.last_error).toBeNull();
+	});
+
+	it("records neither when it only held back peers after repeated failures", async () => {
+		passResults({});
+		await skipInBackoff("peer-a");
+
+		const state = await tickState("peer-a");
+
+		expect(runSyncPass).not.toHaveBeenCalled();
+		expect(state).toEqual({ last_ok_at: EARLIER, last_error: null });
+	});
+
+	it("records OK for a tick with no peers", async () => {
+		const state = await tickState();
+
+		expect(state.last_ok_at).toBe(NOW);
+	});
+});
+
+describe("daemon tick reset phase and busy peers", () => {
+	beforeEach(setUpHealthStore);
+	afterEach(tearDownHealthStore);
+
+	it("keeps the reset state, with no generic error, when the failed peer needs attention", async () => {
+		vi.mocked(runSyncPass).mockResolvedValue({
+			ok: false,
+			error: "needs_attention:local_unsynced_shared_memory:1",
+			opsIn: 0,
+			opsOut: 0,
+			addressErrors: [],
+		});
+
+		const state = await tickState("peer-a");
+
+		expect(phase()).toBe("needs_attention");
+		expect(state).toEqual({ last_ok_at: EARLIER, last_error: null });
+	});
+
+	it("clears an obsolete reset phase when every attempted peer failed", async () => {
+		seedPhase();
+		passResults({});
+
+		const state = await tickState("peer-a");
+
+		expect(phase()).toBeNull();
+		expect(state.last_ok_at).toBe(EARLIER);
+		expect(state.last_error).toContain("every attempted peer");
+	});
+
+	it("clears an obsolete reset phase when every peer is held back", async () => {
+		seedPhase();
+		await skipInBackoff("peer-a");
+
+		const state = await tickState("peer-a");
+
+		expect(phase()).toBeNull();
+		expect(state).toEqual({ last_ok_at: EARLIER, last_error: null });
+	});
+
+	it("leaves health unchanged when the only attempted peer is busy", async () => {
+		seedPhase();
+		passResultsWithBusy(["peer-a"]);
+
+		const state = await tickState("peer-a");
+
+		expect(state).toEqual({ last_ok_at: EARLIER, last_error: null });
+		expect(phase()).toBeNull();
+	});
+
+	it("records the error when one peer is busy and another failed", async () => {
+		passResultsWithBusy(["peer-a"]);
+
+		const state = await tickState("peer-a", "peer-b");
+
+		expect(state.last_ok_at).toBe(EARLIER);
+		expect(state.last_error).toBe("sync failed for every attempted peer (1)");
+	});
+
+	it("records OK when one peer is busy and another succeeded", async () => {
+		passResultsWithBusy(["peer-a"], { "peer-b": true });
+
+		const state = await tickState("peer-a", "peer-b");
+
+		expect(state).toEqual({ last_ok_at: NOW, last_error: null });
+	});
+});
+
+describe("coordinator refresh logging", () => {
+	beforeEach(setUpHealthStore);
+	afterEach(tearDownHealthStore);
+
+	it("logs a failed coordinator refresh without its message and still syncs peers", async () => {
+		await failRefresh(new Error("coordinator presence failed (502: MARKER-secret)"));
+		const warnLog = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		passResults({ "peer-a": true });
+
+		const state = await tickState("peer-a");
+
+		expect(warnLog.mock.calls).toEqual([["[codemem] coordinator refresh failed (Error)"]]);
+		expect(runSyncPass).toHaveBeenCalledOnce();
+		expect(state.last_ok_at).toBe(NOW);
+	});
+
+	it("logs a refresh failure once, and again after a recovery", async () => {
+		const warnLog = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		const failed = "[codemem] coordinator refresh failed (TypeError)";
+
+		await failRefresh(new TypeError("first"));
+		await tickState();
+		await failRefresh(new TypeError("second"));
+		await tickState();
+		expect(warnLog.mock.calls).toEqual([[failed]]);
+
+		await succeedRefresh();
+		await tickState();
+		await succeedRefresh();
+		await tickState();
+		await failRefresh(new TypeError("third"));
+		await tickState();
+
+		expect(warnLog.mock.calls).toEqual([
+			[failed],
+			["[codemem] coordinator refresh recovered"],
+			[failed],
+		]);
+	});
+});
+
 // ---------------------------------------------------------------------------
 // Daemon state helpers
 // ---------------------------------------------------------------------------

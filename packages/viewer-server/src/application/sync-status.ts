@@ -6,6 +6,7 @@ import {
 	getSemanticIndexDiagnostics,
 	getSyncResetState,
 	type InboundScopeRejectionPeerSummary,
+	isAllPeersFailedDaemonError,
 	listCoordinatorJoinRequests,
 	listMaintenanceJobs,
 	type MemoryStore,
@@ -520,7 +521,12 @@ function applyDerivedDaemonState(
 	statusBlock: Record<string, unknown>,
 ): void {
 	let state = base.daemonState;
-	if (state === "ok" && attempts.latestError.startsWith("needs_attention:")) {
+	// "No peer answered" is older news than a peer that answered and asked for attention.
+	const onlyPeersFailed =
+		state === "error" &&
+		isAllPeersFailedDaemonError(base.statusPayload.daemon_last_error as string | null);
+	const showsAttention = state === "ok" || onlyPeersFailed;
+	if (showsAttention && attempts.latestError.startsWith("needs_attention:")) {
 		state = "needs_attention";
 		const detail = attempts.latestError.replace(/^needs_attention:/, "");
 		base.statusPayload.daemon_detail = detail;
