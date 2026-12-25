@@ -9,7 +9,8 @@ import { toJson } from "./db.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import { refreshProjectSpaceCache } from "./project-space-cache.js";
 import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
-import { applyProjectSpaceRefiles } from "./project-space-refile.js";
+import { applyProjectSpaceRefiles, ownMemoryCoordinatorSpaces } from "./project-space-refile.js";
+import { loadProjectSpaceRules } from "./project-space-send.js";
 import { refreshProjectSpacesForSync } from "./project-space-sync-refresh.js";
 import {
 	confirmTestProjectSpaces,
@@ -331,6 +332,50 @@ describe("memories shared before Spaces", () => {
 			expect(ops().filter((op) => /review-.* space-/.test(op))).toEqual([]);
 		},
 	);
+});
+
+describe("a record that names the review Space, which no coordinator manages", () => {
+	const REVIEW = "legacy-shared-review";
+
+	it("files none of this device's memories into the review", async () => {
+		memory("own-in-a", { scope: SPACE_A, chosen: true });
+		memory("own-local-only", { scope: "local-default", chosen: true });
+		await recordProjects({ garden: REVIEW }, [moved(2, SPACE_A, REVIEW)]);
+
+		applyProjectSpaceRefiles(db);
+
+		// The Project left Space A, and no other Space on this device has a record for it.
+		expect(scopes()).toEqual({ "own-in-a": "local-default", "own-local-only": "local-default" });
+	});
+
+	it("names no reserved Space as one a record change must notify", () => {
+		memory("own-local-only", { scope: "local-default", chosen: true });
+		memory("own-in-a", { scope: SPACE_A, chosen: true });
+		memory("review-own", { scope: REVIEW, chosen: true });
+		// An earlier version's refresh stored a coordinator's Space over each of this device's own.
+		for (const id of ["local-default", REVIEW]) {
+			db.prepare("DELETE FROM replication_scopes WHERE scope_id = ?").run(id);
+			db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type,
+				coordinator_id, group_id, membership_epoch, status, created_at, updated_at)
+				VALUES (?, ?, 'team', 'coordinator', 'coordinator-1', ?, 1, 'active', ?, ?)`).run(
+				id,
+				id,
+				GROUP,
+				STAMP,
+				STAMP,
+			);
+			db.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status,
+				membership_epoch, updated_at) VALUES (?, ?, 'member', 'active', 1, ?)`).run(
+				id,
+				LOCAL,
+				STAMP,
+			);
+		}
+		const rules = loadProjectSpaceRules(db);
+		if (!rules) throw new Error("expected a coordinator");
+
+		expect(ownMemoryCoordinatorSpaces(db, rules, "garden", SPACE_B)).toEqual([SPACE_A]);
+	});
 });
 
 describe("removal notices from earlier changes", () => {

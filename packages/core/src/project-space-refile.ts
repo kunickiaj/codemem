@@ -30,6 +30,7 @@ import {
 	loadProjectSpaceRules,
 	type ProjectSpaceRules,
 } from "./project-space-send.js";
+import { isReservedSpaceId } from "./reserved-space-ids.js";
 import { belongsInLegacyReview, type LegacyReviewRow } from "./scope-backfill.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 
@@ -125,6 +126,12 @@ const ACTIVE_COORDINATOR_MEMBER = `SELECT 1 FROM scope_memberships sm
 		AND rs.status = 'active' AND rs.authority_type = 'coordinator'
 		AND sm.membership_epoch >= rs.membership_epoch`;
 
+/** A reserved Space is never one, even where a coordinator's Space replaced the record of it. */
+function isCoordinatorSpaceMember(db: Database, scopeId: string, deviceId: string): boolean {
+	if (isReservedSpaceId(scopeId)) return false;
+	return !!db.prepare(ACTIVE_COORDINATOR_MEMBER).get(scopeId, deviceId);
+}
+
 /**
  * Whether a memory may leave this Space now. Leaving a coordinator Space this device is a current
  * member of needs a removal notice for the Project there. Any other Space needs none: Local only,
@@ -140,7 +147,7 @@ const ACTIVE_COORDINATOR_MEMBER = `SELECT 1 FROM scope_memberships sm
  */
 function leavesSpace(db: Database, project: string, scopeId: string, deviceId: string) {
 	if (scopeId === LOCAL_DEFAULT_SCOPE_ID) return true;
-	if (!db.prepare(ACTIVE_COORDINATOR_MEMBER).get(scopeId, deviceId)) return true;
+	if (!isCoordinatorSpaceMember(db, scopeId, deviceId)) return true;
 	return !!db
 		.prepare("SELECT 1 FROM project_space_removals WHERE project_name = ? AND scope_id = ?")
 		.get(project, scopeId);
@@ -160,12 +167,11 @@ export function ownMemoryCoordinatorSpaces(
 ): string[] {
 	const deviceId = rules.localDeviceId;
 	if (!deviceId) return [];
-	const member = db.prepare(ACTIVE_COORDINATOR_MEMBER);
 	const scopes = ownMemories(db, rules, project, deviceId).map(
 		(row) => clean(row.scope_id) ?? LOCAL_DEFAULT_SCOPE_ID,
 	);
 	return [...new Set(scopes)]
-		.filter((scopeId) => scopeId !== target && !!member.get(scopeId, deviceId))
+		.filter((scopeId) => scopeId !== target && isCoordinatorSpaceMember(db, scopeId, deviceId))
 		.sort();
 }
 

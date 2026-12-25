@@ -30,6 +30,7 @@ import {
 	readPendingProjectSpaceRemovals,
 } from "./project-space-cache.js";
 import { memoryFilingCheck } from "./project-space-filing.js";
+import { isReservedSpaceId } from "./reserved-space-ids.js";
 import { authorityId } from "./scope-membership-cache.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 import { queueVectorBackfillForIncrementalSync } from "./vector-migration.js";
@@ -46,7 +47,10 @@ export interface ProjectSpaceRules {
 	/** When the oldest group's records were last confirmed, or null when any group is not. */
 	confirmedAt: string | null;
 	localDeviceId: string | null;
-	/** The Space the records put this Project in, or null without one or when groups disagree. */
+	/**
+	 * The Space the records put this Project in. Null without one, when groups disagree, or when the
+	 * record names a Space no coordinator may manage.
+	 */
 	recordFor(project: string): CachedProjectSpace | null;
 	/** Whether any group ever recorded this Project, as far as this device read. */
 	everRecorded(project: string): boolean;
@@ -115,7 +119,9 @@ export function readProjectSpaceRules(
 		localDeviceId,
 		recordFor(project) {
 			const found = groups.flatMap((records) => records.get(project) ?? []);
-			return new Set(found.map((record) => record.scopeId)).size === 1 ? (found[0] ?? null) : null;
+			const [record] = found;
+			if (!record || new Set(found.map(({ scopeId }) => scopeId)).size !== 1) return null;
+			return isReservedSpaceId(record.scopeId) ? null : record;
 		},
 		everRecorded(project) {
 			everRecorded ??= new Set(
@@ -347,8 +353,9 @@ export function takeProjectSpaceRefreshRequest(db: Database): boolean {
  * Applies the removal notices this device has not applied: its copies of other authors' memories
  * of each Project leave the old Space. They are deleted here only, with no replicated delete, and
  * nothing is refiled; each author refiles its own. A Project whose record names the old Space again
- * keeps its copies. A group's notices wait until its last refresh read every page, so the records
- * they are checked against are current. Returns the deleted memory ids.
+ * keeps its copies, and so does a Space every device keeps for itself. A group's notices wait until
+ * its last refresh read every page, so the records they are checked against are current. Returns the
+ * deleted memory ids.
  */
 export function applyProjectSpaceRemovals(
 	db: Database,
@@ -372,8 +379,10 @@ export function applyProjectSpaceRemovals(
 	db.transaction(() => {
 		for (const authority of confirmedAuthorities(db, config)) {
 			for (const removal of readPendingProjectSpaceRemovals(db, authority)) {
-				const returned = rules.recordFor(removal.projectName)?.scopeId === removal.scopeId;
-				const ids = returned ? [] : othersCopies(removal.scopeId, removal.projectName);
+				const kept =
+					isReservedSpaceId(removal.scopeId) ||
+					rules.recordFor(removal.projectName)?.scopeId === removal.scopeId;
+				const ids = kept ? [] : othersCopies(removal.scopeId, removal.projectName);
 				// The same local removal a superseded move copy takes: refs and export keys first.
 				for (const id of ids) deleteMoveCopy(db, id);
 				deleted.push(...ids);

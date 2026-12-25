@@ -37,6 +37,7 @@ import {
 	type TestProjectSpaceChange,
 } from "./project-space-test-fixtures.js";
 import { listProjectSplitReviewItems } from "./project-split-review.js";
+import { RESERVED_SPACES } from "./reserved-space-ids.js";
 import { authorityId, refreshConfiguredScopeMembershipCache } from "./scope-membership-cache.js";
 import {
 	recordTestLocalIdentity,
@@ -72,6 +73,7 @@ const PEER = "dev-peer";
 const AUTHOR = "dev-author";
 const SPACE_A = "space-a";
 const SPACE_B = "space-b";
+const RESERVED_IDS = RESERVED_SPACES.map((space) => space.scopeId);
 const STAMP = "2026-12-19T00:00:00.000Z";
 const BASELINE = "2026-12-19T00:00:00Z|baseline-op";
 const CHOSEN = toJson({ [PROJECT_NAME_SOURCE_METADATA_KEY]: "chosen" });
@@ -775,6 +777,61 @@ describe("removal notices for a Project that left a Space", () => {
 		expect(readPendingProjectSpaceRemovals(db, AUTHORITY)).toEqual([]);
 	});
 });
+
+describe.each(RESERVED_IDS)(
+	"a record or notice that names %s, which no coordinator manages",
+	(id) => {
+		const rows = () => db.prepare("SELECT * FROM memory_items ORDER BY id").all();
+
+		it("deletes no copy this device keeps there, and settles the notice", async () => {
+			seedCopies();
+			db.prepare("UPDATE memory_items SET scope_id = ?").run(id);
+			const before = rows();
+			// The notice was queued by a version that didn't ignore the ID.
+			await recordProjects({ garden: SPACE_B }, [
+				{ revision: 2, project_name: "garden", left_scope_id: id },
+			]);
+			expect(readPendingProjectSpaceRemovals(db, AUTHORITY)).toHaveLength(1);
+
+			expect(applyProjectSpaceRemovals(db)).toEqual([]);
+
+			expect(rows()).toEqual(before);
+			expect(readPendingProjectSpaceRemovals(db, AUTHORITY)).toEqual([]);
+		});
+
+		it("still deletes others' copies in the Space the Project left for it", async () => {
+			seedCopies();
+			await recordProjects({ garden: id }, [
+				{ revision: 2, project_name: "garden", left_scope_id: SPACE_A, entered_scope_id: id },
+			]);
+
+			expect(applyProjectSpaceRemovals(db)).toHaveLength(1);
+		});
+
+		it("counts as no record, even where another group records a real Space", async () => {
+			const { received } = seedCopies();
+			useConfig({
+				sync_coordinator_url: COORDINATOR,
+				sync_coordinator_groups: [GROUP, "group-2"],
+			});
+			await recordProjects({ garden: id });
+			await confirmTestProjectSpaces(db, {
+				coordinatorUrl: COORDINATOR,
+				groupId: "group-2",
+				records: { garden: SPACE_A },
+			});
+			expect(loadProjectSpaceRules(db)?.recordFor("garden")).toBeNull();
+			expect(sendable([received])).toEqual([]);
+
+			await recordProjects({ garden: SPACE_A });
+			expect(sendable([received])).toEqual(["key:received"]);
+
+			useConfig({ sync_coordinator_url: COORDINATOR, sync_coordinator_group: GROUP });
+			await recordProjects({ garden: id });
+			expect(loadProjectSpaceRules(db)?.recordFor("garden")).toBeNull();
+		});
+	},
+);
 
 describe("how long a records confirmation decides sends", () => {
 	/** Moves the last successful refresh back in time, as if no refresh ran since. */
