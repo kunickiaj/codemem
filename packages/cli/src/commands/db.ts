@@ -831,6 +831,11 @@ const runMemoryDeduplicate = (
 				);
 			}
 		}
+		if (result.skipped > 0) {
+			p.log.warn(
+				`Skipped ${result.skipped} ${result.skipped === 1 ? "duplicate" : "duplicates"} because a memory changed during cleanup. Run this command again to check for remaining duplicates.`,
+			);
+		}
 		p.outro(`${action} ${result.deactivated} duplicates from ${result.checked} pairs`);
 	} catch (error) {
 		p.log.error(error instanceof Error ? error.message : String(error));

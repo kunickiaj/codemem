@@ -5,12 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
+import { connect } from "./db.js";
 import { importMemories } from "./export-import.js";
 import { type DedupNearDuplicatesResult, dedupNearDuplicateMemories } from "./maintenance/dedup.js";
 import { deactivateLowSignalMemories } from "./maintenance/low-signal.js";
 import { cacheTime, recordTestLocalIdentity } from "./scope-membership-cache-test-fixtures.js";
 import { MemoryStore } from "./store.js";
 import { applyReplicationOps } from "./sync-replication.js";
+import type { ReplicationOp } from "./types.js";
 
 const DEVICE = "device-author";
 const PEER = "device-peer";
@@ -121,6 +123,7 @@ it.each(["first", "second"])("hides the worse of two duplicates when it was save
 	expect(dedupNearDuplicateMemories(store.db)).toEqual({
 		checked: 1,
 		deactivated: 1,
+		skipped: 0,
 		pairs: [{ kept_id: better, deactivated_id: worse, title }],
 	});
 
@@ -139,6 +142,7 @@ it("hides and counts a duplicate once when it is worse than two others", () => {
 	expect(dedupNearDuplicateMemories(store.db)).toEqual({
 		checked: 3,
 		deactivated: 2,
+		skipped: 0,
 		pairs: [
 			{ kept_id: middle, deactivated_id: worst, title },
 			{ kept_id: best, deactivated_id: middle, title },
@@ -169,7 +173,25 @@ function receiveDeletion(id: number): void {
 	expect(row(id)).toMatchObject({ active: 0, rev, deleted_at: now, updated_at: now });
 }
 
-const setColumn = (column: string, value: string) => (id: number) =>
+/** Another device's edit at the memory's own revision. A newer time or its device ID wins. */
+const receiveEdit = (updatedAt: "newer" | "equal") => (id: number) => {
+	const saved = store.db
+		.prepare("SELECT * FROM replication_ops WHERE entity_id = ?")
+		.get(row(id).import_key) as ReplicationOp;
+	const edit = {
+		...saved,
+		op_id: "received-edit",
+		payload_json: JSON.stringify({ ...JSON.parse(String(saved.payload_json)), confidence: 0.7 }),
+		clock_updated_at: updatedAt === "newer" ? new Date().toISOString() : saved.clock_updated_at,
+		clock_device_id: PEER,
+		device_id: PEER,
+	};
+	expect(applyReplicationOps(store.db, [edit], DEVICE)).toMatchObject({ applied: 1 });
+	const updated_at = edit.clock_updated_at;
+	expect(row(id)).toMatchObject({ active: 1, rev: 1, confidence: 0.7, updated_at });
+};
+
+const setColumn = (column: string, value: string | number) => (id: number) =>
 	store.db.prepare(`UPDATE memory_items SET ${column} = ? WHERE id = ?`).run(value, id);
 const changes: Record<string, (id: number) => unknown> = {
 	forgotten: (id) => store.forgetForUser(id),
@@ -185,6 +207,12 @@ const interruptedCleanups = Object.entries(changes).flatMap(([change, apply]) =>
 		.filter(([cleanup]) => cleanup === "low-signal" || change !== "given a body")
 		.map(([cleanup, cleanUp]) => ({ change, apply, cleanup, cleanUp })),
 );
+
+/** What a duplicate cleanup writes to, as it is now. */
+const stored = () => ({
+	rows: store.db.prepare("SELECT * FROM memory_items ORDER BY id").all(),
+	ops: allOps(),
+});
 
 /** A cleanup reads the memories first, then opens the transaction that hides them. */
 function cleanUpDuring(cleanUp: Cleanup, change: () => void): ReturnType<Cleanup> {
@@ -226,10 +254,130 @@ it.each(Object.entries(cleanups))(
 		const { id, title, betterId } = hidden;
 		const pairs = [{ kept_id: betterId, deactivated_id: id, title }];
 		expect(result).toEqual(
-			name === "duplicate" ? { checked: 2, deactivated: 1, pairs } : { checked: 4, deactivated: 1 },
+			name === "duplicate"
+				? { checked: 2, deactivated: 1, skipped: 1, pairs }
+				: { checked: 4, deactivated: 1 },
 		);
 		expect(row(forgotten.id)).toMatchObject({ active: 0, rev: 2 });
 		expect(row(forgotten.id).deleted_at).not.toBeNull();
 		expect(row(id)).toMatchObject({ active: 0, rev: 2, deleted_at: null });
 	},
 );
+
+const staleChanges: Record<string, (id: number) => unknown> = {
+	...changes,
+	"edited by another device at the same revision": receiveEdit("newer"),
+	"edited by another device at the same revision and time": receiveEdit("equal"),
+	// Each of these is the only sign of the change.
+	"given a newer time": setColumn("updated_at", "2099-01-01T00:00:00.000Z"),
+	"given a new confidence": setColumn("confidence", 0.7),
+	"given another writer": setColumn("metadata_json", `{"clock_device_id":"${PEER}"}`),
+	"hidden by another cleanup": setColumn("active", 0),
+	"changed in the moment it was saved": setColumn("rev", 2),
+};
+const stalePairs = Object.entries(staleChanges).flatMap(([change, apply]) =>
+	(["better", "worse"] as const).map((changed) => ({ changed, change, apply })),
+);
+
+it.each(stalePairs)(
+	"skips a pair when the $changed memory was $change while the cleanup ran",
+	({ changed, apply }) => {
+		const { id, title, betterId } = saveUnwanted("Release notes");
+		const pairs = [{ kept_id: betterId, deactivated_id: id, title }];
+		const planned = { checked: 1, deactivated: 1, skipped: 0, pairs };
+		expect(dedupNearDuplicateMemories(store.db, { dryRun: true })).toEqual(planned);
+		let afterChange: unknown;
+
+		const result = cleanUpDuring(
+			() => dedupNearDuplicateMemories(store.db),
+			() => {
+				apply(changed === "better" ? betterId : id);
+				afterChange = stored();
+			},
+		);
+
+		expect(afterChange).toBeDefined();
+		expect(stored()).toEqual(afterChange);
+		expect(row(changed === "better" ? id : betterId)).toMatchObject({ active: 1, rev: 1 });
+		expect(result).toEqual({ checked: 1, deactivated: 0, skipped: 1, pairs: [] });
+	},
+);
+
+const MINUTE = 60_000;
+/** Pairs are read by the time of the memory saved first, so the save times set their order. */
+const chainOrders = {
+	"the worst first": { minutes: [0, 1, 2], checked: 3 },
+	// The best and the worst are too far apart to be a pair.
+	"the middle one first": { minutes: [100, 50, 0], checked: 2 },
+};
+const chainOutcomes = [
+	{ forgotten: "none", hidden: ["middle", "worst"], readable: ["best"] },
+	{ forgotten: "best", hidden: ["worst"], readable: ["middle"] },
+	{ forgotten: "middle", hidden: [], readable: ["best", "worst"] },
+	{ forgotten: "worst", hidden: ["middle"], readable: ["best"] },
+] as const;
+const chains = Object.entries(chainOrders).flatMap(([order, times]) =>
+	chainOutcomes.map((outcome) => ({ order, ...times, ...outcome })),
+);
+
+/** Saves three memories with one title, each better than the next. */
+function saveChain(minutes: number[]) {
+	const start = Date.now();
+	const [best, middle, worst] = [0.9, 0.5, 0.2].map((confidence, index) => {
+		vi.setSystemTime(start + Number(minutes[index]) * MINUTE);
+		// Saving a second memory of the same kind and title returns the first one.
+		return save(["decision", "change", "discovery"][index] as string, "Release notes", confidence);
+	}) as [number, number, number];
+	return { best, middle, worst };
+}
+
+it.each(chains)(
+	"leaves a readable memory of three when it hides $order and $forgotten was forgotten meanwhile",
+	({ minutes, checked, forgotten, hidden, readable }) => {
+		const ids = saveChain(minutes);
+		const preview = dedupNearDuplicateMemories(store.db, { dryRun: true });
+		expect(preview).toMatchObject({ checked, deactivated: 2, skipped: 0 });
+		expect(preview.pairs).toHaveLength(2);
+
+		const result = cleanUpDuring(
+			() => dedupNearDuplicateMemories(store.db),
+			() => forgotten !== "none" && store.forgetForUser(ids[forgotten]),
+		);
+
+		const hiddenIds = hidden.map((name) => ids[name]);
+		const active = store.db.prepare("SELECT id FROM memory_items WHERE active = 1").pluck().all();
+		expect(new Set(active)).toEqual(new Set(readable.map((name) => ids[name])));
+		expect(result).toEqual({
+			checked,
+			deactivated: hidden.length,
+			skipped: 2 - hidden.length,
+			pairs: preview.pairs.filter(({ deactivated_id }) => hiddenIds.includes(deactivated_id)),
+		});
+		if (forgotten === "none") return;
+		// The Forget is still the last thing that happened to this memory.
+		expect(row(ids[forgotten])).toMatchObject({ active: 0, rev: 2 });
+		expect(row(ids[forgotten]).deleted_at).not.toBeNull();
+	},
+);
+
+it("lets no other process change a memory between the check and the write", () => {
+	const { id } = saveUnwanted("Release notes");
+	const other = connect(dbPath);
+	other.pragma("busy_timeout = 0");
+	const transaction = store.db.transaction.bind(store.db);
+	let attempt: (() => unknown) | undefined;
+	vi.spyOn(store.db, "transaction").mockImplementationOnce((write) =>
+		transaction(() => {
+			attempt = () => other.prepare("UPDATE memory_items SET active = 0").run();
+			expect(attempt).toThrow("database is locked");
+			return write();
+		}),
+	);
+	try {
+		expect(dedupNearDuplicateMemories(store.db)).toMatchObject({ deactivated: 1 });
+	} finally {
+		other.close();
+	}
+	expect(attempt).toBeDefined();
+	expect(row(id)).toMatchObject({ active: 0 });
+});

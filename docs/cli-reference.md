@@ -115,6 +115,26 @@ codemem maintenance memory prune --kind discovery --dry-run
 codemem maintenance memory prune --kinds discovery,decision --dry-run
 ```
 
+### Deduplicate memories
+
+`maintenance memory deduplicate` compares active memories from different sessions.
+Two are duplicates when they were created within an hour of each other and their
+titles match, ignoring case and surrounding spaces. The command hides the one with
+lower confidence, or the older one if their confidence is equal. Hidden memories
+stay in the database. Use `--window <ms>` to change the time limit, and `--dry-run`
+to preview the result without hiding any memories.
+
+If either memory in a pair is forgotten or changed while the command runs, the
+command does not hide the duplicate. Run it again to check for remaining duplicates.
+With `--json`, `skipped` counts the memories that the command planned to hide but
+did not. A memory can be in several pairs and is counted once, so `skipped` can be
+smaller than `checked` minus `deactivated`. It is always `0` in a dry run.
+
+```text
+codemem maintenance memory deduplicate --dry-run
+codemem maintenance memory deduplicate --json
+```
+
 ### Command migration
 
 | Previous command | Use now |

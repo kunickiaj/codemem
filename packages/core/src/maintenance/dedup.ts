@@ -7,6 +7,8 @@ import { writeMemoryRevision } from "../memory-revision-writes.js";
 export interface DedupNearDuplicatesResult {
 	checked: number;
 	deactivated: number;
+	/** Memories planned to be hidden but left alone, because one of their pair changed first. */
+	skipped: number;
 	pairs: Array<{ kept_id: number; deactivated_id: number; title: string }>;
 }
 
@@ -22,11 +24,17 @@ interface DuplicateRow {
 	conf_a: number;
 	created_a: string;
 	rev_a: number | null;
+	updated_a: string;
+	metadata_a: string | null;
+	body_a: string;
 	title: string;
 	id_b: number;
 	conf_b: number;
 	created_b: string;
 	rev_b: number | null;
+	updated_b: string;
+	metadata_b: string | null;
+	body_b: string;
 	title_b: string;
 }
 
@@ -37,12 +45,89 @@ function keepsFirst(row: DuplicateRow): boolean {
 	return row.created_a > row.created_b;
 }
 
-/** The duplicate to hide, with the revision and title it was picked by. */
-function duplicateToHide(row: DuplicateRow) {
-	const { id_a, id_b, title } = row;
-	return keepsFirst(row)
-		? { pair: { kept_id: id_a, deactivated_id: id_b, title }, rev: row.rev_b, title: row.title_b }
-		: { pair: { kept_id: id_b, deactivated_id: id_a, title }, rev: row.rev_a, title };
+/** One of a pair, as it was when the pair was found. */
+interface MemoryAsRead {
+	id: number;
+	rev: number | null;
+	updatedAt: string;
+	title: string;
+	confidence: number;
+	metadata: string | null;
+	body: string;
+}
+
+/** A duplicate to hide, and the better memory that is the reason to hide it. */
+interface PlannedPair {
+	kept: MemoryAsRead;
+	hidden: MemoryAsRead;
+	pair: DedupNearDuplicatesResult["pairs"][number];
+}
+
+function planPair(row: DuplicateRow): PlannedPair {
+	const first: MemoryAsRead = {
+		id: row.id_a,
+		rev: row.rev_a,
+		updatedAt: row.updated_a,
+		title: row.title,
+		confidence: row.conf_a,
+		metadata: row.metadata_a,
+		body: row.body_a,
+	};
+	const second: MemoryAsRead = {
+		id: row.id_b,
+		rev: row.rev_b,
+		updatedAt: row.updated_b,
+		title: row.title_b,
+		confidence: row.conf_b,
+		metadata: row.metadata_b,
+		body: row.body_b,
+	};
+	const [kept, hidden] = keepsFirst(row) ? [first, second] : [second, first];
+	return { kept, hidden, pair: { kept_id: kept.id, deactivated_id: hidden.id, title: row.title } };
+}
+
+/**
+ * Whether a memory is still active and as it was read. Another device's change can win at the same
+ * revision by its time, or at the same time by its device ID, which is in the metadata. Redacting a
+ * secret in a copy from another device changes only its text.
+ */
+function isUnchanged(db: Database, memory: MemoryAsRead): boolean {
+	const { id, rev, updatedAt, title, confidence, metadata, body } = memory;
+	return (
+		db
+			.prepare(
+				`SELECT 1 FROM memory_items
+				 WHERE id = ? AND active = 1 AND rev IS ? AND updated_at IS ? AND title IS ?
+				   AND confidence IS ? AND metadata_json IS ? AND body_text IS ?`,
+			)
+			.get(id, rev, updatedAt, title, confidence, metadata, body) !== undefined
+	);
+}
+
+/**
+ * Hide the planned duplicates and return the pairs that were carried out. A pair is left alone when
+ * either memory was forgotten or changed since it was read. The caller's transaction must hold the
+ * write lock, so that nothing changes between a check and its write.
+ */
+function hideDuplicates(db: Database, planned: PlannedPair[]): PlannedPair["pair"][] {
+	const now = new Date().toISOString();
+	const hiddenHere = new Set<number>();
+	const pairs: PlannedPair["pair"][] = [];
+	for (const { kept, hidden, pair } of planned) {
+		// The better memory may itself have been hidden just now, for one that is better still.
+		if (!hiddenHere.has(kept.id) && !isUnchanged(db, kept)) continue;
+		if (!isUnchanged(db, hidden)) continue;
+		const written = writeMemoryRevision(db, {
+			memoryId: hidden.id,
+			// As in deactivateLowSignalMemories, no old deletion time stays on a hidden memory.
+			changes: { active: 0, deleted_at: null },
+			now,
+		});
+		if (!written) continue;
+		hiddenHere.add(hidden.id);
+		pairs.push(pair);
+	}
+	return pairs;
 }
 
 /**
@@ -50,7 +135,8 @@ function duplicateToHide(row: DuplicateRow) {
  * identical normalized titles created within a configurable time window.
  *
  * Keeps the higher-confidence member (ties: most recent). Does not delete
- * rows: it sets `active = 0` and clears any old deletion time.
+ * rows: it sets `active = 0` and clears any old deletion time. Skips a pair when
+ * either memory was forgotten or changed after the pair was found.
  */
 export function dedupNearDuplicateMemories(
 	db: Database,
@@ -66,9 +152,13 @@ export function dedupNearDuplicateMemories(
 		.prepare(
 			`SELECT
 				a.id AS id_a, a.confidence AS conf_a, a.created_at AS created_a,
-				a.rev AS rev_a, a.title AS title,
+				a.rev AS rev_a, a.updated_at AS updated_a, a.metadata_json AS metadata_a,
+				a.body_text AS body_a,
+				a.title AS title,
 				b.id AS id_b, b.confidence AS conf_b, b.created_at AS created_b,
-				b.rev AS rev_b, b.title AS title_b
+				b.rev AS rev_b, b.updated_at AS updated_b, b.metadata_json AS metadata_b,
+				b.body_text AS body_b,
+				b.title AS title_b
 			 FROM memory_items a
 			 JOIN memory_items b
 			   ON LOWER(TRIM(a.title)) = LOWER(TRIM(b.title))
@@ -83,35 +173,20 @@ export function dedupNearDuplicateMemories(
 		.all(windowSeconds) as DuplicateRow[];
 
 	const checked = pairRows.length;
-	const duplicates = new Map<number, ReturnType<typeof duplicateToHide>>();
+	const duplicates = new Map<number, PlannedPair>();
 	for (const row of pairRows) {
-		const duplicate = duplicateToHide(row);
-		const { deactivated_id } = duplicate.pair;
-		if (!duplicates.has(deactivated_id)) duplicates.set(deactivated_id, duplicate);
+		const planned = planPair(row);
+		if (!duplicates.has(planned.hidden.id)) duplicates.set(planned.hidden.id, planned);
+	}
+	const planned = [...duplicates.values()];
+
+	if (planned.length === 0 || opts.dryRun === true) {
+		const pairs = planned.map(({ pair }) => pair);
+		return { checked, deactivated: pairs.length, skipped: 0, pairs };
 	}
 
-	if (duplicates.size === 0 || opts.dryRun === true) {
-		const pairs = [...duplicates.values()].map(({ pair }) => pair);
-		return { checked, deactivated: pairs.length, pairs };
-	}
-
-	const now = new Date().toISOString();
-	const pairs: DedupNearDuplicatesResult["pairs"] = [];
 	// Each deactivation is a new revision with its delete op, so peers that hold the memory drop it.
-	db.transaction(() => {
-		for (const { pair, rev, title } of duplicates.values()) {
-			// The same rules as deactivateLowSignalMemories: no old deletion time stays, and a memory
-			// that another process forgot or changed since it was read is left alone.
-			const written = writeMemoryRevision(db, {
-				memoryId: pair.deactivated_id,
-				changes: { active: 0, deleted_at: null },
-				expectedRev: rev,
-				expectedValues: { active: 1, title },
-				now,
-			});
-			if (written) pairs.push(pair);
-		}
-	})();
-
-	return { checked, deactivated: pairs.length, pairs };
+	const pairs = db.transaction(() => hideDuplicates(db, planned)).immediate();
+	const skipped = planned.length - pairs.length;
+	return { checked, deactivated: pairs.length, skipped, pairs };
 }

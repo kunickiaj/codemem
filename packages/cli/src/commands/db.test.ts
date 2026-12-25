@@ -2,7 +2,13 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as p from "@clack/prompts";
-import { connect, initDatabase, MemoryStore, MIN_COMPATIBLE_SCHEMA } from "@codemem/core";
+import {
+	connect,
+	dedupNearDuplicateMemories,
+	initDatabase,
+	MemoryStore,
+	MIN_COMPATIBLE_SCHEMA,
+} from "@codemem/core";
 import { Command } from "commander";
 import { describe, expect, it, vi } from "vitest";
 
@@ -11,8 +17,13 @@ vi.mock("@clack/prompts", async (importOriginal) => {
 	return { ...actual, intro: vi.fn(), outro: vi.fn() };
 });
 
+vi.mock("@codemem/core", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("@codemem/core")>();
+	return { ...actual, dedupNearDuplicateMemories: vi.fn(actual.dedupNearDuplicateMemories) };
+});
+
 import { registerRootCommands } from "../command-tree.js";
-import { createDatabasePruneHistoryCommand } from "./db.js";
+import { createDatabasePruneHistoryCommand, createMemoryDeduplicateCommand } from "./db.js";
 import { maintenanceCommand } from "./maintenance.js";
 
 const database = maintenanceCommand.commands.find((command) => command.name() === "database");
@@ -42,6 +53,54 @@ it("reports an unsupported schema when pruning history and still allows a previe
 	} finally {
 		process.exitCode = exitCode;
 		error.mockRestore();
+		rmSync(directory, { recursive: true, force: true });
+	}
+});
+
+const nextStep = "Run this command again to check for remaining duplicates.";
+
+it.each([
+	{ skipped: 0, args: [], warnings: [] },
+	{
+		skipped: 1,
+		args: [],
+		warnings: [[`Skipped 1 duplicate because a memory changed during cleanup. ${nextStep}`]],
+	},
+	{
+		skipped: 2,
+		args: [],
+		warnings: [[`Skipped 2 duplicates because a memory changed during cleanup. ${nextStep}`]],
+	},
+	{ skipped: 2, args: ["--json"], warnings: [] },
+])("reports $skipped skipped duplicates with $args", async ({ skipped, args, warnings }) => {
+	const directory = mkdtempSync(join(tmpdir(), "codemem-deduplicate-"));
+	const dbPath = join(directory, "test.sqlite");
+	initDatabase(dbPath);
+	const result = {
+		checked: 3,
+		deactivated: 1,
+		skipped,
+		pairs: [{ kept_id: 1, deactivated_id: 2, title: "Release notes" }],
+	};
+	vi.mocked(dedupNearDuplicateMemories).mockReturnValueOnce(result);
+	const outro = vi.mocked(p.outro).mockClear();
+	const info = vi.spyOn(p.log, "info").mockImplementation(() => {});
+	const warn = vi.spyOn(p.log, "warn").mockImplementation(() => {});
+	const log = vi.spyOn(console, "log").mockImplementation(() => {});
+	try {
+		await createMemoryDeduplicateCommand().parseAsync(["--db-path", dbPath, ...args], {
+			from: "user",
+		});
+
+		expect(warn.mock.calls).toEqual(warnings);
+		if (args.length > 0) {
+			expect(log.mock.calls.map(([json]) => JSON.parse(json))).toEqual([result]);
+			return;
+		}
+		expect(info.mock.calls).toEqual([["Deactivated [2] (kept [1]): Release notes"]]);
+		expect(outro.mock.calls).toEqual([["Deactivated 1 duplicates from 3 pairs"]]);
+	} finally {
+		for (const spy of [info, warn, log]) spy.mockRestore();
 		rmSync(directory, { recursive: true, force: true });
 	}
 });
