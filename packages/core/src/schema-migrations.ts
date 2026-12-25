@@ -1228,6 +1228,13 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 	},
 	{
 		id: 39,
+		name: "unused_step_39",
+		// Does nothing. The change this number was meant for was withdrawn before any release, and
+		// the runner needs consecutive numbers.
+		up() {},
+	},
+	{
+		id: 40,
 		name: "no_prepared_serving_groups",
 		// The device opener makes the same check on every open, because a row can be added
 		// after this step is recorded.
