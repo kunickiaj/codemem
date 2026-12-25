@@ -11,11 +11,12 @@
  * A move here is one an earlier version made, up to 0.52.0-rc.5, which devices still hold. Today's
  * methods refuse to make one, and the tests of a refused move allow no gap but a stale relay's. */
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/vitest";
+import { build } from "vite";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	type DeviceId,
@@ -137,11 +138,33 @@ function copyOf(spec: DeviceSpec): DeviceSpec {
 	return copy;
 }
 
+const file = (name: string) => resolve(import.meta.dirname, name);
+/** The device script and the Core source it imports, as one file. */
+let script: string;
+let bundle: string;
+
+/**
+ * Bundles the device script once. A device process then loads one file, which takes about
+ * 0.7 s, where loading Core's source through tsx took about 2.4 s for each process. The
+ * bundle goes under the package's `node_modules` so that it finds the package's dependencies.
+ */
+async function bundleDeviceScript(): Promise<void> {
+	const cache = file("../node_modules/.cache");
+	mkdirSync(cache, { recursive: true });
+	bundle = mkdtempSync(join(cache, "move-recipients-"));
+	const ssr = file("project-move-recipients.node-check.mts");
+	await build({
+		configFile: false,
+		logLevel: "error",
+		root: file(".."),
+		build: { ssr, outDir: bundle, minify: false, target: "node24" },
+	});
+	script = join(bundle, "project-move-recipients.node-check.js");
+}
+
 /** Runs the device as a Node process of its own, which starts from its store on disk and exits. */
 function runProcess(spec: DeviceSpec, steps: Step[]): Report[] {
-	const file = (name: string) => resolve(import.meta.dirname, name);
-	const preload = ["--import", file("test-process-isolation.ts"), "--import", "tsx"];
-	const script = file("project-move-recipients.node-check.mts");
+	const preload = ["--import", file("test-process-isolation.ts")];
 	const input = JSON.stringify({ spec, steps });
 	const options = { encoding: "utf8", input, timeout: TIMEOUT_MS } as const;
 	const child = spawnSync(process.execPath, [...preload, script], options);
@@ -149,7 +172,8 @@ function runProcess(spec: DeviceSpec, steps: Step[]): Report[] {
 	return JSON.parse(child.stdout) as Report[];
 }
 
-beforeAll(() => {
+beforeAll(async () => {
+	await bundleDeviceScript();
 	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
 	root = mkdtempSync(join(tmpdir(), "codemem-move-recipients-"));
 	work = root;
@@ -169,6 +193,7 @@ afterEach(() => {
 afterAll(() => {
 	vi.unstubAllEnvs();
 	rmSync(root, { recursive: true, force: true });
+	rmSync(bundle, { recursive: true, force: true });
 });
 
 describe("devices in one Space, each in its own process", () => {
