@@ -30,7 +30,10 @@ import {
 	trustCoordinatorPeersWithSharedManagedScopes,
 } from "./coordinator-runtime.js";
 import { recordHighestObservedDirectSignatureVersion } from "./db.js";
-import { stageLegacySourceHistoryRefresh } from "./legacy-source-history-store.js";
+import {
+	pinLegacySourceTransport,
+	stageLegacySourceHistoryRefresh,
+} from "./legacy-source-history-store.js";
 import { getRetirementPeer, retainRetirementPeerTrust } from "./memory-retirement-trust.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { removePeerFromThisDevice } from "./peer-removal.js";
@@ -38,7 +41,6 @@ import { getEffectiveCachedScopeAuthorization } from "./scope-membership-cache.j
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import type { MemoryStore } from "./store.js";
 import { buildAuthHeaders } from "./sync-auth.js";
-import { holdSelectedSpaces } from "./sync-daemon.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { ensureDeviceIdentity, loadPublicKey } from "./sync-identity.js";
 import { syncProjectAllowed } from "./sync-replication.js";
@@ -94,7 +96,6 @@ it.each([
 	["a Space this process's sync runs with", "running"],
 	["a Space that sync hasn't picked up since it started", "none"],
 	["a Space only an earlier run staged", "staged"],
-	["a test fixture's Space", "fixture"],
 ])("no longer claims the Space attachment capability for %s", async (_case, sync) => {
 	const keysDir = mkdtempSync(join(tmpdir(), "space-migration-presence-"));
 	const db = new Database(":memory:");
@@ -108,22 +109,17 @@ it.each([
 			'active', 'seed', 'seed')`).run();
 		db.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status, membership_epoch,
 			updated_at) VALUES ('space', ?, 'member', 'active', 1, 'seed')`).run(deviceId);
-		const selection = {
-			groupId: "team-a",
-			coordinatorUrl: "https://coord.example.test",
-			sourceScopeIds: new Set(["space"]),
-		};
-		if (sync === "running") holdSelectedSpaces(db, selection);
+		if (sync === "running") {
+			pinLegacySourceTransport(db, "https://coord.example.test", "team-a", new Set(["space"]));
+		}
 		// History staged on disk by an earlier run that this process isn't running with.
 		if (sync === "staged") stageLegacySourceHistoryRefresh(db, "team-a", new Set(["space"]));
-		if (sync === "fixture") vi.stubEnv("CODEMEM_TEST_NAMED_ATTACHMENT", "1");
 		await registerCoordinatorPresence(
 			{ db, dbPath: ":memory:" },
 			readCoordinatorSyncConfig({
 				sync_coordinator_url: "https://coord.example.test",
 				sync_coordinator_groups: ["team-a"],
 				sync_space_migration: "on",
-				sync_test_named_source_scope: "space",
 			}),
 			{ keysDir },
 		);

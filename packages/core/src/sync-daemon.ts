@@ -21,7 +21,6 @@ import {
 	registerCoordinatorPresence,
 	removeCoordinatorRevokedPeers,
 } from "./coordinator-runtime.js";
-import type { SpaceMigrationSelection } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
 import {
 	connectForWrite,
@@ -31,10 +30,7 @@ import {
 } from "./db.js";
 import { FailureLog, failureCategory, logWithoutThrowing } from "./failure-log.js";
 import { HeldPullWaits } from "./held-pull-waits.js";
-import {
-	pinLegacySourceTransport,
-	releaseUncommittedLegacySourcePauses,
-} from "./legacy-source-history-store.js";
+import { releaseUncommittedLegacySourcePauses } from "./legacy-source-history-store.js";
 import type { RelayPeerClient } from "./relay-peer-client.js";
 import { listRetiredDeviceAliases, retiredAliasApplies } from "./retired-device-aliases.js";
 import * as schema from "./schema.js";
@@ -70,8 +66,6 @@ export interface SyncDaemonOptions {
 	host?: string;
 	port?: number;
 	intervalS?: number;
-	/** Pinned to the same explicit test selection as the service listeners. */
-	spaceMigrationSelection?: SpaceMigrationSelection;
 	dbPath?: string;
 	keysDir?: string;
 	signal?: AbortSignal;
@@ -245,44 +239,28 @@ export interface CoordinatorDaemonRefresh {
 	peers: Record<string, unknown>[] | null;
 }
 
-/** A test fixture pins its Spaces to the fixture transport. */
-export function holdSelectedSpaces(db: Database, selection: SpaceMigrationSelection): void {
-	pinLegacySourceTransport(
-		db,
-		selection.coordinatorUrl,
-		selection.groupId,
-		selection.sourceScopeIds,
-	);
-}
-
 /**
- * Releases the pauses a 0.51 Space move left on this device, unless a test fixture pins its
- * Spaces on purpose. Startup, each daemon tick and `sync once` call this.
+ * Releases the pauses a 0.51 Space move left on this device. Startup, each daemon tick and
+ * `sync once` call this.
  */
-export function releaseSpaceMovePauses(db: Database, selection?: SpaceMigrationSelection): void {
-	if (!selection) releaseUncommittedLegacySourcePauses(db);
+export function releaseSpaceMovePauses(db: Database): void {
+	releaseUncommittedLegacySourcePauses(db);
 }
 
 export async function refreshCoordinatorForDaemon(
 	db: Database,
 	dbPath: string,
 	keysDir?: string,
-	spaceMigrationSelection?: SpaceMigrationSelection,
 ): Promise<CoordinatorDaemonRefresh> {
 	const config = readCoordinatorSyncConfig();
-	releaseSpaceMovePauses(db, spaceMigrationSelection);
-	if (spaceMigrationSelection) {
-		holdSelectedSpaces(db, spaceMigrationSelection);
-		if (!sameSpaceMigrationSelection(spaceMigrationSelection, config.spaceMigrationSelection))
-			return { refreshed: false, peers: null };
-	}
+	releaseSpaceMovePauses(db);
 	// Every refresh rereads the settings, so a coordinator added since startup is recorded
 	// before any coordinator call, including a partial setting that enables nothing yet.
 	recordConfiguredCoordinatorHistory(db, config);
 	propagateCoordinatorManaged(db, { keysDir });
 	if (!coordinatorEnabled(config)) return { refreshed: false, peers: null };
 	try {
-		await refreshPresenceAndMemberships(db, dbPath, config, keysDir, spaceMigrationSelection);
+		await refreshPresenceAndMemberships(db, dbPath, config, keysDir);
 	} catch (error) {
 		// The records don't depend on presence. Refreshing them anyway keeps sends going while
 		// presence fails, and the presence error still ends this refresh.
@@ -303,34 +281,12 @@ async function refreshPresenceAndMemberships(
 	dbPath: string,
 	config: ReturnType<typeof readCoordinatorSyncConfig>,
 	keysDir?: string,
-	spaceMigrationSelection?: SpaceMigrationSelection,
 ): Promise<void> {
 	// First, because presence and peer lookups throw when any one group rejects this device.
 	const revocations = await removeCoordinatorRevokedPeers({ db, dbPath }, config, { keysDir });
 	warnOnRevocationCheckChange(revocations.status);
 	await registerCoordinatorPresence({ db, dbPath }, config, { keysDir });
-	await refreshConfiguredScopeMembershipCache(db, config, {
-		keysDir,
-		dbPath,
-		...(spaceMigrationSelection && {
-			legacySourcesByGroup: new Map([
-				[spaceMigrationSelection.groupId, spaceMigrationSelection.sourceScopeIds],
-			]),
-		}),
-	});
-}
-
-function sameSpaceMigrationSelection(
-	expected: SpaceMigrationSelection,
-	actual?: SpaceMigrationSelection,
-): boolean {
-	return (
-		!!actual &&
-		actual.coordinatorUrl === expected.coordinatorUrl &&
-		actual.groupId === expected.groupId &&
-		actual.sourceScopeIds.size === expected.sourceScopeIds.size &&
-		[...expected.sourceScopeIds].every((id) => actual.sourceScopeIds.has(id))
-	);
+	await refreshConfiguredScopeMembershipCache(db, config, { keysDir, dbPath });
 }
 
 let lastRevocationCheck: string | null = null;
@@ -466,7 +422,6 @@ export async function syncDaemonTick(
 	scanner?: SecretScanner,
 	dbPath?: string,
 	reachability?: SyncDaemonReachability,
-	spaceMigrationSelection?: SpaceMigrationSelection,
 	heldPulls?: HeldPullWaits,
 ): Promise<SyncTickResult[]> {
 	const hasPinnedFingerprint = tableColumnExists(db, "sync_peers", "pinned_fingerprint");
@@ -491,9 +446,7 @@ export async function syncDaemonTick(
 
 	syncPassPreflight(db);
 	const unreachable = coordinatorPeersWhileRemoved(db, config);
-	const refreshScopes = spaceMigrationSelection
-		? undefined
-		: staleScopeRefresh({ config, keysDir, dbPath });
+	const refreshScopes = staleScopeRefresh({ config, keysDir, dbPath });
 	const tickRoutes = tickReachability(reachability, refreshScopes);
 
 	const results: SyncTickResult[] = [];
@@ -514,7 +467,7 @@ export async function syncDaemonTick(
 			dbPath,
 			limit: opsLimit,
 			scanner,
-			reachability: namedAttachmentRoute(route, spaceMigrationSelection),
+			reachability: route,
 			heldPulls,
 		});
 		results.push({
@@ -527,17 +480,6 @@ export async function syncDaemonTick(
 	}
 
 	return results;
-}
-
-/** The relay route a tick uses for one peer under a named-attachment selection. */
-export function namedAttachmentRoute(
-	route: SyncReachabilityOptions | undefined,
-	selection?: SpaceMigrationSelection,
-) {
-	if (!selection || !route) return route;
-	// The durable source pin now guards the ordinary direct pass. A relay
-	// placeholder must not suppress that pass when the fixture runs without relay.
-	return route.relay ? { ...route, legacySourceScopeIds: selection.sourceScopeIds } : undefined;
 }
 
 /** Records what a finished tick showed about sync. */
@@ -586,7 +528,6 @@ function daemonTick(
 			options?.onAfterCoordinatorRefresh,
 			daemonReachability(options),
 			options?.runCoordinatorRefresh,
-			options?.spaceMigrationSelection,
 			heldPulls,
 		);
 }
@@ -743,12 +684,11 @@ function noteCoordinatorRefreshSucceeded(dbPath: string, refresh: CoordinatorDae
 async function runCoordinatorPhase(
 	context: SyncDaemonTickContext,
 	onAfterCoordinatorRefresh?: SyncDaemonTickCallback,
-	spaceMigrationSelection?: SpaceMigrationSelection,
 ) {
 	const { db, dbPath, keysDir } = context;
 	let peers: Record<string, unknown>[] | null = null;
 	try {
-		const refresh = await refreshCoordinatorForDaemon(db, dbPath, keysDir, spaceMigrationSelection);
+		const refresh = await refreshCoordinatorForDaemon(db, dbPath, keysDir);
 		peers = refresh.peers;
 		noteCoordinatorRefreshSucceeded(dbPath, refresh);
 	} catch (error) {
@@ -778,7 +718,6 @@ export async function runTickOnce(
 	onAfterCoordinatorRefresh?: SyncDaemonTickCallback,
 	reachability?: SyncDaemonReachability,
 	runCoordinatorRefresh?: SyncDaemonOptions["runCoordinatorRefresh"],
-	spaceMigrationSelection?: SpaceMigrationSelection,
 	heldPulls?: HeldPullWaits,
 ): Promise<void> {
 	const resolvedKeysDir = resolveSyncDaemonKeysDir(keysDir);
@@ -787,21 +726,15 @@ export async function runTickOnce(
 		ensureAdditiveSchemaCompatibility(db);
 		ensureDeviceIdentity(db, { keysDir: resolvedKeysDir });
 		const phase = () =>
-			runCoordinatorPhase(
-				{ db, dbPath, keysDir: resolvedKeysDir },
-				onAfterCoordinatorRefresh,
-				spaceMigrationSelection,
-			);
+			runCoordinatorPhase({ db, dbPath, keysDir: resolvedKeysDir }, onAfterCoordinatorRefresh);
 		const { peers, callbackFailed } = await (runCoordinatorRefresh
 			? runCoordinatorRefresh(phase)
 			: phase());
 		await maintainDaemonReachability(db, reachability);
 		// Best-effort: skip peers the coordinator reports as offline.
 		// Returns empty set when coordinator is disabled or lookup fails.
-		const readStalePeers = () => {
-			if (!peers && spaceMigrationSelection) return Promise.resolve(new Set<string>());
-			return fetchCoordinatorStalePeers(db, dbPath, resolvedKeysDir, { peers: peers ?? undefined });
-		};
+		const readStalePeers = () =>
+			fetchCoordinatorStalePeers(db, dbPath, resolvedKeysDir, { peers: peers ?? undefined });
 		// The fallback may save fresh addresses. The prefetched path only classifies the snapshot.
 		const stalePeers = await (!peers && runCoordinatorRefresh
 			? runCoordinatorRefresh(readStalePeers)
@@ -813,7 +746,6 @@ export async function runTickOnce(
 			scanner,
 			dbPath,
 			reachability,
-			spaceMigrationSelection,
 			heldPulls,
 		);
 		recordTickOutcome(db, results, { callbackFailed });

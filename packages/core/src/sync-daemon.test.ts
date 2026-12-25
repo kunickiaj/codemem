@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EXPECTED_KEY_ID } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { createCoordinatorRefreshLifecycle } from "./coordinator-refresh-lifecycle.js";
 import { recordCoordinatorDeviceRemoved } from "./coordinator-removal-notice.js";
 import { coordinatorEnabled, readCoordinatorSyncConfig } from "./coordinator-runtime.js";
@@ -12,15 +11,9 @@ import { readCoordinatorSyncConfig as parseSyncConfig } from "./coordinator-sync
 import { columnExists, connect } from "./db.js";
 import { HeldPullWaits } from "./held-pull-waits.js";
 import {
-	installAuthoritativeLegacySourceHistory,
-	LEGACY_SOURCE_HISTORY_SCHEMA_SQL,
 	legacySourceTransportScopes,
 	readLegacySourceHistoryState,
 } from "./legacy-source-history-store.js";
-import {
-	getOrCreateOpaqueProjectAssignment,
-	readPrivateProjectAssignment,
-} from "./opaque-project-assignment.js";
 import { installTestPendingSpaceMove } from "./project-space-test-fixtures.js";
 import type { RelayPeerClient } from "./relay-peer-client.js";
 import { recordRetiredDeviceAliases } from "./retired-device-aliases.js";
@@ -29,7 +22,6 @@ import { recordTestLocalIdentity } from "./scope-membership-cache-test-fixtures.
 import {
 	createSerializedDaemonTickRunner,
 	getSyncDaemonPhase,
-	namedAttachmentRoute,
 	refreshCoordinatorForDaemon,
 	refreshCoordinatorPresenceForDaemon,
 	resolveSyncDaemonKeysDir,
@@ -50,153 +42,25 @@ import { initTestSchema } from "./test-utils.js";
 
 const ORIGINAL_KEYS_DIR = process.env.CODEMEM_KEYS_DIR;
 
-const namedFixtureConfig = {
+const fixtureConfig = {
 	sync_enabled: true,
 	sync_boundary_migration: "on",
 	sync_coordinator_url: "https://coordinator.example.test",
 	sync_coordinator_groups: ["fixture-group"],
-	sync_test_named_source_scope: "fixture-source",
 };
 
-it("requires an explicit fixture gate and a single coordinator group", () => {
-	try {
-		vi.stubEnv("CODEMEM_TEST_NAMED_ATTACHMENT", undefined);
-		expect(parseSyncConfig(namedFixtureConfig).spaceMigrationSelection).toBeUndefined();
-		vi.stubEnv("CODEMEM_TEST_NAMED_ATTACHMENT", "1");
-		expect(parseSyncConfig(namedFixtureConfig).spaceMigrationSelection?.sourceScopeIds).toEqual(
-			new Set(["fixture-source"]),
-		);
-		expect(
-			parseSyncConfig({
-				...namedFixtureConfig,
-				sync_coordinator_groups: ["fixture-group", "other"],
-			}).spaceMigrationSelection,
-		).toBeUndefined();
-	} finally {
-		vi.unstubAllEnvs();
-	}
-});
-
-it("ignores the released sync_space_migration setting", () => {
-	const parsed = parseSyncConfig({ ...namedFixtureConfig, sync_space_migration: "on" });
-	expect(parsed).not.toHaveProperty("syncSpaceMigrationEnabled");
-});
-
-it("narrows a test fixture's route to relay", () => {
-	const route = { scopeId: "space", relay: {} } as unknown as Parameters<
-		typeof namedAttachmentRoute
-	>[0];
-	const sourceScopeIds = new Set(["space"]);
-	const base = {
-		groupId: "group",
-		coordinatorUrl: "https://coordinator.example.test",
-		sourceScopeIds,
-	};
-	expect(namedAttachmentRoute(route, base)).toMatchObject({ legacySourceScopeIds: sourceScopeIds });
-});
-
-it("keeps a prepared move paused and no longer installs its Project name in a tick", async () => {
-	await resetReachabilityMocks();
-	const dir = mkdtempSync(join(tmpdir(), "named-assignment-daemon-"));
-	const dbPath = join(dir, "local.sqlite");
-	const db = new Database(dbPath);
-	const configMock = vi.mocked(readCoordinatorSyncConfig);
-	const previousConfig = configMock.getMockImplementation();
+it("ignores the Space move settings, including the test-only ones", () => {
 	try {
 		vi.stubEnv("CODEMEM_TEST_NAMED_ATTACHMENT", "1");
-		const config = parseSyncConfig(namedFixtureConfig);
-		const selection = config.spaceMigrationSelection;
-		if (!selection) throw new Error("fixture selection missing");
-		configMock.mockReturnValue(config);
-		vi.mocked(coordinatorEnabled).mockReturnValue(true);
-		initTestSchema(db);
-		const fixtureDevice = "fixture-device";
-		recordTestLocalIdentity(db, fixtureDevice);
-		db.prepare("INSERT INTO sync_peers (peer_device_id, created_at) VALUES (?, ?)").run(
-			"fixture-peer",
-			new Date(0).toISOString(),
-		);
-		const request = {
-			groupId: selection.groupId,
-			sourceScopeId: "fixture-source",
-			nonce: "fixture-nonce",
-		};
-		db.exec(LEGACY_SOURCE_HISTORY_SCHEMA_SQL);
-		installAuthoritativeLegacySourceHistory(
-			db,
-			{
-				...request,
-				version: 2,
-				sourceGeneration: 0,
-				complete: true,
-				request_nonce: request.nonce,
-				entries: [],
-			},
-			request,
-		);
-		const { key } = getOrCreateOpaqueProjectAssignment(db, { ...request, projectName: "Fixture" });
-		let stateBeforeInstall: ReturnType<typeof readLegacySourceHistoryState> | undefined;
-		vi.mocked(refreshConfiguredScopeMembershipCache).mockImplementationOnce(async (tickDb) => {
-			stateBeforeInstall = readLegacySourceHistoryState(tickDb, key.sourceScopeId);
-			installAuthoritativeLegacySourceHistory(
-				tickDb,
-				{
-					...request,
-					version: 2,
-					complete: true,
-					request_nonce: request.nonce,
-					sourceGeneration: 1,
-					entries: [
-						{
-							key,
-							sourceGeneration: 1,
-							state: "prepared",
-							initiatorDeviceId: fixtureDevice,
-							initiatorKeyId: EXPECTED_KEY_ID,
-							participantDeviceIds: [fixtureDevice],
-							createsDestination: true,
-						},
-					],
-				},
-				request,
-			);
-			return { status: "refreshed", coordinatorId: selection.coordinatorUrl, groups: [] };
+		const parsed = parseSyncConfig({
+			...fixtureConfig,
+			sync_space_migration: "on",
+			sync_test_named_source_scope: "fixture-source",
 		});
-		await runTickOnce(
-			dbPath,
-			join(dir, "keys"),
-			undefined,
-			undefined,
-			{
-				scopeId: key.sourceScopeId,
-				logicalOrigin: "https://relay.example.test",
-				legacySourceScopeIds: selection.sourceScopeIds,
-			},
-			undefined,
-			selection,
-		);
-		expect(
-			vi.mocked(refreshConfiguredScopeMembershipCache).mock.calls.at(-1)?.[2]?.legacySourcesByGroup,
-		).toEqual(new Map([[selection.groupId, selection.sourceScopeIds]]));
-		expect(stateBeforeInstall?.kind).toBe("history_required");
-		expect(readLegacySourceHistoryState(db, key.sourceScopeId).kind).toBe("prepared");
-		expect(db.prepare("SELECT last_error FROM sync_daemon_state").pluck().get()).toBeNull();
-		// The device step that acknowledged the move and fetched the name is gone (ADR 0009).
-		expect(readPrivateProjectAssignment(db, key)).toBeNull();
-		expect(db.prepare("SELECT count(*) FROM replication_ops").pluck().get()).toBe(0);
-		expect(runSyncPass).toHaveBeenCalledWith(
-			expect.any(Database),
-			"fixture-peer",
-			expect.objectContaining({ reachability: undefined }),
-		);
+		expect(parsed).not.toHaveProperty("syncSpaceMigrationEnabled");
+		expect(parsed).not.toHaveProperty("spaceMigrationSelection");
 	} finally {
 		vi.unstubAllEnvs();
-		vi.mocked(coordinatorEnabled).mockReturnValue(false);
-		configMock.mockReset();
-		if (previousConfig) configMock.mockImplementation(previousConfig);
-		vi.restoreAllMocks();
-		db.close();
-		rmSync(dir, { recursive: true, force: true });
 	}
 });
 
@@ -207,9 +71,7 @@ it("releases a pending 0.51 move's pause in the first tick after the upgrade", a
 	const configMock = vi.mocked(readCoordinatorSyncConfig);
 	const previousConfig = configMock.getMockImplementation();
 	try {
-		configMock.mockReturnValue(
-			parseSyncConfig({ ...namedFixtureConfig, sync_test_named_source_scope: undefined }),
-		);
+		configMock.mockReturnValue(parseSyncConfig(fixtureConfig));
 		initTestSchema(db);
 		recordTestLocalIdentity(db, "local-device");
 		installTestPendingSpaceMove(db, {

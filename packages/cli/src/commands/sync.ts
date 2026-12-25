@@ -15,7 +15,6 @@ import {
 	ensureDeviceIdentity,
 	expandUserPath,
 	getCodememConfigPath,
-	legacySourceTransportScopes,
 	listPerPeerScopeSyncState,
 	loadRuntimeSigningPublicKey,
 	MemoryStore,
@@ -26,7 +25,6 @@ import {
 	readCodememConfigFileAtPath,
 	readCoordinatorSyncConfig,
 	readViewerPidFile,
-	refreshConfiguredScopeMembershipCache,
 	releaseSpaceMovePauses,
 	rememberPeerProjectFilterManagement,
 	removePeerFromThisDevice,
@@ -277,39 +275,6 @@ addDeprecatedLifecycleCommand("restart");
 
 // ---- sync once ----
 
-/**
- * Only a pinned legacy source needs a refresh before a one-shot sync. Sync still runs
- * if the coordinator cannot be reached.
- */
-async function refreshBeforeSyncOnce(
-	store: MemoryStore,
-	keysDir: string | undefined,
-	options: { json: boolean },
-): Promise<void> {
-	if (!legacySourceTransportScopes(store.db)?.size) return;
-	try {
-		await refreshConfiguredScopeMembershipCache(store.db, undefined, {
-			keysDir,
-			dbPath: store.dbPath,
-			onlyIfStale: true,
-		});
-	} catch (error) {
-		if (!options.json)
-			p.log.warn(
-				`Could not refresh coordinator memberships before syncing: ${error instanceof Error ? error.message : String(error)}`,
-			);
-	}
-}
-
-async function prepareSyncOnce(
-	store: MemoryStore,
-	keysDir: string | undefined,
-	options: { json: boolean },
-): Promise<void> {
-	releaseSpaceMovePauses(store.db, readCoordinatorSyncConfig().spaceMigrationSelection);
-	await refreshBeforeSyncOnce(store, keysDir, options);
-}
-
 /** The peers `sync once` targets: the named peer by device ID or unique name, or all of them. */
 function selectSyncOncePeers(
 	store: MemoryStore,
@@ -369,7 +334,7 @@ onceCmd.action(async (opts: { db?: string; dbPath?: string; peer?: string; json?
 			return;
 		}
 
-		await prepareSyncOnce(store, keysDir, { json: opts.json === true });
+		releaseSpaceMovePauses(store.db);
 		let hadFailure = false;
 		const results: Array<{
 			peer_device_id: string;

@@ -11,11 +11,9 @@ export function createServeCoordinatorRefresh(
 	{
 		store,
 		signal,
-		spaceMigrationSelection,
 	}: {
 		store: Pick<MemoryStore, "db" | "dbPath">;
 		signal: AbortSignal;
-		spaceMigrationSelection?: Parameters<typeof refreshCoordinatorForDaemon>[3];
 	},
 	refresh = refreshCoordinatorForDaemon,
 ) {
@@ -26,7 +24,6 @@ export function createServeCoordinatorRefresh(
 			store.db,
 			store.dbPath,
 			process.env.CODEMEM_KEYS_DIR?.trim() || undefined,
-			...(spaceMigrationSelection ? [spaceMigrationSelection] : []),
 		);
 		if (!result.refreshed) throw new Error("coordinator_refresh_unavailable");
 	};

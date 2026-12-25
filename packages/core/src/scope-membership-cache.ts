@@ -881,7 +881,6 @@ export async function refreshConfiguredScopeMembershipCache(
 		dbPath?: string;
 		onlyIfStale?: boolean;
 		signal?: AbortSignal;
-		legacySourcesByGroup?: ReadonlyMap<string, ReadonlySet<string>>;
 	},
 ): Promise<RefreshScopeMembershipCacheResult> {
 	const syncConfig = config ?? readCoordinatorSyncConfig();
@@ -889,7 +888,7 @@ export async function refreshConfiguredScopeMembershipCache(
 		return { status: "skipped", coordinatorId: null, groups: [] };
 	}
 	const coordinatorId = authorityId(syncConfig.syncCoordinatorUrl);
-	const sources = configuredLegacySources(db, coordinatorId, options?.legacySourcesByGroup);
+	const sources = configuredLegacySources(db, coordinatorId);
 	if (options?.onlyIfStale && !sources.size && !configuredScopeCacheNeedsRefresh(db, syncConfig)) {
 		return {
 			status: "skipped",
@@ -910,18 +909,14 @@ export async function refreshConfiguredScopeMembershipCache(
 }
 
 /**
- * The older Spaces whose history each refresh fetches: an explicit selection and pinned Spaces,
- * which only a test fixture has once a device releases its Space move pauses. A device no longer
+ * The older Spaces whose history each refresh fetches: pinned Spaces, which a device no longer
+ * has once it releases its Space move pauses. A device no longer
  * takes part in Space moves (ADR 0009), so it reads no history for the Spaces a 0.51 move
  * staged. Reading it would hold those Spaces again, and hide their committed moves whenever the
  * read fails or disagrees with what the release dropped.
  */
-function configuredLegacySources(
-	db: Database,
-	coordinatorId: string,
-	selected?: ReadonlyMap<string, ReadonlySet<string>>,
-) {
-	const result = new Map(Array.from(selected ?? [], ([group, ids]) => [group, new Set(ids)]));
+function configuredLegacySources(db: Database, coordinatorId: string) {
+	const result = new Map<string, Set<string>>();
 	for (const pin of pinnedLegacySourceTransports(db)) {
 		if (authorityId(pin.coordinator_id) !== coordinatorId) continue;
 		const ids = result.get(pin.group_id) ?? new Set<string>();

@@ -3,7 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect } from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { pinLegacySourceTransport } from "../../../core/src/legacy-source-history-store.js";
+import {
+	legacySourceTransportScopes,
+	pinLegacySourceTransport,
+} from "../../../core/src/legacy-source-history-store.js";
 
 const mocks = vi.hoisted(() => ({
 	calls: [] as string[],
@@ -55,8 +58,8 @@ it("does not check Project moves before a one-shot sync with the old migration s
 const once = () =>
 	syncCommand.parseAsync(["once", "--db-path", dbPath, "--json"], { from: "user" });
 
-// Only the test attachment keeps a pinned source: a one-shot sync clears pins without it.
-function pinSource(): void {
+it("releases a 0.51 pin before a one-shot sync, so it needs no membership refresh", async () => {
+	// The removed test settings no longer keep a pin.
 	const config = join(dir, "config.json");
 	writeFileSync(
 		config,
@@ -68,29 +71,14 @@ function pinSource(): void {
 	);
 	vi.stubEnv("CODEMEM_CONFIG", config);
 	vi.stubEnv("CODEMEM_TEST_NAMED_ATTACHMENT", "1");
-	const db = connect(dbPath);
-	try {
-		pinLegacySourceTransport(db, "https://coordinator.test", "group-a", new Set(["source-space"]));
-	} finally {
-		db.close();
-	}
-}
+	let db = connect(dbPath);
+	pinLegacySourceTransport(db, "https://coordinator.test", "group-a", new Set(["source-space"]));
+	db.close();
 
-it("does not refresh before a one-shot sync when no source is pinned", async () => {
 	await once();
+
 	expect(mocks.calls).toEqual(["pass:peer-a"]);
-});
-
-it("refreshes coordinator memberships before a one-shot sync with a pinned source", async () => {
-	pinSource();
-	await once();
-	expect(mocks.calls).toEqual(["refresh:true", "pass:peer-a"]);
-});
-
-it("still syncs with a pinned source when the coordinator cannot be reached", async () => {
-	pinSource();
-	mocks.refresh.mockRejectedValueOnce(new Error("fetch failed"));
-	await once();
-	expect(mocks.calls).toEqual(["pass:peer-a"]);
-	expect(process.exitCode).not.toBe(1);
+	db = connect(dbPath);
+	expect(legacySourceTransportScopes(db)).toBeUndefined();
+	db.close();
 });

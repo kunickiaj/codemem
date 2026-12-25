@@ -196,7 +196,6 @@ await serveChannel<DeviceCommand>((command) => {
 				undefined,
 				undefined,
 				undefined,
-				undefined,
 				heldPulls,
 			);
 		case "report":

@@ -470,7 +470,6 @@ export {
 	type CoordinatorAdminReadiness,
 	coordinatorAdminReadiness,
 	isCoordinatorAdminDevice,
-	type SpaceMigrationSelection,
 } from "./coordinator-sync-config.js";
 export { coordinatorReadTeamGroupBindingsAction } from "./coordinator-team-group-binding-client.js";
 export { coordinatorListTeamMemberRemovalsAction } from "./coordinator-team-member-removal-client.js";
@@ -1795,7 +1794,6 @@ export type {
 export {
 	createSerializedDaemonTickRunner,
 	getSyncDaemonPhase,
-	holdSelectedSpaces,
 	isAllPeersFailedDaemonError,
 	refreshCoordinatorForDaemon,
 	releaseSpaceMovePauses,
