@@ -91,7 +91,7 @@ import {
 	recordSyncTransferObservation,
 	recordSyncTransferReceipts,
 } from "./sync-transfer-activity.js";
-import { TransferPausedError } from "./transitioned-transfer-window.js";
+import { TransferPausedError } from "./transfer-paused.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 
 const MAX_BODY_BYTES = 1_048_576;

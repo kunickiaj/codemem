@@ -235,7 +235,6 @@ import {
 	TransferPausedError,
 	teamIdsForBindingRead,
 	teamInvitationGroup,
-	transitionedTransferAllowed,
 	updatePeerAddresses,
 	upsertCoordinatorGroupPreference,
 	VERSION,
@@ -5492,29 +5491,6 @@ function readPeerScopeDiagnostics(store: MemoryStore, showDiag: boolean) {
 	}));
 }
 
-/**
- * The pause answer when a scope of an authorized batch has a closed transfer
- * window, or null. It names the scope only when the peer named it, so the peer
- * can hold back that scope's ops and send the rest.
- */
-function pausedInboundBatch(
-	c: Context,
-	scopeIds: ReadonlySet<string>,
-	named: ReadonlySet<string | null>,
-	context: ReturnType<typeof syncScopeAuthorizationContext>,
-): Response | null {
-	const peer = {
-		deviceId: context.peerDeviceId,
-		expectedPublicKey: context.authenticatedPeerSigningKey.trim(),
-	};
-	for (const scopeId of scopeIds) {
-		if (transitionedTransferAllowed(context.db, scopeId, peer)) continue;
-		const answer = named.has(scopeId) ? { scope_id: scopeId } : {};
-		return c.json({ error: TRANSFER_PAUSED_ERROR, ...answer }, TRANSFER_PAUSED_STATUS);
-	}
-	return null;
-}
-
 /** The apply skips a change in a Space this device left, so the batch is not refused for it. */
 const WRITTEN_TODAY: readonly DeliveryDenial[] = ["left_here"];
 
@@ -5595,9 +5571,7 @@ function rejectUnauthorizedInboundBatch(
 	const failure = validateManagedScopes(scopeIds, context);
 	// The failing scope may be where a stored copy lives. Name it only if the peer did.
 	const named = new Set([options.scopeId, ...ops.map(cleanOpScopeId)]);
-	// An authorized batch can still wait for a closed transfer window. That is a pause,
-	// so nothing is recorded as a refusal.
-	if (!failure) return pausedInboundBatch(c, scopeIds, named, context);
+	if (!failure) return null;
 	recordInboundScopeFailure(context);
 	const reason = PEER_FACING_SCOPE_REFUSAL;
 	const scopeId = named.has(failure.scopeId) ? failure.scopeId : options.scopeId;
@@ -6090,7 +6064,7 @@ function syncScopeProvided(provided: boolean, requireScope: boolean | undefined)
  * none it may use. Resets after authorization carry their own scope's boundary.
  */
 function syncScopeResetResponse(c: Context, preciseReason: SyncScopeRefusalReason): Response {
-	// A closed transfer window is a pause, not a reset: the peer keeps its cursors.
+	// A waiting transfer is a pause, not a reset: the peer keeps its cursors.
 	if (preciseReason === "transfer_paused")
 		return c.json({ error: TRANSFER_PAUSED_ERROR }, TRANSFER_PAUSED_STATUS);
 	const reason = PEER_FACING_SCOPE_REFUSAL;

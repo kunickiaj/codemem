@@ -7,7 +7,7 @@ import {
 import { getVerifiedMemorySource, memorySourceNamespace } from "./memory-source-identity.js";
 import { readCommittedSpaceAttachments } from "./opaque-project-assignment.js";
 import { tableExists } from "./schema-lookups.js";
-import { TransferPausedError } from "./transitioned-transfer-window.js";
+import { TransferPausedError } from "./transfer-paused.js";
 
 /** Pin the installed source generation. A source outside the cutoff has no generation. */
 export function captureLegacySourceGeneration(db: Database, sourceScopeId: string): number | null {

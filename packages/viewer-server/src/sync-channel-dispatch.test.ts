@@ -3,9 +3,7 @@ import { fingerprintPublicKey, LOCAL_SYNC_CAPABILITY, type MemoryStore } from "@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { recordProjectScopeWithdrawal } from "../../core/src/project-scope-withdrawal.js";
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
-import { prepareScopeServingStore } from "../../core/src/scope-serving-proof-store.js";
 import { insertTestSession } from "../../core/src/test-utils.js";
-import { forgetTransitionedTransferWindows } from "../../core/src/transitioned-transfer-window.js";
 import { type AppOptions, createSyncApp } from "./index.js";
 import { createSyncChannelDispatcher, type SyncChannelRequest } from "./sync-channel-dispatch.js";
 import {
@@ -947,26 +945,12 @@ const lateChanges: [
 	],
 	["the peer was removed", (f) => f.store.db.prepare("DELETE FROM sync_peers").run(), PEER_REFUSED],
 	["the peer was pinned to another key", (f) => pinPeerTo(f, f.localPublicKey), PEER_REFUSED],
-	[
-		"the transfer window closed",
-		() => forgetTransitionedTransferWindows(),
-		{ status: 503, error: "transfer_paused" },
-	],
 ];
 
 describe.each(["/v1/ops", "/v1/snapshot"] as const)("the check left with a %s page", (route) => {
 	async function preparedPage() {
 		const f = await fixture();
 		await addOtherScope(f);
-		prepareScopeServingStore(
-			f.store.db,
-			{
-				coordinatorId: "fixture-coordinator",
-				groupId: "fixture-group",
-				generation: "ddc460b1-6dd8-4489-ab5c-799c2319af62",
-			},
-			[],
-		);
 		await refreshTestScopeRows(f.store.db, {
 			[f.localDeviceId]: f.localPublicKey,
 			[f.peerDeviceId]: f.peerPublicKey,

@@ -3,14 +3,13 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { connect } from "./db.js";
-import { prepareOfflineScopeServingStore } from "./offline-serving-preparation.js";
 
 /**
  * Modules that may construct a SQLite connection, and why it is not a device store
  * connection. Everything else opens device stores through `device-database-open.ts`.
  */
 const reviewedConstructors: Record<string, string> = {
-	"core/src/device-database-open.ts": "Selects the store's names on every device handle.",
+	"core/src/device-database-open.ts": "Refuses a store with renamed tables on every device handle.",
 	"core/src/viewer-writer-lock.ts": "Opens the separate `.viewer-lock` file.",
 	"core/src/native-runtime.ts": "Probes the native binding with an in-memory database.",
 	"core/src/vector-metadata-snapshot.ts": "Builds an in-memory snapshot.",
@@ -36,7 +35,7 @@ function sourceFiles(dir: string): string[] {
 }
 
 describe("device store connections", () => {
-	it("are constructed only by the shape-aware opener or a reviewed non-device module", () => {
+	it("are constructed only by the device store opener or a reviewed non-device module", () => {
 		const roots = readdirSync(packagesRoot)
 			.map((name) => join(packagesRoot, name, "src"))
 			.filter((path) => statSync(path, { throwIfNoEntry: false })?.isDirectory());
@@ -70,21 +69,29 @@ describe("device store connections", () => {
 		});
 		afterEach(() => rmSync(home, { recursive: true, force: true }));
 
+		const rename = () => {
+			const db = connect(path);
+			db.exec("CREATE TABLE project_memory_items(id INTEGER)");
+			db.pragma("wal_checkpoint(TRUNCATE)");
+			db.close();
+		};
+
 		it("reads the names a store uses without changing it", async () => {
 			const { readDeviceStorageShape } = await import("./device-database-open.js");
 			expect(readDeviceStorageShape(path)).toBe("legacy");
-			prepareOfflineScopeServingStore(
-				path,
-				{
-					coordinatorId: "fixture",
-					groupId: "team",
-					generation: "ddc460b1-6dd8-4489-ab5c-799c2319af62",
-				},
-				[],
-			);
+			rename();
 			const before = readFileSync(path);
 			expect(readDeviceStorageShape(path)).toBe("transitioned");
 			// Buffer.equals: a deep toEqual walks the 1.4 MB file byte by byte and takes over a second.
+			expect(readFileSync(path).equals(before), "store file changed").toBe(true);
+		});
+
+		it("refuses to open a store with renamed tables, and changes nothing", async () => {
+			const { openDeviceDatabase } = await import("./device-database-open.js");
+			rename();
+			const before = readFileSync(path);
+			for (const open of [() => openDeviceDatabase(path), () => connect(path)])
+				expect(open).toThrow("per-Project storage, which this version of codemem can't open");
 			expect(readFileSync(path).equals(before), "store file changed").toBe(true);
 		});
 	});

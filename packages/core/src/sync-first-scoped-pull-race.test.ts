@@ -23,7 +23,6 @@ import {
 	setReplicationCursor,
 } from "./sync-replication.js";
 import { insertTestPeer } from "./test-utils.js";
-import * as transferWindow from "./transitioned-transfer-window.js";
 import type { ReplicationOp } from "./types.js";
 
 /*
@@ -397,14 +396,11 @@ describe("access that ends together with an arrival", () => {
 					"UPDATE scope_memberships SET status = 'revoked' WHERE scope_id = ? AND device_id = ?",
 				)
 				.run(SPACE, PEER_A),
-		"the transfer window closed": () =>
-			vi.spyOn(transferWindow, "transitionedTransferAllowed").mockReturnValue(false),
 	};
 
 	it.each([
 		{ change: "this device withdrew", outcome: { error: "bootstrap apply failed" } },
 		{ change: "the peer's membership was revoked", outcome: { error: "bootstrap apply failed" } },
-		{ change: "the transfer window closed", outcome: { error: "transfer_paused", paused: true } },
 	] as const)("is reported ahead of the arrival when $change", async ({ change, outcome }) => {
 		const first = await pull({
 			beforeLock: () => {

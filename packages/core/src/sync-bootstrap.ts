@@ -108,7 +108,7 @@ import {
 } from "./sync-transfer-activity.js";
 import { DIRECT_NOISE_ACTIVE } from "./sync-transport-policy.js";
 import { storedSyncVisibilityAllowed, syncVisibilityAllowed } from "./sync-visibility.js";
-import { TransferPausedError } from "./transitioned-transfer-window.js";
+import { TransferPausedError } from "./transfer-paused.js";
 import type { SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 import {
 	queueVectorBackfillForIncrementalSync,

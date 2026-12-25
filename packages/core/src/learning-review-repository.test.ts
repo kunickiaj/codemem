@@ -7,7 +7,6 @@ import { beginLearningAccess } from "./learning-access.js";
 import { rewindCaptureCheck } from "./learning-capture-fixtures.js";
 import type { LearningApplicability, LearningProvenance } from "./learning-claim-store.js";
 import { beginLearningDelivery, type LearningInterruption } from "./learning-delivery.js";
-import { reviewLearning } from "./learning-review.js";
 import {
 	beginLearningReview,
 	type LearningReviewDecisionInput,
@@ -15,7 +14,6 @@ import {
 } from "./learning-review-repository.js";
 import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
-import { prepareOfflineScopeServingStore } from "./offline-serving-preparation.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import {
 	applySchemaMigrations,
@@ -29,11 +27,6 @@ const REPO = "fixture/repository";
 const OTHER = "fixture/other";
 const NOW = "2026-01-01T00:00:00.000Z";
 const END = "2026-01-02T00:00:00.000Z";
-const PREPARATION = {
-	coordinatorId: "fixture",
-	groupId: "local",
-	generation: "ddc460b1-6dd8-4489-ab5c-799c2319af62",
-};
 const TABLES = [
 	"project_learning_review_proposals",
 	"project_learning_review_dependencies",
@@ -1080,29 +1073,9 @@ it("purges the user-authored correction and restriction with their last eligible
 	expect(repository.getState(displayRevision)).toBeNull();
 });
 
-it("purges review data through the existing offline converter and still erases on the converted names", () => {
-	decide(register(input(claim(seed("Before transition")))).displayRevision);
-	store.close();
-	prepareOfflineScopeServingStore(path, PREPARATION, []);
-	store = open();
-	expect(counts()).toEqual([0, 0, 0]);
-	const converted = seed("After transition");
-	const { displayRevision } = register(input(claim(converted)));
-	const list = () =>
-		reviewLearning(store, { repositoryIdentity: REPO, operation: { kind: "list" } });
-	expect(list()).toMatchObject({ items: [{ displayRevision }], next: null });
-	decide(displayRevision);
-	store.db.prepare("DELETE FROM memory_items WHERE id = ?").run(converted.id);
-	expect(list()).toEqual({ items: [], next: null });
-	expect(counts()).toEqual([0, 0, 0]);
-	expect(store.db.pragma("foreign_key_check")).toEqual([]);
-});
-
-it.each([false, true])(
-	"adds step 3 without a gate on either storage shape (converted first: %s)",
-	(converted) => {
-		// Recreate a released step-2 fixture. No production file can take this path.
-		store.db.exec(`
+it("adds step 3 without a gate", () => {
+	// Recreate a released step-2 fixture. No production file can take this path.
+	store.db.exec(`
 		${rewindCaptureCheck}
 		DROP TABLE project_learning_delivery_channels;
 		DROP TABLE project_learning_delivery_slots;
@@ -1121,20 +1094,18 @@ it.each([false, true])(
 		DROP TABLE project_learning_review_dependencies;
 		DROP TABLE project_learning_review_proposals;
 		DELETE FROM schema_migrations WHERE id >= 3;`);
-		store.close();
-		if (converted) prepareOfflineScopeServingStore(path, PREPARATION, []);
-		store = open();
-		const previous = SCHEMA_MIGRATIONS.slice(0, 2);
-		expect(() => assertStoreUsableByThisCodemem(store.db, previous)).toThrow("schema step 33");
-		expect(() => applySchemaMigrations(store.db, previous)).toThrow("schema step 33");
-		expect(
-			store.db
-				.prepare("SELECT blocks_older_releases FROM schema_migrations WHERE id = 3")
-				.pluck()
-				.get(),
-		).toBe(0);
-		decide(register(input(claim(seed("On the upgraded schema")))).displayRevision);
-		expect(counts()).toEqual([1, 1, 1]);
-		expect(store.db.pragma("foreign_key_check")).toEqual([]);
-	},
-);
+	store.close();
+	store = open();
+	const previous = SCHEMA_MIGRATIONS.slice(0, 2);
+	expect(() => assertStoreUsableByThisCodemem(store.db, previous)).toThrow("schema step 33");
+	expect(() => applySchemaMigrations(store.db, previous)).toThrow("schema step 33");
+	expect(
+		store.db
+			.prepare("SELECT blocks_older_releases FROM schema_migrations WHERE id = 3")
+			.pluck()
+			.get(),
+	).toBe(0);
+	decide(register(input(claim(seed("On the upgraded schema")))).displayRevision);
+	expect(counts()).toEqual([1, 1, 1]);
+	expect(store.db.pragma("foreign_key_check")).toEqual([]);
+});

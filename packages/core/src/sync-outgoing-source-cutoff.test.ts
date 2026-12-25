@@ -27,7 +27,7 @@ import {
 } from "./sync-replication.js";
 import { GROUP_ID, insertScope } from "./team-recovery-test-fixtures.js";
 import { initTestSchema, insertTestPeer } from "./test-utils.js";
-import { TransferPausedError } from "./transitioned-transfer-window.js";
+import { TransferPausedError } from "./transfer-paused.js";
 import type { ReplicationOp } from "./types.js";
 
 const now = "2026-11-27T12:00:00.000Z";

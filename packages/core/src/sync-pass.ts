@@ -87,7 +87,6 @@ import {
 	filterReplicationOpsForSyncWithStatus,
 	getReplicationCursor,
 	hasUnsyncedSharedMemoryChanges,
-	holdPausedOps,
 	opsStillSendableToPeer,
 	parseAccessCleanupPayload,
 	parseReassignScopePayload,
@@ -110,12 +109,7 @@ import {
 	type SyncTransferErrorCode,
 } from "./sync-transfer-activity.js";
 import { recordSyncTransferFailure } from "./sync-transfer-failure.js";
-import {
-	requireTransitionedTransfer,
-	TransferPausedError,
-	type TransferPeer,
-	transitionedTransferAllowed,
-} from "./transitioned-transfer-window.js";
+import { TransferPausedError } from "./transfer-paused.js";
 import type { ReplicationOp, SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 import { queueVectorBackfillForIncrementalSync } from "./vector-migration.js";
 import { bestEffortMaintainVectorsForSyncFallback } from "./vectors.js";
@@ -228,7 +222,7 @@ export interface SyncScopeResult {
 	 */
 	bootstrapped: boolean;
 	/**
-	 * The scope's transfer window is closed. Its cursors and baselines are kept
+	 * The scope's transfer waits. Its cursors and baselines are kept
 	 * for a later pass, and the pause does not fail the pass.
 	 */
 	paused?: true;
@@ -686,8 +680,8 @@ function pausedPushScope(
 }
 
 /**
- * Pushes every batch, holding back the ops of each scope whose transfer window
- * is closed on either side, and adds each such scope to `held`. Their ops stay
+ * Pushes every batch, holding back the ops of each scope whose transfer waits
+ * on either side, and adds each such scope to `held`. Their ops stay
  * unacknowledged for a later pass, and the other scopes' ops still go out.
  */
 async function pushHoldingPausedScopes(
@@ -1108,19 +1102,8 @@ function scopedSnapshotApplication(
 					},
 				}
 			: undefined,
-		refusal: () =>
-			scopedSnapshotAccessFailure(db, access) ??
-			(snapshotTransferAllowed(db, access) ? null : "transfer_paused"),
+		refusal: () => scopedSnapshotAccessFailure(db, access),
 	};
-}
-
-/** Whether a scoped snapshot from this peer may move now. See transitionedTransferAllowed. */
-function snapshotTransferAllowed(db: Database, access: ScopedSnapshotAccess): boolean {
-	return transitionedTransferAllowed(
-		db,
-		access.scopeId,
-		pinnedTransferPeer(db, access.peerDeviceId),
-	);
 }
 
 /**
@@ -1200,7 +1183,7 @@ async function mergeScopeSnapshotPages(
 	resetInfo: SyncResetRequired,
 ): Promise<{ ok: boolean; applied: number }> {
 	const { baseUrl, deviceId, scanner, validateCurrentAuthorization: validate } = options;
-	const bootstrapOptions = scopedBootstrapOptions(db, options);
+	const bootstrapOptions = scopedBootstrapOptions(options);
 	if (access.legacySourceScopeIds?.size) {
 		const { items } = await fetchAllSnapshotPages(baseUrl, resetInfo, deviceId, bootstrapOptions);
 		return applyWithCurrentRecords(db, options, (records) => {
@@ -1247,7 +1230,7 @@ const MEMORIES_APPEARED_ERROR = "needs_attention:shared_memories_appeared_during
 /**
  * Admission for a first snapshot, which replaces the rows of an empty Space. Another process can
  * commit a memory there until this write takes the lock, so the Space is checked for rows inside
- * it. Access and the transfer window are checked first, so losing either is still what the pull
+ * it. Access is checked first, so losing it is still what the pull
  * reports.
  */
 function firstSnapshotApplication(
@@ -1460,28 +1443,6 @@ function scopedNullBaselineIsCurrent(options: {
 	return (options.completed ?? options.marker) && options.baseline == null;
 }
 
-/** The peer of a transfer, bound to the key this device pinned for it. */
-function pinnedTransferPeer(db: Database, peerDeviceId: string): TransferPeer {
-	const pin = db
-		.prepare("SELECT pinned_fingerprint, public_key FROM sync_peers WHERE peer_device_id = ?")
-		.get(peerDeviceId) as
-		| { pinned_fingerprint: string | null; public_key: string | null }
-		| undefined;
-	return { deviceId: peerDeviceId, ...(pinnedKeyBinding(pin) ?? { expectedPublicKey: "" }) };
-}
-
-/**
- * Throws TransferPausedError when the scope's transfer window is closed for this
- * device or the peer. Called immediately before every scoped request and apply.
- */
-function requireScopeTransfer(db: Database, options: ScopedPeerPullOptions): void {
-	requireTransitionedTransfer(
-		db,
-		options.scope.scope_id,
-		pinnedTransferPeer(db, options.peerDeviceId),
-	);
-}
-
 /** A scope whose transfer waited for a verified refresh. No cursor or baseline changed. */
 function pausedScopeResult(
 	scope: Pick<ScopedPeerPullOptions["scope"], "scope_id" | "label">,
@@ -1520,9 +1481,8 @@ function scopeExchangeFailure(
 	};
 }
 
-function scopedBootstrapOptions(db: Database, options: ScopedPeerPullOptions) {
+function scopedBootstrapOptions(options: ScopedPeerPullOptions) {
 	return {
-		beforeRequest: () => requireScopeTransfer(db, options),
 		requestExecutor: options.requestExecutor,
 		keysDir: options.keysDir,
 		dbPath: options.dbPath,
@@ -1678,7 +1638,7 @@ async function syncRegularScope(
 	options: ScopedPeerPullOptions,
 ): Promise<SyncScopeResult> {
 	const { peerDeviceId, baseUrl, deviceId, scope, scanner } = options;
-	const bootstrapOptions = scopedBootstrapOptions(db, options);
+	const bootstrapOptions = scopedBootstrapOptions(options);
 	const scopeId = scope.scope_id;
 
 	const access = scopedSnapshotAccess(options);
@@ -1804,7 +1764,6 @@ async function syncRegularScope(
 
 	// Incremental: pull what the peer wrote after the read position.
 	try {
-		requireScopeTransfer(db, options);
 		const position = scopedPullStream(options, lastApplied);
 		const held = options.heldPulls?.failingWhileWaiting(position);
 		const pulled = held ? NOTHING_PULLED : await pullScopedWindow(db, options, lastApplied);
@@ -1976,7 +1935,6 @@ function requireOptedScopedOpsAccess(db: Database, options: ScopedPeerPullOption
 	options.validateCurrentAuthorization?.();
 	if (scopedSnapshotAccessFailure(db, scopedSnapshotAccess(options)))
 		throw new TransferPausedError(options.scope.scope_id);
-	requireScopeTransfer(db, options);
 }
 
 function applyOptedScopedOps(
@@ -2055,7 +2013,7 @@ async function receiveOptedScopedSnapshot(
 		requireOptedScopedOpsAccess(db, options);
 		requireLegacySourceAdmission(db, scopeId, window.admission);
 	};
-	const bootstrap = scopedBootstrapOptions(db, options);
+	const bootstrap = scopedBootstrapOptions(options);
 	const { items } = await fetchAllSnapshotPages(baseUrl, reset, deviceId, {
 		...bootstrap,
 		pageSize: options.sourceDeviceId
@@ -2380,7 +2338,7 @@ function pairingChangedSince(context: SyncExchangeContext): "missing_scope" | nu
 	return pinned === context.pinnedFingerprint ? null : "missing_scope";
 }
 
-/** A scoped snapshot the peer named waits for this device's transfer window. Nothing changes. */
+/** A scoped snapshot the peer named waits on this device. Nothing changes. */
 function pausedDirectSnapshot(
 	context: SyncExchangeContext,
 	peer: NegotiatedPeerExchange,
@@ -2408,21 +2366,13 @@ function pausedDirectSnapshot(
 	};
 }
 
-/** Page requests of a snapshot the peer named stop when this device's window closes. */
-function directSnapshotFetchOptions(context: SyncExchangeContext, reset: SyncResetRequired) {
-	const scopeId = reset.scope_id;
+function directSnapshotFetchOptions(context: SyncExchangeContext) {
 	return {
 		requestExecutor: context.requestExecutor,
 		keysDir: context.keysDir,
 		dbPath: context.dbPath,
 		recipientId: context.peerDeviceId,
 		timeoutS: BOOTSTRAP_REQUEST_TIMEOUT_S,
-		beforeRequest: scopeId
-			? () => {
-					if (!snapshotTransferAllowed(context.db, directSnapshotAccess(context, scopeId)))
-						throw new TransferPausedError(scopeId);
-				}
-			: undefined,
 	};
 }
 
@@ -2519,7 +2469,7 @@ async function performInitialBootstrap(
 	const accessDenied = snapshotAccessDenied(context, peer, resetInfo);
 	if (accessDenied) return accessDenied;
 	const { items } = await fetchAllSnapshotPages(peer.baseUrl, resetInfo, context.deviceId, {
-		...directSnapshotFetchOptions(context, resetInfo),
+		...directSnapshotFetchOptions(context),
 		pageSize: BOOTSTRAP_PAGE_SIZE,
 	});
 	const outcome = await applyWithCurrentRecords(context.db, context, (records) => {
@@ -2661,7 +2611,7 @@ async function performResetBootstrap(
 			peer.baseUrl,
 			resetRequired,
 			context.deviceId,
-			directSnapshotFetchOptions(context, resetRequired),
+			directSnapshotFetchOptions(context),
 		);
 		const local = hasUnsyncedSharedMemoryChanges(context.db);
 		if (local.dirty) {
@@ -2801,18 +2751,8 @@ async function applyPulledDefaultOps(
 	pulled: PulledDefaultOps,
 	lastApplied: string | null,
 ): Promise<{ applied: AppliedReplicationOps; lastApplied: string | null }> {
-	// Ops of a paused scope wait for a later pass. The rest apply, and the cursor stops before them.
-	const window = holdPausedOps(
-		context.db,
-		{
-			ops: pulled.ops,
-			nextCursor: asOptionalCursor(pulled.payload.next_cursor),
-			since: lastApplied,
-		},
-		pinnedTransferPeer(context.db, context.peerDeviceId),
-	);
 	// Applying nothing would record a successful receive.
-	const applied = pulled.held ? emptyApplyResult() : applyMixedWindow(context, window.ops);
+	const applied = pulled.held ? emptyApplyResult() : applyMixedWindow(context, pulled.ops);
 	if (!applied) return { applied: { applied: 0, errors: [] }, lastApplied };
 	if (applied.rejected > 0) {
 		const firstReason = applied.rejections[0]?.reason ?? "scope_rejected";
@@ -2843,7 +2783,7 @@ async function applyPulledDefaultOps(
 			);
 		}
 	}
-	const inboundCursor = window.nextCursor;
+	const inboundCursor = asOptionalCursor(pulled.payload.next_cursor);
 	if (failing.length > 0) {
 		if (!pulled.held)
 			process.stderr.write(
@@ -2935,8 +2875,7 @@ const PUSHED_TODAY: readonly DeliveryDenial[] = ["unknown_authority", "left_here
  * use, with retained proofs and deny overlays, must still allow every carried
  * scope for both the peer and this device under its current signing key.
  * This device must also still have access to every managed scope a move
- * retraction in the batch removes copies from, and every scope an op touches,
- * carried or retracted, must be allowed to transfer now.
+ * retraction in the batch removes copies from.
  * The pass start filtered with raw membership, and a push spans network waits.
  */
 function requirePeerStillAuthorized(context: SyncExchangeContext, ops: ReplicationOp[]): void {
@@ -2972,13 +2911,6 @@ function requirePeerStillAuthorized(context: SyncExchangeContext, ops: Replicati
 		if (refusals(spaceDecision(context.db, local), PUSHED_TODAY).length > 0)
 			throw new Error("this device's access ended during push");
 	}
-	// A retraction changes the peer's copies, so every scope an op touches waits
-	// while its transfer window is closed, as the receiving side checks them.
-	for (const scopeId of localScopeIds)
-		requireTransitionedTransfer(context.db, scopeId, {
-			deviceId: context.peerDeviceId,
-			...binding,
-		});
 }
 
 interface PushedDefaultOps {

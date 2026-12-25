@@ -18,7 +18,7 @@
  *   listening on its port, report this database in its prompt-pack profile, and have the
  *   database file or its write-ahead log open, as `lsof` shows. Each is required: a
  *   process can have a database open without serving it. Those releases cannot read a
- *   transitioned store, so for one only the lock proof is accepted.
+ *   store with renamed tables, so for one only the lock proof is accepted.
  *
  * On macOS and Linux, a check that needs `lsof` refuses when `lsof` cannot run. On native
  * Windows there is no `lsof` or `ps`: a Viewer there cannot be identified at all, and the

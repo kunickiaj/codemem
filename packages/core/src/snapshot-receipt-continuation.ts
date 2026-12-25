@@ -5,7 +5,7 @@ import {
 } from "./legacy-source-receipt.js";
 import { getVerifiedMemorySource, memorySourceNamespace } from "./memory-source-identity.js";
 import { tableExists } from "./schema-lookups.js";
-import { TransferPausedError } from "./transitioned-transfer-window.js";
+import { TransferPausedError } from "./transfer-paused.js";
 import type { SyncMemorySnapshotItem } from "./types.js";
 
 const TOKEN_PREFIX = "receipt-window-v1.";

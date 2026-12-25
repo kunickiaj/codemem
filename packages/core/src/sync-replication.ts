@@ -139,13 +139,7 @@ import {
 import { recordSyncTransferFailure } from "./sync-transfer-failure.js";
 import { storedSyncVisibilityAllowed, syncVisibilityAllowed } from "./sync-visibility.js";
 import { deriveTags } from "./tags.js";
-import {
-	hasTransitionedGroup,
-	requireTransitionedTransfer,
-	TransferPausedError,
-	type TransferPeer,
-	transitionedTransferAllowed,
-} from "./transitioned-transfer-window.js";
+import { TransferPausedError } from "./transfer-paused.js";
 import type {
 	ReplicationOp,
 	ReplicationOpsAgePrunePlan,
@@ -7547,8 +7541,6 @@ function rejectedInboundBatch(
 	if (rejected) return rejected;
 	const senderRejections = inboundSenderRejections(db, ops, localDeviceId, validation);
 	if (senderRejections.length > 0) return inboundRejectionResult(db, senderRejections);
-	// An authorized batch can still wait for a closed transfer window.
-	requireInboundTransfersAllowed(db, ops, localDeviceId, validation);
 	return null;
 }
 
@@ -7765,75 +7757,6 @@ function admittedSenderKey(
 	if (!pin) return null;
 	if (pinnedFingerprint !== undefined && pin.pinned_fingerprint !== pinnedFingerprint) return null;
 	return pinnedKeyBinding(pin);
-}
-
-/**
- * Holds back the ops of a pulled window that would change a transitioned scope
- * whose transfer window is closed with `peer`: every scope an op would change
- * here, as the apply checks them. The other ops still apply, and the cursor stops
- * before the first held op, so held ops come again on a later pass.
- */
-export function holdPausedOps(
-	db: Database,
-	window: { ops: ReplicationOp[]; nextCursor: string | null; since: string | null },
-	peer: TransferPeer,
-): { ops: ReplicationOp[]; nextCursor: string | null; held: number } {
-	if (!hasTransitionedGroup(db)) return { ...window, held: 0 };
-	// Each scope's answer holds for the window: the check reads authorization, which can be slow.
-	const allowed = new Map<string, boolean>();
-	const scopeAllowed = (scopeId: string) => {
-		if (!allowed.has(scopeId)) allowed.set(scopeId, transitionedTransferAllowed(db, scopeId, peer));
-		return allowed.get(scopeId) === true;
-	};
-	const paused = window.ops.map((op) =>
-		scopesWrittenByInboundOp(db, op, peer.deviceId).some((scopeId) => !scopeAllowed(scopeId)),
-	);
-	const first = paused.indexOf(true);
-	if (first < 0) return { ...window, held: 0 };
-	const previous = first > 0 ? window.ops[first - 1] : undefined;
-	return {
-		ops: window.ops.filter((_op, index) => !paused[index]),
-		nextCursor: previous ? computeCursor(previous.created_at, previous.op_id) : window.since,
-		held: paused.filter(Boolean).length,
-	};
-}
-
-/**
- * Throws TransferPausedError, before anything is applied, when a transitioned
- * scope that an authorized op would change has no open transfer window. The
- * batch is then left for a later exchange and the cursor that delivered it
- * stays where it is.
- */
-function requireInboundTransfersAllowed(
-	db: Database,
-	ops: ReplicationOp[],
-	localDeviceId: string,
-	options: InboundScopeValidationOptions,
-): void {
-	const expectedPeer = cleanText(options.peerDeviceId);
-	// One check per sender and scope: the check reads authorization, which can be slow.
-	const checked = new Set<string>();
-	for (const op of ops) {
-		if (!expectedPeer && op.device_id === localDeviceId) continue;
-		const senderId = expectedPeer ?? cleanText(op.device_id) ?? "";
-		const key = admittedSenderKey(db, senderId, options.pinnedFingerprint);
-		if (!key) continue;
-		// The apply leaves these copies alone or skips the op, so their windows don't matter.
-		const { scopes: left } = copiesOutsideSenderSpaces(
-			db,
-			op,
-			{ deviceId: senderId, binding: key },
-			options,
-		);
-		for (const scopeId of scopesWrittenByInboundOp(db, op, senderId, {
-			skipStoredScope: (scopeId) => left.has(scopeId),
-		})) {
-			const pair = `${senderId}\u0000${scopeId}`;
-			if (checked.has(pair)) continue;
-			checked.add(pair);
-			requireTransitionedTransfer(db, scopeId, { deviceId: senderId, ...key });
-		}
-	}
 }
 
 /**

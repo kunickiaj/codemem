@@ -15,7 +15,6 @@ import {
 	ensureDeviceIdentity,
 	expandUserPath,
 	getCodememConfigPath,
-	hasTransitionedGroup,
 	legacySourceTransportScopes,
 	listPerPeerScopeSyncState,
 	loadRuntimeSigningPublicKey,
@@ -35,8 +34,6 @@ import {
 	runSyncPass,
 	schema,
 	syncPassPreflight,
-	TRANSITIONED_COORDINATOR_NEEDS_HTTPS,
-	transitionedCoordinatorNeedsHttps,
 } from "@codemem/core";
 import { Command, Option } from "commander";
 import { desc, eq } from "drizzle-orm";
@@ -281,15 +278,15 @@ addDeprecatedLifecycleCommand("restart");
 // ---- sync once ----
 
 /**
- * Only a transitioned group, or a pinned legacy source, needs a refresh to open this
- * process's transfer window. Sync still runs if the coordinator cannot be reached.
+ * Only a pinned legacy source needs a refresh before a one-shot sync. Sync still runs
+ * if the coordinator cannot be reached.
  */
 async function refreshBeforeSyncOnce(
 	store: MemoryStore,
 	keysDir: string | undefined,
 	options: { json: boolean },
 ): Promise<void> {
-	if (!legacySourceTransportScopes(store.db)?.size && !hasTransitionedGroup(store.db)) return;
+	if (!legacySourceTransportScopes(store.db)?.size) return;
 	try {
 		await refreshConfiguredScopeMembershipCache(store.db, undefined, {
 			keysDir,
@@ -424,36 +421,26 @@ function doctorMdnsLabel(source: "env" | "config" | null): string {
 	return source === "env" ? "enabled (env)" : "enabled (config)";
 }
 
-/**
- * Records an issue when this device refuses the configured coordinator URL, and when
- * plain HTTP was allowed for it but a transitioned group, which renews its transfer
- * window only from an HTTPS coordinator, needs HTTPS anyway.
- */
+/** Records an issue when this device refuses the configured coordinator URL. */
 function checkCoordinatorTransport(
-	db: MemoryStore["db"],
 	config: Record<string, unknown>,
 	issues: string[],
-): "ok" | "https_required" {
-	const { syncCoordinatorUrl: url, syncCoordinatorUrlRefusal: refusal } =
-		readCoordinatorSyncConfig(config);
-	if (refusal) {
-		issues.push(describeCoordinatorUrlRefusal(refusal));
-		return "https_required";
-	}
-	if (!transitionedCoordinatorNeedsHttps(db, url)) return "ok";
-	issues.push("transitioned groups need an HTTPS coordinator");
-	return "https_required";
+): { transport: "ok" | "https_required"; refusal: string | null } {
+	const { syncCoordinatorUrlRefusal } = readCoordinatorSyncConfig(config);
+	if (!syncCoordinatorUrlRefusal) return { transport: "ok", refusal: null };
+	const refusal = describeCoordinatorUrlRefusal(syncCoordinatorUrlRefusal);
+	issues.push(refusal);
+	return { transport: "https_required", refusal };
 }
 
 /** The last lines of the text report: transport problems, then the verdict. */
 function printDoctorVerdict(report: {
 	transportIssues: readonly string[];
-	coordinatorTransport: "ok" | "https_required";
+	coordinator: { refusal: string | null };
 	issues: readonly string[];
 }): void {
 	for (const issue of report.transportIssues) console.log(`- Direct sync: ${issue}`);
-	if (report.coordinatorTransport !== "ok")
-		console.log(`- Coordinator: ${TRANSITIONED_COORDINATOR_NEEDS_HTTPS}`);
+	if (report.coordinator.refusal) console.log(`- Coordinator: ${report.coordinator.refusal}`);
 	if (report.issues.length > 0) {
 		console.log(`WARN: ${[...new Set(report.issues)].slice(0, 3).join(", ")}`);
 	} else {
@@ -526,7 +513,7 @@ doctorCmd.action(
 			const transportIssues = directSyncPeerIssues(store.db);
 			issues.push(...transportIssues);
 			if (!config.sync_enabled) issues.push("sync is disabled");
-			const coordinatorTransport = checkCoordinatorTransport(store.db, config, issues);
+			const coordinator = checkCoordinatorTransport(config, issues);
 
 			const peerDetails: Array<{
 				peer_device_id: string;
@@ -572,7 +559,7 @@ doctorCmd.action(
 						identity_error: identityError,
 						daemon_error: daemonState?.last_error ?? null,
 						peers: peerDetails,
-						coordinator_transport: coordinatorTransport,
+						coordinator_transport: coordinator.transport,
 						issues: [...new Set(issues)],
 						ok: issues.length === 0,
 					}),
@@ -613,7 +600,7 @@ doctorCmd.action(
 				}
 			}
 
-			printDoctorVerdict({ transportIssues, coordinatorTransport, issues });
+			printDoctorVerdict({ transportIssues, coordinator, issues });
 		} catch (error) {
 			const code = error instanceof DeviceIdentityError ? error.code : "doctor_failed";
 			const message = error instanceof Error ? error.message : "Sync diagnostics failed";

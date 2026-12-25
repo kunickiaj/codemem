@@ -1085,8 +1085,8 @@ async function authorizeScopeGroupMember(
 }
 
 /**
- * Membership reads renew a transitioned group's transfer window, so no cache
- * may keep one, and each answer echoes the nonce its verified request signed.
+ * A device matches a membership read to its request by the echoed nonce, so no
+ * cache may keep one, and each answer echoes the nonce its verified request signed.
  */
 function membershipReadNonce(c: Context): string {
 	c.header("Cache-Control", "no-store");

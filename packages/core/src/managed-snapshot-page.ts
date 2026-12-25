@@ -19,7 +19,7 @@ import {
 	SYNC_PAGE_MAX_BYTES,
 	snapshotScopeBlocked,
 } from "./sync-replication.js";
-import { TransferPausedError } from "./transitioned-transfer-window.js";
+import { TransferPausedError } from "./transfer-paused.js";
 
 const METHOD = "CODEMEM-MANAGED-SNAPSHOT-PAGE";
 const PATH = "/v1/managed-snapshot-page";

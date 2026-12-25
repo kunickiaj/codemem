@@ -60,7 +60,6 @@ import {
 import { prepareLocalWorkflowShadow } from "./learning-workflow-replay.js";
 import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
-import { prepareOfflineScopeServingStore } from "./offline-serving-preparation.js";
 import { buildMemoryPackWithTraceAsync } from "./pack.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import { clonePromptPackAttempt, recordPromptPackArtifacts } from "./prompt-pack-ledger.js";
@@ -76,11 +75,6 @@ const CLOCK = "2026-06-01T00:00:00.000Z";
 const EXCERPT = "Use the explicitly confirmed passage 🛠.";
 const PREFIX = "Unconfirmed prefix. ";
 const SUFFIX = " Unconfirmed suffix.";
-const PREPARATION = {
-	coordinatorId: "fixture",
-	groupId: "team",
-	generation: "ddc460b1-6dd8-4489-ab5c-799c2319af62",
-};
 const SCOPE = {
 	version: 1,
 	projectKey: REPO,
@@ -3868,42 +3862,29 @@ it.each([
 	},
 );
 
-it.each(["legacy", "converted"])(
-	"erases scoped corrections on source edits and deletes in %s storage",
-	(shape) => {
-		const change = correction();
-		const access = beginLearningAccess(store, REPO);
-		const { token } = access.previewPassageCorrection(change);
-		access.confirmPassageCorrection(change, token);
-		if (shape === "converted") {
-			store.close();
-			prepareOfflineScopeServingStore(path, PREPARATION, []);
-			store = open();
-			expect(corrections()).toEqual([]);
-			expect(corrected(change)).toBeNull();
-			const converted = beginLearningAccess(store, REPO);
-			expect(() => converted.confirmPassageCorrection(change, token)).toThrow();
-			converted.confirmPassageCorrection(change, converted.previewPassageCorrection(change).token);
-		}
-		expect(corrected(change)).toBe(EXCERPT);
-		const edit = store.db.prepare("UPDATE memory_items SET body_text=? WHERE id=?");
-		edit.run("Changed", change.memoryId);
-		edit.run(PREFIX + EXCERPT, change.memoryId);
-		expect(corrections()).toEqual([]);
-		expect(corrected(change)).toBeNull();
-		const current = beginLearningAccess(store, REPO);
-		expect(() => current.confirmPassageCorrection(change, token)).toThrow();
-		current.confirmPassageCorrection(change, current.previewPassageCorrection(change).token);
-		const erase = store.db.prepare("DELETE FROM memory_items WHERE id=?");
-		store.db.exec("BEGIN IMMEDIATE");
-		erase.run(change.memoryId);
-		expect(corrections()).toEqual([]);
-		store.db.exec("ROLLBACK");
-		expect(corrected(change)).toBe(EXCERPT);
-		erase.run(change.memoryId);
-		expect(corrections()).toEqual([]);
-	},
-);
+it("erases scoped corrections on source edits and deletes", () => {
+	const change = correction();
+	const access = beginLearningAccess(store, REPO);
+	const { token } = access.previewPassageCorrection(change);
+	access.confirmPassageCorrection(change, token);
+	expect(corrected(change)).toBe(EXCERPT);
+	const edit = store.db.prepare("UPDATE memory_items SET body_text=? WHERE id=?");
+	edit.run("Changed", change.memoryId);
+	edit.run(PREFIX + EXCERPT, change.memoryId);
+	expect(corrections()).toEqual([]);
+	expect(corrected(change)).toBeNull();
+	const current = beginLearningAccess(store, REPO);
+	expect(() => current.confirmPassageCorrection(change, token)).toThrow();
+	current.confirmPassageCorrection(change, current.previewPassageCorrection(change).token);
+	const erase = store.db.prepare("DELETE FROM memory_items WHERE id=?");
+	store.db.exec("BEGIN IMMEDIATE");
+	erase.run(change.memoryId);
+	expect(corrections()).toEqual([]);
+	store.db.exec("ROLLBACK");
+	expect(corrected(change)).toBe(EXCERPT);
+	erase.run(change.memoryId);
+	expect(corrections()).toEqual([]);
+});
 
 it("does not apply a correction after the same actor returns in a new generation", () => {
 	ensureLocalIdentitySwitchSchema(store.db);
@@ -4751,28 +4732,6 @@ it.each([
 		}
 	},
 );
-
-it("purges confirmed evidence on conversion and requires a new revision and act afterward", () => {
-	const item = memory();
-	const request = input(item);
-	const original = confirm(request);
-	store.close();
-	prepareOfflineScopeServingStore(path, PREPARATION, []);
-	store = open();
-	expect(receipts()).toEqual([]);
-	expect(adapter().worker.trustedLinks(item)).toEqual([]);
-	expect(() => confirm(request)).toThrow("learning_sources_unavailable");
-	expect(() => confirm({ ...request, requestKey: "same-converted-revision" })).toThrow(
-		"learning_sources_unavailable",
-	);
-	store.db.prepare("UPDATE memory_items SET rev = rev + 1 WHERE id = ?").run(item.id);
-	const newRevision = { ...item, memoryRev: item.memoryRev + 1 };
-	const fresh = confirm({ ...input(newRevision), requestKey: "fresh-after-conversion" });
-	expect(fresh.eventId).not.toBe(original.eventId);
-	expect(adapter().worker.trustedLinks(newRevision)).toMatchObject([
-		{ ...fresh, excerpt: EXCERPT },
-	]);
-});
 
 function localMaintenance(signal?: AbortSignal) {
 	const jobs = new Set<() => Promise<void>>();

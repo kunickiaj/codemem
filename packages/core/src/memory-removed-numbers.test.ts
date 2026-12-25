@@ -23,7 +23,6 @@ import {
 	commitMemoryOwnershipRecovery,
 	previewMemoryOwnershipRecovery,
 } from "./memory-ownership-recovery.js";
-import { prepareOfflineScopeServingStore } from "./offline-serving-preparation.js";
 import { deleteMoveCopy } from "./project-move-arrival.js";
 import {
 	SCHEMA_MIGRATIONS,
@@ -247,23 +246,6 @@ it("forgets a removal that is rolled back, along with a failed capture", () => {
 	expect(numbers()).toEqual([1, 2]);
 	expect(highestRemoved.get()).toBe(0);
 	expect(remember("Three")).toBe(3);
-});
-
-it("keeps removed numbers unused after a store moves to private table names", () => {
-	remember("One");
-	remove(remember("Two"));
-	fixture.store.close();
-	prepareOfflineScopeServingStore(
-		fixture.store.dbPath,
-		{ coordinatorId: "fixture", groupId: "team", generation: randomUUID() },
-		[],
-	);
-	fixture.store = new MemoryStore(fixture.store.dbPath, { keysDir: fixture.keysDir });
-
-	const third = remember("Three");
-	expect(third).toBe(3);
-	remove(third);
-	expect(remember("Four")).toBe(4);
 });
 
 /** A store with gaps in its numbers, written by a build that knows only the first `steps`. */

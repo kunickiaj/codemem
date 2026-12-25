@@ -1225,6 +1225,21 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 			);
 		},
 	},
+	{
+		id: 39,
+		name: "no_prepared_serving_groups",
+		up(db) {
+			// codemem no longer limits a transitioned group's transfers to a recently verified
+			// refresh, and no release could prepare a group. A store that holds a preparation
+			// stops here, so that group's transfers can't run without the limit.
+			const table = "scope_serving_preparations";
+			const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?");
+			if (!exists.get(table) || !db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get()) return;
+			throw new Error(
+				`This store holds a group prepared for per-Project serving, which this version of codemem can't use (${table}). The upgrade stopped and deleted nothing. Keep using your previous codemem version and report this at https://github.com/kunickiaj/codemem/issues`,
+			);
+		},
+	},
 ];
 
 /** The metadata keys under which releases before step 35 noted a move made on this device. */

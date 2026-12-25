@@ -20,7 +20,7 @@ import {
 	SYNC_PAGE_MAX_BYTES,
 	scopesWrittenByInboundOp,
 } from "./sync-replication.js";
-import { TransferPausedError } from "./transitioned-transfer-window.js";
+import { TransferPausedError } from "./transfer-paused.js";
 
 /** Publish under one permit. The callback must finish handing off bytes before it resolves. */
 export function publishManagedOperations(

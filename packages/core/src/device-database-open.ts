@@ -1,21 +1,19 @@
 /**
- * The only constructors of device store connections. Every handle selects the
- * store's on-disk names before any other statement runs, so code written against
- * the released names reads a transitioned store, and a store with mixed names is
- * refused. A store that a newer codemem changed in a way this one cannot use is refused
+ * The only constructors of device store connections. A store with renamed content
+ * tables is refused before any other statement runs (`device-storage-format.ts`).
+ * A store that a newer codemem changed in a way this one cannot use is refused
  * here too, so no path opens it. `device-database-open.test.ts` fails when another
  * module constructs a better-sqlite3 or node:sqlite connection outside its reviewed list.
  */
 import Database from "better-sqlite3";
-import { selectProjectStorage } from "./project-storage-connection.js";
+import { assertOrdinaryStorage, storageShape } from "./device-storage-format.js";
 import { assertStoreUsableByThisCodemem } from "./schema-migrations.js";
-import { contentStorageShape } from "./transitioned-store-tables.js";
 
 /** Open only. Read-only identity checks must never bootstrap or repair a profile. */
 export function openDeviceDatabase(path: string, options?: Database.Options): Database.Database {
 	const db = new Database(path, options);
 	try {
-		selectProjectStorage(db);
+		assertOrdinaryStorage(db);
 		assertStoreUsableByThisCodemem(db);
 		return db;
 	} catch (error) {
@@ -28,7 +26,7 @@ export function openDeviceDatabase(path: string, options?: Database.Options): Da
 export function readDeviceStorageShape(path: string): "legacy" | "transitioned" {
 	const db = new Database(path, { readonly: true, fileMustExist: true, timeout: 1000 });
 	try {
-		return contentStorageShape(db);
+		return storageShape(db);
 	} finally {
 		db.close();
 	}
@@ -53,7 +51,7 @@ export function withOfflineDeviceDatabase(
 			throw new Error("Could not select exclusive locking for the device store.");
 		db.pragma("foreign_keys=ON");
 		db.transaction(() => {
-			selectProjectStorage(db);
+			assertOrdinaryStorage(db);
 			assertStoreUsableByThisCodemem(db);
 			work(db);
 		}).exclusive();

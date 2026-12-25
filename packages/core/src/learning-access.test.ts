@@ -13,7 +13,7 @@ import {
 	insertWithCaptureCheck,
 	withCaptureBatch,
 } from "./learning-capture.js";
-import { rewindCaptureCheck, rewindCorrections } from "./learning-capture-fixtures.js";
+import { rewindCorrections } from "./learning-capture-fixtures.js";
 import { gitIdentity } from "./learning-checkout-discovery.js";
 import type { LearningApplicability, LearningProvenance } from "./learning-claim-store.js";
 import { runComparisonBackfill } from "./learning-comparison-backfill.js";
@@ -43,7 +43,6 @@ import { ensureLocalIdentitySwitchSchema } from "./local-identity-switch.js";
 import { applyMemoryDedupKeyUpdates } from "./maintenance/dedup-keys.js";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
 import { ensureMemorySourceIdentitySchema } from "./memory-source-identity.js";
-import { prepareOfflineScopeServingStore } from "./offline-serving-preparation.js";
 import { buildMemoryPackWithTrace } from "./pack.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import { flushRawEvents } from "./raw-event-flush.js";
@@ -66,11 +65,6 @@ const CONDITIONS: LearningApplicability = {
 	toolVersion: null,
 	validFrom: CLOCK,
 	validUntil: null,
-};
-const PREPARATION = {
-	coordinatorId: "fixture",
-	groupId: "team",
-	generation: "ddc460b1-6dd8-4489-ab5c-799c2319af62",
 };
 
 let directory: string;
@@ -2513,16 +2507,10 @@ it.each(["old", "new", "objection"])(
 	},
 );
 
-it.each([
-	{ shape: "legacy", foreignKeys: 0 },
-	{ shape: "legacy", foreignKeys: 1 },
-	{ shape: "converted", foreignKeys: 0 },
-	{ shape: "converted", foreignKeys: 1 },
-])(
-	"erases judgments and feedback with opposing evidence ($shape, foreign_keys=$foreignKeys)",
-	({ shape, foreignKeys }) => {
-		if (shape === "converted") reopenCaptureStore(shape);
-		const table = shape === "converted" ? "project_memory_items" : "memory_items";
+it.each([{ foreignKeys: 0 }, { foreignKeys: 1 }])(
+	"erases judgments and feedback with opposing evidence (foreign_keys=$foreignKeys)",
+	({ foreignKeys }) => {
+		const table = "memory_items";
 		const { judgments, input, id, answer } = judgmentFixture();
 		judgments.record(id, input, answer);
 		expect(judgments.verify(id, { eventKey: "a".repeat(64), outcome: "inconclusive" })).toBe(true);
@@ -3093,29 +3081,6 @@ it.each(["hard", "soft"])(
 	},
 );
 
-it("preserves opaque barriers across Project storage conversion and erases new claims on the converted names", () => {
-	const access = beginLearningAccess(store, REPO);
-	const erased = source("pre-conversion");
-	write(access, batch(erased));
-	const notErased = batch(source("stale-pre-conversion-proof"), "stale-project-proof");
-	const beforeConversion = prepare(access, notErased);
-	store.db.prepare("DELETE FROM memory_items WHERE import_key = 'pre-conversion'").run();
-	store.close();
-	prepareOfflineScopeServingStore(path, PREPARATION, []);
-	store = new MemoryStore(path, { keysDir: join(directory, "keys") });
-
-	const current = beginLearningAccess(store, REPO);
-	expect(() => current.write(beforeConversion)).toThrow("learning_sources_unavailable");
-	expect(write(current, notErased)).toBeTruthy();
-	const copy = source("new-copy", { event: erased.eventId ?? undefined });
-	expect(() => write(current, batch(copy))).toThrow("learning_sources_unavailable");
-	const fresh = source("fresh");
-	write(current, batch(fresh));
-	store.db.prepare("DELETE FROM memory_items WHERE import_key = 'fresh'").run();
-	expect(current.select(CLAIM_KEY)).toEqual([]);
-	expect(store.db.prepare("SELECT * FROM learning_claim_revisions").all()).toHaveLength(1);
-});
-
 it("rebuilds the source statement when the ownership predicate changes", () => {
 	const item = source("local");
 	const access = beginLearningAccess(store, REPO);
@@ -3207,58 +3172,49 @@ function rawReplacementCases(memories: string, sessions: string) {
 	];
 }
 
-it.each(["legacy", "converted"])(
-	"purges raw session deletion and rejects tracked REPLACE conflicts in %s format",
-	(shape) => {
-		if (shape === "converted") {
-			store.close();
-			prepareOfflineScopeServingStore(path, PREPARATION, []);
-			store = new MemoryStore(path, { keysDir: join(directory, "keys") });
-		}
-		const access = beginLearningAccess(store, REPO);
-		const target = source("raw-target");
-		const alias = source("raw-alias", { event: target.eventId ?? undefined });
-		source("raw-update");
-		store.db.exec(
-			"UPDATE memory_items SET workspace_id = 'fixture', dedup_key = 'fixture-dedup' WHERE import_key = 'raw-target'",
-		);
-		write(access, batch(target));
-		write(access, batch(alias, "raw-alias"));
-		const prefix = shape === "converted" ? "project_" : "";
-		const memories = `${prefix}memory_items`;
-		const sessions = `${prefix}sessions`;
-		const raw = new Database(path);
-		try {
-			raw.pragma("foreign_keys = OFF");
-			raw.pragma("recursive_triggers = OFF");
-			raw.pragma("trusted_schema = OFF");
-			const sessionId = raw
-				.prepare(`SELECT session_id FROM ${memories} WHERE import_key = 'raw-target'`)
-				.pluck()
-				.get();
-			expect(() =>
-				raw
-					.prepare(`INSERT INTO ${sessions}(id, started_at)
+it("purges raw session deletion and rejects tracked REPLACE conflicts", () => {
+	const access = beginLearningAccess(store, REPO);
+	const target = source("raw-target");
+	const alias = source("raw-alias", { event: target.eventId ?? undefined });
+	source("raw-update");
+	store.db.exec(
+		"UPDATE memory_items SET workspace_id = 'fixture', dedup_key = 'fixture-dedup' WHERE import_key = 'raw-target'",
+	);
+	write(access, batch(target));
+	write(access, batch(alias, "raw-alias"));
+	const memories = "memory_items";
+	const sessions = "sessions";
+	const raw = new Database(path);
+	try {
+		raw.pragma("foreign_keys = OFF");
+		raw.pragma("recursive_triggers = OFF");
+		raw.pragma("trusted_schema = OFF");
+		const sessionId = raw
+			.prepare(`SELECT session_id FROM ${memories} WHERE import_key = 'raw-target'`)
+			.pluck()
+			.get();
+		expect(() =>
+			raw
+				.prepare(`INSERT INTO ${sessions}(id, started_at)
 			VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET started_at = excluded.started_at`)
-					.run(sessionId, CLOCK),
-			).not.toThrow();
-			expect(() =>
-				raw.exec(`INSERT INTO ${memories}(id, session_id, kind, title, body_text, created_at, updated_at)
+				.run(sessionId, CLOCK),
+		).not.toThrow();
+		expect(() =>
+			raw.exec(`INSERT INTO ${memories}(id, session_id, kind, title, body_text, created_at, updated_at)
 				SELECT id, session_id, kind, title, body_text, created_at, updated_at FROM ${memories}
 				WHERE import_key = 'raw-target' ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at`),
-			).not.toThrow();
-			for (const replace of rawReplacementCases(memories, sessions)) {
-				expect(() => raw.exec(replace), replace).toThrow("learning_source_replacement");
-			}
-			raw.prepare(`DELETE FROM ${sessions} WHERE id = ?`).run(sessionId);
-			expect(raw.prepare(`SELECT 1 FROM ${prefix}learning_claim_revisions`).all()).toEqual([]);
-		} finally {
-			raw.close();
+		).not.toThrow();
+		for (const replace of rawReplacementCases(memories, sessions)) {
+			expect(() => raw.exec(replace), replace).toThrow("learning_source_replacement");
 		}
-		expect(access.readSource(alias.span, alias)).toBeNull();
-		expect(() => write(access, batch(alias))).toThrow("learning_sources_unavailable");
-	},
-);
+		raw.prepare(`DELETE FROM ${sessions} WHERE id = ?`).run(sessionId);
+		expect(raw.prepare("SELECT 1 FROM learning_claim_revisions").all()).toEqual([]);
+	} finally {
+		raw.close();
+	}
+	expect(access.readSource(alias.span, alias)).toBeNull();
+	expect(() => write(access, batch(alias))).toThrow("learning_sources_unavailable");
+});
 
 function fixtureDedupSource(key: string) {
 	const item = source(key);
@@ -3274,27 +3230,17 @@ function keyedInserts(memories: string) {
 }
 
 it.each([
-	["legacy", "NEW.session_id", ""],
-	["converted", "NEW.session_id", ""],
-	["legacy", "NEW.session_id + 1", "SELECT RAISE(IGNORE);"],
-	["converted", "NEW.session_id + 1", "SELECT RAISE(IGNORE);"],
-])(
-	"protects secondary-key victims through nested inserts in %s format (%s)",
-	(shape, nestedSession, ignoreOuter) => {
-		if (shape === "converted") {
-			store.close();
-			prepareOfflineScopeServingStore(path, PREPARATION, []);
-			store = new MemoryStore(path, { keysDir: join(directory, "keys") });
-		}
-		const target = fixtureDedupSource("nested-target");
-		write(beginLearningAccess(store, REPO), batch(target));
-		const prefix = shape === "converted" ? "project_" : "";
-		const memories = `${prefix}memory_items`;
-		const raw = new Database(path, { fileMustExist: true });
-		try {
-			raw.pragma("foreign_keys = OFF");
-			raw.pragma("recursive_triggers = OFF");
-			raw.exec(`
+	["NEW.session_id", ""],
+	["NEW.session_id + 1", "SELECT RAISE(IGNORE);"],
+])("protects secondary-key victims through nested inserts (%s)", (nestedSession, ignoreOuter) => {
+	const target = fixtureDedupSource("nested-target");
+	write(beginLearningAccess(store, REPO), batch(target));
+	const memories = "memory_items";
+	const raw = new Database(path, { fileMustExist: true });
+	try {
+		raw.pragma("foreign_keys = OFF");
+		raw.pragma("recursive_triggers = OFF");
+		raw.exec(`
 				CREATE TEMP TRIGGER nested_memory AFTER INSERT ON main.${memories} WHEN NEW.id = 100 BEGIN
 					INSERT ${keyedInserts(memories)}
 					VALUES (101, ${nestedSession}, NEW.kind, NEW.title, NEW.body_text, NEW.created_at,
@@ -3302,59 +3248,51 @@ it.each([
 					${ignoreOuter}
 				END;
 			`);
-			expect(() =>
-				raw.exec(`INSERT OR REPLACE ${keyedInserts(memories)}
+		expect(() =>
+			raw.exec(`INSERT OR REPLACE ${keyedInserts(memories)}
 					SELECT 100, session_id, kind, title, body_text, created_at, updated_at,
 						visibility, workspace_id, dedup_key, active
 					FROM ${memories} WHERE import_key = 'nested-target'`),
-			).toThrow("learning_source_replacement");
-			expect(raw.prepare(`SELECT import_key FROM ${memories}`).pluck().all()).toEqual([
-				"nested-target",
-			]);
-		} finally {
-			raw.close();
-		}
-	},
-);
+		).toThrow("learning_source_replacement");
+		expect(raw.prepare(`SELECT import_key FROM ${memories}`).pluck().all()).toEqual([
+			"nested-target",
+		]);
+	} finally {
+		raw.close();
+	}
+});
 
-it.each(["legacy", "converted"])(
-	"fails closed if a local trigger skips all persistent insert checks in %s format",
-	(shape) => {
-		if (shape === "converted") {
-			store.close();
-			prepareOfflineScopeServingStore(path, PREPARATION, []);
-			store = new MemoryStore(path, { keysDir: join(directory, "keys") });
-		}
-		const target = fixtureDedupSource("skipped-target");
-		const access = beginLearningAccess(store, REPO);
-		write(access, batch(target));
-		const selected = access.select(CLAIM_KEY);
-		expect(selected).toHaveLength(1);
-		const session = store.db
-			.prepare<[], { id: number }>(
-				"SELECT session_id AS id FROM memory_items WHERE import_key = 'skipped-target'",
-			)
-			.get();
-		if (!session) throw new Error("Missing fixture session");
-		const capture = (title: string) =>
-			store.remember(
-				session.id,
-				"decision",
-				title,
-				"Local fixture",
-				0.5,
-				[],
-				{},
-				{ replicate: false },
-			);
-		// Exercise the same connection before and after a different writer commits.
-		capture("Warm capture");
-		const memories = shape === "converted" ? "project_memory_items" : "memory_items";
-		const raw = new Database(path, { fileMustExist: true });
-		try {
-			raw.pragma("foreign_keys = OFF");
-			raw.pragma("recursive_triggers = OFF");
-			raw.exec(`
+it("fails closed if a local trigger skips all persistent insert checks", () => {
+	const target = fixtureDedupSource("skipped-target");
+	const access = beginLearningAccess(store, REPO);
+	write(access, batch(target));
+	const selected = access.select(CLAIM_KEY);
+	expect(selected).toHaveLength(1);
+	const session = store.db
+		.prepare<[], { id: number }>(
+			"SELECT session_id AS id FROM memory_items WHERE import_key = 'skipped-target'",
+		)
+		.get();
+	if (!session) throw new Error("Missing fixture session");
+	const capture = (title: string) =>
+		store.remember(
+			session.id,
+			"decision",
+			title,
+			"Local fixture",
+			0.5,
+			[],
+			{},
+			{ replicate: false },
+		);
+	// Exercise the same connection before and after a different writer commits.
+	capture("Warm capture");
+	const memories = "memory_items";
+	const raw = new Database(path, { fileMustExist: true });
+	try {
+		raw.pragma("foreign_keys = OFF");
+		raw.pragma("recursive_triggers = OFF");
+		raw.exec(`
 				CREATE TEMP TRIGGER skip_checks AFTER INSERT ON main.${memories} WHEN NEW.id = 100 BEGIN
 					SELECT RAISE(IGNORE);
 				END;
@@ -3363,34 +3301,23 @@ it.each(["legacy", "converted"])(
 						visibility, workspace_id, dedup_key, active
 					FROM ${memories} WHERE import_key = 'skipped-target';
 			`);
-			expect(access.readSource(target.span, target)).toBeNull();
-			expect(access.select(CLAIM_KEY)).toEqual([]);
-			expect(access.useSelection(CLAIM_KEY, selected, () => "obsolete")).toBeNull();
-			expect(() => capture("Unrelated capture")).toThrow("learning_source_replacement");
-			expect(() =>
-				raw.exec(`INSERT ${keyedInserts(memories)}
+		expect(access.readSource(target.span, target)).toBeNull();
+		expect(access.select(CLAIM_KEY)).toEqual([]);
+		expect(access.useSelection(CLAIM_KEY, selected, () => "obsolete")).toBeNull();
+		expect(() => capture("Unrelated capture")).toThrow("learning_source_replacement");
+		expect(() =>
+			raw.exec(`INSERT ${keyedInserts(memories)}
 				SELECT 101, session_id, kind, title, body_text, created_at, updated_at,
 					visibility, workspace_id, 'unrelated', active FROM ${memories} WHERE id = 100`),
-			).toThrow("learning_source_replacement");
-		} finally {
-			raw.close();
-		}
-	},
-);
+		).toThrow("learning_source_replacement");
+	} finally {
+		raw.close();
+	}
+});
 
-it.each([
-	["legacy", "batch"],
-	["converted", "batch"],
-	["legacy", "committed"],
-	["converted", "committed"],
-])(
-	"rejects capture after an unobserved same-connection deletion with unchanged versions in %s format (%s)",
-	(shape, mode) => {
-		if (shape === "converted") {
-			store.close();
-			prepareOfflineScopeServingStore(path, PREPARATION, []);
-			store = new MemoryStore(path, { keysDir: join(directory, "keys") });
-		}
+it.each([["batch"], ["committed"]])(
+	"rejects capture after an unobserved same-connection deletion with unchanged versions (%s)",
+	(mode) => {
 		const target = fixtureDedupSource("local-target");
 		write(beginLearningAccess(store, REPO), batch(target));
 		const db = store.db;
@@ -3414,7 +3341,7 @@ it.each([
 		capture("Warm local capture");
 		const version = db.pragma("schema_version", { simple: true });
 		const data = db.pragma("data_version", { simple: true });
-		const table = shape === "converted" ? "project_memory_items" : "memory_items";
+		const table = "memory_items";
 		const triggers = db
 			.prepare<[string], { name: string; sql: string }>(
 				"SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = ? ORDER BY rowid",
@@ -3561,67 +3488,55 @@ it.each(["before", "after"])(
 	},
 );
 
-it.each(["legacy", "converted"])(
-	"checks replacements on the first warm insert in %s format",
-	(shape) => {
-		vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
-		if (shape === "converted") {
-			store.close();
-			prepareOfflineScopeServingStore(path, PREPARATION, []);
-			store = new MemoryStore(path, { keysDir: join(directory, "keys") });
-		}
-		const source = fixtureDedupSource("warm-target");
-		const access = beginLearningAccess(store, REPO);
-		write(access, batch(source));
-		const db = store.db;
-		db.pragma("recursive_triggers = OFF");
-		const row = db
-			.prepare<[], { id: number; session_id: number }>(
-				"SELECT id, session_id FROM memory_items WHERE import_key = 'warm-target'",
-			)
-			.get();
-		if (!row) throw new Error("Missing replacement target");
-		for (const id of [row.id, row.id + 100]) {
-			store.remember(row.session_id, "decision", `Prime ${id}`, "Local fixture");
-			const replace = () =>
-				insertWithCaptureCheck(db, () => {
-					expect(db.prepare("SELECT phase FROM project_learning_capture_check").pluck().get()).toBe(
-						"reuse",
-					);
-					db.prepare(`INSERT OR REPLACE ${keyedInserts("memory_items")}
+it("checks replacements on the first warm insert", () => {
+	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
+	const source = fixtureDedupSource("warm-target");
+	const access = beginLearningAccess(store, REPO);
+	write(access, batch(source));
+	const db = store.db;
+	db.pragma("recursive_triggers = OFF");
+	const row = db
+		.prepare<[], { id: number; session_id: number }>(
+			"SELECT id, session_id FROM memory_items WHERE import_key = 'warm-target'",
+		)
+		.get();
+	if (!row) throw new Error("Missing replacement target");
+	for (const id of [row.id, row.id + 100]) {
+		store.remember(row.session_id, "decision", `Prime ${id}`, "Local fixture");
+		const replace = () =>
+			insertWithCaptureCheck(db, () => {
+				expect(db.prepare("SELECT phase FROM project_learning_capture_check").pluck().get()).toBe(
+					"reuse",
+				);
+				db.prepare(`INSERT OR REPLACE ${keyedInserts("memory_items")}
 				SELECT ?, session_id, kind, title, body_text, created_at, updated_at,
 					visibility, workspace_id, dedup_key, active
 				FROM memory_items WHERE import_key = 'warm-target'`).run(id);
-					return id;
-				});
-			expect(() => captureTransaction(db, replace)).toThrow("learning_source_replacement");
-			expect(access.select(CLAIM_KEY)).toHaveLength(1);
-		}
-	},
-);
+				return id;
+			});
+		expect(() => captureTransaction(db, replace)).toThrow("learning_source_replacement");
+		expect(access.select(CLAIM_KEY)).toHaveLength(1);
+	}
+});
 
-function reopenCaptureStore(shape: string) {
+function reopenCaptureStore() {
 	store.close();
-	if (shape === "converted") prepareOfflineScopeServingStore(path, PREPARATION, []);
 	store = new MemoryStore(path, { keysDir: join(directory, "keys") });
 }
 
-it.each(["legacy", "converted", "converted upgrade", "repeat bootstrap"])(
+it.each(["first open", "repeat bootstrap"])(
 	"indexes only changed content and row keys after migration 8 (%s)",
 	(shape) => {
-		if (shape === "converted upgrade") reopenCaptureStore("converted");
-		if (shape !== "converted") {
-			// Simulate the unconditional trigger on a store that last ran step 7.
-			store.db.exec(`${rewindCorrections} DELETE FROM schema_migrations WHERE id = 8;
-				DROP TRIGGER memory_items_au;
-				CREATE TRIGGER memory_items_au AFTER UPDATE ON memory_items BEGIN
-					INSERT INTO memory_fts(memory_fts,rowid,title,body_text,tags_text)
-					VALUES('delete',old.id,old.title,old.body_text,old.tags_text);
-					INSERT INTO memory_fts(rowid,title,body_text,tags_text)
-					VALUES(new.id,new.title,new.body_text,new.tags_text);
-				END`);
-		}
-		reopenCaptureStore(shape);
+		// Simulate the unconditional trigger on a store that last ran step 7.
+		store.db.exec(`${rewindCorrections} DELETE FROM schema_migrations WHERE id = 8;
+			DROP TRIGGER memory_items_au;
+			CREATE TRIGGER memory_items_au AFTER UPDATE ON memory_items BEGIN
+				INSERT INTO memory_fts(memory_fts,rowid,title,body_text,tags_text)
+				VALUES('delete',old.id,old.title,old.body_text,old.tags_text);
+				INSERT INTO memory_fts(rowid,title,body_text,tags_text)
+				VALUES(new.id,new.title,new.body_text,new.tags_text);
+			END`);
+		reopenCaptureStore();
 		const db = store.db;
 		if (shape === "repeat bootstrap") bootstrapSchema(db);
 		expect(db.prepare("SELECT id FROM schema_migrations WHERE id = 8").pluck().get()).toBe(8);
@@ -3649,9 +3564,9 @@ it.each(["legacy", "converted", "converted upgrade", "repeat bootstrap"])(
 	},
 );
 
-it.each(["legacy", "converted"])("rechecks unexpected retirement writes in %s format", (shape) => {
+it("rechecks unexpected retirement writes", () => {
 	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
-	reopenCaptureStore(shape);
+	reopenCaptureStore();
 	const db = store.db;
 	const orm = drizzle(db, { schema });
 	db.exec("INSERT INTO sessions(id,started_at) VALUES(1,'2026')");
@@ -3703,57 +3618,49 @@ function traceCaptureChecks() {
 	return () => store.db.prepare("SELECT reused FROM capture_trace ORDER BY rowid").pluck().all();
 }
 
-it.each(["legacy", "converted"])(
-	"publishes only successful owned capture commits in %s format",
-	(shape) => {
-		vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
-		if (shape === "converted") {
-			store.close();
-			prepareOfflineScopeServingStore(path, PREPARATION, []);
-			store = new MemoryStore(path, { keysDir: join(directory, "keys") });
-		}
-		const db = store.db;
-		const session = Number(
-			db.prepare("INSERT INTO sessions(started_at,project) VALUES (?,?)").run(CLOCK, REPO)
-				.lastInsertRowid,
-		);
-		const trace = traceCaptureChecks();
-		const capture = (title: string) => store.remember(session, "decision", title, "Body");
-		db.exec(`PRAGMA foreign_keys = ON;
+it("publishes only successful owned capture commits", () => {
+	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
+	const db = store.db;
+	const session = Number(
+		db.prepare("INSERT INTO sessions(started_at,project) VALUES (?,?)").run(CLOCK, REPO)
+			.lastInsertRowid,
+	);
+	const trace = traceCaptureChecks();
+	const capture = (title: string) => store.remember(session, "decision", title, "Body");
+	db.exec(`PRAGMA foreign_keys = ON;
 		CREATE TEMP TABLE parent(id INTEGER PRIMARY KEY);
 		CREATE TEMP TABLE child(id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
 		CREATE TEMP TRIGGER fail_commit AFTER INSERT ON memory_items WHEN NEW.title = 'Failed commit'
 		BEGIN INSERT INTO child VALUES (1); END;`);
-		capture("Cold start");
-		store.rememberForUser(session, "decision", "Owned capture", "Body");
-		expect(trace()).toEqual([0, 1]);
-		expect(() => capture("Failed commit")).toThrow(/FOREIGN KEY/);
-		expect(db.inTransaction).toBe(false);
-		expect(
-			db.prepare("SELECT id FROM memory_items WHERE title = 'Failed commit'").get(),
-		).toBeUndefined();
-		capture("After commit failure");
-		capture("Next capture");
-		expect(trace()).toEqual([0, 1, 0, 1]);
-		expect(() =>
-			db
-				.transaction(() => {
-					capture("Outer rollback");
-					throw new Error("discard capture");
-				})
-				.immediate(),
-		).toThrow("discard capture");
-		capture("After outer rollback");
-		store.endSession(session, { post: "complete" });
-		capture("After session write");
-		db.exec(`CREATE TEMP TRIGGER extra_session_write AFTER UPDATE ON sessions
+	capture("Cold start");
+	store.rememberForUser(session, "decision", "Owned capture", "Body");
+	expect(trace()).toEqual([0, 1]);
+	expect(() => capture("Failed commit")).toThrow(/FOREIGN KEY/);
+	expect(db.inTransaction).toBe(false);
+	expect(
+		db.prepare("SELECT id FROM memory_items WHERE title = 'Failed commit'").get(),
+	).toBeUndefined();
+	capture("After commit failure");
+	capture("Next capture");
+	expect(trace()).toEqual([0, 1, 0, 1]);
+	expect(() =>
+		db
+			.transaction(() => {
+				capture("Outer rollback");
+				throw new Error("discard capture");
+			})
+			.immediate(),
+	).toThrow("discard capture");
+	capture("After outer rollback");
+	store.endSession(session, { post: "complete" });
+	capture("After session write");
+	db.exec(`CREATE TEMP TRIGGER extra_session_write AFTER UPDATE ON sessions
 		BEGIN INSERT INTO parent VALUES(1); END`);
-		store.endSession(session, { post: "changed" });
-		capture("After extra write");
-		expect(trace()).toEqual([0, 1, 0, 1, 0, 1, 0]);
-		expect(db.prepare("SELECT 1 FROM project_learning_capture_check").get()).toBeUndefined();
-	},
-);
+	store.endSession(session, { post: "changed" });
+	capture("After extra write");
+	expect(trace()).toEqual([0, 1, 0, 1, 0, 1, 0]);
+	expect(db.prepare("SELECT 1 FROM project_learning_capture_check").get()).toBeUndefined();
+});
 
 function observerOptions(name: string, stream?: string) {
 	return {
@@ -3855,35 +3762,27 @@ async function captureEvents(name: string, mode: RecordingMode = "envelope") {
 	expect(result).toEqual({ flushed: 3, updatedState: 1 });
 }
 
-it.each(["legacy", "converted"])(
-	"reuses verification across owned raw flushes in %s storage",
-	async (shape) => {
-		vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
-		vi.stubEnv("CODEMEM_CAPTURE_ROUTING", "0");
-		if (shape === "converted") {
-			store.close();
-			prepareOfflineScopeServingStore(path, PREPARATION, []);
-			store = new MemoryStore(path, { keysDir: join(directory, "keys") });
-		}
-		const trace = traceCaptureChecks();
-		await captureEvents("alpha");
-		await captureEvents("beta", "batch");
-		await captureEvents("single", "single");
-		await captureEvents("gamma");
-		expect(trace()).toEqual([0, 1, 1, 1, 1, 1, 1, 1]);
-		const peer = new Database(path, { fileMustExist: true });
-		try {
-			peer.exec(`UPDATE ${shape === "converted" ? "project_" : ""}sessions SET ended_at='peer'`);
-		} finally {
-			peer.close();
-		}
-		await captureEvents("delta");
-		expect(trace().slice(-2)).toEqual([0, 1]);
-		expect(
-			store.db.prepare("SELECT count(*) FROM project_learning_capture_check").pluck().get(),
-		).toBe(0);
-	},
-);
+it("reuses verification across owned raw flushes", async () => {
+	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
+	vi.stubEnv("CODEMEM_CAPTURE_ROUTING", "0");
+	const trace = traceCaptureChecks();
+	await captureEvents("alpha");
+	await captureEvents("beta", "batch");
+	await captureEvents("single", "single");
+	await captureEvents("gamma");
+	expect(trace()).toEqual([0, 1, 1, 1, 1, 1, 1, 1]);
+	const peer = new Database(path, { fileMustExist: true });
+	try {
+		peer.exec("UPDATE sessions SET ended_at='peer'");
+	} finally {
+		peer.close();
+	}
+	await captureEvents("delta");
+	expect(trace().slice(-2)).toEqual([0, 1]);
+	expect(
+		store.db.prepare("SELECT count(*) FROM project_learning_capture_check").pluck().get(),
+	).toBe(0);
+});
 
 it("rejects a raw flush when an event trigger creates an orphan after verification", async () => {
 	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
@@ -3979,22 +3878,15 @@ it("protects equal REAL and INTEGER session values at the signed 64-bit boundary
 	}
 });
 
-it.each(["legacy", "converted"])(
-	"protects the final key and session after a nested update in %s format",
-	(shape) => {
-		if (shape === "converted") {
-			store.close();
-			prepareOfflineScopeServingStore(path, PREPARATION, []);
-			store = new MemoryStore(path, { keysDir: join(directory, "keys") });
-		}
-		const target = fixtureDedupSource("nested-update");
-		write(beginLearningAccess(store, REPO), batch(target));
-		const memories = shape === "converted" ? "project_memory_items" : "memory_items";
-		const raw = new Database(path, { fileMustExist: true });
-		try {
-			raw.pragma("foreign_keys = OFF");
-			raw.pragma("recursive_triggers = OFF");
-			raw.exec(`
+it("protects the final key and session after a nested update", () => {
+	const target = fixtureDedupSource("nested-update");
+	write(beginLearningAccess(store, REPO), batch(target));
+	const memories = "memory_items";
+	const raw = new Database(path, { fileMustExist: true });
+	try {
+		raw.pragma("foreign_keys = OFF");
+		raw.pragma("recursive_triggers = OFF");
+		raw.exec(`
 				CREATE TEMP TRIGGER nested_key AFTER UPDATE OF session_id, dedup_key ON main.${memories}
 				WHEN NEW.dedup_key = 'intermediate' BEGIN
 					UPDATE ${memories} SET session_id = 200, dedup_key = 'final' WHERE id = NEW.id;
@@ -4002,21 +3894,20 @@ it.each(["legacy", "converted"])(
 				UPDATE ${memories} SET session_id = 100, dedup_key = 'intermediate'
 				WHERE import_key = 'nested-update';
 			`);
-			expect(raw.prepare(`SELECT session_id, dedup_key FROM ${memories}`).get()).toEqual({
-				session_id: 200,
-				dedup_key: "final",
-			});
-			expect(() =>
-				raw.exec(`INSERT OR REPLACE ${keyedInserts(memories)}
+		expect(raw.prepare(`SELECT session_id, dedup_key FROM ${memories}`).get()).toEqual({
+			session_id: 200,
+			dedup_key: "final",
+		});
+		expect(() =>
+			raw.exec(`INSERT OR REPLACE ${keyedInserts(memories)}
 					SELECT 100, session_id, kind, title, body_text, created_at, updated_at,
 						visibility, workspace_id, dedup_key, active
 					FROM ${memories} WHERE import_key = 'nested-update'`),
-			).toThrow("learning_source_replacement");
-		} finally {
-			raw.close();
-		}
-	},
-);
+		).toThrow("learning_source_replacement");
+	} finally {
+		raw.close();
+	}
+});
 
 it("handles ignored rows, UPSERT, and nullable or inactive keys without false replacement errors", () => {
 	const target = fixtureDedupSource("tracked");
@@ -4072,47 +3963,3 @@ it.each(["primary", "secondary"])(
 		).toEqual(["primary", "secondary"]);
 	},
 );
-
-it("installs migration 2 on a store that transitioned before it had learning erasure tables", () => {
-	// Restore this disposable fixture to the pre-step shape before converting it.
-	store.db.exec(`
-		${rewindCaptureCheck}
-		DROP TABLE project_learning_delivery_channels;
-		DROP TABLE project_learning_delivery_slots;
-		DROP TRIGGER project_learning_purge_erased_confirmation;
-		DROP TRIGGER project_learning_purge_changed_confirmation;
-		DROP TABLE project_learning_confirmations;
-		DROP TRIGGER project_learning_review_added_passage;
-		DROP TRIGGER project_learning_review_purge_claim;
-		DROP TABLE project_learning_review_decisions;
-		DROP TABLE project_learning_review_dependencies;
-		DROP TABLE project_learning_review_proposals;
-		DROP TRIGGER project_learning_purge_erased_retry;
-		DROP TRIGGER project_learning_purge_changed_retry;
-		DROP TABLE project_learning_retry_slots;
-		DROP TRIGGER project_learning_checkpoint_insert_generation;
-		DROP TRIGGER project_learning_checkpoint_update_generation;
-		ALTER TABLE learning_checkpoints DROP COLUMN last_write_generation;
-		DROP TRIGGER project_learning_guard_memory_insert;
-		DROP TRIGGER project_learning_guard_memory_update;
-		DROP TRIGGER project_learning_guard_session_insert;
-		DROP TRIGGER project_learning_guard_session_update;
-		DROP TRIGGER project_learning_erase_deleted_session;
-		DROP TRIGGER project_learning_invalidate_changed_repository;
-		DROP TRIGGER project_learning_invalidate_changed_memory;
-		DROP TRIGGER project_learning_erase_unavailable_memory;
-		DROP TRIGGER project_learning_erase_deleted_memory;
-		DROP TRIGGER project_learning_purge_revision;
-		DROP TABLE learning_source_refs;
-		DROP TABLE learning_erasure_markers;
-		DELETE FROM schema_migrations WHERE id >= 2;
-	`);
-	store.close();
-	prepareOfflineScopeServingStore(path, PREPARATION, []);
-	store = new MemoryStore(path, { keysDir: join(directory, "keys") });
-	const access = beginLearningAccess(store, REPO);
-	write(access, batch(source("after-upgrade")));
-	store.db.prepare("DELETE FROM memory_items WHERE import_key = 'after-upgrade'").run();
-	expect(store.db.prepare("SELECT token FROM learning_erasure_markers").all()).toHaveLength(3);
-	expect(access.select(CLAIM_KEY)).toEqual([]);
-});

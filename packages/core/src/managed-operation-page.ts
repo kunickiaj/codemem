@@ -9,7 +9,7 @@ import {
 } from "./managed-transfer-permission-contract.js";
 import { buildAuthHeaders, verifySignature } from "./sync-auth.js";
 import { extractReplicationOps, SYNC_PAGE_MAX_BYTES } from "./sync-replication.js";
-import { TransferPausedError } from "./transitioned-transfer-window.js";
+import { TransferPausedError } from "./transfer-paused.js";
 
 // Separate signature domain from requests, including signed GET /v1/ops.
 const METHOD = "CODEMEM-MANAGED-OPERATION-PAGE";

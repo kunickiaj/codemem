@@ -12,7 +12,6 @@ import {
 	recordTestLocalIdentity,
 	refreshTestScopeRows,
 } from "./scope-membership-cache-test-fixtures.js";
-import { prepareScopeServingStore } from "./scope-serving-proof-store.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { initTestSchema } from "./test-utils.js";
 
@@ -33,8 +32,6 @@ export const GATE_KEY = CANONICAL_PUBLIC_KEY;
 export const GATE_PEER_FINGERPRINT = fingerprintPublicKey(GATE_KEY);
 /** When the store's membership cache and proofs were last confirmed. */
 export const GATE_CONFIRMED_AT = cacheTime;
-
-const SERVING_GENERATION = "ddc460b1-6dd8-4489-ab5c-799c2319af62";
 
 /** A valid key that no retained proof in the store names. */
 export function unprovenKey(): string {
@@ -81,11 +78,9 @@ export function insertGateSpace(
 
 /**
  * A store where this device and its paired peer are both current, proven members
- * of one coordinator Space, confirmed at `GATE_CONFIRMED_AT`. A `transitioned` store's
- * group moved to per-Project serving first, so its transfers also need an open window,
- * which the confirmation opens.
+ * of one coordinator Space, confirmed at `GATE_CONFIRMED_AT`.
  */
-export async function gateStore({ transitioned = false } = {}): Promise<CoreDatabase> {
+export async function gateStore(): Promise<CoreDatabase> {
 	const db = new Database(":memory:");
 	initTestSchema(db);
 	recordTestLocalIdentity(db, GATE_LOCAL, GATE_KEY);
@@ -94,8 +89,6 @@ export async function gateStore({ transitioned = false } = {}): Promise<CoreData
 		 VALUES (?, ?, ?, ?)`,
 	).run(GATE_PEER, GATE_KEY, GATE_PEER_FINGERPRINT, GATE_CONFIRMED_AT);
 	insertGateSpace(db);
-	if (transitioned)
-		prepareScopeServingStore(db, { ...GATE_AUTHORITY, generation: SERVING_GENERATION }, []);
 	await refreshTestScopeRows(db);
 	return db;
 }
@@ -208,9 +201,8 @@ export const GATE_STATE_NAMES = Object.keys(GATE_STATES) as GateStateName[];
 export async function gateStoreIn(
 	name: GateStateName,
 	deviceId: string = GATE_PEER,
-	options: { transitioned?: boolean } = {},
 ): Promise<{ db: CoreDatabase; key: string }> {
-	const db = await gateStore(options);
+	const db = await gateStore();
 	arrangeGateState(db, name, deviceId);
 	return { db, key: GATE_STATES[name].key ?? GATE_KEY };
 }

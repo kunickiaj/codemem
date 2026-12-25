@@ -2,8 +2,8 @@
  * What each gate on a whole Space exchange answers for the same access state.
  *
  * A Space's memories move only after a gate allows the Space: when a peer asks for it,
- * when this device lists it for a peer, when a sync pass pulls or pushes it, when relay
- * carries it, and when a transitioned group's transfer window is checked. These tests
+ * when this device lists it for a peer, when a sync pass pulls or pushes it, and when relay
+ * carries it. These tests
  * pin today's answers side by side, disagreements included, so moving the gates onto one
  * shared decision shows every answer that would change.
  */
@@ -37,7 +37,6 @@ import {
 	parseSyncScopeRequest,
 	type SyncScopeRefusalReason,
 } from "./sync-scope-protocol.js";
-import { transitionedTransferAllowed } from "./transitioned-transfer-window.js";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -79,8 +78,8 @@ interface PresentedKeys {
 
 const PROVEN_KEYS: PresentedKeys = { local: GATE_KEY, peer: GATE_KEY };
 
-async function exchangeIn(name: GateStateName, deviceId: string, { transitioned = false } = {}) {
-	const { db, key } = await gateStoreIn(name, deviceId, { transitioned });
+async function exchangeIn(name: GateStateName, deviceId: string) {
+	const { db, key } = await gateStoreIn(name, deviceId);
 	storeGateKey(db, deviceId, key);
 	const keys = { ...PROVEN_KEYS, [deviceId === GATE_LOCAL ? "local" : "peer"]: key };
 	return { db, keys };
@@ -119,12 +118,6 @@ function relayed(db: Database, keys: PresentedKeys): "allowed" | "not fresh" | "
 	if (scopes.length > 0) return "allowed";
 	return indeterminate ? "not fresh" : "refused";
 }
-
-const windowAllows = (db: Database, keys: PresentedKeys) =>
-	transitionedTransferAllowed(db, GATE_SPACE, {
-		deviceId: GATE_PEER,
-		expectedPublicKey: keys.peer,
-	});
 
 /** A peer that lists the Space and accepts everything, whatever this device decides. */
 function agreeablePeer(db: Database, pushed: string[]): RequestJsonExecutor {
@@ -302,69 +295,6 @@ describe("the age of the last confirmation", () => {
 		db.close();
 		pulling.close();
 	});
-
-	it.each([
-		["within the hour", HOUR - 1, ALLOWED],
-		[
-			"after an hour",
-			HOUR,
-			{
-				requested: "transfer_paused",
-				advertised: false,
-				relayed: "not fresh",
-				pulled: "transfer_paused",
-				pushed: "left out",
-			},
-		],
-	] as const)(
-		"decides every transfer of a transitioned group %s",
-		async (_label, ageMs, answers) => {
-			const db = await gateStore({ transitioned: true });
-			const pulling = await gateStore({ transitioned: true });
-			setAge(ageMs);
-
-			expect({
-				requested: requested(db, PROVEN_KEYS),
-				advertised: advertised(db, PROVEN_KEYS),
-				relayed: relayed(db, PROVEN_KEYS),
-				pulled: await pulled(pulling),
-				pushed: await pushed(db),
-			}).toEqual(answers);
-			db.close();
-			pulling.close();
-		},
-	);
-});
-
-/*
- * An open window asks for both devices' proven membership again. Where it does not apply it
- * always answers yes, because the other gates refuse the Space themselves.
- */
-const WINDOW_REFUSES: ReadonlySet<GateStateName> = new Set<GateStateName>([
-	"a member whose proof is missing",
-	"a member whose cached membership changed since the proof",
-	"a member signing with a key the proof does not name",
-	"a member with no key",
-	"a device with no membership",
-	"a revoked member",
-	"a member at an older epoch than the Space",
-	"a member of an archived Space",
-	"a member this device's sharing rules refuse",
-]);
-
-describe.each([
-	["the paired device", GATE_PEER],
-	["this device", GATE_LOCAL],
-])("a transitioned group's open transfer window when %s is", (_label, deviceId) => {
-	it.each(GATE_STATE_NAMES)("%s", async (state) => {
-		const { db, keys } = await exchangeIn(state, deviceId, { transitioned: true });
-		const untransitioned = await exchangeIn(state, deviceId);
-
-		expect(windowAllows(db, keys)).toBe(!WINDOW_REFUSES.has(state));
-		expect(windowAllows(untransitioned.db, untransitioned.keys)).toBe(true);
-		db.close();
-		untransitioned.db.close();
-	});
 });
 
 /** A Space with two problems at once. A gate that overlooks one of them must still see the other. */
@@ -403,15 +333,6 @@ describe("the paired device with two problems at once", () => {
 
 		expect(requested(db, keys)).toBe("scope_inactive");
 		expect(await pulled(db)).toBe("reset_required:missing_scope");
-		db.close();
-	});
-
-	it("a transitioned group's closed window, and a Space this device left locally", async () => {
-		const { db, keys } = await exchangeIn(LEFT, GATE_PEER, { transitioned: true });
-		expect(relayed(db, keys)).toBe("allowed");
-		setAge(HOUR);
-
-		expect(relayed(db, keys)).toBe("not fresh");
 		db.close();
 	});
 });

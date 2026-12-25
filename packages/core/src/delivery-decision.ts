@@ -24,7 +24,6 @@ import {
 	type ScopeMembershipCacheState,
 	scopeAuthorityAllowsPeers,
 } from "./scope-membership-cache-read.js";
-import { transitionedTransferAllowed } from "./transitioned-transfer-window.js";
 
 export interface DeliveryQuestion {
 	/** Either side of the exchange. A gate that needs both devices asks about each. */
@@ -66,11 +65,6 @@ export type DeliveryDenial =
 
 /** Why there is no answer yet. The caller keeps its place and asks again. */
 export type DeliveryWait =
-	/**
-	 * A transitioned group's transfers wait for a refresh this process verified, and for proven
-	 * membership of this device too, whichever device the question is about.
-	 */
-	| "window_closed"
 	| "records_unconfirmed"
 	/** A send of a Project that has never had a record. */
 	| "awaiting_first_record";
@@ -205,8 +199,6 @@ export function deliveryDecision(
 	];
 	const reasons = [...new Set(found.filter((reason) => reason !== null))];
 	if (reasons.length > 0) return { ...evidence, answer: "deny", reasons };
-	if (!transitionedTransferAllowed(db, scopeId, { deviceId, ...key }))
-		return { ...evidence, answer: "unavailable", reason: "window_closed" };
 	if (recorded.wait) return { ...evidence, answer: "unavailable", reason: recorded.wait };
 	return { ...evidence, answer: "allow" };
 }

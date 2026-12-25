@@ -9,7 +9,6 @@ import { learningExtraction } from "./learning-extraction.js";
 import { type LearningShadowOptions, runLearningShadowBatch } from "./learning-shadow-worker.js";
 import type { LearningEventLink } from "./learning-signals.js";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
-import { prepareOfflineScopeServingStore } from "./offline-serving-preparation.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import {
 	applySchemaMigrations,
@@ -842,27 +841,6 @@ it("promotes an exhausted inline retry only after refreshing its source proof", 
 	expect(saved()?.cursorKey).toBe('{"after":null}');
 });
 
-it("purges a retry on offline conversion and can save another in the converted store", async () => {
-	const item = add("Retry before conversion");
-	const settings = { now: () => 0, provider: () => "unavailable" as const };
-	await run(settings);
-	expect(retry()?.id).toBe(item.id);
-	store.close();
-	prepareOfflineScopeServingStore(
-		join(dir, "shadow.sqlite"),
-		{
-			coordinatorId: "fixture",
-			groupId: "team",
-			generation: "ddc460b1-6dd8-4489-ab5c-799c2319af62",
-		},
-		[],
-	);
-	store = open();
-	expect(retry()).toBeUndefined();
-	expect(await run(settings)).toMatchObject({ status: "provider_pending", retryAt: 1_000 });
-	expect(retry()?.id).toBe(item.id);
-});
-
 it.each(["first attempt", "existing retry"])(
 	"keeps the winning state for a %s when a stale worker finishes after an erasure reset",
 	async (mode) => {
@@ -941,43 +919,27 @@ function writeLegacyRetry(item: ReturnType<typeof add>, state: { failures: numbe
 	});
 }
 
-it.each(["legacy", "converted"])(
-	"preserves an inline retry if erasure follows upgrade before the first worker pass (%s)",
-	async (shape) => {
-		if (shape === "converted") {
-			store.close();
-			prepareOfflineScopeServingStore(
-				join(dir, "shadow.sqlite"),
-				{
-					coordinatorId: "fixture",
-					groupId: "team",
-					generation: "ddc460b1-6dd8-4489-ab5c-799c2319af62",
-				},
-				[],
-			);
-			store = open();
-		}
-		const item = add("Inline retry before upgrade");
-		const unrelated = add("Unrelated", OTHER);
-		beginLearningAccess(store, OTHER).readSource(unrelated.link.span, unrelated.link);
-		rewindRetryMigration();
-		writeLegacyRetry(item, { failures: 8 });
-		store.close();
-		store = open();
-		// Refusing an older client must leave the staged slot intact.
-		const previous = SCHEMA_MIGRATIONS.slice(0, 3);
-		expect(() => assertStoreUsableByThisCodemem(store.db, previous)).toThrow("schema step 33");
-		expect(() => applySchemaMigrations(store.db, previous)).toThrow("schema step 33");
-		expect(saved()?.cursorKey).toBe('{"after":null}');
-		expect(retry()).toEqual({ id: item.id, rev: item.link.span.memoryRev, failures: 8 });
-		erase(unrelated.id);
-		const provider = vi.fn<Provider>(RECORD);
-		expect(await run({ provider })).toMatchObject({ status: "retry_exhausted" });
-		expect(provider).not.toHaveBeenCalled();
-		expect(retry()).toMatchObject({ id: item.id, failures: 8 });
-		expect(retry()?.bindingStamp).toMatch(/^[a-f0-9]{64}$/);
-	},
-);
+it("preserves an inline retry if erasure follows upgrade before the first worker pass", async () => {
+	const item = add("Inline retry before upgrade");
+	const unrelated = add("Unrelated", OTHER);
+	beginLearningAccess(store, OTHER).readSource(unrelated.link.span, unrelated.link);
+	rewindRetryMigration();
+	writeLegacyRetry(item, { failures: 8 });
+	store.close();
+	store = open();
+	// Refusing an older client must leave the staged slot intact.
+	const previous = SCHEMA_MIGRATIONS.slice(0, 3);
+	expect(() => assertStoreUsableByThisCodemem(store.db, previous)).toThrow("schema step 33");
+	expect(() => applySchemaMigrations(store.db, previous)).toThrow("schema step 33");
+	expect(saved()?.cursorKey).toBe('{"after":null}');
+	expect(retry()).toEqual({ id: item.id, rev: item.link.span.memoryRev, failures: 8 });
+	erase(unrelated.id);
+	const provider = vi.fn<Provider>(RECORD);
+	expect(await run({ provider })).toMatchObject({ status: "retry_exhausted" });
+	expect(provider).not.toHaveBeenCalled();
+	expect(retry()).toMatchObject({ id: item.id, failures: 8 });
+	expect(retry()?.bindingStamp).toMatch(/^[a-f0-9]{64}$/);
+});
 
 it.each(["shared root", "single source receipt"])(
 	"discards staged legacy metadata when erasure or receipt loss affects its %s",

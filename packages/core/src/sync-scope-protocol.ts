@@ -33,16 +33,16 @@ export interface SyncScopeRequestOk {
 }
 
 /**
- * `transfer_paused`: a transitioned group's transfer window is closed on this
- * device. It is not a reset. The peer keeps its cursors and asks again later.
+ * `transfer_paused`: this device has no answer about the scope yet. It is not a
+ * reset. The peer keeps its cursors and asks again later.
  */
 export type SyncScopeRefusalReason = SyncScopeResetReason | "transfer_paused";
 
-/** The error and status a peer answers with while the transfer window is closed. */
+/** The error and status a peer answers with while a scope's transfer waits. */
 export const TRANSFER_PAUSED_ERROR = "transfer_paused";
 export const TRANSFER_PAUSED_STATUS = 503;
 
-/** Whether a peer answered that its transfer window is closed. */
+/** Whether a peer answered that a scope's transfer waits. */
 export function isTransferPausedReply(
 	status: number,
 	payload: Record<string, unknown> | null | undefined,
