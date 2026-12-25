@@ -66,7 +66,7 @@ describe("refreshProjectSpaceCache", () => {
 		const result = await refreshProjectSpaceCache(db, AUTHORITY, fetchPage, clock);
 		await refreshProjectSpaceCache(db, AUTHORITY, fetchPage, clock);
 
-		expect(result).toEqual({ status: "refreshed", records: 1, removals: 1 });
+		expect(result).toMatchObject({ status: "refreshed", records: 1, removals: 1 });
 		expect(requests).toEqual([0, 2]);
 		expect(readCachedProjectSpaces(db, AUTHORITY).get("garden-api")).toMatchObject({
 			scopeId: "space-workshop",
@@ -279,7 +279,7 @@ describe("a change of only a Project's approved remotes", () => {
 
 		const result = await refreshProjectSpaceCache(db, AUTHORITY, fetchPage, clock);
 
-		expect(result).toEqual({ status: "refreshed", records: 1, removals: 0 });
+		expect(result).toMatchObject({ status: "refreshed", records: 1, removals: 0 });
 		expect(readPendingProjectSpaceRemovals(db, AUTHORITY)).toEqual([]);
 	});
 });
@@ -297,7 +297,7 @@ describe("a change that left several of this device's Spaces", () => {
 
 		const result = await refreshProjectSpaceCache(db, AUTHORITY, fetchPage, clock);
 
-		expect(result).toEqual({ status: "refreshed", records: 0, removals: 2 });
+		expect(result).toMatchObject({ status: "refreshed", records: 0, removals: 2 });
 		expect(readPendingProjectSpaceRemovals(db, AUTHORITY)).toEqual([
 			{ revision: 4, projectName: "garden-api", scopeId: "space-personal" },
 			{ revision: 4, projectName: "garden-api", scopeId: "space-workshop" },

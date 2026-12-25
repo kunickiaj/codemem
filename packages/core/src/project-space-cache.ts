@@ -44,7 +44,8 @@ export type ProjectSpacePageFetcher = (input: {
 }) => Promise<unknown>;
 
 export type ProjectSpaceRefreshResult =
-	| { status: "refreshed"; records: number; removals: number }
+	/** `readAt` is the time these records were stored as confirmed at. */
+	| { status: "refreshed"; records: number; removals: number; readAt: string }
 	| { status: "stale"; error: string };
 
 interface ParsedPage {
@@ -313,7 +314,7 @@ export async function refreshProjectSpaceCache(
 			return { status: "stale", error: TOO_MANY_PAGES };
 		}
 		const counts = db.transaction(() => persistPages(db, authority, pages, at)).immediate();
-		return { status: "refreshed", ...counts };
+		return { status: "refreshed", ...counts, readAt: at };
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		recordAttempt(db, authority, now(), { error: message });

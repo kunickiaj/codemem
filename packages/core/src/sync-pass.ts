@@ -26,6 +26,7 @@ import {
 import { legacySourceTransportScopes } from "./legacy-source-history-store.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
+import { rereadProjectSpaces } from "./project-space-sync-refresh.js";
 import type { RelayFailureReason } from "./relay-failure-reason.js";
 import { isStableReleaseVersion } from "./release-discovery.js";
 import { runReplicationBackfillSlice } from "./replication-backfill.js";
@@ -42,9 +43,11 @@ import { buildDirectPeerAuthHeaders } from "./sync-auth.js";
 import {
 	applyBootstrapSnapshot,
 	type BootstrapApplicationOptions,
+	type BootstrapResult,
 	fetchAllSnapshotPages,
 	fetchSnapshotPage,
 	mergeBootstrapSnapshot,
+	SnapshotRecordsOutdatedError,
 } from "./sync-bootstrap.js";
 import {
 	LOCAL_SYNC_CAPABILITY,
@@ -1165,16 +1168,59 @@ function snapshotTransferAllowed(db: Database, access: ScopedSnapshotAccess): bo
 	);
 }
 
+/**
+ * How many times one merged snapshot may read the Project records again. A peer decides how many
+ * pages it sends and what they hold, so without a limit it would decide how often this device asks
+ * the coordinator. After the limit the Space pauses at that page and the next pass goes on from it.
+ */
+const MAX_RECORD_READS_PER_MERGE = 10;
+
+/** The record reads one snapshot has left. */
+interface RecordReads {
+	left: number;
+}
+
+/** Says whether the stored Project records were read after the data being applied had arrived. */
+type RecordsRead = Pick<BootstrapApplicationOptions, "recordsReadSinceArrival">;
+
+/**
+ * Applies a snapshot, or a page of one, that has just arrived. When this device's Project records
+ * refuse an item, they are read again and the snapshot is applied once more, so an item is left out
+ * only on records at least as new as its sender's. `apply` repeats every check of its own, because
+ * the read waits on the network. If the read fails, the Space pauses.
+ */
+async function applyWithCurrentRecords<T>(
+	db: Database,
+	{ keysDir, dbPath }: { keysDir?: string; dbPath?: string },
+	apply: (records: RecordsRead) => T,
+	reads: RecordReads = { left: 1 },
+): Promise<T> {
+	try {
+		return apply({});
+	} catch (error) {
+		if (!(error instanceof SnapshotRecordsOutdatedError) || reads.left <= 0) throw error;
+		reads.left--;
+		const recordsReadSinceArrival = await rereadProjectSpaces(db, { keysDir, dbPath });
+		if (!recordsReadSinceArrival) throw error;
+		return apply({ recordsReadSinceArrival });
+	}
+}
+
 function mergeScopeSnapshot(
 	db: Database,
 	access: ScopedSnapshotAccess,
 	items: SyncMemorySnapshotItem[],
 	resetInfo: SyncResetRequired,
 	scanner: SecretScanner | undefined,
-	{ finalPage = true, pagedMerge = false }: { finalPage?: boolean; pagedMerge?: boolean } = {},
+	{
+		recordsReadSinceArrival,
+		finalPage = true,
+		pagedMerge = false,
+	}: RecordsRead & { finalPage?: boolean; pagedMerge?: boolean },
 ) {
 	const application = {
 		...scopedSnapshotApplication(db, access),
+		recordsReadSinceArrival,
 		// Only the last page moves the cursor to the snapshot's baseline and queues vectors.
 		...(!finalPage && { cursorPolicy: "preserve" as const, vectorCatchUp: "defer" as const }),
 		...(finalPage && pagedMerge && { vectorCatchUp: "full" as const }),
@@ -1202,8 +1248,10 @@ async function mergeScopeSnapshotPages(
 	const bootstrapOptions = scopedBootstrapOptions(db, options);
 	if (access.legacySourceScopeIds?.size) {
 		const { items } = await fetchAllSnapshotPages(baseUrl, resetInfo, deviceId, bootstrapOptions);
-		validate?.();
-		return mergeScopeSnapshot(db, access, items, resetInfo, scanner);
+		return applyWithCurrentRecords(db, options, (records) => {
+			validate?.();
+			return mergeScopeSnapshot(db, access, items, resetInfo, scanner, records);
+		});
 	}
 	const fetchPage = (token: string | null) =>
 		fetchSnapshotPage(baseUrl, resetInfo, deviceId, bootstrapOptions, token);
@@ -1211,14 +1259,23 @@ async function mergeScopeSnapshotPages(
 	const scopeId = resetInfo.scope_id ?? "";
 	let token = readSnapshotResume(db, peer, resetInfo)?.pageToken ?? null;
 	let applied = 0;
+	const reads: RecordReads = { left: MAX_RECORD_READS_PER_MERGE };
 	for (;;) {
 		const page = await fetchPage(token);
-		validate?.();
 		const finalPage = page.nextPageToken === null;
-		const result = mergeScopeSnapshot(db, access, page.items, resetInfo, scanner, {
-			finalPage,
-			pagedMerge: true,
-		});
+		const result = await applyWithCurrentRecords(
+			db,
+			options,
+			(records) => {
+				validate?.();
+				return mergeScopeSnapshot(db, access, page.items, resetInfo, scanner, {
+					...records,
+					finalPage,
+					pagedMerge: true,
+				});
+			},
+			reads,
+		);
 		if (!result.ok) return { ok: false, applied };
 		applied += result.applied;
 		if (page.nextPageToken === null) {
@@ -1234,7 +1291,7 @@ const MEMORIES_APPEARED_ERROR = "needs_attention:shared_memories_appeared_during
 
 /**
  * Replaces an empty Space's rows with a peer's first snapshot. Another process can commit a memory
- * there until this write takes the lock, so the Space is checked for rows again inside it. Access
+ * there until this write takes the lock, so the Space is checked for rows inside it. Access
  * and the transfer window are checked first, so losing either is still what the pull reports.
  */
 function applyScopeSnapshot(
@@ -1242,11 +1299,12 @@ function applyScopeSnapshot(
 	access: ScopedSnapshotAccess,
 	items: SyncMemorySnapshotItem[],
 	resetInfo: SyncResetRequired,
-	scanner: SecretScanner | undefined,
+	{ scanner, recordsReadSinceArrival }: RecordsRead & { scanner: SecretScanner | undefined },
 ) {
 	const admission = scopedSnapshotApplication(db, access);
 	const application: BootstrapApplicationOptions = {
 		...admission,
+		recordsReadSinceArrival,
 		refusal: () =>
 			admission.refusal?.() ??
 			(hasLocalRowsInScope(db, access.scopeId) ? MEMORIES_APPEARED_ERROR : null),
@@ -1670,18 +1728,10 @@ async function syncRegularScope(
 				reason: "initial_bootstrap" as SyncResetRequired["reason"],
 			};
 			const { items } = await fetchAllSnapshotPages(baseUrl, resetInfo, deviceId, bootstrapOptions);
-			options.validateCurrentAuthorization?.();
-			// TOCTOU re-check: another process (CLI write, plugin, concurrent
-			// sync pass) could have created shared memories in this scope while
-			// the snapshot was downloading. applyBootstrapSnapshot wipes all
-			// shared rows for the scope before inserting the snapshot, so
-			// proceeding would clobber those writes. Mirror the same guard the
-			// default-scope auto-bootstrap path already enforces in syncOnce.
-			// applyScopeSnapshot repeats it under the write lock, for a memory
-			// committed after this check.
-			if (hasLocalRowsInScope(db, scopeId))
-				return firstSnapshotFailure(scope, MEMORIES_APPEARED_ERROR);
-			const bootstrapResult = applyScopeSnapshot(db, access, items, resetInfo, scanner);
+			const bootstrapResult = await applyWithCurrentRecords(db, options, (records) => {
+				options.validateCurrentAuthorization?.();
+				return applyScopeSnapshot(db, access, items, resetInfo, { scanner, ...records });
+			});
 			if (!bootstrapResult.ok) return firstSnapshotFailure(scope, bootstrapResult.error);
 			return {
 				scope_id: scopeId,
@@ -2014,22 +2064,25 @@ async function receiveOptedScopedSnapshot(
 		beforeRequest: checkAccess,
 	});
 	const apply = merge ? mergeBootstrapSnapshot : applyBootstrapSnapshot;
-	const applied = pausedOnRefusal(
-		apply(db, peerDeviceId, items, reset, scanner, {
-			...RECEIVE_WINDOW_OPTIONS,
-			legacySourceInbound: {
-				...window,
-				verifiedSender: { deviceId: peerDeviceId, pinnedFingerprint: options.pinnedFingerprint },
-			},
-			refusal: () => {
-				checkAccess();
-				return !merge && hasLocalRowsInScope(db, scopeId)
-					? "needs_attention:shared_memories_appeared_during_bootstrap"
-					: null;
-			},
-			onApplied: options.completeSelectedPull,
-		}),
-		scopeId,
+	const applied = await applyWithCurrentRecords(db, options, (records) =>
+		pausedOnRefusal(
+			apply(db, peerDeviceId, items, reset, scanner, {
+				...RECEIVE_WINDOW_OPTIONS,
+				...records,
+				legacySourceInbound: {
+					...window,
+					verifiedSender: { deviceId: peerDeviceId, pinnedFingerprint: options.pinnedFingerprint },
+				},
+				refusal: () => {
+					checkAccess();
+					return !merge && hasLocalRowsInScope(db, scopeId)
+						? "needs_attention:shared_memories_appeared_during_bootstrap"
+						: null;
+				},
+				onApplied: options.completeSelectedPull,
+			}),
+			scopeId,
+		),
 	);
 	if (!applied.ok) throw new Error(applied.error ?? "scoped snapshot apply failed");
 	return {
@@ -2408,16 +2461,13 @@ function applyDirectSnapshot(
 	context: SyncExchangeContext,
 	reset: SyncResetRequired,
 	items: SnapshotItems,
+	records: RecordsRead,
 ) {
 	return pausedOnRefusal(
-		applyBootstrapSnapshot(
-			context.db,
-			context.peerDeviceId,
-			items,
-			reset,
-			context.scanner,
-			directSnapshotApplication(context, reset),
-		),
+		applyBootstrapSnapshot(context.db, context.peerDeviceId, items, reset, context.scanner, {
+			...directSnapshotApplication(context, reset),
+			...records,
+		}),
 		reset.scope_id ?? "",
 	);
 }
@@ -2425,10 +2475,8 @@ function applyDirectSnapshot(
 async function finishInitialBootstrap(
 	context: SyncExchangeContext,
 	peer: NegotiatedPeerExchange,
-	resetInfo: SyncResetRequired,
-	items: SnapshotItems,
+	bootstrap: BootstrapResult,
 ): Promise<SyncResult> {
-	const bootstrap = applyDirectSnapshot(context, resetInfo, items);
 	if (!bootstrap.ok) throw new Error("initial bootstrap apply failed");
 	const scoped =
 		peer.capabilities.negotiated === "scoped"
@@ -2486,8 +2534,12 @@ async function performInitialBootstrap(
 		...directSnapshotFetchOptions(context, resetInfo),
 		pageSize: BOOTSTRAP_PAGE_SIZE,
 	});
-	const postFetchSharedCount = sharedMemoryCount(context.db);
-	if (postFetchSharedCount > 0) {
+	const outcome = await applyWithCurrentRecords(context.db, context, (records) => {
+		const appeared = sharedMemoryCount(context.db);
+		if (appeared > 0) return { appeared };
+		return applyDirectSnapshot(context, resetInfo, items, records);
+	});
+	if ("appeared" in outcome) {
 		context.recordAttempt(context.db, context.peerDeviceId, {
 			ok: false,
 			error: "needs_attention:shared_memories_appeared_during_bootstrap",
@@ -2497,14 +2549,14 @@ async function performInitialBootstrap(
 		return {
 			ok: false,
 			address: peer.baseUrl,
-			error: `needs attention: ${postFetchSharedCount} shared memory change(s) appeared during initial bootstrap fetch`,
+			error: `needs attention: ${outcome.appeared} shared memory change(s) appeared during initial bootstrap fetch`,
 			failureCategory: "other",
 			opsIn: 0,
 			opsOut: 0,
 			addressErrors: [],
 		};
 	}
-	return finishInitialBootstrap(context, peer, resetInfo, items);
+	return finishInitialBootstrap(context, peer, outcome);
 }
 
 async function tryInitialBootstrap(
@@ -2611,29 +2663,32 @@ async function performResetBootstrap(
 			context.deviceId,
 			directSnapshotFetchOptions(context, resetRequired),
 		);
-		const dirtyAfterFetch = hasUnsyncedSharedMemoryChanges(context.db);
-		if (dirtyAfterFetch.dirty) {
+		const outcome = await applyWithCurrentRecords(context.db, context, (records) => {
+			const local = hasUnsyncedSharedMemoryChanges(context.db);
+			if (local.dirty) return { unsynced: local.count };
+			return applyDirectSnapshot(context, resetRequired, items, records);
+		});
+		if ("unsynced" in outcome) {
 			context.recordAttempt(context.db, context.peerDeviceId, {
 				ok: false,
-				error: `needs_attention:local_unsynced_shared_memory:${dirtyAfterFetch.count}`,
+				error: `needs_attention:local_unsynced_shared_memory:${outcome.unsynced}`,
 				failureCategory: "other",
 				capabilities: peer.capabilities,
 			});
-			return resetBlockedResult(peer.baseUrl, dirtyAfterFetch.count, resetRequired, "during");
+			return resetBlockedResult(peer.baseUrl, outcome.unsynced, resetRequired, "during");
 		}
-		const bootstrapResult = applyDirectSnapshot(context, resetRequired, items);
-		if (!bootstrapResult.ok) throw new Error("bootstrap apply failed");
+		if (!outcome.ok) throw new Error("bootstrap apply failed");
 		recordPeerSuccess(context.db, context.peerDeviceId, peer.baseUrl);
 		context.recordAttempt(context.db, context.peerDeviceId, {
 			ok: true,
-			opsIn: bootstrapResult.applied,
+			opsIn: outcome.applied,
 			opsOut: 0,
 			capabilities: peer.capabilities,
 		});
 		return {
 			ok: true,
 			address: peer.baseUrl,
-			opsIn: bootstrapResult.applied,
+			opsIn: outcome.applied,
 			opsOut: 0,
 			addressErrors: [],
 		};

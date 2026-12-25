@@ -390,6 +390,35 @@ export function applyProjectSpaceRemovals(
 }
 
 /**
+ * Whether a Space holds a memory this device wrote for a Project whose record changed, while the
+ * refile notice hasn't been applied. The memory may be about to leave, so nothing may replace the
+ * Space's rows before the next pass applies the notice.
+ */
+export function awaitsRefile(
+	db: Database,
+	scopeId: string,
+	config: CoordinatorSyncConfig = readCoordinatorSyncConfig(),
+): boolean {
+	const rules = loadProjectSpaceRules(db, config);
+	if (!rules) return false;
+	const pending = db.prepare(
+		`SELECT m.id, m.origin_device_id FROM memory_items m LEFT JOIN sessions s ON s.id = m.session_id
+		 WHERE m.scope_id = ? AND m.active = 1
+			AND COALESCE(NULLIF(TRIM(m.project), ''), s.project) IN (
+				SELECT project_name FROM project_space_refiles
+				WHERE coordinator_id = ? AND group_id = ? AND applied_at IS NULL)`,
+	);
+	return configuredAuthorities(config).some(({ coordinatorId, groupId }) =>
+		(
+			pending.all(scopeId, coordinatorId, groupId) as Array<{
+				id: number;
+				origin_device_id: string | null;
+			}>
+		).some((row) => isOwnCopy(db, rules, row.id, row.origin_device_id)),
+	);
+}
+
+/**
  * The groups whose last refresh read every page. Stale records may still name a Space a Project
  * left, which would settle its notice without applying it.
  */
