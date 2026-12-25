@@ -20,20 +20,8 @@ export default defineConfig({
 		name: "d1-statement-capture",
 		root: core,
 		include: ["src/coordinator-*.test.ts", "src/linked-legacy-*.test.ts", "src/owner-*.test.ts"],
-		// These tests run statements as they were before their read-set ports, to compare
-		// answers. The coordinator no longer runs those statements, so they are not checked.
 		exclude: [
 			...configDefaults.exclude,
-			"src/coordinator-device-self-bind-equivalence.test.ts",
-			"src/coordinator-account-change-equivalence.test.ts",
-			"src/coordinator-owner-negative-equivalence.test.ts",
-			"src/coordinator-owner-producer-equivalence.test.ts",
-			"src/coordinator-recipient-owner-equivalence.test.ts",
-			"src/coordinator-auth-controller-equivalence.test.ts",
-			"src/coordinator-device-ownership-evidence-equivalence.test.ts",
-			"src/coordinator-legacy-owner-resolution-commit-equivalence.test.ts",
-			"src/coordinator-account-historical-revoke-equivalence.test.ts",
-			"src/coordinator-legacy-completion-owner-proof-equivalence.test.ts",
 			// Sync without a coordinator runs only a device's own store SQL, never coordinator SQL.
 			"src/coordinator-free-lane.test.ts",
 			"src/coordinator-free-outbound.test.ts",
