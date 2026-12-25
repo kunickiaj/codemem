@@ -4,12 +4,12 @@
 
 ## [0.52.0] - 2026-12-24
 
-0.52 introduces **Learning**, an experimental way to teach codemem which guidance to use in future sessions. It’s off by default. You can also correct a passage in **Feed** and review which devices receive each Project’s memories.
+Codemem 0.52 introduces **Learning**, lets you correct individual passages in memories and shows you who receives each Project’s memories. It also speeds up the first lookup on large stores and improves search in Chinese, Japanese and Korean.
 
 ### BREAKING changes
 
 - **Back up each device database before upgrading.** First startup upgrades the database to step 37. Older clients can’t safely use it. A memory export leaves out pairings and pending changes.
-- **Upgrade both ends of every sync connection.** Direct and relayed transfers now require encrypted peer sync. Keep your pairings. If a peer has only an `https://` address, use its direct `http://` listener address or a relay. Codemem authenticates and encrypts the connection before exchanging memories. Keep HTTPS for the coordinator. `sync_allow_legacy_plaintext` no longer enables legacy connections.
+- **Upgrade both ends of every sync connection.** Codemem no longer supports unencrypted sync or legacy HTTPS peer connections, even with `sync_allow_legacy_plaintext`. Keep your pairings. If a peer has only an `https://` address, use its direct `http://` listener address or a relay. Codemem authenticates and encrypts the connection before exchanging memories. Keep HTTPS for the coordinator.
 - **Check the device and Space before revoking access.** Once the coordinator records the revocation, you can’t re-add that device to that Space in 0.52.
 - The `codemem sync migration` commands are gone. Update scripts that use them. With a coordinator, each Project’s record now determines its Space.
 
@@ -43,35 +43,46 @@ Stop the clients and keep the upgraded database separately. Restore the pre-upgr
 
 #### Learning (experimental, opt-in)
 
-Open **Learning** in the local Viewer to try **Adaptive learning**. When codemem proposes a lesson, compare it with the original passage, correct it or narrow where it applies before you approve it. For example, you can keep a convention specific to one repository instead of treating it as a personal preference everywhere.
+Adaptive learning is off by default. Turn it on in **Learning** in the local Viewer to review proposed lessons alongside the memories they came from. You can correct a lesson or narrow where it applies before approving it. For example, you can keep a convention specific to one repository instead of treating it as a personal preference everywhere.
 
 - **Background comparisons** can send pairs of new observations from the same repository to your configured provider with your permission. Only observations created after you opt in qualify.
 - **Automatic corrections** require separate approval. If a repository’s `.nvmrc` now pins a different Node.js version, OpenCode 2 can use the verified version in recalled guidance without editing the stored memory.
 - **Interactive training** is optional. In OpenCode Desktop or the OpenCode 2 terminal, review recalled memories on demand or choose **Active** for selected turns and **Intensive** for every eligible turn. Ratings stay on your device, even for shared memories.
 
-#### Editing, sharing and search
+#### Correct a passage in Feed
 
-- **Correct a passage in Feed.** Select text, compare the replacement with the original and review who could receive a shared edit before saving.
-- **Review what each device receives.** Open **Sharing → Spaces** to see devices and shared memories by Project. **Split Projects** shows where memories span Spaces. **Choose Space** and `codemem coordinator project set` require a fresh preview if recipients change, even when the count stays the same.
-- **Find more Chinese, Japanese and Korean text.** Search can match parts of words when an exact token doesn’t match.
+When one sentence in a memory is wrong, select it and compare the replacement with the original before saving. For shared memories, **Feed** shows who could receive the edit and checks again when you save. Forgetting or redacting the memory clears its correction history on this device.
 
-### Changed
+#### See who receives each Project’s memories
 
-- OpenCode’s automatic memory budget increases from 800 to about 1,200 tokens per injection. Set `CODEMEM_INJECT_TOKEN_BUDGET=800` to keep the previous limit.
-- The Space previously labeled **Local only** now appears as **Paired devices** without a coordinator or **This device only** with one. The new label describes who can receive shared memories. It doesn’t change access.
-- One Viewer can serve OpenCode sessions in different checkouts. Each session uses its own checkout for learning reviews and corrections.
+Open **Sharing → Spaces** to see the devices in each Space and how many shared memories it holds for each Project. **Split Projects** flags Projects whose memories are spread across Spaces.
+
+With a coordinator, an admin can choose one Space and approve Git remotes for each Project. **Choose Space** previews who gains or loses access. If one device replaces another before you confirm, codemem asks for a fresh preview even though the count is unchanged. The CLI offers the same review through `codemem coordinator project`.
+
+The Space previously labeled **Local only** now appears as **Paired devices** without a coordinator or **This device only** with one. The label describes who can receive shared memories. It doesn’t change access.
+
+#### Faster lookups and better multilingual search
+
+On a 13 GB store, the first lookup after an idle period took 3–4 seconds, down from 17–19 seconds. Viewer database setup on that store dropped from 11.6 seconds to under 2. Downloaded embedding models now load offline.
+
+Search can match parts of Chinese, Japanese and Korean words when an exact token doesn’t match. It also finds Katakana words that contain a long-vowel mark.
+
+#### OpenCode across multiple checkouts
+
+On macOS and Linux, one local Viewer can serve OpenCode 2 sessions in different Git checkouts. Each session uses its own checkout for reviews and corrections. Desktop and the terminal show **Looking up memories…** when recall takes more than a second.
+
+OpenCode’s default memory budget increases from 800 to about 1,200 tokens per automatic injection. Set `CODEMEM_INJECT_TOKEN_BUDGET=800` to keep the previous limit.
 
 ### Fixed
 
 - **Forget** saves the deletion and its sync record together. Retrying a confirmed deletion preserves its original timestamp. Codemem no longer reuses removed memory numbers, so delayed requests can’t delete newer memories with those numbers.
 - Sync leaves private text out of Team snapshots and stops sending prepared responses when it detects that a device has lost access to the Space.
-- On a 13 GB store, the first lookup after an idle period took 3–4 seconds, down from 17–19 seconds. Downloaded embedding models now load offline.
 
 ### Thank you
 
-Thanks to first-time contributor [@rockszq](https://github.com/rockszq) for improving search and the folder mapping tests ([#3254](https://github.com/kunickiaj/codemem/pull/3254), [#3453](https://github.com/kunickiaj/codemem/pull/3453)).
+Thanks to **@rockszq** for their first contributions! They improved [search for Chinese, Japanese and Korean text (#3254)](https://github.com/kunickiaj/codemem/pull/3254) and [folder mapping tests (#3453)](https://github.com/kunickiaj/codemem/pull/3453).
 
-[Full changelog from 0.51.0 to 0.52.0](https://github.com/kunickiaj/codemem/compare/v0.51.0...v0.52.0)
+**[Full changelog: 0.51.0 → 0.52.0](https://github.com/kunickiaj/codemem/compare/v0.51.0...v0.52.0)**
 
 <details>
 <summary>0.52 prerelease archive (rc.1–rc.5)</summary>
