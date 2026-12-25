@@ -835,12 +835,12 @@ describe.each(RESERVED_IDS)(
 
 describe("how long a records confirmation decides sends", () => {
 	/** Moves the last successful refresh back in time, as if no refresh ran since. */
-	function confirmedMinutesAgo(minutes: number) {
+	function confirmedMinutesAgo(minutes: number, groupId = AUTHORITY.groupId) {
 		const at = new Date(Date.now() - minutes * 60_000).toISOString();
 		db.prepare(
 			`UPDATE project_space_cache_state SET last_success_at = ?, last_attempt_at = ?
 			 WHERE coordinator_id = ? AND group_id = ?`,
-		).run(at, at, AUTHORITY.coordinatorId, AUTHORITY.groupId);
+		).run(at, at, AUTHORITY.coordinatorId, groupId);
 	}
 
 	it("sends under a confirmation within three sync intervals and holds the copy after them", async () => {
@@ -867,6 +867,41 @@ describe("how long a records confirmation decides sends", () => {
 		confirmedMinutesAgo(25);
 		expect(sendable([op])).toEqual(["key:slow-interval"]);
 		confirmedMinutesAgo(31);
+		expect(sendable([op])).toEqual([]);
+	});
+
+	it("holds sends if the clock moves behind the confirmation window", async () => {
+		const op = memory("key:future-confirmation", { project: "garden", origin: AUTHOR });
+		await recordProjects(RECORDS);
+		expect(sendable([op])).toEqual([op.entity_id]);
+
+		confirmedMinutesAgo(-7);
+
+		const held: string[] = [];
+		expect(sendable([op], held)).toEqual([]);
+		expect(held).toEqual([op.op_id]);
+	});
+
+	it("holds sends until every configured group has a recent confirmation", async () => {
+		const op = memory("key:multiple-groups", { project: "garden", origin: AUTHOR });
+		const otherGroup = "group-2";
+		useConfig({
+			sync_coordinator_url: COORDINATOR,
+			sync_coordinator_groups: [GROUP, otherGroup],
+		});
+		await recordProjects(RECORDS);
+		const held: string[] = [];
+		expect(sendable([op], held)).toEqual([]);
+		expect(held).toEqual([op.op_id]);
+
+		await confirmTestProjectSpaces(db, {
+			coordinatorUrl: COORDINATOR,
+			groupId: otherGroup,
+			records: {},
+		});
+		expect(sendable([op])).toEqual([op.entity_id]);
+
+		confirmedMinutesAgo(7, otherGroup);
 		expect(sendable([op])).toEqual([]);
 	});
 
