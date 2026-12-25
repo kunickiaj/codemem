@@ -306,6 +306,49 @@ describe("reassign_scope replication", () => {
 	});
 });
 
+it.each([
+	["no stored creator", null, "owner", "owner"],
+	["a different stored creator", "another-fixture", "owner", "owner"],
+	["a different operation writer", "owner", "another-fixture", "owner"],
+	["no clock writer", "owner", "owner", ""],
+] as const)("refuses a default-Space retraction with %s", (_case, origin, device, clockDevice) => {
+	const sender = new Database(":memory:");
+	const receiver = new Database(":memory:");
+	try {
+		initTestSchema(sender);
+		const sourceId = insertMemory(sender, DEFAULT_SYNC_SCOPE_ID, "owner");
+		recordScopeReassignment(sender, {
+			operationId: "share_default",
+			memoryId: sourceId,
+			oldScopeId: DEFAULT_SYNC_SCOPE_ID,
+			newScopeId: "managed",
+			deviceId: "owner",
+			createdAt: now,
+		});
+		const old = ops(sender).find((op) => parseReassignScopePayload(op).side === "old");
+		if (!old) throw new Error("missing fixture move");
+		const op = { ...old, device_id: device, clock_device_id: clockDevice };
+		initTestSchema(receiver);
+		insertMemory(receiver, null, origin);
+
+		const result = applyReplicationOps(receiver, [op], "receiver");
+
+		expect(result).toMatchObject({
+			applied: 0,
+			errors: [`op ${op.op_id}: reassign_origin_mismatch`],
+		});
+		expect(receiver.prepare("SELECT active, scope_id, rev FROM memory_items").get()).toEqual({
+			active: 1,
+			scope_id: null,
+			rev: 2,
+		});
+		expect(receiver.prepare("SELECT op_id FROM replication_ops").all()).toEqual([]);
+	} finally {
+		sender.close();
+		receiver.close();
+	}
+});
+
 /** A shared memory written before sync setup, so its origin is "local". */
 function insertPreSyncMemory(
 	db: InstanceType<typeof Database>,
