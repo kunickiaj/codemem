@@ -806,24 +806,6 @@ export interface ApiClaimLegacyDeviceResponse {
 	updated: number;
 }
 
-/** POST /api/sync/invites/create — request. */
-export interface ApiCreateInviteRequest {
-	group_id: string;
-	coordinator_url?: string | null;
-	policy?: "auto_admit" | "approval_required";
-	ttl_hours?: number;
-}
-
-/** POST /api/sync/invites/create — response. */
-export interface ApiCreateInviteResponse {
-	group_id: string;
-	encoded: string;
-	link: string;
-	payload: Record<string, unknown>;
-	warnings?: string[];
-	mode?: "local" | "remote";
-}
-
 export interface ApiProjectInviteRequest {
 	teammate_name: string;
 	project_ids: string[];
