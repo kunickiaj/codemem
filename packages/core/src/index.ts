@@ -877,6 +877,16 @@ export {
 	LEGACY_TEAM_SETUP_ERROR_REASONS,
 	legacyTeamSetupApiErrorCode,
 } from "./legacy-team-setup-errors.js";
+export type {
+	LocalCopyRemovalPreparation,
+	LocalCopyRemovalRefusal,
+	LocalCopyRemovalResult,
+} from "./local-copy-removal.js";
+export {
+	canRemoveLocalCopy,
+	prepareLocalCopyRemoval,
+	removeLocalCopy,
+} from "./local-copy-removal.js";
 export {
 	assertLocalIdentityCurrent,
 	LocalIdentitySupersededError,
