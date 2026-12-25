@@ -522,14 +522,29 @@ function snapshotPayloadScopeId(
 	return normalizeBootstrapScopeId(payload.scope_id);
 }
 
-function validateSnapshotScopes(
+/**
+ * The payload of an item this version can apply. Leaving out an item it can't read would still
+ * move the read position past it, so the memory would be lost without a trace.
+ */
+function requireReadableItem(item: SyncMemorySnapshotItem): Record<string, unknown> {
+	// The peer sent this, so any field can be missing or have another type.
+	const received = (item ?? {}) as Partial<Record<keyof SyncMemorySnapshotItem, unknown>>;
+	const { entity_id: key, op_type: type, payload_json: json } = received;
+	const known = type === "upsert" || type === "delete";
+	const payload = typeof json === "string" ? parseSnapshotPayload(item) : null;
+	if (!payload || !known || typeof key !== "string" || !key.trim())
+		throw new Error("snapshot_item_invalid");
+	return payload;
+}
+
+/** Checks every item before anything is written, so a snapshot is applied as a whole or not at all. */
+function validateSnapshotItems(
 	items: SyncMemorySnapshotItem[],
 	bootstrapScopeId: string | null,
 ): void {
 	if (bootstrapScopeId === DEFAULT_SYNC_SCOPE_ID) throw new Error("scope_mismatch");
 	for (const item of items) {
-		const payload = parseSnapshotPayload(item);
-		if (!payload) continue;
+		const payload = requireReadableItem(item);
 		const payloadScopeId = normalizeBootstrapScopeId(payload.scope_id);
 		if (!bootstrapScopeId) throw new Error("scope_mismatch");
 		if (payloadScopeId && payloadScopeId !== bootstrapScopeId) {
@@ -1398,7 +1413,7 @@ export function applyBootstrapSnapshot(
 	// the peer emitted before they ran scanner-aware versions.
 	const activeScanner = scanner ?? new SecretScanner();
 	const bootstrapScopeId = normalizeBootstrapScopeId(resetInfo.scope_id);
-	validateSnapshotScopes(items, bootstrapScopeId);
+	validateSnapshotItems(items, bootstrapScopeId);
 
 	db.transaction(() => {
 		const refused = snapshotRefusal(db, bootstrapScopeId, options);
@@ -1555,7 +1570,7 @@ export function mergeBootstrapSnapshot(
 	const result = newBootstrapResult();
 	const activeScanner = scanner ?? new SecretScanner();
 	const bootstrapScopeId = normalizeBootstrapScopeId(resetInfo.scope_id);
-	validateSnapshotScopes(items, bootstrapScopeId);
+	validateSnapshotItems(items, bootstrapScopeId);
 	const mergeScopePredicate = bootstrapScopeId
 		? eq(schema.memoryItems.scope_id, bootstrapScopeId)
 		: or(
@@ -1584,7 +1599,6 @@ export function mergeBootstrapSnapshot(
 		// A merge puts items in one at a time, so a repeated item replaces the one before it.
 		if (refusesUnclearPlacement(target, eligible, new Set())) return;
 		for (const item of eligible) {
-			if (!parseSnapshotPayload(item)) continue;
 			const moved = applyRedirectedSnapshotItem(target, item);
 			if (typeof moved === "number") {
 				embeddableApplied += moved;
