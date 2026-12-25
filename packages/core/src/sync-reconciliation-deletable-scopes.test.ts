@@ -85,9 +85,7 @@ afterEach(() => {
 describe("reconcileStalePeerReceivedRows with onlyDeletableScopes", () => {
 	it("deletes the same rows as a full pass over the peer", () => {
 		const rows = seedMixedStore();
-		const expected = [...rows.revoked, ...rows.defaultScope, ...rows.unscoped].sort(
-			(left, right) => left - right,
-		);
+		const expected = [...rows.revoked, ...rows.defaultScope];
 
 		// Run the full pass inside a savepoint and undo it, so both passes see the same rows.
 		db.exec("SAVEPOINT full_pass");
@@ -102,7 +100,12 @@ describe("reconcileStalePeerReceivedRows with onlyDeletableScopes", () => {
 		expect(full.deleted_memory_ids).toEqual(expected);
 		expect(narrowed.deleted_memory_ids).toEqual(expected);
 		expect(narrowed.checked).toBe(expected.length);
-		expect(remainingIds()).toEqual([...rows.authorized, ...rows.otherPeerRevoked]);
+		// The unscoped row has no visibility that marks it private, so it waits for the legacy review.
+		expect(remainingIds()).toEqual([
+			...rows.authorized,
+			...rows.unscoped,
+			...rows.otherPeerRevoked,
+		]);
 	});
 
 	it("reads no rows for a peer whose scopes are all authorized", () => {

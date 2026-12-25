@@ -9,11 +9,13 @@
  */
 
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { and, desc, eq, gt, isNotNull, isNull, like, notInArray, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { Database } from "./db.js";
 import { fromJson, fromJsonStrict, toJson, toJsonNullable } from "./db.js";
 import { accountCaptureWrite } from "./learning-capture.js";
+import { belongsInLegacyReview, type LegacyReviewRow } from "./legacy-memory-scope.js";
 import {
 	hasCurrentLegacyAdmission,
 	type LegacySourceAdmission,
@@ -33,7 +35,14 @@ import {
 } from "./legacy-source-receipt.js";
 import { claimLocalOrigin, keepImportMarker } from "./local-origin-claim.js";
 import { chunkCopyLookups, copyScopeKey, duplicatedCopyKeys } from "./memory-copy-lookups.js";
-import { memoryWrittenHere, recordOpCopy } from "./memory-copy-provenance.js";
+import {
+	copyRemovedHere,
+	endCopyRemovedHere,
+	memoryWrittenHere,
+	recordOpCopy,
+	removedHereIdsSql,
+	removedHereSql,
+} from "./memory-copy-provenance.js";
 import {
 	hasMatchingLocalCreation,
 	hasRecordedLocalCreation,
@@ -41,6 +50,15 @@ import {
 	verifiedMemoryCreator,
 } from "./memory-creation-provenance.js";
 import { type LocalCreationContext, localCreationSourceIds } from "./memory-local-capture.js";
+import {
+	allAreCreator,
+	copyWithPlacementId,
+	namedPlacementId,
+	placementField,
+	storedPlacementId,
+	storePlacementId,
+	withNewPlacement,
+} from "./memory-placement.js";
 import { retirementAllowsSnapshot } from "./memory-retirement-snapshot-guard.js";
 import {
 	assertMemoryScopeNotRetired,
@@ -82,7 +100,10 @@ import { requestReplicationBackfillRecheck } from "./replication-backfill-state.
 import { nextOwnOpStamp, withOwnOpWriteLock } from "./replication-op-stamp.js";
 import * as schema from "./schema.js";
 import { tableExists } from "./schema-lookups.js";
-import { isScopeDeviceAdmissionRefused } from "./scope-device-admission.js";
+import {
+	isRefusedApartFromTeamRemoval,
+	isScopeDeviceAdmissionRefused,
+} from "./scope-device-admission.js";
 import {
 	getCachedScopeAuthorization,
 	getEffectiveCachedScopeAuthorization,
@@ -105,7 +126,7 @@ import {
 	recordSyncTransferReceipts,
 	type SyncTransferObservationSource,
 } from "./sync-transfer-activity.js";
-import { syncVisibilityAllowed } from "./sync-visibility.js";
+import { storedSyncVisibilityAllowed, syncVisibilityAllowed } from "./sync-visibility.js";
 import { deriveTags } from "./tags.js";
 import {
 	hasTransitionedGroup,
@@ -285,6 +306,8 @@ interface AccessCleanupPayload {
 	cleanup_scope_id: string | null;
 	reason: string | null;
 	target_peer_device_id: string | null;
+	/** The placement the notice ends, when that had an ID (memory-placement.ts). */
+	placement_id: string | null;
 }
 
 export interface ReassignScopePayload {
@@ -341,6 +364,7 @@ export function parseAccessCleanupPayload(op: ReplicationOp): AccessCleanupPaylo
 		cleanup_scope_id: cleanText(payload?.cleanup_scope_id ?? payload?.scope_id),
 		reason: cleanText(payload?.reason),
 		target_peer_device_id: cleanText(payload?.target_peer_device_id),
+		placement_id: namedPlacementId(payload),
 	};
 }
 
@@ -349,7 +373,8 @@ export function parseAccessCleanupPayload(op: ReplicationOp): AccessCleanupPaylo
  * the destination scope gets the move itself. Any other peer gets a cleanup
  * notice addressed to it, under its own op id, that removes its copy without
  * naming the destination. The sender of such a move always created the memory,
- * so the peer accepts the notice by the same rule. Other moves are unchanged.
+ * so the peer accepts the notice by the same rule. It names the placement the
+ * move ended, which the old side records. Other moves are unchanged.
  */
 function outboundOldSideMove(
 	db: Database,
@@ -374,6 +399,7 @@ function outboundOldSideMove(
 			cleanup_scope_id: DEFAULT_SYNC_SCOPE_ID,
 			reason: "scope_reassignment",
 			target_peer_device_id: peerId,
+			...placementField(namedPlacementId(parsePayload(op.payload_json))),
 		}),
 	};
 }
@@ -1327,6 +1353,22 @@ function stampReassignmentReceipt(
 	metadata[LEGACY_SOURCE_RECEIPT_FIELD] = proof;
 }
 
+/** Files a reassigned copy in its new Space. Returns the ID of the placement that ends, if any. */
+function moveReassignedCopy(
+	db: Database,
+	{ memoryId, deviceId, claimLocalOrigin: claims }: RecordScopeReassignmentInput,
+	changes: { scope_id: string; rev: number; updated_at: string; metadata_json: string },
+): string | null {
+	return withNewPlacement(db, { memoryId, deviceId }, () => {
+		if (claims) claimLocalOrigin(db, memoryId, deviceId);
+		drizzle(db, { schema })
+			.update(schema.memoryItems)
+			.set(changes)
+			.where(eq(schema.memoryItems.id, memoryId))
+			.run();
+	});
+}
+
 export function recordScopeReassignment(
 	db: Database,
 	opts: RecordScopeReassignmentInput,
@@ -1384,16 +1426,16 @@ export function recordScopeReassignment(
 	const write = db.transaction(() => {
 		const metadata = reassignedMetadata(existing.metadata_json, reassignment);
 		stampReassignmentReceipt(db, metadata, memoryId, reassignment, opts.legacySourceReceipt);
-		if (opts.claimLocalOrigin) claimLocalOrigin(db, opts.memoryId, deviceId);
-		d.update(schema.memoryItems)
-			.set({
+		const ended = moveReassignedCopy(
+			db,
+			{ ...opts, deviceId },
+			{
 				scope_id: newScopeId,
 				rev: revision,
 				updated_at: createdAt,
 				metadata_json: toJson(metadata),
-			})
-			.where(eq(schema.memoryItems.id, opts.memoryId))
-			.run();
+			},
+		);
 		const updated = d
 			.select()
 			.from(schema.memoryItems)
@@ -1412,7 +1454,7 @@ export function recordScopeReassignment(
 			scope_id: newScopeId,
 		};
 		for (const [opId, payload, scopeId] of [
-			[oldOpId, { ...common, side: "old" }, oldScopeId],
+			[oldOpId, { ...common, side: "old", ...placementField(ended) }, oldScopeId],
 			[newOpId, newSide, newScopeId],
 		] as const) {
 			insert.run(
@@ -1519,6 +1561,7 @@ export function recordAccessCleanupOp(
 		createdAt?: string;
 		targetPeerDeviceId?: string | null;
 		reason?: string | null;
+		placementId?: string | null;
 		opId?: string;
 	},
 ): string {
@@ -1531,6 +1574,7 @@ export function recordAccessCleanupOp(
 		...(cleanText(opts.targetPeerDeviceId)
 			? { target_peer_device_id: cleanText(opts.targetPeerDeviceId) }
 			: {}),
+		...placementField(opts.placementId ?? null),
 	};
 	withOwnOpWriteLock(db, () =>
 		d
@@ -1761,8 +1805,12 @@ type SnapshotRow = { memory: MemoryItemRow; sessionProject: string | null };
 const snapshotRowMemory = (row: SnapshotRow): MemoryItemRow => row.memory;
 
 /** A snapshot upsert names the session project, so receivers file it under the right Project. */
-function snapshotUpsertPayload(payload: MemoryPayload, row: SnapshotRow): Record<string, unknown> {
-	return { ...payload, project: row.sessionProject ?? null };
+function snapshotUpsertPayload(
+	db: Database,
+	payload: MemoryPayload,
+	row: SnapshotRow,
+): Record<string, unknown> {
+	return { ...payload, project: row.sessionProject ?? null, ...sentPlacement(db, row.memory) };
 }
 
 /**
@@ -1842,7 +1890,7 @@ function snapshotItemForPeer(
 						clock,
 						projectMoveEvidence: options.projectMoveEvidence,
 					})
-				: snapshotUpsertPayload(payload, row),
+				: snapshotUpsertPayload(db, payload, row),
 		),
 		clock_rev: clock[0],
 		clock_updated_at: clock[1],
@@ -2266,6 +2314,8 @@ export function hasUnsyncedSharedMemoryChanges(db: Database, limit = 25): SyncDi
 	//  - explicit 'shared', 'shared:default', 'shared:legacy' → sync-eligible
 	//  - NULL/empty visibility with non-private content → sync-eligible (legacy default)
 	//  - explicit 'private' or 'personal:*' → not sync-eligible
+	//
+	// A copy removed from this device only never gets an op, so it isn't waiting for one.
 	const stmt = db.prepare(`
 		SELECT count(*) as n FROM (
 			SELECT 1 FROM memory_items m
@@ -2279,6 +2329,7 @@ export function hasUnsyncedSharedMemoryChanges(db: Database, limit = 25): SyncDi
 				  AND r.op_type = CASE WHEN m.deleted_at IS NOT NULL OR m.active = 0 THEN 'delete' ELSE 'upsert' END
 				  AND r.clock_rev = COALESCE(m.rev, 0)
 			  )
+			  AND NOT ${removedHereSql(db, "m")}
 			LIMIT ?
 		)
 	`);
@@ -3457,7 +3508,15 @@ function outboundDecision(
 		storedCopyRefusal(db, readable, peerDeviceId, page.duplicated, page.projectSpaces) ??
 		coordinatorFreeCopyRefusal(db, page, copy.row);
 	if (refusal) return { refusal };
-	return { op: { ...op, payload_json: toJson(currentOpPayload(op, payload, copy)) } };
+	const content = { ...currentOpPayload(op, payload, copy), ...sentPlacement(db, copy.row) };
+	return { op: { ...op, payload_json: toJson(content) } };
+}
+
+/** The placement a copy goes out with. Only the memory's creator names one. */
+function sentPlacement(db: Database, copy: Pick<MemoryItemRow, "id" | "import_key">) {
+	const id = storedPlacementId(db, copy.id);
+	if (!id || !allAreCreator(db, copy.import_key ?? "", [localReplicationDeviceId(db)])) return {};
+	return placementField(id);
 }
 
 function outboundReceiptDecision(
@@ -4087,7 +4146,8 @@ export interface ReconcileStalePeerReceivedRowsOptions extends LocalCreationCont
 	peerDeviceId?: string | null;
 	/**
 	 * With a peer: read only its rows in scopes cleanup can delete from. The deletions are
-	 * the same; `checked`, `retained` and `ambiguous` then leave out its authorized scopes.
+	 * the same; `checked`, `retained` and `ambiguous` then leave out its authorized scopes
+	 * and the copies kept for the legacy review. A copy there without an import key is reported.
 	 */
 	onlyDeletableScopes?: boolean;
 	/** These scopes have their own write admission and must be handled separately. */
@@ -4150,14 +4210,14 @@ function clearRefsBeforeMemoryDeletion(db: Database, memoryId: number): void {
 	clearMemoryRefs(db, memoryId);
 }
 
-interface StalePeerReceivedRow {
+interface StalePeerReceivedRow extends LegacyReviewRow {
 	id: number;
 	import_key: string | null;
 	origin_device_id: string | null;
-	scope_id: string | null;
 }
 
-const STALE_PEER_ROW_COLUMNS = "id, import_key, origin_device_id, scope_id";
+const STALE_PEER_ROW_COLUMNS =
+	"id, import_key, origin_device_id, scope_id, visibility, workspace_kind, workspace_id";
 
 function stalePeerReceivedRows(
 	db: Database,
@@ -4176,6 +4236,69 @@ function stalePeerReceivedRows(
 		.prepare(`SELECT ${STALE_PEER_ROW_COLUMNS} FROM memory_items
 		WHERE origin_device_id = ? AND active = 1 ORDER BY id LIMIT ?`)
 		.all(peerDeviceId, maxRows) as StalePeerReceivedRow[];
+}
+
+/**
+ * The scope that decides whether cleanup may delete a row. A copy without a scope that waits for
+ * the legacy review is decided as if the scope backfill had already filed it there, so it makes
+ * no difference which of the two reaches the copy first.
+ */
+function cleanupScopeId(row: StalePeerReceivedRow): string {
+	if (belongsInLegacyReview(row)) return LEGACY_SHARED_REVIEW_SCOPE_ID;
+	return cleanText(row.scope_id) ?? DEFAULT_SYNC_SCOPE_ID;
+}
+
+interface CleanupAuthorization extends CachedScopeAuthorizationResult {
+	/** The scope is refused, but only because this device's person was removed from a Team. */
+	onlyTeamRemovalRefuses: boolean;
+}
+
+/**
+ * This device's access to a scope, exactly as admission decides it, and whether a Team removal is
+ * the only rule that refuses it. Ask about the scope, not about each copy in it.
+ */
+function cleanupAuthorization(
+	db: Database,
+	input: { deviceId: string; scopeId: string },
+): CleanupAuthorization {
+	const access = getCachedScopeAuthorization(db, input);
+	const onlyTeamRemovalRefuses =
+		access.state === "policy_denied" && !isRefusedApartFromTeamRemoval(db, input);
+	return { ...access, onlyTeamRemovalRefuses };
+}
+
+/**
+ * Whether cleanup keeps a received copy because it is still shared and only waits in the legacy
+ * review. The review is a list on this device, so having no membership in it doesn't show that
+ * access was withdrawn. Neither does a Team removal alone, because a Team's Project in the list
+ * doesn't show that the Team shared any copy there. A recorded membership, any other refusal of
+ * this device, or a review scope that is inactive or managed elsewhere still decides. Keeping a
+ * copy grants no access to anyone.
+ */
+function isKeptForLegacyReview(
+	row: StalePeerReceivedRow,
+	{ membership, scope, state, onlyTeamRemovalRefuses }: CleanupAuthorization,
+): boolean {
+	if (membership || (state !== "not_authorized" && !onlyTeamRemovalRefuses)) return false;
+	if (scope && (scope.status !== "active" || scope.authority_type !== "local")) return false;
+	// Without its scope the rule goes by visibility, which tells a private copy from a shared one.
+	return belongsInLegacyReview(row) && belongsInLegacyReview({ ...row, scope_id: null });
+}
+
+/**
+ * Leaves out copies kept for the legacy review, so they don't use up a pass's row limit. One
+ * without an import key goes through, because cleanup reports it instead of counting it as kept.
+ */
+function withoutLegacyReviewCopies(
+	db: Database,
+	localDeviceId: string,
+	rows: StalePeerReceivedRow[],
+): StalePeerReceivedRow[] {
+	const review = cleanupAuthorization(db, {
+		deviceId: localDeviceId,
+		scopeId: LEGACY_SHARED_REVIEW_SCOPE_ID,
+	});
+	return rows.filter((row) => !cleanText(row.import_key) || !isKeptForLegacyReview(row, review));
 }
 
 /** A scope whose received rows cleanup can delete: none, the default, or one not authorized. */
@@ -4203,11 +4326,49 @@ function stalePeerRowsOutsideAuthorizedScopes(
 		.all(context.peerDeviceId) as Array<string | null>;
 	const inScope = db.prepare(`SELECT ${STALE_PEER_ROW_COLUMNS} FROM memory_items
 		WHERE origin_device_id = ? AND active = 1 AND scope_id IS ? ORDER BY id`);
-	const rows = scopes
+	const outside = scopes
 		.filter((scopeId) => scopeMayHoldStaleRows(db, context.localDeviceId, scopeId))
 		.flatMap((scopeId) => inScope.all(context.peerDeviceId, scopeId) as StalePeerReceivedRow[])
 		.sort((left, right) => left.id - right.id);
+	const rows = withoutLegacyReviewCopies(db, context.localDeviceId, outside);
 	return maxRows < 0 ? rows : rows.slice(0, maxRows);
+}
+
+/**
+ * The scope whose access decides whether cleanup keeps a removed copy, which is the review for an
+ * unsorted one. A copy that cleanup reports before it checks access keeps its missing scope.
+ */
+function removedCopyScopeId(db: Database, row: StalePeerReceivedRow): string | null {
+	const importKey = cleanText(row.import_key);
+	const origin = cleanText(row.origin_device_id);
+	if (cleanText(row.scope_id) || !importKey || !origin || origin === "local") return row.scope_id;
+	return hasRecordedLocalCreation(db, importKey) ? row.scope_id : cleanupScopeId(row);
+}
+
+/**
+ * Copies removed from this device only that cleanup has to delete or report. They are inactive,
+ * so the queries for active rows miss them, but losing access has to delete them too. The ones
+ * cleanup would keep are left out, so they never use up a pass's row limit.
+ */
+function staleRowsRemovedHere(
+	db: Database,
+	{ localDeviceId, peerDeviceId }: { localDeviceId: string; peerDeviceId: string | null },
+): StalePeerReceivedRow[] {
+	const removed = db
+		.prepare(`SELECT ${STALE_PEER_ROW_COLUMNS} FROM memory_items
+			WHERE id IN (${removedHereIdsSql(db)}) AND ${removedHereSql(db, "memory_items")}`)
+		.all() as StalePeerReceivedRow[];
+	const rows = removed.filter((row) => !peerDeviceId || row.origin_device_id === peerDeviceId);
+	// Usually none, and then a pass needs no authorization check for them.
+	if (rows.length === 0) return [];
+	const copies = rows.map((row) => ({ row, scopeId: removedCopyScopeId(db, row) }));
+	const scopes = [...new Set(copies.map(({ scopeId }) => scopeId))];
+	const stale = new Set(scopes.filter((scope) => scopeMayHoldStaleRows(db, localDeviceId, scope)));
+	return withoutLegacyReviewCopies(
+		db,
+		localDeviceId,
+		copies.filter(({ scopeId }) => stale.has(scopeId)).map(({ row }) => row),
+	);
 }
 
 function legacyLocalRetentionScope(db: Database, scopeId: string | null): boolean {
@@ -4291,10 +4452,14 @@ function stalePeerCandidateRows(
 	context: { localDeviceId: string; peerDeviceId: string | null; maxRows: number },
 ): StalePeerReceivedRow[] {
 	const { localDeviceId, peerDeviceId, maxRows } = context;
-	const rows =
+	const active =
 		options.onlyDeletableScopes && peerDeviceId
 			? stalePeerRowsOutsideAuthorizedScopes(db, { localDeviceId, peerDeviceId }, maxRows)
 			: stalePeerReceivedRows(db, peerDeviceId, maxRows);
+	const candidates = [...active, ...staleRowsRemovedHere(db, context)].sort(
+		(left, right) => left.id - right.id,
+	);
+	const rows = maxRows < 0 ? candidates : candidates.slice(0, maxRows);
 	const excluded = legacySourceTransportScopes(db, options.excludedScopeIds);
 	if (!excluded?.size) return rows;
 	return rows.filter((row) => !excluded.has(cleanText(row.scope_id) ?? DEFAULT_SYNC_SCOPE_ID));
@@ -4347,12 +4512,12 @@ function reconcileStalePeerReceivedRowsInternal(
 	const creationSources = cleanupCreationSourceIds(db, localDeviceId, options);
 	db.transaction(() => {
 		// Authorization decisions must not survive this synchronous cleanup transaction.
-		const authorizationByScope = new Map<string, CachedScopeAuthorizationResult>();
+		const authorizationByScope = new Map<string, CleanupAuthorization>();
 		for (const row of rows) {
 			const memoryId = Number(row.id);
 			const importKey = cleanText(row.import_key);
 			const originDeviceId = cleanText(row.origin_device_id);
-			const scopeId = cleanText(row.scope_id);
+			const scopeId = cleanupScopeId(row);
 			if (retainOrDiagnoseLocalRow(db, row, localDeviceId, creationSources, result)) continue;
 			if (!originDeviceId) {
 				result.ambiguous.push(
@@ -4361,12 +4526,12 @@ function reconcileStalePeerReceivedRowsInternal(
 						memoryId,
 						originDeviceId,
 						reason: "missing_origin_device",
-						scopeId,
+						scopeId: cleanText(row.scope_id),
 					}),
 				);
 				continue;
 			}
-			if (!scopeId || scopeId === DEFAULT_SYNC_SCOPE_ID) {
+			if (scopeId === DEFAULT_SYNC_SCOPE_ID) {
 				deleteCandidate(memoryId);
 				continue;
 			}
@@ -4377,17 +4542,17 @@ function reconcileStalePeerReceivedRowsInternal(
 						memoryId,
 						originDeviceId,
 						reason: "missing_import_key",
-						scopeId,
+						scopeId: cleanText(row.scope_id),
 					}),
 				);
 				continue;
 			}
 			let auth = authorizationByScope.get(scopeId);
 			if (!auth) {
-				auth = getCachedScopeAuthorization(db, { deviceId: localDeviceId, scopeId });
+				auth = cleanupAuthorization(db, { deviceId: localDeviceId, scopeId });
 				authorizationByScope.set(scopeId, auth);
 			}
-			if (auth.authorized) {
+			if (auth.authorized || isKeptForLegacyReview(row, auth)) {
 				result.retained += 1;
 				continue;
 			}
@@ -4398,7 +4563,7 @@ function reconcileStalePeerReceivedRowsInternal(
 						memoryId,
 						originDeviceId,
 						reason: "authorization_unknown",
-						scopeId,
+						scopeId: cleanText(row.scope_id),
 					}),
 				);
 				continue;
@@ -4414,7 +4579,7 @@ function reconcileStalePeerReceivedRowsInternal(
 						memoryId,
 						originDeviceId,
 						reason: "authorization_unknown",
-						scopeId,
+						scopeId: cleanText(row.scope_id),
 					}),
 				);
 				continue;
@@ -5232,6 +5397,7 @@ export function backfillReplicationOps(db: Database, limit = 200): number {
 					  AND ro.op_type = 'delete'
 					  AND ro.clock_rev = COALESCE(${schema.memoryItems.rev}, 0)
 				)`,
+				sql.raw(`NOT ${removedHereSql(db, "memory_items")}`),
 			),
 		)
 		.orderBy(schema.memoryItems.updated_at)
@@ -5392,14 +5558,16 @@ function rejectUnretiredScopeFailures(
  * count, since it never changes them: protected local copies, copies in a Space the
  * sender may not write, and copies a move retired beside a live one. Neither do
  * copies outside the scope an old-side move leaves, when that scope holds exactly
- * one live copy from the op's author.
+ * one live copy from the op's author. An edit whose copy is already known has one target.
  */
 function opTargetsAmbiguousCopies(
 	db: Database,
 	op: ReplicationOp,
 	localDeviceId: string,
 	options: ApplyReplicationOpsOptions,
+	editedCopyId: number | null,
 ): boolean {
+	if (editedCopyId !== null) return false;
 	if (op.entity_type !== "memory_item" || op.op_type === ACCESS_CLEANUP_OP_TYPE) return false;
 	const copies = Number(
 		db.prepare("SELECT COUNT(*) FROM memory_items WHERE import_key = ?").pluck().get(op.entity_id),
@@ -5654,14 +5822,155 @@ function oldSideMoveCopyId(
 }
 
 /** The copy an old-side move changes: the one it names by scope, or the usual lookup. */
-function oldSideCopyPredicate(
+function oldSideCopyPredicate(db: Database, op: ReplicationOp, target: InboundTarget) {
+	const named = target.move ? null : oldSideMoveCopyId(db, op, target.kept);
+	return named === null ? inboundCopyPredicate(op, target) : eq(schema.memoryItems.id, named);
+}
+
+/** A stored copy as an edit's target, or as the review copy kept beside it. */
+interface EditedMemoryCopy extends StalePeerReceivedRow, CopyActivity {
+	actor_id: string | null;
+	metadata_json: string | null;
+}
+
+/**
+ * The Space copy an author's edit changes when this device also keeps the memory's copy from
+ * before Spaces in its legacy review. That review is a list on this device, so the author's edit
+ * can only mean the copy in the Space it names. Without this, neither copy would get the edit,
+ * and the pull that delivered it would never offer it again.
+ *
+ * Every condition has to hold: these are the memory's only two copies, the Space copy is live and
+ * shared, cleanup would keep the review copy, and the paired sender wrote all three versions.
+ * Null leaves the op to the usual rules. So does a delete, or a move into the Space.
+ */
+function editedSpaceCopyId(
 	db: Database,
 	op: ReplicationOp,
-	move: MoveArrivalPlan | null,
-	kept: readonly number[],
-) {
-	const named = move ? null : oldSideMoveCopyId(db, op, kept);
-	return named === null ? inboundCopyPredicate(op, move, kept) : eq(schema.memoryItems.id, named);
+	options: ApplyReplicationOpsOptions,
+	reviewAccess: () => CleanupAuthorization,
+): number | null {
+	if (op.entity_type !== "memory_item" || op.op_type !== "upsert") return null;
+	const scopeId = cleanText(op.scope_id);
+	if (!scopeId || isLocalOnlyScope(db, scopeId)) return null;
+	const copies = db
+		.prepare(
+			`SELECT ${STALE_PEER_ROW_COLUMNS}, active, deleted_at, actor_id, metadata_json
+			FROM memory_items WHERE import_key = ?`,
+		)
+		.all(op.entity_id) as EditedMemoryCopy[];
+	if (copies.length !== 2) return null;
+	const inSpace = copies.find((copy) => cleanText(copy.scope_id) === scopeId);
+	const inReview = copies.find(
+		(copy) => cleanText(copy.scope_id) === LEGACY_SHARED_REVIEW_SCOPE_ID,
+	);
+	const payload = parsePayload(op.payload_json);
+	if (!inSpace || !inReview || !payload || !editsLiveCopy(op, payload, inSpace)) return null;
+	const author = provenInboundAuthor(db, op, options);
+	if (!author || !agreeOnWriter(author, [payload, inSpace, inReview])) return null;
+	if (!keepsStoredPerson(payload.actor_id, inSpace)) return null;
+	const held = isLiveCopy(inReview) || copyRemovedHere(db, inReview.id);
+	return held && isKeptForLegacyReview(inReview, reviewAccess()) ? inSpace.id : null;
+}
+
+function isLiveCopy({ active, deleted_at }: CopyActivity): boolean {
+	return active === 1 && deleted_at === null;
+}
+
+/** Whether an update changes this live, shared copy where it is, and keeps it live and shared. */
+function editsLiveCopy(
+	op: ReplicationOp,
+	payload: Record<string, unknown>,
+	copy: EditedMemoryCopy,
+): boolean {
+	if (!isLiveCopy(copy) || !storedSyncVisibilityAllowed(copy)) return false;
+	// Read as the apply stores it: "0" is a zero, and an update that names none keeps the copy's.
+	const active = asNumberOrNull(payload.active) ?? copy.active;
+	if (active !== 1 || payload.deleted_at != null || !syncVisibilityAllowed(payload)) return false;
+	if (payloadContradictsInboundScope(cleanText(copy.scope_id) ?? "", payload)) return false;
+	return !recordsNewMove(op, metadataRecord(payload), fromJson(copy.metadata_json));
+}
+
+/** Where a memory's metadata keeps its last move to another Space, for each way it can move. */
+const MOVE_RECORDS = [
+	"last_project_space_refile",
+	"last_project_scope_mapping",
+	"last_scope_reassignment",
+];
+
+/**
+ * Whether an update brings the memory into its Space instead of editing it there. A refile
+ * arrives as a plain update too, so only its metadata tells: it records a move that the stored
+ * copy doesn't, or one made at the update's own clock. A move that both already record is history.
+ */
+function recordsNewMove(
+	op: ReplicationOp,
+	incoming: Record<string, unknown>,
+	stored: Record<string, unknown>,
+): boolean {
+	return MOVE_RECORDS.some((key) => {
+		const move = (incoming[key] ?? {}) as Record<string, unknown>;
+		if (!isDeepStrictEqual(move, stored[key] ?? {})) return true;
+		const movedAt = move.updated_at ?? move.reassigned_at;
+		return movedAt === op.clock_updated_at || move.revision === op.clock_rev;
+	});
+}
+
+/**
+ * The op's sender, when it is paired with the key this device pinned and everything that names
+ * the memory's author names it: both device IDs of the op, the memory's key, and the verified
+ * creator. Null otherwise, and for a key from before keys named their author.
+ */
+function provenInboundAuthor(
+	db: Database,
+	op: ReplicationOp,
+	options: ApplyReplicationOpsOptions,
+): string | null {
+	const sender = inboundSender(options);
+	const pinned = options.inboundScopeValidation?.pinnedFingerprint;
+	if (!sender || !admittedSenderKey(db, sender, pinned)) return null;
+	const authors = [
+		op.device_id,
+		op.clock_device_id,
+		memorySourceNamespace(op.entity_id),
+		verifiedMemoryCreator(db, op.entity_id),
+	];
+	return authors.every((author) => author === sender) ? sender : null;
+}
+
+/**
+ * Whether every version names the author's device as its origin, and none names another person
+ * than the rest. A version can name no person: an update then keeps the stored one.
+ */
+function agreeOnWriter(
+	author: string,
+	versions: ReadonlyArray<{ origin_device_id?: unknown; actor_id?: unknown }>,
+): boolean {
+	const people = new Set(versions.map((version) => cleanText(version.actor_id)));
+	people.delete(null);
+	return people.size <= 1 && versions.every((version) => version.origin_device_id === author);
+}
+
+/**
+ * Whether an update leaves the stored copy's person as it is. The apply writes any ID an update
+ * names as text, so a blank, padded or numeric one would replace that person. An update that names
+ * nobody keeps the copy's person, and a copy that names nobody can take a valid ID.
+ */
+function keepsStoredPerson(named: unknown, copy: EditedMemoryCopy): boolean {
+	if (named == null) return true;
+	if (named !== cleanText(named)) return false;
+	return cleanText(copy.actor_id) === null || copy.actor_id === named;
+}
+
+/** One batch's answer to who may read the legacy review, keyed by the batch's own query handle. */
+const reviewAccessByBatch = new WeakMap<object, CleanupAuthorization>();
+
+/** This device's access to the legacy review. Asked once per batch, because it can be slow. */
+function batchReviewAccess(db: Database, batch: object, deviceId: string): CleanupAuthorization {
+	const known = reviewAccessByBatch.get(batch);
+	if (known) return known;
+	const access = cleanupAuthorization(db, { deviceId, scopeId: LEGACY_SHARED_REVIEW_SCOPE_ID });
+	reviewAccessByBatch.set(batch, access);
+	return access;
 }
 
 /** The peer an inbound op comes from, or null for a local apply. */
@@ -5675,14 +5984,14 @@ function skipOwnRetiredOrAppliedOp(
 	op: ReplicationOp,
 	localDeviceId: string,
 	options: ApplyReplicationOpsOptions,
-	move: MoveArrivalPlan | null,
+	{ move, editedCopyId }: InboundTarget,
 ): boolean {
 	if (skipOwnOrRetiredMemoryOp(db, op, localDeviceId)) return true;
 	// Not recorded as applied, so a re-pull after the withdrawal ends applies it.
 	if (opInWithdrawnScope(db, op)) return true;
 	if (move?.action === "none" && move.copyId === null && !move.discardCopyIds?.length) return true;
 	// Not recorded either: which copy the op would change is unclear until repaired.
-	if (!move && opTargetsAmbiguousCopies(db, op, localDeviceId, options)) return true;
+	if (!move && opTargetsAmbiguousCopies(db, op, localDeviceId, options, editedCopyId)) return true;
 	// The move planner already compared author evidence across the authorized
 	// pair. The ordinary single-scope check is keyed to the op's writer.
 	if (!move && opCreatesContent(op) && newerTombstoneSuppresses(db, op)) return true;
@@ -5795,13 +6104,10 @@ function inboundMemoryMetadata(
 	return move ? stampMoveMetadata(metadata, cleanText(op.scope_id), move.scopeId) : metadata;
 }
 
-/** The stored copy an inbound op changes. `kept` are copies the sender may not change. */
-function inboundCopyPredicate(
-	op: ReplicationOp,
-	move: MoveArrivalPlan | null,
-	kept: readonly number[] = [],
-) {
+/** The stored copy an inbound op changes. */
+function inboundCopyPredicate(op: ReplicationOp, { move, kept, editedCopyId }: InboundTarget) {
 	if (move) return move.copyId === null ? sql`0 = 1` : eq(schema.memoryItems.id, move.copyId);
+	if (editedCopyId !== null) return eq(schema.memoryItems.id, editedCopyId);
 	const byKey = eq(schema.memoryItems.import_key, op.entity_id);
 	return kept.length ? and(byKey, notInArray(schema.memoryItems.id, [...kept])) : byKey;
 }
@@ -5824,14 +6130,16 @@ function storedMemoryProject(db: Database, memoryId: number): unknown {
 /**
  * An older sender can omit the Project name. The stored copy then keeps naming it. Only a copy
  * the sender may change counts, so a protected local copy's Project never shapes the outcome.
+ * An edit whose copy is already known takes that copy's Project.
  */
 function arrivalProjectName(
 	db: Database,
 	op: ReplicationOp,
 	payloadProject: unknown,
-	kept: readonly number[],
+	{ kept, editedCopyId }: InboundTarget,
 ): unknown {
 	if (typeof payloadProject === "string" && payloadProject.trim()) return payloadProject;
+	if (editedCopyId !== null) return storedMemoryProject(db, editedCopyId);
 	const stored = (
 		db
 			.prepare("SELECT id FROM memory_items WHERE import_key = ? ORDER BY id")
@@ -5855,7 +6163,7 @@ function projectSpaceArrivalRefused(
 	db: Database,
 	batch: object,
 	op: ReplicationOp,
-	{ move, kept }: { move: MoveArrivalPlan | null; kept: readonly number[] },
+	target: InboundTarget,
 ): boolean {
 	if (!opCreatesContent(op)) return false;
 	let rules = arrivalRulesByBatch.get(batch);
@@ -5863,8 +6171,8 @@ function projectSpaceArrivalRefused(
 		rules = loadProjectSpaceRules(db);
 		arrivalRulesByBatch.set(batch, rules);
 	}
-	const project = arrivalProjectName(db, op, parsePayload(op.payload_json)?.project, kept);
-	const refusal = arrivalRefusal(rules, move?.scopeId ?? cleanText(op.scope_id), project);
+	const project = arrivalProjectName(db, op, parsePayload(op.payload_json)?.project, target);
+	const refusal = arrivalRefusal(rules, target.move?.scopeId ?? cleanText(op.scope_id), project);
 	if (refusal === "unconfirmed") {
 		// A failed refresh left them unconfirmed, so the sender's retry asks for another.
 		requestProjectSpaceRefresh(db);
@@ -5884,7 +6192,7 @@ function refuseOrKeepInboundMove(
 	db: Database,
 	d: ReturnType<typeof drizzle>,
 	op: ReplicationOp,
-	target: { move: MoveArrivalPlan | null; kept: readonly number[] },
+	target: InboundTarget,
 	queueVectorDelete: (memoryId: number) => void,
 ): boolean {
 	return (
@@ -5948,15 +6256,33 @@ export function newerTombstoneSuppresses(db: Database, upsert: TombstoneMatch): 
 	return !isNewerClock(live, deleted);
 }
 
+interface CopyActivity {
+	active: number | null;
+	deleted_at: string | null;
+}
+
+/**
+ * Whether the author left the held copy active, for a write of theirs that is about to replace
+ * that. A removal from this device only isn't the author's deletion. Kept through the write, it
+ * would go out as one, with the time this person removed the copy. So its record ends here, and
+ * from this write on the copy is like any other.
+ */
+function takeActivityLeftByAuthor(db: Database, held: CopyActivity & { id: number }): CopyActivity {
+	const inactive = held.active === 0 || held.deleted_at !== null;
+	if (!inactive || !copyRemovedHere(db, held.id)) return held;
+	endCopyRemovedHere(db, held.id);
+	return { active: 1, deleted_at: null };
+}
+
 function nextReplicatedActivity(
 	payload: MemoryPayload,
-	held: { active: number | null; deleted_at: string | null },
+	{ active, deleted_at }: CopyActivity,
 	move: MoveArrivalPlan | null,
 ) {
 	if (move?.restoreLive) return { nextActive: 1, nextDeletedAt: null };
 	return {
-		nextActive: payload.active != null ? Number(payload.active) : Number(held.active ?? 1),
-		nextDeletedAt: payload.has_deleted_at ? payload.deleted_at : held.deleted_at,
+		nextActive: payload.active != null ? Number(payload.active) : Number(active ?? 1),
+		nextDeletedAt: payload.has_deleted_at ? payload.deleted_at : deleted_at,
 	};
 }
 
@@ -5990,6 +6316,21 @@ function acceptsReplicatedUpsert(
 		currentScope === reassignment.old_scope_id &&
 		incoming.every((field, index) => field === stored[index])
 	);
+}
+
+/** Clock-compare: only delete if the incoming op is newer. */
+function acceptsReplicatedDelete(
+	op: ReplicationOp,
+	held: { rev: number | null; updated_at: string | null; metadata_json: string | null },
+): boolean {
+	const stored = clockTuple(
+		// Match the upsert path's `rev ?? 0` so Lamport tie-breaks are
+		// symmetric when an existing row has a NULL rev.
+		held.rev ?? 0,
+		held.updated_at ?? "",
+		clockDeviceIdFromMetadataJson(held.metadata_json),
+	);
+	return isNewerClock(clockTuple(op.clock_rev, op.clock_updated_at, op.clock_device_id), stored);
 }
 
 function inboundDeleteMetadata(
@@ -6180,17 +6521,70 @@ function recordAppliedReceipt(
 	if (peer && applied > 0) recordSyncTransferReceipts(db, peer, "receive", [opId]);
 }
 
+/**
+ * Keeps the placement that the creator's own version names for the copy it was stored in, or none
+ * when it names none. A version from anyone else leaves the copy's placement as it is.
+ */
+function settleInboundPlacement(
+	db: Database,
+	op: ReplicationOp,
+	memoryId: number,
+	{ options, move }: { options: ApplyReplicationOpsOptions; move: MoveArrivalPlan | null },
+): void {
+	// The op names a stay in its own Space, and a boundary move can file the copy in another.
+	if (inboundWriteScope(move, op) !== cleanText(op.scope_id)) return;
+	const writers = [inboundSender(options), op.device_id, op.clock_device_id];
+	if (allAreCreator(db, op.entity_id, writers))
+		storePlacementId(db, memoryId, namedPlacementId(parsePayload(op.payload_json)));
+}
+
+/** Stores what a copy keeps beside its row: its placement, and its file and concept refs. */
+function settleInboundCopy(
+	db: Database,
+	op: ReplicationOp,
+	stored: {
+		memoryId: number;
+		payload: MemoryPayload;
+		options: ApplyReplicationOpsOptions;
+		move: MoveArrivalPlan | null;
+	},
+): void {
+	const { memoryId, payload } = stored;
+	settleInboundPlacement(db, op, memoryId, stored);
+	populateMemoryRefs(
+		db,
+		memoryId,
+		asStringArrayOrNull(payload.files_read),
+		asStringArrayOrNull(payload.files_modified),
+		asStringArrayOrNull(payload.concepts),
+	);
+}
+
+/** The one copy that the creator's own notice names by its placement, or null. */
+function copyNamedByCreator(
+	db: Database,
+	op: ReplicationOp,
+	{ cleanup_scope_id: scopeId, placement_id: placementId }: AccessCleanupPayload,
+	sender: string | null,
+): number | null {
+	if (!scopeId || !placementId) return null;
+	if (!allAreCreator(db, op.entity_id, [sender, op.device_id, op.clock_device_id])) return null;
+	return copyWithPlacementId(db, { importKey: op.entity_id, scopeId, placementId });
+}
+
 function applyAccessCleanupForLocalDevice(
 	db: Database,
 	d: ReturnType<typeof drizzle>,
 	op: ReplicationOp,
 	context: {
 		localDeviceId: string;
+		options: ApplyReplicationOpsOptions;
 		queueVectorDelete: (memoryId: number) => void;
 	},
 ): boolean {
 	const cleanup = parseAccessCleanupPayload(op);
 	if (!cleanup.cleanup_scope_id) return false;
+	const named = copyNamedByCreator(db, op, cleanup, inboundSender(context.options));
 	const existing = d
 		.select({
 			id: schema.memoryItems.id,
@@ -6198,10 +6592,16 @@ function applyAccessCleanupForLocalDevice(
 			scope_id: schema.memoryItems.scope_id,
 		})
 		.from(schema.memoryItems)
-		.where(eq(schema.memoryItems.import_key, op.entity_id))
+		.where(
+			named === null
+				? eq(schema.memoryItems.import_key, op.entity_id)
+				: eq(schema.memoryItems.id, named),
+		)
 		.limit(1)
 		.get();
 	if (!existing) return true;
+	// A copy with a placement ID stays unless the notice names that placement.
+	if (named === null && storedPlacementId(db, existing.id)) return false;
 	if (hasRecordedLocalCreation(db, op.entity_id)) return false;
 	const sourceDeviceId = cleanText(op.clock_device_id) ?? cleanText(op.device_id);
 	// The creator by immutable evidence; the stored origin only for historical ids that name none.
@@ -6448,22 +6848,33 @@ function* legacyInboundWriteOps(
 	}
 }
 
-/**
- * The move an op makes, if any, and the copies an op from a peer must leave alone (`kept`):
- * protected local-only copies and copies in a Space the peer may not write. A local apply has
- * no sender, and a move names its own copy.
- */
+/** What an inbound op changes. Every step that applies the op asks this, so they all agree. */
+interface InboundTarget {
+	/** The move the op makes, if any. A move names its own copy. */
+	move: MoveArrivalPlan | null;
+	/**
+	 * The copies an op from a peer must leave alone: protected local-only copies and copies in a
+	 * Space the peer may not write. A local apply has no sender.
+	 */
+	kept: readonly number[];
+	/** The one copy an edit changes beside the copy kept in the legacy review (editedSpaceCopyId). */
+	editedCopyId: number | null;
+}
+
 function inboundApplyTarget(
 	db: Database,
+	batch: object,
 	op: ReplicationOp,
 	options: ApplyReplicationOpsOptions,
 	localDeviceId: string,
 	receiptPlan?: MoveArrivalPlan,
-): { move: MoveArrivalPlan | null; kept: number[] } {
+): InboundTarget {
 	const move = inboundApplyMovePlan(db, op, options, receiptPlan);
+	const reviewAccess = () => batchReviewAccess(db, batch, localDeviceId);
 	const target = {
 		move,
 		kept: move ? [] : untouchedCopyIds(db, op, options, localDeviceId),
+		editedCopyId: move ? null : editedSpaceCopyId(db, op, options, reviewAccess),
 	};
 	requireInboundWriteScope(op, target.move, options.requiredInboundWriteScope);
 	return target;
@@ -6476,6 +6887,12 @@ function inboundApplyMovePlan(
 	receiptPlan?: MoveArrivalPlan,
 ) {
 	return receiptPlan ?? projectMoveOpPlan(db, op, inboundMoveSender(options));
+}
+
+/** The payload of a memory about to be stored as a new row. An edit of a known copy never adds one. */
+function newCopyPayload(op: ReplicationOp, { editedCopyId }: InboundTarget, errors: string[]) {
+	if (editedCopyId !== null) throw new Error("edited_copy_missing");
+	return parseMemoryPayload(op, errors);
 }
 
 function requireInboundWriteScope(
@@ -6516,7 +6933,7 @@ function applyReplicationOpsInternal(
 		opVectorWork.set(memoryId, "delete");
 	};
 	const applyAccessCleanupOp = (op: ReplicationOp): boolean =>
-		applyAccessCleanupForLocalDevice(db, d, op, { localDeviceId, queueVectorDelete });
+		applyAccessCleanupForLocalDevice(db, d, op, { localDeviceId, options, queueVectorDelete });
 
 	const effects = {
 		batchResult: result,
@@ -6532,10 +6949,11 @@ function applyReplicationOpsInternal(
 			// Per-op failures must roll back content, provenance, refs, and op acknowledgement together.
 			db.exec("SAVEPOINT codemem_replication_op");
 			try {
-				const { move, kept } = inboundApplyTarget(db, op, options, localDeviceId, receiptPlan);
+				const target = inboundApplyTarget(db, d, op, options, localDeviceId, receiptPlan);
+				const { move } = target;
 				if (
-					skipOwnRetiredOrAppliedOp(db, d, op, localDeviceId, options, move) ||
-					refuseOrKeepInboundMove(db, d, op, { move, kept }, queueVectorDelete)
+					skipOwnRetiredOrAppliedOp(db, d, op, localDeviceId, options, target) ||
+					refuseOrKeepInboundMove(db, d, op, target, queueVectorDelete)
 				) {
 					result.skipped++;
 					continue;
@@ -6552,9 +6970,11 @@ function applyReplicationOpsInternal(
 							updated_at: schema.memoryItems.updated_at,
 							metadata_json: schema.memoryItems.metadata_json,
 							scope_id: schema.memoryItems.scope_id,
+							active: schema.memoryItems.active,
+							deleted_at: schema.memoryItems.deleted_at,
 						})
 						.from(schema.memoryItems)
-						.where(oldSideCopyPredicate(db, op, move, kept))
+						.where(oldSideCopyPredicate(db, op, target))
 						.get();
 					if (
 						!current ||
@@ -6590,6 +7010,7 @@ function applyReplicationOpsInternal(
 					}
 					const metadata = foreignRevisionMetadata(db, op, current.metadata_json);
 					metadata.last_scope_reassignment = reassignment;
+					takeActivityLeftByAuthor(db, current);
 					d.update(schema.memoryItems)
 						.set({
 							active: 0,
@@ -6615,7 +7036,6 @@ function applyReplicationOpsInternal(
 				}
 
 				if (op.op_type === "upsert" || reassignment?.side === "new") {
-					const importKey = op.entity_id;
 					const memRow = d
 						.select({
 							id: schema.memoryItems.id,
@@ -6629,7 +7049,7 @@ function applyReplicationOpsInternal(
 							scope_id: schema.memoryItems.scope_id,
 						})
 						.from(schema.memoryItems)
-						.where(inboundCopyPredicate(op, move, kept))
+						.where(inboundCopyPredicate(op, target))
 						.get();
 
 					if (memRow) {
@@ -6658,7 +7078,8 @@ function applyReplicationOpsInternal(
 						const contentChanged =
 							nextTitle !== (memRow.title ?? "") || nextBodyText !== (memRow.body_text ?? "");
 						const wasInactive = Number(memRow.active ?? 1) === 0 || memRow.deleted_at != null;
-						const { nextActive, nextDeletedAt } = nextReplicatedActivity(payload, memRow, move);
+						const held = takeActivityLeftByAuthor(db, memRow);
+						const { nextActive, nextDeletedAt } = nextReplicatedActivity(payload, held, move);
 						const becomesActive = nextActive !== 0 && nextDeletedAt == null;
 						// Keep `active` consistent with the tombstone: when the row stays
 						// (or becomes) tombstoned, force active=0 so a field-omitting
@@ -6724,18 +7145,12 @@ function applyReplicationOpsInternal(
 							.run();
 						// Re-populate junction tables with updated file/concept refs
 						clearMemoryRefs(db, Number(memRow.id));
-						populateMemoryRefs(
-							db,
-							Number(memRow.id),
-							asStringArrayOrNull(payload.files_read),
-							asStringArrayOrNull(payload.files_modified),
-							asStringArrayOrNull(payload.concepts),
-						);
+						settleInboundCopy(db, op, { memoryId: Number(memRow.id), payload, options, move });
 						if (shouldDeleteVectors) queueVectorDelete(Number(memRow.id));
 						else if (shouldQueueVectorUpsert) queueVectorUpsert(Number(memRow.id));
 					} else {
 						// Insert new memory item — skip if malformed
-						const payload = parseMemoryPayload(op, result.errors);
+						const payload = newCopyPayload(op, target, result.errors);
 						if (!payload) {
 							// See the update branch: record malformed ops so they are
 							// acknowledged once and never block inbound cursor progress.
@@ -6764,7 +7179,7 @@ function applyReplicationOpsInternal(
 								created_at: payload.created_at ?? op.clock_updated_at,
 								updated_at: op.clock_updated_at,
 								metadata_json: toJson(metaObj),
-								import_key: importKey,
+								import_key: op.entity_id,
 								deleted_at: payload.deleted_at,
 								rev: op.clock_rev,
 								actor_id: payload.actor_id,
@@ -6791,14 +7206,7 @@ function applyReplicationOpsInternal(
 							.returning({ id: schema.memoryItems.id })
 							.all();
 						const insertedId = Number(insertedRows[0]?.id ?? 0);
-						// Populate junction tables for the new memory
-						populateMemoryRefs(
-							db,
-							insertedId,
-							asStringArrayOrNull(payload.files_read),
-							asStringArrayOrNull(payload.files_modified),
-							asStringArrayOrNull(payload.concepts),
-						);
+						settleInboundCopy(db, op, { memoryId: insertedId, payload, options, move });
 						if (payload.deleted_at != null || Number(payload.active ?? 1) === 0) {
 							queueVectorDelete(insertedId);
 						} else {
@@ -6812,28 +7220,21 @@ function applyReplicationOpsInternal(
 							rev: schema.memoryItems.rev,
 							updated_at: schema.memoryItems.updated_at,
 							metadata_json: schema.memoryItems.metadata_json,
+							active: schema.memoryItems.active,
+							deleted_at: schema.memoryItems.deleted_at,
 						})
 						.from(schema.memoryItems)
-						.where(inboundCopyPredicate(op, move, kept))
+						.where(inboundCopyPredicate(op, target))
 						.limit(1)
 						.get();
 
 					if (existingForDelete) {
-						// Clock-compare: only delete if the incoming op is newer
-						const existingClock = clockTuple(
-							// Match the upsert path's `rev ?? 0` so Lamport tie-breaks are
-							// symmetric when an existing row has a NULL rev.
-							existingForDelete.rev ?? 0,
-							existingForDelete.updated_at ?? "",
-							clockDeviceIdFromMetadataJson(existingForDelete.metadata_json),
-						);
-						const incomingClock = clockTuple(op.clock_rev, op.clock_updated_at, op.clock_device_id);
-						if (!isNewerClock(incomingClock, existingClock)) {
+						if (!acceptsReplicatedDelete(op, existingForDelete)) {
 							result.conflicts++;
 							insertReplicationOpRow(d, op);
 							continue;
 						}
-						const now = new Date().toISOString();
+						const { deleted_at } = takeActivityLeftByAuthor(db, existingForDelete);
 						const deleteMetadata = inboundDeleteMetadata(
 							db,
 							op,
@@ -6843,7 +7244,7 @@ function applyReplicationOpsInternal(
 						d.update(schema.memoryItems)
 							.set({
 								active: 0,
-								deleted_at: sql`COALESCE(${schema.memoryItems.deleted_at}, ${now})`,
+								deleted_at: deleted_at ?? new Date().toISOString(),
 								rev: op.clock_rev,
 								updated_at: op.clock_updated_at,
 								metadata_json: toJson(deleteMetadata),

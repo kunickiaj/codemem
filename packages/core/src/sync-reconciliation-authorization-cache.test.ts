@@ -356,7 +356,9 @@ describe("cleanup scan limits and identity preservation", () => {
 		const localIds = insertRows("scope-stale", 1, { originDeviceId: LOCAL });
 		const missingOriginIds = insertRows("scope-stale", 1, { originDeviceId: null });
 		const missingKeyIds = insertRows("scope-stale", 1, { omitImportKey: true });
-		const localOnlyIds = [...insertRows(null, 1), ...insertRows(DEFAULT_SYNC_SCOPE_ID, 1)];
+		const localOnlyIds = insertRows(DEFAULT_SYNC_SCOPE_ID, 1);
+		// Without a scope or a private visibility, a row waits for the legacy review.
+		const unsortedIds = insertRows(null, 1);
 		const queries = observeAuthorizationQueries();
 
 		// Act
@@ -364,14 +366,19 @@ describe("cleanup scan limits and identity preservation", () => {
 
 		// Assert
 		expect(result.deleted_memory_ids).toEqual(localOnlyIds);
-		expect(result.retained).toBe(0);
+		expect(result.retained).toBe(unsortedIds.length);
 		expect(result.ambiguous.map((row) => [row.memory_id, row.reason])).toEqual([
 			[localIds[0], "unverified_local_creation"],
 			[missingOriginIds[0], "missing_origin_device"],
 			[missingKeyIds[0], "missing_import_key"],
 		]);
-		expect(remainingIds()).toEqual([...localIds, ...missingOriginIds, ...missingKeyIds]);
-		expect(queries.calls()).toEqual([]);
+		expect(remainingIds()).toEqual([
+			...localIds,
+			...missingOriginIds,
+			...missingKeyIds,
+			...unsortedIds,
+		]);
+		expect(queries.calls()).toEqual([{ deviceId: LOCAL, scopeId: "legacy-shared-review" }]);
 	});
 });
 

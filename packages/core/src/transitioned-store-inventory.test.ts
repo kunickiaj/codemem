@@ -139,7 +139,8 @@ const reviewedMetadata: Record<string, string> = {
 	replication_cursor_orphan_cleanup: "Migration marker.",
 	replication_cursors: "Peer cursors.",
 	replication_cursors_v2: "Peer cursors per scope.",
-	replication_op_copies: "Copy ID each recorded op was built from.",
+	replication_op_copies:
+		"Copy ID each recorded op was built from, and of each copy removed here only.",
 	replication_scopes: "Scope labels and authority.",
 	repository_discovery_format: "Index format version.",
 	repository_discovery_state: "Index revision counters.",

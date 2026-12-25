@@ -3448,6 +3448,8 @@ describe("applyReplicationOps", () => {
 			originDeviceId: "dev-remote",
 			scopeId: null,
 		});
+		// A shared one without a scope would wait for the legacy review instead.
+		db.prepare("UPDATE memory_items SET visibility = 'private' WHERE id = ?").run(remoteNullId);
 		const remoteDefaultId = insertReplicatedMemory({
 			importKey: "key:remote-default",
 			originDeviceId: "dev-remote",
@@ -3500,8 +3502,7 @@ describe("applyReplicationOps", () => {
 				reason: "missing_origin_device",
 			}),
 		);
-		expect(second.deleted).toBe(0);
-		expect(second.deleted_memory_ids).toEqual([]);
+		expect(second).toMatchObject({ deleted: 0, deleted_memory_ids: [] });
 		expect(getReplicationCursor(db, "dev-remote")).toEqual(["default-applied", "default-acked"]);
 	});
 
