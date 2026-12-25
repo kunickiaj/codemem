@@ -155,7 +155,6 @@ export {
 	createRecipientPolicyReconcilerEffects,
 	listRecipientPolicyReconciliationStatus,
 	previewRecipientInvitation,
-	recipientPolicyCapabilityFromStatus,
 	reconcileConfiguredCoordinatorEnrollment,
 	reconcileRecipientPolicyProjects,
 } from "./routes/sync.js";

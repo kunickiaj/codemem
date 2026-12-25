@@ -20,7 +20,6 @@ import {
 import {
 	createRecipientPolicyReconcilerEffects,
 	peerSupportsSyncRequirements,
-	recipientPolicyCapabilityFromStatus,
 	reconcileConfiguredCoordinatorEnrollment,
 } from "./routes/sync.js";
 
@@ -100,6 +99,79 @@ function configuredOwnEnrollment(store: MemoryStore, groupId: string) {
 		display_name: "Local owner",
 		created_at: "2026-07-29T00:00:00.000Z",
 	};
+}
+
+const SCOPED_PEER = { sync_capability: "scoped", sync_features: ["reassign_scope"] };
+const BOTH = { scoped: true, reassignScope: true };
+const REASSIGN_ONLY = { scoped: false, reassignScope: true };
+
+const PROBE_CASES = [
+	["a peer that reports both", BOTH, SCOPED_PEER, "supported"],
+	["an older capability", BOTH, { ...SCOPED_PEER, sync_capability: "enforcing" }, "unsupported"],
+	["no reassign_scope feature", BOTH, { ...SCOPED_PEER, sync_features: [] }, "unsupported"],
+	[
+		"no capability for reassignment alone",
+		REASSIGN_ONLY,
+		{ sync_features: ["reassign_scope"] },
+		"supported",
+	],
+	[
+		"no feature for reassignment alone",
+		REASSIGN_ONLY,
+		{ sync_capability: "scoped" },
+		"unsupported",
+	],
+] as const;
+
+/** Probes a paired peer that answers /v1/status with `reported`. */
+async function probePeer(
+	store: MemoryStore,
+	needs: { scoped: boolean; reassignScope: boolean },
+	reported: object,
+) {
+	const keysDir = mkdtempSync(join(tmpdir(), "codemem-probe-keys-"));
+	const previousKeysDir = process.env.CODEMEM_KEYS_DIR;
+	const previousFetch = globalThis.fetch;
+	try {
+		process.env.CODEMEM_KEYS_DIR = keysDir;
+		ensureDeviceIdentity(store.db, { keysDir });
+		store.db
+			.prepare(
+				`INSERT INTO sync_peers(
+					peer_device_id, pinned_fingerprint, addresses_json, created_at
+				 ) VALUES (?, ?, ?, ?)`,
+			)
+			.run(
+				"peer-probe",
+				"peer-fingerprint",
+				JSON.stringify(["http://127.0.0.1:47337"]),
+				new Date().toISOString(),
+			);
+		globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+			expect(init?.headers).toMatchObject({
+				"X-Codemem-Recipient": "peer-probe",
+				"X-Codemem-Signature": expect.stringMatching(/^v3:/),
+			});
+			return new Response(
+				JSON.stringify({
+					device_id: "peer-probe",
+					fingerprint: "peer-fingerprint",
+					...reported,
+				}),
+				{ status: 200 },
+			);
+		}) as typeof fetch;
+		return await peerSupportsSyncRequirements(
+			{ ...store, db: store.db, dbPath: ":memory:" } as MemoryStore,
+			"peer-probe",
+			needs,
+		);
+	} finally {
+		globalThis.fetch = previousFetch;
+		if (previousKeysDir == null) delete process.env.CODEMEM_KEYS_DIR;
+		else process.env.CODEMEM_KEYS_DIR = previousKeysDir;
+		rmSync(keysDir, { recursive: true, force: true });
+	}
 }
 
 describe("reconcileConfiguredCoordinatorEnrollment", () => {
@@ -620,74 +692,12 @@ describe("advancePendingProjectShares", () => {
 		expect(listReviewedRecipientInviteEvidence).toHaveBeenCalledOnce();
 	});
 
-	it("requires scoped enforcement and reassign_scope capability", () => {
-		expect(
-			recipientPolicyCapabilityFromStatus({
-				sync_capability: "enforcing",
-				sync_features: ["reassign_scope"],
-			}),
-		).toBe("unsupported");
-		expect(
-			recipientPolicyCapabilityFromStatus({
-				sync_capability: "scoped",
-				sync_features: [],
-			}),
-		).toBe("unsupported");
-		expect(
-			recipientPolicyCapabilityFromStatus({
-				sync_capability: "scoped",
-				sync_features: ["reassign_scope"],
-			}),
-		).toBe("supported");
-	});
-
-	it("recipient-binds outbound peer capability probes", async () => {
-		const keysDir = mkdtempSync(join(tmpdir(), "codemem-probe-keys-"));
-		const previousKeysDir = process.env.CODEMEM_KEYS_DIR;
-		const previousFetch = globalThis.fetch;
-		try {
-			process.env.CODEMEM_KEYS_DIR = keysDir;
-			ensureDeviceIdentity(db, { keysDir });
-			db.prepare(
-				`INSERT INTO sync_peers(
-					peer_device_id, pinned_fingerprint, addresses_json, created_at
-				 ) VALUES (?, ?, ?, ?)`,
-			).run(
-				"peer-probe",
-				"peer-fingerprint",
-				JSON.stringify(["http://127.0.0.1:47337"]),
-				new Date().toISOString(),
-			);
-			globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
-				expect(init?.headers).toMatchObject({
-					"X-Codemem-Recipient": "peer-probe",
-					"X-Codemem-Signature": expect.stringMatching(/^v3:/),
-				});
-				return new Response(
-					JSON.stringify({
-						device_id: "peer-probe",
-						fingerprint: "peer-fingerprint",
-						sync_capability: "scoped",
-						sync_features: ["reassign_scope"],
-					}),
-					{ status: 200 },
-				);
-			}) as typeof fetch;
-
-			await expect(
-				peerSupportsSyncRequirements(
-					{ ...store, dbPath: ":memory:" } as MemoryStore,
-					"peer-probe",
-					{ scoped: true, reassignScope: true },
-				),
-			).resolves.toBe("supported");
-		} finally {
-			globalThis.fetch = previousFetch;
-			if (previousKeysDir == null) delete process.env.CODEMEM_KEYS_DIR;
-			else process.env.CODEMEM_KEYS_DIR = previousKeysDir;
-			rmSync(keysDir, { recursive: true, force: true });
-		}
-	});
+	it.each(PROBE_CASES)(
+		"probes %s with a recipient-bound request",
+		async (_peer, needs, reported, answer) => {
+			await expect(probePeer(store, needs, reported)).resolves.toBe(answer);
+		},
+	);
 
 	it("processes a bounded oldest-first locally owned set and isolates failures", async () => {
 		seedOperation({ id: "share-oldest", state: "accepted", createdAt: "2026-07-20T00:00:00Z" });
