@@ -150,6 +150,18 @@ describe("repositories served on different ports", () => {
 
 		expect(projects).toHaveLength(1);
 	});
+
+	it("joins an alternate SSH host only on its own port", () => {
+		const { projects } = suggest(
+			[session(1, "/work/a"), session(2, "/work/b")],
+			[
+				checkout("/work/a", "ssh://git@ssh.github.com:443/acme/suite.git"),
+				checkout("/work/b", "ssh://git@ssh.github.com:9443/acme/suite.git"),
+			],
+		);
+
+		expect(projects).toHaveLength(2);
+	});
 });
 
 describe("the evidence for a suggested Project", () => {
@@ -214,6 +226,15 @@ describe("the evidence for a suggested Project", () => {
 			[null, false],
 		]);
 		expect(JSON.stringify(projects)).not.toContain(TOKEN);
+	});
+
+	it("keeps git directories apart when only a trailing space differs", () => {
+		const { projects } = suggest(
+			[session(1, "/work/a"), session(2, "/work/b")],
+			[checkout("/work/a", "/srv/git/meta"), checkout("/work/b", "/srv/git/meta ")],
+		);
+
+		expect(projects).toHaveLength(2);
 	});
 
 	it("keeps literal backslashes and spaces in folder names apart from separators", () => {

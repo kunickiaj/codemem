@@ -123,16 +123,19 @@ function repositoryKey(address: ProjectRepositoryAddress): string {
 	const key = repositoryComparisonKey(address);
 	if (!address.address.includes("://")) return key;
 	const { protocol, hostname, port } = new URL(address.address);
+	// Hosts such as ssh.github.com are the main host's SSH server on port 443, and on no other.
 	const isAlternateHost = !key.startsWith(`${hostname.toLowerCase()}/`);
-	if (!port || isAlternateHost || port === DEFAULT_PORTS[protocol]) return key;
+	const expected = isAlternateHost && protocol === "ssh:" ? "443" : DEFAULT_PORTS[protocol];
+	if (!port || port === expected) return key;
 	return `${key} on port ${port}`;
 }
 
 function readRepository(value: string | null): Repository | null {
 	const cleaned = cleanProjectIdentity(value);
-	if (!cleaned) return null;
-	const identity = cleaned.startsWith("/")
-		? cleaned.replace(/(?<=.)\/+$/u, "")
+	if (!value || !cleaned) return null;
+	// A local git directory's name can end in a space, so only other identities are trimmed.
+	const identity = value.startsWith("/")
+		? value.replace(/(?<=.)\/+$/u, "")
 		: normalizePathLike(cleaned);
 	const address = projectRepositoryAddress(identity);
 	const display = displayProjectRemote(identity);
