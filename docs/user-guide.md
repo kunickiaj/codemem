@@ -1596,7 +1596,7 @@ When selected history may already have replicated, all participating owner devic
 - `codemem sync duplicates --all-spaces` lists the memories you can read here that are stored more
   than once in any Spaces. For each copy it shows the row ID, the title, the Space, whether the copy
   is in use, forgotten, Only me or left behind by a move, and whether this device wrote it. Compare
-  copies with `codemem memory show <id>`. The command only lists copies and changes nothing.
+  copies with `codemem memory show <id>`. The command only lists copies and changes no memory.
 - `codemem sync bootstrap <peer-device-id>` bootstraps sync state from a peer's snapshot.
 - `codemem sync relay-keys` lists the relay service key pinned for each coordinator group. When a
   coordinator advertises a different key, relay pauses for that group and sync stays direct until

@@ -44,8 +44,11 @@ export interface StoredMemoryCopy {
 }
 
 export interface MemoryWithCopies {
-	/** Whether one Space shown here holds two of these copies, so sync sends and applies neither. */
-	withheld_from_sync: boolean;
+	/**
+	 * Whether two of these copies are in one Space shown here, so sync sends neither. The copies
+	 * are grouped as sync's own check groups them (duplicatedCopyKeys).
+	 */
+	withheld_from_sending: boolean;
 	copies: StoredMemoryCopy[];
 }
 
@@ -56,25 +59,31 @@ export function listMemoryCopies(store: MemoryStore): MemoryWithCopies[] {
 			const key = String(row.import_key);
 			byKey.set(key, [...(byKey.get(key) ?? []), row]);
 		}
-		const describe = copyDescriber(store);
+		const visible = new Set(store.visibleScopeIds());
+		const describe = copyDescriber(store, visible);
 		return [...byKey.values()]
 			.filter((rows) => rows.length > 1)
 			.map((rows) => {
 				const ids = rows.map(({ id }) => id);
-				return rows.map((row) => describe(row, ids));
-			})
-			.map((copies) => ({ withheld_from_sync: sharesASpace(copies), copies }));
+				return {
+					withheld_from_sending: twoShareASpace(rows, visible),
+					copies: rows.map((row) => describe(row, ids)),
+				};
+			});
 	})();
 }
 
-function sharesASpace(copies: readonly StoredMemoryCopy[]): boolean {
-	const spaces = copies.flatMap(({ space }) => (space ? [space.id] : []));
-	return new Set(spaces).size < spaces.length;
+/** A copy that was never filed is treated as Local only everywhere it is read. */
+const spaceIdOf = (row: MemoryItem) => row.scope_id?.trim() || LOCAL_DEFAULT_SCOPE_ID;
+
+function twoShareASpace(rows: readonly MemoryItem[], visible: ReadonlySet<string>): boolean {
+	const stored = rows.filter((row) => visible.has(spaceIdOf(row))).map((row) => row.scope_id);
+	return new Set(stored).size < stored.length;
 }
 
-/** Describes rows with one look at the Spaces this device may see. */
 function copyDescriber(
 	store: MemoryStore,
+	visible: ReadonlySet<string>,
 ): (row: MemoryItem, readableCopyIds: readonly number[]) => StoredMemoryCopy {
 	const localDeviceId = localReplicationDeviceId(store.db);
 	const stored = store.db
@@ -83,10 +92,8 @@ function copyDescriber(
 		.all() as Array<[string, string | null]>;
 	const reserved = RESERVED_SPACES.map(({ scopeId, label }) => [scopeId, label] as const);
 	const labels = new Map([...stored, ...reserved]);
-	const visible = new Set(store.visibleScopeIds());
-	const spaceOf = (scopeId: string | null) => {
-		// A copy that was never filed is treated as Local only everywhere it is read.
-		const id = scopeId?.trim() || LOCAL_DEFAULT_SCOPE_ID;
+	const spaceOf = (row: MemoryItem) => {
+		const id = spaceIdOf(row);
 		return visible.has(id) ? { id, label: labels.get(id) ?? null } : null;
 	};
 	return (row, readableCopyIds) => ({
@@ -94,7 +101,7 @@ function copyDescriber(
 		title: row.title,
 		state: copyState(store, row, localDeviceId, readableCopyIds),
 		written_here: memoryWrittenHere(store.db, row.id, localDeviceId),
-		space: spaceOf(row.scope_id),
+		space: spaceOf(row),
 	});
 }
 

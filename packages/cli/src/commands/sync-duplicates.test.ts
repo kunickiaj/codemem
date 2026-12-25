@@ -101,7 +101,7 @@ describe("--all-spaces", () => {
 			count: 1,
 			memories: [
 				{
-					withheld_from_sync: false,
+					withheld_from_sending: false,
 					copies: [
 						{
 							id: 5,

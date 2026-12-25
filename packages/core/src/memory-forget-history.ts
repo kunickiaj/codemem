@@ -3,6 +3,7 @@
  * can all leave the same row, and so can a snapshot or an import of any of them. */
 import type { Database } from "./db.js";
 import { memoryWrittenHere } from "./memory-copy-provenance.js";
+import { LOCAL_DEFAULT_SCOPE_ID } from "./reserved-space-ids.js";
 import type * as schema from "./schema.js";
 import { clockDeviceIdFromMetadataJson } from "./sync-replication.js";
 
@@ -53,14 +54,16 @@ interface HiddenRevision {
  * Throws ForgetMemoryMovedError when the copy is the old side of a move, since the memory can still
  * be active elsewhere, and ForgetHistoryUncertainError when nothing here shows which of these it is.
  *
- * Another copy changed at the same time can make this uncertain. A caller that shows the answer
- * passes the copies the person may read, so that a hidden copy can't change it.
+ * An op that names no copy can be about another one. Without `amongCopyIds`, such an op counts
+ * unless another copy changed at the same time. A caller that names the copies it asks about
+ * gets an answer that a copy it left out can't change: the op counts only in this copy's own
+ * Space, and only if none of the named copies there changed at the same time.
  */
 export function isDeletedCopy(
 	db: Database,
 	row: MemoryRow,
 	localDeviceId: string,
-	readableCopyIds?: readonly number[],
+	amongCopyIds?: readonly number[],
 ): boolean {
 	// A deletion always sets a time, and a cleanup clears it.
 	if (row.active !== 0 || !row.deleted_at) return false;
@@ -74,7 +77,7 @@ export function isDeletedCopy(
 		writer: clockDeviceIdFromMetadataJson(row.metadata_json) || localDeviceId,
 	};
 	if (wasForgottenHere(db, revision, localDeviceId)) return true;
-	const [change, ...conflicting] = changesByOps(db, revision, readableCopyIds);
+	const [change, ...conflicting] = changesByOps(db, revision, amongCopyIds);
 	if (change === undefined || change === "unclear" || conflicting.length > 0)
 		throw new ForgetHistoryUncertainError();
 	if (change === "moved") throw new ForgetMemoryMovedError();
@@ -99,6 +102,9 @@ function wasForgottenHere(
 
 type Change = "deleted" | "moved" | "saved" | "unclear";
 const PAYLOAD = "CASE WHEN json_valid(payload_json) THEN payload_json END";
+/** A copy or an op that names no Space belongs to Local only. */
+const spaceSql = (scopeId: string) =>
+	`COALESCE(NULLIF(TRIM(${scopeId}), ''), '${LOCAL_DEFAULT_SCOPE_ID}')`;
 
 /**
  * What the ops that wrote this revision did. A save, or the new side of a move, left the memory
@@ -117,7 +123,7 @@ const PAYLOAD = "CASE WHEN json_valid(payload_json) THEN payload_json END";
 function changesByOps(
 	db: Database,
 	revision: HiddenRevision,
-	otherCopyIds?: readonly number[],
+	amongCopyIds?: readonly number[],
 ): Change[] {
 	return db
 		.prepare(`SELECT DISTINCT CASE
@@ -133,14 +139,16 @@ function changesByOps(
 			WHERE change IS NOT NULL AND entity_type = 'memory_item' AND entity_id = @key
 				AND clock_rev = @rev AND clock_updated_at = @updatedAt AND clock_device_id = @writer
 				AND CASE WHEN copy_id IS NULL
-					THEN NOT EXISTS (SELECT 1 FROM memory_items WHERE import_key = @key
-						AND id <> @memoryId AND updated_at = @updatedAt
-						AND (@otherCopyIds IS NULL OR id IN (SELECT value FROM json_each(@otherCopyIds))))
+					THEN (@among IS NULL OR ${spaceSql("replication_ops.scope_id")} = ${spaceSql("@scopeId")})
+						AND NOT EXISTS (SELECT 1 FROM memory_items AS other WHERE import_key = @key
+							AND id <> @memoryId AND updated_at = @updatedAt
+							AND (@among IS NULL OR (id IN (SELECT value FROM json_each(@among))
+								AND ${spaceSql("other.scope_id")} = ${spaceSql("@scopeId")})))
 					ELSE copy_id = (SELECT copy_id FROM memory_copy_identities
 						WHERE memory_id = @memoryId) END`)
 		.pluck()
 		.all({
 			...revision,
-			otherCopyIds: otherCopyIds ? JSON.stringify(otherCopyIds) : null,
+			among: amongCopyIds ? JSON.stringify(amongCopyIds) : null,
 		}) as Change[];
 }

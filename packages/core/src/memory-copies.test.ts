@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { listMemoryCopies } from "./memory-copies.js";
+import { duplicatedCopyKeys } from "./memory-copy-lookups.js";
 import { recordCopyRemovedHere } from "./memory-copy-provenance.js";
 import { recordTestLocalIdentity } from "./scope-membership-cache-test-fixtures.js";
 import { MemoryStore } from "./store.js";
@@ -106,12 +107,26 @@ function addCopy(scopeId: string | null, copy: Partial<Copy> = {}): number {
 const inactive = { active: 0, deleted_at: NOW, updated_at: NOW };
 
 /** An op that wrote the copies' current revision. */
-function addOp(type: string, payload: Record<string, unknown> | null): void {
+function addOp(
+	type: string,
+	payload: Record<string, unknown> | null,
+	scopeId = "space-home",
+): void {
 	store.db
 		.prepare(`INSERT INTO replication_ops(op_id, entity_type, entity_id, op_type, payload_json,
 				clock_rev, clock_updated_at, clock_device_id, device_id, created_at, scope_id)
-			VALUES (?, 'memory_item', ?, ?, ?, 2, ?, ?, ?, ?, 'space-home')`)
-		.run(`op-${type}`, KEY, type, payload && JSON.stringify(payload), NOW, AUTHOR, AUTHOR, NOW);
+			VALUES (?, 'memory_item', ?, ?, ?, 2, ?, ?, ?, ?, ?)`)
+		.run(
+			`op-${type}`,
+			KEY,
+			type,
+			payload && JSON.stringify(payload),
+			NOW,
+			AUTHOR,
+			AUTHOR,
+			NOW,
+			scopeId,
+		);
 }
 
 const states = () => listMemoryCopies(store).map(({ copies }) => copies.map(({ state }) => state));
@@ -125,7 +140,7 @@ describe("the memories stored more than once", () => {
 
 		expect(listMemoryCopies(store)).toEqual([
 			{
-				withheld_from_sync: false,
+				withheld_from_sending: false,
 				copies: [
 					{
 						id: home,
@@ -153,11 +168,25 @@ describe("the memories stored more than once", () => {
 		]);
 	});
 
-	it("says when sync withholds copies because one Space holds two", () => {
+	it("says when sync sends none of the copies because one Space holds two", () => {
 		addCopy("space-home");
 		addCopy("space-home");
 
-		expect(listMemoryCopies(store).map((memory) => memory.withheld_from_sync)).toEqual([true]);
+		expect(listMemoryCopies(store).map((memory) => memory.withheld_from_sending)).toEqual([true]);
+	});
+
+	it("says it only when sync's own check holds the copies back", () => {
+		const unfiled = addCopy(null);
+		const filed = addCopy("local-default");
+		expect(listMemoryCopies(store)).toMatchObject([
+			{ withheld_from_sending: false, copies: [{ id: unfiled }, { id: filed }] },
+		]);
+		expect(duplicatedCopyKeys(store.db, [{ import_key: KEY }]).size).toBe(0);
+
+		addCopy(null);
+
+		expect(listMemoryCopies(store)).toMatchObject([{ withheld_from_sending: true }]);
+		expect(duplicatedCopyKeys(store.db, [{ import_key: KEY }]).size).toBe(1);
 	});
 
 	it("tells which copy this device wrote", () => {
@@ -269,19 +298,39 @@ describe("copies this device may not read", () => {
 		expect(listMemoryCopies(store)).toEqual(before);
 	});
 
-	it.each([
+	const HISTORIES: Array<[string, string, Record<string, unknown> | null]> = [
 		["forgotten", "delete", null],
 		["moved", "reassign_scope", { side: "old", new_scope_id: "space-secret" }],
-	])("still shows a copy as %s when a hidden copy changed at the same time", (state, type, op) => {
-		addCopy("space-home");
-		addCopy("local-default", inactive);
-		addOp(type, op);
-		expect(states()).toEqual([["live", state]]);
+	];
 
-		addCopy("space-unknown", { updated_at: NOW });
+	it.each(HISTORIES)(
+		"still shows a copy as %s when a hidden copy changed at the same time",
+		(state, type, payload) => {
+			addCopy("local-default");
+			addCopy("space-home", inactive);
+			addOp(type, payload);
+			expect(states()).toEqual([["live", state]]);
 
-		expect(states()).toEqual([["live", state]]);
-	});
+			addCopy("space-unknown", { updated_at: NOW });
+
+			expect(states()).toEqual([["live", state]]);
+		},
+	);
+
+	it.each(HISTORIES)(
+		"does not show a copy as %s because a hidden copy was",
+		(_state, type, payload) => {
+			addCopy("local-default");
+			addCopy("space-home", inactive);
+			const before = listMemoryCopies(store);
+			expect(states()).toEqual([["live", "inactive"]]);
+
+			addCopy("space-unknown", inactive);
+			addOp(type, payload, "space-unknown");
+
+			expect(listMemoryCopies(store)).toEqual(before);
+		},
+	);
 
 	it("does not name the Space of a copy it may read but whose Space it left", () => {
 		addCopy("space-home");
@@ -297,7 +346,7 @@ describe("copies this device may not read", () => {
 			null,
 			null,
 		]);
-		expect(memory?.withheld_from_sync).toBe(false);
+		expect(memory?.withheld_from_sending).toBe(false);
 		expect(JSON.stringify(memory)).not.toMatch(/space-work|Work/);
 	});
 });

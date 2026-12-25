@@ -40,12 +40,10 @@ function copyLine({ id, title, state, written_here, space }: StoredMemoryCopy): 
 	return `  #${id} ${printable(title)}\n      ${place}: ${STATE_TEXT[state]}; ${author}`;
 }
 
-function memoryLines({ copies, withheld_from_sync }: MemoryWithCopies): string {
+function memoryLines({ copies, withheld_from_sending }: MemoryWithCopies): string {
 	const lines = copies.map(copyLine);
-	if (withheld_from_sync)
-		lines.push(
-			"  Two or more of these copies are in one Space, so sync sends and applies none of those.",
-		);
+	if (withheld_from_sending)
+		lines.push("  Two or more of these copies are in one Space, so sync doesn't send those.");
 	return lines.join("\n");
 }
 
