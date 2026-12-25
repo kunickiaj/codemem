@@ -488,9 +488,6 @@ export interface ApiSyncAttemptItem {
 	finished_at: string | null;
 	ops_in: number;
 	ops_out: number;
-	local_sync_capability: SyncCapability | null;
-	peer_sync_capability: SyncCapability | null;
-	negotiated_sync_capability: SyncCapability | null;
 }
 
 /** Enriched sync attempt — embedded in /api/sync/status with extra fields. */

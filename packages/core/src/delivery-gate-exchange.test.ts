@@ -96,7 +96,6 @@ const exchangeContext = (keys: PresentedKeys) => ({
 function requested(db: Database, keys: PresentedKeys): "allowed" | SyncScopeRefusalReason {
 	const request = parseSyncScopeRequest(GATE_SPACE, true, {
 		db,
-		negotiatedCapability: "scoped",
 		...exchangeContext(keys),
 	});
 	return request.ok ? "allowed" : request.reason;

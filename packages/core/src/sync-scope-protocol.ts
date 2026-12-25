@@ -7,7 +7,7 @@ import {
 	type CachedScopeAuthorization,
 	getEffectiveCachedScopeAuthorization,
 } from "./scope-membership-cache.js";
-import { isScopedSyncCapability, type SyncCapability } from "./sync-capability.js";
+import type { SyncCapability } from "./sync-capability.js";
 import {
 	DEFAULT_SYNC_SCOPE_ID,
 	getReplicationCursor,
@@ -71,22 +71,15 @@ export interface SyncResetBoundaryShape {
 /**
  * Parse a sync scope request and validate it against caller authorization.
  *
- * Legacy callers (`negotiatedCapability !== "scoped"`) MUST NOT pass a
- * scope_id; doing so is rejected as `unsupported_scope` so the wire format
- * stays predictable when the lower-ranked side cannot interpret per-scope
- * responses anyway.
- *
- * Scoped callers (`negotiatedCapability === "scoped"`) may pass a scope_id.
  * The server verifies both the local device and the calling peer are active,
  * current-epoch members of the requested scope before accepting. Failed
- * authorization maps to wire
- * reasons that the client can act on:
+ * authorization maps to wire reasons that the client can act on:
  * - `missing_scope`: scope unknown, inactive, or caller is not a member.
  * - `stale_epoch`: caller membership exists but epoch is behind authority.
  * - `scope_inactive`: scope membership was revoked or scope is closed.
  *
  * Callers that pass no scope_id continue to be served via the legacy default
- * scope path regardless of capability.
+ * scope path.
  */
 export function parseSyncScopeRequest(
 	value: unknown,
@@ -95,7 +88,6 @@ export function parseSyncScopeRequest(
 		db?: Database;
 		localDeviceId?: string | null;
 		localSigningPublicKey?: string | null;
-		negotiatedCapability?: SyncCapability;
 		peerDeviceId?: string | null;
 		authenticatedPeerSigningKey?: string | null;
 	},
@@ -109,20 +101,11 @@ export function parseSyncScopeRequest(
 		return { ok: false, reason: "missing_scope" };
 	}
 
-	const negotiated = context?.negotiatedCapability;
-	if (!negotiated || !isScopedSyncCapability(negotiated)) {
-		// Caller is on the legacy default-scope wire format. Refuse the
-		// scope_id rather than silently downgrading: the response shape
-		// will not carry the per-scope boundary the caller expects.
-		return { ok: false, reason: "unsupported_scope" };
-	}
-
-	const db = context.db;
-	const localDeviceId = context.localDeviceId?.trim();
-	const peerDeviceId = context.peerDeviceId?.trim();
+	const db = context?.db;
+	const localDeviceId = context?.localDeviceId?.trim();
+	const peerDeviceId = context?.peerDeviceId?.trim();
 	if (!db || !localDeviceId || !peerDeviceId) {
-		// Caller advertised scoped capability but the route did not thread
-		// the authentication context through. Fail closed.
+		// The route did not thread the authentication context through. Fail closed.
 		return { ok: false, reason: "missing_scope" };
 	}
 
@@ -183,11 +166,8 @@ export function scopeAuthorizationFailureReason(
  * The reason a peer is told when a scope is denied. Whether this device knows the scope,
  * holds it inactive, at an older epoch or under another authority is not the peer's to
  * learn, so all of those get the same answer. The precise reason stays in local diagnostics.
- * A request on a wire format that cannot carry a scope keeps its own reason.
  */
-export function peerFacingScopeResetReason(reason: SyncScopeResetReason): SyncScopeResetReason {
-	return reason === "unsupported_scope" ? reason : "missing_scope";
-}
+export const PEER_FACING_SCOPE_REFUSAL: SyncScopeResetReason = "missing_scope";
 
 export function addSyncScopeToBoundary<T extends SyncResetBoundaryShape>(
 	boundary: T,

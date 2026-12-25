@@ -405,15 +405,16 @@ describe("managed authorization for the existing row behind another scope's oper
 			const denied = await root.request("/v1/ops", root.other.keysDir, {
 				method: "POST",
 				body: {
-					sync_capability: "unsupported",
+					sync_capability: "scoped",
 					ops: [memoryOp("other-work", `allowed-before-${opType}`), mutation],
 				},
 			});
 			// Assert: neither content preservation via COALESCE nor deletion can bypass C's grant.
 			expect(status.status).toBe(200);
-			expect(denied.status).toBe(409);
+			// An operation that names no scope is refused before the stored row is looked up.
+			expect(denied.status).toBe(omitScope ? 403 : 409);
 			expect(await denied.json()).toMatchObject({
-				error: "reset_required",
+				error: omitScope ? "scope_rejected" : "reset_required",
 				reason: "missing_scope",
 				scope_id: null,
 			});
@@ -429,11 +430,11 @@ describe("managed authorization for the existing row behind another scope's oper
 				`within-managed-${opType}`,
 			);
 			const labeledControl = { ...controlFields, entity_type: entityType };
-			const control = omitScope ? labeledControl : { ...labeledControl, scope_id: controlScope };
+			const control = { ...labeledControl, scope_id: controlScope };
 			// Act.
 			const permitted = await root.request("/v1/ops", root.peer.keysDir, {
 				method: "POST",
-				body: { sync_capability: "unsupported", ops: [control] },
+				body: { sync_capability: "scoped", ops: [control] },
 			});
 			// Assert: with valid C keys the memory label applies, and an unsupported label writes nothing.
 			const supported = entityType === "memory_item";
@@ -507,7 +508,7 @@ describe("managed authorization for every duplicate import key row", () => {
 			const response = await root.request("/v1/ops", root.other.keysDir, {
 				method: "POST",
 				body: {
-					sync_capability: "unsupported",
+					sync_capability: "scoped",
 					ops: [memoryOp("other-work", `other-before-duplicate-${opType}`), mutation],
 				},
 			});
@@ -539,18 +540,18 @@ describe("origin cleanup after managed membership revocation", () => {
 		const denied = await root.request("/v1/ops", root.peer.keysDir, {
 			method: "POST",
 			body: {
-				sync_capability: "unsupported",
+				sync_capability: "scoped",
 				ops: [existingMemoryMutation("upsert", "managed-work", entityId, "revoked-content-update")],
 			},
 		});
 		// Assert: the cleanup exception cannot grant content access.
-		expect(denied.status).toBe(409);
+		expect(denied.status).toBe(403);
 		expect(await denied.json()).toMatchObject({ reason: "missing_scope" });
 		expect(contentState()).toEqual(before);
 		// Act: use the SDK's access_cleanup control, signed by the original content source.
 		const permitted = await root.request("/v1/ops", root.peer.keysDir, {
 			method: "POST",
-			body: { sync_capability: "unsupported", ops: [cleanup] },
+			body: { sync_capability: "scoped", ops: [cleanup] },
 		});
 		// Assert: current membership is unnecessary for origin-owned removal.
 		expect(permitted.status).toBe(200);
@@ -606,9 +607,9 @@ describe("direct status without a named scope", () => {
 });
 
 describe("unknown scope rejection does not allocate caller-selected reset boundaries", () => {
-	it.each(["legacy", "unsupported"])(
-		"rejects repeated authenticated %s pushes without disclosing the default reset boundary",
-		async (mode) => {
+	it.each([undefined, "unsupported"])(
+		"rejects repeated pushes claiming %s capability without disclosing the default reset boundary",
+		async (claimed) => {
 			// Arrange: preserve every existing per-scope boundary and any initialized global row.
 			const existingScopes = root.store.db
 				.prepare(
@@ -621,29 +622,28 @@ describe("unknown scope rejection does not allocate caller-selected reset bounda
 			const contentBefore = contentState();
 			let globalBoundary: ReturnType<typeof getSyncResetState> | undefined;
 			for (const index of [1, 2, 3, 4]) {
-				const scopeId = `${mode}-unknown-scope-${index}`;
-				// The unknown entity label reaches the managed reset-rejection path, not the
-				// older memory_item scope_rejected path; its valid mutation shape is covered above.
+				const scopeId = `${claimed}-unknown-scope-${index}`;
+				// A push is checked the same way whatever capability its body claims.
 				const op = {
-					...memoryOp(scopeId, `${mode}-unknown-op-${index}`),
+					...memoryOp(scopeId, `${claimed}-unknown-op-${index}`),
 					entity_type: "memory_itemx",
 				};
 				const body: Record<string, unknown> = { ops: [op] };
-				if (mode === "unsupported") body.sync_capability = "unsupported";
+				if (claimed) body.sync_capability = claimed;
 				// Act: no envelope scope_id is supplied and each operation claims a new unknown ID.
 				const response = await root.request("/v1/ops", root.peer.keysDir, { method: "POST", body });
 				const payload = await response.json();
 				const currentBoundary = getSyncResetState(root.store.db);
 				globalBoundary ??= currentBoundary;
 				// Assert: echo the offending ID, and nothing about the default stream.
-				expect(response.status).toBe(409);
-				expect(payload).toEqual({
-					error: "reset_required",
-					reset_required: true,
-					sync_capability: LOCAL_SYNC_CAPABILITY,
+				expect(response.status).toBe(403);
+				expect(payload).toMatchObject({
+					error: "scope_rejected",
 					reason: "missing_scope",
-					scope_id: scopeId,
+					sync_capability: LOCAL_SYNC_CAPABILITY,
+					scope_id: null,
 				});
+				expect(JSON.stringify(payload)).not.toContain("generation");
 				expect(currentBoundary).toEqual(globalBoundary);
 				expect(
 					root.store.db

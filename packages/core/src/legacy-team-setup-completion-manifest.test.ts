@@ -2967,7 +2967,6 @@ function servesScope(db: InstanceType<typeof Database>, deviceId: string, scopeI
 		db,
 		localDeviceId: "device-local",
 		localSigningPublicKey: CANONICAL_PUBLIC_KEY,
-		negotiatedCapability: "scoped",
 		peerDeviceId: deviceId,
 		authenticatedPeerSigningKey: CANONICAL_PUBLIC_KEY,
 	}).ok;

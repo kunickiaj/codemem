@@ -53,13 +53,10 @@ import {
 import {
 	LOCAL_SYNC_CAPABILITY,
 	LOCAL_SYNC_FEATURES,
-	negotiateSyncCapability,
-	normalizeSyncCapability,
 	normalizeSyncFeatures,
 	SYNC_AUTHORIZATION_REFRESH_HEADER,
 	SYNC_CAPABILITY_HEADER,
 	SYNC_FEATURES_HEADER,
-	type SyncCapability,
 	supportsSyncFeature,
 	syncProtocolMismatch,
 } from "./sync-capability.js";
@@ -190,11 +187,9 @@ export interface SyncResult {
 	addressErrors: Array<{ address: string; error: string }>;
 	resetRequired?: SyncResetRequired;
 	/**
-	 * Per-Space sync outcomes when both peers negotiate the `scoped` sync
-	 * capability. Each entry covers a non-default scope returned by the peer's
-	 * `authorized_scopes` advertisement. Unset for legacy / `aware` peers; in
-	 * that case the top-level `opsIn` / `opsOut` describe the only sync pass
-	 * that ran (default scope).
+	 * Per-Space sync outcomes. Each entry covers a non-default scope returned by
+	 * the peer's `authorized_scopes` advertisement. Unset when the pass ran only
+	 * the default scope, in which case the top-level `opsIn` / `opsOut` describe it.
 	 *
 	 * Top-level `opsIn` / `opsOut` aggregate the default-scope pass plus every
 	 * scoped pass, so existing callers stay correct without per-scope
@@ -370,33 +365,13 @@ function isValidIncrementalOpsResponse(payload: Record<string, unknown> | null):
 	return true;
 }
 
-interface SyncCapabilityDiagnostics {
-	local: SyncCapability;
-	peer: SyncCapability;
-	negotiated: SyncCapability;
-}
-
-function capabilityDiagnostics(peerCapability: unknown): SyncCapabilityDiagnostics {
-	const peer = normalizeSyncCapability(peerCapability);
-	return {
-		local: LOCAL_SYNC_CAPABILITY,
-		peer,
-		negotiated: negotiateSyncCapability(LOCAL_SYNC_CAPABILITY, peer),
-	};
-}
-
 function capabilityHeader(): Record<string, string> {
-	// Diagnostic advertisement only. This unsigned GET header can opt an
-	// authenticated paired peer into scoped metadata enumeration, but never into
-	// scoped data access; receivers must still authorize every scoped request.
+	// Advertisement only, and unsigned. This build no longer reads a peer's, but
+	// released 0.52.0 peers treat a device without it as too old for scoped sync.
 	return {
 		[SYNC_CAPABILITY_HEADER]: LOCAL_SYNC_CAPABILITY,
 		[SYNC_FEATURES_HEADER]: LOCAL_SYNC_FEATURES.join(","),
 	};
-}
-
-function defaultCapabilityDiagnostics(): SyncCapabilityDiagnostics {
-	return capabilityDiagnostics("unsupported");
 }
 
 function persistPeerRuntimeVersion(
@@ -488,14 +463,12 @@ export function recordSyncAttempt(
 		opsOut?: number;
 		error?: string;
 		failureCategory?: SyncAttemptFailureCategory;
-		capabilities?: SyncCapabilityDiagnostics;
 		transport?: SyncResult["transport"];
 	},
 ): void {
 	ensureSyncAttemptTransportColumn(db);
 	const d = drizzle(db, { schema });
 	const now = new Date().toISOString();
-	const capabilities = options.capabilities ?? defaultCapabilityDiagnostics();
 	d.insert(schema.syncAttempts)
 		.values({
 			peer_device_id: peerDeviceId,
@@ -505,9 +478,6 @@ export function recordSyncAttempt(
 			ops_in: options.opsIn ?? 0,
 			ops_out: options.opsOut ?? 0,
 			error: options.error ?? null,
-			local_sync_capability: capabilities.local,
-			peer_sync_capability: capabilities.peer,
-			negotiated_sync_capability: capabilities.negotiated,
 			failure_category: options.ok ? null : (options.failureCategory ?? "other"),
 			transport:
 				options.transport === "direct" || options.transport === "relay" ? options.transport : null,
@@ -805,7 +775,7 @@ function cursorBeforeHeldOps(
 
 /**
  * Wire shape of a single entry in the `authorized_scopes` array returned by
- * `/v1/status` when both peers negotiate the `scoped` capability.
+ * `/v1/status`.
  */
 interface PeerAuthorizedScope {
 	scope_id: string;
@@ -2298,7 +2268,6 @@ interface NegotiatedPeerExchange {
 	baseUrl: string;
 	statusPayload: Record<string, unknown>;
 	resetBoundary: PeerResetBoundary;
-	capabilities: SyncCapabilityDiagnostics;
 }
 
 class PeerProtocolMismatchError extends Error {
@@ -2309,17 +2278,11 @@ class PeerProtocolMismatchError extends Error {
 }
 
 class PeerNegotiationError extends Error {
-	readonly capabilities: SyncCapabilityDiagnostics;
 	readonly protocolMismatch: boolean;
 
-	constructor(
-		message: string,
-		capabilities: SyncCapabilityDiagnostics,
-		options: { protocolMismatch: boolean },
-	) {
+	constructor(message: string, options: { protocolMismatch: boolean }) {
 		super(message);
 		this.name = "PeerNegotiationError";
-		this.capabilities = capabilities;
 		this.protocolMismatch = options.protocolMismatch;
 	}
 }
@@ -2356,18 +2319,17 @@ async function negotiatePeerExchange(
 		throw new Error("peer fingerprint mismatch");
 	}
 	persistPeerRuntimeVersion(context.db, context.peerDeviceId, statusPayload);
-	const capabilities = capabilityDiagnostics(statusPayload.sync_capability);
 	try {
 		const mismatch = syncProtocolMismatch(statusPayload);
 		if (mismatch) throw new PeerProtocolMismatchError(mismatch);
 		const resetBoundary = parsePeerResetBoundary(statusPayload);
 		if (!resetBoundary) throw new Error("peer status missing sync_reset boundary");
 		if (!context.pushOnly) await prepareReceiveAfterStatus(context);
-		return { baseUrl, statusPayload, resetBoundary, capabilities };
+		return { baseUrl, statusPayload, resetBoundary };
 	} catch (error) {
 		const message =
 			error instanceof Error ? error.message.trim() || error.constructor.name : "unknown";
-		throw new PeerNegotiationError(message, capabilities, {
+		throw new PeerNegotiationError(message, {
 			protocolMismatch: error instanceof PeerProtocolMismatchError,
 		});
 	}
@@ -2448,7 +2410,6 @@ function pausedDirectSnapshot(
 		failureCategory,
 		opsIn: 0,
 		opsOut: 0,
-		capabilities: peer.capabilities,
 	});
 	return {
 		ok,
@@ -2496,7 +2457,6 @@ function snapshotAccessDenied(
 		ok: false,
 		error: `reset_required:${failure}`,
 		failureCategory: result.failureCategory,
-		capabilities: peer.capabilities,
 	});
 	return result;
 }
@@ -2525,28 +2485,24 @@ async function finishInitialBootstrap(
 	bootstrap: BootstrapResult,
 ): Promise<SyncResult> {
 	if (!bootstrap.ok) throw new Error("initial bootstrap apply failed");
-	const scoped =
-		peer.capabilities.negotiated === "scoped"
-			? await runScopedSync(context.db, context.requestExecutor, {
-					peerDeviceId: context.peerDeviceId,
-					baseUrl: peer.baseUrl,
-					deviceId: context.deviceId,
-					statusPayload: peer.statusPayload,
-					keysDir: context.keysDir,
-					dbPath: context.dbPath,
-					scanner: context.scanner,
-					limit: context.limit,
-					pinnedFingerprint: context.pinnedFingerprint,
-					pairingInstanceId: context.pairingInstanceId,
-				})
-			: { results: [], totalOpsIn: 0 };
+	const scoped = await runScopedSync(context.db, context.requestExecutor, {
+		peerDeviceId: context.peerDeviceId,
+		baseUrl: peer.baseUrl,
+		deviceId: context.deviceId,
+		statusPayload: peer.statusPayload,
+		keysDir: context.keysDir,
+		dbPath: context.dbPath,
+		scanner: context.scanner,
+		limit: context.limit,
+		pinnedFingerprint: context.pinnedFingerprint,
+		pairingInstanceId: context.pairingInstanceId,
+	});
 	const { ok, error, failureCategory } = aggregateScopeResults(scoped.results);
 	recordPeerSuccess(context.db, context.peerDeviceId, peer.baseUrl);
 	context.recordAttempt(context.db, context.peerDeviceId, {
 		ok,
 		opsIn: bootstrap.applied + scoped.totalOpsIn,
 		opsOut: 0,
-		capabilities: peer.capabilities,
 		error,
 		failureCategory,
 	});
@@ -2591,7 +2547,6 @@ async function performInitialBootstrap(
 			ok: false,
 			error: "needs_attention:shared_memories_appeared_during_bootstrap",
 			failureCategory: "other",
-			capabilities: peer.capabilities,
 		});
 		return {
 			ok: false,
@@ -2672,7 +2627,6 @@ function failedResetBootstrap(
 		ok: false,
 		error: `bootstrap_failed:${detail}`,
 		failureCategory: "other",
-		capabilities: peer.capabilities,
 	});
 	return {
 		ok: false,
@@ -2697,7 +2651,6 @@ async function performResetBootstrap(
 			ok: false,
 			error: `needs_attention:local_unsynced_shared_memory:${dirtyLocal.count}`,
 			failureCategory: "other",
-			capabilities: peer.capabilities,
 		});
 		return resetBlockedResult(peer.baseUrl, dirtyLocal.count, resetRequired, "before");
 	}
@@ -2720,7 +2673,6 @@ async function performResetBootstrap(
 				ok: false,
 				error: `needs_attention:local_unsynced_shared_memory:${outcome.unsynced}`,
 				failureCategory: "other",
-				capabilities: peer.capabilities,
 			});
 			return resetBlockedResult(peer.baseUrl, outcome.unsynced, resetRequired, "during");
 		}
@@ -2730,7 +2682,6 @@ async function performResetBootstrap(
 			ok: true,
 			opsIn: outcome.applied,
 			opsOut: 0,
-			capabilities: peer.capabilities,
 		});
 		return {
 			ok: true,
@@ -2820,22 +2771,16 @@ async function pullDefaultScope(
 
 type AppliedReplicationOps = Pick<ReturnType<typeof applyReplicationOps>, "applied" | "errors">;
 
-function applyMixedWindow(
-	context: SyncExchangeContext,
-	peer: NegotiatedPeerExchange,
-	ops: ReplicationOp[],
-) {
+function applyMixedWindow(context: SyncExchangeContext, ops: ReplicationOp[]) {
 	const admitted = {
 		peerDeviceId: context.peerDeviceId,
 		pinnedFingerprint: context.pinnedFingerprint,
 	};
-	const inboundScopeValidation =
-		peer.capabilities.negotiated === "unsupported" ? { ...admitted, enabled: false } : admitted;
 	try {
 		return applyReplicationOps(context.db, ops, context.deviceId, context.scanner, {
 			...RECEIVE_WINDOW_OPTIONS,
 			activityPeerDeviceId: context.peerDeviceId,
-			inboundScopeValidation,
+			inboundScopeValidation: admitted,
 			keysDir: context.keysDir,
 			legacySourceInbound: {
 				scopeIds: context.directPost?.scopeIds ?? new Set(),
@@ -2870,7 +2815,7 @@ async function applyPulledDefaultOps(
 		pinnedTransferPeer(context.db, context.peerDeviceId),
 	);
 	// Applying nothing would record a successful receive.
-	const applied = pulled.held ? emptyApplyResult() : applyMixedWindow(context, peer, window.ops);
+	const applied = pulled.held ? emptyApplyResult() : applyMixedWindow(context, window.ops);
 	if (!applied) return { applied: { applied: 0, errors: [] }, lastApplied };
 	if (applied.rejected > 0) {
 		const firstReason = applied.rejections[0]?.reason ?? "scope_rejected";
@@ -3395,22 +3340,19 @@ async function finishIncrementalExchange(
 	applied: AppliedReplicationOps,
 	pushed: PushedDefaultOps,
 ): Promise<SyncResult> {
-	const scoped =
-		peer.capabilities.negotiated === "scoped"
-			? await runScopedSync(context.db, context.requestExecutor, {
-					peerDeviceId: context.peerDeviceId,
-					baseUrl: peer.baseUrl,
-					deviceId: context.deviceId,
-					statusPayload: peer.statusPayload,
-					keysDir: context.keysDir,
-					dbPath: context.dbPath,
-					scanner: context.scanner,
-					limit: context.limit,
-					pinnedFingerprint: context.pinnedFingerprint,
-					pairingInstanceId: context.pairingInstanceId,
-					heldPulls: context.heldPulls,
-				})
-			: { results: [], totalOpsIn: 0 };
+	const scoped = await runScopedSync(context.db, context.requestExecutor, {
+		peerDeviceId: context.peerDeviceId,
+		baseUrl: peer.baseUrl,
+		deviceId: context.deviceId,
+		statusPayload: peer.statusPayload,
+		keysDir: context.keysDir,
+		dbPath: context.dbPath,
+		scanner: context.scanner,
+		limit: context.limit,
+		pinnedFingerprint: context.pinnedFingerprint,
+		pairingInstanceId: context.pairingInstanceId,
+		heldPulls: context.heldPulls,
+	});
 	const scopes = aggregateScopeResults(scoped.results);
 	const inboundIncomplete = applied.errors.length > 0;
 	const errors = incrementalReceiveErrors(applied.errors, scopes);
@@ -3422,7 +3364,6 @@ async function finishIncrementalExchange(
 		ok,
 		opsIn: applied.applied + scoped.totalOpsIn,
 		opsOut: pushed.outboundOps.length,
-		capabilities: peer.capabilities,
 		error,
 		failureCategory,
 	});
@@ -3443,11 +3384,7 @@ async function finishIncrementalExchange(
 
 type SyncAddressOutcome =
 	| { kind: "success"; result: SyncResult }
-	| {
-			kind: "failure";
-			error: unknown;
-			capabilities: SyncCapabilityDiagnostics | undefined;
-	  };
+	| { kind: "failure"; error: unknown };
 
 function recordReceiveResult<
 	T extends {
@@ -3478,11 +3415,7 @@ async function syncAddress(
 	try {
 		peer = await negotiatePeerExchange(context, baseUrl);
 	} catch (error) {
-		return {
-			kind: "failure",
-			error,
-			capabilities: error instanceof PeerNegotiationError ? error.capabilities : undefined,
-		};
+		return { kind: "failure", error };
 	}
 	let direction: "send" | "receive" = "receive";
 	try {
@@ -3518,7 +3451,7 @@ async function syncAddress(
 		recordSyncTransferObservation(context.db, context.peerDeviceId, direction, {
 			errorCode: "exchange_failed",
 		});
-		return { kind: "failure", error, capabilities: peer.capabilities };
+		return { kind: "failure", error };
 	}
 }
 
@@ -3681,7 +3614,6 @@ function failedAddressResult(
 	peerDeviceId: string,
 	addressErrors: Array<{ address: string; error: string }>,
 	attemptedAny: boolean,
-	capabilities: SyncCapabilityDiagnostics | undefined,
 	options: { protocolMismatch: boolean; recordAttempt: typeof recordSyncAttempt },
 ): SyncResult {
 	let error = summarizeAddressErrors(addressErrors);
@@ -3694,7 +3626,6 @@ function failedAddressResult(
 		failureCategory: options.protocolMismatch
 			? "compatibility"
 			: storedAddressFailureCategory(addressErrors, error),
-		capabilities,
 	});
 	return {
 		ok: false,
@@ -3713,7 +3644,6 @@ async function tryPeerAddresses(
 ): Promise<SyncResult> {
 	const addressErrors: Array<{ address: string; error: string }> = [];
 	let attemptedAny = false;
-	let capabilities: SyncCapabilityDiagnostics | undefined;
 	// A protocol mismatch is only reported after the pinned fingerprint
 	// matched, so the peer was reachable and trusted but incompatible.
 	let protocolMismatch = false;
@@ -3726,7 +3656,6 @@ async function tryPeerAddresses(
 		attemptedAny = true;
 		const exchange = await syncAddress(context, baseUrl, cursors);
 		if (exchange.kind === "success") return exchange.result;
-		if (exchange.capabilities) capabilities = exchange.capabilities;
 		if (exchange.error instanceof PeerNegotiationError && exchange.error.protocolMismatch) {
 			protocolMismatch = true;
 		}
@@ -3736,14 +3665,10 @@ async function tryPeerAddresses(
 				: "unknown";
 		addressErrors.push({ address: baseUrl, error: detail });
 	}
-	return failedAddressResult(
-		context.db,
-		context.peerDeviceId,
-		addressErrors,
-		attemptedAny,
-		capabilities,
-		{ protocolMismatch, recordAttempt: context.recordAttempt },
-	);
+	return failedAddressResult(context.db, context.peerDeviceId, addressErrors, attemptedAny, {
+		protocolMismatch,
+		recordAttempt: context.recordAttempt,
+	});
 }
 
 // ---------------------------------------------------------------------------

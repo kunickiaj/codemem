@@ -123,7 +123,6 @@ const context = (db: CoreDatabase) => ({
 	peerDeviceId: "device-b",
 	localSigningPublicKey: CANONICAL_PUBLIC_KEY,
 	authenticatedPeerSigningKey: CANONICAL_PUBLIC_KEY,
-	negotiatedCapability: "scoped" as const,
 });
 
 /** Whether this device would serve or request the scope with device-b now. */

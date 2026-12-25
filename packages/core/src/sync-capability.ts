@@ -16,8 +16,6 @@ export function syncProtocolMismatch(status: Record<string, unknown>): string | 
 	return `peer protocol mismatch (expected ${SYNC_PROTOCOL_VERSION}, got ${named})`;
 }
 
-export const SYNC_CAPABILITIES = ["unsupported", "aware", "enforcing", "scoped"] as const;
-
 export const SYNC_CAPABILITY_HEADER = "X-Codemem-Sync-Capability";
 
 export const SYNC_FEATURES_HEADER = "X-Codemem-Sync-Features";
@@ -56,7 +54,8 @@ export function setLocalSyncFeature(feature: SyncFeature, enabled: boolean): voi
 	LOCAL_SYNC_FEATURES.sort();
 }
 
-export type SyncCapability = (typeof SYNC_CAPABILITIES)[number];
+/** `aware` and `enforcing` were advertised by releases that can no longer connect. */
+export type SyncCapability = "unsupported" | "aware" | "enforcing" | "scoped";
 export type SyncFeature = (typeof SYNC_FEATURES)[number];
 
 export function normalizeSyncFeatures(value: unknown): SyncFeature[] {
@@ -75,52 +74,8 @@ export function supportsSyncFeature(value: unknown, feature: SyncFeature): boole
 }
 
 /**
- * Local sync capability advertised on every wire response and outbound request.
- *
- * `scoped` (rank 3) signals the peer understands the per-Space sync protocol
- * defined in docs/plans/2026-05-25-scoped-sync-protocol.md:
- * - GET /v1/status emits `authorized_scopes` when caller is also scoped.
- * - GET /v1/ops and GET /v1/snapshot accept a signed `scope_id` query param.
- * - POST /v1/ops accepts a `scope_id` field in the signed body.
- *
- * Mixed-version pairs negotiate down to the lower rank (`aware`), so legacy
- * default-scope behavior is preserved end-to-end for either side that does
- * not advertise `scoped`.
+ * Sent on every status reply, request header and signed push body. Released 0.52.0
+ * peers require `scoped` before they use a device for per-Space sync or Project
+ * sharing, so this must keep being advertised.
  */
 export const LOCAL_SYNC_CAPABILITY: SyncCapability = "scoped";
-
-const CAPABILITY_RANK: Record<SyncCapability, number> = {
-	unsupported: 0,
-	aware: 1,
-	enforcing: 2,
-	scoped: 3,
-};
-
-/**
- * True when the negotiated capability supports per-Space scoped sync.
- *
- * Use this to gate `authorized_scopes` enumeration on /v1/status and to
- * decide whether to honor an explicit `scope_id` parameter on the other
- * sync routes. Returns false for `aware` / `enforcing` / `unsupported`,
- * preserving legacy default-scope behavior.
- */
-export function isScopedSyncCapability(capability: SyncCapability): boolean {
-	return CAPABILITY_RANK[capability] >= CAPABILITY_RANK.scoped;
-}
-
-export function normalizeSyncCapability(value: unknown): SyncCapability {
-	if (typeof value !== "string") return "unsupported";
-	const normalized = value.trim().toLowerCase();
-	return SYNC_CAPABILITIES.includes(normalized as SyncCapability)
-		? (normalized as SyncCapability)
-		: "unsupported";
-}
-
-export function negotiateSyncCapability(
-	localCapability: unknown,
-	peerCapability: unknown,
-): SyncCapability {
-	const local = normalizeSyncCapability(localCapability);
-	const peer = normalizeSyncCapability(peerCapability);
-	return CAPABILITY_RANK[local] <= CAPABILITY_RANK[peer] ? local : peer;
-}
