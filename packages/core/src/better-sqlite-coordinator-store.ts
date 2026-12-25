@@ -388,6 +388,10 @@ import {
 	SOURCE_ATTACHMENT_SCHEMA_STATEMENTS,
 	SOURCE_ATTACHMENT_STORAGE_PRESENT_SQL,
 } from "./coordinator-source-attachment-storage.js";
+import {
+	SPACE_AUDIENCE_PRESENT_SQL,
+	SPACE_AUDIENCE_SCHEMA_SQL,
+} from "./coordinator-space-audience-schema.js";
 import type {
 	CoordinatorBootstrapGrant,
 	CoordinatorBootstrapGrantAuthorizationInput,
@@ -1290,6 +1294,8 @@ function initializePostStageStorage(db: DatabaseType): void {
 		db.transaction(() => db.exec(MANAGED_TRANSFER_DRAIN_SCHEMA_SQL)).immediate();
 	if (db.prepare(PROJECT_SPACE_PRESENT_SQL).pluck().get() !== 1)
 		db.transaction(() => db.exec(PROJECT_SPACE_SCHEMA_SQL)).immediate();
+	if (db.prepare(SPACE_AUDIENCE_PRESENT_SQL).pluck().get() !== 1)
+		db.transaction(() => db.exec(SPACE_AUDIENCE_SCHEMA_SQL)).immediate();
 	fillInviteTokenDigestsSync(db);
 	recordInviteTokenLookupVersionSync(db);
 }

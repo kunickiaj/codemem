@@ -51,6 +51,11 @@ import {
 	SOURCE_ATTACHMENT_MIGRATION_NAME,
 	SOURCE_ATTACHMENT_STORAGE_PRESENT_SQL,
 } from "./coordinator-source-attachment-storage.js";
+import {
+	SPACE_AUDIENCE_MIGRATION,
+	SPACE_AUDIENCE_OBJECTS,
+	SPACE_AUDIENCE_TABLES,
+} from "./coordinator-space-audience-schema.js";
 import { TEAM_GROUP_BINDING_MIGRATION_NAME } from "./coordinator-team-group-bindings.js";
 import { TEAM_MEMBER_REMOVAL_MIGRATION_NAME } from "./coordinator-team-member-removals.js";
 import { TEAM_ROSTER_MIGRATION_NAME } from "./coordinator-team-roster-schema.js";
@@ -464,6 +469,29 @@ it("records 0066 only when both Project-to-Space tables and their indexes match"
 	expect(names(db)).not.toContain(PROJECT_SPACE_MIGRATION);
 	db.exec("DROP TRIGGER fixture_project_space_trigger");
 	db.exec(baseline);
+	expect(names(db)).toEqual(baselined.filter((name) => name <= PROJECT_SPACE_MIGRATION));
+});
+it("records 0067 only when every audience object matches and managed Space storage is ready", () => {
+	const db = chainThrough(PROJECT_SPACE_MIGRATION);
+	db.exec(ledger);
+	const baseline = coordinatorAuthStageBaselineSql("current");
+	const recorded = () => {
+		db.exec(baseline);
+		return names(db).includes(SPACE_AUDIENCE_MIGRATION);
+	};
+	expect(recorded()).toBe(false);
+	for (const { type, name } of SPACE_AUDIENCE_OBJECTS.filter(({ type }) => type !== "table")) {
+		apply(db, SPACE_AUDIENCE_MIGRATION);
+		db.exec(`DROP ${type} ${name}`);
+		expect(recorded()).toBe(false);
+	}
+	apply(db, SPACE_AUDIENCE_MIGRATION);
+	for (const table of [...SPACE_AUDIENCE_TABLES, "coordinator_managed_scopes"]) {
+		db.exec(`CREATE TRIGGER fixture_trigger BEFORE UPDATE ON ${table} BEGIN SELECT 1; END`);
+		expect(recorded()).toBe(false);
+		db.exec("DROP TRIGGER fixture_trigger");
+	}
+	expect(recorded()).toBe(true);
 	expect(names(db)).toEqual(baselined);
 });
 
