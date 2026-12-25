@@ -21,3 +21,12 @@ export const TEST_CONFIG_TRIGGERS = [
 	"**/scripts/ci-changed-tests.mjs",
 	"**/scripts/test-rerun-triggers.mjs",
 ];
+
+// Repository files that shared Core test fixtures read at runtime: the Worker schema and
+// migrations. A change to one runs every test, so reading one hides nothing from selection.
+export const REPO_READ_TRIGGERS = ["**/schema.sql", "**/migrations/**"];
+
+/** True when REPO_READ_TRIGGERS covers this path. A directory path ends in a slash. */
+export function isRepoReadTrigger(path) {
+	return /(?:^|\/)schema\.sql$/u.test(path) || /(?:^|\/)migrations\//u.test(path);
+}
