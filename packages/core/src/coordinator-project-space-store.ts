@@ -15,6 +15,7 @@ import {
 	type ReviewedSpaceMember,
 	reviewedAudienceJson,
 } from "./coordinator-project-space-audience.js";
+import { isReservedSpaceId } from "./reserved-space-ids.js";
 
 /** A device advertises this sync feature once it files and sends by Project-to-Space records. */
 export const PROJECT_SPACE_RECORDS_FEATURE = "project_space_records_v1";
@@ -169,7 +170,7 @@ function normalizeSources(
 	if (sources === undefined) return [];
 	if (!Array.isArray(sources) || sources.length > MAX_SOURCES) return null;
 	const cleaned = sources.map((scopeId) => cleanText(scopeId, MAX_TEXT));
-	if (cleaned.some((scopeId) => scopeId === null || scopeId === destination)) return null;
+	if (cleaned.some((id) => id === null || id === destination || isReservedSpaceId(id))) return null;
 	return [...new Set(cleaned as string[])].sort();
 }
 
@@ -201,7 +202,7 @@ function normalizeSetProjectSpaceInput(
 		!groupId ||
 		!projectName ||
 		!effectId ||
-		(input.scopeId !== null && !scopeId) ||
+		(input.scopeId !== null && (!scopeId || isReservedSpaceId(scopeId))) ||
 		!remotes ||
 		!sources
 	) {

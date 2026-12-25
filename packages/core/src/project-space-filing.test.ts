@@ -65,7 +65,7 @@ afterEach(() => {
 /** Puts this device in `memberOf`, and records each Project in the group with the given Space. */
 async function seed(memberOf: string[], records: Record<string, string>) {
 	for (const scopeId of new Set([...memberOf, ...Object.values(records)])) {
-		db.prepare(`INSERT INTO replication_scopes
+		db.prepare(`INSERT OR IGNORE INTO replication_scopes
 			(scope_id,label,kind,authority_type,coordinator_id,group_id,membership_epoch,status,created_at,updated_at)
 			VALUES (?, ?, 'team', 'coordinator', ?, ?, 1, 'active', ?, ?)`).run(
 			scopeId,
@@ -81,9 +81,13 @@ async function seed(memberOf: string[], records: Record<string, string>) {
 			VALUES (?,?,'member','active',1,?)`).run(scopeId, store.deviceId, STAMP);
 	}
 	await refreshTestScopeRows(db, {}, { keysDir: join(dir, "keys") });
+	await recordInGroup(GROUP, records);
+}
+
+async function recordInGroup(groupId: string, records: Record<string, string>) {
 	await refreshProjectSpaceCache(
 		db,
-		{ coordinatorId: COORDINATOR, groupId: GROUP },
+		{ coordinatorId: COORDINATOR, groupId },
 		async ({ nonce }) => ({
 			version: 1,
 			// The coordinator answers with the records of every Space this test names.
@@ -230,6 +234,19 @@ describe("fileByProjectRecord", () => {
 		await seed(["space-workshop"], { garden: "space-workshop" });
 
 		expect(file(session({ project: "garden" }))?.scopeId).toBe(LOCAL_DEFAULT_SCOPE_ID);
+	});
+
+	it("keeps a memory in Local only when a record names the review Space", async () => {
+		await seed(["space-team"], { "garden-api": "legacy-shared-review" });
+		const held = { scopeId: LOCAL_DEFAULT_SCOPE_ID, nameSource: "remote" };
+		// This device may write to its own review, but no record may file a memory there.
+		expect(store.isScopeWritable("legacy-shared-review")).toBe(true);
+		expect(file(session())).toEqual(held);
+
+		// Another group's record doesn't settle it, as when two groups name different Spaces.
+		await recordInGroup("group-b", { "garden-api": "space-team" });
+		const bothGroups = { ...CONFIG, syncCoordinatorGroups: [GROUP, "group-b"] };
+		expect(file(session(), bothGroups)).toEqual(held);
 	});
 
 	it("keeps a memory on this device when it is not in the recorded Space", async () => {

@@ -8,6 +8,7 @@ import { type CoordinatorSyncConfig, coordinatorEnabled } from "./coordinator-sy
 import type { Database } from "./db.js";
 import { projectNameFromRemote, repositoryIdentityFromMetadata } from "./project.js";
 import { type CachedProjectSpace, readCachedProjectSpaces } from "./project-space-cache.js";
+import { isReservedSpaceId } from "./reserved-space-ids.js";
 import { authorityId } from "./scope-membership-cache.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 
@@ -158,7 +159,10 @@ export function memoryFilingCheck(
 	return record.approvedRemotes.includes(remote) ? "passes" : "fails";
 }
 
-/** The Spaces the configured groups record for this Project, among those this device is in. */
+/**
+ * The Spaces the configured groups record for this Project, among those this device is in. A
+ * reserved Space is kept, so that a record naming one leaves no single place to file the memory.
+ */
 function memberRecordScopes(
 	db: Database,
 	input: { project: string; canWrite: (scopeId: string) => boolean; config: CoordinatorSyncConfig },
@@ -170,7 +174,7 @@ function memberRecordScopes(
 		const authority = { coordinatorId, groupId };
 		const record = readCachedProjectSpaces(db, authority).get(input.project);
 		if (!record) continue;
-		if (input.canWrite(record.scopeId)) found.push(record);
+		if (isReservedSpaceId(record.scopeId) || input.canWrite(record.scopeId)) found.push(record);
 	}
 	return found;
 }
@@ -204,6 +208,7 @@ export function fileByProjectRecord(
 	// Two groups that put one Project in different Spaces leave no single place to file it.
 	if (new Set(records.map((record) => record.scopeId)).size !== 1) return held;
 	const [record] = records;
-	if (!record || !passesFilingCheck(record, input.session, nameSource)) return held;
+	if (!record || isReservedSpaceId(record.scopeId)) return held;
+	if (!passesFilingCheck(record, input.session, nameSource)) return held;
 	return { scopeId: record.scopeId, nameSource };
 }

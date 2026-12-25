@@ -30,6 +30,7 @@ import {
 	loadProjectSpaceRules,
 	type ProjectSpaceRules,
 } from "./project-space-send.js";
+import { isReservedSpaceId } from "./reserved-space-ids.js";
 import { belongsInLegacyReview, type LegacyReviewRow } from "./scope-backfill.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 
@@ -125,6 +126,12 @@ const ACTIVE_COORDINATOR_MEMBER = `SELECT 1 FROM scope_memberships sm
 		AND rs.status = 'active' AND rs.authority_type = 'coordinator'
 		AND sm.membership_epoch >= rs.membership_epoch`;
 
+/** A reserved Space is never one, even where a coordinator's Space replaced the record of it. */
+function isCoordinatorSpaceMember(db: Database, scopeId: string, deviceId: string): boolean {
+	if (isReservedSpaceId(scopeId)) return false;
+	return !!db.prepare(ACTIVE_COORDINATOR_MEMBER).get(scopeId, deviceId);
+}
+
 /**
  * Whether a memory may leave this Space now. Leaving a coordinator Space this device is a current
  * member of needs a removal notice for the Project there. Any other Space needs none: Local only,
@@ -140,7 +147,7 @@ const ACTIVE_COORDINATOR_MEMBER = `SELECT 1 FROM scope_memberships sm
  */
 function leavesSpace(db: Database, project: string, scopeId: string, deviceId: string) {
 	if (scopeId === LOCAL_DEFAULT_SCOPE_ID) return true;
-	if (!db.prepare(ACTIVE_COORDINATOR_MEMBER).get(scopeId, deviceId)) return true;
+	if (!isCoordinatorSpaceMember(db, scopeId, deviceId)) return true;
 	return !!db
 		.prepare("SELECT 1 FROM project_space_removals WHERE project_name = ? AND scope_id = ?")
 		.get(project, scopeId);
@@ -160,12 +167,11 @@ export function ownMemoryCoordinatorSpaces(
 ): string[] {
 	const deviceId = rules.localDeviceId;
 	if (!deviceId) return [];
-	const member = db.prepare(ACTIVE_COORDINATOR_MEMBER);
 	const scopes = ownMemories(db, rules, project, deviceId).map(
 		(row) => clean(row.scope_id) ?? LOCAL_DEFAULT_SCOPE_ID,
 	);
 	return [...new Set(scopes)]
-		.filter((scopeId) => scopeId !== target && !!member.get(scopeId, deviceId))
+		.filter((scopeId) => scopeId !== target && isCoordinatorSpaceMember(db, scopeId, deviceId))
 		.sort();
 }
 
@@ -198,6 +204,10 @@ function refileProject(db: Database, rules: ProjectSpaceRules, project: string, 
 /**
  * Applies the refile notices of these groups in one transaction, so a crash leaves them pending
  * and nothing half moved. Returns the ids of the memories it moved.
+ *
+ * A record that names a reserved Space says neither where the Project belongs nor that it was
+ * withdrawn. Its notices stay pending until the record is repaired or gone. The memories stay where
+ * they are, unsent, and `awaitsRefile` keeps a snapshot from replacing them meanwhile.
  */
 function applyRefileNotices(
 	db: Database,
@@ -210,7 +220,7 @@ function applyRefileNotices(
 	);
 	const markApplied = db.prepare(
 		`UPDATE project_space_refiles SET applied_at = ?
-		 WHERE coordinator_id = ? AND group_id = ? AND applied_at IS NULL`,
+		 WHERE coordinator_id = ? AND group_id = ? AND project_name = ? AND applied_at IS NULL`,
 	);
 	return db
 		.transaction(() => {
@@ -218,8 +228,11 @@ function applyRefileNotices(
 			const projects = new Set<string>();
 			for (const authority of authorities) {
 				const key = [authority.coordinatorId, authority.groupId] as const;
-				for (const name of pending.pluck().all(...key) as string[]) projects.add(name);
-				markApplied.run(now, ...key);
+				for (const name of pending.pluck().all(...key) as string[]) {
+					if (rules.recordNamesReservedSpace(name)) continue;
+					projects.add(name);
+					markApplied.run(now, ...key, name);
+				}
 			}
 			return [...projects].flatMap((project) => refileProject(db, rules, project, now));
 		})

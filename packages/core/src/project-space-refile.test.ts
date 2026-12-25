@@ -9,7 +9,8 @@ import { toJson } from "./db.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import { refreshProjectSpaceCache } from "./project-space-cache.js";
 import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
-import { applyProjectSpaceRefiles } from "./project-space-refile.js";
+import { applyProjectSpaceRefiles, ownMemoryCoordinatorSpaces } from "./project-space-refile.js";
+import { awaitsRefile, loadProjectSpaceRules } from "./project-space-send.js";
 import { refreshProjectSpacesForSync } from "./project-space-sync-refresh.js";
 import {
 	confirmTestProjectSpaces,
@@ -18,7 +19,9 @@ import {
 import { runScopeBackfillPass } from "./scope-backfill.js";
 import { authorityId } from "./scope-membership-cache.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
+import { applyBootstrapSnapshot } from "./sync-bootstrap.js";
 import { initTestSchema } from "./test-utils.js";
+import { TransferPausedError } from "./transitioned-transfer-window.js";
 
 const COORDINATOR = "https://coordinator.example.test";
 const GROUP = "group-1";
@@ -331,6 +334,121 @@ describe("memories shared before Spaces", () => {
 			expect(ops().filter((op) => /review-.* space-/.test(op))).toEqual([]);
 		},
 	);
+});
+
+describe("a record that names the review Space, which no coordinator manages", () => {
+	const REVIEW = "legacy-shared-review";
+
+	it("moves none of this device's memories until an admin records a real Space", async () => {
+		memory("own-in-a", { scope: SPACE_A, chosen: true });
+		memory("own-local-only", { scope: "local-default", chosen: true });
+		const before = scopes();
+		await recordProjects({ garden: REVIEW }, [moved(2, SPACE_A, REVIEW)]);
+
+		expect(applyProjectSpaceRefiles(db)).toEqual([]);
+		expect(scopes()).toEqual(before);
+		expect(ops()).toEqual([]);
+
+		await recordProjects({ garden: SPACE_B }, [moved(3, REVIEW, SPACE_B)]);
+		applyProjectSpaceRefiles(db);
+
+		expect(scopes()).toEqual({ "own-in-a": SPACE_B, "own-local-only": SPACE_B });
+	});
+
+	it("brings them back to Local only when an admin deletes the record", async () => {
+		memory("own-in-a", { scope: SPACE_A, chosen: true });
+		await recordProjects({ garden: REVIEW }, [moved(2, SPACE_A, REVIEW)]);
+		applyProjectSpaceRefiles(db);
+
+		await recordProjects({}, [moved(3, REVIEW, null)]);
+		applyProjectSpaceRefiles(db);
+
+		expect(scopes()).toEqual({ "own-in-a": "local-default" });
+	});
+
+	it("brings them back once the record is gone, with no notice of the repair", async () => {
+		memory("own-in-a", { scope: SPACE_A, chosen: true });
+		await recordProjects({ garden: REVIEW }, [moved(2, SPACE_A, REVIEW)]);
+		applyProjectSpaceRefiles(db);
+
+		// This device left the reserved Space before the repair, so no change reaches it.
+		await recordProjects({});
+		applyProjectSpaceRefiles(db);
+
+		expect(scopes()).toEqual({ "own-in-a": "local-default" });
+		expect(awaitsRefile(db, SPACE_A)).toBe(false);
+	});
+
+	it("keeps a snapshot from replacing the memories that wait in the Space", async () => {
+		memory("own-in-a", { scope: SPACE_A, chosen: true });
+		await recordProjects({ garden: REVIEW }, [moved(2, SPACE_A, REVIEW)]);
+		applyProjectSpaceRefiles(db);
+		const reset = {
+			reset_required: true as const,
+			reason: "boundary_mismatch" as const,
+			scope_id: SPACE_A,
+			generation: 2,
+			snapshot_id: "snap-2",
+			baseline_cursor: null,
+			retained_floor_cursor: null,
+		};
+
+		expect(() => applyBootstrapSnapshot(db, AUTHOR, [], reset)).toThrow(TransferPausedError);
+		expect(scopes()).toEqual({ "own-in-a": SPACE_A });
+	});
+
+	it("still applies another Project's refile", async () => {
+		memory("own-in-a", { scope: SPACE_A, chosen: true });
+		await recordProjects({ garden: SPACE_B, orchard: REVIEW }, [
+			moved(2, SPACE_A, SPACE_B),
+			{ ...moved(3, SPACE_A, REVIEW), project_name: "orchard" },
+		]);
+
+		expect(applyProjectSpaceRefiles(db)).toHaveLength(1);
+		expect(scopes()).toEqual({ "own-in-a": SPACE_B });
+		expect(awaitsRefile(db, SPACE_A)).toBe(false);
+	});
+
+	it("leaves a memory in a Space this device left when only the record's remotes change", async () => {
+		// Nothing shows how this older memory's Project was named, so no record files it.
+		memory("own-in-a", { scope: SPACE_A });
+		db.prepare("DELETE FROM scope_memberships WHERE scope_id = ?").run(SPACE_A);
+		await recordProjects({ garden: REVIEW }, [moved(2, REVIEW, REVIEW)]);
+
+		expect(applyProjectSpaceRefiles(db)).toEqual([]);
+
+		expect(scopes()).toEqual({ "own-in-a": SPACE_A });
+		expect(ops()).toEqual([]);
+	});
+
+	it("names no reserved Space as one a record change must notify", () => {
+		memory("own-local-only", { scope: "local-default", chosen: true });
+		memory("own-in-a", { scope: SPACE_A, chosen: true });
+		memory("review-own", { scope: REVIEW, chosen: true });
+		// An earlier version's refresh stored a coordinator's Space over each of this device's own.
+		for (const id of ["local-default", REVIEW]) {
+			db.prepare("DELETE FROM replication_scopes WHERE scope_id = ?").run(id);
+			db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type,
+				coordinator_id, group_id, membership_epoch, status, created_at, updated_at)
+				VALUES (?, ?, 'team', 'coordinator', 'coordinator-1', ?, 1, 'active', ?, ?)`).run(
+				id,
+				id,
+				GROUP,
+				STAMP,
+				STAMP,
+			);
+			db.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status,
+				membership_epoch, updated_at) VALUES (?, ?, 'member', 'active', 1, ?)`).run(
+				id,
+				LOCAL,
+				STAMP,
+			);
+		}
+		const rules = loadProjectSpaceRules(db);
+		if (!rules) throw new Error("expected a coordinator");
+
+		expect(ownMemoryCoordinatorSpaces(db, rules, "garden", SPACE_B)).toEqual([SPACE_A]);
+	});
 });
 
 describe("removal notices from earlier changes", () => {

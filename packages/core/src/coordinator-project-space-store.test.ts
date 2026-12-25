@@ -1,6 +1,7 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	BetterSqliteCoordinatorStore,
@@ -15,6 +16,7 @@ import {
 } from "./coordinator-project-space-store.js";
 import type { CoordinatorStore } from "./coordinator-store-contract.js";
 import { D1CoordinatorStore } from "./d1-coordinator-store.js";
+import { RESERVED_SPACES } from "./reserved-space-ids.js";
 
 const GROUP = "group-a";
 const CURRENT = { sync_features: [PROJECT_SPACE_RECORDS_FEATURE] };
@@ -305,6 +307,46 @@ describe.each(stores)("%s coordinator Project-to-Space checks", (_name, open) =>
 		]) {
 			expect(await refusal(store.setProjectSpace(bad))).toBe("invalid_project_space_input");
 		}
+	});
+});
+
+describe.each(stores)("%s Project records and the reserved Space IDs", (_name, open) => {
+	/** Gives a Space a reserved ID, as an older coordinator allowed. */
+	function renameSpace(from: string, to: string) {
+		const file = existsSync(join(dir, "d1.sqlite")) ? "d1.sqlite" : "coordinator.sqlite";
+		const db = new Database(join(dir, file));
+		db.pragma("foreign_keys = OFF");
+		for (const [table, column] of [
+			["coordinator_scopes", "scope_id"],
+			["coordinator_scope_memberships", "scope_id"],
+			["coordinator_project_spaces", "scope_id"],
+			["coordinator_project_space_changes", "to_scope_id"],
+		])
+			db.prepare(`UPDATE ${table} SET ${column} = ? WHERE ${column} = ?`).run(to, from);
+		db.close();
+	}
+
+	it.each(RESERVED_SPACES)("puts no Project in $scopeId and takes none from it", async (space) => {
+		const store = open();
+		await seed(store);
+		renameSpace("space-personal", space.scopeId);
+
+		const into = store.setProjectSpace(record(space.scopeId, "effect-1"));
+		expect(await refusal(into)).toBe("invalid_project_space_input");
+		const from = { ...record("space-workshop", "effect-2"), sourceScopeIds: [space.scopeId] };
+		expect(await refusal(store.setProjectSpace(from))).toBe("invalid_project_space_input");
+		expect(await store.listProjectSpaces(GROUP)).toEqual([]);
+	});
+
+	it.each(RESERVED_SPACES)("lets an admin move a Project out of $scopeId", async (space) => {
+		const store = open();
+		await seed(store);
+		await store.setProjectSpace(record("space-personal", "effect-1"));
+		renameSpace("space-personal", space.scopeId);
+
+		await store.setProjectSpace(record("space-workshop", "effect-2"));
+
+		expect(await store.listProjectSpaces(GROUP)).toMatchObject([{ scope_id: "space-workshop" }]);
 	});
 });
 

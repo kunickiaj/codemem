@@ -34,6 +34,7 @@ import type { Database } from "./db.js";
 import { canClaimLocalOrigin, hasUnattributedOrigin } from "./local-origin-claim.js";
 import { memoryWrittenHere } from "./memory-copy-provenance.js";
 import { memoryFilingCheck, memoryNameSource } from "./project-space-filing.js";
+import { isReservedSpaceId } from "./reserved-space-ids.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 import { type MemoryReachColumns, storedMemoryReach } from "./sync-replication.js";
 
@@ -135,12 +136,11 @@ const PROJECT_MEMORIES = `SELECT m.id, m.scope_id, m.origin_device_id, m.project
 
 /**
  * The Spaces this device's memories of a Project sit in, so the preview can read who sees them
- * there now. Local only is left out: no other device sees it.
+ * there now. The Spaces every device keeps for itself are left out: no other device sees them.
  */
 export function projectMemorySpaces(db: Database, projectName: string): string[] {
 	const rows = db.prepare(PROJECT_MEMORIES).all(projectName) as ProjectMemoryRow[];
-	const scopes = rows.map((row) => clean(row.scope_id) ?? LOCAL_DEFAULT_SCOPE_ID);
-	return [...new Set(scopes)].filter((scopeId) => scopeId !== LOCAL_DEFAULT_SCOPE_ID).sort();
+	return [...new Set(memorySpaces(rows))].sort();
 }
 
 /** Why the evidence is incomplete when a received memory carries no filing evidence. */
@@ -474,8 +474,11 @@ function readContext(
 	};
 }
 
+/** The Spaces the memories sit in, without those every device keeps for itself. */
 function memorySpaces(rows: readonly ProjectMemoryRow[]): string[] {
-	return rows.map((row) => clean(row.scope_id) ?? LOCAL_DEFAULT_SCOPE_ID);
+	return rows
+		.map((row) => clean(row.scope_id) ?? LOCAL_DEFAULT_SCOPE_ID)
+		.filter((scopeId) => !isReservedSpaceId(scopeId));
 }
 
 /**
