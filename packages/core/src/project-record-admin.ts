@@ -1,16 +1,17 @@
 /**
  * The admin side of a Project's coordinator record (ADR 0009 Decision 2): read the evidence the
- * preview needs, compute it, and write the change at the revision the preview read.
+ * preview needs, compute it, and write the change for the revision and recipients it showed.
  */
 import { randomUUID } from "node:crypto";
 import {
 	coordinatorListDevicesAction,
-	coordinatorListProjectSpacesAction,
 	coordinatorListScopeMembershipsAction,
 	coordinatorListScopesAction,
+	coordinatorReadProjectSpaceAction,
 	coordinatorSetProjectSpaceAction,
 	RemoteCoordinatorRequestError,
 } from "./coordinator-actions.js";
+import type { ReviewedSpaceMember } from "./coordinator-project-space-audience.js";
 import type { CoordinatorScopeMembership } from "./coordinator-store-contract.js";
 import type { Database } from "./db.js";
 import {
@@ -20,6 +21,11 @@ import {
 	previewProjectRecordChange,
 	projectMemorySpaces,
 } from "./project-record-preview.js";
+import {
+	affectedMembers,
+	projectRecordDeletionDigest,
+	projectRecordReviewDigest,
+} from "./project-record-review.js";
 import { approvedRemoteForm } from "./project-space-filing.js";
 
 export interface ProjectRecordAdminTarget {
@@ -35,7 +41,17 @@ export class ProjectSpaceNotFoundError extends Error {
 	}
 }
 
-export type ProjectRecordWriteResult = "recorded" | "unchanged" | "conflict" | "older_clients";
+export type ProjectRecordWriteResult =
+	| "recorded"
+	| "unchanged"
+	| "conflict"
+	| "older_clients"
+	/** The devices or people that receive the Project are not the ones the preview showed. */
+	| "recipients_changed"
+	/** The coordinator's evidence does not say who receives the Project. */
+	| "recipients_unverified"
+	/** The coordinator can't check the reviewed recipients when it writes. */
+	| "coordinator_outdated";
 
 /**
  * Memberships of the Spaces this device's memories of the Project sit in beyond the old and new
@@ -61,11 +77,15 @@ export async function readProjectRecordEvidence(
 	target: ProjectRecordAdminTarget,
 	proposal: ProjectRecordProposal,
 ): Promise<ProjectRecordEvidence> {
-	const records = await coordinatorListProjectSpacesAction(target);
+	const { projectName } = proposal;
+	const { records, lastChange } = await coordinatorReadProjectSpaceAction({
+		...target,
+		projectName,
+	});
 	const scopes = await coordinatorListScopesAction({ ...target, includeInactive: true });
 	if (proposal.scopeId && !scopes.some((scope) => scope.scope_id === proposal.scopeId))
 		throw new Error("project_space_scope_not_found");
-	const current = records.find((record) => record.project_name === proposal.projectName);
+	const current = records.find((record) => record.project_name === projectName);
 	const affected = [...new Set([current?.scope_id, proposal.scopeId])].filter(
 		(scopeId): scopeId is string => !!scopeId,
 	);
@@ -83,7 +103,7 @@ export async function readProjectRecordEvidence(
 	if (unknown) throw new ProjectSpaceNotFoundError(unknown);
 	const sources = await sourceSpaceMemberships(
 		target,
-		[...new Set([...projectMemorySpaces(db, proposal.projectName), ...extras])].filter(
+		[...new Set([...projectMemorySpaces(db, projectName), ...extras])].filter(
 			(scopeId) => listed.has(scopeId) && !affected.includes(scopeId),
 		),
 	);
@@ -94,6 +114,7 @@ export async function readProjectRecordEvidence(
 	return {
 		localDeviceId,
 		records,
+		lastChange,
 		scopes,
 		memberships: [...memberships, ...sources.memberships],
 		unreadableScopeIds: sources.unreadableScopeIds,
@@ -102,63 +123,120 @@ export async function readProjectRecordEvidence(
 	};
 }
 
+/** A preview an admin can confirm. The digest names the change and the recipients it showed. */
+export type ReviewableProjectRecordPreview = ProjectRecordPreview & { review_digest: string };
+
+interface ProjectRecordReview {
+	preview: ReviewableProjectRecordPreview;
+	members: ReviewedSpaceMember[];
+	lastChange: number | null;
+}
+
+async function reviewProjectRecord(
+	db: Database,
+	target: ProjectRecordAdminTarget,
+	proposal: ProjectRecordProposal,
+): Promise<ProjectRecordReview> {
+	const evidence = await readProjectRecordEvidence(db, target, proposal);
+	const preview = previewProjectRecordChange(db, proposal, evidence);
+	const members = affectedMembers(preview, evidence);
+	const { lastChange } = evidence;
+	const review_digest = projectRecordReviewDigest(target, preview, { members, lastChange });
+	return { preview: { ...preview, review_digest }, members, lastChange };
+}
+
 export async function previewProjectRecord(
 	db: Database,
 	target: ProjectRecordAdminTarget,
 	proposal: ProjectRecordProposal,
-): Promise<ProjectRecordPreview> {
-	const evidence = await readProjectRecordEvidence(db, target, proposal);
-	return previewProjectRecordChange(db, proposal, evidence);
+): Promise<ReviewableProjectRecordPreview> {
+	return (await reviewProjectRecord(db, target, proposal)).preview;
 }
 
-/** A change to write, at the record revision its preview read (null: no record). */
-export interface ProjectRecordChange {
-	projectName: string;
-	scopeId: string | null;
-	approvedRemotes: string[];
+/** A change an admin confirmed, with the preview it was confirmed from. */
+export interface ConfirmedProjectRecordChange {
+	proposal: ProjectRecordProposal;
+	/** The record revision the preview read, or null when it read no record. */
 	expectedRevision: number | null;
-	/** The other Spaces the Project's memories sit in, which the change also notifies. */
-	sourceScopeIds: string[];
+	/** The preview's `source_scope_ids`. A deletion notifies these. A set reads them again. */
+	sourceScopeIds: readonly string[];
+	/** The preview's `review_digest`. */
+	reviewDigest: string;
 }
 
 /**
- * Writes the previewed change only while the record is at the revision the preview read, so a
- * change someone made after the preview comes back as "conflict" instead of being overwritten.
+ * Writes a confirmed change only while its preview still holds. To file a Project, it previews the
+ * change again and writes nothing when the record moved on, the recipients are not the reviewed
+ * ones, or they can't be verified. The coordinator then checks the same members and last change in
+ * the statement that writes, so a change in between refuses the write too. The admin confirms a new
+ * preview to continue: this never accepts recipients on their behalf.
  */
-export async function writeProjectRecord(
+export async function applyConfirmedProjectRecord(
+	db: Database,
 	target: ProjectRecordAdminTarget,
-	preview: ProjectRecordPreview,
+	change: ConfirmedProjectRecordChange,
 ): Promise<ProjectRecordWriteResult> {
-	return writeProjectRecordChange(target, {
+	if (change.proposal.scopeId === null) return deleteConfirmedRecord(target, change);
+	const { preview, members, lastChange } = await reviewProjectRecord(db, target, change.proposal);
+	if ((preview.current?.revision ?? null) !== change.expectedRevision) return "conflict";
+	if (!preview.recipients_verified) return "recipients_unverified";
+	if (preview.review_digest !== change.reviewDigest) return "recipients_changed";
+	return writeRecord(target, {
 		projectName: preview.project_name,
 		scopeId: preview.proposed.scope_id,
 		approvedRemotes: preview.proposed.approved_remotes,
-		expectedRevision: preview.current?.revision ?? null,
+		expectedRevision: change.expectedRevision,
 		sourceScopeIds: preview.source_scope_ids,
+		reviewedAudience: members,
+		reviewedLastChange: lastChange,
 	});
 }
 
-/** Writes a change a preview showed earlier, such as one the Viewer sends back to confirm. */
-export async function writeProjectRecordChange(
+/**
+ * Deletes the reviewed record. Deleting only withdraws access, so it reads nothing again: a listing
+ * that fails or members that changed must not keep a Project shared. The digest proves the Project,
+ * revision and source Spaces are the previewed ones, and the coordinator checks the revision.
+ */
+async function deleteConfirmedRecord(
 	target: ProjectRecordAdminTarget,
-	change: ProjectRecordChange,
+	{ proposal, expectedRevision, sourceScopeIds, reviewDigest }: ConfirmedProjectRecordChange,
 ): Promise<ProjectRecordWriteResult> {
+	const { projectName, approvedRemotes } = proposal;
+	const reviewed = { projectName, revision: expectedRevision, sourceScopeIds };
+	if (projectRecordDeletionDigest(target, reviewed) !== reviewDigest) return "conflict";
+	const change = { projectName, scopeId: null, approvedRemotes, expectedRevision, sourceScopeIds };
+	return writeRecord(target, change);
+}
+
+/** What the coordinator's refusal of a write means for the admin, if it is one. */
+function writeRefusal(
+	error: unknown,
+	{ deletes }: { deletes: boolean },
+): ProjectRecordWriteResult | null {
+	if (!(error instanceof RemoteCoordinatorRequestError)) return null;
+	if (error.code === "project_space_older_members") return "older_clients";
+	if (error.code === "project_space_audience_changed") return "recipients_changed";
+	// A deletion names no new Space, so the missing one is a source Space that closed since.
+	if (error.code === "project_space_scope_not_found") return deletes ? "conflict" : null;
+	// Only a coordinator without this route answers 404 for anything but a missing Space.
+	return error.status === 404 ? "coordinator_outdated" : null;
+}
+
+type RecordWrite = Omit<
+	Parameters<typeof coordinatorSetProjectSpaceAction>[0],
+	keyof ProjectRecordAdminTarget | "effectId"
+>;
+
+async function writeRecord(
+	target: ProjectRecordAdminTarget,
+	change: RecordWrite,
+): Promise<ProjectRecordWriteResult> {
+	const effectId = `project-record:${randomUUID()}`;
 	try {
-		return await coordinatorSetProjectSpaceAction({
-			...target,
-			projectName: change.projectName,
-			scopeId: change.scopeId,
-			approvedRemotes: change.approvedRemotes,
-			effectId: `project-record:${randomUUID()}`,
-			expectedRevision: change.expectedRevision,
-			sourceScopeIds: change.sourceScopeIds,
-		});
+		return await coordinatorSetProjectSpaceAction({ ...target, ...change, effectId });
 	} catch (error) {
-		if (
-			error instanceof RemoteCoordinatorRequestError &&
-			error.code === "project_space_older_members"
-		)
-			return "older_clients";
+		const refusal = writeRefusal(error, { deletes: change.scopeId === null });
+		if (refusal) return refusal;
 		throw error;
 	}
 }

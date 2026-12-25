@@ -72,6 +72,15 @@ export const unchangedMessage = (project: string, space: string) =>
 export const CONFLICT_MESSAGE = (project: string) =>
 	`${project} changed since the preview. Preview again.`;
 
+export const accessChangedMessage = (project: string) =>
+	`Access to ${project} changed since the preview. Preview again.`;
+
+export const unverifiedMessage = (project: string) =>
+	`Can't confirm who would receive ${project}. Preview again for details.`;
+
+export const COORDINATOR_OUTDATED_MESSAGE =
+	"Update the coordinator before changing a Project's Space.";
+
 export const UNREACHABLE_MESSAGE = "Can't reach the coordinator. Try again.";
 
 /** The note beside the Space column when a member can't change Spaces. */
@@ -86,6 +95,10 @@ export const spaceGoneMessage = (space: string) =>
 export function olderClientMessage(preview: ProjectRecordPreview): string {
 	return `Waiting for ${[...new Set(preview.older_clients.map(nameOf))].join(", ")} to update`;
 }
+
+/** Shown when the coordinator waits for a device that the preview can't name. */
+export const UNNAMED_OLDER_CLIENT_MESSAGE =
+	"The coordinator is waiting for a device to update or leave the Space.";
 
 export interface PreviewSection {
 	heading: string;
@@ -142,8 +155,19 @@ export function previewWarnings(
 	);
 	return [
 		...older,
+		...unverifiedWarnings(preview),
 		...preview.unknown.flatMap((reason) => incompleteWarning(preview, reason, label)),
 	];
+}
+
+/** Why the change can't be applied when the coordinator does not say who would receive it. */
+function unverifiedWarnings(preview: ProjectRecordPreview): string[] {
+	if (preview.recipients_verified) return [];
+	const unlisted = preview.unknown
+		.map(splitReason)
+		.filter(([kind]) => kind === "device_not_listed")
+		.map(([, deviceId]) => `Unknown device: ${deviceId}`);
+	return [`Can't confirm who would receive ${preview.project_name}`, ...unlisted];
 }
 
 /**

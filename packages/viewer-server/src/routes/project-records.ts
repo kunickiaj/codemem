@@ -1,12 +1,13 @@
 /**
  * The Projects tab's coordinator records (ADR 0009 Decision 2): list a group's records, preview a
- * change, and apply it at the revision the preview read. Each change decides which devices receive
- * a Project's memories, so every route but the two lists needs the coordinator admin secret. Without
- * it, the records list answers with the records this device cached for its own Spaces. The review
- * list reads this device's database: each Project whose memories are split across Spaces
- * (Decision 8).
+ * change, and apply it for the revision and recipients the preview showed. Each change decides which
+ * devices receive a Project's memories, so every route but the two lists needs the coordinator admin
+ * secret. Without it, the records list answers with the records this device cached for its own
+ * Spaces. The review list reads this device's database: each Project whose memories are split across
+ * Spaces (Decision 8).
  */
 import {
+	applyConfirmedProjectRecord,
 	approvedRemoteForm,
 	coordinatorEnabled,
 	coordinatorListProjectSpacesAction,
@@ -15,15 +16,14 @@ import {
 	listCachedProjectRecords,
 	type MemoryStore,
 	type ProjectRecordAdminTarget,
-	type ProjectRecordPreview,
 	type ProjectRecordProposal,
 	previewProjectRecord,
 	projectRecordRemoteForm,
 	RemoteCoordinatorRequestError,
+	type ReviewableProjectRecordPreview,
 	readCodememConfigFile,
 	readCoordinatorSyncConfig,
 	repositoryIdentityFromMetadata,
-	writeProjectRecordChange,
 } from "@codemem/core";
 import { type Context, Hono } from "hono";
 import { parseViewerJsonBody, type StoreFactory } from "./sync.js";
@@ -131,7 +131,15 @@ function detectedRemotes(store: MemoryStore, projectName: string) {
 }
 
 type ParsedChange =
-	| { ok: true; proposal: ProjectRecordProposal; expectedRevision: number | null | undefined }
+	| {
+			ok: true;
+			proposal: ProjectRecordProposal;
+			expectedRevision: number | null | undefined;
+			/** The source Spaces of the preview this confirms, which its digest covers. */
+			sourceScopeIds: string[];
+			/** The digest of the preview this confirms, or null when the request names none. */
+			reviewDigest: string | null;
+	  }
 	| { ok: false; error: string };
 
 /** A Git remote URL, or a remote already in approved form such as `example.com/team/repo`. */
@@ -150,20 +158,30 @@ function parseRevision(value: unknown): number | null | undefined | false {
 	return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : false;
 }
 
+const parseSources = (value: unknown) =>
+	Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+
+const parseDigest = (value: unknown) =>
+	typeof value === "string" && /^[0-9a-f]{64}$/u.test(value) ? value : null;
+
 async function readChange(c: Context): Promise<ParsedChange> {
 	const body = await parseViewerJsonBody(c);
 	const name = typeof body?.project_name === "string" ? body.project_name.trim() : "";
 	const scopeId = body?.scope_id;
 	if (!body || !name || (scopeId !== null && (typeof scopeId !== "string" || !scopeId.trim())))
 		return { ok: false, error: "project_record_invalid" };
-	const remotes = parseRemotes(body.approved_remotes ?? []);
-	if (!remotes) return { ok: false, error: "invalid_remote" };
+	// Choose Space still holds the record's remotes when the admin picks This device only. A deletion
+	// approves none, so they are not checked: the record can have more than this route accepts.
+	const approvedRemotes = scopeId === null ? [] : parseRemotes(body.approved_remotes ?? []);
+	if (!approvedRemotes) return { ok: false, error: "invalid_remote" };
 	const expectedRevision = parseRevision(body.expected_revision);
 	if (expectedRevision === false) return { ok: false, error: "project_record_invalid" };
 	return {
 		ok: true,
-		proposal: { projectName: name, scopeId: scopeId?.trim() ?? null, approvedRemotes: remotes },
+		proposal: { projectName: name, scopeId: scopeId?.trim() ?? null, approvedRemotes },
 		expectedRevision,
+		sourceScopeIds: parseSources(body.source_scope_ids),
+		reviewDigest: parseDigest(body.review_digest),
 	};
 }
 
@@ -178,9 +196,9 @@ function thisDevice(store: MemoryStore) {
  * always shows: members missing from the device listing, and this device when it has no sync id.
  */
 function withUncountedEvidence(
-	preview: ProjectRecordPreview,
+	preview: ReviewableProjectRecordPreview,
 	store: MemoryStore,
-): ProjectRecordPreview {
+): ReviewableProjectRecordPreview {
 	const unlisted = preview.unknown.flatMap((reason) =>
 		reason.startsWith("device_not_listed:")
 			? [{ device_id: reason.slice("device_not_listed:".length), name: null }]
@@ -210,25 +228,23 @@ async function previewChange(c: Context, store: MemoryStore, target: ProjectReco
 const APPLY_REFUSED = {
 	conflict: "project_record_conflict",
 	older_clients: "older_clients",
+	recipients_changed: "project_record_recipients_changed",
+	recipients_unverified: "project_record_recipients_unverified",
+	coordinator_outdated: "coordinator_outdated",
 } as const;
 
 async function applyChange(c: Context, store: MemoryStore, target: ProjectRecordAdminTarget) {
 	const change = await readChange(c);
 	if (!change.ok) return c.json({ error: change.error }, 400);
-	// The revision the preview read is required, so the write never overwrites a newer record.
-	if (change.expectedRevision === undefined)
+	const { proposal, expectedRevision, sourceScopeIds, reviewDigest } = change;
+	// Both come from the preview the admin confirmed, so the write covers only what it showed.
+	if (expectedRevision === undefined || !reviewDigest)
 		return c.json({ error: "project_record_invalid" }, 400);
 	try {
-		// The Spaces the change also notifies come from this device's memories now, not the client.
-		const { source_scope_ids } = await previewProjectRecord(store.db, target, change.proposal);
-		const result = await writeProjectRecordChange(target, {
-			...change.proposal,
-			expectedRevision: change.expectedRevision,
-			sourceScopeIds: source_scope_ids,
-		});
-		if (result === "conflict" || result === "older_clients")
-			return c.json({ error: APPLY_REFUSED[result] }, 409);
-		return c.json({ result });
+		const confirmed = { proposal, expectedRevision, sourceScopeIds, reviewDigest };
+		const result = await applyConfirmedProjectRecord(store.db, target, confirmed);
+		if (result === "recorded" || result === "unchanged") return c.json({ result });
+		return c.json({ error: APPLY_REFUSED[result] }, 409);
 	} catch (error) {
 		return coordinatorFailure(c, error);
 	}

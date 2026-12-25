@@ -10,8 +10,10 @@ import {
 } from "../../lib/api/project-records";
 import { showGlobalNotice } from "../../lib/notice";
 import {
+	accessChangedMessage,
 	appliedMessage,
 	CONFLICT_MESSAGE,
+	COORDINATOR_OUTDATED_MESSAGE,
 	changeKind,
 	confirmLabel,
 	looksLikeGitRemote,
@@ -21,9 +23,11 @@ import {
 	previewTitle,
 	previewWarnings,
 	spaceGoneMessage,
+	UNNAMED_OLDER_CLIENT_MESSAGE,
 	UNREACHABLE_MESSAGE,
 	unchangedMessage,
 	unknownRemoteRow,
+	unverifiedMessage,
 } from "./project-record-copy";
 import {
 	projectRecordsState,
@@ -314,13 +318,23 @@ async function submitApply(
 		const code = errorCode(error);
 		if (code === "older_clients" && (await showOlderClients(draft))) return;
 		const messages: Record<string, string> = {
+			older_clients: UNNAMED_OLDER_CLIENT_MESSAGE,
 			project_record_conflict: CONFLICT_MESSAGE(project),
+			project_record_recipients_changed: accessChangedMessage(project),
+			project_record_recipients_unverified: unverifiedMessage(project),
+			coordinator_outdated: COORDINATOR_OUTDATED_MESSAGE,
 			space_not_found: spaceGoneMessage(space),
 		};
 		showGlobalNotice(messages[code] ?? UNREACHABLE_MESSAGE, "warning");
 	}
 	close();
 	void refreshProjectRecords();
+}
+
+/** Why the change can't be confirmed yet, as the button's label, or null when it can be. */
+function heldLabel(preview: ProjectRecordPreview): string | null {
+	if (preview.older_clients.length > 0) return "Waiting for updates";
+	return preview.recipients_verified ? null : "Change unavailable";
 }
 
 function PreviewDialog({
@@ -333,7 +347,7 @@ function PreviewDialog({
 	const kind = changeKind(preview);
 	const project = preview.project_name;
 	const target = label(preview.proposed.scope_id);
-	const waiting = preview.older_clients.length > 0;
+	const held = heldLabel(preview);
 	const warnings = previewWarnings(preview, label);
 	const apply = async () => {
 		setBusy(true);
@@ -347,11 +361,11 @@ function PreviewDialog({
 			</button>
 			<button
 				className="settings-button sync-dialog-confirm"
-				disabled={busy || waiting}
+				disabled={busy || held !== null}
 				onClick={() => void apply()}
 				type="button"
 			>
-				{waiting ? "Waiting for updates" : confirmLabel(kind, project)}
+				{held ?? confirmLabel(kind, project)}
 			</button>
 		</>
 	);

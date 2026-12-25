@@ -60,6 +60,9 @@ function preview(overrides: Partial<ProjectRecordPreview> = {}): ProjectRecordPr
 		],
 		older_clients: [],
 		unknown: [],
+		source_scope_ids: ["space-shared"],
+		recipients_verified: true,
+		review_digest: "digest-1",
 		...overrides,
 	};
 }
@@ -390,6 +393,8 @@ describe("the preview", () => {
 			scope_id: "space-team",
 			approved_remotes: [],
 			expected_revision: 3,
+			source_scope_ids: ["space-shared"],
+			review_digest: "digest-1",
 		});
 		expect(notice).toHaveBeenCalledWith("garden moved to Garden team");
 		expect(document.querySelector('[role="dialog"]')).toBeNull();
@@ -429,6 +434,17 @@ describe("the preview", () => {
 
 	it.each([
 		[409, "project_record_conflict", "garden changed since the preview. Preview again."],
+		[
+			409,
+			"project_record_recipients_changed",
+			"Access to garden changed since the preview. Preview again.",
+		],
+		[
+			409,
+			"project_record_recipients_unverified",
+			"Can't confirm who would receive garden. Preview again for details.",
+		],
+		[409, "coordinator_outdated", "Update the coordinator before changing a Project's Space."],
 		[404, "space_not_found", "Garden team no longer exists. Choose another Space."],
 		[503, "coordinator_unavailable", "Can't reach the coordinator. Try again."],
 	])("reports a %i %s from the coordinator", async (status, error, message) => {
@@ -495,6 +511,33 @@ describe("a remote typed but not added with Enter", () => {
 		expect(document.querySelector('[role="alert"]')?.textContent).toBe("Not a Git remote URL");
 		expect(requests.some((request) => request.key === `POST ${PATH}/preview`)).toBe(false);
 	});
+});
+
+it("can't confirm a change whose recipients the coordinator can't list", async () => {
+	await openPreview(preview({ unknown: ["device_not_listed:ghost"], recipients_verified: false }));
+
+	expect(
+		[...document.querySelectorAll(".project-record-warning")].map((item) => item.textContent),
+	).toEqual(["Can't confirm who would receive garden", "Unknown device: ghost"]);
+	expect(button("Move garden")).toBeUndefined();
+	expect(button("Change unavailable")?.disabled).toBe(true);
+});
+
+it("says the coordinator is waiting when the preview can't name the older device", async () => {
+	routes[`POST ${PATH}/apply`] = { status: 409, body: { error: "older_clients" } };
+	await openPreview(
+		preview({
+			proposed: { scope_id: null, approved_remotes: [] },
+			unknown: ["device_not_listed:ghost"],
+		}),
+	);
+
+	await click("Stop sharing garden");
+
+	expect(notice).toHaveBeenCalledWith(
+		"The coordinator is waiting for a device to update or leave the Space.",
+		"warning",
+	);
 });
 
 describe("incomplete counts for a Space other than the record's", () => {
