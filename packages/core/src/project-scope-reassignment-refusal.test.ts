@@ -257,6 +257,25 @@ describe("a memory with no text in its own label", () => {
 });
 
 describe("checks that come before the name", () => {
+	it("asks for Space access inside the same read snapshot as the name comparison", () => {
+		addMemory(addSession());
+		const askedInTransaction: boolean[] = [];
+		const denied = () =>
+			reassignProjectScopeInventoryProject(db, {
+				canWriteScope: () => {
+					askedInTransaction.push(db.inTransaction);
+					return false;
+				},
+				deviceId: DEVICE,
+				project: "Beta",
+				workspaceIdentity: REPOSITORY,
+			});
+		// A denied Space answers first, so the refusal says nothing about the stored name.
+		withoutWrites(() => expect(denied).toThrow("unauthorized_scope"));
+		expect(askedInTransaction).not.toHaveLength(0);
+		expect(askedInTransaction).not.toContain(false);
+	});
+
 	it("report a denied Space, a missing Project and another device's Project as before", () => {
 		addMemory(addSession());
 		addMemory(
