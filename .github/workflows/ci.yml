@@ -304,6 +304,14 @@ jobs:
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
 
+      # Downloading this runtime takes about two minutes, nearly all of it on the effect and
+      # zod tarballs. From npm's cache the install takes a few seconds.
+      - name: Restore the npm cache for the OpenCode 1 plugin runtime
+        uses: actions/cache@v6
+        with:
+          path: ~/.npm
+          key: opencode-plugin-runtime-${{ runner.os }}-1.18.29
+
       - name: Install minimum supported OpenCode 1 plugin runtime
         run: |
           npm install --prefix packages/cli/.opencode --no-save @opencode-ai/plugin@1.18.29
