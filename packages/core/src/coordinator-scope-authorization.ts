@@ -21,12 +21,8 @@ export const SCOPE_FIELDS = [
 	"updated_at",
 ] as const;
 
-/** The precise active Space boundary used by dormant read-only audience tools. */
+/** The Space kinds that a managed transfer accepts. */
 export const COORDINATOR_SPACE_KINDS_SQL = "('user', 'team', 'team_default', 'org', 'client')";
-export const READ_ACTIVE_COORDINATOR_SPACE_SQL = `SELECT s.* FROM coordinator_scopes s JOIN groups g ON g.group_id = s.group_id
- WHERE s.scope_id = ? AND s.group_id = ? AND s.coordinator_id = ?
- AND s.status = 'active' AND s.authority_type = 'coordinator'
- AND s.kind IN ${COORDINATOR_SPACE_KINDS_SQL} AND g.archived_at IS NULL`;
 
 export const MEMBERSHIP_FIELDS = [
 	"scope_id",
