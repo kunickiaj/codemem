@@ -52,6 +52,7 @@ import {
 	verifiedMemoryCreator,
 } from "./memory-creation-provenance.js";
 import {
+	copyForgottenHere,
 	ForgetHistoryUncertainError,
 	ForgetMemoryMovedError,
 	isDeletedCopy,
@@ -5970,14 +5971,14 @@ function editedSpaceCopyId(
 const NOT_A_DELETION = /^(~scope-reassign:|(rescoped:)?backfill:)/;
 
 /**
- * The live copy an author's edit or deletion changes when the memory's only other copy here is a
- * forgotten one in another Space. The change names the live copy's Space, so it can't mean the
- * forgotten one. Without this, neither copy would get it.
+ * The live copy an author's edit or deletion changes when the memory's only other copy here is in
+ * another Space and was forgotten on this device. The change names the live copy's Space, so it
+ * can't mean the forgotten one. Without this, neither copy would get it.
  *
  * Every condition has to hold: these are the memory's only two copies, both shared and written by
- * the paired sender, who may write to the Space now. What this device stores shows that the other
- * copy was forgotten. An edit keeps the live copy live, shared, and in its Space and Project.
- * Null leaves the op to the usual rules.
+ * the paired sender, who may write to the Space now. A deletion recorded here names the other copy.
+ * One hidden in any other way, such as by a received deletion, doesn't count. An edit keeps the
+ * live copy live, shared, and in its Space and Project. Null leaves the op to the usual rules.
  */
 function liveCopyBesideForgottenId(
 	db: Database,
@@ -6000,7 +6001,7 @@ function liveCopyBesideForgottenId(
 	const versions = op.op_type === "upsert" && payload ? [payload, live, other] : [live, other];
 	const author = provenInboundAuthor(db, op, options);
 	if (!author || !agreeOnWriter(author, versions)) return null;
-	if (!wasForgotten(db, other, live.id, localDeviceId)) return null;
+	if (!wasForgottenHere(db, other, live.id, localDeviceId)) return null;
 	return senderMayWriteNow(db, author, scopeId, options) ? live.id : null;
 }
 
@@ -6052,14 +6053,14 @@ function deletesInPlace(
 	return !payloadContradictsInboundScope(scopeId, payload);
 }
 
-/** Whether something stored here shows that a copy was forgotten, and not moved or cleaned up. */
-function wasForgotten(
+/** Whether this device forgot this exact copy, and nothing stored here says otherwise. */
+function wasForgottenHere(
 	db: Database,
 	copy: ForgottenMemoryCopy,
 	liveCopyId: number,
 	localDeviceId: string,
 ): boolean {
-	if (copyRemovedHere(db, copy.id)) return false;
+	if (copyRemovedHere(db, copy.id) || !copyForgottenHere(db, copy, localDeviceId)) return false;
 	try {
 		return isDeletedCopy(db, copy, localDeviceId, [copy.id, liveCopyId]);
 	} catch (error) {

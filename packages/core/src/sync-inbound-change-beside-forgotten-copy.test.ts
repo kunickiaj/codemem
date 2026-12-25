@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
-import { copyRemovedHere, recordCopyRemovedHere } from "./memory-copy-provenance.js";
+import { copyRemovedHere, recordCopyRemovedHere, recordOpCopy } from "./memory-copy-provenance.js";
 import { storedPlacementId, storePlacementId } from "./memory-placement.js";
 import { retainedMemoryTombstoneClock } from "./memory-tombstones.js";
 import {
@@ -17,6 +17,7 @@ import {
 } from "./scope-membership-cache-test-fixtures.js";
 import { SecretScanner } from "./secret-scanner.js";
 import { MemoryStore } from "./store.js";
+import { mergeBootstrapSnapshot } from "./sync-bootstrap.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { applyPeerReplicationOps, applyReplicationOps } from "./sync-replication.js";
 import { insertTestPeer } from "./test-utils.js";
@@ -121,11 +122,56 @@ const authorsDelete = (scope_id: string, fields: Partial<ReplicationOp> = {}): R
 	...fields,
 });
 
-/** The person forgets the copy on this device, or the author's own deletion arrives. */
-const FORGETTING = {
-	"this person": (id: number) => store.forget(id),
-	"the author": (_id: number, scopeId: string) => {
+const forgetHere = (id: number) => store.forget(id);
+
+/** A snapshot from the author hides the stored copy at the clock of `authorsDelete`. */
+function hideBySnapshot(scopeId: string, metadata?: Record<string, unknown>): void {
+	const payload = {
+		scope_id: scopeId,
+		origin_device_id: PEER,
+		active: 0,
+		deleted_at: FORGOTTEN,
+		has_deleted_at: true,
+		...metadata,
+	};
+	const item = {
+		entity_id: KEY,
+		op_type: "delete" as const,
+		payload_json: JSON.stringify(payload),
+		clock_rev: 2,
+		clock_updated_at: FORGOTTEN,
+		clock_device_id: PEER,
+	};
+	const merged = mergeBootstrapSnapshot(store.db, PEER, [item], {
+		reset_required: true,
+		reason: "missing_scope",
+		generation: 1,
+		snapshot_id: "snapshot",
+		baseline_cursor: null,
+		retained_floor_cursor: null,
+		scope_id: scopeId,
+	});
+	expect(merged.error ?? null).toBeNull();
+}
+
+/** Every other way a copy can come to be hidden. None names the exact copy as forgotten here. */
+const HIDDEN_ELSEWHERE: Record<string, (id: number, scopeId: string) => void> = {
+	"the author deleted": (_id, scopeId) => {
 		expect(push(authorsDelete(scopeId))).toMatchObject({ applied: 1, errors: [] });
+	},
+	"a snapshot hid": (_id, scopeId) => hideBySnapshot(scopeId),
+	"a snapshot hid before the same deletion arrived": (_id, scopeId) => {
+		hideBySnapshot(scopeId);
+		expect(push(authorsDelete(scopeId))).toMatchObject({ applied: 0, conflicts: 1 });
+	},
+	"a snapshot hid as moved before the same deletion arrived": (_id, scopeId) => {
+		hideBySnapshot(scopeId, { inactive_kind: "retracted" });
+		expect(push(authorsDelete(scopeId))).toMatchObject({ applied: 0, conflicts: 1 });
+	},
+	"this person forgot and the author then deleted": (id, scopeId) => {
+		store.forget(id);
+		const later = { clock_rev: 3, clock_updated_at: "2099-01-01T00:00:00.000Z" };
+		expect(push(authorsDelete(scopeId, later))).toMatchObject({ applied: 1, errors: [] });
 	},
 };
 
@@ -139,7 +185,7 @@ interface Given {
 
 /** A forgotten copy, a live one in another Space, and an edit of the author's for the live one. */
 function given(
-	forget: (id: number, scopeId: string) => void = FORGETTING["the author"],
+	forget: (id: number, scopeId: string) => void = forgetHere,
 	[liveSpace, forgottenSpace] = [WORK, HOME],
 ): Given {
 	const forgotten = addCopy(forgottenSpace);
@@ -194,9 +240,9 @@ const directions = [
 	{ liveSpace: HOME, forgottenSpace: WORK },
 ];
 
-describe.each(Object.entries(FORGETTING))("a copy that %s forgot", (_who, forget) => {
+describe("beside a copy that was forgotten on this device", () => {
 	it.each(directions)("lets an edit reach the live copy in $liveSpace", (spaces) => {
-		const { live, forgotten, op, payload } = given(forget, [
+		const { live, forgotten, op, payload } = given(forgetHere, [
 			spaces.liveSpace,
 			spaces.forgottenSpace,
 		]);
@@ -220,7 +266,7 @@ describe.each(Object.entries(FORGETTING))("a copy that %s forgot", (_who, forget
 
 	it.each(directions)("lets a deletion reach the live copy in $liveSpace", (spaces) => {
 		const { liveSpace, forgottenSpace } = spaces;
-		const { live, forgotten, op } = given(forget, [liveSpace, forgottenSpace]);
+		const { live, forgotten, op } = given(forgetHere, [liveSpace, forgottenSpace]);
 		const kept = row(forgotten);
 		const keptClock = deletionClock(forgottenSpace);
 
@@ -261,38 +307,19 @@ it("keeps the live copy's workspace and placement when the edit names the same",
 	expect(storedPlacementId(store.db, live)).toBe(PLACEMENT);
 });
 
-/**
- * A deletion always takes a new revision of its own, so one with the copy's exact clock is what
- * hid it, also when a snapshot brought that revision first and the deletion then changed nothing.
- */
-it("takes the author's deletion for proof when a snapshot brought the deleted copy first", () => {
-	const { live, op, payload } = given((id) => {
-		set(id, `active = 0, deleted_at = '${FORGOTTEN}', updated_at = '${FORGOTTEN}', rev = 2`);
-		expect(push(authorsDelete(HOME))).toMatchObject({ applied: 0, conflicts: 1 });
+describe.each(Object.entries(HIDDEN_ELSEWHERE))("beside a copy that %s", (_how, hide) => {
+	it.each(directions)("leaves out a change for the live copy in $liveSpace", (spaces) => {
+		const arranged = given(hide, [spaces.liveSpace, spaces.forgottenSpace]);
+		// A snapshot can store the hidden copy as a new row.
+		expect(rows()).toHaveLength(2);
+		expect(rows()).toContainEqual(
+			expect.objectContaining({ scope_id: spaces.forgottenSpace, active: 0 }),
+		);
+
+		expectNothingChanged(arranged, "upsert");
+		expectNothingChanged(arranged, "delete");
 	});
-
-	expect(push(op, payload)).toMatchObject({ applied: 1, errors: [] });
-
-	expect(row(live)).toMatchObject({ body_text: "edited text" });
 });
-
-/** A snapshot left the copy hidden by a move, and a deletion at the same clock changed nothing. */
-it.each(["upsert", "delete"] as const)(
-	"doesn't take a deletion that lost for proof (%s)",
-	(opType) => {
-		const arranged = given((id) => {
-			const clock = [2, FORGOTTEN, PEER];
-			const metadata = { clock_device_id: PEER, project_move_retraction_clock: clock };
-			set(id, `active = 0, deleted_at = '${FORGOTTEN}', updated_at = '${FORGOTTEN}', rev = 2`);
-			store.db
-				.prepare("UPDATE memory_items SET metadata_json = ? WHERE id = ?")
-				.run(JSON.stringify(metadata), id);
-			expect(push(authorsDelete(HOME))).toMatchObject({ applied: 0, conflicts: 1 });
-		});
-
-		expectNothingChanged(arranged, opType);
-	},
-);
 
 it("compares the change with the live copy only", () => {
 	const { live, forgotten, op, payload } = given();
@@ -315,6 +342,31 @@ const envelope =
 	({ op }: Given) =>
 		void Object.assign(op, fields);
 const refile = { last_project_space_refile: { new_scope_id: WORK, updated_at: CHANGED } };
+
+/** Gives this device's Forget another op ID. The op still names the copy. */
+function renameForgetOp(opId: string): void {
+	store.db
+		.prepare("INSERT INTO replication_op_copies SELECT ?, copy_id FROM replication_op_copies")
+		.run(opId);
+	store.db.prepare("UPDATE replication_ops SET op_id = ?").run(opId);
+}
+
+/** A deletion at the copy's exact revision that doesn't say which copy it changed. */
+function addUnnamedDeletion(id: number): void {
+	const { rev, updated_at } = row(id) as { rev: number; updated_at: string };
+	insert("replication_ops", {
+		op_id: "unnamed",
+		entity_type: "memory_item",
+		entity_id: KEY,
+		op_type: "delete",
+		clock_rev: rev,
+		clock_updated_at: updated_at,
+		clock_device_id: LOCAL,
+		device_id: LOCAL,
+		created_at: updated_at,
+		scope_id: HOME,
+	});
+}
 
 /** What leaves in doubt which copy a change means, who sent it, or whether it may be written. */
 const EITHER: Case[] = [
@@ -354,11 +406,10 @@ const EITHER: Case[] = [
 		},
 	],
 	[
-		"both copies are in one Space, the live one stored first",
-		({ forgotten }) => {
-			set(forgotten, `id = 99, scope_id = '${WORK}'`);
-			store.db.prepare("UPDATE replication_ops SET scope_id = ?").run(WORK);
-			store.db.prepare("DELETE FROM replication_op_copies").run();
+		"both copies are in one Space, the live one listed first",
+		({ live, forgotten }) => {
+			set(forgotten, `scope_id = '${WORK}'`);
+			set(live, "id = -1");
 		},
 	],
 	["both copies are in one Space", ({ forgotten }) => set(forgotten, `scope_id = '${WORK}'`)],
@@ -371,9 +422,39 @@ const EITHER: Case[] = [
 		({ forgotten }) => set(forgotten, "active = 0, deleted_at = NULL"),
 	],
 	["the other copy is live", ({ forgotten }) => set(forgotten, "active = 1, deleted_at = NULL")],
+	["a move left the other copy behind", () => renameForgetOp("~scope-reassign:a:0-delete")],
+	...["backfill:delete", "rescoped:backfill:delete"].map(
+		(opId): Case => [
+			`only ${opId} names the other copy`,
+			({ forgotten }) => {
+				renameForgetOp(opId);
+				addUnnamedDeletion(forgotten);
+			},
+		],
+	),
 	[
-		"a move left the other copy behind",
-		() => void store.db.exec("UPDATE replication_ops SET op_id = '~scope-reassign:a:0-delete'"),
+		"only an op that isn't a deletion names the other copy",
+		({ forgotten }) => {
+			store.db.exec("UPDATE replication_ops SET op_type = 'upsert', payload_json = NULL");
+			addUnnamedDeletion(forgotten);
+		},
+	],
+	[
+		"the deletion of the other copy names no copy",
+		() => void store.db.exec("DELETE FROM replication_op_copies"),
+	],
+	[
+		"the deletion of the other copy names the live one",
+		({ live, forgotten }) => {
+			store.db.exec("DELETE FROM replication_op_copies");
+			const opId = store.db.prepare("SELECT op_id FROM replication_ops").pluck().get();
+			recordOpCopy(store.db, String(opId), live);
+			addUnnamedDeletion(forgotten);
+		},
+	],
+	[
+		"another device's deletion names the other copy",
+		() => void store.db.prepare("UPDATE replication_ops SET device_id = ?").run(THIRD),
 	],
 	[
 		"the other copy was removed from this device only",
@@ -435,16 +516,14 @@ function expectNothingChanged(arranged: Given, opType: "upsert" | "delete") {
 	expect(recorded(op.op_id)).toBe(false);
 }
 
-describe.each(Object.entries(FORGETTING))("beside a copy that %s forgot", (_who, forget) => {
-	it.each([...EITHER, ...EDITS])("an edit changes nothing when %s", (_when, arrange) => {
-		const arranged = given(forget);
-		arrange(arranged);
-		expectNothingChanged(arranged, "upsert");
-	});
+it.each([...EITHER, ...EDITS])("an edit changes nothing when %s", (_when, arrange) => {
+	const arranged = given();
+	arrange(arranged);
+	expectNothingChanged(arranged, "upsert");
+});
 
-	it.each([...EITHER, ...DELETIONS])("a deletion changes nothing when %s", (_when, arrange) => {
-		const arranged = given(forget);
-		arrange(arranged);
-		expectNothingChanged(arranged, "delete");
-	});
+it.each([...EITHER, ...DELETIONS])("a deletion changes nothing when %s", (_when, arrange) => {
+	const arranged = given();
+	arrange(arranged);
+	expectNothingChanged(arranged, "delete");
 });

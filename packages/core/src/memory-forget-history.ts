@@ -117,6 +117,27 @@ function wasForgottenHere(
 	return record.get(key, JSON.stringify([rev, updatedAt, writer])) !== undefined;
 }
 
+/**
+ * Whether this device forgot this exact copy at its current revision: a deletion recorded here
+ * names the copy. A received deletion names none, so it never counts. Neither does one that a
+ * backfill made to repeat a hidden row. Ask `isDeletedCopy` too: it tells a deletion from a move
+ * and refuses history that disagrees.
+ */
+export function copyForgottenHere(
+	db: Database,
+	row: Pick<MemoryRow, "id" | "rev" | "updated_at">,
+	localDeviceId: string,
+): boolean {
+	const deletion = db.prepare(`SELECT 1 FROM memory_copy_identities
+		JOIN replication_op_copies USING (copy_id) JOIN replication_ops USING (op_id)
+		WHERE memory_id = @memoryId AND entity_type = 'memory_item' AND op_type = 'delete'
+			AND device_id = @deviceId AND clock_device_id = @deviceId
+			AND clock_rev = @rev AND clock_updated_at = @updatedAt
+			AND op_id NOT GLOB 'backfill:*' AND op_id NOT GLOB 'rescoped:backfill:*'`);
+	const revision = { rev: row.rev ?? 0, updatedAt: row.updated_at };
+	return deletion.get({ memoryId: row.id, deviceId: localDeviceId, ...revision }) !== undefined;
+}
+
 type Change = "deleted" | "moved" | "saved" | "unclear";
 const PAYLOAD = "CASE WHEN json_valid(payload_json) THEN payload_json END";
 /** Local only when none is named. Otherwise the exact ID, as reading a memory compares it. */
