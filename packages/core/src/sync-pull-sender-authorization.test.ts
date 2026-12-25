@@ -4,7 +4,10 @@ import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures
 import { ensureMemorySourceIdentitySchema } from "./memory-source-identity.js";
 import { removePairingState } from "./pairing-removal.js";
 import { recordProjectBoundaryMigration } from "./project-boundary-migration-records.js";
-import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
+import {
+	recordTestLocalIdentity,
+	refreshTestScopeRows,
+} from "./scope-membership-cache-test-fixtures.js";
 import { SecretScanner } from "./secret-scanner.js";
 import * as syncAuth from "./sync-auth.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
@@ -12,8 +15,13 @@ import type { RequestJsonExecutor } from "./sync-http-client.js";
 import * as http from "./sync-http-client.js";
 import * as identity from "./sync-identity.js";
 import { syncOnce } from "./sync-pass.js";
-import { DEFAULT_SYNC_SCOPE_ID, setReplicationCursor } from "./sync-replication.js";
+import {
+	applyReplicationOps,
+	DEFAULT_SYNC_SCOPE_ID,
+	setReplicationCursor,
+} from "./sync-replication.js";
 import { initTestSchema } from "./test-utils.js";
+import { TransferPausedError } from "./transitioned-transfer-window.js";
 import type { ReplicationOp } from "./types.js";
 
 /*
@@ -213,6 +221,59 @@ const snapshotItem = {
 	clock_updated_at: T,
 	clock_device_id: PEER,
 };
+
+describe("applying operations with an exact write Space", () => {
+	const admitted = { requiredInboundWriteScope: SHARED };
+	const expectedPause = (op: ReplicationOp, scope = SHARED) =>
+		`op ${op.op_id}: ${new TransferPausedError(scope).message}`;
+
+	it("does not substitute a trimmed operation Space for the admitted Space", () => {
+		const op = {
+			...peerOp("spaced-scope", SHARED),
+			scope_id: ` ${SHARED} `,
+		};
+		const result = applyReplicationOps(db, [op], LOCAL, undefined, admitted);
+
+		expect(result).toMatchObject({ applied: 0, errors: [expectedPause(op)] });
+		expect(memory(op.entity_id)).toEqual([]);
+		expect(db.prepare("SELECT op_id FROM replication_ops WHERE op_id = ?").get(op.op_id)).toBe(
+			undefined,
+		);
+	});
+
+	it("refuses a recorded move whose effective write Space is outside the admitted Space", async () => {
+		const source = "pull-source";
+		grant(source, [LOCAL, PEER]);
+		recordTestLocalIdentity(db, LOCAL);
+		await refreshTestScopeRows(db);
+		recordProjectBoundaryMigration(db, {
+			boundaryScopeId: SHARED,
+			sourceScopeId: source,
+			state: "committed",
+			generation: 1,
+			now: T,
+		});
+		const op = peerOp("redirected", source);
+		insertHeldRow(op.entity_id, SHARED);
+		op.payload_json = JSON.stringify({
+			...JSON.parse(op.payload_json ?? "{}"),
+			origin_device_id: PEER,
+		});
+
+		const result = applyReplicationOps(db, [op], LOCAL, undefined, {
+			requiredInboundWriteScope: source,
+		});
+
+		expect(result).toMatchObject({ applied: 0, errors: [expectedPause(op, source)] });
+		expect(memory(op.entity_id)).toEqual([{ title: "Held", scope_id: SHARED }]);
+		expect(db.prepare("SELECT op_id FROM replication_ops WHERE op_id = ?").get(op.op_id)).toBe(
+			undefined,
+		);
+
+		expect(applyReplicationOps(db, [op], LOCAL)).toMatchObject({ applied: 1, errors: [] });
+		expect(memory(op.entity_id)).toEqual([{ title: "Peer redirected", scope_id: SHARED }]);
+	});
+});
 
 describe("pulled operations need the sender's authorization", () => {
 	it("refuses a scope the peer is not in when it reports the legacy capability", async () => {
