@@ -100,14 +100,14 @@ jobs:
       # An untracked file makes Vitest walk every test file's imports, which transforms them
       # all. The cache starts empty on main, so it holds only what the current code needs.
       - name: Fill the Vitest transform cache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.head_ref == 'claude/ci-vitest-transform-cache'
         run: |
           touch vitest-transform-cache-fill
           pnpm exec vitest list --filesOnly --maxWorkers=4 --project '!cloudflare-coordinator-worker' --changed HEAD > /dev/null
           rm vitest-transform-cache-fill
 
       - name: Save the Vitest transform cache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.head_ref == 'claude/ci-vitest-transform-cache'
         uses: actions/cache/save@v6
         with:
           path: node_modules/.vitest-cache
