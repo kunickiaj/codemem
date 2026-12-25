@@ -548,6 +548,13 @@ const actions = gen.array(
 	{ minLength: 1, maxLength: LATER.length },
 );
 
+async function openTrialDevice(spec: DeviceSpec) {
+	const device = await openDevice(copyOf(spec));
+	// Each trial discards its copies without reopening them. It checks delivery, not crash recovery.
+	device.store.db.pragma("synchronous = OFF");
+	return device;
+}
+
 async function openWorld() {
 	const alpha: Session = { first: "quartz", repository: "Alpha", name: "Alpha" };
 	const beta: Session = { first: "harbor", repository: "Beta", name: "Beta" };
@@ -557,8 +564,8 @@ async function openWorld() {
 		return { title, approved: APPROVED[title], session, label, ...history };
 	};
 	return {
-		author: await openDevice(copyOf(baseline.author)),
-		relay: await openDevice(copyOf(baseline.relay)),
+		author: await openTrialDevice(baseline.author),
+		relay: await openTrialDevice(baseline.relay),
 		sessions: [alpha, beta],
 		memories: [seeded("quartz", alpha), seeded("willow", alpha), seeded("harbor", beta)],
 		removed: [] as PeerId[],
