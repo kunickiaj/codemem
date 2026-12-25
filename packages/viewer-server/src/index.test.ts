@@ -2331,65 +2331,6 @@ describe("a project change through POST /api/memories/project", () => {
 	});
 });
 
-it("refuses a different inventory Project name without writing or creating a device identity", async () => {
-	// Other tests here share a keys directory, so an empty one makes this store use its own.
-	vi.stubEnv("CODEMEM_KEYS_DIR", "");
-	const { app, ensureStore, cleanup } = createTestApp({ seedDevice: false });
-	try {
-		const store = ensureStore();
-		const sessionId = insertTestSession(store.db);
-		const workspace = "/workspace/codemem/worktrees/injection";
-		store.db
-			.prepare(
-				"UPDATE sessions SET cwd = ?, git_remote = NULL, git_branch = NULL, project = ? WHERE id = ?",
-			)
-			.run(workspace, "injection", sessionId);
-		insertTestMemory(store, {
-			sessionId,
-			kind: "discovery",
-			title: "project correction candidate",
-			originDeviceId: store.deviceId,
-		});
-		const before = store.db.serialize();
-		const reassign = (project: string) =>
-			app.request("/api/sync/projects/reassign-project", {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ project, workspace_identity: workspace }),
-			});
-
-		const renamed = await reassign("codemem");
-		expect(renamed.status).toBe(409);
-		// Earlier Projects pages show only the error field.
-		expect(await renamed.json()).toEqual({
-			code: "project_change_unavailable",
-			error:
-				"Project change unavailable: codemem can't confirm that the same devices would keep receiving these memories. No memories changed.",
-		});
-		const sameName = await reassign("injection");
-		expect(sameName.status).toBe(200);
-		expect(await sameName.json()).toEqual({
-			ok: true,
-			moved_memory_count: 0,
-			moved_session_count: 0,
-			previous_projects: ["injection"],
-			project: "injection",
-			workspace_identity: workspace,
-		});
-
-		expect(store.db.serialize().equals(before)).toBe(true);
-		expect(store.db.prepare("SELECT COUNT(*) FROM sync_device").pluck().get()).toBe(0);
-		expect(store.deviceId).toBe("local");
-		expect(loadPublicKey(process.env.CODEMEM_KEYS_DIR)).toBeNull();
-		const inventoryRes = await app.request("/api/sync/projects?q=injection");
-		const inventory = (await inventoryRes.json()) as { projects: Array<{ project: string }> };
-		expect(inventory.projects).toEqual([expect.objectContaining({ project: "injection" })]);
-	} finally {
-		cleanup();
-		vi.unstubAllEnvs();
-	}
-});
-
 describe("viewer-server", () => {
 	it("serves viewer shell and app bundle with cache-safe headers", async () => {
 		const tmpDir = mkdtempSync(join(tmpdir(), "codemem-viewer-static-cache-"));

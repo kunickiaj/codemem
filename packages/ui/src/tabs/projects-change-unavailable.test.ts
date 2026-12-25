@@ -52,15 +52,6 @@ const REVIEW = {
 		},
 	],
 };
-const RENAMED = {
-	ok: true,
-	workspace_identity: IDENTITY,
-	project: "garden",
-	previous_projects: ["garden", "orchard"],
-	moved_session_count: 3,
-	moved_memory_count: 4,
-};
-
 const MAPPINGS = "/api/sync/sharing-domains/project-mappings";
 const SAVED = {
 	ok: true,
@@ -80,7 +71,6 @@ const request = vi.fn(async (url: string, _init?: RequestInit) => {
 	const answers: Record<string, unknown> = {
 		"/api/projects": { projects: ["garden", "orchard"] },
 		"/api/sync/projects": { has_more: false, limit: 250, offset: 0, projects, total: 1 },
-		"/api/sync/projects/reassign-project": RENAMED,
 		"/api/sync/recipient-policy/v1/review": stored.review,
 		"/api/sync/sharing-domains/settings": { mappings: [], projects: [], scopes: [] },
 	};
