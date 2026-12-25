@@ -178,6 +178,31 @@ describe("which addresses are one repository", () => {
 		expect(projects).toHaveLength(2);
 	});
 
+	it.each([
+		["ssh://git@ssh.github.com/acme/suite.git", "ssh://git@ssh.github.com:22/acme/suite.git"],
+		["git@ssh.github.com:acme/suite.git", "ssh://git@ssh.github.com:22/acme/suite.git"],
+	])("reads %s without a port as port 22", (withoutPort, withPort) => {
+		const { projects, unmatched } = suggest(
+			[session(1, "/work/a", { recordedRepository: withoutPort })],
+			[checkout("/work/a", withPort)],
+		);
+
+		expect(unmatched).toEqual([]);
+		expect(projects).toHaveLength(1);
+	});
+
+	it("keeps an alternate SSH host without a port apart from the main host", () => {
+		const { projects } = suggest(
+			[session(1, "/work/a"), session(2, "/work/b")],
+			[
+				checkout("/work/a", "ssh://git@ssh.github.com/acme/suite.git"),
+				checkout("/work/b", "https://github.com/acme/suite.git"),
+			],
+		);
+
+		expect(projects).toHaveLength(2);
+	});
+
 	it("joins an alternate SSH host only on its own port", () => {
 		const { projects } = suggest(
 			[session(1, "/work/a"), session(2, "/work/b")],

@@ -150,12 +150,15 @@ function readRemote(identity: string): Omit<Repository, "display"> | null {
 		const { protocol, hostname, port, username, pathname } = url;
 		const address = `${protocol}//${hostname}${pathname}`;
 		const path = repositoryComparisonKey({ address, style: "url" });
+		const host = hostname.toLowerCase();
 		// Hosts such as ssh.github.com are the main host's SSH server on port 443, and on no other.
-		const isAlternateHost = !path.startsWith(`${hostname.toLowerCase()}/`);
-		const expected = isAlternateHost && protocol === "ssh:" ? "443" : DEFAULT_PORTS[protocol];
+		const isAlternateHost = !path.startsWith(`${host}/`);
+		const isMainServer = isAlternateHost && protocol === "ssh:" && port === "443";
+		const alternateHost = isAlternateHost && !isMainServer ? host : "";
+		const otherPort = isMainServer || port === DEFAULT_PORTS[protocol] ? "" : port;
 		const user = protocol === "ssh:" && username !== "git" ? username : "";
 		return {
-			key: JSON.stringify([path, user, port === expected ? "" : port]),
+			key: JSON.stringify([path, user, alternateHost, otherPort]),
 			name: remoteName(path),
 		};
 	} catch {
