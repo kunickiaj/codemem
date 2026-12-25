@@ -1,11 +1,14 @@
 /* What a sync pass does when this device's Project records refuse part of a snapshot it just
  * downloaded (ADR 0009 Decision 5): it reads the records again before it leaves anything out. */
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
+import { LEGACY_SOURCE_GENERATION_PARAM } from "./legacy-source-generation-wire.js";
+import { writeReleasedSourceState } from "./legacy-source-released-state-fixtures.js";
 import * as recordCache from "./project-space-cache.js";
 import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
 import { refreshProjectSpacesForSync } from "./project-space-sync-refresh.js";
@@ -19,7 +22,7 @@ import { SecretScanner } from "./secret-scanner.js";
 import * as syncAuth from "./sync-auth.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
 import * as identity from "./sync-identity.js";
-import { syncOnce } from "./sync-pass.js";
+import { syncOnce, syncScopedPeerPull } from "./sync-pass.js";
 import {
 	getReplicationCursor,
 	getSyncResetState,
@@ -146,12 +149,20 @@ interface PullOptions {
 	statusNamesSpace?: boolean;
 	/** Runs while the peer serves a snapshot page. */
 	duringSnapshot?: () => void;
+	/** The generation the peer answers with for a Space an older release moved. */
+	sourceGeneration?: number;
 }
 
 /** A peer that serves these snapshot pages. Downloading each one takes a second. */
 function peer(
 	pages: SyncMemorySnapshotItem[][],
-	{ requested = [], resetScope, statusNamesSpace = false, duringSnapshot }: PullOptions,
+	{
+		requested = [],
+		resetScope,
+		statusNamesSpace = false,
+		duringSnapshot,
+		sourceGeneration,
+	}: PullOptions,
 ): RequestJsonExecutor {
 	return async (method, url) => {
 		const { pathname, searchParams } = new URL(url);
@@ -189,6 +200,7 @@ function peer(
 					items: pages[index],
 					next_page_token: more ? String(index + 1) : null,
 					has_more: more,
+					[LEGACY_SOURCE_GENERATION_PARAM]: sourceGeneration,
 				},
 			];
 		}
@@ -579,4 +591,115 @@ it("reads the records again even when the clock was set back during the download
 		scanner: new SecretScanner(),
 	});
 	expect(titles()).toEqual(["known", "new"]);
+});
+
+/*
+ * applyBootstrapSnapshot removes the rows of a Space before it stores the snapshot, so a memory the
+ * snapshot leaves out would be lost. Every caller must refuse, or name no Space, once the Space
+ * holds rows. codemem sync bootstrap has its own test in sync-bootstrap.test.ts of the CLI.
+ */
+describe("every caller of the replacing snapshot keeps a memory the snapshot leaves out", () => {
+	const page = [item("known", "garden")];
+	const memories = () => db.prepare("SELECT * FROM memory_items ORDER BY id").all();
+	const forgetProgress = () => {
+		for (const table of ["replication_cursors", "replication_cursors_v2"])
+			db.prepare(`DELETE FROM ${table} WHERE peer_device_id = ?`).run(PEER);
+	};
+
+	/** Another process stores another author's memory in the Space while the snapshot downloads. */
+	function arrival() {
+		let after: unknown[] = [];
+		const duringSnapshot = () => {
+			holdRowInSpace("records-other-author");
+			// With an op for its revision, the memory does not look unsent.
+			runReplicationBackfillSlice(db);
+			after = memories();
+		};
+		return { duringSnapshot, stored: () => after };
+	}
+
+	it.each([
+		{ caller: "the first snapshot of a Space", prepare: () => {}, pages: [page], options: {} },
+		{
+			caller: "the first snapshot of the Space that the peer's status names",
+			prepare: forgetProgress,
+			pages: [page],
+			options: { statusNamesSpace: true },
+		},
+		{
+			caller: "the first snapshot of the default stream",
+			prepare: forgetProgress,
+			pages: [[]],
+			options: {},
+		},
+		{
+			caller: "a reset of the default stream",
+			prepare: () => {},
+			pages: [[]],
+			options: { resetScope: null },
+		},
+	])("$caller", async ({ prepare, pages, options }) => {
+		prepare();
+		const { duringSnapshot, stored } = arrival();
+
+		await pull(pages, { ...options, duringSnapshot });
+
+		expect(stored()).toHaveLength(1);
+		expect(memories()).toEqual(stored());
+	});
+
+	it("the snapshot of a Space that an older release moved", async () => {
+		writeReleasedSourceState(
+			db,
+			{ name: "a history with no move", generation: 0 },
+			{
+				sourceScopeId: SPACE,
+				groupId: GROUP,
+				coordinatorId: "coordinator-1",
+				localDeviceId: LOCAL,
+				peerDeviceId: PEER,
+			},
+		);
+		const { duringSnapshot, stored } = arrival();
+
+		const result = await syncScopedPeerPull(db, {
+			peerDeviceId: PEER,
+			baseUrl: "http://records.example.test:47337",
+			deviceId: LOCAL,
+			scope: {
+				scope_id: SPACE,
+				label: SPACE,
+				authority_type: "coordinator",
+				membership_epoch: 1,
+				sync_reset: { ...BOUNDARY, scope_id: SPACE },
+			},
+			requestExecutor: peer([page], { duringSnapshot, sourceGeneration: 0 }),
+			scanner: new SecretScanner(),
+			limit: 100,
+			pinnedFingerprint: FINGERPRINT,
+			legacySourceSnapshotScopeIds: new Set([SPACE]),
+		});
+
+		expect(result.error).toContain("shared_memories_appeared_during_bootstrap");
+		expect(memories()).toEqual(stored());
+	});
+
+	it("knows every place that calls it", () => {
+		const packages = fileURLToPath(new URL("../../", import.meta.url));
+		const calls = ["core", "cli", "viewer-server", "mcp-server"].flatMap((name) => {
+			const root = join(packages, name, "src");
+			return readdirSync(root, { recursive: true, encoding: "utf8" })
+				.filter((file) => file.endsWith(".ts") && !/\.test\.ts$|test-fixtures?\.ts$/.test(file))
+				.flatMap((file) => {
+					const source = readFileSync(join(root, file), "utf8");
+					const found = source.match(
+						/(?<!function )\bapplyBootstrapSnapshot\(|: applyBootstrapSnapshot;/g,
+					);
+					return found ? [`${name}/${file.replaceAll("\\", "/")}: ${found.length}`] : [];
+				});
+		});
+
+		// A new caller needs a case above that shows it keeps the Space's memories.
+		expect(calls).toEqual(["core/sync-pass.ts: 3", "cli/commands/sync-bootstrap.ts: 1"]);
+	});
 });

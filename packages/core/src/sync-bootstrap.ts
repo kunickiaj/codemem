@@ -79,6 +79,7 @@ import {
 	type SnapshotMoveOrigin,
 } from "./snapshot-cross-scope-reconcile.js";
 import { echoesPrivateOriginal } from "./snapshot-private-echo.js";
+import { deletedBeforeSnapshotItem } from "./snapshot-recorded-deletion.js";
 import { buildAuthHeaders, buildDirectPeerAuthHeaders } from "./sync-auth.js";
 import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
 import {
@@ -966,6 +967,8 @@ function applyLegacySnapshotItem(
 	hadCopy: boolean,
 	existingIds: number[] = [],
 ): number {
+	// Asked before any copy is removed, so a stored copy stays when the item is left out.
+	if (deletedBeforeSnapshotItem(target.db, item, target.scopeId)) return 0;
 	const plan = legacyMovePlan(target, item);
 	if (plan?.kind === "keep_existing" && !hadCopy) return 0;
 	const replaced = plan?.kind === "replace" ? plan.memoryIds : [];
