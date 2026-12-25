@@ -540,6 +540,15 @@ it("keeps standalone packed smoke self-building and prepared smoke on the same a
 	assert.equal(prepared, acceptanceScript);
 });
 
+it("restores npm's cache of the minimum OpenCode 1 plugin runtime before installing it", () => {
+	const pluginJob = getJob(ciWorkflow, "plugin-smoke");
+
+	assert.match(pluginJob, /key: opencode-plugin-runtime-\$\{\{ runner\.os \}\}-1\.18\.29$/mu);
+	assert.ok(
+		pluginJob.indexOf("uses: actions/cache@v6") < pluginJob.indexOf("npm install --prefix"),
+	);
+});
+
 describe("required OpenCode host workflow contract", () => {
 	it("tests the minimum OpenCode 1 plugin runtime through both package suites", () => {
 		const pluginJob = getJob(ciWorkflow, "plugin-smoke");
