@@ -1,5 +1,5 @@
-// One synthetic device in its own process, started by project-move-recipients.test.ts under
-// `node --import <test-process-isolation.ts> --import tsx`. It reads the device and its steps from
+// One synthetic device in its own process. project-move-recipients.test.ts bundles this script
+// and starts the bundle under `node --import <test-process-isolation.ts>`. It reads the device and its steps from
 // stdin, reopens that device's store from disk, and writes one report for each `report` step.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
