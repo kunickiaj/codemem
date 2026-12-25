@@ -237,6 +237,14 @@ describe("a setup activation after a Team recovery exclusion", () => {
 describe("sync admission for an active reviewed Team", () => {
 	beforeEach(() => reactivate());
 
+	it("still reviews a device whose binding was removed after setup", () => {
+		expect(refused("device-b")).toBe(false);
+		run("DELETE FROM identity_devices WHERE device_id = 'device-b'");
+		includeAgain("device-b");
+
+		expect(refused("device-b")).toBe(true);
+	});
+
 	it.each(["excluded", "unresolved", "absent"])(
 		"requires an included device decision even with a direct Project grant (%s)",
 		(decision) => {
@@ -295,6 +303,19 @@ describe("sync admission for an active reviewed Team", () => {
 		shareDirectly("identity-b");
 
 		expect(refused("device-b")).toBe(false);
+	});
+
+	it("refuses a revoked member's device when alternate Project access cannot be derived", () => {
+		run("UPDATE policy_team_memberships SET status = 'revoked' WHERE identity_id = 'identity-b'");
+		shareDirectly("identity-b");
+		expect(refused("device-b")).toBe(false);
+
+		shareDirectly("fixture-missing-identity");
+
+		expect(deriveRecipientPolicyEffectiveDevicesFromDatabase(db, PROJECT)).toMatchObject({
+			status: "blocked",
+		});
+		expect(refused("device-b")).toBe(true);
 	});
 });
 
