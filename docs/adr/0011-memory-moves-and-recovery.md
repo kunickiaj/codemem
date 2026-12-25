@@ -227,10 +227,8 @@ cleanup pending. An unreachable or retired device without proof must never
 count as verified. Revocation itself must not wait for acknowledgment.
 
 [Scope retirement](../memory-scope-retirement.md) permanently excludes an
-identity from a Space. Its [delivery](../memory-retirement-delivery.md) and
-[snapshot reset](../memory-retirement-reset.md) prerequisites are inactive.
-Reuse their authenticated controls and replay tests where applicable. They
-cannot selectively remove one peer within a Space or support an ordinary
+identity from a Space. No protocol delivers a retirement to another device.
+A retirement cannot selectively remove one peer within a Space or support an ordinary
 return move. Block those moves until a reviewed protocol distinguishes
 successive grants and handles permanently retired peers.
 

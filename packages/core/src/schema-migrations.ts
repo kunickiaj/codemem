@@ -1205,6 +1205,26 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 			`);
 		},
 	},
+	{
+		id: 38,
+		name: "no_memory_retirement_delivery_rows",
+		up(db) {
+			// codemem no longer delivers memory retirements or resets them, and no release ever
+			// wrote a row for either. A store that holds one came from an unreleased build, so
+			// stop here instead of leaving a pending delivery that nothing will send. The rows
+			// that keep a retired memory out of its old Space stay in memory_scope_retirements.
+			const held = [
+				"memory_retirement_deliveries",
+				"memory_retirement_receipts",
+				"memory_retirement_reset_receivers",
+				"memory_retirement_reset_manifests",
+			].filter((table) => db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get());
+			if (held.length === 0) return;
+			throw new Error(
+				`This store holds memory retirement rows that this version of codemem cannot handle (${held.join(", ")}). Nothing was changed. Keep using your previous codemem version and report this at https://github.com/kunickiaj/codemem/issues`,
+			);
+		},
+	},
 ];
 
 /** The metadata keys under which releases before step 35 noted a move made on this device. */
