@@ -1,15 +1,44 @@
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/vitest";
-import { expect, it } from "vitest";
+import Database from "better-sqlite3";
+import { describe, expect, it } from "vitest";
+import { initializeBaseSchema } from "./better-sqlite-coordinator-store.js";
 import {
 	type AudienceEnrollment,
 	type AudienceSnapshot,
 	type CoordinatorAudienceEntry,
 	deriveSpaceMembers,
 } from "./coordinator-audience-derivation.js";
+import { registerAudienceDerivationTests } from "./coordinator-audience-derivation-test-harness.js";
 import { ed25519KeyIdForRevocation } from "./coordinator-ed25519-key-id-compat.js";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
+
+describe("SQLite coordinator audience derivation", () => {
+	registerAudienceDerivationTests(async (use) => {
+		const db = new Database(":memory:");
+		try {
+			initializeBaseSchema(db);
+			await use({
+				prefix: "sqlite-audience",
+				query: async (sql, ...values) => {
+					const statement = db.prepare(sql);
+					if (statement.reader) return statement.all(...values);
+					statement.run(...values);
+					return [];
+				},
+				batch: async (statements) =>
+					db
+						.transaction(() =>
+							statements.map(({ sql, values }) => ({ results: db.prepare(sql).all(...values) })),
+						)
+						.deferred(),
+			});
+		} finally {
+			db.close();
+		}
+	});
+});
 
 const COORDINATOR = "coordinator";
 const TEAM = "team";
