@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { copyRemovedHere, recordCopyRemovedHere } from "./memory-copy-provenance.js";
+import { storedPlacementId, storePlacementId } from "./memory-placement.js";
 import { retainedMemoryTombstoneClock } from "./memory-tombstones.js";
 import {
 	recordTestLocalIdentity,
@@ -248,6 +249,36 @@ it("applies the change in a pulled batch that checks its sender", () => {
 	expect(row(live)).toMatchObject({ body_text: "edited text" });
 });
 
+it("keeps the live copy's workspace and placement when the edit names the same", () => {
+	const { live, op, payload } = given();
+	set(live, "workspace_id = 'shared:garden', workspace_kind = 'shared'");
+	storePlacementId(store.db, live, PLACEMENT);
+	Object.assign(payload, { workspace_id: "shared:garden", placement_id: PLACEMENT });
+
+	expect(push(op, payload)).toMatchObject({ applied: 1, errors: [] });
+
+	expect(row(live)).toMatchObject({ workspace_id: "shared:garden", workspace_kind: "shared" });
+	expect(storedPlacementId(store.db, live)).toBe(PLACEMENT);
+});
+
+/** A snapshot left the copy hidden by a move, and a deletion at the same clock changed nothing. */
+it.each(["upsert", "delete"] as const)(
+	"doesn't take a deletion that lost for proof (%s)",
+	(opType) => {
+		const arranged = given((id) => {
+			const clock = [2, FORGOTTEN, PEER];
+			const metadata = { clock_device_id: PEER, project_move_retraction_clock: clock };
+			set(id, `active = 0, deleted_at = '${FORGOTTEN}', updated_at = '${FORGOTTEN}', rev = 2`);
+			store.db
+				.prepare("UPDATE memory_items SET metadata_json = ? WHERE id = ?")
+				.run(JSON.stringify(metadata), id);
+			expect(push(authorsDelete(HOME))).toMatchObject({ applied: 0, conflicts: 1 });
+		});
+
+		expectNothingChanged(arranged, opType);
+	},
+);
+
 it("compares the change with the live copy only", () => {
 	const { live, forgotten, op, payload } = given();
 	set(live, "rev = 9");
@@ -338,7 +369,23 @@ const EITHER: Case[] = [
 	],
 ];
 
+const PLACEMENT = "0f6b1c1e-5d1a-4c3b-9a51-2f0d8e3b7a10";
+const OTHER_PLACEMENT = "1f6b1c1e-5d1a-4c3b-9a51-2f0d8e3b7a10";
+
 const EDITS: Case[] = [
+	["it names another workspace", send({ workspace_id: "shared:other" })],
+	["it names another kind of workspace", send({ workspace_kind: "team" })],
+	[
+		"it names another placement in the Space",
+		({ live, payload }) => {
+			storePlacementId(store.db, live, PLACEMENT);
+			payload.placement_id = OTHER_PLACEMENT;
+		},
+	],
+	[
+		"it leaves out the placement the live copy has",
+		({ live }) => storePlacementId(store.db, live, PLACEMENT),
+	],
 	["it makes the memory private", send({ visibility: "private" })],
 	["it moves the memory to another Project", send({ project: "orchard" })],
 	["its content names another Space", send({ scope_id: HOME })],

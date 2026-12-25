@@ -6026,7 +6026,7 @@ function liveAndOtherCopy(
 
 type ForgottenMemoryCopy = EditedMemoryCopy & Parameters<typeof isDeletedCopy>[1];
 
-/** Whether an update edits this live, shared copy where it is, in the same Project. */
+/** Whether an update edits this live, shared copy where it is: same placement, workspace and Project. */
 function editsInPlace(
 	db: Database,
 	op: ReplicationOp,
@@ -6034,6 +6034,11 @@ function editsInPlace(
 	copy: EditedMemoryCopy,
 ): boolean {
 	if (!editsLiveCopy(op, payload, copy) || !keepsStoredPerson(payload.actor_id, copy)) return false;
+	const sameWorkspace = (["workspace_id", "workspace_kind"] as const).every(
+		(field) => payload[field] == null || payload[field] === copy[field],
+	);
+	const placementId = storedPlacementId(db, copy.id);
+	if (!sameWorkspace || (placementId && namedPlacementId(payload) !== placementId)) return false;
 	return payload.project == null || payload.project === storedMemoryProject(db, copy.id);
 }
 

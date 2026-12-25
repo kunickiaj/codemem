@@ -1,9 +1,10 @@
 /* Whether a hidden copy of a memory was deleted, by what this device still holds about the write
  * that hid it. The row can't show that: a cleanup, half of a move to another Space and a deletion
  * can all leave the same row, and so can a snapshot or an import of any of them. */
-import type { Database } from "./db.js";
+import { type Database, fromJson } from "./db.js";
 import { clockDeviceIdFromMetadataJson } from "./memory-clock.js";
 import { memoryWrittenHere } from "./memory-copy-provenance.js";
+import { projectMoveDeletionEvidence } from "./project-move-deletion-evidence.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./reserved-space-ids.js";
 import type * as schema from "./schema.js";
 
@@ -37,6 +38,7 @@ type MemoryRow = Pick<
 	| "rev"
 	| "updated_at"
 	| "metadata_json"
+	| "origin_device_id"
 >;
 interface HiddenRevision {
 	memoryId: number;
@@ -57,7 +59,9 @@ interface HiddenRevision {
  * An op that names no copy can be about another one. Without `amongCopyIds`, such an op counts
  * unless another copy changed at the same time. A caller that names the copies it asks about
  * gets an answer that a copy it left out can't change: the op counts only in this copy's own
- * Space, and only if none of the named copies there changed at the same time.
+ * Space, and only if none of the named copies there changed at the same time. It also gets
+ * ForgetMemoryMovedError when the copy itself records that a move hid it: a deletion with the same
+ * clock can arrive later, and is stored without changing the copy.
  */
 export function isDeletedCopy(
 	db: Database,
@@ -77,11 +81,24 @@ export function isDeletedCopy(
 		writer: clockDeviceIdFromMetadataJson(row.metadata_json) || localDeviceId,
 	};
 	if (wasForgottenHere(db, revision, localDeviceId)) return true;
+	if (amongCopyIds && hiddenByMove(db, row, revision)) throw new ForgetMemoryMovedError();
 	const [change, ...conflicting] = changesByOps(db, revision, amongCopyIds);
 	if (change === undefined || change === "unclear" || conflicting.length > 0)
 		throw new ForgetHistoryUncertainError();
 	if (change === "moved") throw new ForgetMemoryMovedError();
 	return change === "deleted";
+}
+
+function hiddenByMove(db: Database, row: MemoryRow, revision: HiddenRevision): boolean {
+	const evidence = projectMoveDeletionEvidence(db, {
+		source: "row",
+		key: revision.key,
+		scopeId: row.scope_id,
+		origin: row.origin_device_id,
+		clock: [revision.rev, revision.updatedAt, revision.writer],
+		metadata: fromJson(row.metadata_json),
+	});
+	return evidence.kind === "retracted";
 }
 
 /**
