@@ -10,7 +10,7 @@ vi.mock("./feed/data/mount", () => ({
 	renderIntoFeedMount: mount.renderIntoFeedMount,
 }));
 
-import { __feedSearchTestHooks as hooks, loadFeedData } from "./feed";
+import { __feedSearchTestHooks as hooks, loadFeedData, removeFeedItem } from "./feed";
 
 function page(id: number | null, next: string | null, kind = "change") {
 	return {
@@ -209,6 +209,273 @@ describe("Feed independent cursor streams", () => {
 			scope: "all",
 			q: undefined,
 		});
+	});
+});
+
+describe("Feed pages that were loading while a memory was removed", () => {
+	const removed = page(7, null).items;
+	const pageWithRemoved = (id: number, next: string | null) => {
+		const loaded = page(id, next);
+		return { ...loaded, items: [...removed, ...loaded.items] };
+	};
+
+	it.each(["older page", "head refresh"])(
+		"leave out only that memory when the %s arrives first",
+		async (first) => {
+			// Arrange: an older page is loading, and it was read before the removal.
+			api.loadMemoriesPage.mockResolvedValueOnce(pageWithRemoved(1, "first"));
+			await loadFeedData();
+			expect(ids()).toEqual([7, 1]);
+			const older = deferred();
+			const head = deferred();
+			api.loadMemoriesPage
+				.mockReturnValueOnce(older.promise)
+				.mockReturnValueOnce(head.promise)
+				.mockResolvedValueOnce(page(3, null));
+			const loadingOlder = hooks.loadMoreFeedPage();
+			// Act
+			removeFeedItem(7);
+			const refreshing = loadFeedData();
+			const arrive = {
+				"older page": async () => {
+					older.resolve(pageWithRemoved(2, "deep"));
+					await loadingOlder;
+				},
+				"head refresh": async () => {
+					head.resolve(page(1, "first"));
+					await refreshing;
+				},
+			};
+			await arrive[first as keyof typeof arrive]();
+			await Promise.all(Object.values(arrive).map((finish) => finish()));
+			// Assert: the other memories and the next page are still there.
+			expect([...ids()].sort()).toEqual([1, 2]);
+			await hooks.loadMoreFeedPage();
+			expect(api.loadMemoriesPage).toHaveBeenLastCalledWith("garden", options(20, "deep"));
+			expect([...ids()].sort()).toEqual([1, 2, 3]);
+		},
+	);
+
+	it("aren't asked for again when only a page by cursor was loading", async () => {
+		api.loadSummariesPage
+			.mockResolvedValueOnce(page(11, "first", "session_summary"))
+			.mockResolvedValueOnce(page(12, null, "session_summary"));
+		await loadFeedData();
+		const loading = hooks.loadMoreFeedPage();
+
+		removeFeedItem(11);
+		await loading;
+
+		expect(api.loadSummariesPage).toHaveBeenCalledTimes(2);
+		expect(ids()).toEqual([12]);
+	});
+
+	it("don't hide a memory that a later page lists again", async () => {
+		api.loadMemoriesPage
+			.mockResolvedValueOnce(pageWithRemoved(1, "first"))
+			.mockResolvedValueOnce(pageWithRemoved(2, null));
+		await loadFeedData();
+		removeFeedItem(7);
+
+		await hooks.loadMoreFeedPage();
+
+		expect([...ids()].sort()).toEqual([1, 2, 7]);
+	});
+});
+
+type PageRequest = { limit: number; offset?: number; cursor?: string };
+type Load = typeof api.loadMemoriesPage;
+
+/** The server's rows for each kind of page. Later rows move up when one is removed. */
+const server = { observations: page(null, null).items, summaries: page(null, null).items };
+const numbered = (first: number, count: number) =>
+	Array.from({ length: count }, (_, index) => page(first - index, null).items).flat();
+
+function listByOffset(rows: typeof server.summaries, { limit, offset = 0 }: PageRequest) {
+	const next = offset + limit;
+	return {
+		items: rows.slice(offset, next),
+		pagination: { has_more: rows.length > next, next_offset: next },
+	};
+}
+function listByCursor(rows: typeof server.summaries, { limit, cursor }: PageRequest) {
+	const rest = rows.filter((row) => !cursor || row.id < Number(cursor));
+	const next = rest.length > limit ? String(rest[limit - 1]?.id) : null;
+	return { items: rest.slice(0, limit), pagination: page(null, next).pagination };
+}
+
+/** Holds the next page back, before or after the server reads its rows, and returns its release. */
+function holdNext(point: "before" | "after", load: Load = api.loadMemoriesPage) {
+	const answer = load.getMockImplementation();
+	let release = () => {};
+	const released = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	load.mockImplementationOnce(async (...request) => {
+		if (point === "before") await released;
+		const result = await answer?.(...request);
+		await released;
+		return result;
+	});
+	return release;
+}
+function remove(id: number) {
+	server.observations = server.observations.filter((row) => row.id !== id);
+	server.summaries = server.summaries.filter((row) => row.id !== id);
+	removeFeedItem(id);
+}
+async function loadPages(count: number) {
+	for (let loaded = 0; loaded < count; loaded += 1) await hooks.loadMoreFeedPage();
+}
+const sorted = (values: unknown[]) => [...values].sort();
+function expectEveryMemoryOnce() {
+	const rows = [...server.observations, ...server.summaries];
+	expect(sorted(ids())).toEqual(sorted(rows.map((row) => row.id)));
+}
+const offsets = () => api.loadMemoriesPage.mock.calls.map(([, request]) => request.offset ?? 0);
+
+function serveByOffset() {
+	server.observations = numbered(90, 90);
+	server.summaries = [];
+	api.loadMemoriesPage.mockImplementation(async (_project, request) =>
+		listByOffset(server.observations, request),
+	);
+	api.loadSummariesPage.mockImplementation(async (_project, request) =>
+		listByOffset(server.summaries, request),
+	);
+}
+
+describe("Feed pages by offset while memories are removed", () => {
+	beforeEach(serveByOffset);
+
+	it("skip no memory when one is removed before the next page is requested", async () => {
+		await loadFeedData();
+		await loadPages(1);
+
+		remove(85);
+		await loadPages(3);
+
+		expectEveryMemoryOnce();
+	});
+
+	it.each([
+		{ point: "before", older: 0 },
+		{ point: "before", older: 1 },
+		{ point: "after", older: 0 },
+		{ point: "after", older: 1 },
+	] as const)(
+		"skip no memory when one is removed $point the server reads the next page, with $older older ones loaded",
+		async ({ point, older }) => {
+			await loadFeedData();
+			await loadPages(older);
+			const release = holdNext(point);
+			const loading = hooks.loadMoreFeedPage();
+
+			remove(85);
+			await loadFeedData();
+			release();
+			await loading;
+
+			await loadPages(3);
+			expectEveryMemoryOnce();
+		},
+	);
+
+	it("are asked for again after each removal, from where the next memory moved", async () => {
+		// Arrange
+		await loadFeedData();
+		await loadPages(1);
+		const releaseFirst = holdNext("before");
+		const loading = hooks.loadMoreFeedPage();
+		// Act
+		remove(85);
+		remove(84);
+		const releaseSecond = holdNext("before");
+		releaseFirst();
+		await vi.waitFor(() => expect(offsets()).toHaveLength(4));
+		remove(83);
+		releaseSecond();
+		await loading;
+		// Assert
+		expect(offsets()).toEqual([0, 20, 40, 38, 37]);
+		await loadPages(2);
+		expect(offsets()).toEqual([0, 20, 40, 38, 37, 57, 77]);
+		expectEveryMemoryOnce();
+	});
+
+	it.each([
+		{ removed: 85, observations: 90, paging: "offset", list: listByOffset },
+		{ removed: 85, observations: 90, paging: "cursor", list: listByCursor },
+		{ removed: 1195, observations: 5, paging: "offset", list: listByOffset },
+	])(
+		"keep summaries by $paging complete with $observations observations when $removed is removed",
+		async ({ removed, observations, list }) => {
+			// Arrange
+			server.observations = numbered(90, observations);
+			server.summaries = numbered(1200, 200);
+			api.loadSummariesPage.mockImplementation(async (_project, request) =>
+				list(server.summaries, request),
+			);
+			await loadFeedData();
+			const releases = [api.loadMemoriesPage, api.loadSummariesPage].map((load) =>
+				holdNext("before", load),
+			);
+			const loading = hooks.loadMoreFeedPage();
+			// Act
+			remove(removed);
+			for (const release of releases) release();
+			await loading;
+			await loadPages(4);
+			// Assert
+			expectEveryMemoryOnce();
+		},
+	);
+});
+
+describe("Feed pages by offset when the search changes after a removal", () => {
+	beforeEach(serveByOffset);
+
+	it("aren't asked for again once the search has changed", async () => {
+		await loadFeedData();
+		const release = holdNext("before");
+		const loading = hooks.loadMoreFeedPage();
+		remove(85);
+		state.feedQuery = "needle";
+		const before = ids();
+
+		release();
+		await loading;
+
+		expect(offsets()).toEqual([0, 20]);
+		expect(ids()).toEqual(before);
+	});
+
+	it("are dropped when another search is loading its own pages by then", async () => {
+		// Arrange: a page is asked for again after a removal, and then the search changes.
+		await loadFeedData();
+		const releaseFirst = holdNext("before");
+		const loading = hooks.loadMoreFeedPage();
+		remove(85);
+		const releaseSecond = holdNext("before");
+		releaseFirst();
+		await vi.waitFor(() => expect(offsets()).toHaveLength(3));
+		state.feedQuery = "needle";
+		await loadFeedData();
+		const releaseNewer = holdNext("before");
+		const loadingNewer = hooks.loadMoreFeedPage();
+		const before = ids();
+		// Act
+		releaseSecond();
+		await loading;
+		// Assert: the newer load is untouched, and still learns of a removal.
+		expect(ids()).toEqual(before);
+		const { generation, loadMoreInFlightGeneration } = hooks.pagination();
+		expect(loadMoreInFlightGeneration).toBe(generation);
+		remove(84);
+		releaseNewer();
+		await loadingNewer;
+		await loadPages(3);
+		expectEveryMemoryOnce();
 	});
 });
 

@@ -1,3 +1,4 @@
+import { feedLocalCopyRevision } from "@codemem/core/feed-contract";
 import { Fragment, h } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Chip } from "../../../components/primitives/chip";
@@ -21,11 +22,13 @@ import {
 	isOwnedBySelf,
 	mergeMetadata,
 	originSourceLabel,
+	shortTitle,
 	trustStateLabel,
 } from "../data/helpers";
 import type { FeedItem } from "../types";
 import { FeedItemMenu } from "./FeedItemMenu";
 import { FullContext } from "./FullContext";
+import { LocalCopyRemovalMenu } from "./LocalCopyRemovalMenu";
 import { ProvenanceChip } from "./ProvenanceChip";
 import { TagChip } from "./TagChip";
 
@@ -256,11 +259,10 @@ type ForgetMemoryInput = {
 };
 
 async function forgetMemory(input: ForgetMemoryInput): Promise<void> {
-	const title = input.title.length > 80 ? `${input.title.slice(0, 79).trimEnd()}…` : input.title;
 	const confirmed = await openSyncConfirmDialog({
 		autoFocusAction: "cancel",
 		title: "Forget this memory?",
-		description: `Forgetting "${title}". This removes the memory from active results. The underlying record remains soft-deleted for audit and sync safety.`,
+		description: `"${shortTitle(input.title)}" will become inactive on this device. Earlier copies may still be readable on other devices.`,
 		confirmLabel: "Forget memory",
 		cancelLabel: "Keep memory",
 		tone: "danger",
@@ -281,6 +283,40 @@ async function forgetMemory(input: ForgetMemoryInput): Promise<void> {
 	} finally {
 		input.setDeletingMemory(false);
 	}
+}
+
+/** Drops a card whose copy was removed from this device, and keeps focus in the Feed. */
+async function dropRemovedCopy(input: {
+	card: HTMLElement | null;
+	memoryId: number;
+	onReload: () => Promise<void>;
+	onRemove: (memoryId: number) => void;
+	onViewRefresh: () => void;
+}): Promise<void> {
+	const neighbor = input.card?.nextElementSibling ?? input.card?.previousElementSibling;
+	input.onRemove(input.memoryId);
+	input.onViewRefresh();
+	// Focus is on the page itself only when it was in the card. Then the first of these takes it.
+	for (const next of [neighbor, document.getElementById("feedSearch")])
+		if (next instanceof HTMLElement && document.activeElement === document.body) next.focus();
+	showGlobalNotice("Memory removed from this device.");
+	await refreshAfterMutation(input);
+}
+
+type CopyRemovalInput = Omit<Parameters<typeof dropRemovedCopy>[0], "card"> & {
+	cardRef: { current: HTMLElement | null };
+	item: FeedItem;
+};
+
+/** What the removal menu needs, or null when the Viewer doesn't offer it for this memory. */
+function localCopyRemoval({ cardRef, item, ...input }: CopyRemovalInput) {
+	const revision = feedLocalCopyRevision(item);
+	if (!revision) return null;
+	return {
+		revision,
+		onFailed: () => input.onReload().catch(() => undefined),
+		onRemoved: () => dropRemovedCopy({ ...input, card: cardRef.current }),
+	};
 }
 
 type FeedCardActions = {
@@ -326,6 +362,7 @@ type FeedCardRenderInput = {
 	expanded: boolean;
 	hasDisclosure: boolean;
 	isNew: boolean;
+	copyRemoval: ReturnType<typeof localCopyRemoval>;
 	model: ReturnType<typeof buildFeedCardViewModel>;
 	onForget: () => Promise<void>;
 	onCorrectionSaved: () => Promise<void>;
@@ -535,7 +572,16 @@ function renderFeedCardFooter(input: FeedCardRenderInput) {
 }
 
 function renderFeedCardMenu(input: FeedCardRenderInput) {
-	if (!input.details.ownedBySelf || input.details.memoryId <= 0) return null;
+	if (input.details.memoryId <= 0) return null;
+	if (!input.details.ownedBySelf) {
+		if (!input.copyRemoval) return null;
+		return h(LocalCopyRemovalMenu, {
+			...input.copyRemoval,
+			key: input.details.memoryId,
+			memoryId: input.details.memoryId,
+			title: input.model.displayTitle,
+		});
+	}
 	return h(FeedItemMenu, {
 		key: input.details.memoryId,
 		correction:
@@ -674,6 +720,8 @@ export function FeedItemCard({
 		selectedVisibility: visibility.selectedVisibility,
 		setSelectedVisibility: visibility.setSelectedVisibility,
 	});
+	const removal = { onReload, onRemove, onViewRefresh, memoryId: details.memoryId };
+	const copyRemoval = localCopyRemoval({ ...removal, cardRef: disclosure.cardRef, item });
 	const hasDisclosure = Boolean(model.content.searchText || details.hasSupplementalDetail);
 	useDisclosureFocusRecovery(disclosure.cardRef, hasDisclosure);
 	const toggleDetail = () => {
@@ -689,6 +737,7 @@ export function FeedItemCard({
 		expanded: disclosure.expanded,
 		hasDisclosure,
 		isNew: disclosure.isNew,
+		copyRemoval,
 		model,
 		onForget: actions.forget,
 		onCorrectionSaved: () => refreshAfterMutation({ onReload: onContextReload, onViewRefresh }),
