@@ -16,7 +16,7 @@ beforeEach(() => {
 	db = new Database(":memory:");
 	initTestSchema(db);
 	// A store that the previous release left, so the check has not run on it.
-	db.prepare("DELETE FROM schema_migrations WHERE id >= 40").run();
+	db.prepare("DELETE FROM schema_migrations WHERE id >= 39").run();
 	db.exec(`CREATE TABLE scope_serving_preparations (
 		coordinator_id TEXT, group_id TEXT, generation TEXT)`);
 });
@@ -34,10 +34,10 @@ it("stops the upgrade while a group is prepared for per-Project serving", () => 
 });
 
 it("upgrades a store whose preparation table is empty", () => {
-	expect(applySchemaMigrations(db)).toContain(40);
+	expect(applySchemaMigrations(db)).toContain(39);
 });
 
-it("refuses to reopen a store that gained a preparation after step 40, and changes nothing", () => {
+it("refuses to reopen a store that gained a preparation after step 39, and changes nothing", () => {
 	const directory = mkdtempSync(join(tmpdir(), "serving-rows-"));
 	const path = join(directory, "device.sqlite");
 	const open = () => new MemoryStore(path, { keysDir: join(directory, "keys") });
@@ -52,7 +52,7 @@ it("refuses to reopen a store that gained a preparation after step 40, and chang
 		editStore(`CREATE TABLE scope_serving_preparations (
 			coordinator_id TEXT, group_id TEXT, generation TEXT)`);
 		const reopened = open();
-		expect(reopened.db.prepare("SELECT 1 FROM schema_migrations WHERE id = 40").get()).toBeTruthy();
+		expect(reopened.db.prepare("SELECT 1 FROM schema_migrations WHERE id = 39").get()).toBeTruthy();
 		reopened.close();
 		editStore(
 			"INSERT INTO scope_serving_preparations VALUES ('coordinator', 'group', 'generation')",
