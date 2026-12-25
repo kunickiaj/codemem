@@ -108,6 +108,7 @@ import {
 	type SessionProjectEvidence,
 	sessionProjectNameSource,
 } from "./project-space-filing.js";
+import type { CopyProjects } from "./project-space-send.js";
 import { hydrateRawEvent, loadPriorDelegatedBriefEvents } from "./raw-event-context.js";
 import { populateMemoryRefs } from "./ref-populate.js";
 import type { RefQueryOptions, RefQueryResult } from "./ref-queries.js";
@@ -149,7 +150,11 @@ import {
 } from "./semantic/semantic-worker-executor.js";
 import { summarySessionId } from "./semantic/semantic-worker-ranking.js";
 import { loadRuntimeSigningPublicKey } from "./sync-identity.js";
-import { recordForgottenMemoryTombstone, recordReplicationOp } from "./sync-replication.js";
+import {
+	recordForgottenMemoryTombstone,
+	recordReplicationOp,
+	syncCopyAllowedByFilters,
+} from "./sync-replication.js";
 import type {
 	AutomaticContext,
 	ClassifiedUsageEventRow,
@@ -335,6 +340,12 @@ function projectBasename(value: string | null | undefined): string {
 	if (!raw) return "";
 	const parts = raw.replace(/\\/g, "/").split("/").filter(Boolean);
 	return parts[parts.length - 1] ?? raw;
+}
+
+/** Whether a memory belongs to the Project: by its session, or its own name when that has none. */
+function showsUnderProject(copy: CopyProjects, selected: string): boolean {
+	const name = cleanStr(copy.session_project) ?? cleanStr(copy.memory_project);
+	return name === selected || projectBasename(name) === projectBasename(selected);
 }
 
 const LEGACY_SYNC_ACTOR_DISPLAY_NAME = "Legacy synced peer";
@@ -3796,16 +3807,6 @@ export class MemoryStore {
 		return { include, exclude };
 	}
 
-	private syncProjectAllowed(project: string | null, peerDeviceId?: string | null): boolean {
-		const { include, exclude } = this.effectiveSyncProjectFilters(peerDeviceId);
-		const name = cleanStr(project);
-		const basename = projectBasename(name);
-		if (include.length > 0 && !include.some((item) => item === name || item === basename))
-			return false;
-		if (exclude.some((item) => item === name || item === basename)) return false;
-		return true;
-	}
-
 	sharingReviewSummary(project?: string | null): Record<string, unknown>[] {
 		const selectedProject = cleanStr(project);
 		const claimedPeers = this.sameActorPeerIds();
@@ -3825,7 +3826,8 @@ export class MemoryStore {
 				name: schema.syncPeers.name,
 				actor_id: schema.syncPeers.actor_id,
 				actor_display_name: schema.actors.display_name,
-				project: schema.sessions.project,
+				session_project: schema.sessions.project,
+				memory_project: schema.memoryItems.project,
 				visibility: schema.memoryItems.visibility,
 				total: sql<number>`COUNT(*)`,
 			})
@@ -3848,6 +3850,7 @@ export class MemoryStore {
 				schema.syncPeers.actor_id,
 				schema.actors.display_name,
 				schema.sessions.project,
+				schema.memoryItems.project,
 				schema.memoryItems.visibility,
 			)
 			.orderBy(schema.syncPeers.name, schema.syncPeers.peer_device_id)
@@ -3857,13 +3860,9 @@ export class MemoryStore {
 			const peerDeviceId = String(row.peer_device_id ?? "").trim();
 			const actorId = String(row.actor_id ?? "").trim();
 			if (!peerDeviceId || !actorId || actorId === this.actorId) continue;
-			const projectName = cleanStr(row.project);
-			if (selectedProject) {
-				const selectedBase = projectBasename(selectedProject);
-				const projectBase = projectBasename(projectName);
-				if (projectName !== selectedProject && projectBase !== selectedBase) continue;
-			}
-			if (!this.syncProjectAllowed(projectName, peerDeviceId)) continue;
+			if (selectedProject && !showsUnderProject(row, selectedProject)) continue;
+			const filters = this.effectiveSyncProjectFilters(peerDeviceId);
+			if (!syncCopyAllowedByFilters(row, filters)) continue;
 			const current = byPeer.get(peerDeviceId) ?? {
 				peer_device_id: peerDeviceId,
 				peer_name: cleanStr(row.name) ?? peerDeviceId,

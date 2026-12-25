@@ -6,10 +6,11 @@ import {
 import { coordinatorConfigured, explicitlyPaired } from "./coordinator-free-lane.js";
 import { deviceHasCoordinatorHistory } from "./coordinator-history.js";
 import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
+import type { CopyProjects } from "./project-space-send.js";
 import {
 	DEFAULT_SYNC_SCOPE_ID,
 	effectiveSyncProjectFilters,
-	syncProjectAllowedByFilters,
+	syncCopyAllowedByFilters,
 } from "./sync-replication.js";
 
 /*
@@ -65,21 +66,36 @@ function pairedDevices(db: Database): Array<{ device_id: string; name: string | 
 		.map((row) => ({ device_id: row.peer_device_id, name: row.name?.trim() || null }));
 }
 
+interface LocalOnlyProjectRow extends CopyProjects {
+	memories: number;
+}
+
 /**
- * Live memories the lane carries, by Project: this device's own, shared, in Local only, and the
- * only copy of their key. The lane takes a memory's Project from its session.
+ * Live memories the lane carries, by the Projects their session and they themselves name: this
+ * device's own, shared, in Local only, and the only copy of their key.
  */
-function localOnlyProjects(db: Database, localDeviceId: string): PairedDeliveryLossProject[] {
-	const rows = db
-		.prepare(`SELECT NULLIF(TRIM(session.project), '') AS project, COUNT(*) AS memories
+function localOnlyProjects(db: Database, localDeviceId: string): LocalOnlyProjectRow[] {
+	return db
+		.prepare(`SELECT session.project AS session_project, memory.project AS memory_project,
+				COUNT(*) AS memories
 			FROM memory_items AS memory JOIN sessions AS session ON session.id = memory.session_id
 			WHERE memory.scope_id = ? AND memory.origin_device_id = ? AND memory.visibility = 'shared'
 			AND memory.active = 1 AND memory.deleted_at IS NULL AND memory.import_key IS NOT NULL
 			AND (SELECT COUNT(*) FROM memory_items AS copy WHERE copy.import_key = memory.import_key) = 1
-			GROUP BY NULLIF(TRIM(session.project), '')
-			ORDER BY project`)
-		.all(DEFAULT_SYNC_SCOPE_ID, localDeviceId) as PairedDeliveryLossProject[];
-	return rows.map((row) => ({ project: row.project, memories: Number(row.memories) }));
+			GROUP BY 1, 2`)
+		.all(DEFAULT_SYNC_SCOPE_ID, localDeviceId) as LocalOnlyProjectRow[];
+}
+
+/** Counts by the Project shown for a memory: its session's, or its own when that names none. */
+function countByProject(rows: readonly LocalOnlyProjectRow[]): PairedDeliveryLossProject[] {
+	const counts = new Map<string | null, number>();
+	for (const row of rows) {
+		const project = row.session_project?.trim() || row.memory_project?.trim() || null;
+		counts.set(project, (counts.get(project) ?? 0) + row.memories);
+	}
+	return [...counts]
+		.map(([project, memories]) => ({ project, memories }))
+		.sort((a, b) => ((a.project ?? "") < (b.project ?? "") ? -1 : 1));
 }
 
 /**
@@ -98,8 +114,8 @@ export function coordinatorJoinPairedPreview(
 	return {
 		paired_devices: devices.map((device) => {
 			const filters = effectiveSyncProjectFilters(db, device.device_id, input.config);
-			const allowed = projects.filter((entry) =>
-				syncProjectAllowedByFilters(entry.project, filters),
+			const allowed = countByProject(
+				projects.filter((entry) => syncCopyAllowedByFilters(entry, filters)),
 			);
 			const memories = allowed.reduce((sum, entry) => sum + entry.memories, 0);
 			return { ...device, memories, projects: allowed };
