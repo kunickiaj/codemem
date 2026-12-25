@@ -1,0 +1,327 @@
+import type { TeamRosterContents } from "./coordinator-team-roster.js";
+import { matchesEnrollmentKeyEvidence } from "./coordinator-team-roster-choice-evidence.js";
+import { compareCodepoints, isStrictRecipientPolicyId } from "./recipient-policy-identifiers.js";
+
+type Choice = TeamRosterContents["deviceChoices"][number];
+
+export type CoordinatorAudienceEntry =
+	| {
+			readonly kind: "device";
+			readonly deviceId: string;
+			readonly keyFingerprint: string;
+			/** Null when the device had no ownership record when the entry was written. */
+			readonly ownershipBindingId: string | null;
+	  }
+	| { readonly kind: "identity"; readonly identityId: string }
+	| { readonly kind: "team"; readonly teamId: string };
+
+type DeviceEntry = Extract<CoordinatorAudienceEntry, { kind: "device" }>;
+
+export interface AudienceBoundary {
+	readonly scopeId: string;
+	readonly groupId: string;
+	readonly coordinatorId: string;
+}
+
+export interface AudienceEnrollment {
+	readonly deviceId: string;
+	readonly identityId: string | null;
+	readonly enabled: number;
+	readonly keyId: string | null;
+	readonly publicKey: string;
+	readonly keyFingerprint: string;
+	readonly ownerIdentityId: string | null;
+	readonly ownerCoordinatorId: string | null;
+	readonly ownerKeyId: string | null;
+	readonly ownershipBindingId: string | null;
+	/** The key is blocked, or belongs to a device removed from this group. */
+	readonly keyRefused: number;
+}
+
+export interface AudienceTeam extends TeamRosterContents {
+	readonly revision: number;
+	readonly teamId: string;
+	readonly removedIdentityIds: readonly string[];
+	readonly deniedDeviceIds: readonly string[];
+}
+
+export interface AudienceMember {
+	readonly deviceId: string;
+	readonly status: "active" | "revoked";
+	/** False when the Space's epoch or source moved on, so the membership gives no access. */
+	readonly current: boolean;
+}
+
+/**
+ * Internal evidence, never request input. Everything comes from one read of
+ * this boundary. Leave out a Team whose roster, removals or denials could not
+ * be read, so that an entry naming it fails.
+ */
+export interface AudienceSnapshot extends AudienceBoundary {
+	readonly enrollments: readonly AudienceEnrollment[];
+	readonly ledgerIdentityIds: readonly string[];
+	/** Devices refused by ID, enrolled or not: removed, blocked, or denied for this Space. */
+	readonly refusedDeviceIds: readonly string[];
+	readonly teams: readonly AudienceTeam[];
+	readonly members: readonly AudienceMember[];
+}
+
+export type AudienceProblem =
+	| "evidence_incomplete"
+	| "entry_invalid"
+	| "device_not_enrolled"
+	| "device_changed"
+	| "device_key_unverified"
+	| "ownership_unverified"
+	| "identity_unknown"
+	| "team_unavailable"
+	| "team_choice_changed"
+	| "member_not_enrolled"
+	| "membership_out_of_date";
+
+export interface DerivedMembers {
+	readonly kind: "complete";
+	readonly gains: readonly string[];
+	readonly loses: readonly string[];
+	readonly unchanged: readonly string[];
+	/** The audience admits these, but their membership was revoked and stays revoked. */
+	readonly staysRemoved: readonly string[];
+}
+
+export type AudienceDerivation =
+	| DerivedMembers
+	| {
+			readonly kind: "unavailable";
+			readonly problem: AudienceProblem;
+			readonly subjectId: string | null;
+	  };
+
+class AudienceUnavailable extends Error {
+	constructor(
+		readonly problem: AudienceProblem,
+		readonly subjectId: string | null = null,
+	) {
+		super(problem);
+	}
+}
+
+export function isAudienceId(value: unknown): value is string {
+	return isStrictRecipientPolicyId(value) && value.isWellFormed();
+}
+
+interface Evidence {
+	readonly snapshot: AudienceSnapshot;
+	readonly inventory: ReadonlyMap<string, AudienceEnrollment>;
+	readonly refused: ReadonlySet<string>;
+	readonly active: ReadonlySet<string>;
+	readonly revoked: ReadonlySet<string>;
+}
+
+function uniqueIds(ids: readonly string[]): Set<string> {
+	const unique = new Set(ids);
+	if (unique.size !== ids.length || !ids.every(isAudienceId))
+		throw new AudienceUnavailable("evidence_incomplete");
+	return unique;
+}
+
+function isFlag(value: number): boolean {
+	return value === 0 || value === 1;
+}
+
+function checkEvidence(snapshot: AudienceSnapshot): Evidence {
+	const { enrollments, members, teams, scopeId, groupId, coordinatorId } = snapshot;
+	uniqueIds(enrollments.map((row) => row.deviceId));
+	uniqueIds(members.map((member) => member.deviceId));
+	uniqueIds(teams.map((team) => team.teamId));
+	if (
+		![scopeId, groupId, coordinatorId].every(isAudienceId) ||
+		!enrollments.every((row) => [row.enabled, row.keyRefused].every(isFlag)) ||
+		!members.every(({ status }) => status === "active" || status === "revoked") ||
+		!snapshot.refusedDeviceIds.every(isAudienceId)
+	)
+		throw new AudienceUnavailable("evidence_incomplete");
+	const withStatus = (status: AudienceMember["status"]) =>
+		new Set(members.filter((member) => member.status === status).map((row) => row.deviceId));
+	const refusedByKey = enrollments.filter((row) => row.keyRefused === 1);
+	return {
+		snapshot,
+		inventory: new Map(enrollments.map((row) => [row.deviceId, row])),
+		refused: new Set([...snapshot.refusedDeviceIds, ...refusedByKey.map((row) => row.deviceId)]),
+		active: withStatus("active"),
+		revoked: withStatus("revoked"),
+	};
+}
+
+/**
+ * A refusal needs no other evidence. A device that is turned off keeps a
+ * membership the audience still allows, but never gets a new one.
+ */
+function canReceive(evidence: Evidence, row: AudienceEnrollment): boolean {
+	if (evidence.refused.has(row.deviceId)) return false;
+	return row.enabled === 1 || evidence.active.has(row.deviceId);
+}
+
+async function requireKey(row: AudienceEnrollment): Promise<void> {
+	if (!(await matchesEnrollmentKeyEvidence(row, row.keyFingerprint)))
+		throw new AudienceUnavailable("device_key_unverified", row.deviceId);
+}
+
+async function admitDevice(evidence: Evidence, entry: DeviceEntry): Promise<string[]> {
+	const { deviceId, keyFingerprint, ownershipBindingId } = entry;
+	if (
+		!isAudienceId(deviceId) ||
+		!/^[a-f0-9]{64}$/u.test(keyFingerprint) ||
+		(ownershipBindingId !== null && !isAudienceId(ownershipBindingId))
+	)
+		throw new AudienceUnavailable("entry_invalid");
+	if (evidence.refused.has(deviceId)) return [];
+	const row = evidence.inventory.get(deviceId);
+	if (!row) throw new AudienceUnavailable("device_not_enrolled", deviceId);
+	if (!canReceive(evidence, row)) return [];
+	// A first ownership record does not change which device the entry names. A different one can.
+	if (
+		row.keyFingerprint !== keyFingerprint ||
+		(ownershipBindingId !== null && row.ownershipBindingId !== ownershipBindingId)
+	)
+		throw new AudienceUnavailable("device_changed", deviceId);
+	await requireKey(row);
+	return [deviceId];
+}
+
+function requireOwnership(row: AudienceEnrollment, coordinatorId: string): void {
+	if (
+		row.identityId !== row.ownerIdentityId ||
+		row.ownerCoordinatorId !== coordinatorId ||
+		row.keyId !== row.ownerKeyId
+	)
+		throw new AudienceUnavailable("ownership_unverified", row.deviceId);
+}
+
+async function admitIdentities(
+	evidence: Evidence,
+	identityIds: ReadonlySet<string>,
+	accepts: (row: AudienceEnrollment) => boolean = () => true,
+): Promise<string[]> {
+	const admitted: string[] = [];
+	for (const row of evidence.inventory.values()) {
+		// Match both columns, so that a disagreement fails instead of hiding the device.
+		const owned = [row.identityId, row.ownerIdentityId].some((id) => identityIds.has(id ?? ""));
+		if (!owned || !canReceive(evidence, row)) continue;
+		requireOwnership(row, evidence.snapshot.coordinatorId);
+		await requireKey(row);
+		if (accepts(row)) admitted.push(row.deviceId);
+	}
+	return admitted;
+}
+
+function checkTeam(evidence: Evidence, teamId: string): AudienceTeam {
+	const team = evidence.snapshot.teams.find((candidate) => candidate.teamId === teamId);
+	const ids = [team?.memberIdentityIds, team?.removedIdentityIds, team?.deniedDeviceIds];
+	const choices = team?.deviceChoices ?? [];
+	if (
+		!team ||
+		!Number.isSafeInteger(team.revision) ||
+		team.revision < 1 ||
+		(team.deviceMode !== "person_all_devices" && team.deviceMode !== "reviewed_allowlist") ||
+		!ids.every((list) => Array.isArray(list) && list.every(isAudienceId)) ||
+		new Set(choices.map((choice) => choice.deviceId)).size !== choices.length ||
+		!choices.every(({ decision }) => decision === "included" || decision === "excluded")
+	)
+		throw new AudienceUnavailable("team_unavailable", isAudienceId(teamId) ? teamId : null);
+	return team;
+}
+
+function choiceAccepts(
+	team: AudienceTeam,
+	choice: Choice | undefined,
+	row: AudienceEnrollment,
+): boolean {
+	if (!choice) return team.deviceMode === "person_all_devices";
+	// A choice about an older key or owner says nothing certain about this one, exclusions included.
+	if (
+		choice.ownershipBindingId !== row.ownershipBindingId ||
+		choice.keyFingerprint !== row.keyFingerprint
+	)
+		throw new AudienceUnavailable("team_choice_changed", row.deviceId);
+	return choice.decision === "included";
+}
+
+async function admitTeam(evidence: Evidence, teamId: string): Promise<string[]> {
+	const team = checkTeam(evidence, teamId);
+	const removed = new Set(team.removedIdentityIds);
+	const people = new Set(team.memberIdentityIds.filter((id) => !removed.has(id)));
+	const denied = new Set(team.deniedDeviceIds);
+	const missing = team.deviceChoices.find(
+		({ deviceId, decision }) =>
+			decision === "included" &&
+			![evidence.inventory, evidence.refused, denied].some((known) => known.has(deviceId)),
+	);
+	// An included device that is no longer enrolled, with no removal on record, may be rejoining.
+	if (people.size > 0 && missing)
+		throw new AudienceUnavailable("device_not_enrolled", missing.deviceId);
+	const choices = new Map(team.deviceChoices.map((choice) => [choice.deviceId, choice]));
+	const inventory = new Map([...evidence.inventory].filter(([id]) => !denied.has(id)));
+	return admitIdentities({ ...evidence, inventory }, people, (row) =>
+		choiceAccepts(team, choices.get(row.deviceId), row),
+	);
+}
+
+function admitEntry(evidence: Evidence, entry: CoordinatorAudienceEntry): Promise<string[]> {
+	switch (entry.kind) {
+		case "device":
+			return admitDevice(evidence, entry);
+		case "identity":
+			if (!evidence.snapshot.ledgerIdentityIds.includes(entry.identityId))
+				throw new AudienceUnavailable(
+					"identity_unknown",
+					isAudienceId(entry.identityId) ? entry.identityId : null,
+				);
+			return admitIdentities(evidence, new Set([entry.identityId]));
+		case "team":
+			return admitTeam(evidence, entry.teamId);
+		default:
+			throw new AudienceUnavailable("entry_invalid");
+	}
+}
+
+function compareMembers(evidence: Evidence, admitted: ReadonlySet<string>): DerivedMembers {
+	const { active, revoked, inventory, refused, snapshot } = evidence;
+	for (const { deviceId, status, current } of snapshot.members) {
+		if (status === "revoked") continue;
+		if (!inventory.has(deviceId) && !refused.has(deviceId))
+			throw new AudienceUnavailable("member_not_enrolled", deviceId);
+		if (!current && admitted.has(deviceId))
+			throw new AudienceUnavailable("membership_out_of_date", deviceId);
+	}
+	const sorted = (ids: Iterable<string>, keep: (id: string) => boolean) =>
+		[...ids].filter(keep).sort(compareCodepoints);
+	return {
+		kind: "complete",
+		gains: sorted(admitted, (id) => !active.has(id) && !revoked.has(id)),
+		loses: sorted(active, (id) => !admitted.has(id)),
+		unchanged: sorted(active, (id) => admitted.has(id)),
+		staysRemoved: sorted(admitted, (id) => revoked.has(id)),
+	};
+}
+
+/**
+ * Compares a Space's members with the devices its audience admits, at the time
+ * of the snapshot. Missing or conflicting evidence returns a problem and never
+ * an empty list. The result authorizes nothing. A write has to check all of
+ * this evidence again in its own transaction.
+ */
+export async function deriveSpaceMembers(
+	snapshot: AudienceSnapshot,
+	audience: readonly CoordinatorAudienceEntry[],
+): Promise<AudienceDerivation> {
+	try {
+		const evidence = checkEvidence(snapshot);
+		const admitted = new Set<string>();
+		for (const entry of audience)
+			for (const deviceId of await admitEntry(evidence, entry)) admitted.add(deviceId);
+		return compareMembers(evidence, admitted);
+	} catch (error) {
+		if (!(error instanceof AudienceUnavailable)) throw error;
+		return { kind: "unavailable", problem: error.problem, subjectId: error.subjectId };
+	}
+}
