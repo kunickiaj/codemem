@@ -18,6 +18,7 @@
 ### Fixed
 
 - With a coordinator, the Sharing review showed a blocked repair, "Multiple enforcement boundaries apply", for any repository whose memories sit in more than one Space. No mapping change could clear it, because each Project's record decides its Space. The review no longer shows it, and **Projects** still lists each Project that is split or sits outside its recorded Space.
+- When someone is still joining a Project, the next successful background check can now revoke another person’s direct access to that Project. Devices with access through a Team keep it. If codemem can’t confirm who owned a device at removal, the device can retain access until the full sharing check can finish.
 
 ## [0.52.0-rc.5] - 2026-12-22
 

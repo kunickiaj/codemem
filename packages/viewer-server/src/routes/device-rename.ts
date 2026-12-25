@@ -119,11 +119,12 @@ async function renameDevice(
 		};
 	}
 	const changed = store.db.transaction(() => {
+		// `updated_at` says when the device was bound to its person, so a new name leaves it alone.
 		const result = store.db
 			.prepare(
-				"UPDATE identity_devices SET display_name = ?, updated_at = ? WHERE device_id = ? AND status = 'active'",
+				"UPDATE identity_devices SET display_name = ? WHERE device_id = ? AND status = 'active'",
 			)
-			.run(name, new Date().toISOString(), deviceId);
+			.run(name, deviceId);
 		if (result.changes) {
 			store.db
 				.prepare("UPDATE sync_peers SET name = ? WHERE peer_device_id = ?")

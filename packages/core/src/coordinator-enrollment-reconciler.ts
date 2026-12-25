@@ -148,13 +148,15 @@ function addRosterDevice(
 	devices.set(deviceId, { assignmentVersion, deviceId });
 }
 
-/** Keeps a coordinator-provided device name current; local names are left alone. */
+/**
+ * Keeps a coordinator-provided device name current; local names are left alone. It leaves
+ * `updated_at` alone too, because that says when the device was bound to its person.
+ */
 function refreshEnrollmentDisplayName(
 	db: Database,
 	existing: { provenance: string; display_name: string },
 	deviceId: string,
 	displayName: string | null,
-	now: string,
 ): void {
 	if (
 		existing.provenance !== "coordinator_enrollment" ||
@@ -163,9 +165,9 @@ function refreshEnrollmentDisplayName(
 	)
 		return;
 	db.prepare(
-		`UPDATE identity_devices SET display_name = ?, updated_at = ?
+		`UPDATE identity_devices SET display_name = ?
 		 WHERE device_id = ? AND provenance = 'coordinator_enrollment'`,
-	).run(displayName, now, deviceId);
+	).run(displayName, deviceId);
 }
 
 type LocalDeviceAssignment = {
@@ -709,13 +711,7 @@ export async function reconcileCoordinatorEnrollmentSnapshot(
 						},
 						now,
 					});
-					refreshEnrollmentDisplayName(
-						db,
-						existing,
-						enrollment.device_id,
-						normalizedDisplayName,
-						now,
-					);
+					refreshEnrollmentDisplayName(db, existing, enrollment.device_id, normalizedDisplayName);
 					recordActiveRosterDevice(identityId, enrollment.device_id, assignment.assignmentVersion);
 					result.unchanged += 1;
 				} else if (isRebound(db, existing, enrollment)) {

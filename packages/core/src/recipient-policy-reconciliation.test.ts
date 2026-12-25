@@ -9,6 +9,7 @@ import {
 	listPendingRecipientPolicyRefreshSteps,
 	listPendingRecipientPolicyRevocationRefreshSteps,
 	listRecipientPolicyDenyOverlays,
+	ownerRemovedProjectIdentities,
 	PENDING_RECIPIENT_POLICY_REVOCATION_REFRESH_STEPS_SQL,
 	pruneRecipientPolicyReconciliationSteps,
 	pruneSupersededRecipientPolicyCapabilitySteps,
@@ -530,6 +531,29 @@ describe("recipient-policy scoped Team exclusions", () => {
 			});
 		},
 	);
+});
+
+it("lists only the people the owner removed from the Project", () => {
+	const db = new Database(":memory:");
+	initTestSchema(db);
+	const insert = db.prepare(
+		`INSERT INTO project_recipients(
+		 canonical_project_identity, recipient_kind, recipient_id, status, provenance,
+		 policy_revision, migration_state, idempotency_key, created_at, updated_at
+		 ) VALUES (?, ?, ?, ?, ?, '1', 'user_managed', ?, ?, ?)`,
+	);
+	const rows: Array<[project: string, kind: string, id: string, status: string, source: string]> = [
+		[PROJECT, "identity", "removed", "revoked", "user"],
+		[PROJECT, "identity", "current", "active", "user"],
+		[PROJECT, "identity", "unclear", "unknown", "user"],
+		[PROJECT, "identity", "merged", "revoked", "review_resolution"],
+		[PROJECT, "team", "removed-team", "revoked", "user"],
+		[`${PROJECT}-other`, "identity", "removed-elsewhere", "revoked", "user"],
+	];
+	for (const row of rows) insert.run(...row, row.join(":"), "2026-07-01T00:00:00.000Z", NOW);
+
+	expect([...ownerRemovedProjectIdentities(db, PROJECT)]).toEqual([["removed", NOW]]);
+	db.close();
 });
 
 describe("recipient-policy reconciliation persistence", () => {
