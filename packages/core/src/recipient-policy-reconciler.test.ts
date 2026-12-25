@@ -4,6 +4,7 @@ import { wakeRecipientPoliciesForProjectIdentities } from "./device-identity-bin
 import { removePairingState } from "./pairing-removal.js";
 import {
 	assertLegacyShareGrantAllowed,
+	RECIPIENT_POLICY_GRANT_REVOKED_CODE,
 	type RecipientPolicyReconcilerEffects,
 	reconcileRecipientPolicyProject,
 } from "./recipient-policy-reconciler.js";
@@ -12,6 +13,12 @@ import {
 	listRecipientPolicyDenyOverlays,
 	putRecipientPolicyDenyOverlay,
 } from "./recipient-policy-reconciliation.js";
+import { getCachedScopeAuthorization } from "./scope-membership-cache.js";
+import {
+	cacheMember,
+	cacheScope,
+	refreshFixtureScopeMembershipCache,
+} from "./scope-membership-cache-test-fixtures.js";
 import { initTestSchema } from "./test-utils.js";
 
 const PROJECT = "https://git.example.invalid/acme/reconciled.git";
@@ -2187,6 +2194,1015 @@ describe("recipient-policy reconciler withdrawal while bindings change or revoke
 		);
 	});
 });
+
+describe("recipient-policy reconciler when the coordinator refuses a revoked device", () => {
+	let db: InstanceType<typeof Database>;
+	beforeEach(() => {
+		db = new Database(":memory:");
+		initTestSchema(db);
+		insertPolicyGraph(db);
+	});
+	afterEach(() => db.close());
+
+	it.each([
+		["first", "device-a"],
+		["last", "device-z"],
+	])("grants the other devices when the revoked device sorts %s", async (_order, revokedId) => {
+		// Arrange
+		insertActiveAuthority(db);
+		const { calls, effects, members } = refusingHarness(db, ["device-keep"], revokedId);
+
+		// Act
+		const first = await reconcileRefused(db, effects);
+
+		// Assert
+		expect(first).toMatchObject({
+			status: "needs_attention",
+			safeErrorCode: RECIPIENT_POLICY_GRANT_REVOKED_CODE,
+			grantedDeviceIds: ["device-new"],
+			revokedDeviceIds: [],
+		});
+		expect(getRecipientPolicyAuthorityState(db, PROJECT)).toMatchObject({
+			authorityState: "rolled_back",
+			safeErrorCode: RECIPIENT_POLICY_GRANT_REVOKED_CODE,
+			stableParityPassedAt: null,
+		});
+		expect(calls.at(-1)).toBe("refresh");
+
+		// Act: later passes try only the revoked device again.
+		const retries = [await reconcileRefused(db, effects), await reconcileRefused(db, effects)];
+
+		// Assert
+		for (const retry of retries) {
+			expect(retry).toMatchObject({
+				status: "needs_attention",
+				safeErrorCode: RECIPIENT_POLICY_GRANT_REVOKED_CODE,
+				grantedDeviceIds: [],
+			});
+		}
+		expect(getRecipientPolicyAuthorityState(db, PROJECT)?.authorityState).toBe("rolled_back");
+		expect([...members].toSorted()).toEqual(["device-keep", "device-new"]);
+		expect(calls.filter((call) => call.startsWith("grant:"))).toEqual(["grant:device-new"]);
+		expect(calls.filter((call) => call.startsWith("refuse:"))).toHaveLength(3);
+		expect(effects.revoke).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["request failure", async () => Promise.reject(new Error("response_lost"))],
+		[
+			"receipt that is not active",
+			async (input: { effectId: string; scopeId: string; deviceId: string }) => ({
+				effectId: input.effectId,
+				scopeId: input.scopeId,
+				deviceId: input.deviceId,
+				status: "revoked" as const,
+			}),
+		],
+	])("still stops the batch at a %s after a refusal", async (_name, failGrant) => {
+		// Arrange
+		const { calls, effects, members } = refusingHarness(db, ["device-keep"], "device-a");
+		insertDirectRecipient(db, "identity-b", "device-b");
+		const enrolled = effects.listBoundaryEnrollments;
+		effects.listBoundaryEnrollments = async (input) => [
+			...(await enrolled(input)),
+			enrollment("device-b", "identity-b"),
+		];
+		const grant = effects.grant;
+		effects.grant = (input) => (input.deviceId === "device-b" ? failGrant(input) : grant(input));
+
+		// Act
+		const outcome = await reconcileRefused(db, effects);
+
+		// Assert
+		expect(outcome.status).toBe("needs_attention");
+		expect(outcome.safeErrorCode).toMatch(
+			/^recipient_policy_(effect_failed|effect_receipt_invalid)$/u,
+		);
+		expect(calls).toContain("refuse:device-a");
+		expect([...members]).toEqual(["device-keep"]);
+	});
+
+	it("stops when another worker takes the lease during the refused request", async () => {
+		// Arrange
+		const { effects, members, whileRefusing } = refusingHarness(db, ["device-keep"], "device-a");
+		whileRefusing(() =>
+			db
+				.prepare(
+					"UPDATE recipient_policy_authority_states SET lease_owner = 'worker-other' WHERE canonical_project_identity = ?",
+				)
+				.run(PROJECT),
+		);
+
+		// Act
+		const outcome = await reconcileRefused(db, effects);
+
+		// Assert
+		expect(outcome.safeErrorCode).toBe("recipient_policy_lease_lost");
+		expect([...members]).toEqual(["device-keep"]);
+		expect(effects.refresh).not.toHaveBeenCalled();
+	});
+});
+
+describe("recipient-policy reconciler when access changes around a refused device", () => {
+	let db: InstanceType<typeof Database>;
+	beforeEach(() => {
+		db = new Database(":memory:");
+		initTestSchema(db);
+		insertPolicyGraph(db);
+	});
+	afterEach(() => db.close());
+
+	it("does not grant a device withdrawn during the refused request", async () => {
+		// Arrange
+		const { calls, effects, members, whileRefusing } = refusingHarness(
+			db,
+			["device-keep"],
+			"device-a",
+		);
+		whileRefusing(() =>
+			db
+				.prepare("UPDATE identity_devices SET status = 'revoked' WHERE device_id = 'device-new'")
+				.run(),
+		);
+
+		// Act
+		const outcomes = [await reconcileRefused(db, effects), await reconcileRefused(db, effects)];
+
+		// Assert
+		for (const outcome of outcomes) {
+			expect(outcome).toMatchObject({
+				status: "needs_attention",
+				safeErrorCode: RECIPIENT_POLICY_GRANT_REVOKED_CODE,
+				grantedDeviceIds: [],
+			});
+		}
+		expect(calls).not.toContain("grant:device-new");
+		expect([...members]).toEqual(["device-keep"]);
+	});
+
+	it("withdraws a new grant whose enrollment changed and leaves the refused device alone", async () => {
+		// Arrange: both enrollments are disabled while the new device is being granted.
+		const { effects, members } = refusingHarness(db, ["device-keep"], "device-a");
+		const enrolled = effects.listBoundaryEnrollments;
+		effects.listBoundaryEnrollments = async (input) =>
+			(await enrolled(input)).map((item) =>
+				item.deviceId !== "device-keep" && members.has("device-new")
+					? { ...item, enabled: false }
+					: item,
+			);
+
+		// Act
+		const outcome = await reconcileRefused(db, effects);
+
+		// Assert
+		expect(outcome).toMatchObject({
+			status: "stale",
+			revokedDeviceIds: ["device-new"],
+			grantedDeviceIds: ["device-new"],
+		});
+		expect([...members]).toEqual(["device-keep"]);
+		expect(effects.revoke).toHaveBeenCalledOnce();
+	});
+
+	it("replays a failed refresh and then reports the refusal", async () => {
+		// Arrange
+		const { effects, members } = refusingHarness(db, ["device-keep"], "device-a");
+		vi.mocked(effects.refresh).mockRejectedValueOnce(new Error("refresh_failed"));
+
+		// Act
+		const failed = await reconcileRefused(db, effects);
+		const retried = await reconcileRefused(db, effects);
+
+		// Assert
+		expect(failed).toMatchObject({
+			status: "needs_attention",
+			safeErrorCode: "recipient_policy_effect_failed",
+			grantedDeviceIds: ["device-new"],
+		});
+		expect(retried).toMatchObject({
+			status: "needs_attention",
+			safeErrorCode: RECIPIENT_POLICY_GRANT_REVOKED_CODE,
+		});
+		expect(members.has("device-new")).toBe(true);
+		expect(pendingRefreshCount(db)).toBe(0);
+	});
+
+	it("still revokes a device withdrawn after an earlier refusal", async () => {
+		// Arrange
+		const { calls, effects, members } = refusingHarness(db, ["device-keep"], "device-a");
+		await reconcileRefused(db, effects);
+		expect(members.has("device-new")).toBe(true);
+		db.prepare(
+			"UPDATE identity_devices SET status = 'revoked' WHERE device_id = 'device-new'",
+		).run();
+
+		// Act
+		const outcome = await reconcileRefused(db, effects);
+
+		// Assert
+		expect(outcome).toMatchObject({
+			status: "needs_attention",
+			safeErrorCode: RECIPIENT_POLICY_GRANT_REVOKED_CODE,
+			revokedDeviceIds: ["device-new"],
+		});
+		expect(calls.lastIndexOf("revoke:device-new")).toBeLessThan(
+			calls.lastIndexOf("refuse:device-a"),
+		);
+		expect([...members]).toEqual(["device-keep"]);
+	});
+});
+
+type Db = InstanceType<typeof Database>;
+
+const REFUSED = {
+	status: "needs_attention",
+	safeErrorCode: RECIPIENT_POLICY_GRANT_REVOKED_CODE,
+};
+const opened: Db[] = [];
+afterEach(() => {
+	for (const db of opened.splice(0)) db.close();
+});
+
+describe("recipient-policy reconciler when approval is withdrawn before the refresh", () => {
+	it.each<[string, string[], (db: Db) => void]>([
+		["granted in this pass", ["device-keep"], (db) => revokeBinding(db, "device-new")],
+		[
+			"granted in an earlier pass",
+			["device-keep", "device-new"],
+			(db) => revokeBinding(db, "device-new"),
+		],
+		[
+			"now bound to another person",
+			["device-keep"],
+			(db) => rebind(db, "device-new", "identity-b"),
+		],
+	])("denies only a device %s and revokes it before the refresh", async (_name, active, change) => {
+		// Arrange: the refused device is last, so no later grant would notice the change.
+		const f = refusedLast(active);
+		insertActiveAuthority(f.db);
+		insertDirectRecipient(f.db, "identity-b", "device-unenrolled");
+		f.whileRefusing(() => change(f.db));
+
+		// Act
+		const outcome = await reconcileRefused(f.db, f.effects);
+
+		// Assert
+		expect(outcome).toMatchObject(REFUSED);
+		expect(getRecipientPolicyAuthorityState(f.db, PROJECT)?.authorityState).toBe("rolled_back");
+		expect(deniedDevices(f.db)).toEqual(["device-new"]);
+		expect(f.effects.refresh).not.toHaveBeenCalled();
+		expect(pendingRefreshCount(f.db)).toBe(1);
+
+		// Act: the next pass revokes the device before it replays the refresh.
+		f.whileRefusing(() => undefined);
+		f.calls.length = 0;
+		await reconcileRefused(f.db, f.effects);
+
+		// Assert
+		expect([...f.members]).toEqual(["device-keep"]);
+		expect(f.calls).toContain("refresh");
+		expect(f.calls.indexOf("revoke:device-new")).toBeGreaterThan(-1);
+		expect(f.calls.indexOf("revoke:device-new")).toBeLessThan(f.calls.indexOf("refresh"));
+		expect(pendingRefreshCount(f.db)).toBe(0);
+	});
+
+	it("denies the device before another grant's enrollment revocation refreshes", async () => {
+		// Arrange: during the refusal one grant loses approval and another loses its enrollment.
+		const f = refusedLast(["device-keep"]);
+		insertDirectRecipient(f.db, "identity-b", "device-b");
+		enroll(f.effects, "device-b", "identity-b");
+		f.whileRefusing(() => {
+			revokeBinding(f.db, "device-new");
+			const enrolled = f.effects.listBoundaryEnrollments;
+			f.effects.listBoundaryEnrollments = async (input) =>
+				(await enrolled(input)).filter((item) => item.deviceId !== "device-b");
+		});
+		const deniedAtRefresh: string[][] = [];
+		vi.mocked(f.effects.refresh).mockImplementation(async () => {
+			deniedAtRefresh.push(deniedDevices(f.db));
+		});
+
+		// Act
+		const outcome = await reconcileRefused(f.db, f.effects);
+
+		// Assert
+		expect(outcome).toMatchObject({ status: "stale", revokedDeviceIds: ["device-b"] });
+		expect(deniedAtRefresh).toEqual([["device-b", "device-new"]]);
+	});
+
+	it("still refreshes when the policy only gained a device", async () => {
+		const f = refusedLast(["device-keep"]);
+		f.whileRefusing(() => insertDirectRecipient(f.db, "identity-b", "device-b"));
+
+		const outcome = await reconcileRefused(f.db, f.effects);
+
+		expect(outcome).toMatchObject({ ...REFUSED, grantedDeviceIds: ["device-new"] });
+		expect(deniedDevices(f.db)).toEqual([]);
+		expect(f.effects.refresh).toHaveBeenCalledOnce();
+	});
+});
+
+describe("recipient-policy reconciler when approval can't be derived before the refresh", () => {
+	it("denies only the devices of removed people", async () => {
+		// Arrange: a person is removed during the refusal, and another recipient blocks derivation.
+		const f = refusedLast(["device-keep"]);
+		insertDirectRecipient(f.db, "identity-b", "device-b");
+		enroll(f.effects, "device-b", "identity-b");
+		f.whileRefusing(() => {
+			f.db.prepare("UPDATE actors SET status = 'deactivated' WHERE actor_id = 'identity-b'").run();
+			insertDirectRecipient(f.db, "identity-pending", "device-pending", "pending");
+		});
+
+		// Act
+		const outcome = await reconcileRefused(f.db, f.effects);
+
+		// Assert
+		expect(outcome).toMatchObject({ ...REFUSED, grantedDeviceIds: ["device-b", "device-new"] });
+		expect(deniedDevices(f.db)).toEqual(["device-b"]);
+		expect(f.effects.refresh).not.toHaveBeenCalled();
+	});
+
+	it("waits to refresh when nobody was removed", async () => {
+		const f = refusedLast(["device-keep"]);
+		f.whileRefusing(() =>
+			insertDirectRecipient(f.db, "identity-pending", "device-pending", "pending"),
+		);
+
+		await reconcileRefused(f.db, f.effects);
+
+		expect(deniedDevices(f.db)).toEqual([]);
+		expect(f.effects.refresh).not.toHaveBeenCalled();
+		expect(pendingRefreshCount(f.db)).toBe(1);
+	});
+});
+
+it.each([
+	["this pass", ["device-keep"]],
+	["an earlier pass", ["device-keep", "device-b"]],
+])("never admits a device granted in %s after its direct approval ends", async (_name, active) => {
+	// Arrange: during the refusal the approval ends, a pending person blocks derivation, and
+	// device-c loses its enrollment, so revoking it refreshes the real membership cache.
+	const f = refusedLast(active);
+	for (const name of ["b", "c"]) {
+		insertDirectRecipient(f.db, `identity-${name}`, `device-${name}`);
+		enroll(f.effects, `device-${name}`, `identity-${name}`);
+	}
+	f.whileRefusing(() => {
+		setRecipientStatus(f.db, "identity-b", "revoked");
+		insertDirectRecipient(f.db, "identity-pending", "device-pending", "pending");
+		unenroll(f.effects, "device-c");
+	});
+	const admittedAtRefresh: string[][] = [];
+	vi.mocked(f.effects.refresh).mockImplementation(async () => {
+		await refreshMembershipCache(f);
+		admittedAtRefresh.push(admittedDevices(f.db));
+	});
+
+	// Act
+	const outcome = await reconcileRefused(f.db, f.effects);
+
+	// Assert
+	expect(outcome).toMatchObject({ status: "stale", revokedDeviceIds: ["device-c"] });
+	expect(admittedAtRefresh).toEqual([["device-keep", "device-new"]]);
+	expect(pendingRefreshCount(f.db)).toBe(1);
+
+	// Act and assert: the daemon refreshes on its own before the next pass, which is still blocked.
+	await refreshMembershipCache(f);
+	expect(admittedDevices(f.db)).toEqual(["device-keep", "device-new"]);
+	expect(await reconcileRefused(f.db, f.effects)).toMatchObject({
+		safeErrorCode: "recipient_policy_desired_state_invalid",
+	});
+	expect(admittedDevices(f.db)).toEqual(["device-keep", "device-new"]);
+	expect(pendingRefreshCount(f.db)).toBe(1);
+	expect(f.members.has("device-b")).toBe(true);
+	expect(f.effects.revoke).toHaveBeenCalledOnce();
+
+	// Act and assert: the coordinator revokes the device once the whole policy can be derived.
+	f.whileRefusing(() => undefined);
+	setRecipientStatus(f.db, "identity-pending", "revoked");
+	await reconcileRefused(f.db, f.effects);
+	expect(f.members.has("device-b")).toBe(false);
+	expect(admittedDevices(f.db)).toEqual(["device-keep", "device-new"]);
+	expect(pendingRefreshCount(f.db)).toBe(0);
+});
+
+describe("recipient-policy reconciler when one person's approval changes in a blocked policy", () => {
+	it.each<[string, (db: Db) => unknown]>([
+		["its Team stops receiving the Project", (db) => setRecipientStatus(db, "team-b", "revoked")],
+		[
+			"its person leaves the blocked Team",
+			(db) => {
+				addPendingMember(db, "team-b");
+				db.prepare(
+					"UPDATE policy_team_memberships SET status = 'revoked' WHERE identity_id = 'identity-b'",
+				).run();
+			},
+		],
+		[
+			"the blocked Team excludes it",
+			(db) => {
+				addPendingMember(db, "team-b");
+				decideForTeam(db, "team-b", "device-b", "excluded");
+			},
+		],
+		[
+			"its binding no longer exists",
+			(db) => db.prepare("DELETE FROM identity_devices WHERE device_id = 'device-b'").run(),
+		],
+		[
+			"its Team no longer exists and its person has left",
+			(db) => {
+				db.prepare("UPDATE policy_team_memberships SET status = 'revoked'").run();
+				db.prepare("DELETE FROM policy_teams").run();
+			},
+		],
+		[
+			"the Team is on hold and its person has left",
+			(db) => {
+				db.prepare("UPDATE policy_teams SET status = 'inactive'").run();
+				db.prepare(
+					"UPDATE policy_team_memberships SET status = 'revoked' WHERE identity_id = 'identity-b'",
+				).run();
+			},
+		],
+		["it moves to another approved person", (db) => rebind(db, "device-b", "identity-a")],
+		[
+			"its Team stops receiving the Project and another recipient's status is unknown",
+			(db) => {
+				setRecipientStatus(db, "team-b", "revoked");
+				setRecipientStatus(db, "identity-pending", "unknown");
+			},
+		],
+	])("denies only the device when %s", async (_name, change) => {
+		expect(await denialsAfter({ direct: false }, change)).toEqual(["device-b"]);
+	});
+
+	it.each(["revoked", "removed"])(
+		"denies only the device when its %s binding has a direct approval",
+		async (status) => {
+			const denied = await denialsAfter({ direct: true }, (db) =>
+				db
+					.prepare("UPDATE identity_devices SET status = ? WHERE device_id = 'device-b'")
+					.run(status),
+			);
+
+			expect(denied).toEqual(["device-b"]);
+		},
+	);
+
+	it("denies only the device when a blocked Team reopens its review", async () => {
+		const denied = await denialsAfter({ direct: false, reviewed: true }, (db) => {
+			addPendingMember(db, "team-b", "reviewed_active");
+			decideForTeam(db, "team-b", "device-b", "unresolved");
+		});
+
+		expect(denied).toEqual(["device-b"]);
+	});
+
+	it("denies nothing when a blocked Team's review still includes the device", async () => {
+		const denied = await denialsAfter({ direct: false, reviewed: true }, (db) =>
+			addPendingMember(db, "team-b", "reviewed_active"),
+		);
+
+		expect(denied).toEqual([]);
+	});
+
+	it.each<[string, (db: Db) => void]>([
+		["a Team still approves it", (db) => setRecipientStatus(db, "identity-b", "revoked")],
+		[
+			"its Team is on hold",
+			(db) => {
+				setRecipientStatus(db, "identity-b", "revoked");
+				db.prepare("UPDATE policy_teams SET status = 'inactive'").run();
+			},
+		],
+		[
+			"its Team's recipient status is unknown",
+			(db) => {
+				setRecipientStatus(db, "identity-b", "revoked");
+				setRecipientStatus(db, "team-b", "unknown");
+			},
+		],
+		[
+			"its Team no longer exists",
+			(db) => {
+				setRecipientStatus(db, "identity-b", "revoked");
+				db.prepare("DELETE FROM policy_teams").run();
+			},
+		],
+		[
+			"its membership in the Team is unclear",
+			(db) => {
+				setRecipientStatus(db, "identity-b", "revoked");
+				db.prepare("UPDATE policy_team_memberships SET status = 'unknown'").run();
+			},
+		],
+		[
+			"its own recipient status is unknown",
+			(db) => {
+				setRecipientStatus(db, "identity-b", "unknown");
+				setRecipientStatus(db, "team-b", "revoked");
+			},
+		],
+	])("denies nothing when %s", async (_name, change) => {
+		expect(await denialsAfter({ direct: true }, change)).toEqual([]);
+	});
+});
+
+describe("recipient-policy reconciler when a person and a Team have the same id", () => {
+	it.each<[string, SharedIdApproval, (db: Db) => void]>([
+		["a Team", "direct", (db) => setSharedIdStatus(db, "identity", "revoked")],
+		[
+			"a Team of unknown status",
+			"direct",
+			(db) => {
+				setSharedIdStatus(db, "identity", "revoked");
+				setSharedIdStatus(db, "team", "unknown");
+			},
+		],
+		[
+			"a recipient of an unknown kind",
+			"direct",
+			(db) => {
+				setSharedIdStatus(db, "identity", "revoked");
+				db.prepare(
+					"UPDATE project_recipients SET recipient_kind = 'group' WHERE recipient_kind = 'team'",
+				).run();
+			},
+		],
+		["a person", "team", (db) => setSharedIdStatus(db, "team", "revoked")],
+		[
+			"a person of unknown status",
+			"team",
+			(db) => {
+				setSharedIdStatus(db, "team", "revoked");
+				setSharedIdStatus(db, "identity", "unknown");
+			},
+		],
+	])("doesn't let %s keep an ended %s approval", async (_name, approval, change) => {
+		const admitted = await admissionsWithSharedId(approval, change);
+
+		expect(admitted.atRefresh).toEqual([["device-keep", "device-new"]]);
+		expect(admitted.afterDaemonRefresh).toEqual(["device-keep", "device-new"]);
+	});
+
+	it.each<[string, SharedIdApproval, (db: Db) => void]>([
+		["continues", "direct", (db) => setSharedIdStatus(db, "team", "revoked")],
+		["continues", "team", (db) => setSharedIdStatus(db, "identity", "revoked")],
+		[
+			"is unclear",
+			"direct",
+			(db) => {
+				setSharedIdStatus(db, "identity", "unknown");
+				setSharedIdStatus(db, "team", "revoked");
+			},
+		],
+		[
+			"is unclear",
+			"team",
+			(db) => {
+				setSharedIdStatus(db, "team", "unknown");
+				setSharedIdStatus(db, "identity", "revoked");
+			},
+		],
+	])("still admits a device whose own approval %s (%s)", async (_name, approval, change) => {
+		const admitted = await admissionsWithSharedId(approval, change);
+
+		expect(admitted.atRefresh).toEqual([["device-b", "device-keep", "device-new"]]);
+		expect(admitted.afterDaemonRefresh).toEqual(["device-b", "device-keep", "device-new"]);
+	});
+});
+
+it("checks approval again before it replays an earlier refresh", async () => {
+	// Arrange: a refresh failed, and the refused device is no longer a recipient.
+	const f = refusedLast(["device-keep"]);
+	vi.mocked(f.effects.refresh).mockRejectedValueOnce(new Error("refresh_failed"));
+	await reconcileRefused(f.db, f.effects);
+	revokeBinding(f.db, "device-z");
+	vi.mocked(f.effects.probeCapability).mockImplementationOnce(async () => {
+		revokeBinding(f.db, "device-new");
+		return "supported";
+	});
+
+	// Act
+	const outcome = await reconcileRefused(f.db, f.effects);
+
+	// Assert
+	expect(outcome).toMatchObject({
+		status: "stale",
+		safeErrorCode: "recipient_policy_generation_stale",
+	});
+	expect(deniedDevices(f.db)).toEqual(["device-new"]);
+	expect(f.effects.refresh).toHaveBeenCalledOnce();
+	expect(pendingRefreshCount(f.db)).toBe(1);
+
+	// Act and assert: the next pass revokes the device first.
+	f.calls.length = 0;
+	await reconcileRefused(f.db, f.effects);
+	expect(f.calls.indexOf("revoke:device-new")).toBeGreaterThan(-1);
+	expect(f.calls.indexOf("revoke:device-new")).toBeLessThan(f.calls.indexOf("refresh"));
+	expect(pendingRefreshCount(f.db)).toBe(0);
+});
+
+it("lets a check with nothing to refresh finish and revokes the device on the next pass", async () => {
+	// Arrange: every approved device already has access, so the Project is active.
+	const f = refusedLast(["device-keep", "device-new"]);
+	revokeBinding(f.db, "device-z");
+	for (let pass = 0; pass < 2; pass += 1) await reconcileRefused(f.db, f.effects);
+	expect(getRecipientPolicyAuthorityState(f.db, PROJECT)?.authorityState).toBe("active");
+	vi.mocked(f.effects.probeCapability).mockImplementationOnce(async () => {
+		revokeBinding(f.db, "device-new");
+		return "supported";
+	});
+
+	// Act and assert
+	expect(await reconcileRefused(f.db, f.effects)).toMatchObject({ status: "active" });
+	expect(deniedDevices(f.db)).toEqual([]);
+	await reconcileRefused(f.db, f.effects);
+	expect([...f.members]).toEqual(["device-keep"]);
+});
+
+it("denies nothing after another worker takes the lease during the enrollment check", async () => {
+	const f = refusedLast(["device-keep"]);
+	afterGrants(f, () => {
+		revokeBinding(f.db, "device-new");
+		takeLease(f.db);
+	});
+
+	const outcome = await reconcileRefused(f.db, f.effects);
+
+	expect(outcome.safeErrorCode).toBe("recipient_policy_lease_lost");
+	expect(deniedDevices(f.db)).toEqual([]);
+	expect(f.effects.refresh).not.toHaveBeenCalled();
+});
+
+describe("recipient-policy reconciler when enrollments can't be read after a refusal", () => {
+	const notFresh = () => {
+		throw new Error("recipient_policy_snapshot_not_fresh");
+	};
+
+	it.each([
+		["first", "device-a"],
+		["last", "device-z"],
+	])("reports a refused device that sorts %s and keeps the refresh", async (_order, revokedId) => {
+		// Arrange
+		const f = refusedWith(revokedId, ["device-keep"]);
+		insertActiveAuthority(f.db);
+		afterGrants(f, notFresh);
+
+		// Act
+		const outcome = await reconcileRefused(f.db, f.effects);
+
+		// Assert
+		expect(outcome).toMatchObject({ ...REFUSED, grantedDeviceIds: ["device-new"] });
+		expect(getRecipientPolicyAuthorityState(f.db, PROJECT)).toMatchObject({
+			authorityState: "rolled_back",
+			safeErrorCode: RECIPIENT_POLICY_GRANT_REVOKED_CODE,
+		});
+		expect(f.effects.refresh).not.toHaveBeenCalled();
+		expect(pendingRefreshCount(f.db)).toBe(1);
+
+		// Act and assert: the next readable pass finishes the refresh and grants nothing again.
+		expect(await reconcileRefused(f.db, f.effects)).toMatchObject(REFUSED);
+		expect(f.effects.refresh).toHaveBeenCalled();
+		expect(pendingRefreshCount(f.db)).toBe(0);
+		expect(f.calls.filter((call) => call.startsWith("grant:"))).toEqual(["grant:device-new"]);
+	});
+
+	it.each<[string, (db: Db) => void, string]>([
+		[
+			"an invalid enrollment list",
+			() => {
+				throw new Error("recipient_policy_snapshot_invalid");
+			},
+			"recipient_policy_snapshot_invalid",
+		],
+		[
+			"a lost lease",
+			(db) => {
+				takeLease(db);
+				notFresh();
+			},
+			"recipient_policy_lease_lost",
+		],
+	])("still reports %s", async (_name, fail, safeErrorCode) => {
+		const f = refusedLast(["device-keep"]);
+		afterGrants(f, () => fail(f.db));
+
+		expect(await reconcileRefused(f.db, f.effects)).toMatchObject({ safeErrorCode });
+		expect(f.effects.refresh).not.toHaveBeenCalled();
+	});
+
+	it("still waits when no device was refused", async () => {
+		const f = refusedLast(["device-keep"]);
+		revokeBinding(f.db, "device-z");
+		insertActiveAuthority(f.db);
+		afterGrants(f, notFresh);
+
+		expect(await reconcileRefused(f.db, f.effects)).toMatchObject({
+			status: "waiting",
+			safeErrorCode: "recipient_policy_snapshot_not_fresh",
+		});
+		expect(getRecipientPolicyAuthorityState(f.db, PROJECT)?.authorityState).toBe("active");
+	});
+});
+
+describe("recipient-policy reconciler when its caller shuts down", () => {
+	it("sends no grant after a refusal and grants the device on the next run", async () => {
+		// Arrange
+		const f = refusedWith("device-a", ["device-keep"]);
+		insertActiveAuthority(f.db);
+		const shutdown = new AbortController();
+		f.whileRefusing(() => shutdown.abort());
+
+		// Act
+		const outcome = await reconcileRefused(f.db, f.effects, shutdown.signal);
+
+		// Assert
+		expect(outcome).toMatchObject({ ...REFUSED, grantedDeviceIds: [] });
+		expect(getRecipientPolicyAuthorityState(f.db, PROJECT)?.authorityState).toBe("rolled_back");
+		expect([...f.members]).toEqual(["device-keep"]);
+
+		// Act and assert
+		await reconcileRefused(f.db, f.effects, new AbortController().signal);
+		expect([...f.members].toSorted()).toEqual(["device-keep", "device-new"]);
+	});
+
+	it("leaves an active Project active when it stops before an ordinary grant", async () => {
+		const f = refusedLast(["device-keep"]);
+		revokeBinding(f.db, "device-z");
+		insertActiveAuthority(f.db);
+
+		const outcome = await reconcileRefused(f.db, f.effects, AbortSignal.abort());
+
+		expect(outcome).toMatchObject({ status: "waiting", grantedDeviceIds: [] });
+		expect([...f.members]).toEqual(["device-keep"]);
+		expect(getRecipientPolicyAuthorityState(f.db, PROJECT)?.authorityState).toBe("active");
+	});
+});
+
+function revokeBinding(db: Db, deviceId: string): void {
+	db.prepare("UPDATE identity_devices SET status = 'revoked' WHERE device_id = ?").run(deviceId);
+}
+
+function setRecipientStatus(db: Db, recipientId: string, status: string): void {
+	db.prepare("UPDATE project_recipients SET status = ? WHERE recipient_id = ?").run(
+		status,
+		recipientId,
+	);
+}
+
+/** Someone who hasn't finished joining, which blocks everything their Team approves. */
+function addPendingMember(db: Db, teamId: string, membershipStatus = "active"): void {
+	const now = new Date(BASE_TIME).toISOString();
+	db.prepare(
+		`INSERT INTO actors(actor_id, display_name, is_local, status, created_at, updated_at)
+		 VALUES ('identity-joining', 'Joining', 0, 'pending', ?, ?)`,
+	).run(now, now);
+	db.prepare(
+		`INSERT INTO policy_team_memberships(
+		 team_id, identity_id, role, status, provenance, revision, migration_state,
+		 idempotency_key, created_at, updated_at
+		 ) VALUES (?, 'identity-joining', 'member', ?, 'test', '1', 'native', 'joining', ?, ?)`,
+	).run(teamId, membershipStatus, now, now);
+}
+
+function decideForTeam(db: Db, teamId: string, deviceId: string, decision: string): void {
+	const now = new Date(BASE_TIME).toISOString();
+	db.prepare(
+		`INSERT OR REPLACE INTO policy_team_device_decisions(
+		 team_id, device_id, decision, assignment_version, provenance, revision, created_at, updated_at
+		 ) VALUES (?, ?, ?, 0, 'test', '1', ?, ?)`,
+	).run(teamId, deviceId, decision, now, now);
+}
+
+/** Who is denied when `change` and an unrelated pending recipient arrive during the last refusal. */
+async function denialsAfter(
+	{ direct, reviewed = false }: { direct: boolean; reviewed?: boolean },
+	change: (db: Db) => unknown,
+): Promise<string[]> {
+	const f = refusedLast(["device-keep"]);
+	insertDirectRecipient(f.db, "identity-b", "device-b");
+	insertTeamRecipient(f.db, "team-b", ["identity-b"]);
+	if (!direct) setRecipientStatus(f.db, "identity-b", "revoked");
+	if (reviewed) {
+		f.db.prepare("UPDATE policy_teams SET device_eligibility_mode = 'reviewed_allowlist'").run();
+		f.db.prepare("UPDATE policy_team_memberships SET status = 'reviewed_active'").run();
+		decideForTeam(f.db, "team-b", "device-b", "included");
+	}
+	enroll(f.effects, "device-b", "identity-b");
+	f.whileRefusing(() => {
+		insertDirectRecipient(f.db, "identity-pending", "device-pending", "pending");
+		change(f.db);
+	});
+	const outcome = await reconcileRefused(f.db, f.effects);
+	expect(outcome).toMatchObject({ ...REFUSED, grantedDeviceIds: ["device-b", "device-new"] });
+	expect(f.effects.refresh).not.toHaveBeenCalled();
+	expect(f.effects.revoke).not.toHaveBeenCalled();
+	expect(pendingRefreshCount(f.db)).toBe(1);
+	return deniedDevices(f.db);
+}
+
+const SHARED_ID = "shared-id";
+
+/** How device-b is approved: directly, or through a Team its person is in. */
+type SharedIdApproval = "direct" | "team";
+
+function setSharedIdStatus(db: Db, kind: "identity" | "team", status: string): void {
+	db.prepare(
+		"UPDATE project_recipients SET status = ? WHERE recipient_kind = ? AND recipient_id = ?",
+	).run(status, kind, SHARED_ID);
+}
+
+/**
+ * Real admission after `change` arrives during the last refusal, while a person and a Team that
+ * doesn't include them are both recipients under one id. A pending person blocks derivation, and
+ * device-c loses its enrollment, so revoking it refreshes the membership cache.
+ */
+async function admissionsWithSharedId(
+	approval: SharedIdApproval,
+	change: (db: Db) => void,
+): Promise<{ atRefresh: string[][]; afterDaemonRefresh: string[] }> {
+	const f = refusedLast(["device-keep"]);
+	const direct = approval === "direct";
+	const owners = direct
+		? { "device-b": SHARED_ID, "device-c": "identity-c" }
+		: { "device-b": "identity-b", "device-c": SHARED_ID };
+	for (const [deviceId, identityId] of Object.entries(owners)) {
+		insertDirectRecipient(f.db, identityId, deviceId);
+		enroll(f.effects, deviceId, identityId);
+	}
+	insertTeamRecipient(f.db, SHARED_ID, [direct ? "identity-a" : "identity-b"]);
+	if (!direct) setRecipientStatus(f.db, "identity-b", "revoked");
+	f.whileRefusing(() => {
+		insertDirectRecipient(f.db, "identity-pending", "device-pending", "pending");
+		unenroll(f.effects, "device-c");
+		change(f.db);
+	});
+	const atRefresh: string[][] = [];
+	vi.mocked(f.effects.refresh).mockImplementation(async () => {
+		await refreshMembershipCache(f);
+		atRefresh.push(admittedDevices(f.db));
+	});
+
+	const outcome = await reconcileRefused(f.db, f.effects);
+
+	expect(outcome).toMatchObject({ status: "stale", revokedDeviceIds: ["device-c"] });
+	expect(outcome.grantedDeviceIds).toContain("device-b");
+	expect(f.members.has("device-b")).toBe(true);
+	expect(pendingRefreshCount(f.db)).toBe(1);
+	await refreshMembershipCache(f);
+	return { atRefresh, afterDaemonRefresh: admittedDevices(f.db) };
+}
+
+/** Runs the daemon's membership refresh against the harness's coordinator members. */
+async function refreshMembershipCache(f: { db: Db; members: Set<string> }): Promise<void> {
+	const scope = cacheScope({
+		scope_id: SCOPE,
+		kind: "managed_project",
+		coordinator_id: "coord",
+		group_id: "group",
+		membership_epoch: 1,
+	});
+	const refreshed = await refreshFixtureScopeMembershipCache(f.db, {
+		coordinatorId: "coord",
+		groupIds: ["group"],
+		fetchers: {
+			listScopes: async () => [scope],
+			listMemberships: async () => [...f.members].map((deviceId) => cacheMember(scope, deviceId)),
+		},
+	});
+	expect(refreshed.status).toBe("refreshed");
+}
+
+/** Devices that sync would let into this Space, from the cache and local denials together. */
+function admittedDevices(db: Db): string[] {
+	return ["device-b", "device-c", "device-keep", "device-new", "device-z"].filter(
+		(deviceId) => getCachedScopeAuthorization(db, { deviceId, scopeId: SCOPE }).authorized,
+	);
+}
+
+function rebind(db: Db, deviceId: string, identityId: string): void {
+	db.prepare("UPDATE identity_devices SET identity_id = ? WHERE device_id = ?").run(
+		identityId,
+		deviceId,
+	);
+}
+
+function takeLease(db: Db): void {
+	db.prepare(
+		"UPDATE recipient_policy_authority_states SET lease_owner = 'worker-other' WHERE canonical_project_identity = ?",
+	).run(PROJECT);
+}
+
+function deniedDevices(db: Db): string[] {
+	return listRecipientPolicyDenyOverlays(db, PROJECT).map((overlay) => overlay.deviceId);
+}
+
+function enroll(
+	effects: RecipientPolicyReconcilerEffects,
+	deviceId: string,
+	identityId: string,
+): void {
+	const enrolled = effects.listBoundaryEnrollments;
+	effects.listBoundaryEnrollments = async (input) => [
+		...(await enrolled(input)),
+		enrollment(deviceId, identityId),
+	];
+}
+
+function unenroll(effects: RecipientPolicyReconcilerEffects, deviceId: string): void {
+	const enrolled = effects.listBoundaryEnrollments;
+	effects.listBoundaryEnrollments = async (input) =>
+		(await enrolled(input)).filter((item) => item.deviceId !== deviceId);
+}
+
+/** Approves `device-keep` and `device-new` beside a device that the coordinator refuses. */
+function refusedWith(revokedDeviceId: string, active: string[]) {
+	const db = new Database(":memory:");
+	opened.push(db);
+	initTestSchema(db);
+	insertPolicyGraph(db);
+	return { db, ...refusingHarness(db, active, revokedDeviceId) };
+}
+
+function refusedLast(active: string[]) {
+	return refusedWith("device-z", active);
+}
+
+/** Runs `work` in the enrollment read that follows this pass's grants. */
+function afterGrants(
+	f: { calls: string[]; effects: RecipientPolicyReconcilerEffects },
+	work: () => void,
+): void {
+	const enrolled = f.effects.listBoundaryEnrollments;
+	f.effects.listBoundaryEnrollments = async (input) => {
+		const sinceSnapshot = f.calls.slice(f.calls.lastIndexOf("snapshot"));
+		if (sinceSnapshot.some((call) => call.startsWith("grant:"))) work();
+		return enrolled(input);
+	};
+}
+
+function reconcileRefused(
+	db: InstanceType<typeof Database>,
+	effects: RecipientPolicyReconcilerEffects,
+	signal?: AbortSignal,
+) {
+	return reconcileRecipientPolicyProject(
+		db,
+		{ canonicalProjectIdentity: PROJECT, leaseOwner: "worker-refused", signal },
+		effects,
+	);
+}
+
+function enrollment(deviceId: string, identityId: string) {
+	return {
+		deviceId,
+		identityId,
+		publicKey: `pk-${deviceId}`,
+		fingerprint: `fp-${deviceId}`,
+		enabled: true,
+	};
+}
+
+function pendingRefreshCount(db: InstanceType<typeof Database>): unknown {
+	return db
+		.prepare(
+			`SELECT COUNT(*) FROM recipient_policy_reconciliation_steps
+			 WHERE step_key GLOB 'refresh:*' AND status != 'completed'`,
+		)
+		.pluck()
+		.get();
+}
+
+/** A harness whose coordinator already revoked one approved device and refuses to grant it. */
+function refusingHarness(
+	db: InstanceType<typeof Database>,
+	active: string[],
+	revokedDeviceId: string,
+) {
+	insertDirectRecipient(db, "identity-revoked", revokedDeviceId);
+	const base = harness(active);
+	const enrolled = base.effects.listBoundaryEnrollments;
+	const grant = base.effects.grant;
+	let duringRefusal: () => unknown = () => undefined;
+	base.effects.listBoundaryEnrollments = async (input) => [
+		...(await enrolled(input)),
+		enrollment(revokedDeviceId, "identity-revoked"),
+	];
+	base.effects.grant = async (input) => {
+		if (input.deviceId !== revokedDeviceId) return grant(input);
+		base.calls.push(`refuse:${input.deviceId}`);
+		duringRefusal();
+		throw new Error(RECIPIENT_POLICY_GRANT_REVOKED_CODE);
+	};
+	return {
+		...base,
+		whileRefusing: (work: () => unknown) => {
+			duringRefusal = work;
+		},
+	};
+}
 
 /** Adds identity-b and identity-c as direct recipients, each with a device, then removes both. */
 function withdrawTwoPeople(db: InstanceType<typeof Database>): void {
