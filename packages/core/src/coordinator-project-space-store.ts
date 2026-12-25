@@ -2,13 +2,19 @@
  * SQL shared by the SQLite and D1 coordinator stores for ADR 0009 Project-to-Space records.
  * Each change is one conditional insert, so both stores apply the same checks atomically: the
  * next revision, a fresh effect id, an active destination Space in the group, the record revision
- * the caller read when it gives one, a real change, active source Spaces in the group, and no
- * active member of an affected Space whose last presence lacks the record feature.
+ * the caller read when it gives one, the affected Spaces' members and the Project's last change an
+ * admin reviewed when it gives them, a real change, active source Spaces in the group, and no active
+ * member of an affected Space whose last presence lacks the record feature.
  *
  * Source Spaces are where the admin's preview found the Project's memories besides the old Space.
  * The coordinator cannot see memories, so the admin names them, and their members read the change
  * as they would a move out of the old Space: authors refile and other members drop their copies.
  */
+import {
+	audienceAsReviewedSql,
+	type ReviewedSpaceMember,
+	reviewedAudienceJson,
+} from "./coordinator-project-space-audience.js";
 
 /** A device advertises this sync feature once it files and sends by Project-to-Space records. */
 export const PROJECT_SPACE_RECORDS_FEATURE = "project_space_records_v1";
@@ -55,6 +61,18 @@ export interface CoordinatorSetProjectSpaceInput {
 	 * active Space in the group, and none the destination. Omitted means none.
 	 */
 	sourceScopeIds?: readonly string[];
+	/**
+	 * Every current member of the old, new and source Spaces, as the admin's preview read them. When
+	 * given, the change is refused unless those Spaces still have exactly these members. Omitted
+	 * means no check.
+	 */
+	reviewedAudience?: readonly ReviewedSpaceMember[];
+	/**
+	 * The Project's last change when the admin's preview read it (`lastProjectSpaceChange`), or null
+	 * when it had none. Required with `reviewedAudience`: a Project without a record looks the same
+	 * before and after another admin files it and deletes the record, and only this tells them apart.
+	 */
+	reviewedLastChange?: number | null;
 }
 
 export interface CoordinatorListProjectSpaceChangesInput {
@@ -71,6 +89,7 @@ export type ProjectSpaceErrorCode =
 	| "project_space_scope_not_found"
 	| "project_space_unchanged"
 	| "project_space_revision_conflict"
+	| "project_space_audience_changed"
 	| "project_space_older_members";
 
 export class CoordinatorProjectSpaceError extends Error {
@@ -109,6 +128,9 @@ interface NormalizedInput {
 	conditional: 0 | 1;
 	expectedRevision: number | null;
 	sourcesJson: string;
+	/** The reviewed members, or null for no check of them or of the reviewed last change. */
+	audienceJson: string | null;
+	lastChange: number | null;
 }
 
 const RECORDS = "coordinator_project_spaces";
@@ -151,7 +173,24 @@ function normalizeSources(
 	return [...new Set(cleaned as string[])].sort();
 }
 
-function normalizeSetProjectSpaceInput(input: CoordinatorSetProjectSpaceInput): NormalizedInput {
+const isRevision = (value: unknown): value is number =>
+	Number.isSafeInteger(value) && (value as number) >= 1;
+
+/** The reviewed members and last change the write checks, or nulls when the caller gives none. */
+async function normalizeReview(
+	input: CoordinatorSetProjectSpaceInput,
+): Promise<Pick<NormalizedInput, "audienceJson" | "lastChange">> {
+	const { reviewedAudience, reviewedLastChange: lastChange } = input;
+	if (reviewedAudience === undefined) return { audienceJson: null, lastChange: null };
+	const audienceJson = await reviewedAudienceJson(reviewedAudience);
+	if (audienceJson === null || (lastChange !== null && !isRevision(lastChange)))
+		throw new CoordinatorProjectSpaceError("invalid_project_space_input");
+	return { audienceJson, lastChange };
+}
+
+function normalizeSetProjectSpaceInput(
+	input: CoordinatorSetProjectSpaceInput,
+): Omit<NormalizedInput, "audienceJson" | "lastChange"> {
 	const groupId = cleanText(input.groupId, MAX_TEXT);
 	const projectName = cleanText(input.projectName, MAX_TEXT);
 	const effectId = cleanText(input.effectId, MAX_EFFECT_ID);
@@ -172,7 +211,7 @@ function normalizeSetProjectSpaceInput(input: CoordinatorSetProjectSpaceInput): 
 		throw new CoordinatorProjectSpaceError("invalid_project_space_input");
 	}
 	const expected = input.expectedRevision;
-	if (expected != null && (!Number.isSafeInteger(expected) || expected < 1)) {
+	if (expected != null && !isRevision(expected)) {
 		throw new CoordinatorProjectSpaceError("invalid_project_space_input");
 	}
 	return {
@@ -191,11 +230,10 @@ function normalizeSetProjectSpaceInput(input: CoordinatorSetProjectSpaceInput): 
 const CURRENT_SCOPE = `(SELECT scope_id FROM ${RECORDS} WHERE group_id = ?1 AND project_name = ?2)`;
 
 /**
- * Current members of the active Spaces a change touches whose last presence in the group does not
- * advertise the record feature. A device that never reported presence counts as older. Current
+ * Current members of the active Spaces a change touches: the old, new and source Spaces. Current
  * means what isCurrentScopeMember checks: an active row at the Space's epoch, bound to its source.
  */
-const OLDER_MEMBER = `SELECT 1 FROM coordinator_scope_memberships m
+const AFFECTED_MEMBERS = `FROM coordinator_scope_memberships m
 	JOIN coordinator_scopes s ON s.scope_id = m.scope_id AND s.status = 'active'
 	WHERE m.status = 'active'
 		AND m.membership_epoch >= s.membership_epoch
@@ -204,7 +242,13 @@ const OLDER_MEMBER = `SELECT 1 FROM coordinator_scope_memberships m
 		AND (m.manifest_issuer_device_id IS NULL OR m.manifest_issuer_device_id IS s.manifest_issuer_device_id)
 		AND (m.manifest_hash IS NULL OR m.manifest_hash IS s.manifest_hash)
 		AND (m.scope_id = ?3 OR m.scope_id = ${CURRENT_SCOPE}
-			OR m.scope_id IN (SELECT value FROM json_each(?10)))
+			OR m.scope_id IN (SELECT value FROM json_each(?10)))`;
+
+/**
+ * An affected member whose last presence in the group does not advertise the record feature. A
+ * device that never reported presence counts as older.
+ */
+const OLDER_MEMBER = `SELECT 1 ${AFFECTED_MEMBERS}
 		AND NOT EXISTS (
 			SELECT 1 FROM presence_records p,
 				json_each(
@@ -235,6 +279,19 @@ const THIS_REQUEST = `c.effect_id = ?5 AND c.group_id = ?1 AND c.project_name = 
 const EXPECTED_REVISION = `?8 = 0 OR (SELECT revision FROM ${RECORDS}
 	WHERE group_id = ?1 AND project_name = ?2) IS ?9`;
 
+/** The latest change to one Project. Its history keeps the changes that deleted a record. */
+const lastChangeSql = (groupId: string, projectName: string) =>
+	`SELECT MAX(revision) FROM ${CHANGES} WHERE group_id = ${groupId} AND project_name = ${projectName}`;
+
+/** Nothing changed the Project since the admin reviewed it, or the caller asked for no check. */
+const LAST_CHANGE_AS_REVIEWED = `?11 IS NULL OR (${lastChangeSql("?1", "?2")}) IS ?12`;
+
+/** The affected Spaces have the members the admin reviewed, or the caller asked for no check. */
+const AUDIENCE_AS_REVIEWED = `?11 IS NULL OR (${audienceAsReviewedSql(AFFECTED_MEMBERS, {
+	audience: "?11",
+	groupId: "?1",
+})})`;
+
 const ACTIVE_DESTINATION = `?3 IS NULL OR EXISTS (
 	SELECT 1 FROM coordinator_scopes
 	WHERE scope_id = ?3 AND group_id = ?1 AND status = 'active'
@@ -262,6 +319,8 @@ function setProjectSpaceStatements(input: NormalizedInput, now: string): SqlStat
 		input.conditional,
 		input.expectedRevision,
 		input.sourcesJson,
+		input.audienceJson,
+		input.lastChange,
 	];
 	return [
 		positional(
@@ -274,6 +333,8 @@ function setProjectSpaceStatements(input: NormalizedInput, now: string): SqlStat
 					AND (${ACTIVE_DESTINATION})
 					AND (${ACTIVE_SOURCES})
 					AND (${EXPECTED_REVISION})
+					AND (${LAST_CHANGE_AS_REVIEWED})
+					AND (${AUDIENCE_AS_REVIEWED})
 					AND NOT (${UNCHANGED})
 					AND NOT EXISTS (${OLDER_MEMBER})`,
 			values,
@@ -325,6 +386,8 @@ function refusalStatements(input: NormalizedInput): Array<[ProjectSpaceErrorCode
 		input.conditional,
 		input.expectedRevision,
 		input.sourcesJson,
+		input.audienceJson,
+		input.lastChange,
 	];
 	return [
 		[
@@ -334,7 +397,14 @@ function refusalStatements(input: NormalizedInput): Array<[ProjectSpaceErrorCode
 		["project_space_unchanged", positional(`SELECT (${UNCHANGED}) AS refused`, values)],
 		[
 			"project_space_revision_conflict",
-			positional(`SELECT NOT (${EXPECTED_REVISION}) AS refused`, values),
+			positional(
+				`SELECT NOT ((${EXPECTED_REVISION}) AND (${LAST_CHANGE_AS_REVIEWED})) AS refused`,
+				values,
+			),
+		],
+		[
+			"project_space_audience_changed",
+			positional(`SELECT NOT (${AUDIENCE_AS_REVIEWED}) AS refused`, values),
 		],
 		[
 			"project_space_older_members",
@@ -439,7 +509,10 @@ export async function setProjectSpace(
 	input: CoordinatorSetProjectSpaceInput,
 	now = new Date().toISOString(),
 ): Promise<CoordinatorProjectSpaceChange> {
-	const normalized = normalizeSetProjectSpaceInput(input);
+	const normalized = {
+		...normalizeSetProjectSpaceInput(input),
+		...(await normalizeReview(input)),
+	};
 	const prior = await sql.get<ChangeRow>(changeByEffectStatement(normalized.effectId));
 	if (!prior) await sql.transaction(setProjectSpaceStatements(normalized, now));
 	const row = prior ?? (await sql.get<ChangeRow>(changeByEffectStatement(normalized.effectId)));
@@ -462,6 +535,18 @@ export async function listProjectSpaces(
 ): Promise<CoordinatorProjectSpaceRecord[]> {
 	const rows = await sql.all<RecordRow>(listProjectSpacesStatement(groupId, scopeIds));
 	return rows.map(projectSpaceRecordFromRow);
+}
+
+/** The revision of the Project's last change, a deletion included, or null when it has none. */
+export async function lastProjectSpaceChange(
+	sql: ProjectSpaceSql,
+	groupId: string,
+	projectName: string,
+): Promise<number | null> {
+	const row = await sql.get<{ revision: number | null }>(
+		positional(`SELECT (${lastChangeSql("?1", "?2")}) AS revision`, [groupId, projectName.trim()]),
+	);
+	return row?.revision ?? null;
 }
 
 export async function listProjectSpaceChanges(

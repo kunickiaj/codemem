@@ -708,6 +708,8 @@ export interface CoordinatorStore
 		groupId: string,
 		scopeIds?: readonly string[],
 	): Promise<CoordinatorProjectSpaceRecord[]>;
+	/** The revision of a Project's last change, a deletion included, or null when it has none. */
+	lastProjectSpaceChange(groupId: string, projectName: string): Promise<number | null>;
 	/** Changes that moved a Project into or out of the listed Spaces, oldest first. */
 	listProjectSpaceChanges(
 		input: CoordinatorListProjectSpaceChangesInput,

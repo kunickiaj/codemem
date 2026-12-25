@@ -48,8 +48,12 @@ beforeEach(async () => {
 	}
 });
 
-async function setSpace(body: Record<string, unknown>, secret: string | null = SECRET) {
-	const response = await app.request(`${ORIGIN}/v1/admin/groups/${GROUP}/project-spaces`, {
+async function setSpace(
+	body: Record<string, unknown>,
+	secret: string | null = SECRET,
+	path = "project-spaces",
+) {
+	const response = await app.request(`${ORIGIN}/v1/admin/groups/${GROUP}/${path}`, {
 		method: "POST",
 		headers: {
 			"Content-Type": "application/json",
@@ -128,6 +132,81 @@ it("refuses a write whose expected revision is stale", async () => {
 	expect(
 		await setSpace({ ...garden("space-personal", "effect-5"), expected_revision: 2 }),
 	).toMatchObject({ status: 201, body: { change: { revision: 3 } } });
+});
+
+it("writes a reviewed change only for the revision and members it names", async () => {
+	const reviewed = (body: Record<string, unknown>, secret: string | null = SECRET) =>
+		setSpace(
+			{
+				...garden("space-personal", "effect-1"),
+				expected_revision: null,
+				reviewed_last_change: null,
+				...body,
+			},
+			secret,
+			"project-spaces/reviewed",
+		);
+	const laptop = {
+		scope_id: "space-personal",
+		device_id: "laptop",
+		public_key: "laptop-public-key",
+		identity_id: null,
+		receives: true,
+	};
+
+	expect((await reviewed({ reviewed_audience: [laptop] }, null)).status).toBe(401);
+	for (const body of [
+		{},
+		{ reviewed_audience: "laptop" },
+		{ reviewed_audience: [{ ...laptop, receives: "yes" }] },
+		{ reviewed_audience: [laptop], expected_revision: undefined },
+		{ reviewed_audience: [laptop], reviewed_last_change: undefined },
+		{ reviewed_audience: [laptop], reviewed_last_change: "1" },
+	])
+		expect(await reviewed(body)).toEqual({
+			status: 400,
+			body: { error: "invalid_project_space_input" },
+		});
+	expect(await reviewed({ reviewed_audience: [{ ...laptop, device_id: "studio" }] })).toEqual({
+		status: 409,
+		body: { error: "project_space_audience_changed" },
+	});
+	expect(await store.listProjectSpaces(GROUP)).toEqual([]);
+
+	expect(await reviewed({ reviewed_audience: [laptop] })).toMatchObject({
+		status: 201,
+		body: { change: { revision: 1 } },
+	});
+	// A retry of a recorded request returns its change, even once the members have changed.
+	await store.revokeScopeMembership({
+		scopeId: "space-personal",
+		deviceId: "laptop",
+		effectId: "revoke",
+	});
+	expect(await reviewed({ reviewed_audience: [laptop] })).toMatchObject({
+		status: 201,
+		body: { change: { revision: 1 } },
+	});
+});
+
+it("gives an admin one Project's last change, which outlives its record", async () => {
+	const read = async (query: string) => {
+		const response = await app.request(
+			`${ORIGIN}/v1/admin/groups/${GROUP}/project-spaces${query}`,
+			{ headers: { "X-Codemem-Coordinator-Admin": SECRET } },
+		);
+		return response.json();
+	};
+	expect(await read("?project_name=garden-api")).toEqual({ items: [], last_change: null });
+	await setSpace(garden("space-personal", "effect-1"));
+	await setSpace(garden(null, "effect-2"));
+	await setSpace({ ...garden("space-personal", "effect-3"), project_name: "orchard" });
+
+	expect(await read("?project_name=garden-api")).toMatchObject({
+		items: [{ project_name: "orchard" }],
+		last_change: 2,
+	});
+	expect(await read("")).not.toHaveProperty("last_change");
 });
 
 it("shows a device only the records and changes of its own Spaces", async () => {
