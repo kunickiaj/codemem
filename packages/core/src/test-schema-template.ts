@@ -78,6 +78,24 @@ function hasSameMigrations({ migrations }: SchemaTemplate): boolean {
 	);
 }
 
+/**
+ * True when the store holds exactly what the current steps build. It doesn't when another
+ * connection created the tables first, as a test of two processes racing arranges, or
+ * when a test acts as a release from before the numbered steps.
+ */
+function hasCurrentSteps(db: Database): boolean {
+	if (SCHEMA_MIGRATIONS.length === 0) return false;
+	try {
+		const recorded = db.prepare("SELECT id FROM schema_migrations ORDER BY id").pluck().all();
+		return (
+			recorded.length === SCHEMA_MIGRATIONS.length &&
+			SCHEMA_MIGRATIONS.every(({ id }, index) => recorded[index] === id)
+		);
+	} catch {
+		return false;
+	}
+}
+
 /** False when the store would lack the template's vector table, so it needs a real build. */
 function canLoadVec(db: Database): boolean {
 	try {
@@ -127,7 +145,7 @@ export function withSchemaTemplate(real: SchemaBootstrap): SchemaBootstrap {
 			return;
 		}
 		real.bootstrapSchema(db, options);
-		templates.set(key, readTemplate(db));
+		if (hasCurrentSteps(db)) templates.set(key, readTemplate(db));
 	}
 
 	return {

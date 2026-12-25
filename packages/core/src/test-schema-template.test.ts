@@ -82,6 +82,21 @@ describe("schema template", () => {
 		expect(up).toHaveBeenCalledOnce();
 	});
 
+	it("doesn't keep a store that the current steps didn't build", () => {
+		vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
+		const steps = SCHEMA_MIGRATIONS as SchemaMigration[];
+		const later = steps.splice(1);
+		try {
+			build(mocked.bootstrapSchema);
+		} finally {
+			steps.push(...later);
+		}
+
+		const next = build(mocked.bootstrapSchema);
+
+		expect(masked(next)).toEqual(masked(build(real.bootstrapSchema)));
+	});
+
 	it("leaves a store that already has a table alone", () => {
 		build(mocked.bootstrapSchema);
 		const db = build((empty) => empty.exec("CREATE TABLE mine (id INTEGER)"));
