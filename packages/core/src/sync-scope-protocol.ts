@@ -3,7 +3,7 @@ import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { Database } from "./db.js";
 import { type DeliveryDenial, refusals, spaceDecision } from "./delivery-decision.js";
 import * as schema from "./schema.js";
-import { type CachedScopeAuthorization, loadCachedScope } from "./scope-membership-cache-read.js";
+import type { CachedScopeAuthorization } from "./scope-membership-cache-read.js";
 import type { SyncCapability } from "./sync-capability.js";
 import {
 	DEFAULT_SYNC_SCOPE_ID,
@@ -302,7 +302,7 @@ function listAuthorizedScopeMembershipsForPeer(
 		const peerAnswer = spaceDecision(db, { deviceId: peerDeviceId, scopeId, key: peerKey });
 		if (peerAnswer.answer === "unavailable" || refusals(peerAnswer, SERVED_TODAY).length > 0)
 			continue;
-		const scope = loadCachedScope(db, scopeId);
+		const scope = peerAnswer.space;
 		if (!scope) continue;
 
 		entries.push({

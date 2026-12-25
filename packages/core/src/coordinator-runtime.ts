@@ -46,10 +46,7 @@ import {
 	readPeerRemovalCheckState,
 	storeAppliedRemovalSeq,
 } from "./peer-removal-check-state.js";
-import {
-	DEFAULT_SCOPE_MEMBERSHIP_CACHE_MAX_AGE_MS,
-	loadCachedScope,
-} from "./scope-membership-cache-read.js";
+import { DEFAULT_SCOPE_MEMBERSHIP_CACHE_MAX_AGE_MS } from "./scope-membership-cache-read.js";
 import type { MemoryStore } from "./store.js";
 import { buildAuthHeaders } from "./sync-auth.js";
 import { LOCAL_SYNC_CAPABILITY, LOCAL_SYNC_FEATURES, type SyncFeature } from "./sync-capability.js";
@@ -622,11 +619,12 @@ export function sharedManagedScopes(
 		) {
 			continue;
 		}
+		const space = { scopeId, authority: { coordinatorId, groupId } };
 		const localKey = { expectedPublicKey: localPublicKey ?? "" };
-		const local = spaceDecision(db, { deviceId: localDeviceId, scopeId, key: localKey });
+		const local = spaceDecision(db, { ...space, deviceId: localDeviceId, key: localKey });
 		if (refusals(local, RELAYED_TODAY).length > 0) continue;
 		const peerKey = { expectedPublicKey: peerPublicKey };
-		const peer = spaceDecision(db, { deviceId: peerDeviceId, scopeId, key: peerKey });
+		const peer = spaceDecision(db, { ...space, deviceId: peerDeviceId, key: peerKey });
 		if (refusals(peer, RELAYED_TODAY).length > 0) continue;
 		const current = relayScopeCurrent(db, scopeId, { local, peer, peerDeviceId, peerPublicKey });
 		if (current) scopes.push({ scopeId, groupId });
@@ -651,7 +649,7 @@ function relayScopeCurrent(
 		peerPublicKey: string;
 	},
 ): boolean {
-	if (isTransitionedScope(db, loadCachedScope(db, scopeId)))
+	if (isTransitionedScope(db, input.local.space))
 		return transitionedTransferAllowed(db, scopeId, {
 			deviceId: input.peerDeviceId,
 			expectedPublicKey: input.peerPublicKey,

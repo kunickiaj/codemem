@@ -210,7 +210,7 @@ export function deliveryDecision(
 }
 
 /** One device and its key in a Space, without asking about any memory. */
-export type SpaceQuestion = Pick<DeliveryQuestion, "deviceId" | "key" | "scopeId">;
+export type SpaceQuestion = Omit<DeliveryQuestion, "projectNames" | "direction">;
 
 /** The answer about the Space as a whole. It is the same in both directions. */
 export function spaceDecision(db: Database, question: SpaceQuestion): DeliveryDecision {

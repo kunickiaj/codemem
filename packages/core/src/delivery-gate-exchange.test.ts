@@ -415,3 +415,81 @@ describe("the paired device with two problems at once", () => {
 		db.close();
 	});
 });
+
+/** Runs `change` just before the first query that `matches`, as another process could. */
+function changeBefore(db: Database, matches: (sql: string) => boolean, change: () => void): void {
+	const prepare = db.prepare.bind(db);
+	let changed = false;
+	vi.spyOn(db, "prepare").mockImplementation((sql: string) => {
+		if (!changed && matches(sql)) {
+			changed = true;
+			change();
+		}
+		return prepare(sql);
+	});
+}
+
+describe("a Space that another process changes while a gate decides", () => {
+	it("is not relayed for a coordinator it moved away from", async () => {
+		const db = await gateStore();
+		const recordUnder = (coordinatorId: string) => {
+			db.prepare("UPDATE replication_scopes SET coordinator_id = ?").run(coordinatorId);
+			db.prepare("UPDATE scope_memberships SET coordinator_id = ?").run(coordinatorId);
+		};
+		recordUnder("earlier-coordinator");
+		changeBefore(
+			db,
+			(sql) => sql.includes("FROM scope_memberships sm"),
+			() => recordUnder(GATE_AUTHORITY.coordinatorId),
+		);
+
+		const { scopes } = sharedManagedScopes(db, {
+			localDeviceId: GATE_LOCAL,
+			peerDeviceId: GATE_PEER,
+			coordinatorId: "earlier-coordinator",
+			peerGroupIds: null,
+			peerPublicKey: GATE_KEY,
+			kinds: ["team"],
+		});
+
+		expect(scopes).toEqual([]);
+		db.close();
+	});
+
+	it("is listed for a peer as it was when the peer's access was checked", async () => {
+		const db = await gateStore();
+		changeBefore(
+			db,
+			(sql) => /^SELECT scope_id, label, kind/.test(sql),
+			() => {
+				db.prepare("UPDATE scope_memberships SET status = 'revoked'").run();
+				db.prepare("UPDATE replication_scopes SET label = 'Renamed'").run();
+			},
+		);
+
+		const listed = listAuthorizedScopesForPeer(db, exchangeContext(PROVEN_KEYS));
+
+		expect(listed.map((space) => space.label)).toEqual(["Gate Space"]);
+		db.close();
+	});
+});
+
+it("decides a request for the default Space by who its record says manages it", async () => {
+	const { db, keys } = await exchangeIn(
+		"a member of a Space with an authority this version does not know",
+		GATE_PEER,
+	);
+	db.prepare("DELETE FROM replication_scopes WHERE scope_id = 'local-default'").run();
+	db.prepare("UPDATE replication_scopes SET scope_id = 'local-default'").run();
+	db.prepare("UPDATE scope_memberships SET scope_id = 'local-default'").run();
+	const request = () =>
+		parseSyncScopeRequest("local-default", true, {
+			db,
+			...exchangeContext(keys),
+		});
+
+	expect(request().ok).toBe(true);
+	db.prepare("UPDATE replication_scopes SET authority_type = 'local'").run();
+	expect(request()).toEqual({ ok: false, reason: "missing_scope" });
+	db.close();
+});
