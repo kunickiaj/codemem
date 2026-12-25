@@ -12,7 +12,7 @@ import {
 import { type InventoryProject, listInventoryProjects, shareProjectsWithTeammate } from "./project-share.js";
 import type { ScenarioContext } from "./scenario-context.js";
 import { seedPeer } from "./seed.js";
-import { startServer, waitForServer } from "./viewer.js";
+import { readConfig, restartServer, startServer, waitForServer } from "./viewer.js";
 import { waitFor } from "./wait.js";
 
 /**
@@ -27,10 +27,22 @@ export interface SharedFixturePeers {
 	fixtureProjects: InventoryProject[];
 }
 
+/** Restarts peer-a so that it syncs every 5 seconds, like peer-b. */
+async function startRegularOwnerSync(ctx: ScenarioContext): Promise<void> {
+	writePeerConfig(
+		ctx,
+		"peer-a",
+		{ ...readConfig(ctx, "peer-a", "14-read-peer-a-config"), sync_interval_s: 5 },
+		"14-peer-a-regular-sync",
+	);
+	restartServer(ctx, "peer-a", "14-restart-peer-a");
+	await waitForServer(ctx, "peer-a", "14-peer-a-ready");
+}
+
 /**
- * Seeds peer-a with fixture-small and shares both fixture Projects with an empty
- * peer-b through a Project invite, so each Project gets its own boundary. Both
- * devices keep their sync services running and sync every 5 seconds.
+ * Seeds peer-a with fixture-small and leaves an empty peer-b with a finished share of both
+ * fixture Projects, each on its own boundary. Both devices then keep their sync services running
+ * and sync every 5 seconds.
  *
  * By default peer-a gets its sync identity before seeding, as when sync is
  * enabled before memories are written. With `seedBeforeIdentity`, the seeded
@@ -43,8 +55,6 @@ export async function shareFixtureProjectsWithPeerB(
 		seedBeforeIdentity?: boolean;
 		/** Extra owner setup after seeding, before sync is set up. */
 		afterSeed?: () => void;
-		/** Imported memories without a known author the review must report as left out. */
-		expectedUnattributedImports?: number;
 	} = {},
 ): Promise<SharedFixturePeers> {
 	ctx.compose.down("00-compose-down-pre", true);
@@ -60,6 +70,8 @@ export async function shareFixtureProjectsWithPeerB(
 	seedPeer(ctx.compose, ctx.artifactsDir, "peer-b", "empty", "04-seed-peer-b-empty");
 	options.afterSeed?.();
 
+	// peer-a syncs rarely until peer-b has learned its access. A push that arrives before that is
+	// rejected once and then recovers, and scenarios check for rejections.
 	writePeerConfig(
 		ctx,
 		"peer-a",
@@ -67,7 +79,7 @@ export async function shareFixtureProjectsWithPeerB(
 			sync_enabled: true,
 			sync_host: "0.0.0.0",
 			sync_port: 7337,
-			sync_interval_s: 5,
+			sync_interval_s: 3600,
 			sync_coordinator_url: "http://coordinator:7347",
 			sync_coordinator_group: GROUP_ID,
 			sync_coordinator_admin_secret: ADMIN_SECRET,
@@ -80,7 +92,7 @@ export async function shareFixtureProjectsWithPeerB(
 
 	const enablePeerA = ctx.compose.exec(
 		"peer-a",
-		[...CLI_PREFIX, "sync", "enable", "--db-path", "/data/mem.sqlite", "--host", "0.0.0.0", "--port", "7337", "--interval", "5"],
+		[...CLI_PREFIX, "sync", "enable", "--db-path", "/data/mem.sqlite", "--host", "0.0.0.0", "--port", "7337", "--interval", "3600"],
 		"06-enable-peer-a",
 		120_000,
 	);
@@ -116,9 +128,8 @@ export async function shareFixtureProjectsWithPeerB(
 	);
 	assertStatus(enrollPeerA.status, 0, "failed to enroll peer-a in coordinator");
 
-	// peer-b joins by accepting a Project invite, which enrolls it, pins both
-	// devices, and gives each shared fixture Project its own boundary. Memories
-	// outside a shared Project stay in the device-local Space and never sync.
+	// peer-b joins below, which enrolls it. Memories outside a shared Project stay in the
+	// device-local Space and never sync.
 	writePeerConfig(
 		ctx,
 		"peer-b",
@@ -147,14 +158,13 @@ export async function shareFixtureProjectsWithPeerB(
 	await shareProjectsWithTeammate(ctx, {
 		owner: "peer-a",
 		recipient: "peer-b",
-		recipientDeviceId: peerBIdentity.device_id,
+		recipientIdentity: peerBIdentity,
 		projects: fixtureProjects,
-		expectedExistingMemories: 16,
-		expectedUnattributedImports: options.expectedUnattributedImports,
 		teammateName: "Teammate",
 		deviceName: "Teammate Mac",
 		artifactPrefix: "14-share",
 	});
+	await startRegularOwnerSync(ctx);
 
 	await waitFor(
 		async () => {

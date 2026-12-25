@@ -124,7 +124,7 @@ function addSharedMemory(ctx: ScenarioContext, service: string, artifactName: st
 export async function runBootstrapScenario(ctx: ScenarioContext): Promise<void> {
 	ctx.recordNote(
 		"scenario.txt",
-		"Bootstrap scenario: seed peer-a with fixture-large, share its fixture Projects with empty peer-c through a Project invite, let peer-c's sync pull each Project's boundary snapshot, then validate dirty-local bootstrap refusal.",
+		"Bootstrap scenario: seed peer-a with fixture-large, leave empty peer-c with a finished share of its fixture Projects, let peer-c's sync pull each Project's boundary snapshot, then validate dirty-local bootstrap refusal.",
 	);
 
 	ctx.compose.down("00-compose-down-pre", true);
@@ -197,8 +197,7 @@ export async function runBootstrapScenario(ctx: ScenarioContext): Promise<void> 
 	);
 	assertStatus(enrollPeerA.status, 0, "failed to enroll peer-a in coordinator");
 
-	// peer-c joins by accepting a Project invite, which enrolls it, pins both
-	// devices, and gives each shared fixture Project its own boundary.
+	// peer-c joins below, which enrolls it. Each shared fixture Project gets its own boundary.
 	writePeerConfig(
 		ctx,
 		"peer-c",
@@ -227,9 +226,8 @@ export async function runBootstrapScenario(ctx: ScenarioContext): Promise<void> 
 	await shareProjectsWithTeammate(ctx, {
 		owner: "peer-a",
 		recipient: "peer-c",
-		recipientDeviceId: peerCIdentity.device_id,
+		recipientIdentity: peerCIdentity,
 		projects: fixtureProjects,
-		expectedExistingMemories: 1280,
 		teammateName: "Teammate",
 		deviceName: "Teammate Mac",
 		artifactPrefix: "14-share",

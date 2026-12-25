@@ -37,7 +37,7 @@ function fetchFixtureSummary(
 export async function runDirectSyncScenario(ctx: ScenarioContext): Promise<void> {
 	ctx.recordNote(
 		"scenario.txt",
-		"Direct sync scenario: seed peer-a with fixture-small, share both fixture Projects with peer-b through a Project invite so each gets its own boundary, run direct sync, and assert only shared fixture data replicates.",
+		"Direct sync scenario: seed peer-a with fixture-small, leave peer-b with a finished share of both fixture Projects, each on its own boundary, run direct sync, and assert only shared fixture data replicates.",
 	);
 
 	await shareFixtureProjectsWithPeerB(ctx);
