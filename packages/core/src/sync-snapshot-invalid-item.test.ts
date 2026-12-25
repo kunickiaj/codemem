@@ -89,6 +89,21 @@ describe.each([
 		expect(stored()).toEqual(before);
 	});
 
+	it("leaves no receipts for a refused page and applies a corrected page under the same snapshot ID", () => {
+		const valid = item("valid");
+		const corrected = item("stored");
+		const unreadable = { ...corrected, payload_json: "{not-json" };
+		const received = db.prepare(
+			"SELECT transfer_id FROM sync_transfer_receipts WHERE kind = 'snapshot' AND direction = 'receive' AND peer_device_id = ?",
+		);
+
+		expect(() => apply(db, PEER, [valid, unreadable], RESET)).toThrow("snapshot_item_invalid");
+		expect(received.all(PEER)).toEqual([]);
+
+		expect(apply(db, PEER, [valid, corrected], RESET)).toMatchObject({ ok: true, applied: 2 });
+		expect(received.all(PEER)).toHaveLength(2);
+	});
+
 	it("applies updates and deletions", () => {
 		const items = [item("valid"), item("removed", { op_type: "delete" })];
 		expect(apply(db, PEER, items, RESET)).toMatchObject({ ok: true, applied: 2 });

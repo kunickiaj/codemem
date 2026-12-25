@@ -755,6 +755,58 @@ describe.each(SNAPSHOT_PATHS)(
 	},
 );
 
+function recordSharedVersionOfPrivateCopy(): SyncMemorySnapshotItem {
+	const echo = { ...snapshotItem(BOUNDARY), clock_device_id: LOCAL };
+	holdCopy({ scopeId: BOUNDARY, rev: 4, origin: LOCAL, visibility: "private" });
+	const { id } = db.prepare("SELECT MAX(id) AS id FROM memory_items").get() as { id: number };
+	ensureMemorySourceIdentitySchema(db);
+	db.transaction(() => {
+		recordCopyCreatedHere(db, id);
+		db.prepare(`INSERT INTO memory_source_bindings(entity_id, source_device_id, evidence, created_at)
+			VALUES (?, ?, 'local_creation', ?)`).run(KEY, LOCAL, NOW);
+		const { clock_rev: clockRev, clock_updated_at: clockUpdatedAt } = echo;
+		const payload = JSON.parse(echo.payload_json ?? "{}");
+		const version = { clockRev, clockUpdatedAt, clockDeviceId: LOCAL, payload };
+		recordReplicationOp(db, { memoryId: id, opType: "upsert", deviceId: LOCAL, ...version });
+	})();
+	return echo;
+}
+
+it("does not add a shared echo beside the private original during an ordinary merge", () => {
+	const echo = recordSharedVersionOfPrivateCopy();
+	const held = db.prepare("SELECT * FROM memory_items WHERE import_key = ? ORDER BY id");
+	const before = held.all(KEY);
+
+	const result = mergeBootstrapSnapshot(db, AUTHOR, [echo], resetInfo(BOUNDARY));
+
+	expect(result).toMatchObject({ ok: true, applied: 0, deleted: 0 });
+	expect(held.all(KEY)).toEqual(before);
+});
+
+it.each([
+	["the clock writer", AUTHOR, "older title", "older body", 0],
+	["a forwarding device", CARRIER, "", "", 1],
+] as const)(
+	"handles a deletion from %s during an ordinary merge",
+	(_case, servingPeer, title, body, deleted) => {
+		holdCopy({ scopeId: BOUNDARY });
+		const deletion = {
+			...snapshotItem(BOUNDARY, 3, "delete"),
+			payload_json: JSON.stringify({ scope_id: BOUNDARY, origin_device_id: AUTHOR }),
+		};
+
+		const result = mergeBootstrapSnapshot(db, servingPeer, [deletion], resetInfo(BOUNDARY));
+
+		expect(result).toMatchObject({ ok: true, applied: 1, deleted });
+		expect(copies()).toEqual([
+			{ scope_id: BOUNDARY, rev: 3, active: 0, title, origin_device_id: AUTHOR },
+		]);
+		expect(
+			db.prepare("SELECT body_text FROM memory_items WHERE import_key = ?").pluck().get(KEY),
+		).toBe(body);
+	},
+);
+
 describe("a committed move, merged beside a copy already in the boundary", () => {
 	const merge = (item: SyncMemorySnapshotItem) =>
 		mergeBootstrapSnapshot(db, AUTHOR, [item], resetInfo(BOUNDARY));
@@ -773,19 +825,7 @@ describe("a committed move, merged beside a copy already in the boundary", () =>
 	});
 
 	it("replaces the older copy when the item echoes a private one that this device created", () => {
-		const echo = { ...snapshotItem(BOUNDARY), clock_device_id: LOCAL };
-		holdCopy({ scopeId: BOUNDARY, rev: 4, origin: LOCAL, visibility: "private" });
-		const { id } = db.prepare("SELECT MAX(id) AS id FROM memory_items").get() as { id: number };
-		ensureMemorySourceIdentitySchema(db);
-		db.transaction(() => {
-			recordCopyCreatedHere(db, id);
-			db.prepare(`INSERT INTO memory_source_bindings(entity_id, source_device_id, evidence, created_at)
-				VALUES (?, ?, 'local_creation', ?)`).run(KEY, LOCAL, NOW);
-			const { clock_rev: clockRev, clock_updated_at: clockUpdatedAt } = echo;
-			const payload = JSON.parse(echo.payload_json ?? "{}");
-			const version = { clockRev, clockUpdatedAt, clockDeviceId: LOCAL, payload };
-			recordReplicationOp(db, { memoryId: id, opType: "upsert", deviceId: LOCAL, ...version });
-		})();
+		const echo = recordSharedVersionOfPrivateCopy();
 		expect(echoesPrivateOriginal(db, echo, BOUNDARY)).toBe(true);
 
 		expect(merge(echo)).toMatchObject({ applied: 1, deleted: 1 });
