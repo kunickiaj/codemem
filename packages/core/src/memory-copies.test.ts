@@ -317,16 +317,21 @@ describe("copies this device may not read", () => {
 		},
 	);
 
-	it.each(HISTORIES)(
-		"does not show a copy as %s because a hidden copy was",
-		(_state, type, payload) => {
+	// Reading compares Space IDs exactly, so an ID with a space after it is another Space.
+	const hiddenHistories = HISTORIES.flatMap((history) =>
+		["space-unknown", "space-home "].map((hiddenSpace) => [...history, hiddenSpace] as const),
+	);
+
+	it.each(hiddenHistories)(
+		"does not show a copy as %s because a hidden copy was (%s %o in '%s')",
+		(_state, type, payload, hiddenSpace) => {
 			addCopy("local-default");
 			addCopy("space-home", inactive);
 			const before = listMemoryCopies(store);
 			expect(states()).toEqual([["live", "inactive"]]);
 
-			addCopy("space-unknown", inactive);
-			addOp(type, payload, "space-unknown");
+			addCopy(hiddenSpace, inactive);
+			addOp(type, payload, hiddenSpace);
 
 			expect(listMemoryCopies(store)).toEqual(before);
 		},
@@ -337,7 +342,10 @@ describe("copies this device may not read", () => {
 		// This device's own memories stay readable in a manual Space it left.
 		addCopy("space-work", { origin: store.deviceId });
 		addCopy("space-work", { origin: store.deviceId });
+		addSpace("space-home ", "Padded");
+		addCopy("space-home ", { origin: store.deviceId });
 		leave("space-work");
+		leave("space-home ");
 
 		const [memory] = listMemoryCopies(store);
 
@@ -345,8 +353,9 @@ describe("copies this device may not read", () => {
 			{ id: "space-home", label: "Home" },
 			null,
 			null,
+			null,
 		]);
 		expect(memory?.withheld_from_sending).toBe(false);
-		expect(JSON.stringify(memory)).not.toMatch(/space-work|Work/);
+		expect(JSON.stringify(memory)).not.toMatch(/space-work|Work|Padded|space-home /);
 	});
 });

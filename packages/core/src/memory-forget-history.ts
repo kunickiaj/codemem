@@ -102,9 +102,8 @@ function wasForgottenHere(
 
 type Change = "deleted" | "moved" | "saved" | "unclear";
 const PAYLOAD = "CASE WHEN json_valid(payload_json) THEN payload_json END";
-/** A copy or an op that names no Space belongs to Local only. */
-const spaceSql = (scopeId: string) =>
-	`COALESCE(NULLIF(TRIM(${scopeId}), ''), '${LOCAL_DEFAULT_SCOPE_ID}')`;
+/** Local only when none is named. Otherwise the exact ID, as reading a memory compares it. */
+const spaceSql = (scopeId: string) => `COALESCE(${scopeId}, '${LOCAL_DEFAULT_SCOPE_ID}')`;
 
 /**
  * What the ops that wrote this revision did. A save, or the new side of a move, left the memory

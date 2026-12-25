@@ -73,8 +73,8 @@ export function listMemoryCopies(store: MemoryStore): MemoryWithCopies[] {
 	})();
 }
 
-/** A copy that was never filed is treated as Local only everywhere it is read. */
-const spaceIdOf = (row: MemoryItem) => row.scope_id?.trim() || LOCAL_DEFAULT_SCOPE_ID;
+/** Local only for a copy that was never filed. Otherwise the exact ID, as reading compares it. */
+const spaceIdOf = (row: MemoryItem) => row.scope_id ?? LOCAL_DEFAULT_SCOPE_ID;
 
 function twoShareASpace(rows: readonly MemoryItem[], visible: ReadonlySet<string>): boolean {
 	const stored = rows.filter((row) => visible.has(spaceIdOf(row))).map((row) => row.scope_id);
