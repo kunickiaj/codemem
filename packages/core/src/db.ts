@@ -612,7 +612,7 @@ function withBusyTimeout(db: DatabaseType, ms: number, work: () => void): void {
 }
 
 /** Run optional write work without waiting on locks; skip it if the database is busy. */
-function withoutBusyWait(db: DatabaseType, work: () => void): void {
+export function withoutBusyWait(db: DatabaseType, work: () => void): void {
 	try {
 		withBusyTimeout(db, 0, work);
 	} catch (error) {

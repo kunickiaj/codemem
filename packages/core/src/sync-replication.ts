@@ -129,6 +129,7 @@ import {
 	recordSyncTransferReceipts,
 	type SyncTransferObservationSource,
 } from "./sync-transfer-activity.js";
+import { recordSyncTransferFailure } from "./sync-transfer-failure.js";
 import { storedSyncVisibilityAllowed, syncVisibilityAllowed } from "./sync-visibility.js";
 import { deriveTags } from "./tags.js";
 import {
@@ -4233,7 +4234,23 @@ export function reconcileStalePeerReceivedRows(
 	db: Database,
 	options: ReconcileStalePeerReceivedRowsOptions,
 ): ReconcileStalePeerReceivedRowsResult {
-	return reconcileStalePeerReceivedRowsInternal(db, options, true);
+	// Loading the key can wait for the keychain, so it never happens while other writers wait.
+	// A key that is missing or no longer fits the identity keeps a memory recorded here.
+	let key: string | undefined;
+	const loadExpectedPublicKey = () => {
+		key = loadCleanupPublicKey(db, options);
+		return key;
+	};
+	const found = reconcileStalePeerReceivedRowsInternal(
+		db,
+		{ ...options, loadExpectedPublicKey },
+		false,
+	);
+	if (found.deleted === 0) return found;
+	// Decide again under the write lock. Access or the rows can change until this process has it,
+	// and SQLite refuses a delete at once when another process has written since the first read.
+	const known = { ...options, loadExpectedPublicKey: () => key };
+	return db.transaction(() => reconcileStalePeerReceivedRowsInternal(db, known, true)).immediate();
 }
 
 export function diagnoseStalePeerReceivedRows(
@@ -4689,18 +4706,22 @@ export interface LegacySourceInboundWindow {
 function cleanupCreationSourceIds(
 	db: Database,
 	deviceId: string,
-	options: LocalCreationContext & { keysDir?: string },
+	options: ReconcileStalePeerReceivedRowsOptions,
 ): string[] {
 	return localCreationSourceIds(db, deviceId, {
 		...options,
-		loadExpectedPublicKey:
-			options.loadExpectedPublicKey ??
-			(() =>
-				loadRuntimeSigningPublicKey(db, {
-					deviceId,
-					keysDir: options.keysDir ?? process.env.CODEMEM_KEYS_DIR?.trim(),
-				}) ?? undefined),
+		loadExpectedPublicKey: () => loadCleanupPublicKey(db, options),
 	});
+}
+
+function loadCleanupPublicKey(
+	db: Database,
+	options: ReconcileStalePeerReceivedRowsOptions,
+): string | undefined {
+	if (options.loadExpectedPublicKey) return options.loadExpectedPublicKey();
+	const keysDir = options.keysDir ?? process.env.CODEMEM_KEYS_DIR?.trim();
+	const deviceId = options.localDeviceId.trim();
+	return loadRuntimeSigningPublicKey(db, { deviceId, keysDir }) ?? undefined;
 }
 
 type CachedScopeAuthorizationResult = ReturnType<typeof getCachedScopeAuthorization>;
@@ -6724,7 +6745,7 @@ function applyReplicationOpsWithActivity(
 	if (!peer) return applyReplicationOpsInternal(db, ops, localDeviceId, scanner, options);
 	ensureSyncTransferActivitySchema(db);
 	try {
-		return db.transaction(() => {
+		const apply = db.transaction(() => {
 			const result = applyReplicationOpsInternal(db, ops, localDeviceId, scanner, {
 				...options,
 				activityPeerDeviceId: peer,
@@ -6738,9 +6759,13 @@ function applyReplicationOpsWithActivity(
 				source: options.activitySource,
 			});
 			return result;
-		})();
+		});
+		// Applying reads before it writes. Without the lock from the start, SQLite refuses the
+		// write at once when another process has written in between, and the pull fails.
+		return apply.immediate();
 	} catch (error) {
-		recordSyncTransferObservation(db, peer, "receive", {
+		recordSyncTransferFailure(db, peer, "receive", {
+			error,
 			errorCode: "apply_failed",
 			source: options.activitySource,
 		});
@@ -7336,12 +7361,12 @@ function applyReplicationOpsInternal(
 }
 
 function completeAppliedReplicationOps(
-	applyAll: () => void,
+	applyAll: { immediate: () => void },
 	result: ApplyResult,
 	upsertMemoryIds: Set<number>,
 	deleteMemoryIds: Set<number>,
 ): ApplyResult {
-	applyAll();
+	applyAll.immediate();
 	result.vectorWork = {
 		upsertMemoryIds: [...upsertMemoryIds],
 		deleteMemoryIds: [...deleteMemoryIds],

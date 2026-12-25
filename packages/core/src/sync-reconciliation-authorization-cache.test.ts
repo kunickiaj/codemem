@@ -16,6 +16,15 @@ const NOW = "2026-01-01T00:00:00.000Z";
 const LOCAL = "device-local";
 const PEER = "device-peer";
 
+/**
+ * The lookups of a cleanup that deletes something. It finds the rows first and decides again under
+ * the write lock, with one lookup each time however many rows the Space has.
+ */
+const oneLookupPerCheck = (scopeId: string) => [
+	{ deviceId: LOCAL, scopeId },
+	{ deviceId: LOCAL, scopeId },
+];
+
 function partialMerge(scopeId: string): SyncResetRequired {
 	return {
 		reset_required: true,
@@ -182,7 +191,7 @@ describe("transaction-local authorization reuse for retention and deletion", () 
 		["stale epoch", { membershipEpoch: 2 }],
 		["absent membership in a known scope", { omitLocalMembership: true }],
 	])(
-		"deletes %s rows with one authorization query and clears scoped cursors",
+		"deletes %s rows with one authorization query per check and clears scoped cursors",
 		(_state, options) => {
 			// Arrange
 			const db = fixture.db;
@@ -223,7 +232,7 @@ describe("transaction-local authorization reuse for retention and deletion", () 
 				pageToken: "page-2",
 			});
 			expect(db.prepare("SELECT COUNT(*) FROM memory_file_refs").pluck().get()).toBe(0);
-			expect(queries.calls()).toEqual([{ deviceId: LOCAL, scopeId: "scope-stale" }]);
+			expect(queries.calls()).toEqual(oneLookupPerCheck("scope-stale"));
 		},
 	);
 });
@@ -325,7 +334,7 @@ describe("cleanup scan limits and identity preservation", () => {
 			deleted_memory_ids: peerIds.slice(0, 2),
 		});
 		expect(remainingIds()).toEqual([...excludedIds, ...peerIds.slice(2)]);
-		expect(queries.calls()).toEqual([{ deviceId: LOCAL, scopeId: "scope-stale" }]);
+		expect(queries.calls()).toEqual(oneLookupPerCheck("scope-stale"));
 	});
 
 	it("does no authorization work for a zero-row limit or an unmatched peer", () => {
@@ -378,7 +387,7 @@ describe("cleanup scan limits and identity preservation", () => {
 			...missingKeyIds,
 			...unsortedIds,
 		]);
-		expect(queries.calls()).toEqual([{ deviceId: LOCAL, scopeId: "legacy-shared-review" }]);
+		expect(queries.calls()).toEqual(oneLookupPerCheck("legacy-shared-review"));
 	});
 });
 
