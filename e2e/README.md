@@ -9,7 +9,6 @@ This directory holds the first local Docker/Compose-based E2E harness for sync s
 - smoke scenario for stack bring-up and coordinator reachability
 - fleet spec and Compose fleet-smoke proving scenario
 - coordinator invite/join/approval/discovery scenario
-- coordinator-free scenario: two peers paired with `codemem sync pair` and no coordinator exchange shared memories and forgets over direct Noise, which the scenario's own listener turns on (`pnpm run e2e:coordinator-free`)
 - direct peer sync scenario with data-plane assertions
 - project-sharing scenario covering exact-project replication and recipient-policy promotion gates
 - project-withdrawal scenario covering stopping and resuming a received Project on one device, and the owner stopping sharing a Project with that device in the Viewer (`pnpm run e2e:project-withdrawal`)
@@ -196,7 +195,7 @@ This scenario verifies hard sharing-domain boundaries, Project filters that only
 
 ## CI execution
 
-Normal CI runs `smoke` on pull requests, pushes to `main`, and release `workflow_call` runs. On `main` and release runs it also runs the specialized matrix: `coordinator-free`, `legacy-team-migration`, `pre-sync-share`, `project-sharing`, `project-withdrawal`, `sharing-domains`, and `viewer-onboarding`.
+Normal CI runs `smoke` on pull requests, pushes to `main`, and release `workflow_call` runs. On `main` and release runs it also runs the specialized matrix: `legacy-team-migration`, `pre-sync-share`, `project-sharing`, `project-withdrawal`, `sharing-domains`, and `viewer-onboarding`.
 
 The dedicated `Full E2E` workflow runs smoke and the same specialized scenarios on its daily `03:17 UTC` schedule and on manual dispatch. On pull requests it skips its duplicate smoke job and runs the specialized scenarios only while the existing `ci:full` label is present. Opening, reopening, updating, labeling, or unlabeling a pull request reevaluates that policy; the newest run cancels older `Full E2E` runs for the same pull request so label removal cannot leave stale work running.
 

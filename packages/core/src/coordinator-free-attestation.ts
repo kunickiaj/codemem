@@ -17,11 +17,13 @@ import {
 	recordListedCoordinatorPeers,
 	storeHasCoordinatorHistory,
 } from "./coordinator-history.js";
+import type { CoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import {
 	assertKeychainCommandAllowed,
 	type KeychainCommand,
 	runKeychainCommand,
 } from "./keychain-command.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { resolveKeyPaths } from "./sync-identity.js";
 
 /*
@@ -501,4 +503,41 @@ export function attestCoordinatorFree(
 			return readCoordinatorFreeStatus(db, options);
 		})
 		.immediate();
+}
+
+interface PeerRow {
+	pinned_fingerprint: string | null;
+	public_key: string | null;
+	explicit_pairing_fingerprint: string | null;
+	discovered_via_coordinator_id: string | null;
+	discovered_via_group_id: string | null;
+	pending_bootstrap_grant_id: string | null;
+	trust_provenance: string | null;
+}
+
+/** A peer paired with `sync pair` whose pinned key no coordinator vouched for. */
+export function explicitlyPaired(db: Database, peerDeviceId: string): boolean {
+	const peer = db
+		.prepare(`SELECT pinned_fingerprint, public_key, explicit_pairing_fingerprint,
+			discovered_via_coordinator_id, discovered_via_group_id, pending_bootstrap_grant_id,
+			trust_provenance FROM sync_peers WHERE peer_device_id = ?`)
+		.get(peerDeviceId) as PeerRow | undefined;
+	if (!peer?.pinned_fingerprint || !peer.public_key) return false;
+	if (fingerprintPublicKey(peer.public_key) !== peer.pinned_fingerprint) return false;
+	if (peer.explicit_pairing_fingerprint !== peer.pinned_fingerprint) return false;
+	return (
+		peer.discovered_via_coordinator_id === null &&
+		peer.discovered_via_group_id === null &&
+		peer.pending_bootstrap_grant_id === null &&
+		peer.trust_provenance === null
+	);
+}
+
+/** A configured coordinator ends every rule meant for a device that has none. */
+export function coordinatorConfigured(config: CoordinatorSyncConfig): boolean {
+	return (
+		config.syncCoordinatorUrl.trim() !== "" ||
+		config.syncCoordinatorGroup.trim() !== "" ||
+		config.syncCoordinatorGroups.some((group) => group.trim() !== "")
+	);
 }

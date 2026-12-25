@@ -245,7 +245,7 @@ suggested home. Offer a private link or a request to the author first.
 
 For a writable derivative, keep the [recovery route](../memory-ownership-recovery.md)
 unmounted until it enforces source rights. `local-default` alone cannot
-guarantee isolation under [standalone pairing](../../packages/core/src/coordinator-free-lane.ts).
+guarantee isolation under [standalone pairing](0007-one-sync-and-sharing-model-per-concept.md#amendment-1-sync-without-a-coordinator-between-paired-devices).
 Preview exact originals and consequences. Require copying rights, then
 create a new identity with lineage and a durable restriction on redistribution.
 Keep the original and preserve privacy. Enforce the restriction through edits,

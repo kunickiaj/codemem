@@ -2,7 +2,6 @@ import type { ComposeTimingSummary } from "../lib/compose.js";
 import { createScenarioContext, handleScenarioFailure } from "../lib/scenario-context.js";
 import { runBootstrapScenario } from "../scenarios/bootstrap.js";
 import { runCoordinatorScenario } from "../scenarios/coordinator.js";
-import { runCoordinatorFreeScenario } from "../scenarios/coordinator-free.js";
 import { runDirectSyncScenario } from "../scenarios/direct-sync.js";
 import { runFleetCleanupScenario } from "../scenarios/fleet-cleanup.js";
 import { runFleetReadyScenario } from "../scenarios/fleet-ready.js";
@@ -19,7 +18,6 @@ import { runViewerOnboardingScenario } from "../scenarios/viewer-onboarding.js";
 const scenarios = {
 	bootstrap: runBootstrapScenario,
 	coordinator: runCoordinatorScenario,
-	coordinatorFree: runCoordinatorFreeScenario,
 	directSync: runDirectSyncScenario,
 	fleetCleanup: runFleetCleanupScenario,
 	fleetReady: runFleetReadyScenario,

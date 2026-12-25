@@ -718,8 +718,8 @@ codemem maintenance project relabel
 ```
 
 It leaves out memories that name another device as their writer, and sessions with any memory
-that can leave this device. Without a coordinator, shared memories in the **Paired devices** Space
-can still go to devices paired with `codemem sync pair`, so their sessions are left out too.
+that can leave this device. Without a coordinator, it also leaves out sessions with shared
+memories in the **Paired devices** Space.
 
 The preview lists each name with its memory count, and the names that relabel would keep. It
 keeps a name that someone appears to have chosen, such as a Project named after a
@@ -1432,20 +1432,7 @@ status before you start again.
 
 Use manual pairing for same-person devices, existing integrations, or compatibility—not normal teammate sharing.
 
-A pairing authenticates the two devices to each other. With a coordinator, it moves only memories of a Sharing domain both devices belong to, and those memberships come from the coordinator. Without a coordinator, a pairing completes and the devices can reach each other, but no memories move between them yet. Sync without a coordinator, described below, is not running yet: no sync pass starts it until a later release.
-
-#### Sync without a coordinator
-
-Once a release starts it, two of your devices that never used a coordinator will sync with each other after you pair them with `codemem sync pair`:
-
-- Each device sends only shared memories it wrote itself. It also syncs **Forget** for those memories. An earlier copy can stay readable if codemem can't verify which copy to remove. Private memories never leave their device.
-- They move only over the encrypted direct connection. Plain HTTP carries none of them.
-- Both devices must have no coordinator configured. Joining a coordinator on either device ends this for that device's key permanently, which is why the join asks you to confirm.
-- Project filters on the pairing still apply.
-- The first exchange copies each device's current shared memories to the other, including ones written before this version. After that only changes move. A device that pruned sync history the other never received sends a fresh copy of its current state instead, and a copy that stops partway resumes where it stopped.
-- A copy only adds and updates. It never deletes a memory the other device no longer has, and it never brings back a memory you forgot.
-
-Teams, people and sharing a Project with someone else still need a coordinator.
+A pairing authenticates the two devices to each other. With a coordinator, it moves only memories of a Sharing domain both devices belong to, and those memberships come from the coordinator. Without a coordinator, a pairing completes and the devices can reach each other, but no memories move between them.
 
 1. In **Devices**, choose **Pair a device** and copy the displayed `codemem sync pair --payload-only` command.
 2. On the device you want to connect, run `codemem sync enable` and `codemem service restart` before running the copied command. Both devices need sync enabled to exchange memories of the Sharing domains they share.
@@ -1473,7 +1460,7 @@ Normal sharing uses product terms:
 - A **Team** organizes collaborating people and their devices. Team membership can supply inherited access only to Projects explicitly shared with that Team.
 - A **Project** is the canonical repository selected for sharing. Linked worktrees are member paths of that Project, while unrelated repositories with similar names remain separate.
 - A **Space** is a set of devices that receive the same Projects. A Project is in one Space, and moving it to another Space changes which devices receive it. See [When do I need a Space?](sharing-guide.md#when-do-i-need-a-space).
-- Each device has its own Space for Projects not assigned to another Space. Its name says who receives it. Without a coordinator, it is **Paired devices**: devices paired with `codemem sync pair` receive its shared memories. Once a coordinator is configured, it is **This device only**, and its memories stay on this device.
+- Each device has its own Space for Projects not assigned to another Space. Its name says who receives it. Without a coordinator, it is labeled **Paired devices**, but no memories move to those devices until a coordinator puts them in a Space together. Once a coordinator is configured, it is **This device only**, and its memories stay on this device.
 
 Advanced screens and diagnostics may call a Space a **Sharing domain**, a coordinator group an administrative container, and the stored boundary a `scope_id`. Those internal terms explain enforcement; users do not need them to share a Project or add a device. Coordinator-group membership alone never grants Project access.
 

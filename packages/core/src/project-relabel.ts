@@ -1,4 +1,4 @@
-import { coordinatorConfigured } from "./coordinator-free-lane.js";
+import { coordinatorConfigured } from "./coordinator-free-attestation.js";
 import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
 import { readCommittedSpaceAttachments } from "./opaque-project-assignment.js";

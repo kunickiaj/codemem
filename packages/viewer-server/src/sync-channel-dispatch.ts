@@ -1,4 +1,4 @@
-import { COORDINATOR_FREE_LANE, type MemoryStore } from "@codemem/core";
+import type { MemoryStore } from "@codemem/core";
 import { PRIVATE_PROJECT_ASSIGNMENT_PATH } from "@codemem/core/internal/relay-runtime";
 import type { InMemoryRequestRateLimiter } from "./request-rate-limit.js";
 import { createSyncApp } from "./sync-app.js";
@@ -129,12 +129,7 @@ function prepareChannelRequest(
 		privateProjectAssignment && parsed.pathname === PRIVATE_PROJECT_ASSIGNMENT_PATH;
 	const isRead =
 		method === "GET" && (privateRead || ["/v1/status", "/v1/snapshot"].includes(parsed.pathname));
-	// Sync without a coordinator sends its snapshot pages here, and nothing else posts a snapshot.
-	const isLaneSnapshot =
-		method === "POST" &&
-		parsed.pathname === "/v1/snapshot" &&
-		parsed.searchParams.get("lane") === COORDINATOR_FREE_LANE;
-	if (!isOps && !isRead && !isLaneSnapshot) return errorResponse(404, "not found");
+	if (!isOps && !isRead) return errorResponse(404, "not found");
 	const source = input.bodyBytes;
 	if (source.byteLength > MAX_REQUEST_BYTES) return errorResponse(413, "payload_too_large");
 	if (invalidGetBody(method, source)) return errorResponse(400, "invalid_request");

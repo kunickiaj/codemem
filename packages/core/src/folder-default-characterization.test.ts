@@ -152,19 +152,6 @@ describe("the next capture in a folder without a coordinator", () => {
 			LOCAL,
 		]);
 	});
-
-	it("changes who receives the next capture when a folder leaves this device's own Space", async () => {
-		const device = await open("paired");
-		const { store } = device;
-		const sessionId = session(store);
-		capture(store, sessionId, "quartz");
-
-		map(store, FOLDER, "folder");
-		capture(store, sessionId, "willow");
-
-		expect(await recipients(device, "quartz")).toBe("ACD");
-		expect(await recipients(device, "willow")).toBe("");
-	});
 });
 
 describe("the next capture in a folder with a coordinator", () => {

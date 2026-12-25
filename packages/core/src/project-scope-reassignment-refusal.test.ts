@@ -7,7 +7,6 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProjectChangeUnavailableError } from "./project-change-unavailable.js";
 import {
-	type DeviceSpec,
 	openDevice,
 	PEERS,
 	type Report,
@@ -415,7 +414,7 @@ function servedTo(report: Report | undefined, route: Route): Record<string, stri
 
 /* The fixture's peers: A includes Alpha, B includes Beta, D excludes Beta, E excludes Alpha and C
  * has no filter. So Alpha reaches A, C and D, and Beta reaches B, C and E. */
-describe.each<DeviceSpec["link"]>(["space", "paired"])("on a device with %s peers", (link) => {
+describe("on a device with space peers", () => {
 	const REPORT: Step = { do: "report" };
 	let dir: string;
 	beforeEach(() => {
@@ -425,7 +424,7 @@ describe.each<DeviceSpec["link"]>(["space", "paired"])("on a device with %s peer
 	afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 	it("a refused name keeps every recipient, the next capture and a later withdrawal", async () => {
-		const device = await openDevice({ id: "author", dir, link });
+		const device = await openDevice({ id: "author", dir, link: "space" });
 		try {
 			const [before] = await runSteps(device, [
 				{ do: "capture", title: "quartz", project: "Alpha" },
@@ -451,7 +450,6 @@ describe.each<DeviceSpec["link"]>(["space", "paired"])("on a device with %s peer
 				expect(servedTo(later, route)).toEqual({ quartz: "ACD", harbor: "BCE", ember: "ACD" });
 			}
 			expect(after).toEqual(before);
-			if (link !== "space") return;
 			const [withdrawn] = await runSteps(device, [
 				{ do: "roster", epoch: 2, without: ["D"] },
 				REPORT,

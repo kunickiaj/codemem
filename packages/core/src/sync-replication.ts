@@ -210,8 +210,6 @@ interface LoadReplicationOpsForPeerBaseOptions {
 	generation?: number | null;
 	snapshotId?: string | null;
 	baselineCursor?: string | null;
-	/** Keep default-scope memory ops for sync without a coordinator, which filters them itself. */
-	coordinatorFreeLane?: boolean;
 }
 
 export type LoadReplicationOpsForPeerOptions =
@@ -1770,8 +1768,6 @@ export function loadReplicationOpsForPeer(
 			return true;
 		}
 		const scopeId = cleanText(op.scope_id);
-		// Sync without a coordinator filters these default-scope ops itself, after this load.
-		if (options.coordinatorFreeLane) return scopeId === DEFAULT_SYNC_SCOPE_ID;
 		return Boolean(scopeId && scopeId !== DEFAULT_SYNC_SCOPE_ID);
 	});
 	const page = opsPageWithinBytes(peerBoundaryOps, nextCursor, options.maxBytes);
@@ -1923,157 +1919,6 @@ function snapshotCopyCutoffRefuses(
 	if (!reason) return false;
 	cutoff.onRefusal?.(scopeId, reason);
 	return true;
-}
-
-export interface CoordinatorFreeSnapshotPageOptions {
-	localDeviceId: string;
-	peerDeviceId: string;
-	pageToken?: string | null;
-	limit?: number;
-	maxBytes?: number;
-	/** Largest single item the transport can carry. A larger one throws SyncEntryTooLargeError. */
-	maxEntryBytes?: number;
-	/** Rows one page may read. A page that reaches it ends there, short or not, with a token. */
-	maxScannedRows?: number;
-}
-
-const COORDINATOR_FREE_SNAPSHOT_SCAN_ROWS = 2000;
-
-const COORDINATOR_FREE_SNAPSHOT_ROWS = `SELECT memory.*, session.project AS session_project
-	FROM memory_items AS memory JOIN sessions AS session ON session.id = memory.session_id
-	WHERE memory.scope_id = ? AND memory.origin_device_id = ? AND memory.visibility = 'shared'
-	AND memory.import_key IS NOT NULL`;
-
-function coordinatorFreeSnapshotRows(
-	db: Database,
-	localDeviceId: string,
-	where: { after: { importKey: string; id: number } | null; limit: number } | { keys: string[] },
-): SnapshotRow[] {
-	const params: unknown[] = [DEFAULT_SYNC_SCOPE_ID, localDeviceId];
-	let sql = COORDINATOR_FREE_SNAPSHOT_ROWS;
-	if ("keys" in where) {
-		sql += ` AND memory.import_key IN (${where.keys.map(() => "?").join(", ")})`;
-		params.push(...where.keys);
-	} else if (where.after) {
-		sql += " AND (memory.import_key > ? OR (memory.import_key = ? AND memory.id > ?))";
-		params.push(where.after.importKey, where.after.importKey, where.after.id);
-	}
-	sql += " ORDER BY memory.import_key, memory.id";
-	if (!("keys" in where)) {
-		sql += " LIMIT ?";
-		params.push(where.limit);
-	}
-	const rows = db.prepare(sql).all(...params) as Array<
-		MemoryItemRow & { session_project: string | null }
-	>;
-	return rows.map(({ session_project, ...memory }) => ({
-		memory: memory as MemoryItemRow,
-		sessionProject: cleanText(session_project),
-	}));
-}
-
-/**
- * The snapshot item for one of this device's rows, under every rule a lane op follows: the
- * peer may read the copy by its visibility and Project, the copy is this device's own, says
- * `shared` and is the only row for its key, and its clock names this device. A live copy goes
- * as its full current body, a forgotten one as a deletion without content.
- */
-function coordinatorFreeSnapshotItem(
-	db: Database,
-	row: SnapshotRow,
-	options: CoordinatorFreeSnapshotPageOptions,
-	duplicated: ReadonlySet<string>,
-): SyncMemorySnapshotItem | null {
-	const importKey = String(row.memory.import_key ?? "").trim();
-	if (!importKey) return null;
-	if (coordinatorFreeRowRefusal(db, options.localDeviceId, row.memory)) return null;
-	const item = snapshotItemForPeer(db, row, importKey, options, duplicated);
-	return item?.clock_device_id === options.localDeviceId ? item : null;
-}
-
-/**
- * One page of this device's current state for sync without a coordinator, in import-key order.
- * Each call reads the store as it is then. An item too large for the transport throws, so the
- * caller keeps its page token.
- */
-function snapshotTokenAfter(row: { importKey: string; id: number } | null): string | null {
-	return row ? makeSnapshotPageToken(row.importKey, row.id) : null;
-}
-
-export function loadCoordinatorFreeSnapshotPage(
-	db: Database,
-	options: CoordinatorFreeSnapshotPageOptions,
-): { items: SyncMemorySnapshotItem[]; nextPageToken: string | null } {
-	const page: SnapshotPageFill = {
-		items: [],
-		bytes: 0,
-		limit: Math.max(1, Math.min(options.limit ?? 200, 1000)),
-		maxBytes: options.maxBytes ?? SYNC_PAGE_MAX_BYTES,
-		after: parseSnapshotPageToken(options.pageToken),
-	};
-	const maxScanned = Math.max(1, options.maxScannedRows ?? COORDINATOR_FREE_SNAPSHOT_SCAN_ROWS);
-	let scanned = 0;
-	for (;;) {
-		const batch = Math.min(page.limit, maxScanned - scanned);
-		const rows = coordinatorFreeSnapshotRows(db, options.localDeviceId, {
-			after: page.after,
-			limit: batch,
-		});
-		const full = fillSnapshotPage(db, rows, options, page);
-		scanned += rows.length;
-		const more = rows.length === batch;
-		// A page ends when it is full, when the rows run out, or when it has read its share of
-		// rows, so a store whose rows are mostly filtered out still answers each request quickly.
-		if (full || (more && scanned >= maxScanned))
-			return { items: page.items, nextPageToken: snapshotTokenAfter(page.after) };
-		if (!more) return { items: page.items, nextPageToken: null };
-	}
-}
-
-interface SnapshotPageFill {
-	items: SyncMemorySnapshotItem[];
-	bytes: number;
-	limit: number;
-	maxBytes: number;
-	/** The last row this page covers, where the next page starts after. */
-	after: { importKey: string; id: number } | null;
-}
-
-/**
- * Adds the rows' items to the page in order. True when the page is full, which it is before an
- * item that would not fit, so that item starts the next page and is sized there on its own.
- */
-function fillSnapshotPage(
-	db: Database,
-	rows: SnapshotRow[],
-	options: CoordinatorFreeSnapshotPageOptions,
-	page: SnapshotPageFill,
-): boolean {
-	const duplicated = duplicatedCopyKeys(db, rows.map(snapshotRowMemory));
-	for (const row of rows) {
-		const item = coordinatorFreeSnapshotItem(db, row, options, duplicated);
-		if (item) {
-			if (page.items.length >= page.limit) return true;
-			const size = snapshotItemBytes(item, item.entity_id, options.maxEntryBytes);
-			if (page.items.length > 0 && page.bytes + size > page.maxBytes) return true;
-			page.items.push(item);
-			page.bytes += size;
-		}
-		page.after = { importKey: String(row.memory.import_key), id: Number(row.memory.id) };
-	}
-	return false;
-}
-
-/** The current snapshot items for these keys, decided again right before a push request. */
-export function coordinatorFreeSnapshotItemsForKeys(
-	db: Database,
-	keys: string[],
-	options: Omit<CoordinatorFreeSnapshotPageOptions, "pageToken" | "limit" | "maxBytes">,
-): SyncMemorySnapshotItem[] {
-	if (keys.length === 0) return [];
-	const rows = coordinatorFreeSnapshotRows(db, options.localDeviceId, { keys });
-	const duplicated = duplicatedCopyKeys(db, rows.map(snapshotRowMemory));
-	return rows.flatMap((row) => coordinatorFreeSnapshotItem(db, row, options, duplicated) ?? []);
 }
 
 export function loadMemorySnapshotPageForPeer(
@@ -3036,37 +2881,6 @@ export interface FilterReplicationOpsForSyncOptions {
 	onProjectMoveHeld?: (op: ReplicationOp, cursorBefore: string | null) => void;
 	/** Internal opt-in. Passing no selection preserves the ordinary outbound decision. */
 	legacySourceCutoff?: LegacySourceCutoffSelection;
-	/** Serve local-default to sync without a coordinator, under its rules, and nothing else. */
-	coordinatorFree?: CoordinatorFreeOutboundRules;
-}
-
-/**
- * What sync without a coordinator adds to the outbound decision. Local-default goes to no
- * peer otherwise. With these rules it goes to this peer only as this device's own memory
- * upserts and deletions, each for a copy that this device created, that says `shared` in its
- * visibility, and that is the only stored row for its key, on top of every rule a scope's ops
- * follow. A deletion goes without content, and only while its copy is deleted.
- */
-export interface CoordinatorFreeOutboundRules {
-	/** Whether the peer is still eligible, checked for each window and each request. */
-	peerEligible: () => boolean;
-}
-
-/** The lane's state for one window: null when the window is not for the lane. */
-type CoordinatorFreeWindow = { open: boolean } | null;
-
-/** Whether the lane may carry this op at all: this device's own upsert or deletion in local-default. */
-function coordinatorFreeOpAllowed(op: ReplicationOp, page: OutboundPage | null): boolean {
-	const self = cleanText(page?.localDeviceId);
-	return (
-		page?.coordinatorFree?.open === true &&
-		self != null &&
-		op.entity_type === "memory_item" &&
-		(op.op_type === "upsert" || op.op_type === "delete") &&
-		op.device_id === self &&
-		op.clock_device_id === self &&
-		cleanText(op.scope_id) === DEFAULT_SYNC_SCOPE_ID
-	);
 }
 
 /** A window skips retired memory and checks selected source scopes before any op can exit early. */
@@ -3076,73 +2890,9 @@ function outboundWindowRefusal(
 	op: ReplicationOp,
 	cutoff: LegacySourceCutoffSelection | undefined,
 ): OutboundRefusal | null {
-	if (retirementBlocksMemoryOp(db, op) || coordinatorFreeRefusesOp(page, op))
+	if (retirementBlocksMemoryOp(db, op))
 		return { reason: "scope_filter", scope_id: cleanText(op.scope_id) };
 	return page ? legacyOpRefusal(db, page, op, cutoff) : null;
-}
-
-/** Local-default goes only to sync without a coordinator. */
-function defaultStreamWithheld(scopeId: string, page: OutboundPage | null): boolean {
-	return scopeId === DEFAULT_SYNC_SCOPE_ID && !page?.coordinatorFree;
-}
-
-/** An op a lane window may not carry. Windows for other peers refuse nothing here. */
-function coordinatorFreeRefusesOp(page: OutboundPage | null, op: ReplicationOp): boolean {
-	return page?.coordinatorFree != null && !coordinatorFreeOpAllowed(op, page);
-}
-
-/**
- * Why the lane may not carry a stored copy: it must be this device's own, say `shared` in
- * its visibility, and be the only row stored for its key, in any scope.
- */
-function coordinatorFreeCopyRefusal(
-	db: Database,
-	page: OutboundPage,
-	row: MemoryItemRow,
-): OutboundRefusal | null {
-	if (!page.coordinatorFree) return null;
-	return coordinatorFreeRowRefusal(db, page.localDeviceId, row);
-}
-
-/** The lane's copy rules for one stored row, shared by op windows and snapshot pages. */
-function coordinatorFreeRowRefusal(
-	db: Database,
-	localDeviceId: string | null,
-	row: MemoryItemRow,
-): OutboundRefusal | null {
-	const scopeRefusal: OutboundRefusal = { reason: "scope_filter", scope_id: row.scope_id };
-	if (!localDeviceId || row.origin_device_id !== localDeviceId) return scopeRefusal;
-	if (row.visibility !== "shared")
-		return { reason: "visibility_filter", visibility: row.visibility };
-	const copies = db
-		.prepare("SELECT COUNT(*) FROM memory_items WHERE import_key = ?")
-		.pluck()
-		.get(row.import_key);
-	return copies === 1 ? null : scopeRefusal;
-}
-
-/**
- * Why the lane may not carry a deletion: the copy it names by key must pass the lane's copy
- * rules, be deleted now, and be readable by the peer by its visibility and Project.
- */
-function coordinatorFreeDeleteRefusal(
-	db: Database,
-	page: OutboundPage,
-	op: ReplicationOp,
-	peerDeviceId: string | null,
-): OutboundRefusal | null {
-	const row = db
-		.prepare("SELECT * FROM memory_items WHERE import_key = ? LIMIT 1")
-		.get(op.entity_id) as MemoryItemRow | undefined;
-	const scopeRefusal: OutboundRefusal = {
-		reason: "scope_filter",
-		scope_id: cleanText(op.scope_id),
-	};
-	if (!row || (row.active !== 0 && !row.deleted_at)) return scopeRefusal;
-	return (
-		coordinatorFreeCopyRefusal(db, page, row) ??
-		existingDeleteRejection(db, op, peerDeviceId, { applyScopeFilter: true })
-	);
 }
 
 interface ExistingMemoryFilterContext {
@@ -3403,7 +3153,6 @@ interface OutboundPage {
 	copies: Map<string, CurrentCopy>;
 	duplicated: Set<string>;
 	localDeviceId: string | null;
-	coordinatorFree: CoordinatorFreeWindow;
 	/** Scope authorization, read once per device and scope for the page. */
 	authorize: PeerScopeAuthorizationLookup;
 	/** The Project records and their confirmation, with a coordinator, read once for the page. */
@@ -3431,18 +3180,16 @@ function pageAuthorizationLookup(db: Database): PeerScopeAuthorizationLookup {
 function outboundPage(
 	db: Database,
 	listed: ReplicationOp[],
-	options: Pick<FilterReplicationOpsForSyncOptions, "localDeviceId" | "coordinatorFree">,
+	options: Pick<FilterReplicationOpsForSyncOptions, "localDeviceId">,
 ): OutboundPage {
 	const ops = listed.map(asOutboundTombstone);
 	const copies = storedCopiesForOps(db, ops);
 	const memories = [...copies.values()].map((copy) => copy.row);
-	const lane = options.coordinatorFree;
 	return {
 		ops,
 		copies,
 		duplicated: duplicatedCopyKeys(db, memories),
 		localDeviceId: options.localDeviceId ?? null,
-		coordinatorFree: lane ? { open: lane.peerEligible() } : null,
 		authorize: pageAuthorizationLookup(db),
 		projectSpaces: loadProjectSpaceRules(db),
 	};
@@ -3525,16 +3272,9 @@ function outboundDecision(
 		reason: "scope_filter",
 		scope_id: cleanText(op.scope_id),
 	};
-	const scopeChecks = {
-		coordinatorFree: coordinatorFreeOpAllowed(op, page),
-		authorize: page.authorize,
-	};
+	const scopeChecks = { authorize: page.authorize };
 	if (!outboundScopeAllowed(db, op, payload, peerDeviceId, page.localDeviceId, scopeChecks))
 		return { refusal: scopeRefusal };
-	if (page.coordinatorFree && op.op_type === "delete") {
-		const refusal = coordinatorFreeDeleteRefusal(db, page, op, peerDeviceId);
-		return refusal ? { refusal } : { op };
-	}
 	if (!payload || !opCarriesMemoryContent(op, payload)) return { op };
 	const copy = currentCopyForOp(page, op);
 	if (!copy || sentAsDeletion(copy.row)) return { refusal: scopeRefusal };
@@ -3546,9 +3286,13 @@ function outboundDecision(
 		scopeId: cleanText(copy.row.scope_id),
 		deleted: false,
 	};
-	const refusal =
-		storedCopyRefusal(db, readable, peerDeviceId, page.duplicated, page.projectSpaces) ??
-		coordinatorFreeCopyRefusal(db, page, copy.row);
+	const refusal = storedCopyRefusal(
+		db,
+		readable,
+		peerDeviceId,
+		page.duplicated,
+		page.projectSpaces,
+	);
 	if (refusal) return { refusal };
 	const content = { ...currentOpPayload(op, payload, copy), ...sentPlacement(db, copy.row) };
 	return { op: { ...op, payload_json: toJson(content) } };
@@ -3657,7 +3401,7 @@ export function opsStillSendableToPeer(
 	localDeviceId: string | null,
 	options: Pick<
 		FilterReplicationOpsForSyncOptions,
-		"coordinatorFree" | "onProjectMoveHeld" | "legacySourceCutoff"
+		"onProjectMoveHeld" | "legacySourceCutoff"
 	> = {},
 ): ReplicationOp[] {
 	const cutoff = durableLegacyCutoff(db, options.legacySourceCutoff);
@@ -3674,12 +3418,9 @@ function readOpsStillSendableToPeer(
 	ops: ReplicationOp[],
 	peerDeviceId: string,
 	localDeviceId: string | null,
-	options: Pick<
-		FilterReplicationOpsForSyncOptions,
-		"coordinatorFree" | "onProjectMoveHeld" | "legacySourceCutoff"
-	>,
+	options: Pick<FilterReplicationOpsForSyncOptions, "onProjectMoveHeld" | "legacySourceCutoff">,
 ): ReplicationOp[] {
-	const page = outboundPage(db, ops, { localDeviceId, coordinatorFree: options.coordinatorFree });
+	const page = outboundPage(db, ops, { localDeviceId });
 	return ops.flatMap((op) => {
 		const decision = finalOutboundDecision(db, page, op, peerDeviceId, options.legacySourceCutoff);
 		if (decision.refusal?.projectMoveHeld) options.onProjectMoveHeld?.(op, null);
@@ -3696,12 +3437,9 @@ function finalOutboundDecision(
 ): OutboundDecision {
 	const refusal = legacyOpRefusal(db, page, op, cutoff);
 	if (refusal) return { refusal };
-	// A lane batch carries only lane ops, and none once the peer is no longer eligible.
-	if (coordinatorFreeRefusesOp(page, op))
-		return { refusal: { reason: "scope_filter", scope_id: cleanText(op.scope_id) } };
 	const payload = op.entity_type === "memory_item" ? parsePayload(op.payload_json) : null;
 	// A lane deletion is decided again too: its copy must still be deleted and readable.
-	if (!opCarriesMemoryContent(op, payload) && !page.coordinatorFree) return { op };
+	if (!opCarriesMemoryContent(op, payload)) return { op };
 	return outboundReceiptDecision(
 		db,
 		outboundDecision(db, op, payload, peerDeviceId, page),
@@ -3766,15 +3504,14 @@ function outboundScopeAllowed(
 	peerDeviceId: string | null,
 	localDeviceId: string | null,
 	{
-		coordinatorFree = false,
 		authorize = (input) => getPeerCachedScopeAuthorization(db, input),
-	}: { coordinatorFree?: boolean; authorize?: PeerScopeAuthorizationLookup } = {},
+	}: { authorize?: PeerScopeAuthorizationLookup } = {},
 ): boolean {
 	if (payloadContradictsOutboundScope(op, payload)) return false;
 	const scopeId = cleanText(op.scope_id);
 	if (!scopeId) return true;
-	// Only sync without a coordinator carries local-default, under its own rules.
-	if (scopeId === DEFAULT_SYNC_SCOPE_ID) return coordinatorFree;
+	// Local-default goes to no peer.
+	if (scopeId === DEFAULT_SYNC_SCOPE_ID) return false;
 	if (isProjectScopeWithdrawn(db, scopeId)) return false;
 	const peerId = cleanText(peerDeviceId);
 	if (!peerId) return false;
@@ -4026,7 +3763,7 @@ export function filterReplicationOpsForSyncWithStatus(
 				}
 			}
 			const regularScopeId = cleanText(op.scope_id);
-			if (!regularScopeId || defaultStreamWithheld(regularScopeId, page)) {
+			if (!regularScopeId || regularScopeId === DEFAULT_SYNC_SCOPE_ID) {
 				addSkipped(skipped, op, { reason: "scope_filter", scope_id: regularScopeId });
 				nextCursor = computeCursor(op.created_at, op.op_id);
 				continue;

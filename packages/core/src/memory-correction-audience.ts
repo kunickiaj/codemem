@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
-import { readCoordinatorFreeStatus } from "./coordinator-free-attestation.js";
-import { coordinatorConfigured, explicitlyPaired } from "./coordinator-free-lane.js";
+import {
+	coordinatorConfigured,
+	explicitlyPaired,
+	readCoordinatorFreeStatus,
+} from "./coordinator-free-attestation.js";
 import { deviceHasCoordinatorHistory } from "./coordinator-history.js";
 import {
 	type CoordinatorSyncConfig,

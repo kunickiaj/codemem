@@ -25,7 +25,6 @@ import {
 } from "./project-scope-settings.js";
 import { ensureScopeBackfillScopes } from "./scope-backfill.js";
 import type { MemoryStore } from "./store.js";
-import { setPeerProjectFilter } from "./sync-discovery.js";
 
 type Device = Awaited<ReturnType<typeof openDevice>>;
 /** The peers approved for a memory of each Project. Their filters are in the fixtures. */
@@ -246,10 +245,10 @@ describe("a folder that holds more than this device's own captures of one Projec
 	});
 });
 
-describe.each(["space", "paired"] as const)("sharing by %s after every request", (link) => {
+describe("sharing by space after every request", () => {
 	it("keeps the approved peers through edits, captures, arrivals and a withdrawal", async () => {
 		// Arrange: Alpha goes to A, C and D, and Beta to B, C and E. A withheld memory goes to nobody.
-		const author = await open("author", link);
+		const author = await open("author", "space");
 		const { store } = author;
 		await runSteps(author, [
 			{ do: "capture", title: "quartz", project: "Alpha" },
@@ -260,16 +259,14 @@ describe.each(["space", "paired"] as const)("sharing by %s after every request",
 			WHERE title = 'withheld'`);
 		store.db.exec(`DELETE FROM replication_ops WHERE payload_json LIKE '%"withheld"%'`);
 		const id = mapFolder(store, LOCAL);
-		// Without a coordinator, a folder can only be kept in the device's own Space.
-		const asks = Object.keys(ASKS).filter((name) => link === "space" || !name.includes("Team"));
+		const asks = Object.keys(ASKS);
 		const withheld = store.db
 			.prepare("SELECT id FROM memory_items WHERE title = 'withheld'")
 			.pluck()
 			.get() as number;
-		// Where the peers would receive it: their Space, or this device's own for paired devices.
+		// Where the peers would receive it: their Space.
 		ensureScopeBackfillScopes(store.db);
-		const assign: Ask = () =>
-			store.reassignMemoryScope(withheld, link === "space" ? "team" : LOCAL);
+		const assign: Ask = () => store.reassignMemoryScope(withheld, "team");
 		const askForAll = () => {
 			for (const name of asks) ask(store, ASKS[name] as Ask, id);
 			ask(store, assign, id);
@@ -294,7 +291,7 @@ describe.each(["space", "paired"] as const)("sharing by %s after every request",
 
 		// The offers are real: A stores exactly the approved copies, by source key and revision.
 		const sent = await reportOf(author);
-		const relay = await open("A", link);
+		const relay = await open("A", "space");
 		const items = sent.offers.A?.snapshot ?? [];
 		await runSteps(relay, [{ do: "merge", from: "author", items }]);
 		const copy = (title: string) => {
@@ -314,9 +311,7 @@ describe.each(["space", "paired"] as const)("sharing by %s after every request",
 	});
 });
 
-/** Removes the peer from the Space's roster, or excludes Alpha from what a paired one gets. */
+/** Removes the peer from the Space's roster. */
 async function withdraw(author: Device, peer: "D"): Promise<void> {
-	if (author.link === "space")
-		return void (await runSteps(author, [{ do: "roster", epoch: 2, without: [peer] }]));
-	setPeerProjectFilter(author.store.db, peer, { include: [], exclude: ["Alpha", "Beta"] });
+	await runSteps(author, [{ do: "roster", epoch: 2, without: [peer] }]);
 }

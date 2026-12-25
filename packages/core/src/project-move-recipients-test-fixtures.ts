@@ -6,11 +6,6 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
-import {
-	applyCoordinatorFreeSnapshot,
-	coordinatorFreeEligibility,
-	coordinatorFreeOutboundOps,
-} from "./coordinator-free-lane.js";
 import { seedEarlierProjectMove } from "./earlier-project-move-test-fixtures.js";
 import { type ExportPayload, exportMemories, importMemories } from "./export-import.js";
 import { memoryWrittenHere } from "./memory-copy-provenance.js";
@@ -34,7 +29,6 @@ import {
 	backfillReplicationOps,
 	filterReplicationOpsForSyncWithStatus,
 	getSyncResetState,
-	loadCoordinatorFreeSnapshotPage,
 	loadMemorySnapshotPageForPeer,
 	loadReplicationOpsForPeer,
 	setSyncResetState,
@@ -68,7 +62,8 @@ const FILTERS: Record<PeerId, { include: string[]; exclude: string[] }> = {
 export interface DeviceSpec {
 	id: DeviceId;
 	dir: string;
-	/** `space`: members of one coordinator Space. `paired`: paired directly, no coordinator. */
+	/** `space`: members of one coordinator Space. `paired`: paired directly, no coordinator, so no
+	 * memory is offered to a peer. */
 	link: "space" | "paired";
 	filters?: "none";
 }
@@ -124,7 +119,7 @@ export type Step =
 	| ({ do: "roster" } & Roster)
 	/** Applies the sender's next ops, as an ordinary pass does. */
 	| { do: "pull"; from: DeviceId; ops: ReplicationOp[] }
-	/** Merges a snapshot, as a pass does to recover a populated Space or to read a paired peer. */
+	/** Merges a snapshot, as a pass does to recover a populated Space. */
 	| { do: "merge"; from: DeviceId; items: SyncMemorySnapshotItem[] }
 	/** Deletes the Space's copies and takes the snapshot's. A pass does this to an empty Space only. */
 	| { do: "replace"; from: DeviceId; items: SyncMemorySnapshotItem[] }
@@ -336,16 +331,9 @@ function receiveOps(device: Device, from: DeviceId, ops: ReplicationOp[]): void 
 }
 
 function receiveSnapshot(
-	{ store, id, link }: Device,
+	{ store }: Device,
 	{ do: how, from, items }: Extract<Step, { do: "merge" | "replace" }>,
 ): void {
-	if (link === "paired") {
-		const peerFingerprint = fingerprintPublicKey(testPublicKey(from));
-		const context = { localDeviceId: id, peerDeviceId: from, peerFingerprint };
-		const result = applyCoordinatorFreeSnapshot(store.db, items, { ...context, snapshotId: "one" });
-		if (result.applied !== items.length) throw new Error(`Refused: ${JSON.stringify(result)}`);
-		return;
-	}
 	const boundary = { ...BOUNDARY, scope_id: SPACE, retained_floor_cursor: null };
 	const reset = { ...boundary, reset_required: true, reason: "initial_bootstrap" } as const;
 	const apply = how === "merge" ? mergeBootstrapSnapshot : applyBootstrapSnapshot;
@@ -369,8 +357,9 @@ function report(device: Device, since: string | null): Report {
 		held[title] = { ...copy, writtenHere: memoryWrittenHere(db, id, device.id) };
 	}
 	const offers: Report["offers"] = {};
-	for (const peer of PEERS.filter((id) => id !== device.id)) {
-		const offer = (device.link === "space" ? offerInSpace : offerPaired)(device, peer, since);
+	const peers = device.link === "space" ? PEERS.filter((id) => id !== device.id) : [];
+	for (const peer of peers) {
+		const offer = offerInSpace(device, peer, since);
 		for (const route of ["ops", "snapshot", "unchecked"] as const)
 			requireCurrentCopies(`${route} for ${peer}`, offer[route], held);
 		offers[peer] = offer;
@@ -417,18 +406,7 @@ function offerInSpace(device: Device, peer: PeerId, since: string | null): Offer
 	return { refused: null, ops, snapshot: unchecked, unchecked, cursor: page.cursor };
 }
 
-function offerPaired(device: Device, peer: PeerId, since: string | null): Offer {
-	const { db } = device.store;
-	const context = { peerDeviceId: peer, localDeviceId: device.id, keysDir: device.keysDir };
-	const lane = coordinatorFreeEligibility(db, { ...context, channelAuthenticated: true });
-	if (!lane.eligible) throw new Error(`Pairing with ${peer} is ${lane.reason}`);
-	const page = opsPage(device, since);
-	const { allowed: ops } = coordinatorFreeOutboundOps(db, page.ops, context);
-	const { items: snapshot } = loadCoordinatorFreeSnapshotPage(db, context);
-	return { refused: null, ops, snapshot, unchecked: [], cursor: page.cursor };
-}
-
-function boundaryRequest(device: Device, scopeId?: string) {
+function boundaryRequest(device: Device, scopeId: string) {
 	const boundary = getSyncResetState(device.store.db, scopeId);
 	return {
 		generation: boundary.generation,
@@ -438,10 +416,10 @@ function boundaryRequest(device: Device, scopeId?: string) {
 	};
 }
 
-function opsPage(device: Device, since: string | null, scopeId?: string) {
+function opsPage(device: Device, since: string | null, scopeId: string) {
 	const page = loadReplicationOpsForPeer(device.store.db, {
 		...boundaryRequest(device, scopeId),
-		...(scopeId ? { scopeId } : { coordinatorFreeLane: true }),
+		scopeId,
 		deviceId: device.id,
 		since,
 	});

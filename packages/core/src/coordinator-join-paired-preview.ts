@@ -1,9 +1,10 @@
 import type { Database } from "better-sqlite3";
 import {
 	type AttestationOptions,
+	coordinatorConfigured,
+	explicitlyPaired,
 	readCoordinatorFreeStatus,
 } from "./coordinator-free-attestation.js";
-import { coordinatorConfigured, explicitlyPaired } from "./coordinator-free-lane.js";
 import { deviceHasCoordinatorHistory } from "./coordinator-history.js";
 import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import { type CopyProjects, copyProjectsConflict } from "./project-space-send.js";

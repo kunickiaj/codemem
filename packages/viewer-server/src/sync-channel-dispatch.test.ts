@@ -389,6 +389,30 @@ it.each(["missing", "throws"] as const)(
 	},
 );
 
+it.each([
+	["GET", "/v1/status"],
+	["GET", "/v1/snapshot"],
+	["GET", "/v1/ops"],
+	["POST", "/v1/ops"],
+] as const)("refuses %s %s for the removed coordinator-free lane", async (method, route) => {
+	const storeFactory = vi.fn<() => MemoryStore>(() => {
+		throw new Error("Store must remain unopened");
+	});
+	const target = `${route}?lane=coordinator_free_v1`;
+	const response = await createSyncChannelDispatcher({ storeFactory })({
+		method,
+		target,
+		url: ORIGIN + target,
+		bodyBytes: new Uint8Array(0),
+		peerPin: "not-used",
+		signal: new AbortController().signal,
+		headers: {},
+	});
+	expect(response.status).toBe(404);
+	expect(json(response)).toEqual({ error: "not found" });
+	expect(storeFactory).not.toHaveBeenCalled();
+});
+
 it("rejects an aborted direct channel app request before store access or nonce use", async () => {
 	// Arrange: bypass the bridge so this exercises the channel middleware's abort check.
 	const f = await fixture();

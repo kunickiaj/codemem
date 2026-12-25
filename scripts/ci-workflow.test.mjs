@@ -180,7 +180,6 @@ function getExpectedConcurrency(prefix) {
 }
 
 const specializedScenarios = [
-	{ name: "Coordinator-Free Sync", script: "e2e:coordinator-free" },
 	{ name: "Legacy Team Migration", script: "e2e:legacy-team-migration" },
 	{ name: "Pre-Sync Share", script: "e2e:pre-sync-share" },
 	{ name: "Project Moves", script: "e2e:project-moves" },

@@ -22,10 +22,8 @@ export default defineConfig({
 		include: ["src/coordinator-*.test.ts", "src/linked-legacy-*.test.ts", "src/owner-*.test.ts"],
 		exclude: [
 			...configDefaults.exclude,
-			// Sync without a coordinator runs only a device's own store SQL, never coordinator SQL.
-			"src/coordinator-free-lane.test.ts",
-			"src/coordinator-free-outbound.test.ts",
-			"src/coordinator-free-snapshot.test.ts",
+			// Unpairing clears rows in the device's own store, never coordinator SQL.
+			"src/coordinator-free-snapshot-state.test.ts",
 			// The join preview reads the device's own store before it contacts a coordinator.
 			"src/coordinator-join-paired-preview.test.ts",
 		],

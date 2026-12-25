@@ -304,8 +304,8 @@ describe("on a device that shares", () => {
 	const offeredTo = (found: Report, route: "ops" | "snapshot") =>
 		PEERS.filter((peer) => found.offers[peer]?.[route].length).join("");
 
-	it.each(["space", "paired"] as const)("keeps every offer when it refuses (%s)", async (link) => {
-		const author = { id: "author", link } as const;
+	it("keeps every offer when it refuses", async () => {
+		const author = { id: "author", link: "space" } as const;
 		const before = await report(author, [CAPTURE]);
 		// C has no filter. A includes Alpha, D excludes Beta, B includes Beta and E excludes Alpha.
 		expect([offeredTo(before, "ops"), offeredTo(before, "snapshot")]).toEqual(["ACD", "ACD"]);
@@ -315,29 +315,26 @@ describe("on a device that shares", () => {
 		expect(await report(author)).toEqual(before);
 	});
 
-	it.each(["space", "paired"] as const)(
-		"keeps offers chosen by a whole path (%s)",
-		async (link) => {
-			const author = { id: "author", link } as const;
-			await report(author, [CAPTURE]);
-			read((db) => {
-				db.exec("UPDATE sessions SET project = '/work/Alpha'");
-				db.exec("UPDATE memory_items SET project = '/work/Alpha'");
-				// C received only the path before, and E would start to receive the directory name.
-				const filter = db.prepare(
-					"UPDATE sync_peers SET projects_include_json = ?, projects_exclude_json = ? WHERE peer_device_id = ?",
-				);
-				filter.run('["/work/Alpha"]', "[]", "C");
-				filter.run("[]", '["/work/Alpha"]', "E");
-			});
-			const before = await report(author);
+	it("keeps offers chosen by a whole path", async () => {
+		const author = { id: "author", link: "space" } as const;
+		await report(author, [CAPTURE]);
+		read((db) => {
+			db.exec("UPDATE sessions SET project = '/work/Alpha'");
+			db.exec("UPDATE memory_items SET project = '/work/Alpha'");
+			// C received only the path before, and E would start to receive the directory name.
+			const filter = db.prepare(
+				"UPDATE sync_peers SET projects_include_json = ?, projects_exclude_json = ? WHERE peer_device_id = ?",
+			);
+			filter.run('["/work/Alpha"]', "[]", "C");
+			filter.run("[]", '["/work/Alpha"]', "E");
+		});
+		const before = await report(author);
 
-			await expectRefused(normalize, "shorten Project paths to directory names");
-			await expectRefused((...flags) => rename("Alpha", "Alpha", ...flags), "rename Alpha → Alpha");
+		await expectRefused(normalize, "shorten Project paths to directory names");
+		await expectRefused((...flags) => rename("Alpha", "Alpha", ...flags), "rename Alpha → Alpha");
 
-			expect(await report(author)).toEqual(before);
-		},
-	);
+		expect(await report(author)).toEqual(before);
+	});
 
 	it("keeps a bootstrapped session that also holds this device's own memory", async () => {
 		const { offers } = await report({ id: "author", link: "space" }, [CAPTURE]);

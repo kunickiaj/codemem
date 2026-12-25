@@ -9,9 +9,8 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
-import { applyCoordinatorFreeOps } from "./coordinator-free-lane.js";
 import { type ExportPayload, importMemories } from "./export-import.js";
-import { storePlacementId } from "./memory-placement.js";
+import { placementField, storedPlacementId, storePlacementId } from "./memory-placement.js";
 import { writeMemoryRevision } from "./memory-revision-writes.js";
 import { recordProjectBoundaryMigration } from "./project-boundary-migration-records.js";
 import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
@@ -26,7 +25,6 @@ import {
 } from "./scope-membership-cache-test-fixtures.js";
 import { MemoryStore } from "./store.js";
 import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
-import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import {
 	applyReplicationOps,
 	filterReplicationOpsForSync,
@@ -736,20 +734,18 @@ describe("moves a share makes", () => {
 		expect(live(oldOnly)).toEqual([OLD]);
 	});
 
-	/** Sends the creator's Local only memory through sync without a coordinator. */
-	function sendLocalCopy(to: Peer) {
+	/** Stores the creator's Local only memory on the peer, as sync without a coordinator once did. */
+	function storeLocalCopy(to: Peer) {
 		const [ops] = loadReplicationOpsSince(creator.db, null, 100, CREATOR, LOCAL);
-		const [sent] = filterReplicationOpsForSync(
-			creator.db,
-			ops.filter((op) => op.entity_id === key && op.op_type === "upsert"),
-			to.id,
-			{ localDeviceId: CREATOR, coordinatorFree: { peerEligible: () => true } },
-		);
-		applyCoordinatorFreeOps(to.db, sent, {
-			localDeviceId: to.id,
-			peerDeviceId: CREATOR,
-			peerFingerprint: fingerprintPublicKey(CANONICAL_PUBLIC_KEY),
-		});
+		// Only the op of the copy's current revision carried content, with the copy's placement.
+		const op = ops.filter((op) => op.entity_id === key && op.op_type === "upsert").at(-1);
+		const payload = {
+			...JSON.parse(op?.payload_json ?? "{}"),
+			...placementField(storedPlacementId(creator.db, memoryId)),
+		};
+		const wire = { ...(op as ReplicationOp), payload_json: JSON.stringify(payload) };
+		// A paired device applied these without a Space membership to check them against.
+		applyReplicationOps(to.db, [wire], to.id, undefined, { activityPeerDeviceId: CREATOR });
 		expect(live(to)).toEqual([LOCAL]);
 	}
 
@@ -759,14 +755,14 @@ describe("moves a share makes", () => {
 		for (const db of [creator.db, oldOnly.db]) await confirmRecords(db);
 		memoryId = capture(PROJECT);
 		key = keyOf(memoryId);
-		sendLocalCopy(oldOnly);
+		storeLocalCopy(oldOnly);
 		await changeRecord(NEW);
 		applyProjectSpaceRefiles(creator.db);
 		const late = page(oldOnly, NOTICES).filter((op) => op.entity_id === key);
 		expect(late.map((op) => op.op_type)).toEqual(["access_cleanup"]);
 		await changeRecord(null);
 		applyProjectSpaceRefiles(creator.db);
-		sendLocalCopy(oldOnly);
+		storeLocalCopy(oldOnly);
 
 		// Act and assert: the late notice names no placement, and the share's notice names this one.
 		apply(oldOnly, late);
@@ -784,7 +780,7 @@ describe("moves a share makes", () => {
 		for (const db of [creator.db, oldOnly.db]) await confirmRecords(db);
 		memoryId = capture(PROJECT);
 		key = keyOf(memoryId);
-		sendLocalCopy(oldOnly);
+		storeLocalCopy(oldOnly);
 		await changeRecord(NEW);
 		applyProjectSpaceRefiles(creator.db);
 

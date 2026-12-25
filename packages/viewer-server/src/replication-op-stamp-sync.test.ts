@@ -1,17 +1,8 @@
 import type { Database } from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { backfillScopeIds } from "../../core/src/scope-backfill.js";
 import { syncScopedChannelOnce } from "../../core/src/sync-channel-pass.js";
 import { recordReplicationOp, setReplicationCursor } from "../../core/src/sync-replication.js";
-import {
-	laneActiveTitles,
-	laneDevice,
-	laneExchange,
-	lanePair,
-	laneRemember,
-	laneSetup,
-	laneTeardown,
-} from "./coordinator-free-lane-test-fixtures.js";
 import { SCOPE } from "./sync-channel-dispatch-test-fixtures.js";
 import { passFixture } from "./sync-channel-pass-test-fixtures.js";
 
@@ -154,46 +145,5 @@ describe("coordinator-scoped sync over a channel", () => {
 				.pluck()
 				.get(seeded.entity_id),
 		).toBe(0);
-	});
-});
-
-describe("sync without a coordinator", () => {
-	beforeEach(() => laneSetup());
-	afterEach(() => laneTeardown());
-
-	function paired() {
-		const server = laneDevice("server");
-		const client = laneDevice("client");
-		lanePair(server, client);
-		return { server, client };
-	}
-
-	it.each(LATE)("pulls an edit whose op looks late: %s", async (late) => {
-		const { server, client } = paired();
-		laneRemember(server, "first");
-		await laneExchange(server, client);
-		// The second memory moves as an op, so the client's cursor is that op's exact position.
-		laneRemember(server, "memory");
-		expect(await laneExchange(server, client)).toMatchObject({ ok: true, opsIn: 1 });
-
-		editLate(server.store.db, server.deviceId, "memory", late);
-		const result = await laneExchange(server, client);
-
-		expect(result).toMatchObject({ ok: true, opsIn: 1 });
-		expect(laneActiveTitles(client)).toEqual(["first", "memory edited"]);
-	});
-
-	it.each(LATE)("pushes an edit whose op looks late: %s", async (late) => {
-		const { server, client } = paired();
-		laneRemember(client, "first");
-		await laneExchange(server, client);
-		laneRemember(client, "memory");
-		expect(await laneExchange(server, client)).toMatchObject({ ok: true });
-
-		editLate(client.store.db, client.deviceId, "memory", late);
-		const result = await laneExchange(server, client);
-
-		expect(result).toMatchObject({ ok: true, opsOut: 1 });
-		expect(laneActiveTitles(server)).toEqual(["first", "memory edited"]);
 	});
 });

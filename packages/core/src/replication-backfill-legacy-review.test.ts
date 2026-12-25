@@ -18,7 +18,6 @@ import {
 } from "./sync-replication.js";
 import { GROUP_ID, insertScope } from "./team-recovery-test-fixtures.js";
 import { initTestSchema, insertTestPeer } from "./test-utils.js";
-import type { ReplicationOp } from "./types.js";
 
 /*
  * Sync and the upgrade's sorting (backfillScopeIds) can each be first to reach a memory from
@@ -163,16 +162,6 @@ function received(scopeId: string) {
 	return { updates: ops.map(summary), snapshot: snapshot.map(summary) };
 }
 
-/** The memories a device paired without a coordinator gets. */
-function receivedWithoutCoordinator(): string[] {
-	const ops = db.prepare("SELECT * FROM replication_ops").all() as ReplicationOp[];
-	const [allowed] = filterReplicationOpsForSyncWithStatus(db, ops, PEER, {
-		localDeviceId: LOCAL,
-		coordinatorFree: { peerEligible: () => true },
-	});
-	return allowed.map((op) => op.entity_id);
-}
-
 describe.each(PASSES)("a memory from before Spaces, when $pass adds its op", ({ prepare }) => {
 	describe.each([
 		{ project: "a Project with a Space", mapped: true },
@@ -213,15 +202,6 @@ describe.each(PASSES)("a memory from before Spaces, when $pass adds its op", ({ 
 		const assigned = ["upsert assigned: assigned"];
 		expect(received(SPACE)).toEqual({ updates: assigned, snapshot: assigned });
 		expect(received(REVIEW)).toEqual({ updates: [], snapshot: [] });
-	});
-
-	it("reaches no device paired without a coordinator, which still gets Local only memories", () => {
-		insertMemory("unsorted", null);
-		insertMemory("local", LOCAL_ONLY);
-
-		prepare(db);
-
-		expect(receivedWithoutCoordinator()).toEqual(["local"]);
 	});
 
 	it("keeps its deletion in the review, while a filed memory's deletion goes out without content", () => {

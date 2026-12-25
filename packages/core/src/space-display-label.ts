@@ -1,4 +1,4 @@
-import { coordinatorConfigured } from "./coordinator-free-lane.js";
+import { coordinatorConfigured } from "./coordinator-free-attestation.js";
 import {
 	type CoordinatorSyncConfig,
 	readCoordinatorSyncConfig,
