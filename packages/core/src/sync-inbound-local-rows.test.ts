@@ -246,6 +246,32 @@ describe("a memory held for review after a coordinator's Space replaced the revi
 		},
 	);
 
+	it.each(MODES)(
+		"still takes its author's delete and update, as an intact review does, under %s",
+		async (_mode, options) => {
+			db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type,
+				membership_epoch, status, created_at, updated_at)
+				VALUES (?, 'Review', 'system', 'local', 0, 'active', ?, ?)`).run(REVIEW, T, T);
+			holdRow(db, REVIEW, PEER);
+			const intact = new Database(db.serialize());
+			db.prepare("DELETE FROM replication_scopes WHERE scope_id = ?").run(REVIEW);
+			await replaceReviewRecord([]);
+
+			const outcome = (target: typeof db, name: "delete" | "upsert") => {
+				const trial = new Database(target.serialize());
+				applyReplicationOps(trial, [OPS[name]()], LOCAL, undefined, options);
+				const rows = trial.prepare("SELECT title, scope_id, active FROM memory_items").all();
+				trial.close();
+				return rows;
+			};
+
+			expect(outcome(intact, "delete")).toEqual([{ title: "Held", scope_id: PROJECT, active: 0 }]);
+			expect(outcome(db, "delete")).toEqual(outcome(intact, "delete"));
+			expect(outcome(db, "upsert")).toEqual(outcome(intact, "upsert"));
+			intact.close();
+		},
+	);
+
 	it.each(MODES.filter(([, options]) => options.inboundScopeValidation))(
 		"takes no new memory from a recorded member under %s",
 		async (_mode, options) => {
