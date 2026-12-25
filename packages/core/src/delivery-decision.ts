@@ -7,6 +7,7 @@
  * the coordinator's to decide: a pairing's own Project filter, and checks on a stored copy such
  * as its privacy.
  */
+import type { CoordinatorScope } from "./coordinator-store-contract.js";
 import type { Database } from "./db.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
 import {
@@ -18,10 +19,10 @@ import {
 	type EffectiveCachedScopeAuthorization,
 	getEffectiveCachedScopeAuthorization,
 	type PinnedKeyBinding,
+	type ScopeMembershipCacheAuthority,
 	type ScopeMembershipCacheState,
 	scopeAuthorityAllowsPeers,
 } from "./scope-membership-cache-read.js";
-import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 import { transitionedTransferAllowed } from "./transitioned-transfer-window.js";
 
 export interface DeliveryQuestion {
@@ -36,6 +37,8 @@ export interface DeliveryQuestion {
 	 */
 	projectNames: readonly string[] | null;
 	direction: "send" | "receive";
+	/** Counts only access recorded under this coordinator and group. Any, when left out. */
+	authority?: ScopeMembershipCacheAuthority;
 }
 
 /** Why the cached answer is no. */
@@ -72,6 +75,8 @@ export type DeliveryWait =
 	| "awaiting_first_record";
 
 export interface DeliveryEvidence {
+	/** The Space as this answer read it. Reading it again later could show a newer one. */
+	space: CoordinatorScope | null;
 	membershipEpoch: number | null;
 	/** The newest Project record the answer rests on, or null when it rests on none. */
 	recordRevision: number | null;
@@ -152,7 +157,9 @@ function recordAnswer(
 
 /** When the membership was last confirmed, or null while the latest refresh failed. */
 function membershipConfirmedAt(states: readonly ScopeMembershipCacheState[]): string | null {
-	const confirmations = states.map((state) => (state.last_error ? null : state.last_success_at));
+	const confirmations = states.map(({ last_error, last_success_at }) =>
+		last_error?.trim() ? null : last_success_at,
+	);
 	return oldest(confirmations);
 }
 
@@ -172,22 +179,23 @@ export function deliveryDecision(
 	question: DeliveryQuestion,
 	rules?: ProjectSpaceRules | null,
 ): DeliveryDecision {
-	const { deviceId, scopeId, key } = question;
-	const authorization = getEffectiveCachedScopeAuthorization(db, { deviceId, scopeId, ...key });
+	const { deviceId, scopeId, key, authority } = question;
+	const member = { deviceId, scopeId, ...key, authority };
+	const authorization = getEffectiveCachedScopeAuthorization(db, member);
+	const { scope } = authorization;
 	const asked = question.projectNames !== null;
 	const records = asked && rules === undefined ? loadProjectSpaceRules(db) : (rules ?? null);
 	const recorded = recordAnswer(records, question);
 	const membershipAt = membershipConfirmedAt(authorization.cacheStates);
 	const evidence: DeliveryEvidence = {
+		space: scope,
 		membershipEpoch: authorization.membership?.membership_epoch ?? null,
 		recordRevision: recorded.revision,
 		confirmedAt: asked && records ? oldest([membershipAt, records.confirmedAt]) : membershipAt,
 	};
 
-	const { scope } = authorization;
-	const keptLocal = scopeId === LOCAL_DEFAULT_SCOPE_ID || scope?.authority_type === "local";
 	const found = [
-		keptLocal ? ("kept_local" as const) : null,
+		scope?.authority_type === "local" ? ("kept_local" as const) : null,
 		...accessDenials(authorization),
 		managerDenial(scope?.authority_type),
 		isProjectScopeWithdrawn(db, scopeId) ? ("left_here" as const) : null,

@@ -34,7 +34,12 @@ const COORDINATOR = "https://coordinator.example.test";
 const GROUP = GATE_AUTHORITY.groupId;
 const OTHER_SPACE = "gate-other-space";
 
-const EVIDENCE = { membershipEpoch: 3, recordRevision: null, confirmedAt: GATE_CONFIRMED_AT };
+const EVIDENCE = {
+	space: expect.objectContaining({ scope_id: GATE_SPACE, label: "Gate Space" }),
+	membershipEpoch: 3,
+	recordRevision: null,
+	confirmedAt: GATE_CONFIRMED_AT,
+};
 
 let monotonic = 0;
 function setAge(ms: number): void {
@@ -162,12 +167,14 @@ describe("the decision about a whole Space", () => {
 		db.close();
 	});
 
-	it("never allows this device's own default Space", async () => {
+	it("counts only access recorded under the coordinator and group it is asked about", async () => {
 		const db = await gateStore();
+		const elsewhere = { ...GATE_AUTHORITY, coordinatorId: "another-coordinator" };
 
-		expect(decide(db, { scopeId: "local-default" })).toMatchObject({
+		expect(decide(db, { authority: GATE_AUTHORITY }).answer).toBe("allow");
+		expect(decide(db, { authority: elsewhere })).toMatchObject({
 			answer: "deny",
-			reasons: expect.arrayContaining(["kept_local"]),
+			reasons: ["not_member", "space_unknown"],
 		});
 		db.close();
 	});
@@ -184,6 +191,9 @@ describe("the decision about a whole Space", () => {
 		const { db } = await gateStoreIn("a member whose last refresh failed");
 
 		expect(decide(db)).toEqual({ ...EVIDENCE, answer: "allow", confirmedAt: null });
+
+		db.prepare("UPDATE scope_membership_cache_state SET last_error = ' '").run();
+		expect(decide(db).confirmedAt).toBe(GATE_CONFIRMED_AT);
 		db.close();
 	});
 
