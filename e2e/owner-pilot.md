@@ -212,10 +212,9 @@ end
 ```
 
 The Project must then be assigned to `owner-pilot-scope`, under the canonical workspace
-identity that the project inventory discovered. This is the step codemem refuses. The
-Project's menu and details in **Projects** show **Space change unavailable…**, and
-`PUT /api/sync/sharing-domains/project-mappings` answers `409` with the code
-`project_mapping_change_unavailable` and saves nothing. No confirmation allows it.
+identity that the project inventory discovered. This is the step codemem can't do. The
+Project's menu and details in **Projects** show **Space change unavailable…**, and no
+viewer request assigns a Project to a Space.
 
 With the assignment in place, add one fresh memory on A only:
 

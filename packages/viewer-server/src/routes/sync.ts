@@ -2,7 +2,6 @@
  * Sync routes — status, peers, actors, attempts, pairing, mutations.
  */
 
-import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { hostname, networkInterfaces } from "node:os";
 import type {
@@ -41,7 +40,6 @@ import type {
 	ShareProjectIntent,
 	SyncScopeRefusalReason,
 	SyncScopeResetReason,
-	UpsertProjectScopeMappingInput,
 } from "@codemem/core";
 import {
 	ACCESS_CLEANUP_OP_TYPE,
@@ -107,7 +105,6 @@ import {
 	decodeInviteForImport,
 	decodeInvitePayload,
 	defaultSpaceScopeIdForGroup,
-	deleteProjectScopeSettingsMapping,
 	diagnoseStalePeerReceivedRows,
 	directSyncRefusalCode,
 	EXACT_PROJECT_SHARES_PAUSED,
@@ -179,7 +176,6 @@ import {
 	previewRecipientPolicyOnboarding,
 	previewRecipientPolicyOnboardingFromReviewedIntent,
 	projectIdentityLocal,
-	projectScopeMappingSavesOnlyNarrow,
 	projectShareLifecycle,
 	projectWithdrawalStates,
 	provisionRecipientPolicyBoundary,
@@ -219,7 +215,6 @@ import {
 	requestJson,
 	resolveRecipientPolicyReview,
 	resolveRecipientPolicyReviewBulk,
-	resolveVisibleScopeIds,
 	runSyncPass,
 	SCOPE_MEMBERSHIP_REVOCATION_LIMITATION,
 	SYNC_AUTHORIZATION_REFRESH_HEADER,
@@ -243,7 +238,6 @@ import {
 	transitionedTransferAllowed,
 	updatePeerAddresses,
 	upsertCoordinatorGroupPreference,
-	upsertProjectScopeSettingsMappings,
 	VERSION,
 	verifiedLocalKeyId,
 	verifyDirectPeerSignature,
@@ -877,41 +871,6 @@ function coordinatorAdminMembershipEffectId(
 		)
 		.digest("hex");
 	return `viewer-admin-membership:${action}:${fingerprint}`;
-}
-
-function optionalViewerInteger(body: Record<string, unknown>, key: string): number | null {
-	const value = body[key];
-	if (value == null || value === "") return null;
-	const number = typeof value === "number" ? value : Number(value);
-	return Number.isInteger(number) ? number : Number.NaN;
-}
-
-function parseViewerProjectMappingInput(body: Record<string, unknown>) {
-	const id = optionalViewerInteger(body, "id");
-	const priority = optionalViewerInteger(body, "priority");
-	if (Number.isNaN(id)) throw new Error("id must be an integer");
-	if (Number.isNaN(priority)) throw new Error("priority must be an integer");
-	return {
-		id,
-		workspace_identity: optionalViewerStrictString(body, "workspace_identity"),
-		project_pattern: optionalViewerStrictString(body, "project_pattern"),
-		scope_id: optionalViewerStrictString(body, "scope_id") ?? "",
-		priority,
-		source: optionalViewerStrictString(body, "source"),
-	};
-}
-
-function parseViewerProjectMappingInputs(body: Record<string, unknown>) {
-	const rawMappings = body.mappings;
-	if (!Array.isArray(rawMappings) || rawMappings.length === 0) {
-		throw new Error("mappings must be a non-empty array");
-	}
-	return rawMappings.map((raw) => {
-		if (raw == null || typeof raw !== "object" || Array.isArray(raw)) {
-			throw new Error("each mapping must be an object");
-		}
-		return parseViewerProjectMappingInput(raw as Record<string, unknown>);
-	});
 }
 
 function coordinatorAdminMutationStatus(message: string): 400 | 404 | 409 | 502 {
@@ -4087,37 +4046,6 @@ function ensureStableStoreIdentityForRead(store: MemoryStore): string {
 	return deviceId;
 }
 
-const DEVICE_IDENTITY_UNAVAILABLE = {
-	device_identity_missing:
-		"This device's sync identity isn't set up yet. Nothing changed. Open Devices once to finish setting it up, then try again.",
-	device_identity_ambiguous:
-		"This database has more than one device identity, so codemem can't tell which device the change is for. Nothing changed. Report this as a codemem issue.",
-} as const;
-
-class DeviceIdentityUnavailableError extends Error {
-	constructor(readonly code: keyof typeof DEVICE_IDENTITY_UNAVAILABLE) {
-		super(code);
-	}
-}
-
-/**
- * The one device identity this store already has and runs as. Mapping requests are
- * answered for that device, so they never create or adopt an identity or pick one
- * of several. A store that still runs as the placeholder device has not adopted its
- * identity yet; loading Devices does that.
- */
-function requireExistingDeviceIdentity(store: MemoryStore): string {
-	const rows = store.db.prepare("SELECT device_id FROM sync_device LIMIT 2").pluck().all();
-	if (rows.length === 0 || store.deviceId === "local") {
-		throw new DeviceIdentityUnavailableError("device_identity_missing");
-	}
-	const [only] = rows;
-	if (rows.length > 1 || only !== store.deviceId) {
-		throw new DeviceIdentityUnavailableError("device_identity_ambiguous");
-	}
-	return store.deviceId;
-}
-
 function ensureStableStoreDeviceIdentity(store: MemoryStore): string {
 	const [deviceId] = ensureStableStoreDeviceIdentityWithFingerprint(store);
 	return deviceId;
@@ -6790,48 +6718,6 @@ function finishActorMerge(
 }
 
 /**
- * Answers whether the folder mappings are already stored as requested. Any change is refused, so
- * this writes nothing and changes nobody's access: see upsertProjectScopeSettingsMappings.
- */
-function storedProjectMappings(
-	store: MemoryStore,
-	mappingInputs: ReturnType<typeof parseViewerProjectMappingInputs>,
-) {
-	requireExistingDeviceIdentity(store);
-	return store.db
-		.transaction(() => {
-			requireNarrowingWhenGated(store, mappingInputs);
-			const writableScopeIds = new Set(
-				resolveVisibleScopeIds(store.db, store.deviceId, store.scopeResolutionDeviceContext()),
-			);
-			return upsertProjectScopeSettingsMappings(store.db, mappingInputs, {
-				canWriteScope: (scopeId) => writableScopeIds.has(scopeId ?? ""),
-			});
-		})
-		.deferred();
-}
-
-/** Answers that a mapping is already gone. Removing a stored one is refused. */
-async function deleteProjectMappingRoute(c: Context, store: MemoryStore) {
-	try {
-		const isJson = c.req.header("content-type")?.includes("application/json");
-		if (isJson && !(await parseViewerJsonBody(c))) return c.json({ error: "invalid json" }, 400);
-		requireExistingDeviceIdentity(store);
-		const deleted = store.db
-			.transaction(() => {
-				requireAdminWhenGated();
-				return deleteProjectScopeSettingsMapping(store.db, Number(c.req.param("id")), {
-					canWriteScope: (scopeId) => store.isScopeWritable(scopeId),
-				});
-			})
-			.deferred();
-		return c.json({ ok: true, deleted });
-	} catch (error) {
-		return mappingChangeError(c, error);
-	}
-}
-
-/**
  * Viewer-facing sync management routes (/api/sync/*).
  *
  * These are mounted on the viewer listener (127.0.0.1:38888) and
@@ -7318,49 +7204,6 @@ function edgeCommitResponse(c: Context, result: ReturnType<typeof commitRecipien
 	return c.json(result, EDGE_COMMIT_HTTP_STATUS[result.status] ?? 200);
 }
 
-/** A write that found this device no longer the admin device answers like the gate. */
-function accessRefusalOr(c: Context, message: string, status: 400 | 404) {
-	if (message === ACCESS_CHANGE_REFUSAL.error) return c.json(ACCESS_CHANGE_REFUSAL, 403);
-	return c.json({ error: message }, status);
-}
-
-const UNMAPPED_PROJECT_REFUSAL = {
-	error: "unmapped_project_local_only",
-	message:
-		"Unmapped projects need a stable path, git remote, or workspace id before assigning a Sharing domain.",
-};
-
-function isMappingChangeUnavailable(error: unknown): error is Error {
-	return (
-		error instanceof Error && "code" in error && error.code === "project_mapping_change_unavailable"
-	);
-}
-
-/** Earlier Projects pages display only the error field, so it holds the reason. */
-function mappingChangeRefusal(error: Error) {
-	return { error: error.message, code: "project_mapping_change_unavailable" };
-}
-
-function isUnmappedProject(error: unknown): boolean {
-	return error instanceof Error && error.message.startsWith("unmapped projects");
-}
-
-/** Why the bulk save would refuse these mappings, or null when the error isn't a refusal. */
-function mappingCheckRefusal(error: unknown) {
-	if (isMappingChangeUnavailable(error)) return mappingChangeRefusal(error);
-	return isUnmappedProject(error) ? UNMAPPED_PROJECT_REFUSAL : null;
-}
-
-/** A mapping request refused for this device's identity or authority, its values, or its change. */
-function mappingChangeError(c: Context, error: unknown) {
-	if (error instanceof DeviceIdentityUnavailableError) {
-		return c.json({ error: error.code, message: DEVICE_IDENTITY_UNAVAILABLE[error.code] }, 409);
-	}
-	if (isMappingChangeUnavailable(error)) return c.json(mappingChangeRefusal(error), 409);
-	if (isUnmappedProject(error)) return c.json(UNMAPPED_PROJECT_REFUSAL, 400);
-	return accessRefusalOr(c, error instanceof Error ? error.message : String(error), 400);
-}
-
 function canChangeRecipientAccess(readConfig: typeof readCoordinatorSyncConfig): boolean {
 	try {
 		return isCoordinatorAdminDevice(readConfig());
@@ -7686,62 +7529,11 @@ function peerEnrollmentHandler(getStore: StoreFactory) {
 }
 
 /**
- * The gate's config reader, set while a mapping save or delete that passed the
- * gate is handled. The body and another change can land between the gate and the
- * answer, so the answer checks again in the snapshot it reads: a device that is no
- * longer the admin device may still only ask to narrow.
- */
-const mappingWriteAuthority = new AsyncLocalStorage<typeof readCoordinatorSyncConfig>();
-
-function requireNarrowingWhenGated(
-	store: MemoryStore,
-	inputs: UpsertProjectScopeMappingInput[],
-): void {
-	const readConfig = mappingWriteAuthority.getStore();
-	if (!readConfig || canChangeRecipientAccess(readConfig)) return;
-	if (!projectScopeMappingSavesOnlyNarrow(store.db, inputs)) {
-		throw new Error("access_change_needs_admin_device");
-	}
-}
-
-/** Removing a mapping can expose a broader one, so only the admin device may. */
-function requireAdminWhenGated(): void {
-	const readConfig = mappingWriteAuthority.getStore();
-	if (readConfig && !canChangeRecipientAccess(readConfig)) {
-		throw new Error("access_change_needs_admin_device");
-	}
-}
-
-/**
- * Reads a mapping save the way its own route does, so a request can't show the
- * gate one shape and the route another. Malformed input passes through to the
- * route, which rejects it.
- */
-async function mappingSaveOnlyNarrows(
-	c: Context,
-	store: MemoryStore,
-	parse: (body: Record<string, unknown>) => UpsertProjectScopeMappingInput[],
-): Promise<boolean> {
-	const body = await parseViewerJsonBody(c);
-	if (!body) return true;
-	let inputs: UpsertProjectScopeMappingInput[];
-	try {
-		inputs = parse(body);
-	} catch {
-		return true;
-	}
-	return projectScopeMappingSavesOnlyNarrow(store.db, inputs);
-}
-
-/**
  * Refuses saves that change who receives a Project before they reach their route
- * handlers: recipient changes, moving a Project into a shared setup, and removing
- * a Project's mapping (which can expose a broader shared mapping). Register it on
- * the app before the sync routes are mounted.
+ * handlers. Register it on the app before the sync routes are mounted.
  */
 export function installRecipientAccessChangeGate(
 	app: Hono,
-	getStore: () => MemoryStore,
 	readConfig: typeof readCoordinatorSyncConfig = readCoordinatorSyncConfig,
 ): void {
 	const refuse = (c: Context) => c.json(ACCESS_CHANGE_REFUSAL, 403);
@@ -7765,22 +7557,6 @@ export function installRecipientAccessChangeGate(
 	]) {
 		app.post(path, async (c, next) => (allowed() ? next() : refuse(c)));
 	}
-	const mappingRoutes = [
-		[
-			"/api/sync/sharing-domains/project-mappings",
-			(body: Record<string, unknown>) => [parseViewerProjectMappingInput(body)],
-		],
-		["/api/sync/sharing-domains/project-mappings/bulk", parseViewerProjectMappingInputs],
-	] as const;
-	for (const [path, parse] of mappingRoutes) {
-		app.put(path, async (c, next) => {
-			if (!allowed() && !(await mappingSaveOnlyNarrows(c, getStore(), parse))) return refuse(c);
-			return mappingWriteAuthority.run(readConfig, () => next());
-		});
-	}
-	app.delete("/api/sync/sharing-domains/project-mappings/:id", async (c, next) =>
-		allowed() ? mappingWriteAuthority.run(readConfig, () => next()) : refuse(c),
-	);
 }
 
 /** With a coordinator, codemem can pair the devices again. Without one, nothing does. */
@@ -8821,50 +8597,6 @@ export function syncRoutes(
 			return projectShareProvisioningFailure(c, store, operationId, error);
 		}
 	});
-
-	app.put("/api/sync/sharing-domains/project-mappings", async (c) => {
-		const store = getStore();
-		const body = await parseViewerJsonBody(c);
-		if (!body) return c.json({ error: "invalid json" }, 400);
-		try {
-			const [mapping] = storedProjectMappings(store, [parseViewerProjectMappingInput(body)]);
-			return c.json({ ok: true, mapping, guardrail_warnings: [] });
-		} catch (error) {
-			return mappingChangeError(c, error);
-		}
-	});
-
-	app.put("/api/sync/sharing-domains/project-mappings/bulk", async (c) => {
-		const store = getStore();
-		const body = await parseViewerJsonBody(c);
-		if (!body) return c.json({ error: "invalid json" }, 400);
-		try {
-			const mappings = storedProjectMappings(store, parseViewerProjectMappingInputs(body));
-			return c.json({ ok: true, mappings, guardrail_warnings: [] });
-		} catch (error) {
-			return mappingChangeError(c, error);
-		}
-	});
-
-	// Answers whether the bulk save above would accept these mappings, from the same comparison.
-	// Earlier Projects pages ask before they offer a group assignment.
-	app.post("/api/sync/sharing-domains/project-mappings/bulk/check", async (c) => {
-		const store = getStore();
-		const body = await parseViewerJsonBody(c);
-		if (!body) return c.json({ error: "invalid json" }, 400);
-		try {
-			storedProjectMappings(store, parseViewerProjectMappingInputs(body));
-			return c.json({ ok: true, accepted: true, refusal: null, guardrail_warnings: [] });
-		} catch (error) {
-			const refusal = mappingCheckRefusal(error);
-			if (!refusal) return mappingChangeError(c, error);
-			return c.json({ ok: true, accepted: false, refusal, guardrail_warnings: [] });
-		}
-	});
-
-	app.delete("/api/sync/sharing-domains/project-mappings/:id", (c) =>
-		deleteProjectMappingRoute(c, getStore()),
-	);
 
 	app.post("/api/sync/peers/identity", async (c) => {
 		const store = getStore();

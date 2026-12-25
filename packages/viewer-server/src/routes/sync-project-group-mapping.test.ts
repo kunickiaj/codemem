@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureDeviceIdentity, MemoryStore } from "@codemem/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { seedEarlierProjectMapping } from "../../../core/src/earlier-project-mapping-test-fixtures.js";
 import { syncRoutes } from "./sync.js";
 
 const NOW = "2026-10-01T00:00:00.000Z";
@@ -47,7 +46,7 @@ function seedFoldedGroup(store: MemoryStore): void {
 	}
 }
 
-describe("saving a Space for a folded Project group", () => {
+describe("listing a folded Project group", () => {
 	let dir: string;
 	let store: MemoryStore;
 	let app: ReturnType<typeof syncRoutes>;
@@ -74,40 +73,6 @@ describe("saving a Space for a folded Project group", () => {
 		return ((await res.json()) as { projects: InventoryEntry[] }).projects;
 	}
 
-	function mappings(entries: InventoryEntry[], scopeId: string) {
-		return {
-			mappings: entries.map((entry) => ({
-				project_pattern: entry.display_project,
-				scope_id: scopeId,
-				workspace_identity: entry.workspace_identity,
-			})),
-		};
-	}
-
-	async function check(entries: InventoryEntry[], scopeId: string) {
-		const res = await app.request("/api/sync/sharing-domains/project-mappings/bulk/check", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(mappings(entries, scopeId)),
-		});
-		return {
-			status: res.status,
-			body: (await res.json()) as {
-				accepted: boolean;
-				refusal: { code: string; error: string } | null;
-			},
-		};
-	}
-
-	async function save(entries: InventoryEntry[], scopeId: string) {
-		const res = await app.request("/api/sync/sharing-domains/project-mappings/bulk", {
-			method: "PUT",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(mappings(entries, scopeId)),
-		});
-		return { status: res.status, body: (await res.json()) as { code?: string; error?: string } };
-	}
-
 	it("lists the two folders as one row with no name review of their own", async () => {
 		const entries = await inventory();
 
@@ -115,42 +80,5 @@ describe("saving a Space for a folded Project group", () => {
 		expect(entries.every((entry) => typeof entry.group_key === "string")).toBe(true);
 		expect(new Set(entries.map((entry) => entry.group_key)).size).toBe(1);
 		expect(entries.flatMap((entry) => entry.guardrail_warnings)).toEqual([]);
-	});
-
-	it("says a first Space isn't available, and the bulk save refuses it the same way", async () => {
-		// Arrange
-		const entries = await inventory();
-		const before = store.db.serialize();
-
-		// Act
-		const checked = await check(entries, "local-default");
-		const saved = await save(entries, "local-default");
-
-		// Assert
-		expect(checked.status).toBe(200);
-		expect(checked.body).toMatchObject({
-			accepted: false,
-			refusal: { code: "project_mapping_change_unavailable" },
-		});
-		expect(saved).toEqual({ status: 409, body: checked.body.refusal });
-		expect(store.db.serialize().equals(before)).toBe(true);
-	});
-
-	it("says the Space the group already has can be saved, and the bulk save accepts it", async () => {
-		const entries = await inventory();
-		for (const entry of entries)
-			seedEarlierProjectMapping(store.db, {
-				workspaceIdentity: entry.workspace_identity,
-				projectPattern: entry.display_project,
-				scopeId: "local-default",
-			});
-		const before = store.db.serialize();
-
-		const checked = await check(entries, "local-default");
-		const saved = await save(entries, "local-default");
-
-		expect(checked.body).toMatchObject({ accepted: true, refusal: null });
-		expect(saved.status).toBe(200);
-		expect(store.db.serialize().equals(before)).toBe(true);
 	});
 });

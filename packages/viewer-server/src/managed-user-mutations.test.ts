@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	connect,
-	ensureScopeBackfillScopes,
 	initTestSchema,
 	MemoryStore,
 	readCoordinatorSyncConfig,
@@ -581,68 +580,6 @@ function recordHistoricalFeedMove(project: string) {
 			.get(historyId),
 	).toEqual({ project: "write-project", session_project: project });
 }
-
-function mappingRequest() {
-	return app.request("/api/sync/sharing-domains/project-mappings", {
-		method: "PUT",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({
-			workspace_identity: fixtureProjectIdentity,
-			project_pattern: fixtureProjectIdentity,
-			scope_id: "managed-write",
-		}),
-	});
-}
-
-it.each<State>(["missing scope proof", "wrong scope key"])(
-	"refuses public mapping relocation into managed scope with %s",
-	async (state) => {
-		// Arrange: remove configuration, not proof; then author a genuinely local memory.
-		store.db.prepare("DELETE FROM project_scope_mappings").run();
-		ensureScopeBackfillScopes(store.db);
-		store.reassignMemoryScope(historyId, "local-default");
-		const sessionId = store.startSession({ cwd: process.cwd(), project: "local-mapping-project" });
-		historyId = store.rememberForUser(sessionId, "decision", "Local mapping memory", "Local body");
-		store.endSession(sessionId);
-		pinProjectIdentity();
-		await setState(state);
-		const before = snapshot();
-		const mappings = store.db.prepare("SELECT * FROM project_scope_mappings").all();
-		// Act.
-		const response = await mappingRequest();
-		// Assert: mapping configuration cannot relocate content under denied target authority.
-		expect(response.status).toBe(400);
-		expect(await response.json()).toEqual({ error: "unauthorized_scope" });
-		expect(snapshot()).toEqual(before);
-		expect(store.db.prepare("SELECT * FROM project_scope_mappings").all()).toEqual(mappings);
-	},
-);
-
-it("resolves mapping batch authority once inside the transaction with actual-key V1 proof", async () => {
-	// Arrange: a batch that restates two stored mappings.
-	const [stored] = store.db.prepare("SELECT id, scope_id FROM project_scope_mappings").all();
-	const actualContext = store.scopeResolutionDeviceContext.bind(store);
-	const loadKey = vi.fn(() => {
-		expect(store.db.inTransaction).toBe(true);
-		return actualContext().loadExpectedPublicKey?.();
-	});
-	const context = vi.spyOn(store, "scopeResolutionDeviceContext").mockImplementation(() => {
-		expect(store.db.inTransaction).toBe(true);
-		return { loadExpectedPublicKey: loadKey };
-	});
-	const before = store.db.serialize();
-	// Act.
-	const response = await app.request("/api/sync/sharing-domains/project-mappings/bulk", {
-		method: "PUT",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({ mappings: [stored, stored] }),
-	});
-	// Assert.
-	expect(response.status).toBe(200);
-	expect(context).toHaveBeenCalledTimes(1);
-	expect(loadKey).toHaveBeenCalledTimes(1);
-	expect(store.db.serialize().equals(before)).toBe(true);
-});
 
 async function seedSessionSibling(kind: "inactive" | "foreign" | "inactive foreign") {
 	const now = new Date().toISOString();
