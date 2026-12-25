@@ -1542,7 +1542,9 @@ codemem maintenance status
 
 ### Review older shared memories after an upgrade
 
-An install that shared memories before Spaces existed shows **Choose where older shared memories belong** when the Viewer opens. Codemem keeps those memories out of normal sync until each project has a destination. **Start review** opens the review in that dialog, so you do not need Advanced. Each project row offers **Preview reassignment** and, after the preview, **I understand, reassign memories**. The row's preview says how many memories the move covers and how many peer-owned copies stay where they are. Peer-owned memories cannot be moved from this device. **Manage all projects** opens Projects. **Close** leaves the review. The dialog appears again the next time the Viewer opens until every project is assigned or you choose **Don't show this again**. The same review is still under **Advanced → Sync**.
+If the Viewer shows **Memories shared before Spaces**, choose **View memories** to search the listed projects and inspect samples. The review is read-only in 0.52. Even if you saved the original on this device, you can’t move these memories into a Space. Older records don’t reliably show which copies are originals or who should receive them.
+
+**Close** leaves sharing and copies on other devices unchanged. Choose **Don’t show this again** to hide the notice when you open the Viewer. You can still find the review under **Advanced → Sync**. **Manage all projects** opens Projects.
 
 ### Same-person device recovery
 
