@@ -544,7 +544,9 @@ it("restores npm's cache of the minimum OpenCode 1 plugin runtime before install
 	const pluginJob = getJob(ciWorkflow, "plugin-smoke");
 
 	assert.match(pluginJob, /key: opencode-plugin-runtime-\$\{\{ runner\.os \}\}-1\.18\.29$/mu);
-	assert.ok(pluginJob.indexOf("uses: actions/cache@v6") < pluginJob.indexOf("npm install --prefix"));
+	assert.ok(
+		pluginJob.indexOf("uses: actions/cache@v6") < pluginJob.indexOf("npm install --prefix"),
+	);
 });
 
 describe("required OpenCode host workflow contract", () => {
