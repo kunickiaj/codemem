@@ -20,6 +20,7 @@ import {
 } from "./feed/data/helpers";
 import {
 	countNewItems,
+	type FeedPageProgress,
 	feedPagingOptions,
 	initialFeedProgress,
 	isNearFeedBottom,
@@ -35,7 +36,9 @@ let lastFeedProject = "";
 let observationProgress = initialFeedProgress();
 let summaryProgress = initialFeedProgress();
 let loadMoreRequestSequence = 0;
-let loadMoreInFlight: { generation: number; requestId: number } | null = null;
+/** `removedIds` are the memories removed since the page was requested. It may still list them. */
+type OlderPageLoad = { generation: number; requestId: number; removedIds: number[] };
+let loadMoreInFlight: OlderPageLoad | null = null;
 let primaryLoadRequestSequence = 0;
 let primaryLoadInFlight: { generation: number; requestId: number } | null = null;
 let feedScrollHandlerBound = false;
@@ -94,11 +97,24 @@ function replaceFeedItem(updatedItem: FeedItem) {
 	);
 }
 
+const feedMemoryId = (item: FeedItem) => Number(item.id || item.memory_id || 0);
+
+/** Later rows move up when one is removed, so paging by offset steps back to skip none. */
+function stepOffsetsBack() {
+	const stepBack = (progress: FeedPageProgress) => ({
+		...progress,
+		offset: Math.max(0, progress.offset - 1),
+	});
+	observationProgress = stepBack(observationProgress);
+	summaryProgress = stepBack(summaryProgress);
+}
+
 export function removeFeedItem(memoryId: number) {
+	loadMoreInFlight?.removedIds.push(memoryId);
+	stepOffsetsBack();
 	const removedKeys = new Set<string>();
 	const keepItem = (item: FeedItem) => {
-		const itemMemoryId = Number(item.id || item.memory_id || 0);
-		const keep = itemMemoryId !== memoryId;
+		const keep = feedMemoryId(item) !== memoryId;
 		if (!keep) removedKeys.add(itemKey(item));
 		return keep;
 	};
@@ -241,7 +257,34 @@ function showFeedLoadError() {
 	updateFeedView(true);
 }
 
-function appendFeedPages(pages: Awaited<ReturnType<typeof requestFeedPages>>, query: string) {
+type FeedPages = Awaited<ReturnType<typeof requestFeedPages>>;
+
+function isPagedByOffset(pages: FeedPages): boolean {
+	const byOffset = (page: api.PaginatedResponse) => page.pagination?.paging !== "cursor";
+	return (
+		(pages.observationsRequested && byOffset(pages.observations)) ||
+		(pages.summariesRequested && byOffset(pages.summaries))
+	);
+}
+
+/** Returns null when the Feed changed or a newer load took over while the pages were loading. */
+async function requestOlderPages(
+	context: FeedRequestContext,
+	load: OlderPageLoad,
+): Promise<FeedPages | null> {
+	load.removedIds = [];
+	const pages = await requestFeedPages(context, { head: false });
+	if (!isCurrentFeedContext(context) || loadMoreInFlight?.requestId !== load.requestId) {
+		return null;
+	}
+	// The server may have read a page by offset after its rows moved up, and then the page skips
+	// some. The offsets have stepped back by now, so asking again finds them.
+	const mayHaveSkipped = load.removedIds.length > 0 && isPagedByOffset(pages);
+	return mayHaveSkipped ? requestOlderPages(context, load) : pages;
+}
+
+function appendFeedPages(pages: FeedPages, options: { query: string; removedIds: number[] }) {
+	const { query, removedIds } = options;
 	applyFeedProgress(pages, { head: false });
 	const summaryItems = (pages.summaries.items || []) as FeedItem[];
 	const observationItems = (pages.observations.items || []) as FeedItem[];
@@ -249,7 +292,10 @@ function appendFeedPages(pages: Awaited<ReturnType<typeof requestFeedPages>>, qu
 		? observationItems
 		: observationItems.filter((i) => !isLowSignalObservation(i));
 	state.lastFeedFilteredCount += observationItems.length - filtered.length;
-	const incoming = prepareFeedResults([...summaryItems, ...filtered], query);
+	const present = [...summaryItems, ...filtered].filter(
+		(item) => !removedIds.includes(feedMemoryId(item)),
+	);
+	const incoming = prepareFeedResults(present, query);
 	state.lastFeedItems = mergeFeedItems(state.lastFeedItems as FeedItem[], incoming);
 	updateFeedView();
 }
@@ -260,11 +306,12 @@ async function loadMoreFeedPage() {
 	if (shouldRestartFeedPagination(context.project, context.query, {})) return;
 	if (loadMoreInFlight?.generation === context.generation) return;
 	const requestId = ++loadMoreRequestSequence;
-	loadMoreInFlight = { generation: context.generation, requestId };
+	const load: OlderPageLoad = { generation: context.generation, requestId, removedIds: [] };
+	loadMoreInFlight = load;
 	try {
-		const pages = await requestFeedPages(context, { head: false });
-		if (!isCurrentFeedContext(context) || loadMoreInFlight?.requestId !== requestId) return;
-		appendFeedPages(pages, context.query);
+		const pages = await requestOlderPages(context, load);
+		if (!pages) return;
+		appendFeedPages(pages, { query: context.query, removedIds: load.removedIds });
 	} catch (error) {
 		if (!isCurrentFeedContext(context) || loadMoreInFlight?.requestId !== requestId) return;
 		if (canRestartInOffsetMode(error)) {

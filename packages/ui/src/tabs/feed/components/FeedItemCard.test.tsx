@@ -2,6 +2,7 @@ import { h, render, type TargetedEvent } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { state } from "../../../lib/state";
+import { openSyncConfirmDialog } from "../../sync/sync-dialogs";
 import type { FeedItem } from "../types";
 import { FeedItemCard } from "./FeedItemCard";
 
@@ -148,7 +149,17 @@ it.each([false, true])(
 			await Promise.resolve();
 			await Promise.resolve();
 		});
-		// Assert: context recovery must not change routine mutation refresh behavior.
+		// Assert
+		expect(openSyncConfirmDialog).toHaveBeenLastCalledWith({
+			autoFocusAction: "cancel",
+			title: "Forget this memory?",
+			description:
+				'"Diagnostic memory" will become inactive on this device. Earlier copies may still be readable on other devices.',
+			confirmLabel: "Forget memory",
+			cancelLabel: "Keep memory",
+			tone: "danger",
+		});
+		// Context recovery must not change routine mutation refresh behavior.
 		expect(forgetMock).toHaveBeenCalledWith(1234);
 		expect(onReload).toHaveBeenCalledTimes(1);
 		expect(onContextReload).not.toHaveBeenCalled();

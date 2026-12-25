@@ -13,6 +13,11 @@ export function isOwnedBySelf(item: FeedItem): boolean {
 	return Boolean(actorId && actorId === state.viewerActorId);
 }
 
+/** A title that fits in a sentence, such as in a confirmation. */
+export function shortTitle(title: string): string {
+	return title.length > 80 ? `${title.slice(0, 79).trimEnd()}…` : title;
+}
+
 export function mergeMetadata(metadata: unknown): FeedItemMetadata {
 	if (!metadata || typeof metadata !== "object") return {};
 	const meta = metadata as FeedItemMetadata;
