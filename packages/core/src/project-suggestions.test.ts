@@ -118,10 +118,10 @@ describe("suggested Projects", () => {
 	});
 });
 
-describe("repositories served on different ports", () => {
+describe("which addresses are one repository", () => {
 	const NINE = "https://example.test:9443/acme/suite.git";
 
-	it("keeps them apart", () => {
+	it("keeps different ports apart", () => {
 		const { projects } = suggest(
 			[session(1, "/work/a"), session(2, "/work/b")],
 			[checkout("/work/a", SUITE), checkout("/work/b", NINE)],
@@ -149,6 +149,33 @@ describe("repositories served on different ports", () => {
 		);
 
 		expect(projects).toHaveLength(1);
+	});
+
+	it.each([
+		["a name that looks like a token", `acme/${TOKEN}.git`, `acme/${TOKEN}.git`],
+		["a hash and a space", "acme/c# tools.git", "acme/c%23%20tools.git"],
+	])("still joins SSH and HTTPS spellings of %s", (_label, sshPath, httpsPath) => {
+		const { projects, unmatched } = suggest(
+			[session(1, "/work/a", { recordedRepository: `git@example.test:${sshPath}` })],
+			[checkout("/work/a", `https://example.test/${httpsPath}`)],
+		);
+
+		expect(unmatched).toEqual([]);
+		expect(projects).toHaveLength(1);
+		expect(JSON.stringify(projects)).not.toContain(TOKEN);
+	});
+
+	it.each([
+		["SSH users", "alice@example.test:suite.git", "bob@example.test:suite.git"],
+		["paths after a hash", "git@example.test:acme/a#1", "git@example.test:acme/a#2"],
+		["absolute and relative paths", "git@example.test:/srv/suite", "git@example.test:srv/suite"],
+	])("keeps different %s apart", (_label, one, other) => {
+		const { projects } = suggest(
+			[session(1, "/work/a"), session(2, "/work/b")],
+			[checkout("/work/a", one), checkout("/work/b", other)],
+		);
+
+		expect(projects).toHaveLength(2);
 	});
 
 	it("joins an alternate SSH host only on its own port", () => {

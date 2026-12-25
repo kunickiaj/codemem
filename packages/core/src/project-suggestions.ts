@@ -6,12 +6,7 @@
 import { posix } from "node:path";
 import { type GitRepositoryIdentity, normalizePathLike, projectNameFromRemote } from "./project.js";
 import { cleanProjectIdentity } from "./project-identity.js";
-import {
-	displayProjectRemote,
-	type ProjectRepositoryAddress,
-	projectRepositoryAddress,
-	repositoryComparisonKey,
-} from "./project-inventory-repository.js";
+import { displayProjectRemote, repositoryComparisonKey } from "./project-inventory-repository.js";
 
 /** Where one session ran. Leave out sessions that sync or an import made: nobody worked in those. */
 export interface SessionLocation {
@@ -118,16 +113,34 @@ function repositoryName(display: string): string | null {
 	}
 }
 
-/** Two ports on one host can be two servers. Only the hosts' own alternate addresses are the same. */
-function repositoryKey(address: ProjectRepositoryAddress): string {
-	const key = repositoryComparisonKey(address);
-	if (!address.address.includes("://")) return key;
-	const { protocol, hostname, port } = new URL(address.address);
-	// Hosts such as ssh.github.com are the main host's SSH server on port 443, and on no other.
-	const isAlternateHost = !key.startsWith(`${hostname.toLowerCase()}/`);
-	const expected = isAlternateHost && protocol === "ssh:" ? "443" : DEFAULT_PORTS[protocol];
-	if (!port || port === expected) return key;
-	return `${key} on port ${port}`;
+/** The remote as a URL, with git's short form `user@host:path` spelled out. Null for a local path. */
+function remoteUrl(identity: string): URL | null {
+	if (/^(?:https?|ssh|git):\/\//iu.test(identity)) return new URL(identity);
+	const [, user = "", host, path] = /^([^/@:]+@)?([^/@:]{2,}):(?!\/\/)(.+)$/u.exec(identity) ?? [];
+	if (!host || !path) return null;
+	// In the short form these characters belong to the path.
+	return new URL(`ssh://${user}${host}/${path.replace(/[%?#]/gu, encodeURIComponent)}`);
+}
+
+/**
+ * Equal for two spellings of one remote. This only compares, so it also reads addresses that would
+ * be unsafe to show or send. Two ports can be two servers, and two SSH users two home folders.
+ */
+function repositoryKey(identity: string): string {
+	try {
+		const url = remoteUrl(identity);
+		if (!url?.hostname) return identity;
+		const { protocol, hostname, port, username, pathname } = url;
+		const address = `${protocol}//${hostname}${pathname}`;
+		const key = repositoryComparisonKey({ address, style: "url" });
+		// Hosts such as ssh.github.com are the main host's SSH server on port 443, and on no other.
+		const isAlternateHost = !key.startsWith(`${hostname.toLowerCase()}/`);
+		const expected = isAlternateHost && protocol === "ssh:" ? "443" : DEFAULT_PORTS[protocol];
+		const user = protocol === "ssh:" && username !== "git" ? username : "";
+		return JSON.stringify([key, user, port === expected ? "" : port]);
+	} catch {
+		return identity;
+	}
 }
 
 function readRepository(value: string | null): Repository | null {
@@ -137,10 +150,9 @@ function readRepository(value: string | null): Repository | null {
 	const identity = value.startsWith("/")
 		? value.replace(/(?<=.)\/+$/u, "")
 		: normalizePathLike(cleaned);
-	const address = projectRepositoryAddress(identity);
 	const display = displayProjectRemote(identity);
 	return {
-		key: address ? repositoryKey(address) : identity,
+		key: repositoryKey(identity),
 		name: repositoryName(display),
 		display,
 	};
