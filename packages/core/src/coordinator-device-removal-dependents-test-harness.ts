@@ -176,36 +176,32 @@ function registerMovedScopeRemoval(test: RemovalTest) {
 }
 
 function registerLaterGrant(test: RemovalTest) {
-	test("A3 after a removal, a grant at the old epoch grants nothing and the next epoch grants again", async ({
+	test("A3 a removed device cannot get its revoked membership back by enrolling again", async ({
 		fixture: f,
 	}) => {
-		// Arrange: the removal is lifted and the device enrolled again, as a rejoin will do.
+		// Arrange
 		const device = await target(f);
 		await enroll(f, device);
 		const scopeId = await scope(f, "scope", device.groupId);
 		const granted = await grant(f, scopeId, device.deviceId);
 		await remove(f, device);
+		const revoked = await membership(f, scopeId, device.deviceId);
+		// Act / Assert: enrollment is checked first, then the recorded revocation.
+		await expect(grant(f, scopeId, device.deviceId)).rejects.toMatchObject({
+			code: "device_not_enrolled",
+		});
 		await liftTombstones(f, device.deviceId);
 		await enroll(f, device);
-		const revoked = await membership(f, scopeId, device.deviceId);
-		// Act
-		const stale = await grant(f, scopeId, device.deviceId, granted.membership_epoch).then(
-			() => "granted",
-			(error: Error) => error.message,
-		);
-		const afterStale = await membership(f, scopeId, device.deviceId);
-		const next = await grant(f, scopeId, device.deviceId);
-		// Assert
-		expect(stale).toBe("membershipEpoch must not move backwards.");
-		expect(afterStale).toEqual(revoked);
+		for (const epoch of [granted.membership_epoch, undefined]) {
+			await expect(grant(f, scopeId, device.deviceId, epoch)).rejects.toMatchObject({
+				code: "scope_membership_revoked",
+			});
+		}
 		expect(revoked).toMatchObject({
 			status: "revoked",
 			membership_epoch: granted.membership_epoch + 1,
 		});
-		expect(next).toMatchObject({
-			status: "active",
-			membership_epoch: granted.membership_epoch + 2,
-		});
+		expect(await membership(f, scopeId, device.deviceId)).toEqual(revoked);
 	});
 }
 
@@ -253,13 +249,20 @@ function registerRemovalEffectIsolation(test: RemovalTest) {
 		await grant(f, scopeId, device.deviceId);
 		const original = await membership(f, scopeId, device.deviceId);
 		expect(original.row_id).toBe(reserved.row_id);
-		// Act: remove, then lift, re-enroll, grant and remove again.
+		// Act: remove, then lift, re-enroll, restore the membership and remove again.
 		const first = await remove(f, device);
 		const firstId = await removalEffectId(f, first, original.row_id);
 		const firstRows = await revocationRows(f, [scopeId, device.deviceId], firstId);
 		await liftTombstones(f, device.deviceId);
 		await enroll(f, device);
-		await grant(f, scopeId, device.deviceId);
+		// No store operation restores a revoked membership, so write the active row directly.
+		await f.exec(
+			`UPDATE coordinator_scope_memberships
+			SET status = 'active', membership_epoch = membership_epoch + 1
+			WHERE scope_id = ? AND device_id = ?`,
+			scopeId,
+			device.deviceId,
+		);
 		const second = await remove(f, device);
 		const secondId = await removalEffectId(f, second, original.row_id);
 		const secondRows = await revocationRows(f, [scopeId, device.deviceId], secondId);

@@ -50,11 +50,12 @@ const memberStatus = async (groupId: string, scopeId = SPACE) =>
 	(await call(`/v1/scopes/${scopeId}/members?group_id=${groupId}`)).status;
 
 let grants = 0;
-const grant = () =>
+const grant = (membershipEpoch?: number) =>
 	f.store.grantScopeMembership({
 		effectId: `grant:laptop:${++grants}`,
 		scopeId: SPACE,
 		deviceId: "laptop",
+		membershipEpoch,
 	});
 
 /** Legacy rows and rows written through the public store API can leave the binding empty. */
@@ -126,14 +127,9 @@ describe.each(["SQLite", "D1"] as const)("%s: changing a Space's binding", (back
 		expect(await memberStatus("docs-group")).toBe(403);
 	});
 
-	it("refuses a member regranted at a later epoch once the Space moves", async () => {
-		// Arrange: a revoke and regrant leave the row's epoch above the Space's.
-		await f.store.revokeScopeMembership({
-			effectId: "revoke:laptop",
-			scopeId: SPACE,
-			deviceId: "laptop",
-		});
-		await grant();
+	it("refuses a member updated to a later epoch once the Space moves", async () => {
+		// Arrange: the update leaves the row's epoch above the Space's.
+		await grant(2);
 		clearMembershipBinding();
 
 		// Act

@@ -90,7 +90,7 @@ function registerRetiredReadinessTest(test: RemovalTest) {
 
 async function fixture(
 	f: RemovalFixture,
-	options: { previous?: "absent" | "revoked"; groupLess?: boolean } = {},
+	options: { previous?: "absent" | "active"; groupLess?: boolean } = {},
 ) {
 	const device = await target(f);
 	await enroll(f, device);
@@ -100,14 +100,9 @@ async function fixture(
 		label: "Membership",
 		groupId: options.groupLess ? null : device.groupId,
 	});
-	if (options.previous === "revoked") {
+	if (options.previous === "active") {
 		await f.store.grantScopeMembership({
 			effectId: `${f.prefix}-initial`,
-			scopeId,
-			deviceId: device.deviceId,
-		});
-		await f.store.revokeScopeMembership({
-			effectId: `${f.prefix}-revoke`,
 			scopeId,
 			deviceId: device.deviceId,
 		});
@@ -139,31 +134,34 @@ async function fixture(
 }
 
 function registerGrantRaces(test: RemovalTest) {
-	for (const previous of ["absent", "revoked"] as const) {
-		for (const change of ["removal", "disable"] as const) {
-			test(`A17 ${change} after the read prevents the ${previous} membership grant and writes no receipt or audit`, async ({
-				fixture: f,
-			}) => {
-				const c = await fixture(f, { previous });
-				const before = await c.membership();
-				let changed: Promise<unknown> | undefined;
-				const store = f.interleave(["INSERT INTO coordinator_scope_memberships"], () => {
-					changed =
-						change === "removal"
-							? f.store.removeDevice(c.device.groupId, c.device.deviceId)
-							: f.store.setDeviceEnabled(c.device.groupId, c.device.deviceId, false);
-					return changed;
-				});
-				const result = await store.grantScopeMembership(c.request).then(
-					() => "granted",
-					(error: Error) => error.message,
-				);
-				expect(await changed).toBe(true);
-				expect(result).toBe("scope membership grant was not applied.");
-				expect(await c.membership()).toEqual(before);
-				expect(await c.effects()).toEqual([[], []]);
+	// A removal also revokes an active row, so the revocation races cover that pair.
+	for (const [previous, change] of [
+		["absent", "removal"],
+		["absent", "disable"],
+		["active", "disable"],
+	] as const) {
+		test(`A17 ${change} after the read prevents the ${previous} membership grant and writes no receipt or audit`, async ({
+			fixture: f,
+		}) => {
+			const c = await fixture(f, { previous });
+			const before = await c.membership();
+			let changed: Promise<unknown> | undefined;
+			const store = f.interleave(["INSERT INTO coordinator_scope_memberships"], () => {
+				changed =
+					change === "removal"
+						? f.store.removeDevice(c.device.groupId, c.device.deviceId)
+						: f.store.setDeviceEnabled(c.device.groupId, c.device.deviceId, false);
+				return changed;
 			});
-		}
+			const result = await store.grantScopeMembership(c.request).then(
+				() => "granted",
+				(error: Error) => error.message,
+			);
+			expect(await changed).toBe(true);
+			expect(result).toBe("scope membership grant was not applied.");
+			expect(await c.membership()).toEqual(before);
+			expect(await c.effects()).toEqual([[], []]);
+		});
 	}
 }
 
@@ -172,7 +170,7 @@ function registerScopeRaces(test: RemovalTest) {
 		test(`a scope changed to ${change} at the grant statement cannot use its old group or caller assertion`, async ({
 			fixture: f,
 		}) => {
-			const c = await fixture(f, { previous: "revoked" });
+			const c = await fixture(f, { previous: "active" });
 			// Even an enrollment in the new group does not authorize silently
 			// changing which scope/group proof this grant writes.
 			if (change === "new group") await enroll(f, { ...c.device, groupId: `${f.prefix}-other` });
@@ -232,7 +230,7 @@ function registerGrantPreconditions(test: RemovalTest) {
 	test("a stale membership group copy cannot replace the scope's live group", async ({
 		fixture: f,
 	}) => {
-		const c = await fixture(f, { previous: "revoked" });
+		const c = await fixture(f, { previous: "active" });
 		await f.exec(
 			"UPDATE coordinator_scope_memberships SET group_id = ? WHERE scope_id = ?",
 			`${f.prefix}-stale-copy`,
@@ -251,7 +249,7 @@ function registerConflictAuthority(test: RemovalTest) {
 	test("the conflict-update branch repeats live group authorization after a BEFORE INSERT trigger changes the scope", async ({
 		fixture: f,
 	}) => {
-		const c = await fixture(f, { previous: "revoked" });
+		const c = await fixture(f, { previous: "active" });
 		const before = await c.membership();
 		await f.exec(`CREATE TRIGGER membership_scope_drift BEFORE INSERT ON coordinator_scope_memberships
 			BEGIN UPDATE coordinator_scopes SET group_id = 'changed-group' WHERE scope_id = NEW.scope_id; END`);
@@ -274,8 +272,15 @@ function registerGrantReplay(test: RemovalTest) {
 		const c = await fixture(f);
 		const granted = await f.store.grantScopeMembership(c.request);
 		const effects = await c.effects();
-		await f.store.removeDevice(c.device.groupId, c.device.deviceId);
+		await f.store.setDeviceEnabled(c.device.groupId, c.device.deviceId, false);
 		expect(await f.store.grantScopeMembership(c.request)).toEqual(granted);
+		expect(await c.effects()).toEqual(effects);
+		expect((await c.membership())[0]).toMatchObject({ status: "active", membership_epoch: 10 });
+		// The removal revokes the membership, so the old receipt no longer proves access.
+		await f.store.removeDevice(c.device.groupId, c.device.deviceId);
+		await expect(f.store.grantScopeMembership(c.request)).rejects.toMatchObject({
+			code: "scope_membership_revoked",
+		});
 		expect(await c.effects()).toEqual(effects);
 		expect((await c.membership())[0]).toMatchObject({ status: "revoked", membership_epoch: 11 });
 	});

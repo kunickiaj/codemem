@@ -1237,6 +1237,8 @@ function adminMembershipErrorDetails(
 			return { reason: "device_not_enrolled_for_scope_group", status: 404 } as const;
 		case "scope_inactive":
 			return { reason: "scope_not_active", status: 409 } as const;
+		case "scope_membership_revoked":
+			return { reason: code, status: 409 } as const;
 	}
 }
 

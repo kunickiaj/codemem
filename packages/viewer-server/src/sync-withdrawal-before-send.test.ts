@@ -174,6 +174,15 @@ const withdrawals = {
 		await refreshReceiver(f, ["Other"]);
 	},
 	"only the sender knows": withdraw,
+	"a new grant is refused": async (f: Fixture) => {
+		await withdraw(f);
+		await expect(
+			(async () =>
+				f.coordinator.grantScopeMembership({ ...recipient(f), effectId: "grant-again" }))(),
+		).rejects.toMatchObject({ code: "scope_membership_revoked" });
+		await refreshSender(f);
+		await refreshReceiver(f, ["Other"]);
+	},
 };
 type Withdrawal = keyof typeof withdrawals;
 

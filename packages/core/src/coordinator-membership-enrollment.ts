@@ -24,6 +24,9 @@ AND (grant_scope.group_id IS NULL OR EXISTS (SELECT 1 FROM enrolled_devices gran
  * The update repeats it so a BEFORE INSERT trigger cannot change that authority
  * between source selection and conflict resolution. Effects remain conditional
  * on this statement changing a row, as in the existing grant operation.
+ *
+ * A revoked row is never updated, whatever the epoch. The condition is part of
+ * the write because on D1 a revocation can commit after the grant read the row.
  */
 export function membershipGrantStatement(
 	input: ReturnType<typeof normalizeCoordinatorGrantScopeMembershipInput>,
@@ -51,9 +54,8 @@ ON CONFLICT(scope_id, device_id) DO UPDATE SET
   coordinator_id = excluded.coordinator_id, group_id = excluded.group_id,
   manifest_issuer_device_id = excluded.manifest_issuer_device_id, manifest_hash = excluded.manifest_hash,
   signed_manifest_json = excluded.signed_manifest_json, updated_at = excluded.updated_at
-WHERE (excluded.membership_epoch > coordinator_scope_memberships.membership_epoch
-  OR (excluded.membership_epoch = coordinator_scope_memberships.membership_epoch
-    AND coordinator_scope_memberships.status != 'revoked'))
+WHERE coordinator_scope_memberships.status != 'revoked'
+AND excluded.membership_epoch >= coordinator_scope_memberships.membership_epoch
 AND ${LIVE_ENROLLMENT_SQL}`,
 		values: [
 			input.scopeId,

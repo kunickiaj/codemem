@@ -1,0 +1,198 @@
+import { expect } from "vitest";
+import {
+	enroll,
+	type RemovalFixture,
+	type RemovalTest,
+	target,
+} from "./coordinator-device-removal-test-harness.js";
+
+const REFUSED = { code: "scope_membership_revoked" };
+
+/** A device whose Space access was revoked stays out, whatever grant arrives afterward. */
+export function registerMembershipRevocationContract(test: RemovalTest) {
+	registerRefusedGrants(test);
+	registerRefusedReplay(test);
+	registerUnaffectedGrants(test);
+}
+
+async function activeMember(f: RemovalFixture) {
+	const device = await target(f);
+	await enroll(f, device);
+	const scopeId = `${f.prefix}-space`;
+	await f.store.createScope({
+		scopeId,
+		label: "Space",
+		groupId: device.groupId,
+		membershipEpoch: 1,
+	});
+	const request = (effect: string, membershipEpoch?: number) => ({
+		effectId: `${f.prefix}-${effect}`,
+		scopeId,
+		deviceId: device.deviceId,
+		membershipEpoch,
+	});
+	const original = { ...request("original", 1), role: "admin" };
+	const granted = await f.store.grantScopeMembership(original);
+	return { device, scopeId, request, original, granted, records: () => records(f, scopeId) };
+}
+
+async function revokedMember(f: RemovalFixture) {
+	const member = await activeMember(f);
+	expect(await f.store.revokeScopeMembership(member.request("revoke"))).toBe(true);
+	return { ...member, revoked: await member.records() };
+}
+
+/** The Space's memberships, effect receipts and audit rows. */
+async function records(f: RemovalFixture, scopeId: string) {
+	const read = (table: string) =>
+		f.rows(`SELECT * FROM ${table} WHERE scope_id = ? ORDER BY rowid`, scopeId);
+	return {
+		memberships: await read("coordinator_scope_memberships"),
+		receipts: await read("coordinator_scope_membership_effect_receipts"),
+		audit: await read("coordinator_scope_membership_audit_log"),
+	};
+}
+
+function registerRefusedGrants(test: RemovalTest) {
+	for (const [name, epoch] of [
+		["no epoch", undefined],
+		["the original epoch", 1],
+		["the epoch of the revocation", 2],
+		["a later epoch", 50],
+	] as const) {
+		test(`a grant with ${name} is refused after a revocation, again on retry, and writes nothing`, async ({
+			fixture: f,
+		}) => {
+			const c = await revokedMember(f);
+			expect(c.revoked.memberships).toMatchObject([{ status: "revoked", membership_epoch: 2 }]);
+			for (const _attempt of ["first", "retry"]) {
+				await expect(
+					f.store.grantScopeMembership(c.request("restore", epoch)),
+				).rejects.toMatchObject(REFUSED);
+			}
+			expect(await c.records()).toEqual(c.revoked);
+		});
+	}
+}
+
+function registerRefusedReplay(test: RemovalTest) {
+	test("replaying the original grant after a revocation is refused instead of reporting active access", async ({
+		fixture: f,
+	}) => {
+		const c = await revokedMember(f);
+		await expect(f.store.grantScopeMembership(c.original)).rejects.toMatchObject(REFUSED);
+		// A different request under the same effect ID is still reported as a conflict.
+		await expect(f.store.grantScopeMembership({ ...c.original, role: "member" })).rejects.toThrow(
+			"scope_membership_effect_conflict",
+		);
+		expect(await c.records()).toEqual(c.revoked);
+	});
+}
+
+function registerUnaffectedGrants(test: RemovalTest) {
+	test("a revocation leaves first grants open to another device and in another Space", async ({
+		fixture: f,
+	}) => {
+		const c = await revokedMember(f);
+		const peer = await target(f, "peer");
+		await enroll(f, peer);
+		const otherSpace = `${f.prefix}-other-space`;
+		await f.store.createScope({
+			scopeId: otherSpace,
+			label: "Other",
+			groupId: c.device.groupId,
+		});
+		const grants = [
+			{ ...c.request("peer-grant"), deviceId: peer.deviceId },
+			{ ...c.request("other-space-grant"), scopeId: otherSpace },
+		];
+		for (const grant of grants) {
+			expect(await f.store.grantScopeMembership(grant)).toMatchObject({ status: "active" });
+		}
+		expect((await c.records()).memberships).toMatchObject([
+			{ device_id: c.device.deviceId, status: "revoked" },
+			{ device_id: peer.deviceId, status: "active" },
+		]);
+	});
+
+	test("an active member still takes role changes and later epochs, and replays its first grant", async ({
+		fixture: f,
+	}) => {
+		const c = await activeMember(f);
+		const update = (effect: string, role: string, epoch?: number) =>
+			f.store.grantScopeMembership({ ...c.request(effect, epoch), role });
+		expect(await update("lower-role", "member")).toMatchObject({
+			role: "member",
+			status: "active",
+			membership_epoch: 1,
+		});
+		expect(await update("later-epoch", "admin", 5)).toMatchObject({
+			role: "admin",
+			status: "active",
+			membership_epoch: 5,
+		});
+		await expect(update("earlier-epoch", "admin", 4)).rejects.toThrow(
+			"membershipEpoch must not move backwards",
+		);
+		expect(await f.store.grantScopeMembership(c.original)).toEqual(c.granted);
+	});
+}
+
+/**
+ * D1 reads first and writes in a later batch, so another request can commit in
+ * between. SQLite reads and writes in one immediate transaction.
+ */
+export function registerMembershipRevocationRaces(test: RemovalTest) {
+	for (const change of ["revocation", "device removal"] as const) {
+		test(`a ${change} that commits after the grant read its active row wins`, async ({
+			fixture: f,
+		}) => {
+			const c = await activeMember(f);
+			let committed: Awaited<ReturnType<typeof c.records>> | undefined;
+			const store = f.interleave(["INSERT INTO coordinator_scope_memberships"], async () => {
+				if (change === "revocation") await f.store.revokeScopeMembership(c.request("revoke"));
+				else await f.store.removeDevice(c.device.groupId, c.device.deviceId);
+				committed = await c.records();
+			});
+			await expect(store.grantScopeMembership(c.request("overlapping", 50))).rejects.toMatchObject(
+				REFUSED,
+			);
+			expect(committed?.memberships).toMatchObject([{ status: "revoked", membership_epoch: 2 }]);
+			expect(await c.records()).toEqual(committed);
+		});
+	}
+
+	test("an update to a later epoch that commits after the grant read its row is not overwritten", async ({
+		fixture: f,
+	}) => {
+		const c = await activeMember(f);
+		let committed: Awaited<ReturnType<typeof c.records>> | undefined;
+		const store = f.interleave(["INSERT INTO coordinator_scope_memberships"], async () => {
+			await f.store.grantScopeMembership(c.request("later", 60));
+			committed = await c.records();
+		});
+		await expect(store.grantScopeMembership(c.request("overlapping", 50))).rejects.toThrow(
+			"scope membership grant was not applied.",
+		);
+		expect(committed?.memberships).toMatchObject([{ status: "active", membership_epoch: 60 }]);
+		expect(await c.records()).toEqual(committed);
+	});
+
+	test("a duplicate grant is refused when the first copy was granted and revoked before its batch", async ({
+		fixture: f,
+	}) => {
+		const c = await activeMember(f);
+		const peer = await target(f, "peer");
+		await enroll(f, peer);
+		const grant = { ...c.request("peer-grant"), deviceId: peer.deviceId };
+		let committed: Awaited<ReturnType<typeof c.records>> | undefined;
+		const store = f.interleave(["INSERT INTO coordinator_scope_memberships"], async () => {
+			await f.store.grantScopeMembership(grant);
+			await f.store.revokeScopeMembership({ ...grant, effectId: `${f.prefix}-peer-revoke` });
+			committed = await c.records();
+		});
+		await expect(store.grantScopeMembership(grant)).rejects.toMatchObject(REFUSED);
+		expect(committed?.receipts).toHaveLength(3);
+		expect(await c.records()).toEqual(committed);
+	});
+}
