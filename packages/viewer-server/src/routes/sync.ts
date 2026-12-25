@@ -4523,7 +4523,8 @@ function filterOpsForPeer(
 	localDeviceId: string | null,
 	ops: ReplicationOp[],
 	options: {
-		applyScopeFilter?: boolean;
+		/** The peer sent these ops. Apply decides their Spaces, not the outbound scope filter. */
+		received?: boolean;
 		supportsReassignScope?: boolean;
 		legacySourceCutoff?: LegacySourceCutoffSelection;
 	} = {},
@@ -4536,7 +4537,8 @@ function filterOpsForPeer(
 	let cursorBeforeHold: string | null | undefined;
 	const [allowed, , skipped] = filterReplicationOpsForSyncWithStatus(store.db, ops, peerDeviceId, {
 		localDeviceId,
-		applyScopeFilter: options.applyScopeFilter,
+		applyScopeFilter: options.received ? false : undefined,
+		received: options.received,
 		supportsReassignScope: options.supportsReassignScope,
 		legacySourceCutoff: options.legacySourceCutoff,
 		onProjectMoveHeld: (_op, before) => {
@@ -6559,7 +6561,7 @@ export function syncProtocolRoutes(getStore: StoreFactory, opts: SyncProtocolRou
 		}
 		// Preserve legacy visibility/project filtering without the outbound scope gate.
 		const filtered = filterOpsForPeer(store, peerDeviceId, localDeviceId, normalizedOps, {
-			applyScopeFilter: false,
+			received: true,
 			supportsReassignScope: peerFeatures.includes("reassign_scope"),
 		});
 		return finishProtocolPush(c, store, {

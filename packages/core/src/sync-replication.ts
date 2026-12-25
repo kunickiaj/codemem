@@ -3030,6 +3030,8 @@ export interface FilterReplicationSkipped {
 export interface FilterReplicationOpsForSyncOptions {
 	localDeviceId?: string | null;
 	applyScopeFilter?: boolean;
+	/** The peer sent these ops. Its deletion of a memory it created passes the Project filter. */
+	received?: boolean;
 	supportsReassignScope?: boolean;
 	onProjectMoveHeld?: (op: ReplicationOp, cursorBefore: string | null) => void;
 	/** Internal opt-in. Passing no selection preserves the ordinary outbound decision. */
@@ -3855,9 +3857,9 @@ function contentFreeDeleteRefusal(
 	db: Database,
 	op: ReplicationOp,
 	peerDeviceId: string | null,
-	applyScopeFilter: boolean,
+	options: { applyScopeFilter: boolean; received?: boolean },
 ): Parameters<typeof addSkipped>[2] | null {
-	const rejection = existingDeleteRejection(db, op, peerDeviceId, { applyScopeFilter });
+	const rejection = existingDeleteRejection(db, op, peerDeviceId, options);
 	if (rejection) return rejection;
 	if (
 		replicationOpRequiresPersonalScopeAuthorization(op, null) &&
@@ -3871,7 +3873,7 @@ function existingDeleteRejection(
 	db: Database,
 	op: ReplicationOp,
 	peerDeviceId: string | null,
-	options: { applyScopeFilter: boolean },
+	options: { applyScopeFilter: boolean; received?: boolean },
 ): Parameters<typeof addSkipped>[2] | null {
 	const existing = existingMemoryFilterContext(db, op.entity_id);
 	if (!existing) return null;
@@ -3891,9 +3893,19 @@ function existingDeleteRejection(
 					: null,
 		};
 	}
+	if (options.received && createdByPeer(db, op.entity_id, peerDeviceId)) return null;
 	if (!syncProjectAllowed(db, existing.project, peerDeviceId))
 		return { reason: "project_filter", project: existing.project };
 	return null;
+}
+
+/**
+ * Whether the peer provably created the memory. A stored copy's origin is no proof, since sync can
+ * change it. This evidence can't change, so the answer still holds when the deletion is applied.
+ */
+function createdByPeer(db: Database, importKey: string, peerDeviceId: string | null): boolean {
+	const peer = cleanText(peerDeviceId);
+	return peer !== null && verifiedMemoryCreator(db, importKey) === peer;
 }
 
 /**
@@ -4027,7 +4039,7 @@ export function filterReplicationOpsForSyncWithStatus(
 			}
 			outbound = decision.op;
 			if (op.op_type === "delete" && payload == null) {
-				const refusal = contentFreeDeleteRefusal(db, op, peerDeviceId, applyScopeFilter);
+				const refusal = contentFreeDeleteRefusal(db, op, peerDeviceId, options);
 				if (refusal) addSkipped(skipped, op, refusal);
 				else allowed.push(op);
 				nextCursor = computeCursor(op.created_at, op.op_id);
@@ -4057,7 +4069,7 @@ function effectiveOutboundFilterOptions(db: Database, input: FilterReplicationOp
 	const legacySourceCutoff = applyScopeFilter
 		? durableLegacyCutoff(db, input.legacySourceCutoff)
 		: undefined;
-	return { applyScopeFilter, options: { ...input, legacySourceCutoff } };
+	return { applyScopeFilter, options: { ...input, applyScopeFilter, legacySourceCutoff } };
 }
 
 function windowContentDecision(
