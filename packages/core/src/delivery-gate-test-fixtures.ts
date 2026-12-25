@@ -12,6 +12,7 @@ import {
 	recordTestLocalIdentity,
 	refreshTestScopeRows,
 } from "./scope-membership-cache-test-fixtures.js";
+import { prepareScopeServingStore } from "./scope-serving-proof-store.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { initTestSchema } from "./test-utils.js";
 
@@ -32,6 +33,8 @@ export const GATE_KEY = CANONICAL_PUBLIC_KEY;
 export const GATE_PEER_FINGERPRINT = fingerprintPublicKey(GATE_KEY);
 /** When the store's membership cache and proofs were last confirmed. */
 export const GATE_CONFIRMED_AT = cacheTime;
+
+const SERVING_GENERATION = "ddc460b1-6dd8-4489-ab5c-799c2319af62";
 
 /** A valid key that no retained proof in the store names. */
 export function unprovenKey(): string {
@@ -74,9 +77,11 @@ function insertSpace(db: CoreDatabase): void {
 
 /**
  * A store where this device and its paired peer are both current, proven members
- * of one coordinator Space, confirmed at `GATE_CONFIRMED_AT`.
+ * of one coordinator Space, confirmed at `GATE_CONFIRMED_AT`. A `transitioned` store's
+ * group moved to per-Project serving first, so its transfers also need an open window,
+ * which the confirmation opens.
  */
-export async function gateStore(): Promise<CoreDatabase> {
+export async function gateStore({ transitioned = false } = {}): Promise<CoreDatabase> {
 	const db = new Database(":memory:");
 	initTestSchema(db);
 	recordTestLocalIdentity(db, GATE_LOCAL, GATE_KEY);
@@ -85,6 +90,8 @@ export async function gateStore(): Promise<CoreDatabase> {
 		 VALUES (?, ?, ?, ?)`,
 	).run(GATE_PEER, GATE_KEY, GATE_PEER_FINGERPRINT, GATE_CONFIRMED_AT);
 	insertSpace(db);
+	if (transitioned)
+		prepareScopeServingStore(db, { ...GATE_AUTHORITY, generation: SERVING_GENERATION }, []);
 	await refreshTestScopeRows(db);
 	return db;
 }
@@ -150,10 +157,12 @@ const GATE_STATES = namedStates({
 				.run(GATE_SPACE, deviceId),
 	},
 	"a member at an older epoch than the Space": {
-		arrange: (db) =>
+		arrange: (db, deviceId) =>
 			db
-				.prepare("UPDATE replication_scopes SET membership_epoch = 4 WHERE scope_id = ?")
-				.run(GATE_SPACE),
+				.prepare(
+					"UPDATE scope_memberships SET membership_epoch = 2 WHERE scope_id = ? AND device_id = ?",
+				)
+				.run(GATE_SPACE, deviceId),
 	},
 	"a member of an archived Space": { arrange: (db) => setSpace(db, "status", "archived") },
 	"a member of a Space this device has no record of": {
@@ -195,9 +204,42 @@ export const GATE_STATE_NAMES = Object.keys(GATE_STATES) as GateStateName[];
 export async function gateStoreIn(
 	name: GateStateName,
 	deviceId: string = GATE_PEER,
+	options: { transitioned?: boolean } = {},
 ): Promise<{ db: CoreDatabase; key: string }> {
-	const db = await gateStore();
+	const db = await gateStore(options);
 	const state = GATE_STATES[name];
 	state.arrange?.(db, deviceId);
 	return { db, key: state.key ?? GATE_KEY };
+}
+
+/**
+ * Records a device's key where sync passes read it: the pairing's pin for the peer, or
+ * this device's own identity. An empty key leaves the row naming no key at all.
+ */
+export function storeGateKey(db: CoreDatabase, deviceId: string, key: string): void {
+	const fingerprint = key ? fingerprintPublicKey(key) : "";
+	db.prepare(
+		"UPDATE sync_peers SET public_key = ?, pinned_fingerprint = ? WHERE peer_device_id = ?",
+	).run(key, fingerprint, deviceId);
+	db.prepare("UPDATE sync_device SET public_key = ?, fingerprint = ? WHERE device_id = ?").run(
+		key,
+		fingerprint,
+		deviceId,
+	);
+}
+
+/** Stores one shared memory this device wrote for the `garden` Project in the Space. */
+export function insertOwnGateMemory(db: CoreDatabase): number {
+	const session = db
+		.prepare("INSERT INTO sessions(started_at, project, tool_version) VALUES (?, 'garden', 'test')")
+		.run(GATE_CONFIRMED_AT).lastInsertRowid;
+	return Number(
+		db
+			.prepare(
+				`INSERT INTO memory_items(session_id, kind, title, body_text, project, scope_id, visibility,
+					origin_device_id, import_key, active, rev, metadata_json, created_at, updated_at)
+				 VALUES (?, 'discovery', 'Note', 'Body', 'garden', ?, 'shared', ?, 'gate-own', 1, 1, '{}', ?, ?)`,
+			)
+			.run(session, GATE_SPACE, GATE_LOCAL, GATE_CONFIRMED_AT, GATE_CONFIRMED_AT).lastInsertRowid,
+	);
 }
