@@ -1,5 +1,5 @@
 /* ADR 0009 Decision 2: `codemem coordinator project` previews, confirms and writes records. */
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -321,6 +321,40 @@ describe("confirming who the preview said would receive the Project", () => {
 		await run("delete", "garden");
 		expect(mocks.confirm).toHaveBeenCalledTimes(1);
 		expect(await records()).toEqual([]);
+	});
+});
+
+describe("losing the local database at the prompt", () => {
+	/** Answers yes to the prompt, after making the local database impossible to open. */
+	function loseDatabaseAtPrompt(): void {
+		mocks.confirm.mockImplementation(async () => {
+			rmSync(dbPath, { force: true });
+			mkdirSync(dbPath);
+			return true;
+		});
+	}
+
+	it("deletes the record when the local database is lost at the prompt", async () => {
+		await run("set", "garden", "space-b", "--yes");
+		setTty(true);
+		loseDatabaseAtPrompt();
+
+		await run("delete", "garden");
+
+		expect(await records()).toEqual([]);
+		expect(mocks.log.error).not.toHaveBeenCalled();
+		expect(process.exitCode).toBeUndefined();
+	});
+
+	it("writes no record when the local database is lost at the prompt of a set", async () => {
+		setTty(true);
+		loseDatabaseAtPrompt();
+
+		await run("set", "garden", "space-b");
+
+		expect(writes()).toEqual([]);
+		expect(mocks.log.error).toHaveBeenCalled();
+		expect(process.exitCode).toBe(1);
 	});
 });
 
