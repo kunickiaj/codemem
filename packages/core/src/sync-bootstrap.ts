@@ -30,8 +30,20 @@ import {
 	type LegacySourceReceiptPair,
 	requireLegacySourceReceipt,
 } from "./legacy-source-receipt.js";
-import { recordForeignCopyChange } from "./memory-copy-provenance.js";
+import {
+	copyRemovedHere,
+	endCopyRemovedHere,
+	recordForeignCopyChange,
+} from "./memory-copy-provenance.js";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
+import {
+	allAreCreator,
+	namedPlacementId,
+	type StoredPlacement,
+	storedPlacementId,
+	storedPlacements,
+	storePlacementId,
+} from "./memory-placement.js";
 import { retirementAllowsSnapshot } from "./memory-retirement-snapshot-guard.js";
 import { memorySourceNamespace } from "./memory-source-identity.js";
 import {
@@ -583,6 +595,7 @@ function shouldReplaceExistingSnapshotRows(
 interface SnapshotInsertResult {
 	applied: boolean;
 	embeddable: boolean;
+	memoryId?: number;
 	deletion?: Omit<Parameters<typeof retainSnapshotMoveDelete>[1], "peer">;
 }
 
@@ -612,14 +625,14 @@ function insertSnapshotItem(
 	const scopeId = snapshotPayloadScopeId(payload, bootstrapScopeId);
 	const project =
 		typeof payload.project === "string" && payload.project.trim() ? payload.project.trim() : null;
-	const sessionId = ensureSessionForBootstrap(d, new Date().toISOString(), project);
 
 	const isDeleted = item.op_type === "delete";
 	const { metadata, deletion } = acceptedSnapshotEvidence(db, item, scopeId, payload);
 
-	d.insert(schema.memoryItems)
+	const { lastInsertRowid } = d
+		.insert(schema.memoryItems)
 		.values({
-			session_id: sessionId,
+			session_id: ensureSessionForBootstrap(d, new Date().toISOString(), project),
 			kind: typeof payload.kind === "string" ? payload.kind : "discovery",
 			title: typeof payload.title === "string" ? payload.title : "",
 			subtitle: typeof payload.subtitle === "string" ? payload.subtitle : null,
@@ -661,7 +674,7 @@ function insertSnapshotItem(
 		.run();
 
 	const embeddable = !isDeleted && isEmbeddableSnapshotPayload(payload);
-	return { applied: true, embeddable, deletion };
+	return { applied: true, embeddable, memoryId: Number(lastInsertRowid), deletion };
 }
 
 interface SnapshotTarget {
@@ -676,6 +689,8 @@ interface SnapshotTarget {
 	moves: ReturnType<typeof projectMovePairs>;
 	legacyMoves: CrossScopeSnapshotContext;
 	omittedMoveOrigins: CrossScopeSnapshotContext;
+	/** Placements of the copies the items can replace, read before any copy is removed. */
+	placements: Map<string, StoredPlacement>;
 	/** Copies that a merge marked deleted where they are, with the time each now has. */
 	deactivated: Array<{ id: number; updatedAt: string }>;
 }
@@ -700,6 +715,7 @@ function snapshotTarget(
 		moves: projectMovePairs(db),
 		legacyMoves: crossScopeSnapshotContext(db, peerDeviceId),
 		omittedMoveOrigins: crossScopeSnapshotContext(db, peerDeviceId, "one-way"),
+		placements: new Map(),
 		deactivated: [],
 	};
 }
@@ -802,6 +818,11 @@ function snapshotItemsForApply(target: SnapshotTarget, items: SyncMemorySnapshot
 		retirementSnapshotItems(target.db, items, target.scopeId),
 		target.scopeId,
 	);
+	target.placements = storedPlacements(
+		target.db,
+		target.scopeId,
+		eligible.map(({ entity_id }) => entity_id),
+	);
 	const receiptKeys: string[] = [];
 	if (target.legacySourceScopes?.size) {
 		for (const item of eligible) {
@@ -809,6 +830,61 @@ function snapshotItemsForApply(target: SnapshotTarget, items: SyncMemorySnapshot
 		}
 	}
 	return { eligible, receiptKeys };
+}
+
+/** The creator's own version of a memory, sent by the creator. Only that sets a placement. */
+function isCreatorsVersion(target: SnapshotTarget, item: SyncMemorySnapshotItem): boolean {
+	const devices = [target.peerDeviceId, item.clock_device_id];
+	return item.op_type === "upsert" && allAreCreator(target.db, item.entity_id, devices);
+}
+
+const itemPlacementId = (item: SyncMemorySnapshotItem) =>
+	namedPlacementId(parseSnapshotPayload(item));
+
+/**
+ * Refuses a snapshot that can't tell which copy keeps a placement. A snapshot removes stored rows
+ * and adds new ones, and a new row takes over the placement of the one it replaces. That is clear
+ * only between one stored copy and one item. Without a placement ID there is nothing to confuse.
+ */
+function refusesUnclearPlacement(
+	target: SnapshotTarget,
+	items: SyncMemorySnapshotItem[],
+	repeatedItems: ReadonlySet<string>,
+): boolean {
+	const unclear = items.some((item) => {
+		const stored = target.placements.get(item.entity_id);
+		if ((stored?.copies ?? 0) < 2 && !repeatedItems.has(item.entity_id)) return false;
+		if (stored?.placementId) return true;
+		return itemPlacementId(item) !== null && isCreatorsVersion(target, item);
+	});
+	if (unclear) target.result.error = "copy_placement_unclear";
+	return unclear;
+}
+
+/** The memories that a snapshot names more than once. */
+function repeatedKeys(items: SyncMemorySnapshotItem[]): Set<string> {
+	const seen = new Set<string>();
+	const repeated = new Set<string>();
+	for (const { entity_id: key } of items) (seen.has(key) ? repeated : seen).add(key);
+	return repeated;
+}
+
+/** Gives a new row the placement that its creator names, or else that of the row it replaced. */
+function settleSnapshotPlacement(
+	target: SnapshotTarget,
+	item: SyncMemorySnapshotItem,
+	memoryId: number,
+): void {
+	const { db, placements } = target;
+	const replaced = placements.get(item.entity_id);
+	const named = itemPlacementId(item);
+	if (!replaced && !named) return;
+	const removed = replaced && storedPlacementId(db, replaced.memoryId) === null;
+	const inherited = removed ? replaced.placementId : null;
+	const placementId = isCreatorsVersion(target, item) ? named : inherited;
+	if (placementId) storePlacementId(db, memoryId, placementId);
+	// A merge can replace this row in turn with a later item.
+	placements.set(item.entity_id, { copies: 1, memoryId, placementId });
 }
 
 /**
@@ -889,6 +965,9 @@ function addSnapshotItem(
 			peer: target.peerDeviceId,
 		});
 	}
+	// A placement is a stay in the snapshot's Space, and a boundary move can file the row in another.
+	if (inserted.memoryId && scopeId === target.scopeId)
+		settleSnapshotPlacement(target, item, inserted.memoryId);
 	recordForeignMemoryRevision(target.db, item.entity_id, "bootstrap");
 	target.result.applied++;
 	recordSnapshotReceipt(target.db, target.peerDeviceId, item, target.scopeId);
@@ -930,7 +1009,7 @@ function deletesCopyInPlace(target: SnapshotTarget, item: SyncMemorySnapshotItem
 	return snapshotDeletionEvidence(target.db, item, target.scopeId, payload).kind !== "retracted";
 }
 
-/** Marks the stored copy deleted at the item's revision. Its row and text stay. */
+/** Marks the stored copy deleted at the item's revision. Its row, text and placement stay. */
 function deactivateSnapshotCopy(
 	target: SnapshotTarget,
 	item: SyncMemorySnapshotItem,
@@ -938,6 +1017,8 @@ function deactivateSnapshotCopy(
 ): void {
 	const { db, d, scopeId, peerDeviceId } = target;
 	requireSnapshotCopyWrites(target, [id]);
+	// From here on the other device's deletion is why the copy is inactive.
+	if (copyRemovedHere(db, id)) endCopyRemovedHere(db, id);
 	const accepted = acceptedSnapshotEvidence(db, item, scopeId, parseSnapshotPayload(item) ?? {});
 	const metadata = { ...fromJson(metadata_json), clock_device_id: item.clock_device_id };
 	if (accepted.deletion) markProjectMoveDeletion(metadata, accepted.deletion.clock);
@@ -1313,6 +1394,7 @@ export function applyBootstrapSnapshot(
 			options,
 		);
 		const { eligible, receiptKeys } = snapshotItemsForApply(target, items);
+		if (refusesUnclearPlacement(target, eligible, repeatedKeys(eligible))) return;
 		const held = legacyHeldKeys(target);
 		if (bootstrapScopeId) {
 			// The move planner needs the existing destination clock even when the pair
@@ -1467,6 +1549,8 @@ export function mergeBootstrapSnapshot(
 			options,
 		);
 		const { eligible } = snapshotItemsForApply(target, items);
+		// A merge puts items in one at a time, so a repeated item replaces the one before it.
+		if (refusesUnclearPlacement(target, eligible, new Set())) return;
 		for (const item of eligible) {
 			if (!parseSnapshotPayload(item)) continue;
 			const moved = applyRedirectedSnapshotItem(target, item);

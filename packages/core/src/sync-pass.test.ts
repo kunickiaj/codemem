@@ -3228,7 +3228,7 @@ describe("syncOnce auto-bootstrap", () => {
 					`INSERT INTO memory_items(
 						session_id, kind, title, body_text, import_key, visibility,
 						origin_device_id, scope_id, created_at, updated_at
-					 ) VALUES (?, 'discovery', 'leaked', 'remote local-only memory', ?, 'shared', ?, NULL, ?, ?)`,
+					 ) VALUES (?, 'discovery', 'leaked', 'remote local-only memory', ?, 'private', ?, NULL, ?, ?)`,
 				)
 				.run(
 					sessionId,

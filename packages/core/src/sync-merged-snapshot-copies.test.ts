@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { backfillTagsText } from "./maintenance/backfill-tags.js";
 import { scanSecretsRetroactive } from "./maintenance/scan-secrets.js";
 import { getMaintenanceJob } from "./maintenance-jobs.js";
+import { copyRemovedHere, recordCopyRemovedHere, storedCopyId } from "./memory-copy-provenance.js";
+import { storedPlacementId, storePlacementId } from "./memory-placement.js";
 import { writeMemoryRevision } from "./memory-revision-writes.js";
 import {
 	deliver,
@@ -39,6 +41,7 @@ vi.mock("./project.js", async (importOriginal) => ({
 }));
 vi.mock("./vectors.js", () => ({ storeVectors: vi.fn(async () => {}) }));
 
+const PLACEMENT = "00000000-0000-4000-8000-000000000001";
 const HOUR = 60 * 60_000;
 let devices: SamePersonDevices;
 
@@ -58,11 +61,6 @@ const rows = ({ db }: MemoryStore) =>
 			origin_device_id, json_extract(metadata_json, '$.clock_device_id') AS writer
 			FROM memory_items ORDER BY id`)
 		.all() as Array<Record<string, unknown> & { id: number }>;
-const storedCopyId = (db: MemoryStore["db"], memoryId: number) =>
-	(db
-		.prepare("SELECT copy_id FROM memory_copy_identities WHERE memory_id = ?")
-		.pluck()
-		.get(memoryId) as string | undefined) ?? null;
 const storedTags = ({ db }: MemoryStore) =>
 	db.prepare("SELECT tags_text FROM memory_items").pluck().all();
 const receipts = ({ db }: MemoryStore) =>
@@ -97,6 +95,7 @@ describe("a deletion in a merged snapshot", () => {
 	withHolder();
 
 	it("leaves the stored row in place, inactive, when the device that deleted it sends it", () => {
+		storePlacementId(holder.db, heldId, PLACEMENT);
 		const [held] = rows(holder);
 		const copyId = storedCopyId(holder.db, heldId);
 		forgetOnSecond();
@@ -116,6 +115,7 @@ describe("a deletion in a merged snapshot", () => {
 		]);
 		expect(held).toMatchObject({ id: heldId, body_text: SHARED_TEXT });
 		expect(storedCopyId(holder.db, heldId)).toBe(copyId);
+		expect(storedPlacementId(holder.db, heldId)).toBe(PLACEMENT);
 		expect(receipts(holder)).toBe(1);
 		expect(holder.search("oldtool")).toEqual([]);
 	});
@@ -229,6 +229,20 @@ describe("what a merged deletion records", () => {
 			stored(`SELECT json_extract(metadata_json, '$.project_move_delete_clock') FROM memory_items`),
 		).toEqual([clock]);
 		expect(stored("SELECT person_delete_clock FROM memory_tombstones")).toEqual([clock]);
+	});
+
+	it("takes the place of an earlier removal from this device only", () => {
+		const { db } = holder;
+		db.prepare(`UPDATE memory_items SET active = 0, deleted_at = updated_at, rev = 2,
+			updated_at = '2020-01-01T00:00:00.000Z'`).run();
+		db.transaction(() => recordCopyRemovedHere(db, heldId))();
+		expect(copyRemovedHere(db, heldId)).toBe(true);
+		forgetOnSecond();
+
+		expect(mergeSnapshot(devices.second, holder)).toMatchObject({ applied: 1, deleted: 0 });
+
+		// Such a removal is never sent, and the deletion is.
+		expect(copyRemovedHere(db, heldId)).toBe(false);
 	});
 
 	it("counts as another device's change to a copy created here, also after a backfill", () => {

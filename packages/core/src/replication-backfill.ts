@@ -33,6 +33,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { Statement } from "better-sqlite3";
 import type { Database } from "./db.js";
 import { isTransientSqliteBusy } from "./maintenance-jobs.js";
+import { removedHereSql } from "./memory-copy-provenance.js";
 import {
 	PeriodicRetentionRunner,
 	type PeriodicRetentionRunnerOptions,
@@ -69,7 +70,7 @@ const IDLE_SAVE_INTERVAL_MS = 5 * 60_000;
 
 type MemoryItemRow = typeof schema.memoryItems.$inferSelect;
 /** The columns that decide whether a memory needs a key or an op. */
-type SyncStateColumns = Pick<MemoryItemRow, "import_key" | "rev" | "active" | "deleted_at">;
+type SyncStateColumns = Pick<MemoryItemRow, "id" | "import_key" | "rev" | "active" | "deleted_at">;
 
 export interface ReplicationBackfillSliceOptions {
 	maxRuntimeMs?: number;
@@ -111,15 +112,20 @@ interface SliceContext {
 	dryRun: boolean;
 	selectMemory: Statement<[number]>;
 	selectOp: Statement<[string | null, string, number]>;
+	selectRemovedHere: Statement<[number]>;
 }
 
 function hasOp(context: SliceContext, row: SyncStateColumns, opType: string): boolean {
 	return context.selectOp.get(row.import_key, opType, Number(row.rev ?? 0)) !== undefined;
 }
 
-/** The op a row's current state calls for, matching `backfillReplicationOps`. */
-function expectedOpType(row: SyncStateColumns): "delete" | "upsert" | null {
-	if (row.deleted_at != null || row.active === 0) return "delete";
+/**
+ * The op a row's current state calls for, matching `backfillReplicationOps`. A copy removed
+ * from this device only calls for none.
+ */
+function expectedOpType(context: SliceContext, row: SyncStateColumns): "delete" | "upsert" | null {
+	if (row.deleted_at != null || row.active === 0)
+		return context.selectRemovedHere.get(row.id) ? null : "delete";
 	if (row.active === 1) return "upsert";
 	return null;
 }
@@ -130,7 +136,7 @@ function hasLegacyImportKey(importKey: string | null): boolean {
 }
 
 function needsOp(context: SliceContext, row: SyncStateColumns): boolean {
-	const opType = expectedOpType(row);
+	const opType = expectedOpType(context, row);
 	return opType !== null && !hasOp(context, row, opType);
 }
 
@@ -154,7 +160,7 @@ function prepareMemory(context: SliceContext, memoryId: number): { keyBlocked: b
 		}
 	}
 
-	const opType = expectedOpType(row);
+	const opType = expectedOpType(context, row);
 	if (!opType || hasOp(context, row, opType)) return { keyBlocked };
 	if (insertBackfillReplicationOp(db, row, localDeviceId, context.nowIso)) result.opsCreated += 1;
 	return { keyBlocked };
@@ -209,7 +215,7 @@ function checkChangedRows(context: SliceContext): ScanOutcome {
 		 ORDER BY updated_at, id LIMIT ?`,
 	);
 	const syncState = db.prepare(
-		"SELECT import_key, rev, active, deleted_at FROM memory_items WHERE id = ?",
+		"SELECT id, import_key, rev, active, deleted_at FROM memory_items WHERE id = ?",
 	);
 	while (true) {
 		const ceiling = state.checkedThroughId;
@@ -362,6 +368,10 @@ function sliceContext(
 			`SELECT 1 FROM replication_ops
 			 WHERE entity_type = 'memory_item' AND entity_id = ? AND op_type = ? AND clock_rev = ?
 			 LIMIT 1`,
+		),
+		selectRemovedHere: db.prepare(
+			`SELECT 1 FROM memory_items AS memory
+			 WHERE memory.id = ? AND ${removedHereSql(db, "memory")}`,
 		),
 	};
 }

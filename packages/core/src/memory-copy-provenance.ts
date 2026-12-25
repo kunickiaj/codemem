@@ -59,13 +59,21 @@ export function ensureMemoryCopyProvenanceSchema(db: Database): void {
 			BEGIN DELETE FROM replication_op_copies WHERE op_id = OLD.op_id; END;`);
 }
 
+/** The stored copy's identity, or null when it has none yet. Reads only. */
+export function storedCopyId(db: Database, memoryId: number): string | null {
+	if (!tableExists(db, "memory_copy_identities")) return null;
+	return (
+		(db
+			.prepare("SELECT copy_id FROM memory_copy_identities WHERE memory_id = ?")
+			.pluck()
+			.get(memoryId) as string | undefined) ?? null
+	);
+}
+
 /** The stored copy's identity, given to it now if it has none yet. */
 export function memoryCopyId(db: Database, memoryId: number): string {
 	ensureMemoryCopyProvenanceSchema(db);
-	const existing = db
-		.prepare("SELECT copy_id FROM memory_copy_identities WHERE memory_id = ?")
-		.pluck()
-		.get(memoryId) as string | undefined;
+	const existing = storedCopyId(db, memoryId);
 	if (existing) return existing;
 	const copyId = randomUUID();
 	const result = db
@@ -113,6 +121,81 @@ export function opCopyId(db: Database, opId: string): string | null {
 		(db.prepare("SELECT copy_id FROM replication_op_copies WHERE op_id = ?").pluck().get(opId) as
 			| string
 			| undefined) ?? null
+	);
+}
+
+/**
+ * Starts the name, in place of an op ID, under which `replication_op_copies` holds a copy that
+ * was removed from this device only. The copy ID and revision follow. No op ever has the name,
+ * so nothing sends or prunes it, and no metadata from a peer or an import can claim it.
+ */
+const REMOVED_HERE = "removed-here:";
+/** Sorts right after every such name. */
+const REMOVED_HERE_END = "removed-here;";
+
+/**
+ * Records that this copy, at its current revision, was removed from this device only, so sync
+ * never writes the delete op an inactive memory otherwise gets. Call it in the transaction that
+ * makes the copy inactive. A later revision from the memory's author isn't covered.
+ */
+export function recordCopyRemovedHere(db: Database, memoryId: number): void {
+	if (!db.inTransaction) throw new Error("memory_source_transaction_required");
+	const copyId = memoryCopyId(db, memoryId);
+	const result = db
+		.prepare(
+			`INSERT OR IGNORE INTO replication_op_copies(op_id, copy_id)
+			 SELECT '${REMOVED_HERE}' || ? || ':' || COALESCE(rev, 0), ? FROM memory_items WHERE id = ?`,
+		)
+		.run(copyId, copyId, memoryId);
+	accountCaptureWrite(db, result);
+}
+
+/**
+ * Ends that record, because a write from the memory's author now decides whether the copy is
+ * active. Call it in the transaction of that write, before the write. The write can keep the
+ * revision and even the clock, so nothing in the row would show later that the record is over.
+ */
+export function endCopyRemovedHere(db: Database, memoryId: number): void {
+	db.prepare(
+		`DELETE FROM replication_op_copies WHERE op_id = (
+			SELECT '${REMOVED_HERE}' || copy.copy_id || ':' || COALESCE(memory.rev, 0)
+			FROM memory_items AS memory JOIN memory_copy_identities AS copy ON copy.memory_id = memory.id
+			WHERE memory.id = ?)`,
+	).run(memoryId);
+}
+
+/**
+ * SQL for the IDs of every copy that has such a record, current or not. It starts from the
+ * records, so it reads no other inactive memory.
+ */
+export function removedHereIdsSql(db: Database): string {
+	if (!tableExists(db, "memory_copy_identities") || !tableExists(db, "replication_op_copies"))
+		return "SELECT NULL WHERE 0";
+	return `SELECT copy.memory_id FROM replication_op_copies AS removal
+		CROSS JOIN memory_copy_identities AS copy ON copy.copy_id = removal.copy_id
+		WHERE removal.op_id >= '${REMOVED_HERE}' AND removal.op_id < '${REMOVED_HERE_END}'`;
+}
+
+/** SQL for whether the `memory_items` row under this alias is inactive because of such a removal. */
+export function removedHereSql(db: Database, memory: string): string {
+	if (!tableExists(db, "memory_copy_identities") || !tableExists(db, "replication_op_copies"))
+		return "0";
+	return `((${memory}.active = 0 OR ${memory}.deleted_at IS NOT NULL) AND EXISTS (
+		SELECT 1 FROM memory_copy_identities AS copy
+		JOIN replication_op_copies AS removal
+			ON removal.op_id = '${REMOVED_HERE}' || copy.copy_id || ':' || COALESCE(${memory}.rev, 0)
+		WHERE copy.memory_id = ${memory}.id AND removal.copy_id = copy.copy_id))`;
+}
+
+/** Whether this stored copy was removed from this device only, and hasn't changed since. */
+export function copyRemovedHere(db: Database, memoryId: number): boolean {
+	return (
+		db
+			.prepare(
+				`SELECT 1 FROM memory_items AS memory
+				 WHERE memory.id = ? AND ${removedHereSql(db, "memory")}`,
+			)
+			.get(memoryId) !== undefined
 	);
 }
 

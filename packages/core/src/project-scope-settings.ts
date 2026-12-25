@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { type Database, fromJson, toJson } from "./db.js";
 import { claimLocalOrigin } from "./local-origin-claim.js";
+import { withNewPlacement } from "./memory-placement.js";
 import { repositoryIdentityFromMetadata } from "./project.js";
 import {
 	ProjectChangeUnavailableError,
@@ -1176,6 +1177,8 @@ function sourceOwnedMemoryScopeQuery(deviceId: string) {
  * A memory written before this device had a sync identity is claimed first, so both ops carry
  * this device's ID. Recipients that stored "local" would refuse this device's later cleanup of
  * the copy, and it would survive a revoke. Call it inside the write transaction.
+ *
+ * The cleanup names the placement the move ends (memory-placement.ts).
  */
 export function recordOwnMemoryScopeMove(
 	db: Database,
@@ -1191,13 +1194,16 @@ export function recordOwnMemoryScopeMove(
 	const oldRev = Number(row.rev ?? 0);
 	const tombstoneRev = oldRev + 1;
 	const upsertRev = oldRev + 2;
-	claimLocalOrigin(db, row.id, input.deviceId);
 	const metadata = fromJson(row.metadata_json);
 	metadata.clock_device_id = input.deviceId;
 	metadata[input.reason.key] = input.reason.value;
-	db.prepare(
-		`UPDATE memory_items SET scope_id = ?, updated_at = ?, metadata_json = ?, rev = ? WHERE id = ?`,
-	).run(input.newScopeId, input.now, toJson(metadata), upsertRev, row.id);
+	const copy = { memoryId: row.id, deviceId: input.deviceId };
+	const endedPlacementId = withNewPlacement(db, copy, () => {
+		claimLocalOrigin(db, row.id, input.deviceId);
+		db.prepare(
+			`UPDATE memory_items SET scope_id = ?, updated_at = ?, metadata_json = ?, rev = ? WHERE id = ?`,
+		).run(input.newScopeId, input.now, toJson(metadata), upsertRev, row.id);
+	});
 	for (const [opType, scopeId, clockRev] of [
 		["delete", input.oldScopeId, tombstoneRev],
 		["upsert", input.newScopeId, upsertRev],
@@ -1223,6 +1229,7 @@ export function recordOwnMemoryScopeMove(
 		clockDeviceId: input.deviceId,
 		createdAt: input.now,
 		reason: "project_scope_reassignment",
+		placementId: endedPlacementId,
 	});
 }
 
