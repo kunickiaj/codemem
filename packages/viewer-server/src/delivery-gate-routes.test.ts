@@ -272,6 +272,41 @@ describe.each([
 	});
 });
 
+describe("a push that names a memory this device holds for review", () => {
+	it.each([
+		["with no other members", false],
+		["with the peer as a member", true],
+	])("leaves it alone where a Space %s replaced the review's record", async (_name, member) => {
+		await arrange("a current, proven member", peer);
+		const { db } = store;
+		const review = "legacy-shared-review";
+		db.prepare("DELETE FROM replication_scopes WHERE scope_id = ?").run(review);
+		const columns = "coordinator_id, group_id, membership_epoch, status, created_at, updated_at";
+		db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type, ${columns})
+			SELECT ?, label, kind, authority_type, ${columns} FROM replication_scopes
+			WHERE scope_id = ?`).run(review, GATE_SPACE);
+		if (member)
+			db.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status,
+				membership_epoch, coordinator_id, group_id, updated_at)
+				SELECT ?, device_id, role, status, membership_epoch, coordinator_id, group_id, updated_at
+				FROM scope_memberships WHERE scope_id = ?`).run(review, GATE_SPACE);
+		const held = insertGateMemory(db, { deviceId: local.deviceId });
+		db.prepare("UPDATE memory_items SET scope_id = ?, import_key = 'held-memory' WHERE id = ?").run(
+			review,
+			held,
+		);
+		const read = () => db.prepare("SELECT * FROM memory_items WHERE id = ?").get(held);
+		const before = read();
+		const update = { ...peerOp("held"), clock_rev: 9, clock_updated_at: afterConfirmation(1000) };
+		const removal = { ...update, op_id: "held-delete", op_type: "delete", payload_json: null };
+
+		for (const op of [update, removal]) {
+			await request("/v1/ops", { sync_capability: "scoped", scope_id: GATE_SPACE, ops: [op] });
+			expect(read()).toEqual(before);
+		}
+	});
+});
+
 describe("sync routes long after the last confirmation", () => {
 	it("still answer as they did when it was confirmed", async () => {
 		await arrange("a current, proven member", peer);

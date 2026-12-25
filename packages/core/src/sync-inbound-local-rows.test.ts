@@ -201,6 +201,91 @@ describe("a row this device created in a local-only scope", () => {
 	});
 });
 
+describe("a memory held for review after a coordinator's Space replaced the review's record", () => {
+	const REVIEW = "legacy-shared-review";
+
+	/** What an earlier version's refresh stored, with these devices as members. */
+	async function replaceReviewRecord(members: readonly string[]) {
+		db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type,
+			coordinator_id, group_id, membership_epoch, status, created_at, updated_at)
+			VALUES (?, 'Review', 'team', 'coordinator', 'coordinator-1', 'group-1', 1, 'active', ?, ?)`).run(
+			REVIEW,
+			T,
+			T,
+		);
+		for (const deviceId of members)
+			db.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status,
+				membership_epoch, updated_at) VALUES (?, ?, 'member', 'active', 1, ?)`).run(
+				REVIEW,
+				deviceId,
+				T,
+			);
+	}
+
+	const cases = [{ members: [] }, { members: [LOCAL, PEER] }].flatMap(({ members }) =>
+		MODES.flatMap(([mode, options]) =>
+			(Object.keys(OPS) as Array<keyof typeof OPS>).map((name) => ({
+				members,
+				count: members.length,
+				mode,
+				options,
+				name,
+			})),
+		),
+	);
+
+	it.each(cases)(
+		"is not changed by a $name under $mode, with $count members recorded",
+		async ({ members, options, name }) => {
+			await replaceReviewRecord(members);
+			holdRow(db, REVIEW, LOCAL);
+
+			const op = OPS[name](REVIEW);
+
+			expectOnlyProjectCopyWritten(apply(op, options), REVIEW, op);
+		},
+	);
+
+	it.each(MODES)(
+		"still takes its author's delete and update, as an intact review does, under %s",
+		async (_mode, options) => {
+			db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type,
+				membership_epoch, status, created_at, updated_at)
+				VALUES (?, 'Review', 'system', 'local', 0, 'active', ?, ?)`).run(REVIEW, T, T);
+			holdRow(db, REVIEW, PEER);
+			const intact = new Database(db.serialize());
+			db.prepare("DELETE FROM replication_scopes WHERE scope_id = ?").run(REVIEW);
+			await replaceReviewRecord([]);
+
+			const outcome = (target: typeof db, name: "delete" | "upsert") => {
+				const trial = new Database(target.serialize());
+				applyReplicationOps(trial, [OPS[name]()], LOCAL, undefined, options);
+				const rows = trial.prepare("SELECT title, scope_id, active FROM memory_items").all();
+				trial.close();
+				return rows;
+			};
+
+			expect(outcome(intact, "delete")).toEqual([{ title: "Held", scope_id: PROJECT, active: 0 }]);
+			expect(outcome(db, "delete")).toEqual(outcome(intact, "delete"));
+			expect(outcome(db, "upsert")).toEqual(outcome(intact, "upsert"));
+			intact.close();
+		},
+	);
+
+	it.each(MODES.filter(([, options]) => options.inboundScopeValidation))(
+		"takes no new memory from a recorded member under %s",
+		async (_mode, options) => {
+			await replaceReviewRecord([LOCAL, PEER]);
+			const payload_json = JSON.stringify({ kind: "discovery", title: "New", scope_id: REVIEW });
+
+			const result = apply(peerOp({ scope_id: REVIEW, payload_json }), options);
+
+			expect(result).toMatchObject({ applied: 0, rejected: 1 });
+			expect(row()).toBeUndefined();
+		},
+	);
+});
+
 describe("the peer's own replica held in the local default scope", () => {
 	it.each(MODES)("is moved out by the peer's reassignment under %s", (_mode, options) => {
 		holdRow(db, DEFAULT_SYNC_SCOPE_ID, PEER);

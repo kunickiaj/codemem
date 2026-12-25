@@ -4,6 +4,7 @@
  */
 
 import type { Database as SqliteDatabase } from "better-sqlite3";
+import { RESERVED_SPACES } from "./reserved-space-ids.js";
 import { LEGACY_SHARED_REVIEW_SCOPE_ID, LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 
 export type ScopeBackfillReason =
@@ -115,13 +116,8 @@ export function ensureScopeBackfillScopes(
 	);
 	return db.transaction(() => {
 		let inserted = 0;
-		inserted += Number(
-			insert.run(LOCAL_DEFAULT_SCOPE_ID, "Local only", "system", now, now).changes ?? 0,
-		);
-		inserted += Number(
-			insert.run(LEGACY_SHARED_REVIEW_SCOPE_ID, "Legacy shared review", "system", now, now)
-				.changes ?? 0,
-		);
+		for (const { scopeId, label } of RESERVED_SPACES)
+			inserted += Number(insert.run(scopeId, label, "system", now, now).changes ?? 0);
 		return inserted;
 	})();
 }

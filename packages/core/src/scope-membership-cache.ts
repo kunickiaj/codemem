@@ -20,6 +20,7 @@ import {
 	pinnedLegacySourceTransports,
 	stageLegacySourceHistoryRefresh,
 } from "./legacy-source-history-store.js";
+import { RESERVED_SPACES } from "./reserved-space-ids.js";
 import { columnExists, schemaObjectExists } from "./schema-lookups.js";
 import {
 	listCachedScopesForDevice,
@@ -393,6 +394,21 @@ function upsertScope(db: Database, scope: CoordinatorScope): void {
 		scope.created_at,
 		scope.updated_at,
 	);
+}
+
+/**
+ * Puts this device's own record of a reserved Space back where an earlier version's refresh
+ * replaced it with a coordinator's. It runs before absent Spaces are archived. Cleanup reads an
+ * inactive review Space as withdrawn access and could then delete received copies.
+ */
+function restoreReservedSpaces(db: Database, timestamp: string): void {
+	const restore = db.prepare(
+		`UPDATE replication_scopes SET label = ?, kind = 'system', authority_type = 'local',
+			coordinator_id = NULL, group_id = NULL, manifest_issuer_device_id = NULL,
+			membership_epoch = 0, manifest_hash = NULL, status = 'active', updated_at = ?
+		 WHERE scope_id = ? AND authority_type <> 'local'`,
+	);
+	for (const { scopeId, label } of RESERVED_SPACES) restore.run(label, timestamp, scopeId);
 }
 
 function placeholders(count: number): string {
@@ -862,6 +878,7 @@ function persistCurrentSnapshots(
 				}
 				reconcileScopeMembershipSnapshot(db, batch, authority, timestamp);
 			}
+			restoreReservedSpaces(db, timestamp);
 			reconcileGroupScopeSnapshot(
 				db,
 				authority,

@@ -19,6 +19,7 @@ import {
 	type RecipientReviewedIntentTargetV1,
 	verifyRecipientReviewedIntent,
 } from "./recipient-reviewed-intent.js";
+import { isReservedSpaceId } from "./reserved-space-ids.js";
 
 function normalizeAddress(address: string): string {
 	const value = address.trim();
@@ -302,6 +303,7 @@ export function normalizeCoordinatorCreateScopeInput(opts: CoordinatorCreateScop
 	const scopeId = clean(opts.scopeId);
 	const label = clean(opts.label);
 	if (!scopeId || !label) throw new Error("scopeId and label are required.");
+	if (isReservedSpaceId(scopeId)) throw new Error("scopeId is reserved.");
 	return {
 		scopeId,
 		label,

@@ -102,6 +102,7 @@ import {
 import { clearMemoryRefs, populateMemoryRefs } from "./ref-populate.js";
 import { requestReplicationBackfillRecheck } from "./replication-backfill-state.js";
 import { nextOwnOpStamp, withOwnOpWriteLock } from "./replication-op-stamp.js";
+import { isReservedSpaceId, LEGACY_SHARED_REVIEW_SCOPE_ID } from "./reserved-space-ids.js";
 import * as schema from "./schema.js";
 import { tableExists } from "./schema-lookups.js";
 import {
@@ -114,7 +115,6 @@ import {
 	type PinnedKeyBinding,
 	pinnedKeyBinding,
 } from "./scope-membership-cache.js";
-import { LEGACY_SHARED_REVIEW_SCOPE_ID } from "./scope-resolution.js";
 import { ensureBackfilledOpScopeId, ensureMemoryScopeId } from "./scope-stamping.js";
 import { redactMemoryFields, SecretScanner } from "./secret-scanner.js";
 import { snapshotSessionExportKeysForMemoryIds } from "./session-export-identity-mutation.js";
@@ -3804,6 +3804,19 @@ function cannotVouchForDefaultCleanup(
 	return cleanText(row?.origin_device_id) !== self;
 }
 
+/**
+ * Whether a memory left the local default scope for another Space that never leaves this device.
+ * No peer can be in that Space, so each would get a cleanup notice that deletes its copy, though
+ * nobody withdrew it.
+ */
+function movedFromDefaultIntoReserved(move: ReassignScopePayload): boolean {
+	return (
+		move.side === "old" &&
+		move.old_scope_id === DEFAULT_SYNC_SCOPE_ID &&
+		isReservedSpaceId(move.new_scope_id)
+	);
+}
+
 function legacyDefaultReassignAllowed(
 	db: Database,
 	op: ReplicationOp,
@@ -3894,6 +3907,7 @@ function reassignOutboundDecision(
 	try {
 		const reassignment = parseReassignScopePayload(op);
 		if (cannotVouchForDefaultCleanup(db, op, reassignment, options.localDeviceId)) return "skip";
+		if (movedFromDefaultIntoReserved(reassignment)) return "skip";
 		if (options.applyScopeFilter) {
 			const allowed =
 				reassignment.side === "old" && reassignment.old_scope_id === DEFAULT_SYNC_SCOPE_ID
@@ -4900,6 +4914,17 @@ function validateInboundScopeBatch(
 	return rejections;
 }
 
+/** Whether a named Space never syncs, or is unknown here while membership goes unchecked. */
+function refusesInboundScope(
+	db: Database,
+	scopeId: string,
+	{ enabled }: InboundScopeValidationOptions,
+): boolean {
+	if (isLocalOnlyScope(db, scopeId)) return true;
+	if (enabled !== false) return false;
+	return !db.prepare("SELECT 1 FROM replication_scopes WHERE scope_id = ?").get(scopeId);
+}
+
 function validateInboundLocalOnlyBatch(
 	db: Database,
 	ops: ReplicationOp[],
@@ -4915,12 +4940,8 @@ function validateInboundLocalOnlyBatch(
 			continue;
 		}
 		if (scopeId !== DEFAULT_SYNC_SCOPE_ID) {
-			const scope = db
-				.prepare("SELECT authority_type FROM replication_scopes WHERE scope_id = ? LIMIT 1")
-				.get(scopeId) as { authority_type?: string | null } | undefined;
-			if (scope?.authority_type === "local" || (!scope && options.enabled === false)) {
+			if (refusesInboundScope(db, scopeId, options))
 				rejections.push(inboundScopeRejection(op, "missing_scope", peerDeviceId, scopeId));
-			}
 			continue;
 		}
 		if (op.op_type === REASSIGN_SCOPE_OP_TYPE) {
@@ -7374,9 +7395,10 @@ function unsupportedEntityRejections(
 		.map((op) => inboundScopeRejection(op, "scope_mismatch", sender, null));
 }
 
+/** A reserved Space stays local even where a coordinator's Space replaced the record of it. */
 function isLocalOnlyScope(db: Database, scopeId: string | null): boolean {
 	const scope = cleanText(scopeId);
-	if (!scope || scope === DEFAULT_SYNC_SCOPE_ID) return true;
+	if (!scope || isReservedSpaceId(scope)) return true;
 	const row = db
 		.prepare("SELECT authority_type FROM replication_scopes WHERE scope_id = ?")
 		.get(scope) as { authority_type: string | null } | undefined;

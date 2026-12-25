@@ -138,8 +138,8 @@ describe("a memory's move out of the local default scope", () => {
 		scope_id: DEFAULT_SYNC_SCOPE_ID,
 	};
 
-	function outbound(peerDeviceId: string): ReplicationOp[] {
-		const [allowed] = filterReplicationOpsForSyncWithStatus(db, [move], peerDeviceId, {
+	function outbound(peerDeviceId: string, op = move): ReplicationOp[] {
+		const [allowed] = filterReplicationOpsForSyncWithStatus(db, [op], peerDeviceId, {
 			localDeviceId: "local-device",
 			supportsReassignScope: true,
 		});
@@ -189,6 +189,24 @@ describe("a memory's move out of the local default scope", () => {
 		});
 		expect(JSON.stringify(notice)).not.toContain(NEW_SCOPE);
 	});
+
+	it.each(["local", "coordinator"])(
+		"is not sent when it moved into the review Space recorded as %s",
+		(authority) => {
+			// A cleanup notice would delete the other device's copy, and the review never syncs.
+			const review = "legacy-shared-review";
+			db.prepare("UPDATE replication_scopes SET scope_id = ?, authority_type = ?").run(
+				review,
+				authority,
+			);
+			db.prepare("UPDATE scope_memberships SET scope_id = ?").run(review);
+			const payload = { ...JSON.parse(move.payload_json ?? "{}"), new_scope_id: review };
+			const intoReview = { ...move, payload_json: toJson(payload) };
+
+			expect(outbound("peer-inside", intoReview)).toEqual([]);
+			expect(outbound("peer-outside", intoReview)).toEqual([]);
+		},
+	);
 
 	it("goes to no device the Project sharing rules would not have sent the memory to", () => {
 		expect(outbound("peer-other-project")).toEqual([]);

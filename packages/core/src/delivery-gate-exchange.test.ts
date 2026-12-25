@@ -474,7 +474,7 @@ describe("a Space that another process changes while a gate decides", () => {
 	});
 });
 
-it("decides a request for the default Space by who its record says manages it", async () => {
+it("refuses a request for the default Space whoever its record says manages it", async () => {
 	const { db, keys } = await exchangeIn(
 		"a member of a Space with an authority this version does not know",
 		GATE_PEER,
@@ -488,8 +488,9 @@ it("decides a request for the default Space by who its record says manages it", 
 			...exchangeContext(keys),
 		});
 
-	expect(request().ok).toBe(true);
-	db.prepare("UPDATE replication_scopes SET authority_type = 'local'").run();
-	expect(request()).toEqual({ ok: false, reason: "missing_scope" });
+	for (const authority of ["future", "coordinator", "local"]) {
+		db.prepare("UPDATE replication_scopes SET authority_type = ?").run(authority);
+		expect(request()).toEqual({ ok: false, reason: "missing_scope" });
+	}
 	db.close();
 });
