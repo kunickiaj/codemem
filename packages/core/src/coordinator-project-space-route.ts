@@ -3,9 +3,11 @@
  * for the Spaces it belongs to, and the changes that moved a Project into or out of them.
  */
 import type { Context, Hono } from "hono";
+import type { ReviewedSpaceMember } from "./coordinator-project-space-audience.js";
 import {
 	type CoordinatorProjectSpaceChange,
 	CoordinatorProjectSpaceError,
+	type CoordinatorSetProjectSpaceInput,
 	type ProjectSpaceErrorCode,
 } from "./coordinator-project-space-store.js";
 import { isCurrentScopeMember } from "./coordinator-scope-authorization.js";
@@ -14,7 +16,14 @@ import type { CoordinatorStore } from "./coordinator-store-contract.js";
 
 export const PROJECT_SPACES_PATH = "/v1/project-spaces";
 const ADMIN_PATH = "/v1/admin/groups/:group_id/project-spaces";
+/**
+ * Writes a change only while the members the admin reviewed are unchanged. It has its own path so a
+ * coordinator from before the check answers 404 instead of writing without it.
+ */
+const REVIEWED_PATH = `${ADMIN_PATH}/reviewed`;
 const MAX_BODY_BYTES = 16 * 1024;
+/** Room for the reviewed members, at a few hundred bytes each. */
+const MAX_REVIEWED_BODY_BYTES = 512 * 1024;
 const CHANGE_PAGE = 500;
 
 const ERROR_STATUS: Record<ProjectSpaceErrorCode, 400 | 404 | 409> = {
@@ -23,6 +32,7 @@ const ERROR_STATUS: Record<ProjectSpaceErrorCode, 400 | 404 | 409> = {
 	project_space_effect_conflict: 409,
 	project_space_unchanged: 409,
 	project_space_revision_conflict: 409,
+	project_space_audience_changed: 409,
 	project_space_older_members: 409,
 };
 
@@ -60,35 +70,60 @@ function expectedRevisionFrom(value: unknown): number | null | undefined | false
 	return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : false;
 }
 
-async function setProjectSpace(c: Context, deps: Deps): Promise<Response> {
-	const denial = adminDenial(c, deps);
-	if (denial) return denial;
-	const raw = await deps.readRequestBytes(c, MAX_BODY_BYTES);
-	if (raw == null) return c.json({ error: "body_too_large" }, 413);
-	const data = deps.parseJsonObject(raw);
-	if (!data) return c.json({ error: "invalid_json" }, 400);
+type ChangeBody = Omit<CoordinatorSetProjectSpaceInput, "groupId" | "actorId">;
+
+function changeFrom(data: Record<string, unknown>): ChangeBody | null {
 	const scopeId = data.scope_id;
-	const remotes = stringsFrom(data.approved_remotes);
-	const sources = stringsFrom(data.source_scope_ids);
+	const approvedRemotes = stringsFrom(data.approved_remotes);
+	const sourceScopeIds = stringsFrom(data.source_scope_ids);
 	const expectedRevision = expectedRevisionFrom(data.expected_revision);
 	if (
 		(scopeId !== null && typeof scopeId !== "string") ||
-		!remotes ||
-		!sources ||
+		!approvedRemotes ||
+		!sourceScopeIds ||
 		expectedRevision === false
 	)
-		return c.json({ error: "invalid_project_space_input" }, 400);
+		return null;
+	return {
+		projectName: typeof data.project_name === "string" ? data.project_name : "",
+		scopeId,
+		approvedRemotes,
+		effectId: typeof data.effect_id === "string" ? data.effect_id : "",
+		expectedRevision,
+		sourceScopeIds,
+	};
+}
+
+/** A reviewed change must name the record revision, last change and members it was reviewed with. */
+function reviewedChangeFrom(data: Record<string, unknown>): ChangeBody | null {
+	const change = changeFrom(data);
+	if (!change || change.expectedRevision === undefined) return null;
+	if (!Array.isArray(data.reviewed_audience)) return null;
+	// The store checks each member, and refuses a missing or malformed last change.
+	const reviewedAudience = data.reviewed_audience as ReviewedSpaceMember[];
+	const reviewedLastChange = data.reviewed_last_change as number | null | undefined;
+	return { ...change, reviewedAudience, reviewedLastChange };
+}
+
+async function setProjectSpace(
+	c: Context,
+	deps: Deps,
+	{ maxBytes, read }: { maxBytes: number; read: typeof changeFrom },
+): Promise<Response> {
+	const denial = adminDenial(c, deps);
+	if (denial) return denial;
+	const raw = await deps.readRequestBytes(c, maxBytes);
+	if (raw == null) return c.json({ error: "body_too_large" }, 413);
+	const data = deps.parseJsonObject(raw);
+	if (!data) return c.json({ error: "invalid_json" }, 400);
+	const body = read(data);
+	if (!body) return c.json({ error: "invalid_project_space_input" }, 400);
 	const store = deps.storeFactory();
 	try {
 		const change = await store.setProjectSpace({
+			...body,
 			groupId: String(c.req.param("group_id") ?? ""),
-			projectName: typeof data.project_name === "string" ? data.project_name : "",
-			scopeId,
-			approvedRemotes: remotes,
-			effectId: typeof data.effect_id === "string" ? data.effect_id : "",
 			actorId: c.req.header("X-Codemem-Coordinator-Admin-Actor") ?? null,
-			expectedRevision,
-			sourceScopeIds: sources,
 		});
 		return c.json({ ok: true, change }, 201);
 	} catch (error) {
@@ -100,13 +135,18 @@ async function setProjectSpace(c: Context, deps: Deps): Promise<Response> {
 	}
 }
 
+/** The group's records and, for a `project_name`, that Project's last change. */
 async function listForAdmin(c: Context, deps: Deps): Promise<Response> {
 	const denial = adminDenial(c, deps);
 	if (denial) return denial;
 	const store = deps.storeFactory();
 	try {
-		const records = await store.listProjectSpaces(String(c.req.param("group_id") ?? ""));
-		return c.json({ items: records });
+		const groupId = String(c.req.param("group_id") ?? "");
+		const projectName = c.req.query("project_name");
+		const records = await store.listProjectSpaces(groupId);
+		if (projectName === undefined) return c.json({ items: records });
+		const lastChange = await store.lastProjectSpaceChange(groupId, projectName);
+		return c.json({ items: records, last_change: lastChange });
 	} finally {
 		await store.close();
 	}
@@ -201,7 +241,12 @@ async function readForMember(c: Context, deps: Deps): Promise<Response> {
 }
 
 export function registerCoordinatorProjectSpaceRoutes(app: Hono, deps: Deps): void {
-	app.post(ADMIN_PATH, (c) => setProjectSpace(c, deps));
+	app.post(ADMIN_PATH, (c) =>
+		setProjectSpace(c, deps, { maxBytes: MAX_BODY_BYTES, read: changeFrom }),
+	);
+	app.post(REVIEWED_PATH, (c) =>
+		setProjectSpace(c, deps, { maxBytes: MAX_REVIEWED_BODY_BYTES, read: reviewedChangeFrom }),
+	);
 	app.get(ADMIN_PATH, (c) => listForAdmin(c, deps));
 	app.get(PROJECT_SPACES_PATH, (c) => readForMember(c, deps));
 }

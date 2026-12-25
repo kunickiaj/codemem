@@ -56,6 +56,7 @@ import {
 	validateResolutionOptions,
 } from "./coordinator-owner-resolution-review-client.js";
 import { selectDeviceListingCapabilities } from "./coordinator-presence-capabilities.js";
+import type { ReviewedSpaceMember } from "./coordinator-project-space-audience.js";
 import type { CoordinatorProjectSpaceRecord } from "./coordinator-project-space-store.js";
 import { isRejoinTimestamp } from "./coordinator-rejoin-timestamp.js";
 import type {
@@ -1150,9 +1151,29 @@ export async function coordinatorListProjectSpacesAction(
 }
 
 /**
+ * The group's records with one Project's last change, a deletion included. An older coordinator
+ * leaves the change out. It reads as null, and that coordinator can't write a reviewed change.
+ */
+export async function coordinatorReadProjectSpaceAction(
+	opts: CoordinatorRemoteAdmin & { groupId: string; projectName: string },
+): Promise<{ records: CoordinatorProjectSpaceRecord[]; lastChange: number | null }> {
+	const query = new URLSearchParams({ project_name: opts.projectName });
+	const url = `${projectSpacesUrl(opts, opts.groupId)}?${query}`;
+	const payload = await remoteRequest("GET", url, opts.adminSecret);
+	if (!Array.isArray(payload?.items)) throw new Error("Remote coordinator did not return records.");
+	return {
+		records: payload.items as CoordinatorProjectSpaceRecord[],
+		lastChange: typeof payload.last_change === "number" ? payload.last_change : null,
+	};
+}
+
+/**
  * Records a Project's Space. Returns "unchanged" when deleting a record that doesn't exist, or
  * when an older coordinator refuses to write the record it already has; a replayed effect id with the same request returns its original change as "recorded". With an
- * `expectedRevision` (null: no record), returns "conflict" when the record is no longer at it.
+ * `expectedRevision` (null: no record), returns "conflict" when the record is no longer at it. With
+ * a `reviewedAudience`, the coordinator refuses unless the affected Spaces still have exactly those
+ * members and the Project's last change is still `reviewedLastChange`. A coordinator that can't
+ * check them answers 404 and writes nothing.
  */
 export async function coordinatorSetProjectSpaceAction(
 	opts: CoordinatorRemoteAdmin & {
@@ -1165,16 +1186,27 @@ export async function coordinatorSetProjectSpaceAction(
 		expectedRevision?: number | null;
 		/** Other Spaces the Project's memories sit in, which the change also notifies. */
 		sourceScopeIds?: readonly string[];
+		/** Every current member of the old, new and source Spaces, as the admin reviewed them. */
+		reviewedAudience?: readonly ReviewedSpaceMember[];
+		/** The Project's last change when it was reviewed, or null for none. */
+		reviewedLastChange?: number | null;
 	},
 ): Promise<"recorded" | "unchanged" | "conflict"> {
+	const url = projectSpacesUrl(opts, opts.groupId);
 	try {
-		await remoteRequest("POST", projectSpacesUrl(opts, opts.groupId), opts.adminSecret, {
+		await remoteRequest("POST", opts.reviewedAudience ? `${url}/reviewed` : url, opts.adminSecret, {
 			project_name: opts.projectName,
 			scope_id: opts.scopeId,
 			approved_remotes: opts.approvedRemotes,
 			effect_id: opts.effectId,
 			...(opts.expectedRevision === undefined ? {} : { expected_revision: opts.expectedRevision }),
 			...(opts.sourceScopeIds?.length ? { source_scope_ids: opts.sourceScopeIds } : {}),
+			...(opts.reviewedAudience
+				? {
+						reviewed_audience: opts.reviewedAudience,
+						reviewed_last_change: opts.reviewedLastChange,
+					}
+				: {}),
 		});
 		return "recorded";
 	} catch (error) {
