@@ -24,6 +24,8 @@ import {
 	readCodememConfigFileAtPath,
 	readCoordinatorSyncConfig,
 	resolveDbPath,
+	StoreNeedsNewerCodememError,
+	StoreUpgradeBlockedError,
 } from "@codemem/core";
 import { Command } from "commander";
 import { helpStyle } from "../help-style.js";
@@ -50,6 +52,12 @@ interface Options {
 type ChangeResult = ProjectRecordWriteResult | "not_confirmed" | "needs_review";
 
 class UsageError extends Error {}
+
+/** The local database couldn't be opened. The coordinator has nothing to do with it. */
+class DatabaseUnavailableError extends Error {}
+
+const OPEN_FAILED =
+	"codemem couldn't open its database, so nothing was changed. Check the database path and its permissions, then try again.";
 
 function adminTarget(options: Options): ProjectRecordAdminTarget {
 	const config = options.config
@@ -81,6 +89,8 @@ function errorDetail(error: unknown): string {
 function errorFailure(options: Options, error: unknown, scopeId?: string | null): void {
 	if (error instanceof UsageError) {
 		failure(options, "usage_error", error.message, 2);
+	} else if (error instanceof DatabaseUnavailableError) {
+		failure(options, "database_unavailable", error.message);
 	} else if (error instanceof Error && error.message === "project_space_scope_not_found") {
 		// A named source Space that doesn't exist names itself; otherwise it's the target Space.
 		const missing = "scopeId" in error ? String(error.scopeId) : scopeId;
@@ -91,11 +101,23 @@ function errorFailure(options: Options, error: unknown, scopeId?: string | null)
 	}
 }
 
+function openStore(options: Options): MemoryStore {
+	try {
+		return new MemoryStore(resolveDbPath(resolveDbOpt(options)));
+	} catch (error) {
+		// These already say what the person has to do.
+		const explained =
+			error instanceof StoreUpgradeBlockedError || error instanceof StoreNeedsNewerCodememError;
+		const message = explained ? error.message : OPEN_FAILED;
+		throw new DatabaseUnavailableError(message, { cause: error });
+	}
+}
+
 async function withStore<T>(
 	options: Options,
 	read: (db: MemoryStore["db"]) => Promise<T>,
 ): Promise<T> {
-	const store = new MemoryStore(resolveDbPath(resolveDbOpt(options)));
+	const store = openStore(options);
 	try {
 		return await read(store.db);
 	} finally {
@@ -303,7 +325,7 @@ function reviewSplits(options: Options): void {
 		const file = options.config
 			? readCodememConfigFileAtPath(options.config)
 			: readCodememConfigFile();
-		const store = new MemoryStore(resolveDbPath(resolveDbOpt(options)));
+		const store = openStore(options);
 		let items: ProjectSplitReviewItem[];
 		try {
 			items = listProjectSplitReviewItems(store.db, readCoordinatorSyncConfig(file));

@@ -1003,6 +1003,33 @@ describe("memory forget failures", () => {
 		}
 	});
 
+	it("tells an older codemem to upgrade instead of to check the database path", async () => {
+		const log = vi.spyOn(console, "log").mockImplementation(() => {});
+		const exitCode = process.exitCode;
+		const directory = mkdtempSync(join(tmpdir(), "codemem-forget-newer-"));
+		try {
+			const dbPath = join(directory, "mem.sqlite");
+			const newer = new MemoryStore(dbPath);
+			newer.db
+				.prepare("INSERT INTO schema_migrations VALUES (9999, 'from_a_newer_release', ?, 1)")
+				.run("2026-12-25T00:00:00.000Z");
+			newer.close();
+
+			await forgetMemoryCommand.parseAsync(["1", "--db-path", dbPath, "--json"], {
+				from: "user",
+			});
+
+			expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+				error: "forget_not_saved",
+				message: expect.stringContaining("Upgrade this codemem"),
+			});
+		} finally {
+			process.exitCode = exitCode;
+			log.mockRestore();
+			rmSync(directory, { recursive: true, force: true });
+		}
+	});
+
 	it("reports an unexpected error without its details", async () => {
 		const unexpected = () =>
 			void vi.spyOn(MemoryStore.prototype, "forgetForUser").mockImplementation(() => {
