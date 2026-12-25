@@ -540,6 +540,8 @@ async function openWorld() {
 		/** The removals the relay knows of: it refreshes only when it syncs. */
 		relayRemoved: [] as PeerId[],
 		since: offerFor(baseline.shared, "C").cursor,
+		/** Only a sync changes the relay's store, so its report holds until the next one. */
+		relayReport: undefined as Report | undefined,
 	};
 }
 
@@ -588,6 +590,7 @@ const rosterStep = ({ removed }: World): Step => ({
 
 /** The relay comes back online: it refreshes its roster, then takes the author's ops or snapshot. */
 async function syncRelay(world: World, by: "ops" | "merge"): Promise<void> {
+	world.relayReport = undefined;
 	await runSteps(world.relay, [rosterStep(world)]);
 	world.relayRemoved = world.removed;
 	const [report] = await runSteps(world.author, [{ do: "report", since: world.since }]);
@@ -621,7 +624,8 @@ function checkCopies({ memories }: World, author?: Report, relay?: Report): void
 
 async function checkOffers(world: World, rule: Rule): Promise<void> {
 	const [author] = await runSteps(world.author, [REPORT]);
-	const [relay] = await runSteps(world.relay, [REPORT]);
+	world.relayReport ??= (await runSteps(world.relay, [REPORT]))[0];
+	const relay = world.relayReport;
 	checkCopies(world, author, relay);
 	const removed = world.removed.join("");
 	const relayRemoved = world.relayRemoved.join("");
