@@ -1,0 +1,281 @@
+/*
+ * What the sync routes answer a paired device for the same access state.
+ *
+ * Every route that carries a Space's memories decides for itself whether the peer may have
+ * them. These tests send real signed requests to each one and pin the answers side by side,
+ * disagreements included, so moving the routes onto one shared decision shows every answer
+ * that would change.
+ */
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	buildDirectPeerAuthHeaders,
+	ensureDeviceIdentity,
+	fingerprintPublicKey,
+	loadPublicKey,
+	MemoryStore,
+	recordReplicationOp,
+	SYNC_CAPABILITY_HEADER,
+	setSyncResetState,
+} from "@codemem/core";
+import Database from "better-sqlite3";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterConfirmation,
+	arrangeGateState,
+	GATE_CONFIRMED_AT,
+	GATE_SPACE,
+	GATE_STATE_NAMES,
+	type GateStateName,
+	insertGateSpace,
+	insertOwnGateMemory,
+	unprovenKey,
+} from "../../core/src/delivery-gate-test-fixtures.js";
+import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
+import { initTestSchema } from "../../core/src/test-utils.js";
+import { syncProtocolRoutes } from "./routes/sync.js";
+
+// These tests cover the plaintext sync protocol, so they run with direct Noise off.
+vi.mock("../../core/src/sync-transport-policy.js", async (original) => ({
+	...(await original<typeof import("../../core/src/sync-transport-policy.js")>()),
+	DIRECT_NOISE_ACTIVE: false,
+}));
+
+const SCOPED = `scope_id=${GATE_SPACE}&generation=1&snapshot_id=gate-snapshot`;
+const MONTH = 30 * 24 * 60 * 60_000;
+
+interface Signer {
+	deviceId: string;
+	publicKey: string;
+	keysDir: string;
+}
+
+let directory: string;
+let local: Signer;
+let peer: Signer;
+let store: MemoryStore;
+let storeCount = 0;
+
+/** Creates a device with its own signing key, away from the user's keys. */
+function createSigner(name: string): Signer {
+	const keysDir = join(directory, name);
+	const db = new Database(":memory:");
+	initTestSchema(db);
+	const [deviceId] = ensureDeviceIdentity(db, { keysDir });
+	db.close();
+	const publicKey = loadPublicKey(keysDir);
+	if (!publicKey) throw new Error("Missing fixture signing key");
+	return { deviceId, publicKey, keysDir };
+}
+
+beforeAll(() => {
+	directory = mkdtempSync(join(tmpdir(), "codemem-delivery-gate-routes-"));
+	local = createSigner("local");
+	peer = createSigner("peer");
+});
+
+afterAll(() => rmSync(directory, { recursive: true, force: true }));
+
+beforeEach(() => {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	vi.setSystemTime(new Date(GATE_CONFIRMED_AT));
+	vi.stubEnv("CODEMEM_KEYS_DIR", local.keysDir);
+	vi.spyOn(console, "warn").mockImplementation(() => {});
+	vi.stubGlobal("fetch", () => {
+		throw new Error("Unexpected network call");
+	});
+	storeCount += 1;
+	store = new MemoryStore(join(directory, `store-${storeCount}.sqlite`));
+});
+
+afterEach(() => {
+	store.close();
+	vi.unstubAllEnvs();
+	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
+	vi.useRealTimers();
+});
+
+/** Both devices share the Space, this device holds one memory in it, and `device` is in the state. */
+async function arrange(state: GateStateName, device: Signer): Promise<void> {
+	const { db } = store;
+	db.prepare("DELETE FROM sync_device").run();
+	db.prepare(
+		"INSERT INTO sync_device(device_id, public_key, fingerprint, created_at) VALUES (?, ?, ?, ?)",
+	).run(local.deviceId, local.publicKey, fingerprintPublicKey(local.publicKey), GATE_CONFIRMED_AT);
+	db.prepare(
+		"INSERT INTO sync_peers(peer_device_id, public_key, pinned_fingerprint, created_at) VALUES (?, ?, ?, ?)",
+	).run(peer.deviceId, peer.publicKey, fingerprintPublicKey(peer.publicKey), GATE_CONFIRMED_AT);
+	insertGateSpace(db, [local.deviceId, peer.deviceId]);
+	const keys = { [local.deviceId]: local.publicKey, [peer.deviceId]: peer.publicKey };
+	// A request is signed with the pinned key, so here the proof is what names another one.
+	if (state === "a member signing with a key the proof does not name")
+		keys[device.deviceId] = unprovenKey();
+	await refreshTestScopeRows(db, keys);
+	const reset = { generation: 1, snapshot_id: "gate-snapshot", baseline_cursor: null };
+	setSyncResetState(db, reset, GATE_SPACE);
+	const memoryId = insertOwnGateMemory(db, local.deviceId);
+	recordReplicationOp(db, { memoryId, opType: "upsert", deviceId: local.deviceId });
+	arrangeGateState(db, state, device.deviceId);
+}
+
+async function request(path: string, body?: Record<string, unknown>) {
+	const url = `http://localhost${path}`;
+	const method = body ? "POST" : "GET";
+	const text = body && JSON.stringify(body);
+	const headers = buildDirectPeerAuthHeaders({
+		deviceId: peer.deviceId,
+		recipientId: local.deviceId,
+		method,
+		url,
+		bodyBytes: Buffer.from(text ?? ""),
+		keysDir: peer.keysDir,
+	});
+	headers[SYNC_CAPABILITY_HEADER] = "scoped";
+	headers["Content-Type"] = "application/json";
+	const app = syncProtocolRoutes(() => store);
+	const response = await app.request(url, { method, headers, body: text });
+	const payload = (await response.json()) as Record<string, unknown>;
+	return { status: response.status, payload };
+}
+
+/** A memory the peer wrote in the Space. */
+function peerOp(id: string) {
+	return {
+		op_id: id,
+		entity_type: "memory_item",
+		entity_id: `${id}-memory`,
+		op_type: "upsert",
+		payload_json: JSON.stringify({
+			body_text: "Peer body",
+			created_at: GATE_CONFIRMED_AT,
+			kind: "discovery",
+			origin_device_id: peer.deviceId,
+			scope_id: GATE_SPACE,
+			title: id,
+			updated_at: GATE_CONFIRMED_AT,
+			visibility: "shared",
+		}),
+		clock_rev: 1,
+		clock_updated_at: GATE_CONFIRMED_AT,
+		clock_device_id: peer.deviceId,
+		device_id: peer.deviceId,
+		created_at: GATE_CONFIRMED_AT,
+		scope_id: GATE_SPACE,
+	};
+}
+
+/** "sent" with content, "empty" for a success without any, or the refusal the peer is told. */
+async function read(path: string): Promise<string> {
+	const { status, payload } = await request(path);
+	if (status !== 200) return `${status} ${payload.error}`;
+	const rows = (payload.items ?? payload.ops) as unknown[];
+	return rows.length > 0 ? "sent" : "empty";
+}
+
+async function push(id: string, envelope: Record<string, unknown>): Promise<string> {
+	const body = { sync_capability: "scoped", ...envelope, ops: [peerOp(id)] };
+	const { status, payload } = await request("/v1/ops", body);
+	if (status !== 200) return `${status} ${payload.error}`;
+	const stored = store.db
+		.prepare("SELECT 1 FROM memory_items WHERE import_key = ?")
+		.get(`${id}-memory`);
+	return stored ? "stored" : "not stored";
+}
+
+async function listed(): Promise<boolean> {
+	const { payload } = await request("/v1/status");
+	const scopes = payload.authorized_scopes as Array<{ scope_id: string }>;
+	return scopes.some((scope) => scope.scope_id === GATE_SPACE);
+}
+
+interface RouteAnswers {
+	/** GET /v1/status without a Space: whether it lists the Space. */
+	listed: boolean;
+	/** GET /v1/snapshot for the Space. */
+	snapshot: string;
+	/** GET /v1/ops for the Space. */
+	changes: string;
+	/** POST /v1/ops naming the Space for the whole batch. */
+	push: string;
+	/** POST /v1/ops with the Space named only by the change itself. */
+	defaultPush: string;
+}
+
+async function routeAnswers(): Promise<RouteAnswers> {
+	return {
+		listed: await listed(),
+		snapshot: await read(`/v1/snapshot?${SCOPED}`),
+		changes: await read(`/v1/ops?${SCOPED}`),
+		push: await push("named", { scope_id: GATE_SPACE }),
+		defaultPush: await push("unnamed", {}),
+	};
+}
+
+const NOTHING_READ = {
+	listed: false,
+	snapshot: "409 reset_required",
+	changes: "409 reset_required",
+	push: "409 reset_required",
+};
+/** The membership row alone already refuses the change, before any proof is read. */
+const REFUSED: RouteAnswers = { ...NOTHING_READ, defaultPush: "403 scope_rejected" };
+/** The row passes the change, and the check for a proof then refuses the batch. */
+const UNPROVEN: RouteAnswers = { ...NOTHING_READ, defaultPush: "409 reset_required" };
+const ALLOWED: RouteAnswers = {
+	listed: true,
+	snapshot: "sent",
+	changes: "sent",
+	push: "stored",
+	defaultPush: "stored",
+};
+
+const ROUTE_ANSWERS: Record<GateStateName, RouteAnswers> = {
+	"a current, proven member": ALLOWED,
+	"a member whose proof is missing": UNPROVEN,
+	"a member whose cached membership changed since the proof": UNPROVEN,
+	"a member signing with a key the proof does not name": UNPROVEN,
+	"a member with no key": UNPROVEN,
+	"a member whose last refresh failed": ALLOWED,
+	"a device with no membership": REFUSED,
+	"a revoked member": REFUSED,
+	"a member at an older epoch than the Space": REFUSED,
+	"a member of an archived Space": REFUSED,
+	"a member of a Space this device has no record of": REFUSED,
+	"a member this device's sharing rules refuse": REFUSED,
+	"a member of a Space no coordinator manages (manual)": REFUSED,
+	"a member of a Space no coordinator manages (invite)": REFUSED,
+	"a member of a Space kept on this device only": REFUSED,
+	// Reads do not look at the authority of an active Space, and pushes do.
+	"a member of a Space with an authority this version does not know": {
+		...ALLOWED,
+		push: "409 reset_required",
+		defaultPush: "409 reset_required",
+	},
+	// The batch succeeds and leaves the change out, so the peer does not send it again.
+	"a member of a Space this device left locally": { ...NOTHING_READ, defaultPush: "not stored" },
+};
+
+/** The pairing must hold the key a request is signed with, so no request arrives without one. */
+const STATES = GATE_STATE_NAMES.filter((state) => state !== "a member with no key");
+
+describe.each([
+	["the paired device", () => peer],
+	["this device", () => local],
+] as const)("sync routes when %s is", (_label, device) => {
+	it.each(STATES)("%s", async (state) => {
+		await arrange(state, device());
+
+		expect(await routeAnswers()).toEqual(ROUTE_ANSWERS[state]);
+	});
+});
+
+describe("sync routes long after the last confirmation", () => {
+	it("still answer as they did when it was confirmed", async () => {
+		await arrange("a current, proven member", peer);
+		vi.setSystemTime(afterConfirmation(MONTH));
+
+		expect(await routeAnswers()).toEqual(ALLOWED);
+	});
+});

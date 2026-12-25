@@ -48,7 +48,11 @@ export function afterConfirmation(ms: number): Date {
 	return new Date(Date.parse(GATE_CONFIRMED_AT) + ms);
 }
 
-function insertSpace(db: CoreDatabase): void {
+/** Records the Space with these devices as current members, before any proof is retained. */
+export function insertGateSpace(
+	db: CoreDatabase,
+	deviceIds: readonly string[] = [GATE_LOCAL, GATE_PEER],
+): void {
 	db.prepare(
 		`INSERT INTO replication_scopes(scope_id, label, kind, authority_type, coordinator_id,
 			group_id, membership_epoch, status, created_at, updated_at)
@@ -60,7 +64,7 @@ function insertSpace(db: CoreDatabase): void {
 		GATE_CONFIRMED_AT,
 		GATE_CONFIRMED_AT,
 	);
-	for (const deviceId of [GATE_LOCAL, GATE_PEER]) {
+	for (const deviceId of deviceIds) {
 		db.prepare(
 			`INSERT INTO scope_memberships(scope_id, device_id, role, status, membership_epoch,
 				coordinator_id, group_id, updated_at)
@@ -89,7 +93,7 @@ export async function gateStore({ transitioned = false } = {}): Promise<CoreData
 		`INSERT INTO sync_peers(peer_device_id, public_key, pinned_fingerprint, created_at)
 		 VALUES (?, ?, ?, ?)`,
 	).run(GATE_PEER, GATE_KEY, GATE_PEER_FINGERPRINT, GATE_CONFIRMED_AT);
-	insertSpace(db);
+	insertGateSpace(db);
 	if (transitioned)
 		prepareScopeServingStore(db, { ...GATE_AUTHORITY, generation: SERVING_GENERATION }, []);
 	await refreshTestScopeRows(db);
@@ -207,9 +211,13 @@ export async function gateStoreIn(
 	options: { transitioned?: boolean } = {},
 ): Promise<{ db: CoreDatabase; key: string }> {
 	const db = await gateStore(options);
-	const state = GATE_STATES[name];
-	state.arrange?.(db, deviceId);
-	return { db, key: state.key ?? GATE_KEY };
+	arrangeGateState(db, name, deviceId);
+	return { db, key: GATE_STATES[name].key ?? GATE_KEY };
+}
+
+/** Changes a store's cached rows about `deviceId` into the named state. */
+export function arrangeGateState(db: CoreDatabase, name: GateStateName, deviceId: string): void {
+	GATE_STATES[name].arrange?.(db, deviceId);
 }
 
 /**
@@ -228,8 +236,8 @@ export function storeGateKey(db: CoreDatabase, deviceId: string, key: string): v
 	);
 }
 
-/** Stores one shared memory this device wrote for the `garden` Project in the Space. */
-export function insertOwnGateMemory(db: CoreDatabase): number {
+/** Stores one shared memory `deviceId` wrote for the `garden` Project in the Space. */
+export function insertOwnGateMemory(db: CoreDatabase, deviceId: string = GATE_LOCAL): number {
 	const session = db
 		.prepare("INSERT INTO sessions(started_at, project, tool_version) VALUES (?, 'garden', 'test')")
 		.run(GATE_CONFIRMED_AT).lastInsertRowid;
@@ -240,6 +248,6 @@ export function insertOwnGateMemory(db: CoreDatabase): number {
 					origin_device_id, import_key, active, rev, metadata_json, created_at, updated_at)
 				 VALUES (?, 'discovery', 'Note', 'Body', 'garden', ?, 'shared', ?, 'gate-own', 1, 1, '{}', ?, ?)`,
 			)
-			.run(session, GATE_SPACE, GATE_LOCAL, GATE_CONFIRMED_AT, GATE_CONFIRMED_AT).lastInsertRowid,
+			.run(session, GATE_SPACE, deviceId, GATE_CONFIRMED_AT, GATE_CONFIRMED_AT).lastInsertRowid,
 	);
 }
