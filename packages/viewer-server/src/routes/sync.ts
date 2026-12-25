@@ -136,7 +136,6 @@ import {
 	isProjectScopeWithdrawn,
 	isProjectSyncEnablementError,
 	LEGACY_SHARED_REVIEW_SCOPE_ID,
-	LegacySharedReviewReassignmentUnavailableError,
 	LOCAL_DEFAULT_SCOPE_ID,
 	LOCAL_SYNC_CAPABILITY,
 	LOCAL_SYNC_FEATURES,
@@ -5357,50 +5356,6 @@ function projectForgetFailure(error: unknown): [body: { error: string }, status:
 	return [{ error: message }, message.includes("not found") ? 404 : 400];
 }
 
-function assertLocalDeviceScopeMembership(store: MemoryStore, scopeId: string): void {
-	if (scopeId === LOCAL_DEFAULT_SCOPE_ID) return;
-	const row = store.db
-		.prepare(
-			`SELECT 1
-			 FROM scope_memberships sm
-			 JOIN replication_scopes rs ON rs.scope_id = sm.scope_id
-			 WHERE sm.scope_id = ?
-			   AND sm.device_id = ?
-			   AND sm.status = 'active'
-			   AND rs.status = 'active'
-			   AND sm.membership_epoch >= rs.membership_epoch
-			 LIMIT 1`,
-		)
-		.get(scopeId, store.deviceId);
-	if (!row || !store.isScopeWritable(scopeId)) {
-		throw new Error(`local device is not a member of Sharing domain ${scopeId}`);
-	}
-}
-
-/**
- * What a request to reassign a review group must get right before it is refused, so a malformed
- * request or a Space this device isn't in keeps its own answer. None of this reads a memory.
- */
-function assertLegacySharedReviewRequest(
-	store: MemoryStore,
-	input: { scopeId: string; workspaceIdentity: string },
-): void {
-	if (!input.workspaceIdentity.trim())
-		throw new Error("workspace_identity must be a non-empty string");
-	if (!input.scopeId.trim()) throw new Error("scope_id must be a non-empty string");
-	if (input.scopeId === LOCAL_DEFAULT_SCOPE_ID) {
-		throw new Error("local-default is not a valid target for legacy shared review reassignment");
-	}
-	if (input.scopeId === LEGACY_SHARED_REVIEW_SCOPE_ID) {
-		throw new Error("legacy-shared-review is a review bucket, not an assignable Sharing domain");
-	}
-	const scopes = listSharingDomainSettingsScopes(store.db);
-	if (!scopes.some((scope) => scope.scope_id === input.scopeId)) {
-		throw new Error(`scope_id ${input.scopeId} is not an active Sharing domain`);
-	}
-	assertLocalDeviceScopeMembership(store, input.scopeId);
-}
-
 // Aggregate ops_in / ops_out across recent successful sync_attempts per peer.
 // Window: last 24 hours. Feeds the per-peer direction glyph on the Sync tab
 // (↕ bidirectional, ↑ publishing, ↓ subscribed) off real traffic instead of
@@ -7928,7 +7883,6 @@ export function installRecipientAccessChangeGate(
 		"/api/sync/actors/deactivate",
 		"/api/sync/recipient-policy/v1/review/resolve",
 		"/api/sync/recipient-policy/v1/review/resolve-bulk",
-		"/api/sync/legacy-shared-review/reassign",
 	]) {
 		app.post(path, async (c, next) => (allowed() ? next() : refuse(c)));
 	}
@@ -9001,27 +8955,6 @@ export function syncRoutes(
 		} catch (error) {
 			return projectShareProvisioningFailure(c, store, operationId, error);
 		}
-	});
-
-	app.post("/api/sync/legacy-shared-review/reassign", async (c) => {
-		const store = getStore();
-		const body = await parseViewerJsonBody(c);
-		if (!body) return c.json({ error: "invalid json" }, 400);
-		try {
-			const workspaceIdentity = optionalViewerStrictString(body, "workspace_identity") ?? "";
-			const scopeId = optionalViewerStrictString(body, "scope_id") ?? "";
-			// The gate checked on entry, but reading the body can outlast that.
-			if (!canChangeRecipientAccess(readCoordinatorConfig)) {
-				return c.json(ACCESS_CHANGE_REFUSAL, 403);
-			}
-			assertLegacySharedReviewRequest(store, { scopeId, workspaceIdentity });
-		} catch (error) {
-			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
-		}
-		// A preview, a confirmation from an earlier version and a group that doesn't exist all get
-		// this answer. Earlier Viewers display only the error field, so it holds the reason.
-		const { code, message } = new LegacySharedReviewReassignmentUnavailableError();
-		return c.json({ error: message, code }, 409);
 	});
 
 	app.put("/api/sync/sharing-domains/project-mappings", async (c) => {
