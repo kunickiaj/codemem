@@ -1232,6 +1232,7 @@ export { normalizeProjectLabel } from "./project-label.js";
 export {
 	applyConfirmedProjectRecord,
 	type ConfirmedProjectRecordChange,
+	deleteConfirmedProjectRecord,
 	type ProjectRecordAdminTarget,
 	type ProjectRecordWriteResult,
 	previewProjectRecord,

@@ -176,7 +176,7 @@ export async function applyConfirmedProjectRecord(
 	target: ProjectRecordAdminTarget,
 	change: ConfirmedProjectRecordChange,
 ): Promise<ProjectRecordWriteResult> {
-	if (change.proposal.scopeId === null) return deleteConfirmedRecord(target, change);
+	if (change.proposal.scopeId === null) return deleteConfirmedProjectRecord(target, change);
 	const { preview, members, lastChange } = await reviewProjectRecord(db, target, change.proposal);
 	if ((preview.current?.revision ?? null) !== change.expectedRevision) return "conflict";
 	if (!preview.recipients_verified) return "recipients_unverified";
@@ -196,8 +196,9 @@ export async function applyConfirmedProjectRecord(
  * Deletes the reviewed record. Deleting only withdraws access, so it reads nothing again: a listing
  * that fails or members that changed must not keep a Project shared. The digest proves the Project,
  * revision and source Spaces are the previewed ones, and the coordinator checks the revision.
+ * It needs no local database, so a caller doesn't open one after the confirmation.
  */
-async function deleteConfirmedRecord(
+export async function deleteConfirmedProjectRecord(
 	target: ProjectRecordAdminTarget,
 	{ proposal, expectedRevision, sourceScopeIds, reviewDigest }: ConfirmedProjectRecordChange,
 ): Promise<ProjectRecordWriteResult> {

@@ -8,6 +8,7 @@ import * as p from "@clack/prompts";
 import {
 	applyConfirmedProjectRecord,
 	coordinatorListProjectSpacesAction,
+	deleteConfirmedProjectRecord,
 	listProjectSplitReviewItems,
 	MemoryStore,
 	normalizeCoordinatorAccountLinkOrigin,
@@ -177,9 +178,11 @@ async function changeRecord(proposal: ProjectRecordProposal, options: Options): 
 			sourceScopeIds: preview.source_scope_ids,
 			reviewDigest: preview.review_digest,
 		};
-		const result = await withStore(options, (db) =>
-			applyConfirmedProjectRecord(db, target, confirmed),
-		);
+		// A deletion reads nothing here, so losing the database at the prompt can't stop it.
+		const result =
+			proposal.scopeId === null
+				? await deleteConfirmedProjectRecord(target, confirmed)
+				: await withStore(options, (db) => applyConfirmedProjectRecord(db, target, confirmed));
 		report(options, preview, result);
 	} catch (error) {
 		errorFailure(options, error, proposal.scopeId);
