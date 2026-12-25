@@ -3,6 +3,13 @@ import Database from "better-sqlite3";
 import { expect, it, vi } from "vitest";
 import { advancePendingProjectSharesOperation } from "./application/coordinator-maintenance.js";
 
+// Invitations to specific Projects are paused. The tests here that use them cover how they work
+// without the pause, which has its own tests.
+vi.mock("../../core/src/project-share-policy.js", async (original) => ({
+	...(await original<typeof import("../../core/src/project-share-policy.js")>()),
+	EXACT_PROJECT_SHARES_PAUSED: false,
+}));
+
 it.each(["conflicting_repository_mappings", "project_mapping_conflict"])(
 	"moves %s to explicit recovery",
 	async (errorCode) => {

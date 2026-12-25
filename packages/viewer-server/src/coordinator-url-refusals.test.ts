@@ -8,6 +8,13 @@ import { encodeInvitePayload } from "../../core/src/coordinator-invites.js";
 import { createApp } from "./index.js";
 import { hasNoRemovalCoordinator } from "./routes/device-removal-local.js";
 
+// Invitations to specific Projects are paused. The tests here that use them cover how they work
+// without the pause, which has its own tests.
+vi.mock("../../core/src/project-share-policy.js", async (original) => ({
+	...(await original<typeof import("../../core/src/project-share-policy.js")>()),
+	EXACT_PROJECT_SHARES_PAUSED: false,
+}));
+
 let dir = "";
 
 beforeEach(() => {

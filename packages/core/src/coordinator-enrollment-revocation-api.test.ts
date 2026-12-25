@@ -6,6 +6,13 @@ import { UNRELATED_PUBLIC_KEY } from "./coordinator-enrollment-revocation-test-h
 import { shareProjectSetDigest } from "./project-share-intent.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
+// Invitations to specific Projects are paused. The tests here that use them cover how they work
+// without the pause, which has its own tests.
+vi.mock("./project-share-policy.js", async (original) => ({
+	...(await original<typeof import("./project-share-policy.js")>()),
+	EXACT_PROJECT_SHARES_PAUSED: false,
+}));
+
 const NOW = "2026-10-06T00:00:00.000Z";
 const EXPIRES_AT = "2026-10-07T00:00:00.000Z";
 const ADMIN_SECRET = "disposable-test-credential";

@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { BetterSqliteCoordinatorStore } from "./better-sqlite-coordinator-store.js";
 import { createCoordinatorApp } from "./coordinator-api.js";
 import { type Backend, sqliteD1, workerSchemaSql } from "./coordinator-auth-store-test-fixtures.js";
@@ -19,6 +19,13 @@ import { decodeInvitePayload, extractInvitePayload } from "./coordinator-invites
 import { projectInvite } from "./coordinator-project-revocation-test-harness.js";
 import type { CoordinatorStore } from "./coordinator-store-contract.js";
 import { D1CoordinatorStore } from "./d1-coordinator-store.js";
+
+// Invitations to specific Projects are paused. The tests here that use them cover how they work
+// without the pause, which has its own tests.
+vi.mock("./project-share-policy.js", async (original) => ({
+	...(await original<typeof import("./project-share-policy.js")>()),
+	EXACT_PROJECT_SHARES_PAUSED: false,
+}));
 
 const GROUP_ID = "fence-group";
 const OPERATION_ID = `share_${"e".repeat(40)}`;

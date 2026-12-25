@@ -19,6 +19,13 @@ import { projectInvite } from "./coordinator-project-revocation-test-harness.js"
 import type { CoordinatorStore } from "./coordinator-store-contract.js";
 import { D1CoordinatorStore } from "./d1-coordinator-store.js";
 
+// Invitations to specific Projects are paused. The tests here that use them cover how they work
+// without the pause, which has its own tests.
+vi.mock("./project-share-policy.js", async (original) => ({
+	...(await original<typeof import("./project-share-policy.js")>()),
+	EXACT_PROJECT_SHARES_PAUSED: false,
+}));
+
 const GROUP_ID = "seal-group";
 const OPERATION_ID = `share_${"c".repeat(40)}`;
 const digestOf = (token: string) => createHash("sha256").update(token, "utf8").digest("hex");

@@ -12,6 +12,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createApp } from "./index.js";
 import { inviteImportFailureResponse } from "./routes/sync.js";
 
+// Invitations to specific Projects are paused. The tests here that use them cover how they work
+// without the pause, which has its own tests.
+vi.mock("../../core/src/project-share-policy.js", async (original) => ({
+	...(await original<typeof import("../../core/src/project-share-policy.js")>()),
+	EXACT_PROJECT_SHARES_PAUSED: false,
+}));
+
 const LAPTOP_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILaptopFixtureKeyNotARealKey00000000000000";
 
 let directory: string;

@@ -49,6 +49,13 @@ import {
 } from "./index.js";
 import { createInMemoryRequestRateLimiter } from "./request-rate-limit.js";
 
+// Invitations to specific Projects are paused. The tests here that use them cover how they work
+// without the pause, which has its own tests.
+vi.mock("./project-share-policy.js", async (original) => ({
+	...(await original<typeof import("./project-share-policy.js")>()),
+	EXACT_PROJECT_SHARES_PAUSED: false,
+}));
+
 const ACCEPTED_PROJECT = {
 	canonical_identity: "https://git.example.invalid/acme/alpha.git",
 	display_name: "alpha",
