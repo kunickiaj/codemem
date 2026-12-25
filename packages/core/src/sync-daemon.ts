@@ -29,6 +29,7 @@ import {
 	ensureAdditiveSchemaCompatibility,
 	resolveDbPath,
 } from "./db.js";
+import { HeldPullWaits } from "./held-pull-waits.js";
 import {
 	pinLegacySourceTransport,
 	releaseUncommittedLegacySourcePauses,
@@ -468,6 +469,7 @@ export async function syncDaemonTick(
 	dbPath?: string,
 	reachability?: SyncDaemonReachability,
 	spaceMigrationSelection?: SpaceMigrationSelection,
+	heldPulls?: HeldPullWaits,
 ): Promise<SyncTickResult[]> {
 	const hasPinnedFingerprint = tableColumnExists(db, "sync_peers", "pinned_fingerprint");
 	const rows = db
@@ -513,6 +515,7 @@ export async function syncDaemonTick(
 			limit: opsLimit,
 			scanner,
 			reachability: namedAttachmentRoute(route, spaceMigrationSelection),
+			heldPulls,
 		});
 		results.push({
 			ok: result.ok,
@@ -569,6 +572,25 @@ function recordTickOutcome(
 // Daemon loop
 // ---------------------------------------------------------------------------
 
+/** The daemon's tick. Every tick shares the waits, so a pull that keeps failing is repeated less. */
+function daemonTick(
+	{ dbPath, keysDir }: { dbPath: string; keysDir: string | undefined },
+	options: SyncDaemonOptions | undefined,
+): () => Promise<void> {
+	const heldPulls = new HeldPullWaits();
+	return () =>
+		runTickOnce(
+			dbPath,
+			keysDir,
+			options?.scanner,
+			options?.onAfterCoordinatorRefresh,
+			daemonReachability(options),
+			options?.runCoordinatorRefresh,
+			options?.spaceMigrationSelection,
+			heldPulls,
+		);
+}
+
 /**
  * Run the sync daemon loop.
  *
@@ -585,8 +607,6 @@ export async function runSyncDaemon(options?: SyncDaemonOptions): Promise<void> 
 	const keysDir = resolveSyncDaemonKeysDir(options?.keysDir);
 	const signal = options?.signal;
 	const onPhaseChange = options?.onPhaseChange;
-	const scanner = options?.scanner;
-	const onAfterCoordinatorRefresh = options?.onAfterCoordinatorRefresh;
 	onPhaseChange?.("starting");
 
 	// Ensure device identity
@@ -618,20 +638,9 @@ export async function runSyncDaemon(options?: SyncDaemonOptions): Promise<void> 
 	// Set up periodic ticks — serialized to avoid overlapping sync passes.
 	// Importantly, the first tick is scheduled asynchronously so startup callers
 	// are not blocked by large sync preflight work on the main request path.
+	const tick = daemonTick({ dbPath, keysDir }, options);
 	return new Promise<void>((resolve) => {
-		const runTick = createSerializedDaemonTickRunner(
-			() =>
-				runTickOnce(
-					dbPath,
-					keysDir,
-					scanner,
-					onAfterCoordinatorRefresh,
-					daemonReachability(options),
-					options?.runCoordinatorRefresh,
-					options?.spaceMigrationSelection,
-				),
-			() => onPhaseChange?.("running"),
-		);
+		const runTick = createSerializedDaemonTickRunner(tick, () => onPhaseChange?.("running"));
 
 		const timer = setInterval(scheduledDaemonTick(runTick, dbPath, keysDir), intervalS * 1000);
 		setTimeout(runTick, 0).unref?.();
@@ -808,6 +817,7 @@ export async function runTickOnce(
 	reachability?: SyncDaemonReachability,
 	runCoordinatorRefresh?: SyncDaemonOptions["runCoordinatorRefresh"],
 	spaceMigrationSelection?: SpaceMigrationSelection,
+	heldPulls?: HeldPullWaits,
 ): Promise<void> {
 	const resolvedKeysDir = resolveSyncDaemonKeysDir(keysDir);
 	const db = connectUpgraded(dbPath);
@@ -842,6 +852,7 @@ export async function runTickOnce(
 			dbPath,
 			reachability,
 			spaceMigrationSelection,
+			heldPulls,
 		);
 		recordTickOutcome(db, results, { callbackFailed });
 	} catch (error: unknown) {

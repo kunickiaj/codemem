@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
+import { HeldPullWaits } from "./held-pull-waits.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { SecretScanner } from "./secret-scanner.js";
 import * as syncAuth from "./sync-auth.js";
@@ -8,6 +9,7 @@ import type { RequestJsonExecutor } from "./sync-http-client.js";
 import * as http from "./sync-http-client.js";
 import * as identity from "./sync-identity.js";
 import { syncOnce } from "./sync-pass.js";
+import * as replication from "./sync-replication.js";
 import { getReplicationCursor, setReplicationCursor } from "./sync-replication.js";
 import { initTestSchema } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
@@ -171,5 +173,121 @@ describe.each<Path>(["scoped", "default"])("a malformed op on the %s path", (pat
 		expect(result.ok, JSON.stringify(result)).toBe(true);
 		expect(liveTitles()).toEqual(["Peer first", "Peer second"]);
 		expect(position(path)).toBe(cursorOf(stream[1] as ReplicationOp));
+	});
+});
+
+describe.each<Path>(["scoped", "default"])("an op that always throws on the %s path", (path) => {
+	const HELD = "inbound apply incomplete: 1 op(s) failed; cursor held for retry";
+	const stream = [peerOp(1, "first"), peerOp(2, "broken"), peerOp(3, "last")];
+	let waits: HeldPullWaits;
+	/** The streams asked for ops since the last look, by scope ID, with null for the default one. */
+	let asked: Array<string | null>;
+
+	beforeEach(() => {
+		vi.useFakeTimers({ toFake: ["Date", "performance"] });
+		waits = new HeldPullWaits();
+		asked = [];
+		db.exec(`CREATE TRIGGER broken_op BEFORE INSERT ON memory_items WHEN NEW.title = 'Peer broken'
+			BEGIN SELECT RAISE(ABORT, 'broken for good'); END`);
+	});
+	afterEach(() => vi.useRealTimers());
+
+	const watched: RequestJsonExecutor = async (method, url, options) => {
+		const { pathname, searchParams } = new URL(url);
+		if (method === "GET" && pathname === "/v1/ops") asked.push(searchParams.get("scope_id"));
+		return peer(path, stream)(method, url, options);
+	};
+	const sync = (heldPulls?: HeldPullWaits) =>
+		syncOnce(db, PEER, ["http://position.example.test:47337"], {
+			requestExecutor: watched,
+			scanner: new SecretScanner(),
+			heldPulls,
+		});
+	const askedHeldStream = () => asked.includes(path === "scoped" ? SHARED : null);
+	const minutesLater = (minutes: number) => vi.advanceTimersByTime(minutes * 60_000);
+
+	it("is asked for less and less often, while every tick reports it and keeps the position", async () => {
+		const pulledAt: number[] = [];
+		for (let minute = 0; minute <= 40; minute += 2) {
+			asked = [];
+			const result = await sync(waits);
+			if (askedHeldStream()) pulledAt.push(minute);
+			expect(result, `minute ${minute}`).toMatchObject({
+				ok: false,
+				receiveFailureCode: "apply_failed",
+				error: expect.stringContaining(HELD),
+			});
+			const attempt = db.prepare("SELECT ok, error FROM sync_attempts ORDER BY id DESC LIMIT 1");
+			expect(attempt.get()).toEqual({ ok: 0, error: expect.stringContaining(HELD) });
+			expect(position(path)).toBe(BASELINE);
+			minutesLater(2);
+		}
+		expect(pulledAt).toEqual([0, 2, 4, 8, 16, 26, 36]);
+		expect(liveTitles()).toEqual(["Peer first", "Peer last"]);
+		const recorded = db.prepare("SELECT 1 FROM replication_ops WHERE op_id = 'op-2'").get();
+		expect(recorded).toBeUndefined();
+	});
+
+	async function holdUntilItWaits() {
+		for (let tick = 0; tick < 3; tick += 1) {
+			await sync(waits);
+			minutesLater(2);
+		}
+		asked = [];
+		await sync(waits);
+		expect(askedHeldStream()).toBe(false);
+	}
+
+	it("is pulled at once by a sync that a person starts, and then the daemon goes on", async () => {
+		await holdUntilItWaits();
+		db.exec("DROP TRIGGER broken_op");
+		const result = await sync();
+		expect(result.ok, JSON.stringify(result)).toBe(true);
+		expect(liveTitles()).toEqual(["Peer broken", "Peer first", "Peer last"]);
+
+		asked = [];
+		expect((await sync(waits)).ok).toBe(true);
+		expect(askedHeldStream()).toBe(true);
+	});
+
+	it("still removes copies that lost their access while the stream waits", async () => {
+		await holdUntilItWaits();
+		const reconcile = vi.spyOn(replication, "reconcileStalePeerReceivedRows");
+		asked = [];
+		await sync(waits);
+		expect(askedHeldStream()).toBe(false);
+		expect(reconcile).toHaveBeenCalled();
+	});
+
+	it("does not count a skipped pull as a successful one", async () => {
+		await holdUntilItWaits();
+		const apply = vi.spyOn(replication, "applyReplicationOps");
+		const lastSuccess = db
+			.prepare(`SELECT MAX(last_success_at) FROM sync_transfer_observations
+				WHERE peer_device_id = ? AND direction = 'receive'`)
+			.pluck();
+		const before = lastSuccess.get(PEER);
+		minutesLater(1);
+		await sync(waits);
+		// The default stream is still pulled while a Space waits, and that pull succeeds.
+		expect(apply).toHaveBeenCalledTimes(path === "scoped" ? 1 : 0);
+		if (path === "default") expect(lastSuccess.get(PEER)).toBe(before);
+	});
+
+	it("does not stop a push or another stream while the stream waits", async () => {
+		await holdUntilItWaits();
+		const session = db
+			.prepare("INSERT INTO sessions(started_at, user, tool_version) VALUES (?, 'u', 't')")
+			.run(T).lastInsertRowid;
+		const own = db
+			.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
+				import_key, rev, active, visibility, scope_id, origin_device_id)
+				VALUES (?, 'discovery', 'own', 'body', ?, ?, 'key:own', 1, 1, 'shared', ?, ?)`)
+			.run(session, T, T, SHARED, LOCAL);
+		const op = { memoryId: Number(own.lastInsertRowid), opType: "upsert" as const };
+		replication.recordReplicationOp(db, { ...op, deviceId: LOCAL });
+		asked = [];
+		expect((await sync(waits)).opsOut).toBe(1);
+		expect(asked).toEqual(path === "scoped" ? [null] : []);
 	});
 });
