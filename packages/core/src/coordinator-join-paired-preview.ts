@@ -76,13 +76,13 @@ interface LocalOnlyProjectRow extends CopyProjects {
  */
 function localOnlyProjects(db: Database, localDeviceId: string): LocalOnlyProjectRow[] {
 	return db
-		.prepare(`SELECT NULLIF(TRIM(session.project), '') AS session_project,
-				NULLIF(TRIM(memory.project), '') AS memory_project, COUNT(*) AS memories
+		.prepare(`SELECT session.project AS session_project, memory.project AS memory_project,
+				COUNT(*) AS memories
 			FROM memory_items AS memory JOIN sessions AS session ON session.id = memory.session_id
 			WHERE memory.scope_id = ? AND memory.origin_device_id = ? AND memory.visibility = 'shared'
 			AND memory.active = 1 AND memory.deleted_at IS NULL AND memory.import_key IS NOT NULL
 			AND (SELECT COUNT(*) FROM memory_items AS copy WHERE copy.import_key = memory.import_key) = 1
-			GROUP BY 1, 2 ORDER BY COALESCE(session_project, memory_project)`)
+			GROUP BY 1, 2`)
 		.all(DEFAULT_SYNC_SCOPE_ID, localDeviceId) as LocalOnlyProjectRow[];
 }
 
@@ -90,10 +90,12 @@ function localOnlyProjects(db: Database, localDeviceId: string): LocalOnlyProjec
 function countByProject(rows: readonly LocalOnlyProjectRow[]): PairedDeliveryLossProject[] {
 	const counts = new Map<string | null, number>();
 	for (const row of rows) {
-		const project = row.session_project ?? row.memory_project;
+		const project = row.session_project?.trim() || row.memory_project?.trim() || null;
 		counts.set(project, (counts.get(project) ?? 0) + row.memories);
 	}
-	return [...counts].map(([project, memories]) => ({ project, memories }));
+	return [...counts]
+		.map(([project, memories]) => ({ project, memories }))
+		.sort((a, b) => ((a.project ?? "") < (b.project ?? "") ? -1 : 1));
 }
 
 /**

@@ -121,33 +121,6 @@ describe("coordinatorJoinPairedPreview", () => {
 		]);
 	});
 
-	it("goes by a memory's own Project when its session names none", () => {
-		// Arrange
-		pair("laptop-id", LAPTOP_KEY, "laptop");
-		pair("studio-id", STUDIO_KEY, "studio");
-		pair("tablet-id", TABLET_KEY, "tablet");
-		setPeerProjectFilter(store.db, "studio-id", { include: null, exclude: ["site"] });
-		setPeerProjectFilter(store.db, "tablet-id", { include: ["site"], exclude: null });
-		remember("site");
-		const id = remember("site");
-		store.db
-			.prepare(`UPDATE sessions SET project = NULL
-				WHERE id = (SELECT session_id FROM memory_items WHERE id = ?)`)
-			.run(id);
-		store.db.prepare("UPDATE memory_items SET project = 'site' WHERE id = ?").run(id);
-
-		// Act
-		const devices = preview().paired_devices;
-
-		// Assert: sync holds the second memory back from studio, and an include list holds back a
-		// memory whose session names no Project.
-		expect(devices.map((device) => [device.name, device.projects])).toEqual([
-			["laptop", [{ project: "site", memories: 2 }]],
-			["studio", []],
-			["tablet", [{ project: "site", memories: 1 }]],
-		]);
-	});
-
 	it("applies the global Project filters to a device without its own", () => {
 		pair("laptop-id", LAPTOP_KEY, "laptop");
 		remember("docs");
@@ -223,5 +196,51 @@ describe("coordinatorJoinPairedPreview", () => {
 
 		// Act / Assert
 		expect(preview()).toEqual({ paired_devices: [] });
+	});
+});
+
+describe("the join preview for a memory whose session names no Project", () => {
+	it("goes by a memory's own Project when its session names none", () => {
+		// Arrange
+		pair("laptop-id", LAPTOP_KEY, "laptop");
+		pair("studio-id", STUDIO_KEY, "studio");
+		pair("tablet-id", TABLET_KEY, "tablet");
+		setPeerProjectFilter(store.db, "studio-id", { include: null, exclude: ["site"] });
+		setPeerProjectFilter(store.db, "tablet-id", { include: ["site"], exclude: null });
+		remember("site");
+		const id = remember("site");
+		store.db
+			.prepare(`UPDATE sessions SET project = NULL
+				WHERE id = (SELECT session_id FROM memory_items WHERE id = ?)`)
+			.run(id);
+		store.db.prepare("UPDATE memory_items SET project = 'site' WHERE id = ?").run(id);
+
+		// Act
+		const devices = preview().paired_devices;
+
+		// Assert: sync holds the second memory back from studio, and an include list holds back a
+		// memory whose session names no Project.
+		expect(devices.map((device) => [device.name, device.projects])).toEqual([
+			["laptop", [{ project: "site", memories: 2 }]],
+			["studio", []],
+			["tablet", [{ project: "site", memories: 1 }]],
+		]);
+	});
+
+	it("treats a session name of only whitespace as none, as sync does", () => {
+		pair("laptop-id", LAPTOP_KEY, "laptop");
+		remember("site");
+		remember("tools");
+		const id = remember("site");
+		store.db
+			.prepare(`UPDATE sessions SET project = char(9)
+				WHERE id = (SELECT session_id FROM memory_items WHERE id = ?)`)
+			.run(id);
+		store.db.prepare("UPDATE memory_items SET project = 'site' WHERE id = ?").run(id);
+
+		expect(preview().paired_devices[0]?.projects).toEqual([
+			{ project: "site", memories: 2 },
+			{ project: "tools", memories: 1 },
+		]);
 	});
 });
