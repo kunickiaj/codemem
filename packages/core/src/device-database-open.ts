@@ -1,12 +1,17 @@
 /**
  * The only constructors of device store connections. A store with renamed content
- * tables is refused before any other statement runs (`device-storage-format.ts`).
+ * tables, or with a group prepared for per-Project serving, is refused before any
+ * other statement runs (`device-storage-format.ts`).
  * A store that a newer codemem changed in a way this one cannot use is refused
  * here too, so no path opens it. `device-database-open.test.ts` fails when another
  * module constructs a better-sqlite3 or node:sqlite connection outside its reviewed list.
  */
 import Database from "better-sqlite3";
-import { assertOrdinaryStorage, storageShape } from "./device-storage-format.js";
+import {
+	assertNoPreparedServingGroups,
+	assertOrdinaryStorage,
+	storageShape,
+} from "./device-storage-format.js";
 import { assertStoreUsableByThisCodemem } from "./schema-migrations.js";
 
 /** Open only. Read-only identity checks must never bootstrap or repair a profile. */
@@ -14,6 +19,7 @@ export function openDeviceDatabase(path: string, options?: Database.Options): Da
 	const db = new Database(path, options);
 	try {
 		assertOrdinaryStorage(db);
+		assertNoPreparedServingGroups(db);
 		assertStoreUsableByThisCodemem(db);
 		return db;
 	} catch (error) {
@@ -52,6 +58,7 @@ export function withOfflineDeviceDatabase(
 		db.pragma("foreign_keys=ON");
 		db.transaction(() => {
 			assertOrdinaryStorage(db);
+			assertNoPreparedServingGroups(db);
 			assertStoreUsableByThisCodemem(db);
 			work(db);
 		}).exclusive();

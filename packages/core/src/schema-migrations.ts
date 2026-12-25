@@ -10,6 +10,7 @@
  */
 
 import type { Database } from "better-sqlite3";
+import { assertNoPreparedServingGroups } from "./device-storage-format.js";
 import { LEARNING_RESTART_CURSOR } from "./learning-checkpoint-restart.js";
 import { installLearningConfirmationSchema } from "./learning-confirmation-store.js";
 import { installLearningRetrySchema } from "./learning-retry-schema.js";
@@ -1228,17 +1229,9 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 	{
 		id: 39,
 		name: "no_prepared_serving_groups",
-		up(db) {
-			// codemem no longer limits a transitioned group's transfers to a recently verified
-			// refresh, and no release could prepare a group. A store that holds a preparation
-			// stops here, so that group's transfers can't run without the limit.
-			const table = "scope_serving_preparations";
-			const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?");
-			if (!exists.get(table) || !db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get()) return;
-			throw new Error(
-				`This store holds a group prepared for per-Project serving, which this version of codemem can't use (${table}). The upgrade stopped and deleted nothing. Keep using your previous codemem version and report this at https://github.com/kunickiaj/codemem/issues`,
-			);
-		},
+		// The device opener makes the same check on every open, because a row can be added
+		// after this step is recorded.
+		up: (db) => assertNoPreparedServingGroups(db),
 	},
 ];
 

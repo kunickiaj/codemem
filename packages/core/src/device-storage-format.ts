@@ -53,3 +53,19 @@ export function assertOrdinaryStorage(db: Database): void {
 		"This store was converted to per-Project storage, which this version of codemem can't open. Nothing was changed. Keep using your previous codemem version and report this at https://github.com/kunickiaj/codemem/issues",
 	);
 }
+
+const PREPARATIONS = "scope_serving_preparations";
+
+/*
+ * Releases up to 0.52 could also prepare a group for per-Project serving, and limited that
+ * group's transfers to a recently verified refresh. codemem no longer has the limit, so a
+ * store that holds a preparation is refused rather than serving the group without it.
+ */
+export function assertNoPreparedServingGroups(db: Database): void {
+	const table = db.prepare("SELECT 1 FROM main.sqlite_schema WHERE type = 'table' AND name = ?");
+	if (!table.get(PREPARATIONS) || !db.prepare(`SELECT 1 FROM main.${PREPARATIONS} LIMIT 1`).get())
+		return;
+	throw new Error(
+		`This store holds a group prepared for per-Project serving, which this version of codemem can't use (${PREPARATIONS}). Nothing was changed. Keep using your previous codemem version and report this at https://github.com/kunickiaj/codemem/issues`,
+	);
+}
