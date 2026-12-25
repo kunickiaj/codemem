@@ -103,6 +103,14 @@ vi.mock("./schema-bootstrap.js", async (importOriginal) => {
 	return withSchemaTemplate(await importOriginal<typeof import("./schema-bootstrap.js")>());
 });
 
+// The same for SQLite coordinator stores. See `test-coordinator-schema-template.ts`.
+vi.mock("./coordinator-schema-startup.js", async (importOriginal) => {
+	const { withCoordinatorSchemaTemplate } = await import("./test-coordinator-schema-template.js");
+	return withCoordinatorSchemaTemplate(
+		await importOriginal<typeof import("./coordinator-schema-startup.js")>(),
+	);
+});
+
 installStatementCache();
 
 const guard = installConnectionGuard();

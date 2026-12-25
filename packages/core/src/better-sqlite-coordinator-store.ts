@@ -26,6 +26,7 @@ import {
 	type ProjectSpaceSql,
 	setProjectSpace,
 } from "./coordinator-project-space-store.js";
+import { startCoordinatorSchema } from "./coordinator-schema-startup.js";
 import { scopePolicyUpdate } from "./coordinator-scope-policy-update.js";
 /**
  * BetterSqliteCoordinatorStore — SQLite-backed state for the coordinator relay server.
@@ -1376,7 +1377,7 @@ export function connectCoordinator(
 	db.pragma("busy_timeout = 5000");
 	db.pragma("journal_mode = WAL");
 	db.pragma("synchronous = NORMAL");
-	initializeSchema(db);
+	startCoordinatorSchema(db, initializeSchema);
 	return db;
 }
 

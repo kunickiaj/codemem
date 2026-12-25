@@ -13,16 +13,20 @@ import { SCHEMA_MIGRATIONS, type SchemaMigration } from "./schema-migrations.js"
  * change here. A test that swaps the migration steps, or stops sqlite-vec from loading, gets
  * a real build. `test-schema-template.test.ts` checks that a replayed store equals a built one.
  */
-interface SchemaTemplate {
-	/** The steps it was built with. A test can swap the list to act as another release. */
-	migrations: SchemaMigration[];
-	needsVec: boolean;
+/** The schema and seed rows of a store that the real code built. */
+export interface StoreCopy {
 	ddl: string;
 	/** Created after the seed rows, so that they don't fire for them. */
 	triggers: string;
 	/** Rows the real build seeds that are the same in every store. */
 	seeds: { insert: string; rows: unknown[][] }[];
 	userVersion: number;
+}
+
+interface SchemaTemplate extends StoreCopy {
+	/** The steps it was built with. A test can swap the list to act as another release. */
+	migrations: SchemaMigration[];
+	needsVec: boolean;
 }
 
 interface SchemaObject {
@@ -36,7 +40,7 @@ type SchemaBootstrap = typeof import("./schema-bootstrap.js");
 const quoted = (name: string) => `"${name.replaceAll('"', '""')}"`;
 const statements = (objects: SchemaObject[]) => objects.map(({ sql }) => `${sql};\n`).join("");
 
-function readSeeds(db: Database, table: string): SchemaTemplate["seeds"] {
+function readSeeds(db: Database, table: string): StoreCopy["seeds"] {
 	const select = db.prepare(`SELECT * FROM ${quoted(table)}`);
 	const columns = select.columns().map((column) => quoted(column.name));
 	const rows = select.raw().all() as unknown[][];
@@ -47,7 +51,7 @@ function readSeeds(db: Database, table: string): SchemaTemplate["seeds"] {
 	];
 }
 
-function readTemplate(db: Database): SchemaTemplate {
+export function readStoreCopy(db: Database): StoreCopy {
 	// In creation order, so each object follows what it depends on.
 	const all = db
 		.prepare("SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid")
@@ -60,14 +64,33 @@ function readTemplate(db: Database): SchemaTemplate {
 		({ name }) => !name.startsWith("sqlite_") && !storage.some((prefix) => name.startsWith(prefix)),
 	);
 	return {
-		migrations: [...SCHEMA_MIGRATIONS],
-		needsVec: objects.some(({ sql }) => /USING vec0/iu.test(sql)),
 		ddl: statements(objects.filter(({ type }) => type !== "trigger")),
 		triggers: statements(objects.filter(({ type }) => type === "trigger")),
 		seeds: objects
 			.filter((object) => object.type === "table" && !isVirtual(object))
 			.flatMap(({ name }) => readSeeds(db, name)),
 		userVersion: db.pragma("user_version", { simple: true }) as number,
+	};
+}
+
+/** Writes a copy into an empty store. `renew` sets the values each real build makes afresh. */
+export function writeStoreCopy(db: Database, copy: StoreCopy, renew: (db: Database) => void): void {
+	db.exec(copy.ddl);
+	for (const { insert, rows } of copy.seeds) {
+		const statement = db.prepare(insert);
+		for (const row of rows) statement.run(...row);
+	}
+	renew(db);
+	db.exec(copy.triggers);
+	db.pragma(`user_version = ${copy.userVersion}`);
+}
+
+function readTemplate(db: Database): SchemaTemplate {
+	const copy = readStoreCopy(db);
+	return {
+		...copy,
+		migrations: [...SCHEMA_MIGRATIONS],
+		needsVec: /USING vec0/iu.test(copy.ddl),
 	};
 }
 
@@ -122,14 +145,7 @@ export function withSchemaTemplate(real: SchemaBootstrap): SchemaBootstrap {
 		db.transaction(() => {
 			// Another process can have created the store since the caller looked.
 			if (!real.canAutoBootstrapSchema(db)) return;
-			db.exec(template.ddl);
-			for (const { insert, rows } of template.seeds) {
-				const statement = db.prepare(insert);
-				for (const row of rows) statement.run(...row);
-			}
-			renewPerStoreValues(db);
-			db.exec(template.triggers);
-			db.pragma(`user_version = ${template.userVersion}`);
+			writeStoreCopy(db, template, renewPerStoreValues);
 		}).immediate();
 	}
 
