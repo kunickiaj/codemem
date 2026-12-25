@@ -31,6 +31,9 @@ import {
 	storeVectors,
 } from "./vectors.js";
 
+// These tests replace parts of the schema build, so every store needs a real one.
+vi.unmock("./schema-bootstrap.js");
+
 vi.mock("node:child_process", async (importOriginal) => ({
 	...(await importOriginal<typeof import("node:child_process")>()),
 	execFileSync: vi.fn(() => {

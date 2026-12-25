@@ -3,9 +3,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach } from "vitest";
+import { afterAll, afterEach, vi } from "vitest";
 import { isolateTestKeys } from "./test-environment-keys.js";
 import { removeDeveloperCredentials } from "./test-process-isolation.js";
+import { installStatementCache } from "./test-statement-cache.js";
 
 /**
  * The setup file of every vitest project that runs in Node. It keeps a test from
@@ -94,6 +95,15 @@ function failOnBlockedConnections(state: GuardState): void {
 		`A test tried to connect to: ${hosts}. Point the code at a local server or a stub, and give the test its own CODEMEM_CONFIG.`,
 	);
 }
+
+// Stores after the first in a test file replay its schema. See `test-schema-template.ts`; a
+// test of the build itself opts out with `vi.unmock("./schema-bootstrap.js")`.
+vi.mock("./schema-bootstrap.js", async (importOriginal) => {
+	const { withSchemaTemplate } = await import("./test-schema-template.js");
+	return withSchemaTemplate(await importOriginal<typeof import("./schema-bootstrap.js")>());
+});
+
+installStatementCache();
 
 const guard = installConnectionGuard();
 const configDirectory = mkdtempSync(join(tmpdir(), "codemem-test-config-"));

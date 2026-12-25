@@ -9,6 +9,8 @@ export const TEST_CONFIG_TRIGGERS = [
 	"**/vite.config.*",
 	// Setup files the configs load, and modules they import.
 	"**/test-environment-isolation.ts",
+	"**/test-schema-template.ts",
+	"**/test-statement-cache.ts",
 	"**/preact-frame-test-setup.ts",
 	"**/.opencode/tests/setup.js",
 	"**/ui-aliases.ts",
