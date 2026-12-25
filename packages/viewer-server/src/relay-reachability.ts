@@ -13,7 +13,6 @@ import {
 	createRelayCoordinatorClient,
 	createRelayPeerClient,
 	createRelayPeerReachability,
-	legacySourceRelayChannelOptions,
 	RELAY_LOGICAL_ORIGIN,
 	type RelayGroupClientConfig,
 	type RelayGroupResolution,
@@ -37,8 +36,6 @@ export interface ViewerRelayReachabilityOptions {
 	readonly config?: Record<string, unknown>;
 	/** Cancels relay passes and registration maintenance that the daemon starts. */
 	readonly signal?: AbortSignal;
-	/** Explicit scope selection for inbound and outbound channels. Defaults to ordinary relay traffic. */
-	readonly legacySourceScopeIds?: ReadonlySet<string>;
 	readonly log?: (message: string, level: RelayLogLevel) => void;
 	/** Test seam that replaces the coordinator fetch and pin check for one group. */
 	readonly resolveGroup?: (db: Database, groupId: string) => Promise<RelayGroupResolution>;
@@ -180,7 +177,6 @@ function buildClient(deps: Deps, config: RelayGroupClientConfig): RelayPeerClien
 export function relayDispatcherOptions(options: ViewerRelayReachabilityOptions) {
 	return {
 		storeFactory: () => options.store,
-		...legacySourceRelayChannelOptions(options.legacySourceScopeIds),
 	};
 }
 
@@ -419,22 +415,8 @@ export function createViewerRelayReachability(
 	const resolved = {
 		...options,
 		keysDir: resolveKeysDir(options.keysDir),
-		legacySourceScopeIds: options.legacySourceScopeIds && new Set(options.legacySourceScopeIds),
 	};
-	if (!targets) {
-		if (!resolved.legacySourceScopeIds?.size) return null;
-		return {
-			reachability: createRelayPeerReachability({
-				clientForGroup: () => undefined,
-				clients: () => [],
-				legacySourceScopeIds: resolved.legacySourceScopeIds,
-				signal: options.signal,
-			}),
-			refresh: async () => {},
-			close: async () => {},
-			status: () => new Map(),
-		};
-	}
+	if (!targets) return null;
 	const resolve =
 		options.resolveGroup ?? defaultResolver(resolved, targets.coordinatorUrl, targets.timeoutS);
 	const coordinatorId =
@@ -451,7 +433,6 @@ export function createViewerRelayReachability(
 			coordinatorId,
 			clientForGroup: (groupId) => groups.clientForGroup(groupId),
 			clients: () => groups.clients(),
-			legacySourceScopeIds: resolved.legacySourceScopeIds,
 			signal: options.signal,
 		}),
 		refresh: () => groups.refresh(),

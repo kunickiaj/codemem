@@ -355,7 +355,7 @@ async function manualSyncReachability(
 		await refreshManualSyncAuthorization(store, options);
 		route = resolver.forPeer(store.db, peerId);
 	} catch {
-		route = resolver?.routeOnFailure?.(store.db, peerId);
+		return undefined;
 	}
 	if (!route) return undefined;
 	const signals = [resolver?.signal, route.signal].filter(
