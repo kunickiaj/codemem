@@ -175,3 +175,13 @@ describe("a memory that names its Project while its session names none", () => {
 		expect(store.sharingReviewSummary("orchard")).toEqual([]);
 	});
 });
+
+describe("a memory that names another Project than its session", () => {
+	it("is not counted in the Sharing review, since sync sends it to no device", () => {
+		arrange({});
+		store.db.prepare("UPDATE memory_items SET project = 'orchard' WHERE project = 'garden'").run();
+
+		expect(reviewIncludes("garden")).toBe(false);
+		expect(store.sharingReviewSummary()).toEqual([expect.objectContaining({ total_count: 1 })]);
+	});
+});
