@@ -6,7 +6,7 @@ import {
 import { coordinatorConfigured, explicitlyPaired } from "./coordinator-free-lane.js";
 import { deviceHasCoordinatorHistory } from "./coordinator-history.js";
 import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
-import type { CopyProjects } from "./project-space-send.js";
+import { type CopyProjects, copyProjectsConflict } from "./project-space-send.js";
 import {
 	DEFAULT_SYNC_SCOPE_ID,
 	effectiveSyncProjectFilters,
@@ -72,10 +72,11 @@ interface LocalOnlyProjectRow extends CopyProjects {
 
 /**
  * Live memories the lane carries, by the Projects their session and they themselves name: this
- * device's own, shared, in Local only, and the only copy of their key.
+ * device's own, shared, in Local only, and the only copy of their key. Sync sends a memory whose
+ * session names another Project to no device, so those are left out.
  */
 function localOnlyProjects(db: Database, localDeviceId: string): LocalOnlyProjectRow[] {
-	return db
+	const rows = db
 		.prepare(`SELECT session.project AS session_project, memory.project AS memory_project,
 				COUNT(*) AS memories
 			FROM memory_items AS memory JOIN sessions AS session ON session.id = memory.session_id
@@ -84,6 +85,7 @@ function localOnlyProjects(db: Database, localDeviceId: string): LocalOnlyProjec
 			AND (SELECT COUNT(*) FROM memory_items AS copy WHERE copy.import_key = memory.import_key) = 1
 			GROUP BY 1, 2`)
 		.all(DEFAULT_SYNC_SCOPE_ID, localDeviceId) as LocalOnlyProjectRow[];
+	return rows.filter((row) => !copyProjectsConflict(row));
 }
 
 /** Counts by the Project shown for a memory: its session's, or its own when that names none. */

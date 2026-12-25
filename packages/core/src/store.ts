@@ -108,7 +108,7 @@ import {
 	type SessionProjectEvidence,
 	sessionProjectNameSource,
 } from "./project-space-filing.js";
-import type { CopyProjects } from "./project-space-send.js";
+import { type CopyProjects, copyProjectsConflict } from "./project-space-send.js";
 import { hydrateRawEvent, loadPriorDelegatedBriefEvents } from "./raw-event-context.js";
 import { populateMemoryRefs } from "./ref-populate.js";
 import type { RefQueryOptions, RefQueryResult } from "./ref-queries.js";
@@ -3856,7 +3856,8 @@ export class MemoryStore {
 			.orderBy(schema.syncPeers.name, schema.syncPeers.peer_device_id)
 			.all();
 		const byPeer = new Map<string, Record<string, unknown>>();
-		for (const row of rows) {
+		// Sync sends a memory whose session names another Project to no device.
+		for (const row of rows.filter((copy) => !copyProjectsConflict(copy))) {
 			const peerDeviceId = String(row.peer_device_id ?? "").trim();
 			const actorId = String(row.actor_id ?? "").trim();
 			if (!peerDeviceId || !actorId || actorId === this.actorId) continue;

@@ -175,3 +175,23 @@ describe("a memory that names its Project while its session names none", () => {
 		expect(store.sharingReviewSummary("orchard")).toEqual([]);
 	});
 });
+
+describe("a memory that names another Project than its session", () => {
+	it("is not counted in the Sharing review, since sync sends it to no device", () => {
+		arrange({});
+		store.db.prepare("UPDATE memory_items SET project = 'orchard' WHERE project = 'garden'").run();
+
+		expect(reviewIncludes("garden")).toBe(false);
+		expect(store.sharingReviewSummary()).toEqual([expect.objectContaining({ total_count: 1 })]);
+	});
+
+	it("is not counted as private either", () => {
+		arrange({});
+		store.db.prepare("UPDATE memory_items SET visibility = 'private'").run();
+		store.db.prepare("UPDATE memory_items SET project = 'orchard' WHERE project = 'garden'").run();
+
+		expect(store.sharingReviewSummary()).toEqual([
+			expect.objectContaining({ private_count: 1, shareable_count: 0, total_count: 1 }),
+		]);
+	});
+});

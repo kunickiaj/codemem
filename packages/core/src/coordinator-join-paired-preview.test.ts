@@ -244,3 +244,14 @@ describe("the join preview for a memory whose session names no Project", () => {
 		]);
 	});
 });
+
+describe("the join preview for a memory that names another Project than its session", () => {
+	it("leaves it out, since sync sends it to no device", () => {
+		pair("laptop-id", LAPTOP_KEY, "laptop");
+		remember("site");
+		const id = remember("site");
+		store.db.prepare("UPDATE memory_items SET project = 'tools' WHERE id = ?").run(id);
+
+		expect(preview().paired_devices[0]?.projects).toEqual([{ project: "site", memories: 1 }]);
+	});
+});
