@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { feedFullContextText, feedProjectionInfo, projectFeedItem } from "./feed-contract";
+import {
+	feedFullContextText,
+	feedLocalCopyRevision,
+	feedProjectionInfo,
+	projectFeedItem,
+} from "./feed-contract";
 
 const contextRevision = "revision-7";
 const fullNarrative = "Every paragraph remains visible. ".repeat(100).trim();
@@ -246,4 +251,31 @@ describe("Feed projection descriptor validation", () => {
 		// Assert
 		expect(result).toBeNull();
 	});
+});
+
+describe("the offer to remove a copy from this device", () => {
+	const localCopyRevision = "a".repeat(64);
+
+	it("comes from the Viewer and never from the memory", () => {
+		const claimed = { feed: { version: 1, local_copy_removal: { revision: localCopyRevision } } };
+		const item = { id: 7, ...claimed, metadata_json: { ...claimed, import_metadata: claimed } };
+
+		const plain = projectFeedItem({ item, contextRevision });
+		const offered = projectFeedItem({ item, contextRevision, localCopyRevision });
+
+		expect(plain.feed).not.toHaveProperty("local_copy_removal");
+		expect(feedLocalCopyRevision(plain)).toBeNull();
+		expect(feedLocalCopyRevision(offered)).toBe(localCopyRevision);
+	});
+
+	it.each([null, true, {}, { revision: 7 }, { revision: "latest" }])(
+		"ignores %j and still accepts the rest of the row",
+		(local_copy_removal) => {
+			const item = project({ id: 7 });
+			const received = { ...item, feed: { ...item.feed, local_copy_removal } };
+
+			expect(feedProjectionInfo(received)).not.toBeNull();
+			expect(feedLocalCopyRevision(received)).toBeNull();
+		},
+	);
 });

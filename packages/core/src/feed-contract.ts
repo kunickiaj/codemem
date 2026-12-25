@@ -6,6 +6,8 @@ export type FeedProjectionInfo = {
 	matches_query: boolean;
 	search_match: { label: "Content" | "Body"; excerpt: string } | null;
 	full_context: { revision: string } | null;
+	/** Present only when this Viewer can remove the copy from this device. Names the version shown. */
+	local_copy_removal?: { revision: string };
 };
 
 export type FeedContextResponse = { id: number; revision: string; context: string };
@@ -36,6 +38,17 @@ export type FeedListItem = {
 	metadata_json?: { is_summary: boolean };
 	feed: FeedProjectionInfo;
 };
+
+/** The current copy a person is asked to confirm. Text they can read, and no identifiers. */
+export type LocalCopyDetails = Pick<
+	FeedListItem,
+	"kind" | "title" | "project" | "created_at" | "resolved_actor_display_name"
+>;
+
+/** `revision` names the copy from now on, to ask again about the same card. */
+export type LocalCopyRemovalResponse =
+	| { status: "ready"; confirmation: string; revision: string; memory: LocalCopyDetails }
+	| { status: "removed" | "already_removed" };
 
 type FeedRow = Readonly<Record<string, unknown>>;
 
@@ -253,6 +266,7 @@ export function projectFeedItem(options: {
 	item: FeedRow;
 	query?: string;
 	contextRevision: string;
+	localCopyRevision?: string;
 }): FeedListItem {
 	const { item } = options;
 	const model = searchModel(item);
@@ -274,6 +288,9 @@ export function projectFeedItem(options: {
 			matches_query: matchesQuery({ item, model, query }),
 			search_match: searchMatch({ model, query }),
 			full_context: context ? { revision: options.contextRevision } : null,
+			...(options.localCopyRevision
+				? { local_copy_removal: { revision: options.localCopyRevision } }
+				: {}),
 		},
 	};
 }
@@ -297,4 +314,10 @@ export function feedProjectionInfo(item: unknown): FeedProjectionInfo | null {
 	const context = object(feed.full_context);
 	if (feed.full_context !== null && typeof context.revision !== "string") return null;
 	return feed as FeedProjectionInfo;
+}
+
+/** The version this Viewer offers to remove from this device, or null when it offers none. */
+export function feedLocalCopyRevision(item: unknown): string | null {
+	const { revision } = object(feedProjectionInfo(item)?.local_copy_removal);
+	return typeof revision === "string" && /^[a-f0-9]{64}$/.test(revision) ? revision : null;
 }
