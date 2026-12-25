@@ -7,6 +7,7 @@
  * the coordinator's to decide: a pairing's own Project filter, and checks on a stored copy such
  * as its privacy.
  */
+import type { CoordinatorScope } from "./coordinator-store-contract.js";
 import type { Database } from "./db.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
 import {
@@ -87,7 +88,10 @@ export interface DeliveryEvidence {
 export type DeliveryDecision = DeliveryEvidence &
 	(
 		| { answer: "allow" }
-		/** Every reason found, so a caller that accepts one still sees the others. */
+		/**
+		 * Every reason found, so a caller that accepts one still sees the others. Reasons about the
+		 * device's membership come before reasons about the Space.
+		 */
 		| { answer: "deny"; reasons: readonly DeliveryDenial[] }
 		| { answer: "unavailable"; reason: DeliveryWait }
 	);
@@ -104,11 +108,15 @@ const MEMBERSHIP_DENIALS: Record<
 	policy_denied: "refused_here",
 };
 
-/** The authority is undefined when the Space is not cached, which the membership already denies. */
-function authorityDenial(scopeId: string, authority: string | undefined): DeliveryDenial | null {
-	if (scopeId === LOCAL_DEFAULT_SCOPE_ID || authority === "local") return "kept_local";
-	if (authority === undefined || authority === "coordinator") return null;
-	return scopeAuthorityAllowsPeers(authority) ? "unknown_authority" : "unmanaged";
+/** What is wrong with the Space itself, whoever asks. */
+function spaceDenials(scope: CoordinatorScope | null): DeliveryDenial[] {
+	if (!scope) return ["space_unknown"];
+	const denials: DeliveryDenial[] = [];
+	if (scope.status !== "active") denials.push("space_inactive");
+	if (!scopeAuthorityAllowsPeers(scope.authority_type)) denials.push("unmanaged");
+	else if (!["coordinator", "local"].includes(scope.authority_type))
+		denials.push("unknown_authority");
+	return denials;
 }
 
 /** Every unauthorized answer has a reason here, so none can pass as allowed. */
@@ -182,12 +190,16 @@ export function deliveryDecision(
 		confirmedAt: asked && records ? oldest([membershipAt, records.confirmedAt]) : membershipAt,
 	};
 
-	const reasons = [
-		authorityDenial(scopeId, authorization.scope?.authority_type),
+	const { scope } = authorization;
+	const keptLocal = scopeId === LOCAL_DEFAULT_SCOPE_ID || scope?.authority_type === "local";
+	const found = [
+		keptLocal ? ("kept_local" as const) : null,
 		membershipDenial(authorization),
+		...spaceDenials(scope),
 		isProjectScopeWithdrawn(db, scopeId) ? ("left_here" as const) : null,
 		recorded.denial,
-	].filter((reason) => reason !== null);
+	];
+	const reasons = [...new Set(found.filter((reason) => reason !== null))];
 	if (reasons.length > 0) return { ...evidence, answer: "deny", reasons };
 	if (!transitionedTransferAllowed(db, scopeId, { deviceId, ...key }))
 		return { ...evidence, answer: "unavailable", reason: "window_closed" };

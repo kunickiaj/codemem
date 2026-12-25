@@ -84,8 +84,8 @@ const DENIED_FOR: Record<GateStateName, readonly string[] | null> = {
 	"a member of an archived Space": ["space_inactive"],
 	"a member of a Space this device has no record of": ["space_unknown"],
 	"a member this device's sharing rules refuse": ["refused_here"],
-	"a member of a Space no coordinator manages (manual)": ["unmanaged", "unproven"],
-	"a member of a Space no coordinator manages (invite)": ["unmanaged", "unproven"],
+	"a member of a Space no coordinator manages (manual)": ["unproven", "unmanaged"],
+	"a member of a Space no coordinator manages (invite)": ["unproven", "unmanaged"],
 	"a member of a Space kept on this device only": ["kept_local"],
 	"a member of a Space with an authority this version does not know": ["unknown_authority"],
 	"a member of a Space this device left locally": ["left_here"],
@@ -136,6 +136,16 @@ describe("the decision about a whole Space", () => {
 		);
 
 		expect(decide(db)).toMatchObject({ answer: "deny", reasons: ["revoked", "left_here"] });
+
+		db.prepare(
+			"UPDATE replication_scopes SET status = 'archived', authority_type = 'future'",
+		).run();
+		expect(decide(db)).toMatchObject({
+			reasons: ["revoked", "space_inactive", "unknown_authority", "left_here"],
+		});
+		db.prepare("DELETE FROM scope_memberships").run();
+		db.prepare("DELETE FROM replication_scopes").run();
+		expect(decide(db)).toMatchObject({ reasons: ["not_member", "space_unknown", "left_here"] });
 		db.close();
 	});
 
