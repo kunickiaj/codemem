@@ -4,8 +4,14 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SCHEMA_VERSION } from "./db.js";
+import {
+	describeDeviceSchemaDifferences,
+	readDeviceSchema,
+} from "./device-store-schema-test-fixture.js";
 import { SCHEMA_MIGRATIONS, StoreUpgradeNeedsCopyError } from "./schema-migrations.js";
 import { MemoryStore } from "./store.js";
+
+vi.unmock("./schema-bootstrap.js");
 
 const v019Schema = readFileSync(
 	new URL("./fixtures/project-migration-v0.19.sql", import.meta.url),
@@ -112,5 +118,27 @@ describe("upgrading a restored historical device store", () => {
 		expect(() => new MemoryStore(path)).toThrow(StoreUpgradeNeedsCopyError);
 
 		expect(readFileSync(path)).toEqual(before);
+	});
+
+	it("records how a fresh store differs from an upgraded v0.19.0 store", async () => {
+		restoreHistoricalStore(path, historicalSchemas[0], "wal");
+		const upgraded = new MemoryStore(path);
+		try {
+			const fresh = new MemoryStore(join(directory, "fresh.sqlite"));
+			try {
+				// Keep exact SQL, including formatting, rather than parsing or rewriting it.
+				const differences = describeDeviceSchemaDifferences(
+					readDeviceSchema(fresh.db),
+					readDeviceSchema(upgraded.db),
+				);
+				await expect(differences).toMatchFileSnapshot(
+					"./fixtures/device-store-v0.19-upgrade-differences.schema.snap",
+				);
+			} finally {
+				fresh.close();
+			}
+		} finally {
+			upgraded.close();
+		}
 	});
 });
