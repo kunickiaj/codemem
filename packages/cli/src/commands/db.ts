@@ -991,6 +991,11 @@ export function createBackfillStructuredCommand(name = "structured"): Command {
 }
 
 // --- db scan-secrets ---
+function changedDuringScanWarning(count: number): string {
+	const [subject, pronoun] = count === 1 ? ["memory", "it"] : ["memories", "they"];
+	return `Couldn't finish redacting ${count} ${subject} because ${pronoun} changed during the scan. Run this command again to retry what remains.`;
+}
+
 export function createMemoryRedactSecretsCommand(name = "redact-secrets"): Command {
 	const scanSecretsCmd = new Command(name)
 		.configureHelp(helpStyle)
@@ -1029,6 +1034,7 @@ const runMemoryRedactSecrets = (
 		if (result.skippedOversized > 0) {
 			p.log.warn(`Skipped ${result.skippedOversized} oversized rows (above default 1 MiB cap)`);
 		}
+		if (result.staleWrites > 0) p.log.warn(changedDuringScanWarning(result.staleWrites));
 		if (result.detections.length > 0) {
 			const summary = result.detections.map((d) => `${d.kind}=${d.count}`).join(", ");
 			p.log.info(`Detections: ${summary}`);
