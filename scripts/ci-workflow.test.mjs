@@ -609,27 +609,21 @@ describe("required OpenCode host workflow contract", () => {
 });
 
 describe("Node 26 compatibility job", () => {
-	it("builds, smokes the packed CLI and runs only a bounded share of a pull request's affected tests on Node 26", () => {
+	it("builds and smokes the packed CLI on Node 26, and runs no unit tests", () => {
 		// Arrange
 		const job = getJob(ciWorkflow, "node-26-compat");
 		// Act
 		const commands = [...job.matchAll(/^ {8}run: (.+)$/gm)].map((match) => match[1]);
 		const build = commands.indexOf("pnpm run build");
 		const smoke = commands.indexOf("pnpm --filter codemem test:packed-artifact");
-		const affected = commands.indexOf("node scripts/ci-changed-tests.mjs test:ci:parallel");
-		// Assert: its name says it is not required, and it always passes the PR base, so even
-		// ci:full does not turn it into a full-suite run. Required jobs stay on Node 24.
+		// Assert: its name says it is not required. Required jobs stay on Node 24.
 		assert.match(job, /^ {4}name: Node 26 Compatibility \(not required\)$/m);
 		assert.match(job, /^ {4}if: github\.event_name == 'pull_request'$/m);
 		assert.match(job, /^ {10}node-version: 26$/m);
-		assert.match(job, /fetch-depth: 0/u);
-		assert.match(job, /^ {10}CI_TEST_BASE: \$\{\{ github\.event\.pull_request\.base\.sha \}\}$/m);
-		assert.ok(build >= 0 && smoke > build && affected > smoke);
-		assert.doesNotMatch(job, /CI_TEST_SHARD|test:ci(?=\s|$)|continue-on-error/mu);
-		// A selection over half the suite, such as a release bump, runs only build and smoke,
-		// and the job has a time limit of its own.
-		assert.match(job, /^ {10}CI_TEST_MAX_SHARE: "0\.5"$/m);
-		assert.match(job, /^ {4}timeout-minutes: 25$/m);
+		assert.ok(build >= 0 && smoke > build);
+		// Its test step never failed without a Node 24 shard failing too.
+		assert.doesNotMatch(job, /ci-changed-tests|vitest|test:ci|continue-on-error/u);
+		assert.match(job, /^ {4}timeout-minutes: 10$/m);
 		for (const id of ["tsc", "ts-test-common", "ts-test-shards", "ts-lint"])
 			assert.match(getJob(ciWorkflow, id), /^ {10}node-version: 24$/m);
 	});
