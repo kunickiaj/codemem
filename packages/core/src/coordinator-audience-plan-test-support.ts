@@ -32,7 +32,6 @@ export function planFixtureAudienceRead(
 	const plan = planCoordinatorAudienceSnapshot({
 		...boundary,
 		teamIds: audience.flatMap((entry) => (entry.kind === "team" ? [entry.teamId] : [])),
-		deviceGroupTargets: audience.filter((entry) => entry.kind === "device_group"),
 	});
 	const values = [boundary.scopeId];
 	const statements = [
@@ -76,7 +75,7 @@ type AudiencePlanResult =
 			preview: ReturnType<typeof diffCoordinatorAccess>;
 	  };
 
-/** Dormant preview against disposable group storage and fixture recovery. It cannot authorize a write. */
+/** Dormant preview against fixture recovery. It cannot authorize a write. */
 export async function previewCoordinatorAudienceForTests(
 	backend: Pick<DeviceRemovalBackend, "batch">,
 	input: AudiencePlanInput,
