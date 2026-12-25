@@ -68,6 +68,18 @@ jobs:
       - name: Build
         run: pnpm run build
 
+      # Vitest keeps transformed modules in node_modules/.vitest-cache, named by a hash of
+      # their content, so an old entry is never used for changed code. Without it, selecting a
+      # pull request's tests transforms the whole module graph first, which takes about a
+      # minute. Main saves a fresh cache below, so this job restores one only on pull requests.
+      - name: Restore the Vitest transform cache
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6
+        with:
+          path: node_modules/.vitest-cache
+          key: vitest-transform-${{ runner.os }}-${{ github.sha }}
+          restore-keys: vitest-transform-${{ runner.os }}-
+
       # Release runs this before publishing, so run it on every change too.
       - name: Verify the built Projects inventory worker
         env:
@@ -84,6 +96,22 @@ jobs:
       - name: Full auxiliary tests and isolated owner proof
         if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')
         run: pnpm run test:release && pnpm run test:adapter-normalizers && pnpm run test:ci-workflow && pnpm run test:semantic-installed && pnpm run test:ci:isolated
+
+      # An untracked file makes Vitest walk every test file's imports, which transforms them
+      # all. The cache starts empty on main, so it holds only what the current code needs.
+      - name: Fill the Vitest transform cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          touch vitest-transform-cache-fill
+          pnpm exec vitest list --filesOnly --maxWorkers=4 --project '!cloudflare-coordinator-worker' --changed HEAD > /dev/null
+          rm vitest-transform-cache-fill
+
+      - name: Save the Vitest transform cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v6
+        with:
+          path: node_modules/.vitest-cache
+          key: vitest-transform-${{ runner.os }}-${{ github.sha }}
 
   ts-test-shards:
     name: TypeScript Test Shard ${{ matrix.shard }}/3
@@ -119,6 +147,14 @@ jobs:
 
       - name: Build
         run: pnpm run build
+
+      # Saved by the common job on main; see the note there. Shards never save it.
+      - name: Restore the Vitest transform cache
+        uses: actions/cache/restore@v6
+        with:
+          path: node_modules/.vitest-cache
+          key: vitest-transform-${{ runner.os }}-${{ github.sha }}
+          restore-keys: vitest-transform-${{ runner.os }}-
 
       # A pull request runs its affected files; ci:full and non-PR events pass no base and run
       # the whole parallel suite. Each shard selects the same files and runs its third.
