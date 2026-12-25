@@ -9440,7 +9440,7 @@ describe("viewer-server", () => {
 			}
 		});
 
-		it("lists legacy shared review groups but refuses to preview or apply their reassignment", async () => {
+		it("lists legacy shared review groups without offering to reassign them", async () => {
 			const { app, ensureStore, cleanup } = createTestApp(ADMIN_APP);
 			try {
 				// Arrange: a group with this device's own original, a peer's copy and a possible Space.
@@ -9467,53 +9467,17 @@ describe("viewer-server", () => {
 					.prepare("UPDATE sessions SET cwd = ?, git_remote = ?, project = ? WHERE id = ?")
 					.run("/workspace/oss/dev", identity, "oss-dev", sessionId);
 				const legacy = { kind: "discovery", scopeId: "legacy-shared-review", sessionId };
-				const id = insertTestMemory(store, { ...legacy, title: "legacy local shared" });
-				const peerId = insertTestMemory(store, {
+				insertTestMemory(store, { ...legacy, title: "legacy local shared" });
+				insertTestMemory(store, {
 					...legacy,
 					actorId: "remote-actor",
 					originDeviceId: "peer-device",
 					title: "legacy peer shared",
 				});
-				const stored = () => ({
-					memories: store.db.prepare("SELECT * FROM memory_items ORDER BY id").all(),
-					ops: store.db.prepare("SELECT * FROM replication_ops ORDER BY op_id").all(),
-				});
-				const before = stored();
-				const reassign = (body: Record<string, unknown>) =>
-					app.request("/api/sync/legacy-shared-review/reassign", {
-						method: "POST",
-						headers: { "Content-Type": "application/json" },
-						body: JSON.stringify({ scope_id: "oss", ...body }),
-					});
-				const rows = `${id}:1:legacy-shared-review:local,${peerId}:1:legacy-shared-review:peer`;
-				const earlier = Buffer.from(`${identity}|oss|${rows}`).toString("base64url");
-
 				// Act
-				const answers: unknown[] = [];
-				for (const body of [
-					{ workspace_identity: identity },
-					{
-						workspace_identity: identity,
-						confirmed_old_copies: true,
-						confirmation_token: earlier,
-					},
-					{ workspace_identity: "https://git.example.invalid/oss/unknown.git" },
-				]) {
-					const response = await reassign(body);
-					answers.push({ status: response.status, body: await response.json() });
-				}
 				const status = await app.request("/api/sync/status");
 
-				// Assert: one answer for all three, so it can't show which groups exist or what they hold.
-				const refused = {
-					status: 409,
-					body: {
-						code: "legacy_shared_review_reassignment_unavailable",
-						error: expect.stringMatching(/No memories changed\.$/),
-					},
-				};
-				expect(answers).toEqual([refused, refused, refused]);
-				expect(stored()).toEqual(before);
+				// Assert
 				expect(((await status.json()) as Record<string, unknown>).legacy_shared_review).toEqual({
 					scope_id: "legacy-shared-review",
 					memory_count: 2,
@@ -9588,108 +9552,6 @@ describe("viewer-server", () => {
 					reassignable_memory_count: 0,
 					workspace_identity: "https://git.example.invalid/oss/inbound.git",
 				});
-
-				const previewRes = await app.request("/api/sync/legacy-shared-review/reassign", {
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						scope_id: "oss",
-						workspace_identity: "https://git.example.invalid/oss/inbound.git",
-					}),
-				});
-				expect(previewRes.status).toBe(409);
-				expect(await previewRes.json()).toMatchObject({
-					code: "legacy_shared_review_reassignment_unavailable",
-				});
-			} finally {
-				cleanup();
-			}
-		});
-
-		it("rejects legacy shared review reassignment when the local device lacks target membership", async () => {
-			const { app, ensureStore, cleanup } = createTestApp(ADMIN_APP);
-			try {
-				const store = ensureStore();
-				const now = new Date().toISOString();
-				store.db
-					.prepare(
-						`INSERT INTO replication_scopes(
-							scope_id, label, kind, authority_type, membership_epoch, status, created_at, updated_at
-						 ) VALUES ('oss', 'OSS', 'team', 'coordinator', 1, 'active', ?, ?)`,
-					)
-					.run(now, now);
-				const sessionId = insertTestSession(store.db);
-				store.db
-					.prepare("UPDATE sessions SET git_remote = ? WHERE id = ?")
-					.run("https://git.example.invalid/oss/dev.git", sessionId);
-				insertTestMemory(store, {
-					kind: "discovery",
-					scopeId: "legacy-shared-review",
-					sessionId,
-					title: "legacy local shared",
-				});
-
-				const res = await app.request("/api/sync/legacy-shared-review/reassign", {
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						confirmed_old_copies: true,
-						scope_id: "oss",
-						workspace_identity: "https://git.example.invalid/oss/dev.git",
-					}),
-				});
-				expect(res.status).toBe(400);
-				const body = (await res.json()) as { error: string };
-				expect(body.error).toContain("local device is not a member");
-				const memory = store.db.prepare("SELECT scope_id FROM memory_items LIMIT 1").get() as {
-					scope_id: string;
-				};
-				expect(memory.scope_id).toBe("legacy-shared-review");
-				const ops = store.db.prepare("SELECT COUNT(*) AS n FROM replication_ops").get() as {
-					n: number;
-				};
-				expect(ops.n).toBe(0);
-			} finally {
-				cleanup();
-			}
-		});
-
-		it("rejects local-default as a legacy shared review reassignment target", async () => {
-			const { app, ensureStore, cleanup } = createTestApp(ADMIN_APP);
-			try {
-				const store = ensureStore();
-				const sessionId = insertTestSession(store.db);
-				store.db
-					.prepare("UPDATE sessions SET git_remote = ? WHERE id = ?")
-					.run("https://git.example.invalid/oss/dev.git", sessionId);
-				insertTestMemory(store, {
-					kind: "discovery",
-					scopeId: "legacy-shared-review",
-					sessionId,
-					title: "legacy local shared",
-				});
-
-				const res = await app.request("/api/sync/legacy-shared-review/reassign", {
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						confirmed_old_copies: true,
-						scope_id: "local-default",
-						workspace_identity: "https://git.example.invalid/oss/dev.git",
-					}),
-				});
-
-				expect(res.status).toBe(400);
-				const body = (await res.json()) as { error: string };
-				expect(body.error).toContain("local-default is not a valid target");
-				const memory = store.db.prepare("SELECT scope_id FROM memory_items LIMIT 1").get() as {
-					scope_id: string;
-				};
-				expect(memory.scope_id).toBe("legacy-shared-review");
-				const ops = store.db.prepare("SELECT COUNT(*) AS n FROM replication_ops").get() as {
-					n: number;
-				};
-				expect(ops.n).toBe(0);
 			} finally {
 				cleanup();
 			}
@@ -21332,7 +21194,6 @@ describe("recipient access changes need a device with the admin secret", () => {
 		"/api/sync/recipient-policy/v1/edges/commit",
 		"/api/sync/recipient-policy/v1/review/resolve",
 		"/api/sync/recipient-policy/v1/review/resolve-bulk",
-		"/api/sync/legacy-shared-review/reassign",
 	];
 	const memberConfig = () =>
 		core.readCoordinatorSyncConfig({
