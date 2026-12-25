@@ -34,14 +34,10 @@ describe("sync scope protocol compatibility", () => {
 		expect(parseSyncScopeRequest("  ", true)).toEqual({ ok: false, reason: "missing_scope" });
 	});
 
-	it("returns unsupported_scope for explicit scoped requests without scoped capability", () => {
+	it("refuses a named scope when the route passes no authentication context", () => {
 		expect(parseSyncScopeRequest("acme-work", true)).toEqual({
 			ok: false,
-			reason: "unsupported_scope",
-		});
-		expect(parseSyncScopeRequest("acme-work", true, { negotiatedCapability: "aware" })).toEqual({
-			ok: false,
-			reason: "unsupported_scope",
+			reason: "missing_scope",
 		});
 	});
 
@@ -176,7 +172,6 @@ describe("parseSyncScopeRequest scoped path", () => {
 			localDeviceId: LOCAL_DEVICE,
 			localSigningPublicKey: CANONICAL_PUBLIC_KEY,
 			authenticatedPeerSigningKey: CANONICAL_PUBLIC_KEY,
-			negotiatedCapability: "scoped" as const,
 			peerDeviceId: PEER_DEVICE,
 		};
 		const admission = parseSyncScopeRequest(SCOPE_ID, true, context);
@@ -196,7 +191,6 @@ describe("parseSyncScopeRequest scoped path", () => {
 			localDeviceId: LOCAL_DEVICE,
 			localSigningPublicKey: CANONICAL_PUBLIC_KEY,
 			authenticatedPeerSigningKey: CANONICAL_PUBLIC_KEY,
-			negotiatedCapability: "scoped",
 			peerDeviceId: PEER_DEVICE,
 		});
 		expect(result).toEqual({ ok: true, mode: "scoped", scope_id: SCOPE_ID });
@@ -211,7 +205,6 @@ const keyContext = {
 	peerDeviceId: PEER_DEVICE,
 	localSigningPublicKey: CANONICAL_PUBLIC_KEY,
 	authenticatedPeerSigningKey: CANONICAL_PUBLIC_KEY,
-	negotiatedCapability: "scoped" as const,
 };
 
 describe("managed signing-key admission and advertisement", () => {
@@ -332,7 +325,6 @@ describe("scoped admission failure reasons", () => {
 		const result = parseSyncScopeRequest(SCOPE_ID, true, {
 			db,
 			localDeviceId: LOCAL_DEVICE,
-			negotiatedCapability: "scoped",
 			peerDeviceId: PEER_DEVICE,
 		});
 
@@ -343,7 +335,6 @@ describe("scoped admission failure reasons", () => {
 		const result = parseSyncScopeRequest("does-not-exist", true, {
 			db,
 			localDeviceId: LOCAL_DEVICE,
-			negotiatedCapability: "scoped",
 			peerDeviceId: PEER_DEVICE,
 		});
 		expect(result).toEqual({ ok: false, reason: "missing_scope" });
@@ -386,7 +377,6 @@ describe("scoped admission failure reasons", () => {
 			localDeviceId: LOCAL_DEVICE,
 			localSigningPublicKey: CANONICAL_PUBLIC_KEY,
 			authenticatedPeerSigningKey: CANONICAL_PUBLIC_KEY,
-			negotiatedCapability: "scoped",
 			peerDeviceId: PEER_DEVICE,
 		});
 		expect(result).toEqual({ ok: false, reason: "stale_epoch" });
@@ -405,7 +395,6 @@ describe("scoped admission failure reasons", () => {
 			localDeviceId: LOCAL_DEVICE,
 			localSigningPublicKey: CANONICAL_PUBLIC_KEY,
 			authenticatedPeerSigningKey: CANONICAL_PUBLIC_KEY,
-			negotiatedCapability: "scoped",
 			peerDeviceId: PEER_DEVICE,
 		});
 		expect(result).toEqual({ ok: false, reason: "scope_inactive" });
@@ -431,23 +420,9 @@ describe("scoped admission failure reasons", () => {
 				localDeviceId: LOCAL_DEVICE,
 				localSigningPublicKey: CANONICAL_PUBLIC_KEY,
 				authenticatedPeerSigningKey: CANONICAL_PUBLIC_KEY,
-				negotiatedCapability: "scoped",
 				peerDeviceId: PEER_DEVICE,
 			}),
 		).toEqual({ ok: false, reason: "missing_scope" });
-	});
-
-	it("falls back to unsupported_scope when caller advertises a lower capability", () => {
-		insertScope(SCOPE_ID);
-		grantMembership(SCOPE_ID, LOCAL_DEVICE);
-		grantMembership(SCOPE_ID, PEER_DEVICE);
-		const result = parseSyncScopeRequest(SCOPE_ID, true, {
-			db,
-			localDeviceId: LOCAL_DEVICE,
-			negotiatedCapability: "aware",
-			peerDeviceId: PEER_DEVICE,
-		});
-		expect(result).toEqual({ ok: false, reason: "unsupported_scope" });
 	});
 });
 
@@ -724,7 +699,7 @@ describe("authorized per-peer scope diagnostics", () => {
 		});
 	});
 
-	it("keeps empty Spaces pending after failed or non-scoped sync attempts", async () => {
+	it("keeps empty Spaces pending after failed or unrelated sync attempts", async () => {
 		insertScope("empty-work");
 		grantMembership("empty-work", LOCAL_DEVICE);
 		grantMembership("empty-work", PEER_DEVICE);
@@ -786,7 +761,6 @@ describe("a Project this device withdrew from", () => {
 			localDeviceId: LOCAL_DEVICE,
 			localSigningPublicKey: CANONICAL_PUBLIC_KEY,
 			authenticatedPeerSigningKey: CANONICAL_PUBLIC_KEY,
-			negotiatedCapability: "scoped" as const,
 			peerDeviceId: PEER_DEVICE,
 		};
 		expect(listAuthorizedScopesForPeer(db, context)).toHaveLength(1);

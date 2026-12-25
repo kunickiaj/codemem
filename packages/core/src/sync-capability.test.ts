@@ -2,16 +2,18 @@ import { describe, expect, it } from "vitest";
 import {
 	LOCAL_SYNC_CAPABILITY,
 	LOCAL_SYNC_FEATURES,
-	negotiateSyncCapability,
 	normalizeSyncFeatures,
 	setLocalSyncFeature,
 	supportsSyncFeature,
 } from "./sync-capability.js";
 
 describe("additive sync features", () => {
-	it("keeps the existing capability rank while negotiating reassign_scope independently", () => {
+	it("keeps advertising what released 0.52.0 peers require", () => {
 		expect(LOCAL_SYNC_CAPABILITY).toBe("scoped");
-		expect(negotiateSyncCapability(LOCAL_SYNC_CAPABILITY, "aware")).toBe("aware");
+		expect(LOCAL_SYNC_FEATURES).toContain("reassign_scope");
+	});
+
+	it("reads only the features it knows", () => {
 		expect(normalizeSyncFeatures(undefined)).toEqual([]);
 		expect(normalizeSyncFeatures(["reassign_scope", "unknown"])).toEqual(["reassign_scope"]);
 		expect(supportsSyncFeature("reassign_scope", "reassign_scope")).toBe(true);

@@ -238,7 +238,6 @@ function checkAuthorization(context: Context): void {
 		localSigningPublicKey: local.public_key,
 		peerDeviceId: context.peerDeviceId,
 		authenticatedPeerSigningKey: peer.public_key,
-		negotiatedCapability: "scoped",
 	});
 	if (!admission.ok) throw new ChannelNegotiationError("scope");
 }

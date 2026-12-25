@@ -109,7 +109,6 @@ function admitted(scopeId: string, deviceId: string) {
 		localDeviceId: LOCAL,
 		localSigningPublicKey: CANONICAL_PUBLIC_KEY,
 		authenticatedPeerSigningKey: CANONICAL_PUBLIC_KEY,
-		negotiatedCapability: "scoped",
 		peerDeviceId: deviceId,
 	}).ok;
 }
@@ -120,7 +119,6 @@ function advertised(deviceId: string) {
 		localDeviceId: LOCAL,
 		localSigningPublicKey: CANONICAL_PUBLIC_KEY,
 		authenticatedPeerSigningKey: CANONICAL_PUBLIC_KEY,
-		negotiatedCapability: "scoped",
 		peerDeviceId: deviceId,
 	}).map((item) => item.scope_id);
 }

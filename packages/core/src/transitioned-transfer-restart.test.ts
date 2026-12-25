@@ -76,7 +76,6 @@ it("pauses a transitioned group after a restart until this process's own refresh
 			peerDeviceId: "device-b",
 			localSigningPublicKey: CANONICAL_PUBLIC_KEY,
 			authenticatedPeerSigningKey: CANONICAL_PUBLIC_KEY,
-			negotiatedCapability: "scoped",
 		}).ok;
 	await refreshTestScopeRows(db, {}, { now: new Date() });
 	expect(admits()).toBe(true);

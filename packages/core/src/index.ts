@@ -1765,14 +1765,10 @@ export type { BootstrapOptions, BootstrapResult } from "./sync-bootstrap.js";
 export { applyBootstrapSnapshot, fetchAllSnapshotPages } from "./sync-bootstrap.js";
 export type { SyncCapability, SyncFeature } from "./sync-capability.js";
 export {
-	isScopedSyncCapability,
 	LOCAL_SYNC_CAPABILITY,
 	LOCAL_SYNC_FEATURES,
-	negotiateSyncCapability,
-	normalizeSyncCapability,
 	normalizeSyncFeatures,
 	SYNC_AUTHORIZATION_REFRESH_HEADER,
-	SYNC_CAPABILITIES,
 	SYNC_CAPABILITY_HEADER,
 	SYNC_FEATURES,
 	SYNC_FEATURES_HEADER,
@@ -1948,8 +1944,8 @@ export {
 	addSyncScopeToBoundary,
 	listAuthorizedScopesForPeer,
 	listPerPeerScopeSyncState,
+	PEER_FACING_SCOPE_REFUSAL,
 	parseSyncScopeRequest,
-	peerFacingScopeResetReason,
 	SYNC_SCOPE_QUERY_PARAM,
 	scopeAuthorizationFailureReason,
 	syncScopeResetRequiredPayload,

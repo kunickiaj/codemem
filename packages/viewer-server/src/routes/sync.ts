@@ -135,7 +135,6 @@ import {
 	isPeerTrustBindingCompatible,
 	isProjectScopeWithdrawn,
 	isProjectSyncEnablementError,
-	isScopedSyncCapability,
 	LEGACY_SHARED_REVIEW_SCOPE_ID,
 	LegacySharedReviewReassignmentUnavailableError,
 	LOCAL_DEFAULT_SCOPE_ID,
@@ -164,13 +163,12 @@ import {
 	markCoordinatorManaged,
 	mergeAddresses,
 	mutateCodememConfigFile,
-	negotiateSyncCapability,
 	newPairingFiltersNeedAdmin,
 	normalizeAddress,
 	normalizeHumanPresentationName,
-	normalizeSyncCapability,
 	normalizeSyncFeatures,
 	normalizeTeammateName,
+	PEER_FACING_SCOPE_REFUSAL,
 	PROJECT_SHARES_PAUSED_REFUSAL,
 	ProjectSharesPausedError,
 	parseAcceptedProjectIntent,
@@ -179,7 +177,6 @@ import {
 	parseRecipientPolicyEdgeCommitRequest,
 	parseSyncScopeRequest,
 	peerAddressPathMessage,
-	peerFacingScopeResetReason,
 	peerTransportExecutor,
 	persistShareOperation,
 	personalScopeGrantStatusForPeer,
@@ -1268,7 +1265,7 @@ export function recipientPolicyCapabilityFromStatus(payload: {
 	sync_capability?: unknown;
 	sync_features?: unknown;
 }): RecipientPolicyPeerCapability {
-	if (!isScopedSyncCapability(normalizeSyncCapability(payload.sync_capability))) {
+	if (payload.sync_capability !== LOCAL_SYNC_CAPABILITY) {
 		return "unsupported";
 	}
 	return supportsSyncFeature(payload.sync_features, "reassign_scope") ? "supported" : "unsupported";
@@ -1341,10 +1338,7 @@ export async function peerSupportsSyncRequirements(
 			) {
 				return "unsupported";
 			}
-			if (
-				requirements.scoped &&
-				!isScopedSyncCapability(normalizeSyncCapability(payload?.sync_capability))
-			) {
+			if (requirements.scoped && payload?.sync_capability !== LOCAL_SYNC_CAPABILITY) {
 				return "unsupported";
 			}
 			if (
@@ -4790,11 +4784,10 @@ function writeProtocolPush(
 		ops: ReplicationOp[];
 		filtered: ReturnType<typeof filterOpsForPeer>;
 		scopeId: string | null;
-		enabled: boolean;
 		selection?: { selected?: ReadonlySet<string>; scopeIds: ReadonlySet<string> };
 	},
 ) {
-	const { context, auth, body, ops, scopeId, enabled, filtered } = input;
+	const { context, auth, body, ops, scopeId, filtered } = input;
 	const selection = currentPostSelection(store.db, input.selection);
 	const { localDeviceId, peerDeviceId } = context;
 	const write = () => {
@@ -4808,7 +4801,6 @@ function writeProtocolPush(
 				? admission.sourceScopeId
 				: undefined;
 		const rejected = rejectUnauthorizedInboundBatch(c, eligible, context, {
-			enabled,
 			scopeId,
 			admittedCleanupScopeId,
 		});
@@ -4819,7 +4811,6 @@ function writeProtocolPush(
 			...(selection
 				? {
 						inboundScopeValidation: {
-							enabled,
 							peerDeviceId: auth.signatureVersion === 3 ? peerDeviceId : undefined,
 							pinnedFingerprint: fingerprintPublicKey(auth.authenticatedPeerSigningKey),
 						},
@@ -5544,27 +5535,6 @@ const PEERS_QUERY = `
 // ---------------------------------------------------------------------------
 
 /**
- * Compute the negotiated sync capability for a request by combining the
- * server's local capability with the value the caller advertised in the
- * `X-Codemem-Sync-Capability` header. Routes use this to decide whether to
- * honor scoped-sync wire features such as explicit `scope_id` parameters
- * and `/v1/status` `authorized_scopes` enumeration.
- *
- * Threat model: this header is intentionally only a best-effort capability
- * advertisement. It is not signed, so an authenticated paired peer — or a
- * bootstrap worker presenting a valid grant on `/v1/status` — can claim
- * `scoped` support and cause status to enumerate the scopes that caller is
- * already authorized to see. That is metadata disclosure inside the paired-peer
- * or bootstrap-grant trust boundary, not data authorization. Every scoped data
- * path still requires signed requests and checks membership before returning
- * scope contents.
- */
-function negotiatedSyncCapability(c: Context) {
-	const header = c.req.header(SYNC_CAPABILITY_HEADER) ?? null;
-	return negotiateSyncCapability(LOCAL_SYNC_CAPABILITY, normalizeSyncCapability(header));
-}
-
-/**
  * Peer-to-peer sync protocol routes (/v1/*).
  *
  * These are mounted on the sync listener (0.0.0.0:7337) and are
@@ -5731,10 +5701,9 @@ function rejectUnauthorizedInboundBatch(
 	c: Context,
 	ops: ReplicationOp[],
 	context: ReturnType<typeof syncScopeAuthorizationContext>,
-	options: { enabled: boolean; scopeId: string | null; admittedCleanupScopeId?: string },
+	options: { scopeId: string | null; admittedCleanupScopeId?: string },
 ): Response | null {
 	const rejected = rejectInboundScopeFailures(context.db, ops, context.localDeviceId, {
-		enabled: options.enabled,
 		peerDeviceId: context.peerDeviceId,
 	});
 	if (rejected) {
@@ -5763,7 +5732,7 @@ function rejectUnauthorizedInboundBatch(
 	// so nothing is recorded as a refusal.
 	if (!failure) return pausedInboundBatch(c, scopeIds, named, context);
 	recordInboundScopeFailure(context);
-	const reason = peerFacingScopeResetReason(failure.reason);
+	const reason = PEER_FACING_SCOPE_REFUSAL;
 	const scopeId = named.has(failure.scopeId) ? failure.scopeId : options.scopeId;
 	if (reason !== failure.reason || scopeId !== failure.scopeId)
 		logWithheldScopeDenial(failure.reason, failure.scopeId);
@@ -5815,15 +5784,12 @@ function recordInboundScopeFailure(
 function parseInboundScopeRequest(
 	body: Record<string, unknown>,
 	context: ReturnType<typeof syncScopeAuthorizationContext>,
-	options: {
-		negotiated: ReturnType<typeof negotiateSyncCapability>;
-		requireScope?: boolean;
-	},
+	requireScope: boolean | undefined,
 ) {
 	return parseSyncScopeRequest(
 		body.scope_id,
-		syncScopeProvided(Object.hasOwn(body, "scope_id"), options.requireScope),
-		{ ...context, negotiatedCapability: options.negotiated },
+		syncScopeProvided(Object.hasOwn(body, "scope_id"), requireScope),
+		context,
 	);
 }
 
@@ -5866,7 +5832,6 @@ function openPeerRead(
 	const [localDeviceId] = ensureDeviceIdentity(store.db, { keysDir: syncKeysDir() });
 	const context = {
 		...syncScopeAuthorizationContext(store, auth, localDeviceId),
-		negotiatedCapability: negotiatedSyncCapability(c),
 	};
 	const checkScope = () => parseSyncScopeRequest(rawScopeId, provided, context);
 	const scope = checkScope();
@@ -6225,7 +6190,6 @@ function servePrivateProjectAssignment(
 		const prepared = readPreparedLegacyAssignment(store.db, key);
 		const scope = parseSyncScopeRequest(key.sourceScopeId, true, {
 			...syncScopeAuthorizationContext(store, auth, localDeviceId),
-			negotiatedCapability: negotiatedSyncCapability(c),
 		});
 		const peer = checkedCurrentPeerKey(store, auth.deviceId);
 		if (
@@ -6262,7 +6226,7 @@ function syncScopeResetResponse(c: Context, preciseReason: SyncScopeRefusalReaso
 	// A closed transfer window is a pause, not a reset: the peer keeps its cursors.
 	if (preciseReason === "transfer_paused")
 		return c.json({ error: TRANSFER_PAUSED_ERROR }, TRANSFER_PAUSED_STATUS);
-	const reason = peerFacingScopeResetReason(preciseReason);
+	const reason = PEER_FACING_SCOPE_REFUSAL;
 	if (reason !== preciseReason)
 		logWithheldScopeDenial(preciseReason, c.req.query(SYNC_SCOPE_QUERY_PARAM) ?? null);
 	return c.json(peerFacingScopeReset(reason, null), 409);
@@ -6288,7 +6252,6 @@ function serveScopedStatus(c: Context, store: MemoryStore, auth: AuthenticatedSy
 		const authorization = syncScopeAuthorizationContext(store, auth, deviceId);
 		const scopeRequest = parseSyncScopeRequest(c.req.query(SYNC_SCOPE_QUERY_PARAM), true, {
 			...authorization,
-			negotiatedCapability: negotiatedSyncCapability(c),
 		});
 		if (!scopeRequest.ok) return syncScopeResetResponse(c, scopeRequest.reason);
 		if (scopeRequest.mode !== "scoped" || !scopeRequest.scope_id)
@@ -6347,12 +6310,9 @@ async function serveAuthenticatedStatus(
 function serveDefaultStatus(c: Context, store: MemoryStore, auth: AuthenticatedSyncPeer) {
 	const [deviceId, fingerprint] = ensureDeviceIdentity(store.db, { keysDir: syncKeysDir() });
 	const syncReset = getSyncResetState(store.db);
-	const negotiated = negotiatedSyncCapability(c);
-	const authorizedScopes = isScopedSyncCapability(negotiated)
-		? listAuthorizedScopesForPeer(store.db, {
-				...syncScopeAuthorizationContext(store, auth, deviceId),
-			})
-		: null;
+	const authorizedScopes = listAuthorizedScopesForPeer(store.db, {
+		...syncScopeAuthorizationContext(store, auth, deviceId),
+	});
 	const response: Record<string, unknown> = {
 		device_id: deviceId,
 		protocol_version: SYNC_PROTOCOL_VERSION,
@@ -6361,10 +6321,8 @@ function serveDefaultStatus(c: Context, store: MemoryStore, auth: AuthenticatedS
 		sync_reset: addSyncScopeToBoundary(syncReset, null),
 		sync_capability: LOCAL_SYNC_CAPABILITY,
 		sync_features: LOCAL_SYNC_FEATURES,
+		authorized_scopes: authorizedScopes,
 	};
-	if (authorizedScopes !== null) {
-		response.authorized_scopes = authorizedScopes;
-	}
 	return c.json(response);
 }
 
@@ -6573,16 +6531,9 @@ export function syncProtocolRoutes(getStore: StoreFactory, opts: SyncProtocolRou
 			return c.json({ error: "invalid_json" }, 400);
 		}
 
-		const negotiated = negotiateSyncCapability(
-			LOCAL_SYNC_CAPABILITY,
-			normalizeSyncCapability(body.sync_capability),
-		);
 		const [localDeviceId] = ensureDeviceIdentity(store.db, { keysDir: syncKeysDir() });
 		const scopeContext = syncScopeAuthorizationContext(store, auth, localDeviceId);
-		const scopeRequest = parseInboundScopeRequest(body, scopeContext, {
-			negotiated,
-			requireScope: requiresScope(mode),
-		});
+		const scopeRequest = parseInboundScopeRequest(body, scopeContext, requiresScope(mode));
 		if (!scopeRequest.ok) {
 			return refuseInboundScope(c, scopeContext, scopeRequest.reason);
 		}
@@ -6627,7 +6578,6 @@ export function syncProtocolRoutes(getStore: StoreFactory, opts: SyncProtocolRou
 			body,
 			ops: normalizedOps,
 			filtered,
-			enabled: negotiated !== "unsupported",
 			scopeId: scopeRequest.scope_id,
 			selection: protocolPostSelection(mode, opts, sources),
 		});
@@ -8615,9 +8565,6 @@ export function syncRoutes(
 					finished_at: schema.syncAttempts.finished_at,
 					ops_in: schema.syncAttempts.ops_in,
 					ops_out: schema.syncAttempts.ops_out,
-					local_sync_capability: schema.syncAttempts.local_sync_capability,
-					peer_sync_capability: schema.syncAttempts.peer_sync_capability,
-					negotiated_sync_capability: schema.syncAttempts.negotiated_sync_capability,
 				})
 				.from(schema.syncAttempts)
 				.orderBy(desc(schema.syncAttempts.finished_at))

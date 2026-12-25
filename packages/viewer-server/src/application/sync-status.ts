@@ -399,8 +399,7 @@ function readPeerStatus(input: SyncStatusInput, localDeviceId: string | null): P
 
 function readAttemptRows(store: MemoryStore): Record<string, unknown>[] {
 	return traceSync("attemptRows", () => {
-		const columns = `peer_device_id, ok, error, started_at, finished_at, ops_in, ops_out,
-			local_sync_capability, peer_sync_capability, negotiated_sync_capability`;
+		const columns = `peer_device_id, ok, error, started_at, finished_at, ops_in, ops_out`;
 		// finished_at equals the indexed effective timestamp for finished rows.
 		const completed = store.db
 			.prepare(

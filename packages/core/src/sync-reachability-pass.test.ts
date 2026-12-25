@@ -989,7 +989,7 @@ it.each([true, false])("records direct transport for a bootstrap with success=%s
 	]);
 });
 
-it("retains direct capability diagnostics and transport when a committed exchange fails", async () => {
+it("retains the direct transport when a committed exchange fails", async () => {
 	// Arrange: status commits direct sync before the pull fails.
 	db.prepare("UPDATE sync_peers SET addresses_json = ? WHERE peer_device_id = 'peer'").run(
 		JSON.stringify(addresses),
@@ -1002,9 +1002,9 @@ it("retains direct capability diagnostics and transport when a committed exchang
 	const result = await runSyncPass(db, "peer", options(execute, approvedClient()));
 	// Assert: the directRecord diagnostic path must retain the selected route.
 	expect(result).toMatchObject({ ok: false, transport: "direct" });
-	expect(db.prepare("SELECT ok, transport, peer_sync_capability FROM sync_attempts").all()).toEqual(
-		[{ ok: 0, transport: "direct", peer_sync_capability: "enforcing" }],
-	);
+	expect(db.prepare("SELECT ok, transport FROM sync_attempts").all()).toEqual([
+		{ ok: 0, transport: "direct" },
+	]);
 });
 
 it("still enforces an explicit caller deadline after direct status commits", async () => {

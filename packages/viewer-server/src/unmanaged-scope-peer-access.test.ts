@@ -183,12 +183,12 @@ async function scopeRequests(scopeId: string) {
 				ops: [memoryOp(scopeId, `${scopeId}-scoped`, 1)],
 			},
 		}),
-		legacyNewRecord: await request("/v1/ops", {
-			body: { sync_capability: "unsupported", ops: [memoryOp(scopeId, `${scopeId}-new`, 1)] },
+		defaultStreamNewRecord: await request("/v1/ops", {
+			body: { sync_capability: "scoped", ops: [memoryOp(scopeId, `${scopeId}-new`, 1)] },
 		}),
-		legacyUpdate: await request("/v1/ops", {
+		defaultStreamUpdate: await request("/v1/ops", {
 			body: {
-				sync_capability: "unsupported",
+				sync_capability: "scoped",
 				ops: [memoryOp(scopeId, `${scopeId}-existing`, 2)],
 			},
 		}),
@@ -224,8 +224,11 @@ async function expectUnmanagedScopesRefused() {
 	for (const [, scopeId] of UNMANAGED_SCOPES) {
 		const responses = await scopeRequests(scopeId);
 		expect(withoutScopeId(responses, scopeId)).toEqual(unauthorized);
-		for (const response of Object.values(responses))
-			expect(response).toMatchObject({ status: 409, body: { reason: "missing_scope" } });
+		for (const [kind, response] of Object.entries(responses)) {
+			// A push that names no scope is refused per operation; a named scope gets a reset.
+			const status = kind.startsWith("defaultStream") ? 403 : 409;
+			expect(response).toMatchObject({ status, body: { reason: "missing_scope" } });
+		}
 	}
 	expect(contentState()).toEqual(before);
 }

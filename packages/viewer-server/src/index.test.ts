@@ -758,13 +758,13 @@ function scopeRejectionCases(): Array<{
 			scopeId: "",
 		},
 		{
-			name: "returns reset_required when GET /v1/ops receives an unsupported scope_id",
+			name: "returns reset_required when GET /v1/ops names a Space the peer is not in",
 			method: "GET",
 			url: "http://localhost/v1/ops?scope_id=acme-work&limit=50",
 			scopeId: "acme-work",
 		},
 		{
-			name: "returns reset_required when GET /v1/snapshot receives an unsupported scope_id",
+			name: "returns reset_required when GET /v1/snapshot names a Space the peer is not in",
 			method: "GET",
 			url: "http://localhost/v1/snapshot?scope_id=acme-work&generation=1&snapshot_id=test",
 			scopeId: "acme-work",
@@ -776,14 +776,14 @@ function scopeRejectionCases(): Array<{
 			scopeId: "",
 		},
 		{
-			name: "returns reset_required when POST /v1/ops receives an unsupported body scope_id",
+			name: "returns reset_required when POST /v1/ops names a Space the peer is not in",
 			method: "POST",
 			url: "http://localhost/v1/ops",
 			scopeId: "acme-work",
 			makeBody: () => JSON.stringify({ ops: [], scope_id: "acme-work" }),
 		},
 		{
-			name: "returns reset_required for unsupported POST scope_id before missing ops validation",
+			name: "returns reset_required for a foreign POST scope_id before missing ops validation",
 			method: "POST",
 			url: "http://localhost/v1/ops",
 			scopeId: "acme-work",
@@ -797,7 +797,7 @@ function scopeRejectionCases(): Array<{
 			makeBody: () => JSON.stringify({ scope_id: "" }),
 		},
 		{
-			name: "returns reset_required for unsupported POST scope_id before oversized ops validation",
+			name: "returns reset_required for a foreign POST scope_id before oversized ops validation",
 			method: "POST",
 			url: "http://localhost/v1/ops",
 			scopeId: "acme-work",
@@ -11216,7 +11216,7 @@ describe("viewer-server", () => {
 					error: "reset_required",
 					reset_required: true,
 					sync_capability: "scoped",
-					reason: scopeId === "" ? "missing_scope" : "unsupported_scope",
+					reason: "missing_scope",
 					scope_id: null,
 				});
 				expectNoRejectedScopeState(store, scopeId);

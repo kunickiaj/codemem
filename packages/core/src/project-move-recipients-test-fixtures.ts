@@ -402,7 +402,6 @@ function offerInSpace(device: Device, peer: PeerId, since: string | null): Offer
 	});
 	const request = parseSyncScopeRequest(SPACE, true, {
 		db,
-		negotiatedCapability: "scoped",
 		localDeviceId: device.id,
 		peerDeviceId: peer,
 		localSigningPublicKey: testPublicKey(device.id),

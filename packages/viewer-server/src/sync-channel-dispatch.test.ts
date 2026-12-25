@@ -885,23 +885,6 @@ it("refuses a push touching a copy in another scope with a read's answer, withou
 	expect(f.store.db.prepare("SELECT * FROM memory_items").all()).toEqual(before);
 });
 
-it.each(READ_ROUTES)("requires scoped capability negotiation on %s", async (route) => {
-	// Arrange
-	const f = await fixture();
-	const request = signedRequest(f, { target: readTarget(f, route) });
-	const headers = { ...request.headers };
-	delete headers[core.SYNC_CAPABILITY_HEADER];
-	// Act
-	const denied = await f.dispatch({ ...request, headers });
-	const accepted = await f.dispatch(signedRequest(f, { target: request.target }));
-	// Assert
-	expect(denied.status).toBe(409);
-	expect(json(denied)).toMatchObject({ error: "reset_required", scope_id: null });
-	expect(json(denied)).not.toHaveProperty("generation");
-	expect(json(denied)).not.toHaveProperty("items");
-	expect(accepted.status).toBe(200);
-});
-
 it("rejects another scope's snapshot boundary and a forged snapshot source", async () => {
 	// Arrange
 	const f = await fixture();

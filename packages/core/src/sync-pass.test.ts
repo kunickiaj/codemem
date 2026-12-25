@@ -25,8 +25,6 @@ import * as syncBootstrap from "./sync-bootstrap.js";
 import {
 	LOCAL_SYNC_CAPABILITY,
 	LOCAL_SYNC_FEATURES,
-	negotiateSyncCapability,
-	normalizeSyncCapability,
 	SYNC_CAPABILITY_HEADER,
 } from "./sync-capability.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
@@ -273,31 +271,8 @@ describe("cursorAdvances", () => {
 	});
 });
 
-describe("sync capability negotiation", () => {
-	it("normalizes missing or unknown peer capability to unsupported", () => {
-		expect(normalizeSyncCapability(undefined)).toBe("unsupported");
-		expect(normalizeSyncCapability("unknown-future-mode")).toBe("unsupported");
-		expect(normalizeSyncCapability(" AWARE ")).toBe("aware");
-	});
-
-	it("downgrades unsupported-to-aware sessions to unsupported", () => {
-		expect(negotiateSyncCapability("aware", "unsupported")).toBe("unsupported");
-	});
-
-	it("downgrades aware-to-enforcing sessions to aware", () => {
-		expect(negotiateSyncCapability("aware", "enforcing")).toBe("aware");
-	});
-
-	it("does not upgrade a local scoped peer from an enforcing advertisement", () => {
-		expect(LOCAL_SYNC_CAPABILITY).toBe("scoped");
-		expect(negotiateSyncCapability(LOCAL_SYNC_CAPABILITY, "enforcing")).toBe("enforcing");
-	});
-
-	it("downgrades scoped-to-aware sessions to aware", () => {
-		expect(negotiateSyncCapability("scoped", "aware")).toBe("aware");
-	});
-
-	it("records advertised capability diagnostics when negotiation fails after status", async () => {
+describe("sync protocol check", () => {
+	it("records a compatibility failure when the peer speaks another protocol", async () => {
 		const db = new Database(":memory:");
 		initTestSchema(db);
 		addSyncTables(db);
@@ -334,20 +309,6 @@ describe("sync capability negotiation", () => {
 			expect(result.error).toContain("peer protocol mismatch");
 			expect(result.failureCategory).toBe("other");
 			expect(latestAttemptFailureCategory(db, "peer-protocol-mismatch")).toBe("compatibility");
-			const attempt = db
-				.prepare(
-					`SELECT local_sync_capability, peer_sync_capability, negotiated_sync_capability
-					   FROM sync_attempts
-					  WHERE peer_device_id = ?
-					  ORDER BY id DESC
-					  LIMIT 1`,
-				)
-				.get("peer-protocol-mismatch") as Record<string, unknown>;
-			expect(attempt).toMatchObject({
-				local_sync_capability: "scoped",
-				peer_sync_capability: "scoped",
-				negotiated_sync_capability: "scoped",
-			});
 		} finally {
 			db.close();
 		}
@@ -578,7 +539,7 @@ describe("syncOnce", () => {
 		expect(result.error).toBeTruthy();
 	});
 
-	it("records local capability diagnostics when device identity fails before status", async () => {
+	it("records a failed attempt when device identity fails before status", async () => {
 		db.prepare(
 			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
 		).run("peer-identity-fail", "abc123", new Date().toISOString());
@@ -590,20 +551,7 @@ describe("syncOnce", () => {
 
 		expect(result.ok).toBe(false);
 		expect(result.error).toContain("device identity unavailable");
-		const attempt = db
-			.prepare(
-				`SELECT local_sync_capability, peer_sync_capability, negotiated_sync_capability
-				   FROM sync_attempts
-				  WHERE peer_device_id = ?
-				  ORDER BY id DESC
-				  LIMIT 1`,
-			)
-			.get("peer-identity-fail") as Record<string, unknown>;
-		expect(attempt).toMatchObject({
-			local_sync_capability: "scoped",
-			peer_sync_capability: "unsupported",
-			negotiated_sync_capability: "unsupported",
-		});
+		expect(db.prepare("SELECT ok FROM sync_attempts").all()).toEqual([{ ok: 0 }]);
 	});
 
 	it("uses and clears a pending bootstrap grant after the peer accepts status authentication", async () => {
@@ -1043,20 +991,6 @@ describe("syncOnce", () => {
 		});
 		expect(vi.mocked(syncHttpClient.requestJson).mock.calls[1]?.[2]?.headers).toMatchObject({
 			[SYNC_CAPABILITY_HEADER]: "scoped",
-		});
-		const attempt = db
-			.prepare(
-				`SELECT local_sync_capability, peer_sync_capability, negotiated_sync_capability
-				   FROM sync_attempts
-				  WHERE peer_device_id = ?
-				  ORDER BY id DESC
-				  LIMIT 1`,
-			)
-			.get("peer-1") as Record<string, unknown>;
-		expect(attempt).toMatchObject({
-			local_sync_capability: "scoped",
-			peer_sync_capability: "enforcing",
-			negotiated_sync_capability: "enforcing",
 		});
 	});
 
@@ -2606,7 +2540,7 @@ describe("syncOnce", () => {
 		).toBeUndefined();
 	});
 
-	it("treats missing peer capability as unsupported while preserving explicitly scoped transport", async () => {
+	it("validates and applies a scoped operation from a peer that sends no capability", async () => {
 		db.prepare(
 			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
 		).run("peer-legacy", "legacy-fp", new Date().toISOString());
@@ -2685,20 +2619,6 @@ describe("syncOnce", () => {
 		).toMatchObject({ title: "Legacy title", scope_id: "acme-work" });
 		expect(db.prepare("SELECT count(*) AS count FROM sync_scope_rejections").get()).toMatchObject({
 			count: 0,
-		});
-		const attempt = db
-			.prepare(
-				`SELECT local_sync_capability, peer_sync_capability, negotiated_sync_capability
-				   FROM sync_attempts
-				  WHERE peer_device_id = ?
-				  ORDER BY id DESC
-				  LIMIT 1`,
-			)
-			.get("peer-legacy") as Record<string, unknown>;
-		expect(attempt).toMatchObject({
-			local_sync_capability: "scoped",
-			peer_sync_capability: "unsupported",
-			negotiated_sync_capability: "unsupported",
 		});
 	});
 
