@@ -42,12 +42,18 @@ import {
 	recordTestLocalIdentity,
 	refreshTestScopeRows,
 } from "./scope-membership-cache-test-fixtures.js";
-import { applyBootstrapSnapshot } from "./sync-bootstrap.js";
+import {
+	applyBootstrapSnapshot,
+	mergeBootstrapSnapshot,
+	SnapshotRecordsOutdatedError,
+} from "./sync-bootstrap.js";
 import { releaseSpaceMovePauses } from "./sync-daemon.js";
 import {
 	applyReplicationOps,
 	backfillReplicationOps,
 	filterReplicationOpsForSyncWithStatus,
+	getReplicationCursor,
+	getSyncResetState,
 	loadMemorySnapshotPageForPeer,
 	loadReplicationOpsSince,
 	opsStillSendableToPeer,
@@ -558,6 +564,33 @@ const recheck = (op: ReplicationOp | undefined) =>
 /** The clock moves on, so the next confirmation is later than any refusal before it. */
 const laterConfirmation = () => vi.setSystemTime(Date.now() + 1_000);
 
+const snapshotItem = (key: string, project: string): SyncMemorySnapshotItem => {
+	const op = upsertOp(key, project, PEER);
+	return {
+		entity_id: key,
+		op_type: "upsert",
+		payload_json: op.payload_json,
+		clock_rev: 1,
+		clock_updated_at: STAMP,
+		clock_device_id: PEER,
+	};
+};
+const secondSnapshot = {
+	reset_required: true as const,
+	reason: "stale_cursor" as const,
+	generation: 2,
+	snapshot_id: "snap-2",
+	baseline_cursor: BASELINE,
+	retained_floor_cursor: null,
+	scope_id: SPACE_A,
+};
+const storedKeys = () =>
+	db.prepare("SELECT import_key FROM memory_items ORDER BY import_key").pluck().all();
+const snapshotPaths = [
+	["a replacing snapshot", applyBootstrapSnapshot],
+	["a merged snapshot", mergeBootstrapSnapshot],
+] as const;
+
 describe("the receiver's check of arrivals in a coordinator Space", () => {
 	beforeEach(() => vi.useFakeTimers({ toFake: ["Date"], now: new Date(STAMP) }));
 	afterEach(() => vi.useRealTimers());
@@ -595,34 +628,51 @@ describe("the receiver's check of arrivals in a coordinator Space", () => {
 		expect(result.errors).toEqual(["op op-key:in-a: project_space_records_unconfirmed"]);
 	});
 
-	it("drops snapshot items its record does not put in the Space", async () => {
+	it.each(snapshotPaths)(
+		"holds %s that its records refuse in part, until records read since it arrived accept it",
+		async (_name, apply) => {
+			await recordProjects(RECORDS);
+			const items = [snapshotItem("key:in-a", "garden"), snapshotItem("key:new", "orchard")];
+			// The sender's records are newer: orchard entered the Space after this device last read them.
+			expect(() => apply(db, PEER, items, secondSnapshot)).toThrow(SnapshotRecordsOutdatedError);
+			expect(storedKeys()).toEqual([]);
+			expect(getReplicationCursor(db, PEER, SPACE_A)).toEqual([null, null]);
+			expect(getSyncResetState(db, SPACE_A).snapshot_id).toBe("snap-1");
+
+			await recordProjects({ ...RECORDS, orchard: SPACE_A });
+			const records = { recordsReadSinceArrival: () => true };
+			const result = apply(db, PEER, items, secondSnapshot, undefined, records);
+			expect(result).toMatchObject({ ok: true, applied: 2 });
+			expect(storedKeys()).toEqual(["key:in-a", "key:new"]);
+			expect(getReplicationCursor(db, PEER, SPACE_A)[0]).toBe(BASELINE);
+		},
+	);
+
+	it.each(snapshotPaths)(
+		"leaves an item out of %s when records read since it arrived refuse it",
+		async (_name, apply) => {
+			await recordProjects(RECORDS);
+			const items = [
+				snapshotItem("key:in-a", "garden"),
+				snapshotItem("key:meadow-in-a", "meadow"),
+				snapshotItem("key:no-record", "orchard"),
+			];
+			const records = { recordsReadSinceArrival: () => true };
+			const result = apply(db, PEER, items, secondSnapshot, undefined, records);
+			expect(result).toMatchObject({ ok: true, applied: 1 });
+			expect(storedKeys()).toEqual(["key:in-a"]);
+			expect(getReplicationCursor(db, PEER, SPACE_A)[0]).toBe(BASELINE);
+		},
+	);
+
+	it("pauses a snapshot whose records are unconfirmed", async () => {
 		await recordProjects(RECORDS);
-		const item = (key: string, project: string): SyncMemorySnapshotItem => {
-			const op = upsertOp(key, project, PEER);
-			return {
-				entity_id: key,
-				op_type: "upsert",
-				payload_json: op.payload_json,
-				clock_rev: 1,
-				clock_updated_at: STAMP,
-				clock_device_id: PEER,
-			};
-		};
-		const reset = {
-			reset_required: true as const,
-			reason: "stale_cursor" as const,
-			generation: 2,
-			snapshot_id: "snap-2",
-			baseline_cursor: BASELINE,
-			retained_floor_cursor: null,
-			scope_id: SPACE_A,
-		};
-		const items = [item("key:in-a", "garden"), item("key:meadow-in-a", "meadow")];
-		applyBootstrapSnapshot(db, PEER, items, reset);
-		const stored = db.prepare("SELECT import_key FROM memory_items").pluck().all();
-		expect(stored).toEqual(["key:in-a"]);
 		await failRefresh();
-		expect(() => applyBootstrapSnapshot(db, PEER, items, reset)).toThrow(TransferPausedError);
+		const items = [snapshotItem("key:in-a", "garden")];
+		const records = { recordsReadSinceArrival: () => true };
+		expect(() =>
+			applyBootstrapSnapshot(db, PEER, items, secondSnapshot, undefined, records),
+		).toThrow(TransferPausedError);
 	});
 
 	it("pauses an unconfirmed snapshot that holds nothing to check, keeping its copies", async () => {

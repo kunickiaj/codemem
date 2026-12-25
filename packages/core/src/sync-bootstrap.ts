@@ -62,7 +62,12 @@ import {
 	retainSnapshotMoveDelete,
 } from "./project-move-deletion-evidence.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
-import { arrivalRefusal, loadProjectSpaceRules } from "./project-space-send.js";
+import {
+	arrivalRefusal,
+	awaitsRefile,
+	loadProjectSpaceRules,
+	type ProjectSpaceRules,
+} from "./project-space-send.js";
 import { requestReplicationBackfillFrom } from "./replication-backfill-state.js";
 import * as schema from "./schema.js";
 import { redactMemoryFields, SecretScanner } from "./secret-scanner.js";
@@ -123,7 +128,19 @@ export interface BootstrapResult {
 	error?: string;
 }
 
+/**
+ * This device's Project records refuse an item, but may have been read before the snapshot arrived,
+ * so the sender may have decided with newer ones. Nothing was applied and the boundary did not
+ * move. The caller reads the records again and applies the same snapshot once more.
+ */
+export class SnapshotRecordsOutdatedError extends TransferPausedError {}
+
 export interface BootstrapApplicationOptions {
+	/**
+	 * Whether the stored Project records were read after the snapshot had arrived. Only then do they
+	 * leave an item out. Otherwise, or without this, any item they refuse holds the snapshot.
+	 */
+	recordsReadSinceArrival?: () => boolean;
 	activityOptions?: { preserveError?: boolean };
 	cursorPolicy?: "preserve";
 	/**
@@ -682,6 +699,7 @@ interface SnapshotTarget {
 	d: ReturnType<typeof drizzle>;
 	peerDeviceId: string;
 	scopeId: string | null;
+	recordsReadSinceArrival: () => boolean;
 	legacySourceScopes?: ReadonlySet<string>;
 	verifiedSender?: { deviceId: string; pinnedFingerprint?: string };
 	scanner: SecretScanner;
@@ -708,6 +726,7 @@ function snapshotTarget(
 		d: drizzle(db, { schema }),
 		peerDeviceId,
 		scopeId,
+		recordsReadSinceArrival: options?.recordsReadSinceArrival ?? (() => false),
 		legacySourceScopes: legacySourceTransportScopes(db, options?.legacySourceInbound?.scopeIds),
 		verifiedSender: options?.legacySourceInbound?.verifiedSender,
 		scanner,
@@ -791,32 +810,44 @@ function readSnapshotReceipt(
 }
 
 /**
+ * Whether this device's Project records leave an item out of a Space. Throws, which applies
+ * nothing, while the records can't decide that for good: unconfirmed, or not read since it arrived.
+ */
+function recordsRefuseItem(
+	rules: ProjectSpaceRules | null,
+	item: SyncMemorySnapshotItem,
+	{ scopeId, recordsReadSinceArrival }: Pick<SnapshotTarget, "scopeId" | "recordsReadSinceArrival">,
+): boolean {
+	const refusal = arrivalRefusal(rules, scopeId, parseSnapshotPayload(item)?.project);
+	if (!rules || refusal === null) return false;
+	if (refusal === "unconfirmed") throw new TransferPausedError(scopeId ?? "");
+	if (!recordsReadSinceArrival()) throw new SnapshotRecordsOutdatedError(scopeId ?? "");
+	return true;
+}
+
+/**
  * The items this device's Project records accept in the snapshot's Space (ADR 0009 Decision 5).
  * A deletion carries no content and always applies. Unconfirmed records pause the Space, so a
  * replacing snapshot never drops copies it could not check.
  */
 function recordedSnapshotItems(
-	db: Database,
+	target: SnapshotTarget,
 	items: SyncMemorySnapshotItem[],
-	scopeId: string | null,
 ): SyncMemorySnapshotItem[] {
-	const rules = loadProjectSpaceRules(db);
+	const { scopeId } = target;
+	const rules = loadProjectSpaceRules(target.db);
 	// Checked once for the Space, so a snapshot with nothing to check pauses too.
 	if (arrivalRefusal(rules, scopeId, null) === "unconfirmed")
 		throw new TransferPausedError(scopeId ?? "");
-	return items.filter((item) => {
-		if (item.op_type !== "upsert") return true;
-		const refusal = arrivalRefusal(rules, scopeId, parseSnapshotPayload(item)?.project);
-		if (refusal === "unconfirmed") throw new TransferPausedError(scopeId ?? "");
-		return refusal === null;
-	});
+	return items.filter(
+		(item) => item.op_type !== "upsert" || !recordsRefuseItem(rules, item, target),
+	);
 }
 
 function snapshotItemsForApply(target: SnapshotTarget, items: SyncMemorySnapshotItem[]) {
 	const eligible = recordedSnapshotItems(
-		target.db,
+		target,
 		retirementSnapshotItems(target.db, items, target.scopeId),
-		target.scopeId,
 	);
 	target.placements = storedPlacements(
 		target.db,
@@ -1146,10 +1177,10 @@ function moveDestinationRefused(
 	destination: string,
 ): boolean {
 	if (item.op_type !== "upsert") return false;
-	const project = parseSnapshotPayload(item)?.project;
-	const refusal = arrivalRefusal(loadProjectSpaceRules(target.db), destination, project);
-	if (refusal === "unconfirmed") throw new TransferPausedError(destination);
-	return refusal === "unrecorded";
+	return recordsRefuseItem(loadProjectSpaceRules(target.db), item, {
+		scopeId: destination,
+		recordsReadSinceArrival: target.recordsReadSinceArrival,
+	});
 }
 
 function applyPlannedSnapshotMove(
@@ -1375,6 +1406,8 @@ export function applyBootstrapSnapshot(
 			result.error = refused;
 			return;
 		}
+		if (bootstrapScopeId && awaitsRefile(db, bootstrapScopeId))
+			throw new TransferPausedError(bootstrapScopeId);
 
 		// 1. Delete local sync-eligible memories only for an explicit bootstrap scope.
 		// - Only memories with import_key (i.e. previously synced) are deleted.

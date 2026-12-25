@@ -8,9 +8,13 @@ import {
 	readCoordinatorSyncConfig,
 } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
-import { refreshConfiguredProjectSpaceCache } from "./project-space-cache.js";
+import {
+	projectSpaceCacheConfirmedAt,
+	refreshConfiguredProjectSpaceCache,
+} from "./project-space-cache.js";
 import { applyProjectSpaceRefiles } from "./project-space-refile.js";
 import { applyProjectSpaceRemovals, takeProjectSpaceRefreshRequest } from "./project-space-send.js";
+import { authorityId } from "./scope-membership-cache.js";
 
 /** Drops other authors' copies a Project's record moved away, then refiles this device's own. */
 function applyRecordChanges(db: Database, config: CoordinatorSyncConfig): void {
@@ -49,4 +53,33 @@ export async function refreshRequestedProjectSpaces(
 ): Promise<void> {
 	if (!takeProjectSpaceRefreshRequest(db)) return;
 	await refreshProjectSpacesForSync(db, options);
+}
+
+/**
+ * Reads the records again in the middle of a pass and drops other authors' copies that a change
+ * moved away. This device's own memories wait for the next pass, because a snapshot being applied
+ * could replace the rows of a Space one had just moved into.
+ *
+ * Returns null when a group couldn't be read. Otherwise returns a check, to be called where the
+ * records are used, of whether they are still the ones read here. A slower read that another
+ * process started earlier can store older records over them.
+ */
+export async function rereadProjectSpaces(
+	db: Database,
+	options: { keysDir?: string | null; dbPath?: string } = {},
+): Promise<(() => boolean) | null> {
+	const config = readCoordinatorSyncConfig();
+	const coordinatorId = authorityId(config.syncCoordinatorUrl);
+	const groups = await refreshConfiguredProjectSpaceCache(db, config, options);
+	applyProjectSpaceRemovals(db, config);
+	const reads: Array<{ groupId: string; readAt: string }> = [];
+	for (const [groupId, result] of groups) {
+		if (result.status !== "refreshed") return null;
+		reads.push({ groupId, readAt: result.readAt });
+	}
+	return () =>
+		reads.every(
+			({ groupId, readAt }) =>
+				projectSpaceCacheConfirmedAt(db, { coordinatorId, groupId }) === readAt,
+		);
 }

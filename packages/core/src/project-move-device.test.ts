@@ -30,7 +30,11 @@ import {
 	recordTestLocalIdentity,
 } from "./scope-membership-cache-test-fixtures.js";
 import { MemoryStore } from "./store.js";
-import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
+import {
+	applyBootstrapSnapshot,
+	mergeBootstrapSnapshot,
+	SnapshotRecordsOutdatedError,
+} from "./sync-bootstrap.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import {
 	applyReplicationOps,
@@ -1747,7 +1751,14 @@ describe("a retained move plan that redirects a snapshot item", () => {
 			};
 
 			const apply = path === "snapshot" ? applyBootstrapSnapshot : mergeBootstrapSnapshot;
-			expect(apply(db(), peer, [item], matrixReset(source)).ok).toBe(true);
+			// Records that may predate the snapshot hold it, since the sender's may be newer.
+			expect(() => apply(db(), peer, [item], matrixReset(source))).toThrow(
+				SnapshotRecordsOutdatedError,
+			);
+			const applied = apply(db(), peer, [item], matrixReset(source), undefined, {
+				recordsReadSinceArrival: () => true,
+			});
+			expect(applied.ok).toBe(true);
 
 			expect(db().prepare("SELECT * FROM memory_items WHERE id = ?").get(moved)).toEqual(before);
 			expect(receivedCopies()).toEqual([
