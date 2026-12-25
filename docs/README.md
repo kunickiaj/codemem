@@ -26,6 +26,7 @@
 
 - [Coordinator deployment](coordinator-deployment.md) and [Cloudflare deployment](cloudflare-coordinator-deployment.md).
 - [Remote MCP OAuth](remote-mcp-oauth.md) and [two-instance partner setup](remote-mcp-partner-v1.md).
+- [Device model test](device-model-test.md): real devices syncing through generated sequences, and how to replay a failure.
 - [Versioning](versioning.md) and [contributing](../CONTRIBUTING.md).
 
 Keep one maintained home for each behavior. Link to that home from overview pages rather than copying detailed contracts. See [documentation expectations](../CONTRIBUTING.md#docs-expectations) for where new material belongs.

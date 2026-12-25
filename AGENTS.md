@@ -21,6 +21,7 @@
 - Build everything: `pnpm run build`
 - Run CLI from source: `pnpm run codemem --help`
 - Run one vitest file: `pnpm exec vitest run packages/cli/src/commands/serve.test.ts`
+- Drive real devices through generated sync sequences, after a sync, access or deletion change: `pnpm --filter @codemem/server test:model` (a few minutes, needs `bun`, not in CI; see `docs/device-model-test.md`).
 - Run one package script: `pnpm --filter codemem test`, `pnpm --filter @codemem/ui build`, `pnpm --filter @codemem/cloudflare-coordinator-worker test:worker`
 - E2E smoke: `CODEMEM_E2E_BUILD=1 CODEMEM_E2E_JSON=1 pnpm run e2e:smoke -- --json` (artifacts land in `.tmp/e2e-artifacts`)
 
