@@ -1123,7 +1123,8 @@ function forgetFailure(
 	const code = err instanceof Error && "code" in err ? String(err.code) : "";
 	// With filters, taking the lock and committing happen here, outside the errors core reports.
 	if (code === "forget_not_saved" || code.startsWith("SQLITE_")) {
-		return [{ error: "Could not forget this memory. Nothing changed. Try again." }, 503];
+		const error = "Could not forget this memory. Nothing changed. Try again.";
+		return [{ error, code: "forget_not_saved" }, 503];
 	}
 	if (msg.includes("not found")) return forgetNotFound(filters);
 	if (msg.includes("not owned")) return [{ error: msg }, 403];

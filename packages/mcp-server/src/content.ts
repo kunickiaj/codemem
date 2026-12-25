@@ -15,9 +15,9 @@ export function jsonContent(data: unknown) {
 	};
 }
 
-export function errorContent(message: string) {
+export function errorContent(message: string, code?: string) {
 	return {
-		content: [{ type: "text" as const, text: JSON.stringify({ error: message }) }],
+		content: [{ type: "text" as const, text: JSON.stringify({ error: message, code }) }],
 		isError: true,
 	};
 }

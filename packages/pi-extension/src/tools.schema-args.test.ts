@@ -448,11 +448,35 @@ describe("memory_forget CLI rejections", () => {
 
 		expect(result).toEqual({
 			content: [{ type: "text", text: message }],
-			details: { isError: true },
+			details: { isError: true, code: notSaved.code },
 		});
 		expect(calls).toEqual(["show", "forget"]);
 	});
 
+	it.each(["forget_memory_moved", "forget_history_uncertain", "sync_rebootstrap_in_progress"])(
+		"shows the CLI's advice and code for %s, and does not try again",
+		async (error) => {
+			const payload = JSON.stringify({ error, message: "Fixture advice." });
+
+			const { calls, result } = await forgetRejectedAt("forget", rejected(payload));
+
+			expect(result).toEqual({
+				content: [{ type: "text", text: "Fixture advice." }],
+				details: { isError: true, code: error },
+			});
+			expect(calls).toEqual(["show", "forget"]);
+		},
+	);
+
+	const unconfirmed = {
+		content: [
+			{
+				type: "text",
+				text: "codemem couldn't confirm that this memory was forgotten. Check the memory before trying again.",
+			},
+		],
+		details: { isError: true, code: "forget_unconfirmed" },
+	};
 	const safe = JSON.stringify({ error: notSaved.code, message: notSaved.message });
 	it.each([
 		["another code", JSON.stringify({ error: "not_found", message: "fixture_stdout_detail" })],
@@ -461,22 +485,36 @@ describe("memory_forget CLI rejections", () => {
 		["an unreadable message", JSON.stringify({ error: notSaved.code, message: { detail: 1 } })],
 		["another exit status", safe, { code: 2 }],
 		["a cancelled command", safe, { code: null, killed: true, signal: "SIGTERM" }],
-	])("keeps the general error for %s", async (_case, stdout, exit?) => {
+	])("gives no command output for %s", async (_case, stdout, exit?) => {
 		const rejection = rejected(stdout, exit);
 
 		const { calls, result } = await forgetRejectedAt("forget", rejection);
 
-		expect(result).toEqual({
-			content: [{ type: "text", text: `codemem memory_forget failed: ${rejection.message}` }],
-			details: { isError: true },
-		});
+		expect(result).toEqual(unconfirmed);
 		expect(calls).toEqual(["show", "forget"]);
 	});
 
-	it("keeps the general error when the lookup before the Forget fails", async () => {
+	it("says nothing was forgotten when the lookup before the Forget fails", async () => {
 		const { calls, result } = await forgetRejectedAt("show", rejected(safe));
 
-		expect(result.content[0]?.text).toMatch(/^codemem memory_forget failed: /);
+		expect(result).toEqual({
+			content: [
+				{
+					type: "text",
+					text: "codemem couldn't read this memory, so it wasn't forgotten. Check the memory ID, then try again.",
+				},
+			],
+			details: { isError: true, code: "forget_not_saved" },
+		});
+		expect(calls).toEqual(["show"]);
+	});
+
+	it("reports not_found when the lookup finds no memory", async () => {
+		const missing = JSON.stringify({ error: "not_found", message: "Memory 3 not found" });
+
+		const { calls, result } = await forgetRejectedAt("show", rejected(missing));
+
+		expect(result.content).toEqual([{ type: "text", text: "not_found" }]);
 		expect(calls).toEqual(["show"]);
 	});
 });

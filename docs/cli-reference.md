@@ -29,13 +29,22 @@ copies may still be readable on other devices. Both `memory forget` and
 that delete records say so in their help text.
 
 If codemem can verify that you already forgot this copy, repeating `memory forget`
-succeeds without sending a newer deletion. Two other outcomes leave the copy
-unchanged. With `--json`, the `error` field tells you which one occurred:
+succeeds without sending a newer deletion. When Forget refuses or fails, the
+command exits with status 1. With `--json`, the `error` field tells you why:
 
 - `forget_memory_moved`: Try Forget on a device where you can still see the
   memory. Use the ID shown on that device.
 - `forget_history_uncertain`: This copy is inactive, but codemem can't verify
   that you forgot it. No new deletion was sent.
+- `forget_not_saved`: Nothing changed. Try again.
+- `sync_rebootstrap_in_progress`: Sync on this device needs attention, so
+  shared memories can't be forgotten yet. Run `codemem sync attempts` to see why, then try
+  again after sync recovers.
+- `forget_failed`: An unexpected error occurred. Check the memory before trying
+  again.
+
+The MCP `memory_forget` tool and the Pi extension report the same codes. Pi
+reports `forget_unconfirmed` when it can't tell whether the Forget was saved.
 
 `memory distill`, `maintenance embeddings`, extraction benchmarks,
 and other observer-backed operations can consume configured model usage or incur

@@ -93,7 +93,7 @@ async function httpOrCli(
 
 type HttpJsonResult =
 	| { ok: true; status: number; data: unknown }
-	| { ok: false; error: string; safeFallback: boolean; status?: number };
+	| { ok: false; error: string; safeFallback: boolean; status?: number; code?: string };
 
 const SAFE_CONNECT_CODES = new Set([
 	"ECONNREFUSED",
@@ -333,6 +333,7 @@ async function httpJson(
 				error: httpErrorMessage(data, res),
 				safeFallback: res.status >= 400 && res.status < 500,
 				status: res.status,
+				code: optionalFilter(asRecord(data).code),
 			};
 		}
 		return { ok: true, status: res.status, data };
@@ -740,14 +741,20 @@ async function executeMemoryForget(
 				});
 				if (res.ok) return jsonResult(res.data);
 				if (res.status === 404) return errorResult("not_found");
-				if (!res.safeFallback) return errorResult(res.error);
-				return null;
+				if (res.safeFallback) return null;
+				// Without a response, the Viewer may or may not have saved the Forget.
+				if (res.status === undefined) return forgetUnconfirmed();
+				return errorResult(res.error, res.code ? { code: res.code } : undefined);
 			},
 			async () => {
-				const { stdout } = await client.execCodemem(
-					["memory", "show", String(memoryId), "--json"],
-					{ signal },
-				);
+				let stdout: string;
+				try {
+					({ stdout } = await client.execCodemem(["memory", "show", String(memoryId), "--json"], {
+						signal,
+					}));
+				} catch (err) {
+					return forgetLookupFailed(err);
+				}
 				const parsed = parseCliJson(stdout);
 				if (!cliItemMatchesFilters(parsed, kind, project)) return errorResult("not_found");
 				try {
@@ -757,25 +764,51 @@ async function executeMemoryForget(
 					);
 					return jsonResult(parseCliJson(forgotten.stdout) ?? { status: "ok" });
 				} catch (err) {
-					const notSaved = forgetNotSavedMessage(err);
-					if (!notSaved) throw err;
-					return errorResult(notSaved);
+					return forgetRefusalResult(err) ?? forgetUnconfirmed();
 				}
 			},
 		);
 	});
 }
 
-/**
- * The advice `codemem memory forget --json` prints when it rolled back and exits 1. Null for any
- * other output, exit status or signal, because stdout is only safe to show for this rejection.
- */
-function forgetNotSavedMessage(err: unknown): string | null {
+const FORGET_REFUSAL_CODES = new Set([
+	"forget_not_saved",
+	"forget_memory_moved",
+	"forget_history_uncertain",
+	"sync_rebootstrap_in_progress",
+]);
+
+/** The JSON a failed `codemem memory ... --json` command printed. Only an exit status of 1 has one. */
+function cliRejection(err: unknown): Record<string, unknown> {
 	const { code, stdout } = asRecord(err);
-	if (code !== 1 || typeof stdout !== "string") return null;
-	const { error, message } = asRecord(parseCliJson(stdout));
-	if (error !== "forget_not_saved" || typeof message !== "string") return null;
-	return message;
+	if (code !== 1 || typeof stdout !== "string") return {};
+	return asRecord(parseCliJson(stdout));
+}
+
+/**
+ * The advice `codemem memory forget --json` prints when it refused. Null for any other output,
+ * exit status or signal, because stdout is only safe to show for these refusals.
+ */
+function forgetRefusalResult(err: unknown): ToolResultContent | null {
+	const { error, message } = cliRejection(err);
+	if (typeof error !== "string" || !FORGET_REFUSAL_CODES.has(error)) return null;
+	return typeof message === "string" ? errorResult(message, { code: error }) : null;
+}
+
+/** The command's error text can hold its output, so none of it is shown. */
+function forgetUnconfirmed(): ToolResultContent {
+	return errorResult(
+		"codemem couldn't confirm that this memory was forgotten. Check the memory before trying again.",
+		{ code: "forget_unconfirmed" },
+	);
+}
+
+function forgetLookupFailed(err: unknown): ToolResultContent {
+	if (cliRejection(err).error === "not_found") return errorResult("not_found");
+	return errorResult(
+		"codemem couldn't read this memory, so it wasn't forgotten. Check the memory ID, then try again.",
+		{ code: "forget_not_saved" },
+	);
 }
 
 async function executeMemoryLearn(): Promise<ToolResultContent> {

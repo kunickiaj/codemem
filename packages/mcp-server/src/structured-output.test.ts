@@ -509,6 +509,48 @@ describe("empty MCP structured outputs", () => {
 });
 
 describe("MCP text error outputs", () => {
+	it.each([
+		{
+			failure: "a failed save",
+			code: "forget_not_saved",
+			error: "Could not forget this memory. Nothing changed. Try again.",
+			prepare: () =>
+				store.db.exec(`CREATE TRIGGER fixture_failure BEFORE INSERT ON replication_ops
+					BEGIN SELECT RAISE(ABORT, 'fixture_database_detail'); END`),
+		},
+		{
+			failure: "sync recovery",
+			code: "sync_rebootstrap_in_progress",
+			error:
+				"Sync on this device needs attention, so this memory wasn't forgotten. Nothing changed. Run `codemem sync attempts` to see why, then try Forget again after sync recovers.",
+			prepare: () =>
+				store.db.exec("INSERT INTO sync_daemon_state (id, phase) VALUES (1, 'needs_attention')"),
+		},
+		{
+			failure: "an unexpected error",
+			code: "forget_failed",
+			error: "codemem couldn't forget this memory. Check the memory before trying again.",
+			prepare: () =>
+				void vi.spyOn(store, "forgetForUser").mockImplementation(() => {
+					throw new Error("fixture_database_detail");
+				}),
+		},
+	])("gives a code and safe advice after $failure", async ({ code, error, prepare }) => {
+		// Arrange
+		const [memoryId] = await rememberFixturePair();
+		prepare();
+
+		// Act
+		const result = await client.callTool({
+			name: "memory_forget",
+			arguments: { memory_id: memoryId },
+		});
+
+		// Assert
+		expect(result.isError).toBe(true);
+		expect(result.content).toEqual([{ type: "text", text: JSON.stringify({ error, code }) }]);
+	});
+
 	it("keeps not-found, filter-mismatch, invalid-input, and repeated-forget results text-only", async () => {
 		// Arrange
 		const [memoryId] = await rememberFixturePair();

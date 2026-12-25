@@ -749,6 +749,11 @@ export {
 	buildFilterClauses,
 	buildFilterClausesWithContext,
 } from "./filters.js";
+export {
+	describeForgetRefusal,
+	FORGET_FAILED_MESSAGE,
+	type ForgetRefusal,
+} from "./forget-not-saved.js";
 export type {
 	HookTranscriptExtraction,
 	HookTranscriptOutcome,

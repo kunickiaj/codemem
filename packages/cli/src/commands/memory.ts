@@ -7,6 +7,7 @@ import {
 	ContextOnlyReplayError,
 	type CreatedMemory,
 	compareMemoryRoleReports,
+	describeForgetRefusal,
 	EXTRACTION_BENCHMARK_QUALITY_WEIGHTS,
 	type ExtractionBenchmarkScore,
 	type ExtractionModelCostEstimate,
@@ -15,8 +16,7 @@ import {
 	type ExtractionStructuralDiagnostics,
 	estimateExtractionModelCost,
 	extractionReplayObserverIdentity,
-	ForgetHistoryUncertainError,
-	ForgetMemoryMovedError,
+	FORGET_FAILED_MESSAGE,
 	getExtractionBenchmarkProfile,
 	getExtractionModelPricing,
 	getInjectionEvalScenarioPack,
@@ -182,17 +182,15 @@ function forgetMemoryAction(idStr: string, opts: DbOpts & JsonOpts): void {
 	}
 }
 
-/** Reports why a Forget changed nothing. Any other error keeps its own handling. */
+/** Reports why a Forget failed, without a stack trace or the underlying error. */
 function reportUnchangedForget(error: unknown, opts: JsonOpts): void {
-	if (error instanceof ForgetHistoryUncertainError || error instanceof ForgetMemoryMovedError) {
-		reportForgetFailure(opts, error.code, error.message);
+	const refusal = describeForgetRefusal(error);
+	if (!refusal) {
+		reportForgetFailure(opts, "forget_failed", FORGET_FAILED_MESSAGE);
 		return;
 	}
-	if (!(error instanceof Error && "code" in error && error.code === "forget_not_saved")) {
-		throw error;
-	}
-	const message = isDatabaseBusyError(error.cause) ? DATABASE_BUSY_MESSAGE : error.message;
-	reportForgetFailure(opts, "forget_not_saved", message);
+	const busy = error instanceof Error && isDatabaseBusyError(error.cause);
+	reportForgetFailure(opts, refusal.code, busy ? DATABASE_BUSY_MESSAGE : refusal.message);
 }
 
 function reportForgetFailure(opts: JsonOpts, code: string, message: string): void {
