@@ -410,9 +410,9 @@ authorizes the request, so a disabled or removed enrollment in one group doesn't
 block the check. It deletes each confirmed peer's row and both replication cursor
 tables in one transaction, and ignores IDs it didn't send. Any other failure keeps
 every pairing for the next refresh. A 404 means the coordinator predates the check.
-Other failures log one sync daemon warning until the result changes. Retained
-memory retirement trust stays, so retirement controls can still ask the revoked
-device to delete retired memories. Project membership authority,
+Other failures log one sync daemon warning until the result changes. The saved
+public key of the removed peer stays in `memory_retirement_peer_trust`, and
+nothing reads it. Project membership authority,
 removed-device ownership evidence, and public revocation management remain separate.
 
 No release contains this check. It landed after 0.49.1, so the planned section

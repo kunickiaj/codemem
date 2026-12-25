@@ -22,13 +22,11 @@ export const SYNC_FEATURES_HEADER = "X-Codemem-Sync-Features";
 export const SYNC_AUTHORIZATION_REFRESH_HEADER = "X-Codemem-Refresh-Authorization";
 export const SYNC_FEATURES = [
 	"reassign_scope",
-	"memory_scope_retirement_v1",
 	"relay",
 	"relay_aware",
 	"peer_removal_check",
 	"project_boundary_migration_v1",
 ] as const;
-// Retirement is recognized but not advertised until snapshot and admission gates are complete.
 // `relay_aware` marks a build that reports `relay` truthfully, so a peer can tell "this device
 // runs no relay client" from "this device predates the `relay` feature". `relay` itself is
 // advertised only by a viewer that runs a relay client; see `setLocalSyncFeature`.

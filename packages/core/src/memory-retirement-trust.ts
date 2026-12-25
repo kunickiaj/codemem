@@ -1,6 +1,10 @@
 import type { Database } from "./db.js";
-import type { RetirementPeer } from "./memory-retirement-delivery.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
+
+export interface RetirementPeer {
+	deviceId: string;
+	publicKey: string;
+}
 
 interface PinnedPeer {
 	public_key: string | null;
@@ -35,7 +39,7 @@ export function retainRetirementPeerTrust(
 	);
 }
 
-/** Retirement delivery/ack/reset only. Never use this lookup to authorize content sync. */
+/** The pinned binding kept for a removed peer. Never use this lookup to authorize content sync. */
 export function getRetirementPeer(
 	db: Database,
 	options: { localDeviceId: string; peerDeviceId: string },

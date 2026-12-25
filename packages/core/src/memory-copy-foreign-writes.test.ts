@@ -429,7 +429,7 @@ describe("upgrading a store", () => {
 		});
 		const before = [clean, visited, changed].map(row);
 
-		expect(applySchemaMigrations(fixture.store.db, stepsForOpenStore)).toEqual([35, 36, 37]);
+		expect(applySchemaMigrations(fixture.store.db, stepsForOpenStore)).toEqual([35, 36, 37, 38]);
 		expect(applySchemaMigrations(fixture.store.db)).toEqual([]);
 
 		expect(marks()).toHaveLength(2);

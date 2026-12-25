@@ -1,8 +1,8 @@
 # Verified memory scope retirement ledger
 
-This prerequisite records a permanent source-authorized prohibition against replaying one memory identity into one retired scope.
+This ledger records a permanent source-authorized prohibition against replaying one memory identity into one retired scope.
 It uses immutable source bindings rather than the mutable `origin_device_id` field that the existing importer can overwrite.
-No production caller, wire handler, or capability advertisement activates retirement in this unit.
+No production caller records a retirement.
 
 ## Internal contract
 
@@ -36,13 +36,13 @@ An exact retry with both completed reassignment sides returns the original resul
 The fence is specific to the entity and old scope; unrelated memories and scopes continue through existing authorization checks.
 Retirement adds no membership or destination grant and contains no destination content or recipient list.
 
-## Activation dependencies
+## What codemem does not do
 
-The ledger is not a complete retirement protocol and must remain inactive until the dependent stack is finished.
-The internal [control delivery prerequisite](memory-retirement-delivery.md) supplies separately negotiated payload-free replay and acknowledgements without activation.
-The [snapshot/reset prerequisite](memory-retirement-reset.md) supplies guarded import/export and a source-pinned reset handshake.
-A batch admitted before retirement can still contain previously selected bytes until cross-process export admission/drain closes that race.
+codemem has no protocol that sends a retirement to another device. No production path records one either, so the ledger only refuses content for rows a store already holds.
+Offline peers can keep originals. No content-cursor advance, local receipt, or source-qualified recovery copy proves remote deletion.
 
-Offline peers can retain originals until they receive and apply authenticated controls; unsupported peers require explicit pending status and later replay after upgrade.
-No content-cursor advance, local receipt, or source-qualified recovery copy proves remote deletion.
-The ownership UI remains gated on working recovery and safe repository repair activation, including a separate preview of the authoritative main Project policy.
+Releases before 0.53 carried unconnected delivery and snapshot-reset code, which no release called.
+Upgrading stops, and changes nothing, when a store holds a row that code would have written in `memory_retirement_deliveries`, `memory_retirement_receipts`, `memory_retirement_reset_receivers` or `memory_retirement_reset_manifests`.
+Rows in `memory_scope_retirements` keep refusing content and don't stop the upgrade.
+
+Removing a pairing still saves the peer's pinned public key in `memory_retirement_peer_trust`. Nothing reads it to grant or send anything.

@@ -69,4 +69,4 @@ HTTP errors return `{error, nextAction}` with a 400, 403, 404, or 409 status.
 | `ownership_recovery_operation_conflict` | Start a fresh preview with a new operation ID. |
 
 These APIs resolve unavailable-source recovery without pretending to verify historical ownership.
-Production UI activation, authenticated source-proof exchange, retirement replay, transport admission, and applying main Project policy remain dependent stack work.
+Production UI activation, authenticated source-proof exchange, transport admission, and applying main Project policy remain dependent stack work.
