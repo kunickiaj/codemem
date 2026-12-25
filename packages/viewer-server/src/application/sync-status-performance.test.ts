@@ -142,7 +142,7 @@ describe("legacy review status", () => {
 		).toBe(false);
 	});
 
-	it("still discovers projects when a legacy-review memory exists", async () => {
+	it("counts a legacy-review memory without looking for a Space to suggest", async () => {
 		const now = new Date().toISOString();
 		const session = store.db
 			.prepare("INSERT INTO sessions(started_at, cwd, project) VALUES (?, ?, ?)")
@@ -165,7 +165,7 @@ describe("legacy review status", () => {
 			prepare.mock.calls.some(([query]) =>
 				String(query).includes("ORDER BY s.started_at DESC, s.id DESC"),
 			),
-		).toBe(true);
+		).toBe(false);
 	});
 });
 

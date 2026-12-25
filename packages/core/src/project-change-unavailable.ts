@@ -23,6 +23,20 @@ export class ProjectMappingChangeUnavailableError extends Error {
 }
 
 /**
+ * The same refusal for a memory shared before Spaces, which no record ties to the device that wrote
+ * it. Moving one could send a copy whose author has since kept or forgotten the memory.
+ */
+export class LegacySharedReviewReassignmentUnavailableError extends Error {
+	readonly code = "legacy_shared_review_reassignment_unavailable";
+	constructor() {
+		super(
+			"Space change unavailable: codemem can't confirm which device wrote these older shared memories or who should receive them. No memories changed.",
+		);
+		this.name = "LegacySharedReviewReassignmentUnavailableError";
+	}
+}
+
+/**
  * Whether the session has exactly this Project and no memory in it, forgotten ones included, has a
  * different label. Only a null label counts as missing: some readers use a blank one as the name.
  */
