@@ -504,7 +504,7 @@ export function createApp(opts?: AppOptions) {
 	app.route("/", healthRoutes(storeFactory));
 	app.route("/", diagnosticsRoutes(storeFactory));
 	app.route("/", statsRoutes(storeFactory));
-	app.route("/", memoryRoutes(storeFactory));
+	app.route("/", memoryRoutes(storeFactory, opts?.viewerAuthority));
 	app.route("/", memoryToolRoutes(storeFactory));
 	registerThinHostRoutes(app, storeFactory, opts);
 	app.route("/", fileContextRoutes(storeFactory));

@@ -33,6 +33,8 @@ import {
 	tryEncodeFeedCursor,
 } from "../feed-cursor.js";
 import { queryInt } from "../helpers.js";
+import type { ViewerAuthorityOptions } from "../viewer-authority.js";
+import { localCopyRevisions, registerLocalCopyRemoval } from "./local-copy-removal.js";
 
 type StoreFactory = () => MemoryStore;
 
@@ -607,7 +609,11 @@ function memoryPagePagination(options: {
 function handleMemoryListRequest(
 	c: Context,
 	getStore: StoreFactory,
-	options: { classification: "observation" | "summary"; defaultLimit: number },
+	options: {
+		classification: "observation" | "summary";
+		defaultLimit: number;
+		authority?: ViewerAuthorityOptions;
+	},
 ) {
 	if (c.req.query("paging") === "cursor") c.header("Cache-Control", "no-store");
 	const store = getStore();
@@ -629,7 +635,10 @@ function handleMemoryListRequest(
 	attachSessionFields(store, result);
 	attachResolvedIdentityFields(store, result);
 	return c.json({
-		items: c.req.query("view") === "feed" ? feedResponseItems(result, q) : result,
+		items:
+			c.req.query("view") === "feed"
+				? feedResponseItems(result, q, localCopyRevisions(store, options.authority))
+				: result,
 		pagination,
 	});
 }
@@ -639,13 +648,18 @@ function fullContextRevision(context: string): string {
 	return createHash("sha256").update(context).digest("hex");
 }
 
-function feedResponseItems(items: Record<string, unknown>[], query?: string) {
+function feedResponseItems(
+	items: Record<string, unknown>[],
+	query: string | undefined,
+	localCopyRevision: ReturnType<typeof localCopyRevisions>,
+) {
 	return items.map((item) => {
 		const context = feedFullContextText(item);
 		return projectFeedItem({
 			item,
 			query,
 			contextRevision: context === null ? "" : fullContextRevision(context),
+			localCopyRevision: localCopyRevision(item),
 		});
 	});
 }
@@ -661,6 +675,15 @@ function queryMemoryContextItem(
 		.get(...params, id) as Record<string, unknown> | undefined;
 	if (!row) return null;
 	return serializeMemoryRow(store.buildOwnershipPredicate(), row);
+}
+
+/** An active, readable memory with the fields the Feed lists it by. */
+function readFeedItem(store: MemoryStore, id: number): Record<string, unknown> | null {
+	const item = queryMemoryContextItem(store, id, {});
+	if (!item) return null;
+	attachSessionFields(store, [item]);
+	attachResolvedIdentityFields(store, [item]);
+	return item;
 }
 
 function handleMemoryContextRequest(c: Context, getStore: StoreFactory) {
@@ -720,7 +743,7 @@ async function handleLegacyPackRequest(c: Context, getStore: StoreFactory) {
 	return c.json(pack);
 }
 
-export function memoryRoutes(getStore: StoreFactory) {
+export function memoryRoutes(getStore: StoreFactory, authority?: ViewerAuthorityOptions) {
 	const app = new Hono();
 
 	// GET /api/sessions
@@ -788,15 +811,6 @@ export function memoryRoutes(getStore: StoreFactory) {
 		const search = new URL(c.req.url).search;
 		return c.redirect(`/api/observations${search}`, 301);
 	});
-
-	app.get("/api/observations", (c) =>
-		handleMemoryListRequest(c, getStore, { classification: "observation", defaultLimit: 20 }),
-	);
-
-	// GET /api/summaries
-	app.get("/api/summaries", (c) =>
-		handleMemoryListRequest(c, getStore, { classification: "summary", defaultLimit: 50 }),
-	);
 
 	// GET /api/session (aggregate counts)
 	app.get("/api/session", (c) => {
@@ -930,10 +944,24 @@ export function memoryRoutes(getStore: StoreFactory) {
 		}
 	});
 
+	registerMemoryLists(app, getStore, authority);
 	registerMemoryEdits(app, getStore);
 	registerProjectChange(app, getStore);
 	registerForget(app, getStore);
+	registerLocalCopyRemoval(app, { getStore, authority, readCopy: readFeedItem });
 	return app;
+}
+
+/** GET /api/observations and /api/summaries */
+function registerMemoryLists(
+	app: Hono,
+	getStore: StoreFactory,
+	authority?: ViewerAuthorityOptions,
+) {
+	const list = (classification: "observation" | "summary", defaultLimit: number) => (c: Context) =>
+		handleMemoryListRequest(c, getStore, { classification, defaultLimit, authority });
+	app.get("/api/observations", list("observation", 20));
+	app.get("/api/summaries", list("summary", 50));
 }
 
 function registerMemoryEdits(app: Hono, getStore: StoreFactory) {
