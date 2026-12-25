@@ -319,7 +319,12 @@ describe("normal CI workflow source contract", () => {
 				job,
 				/CI_TEST_BASE: \$\{\{ !contains\(github\.event\.pull_request\.labels\.\*\.name, 'ci:full'\) && github\.event\.pull_request\.base\.sha \|\| '' \}\}/u,
 			);
-			assert.doesNotMatch(job, /actions\/cache|continue-on-error|ci:package-probe/u);
+			assert.doesNotMatch(job, /continue-on-error|ci:package-probe/u);
+			// No cache may decide which tests run or stand in for their results. The one cache
+			// allowed holds Vitest's transformed modules, which only saves compiling them again.
+			const caches = [...job.matchAll(/uses: actions\/cache(\S*)\n {8}with:\n {10}path: (\S+)/gu)];
+			assert.equal(caches.length, job.match(/actions\/cache/gu)?.length ?? 0);
+			for (const [, , path] of caches) assert.equal(path, "node_modules/.vitest-cache");
 		});
 	}
 });
@@ -605,6 +610,36 @@ describe("required OpenCode host workflow contract", () => {
 		assert.match(packedJob, /^ {8}run: pnpm --filter codemem test:packed-artifact$/m);
 		assert.doesNotMatch(packedJob, /^\s*(?:if|continue-on-error):/m);
 		assert.doesNotMatch(ciWorkflow, /CODEMEM_OPENCODE_V2_VERSION|@opencode\/(?:cli|plugin)@beta/u);
+	});
+});
+
+describe("Vitest transform cache", () => {
+	const restore =
+		/uses: actions\/cache\/restore@v6\n {8}with:\n {10}path: node_modules\/\.vitest-cache/u;
+
+	it("restores the cache before tests are selected in the common and shard jobs", () => {
+		for (const id of ["ts-test-common", "ts-test-shards"]) {
+			const job = getJob(ciWorkflow, id);
+			const restored = job.search(restore);
+			assert.ok(restored > job.indexOf("pnpm install --frozen-lockfile"), id);
+			assert.ok(restored < job.indexOf("node scripts/ci-changed-tests.mjs"), id);
+		}
+	});
+
+	it("saves a cache that starts empty, on main only, from the common job", () => {
+		const common = getJob(ciWorkflow, "ts-test-common");
+		const steps = common.split(/^ {6}- /m);
+		const onMain = /^ {8}if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'$/m;
+		const step = (name) => steps.find((entry) => entry.startsWith(`name: ${name}\n`));
+		// The common job restores only on pull requests, so main never saves old entries again.
+		assert.match(
+			step("Restore the Vitest transform cache"),
+			/^ {8}if: github\.event_name == 'pull_request'$/m,
+		);
+		assert.match(step("Fill the Vitest transform cache"), onMain);
+		assert.match(step("Save the Vitest transform cache"), onMain);
+		assert.match(step("Save the Vitest transform cache"), /uses: actions\/cache\/save@v6/u);
+		assert.doesNotMatch(getJob(ciWorkflow, "ts-test-shards"), /actions\/cache\/save/u);
 	});
 });
 
