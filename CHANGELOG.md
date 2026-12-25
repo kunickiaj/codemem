@@ -39,7 +39,7 @@ Update the CLI and integrations on each device and restart them. There are no da
 - `redact-secrets` now says when it couldn't finish because a memory changed.
 - Deleting a Project record no longer needs the local database after you confirm.
 - The Pi help now uses the registered tool names.
-- The Sharing review, and the list shown before you join a coordinator, no longer count memories that a pairing's Project filter holds back.
+- The Sharing review, and the list shown before you join a coordinator, no longer count memories that sync holds back from a device.
 
 ### Removed
 
