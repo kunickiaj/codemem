@@ -1,4 +1,5 @@
 import { type Database, tableExists } from "./db.js";
+import { clockDeviceIdFromMetadataJson } from "./memory-clock.js";
 import { getVerifiedMemorySource } from "./memory-source-identity.js";
 import {
 	listProjectBoundaryMigrationRecords,
@@ -9,7 +10,7 @@ import {
 	getCachedScopeAuthorization,
 	getEffectiveCachedScopeAuthorization,
 } from "./scope-membership-cache-read.js";
-import { clockDeviceIdFromMetadataJson, isNewerClock } from "./sync-replication.js";
+import { isNewerClock } from "./sync-replication.js";
 import { storedSyncVisibilityAllowed } from "./sync-visibility.js";
 import type { SyncMemorySnapshotItem } from "./types.js";
 

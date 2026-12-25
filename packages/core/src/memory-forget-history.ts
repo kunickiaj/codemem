@@ -1,11 +1,12 @@
 /* Whether a hidden copy of a memory was deleted, by what this device still holds about the write
  * that hid it. The row can't show that: a cleanup, half of a move to another Space and a deletion
  * can all leave the same row, and so can a snapshot or an import of any of them. */
-import type { Database } from "./db.js";
+import { type Database, fromJson } from "./db.js";
+import { clockDeviceIdFromMetadataJson } from "./memory-clock.js";
 import { memoryWrittenHere } from "./memory-copy-provenance.js";
+import { projectMoveDeletionEvidence } from "./project-move-deletion-evidence.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./reserved-space-ids.js";
 import type * as schema from "./schema.js";
-import { clockDeviceIdFromMetadataJson } from "./sync-replication.js";
 
 /** The same text for every copy, so it can't reveal where the copy came from. */
 export class ForgetHistoryUncertainError extends Error {
@@ -37,6 +38,7 @@ type MemoryRow = Pick<
 	| "rev"
 	| "updated_at"
 	| "metadata_json"
+	| "origin_device_id"
 >;
 interface HiddenRevision {
 	memoryId: number;
@@ -57,7 +59,9 @@ interface HiddenRevision {
  * An op that names no copy can be about another one. Without `amongCopyIds`, such an op counts
  * unless another copy changed at the same time. A caller that names the copies it asks about
  * gets an answer that a copy it left out can't change: the op counts only in this copy's own
- * Space, and only if none of the named copies there changed at the same time.
+ * Space, and only if none of the named copies there changed at the same time. It also gets
+ * ForgetMemoryMovedError when the copy itself records that a move hid it: a deletion with the same
+ * clock can arrive later, and is stored without changing the copy.
  */
 export function isDeletedCopy(
 	db: Database,
@@ -77,11 +81,24 @@ export function isDeletedCopy(
 		writer: clockDeviceIdFromMetadataJson(row.metadata_json) || localDeviceId,
 	};
 	if (wasForgottenHere(db, revision, localDeviceId)) return true;
+	if (amongCopyIds && hiddenByMove(db, row, revision)) throw new ForgetMemoryMovedError();
 	const [change, ...conflicting] = changesByOps(db, revision, amongCopyIds);
 	if (change === undefined || change === "unclear" || conflicting.length > 0)
 		throw new ForgetHistoryUncertainError();
 	if (change === "moved") throw new ForgetMemoryMovedError();
 	return change === "deleted";
+}
+
+function hiddenByMove(db: Database, row: MemoryRow, revision: HiddenRevision): boolean {
+	const evidence = projectMoveDeletionEvidence(db, {
+		source: "row",
+		key: revision.key,
+		scopeId: row.scope_id,
+		origin: row.origin_device_id,
+		clock: [revision.rev, revision.updatedAt, revision.writer],
+		metadata: fromJson(row.metadata_json),
+	});
+	return evidence.kind === "retracted";
 }
 
 /**
@@ -98,6 +115,27 @@ function wasForgottenHere(
 		"SELECT 1 FROM memory_tombstones WHERE import_key = ? AND person_delete_clock = ?",
 	);
 	return record.get(key, JSON.stringify([rev, updatedAt, writer])) !== undefined;
+}
+
+/**
+ * Whether this device forgot this exact copy at its current revision: a deletion recorded here
+ * names the copy. A received deletion names none, so it never counts. Neither does one that a
+ * backfill made to repeat a hidden row. Ask `isDeletedCopy` too: it tells a deletion from a move
+ * and refuses history that disagrees.
+ */
+export function copyForgottenHere(
+	db: Database,
+	row: Pick<MemoryRow, "id" | "rev" | "updated_at">,
+	localDeviceId: string,
+): boolean {
+	const deletion = db.prepare(`SELECT 1 FROM memory_copy_identities
+		JOIN replication_op_copies USING (copy_id) JOIN replication_ops USING (op_id)
+		WHERE memory_id = @memoryId AND entity_type = 'memory_item' AND op_type = 'delete'
+			AND device_id = @deviceId AND clock_device_id = @deviceId
+			AND clock_rev = @rev AND clock_updated_at = @updatedAt
+			AND op_id NOT GLOB 'backfill:*' AND op_id NOT GLOB 'rescoped:backfill:*'`);
+	const revision = { rev: row.rev ?? 0, updatedAt: row.updated_at };
+	return deletion.get({ memoryId: row.id, deviceId: localDeviceId, ...revision }) !== undefined;
 }
 
 type Change = "deleted" | "moved" | "saved" | "unclear";

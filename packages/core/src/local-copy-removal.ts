@@ -16,6 +16,7 @@ import { createHash } from "node:crypto";
 import type { Database } from "./db.js";
 import { belongsInLegacyReview } from "./legacy-memory-scope.js";
 import { isImportedMemory } from "./local-origin-claim.js";
+import { clockDeviceIdFromMetadataJson } from "./memory-clock.js";
 import {
 	copyRemovedHere,
 	memoryCopyId,
@@ -26,7 +27,7 @@ import {
 import { REPLICATED_MEMORY_COLUMNS, writeMemoryRevision } from "./memory-revision-writes.js";
 import type * as schema from "./schema.js";
 import type { MemoryStore } from "./store.js";
-import { clockDeviceIdFromMetadataJson, localReplicationDeviceId } from "./sync-replication.js";
+import { localReplicationDeviceId } from "./sync-replication.js";
 
 type MemoryRow = typeof schema.memoryItems.$inferSelect;
 
