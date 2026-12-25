@@ -1,8 +1,7 @@
 import { render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { LegacySharedReviewReassignmentPreview } from "../lib/api/sync";
 import {
-	type SyncLegacySharedReviewGroup,
+	olderMemorySummary,
 	type SyncLegacySharedReviewItem,
 	SyncSharingReview,
 } from "../tabs/sync/components/sync-sharing-review";
@@ -16,15 +15,7 @@ export type LegacyUpgradeReviewSummary = {
 export type LegacyUpgradeDialogActions = {
 	onDismiss: () => void;
 	onReviewProjects: () => void;
-	/** The groups still waiting for review, or null when nothing is left. */
 	readReview: () => SyncLegacySharedReviewItem | null;
-	/** Previews or applies one group's move. Returns the preview to confirm, or null once it is applied. */
-	onReassign: (
-		group: SyncLegacySharedReviewGroup,
-		scopeId: string,
-		confirmedOldCopies: boolean,
-		confirmationToken?: string,
-	) => Promise<LegacySharedReviewReassignmentPreview | null>;
 };
 
 let showDialog: ((summary: LegacyUpgradeReviewSummary) => void) | null = null;
@@ -54,19 +45,18 @@ function restoreLegacyUpgradeFocus(
 type Stage = "summary" | "review";
 
 function LegacyUpgradeSummaryBody({ summary }: { summary: LegacyUpgradeReviewSummary }) {
-	const projectLabel = summary.groupCount === 1 ? "project needs" : "projects need";
 	return (
 		<>
 			<div className="small" id="legacyUpgradeDescription">
-				Some memories were shared before codemem had clear Sharing domains. We kept them out of
-				normal sync until you choose which project/domain they belong to.
+				These memories were shared before codemem had Spaces. You can review them, but you can’t
+				move them to a Space in this version.
 			</div>
 			<div className="legacy-upgrade-summary" id="legacyUpgradeSummary">
-				{`${summary.groupCount.toLocaleString()} older ${projectLabel} a Sharing domain. They contain ${summary.memoryCount.toLocaleString()} older shared memories total; you will review the projects, not individual memories.`}
+				{olderMemorySummary(summary.memoryCount, summary.groupCount)}
 			</div>
 			<div className="small">
-				You’ll review projects, not individual memories. Nothing moves automatically, and this will
-				not erase copies another device may already have received.
+				You can also review them in Advanced → Sync. Closing this notice doesn’t change sharing or
+				remove copies from other devices.
 			</div>
 			<label className="field-checkbox" htmlFor="legacyUpgradeDontShow">
 				<input className="cm-checkbox" id="legacyUpgradeDontShow" type="checkbox" />
@@ -76,7 +66,6 @@ function LegacyUpgradeSummaryBody({ summary }: { summary: LegacyUpgradeReviewSum
 	);
 }
 
-/** The group review, shown in the dialog so nobody has to open Advanced to finish it. */
 function LegacyUpgradeReviewBody({
 	actions,
 	onClose,
@@ -84,17 +73,9 @@ function LegacyUpgradeReviewBody({
 	actions: LegacyUpgradeDialogActions;
 	onClose: () => void;
 }) {
-	const [review, setReview] = useState(actions.readReview);
+	const review = actions.readReview();
 	const region = useRef<HTMLElement>(null);
 	useEffect(() => region.current?.focus(), []);
-	const reassign: LegacyUpgradeDialogActions["onReassign"] = async (...args) => {
-		try {
-			return await actions.onReassign(...args);
-		} finally {
-			// A move that was applied changes which groups are left, even when a later step fails.
-			setReview(actions.readReview());
-		}
-	};
 	return (
 		<section
 			aria-labelledby="legacyUpgradeTitle"
@@ -106,7 +87,6 @@ function LegacyUpgradeReviewBody({
 				<SyncSharingReview
 					items={[]}
 					legacyReview={review}
-					onLegacyReassign={reassign}
 					onLegacyReview={() => {
 						onClose();
 						actions.onReviewProjects();
@@ -115,7 +95,7 @@ function LegacyUpgradeReviewBody({
 				/>
 			) : (
 				<div className="small" id="legacyUpgradeDescription">
-					No older shared memories are waiting for review.
+					There are no older shared memories to show.
 				</div>
 			)}
 		</section>
@@ -159,7 +139,7 @@ function LegacyUpgradeFooter({
 							onClick={onClose}
 							type="button"
 						>
-							Not now
+							Close
 						</button>
 						<button
 							className="settings-save"
@@ -167,7 +147,7 @@ function LegacyUpgradeFooter({
 							onClick={onStartReview}
 							type="button"
 						>
-							Start review
+							View memories
 						</button>
 					</>
 				)}
@@ -215,9 +195,7 @@ function LegacyUpgradeDialog({ actions }: { actions: LegacyUpgradeDialogActions 
 			<div className="modal-card">
 				<div className="modal-header">
 					<RadixDialogTitle id="legacyUpgradeTitle">
-						{reviewing
-							? "Review older shared memories"
-							: "Choose where older shared memories belong"}
+						{reviewing ? "Review older shared memories" : "Memories shared before Spaces"}
 					</RadixDialogTitle>
 				</div>
 				<div className="modal-body">

@@ -3,17 +3,9 @@
  * the "Review" CTA back to the Feed tab filtered by the current actor. */
 
 import { h } from "preact";
-import { accessChangeRefusalMessage } from "../../../../lib/access-change";
-import * as api from "../../../../lib/api";
-import type {
-	LegacySharedReviewReassignmentPreview,
-	LegacySharedReviewReassignmentResult,
-} from "../../../../lib/api/sync";
-import { showGlobalNotice } from "../../../../lib/notice";
 import { setFeedScopeFilter, state } from "../../../../lib/state";
 import { clearSyncMount, renderIntoSyncMount } from "../../components/render-root";
 import {
-	type SyncLegacySharedReviewGroup,
 	SyncSharingReview,
 	type SyncSharingReviewItem,
 } from "../../components/sync-sharing-review";
@@ -27,35 +19,6 @@ function openFeedSharingReview() {
 
 function openProjectsReview() {
 	window.location.hash = "projects";
-}
-
-export async function reassignLegacySharedReviewGroup(
-	group: SyncLegacySharedReviewGroup,
-	scopeId: string,
-	confirmedOldCopies: boolean,
-	confirmationToken?: string,
-): Promise<LegacySharedReviewReassignmentPreview | null> {
-	try {
-		const result = (await api.reassignLegacySharedReviewGroup({
-			...(confirmationToken ? { confirmation_token: confirmationToken } : {}),
-			confirmed_old_copies: confirmedOldCopies,
-			scope_id: scopeId,
-			workspace_identity: group.workspaceIdentity,
-		})) as LegacySharedReviewReassignmentResult;
-		state.lastSyncLegacySharedReview = result.legacy_shared_review ?? null;
-		showGlobalNotice(
-			`Reassigned ${result.reassigned_memory_count.toLocaleString()} legacy review memor${result.reassigned_memory_count === 1 ? "y" : "ies"} to ${result.target_scope_label}.`,
-		);
-		renderSyncSharingReview();
-		return null;
-	} catch (error) {
-		if (error instanceof api.LegacySharedReviewConfirmationError) return error.preview;
-		const message =
-			accessChangeRefusalMessage(error) ??
-			(error instanceof Error ? error.message : "Unable to reassign legacy review memories.");
-		showGlobalNotice(message, "warning");
-		throw new Error(message);
-	}
 }
 
 export function renderSyncSharingReview() {
@@ -76,9 +39,9 @@ export function renderSyncSharingReview() {
 	const scopeLabel = state.currentProject
 		? `current project (${state.currentProject})`
 		: "all allowed projects";
-	meta.textContent = legacyReview
-		? `Review conservative upgrade state before promoting historical shared data. Teammates receive memories from ${scopeLabel} by default once Sharing-domain grants allow it.`
-		: `Teammates receive memories from ${scopeLabel} by default. Use Only me on a memory when it should stay local.`;
+	meta.textContent = items.length
+		? `Teammates receive memories from ${scopeLabel} by default. Use Only me on a memory when it should stay local.`
+		: "These memories were shared before codemem had Spaces.";
 	const reviewItems: SyncSharingReviewItem[] = items.map((item) => ({
 		actorDisplayName: String(item.actor_display_name || item.actor_id || "unknown"),
 		actorId: String(item.actor_id || "unknown"),
@@ -92,7 +55,6 @@ export function renderSyncSharingReview() {
 		h(SyncSharingReview, {
 			items: reviewItems,
 			legacyReview,
-			onLegacyReassign: reassignLegacySharedReviewGroup,
 			onLegacyReview: openProjectsReview,
 			onReview: openFeedSharingReview,
 		}),

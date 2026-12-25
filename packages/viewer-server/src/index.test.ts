@@ -382,17 +382,6 @@ const syncRequestCases = {
 			confirmation_token: "confirmation",
 		}),
 	),
-	reassignLegacySharedReviewGroup: syncRequestCase(
-		"POST",
-		"/api/sync/legacy-shared-review/reassign",
-		() =>
-			syncApi.reassignLegacySharedReviewGroup({
-				workspace_identity: "project",
-				scope_id: "scope",
-				confirmed_old_copies: true,
-				confirmation_token: "confirmation",
-			}),
-	),
 	loadCoordinatorGroupPreferences: syncRequestCase(
 		"GET",
 		"/api/coordinator/admin/groups/group/preferences",
@@ -2529,7 +2518,7 @@ describe("viewer-server", () => {
 			for (const [, request] of cases)
 				outcomes.push(...(await Promise.allSettled([request.invoke()])));
 			expect(exportedWrappers.sort()).toEqual(Object.keys(syncRequestCases).sort());
-			expect(cases).toHaveLength(54);
+			expect(cases).toHaveLength(53);
 			expect(fetchMock).toHaveBeenCalledTimes(cases.length);
 			expect(outcomes.map((outcome) => outcome.status)).toEqual(cases.map(() => "rejected"));
 			expect(requests).toEqual(cases.map(([, { method, path }]) => ({ method, path })));

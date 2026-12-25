@@ -77,7 +77,6 @@ function legacyReview(groups: string[]): SyncLegacySharedReviewItem | null {
 		memoryCount: groups.length * 3,
 		scopeId: "legacy-shared-review",
 		totalGroupCount: groups.length,
-		targetScopes: [{ authorityType: "coordinator", label: "Team Space", scopeId: "scope-team" }],
 	};
 }
 
@@ -89,7 +88,6 @@ function mountDialog(overrides: Partial<LegacyUpgradeDialogActions> = {}) {
 	document.body.append(mount);
 	const actions = {
 		onDismiss: vi.fn(),
-		onReassign: vi.fn(async () => null),
 		onReviewProjects: vi.fn(),
 		readReview: vi.fn(() => legacyReview(["alpha", "beta"])),
 		...overrides,
@@ -108,7 +106,10 @@ describe("LegacyUpgradeDialog", () => {
 			expect(document.activeElement).toBe(document.getElementById("legacyUpgradeReviewGroups"));
 		});
 		expect(document.getElementById("legacyUpgradeSummary")?.textContent).toContain(
-			"2 older projects need",
+			"12 memories in 2 projects",
+		);
+		expect(document.getElementById("legacyUpgradeDescription")?.textContent).toContain(
+			"can’t move them to a Space",
 		);
 
 		const checkbox = document.getElementById("legacyUpgradeDontShow") as HTMLInputElement;
@@ -126,7 +127,7 @@ describe("LegacyUpgradeDialog", () => {
 		expect(actions.onDismiss).toHaveBeenCalledOnce();
 	});
 
-	it("does not close from the backdrop and keeps Start review in the dialog", async () => {
+	it("does not close from the backdrop and keeps the project list in the dialog", async () => {
 		const { actions } = mountDialog();
 		act(() => showLegacyUpgradeDialog({ groupCount: 1, memoryCount: 4 }));
 		await vi.waitFor(() => expect(document.getElementById("legacyUpgradeModal")).not.toBeNull());
@@ -139,7 +140,7 @@ describe("LegacyUpgradeDialog", () => {
 		expect(document.getElementById("legacyUpgradeModal")).not.toBeNull();
 	});
 
-	it("saves Don't show this again before Start review removes the checkbox", async () => {
+	it("saves Don't show this again before the project list replaces the checkbox", async () => {
 		const saved: Array<boolean | undefined> = [];
 		mountDialog({
 			onDismiss: vi.fn(() => {
@@ -176,46 +177,17 @@ describe("LegacyUpgradeDialog", () => {
 		expect(document.getElementById("legacyUpgradeReviewGroups")).toBeNull();
 	});
 
-	it("previews a group's move in place and drops the group once it is applied", async () => {
-		const reviewed = ["alpha", "beta"];
-		const { actions } = mountDialog({
-			readReview: vi.fn(() => legacyReview(reviewed)),
-			onReassign: vi.fn(async (_group, _scopeId, confirmed) => {
-				if (!confirmed) {
-					return {
-						confirmation_token: "token-a",
-						memory_count: 3,
-						reassignable_memory_count: 3,
-						skipped_memory_count: 0,
-						warning: "Other devices may keep copies.",
-					} as never;
-				}
-				reviewed.splice(0, 1);
-				return null;
-			}),
-		});
+	it("keeps older groups readable even when cached status offers a destination", async () => {
+		mountDialog();
 		act(() => showLegacyUpgradeDialog({ groupCount: 2, memoryCount: 6 }));
 		await vi.waitFor(() => expect(document.getElementById("legacyUpgradeModal")).not.toBeNull());
 		act(() => document.getElementById("legacyUpgradeReviewGroups")?.click());
 		const review = document.getElementById("legacyUpgradeReview");
-		const buttonLabelled = (label: string) =>
-			[...(review?.querySelectorAll("button") ?? [])].find(
-				(button) => button.textContent === label,
-			);
-
-		await act(async () => buttonLabelled("Preview reassignment")?.click());
-		expect(actions.onReassign).toHaveBeenCalledWith(
-			expect.objectContaining({ workspaceIdentity: "workspace-alpha" }),
-			"scope-team",
-			false,
-			undefined,
-		);
-		await vi.waitFor(() => expect(buttonLabelled("I understand, reassign memories")).toBeTruthy());
-		await act(async () => buttonLabelled("I understand, reassign memories")?.click());
-
-		await vi.waitFor(() => expect(review?.textContent).not.toContain("alpha"));
+		expect(review?.textContent).toContain("Read-only");
+		expect(review?.textContent).toContain("alpha");
 		expect(review?.textContent).toContain("beta");
-		expect(document.getElementById("legacyUpgradeModal")).not.toBeNull();
+		expect(review?.querySelector("select, input[type=checkbox]")).toBeNull();
+		expect(review?.textContent).not.toMatch(/preview|reassign|suggested|select visible/i);
 	});
 });
 
@@ -228,7 +200,7 @@ describe("LegacyUpgradeDialog review stage", () => {
 		act(() => document.getElementById("legacyUpgradeReviewGroups")?.click());
 
 		expect(document.getElementById("legacyUpgradeReview")?.textContent).toBe(
-			"No older shared memories are waiting for review.",
+			"There are no older shared memories to show.",
 		);
 	});
 

@@ -103,7 +103,6 @@ import {
 import { applySyncSubView } from "./tabs/sync/sync-view-controller";
 import { deriveDiscoveredRows } from "./tabs/sync/team-sync/discovered-devices";
 import { legacySharedReviewView } from "./tabs/sync/team-sync/render/legacy-review-view";
-import { reassignLegacySharedReviewGroup } from "./tabs/sync/team-sync/render/sharing-review";
 import { summarizeSyncRunResult } from "./tabs/sync/view-model";
 import { derivePeerUiStatus } from "./tabs/sync/view-model/peer-status";
 
@@ -1094,7 +1093,6 @@ const legacyUpgradeDialogRoot = document.getElementById("legacyUpgradeDialogMoun
 if (legacyUpgradeDialogRoot) {
 	mountLegacyUpgradeDialog(legacyUpgradeDialogRoot, {
 		onDismiss: dismissLegacyUpgradeNoticeIfRequested,
-		onReassign: reassignLegacySharedReviewGroup,
 		readReview: () => legacySharedReviewView(state.lastSyncLegacySharedReview),
 		onReviewProjects: () => {
 			window.location.hash = "projects";
