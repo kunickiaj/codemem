@@ -88,6 +88,7 @@ import {
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
 import {
 	arrivalRefusal,
+	type CopyProjects,
 	copyAwaitsFirstRecord,
 	copyProjectsConflict,
 	copySendRefusal,
@@ -2798,6 +2799,21 @@ export function syncProjectAllowedByFilters(
 	return false;
 }
 
+/**
+ * Whether a pairing's Project filter lets a stored memory's content out. The session's Project
+ * decides. When the session names none, the memory's own Project must be allowed as well, so
+ * excluding a Project also holds back the memories that only name it themselves.
+ */
+export function syncCopyContentAllowed(
+	db: Database,
+	{ memory_project, session_project }: CopyProjects,
+	peerDeviceId: string | null,
+): boolean {
+	if (!syncProjectAllowed(db, session_project, peerDeviceId)) return false;
+	if (cleanText(session_project)) return true;
+	return syncProjectAllowed(db, memory_project, peerDeviceId);
+}
+
 function cleanText(value: unknown): string | null {
 	const trimmed = typeof value === "string" ? value.trim() : "";
 	return trimmed.length > 0 ? trimmed : null;
@@ -3176,7 +3192,7 @@ interface StoredMemoryCopy {
 	memoryId: number;
 	payload: Record<string, unknown>;
 	memoryProject: string | null;
-	/** Its session's Project, which the peer's filters check. */
+	/** Its session's Project, which the peer's filters check first (`syncCopyContentAllowed`). */
 	project: string | null;
 	scopeId: string | null;
 	/** From `sentAsDeletion`: the copy goes out without its content. */
@@ -3225,8 +3241,13 @@ function storedCopyRefusal(
 			visibility: typeof visibility === "string" ? visibility : null,
 		};
 	}
-	if (!syncProjectAllowed(db, copy.project, peerDeviceId))
-		return { reason: "project_filter", project: copy.project };
+	const projects = { memory_project: copy.memoryProject, session_project: copy.project };
+	// A deletion carries no content, so it goes by its session's name and reaches older copies.
+	const readable = copy.deleted
+		? syncProjectAllowed(db, copy.project, peerDeviceId)
+		: syncCopyContentAllowed(db, projects, peerDeviceId);
+	// A peer can be shown this refusal, so it never gives the memory's own Project name.
+	if (!readable) return { reason: "project_filter", project: copy.project };
 	return projectSpaceCopyRefusal(db, copy, projectSpaces);
 }
 

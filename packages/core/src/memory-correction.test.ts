@@ -116,6 +116,16 @@ it("uses the session project for peer filters after an earlier version moved it"
 	expect(store.memoryCorrectionForUser(id).audience).toMatchObject({ devices: 1 });
 });
 
+it("leaves out a device whose filter excludes the memory's own project when its session names none", async () => {
+	await sharedSpace();
+	store.db.exec(`INSERT INTO sync_peers(peer_device_id,projects_exclude_json,created_at)
+		VALUES('peer-a','["garden"]','now')`);
+	store.db.exec("UPDATE sessions SET project=NULL; UPDATE memory_items SET project='orchard'");
+	expect(store.memoryCorrectionForUser(id).audience).toMatchObject({ devices: 1 });
+	store.db.exec("UPDATE memory_items SET project='garden'");
+	expect(store.memoryCorrectionForUser(id).audience).toMatchObject({ devices: 0 });
+});
+
 it("requires fresh review after an earlier version's move even with the same audience count", async () => {
 	await sharedSpace();
 	const edit = draft();

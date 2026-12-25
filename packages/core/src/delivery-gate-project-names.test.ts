@@ -3,7 +3,7 @@
  *
  * A stored memory can name one Project itself and another, or none, through its session, and a
  * queued change carries the name it was recorded with. The paths do not all read the same one.
- * These tests pin which name decides today, so a shared decision that is given Project names
+ * These tests pin which name decides, so a shared decision that is given Project names
  * shows every path whose answer changes.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -135,11 +135,26 @@ describe("the Project name a send is filtered by", () => {
 		expect(await sent("upsert", names, NOT_GARDEN)).toEqual(NOWHERE);
 	});
 
-	it("is no name at all when the session has none, whatever the memory says", async () => {
+	it("is the memory's own name too when the session has none, so excluding it holds it back", async () => {
+		const names = { memory: "garden", session: null, change: null };
+
+		expect(await sent("upsert", names, NOT_GARDEN)).toEqual(NOWHERE);
+		expect(await sent("upsert", { ...names, memory: "/src/garden" }, NOT_GARDEN)).toEqual(NOWHERE);
+		expect(await sent("upsert", { ...names, session: "  " }, NOT_GARDEN)).toEqual(NOWHERE);
+		expect(await sent("upsert", { ...names, memory: "orchard" }, NOT_GARDEN)).toEqual(EVERYWHERE);
+	});
+
+	it("is no name at all under an include list when the session has none", async () => {
 		const names = { memory: "garden", session: null, change: null };
 
 		expect(await sent("upsert", names, ONLY_GARDEN)).toEqual(NOWHERE);
-		expect(await sent("upsert", names, NOT_GARDEN)).toEqual(EVERYWHERE);
+	});
+
+	it("does not hold back the deletion of a memory whose session has none", async () => {
+		const names = { memory: "garden", session: null, change: null };
+
+		// A device sent the memory before its own name was checked still has to drop it.
+		expect(await sent("delete", names, NOT_GARDEN)).toEqual(EVERYWHERE);
 	});
 
 	it("is checked again under the queued change's own name when a push picks it", async () => {
