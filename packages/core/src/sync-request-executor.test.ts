@@ -15,7 +15,7 @@ import * as identity from "./sync-identity.js";
 import { syncOnce } from "./sync-pass.js";
 import { getReplicationCursor, setReplicationCursor } from "./sync-replication.js";
 import { initTestSchema, insertTestMemoryForOp, insertTestSession } from "./test-utils.js";
-import { TransferPausedError } from "./transitioned-transfer-window.js";
+import { TransferPausedError } from "./transfer-paused.js";
 import type { SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 
 // These tests cover the plaintext sync protocol, so they run with direct Noise
