@@ -1,7 +1,8 @@
 // Runs package test scripts, narrowing each `vitest run` to files affected by the PR.
 // Vitest traces static imports; files that spawn processes, read repository files at
 // runtime, or import computed paths (directly or via shared test fixtures) are invisible
-// to that trace, so they always run.
+// to that trace, so they always run. Two things are not hidden: a process that only runs
+// `git`, and a file whose change already runs every test (see test-rerun-triggers.mjs).
 // Main and `ci:full` runs set no base and execute every command unchanged.
 // CI_TEST_SHARD (for example `1/2`) runs one Vitest shard of each `vitest run`, after
 // selection, so every shard runner splits the same set of files.
@@ -12,6 +13,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { isRepoReadTrigger } from "./test-rerun-triggers.mjs";
 
 const VITEST = "pnpm exec vitest run";
 const VALUE_FLAGS = new Set([
@@ -23,13 +25,16 @@ const VALUE_FLAGS = new Set([
 	"--testTimeout",
 ]);
 const UNTRACED = [
-	/from\s+["'](?:node:)?child_process["']/,
 	/(?<![\w.$])import\(\s*(?!["'])/,
 	// Vite query imports (`?raw`, `?inline`, `?url`) are dropped from the traced graph.
 	/\?(?:raw|inline|url)["']/,
-	// Worker threads and files addressed by URL load outside the traced graph.
-	/new Worker\(|new URL\([^)]*import\.meta\.url/,
+	// Worker threads load outside the traced graph.
+	/new Worker\(/,
 ];
+const CHILD_PROCESS = /import\s+([^;]*?)\s+from\s+["'](?:node:)?child_process["']/g;
+// Files addressed by URL load outside the traced graph. Group 1 is what precedes
+// `import.meta.url`: for a fixed path, one string literal and a comma.
+const FILE_URL = /new URL\(([^)]*)import\.meta\.url/g;
 // Matches `fs` however it is loaded: `from "node:fs"`, `vi.importActual("node:fs")`,
 // `vi.mock("node:fs", ...)`, or `typeof import("node:fs")` in `importOriginal`.
 const READS_REPO = /["'](?:node:)?fs(?:\/promises)?["']/;
@@ -61,9 +66,54 @@ export function parseVitest(command) {
 	return { flags, filters };
 }
 
+/** The names a `child_process` import binds, or null when it binds the whole module. */
+function childProcessNames(clause) {
+	if (/^type\s/u.test(clause)) return [];
+	const named = /^\{([^}]*)\}$/u.exec(clause);
+	if (!named) return null;
+	return named[1]
+		.split(",")
+		.map((name) => name.trim())
+		.filter((name) => name && !/^type\s/u.test(name))
+		.map((name) => name.split(/\s+as\s+/u).pop());
+}
+
+/** True when the file starts a process that could run repository code. Running `git` can't. */
+function spawnsUnknownProcess(source) {
+	const imports = [...source.matchAll(CHILD_PROCESS)];
+	const rest = source.replace(CHILD_PROCESS, "");
+	return imports.some(([, clause]) => {
+		const names = childProcessNames(clause.trim());
+		if (!names) return true;
+		return names.some((name) => {
+			const uses = [...rest.matchAll(new RegExp(`(?<![\\w.$])${name}\\b(.{0,12})`, "gsu"))];
+			return uses.length === 0 || uses.some(([, after]) => !/^\(\s*"git"\s*[,)]/u.test(after));
+		});
+	});
+}
+
+/** True when the file addresses a file by URL that isn't a fixed path covered by a rerun trigger. */
+function readsUntracedUrl(source, file) {
+	return [...source.matchAll(FILE_URL)].some(([, before]) => {
+		const literal = /^\s*(["'])([^"']+)\1\s*,\s*$/u.exec(before);
+		if (!literal) return true;
+		const path = resolve(dirname(file), literal[2]);
+		return !isRepoReadTrigger(literal[2].endsWith("/") ? `${path}/` : path);
+	});
+}
+
+/** True when the file loads code or files in a way the import trace can't follow. */
+function loadsOutsideTrace(source, file) {
+	return (
+		UNTRACED.some((pattern) => pattern.test(source)) ||
+		spawnsUnknownProcess(source) ||
+		readsUntracedUrl(source, file)
+	);
+}
+
 /** True when Vitest's static import trace cannot see what this test file depends on. */
-export function isUntraced(source) {
-	if (UNTRACED.some((pattern) => pattern.test(source))) return true;
+export function isUntraced(source, file = "/test.ts") {
+	if (loadsOutsideTrace(source, file)) return true;
 	return READS_REPO.test(source) && REPO_PATH.test(source);
 }
 
@@ -79,9 +129,9 @@ export function supportImports(file, source) {
 // Shared fixtures can also hide spawns, workers, and computed imports. Their repository
 // reads (Worker schema and migrations) are covered by forceRerunTriggers instead, which
 // avoids always running the ~85 Core tests that share the coordinator store fixture.
-function hasUntracedSupport(file, source) {
+export function hasUntracedSupport(file, source) {
 	return supportImports(file, source).some((path) =>
-		UNTRACED.some((pattern) => pattern.test(readFileSync(path, "utf8"))),
+		loadsOutsideTrace(readFileSync(path, "utf8"), path),
 	);
 }
 
@@ -150,7 +200,7 @@ function runSelected(command, cwd, base, shard, maxShare) {
 	const untraced = new Set(
 		all.filter((file) => {
 			const source = readFileSync(file, "utf8");
-			return isUntraced(source) || hasUntracedSupport(file, source);
+			return isUntraced(source, file) || hasUntracedSupport(file, source);
 		}),
 	);
 	const files = selectFiles({ all, changed, untraced });

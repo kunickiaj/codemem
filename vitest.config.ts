@@ -1,5 +1,5 @@
 import { configDefaults, defineConfig } from "vitest/config";
-import { TEST_CONFIG_TRIGGERS } from "./scripts/test-rerun-triggers.mjs";
+import { REPO_READ_TRIGGERS, TEST_CONFIG_TRIGGERS } from "./scripts/test-rerun-triggers.mjs";
 
 export default defineConfig({
 	test: {
@@ -10,9 +10,7 @@ export default defineConfig({
 			"**/pnpm-lock.yaml",
 			"**/pnpm-workspace.yaml",
 			"**/tsconfig*.json",
-			// Shared Core test fixtures read the Worker schema and migrations at runtime.
-			"**/schema.sql",
-			"**/migrations/**",
+			...REPO_READ_TRIGGERS,
 		],
 		projects: [
 			"packages/*/vite.config.ts",

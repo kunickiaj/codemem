@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
 	expandScripts,
+	hasUntracedSupport,
 	isUntraced,
 	main,
 	parseMaxShare,
@@ -16,7 +17,11 @@ import {
 	shareSkipReason,
 	supportImports,
 } from "./ci-changed-tests.mjs";
-import { TEST_CONFIG_TRIGGERS } from "./test-rerun-triggers.mjs";
+import {
+	isRepoReadTrigger,
+	REPO_READ_TRIGGERS,
+	TEST_CONFIG_TRIGGERS,
+} from "./test-rerun-triggers.mjs";
 
 describe("expandScripts", () => {
 	it("expands nested same-package scripts into ordered commands", () => {
@@ -115,6 +120,54 @@ describe("isUntraced", () => {
 			assert.equal(isUntraced(source), false);
 		});
 	}
+});
+
+describe("isUntraced for processes and files that hide nothing", () => {
+	const core = fileURLToPath(new URL("../packages/core/src/", import.meta.url));
+	const git = 'import { execFileSync } from "node:child_process";\n';
+	const spawn = 'import { execFileSync, spawn } from "node:child_process";\n';
+
+	for (const [label, source] of [
+		["a process that only runs git", `${git}execFileSync("git", ["init", root]);`],
+		["a type-only process import", 'import type { ChildProcess } from "node:child_process";'],
+		[
+			"a URL to the Worker migrations",
+			'new URL("../../cloudflare-coordinator-worker/migrations/", import.meta.url);',
+		],
+		["a URL to a schema file", 'new URL("../../worker/schema.sql", import.meta.url);'],
+	]) {
+		it(`leaves ${label} to import tracing`, () => {
+			assert.equal(isUntraced(source, join(core, "x.test.ts")), false);
+		});
+	}
+
+	for (const [label, source] of [
+		[
+			"a process that runs Node",
+			`${spawn}execFileSync("git", []);\nspawn(process.execPath, [script]);`,
+		],
+		["a process function passed along", `${spawn}execFileSync("git", []);\nrun(spawn);`],
+		["a command held in a variable", `${git}execFileSync(command, ["init"]);`],
+		["the whole process module", 'import * as child from "node:child_process";'],
+		["a URL to a source file", 'new URL("./store.ts", import.meta.url);'],
+		[
+			"a URL to a package folder",
+			'new URL("../../cloudflare-coordinator-worker/", import.meta.url);',
+		],
+		["a computed URL", "new URL(name, import.meta.url);"],
+	]) {
+		it(`always runs files with ${label}`, () => {
+			assert.equal(isUntraced(source, join(core, "x.test.ts")), true);
+		});
+	}
+
+	it("stops always running the tests that share the git and migration fixtures", () => {
+		for (const name of ["learning-access.test.ts", "coordinator-account-status.test.ts"]) {
+			const file = join(core, name);
+			const source = readFileSync(file, "utf8");
+			assert.equal(isUntraced(source, file) || hasUntracedSupport(file, source), false, name);
+		}
+	});
 });
 
 describe("supportImports", () => {
@@ -273,6 +326,21 @@ describe("test config changes", () => {
 			"scripts/test-rerun-triggers.mjs",
 		])
 			assert.equal(triggered(TEST_CONFIG_TRIGGERS, path), true, path);
+	});
+
+	it("agree with Vitest on which repository reads run every test", () => {
+		for (const path of [
+			"packages/cloudflare-coordinator-worker/schema.sql",
+			"packages/cloudflare-coordinator-worker/migrations/0001_init.sql",
+			"packages/cloudflare-coordinator-worker/migrations/",
+			"packages/cloudflare-coordinator-worker/package.json",
+			"packages/core/src/schema-migrations.ts",
+			"packages/core/src/store.ts",
+		]) {
+			// A read from a directory can be of any file in it.
+			const file = path.endsWith("/") ? `${path}any.sql` : path;
+			assert.equal(isRepoReadTrigger(join(root, path)), triggered(REPO_READ_TRIGGERS, file), path);
+		}
 	});
 
 	it("leave ordinary source and test files to import tracing", () => {
