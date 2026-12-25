@@ -5,6 +5,7 @@
  */
 import Database from "better-sqlite3";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { CoordinatorScope } from "./coordinator-store-contract.js";
 import { normalizeCoordinatorCreateScopeInput } from "./coordinator-store-input-rules.js";
 import type { Database as CoreDatabase } from "./db.js";
 import { spaceDecision } from "./delivery-decision.js";
@@ -32,7 +33,7 @@ const stored = (scopeId: string) =>
 	db.prepare("SELECT * FROM replication_scopes WHERE scope_id = ?").get(scopeId);
 
 /** Refreshes from a coordinator that lists these Spaces, each with the peer as a member. */
-async function refresh(scopeIds: readonly string[]) {
+async function refresh(scopeIds: readonly string[], invalid: Partial<CoordinatorScope> = {}) {
 	const listMemberships = vi.fn(async (_group: string, scopeId: string) => [
 		cacheMember(cacheScope({ scope_id: scopeId }), PEER),
 	]);
@@ -41,7 +42,8 @@ async function refresh(scopeIds: readonly string[]) {
 		coordinatorId: "server-a",
 		now: new Date(cacheTime),
 		fetchers: {
-			listScopes: async () => scopeIds.map((id) => cacheScope({ scope_id: id })),
+			listScopes: async () =>
+				scopeIds.map((id) => cacheScope({ scope_id: id, ...(id === "scope-a" ? {} : invalid) })),
 			listMemberships,
 		},
 	});
@@ -94,6 +96,12 @@ describe.each(["local-default", "legacy-shared-review"])("the reserved Space ID 
 		expect(stored("scope-a")).toMatchObject({ status: "active", authority_type: "coordinator" });
 		const { memberships } = listCachedScopesForDevice(db, PEER);
 		expect(memberships.map((membership) => membership.scope_id)).toEqual(["scope-a"]);
+	});
+
+	it("does not stop a refresh when the coordinator's row for it is invalid", async () => {
+		const { result } = await refresh([id, "scope-a"], { authority_type: "manual" });
+
+		expect(result.groups).toMatchObject([{ status: "refreshed", scopeCount: 1, error: null }]);
 	});
 
 	it.each([

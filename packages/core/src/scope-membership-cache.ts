@@ -20,7 +20,7 @@ import {
 	pinnedLegacySourceTransports,
 	stageLegacySourceHistoryRefresh,
 } from "./legacy-source-history-store.js";
-import { isReservedSpaceId, RESERVED_SPACES } from "./reserved-space-ids.js";
+import { RESERVED_SPACES } from "./reserved-space-ids.js";
 import { columnExists, schemaObjectExists } from "./schema-lookups.js";
 import {
 	listCachedScopesForDevice,
@@ -733,10 +733,7 @@ async function gatherCurrentSnapshots(
 	const catalogRequest = newRequest();
 	const response = await fetchers.listScopes(authority.groupId, catalogRequest);
 	let bound = requestBound(response, catalogRequest);
-	// Each device has its own Space under a reserved ID, which a coordinator's must not replace.
-	const catalog = normalizeScopeCatalog(response, authority.groupId).filter(
-		(scope) => !isReservedSpaceId(scope.scope_id),
-	);
+	const catalog = normalizeScopeCatalog(response, authority.groupId);
 	const batches: CurrentScopeBatch[] = [];
 	for (const scope of catalog) {
 		signal?.throwIfAborted();

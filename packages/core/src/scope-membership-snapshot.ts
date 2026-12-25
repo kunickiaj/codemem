@@ -13,6 +13,7 @@ import type {
 	CoordinatorScope,
 	CoordinatorScopeMembership,
 } from "./coordinator-store-contract.js";
+import { isReservedSpaceId } from "./reserved-space-ids.js";
 
 export interface ScopeMembershipCatalog {
 	version: 1;
@@ -49,9 +50,20 @@ function requireScope(raw: unknown, groupId: string): CoordinatorScope {
 	return scope;
 }
 
+/** Whether a catalog row names a Space that every device keeps for itself under the same ID. */
+function namesReservedSpace(row: unknown): boolean {
+	const id = (row as { scope_id?: unknown } | null)?.scope_id;
+	return typeof id === "string" && isReservedSpaceId(id);
+}
+
+/**
+ * The group's Spaces that this device may store. A row for a reserved ID is dropped before it is
+ * checked, so it can't replace this device's own record or stop the other Spaces' refresh.
+ */
 export function normalizeScopeCatalog(raw: unknown, groupId: string): CoordinatorScope[] {
 	const envelope = requireEnvelope(raw, "version");
-	const scopes = (envelope.items as unknown[]).map((item) => requireScope(item, groupId));
+	const rows = (envelope.items as unknown[]).filter((item) => !namesReservedSpace(item));
+	const scopes = rows.map((item) => requireScope(item, groupId));
 	if (new Set(scopes.map((scope) => scope.scope_id)).size !== scopes.length)
 		throw new Error("Duplicate scope in catalog.");
 	return scopes;
