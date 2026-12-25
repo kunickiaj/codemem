@@ -2,26 +2,64 @@
 
 ## [Unreleased]
 
-### Breaking changes
+## [0.52.0] - 2026-12-24
 
-- **Share exact Projects is paused.** You can’t create, accept, finish or retry invitations to specific Projects. Background retries stop too. Upgrade the coordinator and every device. An older owner device can still finish setup if it already recorded the acceptance. Team invitations, adding devices and removing access remain available.
+### BREAKING changes
+
+- **Back up each device database before upgrading.** First startup upgrades the database to step 37. Older clients can’t safely use it. A memory export leaves out pairings and pending changes.
+- **Upgrade both ends of every sync connection.** Direct and relayed transfers now require encrypted peer sync. Keep your pairings. If a peer has only an `https://` address, use its direct `http://` listener address or a relay. Codemem authenticates and encrypts the connection before exchanging memories. Keep HTTPS for the coordinator. `sync_allow_legacy_plaintext` no longer enables legacy connections.
+- **Check the device and Space before revoking access.** Once the coordinator records the revocation, you can’t re-add that device to that Space in 0.52.
+- The `codemem sync migration` commands are gone. Update scripts that use them. With a coordinator, each Project’s record now determines its Space.
+
+### Updating from 0.51.0
+
+1. Quit apps running codemem MCP servers. Run `codemem service stop` if you use the service. Close other Viewers and sync processes using the same database. Make a private SQLite backup of the file each installation uses.
+2. **Upgrade the coordinator first** if you run one. Back it up before updating. For Cloudflare deployments, apply D1 migrations `0061` through `0066` and update the Worker. Older coordinators can’t verify the recipients you reviewed.
+3. Update the CLI and integrations on every device. Restart the service with `codemem service start` if applicable, then reopen your apps. If the database is busy, close the remaining clients and retry. If codemem asks for a new file, keep the original and [restore a separate copy with write-ahead logging](https://github.com/kunickiaj/codemem/blob/v0.52.0/docs/user-guide.md#if-codemem-asks-for-a-new-database-file).
+4. In **Projects → Choose Space**, have a coordinator admin review the devices and Git remotes for each Project. Check the Project filters on both ends of each pairing. Sync again and verify recent memories and redactions on the intended devices before pruning history.
+
+### Temporary sharing restrictions
+
+- **Share exact Projects** is paused for new invitations, acceptance, unfinished setup and retries. Existing active shares continue. Older owner devices can still finish an acceptance they recorded. A Team invitation shares every Project in that Team.
+- Project renames, moving memories between Projects and changes to folder assignments are paused. Existing assignments still work. **Choose Space** changes the coordinator’s Project record separately.
+- **Memories shared before Spaces** is read-only. For eligible copies, **Feed → Remove from this device** hides the copy locally and keeps an inactive record. Other devices keep their copies.
+- With a coordinator, **Feed** won’t save a shared correction until the device has a matching Project record. Confirm the Space and approved Git remotes, sync and reopen the memory. Older shared memories with no recorded Git remote can’t qualify.
+- If a memory and its session name different Projects, codemem stops sending its text, even to your other devices. Recipients keep existing copies. You can still read the memory, correct a private copy or use **Forget**. You can’t correct a shared copy or resolve the conflicting names in 0.52.
 
 ### Known issues
 
-- If a person has both a finished and an unfinished invitation, a new device may miss a Project when older records can’t confirm which Project the owner approved. Devices that already have access keep syncing. See [Share exact Projects](docs/user-guide.md#share-exact-projects).
+- A successful sync can leave captures and redactions waiting for the first Project record. Other devices may still show the original text. Pruning history early can prevent delivery. Approving a remote later won’t automatically resend changes that sync already skipped.
+- If a Project moved out of a Space and back before upgrading, an older removal notice arriving last can remove an authorized copy. A retry may not restore it. Keep your backup and check each receiving device.
+- If completed and unfinished invitations overlap, a new device may miss a Project whose approval can’t be verified. Check the Project on that device. Existing devices keep their access.
+- Access changes take effect as devices refresh. A device may retain access while codemem verifies its owner. Removing direct access doesn’t remove independent Team access. Check both before assuming sharing has stopped.
+
+### Rollback
+
+Stop the clients and keep the upgraded database separately. Restore the pre-upgrade backup for use with 0.51.0. The restored copy won’t include changes made after the backup.
+
+### What’s new
+
+- **Correct a passage in Feed.** Select text, compare the replacement with the original and review who could receive a shared edit before saving.
+- **Review what each device receives.** Open **Sharing → Spaces** to see devices and shared memories by Project. **Split Projects** shows where memories span Spaces. **Choose Space** and `codemem coordinator project set` require a fresh preview if recipients change, even when the count stays the same.
+- **Review lessons in Learning.** Compare a proposed lesson with its source, correct it or narrow where it applies. Interactive training is off by default. With adaptive learning enabled, you can let OpenCode 2 correct outdated guidance in context using verified repository settings without rewriting the original memory.
+- **Find more Chinese, Japanese and Korean text.** Search can match parts of words when an exact token doesn’t match.
 
 ### Changed
 
-- You can no longer change the Space assigned to a Project's folders. This includes giving the Project its first Space, keeping it local-only and removing the assignment. Codemem can't confirm that the same devices would keep receiving the Project's memories, so it refuses before it saves anything. In **Projects**, **Space change unavailable…** explains this. Existing assignments keep working. **Choose Space** is a separate control for the coordinator's record of a Project, and you can still use it.
-- **Choose Space** and `codemem coordinator project set` write nothing if other devices or people would receive the Project than the preview showed, or if the coordinator can't say who would. Before this, one device could replace another after the preview and the change still went through. Preview again to continue. Upgrade the coordinator before the admin device, because an older coordinator can't make this check and the change is refused. Changed recipients never hold back a request to stop sharing a Project.
-- With a coordinator, **Feed** refuses to correct a shared memory in a Space when no Project record on this device matches it, and saves nothing. A coordinator admin can choose the Project's Space and approve the memory's recorded Git remote from the **Space** column in **Projects**. An older memory with no recorded Git remote can't match a record, so you can't correct it while it is shared. You can still correct private memories.
-- Codemem no longer syncs the text of a memory that is recorded under two different Projects, and **Feed** refuses to correct it while it is shared. Moving or renaming a Project up to 0.52.0-rc.5 could leave a memory that way, and later changes could then reach devices that were never approved for it. Devices that already have such a memory keep their copy but get no later changes, and there is no way to resolve the two names yet. You can still read or forget it, or change it to **Only me**. See [Explore the viewer](docs/user-guide.md#explore-the-viewer).
+- OpenCode’s automatic memory budget increases from 800 to about 1,200 tokens per injection. Set `CODEMEM_INJECT_TOKEN_BUDGET=800` to keep the previous limit.
+- The Space previously labeled **Local only** now appears as **Paired devices** without a coordinator or **This device only** with one. The new label describes who can receive shared memories. It doesn’t change access.
+- **Projects** checks for split Projects in the background. **Learning** loads standing instructions and review queues faster on large stores.
 
 ### Fixed
 
-- **This device only** in **Choose Space** now works for a Project with approved remotes. Before, the change failed with "Can't reach the coordinator."
-- With a coordinator, the Sharing review showed a blocked repair, "Multiple enforcement boundaries apply", for any repository whose memories sit in more than one Space. No mapping change could clear it, because each Project's record decides its Space. The review no longer shows it, and **Projects** still lists each Project that is split or sits outside its recorded Space.
-- When someone is still joining a Project, the next successful background check can now revoke another person’s direct access to that Project. Devices with access through a Team keep it. If codemem can’t confirm who owned a device at removal, the device can retain access until the full sharing check can finish.
+- **Forget** saves the deletion and its sync record together. Retrying a confirmed deletion preserves its original timestamp. Codemem no longer reuses removed memory numbers, so delayed requests can’t delete newer memories with those numbers.
+- Sync leaves private text out of Team snapshots and stops sending prepared responses when it detects that a device has lost access to the Space.
+
+### Thank you
+
+Thanks to first-time contributor [@rockszq](https://github.com/rockszq) for improving search and the folder mapping tests ([#3254](https://github.com/kunickiaj/codemem/pull/3254), [#3453](https://github.com/kunickiaj/codemem/pull/3453)).
+
+[Full changelog from 0.51.0 to 0.52.0](https://github.com/kunickiaj/codemem/compare/v0.51.0...v0.52.0)
 
 ## [0.52.0-rc.5] - 2026-12-22
 
@@ -1001,7 +1039,8 @@ Supersedes the beta.1 candidate, which was tagged but not published to npm.
 - Pi does not persist recalled memory pastes in its session file, so restarting Pi does not restore earlier injection decisions. First loads of Health and coordinator administration can still be slow on large stores.
 - Revoking a shared Space stops new delivery but cannot erase copies already received by another device.
 
-[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.51.0...HEAD
+[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.52.0...HEAD
+[0.52.0]: https://github.com/kunickiaj/codemem/compare/v0.51.0...v0.52.0
 [0.51.0]: https://github.com/kunickiaj/codemem/compare/v0.50.7...v0.51.0
 [0.50.7]: https://github.com/kunickiaj/codemem/compare/v0.50.6...v0.50.7
 [0.50.6]: https://github.com/kunickiaj/codemem/compare/v0.50.5...v0.50.6
