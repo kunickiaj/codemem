@@ -95,7 +95,11 @@ import {
 	type PackWorkerExecutor,
 } from "./pack-worker/pack-worker-executor.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY, resolveGitRepositoryIdentity } from "./project.js";
-import { ProjectChangeUnavailableError, sessionIsInProject } from "./project-change-unavailable.js";
+import {
+	LegacySharedReviewReassignmentUnavailableError,
+	ProjectChangeUnavailableError,
+	sessionIsInProject,
+} from "./project-change-unavailable.js";
 import { cleanProjectIdentity } from "./project-identity.js";
 import {
 	fileByProjectRecord,
@@ -110,6 +114,8 @@ import type { RefQueryOptions, RefQueryResult } from "./ref-queries.js";
 import { findByConcept as findByConceptFn, findByFile as findByFileFn } from "./ref-queries.js";
 import { resolveSameActorPeerIds } from "./same-actor-peers.js";
 import * as schema from "./schema.js";
+import { belongsInLegacyReview } from "./scope-backfill.js";
+import { LEGACY_SHARED_REVIEW_SCOPE_ID } from "./scope-resolution.js";
 import {
 	ensureMemoryScopeId,
 	resolveMemoryScopeId,
@@ -362,6 +368,19 @@ function isSameSessionDedupConstraintError(error: unknown): boolean {
 		message.includes("idx_memory_items_same_session_dedup_unique") ||
 		(message.includes("unique constraint failed") && message.includes("memory_items.session_id"))
 	);
+}
+
+/** The Space a memory is in before it moves. Refuses to move one out of the legacy review. */
+function scopeBeforeReassignment(db: Database, row: MemoryItem, newScopeId: string): string {
+	// A memory the backfill hasn't filed yet must not take its Project's Space here first.
+	const scopeId = belongsInLegacyReview(row)
+		? LEGACY_SHARED_REVIEW_SCOPE_ID
+		: ensureMemoryScopeId(db, row.id);
+	if (!scopeId) throw new Error("memory scope could not be resolved");
+	if (scopeId === LEGACY_SHARED_REVIEW_SCOPE_ID && scopeId !== newScopeId) {
+		throw new LegacySharedReviewReassignmentUnavailableError();
+	}
+	return scopeId;
 }
 
 function sessionMetadata(
@@ -2161,6 +2180,10 @@ export class MemoryStore {
 	 * delete/tombstone op followed by a new-scope upsert op with a newer Lamport
 	 * revision. Old-scope recipients learn to stop syncing the memory, while
 	 * already-copied data on those devices may still remain outside this store.
+	 *
+	 * A memory shared before Spaces can't leave the legacy review, this device's
+	 * own originals and those the backfill hasn't filed there yet included: it throws
+	 * LegacySharedReviewReassignmentUnavailableError and changes nothing.
 	 */
 	reassignMemoryScope(memoryId: number, newScopeId: string): MemoryItemResponse {
 		const cleanedScopeId = newScopeId.trim();
@@ -2188,8 +2211,7 @@ export class MemoryStore {
 					.get();
 				if (!targetScope) throw new Error(`scope not found or inactive: ${cleanedScopeId}`);
 
-				const oldScopeId = ensureMemoryScopeId(this.db, memoryId);
-				if (!oldScopeId) throw new Error("memory scope could not be resolved");
+				const oldScopeId = scopeBeforeReassignment(this.db, row, cleanedScopeId);
 				if (oldScopeId === cleanedScopeId) {
 					const current = this.get(memoryId);
 					if (!current) throw new Error("memory not found after scope check");

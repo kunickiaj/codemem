@@ -18,7 +18,11 @@ import {
 	type RecipientPolicyReconcilerEffects,
 	reconcileRecipientPolicyProject,
 } from "./recipient-policy-reconciler.js";
-import { countShareableProjectMemories } from "./share-provisioning.js";
+import { runScopeBackfillPass } from "./scope-backfill.js";
+import {
+	countShareableProjectMemories,
+	planRecipientPolicyBoundary,
+} from "./share-provisioning.js";
 import { initTestSchema } from "./test-utils.js";
 
 const PROJECT = "https://git.example.invalid/acme/api.git";
@@ -564,6 +568,59 @@ describe("recipient-policy boundary safety", () => {
 		expect(shareable).toBe(1);
 		expect(scopeOf(db, ownId)).toBe(BOUNDARY);
 		expect(scopeOf(db, receivedId)).toBe("local-default");
+	});
+
+	it("keeps memories shared before Spaces in their review through setup, a crash and its retry", async () => {
+		// Arrange: one is in the review, and the upgrade files another there only while setup waits on
+		// the coordinator. Setup leaves both out from the start.
+		const ownId = insertNeverSharedProject(db);
+		const reviewId = insertLaterMemory(db, "in the review");
+		const lateId = insertLaterMemory(db, "filed into the review during setup");
+		const setScope = db.prepare("UPDATE memory_items SET scope_id = ? WHERE id = ?");
+		setScope.run("legacy-shared-review", reviewId);
+		setScope.run(null, lateId);
+		insertTeam(db, "team-research");
+		insertUserRecipient(db, "team", "team-research");
+		const { boundary, effects } = coordinator(db);
+		const refresh = boundary.refreshAuthorization;
+		boundary.refreshAuthorization = async (groupId) => {
+			await refresh(groupId);
+			await runScopeBackfillPass(db);
+		};
+		const review = () => ({
+			memories: db.prepare("SELECT * FROM memory_items WHERE id IN (?, ?)").all(reviewId, lateId),
+			ops: db
+				.prepare("SELECT * FROM replication_ops WHERE entity_id IN (?, ?)")
+				.all(String(reviewId), String(lateId)),
+		});
+		const before = review();
+		const { project } = planRecipientPolicyBoundary(db, {
+			canonicalIdentity: PROJECT,
+			groupId: GROUP,
+			initiatingDeviceId: OWNER_DEVICE,
+		});
+		db.exec(`CREATE TRIGGER crash_before_mapping BEFORE INSERT ON project_scope_mappings
+			BEGIN SELECT RAISE(ABORT, 'crash'); END`);
+
+		// Act
+		const crashed = await reconcile(db, effects, "worker-crash");
+		const afterCrash = review();
+		db.exec("DROP TRIGGER crash_before_mapping");
+		const capturedId = insertLaterMemory(db, "captured before the retry");
+		wakeRecipientPoliciesForProjectIdentities(db, [PROJECT], at(600_000));
+		const retried = await reconcile(db, effects, "worker-retry");
+
+		// Assert: the backfill's own stamp is the only change to either.
+		expect([crashed.status, retried.safeErrorCode]).toEqual(["needs_attention", null]);
+		const filed = before.memories.map((row) => ({
+			...(row as Record<string, unknown>),
+			scope_id: "legacy-shared-review",
+		}));
+		expect(afterCrash).toEqual({ memories: filed, ops: [] });
+		expect(review()).toEqual(afterCrash);
+		expect([scopeOf(db, ownId), scopeOf(db, capturedId)]).toEqual([BOUNDARY, BOUNDARY]);
+		expect(project.memoryIds).toEqual([ownId]);
+		expect(mappings(db)).toEqual([{ workspace_identity: PROJECT, scope_id: BOUNDARY }]);
 	});
 
 	it("refuses a reused boundary that a mapping assigns to another Project", async () => {

@@ -30,13 +30,13 @@ import {
 	loadProjectSpaceRules,
 	type ProjectSpaceRules,
 } from "./project-space-send.js";
+import { belongsInLegacyReview, type LegacyReviewRow } from "./scope-backfill.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 
-interface AuthorMemoryRow {
+interface AuthorMemoryRow extends LegacyReviewRow {
 	id: number;
 	import_key: string | null;
 	rev: number | null;
-	scope_id: string | null;
 	origin_device_id: string | null;
 	metadata_json: string | null;
 	memory_project: string | null;
@@ -49,7 +49,8 @@ interface AuthorMemoryRow {
  * Memories that may be written here: the origin is this device or names none, and no peer sent the
  * session. `isOwnCopy` then leaves out imports, whose origin names no device either.
  */
-const AUTHOR_MEMORIES = `SELECT m.id, m.import_key, m.rev, m.scope_id, m.origin_device_id, m.metadata_json,
+const AUTHOR_MEMORIES = `SELECT m.id, m.import_key, m.rev, m.scope_id, m.visibility, m.workspace_kind,
+		m.workspace_id, m.origin_device_id, m.metadata_json,
 		m.project AS memory_project, s.project AS session_project, s.git_remote,
 		s.metadata_json AS session_metadata_json
 	FROM memory_items m JOIN sessions s ON s.id = m.session_id
@@ -79,9 +80,11 @@ function filesInto(record: CachedProjectSpace, row: AuthorMemoryRow): boolean {
 /**
  * Where the record puts this memory now, or null when it stays where it is. Without a record in
  * this device's Spaces the memory comes back to this device. A memory that fails the filing
- * check, such as one from a remote the record does not approve, stays put.
+ * check, such as one from a remote the record does not approve, stays put. So does one shared
+ * before Spaces, which belongs in its review because no record ties it to the device that wrote it.
  */
 function refileTarget(record: CachedProjectSpace | null, row: AuthorMemoryRow): string | null {
+	if (belongsInLegacyReview(row)) return null;
 	const current = clean(row.scope_id) ?? LOCAL_DEFAULT_SCOPE_ID;
 	if (!record) return current === LOCAL_DEFAULT_SCOPE_ID ? null : LOCAL_DEFAULT_SCOPE_ID;
 	if (current === record.scopeId || !filesInto(record, row)) return null;

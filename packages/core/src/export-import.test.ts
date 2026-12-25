@@ -173,7 +173,8 @@ describe("export mixed-session authority", () => {
 			});
 			store.db
 				.prepare(`UPDATE memory_items SET active = 1, deleted_at = NULL,
-				origin_device_id = 'local', body_text = 'hidden-source-content' WHERE id = 101`)
+				origin_device_id = 'local', scope_id = 'local-default',
+				body_text = 'hidden-source-content' WHERE id = 101`)
 				.run();
 			store.reassignMemoryScope(101, "authorized-team");
 			store.db
