@@ -5,6 +5,7 @@
  * Builds WHERE clause fragments and parameter arrays from a MemoryFilters object.
  */
 
+import { compiledRead } from "./compiled-read.js";
 import type { Database } from "./db.js";
 import { matchingLocalCreationClause } from "./memory-creation-provenance.js";
 import { localCreationSourceIds } from "./memory-local-capture.js";
@@ -187,8 +188,9 @@ function localCreationSourcesForFilter(
 	// Check visibility once per scope in the covering index. Keep the scope scan and
 	// evidence probe in one statement so neither can outlive its read snapshot.
 	// CROSS JOIN keeps SQLite from starting with every creation binding.
-	const candidate = db
-		.prepare(`WITH outside_scopes AS MATERIALIZED (
+	const candidate = compiledRead(
+		db,
+		`WITH outside_scopes AS MATERIALIZED (
 			SELECT scope_id FROM memory_items WHERE import_key IS NOT NULL
 			GROUP BY scope_id
 			HAVING NOT EXISTS (
@@ -199,8 +201,8 @@ function localCreationSourcesForFilter(
 		CROSS JOIN memory_items ON memory_items.scope_id IS outside_scopes.scope_id
 		CROSS JOIN memory_source_bindings msb ON memory_items.import_key = msb.entity_id
 		WHERE memory_items.import_key IS NOT NULL AND msb.evidence = 'local_creation'
-			AND ${creationClause} LIMIT 1`)
-		.get(JSON.stringify(visibleScopeIds));
+			AND ${creationClause} LIMIT 1`,
+	).get(JSON.stringify(visibleScopeIds));
 	return candidate ? localCreationSourceIds(db, context.deviceId.trim(), context) : [];
 }
 

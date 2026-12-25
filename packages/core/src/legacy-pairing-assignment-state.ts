@@ -1,3 +1,4 @@
+import { compiledRead } from "./compiled-read.js";
 import { type Database, tableExists } from "./db.js";
 
 /** Maintenance job whose completion marks the one-time conversion as done. */
@@ -12,8 +13,8 @@ export const LEGACY_PAIRING_ASSIGNMENT_JOB = "legacy_pairing_assignment_conversi
 export function legacyPairingAssignmentsConverted(db: Database): boolean {
 	if (!tableExists(db, "maintenance_jobs")) return false;
 	return (
-		db
-			.prepare("SELECT 1 FROM maintenance_jobs WHERE kind = ? AND status = 'completed'")
-			.get(LEGACY_PAIRING_ASSIGNMENT_JOB) !== undefined
+		compiledRead(db, "SELECT 1 FROM maintenance_jobs WHERE kind = ? AND status = 'completed'").get(
+			LEGACY_PAIRING_ASSIGNMENT_JOB,
+		) !== undefined
 	);
 }
