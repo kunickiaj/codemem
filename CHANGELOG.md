@@ -4,6 +4,8 @@
 
 ## [0.52.0] - 2026-12-24
 
+0.52 introduces **Learning**, an experimental way to teach codemem which guidance to use in future sessions. It’s off by default. You can also correct a passage in **Feed** and review which devices receive each Project’s memories.
+
 ### BREAKING changes
 
 - **Back up each device database before upgrading.** First startup upgrades the database to step 37. Older clients can’t safely use it. A memory export leaves out pairings and pending changes.
@@ -39,17 +41,24 @@ Stop the clients and keep the upgraded database separately. Restore the pre-upgr
 
 ### What’s new
 
+#### Learning (experimental, opt-in)
+
+Open **Learning** in the local Viewer to try **Adaptive learning**. When codemem proposes a lesson, compare it with the original passage, correct it or narrow where it applies before you approve it. For example, you can keep a convention specific to one repository instead of treating it as a personal preference everywhere.
+
+- **Background comparisons** can send pairs of new observations from the same repository to your configured provider with your permission. Only observations created after you opt in qualify.
+- **Automatic corrections** require separate approval. If a repository’s `.nvmrc` now pins a different Node.js version, OpenCode 2 can use the verified version in recalled guidance without editing the stored memory.
+- **Interactive training** is optional. In OpenCode Desktop or the OpenCode 2 terminal, review recalled memories on demand or choose **Active** for selected turns and **Intensive** for every eligible turn. Ratings stay on your device, even for shared memories.
+
+#### Editing, sharing and search
+
 - **Correct a passage in Feed.** Select text, compare the replacement with the original and review who could receive a shared edit before saving.
 - **Review what each device receives.** Open **Sharing → Spaces** to see devices and shared memories by Project. **Split Projects** shows where memories span Spaces. **Choose Space** and `codemem coordinator project set` require a fresh preview if recipients change, even when the count stays the same.
-- **Review lessons in Learning.** Compare a proposed lesson with its source, correct it or narrow where it applies. Interactive training is off by default. With adaptive learning enabled, you can let OpenCode 2 correct outdated guidance in context using verified repository settings without rewriting the original memory.
-- **Rate recalled memories in OpenCode.** With training set to **Active** or **Intensive**, you can rate or correct memories after a turn in Desktop or the OpenCode 2 terminal. Training includes older and shared memories. Ratings stay on your device.
 - **Find more Chinese, Japanese and Korean text.** Search can match parts of words when an exact token doesn’t match.
 
 ### Changed
 
 - OpenCode’s automatic memory budget increases from 800 to about 1,200 tokens per injection. Set `CODEMEM_INJECT_TOKEN_BUDGET=800` to keep the previous limit.
 - The Space previously labeled **Local only** now appears as **Paired devices** without a coordinator or **This device only** with one. The new label describes who can receive shared memories. It doesn’t change access.
-- **Projects** checks for split Projects in the background. **Learning** loads standing instructions and review queues faster on large stores.
 - One Viewer can serve OpenCode sessions in different checkouts. Each session uses its own checkout for learning reviews and corrections.
 
 ### Fixed
