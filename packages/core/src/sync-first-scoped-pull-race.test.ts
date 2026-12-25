@@ -171,6 +171,8 @@ const progress = (spaceId = SPACE) =>
 interface PullOptions {
 	spaces?: string[];
 	baseline?: string | null;
+	/** The boundary in peer A's status names this Space instead of the default stream. */
+	statusSpace?: string;
 	/** Runs while peer A serves the first snapshot. */
 	duringSnapshot?: () => void;
 	/** Runs after every check that precedes the replacement, right before it locks the store. */
@@ -179,7 +181,13 @@ interface PullOptions {
 
 /** One pass with peer A on a connection opened for it, as a restarted process would run it. */
 async function pull(options: PullOptions = {}) {
-	const { spaces = [SPACE], baseline = BASELINE, duringSnapshot, beforeLock } = options;
+	const {
+		spaces = [SPACE],
+		baseline = BASELINE,
+		statusSpace,
+		duringSnapshot,
+		beforeLock,
+	} = options;
 	const boundary = {
 		generation: 1,
 		snapshot_id: SNAPSHOT_ID,
@@ -208,7 +216,7 @@ async function pull(options: PullOptions = {}) {
 					fingerprint: FINGERPRINT,
 					protocol_version: "2",
 					sync_capability: "scoped",
-					sync_reset: { ...boundary, baseline_cursor: BASELINE, scope_id: null },
+					sync_reset: { ...boundary, baseline_cursor: BASELINE, scope_id: statusSpace ?? null },
 					authorized_scopes: spaces.map((id) => ({
 						scope_id: id,
 						label: id,
@@ -245,7 +253,8 @@ async function pull(options: PullOptions = {}) {
 			requestExecutor,
 			scanner: other.scanner,
 		});
-		return { ok: result.ok, spaces: result.perScopeResults, pushedTitles, snapshotSpaces, atLock };
+		const { ok, error, perScopeResults } = result;
+		return { ok, error, spaces: perScopeResults, pushedTitles, snapshotSpaces, atLock };
 	} finally {
 		db.close();
 	}
@@ -346,6 +355,32 @@ describe("a memory committed right before the first pull locks the store", () =>
 		expect(first.spaces).toMatchObject([{ scope_id: SPACE, ok: true, opsIn: 1 }]);
 		expect(storedTitles()).toEqual([FROM_A]);
 		expect(storedTitles(OTHER_SPACE)).toEqual([ARRIVED]);
+	});
+});
+
+describe("a memory committed right before a snapshot that the status names locks the store", () => {
+	it.each([
+		{ writer: "a local capture", write: () => captureLocally() },
+		{ writer: "another peer's memory", write: () => void applyFromPeerB() },
+	])("stops the pass and keeps $writer", async ({ write }) => {
+		// Only a device with no progress with the peer takes the snapshot its status names.
+		for (const table of ["replication_cursors", "replication_cursors_v2"])
+			other.db.prepare(`DELETE FROM ${table} WHERE peer_device_id = ?`).run(PEER_A);
+
+		const first = await pull({ statusSpace: SPACE, beforeLock: write });
+
+		// The pass counted no memories before the lock, and the other process then committed one.
+		expect(first.atLock).toEqual({ stored: [ARRIVED], inTransaction: false });
+		expect(storedTitles()).toEqual([ARRIVED]);
+		expect(progress()).toEqual(NO_PROGRESS);
+		expect(first).toMatchObject({ ok: false, spaces: undefined, snapshotSpaces: [SPACE] });
+		expect(first.error).toContain("1 shared memory change(s) appeared");
+		const attempts = other.db.prepare("SELECT ok, error FROM sync_attempts").all();
+		expect(attempts).toEqual([{ ok: 0, error: NEEDS_ATTENTION }]);
+
+		// The next pass merges the snapshot beside it.
+		await pull({ statusSpace: SPACE });
+		expect(storedTitles()).toEqual([ARRIVED, FROM_A]);
 	});
 });
 

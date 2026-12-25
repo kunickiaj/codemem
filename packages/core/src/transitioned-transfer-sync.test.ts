@@ -133,8 +133,8 @@ interface PeerAnswers {
 	duringSnapshot?: () => void;
 	/** The scoped boundary the peer's status names for an initial bootstrap. */
 	statusResetScope?: string;
-	/** The default pull answers with a reset to this scoped boundary. */
-	defaultResetScope?: string;
+	/** The default pull answers with a reset that names no Space. */
+	defaultReset?: boolean;
 	/** The peer's own window closes: it pauses SHARED's scoped ops, or a snapshot's second page. */
 	peerPauses?: "scoped-ops" | "second-page";
 }
@@ -184,16 +184,8 @@ function snapshotReply(
 }
 
 function opsReply(answers: PeerAnswers, scopeId: string | null): Reply {
-	if (answers.defaultResetScope && !scopeId)
-		return [
-			409,
-			{
-				...BOUNDARY,
-				reset_required: true,
-				reason: "stale_cursor",
-				scope_id: answers.defaultResetScope,
-			},
-		];
+	if (answers.defaultReset && !scopeId)
+		return [409, { ...BOUNDARY, reset_required: true, reason: "stale_cursor", scope_id: null }];
 	const scoped = scopeId === SHARED ? answers.scopedOps : answers.opsByScope?.[scopeId ?? ""];
 	const ops = (scopeId ? scoped : answers.defaultOps) ?? [];
 	const last = ops.at(-1);
@@ -340,15 +332,6 @@ describe("a snapshot whose scoped boundary the peer names in a direct reply", ()
 		expect(getReplicationCursor(db, PEER)).toEqual([null, null]);
 	});
 
-	it("starts no reset bootstrap of it while this device's window is closed", async () => {
-		elapse(HOUR + 60_000);
-		const { requests } = await pull({ defaultResetScope: SHARED, snapshotItems: [item] });
-
-		expect(snapshotRequests(requests)).toEqual([]);
-		expect(memories()).toEqual([]);
-		expect(getReplicationCursor(db, PEER)).toEqual([BASELINE, BASELINE]);
-	});
-
 	it("requests no further page and applies nothing once the window closes mid-download", async () => {
 		db.prepare("DELETE FROM replication_cursors WHERE peer_device_id = ?").run(PEER);
 		db.prepare("DELETE FROM replication_cursors_v2 WHERE peer_device_id = ?").run(PEER);
@@ -364,20 +347,6 @@ describe("a snapshot whose scoped boundary the peer names in a direct reply", ()
 		expect(memories()).toEqual([]);
 	});
 
-	it("requests no further page of a reset snapshot once the window closes mid-download", async () => {
-		const { result, requests } = await pull({
-			defaultResetScope: SHARED,
-			snapshotItems: [item],
-			twoPages: true,
-			duringSnapshot: () => elapse(HOUR + 60_000),
-		});
-
-		expect(snapshotRequests(requests)).toHaveLength(1);
-		expectPausedPass(result);
-		expect(memories()).toEqual([]);
-		expect(getReplicationCursor(db, PEER)).toEqual([BASELINE, BASELINE]);
-	});
-
 	it("applies nothing from a one-page snapshot when the window closes during it", async () => {
 		db.prepare("DELETE FROM replication_cursors WHERE peer_device_id = ?").run(PEER);
 		db.prepare("DELETE FROM replication_cursors_v2 WHERE peer_device_id = ?").run(PEER);
@@ -390,18 +359,6 @@ describe("a snapshot whose scoped boundary the peer names in a direct reply", ()
 		expect(memories()).toEqual([]);
 		expect(getReplicationCursor(db, PEER)).toEqual([null, null]);
 		// The write's refusal is the pause, as when the window closes before a page.
-		expectPausedPass(result);
-	});
-
-	it("applies nothing from a one-page reset snapshot when the window closes during it", async () => {
-		const { result } = await pull({
-			defaultResetScope: SHARED,
-			snapshotItems: [item],
-			duringSnapshot: () => elapse(HOUR + 60_000),
-		});
-
-		expect(memories()).toEqual([]);
-		expect(getReplicationCursor(db, PEER)).toEqual([BASELINE, BASELINE]);
 		expectPausedPass(result);
 	});
 
@@ -643,6 +600,23 @@ describe("a peer whose own window closed", () => {
 		expectPausedPass(result);
 		expect(memories()).toEqual([]);
 		expect(getReplicationCursor(db, PEER)).toEqual([null, null]);
+	});
+
+	it("pauses a reset of the default stream between pages and changes nothing", async () => {
+		const reset = () => db.prepare("SELECT * FROM sync_reset_state_v2").all();
+		const before = reset();
+
+		const { result, requests } = await pull({
+			defaultReset: true,
+			twoPages: true,
+			peerPauses: "second-page",
+		});
+
+		expect(requests.filter((request) => request === "GET /v1/snapshot")).toHaveLength(2);
+		expect(result.ok, JSON.stringify(result)).toBe(true);
+		expect(result.perScopeResults).toMatchObject([{ paused: true, error: "transfer_paused" }]);
+		expect(reset()).toEqual(before);
+		expect(getReplicationCursor(db, PEER)).toEqual([BASELINE, BASELINE]);
 	});
 });
 

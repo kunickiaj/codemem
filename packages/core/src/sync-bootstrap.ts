@@ -1416,8 +1416,7 @@ export function applyBootstrapSnapshot(
 		//   treated as sync-eligible (matching syncVisibilityAllowed semantics)
 		//   to avoid leaving stale rows that could create duplicate import_keys.
 		//   A recorded move also protects rows marked private in legacy metadata.
-		// - The dirty-local gate in sync-pass ensures we only reach here when
-		//   no unsynced shared changes exist.
+		// - A sync pass applies this only to a Space without such rows (its `refusal`).
 		const target = snapshotTarget(
 			db,
 			peerDeviceId,
