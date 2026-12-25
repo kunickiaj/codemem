@@ -26,7 +26,17 @@ export class ForgetMemoryMovedError extends Error {
 	}
 }
 
-type MemoryRow = typeof schema.memoryItems.$inferSelect;
+type MemoryRow = Pick<
+	typeof schema.memoryItems.$inferSelect,
+	| "id"
+	| "active"
+	| "deleted_at"
+	| "scope_id"
+	| "import_key"
+	| "rev"
+	| "updated_at"
+	| "metadata_json"
+>;
 interface HiddenRevision {
 	memoryId: number;
 	scopeId: string | null;
@@ -42,8 +52,16 @@ interface HiddenRevision {
  *
  * Throws ForgetMemoryMovedError when the copy is the old side of a move, since the memory can still
  * be active elsewhere, and ForgetHistoryUncertainError when nothing here shows which of these it is.
+ *
+ * Another copy changed at the same time can make this uncertain. A caller that shows the answer
+ * passes the copies the person may read, so that a hidden copy can't change it.
  */
-export function isDeletedCopy(db: Database, row: MemoryRow, localDeviceId: string): boolean {
+export function isDeletedCopy(
+	db: Database,
+	row: MemoryRow,
+	localDeviceId: string,
+	readableCopyIds?: readonly number[],
+): boolean {
 	// A deletion always sets a time, and a cleanup clears it.
 	if (row.active !== 0 || !row.deleted_at) return false;
 	const revision = {
@@ -56,7 +74,7 @@ export function isDeletedCopy(db: Database, row: MemoryRow, localDeviceId: strin
 		writer: clockDeviceIdFromMetadataJson(row.metadata_json) || localDeviceId,
 	};
 	if (wasForgottenHere(db, revision, localDeviceId)) return true;
-	const [change, ...conflicting] = changesByOps(db, revision);
+	const [change, ...conflicting] = changesByOps(db, revision, readableCopyIds);
 	if (change === undefined || change === "unclear" || conflicting.length > 0)
 		throw new ForgetHistoryUncertainError();
 	if (change === "moved") throw new ForgetMemoryMovedError();
@@ -96,7 +114,11 @@ const PAYLOAD = "CASE WHEN json_valid(payload_json) THEN payload_json END";
  * again after it was placed in a Space. An op recorded here names its copy. One that names none
  * doesn't count while another copy was changed at the same time.
  */
-function changesByOps(db: Database, revision: HiddenRevision): Change[] {
+function changesByOps(
+	db: Database,
+	revision: HiddenRevision,
+	otherCopyIds?: readonly number[],
+): Change[] {
 	return db
 		.prepare(`SELECT DISTINCT CASE
 				WHEN op_type = 'delete' AND op_id GLOB '~scope-reassign:*' THEN 'moved'
@@ -112,9 +134,13 @@ function changesByOps(db: Database, revision: HiddenRevision): Change[] {
 				AND clock_rev = @rev AND clock_updated_at = @updatedAt AND clock_device_id = @writer
 				AND CASE WHEN copy_id IS NULL
 					THEN NOT EXISTS (SELECT 1 FROM memory_items WHERE import_key = @key
-						AND id <> @memoryId AND updated_at = @updatedAt)
+						AND id <> @memoryId AND updated_at = @updatedAt
+						AND (@otherCopyIds IS NULL OR id IN (SELECT value FROM json_each(@otherCopyIds))))
 					ELSE copy_id = (SELECT copy_id FROM memory_copy_identities
 						WHERE memory_id = @memoryId) END`)
 		.pluck()
-		.all(revision) as Change[];
+		.all({
+			...revision,
+			otherCopyIds: otherCopyIds ? JSON.stringify(otherCopyIds) : null,
+		}) as Change[];
 }

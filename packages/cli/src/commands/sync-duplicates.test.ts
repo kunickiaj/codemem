@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect, initTestSchema, insertTestSession } from "@codemem/core";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildSyncDuplicatesCommand } from "./sync-duplicates.js";
 
 let dir: string;
@@ -69,4 +69,88 @@ it("reports a store that cannot be opened as a JSON error", async () => {
 	expect(output).toContain('"error"');
 	expect(process.exitCode).toBe(1);
 	process.exitCode = undefined;
+});
+
+describe("--all-spaces", () => {
+	const ESCAPE = String.fromCharCode(27);
+
+	/** Two copies this device may read, and two in a Space it knows nothing about. */
+	beforeEach(() => {
+		const db = connect(dbPath);
+		const session = insertTestSession(db);
+		const insert = db.prepare(
+			`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
+				import_key, scope_id, visibility)
+			 VALUES (?, 'discovery', ?, 'Body', 'now', 'now', 'key:spaces', ?, ?)`,
+		);
+		insert.run(session, "Deploy steps", "local-default", "shared");
+		insert.run(session, `Deploy${ESCAPE}[2J steps, edited`, "legacy-shared-review", "shared");
+		insert.run(session, "Hidden title", "scope-a", "shared");
+		insert.run(session, "Hidden title", "scope-b", "shared");
+		db.close();
+	});
+
+	it("lists the readable copies as JSON", async () => {
+		const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+		await buildSyncDuplicatesCommand().parseAsync(["--all-spaces", "--db-path", dbPath, "--json"], {
+			from: "user",
+		});
+
+		expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toEqual({
+			count: 1,
+			memories: [
+				{
+					withheld_from_sync: false,
+					copies: [
+						{
+							id: 5,
+							title: "Deploy steps",
+							state: "live",
+							written_here: false,
+							space: { id: "local-default", label: "Local only" },
+						},
+						{
+							id: 6,
+							title: `Deploy${ESCAPE}[2J steps, edited`,
+							state: "live",
+							written_here: false,
+							space: { id: "legacy-shared-review", label: "Legacy shared review" },
+						},
+					],
+				},
+			],
+		});
+	});
+
+	it("prints each copy, and keeps a title from controlling the terminal", async () => {
+		const write = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+
+		await buildSyncDuplicatesCommand().parseAsync(["--all-spaces", "--db-path", dbPath], {
+			from: "user",
+		});
+
+		const output = write.mock.calls.map(([chunk]) => String(chunk)).join("");
+		expect(output).toContain("1 memory has more than one copy");
+		expect(output).toContain("#5 Deploy steps");
+		expect(output).toContain("Local only: in use; not written on this device");
+		expect(output).toContain("#6 Deploy [2J steps, edited");
+		expect(output).not.toContain(`${ESCAPE}[2J`);
+		expect(output).not.toMatch(/Hidden|scope-a|scope-b/);
+	});
+
+	it("says so when there is nothing to show", async () => {
+		const write = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+		const db = connect(dbPath);
+		db.prepare("DELETE FROM memory_items WHERE id = 6").run();
+		db.close();
+
+		await buildSyncDuplicatesCommand().parseAsync(["--all-spaces", "--db-path", dbPath], {
+			from: "user",
+		});
+
+		expect(write.mock.calls.map(([chunk]) => String(chunk)).join("")).toContain(
+			"No memory you can read on this device has more than one copy.",
+		);
+	});
 });

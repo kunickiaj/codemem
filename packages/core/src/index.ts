@@ -979,6 +979,12 @@ export {
 } from "./maintenance-jobs.js";
 export { recordProjectSpacesWith } from "./managed-project-record.js";
 export {
+	listMemoryCopies,
+	type MemoryCopyState,
+	type MemoryWithCopies,
+	type StoredMemoryCopy,
+} from "./memory-copies.js";
+export {
 	type DuplicatedMemoryCopies,
 	listDuplicatedMemoryCopies,
 } from "./memory-duplicate-copies.js";
