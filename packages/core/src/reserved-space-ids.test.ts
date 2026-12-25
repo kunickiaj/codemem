@@ -10,7 +10,6 @@ import { normalizeCoordinatorCreateScopeInput } from "./coordinator-store-input-
 import type { Database as CoreDatabase } from "./db.js";
 import { spaceDecision } from "./delivery-decision.js";
 import { ensureScopeBackfillScopes } from "./legacy-memory-scope.js";
-import { getOrCreateOpaqueProjectAssignment } from "./opaque-project-assignment.js";
 import {
 	getCachedScopeAuthorization,
 	getEffectiveCachedScopeAuthorization,
@@ -77,13 +76,6 @@ describe.each(["local-default", "legacy-shared-review"])("the reserved Space ID 
 		expect(() => normalizeCoordinatorCreateScopeInput({ scopeId: ` ${id} `, label: "X" })).toThrow(
 			"scopeId is reserved.",
 		);
-	});
-
-	it("is refused as the Space a Project moves to", () => {
-		const intent = { groupId: "group-a", sourceScopeId: "scope-a", projectName: "garden" };
-		expect(() =>
-			getOrCreateOpaqueProjectAssignment(db, { ...intent, destinationScopeId: id }),
-		).toThrow("private_assignment_invalid_intent");
 	});
 
 	it("is skipped by a refresh, which still stores the other Spaces", async () => {

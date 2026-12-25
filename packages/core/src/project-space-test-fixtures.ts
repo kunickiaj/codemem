@@ -1,3 +1,4 @@
+import { randomBytes, randomUUID } from "node:crypto";
 import { EXPECTED_KEY_ID } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import type { Database } from "./db.js";
 import type { LegacySourceHistoryEntry } from "./legacy-source-history.js";
@@ -6,10 +7,6 @@ import {
 	LEGACY_SOURCE_HISTORY_SCHEMA_SQL,
 	pinLegacySourceTransport,
 } from "./legacy-source-history-store.js";
-import {
-	getOrCreateOpaqueProjectAssignment,
-	persistPrivateProjectAssignment,
-} from "./opaque-project-assignment.js";
 import { refreshProjectSpaceCache } from "./project-space-cache.js";
 import { authorityId } from "./scope-membership-cache.js";
 
@@ -95,10 +92,13 @@ function installTestPreparedSpaceMove(db: Database, options: TestSpaceMove) {
 		);
 	db.exec(LEGACY_SOURCE_HISTORY_SCHEMA_SQL);
 	install([]);
-	const { key } = getOrCreateOpaqueProjectAssignment(db, {
-		...request,
-		projectName: options.projectName,
-	});
+	const key = {
+		groupId: options.groupId,
+		sourceScopeId: options.sourceScopeId,
+		destinationScopeId: `managed-project:${randomBytes(32).toString("hex")}`,
+		assignmentId: randomUUID(),
+		attemptId: randomUUID(),
+	};
 	const prepared: LegacySourceHistoryEntry = {
 		key,
 		sourceGeneration: 1,
@@ -118,14 +118,16 @@ function installTestPreparedSpaceMove(db: Database, options: TestSpaceMove) {
  */
 export function installTestCommittedSpaceMove(db: Database, options: TestSpaceMove): string {
 	const { install, key, prepared } = installTestPreparedSpaceMove(db, options);
-	const named = persistPrivateProjectAssignment(db, key, {
-		localDeviceId: options.deviceId,
-		initiatorDeviceId: options.deviceId,
-		initiatorKeyId: EXPECTED_KEY_ID,
-		sourceGeneration: 1,
-		projectName: options.projectName,
-	});
-	if (!named) throw new Error("fixture Project name not installed");
+	// The table a 0.51 device kept its Project names in, written as it wrote them.
+	db.exec(`CREATE TABLE IF NOT EXISTS legacy_source_private_assignments (
+		attempt_id TEXT PRIMARY KEY NOT NULL REFERENCES legacy_source_cutoff_attempts(attempt_id),
+		project_name TEXT NOT NULL COLLATE BINARY,
+		unnamed_before_binding INTEGER
+	)`);
+	db.prepare("INSERT INTO legacy_source_private_assignments VALUES (?, ?, NULL)").run(
+		key.attemptId,
+		options.projectName,
+	);
 	install([{ ...prepared, state: "committed" }]);
 	return key.destinationScopeId;
 }
