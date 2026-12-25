@@ -7,6 +7,13 @@ import { initTestSchema } from "./test-utils.js";
 import type { SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 
 const now = "2026-09-21T12:00:00.000Z";
+const imports = [
+	["replacing", applyBootstrapSnapshot],
+	["merging", mergeBootstrapSnapshot],
+] as const;
+const unstatedScopes = imports.flatMap(([name, apply]) =>
+	[null, ""].map((scopeId) => [name, scopeId, apply] as const),
+);
 const info: SyncResetRequired = {
 	reset_required: true,
 	reason: "generation_mismatch",
@@ -19,7 +26,7 @@ const info: SyncResetRequired = {
 const key = (n: number) =>
 	`memory-source-v1:c291cmNl:00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
-function item(n: number): SyncMemorySnapshotItem {
+function item(n: number, scopeId: string | null = "old"): SyncMemorySnapshotItem {
 	return {
 		entity_id: key(n),
 		op_type: "upsert",
@@ -29,7 +36,7 @@ function item(n: number): SyncMemorySnapshotItem {
 		payload_json: JSON.stringify({
 			title: "Snapshot content",
 			body_text: "Body",
-			scope_id: "old",
+			scope_id: scopeId,
 			visibility: "shared",
 			origin_device_id: "source",
 			metadata_json: {},
@@ -70,10 +77,7 @@ beforeEach(() => {
 });
 afterEach(() => db.close());
 
-it.each([
-	["replacing", applyBootstrapSnapshot],
-	["merging", mergeBootstrapSnapshot],
-] as const)("keeps a retired memory out of a %s snapshot import", (_name, apply) => {
+it.each(imports)("keeps a retired memory out of a %s snapshot import", (_name, apply) => {
 	retire(1);
 
 	const result = apply(db, "source", [item(1), item(2)], info);
@@ -81,6 +85,18 @@ it.each([
 	expect(result.applied).toBe(1);
 	expect(storedKeys()).toEqual([key(2)]);
 });
+
+it.each(unstatedScopes)(
+	"keeps a retired memory out of a %s snapshot import whose payload Space is %j",
+	(_name, scopeId, apply) => {
+		retire(1);
+
+		const result = apply(db, "source", [item(1, scopeId), item(2)], info);
+
+		expect(result.applied).toBe(1);
+		expect(storedKeys()).toEqual([key(2)]);
+	},
+);
 
 it("keeps a retired memory out of a snapshot export, under its old Space only", () => {
 	applyBootstrapSnapshot(db, "source", [item(1), item(2)], info);

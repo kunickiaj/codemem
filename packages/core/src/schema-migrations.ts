@@ -1221,7 +1221,7 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 			].filter((table) => db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get());
 			if (held.length === 0) return;
 			throw new Error(
-				`This store holds memory retirement rows that this version of codemem cannot handle (${held.join(", ")}). Nothing was changed. Keep using your previous codemem version and report this at https://github.com/kunickiaj/codemem/issues`,
+				`This store holds memory retirement rows that this version of codemem cannot handle (${held.join(", ")}). The upgrade stopped and deleted nothing. Keep using your previous codemem version and report this at https://github.com/kunickiaj/codemem/issues`,
 			);
 		},
 	},

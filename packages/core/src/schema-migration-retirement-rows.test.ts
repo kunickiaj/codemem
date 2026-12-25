@@ -34,7 +34,9 @@ it.each(Object.entries(rows))("stops the upgrade while %s holds a row", (table, 
 	db.exec(insert);
 	const before = recordedSteps();
 
-	expect(() => applySchemaMigrations(db)).toThrow(`cannot handle (${table})`);
+	expect(() => applySchemaMigrations(db)).toThrow(
+		`cannot handle (${table}). The upgrade stopped and deleted nothing.`,
+	);
 	expect(recordedSteps()).toEqual(before);
 	expect(db.prepare(`SELECT COUNT(*) FROM ${table}`).pluck().get()).toBe(1);
 });
