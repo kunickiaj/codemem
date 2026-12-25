@@ -32,6 +32,21 @@ import {
 import { openNoisePair } from "./sync-channel-pass-test-fixtures.js";
 import { channelRouteAllowed } from "./sync-server-mode.js";
 
+// Runs right before a lane transaction, after the exchange's earlier checks, as another
+// process changing the pairing in between would.
+const lane = vi.hoisted(() => ({
+	beforeTransaction: null as ((db: unknown) => void) | null,
+}));
+
+vi.mock("../../core/src/coordinator-free-lane.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../../core/src/coordinator-free-lane.js")>();
+	const withAcceptedPairing: typeof actual.withAcceptedPairing = (db, pairing, work) => {
+		lane.beforeTransaction?.(db);
+		return actual.withAcceptedPairing(db, pairing, work);
+	};
+	return { ...actual, withAcceptedPairing };
+});
+
 const ORIGIN = "https://peer.invalid";
 const _CURSOR_SCOPE = "coordinator-free-lane";
 
@@ -45,6 +60,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+	lane.beforeTransaction = null;
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 	vi.unstubAllEnvs();
 	rmSync(directory, { recursive: true, force: true });
@@ -658,4 +674,166 @@ it.each([
 ])("never serves %s %s without a coordinator over relay", (method, path) => {
 	const relay = { kind: "relay", peerPin: () => null } as const;
 	expect(channelRouteAllowed(relay, method, path, { lane: true })).toBe(false);
+});
+
+const OTHER_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOtherFixtureKeyNotARealKey00000000000000";
+
+/** Ways the pairing `d` holds with `other` can stop being the one an exchange started under. */
+const PAIRING_CHANGES = {
+	"its acceptance is cleared": (d: Device) => withoutAcceptance(d),
+	"it is removed and accepted again": (d: Device, other: Device) => {
+		d.store.db.prepare("DELETE FROM sync_peers WHERE peer_device_id = ?").run(other.deviceId);
+		pairOneSide(d, other, other.publicKey);
+	},
+	"its key is replaced and accepted": (d: Device, other: Device) =>
+		pairOneSide(d, other, OTHER_KEY),
+};
+
+function pairOneSide(self: Device, other: Device, publicKey: string) {
+	updatePeerAddresses(self.store.db, other.deviceId, ["127.0.0.1:7337"], {
+		pinnedFingerprint: fingerprintPublicKey(publicKey),
+		publicKey,
+		replaceTrust: true,
+	});
+	recordPairAcceptance(self.store.db, other.deviceId);
+}
+
+/** Changes `d`'s pairing through a second connection, once, before its next lane transaction. */
+function changeBeforeTransaction(d: Device, change: () => void) {
+	lane.beforeTransaction = (db) => {
+		if (db !== d.store.db) return;
+		lane.beforeTransaction = null;
+		change();
+	};
+}
+
+const CONTENT_REQUESTS = [
+	["GET", "/v1/ops"],
+	["POST", "/v1/ops"],
+	["GET", "/v1/snapshot"],
+	["POST", "/v1/snapshot"],
+] as const;
+
+it.each(
+	CONTENT_REQUESTS.flatMap(([method, path]) =>
+		Object.keys(PAIRING_CHANGES).map(
+			(change) => [method, path, change as keyof typeof PAIRING_CHANGES] as const,
+		),
+	),
+)("answers %s %s with nothing when %s after the first check", async (method, path, change) => {
+	const server = device("server");
+	const client = device("client");
+	pair(server, client);
+	remember(server, "server shared", "shared");
+	const boundary = getSyncResetState(server.store.db);
+	const query = new URLSearchParams({
+		lane: "coordinator_free_v1",
+		pair_accepted: "1",
+		generation: String(boundary.generation),
+		snapshot_id: boundary.snapshot_id,
+	});
+	const body = {
+		"/v1/ops": { ops: [upsert(client, "client-op")] },
+		"/v1/snapshot": {
+			snapshot_id: "snapshot-1",
+			items: [{ ...upsert(client, "client-item"), device_id: undefined }],
+		},
+	}[path];
+	changeBeforeTransaction(server, () => PAIRING_CHANGES[change](server, client));
+
+	const reply = await laneRequest(
+		server,
+		client,
+		method,
+		`${path}?${query}`,
+		method === "POST" ? body : undefined,
+	);
+
+	expect(reply).toEqual({ status: 403, body: { error: "coordinator_free_not_allowed" } });
+	expect(titles(server)).toEqual(["server shared"]);
+});
+
+it.each(Object.keys(PAIRING_CHANGES) as (keyof typeof PAIRING_CHANGES)[])(
+	"applies and marks nothing when this device's side changes before it writes: %s",
+	async (change) => {
+		const server = device("server");
+		const client = device("client");
+		pair(server, client);
+		remember(server, "server shared", "shared");
+		remember(client, "client shared", "shared");
+		changeBeforeTransaction(client, () => PAIRING_CHANGES[change](client, server));
+
+		const result = await exchange(server, client);
+
+		expect(result.ok).toBe(false);
+		expect(titles(client)).toEqual(["client shared"]);
+		expect(
+			client.store.db
+				.prepare(`SELECT 1 FROM replication_cursors_v2 WHERE scope_id = ?
+					AND (last_applied_cursor IS NOT NULL OR last_acked_cursor IS NOT NULL)`)
+				.all(_CURSOR_SCOPE),
+		).toEqual([]);
+	},
+);
+
+const readRows = (sql: string) => (d: Device) => d.store.db.prepare(sql).all();
+
+// `written` reads what the transaction under test would write, as it is when the peer's reply
+// arrives. `skip` lets the transactions that follow the reply before it run.
+it.each([
+	{
+		write: "the ops it pulled",
+		after: "GET /v1/ops",
+		skip: 0,
+		synced: true,
+		written: (d: Device) => titles(d),
+	},
+	{
+		write: "the position of the ops it sent",
+		after: "POST /v1/ops",
+		skip: 0,
+		synced: true,
+		written: readRows("SELECT last_acked_cursor FROM replication_cursors_v2"),
+	},
+	{
+		write: "what its snapshot sent",
+		after: "POST /v1/snapshot",
+		skip: 0,
+		synced: false,
+		written: readRows("SELECT * FROM sync_transfer_receipts"),
+	},
+	{
+		write: "how far its snapshot got",
+		after: "POST /v1/snapshot",
+		skip: 1,
+		synced: false,
+		written: readRows(`SELECT * FROM coordinator_free_snapshot_progress
+			WHERE direction = 'push'`),
+	},
+])("leaves out $write when acceptance is cleared just before", async (site) => {
+	const server = device("server");
+	const client = device("client");
+	pair(server, client);
+	if (site.synced) await exchange(server, client);
+	remember(server, "server shared", "shared");
+	remember(client, "client shared", "shared");
+	let replied = false;
+	let before: unknown;
+	let passed = 0;
+	lane.beforeTransaction = (db) => {
+		if (db !== client.store.db || !replied || passed++ < site.skip) return;
+		lane.beforeTransaction = null;
+		withoutAcceptance(client);
+	};
+
+	const result = await exchange(server, client, (request) => {
+		if (replied || `${request.method} ${new URL(request.url).pathname}` !== site.after) return null;
+		replied = true;
+		before = site.written(client);
+		return null;
+	});
+
+	expect(before).toBeDefined();
+	expect(result.ok).toBe(false);
+	expect(site.written(client)).toEqual(before);
 });

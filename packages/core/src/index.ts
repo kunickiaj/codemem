@@ -253,6 +253,7 @@ export {
 	type WitnessBackend,
 } from "./coordinator-free-attestation.js";
 export {
+	type AcceptedPairing,
 	applyCoordinatorFreeOps,
 	applyCoordinatorFreeSnapshot,
 	COORDINATOR_FREE_CURSOR_SCOPE,
@@ -270,9 +271,11 @@ export {
 	coordinatorFreeSendableNow,
 	LaneApplyError,
 	latestLocalOpCursor,
+	PairingChangedError,
 	pairingsAwaitingAcceptance,
 	SnapshotItemError,
 	snapshotResumeCursor,
+	withAcceptedPairing,
 } from "./coordinator-free-lane.js";
 export type {
 	CoordinatorGroupPreference,

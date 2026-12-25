@@ -11,6 +11,7 @@ import {
 	readCoordinatorSyncConfig,
 } from "./coordinator-sync-config.js";
 import { pairAccepted } from "./pair-acceptance.js";
+import { readPairingInstanceId } from "./pairing-instance.js";
 import { redactMemoryFields, SecretScanner } from "./secret-scanner.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import {
@@ -170,6 +171,50 @@ export function coordinatorFreeEligibility(
 	if (!pairAccepted(db, input.peerDeviceId))
 		return { eligible: false, reason: "peer_not_accepted" };
 	return { eligible: true };
+}
+
+/** The pairing an exchange was authorized under, and whether its work writes. */
+export interface AcceptedPairing {
+	peerDeviceId: string;
+	/** Fingerprint of the key the channel authenticated. */
+	fingerprint: string;
+	/** Read before the exchange's first check, so a pairing made again since doesn't match. */
+	instanceId: string | null;
+	access: "read" | "write";
+}
+
+export class PairingChangedError extends Error {
+	constructor() {
+		super("coordinator_free_pairing_changed");
+	}
+}
+
+function pairingStillHolds(db: Database, pairing: AcceptedPairing): boolean {
+	const { peerDeviceId, fingerprint, instanceId } = pairing;
+	if (instanceId === null || readPairingInstanceId(db, peerDeviceId) !== instanceId) return false;
+	const pinned = db
+		.prepare("SELECT pinned_fingerprint FROM sync_peers WHERE peer_device_id = ?")
+		.pluck()
+		.get(peerDeviceId);
+	return (
+		pinned === fingerprint &&
+		explicitlyPaired(db, peerDeviceId) &&
+		!deviceHasCoordinatorHistory(db, peerDeviceId) &&
+		pairAccepted(db, peerDeviceId)
+	);
+}
+
+/**
+ * Runs `work` in one transaction with a check that the pairing still holds. Another process can
+ * change the pairing after an exchange's first check, so nothing is served, applied or marked
+ * as sent outside this.
+ */
+export function withAcceptedPairing<T>(db: Database, pairing: AcceptedPairing, work: () => T): T {
+	const run = db.transaction((): T => {
+		if (!pairingStillHolds(db, pairing)) throw new PairingChangedError();
+		return work();
+	});
+	return pairing.access === "write" ? run.immediate() : run();
 }
 
 /** Sync without a coordinator still runs for this store: no coordinator, and never managed. */

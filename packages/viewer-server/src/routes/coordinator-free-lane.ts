@@ -1,4 +1,5 @@
 import {
+	type AcceptedPairing,
 	applyCoordinatorFreeOps,
 	applyCoordinatorFreeSnapshot,
 	COORDINATOR_FREE_LANE,
@@ -17,9 +18,12 @@ import {
 	loadCoordinatorFreeSnapshotPage,
 	loadReplicationOpsForPeer,
 	type MemoryStore,
+	PairingChangedError,
+	readPairingInstanceId,
 	SnapshotItemError,
 	SyncEntryTooLargeError,
 	snapshotResumeCursor,
+	withAcceptedPairing,
 } from "@codemem/core";
 import type { Context } from "hono";
 
@@ -243,6 +247,7 @@ function receiveSnapshot(c: Context, input: CoordinatorFreeRequest): Response {
 }
 
 export function serveCoordinatorFree(c: Context, input: CoordinatorFreeRequest): Response {
+	const instanceId = readPairingInstanceId(input.store.db, input.peerDeviceId);
 	const eligibility = coordinatorFreeEligibility(input.store.db, {
 		peerDeviceId: input.peerDeviceId,
 		channelAuthenticated: true,
@@ -253,7 +258,26 @@ export function serveCoordinatorFree(c: Context, input: CoordinatorFreeRequest):
 	// Content moves only when this device is eligible, its own acceptance included, and the
 	// asking device says its person accepted too.
 	if (!eligibility.eligible || c.req.query(COORDINATOR_FREE_PAIR_ACCEPTED_FIELD) !== "1")
-		return c.json({ error: "coordinator_free_not_allowed" }, 403);
+		return refused(c);
+	const pairing: AcceptedPairing = {
+		peerDeviceId: input.peerDeviceId,
+		fingerprint: fingerprintPublicKey(input.peerSigningKey),
+		instanceId,
+		access: c.req.method === "GET" ? "read" : "write",
+	};
+	try {
+		return withAcceptedPairing(input.store.db, pairing, () => serveContent(c, input, path));
+	} catch (error) {
+		if (error instanceof PairingChangedError) return refused(c);
+		throw error;
+	}
+}
+
+function refused(c: Context): Response {
+	return c.json({ error: "coordinator_free_not_allowed" }, 403);
+}
+
+function serveContent(c: Context, input: CoordinatorFreeRequest, path: string): Response {
 	if (path === "/v1/ops" && c.req.method === "GET") return pull(c, input);
 	if (path === "/v1/ops" && c.req.method === "POST") return push(c, input);
 	if (path === "/v1/snapshot" && c.req.method === "GET") return snapshot(c, input);
