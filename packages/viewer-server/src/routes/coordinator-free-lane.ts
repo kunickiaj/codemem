@@ -19,7 +19,6 @@ import {
 	loadReplicationOpsForPeer,
 	type MemoryStore,
 	PairingChangedError,
-	readPairingInstanceId,
 	SnapshotItemError,
 	SyncEntryTooLargeError,
 	snapshotResumeCursor,
@@ -37,6 +36,8 @@ export interface CoordinatorFreeRequest {
 	store: MemoryStore;
 	peerDeviceId: string;
 	peerSigningKey: string;
+	/** The peer's pairing instance, read before the request was authenticated. */
+	pairingInstanceId: string | null;
 	localDeviceId: string;
 	localFingerprint: string;
 	keysDir: string | undefined;
@@ -247,7 +248,6 @@ function receiveSnapshot(c: Context, input: CoordinatorFreeRequest): Response {
 }
 
 export function serveCoordinatorFree(c: Context, input: CoordinatorFreeRequest): Response {
-	const instanceId = readPairingInstanceId(input.store.db, input.peerDeviceId);
 	const eligibility = coordinatorFreeEligibility(input.store.db, {
 		peerDeviceId: input.peerDeviceId,
 		channelAuthenticated: true,
@@ -262,7 +262,7 @@ export function serveCoordinatorFree(c: Context, input: CoordinatorFreeRequest):
 	const pairing: AcceptedPairing = {
 		peerDeviceId: input.peerDeviceId,
 		fingerprint: fingerprintPublicKey(input.peerSigningKey),
-		instanceId,
+		instanceId: input.pairingInstanceId,
 		access: c.req.method === "GET" ? "read" : "write",
 	};
 	try {

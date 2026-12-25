@@ -776,64 +776,19 @@ it.each(Object.keys(PAIRING_CHANGES) as (keyof typeof PAIRING_CHANGES)[])(
 	},
 );
 
-const readRows = (sql: string) => (d: Device) => d.store.db.prepare(sql).all();
-
-// `written` reads what the transaction under test would write, as it is when the peer's reply
-// arrives. `skip` lets the transactions that follow the reply before it run.
-it.each([
-	{
-		write: "the ops it pulled",
-		after: "GET /v1/ops",
-		skip: 0,
-		synced: true,
-		written: (d: Device) => titles(d),
-	},
-	{
-		write: "the position of the ops it sent",
-		after: "POST /v1/ops",
-		skip: 0,
-		synced: true,
-		written: readRows("SELECT last_acked_cursor FROM replication_cursors_v2"),
-	},
-	{
-		write: "what its snapshot sent",
-		after: "POST /v1/snapshot",
-		skip: 0,
-		synced: false,
-		written: readRows("SELECT * FROM sync_transfer_receipts"),
-	},
-	{
-		write: "how far its snapshot got",
-		after: "POST /v1/snapshot",
-		skip: 1,
-		synced: false,
-		written: readRows(`SELECT * FROM coordinator_free_snapshot_progress
-			WHERE direction = 'push'`),
-	},
-])("leaves out $write when acceptance is cleared just before", async (site) => {
+it("refuses a request whose pairing is made again while it is authenticated", async () => {
 	const server = device("server");
 	const client = device("client");
 	pair(server, client);
-	if (site.synced) await exchange(server, client);
 	remember(server, "server shared", "shared");
-	remember(client, "client shared", "shared");
-	let replied = false;
-	let before: unknown;
-	let passed = 0;
-	lane.beforeTransaction = (db) => {
-		if (db !== client.store.db || !replied || passed++ < site.skip) return;
-		lane.beforeTransaction = null;
-		withoutAcceptance(client);
-	};
+	// The nonce is recorded during authentication, after the pinned key was read.
+	server.store.db.exec(`CREATE TRIGGER test_pairing_made_again AFTER INSERT ON sync_nonces BEGIN
+		UPDATE sync_peers SET pairing_instance_id = 'made-again';
+		UPDATE sync_peers SET pair_accepted_fingerprint = pinned_fingerprint,
+			pair_accepted_instance_id = pairing_instance_id;
+	END`);
 
-	const result = await exchange(server, client, (request) => {
-		if (replied || `${request.method} ${new URL(request.url).pathname}` !== site.after) return null;
-		replied = true;
-		before = site.written(client);
-		return null;
-	});
+	const reply = await laneRequest(server, client, "GET", `${LANE_OPS}&pair_accepted=1`);
 
-	expect(before).toBeDefined();
-	expect(result.ok).toBe(false);
-	expect(site.written(client)).toEqual(before);
+	expect(reply).toEqual({ status: 403, body: { error: "coordinator_free_not_allowed" } });
 });

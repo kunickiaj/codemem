@@ -190,6 +190,7 @@ import {
 	RemoteCoordinatorRequestError,
 	readCodememConfigFile,
 	readCoordinatorSyncConfig,
+	readPairingInstanceId,
 	readViewerPidFile,
 	recipientInviteAuthoritativeIdentityId,
 	recipientPolicyBoundaryRefusal,
@@ -5949,6 +5950,9 @@ async function serveChannelLane(c: Context, options: SyncChannelReadOptions): Pr
 			? await readBoundedRequestBytes(c.req.raw, MAX_SYNC_BODY_BYTES)
 			: Buffer.alloc(0);
 	if (body === null) return c.json({ error: "payload_too_large" }, 413);
+	// Read before authentication, so a pairing made again since can't pass as this request's.
+	const claimedDevice = (c.req.header("X-Opencode-Device") ?? "").trim();
+	const pairingInstanceId = readPairingInstanceId(store.db, claimedDevice);
 	const auth = authorizeSyncRequest(store, c.req, body, options.binding);
 	if (isSyncAuthStoreBusy(auth)) return syncAuthStoreBusyResponse(c);
 	if (!auth.ok) {
@@ -5961,6 +5965,7 @@ async function serveChannelLane(c: Context, options: SyncChannelReadOptions): Pr
 		keysDir: syncKeysDir(),
 	});
 	return serveCoordinatorFree(c, {
+		pairingInstanceId,
 		store,
 		peerDeviceId: auth.deviceId,
 		peerSigningKey: auth.authenticatedPeerSigningKey,

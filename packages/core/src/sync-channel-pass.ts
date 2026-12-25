@@ -594,7 +594,13 @@ async function pushBatch(
 	if (!legacySourceResponseMatches(admission, payload))
 		throw new TransferPausedError(context.scopeId);
 	if (options.acknowledge) return options.acknowledge(ops);
-	context.db.transaction(() => recordChannelSend(context, ops))();
+	saveChannelSend(context, ops);
+}
+
+function saveChannelSend(context: Context, ops: ReplicationOp[]): void {
+	const record = () => recordChannelSend(context, ops);
+	if (context.coordinatorFreeLane) inAcceptedPairing(context, record);
+	else context.db.transaction(record)();
 }
 
 function canSplitChannelPush(
@@ -1209,6 +1215,12 @@ function inAcceptedPairing<T>(context: Context, work: () => T): T {
 	return withAcceptedPairing(context.db, pairing, work);
 }
 
+function forgetLaneSnapshot(context: Context, direction: "pull" | "push"): void {
+	inAcceptedPairing(context, () =>
+		saveCoordinatorFreeSnapshot(context.db, context.peerDeviceId, direction, null),
+	);
+}
+
 async function pullLane(
 	context: Context,
 	execute: RequestJsonExecutor,
@@ -1466,7 +1478,7 @@ async function fetchSnapshotPage(
 	});
 	if (status === 409 && payload?.error === "reset_required") {
 		// The peer's boundary changed, so the snapshot starts over on the next exchange.
-		saveCoordinatorFreeSnapshot(context.db, context.peerDeviceId, "pull", null);
+		forgetLaneSnapshot(context, "pull");
 		throw new Error("channel snapshot boundary changed");
 	}
 	if (status !== 200 || !payload) throw new Error("channel snapshot failed");
@@ -1553,13 +1565,15 @@ async function pullWithSnapshot(
 		return counts.applied;
 	const opsIn = await pullLane(context, execute, boundary);
 	if (opsIn !== null) return counts.applied + opsIn;
-	saveCoordinatorFreeSnapshot(context.db, context.peerDeviceId, "pull", null);
-	setReplicationCursor(
-		context.db,
-		context.peerDeviceId,
-		{ lastApplied: null },
-		COORDINATOR_FREE_CURSOR_SCOPE,
-	);
+	inAcceptedPairing(context, () => {
+		saveCoordinatorFreeSnapshot(context.db, context.peerDeviceId, "pull", null);
+		setReplicationCursor(
+			context.db,
+			context.peerDeviceId,
+			{ lastApplied: null },
+			COORDINATOR_FREE_CURSOR_SCOPE,
+		);
+	});
 	if (!(await pullSnapshot(context, execute, boundary, counts))) return counts.applied;
 	const afterSnapshot = await pullLane(context, execute, boundary);
 	if (afterSnapshot === null) throw new Error("channel pull reset after snapshot");
@@ -1649,7 +1663,7 @@ function countPushRestart(progress: PushProgress): void {
 /** Starts the push snapshot over, failing the pass once it has done so too often. */
 function restartPushSnapshot(context: Context, progress: PushProgress): SnapshotState {
 	countPushRestart(progress);
-	saveCoordinatorFreeSnapshot(context.db, context.peerDeviceId, "push", null);
+	forgetLaneSnapshot(context, "push");
 	return startPushSnapshot(context);
 }
 
@@ -1746,8 +1760,7 @@ async function pushWithSnapshot(context: Context, execute: RequestJsonExecutor):
 			if (sent !== null) return progress.sent + sent;
 		}
 		// A completed snapshot that no longer covers the ops is done with. One underway resumes.
-		if (saved?.completed_at)
-			saveCoordinatorFreeSnapshot(context.db, context.peerDeviceId, "push", null);
+		if (saved?.completed_at) forgetLaneSnapshot(context, "push");
 		if (snapshots > 0) countPushRestart(progress);
 		if (!(await pushSnapshot(context, execute, progress))) return progress.sent;
 	}
