@@ -834,16 +834,6 @@ CREATE TABLE IF NOT EXISTS memory_file_refs (
 CREATE INDEX IF NOT EXISTS idx_memory_file_refs_path
 	ON memory_file_refs(file_path);
 
-CREATE TABLE IF NOT EXISTS memory_concept_refs (
-	memory_id INTEGER NOT NULL,
-	concept TEXT NOT NULL,
-	PRIMARY KEY (memory_id, concept),
-	FOREIGN KEY (memory_id) REFERENCES memory_items(id) ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS idx_memory_concept_refs_concept
-	ON memory_concept_refs(concept);
-
 CREATE TABLE IF NOT EXISTS coordinator_group_preferences (
 	coordinator_id TEXT NOT NULL,
 	group_id TEXT NOT NULL,
