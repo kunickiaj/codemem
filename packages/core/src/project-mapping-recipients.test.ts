@@ -23,6 +23,7 @@ import {
 	upsertProjectScopeSettingsMapping,
 	upsertProjectScopeSettingsMappings,
 } from "./project-scope-settings.js";
+import { ensureScopeBackfillScopes } from "./scope-backfill.js";
 import type { MemoryStore } from "./store.js";
 import { setPeerProjectFilter } from "./sync-discovery.js";
 
@@ -126,6 +127,11 @@ const ASKS: Record<string, Ask> = {
 	"its removal": ({ db }, id, deviceId) => deleteProjectScopeSettingsMapping(db, id, { deviceId }),
 };
 
+const REFUSALS = [
+	"project_mapping_change_unavailable",
+	"legacy_shared_review_reassignment_unavailable",
+];
+
 /** Asks with and without a device. The checks after it decide whether a request that isn't refused
  * was answered without a change, as today, or carried out, as in an earlier version. */
 function ask(store: MemoryStore, request: Ask, id: number): void {
@@ -133,7 +139,7 @@ function ask(store: MemoryStore, request: Ask, id: number): void {
 		try {
 			request(store, id, deviceId);
 		} catch (error) {
-			if ((error as { code?: string }).code !== "project_mapping_change_unavailable") throw error;
+			if (!REFUSALS.includes((error as { code?: string }).code ?? "")) throw error;
 		}
 	}
 }
@@ -256,8 +262,17 @@ describe.each(["space", "paired"] as const)("sharing by %s after every request",
 		const id = mapFolder(store, LOCAL);
 		// Without a coordinator, a folder can only be kept in the device's own Space.
 		const asks = Object.keys(ASKS).filter((name) => link === "space" || !name.includes("Team"));
+		const withheld = store.db
+			.prepare("SELECT id FROM memory_items WHERE title = 'withheld'")
+			.pluck()
+			.get() as number;
+		// Where the peers would receive it: their Space, or this device's own for paired devices.
+		ensureScopeBackfillScopes(store.db);
+		const assign: Ask = () =>
+			store.reassignMemoryScope(withheld, link === "space" ? "team" : LOCAL);
 		const askForAll = () => {
 			for (const name of asks) ask(store, ASKS[name] as Ask, id);
+			ask(store, assign, id);
 		};
 		// The shared sessions are in the mapped folder, so a save for it reaches their memories.
 		store.db.prepare("UPDATE sessions SET cwd = ?").run(FOLDER);

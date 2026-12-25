@@ -13,6 +13,7 @@ import { refreshProjectSpaceCache } from "./project-space-cache.js";
 import { fileByProjectRecord, PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
 import { copySendRefusal, type ProjectSpaceRules } from "./project-space-send.js";
 import { claimRecipientPolicyPublicationMutation } from "./recipient-policy-team-metadata.js";
+import { runScopeBackfillPass } from "./scope-backfill.js";
 import { authorityId, getCachedScopeAuthorization } from "./scope-membership-cache.js";
 import {
 	inviteTokenDigest,
@@ -651,7 +652,7 @@ describe("exact project share provisioning", () => {
 				session_id, kind, title, body_text, confidence, tags_text, active, created_at,
 				updated_at, metadata_json, import_key, rev, visibility, scope_id
 			) VALUES (?, 'discovery', 'legacy default', 'body', 0.8, '', 1, ?, ?, '{}',
-				'selected:legacy-default', 1, 'shared', NULL)`).run(
+				'selected:legacy-default', 1, 'shared', 'local-default')`).run(
 			selectedSessionId,
 			createdAt,
 			createdAt,
@@ -1909,6 +1910,288 @@ describe("exact project share provisioning of this device's memories", () => {
 		expect(
 			db.prepare("SELECT scope_id FROM memory_items WHERE title = 'captured'").pluck().get(),
 		).toBe(scopeId);
+	});
+});
+
+const LEGACY_REVIEW = "legacy-shared-review";
+
+/** An accepted share by this device, and memories of its Project from before Spaces to add. */
+function seedShareBesideReview() {
+	const db = new Database(":memory:");
+	seedExactShareStore(db);
+	const operationId = seedAcceptedExactShare(db);
+	const inviteFrom = (...deviceIds: string[]) =>
+		db
+			.prepare("UPDATE share_operations SET inviter_device_ids_json = ?")
+			.run(JSON.stringify(deviceIds));
+	inviteFrom("owner");
+
+	/** A memory this device wrote for the shared Project. Only one with an import key was ever sent. */
+	function ownMemory(
+		title: string,
+		scopeId: string | null,
+		importKey: string | null = null,
+		columns: Record<string, string | null> = {},
+	) {
+		const session = insertSession(db, { user: "adam", toolVersion: "codemem" });
+		insertPreSyncMemory(db, session, title, importKey, "owner");
+		for (const [column, value] of Object.entries({ scope_id: scopeId, ...columns }))
+			db.prepare(`UPDATE memory_items SET ${column} = ? WHERE title = ?`).run(value, title);
+	}
+	function reviewMemories() {
+		ownMemory("review-sent", LEGACY_REVIEW, "review:sent");
+		ownMemory("review-unsent", LEGACY_REVIEW);
+		ownMemory("review-padded", ` ${LEGACY_REVIEW} `, "review:padded");
+		ownMemory("review-other-name", LEGACY_REVIEW, "review:other-name");
+		db.prepare(
+			"UPDATE memory_items SET project = 'old-api' WHERE title = 'review-other-name'",
+		).run();
+		// The upgrade files memories in batches, and hasn't reached these.
+		ownMemory("review-unfiled-sent", null, "review:unfiled-sent");
+		ownMemory("review-unfiled-unsent", "");
+		ownMemory("review-unfiled-old", null, null, { visibility: null, project: "old-api" });
+	}
+	const stored = (titles: string) => ({
+		memories: db.prepare("SELECT * FROM memory_items WHERE title LIKE ? ORDER BY id").all(titles),
+		ops: db
+			.prepare(`SELECT * FROM replication_ops WHERE entity_id IN (
+				SELECT COALESCE(import_key, CAST(id AS TEXT)) FROM memory_items WHERE title LIKE ?
+			) ORDER BY op_id`)
+			.all(titles),
+	});
+	const scopesOf = (...titles: string[]) =>
+		titles.map((title) =>
+			db.prepare("SELECT scope_id FROM memory_items WHERE title = ?").pluck().get(title),
+		);
+	const provision = (deps: ShareProvisioningDependencies) =>
+		executeShareProvisioning(db, { operationId, initiatingDeviceId: "owner" }, deps);
+	return { db, operationId, inviteFrom, ownMemory, reviewMemories, stored, scopesOf, provision };
+}
+
+describe("planning an exact share beside memories shared before Spaces", () => {
+	let share: ReturnType<typeof seedShareBesideReview>;
+	beforeEach(() => {
+		share = seedShareBesideReview();
+	});
+	afterEach(() => share.db.close());
+
+	it.each([[["owner"]], [["owner", "owner-proven"]]])(
+		"plans and counts the same share with and without them when %j invite",
+		(inviters) => {
+			share.inviteFrom(...inviters);
+			const review = () => ({
+				count: countShareableProjectMemories(share.db, {
+					canonicalIdentity: remote,
+					initiatingDeviceId: "owner",
+				}),
+				plan: planShareProvisioning(share.db, {
+					operationId: share.operationId,
+					initiatingDeviceId: "owner",
+				}),
+			});
+			const without = review();
+			share.reviewMemories();
+
+			expect(review()).toEqual(without);
+			expect(without.count).toBe(2);
+		},
+	);
+
+	it("plans the same memories before and after the upgrade files the ones without a scope", async () => {
+		share.reviewMemories();
+		share.ownMemory("own-personal-kind", null, "own:kind", { workspace_kind: " Personal " });
+		share.ownMemory("own-personal-id", "", null, { workspace_id: "personal:adam" });
+		share.ownMemory("own-spaces-only", "  ");
+		const planned = () => {
+			const [project] = planShareProvisioning(share.db, {
+				operationId: share.operationId,
+				initiatingDeviceId: "owner",
+			}).projects;
+			const title = share.db.prepare("SELECT title FROM memory_items WHERE id = ?").pluck();
+			return {
+				titles: project?.memoryIds.map((id) => title.get(id)),
+				names: project?.projectNames,
+				members: project?.memberDeviceIds,
+				count: countShareableProjectMemories(share.db, {
+					canonicalIdentity: remote,
+					initiatingDeviceId: "owner",
+				}),
+			};
+		};
+		const stored = share.db.serialize();
+		const before = planned();
+		expect(share.db.serialize().equals(stored)).toBe(true);
+
+		await runScopeBackfillPass(share.db);
+
+		expect(planned()).toEqual(before);
+		expect(before).toMatchObject({
+			titles: [
+				"selected-shared",
+				"selected-local-shared",
+				"own-personal-kind",
+				"own-personal-id",
+				"own-spaces-only",
+			],
+			names: ["api"],
+			count: 5,
+		});
+		expect(new Set(share.scopesOf("review-unfiled-sent", "review-unfiled-unsent"))).toEqual(
+			new Set([LEGACY_REVIEW]),
+		);
+		expect(share.scopesOf("own-personal-kind", "own-personal-id", "own-spaces-only")).toEqual([
+			"local-default",
+			"local-default",
+			"  ",
+		]);
+	});
+
+	it("still refuses a second inviter who can't read a Local only memory, filed or not", async () => {
+		share.inviteFrom("owner", "owner-proven");
+		share.ownMemory("own-personal", null, null, { workspace_kind: "personal" });
+		const plan = () =>
+			planShareProvisioning(share.db, {
+				operationId: share.operationId,
+				initiatingDeviceId: "owner",
+			});
+
+		expect(plan).toThrow("inviter_project_access_ambiguous");
+		await runScopeBackfillPass(share.db);
+		expect(share.scopesOf("own-personal")).toEqual(["local-default"]);
+		expect(plan).toThrow("inviter_project_access_ambiguous");
+	});
+
+	it("still counts an import without a known author that stays behind in the review", () => {
+		const imported = insertSession(share.db, {
+			user: "other",
+			toolVersion: "codemem",
+			imported: true,
+		});
+		insertPreSyncMemory(share.db, imported, "review-import", "review:import", "local", EXPORTED);
+		share.db
+			.prepare("UPDATE memory_items SET scope_id = ? WHERE title = 'review-import'")
+			.run(LEGACY_REVIEW);
+
+		expect(countUnattributedImportedProjectMemories(share.db, { canonicalIdentity: remote })).toBe(
+			1,
+		);
+	});
+});
+
+describe("provisioning an exact share beside memories shared before Spaces", () => {
+	let share: ReturnType<typeof seedShareBesideReview>;
+	beforeEach(() => {
+		share = seedShareBesideReview();
+	});
+	afterEach(() => share.db.close());
+
+	it("moves the Project's other memories, leaves these unchanged, and repeats nothing", async () => {
+		share.reviewMemories();
+		const review = share.stored("review-%");
+		const { deps, scopeId } = selectedProjectDependencies(share.db, share.operationId);
+
+		expect(await share.provision(deps)).toMatchObject({ superseded: false });
+
+		expect(share.stored("review-%")).toEqual(review);
+		expect(share.scopesOf("selected-shared", "selected-local-shared")).toEqual([scopeId, scopeId]);
+		expect(share.scopesOf("selected-private", "unrelated")).toEqual([
+			"source-space",
+			"source-space",
+		]);
+		// A name only a review memory carries gets no record, because nothing with it was shared.
+		expect(deps.recordProjectSpaces).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ projectNames: ["api"] }),
+		);
+		const everything = share.stored("%");
+		await share.provision(deps);
+		expect(share.stored("%")).toEqual(everything);
+	});
+
+	it("doesn't count, move or ask an old peer about one without a scope before it is sorted", async () => {
+		const count = () =>
+			countShareableProjectMemories(share.db, {
+				canonicalIdentity: remote,
+				initiatingDeviceId: "owner",
+			});
+		const counted = count();
+		share.ownMemory("review-legacy-default", null, "selected:legacy-default", {
+			origin_device_id: null,
+		});
+		share.db
+			.prepare(`INSERT INTO sync_peers(
+				peer_device_id, projects_include_json, projects_exclude_json, created_at
+			) VALUES ('legacy-default-peer', '["api"]', '[]', ?)`)
+			.run(createdAt);
+		const legacy = share.stored("review-%");
+		const supportsReassignScope = vi.fn(async (deviceId: string) =>
+			deviceId === "legacy-default-peer" ? ("unsupported" as const) : ("supported" as const),
+		);
+		const { deps, scopeId } = selectedProjectDependencies(share.db, share.operationId, {
+			supportsReassignScope,
+		});
+
+		expect(count()).toBe(counted);
+		const plan = await share.provision(deps);
+
+		expect(plan.projects[0]?.memoryIds).toHaveLength(counted);
+		expect(plan.requiredCapabilityDeviceIds).not.toContain("legacy-default-peer");
+		expect(supportsReassignScope).not.toHaveBeenCalledWith("legacy-default-peer");
+		expect(share.scopesOf("selected-shared", "selected-local-shared")).toEqual([scopeId, scopeId]);
+		expect(share.stored("review-%")).toEqual(legacy);
+		expect(legacy).toMatchObject({ memories: [{ scope_id: null }], ops: [] });
+		await runScopeBackfillPass(share.db);
+		expect(share.scopesOf("review-legacy-default")).toEqual([LEGACY_REVIEW]);
+	});
+
+	it.each([
+		["is filed there", "scope_id = 'legacy-shared-review'"],
+		["changes so the upgrade will file it there", "scope_id = NULL, workspace_kind = 'shared'"],
+	])("leaves a planned memory in the review when it %s before the move", async (_, change) => {
+		const personal = { workspace_kind: "personal" };
+		share.ownMemory("review-late-sent", null, "review:late-sent", personal);
+		share.ownMemory("review-late-unsent", null, null, personal);
+		let review: ReturnType<typeof share.stored> | undefined;
+		const { deps, scopeId } = selectedProjectDependencies(share.db, share.operationId, {
+			beforeStep: (stepKey) => {
+				if (!stepKey.startsWith("memory_reassignment:")) return;
+				share.db.prepare(`UPDATE memory_items SET ${change} WHERE title LIKE 'review-%'`).run();
+				review = share.stored("review-%");
+			},
+		});
+
+		const plan = await share.provision(deps);
+
+		expect(plan.projects[0]?.memoryIds).toHaveLength(4);
+		expect(share.stored("review-%")).toEqual(review);
+		expect(share.scopesOf("selected-shared", "selected-local-shared")).toEqual([scopeId, scopeId]);
+		await runScopeBackfillPass(share.db);
+		expect(share.scopesOf("review-late-sent", "review-late-unsent")).toEqual([
+			LEGACY_REVIEW,
+			LEGACY_REVIEW,
+		]);
+	});
+
+	it("leaves them alone when a share an earlier attempt started is retried", async () => {
+		let failMapping = true;
+		const { deps, scopeId } = selectedProjectDependencies(share.db, share.operationId, {
+			beforeStep: (stepKey) => {
+				if (!failMapping || !stepKey.startsWith("project_assignment:")) return;
+				failMapping = false;
+				throw new Error("project_assignment:failed");
+			},
+		});
+		await expect(share.provision(deps)).rejects.toThrow("project_assignment:failed");
+		share.reviewMemories();
+		share.ownMemory("captured", "local-default");
+		const review = share.stored("review-%");
+
+		await share.provision(deps);
+
+		expect(share.stored("review-%")).toEqual(review);
+		expect(share.scopesOf("captured")).toEqual([scopeId]);
+		expect(share.db.prepare("SELECT scope_id FROM project_scope_mappings").pluck().all()).toEqual([
+			scopeId,
+		]);
 	});
 });
 

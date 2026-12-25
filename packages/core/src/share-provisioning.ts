@@ -20,6 +20,7 @@ import {
 	repositoryIdentityForWorkspace,
 	withRepositoryMappingAliasesFromIdentities,
 } from "./repository-mapping-aliases.js";
+import { belongsInLegacyReview, type LegacyReviewRow } from "./scope-backfill.js";
 import {
 	canonicalWorkspaceIdentity,
 	resolveProjectScope,
@@ -106,11 +107,9 @@ interface ProjectRow {
 	display_name: string;
 }
 
-interface MemoryCandidateRow {
+interface MemoryCandidateRow extends LegacyReviewRow {
 	id: number;
 	import_key: string | null;
-	visibility: string | null;
-	scope_id: string | null;
 	project: string | null;
 	/** The memory's and its session's own names, which a send checks separately. */
 	memory_project: string | null;
@@ -118,7 +117,6 @@ interface MemoryCandidateRow {
 	cwd: string | null;
 	git_remote: string | null;
 	git_branch: string | null;
-	workspace_id: string | null;
 	origin_device_id: string | null;
 	session_user: string | null;
 	session_tool_version: string | null;
@@ -174,7 +172,7 @@ function memoryCandidates(db: Database): MemoryCandidateRow[] {
 		.prepare(`SELECT mi.id, mi.import_key, mi.visibility, mi.scope_id, mi.origin_device_id,
 			COALESCE(mi.project, s.project) AS project, mi.project AS memory_project,
 			s.project AS session_project, s.cwd, s.git_remote, s.git_branch,
-			mi.workspace_id, s.user AS session_user, s.tool_version AS session_tool_version,
+			mi.workspace_id, mi.workspace_kind, s.user AS session_user, s.tool_version AS session_tool_version,
 			s.metadata_json AS session_metadata_json, s.import_key AS session_import_key,
 			mi.metadata_json
 		 FROM memory_items mi
@@ -224,16 +222,17 @@ function isReceivedCopy(row: MemoryCandidateRow): boolean {
 
 /**
  * Whether this device wrote the memory, so a share may move it as the owner's. A copy received
- * from a peer never counts, even when it kept a blank origin. A copy with creation evidence
- * counts. A memory from before copies recorded that evidence counts when its session started
- * here and its origin is this device or names none.
+ * from a peer never counts, even when it kept a blank origin. Neither does a memory shared before
+ * Spaces, which belongs in the legacy review: no record ties it to the device that wrote it. A copy
+ * with creation evidence counts. A memory from before copies recorded that evidence counts when its
+ * session started here and its origin is this device or names none.
  */
 function isInitiatingDeviceMemory(
 	db: Database,
 	row: MemoryCandidateRow,
 	initiatingDeviceId: string,
 ): boolean {
-	if (isUnattributedImport(row) || isReceivedCopy(row)) return false;
+	if (isUnattributedImport(row) || isReceivedCopy(row) || belongsInLegacyReview(row)) return false;
 	if (memoryWrittenHere(db, row.id, initiatingDeviceId)) return true;
 	const originDeviceId = clean(row.origin_device_id);
 	return originDeviceId === initiatingDeviceId || hasUnattributedOrigin(originDeviceId);
@@ -891,11 +890,12 @@ function localReassign(db: Database, memoryIds: number[], scopeId: string, devic
 	db.transaction(() => {
 		for (const memoryId of memoryIds) {
 			const row = db
-				.prepare("SELECT scope_id, rev, metadata_json FROM memory_items WHERE id = ?")
+				.prepare(`SELECT scope_id, visibility, workspace_kind, workspace_id, rev, metadata_json
+					FROM memory_items WHERE id = ?`)
 				.get(memoryId) as
-				| { scope_id: string | null; rev: number | null; metadata_json: string | null }
+				| (LegacyReviewRow & { rev: number | null; metadata_json: string | null })
 				| undefined;
-			if (!row || clean(row.scope_id) === scopeId) continue;
+			if (!row || clean(row.scope_id) === scopeId || belongsInLegacyReview(row)) continue;
 			claimLocalOrigin(db, memoryId, deviceId);
 			const metadata = fromJson(row.metadata_json);
 			metadata.clock_device_id = deviceId;
@@ -915,6 +915,9 @@ function localReassign(db: Database, memoryIds: number[], scopeId: string, devic
  * Moves a Project's selected memories into its boundary. Only memories already
  * selected as this device's own reach here, so each move also records this
  * device as the origin of the ones it wrote before it had a sync identity.
+ *
+ * The selection can be older than the move, because coordinator calls run in
+ * between. A memory that came to belong in the legacy review since then stays.
  */
 function moveProjectMemories(
 	db: Database,
@@ -923,14 +926,13 @@ function moveProjectMemories(
 	deviceId: string,
 ): void {
 	localReassign(db, project.localOnlyMemoryIds, project.boundaryId, deviceId);
+	const storedScope = db.prepare(
+		"SELECT scope_id, visibility, workspace_kind, workspace_id FROM memory_items WHERE id = ?",
+	);
 	for (const memoryId of project.reassignedMemoryIds) {
-		const oldScopeId =
-			clean(
-				db.prepare("SELECT scope_id FROM memory_items WHERE id = ?").pluck().get(memoryId) as
-					| string
-					| null,
-			) ?? "local-default";
-		if (oldScopeId === project.boundaryId) continue;
+		const row = storedScope.get(memoryId) as LegacyReviewRow | undefined;
+		const oldScopeId = clean(row?.scope_id) ?? "local-default";
+		if (oldScopeId === project.boundaryId || (row && belongsInLegacyReview(row))) continue;
 		recordScopeReassignment(db, {
 			operationId,
 			memoryId,

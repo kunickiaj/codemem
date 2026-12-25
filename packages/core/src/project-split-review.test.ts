@@ -241,6 +241,32 @@ describe("listing the review items for existing splits", () => {
 	});
 });
 
+describe("memories shared before Spaces in a review item", () => {
+	it("offers no set for them, because no record change moves one", async () => {
+		const identity = `https://${APPROVED}.git`;
+		memories(1, { scope: SPACE_A, identity });
+		memories(2, { scope: "legacy-shared-review", identity });
+		await confirmTestProjectSpaces(db, {
+			coordinatorUrl: COORDINATOR,
+			groupId: GROUP,
+			records: { garden: SPACE_A },
+			approvedRemotes: { garden: [APPROVED] },
+		});
+		const items = () => listProjectSplitReviewItems(db).map((item) => item.record_matches);
+
+		expect(items()).toEqual([true]);
+		expect(listProjectSplitReviewItems(db)[0]?.spaces).toEqual([
+			{ scope_id: "legacy-shared-review", label: null, memories: 2 },
+			{ scope_id: SPACE_A, label: "Label space-a", memories: 1 },
+		]);
+		// The upgrade hasn't filed this one yet, and no record change moves it either.
+		memories(1, { scope: "", identity });
+		expect(items()).toEqual([true]);
+		memories(1, { scope: "local-default", identity });
+		expect(items()).toEqual([false]);
+	});
+});
+
 describe("suggesting a Space for a review item", () => {
 	it("matches individual read-only decisions when sessions share a checkout", () => {
 		const insert =

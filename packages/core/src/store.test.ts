@@ -4,8 +4,10 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
 import { tableExists } from "./db.js";
+import { seedEarlierProjectMapping } from "./earlier-project-mapping-test-fixtures.js";
 import { seedEarlierProjectMove } from "./earlier-project-move-test-fixtures.js";
 import { buildFilterClauses, buildFilterClausesWithContext } from "./filters.js";
+import { backfillScopeIds, ensureScopeBackfillScopes } from "./scope-backfill.js";
 import { refreshScopeMembershipCache } from "./scope-membership-cache.js";
 import {
 	cacheMember,
@@ -2674,6 +2676,191 @@ describe("moveMemoryProject", () => {
 		expect(store.moveMemoryProject(memoryId, "test-project").project).toBe("test-project");
 		const change = () => store.moveMemoryProject(memoryId, "other");
 		expect(withoutWrites(store, change)).toEqual(projectChangeRefusal);
+	});
+});
+
+const LEGACY_REVIEW = "legacy-shared-review";
+const legacyReviewRefusal = expect.objectContaining({
+	code: "legacy_shared_review_reassignment_unavailable",
+	message: expect.stringMatching(/No memories changed\.$/),
+});
+
+/** Copies this device may otherwise move. None records which device wrote it before Spaces. */
+const LEGACY_COPIES: Record<string, Record<string, unknown>> = {
+	"this device's own original": {},
+	"a copy from this person's other device": { origin_device_id: "other-laptop" },
+	"a copy without an origin": { origin_device_id: null },
+	"a copy later made private": { visibility: "private" },
+	"a copy whose stored scope has spaces around it": { scope_id: ` ${LEGACY_REVIEW} ` },
+	"a copy the upgrade hasn't filed yet": { scope_id: null },
+	"an unfiled copy with an empty scope": { scope_id: "" },
+	"an unfiled copy without a visibility": { scope_id: null, visibility: null },
+};
+
+describe("reassignMemoryScope for memories shared before Spaces", () => {
+	let fixture: ReturnType<typeof createStoreFixture>;
+	let store: MemoryStore;
+	let memoryId: number;
+	beforeEach(() => {
+		fixture = createStoreFixture();
+		store = fixture.store;
+		ensureScopeBackfillScopes(store.db);
+		store.db.exec(`INSERT INTO replication_scopes(
+			scope_id, label, kind, authority_type, membership_epoch, status, created_at, updated_at
+		) VALUES ('team', 'Team', 'team', 'local', 0, 'active', '2026-05-01', '2026-05-01')`);
+		memoryId = store.remember(insertTestSession(store.db), "discovery", "Old", "Old body");
+		setMemory({ scope_id: LEGACY_REVIEW });
+	});
+	afterEach(() => fixture.cleanup());
+
+	function setMemory(columns: Record<string, unknown>) {
+		for (const [column, value] of Object.entries(columns))
+			store.db.prepare(`UPDATE memory_items SET ${column} = ? WHERE id = ?`).run(value, memoryId);
+	}
+	const move = (target: string) =>
+		withoutWrites(store, () => store.reassignMemoryScope(memoryId, target));
+
+	it.each(
+		Object.keys(LEGACY_COPIES).flatMap((copy) =>
+			["team", "local-default"].map((target) => ({ copy, target })),
+		),
+	)("refuses to move $copy to $target, and writes nothing", ({ copy, target }) => {
+		setMemory(LEGACY_COPIES[copy] ?? {});
+		const read = store.get(memoryId);
+		expect(move(target)).toEqual(legacyReviewRefusal);
+		expect(store.get(memoryId)).toEqual(read);
+	});
+
+	it("gives the same refusal while sync needs attention", () => {
+		setSyncDaemonPhase(store.db, "needs_attention");
+		expect(move("team")).toEqual(legacyReviewRefusal);
+	});
+
+	it("rolls back the scope it stamps when an old mapping files the memory in the review", () => {
+		store.db.prepare("UPDATE sessions SET cwd = '/work/old'").run();
+		seedEarlierProjectMapping(store.db, {
+			workspaceIdentity: "/work/old",
+			projectPattern: "/work/old",
+			scopeId: LEGACY_REVIEW,
+		});
+		// The upgrade would file a private memory in Local only, so its mapping still applies.
+		setMemory({ scope_id: null, visibility: "private" });
+		const before = store.db.serialize();
+		expect(() => store.reassignMemoryScope(memoryId, "team")).toThrow(legacyReviewRefusal);
+		expect(store.db.serialize().equals(before)).toBe(true);
+	});
+
+	it("still reads and confirms a memory that is already in the review", () => {
+		const stored = { id: memoryId, scope_id: LEGACY_REVIEW, body_text: "Old body" };
+		expect(move(LEGACY_REVIEW)).toMatchObject(stored);
+		expect(store.get(memoryId)).toMatchObject(stored);
+	});
+
+	it("keeps earlier denials, so the refusal doesn't show where another person's memory is", () => {
+		const message = (target: string) => (move(target) as Error).message;
+		expect(message("  ")).toBe("scope_id must be a non-empty string");
+		expect(message("missing")).toBe("scope not found or inactive: missing");
+		setMemory({ scope_id: null });
+		expect(message("missing")).toBe("scope not found or inactive: missing");
+		setMemory({ actor_id: "peer-actor", origin_device_id: "peer-device" });
+		expect(message("team")).toBe("memory not owned by this device");
+		setMemory({ active: 0 });
+		expect(message("team")).toBe("memory not found");
+	});
+
+	it("still moves a memory between other Spaces, and into the review", () => {
+		setMemory({ scope_id: "local-default" });
+		expect(store.reassignMemoryScope(memoryId, "team").scope_id).toBe("team");
+		expect(store.reassignMemoryScope(memoryId, "local-default").scope_id).toBe("local-default");
+		expect(store.reassignMemoryScope(memoryId, LEGACY_REVIEW).scope_id).toBe(LEGACY_REVIEW);
+		expect(move("team")).toEqual(legacyReviewRefusal);
+	});
+});
+
+describe("reassignMemoryScope for memories the upgrade hasn't filed yet", () => {
+	let fixture: ReturnType<typeof createStoreFixture>;
+	let store: MemoryStore;
+	beforeEach(() => {
+		fixture = createStoreFixture();
+		store = fixture.store;
+		ensureScopeBackfillScopes(store.db);
+		store.db.exec(`INSERT INTO replication_scopes(
+			scope_id, label, kind, authority_type, membership_epoch, status, created_at, updated_at
+		) VALUES ('team', 'Team', 'team', 'local', 0, 'active', '2026-05-01', '2026-05-01')`);
+	});
+	afterEach(() => fixture.cleanup());
+
+	/** A memory of this device's own with these stored columns. */
+	function oldMemory(columns: Record<string, string | null>): number {
+		// Sessions share a memory with the same title, so each gets its own.
+		const session = insertTestSession(store.db);
+		const id = store.remember(session, "discovery", `Old ${session}`, "Old body");
+		for (const [column, value] of Object.entries(columns))
+			store.db.prepare(`UPDATE memory_items SET ${column} = ? WHERE id = ?`).run(value, id);
+		return id;
+	}
+	const move = (id: number, target: string) =>
+		withoutWrites(store, () => store.reassignMemoryScope(id, target));
+
+	it("doesn't put one in the Space an old mapping names", () => {
+		const id = oldMemory({ scope_id: null });
+		store.db.prepare("UPDATE sessions SET cwd = '/work/old'").run();
+		seedEarlierProjectMapping(store.db, {
+			workspaceIdentity: "/work/old",
+			projectPattern: "/work/old",
+			scopeId: "team",
+		});
+		expect(move(id, "team")).toEqual(legacyReviewRefusal);
+		expect(move(id, "local-default")).toEqual(legacyReviewRefusal);
+	});
+
+	it.each([[null], [""]])("confirms one in the review without filing it (scope %j)", (scope_id) => {
+		const id = oldMemory({ scope_id });
+		const stored = { id, scope_id, body_text: "Old body" };
+		expect(move(id, LEGACY_REVIEW)).toMatchObject(stored);
+		expect(store.get(id)).toMatchObject(stored);
+		backfillScopeIds(store.db);
+		expect(store.get(id)).toMatchObject({ ...stored, scope_id: LEGACY_REVIEW });
+	});
+
+	/** Whether the move is refused. A move that goes through is undone. */
+	function refused(id: number): boolean {
+		const undo = new Error("undo");
+		let outcome: unknown;
+		const attempt = store.db.transaction(() => {
+			try {
+				outcome = store.reassignMemoryScope(id, "team").scope_id;
+			} catch (error) {
+				outcome = error;
+			}
+			throw undo;
+		});
+		expect(attempt).toThrow(undo);
+		if (outcome !== "team") expect(outcome).toEqual(legacyReviewRefusal);
+		return outcome !== "team";
+	}
+
+	it("refuses exactly the memories the upgrade files in the review", () => {
+		const cases = [null, "shared", " Private ", "personal", "other"].flatMap((visibility) =>
+			[null, "shared", "Personal"].flatMap((workspace_kind) =>
+				[null, "shared:default", "personal:adam"].flatMap((workspace_id) =>
+					[null, "", "  ", "local-default", LEGACY_REVIEW].map((scope_id) => {
+						const columns = { visibility, workspace_kind, workspace_id, scope_id };
+						return { id: oldMemory(columns), columns };
+					}),
+				),
+			),
+		);
+		const before = cases.map(({ id, columns }) => ({ ...columns, refused: refused(id) }));
+
+		backfillScopeIds(store.db, { memoryLimit: cases.length + 1 });
+
+		const scopeOf = store.db.prepare("SELECT scope_id FROM memory_items WHERE id = ?").pluck();
+		expect(before).toEqual(
+			cases.map(({ id, columns }) => ({ ...columns, refused: scopeOf.get(id) === LEGACY_REVIEW })),
+		);
+		// 45 are stored there, and 24 of the 90 without a scope will be.
+		expect(before.filter((memory) => memory.refused)).toHaveLength(69);
 	});
 });
 

@@ -15,6 +15,7 @@ import {
 	confirmTestProjectSpaces,
 	type TestProjectSpaceChange,
 } from "./project-space-test-fixtures.js";
+import { runScopeBackfillPass } from "./scope-backfill.js";
 import { authorityId } from "./scope-membership-cache.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { initTestSchema } from "./test-utils.js";
@@ -76,12 +77,13 @@ const recordProjects = (records: Record<string, string>, changes: TestProjectSpa
 function memory(
 	key: string,
 	opts: {
-		scope: string;
+		scope: string | null;
 		origin?: string;
 		chosen?: boolean;
 		remote?: string;
 		identity?: string;
 		visibility?: string;
+		workspaceKind?: string;
 	},
 ): void {
 	const identity = opts.identity
@@ -95,8 +97,9 @@ function memory(
 			.run(STAMP, opts.remote ?? null, metadata).lastInsertRowid,
 	);
 	db.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
-		import_key, rev, active, visibility, scope_id, origin_device_id, project, metadata_json)
-		VALUES (?, 'discovery', ?, 'body', ?, ?, ?, 1, 1, ?, ?, ?, 'garden', '{}')`).run(
+		import_key, rev, active, visibility, scope_id, origin_device_id, workspace_kind, project,
+		metadata_json)
+		VALUES (?, 'discovery', ?, 'body', ?, ?, ?, 1, 1, ?, ?, ?, ?, 'garden', '{}')`).run(
 		sessionId,
 		key,
 		STAMP,
@@ -105,6 +108,7 @@ function memory(
 		opts.visibility ?? "shared",
 		opts.scope,
 		opts.origin ?? LOCAL,
+		opts.workspaceKind ?? null,
 	);
 }
 
@@ -262,6 +266,71 @@ describe("memories marked Only me", () => {
 				.get(),
 		).toBe("private");
 	});
+});
+
+describe("memories shared before Spaces", () => {
+	const REVIEW = "legacy-shared-review";
+	const reviewRows = () =>
+		db.prepare("SELECT * FROM memory_items WHERE import_key LIKE 'review-%' ORDER BY id").all();
+	beforeEach(() => {
+		memory("own-chosen", { scope: SPACE_A, chosen: true });
+		memory("own-local-only", { scope: "local-default", chosen: true });
+		memory("review-own", { scope: REVIEW, chosen: true });
+		memory("review-early", { scope: REVIEW, origin: "local", chosen: true });
+		memory("review-private", { scope: REVIEW, chosen: true, visibility: "private" });
+		memory("review-padded", { scope: ` ${REVIEW} `, chosen: true });
+		// The upgrade hasn't filed these yet. It puts the personal one in Local only.
+		memory("review-unfiled", { scope: null, chosen: true });
+		memory("review-unfiled-empty", { scope: "", chosen: true });
+		memory("own-unfiled", { scope: null, chosen: true, workspaceKind: "personal" });
+	});
+
+	it.each<[string, Record<string, string>, string]>([
+		["names a new Space", { garden: SPACE_B }, SPACE_B],
+		["is deleted", {}, "local-default"],
+	])(
+		"stay in their review when the record %s, however often it is applied",
+		async (_, records, target) => {
+			const review = reviewRows();
+			await recordProjects(records, [moved(2, SPACE_A, records.garden ?? null)]);
+
+			await refreshProjectSpacesForSync(db, { keysDir: join(dir, "keys") });
+
+			expect(reviewRows()).toEqual(review);
+			expect(scopes()).toMatchObject({
+				"own-chosen": target,
+				"own-local-only": target,
+				"own-unfiled": records.garden ?? null,
+			});
+			expect(ops().filter((op) => op.includes("review-"))).toEqual([]);
+			const after = ops();
+			db.prepare("UPDATE project_space_refiles SET applied_at = NULL").run();
+			expect(applyProjectSpaceRefiles(db)).toEqual([]);
+			expect(ops()).toEqual(after);
+			expect(reviewRows()).toEqual(review);
+		},
+	);
+
+	it.each(["before", "after"])(
+		"end in their review when the upgrade files them %s the record changes",
+		async (order) => {
+			if (order === "before") await runScopeBackfillPass(db);
+			await recordProjects({ garden: SPACE_B }, [moved(2, SPACE_A, SPACE_B)]);
+			await refreshProjectSpacesForSync(db, { keysDir: join(dir, "keys") });
+			if (order === "after") await runScopeBackfillPass(db);
+
+			const ended = Object.entries(scopes()).map(([key, scope]) => [key, scope.trim()]);
+			expect(ended.filter(([key]) => key?.startsWith("review-")).map(([, scope]) => scope)).toEqual(
+				Array(6).fill(REVIEW),
+			);
+			expect(ended.filter(([, scope]) => scope === SPACE_B).map(([key]) => key)).toEqual([
+				"own-chosen",
+				"own-local-only",
+				"own-unfiled",
+			]);
+			expect(ops().filter((op) => /review-.* space-/.test(op))).toEqual([]);
+		},
+	);
 });
 
 describe("removal notices from earlier changes", () => {
