@@ -231,6 +231,25 @@ export function readableSessionMemoryIds(
 	return new Set(rows.map((row) => row.id));
 }
 
+/**
+ * The rows {@link getMemory} would return whose key is stored more than once, forgotten ones
+ * included. The other row can be one the reader may not see, so a key can come back only once.
+ */
+export function readableRowsStoredTwice(reader: FilteredQuerySource): MemoryItem[] {
+	const filterResult = buildFilterClausesWithContext(null, reader.ownershipFilterContext());
+	const whereSql = buildWhereSql(
+		[
+			`memory_items.import_key IN (SELECT import_key FROM memory_items
+				WHERE import_key IS NOT NULL GROUP BY import_key HAVING COUNT(*) > 1)`,
+			...filterResult.clauses,
+		],
+		filterResult.params,
+	);
+	return queries(reader.db).all<MemoryItem>(
+		sql`SELECT memory_items.* FROM memory_items WHERE ${whereSql} ORDER BY memory_items.id`,
+	);
+}
+
 /** What {@link unverifiedAuthorIds} needs from a reader. */
 interface AuthorSource {
 	readonly db: Database;

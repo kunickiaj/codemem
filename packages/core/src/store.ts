@@ -66,6 +66,7 @@ import {
 	cleanStr,
 	deliverableMemoryIds,
 	getMemory,
+	readableRowsStoredTwice,
 	readableSessionMemoryIds,
 	recentMemories,
 	recentMemoriesByKinds,
@@ -1134,12 +1135,13 @@ export class MemoryStore {
 
 	// get
 
+	/** The Spaces this device may see now. Being able to read a memory doesn't include its Space. */
+	visibleScopeIds(): string[] {
+		return resolveVisibleScopeIds(this.db, this.deviceId, this.scopeResolutionDeviceContext());
+	}
+
 	isScopeWritable(scopeId: string | null): boolean {
-		return resolveVisibleScopeIds(
-			this.db,
-			this.deviceId,
-			this.scopeResolutionDeviceContext(),
-		).includes(scopeId ?? "");
+		return this.visibleScopeIds().includes(scopeId ?? "");
 	}
 
 	/** Current scope authority for user-facing mutations, not authored-history read access. */
@@ -3691,6 +3693,11 @@ export class MemoryStore {
 	/** Which of these memories may be delivered to the current Identity: visible and not forgotten. */
 	deliverableMemoryIds(memoryIds: readonly number[]): Set<number> {
 		return deliverableMemoryIds(this, memoryIds);
+	}
+
+	/** The memories {@link get} would return whose key is stored more than once. */
+	readableRowsStoredTwice(): MemoryItem[] {
+		return readableRowsStoredTwice(this);
 	}
 
 	/** The file this store's connection opened, identified when it opened it. */
