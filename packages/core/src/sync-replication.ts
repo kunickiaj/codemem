@@ -92,6 +92,7 @@ import {
 	copySendRefusal,
 	followsProjectRecords,
 	loadProjectSpaceRules,
+	PROJECT_SPACE_UNCONFIRMED_ERROR,
 	type ProjectSpaceRules,
 	requestProjectSpaceRefresh,
 	settleArrivalRefusal,
@@ -4986,7 +4987,7 @@ function recordInboundScopeRejections(db: Database, rejections: InboundScopeReje
 	})();
 }
 
-function emptyApplyResult(): ApplyResult {
+export function emptyApplyResult(): ApplyResult {
 	return {
 		applied: 0,
 		skipped: 0,
@@ -6185,7 +6186,7 @@ function projectSpaceArrivalRefused(
 	if (refusal === "unconfirmed") {
 		// A failed refresh left them unconfirmed, so the sender's retry asks for another.
 		requestProjectSpaceRefresh(db);
-		throw new Error("project_space_records_unconfirmed");
+		throw new Error(PROJECT_SPACE_UNCONFIRMED_ERROR);
 	}
 	if (refusal !== "unrecorded" || !rules) return false;
 	settleArrivalRefusal(db, rules, op.op_id);
