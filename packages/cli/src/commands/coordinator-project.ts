@@ -1,11 +1,12 @@
 /**
  * `codemem coordinator project`: list, set and delete the coordinator records that file each
  * Project into a Space (ADR 0009). Set and delete show the access preview, ask for confirmation,
- * then write at the revision the preview read. Review lists the Projects whose memories are split
- * across Spaces (Decision 8); set resolves each one.
+ * then write for the revision and recipients the preview showed. Review lists the Projects whose
+ * memories are split across Spaces (Decision 8); set resolves each one.
  */
 import * as p from "@clack/prompts";
 import {
+	applyConfirmedProjectRecord,
 	coordinatorListProjectSpacesAction,
 	listProjectSplitReviewItems,
 	MemoryStore,
@@ -22,7 +23,6 @@ import {
 	readCodememConfigFileAtPath,
 	readCoordinatorSyncConfig,
 	resolveDbPath,
-	writeProjectRecord,
 } from "@codemem/core";
 import { Command } from "commander";
 import { helpStyle } from "../help-style.js";
@@ -90,14 +90,13 @@ function errorFailure(options: Options, error: unknown, scopeId?: string | null)
 	}
 }
 
-async function previewWithStore(
+async function withStore<T>(
 	options: Options,
-	target: ProjectRecordAdminTarget,
-	proposal: ProjectRecordProposal,
-): Promise<ProjectRecordPreview> {
+	read: (db: MemoryStore["db"]) => Promise<T>,
+): Promise<T> {
 	const store = new MemoryStore(resolveDbPath(resolveDbOpt(options)));
 	try {
-		return await previewProjectRecord(store.db, target, proposal);
+		return await read(store.db);
 	} finally {
 		store.close();
 	}
@@ -107,11 +106,15 @@ function canPrompt(options: Options): boolean {
 	return !options.json && Boolean(process.stdin.isTTY) && Boolean(process.stdout.isTTY);
 }
 
-/** Incomplete evidence waits for review: --yes does not apply it, only a confirmed prompt does. */
+/**
+ * Incomplete evidence waits for review: --yes does not apply it, only a confirmed prompt does.
+ * Nothing applies a change whose recipients the evidence doesn't settle.
+ */
 async function confirmChange(
 	options: Options,
 	preview: ProjectRecordPreview,
 ): Promise<ChangeResult | null> {
+	if (!preview.recipients_verified) return "recipients_unverified";
 	if (preview.needs_review && !canPrompt(options)) return "needs_review";
 	if (options.yes && !preview.needs_review) return null;
 	if (!canPrompt(options)) return "not_confirmed";
@@ -129,12 +132,25 @@ const RESULT_TEXT: Record<ChangeResult, string> = {
 		"The record changed after this preview. Nothing was written. Run the command again to see the new preview.",
 	older_clients:
 		"The coordinator is holding this change until the older devices update or leave the Space. Nothing was written.",
+	recipients_changed:
+		"The record, or the devices or people who receive this Project, changed after this preview. Nothing was written. Run the command again to see the new preview.",
+	recipients_unverified:
+		"Can't confirm which devices would receive this Project. Nothing was written. Fix the evidence listed in the preview, then run the command again.",
+	coordinator_outdated:
+		"This coordinator can't check the reviewed devices when it writes the record. Nothing was written. Upgrade the coordinator, then run the command again.",
 	not_confirmed: "Nothing changed. Rerun with --yes to apply this preview.",
 	needs_review:
 		"The evidence is incomplete. Review it and confirm in a terminal; --yes does not apply it. Nothing changed.",
 };
 
-const FAILED: ReadonlySet<ChangeResult> = new Set(["conflict", "older_clients", "needs_review"]);
+const FAILED: ReadonlySet<ChangeResult> = new Set([
+	"conflict",
+	"older_clients",
+	"needs_review",
+	"recipients_changed",
+	"recipients_unverified",
+	"coordinator_outdated",
+]);
 
 function report(options: Options, preview: ProjectRecordPreview, result: ChangeResult): void {
 	if (FAILED.has(result)) process.exitCode = 1;
@@ -150,12 +166,21 @@ function report(options: Options, preview: ProjectRecordPreview, result: ChangeR
 async function changeRecord(proposal: ProjectRecordProposal, options: Options): Promise<void> {
 	try {
 		const target = adminTarget(options);
-		const preview = await previewWithStore(options, target, proposal);
+		const preview = await withStore(options, (db) => previewProjectRecord(db, target, proposal));
 		if (!options.json) console.log(projectRecordPreviewLines(preview).join("\n"));
 		if (preview.unchanged) return report(options, preview, "unchanged");
 		const held = await confirmChange(options, preview);
 		if (held) return report(options, preview, held);
-		report(options, preview, await writeProjectRecord(target, preview));
+		const confirmed = {
+			proposal,
+			expectedRevision: preview.current?.revision ?? null,
+			sourceScopeIds: preview.source_scope_ids,
+			reviewDigest: preview.review_digest,
+		};
+		const result = await withStore(options, (db) =>
+			applyConfirmedProjectRecord(db, target, confirmed),
+		);
+		report(options, preview, result);
 	} catch (error) {
 		errorFailure(options, error, proposal.scopeId);
 	}

@@ -10,7 +10,7 @@ import { createCoordinatorApp } from "./coordinator-api.js";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { PROJECT_SPACE_RECORDS_FEATURE } from "./coordinator-project-space-store.js";
 import { toJson } from "./db.js";
-import { previewProjectRecord, writeProjectRecord } from "./project-record-admin.js";
+import { applyConfirmedProjectRecord, previewProjectRecord } from "./project-record-admin.js";
 import { refreshProjectSpaceCache } from "./project-space-cache.js";
 import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
 import { applyProjectSpaceRefiles } from "./project-space-refile.js";
@@ -148,13 +148,17 @@ describe("a first record for a Project whose memories sit in another Space", () 
 		const author = await deviceWithMemory("dev-author", "dev-author");
 		const member = await deviceWithMemory("dev-member", "dev-author");
 
-		const preview = await previewProjectRecord(adminDb, admin, {
-			projectName: "garden",
-			scopeId: SPACE_B,
-			approvedRemotes: [],
-		});
+		const proposal = { projectName: "garden", scopeId: SPACE_B, approvedRemotes: [] };
+		const preview = await previewProjectRecord(adminDb, admin, proposal);
 		expect(preview.source_scope_ids).toEqual([SPACE_A]);
-		expect(await writeProjectRecord(admin, preview)).toBe("recorded");
+		expect(
+			await applyConfirmedProjectRecord(adminDb, admin, {
+				proposal,
+				expectedRevision: null,
+				sourceScopeIds: preview.source_scope_ids,
+				reviewDigest: preview.review_digest,
+			}),
+		).toBe("recorded");
 
 		expect(await readRecords(author, "dev-author")).toMatchObject({ status: "refreshed" });
 		expect(applyProjectSpaceRefiles(author)).toHaveLength(1);

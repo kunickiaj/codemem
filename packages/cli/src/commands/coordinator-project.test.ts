@@ -20,12 +20,7 @@ vi.mock("@clack/prompts", () => ({
 	log: mocks.log,
 }));
 
-import {
-	BetterSqliteCoordinatorStore,
-	createCoordinatorApp,
-	MemoryStore,
-	writeProjectRecordChange,
-} from "@codemem/core";
+import { BetterSqliteCoordinatorStore, createCoordinatorApp, MemoryStore } from "@codemem/core";
 import { readCoordinatorSyncConfig } from "../../../core/src/coordinator-sync-config.js";
 import { applyProjectSpaceRefiles } from "../../../core/src/project-space-refile.js";
 import { applyProjectSpaceRemovals } from "../../../core/src/project-space-send.js";
@@ -56,15 +51,18 @@ const setTty = (value: boolean) => {
 		Object.defineProperty(stream, "isTTY", { configurable: true, value });
 };
 
-async function enroll(deviceId: string, scopeIds: string[]): Promise<void> {
-	await store.enrollDevice(GROUP, { deviceId, fingerprint: deviceId, publicKey: deviceId });
-	await store.upsertPresence({
+const reportPresence = (deviceId: string) =>
+	store.upsertPresence({
 		groupId: GROUP,
 		deviceId,
 		addresses: [],
 		ttlS: 300,
 		capabilities: { sync_features: [PROJECT_SPACE_RECORDS_FEATURE] },
 	});
+
+async function enroll(deviceId: string, scopeIds: string[]): Promise<void> {
+	await store.enrollDevice(GROUP, { deviceId, fingerprint: deviceId, publicKey: deviceId });
+	await reportPresence(deviceId);
 	for (const scopeId of scopeIds)
 		await store.grantScopeMembership({
 			scopeId,
@@ -261,6 +259,117 @@ describe("codemem coordinator project", () => {
 
 		expect(mocks.log.error).toHaveBeenCalledWith("The coordinator has no Space space-z.");
 		expect(process.exitCode).toBe(1);
+	});
+});
+
+describe("confirming who the preview said would receive the Project", () => {
+	/** Replaces studio with visitor in space-b, so the Space keeps the same number of members. */
+	async function swapStudioForVisitor(): Promise<void> {
+		await store.revokeScopeMembership({
+			scopeId: "space-b",
+			deviceId: "studio",
+			effectId: "revoke:space-b:studio",
+		});
+		await enroll("visitor", ["space-b"]);
+	}
+
+	it("writes nothing when another device takes a reviewed one's place at the prompt", async () => {
+		setTty(true);
+		mocks.confirm.mockImplementationOnce(async () => {
+			await swapStudioForVisitor();
+			return true;
+		});
+
+		await run("set", "garden", "space-b");
+
+		expect(printed()).toContain("- studio: 1 memory");
+		expect(mocks.log.warn).toHaveBeenCalledWith(
+			expect.stringContaining("changed after this preview. Nothing was written."),
+		);
+		expect(process.exitCode).toBe(1);
+		expect(await records()).toEqual([]);
+
+		// The next run previews the new device, and only a new confirmation writes.
+		mocks.confirm.mockResolvedValueOnce(true);
+		await run("set", "garden", "space-b");
+		expect(printed()).toContain("- visitor: 1 memory");
+		expect(await records()).toMatchObject([{ scope_id: "space-b", revision: 1 }]);
+	});
+
+	it("never asks to confirm recipients it can't verify, but still deletes the record", async () => {
+		await run("set", "garden", "space-b", "--yes", "--json");
+		// studio's enrollment is gone. Its membership and last presence stayed behind.
+		await store.removeDevice(GROUP, "studio");
+		await reportPresence("studio");
+		store.db
+			.prepare(
+				"UPDATE coordinator_scope_memberships SET status = 'active' WHERE device_id = 'studio'",
+			)
+			.run();
+		setTty(true);
+		mocks.confirm.mockResolvedValue(true);
+
+		await run("set", "garden", "space-a");
+
+		expect(mocks.confirm).not.toHaveBeenCalled();
+		expect(printed()).toContain(
+			"Can't confirm which devices would receive this Project: device_not_listed:studio",
+		);
+		expect(process.exitCode).toBe(1);
+		expect(await records()).toMatchObject([{ scope_id: "space-b", revision: 1 }]);
+
+		await run("delete", "garden");
+		expect(mocks.confirm).toHaveBeenCalledTimes(1);
+		expect(await records()).toEqual([]);
+	});
+});
+
+describe("deleting a record once the prompt is confirmed", () => {
+	/** Confirms the prompt after `meanwhile`, with every later read from the coordinator failing. */
+	function confirmOffline(meanwhile: () => Promise<unknown> = async () => {}): void {
+		setTty(true);
+		mocks.confirm.mockImplementationOnce(async () => {
+			await meanwhile();
+			const send = globalThis.fetch;
+			vi.stubGlobal("fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+				if (init?.method !== "POST") throw new Error("offline");
+				return send(input, init);
+			});
+			return true;
+		});
+	}
+
+	it("needs no other read from the coordinator, and notifies the previewed Spaces", async () => {
+		await recordedElsewhere();
+		confirmOffline();
+
+		await run("delete", "garden");
+
+		expect(mocks.log.success).toHaveBeenCalled();
+		expect(await records()).toEqual([]);
+		expect(writes().at(-1)?.body).toMatchObject({
+			scope_id: null,
+			expected_revision: 1,
+			source_scope_ids: ["space-a"],
+		});
+	});
+
+	it("still refuses a record another admin changed at the prompt", async () => {
+		await run("set", "garden", "space-b", "--yes", "--json");
+		confirmOffline(() =>
+			store.setProjectSpace({
+				groupId: GROUP,
+				projectName: "garden",
+				scopeId: "space-a",
+				approvedRemotes: [],
+				effectId: "other-admin",
+			}),
+		);
+
+		await run("delete", "garden");
+
+		expect(process.exitCode).toBe(1);
+		expect(await records()).toMatchObject([{ scope_id: "space-a", revision: 2 }]);
 	});
 });
 
@@ -496,18 +605,15 @@ describe("a copy in a Space no record change names", () => {
 		const peerPath = peerCopy("laptop", "space-a");
 
 		// Another admin device, which holds no memories in space-a, rewrites B and names no source.
-		expect(
-			await writeProjectRecordChange(
-				{ remoteUrl: ORIGIN, adminSecret: SECRET, groupId: GROUP },
-				{
-					projectName: "garden",
-					scopeId: "space-b",
-					approvedRemotes: [],
-					expectedRevision: 1,
-					sourceScopeIds: [],
-				},
-			),
-		).toBe("recorded");
+		await store.setProjectSpace({
+			groupId: GROUP,
+			projectName: "garden",
+			scopeId: "space-b",
+			approvedRemotes: [],
+			effectId: "rewrite",
+			expectedRevision: 1,
+			sourceScopeIds: [],
+		});
 		// The author reads only B's change, so its memory stays in A, where laptop still has it.
 		expect(await syncDevice(dbPath, ["space-a", "space-b"])).toEqual(["space-a"]);
 		expect(await syncDevice(peerPath, ["space-a"])).toEqual(["space-a"]);

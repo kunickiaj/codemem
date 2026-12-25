@@ -60,8 +60,12 @@ function holdLines(preview: ProjectRecordPreview): string[] {
 				(device) => `- ${device.name ?? device.device_id} in ${device.scope_id}`,
 			),
 		);
-	if (preview.unknown.length)
-		lines.push(`Incomplete evidence, review before confirming: ${preview.unknown.join(", ")}`);
+	if (preview.unknown.length) {
+		const heading = preview.recipients_verified
+			? "Incomplete evidence, review before confirming"
+			: "Can't confirm which devices would receive this Project";
+		lines.push(`${heading}: ${preview.unknown.join(", ")}`);
+	}
 	return lines;
 }
 

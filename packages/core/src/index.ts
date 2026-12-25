@@ -1225,14 +1225,14 @@ export {
 } from "./project-invite-identity.js";
 export { normalizeProjectLabel } from "./project-label.js";
 export {
+	applyConfirmedProjectRecord,
+	type ConfirmedProjectRecordChange,
 	type ProjectRecordAdminTarget,
-	type ProjectRecordChange,
 	type ProjectRecordWriteResult,
 	previewProjectRecord,
 	projectRecordRemoteForm,
+	type ReviewableProjectRecordPreview,
 	readProjectRecordEvidence,
-	writeProjectRecord,
-	writeProjectRecordChange,
 } from "./project-record-admin.js";
 export {
 	type ProjectRecordEvidence,

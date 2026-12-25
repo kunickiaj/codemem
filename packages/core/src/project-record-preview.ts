@@ -53,6 +53,8 @@ export interface ProjectRecordEvidence {
 	/** This device's sync id, or null when it has none and cannot tell its own memories. */
 	localDeviceId: string | null;
 	records: CoordinatorProjectSpaceRecord[];
+	/** The revision of the Project's last change, a deletion included, or null when it has none. */
+	lastChange: number | null;
 	scopes: CoordinatorScope[];
 	/**
 	 * Memberships of the Spaces the change touches: the old and new Spaces, and the coordinator
@@ -105,6 +107,11 @@ export interface ProjectRecordPreview {
 	/** Why the evidence is incomplete. Any entry holds the change for review. */
 	unknown: string[];
 	needs_review: boolean;
+	/**
+	 * Whether the coordinator's evidence says who receives the Project. When false the change is
+	 * refused, even once confirmed. Deleting a record only withdraws access, so it is always true.
+	 */
+	recipients_verified: boolean;
 }
 
 interface ProjectMemoryRow extends MemoryReachColumns {
@@ -289,7 +296,11 @@ interface ModelContext {
 	members: Map<string, Set<string> | null>;
 }
 
-function currentMembers(evidence: ProjectRecordEvidence, scopeId: string | null): Set<string> {
+/** The current members of an active Space, read from the evidence's memberships. */
+export function currentMembers(
+	evidence: ProjectRecordEvidence,
+	scopeId: string | null,
+): Set<string> {
 	const scope = evidence.scopes.find((item) => item.scope_id === scopeId);
 	if (scope?.status !== "active") return new Set();
 	return new Set(
@@ -520,10 +531,12 @@ function uncountedSpaces(ctx: ModelContext, rows: readonly ProjectMemoryRow[]): 
 const nameOf = (ctx: ModelContext, deviceId: string) =>
 	clean(ctx.devices.get(deviceId)?.display_name) ?? null;
 
-function identityOf(ctx: ModelContext, deviceId: string): string | null {
-	const device = ctx.devices.get(deviceId);
+/** The person the coordinator lists for a device: its enrollment's, else its ownership binding's. */
+export function personOf(device: CoordinatorEnrollment | undefined): string | null {
 	return device?.identity_id ?? device?.ownership_identity_id ?? null;
 }
+
+const identityOf = (ctx: ModelContext, deviceId: string) => personOf(ctx.devices.get(deviceId));
 
 /** What the preview cannot see. Each entry holds the change for review. */
 function unknownEvidence(ctx: PreviewContext): string[] {
@@ -540,6 +553,15 @@ function unknownEvidence(ctx: PreviewContext): string[] {
 	if (ctx.memories.some((memory) => memory.filingUnknown)) unknown.push(FILING_EVIDENCE_MISSING);
 	return unknown;
 }
+
+/**
+ * Evidence without which the preview can't say who receives the Project: a Space whose members
+ * could not be read, or a member the coordinator does not list as a device. Every other unknown
+ * leaves only a count or a move open, and the preview still lists each device that may start or
+ * stop receiving.
+ */
+const recipientUnknown = (reason: string) =>
+	reason.startsWith("memberships_unreadable:") || reason.startsWith("device_not_listed:");
 
 const changes = (delta: Delta) => delta.count > 0 || delta.unknown;
 
@@ -624,13 +646,17 @@ function tallyAuthors(authors: ProjectRecordPreview["authors"], status: AuthorSt
 	};
 }
 
-/** Members of a notified Space whose client does not report reading records (Decision 7). */
+/**
+ * Members of a notified Space whose client does not report reading records (Decision 7). A member
+ * the coordinator does not list as a device is unknown, not older: its presence isn't in the
+ * listing. The coordinator still holds the change if that presence is an older client's.
+ */
 function olderClients(ctx: PreviewContext): ProjectRecordPreview["older_clients"] {
 	const notified = [ctx.oldScopeId, ctx.proposal.scopeId, ...ctx.sourceScopeIds];
 	const scopeIds = [...new Set(notified)].filter((scopeId): scopeId is string => scopeId !== null);
 	return scopeIds.flatMap((scopeId) =>
 		[...currentMembers(ctx.evidence, scopeId)]
-			.filter((deviceId) => !supportsRecords(ctx.devices.get(deviceId)))
+			.filter((id) => ctx.devices.has(id) && !supportsRecords(ctx.devices.get(id)))
 			.sort()
 			.map((deviceId) => ({ device_id: deviceId, name: nameOf(ctx, deviceId), scope_id: scopeId })),
 	);
@@ -719,6 +745,7 @@ export function previewProjectRecordChange(
 		older_clients: olderClients(ctx),
 		unknown,
 		needs_review: unknown.length > 0,
+		recipients_verified: proposal.scopeId === null || !unknown.some(recipientUnknown),
 	};
 }
 

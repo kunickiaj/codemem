@@ -157,6 +157,7 @@ function evidence(overrides: Partial<ProjectRecordEvidence> = {}): ProjectRecord
 				updated_at: NOW,
 			},
 		],
+		lastChange: 3,
 		scopes: [scope("space-a"), scope("space-b")],
 		memberships: [
 			...[ADMIN, "laptop", "tablet", "phone"].map((id) => member("space-a", id)),
@@ -773,4 +774,38 @@ describe("copies whose origin names no device", () => {
 		);
 		expect(preview.authors).toEqual([]);
 	});
+});
+
+describe("whether the evidence says who receives the Project", () => {
+	it("does not call a member the listing leaves out an older client", () => {
+		const devices = evidence().devices.filter((d) => d.device_id !== "studio");
+
+		const preview = previewProjectRecordChange(db, move, evidence({ devices }));
+
+		// legacy is listed, and its last presence lacks the record feature.
+		expect(preview.older_clients.map((d) => d.device_id)).toEqual(["legacy"]);
+	});
+
+	const unlisted = () =>
+		evidence({ devices: evidence().devices.filter((device) => device.device_id !== "studio") });
+
+	it.each([
+		["every member is listed", evidence, true],
+		["only this device's own sync id is missing", () => evidence({ localDeviceId: null }), true],
+		["a Space's members could not be read", unreadableSource, false],
+		["the coordinator does not list a member", unlisted, false],
+	])("when %s", (_label, read, verified) => {
+		storeGarden();
+
+		expect(previewProjectRecordChange(db, move, read()).recipients_verified).toBe(verified);
+		// Deleting the record only withdraws access, so nothing holds it back.
+		const stop = { ...move, scopeId: null };
+		expect(previewProjectRecordChange(db, stop, read()).recipients_verified).toBe(true);
+	});
+
+	/** No record yet, and the memories sit in A, whose memberships failed to read. */
+	function unreadableSource() {
+		const memberships = evidence().memberships.filter((item) => item.scope_id !== "space-a");
+		return evidence({ records: [], memberships, unreadableScopeIds: ["space-a"] });
+	}
 });

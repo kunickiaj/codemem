@@ -1,13 +1,15 @@
-/* ADR 0009 Decision 2: the admin previews a record change and writes it at the revision it read. */
+/* ADR 0009 Decision 2: the admin previews a record change and writes it for the revision and
+ * recipients the preview showed. */
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BetterSqliteCoordinatorStore } from "./better-sqlite-coordinator-store.js";
 import { createCoordinatorApp } from "./coordinator-api.js";
 import { PROJECT_SPACE_RECORDS_FEATURE } from "./coordinator-project-space-store.js";
 import {
+	applyConfirmedProjectRecord,
 	previewProjectRecord,
 	projectRecordRemoteForm,
-	writeProjectRecord,
+	type ReviewableProjectRecordPreview,
 } from "./project-record-admin.js";
 import { initTestSchema } from "./test-utils.js";
 
@@ -72,6 +74,15 @@ const garden = (scopeId: string | null) => ({
 	approvedRemotes: [],
 });
 
+/** Confirms a preview of garden, as the Viewer and CLI do. */
+const confirm = (preview: ReviewableProjectRecordPreview) =>
+	applyConfirmedProjectRecord(db, target, {
+		proposal: garden(preview.proposed.scope_id),
+		expectedRevision: preview.current?.revision ?? null,
+		sourceScopeIds: preview.source_scope_ids,
+		reviewDigest: preview.review_digest,
+	});
+
 describe("changing a Project's record as an admin", () => {
 	it("previews from the coordinator's members and records the change", async () => {
 		const session = db
@@ -89,7 +100,7 @@ describe("changing a Project's record as an admin", () => {
 			["studio", "gains", 1],
 		]);
 
-		expect(await writeProjectRecord(target, preview)).toBe("recorded");
+		expect(await confirm(preview)).toBe("recorded");
 		// The admin's refile files its memory into B.
 		db.prepare("UPDATE memory_items SET scope_id = 'space-b'").run();
 		const moved = await previewProjectRecord(db, target, garden("space-a"));
@@ -99,17 +110,27 @@ describe("changing a Project's record as an admin", () => {
 
 	it("reports a record changed since the preview as a conflict", async () => {
 		const preview = await previewProjectRecord(db, target, garden("space-b"));
-		await writeProjectRecord(target, await previewProjectRecord(db, target, garden("space-a")));
+		await confirm(await previewProjectRecord(db, target, garden("space-a")));
 
-		expect(await writeProjectRecord(target, preview)).toBe("conflict");
+		expect(await confirm(preview)).toBe("conflict");
 	});
 
 	it("deletes a record", async () => {
-		await writeProjectRecord(target, await previewProjectRecord(db, target, garden("space-b")));
+		await confirm(await previewProjectRecord(db, target, garden("space-b")));
 
 		const preview = await previewProjectRecord(db, target, garden(null));
-		expect(await writeProjectRecord(target, preview)).toBe("recorded");
+		expect(await confirm(preview)).toBe("recorded");
 		expect((await previewProjectRecord(db, target, garden(null))).current).toBeNull();
+	});
+
+	it("does not delete from a preview that another process made", async () => {
+		await confirm(await previewProjectRecord(db, target, garden("space-b")));
+		vi.resetModules();
+		const otherProcess = await import("./project-record-admin.js");
+		const preview = await otherProcess.previewProjectRecord(db, target, garden(null));
+
+		expect(await confirm(preview)).toBe("conflict");
+		expect(await store.listProjectSpaces(GROUP)).toHaveLength(1);
 	});
 
 	it("names older clients and reports the coordinator holding the change", async () => {
@@ -117,7 +138,7 @@ describe("changing a Project's record as an admin", () => {
 
 		const preview = await previewProjectRecord(db, target, garden("space-b"));
 		expect(preview.older_clients.map((d) => d.device_id)).toEqual(["legacy"]);
-		expect(await writeProjectRecord(target, preview)).toBe("older_clients");
+		expect(await confirm(preview)).toBe("older_clients");
 	});
 
 	it("refuses a Space the coordinator does not have", async () => {
@@ -182,7 +203,7 @@ describe("writing a first record of memories already in a Space", () => {
 
 		const preview = await previewProjectRecord(db, target, garden("space-b"));
 		expect(preview.source_scope_ids).toEqual(["space-a"]);
-		expect(await writeProjectRecord(target, preview)).toBe("recorded");
+		expect(await confirm(preview)).toBe("recorded");
 
 		expect(
 			await store.listProjectSpaceChanges({ groupId: GROUP, scopeIds: ["space-a"] }),

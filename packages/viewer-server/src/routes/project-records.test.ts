@@ -26,15 +26,18 @@ const ADMIN = {
 let coordinator: BetterSqliteCoordinatorStore;
 let store: MemoryStore;
 
-async function enroll(deviceId: string, features: string[], scopeIds: string[]): Promise<void> {
-	await coordinator.enrollDevice(GROUP, { deviceId, fingerprint: deviceId, publicKey: deviceId });
-	await coordinator.upsertPresence({
+const reportPresence = (deviceId: string, features: string[]) =>
+	coordinator.upsertPresence({
 		groupId: GROUP,
 		deviceId,
 		addresses: [],
 		ttlS: 300,
 		capabilities: { sync_features: features },
 	});
+
+async function enroll(deviceId: string, features: string[], scopeIds: string[]): Promise<void> {
+	await coordinator.enrollDevice(GROUP, { deviceId, fingerprint: deviceId, publicKey: deviceId });
+	await reportPresence(deviceId, features);
 	for (const scopeId of scopeIds)
 		await coordinator.grantScopeMembership({
 			scopeId,
@@ -103,6 +106,27 @@ const garden = (scopeId: string | null, extra: Record<string, unknown> = {}) => 
 	...extra,
 });
 
+/** Previews a change and returns the preview with the body that confirms it, as the Viewer sends. */
+async function reviewedChange(change: ReturnType<typeof garden>) {
+	const { preview } = await json(await request("/preview", change));
+	const current = preview?.current as { revision: number } | null | undefined;
+	const proposed = preview?.proposed as { scope_id: string | null; approved_remotes: string[] };
+	return {
+		preview,
+		body: {
+			project_name: change.project_name,
+			...proposed,
+			expected_revision: current?.revision ?? null,
+			source_scope_ids: preview?.source_scope_ids,
+			review_digest: preview?.review_digest,
+		},
+	};
+}
+
+/** Previews a change and confirms that preview at once. */
+const confirmChange = async (change: ReturnType<typeof garden>) =>
+	request("/apply", (await reviewedChange(change)).body);
+
 describe("Project record routes", () => {
 	it("lists the group's records and active Spaces", async () => {
 		await coordinator.setProjectSpace({
@@ -150,7 +174,11 @@ describe("Project record routes", () => {
 
 		const applied = await request(
 			"/apply",
-			garden("space-b", { approved_remotes: ["example.com/team/garden"], expected_revision: null }),
+			garden("space-b", {
+				approved_remotes: ["example.com/team/garden"],
+				expected_revision: null,
+				review_digest: body.preview?.review_digest,
+			}),
 		);
 
 		expect(applied.status).toBe(200);
@@ -161,9 +189,10 @@ describe("Project record routes", () => {
 	});
 
 	it("refuses a record that changed since the preview", async () => {
-		await request("/apply", garden("space-a", { expected_revision: null }));
+		const reviewed = await reviewedChange(garden("space-b"));
+		await confirmChange(garden("space-a"));
 
-		const response = await request("/apply", garden("space-b", { expected_revision: null }));
+		const response = await request("/apply", reviewed.body);
 
 		expect(response.status).toBe(409);
 		expect(await response.json()).toEqual({ error: "project_record_conflict" });
@@ -173,20 +202,20 @@ describe("Project record routes", () => {
 	it("names older clients in the preview and reports the coordinator holding the change", async () => {
 		await enroll("legacy", [], ["space-b"]);
 
-		const preview = await json(await request("/preview", garden("space-b")));
-		expect(preview.preview?.older_clients).toEqual([
+		const reviewed = await reviewedChange(garden("space-b"));
+		expect(reviewed.preview?.older_clients).toEqual([
 			{ device_id: "legacy", name: null, scope_id: "space-b" },
 		]);
 
-		const response = await request("/apply", garden("space-b", { expected_revision: null }));
+		const response = await request("/apply", reviewed.body);
 		expect(response.status).toBe(409);
 		expect(await response.json()).toEqual({ error: "older_clients" });
 	});
 
 	it("deletes a record", async () => {
-		await request("/apply", garden("space-a", { expected_revision: null }));
+		await confirmChange(garden("space-a"));
 
-		const response = await request("/apply", garden(null, { expected_revision: 1 }));
+		const response = await confirmChange(garden(null));
 
 		expect(await response.json()).toEqual({ result: "recorded" });
 		expect(await coordinator.listProjectSpaces(GROUP)).toEqual([]);
@@ -224,6 +253,11 @@ describe("Project record routes", () => {
 		expect(remote.status).toBe(400);
 		expect(await remote.json()).toEqual({ error: "invalid_remote" });
 
+		const tooMany = Array.from({ length: 51 }, (_, index) => `example.com/team/garden-${index}`);
+		const over = await request("/preview", garden("space-b", { approved_remotes: tooMany }));
+		expect(over.status).toBe(400);
+		expect(await over.json()).toEqual({ error: "invalid_remote" });
+
 		const space = await request("/preview", garden("space-z"));
 		expect(space.status).toBe(404);
 		expect(await space.json()).toEqual({ error: "space_not_found" });
@@ -239,7 +273,7 @@ describe("Project record route inputs and coordinator answers", () => {
 			approved_remotes: ["example.com:2222/team/garden"],
 		});
 
-		await request("/apply", garden("space-b", { ...remotes, expected_revision: null }));
+		await confirmChange(garden("space-b", remotes));
 
 		expect(await coordinator.listProjectSpaces(GROUP)).toMatchObject([
 			{ approved_remotes: ["example.com:2222/team/garden"] },
@@ -247,7 +281,10 @@ describe("Project record route inputs and coordinator answers", () => {
 	});
 
 	it("answers space_not_found when the coordinator no longer has the Space", async () => {
-		const response = await request("/apply", garden("space-z", { expected_revision: null }));
+		const response = await request(
+			"/apply",
+			garden("space-z", { expected_revision: null, review_digest: "0".repeat(64) }),
+		);
 
 		expect(response.status).toBe(404);
 		expect(await response.json()).toEqual({ error: "space_not_found" });
@@ -323,6 +360,8 @@ describe("listing Project records without the coordinator's admin answer", () =>
 describe("incomplete preview evidence", () => {
 	it("lists devices the coordinator does not list as not counted", async () => {
 		await enroll("ghost", [RECORDS_FEATURE], ["space-b"]);
+		// The member is in the Space the Project leaves, so no other list names it.
+		await confirmChange(garden("space-b"));
 		// The device listing leaves the member out, as a listing cut short would.
 		const fetch = globalThis.fetch;
 		vi.stubGlobal("fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
@@ -333,9 +372,6 @@ describe("incomplete preview evidence", () => {
 			const items = payload.items.filter((item) => item.device_id !== "ghost");
 			return Response.json({ ...payload, items });
 		});
-
-		// The member is in the Space the Project leaves, so no other list names it.
-		await request("/apply", garden("space-b", { expected_revision: null }));
 
 		const body = await json(await request("/preview", garden("space-a")));
 
@@ -431,10 +467,9 @@ describe("applying a Project record for memories already in a Space", () => {
 			)
 			.run(session);
 
-		const response = await request(
-			"/apply",
-			garden("space-b", { expected_revision: null, source_scope_ids: ["space-b"] }),
-		);
+		const { body } = await reviewedChange(garden("space-b"));
+
+		const response = await request("/apply", { ...body, source_scope_ids: ["space-b"] });
 
 		expect(await response.json()).toEqual({ result: "recorded" });
 		expect(
@@ -501,6 +536,335 @@ it("reads file-backed splits off the Viewer connection and honors cancellation",
 		store.close();
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+/** One memory of garden on this device, which a record for a Space would send to its members. */
+function storeGardenMemory(): void {
+	const session = store.db
+		.prepare(
+			`INSERT INTO sessions(started_at, project, metadata_json)
+			 VALUES ('now', 'garden', '{"project_name_source":"chosen"}')`,
+		)
+		.run().lastInsertRowid;
+	store.db
+		.prepare(
+			`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at, rev,
+				active, visibility, scope_id, origin_device_id, project, metadata_json)
+			 VALUES (?, 'discovery', 't', 'b', 'now', 'now', 1, 1, 'shared', 'local-default', 'admin',
+				'garden', '{}')`,
+		)
+		.run(session);
+}
+
+/** Leaves the membership and last presence of a device the coordinator no longer lists. */
+async function removeEnrollment(deviceId: string): Promise<void> {
+	await coordinator.removeDevice(GROUP, deviceId);
+	coordinator.db
+		.prepare("UPDATE coordinator_scope_memberships SET status = 'active' WHERE device_id = ?")
+		.run(deviceId);
+	await reportPresence(deviceId, [RECORDS_FEATURE]);
+}
+
+/** Replaces studio with visitor in space-b, so the Space keeps the same number of members. */
+async function swapStudioForVisitor(): Promise<void> {
+	await coordinator.revokeScopeMembership({
+		scopeId: "space-b",
+		deviceId: "studio",
+		effectId: "revoke:space-b:studio",
+	});
+	await enroll("visitor", [RECORDS_FEATURE], ["space-b"]);
+}
+
+/** Each device whose access the preview changes, with how many memories. */
+function accessRows(preview: Record<string, unknown> | undefined) {
+	const devices = (preview?.devices ?? []) as Array<Record<string, unknown>>;
+	return devices.map((device) => [device.device_id, device.access, device.memories]);
+}
+
+describe("confirming who the preview said would receive the Project", () => {
+	beforeEach(storeGardenMemory);
+
+	it("refuses when another device took the reviewed one's place, until it is previewed again", async () => {
+		const reviewed = await reviewedChange(garden("space-b"));
+		expect(accessRows(reviewed.preview)).toEqual([["studio", "gains", 1]]);
+		await swapStudioForVisitor();
+
+		const response = await request("/apply", reviewed.body);
+
+		expect(response.status).toBe(409);
+		expect(await response.json()).toEqual({ error: "project_record_recipients_changed" });
+		expect(await coordinator.listProjectSpaces(GROUP)).toEqual([]);
+
+		const again = await reviewedChange(garden("space-b"));
+		expect(accessRows(again.preview)).toEqual([["visitor", "gains", 1]]);
+		expect(await (await request("/apply", again.body)).json()).toEqual({ result: "recorded" });
+	});
+
+	it("refuses a device that joins between this server's own check and the coordinator's write", async () => {
+		const reviewed = await reviewedChange(garden("space-b"));
+		const send = globalThis.fetch;
+		vi.stubGlobal("fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+			if (init?.method === "POST") await swapStudioForVisitor();
+			return send(input, init);
+		});
+
+		const response = await request("/apply", reviewed.body);
+
+		expect(response.status).toBe(409);
+		expect(await response.json()).toEqual({ error: "project_record_recipients_changed" });
+		expect(await coordinator.listProjectSpaces(GROUP)).toEqual([]);
+	});
+
+	it.each([
+		["another Space", { scope_id: "space-a" }],
+		["another remote", { approved_remotes: ["example.com/team/garden"] }],
+		["another Project", { project_name: "orchard" }],
+	])("refuses a review of one change sent with %s", async (_label, change) => {
+		const reviewed = await reviewedChange(garden("space-b"));
+
+		const response = await request("/apply", { ...reviewed.body, ...change });
+
+		expect(response.status).toBe(409);
+		expect(await response.json()).toEqual({ error: "project_record_recipients_changed" });
+		expect(await coordinator.listProjectSpaces(GROUP)).toEqual([]);
+	});
+
+	it("requires the review the preview returned", async () => {
+		const response = await request("/apply", garden("space-b", { expected_revision: null }));
+
+		expect(response.status).toBe(400);
+		expect(await response.json()).toEqual({ error: "project_record_invalid" });
+		expect(await coordinator.listProjectSpaces(GROUP)).toEqual([]);
+	});
+});
+
+describe("a reviewed Project change the server accepts or can't verify", () => {
+	beforeEach(storeGardenMemory);
+
+	it("still applies after a new memory, a rename or a change to an unrelated Space", async () => {
+		const reviewed = await reviewedChange(garden("space-b"));
+		store.db
+			.prepare(
+				`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at, rev,
+					active, visibility, scope_id, origin_device_id, project, metadata_json)
+				 SELECT session_id, kind, 'second', body_text, created_at, updated_at, rev, active,
+					visibility, scope_id, origin_device_id, project, metadata_json FROM memory_items`,
+			)
+			.run();
+		await coordinator.renameDevice(GROUP, "studio", "Studio desk");
+		await enroll("visitor", [RECORDS_FEATURE], ["space-a"]);
+
+		const response = await request("/apply", reviewed.body);
+
+		expect(await response.json()).toEqual({ result: "recorded" });
+	});
+
+	it("stops sharing even when the Space's members changed or cannot all be verified", async () => {
+		await confirmChange(garden("space-b"));
+		const reviewed = await reviewedChange(garden(null));
+		await swapStudioForVisitor();
+		await removeEnrollment("visitor");
+
+		const response = await request("/apply", reviewed.body);
+
+		expect(await response.json()).toEqual({ result: "recorded" });
+		expect(await coordinator.listProjectSpaces(GROUP)).toEqual([]);
+	});
+
+	it("refuses while a member of the Space cannot be verified, and says so in the preview", async () => {
+		await removeEnrollment("studio");
+		const reviewed = await reviewedChange(garden("space-b"));
+		expect(reviewed.preview).toMatchObject({
+			unknown: ["device_not_listed:studio"],
+			recipients_verified: false,
+		});
+
+		const response = await request("/apply", reviewed.body);
+
+		expect(response.status).toBe(409);
+		expect(await response.json()).toEqual({ error: "project_record_recipients_unverified" });
+		expect(await coordinator.listProjectSpaces(GROUP)).toEqual([]);
+	});
+
+	it("refuses a coordinator that cannot check the reviewed recipients when it writes", async () => {
+		const reviewed = await reviewedChange(garden("space-b"));
+		const send = globalThis.fetch;
+		// An older coordinator has no route for a reviewed write.
+		vi.stubGlobal("fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) =>
+			String(input).endsWith("/project-spaces/reviewed")
+				? new Response("404 Not Found", { status: 404 })
+				: send(input, init),
+		);
+
+		const response = await request("/apply", reviewed.body);
+
+		expect(response.status).toBe(409);
+		expect(await response.json()).toEqual({ error: "coordinator_outdated" });
+		expect(await coordinator.listProjectSpaces(GROUP)).toEqual([]);
+	});
+});
+
+describe("a review of a Project whose record was written and deleted since", () => {
+	beforeEach(storeGardenMemory);
+
+	/** Another admin files a Project into space-a, then deletes the record. */
+	async function setAndDelete(projectName: string): Promise<void> {
+		for (const scopeId of ["space-a", null])
+			await coordinator.setProjectSpace({
+				groupId: GROUP,
+				projectName,
+				scopeId,
+				approvedRemotes: [],
+				effectId: `${projectName}:${scopeId}`,
+			});
+	}
+
+	it("is refused, until the change is previewed again", async () => {
+		const reviewed = await reviewedChange(garden("space-b"));
+		await setAndDelete("garden");
+
+		const response = await request("/apply", reviewed.body);
+
+		expect(response.status).toBe(409);
+		expect(await response.json()).toEqual({ error: "project_record_recipients_changed" });
+		expect(await coordinator.listProjectSpaces(GROUP)).toEqual([]);
+
+		expect(await (await confirmChange(garden("space-b"))).json()).toEqual({ result: "recorded" });
+		expect(await coordinator.listProjectSpaces(GROUP)).toMatchObject([{ revision: 3 }]);
+	});
+
+	it("is refused by the coordinator when that happens after this server's own check", async () => {
+		const reviewed = await reviewedChange(garden("space-b"));
+		const send = globalThis.fetch;
+		vi.stubGlobal("fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+			if (init?.method === "POST") await setAndDelete("garden");
+			return send(input, init);
+		});
+
+		const response = await request("/apply", reviewed.body);
+
+		expect(response.status).toBe(409);
+		expect(await response.json()).toEqual({ error: "project_record_conflict" });
+		expect(await coordinator.listProjectSpaces(GROUP)).toEqual([]);
+	});
+
+	it("still applies when only another Project's record was", async () => {
+		const reviewed = await reviewedChange(garden("space-b"));
+		await setAndDelete("orchard");
+
+		expect(await (await request("/apply", reviewed.body)).json()).toEqual({ result: "recorded" });
+	});
+});
+
+describe("stopping sharing once the preview is confirmed", () => {
+	beforeEach(storeGardenMemory);
+
+	/** Previews the deletion of garden's record in space-b while its memory sits in space-a. */
+	async function reviewedDeletion() {
+		await confirmChange(garden("space-b"));
+		store.db.prepare("UPDATE memory_items SET scope_id = 'space-a'").run();
+		return reviewedChange(garden(null));
+	}
+
+	/** Every read from the coordinator fails from now on. Writes still reach it. */
+	function failReads(): void {
+		const send = globalThis.fetch;
+		vi.stubGlobal("fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+			if (init?.method !== "POST") throw new Error("offline");
+			return send(input, init);
+		});
+	}
+
+	it("needs no other read from the coordinator, and notifies the previewed Spaces", async () => {
+		const reviewed = await reviewedDeletion();
+		expect(reviewed.body.source_scope_ids).toEqual(["space-a"]);
+		failReads();
+
+		const response = await request("/apply", reviewed.body);
+
+		expect(await response.json()).toEqual({ result: "recorded" });
+		expect(await coordinator.listProjectSpaces(GROUP)).toEqual([]);
+		expect(
+			await coordinator.listProjectSpaceChanges({ groupId: GROUP, scopeIds: ["space-a"] }),
+		).toMatchObject([{ from_scope_id: "space-b", source_scope_ids: ["space-a"] }]);
+	});
+
+	it("still refuses a record that changed since the preview", async () => {
+		const reviewed = await reviewedDeletion();
+		await confirmChange(garden("space-a"));
+		failReads();
+
+		const response = await request("/apply", reviewed.body);
+
+		expect(response.status).toBe(409);
+		expect(await response.json()).toEqual({ error: "project_record_conflict" });
+		expect(await coordinator.listProjectSpaces(GROUP)).toMatchObject([{ scope_id: "space-a" }]);
+	});
+
+	it.each([
+		["other source Spaces", { source_scope_ids: [] }],
+		["another Project", { project_name: "orchard" }],
+	])("refuses a deletion that names %s than the preview", async (_label, altered) => {
+		const reviewed = await reviewedDeletion();
+
+		const response = await request("/apply", { ...reviewed.body, ...altered });
+
+		expect(response.status).toBe(409);
+		expect(await response.json()).toEqual({ error: "project_record_conflict" });
+		expect(await coordinator.listProjectSpaces(GROUP)).toHaveLength(1);
+	});
+
+	it("refuses a deletion of a newer revision than the preview showed", async () => {
+		const reviewed = await reviewedDeletion();
+		await confirmChange(garden("space-a"));
+		const [record] = await coordinator.listProjectSpaces(GROUP);
+		const newer = { ...reviewed.body, expected_revision: record?.revision };
+
+		const response = await request("/apply", newer);
+
+		expect(response.status).toBe(409);
+		expect(await response.json()).toEqual({ error: "project_record_conflict" });
+		expect(await coordinator.listProjectSpaces(GROUP)).toEqual([record]);
+	});
+
+	it("does not take a review of another change as consent to stop sharing", async () => {
+		await confirmChange(garden("space-b"));
+		const reviewed = await reviewedChange(garden("space-a"));
+
+		const response = await request("/apply", { ...reviewed.body, scope_id: null });
+
+		expect(response.status).toBe(409);
+		expect(await coordinator.listProjectSpaces(GROUP)).toHaveLength(1);
+	});
+
+	it("asks for a new preview when a previewed source Space closed since", async () => {
+		const reviewed = await reviewedDeletion();
+		await coordinator.updateScope({ scopeId: "space-a", status: "inactive" });
+
+		const response = await request("/apply", reviewed.body);
+
+		expect(response.status).toBe(409);
+		expect(await response.json()).toEqual({ error: "project_record_conflict" });
+		expect(await (await confirmChange(garden(null))).json()).toEqual({ result: "recorded" });
+	});
+
+	it("still waits for a member whose last presence can't read records", async () => {
+		await confirmChange(garden("space-b"));
+		await removeEnrollment("studio");
+		await reportPresence("studio", []);
+		const reviewed = await reviewedChange(garden(null));
+		// The preview can't tell: the coordinator doesn't list the device.
+		expect(reviewed.preview).toMatchObject({
+			older_clients: [],
+			unknown: ["device_not_listed:studio"],
+		});
+
+		const response = await request("/apply", reviewed.body);
+
+		expect(response.status).toBe(409);
+		expect(await response.json()).toEqual({ error: "older_clients" });
+		expect(await coordinator.listProjectSpaces(GROUP)).toHaveLength(1);
+	});
 });
 
 describe("the split review list", () => {

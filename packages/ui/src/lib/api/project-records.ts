@@ -35,6 +35,8 @@ export interface ProjectRecordPreview {
 	project_name: string;
 	current: { scope_id: string; approved_remotes: string[]; revision: number } | null;
 	proposed: { scope_id: string | null; approved_remotes: string[] };
+	/** Other Spaces the change notifies, which the confirmation repeats. */
+	source_scope_ids: string[];
 	unchanged: boolean;
 	devices: Array<{
 		device_id: string;
@@ -53,6 +55,10 @@ export interface ProjectRecordPreview {
 	uncounted_devices: Array<{ device_id: string; name: string | null }>;
 	older_clients: Array<{ device_id: string; name: string | null; scope_id: string }>;
 	unknown: string[];
+	/** Whether the coordinator says who would receive the Project. When false it can't be applied. */
+	recipients_verified: boolean;
+	/** Names this change and its recipients. The server refuses it once either has changed. */
+	review_digest: string;
 }
 
 export interface ProjectRecordProposal {
@@ -121,7 +127,7 @@ export async function previewProjectRecord(
 		.preview;
 }
 
-/** Writes the previewed change at the revision the preview read. */
+/** Writes the previewed change for the revision and recipients the preview showed. */
 export async function applyProjectRecord(
 	preview: ProjectRecordPreview,
 ): Promise<"recorded" | "unchanged"> {
@@ -130,6 +136,8 @@ export async function applyProjectRecord(
 		scope_id: preview.proposed.scope_id,
 		approved_remotes: preview.proposed.approved_remotes,
 		expected_revision: preview.current?.revision ?? null,
+		source_scope_ids: preview.source_scope_ids,
+		review_digest: preview.review_digest,
 	};
 	return (await request<{ result: "recorded" | "unchanged" }>("/apply", body)).result;
 }
