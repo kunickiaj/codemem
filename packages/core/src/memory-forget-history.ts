@@ -2,10 +2,10 @@
  * that hid it. The row can't show that: a cleanup, half of a move to another Space and a deletion
  * can all leave the same row, and so can a snapshot or an import of any of them. */
 import type { Database } from "./db.js";
+import { clockDeviceIdFromMetadataJson } from "./memory-clock.js";
 import { memoryWrittenHere } from "./memory-copy-provenance.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./reserved-space-ids.js";
 import type * as schema from "./schema.js";
-import { clockDeviceIdFromMetadataJson } from "./sync-replication.js";
 
 /** The same text for every copy, so it can't reveal where the copy came from. */
 export class ForgetHistoryUncertainError extends Error {

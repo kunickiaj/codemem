@@ -30,6 +30,7 @@ import {
 	type LegacySourceReceiptPair,
 	requireLegacySourceReceipt,
 } from "./legacy-source-receipt.js";
+import { clockDeviceIdFromMetadataJson } from "./memory-clock.js";
 import {
 	copyRemovedHere,
 	endCopyRemovedHere,
@@ -91,7 +92,6 @@ import { type RequestJsonExecutor, requestJson } from "./sync-http-client.js";
 import { copiesInSyncScope, storedSyncVisibilityFields } from "./sync-memory-copies.js";
 import {
 	clearReplicationCursorLastApplied,
-	clockDeviceIdFromMetadataJson,
 	DEFAULT_SYNC_SCOPE_ID,
 	isNewerClock,
 	type LegacySourceInboundWindow,

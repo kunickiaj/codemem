@@ -35,6 +35,7 @@ import {
 	resolveOutboundLegacySourceReceipt,
 } from "./legacy-source-receipt.js";
 import { claimLocalOrigin, keepImportMarker } from "./local-origin-claim.js";
+import { clockDeviceIdFromMetadataJson } from "./memory-clock.js";
 import { chunkCopyLookups, copyScopeKey, duplicatedCopyKeys } from "./memory-copy-lookups.js";
 import {
 	copyRemovedHere,
@@ -50,6 +51,11 @@ import {
 	recordForeignMemoryRevision,
 	verifiedMemoryCreator,
 } from "./memory-creation-provenance.js";
+import {
+	ForgetHistoryUncertainError,
+	ForgetMemoryMovedError,
+	isDeletedCopy,
+} from "./memory-forget-history.js";
 import { type LocalCreationContext, localCreationSourceIds } from "./memory-local-capture.js";
 import {
 	allAreCreator,
@@ -789,11 +795,6 @@ function foreignRevisionMetadata(
 		{ ...object, clock_device_id: op.clock_device_id },
 		replaced?.metadata_json,
 	);
-}
-
-export function clockDeviceIdFromMetadataJson(raw: string | null): string {
-	const metadata = fromJson(raw);
-	return typeof metadata.clock_device_id === "string" ? metadata.clock_device_id : "";
 }
 
 // Op chunking
@@ -5965,6 +5966,119 @@ function editedSpaceCopyId(
 	return held && isKeptForLegacyReview(inReview, reviewAccess()) ? inSpace.id : null;
 }
 
+/** Deletes that a move sent, or that repeat a hidden row without showing what hid it. */
+const NOT_A_DELETION = /^(~scope-reassign:|(rescoped:)?backfill:)/;
+
+/**
+ * The live copy an author's edit or deletion changes when the memory's only other copy here is a
+ * forgotten one in another Space. The change names the live copy's Space, so it can't mean the
+ * forgotten one. Without this, neither copy would get it.
+ *
+ * Every condition has to hold: these are the memory's only two copies, both shared and written by
+ * the paired sender, who may write to the Space now. What this device stores shows that the other
+ * copy was forgotten. An edit keeps the live copy live, shared, and in its Space and Project.
+ * Null leaves the op to the usual rules.
+ */
+function liveCopyBesideForgottenId(
+	db: Database,
+	op: ReplicationOp,
+	options: ApplyReplicationOpsOptions,
+	localDeviceId: string,
+): number | null {
+	if (op.entity_type !== "memory_item") return null;
+	const scopeId = cleanText(op.scope_id);
+	if (!scopeId || isLocalOnlyScope(db, scopeId)) return null;
+	const pair = liveAndOtherCopy(db, op.entity_id, scopeId);
+	if (!pair) return null;
+	const { live, other } = pair;
+	const payload = parsePayload(op.payload_json);
+	const keepsPlace =
+		op.op_type === "upsert"
+			? payload !== null && editsInPlace(db, op, payload, live)
+			: deletesInPlace(op, payload, scopeId);
+	if (!keepsPlace) return null;
+	const versions = op.op_type === "upsert" && payload ? [payload, live, other] : [live, other];
+	const author = provenInboundAuthor(db, op, options);
+	if (!author || !agreeOnWriter(author, versions)) return null;
+	if (!wasForgotten(db, other, live.id, localDeviceId)) return null;
+	return senderMayWriteNow(db, author, scopeId, options) ? live.id : null;
+}
+
+/** A memory's only two copies, both shared: a live one in this Space, and one in another. */
+function liveAndOtherCopy(
+	db: Database,
+	importKey: string,
+	scopeId: string,
+): { live: ForgottenMemoryCopy; other: ForgottenMemoryCopy } | null {
+	const copies = db
+		.prepare(
+			`SELECT ${STALE_PEER_ROW_COLUMNS}, active, deleted_at, actor_id, metadata_json, rev, updated_at
+			FROM memory_items WHERE import_key = ?`,
+		)
+		.all(importKey) as ForgottenMemoryCopy[];
+	const live = copies.find((copy) => copy.scope_id === scopeId);
+	const other = copies.find((copy) => copy !== live);
+	if (copies.length !== 2 || !live || !other) return null;
+	if (!cleanText(other.scope_id) || other.scope_id === scopeId) return null;
+	if (!isLiveCopy(live) || ![live, other].every(storedSyncVisibilityAllowed)) return null;
+	return { live, other };
+}
+
+type ForgottenMemoryCopy = EditedMemoryCopy & Parameters<typeof isDeletedCopy>[1];
+
+/** Whether an update edits this live, shared copy where it is, in the same Project. */
+function editsInPlace(
+	db: Database,
+	op: ReplicationOp,
+	payload: Record<string, unknown>,
+	copy: EditedMemoryCopy,
+): boolean {
+	if (!editsLiveCopy(op, payload, copy) || !keepsStoredPerson(payload.actor_id, copy)) return false;
+	return payload.project == null || payload.project === storedMemoryProject(db, copy.id);
+}
+
+function deletesInPlace(
+	op: ReplicationOp,
+	payload: Record<string, unknown> | null,
+	scopeId: string,
+): boolean {
+	if (op.op_type !== "delete" || NOT_A_DELETION.test(op.op_id)) return false;
+	if (op.payload_json != null && !payload) return false;
+	return !payloadContradictsInboundScope(scopeId, payload);
+}
+
+/** Whether something stored here shows that a copy was forgotten, and not moved or cleaned up. */
+function wasForgotten(
+	db: Database,
+	copy: ForgottenMemoryCopy,
+	liveCopyId: number,
+	localDeviceId: string,
+): boolean {
+	if (copyRemovedHere(db, copy.id)) return false;
+	try {
+		return isDeletedCopy(db, copy, localDeviceId, [copy.id, liveCopyId]);
+	} catch (error) {
+		if (error instanceof ForgetMemoryMovedError || error instanceof ForgetHistoryUncertainError)
+			return false;
+		throw error;
+	}
+}
+
+/** Asked here too, because a push is checked before the apply and names no batch validation. */
+function senderMayWriteNow(
+	db: Database,
+	deviceId: string,
+	scopeId: string,
+	options: ApplyReplicationOpsOptions,
+): boolean {
+	const validation = options.inboundScopeValidation;
+	const binding = admittedSenderKey(db, deviceId, validation?.pinnedFingerprint);
+	if (!binding) return false;
+	const sender = { deviceId, binding };
+	if (validation) return !senderCannotWriteScope(db, sender, validation)(scopeId);
+	return inboundSenderScopeFailure(db, scopeId, sender) === null;
+}
+
 function isLiveCopy({ active, deleted_at }: CopyActivity): boolean {
 	return active === 1 && deleted_at === null;
 }
@@ -6096,7 +6210,7 @@ function skipOwnRetiredOrAppliedOp(
 			.get() !== undefined;
 	// Inside the op's savepoint, so a delete that then fails to apply records nothing.
 	if (!applied && op.op_type === "delete")
-		recordAuthorizedTombstone(db, op, { options, move, localDeviceId });
+		recordAuthorizedTombstone(db, op, { options, move, editedCopyId, localDeviceId });
 	return applied;
 }
 
@@ -6477,8 +6591,14 @@ function recordAuthorizedTombstone(
 	{
 		options,
 		move,
+		editedCopyId,
 		localDeviceId,
-	}: { options: ApplyReplicationOpsOptions; move: MoveArrivalPlan | null; localDeviceId: string },
+	}: {
+		options: ApplyReplicationOpsOptions;
+		move: MoveArrivalPlan | null;
+		editedCopyId: number | null;
+		localDeviceId: string;
+	},
 ): void {
 	if (op.entity_type !== "memory_item") return;
 	const author = cleanText(op.clock_device_id);
@@ -6488,11 +6608,13 @@ function recordAuthorizedTombstone(
 		options.inboundScopeValidation?.peerDeviceId ?? options.activityPeerDeviceId,
 	);
 	if (sender !== author) return;
-	const stored = move
-		? (db.prepare("SELECT origin_device_id FROM memory_items WHERE id = ?").get(move.copyId) as
-				| { origin_device_id: string | null }
-				| undefined)
-		: firstChangeableCopy(db, op.entity_id, { deviceId: author, localDeviceId });
+	const known = move ? move.copyId : editedCopyId;
+	const stored =
+		move || known !== null
+			? (db.prepare("SELECT origin_device_id FROM memory_items WHERE id = ?").get(known) as
+					| { origin_device_id: string | null }
+					| undefined)
+			: firstChangeableCopy(db, op.entity_id, { deviceId: author, localDeviceId });
 	const creator =
 		stored && (verifiedMemoryCreator(db, op.entity_id) ?? cleanText(stored.origin_device_id));
 	if (stored && creator !== author) return;
@@ -6954,7 +7076,10 @@ interface InboundTarget {
 	 * Space the peer may not write. A local apply has no sender.
 	 */
 	kept: readonly number[];
-	/** The one copy an edit changes beside the copy kept in the legacy review (editedSpaceCopyId). */
+	/**
+	 * The one copy the op changes beside a copy kept in the legacy review (editedSpaceCopyId) or a
+	 * forgotten one (liveCopyBesideForgottenId).
+	 */
 	editedCopyId: number | null;
 }
 
@@ -6971,7 +7096,10 @@ function inboundApplyTarget(
 	const target = {
 		move,
 		kept: move ? [] : untouchedCopyIds(db, op, options, localDeviceId),
-		editedCopyId: move ? null : editedSpaceCopyId(db, op, options, reviewAccess),
+		editedCopyId: move
+			? null
+			: (editedSpaceCopyId(db, op, options, reviewAccess) ??
+				liveCopyBesideForgottenId(db, op, options, localDeviceId)),
 	};
 	requireInboundWriteScope(op, target.move, options.requiredInboundWriteScope);
 	return target;

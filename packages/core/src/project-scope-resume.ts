@@ -13,14 +13,12 @@
  *   by another device is left alone, so no remote change is replayed. The fresh
  *   op carries the memory's current clock, so peers apply it idempotently.
  */
+
 import type { Database } from "./db.js";
 import { readCommittedAttachmentKeys } from "./legacy-source-history-store.js";
+import { clockDeviceIdFromMetadataJson } from "./memory-clock.js";
 import { resumeProjectScope } from "./project-scope-withdrawal.js";
-import {
-	clearReplicationCursorLastApplied,
-	clockDeviceIdFromMetadataJson,
-	recordReplicationOp,
-} from "./sync-replication.js";
+import { clearReplicationCursorLastApplied, recordReplicationOp } from "./sync-replication.js";
 
 export interface ResumeProjectScopeSyncResult {
 	resumed: boolean;
