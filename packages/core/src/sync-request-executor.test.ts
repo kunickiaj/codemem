@@ -7,7 +7,7 @@ import {
 	refreshTestScopeRows,
 } from "./scope-membership-cache-test-fixtures.js";
 import * as syncAuth from "./sync-auth.js";
-import { fetchAllSnapshotPages } from "./sync-bootstrap.js";
+import { fetchAllSnapshotPages, fetchSnapshotPage } from "./sync-bootstrap.js";
 import { SYNC_CAPABILITY_HEADER } from "./sync-capability.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
 import * as http from "./sync-http-client.js";
@@ -15,7 +15,8 @@ import * as identity from "./sync-identity.js";
 import { syncOnce } from "./sync-pass.js";
 import { getReplicationCursor, setReplicationCursor } from "./sync-replication.js";
 import { initTestSchema, insertTestMemoryForOp, insertTestSession } from "./test-utils.js";
-import type { SyncResetRequired } from "./types.js";
+import { TransferPausedError } from "./transitioned-transfer-window.js";
+import type { SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 
 // These tests cover the plaintext sync protocol, so they run with direct Noise
 // off, as every build did before activation. Noise behavior has its own tests.
@@ -74,6 +75,18 @@ function snapshotPage(more: boolean) {
 		items: [],
 		has_more: more,
 		next_page_token: more ? "page two/+" : null,
+	};
+}
+
+function snapshotItem(source = peerId, scope = scopeId): SyncMemorySnapshotItem {
+	const namespace = Buffer.from(source).toString("base64url");
+	return {
+		entity_id: `memory-source-v1:${namespace}:00000000-0000-4000-8000-000000000001`,
+		op_type: "upsert",
+		payload_json: JSON.stringify({ scope_id: scope, visibility: "shared" }),
+		clock_rev: 1,
+		clock_updated_at: timestamp,
+		clock_device_id: source,
 	};
 }
 
@@ -292,6 +305,124 @@ it("preserves source binding on every injected snapshot page and rejects a chang
 		executor.mock.calls.map(([, url]) => new URL(url).searchParams.get("source_device_id")),
 	).toEqual([peerId, peerId, peerId]);
 	expect(http.requestJson).not.toHaveBeenCalled();
+});
+
+it.each([
+	["missing items", { items: undefined }],
+	["malformed items", { items: {} }],
+	["missing generation", { generation: undefined }],
+])("rejects a snapshot response with %s", async (_case, changes) => {
+	const requestExecutor = vi
+		.fn<RequestJsonExecutor>()
+		.mockResolvedValue([200, { ...snapshotPage(false), ...changes }]);
+
+	await expect(fetchAllSnapshotPages(baseUrl, reset, localId, { requestExecutor })).rejects.toThrow(
+		"invalid snapshot response shape",
+	);
+});
+
+it("stops a full snapshot download when its combined pages exceed the item limit", async () => {
+	const first = snapshotItem();
+	const second = { ...first, entity_id: "second-copy" };
+	const requestExecutor = vi
+		.fn<RequestJsonExecutor>()
+		.mockResolvedValueOnce([200, { ...snapshotPage(true), items: [first] }])
+		.mockResolvedValueOnce([200, { ...snapshotPage(false), items: [second] }]);
+
+	await expect(
+		fetchAllSnapshotPages(baseUrl, reset, localId, { requestExecutor, maxItems: 1 }),
+	).rejects.toThrow("snapshot too large");
+	expect(requestExecutor).toHaveBeenCalledTimes(2);
+});
+
+it("requires a full download when fetching a selected-source snapshot", async () => {
+	const requestExecutor = vi
+		.fn<RequestJsonExecutor>()
+		.mockResolvedValue([200, snapshotPage(false)]);
+
+	await expect(
+		fetchSnapshotPage(
+			baseUrl,
+			reset,
+			localId,
+			{ requestExecutor, recipientId: peerId, legacySourceSnapshot: {} },
+			null,
+		),
+	).rejects.toThrow("snapshot_page_requires_full_fetch");
+	expect(requestExecutor).not.toHaveBeenCalled();
+});
+
+it.each([
+	["without a scope", { scope_id: null }, { recipientId: peerId }],
+	["without a recipient", {}, { recipientId: undefined }],
+	["with a bootstrap grant", {}, { recipientId: peerId, bootstrapGrantId: "fixture-grant" }],
+] as const)("refuses a selected-source request %s", async (_case, boundaryChanges, options) => {
+	const page = { ...snapshotPage(false), ...boundaryChanges };
+	const requestExecutor = vi.fn<RequestJsonExecutor>().mockResolvedValue([200, page]);
+
+	await expect(
+		fetchAllSnapshotPages(baseUrl, { ...reset, ...boundaryChanges }, localId, {
+			...options,
+			requestExecutor,
+			legacySourceSnapshot: {},
+		}),
+	).rejects.toThrow(TransferPausedError);
+	expect(requestExecutor).not.toHaveBeenCalled();
+});
+
+it("requires an explicit executor for a selected-source snapshot", async () => {
+	await expect(
+		fetchAllSnapshotPages(baseUrl, reset, localId, {
+			recipientId: peerId,
+			legacySourceSnapshot: {},
+		}),
+	).rejects.toThrow(TransferPausedError);
+	expect(http.requestJson).not.toHaveBeenCalled();
+});
+
+it.each([
+	["an empty page advertising more", { has_more: true, items: [], next_page_token: "next" }],
+	["a repeated continuation", { has_more: true }],
+	["a terminal page advertising a continuation", { has_more: false }],
+] as const)("refuses %s in a selected-source download", async (_case, changes) => {
+	const item = snapshotItem();
+	const first = { ...snapshotPage(true), items: [item] };
+	const requestExecutor = vi
+		.fn<RequestJsonExecutor>()
+		.mockResolvedValueOnce([200, first])
+		.mockResolvedValueOnce([200, { ...first, ...changes }])
+		.mockRejectedValue(new Error("unexpected request after the refused page"));
+
+	await expect(
+		fetchAllSnapshotPages(baseUrl, reset, localId, {
+			requestExecutor,
+			recipientId: peerId,
+			legacySourceSnapshot: {},
+		}),
+	).rejects.toThrow("snapshot_page_incomplete");
+	expect(requestExecutor).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+	[
+		"a different item source",
+		snapshotItem("another-fixture"),
+		"retirement_snapshot_source_required",
+	],
+	["a different item scope", snapshotItem(peerId, "another-space"), "scope_mismatch"],
+])("refuses %s in a source-only snapshot", async (_case, item, reason) => {
+	const requestExecutor = vi
+		.fn<RequestJsonExecutor>()
+		.mockResolvedValue([200, { ...snapshotPage(false), source_device_id: peerId, items: [item] }]);
+
+	await expect(
+		fetchAllSnapshotPages(baseUrl, reset, localId, {
+			requestExecutor,
+			recipientId: peerId,
+			sourceDeviceId: peerId,
+			legacySourceSnapshot: {},
+		}),
+	).rejects.toThrow(reason);
 });
 
 it.each(["initial", "reset", "scoped bootstrap", "scoped merge"] as const)(
