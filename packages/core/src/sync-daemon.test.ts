@@ -551,16 +551,23 @@ describe("relay daemon resilience", () => {
 		const errors = vi.spyOn(console, "error").mockImplementation(() => {});
 		const client = { name: "relay" } as unknown as RelayPeerClient;
 		const route = { scopeId: "space", logicalOrigin: "https://peer.invalid", relay: client };
+		const broken: { peers: string[]; clients: Error | null } = {
+			peers: ["peer-bad"],
+			clients: new RangeError("listing MARKER-secret"),
+		};
+		const tick = () =>
+			runTickOnce(":memory:", undefined, undefined, insertPeers("peer-bad", "peer-good"), {
+				forPeer: (_db, peer) => {
+					if (broken.peers.includes(peer)) throw new TypeError("resolver MARKER-secret");
+					return route;
+				},
+				clients: () => {
+					if (broken.clients) throw broken.clients;
+					return [];
+				},
+			});
 		// Act.
-		await runTickOnce(":memory:", undefined, undefined, insertPeers("peer-bad", "peer-good"), {
-			forPeer: (_db, peer) => {
-				if (peer === "peer-bad") throw new Error("resolver failed");
-				return route;
-			},
-			clients: () => {
-				throw new Error("listing failed");
-			},
-		});
+		await tick();
 		// Assert.
 		const passes = vi.mocked(runSyncPass).mock.calls;
 		expect(
@@ -570,7 +577,196 @@ describe("relay daemon resilience", () => {
 			"peer-good": expect.objectContaining({ scopeId: "space", relay: client }),
 		});
 		expect(maintain).not.toHaveBeenCalled();
+		const listing = ["[codemem] relay client listing failed (RangeError)"];
+		const resolution = ["[codemem] relay route resolution failed (TypeError)"];
+		expect(errors.mock.calls).toEqual([listing, resolution]);
+
+		// The same failures aren't logged again until they changed or ended.
+		await tick();
 		expect(errors).toHaveBeenCalledTimes(2);
+		broken.clients = new SyntaxError("listing MARKER-secret");
+		await tick();
+		expect(errors.mock.calls.slice(2)).toEqual([
+			["[codemem] relay client listing failed (SyntaxError)"],
+		]);
+		Object.assign(broken, { peers: [], clients: null });
+		await tick();
+		Object.assign(broken, { peers: ["peer-bad"] });
+		await tick();
+		expect(errors.mock.calls.slice(3)).toEqual([resolution]);
+		Object.assign(broken, { peers: [] });
+		await tick();
+	});
+});
+
+describe("relay failures in the log", () => {
+	beforeEach(resetReachabilityMocks);
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+	});
+
+	it("logs a lasting relay maintenance failure once, without its message", async () => {
+		vi.useFakeTimers();
+		const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+		vi.spyOn(reachabilityPass, "maintainSyncReachability").mockRejectedValue(
+			Object.assign(new Error("relay said MARKER-secret"), { status: 502 }),
+		);
+		const abort = new AbortController();
+		const daemon = runSyncDaemon({
+			dbPath: ":memory:",
+			intervalS: 3_600,
+			signal: abort.signal,
+			reachability: {
+				forPeer: () => undefined,
+				clients: () => [{ name: "relay" } as unknown as RelayPeerClient],
+			},
+		});
+		try {
+			await vi.advanceTimersByTimeAsync(180_000);
+			expect(errors.mock.calls).toEqual([["[codemem] relay maintenance failed (Error 502)"]]);
+		} finally {
+			abort.abort();
+			await daemon;
+		}
+	});
+
+	it("logs a failed relay scope refresh without its message", async () => {
+		vi.mocked(coordinatorEnabled).mockReturnValue(true);
+		const config = parseSyncConfig({ sync_coordinator_url: "https://coordinator.example.test" });
+		const previousConfig = vi.mocked(readCoordinatorSyncConfig).getMockImplementation();
+		vi.mocked(readCoordinatorSyncConfig).mockReturnValue(config);
+		const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+		const refused = new Error("coordinator said MARKER-secret");
+		vi.mocked(refreshConfiguredScopeMembershipCache)
+			.mockRejectedValueOnce(refused)
+			.mockRejectedValueOnce(refused)
+			.mockResolvedValueOnce({ status: "refreshed" } as never)
+			.mockRejectedValueOnce(refused);
+		const db = new Database(":memory:");
+		initTestSchema(db);
+		insertPeers("peer")({ db });
+		const resolver = { forPeer: () => undefined, clients: () => [] };
+		try {
+			for (let tick = 0; tick < 4; tick += 1)
+				await syncDaemonTick(db, undefined, undefined, undefined, undefined, resolver);
+			expect(refreshConfiguredScopeMembershipCache).toHaveBeenCalledTimes(4);
+			// Once for the first two ticks, and again after the third one succeeded.
+			const line = "[codemem] relay scope refresh failed (Error)";
+			expect(errors.mock.calls).toEqual([[line], [line]]);
+		} finally {
+			vi.mocked(coordinatorEnabled).mockReturnValue(false);
+			if (previousConfig) vi.mocked(readCoordinatorSyncConfig).mockImplementation(previousConfig);
+			db.close();
+		}
+	});
+});
+
+describe("relay failures of several stores and peers", () => {
+	beforeEach(resetReachabilityMocks);
+	afterEach(() => vi.restoreAllMocks());
+
+	let dir: string;
+	let stores: Array<InstanceType<typeof Database>>;
+	const routeFailed = "[codemem] relay route resolution failed (TypeError)";
+	const listingFailed = "[codemem] relay client listing failed (TypeError)";
+	const broken = () => {
+		throw new TypeError("MARKER-secret");
+	};
+
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), "codemem-daemon-failures-"));
+		stores = ["one", "two"].map((name) => {
+			const store = new Database(join(dir, `${name}.sqlite`));
+			initTestSchema(store);
+			insertPeers("peer")({ db: store });
+			return store;
+		});
+	});
+	afterEach(() => {
+		for (const store of stores) store.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	const tick = (store: InstanceType<typeof Database> | undefined, forPeer: () => undefined) => {
+		if (!store) throw new Error("store missing");
+		const resolver = { forPeer, clients: () => [] };
+		return syncDaemonTick(store, undefined, undefined, undefined, undefined, resolver);
+	};
+
+	it("logs each store's failure to resolve a route to the same peer", async () => {
+		const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+		await tick(stores[0], broken);
+		await tick(stores[1], broken);
+		expect(errors.mock.calls).toEqual([[routeFailed], [routeFailed]]);
+		// The second store's success does not end the first one's failure.
+		await tick(stores[1], () => undefined);
+		await tick(stores[0], broken);
+		expect(errors).toHaveBeenCalledTimes(2);
+	});
+
+	it("keeps a store's failures when another store's path starts with its path", async () => {
+		const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+		const [store] = stores;
+		if (!store) throw new Error("store missing");
+		const longer = new Database(`${store.name}\nbackup.sqlite`);
+		stores.push(longer);
+		initTestSchema(longer);
+		insertPeers("peer")({ db: longer });
+		await tick(longer, broken);
+		await tick(store, () => undefined);
+		await tick(longer, broken);
+		expect(errors.mock.calls).toEqual([[routeFailed]]);
+	});
+
+	it("logs each store's failure to list its relay clients", async () => {
+		const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+		for (const store of [...stores, ...stores])
+			await runTickOnce(store.name, undefined, undefined, undefined, {
+				forPeer: () => undefined,
+				clients: broken,
+			});
+		expect(errors.mock.calls).toEqual([[listingFailed], [listingFailed]]);
+	});
+
+	it("logs a peer's failure again when it was removed and paired again", async () => {
+		const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+		const [store] = stores;
+		await tick(store, broken);
+		store?.exec("DELETE FROM sync_peers");
+		await tick(store, broken);
+		if (store) insertPeers("peer")({ db: store });
+		await tick(store, broken);
+		expect(errors.mock.calls).toEqual([[routeFailed], [routeFailed]]);
+	});
+
+	it("logs the callback's and the tick's unstored errors once each until they end", async () => {
+		const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+		const [store] = stores;
+		if (!store) throw new Error("store missing");
+		const refuseWrites = () =>
+			store.exec(`CREATE TRIGGER no_errors BEFORE INSERT ON sync_daemon_state
+				BEGIN SELECT RAISE(ABORT, 'MARKER-secret'); END`);
+		const failingTick = () => {
+			vi.mocked(runSyncPass).mockRejectedValueOnce(new RangeError("MARKER-secret"));
+			return runTickOnce(store.name, undefined, undefined, broken);
+		};
+		const prefix = "[codemem] sync daemon failed and could not persist its diagnostic";
+		const refused = "SqliteError SQLITE_CONSTRAINT_TRIGGER";
+		const both = [
+			[`${prefix} (daemon tick callback failed: TypeError; ${refused})`],
+			[`${prefix} (RangeError; ${refused})`],
+		];
+		refuseWrites();
+		await failingTick();
+		await failingTick();
+		expect(errors.mock.calls).toEqual(both);
+
+		store.exec("DROP TRIGGER no_errors");
+		await runTickOnce(store.name);
+		refuseWrites();
+		await failingTick();
+		expect(errors.mock.calls).toEqual([...both, ...both]);
 	});
 });
 
@@ -1281,8 +1477,12 @@ describe("createSerializedDaemonTickRunner", () => {
 	});
 
 	it("consumes a rejected tick and permits the next scheduled tick", async () => {
-		const failure = new Error("database connection failed before tick setup");
-		const tick = vi.fn().mockRejectedValueOnce(failure).mockResolvedValue(undefined);
+		const failure = new Error("MARKER-secret before tick setup");
+		const tick = vi
+			.fn()
+			.mockRejectedValueOnce(failure)
+			.mockRejectedValueOnce(failure)
+			.mockResolvedValue(undefined);
 		const firstCompleted = vi.fn();
 		const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
 		const run = createSerializedDaemonTickRunner(tick, firstCompleted);
@@ -1291,14 +1491,16 @@ describe("createSerializedDaemonTickRunner", () => {
 			expect(run()).toBe(true);
 			await vi.waitFor(() => expect(firstCompleted).toHaveBeenCalledOnce());
 			await vi.waitFor(() =>
-				expect(errorLog).toHaveBeenCalledWith(
-					"[codemem] scheduled sync daemon tick failed:",
-					failure,
-				),
+				expect(errorLog.mock.calls).toEqual([
+					["[codemem] scheduled sync daemon tick failed (Error)"],
+				]),
 			);
 
-			expect(run()).toBe(true);
-			await vi.waitFor(() => expect(tick).toHaveBeenCalledTimes(2));
+			for (const count of [2, 3]) {
+				await vi.waitFor(() => expect(run()).toBe(true));
+				await vi.waitFor(() => expect(tick).toHaveBeenCalledTimes(count));
+			}
+			expect(errorLog).toHaveBeenCalledOnce();
 		} finally {
 			errorLog.mockRestore();
 		}
@@ -1324,7 +1526,7 @@ describe("createSerializedDaemonTickRunner", () => {
 				lockOnCallback = false;
 				db.pragma("busy_timeout = 1");
 				lockDb.exec("BEGIN EXCLUSIVE");
-				throw new Error("maintenance callback failed while database is locked");
+				throw new Error("MARKER-secret while database is locked");
 			}),
 		);
 		const run = createSerializedDaemonTickRunner(tick, firstCompleted);
@@ -1334,11 +1536,11 @@ describe("createSerializedDaemonTickRunner", () => {
 			await vi.waitFor(() => expect(firstCompleted).toHaveBeenCalledOnce());
 			await new Promise<void>((resolve) => setImmediate(resolve));
 			expect(unhandledRejections).toEqual([]);
-			expect(errorLog).toHaveBeenCalledWith(
-				expect.stringContaining("could not persist its diagnostic"),
-				expect.any(Error),
-				expect.objectContaining({ code: "SQLITE_BUSY" }),
-			);
+			expect(errorLog.mock.calls).toEqual([
+				[
+					"[codemem] sync daemon failed and could not persist its diagnostic (daemon tick callback failed: Error; SqliteError SQLITE_BUSY)",
+				],
+			]);
 
 			lockDb.exec("ROLLBACK");
 			expect(run()).toBe(true);

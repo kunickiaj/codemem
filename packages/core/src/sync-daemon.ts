@@ -29,6 +29,7 @@ import {
 	ensureAdditiveSchemaCompatibility,
 	resolveDbPath,
 } from "./db.js";
+import { FailureLog, failureCategory, logWithoutThrowing } from "./failure-log.js";
 import { HeldPullWaits } from "./held-pull-waits.js";
 import {
 	pinLegacySourceTransport,
@@ -167,21 +168,19 @@ export function setSyncDaemonError(db: Database, error: string, traceback?: stri
 		.run();
 }
 
-function logSyncDaemonFailure(details: {
-	message: string;
-	error: unknown;
-	reportingError?: unknown;
-}): void {
-	try {
-		if (details.reportingError === undefined) {
-			console.error(details.message, details.error);
-			return;
-		}
-		console.error(details.message, details.error, details.reportingError);
-	} catch {
-		// Diagnostics must never replace or rethrow the daemon failure being contained.
-	}
-}
+/** Per database and source, a daemon error that sync status can't show because it wasn't stored. */
+const unstoredErrors = new FailureLog(
+	"sync daemon failed and could not persist its diagnostic",
+	"error",
+);
+
+/**
+ * Names one peer or error source of a store, because one process can run daemons of several. The
+ * quotes end the path, so no store's names start with another store's path.
+ */
+const subjectIn = (dbPath: string, name = "") => `${JSON.stringify(dbPath)}${name}`;
+
+const CALLBACK_FAILED = "daemon tick callback failed";
 
 function reportSyncDaemonError(
 	db: Database,
@@ -191,15 +190,14 @@ function reportSyncDaemonError(
 	const message = error instanceof Error ? error.message : String(error);
 	const stack = error instanceof Error ? (error.stack ?? "") : "";
 	const reportedMessage = options?.prefix ? `${options.prefix}: ${message}` : message;
+	const subject = subjectIn(db.name, options?.prefix);
 	try {
 		setSyncDaemonError(db, reportedMessage, stack);
 		if (options?.phase) setSyncDaemonPhase(db, options.phase);
+		unstoredErrors.succeeded(subject);
 	} catch (reportingError) {
-		logSyncDaemonFailure({
-			message: `[codemem] sync daemon failed and could not persist its diagnostic: ${reportedMessage}`,
-			error,
-			reportingError,
-		});
+		const failure = `${options?.prefix ? `${options.prefix}: ` : ""}${failureCategory(error)}`;
+		unstoredErrors.failed(`${failure}; ${failureCategory(reportingError)}`, subject);
 	}
 }
 
@@ -480,6 +478,8 @@ export async function syncDaemonTick(
 		)
 		.all() as Array<{ peer_device_id: string; pinned_fingerprint: string | null }>;
 
+	forgetRemovedPeers(db, rows);
+
 	// Skip heavy preflight work when there are no peers configured.
 	// This keeps startup and idle daemon ticks responsive on large local stores.
 	if (rows.length === 0) {
@@ -644,7 +644,7 @@ export async function runSyncDaemon(options?: SyncDaemonOptions): Promise<void> 
 
 		const timer = setInterval(scheduledDaemonTick(runTick, dbPath, keysDir), intervalS * 1000);
 		setTimeout(runTick, 0).unref?.();
-		const stopMaintenance = startRelayMaintenanceTimer(daemonReachability(options));
+		const stopMaintenance = startRelayMaintenanceTimer(daemonReachability(options), dbPath);
 
 		const cleanup = () => {
 			clearInterval(timer);
@@ -711,6 +711,7 @@ export function createSerializedDaemonTickRunner(
 	runTick: () => Promise<void>,
 	onFirstCompleted?: () => void,
 ): () => boolean {
+	const failures = new FailureLog("scheduled sync daemon tick failed", "error");
 	let tickRunning = false;
 	let firstTickCompleted = false;
 	return () => {
@@ -724,59 +725,19 @@ export function createSerializedDaemonTickRunner(
 					onFirstCompleted?.();
 				}
 			})
-			.catch((error) => {
-				logSyncDaemonFailure({
-					message: "[codemem] scheduled sync daemon tick failed:",
-					error,
-				});
-			});
+			.then(
+				() => failures.succeeded(),
+				(error) => failures.failed(failureCategory(error)),
+			);
 		return true;
 	};
 }
 
-/** Error class names that are safe to log. Messages can quote a server's response. */
-const LOGGABLE_ERROR_NAMES = new Set([
-	"AbortError",
-	"CoordinatorUrlRefusedError",
-	"Error",
-	"RangeError",
-	"RemoteCoordinatorRequestError",
-	"SqliteError",
-	"SyntaxError",
-	"TimeoutError",
-	"TypeError",
-]);
-
-/** The last logged refresh failure of each database's daemon, until a refresh succeeds. */
-const coordinatorRefreshFailures = new Map<string, string>();
-
-function refreshFailureCategory(error: unknown): string {
-	if (!(error instanceof Error)) return "unknown";
-	const name = LOGGABLE_ERROR_NAMES.has(error.name) ? error.name : "unknown";
-	const status = (error as { status?: unknown }).status;
-	return Number.isInteger(status) ? `${name} ${status}` : name;
-}
-
-/** Logs only when the category changes, so a lasting failure doesn't log on every tick. */
-function noteCoordinatorRefreshFailed(dbPath: string, error: unknown): void {
-	const category = refreshFailureCategory(error);
-	if (coordinatorRefreshFailures.get(dbPath) === category) return;
-	coordinatorRefreshFailures.set(dbPath, category);
-	warnWithoutThrowing(`[codemem] coordinator refresh failed (${category})`);
-}
-
-/** A logger that throws must not stop the tick. */
-function warnWithoutThrowing(message: string): void {
-	try {
-		console.warn(message);
-	} catch {
-		// Nothing else can report it.
-	}
-}
+const coordinatorRefreshFailures = new FailureLog("coordinator refresh failed", "warn");
 
 function noteCoordinatorRefreshSucceeded(dbPath: string, refresh: CoordinatorDaemonRefresh): void {
-	if (!coordinatorRefreshFailures.delete(dbPath) || !refresh.refreshed) return;
-	warnWithoutThrowing("[codemem] coordinator refresh recovered");
+	if (!coordinatorRefreshFailures.succeeded(dbPath) || !refresh.refreshed) return;
+	logWithoutThrowing("warn", "coordinator refresh recovered");
 }
 
 async function runCoordinatorPhase(
@@ -792,13 +753,14 @@ async function runCoordinatorPhase(
 		noteCoordinatorRefreshSucceeded(dbPath, refresh);
 	} catch (error) {
 		// Leave the peer snapshot empty so the stale-peer preflight can read it itself.
-		noteCoordinatorRefreshFailed(dbPath, error);
+		coordinatorRefreshFailures.failed(failureCategory(error), dbPath);
 	}
 	try {
 		await onAfterCoordinatorRefresh?.(context);
+		unstoredErrors.succeeded(subjectIn(db.name, CALLBACK_FAILED));
 		return { peers, callbackFailed: false };
 	} catch (error) {
-		reportSyncDaemonError(db, error, { prefix: "daemon tick callback failed" });
+		reportSyncDaemonError(db, error, { prefix: CALLBACK_FAILED });
 		return { peers, callbackFailed: true };
 	}
 }
@@ -855,6 +817,7 @@ export async function runTickOnce(
 			heldPulls,
 		);
 		recordTickOutcome(db, results, { callbackFailed });
+		unstoredErrors.succeeded(subjectIn(db.name));
 	} catch (error: unknown) {
 		reportSyncDaemonError(db, error, {
 			phase: error instanceof DeviceIdentityError ? "identity_error" : undefined,
@@ -876,8 +839,12 @@ function combinedSignal(...signals: Array<AbortSignal | undefined>): AbortSignal
 
 interface TickReachability {
 	forPeer(db: Database, peerDeviceId: string): Promise<SyncReachabilityOptions | undefined>;
-	maintenance(): SyncReachabilityMaintenance[];
+	maintenance(dbPath: string): SyncReachabilityMaintenance[];
 }
+
+const routeFailures = new FailureLog("relay route resolution failed", "error");
+const clientListFailures = new FailureLog("relay client listing failed", "error");
+const scopeRefreshFailures = new FailureLog("relay scope refresh failed", "error");
 
 function resolvePeerRoute(
 	input: SyncPeerReachabilityResolver,
@@ -885,18 +852,32 @@ function resolvePeerRoute(
 	peerDeviceId: string,
 ): SyncReachabilityOptions | undefined {
 	try {
-		return input.forPeer(db, peerDeviceId);
+		const route = input.forPeer(db, peerDeviceId);
+		routeFailures.succeeded(subjectIn(db.name, peerDeviceId));
+		return route;
 	} catch (error) {
-		logSyncDaemonFailure({ message: "[codemem] relay route resolution failed:", error });
+		routeFailures.failed(failureCategory(error), subjectIn(db.name, peerDeviceId));
 		return input.routeOnFailure?.(db, peerDeviceId);
 	}
 }
 
-function resolverClients(input: SyncPeerReachabilityResolver): readonly RelayPeerClient[] {
+/** Forgets the route failures of peers this store no longer has. */
+function forgetRemovedPeers(db: Database, peers: Array<{ peer_device_id: string }>): void {
+	const store = subjectIn(db.name);
+	const current = new Set(peers.map((peer) => subjectIn(db.name, peer.peer_device_id)));
+	routeFailures.forget((subject) => subject.startsWith(store) && !current.has(subject));
+}
+
+function resolverClients(
+	input: SyncPeerReachabilityResolver,
+	dbPath: string,
+): readonly RelayPeerClient[] {
 	try {
-		return input.clients();
+		const clients = input.clients();
+		clientListFailures.succeeded(dbPath);
+		return clients;
 	} catch (error) {
-		logSyncDaemonFailure({ message: "[codemem] relay client listing failed:", error });
+		clientListFailures.failed(failureCategory(error), dbPath);
 		return [];
 	}
 }
@@ -916,9 +897,10 @@ function staleScopeRefresh(options: {
 				onlyIfStale: true,
 			});
 			failed = result.status === "stale" || result.status === "partial";
+			if (!failed) scopeRefreshFailures.succeeded(db.name);
 		} catch (error) {
 			failed = true;
-			logSyncDaemonFailure({ message: "[codemem] relay scope refresh failed:", error });
+			scopeRefreshFailures.failed(failureCategory(error), db.name);
 		}
 	};
 }
@@ -942,8 +924,11 @@ function tickReachability(
 				deadlineMs: undefined,
 			};
 		},
-		maintenance: () =>
-			[...new Set(resolverClients(input))].map((relay) => ({ relay, signal: input.signal })),
+		maintenance: (dbPath) =>
+			[...new Set(resolverClients(input, dbPath))].map((relay) => ({
+				relay,
+				signal: input.signal,
+			})),
 	};
 }
 
@@ -957,7 +942,7 @@ async function maintainDaemonReachability(
 	db: Database,
 	reachability?: SyncDaemonReachability,
 ): Promise<void> {
-	const targets = tickReachability(reachability)?.maintenance() ?? [];
+	const targets = tickReachability(reachability)?.maintenance(db.name) ?? [];
 	if (targets.length === 0 || !db.prepare("SELECT 1 FROM sync_peers LIMIT 1").get()) return;
 	const { maintainSyncReachability } = await import("./sync-reachability-pass.js");
 	await Promise.all(targets.map((target) => maintainSyncReachability(target)));
@@ -972,11 +957,15 @@ export const RELAY_MAINTENANCE_INTERVAL_MS = 60_000;
  * serialized tick runner. Overlap with tick maintenance is safe because the
  * client coalesces concurrent registration attempts.
  */
-function startRelayMaintenanceTimer(reachability: SyncDaemonReachability | undefined): () => void {
+function startRelayMaintenanceTimer(
+	reachability: SyncDaemonReachability | undefined,
+	dbPath: string,
+): () => void {
 	if (!reachability) return () => {};
+	const failures = new FailureLog("relay maintenance failed", "error");
 	let running = false;
 	const maintain = async () => {
-		const targets = (tickReachability(reachability)?.maintenance() ?? []).filter(
+		const targets = (tickReachability(reachability)?.maintenance(dbPath) ?? []).filter(
 			(target) => target.relay !== undefined,
 		);
 		if (targets.length === 0) return;
@@ -987,9 +976,10 @@ function startRelayMaintenanceTimer(reachability: SyncDaemonReachability | undef
 		if (running) return;
 		running = true;
 		void maintain()
-			.catch((error) => {
-				logSyncDaemonFailure({ message: "[codemem] relay maintenance failed:", error });
-			})
+			.then(
+				() => failures.succeeded(),
+				(error) => failures.failed(failureCategory(error)),
+			)
 			.finally(() => {
 				running = false;
 			});
