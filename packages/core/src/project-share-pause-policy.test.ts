@@ -296,6 +296,7 @@ function applyReviewedChoice(): void {
 		provenance: "review_resolution",
 		sourceFingerprint: item.sourceFingerprint,
 	});
+	// Only the recipient row's key matters to the pause. The device row just has to exist.
 	db.prepare(`INSERT INTO identity_devices(device_id, identity_id, display_name, status,
 		provenance, revision, migration_state, source_fingerprint, idempotency_key, created_at,
 		updated_at) VALUES ('mate-device', 'identity-mate', 'mate-device', 'active',

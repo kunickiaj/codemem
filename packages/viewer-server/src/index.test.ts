@@ -2133,6 +2133,42 @@ function seedRecipientIntentFixture(store: MemoryStore) {
 				'projected', 'private-source-fingerprint', 'private-idempotency', ?, ?)`,
 		)
 		.run(projectId, recipientId, now, now);
+	store.db
+		.prepare(
+			`INSERT INTO identity_devices(
+				device_id, identity_id, display_name, status, provenance, revision,
+				migration_state, source_fingerprint, idempotency_key, created_at, updated_at
+			 ) VALUES (?, ?, 'Route laptop', 'active', 'review_resolution', 'private-revision',
+				'projected', 'private-source-fingerprint', 'private-idempotency', ?, ?)`,
+		)
+		.run(deviceId, recipientId, now, now);
+	const project = {
+		canonicalIdentity: projectId,
+		displayName: "intent-route",
+		identitySource: "git_remote",
+		existingMemoryCount: 1,
+	};
+	const reviewedDigest = core.shareProjectSetDigest([project]);
+	store.db
+		.prepare(
+			`INSERT INTO share_operations(
+				operation_id, state, inviter_actor_id, inviter_device_ids_json, person_id,
+				person_kind, teammate_name, history_policy, reviewed_project_set_digest,
+				coordinator_group_id, invite_token_digest, invite_expires_at,
+				recipient_actor_id, recipient_device_id, acceptance_consumed_at, created_at, updated_at
+			 ) VALUES ('route-operation', 'active', ?, '[]', ?, 'existing', 'Route recipient',
+				'existing_and_future', ?, 'private-group', 'private-invite-digest',
+				'2099-01-01T00:00:00.000Z', ?, ?, ?, ?, ?)`,
+		)
+		.run(store.actorId, recipientId, reviewedDigest, recipientId, deviceId, now, now, now);
+	store.db
+		.prepare(
+			`INSERT INTO share_operation_projects(
+				operation_id, canonical_project_identity, display_name, identity_source,
+				existing_memory_count, ordinal
+			 ) VALUES ('route-operation', ?, 'intent-route', 'git_remote', 1, 0)`,
+		)
+		.run(projectId);
 	return { projectId, recipientId, scopeId };
 }
 
@@ -14431,6 +14467,7 @@ describe("viewer-server", () => {
 						}),
 					],
 				});
+				expect(intentText).toContain("device-route-recipient");
 				for (const forbidden of [
 					scopeId,
 					"private-group",
