@@ -669,7 +669,7 @@ function sendPushBatch(push: PushRequest, ops: ReplicationOp[], admission?: Lega
 
 class UnnamedPushPause extends Error {}
 
-/** The scope a peer's pause names, when its window is closed for it. Only that scope's ops wait. */
+/** The scope a peer's pause names. Only that scope's ops wait. */
 function pausedPushScope(
 	status: number,
 	detail: string | null,
@@ -1279,8 +1279,8 @@ function firstSnapshotFailure(
 }
 
 /**
- * A write refused because the window closed during the download is the scope's
- * pause, as when it closes before a page request. Nothing was applied.
+ * A write refused as paused after the download is the scope's pause, as when a page
+ * request is paused. Nothing was applied.
  */
 function pausedOnRefusal<T extends { ok: boolean; error?: string }>(result: T, scopeId: string): T {
 	if (!result.ok && result.error === TRANSFER_PAUSED_ERROR) throw new TransferPausedError(scopeId);
@@ -1460,7 +1460,7 @@ function pausedScopeResult(
 	};
 }
 
-/** The result of a scoped exchange that threw. A closed window is a pause, which changes nothing. */
+/** The result of a scoped exchange that threw. A pause changes nothing. */
 function scopeExchangeFailure(
 	scope: ScopedPeerPullOptions["scope"],
 	err: unknown,
@@ -1615,7 +1615,7 @@ async function pullScopedWindow(
 		return { result: scopedResetResult(scope, payload) };
 	}
 
-	// The peer's window is closed for this scope. It is a pause, which changes nothing.
+	// The peer paused this scope. It is a pause, which changes nothing.
 	if (isTransferPausedReply(status, payload)) return { result: pausedScopeResult(scope) };
 	if (status !== 200 || payload == null) {
 		const detail = errorDetail(payload);
@@ -2398,7 +2398,7 @@ function snapshotAccessDenied(
 
 type SnapshotItems = Awaited<ReturnType<typeof fetchAllSnapshotPages>>["items"];
 
-/** Applies a snapshot the peer named directly. A refusal because the window closed is the pause. */
+/** Applies a snapshot the peer named directly. A paused refusal is the pause. */
 function applyDirectSnapshot(
 	context: SyncExchangeContext,
 	reset: SyncResetRequired,
