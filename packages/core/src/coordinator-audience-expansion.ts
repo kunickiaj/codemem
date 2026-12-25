@@ -8,11 +8,6 @@ export type AudiencePin = Readonly<Omit<Choice, "decision">>;
 export type CoordinatorAudienceEntry =
 	| ({ readonly kind: "device" } & AudiencePin)
 	| { readonly kind: "identity"; readonly identityId: string }
-	| {
-			readonly kind: "device_group";
-			readonly ownerIdentityId: string;
-			readonly deviceGroupId: string;
-	  }
 	| { readonly kind: "team"; readonly teamId: string };
 
 export interface AudienceBoundary {
@@ -37,12 +32,6 @@ export interface AudienceEnrollment {
 	readonly removed: number;
 }
 
-export interface AudienceDeviceGroup {
-	readonly ownerIdentityId: string;
-	readonly deviceGroupId: string;
-	readonly pins: readonly AudiencePin[];
-}
-
 export type AudienceRecovery =
 	| { readonly kind: "held" }
 	| { readonly kind: "verified"; readonly deniedDeviceIds: readonly string[] };
@@ -56,14 +45,12 @@ export interface AudienceTeam extends TeamRosterContents {
 
 /**
  * Internal evidence, never request input. All collections come from the same
- * read of this boundary, including any group and recovery evidence. Include
- * only groups whose full owner-scoped pins were read. Omit Teams without an
+ * read of this boundary, including any recovery evidence. Omit Teams without an
  * adopted roster or qualified removal read. A missing recovery is not clear.
  */
 export interface AudienceSnapshot extends AudienceBoundary {
 	readonly enrollments: readonly AudienceEnrollment[];
 	readonly ledgerIdentityIds: readonly string[];
-	readonly deviceGroups: readonly AudienceDeviceGroup[];
 	readonly teams: readonly AudienceTeam[];
 }
 
@@ -89,23 +76,12 @@ function isFlag(value: number): boolean {
 	return value === 0 || value === 1;
 }
 
-async function checkEnrollment(
-	row: AudienceEnrollment,
-	coordinatorId: string,
-	groupPlacement?: { ownerIdentityId: string; pin: AudiencePin },
-): Promise<Check> {
+async function checkEnrollment(row: AudienceEnrollment, coordinatorId: string): Promise<Check> {
 	const { enabled, deviceRevoked, keyRevoked, removed } = row;
 	if (![enabled, deviceRevoked, keyRevoked, removed].every(isFlag)) return "unavailable";
-	const disabledOrRevoked = enabled === 0 || deviceRevoked === 1;
-	// Inactivity alone does not resolve a stored group placement.
-	if (!groupPlacement && disabledOrRevoked) return "inactive";
-	if (
-		groupPlacement &&
-		(groupPlacement.ownerIdentityId !== row.ownerIdentityId || !samePins(groupPlacement.pin, row))
-	)
-		return "unavailable";
+	if (enabled === 0 || deviceRevoked === 1) return "inactive";
 	// An enabled enrollment alongside its unlifted removal does not show a final state.
-	if (removed === 1 && !disabledOrRevoked) return "unavailable";
+	if (removed === 1) return "unavailable";
 	if (
 		!isAudienceId(row.ownershipBindingId) ||
 		!isAudienceId(row.identityId) ||
@@ -115,7 +91,7 @@ async function checkEnrollment(
 		!(await matchesEnrollmentKeyEvidence(row, row.keyFingerprint))
 	)
 		return "unavailable";
-	return disabledOrRevoked || keyRevoked === 1 ? "inactive" : "current";
+	return keyRevoked === 1 ? "inactive" : "current";
 }
 
 function samePins(pin: AudiencePin, row: AudienceEnrollment): boolean {
@@ -124,25 +100,17 @@ function samePins(pin: AudiencePin, row: AudienceEnrollment): boolean {
 	);
 }
 
-async function expandPins(
-	pins: readonly AudiencePin[],
+async function expandPin(
+	pin: AudiencePin,
 	inventory: Inventory,
 	coordinatorId: string,
-	ownerIdentityId?: string,
 ): Promise<string[] | null> {
-	const devices: string[] = [];
-	for (const pin of pins) {
-		if (!validPin(pin)) return null;
-		const row = inventory.get(pin.deviceId);
-		if (!row) return null;
-		const groupPlacement = ownerIdentityId === undefined ? undefined : { ownerIdentityId, pin };
-		const status = await checkEnrollment(row, coordinatorId, groupPlacement);
-		if (status === "inactive") continue;
-		if (status !== "current") return null;
-		if (!groupPlacement && !samePins(pin, row)) return null;
-		devices.push(row.deviceId);
-	}
-	return devices;
+	if (!validPin(pin)) return null;
+	const row = inventory.get(pin.deviceId);
+	if (!row) return null;
+	const status = await checkEnrollment(row, coordinatorId);
+	if (status === "inactive") return [];
+	return status === "current" && samePins(pin, row) ? [row.deviceId] : null;
 }
 
 async function expandIdentities(
@@ -237,22 +205,11 @@ async function expandEntry(
 	const { coordinatorId } = snapshot;
 	switch (entry.kind) {
 		case "device":
-			return expandPins([entry], inventory, coordinatorId);
+			return expandPin(entry, inventory, coordinatorId);
 		case "identity":
 			if (!isAudienceId(entry.identityId) || !snapshot.ledgerIdentityIds.includes(entry.identityId))
 				return null;
 			return expandIdentities(new Set([entry.identityId]), inventory, coordinatorId);
-		case "device_group": {
-			if (![entry.ownerIdentityId, entry.deviceGroupId].every(isAudienceId)) return null;
-			const groups = snapshot.deviceGroups.filter(
-				(group) =>
-					group.ownerIdentityId === entry.ownerIdentityId &&
-					group.deviceGroupId === entry.deviceGroupId,
-			);
-			const [group] = groups;
-			if (!group || groups.length !== 1) return null;
-			return expandPins(group.pins, inventory, coordinatorId, group.ownerIdentityId);
-		}
 		case "team": {
 			if (!isAudienceId(entry.teamId)) return null;
 			const teams = snapshot.teams.filter((team) => team.teamId === entry.teamId);

@@ -7,7 +7,7 @@
  * keyed by import key, scope and author device, in the same transaction, and so
  * does forgetting a memory this device created. Retention never prunes this table.
  * `newerTombstoneSuppresses` in sync-replication.ts reads it before an incremental
- * upsert creates a memory again.
+ * upsert creates a memory again, and `deletedBeforeSnapshotItem` before a snapshot does.
  *
  * A tombstone is verified when this device stored the key with matching
  * provenance. A sender can add unverified tombstones without limit, one per key,
@@ -48,6 +48,20 @@ export function retainedMemoryTombstoneClock(
 		| Pick<TombstoneRecord, "clock_rev" | "clock_updated_at" | "clock_device_id">
 		| undefined;
 	return row ? [row.clock_rev, row.clock_updated_at, row.clock_device_id] : null;
+}
+
+/** Every deletion recorded for this key in this scope, one per author. */
+export function retainedMemoryTombstones(
+	db: Database,
+	key: string,
+	scopeId: string,
+): TombstoneRecord[] {
+	if (!tableExists(db, "memory_tombstones")) return [];
+	const rows = db
+		.prepare(`SELECT import_key, scope_id, author_device_id, clock_rev, clock_updated_at,
+			clock_device_id, verified FROM memory_tombstones WHERE import_key = ? AND scope_id = ?`)
+		.all(key, scopeId) as Array<Omit<TombstoneRecord, "verified"> & { verified: number }>;
+	return rows.map((row) => ({ ...row, verified: row.verified === 1 }));
 }
 
 /**

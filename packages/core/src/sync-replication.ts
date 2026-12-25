@@ -6446,11 +6446,11 @@ interface TombstoneMatch {
 
 /**
  * Whether an authorized delete this device recorded for the same import key and
- * scope, from the same author, is at least as new as this upsert or snapshot item
+ * scope, from the same author, is at least as new as this upsert
  * (memory-tombstones.ts). Clocks compare as they do against a stored row: only a
  * newer version applies. Incremental apply asks this before an upsert or a move's
- * new side. Snapshot
- * items do not, because their authorship is what the serving peer says it is.
+ * new side. Snapshot items go by snapshot-recorded-deletion.ts, because their
+ * authorship is what the serving peer says it is.
  */
 export function newerTombstoneSuppresses(db: Database, upsert: TombstoneMatch): boolean {
 	const scopeId = cleanText(upsert.scope_id);

@@ -60,7 +60,10 @@ function coordinator(backend: Backend, options: { floor?: boolean } = {}) {
 		hooks.onStatement?.(sql);
 	};
 	const workerDb = backend === "D1" ? new Database(path) : null;
-	workerDb?.exec(workerSchemaSql());
+	if (workerDb) {
+		const schema = workerSchemaSql();
+		workerDb.transaction(() => workerDb.exec(schema))();
+	}
 	const opened: CoordinatorStore[] = [];
 	// Writes from inside a hook use the hooked store's own connection, which holds the write lock.
 	let hookPrepare: ((sql: string) => Database.Statement) | null = workerDb

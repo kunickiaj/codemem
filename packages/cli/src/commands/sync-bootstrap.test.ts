@@ -311,6 +311,23 @@ it("changes nothing here when another process pairs the seed again while the com
 	expect(syncProgress(s.worker)).toEqual(before);
 });
 
+it("keeps every memory stored here, because the default stream names no Space", async () => {
+	const s = await seedAndWorker({ gate: true });
+	const session = s.worker.startSession({ cwd: "/fixture/project", project: "project" });
+	const kept = s.worker.rememberForUser(session, "discovery", "Kept", "Only on this device");
+	s.worker.db
+		.prepare("UPDATE memory_items SET scope_id = 'space-a', visibility = 'shared' WHERE id = ?")
+		.run(kept);
+	const memories = () => s.worker.db.prepare("SELECT * FROM memory_items ORDER BY id").all();
+	const before = memories();
+
+	await s.bootstrap();
+
+	expect(s.result()).toMatchObject({ ok: true, applied: 0, deleted: 0 });
+	expect(before).toHaveLength(1);
+	expect(memories()).toEqual(before);
+});
+
 it("asks for no snapshot when the seed's status names another sync protocol", async () => {
 	const s = await seedAndWorker({ gate: true });
 	channel.status = { protocol_version: "3" };
