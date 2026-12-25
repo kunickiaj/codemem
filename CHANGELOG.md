@@ -2,6 +2,47 @@
 
 ## [Unreleased]
 
+## [0.52.1] - 2026-12-25
+
+Upgrade for two fixes: a sync reset no longer removes memories that no other device has received, and duplicate cleanup no longer hides a readable memory behind a copy marked deleted.
+
+### Upgrading from 0.52.0
+
+Update the CLI and integrations on each device and restart them. There are no database or coordinator migrations. If you run a coordinator, update it too so that it refuses the two reserved Space IDs.
+
+### Fixed
+
+#### Sync
+
+- A sync reset no longer removes memories that no other device has received.
+- A snapshot with an unreadable memory is now refused, and sync asks for it again, instead of leaving the memory out.
+- Pulls that contain a malformed change, and sync runs in which every device fails, no longer look successful.
+- A snapshot no longer leaves a memory out because this device's Project records are older than the sender's.
+- Applying another device's changes now waits its turn instead of failing with `database is locked`.
+- After a change fails to apply more than once, background sync waits longer between tries.
+- Excluded Projects now also apply to memories whose session names no Project.
+- A device whose memories are held back by a pairing's Project filter is no longer told the Project's name.
+- The two Space IDs that every device keeps for itself are reserved, and Project records that name them are ignored.
+- Error text from the coordinator and relay is kept out of the service log.
+
+#### Duplicate cleanup
+
+- `maintenance memory deduplicate` no longer hides a readable memory behind a copy marked deleted.
+- It also leaves a pair alone when either memory is forgotten or changes while the command runs.
+
+#### CLI, Viewer and integrations
+
+- A local database that won't open is now reported as that, and a database upgraded by a newer codemem asks you to upgrade.
+- `serve start` no longer says a Viewer is running when another program holds the port.
+- Forget gives the same advice and error codes in the CLI, Pi and MCP.
+- `redact-secrets` now says when it couldn't finish because a memory changed.
+- Deleting a Project record no longer needs the local database after you confirm.
+- The Pi help now uses the registered tool names.
+
+### Removed
+
+- Three Viewer API routes that nothing in codemem called: creating an invite (`/api/sync/invites/create`) and the two `recipient-policy` projection and migration routes. Some unused exports of `@codemem/core` are also gone, including `migrateRecipientPolicyIntent` and the sync capability helpers.
+
 ## [0.52.0] - 2026-12-24
 
 Codemem 0.52 introduces **Learning**, lets you correct individual passages in memories and shows you who receives each Project’s memories. It also speeds up the first lookup on large stores and improves search in Chinese, Japanese and Korean.
@@ -1070,7 +1111,8 @@ Supersedes the beta.1 candidate, which was tagged but not published to npm.
 - Pi does not persist recalled memory pastes in its session file, so restarting Pi does not restore earlier injection decisions. First loads of Health and coordinator administration can still be slow on large stores.
 - Revoking a shared Space stops new delivery but cannot erase copies already received by another device.
 
-[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.52.0...HEAD
+[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.52.1...HEAD
+[0.52.1]: https://github.com/kunickiaj/codemem/compare/v0.52.0...v0.52.1
 [0.52.0]: https://github.com/kunickiaj/codemem/compare/v0.51.0...v0.52.0
 [0.51.0]: https://github.com/kunickiaj/codemem/compare/v0.50.7...v0.51.0
 [0.50.7]: https://github.com/kunickiaj/codemem/compare/v0.50.6...v0.50.7
