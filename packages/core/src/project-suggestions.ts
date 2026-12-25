@@ -8,6 +8,7 @@ import { type GitRepositoryIdentity, normalizePathLike, projectNameFromRemote } 
 import { cleanProjectIdentity } from "./project-identity.js";
 import {
 	displayProjectRemote,
+	type ProjectRepositoryAddress,
 	projectRepositoryAddress,
 	repositoryComparisonKey,
 } from "./project-inventory-repository.js";
@@ -45,7 +46,8 @@ export interface ComponentSuggestion {
 }
 
 export interface ProjectSuggestion {
-	name: string;
+	/** Null when the repository's address has no last part that is safe to show as a name. */
+	name: string | null;
 	/**
 	 * Every spelling seen of this one repository, without credentials. A repository without a remote
 	 * shows its local git directory, so keep this on the device.
@@ -59,7 +61,8 @@ export interface ProjectSuggestion {
 
 /**
  * Why a session suggests nothing. `outside_repository`: a symlink inside one repository leads out of
- * it. `repository_changed`: the folder now holds another repository than the recorded one, which can
+ * it. `unclear_repository`: the checkout around the folder has no usable identity, or was listed with
+ * two. `repository_changed`: the folder now holds another repository than the recorded one, which can
  * be a renamed remote or a reused folder.
  */
 export type UnmatchedReason =
@@ -67,6 +70,7 @@ export type UnmatchedReason =
 	| "folder_missing"
 	| "no_repository"
 	| "outside_repository"
+	| "unclear_repository"
 	| "repository_changed";
 
 export interface ProjectSuggestions {
@@ -76,13 +80,15 @@ export interface ProjectSuggestions {
 
 interface Repository {
 	key: string;
-	name: string;
+	name: string | null;
 	display: string;
 }
 
 interface Checkout {
 	segments: string[];
-	repository: Repository;
+	/** Null when the checkout can't be told apart. It still hides the repository around it. */
+	repository: Repository | null;
+	spellings: string[];
 }
 
 interface MatchedSession {
@@ -96,37 +102,54 @@ type SessionMatch = MatchedSession | { sessionId: number; reason: UnmatchedReaso
 
 /** One session can be a wrong turn. Two that started in the same folder are worth a suggestion. */
 const MIN_COMPONENT_SESSIONS = 2;
+/** What displayProjectRemote shows in place of a part that looks like a credential. */
+const REDACTED = "[redacted]";
+/** URL already drops the default ports of http and https. */
+const DEFAULT_PORTS: Readonly<Record<string, string>> = { "ssh:": "22", "git:": "9418" };
 
-function repositoryName(identity: string): string | null {
+/** Reads the name from the text that is safe to show, so a token in the address can't become one. */
+function repositoryName(display: string): string | null {
 	try {
-		const name = projectNameFromRemote(identity);
-		if (name) return name;
 		// A repository without a remote is known by its git directory, `<folder>/.git`.
-		return projectNameFromRemote(posix.dirname(identity));
+		const name = projectNameFromRemote(display) || projectNameFromRemote(posix.dirname(display));
+		return name?.includes(REDACTED) ? null : name;
 	} catch {
 		return null;
 	}
 }
 
+/** Two ports on one host can be two servers. Only the hosts' own alternate addresses are the same. */
+function repositoryKey(address: ProjectRepositoryAddress): string {
+	const key = repositoryComparisonKey(address);
+	if (!address.address.includes("://")) return key;
+	const { protocol, hostname, port } = new URL(address.address);
+	const isAlternateHost = !key.startsWith(`${hostname.toLowerCase()}/`);
+	if (!port || isAlternateHost || port === DEFAULT_PORTS[protocol]) return key;
+	return `${key} on port ${port}`;
+}
+
 function readRepository(value: string | null): Repository | null {
 	const cleaned = cleanProjectIdentity(value);
 	if (!cleaned) return null;
-	const identity = normalizePathLike(cleaned);
-	const name = repositoryName(identity);
-	if (!name) return null;
+	const identity = cleaned.startsWith("/")
+		? cleaned.replace(/(?<=.)\/+$/u, "")
+		: normalizePathLike(cleaned);
 	const address = projectRepositoryAddress(identity);
+	const display = displayProjectRemote(identity);
 	return {
-		key: address ? repositoryComparisonKey(address) : identity,
-		name,
-		display: displayProjectRemote(identity),
+		key: address ? repositoryKey(address) : identity,
+		name: repositoryName(display),
+		display,
 	};
 }
 
 /** Null for a missing or relative path, which says nothing about where the folder is. */
 function pathSegments(path: string | null): string[] | null {
-	const normalized = path?.trim().replaceAll("\\", "/");
-	if (!normalized || !/^(?:[a-z]:)?\//iu.test(normalized)) return null;
-	return posix.normalize(normalized).split("/").filter(Boolean);
+	if (!path) return null;
+	// A backslash separates folders only on Windows. Elsewhere it is part of a folder's name.
+	const separated = /^(?:[a-z]:)?\\|^[a-z]:\//iu.test(path) ? path.replaceAll("\\", "/") : path;
+	if (!/^(?:[a-z]:)?\//iu.test(separated)) return null;
+	return posix.normalize(separated).split("/").filter(Boolean);
 }
 
 /** Compares whole segments, so `/work/shop-tools` is not inside `/work/shop`. */
@@ -146,11 +169,23 @@ function innermost<T extends { segments: string[] }>(candidates: T[], path: stri
 }
 
 function readCheckouts(checkouts: readonly CheckoutLocation[]): Checkout[] {
-	return checkouts.flatMap(({ root, repository: { identity } }) => {
+	const listed = checkouts.flatMap(({ root, repository: { identity } }) => {
 		const segments = pathSegments(root);
-		const repository = readRepository(identity);
-		return segments && repository ? [{ segments, repository }] : [];
+		return segments ? [{ segments, repository: readRepository(identity) }] : [];
 	});
+	return [...Map.groupBy(listed, ({ segments }) => segments.join("/")).values()].flatMap(
+		([first, ...others]) => {
+			if (!first) return [];
+			const { segments, repository } = first;
+			const agrees = others.every((other) => other.repository?.key === repository?.key);
+			const spellings = [first, ...others].flatMap((entry) => entry.repository?.display ?? []);
+			return [{ segments, repository: agrees ? repository : null, spellings }];
+		},
+	);
+}
+
+function sameRepository(one: Checkout, other: Checkout | null): boolean {
+	return one.repository !== null && one.repository.key === other?.repository?.key;
 }
 
 function matchSession(session: SessionLocation, checkouts: Checkout[]): SessionMatch {
@@ -169,14 +204,15 @@ function matchSession(session: SessionLocation, checkouts: Checkout[]): SessionM
 
 	const checkout = innermost(checkouts, realFolder);
 	const apparent = folder && innermost(checkouts, folder);
-	if (apparent && apparent.repository.key !== checkout?.repository.key)
+	if (apparent && apparent !== checkout && !sameRepository(apparent, checkout))
 		return { sessionId, reason: "outside_repository" };
 	if (!checkout) return recordedOnly || { sessionId, reason: "no_repository" };
+	if (!checkout.repository) return { sessionId, reason: "unclear_repository" };
 	if (recorded && recorded.key !== checkout.repository.key)
 		return { sessionId, reason: "repository_changed" };
 	return {
 		repository: checkout.repository,
-		spellings: [checkout.repository.display, ...(recorded ? [recorded.display] : [])],
+		spellings: [...checkout.spellings, ...(recorded ? [recorded.display] : [])],
 		evidence: {
 			sessionId,
 			basis: recorded ? "recorded" : "current_checkout",
@@ -246,7 +282,7 @@ export function suggestProjects(input: {
 	return {
 		projects: projects.map((project) => ({
 			...project,
-			sharesName: (names.get(project.name)?.length ?? 0) > 1,
+			sharesName: project.name !== null && (names.get(project.name)?.length ?? 0) > 1,
 		})),
 		unmatched: matches.flatMap((match) => ("reason" in match ? [match] : [])),
 	};

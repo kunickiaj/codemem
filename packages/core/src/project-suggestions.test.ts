@@ -9,6 +9,8 @@ import {
 const SUITE = "https://example.test/acme/suite.git";
 const SUITE_SSH = "git@example.test:acme/suite.git";
 const PAYMENTS = "https://example.test/acme/payments.git";
+/** Invented, in the shape of a real access token. */
+const TOKEN = `ghp_${"synthetic1234".repeat(3)}`;
 
 function checkout(root: string, identity: string): CheckoutLocation {
 	return { root, repository: { identity } };
@@ -116,6 +118,40 @@ describe("suggested Projects", () => {
 	});
 });
 
+describe("repositories served on different ports", () => {
+	const NINE = "https://example.test:9443/acme/suite.git";
+
+	it("keeps them apart", () => {
+		const { projects } = suggest(
+			[session(1, "/work/a"), session(2, "/work/b")],
+			[checkout("/work/a", SUITE), checkout("/work/b", NINE)],
+		);
+
+		expect(projects.map(({ repositories }) => repositories)).toEqual([[SUITE], [NINE]]);
+	});
+
+	it("notices that a folder now holds the other one", () => {
+		const { unmatched } = suggest(
+			[session(1, "/work/a", { recordedRepository: NINE })],
+			[checkout("/work/a", SUITE)],
+		);
+
+		expect(unmatched).toEqual([{ sessionId: 1, reason: "repository_changed" }]);
+	});
+
+	it.each([
+		["ssh://git@example.test:22/acme/suite.git", SUITE],
+		["ssh://git@ssh.github.com:443/acme/suite.git", "https://github.com/acme/suite.git"],
+	])("still joins %s with %s", (one, other) => {
+		const { projects } = suggest(
+			[session(1, "/work/a"), session(2, "/work/b")],
+			[checkout("/work/a", one), checkout("/work/b", other)],
+		);
+
+		expect(projects).toHaveLength(1);
+	});
+});
+
 describe("the evidence for a suggested Project", () => {
 	it("uses the innermost checkout for a repository inside another", () => {
 		const { projects } = suggest(
@@ -157,6 +193,63 @@ describe("the evidence for a suggested Project", () => {
 		);
 
 		expect(JSON.stringify(projects)).not.toMatch(/deploy|invented-pass/u);
+	});
+
+	it.each([
+		["a token as its last part", `https://example.test/acme/${TOKEN}.git`],
+		["no path", "https://git.example.test/"],
+	])("leaves out the name of a repository whose address has %s", (_label, identity) => {
+		// Inside another repository, so that dropping it would give its session to the outer one.
+		const { projects } = suggest(
+			[session(1, "/work/suite/child/src"), session(2, "/work/other")],
+			[
+				checkout("/work/suite", SUITE),
+				checkout("/work/suite/child", identity),
+				checkout("/work/other", "https://other.example.test/"),
+			],
+		);
+
+		expect(projects.map(({ name, sharesName }) => [name, sharesName])).toEqual([
+			[null, false],
+			[null, false],
+		]);
+		expect(JSON.stringify(projects)).not.toContain(TOKEN);
+	});
+
+	it("keeps literal backslashes and spaces in folder names apart from separators", () => {
+		const { projects } = suggest(
+			[
+				session(1, "/work/suite\\tools"),
+				session(2, "/work/suite/tools"),
+				session(3, "/work/suite "),
+			],
+			[
+				checkout("/work/suite\\tools", "/work/suite\\tools/.git"),
+				checkout("/work/suite/tools", "/work/suite/tools/.git"),
+				checkout("/work/suite", SUITE),
+			],
+		);
+
+		expect(projects.map(({ repositories }) => repositories)).toEqual([
+			["/work/suite/tools/.git"],
+			["/work/suite\\tools/.git"],
+		]);
+	});
+
+	it.each([
+		["a Windows path", "C:\\work\\suite", "C:\\work\\suite\\client", "C:/work/suite/.git"],
+		["a file remote", "/work/suite", "/work/suite/client", "file:///srv/git/suite.git"],
+		["another SSH user", "/work/suite", "/work/suite/client", "deploy@example.test:acme/suite.git"],
+	])("reads %s", (_label, root, cwd, identity) => {
+		const { projects } = suggest(
+			[session(1, cwd, { recordedRepository: identity })],
+			[checkout(root, identity)],
+		);
+
+		expect(projects[0]).toMatchObject({
+			name: "suite",
+			evidence: [{ sessionId: 1, basis: "recorded", directory: "client" }],
+		});
 	});
 
 	it("does not depend on input order and leaves the input unchanged", () => {
@@ -261,6 +354,28 @@ describe("sessions that suggest nothing", () => {
 			projects: [],
 			unmatched: [{ sessionId: 1, reason }],
 		});
+	});
+
+	it("reports a folder beside the repository whose name has a backslash as outside it", () => {
+		const input = session(1, "/work/suite/link", { realCwd: "/work/suite\\outside" });
+
+		expect(suggest([input], checkouts).unmatched).toEqual([
+			{ sessionId: 1, reason: "outside_repository" },
+		]);
+	});
+
+	it("reports a checkout listed with two repositories, or with none, as unclear", () => {
+		const twice = [checkout("/work/suite", SUITE), checkout("/work/suite/", PAYMENTS)];
+		const unclear = {
+			projects: [],
+			unmatched: [{ sessionId: 1, reason: "unclear_repository" }],
+		};
+
+		expect(suggest([session(1, "/work/suite/client")], twice)).toEqual(unclear);
+		expect(suggest([session(1, "/work/suite/client")], twice.toReversed())).toEqual(unclear);
+		expect(
+			suggest([session(1, "/work/suite/child")], [...checkouts, checkout("/work/suite/child", "")]),
+		).toEqual(unclear);
 	});
 
 	it("follows a symlink that leads into a repository from outside", () => {
