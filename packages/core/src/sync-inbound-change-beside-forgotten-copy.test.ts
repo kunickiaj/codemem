@@ -261,6 +261,21 @@ it("keeps the live copy's workspace and placement when the edit names the same",
 	expect(storedPlacementId(store.db, live)).toBe(PLACEMENT);
 });
 
+/**
+ * A deletion always takes a new revision of its own, so one with the copy's exact clock is what
+ * hid it, also when a snapshot brought that revision first and the deletion then changed nothing.
+ */
+it("takes the author's deletion for proof when a snapshot brought the deleted copy first", () => {
+	const { live, op, payload } = given((id) => {
+		set(id, `active = 0, deleted_at = '${FORGOTTEN}', updated_at = '${FORGOTTEN}', rev = 2`);
+		expect(push(authorsDelete(HOME))).toMatchObject({ applied: 0, conflicts: 1 });
+	});
+
+	expect(push(op, payload)).toMatchObject({ applied: 1, errors: [] });
+
+	expect(row(live)).toMatchObject({ body_text: "edited text" });
+});
+
 /** A snapshot left the copy hidden by a move, and a deletion at the same clock changed nothing. */
 it.each(["upsert", "delete"] as const)(
 	"doesn't take a deletion that lost for proof (%s)",
