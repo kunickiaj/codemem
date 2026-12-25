@@ -28,8 +28,8 @@ import {
 	GATE_SPACE,
 	GATE_STATE_NAMES,
 	type GateStateName,
+	insertGateMemory,
 	insertGateSpace,
-	insertOwnGateMemory,
 	unprovenKey,
 } from "../../core/src/delivery-gate-test-fixtures.js";
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
@@ -115,7 +115,7 @@ async function arrange(state: GateStateName, device: Signer): Promise<void> {
 	await refreshTestScopeRows(db, keys);
 	const reset = { generation: 1, snapshot_id: "gate-snapshot", baseline_cursor: null };
 	setSyncResetState(db, reset, GATE_SPACE);
-	const memoryId = insertOwnGateMemory(db, local.deviceId);
+	const memoryId = insertGateMemory(db, { deviceId: local.deviceId });
 	recordReplicationOp(db, { memoryId, opType: "upsert", deviceId: local.deviceId });
 	arrangeGateState(db, state, device.deviceId);
 }
