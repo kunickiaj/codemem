@@ -1,5 +1,6 @@
 import { isAbsolute } from "node:path";
 import type { Database } from "./db.js";
+import { belongsInLegacyReview, ensureScopeBackfillScopes } from "./legacy-memory-scope.js";
 import { resolveGitRepositoryIdentity } from "./project.js";
 import { repositoryIdentitiesFromIndexedEvidence } from "./repository-discovery-cache.js";
 import {
@@ -15,6 +16,7 @@ import {
 	withRepositoryMappingAliasesFromIdentities,
 } from "./repository-mapping-aliases.js";
 import {
+	LEGACY_SHARED_REVIEW_SCOPE_ID,
 	LOCAL_DEFAULT_SCOPE_ID,
 	resolveProjectScope,
 	type ScopeMapping,
@@ -72,7 +74,9 @@ function refreshIndexedWorkspaces(
 interface MemoryScopeRow extends SessionScopeRow {
 	id: number;
 	session_id: number;
+	visibility: string | null;
 	workspace_id: string | null;
+	workspace_kind: string | null;
 	scope_id: string | null;
 }
 
@@ -378,7 +382,9 @@ function loadMemoryScopeRow(db: Database, memoryId: number): MemoryScopeRow | nu
 			`SELECT
 				mi.id,
 				mi.session_id,
+				mi.visibility,
 				mi.workspace_id,
+				mi.workspace_kind,
 				mi.scope_id,
 				s.cwd,
 				s.project,
@@ -424,16 +430,36 @@ export function resolveMemoryScopeId(
 	return result.scopeId;
 }
 
-export function ensureMemoryScopeId(db: Database, memoryId: number): string | null {
-	const scopeId = resolveMemoryScopeId(db, memoryId);
-	if (!scopeId) return null;
-	const row = loadMemoryScopeRow(db, memoryId);
-	if (clean(row?.scope_id)) return scopeId;
+function stampMemoryWithoutScope(db: Database, memoryId: number, scopeId: string): void {
 	db.prepare(
 		`UPDATE memory_items
 		 SET scope_id = ?
 		 WHERE id = ?
 		   AND (scope_id IS NULL OR TRIM(scope_id) = '')`,
 	).run(scopeId, memoryId);
+}
+
+export function ensureMemoryScopeId(db: Database, memoryId: number): string | null {
+	const scopeId = resolveMemoryScopeId(db, memoryId);
+	if (!scopeId) return null;
+	const row = loadMemoryScopeRow(db, memoryId);
+	if (clean(row?.scope_id)) return scopeId;
+	stampMemoryWithoutScope(db, memoryId, scopeId);
 	return scopeId;
+}
+
+/**
+ * The scope for an op that sync adds because a memory has none. A shared memory from before
+ * scopes is filed in the legacy review, as the scope backfill would file it, so its op waits
+ * there whichever of the two reaches the memory first. Every other memory keeps the scope it
+ * has or gets one as usual.
+ */
+export function ensureBackfilledOpScopeId(db: Database, memoryId: number): string | null {
+	const row = loadMemoryScopeRow(db, memoryId);
+	if (row && belongsInLegacyReview(row)) {
+		// Only a recorded review scope is refused to a peer that asks for its snapshot.
+		ensureScopeBackfillScopes(db);
+		stampMemoryWithoutScope(db, memoryId, LEGACY_SHARED_REVIEW_SCOPE_ID);
+	}
+	return ensureMemoryScopeId(db, memoryId);
 }

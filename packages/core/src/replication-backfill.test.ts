@@ -341,7 +341,9 @@ describe("recheck after replication ops are pruned", () => {
 	});
 
 	it("is requested when pruning removes ops", () => {
-		insertMemory(db, { importKey: "key:old-op" });
+		const memoryId = insertMemory(db, { importKey: "key:old-op" });
+		// Pruning covers the default scope here, so the memory has to be filed there.
+		db.prepare("UPDATE memory_items SET scope_id = 'local-default' WHERE id = ?").run(memoryId);
 		slice();
 		db.prepare("UPDATE replication_ops SET created_at = ?").run(LONG_AGO);
 

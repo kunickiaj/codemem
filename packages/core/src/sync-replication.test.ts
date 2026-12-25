@@ -1914,7 +1914,7 @@ describe("legacy key migration + replication backfill", () => {
 		expect(count.n).toBe(2);
 	});
 
-	it("stamps missing memory scope before backfilling replication ops", () => {
+	it("files a mapped memory without a scope in the legacy review before backfilling its op", () => {
 		db.prepare(
 			"INSERT INTO sync_device(device_id, public_key, fingerprint, created_at) VALUES (?, ?, ?, ?)",
 		).run("dev-local", "pub", "fp", "2026-01-01T00:00:00Z");
@@ -1960,12 +1960,12 @@ describe("legacy key migration + replication backfill", () => {
 		const memory = db
 			.prepare("SELECT scope_id FROM memory_items WHERE import_key = ?")
 			.get("key:missing-scope") as { scope_id: string | null };
-		expect(memory.scope_id).toBe("acme-work");
+		expect(memory.scope_id).toBe("legacy-shared-review");
 		const op = db
 			.prepare("SELECT scope_id, payload_json FROM replication_ops WHERE entity_id = ?")
 			.get("key:missing-scope") as { scope_id: string | null; payload_json: string };
-		expect(op.scope_id).toBe("acme-work");
-		expect(JSON.parse(op.payload_json).scope_id).toBe("acme-work");
+		expect(op.scope_id).toBe("legacy-shared-review");
+		expect(JSON.parse(op.payload_json).scope_id).toBe("legacy-shared-review");
 	});
 
 	it("does not mint legacy:local import keys before device identity exists", () => {
