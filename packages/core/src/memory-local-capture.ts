@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { compiledRead } from "./compiled-read.js";
 import type { Database } from "./db.js";
 import { tableExists as hasTable } from "./schema-lookups.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
@@ -84,9 +85,10 @@ export function hasPendingLocalCapture(db: Database): boolean {
 
 function deviceTuple(db: Database): DeviceTuple | null {
 	if (!hasTable(db, "sync_device")) return null;
-	const rows = db
-		.prepare("SELECT device_id, public_key, fingerprint FROM sync_device LIMIT 2")
-		.all() as DeviceTuple[];
+	const rows = compiledRead(
+		db,
+		"SELECT device_id, public_key, fingerprint FROM sync_device LIMIT 2",
+	).all() as DeviceTuple[];
 	return rows.length === 1 ? (rows[0] ?? null) : null;
 }
 
@@ -216,8 +218,9 @@ export function hasLocalCreationBinding(
 	sourceIds: readonly string[],
 ): boolean {
 	if (!sourceIds.length || !hasTable(db, "memory_source_bindings")) return false;
-	const binding = db
-		.prepare("SELECT source_device_id, evidence FROM memory_source_bindings WHERE entity_id = ?")
-		.get(entityId) as { source_device_id: string; evidence: string } | undefined;
+	const binding = compiledRead(
+		db,
+		"SELECT source_device_id, evidence FROM memory_source_bindings WHERE entity_id = ?",
+	).get(entityId) as { source_device_id: string; evidence: string } | undefined;
 	return binding?.evidence === "local_creation" && sourceIds.includes(binding.source_device_id);
 }

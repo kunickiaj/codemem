@@ -17,6 +17,7 @@
  * with deletion provenance populate it. Backfill may include re-filing ops.
  */
 
+import { compiledRead } from "./compiled-read.js";
 import type { Database } from "./db.js";
 import { UNVERIFIED_TOMBSTONES_PER_SENDER } from "./memory-tombstone-limits.js";
 import { columnExists, tableExists } from "./schema-lookups.js";
@@ -39,10 +40,11 @@ export function retainedMemoryTombstoneClock(
 	author: string,
 ): readonly [number, string, string] | null {
 	if (!tableExists(db, "memory_tombstones")) return null;
-	const row = db
-		.prepare(`SELECT clock_rev, clock_updated_at, clock_device_id FROM memory_tombstones
-		WHERE import_key = ? AND scope_id = ? AND author_device_id = ?`)
-		.get(key, scopeId, author) as
+	const row = compiledRead(
+		db,
+		`SELECT clock_rev, clock_updated_at, clock_device_id FROM memory_tombstones
+		WHERE import_key = ? AND scope_id = ? AND author_device_id = ?`,
+	).get(key, scopeId, author) as
 		| Pick<TombstoneRecord, "clock_rev" | "clock_updated_at" | "clock_device_id">
 		| undefined;
 	return row ? [row.clock_rev, row.clock_updated_at, row.clock_device_id] : null;

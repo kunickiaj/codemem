@@ -1,5 +1,6 @@
 import { eq, or } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
+import { compiledRead } from "./compiled-read.js";
 import { columnExists, type Database, tableExists } from "./db.js";
 import { legacyPairingAssignmentsConverted } from "./legacy-pairing-assignment-state.js";
 import * as schema from "./schema.js";
@@ -74,9 +75,10 @@ function resolveBindings(db: Database, actorId: string): BindingSets | null {
 		);
 	if (tableExists(db, "identity_devices") && !hasIdentityBindings) return null;
 	if (!hasIdentityBindings) return sets;
-	const bindings = db
-		.prepare("SELECT device_id, identity_id, status, provenance FROM identity_devices")
-		.all() as Array<{
+	const bindings = compiledRead(
+		db,
+		"SELECT device_id, identity_id, status, provenance FROM identity_devices",
+	).all() as Array<{
 		device_id: string;
 		identity_id: string;
 		status: string;

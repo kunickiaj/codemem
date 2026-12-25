@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { compiledRead } from "./compiled-read.js";
 import type { Database } from "./db.js";
 import { accountCaptureWrite } from "./learning-capture.js";
 import {
@@ -62,9 +63,10 @@ export function getVerifiedMemorySource(
 	db: Database,
 	entityId: string,
 ): VerifiedMemorySource | null {
-	const row = db
-		.prepare("SELECT source_device_id, evidence FROM memory_source_bindings WHERE entity_id = ?")
-		.get(entityId) as
+	const row = compiledRead(
+		db,
+		"SELECT source_device_id, evidence FROM memory_source_bindings WHERE entity_id = ?",
+	).get(entityId) as
 		| { source_device_id: string; evidence: VerifiedMemorySource["evidence"] }
 		| undefined;
 	if (!row) return null;
@@ -112,9 +114,10 @@ export function allocateLocalCaptureMemorySource(
 		fingerprint: string;
 	}> = [];
 	if (tableExists(db, "sync_device"))
-		rows = db
-			.prepare("SELECT device_id, public_key, fingerprint FROM sync_device LIMIT 2")
-			.all() as typeof rows;
+		rows = compiledRead(
+			db,
+			"SELECT device_id, public_key, fingerprint FROM sync_device LIMIT 2",
+		).all() as typeof rows;
 	if (rows.length > 0) {
 		const tuple = rows[0];
 		if (

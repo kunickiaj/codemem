@@ -1,4 +1,5 @@
 import type { Database } from "better-sqlite3";
+import { compiledRead } from "./compiled-read.js";
 import { getEffectiveCachedScopeAuthorization } from "./scope-membership-cache-read.js";
 import { LEGACY_SHARED_REVIEW_SCOPE_ID, LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 
@@ -31,27 +32,25 @@ export function resolveVisibleScopeIds(
 	options: ScopeVisibilityOptions = {},
 ): string[] {
 	const visible = new Set<string>(["", LOCAL_DEFAULT_SCOPE_ID, LEGACY_SHARED_REVIEW_SCOPE_ID]);
-	const localScopes = db
-		.prepare(
-			`SELECT scope_id
+	const localScopes = compiledRead(
+		db,
+		`SELECT scope_id
 			 FROM replication_scopes
 			 WHERE status = 'active' AND authority_type = 'local'`,
-		)
-		.all() as Array<{ scope_id: string | null }>;
+	).all() as Array<{ scope_id: string | null }>;
 	for (const row of localScopes) {
 		if (row.scope_id != null) visible.add(row.scope_id);
 	}
-	const memberScopes = db
-		.prepare(
-			`SELECT sm.scope_id AS scope_id, rs.authority_type
+	const memberScopes = compiledRead(
+		db,
+		`SELECT sm.scope_id AS scope_id, rs.authority_type
 			 FROM scope_memberships sm
 			 JOIN replication_scopes rs ON rs.scope_id = sm.scope_id
 			 WHERE sm.device_id = ?
 			   AND sm.status = 'active'
 			   AND rs.status = 'active'
 			   AND sm.membership_epoch >= rs.membership_epoch`,
-		)
-		.all(deviceId) as Array<{ scope_id: string | null; authority_type: string }>;
+	).all(deviceId) as Array<{ scope_id: string | null; authority_type: string }>;
 	const expectedPublicKey = resolveVisibilityPublicKey(memberScopes, options);
 	for (const row of memberScopes) {
 		if (row.scope_id == null) continue;
