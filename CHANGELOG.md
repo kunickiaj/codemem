@@ -42,6 +42,7 @@ Stop the clients and keep the upgraded database separately. Restore the pre-upgr
 - **Correct a passage in Feed.** Select text, compare the replacement with the original and review who could receive a shared edit before saving.
 - **Review what each device receives.** Open **Sharing → Spaces** to see devices and shared memories by Project. **Split Projects** shows where memories span Spaces. **Choose Space** and `codemem coordinator project set` require a fresh preview if recipients change, even when the count stays the same.
 - **Review lessons in Learning.** Compare a proposed lesson with its source, correct it or narrow where it applies. Interactive training is off by default. With adaptive learning enabled, you can let OpenCode 2 correct outdated guidance in context using verified repository settings without rewriting the original memory.
+- **Rate recalled memories in OpenCode.** With training set to **Active** or **Intensive**, you can rate or correct memories after a turn in Desktop or the OpenCode 2 terminal. Training includes older and shared memories. Ratings stay on your device.
 - **Find more Chinese, Japanese and Korean text.** Search can match parts of words when an exact token doesn’t match.
 
 ### Changed
@@ -49,11 +50,13 @@ Stop the clients and keep the upgraded database separately. Restore the pre-upgr
 - OpenCode’s automatic memory budget increases from 800 to about 1,200 tokens per injection. Set `CODEMEM_INJECT_TOKEN_BUDGET=800` to keep the previous limit.
 - The Space previously labeled **Local only** now appears as **Paired devices** without a coordinator or **This device only** with one. The new label describes who can receive shared memories. It doesn’t change access.
 - **Projects** checks for split Projects in the background. **Learning** loads standing instructions and review queues faster on large stores.
+- One Viewer can serve OpenCode sessions in different checkouts. Each session uses its own checkout for learning reviews and corrections.
 
 ### Fixed
 
 - **Forget** saves the deletion and its sync record together. Retrying a confirmed deletion preserves its original timestamp. Codemem no longer reuses removed memory numbers, so delayed requests can’t delete newer memories with those numbers.
 - Sync leaves private text out of Team snapshots and stops sending prepared responses when it detects that a device has lost access to the Space.
+- On a 13 GB store, the first lookup after an idle period took 3–4 seconds, down from 17–19 seconds. Downloaded embedding models now load offline.
 
 ### Thank you
 
@@ -61,7 +64,12 @@ Thanks to first-time contributor [@rockszq](https://github.com/rockszq) for impr
 
 [Full changelog from 0.51.0 to 0.52.0](https://github.com/kunickiaj/codemem/compare/v0.51.0...v0.52.0)
 
-## [0.52.0-rc.5] - 2026-12-22
+<details>
+<summary>0.52 prerelease archive (rc.1–rc.5)</summary>
+
+These notes describe individual test releases. For current upgrade instructions and known issues, use the 0.52.0 section above.
+
+**0.52.0-rc.5 · 2026-12-22**
 
 The first start updates the database to step 33. After that, rc.4 and earlier cannot open it, so upgrade every codemem install that uses the same database.
 
@@ -94,7 +102,7 @@ The first start updates the database to step 33. After that, rc.4 and earlier ca
 - Private memories captured before identity setup sync to your other devices. ([#3688](https://github.com/kunickiaj/codemem/pull/3688))
 - Search finds Katakana words that contain a long-vowel mark. ([#3689](https://github.com/kunickiaj/codemem/pull/3689))
 
-## [0.52.0-rc.4] - 2026-12-21
+**0.52.0-rc.4 · 2026-12-21**
 
 ### Changed
 
@@ -112,7 +120,7 @@ The first start updates the database to step 33. After that, rc.4 and earlier ca
 - **Projects** shows generated folder names in full when the same name is already visible in a matching local path. **Split Projects** keeps its rows during a refresh and offers **Retry** if it fails. Cached offline rows no longer offer **Choose Space**. ([#3661](https://github.com/kunickiaj/codemem/pull/3661))
 - **Back** in the **Feed** correction editor restores the passage you selected. Feed cards lift on hover only with a mouse or trackpad and motion turned on. ([#3662](https://github.com/kunickiaj/codemem/pull/3662))
 
-## [0.52.0-rc.3] - 2026-12-21
+**0.52.0-rc.3 · 2026-12-21**
 
 ### Added
 
@@ -130,7 +138,7 @@ The first start updates the database to step 33. After that, rc.4 and earlier ca
 - A device refused a peer's whole sync batch for a Space when it held another copy of one of that peer's memories in a Space the peer can't write, so the Space stopped syncing between them. The device now applies the rest of the batch. If the memory's ID shows that peer wrote it, the device saves the update in the peer's Space and leaves the other copy as it is. Otherwise it skips only that update and logs it as refused. ([#3649](https://github.com/kunickiaj/codemem/pull/3649))
 - A device that still held a memory's older copy after the memory moved to another Space served that copy in the old Space's first sync. A device that only belonged to the old Space could receive a memory that had moved out of it. The device now leaves the older copy out. ([#3650](https://github.com/kunickiaj/codemem/pull/3650))
 
-## [0.52.0-rc.2] - 2026-12-20
+**0.52.0-rc.2 · 2026-12-20**
 
 ### Added
 
@@ -147,7 +155,7 @@ The first start updates the database to step 33. After that, rc.4 and earlier ca
 - The **Projects** screen shows local folder paths in full instead of hiding parts of temp-folder and worktree names as `[redacted]`. ([#3638](https://github.com/kunickiaj/codemem/pull/3638))
 - OpenCode applies `CODEMEM_PROJECT` only to sessions in the folder it started in and the folders below it. One OpenCode process serves every folder you open, so a value that direnv set for one checkout used to name every other checkout's memories and file them into that Project's Space. ([#3645](https://github.com/kunickiaj/codemem/pull/3645))
 
-## [0.52.0-rc.1] - 2026-12-20
+**0.52.0-rc.1 · 2026-12-20**
 
 ### Added
 
@@ -200,6 +208,8 @@ These steps use commands that already exist. An agent can follow them for its us
 - When a device holds an extra copy of a memory in a Space that the sender doesn't belong to, it refuses the sender's whole batch for the Space that memory moved to, and that Space stops syncing. `codemem sync attempts` shows `inbound scope rejected:sender_not_member`. Until a fix ships, remove the extra copy on the receiving device, or ask for help in an issue.
 - The first sync between two devices that have never synced can bring back older copies of memories that have since moved, as second copies in the old Space. Before you pair two devices for the first time, make sure neither one still holds copies in a Space the memories have left.
 - When a device removes its copy of a memory locally, it doesn't send that delete to the other devices in the Space, so they keep their copies.
+
+</details>
 
 ## [0.51.0] - 2026-12-13
 
