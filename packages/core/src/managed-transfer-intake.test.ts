@@ -177,6 +177,44 @@ it("applies a valid managed snapshot page under a receiver permit", async () => 
 	).toEqual(["acquire", "complete"]);
 });
 
+it("rechecks the local key after acquiring a managed snapshot permit", async () => {
+	vi.mocked(sendManagedTransferPermitCommand).mockImplementationOnce(async (_request, command) => {
+		expect(command.action).toBe("acquire");
+		db.prepare("UPDATE sync_device SET fingerprint = ? WHERE device_id = ?").run(
+			"different-fixture",
+			receiverId,
+		);
+		return true;
+	});
+	const apply = vi.spyOn(replication, "applyReplicationOps");
+
+	await expect(receive(bytesFor([item()]))).rejects.toThrow(TransferPausedError);
+
+	expect(verifyManagedSnapshotSignature).toHaveBeenCalledOnce();
+	expect(apply).not.toHaveBeenCalled();
+	expect(receivedCopies()).toEqual([]);
+	expect(
+		vi.mocked(sendManagedTransferPermitCommand).mock.calls.map(([, command]) => command.action),
+	).toEqual(["acquire", "complete"]);
+});
+
+it("rolls back a managed snapshot when apply places the copy outside its permitted Space", async () => {
+	db.exec(`CREATE TEMP TRIGGER fixture_local_placement AFTER INSERT ON memory_items
+		BEGIN
+			UPDATE memory_items SET scope_id = 'other-space' WHERE id = NEW.id;
+		END`);
+	const apply = vi.spyOn(replication, "applyReplicationOps");
+
+	await expect(receive(bytesFor([item()]))).rejects.toThrow(TransferPausedError);
+
+	expect(apply).toHaveReturnedWith(expect.objectContaining({ applied: 1, errors: [] }));
+	expect(receivedCopies()).toEqual([]);
+	expect(db.prepare("SELECT op_id FROM replication_ops").all()).toEqual([]);
+	expect(
+		vi.mocked(sendManagedTransferPermitCommand).mock.calls.map(([, command]) => command.action),
+	).toEqual(["acquire", "complete"]);
+});
+
 it.each([
 	["a delete operation", item({ op_type: "delete" })],
 	["a missing key", { ...item(), entity_id: undefined }],
