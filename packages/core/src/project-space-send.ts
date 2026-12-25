@@ -287,6 +287,8 @@ export function arrivalRefusal(
 
 /** The error that holds a refused arrival until records confirmed after the refusal decide it. */
 export const PROJECT_SPACE_RECHECK_ERROR = "project_space_record_recheck";
+/** The error that holds an arrival while the records are unconfirmed. */
+export const PROJECT_SPACE_UNCONFIRMED_ERROR = "project_space_records_unconfirmed";
 
 /**
  * Per database, when each held arrival was first refused, or that its refusal is settled. A settled

@@ -10,6 +10,7 @@ import { recordCoordinatorDeviceRemoved } from "./coordinator-removal-notice.js"
 import { coordinatorEnabled, readCoordinatorSyncConfig } from "./coordinator-runtime.js";
 import { readCoordinatorSyncConfig as parseSyncConfig } from "./coordinator-sync-config.js";
 import { columnExists, connect } from "./db.js";
+import { HeldPullWaits } from "./held-pull-waits.js";
 import {
 	installAuthoritativeLegacySourceHistory,
 	LEGACY_SOURCE_HISTORY_SCHEMA_SQL,
@@ -517,6 +518,28 @@ describe("relay daemon resilience", () => {
 			for (const [target] of maintain.mock.calls) expect(target.relay).toBe(client);
 		} finally {
 			finishPass();
+			abort.abort();
+			await daemon;
+		}
+	});
+
+	it("remembers from one tick to the next which pulls are waiting", async () => {
+		vi.useFakeTimers();
+		vi.mocked(runSyncPass).mockClear();
+		const abort = new AbortController();
+		const daemon = runSyncDaemon({
+			dbPath: ":memory:",
+			signal: abort.signal,
+			onAfterCoordinatorRefresh: insertPeers("peer"),
+		});
+		try {
+			await vi.advanceTimersByTimeAsync(0);
+			await vi.advanceTimersByTimeAsync(120_000);
+			const waits = vi.mocked(runSyncPass).mock.calls.map(([, , options]) => options?.heldPulls);
+			expect(waits).toHaveLength(2);
+			expect(waits[0]).toBeInstanceOf(HeldPullWaits);
+			expect(waits[1]).toBe(waits[0]);
+		} finally {
 			abort.abort();
 			await daemon;
 		}

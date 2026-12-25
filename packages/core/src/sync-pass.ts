@@ -11,6 +11,7 @@ import { drizzle } from "drizzle-orm/better-sqlite3";
 import { MAX_PEER_ADDRESSES, mergeAddresses } from "./address-utils.js";
 import type { Database } from "./db.js";
 import { ensureAdditiveSchemaCompatibility, ensureSyncAttemptTransportColumn } from "./db.js";
+import type { HeldPullWaits, PullStream } from "./held-pull-waits.js";
 import {
 	captureLegacySourceAdmission,
 	hasCurrentLegacyAdmission,
@@ -87,6 +88,7 @@ import {
 	chunkOpsBySize,
 	clearReplicationCursorLastApplied,
 	DEFAULT_SYNC_SCOPE_ID,
+	emptyApplyResult,
 	extractReplicationOps,
 	type FilterReplicationSkipped,
 	filterReplicationOpsForSyncWithStatus,
@@ -255,6 +257,8 @@ export interface SyncPassOptions {
 	 * falls back to default rules only and prints a one-time warning.
 	 */
 	scanner?: SecretScanner;
+	/** The daemon's waits before it repeats a pull that failed to apply. Others always pull. */
+	heldPulls?: HeldPullWaits;
 }
 
 // ---------------------------------------------------------------------------
@@ -1042,6 +1046,7 @@ async function runScopedSync(
 		limit: number;
 		pinnedFingerprint: string;
 		pairingInstanceId: string | null;
+		heldPulls?: HeldPullWaits;
 	},
 ): Promise<{ results: SyncScopeResult[]; totalOpsIn: number }> {
 	const authorizedScopes = parseAuthorizedScopes(options.statusPayload.authorized_scopes);
@@ -1063,6 +1068,7 @@ async function runScopedSync(
 			limit: options.limit,
 			pinnedFingerprint: options.pinnedFingerprint,
 			pairingInstanceId: options.pairingInstanceId,
+			heldPulls: options.heldPulls,
 		});
 		results.push(scopeResult);
 		if (!scopeResult.ok)
@@ -1375,6 +1381,7 @@ interface ScopedPeerPullOptions extends LegacySourceReadSelection {
 	pairingInstanceId?: string | null;
 	sourceDeviceId?: string;
 	validateCurrentAuthorization?: () => void;
+	heldPulls?: HeldPullWaits;
 	/** Must finish synchronously before the inbound cursor can be cleared. */
 	invalidateCompletedBoundary?: () => void;
 	/** Channel completion belongs to the transaction that applies selected content and progress. */
@@ -1620,6 +1627,97 @@ function syncOneScope(db: Database, options: ScopedPeerPullOptions): Promise<Syn
 	return syncRegularScope(db, options);
 }
 
+/** What a pull of a Space brought, or the result that ends it there. */
+type PulledScopeWindow =
+	| { result: SyncScopeResult }
+	| {
+			ops: ReplicationOp[];
+			payload: { next_cursor: string | null; scan_cursor?: unknown };
+			scanSince: string | undefined;
+	  };
+
+/** Stands for a pull that waits: the pass goes on, with nothing new to apply. */
+const NOTHING_PULLED = { ops: [], payload: { next_cursor: null }, scanSince: undefined };
+
+function scopedPullStream(options: ScopedPeerPullOptions, position: string | null): PullStream {
+	return {
+		peerDeviceId: options.peerDeviceId,
+		scopeId: options.scope.scope_id,
+		pairingInstanceId: options.pairingInstanceId,
+		position,
+		boundary: options.scope.sync_reset,
+	};
+}
+
+/**
+ * The ops that keep the read position where it is: the ones that just failed, or while the stream
+ * waits, the ones that failed when it was last pulled.
+ */
+function settleHeldPull(
+	waits: HeldPullWaits | undefined,
+	stream: PullStream,
+	{ applied, held }: { applied: AppliedReplicationOps; held: readonly string[] | null | undefined },
+): readonly string[] {
+	if (held) return held;
+	waits?.record(stream, applied);
+	return applied.errors;
+}
+
+/** Downloads the Space's ops after the read position: /v1/ops?scope_id=X&since=<lastApplied>. */
+async function pullScopedWindow(
+	db: Database,
+	options: ScopedPeerPullOptions,
+	lastApplied: string | null,
+): Promise<PulledScopeWindow> {
+	const { peerDeviceId, scope } = options;
+	const failed = (
+		failureCategory: SyncFailureCategory,
+		error: Pick<SyncScopeResult, "error" | "entryTooLarge">,
+	): PulledScopeWindow => ({
+		result: {
+			scope_id: scope.scope_id,
+			label: scope.label,
+			ok: false,
+			failureCategory,
+			opsIn: 0,
+			opsOut: 0,
+			...error,
+			bootstrapped: false,
+		},
+	});
+	const { url, scanSince } = scopedIncrementalPullTarget(db, options, lastApplied);
+	const headers = scopedOpsHeaders(options, url);
+	const [status, payload] = await pullOps(options.requestExecutor, url, headers);
+	options.validateCurrentAuthorization?.();
+
+	if (status === 409 && payload?.reset_required === true) {
+		// Per-scope reset requested. Clear the stale scoped cursor so the
+		// next pass picks a fresh bootstrap path instead of replaying the
+		// same invalid boundary forever. We deliberately do not auto-bootstrap from here
+		// to avoid surprising state changes mid-loop; the default-scope
+		// auto-bootstrap path remains the canonical recovery mechanism.
+		resetScopedPullProgress(db, options);
+		return { result: scopedResetResult(scope, payload) };
+	}
+
+	// The peer's window is closed for this scope. It is a pause, which changes nothing.
+	if (isTransferPausedReply(status, payload)) return { result: pausedScopeResult(scope) };
+	if (status !== 200 || payload == null) {
+		const detail = errorDetail(payload);
+		const suffix = detail ? ` (${status}: ${detail})` : ` (${status})`;
+		const error = `peer scoped ops fetch failed${suffix}`;
+		return failed(scopeFailureCategory(error), scopeError(error, parseSyncEntryTooLarge(payload)));
+	}
+
+	if (!isValidIncrementalOpsResponse(payload))
+		return failed("other", { error: "invalid scoped ops response" });
+
+	const ops = extractReplicationOps(payload);
+	const error = scopedWindowError(ops, payload.ops.length, peerDeviceId);
+	if (error) return failed("other", { error });
+	return { ops, payload, scanSince };
+}
+
 async function syncRegularScope(
 	db: Database,
 	options: ScopedPeerPullOptions,
@@ -1749,73 +1847,20 @@ async function syncRegularScope(
 		}
 	}
 
-	// Incremental: pull /v1/ops?scope_id=X&since=<lastApplied>.
+	// Incremental: pull what the peer wrote after the read position.
 	try {
-		const { url, scanSince } = scopedIncrementalPullTarget(db, options, lastApplied);
 		requireScopeTransfer(db, options);
-		const headers = scopedOpsHeaders(options, url);
-		const [status, payload] = await pullOps(options.requestExecutor, url, headers);
-		options.validateCurrentAuthorization?.();
-
-		if (status === 409 && payload?.reset_required === true) {
-			// Per-scope reset requested. Clear the stale scoped cursor so the
-			// next pass picks a fresh bootstrap path instead of replaying the
-			// same invalid boundary forever. We deliberately do not auto-bootstrap from here
-			// to avoid surprising state changes mid-loop; the default-scope
-			// auto-bootstrap path remains the canonical recovery mechanism.
-			resetScopedPullProgress(db, options);
-			return scopedResetResult(scope, payload);
-		}
-
-		// The peer's window is closed for this scope. It is a pause, which changes nothing.
-		if (isTransferPausedReply(status, payload)) return pausedScopeResult(scope);
-		if (status !== 200 || payload == null) {
-			const detail = errorDetail(payload);
-			const suffix = detail ? ` (${status}: ${detail})` : ` (${status})`;
-			const error = `peer scoped ops fetch failed${suffix}`;
-			return {
-				scope_id: scopeId,
-				label: scope.label,
-				ok: false,
-				failureCategory: scopeFailureCategory(error),
-				opsIn: 0,
-				opsOut: 0,
-				...scopeError(error, parseSyncEntryTooLarge(payload)),
-				bootstrapped: false,
-			};
-		}
-
-		if (!isValidIncrementalOpsResponse(payload)) {
-			const error = "invalid scoped ops response";
-			return {
-				scope_id: scopeId,
-				label: scope.label,
-				ok: false,
-				failureCategory: "other",
-				opsIn: 0,
-				opsOut: 0,
-				error,
-				bootstrapped: false,
-			};
-		}
-
-		const ops = extractReplicationOps(payload);
-		const error = scopedWindowError(ops, payload.ops.length, peerDeviceId);
-		if (error) {
-			return {
-				scope_id: scopeId,
-				label: scope.label,
-				ok: false,
-				failureCategory: "other",
-				opsIn: 0,
-				opsOut: 0,
-				error,
-				bootstrapped: false,
-			};
-		}
+		const position = scopedPullStream(options, lastApplied);
+		const held = options.heldPulls?.failingWhileWaiting(position);
+		const pulled = held ? NOTHING_PULLED : await pullScopedWindow(db, options, lastApplied);
+		if ("result" in pulled) return pulled.result;
+		const { ops, payload, scanSince } = pulled;
 
 		const inbound = regularScopedInboundOptions(options);
-		const applied = applyReplicationOps(db, ops, deviceId, scanner, inbound);
+		// Applying nothing would record a successful receive.
+		const applied = held
+			? emptyApplyResult()
+			: applyReplicationOps(db, ops, deviceId, scanner, inbound);
 		if (applied.rejected > 0) {
 			const reason = applied.rejections[0]?.reason ?? "scope_rejected";
 			const error = `inbound scope rejected:${reason}`;
@@ -1831,6 +1876,7 @@ async function syncRegularScope(
 			};
 		}
 
+		const failing = settleHeldPull(options.heldPulls, position, { applied, held });
 		const reconciliation = reconcileReceivedRowsForExchange(db, options);
 		const vectorWork = mergedReceiveVectorWork(
 			applied.vectorWork,
@@ -1847,7 +1893,7 @@ async function syncRegularScope(
 					label: scope.label,
 					ok: false,
 					failureCategory: "other",
-					receiveFailureCode: applyReceiveFailure(applied.errors),
+					receiveFailureCode: applyReceiveFailure(failing),
 					opsIn: 0,
 					opsOut: 0,
 					error,
@@ -1862,15 +1908,15 @@ async function syncRegularScope(
 		// forever (silent data loss). Holding the cursor retries it next pass.
 		// Do NOT "fix" a persistent stall by recording throwing ops — that
 		// reintroduces the silent data loss this guards against.
-		if (applied.errors.length > 0) {
+		if (failing.length > 0 && !held) {
 			process.stderr.write(
-				`[codemem] sync: holding inbound cursor for scope ${scopeId} — ${applied.errors.length} op(s) failed to apply and will be retried\n`,
+				`[codemem] sync: holding inbound cursor for scope ${scopeId} — ${failing.length} op(s) failed to apply and will be retried\n`,
 			);
 		}
-		if (applied.errors.length === 0)
+		if (failing.length === 0)
 			saveScopedIncrementalProgress(db, options, lastApplied, payload, scanSince);
 
-		if (applied.errors.length > 0) {
+		if (failing.length > 0) {
 			// Cursor was held (apply errors) — inbound replication for this scope
 			// is incomplete and stalled on this window. Report failure so a
 			// persistent stall surfaces instead of looking like a healthy sync.
@@ -1882,7 +1928,7 @@ async function syncRegularScope(
 				opsIn: applied.applied,
 				receiveFailureCode: "apply_failed",
 				opsOut: 0,
-				error: `inbound apply incomplete: ${applied.errors.length} op(s) failed; cursor held for retry`,
+				error: `inbound apply incomplete: ${failing.length} op(s) failed; cursor held for retry`,
 				bootstrapped: hasNullBaselineBootstrapMarker,
 			};
 		}
@@ -2238,6 +2284,7 @@ interface SyncExchangeContext {
 	dbPath: string | undefined;
 	scanner: SecretScanner | undefined;
 	refreshAuthorization: boolean;
+	heldPulls?: HeldPullWaits;
 	directPost?: LegacySourceCutoffSelection;
 	pushOnly?: boolean;
 }
@@ -2703,6 +2750,17 @@ interface PulledDefaultOps {
 	kind: "ops";
 	payload: Record<string, unknown>;
 	ops: ReplicationOp[];
+	/** The ops that failed when the stream was last pulled, while it waits. */
+	held?: readonly string[];
+}
+
+function defaultPullStream(
+	context: SyncExchangeContext,
+	peer: NegotiatedPeerExchange,
+	position: string | null,
+): PullStream {
+	const { peerDeviceId, pairingInstanceId } = context;
+	return { peerDeviceId, scopeId: null, pairingInstanceId, position, boundary: peer.resetBoundary };
 }
 
 interface PulledResetResult {
@@ -2811,12 +2869,17 @@ async function applyPulledDefaultOps(
 		},
 		pinnedTransferPeer(context.db, context.peerDeviceId),
 	);
-	const applied = applyMixedWindow(context, peer, window.ops);
+	// Applying nothing would record a successful receive.
+	const applied = pulled.held ? emptyApplyResult() : applyMixedWindow(context, peer, window.ops);
 	if (!applied) return { applied: { applied: 0, errors: [] }, lastApplied };
 	if (applied.rejected > 0) {
 		const firstReason = applied.rejections[0]?.reason ?? "scope_rejected";
 		throw new Error(`inbound scope rejected:${firstReason}`);
 	}
+	const failing = settleHeldPull(context.heldPulls, defaultPullStream(context, peer, lastApplied), {
+		applied,
+		held: pulled.held,
+	});
 	const reconciliation = reconcileStalePeerReceivedRows(context.db, {
 		localDeviceId: context.deviceId,
 		peerDeviceId: context.peerDeviceId,
@@ -2839,14 +2902,14 @@ async function applyPulledDefaultOps(
 		}
 	}
 	const inboundCursor = window.nextCursor;
-	if (applied.errors.length > 0) {
-		process.stderr.write(
-			`[codemem] sync: holding inbound cursor for peer ${context.peerDeviceId} — ${applied.errors.length} op(s) failed to apply and will be retried\n`,
-		);
+	if (failing.length > 0) {
+		if (!pulled.held)
+			process.stderr.write(
+				`[codemem] sync: holding inbound cursor for peer ${context.peerDeviceId} — ${failing.length} op(s) failed to apply and will be retried\n`,
+			);
+		return { applied: { applied: applied.applied, errors: [...failing] }, lastApplied };
 	}
-	if (applied.errors.length !== 0 || !cursorAdvances(lastApplied, inboundCursor)) {
-		return { applied, lastApplied };
-	}
+	if (!cursorAdvances(lastApplied, inboundCursor)) return { applied, lastApplied };
 	setReplicationCursor(context.db, context.peerDeviceId, {
 		lastApplied: inboundCursor,
 		pairingInstanceId: context.pairingInstanceId,
@@ -3345,6 +3408,7 @@ async function finishIncrementalExchange(
 					limit: context.limit,
 					pinnedFingerprint: context.pinnedFingerprint,
 					pairingInstanceId: context.pairingInstanceId,
+					heldPulls: context.heldPulls,
 				})
 			: { results: [], totalOpsIn: 0 };
 	const scopes = aggregateScopeResults(scoped.results);
@@ -3427,7 +3491,11 @@ async function syncAddress(
 			recordReceiveResult(context, bootstrap);
 			return { kind: "success", result: bootstrap };
 		}
-		const pulled = await pullDefaultScope(context, peer, cursors.lastApplied);
+		const stream = defaultPullStream(context, peer, cursors.lastApplied);
+		const held = context.heldPulls?.failingWhileWaiting(stream);
+		const pulled = held
+			? { kind: "ops" as const, ops: [], payload: {}, held }
+			: await pullDefaultScope(context, peer, cursors.lastApplied);
 		if (pulled.kind === "result") {
 			// Reset recovery checks only the default scope, not the remaining receive scopes.
 			recordReceiveResult(context, pulled.result, RECEIVE_WINDOW_OPTIONS.activityOptions);
@@ -3563,6 +3631,7 @@ function prepareSyncExchange(
 			dbPath: options?.dbPath,
 			scanner: options?.scanner,
 			refreshAuthorization: options?.refreshAuthorization ?? false,
+			heldPulls: options?.heldPulls,
 			...(scopes && {
 				directPost: { scopeIds: scopes, postAdmissions: capturePostAdmissions(db, scopes) },
 			}),
