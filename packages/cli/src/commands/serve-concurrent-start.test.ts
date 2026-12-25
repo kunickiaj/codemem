@@ -83,16 +83,25 @@ async function stopProcess(pid: number): Promise<void> {
 	if (!(await waitFor(() => !isRunning(pid), 15_000))) process.kill(pid, "SIGKILL");
 }
 
-function freePort(): Promise<number> {
-	return new Promise((resolve, reject) => {
+function canListen(port: number): Promise<boolean> {
+	return new Promise((resolve) => {
 		const server = net.createServer();
-		server.once("error", reject);
-		server.listen(0, "127.0.0.1", () => {
-			const address = server.address();
-			const port = typeof address === "object" && address ? address.port : 0;
-			server.close(() => resolve(port));
-		});
+		server.once("error", () => resolve(false));
+		server.listen(port, "127.0.0.1", () => server.close(() => resolve(true)));
 	});
+}
+
+/*
+ * A port below the ranges that port 0 and outgoing connections draw from, so that
+ * nothing else running beside this test takes it before the Viewer starts. A start
+ * that finds its port taken reports success without starting anything.
+ */
+async function freePort(taken: number[] = []): Promise<number> {
+	for (let attempt = 0; attempt < 50; attempt += 1) {
+		const port = 20_000 + Math.floor(Math.random() * 10_000);
+		if (!taken.includes(port) && (await canListen(port))) return port;
+	}
+	throw new Error("No free port for the test");
 }
 
 function serveStart(port: number): Promise<{ port: number; code: number | null; output: string }> {
@@ -132,7 +141,8 @@ function viewerPidRecord(): { pid: number; port: number } | null {
 
 describe("concurrent Viewer starts on one database", () => {
 	it("runs exactly one Viewer and keeps its PID record", async () => {
-		const ports = [await freePort(), await freePort()];
+		const first = await freePort();
+		const ports = [first, await freePort([first])];
 
 		const results = await Promise.all(ports.map(serveStart));
 		const owner = readViewerWriterLockOwner(dbPath);
@@ -151,5 +161,9 @@ describe("concurrent Viewer starts on one database", () => {
 		// The Viewer writes its record once it serves; the losing start writes none.
 		expect(await waitFor(() => viewerPidRecord() !== null, 30_000), transcript).toBe(true);
 		expect(viewerPidRecord()).toMatchObject({ pid: owner?.pid, port: winner?.port });
+		// Only the winning start's port has a listener. A start can return before its
+		// Viewer serves, so this comes after the record.
+		expect(await canListen(loser?.port as number), transcript).toBe(true);
+		expect(await canListen(winner?.port as number), transcript).toBe(false);
 	}, 120_000);
 });

@@ -1,7 +1,7 @@
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { act } from "preact/test-utils";
-import { afterAll, expect, it } from "vitest";
+import { afterAll, expect, it, vi } from "vitest";
 import { waitingEffectBatches } from "./preact-frame-test-setup";
 
 const container = document.createElement("div");
@@ -43,4 +43,22 @@ it("starts with no effect left waiting from the previous test", () => {
 	// Assert: the setup ran the waiting effect before the previous test's teardown.
 	expect(waitingEffectBatches()).toBe(0);
 	expect(effectRuns).toBe(2);
+});
+
+it("drops an effect whose timer fires after the DOM is torn down", async () => {
+	// Arrange: a render that schedules an effect outside act.
+	const runsBefore = effectRuns;
+	bump?.();
+	await Promise.resolve();
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	expect(waitingEffectBatches()).toBe(1);
+
+	// Act: the frame functions go away, as they do with jsdom, before the fallback timer fires.
+	vi.stubGlobal("cancelAnimationFrame", undefined);
+	await new Promise((resolve) => setTimeout(resolve, 60));
+	vi.unstubAllGlobals();
+
+	// Assert
+	expect(waitingEffectBatches()).toBe(0);
+	expect(effectRuns).toBe(runsBefore);
 });

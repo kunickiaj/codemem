@@ -33,6 +33,12 @@ function scheduleAfterNextFrame(flush: () => void): void {
 		if (painted) return;
 		painted = true;
 		for (const timer of entry.timers) clearTimeout(timer);
+		// A render after the last cleanup can leave a timer that outlives jsdom, whose frame
+		// functions are then gone. There is no DOM left to run these effects against.
+		if (typeof cancelAnimationFrame !== "function") {
+			waiting.delete(entry);
+			return;
+		}
 		cancelAnimationFrame(entry.frame);
 		entry.timers = [
 			setTimeout(() => {
