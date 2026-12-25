@@ -1,0 +1,557 @@
+import { describe, expect, it } from "vitest";
+import {
+	type AccessPreviewFixture,
+	revoke,
+	seedDevice,
+	seedScope,
+	snapshot,
+} from "./coordinator-access-preview-test-harness.js";
+import {
+	type AudienceBoundary,
+	type AudienceProblem,
+	type CoordinatorAudienceEntry,
+	deriveSpaceMembers,
+} from "./coordinator-audience-derivation.js";
+import { planAudienceEvidence } from "./coordinator-audience-evidence.js";
+
+type Fixture = AccessPreviewFixture;
+type Scope = Awaited<ReturnType<typeof seedScope>>;
+type Device = Awaited<ReturnType<typeof seedDevice>>;
+type Options = Parameters<typeof seedDevice>[4];
+type Audience = readonly CoordinatorAudienceEntry[];
+interface Context {
+	db: Fixture;
+	scope: Scope;
+	device(name: string, options?: Options): Promise<Device>;
+	team(member: Device, mode?: "person_all_devices" | "reviewed_allowlist"): Promise<string>;
+	/** Derives from one read, and checks that nothing was written. */
+	derive(audience: Audience, boundary?: Partial<AudienceBoundary>): Promise<unknown>;
+}
+type Run = (test: (context: Context) => Promise<void>) => Promise<void>;
+
+const identity = (identityId: string) => ({ kind: "identity", identityId }) as const;
+const team = (teamId: string) => ({ kind: "team", teamId }) as const;
+const NOTHING = { gains: [], loses: [], unchanged: [], staysRemoved: [] };
+type Lists = { [List in keyof typeof NOTHING]?: string[] };
+const members = (lists: Lists = {}) => ({ kind: "complete", ...NOTHING, ...lists });
+const problem = (name: AudienceProblem, subjectId: string | null = null) => ({
+	kind: "unavailable",
+	problem: name,
+	subjectId,
+});
+
+const TABLES = [
+	"coordinator_teams",
+	"coordinator_team_members",
+	"coordinator_team_device_choices",
+	"coordinator_team_group_bindings",
+	"coordinator_team_member_removals",
+	"coordinator_team_recovery_denials",
+	"coordinator_device_removals",
+];
+
+const setEnrollment = (db: Fixture, deviceId: string, assignment: string, ...values: string[]) =>
+	db.query(`UPDATE enrolled_devices SET ${assignment} WHERE device_id = ?`, ...values, deviceId);
+const turnOff = (db: Fixture, { deviceId }: Device) => setEnrollment(db, deviceId, "enabled = 0");
+const setMembership = (db: Fixture, { deviceId }: Device, assignment: string) =>
+	db.query(`UPDATE coordinator_scope_memberships SET ${assignment} WHERE device_id = ?`, deviceId);
+
+type Removed = { deviceId: string; publicKey: string; keyId: string | null };
+
+/** Records a removal of this device, or of an earlier one described by `earlier`. */
+function recordRemoval(db: Fixture, device: Device, earlier: Partial<Removed> = {}) {
+	const { deviceId, publicKey, keyId }: Removed = { ...device, ...earlier };
+	return db.query(
+		`INSERT INTO coordinator_device_removals
+		 (removal_id, group_id, device_id, public_key, fingerprint, key_id, removed_at)
+		 VALUES (?, ?, ?, ?, ?, ?, 'then')`,
+		`${deviceId}-removal`,
+		device.groupId,
+		deviceId,
+		publicKey,
+		device.entry.keyFingerprint,
+		keyId,
+	);
+}
+
+async function removeDevice(db: Fixture, device: Device) {
+	await recordRemoval(db, device);
+	await db.query("DELETE FROM enrolled_devices WHERE device_id = ?", device.deviceId);
+}
+
+function choose(
+	db: Fixture,
+	teamId: string,
+	pin: Pick<Device["entry"], "deviceId" | "ownershipBindingId" | "keyFingerprint">,
+	decision: "included" | "excluded",
+) {
+	return db.query(
+		"INSERT INTO coordinator_team_device_choices VALUES (?, ?, ?, ?, ?)",
+		teamId,
+		pin.deviceId,
+		pin.ownershipBindingId,
+		pin.keyFingerprint,
+		decision,
+	);
+}
+
+function deny(db: Fixture, scope: Scope, teamId: string, device: Device, coordinatorId?: string) {
+	return db.query(
+		"INSERT INTO coordinator_team_recovery_denials VALUES (?, ?, ?, ?, ?, ?)",
+		coordinatorId ?? scope.coordinatorId,
+		scope.groupId,
+		teamId,
+		device.deviceId,
+		"d".repeat(64),
+		"e".repeat(64),
+	);
+}
+
+function removePerson(db: Fixture, groupId: string, teamId: string, identityId: string) {
+	return db.query(
+		`INSERT INTO coordinator_team_member_removals (group_id, team_id, identity_id, removed_at)
+		 VALUES (?, ?, ?, 'then')`,
+		groupId,
+		teamId,
+		identityId,
+	);
+}
+
+async function seedTeam(db: Fixture, scope: Scope, teamId: string, member: Device, mode: string) {
+	await db.query(
+		`INSERT INTO coordinator_team_group_bindings (team_id, group_id, bound_at, source)
+		 VALUES (?, ?, 'then', 'admin')`,
+		teamId,
+		scope.groupId,
+	);
+	await db.query(
+		`INSERT INTO coordinator_teams (team_id, revision, device_mode, adopted_by_device_id, adopted_at)
+		 VALUES (?, 1, ?, ?, '2026-01-01T00:00:00.000Z')`,
+		teamId,
+		mode,
+		member.deviceId,
+	);
+	await db.query("INSERT INTO coordinator_team_members VALUES (?, ?)", teamId, member.identityId);
+}
+
+async function capture(db: Fixture, boundary: AudienceBoundary, audience: Audience) {
+	const plan = planAudienceEvidence({
+		...boundary,
+		teamIds: audience.flatMap((entry) => (entry.kind === "team" ? [entry.teamId] : [])),
+	});
+	expect(plan.statements.every(({ read, sql }) => read && /^SELECT\b/u.test(sql))).toBe(true);
+	const before = await snapshot(db, TABLES);
+	const evidence = plan.decode(await db.batch([...plan.statements]));
+	expect(await snapshot(db, TABLES)).toEqual(before);
+	return evidence;
+}
+
+function registerLists(run: Run) {
+	it("compares the members with overlapping device, identity and Team entries", () =>
+		run(async ({ db, scope, device, team: seed, derive }) => {
+			const kept = await device("kept", { membership: true });
+			const lost = await device("lost", { membership: true });
+			const byIdentity = await device("a-identity", { identityId: kept.identityId });
+			const byPin = await device("b-pin");
+			await device("c-not-named", { identityId: byPin.identityId });
+			const byTeam = await device("d-team");
+			const revoked = await device("revoked", { membership: true });
+			await setMembership(db, revoked, "status = 'revoked'");
+			await device("other-group", { identityId: kept.identityId, otherGroup: true });
+			const teamId = await seed(byTeam, "reviewed_allowlist");
+			await choose(db, teamId, byTeam.entry, "included");
+			expect(
+				await derive([
+					byPin.entry,
+					team(teamId),
+					identity(kept.identityId),
+					byIdentity.entry,
+					team(teamId),
+					revoked.entry,
+				]),
+			).toEqual(
+				members({
+					gains: [byIdentity.deviceId, byPin.deviceId, byTeam.deviceId],
+					loses: [lost.deviceId],
+					unchanged: [kept.deviceId],
+					staysRemoved: [revoked.deviceId],
+				}),
+			);
+			expect(scope.groupId).not.toBe(scope.otherGroup);
+		}));
+
+	it("reports every member as losing access for an empty audience", () =>
+		run(async ({ db, device, derive }) => {
+			const on = await device("a", { membership: true, omitBinding: true });
+			const off = await device("b", { membership: true });
+			await turnOff(db, off);
+			expect(await derive([])).toEqual(members({ loses: [on.deviceId, off.deviceId] }));
+		}));
+
+	it("reads a Space created for a Project", () =>
+		run(async ({ db, scope, device, derive }) => {
+			const a = await device("a", { membership: true });
+			await db.query(
+				"UPDATE coordinator_scopes SET kind = 'managed_project' WHERE scope_id = ?",
+				scope.scopeId,
+			);
+			expect(await derive([a.entry])).toEqual(members({ unchanged: [a.deviceId] }));
+		}));
+}
+
+function registerDeviceEntries(run: Run) {
+	it("admits a device that has no ownership record, and still does once it gets one", () =>
+		run(async ({ device, derive }) => {
+			const without = await device("a", { omitBinding: true });
+			const since = await device("b");
+			const entries = [without, since].map(({ entry }) => ({ ...entry, ownershipBindingId: null }));
+			expect(await derive(entries)).toEqual(members({ gains: [without.deviceId, since.deviceId] }));
+		}));
+
+	it.each([
+		["another ownership record", { ownershipBindingId: "old-binding" }],
+		["another key", { keyFingerprint: "f".repeat(64) }],
+	])("fails when the entry names %s", (_name, pin) =>
+		run(async ({ device, derive }) => {
+			const a = await device("a", { membership: true });
+			expect(await derive([{ ...a.entry, ...pin }])).toEqual(problem("device_changed", a.deviceId));
+		}),
+	);
+
+	it("fails when the named device is not enrolled in this group", () =>
+		run(async ({ device, derive }) => {
+			const a = await device("a", { otherGroup: true });
+			expect(await derive([a.entry])).toEqual(problem("device_not_enrolled", a.deviceId));
+		}));
+
+	it("fails when the stored key ID is for another key", () =>
+		run(async ({ db, device, derive }) => {
+			const a = await device("a", { membership: true });
+			await setEnrollment(db, a.deviceId, "key_id = ?", "a".repeat(64));
+			expect(await derive([a.entry])).toEqual(problem("device_key_unverified", a.deviceId));
+		}));
+
+	it.each([
+		["device ID", { deviceId: " " }],
+		["fingerprint", { keyFingerprint: "short" }],
+		["ownership record", { ownershipBindingId: "" }],
+	])("refuses an entry with an invalid %s", (_name, pin) =>
+		run(async ({ device, derive }) => {
+			const a = await device("a");
+			expect(await derive([{ ...a.entry, ...pin }])).toEqual(problem("entry_invalid"));
+		}),
+	);
+}
+
+const REFUSALS: [string, (context: Context, target: Device) => Promise<unknown>][] = [
+	["blocked by ID", ({ db }, target) => revoke(db, target, "device_id")],
+	["blocked by key", ({ db }, target) => revoke(db, target, "ed25519_key")],
+	["removed", ({ db }, target) => removeDevice(db, target)],
+	["removed and still enrolled", ({ db }, target) => recordRemoval(db, target)],
+	[
+		"enrolled with a removed device's key ID",
+		({ db }, target) =>
+			recordRemoval(db, target, { deviceId: `${target.deviceId}-old`, publicKey: "other text" }),
+	],
+	[
+		"enrolled with the public key of a removal that has no key ID",
+		({ db }, target) =>
+			recordRemoval(db, target, { deviceId: `${target.deviceId}-old`, keyId: null }),
+	],
+];
+
+function registerRefusals(run: Run) {
+	describe.each(REFUSALS)("a device that is %s", (_name, refuse) => {
+		it.each(["device", "identity", "team"] as const)("is never admitted by a %s entry", (kind) =>
+			run(async (context) => {
+				const { db, device, team: seed, derive } = context;
+				const other = await device("other");
+				const member = await device("member", { membership: true, identityId: other.identityId });
+				const candidate = await device("candidate", { identityId: other.identityId });
+				const teamId = await seed(other);
+				for (const target of [member, candidate]) {
+					await choose(db, teamId, target.entry, "included");
+					await refuse(context, target);
+				}
+				const audiences = {
+					device: [other.entry, member.entry, candidate.entry],
+					identity: [identity(other.identityId)],
+					team: [team(teamId)],
+				};
+				expect(await derive(audiences[kind])).toEqual(
+					members({ gains: [other.deviceId], loses: [member.deviceId] }),
+				);
+			}),
+		);
+	});
+
+	it("does not refuse a device whose removal was lifted", () =>
+		run(async ({ db, device, derive }) => {
+			const a = await device("a");
+			await recordRemoval(db, a);
+			await db.query(
+				"UPDATE coordinator_device_removals SET lifted_at = 'later', lifted_by_invite_id = 'invite'",
+			);
+			expect(await derive([a.entry])).toEqual(members({ gains: [a.deviceId] }));
+		}));
+
+	it("does not refuse a device because another group removed it", () =>
+		run(async ({ db, scope, device, derive }) => {
+			const a = await device("a");
+			await recordRemoval(db, { ...a, groupId: scope.otherGroup });
+			expect(await derive([a.entry])).toEqual(members({ gains: [a.deviceId] }));
+		}));
+}
+
+function registerDisabled(run: Run) {
+	it.each(["device", "identity"] as const)(
+		"keeps an allowed membership of a disabled device, and adds none, for a %s entry",
+		(kind) =>
+			run(async ({ db, device, derive }) => {
+				const member = await device("member", { membership: true });
+				const candidate = await device("candidate", { identityId: member.identityId });
+				await turnOff(db, member);
+				await turnOff(db, candidate);
+				const audience =
+					kind === "device" ? [member.entry, candidate.entry] : [identity(member.identityId)];
+				expect(await derive(audience)).toEqual(members({ unchanged: [member.deviceId] }));
+			}),
+	);
+
+	it("checks the evidence of a disabled device only when it has a membership to keep", () =>
+		run(async ({ db, device, derive }) => {
+			const member = await device("member", { membership: true });
+			const candidate = await device("candidate", { identityId: member.identityId });
+			for (const target of [member, candidate]) await turnOff(db, target);
+			await setEnrollment(db, candidate.deviceId, "identity_id = ?", "someone-else");
+			const audience = [identity(member.identityId)];
+			expect(await derive(audience)).toEqual(members({ unchanged: [member.deviceId] }));
+			await setEnrollment(db, member.deviceId, "identity_id = ?", "someone-else");
+			expect(await derive(audience)).toEqual(problem("ownership_unverified", member.deviceId));
+		}));
+}
+
+function registerIdentityEntries(run: Run) {
+	it("tells a known person with no device here from an unknown person", () =>
+		run(async ({ device, derive }) => {
+			const remote = await device("remote", { otherGroup: true });
+			expect(await derive([identity(remote.identityId)])).toEqual(members());
+			expect(await derive([identity("unknown")])).toEqual(problem("identity_unknown", "unknown"));
+		}));
+
+	const badKey = "f".repeat(64);
+	const cases: [string, Options, string?][] = [
+		["no ownership record", { omitBinding: true }],
+		["another coordinator's ownership record", { coordinatorId: "foreign" }],
+		["an ownership record for another person", {}, "other-person"],
+	];
+	it.each(cases)("fails for a person's device with %s", (_name, options, label) =>
+		run(async ({ db, device, derive }) => {
+			const a = await device("a");
+			const b = await device("b", { identityId: a.identityId, ...options });
+			if (label) await setEnrollment(db, b.deviceId, "identity_id = ?", label);
+			expect(await derive([identity(a.identityId)])).toEqual(
+				problem("ownership_unverified", b.deviceId),
+			);
+		}),
+	);
+
+	it("fails for a person's device whose key ID is wrong everywhere", () =>
+		run(async ({ device, derive }) => {
+			const a = await device("a", { keyIdOverride: badKey });
+			expect(await derive([identity(a.identityId)])).toEqual(
+				problem("device_key_unverified", a.deviceId),
+			);
+		}));
+
+	it("fails when the ownership record and the enrollment hold different keys", () =>
+		run(async ({ db, device, derive }) => {
+			const a = await device("a");
+			await setEnrollment(db, a.deviceId, "key_id = ?", badKey);
+			expect(await derive([identity(a.identityId)])).toEqual(
+				problem("ownership_unverified", a.deviceId),
+			);
+		}));
+}
+
+function registerTeamEntries(run: Run) {
+	it.each(["person_all_devices", "reviewed_allowlist"] as const)(
+		"follows the %s mode when a member enrolls a new device",
+		(mode) =>
+			run(async ({ db, device, team: seed, derive }) => {
+				const a = await device("a");
+				const teamId = await seed(a, mode);
+				await choose(db, teamId, a.entry, "included");
+				const b = await device("b", { identityId: a.identityId });
+				expect(await derive([team(teamId)])).toEqual(
+					members({
+						gains: mode === "person_all_devices" ? [a.deviceId, b.deviceId] : [a.deviceId],
+					}),
+				);
+			}),
+	);
+
+	it("applies removals, denials and exclusions only through the Team they belong to", () =>
+		run(async ({ db, scope, device, team: seed, derive }) => {
+			const [removed, denied, excluded] = [await device("a"), await device("b"), await device("c")];
+			const teamId = await seed(removed);
+			for (const { identityId } of [denied, excluded])
+				await db.query("INSERT INTO coordinator_team_members VALUES (?, ?)", teamId, identityId);
+			await removePerson(db, scope.groupId, teamId, removed.identityId);
+			await deny(db, scope, teamId, denied, "an-earlier-coordinator-id");
+			await choose(db, teamId, excluded.entry, "excluded");
+			const other = await seed(removed);
+			await removePerson(db, scope.otherGroup, other, removed.identityId);
+			expect(await derive([team(teamId)])).toEqual(members());
+			expect(
+				await derive([team(teamId), team(other), identity(denied.identityId), excluded.entry]),
+			).toEqual(members({ gains: [removed, denied, excluded].map(({ deviceId }) => deviceId) }));
+		}));
+}
+
+function registerTeamFailures(run: Run) {
+	it.each([
+		["ownership record", { ownershipBindingId: "stale" }],
+		["key", { keyFingerprint: "f".repeat(64) }],
+	])("fails for a choice about an earlier %s, exclusions included", (_name, pin) =>
+		run(async ({ db, device, team: seed, derive }) => {
+			const a = await device("a");
+			const teamId = await seed(a);
+			await choose(db, teamId, { ...a.entry, ...pin }, "excluded");
+			expect(await derive([team(teamId)])).toEqual(problem("team_choice_changed", a.deviceId));
+		}),
+	);
+
+	it("fails when an included device is neither enrolled nor refused", () =>
+		run(async ({ db, scope, device, team: seed, derive }) => {
+			const a = await device("a");
+			const teamId = await seed(a);
+			await choose(db, teamId, { ...a.entry, deviceId: "missing" }, "included");
+			expect(await derive([team(teamId)])).toEqual(problem("device_not_enrolled", "missing"));
+			await deny(db, scope, teamId, { ...a, deviceId: "missing" });
+			expect(await derive([team(teamId)])).toEqual(members({ gains: [a.deviceId] }));
+		}));
+
+	it("ignores the missing device of a person who was removed from the Team", () =>
+		run(async ({ db, scope, device, team: seed, derive }) => {
+			const a = await device("a");
+			const teamId = await seed(a);
+			await choose(db, teamId, { ...a.entry, deviceId: "missing" }, "included");
+			await removePerson(db, scope.groupId, teamId, a.identityId);
+			expect(await derive([team(teamId)])).toEqual(members());
+		}));
+
+	it("fails for a Team that has no adopted roster", () =>
+		run(async ({ db, scope, device, derive }) => {
+			await device("a", { membership: true });
+			await db.query(
+				`INSERT INTO coordinator_team_group_bindings (team_id, group_id, bound_at, source)
+				 VALUES ('bound-only', ?, 'then', 'admin')`,
+				scope.groupId,
+			);
+			expect(await derive([team("bound-only")])).toEqual(problem("team_unavailable", "bound-only"));
+			expect(await derive([team("missing")])).toEqual(problem("team_unavailable", "missing"));
+		}));
+}
+
+function registerMembershipEvidence(run: Run) {
+	it("fails for a member with no enrollment here and no refusal", () =>
+		run(async ({ device, derive }) => {
+			const a = await device("a", { membership: true, otherGroup: true });
+			expect(await derive([])).toEqual(problem("member_not_enrolled", a.deviceId));
+		}));
+
+	it.each(["membership_epoch = 1", "group_id = 'another-group'"])(
+		"does not call a membership unchanged when it gives no access (%s)",
+		(assignment) =>
+			run(async ({ db, device, derive }) => {
+				const a = await device("a", { membership: true });
+				await setMembership(db, a, assignment);
+				expect(await derive([a.entry])).toEqual(problem("membership_out_of_date", a.deviceId));
+				expect(await derive([])).toEqual(members({ loses: [a.deviceId] }));
+			}),
+	);
+}
+
+function registerBoundary(run: Run) {
+	it.each([
+		["a missing Space", { scopeId: "missing" }],
+		["another group", { groupId: "other" }],
+		["another coordinator", { coordinatorId: "other" }],
+	])("reads no evidence for %s", (_name, boundary) =>
+		run(async ({ device, derive }) => {
+			await device("a", { membership: true });
+			expect(await derive([], boundary)).toBeNull();
+		}),
+	);
+
+	it.each([
+		["an archived group", "UPDATE groups SET archived_at = 'now'"],
+		["an inactive Space", "UPDATE coordinator_scopes SET status = 'archived'"],
+		["a Space with local authority", "UPDATE coordinator_scopes SET authority_type = 'local'"],
+	])("reads no evidence for %s", (_name, sql) =>
+		run(async ({ db, scope, derive }) => {
+			await db.query(
+				`${sql} WHERE ${sql.includes("scopes") ? "scope_id" : "group_id"} = ?`,
+				sql.includes("scopes") ? scope.scopeId : scope.groupId,
+			);
+			expect(await derive([])).toBeNull();
+		}),
+	);
+
+	it("reads no evidence from a batch with a missing or failed result", () =>
+		run(async ({ db, scope }) => {
+			const plan = planAudienceEvidence({ ...scope, teamIds: [] });
+			const results = await db.batch([...plan.statements]);
+			expect(plan.decode(results)).not.toBeNull();
+			expect(plan.decode(results.slice(0, -1))).toBeNull();
+			for (const index of results.keys())
+				expect(plan.decode(results.with(index, { success: false, results: [] }))).toBeNull();
+		}));
+
+	it("derives from the captured read when a device is blocked right after it", () =>
+		run(async ({ db, scope, device, derive }) => {
+			const a = await device("a");
+			const audience = [identity(a.identityId)];
+			const evidence = await capture(db, scope, audience);
+			await revoke(db, a, "ed25519_key");
+			expect(evidence && (await deriveSpaceMembers(evidence, audience))).toEqual(
+				members({ gains: [a.deviceId] }),
+			);
+			expect(await derive(audience)).toEqual(members());
+		}));
+}
+
+export function registerAudienceDerivationTests(
+	withFixture: (use: (db: Fixture) => Promise<void>) => Promise<void>,
+) {
+	let key = 2_000;
+	const run: Run = (test) =>
+		withFixture(async (db) => {
+			const scope = await seedScope(db);
+			let teams = 0;
+			await test({
+				db,
+				scope,
+				device: (name, options) => seedDevice(db, scope, name, ++key, options),
+				team: async (member, mode = "person_all_devices") => {
+					const teamId = `${db.prefix}-team-${++teams}`;
+					await seedTeam(db, scope, teamId, member, mode);
+					return teamId;
+				},
+				derive: async (audience, boundary) => {
+					const evidence = await capture(db, { ...scope, ...boundary }, audience);
+					return evidence && deriveSpaceMembers(evidence, audience);
+				},
+			});
+		});
+	registerLists(run);
+	registerDeviceEntries(run);
+	registerRefusals(run);
+	registerDisabled(run);
+	registerIdentityEntries(run);
+	registerTeamEntries(run);
+	registerTeamFailures(run);
+	registerMembershipEvidence(run);
+	registerBoundary(run);
+}

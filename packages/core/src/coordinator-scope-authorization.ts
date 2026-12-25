@@ -118,7 +118,7 @@ export function scopeAuthorizationError(
  * Neither source metadata nor roles and labels infer tenant ownership or account-session proof. */
 export function isCurrentScopeMember(
 	scope: CoordinatorScope,
-	member: CoordinatorScopeMembership,
+	member: Omit<CoordinatorScopeMembership, "role" | "signed_manifest_json" | "updated_at">,
 ): boolean {
 	if (
 		member.scope_id !== scope.scope_id ||
