@@ -339,6 +339,7 @@ type SafeSkippedSyncDetail = Pick<
 	FilterReplicationSkipped,
 	"reason" | "skipped_count" | "scope_id" | "project" | "visibility"
 >;
+type PeerSkippedSyncDetail = Pick<FilterReplicationSkipped, "reason" | "skipped_count">;
 
 interface ManualSyncOptions {
 	readonly resolver: SyncPeerReachabilityResolver | undefined;
@@ -454,6 +455,7 @@ function manualSyncHandler(
 	};
 }
 
+/** For this device's own Viewer, which may name the Project and Space. */
 function safeSkippedSyncDetail(
 	detail: FilterReplicationSkipped | null | undefined,
 ): SafeSkippedSyncDetail | null {
@@ -465,6 +467,14 @@ function safeSkippedSyncDetail(
 		project: detail.project ?? null,
 		visibility: detail.visibility ?? null,
 	};
+}
+
+/**
+ * What a peer may learn about the changes a filter held back. It can be the device they were held
+ * back from, so the Project and Space they belong to are left out.
+ */
+function peerSkippedSyncDetail(detail: FilterReplicationSkipped): PeerSkippedSyncDetail {
+	return { reason: detail.reason, skipped_count: detail.skipped_count };
 }
 
 interface SyncProtocolRouteOptions {
@@ -4520,7 +4530,7 @@ function filterOpsForPeer(
 ): {
 	allowed: ReplicationOp[];
 	skipped: number;
-	skippedDetail: SafeSkippedSyncDetail | null;
+	skippedDetail: PeerSkippedSyncDetail | null;
 	cursorBeforeHold?: string | null;
 } {
 	let cursorBeforeHold: string | null | undefined;
@@ -4536,7 +4546,7 @@ function filterOpsForPeer(
 	return {
 		allowed,
 		skipped: skipped?.skipped_count ?? 0,
-		skippedDetail: skipped ? safeSkippedSyncDetail(skipped) : null,
+		skippedDetail: skipped ? peerSkippedSyncDetail(skipped) : null,
 		cursorBeforeHold,
 	};
 }

@@ -101,6 +101,18 @@ function passRoute(index = 0) {
 }
 
 describe("manual sync reachability", () => {
+	it("shows this device's own Viewer which Project was withheld", async () => {
+		const f = fixture(resolver());
+		const detail = { reason: "project_filter", skipped_count: 2, project: "garden" };
+		runSyncPass.mockResolvedValueOnce({ ...result, skippedOut: { ...detail, op_id: "op-1" } });
+
+		const response = await f.run({ peer_device_id: "peer-a" });
+
+		expect(await response.json()).toMatchObject({
+			items: [{ skipped_out: { ...detail, scope_id: null, visibility: null } }],
+		});
+	});
+
 	it("threads the app's per-peer route into the pass and reuses its relay client", async () => {
 		// Arrange: this client already belongs to the running viewer.
 		const relay = { connect: vi.fn(), close: vi.fn() } as unknown as RelayPeerClient;

@@ -307,6 +307,24 @@ describe("a push that names a memory this device holds for review", () => {
 	});
 });
 
+describe("a change that the pairing's Project filter withholds", () => {
+	it("tells the peer that one was withheld and why, without naming its Project or Space", async () => {
+		await arrange("a current, proven member", peer);
+		store.db.prepare("UPDATE sync_peers SET projects_exclude_json = ?").run('["garden"]');
+
+		const pulled = await request(`/v1/ops?${SCOPED}`);
+		const body = { sync_capability: "scoped", scope_id: GATE_SPACE, ops: [peerOp("sent")] };
+		const pushed = await request("/v1/ops", body);
+
+		expect(pulled).toMatchObject({ status: 200, payload: { ops: [], skipped: 1 } });
+		expect(pushed).toMatchObject({ status: 200, payload: { applied: 0, skipped: 1 } });
+		const detail = { reason: "project_filter", skipped_count: 1 };
+		expect(pulled.payload.skipped_detail).toEqual(detail);
+		expect(pushed.payload.skipped_detail).toEqual(detail);
+		expect(JSON.stringify(pulled.payload)).not.toContain("garden");
+	});
+});
+
 describe("sync routes long after the last confirmation", () => {
 	it("still answer as they did when it was confirmed", async () => {
 		await arrange("a current, proven member", peer);
