@@ -21,6 +21,7 @@ Update the CLI and integrations on each device and restart them. There are no da
 - Applying another device's changes now waits its turn instead of failing with `database is locked`.
 - After a change fails to apply more than once, background sync waits longer between tries.
 - Excluded Projects now also apply to memories whose session names no Project.
+- When a memory's author deletes it, your copy is now removed even if you have since excluded its Project.
 - A device whose memories are held back by a pairing's Project filter is no longer told the Project's name.
 - The two Space IDs that every device keeps for itself are reserved, and Project records that name them are ignored.
 - Error text from the coordinator and relay is kept out of the service log.
@@ -38,6 +39,7 @@ Update the CLI and integrations on each device and restart them. There are no da
 - `redact-secrets` now says when it couldn't finish because a memory changed.
 - Deleting a Project record no longer needs the local database after you confirm.
 - The Pi help now uses the registered tool names.
+- The Sharing review, and the list shown before you join a coordinator, no longer count memories that a pairing's Project filter holds back.
 
 ### Removed
 
