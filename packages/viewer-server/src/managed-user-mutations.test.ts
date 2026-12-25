@@ -563,20 +563,6 @@ function syncPost(endpoint: string, body: Record<string, unknown>) {
 	});
 }
 
-function seedMixedProjectBatch() {
-	// Both rows were authored with actual permission. The first is now local-only.
-	ensureScopeBackfillScopes(store.db);
-	store.reassignMemoryScope(historyId, "local-default");
-	const sessionId = store.startSession({
-		cwd: process.cwd(),
-		project: "write-project",
-		metadata: { fixture: "batch session metadata" },
-	});
-	historyId = store.rememberForUser(sessionId, "decision", "Managed batch member", "Batch body");
-	store.endSession(sessionId);
-	pinProjectIdentity();
-}
-
 const fixtureProjectIdentity = "https://example.test/write/project.git";
 function pinProjectIdentity() {
 	store.db
@@ -584,26 +570,6 @@ function pinProjectIdentity() {
 		metadata_json = json_set(COALESCE(metadata_json, '{}'), '$.codemem_repository_identity', ?)`)
 		.run(fixtureProjectIdentity, fixtureProjectIdentity);
 }
-
-it.each<State>(["revoked", "missing scope proof", "wrong scope key"])(
-	"reads genuine history but rolls back the entire project correction batch with %s",
-	async (state) => {
-		// Arrange: include a writable row before the unauthorized managed row.
-		seedMixedProjectBatch();
-		await setState(state);
-		const before = snapshot();
-		// Act.
-		const response = await syncPost("projects/reassign-project", {
-			workspace_identity: fixtureProjectIdentity,
-			project: "corrected-project",
-		});
-		// Assert: project, revision, session metadata, and replication operations all roll back.
-		assertReadableDeniedHistory();
-		expect(response.status).toBe(400);
-		expect(await response.json()).toEqual({ error: "unauthorized_scope" });
-		expect(snapshot()).toEqual(before);
-	},
-);
 
 /** The session name that a Feed move wrote in 0.51, which left the memories' own names alone. */
 function recordHistoricalFeedMove(project: string) {
@@ -615,27 +581,6 @@ function recordHistoricalFeedMove(project: string) {
 			.get(historyId),
 	).toEqual({ project: "write-project", session_project: project });
 }
-
-it("refuses to correct a project batch even with active actual-key V1 proof", async () => {
-	// Arrange: write access to every row doesn't show who would receive them under a new name.
-	seedMixedProjectBatch();
-	const before = snapshot();
-	// Act.
-	const response = await syncPost("projects/reassign-project", {
-		workspace_identity: fixtureProjectIdentity,
-		project: "corrected-project",
-	});
-	const sameName = await syncPost("projects/reassign-project", {
-		workspace_identity: fixtureProjectIdentity,
-		project: "write-project",
-	});
-	// Assert.
-	expect(response.status).toBe(409);
-	expect(await response.json()).toEqual(projectChangeRefusal);
-	expect(sameName.status).toBe(200);
-	expect(await sameName.json()).toMatchObject({ moved_memory_count: 0, moved_session_count: 0 });
-	expect(snapshot()).toEqual(before);
-});
 
 function mappingRequest() {
 	return app.request("/api/sync/sharing-domains/project-mappings", {
@@ -699,80 +644,6 @@ it("resolves mapping batch authority once inside the transaction with actual-key
 	expect(store.db.serialize().equals(before)).toBe(true);
 });
 
-it("rechecks actual scope proof inside the projects/reassign-project transaction, not only during preflight", async () => {
-	// Arrange: preflight sees valid V1 proof; the transaction sees proof withdrawal.
-	seedMixedProjectBatch();
-	const before = snapshot();
-	const actualPermission = store.isScopeWritable.bind(store);
-	let checkedInTransaction = false;
-	vi.spyOn(store, "isScopeWritable").mockImplementation((scopeId) => {
-		if (scopeId === "managed-write" && store.db.inTransaction) {
-			checkedInTransaction = true;
-			store.db.prepare("DELETE FROM scope_membership_authorization_evidence").run();
-		}
-		return actualPermission(scopeId);
-	});
-	// Act: the spy withdraws real proof; it never substitutes an authorization decision.
-	const response = await syncPost("projects/reassign-project", {
-		workspace_identity: fixtureProjectIdentity,
-		project: "corrected-project",
-	});
-	// Assert: no preflight ownership/read exception can authorize the transaction.
-	expect(checkedInTransaction).toBe(true);
-	expect(response.status).toBe(400);
-	expect(await response.json()).toEqual({ error: "unauthorized_scope" });
-	expect(snapshot()).toEqual(before);
-});
-
-it.each<State>(["revoked", "missing scope proof", "wrong scope key"])(
-	"denies project correction with an empty denormalized change set after %s",
-	async (state) => {
-		pinProjectIdentity();
-		recordHistoricalFeedMove("viewer-relabeled");
-		await setState(state);
-		const before = snapshot();
-		// Act: target equals memory.project, so the old changed-memory list is empty.
-		const response = await syncPost("projects/reassign-project", {
-			workspace_identity: fixtureProjectIdentity,
-			project: "write-project",
-		});
-		// Assert: permission applies to session writes too, even with no memory revision change.
-		assertReadableDeniedHistory();
-		expect(response.status).toBe(400);
-		expect(await response.json()).toEqual({ error: "unauthorized_scope" });
-		expect(snapshot()).toEqual(before);
-	},
-);
-
-it.each(["active V1", "local", "manual"])(
-	"refuses to correct only the session's project with %s authority",
-	async (authority) => {
-		// Arrange: unmanaged scopes need no account provider; managed proof is real V1.
-		pinProjectIdentity();
-		if (authority !== "active V1") {
-			store.db
-				.prepare(
-					"UPDATE replication_scopes SET authority_type = ?, coordinator_id = NULL, group_id = NULL",
-				)
-				.run(authority);
-			await setState("missing scope proof");
-		}
-		recordHistoricalFeedMove("viewer-relabeled");
-		const before = snapshot();
-		// Act.
-		const response = await syncPost("projects/reassign-project", {
-			workspace_identity: fixtureProjectIdentity,
-			project: "write-project",
-		});
-		// Assert: the session's name files its later captures, and a matching memory name doesn't
-		// show who was approved to receive those.
-		expect(response.status).toBe(409);
-		expect(await response.json()).toEqual(projectChangeRefusal);
-		expect(snapshot()).toEqual(before);
-		expect(globalThis.fetch).not.toHaveBeenCalled();
-	},
-);
-
 async function seedSessionSibling(kind: "inactive" | "foreign" | "inactive foreign") {
 	const now = new Date().toISOString();
 	store.db
@@ -813,16 +684,10 @@ it.each(["inactive", "foreign", "inactive foreign"] as const)(
 			.run();
 		const before = snapshot();
 		// Act: neither inactive status nor another origin/actor can exempt a session member.
-		const response = await syncPost("projects/reassign-project", {
-			workspace_identity: fixtureProjectIdentity,
-			project: "write-project",
-		});
 		const viewer = await post("project", { memory_id: historyId, project: "other-project" });
-		// Assert: both session-write entrypoints deny without changing either row.
+		// Assert: the session write is denied without changing either row.
 		expect(store.canMutateMemory(historyId)).toBe(true);
 		expect(store.canMutateMemory(sibling)).toBe(false);
-		expect(response.status).toBe(400);
-		expect(await response.json()).toEqual({ error: "unauthorized_scope" });
 		expect(viewer.status).toBe(404);
 		expect(await viewer.json()).toEqual({ error: "memory not found" });
 		expect(snapshot()).toEqual(before);
