@@ -1,5 +1,11 @@
 # User Guide
 
+## Upgrading a device to 0.53
+
+Stop codemem before you upgrade. Quit any app that runs a codemem MCP server, stop the local service with `codemem service stop`, and close any standalone Viewer or sync process that uses the same database. A process you leave running stays on the old version until you restart it.
+
+Then update the CLI and your integrations, start the service with `codemem service start` if you use it, and reopen your apps.
+
 ## Upgrading a device to 0.52
 
 The first upgrade needs exclusive access to the device database, including when you upgrade from an earlier 0.52 release candidate. An older client with the database open can overwrite newer edits.
