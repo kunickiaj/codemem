@@ -1,0 +1,274 @@
+import { describe, expect, it } from "vitest";
+import {
+	type CheckoutLocation,
+	type SessionLocation,
+	suggestProjects,
+	type UnmatchedReason,
+} from "./project-suggestions.js";
+
+const SUITE = "https://example.test/acme/suite.git";
+const SUITE_SSH = "git@example.test:acme/suite.git";
+const PAYMENTS = "https://example.test/acme/payments.git";
+
+function checkout(root: string, identity: string): CheckoutLocation {
+	return { root, repository: { identity } };
+}
+
+/** A session in a folder that still exists, with no repository recorded unless given. */
+function session(
+	sessionId: number,
+	cwd: string | null,
+	overrides: Partial<SessionLocation> = {},
+): SessionLocation {
+	return { sessionId, cwd, realCwd: cwd, recordedRepository: null, ...overrides };
+}
+
+function suggest(sessions: SessionLocation[], checkouts: CheckoutLocation[]) {
+	return suggestProjects({ sessions, checkouts });
+}
+
+function sessionIds(entry: { evidence: Array<{ sessionId: number }> } | undefined) {
+	return entry?.evidence.map(({ sessionId }) => sessionId);
+}
+
+describe("suggested Projects", () => {
+	it("suggests one Project and no Component for sessions at the repository root", () => {
+		const result = suggest(
+			[
+				session(1, "/work/suite", { recordedRepository: SUITE }),
+				session(2, "/work/suite/", { recordedRepository: SUITE }),
+			],
+			[checkout("/work/suite", SUITE)],
+		);
+
+		expect(result).toEqual({
+			projects: [
+				{
+					name: "suite",
+					repositories: [SUITE],
+					sharesName: false,
+					evidence: [
+						{ sessionId: 1, basis: "recorded", directory: "" },
+						{ sessionId: 2, basis: "recorded", directory: "" },
+					],
+					components: [],
+				},
+			],
+			unmatched: [],
+		});
+	});
+
+	it("marks a repository found only in today's checkout as weaker evidence", () => {
+		const [project] = suggest(
+			[session(1, "/work/suite/docs")],
+			[checkout("/work/suite", SUITE)],
+		).projects;
+
+		expect(project?.evidence).toEqual([
+			{ sessionId: 1, basis: "current_checkout", directory: "docs" },
+		]);
+	});
+
+	it("joins worktrees and spellings of one remote and shows every spelling", () => {
+		const { projects } = suggest(
+			[
+				session(1, "/work/suite", { recordedRepository: SUITE_SSH }),
+				session(2, "/elsewhere/feature/client"),
+			],
+			[checkout("/work/suite", SUITE), checkout("/elsewhere/feature", SUITE)],
+		);
+
+		expect(projects).toHaveLength(1);
+		expect(projects[0]?.repositories).toEqual([SUITE_SSH, SUITE]);
+		expect(projects[0]?.evidence.map(({ directory }) => directory)).toEqual(["", "client"]);
+	});
+
+	it("keeps repositories with the same name apart and flags the shared name", () => {
+		const { projects } = suggest(
+			[session(1, "/work/a"), session(2, "/work/b"), session(3, "/work/payments")],
+			[
+				checkout("/work/a", "https://example.test/acme/suite.git"),
+				checkout("/work/b", "https://example.test/other-team/suite.git"),
+				checkout("/work/payments", PAYMENTS),
+			],
+		);
+
+		expect(projects.map(({ name, sharesName }) => [name, sharesName])).toEqual([
+			["payments", false],
+			["suite", true],
+			["suite", true],
+		]);
+	});
+
+	it("keeps two repositories without a remote apart even when their folders share a name", () => {
+		const { projects } = suggest(
+			[session(1, "/work/notes"), session(2, "/archive/notes")],
+			[
+				checkout("/work/notes", "/work/notes/.git"),
+				checkout("/archive/notes", "/archive/notes/.git"),
+			],
+		);
+
+		expect(projects.map(({ name, repositories }) => [name, repositories])).toEqual([
+			["notes", ["/archive/notes/.git"]],
+			["notes", ["/work/notes/.git"]],
+		]);
+	});
+});
+
+describe("the evidence for a suggested Project", () => {
+	it("uses the innermost checkout for a repository inside another", () => {
+		const { projects } = suggest(
+			[session(1, "/work/suite/vendor/payments/src")],
+			[checkout("/work/suite", SUITE), checkout("/work/suite/vendor/payments", PAYMENTS)],
+		);
+
+		expect(projects.map(({ name }) => name)).toEqual(["payments"]);
+		expect(projects[0]?.evidence[0]?.directory).toBe("src");
+	});
+
+	it("compares whole path segments", () => {
+		const result = suggest([session(1, "/work/suite-tools")], [checkout("/work/suite", SUITE)]);
+
+		expect(result.projects).toEqual([]);
+	});
+
+	it("keeps a deleted checkout's Project from its recorded remote, without a folder", () => {
+		const { projects } = suggest(
+			[1, 2].map((id) =>
+				session(id, "/gone/suite/client", { realCwd: null, recordedRepository: SUITE }),
+			),
+			[],
+		);
+
+		expect(projects[0]?.name).toBe("suite");
+		expect(projects[0]?.evidence[0]).toEqual({ sessionId: 1, basis: "recorded", directory: null });
+		expect(projects[0]?.components).toEqual([]);
+	});
+
+	it("removes credentials from the repositories it shows", () => {
+		const { projects } = suggest(
+			[
+				session(1, null, {
+					recordedRepository: "https://deploy:invented-pass@example.test/acme/suite.git",
+				}),
+			],
+			[],
+		);
+
+		expect(JSON.stringify(projects)).not.toMatch(/deploy|invented-pass/u);
+	});
+
+	it("does not depend on input order and leaves the input unchanged", () => {
+		const sessions = [
+			session(1, "/work/suite/client"),
+			session(2, "/work/payments"),
+			session(3, "/work/suite/client/src"),
+			session(4, "/work/suite/client"),
+			session(5, "/nowhere"),
+		];
+		const checkouts = [checkout("/work/suite", SUITE), checkout("/work/payments", PAYMENTS)];
+		const before = structuredClone({ sessions, checkouts });
+
+		expect(suggest(sessions.toReversed(), checkouts.toReversed())).toEqual(
+			suggest(sessions, checkouts),
+		);
+		expect({ sessions, checkouts }).toEqual(before);
+	});
+});
+
+describe("suggested Components", () => {
+	const checkouts = [checkout("/work/suite", SUITE)];
+
+	it("suggests a folder only once two sessions started in it", () => {
+		const sessions = [session(1, "/work/suite/client"), session(2, "/work/suite/server")];
+		expect(suggest(sessions, checkouts).projects[0]?.components).toEqual([]);
+
+		const [component, ...others] =
+			suggest([...sessions, session(3, "/work/suite/client")], checkouts).projects[0]?.components ??
+			[];
+		expect(others).toEqual([]);
+		expect(component).toMatchObject({ name: "client", directory: "client" });
+		expect(sessionIds(component)).toEqual([1, 3]);
+	});
+
+	it("counts each session for its innermost suggested folder", () => {
+		const { projects } = suggest(
+			[
+				session(1, "/work/suite/shop"),
+				session(2, "/work/suite/shop"),
+				session(3, "/work/suite/shop/client"),
+				session(4, "/work/suite/shop/client"),
+				session(5, "/work/suite/shop/client/src"),
+				session(6, "/work/suite/shop/server"),
+				session(7, "/work/suite/shopping"),
+			],
+			checkouts,
+		);
+
+		expect(projects[0]?.components.map((entry) => [entry.directory, sessionIds(entry)])).toEqual([
+			["shop", [1, 2, 6]],
+			["shop/client", [3, 4, 5]],
+		]);
+	});
+
+	it("joins the same folder in different worktrees", () => {
+		const { projects } = suggest(
+			[session(1, "/work/suite/client"), session(2, "/elsewhere/feature/client")],
+			[...checkouts, checkout("/elsewhere/feature", SUITE)],
+		);
+
+		expect(projects[0]?.components.map(sessionIds)).toEqual([[1, 2]]);
+	});
+});
+
+describe("sessions that suggest nothing", () => {
+	const checkouts = [checkout("/work/suite", SUITE), checkout("/work/payments", PAYMENTS)];
+	const cases: Array<[string, SessionLocation, UnmatchedReason]> = [
+		["has no folder", session(1, null), "no_folder"],
+		["has a relative folder", session(1, "suite"), "no_folder"],
+		[
+			// The checkout there today may have been created after the session's folder was deleted.
+			"has a missing folder and no recorded repository",
+			session(1, "/work/suite/old", { realCwd: null }),
+			"folder_missing",
+		],
+		["ran outside every repository", session(1, "/work"), "no_repository"],
+		[
+			"recorded a git error instead of a repository",
+			session(1, "/work", { recordedRepository: "fatal: not a git repository" }),
+			"no_repository",
+		],
+		[
+			"followed a symlink into another repository",
+			session(1, "/work/suite/linked", { realCwd: "/work/payments/src" }),
+			"outside_repository",
+		],
+		[
+			"followed a symlink out of its repository",
+			session(1, "/work/suite/linked", { realCwd: "/private", recordedRepository: SUITE }),
+			"outside_repository",
+		],
+		[
+			"ran in a folder that now holds another repository",
+			session(1, "/work/suite", { recordedRepository: PAYMENTS }),
+			"repository_changed",
+		],
+	];
+
+	it.each(cases)("reports a session that %s", (_label, input, reason) => {
+		expect(suggest([input], checkouts)).toEqual({
+			projects: [],
+			unmatched: [{ sessionId: 1, reason }],
+		});
+	});
+
+	it("follows a symlink that leads into a repository from outside", () => {
+		const { projects } = suggest(
+			[session(1, "/shortcut", { realCwd: "/work/suite/client" })],
+			checkouts,
+		);
+
+		expect(projects[0]?.evidence[0]?.directory).toBe("client");
+	});
+});
