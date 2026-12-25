@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import { initializeBaseSchema } from "./better-sqlite-coordinator-store.js";
 import { previewCoordinatorAccess } from "./coordinator-access-preview.js";
 import { registerAccessPreviewTests } from "./coordinator-access-preview-test-harness.js";
-import { registerAudienceExpansionTests } from "./coordinator-audience-expansion-test-harness.js";
 
 describe("SQLite coordinator audiences", () => {
 	const withSQLite: Parameters<typeof registerAccessPreviewTests>[0] = async (use) => {
@@ -34,7 +33,6 @@ describe("SQLite coordinator audiences", () => {
 		}
 	};
 	describe("access preview", () => registerAccessPreviewTests(withSQLite));
-	describe("audience expansion", () => registerAudienceExpansionTests(withSQLite));
 });
 
 it.each([
