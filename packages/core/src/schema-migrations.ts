@@ -1225,6 +1225,33 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 			);
 		},
 	},
+	{
+		id: 39,
+		name: "no_coordinator_free_lane_rows",
+		up(db) {
+			// codemem no longer syncs without a coordinator, and no release started that sync. A
+			// store that holds its rows synced with an unreleased build, so stop here instead of
+			// keeping copies that will never get another change or deletion.
+			const tableExists = db.prepare(
+				"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+			);
+			const held = [
+				"coordinator_free_replicas",
+				"coordinator_free_snapshot_progress",
+				"coordinator_free_snapshot_receipts",
+			].filter(
+				(table) => tableExists.get(table) && db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get(),
+			);
+			const cursor = db
+				.prepare("SELECT 1 FROM replication_cursors_v2 WHERE scope_id = 'coordinator-free-lane'")
+				.get();
+			if (cursor) held.push("replication_cursors_v2");
+			if (held.length === 0) return;
+			throw new Error(
+				`This store holds rows from syncing without a coordinator, which this version of codemem no longer has (${held.join(", ")}). The upgrade stopped and deleted nothing. Keep using your previous codemem version and report this at https://github.com/kunickiaj/codemem/issues`,
+			);
+		},
+	},
 ];
 
 /** The metadata keys under which releases before step 35 noted a move made on this device. */

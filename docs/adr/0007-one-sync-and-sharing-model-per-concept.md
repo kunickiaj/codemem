@@ -359,7 +359,8 @@ model deciding who receives a Project.
 **Date:** 2026-11-28
 
 **Removed in 0.53.** No release ran this sync, and codemem no longer contains
-it. Paired devices need a coordinator to move memories. The text below records
+it. Paired devices need a coordinator to move memories. Upgrading stops, and
+changes nothing, when a store holds rows from that sync. The text below records
 the earlier decision.
 
 Decision 2 makes the Project the sharing boundary and leaves its enforcement to
