@@ -251,6 +251,27 @@ function snapshotItems(): SyncMemorySnapshotItem[] {
 	}).items;
 }
 
+it("keeps the Project filter on the queued payload even when its current copy passes", async () => {
+	const op = memory("key:queued-name", { project: "garden", origin: AUTHOR });
+	await recordProjects(RECORDS);
+	db.prepare("UPDATE sync_peers SET projects_exclude_json = ? WHERE peer_device_id = ?").run(
+		'["orchard"]',
+		PEER,
+	);
+	expect(sendable([op])).toEqual([op.entity_id]);
+
+	const queued = {
+		...op,
+		payload_json: toJson({ ...JSON.parse(op.payload_json ?? "{}"), project: "orchard" }),
+	};
+	const [allowed, , skipped] = filterReplicationOpsForSyncWithStatus(db, [queued], PEER, {
+		localDeviceId: LOCAL,
+	});
+
+	expect(allowed).toEqual([]);
+	expect(skipped).toMatchObject({ reason: "project_filter", skipped_count: 1 });
+});
+
 describe("the send rule in a coordinator Space", () => {
 	it("sends a copy only where its record puts it, and own copies only when they pass filing", async () => {
 		const ops = Object.values(seedCopies());
