@@ -307,6 +307,26 @@ it("preserves source binding on every injected snapshot page and rejects a chang
 	expect(http.requestJson).not.toHaveBeenCalled();
 });
 
+it("does not exchange operations when peer status has no reset boundary", async () => {
+	const { sync_reset: _missingBoundary, ...status } = statusPayload(true);
+	const requestExecutor = vi
+		.fn<RequestJsonExecutor>()
+		.mockResolvedValueOnce([200, status])
+		.mockRejectedValue(new Error("unexpected request after status"));
+
+	const result = await syncOnce(db, peerId, [baseUrl], { requestExecutor });
+
+	expect(result.ok).toBe(false);
+	expect(result.addressErrors).toContainEqual(
+		expect.objectContaining({ error: "peer status missing sync_reset boundary" }),
+	);
+	expect(requestExecutor).toHaveBeenCalledExactlyOnceWith(
+		"GET",
+		`${baseUrl}/v1/status`,
+		expect.objectContaining({ operation: "status" }),
+	);
+});
+
 it.each([
 	["missing items", { items: undefined }],
 	["malformed items", { items: {} }],

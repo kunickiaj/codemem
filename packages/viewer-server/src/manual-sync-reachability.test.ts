@@ -101,6 +101,24 @@ function passRoute(index = 0) {
 }
 
 describe("manual sync reachability", () => {
+	it("does not refresh membership or contact peers while sync is disabled", async () => {
+		const routes = resolver();
+		const f = fixture(routes);
+		const config = core.readCoordinatorSyncConfig();
+		vi.mocked(core.readCoordinatorSyncConfig).mockReturnValueOnce({
+			...config,
+			syncEnabled: false,
+		});
+
+		const response = await f.run({ peer_device_id: "peer-a" });
+
+		expect(response.status).toBe(403);
+		expect(await response.json()).toEqual({ error: "sync_disabled" });
+		expect(routes.forPeer).not.toHaveBeenCalled();
+		expect(refreshAuthorization).not.toHaveBeenCalled();
+		expect(runSyncPass).not.toHaveBeenCalled();
+	});
+
 	it("shows this device's own Viewer which Project was withheld", async () => {
 		const f = fixture(resolver());
 		const detail = { reason: "project_filter", skipped_count: 2, project: "garden" };

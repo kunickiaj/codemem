@@ -1052,6 +1052,30 @@ it("holds the ACK when this device loses access before a retraction batch, then 
 	expect(getReplicationCursor(source, peerId)[1]).toBe(cursorOf(retraction));
 });
 
+it("does not send later split batches after the peer pin changes", async () => {
+	const [first, second] = seedOps(2);
+	if (!first || !second) throw new Error("missing fixture ops");
+	const sent: string[][] = [];
+	const execute = executorFor(async (batch) => {
+		if (batch.length > 1) return [413, { error: "too_many_ops" }];
+		sent.push(batch.map((op) => op.op_id));
+		const payload = receiverPayload(batch);
+		source
+			.prepare("UPDATE sync_peers SET pinned_fingerprint = ? WHERE peer_device_id = ?")
+			.run("updated-fixture-pin", peerId);
+		return [200, payload];
+	});
+
+	const result = await runSync(execute);
+
+	expect(result.ok).toBe(false);
+	expect(sent).toEqual([[first.op_id]]);
+	expect(getReplicationCursor(source, peerId)[1]).toBe(baseline);
+	expect(receiver.prepare("SELECT 1 FROM replication_ops WHERE op_id = ?").get(second.op_id)).toBe(
+		undefined,
+	);
+});
+
 it("sends nothing for a transitioned group once its window closes, then resumes after a verified refresh", async () => {
 	// Arrange: the group transitions and this process verifies a refresh.
 	let monotonic = 1_000_000;
