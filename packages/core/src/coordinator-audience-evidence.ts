@@ -162,6 +162,8 @@ export function planAudienceEvidence(target: BoundaryTarget): AudienceEvidencePl
 		statements,
 		decode(results): AudienceSnapshot | null {
 			try {
+				// The shared roster decoder does not check for a failed result, so check them all here.
+				for (const result of results) rows(result);
 				return decodeEvidence(results, boundary, teamIds);
 			} catch {
 				return null;

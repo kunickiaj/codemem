@@ -499,14 +499,16 @@ function registerBoundary(run: Run) {
 		}),
 	);
 
-	it("reads no evidence from a batch with a missing or failed result", () =>
-		run(async ({ db, scope }) => {
-			const plan = planAudienceEvidence({ ...scope, teamIds: [] });
+	it("reads no evidence from a batch with a missing or failed result, a Team's included", () =>
+		run(async ({ db, scope, device, team: seed }) => {
+			const teamId = await seed(await device("a"));
+			const plan = planAudienceEvidence({ ...scope, teamIds: [teamId] });
 			const results = await db.batch([...plan.statements]);
-			expect(plan.decode(results)).not.toBeNull();
-			expect(plan.decode(results.slice(0, -1))).toBeNull();
-			for (const index of results.keys())
+			expect(plan.decode(results)?.teams).toHaveLength(1);
+			for (const index of results.keys()) {
 				expect(plan.decode(results.with(index, { success: false, results: [] }))).toBeNull();
+				expect(plan.decode(results.slice(0, index))).toBeNull();
+			}
 		}));
 
 	it("derives from the captured read when a device is blocked right after it", () =>
