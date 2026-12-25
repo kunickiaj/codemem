@@ -149,6 +149,19 @@ describe("the decision about a whole Space", () => {
 		db.close();
 	});
 
+	it("names a refused device's other problems too", async () => {
+		const { db } = await gateStoreIn("a member this device's sharing rules refuse");
+		const set = (sql: string) => db.prepare(`UPDATE scope_memberships SET ${sql}`).run();
+
+		set("membership_epoch = 2");
+		expect(decide(db)).toMatchObject({ reasons: ["refused_here", "older_epoch"] });
+		set("status = 'revoked'");
+		expect(decide(db)).toMatchObject({ reasons: ["refused_here", "revoked", "older_epoch"] });
+		db.prepare("DELETE FROM scope_memberships").run();
+		expect(decide(db)).toMatchObject({ reasons: ["refused_here", "not_member"] });
+		db.close();
+	});
+
 	it("never allows this device's own default Space", async () => {
 		const db = await gateStore();
 

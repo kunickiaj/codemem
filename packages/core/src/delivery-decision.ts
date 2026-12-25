@@ -7,7 +7,6 @@
  * the coordinator's to decide: a pairing's own Project filter, and checks on a stored copy such
  * as its privacy.
  */
-import type { CoordinatorScope } from "./coordinator-store-contract.js";
 import type { Database } from "./db.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
 import {
@@ -19,7 +18,6 @@ import {
 	type EffectiveCachedScopeAuthorization,
 	getEffectiveCachedScopeAuthorization,
 	type PinnedKeyBinding,
-	type ScopeMembershipAuthorizationState,
 	type ScopeMembershipCacheState,
 	scopeAuthorityAllowsPeers,
 } from "./scope-membership-cache-read.js";
@@ -89,44 +87,40 @@ export type DeliveryDecision = DeliveryEvidence &
 	(
 		| { answer: "allow" }
 		/**
-		 * Every reason found, so a caller that accepts one still sees the others. Reasons about the
-		 * device's membership come before reasons about the Space.
+		 * Every reason found, so a caller that accepts one still sees the others. The first
+		 * is the one the membership read itself would give.
 		 */
 		| { answer: "deny"; reasons: readonly DeliveryDenial[] }
 		| { answer: "unavailable"; reason: DeliveryWait }
 	);
 
-const MEMBERSHIP_DENIALS: Record<
-	Exclude<ScopeMembershipAuthorizationState, "authorized">,
-	DeliveryDenial
-> = {
-	not_authorized: "not_member",
-	revoked: "revoked",
-	scope_inactive: "space_inactive",
-	scope_unknown: "space_unknown",
-	stale_epoch: "older_epoch",
-	policy_denied: "refused_here",
-};
-
-/** What is wrong with the Space itself, whoever asks. */
-function spaceDenials(scope: CoordinatorScope | null): DeliveryDenial[] {
-	if (!scope) return ["space_unknown"];
-	const denials: DeliveryDenial[] = [];
-	if (scope.status !== "active") denials.push("space_inactive");
-	if (!scopeAuthorityAllowsPeers(scope.authority_type)) denials.push("unmanaged");
-	else if (!["coordinator", "local"].includes(scope.authority_type))
-		denials.push("unknown_authority");
+/**
+ * Everything the cached access rows say against the device or the Space, each checked on its own.
+ * The first is the reason the membership read itself would give. A proof is looked at only for a
+ * membership nothing else denies, so a longer list can leave out `unproven`.
+ */
+function accessDenials(authorization: EffectiveCachedScopeAuthorization): DeliveryDenial[] {
+	const { state, membership, scope, epoch } = authorization;
+	const status = membership?.status;
+	const checks: Array<[DeliveryDenial, boolean]> = [
+		["refused_here", state === "policy_denied"],
+		["not_member", !membership],
+		["revoked", status === "revoked"],
+		["space_inactive", scope !== null && scope.status !== "active"],
+		["space_unknown", !scope],
+		["older_epoch", epoch.stale],
+		["not_member", status !== "active" && status !== "revoked"],
+	];
+	const denials = checks.filter(([, denied]) => denied).map(([reason]) => reason);
+	// Nothing else explains the refusal, so no unauthorized answer can pass as allowed.
+	if (denials.length === 0 && !authorization.authorized) return ["unproven"];
 	return denials;
 }
 
-/** Every unauthorized answer has a reason here, so none can pass as allowed. */
-function membershipDenial(authorization: EffectiveCachedScopeAuthorization): DeliveryDenial | null {
-	const { authorized, state, membership } = authorization;
-	if (authorized) return null;
-	// The proof read answers `not_authorized` for an active membership it could not prove.
-	if (state === "authorized" || (state === "not_authorized" && membership?.status === "active"))
-		return "unproven";
-	return MEMBERSHIP_DENIALS[state];
+/** What the Space's kind of manager rules out. */
+function managerDenial(authority: string | undefined): DeliveryDenial | null {
+	if (!authority || authority === "coordinator" || authority === "local") return null;
+	return scopeAuthorityAllowsPeers(authority) ? "unknown_authority" : "unmanaged";
 }
 
 interface RecordAnswer {
@@ -194,8 +188,8 @@ export function deliveryDecision(
 	const keptLocal = scopeId === LOCAL_DEFAULT_SCOPE_ID || scope?.authority_type === "local";
 	const found = [
 		keptLocal ? ("kept_local" as const) : null,
-		membershipDenial(authorization),
-		...spaceDenials(scope),
+		...accessDenials(authorization),
+		managerDenial(scope?.authority_type),
 		isProjectScopeWithdrawn(db, scopeId) ? ("left_here" as const) : null,
 		recorded.denial,
 	];
