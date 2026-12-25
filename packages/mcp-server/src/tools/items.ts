@@ -1,3 +1,4 @@
+import { describeForgetRefusal, FORGET_FAILED_MESSAGE } from "@codemem/core";
 import { MEMORY_TOOL_CONTRACTS } from "@codemem/memory-tools";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
@@ -164,7 +165,9 @@ function registerForgetTool(server: McpServer, context: ToolRegistrationContext)
 				}
 				return jsonContent({ status: "ok" });
 			} catch (err) {
-				return errorContent(err instanceof Error ? err.message : String(err));
+				const refusal = describeForgetRefusal(err);
+				if (refusal) return errorContent(refusal.message, refusal.code);
+				return errorContent(FORGET_FAILED_MESSAGE, "forget_failed");
 			}
 		},
 	);

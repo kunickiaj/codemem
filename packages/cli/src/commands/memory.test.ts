@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as p from "@clack/prompts";
@@ -873,6 +873,9 @@ describe("memory remember confidence", () => {
 	});
 });
 
+const SYNC_BLOCKED =
+	"Sync on this device needs attention, so this memory wasn't forgotten. Nothing changed. Run `codemem sync attempts` to see why, then try Forget again after sync recovers.";
+
 /** Runs a real Forget after `prepare` breaks its store, and reports what the person sees. */
 async function forgetFrom(prepare: (store: MemoryStore) => void, extraArgs: string[] = []) {
 	const tmpDir = mkdtempSync(join(tmpdir(), "codemem-memory-command-forget-failure-"));
@@ -959,12 +962,59 @@ describe("memory forget failures", () => {
 		});
 	});
 
-	it("does not report a sync refusal as a failed save", async () => {
-		const attempt = forgetFrom((store) =>
-			store.db.exec("INSERT INTO sync_daemon_state (id, phase) VALUES (1, 'needs_attention')"),
-		);
+	const needsAttention = (store: MemoryStore) =>
+		store.db.exec("INSERT INTO sync_daemon_state (id, phase) VALUES (1, 'needs_attention')");
 
-		await expect(attempt).rejects.toThrow("sync_rebootstrap_in_progress");
+	it("says to check sync when sync recovery blocks a Forget", async () => {
+		const failed = { successes: [], exitCode: 1, active: 1 };
+
+		expect(await forgetFrom(needsAttention)).toEqual({
+			...failed,
+			printed: [],
+			errors: [SYNC_BLOCKED],
+		});
+		expect(await forgetFrom(needsAttention, ["--json"])).toEqual({
+			...failed,
+			printed: [JSON.stringify({ error: "sync_rebootstrap_in_progress", message: SYNC_BLOCKED })],
+			errors: [],
+		});
+	});
+
+	it("reports a database that can't be opened without a stack trace", async () => {
+		const log = vi.spyOn(console, "log").mockImplementation(() => {});
+		const exitCode = process.exitCode;
+		const directory = mkdtempSync(join(tmpdir(), "codemem-forget-open-"));
+		try {
+			const file = join(directory, "not-a-directory");
+			writeFileSync(file, "");
+
+			await forgetMemoryCommand.parseAsync(["1", "--db-path", join(file, "db"), "--json"], {
+				from: "user",
+			});
+
+			const message =
+				"codemem couldn't open its database, so this memory wasn't forgotten. Check the database path and its permissions, then try again.";
+			expect(log.mock.calls).toEqual([[JSON.stringify({ error: "forget_not_saved", message })]]);
+			expect(process.exitCode).toBe(1);
+		} finally {
+			process.exitCode = exitCode;
+			log.mockRestore();
+			rmSync(directory, { recursive: true, force: true });
+		}
+	});
+
+	it("reports an unexpected error without its details", async () => {
+		const unexpected = () =>
+			void vi.spyOn(MemoryStore.prototype, "forgetForUser").mockImplementation(() => {
+				throw new Error("fixture_database_detail");
+			});
+		const message = "codemem couldn't forget this memory. Check the memory before trying again.";
+
+		expect(await forgetFrom(unexpected)).toMatchObject({ errors: [message], exitCode: 1 });
+		expect(await forgetFrom(unexpected, ["--json"])).toMatchObject({
+			printed: [JSON.stringify({ error: "forget_failed", message })],
+			exitCode: 1,
+		});
 	});
 });
 

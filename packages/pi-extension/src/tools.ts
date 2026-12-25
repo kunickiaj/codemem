@@ -93,7 +93,7 @@ async function httpOrCli(
 
 type HttpJsonResult =
 	| { ok: true; status: number; data: unknown }
-	| { ok: false; error: string; safeFallback: boolean; status?: number };
+	| { ok: false; error: string; safeFallback: boolean; status?: number; code?: string };
 
 const SAFE_CONNECT_CODES = new Set([
 	"ECONNREFUSED",
@@ -333,6 +333,7 @@ async function httpJson(
 				error: httpErrorMessage(data, res),
 				safeFallback: res.status >= 400 && res.status < 500,
 				status: res.status,
+				code: optionalFilter(asRecord(data).code),
 			};
 		}
 		return { ok: true, status: res.status, data };
@@ -730,6 +731,8 @@ async function executeMemoryForget(
 		const memoryId = Number(params.memory_id);
 		const kind = optionalFilter(params.kind);
 		const project = optionalFilter(params.project);
+		// Kept when a refusal from the Viewer falls back to a CLI that can't answer.
+		let viewerRefusal: ToolResultContent | null = null;
 		return httpOrCli(
 			client,
 			signal,
@@ -738,16 +741,25 @@ async function executeMemoryForget(
 					body: { memory_id: memoryId, kind, project },
 					signal,
 				});
-				if (res.ok) return jsonResult(res.data);
+				if (res.ok) return viewerForgetSaved(res.data);
 				if (res.status === 404) return errorResult("not_found");
-				if (!res.safeFallback) return errorResult(res.error);
-				return null;
+				const refusal = viewerForgetRefusal(res);
+				if (res.safeFallback) {
+					viewerRefusal = refusal;
+					return null;
+				}
+				// Without a readable refusal, the Viewer may or may not have saved the Forget.
+				return refusal ?? forgetUnconfirmed();
 			},
 			async () => {
-				const { stdout } = await client.execCodemem(
-					["memory", "show", String(memoryId), "--json"],
-					{ signal },
-				);
+				let stdout: string;
+				try {
+					({ stdout } = await client.execCodemem(["memory", "show", String(memoryId), "--json"], {
+						signal,
+					}));
+				} catch (err) {
+					return viewerRefusal ?? forgetLookupFailed(err);
+				}
 				const parsed = parseCliJson(stdout);
 				if (!cliItemMatchesFilters(parsed, kind, project)) return errorResult("not_found");
 				try {
@@ -755,27 +767,79 @@ async function executeMemoryForget(
 						["memory", "forget", String(memoryId), "--json"],
 						{ signal },
 					);
-					return jsonResult(parseCliJson(forgotten.stdout) ?? { status: "ok" });
+					return cliForgetSaved(parseCliJson(forgotten.stdout), memoryId);
 				} catch (err) {
-					const notSaved = forgetNotSavedMessage(err);
-					if (!notSaved) throw err;
-					return errorResult(notSaved);
+					return forgetRefusalResult(err) ?? forgetUnconfirmed();
 				}
 			},
 		);
 	});
 }
 
-/**
- * The advice `codemem memory forget --json` prints when it rolled back and exits 1. Null for any
- * other output, exit status or signal, because stdout is only safe to show for this rejection.
- */
-function forgetNotSavedMessage(err: unknown): string | null {
+const FORGET_REFUSAL_CODES = new Set([
+	"forget_not_saved",
+	"forget_memory_moved",
+	"forget_history_uncertain",
+	"sync_rebootstrap_in_progress",
+	"forget_failed",
+]);
+
+function forgetRefusal(code: unknown, message: unknown): ToolResultContent | null {
+	if (typeof code !== "string" || !FORGET_REFUSAL_CODES.has(code)) return null;
+	return typeof message === "string" ? errorResult(message, { code }) : null;
+}
+
+/** The Viewer sends its sync refusal without a code or advice. */
+function viewerForgetRefusal(res: { code?: string; error: string }): ToolResultContent | null {
+	if (res.error !== "sync_rebootstrap_in_progress") return forgetRefusal(res.code, res.error);
+	return errorResult(
+		"Sync on this device needs attention, so this memory wasn't forgotten. Nothing changed. Run `codemem sync attempts` to see why, then try Forget again after sync recovers.",
+		{ code: res.error },
+	);
+}
+
+function viewerForgetSaved(reply: unknown): ToolResultContent {
+	const { status, error } = asRecord(reply);
+	if (status !== "ok" || error !== undefined) return forgetUnconfirmed();
+	return jsonResult({ status });
+}
+
+function cliForgetSaved(reply: unknown, memoryId: number): ToolResultContent {
+	const { id, status, error } = asRecord(reply);
+	if (status !== "forgotten" || id !== memoryId || error !== undefined) return forgetUnconfirmed();
+	return jsonResult({ id, status });
+}
+
+/** The JSON a failed `codemem memory ... --json` command printed. Only an exit status of 1 has one. */
+function cliRejection(err: unknown): Record<string, unknown> {
 	const { code, stdout } = asRecord(err);
-	if (code !== 1 || typeof stdout !== "string") return null;
-	const { error, message } = asRecord(parseCliJson(stdout));
-	if (error !== "forget_not_saved" || typeof message !== "string") return null;
-	return message;
+	if (code !== 1 || typeof stdout !== "string") return {};
+	return asRecord(parseCliJson(stdout));
+}
+
+/**
+ * The advice `codemem memory forget --json` prints when it refused. Null for any other output,
+ * exit status or signal, because stdout is only safe to show for these refusals.
+ */
+function forgetRefusalResult(err: unknown): ToolResultContent | null {
+	const { error, message } = cliRejection(err);
+	return forgetRefusal(error, message);
+}
+
+/** The command's error text can hold its output, so none of it is shown. */
+function forgetUnconfirmed(): ToolResultContent {
+	return errorResult(
+		"codemem couldn't confirm that this memory was forgotten. Check the memory before trying again.",
+		{ code: "forget_unconfirmed" },
+	);
+}
+
+function forgetLookupFailed(err: unknown): ToolResultContent {
+	if (cliRejection(err).error === "not_found") return errorResult("not_found");
+	return errorResult(
+		"codemem couldn't read this memory, so it wasn't forgotten. Check the memory ID, then try again.",
+		{ code: "forget_not_saved" },
+	);
 }
 
 async function executeMemoryLearn(): Promise<ToolResultContent> {

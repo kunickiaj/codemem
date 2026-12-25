@@ -7,6 +7,7 @@ import {
 	ContextOnlyReplayError,
 	type CreatedMemory,
 	compareMemoryRoleReports,
+	describeForgetRefusal,
 	EXTRACTION_BENCHMARK_QUALITY_WEIGHTS,
 	type ExtractionBenchmarkScore,
 	type ExtractionModelCostEstimate,
@@ -15,8 +16,7 @@ import {
 	type ExtractionStructuralDiagnostics,
 	estimateExtractionModelCost,
 	extractionReplayObserverIdentity,
-	ForgetHistoryUncertainError,
-	ForgetMemoryMovedError,
+	FORGET_FAILED_MESSAGE,
 	getExtractionBenchmarkProfile,
 	getExtractionModelPricing,
 	getInjectionEvalScenarioPack,
@@ -41,6 +41,7 @@ import {
 	replayBatchExtractionWithTierRouting,
 	resolveDbPath,
 	resolveProject,
+	StoreUpgradeBlockedError,
 	scoreExtractionBenchmarkOutput,
 } from "@codemem/core";
 import { Command } from "commander";
@@ -159,7 +160,8 @@ function forgetMemoryAction(idStr: string, opts: DbOpts & JsonOpts): void {
 		}
 		return;
 	}
-	const store = new MemoryStore(resolveDbPath(resolveDbOpt(opts)));
+	const store = openStoreForForget(opts);
+	if (!store) return;
 	try {
 		if (!store.forgetForUser(memoryId)) {
 			if (opts.json) {
@@ -182,17 +184,32 @@ function forgetMemoryAction(idStr: string, opts: DbOpts & JsonOpts): void {
 	}
 }
 
-/** Reports why a Forget changed nothing. Any other error keeps its own handling. */
+const OPEN_FAILED_MESSAGE =
+	"codemem couldn't open its database, so this memory wasn't forgotten. Check the database path and its permissions, then try again.";
+
+/** Null after it reports why the database didn't open. Nothing is forgotten then. */
+function openStoreForForget(opts: DbOpts & JsonOpts): MemoryStore | null {
+	try {
+		return new MemoryStore(resolveDbPath(resolveDbOpt(opts)));
+	} catch (error) {
+		// An upgrade that another process blocks already says what to do.
+		let message = OPEN_FAILED_MESSAGE;
+		if (error instanceof StoreUpgradeBlockedError) message = error.message;
+		else if (isDatabaseBusyError(error)) message = DATABASE_BUSY_MESSAGE;
+		reportForgetFailure(opts, "forget_not_saved", message);
+		return null;
+	}
+}
+
+/** Reports why a Forget failed, without a stack trace or the underlying error. */
 function reportUnchangedForget(error: unknown, opts: JsonOpts): void {
-	if (error instanceof ForgetHistoryUncertainError || error instanceof ForgetMemoryMovedError) {
-		reportForgetFailure(opts, error.code, error.message);
+	const refusal = describeForgetRefusal(error);
+	if (!refusal) {
+		reportForgetFailure(opts, "forget_failed", FORGET_FAILED_MESSAGE);
 		return;
 	}
-	if (!(error instanceof Error && "code" in error && error.code === "forget_not_saved")) {
-		throw error;
-	}
-	const message = isDatabaseBusyError(error.cause) ? DATABASE_BUSY_MESSAGE : error.message;
-	reportForgetFailure(opts, "forget_not_saved", message);
+	const busy = error instanceof Error && isDatabaseBusyError(error.cause);
+	reportForgetFailure(opts, refusal.code, busy ? DATABASE_BUSY_MESSAGE : refusal.message);
 }
 
 function reportForgetFailure(opts: JsonOpts, code: string, message: string): void {

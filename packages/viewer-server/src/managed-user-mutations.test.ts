@@ -1037,10 +1037,14 @@ it.each([
 		failed: { error: "forget_not_saved", message: forgetNotSaved },
 		succeeded: { status: "forgotten" },
 	},
-	{ endpoint: "MCP forget", failed: { error: forgetNotSaved }, succeeded: { status: "ok" } },
+	{
+		endpoint: "MCP forget",
+		failed: { error: forgetNotSaved, code: "forget_not_saved" },
+		succeeded: { status: "ok" },
+	},
 	{
 		endpoint: "viewer forget",
-		failed: { status: 503, body: { error: forgetNotSaved } },
+		failed: { status: 503, body: { error: forgetNotSaved, code: "forget_not_saved" } },
 		succeeded: { status: 200, body: { status: "ok" } },
 	},
 ] as const)(

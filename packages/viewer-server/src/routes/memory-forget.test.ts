@@ -289,7 +289,10 @@ it("saves nothing when the first Forget of a hidden memory fails, and works afte
 
 	expect(await forget(held)).toMatchObject({
 		status: 503,
-		body: { error: "Could not forget this memory. Nothing changed. Try again." },
+		body: {
+			error: "Could not forget this memory. Nothing changed. Try again.",
+			code: "forget_not_saved",
+		},
 	});
 	expect(storedState(held.store).bytes === bytes, "the stored bytes").toBe(true);
 
@@ -529,7 +532,10 @@ it("lets no other process change a memory between the last filter check and the 
 
 const NOT_SAVED = {
 	status: 503,
-	body: { error: "Could not forget this memory. Nothing changed. Try again." },
+	body: {
+		error: "Could not forget this memory. Nothing changed. Try again.",
+		code: "forget_not_saved",
+	},
 };
 const REQUESTS = [
 	{ name: "without filters", filters: {} },

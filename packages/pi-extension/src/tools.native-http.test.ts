@@ -286,7 +286,7 @@ describe("falls back to CLI on 409 for pack/get reads and remember/forget writes
 					return { stdout: JSON.stringify({ id: 9 }), stderr: "" };
 				}
 				if (args[0] === "memory" && args[1] === "forget") {
-					return { stdout: JSON.stringify({ status: "ok" }), stderr: "" };
+					return { stdout: JSON.stringify({ id: 3, status: "forgotten" }), stderr: "" };
 				}
 				return { stdout: "{}", stderr: "" };
 			},
