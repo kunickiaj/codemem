@@ -4,7 +4,7 @@ import {
 	publicKeyFromWire,
 	wireBytes,
 } from "./coordinator-ed25519-key-id-test-fixtures.js";
-import type { Database as CoreDatabase } from "./db.js";
+import { type Database as CoreDatabase, toJson } from "./db.js";
 import { recordProjectScopeWithdrawal } from "./project-scope-withdrawal.js";
 import { putRecipientPolicyDenyOverlay } from "./recipient-policy-reconciliation.js";
 import {
@@ -236,18 +236,43 @@ export function storeGateKey(db: CoreDatabase, deviceId: string, key: string): v
 	);
 }
 
-/** Stores one shared memory `deviceId` wrote for the `garden` Project in the Space. */
-export function insertOwnGateMemory(db: CoreDatabase, deviceId: string = GATE_LOCAL): number {
+export interface GateMemory {
+	key?: string;
+	/** The device that wrote it. This device, unless named. */
+	deviceId?: string;
+	project?: string;
+	/** Its session's Project, the same one unless named. */
+	sessionProject?: string;
+	sessionMetadata?: Record<string, unknown>;
+	deleted?: boolean;
+}
+
+/** Stores one shared memory in the Space, for the `garden` Project unless named. */
+export function insertGateMemory(db: CoreDatabase, memory: GateMemory = {}): number {
+	const { deviceId = GATE_LOCAL, project = "garden", sessionProject = project } = memory;
 	const session = db
-		.prepare("INSERT INTO sessions(started_at, project, tool_version) VALUES (?, 'garden', 'test')")
-		.run(GATE_CONFIRMED_AT).lastInsertRowid;
+		.prepare(
+			"INSERT INTO sessions(started_at, project, tool_version, metadata_json) VALUES (?, ?, 'test', ?)",
+		)
+		.run(GATE_CONFIRMED_AT, sessionProject, toJson(memory.sessionMetadata ?? {})).lastInsertRowid;
+	const deletion = memory.deleted ? GATE_CONFIRMED_AT : null;
 	return Number(
 		db
 			.prepare(
 				`INSERT INTO memory_items(session_id, kind, title, body_text, project, scope_id, visibility,
-					origin_device_id, import_key, active, rev, metadata_json, created_at, updated_at)
-				 VALUES (?, 'discovery', 'Note', 'Body', 'garden', ?, 'shared', ?, 'gate-own', 1, 1, '{}', ?, ?)`,
+					origin_device_id, import_key, active, deleted_at, rev, metadata_json, created_at, updated_at)
+				 VALUES (?, 'discovery', 'Note', 'Body', ?, ?, 'shared', ?, ?, ?, ?, 1, '{}', ?, ?)`,
 			)
-			.run(session, GATE_SPACE, deviceId, GATE_CONFIRMED_AT, GATE_CONFIRMED_AT).lastInsertRowid,
+			.run(
+				session,
+				project,
+				GATE_SPACE,
+				deviceId,
+				memory.key ?? "gate-own",
+				deletion ? 0 : 1,
+				deletion,
+				GATE_CONFIRMED_AT,
+				GATE_CONFIRMED_AT,
+			).lastInsertRowid,
 	);
 }

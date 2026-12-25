@@ -22,7 +22,7 @@ import {
 	type GateStateName,
 	gateStore,
 	gateStoreIn,
-	insertOwnGateMemory,
+	insertGateMemory,
 	storeGateKey,
 } from "./delivery-gate-test-fixtures.js";
 import { SecretScanner } from "./secret-scanner.js";
@@ -177,7 +177,7 @@ async function pulled(db: Database): Promise<string> {
 
 /** What a pass does with one of this device's own memories in the Space. */
 async function pushed(db: Database): Promise<string> {
-	const memoryId = insertOwnGateMemory(db);
+	const memoryId = insertGateMemory(db);
 	recordReplicationOp(db, { memoryId, opType: "upsert", deviceId: GATE_LOCAL });
 	const sent: string[] = [];
 	const result = await runPass(db, sent);

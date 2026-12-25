@@ -21,7 +21,7 @@ import {
 	type GateStateName,
 	gateStore,
 	gateStoreIn,
-	insertOwnGateMemory,
+	insertGateMemory,
 	unprovenKey,
 } from "./delivery-gate-test-fixtures.js";
 import { ownMemoryCoordinatorSpaces } from "./project-space-refile.js";
@@ -263,7 +263,7 @@ const REFILE_RULES: ProjectSpaceRules = {
 describe("whether this device's own memories wait in a Space for a change naming it", () => {
 	it.each(GATE_STATE_NAMES)("as %s", async (state) => {
 		const { db } = await gateStoreIn(state, GATE_LOCAL);
-		insertOwnGateMemory(db);
+		insertGateMemory(db);
 		const waiting = ownMemoryCoordinatorSpaces(db, REFILE_RULES, "garden", null);
 
 		expect(waiting).toEqual(REFILE_WAITS_STATES.has(state) ? [GATE_SPACE] : []);
