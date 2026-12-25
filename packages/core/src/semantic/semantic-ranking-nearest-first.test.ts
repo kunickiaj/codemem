@@ -62,7 +62,8 @@ function seedMixedMemories() {
 }
 
 it("returns the same ranking as reading every authorized memory first", () => {
-	seedMixedMemories();
+	// Commit the fixture once so the ranking comparison does not wait for every insert to sync to disk.
+	fixture.db.transaction(seedMixedMemories)();
 	audit();
 	const cases = [null, "alpha", "beta", "rare", "absent"].flatMap((project) =>
 		[1, 7, 40, 200].map((limit) => ({ limit, filters: project ? { project } : null })),
