@@ -8,6 +8,7 @@ import {
 } from "./coordinator-audience-derivation.js";
 import type { AuthLinkStatement } from "./coordinator-auth-link.js";
 import type { AuthRead } from "./coordinator-auth-read-set.js";
+import { KEY_REFUSED_SQL } from "./coordinator-key-refusal.js";
 import { MANAGED_SCOPE_STORAGE_PRESENT_SQL } from "./coordinator-managed-scope-schema.js";
 import {
 	isCurrentScopeMember,
@@ -66,11 +67,7 @@ const ENROLLMENTS = `SELECT e.device_id AS deviceId, e.identity_id AS identityId
  e.enabled, e.key_id AS keyId, e.public_key AS publicKey, e.fingerprint AS keyFingerprint,
  b.identity_id AS ownerIdentityId, b.coordinator_id AS ownerCoordinatorId,
  b.key_id AS ownerKeyId, b.binding_id AS ownershipBindingId,
- (EXISTS (SELECT 1 FROM main.coordinator_device_revocations
-   WHERE subject_kind = 'ed25519_key' AND subject_value = e.key_id)
-  OR EXISTS (SELECT 1 FROM main.coordinator_device_removals r
-   WHERE r.group_id = e.group_id AND r.lifted_at IS NULL
-    AND ((r.key_id <> '' AND r.key_id = e.key_id) OR r.public_key = e.public_key))) AS keyRefused
+ ${KEY_REFUSED_SQL} AS keyRefused
  FROM main.enrolled_devices e
  LEFT JOIN main.coordinator_device_ownership_bindings b ON b.device_id = e.device_id
  WHERE e.group_id = ?`;

@@ -276,13 +276,14 @@ interface TeamRefusals {
  * The devices a Team keeps out of every Space that names it, whichever entry would admit them:
  * - a device with a denial for the Team, or that its roster excludes, whatever its key or owner is
  * - when the Team takes reviewed devices only, a device that nobody has reviewed and whose person
- *   is in the Team or was removed from it
+ *   the roster lists. A removed person stays listed. A removal alone doesn't make its person
+ *   someone the Team knew
  */
 function refusalsOf({ inventory, snapshot }: Evidence, team: AudienceTeam): TeamRefusals {
 	const refused = [...team.deniedDeviceIds, ...choicesWith(team, "excluded").keys()];
 	const unsure = new Map<string, AudienceProblem>();
 	if (team.deviceMode !== "reviewed_allowlist") return { refused, unsure };
-	const people = new Set([...team.memberIdentityIds, ...team.removedIdentityIds]);
+	const people = new Set(team.memberIdentityIds);
 	const included = choicesWith(team, "included");
 	for (const row of inventory.values()) {
 		const choice = included.get(row.deviceId);

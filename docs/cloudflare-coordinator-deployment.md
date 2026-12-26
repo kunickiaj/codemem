@@ -296,8 +296,9 @@ acceptance cannot both win. The route requires the admin secret and needs no mig
 
 `GET /v1/admin/team-member-removals?group_id=...` only reads. It lists a group's removals oldest first, 200 per
 page, and accepts `team_id` and the previous page's `next_after_seq` as `after_seq`. Both routes require the
-admin secret. A removal grants and revokes nothing on the coordinator. Clients that support Team member removal
-read the removals to keep those memberships removed.
+admin secret. A removal grants and revokes nothing on the coordinator, unless the group
+[manages its Spaces there](contracts/coordinator-group-access.md#remove-a-person-from-a-team). Clients that
+support Team member removal read the removals to keep those memberships removed.
 
 An admin device's Viewer reads the full list for each configured group on every enrollment check, after it reads
 the accepted invitations, and applies both in one local transaction. It revokes each removed membership, wakes

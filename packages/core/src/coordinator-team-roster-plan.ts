@@ -65,7 +65,7 @@ export interface TeamRosterView extends TeamTarget {
 	/** 0 for a Team that has no roster yet. */
 	readonly revision: number;
 	readonly contents: TeamRosterContents | null;
-	/** People whose removal from the Team is on record. An edit can't add them. */
+	/** People whose removal from the Team is on record. An edit can't add them or take them off. */
 	readonly removedIdentityIds: readonly string[];
 	/** The Spaces whose audience names the Team. */
 	readonly scopeIds: readonly string[];
@@ -235,6 +235,23 @@ export async function readTeamRoster(
 	};
 }
 
+/**
+ * The new roster, with everyone on the stored one whose removal is on record. They get nothing
+ * from the Team. Their place on the roster is the only record that the Team knew them, and it
+ * keeps refusing their devices that nobody reviewed.
+ */
+function withRemovedMembers(
+	contents: TeamRosterContents,
+	{ team, refusals }: TeamReading,
+): TeamRosterContents {
+	const removed = new Set(refusals.removedIdentityIds);
+	const kept = (team?.memberIdentityIds ?? []).filter((identityId) => removed.has(identityId));
+	return sortedContents({
+		...contents,
+		memberIdentityIds: [...new Set([...contents.memberIdentityIds, ...kept])],
+	});
+}
+
 function addedMemberRefusal(
 	{ team, refusals, evidence }: TeamReading,
 	contents: TeamRosterContents,
@@ -253,13 +270,14 @@ function addedMemberRefusal(
 
 /** A new or changed choice has to name the device as it is now. An unchanged one is kept. */
 async function changedChoiceRefusal(
-	{ team, evidence, coordinatorId }: TeamReading,
+	{ team, refusals, evidence, coordinatorId }: TeamReading,
 	contents: TeamRosterContents,
 	hasKey: KeyCheck,
 ): Promise<TeamRosterRefusal | null> {
 	const text = (choice: Choice) => JSON.stringify(choiceFields(choice));
 	const kept = new Set(team?.deviceChoices.map(text));
 	const enrolled = new Map(evidence.enrollments.map((row) => [row.deviceId, row]));
+	const removed = new Set(refusals.removedIdentityIds);
 	for (const choice of contents.deviceChoices) {
 		if (kept.has(text(choice))) continue;
 		const { deviceId, keyFingerprint, ownershipBindingId } = choice;
@@ -269,6 +287,9 @@ async function changedChoiceRefusal(
 		if (row.keyFingerprint !== keyFingerprint || row.ownershipBindingId !== ownershipBindingId)
 			return incomplete("device_changed", deviceId);
 		if (!(await hasKey(row))) return incomplete("device_key_unverified", deviceId);
+		// A review can't bring back a device of someone who was removed.
+		if (choice.decision === "included" && row.identityId !== null && removed.has(row.identityId))
+			return refuse("member_removed", { subjectId: row.identityId });
 	}
 	return null;
 }
@@ -355,9 +376,11 @@ export async function planTeamRoster(
 	const invalid = editRefusal(input);
 	if (invalid) return invalid;
 	const { groupId, teamId, revision } = input;
-	const contents = sortedContents(input.contents);
 	const reading = await readTeam(backend, { groupId, teamId }, options);
 	if ("kind" in reading) return reading;
+	const contents = withRemovedMembers(input.contents, reading);
+	if (contents.memberIdentityIds.length > AUDIENCE_LIMITS.people)
+		return refuse("audience_too_large");
 	const hasKey = keyCheck();
 	const refusal = await rosterRefusal(reading, { ...input, contents }, hasKey);
 	if (refusal) return refusal;

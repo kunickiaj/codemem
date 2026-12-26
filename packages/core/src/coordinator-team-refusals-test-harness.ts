@@ -137,7 +137,6 @@ function registerReviews(run: Run) {
 				"reviewed_allowlist",
 			);
 			await removePerson(db, scope.groupId, teamId, identityId);
-			await db.query("DELETE FROM coordinator_team_members WHERE team_id = ?", teamId);
 			const entries = [team(teamId), member.entry, candidate.entry];
 			expect(await preview(editor, entries)).toMatchObject({ gains: [], unchanged: [] });
 		}));
@@ -155,14 +154,20 @@ function registerReviews(run: Run) {
 			});
 		}));
 
-	it("refuses no device of a person who was never in the Team", () =>
+	it.each([
+		["", false],
+		[", even with a removal on record", true],
+	])("refuses no device of a person who was never on the roster%s", (_name, removed) =>
 		run(async (editor) => {
+			const { db, scope } = editor;
 			const { teamId } = await seedTeam(editor, "reviewed_allowlist");
 			const outsider = await editor.device("outsider");
+			if (removed) await removePerson(db, scope.groupId, teamId, outsider.identityId);
 			expect(await preview(editor, [team(teamId), outsider.entry])).toMatchObject({
 				gains: [outsider.deviceId],
 			});
-		}));
+		}),
+	);
 }
 
 function registerUnsure(run: Run) {

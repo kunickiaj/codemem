@@ -17,6 +17,8 @@ works as it did before migration `0067`.
 | Enroll a device, turn it on or change its key, turn an inactive Space active, or unarchive the group | Allowed | Refused if it restores access | Refused if it restores access |
 | Turn a device off, make a Space inactive, or archive the group | Allowed | Allowed | Allowed |
 
+- In an adopted group, removing a Team member also ends memberships. See
+  [Remove a person from a Team](#remove-a-person-from-a-team).
 - Some changes add no membership but can make a stored one count again. They are refused
   only when they would do that. "Restores access" means:
   - for a device: it has an active membership in one of the group's Spaces, and it isn't
@@ -160,15 +162,21 @@ A preview and a commit return `scopes`, with `scope_id`, `gains`, `loses`, `unch
 - The edit leaves the memberships of a Space that isn't active alone, and lists the Space in
   `archived_scope_ids`. They give no access, and the Space can't become active while one of them
   is still active.
-- An edit can't add a person whose removal from the Team is on record. It answers
-  `409 member_removed`. Taking a person off the roster ends what the Team gave them and records
-  no removal.
+- An edit can't add a person whose removal from the Team is on record, and can't newly include one
+  of their devices. It answers `409 member_removed`. Taking a person off the roster ends what the
+  Team gave them and records no removal.
+- **A removed person who is on the roster stays there.** An edit that leaves them out keeps them,
+  and its answer lists them. The Team gives them nothing. With `reviewed_allowlist`, their place
+  on the roster is what keeps refusing their unreviewed devices. The refusal ends when the Team
+  changes to `person_all_devices`, or in a Space that no longer names the Team. The preview shows
+  each device that gains access. Neither change stores a denial or brings back a revoked
+  membership.
 - The commit works the plan out again and writes only what the admin reviewed, as an audience
   edit does. After another edit of the same Space, it is refused unless it would still change
   exactly what the preview said. A Team edit doesn't change an audience's revision.
 - `admin_devices_upgraded` applies to the group's first added device, whichever kind of edit
   adds it.
-- A roster can hold 500 people and 500 device choices. One edit can change 500 Spaces, which can
+- A roster can hold 500 people, removed ones included, and 500 device choices. One edit can change 500 Spaces, which can
   name 50 Teams between them, and 2,000 memberships. The group can have 500 enrolled devices. A
   larger edit answers `413 audience_too_large`, with the number of `spaces` and `changes` when
   they are known.
@@ -179,6 +187,49 @@ A preview and a commit return `scopes`, with `scope_id`, `gains`, `loses`, `unch
 `coordinator-team-roster-plan.ts` works out an edit, `coordinator-team-roster-commit.ts` writes
 it, and `coordinator-team-roster-route.ts` serves both. `coordinator-access-edit-route.ts` holds
 the checks that both kinds of route share.
+
+## Remove a person from a Team
+
+`POST /v1/admin/team-member-removals` records that a person was removed from a Team. In an open
+or frozen group it writes only that record. In an adopted group, the same transaction or D1
+batch also ends the person's memberships in every active Space that names the Team.
+
+- A device belongs to the person when its enrollment or its ownership record says so.
+- A device keeps its membership when another entry of the Space admits it: its own entry, its
+  person's, or another Team's. No Team that the Space names may refuse it. A Team with
+  `reviewed_allowlist` refuses the unreviewed devices of the people on its roster. A removal of
+  someone who was never on it ends nothing that another entry gives.
+- **An unreviewed device of a removed person loses its access for good**, also when it has its own
+  entry. An edit has usually ended it before. It can still be active when the device had no
+  ownership record at the last edit and became this person's device afterwards.
+- **Access that depends on evidence that is out of date ends for good.** The key, the ownership
+  record or the Team's choice that an entry needs may have changed. An edit stops then, but a
+  removal is never refused, so the entry doesn't count. A membership that ends is never made
+  active again for that device ID, even after the entry is repaired.
+- `POST /v1/admin/team-member-removals/preview` with the same body returns what the removal would
+  end and writes nothing. An admin can repair an entry it lists, or review a device, before
+  recording the removal. Afterwards it is too late.
+  **An admin device on 0.52 doesn't show this preview.**
+- The preview and the answer have the same `access` object. An open or frozen group's answer
+  doesn't have it, and its preview answers `409 group_not_adopted`.
+
+| Field | Meaning |
+|---|---|
+| `ended` | How many memberships end |
+| `lost_access` | Why a device loses its access although another entry names it: `scope_id`, `device_id`, `entry_kind`, `entry_id`, `problem` and `permanent`, which is always `true`. The `problem` says what is out of date about the entry. `device_not_reviewed` names the Team that hasn't reviewed the device |
+| `truncated` | `true` when there are more than the 1,000 reasons listed |
+
+- Repeating the request ends whatever has become active since. Its answer covers everything that
+  this removal has ended.
+- The number of Spaces and memberships has no limit. The roster and the audiences stay as they
+  are, and so do memberships in a Space that isn't active.
+- An audience or roster edit that was previewed before the removal is refused with
+  `409 audience_plan_changed`.
+- When the tables from migration `0067` don't match their definitions, the coordinator can't tell
+  whether the group is adopted. It records the removal, ends nothing and answers
+  `503 scope_membership_authority_unavailable`. Repeat the request after repairing the tables.
+
+`coordinator-team-member-removal-access.ts` holds these rules.
 
 ## Source
 

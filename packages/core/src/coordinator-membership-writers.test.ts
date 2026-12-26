@@ -80,6 +80,30 @@ it("lists every statement that can take a Team out of a Space", () => {
 	expect(matches(on(ended, String.raw`(DELETE\s+FROM|REPLACE\s+INTO)`))).toEqual({});
 });
 
+/**
+ * A Team that takes reviewed devices only starts to refuse a device when the device gets a person
+ * on its roster. No edit runs then, so a removal of that person has to expect the membership.
+ */
+it("lists every statement that gives an enrolled device a person", () => {
+	const owns = /\b(INSERT\s+INTO)\s+(?:main\.)?coordinator_device_ownership_bindings\b/gi;
+	const labels =
+		/\b(UPDATE)\s+(?:main\.)?enrolled_devices\s+SET\s(?:(?!\bWHERE\b)[^`;])*?\bidentity_id\s*=/gi;
+	expect(matches(owns)).toEqual({
+		"core/src/coordinator-device-claim-binding-reuse.ts": ["INSERT INTO"],
+		"core/src/coordinator-device-claim-binding-sql.ts": ["INSERT INTO", "INSERT INTO"],
+		"core/src/coordinator-device-rebind-commit.ts": ["INSERT INTO"],
+		"core/src/coordinator-owner-enrollment-commit.ts": ["INSERT INTO"],
+	});
+	expect(matches(labels)).toEqual({
+		"core/src/better-sqlite-coordinator-store.ts": ["UPDATE", "UPDATE", "UPDATE"],
+		"core/src/coordinator-device-claim-binding-reuse.ts": ["UPDATE"],
+		"core/src/coordinator-device-claim-binding-sql.ts": ["UPDATE"],
+		"core/src/coordinator-device-rebind-commit.ts": ["UPDATE"],
+		"core/src/coordinator-legacy-device-ownership.ts": ["UPDATE", "UPDATE"],
+		"core/src/d1-coordinator-store.ts": ["UPDATE", "UPDATE", "UPDATE", "UPDATE"],
+	});
+});
+
 it("leaves the managed transfer route off in every production coordinator", () => {
 	expect(matches(/\b(managedTransfers)\s*:\s*\{/g)).toEqual({});
 });

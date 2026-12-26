@@ -5,6 +5,7 @@ import {
 	bindTeam,
 	choose,
 	identity,
+	removePerson,
 	setMembership,
 	snapshot,
 	team,
@@ -213,6 +214,92 @@ function registerRecords(run: Run) {
 		}));
 }
 
+const rosterRows = async ({ db, teamId }: RosterEditor) =>
+	(
+		(await db.query(
+			"SELECT identity_id AS id FROM coordinator_team_members WHERE team_id = ? ORDER BY id",
+			teamId,
+		)) as { id: string }[]
+	).map(({ id }) => id);
+
+/** Someone who was removed from a Team that takes reviewed devices only, with an unreviewed device. */
+async function seedRemoved(editor: RosterEditor) {
+	const { db, scope, a, b, teamId, edit } = editor;
+	const deviceMode = "reviewed_allowlist" as const;
+	const unreviewed = await editor.device("unreviewed", { identityId: a.identityId });
+	await storeEntry(editor, unreviewed.entry);
+	const both = roster([a, b], { deviceMode, deviceChoices: [choice(a), choice(b)] });
+	expect(await edit(both)).toMatchObject({ spaces: [{ gains: [b.deviceId] }] });
+	await removePerson(db, scope.groupId, teamId, a.identityId);
+	return { unreviewed, deviceMode };
+}
+
+function registerRemovedPeople(run: Run) {
+	it("keeps a removed person on the roster, and their unreviewed device out, through any edit", () =>
+		run(async (editor) => {
+			const { a, b, edit } = editor;
+			const { unreviewed, deviceMode } = await seedRemoved(editor);
+			const edits = [
+				roster([b], { deviceMode, deviceChoices: [choice(b)] }),
+				roster([], { deviceMode }),
+				roster([a], { deviceMode, deviceChoices: [choice(unreviewed, "excluded")] }),
+				roster([], { deviceMode }),
+			];
+			for (const contents of edits) {
+				const result = await edit(contents);
+				expect(result).toMatchObject({ kind: "committed", spaces: [{ gains: [] }] });
+				expect(result).toHaveProperty(
+					"contents.memberIdentityIds",
+					expect.arrayContaining([a.identityId]),
+				);
+				expect(await rosterRows(editor)).toContain(a.identityId);
+			}
+			expect(await rosterRows(editor)).toEqual([a.identityId]);
+		}));
+
+	it("lets their unreviewed device use its own entry once the Team no longer asks for a review", () =>
+		run(async (editor) => {
+			const { edit } = editor;
+			const { unreviewed, deviceMode } = await seedRemoved(editor);
+			const { deviceId } = unreviewed;
+			expect(await edit(roster([]))).toMatchObject({ spaces: [{ gains: [deviceId] }] });
+			// The roster still has the person, so the refusal comes back with the mode.
+			expect(await edit(roster([], { deviceMode }))).toMatchObject({
+				spaces: [{ loses: [deviceId] }],
+			});
+		}));
+
+	it("stores no denial for their unreviewed device when a Space stops naming the Team", () =>
+		run(async (editor) => {
+			const { backend } = editor;
+			const { unreviewed } = await seedRemoved(editor);
+			const request = await reviewed(editor, [unreviewed.entry]);
+			expect(await commitSpaceAudience(backend, request)).toMatchObject({
+				kind: "committed",
+				gains: [unreviewed.deviceId],
+				deniedForGood: [],
+			});
+		}));
+
+	it("lets nobody review a removed person's device, and keeps an earlier review", () =>
+		run(async (editor) => {
+			const { a, edit } = editor;
+			const { unreviewed, deviceMode } = await seedRemoved(editor);
+			const withChoices = (...deviceChoices: ReturnType<typeof choice>[]) =>
+				roster([], { deviceMode, deviceChoices });
+			const before = await snapshot(editor.db);
+			expect(await edit(withChoices(choice(unreviewed)))).toEqual({
+				kind: "refused",
+				reason: "member_removed",
+				subjectId: a.identityId,
+			});
+			expect(await snapshot(editor.db)).toEqual(before);
+			expect(await edit(withChoices(choice(a), choice(unreviewed, "excluded")))).toMatchObject({
+				kind: "committed",
+			});
+		}));
+}
+
 /** Makes `change` land after a commit has read its evidence and before it writes. */
 function racing(editor: RosterEditor, change: () => Promise<unknown>) {
 	const { db, backend } = editor;
@@ -372,6 +459,7 @@ export function registerTeamRosterCommitTests(
 		registerFullRoster(run);
 		registerRecords(run);
 	});
+	describe("removed people", () => registerRemovedPeople(run));
 	describe("races", () => {
 		registerRaces(run);
 		registerLaterReviews(run);

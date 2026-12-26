@@ -17,6 +17,7 @@ import {
 	EVIDENCE_TABLES,
 	withAudienceDatabase,
 } from "./coordinator-space-audience-sqlite-test-fixture.js";
+import { removalOperations } from "./coordinator-team-member-removal-access-test-harness.js";
 import {
 	type RosterEditor,
 	registerTeamRosterCommitTests,
@@ -116,6 +117,7 @@ const steps = gen.array(
 			"block",
 			"off",
 			"revoke",
+			"removePerson",
 		),
 		space: gen.int({ min: 0, max: 1 }),
 		target: device,
@@ -155,6 +157,7 @@ class Model {
 	readonly blocked = new Set<number>();
 	readonly off = new Set<number>();
 	readonly deniedByTeam = new Set<number>();
+	readonly removed = new Set<number>();
 	roster = {
 		people: [] as number[],
 		excluded: [] as number[],
@@ -178,19 +181,34 @@ class Model {
 		return this.deniedByTeam.has(index) || excluded.includes(index) || unreviewed;
 	}
 
+	allows(space: ModelSpace, index: number) {
+		const owner = ownerOf(index);
+		const byTeam =
+			space.namesTeam && this.roster.people.includes(owner) && !this.removed.has(owner);
+		return (
+			(byTeam || space.devices.includes(index) || space.people.includes(owner)) &&
+			!(space.namesTeam && this.refusedByTeam(index)) &&
+			!space.denied.has(index) &&
+			!this.blocked.has(index)
+		);
+	}
+
 	settle(space: ModelSpace) {
 		for (let index = 0; index < DEVICES; index++) {
-			const owner = ownerOf(index);
-			const byTeam = space.namesTeam && this.roster.people.includes(owner);
-			const allowed =
-				(byTeam || space.devices.includes(index) || space.people.includes(owner)) &&
-				!(space.namesTeam && this.refusedByTeam(index)) &&
-				!space.denied.has(index) &&
-				!this.blocked.has(index);
+			const allowed = this.allows(space, index);
 			const status = space.status.get(index);
 			if (status === "active" && !allowed) space.status.set(index, "revoked");
 			if (!status && allowed && !this.off.has(index)) space.status.set(index, "active");
 		}
+	}
+
+	/** Ends what the removed person's devices had through the Team, and adds nothing. */
+	remove(person: number) {
+		this.removed.add(person);
+		for (const space of this.spaces.filter(({ namesTeam }) => namesTeam))
+			for (const [index, status] of space.status)
+				if (ownerOf(index) === person && status === "active" && !this.allows(space, index))
+					space.status.set(index, "revoked");
 	}
 }
 
@@ -203,11 +221,16 @@ interface World {
 
 async function applyEdit({ editor, model, devices, spaces }: World, step: Step) {
 	const { teamId, backend } = editor;
-	const people = [...new Set(step.people)];
+	const isTeam = step.kind === "team";
+	// The roster can't take back a person who was removed from the Team.
+	const people = [...new Set(step.people)].filter((index) => !isTeam || !model.removed.has(index));
 	const pick = (indexes: number[]) => devices.filter((_device, index) => indexes.includes(index));
-	if (step.kind === "team") {
+	if (isTeam) {
 		const { excluded, reviewedOnly } = step;
-		const included = step.devices.filter((index) => !excluded.includes(index));
+		// Nobody can review a device of a removed person any more. An older review counts.
+		const reviewable = (index: number) =>
+			!model.removed.has(ownerOf(index)) || model.roster.included.includes(index);
+		const included = step.devices.filter((index) => !excluded.includes(index) && reviewable(index));
 		const result = await editor.edit(
 			roster(
 				people.map((index) => ({ identityId: PEOPLE[index] as string })),
@@ -221,7 +244,9 @@ async function applyEdit({ editor, model, devices, spaces }: World, step: Step) 
 			),
 		);
 		expect(result).toMatchObject({ kind: "committed" });
-		model.roster = { people, excluded, included, reviewedOnly };
+		// The edit leaves removed people out, and the roster keeps them.
+		const kept = model.roster.people.filter((index) => model.removed.has(index));
+		model.roster = { people: [...people, ...kept], excluded, included, reviewedOnly };
 		for (const space of model.spaces.filter(({ namesTeam }) => namesTeam)) model.settle(space);
 		return;
 	}
@@ -258,6 +283,14 @@ async function applyEvent({ editor: { db, teamId }, model, devices, spaces }: Wo
 	} else if (step.kind === "block" && !model.blocked.has(target)) {
 		await revoke(db, item, "device_id");
 		model.blocked.add(target);
+	} else if (step.kind === "removePerson") {
+		const person = ownerOf(target);
+		await removalOperations(db).recordTeamMemberRemoval({
+			groupId: context.scope.groupId,
+			teamId,
+			identityId: PEOPLE[person] as string,
+		});
+		model.remove(person);
 	} else if (step.kind === "revoke" && space.status.has(target)) {
 		await db.query(
 			`UPDATE coordinator_scope_memberships SET status = 'revoked'

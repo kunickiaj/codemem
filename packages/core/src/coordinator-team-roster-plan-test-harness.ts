@@ -334,6 +334,20 @@ function registerRosterRefusals(run: Run) {
 		}));
 }
 
+function registerRemovedOnRoster(run: Run) {
+	it("counts a removed person who stays on the roster towards its size", () =>
+		run(async (context) => {
+			const { db, scope, a, teamId } = context;
+			const others = Array.from({ length: AUDIENCE_LIMITS.people }, (_item, index) => ({
+				identityId: `other-${index}`,
+			}));
+			// Large enough to reach the check of the people themselves.
+			expect(await plan(context, roster(others))).toMatchObject({ problem: "identity_unknown" });
+			await removePerson(db, scope.groupId, teamId, a.identityId);
+			expect(await plan(context, roster(others))).toEqual(refused("audience_too_large"));
+		}));
+}
+
 function registerChoiceRefusals(run: Run) {
 	it("makes a new choice name the device as it is now, and keeps an unchanged one", () =>
 		run(async (context) => {
@@ -696,6 +710,7 @@ export function registerTeamRosterPlanTests(
 	});
 	describe("refusals", () => {
 		registerRosterRefusals(run);
+		registerRemovedOnRoster(run);
 		registerChoiceRefusals(run);
 		registerBrokenSpaces(run);
 		registerInvalidEdits(run);

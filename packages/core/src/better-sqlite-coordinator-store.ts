@@ -1575,7 +1575,9 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		this.deviceRevocations = new DeviceRevocationOperations(ledgerBackend, options.authClock);
 		this.deviceRemovals = new DeviceRemovalOperations(ledgerBackend, options.authClock);
 		this.sourceAttachments = new SourceAttachmentOperations(ledgerBackend, { checkTemp: true });
-		this.teamMemberRemovals = new TeamMemberRemovalOperations(ledgerBackend, options.authClock);
+		this.teamMemberRemovals = new TeamMemberRemovalOperations(ledgerBackend, options.authClock, {
+			checkTemp: true,
+		});
 		this.teamGroupBindings = new TeamGroupBindingOperations(ledgerBackend, options.authClock);
 		this.inviteRevocations = new InviteRevocationOperations(ledgerBackend, options.authClock);
 		const rawAuthBackend = rawSqliteAuthBackend(this.db);
@@ -2526,6 +2528,10 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 
 	async recordTeamMemberRemoval(input: CoordinatorRecordTeamMemberRemovalInput) {
 		return this.teamMemberRemovals.recordTeamMemberRemoval(input);
+	}
+
+	async previewTeamMemberRemoval(input: CoordinatorRecordTeamMemberRemovalInput) {
+		return this.teamMemberRemovals.previewTeamMemberRemoval(input);
 	}
 
 	async listTeamMemberRemovals(input: CoordinatorListTeamMemberRemovalsInput) {

@@ -3078,6 +3078,10 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		return this.teamMemberRemovals.recordTeamMemberRemoval(input);
 	}
 
+	async previewTeamMemberRemoval(input: CoordinatorRecordTeamMemberRemovalInput) {
+		return this.teamMemberRemovals.previewTeamMemberRemoval(input);
+	}
+
 	async listTeamMemberRemovals(input: CoordinatorListTeamMemberRemovalsInput) {
 		return this.teamMemberRemovals.listTeamMemberRemovals(input);
 	}
