@@ -10,6 +10,7 @@ import * as p from "@clack/prompts";
 import {
 	assertCoordinatorUrlAccepted,
 	coordinatorJoinPairedPreview,
+	countUnappliedChanges,
 	DeviceIdentityError,
 	describeCoordinatorUrlRefusal,
 	ensureDeviceIdentity,
@@ -35,6 +36,7 @@ import {
 	runSyncPass,
 	schema,
 	syncPassPreflight,
+	type UnappliedChangeCount,
 } from "@codemem/core";
 import { Command, Option } from "commander";
 import { desc, eq } from "drizzle-orm";
@@ -460,6 +462,25 @@ function printDoctorVerdict(report: {
 	}
 }
 
+/** What sync is holding back: pairings nobody accepted, and changes that weren't applied. */
+function readDoctorWaiting(db: MemoryStore["db"], config: ReturnType<typeof readCliConfig>) {
+	return {
+		awaiting: pairingsAwaitingAcceptance(db, {
+			config: readCoordinatorSyncConfig(config),
+			keysDir: process.env.CODEMEM_KEYS_DIR?.trim() || undefined,
+		}),
+		unapplied: countUnappliedChanges(db),
+	};
+}
+
+function printUnappliedChanges({ count, more }: UnappliedChangeCount) {
+	if (count === 0 && !more) return;
+	let changes = count === 1 ? "1 change" : `${count} changes`;
+	if (more) changes = count === 0 ? "Some changes" : `At least ${changes}`;
+	const verb = count === 1 && !more ? "wasn't" : "weren't";
+	console.log(`- ${changes} from paired devices ${verb} applied on this device.`);
+}
+
 function printAwaitingPairings(awaiting: Array<{ peer_device_id: string; name: string | null }>) {
 	for (const peer of awaiting) {
 		console.log(
@@ -539,10 +560,7 @@ doctorCmd.action(
 			issues.push(...transportIssues);
 			if (!config.sync_enabled) issues.push("sync is disabled");
 			const coordinator = checkCoordinatorTransport(config, issues);
-			const awaiting = pairingsAwaitingAcceptance(store.db, {
-				config: readCoordinatorSyncConfig(config),
-				keysDir: process.env.CODEMEM_KEYS_DIR?.trim() || undefined,
-			});
+			const waiting = readDoctorWaiting(store.db, config);
 			const hiddenMemories = hiddenMemoryReport(store);
 
 			const peerDetails = await checkDoctorPeers(peers, issues);
@@ -563,7 +581,8 @@ doctorCmd.action(
 						daemon_error: daemonState?.last_error ?? null,
 						peers: peerDetails,
 						coordinator_transport: coordinator.transport,
-						pairings_awaiting_acceptance: awaiting.map((peer) => peer.peer_device_id),
+						pairings_awaiting_acceptance: waiting.awaiting.map((peer) => peer.peer_device_id),
+						unapplied_changes: waiting.unapplied,
 						hidden_memories: hiddenMemories.hidden,
 						unclear_memories: hiddenMemories.unclear,
 						issues: [...new Set(issues)],
@@ -599,7 +618,8 @@ doctorCmd.action(
 				}
 			}
 
-			printAwaitingPairings(awaiting);
+			printAwaitingPairings(waiting.awaiting);
+			printUnappliedChanges(waiting.unapplied);
 			printHiddenMemories(hiddenMemories);
 			printDoctorVerdict({ transportIssues, coordinator, issues });
 		} catch (error) {

@@ -28,6 +28,7 @@ import {
 } from "./sync-replication.js";
 import { recordSyncTransferReceipts } from "./sync-transfer-activity.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
+import { noteRefusedBatch, recordingUnapplied } from "./unapplied-changes.js";
 import { queueVectorBackfillForIncrementalSync } from "./vector-migration.js";
 
 /*
@@ -214,7 +215,8 @@ export function withAcceptedPairing<T>(db: Database, pairing: AcceptedPairing, w
 		if (!pairingStillHolds(db, pairing)) throw new PairingChangedError();
 		return work();
 	});
-	return pairing.access === "write" ? run.immediate() : run();
+	// A refusal inside is recorded once this transaction has ended.
+	return recordingUnapplied(db, () => (pairing.access === "write" ? run.immediate() : run()));
 }
 
 /** Sync without a coordinator still runs for this store: no coordinator, and never managed. */
@@ -494,6 +496,37 @@ export function applyCoordinatorFreeOps(
 }
 
 function applyInboundBatch(
+	db: Database,
+	ops: ReplicationOp[],
+	context: ApplyContext & { peerFingerprint: string },
+): CoordinatorFreeApplyResult {
+	return recordingUnapplied(db, () => {
+		const outcome = applyInboundTransaction(db, ops, context);
+		noteAmbiguousBatch(db, ops, outcome.rejections, context);
+		return outcome;
+	});
+}
+
+/** A batch refused because a change had two possible targets is recorded once, as a whole. */
+function noteAmbiguousBatch(
+	db: Database,
+	ops: ReplicationOp[],
+	rejections: CoordinatorFreeRejection[],
+	{ peerDeviceId, snapshotId }: ApplyContext,
+): void {
+	const ambiguous = new Set(
+		rejections.filter(({ reason }) => reason === "ambiguous_target").map(({ op_id }) => op_id),
+	);
+	const path = snapshotId == null ? "paired" : "paired_snapshot";
+	noteRefusedBatch(
+		db,
+		{ peerDeviceId, stream: DEFAULT_SYNC_SCOPE_ID, path },
+		ops.filter((op) => ambiguous.has(op.op_id)),
+		snapshotId == null ? null : String(snapshotId),
+	);
+}
+
+function applyInboundTransaction(
 	db: Database,
 	ops: ReplicationOp[],
 	context: ApplyContext & { peerFingerprint: string },

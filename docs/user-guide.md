@@ -1611,6 +1611,9 @@ After a coordinator removes this device from sharing, sync no longer contacts th
 - `codemem sync attempts` shows recent sync attempt history per peer.
 - `codemem sync doctor` shows detailed sync configuration and reachability diagnostics.
   It also counts the stored memories that this device doesn't show, by Space, with the reason.
+  It says how many changes from paired devices weren't applied on this device, for example because
+  this device stores two copies of the same memory. That count starts when you upgrade, and a
+  change stays counted even if a later one succeeds.
 - `codemem sync duplicates` lists the memories this device stores more than once in one scope,
   with the row ID of each copy. Sync sends, serves and applies none of their copies. Remove all
   but one copy, and sync uses the one that is left again.

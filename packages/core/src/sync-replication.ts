@@ -148,6 +148,7 @@ import type {
 	SyncDirtyLocalState,
 	SyncMemorySnapshotItem,
 } from "./types.js";
+import { noteUnappliedOp, recordingUnapplied, type UnappliedReason } from "./unapplied-changes.js";
 
 export { syncVisibilityAllowed } from "./sync-visibility.js";
 
@@ -4730,6 +4731,10 @@ export interface ApplyReplicationOpsOptions extends LocalCreationContext {
 	activitySource?: SyncTransferObservationSource;
 	activityOptions?: { preserveError?: boolean };
 	inboundScopeValidation?: InboundScopeValidationOptions | null;
+	/** The Space the request was for, kept with a change that could not be applied. */
+	unappliedStream?: string | null;
+	/** The pairing the pull started under, kept with such a change. */
+	unappliedPairing?: string | null;
 	/** A permitted snapshot must refuse a locally routed move before recording the op. */
 	requiredInboundWriteScope?: string;
 	keysDir?: string;
@@ -6228,9 +6233,15 @@ function skipOwnRetiredOrAppliedOp(
 	if (skipOwnOrRetiredMemoryOp(db, op, localDeviceId)) return true;
 	// Not recorded as applied, so a re-pull after the withdrawal ends applies it.
 	if (opInWithdrawnScope(db, op)) return true;
-	if (move?.action === "none" && move.copyId === null && !move.discardCopyIds?.length) return true;
+	if (move?.action === "none" && move.copyId === null && !move.discardCopyIds?.length) {
+		if (move.unclear) noteUnapplied(db, op, options, "unclear_move");
+		return true;
+	}
 	// Not recorded either: which copy the op would change is unclear until repaired.
-	if (!move && opTargetsAmbiguousCopies(db, op, localDeviceId, options, editedCopyId)) return true;
+	if (!move && opTargetsAmbiguousCopies(db, op, localDeviceId, options, editedCopyId)) {
+		noteUnapplied(db, op, options, "two_copies");
+		return true;
+	}
 	// The move planner already compared author evidence across the authorized
 	// pair. The ordinary single-scope check is keyed to the op's writer.
 	if (!move && opCreatesContent(op) && newerTombstoneSuppresses(db, op)) return true;
@@ -6244,6 +6255,21 @@ function skipOwnRetiredOrAppliedOp(
 	if (!applied && op.op_type === "delete")
 		recordAuthorizedTombstone(db, op, { options, move, editedCopyId, localDeviceId });
 	return applied;
+}
+
+function noteUnapplied(
+	db: Database,
+	op: ReplicationOp,
+	options: ApplyReplicationOpsOptions,
+	reason: UnappliedReason,
+): void {
+	const source = {
+		peerDeviceId: inboundSender(options),
+		admittedPairing: options.unappliedPairing,
+		stream: options.unappliedStream ?? options.legacySourceInbound?.scopeId ?? "",
+		path: options.activitySource === "inbound" ? ("push" as const) : ("pull" as const),
+	};
+	noteUnappliedOp(db, source, op, reason);
 }
 
 function projectMoveOpPlan(
@@ -6876,7 +6902,9 @@ export function applyReplicationOps(
 	// Authorization answers hold for one apply. A caller can pass the same options again later.
 	if (validation) unwritableScopeAnswers.delete(validation);
 	try {
-		return applyReplicationOpsOnce(db, ops, localDeviceId, scanner, options);
+		return recordingUnapplied(db, () =>
+			applyReplicationOpsOnce(db, ops, localDeviceId, scanner, options),
+		);
 	} finally {
 		if (validation) unwritableScopeAnswers.delete(validation);
 	}

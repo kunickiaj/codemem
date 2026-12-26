@@ -37,7 +37,7 @@ import {
 	recordScopeReassignment,
 	setSyncResetState,
 } from "./sync-replication.js";
-import { initTestSchema, insertTestPeer } from "./test-utils.js";
+import { failUnappliedRecording, initTestSchema, insertTestPeer } from "./test-utils.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 
 type Db = InstanceType<typeof Database>;
@@ -865,6 +865,15 @@ describe("a copy that an earlier version brought back", () => {
 	});
 });
 
+function breakRecord(db: Db): void {
+	failUnappliedRecording(db);
+	vi.spyOn(console, "warn").mockImplementation(() => {});
+}
+
+/** Each record as its kind, reason and Space. */
+const recordedRefusals = (db: Db) =>
+	db.prepare("SELECT kind || ' ' || reason || ' ' || stream FROM unapplied_changes").pluck().all();
+
 const STORES = [
 	["replaces the Space's copies", applyBootstrapSnapshot],
 	["merges into them", mergeBootstrapSnapshot],
@@ -977,9 +986,11 @@ describe.each(STORES)("a snapshot that %s", (_how, store) => {
 	});
 
 	it.each([
-		["another member's", () => member],
-		["the creator's", () => ({ id: CREATOR, db: creator.db })],
-	])("is refused whole when it is %s and replaces several copies", async (_whose, sender) => {
+		["another member's", () => member, false],
+		["the creator's", () => ({ id: CREATOR, db: creator.db }), false],
+		["another member's", () => member, true],
+	])("is refused whole when it is %s (record broken: %#)", async (_whose, sender, broken) => {
+		if (broken) breakRecord(oldOnly.db);
 		await returned();
 		repeatRow(oldOnly.db, key);
 		storePlacementId(oldOnly.db, 1, null);
@@ -990,6 +1001,8 @@ describe.each(STORES)("a snapshot that %s", (_how, store) => {
 		expect(snapshot(oldOnly, OLD, { from: sender(), store })).toBe("copy_placement_unclear");
 
 		expect(stored(oldOnly.db)).toEqual(before);
+		const records = broken ? [] : [`snapshot unclear_placement ${OLD}`];
+		expect(recordedRefusals(oldOnly.db)).toEqual(records);
 	});
 
 	it("still replaces several copies when none has a placement", () => {

@@ -33,7 +33,7 @@ import { SecretScanner } from "../../core/src/secret-scanner.js";
 import { fetchAllSnapshotPages } from "../../core/src/sync-bootstrap.js";
 import { syncDirectPeerPush, syncScopedPeerPull } from "../../core/src/sync-pass.js";
 import { ensureSyncTransferActivitySchema } from "../../core/src/sync-transfer-activity.js";
-import { insertTestSession } from "../../core/src/test-utils.js";
+import { failUnappliedRecording, insertTestSession } from "../../core/src/test-utils.js";
 import type { ReplicationOp } from "../../core/src/types.js";
 import { createSyncApp } from "./sync-app.js";
 import {
@@ -1078,3 +1078,104 @@ it("does not activate for v1 or fall back to a snapshot on an opted-in empty cur
 	expect(await pull(f, SCOPE, { requestExecutor })).toMatchObject({ paused: true });
 	expect(requestExecutor).not.toHaveBeenCalled();
 });
+
+/** Two stored copies of a memory in one Space, so a change to it has no clear target. */
+function storeTwice(db: Db, key: string, author: string) {
+	const session = insertTestSession(db);
+	for (const rev of [0, 0])
+		db.prepare(`INSERT INTO memory_items(session_id,kind,title,body_text,created_at,updated_at,
+			scope_id,import_key,origin_device_id,visibility,rev)
+			VALUES (?,'discovery','Old title','Old body',?,?,?,?,?,'shared',?)`).run(
+			session,
+			time,
+			time,
+			SCOPE,
+			key,
+			author,
+			rev,
+		);
+}
+
+const unapplied = (db: Db) =>
+	db.prepare("SELECT path, stream, reason FROM unapplied_changes").all();
+
+it.each([false, true])(
+	"records a change that a selected pull leaves unapplied, after its transaction (record broken: %s)",
+	async (broken) => {
+		const f = await fixture();
+		const key = addOp(f, "pulled-twice");
+		storeTwice(f.client, key, f.localDeviceId);
+		if (broken) breakRecord(f.client);
+
+		const result = await pull(f, SCOPE, { legacySourceOpsScopeIds: selected });
+
+		expect(result).toMatchObject({ ok: true, opsIn: 0 });
+		expect(getReplicationCursor(f.client, f.localDeviceId, SCOPE)[0]).not.toBe(cursor);
+		expect(titles(f.client, key)).toEqual(["Old title", "Old title"]);
+		expect(unapplied(f.client)).toEqual(
+			broken ? [] : [{ path: "pull", stream: SCOPE, reason: "two_copies" }],
+		);
+	},
+);
+
+it.each([
+	["a selected", true, false],
+	["a selected", true, true],
+	["an ordinary", false, false],
+	["an ordinary", false, true],
+])(
+	"records a change that %s POST leaves unapplied (record broken: %#)",
+	async (_kind, posts, broken) => {
+		const f = await fixture({ posts });
+		const key = postOp(f, "posted-twice");
+		storeTwice(f.store.db, key, f.peerDeviceId);
+		if (broken) breakRecord(f.store.db);
+
+		const response = await signedPost(f, {
+			ops: [outboundOp(f, "posted-twice")],
+			scope_id: SCOPE,
+			...(posts ? { [generationField]: 0 } : {}),
+			sync_capability: LOCAL_SYNC_CAPABILITY,
+		});
+
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({ applied: 0, skipped: 1 });
+		expect(titles(f.store.db, key)).toEqual(["Old title", "Old title"]);
+		expect(unapplied(f.store.db)).toEqual(
+			broken ? [] : [{ path: "push", stream: SCOPE, reason: "two_copies" }],
+		);
+	},
+);
+
+it.each([
+	["a selected", true],
+	["an ordinary", false],
+])("keeps a change that %s POST skips with the pairing it arrived under", async (_kind, posts) => {
+	const f = await fixture({ posts });
+	const key = postOp(f, "posted-twice");
+	storeTwice(f.store.db, key, f.peerDeviceId);
+	f.store.db.prepare("UPDATE sync_peers SET pairing_instance_id = 'first-pairing'").run();
+	// The device is unpaired and paired again while the request is being authenticated.
+	f.store.db.exec(`CREATE TEMP TRIGGER pair_again AFTER INSERT ON sync_nonces
+		BEGIN UPDATE sync_peers SET pairing_instance_id = 'second-pairing'; END`);
+
+	const response = await signedPost(f, {
+		ops: [outboundOp(f, "posted-twice")],
+		scope_id: SCOPE,
+		...(posts ? { [generationField]: 0 } : {}),
+		sync_capability: LOCAL_SYNC_CAPABILITY,
+	});
+
+	expect(response.status).toBe(200);
+	expect(
+		f.store.db.prepare("SELECT pairing_instance FROM unapplied_changes").pluck().all(),
+	).toEqual(["first-pairing"]);
+});
+
+function breakRecord(db: Db): void {
+	failUnappliedRecording(db);
+	vi.spyOn(console, "warn").mockImplementation(() => {});
+}
+
+const titles = (db: Db, key: string) =>
+	db.prepare("SELECT title FROM memory_items WHERE import_key = ?").pluck().all(key);

@@ -39,6 +39,8 @@ export type MoveOutcome =
 			scopeId: string;
 			copy?: HeldMoveVersion;
 			discardCopyIds?: number[];
+			/** Set on a "none" that leaves a newer change out because its copy is unclear. */
+			unclear?: true;
 	  };
 
 export function compareMoveClock(incoming: MoveClock, held: MoveClock): number {
@@ -68,13 +70,22 @@ function retainedDeleteOutcome(
 
 	const scopeId = incoming.scopeId;
 	const ambiguous = repeatsScope(inPair) || (storedCount > 1 && verifiedOrigin !== incoming.origin);
-	if (ambiguous) return { action: "none", scopeId };
+	if (ambiguous) return noCopyOutcome(scopeId, !arrivalIsStale && newerThanAll(incoming, live));
 	if (!deletesStored) return keepSurvivingCopy(facts, inPair);
 	return {
 		action: "none",
 		scopeId,
 		discardCopyIds: live.map(({ id }) => id),
 	};
+}
+
+/** An older change has no effect whichever copy it was for, so only a newer one is unclear. */
+function newerThanAll(incoming: MoveVersion, copies: readonly HeldMoveVersion[]): boolean {
+	return copies.every((copy) => compareMoveClock(incoming.clock, copy.clock) > 0);
+}
+
+function noCopyOutcome(scopeId: string, unclear: boolean): MoveOutcome {
+	return unclear ? { action: "none", scopeId, unclear } : { action: "none", scopeId };
 }
 
 function liveCopies(copies: readonly HeldMoveVersion[]) {
@@ -111,8 +122,8 @@ function multiCopyDeleteOutcome(
 		live.every((copy) => copy.origin === verifiedOrigin) &&
 		live.some((copy) => copy.scopeId === pair.source) &&
 		live.some((copy) => copy.scopeId === pair.boundary);
-	if (!sameMemory || live.some((copy) => compareMoveClock(incoming.clock, copy.clock) <= 0))
-		return { action: "none", scopeId };
+	const newer = newerThanAll(incoming, live);
+	if (!sameMemory || !newer) return noCopyOutcome(scopeId, !sameMemory && newer);
 	const copy = facts.authorizeDelete ? live.find((row) => row.scopeId === scopeId) : undefined;
 	return {
 		action: "apply",
@@ -202,11 +213,12 @@ function planContentArrival(facts: MoveFacts): MoveOutcome {
 			matchedOutcome(facts, copies);
 		if (outcome) return outcome;
 	}
-	const [copy, second] = copies.filter((row) => row.scopeId === scopeId && row.shared);
+	const inScope = copies.filter((row) => row.scopeId === scopeId && row.shared);
+	const [copy, second] = inScope;
 	if (second)
 		return incoming.state === "live"
 			? { action: "ordinary", reason: "ambiguous" }
-			: { action: "none", scopeId };
+			: noCopyOutcome(scopeId, newerThanAll(incoming, inScope));
 	return copy ? outcomeForCopy(facts, copy, scopeId) : independentOutcome(facts);
 }
 

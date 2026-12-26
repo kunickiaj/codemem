@@ -47,6 +47,7 @@ export interface MoveArrivalPlan {
 	restoreLive?: boolean;
 	heldDeleteClock?: MoveClock;
 	discardCopyIds?: number[];
+	unclear?: true;
 }
 
 export function projectMovePairs(db: Database) {
@@ -168,6 +169,7 @@ function storedOutcome(item: MoveArrival, outcome: MoveOutcome): MoveArrivalPlan
 		restoreLive: item.state === "live" && !!outcome.copy && outcome.copy.state !== "live",
 		heldDeleteClock: outcome.copy?.state === "deleted" ? outcome.copy.clock : undefined,
 		discardCopyIds: outcome.discardCopyIds,
+		...(outcome.unclear ? { unclear: outcome.unclear } : {}),
 	};
 }
 

@@ -1,0 +1,684 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import Database from "better-sqlite3";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { applyCoordinatorFreeOps, applyCoordinatorFreeSnapshot } from "./coordinator-free-lane.js";
+import { storePlacementId } from "./memory-placement.js";
+import { type MoveFacts, planProjectMove } from "./project-move-arrival-plan.js";
+import { applyBootstrapSnapshot } from "./sync-bootstrap.js";
+import { applyReplicationOps } from "./sync-replication.js";
+import {
+	failUnappliedRecording,
+	initTestSchema,
+	insertTestPeer,
+	insertTestSession,
+} from "./test-utils.js";
+import type { ReplicationOp } from "./types.js";
+import { noteRefusedBatch, noteUnappliedOp, recordingUnapplied } from "./unapplied-changes.js";
+import { countUnappliedChanges } from "./unapplied-changes-status.js";
+
+const NOW = "2026-11-27T12:00:00.000Z";
+const KEY = "key:duplicated";
+const PEER = "peer-a";
+
+type Db = InstanceType<typeof Database>;
+let db: Db;
+const opened: Db[] = [];
+
+function device(): Db {
+	const next = new Database(":memory:");
+	initTestSchema(next);
+	insertTestPeer(next, PEER);
+	next.prepare("UPDATE sync_peers SET pairing_instance_id = 'pairing-1'").run();
+	opened.push(next);
+	return next;
+}
+
+beforeEach(() => {
+	db = device();
+});
+
+afterEach(() => {
+	vi.restoreAllMocks();
+	for (const each of opened.splice(0)) each.close();
+});
+
+function copy(target: Db, key = KEY, scope = "scope-a", rev = 1): number {
+	return Number(
+		target
+			.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at,
+				updated_at, visibility, origin_device_id, active, metadata_json, import_key, scope_id, rev)
+				VALUES (?, 'discovery', 'Title', ?, ?, ?, 'shared', ?, 1, ?, ?, ?, ?)`)
+			.run(
+				insertTestSession(target),
+				`Revision ${rev}`,
+				NOW,
+				NOW,
+				PEER,
+				JSON.stringify({ clock_device_id: PEER }),
+				key,
+				scope,
+				rev,
+			).lastInsertRowid,
+	);
+}
+
+function twoCopies(target = db, key = KEY, scope = "scope-a"): number[] {
+	return [copy(target, key, scope, 1), copy(target, key, scope, 2)];
+}
+
+function change(opId: string, overrides: Partial<ReplicationOp> = {}): ReplicationOp {
+	return {
+		op_id: opId,
+		entity_type: "memory_item",
+		entity_id: KEY,
+		op_type: "upsert",
+		payload_json: JSON.stringify({
+			kind: "discovery",
+			title: "Secret title",
+			body_text: "Secret body",
+			visibility: "shared",
+			scope_id: "scope-a",
+			project: "secret-project",
+		}),
+		clock_rev: 3,
+		clock_updated_at: "2026-11-27T12:03:00Z",
+		clock_device_id: PEER,
+		device_id: PEER,
+		created_at: NOW,
+		scope_id: "scope-a",
+		...overrides,
+	};
+}
+
+const deletion = (opId: string) => change(opId, { op_type: "delete", payload_json: null });
+
+function pull(ops: ReplicationOp[], target = db) {
+	return applyReplicationOps(target, ops, "local", undefined, { activityPeerDeviceId: PEER });
+}
+
+interface Row {
+	peer_device_id: string;
+	pairing_instance: string;
+	stream: string;
+	change_token: string;
+	key_token: string | null;
+	writer_token: string | null;
+	kind: string;
+	reason: string;
+	path: string;
+	version: number | null;
+	changed_at: string | null;
+	copy_ids: string;
+	dismissed_at: string | null;
+}
+
+const rows = (target = db) =>
+	target.prepare("SELECT * FROM unapplied_changes ORDER BY id").all() as Row[];
+const state = (target: Db) => ({
+	memories: target
+		.prepare(`SELECT id, import_key, rev, body_text, active, deleted_at IS NULL AS live
+			FROM memory_items ORDER BY id`)
+		.all(),
+	ops: target.prepare("SELECT op_id FROM replication_ops ORDER BY op_id").pluck().all(),
+	cursors: target.prepare("SELECT * FROM replication_cursors_v2").all(),
+});
+
+describe("an incremental change to a memory this device stores twice", () => {
+	it("is recorded without any of its text", () => {
+		const ids = twoCopies();
+
+		pull([change("content-op")]);
+
+		expect(rows()).toMatchObject([
+			{
+				peer_device_id: PEER,
+				pairing_instance: "pairing-1",
+				stream: "",
+				kind: "content",
+				reason: "two_copies",
+				path: "pull",
+				version: 3,
+				changed_at: "2026-11-27T12:03:00.000Z",
+				copy_ids: JSON.stringify(ids),
+			},
+		]);
+		const stored = JSON.stringify(rows());
+		for (const text of [KEY, "content-op", "Secret", "secret-project"])
+			expect(stored).not.toContain(text);
+	});
+
+	it("records a deletion, the way it arrived and the Space of the request", () => {
+		twoCopies();
+
+		applyReplicationOps(db, [deletion("delete-op")], "local", undefined, {
+			activityPeerDeviceId: PEER,
+			activitySource: "inbound",
+			unappliedStream: "scope-a",
+		});
+
+		expect(rows()).toMatchObject([{ kind: "deletion", path: "push", stream: "scope-a" }]);
+	});
+
+	it("keeps one row for a change that arrives again", () => {
+		twoCopies();
+
+		pull([change("content-op")]);
+		pull([change("content-op")]);
+
+		expect(rows()).toHaveLength(1);
+	});
+
+	it.each([
+		[
+			"a change that was applied before",
+			() =>
+				db.exec(`INSERT INTO replication_ops(op_id,
+			entity_type, entity_id, op_type, clock_rev, clock_updated_at, clock_device_id, device_id,
+			created_at) VALUES ('content-op', 'memory_item', '${KEY}', 'upsert', 3, '${NOW}', '${PEER}',
+			'${PEER}', '${NOW}')`),
+			{},
+		],
+		["an apply on this device, with no sender", () => {}, { activityPeerDeviceId: undefined }],
+	])("records nothing for %s", (_case, arrange, options) => {
+		twoCopies();
+		arrange();
+
+		applyReplicationOps(db, [change("content-op")], "local", undefined, {
+			activityPeerDeviceId: PEER,
+			...options,
+		});
+
+		expect(rows()).toEqual([]);
+	});
+
+	it("keeps the warning after an unrelated change and after the copy is gone", () => {
+		const [first] = twoCopies();
+		pull([deletion("delete-op")]);
+
+		pull([change("other-op", { entity_id: "key:other" })]);
+		db.prepare("DELETE FROM memory_items WHERE id = ?").run(first);
+		pull([change("later-op", { clock_rev: 4 })]);
+
+		expect(countUnappliedChanges(db)).toEqual({ count: 1, more: false });
+	});
+
+	it("keeps the warning after access ends and returns, and after a snapshot without the memory", () => {
+		grantScope("scope-a");
+		twoCopies();
+		pull([deletion("delete-op")]);
+
+		db.prepare("UPDATE scope_memberships SET status = 'revoked'").run();
+		pull([change("while-revoked", { clock_rev: 4 })]);
+		db.prepare("UPDATE scope_memberships SET status = 'active'").run();
+		const reset = { generation: 2, snapshot_id: "next", baseline_cursor: null };
+		const replaced = applyBootstrapSnapshot(db, PEER, [], {
+			...reset,
+			scope_id: "scope-a",
+			retained_floor_cursor: null,
+			reset_required: true,
+			reason: "generation_mismatch",
+		});
+
+		expect(replaced.ok).toBe(true);
+		expect(countUnappliedChanges(db).count).toBeGreaterThanOrEqual(1);
+		expect(rows().map(({ kind }) => kind)).toContain("deletion");
+	});
+
+	it("leaves sync as it is when the record can't be written", () => {
+		const failing = device();
+		twoCopies();
+		twoCopies(failing);
+		failUnappliedRecording(failing);
+		vi.spyOn(console, "warn").mockImplementation(() => {});
+		const ops = [change("content-op"), change("other-op", { entity_id: "key:other" })];
+
+		const results = [pull(ops), pull(ops, failing)];
+
+		expect(results[1]).toEqual(results[0]);
+		expect(state(failing)).toEqual(state(db));
+		expect(rows()).toHaveLength(1);
+		expect(rows(failing)).toEqual([]);
+		expect(failing.inTransaction).toBe(false);
+	});
+});
+
+const from = (peerDeviceId: string) => ({ peerDeviceId, stream: "", path: "pull" as const });
+
+function grantScope(scope: string): void {
+	db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type,
+		membership_epoch, status, created_at, updated_at)
+		VALUES (?, ?, 'team', 'coordinator', 1, 'active', ?, ?)`).run(scope, scope, NOW, NOW);
+	db.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status,
+		membership_epoch, updated_at) VALUES (?, ?, 'member', 'active', 1, ?)`).run(scope, PEER, NOW);
+}
+
+describe("work wrapped in a transaction of its caller", () => {
+	const note = () => noteUnappliedOp(db, from(PEER), change("content-op"), "two_copies");
+
+	it("keeps noting after a call inside it has returned", () => {
+		recordingUnapplied(db, () => {
+			recordingUnapplied(db, note);
+			noteUnappliedOp(db, from(PEER), change("later-op"), "two_copies");
+		});
+
+		expect(rows()).toHaveLength(2);
+	});
+
+	it("is recorded after the transaction commits", () => {
+		let during = -1;
+
+		recordingUnapplied(db, () =>
+			db.transaction(() => {
+				recordingUnapplied(db, note);
+				during = rows().length;
+			})(),
+		);
+
+		expect(during).toBe(0);
+		expect(rows()).toHaveLength(1);
+	});
+
+	it("is not recorded when the transaction rolls back", () => {
+		expect(() =>
+			recordingUnapplied(db, () =>
+				db.transaction(() => {
+					recordingUnapplied(db, note);
+					throw new Error("retried");
+				})(),
+			),
+		).toThrow("retried");
+
+		expect(rows()).toEqual([]);
+	});
+
+	it("is dropped rather than written inside a transaction that did not wrap itself", () => {
+		db.transaction(() => recordingUnapplied(db, note))();
+
+		expect(rows()).toEqual([]);
+	});
+});
+
+const LANE_KEY = "paired-memory";
+
+/** The op a paired peer sends for a memory it created. */
+function laneOp(entityId: string, opId: string, overrides: Partial<ReplicationOp> = {}) {
+	return change(opId, {
+		entity_id: entityId,
+		scope_id: "local-default",
+		// The full body a paired device sends; the path refuses a partial one.
+		payload_json: JSON.stringify({
+			kind: "discovery",
+			title: entityId,
+			subtitle: null,
+			body_text: "Peer body",
+			narrative: null,
+			facts: null,
+			concepts: null,
+			files_read: null,
+			files_modified: null,
+			tags_text: "",
+			active: 1,
+			deleted_at: null,
+			visibility: "shared",
+			confidence: 0.5,
+			actor_display_name: null,
+			origin_source: null,
+			trust_state: null,
+			workspace_id: null,
+			workspace_kind: null,
+			actor_id: null,
+			metadata_json: {},
+			created_at: NOW,
+			updated_at: NOW,
+			project: "lane",
+			scope_id: "local-default",
+			origin_device_id: PEER,
+		}),
+		clock_updated_at: NOW,
+		...overrides,
+	});
+}
+
+const lane = { localDeviceId: "local", peerDeviceId: PEER, peerFingerprint: "SHA256:fixture" };
+
+function snapshotItem({ entity_id, op_type, payload_json, clock_rev }: ReplicationOp) {
+	return {
+		entity_id,
+		op_type,
+		payload_json,
+		clock_rev,
+		clock_updated_at: NOW,
+		clock_device_id: PEER,
+	};
+}
+
+describe("a batch from a paired device that names a memory with two copies", () => {
+	const batch = () => [laneOp("neighbour", "first-op"), laneOp(LANE_KEY, "second-op")];
+
+	it("is refused as before and recorded once, however often it is sent", () => {
+		const ids = twoCopies(db, LANE_KEY, "local-default");
+		const before = state(db);
+
+		const refused = applyCoordinatorFreeOps(db, batch(), lane);
+		applyCoordinatorFreeOps(db, batch(), lane);
+
+		expect(refused.rejections).toEqual([{ op_id: "second-op", reason: "ambiguous_target" }]);
+		expect(state(db)).toEqual(before);
+		expect(rows()).toMatchObject([
+			{
+				kind: "batch",
+				reason: "two_copies",
+				path: "paired",
+				stream: "local-default",
+				key_token: null,
+				copy_ids: JSON.stringify(ids),
+			},
+		]);
+	});
+
+	it("records a snapshot page the same way", () => {
+		twoCopies(db, LANE_KEY, "local-default");
+
+		const refused = applyCoordinatorFreeSnapshot(db, batch().map(snapshotItem), {
+			...lane,
+			snapshotId: "snapshot-1",
+		});
+
+		expect(refused.rejections).toMatchObject([{ reason: "ambiguous_target" }]);
+		expect(rows()).toMatchObject([{ kind: "batch", path: "paired_snapshot" }]);
+	});
+
+	it("answers the same when the record can't be written", () => {
+		const failing = device();
+		twoCopies(db, LANE_KEY, "local-default");
+		twoCopies(failing, LANE_KEY, "local-default");
+		failUnappliedRecording(failing);
+		vi.spyOn(console, "warn").mockImplementation(() => {});
+
+		const results = [
+			applyCoordinatorFreeOps(db, batch(), lane),
+			applyCoordinatorFreeOps(failing, batch(), lane),
+		];
+
+		expect(results[1]).toEqual(results[0]);
+		expect(state(failing)).toEqual(state(db));
+	});
+});
+
+describe("the limits of the record", () => {
+	const marks = () =>
+		db
+			.prepare("SELECT peer_device_id, since IS NOT NULL AS marked FROM unapplied_change_marks")
+			.all();
+	const flood = (from: number, count: number) =>
+		pull(Array.from({ length: count }, (_, index) => change(`flood-${from + index}`)));
+
+	it("stops listing at 1,000 changes a peer, across pairings, and marks that once", () => {
+		twoCopies();
+		flood(0, 600);
+		db.prepare("UPDATE sync_peers SET pairing_instance_id = 'pairing-2'").run();
+
+		flood(600, 401);
+		const marked = db.prepare("SELECT since FROM unapplied_change_marks WHERE since IS NOT NULL");
+		const since = marked.pluck().all();
+		flood(1_001, 5);
+
+		expect(countUnappliedChanges(db)).toEqual({ count: 1_000, more: true });
+		expect(marked.pluck().all()).toEqual(since);
+		expect(marks()).toEqual([
+			{ peer_device_id: "", marked: 0 },
+			{ peer_device_id: PEER, marked: 1 },
+		]);
+	});
+
+	it("notes at most 1,000 changes in one pass, whoever sent them, and marks the rest", () => {
+		recordingUnapplied(db, () => {
+			for (const peer of [PEER, "peer-b"])
+				for (let index = 0; index < 600; index += 1)
+					noteUnappliedOp(db, from(peer), change(`${peer}-${index}`), "two_copies");
+		});
+
+		expect(countUnappliedChanges(db)).toEqual({ count: 1_000, more: true });
+	});
+
+	it("stops listing at 10,000 changes for the whole store", () => {
+		db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10000)
+			INSERT INTO unapplied_changes(peer_device_id, pairing_instance, stream, change_token, kind,
+				reason, path, copy_ids, first_seen_at, last_seen_at)
+			SELECT 'old-' || (i % 20), '', '', i, 'content', 'two_copies', 'pull', '[]', '', '' FROM n`);
+		twoCopies();
+
+		pull([change("content-op")]);
+
+		expect(countUnappliedChanges(db)).toEqual({ count: 10_000, more: true });
+	});
+
+	it("applies the same when marking that more changes aren't listed fails", () => {
+		const failing = device();
+		twoCopies();
+		twoCopies(failing);
+		failUnappliedRecording(failing);
+		vi.spyOn(console, "warn").mockImplementation(() => {});
+		const ops = Array.from({ length: 1_002 }, (_, index) => change(`flood-${index}`));
+
+		expect(pull(ops, failing)).toEqual(pull(ops));
+
+		expect(state(failing)).toEqual(state(db));
+		expect(countUnappliedChanges(failing)).toEqual({ count: 0, more: false });
+	});
+
+	it("uses the mark for the whole store when no more peers can have one", () => {
+		twoCopies();
+		db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10000)
+			INSERT INTO unapplied_change_marks(peer_device_id, since)
+			SELECT 'old-' || i, NULL FROM n`);
+
+		flood(0, 1_001);
+
+		expect(
+			db
+				.prepare("SELECT peer_device_id FROM unapplied_change_marks WHERE since IS NOT NULL")
+				.pluck()
+				.all(),
+		).toEqual([""]);
+	});
+
+	it("uses a different stand-in for the same text as a change, a memory and a writer", () => {
+		const same = change("same", { entity_id: "same", clock_device_id: "same" });
+
+		recordingUnapplied(db, () => noteUnappliedOp(db, from(PEER), same, "two_copies"));
+
+		const [row] = rows();
+		expect(new Set([row?.change_token, row?.key_token, row?.writer_token]).size).toBe(3);
+	});
+
+	it.each([
+		["text that is no time", "soon", 3, null, 3],
+		["a time too far off to write in 24 characters", "+275000-01-01T00:00:00Z", -1, null, null],
+	])("leaves out %s", (_case, time, rev, changedAt, version) => {
+		const odd = change("odd-op", { clock_updated_at: time, clock_rev: rev });
+
+		recordingUnapplied(db, () => noteUnappliedOp(db, from(PEER), odd, "two_copies"));
+
+		expect(rows()).toMatchObject([{ changed_at: changedAt, version }]);
+	});
+
+	it.each([
+		["holds terminal control characters", "\u001b[2J\u0007"],
+		["already looks like a digest", "a".repeat(64)],
+		["is very long", "x".repeat(100_000)],
+	])("stores a fixed-size stand-in for a change ID that %s", (_case, opId) => {
+		twoCopies();
+
+		pull([change(opId)]);
+
+		const [row] = rows();
+		expect(row?.change_token).toMatch(/^[0-9a-f]{64}$/);
+		expect(row?.change_token).not.toBe(opId);
+		expect(new Set([row?.change_token, row?.key_token, row?.writer_token]).size).toBe(3);
+	});
+});
+
+describe("notes past the limit of one pass", () => {
+	const item = (index: number) => change(`op-${index}`, { clock_rev: index });
+	const skip = (index: number) => noteUnappliedOp(db, from(PEER), item(index), "two_copies");
+	const refuse = (index: number) => noteRefusedBatch(db, from(PEER), [item(index)], null);
+
+	/** Notes 1,001 changes and then fails, as work that sync tries again does. */
+	const failAfter = (noteOne: (index: number) => void) => () =>
+		recordingUnapplied(db, () => {
+			for (let index = 0; index <= 1_000; index += 1) noteOne(index);
+			throw new Error("fixture");
+		});
+
+	it("are forgotten with the rest when the work fails", () => {
+		expect(failAfter(skip)).toThrow("fixture");
+
+		expect(countUnappliedChanges(db)).toEqual({ count: 0, more: false });
+	});
+
+	it("are kept for refusals, which are final", () => {
+		expect(failAfter(refuse)).toThrow("fixture");
+
+		expect(countUnappliedChanges(db)).toEqual({ count: 1_000, more: true });
+	});
+});
+
+describe("a refused unit", () => {
+	it("is kept apart as a batch, a snapshot page and each later snapshot", () => {
+		twoCopies(db, LANE_KEY, "local-default");
+		const batch = [laneOp(LANE_KEY, "first-op")];
+
+		applyCoordinatorFreeOps(db, batch, lane);
+		for (const snapshotId of ["snapshot-1", "snapshot-2", "snapshot-2"])
+			applyCoordinatorFreeSnapshot(db, batch.map(snapshotItem), { ...lane, snapshotId });
+
+		expect(rows().map(({ path }) => path)).toEqual([
+			"paired",
+			"paired_snapshot",
+			"paired_snapshot",
+		]);
+	});
+
+	it("looks up the copies of at most 20 of its memories", () => {
+		const keys = Array.from({ length: 25 }, (_, index) => `key:${index}`);
+		const ids = keys.map((key) => copy(db, key));
+		const items = [...keys].reverse().map((key) => change(key, { entity_id: key }));
+
+		recordingUnapplied(db, () => noteRefusedBatch(db, from(PEER), items, null));
+
+		expect(rows()).toMatchObject([{ copy_ids: JSON.stringify(ids.slice(5)) }]);
+	});
+
+	it("names only the copies of the memory that made a snapshot be refused", () => {
+		grantScope("scope-a");
+		const ids = twoCopies();
+		copy(db, "key:neighbour");
+		storePlacementId(db, ids[0] as number, "0123456789abcdef0123456789abcdef");
+		const items = ["key:neighbour", KEY].map((key) =>
+			snapshotItem(change(key, { entity_id: key })),
+		);
+
+		const result = applyBootstrapSnapshot(db, PEER, items, {
+			generation: 2,
+			snapshot_id: "next",
+			baseline_cursor: null,
+			scope_id: "scope-a",
+			retained_floor_cursor: null,
+			reset_required: true,
+			reason: "generation_mismatch",
+		});
+
+		expect(result.error).toBe("copy_placement_unclear");
+		expect(rows()).toMatchObject([{ kind: "snapshot", copy_ids: JSON.stringify(ids) }]);
+	});
+});
+
+describe("the planner says a change was left out as unclear", () => {
+	const clock = (rev: number) => [rev, NOW, "creator"] as const;
+	const held = (id: number, rev: number) =>
+		({
+			id,
+			scopeId: "source",
+			origin: "creator",
+			shared: true,
+			state: "live",
+			clock: clock(rev),
+		}) as const;
+	const plan = (state: "deleted" | "inactive" | "live", rev: number) =>
+		planProjectMove({
+			incoming: {
+				scopeId: "source",
+				origin: "creator",
+				shared: true,
+				state,
+				kind: "upsert",
+				clock: clock(rev),
+			},
+			held: [held(1, 2), held(2, 4)],
+			pairs: [{ source: "source", boundary: "boundary", canUseBoundary: true }],
+		} satisfies MoveFacts);
+
+	it.each(["deleted", "inactive"] as const)(
+		"only for a %s change that is newer than every copy",
+		(state) => {
+			expect(plan(state, 5)).toEqual({ action: "none", scopeId: "source", unclear: true });
+			expect(plan(state, 3)).toEqual({ action: "none", scopeId: "source" });
+		},
+	);
+
+	it("also when a recorded deletion covers the copies", () => {
+		const covered = (state: "deleted" | "live", rev: number) =>
+			planProjectMove({
+				incoming: {
+					scopeId: "source",
+					origin: "creator",
+					shared: true,
+					state,
+					kind: "upsert",
+					clock: clock(rev),
+				},
+				held: [held(1, 2), held(2, 4)],
+				pairs: [{ source: "source", boundary: "boundary", canUseBoundary: true }],
+				durableDeletion: { clock: clock(6), scopes: ["source", "boundary"] },
+			} satisfies MoveFacts);
+
+		expect(covered("deleted", 7)).toMatchObject({ action: "none", unclear: true });
+		// Older than a copy, or older than the deletion: it would have had no effect either way.
+		expect(covered("deleted", 3)).toEqual({ action: "none", scopeId: "source" });
+		expect(covered("live", 5)).toEqual({ action: "none", scopeId: "source" });
+	});
+
+	it("not for a change that can still be applied the ordinary way", () => {
+		expect(plan("live", 5)).toEqual({ action: "ordinary", reason: "ambiguous" });
+	});
+});
+
+it("is read only by status output", () => {
+	const packages = join(dirname(fileURLToPath(import.meta.url)), "../..");
+	const sources = readdirSync(packages, { withFileTypes: true }).flatMap((entry) =>
+		entry.isDirectory()
+			? readdirSync(join(packages, entry.name), { recursive: true, encoding: "utf8" })
+					.filter((file) => /^src\/.*\.tsx?$/.test(file) && !/test|fixtures/.test(file))
+					.map((file) => join(packages, entry.name, file))
+			: [],
+	);
+	const using = (pattern: RegExp) =>
+		sources
+			.filter((file) => pattern.test(readFileSync(file, "utf8")))
+			.map((file) => relative(packages, file))
+			.sort();
+
+	expect(using(/unapplied-changes-status\.js/)).toEqual(["core/src/index.ts"]);
+	expect(using(/countUnappliedChanges/)).toEqual([
+		"cli/src/commands/sync.ts",
+		"core/src/index.ts",
+		"core/src/unapplied-changes-status.ts",
+	]);
+	expect(using(/FROM unapplied_change/)).toEqual([
+		"core/src/unapplied-changes-status.ts",
+		"core/src/unapplied-changes.ts",
+	]);
+});

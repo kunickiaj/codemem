@@ -111,6 +111,7 @@ import {
 import { recordSyncTransferFailure } from "./sync-transfer-failure.js";
 import { TransferPausedError } from "./transfer-paused.js";
 import type { ReplicationOp, SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
+import { recordingUnapplied } from "./unapplied-changes.js";
 import { queueVectorBackfillForIncrementalSync } from "./vector-migration.js";
 import { bestEffortMaintainVectorsForSyncFallback } from "./vectors.js";
 
@@ -1974,24 +1975,23 @@ function applyOptedScopedOps(
 	},
 ): SyncScopeResult {
 	const { scope, peerDeviceId, keysDir, pinnedFingerprint, deviceId } = options;
-	const { ack, applied } = db
-		.transaction(() => {
-			requireOptedScopedOpsAccess(db, options);
-			const applied = applyReplicationOps(db, ops, deviceId, options.scanner, {
-				...scopedInboundOptions(peerDeviceId, keysDir, pinnedFingerprint),
-				legacySourceInbound: {
-					...window,
-					scopeId: scope.scope_id,
-					originalOps: ops,
-				},
-			});
-			if (applied.errors.length || applied.rejected) throw new Error("scoped ops apply incomplete");
-			queueVectorBackfillForIncrementalSync(db, applied.vectorWork);
-			const ack = writeScopedIncrementalCursor(db, options, lastApplied, payload.next_cursor);
-			options.completeSelectedPull?.();
-			return { applied, ack };
-		})
-		.immediate();
+	const apply = db.transaction(() => {
+		requireOptedScopedOpsAccess(db, options);
+		const applied = applyReplicationOps(db, ops, deviceId, options.scanner, {
+			...scopedInboundOptions(peerDeviceId, keysDir, pinnedFingerprint),
+			legacySourceInbound: {
+				...window,
+				scopeId: scope.scope_id,
+				originalOps: ops,
+			},
+		});
+		if (applied.errors.length || applied.rejected) throw new Error("scoped ops apply incomplete");
+		queueVectorBackfillForIncrementalSync(db, applied.vectorWork);
+		const ack = writeScopedIncrementalCursor(db, options, lastApplied, payload.next_cursor);
+		options.completeSelectedPull?.();
+		return { applied, ack };
+	});
+	const { ack, applied } = recordingUnapplied(db, () => apply.immediate());
 	rememberScopedPullScan(
 		db,
 		options,
@@ -2196,6 +2196,8 @@ function regularScopedInboundOptions(options: ScopedPeerPullOptions) {
 	const scopeIds = legacySourceReadScopeIds(options);
 	return {
 		...scopedInboundOptions(peerDeviceId, keysDir, pinnedFingerprint),
+		unappliedStream: options.scope.scope_id,
+		unappliedPairing: options.pairingInstanceId,
 		// Unrelated reads stay on v1, but applying them can touch a selected old copy.
 		legacySourceInbound: scopeIds?.size ? { scopeIds, scopeId: options.scope.scope_id } : undefined,
 	};
@@ -2741,6 +2743,7 @@ function applyMixedWindow(context: SyncExchangeContext, ops: ReplicationOp[]) {
 			...RECEIVE_WINDOW_OPTIONS,
 			activityPeerDeviceId: context.peerDeviceId,
 			inboundScopeValidation: admitted,
+			unappliedPairing: context.pairingInstanceId,
 			keysDir: context.keysDir,
 			legacySourceInbound: {
 				scopeIds: context.directPost?.scopeIds ?? new Set(),

@@ -240,3 +240,11 @@ export function seedMixedScopeFixture(db: Database, deviceId = "local"): MixedSc
 
 // Re-export for test convenience
 export { MemoryStore } from "./store.js";
+
+/** Makes every write of the record of unapplied changes fail, as a damaged table would. */
+export function failUnappliedRecording(db: Database): void {
+	for (const table of ["unapplied_changes", "unapplied_change_marks"])
+		for (const event of ["INSERT", "UPDATE"])
+			db.exec(`CREATE TRIGGER fail_${table}_${event} BEFORE ${event} ON ${table}
+				BEGIN SELECT RAISE(ABORT, 'fixture'); END`);
+}

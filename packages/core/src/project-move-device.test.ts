@@ -42,6 +42,7 @@ import {
 	loadMemorySnapshotPageForPeer,
 	recordScopeReassignment,
 } from "./sync-replication.js";
+import { failUnappliedRecording } from "./test-utils.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 
 vi.mock("node:fs", async (original) => {
@@ -1080,6 +1081,50 @@ it("applies a boundary op without changing a same-key row in a local-only scope"
 		db().prepare("SELECT scope_id, body_text FROM memory_items WHERE id <> ?").all(id),
 	).toEqual([{ scope_id: boundary, body_text: "incoming" }]);
 });
+
+it.each([
+	["ops", false],
+	["snapshot merge", false],
+	["snapshot", false],
+	["ops", true],
+	["snapshot merge", true],
+	["snapshot", true],
+] as const)(
+	"records a deletion that a move leaves unapplied because two copies could be meant, by %s (record broken: %s)",
+	async (path, broken) => {
+		if (broken) {
+			failUnappliedRecording(db());
+			vi.spyOn(console, "warn").mockImplementation(() => {});
+		}
+		await announce();
+		const key = "received-copy";
+		const items = producerInactiveCopy("deleted", key);
+		for (const rev of [2, 3]) seedMoveLive(key, boundary, rev);
+		const before = liveMoveRows(key);
+
+		if (path === "ops") receiveAuthorDelete(key, boundary, 4);
+		else {
+			const apply = path === "snapshot merge" ? mergeBootstrapSnapshot : applyBootstrapSnapshot;
+			expect(apply(db(), peer, items, matrixReset(boundary)).ok).toBe(true);
+		}
+
+		if (path !== "snapshot") expect(liveMoveRows(key)).toEqual(before);
+		expect(
+			db().prepare("SELECT kind, reason, path, peer_device_id FROM unapplied_changes").all(),
+		).toEqual(
+			broken
+				? []
+				: [
+						{
+							kind: "deletion",
+							reason: "unclear_move",
+							path: path === "ops" ? "pull" : "snapshot",
+							peer_device_id: peer,
+						},
+					],
+		);
+	},
+);
 
 it("does not reconcile two originless copies of the same key", async () => {
 	await announce();

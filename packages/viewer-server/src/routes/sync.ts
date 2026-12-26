@@ -201,6 +201,7 @@ import {
 	reconcileShareOperationAcceptance,
 	recordDeviceCoordinatorHistory,
 	recordHighestObservedDirectSignatureVersion,
+	recordingUnapplied,
 	recordNonce,
 	recordPairingTransportEvidence,
 	recordProjectSpacesWith,
@@ -3186,6 +3187,8 @@ type AuthenticatedSyncPeer = {
 	deviceId: string;
 	authenticatedPeerSigningKey: string;
 	signatureVersion?: 2 | 3;
+	/** The pairing a push arrived under, kept with a change that could not be applied. */
+	pairingInstanceId?: string | null;
 };
 type SyncAuthResult = AuthenticatedSyncPeer | { ok: false; reason: string; deviceId: string };
 
@@ -4688,6 +4691,20 @@ async function finishProtocolPush(
 	return response;
 }
 
+function peerApplyOptions(auth: AuthenticatedSyncPeer, scopeId: string | null) {
+	return {
+		keysDir: syncKeysDir(),
+		peerDeviceId: auth.deviceId,
+		unappliedStream: scopeId,
+		unappliedPairing: auth.pairingInstanceId,
+	};
+}
+
+/** A selected write has its own transaction, which the record of skipped changes waits for. */
+function inSelectedTransaction<T>(db: MemoryStore["db"], write: () => T): T {
+	return recordingUnapplied(db, () => db.transaction(write).immediate());
+}
+
 function writeProtocolPush(
 	c: Context,
 	store: MemoryStore,
@@ -4720,8 +4737,7 @@ function writeProtocolPush(
 		});
 		if (rejected) return rejected;
 		const result = applyPeerReplicationOps(store, filtered.allowed, localDeviceId, {
-			keysDir: syncKeysDir(),
-			peerDeviceId,
+			...peerApplyOptions(auth, scopeId),
 			...(selection
 				? {
 						inboundScopeValidation: {
@@ -4750,7 +4766,7 @@ function writeProtocolPush(
 		});
 	};
 	try {
-		return selection ? store.db.transaction(write).immediate() : write();
+		return selection ? inSelectedTransaction(store.db, write) : write();
 	} catch (error) {
 		if (!(error instanceof TransferPausedError) || !selection) throw error;
 		const named =
@@ -5948,6 +5964,13 @@ function registerSyncChannelRestriction(
 	});
 }
 
+function authorizePush(...[store, request, ...rest]: Parameters<typeof authorizeSyncRequest>) {
+	// Read before authentication, so a pairing made again since can't pass as this request's.
+	const claimedDevice = (request.header("X-Opencode-Device") ?? "").trim();
+	const pairingInstanceId = readPairingInstanceId(store.db, claimedDevice);
+	return { ...authorizeSyncRequest(store, request, ...rest), pairingInstanceId };
+}
+
 /** Sync without a coordinator, which is served only on this authenticated channel. */
 async function serveChannelLane(c: Context, options: SyncChannelReadOptions): Promise<Response> {
 	const store = options.getStore();
@@ -6305,7 +6328,7 @@ export function syncProtocolRoutes(getStore: StoreFactory, opts: SyncProtocolRou
 			return c.json({ error: "payload_too_large" }, 413);
 		}
 
-		const auth = authorizeSyncRequest(store, c.req, raw, binding, refuseVerified);
+		const auth = authorizePush(store, c.req, raw, binding, refuseVerified);
 		if (isSyncAuthStoreBusy(auth)) return syncAuthStoreBusyResponse(c);
 		if (!auth.ok) {
 			logDirectPeerAuthDiagnostic(auth.reason);
