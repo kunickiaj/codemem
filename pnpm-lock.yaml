@@ -169,7 +169,7 @@ catalogs:
       version: 2.5.11
     '@hono/node-server':
       specifier: ^2.1.6
-      version: 2.1.6
+      version: 2.2.0
     '@types/better-sqlite3':
       specifier: ^9.6.0
       version: 9.6.0
@@ -272,7 +272,7 @@ importers:
         version: link:../viewer-server
       '@hono/node-server':
         specifier: 'catalog:'
-        version: 2.1.6(hono@4.13.28)
+        version: 2.2.0(hono@4.13.28)
       commander:
         specifier: ^15.0.0
         version: 15.0.0
@@ -652,7 +652,7 @@ importers:
         version: link:../core
       '@hono/node-server':
         specifier: 'catalog:'
-        version: 2.1.6(hono@4.13.28)
+        version: 2.2.0(hono@4.13.28)
       drizzle-orm:
         specifier: 'catalog:'
         version: 0.45.2(@cloudflare/workers-types@5.20261019.1)(@opentelemetry/api@1.9.0)(@types/better-sqlite3@9.6.0)(better-sqlite3@13.0.3)
@@ -1665,9 +1665,9 @@ packages:
     peerDependencies:
       hono: ^4
 
-  '@hono/node-server@2.1.6':
-    resolution: {integrity: sha512-p/KH9MnfNcsm3sR6x4lNgm5j+QN4Et8srKredl9DZfXiyZ1UQ3aQ2YVpFLbqktYN5JI+DB+VZFKM2PqE5hLKjQ==}
-    engines: {node: '>=20'}
+  '@hono/node-server@2.2.0':
+    resolution: {integrity: sha512-eRiJ2DMgLE5RPSUmU/MApJpXf5TqK3RnGdqXldPExzX/90FdXN4o92r4TDSXowMSEJ6HSNJB6XfBiuiGsqdP4g==}
+    engines: {node: '>=22.12.0'}
     peerDependencies:
       hono: ^4 || ^5.0.0-0
 
@@ -6443,7 +6443,7 @@ snapshots:
       hono: 4.13.28
     optional: true
 
-  '@hono/node-server@2.1.6(hono@4.13.28)':
+  '@hono/node-server@2.2.0(hono@4.13.28)':
     dependencies:
       hono: 4.13.28
 
@@ -6704,7 +6704,7 @@ snapshots:
 
   '@modelcontextprotocol/node@2.1.2(@modelcontextprotocol/server@2.4.0)':
     dependencies:
-      '@hono/node-server': 2.1.6(hono@4.13.28)
+      '@hono/node-server': 2.2.0(hono@4.13.28)
       '@modelcontextprotocol/server': 2.4.0
       hono: 4.13.28
 
