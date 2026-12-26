@@ -1852,7 +1852,7 @@ function DeviceUnapplied({ peer }: { peer: DevicePeerSyncInput | null | undefine
 			{unapplied ? <p>{unapplied.message}</p> : null}
 			{unapplied?.spaces.map((space) => (
 				<p key={`${space.label}:${space.since}`}>
-					{space.label ?? "More than one Space"}: {changeCount(space.open || space.seen)} since{" "}
+					{space.label ?? "More than one Space"}: {changeCount(space.open + space.seen)} since{" "}
 					{formatTimestamp(space.since)}
 				</p>
 			))}

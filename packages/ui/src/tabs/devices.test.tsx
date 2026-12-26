@@ -462,6 +462,24 @@ describe("devices with changes that were not applied", () => {
 			expect(cell?.textContent).toContain("From an earlier pairing");
 		},
 	);
+
+	it("counts a Space's seen changes with its open ones", () => {
+		const peer = {
+			...peerEvidence(),
+			unapplied: {
+				state: "incomplete" as const,
+				label: "Incomplete",
+				message: "1 change from Work laptop was not applied.",
+				spaces: [{ label: "Team notes", open: 1, seen: 1, since: "2026-11-01T10:00:00.000Z" }],
+			},
+		};
+
+		mount(intent(), reconciliation(), { peerSyncMetadata: [peer] });
+
+		expect(document.querySelector(".devices-unapplied")?.textContent).toContain(
+			"Team notes: 2 changes since ",
+		);
+	});
 });
 
 describe("Devices peer state presentation", () => {
