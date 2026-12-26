@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers";
 import { expect, it } from "vitest";
 import {
 	checkLegacyMembershipReplay,
-	checkMembershipFenceDenial,
+	checkGrantsRefusedAndRevokesWork,
 	type FenceFixture,
 	membershipFenceSnapshot,
 } from "../../core/src/coordinator-legacy-membership-fence-test-harness.js";
@@ -58,32 +58,28 @@ it("honors legacy effects before 0062 and refuses a stale grant if the migration
 		code: "scope_membership_managed",
 	});
 	expect(await membershipFenceSnapshot(f, scopeId)).toEqual(before);
-	await checkMembershipFenceDenial(f, req, "scope_membership_managed");
+	await checkGrantsRefusedAndRevokesWork(f, req, "scope_membership_managed");
 
 	// Missing post-migration storage cannot be confused with the original legacy layout.
 	for (const table of MANAGED_TABLES.toReversed()) await f.exec(`DROP TABLE ${table}`);
-	await checkMembershipFenceDenial(f, req, "scope_membership_authority_unavailable");
+	await checkGrantsRefusedAndRevokesWork(f, req, "scope_membership_authority_unavailable");
 });
 
-it("refuses stale ordinary revokes after another transaction commits a marker", async () => {
+it("revokes when another transaction commits a marker first", async () => {
 	const { COORDINATOR_DB: db } = env;
 	const f = fixture(db);
-	for (const revoke of ["newRevoke", "newNoop"] as const) {
-		const scopeId = `fence-race-${revoke}`;
-		const req = await checkLegacyMembershipReplay(f, scopeId);
-		const before = await membershipFenceSnapshot(f, scopeId);
-		const racingStore = interleaveMembershipBatch(db, () => req.mark());
-		await expect(racingStore.revokeScopeMembership(req[revoke])).rejects.toMatchObject({
-			code: "scope_membership_managed",
-		});
-		expect(await membershipFenceSnapshot(f, scopeId)).toEqual(before);
-	}
+	const scopeId = "fence-race-revoke";
+	const req = await checkLegacyMembershipReplay(f, scopeId);
+	const racingStore = interleaveMembershipBatch(db, () => req.mark());
+	expect(await racingStore.revokeScopeMembership(req.newRevoke)).toBe(true);
+	expect(await racingStore.revokeScopeMembership(req.newNoop)).toBe(false);
+	await checkGrantsRefusedAndRevokesWork(f, req, "scope_membership_managed");
 });
 
-it("refuses receipt replay and writes for a conflicting marker while other scopes stay legacy", async () => {
+it("refuses grants and old grant receipts for a conflicting marker while other scopes stay legacy", async () => {
 	const f = fixture(env.COORDINATOR_DB);
 	const req = await checkLegacyMembershipReplay(f, "fence-conflicting");
 	await req.mark("other-coordinator");
-	await checkMembershipFenceDenial(f, req, "scope_membership_authority_unavailable");
+	await checkGrantsRefusedAndRevokesWork(f, req, "scope_membership_authority_unavailable");
 	await checkLegacyMembershipReplay(f, "fence-other-legacy");
 });

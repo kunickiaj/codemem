@@ -627,24 +627,29 @@ async function readLegacyMembershipFence(
 	return { verdict, receipt: row?.effect_id == null ? null : row };
 }
 
+function membershipBatch(db: D1DatabaseLike) {
+	if (!db.batch) {
+		throw new Error("D1 batch support is required for audited scope membership changes.");
+	}
+	return db.batch.bind(db);
+}
+
 async function runLegacyMembershipBatch(
 	db: D1DatabaseLike,
 	scopeId: string,
 	verdict: AuthLinkStatement,
 	statements: D1PreparedStatementLike[],
 ): Promise<void> {
-	if (!db.batch) {
-		throw new Error("D1 batch support is required for audited scope membership changes.");
-	}
+	const batch = membershipBatch(db);
 	const guard = snapshotGuard({
 		sql: `(${verdict.sql}) = 'legacy'`,
 		values: verdict.values,
 	});
 	const prepareGuard = () => db.prepare(guard.sql).bind(...guard.values);
 	try {
-		// Recheck before any write, including a no-op revoke receipt. The final
+		// Recheck before any write. The final
 		// guard also rolls back the batch if one of its writes changed a marker.
-		await db.batch([prepareGuard(), ...statements, prepareGuard()]);
+		await batch([prepareGuard(), ...statements, prepareGuard()]);
 	} catch (error) {
 		const { verdict: current } = await readLegacyMembershipFence(db, scopeId);
 		if (current.sql !== verdict.sql || isSnapshotChanged(error)) {
@@ -4420,11 +4425,9 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		if (!scopeId || !deviceId) throw new Error("scopeId and deviceId are required.");
 		const effectId = normalizeMembershipEffectId(opts.effectId);
 		const requestJson = revokeMembershipEffectRequestJson(opts);
-		const { verdict, receipt: priorReceipt } = await readLegacyMembershipFence(
-			this.db,
-			scopeId,
-			effectId,
-		);
+		// Ending access never depends on the managed marker, so a conflicting or damaged one
+		// can't block it.
+		const priorReceipt = await getMembershipEffectReceipt(this.db, effectId);
 		if (priorReceipt) {
 			assertMatchingMembershipEffectReceipt(priorReceipt, "revoke", requestJson);
 			return priorReceipt.outcome_applied === 1;
@@ -4487,11 +4490,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 			createdAt: now,
 		});
 		try {
-			await runLegacyMembershipBatch(this.db, scopeId, verdict, [
-				updateStatement,
-				receiptStatement,
-				auditStatement,
-			]);
+			await membershipBatch(this.db)([updateStatement, receiptStatement, auditStatement]);
 		} catch (err) {
 			return this.handleMembershipRevokeRace(err, scopeId, deviceId, existing);
 		}

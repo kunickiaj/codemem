@@ -595,6 +595,35 @@ function inLegacyMembershipTransaction<T>(
 		.immediate();
 }
 
+/** Revoke the membership only if it is still the row that was read. */
+function revokeMembershipRowSync(
+	db: DatabaseType,
+	opts: CoordinatorRevokeScopeMembershipInput,
+	input: { existing: CoordinatorScopeMembership; membershipEpoch: number | null; now: string },
+): boolean {
+	const { existing, membershipEpoch, now } = input;
+	const result = db
+		.prepare(`UPDATE coordinator_scope_memberships
+			 SET status = 'revoked',
+				 membership_epoch = CASE WHEN ? IS NULL THEN membership_epoch + 1 ELSE ? END,
+				 manifest_hash = COALESCE(?, manifest_hash),
+				 signed_manifest_json = COALESCE(?, signed_manifest_json),
+				 updated_at = ?
+			 WHERE scope_id = ? AND device_id = ? AND membership_epoch = ? AND status = ?`)
+		.run(
+			membershipEpoch,
+			membershipEpoch,
+			clean(opts.manifestHash),
+			clean(opts.signedManifestJson),
+			now,
+			existing.scope_id,
+			existing.device_id,
+			existing.membership_epoch,
+			existing.status,
+		);
+	return result.changes > 0;
+}
+
 function getMembershipEffectReceiptSync(
 	db: DatabaseType,
 	effectId: string,
@@ -4095,7 +4124,9 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		if (!scopeId || !deviceId) throw new Error("scopeId and deviceId are required.");
 		const effectId = normalizeMembershipEffectId(opts.effectId);
 		const requestJson = revokeMembershipEffectRequestJson(opts);
-		return inLegacyMembershipTransaction(this.db, scopeId, () => {
+		// Ending access never depends on the managed marker, so a conflicting or damaged one
+		// can't block it.
+		const revoke = this.db.transaction(() => {
 			const receipt = getMembershipEffectReceiptSync(this.db, effectId);
 			if (receipt) {
 				assertMatchingMembershipEffectReceipt(receipt, "revoke", requestJson);
@@ -4126,26 +4157,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 			if (membershipEpoch != null && membershipEpoch <= existing.membership_epoch) {
 				throw new Error("membershipEpoch must increase on revoke.");
 			}
-			const result = this.db
-				.prepare(`UPDATE coordinator_scope_memberships
-						 SET status = 'revoked',
-							 membership_epoch = CASE WHEN ? IS NULL THEN membership_epoch + 1 ELSE ? END,
-							 manifest_hash = COALESCE(?, manifest_hash),
-							 signed_manifest_json = COALESCE(?, signed_manifest_json),
-							 updated_at = ?
-						 WHERE scope_id = ? AND device_id = ? AND membership_epoch = ? AND status = ?`)
-				.run(
-					membershipEpoch,
-					membershipEpoch,
-					clean(opts.manifestHash),
-					clean(opts.signedManifestJson),
-					now,
-					scopeId,
-					deviceId,
-					existing.membership_epoch,
-					existing.status,
-				);
-			if (result.changes <= 0) return false;
+			if (!revokeMembershipRowSync(this.db, opts, { existing, membershipEpoch, now })) return false;
 			const membership = this.getScopeMembershipSync(scopeId, deviceId);
 			if (!membership) throw new Error("scope membership revoke was not applied.");
 			insertMembershipAuditSync(this.db, {
@@ -4169,6 +4181,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 			});
 			return true;
 		});
+		return revoke.immediate();
 	}
 
 	readManagedCurrentScope(input: ManagedCurrentScopeInput): Promise<ManagedCurrentScopeResult> {
