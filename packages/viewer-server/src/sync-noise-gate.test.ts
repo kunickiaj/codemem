@@ -29,6 +29,7 @@ import { createGuardedSyncServer, type SyncListenerLimits } from "./sync-listene
 import type { DirectNoiseGateLimits } from "./sync-noise-gate.js";
 
 const cleanups: (() => unknown)[] = [];
+const HANDSHAKE_MS = 300;
 afterEach(async () => {
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 	vi.unstubAllEnvs();
@@ -193,6 +194,23 @@ function closedWithin(socket: net.Socket, ms: number): Promise<boolean> {
 	});
 }
 
+function pauseHandshakeClock() {
+	const start = performance.now();
+	const clock = vi.spyOn(performance, "now").mockReturnValue(start);
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	cleanups.push(() => {
+		vi.useRealTimers();
+		clock.mockRestore();
+	});
+	return async (socket: net.Socket) => {
+		// The caller has read the 101. Only now can the handshake deadline expire.
+		const closed = finished(socket, { writable: false, signal: AbortSignal.timeout(2_000) });
+		socket.resume();
+		clock.mockReturnValue(start + HANDSHAKE_MS);
+		await Promise.all([vi.advanceTimersByTimeAsync(HANDSHAKE_MS), closed]);
+	};
+}
+
 it("switches a signed upgrade to Noise and serves the peer's request inside it", async () => {
 	const f = await gate();
 	const request = await upgradeRequest(f);
@@ -326,14 +344,15 @@ it("refuses bytes sent before the 101", async () => {
 });
 
 it("closes a switched socket that never sends Message A and frees its handshake slot", async () => {
-	const f = await gate({ limits: { handshakeMs: 300, pendingPerIp: 1 } });
+	const f = await gate({ limits: { handshakeMs: HANDSHAKE_MS, pendingPerIp: 1 } });
+	const expire = pauseHandshakeClock();
 	const silent = await upgradeRequest(f);
 	const held = await send(f.port, silent.raw);
 	expect(held.status).toBe(101);
 
 	const meanwhile = await upgradeRequest(f);
 	expect((await send(f.port, meanwhile.raw)).status).toBe(503);
-	expect(await closedWithin(held.socket, 2_000)).toBe(true);
+	await expire(held.socket);
 
 	const after = await upgradeRequest(f);
 	const { status, socket } = await send(f.port, after.raw);
@@ -446,11 +465,12 @@ const adoption = (f: Fixture) =>
 		.get(f.peerDeviceId);
 
 it("leaves only the nonce when the handshake fails, and records v3 after inner traffic", async () => {
-	const f = await gate({ limits: { handshakeMs: 300 } });
+	const f = await gate({ limits: { handshakeMs: HANDSHAKE_MS } });
+	const expire = pauseHandshakeClock();
 	const silent = await upgradeRequest(f);
 	const held = await send(f.port, silent.raw);
 	expect(held.status).toBe(101);
-	expect(await closedWithin(held.socket, 2_000)).toBe(true);
+	await expire(held.socket);
 
 	expect(nonceCount(f)).toBe(1);
 	expect(adoption(f)).toEqual({ state: null, mirror: null });
