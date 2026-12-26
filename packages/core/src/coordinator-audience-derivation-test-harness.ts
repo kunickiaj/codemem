@@ -37,7 +37,13 @@ export const identity = (identityId: string) => ({ kind: "identity", identityId 
 export const team = (teamId: string) => ({ kind: "team", teamId }) as const;
 const NOTHING = { gains: [], loses: [], unchanged: [], staysRemoved: [] };
 type Lists = { [List in keyof typeof NOTHING]?: string[] };
-const members = (lists: Lists = {}) => ({ kind: "complete", ...NOTHING, ...lists });
+/** The tests of Team refusals and the property test check why a device loses its access. */
+const members = (lists: Lists = {}) => ({
+	kind: "complete",
+	...NOTHING,
+	lostAccess: expect.any(Array),
+	...lists,
+});
 const problem = (name: AudienceProblem, subjectId: string | null = null) => ({
 	kind: "unavailable",
 	problem: name,

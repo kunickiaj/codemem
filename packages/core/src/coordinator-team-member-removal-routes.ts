@@ -8,6 +8,7 @@ import type {
 import { isStrictRecipientPolicyId } from "./recipient-policy-identifiers.js";
 
 export const TEAM_MEMBER_REMOVALS_PATH = "/v1/admin/team-member-removals";
+const PREVIEW_PATH = `${TEAM_MEMBER_REMOVALS_PATH}/preview`;
 const MAX_BODY_BYTES = 4 * 1024;
 const RECORD_FIELDS = new Set(["group_id", "team_id", "identity_id", "removed_by_device_id"]);
 
@@ -59,12 +60,13 @@ function parseListQuery(query: URLSearchParams): CoordinatorListTeamMemberRemova
 function storeFailure(c: Context, error: unknown): Response {
 	const code = error instanceof Error ? error.message : "";
 	if (code === "team_member_removal_unavailable") return c.json({ error: code }, 503);
+	if (code === "scope_membership_authority_unavailable") return c.json({ error: code }, 503);
 	if (code === "group_not_found") return c.json({ error: code }, 404);
 	if (code === "invalid_input") return c.json({ error: code }, 400);
 	throw error;
 }
 
-/** Admin-only routes that record per-Team member removals and list them with derived state. The list only reads. */
+/** Admin-only routes that record, preview and list per-Team member removals. Only recording writes. */
 export function registerCoordinatorTeamMemberRemovalRoutes(
 	app: Hono,
 	deps: TeamMemberRemovalRouteDeps,
@@ -79,7 +81,13 @@ export function registerCoordinatorTeamMemberRemovalRoutes(
 		return deps.rateLimitedResponse(c, "admin", { authenticated: true });
 	};
 
-	app.post(TEAM_MEMBER_REMOVALS_PATH, async (c) => {
+	const withRecord = async (
+		c: Context,
+		answer: (
+			store: CoordinatorStore,
+			input: CoordinatorRecordTeamMemberRemovalInput,
+		) => Promise<Response>,
+	): Promise<Response> => {
 		const refusal = denied(c);
 		if (refusal) return refusal;
 		const raw = await deps.readRequestBytes(c, MAX_BODY_BYTES);
@@ -88,14 +96,28 @@ export function registerCoordinatorTeamMemberRemovalRoutes(
 		if (!input) return c.json({ error: "invalid_input" }, 400);
 		const store = deps.storeFactory();
 		try {
-			const { status, removal } = await store.recordTeamMemberRemoval(input);
-			return c.json({ version: 1, status, removal }, status === "created" ? 201 : 200);
+			return await answer(store, input);
 		} catch (error) {
 			return storeFailure(c, error);
 		} finally {
 			await store.close();
 		}
-	});
+	};
+
+	app.post(TEAM_MEMBER_REMOVALS_PATH, (c) =>
+		withRecord(c, async (store, input) => {
+			const recorded = await store.recordTeamMemberRemoval(input);
+			return c.json({ version: 1, ...recorded }, recorded.status === "created" ? 201 : 200);
+		}),
+	);
+
+	app.post(PREVIEW_PATH, (c) =>
+		withRecord(c, async (store, input) => {
+			const access = await store.previewTeamMemberRemoval(input);
+			if (!access) return c.json({ error: "group_not_adopted" }, 409);
+			return c.json({ version: 1, access });
+		}),
+	);
 
 	app.get(TEAM_MEMBER_REMOVALS_PATH, async (c) => {
 		const refusal = denied(c);

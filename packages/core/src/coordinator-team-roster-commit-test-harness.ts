@@ -4,7 +4,9 @@ import {
 	type AudienceFixture,
 	bindTeam,
 	choose,
+	deny,
 	identity,
+	removePerson,
 	setMembership,
 	snapshot,
 	team,
@@ -26,6 +28,10 @@ import {
 	storeEntry,
 } from "./coordinator-space-audience-plan-test-harness.js";
 import { AUDIENCE_LIMITS } from "./coordinator-space-audience-read.js";
+import {
+	activeIn,
+	removalOperations,
+} from "./coordinator-team-member-removal-access-test-harness.js";
 import type { TeamRosterContents } from "./coordinator-team-roster.js";
 import { commitTeamRoster, type TeamRosterCommit } from "./coordinator-team-roster-commit.js";
 import { planTeamRoster, readTeamRoster } from "./coordinator-team-roster-plan.js";
@@ -88,9 +94,10 @@ function registerWrites(run: Run) {
 			const c = await editor.device("c", { identityId: b.identityId });
 			const second = await managedSpace(editor, "second", team(teamId), identity(a.identityId));
 			await join(second, a);
-			const contents = roster([b], {
+			await removePerson(db, scope.groupId, teamId, a.identityId);
+			const contents = roster([a, b], {
 				deviceMode: "reviewed_allowlist",
-				deviceChoices: [choice(c, "excluded"), choice(b)],
+				deviceChoices: [choice(c, "excluded"), choice(b), choice(a)],
 			});
 
 			const result = await edit(contents);
@@ -106,7 +113,7 @@ function registerWrites(run: Run) {
 			const stored = await readTeamRoster(audienceBackend(db), { ...scope, teamId });
 			expect(stored).toMatchObject({
 				revision: 2,
-				contents: { ...contents, deviceChoices: [choice(b), choice(c, "excluded")] },
+				contents: { ...contents, deviceChoices: [choice(a), choice(b), choice(c, "excluded")] },
 			});
 			expect(
 				await db.query("SELECT * FROM coordinator_access_commits WHERE subject_id = ?", teamId),
@@ -156,7 +163,8 @@ function registerFullRoster(run: Run) {
 function registerRecords(run: Run) {
 	it("writes a receipt and an audit row for each changed membership", () =>
 		run(async (editor) => {
-			const { db, scope, admin, a, b, edit } = editor;
+			const { db, scope, admin, a, b, teamId, edit } = editor;
+			await removePerson(db, scope.groupId, teamId, a.identityId);
 			expect(await edit(roster([b]))).toMatchObject({ kind: "committed" });
 			const record = {
 				actor_type: "space_audience",
@@ -188,7 +196,7 @@ function registerRecords(run: Run) {
 			expect(await commit(roster([a]))).toMatchObject({ kind: "committed", revision: 1 });
 			const [first] = (await adopted()) as object[];
 			expect(first).toEqual({ revision: 1, by: admin.deviceId, at: expect.any(String) });
-			expect(await commit(roster([]), b)).toMatchObject({ kind: "committed", revision: 2 });
+			expect(await commit(roster([a, b]), b)).toMatchObject({ kind: "committed", revision: 2 });
 			expect(await adopted()).toEqual([{ ...first, revision: 2 }]);
 		}));
 
@@ -198,18 +206,181 @@ function registerRecords(run: Run) {
 			const { archived } = await otherSpaces(editor);
 			await join(archived, a);
 			const before = await members(archived);
-			expect(await edit(roster([]))).toMatchObject({ kind: "committed" });
+			const contents = roster([a], { deviceChoices: [choice(a, "excluded")] });
+			expect(await edit(contents)).toMatchObject({ spaces: [{ loses: [a.deviceId] }, {}] });
 			expect(await members(archived)).toEqual(before);
 		}));
+}
 
-	it("never brings back a revoked membership", () =>
+function registerExclusions(run: Run) {
+	it("never brings back a revoked membership, and says why it ended", () =>
 		run(async (editor) => {
-			const { a, edit } = editor;
-			expect(await edit(roster([]))).toMatchObject({ kind: "committed" });
+			const { a, teamId, edit } = editor;
+			// Its own entry admits it too, and the Team's exclusion refuses it all the same.
+			await storeEntry(editor, a.entry);
+			const excluded = roster([a], { deviceChoices: [choice(a, "excluded")] });
+			const loss = {
+				deviceId: a.deviceId,
+				entryKind: "team",
+				entryId: teamId,
+				reason: "device_excluded",
+			};
+			expect(await edit(excluded)).toMatchObject({
+				spaces: [{ loses: [a.deviceId], lostAccess: [loss] }],
+			});
 			expect(await edit(roster([a]))).toMatchObject({
 				spaces: [{ gains: [], staysRemoved: [a.deviceId] }],
 			});
 			expect(await members(editor)).toEqual([`${a.deviceId} revoked 3`]);
+		}));
+}
+
+const rosterRows = async ({ db, teamId }: RosterEditor) =>
+	(
+		(await db.query(
+			"SELECT identity_id AS id FROM coordinator_team_members WHERE team_id = ? ORDER BY id",
+			teamId,
+		)) as { id: string }[]
+	).map(({ id }) => id);
+
+/** A member of a Team that takes reviewed devices only, with an unreviewed device in no Space. */
+async function seedUnreviewed(editor: RosterEditor) {
+	const { a, b, edit } = editor;
+	const deviceMode = "reviewed_allowlist" as const;
+	const unreviewed = await editor.device("unreviewed", { identityId: a.identityId });
+	await storeEntry(editor, unreviewed.entry);
+	const both = roster([a, b], { deviceMode, deviceChoices: [choice(a), choice(b)] });
+	expect(await edit(both)).toMatchObject({ spaces: [{ gains: [b.deviceId] }] });
+	return { unreviewed, deviceMode };
+}
+
+/** The same, with the member's removal on record. */
+async function seedRemoved(editor: RosterEditor) {
+	const { db, scope, a, teamId } = editor;
+	const seeded = await seedUnreviewed(editor);
+	await removePerson(db, scope.groupId, teamId, a.identityId);
+	return seeded;
+}
+
+/** Leaving `a` out of the roster comes before or after the removal. Their other device stays out. */
+function registerLeaving(run: Run) {
+	const removal = ({ db, scope, teamId, a }: RosterEditor) =>
+		removalOperations(db).recordTeamMemberRemoval({
+			groupId: scope.groupId,
+			teamId,
+			identityId: a.identityId,
+		});
+	const refusal = ({ a }: RosterEditor) => ({
+		kind: "refused",
+		reason: "member_not_removed",
+		subjectId: a.identityId,
+	});
+
+	it.each(["edit", "removal"])(
+		"keeps a member's unreviewed device out when the %s comes first",
+		(first) =>
+			run(async (editor) => {
+				const { a, b, edit } = editor;
+				const { deviceMode } = await seedUnreviewed(editor);
+				const without = roster([b], { deviceMode, deviceChoices: [choice(b)] });
+				if (first === "edit") {
+					const before = await snapshot(editor.db);
+					expect(await edit(without)).toEqual(refusal(editor));
+					expect(await snapshot(editor.db)).toEqual(before);
+				}
+				expect(await removal(editor)).toMatchObject({ access: { ended: 1 } });
+				expect(await edit(without)).toMatchObject({ kind: "committed", spaces: [{ gains: [] }] });
+				expect(await activeIn(editor)).toEqual([b.deviceId]);
+				expect(await rosterRows(editor)).toEqual([a.identityId, b.identityId]);
+			}),
+	);
+
+	it("keeps the member on the roster through a change of the device mode and back", () =>
+		run(async (editor) => {
+			const { a, b, edit } = editor;
+			const { unreviewed, deviceMode } = await seedUnreviewed(editor);
+			const people = [a, b];
+			const deviceChoices = people.map((item) => choice(item));
+			expect(await edit(roster(people))).toMatchObject({
+				spaces: [{ gains: [unreviewed.deviceId] }],
+			});
+			expect(await edit(roster([b]))).toEqual(refusal(editor));
+			expect(await edit(roster([b], { deviceMode, deviceChoices }))).toEqual(refusal(editor));
+			const loss = { deviceId: unreviewed.deviceId, reason: "device_not_reviewed" };
+			expect(await edit(roster(people, { deviceMode, deviceChoices }))).toMatchObject({
+				spaces: [{ loses: [unreviewed.deviceId], lostAccess: [loss] }],
+			});
+			await removal(editor);
+			expect(await activeIn(editor)).toEqual([b.deviceId]);
+		}));
+}
+
+function registerRemovedReviews(run: Run) {
+	it("lets nobody review a removed person's device, and keeps an earlier review", () =>
+		run(async (editor) => {
+			const { a, b, edit } = editor;
+			const { unreviewed, deviceMode } = await seedRemoved(editor);
+			const withChoices = (...deviceChoices: ReturnType<typeof choice>[]) =>
+				roster([b], { deviceMode, deviceChoices });
+			const before = await snapshot(editor.db);
+			expect(await edit(withChoices(choice(unreviewed)))).toEqual({
+				kind: "refused",
+				reason: "member_removed",
+				subjectId: a.identityId,
+			});
+			expect(await snapshot(editor.db)).toEqual(before);
+			expect(await edit(withChoices(choice(a), choice(unreviewed, "excluded")))).toMatchObject({
+				kind: "committed",
+			});
+		}));
+}
+
+function registerRemovedPeople(run: Run) {
+	it("keeps a removed person on the roster, and their unreviewed device out, through any edit", () =>
+		run(async (editor) => {
+			const { a, b, edit } = editor;
+			const { unreviewed, deviceMode } = await seedRemoved(editor);
+			const edits = [
+				roster([b], { deviceMode, deviceChoices: [choice(b)] }),
+				roster([b], { deviceMode }),
+				roster([a, b], { deviceMode, deviceChoices: [choice(unreviewed, "excluded")] }),
+				roster([b], { deviceMode }),
+			];
+			for (const contents of edits) {
+				const result = await edit(contents);
+				expect(result).toMatchObject({ kind: "committed", spaces: [{ gains: [] }] });
+				expect(result).toHaveProperty(
+					"contents.memberIdentityIds",
+					expect.arrayContaining([a.identityId]),
+				);
+				expect(await rosterRows(editor)).toContain(a.identityId);
+			}
+			expect(await rosterRows(editor)).toEqual([a.identityId, b.identityId]);
+		}));
+
+	it("lets their unreviewed device use its own entry once the Team no longer asks for a review", () =>
+		run(async (editor) => {
+			const { b, edit } = editor;
+			const { unreviewed, deviceMode } = await seedRemoved(editor);
+			const { deviceId } = unreviewed;
+			const deviceChoices = [choice(b)];
+			expect(await edit(roster([b]))).toMatchObject({ spaces: [{ gains: [deviceId] }] });
+			// The roster still has the person, so the refusal comes back with the mode.
+			expect(await edit(roster([b], { deviceMode, deviceChoices }))).toMatchObject({
+				spaces: [{ loses: [deviceId] }],
+			});
+		}));
+
+	it("stores no denial for their unreviewed device when a Space stops naming the Team", () =>
+		run(async (editor) => {
+			const { backend } = editor;
+			const { unreviewed } = await seedRemoved(editor);
+			const request = await reviewed(editor, [unreviewed.entry]);
+			expect(await commitSpaceAudience(backend, request)).toMatchObject({
+				kind: "committed",
+				gains: [unreviewed.deviceId],
+				deniedForGood: [],
+			});
 		}));
 }
 
@@ -284,7 +455,7 @@ function registerLaterReviews(run: Run) {
 			const { a, b, backend } = editor;
 			const requests = [
 				await reviewedRoster(editor, roster([a, b])),
-				await reviewedRoster(editor, roster([b])),
+				await reviewedRoster(editor, roster([a, b], { deviceMode: "reviewed_allowlist" })),
 			];
 			const results = [];
 			for (const request of requests) results.push(await commitTeamRoster(backend, request));
@@ -292,6 +463,17 @@ function registerLaterReviews(run: Run) {
 				expect.objectContaining({ kind: "committed" }),
 				refused("roster_revision_conflict"),
 			]);
+		}));
+
+	it("refuses a plan when the reason for a loss has changed", () =>
+		run(async (editor) => {
+			const { db, scope, a, teamId, backend } = editor;
+			const excluded = roster([a], { deviceChoices: [choice(a, "excluded")] });
+			const request = await reviewedRoster(editor, excluded);
+			await deny(db, scope, teamId, a);
+			await expectNothingWritten(editor, "audience_plan_changed", () =>
+				commitTeamRoster(backend, request),
+			);
 		}));
 
 	it("refuses a plan that is no longer the one reviewed", () =>
@@ -309,7 +491,8 @@ function registerRequests(run: Run) {
 	it.each(SIGNERS)("refuses a request signed by a device that %s", (_name, change) =>
 		run(async (editor) => {
 			await change(editor);
-			await expectNothingWritten(editor, "signer_not_current", () => editor.edit(roster([])));
+			const contents = roster([editor.a]);
+			await expectNothingWritten(editor, "signer_not_current", () => editor.edit(contents));
 		}),
 	);
 
@@ -339,7 +522,8 @@ function registerRequests(run: Run) {
 				edit(roster([a, b])),
 			);
 			await storeEntry(second, identity("unknown"));
-			await expectNothingWritten(editor, "audience_evidence_incomplete", () => edit(roster([])));
+			const excluded = roster([a], { deviceChoices: [choice(a, "excluded")] });
+			await expectNothingWritten(editor, "audience_evidence_incomplete", () => edit(excluded));
 		}));
 }
 
@@ -371,6 +555,12 @@ export function registerTeamRosterCommitTests(
 		registerWrites(run);
 		registerFullRoster(run);
 		registerRecords(run);
+		registerExclusions(run);
+	});
+	describe("people who leave", () => {
+		registerLeaving(run);
+		registerRemovedPeople(run);
+		registerRemovedReviews(run);
 	});
 	describe("races", () => {
 		registerRaces(run);

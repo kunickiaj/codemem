@@ -182,11 +182,12 @@ function changedPin(space: SpaceEvidence, entries: readonly CoordinatorAudienceE
 async function planDigest(plan: Omit<AudiencePlan, "digest" | "batchMs">): Promise<string> {
 	const { groupId, scopeId, coordinatorId, revision, entries } = plan;
 	const { gains, loses, unchanged, staysRemoved, withoutAccess, deniedForGood } = plan;
+	const lostAccess = plan.lostAccess.map((loss) => Object.values(loss));
 	const text = JSON.stringify([
 		"space-audience-plan-v1",
 		[groupId, scopeId, coordinatorId, revision],
 		entries.map((entry) => Object.values(entryRow(entry))),
-		[gains, loses, unchanged, staysRemoved, withoutAccess, deniedForGood],
+		[gains, loses, unchanged, staysRemoved, withoutAccess, deniedForGood, lostAccess],
 	]);
 	const hash = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
 	return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -267,7 +268,7 @@ export async function planSpaceAudience(
 		});
 	if (!withinLimits(space, [{ scopeId, ...lists }])) return refuse("audience_too_large");
 
-	const { gains, loses, unchanged, staysRemoved } = lists;
+	const { gains, loses, lostAccess, unchanged, staysRemoved } = lists;
 	const listed = new Set([...gains, ...unchanged, ...staysRemoved]);
 	const plan = {
 		kind: "plan" as const,
@@ -278,6 +279,7 @@ export async function planSpaceAudience(
 		entries,
 		gains,
 		loses,
+		lostAccess,
 		unchanged,
 		staysRemoved,
 		withoutAccess: entries.flatMap((entry) =>

@@ -8,6 +8,7 @@ import {
 } from "./coordinator-audience-derivation.js";
 import type { AuthLinkStatement } from "./coordinator-auth-link.js";
 import type { AuthRead } from "./coordinator-auth-read-set.js";
+import { KEY_REFUSED_SQL } from "./coordinator-key-refusal.js";
 import { MANAGED_SCOPE_STORAGE_PRESENT_SQL } from "./coordinator-managed-scope-schema.js";
 import {
 	isCurrentScopeMember,
@@ -41,7 +42,7 @@ type TeamRefusals = Pick<AudienceTeam, "removedIdentityIds" | "deniedDeviceIds">
 export interface AudienceEvidence
 	extends Pick<
 		AudienceSnapshot,
-		"enrollments" | "ledgerIdentityIds" | "refusedDeviceIds" | "teams"
+		"enrollments" | "ledgerIdentityIds" | "refusedDeviceIds" | "teams" | "unenrolledOwners"
 	> {
 	/** Leaves out a Space whose evidence is missing or malformed. */
 	readonly spaces: ReadonlyMap<string, AudienceSnapshot>;
@@ -66,11 +67,7 @@ const ENROLLMENTS = `SELECT e.device_id AS deviceId, e.identity_id AS identityId
  e.enabled, e.key_id AS keyId, e.public_key AS publicKey, e.fingerprint AS keyFingerprint,
  b.identity_id AS ownerIdentityId, b.coordinator_id AS ownerCoordinatorId,
  b.key_id AS ownerKeyId, b.binding_id AS ownershipBindingId,
- (EXISTS (SELECT 1 FROM main.coordinator_device_revocations
-   WHERE subject_kind = 'ed25519_key' AND subject_value = e.key_id)
-  OR EXISTS (SELECT 1 FROM main.coordinator_device_removals r
-   WHERE r.group_id = e.group_id AND r.lifted_at IS NULL
-    AND ((r.key_id <> '' AND r.key_id = e.key_id) OR r.public_key = e.public_key))) AS keyRefused
+ ${KEY_REFUSED_SQL} AS keyRefused
  FROM main.enrolled_devices e
  LEFT JOIN main.coordinator_device_ownership_bindings b ON b.device_id = e.device_id
  WHERE e.group_id = ?`;
@@ -92,6 +89,13 @@ const MEMBER_FIELDS = [
 ] as const;
 const MEMBERS = `SELECT ${MEMBER_FIELDS.join(", ")} FROM main.coordinator_scope_memberships
  WHERE scope_id`;
+
+// Only says whom a lost membership belonged to. It never admits a device.
+const UNENROLLED_OWNERS = `SELECT DISTINCT b.device_id AS deviceId, b.identity_id AS identityId
+ FROM main.coordinator_scope_memberships m
+ JOIN main.coordinator_device_ownership_bindings b ON b.device_id = m.device_id
+ WHERE m.status = 'active' AND NOT EXISTS (SELECT 1 FROM main.enrolled_devices e
+  WHERE e.group_id = ? AND e.device_id = m.device_id) AND m.scope_id`;
 
 const IDENTITIES = `SELECT DISTINCT identity_id AS identityId
  FROM main.coordinator_device_ownership_bindings WHERE coordinator_id = ?`;
@@ -301,13 +305,14 @@ function decodeSpace(
 }
 
 function decodeEvidence(results: readonly unknown[], boundary: Boundary): AudienceEvidence {
-	const [scopes, enrollments, identities, refused, members, ...teams] = results;
+	const [scopes, enrollments, identities, refused, members, owners, ...teams] = results;
 	const { teams: rosters, refusalsOf } = decodeTeams(teams, boundary.groupId);
 	const shared = {
 		enrollments: rows<AudienceEnrollment>(enrollments),
 		ledgerIdentityIds: ids(rows<{ identityId: string }>(identities), "identityId"),
 		refusedDeviceIds: ids(rows<{ deviceId: string }>(refused), "deviceId"),
 		teams: rosters,
+		unenrolledOwners: rows<AudienceSnapshot["unenrolledOwners"][number]>(owners),
 	};
 	const membersOf = groupBy(rows<MemberRow>(members), (row) => row.scope_id);
 	const spaces = new Map<string, AudienceSnapshot>();
@@ -332,6 +337,7 @@ export function planAudienceEvidence(target: EvidenceTarget): AudienceEvidencePl
 		select(["identityId"], IDENTITIES, coordinatorId),
 		select(["deviceId"], REFUSED, groupId),
 		selectIn(MEMBER_FIELDS, MEMBERS, spaces),
+		selectIn(["deviceId", "identityId"], UNENROLLED_OWNERS, spaces, groupId),
 	];
 	if (teams)
 		reads.push(

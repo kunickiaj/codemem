@@ -25,6 +25,46 @@ const effectPrefix = (commitId: string) => `audience:${commitId}:`;
 /** `;` follows `:`, so this holds every effect ID of the commit and no other. */
 const ownReceipts = (commitId: string) => [effectPrefix(commitId), `audience:${commitId};`];
 
+/** Selects the receipts `r` of one write, by effect ID. */
+export interface ReceiptRange {
+	readonly sql: string;
+	readonly values: string[];
+}
+
+/**
+ * Writes an audit row for each of these receipts, and ends the memberships that a receipt says
+ * end. The receipts hold the values that a membership has afterwards.
+ */
+export function revocationStatements(
+	own: ReceiptRange,
+	actor: { readonly type: string; readonly id: string | null },
+): AuthLinkStatement[] {
+	return [
+		{
+			sql: `INSERT INTO main.coordinator_scope_membership_audit_log(
+			 effect_id, action, scope_id, device_id, role, status, membership_epoch, previous_role,
+			 previous_status, previous_membership_epoch, coordinator_id, group_id, actor_type, actor_id,
+			 manifest_hash, created_at)
+			 SELECT r.effect_id, r.action, r.scope_id, r.device_id, r.role, r.status, r.membership_epoch,
+			  m.role, m.status, m.membership_epoch, r.coordinator_id, r.group_id, ?, ?,
+			  r.manifest_hash, r.created_at
+			 FROM main.coordinator_scope_membership_effect_receipts r
+			 LEFT JOIN main.coordinator_scope_memberships m
+			  ON m.scope_id = r.scope_id AND m.device_id = r.device_id
+			 WHERE ${own.sql}`,
+			values: [actor.type, actor.id, ...own.values],
+		},
+		{
+			sql: `UPDATE main.coordinator_scope_memberships AS m
+			 SET status = 'revoked', membership_epoch = r.membership_epoch, updated_at = r.updated_at
+			 FROM main.coordinator_scope_membership_effect_receipts r
+			 WHERE ${own.sql} AND r.action = 'revoke'
+			  AND m.scope_id = r.scope_id AND m.device_id = r.device_id`,
+			values: [...own.values],
+		},
+	];
+}
+
 /**
  * A grant copies the Space's values and a revocation keeps the membership's own. The insert has
  * no conflict clause, so it can't bring back a membership that was revoked.
@@ -57,28 +97,10 @@ function changeStatements(write: MembershipWrite, changes: string): AuthLinkStat
 			 WHERE json_extract(c.value, '$[2]') = 'revoke'`),
 			values: receiptValues,
 		},
-		{
-			sql: `INSERT INTO main.coordinator_scope_membership_audit_log(
-			 effect_id, action, scope_id, device_id, role, status, membership_epoch, previous_role,
-			 previous_status, previous_membership_epoch, coordinator_id, group_id, actor_type, actor_id,
-			 manifest_hash, created_at)
-			 SELECT r.effect_id, r.action, r.scope_id, r.device_id, r.role, r.status, r.membership_epoch,
-			  m.role, m.status, m.membership_epoch, r.coordinator_id, r.group_id, '${AUDIENCE_ACTOR_TYPE}', ?,
-			  r.manifest_hash, r.created_at
-			 FROM main.coordinator_scope_membership_effect_receipts r
-			 LEFT JOIN main.coordinator_scope_memberships m
-			  ON m.scope_id = r.scope_id AND m.device_id = r.device_id
-			 WHERE ${OWN_RECEIPTS}`,
-			values: [signedBy, ...ownReceipts(commitId)],
-		},
-		{
-			sql: `UPDATE main.coordinator_scope_memberships AS m
-			 SET status = 'revoked', membership_epoch = r.membership_epoch, updated_at = r.updated_at
-			 FROM main.coordinator_scope_membership_effect_receipts r
-			 WHERE ${OWN_RECEIPTS} AND r.action = 'revoke'
-			  AND m.scope_id = r.scope_id AND m.device_id = r.device_id`,
-			values: ownReceipts(commitId),
-		},
+		...revocationStatements(
+			{ sql: OWN_RECEIPTS, values: ownReceipts(commitId) },
+			{ type: AUDIENCE_ACTOR_TYPE, id: signedBy },
+		),
 		{
 			sql: `INSERT INTO main.coordinator_scope_memberships(
 			 scope_id, device_id, role, status, membership_epoch, coordinator_id, group_id,
@@ -106,6 +128,13 @@ const WRITTEN_COLUMNS = [
 ]
 	.map((column) => `m.${column} IS r.${column}`)
 	.join(" AND ");
+
+/** Whether receipt `r` has its audit row, and the membership has the receipt's values. */
+export const revocationsAppliedSql = `EXISTS (
+  SELECT 1 FROM main.coordinator_scope_membership_audit_log a
+  JOIN main.coordinator_scope_memberships m ON m.scope_id = r.scope_id AND m.device_id = r.device_id
+  WHERE a.effect_id = r.effect_id AND a.scope_id = r.scope_id AND a.device_id = r.device_id
+   AND a.action = r.action AND ${WRITTEN_COLUMNS})`;
 
 /**
  * Compares what is stored with the plan. It raises when a row was left out, names another device

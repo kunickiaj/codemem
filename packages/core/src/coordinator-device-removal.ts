@@ -653,7 +653,7 @@ export interface CoordinatorDeviceRemovalStore {
 	): Promise<CoordinatorPeerRemovalLookupResult>;
 }
 
-interface RemovalStatement {
+export interface RemovalStatement {
 	sql: string;
 	values: (string | number | null)[];
 	read?: boolean;

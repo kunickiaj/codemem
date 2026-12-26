@@ -30,22 +30,20 @@ export async function withAudienceDatabase(
 	use: (fixture: AudienceFixture, db: Database.Database) => Promise<void>,
 ) {
 	const db = new Database(":memory:");
-	const all = (sql: string, values: readonly unknown[]) => {
+	/** The shape of a D1 result. */
+	const run = (sql: string, values: readonly unknown[]) => {
 		const statement = db.prepare(sql);
-		if (statement.reader) return statement.all(...values);
-		statement.run(...values);
-		return [];
+		if (statement.reader) return { results: statement.all(...values), meta: { changes: 0 } };
+		return { results: [], meta: { changes: statement.run(...values).changes } };
 	};
 	try {
 		initializeBaseSchema(db);
 		await use(
 			{
 				prefix: "sqlite-plan",
-				query: async (sql, ...values) => all(sql, values),
+				query: async (sql, ...values) => run(sql, values).results,
 				batch: async (statements) =>
-					db
-						.transaction(() => statements.map(({ sql, values }) => ({ results: all(sql, values) })))
-						.deferred(),
+					db.transaction(() => statements.map(({ sql, values }) => run(sql, values))).deferred(),
 			},
 			db,
 		);

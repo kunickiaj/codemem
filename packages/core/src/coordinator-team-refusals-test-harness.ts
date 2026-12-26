@@ -51,6 +51,26 @@ const REFUSALS: [
 	["was never reviewed for", "reviewed_allowlist", async () => {}],
 ];
 
+/** What an edit says about a refused device that loses its access. */
+function lossOf(refusal: string, { deviceId }: Device, teamId: string, naming: Entries) {
+	const row = (entryKind: string, entryId: string, reason: string) => ({
+		deviceId,
+		entryKind,
+		entryId,
+		reason,
+	});
+	const byTeam = (reason: string) => [row("team", teamId, reason)];
+	if (refusal.includes("excluded")) return byTeam("device_excluded");
+	if (refusal.includes("reviewed")) return byTeam("device_not_reviewed");
+	return naming
+		.flatMap((entry) => {
+			if (entry.kind === "team") return [row("team", entry.teamId, "device_refused")];
+			if (entry.kind === "identity") return [row("identity", entry.identityId, "device_refused")];
+			return entry.deviceId === deviceId ? [row("device", deviceId, "device_refused")] : [];
+		})
+		.sort((a, b) => (a.entryId < b.entryId ? -1 : 1));
+}
+
 /** Everything else that could admit the devices of this person. */
 const OTHER_ENTRIES: [string, (editor: Editor, devices: Device[]) => Promise<Entries>][] = [
 	["another Team", async (editor, [first]) => [team(await editor.team(first as Device))]],
@@ -80,12 +100,17 @@ async function preview({ db, scope }: Editor, entries: Entries, revision = 3) {
 }
 
 function registerEntries(run: Run) {
-	describe.each(REFUSALS)("a device that %s the Team (%s)", (_name, mode, refuse) => {
+	describe.each(REFUSALS)("a device that %s the Team (%s)", (name, mode, refuse) => {
 		it("isn't admitted by the Team", () =>
 			run(async (editor) => {
 				const { teammate, member, candidate, teamId } = await seedTeam(editor, mode);
 				for (const target of [member, candidate]) await refuse(editor, teamId, target);
-				const lists = { gains: [], loses: [member.deviceId], unchanged: [teammate.deviceId] };
+				const lists = {
+					gains: [],
+					loses: [member.deviceId],
+					lostAccess: lossOf(name, member, teamId, [team(teamId)]),
+					unchanged: [teammate.deviceId],
+				};
 				expect(await preview(editor, [team(teamId)])).toMatchObject(lists);
 				expect(await editor.edit([team(teamId)])).toMatchObject(lists);
 			}));
@@ -100,12 +125,47 @@ function registerEntries(run: Run) {
 					unchanged: [teammate.deviceId, member.deviceId],
 				});
 
-				const lists = { gains: [], loses: [member.deviceId], unchanged: [teammate.deviceId] };
+				const lists = {
+					gains: [],
+					loses: [member.deviceId],
+					lostAccess: lossOf(name, member, teamId, [...others, team(teamId)]),
+					unchanged: [teammate.deviceId],
+				};
 				expect(await preview(editor, [...others, team(teamId)])).toMatchObject(lists);
 				expect(await editor.edit([...others, team(teamId)])).toMatchObject(lists);
 			}),
 		);
 	});
+}
+
+function registerReasons(run: Run) {
+	/** A member that one Team excludes and another hasn't reviewed. Its own entry names it too. */
+	async function seedReasons(editor: Editor) {
+		const { teammate, member, teamId } = await seedTeam(editor, "reviewed_allowlist");
+		const other = await editor.team(teammate);
+		await choose(editor.db, other, member.entry, "excluded");
+		return { member, other, entries: [team(teamId), team(other), member.entry] };
+	}
+
+	it("names only the Teams with the decisive reason", () =>
+		run(async (editor) => {
+			const { member, other, entries } = await seedReasons(editor);
+			const { deviceId } = member;
+			expect(await editor.edit(entries)).toMatchObject({
+				lostAccess: [{ deviceId, entryKind: "team", entryId: other, reason: "device_excluded" }],
+			});
+		}));
+
+	it("stops an edit when the reason for a loss has changed since the preview", () =>
+		run(async (editor) => {
+			const { member, other, entries } = await seedReasons(editor);
+			const request = await reviewed(editor, entries);
+			await deny(editor.db, editor.scope, other, member);
+			expect(await preview(editor, entries)).toMatchObject({ loses: [member.deviceId] });
+			expect(await commitSpaceAudience(editor.backend, request)).toEqual(
+				refused("audience_plan_changed"),
+			);
+		}));
 }
 
 function registerReviews(run: Run) {
@@ -137,7 +197,6 @@ function registerReviews(run: Run) {
 				"reviewed_allowlist",
 			);
 			await removePerson(db, scope.groupId, teamId, identityId);
-			await db.query("DELETE FROM coordinator_team_members WHERE team_id = ?", teamId);
 			const entries = [team(teamId), member.entry, candidate.entry];
 			expect(await preview(editor, entries)).toMatchObject({ gains: [], unchanged: [] });
 		}));
@@ -155,14 +214,20 @@ function registerReviews(run: Run) {
 			});
 		}));
 
-	it("refuses no device of a person who was never in the Team", () =>
+	it.each([
+		["", false],
+		[", even with a removal on record", true],
+	])("refuses no device of a person who was never on the roster%s", (_name, removed) =>
 		run(async (editor) => {
+			const { db, scope } = editor;
 			const { teamId } = await seedTeam(editor, "reviewed_allowlist");
 			const outsider = await editor.device("outsider");
+			if (removed) await removePerson(db, scope.groupId, teamId, outsider.identityId);
 			expect(await preview(editor, [team(teamId), outsider.entry])).toMatchObject({
 				gains: [outsider.deviceId],
 			});
-		}));
+		}),
+	);
 }
 
 function registerUnsure(run: Run) {
@@ -388,6 +453,7 @@ export function registerTeamRefusalTests(
 	describe("entries", () => registerEntries(run));
 	describe("reviews", () => {
 		registerReviews(run);
+		registerReasons(run);
 		registerUnsure(run);
 	});
 	describe("taking a Team out", () => {

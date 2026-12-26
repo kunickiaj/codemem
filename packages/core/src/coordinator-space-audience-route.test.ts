@@ -2,6 +2,7 @@ import { expect } from "vitest";
 import {
 	commitOf,
 	GROUP,
+	LOST_FOR_GOOD,
 	type RouteRequest,
 	routeTest,
 	SPACE,
@@ -50,6 +51,7 @@ stores("reads, previews and commits an edit", async (fixture) => {
 		entries: [entry(candidate)],
 		gains: [candidate.deviceId],
 		loses: [member.deviceId],
+		lost_access: [],
 		unchanged: [],
 		stays_removed: [],
 		without_access: [],
@@ -61,6 +63,7 @@ stores("reads, previews and commits an edit", async (fixture) => {
 		body: {
 			revision: 1,
 			...lists,
+			warnings: [LOST_FOR_GOOD],
 			needs_upgrade_confirmation: true,
 			batch_ms: 0,
 			request_nonce: preview.nonce,

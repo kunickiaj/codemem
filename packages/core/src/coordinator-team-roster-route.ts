@@ -1,10 +1,12 @@
 import type { Context, Hono } from "hono";
 import {
 	type AccessCall,
+	accessWarnings,
 	type Fields,
 	hasOnly,
 	isFields,
 	isText,
+	lostAccessJson,
 	serveAccessRoute,
 } from "./coordinator-access-edit-route.js";
 import type { CoordinatorSignedRouteDeps } from "./coordinator-signed-route.js";
@@ -31,6 +33,7 @@ const REFUSAL_STATUS = {
 	team_not_found: 404,
 	roster_revision_conflict: 409,
 	member_removed: 409,
+	member_not_removed: 409,
 	audience_too_large: 413,
 	audience_evidence_incomplete: 409,
 	audience_plan_changed: 409,
@@ -62,6 +65,12 @@ function editFrom(fields: Fields, target: TeamTarget): TeamRosterEdit | null {
 		contents: { deviceMode, memberIdentityIds: people, deviceChoices },
 	};
 }
+
+const PEOPLE_STAY = {
+	code: "people_leave_only_by_removal",
+	message:
+		"A person added to a Team can leave it only when their removal from the Team is recorded. After that, a roster edit can't add the person again.",
+};
 
 const EDIT_FIELDS = ["revision", "device_mode", "member_identity_ids", "device_choices"];
 const COMMIT_FIELDS = [...EDIT_FIELDS, "digest", "admin_devices_upgraded"];
@@ -103,10 +112,12 @@ const rosterJson = (roster: TeamRosterView) => ({
 const planJson = (plan: Omit<TeamRosterPlan, "kind">) => ({
 	...headerJson(plan),
 	...contentsJson(plan.contents),
+	added_identity_ids: plan.addedIdentityIds,
 	scopes: plan.spaces.map((space) => ({
 		scope_id: space.scopeId,
 		gains: space.gains,
 		loses: space.loses,
+		lost_access: lostAccessJson(space.lostAccess),
 		unchanged: space.unchanged,
 		stays_removed: space.staysRemoved,
 	})),
@@ -134,9 +145,13 @@ async function preview({ operations, target, body }: Call): Promise<Answer> {
 	const result = await operations.preview(edit);
 	if (result.kind === "refused") return result;
 	const { batchMs: batch_ms, needsUpgradeConfirmation: needs_upgrade_confirmation } = result;
+	const warnings = [
+		...accessWarnings(result.spaces.some(({ loses }) => loses.length > 0)),
+		...(result.addedIdentityIds.length > 0 ? [PEOPLE_STAY] : []),
+	];
 	return {
 		kind: "answer",
-		json: { ...planJson(result), needs_upgrade_confirmation, batch_ms },
+		json: { ...planJson(result), warnings, needs_upgrade_confirmation, batch_ms },
 	};
 }
 

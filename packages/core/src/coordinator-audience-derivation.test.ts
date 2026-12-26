@@ -72,6 +72,7 @@ function evidence(change: Partial<AudienceSnapshot> = {}): AudienceSnapshot {
 		refusedDeviceIds: [],
 		teams: [],
 		members: [],
+		unenrolledOwners: [],
 		...change,
 	};
 }
@@ -163,10 +164,34 @@ propTest(
 		);
 		const ids = (list: typeof all) => list.map(({ id }) => id);
 		const active = all.filter(({ membership }) => membership === "active");
+		const lost = active.filter((spec) => !allowed.includes(spec));
+		const lostAccess = lost.flatMap((spec) => {
+			const reason = (entryKind: string, entryId: string, why: string) => ({
+				deviceId: spec.id,
+				entryKind,
+				entryId,
+				reason: why,
+			});
+			const naming = [
+				...(spec.named ? [["device", spec.id] as const] : []),
+				...(shape.identity && spec.person === 0 ? [["identity", "person-0"] as const] : []),
+				...(throughTeam(spec) ? [["team", TEAM] as const] : []),
+			];
+			if (naming.length === 0) return [];
+			if (
+				spec.keyRefused === 1 ||
+				spec.refused === "space" ||
+				(shape.team && spec.refused === "team")
+			)
+				return naming.map(([kind, id]) => reason(kind, id, "device_refused"));
+			const why = spec.choice === "excluded" ? "device_excluded" : "device_not_reviewed";
+			return [reason("team", TEAM, why)];
+		});
 		expect(result).toEqual({
 			kind: "complete",
+			lostAccess,
 			gains: ids(allowed.filter((spec) => spec.membership === "none" && spec.enabled === 1)),
-			loses: ids(active.filter((spec) => !allowed.includes(spec))),
+			loses: ids(lost),
 			unchanged: ids(active.filter((spec) => allowed.includes(spec))),
 			staysRemoved: ids(
 				allowed.filter((spec) => spec.membership === "revoked" && spec.enabled === 1),

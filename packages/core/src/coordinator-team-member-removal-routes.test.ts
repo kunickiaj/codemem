@@ -5,6 +5,7 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BetterSqliteCoordinatorStore } from "./better-sqlite-coordinator-store.js";
 import { createCoordinatorApp } from "./coordinator-api.js";
+import { closeGroup } from "./coordinator-group-access-gate-test-harness.js";
 import { TEAM_MEMBER_REMOVAL_OBJECTS } from "./coordinator-team-member-removals.js";
 import { TEAM_MEMBER_REMOVAL_CLOCK_MS } from "./coordinator-team-member-removals-test-harness.js";
 
@@ -109,6 +110,104 @@ describe("recording a Team member removal", () => {
 
 		expect(response.status).toBe(503);
 		expect(await response.json()).toEqual({ error: "team_member_removal_unavailable" });
+	});
+});
+
+describe("a Team member removal in a group that manages its Spaces", () => {
+	const preview = (input: unknown, headers = admin) =>
+		app().request("/v1/admin/team-member-removals/preview", {
+			method: "POST",
+			headers: { "Content-Type": "application/json", ...headers },
+			body: JSON.stringify(input),
+		});
+	const onDisk = <T>(use: (db: Database.Database) => T) => {
+		const db = new Database(path);
+		try {
+			return use(db);
+		} finally {
+			db.close();
+		}
+	};
+	const access = {
+		ended: 1,
+		lost_access: [
+			{
+				scope_id: "space",
+				device_id: "device",
+				entry_kind: "device",
+				entry_id: "device",
+				problem: "device_changed",
+				permanent: true,
+			},
+		],
+		truncated: false,
+	};
+
+	async function adoptGroup() {
+		const db = new Database(path);
+		try {
+			const exec = async (sql: string, ...values: string[]) => db.prepare(sql).run(...values);
+			await closeGroup(exec, "group-a", "adopted");
+			db.exec(`INSERT INTO coordinator_scopes (scope_id, label, kind, group_id, coordinator_id,
+			  membership_epoch, created_at, updated_at)
+			 VALUES ('space', 'Space', 'team', 'group-a', 'coordinator', 2, 'then', 'then');
+			 INSERT INTO coordinator_managed_scopes VALUES ('space', 'coordinator', 'group-a', 1);
+			 INSERT INTO enrolled_devices (group_id, device_id, public_key, fingerprint, identity_id,
+			  created_at) VALUES ('group-a', 'device', 'key', 'print', 'identity:a', 'then');
+			 INSERT INTO coordinator_scope_memberships (scope_id, device_id, membership_epoch, updated_at)
+			 VALUES ('space', 'device', 2, 'then');
+			 INSERT INTO coordinator_team_group_bindings (team_id, group_id, bound_at, source)
+			 VALUES ('team-a', 'group-a', 'then', 'admin');
+			 INSERT INTO coordinator_teams VALUES ('team-a', 1, 'person_all_devices', 'admin', 'then');
+			 INSERT INTO coordinator_space_audience_entries VALUES
+			  ('space', 'team', 'team-a', NULL, NULL),
+			  ('space', 'device', 'device', '${"f".repeat(64)}', NULL);`);
+		} finally {
+			db.close();
+		}
+	}
+	const active = () =>
+		onDisk((db) =>
+			db
+				.prepare("SELECT COUNT(*) FROM coordinator_scope_memberships WHERE status = 'active'")
+				.pluck()
+				.get(),
+		);
+
+	it("previews what the removal ends, and then says what it ended", async () => {
+		await adoptGroup();
+		const previewed = await preview(body);
+		expect(previewed.status).toBe(200);
+		expect(await previewed.json()).toEqual({ version: 1, access });
+		expect(active()).toBe(1);
+
+		const created = await post(body);
+		expect(created.status).toBe(201);
+		expect(await created.json()).toEqual({ version: 1, status: "created", removal, access });
+		expect(active()).toBe(0);
+	});
+
+	it("refuses a preview that it can't make", async () => {
+		expect((await preview(body, { "X-Codemem-Coordinator-Admin": "wrong" })).status).toBe(401);
+		const open = await preview(body);
+		expect([open.status, await open.json()]).toEqual([409, { error: "group_not_adopted" }]);
+		const unknown = await preview({ ...body, group_id: "group-missing" });
+		expect([unknown.status, await unknown.json()]).toEqual([404, { error: "group_not_found" }]);
+		expect((await preview({ ...body, role: "member" })).status).toBe(400);
+	});
+
+	it("answers 503 when it can't tell whether the group manages its Spaces", async () => {
+		onDisk((db) =>
+			db.exec(`CREATE TRIGGER extra AFTER INSERT ON coordinator_access_commits
+			 BEGIN SELECT 1; END`),
+		);
+		for (const response of [await preview(body), await post(body)])
+			expect([response.status, await response.json()]).toEqual([
+				503,
+				{ error: "scope_membership_authority_unavailable" },
+			]);
+		// The removal is on record all the same.
+		expect(await (await list("?group_id=group-a")).json()).toMatchObject({ items: [removal] });
 	});
 });
 

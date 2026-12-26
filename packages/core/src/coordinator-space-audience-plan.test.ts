@@ -51,6 +51,7 @@ async function seedEveryRefusal(context: AudienceContext) {
 		expected: {
 			gains: [gained.deviceId],
 			loses: [lost.deviceId],
+			lostAccess: [],
 			unchanged: [member.deviceId],
 			staysRemoved: [],
 		},
