@@ -471,20 +471,6 @@ const SETTLED: Record<string, Check> = {
  * settled. A run may end in one only when it explains everything that check found.
  */
 export const KNOWN_BUGS: Record<string, { name: string; explains: Check }> = {
-	"codemem-6tyd2": {
-		name: "own-memory-left-in-an-old-space",
-		explains: (ledger, seen) =>
-			memoriesOf(ledger).flatMap(([title, memory]) => {
-				const { author } = memory;
-				const space = liveCopies(seen, author, title)[0]?.space;
-				const others = readers(ledger, memory).filter((device) => device !== author);
-				const leftBehind =
-					space !== undefined &&
-					ledger.granted.includes(`${space}/${author}`) &&
-					!ledger.members[space]?.includes(author);
-				return leftBehind ? others.map((device) => `${device} differs on ${title}`) : [];
-			}),
-	},
 	"codemem-b0snw.77": {
 		name: "change-missed-while-stored-twice",
 		explains: (ledger) =>

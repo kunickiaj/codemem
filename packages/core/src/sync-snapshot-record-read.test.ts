@@ -17,6 +17,7 @@ import {
 	type TestProjectSpaceChange,
 } from "./project-space-test-fixtures.js";
 import { runReplicationBackfillSlice } from "./replication-backfill.js";
+import * as membershipCache from "./scope-membership-cache.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { SecretScanner } from "./secret-scanner.js";
 import * as syncAuth from "./sync-auth.js";
@@ -110,6 +111,11 @@ beforeEach(async () => {
 			updated_at) VALUES (?, ?, 'member', 'active', 1, ?)`).run(SPACE, deviceId, T);
 	setReplicationCursor(db, PEER, { lastApplied: BASELINE, lastAcked: BASELINE });
 	await refreshTestScopeRows(db, {}, { now: new Date() });
+	vi.spyOn(membershipCache, "refreshConfiguredScopeMembershipCache").mockResolvedValue({
+		status: "refreshed",
+		coordinatorId: COORDINATOR,
+		groups: [],
+	});
 	await recordProjects("garden");
 });
 
@@ -448,7 +454,7 @@ describe("memories a device holds when a peer sends a reset or a first snapshot"
 			held: "this device's own memory that the same pass files in the Space",
 			hold: async () => {
 				const memoryId = storeMeadow("local-default");
-				await recordChanges(["garden", "orchard", "meadow"], [entersSpace]);
+				coordinatorChanges(["garden", "orchard", "meadow"], entersSpace);
 				await refreshProjectSpacesForSync(db);
 				expect(spaceOf(memoryId)).toBe(SPACE);
 			},

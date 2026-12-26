@@ -7,17 +7,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { toJson } from "./db.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
-import { refreshProjectSpaceCache } from "./project-space-cache.js";
+import * as recordCache from "./project-space-cache.js";
 import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
 import { applyProjectSpaceRefiles, ownMemoryCoordinatorSpaces } from "./project-space-refile.js";
-import { awaitsRefile, loadProjectSpaceRules } from "./project-space-send.js";
-import { refreshProjectSpacesForSync } from "./project-space-sync-refresh.js";
+import {
+	awaitsRefile,
+	loadProjectSpaceRules,
+	requestProjectSpaceRefresh,
+} from "./project-space-send.js";
+import {
+	refreshProjectSpacesForSync,
+	refreshRequestedProjectSpaces,
+} from "./project-space-sync-refresh.js";
 import {
 	confirmTestProjectSpaces,
 	type TestProjectSpaceChange,
 } from "./project-space-test-fixtures.js";
 import { runScopeBackfillPass } from "./scope-backfill.js";
-import { authorityId } from "./scope-membership-cache.js";
+import * as membershipCache from "./scope-membership-cache.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { applyBootstrapSnapshot } from "./sync-bootstrap.js";
 import { initTestSchema } from "./test-utils.js";
@@ -65,6 +72,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+	vi.restoreAllMocks();
 	vi.unstubAllEnvs();
 	db.close();
 	rmSync(dir, { recursive: true, force: true });
@@ -72,6 +80,43 @@ afterEach(() => {
 
 const recordProjects = (records: Record<string, string>, changes: TestProjectSpaceChange[] = []) =>
 	confirmTestProjectSpaces(db, { coordinatorUrl: COORDINATOR, groupId: GROUP, records, changes });
+
+type MembershipAnswer = "stale" | "partial" | "throws" | (() => unknown);
+
+/**
+ * One sync pass's refresh. The coordinator answers with these records and changes, and then with
+ * this device's memberships: as stored, once `memberships` has changed them, or not for every
+ * group. Returns the reads in the order they were made.
+ */
+async function pass(
+	records: Record<string, string>,
+	changes: TestProjectSpaceChange[] = [],
+	memberships: MembershipAnswer = () => undefined,
+	refresh: typeof refreshRequestedProjectSpaces = refreshProjectSpacesForSync,
+): Promise<string[]> {
+	const reads: string[] = [];
+	vi.spyOn(recordCache, "refreshConfiguredProjectSpaceCache").mockImplementation(async () => {
+		reads.push("records");
+		return new Map([[GROUP, await recordProjects(records, changes)]]);
+	});
+	vi.spyOn(membershipCache, "refreshConfiguredScopeMembershipCache").mockImplementation(
+		async () => {
+			reads.push("memberships");
+			if (memberships === "throws") throw new Error("memberships unavailable");
+			const answered = typeof memberships === "function";
+			if (answered) await memberships();
+			const status = answered ? "refreshed" : memberships;
+			return { status, coordinatorId: COORDINATOR, groups: [] };
+		},
+	);
+	await refresh(db, { keysDir: join(dir, "keys") });
+	return reads;
+}
+
+const leaveSpace = (scopeId: string) =>
+	db
+		.prepare("UPDATE scope_memberships SET status = 'revoked' WHERE scope_id = ? AND device_id = ?")
+		.run(scopeId, LOCAL);
 
 /**
  * A stored memory of `garden`, written before names were recorded. Without `chosen` or an
@@ -199,7 +244,7 @@ describe("refiling this device's memories when a Project's record changes", () =
 	});
 
 	it("waits while another group's records are stale, even for a confirmed group's notice", async () => {
-		const other = { coordinatorId: authorityId(COORDINATOR), groupId: "group-2" };
+		const other = { coordinatorId: membershipCache.authorityId(COORDINATOR), groupId: "group-2" };
 		const path = join(dir, "config.json");
 		writeFileSync(
 			path,
@@ -214,7 +259,7 @@ describe("refiling this device's memories when a Project's record changes", () =
 			groupId: "group-2",
 			records: { garden: SPACE_A },
 		});
-		await refreshProjectSpaceCache(db, other, async () => {
+		await recordCache.refreshProjectSpaceCache(db, other, async () => {
 			throw new Error("offline");
 		});
 		// The groups now disagree, which reads as no record and would send the memory to Local only.
@@ -233,9 +278,9 @@ describe("refiling this device's memories when a Project's record changes", () =
 
 	it("waits for records a full refresh confirms, then refiles during the sync pass", async () => {
 		memory("own-chosen", { scope: SPACE_A, chosen: true });
-		await refreshProjectSpaceCache(
+		await recordCache.refreshProjectSpaceCache(
 			db,
-			{ coordinatorId: authorityId(COORDINATOR), groupId: GROUP },
+			{ coordinatorId: membershipCache.authorityId(COORDINATOR), groupId: GROUP },
 			async ({ nonce }) => ({
 				version: 1,
 				scope_ids: [SPACE_A, SPACE_B],
@@ -248,8 +293,7 @@ describe("refiling this device's memories when a Project's record changes", () =
 		expect(applyProjectSpaceRefiles(db)).toEqual([]);
 		expect(scopes()).toEqual({ "own-chosen": SPACE_A });
 
-		await recordProjects({ garden: SPACE_B });
-		await refreshProjectSpacesForSync(db, { keysDir: join(dir, "keys") });
+		await pass({ garden: SPACE_B });
 		expect(scopes()).toEqual({ "own-chosen": SPACE_B });
 	});
 });
@@ -295,9 +339,7 @@ describe("memories shared before Spaces", () => {
 		"stay in their review when the record %s, however often it is applied",
 		async (_, records, target) => {
 			const review = reviewRows();
-			await recordProjects(records, [moved(2, SPACE_A, records.garden ?? null)]);
-
-			await refreshProjectSpacesForSync(db, { keysDir: join(dir, "keys") });
+			await pass(records, [moved(2, SPACE_A, records.garden ?? null)]);
 
 			expect(reviewRows()).toEqual(review);
 			expect(scopes()).toMatchObject({
@@ -318,8 +360,7 @@ describe("memories shared before Spaces", () => {
 		"end in their review when the upgrade files them %s the record changes",
 		async (order) => {
 			if (order === "before") await runScopeBackfillPass(db);
-			await recordProjects({ garden: SPACE_B }, [moved(2, SPACE_A, SPACE_B)]);
-			await refreshProjectSpacesForSync(db, { keysDir: join(dir, "keys") });
+			await pass({ garden: SPACE_B }, [moved(2, SPACE_A, SPACE_B)]);
 			if (order === "after") await runScopeBackfillPass(db);
 
 			const ended = Object.entries(scopes()).map(([key, scope]) => [key, scope.trim()]);
@@ -377,6 +418,12 @@ describe("a record that names the review Space, which no coordinator manages", (
 
 		expect(scopes()).toEqual({ "own-in-a": "local-default" });
 		expect(awaitsRefile(db, SPACE_A)).toBe(false);
+	});
+
+	it("asks for no memberships, which couldn't settle it", async () => {
+		memory("own-in-a", { scope: SPACE_A, chosen: true });
+		expect(await pass({ garden: REVIEW }, [moved(2, SPACE_A, REVIEW)])).toEqual(["records"]);
+		expect(scopes()).toEqual({ "own-in-a": SPACE_A });
 	});
 
 	it("keeps a snapshot from replacing the memories that wait in the Space", async () => {
@@ -521,6 +568,155 @@ describe("memories in a Space this device is no longer in", () => {
 		applyProjectSpaceRefiles(db);
 
 		expect(scopes()).toEqual({ "own-in-a": SPACE_A });
+	});
+});
+
+const waiting = () =>
+	db.prepare("SELECT COUNT(*) FROM project_space_refiles WHERE applied_at IS NULL").pluck().get();
+const snapshotOfA = () =>
+	applyBootstrapSnapshot(db, AUTHOR, [], {
+		reset_required: true,
+		reason: "boundary_mismatch",
+		scope_id: SPACE_A,
+		generation: 2,
+		snapshot_id: "snap-2",
+		baseline_cursor: null,
+		retained_floor_cursor: null,
+	});
+
+describe("the memberships a pass reads after the records", () => {
+	it("let a memory leave a Space this device was removed from, with no notice for it", async () => {
+		memory("own-in-a", { scope: SPACE_A, chosen: true });
+		// The stored memberships still say this device is in A when it reads the change.
+		const reads = await pass({ garden: SPACE_B }, [moved(2, null, SPACE_B)], () =>
+			leaveSpace(SPACE_A),
+		);
+
+		expect(reads).toEqual(["records", "memberships"]);
+		expect(scopes()).toEqual({ "own-in-a": SPACE_B });
+	});
+
+	it.each(["stale", "partial", "throws"] as const)(
+		"keep every memory of this device in place when the read is %s",
+		async (answer) => {
+			memory("own-in-a", { scope: SPACE_A, chosen: true });
+			memory("own-local-only", { scope: "local-default", chosen: true });
+			memory("other-in-a", { scope: SPACE_A, origin: AUTHOR });
+			await pass({ garden: SPACE_B }, [moved(2, SPACE_A, SPACE_B)], answer);
+
+			// The removal notice needs no memberships, so the other author's copy is gone.
+			expect(scopes()).toEqual({ "own-in-a": SPACE_A, "own-local-only": "local-default" });
+			expect(ops()).toEqual([]);
+			expect(waiting()).toBe(1);
+			expect(snapshotOfA).toThrow(TransferPausedError);
+
+			await pass({ garden: SPACE_B });
+			expect(scopes()).toEqual({ "own-in-a": SPACE_B, "own-local-only": SPACE_B });
+			expect(waiting()).toBe(0);
+			expect(snapshotOfA).not.toThrow();
+		},
+	);
+
+	it("end the wait for a memory that stays, when no change names its Space", async () => {
+		memory("own-in-a", { scope: SPACE_A, chosen: true });
+		const change = [moved(2, null, SPACE_B)];
+		await pass({ garden: SPACE_B }, change, "stale");
+		expect(waiting()).toBe(1);
+		expect(snapshotOfA).toThrow(TransferPausedError);
+
+		await pass({ garden: SPACE_B });
+		expect(scopes()).toEqual({ "own-in-a": SPACE_A });
+		expect(waiting()).toBe(0);
+
+		// It was settled, so nothing asks again, and leaving A later doesn't move the memory.
+		leaveSpace(SPACE_A);
+		expect(await pass({ garden: SPACE_B })).toEqual(["records"]);
+		expect(scopes()).toEqual({ "own-in-a": SPACE_A });
+		expect(snapshotOfA).not.toThrow();
+	});
+
+	it("settle a change when reading them takes longer than records stay confirmed for sends", async () => {
+		memory("own-in-a", { scope: SPACE_A, chosen: true });
+		const settings = { sync_coordinator_url: COORDINATOR, sync_coordinator_group: GROUP };
+		const path = join(dir, "config.json");
+		writeFileSync(path, JSON.stringify({ ...settings, sync_interval_s: 1 }));
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			await pass({ garden: SPACE_B }, [moved(2, SPACE_A, SPACE_B)], () =>
+				vi.setSystemTime(Date.now() + 4_000),
+			);
+			expect(loadProjectSpaceRules(db)?.confirmed).toBe(false);
+		} finally {
+			vi.useRealTimers();
+		}
+		expect(scopes()).toEqual({ "own-in-a": SPACE_B });
+		expect(waiting()).toBe(0);
+	});
+
+	it("are left to the next pass when a push asked for the records", async () => {
+		memory("own-in-a", { scope: SPACE_A, chosen: true });
+		memory("other-in-a", { scope: SPACE_A, origin: AUTHOR });
+		requestProjectSpaceRefresh(db);
+		const change = [moved(2, SPACE_A, SPACE_B)];
+		const reads = await pass({ garden: SPACE_B }, change, undefined, refreshRequestedProjectSpaces);
+		expect(reads).toEqual(["records"]);
+		expect(scopes()).toEqual({ "own-in-a": SPACE_A });
+		expect(waiting()).toBe(1);
+
+		await pass({ garden: SPACE_B });
+		expect(scopes()).toEqual({ "own-in-a": SPACE_B });
+	});
+
+	it("are not read when the records can't be, and nothing moves", async () => {
+		memory("own-in-a", { scope: SPACE_A, chosen: true });
+		await recordProjects({ garden: SPACE_B }, [moved(2, SPACE_A, SPACE_B)]);
+		const memberships = vi.spyOn(membershipCache, "refreshConfiguredScopeMembershipCache");
+		await refreshProjectSpacesForSync(db, { keysDir: join(dir, "keys") });
+		expect(memberships).not.toHaveBeenCalled();
+		expect(scopes()).toEqual({ "own-in-a": SPACE_A });
+		expect(waiting()).toBe(1);
+	});
+});
+
+describe("records and memberships that disagree", () => {
+	it("moves nothing into a Space this device was removed from meanwhile", async () => {
+		memory("own-in-a", { scope: SPACE_A, chosen: true });
+		await pass({ garden: SPACE_B }, [moved(2, SPACE_A, SPACE_B)], () => leaveSpace(SPACE_B));
+		expect(scopes()).toEqual({ "own-in-a": SPACE_A });
+		expect(waiting()).toBe(1);
+
+		// The next records leave out a Space this device isn't in.
+		await pass({});
+		expect(scopes()).toEqual({ "own-in-a": "local-default" });
+		expect(waiting()).toBe(0);
+	});
+
+	it("keeps a change waiting while the records still name a Space this device isn't in", async () => {
+		memory("own-in-a", { scope: SPACE_A, chosen: true });
+		memory("own-local-only", { scope: "local-default", chosen: true });
+		const before = scopes();
+		await pass({ garden: SPACE_B }, [moved(2, SPACE_A, SPACE_B)], () => leaveSpace(SPACE_B));
+		for (let next = 0; next < 2; next += 1) {
+			expect(await pass({ garden: SPACE_B })).toEqual(["records", "memberships"]);
+			expect(scopes()).toEqual(before);
+			expect(ops()).toEqual([]);
+			expect(waiting()).toBe(1);
+			expect(snapshotOfA).toThrow(TransferPausedError);
+		}
+	});
+
+	it("settles nothing when the records changed during the membership read", async () => {
+		memory("own-in-a", { scope: SPACE_A, chosen: true });
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			await pass({ garden: SPACE_B }, [moved(2, null, SPACE_B)], async () => {
+				vi.setSystemTime(Date.now() + 1);
+				await recordProjects({ garden: SPACE_B }, [moved(3, null, SPACE_B)]);
+			});
+		} finally {
+			vi.useRealTimers();
+		}
+		expect(waiting()).toBe(2);
 	});
 });
 
