@@ -11,7 +11,7 @@ import {
 	registerBlockAccessTests,
 } from "./coordinator-device-block-access-test-harness.js";
 import { editorRun } from "./coordinator-space-audience-commit-test-harness.js";
-import { storeEntry } from "./coordinator-space-audience-plan-test-harness.js";
+import { adoptSpace, storeEntry } from "./coordinator-space-audience-plan-test-harness.js";
 import {
 	loseAudienceTables,
 	withAudienceDatabase,
@@ -102,6 +102,28 @@ it("reports a failure when the audience tables are installed during the request"
 		expect(await db.query("SELECT 1 FROM coordinator_device_revocations")).toHaveLength(2);
 		expect(await block(db, target)).toMatchObject({ kind: "revoked" });
 		expect(await activeIn(editor)).toEqual([]);
+	}));
+
+it("ends the access when repeated, after the first group was adopted during the request", () =>
+	audienceRun(
+		(use) => withAudienceDatabase((fixture) => use(fixture)),
+		215_000,
+	)(async (context) => {
+		const { db } = context;
+		const target = await context.device("target", { membership: true });
+		let adopted = false;
+		const batch: AudienceFixture["batch"] = async (statements) => {
+			if (!adopted && statements.length > 1) {
+				adopted = true;
+				await adoptSpace(context);
+			}
+			return db.batch(statements);
+		};
+		await expect(block({ batch }, target)).rejects.toThrow("device_revocation_incomplete");
+		expect(await db.query("SELECT 1 FROM coordinator_device_revocations")).toHaveLength(2);
+		expect(await activeIn(context)).toEqual([target.deviceId]);
+		expect(await block(db, target)).toMatchObject({ kind: "revoked" });
+		expect(await activeIn(context)).toEqual([]);
 	}));
 
 /** Uses the store's own database, so that a test can call the store itself. */

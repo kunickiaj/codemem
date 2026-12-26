@@ -61,7 +61,8 @@ const EVERY_GROUP: AuthLinkStatement = {
 };
 
 /**
- * Whether this coordinator can manage Spaces at all, for an event that also ends access. Throws
+ * Whether this coordinator can manage Spaces at all, and the state of the group, or `adopted` when
+ * any group is and none is named. It is for an event that also ends access. Throws
  * when that storage is damaged, or lost after its migration. `guard` stops a batch when that has
  * changed in the meantime.
  */
@@ -69,19 +70,19 @@ export async function spaceManagement(
 	first: (statement: AuthLinkStatement) => Promise<unknown>,
 	layout: string | undefined,
 	options: StorageLayoutOptions & { groupId?: string } = {},
-): Promise<{ managesSpaces: boolean; guard: AuthLinkStatement }> {
+): Promise<{ managesSpaces: boolean; state: GroupAccessState; guard: AuthLinkStatement }> {
 	const { groupId } = options;
 	const groups = groupId === undefined ? EVERY_GROUP : listedGroups([groupId]);
 	const verdict = groupAccessVerdict(layout, groups, options);
 	const group = (await first(verdict)) as { verdict: string } | undefined;
-	groupAccessState(group?.verdict);
+	const state = groupAccessState(group?.verdict);
 	const guard = {
 		sql: `SELECT CASE WHEN verdict = 'invalid'
 		 THEN json_extract('{}', 'scope_membership_authority_unavailable') ELSE 1 END AS usable
 		 FROM (${verdict.sql})`,
 		values: verdict.values,
 	};
-	return { managesSpaces: layout === "present", guard };
+	return { managesSpaces: layout === "present", state, guard };
 }
 
 /** The coordinator an adopted group belongs to. It never changes after adoption. */

@@ -1,6 +1,6 @@
 import { isAuthControllerId } from "./coordinator-auth-controller.js";
 import type { AuthLinkStatement } from "./coordinator-auth-link.js";
-import { endBlockedAccess } from "./coordinator-device-block-access.js";
+import { endBlockedAccess, NO_GROUP_ADOPTED } from "./coordinator-device-block-access.js";
 import { hashEd25519KeyId } from "./coordinator-ed25519-key-id.js";
 import {
 	ed25519KeyIdForRevocation,
@@ -368,9 +368,12 @@ t.public_key AS publicKey, t.fingerprint ${ACTIVE_TOMBSTONE_SQL}${requiredRemova
 				await this.backend.all({ sql, values: values as (string | null)[], read: true }),
 			)[0];
 		const stored = (await first(groupAccessStorage(this.storage))) as { storage: string };
-		const { managesSpaces, guard } = await spaceManagement(first, stored?.storage, this.storage);
+		const layout = stored?.storage;
+		const { managesSpaces, state, guard } = await spaceManagement(first, layout, this.storage);
 		const check = { ...guard, read: true } as RevocationStatement;
 		if (!managesSpaces) return [check];
+		if (state !== "adopted")
+			return [check, { ...NO_GROUP_ADOPTED, read: true } as RevocationStatement];
 		const { deviceId, publicKey, actorId } = input;
 		const { writes, complete } = endBlockedAccess(
 			{

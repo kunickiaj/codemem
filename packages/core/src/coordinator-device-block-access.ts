@@ -132,6 +132,14 @@ function completeStatement(device: BlockedDevice, own: ReceiptRange): AuthLinkSt
 	};
 }
 
+/** Raises when a group was adopted after the check that found none. */
+export const NO_GROUP_ADOPTED: AuthLinkStatement = {
+	sql: `SELECT CASE WHEN EXISTS (
+	  SELECT 1 FROM main.coordinator_group_access WHERE state = 'adopted')
+	 THEN json_extract('{}', 'device_revocation_incomplete') ELSE 1 END AS complete`,
+	values: [],
+};
+
 /**
  * Put these after the statements that record the block, in the same transaction or batch. They
  * change nothing in a group that isn't adopted.
