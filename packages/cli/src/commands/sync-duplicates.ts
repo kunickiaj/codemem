@@ -30,7 +30,7 @@ const STATE_TEXT: Record<MemoryCopyState, string> = {
 };
 
 /** Titles and Space names can come from other people, so nothing in them may control the terminal. */
-function printable(value: string): string {
+export function printable(value: string): string {
 	return value.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, " ");
 }
 

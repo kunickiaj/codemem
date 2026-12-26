@@ -10,13 +10,13 @@ import * as p from "@clack/prompts";
 import {
 	assertCoordinatorUrlAccepted,
 	coordinatorJoinPairedPreview,
-	countUnappliedChanges,
 	DeviceIdentityError,
 	describeCoordinatorUrlRefusal,
 	ensureDeviceIdentity,
 	expandUserPath,
 	getCodememConfigPath,
 	hiddenMemoryReport,
+	isIncomplete,
 	listPerPeerScopeSyncState,
 	loadRuntimeSigningPublicKey,
 	MemoryStore,
@@ -27,6 +27,7 @@ import {
 	readCodememConfigFile,
 	readCodememConfigFileAtPath,
 	readCoordinatorSyncConfig,
+	readUnappliedChanges,
 	readViewerPidFile,
 	recheckRemovalFromSharing,
 	releaseSpaceMovePauses,
@@ -36,7 +37,8 @@ import {
 	runSyncPass,
 	schema,
 	syncPassPreflight,
-	type UnappliedChangeCount,
+	type UnappliedReport,
+	unappliedLines,
 } from "@codemem/core";
 import { Command, Option } from "commander";
 import { desc, eq } from "drizzle-orm";
@@ -57,7 +59,7 @@ import { pairedDeliveryLossLines } from "./coordinator-join-preview.js";
 import { buildSyncBootstrapCommand } from "./sync-bootstrap.js";
 import { printHiddenMemories } from "./sync-doctor-hidden.js";
 import { directSyncPeerIssues } from "./sync-doctor-transport.js";
-import { buildSyncDuplicatesCommand } from "./sync-duplicates.js";
+import { buildSyncDuplicatesCommand, printable } from "./sync-duplicates.js";
 import {
 	buildServeLifecycleArgs,
 	formatSyncAttempt,
@@ -67,6 +69,7 @@ import {
 import { buildSyncPairCommand } from "./sync-pair.js";
 import { buildSyncRejoinCommand } from "./sync-rejoin.js";
 import { approveRelayKeyCommand, relayKeysCommand } from "./sync-relay-keys.js";
+import { buildSyncUnappliedCommand } from "./sync-unapplied.js";
 
 function readCliConfig(configPath?: string): Record<string, unknown> {
 	return configPath ? readCodememConfigFileAtPath(configPath) : readCodememConfigFile();
@@ -453,38 +456,47 @@ function printDoctorVerdict(report: {
 	coordinator: { refusal: string | null };
 	issues: readonly string[];
 }): void {
-	for (const issue of report.transportIssues) console.log(`- Direct sync: ${issue}`);
+	// The direct sync lines name peers, and a peer chose its name.
+	for (const issue of report.transportIssues) console.log(`- Direct sync: ${printable(issue)}`);
 	if (report.coordinator.refusal) console.log(`- Coordinator: ${report.coordinator.refusal}`);
 	if (report.issues.length > 0) {
-		console.log(`WARN: ${[...new Set(report.issues)].slice(0, 3).join(", ")}`);
+		console.log(`WARN: ${printable([...new Set(report.issues)].slice(0, 3).join(", "))}`);
 	} else {
 		console.log("OK: sync looks healthy");
 	}
 }
 
 /** What sync is holding back: pairings nobody accepted, and changes that weren't applied. */
-function readDoctorWaiting(db: MemoryStore["db"], config: ReturnType<typeof readCliConfig>) {
+function readDoctorWaiting(
+	store: MemoryStore,
+	config: ReturnType<typeof readCliConfig>,
+	issues: string[],
+) {
+	const unapplied = readUnappliedChanges(store.db, {
+		visibleScopeIds: () => store.visibleScopeIds(),
+	});
+	if (isIncomplete(unapplied)) issues.push("changes not applied");
 	return {
-		awaiting: pairingsAwaitingAcceptance(db, {
+		awaiting: pairingsAwaitingAcceptance(store.db, {
 			config: readCoordinatorSyncConfig(config),
 			keysDir: process.env.CODEMEM_KEYS_DIR?.trim() || undefined,
 		}),
-		unapplied: countUnappliedChanges(db),
+		unapplied,
 	};
 }
 
-function printUnappliedChanges({ count, more }: UnappliedChangeCount) {
-	if (count === 0 && !more) return;
-	let changes = count === 1 ? "1 change" : `${count} changes`;
-	if (more) changes = count === 0 ? "Some changes" : `At least ${changes}`;
-	const verb = count === 1 && !more ? "wasn't" : "weren't";
-	console.log(`- ${changes} from paired devices ${verb} applied on this device.`);
+function printUnappliedChanges(report: UnappliedReport) {
+	const lines = unappliedLines(report);
+	// The verdict below lists only a few issues, so this is said here.
+	if (isIncomplete(report)) console.log("- Sync is incomplete.");
+	for (const line of lines) console.log(line.startsWith(" ") ? `  ${line}` : `- ${line}`);
+	if (lines.length > 0) console.log("  Run `codemem sync unapplied` to see them.");
 }
 
 function printAwaitingPairings(awaiting: Array<{ peer_device_id: string; name: string | null }>) {
 	for (const peer of awaiting) {
 		console.log(
-			`- Waiting for you to accept: ${peer.name || peer.peer_device_id}. Sync without a coordinator isn't running yet. To allow it for this device, run \`codemem sync pair --accept-file\` with its pairing payload.`,
+			`- Waiting for you to accept: ${printable(peer.name || peer.peer_device_id)}. Sync without a coordinator isn't running yet. To allow it for this device, run \`codemem sync pair --accept-file\` with its pairing payload.`,
 		);
 	}
 }
@@ -560,7 +572,7 @@ doctorCmd.action(
 			issues.push(...transportIssues);
 			if (!config.sync_enabled) issues.push("sync is disabled");
 			const coordinator = checkCoordinatorTransport(config, issues);
-			const waiting = readDoctorWaiting(store.db, config);
+			const waiting = readDoctorWaiting(store, config, issues);
 			const hiddenMemories = hiddenMemoryReport(store);
 
 			const peerDetails = await checkDoctorPeers(peers, issues);
@@ -582,7 +594,7 @@ doctorCmd.action(
 						peers: peerDetails,
 						coordinator_transport: coordinator.transport,
 						pairings_awaiting_acceptance: waiting.awaiting.map((peer) => peer.peer_device_id),
-						unapplied_changes: waiting.unapplied,
+						unapplied_changes: { ...waiting.unapplied, entries: undefined },
 						hidden_memories: hiddenMemories.hidden,
 						unclear_memories: hiddenMemories.unclear,
 						issues: [...new Set(issues)],
@@ -638,6 +650,7 @@ doctorCmd.action(
 );
 syncCommand.addCommand(doctorCmd);
 syncCommand.addCommand(buildSyncDuplicatesCommand());
+syncCommand.addCommand(buildSyncUnappliedCommand());
 
 // ---- sync peer diagnostics ----
 
@@ -807,6 +820,18 @@ syncCommand.addCommand(disableCmd);
 
 // ---- sync peers ----
 
+/** A peer that last synced without error is only ok when nothing it sent is missing. */
+function peerStatusText({
+	last_error,
+	unapplied,
+}: {
+	last_error: string | null;
+	unapplied?: UnappliedReport["devices"][number];
+}): string {
+	if (last_error) return last_error;
+	return unapplied ? `${unapplied.label}. ${unapplied.message}` : "ok";
+}
+
 const peersCommand = new Command("peers")
 	.configureHelp(helpStyle)
 	.description("Show peer health and sync progress");
@@ -815,12 +840,16 @@ addJsonOption(peersCommand);
 peersCommand.action((opts: { db?: string; dbPath?: string; json?: boolean }) => {
 	const store = new MemoryStore(resolveDbPath(resolveDbOpt(opts)));
 	try {
+		const { devices } = readUnappliedChanges(store.db, {
+			visibleScopeIds: () => store.visibleScopeIds(),
+		});
 		const peers = syncPeersWithScopes(store).map(({ peer, scopes }) => ({
 			peer_device_id: peer.peer_device_id,
 			name: peer.name,
 			addresses: peer.addresses,
 			last_sync_at: peer.last_sync_at,
 			last_error: peer.last_error,
+			unapplied: devices.find((device) => device.peer_device_id === peer.peer_device_id),
 			scopes,
 		}));
 
@@ -835,15 +864,15 @@ peersCommand.action((opts: { db?: string; dbPath?: string; json?: boolean }) => 
 			return;
 		}
 		for (const peer of peers) {
-			const label = peer.name || peer.peer_device_id;
+			const label = printable(peer.name || peer.peer_device_id);
 			const addrs = peer.addresses || "(no addresses)";
 			p.log.message(
-				`${label}\n  addresses: ${addrs}\n  last_sync: ${peer.last_sync_at ?? "never"}\n  status: ${peer.last_error ?? "ok"}`,
+				`${label}\n  addresses: ${addrs}\n  last_sync: ${peer.last_sync_at ?? "never"}\n  status: ${printable(peerStatusText(peer))}`,
 			);
 			if (peer.scopes.length > 0) {
 				const scopeLines = peer.scopes.map((scope) => {
 					const state = scope.bootstrapped ? "received" : "pending";
-					return `    - ${scope.label} (${scope.scope_id}): ${state}`;
+					return `    - ${printable(scope.label)} (${printable(scope.scope_id)}): ${state}`;
 				});
 				p.log.message(["  Spaces:", ...scopeLines].join("\n"));
 			}

@@ -2101,12 +2101,10 @@ export type {
 } from "./types.js";
 export { recordingUnapplied } from "./unapplied-changes.js";
 export {
-	countUnappliedChanges,
 	dismissUnappliedChange,
 	dismissUnlistedChanges,
 	isIncomplete,
 	readUnappliedChanges,
-	type UnappliedChangeCount,
 	type UnappliedDevice,
 	type UnappliedEntry,
 	type UnappliedReport,

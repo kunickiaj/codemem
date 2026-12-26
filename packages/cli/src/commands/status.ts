@@ -3,11 +3,14 @@ import {
 	collectOperationalStatus,
 	connectReadOnly,
 	isEmbeddingDisabled,
+	isIncomplete,
 	type OperationalStatusSnapshot,
 	readCodememConfigFile,
 	readCodememConfigFileAtPath,
 	readViewerPidFile,
 	resolveDbPath,
+	type UnappliedReport,
+	unappliedLines,
 	VERSION,
 } from "@codemem/core";
 import { Command } from "commander";
@@ -28,7 +31,7 @@ import {
 } from "../viewer-runtime.js";
 
 export type DatabaseState = "ready" | "missing" | "unavailable" | "unknown";
-export type SyncState = "healthy" | "degraded" | "disabled" | "error" | "unknown";
+export type SyncState = "healthy" | "incomplete" | "degraded" | "disabled" | "error" | "unknown";
 export type MaintenanceState = "idle" | "running" | "failed" | "unknown";
 export type SemanticIndexState =
 	| "healthy"
@@ -61,7 +64,7 @@ export interface OperationalStatusReport {
 	version: string;
 	database: { state: DatabaseState };
 	runtime: { viewer: ViewerRuntimeObservation["state"]; pid?: number };
-	sync: { state: SyncState };
+	sync: { state: SyncState; unapplied?: Omit<UnappliedReport, "entries"> };
 	maintenance: { state: MaintenanceState };
 	semantic_index: { state: SemanticIndexState };
 	raw_events: { state: RawEventsState; pending: number };
@@ -266,6 +269,26 @@ function projectSync(
 	return "healthy";
 }
 
+/** A sync that otherwise works is incomplete while changes from a paired device are missing. */
+function projectSyncReport(
+	enabled: boolean,
+	snapshot: OperationalStatusSnapshot | null,
+	checkedAt: Date,
+	attention: StatusAttention[],
+): OperationalStatusReport["sync"] {
+	const state = projectSync(enabled, snapshot, checkedAt, attention);
+	const report = snapshot?.sync.unapplied;
+	if (!report) return { state };
+	const { entries: _entries, ...unapplied } = report;
+	if (!isIncomplete(report)) return { state, unapplied };
+	attention.push({
+		code: "sync_unapplied",
+		severity: "warning",
+		message: "Changes from paired devices were not applied; run `codemem sync unapplied`",
+	});
+	return { state: state === "healthy" ? "incomplete" : state, unapplied };
+}
+
 function addDatabaseAttention(state: DatabaseState, attention: StatusAttention[]): void {
 	if (state === "missing") {
 		attention.push({
@@ -467,7 +490,7 @@ export async function collectStatusReport(
 	const attention: StatusAttention[] = [];
 	addDatabaseAttention(databaseState, attention);
 	addRuntimeAttention(runtime, attention);
-	const sync = projectSync(syncEnabled(config, deps.env), snapshot, checkedAt, attention);
+	const sync = projectSyncReport(syncEnabled(config, deps.env), snapshot, checkedAt, attention);
 	const subsystems = projectDatabaseSubsystems(
 		snapshot,
 		observerConfigured(config, deps.env),
@@ -475,16 +498,15 @@ export async function collectStatusReport(
 		attention,
 	);
 	const ok = !attention.some((item) => item.severity === "error");
-	const boundedAttention = boundAttention(attention);
 	return {
 		checked_at: checkedAt.toISOString(),
 		ok,
 		version: VERSION,
 		database: { state: databaseState },
 		runtime: runtime.pid ? { viewer: runtime.state, pid: runtime.pid } : { viewer: runtime.state },
-		sync: { state: sync },
+		sync,
 		...subsystems,
-		attention: boundedAttention,
+		attention: boundAttention(attention),
 	};
 }
 
@@ -494,6 +516,9 @@ export function renderStatusReport(report: OperationalStatusReport): string {
 		`Database:       ${report.database.state}`,
 		`Service:        ${report.runtime.viewer}${report.runtime.pid ? ` (pid ${report.runtime.pid})` : ""}`,
 		`Sync:           ${report.sync.state}`,
+		...(report.sync.unapplied
+			? unappliedLines(report.sync.unapplied).map((line) => `  ${line}`)
+			: []),
 		`Maintenance:    ${report.maintenance.state}`,
 		`Semantic index: ${report.semantic_index.state}`,
 		`Raw events:     ${report.raw_events.state}${

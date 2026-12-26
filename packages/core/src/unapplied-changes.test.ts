@@ -693,10 +693,16 @@ it("is read only by status output", () => {
 			.map((file) => relative(packages, file))
 			.sort();
 
-	expect(using(/unapplied-changes-status\.js/)).toEqual(["core/src/index.ts"]);
-	expect(using(/countUnappliedChanges|readUnappliedChanges|dismissUnapplied/)).toEqual([
+	// The package's exports, the status collector and the tables' two owners.
+	expect(using(/unapplied-changes-status\.js/)).toEqual([
+		"core/src/index.ts",
+		"core/src/operational-status.ts",
+	]);
+	expect(using(/readUnappliedChanges|dismissUnapplied/)).toEqual([
+		"cli/src/commands/sync-unapplied.ts",
 		"cli/src/commands/sync.ts",
 		"core/src/index.ts",
+		"core/src/operational-status.ts",
 		"core/src/unapplied-changes-status.ts",
 	]);
 	expect(using(/FROM unapplied_change/)).toEqual([
