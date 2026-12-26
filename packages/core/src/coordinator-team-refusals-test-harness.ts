@@ -5,7 +5,9 @@ import {
 	choose,
 	deny,
 	identity,
+	recordRemoval,
 	removePerson,
+	revoke,
 	setEnrollment,
 	snapshot,
 	team,
@@ -17,6 +19,7 @@ import {
 	editorRun,
 	refused,
 	reviewed,
+	storedEndings,
 } from "./coordinator-space-audience-commit-test-harness.js";
 import { type AudienceEdit, planSpaceAudience } from "./coordinator-space-audience-plan.js";
 import {
@@ -138,22 +141,85 @@ function registerEntries(run: Run) {
 	});
 }
 
-function registerReasons(run: Run) {
-	/** A member that one Team excludes and another hasn't reviewed. Its own entry names it too. */
-	async function seedReasons(editor: Editor) {
-		const { teammate, member, teamId } = await seedTeam(editor, "reviewed_allowlist");
-		const other = await editor.team(teammate);
-		await choose(editor.db, other, member.entry, "excluded");
-		return { member, other, entries: [team(teamId), team(other), member.entry] };
-	}
+/** What refuses a device for good, whatever its Teams say about it. */
+const PERMANENT: [name: string, refuse: (editor: Editor, target: Device) => Promise<unknown>][] = [
+	["blocked by ID", ({ db }, target) => revoke(db, target, "device_id")],
+	["blocked by key", ({ db }, target) => revoke(db, target, "ed25519_key")],
+	["removed", ({ db }, target) => recordRemoval(db, target)],
+	["denied for the Space", (editor, target) => denySpace(editor, target)],
+	[
+		"denied for the Space by an earlier recovery",
+		async (editor, target) => vetoSpace(editor, await editor.team(target), target),
+	],
+	[
+		"denied for a Team",
+		async (editor, target) => {
+			const teamId = await editor.team(target);
+			await deny(editor.db, editor.scope, teamId, target);
+			return teamId;
+		},
+	],
+];
 
+/** A member that one Team excludes and another hasn't reviewed. Its own entry names it too. */
+async function seedReasons(editor: Editor) {
+	const { teammate, member, teamId } = await seedTeam(editor, "reviewed_allowlist");
+	const other = await editor.team(teammate);
+	await choose(editor.db, other, member.entry, "excluded");
+	return { teammate, member, teamId, other, entries: [team(teamId), team(other), member.entry] };
+}
+
+function registerPermanentReasons(run: Run) {
+	it.each(PERMANENT)(
+		"stores no reason that an admin can undo for a device that is also %s",
+		(name, refuse) =>
+			run(async (editor) => {
+				// One Team excludes the device, and another hasn't reviewed it.
+				const { member, entries } = await seedReasons(editor);
+				const refusing = await refuse(editor, member);
+				const named = name === "denied for a Team" ? [team(refusing as string)] : [];
+				expect(await editor.edit([...entries, ...named])).toMatchObject({
+					loses: [member.deviceId],
+				});
+				const endings = await storedEndings(editor);
+				const reasons = endings.flatMap(({ reasons }) => reasons as string[][]);
+				expect(new Set(reasons.map(([, , reason]) => reason))).toEqual(new Set(["device_refused"]));
+			}),
+	);
+}
+
+function registerReasons(run: Run) {
 	it("names only the Teams with the decisive reason", () =>
 		run(async (editor) => {
 			const { member, other, entries } = await seedReasons(editor);
 			const { deviceId } = member;
-			expect(await editor.edit(entries)).toMatchObject({
+			const result = await editor.edit(entries);
+			expect(result).toMatchObject({
 				lostAccess: [{ deviceId, entryKind: "team", entryId: other, reason: "device_excluded" }],
 			});
+			// The record says the same, for good.
+			const { commitId } = result as { commitId: string };
+			const reasons = [["team", other, "device_excluded"]];
+			expect(await storedEndings(editor)).toEqual([{ deviceId, commitId, reasons }]);
+		}));
+
+	it("stores the reasons of each device, with every entry that names a denied one", () =>
+		run(async (editor) => {
+			const { teammate, member, teamId, other, entries } = await seedReasons(editor);
+			await deny(editor.db, editor.scope, other, member);
+			await choose(editor.db, other, teammate.entry, "excluded");
+			const result = await editor.edit(entries);
+			expect(result).toMatchObject({ loses: [teammate.deviceId, member.deviceId] });
+			const { commitId } = result as { commitId: string };
+			const denied = [
+				["device", member.deviceId],
+				["team", teamId],
+				["team", other],
+			].map((entry) => [...entry, "device_refused"]);
+			expect(await storedEndings(editor)).toEqual([
+				{ deviceId: teammate.deviceId, commitId, reasons: [["team", other, "device_excluded"]] },
+				{ deviceId: member.deviceId, commitId, reasons: denied },
+			]);
 		}));
 
 	it("stops an edit when the reason for a loss has changed since the preview", () =>
@@ -454,6 +520,7 @@ export function registerTeamRefusalTests(
 	describe("reviews", () => {
 		registerReviews(run);
 		registerReasons(run);
+		registerPermanentReasons(run);
 		registerUnsure(run);
 	});
 	describe("taking a Team out", () => {

@@ -21,6 +21,7 @@ import {
 	refused,
 	reviewed,
 	SIGNERS,
+	storedEndings,
 } from "./coordinator-space-audience-commit-test-harness.js";
 import {
 	audienceBackend,
@@ -225,9 +226,11 @@ function registerExclusions(run: Run) {
 				entryId: teamId,
 				reason: "device_excluded",
 			};
-			expect(await edit(excluded)).toMatchObject({
-				spaces: [{ loses: [a.deviceId], lostAccess: [loss] }],
-			});
+			const result = await edit(excluded);
+			expect(result).toMatchObject({ spaces: [{ loses: [a.deviceId], lostAccess: [loss] }] });
+			const { commitId } = result as { commitId: string };
+			const reasons = [["team", teamId, "device_excluded"]];
+			expect(await storedEndings(editor)).toEqual([{ deviceId: a.deviceId, commitId, reasons }]);
 			expect(await edit(roster([a]))).toMatchObject({
 				spaces: [{ gains: [], staysRemoved: [a.deviceId] }],
 			});

@@ -73,6 +73,16 @@ export const AUDIT = `SELECT a.action, a.device_id, a.status, a.membership_epoch
  JOIN coordinator_scope_membership_effect_receipts r ON r.effect_id = a.effect_id
  WHERE a.scope_id = ? ORDER BY a.device_id`;
 
+/** The request of each stored revocation, by Space and device. */
+export async function storedEndings({ db, scope }: Pick<Editor, "db" | "scope">) {
+	const rows = (await db.query(
+		`SELECT device_id, request_json FROM coordinator_scope_membership_effect_receipts
+		 WHERE scope_id = ? AND action = 'revoke' ORDER BY device_id`,
+		scope.scopeId,
+	)) as { device_id: string; request_json: string }[];
+	return rows.map((row) => ({ deviceId: row.device_id, ...JSON.parse(row.request_json) }));
+}
+
 type Run = (test: (editor: Editor) => Promise<void>) => Promise<void>;
 
 export const refused = (reason: string) => expect.objectContaining({ kind: "refused", reason });
@@ -186,6 +196,24 @@ function registerRecords(run: Run) {
 		}));
 }
 
+function registerEndings(run: Run) {
+	it("stores no reason for a device that no entry names any more, and none for a grant", () =>
+		run(async (editor) => {
+			const { lost, result } = await editThree(editor);
+			const { commitId } = result;
+			expect(await storedEndings(editor)).toEqual([
+				{ deviceId: lost.deviceId, commitId, reasons: [] },
+			]);
+			expect(
+				await editor.db.query(
+					`SELECT request_json FROM coordinator_scope_membership_effect_receipts
+					 WHERE scope_id = ? AND action = 'grant'`,
+					editor.scope.scopeId,
+				),
+			).toEqual([{ request_json: JSON.stringify({ commitId }) }]);
+		}));
+}
+
 function registerOtherWrites(run: Run) {
 	it("records an edit that changes no membership", () =>
 		run(async ({ db, scope, device, edit }) => {
@@ -244,6 +272,7 @@ export const writeMemberships = (
 				scopeId,
 				gains,
 				loses,
+				lostAccess: [],
 				unchanged,
 			})),
 		}),
@@ -495,6 +524,7 @@ export function registerSpaceAudienceCommitTests(
 	describe("write", () => {
 		registerWrites(run);
 		registerRecords(run);
+		registerEndings(run);
 		registerOtherWrites(run);
 	});
 	describe("devices without access", () => registerSeveralSpaces(run));
