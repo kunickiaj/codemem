@@ -561,6 +561,12 @@ export {
 	loadDeviceIdentityInventorySnapshot,
 	projectDeviceIdentityInventory,
 } from "./device-identity-inventory.js";
+export {
+	answerDeviceQuestion,
+	type DeviceQuestion,
+	type DeviceQuestionKind,
+	listDeviceQuestions,
+} from "./device-questions.js";
 export { removeRevokedPeers, verifiedLocalKeyId } from "./device-retirement.js";
 export { withDiagnosticStoreSnapshot } from "./diagnostic-store-snapshot.js";
 export type {

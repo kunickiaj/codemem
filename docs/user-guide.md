@@ -484,6 +484,7 @@ codemem status --db-path ./codemem.sqlite --config ./codemem.json
 - Terminal raw-event and observer failures affect `ok` for 24 hours; use `codemem diagnostics capture check` for the detailed reliability window.
 - Capture failure messages identify the known processing stage. `no_processable_input` means input preparation stopped before observer inference. Structural repair failures mean incomplete output could not be repaired, while output validation and filtering failures mean returned output produced no storable content. Technical details in Health diagnostics distinguish these stages and empty responses without including captured content. Unknown stages remain unspecified. These descriptions do not change retry or completion rules.
 - Observer batches in `failed` or `error` with a provider error code updated in the last 24 hours produce `observer.state: degraded` and an `observer_recent_failures` warning that gives their number and the age of the most recent one. Older rows remain in capture history without adding this warning. A batch that later succeeds on retry no longer counts. This count does not predict whether a batch will retry.
+- While sync is on, `own_device_unconfirmed` and `device_key_changed` warnings count the paired devices that wait for your answer. See [Confirm your devices and changed keys](#confirm-your-devices-and-changed-keys). They don't change the sync state.
 - Sync reports `error` while the sync daemon's last pass failed and no peer has synced since, or when sync needs attention. When peers have synced after the daemon's error, for example after a failed coordinator maintenance step, sync reports `degraded` with a `sync_daemon_warning` that gives both ages. Peers whose last sync attempt failed, such as offline devices, add a `sync_degraded` warning with their count.
 - Status no longer labels database failures as observer `backoff`. It only probes viewer health, so it cannot confirm an active retry pause. The viewer's `/api/observer-status` reports the running worker's authentication-backoff timer. An `idle` CLI observer state means there are no recent recorded failures to report. An active runtime pause may still exist.
 - `codemem service status` replaces `codemem sync status` for operational health.
@@ -1285,6 +1286,24 @@ Sync starts as **Not verified** after an upgrade until Codemem observes the dire
 For several setup-ready devices, select each device, choose an Identity for each one, and confirm each choice. Codemem does not assign an Identity from a suggestion in this flow. The review step lists every device and target Identity before the atomic commit. A prefilled local or suggested Identity is still unconfirmed until you select the confirmation checkbox.
 
 Setting up or changing a device's Identity needs a device with a coordinator and its admin secret, like other access changes. On any other device, Devices shows these controls disabled and says why. Pairing, removing a device and sync work without a coordinator.
+
+#### Confirm your devices and changed keys
+
+codemem asks you two things about paired devices, in `codemem status` and on the command line. It will use the answers to check who wrote the memories that this device receives. Sync doesn't use them yet.
+
+- **Is this device yours?** codemem asks once for each device that is assigned to you, on each of your devices. An assignment can come from the coordinator or from an older version, so it doesn't count as your answer. If the device isn't yours, don't confirm it, and change its Identity.
+- **Does the new key belong to the same device?** codemem asks when a paired device has another key than before. That happens after codemem was set up again on it, but also when another device took its place. Ask the person who uses it before you approve. Pairing it again doesn't approve the key.
+
+```fish
+codemem sync peers confirm
+codemem sync peers confirm <device>
+codemem sync peers approve-key
+codemem sync peers approve-key <device>
+```
+
+Without a device, each command lists what is open. With one, it shows the fingerprints and asks. To compare a fingerprint, run `codemem sync pair --payload-only` on the other device, which prints its own. To answer from a script, list the questions with `--json`, then pass the fingerprint you checked with `--key` and the question's `revision` with `--revision`. If the key, the name, the pairing or the assignment changed after you saw the question, nothing is stored.
+
+A confirmation ends when the device is unpaired, gets another key, or is assigned again. codemem then asks again.
 
 Changing a configured device's Identity is a separate rebind flow. It shows both the previous and target Identities and requires another reviewed confirmation. If device evidence changes after preview, refresh Devices and review the current information before retrying.
 

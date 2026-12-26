@@ -32,6 +32,8 @@ import {
 	emitJsonError,
 	resolveDbOpt,
 } from "../shared-options.js";
+import { askAboutChangedKey, changedKeyOf } from "./sync-device-questions.js";
+import { printable } from "./sync-duplicates.js";
 import { collectAdvertiseAddresses, parseProjectList } from "./sync-helpers.js";
 
 export interface SyncPairOptions {
@@ -217,18 +219,25 @@ function savePairing(store: MemoryStore, opts: SyncPairOptions, pairing: ParsedP
 	}).immediate();
 }
 
-function acceptPairing(store: MemoryStore, opts: SyncPairOptions, text: string): void {
+async function acceptPairing(
+	store: MemoryStore,
+	opts: SyncPairOptions,
+	text: string,
+): Promise<void> {
 	const pairing = parsePayload(opts, text);
 	savePairing(store, opts, pairing);
+	const changedKey = changedKeyOf(store, pairing.deviceId);
 	if (opts.json) {
-		console.log(JSON.stringify({ ok: true, peer_device_id: pairing.deviceId }));
+		const approval = changedKey ? { needs_key_approval: true } : {};
+		console.log(JSON.stringify({ ok: true, peer_device_id: pairing.deviceId, ...approval }));
 		return;
 	}
-	p.log.success(`Paired with ${pairing.deviceId}`);
+	p.log.success(`Paired with ${printable(pairing.deviceId)}`);
 	const config = readCoordinatorSyncConfig(readCliConfig(opts.config));
 	const keysDir = process.env.CODEMEM_KEYS_DIR?.trim() || undefined;
 	if (coordinatorFreeOpen(store.db, { config, attestation: { keysDir } }))
 		p.log.info(PAIR_ACCEPTED_NOTICE);
+	if (changedKey) await askAboutChangedKey(store, changedKey);
 }
 
 function readCliConfig(configPath?: string): Record<string, unknown> {
@@ -276,7 +285,7 @@ async function runPair(opts: SyncPairOptions): Promise<void> {
 		checkModeFlags(opts);
 		const acceptText = await readAcceptText(opts);
 		checkFilterFlags(opts, acceptText);
-		if (acceptText?.trim()) acceptPairing(store, opts, acceptText);
+		if (acceptText?.trim()) await acceptPairing(store, opts, acceptText);
 		else printPairingPayload(store, opts);
 	} catch (error) {
 		reportFailure(opts, error);
