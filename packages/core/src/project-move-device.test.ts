@@ -732,33 +732,39 @@ it.each([false, true])(
 	},
 );
 
-it.each([
-	["newer than", 4],
-	["older than", 2],
-])("still fails a planned move %s a removed copy in a Space it doesn't name", async (_, rev) => {
-	await announce();
-	const id = memory({ id: "received-copy", origin: peer });
-	const { newSide } = peerReassignment(id);
-	const payload = JSON.parse(newSide.payload_json ?? "{}");
-	const throughOtherSpace = {
-		...newSide,
-		clock_rev: rev,
-		payload_json: JSON.stringify({ ...payload, revision: rev, old_scope_id: "space-in-between" }),
-	};
-	db()
-		.prepare(`UPDATE memory_items SET active = 0, deleted_at = ?, rev = 3, metadata_json = ?
-			WHERE id = ?`)
-		.run(now, JSON.stringify({ clock_device_id: peer }), id);
-	const row = db().prepare("SELECT * FROM memory_items WHERE import_key = 'received-copy'");
-	const before = row.all();
+describe("a move beside a Project move, from a Space that the held copy is not in", () => {
+	const removed = "active = 0, deleted_at = '2026-01-01T00:00:00.000Z'";
+	const live = "active = 1, deleted_at = NULL";
+	it.each([
+		["newer than", "live", live, 4, peer, true],
+		["newer than", "removed", removed, 4, peer, true],
+		["older than", "removed", removed, 2, "another-device", true],
+		["older than", "removed", removed, 2, peer, false],
+	])("changes nothing when it is %s a %s copy", async (_, _state, state, rev, writer, isListed) => {
+		await announce();
+		const id = memory({ id: "received-copy", origin: peer });
+		const { newSide } = peerReassignment(id);
+		const payload = JSON.parse(newSide.payload_json ?? "{}");
+		const throughOtherSpace = {
+			...newSide,
+			clock_rev: rev,
+			payload_json: JSON.stringify({ ...payload, revision: rev, old_scope_id: "space-in-between" }),
+		};
+		db()
+			.prepare(`UPDATE memory_items SET ${state}, rev = 3, metadata_json = ? WHERE id = ?`)
+			.run(JSON.stringify({ clock_device_id: writer }), id);
+		const row = db().prepare("SELECT * FROM memory_items WHERE import_key = 'received-copy'");
+		const before = row.all();
 
-	const result = applyReplicationOps(db(), [throughOtherSpace], self, undefined, {
-		activityPeerDeviceId: peer,
-		inboundScopeValidation: { peerDeviceId: peer },
+		const result = applyReplicationOps(db(), [throughOtherSpace], self, undefined, {
+			activityPeerDeviceId: peer,
+			inboundScopeValidation: { peerDeviceId: peer },
+		});
+		expect(result.errors).toEqual([]);
+		expect(row.all()).toEqual(before);
+		const reasons = db().prepare("SELECT reason FROM unapplied_changes").pluck().all();
+		expect(reasons).toEqual(isListed ? ["unclear_move"] : []);
 	});
-	expect(result.errors).toEqual([expect.stringContaining("reassign_existing_scope_mismatch")]);
-	expect(row.all()).toEqual(before);
-	expect(db().prepare("SELECT * FROM unapplied_changes").all()).toEqual([]);
 });
 
 it.each(["merge", "replace"] as const)(
