@@ -1,3 +1,4 @@
+import { requestAuthorRecovery } from "./author-recovery.js";
 import type { Database } from "./db.js";
 import { readLocalIdentityGenerationMarker } from "./local-identity-generation.js";
 import { type PinnedKey, pinnedKey } from "./memory-author-keys.js";
@@ -64,6 +65,7 @@ export function confirmOwnDevice(db: Database, input: OwnDeviceConfirmation): bo
 				key.pairingInstanceId,
 				new Date().toISOString(),
 			);
+			requestAuthorRecovery(db, { ...key, deviceId: input.deviceId }, "device_confirmed");
 			return true;
 		})
 		.immediate();
