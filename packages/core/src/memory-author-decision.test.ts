@@ -231,7 +231,7 @@ it("is decided only inside a transaction, and writes nothing", () => {
 	decide(store, { id: newId("mia"), from: "mia" });
 	expect(store.db.prepare("SELECT total_changes()").pluck().get()).toBe(before);
 	const local = { deviceId: store.deviceId, actorId: store.actorId };
-	const sender = { deviceId: "mia", publicKey: keyOf("mia"), pairingInstanceId: "x" };
+	const sender = { deviceId: "mia", fingerprint: fingerprintOf("mia"), pairingInstanceId: "x" };
 	expect(() =>
 		decideMemoryAuthor(store.db, local, { entityId: OLD_ID, claimedOriginDeviceId: null, sender }),
 	).toThrow("memory_author_transaction_required");

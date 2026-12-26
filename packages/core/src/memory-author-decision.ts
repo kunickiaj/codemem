@@ -4,7 +4,6 @@ import { blankPlaceholderSql } from "./memory-author-schema.js";
 import { localAuthorSourceIds } from "./memory-copy-provenance.js";
 import { verifiedMemoryCreator } from "./memory-creation-provenance.js";
 import { confirmedOwnDevice } from "./own-device-grants.js";
-import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
 /*
  * Decides whether text that arrives for a memory comes from the device that wrote the memory. An ID
@@ -12,12 +11,30 @@ import { fingerprintPublicKey } from "./sync-fingerprint.js";
  * is known about it stays provisional.
  */
 
-/** The device at the other end, as the transport authenticated it. Nothing here is a claim. */
+/** The device at the other end, as the transport authenticated it when the exchange started. */
 export interface AuthenticatedSender {
 	deviceId: string;
-	publicKey: string;
-	/** The pairing the exchange started under. */
+	/** Fingerprint of the key it used. */
+	fingerprint: string;
 	pairingInstanceId: string;
+}
+
+/** What a caller knows about the sender. Anything missing makes it nobody. */
+export type ClaimedSender = {
+	[Field in keyof AuthenticatedSender]: AuthenticatedSender[Field] | null | undefined;
+};
+
+/** Whether this device is still paired with the sender under that key and pairing. Reads only. */
+export function isAuthenticatedSender(
+	db: Database,
+	sender: ClaimedSender,
+): sender is AuthenticatedSender {
+	const key = sender.deviceId ? pinnedKey(db, sender.deviceId) : null;
+	return (
+		key !== null &&
+		key.fingerprint === sender.fingerprint &&
+		key.pairingInstanceId === sender.pairingInstanceId
+	);
 }
 
 export interface ArrivingText {
@@ -51,7 +68,8 @@ export type AuthorDecision = AuthorEvidence | { accepted: false; reason: AuthorR
 
 interface LocalDevice {
 	deviceId: string;
-	actorId: string;
+	/** Null when its Identity is unclear. Then no device counts as its own. */
+	actorId: string | null;
 }
 
 const refused = (reason: AuthorRefusal): AuthorDecision => ({ accepted: false, reason });
@@ -64,12 +82,7 @@ export function decideMemoryAuthor(
 ): AuthorDecision {
 	if (!db.inTransaction) throw new Error("memory_author_transaction_required");
 	const { sender } = item;
-	const key = pinnedKey(db, sender.deviceId);
-	if (
-		key?.fingerprint !== fingerprintPublicKey(sender.publicKey) ||
-		key.pairingInstanceId !== sender.pairingInstanceId
-	)
-		return refused("pairing_changed");
+	if (!isAuthenticatedSender(db, sender)) return refused("pairing_changed");
 	const evidence = (
 		kind: AuthorEvidence["kind"],
 		creatorDeviceId: string | null,
@@ -80,10 +93,10 @@ export function decideMemoryAuthor(
 		creatorDeviceId,
 		creatorFingerprint,
 		voucherDeviceId: sender.deviceId,
-		voucherFingerprint: key.fingerprint,
-		pairingInstanceId: key.pairingInstanceId,
+		voucherFingerprint: sender.fingerprint,
+		pairingInstanceId: sender.pairingInstanceId,
 	});
-	const senderKeyChanged = authorKeyState(db, sender.deviceId, key.fingerprint) === "changed";
+	const senderKeyChanged = authorKeyState(db, sender.deviceId, sender.fingerprint) === "changed";
 
 	const creator = verifiedMemoryCreator(db, item.entityId);
 	if (creator === null) {
@@ -94,11 +107,13 @@ export function decideMemoryAuthor(
 	if (creator === sender.deviceId)
 		return senderKeyChanged
 			? refused("key_not_approved")
-			: evidence("creator", creator, key.fingerprint);
-	if (!confirmedOwnDevice(db, sender.deviceId, local.actorId)) return refused("not_from_creator");
+			: evidence("creator", creator, sender.fingerprint);
+	const { actorId } = local;
+	if (!actorId || !confirmedOwnDevice(db, sender.deviceId, actorId))
+		return refused("not_from_creator");
 	if (localAuthorSourceIds(db, local.deviceId).includes(creator))
 		return evidence("own_device", local.deviceId, null);
-	const creatorKey = confirmedOwnDevice(db, creator, local.actorId);
+	const creatorKey = confirmedOwnDevice(db, creator, actorId);
 	if (!creatorKey) return refused("creator_not_confirmed");
 	// Confirming a device as one's own doesn't approve a key that replaced another one.
 	if (authorKeyState(db, creator, creatorKey.fingerprint) === "changed")

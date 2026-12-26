@@ -102,7 +102,7 @@ export function decide(store: MemoryStore, arrival: Arrival): AuthorDecision {
 				claimedOriginDeviceId: arrival.claimedOrigin ?? null,
 				sender: {
 					deviceId: from,
-					publicKey: arrival.key ?? keyOf(from),
+					fingerprint: fingerprintPublicKey(arrival.key ?? keyOf(from)),
 					pairingInstanceId: arrival.pairingInstanceId ?? pairingInstance(store, from),
 				},
 			},

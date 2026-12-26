@@ -12,7 +12,14 @@ import { createHash } from "node:crypto";
 import { type Database, withoutBusyWait } from "./db.js";
 
 export type UnappliedPath = "pull" | "push" | "snapshot" | "paired" | "paired_snapshot";
-export type UnappliedReason = "two_copies" | "unclear_move" | "unclear_placement";
+export type UnappliedReason =
+	| "two_copies"
+	| "unclear_move"
+	| "unclear_placement"
+	/** Nothing showed that the device that wrote the memory sent the change. */
+	| "author_not_checked"
+	/** The change's own fields couldn't be read. */
+	| "unreadable";
 type UnappliedKind = "content" | "deletion" | "move_old" | "move_new" | "batch" | "snapshot";
 
 /** Who sent the change and how it arrived, from the local pairing and request. */
@@ -130,9 +137,14 @@ export function noteUnappliedSnapshotItem(
 
 /** The kinds of change that a live copy in the same Space settles. A move out or a deletion isn't. */
 const ARRIVES: readonly UnappliedKind[] = ["move_new", "content"];
+const ENDS_ON_ARRIVAL: readonly UnappliedReason[] = [
+	"unclear_move",
+	"author_not_checked",
+	"unreadable",
+];
 
 /**
- * Ends the entry of a move that was skipped as unclear, once a change from the same peer has
+ * Ends the entry of a change that was refused or whose move was unclear, once a change from the same peer has
  * made the memory live in that Space, at that version or a later revision. `scopeId` is the Space the
  * change was written to. Call it last in the transaction that applied the change, so the entry
  * is back when that transaction fails. An entry from a request that named no Space stays, and so
@@ -152,8 +164,8 @@ export function endArrivedMove(
 		const listed = db
 			.prepare(`SELECT id, stream, kind, version, changed_at AS changedAt, writer_token AS writer
 				FROM unapplied_changes WHERE peer_device_id = ? AND key_token = ?
-				AND reason = 'unclear_move' AND dismissed_at IS NULL`)
-			.all(peerDeviceId, key) as Array<Listed & { id: number }>;
+				AND reason IN (SELECT value FROM json_each(?)) AND dismissed_at IS NULL`)
+			.all(peerDeviceId, key, JSON.stringify(ENDS_ON_ARRIVAL)) as Array<Listed & { id: number }>;
 		const end = db.prepare("DELETE FROM unapplied_changes WHERE id = ?");
 		for (const entry of listed) if (settled(entry)) end.run(entry.id);
 		const frame = frames.get(db);
@@ -162,7 +174,7 @@ export function endArrivedMove(
 			(noted) =>
 				noted.peer !== peerDeviceId ||
 				noted.key !== key ||
-				noted.reason !== "unclear_move" ||
+				!ENDS_ON_ARRIVAL.includes(noted.reason) ||
 				!settled(noted),
 		);
 	} catch (error) {
