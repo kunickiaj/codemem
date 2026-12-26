@@ -226,7 +226,8 @@ async function memberStatus({ editor: { db }, devices, spaces }: World) {
 
 propTest(
 	"keeps every Space in line with its audience and the Team through any sequence of edits",
-	{ maxRuns: 60, failureDir: ".tmp/tear-failures" },
+	// Takes 2 seconds alone, and has passed 10 on a busy CI runner.
+	{ maxRuns: 60, failureDir: ".tmp/tear-failures", timeout: 60_000 },
 	property(steps, (sequence) =>
 		run(async (editor) => {
 			const devices: Device[] = [];
