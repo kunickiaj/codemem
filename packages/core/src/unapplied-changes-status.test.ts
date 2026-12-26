@@ -107,11 +107,27 @@ it("says per device and Space what will not arrive, and since when", () => {
 it.each([
 	["two_copies", "because this device has two copies of the same memory"],
 	["unclear_move", "because this device can't tell which stored copy it was for"],
+	["unreadable", "because this device could not read it"],
 ])("words one change that was %s", (reason, why) => {
 	record({ reason });
 
 	expect(everything().devices[0]?.message).toBe(
 		`1 change from Work laptop was not applied, ${why}. It will not arrive by itself, and this version cannot fix that yet.`,
+	);
+});
+
+it("doesn't say that a change whose author could not be checked stays away", () => {
+	record({ reason: "author_not_checked" });
+	expect(everything().devices[0]?.message).toBe(
+		"1 change from Work laptop was not applied, because this device could not check who wrote it.",
+	);
+});
+
+it("names no single cause for a device whose changes have several", () => {
+	record({ reason: "author_not_checked" });
+	record({ reason: "unclear_move" });
+	expect(everything().devices[0]?.message).toBe(
+		"2 changes from Work laptop were not applied, for more than one reason.",
 	);
 });
 

@@ -496,11 +496,23 @@ function waitingMessage(tally: Tally, name: string): string {
 		return `Some changes from ${name} were not applied, and are not listed. ${staysAway(false)}`;
 	const one = open === 1 && !more;
 	const changes = `${more ? "At least " : ""}${open === 1 ? "1 change" : `${open} changes`}`;
-	const twoCopies = reasons.size === 1 && reasons.has("two_copies");
-	const why = twoCopies
-		? "this device has two copies of the same memory"
-		: `this device can't tell which stored copy ${one ? "it was" : "they were"} for`;
-	return `${changes} from ${name} ${open === 1 ? "was" : "were"} not applied, because ${why}. ${staysAway(one)}`;
+	return `${changes} from ${name} ${open === 1 ? "was" : "were"} not applied, ${why(reasons, one)}`;
+}
+
+function why(reasons: ReadonlySet<UnappliedReason>, one: boolean): string {
+	const [reason, other] = [...reasons];
+	const them = one ? "it" : "them";
+	const refused = reasons.has("author_not_checked") || reasons.has("unreadable");
+	if (other && refused) return "for more than one reason.";
+	// The device that wrote it can still send it.
+	if (reason === "author_not_checked")
+		return `because this device could not check who wrote ${them}.`;
+	if (reason === "unreadable")
+		return `because this device could not read ${them}. ${staysAway(one)}`;
+	if (reason === "two_copies" && !other)
+		return `because this device has two copies of the same memory. ${staysAway(one)}`;
+	const was = one ? "it was" : "they were";
+	return `because this device can't tell which stored copy ${was} for. ${staysAway(one)}`;
 }
 
 const staysAway = (one: boolean) =>
