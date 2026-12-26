@@ -50,6 +50,8 @@ export interface FileContextRunnerOptions {
 	/** Caller owns the store lifetime; skipped attempts can also acquire it for the ledger. */
 	getStore: () => Pick<MemoryStore, "db" | "findByFile" | "sourceTokens" | "stillReadable">;
 	sourceSessionId: string | null;
+	/** The coding tool that reads the file. */
+	source?: "claude" | "pi";
 	requestId?: string;
 	/** Transports acknowledge only after the host output has been written. */
 	deferDelivery?: boolean;
@@ -90,6 +92,7 @@ const KIND_ICONS: Record<string, string> = {
 
 function recordAttempt(context: RunnerContext, input: AttemptInput): void {
 	if (context.ledgerEnabled?.() === false) return;
+	const source = context.source ?? "claude";
 	try {
 		const completedAt = (context.now ?? (() => new Date()))();
 		const ledgerInput: RetrievalSurfaceRecordInput = {
@@ -101,7 +104,7 @@ function recordAttempt(context: RunnerContext, input: AttemptInput): void {
 			completedAt: completedAt.toISOString(),
 			latencyMs: Math.max(0, completedAt.getTime() - context.startedAt.getTime()),
 			recorderVersion: "claude-file-context-v1",
-			source: "claude",
+			source,
 			streamId: context.sourceSessionId,
 			sourceSessionId: context.sourceSessionId,
 			mode: "claude_pre_tool_use_read",
@@ -114,7 +117,7 @@ function recordAttempt(context: RunnerContext, input: AttemptInput): void {
 		const store = context.getStore();
 		const outcome = recordRetrievalSurface(store.db, {
 			...ledgerInput,
-			sessionId: resolveRetrievalSession(store.db, "claude", context.sourceSessionId),
+			sessionId: resolveRetrievalSession(store.db, source, context.sourceSessionId),
 		});
 		context.onRecorded?.(outcome);
 	} catch {
