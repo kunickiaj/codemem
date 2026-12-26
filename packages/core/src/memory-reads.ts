@@ -12,7 +12,11 @@
 import { and, type SQL, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { type Database, fromJson } from "./db.js";
-import { buildFilterClausesWithContext, type OwnershipFilterContext } from "./filters.js";
+import {
+	buildFilterClausesWithContext,
+	type CheckedReadContext,
+	type OwnershipFilterContext,
+} from "./filters.js";
 import { canClaimLocalOrigin, hasUnattributedOrigin } from "./local-origin-claim.js";
 import { resolveSameActorPeerIds } from "./same-actor-peers.js";
 import * as schema from "./schema.js";
@@ -114,9 +118,9 @@ function queries(db: Database): ReturnType<typeof drizzle> {
 export function resolveOwnershipFilterContext(
 	reader: FilterContextSource,
 	options: ScopeVisibilityOptions,
-): OwnershipFilterContext {
+): CheckedReadContext {
 	const claimedDeviceIds = reader.sameActorPeerIds();
-	return {
+	const context: OwnershipFilterContext = {
 		actorId: reader.actorId,
 		deviceId: reader.deviceId,
 		claimedDeviceIds,
@@ -131,6 +135,15 @@ export function resolveOwnershipFilterContext(
 		expectedPublicKey: options.expectedPublicKey,
 		loadExpectedPublicKey: options.loadExpectedPublicKey,
 	};
+	return context as CheckedReadContext;
+}
+
+/**
+ * Reads the Spaces this device may read and the rows in one snapshot. A refusal that another process
+ * stores in between then hides both or neither.
+ */
+export function inOneSnapshot<T>(db: Database, read: () => T): T {
+	return db.inTransaction ? read() : db.transaction(read)();
 }
 
 /** Who wrote an item and from which device, from its columns or else its metadata. */
@@ -177,14 +190,16 @@ export function getMemory(
 	reader: FilteredQuerySource,
 	memoryId: number,
 ): MemoryItemResponse | null {
-	const filterResult = buildFilterClausesWithContext(null, reader.ownershipFilterContext());
-	const whereSql = buildWhereSql(
-		["memory_items.id = ?", ...filterResult.clauses],
-		[memoryId, ...filterResult.params],
-	);
-	const row = queries(reader.db).get<MemoryItem>(
-		sql`SELECT memory_items.* FROM memory_items WHERE ${whereSql}`,
-	);
+	const row = inOneSnapshot(reader.db, () => {
+		const filterResult = buildFilterClausesWithContext(null, reader.ownershipFilterContext());
+		const whereSql = buildWhereSql(
+			["memory_items.id = ?", ...filterResult.clauses],
+			[memoryId, ...filterResult.params],
+		);
+		return queries(reader.db).get<MemoryItem>(
+			sql`SELECT memory_items.* FROM memory_items WHERE ${whereSql}`,
+		);
+	});
 	if (!row) return null;
 	return parseMetadata(row);
 }
@@ -199,8 +214,10 @@ export function deliverableMemoryIds(
 	memoryIds: readonly number[],
 ): Set<number> {
 	if (memoryIds.length === 0) return new Set();
-	const rows = queries(reader.db).all<{ id: number }>(
-		sql`SELECT memory_items.id FROM memory_items WHERE ${deliverableWhere(reader, memoryIds)}`,
+	const rows = inOneSnapshot(reader.db, () =>
+		queries(reader.db).all<{ id: number }>(
+			sql`SELECT memory_items.id FROM memory_items WHERE ${deliverableWhere(reader, memoryIds)}`,
+		),
 	);
 	return new Set(rows.map((row) => row.id));
 }
@@ -211,8 +228,10 @@ export function deliverableMemories(
 	memoryIds: readonly number[],
 ): MemoryItem[] {
 	if (memoryIds.length === 0) return [];
-	return queries(reader.db).all<MemoryItem>(
-		sql`SELECT memory_items.* FROM memory_items WHERE ${deliverableWhere(reader, memoryIds)}`,
+	return inOneSnapshot(reader.db, () =>
+		queries(reader.db).all<MemoryItem>(
+			sql`SELECT memory_items.* FROM memory_items WHERE ${deliverableWhere(reader, memoryIds)}`,
+		),
 	);
 }
 
@@ -234,14 +253,16 @@ export function readableSessionMemoryIds(
 	reader: FilteredQuerySource,
 	sessionId: number,
 ): Set<number> {
-	const filterResult = buildFilterClausesWithContext(null, reader.ownershipFilterContext());
-	const whereSql = buildWhereSql(
-		["memory_items.session_id = ?", ...filterResult.clauses],
-		[sessionId, ...filterResult.params],
-	);
-	const rows = queries(reader.db).all<{ id: number }>(
-		sql`SELECT memory_items.id FROM memory_items WHERE ${whereSql}`,
-	);
+	const rows = inOneSnapshot(reader.db, () => {
+		const filterResult = buildFilterClausesWithContext(null, reader.ownershipFilterContext());
+		const whereSql = buildWhereSql(
+			["memory_items.session_id = ?", ...filterResult.clauses],
+			[sessionId, ...filterResult.params],
+		);
+		return queries(reader.db).all<{ id: number }>(
+			sql`SELECT memory_items.id FROM memory_items WHERE ${whereSql}`,
+		);
+	});
 	return new Set(rows.map((row) => row.id));
 }
 
@@ -250,6 +271,10 @@ export function readableSessionMemoryIds(
  * included. The other row can be one the reader may not see, so a key can come back only once.
  */
 export function readableRowsStoredTwice(reader: FilteredQuerySource): MemoryItem[] {
+	return inOneSnapshot(reader.db, () => selectRowsStoredTwice(reader));
+}
+
+function selectRowsStoredTwice(reader: FilteredQuerySource): MemoryItem[] {
 	const filterResult = buildFilterClausesWithContext(null, reader.ownershipFilterContext());
 	const whereSql = buildWhereSql(
 		[
@@ -342,7 +367,9 @@ export function recentMemories(
 	reader: FilteredQuerySource,
 	query: RecentMemoriesQuery,
 ): MemoryItemResponse[] {
-	return recentMatching(reader, { clauses: ["memory_items.active = 1"], params: [] }, query);
+	return inOneSnapshot(reader.db, () =>
+		recentMatching(reader, { clauses: ["memory_items.active = 1"], params: [] }, query),
+	);
 }
 
 /** Return recent active memories filtered to specific kinds, newest first. */
@@ -355,14 +382,11 @@ export function recentMemoriesByKinds(
 	if (kindsList.length === 0) return [];
 
 	const kindPlaceholders = kindsList.map(() => "?").join(", ");
-	return recentMatching(
-		reader,
-		{
-			clauses: ["memory_items.active = 1", `memory_items.kind IN (${kindPlaceholders})`],
-			params: kindsList,
-		},
-		query,
-	);
+	const base = {
+		clauses: ["memory_items.active = 1", `memory_items.kind IN (${kindPlaceholders})`],
+		params: kindsList,
+	};
+	return inOneSnapshot(reader.db, () => recentMatching(reader, base, query));
 }
 
 /** The Identity a read handle answers for, with the device's actual public key if it has one. */

@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { connect } from "./db.js";
-import { findByConcept, findByFile } from "./ref-queries.js";
 import { MemoryStore } from "./store.js";
 import { initTestSchema, insertTestSession } from "./test-utils.js";
 
@@ -55,7 +54,7 @@ describe("ref-queries", () => {
 				files_read: ["src/config.ts"],
 			});
 
-			const results = findByFile(store.db, "src/auth.ts");
+			const results = store.findByFile("src/auth.ts");
 			expect(results).toHaveLength(1);
 			expect(results[0].title).toBe("Auth module overview");
 		});
@@ -68,11 +67,11 @@ describe("ref-queries", () => {
 				files_modified: ["src/auth.ts"],
 			});
 
-			const readOnly = findByFile(store.db, "src/auth.ts", { relation: "read" });
+			const readOnly = store.findByFile("src/auth.ts", { relation: "read" });
 			expect(readOnly).toHaveLength(1);
 			expect(readOnly[0].title).toBe("Auth read-only");
 
-			const modifiedOnly = findByFile(store.db, "src/auth.ts", { relation: "modified" });
+			const modifiedOnly = store.findByFile("src/auth.ts", { relation: "modified" });
 			expect(modifiedOnly).toHaveLength(1);
 			expect(modifiedOnly[0].title).toBe("Auth modified");
 		});
@@ -85,7 +84,7 @@ describe("ref-queries", () => {
 				files_read: ["src/auth.ts"],
 			});
 
-			const decisions = findByFile(store.db, "src/auth.ts", { kind: "decision" });
+			const decisions = store.findByFile("src/auth.ts", { kind: "decision" });
 			expect(decisions).toHaveLength(1);
 			expect(decisions[0].title).toBe("Auth decision");
 		});
@@ -98,7 +97,7 @@ describe("ref-queries", () => {
 				files_read: ["src/config.ts"],
 			});
 
-			const results = findByFile(store.db, "src/auth/");
+			const results = store.findByFile("src/auth/");
 			expect(results).toHaveLength(1);
 			expect(results[0].title).toBe("Auth deep file");
 		});
@@ -119,7 +118,7 @@ describe("ref-queries", () => {
 				.prepare("UPDATE memory_items SET created_at = '2000-01-01T00:00:00Z' WHERE id = ?")
 				.run(id1);
 
-			const results = findByFile(store.db, "src/auth.ts");
+			const results = store.findByFile("src/auth.ts");
 			expect(results).toHaveLength(2);
 			expect(results[0].title).toBe("Second created");
 			expect(results[1].title).toBe("First created");
@@ -132,7 +131,7 @@ describe("ref-queries", () => {
 				});
 			}
 
-			const results = findByFile(store.db, "src/auth.ts", { limit: 2 });
+			const results = store.findByFile("src/auth.ts", { limit: 2 });
 			expect(results).toHaveLength(2);
 		});
 
@@ -142,7 +141,7 @@ describe("ref-queries", () => {
 			});
 			store.db.prepare("UPDATE memory_items SET active = 0 WHERE id = ?").run(memId);
 
-			const results = findByFile(store.db, "src/auth.ts");
+			const results = store.findByFile("src/auth.ts");
 			expect(results).toHaveLength(0);
 		});
 
@@ -160,7 +159,7 @@ describe("ref-queries", () => {
 				.prepare("UPDATE memory_items SET created_at = '2099-01-01T00:00:00Z' WHERE id = ?")
 				.run(id2);
 
-			const results = findByFile(store.db, "src/auth.ts", { since: "2025-01-01T00:00:00Z" });
+			const results = store.findByFile("src/auth.ts", { since: "2025-01-01T00:00:00Z" });
 			expect(results).toHaveLength(1);
 			expect(results[0].title).toBe("New memory");
 		});
@@ -177,7 +176,7 @@ describe("ref-queries", () => {
 				concepts: ["config"],
 			});
 
-			const results = findByConcept(store.db, "auth");
+			const results = store.findByConcept("auth");
 			expect(results).toHaveLength(1);
 			expect(results[0].title).toBe("Auth concepts");
 		});
@@ -188,7 +187,7 @@ describe("ref-queries", () => {
 			});
 
 			// Query with uppercase — should still match
-			const results = findByConcept(store.db, "Auth");
+			const results = store.findByConcept("Auth");
 			expect(results).toHaveLength(1);
 			expect(results[0].title).toBe("Auth uppercase");
 		});
@@ -201,7 +200,7 @@ describe("ref-queries", () => {
 				concepts: ["auth"],
 			});
 
-			const decisions = findByConcept(store.db, "auth", { kind: "decision" });
+			const decisions = store.findByConcept("auth", { kind: "decision" });
 			expect(decisions).toHaveLength(1);
 			expect(decisions[0].title).toBe("Auth decision");
 		});
@@ -220,7 +219,7 @@ describe("ref-queries", () => {
 				.prepare("UPDATE memory_items SET created_at = '2000-01-01T00:00:00Z' WHERE id = ?")
 				.run(id1);
 
-			const results = findByConcept(store.db, "auth");
+			const results = store.findByConcept("auth");
 			expect(results).toHaveLength(2);
 			expect(results[0].title).toBe("Second concept");
 			expect(results[1].title).toBe("First concept");
@@ -233,7 +232,7 @@ describe("ref-queries", () => {
 				});
 			}
 
-			const results = findByConcept(store.db, "auth", { limit: 2 });
+			const results = store.findByConcept("auth", { limit: 2 });
 			expect(results).toHaveLength(2);
 		});
 
@@ -243,7 +242,7 @@ describe("ref-queries", () => {
 			});
 			store.db.prepare("UPDATE memory_items SET active = 0 WHERE id = ?").run(memId);
 
-			const results = findByConcept(store.db, "auth");
+			const results = store.findByConcept("auth");
 			expect(results).toHaveLength(0);
 		});
 
@@ -261,7 +260,7 @@ describe("ref-queries", () => {
 				.prepare("UPDATE memory_items SET created_at = '2099-01-01T00:00:00Z' WHERE id = ?")
 				.run(id2);
 
-			const results = findByConcept(store.db, "auth", { since: "2025-01-01T00:00:00Z" });
+			const results = store.findByConcept("auth", { since: "2025-01-01T00:00:00Z" });
 			expect(results).toHaveLength(1);
 			expect(results[0].title).toBe("New concept");
 		});

@@ -8,6 +8,7 @@ import { exportMemories, importMemories } from "./export-import.js";
 import { backfillTagsText } from "./maintenance/backfill-tags.js";
 import { populateMemoryRefs } from "./ref-populate.js";
 import { findByConcept, findByFile } from "./ref-queries.js";
+import { ownershipFilterContext } from "./search.js";
 import { initTestSchema } from "./test-utils.js";
 import { backfillVectors } from "./vectors.js";
 
@@ -220,6 +221,8 @@ function embeddingClient(): EmbeddingClient {
 	};
 }
 
+const reader = () => ownershipFilterContext({ db, actorId: "local:test", deviceId: "local" });
+
 function assertReadResult(
 	surface: string,
 	project: string,
@@ -229,7 +232,7 @@ function assertReadResult(
 	const { moved, full = false } = options;
 	if (surface === "file") {
 		expect(
-			findByFile(db, "shared.ts", { project })
+			findByFile(db, "shared.ts", reader, { project })
 				.map((row) => row.id)
 				.sort(),
 		).toEqual(expected);
@@ -237,7 +240,7 @@ function assertReadResult(
 	}
 	if (surface === "concept") {
 		expect(
-			findByConcept(db, "shared", { project })
+			findByConcept(db, "shared", reader, { project })
 				.map((row) => row.id)
 				.sort(),
 		).toEqual(expected);
@@ -501,7 +504,8 @@ describe("placeholder export dates", () => {
 		expect(qualified.memory_items).toHaveLength(1);
 		expect(qualified.user_prompts).toEqual([]);
 		expect(qualified.session_summaries).toEqual([]);
-		// Arrange: restore full context with an older real source start.
+		// Arrange: restore full context with an older real source start and no hidden memory.
+		db.prepare("DELETE FROM memory_items WHERE scope_id = 'unreadable'").run();
 		importMemories(payload(), { dbPath });
 		// Act / Assert: newer memories cannot replace the full session-start cutoff.
 		expect(

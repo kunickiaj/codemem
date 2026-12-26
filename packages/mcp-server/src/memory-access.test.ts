@@ -1520,10 +1520,11 @@ function insertScopedMemory(
 	const info = store.db
 		.prepare(
 			`INSERT INTO memory_items(session_id, kind, title, body_text, confidence,
-				tags_text, active, created_at, updated_at, metadata_json, rev, visibility, scope_id)
-			 VALUES (?, 'discovery', ?, ?, 0.9, '', 1, ?, ?, '{}', 1, 'shared', ?)`,
+				tags_text, active, created_at, updated_at, metadata_json, rev, visibility, scope_id, project)
+			 SELECT id, 'discovery', ?, ?, 0.9, '', 1, ?, ?, '{}', 1, 'shared', ?, project
+			 FROM sessions WHERE id = ?`,
 		)
-		.run(input.sessionId, input.title, `${input.title} body`, now, now, input.scopeId);
+		.run(input.title, `${input.title} body`, now, now, input.scopeId, input.sessionId);
 	return Number(info.lastInsertRowid);
 }
 

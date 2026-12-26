@@ -46,6 +46,18 @@ export interface OwnershipFilterContext {
 	loadExpectedPublicKey?: () => string | undefined;
 }
 
+declare const checkedRead: unique symbol;
+
+/**
+ * A context with the check on Spaces switched on. Only `resolveOwnershipFilterContext` creates one,
+ * so a function that requires it can't be called without the check.
+ */
+export interface CheckedReadContext extends OwnershipFilterContext {
+	readonly enforceScopeVisibility: true;
+	readonly visibleScopeIds: readonly string[];
+	readonly [checkedRead]: true;
+}
+
 export interface FilterResult {
 	clauses: string[];
 	params: unknown[];
@@ -206,6 +218,15 @@ function localCreationSourcesForFilter(
 	return candidate ? localCreationSourceIds(db, context.deviceId.trim(), context) : [];
 }
 
+function readableSpaces(
+	context: OwnershipFilterContext,
+	deviceId: string,
+): readonly string[] | undefined {
+	if (context.visibleScopeIds) return context.visibleScopeIds;
+	if (!context.scopeVisibilityDb) return undefined;
+	return resolveVisibleScopeIds(context.scopeVisibilityDb, deviceId, context);
+}
+
 function addScopeVisibilityFilter(
 	clauses: string[],
 	params: unknown[],
@@ -222,11 +243,7 @@ function addScopeVisibilityFilter(
 	// Migration backfill promotes legacy rows to explicit scopes asynchronously,
 	// but until that completes those rows must remain visible to their owning
 	// device exactly the way local-default rows are.
-	const visibleScopeIds =
-		context.visibleScopeIds ??
-		(context.scopeVisibilityDb
-			? resolveVisibleScopeIds(context.scopeVisibilityDb, deviceId, context)
-			: undefined);
+	const visibleScopeIds = readableSpaces(context, deviceId);
 	// Mutable origin fields cannot prove managed authorship. Retain this legacy
 	// exception only for explicitly unmanaged scopes, even after membership loss.
 	// A legacy 'local' origin with an import key may be a foreign replica.
@@ -385,24 +402,93 @@ export function buildFilterClauses(filters: MemoryFilters | undefined | null): F
 	return buildFilterClausesWithContext(filters);
 }
 
-function addProjectFilter(filters: MemoryFilters, result: FilterResult): void {
-	if (!filters.project) return;
-	// Session moves take precedence; redacted sessions fall back to readable memory attribution.
-	const column = "COALESCE(sessions.project, memory_items.project)";
-	const filter = projectColumnClause(column, filters.project);
-	if (!filter.clause) return;
-	const alias = filters.projectRecallAlias;
+/**
+ * SQL that lists one column of every stored memory that the reader may not read, forgotten memories
+ * included. With `session_id` these are the withheld sessions, see `sessionsWithUnreadableMemories`.
+ * Null when the context doesn't check Spaces.
+ */
+export function unreadableMemoriesSql(
+	ownership: OwnershipFilterContext | undefined,
+	column: "session_id" | "user_prompt_id",
+): { sql: string; params: unknown[] } | null {
+	if (!ownership?.enforceScopeVisibility && !ownership?.visibleScopeIds) return null;
+	const visibleScopeIds = readableSpaces(ownership, ownership.deviceId.trim());
+	const { clauses, params } = buildFilterClausesWithContext(null, {
+		...ownership,
+		enforceScopeVisibility: true,
+		visibleScopeIds,
+	});
+	// Most stores have no other Space. The index answers that without reading any memory.
+	const inOtherSpaces = visibleScopeIds
+		? `memory_items.scope_id IN (SELECT DISTINCT scope_id FROM memory_items
+			WHERE scope_id IS NOT NULL AND scope_id NOT IN (SELECT value FROM json_each(?)))`
+		: "memory_items.scope_id IS NOT NULL";
+	return {
+		sql: `SELECT memory_items.${column} FROM memory_items WHERE ${inOtherSpaces}
+			AND memory_items.${column} IS NOT NULL AND NOT COALESCE((${clauses.join(" AND ")}), 0)`,
+		params: [...(visibleScopeIds ? [JSON.stringify(visibleScopeIds)] : []), ...params],
+	};
+}
+
+/**
+ * The Project to show for a memory, for a query that joins `sessions`: the session's, or the
+ * memory's own label when the session is withheld.
+ */
+export function shownProjectSql(ownership: OwnershipFilterContext): {
+	sql: string;
+	params: unknown[];
+} {
+	const withheld = unreadableMemoriesSql(ownership, "session_id");
+	if (!withheld) return { sql: "sessions.project", params: [] };
+	return {
+		sql: `CASE WHEN sessions.id IN (${withheld.sql})
+			THEN memory_items.project ELSE sessions.project END`,
+		params: withheld.params,
+	};
+}
+
+/**
+ * Matches the memories of one Project, for a query that joins `sessions`. The session's Project
+ * comes first, because moves change it. In a withheld session only the memory's own label counts.
+ * Null when `project` names none.
+ */
+export function memoryProjectClause(
+	project: string,
+	ownership: OwnershipFilterContext | undefined,
+	options: { memories?: string; alias?: MemoryFilters["projectRecallAlias"] } = {},
+): { clause: string; params: unknown[] } | null {
+	const { memories = "memory_items", alias } = options;
+	const column = `COALESCE(sessions.project, ${memories}.project)`;
+	const usual = projectColumnClause(column, project);
+	if (!usual.clause) return null;
 	if (alias) {
 		const recorded = repositoryIdentitySql("sessions.metadata_json");
-		result.clauses.push(
-			`(${filter.clause} OR (${column} = ? AND
-			 COALESCE(NULLIF(TRIM(${recorded}), ''), TRIM(sessions.git_remote)) = ?))`,
-		);
-		result.params.push(...filter.params, alias.label, alias.repositoryIdentity);
-	} else {
-		result.clauses.push(filter.clause);
-		result.params.push(...filter.params);
+		usual.clause = `(${usual.clause} OR (${column} = ? AND
+			 COALESCE(NULLIF(TRIM(${recorded}), ''), TRIM(sessions.git_remote)) = ?))`;
+		usual.params.push(alias.label, alias.repositoryIdentity);
 	}
+	const withheld = unreadableMemoriesSql(ownership, "session_id");
+	if (!withheld) return usual;
+	// A match by the label or remote of a withheld session would tell what they are.
+	const own = projectColumnClause(`${memories}.project`, project);
+	return {
+		clause: `CASE WHEN sessions.id IN (${withheld.sql}) THEN ${own.clause} ELSE ${usual.clause} END`,
+		params: [...withheld.params, ...own.params, ...usual.params],
+	};
+}
+
+function addProjectFilter(
+	filters: MemoryFilters,
+	ownership: OwnershipFilterContext | undefined,
+	result: FilterResult,
+): void {
+	if (!filters.project) return;
+	const filter = memoryProjectClause(filters.project, ownership, {
+		alias: filters.projectRecallAlias,
+	});
+	if (!filter) return;
+	result.clauses.push(filter.clause);
+	result.params.push(...filter.params);
 	result.joinSessions = true;
 }
 
@@ -444,7 +530,7 @@ export function buildFilterClausesWithContext(
 		params.push(...ownedPredicate.params);
 	}
 
-	addProjectFilter(filters, result);
+	addProjectFilter(filters, ownership, result);
 
 	// Visibility
 	addMultiValueFilter(
