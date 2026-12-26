@@ -17,6 +17,7 @@ import {
 	MemoryStore,
 	planReplicationOpsAgePrune,
 	pruneReplicationOpsUntilCaughtUp,
+	type ReplicationOpsAgePrunePlan,
 	rawEventsGate,
 	resolveDbPath,
 	resolveProject,
@@ -193,6 +194,26 @@ type PruneHistoryOpts = DbOpts & {
 	vacuum?: boolean;
 };
 
+/** Says which of the planned entries another device may still need. */
+function reportOwnRemovals(planned: ReplicationOpsAgePrunePlan["own_removals"]): void {
+	const { deletions, access_cleanups: cleanups, moves } = planned;
+	if (deletions + cleanups + moves === 0) return;
+	p.log.info(
+		`Written by this device among them: deletions ${deletions.toLocaleString()}, access cleanups ${cleanups.toLocaleString()}, moves to another Space ${moves.toLocaleString()}. Devices that haven't received them yet still need them.`,
+	);
+}
+
+function reportAgePlan(agePlan: ReplicationOpsAgePrunePlan): void {
+	if (agePlan.candidate_ops > 0) {
+		p.log.info(
+			`Age pass plan (all scopes): ${agePlan.candidate_ops.toLocaleString()} ops, ~${formatBytes(agePlan.estimated_candidate_bytes)} in ~${agePlan.estimated_batches.toLocaleString()} batch(es), cutoff ${agePlan.cutoff_cursor}`,
+		);
+	} else {
+		p.log.info("Age pass plan: no ops older than cutoff");
+	}
+	reportOwnRemovals(agePlan.own_removals);
+}
+
 const runDatabasePruneHistory = (opts: PruneHistoryOpts, dbPath: string, db: Database) => {
 	let dbOpen = true;
 	try {
@@ -214,13 +235,7 @@ const runDatabasePruneHistory = (opts: PruneHistoryOpts, dbPath: string, db: Dat
 		// planReplicationOpsAgePrune is whole-table (no scope filter), so the
 		// candidate count already reflects every scope the real prune will cover.
 		const agePlan = planReplicationOpsAgePrune(db, maxAgeDays, batchOps);
-		if (agePlan.candidate_ops > 0) {
-			p.log.info(
-				`Age pass plan (all scopes): ${agePlan.candidate_ops.toLocaleString()} ops, ~${formatBytes(agePlan.estimated_candidate_bytes)} in ~${agePlan.estimated_batches.toLocaleString()} batch(es), cutoff ${agePlan.cutoff_cursor}`,
-			);
-		} else {
-			p.log.info("Age pass plan: no ops older than cutoff");
-		}
+		reportAgePlan(agePlan);
 
 		if (opts.dryRun) {
 			p.outro("Dry run only; no changes made");

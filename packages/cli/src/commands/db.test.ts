@@ -57,6 +57,32 @@ it("reports an unsupported schema when pruning history and still allows a previe
 	}
 });
 
+it("shows this device's planned deletions when previewing a history prune", async () => {
+	const directory = mkdtempSync(join(tmpdir(), "codemem-prune-history-"));
+	const dbPath = join(directory, "test.sqlite");
+	const info = vi.spyOn(p.log, "info").mockImplementation(() => {});
+	const db = connect(dbPath);
+	try {
+		initDatabase(dbPath);
+		db.exec(`INSERT INTO sync_device(device_id, public_key, fingerprint, created_at)
+			VALUES ('self', '', '', '');
+			INSERT INTO replication_ops(op_id, entity_type, entity_id, op_type, clock_rev,
+			 clock_updated_at, clock_device_id, device_id, created_at)
+			VALUES ('op', 'memory_item', 'memory', 'delete', 1, '', 'self', 'self', '2026-01-01')`);
+		await createDatabasePruneHistoryCommand().parseAsync(["--db-path", dbPath, "--dry-run"], {
+			from: "user",
+		});
+		expect(info).toHaveBeenCalledWith(
+			expect.stringContaining("deletions 1, access cleanups 0, moves to another Space 0."),
+		);
+		expect(db.prepare("SELECT COUNT(*) FROM replication_ops").pluck().get()).toBe(1);
+	} finally {
+		db.close();
+		info.mockRestore();
+		rmSync(directory, { recursive: true, force: true });
+	}
+});
+
 const nextStep = "Run this command again to check for remaining duplicates.";
 
 it.each([

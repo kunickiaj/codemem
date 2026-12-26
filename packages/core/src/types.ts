@@ -474,6 +474,13 @@ export interface ReplicationOpsAgePrunePlan {
 	estimated_candidate_bytes: number;
 	cutoff_cursor: string | null;
 	estimated_batches: number;
+	/** Entries this device wrote that take a memory away from other devices. */
+	own_removals: {
+		deletions: number;
+		access_cleanups: number;
+		/** Moves to another Space, counted once by the entry that takes the copy out of the old one. */
+		moves: number;
+	};
 }
 
 export interface SyncAttempt {
