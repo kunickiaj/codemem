@@ -20,6 +20,7 @@ export const TEST_CONFIG_TRIGGERS = [
 	// The selection itself.
 	"**/scripts/ci-changed-tests.mjs",
 	"**/scripts/test-rerun-triggers.mjs",
+	"**/scripts/balanced-sequencer.mjs",
 ];
 
 // Repository files that shared Core test fixtures read at runtime: the Worker schema and
