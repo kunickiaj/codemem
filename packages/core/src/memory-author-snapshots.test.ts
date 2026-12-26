@@ -474,13 +474,17 @@ describe("the list of refused items", () => {
 });
 
 describe("a move that a snapshot applies", () => {
-	it("records the evidence for the moved copy", () => {
+	it("records the evidence for the moved copy, and stores no name that nobody confirmed", () => {
 		moveRecord([]);
 		holdCopy(SOURCE);
 
-		const result = deliver(mergeBootstrapSnapshot, AUTHOR, [item()]);
+		const claims = { actor_id: "somebody", actor_display_name: "Somebody" };
+		const result = deliver(mergeBootstrapSnapshot, AUTHOR, [item({ payload: claims })]);
 
 		expect(result).toMatchObject({ ok: true, applied: 1 });
+		expect(
+			db.prepare("SELECT actor_id, actor_display_name, origin_device_id FROM memory_items").all(),
+		).toEqual([{ actor_id: null, actor_display_name: null, origin_device_id: AUTHOR }]);
 		const [copy] = stored().copies as Array<{ id: number; scope_id: string }>;
 		expect(copy).toMatchObject({ scope_id: BOUNDARY });
 		expect(receivedEvidence(db, copy?.id ?? 0)).toMatchObject({ kind: "creator" });
@@ -490,16 +494,20 @@ describe("a move that a snapshot applies", () => {
 /** An ID from before IDs named their creator. What is stored decides who may send text for it. */
 const OLD_KEY = "legacy:old-memory";
 
+/** Something else in the same transaction gives the old memory to its author after the first item. */
+const giveToAuthor = () =>
+	db.exec(`CREATE TEMP TRIGGER give AFTER INSERT ON memory_items WHEN NEW.import_key = '${OLD_KEY}'
+		BEGIN UPDATE memory_items SET origin_device_id = '${AUTHOR}' WHERE id = NEW.id; END`);
+
 describe("an earlier item that changes the answer for an old ID", () => {
-	/** Passes on the carrier's copy, and names another device as its creator from then on. */
-	const renames = () => item({ key: OLD_KEY, origin: AUTHOR, rev: 3 });
+	const first = () => item({ key: OLD_KEY, origin: CARRIER, rev: 3 });
 	const follows = (opType: SyncMemorySnapshotItem["op_type"]) =>
 		item({ key: OLD_KEY, origin: CARRIER, opType, rev: 5, payload: { title: "second" } });
 
 	it.each(["upsert", "delete"] as const)("keeps a later %s of it out of a merge", (opType) => {
-		holdCopy(BOUNDARY, { key: OLD_KEY, origin: CARRIER });
+		giveToAuthor();
 
-		const result = deliver(mergeBootstrapSnapshot, CARRIER, [renames(), follows(opType)]);
+		const result = deliver(mergeBootstrapSnapshot, CARRIER, [first(), follows(opType)]);
 
 		expect(result).toMatchObject({ ok: true, applied: 1, authorRefusals: 1 });
 		expect(stored().copies).toMatchObject([{ rev: 3, active: 1, title: "planted title" }]);
@@ -508,10 +516,10 @@ describe("an earlier item that changes the answer for an old ID", () => {
 	});
 
 	it("isn't also noted as an unreadable version", () => {
-		holdCopy(BOUNDARY, { key: OLD_KEY, origin: CARRIER });
+		giveToAuthor();
 		const unordered = { ...follows("upsert"), clock_updated_at: "not a time" };
 
-		deliver(mergeBootstrapSnapshot, CARRIER, [renames(), unordered]);
+		deliver(mergeBootstrapSnapshot, CARRIER, [first(), unordered]);
 
 		expect(db.prepare("SELECT reason FROM sync_scope_rejections").all()).toEqual([]);
 	});
@@ -553,11 +561,11 @@ describe("this device", () => {
 
 describe("what the check took out of a page", () => {
 	it("is recorded in one call, whenever it was refused", () => {
-		holdCopy(BOUNDARY, { key: OLD_KEY, origin: CARRIER });
-		const renames = item({ key: OLD_KEY, origin: AUTHOR, rev: 3 });
+		giveToAuthor();
+		const first = item({ key: OLD_KEY, origin: CARRIER, rev: 3 });
 		const refusedLate = item({ key: OLD_KEY, origin: CARRIER, rev: 5 });
 
-		const result = deliver(mergeBootstrapSnapshot, CARRIER, [item(), renames, refusedLate]);
+		const result = deliver(mergeBootstrapSnapshot, CARRIER, [item(), first, refusedLate]);
 
 		expect(result).toMatchObject({ ok: true, applied: 1, authorRefusals: 2 });
 		expect(recorded.calls).toEqual([2]);
@@ -573,15 +581,15 @@ describe("what the check took out of a page", () => {
 	});
 
 	it("doesn't stop a merge over its legacy receipt", () => {
-		holdCopy(BOUNDARY, { key: OLD_KEY, origin: CARRIER });
 		holdCopy(SOURCE, { key: OLD_KEY, origin: CARRIER });
-		const renames = item({ key: OLD_KEY, origin: AUTHOR, rev: 3 });
+		giveToAuthor();
+		const first = item({ key: OLD_KEY, origin: CARRIER, rev: 3 });
 		const badReceipt = { metadata_json: { legacy_source_receipt: "not a receipt" } };
 		const refusedLate = item({ key: OLD_KEY, origin: CARRIER, rev: 5, payload: badReceipt });
 		const behind = item({ key: CARRIERS_KEY, origin: CARRIER });
 		const fingerprint = fingerprintPublicKey(CANONICAL_PUBLIC_KEY);
 
-		const result = deliver(mergeBootstrapSnapshot, CARRIER, [renames, refusedLate, behind], {
+		const result = deliver(mergeBootstrapSnapshot, CARRIER, [first, refusedLate, behind], {
 			authorCheck: exchange(CARRIER),
 			legacySourceInbound: {
 				scopeIds: new Set([SOURCE]),

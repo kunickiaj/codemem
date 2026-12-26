@@ -87,6 +87,7 @@ import { readSnapshotItemClock } from "./snapshot-item-clock.js";
 import { echoesPrivateOriginal } from "./snapshot-private-echo.js";
 import { deletedBeforeSnapshotItem } from "./snapshot-recorded-deletion.js";
 import { recordRefusedUpdates } from "./snapshot-refused-updates.js";
+import { storedAuthor } from "./stored-memory-author.js";
 import { buildAuthHeaders, buildDirectPeerAuthHeaders } from "./sync-auth.js";
 import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
 import {
@@ -687,6 +688,7 @@ function insertSnapshotItem(
 	target: SnapshotTarget,
 	item: SyncMemorySnapshotItem,
 	bootstrapScopeId: string | null,
+	evidence: AuthorEvidence | undefined,
 ): SnapshotInsertResult {
 	const payload = parseSnapshotPayload(item);
 	if (!payload) return { applied: false, embeddable: false };
@@ -710,7 +712,6 @@ function insertSnapshotItem(
 			confidence: typeof payload.confidence === "number" ? payload.confidence : 0.5,
 			tags_text: typeof payload.tags_text === "string" ? payload.tags_text : "",
 			...snapshotRevisionFields(item, payload, isDeleted),
-			metadata_json: toJson(metadata),
 			import_key: item.entity_id,
 			actor_id: typeof payload.actor_id === "string" ? payload.actor_id : null,
 			actor_display_name:
@@ -740,6 +741,7 @@ function insertSnapshotItem(
 			// Projects read model can surface this memory under its real
 			// project identity on this receiver.
 			project,
+			...storedAuthor(db, item, evidence, metadata),
 		})
 		.run();
 
@@ -1229,10 +1231,12 @@ function addSnapshotItem(
 	replacedOriginDeviceId: string | null,
 	scopeId = target.scopeId,
 ): number {
+	const evidence = target.vouched.get(item);
 	const inserted = insertSnapshotItem(
 		target,
 		withReplacedOrigin(item, replacedOriginDeviceId),
 		scopeId,
+		evidence,
 	);
 	if (!inserted.applied) return 0;
 	if (scopeId && inserted.deletion) {
@@ -1253,7 +1257,6 @@ function addSnapshotItem(
 	recordSnapshotReceipt(target.db, target.peerDeviceId, item, target.scopeId);
 	endArrivedMove(target.db, { peerDeviceId: target.peerDeviceId, scopeId }, item);
 	// Last, because a later write to the copy ends the evidence.
-	const evidence = target.vouched.get(item);
 	if (evidence && item.op_type === "upsert" && inserted.memoryId)
 		recordReceivedEvidence(target.db, inserted.memoryId, evidence);
 	return inserted.embeddable ? 1 : 0;

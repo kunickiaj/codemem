@@ -61,6 +61,20 @@ export function assign(store: MemoryStore, device: string, actorId = store.actor
 		.run(device, actorId, device, `assign-${device}`);
 }
 
+/** The record that a person made this assignment in Devices. */
+export function recordBinding(db: MemoryStore["db"], device: string): void {
+	const commit = `commit-${device}`;
+	db.prepare(`INSERT OR IGNORE INTO device_identity_binding_commits(commit_digest,
+			reviewed_inventory_digest, request_json, outcomes_json, write_count, decided_by_identity_id,
+			decided_by_device_id, created_at)
+		VALUES (?, 'inventory', '{}', '[]', 1, 'person', 'device', '2026-01-01')`).run(commit);
+	db.prepare(`INSERT OR REPLACE INTO device_identity_binding_audit(event_id, commit_digest, device_id,
+			target_identity_id, action, resulting_assignment_version, decided_by_identity_id,
+			decided_by_device_id, created_at)
+		SELECT 'event-' || device_id, ?, device_id, identity_id, 'bind', assignment_version, identity_id,
+			device_id, '2026-01-01' FROM identity_devices WHERE device_id = ?`).run(commit, device);
+}
+
 export function confirm(store: MemoryStore, device: string, shownFingerprint?: string): boolean {
 	return confirmOwnDevice(store.db, {
 		deviceId: device,
