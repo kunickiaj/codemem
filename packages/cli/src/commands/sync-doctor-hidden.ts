@@ -32,7 +32,7 @@ export function refusedGroupLines(groups: readonly RefusedGroup[]): string[] {
 		const refusal = `The coordinator ${REFUSALS[reason] ?? "refuses this device in"} group ${group_id}.`;
 		const hidden = "Memories received from other devices in its Spaces are hidden here";
 		if (!in_settings) return `${refusal} ${hidden}.`;
-		return `${refusal} ${hidden}, and new memories for its Projects go to Local only.`;
+		return `${refusal} ${hidden}. New memories that would go to one of the group's Spaces are saved in Local only.`;
 	});
 }
 

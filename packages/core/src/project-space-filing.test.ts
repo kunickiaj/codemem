@@ -346,13 +346,15 @@ describe("filing while a group refuses this device", () => {
 		await recordInGroup(OTHER_GROUP, { "garden-api": "space-other" });
 	});
 
-	/** The Space that a new memory of the Project is filed in. */
-	function capture(way: (typeof WAYS)[number]) {
-		const sessionId = store.startSession({
+	const start = () =>
+		store.startSession({
 			cwd: "/work/garden-api",
 			project: "garden-api",
 			gitRemote: `https://${APPROVED}.git`,
 		});
+
+	/** The Space that a new memory of the Project is filed in. */
+	function capture(way: (typeof WAYS)[number], sessionId = start()) {
 		const id = store[way](sessionId, "decision", "Watering", "Twice a week in summer.");
 		return db.prepare("SELECT scope_id FROM memory_items WHERE id = ?").pluck().get(id);
 	}
@@ -383,5 +385,48 @@ describe("filing while a group refuses this device", () => {
 		db.exec("UPDATE scope_memberships SET status = 'revoked' WHERE scope_id = 'space-workshop'");
 		refuse();
 		expect(capture("rememberForUser")).toBe("space-other");
+	});
+
+	it.each(WAYS)("%s saves the same title again in the same session, now in Local only", (way) => {
+		const sessionId = start();
+		const rows = () =>
+			db.prepare("SELECT * FROM memory_items WHERE scope_id = 'space-workshop'").all();
+		expect(capture(way, sessionId)).toBe("space-workshop");
+		const before = rows();
+		refuse();
+		expect(capture(way, sessionId)).toBe(LOCAL_DEFAULT_SCOPE_ID);
+		expect(capture(way, sessionId)).toBe(LOCAL_DEFAULT_SCOPE_ID);
+		expect(rows()).toEqual(before);
+		// Only one memory of a session can hold the title's key.
+		const hasKey = db.prepare("SELECT dedup_key IS NOT NULL FROM memory_items ORDER BY id");
+		expect(hasKey.pluck().all()).toEqual([1, 0]);
+	});
+
+	it.each([
+		["remember", "is in the settings"],
+		["rememberForUser", "is in the settings"],
+		["rememberForUser", "is left in the settings after the first check"],
+	] as const)("%s saves nothing in the refused Space when no coordinator %s", (way, when) => {
+		db.prepare(`INSERT INTO project_scope_mappings(workspace_identity, project_pattern, scope_id,
+			priority, source, created_at, updated_at)
+			VALUES ('/work/garden-api', '/work/garden-api', 'space-workshop', 100, 'user', ?, ?)`).run(
+			STAMP,
+			STAMP,
+		);
+		const removeCoordinator = () => {
+			vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", "");
+			vi.stubEnv("CODEMEM_SYNC_COORDINATOR_GROUPS", "");
+		};
+		if (when === "is in the settings") removeCoordinator();
+		expect(capture(way)).toBe("space-workshop");
+		refuse();
+		const internals = store as unknown as { assertSessionScopeWritable(...args: unknown[]): void };
+		const check = internals.assertSessionScopeWritable.bind(store);
+		vi.spyOn(internals, "assertSessionScopeWritable").mockImplementation((...args) => {
+			check(...args);
+			removeCoordinator();
+		});
+		expect(() => capture(way)).toThrow("unauthorized_scope");
+		expect(db.prepare("SELECT COUNT(*) FROM memory_items").pluck().get()).toBe(1);
 	});
 });

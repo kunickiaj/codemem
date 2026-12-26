@@ -1002,7 +1002,8 @@ export class MemoryStore {
 	/**
 	 * Resolves a new memory's scope while the caller holds the write lock, so no Project mapping
 	 * changes before the insert, and finds an existing duplicate in that scope. Without one, it
-	 * refuses a shared write while sync requires attention.
+	 * refuses a shared write while sync requires attention. It never answers with a Space whose
+	 * coordinator refuses this device: the settings can change after the caller's own check.
 	 */
 	private lockedWriteScope(
 		sessionId: number,
@@ -1014,8 +1015,9 @@ export class MemoryStore {
 			now: string;
 			metadata: Record<string, unknown>;
 		},
-	): { scopeId: string; existingHit: DedupHit | null } {
+	): { scopeId: string; dedupKey: string | null; existingHit: DedupHit | null } {
 		const { scopeId, nameSource } = this.fileSession(sessionId, provenance.workspace_id);
+		if (this.isRefusedSpace(scopeId)) throw new ScopeWriteAuthorityError();
 		if (nameSource) memory.metadata[PROJECT_NAME_SOURCE_METADATA_KEY] = nameSource;
 		const existingHit = this.findExistingDuplicateMemory(
 			sessionId,
@@ -1027,7 +1029,25 @@ export class MemoryStore {
 			memory.now,
 		);
 		if (!existingHit) this.assertSharedMutationAllowed(provenance.visibility);
-		return { scopeId, existingHit };
+		const isKeyHeld = this.isDedupKeyHeldElsewhere(sessionId, provenance, { ...memory, scopeId });
+		return { scopeId, dedupKey: isKeyHeld ? null : memory.dedupKey, existingHit };
+	}
+
+	/**
+	 * Whether a memory of this session in another Space holds the title's dedup key, which only one
+	 * active memory may do. The new one is then stored without a key, as after a change of
+	 * visibility: the Space it goes to can change within a session, and that must not lose it.
+	 */
+	private isDedupKeyHeldElsewhere(
+		sessionId: number,
+		{ visibility, workspace_id }: ReturnType<MemoryStore["resolveProvenance"]>,
+		{ kind, dedupKey, scopeId }: { kind: string; dedupKey: string | null; scopeId: string },
+	): boolean {
+		if (!dedupKey) return false;
+		return !!this.db
+			.prepare(`SELECT 1 FROM memory_items WHERE active = 1 AND session_id = ? AND kind = ?
+				AND visibility = ? AND workspace_id = ? AND dedup_key = ? AND scope_id <> ?`)
+			.get(sessionId, kind, visibility, workspace_id, dedupKey, scopeId);
 	}
 
 	/**
@@ -1561,7 +1581,7 @@ export class MemoryStore {
 					user_prompt_id: userPromptId,
 					deleted_at: null,
 					rev: 1,
-					dedup_key: dedupKey,
+					dedup_key: locked.dedupKey,
 					import_key: importKey,
 					scope_id: scopeId,
 					project: sessionProject,
@@ -1819,11 +1839,14 @@ export class MemoryStore {
 	 * what another device did to the memory since the first. It doesn't restore a missing op.
 	 * Throws, also without a write, ForgetMemoryMovedError when a move to another Space left this
 	 * copy behind, and ForgetHistoryUncertainError when nothing here shows what hid it.
+	 *
+	 * `onlyIf` is asked under the lock too. A caller that found the memory by what this device shows
+	 * needs it: a refusal can hide the memory in between, and this would still forget it.
 	 */
-	forgetForUser(memoryId: number): boolean {
+	forgetForUser(memoryId: number, { onlyIf }: { onlyIf?: () => boolean } = {}): boolean {
 		return saveForget(
 			this.db.transaction(() => {
-				if (!this.canForgetMemory(memoryId)) return false;
+				if (!this.canForgetMemory(memoryId) || onlyIf?.() === false) return false;
 				const row = this.d
 					.select()
 					.from(schema.memoryItems)
@@ -1832,7 +1855,9 @@ export class MemoryStore {
 				if (!row || !this.memoryOwnedBySelf(row)) return false;
 				// While sync pauses Forget, say nothing about this copy's history either.
 				this.assertSharedMutationAllowed(row.visibility);
-				if (isDeletedCopy(this.db, row, this.deviceId)) return true;
+				// While the Space is refused, hidden copies in other Spaces don't change the answer.
+				const among = this.canMutateMemory(memoryId) ? undefined : [memoryId];
+				if (isDeletedCopy(this.db, row, this.deviceId, among)) return true;
 				this.forget(memoryId);
 				return true;
 			}),

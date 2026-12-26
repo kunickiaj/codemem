@@ -37,9 +37,9 @@ export function forgetMemoryForMcp(
 	memoryId: number,
 	filters?: MemoryFilters,
 ): boolean {
-	const item = getMemoryForMcp(store, memoryId, filters);
-	if (!item) return false;
-	return store.forgetForUser(memoryId);
+	return store.forgetForUser(memoryId, {
+		onlyIf: () => getMemoryForMcp(store, memoryId, filters) !== null,
+	});
 }
 
 export interface RememberMemoryForMcpInput {

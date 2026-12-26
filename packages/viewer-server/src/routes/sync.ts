@@ -5304,6 +5304,8 @@ function projectForgetConfirmationToken(
 	return Buffer.from(payload, "utf8").toString("base64url");
 }
 
+const PROJECT_MEMORIES_CHANGED = "project memories changed before cleanup; refresh and try again";
+
 function forgetProjectInventoryLocalMemories(
 	store: MemoryStore,
 	input: { confirmationToken?: string | null; confirmed: boolean; workspaceIdentity: string },
@@ -5328,10 +5330,13 @@ function forgetProjectInventoryLocalMemories(
 		return { confirmed: false, ...preview };
 	}
 	if (input.confirmationToken !== confirmationToken) {
-		throw new Error("project memories changed before cleanup; refresh and try again");
+		throw new Error(PROJECT_MEMORIES_CHANGED);
 	}
 	store.db
 		.transaction(() => {
+			// A refusal can hide some of them after the inventory was read.
+			const shown = store.deliverableMemoryIds(localRows.map((row) => row.id));
+			if (shown.size < localRows.length) throw new Error(PROJECT_MEMORIES_CHANGED);
 			for (const row of localRows) {
 				if (!store.forgetForUser(row.id)) throw new Error("unauthorized_scope");
 			}

@@ -9,6 +9,7 @@ import {
 } from "../../../core/src/memory-sharing-test-fixtures.js";
 import { refuseDevice } from "../../../core/src/space-denial-test-fixtures.js";
 import { memoryRoutes } from "./memory.js";
+import { syncRoutes } from "./sync.js";
 
 const GROUP = { coordinatorId: "server-a", groupId: "group-a" };
 const MATCHING = { kind: "discovery", project: "fixture" };
@@ -76,4 +77,42 @@ it.each([
 	refuseDevice(author, GROUP);
 	const answer = await post(author, path, { memory_id: authoredId, ...change });
 	expect(answer).toEqual(notFound("memory not found"));
+});
+
+it("forgets no Project whose memories a refusal hid after they were listed", async () => {
+	const { author } = devices;
+	returnCopy(devices);
+	const routes = syncRoutes(() => author);
+	const request = async (path: string, body?: object) => {
+		const init = { method: "POST", headers: { "Content-Type": "application/json" } };
+		const answer = await routes.request(
+			`/api/sync/${path}`,
+			body && { ...init, body: JSON.stringify(body) },
+		);
+		return { status: answer.status, body: await answer.json() };
+	};
+	const [{ workspace_identity }] = (await request("projects")).body.projects;
+	const { preview } = (await request("projects/forget", { workspace_identity })).body;
+	expect(preview).toMatchObject({ local_owned_memory_count: 1 });
+
+	const { confirmation_token } = preview;
+	const confirmed = { workspace_identity, confirmation_token, confirmed: true };
+	const { written } = storedState(author);
+	const owned = author.buildOwnershipPredicate.bind(author);
+	vi.spyOn(author, "buildOwnershipPredicate").mockImplementationOnce(() => {
+		refuseDevice(author, GROUP);
+		return owned();
+	});
+	const answer = await request("projects/forget", confirmed);
+	expect(answer).toMatchObject({
+		body: { error: expect.stringContaining("refresh and try again") },
+	});
+	// Only the refusal.
+	expect(storedState(author).written).toBe(Number(written) + 1);
+	expect((await request("projects/forget", confirmed)).status).toBe(404);
+
+	author.db.exec("DELETE FROM space_read_denials");
+	expect(await request("projects/forget", confirmed)).toMatchObject({
+		body: { ok: true, forgotten_memory_count: 1 },
+	});
 });

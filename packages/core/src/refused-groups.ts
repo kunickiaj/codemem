@@ -7,7 +7,6 @@ import { tableExists } from "./schema-lookups.js";
 import { authorityId } from "./scope-membership-cache.js";
 
 export interface RefusedGroup {
-	coordinator_id: string;
 	group_id: string;
 	reason: string;
 	/** Whether this device's settings still name the group, so that its Project records count. */
@@ -25,11 +24,13 @@ export function refusedGroups(
 	const rows = db
 		.prepare(`SELECT coordinator_id, group_id, reason FROM space_read_denials
 			WHERE device_id = ? AND key_id = ? AND scope_id = '' ORDER BY coordinator_id, group_id`)
-		.all(deviceId, keyId) as Array<Omit<RefusedGroup, "in_settings">>;
+		.all(deviceId, keyId) as Array<{ coordinator_id: string; group_id: string; reason: string }>;
 	const coordinatorId = coordinatorEnabled(config) ? authorityId(config.syncCoordinatorUrl) : null;
 	const groups = new Set(config.syncCoordinatorGroups.map((group) => group.trim()));
-	return rows.map((row) => ({
-		...row,
-		in_settings: row.coordinator_id === coordinatorId && groups.has(row.group_id),
+	// The coordinator's address stays out, because people share this output.
+	return rows.map(({ coordinator_id, group_id, reason }) => ({
+		group_id,
+		reason,
+		in_settings: coordinator_id === coordinatorId && groups.has(group_id),
 	}));
 }

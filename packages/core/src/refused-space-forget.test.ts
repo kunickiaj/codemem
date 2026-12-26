@@ -114,3 +114,28 @@ it("allows no other change to a memory that was created here", () => {
 	expect(() => author.moveMemoryProjectForUser(authoredId, "other")).toThrow("not found");
 	expect(storedState(author).written).toBe(before.written);
 });
+
+it("answers the same whether or not a hidden copy in another Space changed at the same time", () => {
+	const { author, authoredId } = devices;
+	const { db } = author;
+	expect(author.forgetForUser(authoredId)).toBe(true);
+	// As an older version left it: a deletion that doesn't say which copy it was for.
+	db.exec("DELETE FROM replication_op_copies; DELETE FROM memory_tombstones");
+	refuseDevice(author, GROUP);
+	const answer = () => {
+		try {
+			return author.forgetForUser(authoredId);
+		} catch (error) {
+			return String(error);
+		}
+	};
+	const alone = answer();
+	db.exec(`INSERT INTO memory_items(session_id, kind, title, body_text, scope_id, import_key,
+			visibility, active, rev, metadata_json, created_at, updated_at)
+		SELECT session_id, kind, 'Hidden', body_text, 'elsewhere', import_key, visibility, 1, rev,
+			metadata_json, created_at, updated_at FROM memory_items`);
+	const before = storedState(author).written;
+	expect(answer()).toEqual(alone);
+	expect(alone).toBe(true);
+	expect(storedState(author).written).toBe(before);
+});

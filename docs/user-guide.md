@@ -1380,12 +1380,12 @@ Devices linked to the same coordinator Identity can also see rejoin events they 
 `codemem status` and `codemem sync doctor` can say that the coordinator disabled this device in a group, removed it from the group or blocked it there. While they do:
 
 - Memories that this device received from other devices in the group's Spaces are hidden. They are still stored, and nothing is deleted. `codemem sync doctor` counts them for each Space.
-- Memories that you saved on this device stay readable, unless another device changed them later. You can't edit them, but you can still forget them. The deletion reaches the other devices when this device can sync that Space with them.
+- Memories that you saved on this device stay readable, unless another device changed them later. You can't edit them, but you can still forget them if codemem recorded that they were created here. It didn't for some memories from older versions and for imported ones. The deletion reaches the other devices when this device can sync that Space with them.
 - `codemem memory forget <id>` also forgets a memory that you saved here and that another device changed later, although this device doesn't show it any more.
-- New memories for the group's Projects are saved in Local only. If another group records the same Project, they don't go to that group's Space either. They stay in Local only when the group accepts this device again.
+- New memories that would go to one of the group's Spaces are saved in Local only. If another group records the same Project, they don't go to that group's Space either. They don't move by themselves when the group accepts this device again. A later change of the Project's Space can move them there.
 - A session in which a hidden memory was used waits before extraction, so its text isn't sent to the observer model. `codemem status` counts those sessions for each Space.
 
-To get access back, ask the person who manages the group. If you take the group out of this device's settings instead, its memories stay hidden.
+To get access back, ask the person who manages the group. If you take the group out of this device's settings instead, its memories stay hidden, and new memories can go to the Space that another group records for the same Project.
 
 ## Advanced operator and compatibility guidance
 

@@ -57,7 +57,7 @@ async function run(settings: object, { json = false } = {}) {
 
 it("names the group, the reason and where new memories go, while sync is off", async () => {
 	refuseDevice(fixture.store, { coordinatorId: COORDINATOR, groupId: "garden-team" });
-	const line = `The coordinator removed this device from group garden-team. ${HIDDEN}, and new memories for its Projects go to Local only.`;
+	const line = `The coordinator removed this device from group garden-team. ${HIDDEN}. New memories that would go to one of the group's Spaces are saved in Local only.`;
 
 	const text = await run(SETTINGS);
 	expect(text.doctor).toContain(`\n- ${line}`);
@@ -67,7 +67,6 @@ it("names the group, the reason and where new memories go, while sync is off", a
 	const [doctor, status] = [JSON.parse(json.doctor), JSON.parse(json.status)];
 	const groups = [
 		{
-			coordinator_id: COORDINATOR,
 			group_id: "garden-team",
 			reason: "device_removed",
 			in_settings: true,
@@ -75,6 +74,7 @@ it("names the group, the reason and where new memories go, while sync is off", a
 	];
 	expect(doctor).toMatchObject({ refused_groups: groups, hidden_memories: [] });
 	expect(status.sync).toEqual({ state: "disabled", refused_groups: groups });
+	expect(json.doctor + json.status).not.toContain(COORDINATOR);
 	expect(status.attention).toContainEqual({
 		code: "group_refuses_device",
 		severity: "warning",
@@ -112,9 +112,7 @@ it("says nothing without a refusal of this device and its key for the whole grou
 
 it("words each reason", () => {
 	const line = (reason: string) =>
-		refusedGroupLines([
-			{ coordinator_id: COORDINATOR, group_id: "a", reason, in_settings: false },
-		])[0];
+		refusedGroupLines([{ group_id: "a", reason, in_settings: false }])[0];
 	expect(line("device_disabled")).toMatch(/^The coordinator disabled this device in group a\./);
 	expect(line("device_revoked")).toMatch(/^The coordinator blocked this device in group a\./);
 	expect(line("later_reason")).toMatch(/^The coordinator refuses this device in group a\./);
