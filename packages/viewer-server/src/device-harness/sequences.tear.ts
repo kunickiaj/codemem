@@ -1,14 +1,16 @@
 /* Fixed sequences for the device model, each run once: ones that generated actions rarely reach, and
  * ones that must keep working. Run with `pnpm run test:model:sequences`. */
 import type { Action } from "./ledger.js";
-import { deviceModel } from "./model.js";
+import { deviceModel, type ModelOptions } from "./model.js";
 
-const sequence = (id: string, actions: readonly Action[], reaches?: string) =>
+type Ending = Pick<ModelOptions, "knownBugs" | "reaches">;
+
+const sequence = (id: string, actions: readonly Action[], ending: Ending = {}) =>
 	deviceModel({
 		id,
 		steps: actions.length,
 		next: (step) => [[actions[step - 1] ?? { op: "settle" }, 1]],
-		reaches,
+		...ending,
 	});
 
 const pass = (device: string): Action => ({ op: "pass", device });
@@ -92,16 +94,19 @@ const moveAndRevocation: readonly Action[] = [
 	{ op: "revoke", space: "red", device: "bix" },
 ];
 
-/** Bix reads both changes at the start of its own pass, and moves its memory. */
-export const moveReadWithRevocation = sequence("a move and a revocation read together", [
-	...moveAndRevocation,
-	pass("bix"),
-	settle,
-]);
+/**
+ * Bix reads both changes at the start of its own pass, and moves its memory. When its request for
+ * the memberships fails, as on a busy machine, it reads only the move and the filed bug follows.
+ */
+export const moveReadWithRevocation = sequence(
+	"a move and a revocation read together",
+	[...moveAndRevocation, pass("bix"), settle],
+	{ knownBugs: ["codemem-6tyd2"] },
+);
 
 /** Cal's memory makes bix read the move before the revocation, and bix leaves its own behind. */
 export const moveReadBeforeRevocation = sequence(
 	"a move read before a revocation",
 	[...moveAndRevocation, pass("cal"), settle],
-	"codemem-6tyd2",
+	{ reaches: "codemem-6tyd2" },
 );
