@@ -22,10 +22,6 @@ import {
 import type { SpaceMembershipChanges } from "./coordinator-space-membership-write.js";
 import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
 import type { TeamRosterContents } from "./coordinator-team-roster.js";
-import {
-	TEAM_ROSTER_MAX_DEVICE_CHOICES,
-	TEAM_ROSTER_MAX_MEMBERS,
-} from "./coordinator-team-roster-input.js";
 import { compareCodepoints } from "./recipient-policy-identifiers.js";
 
 type Choice = TeamRosterContents["deviceChoices"][number];
@@ -126,7 +122,7 @@ const validChoice = ({ deviceId, ownershipBindingId, keyFingerprint, decision }:
 
 function editRefusal({ revision, contents }: TeamRosterEdit): TeamRosterRefusal | null {
 	const { deviceMode, memberIdentityIds: people, deviceChoices: choices } = contents;
-	if (people.length > TEAM_ROSTER_MAX_MEMBERS || choices.length > TEAM_ROSTER_MAX_DEVICE_CHOICES)
+	if (people.length > AUDIENCE_LIMITS.people || choices.length > AUDIENCE_LIMITS.choices)
 		return refuse("audience_too_large");
 	const valid =
 		Number.isSafeInteger(revision) &&

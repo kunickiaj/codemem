@@ -48,6 +48,21 @@ it("lists every statement that writes a Space membership", () => {
 	});
 });
 
+/** A roster decides who gets every Space that names the Team, so only a reviewed edit writes one. */
+it("lists every statement that writes a Team roster", () => {
+	const writes =
+		/\b(INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s+(?:main\.)?["`]?coordinator_team(?:s|_members|_device_choices)\b/gi;
+	expect(matches(writes)).toEqual({
+		"core/src/coordinator-team-roster-commit.ts": [
+			"INSERT INTO",
+			"DELETE FROM",
+			"DELETE FROM",
+			"INSERT INTO",
+			"INSERT INTO",
+		],
+	});
+});
+
 it("leaves the managed transfer route off in every production coordinator", () => {
 	expect(matches(/\b(managedTransfers)\s*:\s*\{/g)).toEqual({});
 });
