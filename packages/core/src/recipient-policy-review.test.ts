@@ -9,8 +9,11 @@ import {
 } from "./legacy-recipient-policy-projection.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import { createProjectReaders } from "./project-inventory-worker.js";
-import { confirmTestProjectSpaces } from "./project-space-test-fixtures.js";
-import { listProjectSplitReviewItems } from "./project-split-review.js";
+import {
+	addReadableTestSpace,
+	confirmTestProjectSpaces,
+	listTestSplitReview,
+} from "./project-space-test-fixtures.js";
 import { deterministicPolicyTeamId } from "./recipient-policy-identifiers.js";
 import {
 	deriveRecipientPolicyReviewState,
@@ -1492,7 +1495,7 @@ describe("recipient policy review when one repository has memories in several Sp
 			JSON.stringify({ sync_coordinator_url: coordinatorUrl, sync_coordinator_group: "group" }),
 		);
 		vi.stubEnv("CODEMEM_CONFIG", configPath);
-		for (const scopeId of ["space-a", "space-b"]) insertLegacyScope(db, scopeId);
+		for (const scopeId of ["space-a", "space-b"]) addReadableTestSpace(db, scopeId);
 		db.prepare("UPDATE sessions SET project = 'api'").run();
 		db.prepare("UPDATE memory_items SET project = 'api', scope_id = 'space-a'").run();
 		db.prepare(
@@ -1508,7 +1511,7 @@ describe("recipient policy review when one repository has memories in several Sp
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	const splitProjects = () => listProjectSplitReviewItems(db).map((item) => item.project_name);
+	const splitProjects = () => listTestSplitReview(db).items.map((item) => item.project_name);
 
 	it("leaves a split Project to its own review item", () => {
 		const review = listRecipientPolicyReview(db, context);

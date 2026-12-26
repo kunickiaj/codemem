@@ -32,7 +32,10 @@ import {
 	refreshManagedScopeFixture,
 	seedProvenMixedScopeFixture,
 } from "../../core/src/managed-scope-test-fixtures.js";
-import { confirmTestProjectSpaces } from "../../core/src/project-space-test-fixtures.js";
+import {
+	addReadableTestSpace,
+	confirmTestProjectSpaces,
+} from "../../core/src/project-space-test-fixtures.js";
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
 import * as syncApi from "../../ui/src/lib/api/sync.js";
 import { settleBackgroundRefreshes } from "./application/background-refresh.js";
@@ -1538,6 +1541,7 @@ function authorizationReplicationSnapshot(store: MemoryStore): Record<string, un
 
 function seedReceivedProjectOriginDevices(store: MemoryStore): void {
 	const now = "2026-08-18T12:00:00.000Z";
+	addReadableTestSpace(store.db, "managed-project:received");
 	const insertIdentityDevice = store.db.prepare(
 		`INSERT INTO identity_devices(
 				device_id, identity_id, display_name, status, provenance, revision,
@@ -1770,16 +1774,20 @@ describe("GET /api/sync/projects own boundary", () => {
 			const now = new Date().toISOString();
 			store.db
 				.prepare(
-					`INSERT INTO replication_scopes(scope_id, label, kind, authority_type, coordinator_id, group_id, membership_epoch, status, created_at, updated_at)
-					 VALUES (?, 'Viewer', 'managed_project', 'coordinator', 'coord-1', 'group-a', 1, 'active', ?, ?)`,
+					`UPDATE replication_scopes SET kind = 'managed_project', authority_type = 'coordinator',
+					 	coordinator_id = 'coord-1', group_id = 'group-a', membership_epoch = 1
+					 WHERE scope_id = ?`,
 				)
-				.run(scopeId, now, now);
+				.run(scopeId);
 			store.db
 				.prepare(
 					`INSERT INTO scope_memberships(scope_id, device_id, role, status, membership_epoch, updated_at)
 					 VALUES (?, ?, 'member', 'active', 1, ?)`,
 				)
 				.run(scopeId, store.deviceId, now);
+			await refreshTestScopeRows(store.db, {
+				[store.deviceId]: loadPublicKey(process.env.CODEMEM_KEYS_DIR) ?? "",
+			});
 
 			// Act
 			const receiving = await receivedProject(app);

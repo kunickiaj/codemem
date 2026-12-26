@@ -1,22 +1,45 @@
 import type { DatabaseFileIdentity } from "./database-file-identity.js";
+import type { Database } from "./db.js";
 import type { LocalIdentityGenerationMarker } from "./local-identity-generation.js";
+import { type LocalReader, readContextOf } from "./local-read-context.js";
 import type {
 	ProjectInventoryReadRequest,
 	readProjectInventory,
 } from "./project-inventory-read.js";
-import type { ProjectSplitReviewItem, readProjectSplitReview } from "./project-split-review.js";
-import type { RecipientPolicyReviewListV1 } from "./recipient-policy-review.js";
+import type { ProjectSplitReview, readProjectSplitReview } from "./project-split-review.js";
+import {
+	listRecipientPolicyReview,
+	type RecipientPolicyReviewListV1,
+} from "./recipient-policy-review.js";
+
+interface RecipientPolicyReviewInput {
+	localActorId: string;
+	localDeviceId: string;
+	coordinatorEnabled: boolean;
+	reader: LocalReader;
+}
+
+/** The policy review as this device may see it, in the transaction or thread of the caller. */
+export function readRecipientPolicyReviewFor(
+	db: Database,
+	{ reader, ...context }: RecipientPolicyReviewInput,
+): RecipientPolicyReviewListV1 {
+	return listRecipientPolicyReview(db, {
+		...context,
+		readContext: () => readContextOf(db, reader),
+	});
+}
 
 export type ProjectReadRequest =
 	| { kind: "splitReview"; input: Parameters<typeof readProjectSplitReview>[1] }
 	| { kind: "inventory"; input: ProjectInventoryReadRequest }
 	| {
 			kind: "recipientPolicyReview";
-			input: { localActorId: string; localDeviceId: string; coordinatorEnabled: boolean };
+			input: RecipientPolicyReviewInput;
 	  };
 
 export type ProjectReadResult =
-	| { kind: "splitReview"; value: ProjectSplitReviewItem[] }
+	| { kind: "splitReview"; value: ProjectSplitReview }
 	| { kind: "inventory"; value: ReturnType<typeof readProjectInventory> }
 	| { kind: "recipientPolicyReview"; value: RecipientPolicyReviewListV1 };
 

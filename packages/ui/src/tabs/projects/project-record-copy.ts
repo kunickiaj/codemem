@@ -52,6 +52,10 @@ export function remoteDetailsSummary(unknownRemoteMemories: number): string {
 	return `Remote details · ${memoryCount(unknownRemoteMemories)} without a Git remote`;
 }
 
+/** What the Split Projects list leaves out, or null when it counts every memory. */
+export const notCountedNote = (unreadable: number) =>
+	unreadable > 0 ? `Not counted: ${memoryCount(unreadable)} this device can't read` : null;
+
 /** A Split Projects item's Spaces, remotes and suggestion, as the row lists them. */
 export function splitItemLines(item: SplitReviewItem, label: (scopeId: string) => string) {
 	const suggested = item.suggested_scope_id;

@@ -1,4 +1,5 @@
 import type { Database } from "./db.js";
+import type { CheckedReadContext } from "./filters.js";
 import {
 	isFilesystemRootProjectIdentity,
 	normalizeLegacyProjectMappingIdentity,
@@ -27,6 +28,7 @@ import {
 	LOCAL_DEFAULT_SCOPE_ID,
 	type WorkspaceIdentitySource,
 } from "./scope-resolution.js";
+import { shownSessionSql } from "./session-reads.js";
 import { shareProjectSetDigest } from "./share-operation.js";
 import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
 import { matchesWildcard } from "./wildcard-match.js";
@@ -185,7 +187,14 @@ export interface LegacyRecipientPolicySnapshot {
 export interface ListLegacyRecipientPolicyProjectionsOptions {
 	localActorId: string;
 	localDeviceId: string;
+	/** Leaves out sessions with a memory that this reader may not read. */
+	readContext?: CheckedReadContext;
 }
+
+type LocalIdentityOptions = Pick<
+	ListLegacyRecipientPolicyProjectionsOptions,
+	"localActorId" | "localDeviceId"
+>;
 
 /** Internal setup evidence; never use this to infer public recipient intent. */
 export interface LegacyTeamProjectEvidence {
@@ -924,7 +933,11 @@ function legacyProjectContext(db: Database): {
 
 // Recorded repository identities are looked up per session, not selected per
 // memory row: the session metadata is large and few sessions record one.
-function loadLegacyProjectRows(db: Database): LegacyProjectRow[] {
+function loadLegacyProjectRows(
+	db: Database,
+	readContext: CheckedReadContext | undefined,
+): LegacyProjectRow[] {
+	const shown = shownSessionSql(readContext);
 	const sessionRows = db
 		.prepare(
 			`SELECT s.id AS session_id, s.cwd, s.project, s.git_remote, s.git_branch,
@@ -935,9 +948,10 @@ function loadLegacyProjectRows(db: Database): LegacyProjectRow[] {
 			 WHERE (COALESCE(TRIM(s.git_remote), TRIM(s.cwd), TRIM(s.project), TRIM(mi.workspace_id), '') <> '')
 			   AND (s.cwd IS NULL OR substr(s.cwd, 1, length(?)) <> ?)
 			   AND COALESCE(s.tool_version, '') <> 'sync_replication'
+			   AND ${shown.sql}
 			 ORDER BY s.id, mi.id`,
 		)
-		.all(SYNC_BOOTSTRAP_CWD_PREFIX, SYNC_BOOTSTRAP_CWD_PREFIX) as Array<
+		.all(SYNC_BOOTSTRAP_CWD_PREFIX, SYNC_BOOTSTRAP_CWD_PREFIX, ...shown.params) as Array<
 		Omit<LegacyProjectRow, "repository_identity"> & { session_id: number }
 	>;
 	const sessionIdentities = recordedRepositoryIdentitiesBySession(db);
@@ -951,7 +965,7 @@ function loadSnapshot(
 	db: Database,
 	options: ListLegacyRecipientPolicyProjectionsOptions,
 ): LegacyRecipientPolicySnapshot {
-	const projectRows = loadLegacyProjectRows(db);
+	const projectRows = loadLegacyProjectRows(db, options.readContext);
 	const { mappings, repositoryIdentities, repositoryIdentityForRow } = legacyProjectContext(db);
 	// Guided setup materializes an explicit Project resolution as a mapping
 	// whose pattern is the original `unmapped:` identity and whose workspace
@@ -1197,8 +1211,8 @@ function loadSnapshot(
 
 export function resolveLegacyRecipientPolicyLocalIdentity(
 	db: Database,
-	options: ListLegacyRecipientPolicyProjectionsOptions,
-): ListLegacyRecipientPolicyProjectionsOptions {
+	options: LocalIdentityOptions,
+): LocalIdentityOptions {
 	const storedDeviceId = clean(
 		db
 			.prepare("SELECT device_id FROM sync_device ORDER BY created_at, device_id LIMIT 1")
@@ -1229,7 +1243,7 @@ export function listLegacyRecipientPolicyProjections(
 		localDeviceId,
 	});
 	return projectLegacyRecipientPolicyProjections(
-		loadSnapshot(db, normalizedOptions),
+		loadSnapshot(db, { ...normalizedOptions, readContext: options.readContext }),
 		normalizedOptions,
 	);
 }

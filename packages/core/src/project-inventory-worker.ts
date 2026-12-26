@@ -16,10 +16,10 @@ import {
 	type ProjectReadRequest,
 	type ProjectReadResult,
 	type ProjectReadWorkerJob,
+	readRecipientPolicyReviewFor,
 	sameInventoryIdentityGeneration,
 } from "./project-inventory-worker-proof.js";
 import { readProjectSplitReview, splitReviewInput } from "./project-split-review.js";
-import { listRecipientPolicyReview } from "./recipient-policy-review.js";
 import { ensureScopeBackfillScopes } from "./scope-backfill.js";
 import type { MemoryStore } from "./store.js";
 
@@ -196,10 +196,11 @@ export function createProjectReaders() {
 	const readFromFile = createFileReader(MAX_ACTIVE_WORKERS);
 	async function readInventory(
 		store: MemoryStore,
-		input: ProjectInventoryReadRequest,
+		request: Omit<ProjectInventoryReadRequest, "reader">,
 		signal: AbortSignal,
 	) {
 		if (signal.aborted) return null;
+		const input = { ...request, reader: store.localReader() };
 		if (store.db.memory) {
 			return inventoryDelivery(readProjectInventory(store.db, input), () => true);
 		}
@@ -218,10 +219,11 @@ export function createProjectReaders() {
 		const input = {
 			localActorId: store.actorId,
 			localDeviceId: store.deviceId,
+			reader: store.localReader(),
 			coordinatorEnabled: coordinatorEnabled(readCoordinatorSyncConfig()),
 		};
 		if (store.db.memory) {
-			return { value: listRecipientPolicyReview(store.db, input), isCurrent: () => true };
+			return { value: readRecipientPolicyReviewFor(store.db, input), isCurrent: () => true };
 		}
 		const read = await readFromFile(store, { kind: "recipientPolicyReview", input }, signal);
 		if (read?.result.kind !== "recipientPolicyReview") return null;
@@ -240,8 +242,8 @@ export function createSplitReviewReader() {
 		signal: AbortSignal,
 	) {
 		if (signal.aborted) return null;
-		const input = splitReviewInput(config);
-		if (!input) return [];
+		const input = splitReviewInput(config, store.localReader());
+		if (!input) return { items: [], unreadable: 0 };
 		if (store.db.memory) return readProjectSplitReview(store.db, input);
 		const read = await readFromFile(store, { kind: "splitReview", input }, signal);
 		if (read?.result.kind !== "splitReview" || signal.aborted || !read.isCurrent()) return null;

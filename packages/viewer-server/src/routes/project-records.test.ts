@@ -8,7 +8,10 @@ import {
 	readCoordinatorSyncConfig,
 } from "@codemem/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { confirmTestProjectSpaces } from "../../../core/src/project-space-test-fixtures.js";
+import {
+	addReadableTestSpace,
+	confirmTestProjectSpaces,
+} from "../../../core/src/project-space-test-fixtures.js";
 import { authorityId } from "../../../core/src/scope-membership-cache.js";
 import { PROJECT_RECORDS_PATH, projectRecordRoutes } from "./project-records.js";
 
@@ -508,6 +511,7 @@ it("reads file-backed splits off the Viewer connection and honors cancellation",
 	try {
 		store.close();
 		store = new MemoryStore(join(dir, "review.sqlite"));
+		addReadableTestSpace(store.db, "space-a");
 		store.db
 			.prepare("INSERT INTO sessions(started_at,cwd,project) VALUES ('now','/w','garden')")
 			.run();
@@ -869,6 +873,7 @@ describe("stopping sharing once the preview is confirmed", () => {
 
 describe("the split review list", () => {
 	beforeEach(async () => {
+		addReadableTestSpace(store.db, "space-a");
 		const session = Number(
 			store.db
 				.prepare(
@@ -901,7 +906,7 @@ describe("the split review list", () => {
 					record_scope_id: null,
 					spaces: [
 						{ scope_id: "local-default", label: null, memories: 1 },
-						{ scope_id: "space-a", label: null, memories: 1 },
+						{ scope_id: "space-a", label: "Label space-a", memories: 1 },
 					],
 					remotes: [{ remote: null, memories: 2 }],
 					suggested_scope_id: null,
@@ -912,6 +917,7 @@ describe("the split review list", () => {
 					can_write_records: false,
 				},
 			],
+			unreadable: 0,
 		});
 	});
 
@@ -921,6 +927,6 @@ describe("the split review list", () => {
 			syncCoordinatorGroups: [],
 		});
 
-		expect(await response.json()).toEqual({ items: [] });
+		expect(await response.json()).toEqual({ items: [], unreadable: 0 });
 	});
 });

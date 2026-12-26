@@ -446,8 +446,13 @@ describe("a record that names the review Space, which no coordinator manages", (
 		}
 		const rules = loadProjectSpaceRules(db);
 		if (!rules) throw new Error("expected a coordinator");
+		const everyMemory = new Set(
+			db.prepare("SELECT id FROM memory_items").pluck().all() as number[],
+		);
 
-		expect(ownMemoryCoordinatorSpaces(db, rules, "garden", SPACE_B)).toEqual([SPACE_A]);
+		expect(ownMemoryCoordinatorSpaces(db, rules, "garden", SPACE_B, everyMemory)).toEqual([
+			SPACE_A,
+		]);
 	});
 });
 

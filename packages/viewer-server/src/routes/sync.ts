@@ -124,6 +124,7 @@ import {
 	getSyncResetState,
 	type InboundScopeRejectionPeerSummary,
 	type InvitePayload,
+	inOneSnapshot,
 	inviteTokenDigest,
 	isCoordinatorAdminDevice,
 	isPeerTrustBindingCompatible,
@@ -230,6 +231,7 @@ import {
 	scopesWrittenByInboundOp,
 	serializeRecipientPolicyTeamMutation,
 	setPeerProjectFilterChecked,
+	shownSessionSql,
 	spaceDecision,
 	summarizeInboundScopeRejections,
 	supportsSyncFeature,
@@ -5045,8 +5047,10 @@ function syncStatusQuery(query: Record<string, string>, options: { adminReads: b
 }
 
 function legacySharedReviewSummary(store: MemoryStore): Record<string, unknown> {
-	const collected = collectLegacySharedReviewGroups(store);
-	const groups = materializeLegacySharedReviewGroups(store, collected.groups);
+	const { collected, groups } = inOneSnapshot(store.db, () => {
+		const collected = collectLegacySharedReviewGroups(store);
+		return { collected, groups: materializeLegacySharedReviewGroups(store, collected.groups) };
+	});
 	return {
 		scope_id: LEGACY_SHARED_REVIEW_SCOPE_ID,
 		memory_count: collected.memoryCount,
@@ -5116,7 +5120,9 @@ function legacySharedReviewMemorySample(
 	};
 }
 
+/** A session with a memory that this device may not read shows only its memories' own labels. */
 function legacySharedReviewSummaryRows(store: MemoryStore): Iterable<LegacySharedReviewSummaryRow> {
+	const shown = shownSessionSql(store.ownershipFilterContext());
 	return store.db
 		.prepare(
 			`SELECT m.id,
@@ -5124,7 +5130,7 @@ function legacySharedReviewSummaryRows(store: MemoryStore): Iterable<LegacyShare
 			        m.updated_at,
 			        m.kind,
 			        m.title,
-			        s.project,
+			        CASE WHEN s.id IS NULL THEN m.project ELSE s.project END AS project,
 			        s.cwd,
 			        s.git_remote,
 			        s.git_branch,
@@ -5134,13 +5140,16 @@ function legacySharedReviewSummaryRows(store: MemoryStore): Iterable<LegacyShare
 			        m.metadata_json,
 			        s.metadata_json AS session_metadata_json
 			 FROM memory_items m
-			 LEFT JOIN sessions s ON s.id = m.session_id
+			 LEFT JOIN sessions s ON s.id = m.session_id AND ${shown.sql}
 			 WHERE m.scope_id = ?
 			   AND m.active = 1
 			   AND m.deleted_at IS NULL
 			 ORDER BY COALESCE(m.updated_at, m.created_at, '') DESC, m.id DESC`,
 		)
-		.iterate(LEGACY_SHARED_REVIEW_SCOPE_ID) as Iterable<LegacySharedReviewSummaryRow>;
+		.iterate(
+			...shown.params,
+			LEGACY_SHARED_REVIEW_SCOPE_ID,
+		) as Iterable<LegacySharedReviewSummaryRow>;
 }
 
 function legacySharedReviewSampleBodies(
@@ -5192,10 +5201,12 @@ export interface ProjectInventoryMemoryRow {
 	session_metadata_json: string | null;
 }
 
+/** The Project's memories as the Project list counts them, so none in a withheld session. */
 export function projectInventoryRowsForWorkspace(
 	store: MemoryStore,
 	workspaceIdentity: string,
 ): ProjectInventoryMemoryRow[] {
+	const shown = shownSessionSql(store.ownershipFilterContext(), "m.session_id");
 	const rows = store.db
 		.prepare(
 			`SELECT m.id,
@@ -5212,9 +5223,10 @@ export function projectInventoryRowsForWorkspace(
 			 FROM memory_items m
 			 LEFT JOIN sessions s ON s.id = m.session_id
 			 WHERE m.active = 1
-			   AND m.deleted_at IS NULL`,
+			   AND m.deleted_at IS NULL
+			   AND ${shown.sql}`,
 		)
-		.all() as ProjectInventoryMemoryRow[];
+		.all(...shown.params) as ProjectInventoryMemoryRow[];
 	const repositoryIdentities = repositoryIdentitiesByWorkspace(store.db);
 	return rows.filter((row) => {
 		const identity = canonicalWorkspaceIdentity({
@@ -5255,7 +5267,9 @@ function forgetProjectInventoryLocalMemories(
 	if (!input.workspaceIdentity.trim()) {
 		throw new Error("workspace_identity must be a non-empty string");
 	}
-	const rows = projectInventoryRowsForWorkspace(store, input.workspaceIdentity);
+	const rows = inOneSnapshot(store.db, () =>
+		projectInventoryRowsForWorkspace(store, input.workspaceIdentity),
+	);
 	if (rows.length === 0) throw new Error("project identity not found");
 	const ownedBySelf = store.buildOwnershipPredicate();
 	const localRows = rows.filter((row) => ownedBySelf(row as unknown as Record<string, unknown>));
@@ -6975,18 +6989,24 @@ async function revokeBootstrapGrantRoute(c: Context) {
 	}
 }
 
-/** Only `false` or `0` prunes, so clients that omit the parameter keep the full list. */
+function shownProjectCandidates(store: MemoryStore, limit: number) {
+	return inOneSnapshot(store.db, () =>
+		listProjectScopeCandidates(store.db, { limit, readContext: store.ownershipFilterContext() }),
+	);
+}
+
 function sharingDomainSettingsRoute(c: Context, store: MemoryStore) {
 	const includeProjects = c.req.query("include_projects") !== "false";
 	const limit = Math.max(1, queryInt(c.req.query("limit"), 250));
 	return c.json({
 		scopes: listSharingDomainSettingsScopes(store.db),
 		mappings: listProjectScopeSettingsMappings(store.db),
-		projects: includeProjects ? listProjectScopeCandidates(store.db, { limit }) : [],
+		projects: includeProjects ? shownProjectCandidates(store, limit) : [],
 		local_default_scope_id: LOCAL_DEFAULT_SCOPE_ID,
 	});
 }
 
+/** Only `false` or `0` prunes, so clients that omit the parameter keep the full list. */
 function includeEmptyProjectsParam(value: string | undefined): boolean {
 	const normalized = value?.trim().toLowerCase();
 	return normalized !== "false" && normalized !== "0";
@@ -7084,6 +7104,7 @@ function resolveReviewIfAllowed(
 	const context = {
 		localActorId: store.actorId,
 		localDeviceId: store.deviceId,
+		readContext: () => store.ownershipFilterContext(),
 		beforeResolve: () => {
 			if (!canChangeRecipientAccess(readConfig)) throw new Error(ACCESS_CHANGE_REFUSAL.error);
 			requireLocalActorRecord(store);

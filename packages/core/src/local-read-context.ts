@@ -15,17 +15,38 @@ export function resolveLocalDeviceId(db: Database): string {
 	}
 }
 
+/** The device that reads, for a thread that has no keys: its ID and its actual public key. */
+export interface LocalReader {
+	deviceId: string;
+	/** Null when the device has no key here. Then no coordinator's Space is readable. */
+	publicKey: string | null;
+}
+
+/** The check on Spaces for a reader that another thread determined. */
+export function readContextOf(db: Database, reader: LocalReader): CheckedReadContext {
+	return contextFor(db, reader.deviceId, () => reader.publicKey ?? undefined);
+}
+
 /** The check on Spaces for a command that opened the database itself, without a store. */
 export function localReadContext(db: Database, keysDir?: string): CheckedReadContext {
 	const deviceId = resolveLocalDeviceId(db);
 	const runtimeKeysDir = keysDir ?? (process.env.CODEMEM_KEYS_DIR?.trim() || undefined);
+	return contextFor(
+		db,
+		deviceId,
+		() => loadRuntimeSigningPublicKey(db, { deviceId, keysDir: runtimeKeysDir }) ?? undefined,
+	);
+}
+
+function contextFor(
+	db: Database,
+	deviceId: string,
+	loadExpectedPublicKey: () => string | undefined,
+): CheckedReadContext {
 	return resolveOwnershipFilterContext(
 		// Which Spaces are readable depends on the device alone, so no Identity is named.
 		{ db, deviceId, actorId: "local-command", sameActorPeerIds: () => [] },
-		{
-			loadExpectedPublicKey: () =>
-				loadRuntimeSigningPublicKey(db, { deviceId, keysDir: runtimeKeysDir }) ?? undefined,
-		},
+		{ loadExpectedPublicKey },
 	);
 }
 

@@ -38,6 +38,7 @@ import {
 	fetchPeerRemovalLookup,
 	fingerprintPublicKey,
 	getLegacyTeamSetupDraft,
+	inOneSnapshot,
 	inspectFreshLegacyTeamSetupActivation,
 	inspectLegacyTeamSetupActivation,
 	isLegacyTeamCandidateSelectable,
@@ -1907,6 +1908,7 @@ function projectMutationAtomically<Mutation, Projection>(
 }
 
 export const __teamSetupTestHooks = {
+	projectMappingChoices,
 	claimCandidateMutation,
 	createCachedSnapshotLoader,
 	loadConfiguredLegacyTeamGroupSnapshotsWith,
@@ -2050,12 +2052,15 @@ interface ProjectMappingChoiceInternal {
 function projectMappingChoices(store: MemoryStore): ProjectMappingChoiceInternal[] {
 	let candidates: ReturnType<typeof listProjectScopeCandidates>;
 	try {
-		candidates = listProjectScopeCandidates(store.db, {
-			limit: null,
-			maxScannedRows: MAX_PROJECT_MAPPING_SCAN_ROWS,
-			maxMetadataRows: MAX_PROJECT_MAPPING_METADATA_ROWS,
-			excludePeerReceived: true,
-		}).filter(
+		candidates = inOneSnapshot(store.db, () =>
+			listProjectScopeCandidates(store.db, {
+				limit: null,
+				maxScannedRows: MAX_PROJECT_MAPPING_SCAN_ROWS,
+				maxMetadataRows: MAX_PROJECT_MAPPING_METADATA_ROWS,
+				excludePeerReceived: true,
+				readContext: store.ownershipFilterContext(),
+			}),
+		).filter(
 			(candidate) =>
 				!candidate.read_only &&
 				isLegacyTeamSetupProjectMappingIdentity(candidate.workspace_identity, store.db),

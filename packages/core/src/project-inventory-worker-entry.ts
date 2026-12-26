@@ -7,17 +7,17 @@ import {
 	type ProjectReadRequest,
 	type ProjectReadResult,
 	type ProjectReadWorkerJob,
+	readRecipientPolicyReviewFor,
 	sameInventoryIdentityGeneration,
 } from "./project-inventory-worker-proof.js";
 import { readProjectSplitReview } from "./project-split-review.js";
-import { listRecipientPolicyReview } from "./recipient-policy-review.js";
 
 function readProjects(db: Database, request: ProjectReadRequest): ProjectReadResult {
 	if (request.kind === "splitReview") {
 		return { kind: request.kind, value: readProjectSplitReview(db, request.input) };
 	}
 	if (request.kind === "recipientPolicyReview") {
-		return { kind: request.kind, value: listRecipientPolicyReview(db, request.input) };
+		return { kind: request.kind, value: readRecipientPolicyReviewFor(db, request.input) };
 	}
 	return { kind: request.kind, value: readProjectInventory(db, request.input) };
 }

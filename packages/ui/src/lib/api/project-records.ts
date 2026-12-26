@@ -110,9 +110,18 @@ export interface SplitReviewItem {
 	can_write_records: boolean;
 }
 
-export async function loadSplitReview(): Promise<SplitReviewItem[]> {
-	const { items } = await request<{ items?: unknown }>("/review");
-	return Array.isArray(items) ? (items as SplitReviewItem[]) : [];
+export interface SplitReview {
+	items: SplitReviewItem[];
+	/** How many memories the items don't count, because this device can't read them. */
+	unreadable: number;
+}
+
+export async function loadSplitReview(): Promise<SplitReview> {
+	const { items, unreadable } = await request<{ items?: unknown; unreadable?: unknown }>("/review");
+	return {
+		items: Array.isArray(items) ? (items as SplitReviewItem[]) : [],
+		unreadable: Number(unreadable) || 0,
+	};
 }
 
 export async function loadDetectedRemotes(projectName: string): Promise<DetectedRemote[]> {

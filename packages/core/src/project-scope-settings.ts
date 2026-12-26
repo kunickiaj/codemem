@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { type Database, fromJson, toJson } from "./db.js";
+import type { CheckedReadContext } from "./filters.js";
 import { claimLocalOrigin } from "./local-origin-claim.js";
+import { readableMemorySql } from "./local-read-context.js";
 import { withNewPlacement } from "./memory-placement.js";
 import { repositoryIdentityFromMetadata } from "./project.js";
 import {
@@ -33,6 +35,7 @@ import {
 	type WorkspaceIdentitySource,
 } from "./scope-resolution.js";
 import { resolveMemoryScopeId } from "./scope-stamping.js";
+import { shownSessionSql } from "./session-reads.js";
 import {
 	describeSpaceAccessChange,
 	type SpaceAccessChange,
@@ -169,6 +172,12 @@ export interface ProjectScopeInventoryWorktree {
 }
 
 export interface ProjectScopeInventoryOptions {
+	/**
+	 * What the reader may read, for a list that is shown. Sessions with an unreadable memory then
+	 * don't count and name no Project, and received memories count only when they are readable.
+	 * A decision that has to know every Project leaves it out.
+	 */
+	readContext?: CheckedReadContext;
 	repositoryIdentitySnapshot?: RepositoryIdentitySnapshot;
 	identitySource?: string | null;
 	/**
@@ -1671,6 +1680,8 @@ function candidatesForProjectScopeDraft(
 			excludePeerReceived: false,
 			mappings: effectiveMappings,
 			scopes,
+			// This decides which Projects a mapping changes, so it has to see all of them.
+			shown: shownSessionSql(undefined),
 		}),
 		scopes,
 	);
@@ -1871,7 +1882,11 @@ function candidateWalkCeiling(limit: number | null, maxScannedRows: number | nul
 	return limit;
 }
 
-function candidatePageQueries(db: Database, excludePeerReceived: boolean) {
+function candidatePageQueries(
+	db: Database,
+	excludePeerReceived: boolean,
+	shown: ReturnType<typeof shownSessionSql>,
+) {
 	const pageSize = 500;
 	const filter = `(
 		COALESCE(TRIM(s.git_remote), TRIM(s.cwd), TRIM(s.project), '') <> ''
@@ -1881,7 +1896,7 @@ function candidatePageQueries(db: Database, excludePeerReceived: boolean) {
 			? ` AND (s.cwd IS NULL OR substr(s.cwd, 1, length(?)) <> ?)
 				AND COALESCE(s.tool_version, '') <> 'sync_replication'`
 			: ""
-	}`;
+	} AND ${shown.sql}`;
 	// Sessions another device sent are marked, so their recorded names never name a local Project.
 	const bootstrapPrefix = SYNC_BOOTSTRAP_CWD_PREFIX.replaceAll("'", "''");
 	const columns = `s.id, s.started_at, s.cwd, s.project, s.git_remote, s.git_branch,
@@ -1892,9 +1907,10 @@ function candidatePageQueries(db: Database, excludePeerReceived: boolean) {
 		WHERE mi.session_id = s.id AND mi.workspace_id IS NOT NULL
 		AND TRIM(mi.workspace_id) <> '' ORDER BY mi.id DESC LIMIT 1) AS workspace_id`;
 	return {
-		filterParameters: excludePeerReceived
-			? [SYNC_BOOTSTRAP_CWD_PREFIX, SYNC_BOOTSTRAP_CWD_PREFIX]
-			: [],
+		filterParameters: [
+			...(excludePeerReceived ? [SYNC_BOOTSTRAP_CWD_PREFIX, SYNC_BOOTSTRAP_CWD_PREFIX] : []),
+			...shown.params,
+		],
 		pageSize,
 		selectFirstPage: db.prepare(`SELECT ${columns} FROM sessions s WHERE ${filter}
 			ORDER BY s.started_at DESC, s.id DESC LIMIT ?`),
@@ -1915,9 +1931,10 @@ function collectProjectScopeCandidates(
 		excludePeerReceived: boolean;
 		mappings: ProjectScopeSettingsMapping[];
 		scopes: SharingDomainSettingsScope[];
+		shown: ReturnType<typeof shownSessionSql>;
 	},
 ): ProjectScopeCandidate[] {
-	const queries = candidatePageQueries(db, input.excludePeerReceived);
+	const queries = candidatePageQueries(db, input.excludePeerReceived, input.shown);
 	const seen = new Set<string>();
 	const repositories = repositoryIdentitiesByWorkspace(db, {
 		knownRepositoryIdentities: knownRepositoryIdentitiesForMappings(input.mappings),
@@ -1979,6 +1996,8 @@ export function listProjectScopeCandidates(
 		maxScannedRows?: number;
 		maxMetadataRows?: number;
 		excludePeerReceived?: boolean;
+		/** For a list that is shown, see `ProjectScopeInventoryOptions`. */
+		readContext?: CheckedReadContext;
 	} = {},
 ): ProjectScopeCandidate[] {
 	ensureScopeBackfillScopes(db);
@@ -2016,6 +2035,7 @@ export function listProjectScopeCandidates(
 		excludePeerReceived: options.excludePeerReceived === true,
 		mappings,
 		scopes,
+		shown: shownSessionSql(options.readContext),
 	});
 	if (maxScannedRows != null && candidates.length > maxScannedRows) {
 		throw new Error("project_scope_candidate_scan_too_large");
@@ -2035,7 +2055,11 @@ export function listProjectScopeCandidates(
 // Bootstrap sessions use a placeholder cwd to satisfy the memory_items FK. They
 // represent inbound memories and must not surface as local projects. Match the
 // prefix with substr because SQLite LIKE treats its underscores as wildcards.
-function listLocalProjectScopeInventoryRows(db: Database): ProjectScopeCandidateRow[] {
+function listLocalProjectScopeInventoryRows(
+	db: Database,
+	readContext: CheckedReadContext | undefined,
+): ProjectScopeCandidateRow[] {
+	const shown = shownSessionSql(readContext);
 	return db
 		.prepare(
 			`SELECT
@@ -2080,13 +2104,23 @@ function listLocalProjectScopeInventoryRows(db: Database): ProjectScopeCandidate
 			           )
 			         )
 			       )
+			   AND ${shown.sql}
 			 GROUP BY s.id
 			 ORDER BY MAX(s.started_at) DESC, s.id DESC`,
 		)
-		.all(SYNC_BOOTSTRAP_CWD_PREFIX, SYNC_BOOTSTRAP_CWD_PREFIX) as ProjectScopeCandidateRow[];
+		.all(
+			SYNC_BOOTSTRAP_CWD_PREFIX,
+			SYNC_BOOTSTRAP_CWD_PREFIX,
+			...shown.params,
+		) as ProjectScopeCandidateRow[];
 }
 
-function listPeerReceivedProjectScopeInventoryRows(db: Database): ProjectScopeCandidateRow[] {
+function listPeerReceivedProjectScopeInventoryRows(
+	db: Database,
+	readContext: CheckedReadContext | undefined,
+): ProjectScopeCandidateRow[] {
+	// These rows name nothing of the session, so its readable memories count even when it is withheld.
+	const readable = readContext ? readableMemorySql(readContext, "mi") : { sql: "1", params: [] };
 	// Peer-received rows cover both bootstrap snapshot sessions (marked by the
 	// bootstrap cwd prefix) and sessions minted by incremental replication
 	// (tool_version 'sync_replication', no cwd). Both hold peer-owned content
@@ -2124,13 +2158,14 @@ function listPeerReceivedProjectScopeInventoryRows(db: Database): ProjectScopeCa
 			         (s.cwd IS NOT NULL AND substr(s.cwd, 1, length(?)) = ?)
 			      OR (s.cwd IS NULL AND s.tool_version = 'sync_replication')
 			       )
+			   AND ${readable.sql}
 			 GROUP BY CASE
 				WHEN mi.scope_id LIKE 'managed-project:%' THEN 'scope:' || mi.scope_id
 				ELSE COALESCE(NULLIF(TRIM(mi.origin_device_id), ''), 'unknown') || ':project:' || TRIM(mi.project)
 			 END
 			 ORDER BY MAX(COALESCE(mi.updated_at, s.started_at)) DESC, TRIM(mi.project) ASC`,
 		)
-		.all(SYNC_BOOTSTRAP_CWD_PREFIX, SYNC_BOOTSTRAP_CWD_PREFIX) as Array<
+		.all(SYNC_BOOTSTRAP_CWD_PREFIX, SYNC_BOOTSTRAP_CWD_PREFIX, ...readable.params) as Array<
 		ProjectScopeCandidateRow & { origin_devices_json: string }
 	>;
 	return rows.map(({ origin_devices_json, ...row }) => ({
@@ -2321,8 +2356,8 @@ export function listProjectScopeInventory(
 	const offset = Math.max(0, options.offset ?? 0);
 	const { snapshot, mappings } = inventoryRepositoryContext(db, options);
 	const scopes = listSharingDomainSettingsScopes(db);
-	const rows = listLocalProjectScopeInventoryRows(db);
-	const bootstrapRows = listPeerReceivedProjectScopeInventoryRows(db);
+	const rows = listLocalProjectScopeInventoryRows(db, options.readContext);
+	const bootstrapRows = listPeerReceivedProjectScopeInventoryRows(db, options.readContext);
 	const { byIdentity, inventory } = buildProjectScopeInventory(
 		db,
 		[...rows, ...bootstrapRows],

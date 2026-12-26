@@ -9,13 +9,14 @@ import {
 	applyConfirmedProjectRecord,
 	coordinatorListProjectSpacesAction,
 	deleteConfirmedProjectRecord,
-	listProjectSplitReviewItems,
+	listProjectSplitReview,
 	MemoryStore,
 	normalizeCoordinatorAccountLinkOrigin,
 	type ProjectRecordAdminTarget,
 	type ProjectRecordPreview,
 	type ProjectRecordProposal,
 	type ProjectRecordWriteResult,
+	type ProjectSplitReview,
 	type ProjectSplitReviewItem,
 	previewProjectRecord,
 	projectRecordRemoteForm,
@@ -326,16 +327,19 @@ function reviewSplits(options: Options): void {
 			? readCodememConfigFileAtPath(options.config)
 			: readCodememConfigFile();
 		const store = openStore(options);
-		let items: ProjectSplitReviewItem[];
+		let review: ProjectSplitReview;
 		try {
-			items = listProjectSplitReviewItems(store.db, readCoordinatorSyncConfig(file));
+			review = listProjectSplitReview(store, readCoordinatorSyncConfig(file));
 		} finally {
 			store.close();
 		}
+		const { items, unreadable } = review;
 		if (options.json) {
 			console.log(JSON.stringify(items, null, 2));
 			return;
 		}
+		if (unreadable > 0)
+			console.log(`Memories that this device can't read, not counted here: ${unreadable}.`);
 		if (items.length === 0) p.log.info("No Projects to review.");
 		for (const item of items) console.log(reviewLines(item, options).join("\n"));
 	} catch (error) {
