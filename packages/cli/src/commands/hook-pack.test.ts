@@ -1,5 +1,5 @@
 /* The prompt hooks record which memories they gave out when no Viewer answers. */
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect, MemoryStore } from "@codemem/core";
@@ -120,5 +120,43 @@ it.each(NAMES)(
 it("waits for the record only as long as the plugin still waits for the pack", () => {
 	expect(recordWaitMs(8_000, 1_000)).toBe(500);
 	expect(recordWaitMs(1_500, 900)).toBe(300);
-	expect(recordWaitMs(1_500, 1_400)).toBe(25);
+	expect(recordWaitMs(1_500, 1_400)).toBe(0);
+	vi.stubEnv("CODEMEM_HOOK_DEADLINE_MS", String(Date.now() + 500));
+	expect(recordWaitMs(8_000, 0)).toBeGreaterThan(100);
+	expect(recordWaitMs(8_000, 0)).toBeLessThanOrEqual(200);
+});
+
+it.skipIf(process.platform === "win32").each([
+	["claude", 8_000],
+	["codex", 700],
+] as const)("the %s plugin tells the command when it stops waiting", async (name, limit) => {
+	const script = new URL(
+		`../../../../plugins/${name}/scripts/user-prompt-hook.mjs`,
+		import.meta.url,
+	);
+	const hook = await import(script.href);
+	const seen = join(dir, "deadline");
+	writeFileSync(
+		join(dir, "codemem"),
+		`#!/bin/sh\necho "$CODEMEM_HOOK_DEADLINE_MS" > "${seen}"\necho '{}'\n`,
+		{
+			mode: 0o700,
+		},
+	);
+	const env = { HOME: dir, PATH: dir };
+	const start = Date.now();
+	if (name === "codex") hook.runCompatibilityFallback("{}", env, performance.now() + limit);
+	else
+		await hook.runClaudeUserPromptHook(
+			JSON.stringify({ session_id: "conversation", prompt: "gateway", cwd: dir }),
+			{
+				env,
+				fetchImpl: vi.fn().mockRejectedValue(new Error("no Viewer")),
+				spawnIngestion() {},
+				writeOutput() {},
+			},
+		);
+	const deadline = Number(readFileSync(seen, "utf8"));
+	expect(deadline).toBeGreaterThan(start + limit - 100);
+	expect(deadline).toBeLessThanOrEqual(Date.now() + limit);
 });

@@ -13,6 +13,7 @@ import { localCreationSourceIds } from "./memory-local-capture.js";
 import { inOneSnapshot } from "./memory-reads.js";
 import { tableExists } from "./schema-lookups.js";
 import { hasSpaceReadDenials } from "./space-read-denials.js";
+import { waitingUses } from "./waiting-uses.js";
 
 /** A captured conversation: which coding tool it came from, and its ID there. */
 export interface CapturedSession {
@@ -75,7 +76,8 @@ function oneSession({ source, streamId }: CapturedSession): Sql {
  * used counts too, unless the memory was written here in that Space and only one move has changed it
  * since. When no row is left, nothing tells which Space it had last, so it counts, with null as its
  * Space if the earlier one is readable. So does an attempt that returned more memories than it
- * recorded. Null when no refusal is stored. With `countMoved`, one that moved always counts.
+ * recorded, and uses that this process couldn't store yet. Null when no refusal is stored. With
+ * `countMoved`, one that moved always counts.
  */
 function deniedUses(reader: SessionReader, sessions: Sql, { countMoved = false } = {}): Sql | null {
 	const { db, deviceId } = reader;
@@ -85,6 +87,7 @@ function deniedUses(reader: SessionReader, sessions: Sql, { countMoved = false }
 	if (!visibleScopeIds) throw new Error("The context doesn't check Spaces");
 	const readable = readableMemorySql(context, "memory");
 	const writtenThere = countMoved ? { sql: "0", params: [] } : writtenThereSql(db, context);
+	const waiting = waitingUses(db);
 	return {
 		sql: `SELECT source, stream_id, attempt_id,
 				CASE WHEN readable = 0 THEN space_now WHEN then_unreadable THEN space_then END AS space_id
@@ -107,12 +110,19 @@ function deniedUses(reader: SessionReader, sessions: Sql, { countMoved = false }
 				FROM (${sessions.sql}) session
 				CROSS JOIN retrieval_attempts attempts ON ${ATTEMPT_IN_SESSION}
 				WHERE attempts.selected_count > (SELECT COUNT(*) FROM retrieval_exposures uses
-					WHERE uses.attempt_id = attempts.attempt_id AND uses.disposition = 'selected')`,
+					WHERE uses.attempt_id = attempts.attempt_id AND uses.disposition = 'selected')
+			UNION ALL SELECT session.source, session.stream_id, NULL, NULL
+				FROM (SELECT json_extract(value, '$.source') AS source,
+						json_extract(value, '$.streamId') AS stream_id,
+						json_extract(value, '$.sessionId') AS session_id FROM json_each(?)) attempts
+				CROSS JOIN (${sessions.sql}) session ON ${ATTEMPT_IN_SESSION}`,
 		params: [
 			JSON.stringify(visibleScopeIds),
 			...(readable.params as Array<string | number>),
 			...writtenThere.params,
 			...sessions.params,
+			...sessions.params,
+			JSON.stringify(waiting),
 			...sessions.params,
 		],
 	};
@@ -176,7 +186,7 @@ export function notWithholdingSql(db: Database): Sql {
 }
 
 export interface WithheldSessions {
-	/** Null when a memory that was used isn't stored any more, or wasn't recorded. */
+	/** Null when a memory that was used isn't stored any more, or wasn't recorded, or not yet. */
 	space_id: string | null;
 	sessions: number;
 	/** `uses_unknown`, `no_access`, or the reason of the coordinator's refusal. */

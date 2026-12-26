@@ -9,7 +9,7 @@ import {
 	MemoryStore,
 	search,
 } from "@codemem/core";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initTestSchema, insertTestSession } from "../../../core/src/test-utils.js";
 import {
 	handleInstrumentedPackLedger,
@@ -36,6 +36,24 @@ beforeEach(() => {
 afterEach(() => {
 	store.close();
 	rmSync(directory, { recursive: true, force: true });
+});
+
+it("waits for a busy database as long as before, because its plugins allow for that", () => {
+	const metadata = {
+		attempt_id: id(90),
+		source: "opencode",
+		stream_id: "conversation",
+		source_session_id: "conversation",
+	};
+	const memory = store.remember(insertTestSession(store.db), "decision", "Busy", "database");
+	const artifacts = buildMemoryPackWithTrace(store, "busy");
+	expect(artifacts.response.item_ids).toEqual([memory]);
+	expect(store.db.pragma("busy_timeout", { simple: true })).toBe(5_000);
+	const pragma = vi.spyOn(store.db, "pragma");
+	expect(
+		handleInstrumentedPackLedger(store.db, metadata, "busy", undefined, artifacts),
+	).toMatchObject({ ok: true });
+	expect(pragma.mock.calls.flat().join()).not.toContain("busy_timeout =");
 });
 
 it("persists hybrid evidence through the CLI instrumented ledger handler", () => {

@@ -254,10 +254,11 @@ export function promptPackArtifactFingerprint(
 
 export interface PromptPackRecordOptions {
 	/**
-	 * Gets the record of a pack with memories when the database didn't take it. It holds the state at
-	 * the time of the pack and none of its text. See `LatePackRecords`.
+	 * Gets the record of a pack with memories when the database didn't take it, or null when it
+	 * couldn't be made. It holds the state at the time of the pack and none of its text. See
+	 * `LatePackRecords`.
 	 */
-	onNotStored?: (record: RecordRetrievalAttemptInput) => void;
+	onNotStored?: (record: RecordRetrievalAttemptInput | null) => void;
 }
 
 export function recordPromptPackArtifacts(
@@ -268,10 +269,11 @@ export function recordPromptPackArtifacts(
 	artifacts: PackArtifacts,
 	options: PromptPackRecordOptions = {},
 ): RetrievalLedgerWriteOutcome {
+	let record: RecordRetrievalAttemptInput | undefined;
 	try {
 		const artifactFields = promptPackArtifactFields(db, query, filters, artifacts);
 		const timing = retryTiming(db, metadata);
-		const record: RecordRetrievalAttemptInput = {
+		record = {
 			...metadata,
 			...artifactFields,
 			startedAt: timing.startedAt,
@@ -289,6 +291,7 @@ export function recordPromptPackArtifacts(
 			options.onNotStored?.(record);
 		return result;
 	} catch {
+		if (!record && artifacts.response.item_ids.length > 0) options.onNotStored?.(null);
 		return {
 			ok: false,
 			errorCode: "retrieval_ledger_write_failed",

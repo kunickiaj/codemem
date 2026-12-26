@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { connect, type Database } from "./db.js";
 import { MAX_LATE_PACK_RECORDS } from "./late-pack-records.js";
 import { buildMemoryPackWithTrace, withShortPackWriteWait } from "./pack.js";
-import { recordPromptPackArtifacts } from "./prompt-pack-ledger.js";
+import { recordPromptPackArtifacts, recordPromptPackTerminal } from "./prompt-pack-ledger.js";
 import { getRetrievalAttempt } from "./retrieval-ledger.js";
 import { MemoryStore } from "./store.js";
 
@@ -125,7 +125,8 @@ it("stores the first record of an attempt before anything else is written about 
 	expect(attempts()).toBe(0);
 	store.latePackRecords().storeNow(id);
 	expect(uses(id)).toHaveLength(1);
-	expect(uses(unrelated)).toHaveLength(1);
+	// The host waits for this, so the others are left to the next retry.
+	expect(uses(unrelated)).toBeUndefined();
 });
 
 it("keeps nothing for a pack without a memory", () => {
@@ -188,4 +189,119 @@ it("closes in limited time when the database stays busy, and says what was lost"
 	expect(warnings.mock.calls.flat().join()).toContain("lost 2 records of packs");
 	other.exec("ROLLBACK");
 	store = new MemoryStore(join(dir, "mem.sqlite"), { keysDir: join(dir, "keys") });
+});
+
+const allUses = () =>
+	store.db
+		.prepare("SELECT memory_id FROM retrieval_exposures WHERE disposition = 'selected' ORDER BY 1")
+		.pluck()
+		.all();
+
+it("stores the memories under another attempt when something else was stored about theirs", () => {
+	other.exec("BEGIN IMMEDIATE");
+	const id = givePack();
+	other.exec("ROLLBACK");
+	const metadata = { attemptId: id, startedAt: PACK_TIME, completedAt: PACK_TIME };
+	const failure = recordPromptPackTerminal(store.db, metadata, "failed", "timeout", "retrieval");
+	expect(failure.ok).toBe(true);
+	vi.advanceTimersByTime(5_000);
+	expect(uses(id)).toEqual([]);
+	expect(allUses()).toEqual([memoryId]);
+	expect(store.latePackRecords().size).toBe(0);
+});
+
+it("doesn't repeat memories that were stored for the attempt at another time", () => {
+	other.exec("BEGIN IMMEDIATE");
+	const id = givePack();
+	other.exec("ROLLBACK");
+	const metadata = { attemptId: id, startedAt: PACK_TIME, completedAt: "2026-04-01T10:00:09.000Z" };
+	const artifacts = buildMemoryPackWithTrace(store, "gateway");
+	const outcome = recordPromptPackArtifacts(store.db, metadata, "gateway", undefined, artifacts);
+	expect(outcome.ok).toBe(true);
+	vi.advanceTimersByTime(5_000);
+	expect(allUses()).toEqual([memoryId]);
+	expect(store.latePackRecords().size).toBe(0);
+});
+
+it("keeps one record of an attempt, and a second one only for other memories", () => {
+	other.exec("BEGIN IMMEDIATE");
+	const id = givePack();
+	givePack("gateway", id.toUpperCase());
+	expect(store.latePackRecords().size).toBe(1);
+	other.exec("ROLLBACK");
+	const second = store.remember(
+		store.startSession({ cwd: dir }),
+		"decision",
+		"Gateway name",
+		"Ada",
+	);
+	other.exec("BEGIN IMMEDIATE");
+	givePack("gateway", id);
+	expect(store.latePackRecords().size).toBe(2);
+	other.exec("ROLLBACK");
+	vi.advanceTimersByTime(5_000);
+	expect(uses(id)).toHaveLength(1);
+	expect(allUses()).toEqual([memoryId, memoryId, second]);
+});
+
+it("tries the other records when the database keeps refusing one, and still drops the oldest", () => {
+	other.exec("BEGIN IMMEDIATE");
+	const refused = givePack();
+	const next = givePack();
+	other.exec("ROLLBACK");
+	store.db.exec(`CREATE TEMP TRIGGER refuse BEFORE INSERT ON main.retrieval_attempts
+		WHEN NEW.attempt_id = '${refused}' BEGIN SELECT RAISE(ABORT, 'disk trouble'); END`);
+	vi.advanceTimersByTime(5_000);
+	expect(uses(refused)).toBeUndefined();
+	expect(uses(next)).toHaveLength(1);
+	other.exec("BEGIN IMMEDIATE");
+	recordAgain(MAX_LATE_PACK_RECORDS);
+	store.db.exec("DROP TRIGGER refuse");
+	other.exec("ROLLBACK");
+	vi.advanceTimersByTime(5_000);
+	expect(uses(refused)).toBeUndefined();
+	expect(attempts()).toBe(MAX_LATE_PACK_RECORDS + 1);
+});
+
+it("leaves the rest to the next retry when one has worked long enough", () => {
+	other.exec("BEGIN IMMEDIATE");
+	recordAgain(5);
+	other.exec("ROLLBACK");
+	const clock = vi.spyOn(performance, "now");
+	let now = 0;
+	clock.mockImplementation(() => {
+		now += 20;
+		return now;
+	});
+	vi.advanceTimersByTime(100);
+	expect(attempts()).toBe(2);
+	vi.advanceTimersByTime(5_000);
+	expect(attempts()).toBe(5);
+});
+
+it("goes on after an unexpected error in a retry, and says when a record couldn't be made", () => {
+	other.exec("BEGIN IMMEDIATE");
+	const id = givePack();
+	other.exec("ROLLBACK");
+	vi.spyOn(store.db, "pragma").mockImplementationOnce(() => {
+		throw new Error(TITLE);
+	});
+	vi.advanceTimersByTime(5_000);
+	expect(uses(id)).toHaveLength(1);
+
+	store.db.exec("ALTER TABLE retrieval_attempts RENAME TO away");
+	vi.spyOn(store.db, "prepare").mockImplementation(() => {
+		throw new Error(TITLE);
+	});
+	const artifacts = { response: { item_ids: [memoryId] } } as never;
+	const metadata = { attemptId: randomUUID(), startedAt: PACK_TIME, completedAt: PACK_TIME };
+	recordPromptPackArtifacts(store.db, metadata, "gateway", undefined, artifacts, {
+		onNotStored: (record) => store.latePackRecords().add(record),
+	});
+	const logged = warnings.mock.calls.flat().join("\n");
+	expect(logged).toContain("trying again");
+	expect(logged).toContain("a pack was given out without a record");
+	expect(logged).not.toContain(TITLE);
+	vi.mocked(store.db.prepare).mockRestore();
+	store.db.exec("ALTER TABLE away RENAME TO retrieval_attempts");
 });

@@ -4,6 +4,7 @@ import {
 	type MemoryFilters,
 	MemoryStore,
 	type PackArtifacts,
+	type RetrievalLedgerWriteOutcome,
 	recordPromptPackArtifacts,
 	withShortPackWriteWait,
 } from "@codemem/core";
@@ -27,14 +28,26 @@ export interface HookPackRequest {
 }
 
 const LONGEST_RECORD_WAIT_MS = 500;
-const SHORTEST_RECORD_WAIT_MS = 25;
 /** Kept free for closing the store and handing the text over. */
 const RESERVED_MS = 300;
 
-/** What the record may wait for a busy database, so that the pack still arrives in time. */
-export function recordWaitMs(timeLimitMs: number, sinceStartMs = performance.now()): number {
-	const left = Math.floor(timeLimitMs - sinceStartMs - RESERVED_MS);
-	return Math.max(SHORTEST_RECORD_WAIT_MS, Math.min(LONGEST_RECORD_WAIT_MS, left));
+/**
+ * What the record may wait for a busy database, so that the pack still arrives in time. The plugin
+ * says when it stops waiting, because it can have used part of its time before. An older one doesn't.
+ */
+export function recordWaitMs(
+	timeLimitMs: number,
+	sinceStartMs = performance.now(),
+	deadline = Number(process.env.CODEMEM_HOOK_DEADLINE_MS) || Number.POSITIVE_INFINITY,
+): number {
+	const left = Math.min(timeLimitMs - sinceStartMs, deadline - Date.now());
+	return Math.max(0, Math.min(LONGEST_RECORD_WAIT_MS, Math.floor(left - RESERVED_MS)));
+}
+
+/** Says in the plugin log that a pack was given out and nothing tells which memories it held. */
+export function logMissingRecord(from: string, outcome: RetrievalLedgerWriteOutcome): void {
+	if (!outcome.ok)
+		logHookEvent(`codemem ${from} pack given out without a record: ${outcome.reason}`);
 }
 
 function parsePositiveInt(value: string | undefined, fallback: number): number {
@@ -69,8 +82,7 @@ function recordHookPack(
 			),
 		recordWaitMs(request.timeLimitMs),
 	);
-	if (!outcome.ok)
-		logHookEvent(`codemem ${request.source} pack given out without a record: ${outcome.reason}`);
+	logMissingRecord(request.source, outcome);
 }
 
 export async function buildHookPack(request: HookPackRequest): Promise<HookPackResult> {

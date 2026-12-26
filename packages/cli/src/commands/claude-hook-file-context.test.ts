@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempDisposableSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -916,4 +916,29 @@ describe("claude-hook-file-context command", () => {
 		});
 		expect(JSON.stringify(attempts)).not.toContain("raw private database error");
 	});
+});
+
+it.each(["pi", "claude", "anything"])("records which tool read the file for %s", async (source) => {
+	using temp = mkdtempDisposableSync(join(tmpdir(), "codemem-file-source-"));
+	const tmp = temp.path;
+	vi.stubEnv("CODEMEM_PLUGIN_LOG_PATH", join(tmp, "plugin.log"));
+	const recordAttempt = vi.fn();
+	const file = join(tmp, "a.ts");
+	writeFileSync(file, "x".repeat(2000));
+	await buildClaudeFileContext(
+		{ tool_input: { file_path: file }, cwd: tmp, session_id: "talk", source },
+		{},
+		{
+			queryByFile: () => [baseRow({ files_modified: '["a.ts"]' })],
+			resolveDb: () => join(tmp, "unused.sqlite"),
+			statFile: () => ({ sizeBytes: 2000, mtimeMs: 0 }),
+			recordAttempt,
+			updateDelivery: vi.fn(),
+		},
+	);
+	expect(recordAttempt.mock.calls[0]?.[1]).toMatchObject({
+		source: source === "pi" ? "pi" : "claude",
+		streamId: "talk",
+	});
+	vi.unstubAllEnvs();
 });

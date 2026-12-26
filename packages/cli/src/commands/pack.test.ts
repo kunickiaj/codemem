@@ -2,6 +2,7 @@ import { Readable } from "node:stream";
 import * as p from "@clack/prompts";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { logHookEvent } from "./claude-hook-plugin-log.js";
 
 vi.mock("@clack/prompts", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@clack/prompts")>();
@@ -61,6 +62,8 @@ const { recordPromptPackArtifacts } = vi.hoisted(() => ({
 	),
 }));
 const storePaths: Array<string | undefined> = [];
+
+vi.mock("./claude-hook-plugin-log.js", () => ({ logHookEvent: vi.fn() }));
 
 vi.mock("@codemem/core", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@codemem/core")>();
@@ -804,28 +807,6 @@ describe("automatic ledger continuity", () => {
 		);
 	});
 
-	it("gives a named host other than OpenCode an ordinary pack", async () => {
-		vi.spyOn(process, "stdin", "get").mockReturnValue(
-			Readable.from([
-				JSON.stringify({
-					attempt_id: "018f2db4-f9d3-7a22-8d18-000000000009",
-					source: "pi",
-					source_session_id: "conversation",
-				}),
-			]) as unknown as typeof process.stdin,
-		);
-		buildMemoryPackAsync.mockResolvedValue(packFixture());
-		vi.spyOn(console, "log").mockImplementation(() => {});
-
-		await parsePackCommand(["safe query", "--json", "--internal-ledger", "--all-projects"]);
-
-		expect(buildMemoryPackAsync.mock.calls[0]?.[5]).toBeUndefined();
-		expect((recordPromptPackArtifacts.mock.calls[0] as unknown[])[1]).toMatchObject({
-			source: "pi",
-			sourceSessionId: "conversation",
-		});
-	});
-
 	it("marks valid identity-less internal metadata as unmapped automatic context", async () => {
 		vi.spyOn(process, "stdin", "get").mockReturnValue(
 			Readable.from([
@@ -1220,5 +1201,50 @@ describe("pack command trace dispatch", () => {
 		expect(buildMemoryPackTraceAsync).toHaveBeenCalledTimes(1);
 		expect(JSON.parse(String(logSpy.mock.calls.at(-1)?.[0]))).toMatchObject({ version: 1 });
 		expect(storePaths.at(-1)).toBe("/tmp/codemem-test.sqlite");
+	});
+});
+
+describe("pack for a named host", () => {
+	it("logs a pack whose record failed, without its text or IDs", async () => {
+		const attemptId = "018f2db4-f9d3-7a22-8d18-000000000008";
+		vi.spyOn(process, "stdin", "get").mockReturnValue(
+			Readable.from([
+				JSON.stringify({ attempt_id: attemptId, source: "pi", source_session_id: "conversation" }),
+			]) as unknown as typeof process.stdin,
+		);
+		buildMemoryPackAsync.mockResolvedValue({ ...packFixture(), item_ids: [7] });
+		recordPromptPackArtifacts.mockReturnValue({
+			ok: false,
+			reason: "storage_unavailable",
+		} as never);
+		const output = vi.spyOn(console, "log").mockImplementation(() => {});
+		const log = vi.mocked(logHookEvent);
+		await parsePackCommand(["safe query", "--json", "--internal-ledger", "--all-projects"]);
+		expect(output).toHaveBeenCalledTimes(1);
+		expect(log.mock.calls).toEqual([
+			["codemem command pack given out without a record: storage_unavailable"],
+		]);
+	});
+
+	it("gives a named host other than OpenCode an ordinary pack", async () => {
+		vi.spyOn(process, "stdin", "get").mockReturnValue(
+			Readable.from([
+				JSON.stringify({
+					attempt_id: "018f2db4-f9d3-7a22-8d18-000000000009",
+					source: "pi",
+					source_session_id: "conversation",
+				}),
+			]) as unknown as typeof process.stdin,
+		);
+		buildMemoryPackAsync.mockResolvedValue(packFixture());
+		vi.spyOn(console, "log").mockImplementation(() => {});
+
+		await parsePackCommand(["safe query", "--json", "--internal-ledger", "--all-projects"]);
+
+		expect(buildMemoryPackAsync.mock.calls[0]?.[5]).toBeUndefined();
+		expect((recordPromptPackArtifacts.mock.calls[0] as unknown[])[1]).toMatchObject({
+			source: "pi",
+			sourceSessionId: "conversation",
+		});
 	});
 });

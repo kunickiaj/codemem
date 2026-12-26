@@ -4,11 +4,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { connect } from "./db.js";
 import { replayBatchExtraction } from "./extraction-replay.js";
 import { assertMayAsk } from "./held-sources.js";
 import type { IngestOptions } from "./ingest-pipeline.js";
 import type { ObserverClient } from "./observer-client.js";
-import { recordPromptPackTerminal } from "./prompt-pack-ledger.js";
+import { withShortPackWriteWait } from "./pack.js";
+import { recordPromptPackArtifacts, recordPromptPackTerminal } from "./prompt-pack-ledger.js";
 import { recoverOneMissingAuthWindow } from "./raw-event-auth-recovery.js";
 import { flushRawEvents } from "./raw-event-flush.js";
 import { purgeExpiredRetrievalAttempts } from "./retrieval-ledger.js";
@@ -146,6 +148,51 @@ it("waits without a request, a batch or an attempt, and is sent after access ret
 	expect(await flush(settings)).toEqual({ flushed: 2, updatedState: 1 });
 	expect(sent).toHaveLength(1);
 	expect(extracted()).toBe(1);
+});
+
+it("waits as well while the uses of a pack aren't stored yet", async () => {
+	const { store, deny } = fixture;
+	capture();
+	capture("another talk");
+	const artifacts = store.buildMemoryPackWithTrace("Unauthorized", 5);
+	const at = new Date().toISOString();
+	const other = connect(store.dbPath);
+	other.exec("BEGIN IMMEDIATE");
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	withShortPackWriteWait(store.db, () =>
+		recordPromptPackArtifacts(
+			store.db,
+			{
+				attemptId: randomUUID(),
+				startedAt: at,
+				completedAt: at,
+				source: "opencode",
+				streamId: "talk",
+			},
+			"Unauthorized",
+			undefined,
+			artifacts,
+			{ onNotStored: (record) => store.latePackRecords().add(record) },
+		),
+	);
+	other.close();
+	expect(store.latePackRecords().size).toBe(1);
+	const { sent, settings } = observer();
+	expect(isSessionWithheld(store, { source: "opencode", streamId: "talk" })).toBe(false);
+	deny();
+	expect(
+		store.rawEventSessionsPendingIdleFlush(Date.now() + 1000, 10).map((s) => s.streamId),
+	).toEqual(["another talk"]);
+	await flush(settings);
+	expect(sent).toEqual([]);
+	expect(withheldSessionReport(store)).toMatchObject([{ space_id: null, sessions: 1 }]);
+	vi.advanceTimersByTime(5_000);
+	vi.useRealTimers();
+	expect(store.latePackRecords().size).toBe(0);
+	await flush(settings);
+	expect(sent).toEqual([]);
+	await flush(settings, "another talk");
+	expect(sent).toHaveLength(1);
 });
 
 it("sends a session in which only readable memories were used", async () => {

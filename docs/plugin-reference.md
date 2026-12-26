@@ -890,15 +890,16 @@ Failure semantics:
 
 ## Which memories a conversation used
 
-When codemem adds a pack to a prompt, it records which memories the pack contained and which conversation received it. The record holds memory IDs, keys, ranks and Spaces. It holds no prompt and no memory text. This applies to OpenCode, Claude Code, Codex and Pi, with the Viewer and with the commands that replace it.
+When codemem makes a pack for a prompt, it records which memories it picked and which conversation asked. The record holds memory IDs, keys, ranks and Spaces. It holds no prompt and no memory text. This applies to OpenCode, Claude Code, Codex and Pi, with the Viewer and with the commands that replace it. Memories added when Claude Code or Pi reads a file are recorded too.
 
-- **The database is busy.** The Viewer waits at most 25 ms for the record, then gives out the pack. It tries again after 0.1 seconds and then at least once per second until the record is stored, with the time of the pack. It also stores waiting records when it shuts down. Up to 200 records can wait. If more are waiting, the oldest is dropped and the Viewer's log says so.
-- **No Viewer.** `claude-hook-inject`, `codex-hook-inject` and `pi-hook-inject` record the pack themselves. They wait up to 0.5 seconds for a busy database, and less when the plugin's time limit is close.
+- **The database is busy.** The Viewer waits at most 25 ms for the record of a prompt pack, then gives out the pack. It keeps trying in the background, about once per second or more often, and stores the record with the time of the pack. While a record waits, the Viewer treats the conversation as one whose memories aren't known yet: if this device has lost access to a Space, the conversation isn't sent to the observer model. The Viewer also stores waiting records when it shuts down. Up to 200 records can wait. If there are more, the oldest is dropped and the Viewer's log says so.
+- **No Viewer.** `claude-hook-inject`, `codex-hook-inject` and `pi-hook-inject` record the pack themselves. They wait up to 0.5 seconds for a busy database, and less when the plugin's time limit is close. `codemem memory pack` waits up to 5 seconds when OpenCode or Pi calls it.
 
 Some uses aren't recorded:
 
 - The Viewer is killed or crashes while a record is waiting, or the database stays busy for 2 seconds while the Viewer shuts down.
-- The database stays busy for as long as a hook command can wait. The command still gives out the pack and writes a line to the plugin log.
+- The database stays busy for as long as a command can wait, or it reports another storage error. The command still gives out the pack and writes a line to the plugin log.
+- Another codemem process, such as a command in a shell, sends the conversation to the observer model in the moment before the Viewer has stored a waiting record.
 - An MCP client calls a memory tool without naming its conversation. The use is then recorded without a conversation.
 - A model uses one of Pi's own `memory_*` tools, or runs a `codemem` command in a shell.
 
