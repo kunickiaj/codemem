@@ -91,28 +91,25 @@ it("runs the Viewer request guards before handlers on their canonical routes", a
 	expect(viewer.storeFactory).not.toHaveBeenCalled();
 });
 
-it.runIf(process.env.CODEMEM_ROUTING_GUARD_EXHAUSTIVE === "1")(
-	"keeps the same guard order for canonical routes on the Viewer listener",
-	async () => {
-		const viewer = fixture();
-		const traced = instrumentCanonicalRoutes(
-			viewer.app,
-			(route) =>
-				isGlobalGuard(route) || (route.method === "ALL" && SCOPED_GUARDS.includes(route.path)),
+it("keeps the same guard order for canonical routes on the Viewer listener", async () => {
+	const viewer = fixture();
+	const traced = instrumentCanonicalRoutes(
+		viewer.app,
+		(route) =>
+			isGlobalGuard(route) || (route.method === "ALL" && SCOPED_GUARDS.includes(route.path)),
+	);
+	const server = await new Promise<ReturnType<typeof serve>>((resolve) => {
+		const listener = serve(
+			{ fetch: traced.app.fetch, hostname: HOST, port: 0 },
+			(info: AddressInfo) => {
+				viewer.setPort(info.port);
+				resolve(listener);
+			},
 		);
-		const server = await new Promise<ReturnType<typeof serve>>((resolve) => {
-			const listener = serve(
-				{ fetch: traced.app.fetch, hostname: HOST, port: 0 },
-				(info: AddressInfo) => {
-					viewer.setPort(info.port);
-					resolve(listener);
-				},
-			);
-		});
-		try {
-			expect(await traced.verify(viewer.origin, await viewerHeaders(viewer), fetch)).toEqual([]);
-		} finally {
-			await new Promise<void>((resolve) => server.close(() => resolve()));
-		}
-	},
-);
+	});
+	try {
+		expect(await traced.verify(viewer.origin, await viewerHeaders(viewer), fetch)).toEqual([]);
+	} finally {
+		await new Promise<void>((resolve) => server.close(() => resolve()));
+	}
+});

@@ -30,7 +30,7 @@ function coversPath(pattern: string, path: string): boolean {
 
 type Send = (request: Request) => Response | Promise<Response>;
 
-/** Replays canonical requests using the real middleware, without calling route handlers. */
+/** Replays method-specific routes with real middleware and stubbed handlers. */
 export function instrumentCanonicalRoutes(
 	source: Hono,
 	isGuard: (route: RegisteredRoute) => boolean = isGlobalGuard,
@@ -49,6 +49,7 @@ export function instrumentCanonicalRoutes(
 	async function verify(origin: string, headers?: RequestInit["headers"], send: Send = app.fetch) {
 		const violations: string[] = [];
 		for (const [index, route] of source.routes.entries()) {
+			// Hono stores middleware and all-method handlers under the same method.
 			if (route.method === "ALL") continue;
 			const path = canonicalPath(route.path);
 			const label = `${route.method} ${route.path}`;
