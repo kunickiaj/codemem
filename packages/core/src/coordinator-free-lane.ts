@@ -10,6 +10,7 @@ import {
 	type CoordinatorSyncConfig,
 	readCoordinatorSyncConfig,
 } from "./coordinator-sync-config.js";
+import { recordEvidenceOfWholeCopy } from "./memory-author-check.js";
 import { MEMORY_AUTHOR_CHECK_ENABLED } from "./memory-author-switch.js";
 import { pairAccepted } from "./pair-acceptance.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
@@ -564,6 +565,12 @@ function withoutRefused(
 		.ops;
 }
 
+const laneSender = (context: ApplyContext) => ({
+	deviceId: context.peerDeviceId,
+	fingerprint: context.peerFingerprint,
+	pairingInstanceId: context.pairingInstanceId,
+});
+
 /**
  * The authenticated sender is the author apply checks tombstones against, and records a snapshot
  * deletion for, as it does for the sender's ops.
@@ -776,7 +783,10 @@ function applyOne(db: Database, op: ReplicationOp, context: ApplyContext, totals
 		.pluck()
 		.get(op.entity_id, context.peerDeviceId, DEFAULT_SYNC_SCOPE_ID);
 	if (typeof id !== "number") return;
-	if (op.op_type === "upsert") replaceRetainedFields(db, id, op, context.scanner);
+	if (op.op_type === "upsert") {
+		replaceRetainedFields(db, id, op, context.scanner);
+		recordEvidenceOfWholeCopy(db, id, op.entity_id, { localDeviceId, sender: laneSender(context) });
+	}
 	totals.written.push(id);
 }
 

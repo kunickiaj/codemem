@@ -4,6 +4,7 @@ import { LEGACY_SOURCE_GENERATION_PARAM } from "../../core/src/legacy-source-gen
 import { writeReleasedSourceState } from "../../core/src/legacy-source-released-state-fixtures.js";
 import {
 	change,
+	evidenceFor,
 	hold,
 	idFrom,
 	refusals,
@@ -152,6 +153,10 @@ describe("a push", () => {
 			expect(reply).toMatchObject({ applied: 1, rejected: 0, errors: [] });
 			expect(reply).not.toHaveProperty("refused");
 			expect(copies()).toEqual([HELD, { import_key: own(), title: "New title" }]);
+			expect(evidenceFor(f.store.db, own())).toMatchObject({
+				kind: "creator",
+				voucherDeviceId: f.peerDeviceId,
+			});
 			expect(refusals(f.store.db)).toMatchObject([{ id: TOMS, reason: "not_from_creator" }]);
 		},
 	);

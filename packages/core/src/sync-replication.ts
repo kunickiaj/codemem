@@ -116,6 +116,7 @@ import {
 	requestProjectSpaceRefresh,
 	settleArrivalRefusal,
 } from "./project-space-send.js";
+import { recordReceivedEvidence, updateCoversCopy } from "./received-memory-evidence.js";
 import { clearMemoryRefs, populateMemoryRefs } from "./ref-populate.js";
 import { knownSpace } from "./refused-memory-text.js";
 import { requestReplicationBackfillRecheck } from "./replication-backfill-state.js";
@@ -6918,18 +6919,34 @@ function settleInboundPlacement(
 		storePlacementId(db, memoryId, namedPlacementId(parsePayload(op.payload_json)));
 }
 
-/** Stores what a copy keeps beside its row: its placement, and its file and concept refs. */
+/** What to remember about an update before it is written. */
+function updateOfCopy(
+	db: Database,
+	op: ReplicationOp,
+	{ id, payload, options }: { id: number; payload: MemoryPayload; options: CheckedApplyOptions },
+) {
+	const evidence = options.authorCheck?.evidenceOf(op);
+	return { coversCopy: evidence != null && updateCoversCopy(db, id, payload, evidence) };
+}
+
+/**
+ * Stores what a copy keeps beside its row: its placement, its file and concept refs, and who vouched
+ * for its text.
+ */
 function settleInboundCopy(
 	db: Database,
 	op: ReplicationOp,
 	stored: {
 		memoryId: number;
 		payload: MemoryPayload;
-		options: ApplyReplicationOpsOptions;
+		options: CheckedApplyOptions;
 		move: MoveArrivalPlan | null;
+		/** Set when the op updated a copy that was here. */
+		update?: { coversCopy: boolean };
 	},
 ): void {
-	const { memoryId, payload } = stored;
+	const { memoryId, payload, options, update } = stored;
+	if (update) clearMemoryRefs(db, memoryId);
 	settleInboundPlacement(db, op, memoryId, stored);
 	populateMemoryRefs(
 		db,
@@ -6938,6 +6955,8 @@ function settleInboundCopy(
 		asStringArrayOrNull(payload.files_modified),
 		asStringArrayOrNull(payload.concepts),
 	);
+	const evidence = options.authorCheck?.evidenceOf(op);
+	if (evidence) recordReceivedEvidence(db, memoryId, evidence, update);
 }
 
 /** The one copy that the creator's own notice names by its placement, or null. */
@@ -7634,6 +7653,7 @@ function applyReplicationOpsInternal(
 						}
 						redactMemoryFields(payload, activeScanner);
 						const metaObj = inboundMemoryMetadata(db, op, payload, move, memRow);
+						const update = updateOfCopy(db, op, { id: Number(memRow.id), payload, options });
 						const nextTitle = resolveReplicatedTextUpdate(payload.title, memRow.title);
 						const nextBodyText = resolveReplicatedTextUpdate(payload.body_text, memRow.body_text);
 						const contentChanged =
@@ -7704,9 +7724,7 @@ function applyReplicationOpsInternal(
 							// import key may hold a newer revision.
 							.where(eq(schema.memoryItems.id, memRow.id))
 							.run();
-						// Re-populate junction tables with updated file/concept refs
-						clearMemoryRefs(db, Number(memRow.id));
-						settleInboundCopy(db, op, { memoryId: Number(memRow.id), payload, options, move });
+						settleInboundCopy(db, op, { memoryId: memRow.id, payload, options, move, update });
 						if (shouldDeleteVectors) queueVectorDelete(Number(memRow.id));
 						else if (shouldQueueVectorUpsert) queueVectorUpsert(Number(memRow.id));
 					} else {

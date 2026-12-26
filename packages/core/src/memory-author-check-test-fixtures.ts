@@ -4,6 +4,7 @@ import { unprovenKey } from "./delivery-gate-test-fixtures.js";
 import { writeReleasedSourceState } from "./legacy-source-released-state-fixtures.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { recordProjectBoundaryMigration } from "./project-boundary-migration-records.js";
+import { type ReceivedEvidence, receivedEvidence } from "./received-memory-evidence.js";
 import {
 	recordTestLocalIdentity,
 	refreshTestScopeRows,
@@ -199,6 +200,16 @@ export function everything(db: Db): Record<string, unknown[]> {
 			.filter((name) => !NOT_COMPARED.test(name))
 			.map((name) => [name, db.prepare(`SELECT * FROM "${name}"`).all()]),
 	);
+}
+
+/** Who vouched for the one live copy of a memory, as far as that still holds. */
+export function evidenceFor(db: Db, id: string): ReceivedEvidence | null {
+	const copies = db
+		.prepare("SELECT id FROM memory_items WHERE import_key = ? AND active = 1")
+		.pluck()
+		.all(id) as number[];
+	if (copies.length !== 1) throw new Error(`expected one live copy, found ${copies.length}`);
+	return receivedEvidence(db, Number(copies[0]));
 }
 
 export const refusals = (db: Db) =>

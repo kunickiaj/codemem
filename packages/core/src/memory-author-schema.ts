@@ -2,7 +2,8 @@ import type { Database } from "./db.js";
 import { tableExists } from "./schema-lookups.js";
 
 /*
- * The tables that say who wrote a received memory. Nothing uses them yet.
+ * The tables that say who wrote a received memory. Only the check of arriving
+ * changes writes them, and it is off (memory-author-switch.ts).
  *
  * Triggers end a confirmation or a piece of evidence as soon as what it was given for changes.
  * They live in the store, so they also hold while an earlier codemem writes to it, and changing a

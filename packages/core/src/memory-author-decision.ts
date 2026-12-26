@@ -144,7 +144,7 @@ function storedOrigins(db: Database, entityId: string): Array<string | null> {
 }
 
 /** Releases wrote an empty origin or `local` when they didn't know it. */
-function knownOrigin(deviceId: string | null): string | null {
+export function knownOrigin(deviceId: string | null): string | null {
 	const origin = deviceId?.trim() ?? "";
 	return origin === "" || origin === "local" ? null : origin;
 }

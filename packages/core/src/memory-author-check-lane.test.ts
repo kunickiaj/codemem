@@ -3,6 +3,7 @@ import { applyCoordinatorFreeOps, applyCoordinatorFreeSnapshot } from "./coordin
 import {
 	change,
 	type Db,
+	evidenceFor,
 	FINGERPRINT,
 	hold,
 	idFrom,
@@ -51,6 +52,25 @@ const listed = () =>
 		({ kind, reason, space_id }) => ({ kind, reason, space_id }),
 	);
 
+const NOTHING = Object.fromEntries(
+	[
+		"subtitle narrative facts concepts files_read files_modified deleted_at workspace_id",
+		"workspace_kind actor_id confidence actor_display_name origin_source trust_state",
+	]
+		.join(" ")
+		.split(" ")
+		.map((field) => [field, null]),
+);
+const laneText = {
+	...NOTHING,
+	tags_text: "",
+	metadata_json: {},
+	created_at: START,
+	updated_at: START,
+	project: "lane",
+	scope_id: LANE,
+};
+
 describe("sync without a coordinator", () => {
 	const context = () => ({
 		localDeviceId: SELF,
@@ -58,24 +78,6 @@ describe("sync without a coordinator", () => {
 		peerFingerprint: FINGERPRINT,
 		pairingInstanceId: pairingOf(db, MIA),
 	});
-	const NOTHING = Object.fromEntries(
-		[
-			"subtitle narrative facts concepts files_read files_modified deleted_at workspace_id",
-			"workspace_kind actor_id confidence actor_display_name origin_source trust_state",
-		]
-			.join(" ")
-			.split(" ")
-			.map((field) => [field, null]),
-	);
-	const laneText = {
-		...NOTHING,
-		tags_text: "",
-		metadata_json: {},
-		created_at: START,
-		updated_at: START,
-		project: "lane",
-		scope_id: LANE,
-	};
 	const upsert = (id: string, changes: Partial<ReplicationOp> = {}) =>
 		change(MIA, id, { payload: text(MIA, laneText), scope_id: LANE, ...changes });
 	const deletion = (id: string) => change(MIA, id, { op_type: "delete", scope_id: LANE });
@@ -103,9 +105,17 @@ describe("sync without a coordinator", () => {
 			check.on = true;
 			expect(apply([upsert(TOMS), upsert(MIAS)])).toMatchObject({ applied: 1, rejections: [] });
 			expect(live(TOMS)).toEqual(before);
-			expect(live(MIAS)).toHaveLength(1);
+			expect(evidenceFor(db, MIAS)).toMatchObject({ kind: "creator", voucherDeviceId: MIA });
 			expect(refusals(db)).toMatchObject([{ id: TOMS, reason: "not_from_creator", times: 1 }]);
 			expect(listed()).toEqual([{ kind: "content", reason: "author_not_checked", space_id: LANE }]);
+		});
+
+		it("covers a copy that it replaced as a whole, with what this device held left out", () => {
+			hold(db, MIAS, { scope_id: LANE, origin_device_id: MIA, actor_display_name: "Somebody" });
+			expect(apply([upsert(MIAS)])).toMatchObject({ applied: 1, rejections: [] });
+			const name = db.prepare("SELECT actor_display_name FROM memory_items").pluck();
+			expect(name.all()).toEqual([null]);
+			expect(evidenceFor(db, MIAS)).toMatchObject({ kind: "creator", voucherDeviceId: MIA });
 		});
 
 		it("records the refusals when nothing else arrived, and lists a repeated one once", () => {
@@ -140,6 +150,12 @@ describe("sync without a coordinator", () => {
 			expect(live(MIAS)).toEqual([]);
 			expect(refusals(db)).toEqual([]);
 		});
+	});
+
+	it("records nobody as vouching while the check is off", () => {
+		check.on = false;
+		expect(receive([upsert(MIAS)])).toMatchObject({ applied: 1 });
+		expect(evidenceFor(db, MIAS)).toBeNull();
 	});
 
 	it("applies nothing past a change of a kind it doesn't take", () => {

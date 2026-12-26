@@ -90,6 +90,18 @@ describe("a checked batch", () => {
 			},
 		);
 
+	it("names nobody for a change that it takes out later", () => {
+		const op = change(MIA, "memory-without-a-creator");
+		inTransaction(() => {
+			const checked = check([op]);
+			expect(checked?.evidenceOf(op)).toMatchObject({ voucherDeviceId: MIA });
+			hold(db, op.entity_id, { origin_device_id: TOM });
+			expect(checked?.takesOut(op)).toBe(true);
+			expect(checked?.evidenceOf(op)).toBeNull();
+		});
+		expect(refusals(db)).toMatchObject([{ reason: "not_from_creator" }]);
+	});
+
 	it("looks for expired refusals once, however many changes it refuses", () => {
 		const prepare = vi.spyOn(db, "prepare");
 		const ops = [2, 3, 4, 5].map((digit) => change(MIA, idFrom(TOM, digit), { scope_id: SPACE }));

@@ -4,6 +4,7 @@ import {
 	change,
 	type Db,
 	everything,
+	evidenceFor,
 	FINGERPRINT,
 	hold,
 	idFrom,
@@ -161,6 +162,7 @@ describe.each([
 			{ import_key: TOMS, title: "Held title" },
 			{ import_key: MIAS, title: "New title" },
 		]);
+		expect(evidenceFor(db, MIAS)).toMatchObject({ kind: "creator", voucherDeviceId: MIA });
 		expect(refusals(db)).toEqual([{ peer: MIA, id: TOMS, reason: "not_from_creator", times: 1 }]);
 		expect(position()).toBe(`${next.created_at}|${next.op_id}`);
 		// Only the check of the reply's form, which compares each required field with two values.
