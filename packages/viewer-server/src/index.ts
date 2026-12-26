@@ -42,6 +42,7 @@ import { type CheckoutShadowOptions, checkoutShadowRoutes } from "./routes/check
 import { type ConfigRouteOptions, configRoutes } from "./routes/config.js";
 import { enrolledDeviceBlockRoutes } from "./routes/device-block-enrolled.js";
 import { removedDeviceBlockRoutes } from "./routes/device-block-removed.js";
+import { deviceQuestionRoutes } from "./routes/device-questions.js";
 import { deviceRejoinEventRoutes } from "./routes/device-rejoin-events.js";
 import {
 	type DeviceRemovalRefreshHooksFactory,
@@ -313,6 +314,8 @@ function registerStaticRoutes(app: Hono): void {
 			return c.json({ error: "not found" }, 404);
 		}
 		c.header("Cache-Control", "no-store");
+		// Another site that showed this page in a frame could make the person click its buttons.
+		c.header("Content-Security-Policy", "frame-ancestors 'none'");
 		return c.html(indexHtml);
 	});
 }
@@ -430,6 +433,7 @@ function registerViewerSyncRoutes(
 			deviceLifecycleActions: Boolean(opts?.createDeviceRemovalRefreshHooks),
 		}),
 	);
+	app.route("/", deviceQuestionRoutes(storeFactory, opts?.viewerAuthority));
 }
 
 /** Routes only an admin device may use on a Team: removing a member, and recovering a disabled Team. */

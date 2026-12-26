@@ -735,6 +735,7 @@ function deviceRendererActions(
 	| "rejoinHistoryRevision"
 	| "rejoinHistoryProfile"
 	| "joinRequestsRevision"
+	| "deviceQuestionsRevision"
 	| "discoveredRows"
 	| "onSyncAll"
 	| "legacyDevices"
@@ -745,6 +746,7 @@ function deviceRendererActions(
 		rejoinHistoryRevision: state.lastSyncCoordinator?.configured ? devicesLoadRevision : undefined,
 		rejoinHistoryProfile: state.lastSyncCoordinator?.coordinator_url ?? undefined,
 		joinRequestsRevision: state.lastSyncCoordinator?.configured ? devicesOpenRevision : undefined,
+		deviceQuestionsRevision: devicesLoadRevision,
 		discoveredRows: deriveDiscoveredRows(),
 		onCommitted: refreshDevicesAfterCommit,
 		onNavigate: navigateFromDevices,

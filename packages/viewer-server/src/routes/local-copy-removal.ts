@@ -24,7 +24,7 @@ import {
 } from "@codemem/core/feed-contract";
 import type { Hono } from "hono";
 import { z } from "zod";
-import { type ViewerAuthorityOptions, viewerListenerReach } from "../viewer-authority.js";
+import { listensOnThisMachineOnly, type ViewerAuthorityOptions } from "../viewer-authority.js";
 
 type FeedRow = Record<string, unknown>;
 
@@ -44,13 +44,6 @@ export interface LocalCopyRemovalOptions {
 	authority?: ViewerAuthorityOptions;
 	/** The active copy as the Feed lists it, or null when this device can't read it. */
 	readCopy: (store: MemoryStore, memoryId: number) => FeedRow | null;
-}
-
-function onThisMachineOnly(authority: ViewerAuthorityOptions | undefined): boolean {
-	return (
-		authority !== undefined &&
-		viewerListenerReach(authority, { requireBoundAddress: true }) === "this_machine"
-	);
 }
 
 /** The identity that no other stored copy ever gets, or null before the copy has one. */
@@ -80,7 +73,7 @@ export function localCopyRevisions(
 	store: MemoryStore,
 	authority: ViewerAuthorityOptions | undefined,
 ): (row: FeedRow) => string | undefined {
-	if (!onThisMachineOnly(authority)) return () => undefined;
+	if (!listensOnThisMachineOnly(authority)) return () => undefined;
 	return (row) => {
 		// The full check reads the memory again, so rule out other memories by what is loaded.
 		if (row.owned_by_self !== false) return undefined;
@@ -125,7 +118,7 @@ function isSqliteBusy(error: unknown): boolean {
 export function registerLocalCopyRemoval(app: Hono, options: LocalCopyRemovalOptions): void {
 	app.post("/api/memories/remove-local-copy", async (c) => {
 		c.header("Cache-Control", "no-store");
-		if (!onThisMachineOnly(options.authority))
+		if (!listensOnThisMachineOnly(options.authority))
 			return c.json({ error: "local_viewer_required" }, 403);
 		const parsed = removalRequest.safeParse(await c.req.json().catch(() => null));
 		if (!parsed.success) return c.json({ error: "invalid_request" }, 400);
