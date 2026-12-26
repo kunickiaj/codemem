@@ -1749,9 +1749,9 @@ export {
 } from "./share-provisioning.js";
 export {
 	type RepositoryIdentitySnapshots,
+	readSavedProjectNames,
 	readShownRepositoryIdentitySnapshot,
-	shownProjectIdentityReader,
-	shownRepositoryIdentityReader,
+	savedProjectNames,
 } from "./shown-repository-identities.js";
 export { type CreatedMemory, MemoryStore, type MemoryStoreOptions } from "./store.js";
 export {

@@ -132,7 +132,7 @@ it("reviews a Project's readable memories and says how many others there are", a
 		],
 	});
 	expect(JSON.stringify(after)).not.toContain(spaces.unauthorizedScopeId);
-	expect(await createSplitReviewReader()(store, config, signal())).toEqual(after);
+	expect((await createSplitReviewReader()(store, config, signal()))?.value).toEqual(after);
 });
 
 it("names a Project in the split review only by labels of readable memories", () => {
@@ -358,9 +358,11 @@ it("drops a list whose access changed after the worker read it", async () => {
 	const readers = createProjectReaders();
 	const read = await readers.readInventory(store, { filters: { limit: 50 } } as never, signal());
 	const review = await readers.readRecipientPolicyReview(store, signal());
-	expect([read?.isCurrent(), review?.isCurrent()]).toEqual([true, true]);
+	const split = await createSplitReviewReader()(store, config, signal());
+	const current = () => [read, review, split].map((answer) => answer?.isCurrent());
+	expect(current()).toEqual([true, true, true]);
 	deny();
-	expect([read?.isCurrent(), review?.isCurrent()]).toEqual([false, false]);
+	expect(current()).toEqual([false, false, false]);
 	expect(store.visibleScopeIds()).not.toContain(spaces.unauthorizedScopeId);
 });
 
@@ -372,4 +374,89 @@ it("answers no split review that was read before access ended", async () => {
 		return current();
 	});
 	expect(await createSplitReviewReader()(store, config, signal())).toBeNull();
+});
+
+function saveRecipient(project: string, status: "active" | "revoked"): void {
+	fixture.store.db
+		.prepare(`INSERT INTO project_recipients(canonical_project_identity, recipient_kind,
+				recipient_id, status, provenance, policy_revision, migration_state, idempotency_key,
+				created_at, updated_at)
+			VALUES (?, 'identity', 'someone', ?, 'user', 'r1', 'user_managed', ?, 'now', 'now')`)
+		.run(project, status, `${project}:${status}`);
+}
+
+const savedRecipients = () =>
+	listRecipientPolicyIntent(
+		fixture.store.db,
+		fixture.store.ownershipFilterContext(),
+	).projectRecipients.map(({ canonicalProjectIdentity, status }) => [
+		canonicalProjectIdentity,
+		status,
+	]);
+
+it("keeps the recipients of a folder and of its repository apart", () => {
+	const { store, deny } = fixture;
+	const shown = "https://example.test/shown/remote";
+	store.db.prepare("UPDATE sessions SET git_remote = ? WHERE id = ?").run(shown, addShownSession());
+	saveRecipient("/work/hidden-folder", "active");
+	saveRecipient(shown, "revoked");
+	// Two repositories are recorded for the folder, so its own recipients stand for neither.
+	const apart = [
+		["/work/hidden-folder", "active"],
+		[shown, "revoked"],
+	];
+	expect(savedRecipients()).toEqual(apart);
+	deny();
+	expect(savedRecipients()).toEqual(apart);
+});
+
+it("shows what is saved for a repository at every folder that stands for it", () => {
+	const { store, spaces, deny } = fixture;
+	const session = addShownSession();
+	const other = addShownSession();
+	store.db
+		.prepare("UPDATE sessions SET cwd = '/work/a-second-folder' WHERE id IN (?, ?)")
+		.run(spaces.sessionId, other);
+	// Both folders belong to the repository, by another session whose memory isn't readable.
+	const hidden = Number(
+		store.db
+			.prepare(`INSERT INTO sessions(started_at, cwd, project, git_remote, tool_version, metadata_json)
+				SELECT started_at, '/work/hidden-folder', project, git_remote, tool_version, metadata_json
+				FROM sessions WHERE id = ?`)
+			.run(spaces.sessionId).lastInsertRowid,
+	);
+	store.db
+		.prepare("UPDATE memory_items SET session_id = ? WHERE id = ?")
+		.run(hidden, spaces.authorizedId);
+	saveRecipient(REMOTE, "active");
+	expect(savedRecipients()).toEqual([[REMOTE, "active"]]);
+	deny();
+	deny(spaces.authorizedScopeId);
+	expect(savedRecipients()).toEqual([
+		["/work/a-second-folder", "active"],
+		["/work/hidden-folder", "active"],
+	]);
+	expect(session).not.toBe(other);
+});
+
+it("names a repository itself when a shown session tells it, also beside another one", () => {
+	const { store, deny } = fixture;
+	// This folder can't tell its repository, because two are recorded for it.
+	for (const remote of [REMOTE, "https://example.test/shown/remote"])
+		store.db
+			.prepare("UPDATE sessions SET cwd = '/work/two-remotes', git_remote = ? WHERE id = ?")
+			.run(remote, addShownSession());
+	// Only a withheld session tells the same repository for this one.
+	addShownSession();
+	saveRecipient(REMOTE, "active");
+	expect(savedRecipients()).toEqual([[REMOTE, "active"]]);
+	deny();
+	expect(savedRecipients()).toEqual([[REMOTE, "active"]]);
+});
+
+it("names a saved folder as saved when only withheld sessions tell its repository", () => {
+	saveRecipient("/work/hidden-folder", "active");
+	expect(savedRecipients()).toEqual([[REMOTE, "active"]]);
+	fixture.deny();
+	expect(savedRecipients()).toEqual([["/work/hidden-folder", "active"]]);
 });

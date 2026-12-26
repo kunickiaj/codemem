@@ -37,39 +37,64 @@ export function readRepositoryIdentitySnapshots(
 	return { all, shown: readShownRepositoryIdentitySnapshot(db, readContext) };
 }
 
-/** The repositories that all sessions tell, and those that only the shown ones tell. */
+/** What every session tells about folders, and what the shown ones tell. */
 export interface ShownRepositoryIdentities {
 	all: ReadonlyMap<string, string>;
 	shown: ReadonlyMap<string, string>;
-	/** The folders of the shown sessions. */
-	shownFolders: Iterable<string>;
+	/** The evidence behind `shown`. */
+	shownSnapshot: RepositoryIdentitySnapshot;
+}
+
+export interface SavedProjectNames {
+	/** The Project a saved identity stands for, by every session. Only decide with it. */
+	policyIdentity(saved: string): string;
+	/** The entries of the lists that this Project has. */
+	shownAs(saved: string): string[];
+}
+
+function foldersByHiddenRepository(identities: ShownRepositoryIdentities): Map<string, string[]> {
+	const { all, shown, shownSnapshot } = identities;
+	const folders = new Map<string, string[]>();
+	for (const { cwd } of shownSnapshot.workspaces) {
+		const folder = normalizeRepositoryWorkspaceIdentity(cwd);
+		const repository = folder && !shown.has(folder) ? all.get(folder) : undefined;
+		if (!folder || !repository) continue;
+		folders.set(repository, [...new Set([...(folders.get(repository) ?? []), folder])]);
+	}
+	return folders;
 }
 
 /**
- * Names a stored Project as the lists do. A repository that only withheld sessions tell is listed by
- * the folder of a shown session, so what is saved for the repository belongs to that folder.
+ * Names saved Projects as the lists do. A repository that only withheld sessions tell is listed by
+ * the folders of shown sessions, so what is saved for it belongs to each of them. Without such a
+ * folder, the saved identity itself is shown, and never what a withheld session tells about it.
  */
-export function shownRepositoryIdentityReader(identities: ShownRepositoryIdentities) {
-	const { all, shown, shownFolders } = identities;
-	const listed = new Set(shown.values());
-	const folders = new Map<string, string>();
-	for (const value of shownFolders) {
-		const folder = normalizeRepositoryWorkspaceIdentity(value);
-		const repository = folder && !shown.has(folder) ? all.get(folder) : undefined;
-		if (folder && repository && !folders.has(repository)) folders.set(repository, folder);
-	}
-	return (value: string): string => {
-		const identity = canonicalRepositoryProjectIdentity(shown, value);
-		return listed.has(identity) ? identity : (folders.get(identity) ?? identity);
+export function savedProjectNames(identities: ShownRepositoryIdentities): SavedProjectNames {
+	const listed = new Set(identities.shown.values());
+	for (const recorded of identities.shownSnapshot.recordedByWorkspace.values())
+		for (const repository of recorded) listed.add(repository);
+	const folders = foldersByHiddenRepository(identities);
+	const policyIdentity = (saved: string) =>
+		canonicalRepositoryProjectIdentity(identities.all, saved);
+	return {
+		policyIdentity,
+		shownAs(saved) {
+			const project = policyIdentity(saved);
+			if (listed.has(project)) return [project];
+			return folders.get(project) ?? [normalizeRepositoryWorkspaceIdentity(saved) ?? saved];
+		},
 	};
 }
 
-/** `shownRepositoryIdentityReader` for identities that are read here, in the caller's transaction. */
-export function shownProjectIdentityReader(db: Database, readContext?: CheckedReadContext) {
+/** `savedProjectNames` for identities that are read here, in the caller's transaction. */
+export function readSavedProjectNames(
+	db: Database,
+	readContext?: CheckedReadContext,
+): SavedProjectNames {
 	const { all, shown } = readRepositoryIdentitySnapshots(db, readContext);
-	return shownRepositoryIdentityReader({
+	return savedProjectNames({
 		all: repositoryIdentitiesByWorkspace(db, { repositoryIdentitySnapshot: all }),
 		shown: repositoryIdentitiesByWorkspace(db, { repositoryIdentitySnapshot: shown }),
-		shownFolders: shown.workspaces.map(({ cwd }) => cwd),
+		shownSnapshot: shown,
 	});
 }

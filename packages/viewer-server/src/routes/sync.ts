@@ -192,6 +192,7 @@ import {
 	readCodememConfigFile,
 	readCoordinatorSyncConfig,
 	readPairingInstanceId,
+	readSavedProjectNames,
 	readShownRepositoryIdentitySnapshot,
 	readViewerPidFile,
 	recheckRemovalFromSharing,
@@ -227,13 +228,12 @@ import {
 	SYNC_FEATURES_HEADER,
 	SYNC_SCOPE_QUERY_PARAM,
 	SyncEntryTooLargeError,
+	savedProjectNames,
 	schema,
 	scopeResetReason,
 	scopesWrittenByInboundOp,
 	serializeRecipientPolicyTeamMutation,
 	setPeerProjectFilterChecked,
-	shownProjectIdentityReader,
-	shownRepositoryIdentityReader,
 	shownSessionSql,
 	spaceDecision,
 	summarizeInboundScopeRejections,
@@ -3037,32 +3037,30 @@ export function listRecipientPolicyReconciliationStatus(
 			)
 			.all() as Array<{ canonical_project_identity: string }>
 	).map((row) => row.canonical_project_identity);
-	const shownIdentity = inOneSnapshot(store.db, () =>
-		shownProjectIdentityReader(store.db, store.ownershipFilterContext()),
+	const { policyIdentity, shownAs } = inOneSnapshot(store.db, () =>
+		readSavedProjectNames(store.db, store.ownershipFilterContext()),
 	);
 	const aliasesByProject = new Map<string, string[]>();
 	for (const projectId of projectIds) {
-		const canonical = shownIdentity(projectId);
+		const canonical = policyIdentity(projectId);
 		aliasesByProject.set(canonical, [...(aliasesByProject.get(canonical) ?? []), projectId]);
 	}
 	const canonicalProjectIds = [...aliasesByProject.keys()].toSorted();
 	return {
 		version: 1,
-		items: canonicalProjectIds.map((canonicalProjectIdentity) => {
+		items: canonicalProjectIds.flatMap((projectId) => {
+			const saved = aliasesByProject.get(projectId) ?? [];
 			const state = recipientPolicyReadState(
-				recipientPolicyAuthorityForAliases(
-					store,
-					canonicalProjectIdentity,
-					aliasesByProject.get(canonicalProjectIdentity) ?? [],
-				),
+				recipientPolicyAuthorityForAliases(store, projectId, saved),
 			);
-			return {
+			const named = saved.includes(projectId) ? projectId : (saved[0] ?? projectId);
+			return shownAs(named).map((canonicalProjectIdentity) => ({
 				canonicalProjectIdentity,
 				state,
 				...recipientPolicyReadCopy(state),
 				deliveredCopiesMayRemain: true,
 				revocationWarning: SCOPE_MEMBERSHIP_REVOCATION_LIMITATION,
-			};
+			}));
 		}),
 	};
 }
@@ -6617,10 +6615,10 @@ function projectSharingByRepository(
 			repositoryIdentitySnapshot,
 			knownRepositoryIdentities,
 		});
-	const shownIdentity = shownRepositoryIdentityReader({
+	const { policyIdentity, shownAs } = savedProjectNames({
 		all: identities(snapshots.all),
 		shown: identities(snapshots.shown),
-		shownFolders: snapshots.shown.workspaces.map(({ cwd }) => cwd),
+		shownSnapshot: snapshots.shown,
 	});
 	const seenOperationProjects = new Set<string>();
 	const reviewed = store.db
@@ -6632,20 +6630,20 @@ function projectSharingByRepository(
 	for (const item of reviewed) {
 		const operation = operationById.get(item.operation_id);
 		if (!operation) continue;
-		const projectId = shownIdentity(item.canonical_project_identity);
+		const projectId = policyIdentity(item.canonical_project_identity);
 		const operationProjectKey = `${item.operation_id}\u0000${projectId}`;
 		if (seenOperationProjects.has(operationProjectKey)) continue;
 		seenOperationProjects.add(operationProjectKey);
-		const current = sharingByProject.get(projectId) ?? [];
-		current.push({
+		const sharing = {
 			person: operation.person,
 			lifecycle: {
 				state: operation.lifecycle.state,
 				label: operation.lifecycle.label,
 				explanation: operation.lifecycle.explanation,
 			},
-		});
-		sharingByProject.set(projectId, current);
+		};
+		for (const shown of shownAs(item.canonical_project_identity))
+			sharingByProject.set(shown, [...(sharingByProject.get(shown) ?? []), sharing]);
 	}
 	return sharingByProject;
 }

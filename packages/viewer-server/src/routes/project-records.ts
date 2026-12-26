@@ -269,9 +269,11 @@ export function projectRecordRoutes(
 	app.get(PROJECT_RECORDS_PATH, (c) => listRecords(c, getStore(), readConfig));
 	const readSplitReview = createSplitReviewReader();
 	app.get(`${PROJECT_RECORDS_PATH}/review`, async (c) => {
-		const review = await readSplitReview(getStore(), readConfig(), c.req.raw.signal);
-		if (!review) return c.json({ error: "project_review_unavailable" }, 503);
-		return c.json(review);
+		const { signal } = c.req.raw;
+		const review = await readSplitReview(getStore(), readConfig(), signal);
+		if (!review || signal.aborted || !review.isCurrent())
+			return c.json({ error: "project_review_unavailable" }, 503);
+		return c.json(review.value);
 	});
 	app.get(
 		`${PROJECT_RECORDS_PATH}/remotes`,

@@ -255,11 +255,13 @@ export function createSplitReviewReader() {
 	) {
 		if (signal.aborted) return null;
 		const input = splitReviewInput(config, store.localReader());
-		if (!input) return { items: [], unreadable: 0 };
-		if (store.db.memory) return readProjectSplitReview(store.db, input);
+		if (!input) return { value: { items: [], unreadable: 0 }, isCurrent: () => true };
+		if (store.db.memory) {
+			return { value: readProjectSplitReview(store.db, input), isCurrent: () => true };
+		}
 		const read = await readFromFile(store, { kind: "splitReview", input }, signal);
-		if (read?.result.kind !== "splitReview" || signal.aborted || !read.isCurrent()) return null;
-		return read.result.value;
+		if (read?.result.kind !== "splitReview") return null;
+		return { value: read.result.value, isCurrent: read.isCurrent };
 	};
 }
 

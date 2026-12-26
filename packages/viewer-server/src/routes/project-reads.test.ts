@@ -42,6 +42,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+	vi.restoreAllMocks();
 	vi.unstubAllEnvs();
 	fixture.store.close();
 	rmSync(dir, { recursive: true, force: true });
@@ -116,6 +117,22 @@ it("detects no remote of a withheld session", async () => {
 	});
 	fixture.deny();
 	expect(await remotes()).toEqual({ remotes: [] });
+});
+
+it("answers no split review when access ends right before the response", async () => {
+	const { store, spaces, deny } = fixture;
+	const records = projectRecordRoutes(() => store, adminConfig);
+	const review = async () => (await records.request(`${PROJECT_RECORDS_PATH}/review`)).status;
+	expect(await review()).toBe(200);
+	const readable = vi.spyOn(store, "visibleScopeIds");
+	// The reader's own check still sees the Space, and access ends after it.
+	readable.mockImplementationOnce(() => {
+		const before = [...store.ownershipFilterContext().visibleScopeIds];
+		deny();
+		return before;
+	});
+	expect(await review()).toBe(503);
+	expect(store.visibleScopeIds()).not.toContain(spaces.unauthorizedScopeId);
 });
 
 it("accepts no decision on a review item that isn't shown any more", async () => {

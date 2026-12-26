@@ -10,7 +10,7 @@ import {
 	type RecipientPolicyTeamMembershipV1,
 	type RecipientPolicyTeamV1,
 } from "./recipient-policy-contract.js";
-import { shownProjectIdentityReader } from "./shown-repository-identities.js";
+import { readSavedProjectNames } from "./shown-repository-identities.js";
 
 export interface RecipientPolicyIntentGraphV1 {
 	version: RecipientPolicyContractVersion;
@@ -50,11 +50,11 @@ function recipientIntentSource(
 
 function projectRecipientFromRow(
 	value: Record<string, unknown>,
-	shownIdentity: (identity: string) => string,
+	canonicalProjectIdentity: string,
 ): RecipientPolicyProjectRecipientV1 {
 	const base = {
 		version: RECIPIENT_POLICY_CONTRACT_VERSION,
-		canonicalProjectIdentity: shownIdentity(String(value.canonical_project_identity ?? "")),
+		canonicalProjectIdentity,
 		intentSource: recipientIntentSource(value.provenance),
 		policyRevision: String(value.policy_revision ?? ""),
 		status: value.status === "active" ? ("active" as const) : ("revoked" as const),
@@ -74,7 +74,7 @@ function projectRecipientIntent(
 	db: Database,
 	readContext: CheckedReadContext | undefined,
 ): RecipientPolicyProjectRecipientV1[] {
-	const shownIdentity = shownProjectIdentityReader(db, readContext);
+	const { policyIdentity, shownAs } = readSavedProjectNames(db, readContext);
 	const rows = db
 		.prepare(
 			`SELECT canonical_project_identity, recipient_kind, recipient_id, status,
@@ -86,10 +86,10 @@ function projectRecipientIntent(
 	const recipients = new Map<string, RecipientPolicyProjectRecipientV1>();
 	const winnerByKey = new Map<string, { persistedProjectIdentity: string; updatedAt: string }>();
 	for (const value of rows) {
-		const recipient = projectRecipientFromRow(value, shownIdentity);
+		const persistedProjectIdentity = String(value.canonical_project_identity ?? "");
+		const recipient = projectRecipientFromRow(value, policyIdentity(persistedProjectIdentity));
 		const key = projectRecipientKey(recipient);
 		const current = recipients.get(key);
-		const persistedProjectIdentity = String(value.canonical_project_identity ?? "");
 		const updatedAt = String(value.updated_at ?? "");
 		const winner = winnerByKey.get(key);
 		const winnerIsCanonical =
@@ -103,7 +103,12 @@ function projectRecipientIntent(
 			winnerByKey.set(key, { persistedProjectIdentity, updatedAt });
 		}
 	}
-	return [...recipients.values()];
+	// Which row wins is decided per Project. Only its names depend on what is shown.
+	return [...recipients].flatMap(([key, recipient]) =>
+		shownAs(
+			winnerByKey.get(key)?.persistedProjectIdentity ?? recipient.canonicalProjectIdentity,
+		).map((canonicalProjectIdentity) => ({ ...recipient, canonicalProjectIdentity })),
+	);
 }
 
 /** With `readContext`, Projects are named as the lists for that reader name them. */

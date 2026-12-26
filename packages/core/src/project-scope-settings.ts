@@ -39,7 +39,7 @@ import {
 	readRepositoryIdentitySnapshots,
 	readShownRepositoryIdentitySnapshot,
 	type ShownRepositoryIdentities,
-	shownRepositoryIdentityReader,
+	savedProjectNames,
 } from "./shown-repository-identities.js";
 import {
 	describeSpaceAccessChange,
@@ -2362,7 +2362,7 @@ function inventoryRepositoryContext(db: Database, options: ProjectScopeInventory
 	const withRecipients = projectsWithActiveRecipients(db, {
 		all: identities(all),
 		shown: identities(shown),
-		shownFolders: shown.workspaces.map(({ cwd }) => cwd),
+		shownSnapshot: shown,
 	});
 	return { snapshot: shown, mappings, withRecipients };
 }
@@ -2562,14 +2562,14 @@ function projectsWithActiveRecipients(
 	db: Database,
 	repositoryIdentities: ShownRepositoryIdentities,
 ): Set<string> {
-	const shownIdentity = shownRepositoryIdentityReader(repositoryIdentities);
+	const { shownAs } = savedProjectNames(repositoryIdentities);
 	const rows = db
 		.prepare(
 			"SELECT DISTINCT canonical_project_identity FROM project_recipients WHERE status = 'active'",
 		)
 		.all() as Array<{ canonical_project_identity: string }>;
 	return new Set(
-		rows.flatMap(({ canonical_project_identity: identity }) => [identity, shownIdentity(identity)]),
+		rows.flatMap(({ canonical_project_identity: identity }) => [identity, ...shownAs(identity)]),
 	);
 }
 
