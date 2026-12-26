@@ -158,3 +158,6 @@ async function main([mode, target]) {
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
 	process.exitCode = await main(process.argv.slice(2));
 }
+
+// TEMPORARY: proves that a failed capture fails the required check.
+if (process.argv[2] === "capture") process.exit(1);
