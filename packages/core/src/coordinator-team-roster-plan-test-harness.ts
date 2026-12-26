@@ -279,6 +279,27 @@ function registerRefusedDevices(run: Run) {
 			const { plan: result } = await planned(context, roster([a, b]));
 			expect(result.spaces.map(({ gains }) => gains)).toEqual([[b.deviceId], [a.deviceId]]);
 		}));
+
+	it("accepts a choice that includes a blocked device or one that is off, and gives neither access", () =>
+		run(async (context) => {
+			const { db, device, b } = context;
+			const { identityId } = b;
+			const byId = await device("by-id", { identityId });
+			const byKey = await device("by-key", { identityId });
+			const off = await device("off", { identityId });
+			await revoke(db, byId, "device_id");
+			await revoke(db, byKey, "ed25519_key");
+			await turnOff(db, off);
+			const { plan: result } = await planned(
+				context,
+				roster([b], {
+					deviceMode: "reviewed_allowlist",
+					deviceChoices: [b, byId, byKey, off].map((item) => choice(item)),
+				}),
+			);
+			expect(result.contents.deviceChoices).toHaveLength(4);
+			expect(result.spaces.map(({ gains }) => gains)).toEqual([[b.deviceId]]);
+		}));
 }
 
 function registerRosterRefusals(run: Run) {
