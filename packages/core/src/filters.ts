@@ -450,9 +450,11 @@ export function unreadableMemoriesSql(
 			params,
 		};
 	}
+	// `unlikely` keeps SQLite on the index. By statistics from before another Space was stored, it
+	// would read every memory once per Space.
 	return {
 		sql: `SELECT memory_items.${column} FROM (${OTHER_SPACES_SQL}) other_spaces
-			CROSS JOIN memory_items ON memory_items.scope_id = other_spaces.scope_id
+			CROSS JOIN memory_items ON unlikely(memory_items.scope_id = other_spaces.scope_id)
 			WHERE ${unreadable}`,
 		params: [JSON.stringify(visibleScopeIds), ...params],
 	};

@@ -103,19 +103,27 @@ it("finds the same sessions for several queries as for one, only inside a transa
 	expect(kept()).toEqual([spaces.sessionId]);
 });
 
-it("reads no memory to see that no other Space is stored", () => {
-	const { db } = fixture.store;
-	const { sql, params } =
-		unreadableMemoriesSql(fixture.store.ownershipFilterContext(), "session_id") ?? {};
-	db.exec("ANALYZE");
-	const plan = (
-		db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...(params ?? [])) as { detail: string }[]
-	)
-		.map(({ detail }) => detail)
-		.filter((detail) => /memory_items|later/.test(detail));
+it("reaches only memories in other Spaces, also by statistics from before those were stored", () => {
+	const { store } = fixture;
+	const { db } = store;
+	const plan = () => {
+		const { sql, params } =
+			unreadableMemoriesSql(store.ownershipFilterContext(), "session_id") ?? {};
+		return (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...(params ?? [])) as { detail: string }[])
+			.map(({ detail }) => detail)
+			.filter((detail) => /memory_items|later/.test(detail));
+	};
+	const insert = db.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, active,
+			created_at, updated_at, metadata_json, scope_id, import_key)
+		SELECT session_id, kind, title, body_text, 1, created_at, updated_at, '{}', 'local-default', ?
+		FROM memory_items WHERE id = ?`);
+	for (let index = 0; index < 2000; index++) insert.run(`many-${index}`, fixture.spaces.personalId);
+	db.exec("UPDATE memory_items SET scope_id = 'local-default'; ANALYZE");
+	db.exec("UPDATE memory_items SET scope_id = 'other-' || (id % 5) WHERE id % 10 = 0");
 	// The step to the next Space, which reads one entry. DISTINCT would read one per memory.
-	expect(plan).toContainEqual(expect.stringMatching(/^SEARCH later .*\(scope_id>\?\)$/));
-	for (const detail of plan) expect(detail).toMatch(/^SEARCH /);
+	expect(plan()).toContainEqual(expect.stringMatching(/^SEARCH later .*\(scope_id>\?\)$/));
+	expect(plan()).toContainEqual(expect.stringMatching(/^SEARCH memory_items .*\(scope_id=\?\)$/));
+	for (const detail of plan()) expect(detail).toMatch(/^SEARCH /);
 });
 
 it("finds no unreadable memory by file or concept, on every way to ask", () => {
