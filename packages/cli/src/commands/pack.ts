@@ -13,6 +13,7 @@ import {
 	clonePromptPackAttempt,
 	isAutomaticRecallMeasurement,
 	MemoryStore,
+	packSources,
 	promptPackArtifactFingerprint,
 	recordAutomaticRecall,
 	recordPromptPackArtifacts,
@@ -425,7 +426,7 @@ async function packAction(
 				ledgerOutcome?.ok === false && ledgerOutcome.reason === "idempotency_conflict"
 					? ledgerOutcome
 					: undefined,
-				process.env[SOURCES_VARIABLE] === "tokens" ? sources : undefined,
+				process.env[SOURCES_VARIABLE] === "tokens" ? packSources(result, sources) : undefined,
 			);
 			return;
 		}

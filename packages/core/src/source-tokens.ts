@@ -3,7 +3,7 @@ import { type DatabaseFileIdentity, isDatabaseFileUnchanged } from "./database-f
 import type { Database } from "./db.js";
 import type { OwnershipFilterContext } from "./filters.js";
 import { readLocalIdentityGenerationMarker } from "./local-identity-generation.js";
-import { deliverableMemories } from "./memory-reads.js";
+import { deliverableMemories, inOneSnapshot } from "./memory-reads.js";
 import { tableExists } from "./schema-lookups.js";
 import type { MemoryItem } from "./types.js";
 
@@ -73,7 +73,11 @@ export function stillReadable(reader: TokenReader, tokens: readonly string[]): S
 		...sourceTokens(reader, [...ids[covers]], covers).values(),
 	];
 	try {
-		const holding = new Set([...current("row"), ...current("pack")]);
+		// One snapshot for both kinds, so a change between them can't leave one of them out of date.
+		const holding = inOneSnapshot(
+			reader.db,
+			() => new Set([...current("row"), ...current("pack")]),
+		);
 		return new Set(tokens.filter((token) => holding.has(token)));
 	} catch {
 		return new Set();

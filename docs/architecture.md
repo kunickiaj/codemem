@@ -255,7 +255,8 @@ the others. A Viewer that serves the check lists `pack_source_check` among the `
 profile. Without a Viewer, `codemem memory pack --internal-ledger --json` adds the list when
 `CODEMEM_PACK_SOURCES=tokens` is set, and `codemem memory check-sources` reads
 `{"source_tokens": [...]}` from standard input. Tokens must stay out of messages, logs and model
-requests.
+requests. The Viewer refuses them to browsers and in a pack release, and the list names only memories
+that are in the pack.
 
 Healthy retrieval starts no `codemem` or `npx` prompt child. Retryable Viewer transport, version,
 profile mismatch, or structured request errors before a compatible handshake use one local compatibility

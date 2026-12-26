@@ -2,11 +2,13 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import BetterSqlite3 from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildHeldDistillReport } from "./distill.js";
 import { draftDistillRule } from "./distill-draft.js";
 import { judgeDistillReport } from "./distill-judge.js";
 import { createFileContextRunner } from "./file-context.js";
+import { packSources } from "./held-pack.js";
 import { assertMayAsk } from "./held-sources.js";
 import type { IngestOptions } from "./ingest-pipeline.js";
 import { aiBackfillStructuredContent } from "./maintenance/ai-structured.js";
@@ -83,6 +85,50 @@ describe("what a source token covers", () => {
 		expect(holds(pack.replace(".pack", ""))).toBe(false);
 		expect(holds(tokenOf(fixture.spaces.authorizedId, "row").replace(".", ".pack."))).toBe(false);
 	});
+});
+
+it("gives a plugin the tokens of merged memories too, and none for a memory that was left out", () => {
+	const { store, spaces } = fixture;
+	const [shown, merged, left] = [spaces.authorizedId, spaces.unauthorizedId, spaces.personalId];
+	const tokens = [shown, merged, left].map((id) => tokenOf(id, "pack"));
+	const pack = store.buildMemoryPack(spaces.query, 1);
+	const item = { ...pack.items[0], id: shown, duplicate_ids: [merged] } as (typeof pack.items)[0];
+	const metrics = { ...pack.metrics, pack_item_ids: [shown], added_ids: [], retained_ids: [] };
+	const response = {
+		...pack,
+		items: [item],
+		item_ids: [shown],
+		rendered_items: [],
+		metrics: { ...metrics, removed_ids: [left] },
+	};
+	expect(packSources(response, tokens).sort()).toEqual(tokens.slice(0, 2).sort());
+	expect(() => packSources(response, tokens.slice(0, 1))).toThrow("no source token");
+	expect(() => packSources({ ...response, more: 1 } as never, tokens)).toThrow("no source token");
+});
+
+it("checks tokens of both kinds against one state of the store", () => {
+	const { store, spaces, dbPath, deny } = fixture;
+	const id = spaces.unauthorizedId;
+	const both = [tokenOf(id, "row"), tokenOf(id, "pack")];
+	const transaction = store.db.transaction.bind(store.db);
+	const prepare = vi.spyOn(store.db, "prepare");
+	let written = false;
+	// Another process writes after the first kind was read, and before the second is.
+	const spy = vi.spyOn(store.db, "transaction").mockImplementation(((read: () => unknown) => {
+		const started = prepare.mock.calls.some(([query]) => query.includes("FROM store_identity"));
+		if (started && !written) {
+			written = true;
+			const other = new BetterSqlite3(dbPath);
+			deny(spaces.unauthorizedScopeId, other);
+			other.close();
+		}
+		return transaction(read);
+	}) as never);
+	expect(store.stillReadable(both)).toEqual(new Set(both));
+	expect(written).toBe(true);
+	spy.mockRestore();
+	prepare.mockRestore();
+	expect(store.stillReadable(both).size).toBe(0);
 });
 
 describe("access to an unchanged memory", () => {
