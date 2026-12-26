@@ -1,0 +1,434 @@
+import { describe, expect, it } from "vitest";
+import {
+	type AudienceContext,
+	type AudienceFixture,
+	type AudienceRun,
+	audienceRun,
+	identity,
+	revoke,
+	setEnrollment,
+	setMembership,
+	snapshot,
+	team,
+	turnOff,
+} from "./coordinator-audience-derivation-test-harness.js";
+import type { AuthLinkStatement } from "./coordinator-auth-link.js";
+import { type AudienceCommit, commitSpaceAudience } from "./coordinator-space-audience-commit.js";
+import {
+	type AudienceEdit,
+	planSpaceAudience,
+	readSpaceAudience,
+} from "./coordinator-space-audience-plan.js";
+import {
+	adoptSpace,
+	audienceBackend,
+	CHANGES,
+	denySpace,
+	storeEntry,
+} from "./coordinator-space-audience-plan-test-harness.js";
+
+type Entries = AudienceEdit["entries"];
+type Device = Awaited<ReturnType<AudienceContext["device"]>>;
+
+export function commitBackend(db: AudienceFixture) {
+	const { first, readBatch } = audienceBackend(db);
+	const batch = (statements: AuthLinkStatement[]) =>
+		db.batch(statements.map(({ sql, values }) => ({ sql, values: values as string[] })));
+	return { first, readBatch, batch };
+}
+
+export interface Editor extends AudienceContext {
+	admin: Device;
+	/** Previews the edit and commits what the preview says, unless `change` says otherwise. */
+	edit(entries: Entries, change?: Partial<AudienceCommit>): ReturnType<typeof commitSpaceAudience>;
+	backend: ReturnType<typeof commitBackend>;
+}
+
+/** The commit request for an edit, with the digest of its preview. */
+export async function reviewed(
+	{ db, scope, admin }: Pick<Editor, "db" | "scope" | "admin">,
+	entries: Entries,
+): Promise<AudienceCommit> {
+	const { groupId, scopeId } = scope;
+	const audience = await readSpaceAudience(audienceBackend(db), scope);
+	const revision = audience.kind === "audience" ? audience.revision : 0;
+	const edit = { groupId, scopeId, revision, entries };
+	const preview = await planSpaceAudience(audienceBackend(db), edit);
+	return {
+		...edit,
+		digest: "plan" in preview ? preview.plan.digest : "f".repeat(64),
+		adminDevicesUpgraded: true,
+		signedBy: { deviceId: admin.deviceId, publicKey: admin.publicKey },
+	};
+}
+
+const MEMBERS = `SELECT device_id, role, status, membership_epoch, coordinator_id, group_id,
+ manifest_hash FROM coordinator_scope_memberships WHERE scope_id = ? ORDER BY device_id`;
+const AUDIT = `SELECT a.action, a.device_id, a.status, a.membership_epoch, a.previous_status,
+ a.previous_membership_epoch, a.actor_type, a.actor_id, r.outcome_applied, r.status AS receipt_status
+ FROM coordinator_scope_membership_audit_log a
+ JOIN coordinator_scope_membership_effect_receipts r ON r.effect_id = a.effect_id
+ WHERE a.scope_id = ? ORDER BY a.device_id`;
+
+type Run = (test: (editor: Editor) => Promise<void>) => Promise<void>;
+
+const refused = (reason: string) => expect.objectContaining({ kind: "refused", reason });
+
+/** Runs an edit that has to be refused, and checks that it wrote nothing. */
+async function expectNothingWritten(
+	{ db }: Pick<Editor, "db">,
+	reason: string,
+	commit: () => Promise<unknown>,
+) {
+	const before = await snapshot(db);
+	expect(await commit()).toEqual(refused(reason));
+	expect(await snapshot(db)).toEqual(before);
+}
+
+/** Keeps one device, removes one and adds one. */
+async function editThree(editor: Editor) {
+	const { device, edit } = editor;
+	const kept = await device("kept", { membership: true });
+	const lost = await device("lost", { membership: true });
+	const gained = await device("gained");
+	await storeEntry(editor, identity("earlier"));
+	const result = await edit([kept.entry, gained.entry]);
+	if (result.kind !== "committed") throw new Error(result.reason);
+	return { kept, lost, gained, result };
+}
+
+function registerWrites(run: Run) {
+	it("replaces the audience and records the edit", () =>
+		run(async (editor) => {
+			const { db, scope, admin } = editor;
+			const { kept, lost, gained, result } = await editThree(editor);
+
+			const lists = { gains: [gained.deviceId], loses: [lost.deviceId], staysRemoved: [] };
+			expect(result).toMatchObject({ revision: 4, ...lists, unchanged: [kept.deviceId] });
+			const audience = await readSpaceAudience(audienceBackend(db), scope);
+			expect(audience).toMatchObject({ revision: 4, entries: [gained.entry, kept.entry] });
+			expect(
+				await db.query(
+					`SELECT group_id, kind, subject_id, revision, plan_digest, signed_by_device_id
+					 FROM coordinator_access_commits WHERE commit_id = ?`,
+					result.commitId,
+				),
+			).toEqual([
+				{
+					group_id: scope.groupId,
+					kind: "audience_edit",
+					subject_id: scope.scopeId,
+					revision: 4,
+					plan_digest: result.digest,
+					signed_by_device_id: admin.deviceId,
+				},
+			]);
+		}));
+
+	it("changes exactly the memberships of the preview", () =>
+		run(async (editor) => {
+			const { db, scope } = editor;
+			await db.query(
+				"UPDATE coordinator_scopes SET manifest_hash = 'manifest' WHERE scope_id = ?",
+				scope.scopeId,
+			);
+			const { kept, lost, gained } = await editThree(editor);
+
+			const old = { role: "member", coordinator_id: null, group_id: null, manifest_hash: null };
+			const active = { status: "active", membership_epoch: 2 };
+			expect(await db.query(MEMBERS, scope.scopeId)).toEqual([
+				{
+					device_id: gained.deviceId,
+					role: "member",
+					...active,
+					coordinator_id: scope.coordinatorId,
+					group_id: scope.groupId,
+					manifest_hash: "manifest",
+				},
+				{ device_id: kept.deviceId, ...old, ...active },
+				{ device_id: lost.deviceId, ...old, status: "revoked", membership_epoch: 3 },
+			]);
+		}));
+}
+
+function registerRecords(run: Run) {
+	it("writes a receipt and an audit row for each changed membership", () =>
+		run(async (editor) => {
+			const { db, scope, admin } = editor;
+			const { lost, gained } = await editThree(editor);
+
+			const actor = { actor_type: "space_audience", actor_id: admin.deviceId, outcome_applied: 1 };
+			expect(await db.query(AUDIT, scope.scopeId)).toEqual([
+				{
+					action: "grant",
+					device_id: gained.deviceId,
+					status: "active",
+					membership_epoch: 2,
+					previous_status: null,
+					previous_membership_epoch: null,
+					...actor,
+					receipt_status: "active",
+				},
+				{
+					action: "revoke",
+					device_id: lost.deviceId,
+					status: "revoked",
+					membership_epoch: 3,
+					previous_status: "active",
+					previous_membership_epoch: 2,
+					...actor,
+					receipt_status: "revoked",
+				},
+			]);
+		}));
+}
+
+function registerOtherWrites(run: Run) {
+	it("records an edit that changes no membership", () =>
+		run(async ({ db, scope, device, edit }) => {
+			const a = await device("a", { membership: true });
+			expect(await edit([a.entry])).toMatchObject({ revision: 4, unchanged: [a.deviceId] });
+			expect(await edit([identity(a.identityId)])).toMatchObject({ revision: 5 });
+			expect(await db.query(AUDIT, scope.scopeId)).toEqual([]);
+		}));
+
+	it("leaves the members and the audience of another Space alone", () =>
+		run(async (editor) => {
+			const { db, scope, device, edit } = editor;
+			const a = await device("a", { membership: true });
+			const other = { ...scope, scopeId: `${scope.scopeId}-other` };
+			await db.query(
+				`INSERT INTO coordinator_scopes (scope_id, label, kind, group_id, coordinator_id,
+				 membership_epoch, created_at, updated_at) VALUES (?, 'Other', 'team', ?, ?, 2, 'then', 'then')`,
+				other.scopeId,
+				other.groupId,
+				other.coordinatorId,
+			);
+			await db.query(
+				"INSERT INTO coordinator_managed_scopes VALUES (?, ?, ?, 3)",
+				other.scopeId,
+				other.coordinatorId,
+				other.groupId,
+			);
+			await storeEntry({ ...editor, scope: other }, a.entry);
+			await db.query(
+				`INSERT INTO coordinator_scope_memberships
+				 (scope_id, device_id, membership_epoch, updated_at) VALUES (?, ?, 2, 'then')`,
+				other.scopeId,
+				a.deviceId,
+			);
+			const read = () => readSpaceAudience(audienceBackend(db), other);
+			const before = await read();
+
+			expect(await edit([])).toMatchObject({ loses: [a.deviceId] });
+
+			expect(await read()).toEqual(before);
+		}));
+}
+
+function registerRefusedDevices(run: Run) {
+	it("never brings back a revoked membership", () =>
+		run(async ({ db, scope, device, edit }) => {
+			const a = await device("a", { membership: true });
+			expect(await edit([])).toMatchObject({ loses: [a.deviceId] });
+			for (const entry of [a.entry, identity(a.identityId)]) {
+				expect(await edit([entry])).toMatchObject({ gains: [], staysRemoved: [a.deviceId] });
+				expect(await db.query(MEMBERS, scope.scopeId)).toMatchObject([
+					{ device_id: a.deviceId, status: "revoked" },
+				]);
+			}
+		}));
+
+	it("ends a membership that already has the largest epoch", () =>
+		run(async ({ db, scope, device, edit }) => {
+			const a = await device("a", { membership: true });
+			await setMembership(db, a, `membership_epoch = ${Number.MAX_SAFE_INTEGER}`);
+			expect(await edit([])).toMatchObject({ kind: "committed" });
+			expect(await db.query(MEMBERS, scope.scopeId)).toMatchObject([
+				{ status: "revoked", membership_epoch: Number.MAX_SAFE_INTEGER },
+			]);
+		}));
+
+	it("ends the membership of a device the Space denies, and does not add it", () =>
+		run(async (editor) => {
+			const { db, scope, device, edit } = editor;
+			const member = await device("a", { membership: true });
+			const candidate = await device("b", { identityId: member.identityId });
+			for (const target of [member, candidate]) await denySpace(editor, target);
+			expect(await edit([identity(member.identityId)])).toMatchObject({ kind: "committed" });
+			expect(await db.query(MEMBERS, scope.scopeId)).toMatchObject([
+				{ device_id: member.deviceId, status: "revoked" },
+			]);
+		}));
+}
+
+function registerStale(run: Run) {
+	it.each(CHANGES)("writes nothing after a change to %s since the preview", (_name, change) =>
+		run(async (editor) => {
+			const { db, device, backend } = editor;
+			const a = await device("a", { membership: true });
+			const teamId = await editor.team(a);
+			const request = await reviewed(editor, [a.entry, team(teamId)]);
+			let raced = false;
+			// The change lands after the commit has read the evidence and before it writes.
+			const batch = async (statements: AuthLinkStatement[]) => {
+				raced = true;
+				await change(editor, { a, teamId });
+				const before = await snapshot(db);
+				return backend.batch(statements).finally(async () => {
+					expect(await snapshot(db)).toEqual(before);
+				});
+			};
+			expect(await commitSpaceAudience({ ...backend, batch }, request)).toEqual(
+				refused("audience_plan_changed"),
+			);
+			expect(raced).toBe(true);
+		}),
+	);
+
+	it("commits one of two edits that were reviewed together", () =>
+		run(async (editor) => {
+			const { device, backend } = editor;
+			const [a, b] = [await device("a"), await device("b")];
+			const requests = [await reviewed(editor, [a.entry]), await reviewed(editor, [b.entry])];
+			const results = [];
+			for (const request of requests) results.push(await commitSpaceAudience(backend, request));
+			expect(results).toEqual([
+				expect.objectContaining({ kind: "committed" }),
+				refused("audience_revision_conflict"),
+			]);
+		}));
+
+	it("refuses a plan that is no longer the one reviewed", () =>
+		run(async (editor) => {
+			const { db, device, backend } = editor;
+			const [a, b] = [await device("a"), await device("b")];
+			const request = await reviewed(editor, [a.entry, b.entry]);
+			await turnOff(db, b);
+			const changed = "audience_plan_changed";
+			await expectNothingWritten(editor, changed, () => commitSpaceAudience(backend, request));
+		}));
+}
+
+const SIGNERS: [string, (editor: Editor) => Promise<unknown>][] = [
+	["is off", ({ db, admin }) => turnOff(db, admin)],
+	["is blocked by ID", ({ db, admin }) => revoke(db, admin, "device_id")],
+	["is blocked by key", ({ db, admin }) => revoke(db, admin, "ed25519_key")],
+	[
+		"is blocked by key and has no stored key ID",
+		async ({ db, admin }) => {
+			await setEnrollment(db, admin.deviceId, "key_id = NULL");
+			await revoke(db, { ...admin, deviceId: `${admin.deviceId}-other` }, "ed25519_key");
+		},
+	],
+	[
+		"has another key",
+		({ db, admin }) => setEnrollment(db, admin.deviceId, "key_id = NULL, public_key = 'other'"),
+	],
+	[
+		"was removed from the group",
+		({ db, admin, scope }) =>
+			db.query(
+				`INSERT INTO coordinator_device_removals
+				 (removal_id, group_id, device_id, public_key, fingerprint, key_id, removed_at)
+				 VALUES (?, ?, ?, 'earlier key', 'earlier', NULL, 'then')`,
+				`${admin.deviceId}-removal`,
+				scope.groupId,
+				admin.deviceId,
+			),
+	],
+	[
+		"has the key of a removed device",
+		({ db, admin, scope }) =>
+			db.query(
+				`INSERT INTO coordinator_device_removals
+				 (removal_id, group_id, device_id, public_key, fingerprint, key_id, removed_at)
+				 VALUES (?, ?, ?, ?, 'earlier', NULL, 'then')`,
+				`${admin.deviceId}-removal`,
+				scope.groupId,
+				`${admin.deviceId}-earlier`,
+				admin.publicKey,
+			),
+	],
+];
+
+function registerRequests(run: Run) {
+	it.each(SIGNERS)("refuses a request signed by a device that %s", (_name, change) =>
+		run(async (editor) => {
+			await change(editor);
+			await expectNothingWritten(editor, "signer_not_current", () => editor.edit([]));
+		}),
+	);
+
+	it("refuses a request signed by a device of another group", () =>
+		run(async (editor) => {
+			const { deviceId, publicKey } = await editor.device("other", { otherGroup: true });
+			await expectNothingWritten(editor, "signer_not_current", () =>
+				editor.edit([], { signedBy: { deviceId, publicKey } }),
+			);
+		}));
+
+	it("lets an admin device edit a Space that denies the device itself", () =>
+		run(async (editor) => {
+			await denySpace(editor, editor.admin);
+			expect(await editor.edit([])).toMatchObject({ kind: "committed" });
+		}));
+
+	it("asks for the upgrade confirmation until an edit has added a device", () =>
+		run(async (editor) => {
+			const { device, edit } = editor;
+			const [a, b] = [await device("a", { membership: true }), await device("b")];
+			const c = await device("c");
+			const unconfirmed = { adminDevicesUpgraded: false };
+			expect(await edit([a.entry], unconfirmed)).toMatchObject({ kind: "committed" });
+			await expectNothingWritten(editor, "upgrade_confirmation_required", () =>
+				edit([a.entry, b.entry], unconfirmed),
+			);
+			expect(await edit([a.entry, b.entry])).toMatchObject({ gains: [b.deviceId] });
+			expect(await edit([a.entry, b.entry, c.entry], unconfirmed)).toMatchObject({
+				gains: [c.deviceId],
+			});
+		}));
+
+	it("answers with the preview's refusal", () =>
+		run(async (editor) => {
+			const { db, edit, device } = editor;
+			const a = await device("a", { membership: true });
+			await expectNothingWritten(editor, "audience_evidence_incomplete", () =>
+				edit([identity("unknown")]),
+			);
+			await setMembership(db, a, "membership_epoch = 1");
+			await expectNothingWritten(editor, "audience_evidence_incomplete", () => edit([a.entry]));
+		}));
+}
+
+/** Gives each test an adopted group with an admin device that is not in the Space. */
+export function editorRun(run: AudienceRun): Run {
+	return (test) =>
+		run(async (context) => {
+			await adoptSpace(context);
+			const admin = await context.device("z-admin");
+			const backend = commitBackend(context.db);
+			const editor = { ...context, admin, backend };
+			await test({
+				...editor,
+				edit: async (entries, change) =>
+					commitSpaceAudience(backend, { ...(await reviewed(editor, entries)), ...change }),
+			});
+		});
+}
+
+/** The rules that both stores share. */
+export function registerSpaceAudienceCommitTests(
+	withFixture: (use: (db: AudienceFixture) => Promise<void>) => Promise<void>,
+) {
+	const run = editorRun(audienceRun(withFixture, 80_000));
+	describe("write", () => {
+		registerWrites(run);
+		registerRecords(run);
+		registerOtherWrites(run);
+	});
+	describe("devices without access", () => registerRefusedDevices(run));
+	describe("stale plans", () => registerStale(run));
+	describe("requests", () => registerRequests(run));
+}
