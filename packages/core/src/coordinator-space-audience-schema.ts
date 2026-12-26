@@ -196,14 +196,27 @@ export const SPACE_AUDIENCE_SCHEMA_SQL = `${definitions
 	.join("\n\n")}\n`;
 
 const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
-const triggerCount = definitions.filter(([type]) => type === "trigger").length;
+const tableNames = SPACE_AUDIENCE_TABLES.map(quote).join(", ");
 
-/** Present only when every definition matches exactly and no other trigger can change a write. */
+/** Present only when every definition matches and the tables have no other index or trigger. */
 export const SPACE_AUDIENCE_PRESENT_SQL = `SELECT
- (count(*) = ${definitions.length} AND ${triggerCount} = (
-  SELECT count(*) FROM main.sqlite_schema WHERE type = 'trigger'
-  AND tbl_name IN (${SPACE_AUDIENCE_TABLES.map(quote).join(", ")})
+ (count(*) = ${definitions.length} AND ${definitions.length} = (
+  SELECT count(*) FROM main.sqlite_schema WHERE lower(tbl_name) IN (${tableNames}) AND sql IS NOT NULL
  )) AS present
  FROM main.sqlite_schema WHERE (type, name, sql) IN (VALUES ${definitions
 		.map((entry) => `(${entry.map(quote).join(", ")})`)
 		.join(",\n")})`;
+
+/** SQLite connections can also install a temporary trigger on a main-schema table. */
+export const SQLITE_SPACE_AUDIENCE_PRESENT_SQL = `SELECT present AND NOT EXISTS (
+ SELECT 1 FROM temp.sqlite_schema WHERE type = 'trigger' AND lower(tbl_name) IN (${tableNames})
+ ) AS present FROM (${SPACE_AUDIENCE_PRESENT_SQL})`;
+
+/**
+ * IF NOT EXISTS skips an object whose name is taken. The last statement fails the migration
+ * then, so it is not recorded and none of it stays.
+ */
+export const SPACE_AUDIENCE_MIGRATION_SQL = `${SPACE_AUDIENCE_SCHEMA_SQL}
+SELECT CASE WHEN (${SPACE_AUDIENCE_PRESENT_SQL}) THEN 1
+ ELSE json('space_audience_schema_conflict') END AS installed;
+`;

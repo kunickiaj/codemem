@@ -486,11 +486,16 @@ it("records 0067 only when every audience object matches and managed Space stora
 		expect(recorded()).toBe(false);
 	}
 	apply(db, SPACE_AUDIENCE_MIGRATION);
-	for (const table of [...SPACE_AUDIENCE_TABLES, "coordinator_managed_scopes"]) {
+	// SQLite keeps a trigger's or an index's table name as it was typed.
+	const tables = SPACE_AUDIENCE_TABLES.flatMap((table) => [table, table.toUpperCase()]);
+	for (const table of [...tables, "coordinator_managed_scopes"]) {
 		db.exec(`CREATE TRIGGER fixture_trigger BEFORE UPDATE ON ${table} BEGIN SELECT 1; END`);
 		expect(recorded()).toBe(false);
 		db.exec("DROP TRIGGER fixture_trigger");
 	}
+	db.exec("CREATE UNIQUE INDEX fixture_index ON coordinator_access_commits (created_at)");
+	expect(recorded()).toBe(false);
+	db.exec("DROP INDEX fixture_index");
 	expect(recorded()).toBe(true);
 	expect(names(db)).toEqual(baselined);
 });

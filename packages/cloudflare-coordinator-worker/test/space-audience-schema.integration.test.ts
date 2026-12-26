@@ -17,6 +17,7 @@ const DEFINITIONS_SQL = `SELECT name, type, sql FROM sqlite_schema
  WHERE tbl_name IN (${SPACE_AUDIENCE_TABLES.map((table) => `'${table}'`).join(",")})
  AND sql IS NOT NULL ORDER BY name`;
 const PRIOR_SQL = DEFINITIONS_SQL.replace(" IN (", " NOT IN ('d1_migrations', 'sqlite_sequence', ");
+const LEDGER_SQL = `SELECT name FROM d1_migrations WHERE name = '${SPACE_AUDIENCE_MIGRATION}'`;
 
 async function batch(db: D1Database, statements: readonly string[]) {
 	return (await db.batch(statements.map((sql) => db.prepare(sql)))).map((result) => result.results);
@@ -34,7 +35,20 @@ it("adds audience storage to native D1 without changing what was there", async (
 
 	const migration = TEST_MIGRATIONS.filter(({ name }) => name === SPACE_AUDIENCE_MIGRATION);
 	expect(migration).toHaveLength(1);
+	// An object that takes a trigger's name would make IF NOT EXISTS skip that trigger.
+	await batch(db, [
+		"CREATE TRIGGER coordinator_group_access_only_adopts BEFORE UPDATE ON groups BEGIN SELECT 1; END",
+	]);
+	await expect(applyD1Migrations(db, migration)).rejects.toThrow(/malformed JSON/u);
+	await batch(db, ["DROP TRIGGER coordinator_group_access_only_adopts"]);
+	expect(await batch(db, [...EXISTING_ROWS, PRIOR_SQL, DEFINITIONS_SQL])).toEqual([...before, []]);
+	expect(await batch(db, [LEDGER_SQL])).toEqual([[]]);
+
+	// A database that already has some of the exact objects gets the rest.
+	const [firstTable, firstTrigger] = migration[0]?.queries ?? [];
+	await batch(db, [String(firstTable), String(firstTrigger)]);
 	await applyD1Migrations(db, migration);
+	expect(await batch(db, [LEDGER_SQL])).toEqual([[{ name: SPACE_AUDIENCE_MIGRATION }]]);
 	await batch(fresh, env.TEST_FRESH_SCHEMA_QUERIES);
 
 	const [ready, definitions] = await batch(db, [SPACE_AUDIENCE_PRESENT_SQL, DEFINITIONS_SQL]);
