@@ -1,5 +1,7 @@
 import type { AuthLinkStatement } from "./coordinator-auth-link.js";
-import { AUDIENCE_ACTOR_TYPE } from "./coordinator-space-audience-plan.js";
+
+/** The actor type of a membership change that an audience or Team edit made. */
+export const AUDIENCE_ACTOR_TYPE = "space_audience";
 
 /** What a commit changes in one Space. */
 export interface SpaceMembershipChanges {
@@ -139,7 +141,7 @@ function completeStatement(
 }
 
 /** `[Space ID, device ID, action]`, as JSON. The position names the change's receipt. */
-const changesOf = (spaces: MembershipWrite["spaces"]) =>
+export const changesOf = (spaces: MembershipWrite["spaces"]) =>
 	JSON.stringify(
 		spaces.flatMap(({ scopeId, gains, loses }) => [
 			...loses.map((deviceId) => [scopeId, deviceId, "revoke"]),

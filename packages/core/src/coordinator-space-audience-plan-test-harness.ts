@@ -15,14 +15,13 @@ import type { AuthLinkStatement } from "./coordinator-auth-link.js";
 import { isSnapshotChanged } from "./coordinator-auth-read-set.js";
 import { type ClosedState, closeGroup } from "./coordinator-group-access-gate-test-harness.js";
 import {
-	AUDIENCE_LIMITS,
 	type AudienceEdit,
 	type AudiencePlan,
 	type AudienceRefusal,
-	entryRow,
 	planSpaceAudience,
 	readSpaceAudience,
 } from "./coordinator-space-audience-plan.js";
+import { AUDIENCE_LIMITS, entryRow } from "./coordinator-space-audience-read.js";
 
 type Entries = AudienceEdit["entries"];
 type Entry = Entries[number];
@@ -494,6 +493,26 @@ function registerLimits(adopted: Run) {
 		}));
 }
 
+function registerChangedGroup(adopted: Run) {
+	it("does not use evidence read after the group's state changed", () =>
+		adopted(async ({ db, scope }) => {
+			const backend = audienceBackend(db);
+			const readBatch = async <T>(statements: AuthLinkStatement[]) =>
+				((await backend.readBatch<{ rows?: string }>(statements)) as { rows?: string }[][]).map(
+					(rows) =>
+						statements.length === 1
+							? rows
+							: rows.map((row) => ({
+									...row,
+									...(row.rows && { rows: row.rows.replace('"adopted"', '"frozen"') }),
+								})),
+				) as T[][];
+			expect(await readSpaceAudience({ ...backend, readBatch }, scope)).toEqual(
+				refused("audience_unavailable"),
+			);
+		}));
+}
+
 function registerSizeLimits(adopted: Run) {
 	it("counts the devices again in the read that a write pins", () =>
 		adopted(async (context) => {
@@ -677,6 +696,7 @@ export function registerSpaceAudiencePlanTests(
 	describe("read", () => {
 		registerReads(adopted);
 		registerUnavailable(run, adopted);
+		registerChangedGroup(adopted);
 	});
 	describe("plan", () => {
 		registerPlans(adopted);
