@@ -205,6 +205,47 @@ const ENDS: Tie[] = [
 		takeOffRoster,
 	],
 	[
+		"belongs to someone who was removed from the other Team too",
+		"person_all_devices",
+		async (seated) => {
+			const { db, scope } = seated.editor;
+			await removePerson(db, scope.groupId, await otherTeam(seated), seated.target.identityId);
+		},
+	],
+	[
+		"has no other entry, without naming the Team's review of an earlier key",
+		"reviewed_allowlist",
+		async (seated) => {
+			const pin = { ...seated.target.entry, ...earlier };
+			await choose(seated.editor.db, seated.teamId, pin, "included");
+		},
+	],
+	[
+		"shares the Space with another person's entries",
+		"person_all_devices",
+		async ({ editor }) => {
+			const other = await editor.device("other");
+			await storeEntry(editor, other.entry);
+			await storeEntry(editor, identity(other.identityId));
+			await storeEntry(editor, team(await editor.team(other)));
+		},
+	],
+	[
+		"belongs to the person only by its ownership record",
+		"person_all_devices",
+		(seated) => setEnrollment(seated.editor.db, seated.target.deviceId, "identity_id = NULL"),
+	],
+	[
+		"belongs to the person only by its enrollment",
+		"person_all_devices",
+		async () => {},
+		{ omitBinding: true },
+	],
+];
+
+/** Refused by a decision, although another entry names it. */
+const REFUSED: Tie[] = [
+	[
 		"is blocked, and isn't reviewed for the Team",
 		"reviewed_allowlist",
 		async (seated) => {
@@ -248,14 +289,6 @@ const ENDS: Tie[] = [
 		},
 	],
 	[
-		"belongs to someone who was removed from the other Team too",
-		"person_all_devices",
-		async (seated) => {
-			const { db, scope } = seated.editor;
-			await removePerson(db, scope.groupId, await otherTeam(seated), seated.target.identityId);
-		},
-	],
-	[
 		"is denied for the Space",
 		"person_all_devices",
 		async (seated) => {
@@ -290,41 +323,12 @@ const ENDS: Tie[] = [
 		},
 	],
 	[
-		"is blocked, without naming its entry for an earlier key",
+		"is blocked, when its entry names an earlier key too",
 		"person_all_devices",
 		async (seated) => {
 			await ownEntry(seated, { keyFingerprint: earlier.keyFingerprint });
 			await revoke(seated.editor.db, seated.target, "device_id");
 		},
-	],
-	[
-		"has no other entry, without naming the Team's review of an earlier key",
-		"reviewed_allowlist",
-		async (seated) => {
-			const pin = { ...seated.target.entry, ...earlier };
-			await choose(seated.editor.db, seated.teamId, pin, "included");
-		},
-	],
-	[
-		"shares the Space with another person's entries",
-		"person_all_devices",
-		async ({ editor }) => {
-			const other = await editor.device("other");
-			await storeEntry(editor, other.entry);
-			await storeEntry(editor, identity(other.identityId));
-			await storeEntry(editor, team(await editor.team(other)));
-		},
-	],
-	[
-		"belongs to the person only by its ownership record",
-		"person_all_devices",
-		(seated) => setEnrollment(seated.editor.db, seated.target.deviceId, "identity_id = NULL"),
-	],
-	[
-		"belongs to the person only by its enrollment",
-		"person_all_devices",
-		async () => {},
-		{ omitBinding: true },
 	],
 ];
 
@@ -494,6 +498,37 @@ const LOST: [string, Mode, (seated: Seat) => Promise<Problem[]>, DeviceOptions?]
 		},
 	],
 ];
+
+function registerRefusedDevices(run: Run) {
+	it.each(REFUSED)("ends the access, and names every other entry, of a device that %s", (...tie) =>
+		run(async (editor) => {
+			const [, mode, prepare, options] = tie;
+			const seated = await seat(editor, mode, options);
+			await prepare(seated);
+			const others = (await editor.db.query(
+				`SELECT kind AS entry_kind, subject_id AS entry_id FROM coordinator_space_audience_entries
+				 WHERE scope_id = ? AND subject_id <> ? ORDER BY 1, 2`,
+				editor.scope.scopeId,
+				seated.teamId,
+			)) as object[];
+			expect(others.length).toBeGreaterThan(0);
+			const lost = {
+				scope_id: editor.scope.scopeId,
+				device_id: seated.target.deviceId,
+				problem: "device_refused",
+				permanent: true,
+			};
+			const access = {
+				ended: 1,
+				lost_access: others.map((entry) => ({ ...lost, ...entry })),
+				truncated: false,
+			};
+			expect(await preview(seated)).toEqual(access);
+			expect(await record(seated)).toMatchObject({ status: "created", access });
+			expect(await activeIn(editor)).toEqual([]);
+		}),
+	);
+}
 
 function registerTies(run: Run) {
 	it.each(KEEPS)("keeps a device that has %s", (_name, mode, tie, options) =>
@@ -874,6 +909,66 @@ function registerRaces(run: Run) {
 		}));
 }
 
+const DENIALS = "coordinator_space_device_denials";
+/** Damage that leaves the SQL of the removal working, and damage that breaks it. */
+const DAMAGE: [name: string, damage: string][] = [
+	["a trigger is lost", "DROP TRIGGER coordinator_space_device_denial_no_delete"],
+	["a table is lost", `DROP TABLE ${DENIALS}`],
+];
+
+/** Puts back whatever is missing of the table. */
+async function repairDenials(db: AudienceFixture, definitions: Definition[]) {
+	const left = await denialDefinitions(db);
+	for (const { name, sql } of definitions)
+		if (!left.some((found) => found.name === name)) await db.query(sql);
+}
+type Definition = { name: string; sql: string };
+const denialDefinitions = async (db: AudienceFixture) =>
+	(await db.query(
+		`SELECT name, sql FROM sqlite_schema WHERE tbl_name = ? AND sql IS NOT NULL
+		 ORDER BY type <> 'table'`,
+		DENIALS,
+	)) as Definition[];
+
+function registerDamage(run: Run) {
+	it.each(DAMAGE)(
+		"records the removal, and ends the access after the repair, when %s after the check",
+		(_name, damage) =>
+			run(async (editor) => {
+				const { db } = editor;
+				const seated = await seat(editor);
+				const definitions = await denialDefinitions(db);
+				let damaged = false;
+				const operations = removalOperations({
+					batch: async (statements) => {
+						if (!damaged && statements.length > 1) {
+							damaged = true;
+							await db.query(damage);
+						}
+						return db.batch(statements);
+					},
+				});
+				try {
+					await expect(operations.recordTeamMemberRemoval(removalOf(seated))).rejects.toThrow(
+						"scope_membership_authority_unavailable",
+					);
+					expect(damaged).toBe(true);
+					expect(
+						await db.query(
+							"SELECT identity_id FROM coordinator_team_member_removals WHERE group_id = ?",
+							editor.scope.groupId,
+						),
+					).toEqual([{ identity_id: seated.target.identityId }]);
+					expect(await activeIn(editor)).toEqual([seated.target.deviceId]);
+				} finally {
+					await repairDenials(db, definitions);
+				}
+				expect(await record(seated)).toMatchObject({ status: "existing", access: { ended: 1 } });
+				expect(await activeIn(editor)).toEqual([]);
+			}),
+	);
+}
+
 /** What the removal writes in a group whose Spaces aren't managed here: the removal and no more. */
 function registerOtherGroups(withFixture: WithFixture) {
 	const run = audienceRun(withFixture, 170_000);
@@ -916,7 +1011,10 @@ type WithFixture = (use: (db: AudienceFixture) => Promise<void>) => Promise<void
 /** The rules that both stores share. */
 export function registerRemovalAccessTests(withFixture: WithFixture) {
 	const run = editorRun(audienceRun(withFixture, 160_000));
-	describe("entries", () => registerTies(run));
+	describe("entries", () => {
+		registerTies(run);
+		registerRefusedDevices(run);
+	});
 	describe("records", () => {
 		registerRecords(run);
 		registerRepeats(run);
@@ -930,5 +1028,6 @@ export function registerRemovalAccessTests(withFixture: WithFixture) {
 		registerBecomesMembers(run);
 	});
 	describe("edits at the same time", () => registerRaces(run));
+	describe("damaged storage", () => registerDamage(run));
 	describe("other groups", () => registerOtherGroups(withFixture));
 }

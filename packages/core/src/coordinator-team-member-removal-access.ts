@@ -38,8 +38,11 @@ export interface LostAccess {
 	readonly device_id: string;
 	readonly entry_kind: "device" | "identity" | "team";
 	readonly entry_id: string;
-	/** What is out of date about the entry, or that the Team hasn't reviewed the device. */
-	readonly problem: AudienceProblem | "device_not_reviewed";
+	/**
+	 * What is out of date about the entry, that the Team hasn't reviewed the device, or that the
+	 * device is refused by a removal, a block, a denial or a Team's exclusion.
+	 */
+	readonly problem: AudienceProblem | "device_not_reviewed" | "device_refused";
 	/** This device ID never gets the Space back, whatever is repaired or reviewed later. */
 	readonly permanent: true;
 }
@@ -139,10 +142,13 @@ const PROBLEM = "coalesce(nullif(route, 'valid'), veto)";
 
 /**
  * The memberships that end. When another entry names the device, `reasons` says why that entry
- * doesn't keep it. A device that is refused by a decision needs no reason.
+ * doesn't keep it.
  */
 const LOST_SQL = `SELECT scope_id, device_id, membership,
-  CASE WHEN max(refused) OR max(veto = 'refused') OR count(route) = 0 THEN '[]'
+  CASE WHEN count(route) = 0 THEN '[]'
+   WHEN max(refused) OR max(veto = 'refused')
+    THEN json_group_array(json_array(kind, subject_id, 'device_refused'))
+     FILTER (WHERE route IS NOT NULL)
    WHEN max(veto = 'not_reviewed')
     THEN json_group_array(json_array(kind, subject_id, 'device_not_reviewed'))
      FILTER (WHERE veto = 'not_reviewed')

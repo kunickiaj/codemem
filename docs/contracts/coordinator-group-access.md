@@ -176,10 +176,10 @@ A preview and a commit return `scopes`, with `scope_id`, `gains`, `loses`, `unch
   exactly what the preview said. A Team edit doesn't change an audience's revision.
 - `admin_devices_upgraded` applies to the group's first added device, whichever kind of edit
   adds it.
-- A roster can hold 500 people, removed ones included, and 500 device choices. One edit can change 500 Spaces, which can
-  name 50 Teams between them, and 2,000 memberships. The group can have 500 enrolled devices. A
-  larger edit answers `413 audience_too_large`, with the number of `spaces` and `changes` when
-  they are known.
+- A roster can hold 500 people, removed ones included, and 500 device choices. One edit can
+  change 500 Spaces, which can name 50 Teams between them, and 2,000 memberships. The group can
+  have 500 enrolled devices. A larger edit answers `413 audience_too_large`, with the number of
+  `spaces` and `changes` when they are known.
 - D1 can't return a value over 2 MB, so each list the coordinator reads can be 1.5 MB. The first
   list to reach that is usually the stored memberships of the affected Spaces, at about 5,000 with
   36-character IDs. Revoked memberships count too.
@@ -216,7 +216,7 @@ batch also ends the person's memberships in every active Space that names the Te
 | Field | Meaning |
 |---|---|
 | `ended` | How many memberships end |
-| `lost_access` | Why a device loses its access although another entry names it: `scope_id`, `device_id`, `entry_kind`, `entry_id`, `problem` and `permanent`, which is always `true`. The `problem` says what is out of date about the entry. `device_not_reviewed` names the Team that hasn't reviewed the device |
+| `lost_access` | Why a device loses its access although another entry names it: `scope_id`, `device_id`, `entry_kind`, `entry_id`, `problem` and `permanent`, which is always `true`. The `problem` says what is out of date about the entry. `device_not_reviewed` names the Team that hasn't reviewed the device. `device_refused` means that a removal, a block, a denial or a Team's exclusion refuses the device whatever the entry says |
 | `truncated` | `true` when there are more than the 1,000 reasons listed |
 
 - Repeating the request ends whatever has become active since. Its answer covers everything that
@@ -224,9 +224,10 @@ batch also ends the person's memberships in every active Space that names the Te
 - The number of Spaces and memberships has no limit. The roster and the audiences stay as they
   are, and so do memberships in a Space that isn't active.
 - An audience or roster edit that was previewed before the removal is refused with
-  `409 audience_plan_changed`.
-- When the tables from migration `0067` don't match their definitions, the coordinator can't tell
-  whether the group is adopted. It records the removal, ends nothing and answers
+  `409 audience_plan_changed`, unless it would still change exactly what the preview said.
+- When the tables from migration `0067` are lost or don't match their definitions, the
+  coordinator can't tell whether the group is adopted. The same goes for damage that appears
+  while the request runs. It records the removal, ends nothing and answers
   `503 scope_membership_authority_unavailable`. Repeat the request after repairing the tables.
 
 `coordinator-team-member-removal-access.ts` holds these rules.

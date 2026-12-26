@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { DeviceRemovalBackend, RemovalStatement } from "./coordinator-device-removal.js";
-import { groupAccessStorage, groupAccessUnavailable } from "./coordinator-group-access-gate.js";
+import {
+	groupAccessState,
+	groupAccessStorage,
+	groupAccessVerdict,
+	listedGroups,
+} from "./coordinator-group-access-gate.js";
 import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
 import {
 	endRemovalAccess,
@@ -325,14 +330,51 @@ export class TeamMemberRemovalOperations implements CoordinatorTeamMemberRemoval
 		return work();
 	}
 
-	/** Whether this coordinator can manage Spaces at all. Throws when that storage is damaged. */
-	private async managesSpaces(): Promise<boolean> {
-		const [layout] = resultRows<{ storage: string }>(
+	/**
+	 * Whether this coordinator can manage Spaces at all. Throws when that storage is damaged, or
+	 * lost after its migration. `guard` stops a batch when that has changed in the meantime.
+	 */
+	private async groupAccess(
+		groupId: string,
+	): Promise<{ managesSpaces: boolean; guard: RemovalStatement }> {
+		const [stored] = resultRows<{ storage: string }>(
 			await this.backend.all({ ...groupAccessStorage(this.storage), read: true }),
 		);
-		if (layout?.storage === "present") return true;
-		if (layout?.storage === "absent" || layout?.storage === "ledger") return false;
-		throw groupAccessUnavailable();
+		const verdict = groupAccessVerdict(stored?.storage, listedGroups([groupId]), this.storage);
+		const [group] = resultRows<{ verdict: string }>(
+			await this.backend.all({ ...verdict, read: true }),
+		);
+		groupAccessState(group?.verdict);
+		const guard = {
+			sql: `SELECT CASE WHEN verdict = 'invalid'
+			 THEN json_extract('{}', 'scope_membership_authority_unavailable') ELSE 1 END AS usable
+			 FROM (${verdict.sql})`,
+			values: verdict.values,
+			read: true as const,
+		};
+		return { managesSpaces: stored?.storage === "present", guard };
+	}
+
+	/** Records the removal, and ends the access that goes with it, in one batch. */
+	private async recordAndEndAccess(
+		input: ReturnType<typeof captureRecord>,
+		record: RemovalStatement[],
+		now: string,
+	): Promise<CoordinatorRecordTeamMemberRemovalResult> {
+		const { managesSpaces, guard } = await this.groupAccess(input.groupId);
+		const ending = managesSpaces
+			? endRemovalAccess(input, {
+					commitId: randomUUID(),
+					actorId: input.removedByDeviceId,
+					now,
+					unverified: await unverifiedKeys(this.backend, input),
+				})
+			: null;
+		const batch = [...record, guard, ...(ending?.statements ?? [])];
+		const results = await this.backend.batch(batch);
+		const recorded = decodeRecord(results.slice(0, record.length));
+		const access = ending?.decode(results.slice(record.length + 1));
+		return access ? { ...recorded, access } : recorded;
 	}
 
 	async recordTeamMemberRemoval(
@@ -342,25 +384,18 @@ export class TeamMemberRemovalOperations implements CoordinatorTeamMemberRemoval
 		return this.withStorage(async () => {
 			const now = new Date(this.clock()).toISOString();
 			const record = recordStatements(input, now);
-			let managed: boolean;
 			try {
-				managed = await this.managesSpaces();
+				return await this.recordAndEndAccess(input, record, now);
 			} catch (error) {
-				// The removal is on record then, and repeating it ends the access.
-				decodeRecord(await this.backend.batch(record));
+				try {
+					await this.groupAccess(input.groupId);
+				} catch (unavailable) {
+					// The removal goes on record all the same, and repeating it ends the access.
+					decodeRecord(await this.backend.batch(record));
+					throw unavailable;
+				}
 				throw error;
 			}
-			if (!managed) return decodeRecord(await this.backend.batch(record));
-			const ending = endRemovalAccess(input, {
-				commitId: randomUUID(),
-				actorId: input.removedByDeviceId,
-				now,
-				unverified: await unverifiedKeys(this.backend, input),
-			});
-			const results = await this.backend.batch([...record, ...ending.statements]);
-			const recorded = decodeRecord(results.slice(0, record.length));
-			const access = ending.decode(results.slice(record.length));
-			return access ? { ...recorded, access } : recorded;
 		});
 	}
 
@@ -373,7 +408,8 @@ export class TeamMemberRemovalOperations implements CoordinatorTeamMemberRemoval
 				await this.backend.all({ sql: GROUP_EXISTS_SQL, values: [input.groupId], read: true }),
 			);
 			if (group?.present !== 1) throw new Error("group_not_found");
-			return (await this.managesSpaces()) ? previewRemovalAccess(this.backend, input) : null;
+			const { managesSpaces } = await this.groupAccess(input.groupId);
+			return managesSpaces ? previewRemovalAccess(this.backend, input) : null;
 		});
 	}
 

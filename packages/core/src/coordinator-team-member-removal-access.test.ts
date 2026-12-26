@@ -24,6 +24,10 @@ import {
 	denySpace,
 	storeEntry,
 } from "./coordinator-space-audience-plan-test-harness.js";
+import {
+	SPACE_AUDIENCE_MIGRATION,
+	SPACE_AUDIENCE_TABLES,
+} from "./coordinator-space-audience-schema.js";
 import { withAudienceDatabase } from "./coordinator-space-audience-sqlite-test-fixture.js";
 import {
 	activeIn,
@@ -46,7 +50,8 @@ async function seed(editor: Editor) {
 	await storeEntry(editor, team(teamId));
 	const input = { groupId: editor.scope.groupId, teamId, identityId: target.identityId };
 	const record = () => removalOperations(editor.db).recordTeamMemberRemoval(input);
-	return { target, record };
+	const preview = () => removalOperations(editor.db).previewTeamMemberRemoval(input);
+	return { target, record, preview };
 }
 
 it.each([
@@ -80,6 +85,35 @@ it("records the removal while the audience tables are damaged, and ends the acce
 		await db.query("DROP TRIGGER extra");
 		expect(await record()).toMatchObject({ status: "existing", access: { ended: 1 } });
 		expect(await activeIn(editor)).toEqual([]);
+	}));
+
+it("answers unavailable once the audience tables are lost after their migration", () =>
+	run(async (editor) => {
+		const { db } = editor;
+		const { target, record, preview } = await seed(editor);
+		for (const table of SPACE_AUDIENCE_TABLES.toReversed()) await db.query(`DROP TABLE ${table}`);
+		await db.query("CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY, name TEXT UNIQUE)");
+		// Before the migration, no group can be managed here.
+		expect(await preview()).toBeNull();
+		expect(Object.keys(await record()).sort()).toEqual(["removal", "status"]);
+
+		await db.query("INSERT INTO d1_migrations (name) VALUES (?)", SPACE_AUDIENCE_MIGRATION);
+		for (const request of [preview, record])
+			await expect(request()).rejects.toThrow("scope_membership_authority_unavailable");
+		expect(await activeIn(editor)).toEqual([target.deviceId]);
+	}));
+
+it("records the removal on a database that lost the audience tables", () =>
+	run(async (editor) => {
+		const { db } = editor;
+		const { target, record } = await seed(editor);
+		for (const table of SPACE_AUDIENCE_TABLES.toReversed()) await db.query(`DROP TABLE ${table}`);
+		await db.query("CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY, name TEXT UNIQUE)");
+		await db.query("INSERT INTO d1_migrations (name) VALUES (?)", SPACE_AUDIENCE_MIGRATION);
+		await expect(record()).rejects.toThrow("scope_membership_authority_unavailable");
+		expect(await db.query("SELECT identity_id FROM coordinator_team_member_removals")).toEqual([
+			{ identity_id: target.identityId },
+		]);
 	}));
 
 const maybe = (...values: string[]) => gen.constantFrom("none", "none", ...values);
@@ -232,6 +266,17 @@ async function stillAdmitted(
 	return false;
 }
 
+/** Only lost access is named, and always when the device has its own entry. */
+function expectLossesNamed(
+	lost: readonly { device_id: string }[],
+	{ audience, kept }: { audience: readonly CoordinatorAudienceEntry[]; kept: readonly string[] },
+) {
+	const listed = lost.map(({ device_id }) => device_id);
+	expect(listed.filter((deviceId) => kept.includes(deviceId))).toEqual([]);
+	const own = audience.flatMap((entry) => (entry.kind === "device" ? [entry.deviceId] : []));
+	expect(listed).toEqual(expect.arrayContaining(own.filter((id) => !kept.includes(id))));
+}
+
 propTest(
 	"keeps a membership exactly when an entry with current evidence still admits the device",
 	{ maxRuns: 250, failureDir: ".tmp/tear-failures", timeout: 60_000 },
@@ -262,7 +307,7 @@ propTest(
 			}
 			expect(await activeIn(editor)).toEqual(kept.sort());
 			expect(access?.ended).toBe(seeded.length - kept.length);
-			for (const { device_id } of access?.lost_access ?? []) expect(kept).not.toContain(device_id);
+			expectLossesNamed(access?.lost_access ?? [], { audience, kept });
 		}),
 	),
 );
