@@ -312,6 +312,10 @@ import {
 	spaceForAdoptedGroup,
 } from "./coordinator-scope-policy-update.js";
 import { SourceAttachmentOperations } from "./coordinator-source-attachment-operations.js";
+import {
+	type SpaceAudienceOperations,
+	spaceAudienceOperations,
+} from "./coordinator-space-audience-commit.js";
 import type {
 	CoordinatorBootstrapGrant,
 	CoordinatorBootstrapGrantAuthorizationInput,
@@ -2090,6 +2094,7 @@ function prepareProjectInviteEnrollment(db: D1DatabaseLike, write: ProjectInvite
 export class D1CoordinatorStore implements CoordinatorStore {
 	private readonly accountChangeBackend: AuthLinkBackend;
 	private readonly controllerBackend: AuthLinkBackend;
+	readonly spaceAudiences: SpaceAudienceOperations;
 	private readonly accountChangesCapability: AccountChangeOperations;
 	readonly db: D1DatabaseLike;
 	private readonly authLinks: AuthLinkOperations;
@@ -2126,6 +2131,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		options: CoordinatorAuthLinkOptions & { inviteTokenKeys?: InviteTokenKeyInput } = {},
 	) {
 		this.db = db;
+		this.spaceAudiences = spaceAudienceOperations(createRawD1AuthLinkBackend(db));
 		const inviteTokenKeys = options.inviteTokenKeys;
 		this.inviteTokens = new InviteTokenStorage(
 			createRawD1AuthLinkBackend(db),

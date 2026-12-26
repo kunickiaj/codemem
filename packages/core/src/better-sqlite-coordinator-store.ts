@@ -50,6 +50,10 @@ import {
 	scopePolicyUpdate,
 	spaceForAdoptedGroup,
 } from "./coordinator-scope-policy-update.js";
+import {
+	type SpaceAudienceOperations,
+	spaceAudienceOperations,
+} from "./coordinator-space-audience-commit.js";
 /**
  * BetterSqliteCoordinatorStore — SQLite-backed state for the coordinator relay server.
  *
@@ -1523,6 +1527,7 @@ function sqliteLedgerBackend(db: () => DatabaseType): DeviceRemovalBackend {
 export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	/** The raw backend, without the auth schema wrapper. */
 	private readonly schemaBackend: AuthLinkBackend;
+	readonly spaceAudiences: SpaceAudienceOperations;
 	private readonly accountChangeBackend: AuthLinkBackend;
 	private readonly accountChangesCapability: AccountChangeOperations;
 	readonly path: string;
@@ -1571,6 +1576,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		const rawAuthBackend = rawSqliteAuthBackend(this.db);
 		this.assertAuthSchemaReady = () => assertCoordinatorAuthSchema(rawAuthBackend);
 		this.schemaBackend = rawAuthBackend;
+		this.spaceAudiences = spaceAudienceOperations(rawAuthBackend, { checkTemp: true });
 		const inviteTokenKeys = options.inviteTokenKeys;
 		this.inviteTokens = new InviteTokenStorage(
 			rawAuthBackend,

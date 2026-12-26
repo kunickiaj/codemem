@@ -107,6 +107,7 @@ import {
 import { type CoordinatorRelayInfo, relayInfoByGroup } from "./coordinator-relay-info.js";
 import { isCurrentScopeMember } from "./coordinator-scope-authorization.js";
 import { scopeAuthorizationResponse } from "./coordinator-scope-authorization-response.js";
+import { registerCoordinatorSpaceAudienceRoutes } from "./coordinator-space-audience-route.js";
 import type {
 	CoordinatorBootstrapGrantAuthorizationError,
 	CoordinatorBootstrapGrantAuthorizationInput,
@@ -376,16 +377,18 @@ function presenceCapabilities(value: unknown): Record<string, unknown> | undefin
 }
 
 /** ADR 0009 Project-to-Space records: admin writes and Space members' signed reads. */
-function registerProjectSpaceRoutes(
+function registerSpaceRoutes(
 	app: Hono,
 	opts: CreateCoordinatorAppOptions,
 	admin: Omit<Parameters<typeof registerCoordinatorProjectSpaceRoutes>[1], "authorizeRequest">,
 ): void {
-	registerCoordinatorProjectSpaceRoutes(app, {
+	const signed: Parameters<typeof registerCoordinatorProjectSpaceRoutes>[1] = {
 		...admin,
 		authorizeRequest: (store, request) =>
 			authorizeRequest(store, opts.runtime, opts.requestVerifier, request),
-	});
+	};
+	registerCoordinatorProjectSpaceRoutes(app, signed);
+	registerCoordinatorSpaceAudienceRoutes(app, signed);
 }
 
 function registerCoordinatorRuntimeRoutes(
@@ -441,7 +444,7 @@ function registerCoordinatorRuntimeRoutes(
 		authorizeRequest: (store, request) =>
 			authorizeRequest(store, opts.runtime, opts.requestVerifier, request),
 	});
-	registerProjectSpaceRoutes(app, opts, existingStoreAdmin);
+	registerSpaceRoutes(app, opts, existingStoreAdmin);
 	registerCoordinatorDeviceRemovalCommands(app, existingStoreAdmin);
 	registerManagedTransferPermissionRoute(app, existingStoreAdmin, opts.managedTransfers);
 	registerOptionalCoordinatorAuth(app, opts, {

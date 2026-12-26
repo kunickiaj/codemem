@@ -31,6 +31,7 @@ import type {
 	SourceAttachmentRecoveryAction,
 	SourceAttachmentRecoveryResult,
 } from "./coordinator-source-attachment-types.js";
+import type { SpaceAudienceOperations } from "./coordinator-space-audience-commit.js";
 import type { CoordinatorTeamGroupBindingStore } from "./coordinator-team-group-bindings.js";
 import type { CoordinatorTeamMemberRemovalStore } from "./coordinator-team-member-removals.js";
 import type { LegacySourceHistory } from "./legacy-source-history.js";
@@ -591,6 +592,8 @@ export interface CoordinatorStore
 		action: SourceAttachmentRecoveryAction,
 		proof: SourceAttachmentAckProof,
 	): Promise<SourceAttachmentRecoveryResult>;
+	/** Reads and edits who a Space admits, in a group that manages its Spaces here. */
+	readonly spaceAudiences?: SpaceAudienceOperations;
 	previewOrPrepareSourceAttachment?(
 		request: SourceAttachmentApprovalRequest,
 		proof: { deviceId: string; keyId: string },
