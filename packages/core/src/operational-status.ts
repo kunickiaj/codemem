@@ -1,5 +1,6 @@
 import { columnExists, type Database, tableExists } from "./db.js";
 import { countDeviceQuestions, type DeviceQuestionKind } from "./device-questions.js";
+import { missingMemoryAuthorTriggers } from "./memory-author-schema.js";
 import { resolveVisibleScopeIds } from "./scope-visibility.js";
 import { loadRuntimeSigningPublicKey } from "./sync-identity.js";
 import {
@@ -33,6 +34,8 @@ export interface OperationalStatusSnapshot {
 		unapplied?: UnappliedReport;
 		/** Open questions about paired devices that a person has to answer. */
 		device_questions?: Record<DeviceQuestionKind, number>;
+		/** Set when the store lacks a trigger, so what depends on it doesn't count. */
+		database_trigger_missing?: true;
 	};
 	maintenance: {
 		state: OperationalMaintenanceState;
@@ -116,6 +119,7 @@ function collectSync(db: Database): OperationalStatusSnapshot["sync"] {
 	const unapplied = collectUnapplied(db);
 	return {
 		...(unapplied ? { unapplied } : {}),
+		...(missingMemoryAuthorTriggers(db).length > 0 ? { database_trigger_missing: true } : {}),
 		available: daemonTablePresent && peersTablePresent,
 		daemon_error: daemonError,
 		needs_attention: needsAttention,

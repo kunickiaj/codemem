@@ -1,6 +1,10 @@
 import type { Database } from "./db.js";
 import { readLocalIdentityGenerationMarker } from "./local-identity-generation.js";
 import { type PinnedKey, pinnedKey } from "./memory-author-keys.js";
+import {
+	ownDeviceGrantTriggersPresent,
+	ownDeviceGrantTriggersPresentSql,
+} from "./memory-author-schema.js";
 import { activeActor } from "./same-actor-peers.js";
 
 /*
@@ -44,6 +48,8 @@ export interface OwnDeviceConfirmation {
 export function confirmOwnDevice(db: Database, input: OwnDeviceConfirmation): boolean {
 	return db
 		.transaction(() => {
+			// The read would refuse the answer, so it isn't stored.
+			if (!ownDeviceGrantTriggersPresent(db)) return false;
 			const key = pinnedKey(db, input.deviceId);
 			const assignment = ownAssignment(db, input.deviceId, input.localActorId);
 			if (!assignment || key?.fingerprint !== input.shownFingerprint) return false;
@@ -70,8 +76,13 @@ export function unconfirmedOwnDevice(
 	localActorId: string,
 ): boolean {
 	return (
+		// Checked first, because a missing table takes its triggers with it.
+		ownDeviceGrantTriggersPresent(db) &&
 		ownAssignment(db, deviceId, localActorId) !== null &&
-		confirmedOwnDevice(db, deviceId, localActorId) === null
+		confirmedOwnDevice(db, deviceId, localActorId) === null &&
+		// No answer could count, so there is nothing to ask. Checked again: a trigger dropped
+		// during the reads above also makes the confirmation read as absent.
+		ownDeviceGrantTriggersPresent(db)
 	);
 }
 
@@ -81,13 +92,15 @@ export function confirmedOwnDevice(
 	deviceId: string,
 	localActorId: string,
 ): PinnedKey | null {
+	if (!ownDeviceGrantTriggersPresent(db)) return null;
 	const key = pinnedKey(db, deviceId);
 	const assignment = ownAssignment(db, deviceId, localActorId);
 	if (!key || !assignment) return null;
+	// Without its triggers, a confirmation may have outlived what it was given for.
 	const confirmed = db
 		.prepare(`SELECT 1 FROM own_device_grants WHERE device_id = ? AND identity_id = ?
 			AND identity_generation = ? AND assignment_version = ? AND fingerprint = ?
-			AND pairing_instance_id = ?`)
+			AND pairing_instance_id = ? AND ${ownDeviceGrantTriggersPresentSql()}`)
 		.get(
 			deviceId,
 			localActorId,

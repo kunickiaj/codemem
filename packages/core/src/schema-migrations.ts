@@ -14,7 +14,11 @@ import { assertNoPreparedServingGroups } from "./device-storage-format.js";
 import { LEARNING_RESTART_CURSOR } from "./learning-checkpoint-restart.js";
 import { installLearningConfirmationSchema } from "./learning-confirmation-store.js";
 import { installLearningRetrySchema } from "./learning-retry-schema.js";
-import { addMemoryAuthorSchema } from "./memory-author-schema.js";
+import {
+	addMemoryAuthorSchema,
+	assertMemoryAuthorTriggers,
+	replaceEvidenceContentTrigger,
+} from "./memory-author-schema.js";
 import { ensureMemoryCopyProvenanceSchema } from "./memory-copy-provenance.js";
 import { MEMORY_FTS_UPDATE_V8 } from "./memory-fts-update.js";
 import { addPairAcceptanceSchema } from "./pair-acceptance.js";
@@ -1281,6 +1285,11 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 		// Nothing stored earlier counts as a confirmation, an accepted key or evidence.
 		up: (db) => addMemoryAuthorSchema(db),
 	},
+	{
+		id: 45,
+		name: "memory_author_original_request",
+		up: (db) => replaceEvidenceContentTrigger(db),
+	},
 ];
 
 /** The metadata keys under which releases before step 35 noted a move made on this device. */
@@ -1694,6 +1703,8 @@ export function applySchemaMigrations(
 			const needsExclusiveStore = pending.some((migration) => migration.needsExclusiveStore);
 			if (needsExclusiveStore && current.size > 0) assertOnlyStoreConnection(db);
 			for (const migration of pending) runStep(db, migration);
+			// Inside the transaction, so a step that loses one of these triggers isn't kept.
+			assertMemoryAuthorTriggers(db);
 			return pending.map((migration) => migration.id);
 		})
 		.immediate();

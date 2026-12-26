@@ -334,6 +334,18 @@ describe("status sync projection", () => {
 		expect(report.sync.state).toBe("error");
 	});
 
+	it("asks for attention once while the database lacks a trigger, without changing the state", async () => {
+		const snapshot = structuredClone(healthySnapshot);
+		snapshot.sync.database_trigger_missing = true;
+		const { command, stdout } = harness({ snapshot });
+
+		await command.parseAsync(["--json"], { from: "user" });
+
+		const report = JSON.parse(stdout[0] ?? "{}") as OperationalStatusReport;
+		expect(report.sync.state).toBe("healthy");
+		expect(report.attention.map((item) => item.code)).toEqual(["database_trigger_missing"]);
+	});
+
 	it("reports offline peers as a warning with their count", async () => {
 		const snapshot = structuredClone(healthySnapshot);
 		snapshot.sync.peer_errors = 2;

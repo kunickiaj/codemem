@@ -50,7 +50,9 @@ it("starts empty on an existing store, whatever a memory's metadata says", () =>
 	const copyId = memoryCopyId(db, memoryId);
 	const before = db.prepare("SELECT * FROM memory_items").all();
 
-	expect(applySchemaMigrations(db, stepsForOpenStore)).toEqual([37, 38, 39, 40, 41, 42, 43, 44]);
+	expect(applySchemaMigrations(db, stepsForOpenStore)).toEqual([
+		37, 38, 39, 40, 41, 42, 43, 44, 45,
+	]);
 
 	expect(stored()).toEqual([]);
 	expect(db.prepare("SELECT * FROM memory_items").all()).toEqual(before);

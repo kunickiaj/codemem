@@ -307,6 +307,14 @@ function projectSyncReport(
 	attention: StatusAttention[],
 ): OperationalStatusReport["sync"] {
 	const state = projectSync(enabled, snapshot, checkedAt, attention);
+	if (snapshot?.sync.database_trigger_missing) {
+		attention.push({
+			code: "database_trigger_missing",
+			severity: "warning",
+			message:
+				"The database is missing a trigger that codemem added, so some device confirmations and records about received memories don't count",
+		});
+	}
 	const report = snapshot?.sync.unapplied;
 	if (!report) return { state };
 	const { entries: _entries, ...unapplied } = report;

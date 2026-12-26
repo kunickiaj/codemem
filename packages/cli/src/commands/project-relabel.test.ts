@@ -121,7 +121,11 @@ it.each([
 			.all() as Array<{ type: string; name: string }>;
 		for (const { type, name } of dependents) db.exec(`DROP ${type} "${name}"`);
 		db.pragma("foreign_keys = OFF");
-		db.exec(`DELETE FROM schema_compat_state; ${drop}`);
+		// An older store is from before the step that added the triggers, so nothing expects them.
+		db.exec(`DELETE FROM schema_compat_state; DELETE FROM schema_migrations WHERE id >= 44;
+			DROP TABLE memory_author_keys; DROP TABLE own_device_grants;
+			DROP TABLE received_memory_evidence; DROP TABLE refused_memory_text;
+			DROP TABLE authorship_recovery; ${drop}`);
 	} finally {
 		db.close();
 	}

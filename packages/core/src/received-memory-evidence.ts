@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { Database } from "./db.js";
 import type { AuthorEvidence } from "./memory-author-decision.js";
 import { recordFirstAuthorKey } from "./memory-author-keys.js";
-import { certifiedContentSql } from "./memory-author-schema.js";
+import { certifiedContentSql, evidenceTriggersPresentSql } from "./memory-author-schema.js";
 import { memoryCopyId } from "./memory-copy-provenance.js";
 import { storedPlacementId } from "./memory-placement.js";
 
@@ -66,7 +66,8 @@ export function receivedEvidence(db: Database, memoryId: number): ReceivedEviden
 			JOIN memory_copy_identities AS copy ON copy.memory_id = memory.id
 			JOIN received_memory_evidence AS evidence USING (copy_id)
 			LEFT JOIN memory_copy_placements AS placement USING (copy_id)
-			WHERE memory.id = ? AND evidence.placement_id IS placement.placement_id`)
+			WHERE memory.id = ? AND evidence.placement_id IS placement.placement_id
+				AND ${evidenceTriggersPresentSql()}`)
 		.get(memoryId) as (ReceivedEvidence & { content_digest: string; content: string }) | undefined;
 	if (!stored || stored.content_digest !== digest(stored.content)) return null;
 	const { kind, creatorDeviceId, voucherDeviceId } = stored;

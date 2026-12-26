@@ -13,7 +13,17 @@ import {
 import { storedCopyId } from "./memory-copy-provenance.js";
 import { storePlacementId } from "./memory-placement.js";
 import { receivedEvidence, recordReceivedEvidence } from "./received-memory-evidence.js";
+import { applySchemaMigrations } from "./schema-migrations.js";
 import type { MemoryStore } from "./store.js";
+
+const TRIGGER_TABLES: Record<string, string> = {
+	received_memory_evidence_end_replaced: "memory_items",
+	received_memory_evidence_end_new_placement: "memory_copy_placements",
+	received_memory_evidence_end_other_placement: "memory_copy_placements",
+	received_memory_evidence_end_placement: "memory_copy_placements",
+	received_memory_evidence_forget: "memory_copy_identities",
+	received_memory_evidence_end: "memory_items",
+};
 
 let fixture: AuthorFixture;
 let store: MemoryStore;
@@ -69,6 +79,7 @@ it.each([
 	"scope_id = 'another-space'",
 	`metadata_json = '{"actor_display_name":"Someone"}'`,
 	`metadata_json = '{"summary":{"request":"Other"}}'`,
+	`metadata_json = '{"request_original":"Other"}'`,
 	`metadata_json = '{"import_metadata":{"request":"Other"}}'`,
 	`metadata_json = '{"origin_source":"other"}'`,
 	`metadata_json = '{"concepts":["other"]}'`,
@@ -112,8 +123,20 @@ it("ends when the copy gets another placement, or its first or none, for good", 
 	expect(receivedEvidence(store.db, memoryId)).toBeNull();
 });
 
+/** Leaves the trigger in place and stops it from doing anything, so the read's own checks show. */
+function disarm(name: string): void {
+	store.db.exec(`DROP TRIGGER ${name};
+		CREATE TRIGGER ${name} AFTER DELETE ON ${TRIGGER_TABLES[name]} WHEN 0 BEGIN SELECT 1; END`);
+}
+
+it.each(Object.keys(TRIGGER_TABLES))("doesn't count while %s is missing", (name) => {
+	expect(receivedEvidence(store.db, memoryId)).not.toBeNull();
+	store.db.exec(`DROP TRIGGER ${name}`);
+	expect(receivedEvidence(store.db, memoryId)).toBeNull();
+});
+
 it("doesn't count for another placement, even if no trigger ran", () => {
-	store.db.exec("DROP TRIGGER received_memory_evidence_end_new_placement");
+	disarm("received_memory_evidence_end_new_placement");
 	storePlacementId(store.db, memoryId, "a");
 	expect(evidenceRows()).toBe(1);
 	expect(receivedEvidence(store.db, memoryId)).toBeNull();
@@ -141,7 +164,7 @@ it("stays with a write that changes none of what it covers", () => {
 });
 
 it("doesn't count when the stored text differs, even if no trigger ran", () => {
-	store.db.exec("DROP TRIGGER received_memory_evidence_end");
+	disarm("received_memory_evidence_end");
 	store.db.prepare("UPDATE memory_items SET body_text = 'Other' WHERE id = ?").run(memoryId);
 	expect(receivedEvidence(store.db, memoryId)).toBeNull();
 	expect(evidenceRows()).toBe(1);
@@ -181,4 +204,71 @@ it("has tables that can be added again without losing what they hold", () => {
 			.pluck()
 			.get(),
 	).toBe(0);
+});
+
+/** The trigger as step 44 made it, before `request_original` was listed. */
+function asStepFortyFourLeftIt(): string {
+	const current = contentTrigger();
+	store.db.exec("DROP TRIGGER received_memory_evidence_end");
+	store.db.exec(current.replaceAll("'request_original', ", ""));
+	store.db.exec("DELETE FROM schema_migrations WHERE id = 45");
+	return current;
+}
+
+const contentTrigger = () =>
+	store.db
+		.prepare("SELECT sql FROM sqlite_schema WHERE name = 'received_memory_evidence_end'")
+		.pluck()
+		.get() as string;
+
+it("gives a store that ran step 44 the trigger of a new one", () => {
+	const current = asStepFortyFourLeftIt();
+	expect(contentTrigger()).not.toBe(current);
+	expect(applySchemaMigrations(store.db)).toEqual([45]);
+	expect(contentTrigger()).toBe(current);
+	store.db
+		.prepare(`UPDATE memory_items SET metadata_json = '{"request_original":"Other"}' WHERE id = ?`)
+		.run(memoryId);
+	expect(evidenceRows()).toBe(0);
+});
+
+it("doesn't put a lost trigger back with that step", () => {
+	store.db.exec("DROP TRIGGER received_memory_evidence_end");
+	store.db.exec("DELETE FROM schema_migrations WHERE id = 45");
+	expect(() => applySchemaMigrations(store.db)).toThrow("received_memory_evidence_end");
+	expect(contentTrigger()).toBeUndefined();
+});
+
+it("replaces its own trigger beside a temporary one of the same name", () => {
+	const current = asStepFortyFourLeftIt();
+	store.db.exec(`CREATE TEMP TRIGGER received_memory_evidence_end
+		AFTER DELETE ON main.memory_items BEGIN SELECT 1; END`);
+	expect(applySchemaMigrations(store.db)).toEqual([45]);
+	expect(contentTrigger()).toBe(current);
+});
+
+it("doesn't replace a trigger of that name on another table", () => {
+	store.db.exec("DROP TRIGGER received_memory_evidence_end");
+	store.db.exec(`CREATE TRIGGER received_memory_evidence_end
+		AFTER DELETE ON sync_peers BEGIN SELECT 1; END`);
+	store.db.exec("DELETE FROM schema_migrations WHERE id = 45");
+	expect(() => applySchemaMigrations(store.db)).toThrow("received_memory_evidence_end");
+	expect(store.db.prepare("SELECT 1 FROM schema_migrations WHERE id = 45").get()).toBeUndefined();
+});
+
+it("leaves step 44 with the trigger it had", () => {
+	const current = contentTrigger();
+	store.db.exec("DROP TRIGGER received_memory_evidence_end");
+	addMemoryAuthorSchema(store.db);
+	expect(contentTrigger()).not.toContain("request_original");
+	store.db.exec("DELETE FROM schema_migrations WHERE id = 45");
+	applySchemaMigrations(store.db);
+	expect(contentTrigger()).toBe(current);
+});
+
+it("replaces its trigger beside a temporary table named like the watched one", () => {
+	const current = asStepFortyFourLeftIt();
+	store.db.exec("CREATE TEMP TABLE memory_items AS SELECT * FROM main.memory_items WHERE 0");
+	expect(applySchemaMigrations(store.db)).toEqual([45]);
+	expect(contentTrigger()).toBe(current);
 });
