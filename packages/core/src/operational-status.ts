@@ -1,7 +1,11 @@
 import { columnExists, type Database, tableExists } from "./db.js";
 import { resolveVisibleScopeIds } from "./scope-visibility.js";
 import { loadRuntimeSigningPublicKey } from "./sync-identity.js";
-import { readUnappliedChanges, type UnappliedReport } from "./unapplied-changes-status.js";
+import {
+	isIncomplete,
+	readUnappliedChanges,
+	type UnappliedReport,
+} from "./unapplied-changes-status.js";
 import { vectorStoreExists } from "./vector-layout.js";
 import { VECTOR_MODEL_MIGRATION_JOB } from "./vector-migration.js";
 
@@ -157,8 +161,8 @@ function collectUnapplied(db: Database): UnappliedReport | undefined {
 	if (!tableExists(db, "unapplied_changes")) return undefined;
 	try {
 		const report = readUnappliedChanges(db, { visibleScopeIds: () => visibleSpaces(db) });
-		const { devices, earlier, hidden, more } = report;
-		return devices.length || earlier.length || hidden.count || more ? report : undefined;
+		const said = isIncomplete(report) || report.devices.length || report.earlier.length;
+		return said ? report : undefined;
 	} catch {
 		return undefined;
 	}

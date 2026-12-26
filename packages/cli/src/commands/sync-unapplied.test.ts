@@ -218,3 +218,18 @@ it("says so when nothing is recorded", async () => {
 	);
 	expect((await status()).report.sync).not.toHaveProperty("unapplied");
 });
+
+it("keeps reporting unlisted changes in hidden Spaces once the listed ones are seen", async () => {
+	await cli("unapplied", "--dismiss", await listedId());
+	const db = connect(dbPath);
+	db.prepare("INSERT INTO unapplied_change_marks(peer_device_id, since) VALUES ('peer', ?)").run(
+		new Date().toISOString(),
+	);
+	db.close();
+	endAccess();
+
+	const { report, text } = await status();
+
+	expect(text).toContain("More changes were not applied and are not listed.");
+	expect(report.attention.map((item) => item.code)).toContain("sync_unapplied");
+});
