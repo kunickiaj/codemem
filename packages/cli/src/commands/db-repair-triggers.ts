@@ -39,13 +39,22 @@ function runRepair(options: RepairOptions): void {
 	}
 	if (report.upgradeError !== undefined) process.exitCode = 1;
 	if (options.json) {
-		console.log(JSON.stringify({ dryRun, ...report }));
+		console.log(JSON.stringify({ dryRun, ...report, ...upgradeFailure(report) }));
 		return;
 	}
 	p.intro("codemem maintenance database repair-triggers");
 	printReport(report, { dryRun });
 	p.outro(report.path);
 }
+
+/** The error fields a failed run has under `--json`, beside the counts of what was repaired. */
+function upgradeFailure({ upgradeError }: AuthorTriggerRepair) {
+	if (upgradeError === undefined) return {};
+	return { error: "trigger_repair_upgrade_failed", message: upgradeFailedMessage(upgradeError) };
+}
+
+const upgradeFailedMessage = (reason: string) =>
+	`The triggers were repaired, but the upgrade then failed: ${reason}`;
 
 function reportFailure(options: RepairOptions, reason: string): void {
 	const message = `The repair failed and nothing changed: ${reason}`;
@@ -79,6 +88,6 @@ function printReport(report: AuthorTriggerRepair, { dryRun }: { dryRun: boolean 
 		p.log.info("Devices you had confirmed as yours will ask to be confirmed again.");
 	if (dryRun) p.log.info("Nothing was changed.");
 	else if (report.upgradeError !== undefined)
-		p.log.error(`The triggers were repaired, but the upgrade then failed: ${report.upgradeError}`);
+		p.log.error(upgradeFailedMessage(report.upgradeError));
 	else p.log.success("Repaired.");
 }

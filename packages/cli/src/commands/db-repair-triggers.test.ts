@@ -124,6 +124,25 @@ it("says that the upgrade failed after the repair", async () => {
 	expect(process.exitCode).toBe(1);
 });
 
+it("reports a failed upgrade as JSON with an error code, and keeps the counts", async () => {
+	loseTrigger();
+	store.db.exec("DELETE FROM schema_migrations WHERE id >= 45");
+	store.db.exec(`CREATE TRIGGER block_step BEFORE INSERT ON schema_migrations
+		BEGIN SELECT RAISE(ABORT, 'blocked'); END`);
+	const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+	await run("--json");
+
+	expect(JSON.parse(log.mock.calls[0]?.[0] as string)).toMatchObject({
+		error: "trigger_repair_upgrade_failed",
+		message: expect.stringMatching(
+			/^The triggers were repaired, but the upgrade then failed: .*blocked$/,
+		),
+		confirmations: { before: 1, after: 0 },
+	});
+	expect(process.exitCode).toBe(1);
+});
+
 it("reports the same as JSON", async () => {
 	loseTrigger();
 	const log = vi.spyOn(console, "log").mockImplementation(() => {});
