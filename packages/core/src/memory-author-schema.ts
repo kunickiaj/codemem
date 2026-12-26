@@ -213,7 +213,8 @@ const contentTrigger = (create: string, metadataKeys: string[]) => `
 /** The keys step 44's trigger compares. Step 45 adds the one it left out. */
 const STEP_44_METADATA = CERTIFIED_METADATA.filter((key) => key !== "request_original");
 
-const EVIDENCE_TRIGGERS = `
+/** The evidence triggers but the one that compares a copy's content. */
+const EVIDENCE_COPY_TRIGGERS = `
 	CREATE TRIGGER IF NOT EXISTS received_memory_evidence_end_replaced
 	AFTER INSERT ON memory_items
 	WHEN EXISTS (SELECT 1 FROM memory_copy_identities WHERE memory_id = NEW.id)
@@ -235,6 +236,9 @@ const EVIDENCE_TRIGGERS = `
 	CREATE TRIGGER IF NOT EXISTS received_memory_evidence_forget
 	AFTER DELETE ON memory_copy_identities
 	BEGIN DELETE FROM received_memory_evidence WHERE copy_id = OLD.copy_id; END;
+`;
+
+const EVIDENCE_TRIGGERS = `${EVIDENCE_COPY_TRIGGERS}
 ${contentTrigger("CREATE TRIGGER IF NOT EXISTS ", STEP_44_METADATA)}`;
 
 /** Each trigger in this SQL, after the table it watches. */
@@ -276,6 +280,76 @@ function triggersPresentSql(sql: string): string {
 		AND tbl_name || '.' || name IN (${triggers.map((trigger) => `'${trigger}'`).join(", ")})) = ${triggers.length}`;
 }
 
+/** Each kind of record with its table and the triggers that end it, as they are defined now. */
+export const AUTHOR_RECORD_FAMILIES = [
+	{ name: "confirmations", table: "own_device_grants", sql: GRANT_TRIGGERS },
+	{
+		name: "evidence",
+		table: "received_memory_evidence",
+		sql: `${EVIDENCE_COPY_TRIGGERS}
+${contentTrigger("CREATE TRIGGER IF NOT EXISTS ", CERTIFIED_METADATA)}`,
+	},
+] as const;
+
+export type AuthorRecordFamily = (typeof AUTHOR_RECORD_FAMILIES)[number];
+
+/** The tables the triggers are on. */
+export const AUTHOR_WATCHED_TABLES = [
+	...new Set(triggersIn(`${GRANT_TRIGGERS}${EVIDENCE_TRIGGERS}`).map((name) => name.split(".")[0])),
+] as string[];
+
+/** Creates the tables of the step that are gone, empty. */
+export function createMissingAuthorTables(db: Database): void {
+	db.exec(TABLES);
+}
+
+/** Ends every record of a family and puts all its triggers back. */
+export function rebuildAuthorRecordFamily(db: Database, { table, sql }: AuthorRecordFamily): void {
+	if (!db.inTransaction) throw new Error("memory_author_transaction_required");
+	db.prepare(`DELETE FROM main.${table}`).run();
+	// A record that stayed would count again once the triggers are back.
+	if (db.prepare(`SELECT 1 FROM main.${table} LIMIT 1`).get())
+		throw new Error(`memory_author_repair_rows_left: ${table}`);
+	for (const trigger of triggersIn(sql))
+		db.exec(`DROP TRIGGER IF EXISTS main.${trigger.split(".")[1]}`);
+	// Plain, so that it fails over a trigger of the same name, and in `main`, so that no temporary
+	// table of the same name takes it.
+	db.exec(sql.replaceAll("CREATE TRIGGER IF NOT EXISTS ", "CREATE TRIGGER main."));
+}
+
+/**
+ * The path as one argument of a command line, read the same by POSIX shells and fish: a quote or a
+ * backslash goes outside the quotes, escaped. Windows paths can't hold a double quote.
+ */
+function quotedPath(path: string): string {
+	if (process.platform === "win32") return `"${path}"`;
+	return `'${path.replaceAll(/['\\]/g, "'\\$&'")}'`;
+}
+
+export function authorRepairCommand(storePath: string): string {
+	return `codemem maintenance database repair-triggers --db-path ${quotedPath(storePath)}`;
+}
+
+/** The way on from a store that can't be repaired: its memories, in a new database. */
+export function exportToNewStoreAdvice(storePath: string): string {
+	return `Export your memories with \`codemem memory export --all-projects <file> --db-path ${quotedPath(storePath)}\`, import them with \`codemem memory import <file> --db-path <new database file>\`, then point codemem at the new file with CODEMEM_DB.`;
+}
+
+/** What a person can do about a store that lost one of these triggers or tables. */
+export function authorRepairAdvice(missing: readonly string[], storePath: string): string {
+	if (missing.includes("memory_author_keys"))
+		return `The record of accepted device keys is gone, which can't be repaired without forgetting those keys. ${exportToNewStoreAdvice(storePath)}`;
+	return `Run \`${authorRepairCommand(storePath)}\`, then start codemem again. It removes the device confirmations or received-memory records that stopped counting when the trigger was lost. Memories and pairings are kept.`;
+}
+
+/** What status and doctor say about a store that lost one of these triggers or tables. */
+export function authorTriggerWarning(missing: readonly string[], storePath: string): string {
+	const advice = authorRepairAdvice(missing, storePath);
+	// Losing the accepted keys ends nothing by itself, so it gets no word about what stopped counting.
+	if (missing.includes("memory_author_keys")) return advice;
+	return `The database is missing something codemem added, so some device confirmations and records about received memories don't count. ${advice}`;
+}
+
 /** Whether the store recorded the step that added these tables and triggers. */
 function ranAuthorStep(db: Database): boolean {
 	if (!tableExists(db, "schema_migrations")) return false;
@@ -297,10 +371,13 @@ export function missingMemoryAuthorTriggers(db: Database): string[] {
 }
 
 /** For the end of a run that changed the schema, so that a change that drops one is noticed. */
-export function assertMemoryAuthorTriggers(db: Database): void {
+export function assertMemoryAuthorTriggers(db: Database, { removedByUpgrade = false } = {}): void {
 	const missing = missingMemoryAuthorTriggers(db);
 	if (missing.length === 0) return;
-	throw new Error(`memory_author_triggers_missing: ${missing.join(", ")}`);
+	const next = removedByUpgrade
+		? "This upgrade removed them, so it was undone. Keep using your previous codemem version and report this."
+		: authorRepairAdvice(missing, db.name);
+	throw new Error(`memory_author_triggers_missing: ${missing.join(", ")}. ${next}`);
 }
 
 /**

@@ -83,7 +83,9 @@ it("reports a table of the step that is gone", () => {
 it("fails the open whose repair comes before the others, when a trigger is missing", () => {
 	store.db.exec("DROP TRIGGER own_device_grants_end_unpaired");
 	store.db.exec("ALTER TABLE raw_event_flush_batches DROP COLUMN claim_generation");
-	expect(reopen).toThrow("memory_author_triggers_missing: sync_peers.");
+	expect(reopen).toThrow(
+		/memory_author_triggers_missing: sync_peers\..*maintenance database repair-triggers/,
+	);
 	expect(reopen).not.toThrow();
 });
 

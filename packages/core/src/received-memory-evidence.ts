@@ -94,10 +94,11 @@ function recordCopyEvidence(db: Database, memoryId: number, evidence: AuthorEvid
 			FROM memory_items AS memory WHERE id = ?`)
 		.get(memoryId) as { content: string; rev: number; updated_at: string } | undefined;
 	if (!row) throw new Error("memory_author_copy_missing");
+	// One statement with the check, so nothing is written that no trigger would end.
 	db.prepare(`INSERT OR REPLACE INTO received_memory_evidence(copy_id, kind, creator_device_id,
 		creator_fingerprint, voucher_device_id, voucher_fingerprint, pairing_instance_id,
 		placement_id, rev, updated_at, content_digest, recorded_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${evidenceTriggersPresentSql()}`).run(
 		memoryCopyId(db, memoryId),
 		evidence.kind,
 		evidence.creatorDeviceId,

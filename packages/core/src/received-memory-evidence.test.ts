@@ -272,3 +272,12 @@ it("replaces its trigger beside a temporary table named like the watched one", (
 	expect(applySchemaMigrations(store.db)).toEqual([45]);
 	expect(contentTrigger()).toBe(current);
 });
+
+it.each(Object.keys(TRIGGER_TABLES))("is not written while %s is missing", (name) => {
+	store.db.exec("DELETE FROM received_memory_evidence");
+	store.db.exec(`DROP TRIGGER ${name}`);
+
+	expect(() => record(memoryId)).not.toThrow();
+
+	expect(evidenceRows()).toBe(0);
+});
