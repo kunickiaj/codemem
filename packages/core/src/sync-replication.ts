@@ -37,6 +37,7 @@ import {
 } from "./legacy-source-receipt.js";
 import { claimLocalOrigin, keepImportMarker } from "./local-origin-claim.js";
 import {
+	type ArrivingBatch,
 	type ArrivingEffect,
 	type CheckedBatch,
 	checkArrivingChanges,
@@ -4754,6 +4755,10 @@ export interface ApplyReplicationOpsOptions extends LocalCreationContext {
 	unappliedStream?: string | null;
 	/** The pairing the exchange started under. It's kept with such a change. */
 	admittedPairing?: string | null;
+	/** The key the peer used, for a caller that names none in `inboundScopeValidation`. */
+	admittedFingerprint?: string;
+	/** How many changes `takeOutRefusedChanges` took out before. */
+	refusedEarlier?: number;
 	/** A permitted snapshot must refuse a locally routed move before recording the op. */
 	requiredInboundWriteScope?: string;
 	keysDir?: string;
@@ -7060,7 +7065,7 @@ function applyReplicationOpsWithActivity(
 				...checked.options,
 				activityPeerDeviceId: peer,
 			});
-			const refused = checked.options.authorCheck?.refused;
+			const refused = (options.refusedEarlier ?? 0) + (checked.options.authorCheck?.refused ?? 0);
 			if (refused) result.refused = refused;
 			let errorCode: "scope_rejected" | "apply_failed" | undefined;
 			if (result.rejected > 0) errorCode = "scope_rejected";
@@ -7108,16 +7113,45 @@ function withAuthorCheck(
 	const batch = { ops, originalOps: window?.originalOps };
 	const authorCheck = checkArrivingChanges(db, batch, {
 		localDeviceId,
-		sender: {
-			deviceId: inboundSender(options),
-			fingerprint: options.inboundScopeValidation?.pinnedFingerprint,
-			pairingInstanceId: options.admittedPairing,
-		},
+		sender: arrivingSender(options),
 		rules: authorCheckRules(db, localDeviceId, options),
 	});
 	if (!authorCheck) return { ops, options: { ...options, senderChanged: true } };
 	const legacySourceInbound = window && { ...window, originalOps: authorCheck.originalOps };
 	return { ops: authorCheck.ops, options: { ...options, legacySourceInbound, authorCheck } };
+}
+
+const arrivingSender = (options: ApplyReplicationOpsOptions) => ({
+	deviceId: inboundSender(options),
+	fingerprint: options.inboundScopeValidation?.pinnedFingerprint ?? options.admittedFingerprint,
+	pairingInstanceId: options.admittedPairing,
+});
+
+/**
+ * The same check for a caller that looks at the changes itself before it applies them. Call it
+ * in the transaction that also applies what is left, with the options for the apply, and hand
+ * the number of refused changes on. The apply decides again about what is left.
+ *
+ * When the sender changed, everything is left, and the apply rejects it. `skips` names the
+ * changes that the caller itself would skip.
+ */
+export function takeOutRefusedChanges<Batch extends ArrivingBatch>(
+	db: Database,
+	batch: Batch,
+	localDeviceId: string,
+	options: ApplyReplicationOpsOptions,
+	skips: (op: ReplicationOp) => boolean = () => false,
+): Batch & { refusedEarlier: number } {
+	if (!MEMORY_AUTHOR_CHECK_ENABLED) return { ...batch, refusedEarlier: 0 };
+	const rules = authorCheckRules(db, localDeviceId, options);
+	const checked = checkArrivingChanges(db, batch, {
+		localDeviceId,
+		sender: arrivingSender(options),
+		rules: { ...rules, skips: (op) => skips(op) || rules.skips(op) },
+	});
+	if (!checked) return { ...batch, refusedEarlier: 0 };
+	const { ops, originalOps, refused } = checked;
+	return { ...batch, ops, originalOps, refusedEarlier: refused };
 }
 
 function authorCheckRules(

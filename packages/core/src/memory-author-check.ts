@@ -38,7 +38,7 @@ export interface SyncRules {
 
 export interface ArrivingBatch {
 	ops: ReplicationOp[];
-	/** Changes that are checked with the batch, though not all of them are applied. */
+	/** Changes that are checked with the batch. One that isn't in `ops` is never applied. */
 	originalOps?: readonly ReplicationOp[];
 }
 
@@ -93,13 +93,14 @@ export function checkArrivingChanges(
 	const removals = new Map<ReplicationOp, RefusalReason>();
 	const takenOut = new Set<ReplicationOp>();
 	let refused = 0;
+	const toApply = new Set(ops);
 	const refuse = (refusals: Refusal<ReplicationOp>[], options?: { expire: boolean }) => {
 		recordRefusedChanges(db, peerDeviceId, refusals, options);
 		for (const { change, reason } of refusals) rules.list(change, reason);
 		refused += refusals.length;
 	};
 	const refusals: Refusal<ReplicationOp>[] = [];
-	for (const op of new Set([...ops, ...(originalOps ?? [])])) {
+	for (const op of new Set([...toApply, ...(originalOps ?? [])])) {
 		const verdict = decide(op, decideAuthor, rules);
 		if (verdict.action === "pass") continue;
 		if (verdict.action === "removal") {
@@ -107,7 +108,8 @@ export function checkArrivingChanges(
 			continue;
 		}
 		takenOut.add(op);
-		if (verdict.action === "refuse") refusals.push({ change: op, reason: verdict.reason });
+		if (verdict.action === "refuse" && toApply.has(op))
+			refusals.push({ change: op, reason: verdict.reason });
 	}
 	refuse(refusals);
 	const stays = (op: ReplicationOp) => !takenOut.has(op);

@@ -626,8 +626,9 @@ describe("where the check is made", () => {
 		});
 		expect(receive(db, MIA, [next], window([refused, next]))).toMatchObject({
 			applied: 1,
-			refused: 1,
 		});
+		// It wouldn't have been applied anyway.
+		expect(refusals(db)).toEqual([]);
 		// A change with evidence stays in that window, also when it isn't among those to apply.
 		const own = change(MIA, idFrom(MIA, 8), { payload: text(MIA) });
 		expect(() => receive(db, MIA, [next], window([own, next]))).toThrow();
