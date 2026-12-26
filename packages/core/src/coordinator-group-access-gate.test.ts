@@ -90,7 +90,7 @@ describe("SQLite group access", () => {
 		fixtureOn("SQLite")(async (f) => {
 			const req = await checkLegacyMembershipReplay(f, "temporary");
 			await closeGroup(f.exec, "temporary-group", "frozen");
-			await f.exec("CREATE TEMP TABLE coordinator_group_access (group_id TEXT, state TEXT)");
+			f.db.exec("CREATE TEMP TABLE coordinator_group_access (group_id TEXT, state TEXT)");
 
 			await checkGrantsRefusedAndRevokesWork(f, req, "scope_membership_authority_unavailable");
 		}));
