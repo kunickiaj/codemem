@@ -2,6 +2,7 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { stepsForOpenStore } from "./exclusive-store-upgrade-test-fixtures.js";
+import { rewindMemoryAuthor } from "./learning-capture-fixtures.js";
 import { memoryCopyId } from "./memory-copy-provenance.js";
 import {
 	allAreCreator,
@@ -26,7 +27,8 @@ const store = (importKey: string, scopeId = SPACE) =>
 	insertTestMemoryForOp(db, { entity_id: importKey, scope_id: scopeId });
 const stored = () => db.prepare("SELECT * FROM memory_copy_placements").all();
 
-const beforeStep37 = `DROP TRIGGER memory_copy_placements_end;
+const beforeStep37 = `${rewindMemoryAuthor}
+	DROP TRIGGER memory_copy_placements_end;
 	DROP TRIGGER memory_copy_placements_forget; DROP TABLE memory_copy_placements;
 	DROP TABLE space_read_denials; DELETE FROM schema_migrations WHERE id >= 37;`;
 
@@ -48,7 +50,7 @@ it("starts empty on an existing store, whatever a memory's metadata says", () =>
 	const copyId = memoryCopyId(db, memoryId);
 	const before = db.prepare("SELECT * FROM memory_items").all();
 
-	expect(applySchemaMigrations(db, stepsForOpenStore)).toEqual([37, 38, 39, 40, 41, 42, 43]);
+	expect(applySchemaMigrations(db, stepsForOpenStore)).toEqual([37, 38, 39, 40, 41, 42, 43, 44]);
 
 	expect(stored()).toEqual([]);
 	expect(db.prepare("SELECT * FROM memory_items").all()).toEqual(before);

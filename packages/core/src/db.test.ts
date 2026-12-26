@@ -1741,6 +1741,7 @@ describe("ensureAdditiveSchemaCompatibility schema-compat gate", () => {
 				database.exec(`
 				DROP TRIGGER IF EXISTS trg_identity_devices_assignment_version;
 				DROP TRIGGER IF EXISTS trg_identity_devices_purge_decisions;
+				DROP TRIGGER IF EXISTS own_device_grants_end_assignment;
 				ALTER TABLE identity_devices DROP COLUMN assignment_version;
 			`),
 			error:

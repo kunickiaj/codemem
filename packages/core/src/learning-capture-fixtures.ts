@@ -1,5 +1,30 @@
-/** Removes what schema steps 35 to 42 add. The caller drops the steps from the ledger. */
+/** Removes what the step for checking who wrote a memory adds. */
+export const rewindMemoryAuthor = `
+	DROP TRIGGER received_memory_evidence_end;
+	DROP TRIGGER received_memory_evidence_end_replaced;
+	DROP TRIGGER received_memory_evidence_end_new_placement;
+	DROP TRIGGER received_memory_evidence_end_other_placement;
+	DROP TRIGGER received_memory_evidence_end_placement;
+	DROP TRIGGER own_device_grants_end_new_pairing;
+	DROP TRIGGER own_device_grants_end_new_assignment;
+	DROP TRIGGER received_memory_evidence_forget;
+	DROP TRIGGER own_device_grants_end_unassigned;
+	DROP TRIGGER own_device_grants_end_assignment;
+	DROP TRIGGER own_device_grants_end_unpaired;
+	DROP TRIGGER own_device_grants_end_pairing;
+	DROP TABLE memory_author_keys;
+	DROP TABLE own_device_grants;
+	DROP TABLE received_memory_evidence;
+	DROP TABLE refused_memory_text;
+	DROP TABLE authorship_recovery;
+`;
+
+/**
+ * Removes what schema steps 35 to 44 add, except for step 43, which can run again over its own
+ * tables. The caller drops the steps from the ledger.
+ */
 export const rewindCopyWrites = `
+	${rewindMemoryAuthor}
 	DROP TABLE space_read_denials;
 	DROP TRIGGER memory_copy_placements_end;
 	DROP TRIGGER memory_copy_placements_forget;

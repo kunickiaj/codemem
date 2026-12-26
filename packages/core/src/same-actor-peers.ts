@@ -48,8 +48,9 @@ type BindingSets = {
 	locallyBoundDeviceIds: Set<string>;
 };
 
-function activeActor(db: Database, actorId: string, bindingCount: number): boolean {
-	if (bindingCount === 0 || !tableExists(db, "actors")) return false;
+/** Whether the Identity exists here, is active and wasn't merged into another one. */
+export function activeActor(db: Database, actorId: string): boolean {
+	if (!tableExists(db, "actors")) return false;
 	if (
 		!["actor_id", "status", "merged_into_actor_id"].every((column) =>
 			columnExists(db, "actors", column),
@@ -84,7 +85,7 @@ function resolveBindings(db: Database, actorId: string): BindingSets | null {
 		status: string;
 		provenance: string;
 	}>;
-	const localActorIsActive = activeActor(db, actorId, bindings.length);
+	const localActorIsActive = bindings.length > 0 && activeActor(db, actorId);
 	for (const binding of bindings) {
 		const deviceId = String(binding.device_id ?? "").trim();
 		// A binding that device removal ended counts as no binding at all.

@@ -14,6 +14,7 @@ import { assertNoPreparedServingGroups } from "./device-storage-format.js";
 import { LEARNING_RESTART_CURSOR } from "./learning-checkpoint-restart.js";
 import { installLearningConfirmationSchema } from "./learning-confirmation-store.js";
 import { installLearningRetrySchema } from "./learning-retry-schema.js";
+import { addMemoryAuthorSchema } from "./memory-author-schema.js";
 import { ensureMemoryCopyProvenanceSchema } from "./memory-copy-provenance.js";
 import { MEMORY_FTS_UPDATE_V8 } from "./memory-fts-update.js";
 import { addPairAcceptanceSchema } from "./pair-acceptance.js";
@@ -1273,6 +1274,12 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 		id: 43,
 		name: "unapplied_changes",
 		up: (db) => addUnappliedChangesSchema(db),
+	},
+	{
+		id: 44,
+		name: "memory_author_check",
+		// Nothing stored earlier counts as a confirmation, an accepted key or evidence.
+		up: (db) => addMemoryAuthorSchema(db),
 	},
 ];
 

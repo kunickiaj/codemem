@@ -1,0 +1,235 @@
+import type { Database } from "./db.js";
+
+/*
+ * The tables that say who wrote a received memory. Nothing uses them yet.
+ *
+ * Triggers end a confirmation or a piece of evidence as soon as what it was given for changes.
+ * They live in the store, so they also hold while an earlier codemem writes to it, and changing a
+ * value back doesn't restore anything.
+ */
+
+/** Where a memory's metadata repeats text that readers fall back to. */
+const METADATA_TEXT = [
+	"subtitle",
+	"narrative",
+	"facts",
+	"concepts",
+	"files_read",
+	"files_modified",
+	"request",
+	"outcome",
+	"plan",
+	"completed",
+	"learned",
+	"investigated",
+	"next",
+	"next_steps",
+	"notes",
+	"summary",
+	// An imported memory keeps its earlier metadata here, and readers fall back to all of it.
+	"import_metadata",
+];
+
+/** The same, with the names and visibility that readers fall back to. */
+const CERTIFIED_METADATA = [
+	...METADATA_TEXT,
+	"actor_id",
+	"actor_display_name",
+	"origin_device_id",
+	"origin_source",
+	"visibility",
+	"workspace_id",
+	"workspace_kind",
+	"trust_state",
+];
+
+const CERTIFIED_COLUMNS = [
+	"import_key",
+	"scope_id",
+	"title",
+	"subtitle",
+	"body_text",
+	"narrative",
+	"tags_text",
+	"facts",
+	"concepts",
+	"files_read",
+	"files_modified",
+	"actor_id",
+	"actor_display_name",
+	"origin_device_id",
+	"origin_source",
+	"visibility",
+	"workspace_id",
+	"workspace_kind",
+	"trust_state",
+];
+
+const metadataFields = (row: string, keys: readonly string[]) =>
+	`json_each(CASE WHEN json_valid(${row}.metadata_json) THEN ${row}.metadata_json END)
+		WHERE key IN (${keys.map((key) => `'${key}'`).join(", ")})`;
+
+/**
+ * SQL for everything that evidence covers in the `memory_items` row under this alias: its place,
+ * text, attribution and visibility. It leaves out versions, activity and local bookkeeping. A
+ * metadata key that occurs twice counts twice, because readers differ in which one they take.
+ */
+export function certifiedContentSql(row: string): string {
+	const metadata = `(SELECT json_group_array(json_array(key, type, value)) FROM (
+		SELECT key, type, value FROM ${metadataFields(row, CERTIFIED_METADATA)} ORDER BY key, id))`;
+	const columns = CERTIFIED_COLUMNS.map((column) => `${row}.${column}`);
+	return `json_array(${[...columns, metadata].join(", ")})`;
+}
+
+/** Every character that JavaScript's `trim` removes in ASCII. SQLite's own removes only spaces. */
+const SPACES = "char(9, 10, 11, 12, 13, 32)";
+
+/**
+ * SQL for whether the `memory_items` row under this alias is a blank placeholder: an inactive copy
+ * without any text, which keeps a deletion's version and proves nothing about who wrote a memory.
+ * The kind as its only tag doesn't count, because sync adds that by itself.
+ */
+export function blankPlaceholderSql(row: string): string {
+	const text = ["title", "subtitle", "body_text", "narrative"];
+	const lists = ["facts", "concepts", "files_read", "files_modified"];
+	const trimmed = (sql: string) => `trim(COALESCE(${sql}, ''), ${SPACES})`;
+	return `(COALESCE(${row}.active, 1) = 0
+		AND ${text.map((column) => `${trimmed(`${row}.${column}`)} = ''`).join(" AND ")}
+		AND ${lists.map((column) => `${trimmed(`${row}.${column}`)} IN ('', '[]', 'null')`).join(" AND ")}
+		AND ${trimmed(`${row}.tags_text`)} IN ('', ${row}.kind)
+		AND NOT EXISTS (SELECT 1 FROM ${metadataFields(row, METADATA_TEXT)}
+			AND NOT (type = 'null' OR (type = 'text' AND ${trimmed("value")} = '')
+				OR (type IN ('array', 'object') AND value IN ('[]', '{}')))))`;
+}
+
+const TABLES = `
+	CREATE TABLE IF NOT EXISTS memory_author_keys (
+		device_id TEXT PRIMARY KEY NOT NULL,
+		public_key TEXT NOT NULL,
+		fingerprint TEXT NOT NULL,
+		-- paired: a person paired this key here. coordinator: only a coordinator supplied it.
+		-- approved: a person approved the change to this key here.
+		source TEXT NOT NULL CHECK (source IN ('paired', 'coordinator', 'approved')),
+		accepted_at TEXT NOT NULL
+	) STRICT;
+	CREATE TABLE IF NOT EXISTS own_device_grants (
+		device_id TEXT PRIMARY KEY NOT NULL,
+		identity_id TEXT NOT NULL,
+		-- How often this device had switched its own Identity. A later switch ends the grant.
+		identity_generation INTEGER NOT NULL,
+		assignment_version INTEGER NOT NULL,
+		fingerprint TEXT NOT NULL,
+		pairing_instance_id TEXT NOT NULL,
+		confirmed_at TEXT NOT NULL
+	) STRICT;
+	CREATE TABLE IF NOT EXISTS received_memory_evidence (
+		copy_id TEXT PRIMARY KEY NOT NULL,
+		kind TEXT NOT NULL CHECK (kind IN ('creator', 'own_device', 'provisional')),
+		-- Empty for provisional evidence, which proves no creator.
+		creator_device_id TEXT,
+		creator_fingerprint TEXT,
+		voucher_device_id TEXT NOT NULL,
+		voucher_fingerprint TEXT NOT NULL,
+		pairing_instance_id TEXT NOT NULL,
+		-- The copy's stay in its Space, as memory_copy_placements names it. Empty without one.
+		placement_id TEXT,
+		rev INTEGER NOT NULL,
+		updated_at TEXT NOT NULL,
+		content_digest TEXT NOT NULL,
+		recorded_at TEXT NOT NULL,
+		CHECK ((kind = 'provisional') = (creator_device_id IS NULL))
+	) STRICT;
+	CREATE TABLE IF NOT EXISTS refused_memory_text (
+		peer_device_id TEXT NOT NULL,
+		scope_id TEXT NOT NULL,
+		-- Empty in the one row per peer and Space that counts all refusals.
+		entity_id TEXT NOT NULL,
+		clock_rev INTEGER NOT NULL,
+		clock_updated_at TEXT NOT NULL,
+		clock_device_id TEXT NOT NULL,
+		reason TEXT NOT NULL,
+		refusals INTEGER NOT NULL DEFAULT 1,
+		refused_at TEXT NOT NULL,
+		PRIMARY KEY (peer_device_id, scope_id, entity_id, clock_rev, clock_updated_at, clock_device_id)
+	) STRICT, WITHOUT ROWID;
+	CREATE TABLE IF NOT EXISTS authorship_recovery (
+		peer_device_id TEXT NOT NULL,
+		pairing_instance_id TEXT NOT NULL,
+		-- Empty until the request is split into the Spaces shared with the peer.
+		scope_id TEXT NOT NULL,
+		cause TEXT NOT NULL CHECK (cause IN ('device_confirmed', 'key_approved')),
+		next_page TEXT,
+		requested_at TEXT NOT NULL,
+		finished_at TEXT,
+		PRIMARY KEY (peer_device_id, pairing_instance_id, scope_id)
+	) STRICT, WITHOUT ROWID;
+`;
+
+/*
+ * Replacing a row deletes the old one without running its delete triggers. So a new row also ends
+ * what was given for an earlier row of the same device, or of the same memory number.
+ */
+
+const GRANT_TRIGGERS = `
+	CREATE TRIGGER IF NOT EXISTS own_device_grants_end_new_pairing AFTER INSERT ON sync_peers
+	BEGIN DELETE FROM own_device_grants WHERE device_id = NEW.peer_device_id; END;
+	CREATE TRIGGER IF NOT EXISTS own_device_grants_end_new_assignment
+	AFTER INSERT ON identity_devices
+	BEGIN DELETE FROM own_device_grants WHERE device_id = NEW.device_id; END;
+	CREATE TRIGGER IF NOT EXISTS own_device_grants_end_pairing
+	AFTER UPDATE OF pinned_fingerprint, public_key, pairing_instance_id ON sync_peers
+	WHEN OLD.pinned_fingerprint IS NOT NEW.pinned_fingerprint
+		OR OLD.public_key IS NOT NEW.public_key
+		OR OLD.pairing_instance_id IS NOT NEW.pairing_instance_id
+	BEGIN DELETE FROM own_device_grants WHERE device_id = NEW.peer_device_id; END;
+	CREATE TRIGGER IF NOT EXISTS own_device_grants_end_unpaired AFTER DELETE ON sync_peers
+	BEGIN DELETE FROM own_device_grants WHERE device_id = OLD.peer_device_id; END;
+	CREATE TRIGGER IF NOT EXISTS own_device_grants_end_assignment
+	AFTER UPDATE OF identity_id, status, assignment_version ON identity_devices
+	WHEN OLD.identity_id IS NOT NEW.identity_id
+		OR OLD.status IS NOT NEW.status
+		OR OLD.assignment_version IS NOT NEW.assignment_version
+	BEGIN DELETE FROM own_device_grants WHERE device_id = NEW.device_id; END;
+	CREATE TRIGGER IF NOT EXISTS own_device_grants_end_unassigned AFTER DELETE ON identity_devices
+	BEGIN DELETE FROM own_device_grants WHERE device_id = OLD.device_id; END;
+`;
+
+const EVIDENCE_TRIGGERS = `
+	CREATE TRIGGER IF NOT EXISTS received_memory_evidence_end_replaced
+	AFTER INSERT ON memory_items
+	WHEN EXISTS (SELECT 1 FROM memory_copy_identities WHERE memory_id = NEW.id)
+	BEGIN
+		DELETE FROM received_memory_evidence WHERE copy_id =
+			(SELECT copy_id FROM memory_copy_identities WHERE memory_id = NEW.id);
+	END;
+	CREATE TRIGGER IF NOT EXISTS received_memory_evidence_end_new_placement
+	AFTER INSERT ON memory_copy_placements
+	BEGIN DELETE FROM received_memory_evidence
+		WHERE copy_id = NEW.copy_id AND placement_id IS NOT NEW.placement_id; END;
+	CREATE TRIGGER IF NOT EXISTS received_memory_evidence_end_other_placement
+	AFTER UPDATE OF copy_id, placement_id ON memory_copy_placements
+	WHEN OLD.copy_id IS NOT NEW.copy_id OR OLD.placement_id IS NOT NEW.placement_id
+	BEGIN DELETE FROM received_memory_evidence WHERE copy_id IN (OLD.copy_id, NEW.copy_id); END;
+	CREATE TRIGGER IF NOT EXISTS received_memory_evidence_end_placement
+	AFTER DELETE ON memory_copy_placements
+	BEGIN DELETE FROM received_memory_evidence WHERE copy_id = OLD.copy_id; END;
+	CREATE TRIGGER IF NOT EXISTS received_memory_evidence_forget
+	AFTER DELETE ON memory_copy_identities
+	BEGIN DELETE FROM received_memory_evidence WHERE copy_id = OLD.copy_id; END;
+	CREATE TRIGGER IF NOT EXISTS received_memory_evidence_end
+	AFTER UPDATE OF ${[...CERTIFIED_COLUMNS, "metadata_json"].join(", ")} ON memory_items
+	WHEN EXISTS (SELECT 1 FROM memory_copy_identities AS copy
+			JOIN received_memory_evidence USING (copy_id) WHERE copy.memory_id = NEW.id)
+		AND ${certifiedContentSql("OLD")} IS NOT ${certifiedContentSql("NEW")}
+	BEGIN
+		DELETE FROM received_memory_evidence WHERE copy_id =
+			(SELECT copy_id FROM memory_copy_identities WHERE memory_id = NEW.id);
+	END;
+`;
+
+/** Adds the tables and triggers, all empty. Running it again changes nothing. */
+export function addMemoryAuthorSchema(db: Database): void {
+	db.exec(TABLES);
+	db.exec(GRANT_TRIGGERS);
+	db.exec(EVIDENCE_TRIGGERS);
+}
