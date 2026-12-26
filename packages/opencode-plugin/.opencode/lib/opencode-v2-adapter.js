@@ -675,7 +675,8 @@ const CAPTURE_EVENT_TYPES = new Set([
   "session.execution.succeeded", "session.execution.interrupted",
 ]);
 
-const canCaptureSession = async (context, state, options, { sessionID, location }) => {
+/** Whether this checkout's plugin is responsible for the session: owned, foreign or unavailable. */
+const checkSessionOwnership = async (context, state, options, { sessionID, location }) => {
   const ownership = await readV2SessionOwnership(context, sessionID, {
     location,
     signal: state.abortController.signal,
@@ -687,8 +688,11 @@ const canCaptureSession = async (context, state, options, { sessionID, location 
       V2_ADAPTER_DIAGNOSTICS.sessionOwnershipUnavailable,
       options.waitForDiagnosticTask, options.eventTaskTimeoutMs);
   }
-  return state.active && ownership === "owned";
+  return ownership;
 };
+
+const canCaptureSession = async (context, state, options, session) =>
+  await checkSessionOwnership(context, state, options, session) === "owned" && state.active;
 
 const captureOwnedEvent = async (context, state, options, event) => {
   if (!CAPTURE_EVENT_TYPES.has(event?.type)) return;
@@ -984,7 +988,10 @@ function removePreviousCorrection(input) {
   for (const message of input.messages ?? []) remove(message?.content);
 }
 
-async function correctViewerContext(input, surface, state, attemptId) {
+/** How old the Viewer's last look at a corrected text may be when the request goes out. */
+const MAX_CORRECTION_AGE_MS = 250;
+
+async function correctViewerContext(input, surface, state, { attemptId, turn }) {
   const { sessionID } = input;
   const user = input.messages.findLast((message) => message?.role === "user");
   const part = currentRecallPart(input, surface, user);
@@ -996,11 +1003,19 @@ async function correctViewerContext(input, surface, state, attemptId) {
   }, state.abortController.signal);
   if (!text || !state.active || input.sessionID !== sessionID || part.text !== ordinary) return;
   if (currentRecallPart(input, surface, user) !== part) return;
-  // The Viewer has just checked the new text. The ordinary pack's tokens still have to hold.
+  // The corrected text can hold one more memory, which no token stands for.
+  turn.correction = { part, ordinary, checkedAt: performance.now() };
   state.runtime.sourceCheck.replaceText(sessionID, part.metadata.codememPart, ordinary, text);
   // Only the outgoing V2 part changes. The runtime cached the ordinary pack.
   part.metadata.codememPart.corrected = true;
   part.text = text;
+}
+
+/** Goes back to the ordinary pack when the last check took too long for the corrected text. */
+function dropOldCorrection({ correction }) {
+  if (!correction || performance.now() - correction.checkedAt <= MAX_CORRECTION_AGE_MS) return;
+  correction.part.text = correction.ordinary;
+  delete correction.part.metadata.codememPart.corrected;
 }
 
 function currentRecallPart(input, surface, user) {
@@ -1038,18 +1053,18 @@ async function stageHttpRecall(input, surface, state, attemptId, binding) {
   }
 }
 
-/**
- * The last step before OpenCode sends the request: removes the parts with memories that are no longer
- * readable or can't be checked.
- */
+/** Removes the parts with memories that are no longer readable or can't be checked. */
 async function removeUnreadableParts(input, state) {
-  const latestUser = input.messages?.findLast?.((message) => message?.role === "user");
-  const lists = () => [input.system, ...(input.messages ?? []).map((message) => message?.content)]
+  const latestUser = input?.messages?.findLast?.((message) => message?.role === "user");
+  const lists = () => [input?.system, ...(input?.messages ?? []).map((message) => message?.content)]
     .filter(Array.isArray);
   const views = lists().flat().filter(hasV2CodememMarker)
     .map((part) => ({ id: part.metadata[CODEMEM_V2_PART_METADATA_KEY].id, text: part.text, part }));
   if (views.length === 0) return;
-  const unreadable = await state.runtime.sourceCheck.unreadable(input.sessionID, views, { turn: latestUser?.id });
+  // A plugin that was stopped can't check anything.
+  const unreadable = state.active
+    ? await state.runtime.sourceCheck.unreadable(input.sessionID, views, { turn: latestUser?.id })
+    : views;
   const unwanted = new Set([...unreadable].map(({ part }) => part));
   for (const parts of lists()) {
     const kept = parts.filter((part) => !unwanted.has(part));
@@ -1057,55 +1072,67 @@ async function removeUnreadableParts(input, state) {
   }
 }
 
-async function finishRecall(input, surface, state, attemptId, binding, options) {
-  if (options.viewerContextRecall) return correctViewerContext(input, surface, state, attemptId);
+/** The last step before OpenCode sends the request, on every way out of the hook. */
+async function finishRequest(input, state, turn) {
+  try {
+    // The plugin of the session's own checkout checks its parts. They are unknown here.
+    if (turn.ownership !== "foreign") await removeUnreadableParts(input, state);
+    dropOldCorrection(turn);
+  } finally {
+    turn.settle?.();
+  }
+}
+
+async function finishRecall(input, surface, state, { attemptId, binding, options, turn }) {
+  if (options.viewerContextRecall) return correctViewerContext(input, surface, state, { attemptId, turn });
   if (state.prepareHttpRecall) return stageHttpRecall(input, surface, state, attemptId, binding);
 }
 
-async function supplyViewerTurn(input, state, options, binding) {
+async function supplyViewerTurn(input, state, options, { binding, turn }) {
   const sessionID = input.sessionID;
   const latest = () => input.messages?.findLast((message) => message?.role === "user");
   const messageId = latest()?.id;
   const pending = options.viewerContextRecall && messageId ? Promise.withResolvers() : null;
   let attemptId;
-  let digest = "none";
-  try {
-    const surface = await transformV2Context(state.runtime, input, {
-      isActive: () => state.active,
-      onViewerAttempt: (id) => { attemptId = id; },
-      suppliedTurn: pending && { messageId, digest: pending.promise },
-    });
-    if (!state.active || !surface || input.sessionID !== sessionID) return;
-    await finishRecall(input, surface, state, attemptId, binding, options).catch(() => {});
-    if (!pending || !state.active || input.sessionID !== sessionID || latest()?.id !== messageId) return;
-    const text = currentRecallPart(input, surface, latest())?.text;
-    if (text?.startsWith("[codemem context]\n")) digest = createHash("sha256").update(text).digest("hex");
-  } finally {
-    // A delayed cache clone must use this turn's final part, not the next hook's messages.
-    pending?.resolve(digest);
-  }
+  let surface;
+  const isCurrent = () => state.active && surface && input.sessionID === sessionID;
+  // A delayed cache clone must use this turn's final part, not the next hook's messages.
+  turn.settle = () => {
+    const part = isCurrent() && latest()?.id === messageId ? currentRecallPart(input, surface, latest()) : null;
+    const supplied = part?.text.startsWith("[codemem context]\n");
+    pending?.resolve(supplied ? createHash("sha256").update(part.text).digest("hex") : "none");
+  };
+  surface = await transformV2Context(state.runtime, input, {
+    isActive: () => state.active,
+    onViewerAttempt: (id) => { attemptId = id; },
+    suppliedTurn: pending && { messageId, digest: pending.promise },
+  });
+  if (!isCurrent()) return;
+  await finishRecall(input, surface, state, { attemptId, binding, options, turn }).catch(() => {});
 }
+
+const recallForRequest = async (context, state, options, { input, turn }) => {
+  if (options.viewerContextRecall) removePreviousCorrection(input);
+  const binding = state.beginViewerRequest?.(input);
+  await state.scheduleContext.schedule(contextScheduleKey(input), async () => {
+    if (!state.active) return;
+    const sessionID = input?.sessionID;
+    turn.ownership = await checkSessionOwnership(context, state, options, { sessionID });
+    if (!state.active) return;
+    if (turn.ownership !== "owned") {
+      state.shadow?.invalidate(sessionID);
+      return;
+    }
+    state.shadow?.sample(sessionID).catch(() => {});
+    await supplyViewerTurn(input, state, options, { binding, turn });
+  });
+};
 
 const registerContextHook = (context, state, options) =>
   context.session.hook("context", async (input) => {
-    if (!state.active) return;
+    const turn = {};
     try {
-      if (options.viewerContextRecall) removePreviousCorrection(input);
-      const binding = state.beginViewerRequest?.(input);
-      await state.scheduleContext.schedule(contextScheduleKey(input), async () => {
-        if (!state.active) return;
-        const sessionID = input?.sessionID;
-        if (!(await canCaptureSession(context, state, options, { sessionID }))) {
-          if (state.active) state.shadow?.invalidate(sessionID);
-          return;
-        }
-        state.shadow?.sample(sessionID).catch(() => {});
-        try {
-          await supplyViewerTurn(input, state, options, binding);
-        } finally {
-          await removeUnreadableParts(input, state);
-        }
-      });
+      if (state.active) await recallForRequest(context, state, options, { input, turn });
     } catch {
       await reportDiagnosticWithinTimeout(
         state.runtime,
@@ -1113,6 +1140,8 @@ const registerContextHook = (context, state, options) =>
         options.waitForDiagnosticTask,
         options.eventTaskTimeoutMs,
       );
+    } finally {
+      await finishRequest(input, state, turn);
     }
   });
 

@@ -1543,14 +1543,14 @@ export async function checkOutgoingMessages(sourceCheck, input, messages) {
   });
 }
 
-/** Keeps removed parts out of the messages and out of the replay cache while a request is built. */
+/** Keeps removed and unknown parts out of the messages and the replay cache while a request is built. */
 function replayFilter(sourceCheck, messages, sessionID) {
   const dropRemoved = (sessionCache) => {
     if (!sourceCheck) return;
-    const wasRemoved = (part) => sourceCheck.wasRemoved(sessionID, part);
-    removeContextParts(messages, wasRemoved);
+    const isUnknown = (part) => !sourceCheck.knows(sessionID, part);
+    removeContextParts(messages, isUnknown);
     for (const [messageId, cached] of sessionCache || []) {
-      if (cached?.parts?.some(wasRemoved)) sessionCache.delete(messageId);
+      if (cached?.parts?.some(isUnknown)) sessionCache.delete(messageId);
     }
   };
   return {
@@ -4781,7 +4781,8 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
         );
       }
       if (debug) {
-        await logLine(
+        // Not waited for, because the checked text is in the request by now.
+        void logLine(
           `inject.transform.result sessionID=${input.sessionID} applied=${Boolean(applied)} system_entries=${Array.isArray(output.system) ? output.system.length : 0}`
         );
       }

@@ -713,29 +713,34 @@ describe("OpenCode transform-time injection", () => {
 		process.env.CODEMEM_VIEWER_AUTO = "0";
 		process.env.CODEMEM_RAW_EVENTS = "0";
 		process.env.CODEMEM_INJECT_RETAINED_TOKEN_BUDGET = "100";
+		let pack = packResponse("x".repeat(320));
 		const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
 			if (String(url).endsWith("/api/prompt-pack-profile")) return viewerProfileResponse();
 			if (String(url).endsWith("/api/pack")) return transport === "viewer"
-				? jsonResponse(200, packResponse("fresh")) : jsonResponse(503, { error: "unavailable" });
+				? jsonResponse(200, pack) : jsonResponse(503, { error: "unavailable" });
 			return jsonResponse(200, { ok: true });
 		});
-		spawnMock.mockImplementation(() => makeProcess({ stdout: JSON.stringify(packResponse("fresh")) }));
+		spawnMock.mockImplementation(() => makeProcess({ stdout: JSON.stringify(pack) }));
 		const { CodememPlugin, __testUtils } = await import("../plugins/codemem.js");
 		const hooks = await CodememPlugin({ project: { name: "fixture" }, client: { app: { log: vi.fn() }, tui: {} }, directory: "/tmp/fixture", worktree: "/tmp/fixture" });
-		const old = messageOutput({ messageId: "old" }).messages[0];
-		const text = `[codemem context]\n${"x".repeat(320)}`;
-		old.parts.push({ id: "codemem-context-old", type: "text", text, synthetic: true });
-		const output = messageOutput({ messageId: "new" });
-		output.messages.unshift(old);
+		const output = messageOutput({ messageId: "old" });
+		await hooks["experimental.chat.messages.transform"]({}, output);
+		const { text } = output.messages[0].parts.at(-1);
+		expect(text).toBe(`[codemem context]\n${"x".repeat(320)}`);
+		fetchMock.mockClear();
+		spawnMock.mockClear();
+		pack = packResponse("fresh");
+		output.messages.push(messageOutput({ messageId: "new" }).messages[0]);
 		await hooks["experimental.chat.messages.transform"]({}, output);
 		const remaining = 100 - __testUtils.estimateTokens(text);
-		expect(fetchBody(fetchMock, 0).token_budget).toBe(remaining - 5);
-		if (transport === "fallback") {
+		if (transport === "viewer") {
+			expect(fetchBody(fetchMock, 0).token_budget).toBe(remaining - 5);
+		} else {
 			const args = spawnMock.mock.calls.find(([, args]) => args.includes("pack"))[1];
 			expect(args[args.indexOf("--token-budget") + 1]).toBe(String(remaining - 5));
 		}
 		expect(__testUtils.countRetainedInjectionTokens(output.messages)).toBeLessThanOrEqual(100);
-		expect(old.parts.at(-1).text).toBe(text);
+		expect(output.messages[0].parts.at(-1).text).toBe(text);
 	});
 
 	test.each(["viewer", "fallback"])("dedup, changed facts, continuation, restart and measurements agree via %s", async (transport) => {
@@ -776,17 +781,22 @@ describe("OpenCode transform-time injection", () => {
 		await hooks["experimental.chat.messages.transform"]({}, output);
 		expect(output.messages[1].parts.at(-1).text).toContain(facts);
 		expect(JSON.stringify(output.messages[0])).toBe(original);
-		const retained = JSON.stringify(output);
-		const requestsBeforeRestart = fetchPostCalls(fetchMock).filter(([url]) => String(url).endsWith("/api/pack")).length;
+		const packRequests = () => fetchPostCalls(fetchMock).filter(([url]) => String(url).endsWith("/api/pack")).length;
+		const requestsBeforeRestart = packRequests();
 		hooks.dispose();
 		hooks = await CodememPlugin(init);
 		await hooks["experimental.chat.messages.transform"]({}, output);
-		expect(JSON.stringify(output)).toBe(retained);
-		expect(fetchPostCalls(fetchMock).filter(([url]) => String(url).endsWith("/api/pack")).length).toBe(requestsBeforeRestart);
-		await vi.waitFor(() => expect(readFileSync(process.env.CODEMEM_PLUGIN_LOG, "utf8").split("\n").filter((line) => line.includes("inject.recall "))).toHaveLength(4));
+		// Nothing proves any more what the kept blocks hold, so only the newest prompt gets memories.
+		expect(output.messages[0].parts).toHaveLength(1);
+		expect(output.messages[1].parts).toHaveLength(2);
+		expect(output.messages[1].parts.at(-1).text).toContain(facts);
+		expect(packRequests()).toBe(requestsBeforeRestart + 1);
+		await hooks["experimental.chat.messages.transform"]({}, output);
+		expect(packRequests()).toBe(requestsBeforeRestart + 1);
+		await vi.waitFor(() => expect(readFileSync(process.env.CODEMEM_PLUGIN_LOG, "utf8").split("\n").filter((line) => line.includes("inject.recall "))).toHaveLength(5));
 		const lines = readFileSync(process.env.CODEMEM_PLUGIN_LOG, "utf8").split("\n").filter((line) => line.includes("inject.recall "));
 		const measurements = lines.map((line) => JSON.parse(line.split("inject.recall ")[1]));
-		expect(measurements.map((value) => value.reason)).toEqual(["delivered", "continuation_only", "delivered", "replay"]);
+		expect(measurements.map((value) => value.reason)).toEqual(["delivered", "continuation_only", "delivered", "delivered", "replay"]);
 		expect(measurements[1]).toMatchObject({ new_tokens: 0, duplicates_omitted: 1 });
 		expect(measurements.at(-1)).toMatchObject({ new_tokens: 0, retained_tokens: __testUtils.countRetainedInjectionTokens(output.messages) });
 		expect(JSON.stringify(measurements)).not.toContain("private");
@@ -794,7 +804,11 @@ describe("OpenCode transform-time injection", () => {
 			? fetchPostCalls(fetchMock).filter(([url]) => String(url).endsWith("/api/prompt-pack-ledger")).map(([, options]) => JSON.parse(options.body))
 			: recorded;
 		const fresh = ledgerMeasurements.filter((payload) => payload.automatic_recall);
-		expect(fresh).toHaveLength(3);
+		expect(fresh).toHaveLength(4);
+		if (transport === "fallback") {
+			// Both notes about the last replay, which would otherwise start during the next test.
+			await vi.waitFor(() => expect(recorded.map(({ action }) => action).slice(-2)).toEqual(["cache_reuse", "delivery"]));
+		}
 		expect(fresh[1].automatic_recall).toMatchObject({ candidateItems: 1, duplicatesOmitted: 1, afterTokens: 0, packMetadata: "valid" });
 		expect(fresh[0].evaluation_key).not.toBe(fresh[1].evaluation_key);
 		expect(fresh[1].evaluation_key).not.toBe(fresh[2].evaluation_key);

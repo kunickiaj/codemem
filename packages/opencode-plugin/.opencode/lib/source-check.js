@@ -21,8 +21,8 @@ const VIEWER_TIMEOUT_MS = 250;
 const COMMAND_TIMEOUT_MS = 5_000;
 const MAX_SESSIONS = 20;
 const MAX_ABSENT_PARTS = 100;
-const MAX_REMOVED_PARTS = 1_000;
-const TOKEN_TEXT = /\d+(?:\.pack)?\.[0-9a-f]{64}/g;
+/** A token, or what is left of one in output that was cut off at either end. */
+const TOKEN_TEXT = /(?:\d+\.)?pack\.[0-9a-f]*|(?:\d+\.)?[0-9a-f]{16,}/g;
 
 const isRecord = (value) => value != null && typeof value === "object" && !Array.isArray(value);
 
@@ -53,14 +53,17 @@ export function splitSources(payload) {
   return { pack, sources: complete ? tokens : false };
 }
 
+const withoutTokens = (text) => typeof text === "string" ? text.replace(TOKEN_TEXT, "[token]") : text;
+
 /** Moves the tokens of a pack answer from its text to `sources`, before a later step logs or hashes it. */
-export function takeSources(result) {
-  if (typeof result?.stdout !== "string") return result;
+export function takeSources(answer) {
+  if (typeof answer?.stdout !== "string") return answer;
+  const result = { ...answer, stderr: withoutTokens(answer.stderr) };
   try {
     const { pack, sources } = splitSources(JSON.parse(result.stdout));
     return { ...result, stdout: sources === null ? result.stdout : JSON.stringify(pack), sources };
   } catch {
-    return { ...result, stdout: result.stdout.replace(TOKEN_TEXT, "[token]"), sources: null };
+    return { ...result, stdout: withoutTokens(result.stdout), sources: null };
   }
 }
 
@@ -72,10 +75,9 @@ const heldTokens = (body) =>
 const partKey = ({ id, text }) => `${id}:${createHash("sha256").update(String(text ?? "")).digest("hex")}`;
 
 const newSession = () => ({
-  /** Tokens by part. Null for a part whose pack came without them. */
+  /** Tokens by part. Null for a part whose pack came without them. A part that isn't here is removed. */
   sources: new Map(),
-  removed: new Map(),
-  /** The newest message whose pack command proved to be of an older version. */
+  /** The message of the newest pack from the command, if that proved to be an older version. */
   olderTurn: null,
   command: Promise.resolve(),
   notified: false,
@@ -173,24 +175,21 @@ class SourceCheck {
   async #findUnreadable(session, parts, { turn, last }) {
     const entries = parts.map((part) => {
       const key = partKey(part);
-      return { part, key, sources: session.removed.has(key) ? false : session.sources.get(key) ?? null };
+      return { part, key, sources: session.sources.get(key) };
     });
-    const tokens = [...new Set(entries.flatMap(({ sources }) => sources || []))];
-    const hasOlderParts = last && entries.some(({ sources }) => sources === null);
-    const [held, older] = await Promise.all([
-      this.#stillHeld(session, tokens),
-      hasOlderParts ? this.#provesOlder(session, turn) : !last,
-    ]);
-    const stays = ({ sources }) => {
-      if (sources === null) return older;
-      return sources !== false && sources.every((token) => held.has(token));
+    // The tokens are asked about last, because only their answer can change from one moment to the next.
+    const needsProof = last && entries.some(({ sources }) => sources === null);
+    const older = needsProof ? await this.#provesOlder(session, turn) : !last;
+    const held = await this.#stillHeld(session, [...new Set(entries.flatMap(({ sources }) => sources || []))]);
+    const stays = ({ key, sources }) => {
+      // Another request of this conversation can have removed the part meanwhile.
+      if (!sources && sources !== null || session.sources.get(key) !== sources) return false;
+      return sources === null ? older : sources.every((token) => held.has(token));
     };
     const gone = entries.filter((entry) => !stays(entry));
-    for (const { key } of gone) {
-      session.sources.delete(key);
-      session.removed.set(key, true);
+    for (const { key, sources } of gone) {
+      if (session.sources.get(key) === sources) session.sources.delete(key);
     }
-    trimOldest(session.removed, MAX_REMOVED_PARTS);
     const present = new Set(entries.map(({ key }) => key));
     trimOldest(session.sources, present.size + MAX_ABSENT_PARTS, (key) => !present.has(key));
     return new Set(gone.map(({ part }) => part));
@@ -198,11 +197,7 @@ class SourceCheck {
 
   /** Keeps the tokens of a part that is about to be added. */
   remember(sessionID, part, sources) {
-    const { sources: known, removed } = this.#session(sessionID);
-    const key = partKey(part);
-    // A new pack for the same message may have the text of a part that was removed before.
-    removed.delete(key);
-    known.set(key, sources ?? null);
+    this.#session(sessionID).sources.set(partKey(part), sources ?? null);
   }
 
   /** Gives a part whose text was replaced the tokens of the text before. */
@@ -214,12 +209,13 @@ class SourceCheck {
 
   /**
    * A pack that the command built without tokens, though it was asked for them. Together with a
-   * version below the first one with the check, that proves an older version, for this turn.
+   * version below the first one with the check, that proves an older version, until the next turn or
+   * the next such pack.
    */
   async recordCommandPack(sessionID, turn) {
-    if (!turn) return;
     const session = this.#session(sessionID);
-    if (session.olderTurn === turn) return;
+    session.olderTurn = null;
+    if (!turn) return;
     const result = await this.#runCli(["--version"]);
     const version = result?.exitCode === 0 ? String(result.stdout).trim() : "";
     if (parseSemver(version) && !isVersionAtLeast(version, FIRST_VERSION_WITH_CHECK)) {
@@ -227,9 +223,9 @@ class SourceCheck {
     }
   }
 
-  /** Whether this part was removed before. */
-  wasRemoved(sessionID, part) {
-    return this.#session(sessionID).removed.has(partKey(part));
+  /** False for a part that was removed, or that this process didn't add. */
+  knows(sessionID, part) {
+    return this.#session(sessionID).sources.has(partKey(part));
   }
 
   /**

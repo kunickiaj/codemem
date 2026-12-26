@@ -21,6 +21,8 @@ the plugin captures user and assistant messages, terminal usage, tool results,
 and session lifecycle events. Its automatic recall uses `session.context` only:
 the latest user-message ID is required, missing identity skips safely, and
 retries or tool continuations reuse the ordinary pack and recheck correction permission.
+A corrected text is used only if the Viewer checked it at most 250 ms before the request;
+otherwise the ordinary pack is sent.
 Compaction, title, and generate hooks remain isolated. Both the default message
 surface and legacy system surface work.
 

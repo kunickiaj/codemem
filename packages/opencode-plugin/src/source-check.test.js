@@ -344,25 +344,84 @@ it("keeps the text of Pi's hook command only with a Viewer that proves to be old
 
 describe.each(["OpenCode 1, message", "OpenCode 2, message"])("restart: %s", (name) => {
 	it.each([
-		["drops a part that the coding tool kept", true, ""],
-		["keeps it with an older codemem", false, "memory 1"],
-	])("%s", async (_label, knowsTokens, expected) => {
-		fake.knowsTokens = knowsTokens;
+		["this version", true],
+		["an older version", false],
+	])("drops a part that the coding tool kept, with %s of codemem", async (_label, knowsTokens) => {
 		fake.next = [1];
 		const kept = await (await open(name)).keep(["one"]);
 		await opened.pop().close();
+		fake.knowsTokens = knowsTokens;
 		fake.next = [2];
 		const answers = await (await open(name)).ask(["one", "second"], { kept });
-		expect(answers[0]).toContain(expected);
-		expect(answers[0] === "").toBe(expected === "");
+		expect(answers[0]).toBe("");
 		expect(answers[1]).toContain("memory 2");
 	});
 });
 
+describe.each(["OpenCode 2, message", "OpenCode 2, system"])("early ways out: %s", (name) => {
+	const lookups = {
+		"can't be found": async () => {
+			throw new Error("no session");
+		},
+		"has no location": async ({ sessionID }) => ({ id: sessionID, projectID: "project" }),
+	};
+	it.each(Object.entries(lookups))(
+		"checks kept parts when the session %s",
+		async (_label, lookup) => {
+			const way = await open(name);
+			await twoPrompts(way);
+			const kept = await way.keep(["one", "second"]);
+			way.lookUp(lookup);
+			const before = await way.ask(["one", "second"], { kept });
+			if (name.endsWith("message")) expect(before[0]).toContain("memory 1");
+			fake.endAccess(1);
+			fake.endAccess(2);
+			expect(await way.ask(["one", "second"], { kept })).toEqual(["", ""]);
+		},
+	);
+
+	it("drops kept parts when the plugin stops during the session lookup", async () => {
+		const way = await open(name);
+		await twoPrompts(way);
+		const kept = await way.keep(["one", "second"]);
+		way.lookUp(() => new Promise(() => {}));
+		const answer = way.ask(["one", "second"], { kept });
+		await way.close();
+		expect(await answer).toEqual(["", ""]);
+	});
+
+	it("leaves the parts of another checkout's session to that checkout's plugin", async () => {
+		const way = await open(name);
+		await twoPrompts(way);
+		const kept = await way.keep(["one", "second"]);
+		way.lookUp(async ({ sessionID }) => ({
+			id: sessionID,
+			projectID: "project",
+			location: { directory: "/other" },
+		}));
+		const checks = vi.spyOn(fake, "answerCheck", "get");
+		const answers = await way.ask(["one", "second"], { kept });
+		expect(checks).not.toHaveBeenCalled();
+		if (name.endsWith("message")) expect(answers[0]).toContain("memory 1");
+	});
+});
+
+it("doesn't wait for the log after the system prompt of OpenCode 1 was checked", async () => {
+	const way = await open("OpenCode 1, system");
+	fake.next = [1];
+	io.appendFile.mockImplementation((_path, line) =>
+		line.includes("inject.transform.result") ? new Promise(() => {}) : Promise.resolve(),
+	);
+	expect((await way.ask(["one"]))[0]).toContain("memory 1");
+});
+
 it.each([
-	["whole", (output) => output],
-	["cut off", (output) => output.slice(0, -3)],
-])("logs no token from the %s output of a failed pack command", async (_label, breakOutput) => {
+	["whole", (stdout) => ({ stdout })],
+	["cut off after a token", (stdout) => ({ stdout: stdout.slice(0, -3) })],
+	["cut off inside a token", (stdout) => ({ stdout: stdout.slice(0, -20) })],
+	["cut off at the start", (stdout) => ({ stdout: stdout.slice(-50) })],
+	["on standard error", (stdout) => ({ stdout: "", stderr: `could not use ${stdout}` })],
+])("logs no token from a failed pack command, output %s", async (_label, breakOutput) => {
 	const way = await open("OpenCode 1, message");
 	fake.next = [1];
 	fake.viewer = false;
@@ -370,7 +429,8 @@ it.each([
 	expect(await way.ask(["one"])).toEqual(NOTHING);
 	const logged = JSON.stringify(io.appendFile.mock.calls);
 	expect(logged).toContain("inject.pack");
-	expect(logged).not.toContain(fake.tokens()[0].split(".").at(-1));
+	const secret = fake.tokens()[0].split(".").at(-1);
+	for (const piece of [secret.slice(0, 8), secret.slice(-8)]) expect(logged).not.toContain(piece);
 });
 
 it("leaves the same pack text to log and to hash as without tokens", () => {
@@ -429,22 +489,41 @@ describe("createSourceCheck", () => {
 });
 
 describe("createSourceCheck, removed parts", () => {
-	it("doesn't keep a removed part on proof of an older version", async () => {
-		let held = false;
-		const check = createSourceCheck({
-			viewer: () => null,
-			runCli: async (args, options) => {
-				if (args.includes("--version")) return { exitCode: 0, stdout: "0.52.1" };
-				return held ? answersAll(args, options) : { exitCode: 1, stdout: "" };
-			},
-		});
-		check.remember("a", part("one"), ["1.x"]);
-		expect((await check.unreadable("a", [part("one")], { turn: "t" })).size).toBe(1);
-		held = true;
+	/** A command that proves an older version while `older` is set. */
+	function versionedCheck() {
+		const state = { older: true, held: true };
+		const runCli = async (args, options) => {
+			if (args.includes("--version")) {
+				return { exitCode: 0, stdout: state.older ? "0.52.1" : "0.53.0" };
+			}
+			return state.held ? answersAll(args, options) : { exitCode: 1, stdout: "" };
+		};
+		return { state, check: createSourceCheck({ viewer: () => null, runCli }) };
+	}
+	const [one, two] = [part("one"), part("two")];
+
+	it("doesn't keep a removed or an unknown part on proof of an older version", async () => {
+		const { state, check } = versionedCheck();
+		state.held = false;
+		check.remember("a", one, ["1.x"]);
+		expect((await check.unreadable("a", [one], { turn: "t" })).size).toBe(1);
+		state.held = true;
 		await check.recordCommandPack("a", "t");
-		check.remember("a", part("two"), null);
-		const [one, two] = [part("one"), part("two")];
-		expect(await check.unreadable("a", [one, two], { turn: "t" })).toEqual(new Set([one]));
+		check.remember("a", two, null);
+		const unknown = part("unknown");
+		expect(await check.unreadable("a", [one, two, unknown], { turn: "t" })).toEqual(
+			new Set([one, unknown]),
+		);
+	});
+
+	it("needs a new proof for each pack of the command, also in the same turn", async () => {
+		const { state, check } = versionedCheck();
+		await check.recordCommandPack("a", "t");
+		check.remember("a", one, null);
+		expect((await check.unreadable("a", [one], { turn: "t" })).size).toBe(0);
+		state.older = false;
+		await check.recordCommandPack("a", "t");
+		expect((await check.unreadable("a", [one], { turn: "t" })).size).toBe(1);
 	});
 
 	it("removes every part when the check itself fails", async () => {
@@ -455,5 +534,56 @@ describe("createSourceCheck, removed parts", () => {
 		check.remember("a", part("one"), ["1.x"]);
 		const parts = [part("one")];
 		expect(await check.unreadable("a", parts)).toEqual(new Set(parts));
+	});
+});
+
+describe("createSourceCheck, overlapping requests", () => {
+	const [one, two] = [part("one"), part("two")];
+	/** A Viewer whose answers the test gives, in the order of the questions. */
+	function askedViewer() {
+		const questions = [];
+		vi.stubGlobal("fetch", (url) => {
+			const { promise, resolve } = Promise.withResolvers();
+			questions.push({ url, answer: (body) => resolve(new Response(JSON.stringify(body))) });
+			return promise;
+		});
+		const viewer = () => ({
+			checkUrl: "check",
+			profileUrl: "profile",
+			isMatchingProfile: () => true,
+		});
+		return { questions, check: createSourceCheck({ viewer, runCli: vi.fn() }) };
+	}
+
+	it("removes a part that another request removed during the check", async () => {
+		const { questions, check } = askedViewer();
+		check.remember("a", one, ["1.x"]);
+		const [earlier, later] = [check.unreadable("a", [one]), check.unreadable("a", [one])];
+		questions[1].answer({ held: [] });
+		expect(await later).toEqual(new Set([one]));
+		questions[0].answer({ held: ["1.x"] });
+		expect(await earlier).toEqual(new Set([one]));
+	});
+
+	it("keeps the tokens of a new pack with the same text when an older check fails", async () => {
+		const { questions, check } = askedViewer();
+		check.remember("a", one, ["1.x"]);
+		const earlier = check.unreadable("a", [one]);
+		check.remember("a", one, ["2.x"]);
+		questions[0].answer({ held: [] });
+		expect(await earlier).toEqual(new Set([one]));
+		expect(check.knows("a", one)).toBe(true);
+	});
+
+	it("asks about the tokens after the proof of an older version", async () => {
+		const { questions, check } = askedViewer();
+		check.remember("a", one, ["1.x"]);
+		check.remember("a", two, null);
+		const gone = check.unreadable("a", [one, two]);
+		expect(questions.map(({ url }) => url)).toEqual(["profile"]);
+		questions[0].answer({});
+		await vi.waitFor(() => expect(questions[1]?.url).toBe("check"));
+		questions[1].answer({ held: ["1.x"] });
+		expect(await gone).toEqual(new Set());
 	});
 });

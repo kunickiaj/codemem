@@ -19,7 +19,7 @@ export interface SourceCheck {
 	remember(sessionID: string | null, part: SourcePart, sources?: PackSources): void;
 	replaceText(sessionID: string | null, part: { id: string }, before: string, after: string): void;
 	recordCommandPack(sessionID: string | null, turn: string): Promise<void>;
-	wasRemoved(sessionID: string | null, part: SourcePart): boolean;
+	knows(sessionID: string | null, part: SourcePart): boolean;
 	unreadable<Part extends SourcePart>(
 		sessionID: string | null,
 		parts: Part[],

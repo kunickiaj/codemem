@@ -43,7 +43,10 @@ function makeRuntime() {
 		handleEvent: vi.fn(async (_event: Record<string, unknown>) => undefined),
 		handleToolResult: vi.fn(async () => undefined),
 		reportDiagnostic: vi.fn(async () => undefined),
-		sourceCheck: { unreadable: vi.fn(async () => new Set()), replaceText: vi.fn() },
+		sourceCheck: {
+			unreadable: vi.fn(async (_sessionID: string, _parts: unknown[]) => new Set<unknown>()),
+			replaceText: vi.fn(),
+		},
 		transformMessages: vi.fn(
 			async (
 				_input: { sessionID?: string | null },
@@ -519,6 +522,7 @@ describe("Viewer corrections during context preparation", () => {
 					]
 				)[2].suppliedTurn.digest,
 			releaseViewerContext,
+			sourceCheck: runtime.sourceCheck,
 			cleanup,
 			input,
 			optOut: () => {
@@ -552,6 +556,39 @@ describe("Viewer corrections during context preparation", () => {
 			}
 		},
 	);
+
+	it.each([
+		["sends", 200, "[codemem context]\nnew fact"],
+		["goes back from", 300, RECALL_TEXT],
+	])("%s a correction that is %i ms old after the last check", async (_label, waited, expected) => {
+		const { fixture, sourceCheck, cleanup, input, digest } = await setup("message");
+		let now = 1_000;
+		const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+		sourceCheck.unreadable.mockImplementationOnce(async () => {
+			now += waited;
+			return new Set();
+		});
+		try {
+			await fixture.invokeContext(input);
+			expect(input.messages[0]?.content.at(-1)?.text).toBe(expected);
+			expect(await digest()).toBe(createHash("sha256").update(expected).digest("hex"));
+		} finally {
+			clock.mockRestore();
+			await cleanup();
+		}
+	});
+
+	it("reports nothing as supplied when the last check removes the part", async () => {
+		const { fixture, sourceCheck, cleanup, input, digest } = await setup("message");
+		sourceCheck.unreadable.mockImplementationOnce(async (_session, parts) => new Set(parts));
+		try {
+			await fixture.invokeContext(input);
+			expect(recallText(input.messages[0])).toBeUndefined();
+			expect(await digest()).toBe("none");
+		} finally {
+			await cleanup();
+		}
+	});
 
 	it("retains the ordinary pack on a failed Viewer check", async () => {
 		const { fixture, releaseViewerContext, cleanup, input } = await setup("message");
@@ -1952,19 +1989,16 @@ describe("OpenCode 2 unidentified retained recall", () => {
 		const fixture = await makeRuntimeRecallFixture();
 		try {
 			const retainedText = runtimeModule.__testUtils.wrapInjectedContext(fixture.pack.pack_text);
+			const earlier = {
+				sessionID: "session-1",
+				messages: [userMessage("user-1", "Historical prompt")],
+			};
+			await fixture.invokeContext(earlier);
+			expect(injectedTexts(earlier.messages[0])).toEqual([retainedText]);
+			fixture.retrieve.mockClear();
+			// The host kept the part, but not the message's ID.
 			const retained = userMessage(undefined, "Historical prompt");
-			retained.content.push({
-				type: "text",
-				text: retainedText,
-				metadata: {
-					codemem: {
-						v: 1,
-						digest: createHash("sha256").update(retainedText).digest("hex"),
-						items: fixture.pack.rendered_items.map(({ id, fingerprint }) => ({ id, fingerprint })),
-					},
-					codememPart: { v: 1, synthetic: true, id: "codemem-context-user-1" },
-				},
-			});
+			retained.content = earlier.messages[0]?.content ?? [];
 			const originalContent = structuredClone(retained.content);
 			const translated = adapter.translateV2Messages([retained], "session-1");
 

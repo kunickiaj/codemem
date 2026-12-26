@@ -31,7 +31,7 @@ class FakeCodemem {
 	missingTokens = 0;
 	/** Replaces the Viewer's answer to a check. */
 	answerCheck = null;
-	/** Changes what the pack command prints. It then ends with an error. */
+	/** Changes what the pack command prints, on both outputs. It then ends with an error. */
 	breakPackOutput = null;
 	/** Runs after a pack was built, before the plugin has it. */
 	afterPack = null;
@@ -164,7 +164,8 @@ class FakeCodemem {
 			const stdout = this.#run(args, stdin, env);
 			const broken = args.includes("pack") && stdout ? this.breakPackOutput?.(stdout) : undefined;
 			queueMicrotask(() => {
-				if (stdout !== undefined) child.stdout.emit("data", broken ?? stdout);
+				if (stdout !== undefined) child.stdout.emit("data", broken?.stdout ?? stdout);
+				if (broken?.stderr) child.stderr.emit("data", broken.stderr);
 				child.emit("exit", stdout === undefined || broken !== undefined ? 1 : 0);
 			});
 		};
@@ -281,6 +282,11 @@ export const WAYS = {
 async function openV2({ notify }, surface) {
 	process.env.CODEMEM_INJECT_SURFACE = surface;
 	let hook;
+	let lookUp = async ({ sessionID }) => ({
+		id: sessionID,
+		projectID: project.id,
+		location: { directory: "/fixture" },
+	});
 	const registration = { dispose: async () => {} };
 	const close = await createOpenCodeV2Adapter()({
 		location: { directory: "/fixture", project },
@@ -297,11 +303,7 @@ async function openV2({ notify }, surface) {
 			}),
 		},
 		session: {
-			get: async ({ sessionID }) => ({
-				id: sessionID,
-				projectID: project.id,
-				location: { directory: "/fixture" },
-			}),
+			get: (request) => lookUp(request),
 			hook: async (name, callback) => {
 				if (name === "context") hook = callback;
 				return registration;
@@ -323,6 +325,10 @@ async function openV2({ notify }, surface) {
 		return input;
 	};
 	return {
+		/** Replaces how OpenCode answers which checkout a session belongs to. */
+		lookUp: (answer) => {
+			lookUp = answer;
+		},
 		ask: async (prompts, { sessionID = SESSION, kept } = {}) => {
 			const { system, messages } = await request(prompts, sessionID, kept);
 			const answers = messages.map(({ content }, index) => added(content, prompts[index]));
