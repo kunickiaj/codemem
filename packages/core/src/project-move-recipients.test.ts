@@ -693,7 +693,15 @@ describe("after each action in any sequence of captures, moves, edits, removals 
 		});
 	// The fixed seed makes every run the same. PBT_SEED and PBT_MAX_RUNS search further.
 	const failureDir = ".tmp/tear-failures";
-	const options = { seed: 60712, maxRuns: 25, failureDir, timeout: TIMEOUT_MS };
+	// No limit per case: each one starts processes and takes near the library's 2 s default on a
+	// busy machine. TIMEOUT_MS still ends a test that is stuck.
+	const options = {
+		seed: 60712,
+		maxRuns: 25,
+		failureDir,
+		timeout: TIMEOUT_MS,
+		slowCaseMs: null,
+	};
 	const covered = (moves: Moves) =>
 		sequences({ rule: "known gaps", moves }).cover("moved", 0).cover("not moved", 0);
 	const earlier = covered("earlier");
