@@ -62,6 +62,7 @@ import { createImportMemoriesCommand } from "./import-memories.js";
 import { createContextCommand, createPackCommand } from "./pack.js";
 import { createRecentCommand } from "./recent.js";
 import { createSearchCommand } from "./search.js";
+import { createSourceCheckCommand } from "./source-check.js";
 import { createStatsCommand } from "./stats.js";
 
 /** Parse a strict positive integer, rejecting prefixes like "12abc". */
@@ -2288,6 +2289,7 @@ export function createMemoryCommand(): Command {
 		.addCommand(createForgetMemoryCommand())
 		.addCommand(createContextCommand())
 		.addCommand(createPackCommand(), { hidden: true })
+		.addCommand(createSourceCheckCommand(), { hidden: true })
 		.addCommand(createDistillCommand())
 		.addCommand(createStatsCommand())
 		.addCommand(createExportMemoriesCommand().name("export"))

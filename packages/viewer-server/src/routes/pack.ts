@@ -6,6 +6,7 @@ import type {
 	MemoryStore,
 	PackExecutionOptions,
 	PackRenderOptions,
+	PackResponse,
 	PromptPackAttemptMetadata,
 	RetrievalLedgerDeliveryOutcome,
 	RetrievalLedgerFailureReason,
@@ -17,6 +18,7 @@ import {
 	isAutomaticRecallMeasurement,
 	PROMPT_TRANSPORT_PROTOCOL_RANGE,
 	packCheckoutSchema,
+	packSources,
 	promptPackArtifactFingerprint,
 	recordAutomaticRecall,
 	recordPromptPackArtifacts,
@@ -26,9 +28,10 @@ import {
 	tryUpdateRetrievalDelivery,
 	withShortPackWriteWait,
 } from "@codemem/core";
-import { type Context, Hono } from "hono";
+import { type Context, Hono, type Next } from "hono";
 import * as z from "zod";
 import type { ViewerRegistrations } from "../checkout-registration.js";
+import { parseJsonObjectBody } from "../helpers.js";
 import { type ViewerAuthorityOptions, viewerListenerReach } from "../viewer-authority.js";
 import type { CheckoutSnapshot } from "./checkout-attempts.js";
 import { currentIdentityTarget, validateViewerTarget } from "./target-validation.js";
@@ -44,6 +47,22 @@ const MAX_METADATA_FIELD_CHARS = 512;
 const MAX_WORKING_SET_FILES = 50;
 const MAX_WORKING_SET_PATH_CHARS = 512;
 const INVALID_JSON = Symbol("invalid-json");
+
+/**
+ * Asks for the source tokens of a pack. A header, because a Viewer from before 0.53 answers an
+ * unknown body field with an error, and leaves out the tokens for an unknown header.
+ */
+const SOURCES_HEADER = "X-Codemem-Sources";
+/** Tells a plugin that this Viewer serves `POST /api/pack/check`. */
+const SOURCE_CHECK_CAPABILITY = "pack_source_check";
+const MAX_CHECKED_SOURCES = 10_000;
+/** Room for that many tokens. */
+const MAX_SOURCE_CHECK_BYTES = 1_048_576;
+const sourceCheckSchema = z.strictObject({
+	db_path: z.string().min(1),
+	identity_target: z.record(z.string(), z.unknown()),
+	source_tokens: z.array(z.string().max(128)).max(MAX_CHECKED_SOURCES),
+});
 
 const FORBIDDEN_LEDGER_KEYS = new Set([
 	"body",
@@ -590,7 +609,9 @@ function handleProfileRequest(c: Context, getStore: StoreFactory, options: PackO
 			identity_target: currentIdentityTarget(),
 			// Optional routes this viewer serves. Clients treat a missing entry
 			// (including older viewers that omit the field) as unsupported.
-			capabilities: [...(options.capabilities ?? [])],
+			// The source check is always listed. A plugin takes a complete profile without it for one of
+			// a version before 0.53, and then keeps adding memories without checking them.
+			capabilities: [SOURCE_CHECK_CAPABILITY, ...(options.capabilities ?? [])],
 		});
 	} catch {
 		return c.json(
@@ -831,6 +852,49 @@ function recordPack(
 	);
 }
 
+const asksForSources = (c: Context) => c.req.header(SOURCES_HEADER) === "tokens";
+
+/** Always there when the plugin asked. A pack without it comes from an older Viewer. */
+function sourceFields(c: Context, response: PackResponse, sources: readonly string[]) {
+	return asksForSources(c) ? { source_tokens: packSources(response, sources) } : {};
+}
+
+/** Tokens are for plugins, and a plugin sends neither header. */
+const isBrowser = (c: Context) =>
+	c.req.header("Origin") !== undefined || c.req.header("Sec-Fetch-Site") !== undefined;
+
+/** Answers a request for tokens that gets none, before the pack is built. */
+async function refuseSources(c: Context, next: Next) {
+	if (!asksForSources(c)) return next();
+	c.header("Cache-Control", "no-store");
+	if (isBrowser(c)) return c.body(null, 403);
+	// A release gives out other text than the pack it belongs to, and can't name its memories.
+	if (c.req.header("X-Codemem-Pack") === "release")
+		return c.json(invalidRequest("a release has no source tokens"), 400);
+	return next();
+}
+
+/** Which memories that a plugin added to a conversation are still readable and unchanged. */
+async function checkSources(c: Context, getStore: StoreFactory) {
+	c.header("Cache-Control", "no-store");
+	if (isBrowser(c)) return c.body(null, 403);
+	const body = await parseJsonObjectBody(c, MAX_SOURCE_CHECK_BYTES);
+	if (body instanceof Response) return body;
+	const request = sourceCheckSchema.safeParse(body);
+	if (!request.success) return c.json(invalidRequest("invalid source check"), 400);
+	try {
+		const store = getStore();
+		const target = validateViewerTarget(store, request.data, { requireCurrentIdentity: true });
+		if (!target.ok) return c.json(target.body, target.status);
+		return c.json({ held: [...store.stillReadable(request.data.source_tokens)] });
+	} catch {
+		return c.json(
+			{ error: { code: "source_check_failed", message: "memories could not be checked" } },
+			500,
+		);
+	}
+}
+
 export function packTransportRoutes(getStore: StoreFactory, defaults: PackOptions = {}) {
 	const app = new Hono();
 
@@ -838,7 +902,9 @@ export function packTransportRoutes(getStore: StoreFactory, defaults: PackOption
 		handleProfileRequest(c, getStore, checkoutOptions(c, getStore, defaults)),
 	);
 
-	app.post("/api/pack", async (c) => {
+	app.post("/api/pack/check", (c) => checkSources(c, getStore));
+
+	app.post("/api/pack", refuseSources, async (c) => {
 		const options = checkoutOptions(c, getStore, defaults);
 		// Taking a new snapshot retires the previous attempt before JSON parsing.
 		if (c.req.header("X-Codemem-Pack") === "release")
@@ -877,6 +943,7 @@ export function packTransportRoutes(getStore: StoreFactory, defaults: PackOption
 			return c.json({
 				...artifacts.response,
 				...ledgerFields(ledgerArtifactFingerprint, ledgerOutcome),
+				...sourceFields(c, artifacts.response, sources),
 			});
 		} catch {
 			return c.json(
@@ -898,7 +965,12 @@ async function handleUntracedPackRequest(
 	store: MemoryStore,
 	request: ValidatedPackRequest,
 ) {
-	const pack = await store.buildMemoryPackAsync(...packRequestArgs(request, c.req.raw.signal));
+	let sources: readonly string[] = [];
+	const pack = await store.buildMemoryPackAsync(
+		...packRequestArgs(request, c.req.raw.signal, (tokens) => {
+			sources = tokens;
+		}),
+	);
 	c.req.raw.signal.throwIfAborted();
-	return c.json(pack);
+	return c.json({ ...pack, ...sourceFields(c, pack, sources) });
 }
