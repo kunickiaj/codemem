@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { installPublishedRelease, UPGRADE_FROM_VERSION } from "./locked-published-cli.mjs";
+import { installPublishedRelease, OLDEST_UPGRADE_VERSION } from "./locked-published-cli.mjs";
 const PEER_NAME = "Upgrade peer";
 const ALPHA = "upgrade-alpha";
 const BETA = "upgrade-beta";
@@ -82,12 +82,12 @@ async function fixture(installDir, env, step, label, extraArgs = []) {
 }
 
 /** Build a store with the published release: memories, Project mappings and one pairing. */
-async function seedPublishedStore(oldInstall, deviceA, deviceB) {
-	await cli(oldInstall, deviceB, ["sync", "enable", "--json"], "0.49.1 sync enable (peer)");
+async function seedPublishedStore(oldInstall, deviceA, deviceB, from) {
+	await cli(oldInstall, deviceB, ["sync", "enable", "--json"], `${from} sync enable (peer)`);
 	const payload = (
-		await cli(oldInstall, deviceB, ["sync", "pair", "--payload-only"], "0.49.1 pairing payload")
+		await cli(oldInstall, deviceB, ["sync", "pair", "--payload-only"], `${from} pairing payload`)
 	).trim();
-	await cli(oldInstall, deviceA, ["sync", "enable", "--json"], "0.49.1 sync enable");
+	await cli(oldInstall, deviceA, ["sync", "enable", "--json"], `${from} sync enable`);
 	for (const memory of MEMORIES) {
 		await cli(
 			oldInstall,
@@ -104,34 +104,41 @@ async function seedPublishedStore(oldInstall, deviceA, deviceB) {
 				"--project",
 				memory.project,
 			],
-			`0.49.1 remember ${memory.title}`,
+			`${from} remember ${memory.title}`,
 		);
 	}
-	await fixture(oldInstall, deviceA, "seed", "0.49.1 private memory and Project mappings");
+	await fixture(oldInstall, deviceA, "seed", `${from} private memory and Project mappings`, [from]);
 	await cli(
 		oldInstall,
 		deviceA,
 		// A fixed address keeps the stored pairing independent of the host's interfaces.
 		["sync", "pair", "--accept", payload, "--name", PEER_NAME, "--include", ALPHA, "--address", "127.0.0.1:7337"],
-		"0.49.1 accept pairing",
+		`${from} accept pairing`,
 	);
 }
 
+/** The upgrade steps a store records after the candidate creates it. */
+async function newStoreUpgradeSteps(candidateInstall, env) {
+	await cli(candidateInstall, env, ["memory", "list", "--all-projects", "--json"], "candidate new store");
+	return (await fixture(candidateInstall, env, "snapshot", "candidate new store snapshot")).upgradeSteps;
+}
+
 /**
- * Upgrade a store written by 0.49.1 and check its memories, mappings and pairing survive.
- * Returns the 0.49.1 install, which smokeOlderPeerAfterRemoval reuses.
+ * Upgrade a store written by a published release and check that its memories, mappings and
+ * pairing survive, with the same upgrade steps recorded as in a new store.
+ * Returns the published install, which smokeOlderPeerAfterRemoval reuses.
  */
-export async function smokeUpgradeFromPublished(candidateInstall, isolatedRoot, { runtimeEnv }) {
-	const oldInstall = await installPublishedRelease(isolatedRoot);
-	const deviceA = deviceEnv(runtimeEnv, isolatedRoot, "device-a");
-	const deviceB = deviceEnv(runtimeEnv, isolatedRoot, "device-b");
-	await seedPublishedStore(oldInstall, deviceA, deviceB);
-	const before = await fixture(oldInstall, deviceA, "snapshot", "0.49.1 snapshot");
-	assert.equal(before.memories.length, MEMORIES.length, "0.49.1 did not store every fixture memory");
-	assert.equal(before.mappings.length, MAPPINGS.length, "0.49.1 did not store every Project mapping");
-	assert.equal(before.peers.length, 1, "0.49.1 did not store the pairing");
+export async function smokeUpgradeFromPublished(candidateInstall, isolatedRoot, { runtimeEnv, from }) {
+	const oldInstall = await installPublishedRelease(isolatedRoot, from);
+	const deviceA = deviceEnv(runtimeEnv, isolatedRoot, `${from}-device-a`);
+	const deviceB = deviceEnv(runtimeEnv, isolatedRoot, `${from}-device-b`);
+	await seedPublishedStore(oldInstall, deviceA, deviceB, from);
+	const before = await fixture(oldInstall, deviceA, "snapshot", `${from} snapshot`);
+	assert.equal(before.memories.length, MEMORIES.length, `${from} did not store every fixture memory`);
+	assert.equal(before.mappings.length, MAPPINGS.length, `${from} did not store every Project mapping`);
+	assert.equal(before.peers.length, 1, `${from} did not store the pairing`);
 	assert.deepEqual(JSON.parse(before.peers[0].projects_include_json), [ALPHA]);
-	assert.ok(before.memories.some((memory) => memory.visibility === "private"), "0.49.1 private memory missing");
+	assert.ok(before.memories.some((memory) => memory.visibility === "private"), `${from} private memory missing`);
 
 	// The first command the upgraded CLI runs migrates the store.
 	const listed = JSON.parse(
@@ -140,8 +147,12 @@ export async function smokeUpgradeFromPublished(candidateInstall, isolatedRoot, 
 	const peers = JSON.parse(await cli(candidateInstall, deviceA, ["sync", "peers", "--json"], "candidate sync peers"));
 	const after = await fixture(candidateInstall, deviceA, "snapshot", "candidate snapshot");
 
-	assert.ok(after.schemaVersion > before.schemaVersion, "candidate did not migrate the 0.49.1 schema");
 	assert.equal(after.schemaVersion, after.candidateSchemaVersion, "candidate left the store below its schema");
+	assert.deepEqual(
+		after.upgradeSteps,
+		await newStoreUpgradeSteps(candidateInstall, deviceEnv(runtimeEnv, isolatedRoot, `${from}-new-store`)),
+		`the upgraded ${from} store does not record the steps a new store does`,
+	);
 	assert.deepEqual(after.memories, before.memories, "memories changed across the upgrade");
 	assert.deepEqual(after.mappings, before.mappings, "Project mappings changed across the upgrade");
 	assert.deepEqual(after.peers, before.peers, "pairing changed across the upgrade");
@@ -151,13 +162,13 @@ export async function smokeUpgradeFromPublished(candidateInstall, isolatedRoot, 
 	assert.deepEqual(
 		listedTitles,
 		MEMORIES.map((memory) => memory.title).toSorted(),
-		"upgraded CLI does not list the 0.49.1 memories",
+		`upgraded CLI does not list the ${from} memories`,
 	);
 	const listedPeers = Array.isArray(peers) ? peers : (peers.peers ?? []);
-	assert.equal(listedPeers.length, 1, "upgraded CLI does not list the 0.49.1 pairing");
+	assert.equal(listedPeers.length, 1, `upgraded CLI does not list the ${from} pairing`);
 	assert.equal(listedPeers[0].peer_device_id ?? listedPeers[0].device_id, before.peers[0].peer_device_id);
 	process.stdout.write(
-		`Packed upgrade from ${UPGRADE_FROM_VERSION}: schema ${before.schemaVersion} -> ${after.schemaVersion}, memories, Project mappings and pairing retained\n`,
+		`Packed upgrade from ${from}: schema ${before.schemaVersion} -> ${after.schemaVersion}, upgrade steps ${before.upgradeSteps.length} -> ${after.upgradeSteps.length}, memories, Project mappings and pairing retained\n`,
 	);
 	return oldInstall;
 }
@@ -323,8 +334,15 @@ export async function smokeOlderPeerAfterRemoval(candidateInstall, oldInstall, i
 		coordinator.stop();
 	}
 	process.stdout.write(
-		`Packed ${UPGRADE_FROM_VERSION} peer drops a device the candidate coordinator removed at its next scope refresh\n`,
+		`Packed ${OLDEST_UPGRADE_VERSION} peer drops a device the candidate coordinator removed at its next scope refresh\n`,
 	);
+}
+
+/** The upgrade steps the store records. Releases before the record existed have none. */
+function recordedUpgradeSteps(db) {
+	const ledger = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'schema_migrations'").get();
+	if (!ledger) return [];
+	return db.prepare("SELECT id, name FROM schema_migrations ORDER BY id").all();
 }
 
 function selectRows(db, table, columns, orderBy) {
@@ -362,6 +380,26 @@ async function installedScopeRefresh(core, [remoteUrl, groupId, scopeId]) {
 	}
 }
 
+/**
+ * Current releases refuse every mapping change, so their fixture writes the rows that a store
+ * carries over from before that.
+ */
+function seedMappings(core, db, from) {
+	if (from === OLDEST_UPGRADE_VERSION) {
+		for (const mapping of MAPPINGS) core.upsertProjectScopeSettingsMapping(db, mapping);
+		return;
+	}
+	const insert = db.prepare(
+		`INSERT INTO project_scope_mappings
+		   (workspace_identity, project_pattern, scope_id, priority, source, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, 'user', ?, ?)`,
+	);
+	const now = new Date().toISOString();
+	for (const { workspace_identity, project_pattern, scope_id, priority } of MAPPINGS) {
+		insert.run(workspace_identity, project_pattern, scope_id, priority, now, now);
+	}
+}
+
 async function installedFixture(installDir, step, extraArgs) {
 	const core = await import(pathToFileURL(join(installDir, "node_modules/@codemem/core/dist/index.js")).href);
 	if (step === "identity") {
@@ -383,7 +421,7 @@ async function installedFixture(installDir, step, extraArgs) {
 				assert.ok(id, `0.49.1 memory missing: ${memory.title}`);
 				if (memory.private) store.updateMemoryVisibility(id, "private");
 			}
-			for (const mapping of MAPPINGS) core.upsertProjectScopeSettingsMapping(store.db, mapping);
+			seedMappings(core, store.db, extraArgs[0]);
 			process.stdout.write("{}");
 			return;
 		}
@@ -392,6 +430,7 @@ async function installedFixture(installDir, step, extraArgs) {
 			JSON.stringify({
 				schemaVersion: core.getSchemaVersion(store.db),
 				candidateSchemaVersion: core.SCHEMA_VERSION,
+				upgradeSteps: recordedUpgradeSteps(store.db),
 				memories: selectRows(store.db, "memory_items", MEMORY_COLUMNS, "id"),
 				mappings: selectRows(store.db, "project_scope_mappings", MAPPING_COLUMNS, "id"),
 				peers: selectRows(store.db, "sync_peers", PEER_COLUMNS, "peer_device_id"),

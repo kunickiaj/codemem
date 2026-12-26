@@ -20,6 +20,10 @@ import { buildAdapterNormalizers } from "../../../scripts/build-adapter-normaliz
 import { installLockedPackedCli } from "./locked-packed-cli.mjs";
 import { smokeCaptureInspection } from "./packed-capture-inspection-smoke.mjs";
 import { smokeTeamRecovery } from "./packed-team-recovery-smoke.mjs";
+import {
+	LATEST_STABLE_UPGRADE_VERSION,
+	OLDEST_UPGRADE_VERSION,
+} from "./locked-published-cli.mjs";
 import { smokeOlderPeerAfterRemoval, smokeUpgradeFromPublished } from "./packed-upgrade-smoke.mjs";
 
 const packageRoot = resolve(import.meta.dirname, "..");
@@ -923,8 +927,15 @@ try {
 
 	smokeCaptureInspection(installDir, tempDir, { runtimeEnv });
 	await smokeTeamRecovery(installDir, tempDir, { runtimeEnv });
-	// The published fixture uses its release commit's lockfile in a separate install.
-	const publishedInstall = await smokeUpgradeFromPublished(installDir, tempDir, { runtimeEnv });
+	// Each published fixture uses its release commit's lockfile in a separate install.
+	await smokeUpgradeFromPublished(installDir, tempDir, {
+		runtimeEnv,
+		from: LATEST_STABLE_UPGRADE_VERSION,
+	});
+	const publishedInstall = await smokeUpgradeFromPublished(installDir, tempDir, {
+		runtimeEnv,
+		from: OLDEST_UPGRADE_VERSION,
+	});
 	await smokeOlderPeerAfterRemoval(installDir, publishedInstall, tempDir, { runtimeEnv });
 
 	const isolatedAdapters = join(tempDir, "isolated-adapters");
