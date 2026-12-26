@@ -2,14 +2,17 @@ import type { Database } from "./db.js";
 import {
 	type ArrivingText,
 	type AuthorDecision,
+	type AuthorEvidence,
 	type ClaimedSender,
 	decideMemoryAuthor,
 	isAuthenticatedSender,
 } from "./memory-author-decision.js";
+import { MEMORY_AUTHOR_CHECK_ENABLED } from "./memory-author-switch.js";
+import { recordReceivedEvidence } from "./received-memory-evidence.js";
 import { type Refusal, type RefusalReason, recordRefusedChanges } from "./refused-memory-text.js";
 import type { ReplicationOp } from "./types.js";
 
-export { MEMORY_AUTHOR_CHECK_ENABLED } from "./memory-author-switch.js";
+export { MEMORY_AUTHOR_CHECK_ENABLED };
 
 /*
  * Takes changes that nothing vouches for out of an arriving batch, before anything else looks at
@@ -50,10 +53,13 @@ export interface CheckedBatch extends ArrivingBatch {
 	 * altered the stored copies. True when it is taken out now.
 	 */
 	takesOut(op: ReplicationOp): boolean;
+	/** Who vouches for a change that passed. Null for one that writes no memory. */
+	evidenceOf(op: ReplicationOp): AuthorEvidence | null;
 }
 
 type Verdict =
-	| { action: "pass" | "skip" }
+	| { action: "pass"; evidence: AuthorEvidence | null }
+	| { action: "skip" }
 	| { action: "removal" | "refuse"; reason: RefusalReason };
 
 type DecideAuthor = (item: Omit<ArrivingText, "sender">) => AuthorDecision;
@@ -92,6 +98,7 @@ export function checkArrivingChanges(
 	const peerDeviceId = sender.deviceId;
 	const removals = new Map<ReplicationOp, RefusalReason>();
 	const takenOut = new Set<ReplicationOp>();
+	const evidence = new Map<ReplicationOp, AuthorEvidence | null>();
 	let refused = 0;
 	const toApply = new Set(ops);
 	const refuse = (refusals: Refusal<ReplicationOp>[], options?: { expire: boolean }) => {
@@ -102,7 +109,10 @@ export function checkArrivingChanges(
 	const refusals: Refusal<ReplicationOp>[] = [];
 	for (const op of new Set([...toApply, ...(originalOps ?? [])])) {
 		const verdict = decide(op, decideAuthor, rules);
-		if (verdict.action === "pass") continue;
+		if (verdict.action === "pass") {
+			evidence.set(op, verdict.evidence);
+			continue;
+		}
 		if (verdict.action === "removal") {
 			removals.set(op, verdict.reason);
 			continue;
@@ -125,21 +135,39 @@ export function checkArrivingChanges(
 			// Dropping expired rows for each change of a batch would hold the write lock for long.
 			if (verdict.action === "refuse")
 				refuse([{ change: op, reason: verdict.reason }], { expire: false });
+			evidence.set(op, verdict.action === "pass" ? verdict.evidence : null);
 			return verdict.action === "refuse" || verdict.action === "skip";
 		},
+		evidenceOf: (op) => evidence.get(op) ?? null,
 	};
+}
+
+/**
+ * Records again who vouched for a copy that the change just wrote, for a caller that then replaced
+ * the rest of the copy with what the change says. Call it in the transaction that did both.
+ */
+export function recordEvidenceOfWholeCopy(
+	db: Database,
+	memoryId: number,
+	entityId: string,
+	context: { localDeviceId: string; sender: ClaimedSender },
+): void {
+	if (!MEMORY_AUTHOR_CHECK_ENABLED) return;
+	// The stored copy names its origin by now.
+	const author = authorDecisions(db, context)?.({ entityId, claimedOriginDeviceId: null });
+	if (author?.accepted) recordReceivedEvidence(db, memoryId, author);
 }
 
 function decide(op: ReplicationOp, decideAuthor: DecideAuthor, rules: SyncRules): Verdict {
 	const effect = rules.effect(op);
-	if (effect === "other") return { action: "pass" };
+	if (effect === "other") return { action: "pass", evidence: null };
 	const unreadable: Verdict = { action: "refuse", reason: "unreadable" };
 	if (typeof op.entity_id !== "string") return unreadable;
 	const author = decideAuthor({
 		entityId: op.entity_id,
 		claimedOriginDeviceId: rules.claimedOrigin(op),
 	});
-	if (author.accepted) return { action: "pass" };
+	if (author.accepted) return { action: "pass", evidence: author };
 	if (author.reason === "pairing_changed") throw new Error("memory_author_sender_changed");
 	if (!hasReadableFields(op)) return unreadable;
 	if (rules.skips(op)) return { action: "skip" };

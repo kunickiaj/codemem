@@ -91,8 +91,18 @@ function expectRefused(op: ReplicationOp, reason = "not_from_creator"): void {
 	expect(live(MIAS)).toHaveLength(1);
 }
 
+/** What the check itself records about text it let through (memory-author-check-evidence.test.ts). */
+const EVIDENCE = {
+	memory_author_keys: [],
+	received_memory_evidence: [],
+	memory_copy_identities: [],
+};
+
 const withoutNewIds = (store: Db) =>
-	JSON.stringify(everything(store), null, 1).replace(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-\w{12}/g, "id");
+	JSON.stringify({ ...everything(store), ...EVIDENCE }, null, 1).replace(
+		/[0-9a-f]{8}(-[0-9a-f]{4}){3}-\w{12}/g,
+		"id",
+	);
 
 /** The same changes on the same store, with the check on and with it off as on main. */
 function expectAsWithoutCheck(from: string, ops: ReplicationOp[]) {

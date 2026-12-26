@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Database } from "./db.js";
-import type { AuthorEvidence } from "./memory-author-decision.js";
+import { type AuthorEvidence, knownOrigin } from "./memory-author-decision.js";
 import { recordFirstAuthorKey } from "./memory-author-keys.js";
 import { certifiedContentSql, evidenceTriggersPresentSql } from "./memory-author-schema.js";
 import { memoryCopyId } from "./memory-copy-provenance.js";
@@ -14,16 +14,81 @@ import { storedPlacementId } from "./memory-placement.js";
 
 const digest = (content: string) => createHash("sha256").update(content).digest("hex");
 
+/** What evidence covers of the fields that an update leaves as they are when it has no value for them. */
+const KEPT_FIELDS = [
+	"title",
+	"body_text",
+	"tags_text",
+	"actor_id",
+	"actor_display_name",
+	"visibility",
+	"workspace_id",
+	"workspace_kind",
+	"origin_source",
+	"trust_state",
+] as const;
+
+type KeptField = (typeof KEPT_FIELDS)[number];
+type SentFields = { [Field in KeptField | "origin_device_id"]?: string | null };
+
+/**
+ * Whether the evidence for an update holds for the whole copy that results from it. It doesn't when
+ * the update keeps a field that came without that same evidence. Ask before the update is written.
+ */
+export function updateCoversCopy(
+	db: Database,
+	memoryId: number,
+	sent: SentFields,
+	evidence: AuthorEvidence,
+): boolean {
+	if (receivedEvidence(db, memoryId) && isEvidenceForCopy(db, memoryId, evidence)) return true;
+	const held = db
+		.prepare(`SELECT ${KEPT_FIELDS}, origin_device_id FROM memory_items WHERE id = ?`)
+		.get(memoryId) as Record<keyof SentFields, string | null>;
+	// A known origin stays, whatever the update says.
+	const origin = knownOrigin(held.origin_device_id);
+	if (origin !== null && origin !== sent.origin_device_id) return false;
+	const keeps = (field: KeptField) =>
+		field === "tags_text" ? !sent.tags_text?.trim() : sent[field] == null;
+	return KEPT_FIELDS.every((field) => !held[field] || !keeps(field));
+}
+
+/** Whether the recorded evidence, current or not, is the given one in every part. */
+function isEvidenceForCopy(db: Database, memoryId: number, evidence: AuthorEvidence): boolean {
+	const same = db.prepare(`SELECT 1 FROM received_memory_evidence JOIN memory_copy_identities
+			USING (copy_id)
+		WHERE memory_id = ? AND kind = ? AND creator_device_id IS ? AND creator_fingerprint IS ?
+			AND voucher_device_id = ? AND voucher_fingerprint = ? AND pairing_instance_id = ?`);
+	return (
+		same.get(
+			memoryId,
+			evidence.kind,
+			evidence.creatorDeviceId,
+			evidence.creatorFingerprint,
+			evidence.voucherDeviceId,
+			evidence.voucherFingerprint,
+			evidence.pairingInstanceId,
+		) !== undefined
+	);
+}
+
 /**
  * Records the evidence for a copy, in the transaction that stored it and after its text and its
- * placement ID are in place. The first text a device sends as the author also records the key it uses.
+ * placement ID are in place. The first text a device sends as the author also records the key it
+ * uses, even if the text doesn't cover the whole copy.
  */
 export function recordReceivedEvidence(
 	db: Database,
 	memoryId: number,
 	evidence: AuthorEvidence,
+	{ coversCopy = true } = {},
 ): void {
 	if (!db.inTransaction) throw new Error("memory_author_transaction_required");
+	if (coversCopy) recordCopyEvidence(db, memoryId, evidence);
+	if (evidence.kind !== "own_device") recordFirstAuthorKey(db, evidence.voucherDeviceId);
+}
+
+function recordCopyEvidence(db: Database, memoryId: number, evidence: AuthorEvidence): void {
 	const row = db
 		.prepare(`SELECT ${certifiedContentSql("memory")} AS content, COALESCE(rev, 0) AS rev, updated_at
 			FROM memory_items AS memory WHERE id = ?`)
@@ -46,7 +111,6 @@ export function recordReceivedEvidence(
 		digest(row.content),
 		new Date().toISOString(),
 	);
-	if (evidence.kind !== "own_device") recordFirstAuthorKey(db, evidence.voucherDeviceId);
 }
 
 export interface ReceivedEvidence {

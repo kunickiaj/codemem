@@ -1,0 +1,242 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	BOUNDARY,
+	change,
+	type Db,
+	evidenceFor,
+	FINGERPRINT,
+	hold,
+	idFrom,
+	MIA,
+	moveSide,
+	openCheckedStore,
+	receive,
+	recordPair,
+	refusals,
+	SELF,
+	TOM,
+	text,
+} from "./memory-author-check-test-fixtures.js";
+import { assign, confirm } from "./memory-author-test-fixtures.js";
+import type { MemoryStore } from "./store.js";
+import type { ReplicationOp } from "./types.js";
+
+/* What this device remembers about who vouched for the text it took. */
+
+const check = vi.hoisted(() => ({ on: true }));
+vi.mock("./memory-author-switch.js", () => ({
+	get MEMORY_AUTHOR_CHECK_ENABLED() {
+		return check.on;
+	},
+}));
+
+const MIAS = idFrom(MIA);
+const OLD_ID = "memory-without-a-creator";
+const FROM_MIA = { kind: "creator", creatorDeviceId: MIA, voucherDeviceId: MIA };
+const CLAIMED = { kind: "provisional", creatorDeviceId: null, voucherDeviceId: MIA };
+
+let db: Db;
+
+beforeEach(async () => {
+	check.on = true;
+	db = await openCheckedStore();
+});
+
+afterEach(() => db.close());
+
+const upsert = (id: string, fields = {}, changes: Partial<ReplicationOp> = {}) =>
+	change(MIA, id, { payload: text(MIA, fields), ...changes });
+
+/** A person confirms that these devices are their own, like this one. */
+function confirmAsOwn(...devices: string[]): void {
+	const person = { db, actorId: "ada" } as unknown as MemoryStore;
+	db.prepare(`INSERT INTO actors(actor_id, display_name, is_local, status, created_at, updated_at)
+		VALUES ('ada', 'Ada', 1, 'active', '2026-01-01', '2026-01-01')`).run();
+	for (const device of devices) {
+		assign(person, device);
+		confirm(person, device, FINGERPRINT);
+	}
+}
+
+const knownKeys = () =>
+	db.prepare("SELECT device_id, fingerprint, source FROM memory_author_keys").all();
+const MIAS_KEY = { device_id: MIA, fingerprint: FINGERPRINT, source: "coordinator" };
+
+describe("text for a new copy", () => {
+	it("from its creator is recorded with the key that device used first", () => {
+		expect(receive(db, MIA, [upsert(MIAS)])).toMatchObject({ applied: 1 });
+		expect(evidenceFor(db, MIAS)).toEqual(FROM_MIA);
+		expect(knownKeys()).toEqual([MIAS_KEY]);
+	});
+
+	it("says whether a person paired that key", () => {
+		db.exec("UPDATE sync_peers SET explicit_pairing_fingerprint = pinned_fingerprint");
+		receive(db, MIA, [upsert(MIAS)]);
+		expect(knownKeys()).toEqual([{ ...MIAS_KEY, source: "paired" }]);
+	});
+
+	it("proves no creator when the ID names none", () => {
+		receive(db, MIA, [upsert(OLD_ID)]);
+		expect(evidenceFor(db, OLD_ID)).toEqual(CLAIMED);
+	});
+
+	it("from an own device names both, and accepts no key", () => {
+		confirmAsOwn(MIA);
+		const id = idFrom(SELF);
+		expect(receive(db, MIA, [change(MIA, id, { payload: text(SELF) })])).toMatchObject({
+			applied: 1,
+		});
+		expect(evidenceFor(db, id)).toEqual({
+			kind: "own_device",
+			creatorDeviceId: SELF,
+			voucherDeviceId: MIA,
+		});
+		expect(knownKeys()).toEqual([]);
+	});
+
+	it("covers the placement that its creator names", () => {
+		const placement_id = "11111111-1111-4111-8111-222222222222";
+		receive(db, MIA, [upsert(MIAS, { placement_id })]);
+		expect(db.prepare("SELECT placement_id FROM received_memory_evidence").all()).toEqual([
+			{ placement_id },
+		]);
+		expect(evidenceFor(db, MIAS)).toEqual(FROM_MIA);
+	});
+
+	it("isn't recorded when storing it fails", () => {
+		db.exec(`CREATE TEMP TRIGGER fail BEFORE INSERT ON replication_ops
+			BEGIN SELECT RAISE(ABORT, 'fixture'); END`);
+		expect(receive(db, MIA, [upsert(MIAS)]).errors).toHaveLength(1);
+		expect(db.prepare("SELECT * FROM received_memory_evidence").all()).toEqual([]);
+		expect(knownKeys()).toEqual([]);
+	});
+
+	it("isn't recorded while the check is off", () => {
+		check.on = false;
+		expect(receive(db, MIA, [upsert(MIAS)])).toMatchObject({ applied: 1 });
+		expect(evidenceFor(db, MIAS)).toBeNull();
+		expect(knownKeys()).toEqual([]);
+	});
+});
+
+it("stays with a memory that its creator moved, for the place it was filed in", () => {
+	recordPair(db);
+	hold(db, MIAS, { origin_device_id: MIA });
+	const moved = moveSide(MIA, MIAS, "new", { payload: text(MIA, { scope_id: BOUNDARY }) });
+	expect(receive(db, MIA, [moveSide(MIA, MIAS, "old"), moved])).toMatchObject({ errors: [] });
+	expect(
+		db.prepare("SELECT scope_id FROM memory_items WHERE import_key = ? AND active = 1").all(MIAS),
+	).toEqual([{ scope_id: BOUNDARY }]);
+	expect(evidenceFor(db, MIAS)).toEqual(FROM_MIA);
+});
+
+it("knows a creator again, so a later key needs a person's approval", () => {
+	receive(db, MIA, [upsert(MIAS)]);
+	db.exec("UPDATE memory_author_keys SET fingerprint = 'the key she had', public_key = 'earlier'");
+	const next = upsert(MIAS, { title: "Another title" }, { clock_rev: 6 });
+	expect(receive(db, MIA, [next])).toMatchObject({ applied: 0, refused: 1 });
+	expect(refusals(db)).toMatchObject([{ reason: "key_not_approved" }]);
+	expect(evidenceFor(db, MIAS)).toEqual(FROM_MIA);
+});
+
+describe("text for a copy that nobody vouched for yet", () => {
+	const holdMias = (changes = {}) => hold(db, MIAS, { origin_device_id: MIA, ...changes });
+
+	it("covers the copy when it replaces everything that evidence is about", () => {
+		holdMias();
+		expect(receive(db, MIA, [upsert(MIAS)])).toMatchObject({ applied: 1 });
+		expect(evidenceFor(db, MIAS)).toEqual(FROM_MIA);
+	});
+
+	it.each([
+		["title", "Held title"],
+		["body_text", "Held body"],
+		["tags_text", "held"],
+		["tags_text", "held", " "],
+		["actor_id", "somebody"],
+		["actor_display_name", "Somebody"],
+		["visibility", "shared"],
+		["workspace_id", "shared:held"],
+		["workspace_kind", "shared"],
+		["origin_source", "held"],
+		["trust_state", "trusted"],
+	])(
+		"doesn't cover a held %s that it leaves out, and still records the key",
+		(field, held, sent = null) => {
+			holdMias({ [field]: held });
+			const partial = upsert(MIAS, { [field]: sent });
+			expect(receive(db, MIA, [partial])).toMatchObject({ applied: 1 });
+			const kept = db.prepare(`SELECT ${field} FROM memory_items WHERE import_key = ?`).pluck();
+			expect(kept.get(MIAS)).toBe(held);
+			expect(evidenceFor(db, MIAS)).toBeNull();
+			expect(knownKeys()).toEqual([MIAS_KEY]);
+		},
+	);
+
+	it("doesn't cover a held origin that it contradicts", () => {
+		holdMias({ origin_device_id: TOM });
+		expect(receive(db, MIA, [upsert(MIAS)])).toMatchObject({ applied: 1 });
+		expect(evidenceFor(db, MIAS)).toBeNull();
+	});
+
+	it("covers a copy whose origin wasn't known", () => {
+		holdMias({ origin_device_id: "local" });
+		receive(db, MIA, [upsert(MIAS)]);
+		expect(evidenceFor(db, MIAS)).toEqual(FROM_MIA);
+	});
+
+	it("isn't recorded when the held version is newer", () => {
+		holdMias();
+		const older = upsert(MIAS, {}, { clock_rev: 2 });
+		expect(receive(db, MIA, [older])).toMatchObject({ applied: 0, conflicts: 1 });
+		expect(evidenceFor(db, MIAS)).toBeNull();
+		expect(knownKeys()).toEqual([]);
+	});
+});
+
+describe("text for a copy with evidence", () => {
+	beforeEach(() => receive(db, MIA, [upsert(MIAS, { actor_display_name: "Mia" })]));
+
+	it("covers what it leaves out", () => {
+		const partial = upsert(MIAS, { title: null, body_text: "Newer" }, { clock_rev: 6 });
+		expect(receive(db, MIA, [partial])).toMatchObject({ applied: 1 });
+		expect(
+			db.prepare("SELECT title, body_text, actor_display_name FROM memory_items").all(),
+		).toEqual([{ title: "New title", body_text: "Newer", actor_display_name: "Mia" }]);
+		expect(evidenceFor(db, MIAS)).toEqual(FROM_MIA);
+	});
+
+	it("doesn't cover what something else changed since", () => {
+		db.exec("UPDATE memory_items SET title = 'Changed here'");
+		const partial = upsert(MIAS, { title: null, body_text: "Newer" }, { clock_rev: 6 });
+		expect(receive(db, MIA, [partial])).toMatchObject({ applied: 1 });
+		expect(evidenceFor(db, MIAS)).toBeNull();
+	});
+
+	it.each([
+		["voucher", "voucher_device_id = 'device-tom'"],
+		["kind of evidence", "kind = 'own_device'"],
+		["creator", "creator_device_id = 'device-tom'"],
+		["key", "voucher_fingerprint = 'the key she had'"],
+		["creator's key", "creator_fingerprint = 'the key she had'"],
+		["pairing", "pairing_instance_id = 'the pairing before'"],
+	])("doesn't cover what it leaves out when that came with another %s", (_, earlier) => {
+		db.exec(`UPDATE received_memory_evidence SET ${earlier}`);
+		const partial = upsert(MIAS, { title: null, body_text: "Newer" }, { clock_rev: 6 });
+		expect(receive(db, MIA, [partial])).toMatchObject({ applied: 1 });
+		expect(evidenceFor(db, MIAS)).toBeNull();
+	});
+
+	it("covers the copy with other evidence when it leaves nothing out", () => {
+		confirmAsOwn(MIA, TOM);
+		const names = { actor_display_name: "Mia", tags_text: "discovery" };
+		const whole = text(MIA, { body_text: "Newer", ...names });
+		const next = change(TOM, MIAS, { payload: whole, clock_rev: 6 });
+		expect(receive(db, TOM, [next])).toMatchObject({ applied: 1 });
+		expect(evidenceFor(db, MIAS)).toEqual({
+			kind: "own_device",
+			creatorDeviceId: MIA,
+			voucherDeviceId: TOM,
+		});
+	});
+});

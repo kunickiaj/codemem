@@ -12,6 +12,7 @@ import {
 	change,
 	type Db,
 	everything,
+	evidenceFor,
 	FINGERPRINT,
 	hold,
 	idFrom,
@@ -176,7 +177,7 @@ describe("managed changes", () => {
 		const { result } = await receive([refused, next], { finalizeCursor: true });
 		expect(result).toMatchObject({ applied: 1, refused: 1 });
 		expect(live(TOMS)).toEqual([{ title: "Held title", scope_id: BOUNDARY }]);
-		expect(live(MIAS)).toHaveLength(1);
+		expect(evidenceFor(db, MIAS)).toMatchObject({ kind: "creator", voucherDeviceId: MIA });
 		expect(refusals(db)).toMatchObject([{ id: TOMS, times: 1 }]);
 		expect(position()).toBe(cursorOf(next));
 	});
@@ -239,6 +240,7 @@ describe("a managed snapshot page", () => {
 	it("applies an item from its author", async () => {
 		expect(await receive()).toMatchObject({ applied: 1 });
 		expect(bindings()).toEqual([MIAS]);
+		expect(evidenceFor(db, MIAS)).toMatchObject({ kind: "creator", voucherDeviceId: MIA });
 	});
 
 	it("waits when the pairing changed since the request", async () => {
