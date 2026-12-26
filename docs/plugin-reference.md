@@ -368,7 +368,7 @@ Uninstall: remove the `@codemem/pi-extension` packages entry and restart Pi. The
 | Compaction | `session_before_compact` attempts a flush only and does not skip recall. `session_compact` skips one new fetch only when `willRetry` is set and `reason` is not `manual` (overflow resume). Failed compaction, `agent_settled`, manual compaction, and a later user message clear that skip. A threshold compact skips only if that same guard matches |
 | Project | Nearest Git root, same walk as the other adapters |
 
-Prompt recall uses the latest user text, trimmed and cut at 500 characters (`recent work` when empty). Project scope is separate; this is not the OpenCode working-set query. Fetch order: prove `GET /api/prompt-pack-profile`, `POST /api/pack`, `codemem memory pack <query> --json`, then `pi-hook-inject`. That HTTP pack attempt times out at 2 seconds and does not write an OpenCode retrieval-ledger row.
+Prompt recall uses the latest user text, trimmed and cut at 500 characters (`recent work` when empty). Project scope is separate; this is not the OpenCode working-set query. Fetch order: prove `GET /api/prompt-pack-profile`, `POST /api/pack`, `codemem memory pack <query> --json`, then `pi-hook-inject`. That HTTP pack attempt times out at 2 seconds. Each request names the Pi session, so codemem can [record which memories it used](#which-memories-a-conversation-used).
 
 Already-shown items are omitted from a new pack when the response carries valid renderer item ids, fingerprints, and spans. Defaults are 8 items, 800 approximate pack tokens, and 16000 characters. Without `CODEMEM_INJECT_RETAINED_TOKEN_BUDGET`, 800 is the pack request budget and does not reserve the header. A positive retained ceiling is optional; a full ceiling attaches nothing new.
 
@@ -887,6 +887,20 @@ Failure semantics:
 - Stream POST failures are backoff-gated in plugin runtime (`CODEMEM_RAW_EVENTS_BACKOFF_MS`).
 - Availability checks are rate-limited (`CODEMEM_RAW_EVENTS_STATUS_CHECK_MS`) and use the queue-capable Viewer's memory-only readiness response.
 - Each periodic viewer sweep drains a bounded batch from accepted sessions, including sessions that remain active; failed batches are retried by viewer/store queue workers (`codemem diagnostics capture retry`).
+
+## Which memories a conversation used
+
+When codemem adds a pack to a prompt, it records which memories the pack contained and which conversation received it. The record holds memory IDs, keys, ranks and Spaces. It holds no prompt and no memory text. This applies to OpenCode, Claude Code, Codex and Pi, with the Viewer and with the commands that replace it.
+
+- **The database is busy.** The Viewer waits at most 25 ms for the record, then gives out the pack. It tries again after 0.1 seconds and then at least once per second until the record is stored, with the time of the pack. It also stores waiting records when it shuts down. Up to 200 records can wait. If more are waiting, the oldest is dropped and the Viewer's log says so.
+- **No Viewer.** `claude-hook-inject`, `codex-hook-inject` and `pi-hook-inject` record the pack themselves. They wait up to 0.5 seconds for a busy database, and less when the plugin's time limit is close.
+
+Some uses aren't recorded:
+
+- The Viewer is killed or crashes while a record is waiting, or the database stays busy for 2 seconds while the Viewer shuts down.
+- The database stays busy for as long as a hook command can wait. The command still gives out the pack and writes a line to the plugin log.
+- An MCP client calls a memory tool without naming its conversation. The use is then recorded without a conversation.
+- A model uses one of Pi's own `memory_*` tools, or runs a `codemem` command in a shell.
 
 ## Project label normalization
 

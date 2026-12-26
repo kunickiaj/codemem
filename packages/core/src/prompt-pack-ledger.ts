@@ -252,17 +252,26 @@ export function promptPackArtifactFingerprint(
 	return createHash("sha256").update(canonicalJson(fingerprintArtifact)).digest("hex");
 }
 
+export interface PromptPackRecordOptions {
+	/**
+	 * Gets the record of a pack with memories when the database didn't take it. It holds the state at
+	 * the time of the pack and none of its text. See `LatePackRecords`.
+	 */
+	onNotStored?: (record: RecordRetrievalAttemptInput) => void;
+}
+
 export function recordPromptPackArtifacts(
 	db: Database,
 	metadata: PromptPackAttemptMetadata,
 	query: string,
 	filters: MemoryFilters | undefined,
 	artifacts: PackArtifacts,
+	options: PromptPackRecordOptions = {},
 ): RetrievalLedgerWriteOutcome {
 	try {
 		const artifactFields = promptPackArtifactFields(db, query, filters, artifacts);
 		const timing = retryTiming(db, metadata);
-		const result = tryRecordRetrievalAttempt(db, {
+		const record: RecordRetrievalAttemptInput = {
 			...metadata,
 			...artifactFields,
 			startedAt: timing.startedAt,
@@ -272,9 +281,12 @@ export function recordPromptPackArtifacts(
 			deliveryStatus: "not_attempted",
 			latencyMs: timing.latencyMs,
 			recorderVersion: metadata.recorderVersion ?? PROMPT_PACK_RECORDER_VERSION,
-		});
+		};
+		const result = tryRecordRetrievalAttempt(db, record);
 		if (result.ok && result.value.inserted)
 			bindRecordedAttempt(db, metadata, query, filters, artifacts);
+		if (!result.ok && result.reason === "storage_unavailable" && record.selectedCount > 0)
+			options.onNotStored?.(record);
 		return result;
 	} catch {
 		return {

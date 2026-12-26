@@ -6,6 +6,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { PiExtensionConfig } from "./config.js";
@@ -234,6 +235,24 @@ export function parseProvenPack(body: unknown): ProvenPack | null {
 	return pack;
 }
 
+/** Names the conversation that gets a pack, so that codemem records which memories it used. */
+export interface PackAttempt {
+	attempt_id: string;
+	started_at: string;
+	source: "pi";
+	stream_id?: string;
+	source_session_id?: string;
+}
+
+export function packAttempt(sessionId: string | null): PackAttempt {
+	return {
+		attempt_id: randomUUID(),
+		started_at: new Date().toISOString(),
+		source: "pi",
+		...(sessionId ? { stream_id: sessionId, source_session_id: sessionId } : {}),
+	};
+}
+
 /**
  * GET /api/prompt-pack-profile, then POST /api/pack with db_path + identity_target.
  * Returns a contract-valid pack, including a zero-item pack; null means unproven,
@@ -248,6 +267,8 @@ export async function proveAndPostPack(
 		signal: AbortSignal;
 		limit?: number;
 		tokenBudget?: number;
+		/** Records in which conversation the memories were used. */
+		attempt?: PackAttempt;
 	},
 ): Promise<ProvenPack | null> {
 	if (!config.viewerEnabled) return null;
@@ -274,6 +295,7 @@ export async function proveAndPostPack(
 			token_budget: args.tokenBudget ?? config.injectTokenBudget,
 			...(args.project ? { project: args.project } : {}),
 			...target,
+			...(args.attempt ? { attempt: args.attempt } : {}),
 		}),
 		signal: args.signal,
 	});

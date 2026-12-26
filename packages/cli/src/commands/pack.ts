@@ -19,6 +19,7 @@ import {
 	recordPromptPackTerminal,
 	resolveDbPath,
 	tryUpdateRetrievalDelivery,
+	withShortPackWriteWait,
 } from "@codemem/core";
 import { Command, Option } from "commander";
 import { helpStyle } from "../help-style.js";
@@ -95,6 +96,8 @@ const INTERNAL_LEDGER_KEYS = new Set([
 	"failure_stage",
 	"original_attempt_id",
 ]);
+/** A busy database delays the pack by this much at most. Its plugins stop waiting after 8 s or more. */
+const LEDGER_WAIT_MS = 2_000;
 const INTERNAL_LEDGER_ACTIONS = new Set(["record", "delivery", "cache_reuse", "recall"]);
 const INTERNAL_RETRIEVAL_STATUSES = new Set(["skipped", "failed"]);
 const INTERNAL_DELIVERY_STATUSES = new Set(["handed_off", "failed", "unknown"]);
@@ -223,7 +226,11 @@ export function handleInstrumentedPackLedger(
 	filters: MemoryFilters | undefined,
 	artifacts: PackArtifacts,
 ): RetrievalLedgerWriteOutcome {
-	return recordPromptPackArtifacts(db, attemptMetadata(payload), context, filters, artifacts);
+	return withShortPackWriteWait(
+		db,
+		() => recordPromptPackArtifacts(db, attemptMetadata(payload), context, filters, artifacts),
+		LEDGER_WAIT_MS,
+	);
 }
 
 function describeCandidate(candidate: PackTrace["retrieval"]["candidates"][number]): string[] {
@@ -335,10 +342,11 @@ async function withStore(
 
 function ledgerAutomaticContext(
 	payload: InternalLedgerPayload | undefined,
-): AutomaticContext | null {
-	// Internal ledger stdin comes only from the OpenCode plugin; keep the same source guard as Viewer.
-	if (payload?.source?.trim().toLowerCase() !== "opencode") return null;
-	if (!payload.source_session_id) return null;
+): AutomaticContext | null | undefined {
+	// Keep the same source guard as the Viewer: another named host gets an ordinary pack.
+	const source = payload?.source?.trim().toLowerCase();
+	if (source && source !== "opencode") return undefined;
+	if (!source || !payload?.source_session_id) return null;
 	return { source: "opencode", hostSessionId: payload.source_session_id };
 }
 
@@ -372,6 +380,7 @@ async function packAction(
 				renderOptions,
 				ledgerAutomaticContext(ledgerPayload),
 				{
+					usageLockWait: "short",
 					onSources: (tokens) => {
 						sources = tokens;
 					},

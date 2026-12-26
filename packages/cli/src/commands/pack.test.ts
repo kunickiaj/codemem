@@ -67,7 +67,7 @@ vi.mock("@codemem/core", async (importOriginal) => {
 	return {
 		...actual,
 		MemoryStore: class {
-			db = {};
+			db = { pragma: () => 0 };
 			constructor(dbPath?: string) {
 				storePaths.push(dbPath);
 			}
@@ -390,7 +390,7 @@ describe("hidden pack compatibility", () => {
 				{},
 				undefined,
 				metadata === "valid" ? { source: "opencode", hostSessionId: "session-fixture" } : null,
-				{ onSources: expect.any(Function) },
+				{ usageLockWait: "short", onSources: expect.any(Function) },
 			);
 			expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toEqual({
 				...result,
@@ -760,7 +760,7 @@ describe("automatic ledger continuity", () => {
 			{},
 			undefined,
 			null,
-			{ onSources: expect.any(Function) },
+			{ usageLockWait: "short", onSources: expect.any(Function) },
 		);
 		expect(JSON.parse(String(logSpy.mock.calls.at(-1)?.[0]))).toMatchObject({
 			pack_text: "## Summary\n[101] (decision) Safe output",
@@ -800,8 +800,30 @@ describe("automatic ledger continuity", () => {
 			{},
 			undefined,
 			{ source: "opencode", hostSessionId: "host-session-1" },
-			{ onSources: expect.any(Function) },
+			{ usageLockWait: "short", onSources: expect.any(Function) },
 		);
+	});
+
+	it("gives a named host other than OpenCode an ordinary pack", async () => {
+		vi.spyOn(process, "stdin", "get").mockReturnValue(
+			Readable.from([
+				JSON.stringify({
+					attempt_id: "018f2db4-f9d3-7a22-8d18-000000000009",
+					source: "pi",
+					source_session_id: "conversation",
+				}),
+			]) as unknown as typeof process.stdin,
+		);
+		buildMemoryPackAsync.mockResolvedValue(packFixture());
+		vi.spyOn(console, "log").mockImplementation(() => {});
+
+		await parsePackCommand(["safe query", "--json", "--internal-ledger", "--all-projects"]);
+
+		expect(buildMemoryPackAsync.mock.calls[0]?.[5]).toBeUndefined();
+		expect((recordPromptPackArtifacts.mock.calls[0] as unknown[])[1]).toMatchObject({
+			source: "pi",
+			sourceSessionId: "conversation",
+		});
 	});
 
 	it("marks valid identity-less internal metadata as unmapped automatic context", async () => {
@@ -821,7 +843,7 @@ describe("automatic ledger continuity", () => {
 			{},
 			undefined,
 			null,
-			{ onSources: expect.any(Function) },
+			{ usageLockWait: "short", onSources: expect.any(Function) },
 		);
 	});
 });
