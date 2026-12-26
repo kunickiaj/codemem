@@ -303,6 +303,19 @@ it("checks what is readable once it may write", () => {
 	expect(isActive(spaces.personalId)).toBe(true);
 });
 
+it("shows no title written after access ended, in a timeline", () => {
+	const { store, spaces, dbPath, deny } = fixture;
+	const written = writeBefore("AND memory_items.id = ?\n\t\t\t LIMIT 1", dbPath, (db) => {
+		deny(undefined, db);
+		db.exec("UPDATE memory_items SET title = 'Later title'");
+	});
+	const timeline = store.timeline(null, spaces.personalId, 5, 5);
+	expect(written()).toBe(true);
+	expect(timeline).toHaveLength(3);
+	expect(JSON.stringify(timeline)).not.toContain("Later title");
+	expect(store.timeline(null, spaces.personalId, 5, 5)).toHaveLength(2);
+});
+
 it("tells no Project of a memory that isn't readable any more", () => {
 	const { store, spaces, deny } = fixture;
 	store.db

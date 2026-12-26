@@ -1457,7 +1457,10 @@ export function timeline(
 		return [];
 	}
 
-	return timelineAround(store, anchorRef, depthBefore, depthAfter, filters, summarySessionId);
+	const anchor = anchorRef;
+	return inOneSnapshot(store.db, () =>
+		timelineAround(store, anchor, depthBefore, depthAfter, filters, summarySessionId),
+	);
 }
 
 /** Fetch memories before/after an anchor within the same session. */
