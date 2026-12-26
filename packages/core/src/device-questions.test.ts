@@ -218,15 +218,15 @@ it("reads the name and the pairing of a question in one snapshot", () => {
 	expect(laptop && answer(laptop)).toBe(false);
 });
 
-it("changes only the table that holds the answer", () => {
+it("changes only the answer and the request to read the device's memories again", () => {
 	changeKey("mia");
 	const before = contents();
 	answer(onlyQuestion("confirm_own_device", "laptop"));
-	expect(changedTables(before)).toEqual(["own_device_grants"]);
+	expect(changedTables(before)).toEqual(["authorship_recovery", "own_device_grants"]);
 
 	const between = contents();
 	answer(onlyQuestion("approve_key", "mia"));
-	expect(changedTables(between)).toEqual(["memory_author_keys"]);
+	expect(changedTables(between)).toEqual(["authorship_recovery", "memory_author_keys"]);
 });
 
 it("reads the questions without changing anything", () => {
