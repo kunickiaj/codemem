@@ -7,9 +7,14 @@ import {
 	MemoryStore,
 	readPeerTransportPolicy,
 	resolveDbPath,
+	type SyncMemorySnapshotItem,
 } from "@codemem/core";
 import { serve } from "@hono/node-server";
 import { afterEach, expect, it, vi } from "vitest";
+import {
+	legacySourceTransportScopes,
+	pinLegacySourceTransport,
+} from "../../../core/src/legacy-source-history-store.js";
 import { promotePeerToNoiseRequired } from "../../../core/src/sync-transport-policy.js";
 import { createSyncApp } from "../../../viewer-server/src/sync-app.js";
 import { channelStore } from "../../../viewer-server/src/sync-channel-dispatch-test-fixtures.js";
@@ -20,6 +25,8 @@ import { runSyncBootstrap } from "./sync-bootstrap.js";
 const channel = vi.hoisted(() => ({
 	paths: [] as string[],
 	status: {} as Record<string, unknown>,
+	/** Memories a seed puts in its snapshot although the request names no Space. */
+	items: [] as SyncMemorySnapshotItem[],
 	/** Runs on this device once the snapshot has arrived, before it is stored. */
 	afterDownload: undefined as (() => void) | undefined,
 	/** Runs after the command read the peer and before it reads the pairing. */
@@ -30,7 +37,7 @@ vi.mock("@codemem/core", async (original) => {
 	const fetchAllSnapshotPages: typeof actual.fetchAllSnapshotPages = async (...args) => {
 		const snapshot = await actual.fetchAllSnapshotPages(...args);
 		channel.afterDownload?.();
-		return snapshot;
+		return { ...snapshot, items: [...snapshot.items, ...channel.items] };
 	};
 	const readPairingInstanceId: typeof actual.readPairingInstanceId = (...args) => {
 		channel.betweenAdmissionReads?.();
@@ -60,6 +67,7 @@ const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
 	channel.paths.length = 0;
 	channel.status = {};
+	channel.items = [];
 	channel.afterDownload = undefined;
 	channel.betweenAdmissionReads = undefined;
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
@@ -326,6 +334,38 @@ it("keeps every memory stored here, because the default stream names no Space", 
 	expect(s.result()).toMatchObject({ ok: true, applied: 0, deleted: 0 });
 	expect(before).toHaveLength(1);
 	expect(memories()).toEqual(before);
+});
+
+it("stores no memory of a Space, so an unfinished 0.51 move there stays paused", async () => {
+	const s = await seedAndWorker({ gate: true });
+	pinLegacySourceTransport(s.worker.db, "https://coord.invalid", "g1", new Set(["space-a"]));
+	const before = syncProgress(s.worker);
+	const now = "2026-01-01T00:00:00Z";
+	channel.items = [
+		{
+			entity_id: "memory-1",
+			op_type: "upsert",
+			payload_json: JSON.stringify({
+				title: "From the seed",
+				body_text: "text",
+				kind: "discovery",
+				visibility: "shared",
+				scope_id: "space-a",
+			}),
+			clock_rev: 1,
+			clock_updated_at: now,
+			clock_device_id: s.localDeviceId,
+		},
+	];
+
+	await s.bootstrap();
+
+	expect(channel.paths).toContain("/v1/snapshot");
+	expect(s.result()).toEqual({ error: "bootstrap_failed", message: "scope_mismatch" });
+	expect(s.worker.db.prepare("SELECT COUNT(*) FROM memory_items").pluck().get()).toBe(0);
+	expect(syncProgress(s.worker)).toEqual(before);
+	expect(legacySourceTransportScopes(s.worker.db)).toEqual(new Set(["space-a"]));
+	expect(process.exitCode).toBe(1);
 });
 
 it("asks for no snapshot when the seed's status names another sync protocol", async () => {

@@ -7,6 +7,7 @@ import {
 } from "@codemem/core/internal/relay-runtime";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { recordCoordinatorDeviceRemoved } from "../../core/src/coordinator-removal-notice.js";
 import { createApp } from "./index.js";
 
 vi.mock("@codemem/core", async (importOriginal) => ({
@@ -460,5 +461,26 @@ describe("manual sync while this device is removed from sharing", () => {
 			expect.objectContaining({ syncEnabled: true }),
 			expect.objectContaining({ peerDeviceIds: ["peer-a"], keysDir: "/manual-sync-test-keys" }),
 		);
+	});
+
+	it("contacts no peer its coordinator provided", async () => {
+		const coordinator = "https://coordinator.example.test";
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", coordinator);
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_GROUP", "group-a");
+		db.prepare("UPDATE sync_peers SET discovered_via_coordinator_id = ?").run(coordinator);
+		recordCoordinatorDeviceRemoved(db, { coordinatorId: coordinator, groupIds: ["group-a"] });
+		const actual = await vi.importActual<typeof core>("@codemem/core");
+		runSyncPass.mockImplementationOnce(actual.runSyncPass);
+		const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("network disabled"));
+		const f = fixture();
+
+		const response = await f.run({ peer_device_id: "peer-a" });
+
+		expect(await response.json()).toMatchObject({
+			items: [
+				{ peer_device_id: "peer-a", ok: false, error: "this device was removed from sharing" },
+			],
+		});
+		expect(fetch.mock.calls.filter(([url]) => String(url).includes("peer-a"))).toEqual([]);
 	});
 });
