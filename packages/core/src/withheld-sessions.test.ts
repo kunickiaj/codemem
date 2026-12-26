@@ -1,18 +1,11 @@
 /* A conversation in which an unreadable memory was used isn't sent to the observer model. */
 import { randomUUID } from "node:crypto";
-import {
-	existsSync,
-	mkdtempSync,
-	realpathSync,
-	rmSync,
-	statSync,
-	utimesSync,
-	writeFileSync,
-} from "node:fs";
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { connect } from "./db.js";
+import { connect, type Database } from "./db.js";
 import { replayBatchExtraction } from "./extraction-replay.js";
 import { assertMayAsk } from "./held-sources.js";
 import type { IngestOptions } from "./ingest-pipeline.js";
@@ -32,8 +25,15 @@ import {
 	writeBeforeLock,
 } from "./space-denial-test-fixtures.js";
 import { MemoryStore } from "./store.js";
-import { announceWaitingUses, waitingUses } from "./waiting-uses.js";
-import { isSessionWithheld, withheldSessionReport } from "./withheld-sessions.js";
+import { acquireViewerWriterLock, isViewerRunningElsewhere } from "./viewer-writer-lock.js";
+import { holdViewerLockInAnotherProcess } from "./viewer-writer-lock-test-holder.js";
+import { waitingUses } from "./waiting-uses.js";
+import { extractionCheck, isSessionWithheld, withheldSessionReport } from "./withheld-sessions.js";
+
+vi.mock("./viewer-writer-lock.js", async (original) => {
+	const actual = await original<typeof import("./viewer-writer-lock.js")>();
+	return { ...actual, isViewerRunningElsewhere: vi.fn(actual.isViewerRunningElsewhere) };
+});
 
 vi.mock("./vectors.js", async (original) => ({
 	...(await original<typeof import("./vectors.js")>()),
@@ -42,6 +42,7 @@ vi.mock("./vectors.js", async (original) => ({
 
 const FOUND =
 	"<observation><type>discovery</type><title>Watering</title><narrative>The garden is watered twice a week in summer.</narrative></observation>";
+const TALK = { source: "opencode", streamId: "talk" };
 const LONG_AGO = "2020-01-01T00:00:00.000Z";
 
 let dir: string;
@@ -54,6 +55,7 @@ beforeEach(async () => {
 
 afterEach(() => {
 	vi.restoreAllMocks();
+	vi.mocked(isViewerRunningElsewhere).mockReset();
 	vi.unstubAllEnvs();
 	fixture.store.close();
 	rmSync(dir, { recursive: true, force: true });
@@ -206,59 +208,84 @@ it("waits as well while the uses of a pack aren't stored yet", async () => {
 	expect(sent).toHaveLength(1);
 });
 
-it("waits in another process as well while the uses of a pack aren't stored yet", () => {
-	const { store, deny } = fixture;
+it("leaves extraction to a Viewer in another process while a refusal is stored", async () => {
+	const { store, spaces, dbPath, deny } = fixture;
 	capture();
-	capture("another talk");
-	deny();
-	const cli = new MemoryStore(store.dbPath, { keysDir: join(dir, "keys") });
-	const talk = { source: "opencode", streamId: "talk" };
-	const note = `${realpathSync(store.dbPath)}-waiting-uses.json`;
-	const use = { source: "opencode", streamId: "talk", sessionId: null };
+	use(spaces.authorizedId);
+	const { sent, settings } = observer();
+	const viewer = await holdViewerLockInAnotherProcess(dbPath);
 	try {
-		expect(isSessionWithheld(cli, talk)).toBe(false);
-		expect(announceWaitingUses(store.db, [use])).toBe(true);
-		expect(statSync(note).mode & 0o777).toBe(0o600);
-		expect(isSessionWithheld(cli, talk)).toBe(true);
-		expect(isSessionWithheld(cli, { ...talk, streamId: "another talk" })).toBe(false);
-		// Nobody writes it any more when the process died, so it doesn't count for long.
-		const old = new Date(Date.now() - 61_000);
-		utimesSync(note, old, old);
-		expect(isSessionWithheld(cli, talk)).toBe(false);
-		expect(isSessionWithheld(store, talk)).toBe(true);
-		writeFileSync(note, "not a list");
-		expect(isSessionWithheld(cli, talk)).toBe(false);
-		announceWaitingUses(store.db, []);
-		expect(existsSync(note)).toBe(false);
-		expect(isSessionWithheld(store, talk)).toBe(false);
+		// Without a refusal there is nothing that a waiting record could tell.
+		expect(isSessionWithheld(store, TALK)).toBe(false);
+		deny();
+		expect(await flush(settings)).toEqual({ flushed: 0, updatedState: 0 });
+		expect(sent).toEqual([]);
+		expect(store.rawEventsSinceBySeq("talk")).toHaveLength(2);
+		// The counts don't call every conversation withheld because of it.
+		expect(withheldSessionReport(store)).toEqual([]);
 	} finally {
-		cli.close();
+		viewer.kill();
+		await once(viewer, "exit");
 	}
+	expect(await flush(settings)).toEqual({ flushed: 2, updatedState: 1 });
+	expect(sent).toHaveLength(1);
+	const lock = acquireViewerWriterLock(dbPath);
+	expect(isSessionWithheld(store, TALK)).toBe(false);
+	lock.release();
 });
 
-it.each([1, 2, 3, 4, 5])(
-	"finds a record that is stored before step %i of a check elsewhere",
-	(step) => {
-		const { store, spaces, deny } = fixture;
-		capture();
-		deny();
-		announceWaitingUses(store.db, [{ source: "opencode", streamId: "talk", sessionId: null }]);
-		const cli = new MemoryStore(store.dbPath, { keysDir: join(dir, "keys") });
-		const prepare = cli.db.prepare.bind(cli.db);
-		let steps = 0;
-		vi.spyOn(cli.db, "prepare").mockImplementation(((sql: string) => {
-			steps++;
-			if (steps === step) {
-				use(spaces.unauthorizedId);
-				announceWaitingUses(store.db, []);
-			}
-			return prepare(sql);
-		}) as never);
-		expect(isSessionWithheld(cli, { source: "opencode", streamId: "talk" })).toBe(true);
-		expect(steps).toBeGreaterThanOrEqual(step);
-		cli.close();
-	},
-);
+it("stops extraction and replay in another process when a Viewer starts before the request", async () => {
+	const { store, spaces, dbPath, deny } = fixture;
+	capture();
+	use(spaces.authorizedId);
+	deny();
+	const { sent, settings } = observer();
+	const { observe } = settings.observer;
+	const running = vi.mocked(isViewerRunningElsewhere);
+	settings.observer.observe = (...args) => {
+		// Only the first lookup counts, because it comes before the snapshot.
+		running.mockReset().mockReturnValueOnce(true).mockReturnValue(false);
+		return observe(...args);
+	};
+	await flush(settings);
+	expect(sent).toEqual([]);
+	await flush(observer().settings);
+	const batchId = Number(store.db.prepare("SELECT id FROM raw_event_flush_batches").pluck().get());
+	const replay = () =>
+		replayBatchExtraction(dbPath, settings.observer, { batchId, scenarioId: "simple-batch-shape" });
+	await expect(replay()).rejects.toMatchObject({ code: "sources_unavailable" });
+	running.mockReturnValue(true);
+	await expect(replay()).rejects.toThrow("Stop the Viewer");
+	expect(sent).toEqual([]);
+});
+
+/** A Viewer stores the use that waited and stops, right before step `step` of what `db` does. */
+function viewerStopsBefore(step: number, db: Database): () => number {
+	const running = vi.mocked(isViewerRunningElsewhere).mockReturnValue(true);
+	const prepare = db.prepare.bind(db);
+	let steps = 0;
+	vi.spyOn(db, "prepare").mockImplementation(((sql: string) => {
+		steps++;
+		if (steps === step) {
+			use(fixture.spaces.unauthorizedId);
+			running.mockReturnValue(false);
+		}
+		return prepare(sql);
+	}) as never);
+	return () => steps;
+}
+
+it.each([1, 2, 3, 4, 5])("finds a use that a Viewer stored and stopped before step %i", (step) => {
+	const { dbPath, deny } = fixture;
+	capture();
+	deny();
+	const cli = new MemoryStore(dbPath, { keysDir: join(dir, "keys") });
+	const steps = viewerStopsBefore(step, cli.db);
+	const check = step % 2 ? () => !isSessionWithheld(cli, TALK) : extractionCheck(cli, TALK, []);
+	expect(check()).toBe(false);
+	expect(steps()).toBeGreaterThan(0);
+	cli.close();
+});
 
 it("sends a session in which only readable memories were used", async () => {
 	const { spaces, deny } = fixture;
