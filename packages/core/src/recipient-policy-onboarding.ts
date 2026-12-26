@@ -315,17 +315,6 @@ function canonicalizeDirectProjectRequest(
 	};
 }
 
-function previewProjectFacts(
-	db: Database,
-	request: NormalizedRequest,
-	{ readContext }: PreviewOptions,
-) {
-	return {
-		facts: projectFacts(db, readContext),
-		canonicalProjectIdentities: canonicalDirectProjectIdentities(db, request),
-	};
-}
-
 function managedProjectFact(db: Database, projectId: string): ShownProjectFact | null {
 	for (const row of db
 		.prepare(
@@ -872,7 +861,7 @@ function buildPreview(
 	options: PreviewOptions = {},
 ): RecipientPolicyOnboardingPreviewV1 {
 	assertActiveIdentity(db, request.binding.identityId);
-	const { facts, canonicalProjectIdentities } = previewProjectFacts(db, request, options);
+	const facts = projectFacts(db, options.readContext);
 	let team: RecipientPolicyOnboardingPreviewV1["team"] = null;
 	let sources = new Map() as SourcesByProject;
 	if (request.journey === "team") {
@@ -881,11 +870,13 @@ function buildPreview(
 		sources = teamSources(db, selectedTeam);
 	}
 	if (request.journey === "direct_project") {
-		for (const projectId of canonicalProjectIdentities) {
-			if (!facts.isShown(projectId)) {
+		for (const asked of request.canonicalProjectIdentities) {
+			// Checked as asked, because the repository of a shown folder can be a withheld one.
+			if (!facts.isShown(asked)) {
 				throw new RecipientPolicyOnboardingRequestError("not_found", "project_not_found");
 			}
-			addSource(sources, { projectId, saved: projectId }, { kind: "direct" });
+			const projectId = facts.names.policyIdentity(asked);
+			addSource(sources, { projectId, saved: asked }, { kind: "direct" });
 		}
 	}
 	if (request.journey === "add_device") {
@@ -934,7 +925,7 @@ export function previewRecipientPolicyOnboarding(
 	request: RecipientPolicyOnboardingPreviewRequestV1,
 	options: PreviewOptions = {},
 ): RecipientPolicyOnboardingPreviewV1 {
-	return buildPreview(db, canonicalizeDirectProjectRequest(db, normalizeRequest(request)), options);
+	return buildPreview(db, normalizeRequest(request), options);
 }
 
 function reviewedIntentTarget(request: NormalizedRequest) {

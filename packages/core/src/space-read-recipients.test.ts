@@ -271,3 +271,28 @@ it("calls a Project by its folder where only withheld sessions tell the reposito
 		"project_not_found",
 	);
 });
+
+it("invites to a shown folder whose repository only withheld sessions tell", () => {
+	const { store, deny } = fixture;
+	const folder = addShownCheckout();
+	const invite = (...canonicalProjectIdentities: string[]) =>
+		previewRecipientPolicyOnboarding(
+			store.db,
+			{ ...invitation(), journey: "direct_project", canonicalProjectIdentities },
+			{ readContext: store.ownershipFilterContext() },
+		);
+	expect(invite(folder).projects).toMatchObject([
+		{ canonicalProjectIdentity: PROJECT, existingMemoryCount: 4 },
+	]);
+	expect(invite(folder, PROJECT)).toEqual(invite(PROJECT));
+	deny();
+	const preview = invite(folder);
+	expect(preview.projects).toMatchObject([
+		{ canonicalProjectIdentity: folder, displayName: "shown-project", existingMemoryCount: 1 },
+	]);
+	expect(preview.excludedProjects).toEqual([]);
+	expect(JSON.stringify(preview)).not.toContain(PROJECT);
+	// Only what is shown can be asked for, so the answer doesn't confirm the repository.
+	for (const asked of [[PROJECT], [folder, PROJECT]])
+		expect(() => invite(...asked)).toThrow("project_not_found");
+});
