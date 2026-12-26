@@ -416,7 +416,6 @@ describe("a removal in a moved Project", () => {
 
 describe("a change whose evidence depends on an earlier change of the batch", () => {
 	const OLD_ID = "memory-without-a-creator";
-	const BLANK = { title: "", body_text: "", active: 0, metadata_json: "{}" };
 	const updates = () => [
 		change(MIA, OLD_ID, { payload: text(MIA) }),
 		change(MIA, OLD_ID, { payload: text(MIA, { title: "Newest title" }), clock_rev: 6 }),
@@ -425,8 +424,9 @@ describe("a change whose evidence depends on an earlier change of the batch", ()
 		db.prepare("SELECT title FROM memory_items WHERE import_key = ?").pluck().all(OLD_ID);
 
 	it("is decided by what is stored when its turn comes", () => {
-		// The blank copy proves nothing. With text it names Tom, as it did before.
-		hold(db, OLD_ID, BLANK);
+		// Something else in the same transaction gives the memory to Tom after the first change.
+		db.exec(`CREATE TEMP TRIGGER give AFTER INSERT ON replication_ops
+			BEGIN UPDATE memory_items SET origin_device_id = '${TOM}' WHERE import_key = '${OLD_ID}'; END`);
 		const ops = [...updates(), behind()];
 		expect(receive(db, MIA, ops)).toMatchObject({ applied: 2, errors: [], refused: 1 });
 		expect(stored()).toEqual(["New title"]);

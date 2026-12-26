@@ -3814,6 +3814,8 @@ export class MemoryStore {
 						FROM ${schema.syncPeers}
 						WHERE ${schema.syncPeers.peer_device_id} IS NOT NULL
 					)`,
+					// Such a device sent memories under its own key, so it isn't one from before sync.
+					sql`${schema.memoryItems.origin_device_id} NOT IN (SELECT device_id FROM memory_author_keys)`,
 				),
 			)
 			.groupBy(schema.memoryItems.origin_device_id)

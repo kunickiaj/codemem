@@ -10,11 +10,13 @@ import {
 	type CoordinatorSyncConfig,
 	readCoordinatorSyncConfig,
 } from "./coordinator-sync-config.js";
-import { recordEvidenceOfWholeCopy } from "./memory-author-check.js";
+import { evidenceOfWholeCopy } from "./memory-author-check.js";
 import { MEMORY_AUTHOR_CHECK_ENABLED } from "./memory-author-switch.js";
 import { pairAccepted } from "./pair-acceptance.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
+import { recordReceivedEvidence } from "./received-memory-evidence.js";
 import { redactMemoryFields, SecretScanner } from "./secret-scanner.js";
+import { type AuthorColumns, checkedAuthor } from "./stored-memory-author.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import {
 	type ApplyReplicationOpsOptions,
@@ -784,8 +786,13 @@ function applyOne(db: Database, op: ReplicationOp, context: ApplyContext, totals
 		.get(op.entity_id, context.peerDeviceId, DEFAULT_SYNC_SCOPE_ID);
 	if (typeof id !== "number") return;
 	if (op.op_type === "upsert") {
-		replaceRetainedFields(db, id, op, context.scanner);
-		recordEvidenceOfWholeCopy(db, id, op.entity_id, { localDeviceId, sender: laneSender(context) });
+		const evidence = evidenceOfWholeCopy(db, op.entity_id, {
+			localDeviceId,
+			sender: laneSender(context),
+		});
+		const author = checkedAuthor(db, op.entity_id, evidence);
+		replaceRetainedFields(db, id, op, { author, scanner: context.scanner });
+		if (evidence) recordReceivedEvidence(db, id, evidence);
 	}
 	totals.written.push(id);
 }
@@ -799,13 +806,17 @@ function replaceRetainedFields(
 	db: Database,
 	memoryId: number,
 	op: ReplicationOp,
-	scanner: SecretScanner = new SecretScanner(),
+	{
+		author,
+		scanner = new SecretScanner(),
+	}: { author: Partial<AuthorColumns>; scanner?: SecretScanner },
 ): void {
 	const sent = redactMemoryFields({ ...(parsePayload(op) ?? {}) }, scanner).target as Record<
 		string,
 		unknown
 	>;
 	const text = (value: unknown) => (typeof value === "string" ? value : null);
+	const { actor_id, actor_display_name } = { ...sent, ...author };
 	db.prepare(
 		`UPDATE memory_items SET confidence = ?, tags_text = ?, actor_id = ?, actor_display_name = ?,
 		 workspace_id = ?, workspace_kind = ?, origin_source = ?, trust_state = ?, project = ?
@@ -813,8 +824,8 @@ function replaceRetainedFields(
 	).run(
 		typeof sent.confidence === "number" ? sent.confidence : null,
 		text(sent.tags_text)?.trim() ?? "",
-		text(sent.actor_id),
-		text(sent.actor_display_name),
+		text(actor_id),
+		text(actor_display_name),
 		text(sent.workspace_id),
 		text(sent.workspace_kind),
 		text(sent.origin_source),
