@@ -300,13 +300,25 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # GitHub skips a job when one it needs fails, and a skipped required check counts as passed.
+  # So this one always runs, except when the scope job succeeded and found nothing to check.
   d1-statement-check:
     name: D1 Statement Check
     needs: [d1-scope, d1-statement-capture]
-    if: needs.d1-scope.outputs.run == 'true'
+    if: always() && (needs.d1-scope.result != 'success' || needs.d1-scope.outputs.run == 'true')
     runs-on: ubuntu-latest
 
     steps:
+      - name: Require every capture part
+        env:
+          SCOPE_RESULT: ${{ needs.d1-scope.result }}
+          CAPTURE_RESULT: ${{ needs.d1-statement-capture.result }}
+        run: |
+          if [ "$SCOPE_RESULT" != success ] || [ "$CAPTURE_RESULT" != success ]; then
+            echo "D1 Statement Check failed: scope=$SCOPE_RESULT, capture=$CAPTURE_RESULT. Expected both to succeed." >&2
+            exit 1
+          fi
+
       - uses: actions/checkout@v6
 
       - name: Install pnpm

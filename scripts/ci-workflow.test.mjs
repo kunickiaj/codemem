@@ -688,12 +688,33 @@ describe("D1 statement check", () => {
 		assert.match(capture, /^ {10}name: d1-statements-\$\{\{ matrix\.part \}\}$/m);
 		assert.match(capture, /^ {10}if-no-files-found: error$/m);
 		assert.match(capture, scoped);
-		// The check waits for every part. A failed part skips it, so it cannot pass on less.
+		// The check waits for every part.
 		assert.match(check, /^ {4}needs: \[d1-scope, d1-statement-capture\]$/m);
-		assert.match(check, scoped);
 		assert.match(check, /^ {10}pattern: d1-statements-\*$/m);
-		assert.doesNotMatch(check, /merge-multiple|always\(\)|continue-on-error/u);
+		assert.doesNotMatch(check, /merge-multiple|continue-on-error/u);
 		assert.match(check, /check:d1-statements:compile "\$RUNNER_TEMP\/d1-statements"$/m);
+	});
+
+	it("fails, rather than being skipped, when a part or the scope job did not succeed", () => {
+		// Arrange
+		const check = getJob(ciWorkflow, "d1-statement-check");
+		const first = check.split(/^ {6}- /m)[1];
+		const script = first.match(/^ {8}run: \|\n((?: {10}.*\n)+)/m);
+		assert.ok(script, "expected the first step to check the results");
+		const status = (SCOPE_RESULT, CAPTURE_RESULT) =>
+			spawnSync("bash", ["-e", "-c", script[1]], { env: { SCOPE_RESULT, CAPTURE_RESULT } }).status;
+		// Assert: a skipped required check counts as passed, so the job must run and fail.
+		assert.match(
+			check,
+			/^ {4}if: always\(\) && \(needs\.d1-scope\.result != 'success' \|\| needs\.d1-scope\.outputs\.run == 'true'\)$/m,
+		);
+		assert.match(first, /^ {10}SCOPE_RESULT: \$\{\{ needs\.d1-scope\.result \}\}$/m);
+		assert.match(first, /^ {10}CAPTURE_RESULT: \$\{\{ needs\.d1-statement-capture\.result \}\}$/m);
+		assert.equal(status("success", "success"), 0);
+		for (const bad of ["failure", "cancelled", "skipped", ""]) {
+			assert.equal(status("success", bad), 1, `capture ${bad}`);
+			assert.equal(status(bad, "success"), 1, `scope ${bad}`);
+		}
 	});
 });
 
