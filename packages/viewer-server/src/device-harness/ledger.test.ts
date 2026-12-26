@@ -260,44 +260,6 @@ describe("a forgotten memory that is live again", () => {
 	});
 });
 
-describe("codemem-6tyd2, a memory left in a Space its author left", () => {
-	const move: Action = { op: "record", project: "alpha", space: "blue" };
-	const leave: Action = { op: "revoke", space: "red", device: "ada" };
-
-	it("explains a member that lacks the memory", () => {
-		const ledger = after(write, move, leave, settle);
-		expect(bug(ledger, { ada: copy() })).toBe("codemem-6tyd2");
-		expect(bug(ledger, { ada: copy() }, [])).toBeNull();
-	});
-
-	it("explains nothing when the members agree", () => {
-		const ledger = after(write, move, leave, settle);
-		const moved = copy({ space: "blue" });
-		expect(bug(ledger, { ada: moved, bix: moved })).toBeNull();
-	});
-
-	it("doesn't explain a memory that did move", () => {
-		const ledger = after(write, move, leave, settle);
-		expect(bug(ledger, { ada: copy({ space: "blue" }) })).toBeNull();
-	});
-
-	it("doesn't explain a memory in a Space its author is still in", () => {
-		expect(bug(after(write, move, settle), { ada: copy() })).toBeNull();
-	});
-
-	it("doesn't explain a difference on another memory", () => {
-		const ledger = after(write, move, leave, settle);
-		const found = ["bix differs on memory 1", "bix differs on memory 2"];
-		const state = { ledger, seen: seen(ledger, { ada: copy() }), found };
-		expect(knownBugFor(["codemem-6tyd2"], state)).toBeNull();
-	});
-
-	it("doesn't explain a memory in Local only", () => {
-		const ledger = after(write, move, leave, settle);
-		expect(bug(ledger, { ada: copy({ space: "local-default" }) })).toBeNull();
-	});
-});
-
 describe("a memory that a device stores twice", () => {
 	const second = { device: "bix", title: TITLE, space: "green" };
 	const plant: Action = { op: "duplicate", ...second };

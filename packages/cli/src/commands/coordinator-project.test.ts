@@ -623,6 +623,7 @@ describe("writing the record a Project already has", () => {
 			{ left: "space-a", entered: "space-a" },
 		]);
 		try {
+			joinSpaces(local, ["space-a"]);
 			applyProjectSpaceRefiles(local.db, readCoordinatorSyncConfig(config));
 			expect(scopesOf(local)).toEqual(["space-a"]);
 		} finally {
@@ -649,6 +650,7 @@ describe("writing the record a Project already has", () => {
 			{ left: "space-a", entered: "space-b" },
 		]);
 		try {
+			joinSpaces(local, ["space-a", "space-b"]);
 			applyProjectSpaceRefiles(local.db, readCoordinatorSyncConfig(config));
 			expect(scopesOf(local)).toEqual(["space-b"]);
 		} finally {

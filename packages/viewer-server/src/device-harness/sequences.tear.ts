@@ -3,7 +3,7 @@
 import type { Action } from "./ledger.js";
 import { deviceModel, type ModelOptions } from "./model.js";
 
-type Ending = Pick<ModelOptions, "knownBugs" | "reaches">;
+type Ending = Pick<ModelOptions, "reaches">;
 
 const sequence = (id: string, actions: readonly Action[], ending: Ending = {}) =>
 	deviceModel({
@@ -94,22 +94,19 @@ const moveAndRevocation: readonly Action[] = [
 	{ op: "revoke", space: "red", device: "bix" },
 ];
 
-/**
- * Bix reads both changes at the start of its own pass, and moves its memory. When its request for
- * the memberships fails, as on a busy machine, it reads only the move and the filed bug follows.
- */
-export const moveReadWithRevocation = sequence(
-	"a move and a revocation read together",
-	[...moveAndRevocation, pass("bix"), settle],
-	{ knownBugs: ["codemem-6tyd2"] },
-);
+/** Bix reads both changes at the start of its own pass, and moves its memory. */
+export const moveReadWithRevocation = sequence("a move and a revocation read together", [
+	...moveAndRevocation,
+	pass("bix"),
+	settle,
+]);
 
-/** Cal's memory makes bix read the move before the revocation, and bix leaves its own behind. */
-export const moveReadBeforeRevocation = sequence(
-	"a move read before a revocation",
-	[...moveAndRevocation, pass("cal"), settle],
-	{ reaches: "codemem-6tyd2" },
-);
+/** Cal's memory makes bix read the move before its own pass, and bix still moves its memory. */
+export const moveReadBeforeRevocation = sequence("a move read before a revocation", [
+	...moveAndRevocation,
+	pass("cal"),
+	settle,
+]);
 
 const edit = (version: number): Action => ({
 	op: "edit",

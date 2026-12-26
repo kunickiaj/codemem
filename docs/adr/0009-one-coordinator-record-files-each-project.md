@@ -163,6 +163,12 @@ Space, so the rule holds without a record.
   its own move changes nothing that Space's members hold. The coordinator lists
   a change to a former member only by the Spaces it is still in, so a notice
   for the Space it left never reaches it.
+- A device reads which Spaces it is in after it reads the change, and only then
+  moves its memories. Stored memberships can still list a Space the device was
+  just removed from, which would leave its memories there. When that read
+  fails, none of its memories move, and the change waits for the next sync. A
+  snapshot of a Space that holds one of them waits too. Copies of other
+  authors' memories still leave on the removal notice.
 - A memory whose author is offline reaches the new Space when the author
   returns. A memory whose author is retired does not reach it. The preview
   counts both.

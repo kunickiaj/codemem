@@ -15,6 +15,11 @@
  * memories there, leaves the memory where it is until a change that names it. Memories leave Local
  * only, and Spaces this device is no longer in, on any change: no device it could send to holds
  * them there.
+ *
+ * Which Spaces this device is in must be read after the change. A device removed from a Space can
+ * read the change first, and the coordinator sends it no removal notice for that Space, so its
+ * stored memberships would leave the memory there for good. The sync pass therefore reads the
+ * memberships before it applies a notice, and the notice waits while they can't be read.
  */
 import {
 	type CoordinatorSyncConfig,
@@ -204,12 +209,22 @@ function refileProject(db: Database, rules: ProjectSpaceRules, project: string, 
 }
 
 /**
- * Applies the refile notices of these groups in one transaction, so a crash leaves them pending
- * and nothing half moved. Returns the ids of the memories it moved.
+ * Whether the record names a Space this device isn't in, so its records and memberships disagree.
+ * One of the two changed between the reads, and the next pass's records settle it.
+ */
+function recordsAnotherSpace(db: Database, rules: ProjectSpaceRules, project: string): boolean {
+	const record = rules.recordFor(project);
+	if (!record || !rules.localDeviceId) return false;
+	return !isCoordinatorSpaceMember(db, record.scopeId, rules.localDeviceId);
+}
+
+/**
+ * Applies the refile notices of these groups. Returns the ids of the memories it moved.
  *
  * A record that names a reserved Space says neither where the Project belongs nor that it was
  * withdrawn. Its notices stay pending until the record is repaired or gone. The memories stay where
- * they are, unsent, and `awaitsRefile` keeps a snapshot from replacing them meanwhile.
+ * they are, unsent, and `awaitsRefile` keeps a snapshot from replacing them meanwhile. The same
+ * holds for a record that names a Space this device isn't in.
  */
 function applyRefileNotices(
 	db: Database,
@@ -224,21 +239,34 @@ function applyRefileNotices(
 		`UPDATE project_space_refiles SET applied_at = ?
 		 WHERE coordinator_id = ? AND group_id = ? AND project_name = ? AND applied_at IS NULL`,
 	);
-	return db
-		.transaction(() => {
-			const now = new Date().toISOString();
-			const projects = new Set<string>();
-			for (const authority of authorities) {
-				const key = [authority.coordinatorId, authority.groupId] as const;
-				for (const name of pending.pluck().all(...key) as string[]) {
-					if (rules.recordNamesReservedSpace(name)) continue;
-					projects.add(name);
-					markApplied.run(now, ...key, name);
-				}
-			}
-			return [...projects].flatMap((project) => refileProject(db, rules, project, now));
-		})
-		.immediate();
+	const now = new Date().toISOString();
+	const projects = new Set<string>();
+	for (const authority of authorities) {
+		const key = [authority.coordinatorId, authority.groupId] as const;
+		for (const name of pending.pluck().all(...key) as string[]) {
+			if (rules.recordNamesReservedSpace(name) || recordsAnotherSpace(db, rules, name)) continue;
+			projects.add(name);
+			markApplied.run(now, ...key, name);
+		}
+	}
+	return [...projects].flatMap((project) => refileProject(db, rules, project, now));
+}
+
+/** Whether a refile notice waits that current memberships could settle. */
+export function hasRefileNotices(db: Database, config: CoordinatorSyncConfig): boolean {
+	const rules = loadProjectSpaceRules(db, config);
+	if (!rules?.localDeviceId || !rules.confirmedAt) return false;
+	const pending = db
+		.prepare(
+			`SELECT DISTINCT project_name FROM project_space_refiles
+			 WHERE coordinator_id = ? AND group_id = ? AND applied_at IS NULL`,
+		)
+		.pluck();
+	return confirmedAuthorities(db, config).some(({ coordinatorId, groupId }) =>
+		(pending.all(coordinatorId, groupId) as string[]).some(
+			(name) => !rules.recordNamesReservedSpace(name),
+		),
+	);
 }
 
 /**
@@ -246,16 +274,27 @@ function applyRefileNotices(
  * record now puts them in, or back to this device when it has no record here. The notices wait
  * until a full refresh confirmed every group's records, because the target reads all of them.
  * Returns the moved memory ids.
+ *
+ * Call it only once the memberships were read after those records. It settles a notice for good,
+ * including for a memory that may not leave its Space. One transaction reads the records and
+ * memberships it decides by and moves the memories, so a crash leaves the notices pending and
+ * nothing half moved.
  */
 export function applyProjectSpaceRefiles(
 	db: Database,
 	config: CoordinatorSyncConfig = readCoordinatorSyncConfig(),
 ): number[] {
-	const rules = loadProjectSpaceRules(db, config);
-	// Without its device id this device cannot tell its own memories, so the notices wait.
-	if (!rules?.localDeviceId) return [];
-	// A stale group can disagree with a confirmed one, which reads as no record and would send
-	// memories to Local only, so notices wait until every group is confirmed.
-	if (!rules.confirmed) return [];
-	return applyRefileNotices(db, rules, confirmedAuthorities(db, config));
+	return db
+		.transaction(() => {
+			const rules = loadProjectSpaceRules(db, config);
+			// Without its device id this device cannot tell its own memories, so the notices wait.
+			if (!rules?.localDeviceId) return [];
+			// A stale group can disagree with a confirmed one, which reads as no record and would send
+			// memories to Local only, so notices wait until every group is confirmed. How long ago
+			// doesn't matter, because the caller just read them. With a short sync interval, a slow
+			// membership read would otherwise outlast the confirmation in every pass.
+			if (!rules.confirmedAt) return [];
+			return applyRefileNotices(db, rules, confirmedAuthorities(db, config));
+		})
+		.immediate();
 }
