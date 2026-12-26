@@ -1856,6 +1856,21 @@ This source workflow has not yet been validated end-to-end against a live coordi
 - Check `~/.codemem/plugin.log` for plugin errors.
 - Sync errors: `codemem sync peers` shows the last error per peer.
 
+### Repair a lost database trigger
+
+codemem keeps triggers in the database that remove a device confirmation, or a record about who wrote a received memory, when what it was based on changes. If one of these triggers is gone, `codemem status` and `codemem sync doctor` say so, the affected records stop counting, and a later upgrade fails with `memory_author_triggers_missing`.
+
+Check what the repair would remove, then run it. Add `--db-path` if the database isn't in the default location.
+
+```fish
+codemem maintenance database repair-triggers --dry-run
+codemem maintenance database repair-triggers
+```
+
+The repair removes the records that stopped counting, puts the triggers back, and runs any pending upgrade. Your memories and pairings are kept. If it removes device confirmations, those devices ask to be confirmed again. Removed records can't be restored.
+
+The repair refuses when the database has lost the record of accepted device keys. In that case, export your memories with `codemem memory export --all-projects <file>` and import them into a new database with `codemem memory import <file>`. The new database starts without pairings or sync state.
+
 ### Inspect retained rejected events
 
 Use `codemem diagnostics capture list-rejected --json` to list retained OpenCode rejection metadata without reading private event text. Copy a receipt into `codemem diagnostics capture show-rejected '<receipt>' --json` to validate that file and inspect its metadata. The commands work without a running Viewer or database connection and do not modify retained files.

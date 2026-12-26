@@ -41,6 +41,7 @@ import {
 	createProjectNormalizeCommand,
 	createProjectRenameCommand,
 } from "./db.js";
+import { createDatabaseRepairTriggersCommand } from "./db-repair-triggers.js";
 import { createEmbeddingsCommand } from "./embed.js";
 import { createProjectRelabelCommand } from "./project-relabel.js";
 import { createDatabasePruneRetrievalLedgerCommand } from "./prune-retrieval-ledger.js";
@@ -135,6 +136,7 @@ maintenanceCmd.addCommand(
 		.description("Inspect and clean up database storage")
 		.addCommand(createDatabaseInitCommand())
 		.addCommand(createDatabaseVacuumCommand())
+		.addCommand(createDatabaseRepairTriggersCommand())
 		.addCommand(createDatabaseStatsCommand())
 		.addCommand(createDatabasePruneEventsCommand())
 		.addCommand(createDatabasePruneHistoryCommand())

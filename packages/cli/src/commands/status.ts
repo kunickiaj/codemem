@@ -1,5 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import {
+	authorTriggerWarning,
 	collectOperationalStatus,
 	connectReadOnly,
 	isEmbeddingDisabled,
@@ -307,14 +309,6 @@ function projectSyncReport(
 	attention: StatusAttention[],
 ): OperationalStatusReport["sync"] {
 	const state = projectSync(enabled, snapshot, checkedAt, attention);
-	if (snapshot?.sync.database_trigger_missing) {
-		attention.push({
-			code: "database_trigger_missing",
-			severity: "warning",
-			message:
-				"The database is missing a trigger that codemem added, so some device confirmations and records about received memories don't count",
-		});
-	}
 	const report = snapshot?.sync.unapplied;
 	if (!report) return { state };
 	const { entries: _entries, ...unapplied } = report;
@@ -325,6 +319,17 @@ function projectSyncReport(
 		message: "Changes from paired devices were not applied; run `codemem sync unapplied`",
 	});
 	return { state: state === "healthy" ? "incomplete" : state, unapplied };
+}
+
+function addTriggerAttention(
+	snapshot: OperationalStatusSnapshot | null,
+	dbPath: string,
+	attention: StatusAttention[],
+): void {
+	if (!snapshot?.sync.database_trigger_missing) return;
+	const lost = snapshot.sync.database_accepted_keys_missing ? ["memory_author_keys"] : [];
+	const message = authorTriggerWarning(lost, resolve(dbPath));
+	attention.push({ code: "database_trigger_missing", severity: "warning", message });
 }
 
 function addDatabaseAttention(state: DatabaseState, attention: StatusAttention[]): void {
@@ -529,6 +534,7 @@ export async function collectStatusReport(
 	addDatabaseAttention(databaseState, attention);
 	addRuntimeAttention(runtime, attention);
 	const sync = projectSyncReport(syncEnabled(config, deps.env), snapshot, checkedAt, attention);
+	addTriggerAttention(snapshot, dbPath, attention);
 	const subsystems = projectDatabaseSubsystems(
 		snapshot,
 		observerConfigured(config, deps.env),
