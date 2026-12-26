@@ -2,6 +2,7 @@ import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/vitest";
 import { describe, expect, it } from "vitest";
 import {
+	addSpace,
 	audienceRun,
 	identity,
 	setMembership,
@@ -12,7 +13,6 @@ import {
 	type Editor,
 	editorRun,
 	registerSpaceAudienceCommitTests,
-	secondSpace,
 	writeMemberships,
 } from "./coordinator-space-audience-commit-test-harness.js";
 import { denySpace } from "./coordinator-space-audience-plan-test-harness.js";
@@ -92,7 +92,7 @@ it("writes nothing when a trigger swaps the Spaces of two changes", () =>
 	run(async (editor) => {
 		const { db, scope, device } = editor;
 		const [a, b] = [await device("a"), await device("b")];
-		const second = await secondSpace(editor);
+		const second = await addSpace(editor, "second");
 		await db.query(
 			`CREATE TRIGGER swaps AFTER INSERT ON coordinator_scope_membership_effect_receipts BEGIN
 			 UPDATE coordinator_scope_membership_effect_receipts

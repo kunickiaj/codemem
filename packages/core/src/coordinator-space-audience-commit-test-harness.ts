@@ -3,6 +3,7 @@ import {
 	type AudienceContext,
 	type AudienceFixture,
 	type AudienceRun,
+	addSpace,
 	audienceRun,
 	identity,
 	revoke,
@@ -248,26 +249,12 @@ export const writeMemberships = (
 		}),
 	);
 
-/** A second Space of the group, at another epoch. */
-export async function secondSpace({ db, scope }: Editor): Promise<string> {
-	const scopeId = `${scope.scopeId}-second`;
-	await db.query(
-		`INSERT INTO coordinator_scopes (scope_id, label, kind, authority_type, coordinator_id,
-		  group_id, membership_epoch, status, created_at, updated_at)
-		 SELECT ?, label, kind, authority_type, coordinator_id, group_id, membership_epoch + 5,
-		  status, created_at, updated_at FROM coordinator_scopes WHERE scope_id = ?`,
-		scopeId,
-		scope.scopeId,
-	);
-	return scopeId;
-}
-
 function registerSeveralSpaces(run: Run) {
 	it("writes the changes of several Spaces, or none of them", () =>
 		run(async (editor) => {
 			const { db, scope, device } = editor;
 			const [a, b] = [await device("a", { membership: true }), await device("b")];
-			const second = await secondSpace(editor);
+			const second = await addSpace(editor, "second");
 			const write = (...args: Parameters<typeof writeMemberships>[1]) =>
 				writeMemberships(editor, args);
 			const stored = async () =>

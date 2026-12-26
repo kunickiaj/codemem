@@ -4,13 +4,13 @@ import {
 	type AudienceEdit,
 	type AudiencePlan,
 	type AudienceRefusal,
-	entryRow,
 	type PinnedAudiencePlan,
 	planSpaceAudience,
 	readSpaceAudience,
 	type SpaceAudience,
 	type SpaceTarget,
 } from "./coordinator-space-audience-plan.js";
+import { entryRow } from "./coordinator-space-audience-read.js";
 import { membershipStatements } from "./coordinator-space-membership-write.js";
 import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
 import { matchesEnrollmentKeyEvidence } from "./coordinator-team-roster-choice-evidence.js";

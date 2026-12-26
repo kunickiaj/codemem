@@ -6,7 +6,7 @@ import {
 	type CoordinatorAudienceEntry,
 	deriveSpaceMembers,
 } from "./coordinator-audience-derivation.js";
-import { planAudienceEvidence } from "./coordinator-audience-evidence.js";
+import { idList, planAudienceEvidence } from "./coordinator-audience-evidence.js";
 import type { AuthRead } from "./coordinator-auth-read-set.js";
 import type { DeviceRemovalBackend } from "./coordinator-device-removal.js";
 import { ed25519KeyIdForRevocation } from "./coordinator-ed25519-key-id-compat.js";
@@ -104,6 +104,23 @@ async function seedScope(db: Fixture) {
 		input.coordinatorId,
 	);
 	return { ...input, otherGroup };
+}
+
+/** Another Space of the group, at another epoch. */
+export async function addSpace(
+	{ db, scope }: Pick<AudienceContext, "db" | "scope">,
+	name: string,
+): Promise<string> {
+	const scopeId = `${scope.scopeId}-${name}`;
+	await db.query(
+		`INSERT INTO coordinator_scopes (scope_id, label, kind, authority_type, coordinator_id,
+		  group_id, membership_epoch, status, created_at, updated_at)
+		 SELECT ?, label, kind, authority_type, coordinator_id, group_id, membership_epoch + 5,
+		  status, created_at, updated_at FROM coordinator_scopes WHERE scope_id = ?`,
+		scopeId,
+		scope.scopeId,
+	);
+	return scopeId;
 }
 
 async function seedDevice(
@@ -256,13 +273,16 @@ export function removePerson(db: Fixture, groupId: string, teamId: string, ident
 	);
 }
 
-async function seedTeam(db: Fixture, scope: Scope, teamId: string, member: Device, mode: string) {
-	await db.query(
+export const bindTeam = (db: Fixture, groupId: string, teamId: string) =>
+	db.query(
 		`INSERT INTO coordinator_team_group_bindings (team_id, group_id, bound_at, source)
 		 VALUES (?, ?, 'then', 'admin')`,
 		teamId,
-		scope.groupId,
+		groupId,
 	);
+
+async function seedTeam(db: Fixture, scope: Scope, teamId: string, member: Device, mode: string) {
+	await bindTeam(db, scope.groupId, teamId);
 	await db.query(
 		`INSERT INTO coordinator_teams (team_id, revision, device_mode, adopted_by_device_id, adopted_at)
 		 VALUES (?, 1, ?, ?, '2026-01-01T00:00:00.000Z')`,
@@ -284,15 +304,18 @@ async function readRows(db: Fixture, reads: readonly AuthRead[]): Promise<unknow
 }
 
 async function capture(db: Fixture, boundary: AudienceBoundary, audience: Audience) {
+	const { groupId, coordinatorId, scopeId } = boundary;
 	const plan = planAudienceEvidence({
-		...boundary,
-		teamIds: audience.flatMap((entry) => (entry.kind === "team" ? [entry.teamId] : [])),
+		groupId,
+		coordinatorId,
+		spaces: idList([scopeId]),
+		teams: idList(audience.flatMap((entry) => (entry.kind === "team" ? [entry.teamId] : []))),
 	});
 	expect(plan.reads.every(({ sql }) => /^SELECT\b/u.test(sql))).toBe(true);
 	const before = await snapshot(db);
 	const evidence = plan.decode(await readRows(db, plan.reads));
 	expect(await snapshot(db)).toEqual(before);
-	return evidence;
+	return evidence?.spaces.get(scopeId) ?? null;
 }
 
 function registerLists(run: Run) {
@@ -593,11 +616,7 @@ function registerTeamFailures(run: Run) {
 	it("fails for a Team that has no adopted roster", () =>
 		run(async ({ db, scope, device, derive }) => {
 			await device("a", { membership: true });
-			await db.query(
-				`INSERT INTO coordinator_team_group_bindings (team_id, group_id, bound_at, source)
-				 VALUES ('bound-only', ?, 'then', 'admin')`,
-				scope.groupId,
-			);
+			await bindTeam(db, scope.groupId, "bound-only");
 			expect(await derive([team("bound-only")])).toEqual(problem("team_unavailable", "bound-only"));
 			expect(await derive([team("missing")])).toEqual(problem("team_unavailable", "missing"));
 		}));
@@ -651,7 +670,13 @@ function registerBoundary(run: Run) {
 	it("reads no evidence from a batch with a missing or failed result, a Team's included", () =>
 		run(async ({ db, scope, device, team: seed }) => {
 			const teamId = await seed(await device("a"));
-			const plan = planAudienceEvidence({ ...scope, teamIds: [teamId] });
+			const { groupId, coordinatorId, scopeId } = scope;
+			const plan = planAudienceEvidence({
+				groupId,
+				coordinatorId,
+				spaces: idList([scopeId]),
+				teams: idList([teamId]),
+			});
 			const results = await readRows(db, plan.reads);
 			expect(plan.decode(results)?.teams).toHaveLength(1);
 			for (const index of results.keys()) {
@@ -670,6 +695,128 @@ function registerBoundary(run: Run) {
 				members({ gains: [a.deviceId] }),
 			);
 			expect(await derive(audience)).toEqual(members());
+		}));
+}
+
+function registerSeveralSpaces(run: Run) {
+	it("reads several Spaces with as many statements as one, and leaves out a malformed one", () =>
+		run(async (context) => {
+			const { db, scope, device, team: seed } = context;
+			const { groupId, coordinatorId, scopeId } = scope;
+			const [a, b] = [await device("a", { membership: true }), await device("b")];
+			const second = await addSpace(context, "second");
+			await db.query(
+				`INSERT INTO coordinator_scope_memberships
+				 (scope_id, device_id, membership_epoch, updated_at) VALUES (?, ?, 7, 'then')`,
+				second,
+				b.deviceId,
+			);
+			const teamIds = [await seed(a), await seed(b)];
+			const plan = (spaces: string[], teams: string[]) =>
+				planAudienceEvidence({
+					groupId,
+					coordinatorId,
+					spaces: idList(spaces),
+					teams: idList(teams),
+				});
+			const all = plan([scopeId, second, "missing"], teamIds);
+			expect(all.reads).toHaveLength(plan([scopeId], []).reads.length);
+			const read = async () => all.decode(await readRows(db, all.reads));
+
+			const evidence = await read();
+			expect(
+				[...(evidence?.spaces.values() ?? [])].map(({ members: list, teams }) => [
+					list.map(({ deviceId, current }) => [deviceId, current]),
+					teams.map(({ teamId, memberIdentityIds }) => [teamId, memberIdentityIds]),
+				]),
+			).toEqual(
+				[a, b].map(({ deviceId }) => [
+					[[deviceId, true]],
+					[a, b].map(({ identityId }, index) => [teamIds[index], [identityId]]),
+				]),
+			);
+
+			await db.query("UPDATE coordinator_scopes SET label = '' WHERE scope_id = ?", second);
+			expect([...((await read())?.spaces.keys() ?? [])]).toEqual([scopeId]);
+		}));
+}
+
+function registerAlteredRows(run: Run) {
+	const nothing = { spaces: 1, teams: 0, refusals: null };
+	it.each<[string, RegExp, object, object]>([
+		["Space of another group", /coordinator_scopes s/u, { group_id: "x" }, { spaces: 0 }],
+		[
+			"Space of another coordinator",
+			/coordinator_scopes s/u,
+			{ coordinator_id: "x" },
+			{ spaces: 0 },
+		],
+		[
+			"roster with no date",
+			/coordinator_teams t(?!.*JOIN main.coordinator_team_(members|device))/su,
+			{ adoptedAt: "" },
+			{ teams: 0 },
+		],
+		["missing table", /sqlite_schema/u, { present: 0 }, nothing],
+		["removal with no number", /team_member_removals/u, { removal_seq: 0 }, nothing],
+	])("does not use evidence with a %s", (_name, source, change, expected) =>
+		run(async ({ db, scope, device, team: seed }) => {
+			const a = await device("a");
+			const teamId = await seed(a);
+			await removePerson(db, scope.groupId, teamId, a.identityId);
+			const { groupId, coordinatorId, scopeId } = scope;
+			const plan = planAudienceEvidence({
+				groupId,
+				coordinatorId,
+				spaces: idList([scopeId]),
+				teams: idList([teamId]),
+			});
+			const results = await readRows(db, plan.reads);
+			const found = (rows: unknown[][]) => {
+				const evidence = plan.decode(rows);
+				return {
+					spaces: evidence?.spaces.size,
+					teams: evidence?.teams.length,
+					refusals: evidence?.refusalsOf(teamId),
+				};
+			};
+			const complete = {
+				spaces: 1,
+				teams: 1,
+				refusals: { removedIdentityIds: [a.identityId], deniedDeviceIds: [] },
+			};
+			expect(found(results)).toEqual(complete);
+			const altered = results.map((rows, index) =>
+				source.test(plan.reads[index]?.sql ?? "")
+					? rows.map((row) => ({ ...(row as object), ...change }))
+					: rows,
+			);
+			expect(found(altered)).toEqual({ ...complete, ...expected });
+		}),
+	);
+}
+
+function registerTeamRefusals(run: Run) {
+	it("knows whom a Team refuses before the Team has a roster", () =>
+		run(async ({ db, scope, device }) => {
+			const a = await device("a");
+			const teamId = `${db.prefix}-bound`;
+			const { groupId, coordinatorId } = scope;
+			await bindTeam(db, groupId, teamId);
+			await removePerson(db, groupId, teamId, a.identityId);
+			await deny(db, scope, teamId, a);
+			const plan = planAudienceEvidence({
+				groupId,
+				coordinatorId,
+				spaces: idList([]),
+				teams: idList([teamId]),
+			});
+			const evidence = plan.decode(await readRows(db, plan.reads));
+			expect(evidence?.teams).toEqual([]);
+			expect(evidence?.refusalsOf(teamId)).toEqual({
+				removedIdentityIds: [a.identityId],
+				deniedDeviceIds: [a.deviceId],
+			});
 		}));
 }
 
@@ -710,4 +857,7 @@ export function registerAudienceDerivationTests(withFixture: WithFixture) {
 	registerTeamFailures(run);
 	registerMembershipEvidence(run);
 	registerBoundary(run);
+	registerSeveralSpaces(run);
+	registerTeamRefusals(run);
+	registerAlteredRows(run);
 }
