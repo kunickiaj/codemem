@@ -3579,16 +3579,16 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		const digest = tokenDigest(opts.token);
 		const removalSeqValues = hasRemovalSchema ? [opts.groupId, digest] : [];
 		const keyId = opts.inviteId === undefined ? null : enrollmentRevocationKeyId(opts.publicKey);
-		const fence =
+		const guard =
 			opts.inviteId === undefined
 				? null
-				: invitationRemovalFence(hasRemovalSchema, { ...opts, inviteId: opts.inviteId, keyId });
+				: joinRequestCreationGuard(hasRemovalSchema, { ...opts, inviteId: opts.inviteId, keyId });
 		const changes = this.db
 			.prepare(`INSERT INTO coordinator_join_requests(
 					request_id, group_id, device_id, public_key, fingerprint, display_name, token, status,
 					created_at, reviewed_at, reviewed_by${removalSeq.column}
 				) SELECT ?, ?, ?, ?, ?, ?, ?, 'pending', ?, NULL, NULL${removalSeq.value}
-				WHERE ${fence?.ordered.sql ?? "1"}`)
+				WHERE ${guard?.sql ?? "1"}`)
 			.run(
 				requestId,
 				opts.groupId,
@@ -3599,11 +3599,11 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 				joinRequestStoredToken(digest),
 				now,
 				...removalSeqValues,
-				...(fence?.ordered.values ?? []),
+				...(guard?.values ?? []),
 			).changes;
 		if (changes !== 1) {
-			if (!fence) throw new Error("join_review_incomplete");
-			const denial = joinRequestCreationDenial(fence, { deviceId: opts.deviceId, keyId });
+			if (!guard) throw new Error("join_review_incomplete");
+			const { denial } = guard;
 			throw new Error(legacyDeviceDenial(this.db.prepare(denial.sql).get(...denial.values)));
 		}
 		const row = this.db
@@ -4728,7 +4728,7 @@ import {
 	type InvitationRemovalState,
 	invitationRemovalFence,
 	invitationRemovalNeedsLift,
-	joinRequestCreationDenial,
+	joinRequestCreationGuard,
 	joinRequestRemovalFence,
 	liftInvitationRemovals,
 	withInvitationRemovalGuard,

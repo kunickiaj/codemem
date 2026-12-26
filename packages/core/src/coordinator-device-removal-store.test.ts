@@ -408,6 +408,20 @@ function registerDisabledKeyWithoutStorage(setupWithoutRemovalStorage: SetupWith
 
 			await expect(enrolling).rejects.toThrow("device_disabled");
 			expect(await f.store.getEnrollment("g1", "d2", true)).toBeNull();
+			const invite = await f.store.createInvite({
+				groupId: "g1",
+				policy: "approval_required",
+				expiresAt: "2099-01-01T00:00:00Z",
+			});
+			const requesting = f.store.createJoinRequest({
+				groupId: "g1",
+				inviteId: invite.invite_id,
+				token: invite.token,
+				deviceId: "d2",
+				publicKey,
+				fingerprint,
+			});
+			await expect(requesting).rejects.toThrow("device_disabled");
 		} finally {
 			await f.store.close();
 			f.cleanup();

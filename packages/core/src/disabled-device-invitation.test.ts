@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { createCoordinatorApp } from "./coordinator-api.js";
-import { setupStore } from "./coordinator-auth-store-test-fixtures.js";
+import { setupStore, sqliteD1 } from "./coordinator-auth-store-test-fixtures.js";
 import { opaqueKey } from "./coordinator-device-removal-test-harness.js";
+import { revocationInput } from "./coordinator-device-revocation-test-harness.js";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { UNRELATED_PUBLIC_KEY } from "./coordinator-enrollment-revocation-test-harness.js";
+import { projectGuardedD1, projectInvite } from "./coordinator-project-revocation-test-harness.js";
+import { recipientInvite } from "./coordinator-recipient-revocation-test-harness.js";
+import type { CoordinatorStore } from "./coordinator-store-contract.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
 const GROUP = "group-a";
@@ -131,6 +135,27 @@ describe.each(["SQLite", "D1"] as const)(
 				expect(await store.getEnrollment(GROUP, "device-new", true)).toBeNull();
 			}));
 
+		it.each([
+			["its own device ID", ENROLLED],
+			["a new device ID", { ...ENROLLED, deviceId: "device-new" }],
+		])("creates no join request for a disabled key under %s", (_name, joining) =>
+			withGroup(backend, "approval_required", async ({ store, invite }) => {
+				const request = {
+					...joining,
+					groupId: GROUP,
+					inviteId: invite.invite_id,
+					token: invite.token,
+				};
+				await store.setDeviceEnabled(GROUP, DEVICE, false);
+
+				await expect(store.createJoinRequest(request)).rejects.toThrow("device_disabled");
+				expect(await store.listJoinRequests(GROUP)).toEqual([]);
+
+				await store.setDeviceEnabled(GROUP, DEVICE, true);
+				expect(await store.createJoinRequest(request)).toMatchObject({ status: "pending" });
+			}),
+		);
+
 		it("does not apply to another group", () =>
 			withGroup(backend, "auto_admit", async ({ store }) => {
 				await store.setDeviceEnabled(GROUP, DEVICE, false);
@@ -142,6 +167,57 @@ describe.each(["SQLite", "D1"] as const)(
 			}));
 	},
 );
+
+// D1 commits the acceptance before the last check. SQLite does both in one transaction.
+describe("D1 acceptance of a device that is turned off right after it", () => {
+	it.each(["recipient", "Project"] as const)(
+		"refuses the %s answer, and the same device can finish once it is on",
+		async (family) => {
+			// Arrange
+			const local = setupStore("D1");
+			const fixture = {
+				store: local.store,
+				input: revocationInput("turned-off-after"),
+				exec: async (sql: string, ...values: unknown[]) => {
+					local.db.prepare(sql).run(...values);
+				},
+				rows: async (table: string) => local.db.prepare(`SELECT * FROM ${table}`).all(),
+			};
+			try {
+				const { input, invite } =
+					family === "recipient"
+						? await recipientInvite(fixture, "team_member")
+						: await projectInvite(fixture);
+				const accept = (store: CoordinatorStore) =>
+					"inviteKind" in input
+						? store.consumeRecipientInvite(input)
+						: store.consumeProjectInvite(input);
+				const enrollment = () => local.store.getEnrollment(invite.group_id, input.deviceId, true);
+				const racing = projectGuardedD1(
+					sqliteD1(local.db),
+					async () => {},
+					async () => {
+						if (await enrollment())
+							await local.store.setDeviceEnabled(invite.group_id, input.deviceId, false);
+					},
+				);
+
+				// Act
+				await expect(accept(racing)).rejects.toThrow("device_disabled");
+
+				// Assert
+				expect(await enrollment()).toMatchObject({ enabled: 0 });
+				await expect(accept(local.store)).rejects.toThrow("device_disabled");
+				await local.store.setDeviceEnabled(invite.group_id, input.deviceId, true);
+				expect(await accept(local.store)).toMatchObject({ status: "existing" });
+				expect(await enrollment()).toMatchObject({ enabled: 1 });
+			} finally {
+				await local.store.close();
+				if (local.db.open) local.db.close();
+			}
+		},
+	);
+});
 
 describe("admin routes for a disabled device", () => {
 	it("answers 403 to an enrollment and an approval, and leaves the device off", () =>
@@ -197,7 +273,10 @@ describe("admin routes for a disabled device", () => {
 describe.each(["auto_admit", "approval_required"] as const)(
 	"POST /v1/join with an older %s invitation",
 	(policy) => {
-		it("answers 403 for a disabled device and leaves it off", () =>
+		it.each([
+			["a disabled device", OTHER_KEY],
+			["a disabled key under a new device ID", { ...ENROLLED, deviceId: "device-new" }],
+		])("answers 403 for %s and leaves it off", (_name, joining) =>
 			withGroup("SQLite", policy, async ({ store, invite }) => {
 				// Arrange
 				await store.setDeviceEnabled(GROUP, DEVICE, false);
@@ -217,9 +296,9 @@ describe.each(["auto_admit", "approval_required"] as const)(
 					headers: { "Content-Type": "application/json" },
 					body: JSON.stringify({
 						token: invite.token,
-						device_id: DEVICE,
-						public_key: OTHER_KEY.publicKey,
-						fingerprint: OTHER_KEY.fingerprint,
+						device_id: joining.deviceId,
+						public_key: joining.publicKey,
+						fingerprint: joining.fingerprint,
 					}),
 				});
 				close.mockRestore();
@@ -227,11 +306,11 @@ describe.each(["auto_admit", "approval_required"] as const)(
 				// Assert
 				expect(response.status).toBe(403);
 				expect(await response.json()).toEqual({ error: "device_disabled" });
-				expect(await store.getEnrollment(GROUP, DEVICE, true)).toMatchObject({
-					enabled: 0,
-					public_key: ENROLLED.publicKey,
-				});
+				expect(await store.listEnrolledDevices(GROUP, true)).toMatchObject([
+					{ device_id: DEVICE, enabled: 0, public_key: ENROLLED.publicKey },
+				]);
 				expect(await store.listJoinRequests(GROUP)).toEqual([]);
-			}));
+			}),
+		);
 	},
 );

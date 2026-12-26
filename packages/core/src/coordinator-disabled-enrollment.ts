@@ -7,7 +7,8 @@ export const DEVICE_DISABLED = "device_disabled";
  * True while an admin has this device, or this key under any device ID, turned off in
  * the group. Only `setDeviceEnabled` turns a device on, so every other statement that
  * writes an enabled enrollment carries `NOT` of this condition: accepting an
- * invitation, approving a join request and enrolling a device directly.
+ * invitation, approving a join request and enrolling a device directly. An
+ * invitation that needs approval checks it when it creates the join request too.
  *
  * The subject is bound once, because D1 allows 100 bound values in a statement.
  * `storeKeyId` is false on a schema without the `key_id` column.

@@ -1,5 +1,6 @@
 import type { AuthLinkStatement } from "./coordinator-auth-link.js";
 import { DEVICE_REVOCATION_SUBJECT_EXISTS_SQL } from "./coordinator-device-revocation.js";
+import { disabledEnrollment } from "./coordinator-disabled-enrollment.js";
 
 interface RemovalSubject {
 	deviceId: string;
@@ -111,14 +112,33 @@ export function withInvitationRemovalGuard<
 	};
 }
 
-export function joinRequestCreationDenial(
-	fence: NonNullable<ReturnType<typeof invitationRemovalFence>>,
-	subject: Pick<RemovalSubject, "deviceId" | "keyId">,
+/**
+ * What must hold when an invitation creates a join request. The request is refused at once,
+ * not only at approval, while the device or its key is turned off in the group.
+ */
+export function joinRequestCreationGuard(
+	ready: boolean,
+	subject: InviteRemovalSubject & { groupId: string },
 ) {
+	const fence = invitationRemovalFence(ready, subject);
+	const disabled = disabledEnrollment({ ...subject, storeKeyId: ready });
+	const { deviceId, keyId } = subject;
+	const stale = fence
+		? ` WHEN NOT (${fence.ordered.sql}) THEN COALESCE((${fence.denial.sql}), 'invite_invalid')`
+		: "";
 	return {
-		sql: `SELECT CASE WHEN ${DEVICE_REVOCATION_SUBJECT_EXISTS_SQL} THEN 'device_revoked'
- ELSE COALESCE((${fence.denial.sql}), 'invite_invalid') END AS denial`,
-		values: [subject.deviceId, subject.keyId, ...fence.denial.values],
+		sql: `NOT ${disabled.sql}${fence ? ` AND ${fence.ordered.sql}` : ""}`,
+		values: [...disabled.values, ...(fence?.ordered.values ?? [])],
+		denial: {
+			sql: `SELECT CASE WHEN ${DEVICE_REVOCATION_SUBJECT_EXISTS_SQL} THEN 'device_revoked'${stale}
+ WHEN ${disabled.sql} THEN 'device_disabled' ELSE 'invite_invalid' END AS denial`,
+			values: [
+				deviceId,
+				keyId,
+				...(fence ? [...fence.ordered.values, ...fence.denial.values] : []),
+				...disabled.values,
+			],
+		},
 	};
 }
 

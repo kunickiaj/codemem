@@ -1,47 +1,82 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { expect, it } from "vitest";
 
 const packages = join(import.meta.dirname, "../..");
 const isTest = (path: string) => /(\.test\.|test-(harness|fixture|setup)|fixtures?\.)/.test(path);
 
-/** Source files of every package, without tests and test support. */
+/** Source files and SQL migrations of every package, without tests and test support. */
 function productionSources() {
-	return readdirSync(packages).flatMap((name) => {
-		const src = join(packages, name, "src");
-		let files: string[];
-		try {
-			files = readdirSync(src, { recursive: true, encoding: "utf8" });
-		} catch {
-			return [];
-		}
-		return files
-			.filter((file) => /\.[jt]sx?$/.test(file) && !isTest(file))
-			.map((file) => join(src, file))
-			.map((path) => ({ path: relative(packages, path), text: readFileSync(path, "utf8") }));
-	});
+	return readdirSync(packages).flatMap((name) =>
+		["src", "migrations", "schema.sql"]
+			.flatMap((entry) => filesUnder(join(packages, name, entry)))
+			.filter((path) => /\.([jt]sx?|sql)$/.test(path) && !isTest(path))
+			.map((path) => ({ path: relative(packages, path), text: readFileSync(path, "utf8") })),
+	);
 }
 
-const WRITE =
-	/\b(INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?)\s+(?:main\.)?["`]?enrolled_devices\b([^`]*)/gi;
+function filesUnder(path: string): string[] {
+	const stat = statSync(path, { throwIfNoEntry: false });
+	if (!stat?.isDirectory()) return stat ? [path] : [];
+	return readdirSync(path, { recursive: true, encoding: "utf8" }).map((file) => join(path, file));
+}
+
+// SQLite accepts a name bare, in brackets, or in any kind of quotes.
+const quoted = (name: string) => String.raw`\\?["'\x60[]?${name}\b\\?["'\x60\]]?`;
+const VERB = String.raw`INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?`;
+// The rest of the statement ends at a semicolon or at the end of a template string.
+const REST = "((?:\\\\`|[^`;])*)";
+const WRITE = new RegExp(
+	String.raw`\b(${VERB})\s+(?:${quoted("main")}\s*\.\s*)?${quoted("enrolled_devices")}${REST}`,
+	"gi",
+);
 
 /**
  * The statements that can leave an enrollment enabled: every insert, because `enabled`
- * defaults to 1, and every update that assigns the column.
+ * defaults to 1, and every update that names the column before its WHERE clause.
  */
-function enablingWrites() {
-	const found: Record<string, string[]> = {};
-	for (const { path, text } of productionSources()) {
-		const writes = [...text.matchAll(WRITE)]
-			.map(([, verb = "", rest = ""]) => ({ verb: verb.replace(/\s+/g, " "), rest }))
-			.filter(
-				({ verb, rest }) =>
-					!/^UPDATE/i.test(verb) || /\benabled\s*=/i.test(rest.split(/\bWHERE\b/i)[0] ?? ""),
-			);
-		if (writes.length > 0) found[path] = writes.map(({ verb }) => verb).sort();
-	}
-	return found;
+function enablingVerbs(text: string) {
+	return [...text.matchAll(WRITE)]
+		.filter(
+			([, verb = "", rest = ""]) =>
+				!/^UPDATE/i.test(verb) || /\benabled\b/i.test(rest.split(/\bWHERE\b/i)[0] ?? ""),
+		)
+		.map(([, verb = ""]) => verb.replace(/\s+/g, " "))
+		.sort();
 }
+
+function enablingWrites() {
+	return Object.fromEntries(
+		productionSources()
+			.map(({ path, text }) => [path, enablingVerbs(text)] as const)
+			.filter(([, verbs]) => verbs.length > 0),
+	);
+}
+
+it.each([
+	"UPDATE enrolled_devices SET enabled = 1 WHERE device_id = ?",
+	"UPDATE [enrolled_devices] SET enabled = 1",
+	'UPDATE "main"."enrolled_devices" SET "enabled" = 1',
+	"UPDATE \\`enrolled_devices\\` SET \\`enabled\\` = 1",
+	"UPDATE main.enrolled_devices SET (key_id, enabled) = (?, 1)",
+	"INSERT OR REPLACE INTO [enrolled_devices] VALUES (?)",
+	"CREATE TRIGGER t AFTER INSERT ON groups BEGIN UPDATE enrolled_devices SET enabled = 1; END",
+])("recognizes %s", (sql) => {
+	expect(enablingVerbs(sql)).toHaveLength(1);
+});
+
+it("does not count an update that only reads the column", () => {
+	expect(enablingVerbs("UPDATE enrolled_devices SET key_id = ? WHERE enabled = 1")).toEqual([]);
+});
+
+// A statement built from a table name in a variable would not be recognized above.
+it("lists every file that holds the table name as a value", () => {
+	const named = productionSources().filter(({ path, text }) => {
+		return !path.endsWith(".sql") && /(["'`])(main\.)?enrolled_devices\1/.test(text);
+	});
+	// The removal schema check, which only reads the table's layout.
+	expect(named.map(({ path }) => path)).toEqual(["core/src/coordinator-device-removal.ts"]);
+});
 
 /**
  * Only the admin enable action, `setDeviceEnabled`, turns a device on. Before adding a

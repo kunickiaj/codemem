@@ -135,24 +135,33 @@ described below; they do not rely solely on this shared primitive.
 Only the admin enable action, `setDeviceEnabled(..., true)`, turns a device on.
 Every other writer refuses with `device_disabled` and changes nothing while the
 group has a disabled enrollment with the same device ID or the same key. That
-covers every kind of invitation, join approval and direct admin enrollment. The
-statement that writes the enrollment checks this itself, so a device that is
-turned off after the first read is refused too. HTTP answers are `403`.
+covers every kind of invitation, join approval and direct admin enrollment. An
+invitation that needs approval creates no join request. The statement that writes
+the enrollment checks this itself, so a device that is turned off after the first
+read is refused too. HTTP answers are `403`.
 
 - `device_revoked`, `device_removed` and ownership refusals can be returned
-  instead when they apply as well. An invitation for a device ID that is enrolled
-  with another key answers `invite_identity_conflict`.
+  instead when they apply as well. A team-member, add-device or Project invitation
+  for a device ID that is enrolled with another key answers
+  `invite_identity_conflict`.
+- On D1, an admin can turn a device off after its acceptance committed and before
+  the answer is sent. The answer is then `device_disabled` too, but the invitation
+  stays bound to that device and the enrollment stays, turned off. Once an admin
+  turns the device on, the same device can repeat the acceptance.
 - The key is compared by its canonical key ID. An enrollment without a stored key
   ID is compared by its exact key text.
 - Other groups are not affected.
 - A removal deletes the enrollment, disabled or not, and the removal record then
   decides how the device can return. A rejoin leaves out a group where another
-  device ID with the same key is disabled, with the reason `device_disabled`.
+  device ID with the same key is disabled, with the reason `device_disabled`. The
+  rejoin lifts that group's removal with the others, because a removal that is
+  active in any group refuses the key everywhere. The device then needs a new
+  invitation to that group, after an admin turns the key on there.
 - An owner enrollment inserts only new devices and refuses any enrolled device ID
   or key.
 
-`coordinator-enrollment-writers.test.ts` lists every statement that can write an
-enabled enrollment, and fails when one is added.
+`coordinator-enrollment-writers.test.ts` lists every statement in the source and
+the migrations that can write an enabled enrollment, and fails when one is added.
 
 ## Recipient invitation guards
 

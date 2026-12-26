@@ -3568,16 +3568,16 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		const removalSeqValues = hasRemovalSchema ? [_opts.groupId, digest] : [];
 		const keyId =
 			_opts.inviteId === undefined ? null : await ed25519KeyIdForRevocation(_opts.publicKey);
-		const fence =
+		const guard =
 			_opts.inviteId === undefined
 				? null
-				: invitationRemovalFence(hasRemovalSchema, { ..._opts, inviteId: _opts.inviteId, keyId });
+				: joinRequestCreationGuard(hasRemovalSchema, { ..._opts, inviteId: _opts.inviteId, keyId });
 		const statement = this.db
 			.prepare(`INSERT INTO coordinator_join_requests(
 				request_id, group_id, device_id, public_key, fingerprint, display_name, token, status,
 				created_at, reviewed_at, reviewed_by${removalSeq.column}
 			) SELECT ?, ?, ?, ?, ?, ?, ?, 'pending', ?, NULL, NULL${removalSeq.value}
-			WHERE ${fence?.ordered.sql ?? "1"}`)
+			WHERE ${guard?.sql ?? "1"}`)
 			.bind(
 				requestId,
 				_opts.groupId,
@@ -3588,11 +3588,11 @@ export class D1CoordinatorStore implements CoordinatorStore {
 				joinRequestStoredToken(digest),
 				now,
 				...removalSeqValues,
-				...(fence?.ordered.values ?? []),
+				...(guard?.values ?? []),
 			);
 		if ((await runChanges(statement)) !== 1) {
-			if (!fence) throw new Error("join_review_incomplete");
-			const denial = joinRequestCreationDenial(fence, { deviceId: _opts.deviceId, keyId });
+			if (!guard) throw new Error("join_review_incomplete");
+			const { denial } = guard;
 			throw new Error(
 				legacyDeviceDenial(await firstRow(this.db.prepare(denial.sql).bind(...denial.values))),
 			);
@@ -5145,7 +5145,7 @@ import {
 	invitationLiftStatements,
 	invitationRemovalFence,
 	invitationRemovalNeedsLift,
-	joinRequestCreationDenial,
+	joinRequestCreationGuard,
 	joinRequestRemovalFence,
 	withInvitationRemovalGuard,
 } from "./coordinator-invitation-removal.js";

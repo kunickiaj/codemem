@@ -42,6 +42,8 @@ export async function prepareConfirmation(
 		generation?: number;
 		key?: { publicKey: string; keyId: string };
 		alias?: true;
+		/** Adds a removal from group-b, where the same key is turned off under another device ID. */
+		turnedOffGroup?: true;
 		leaveBrowserClaimed?: true;
 		browserStartHash?: string;
 		scope?: DeviceRejoinConfirmationScope;
@@ -57,6 +59,7 @@ export async function prepareConfirmation(
 		key.keyId,
 	);
 	await db.run("INSERT INTO groups (group_id,created_at) VALUES ('group-a','then')");
+	if (options.turnedOffGroup) await seedTurnedOffGroup(db, key);
 	await db.run(
 		`INSERT INTO coordinator_device_removals
 	(removal_seq,removal_id,group_id,device_id,public_key,fingerprint,key_id,identity_id,removed_at)
@@ -86,7 +89,10 @@ export async function prepareConfirmation(
 		key.keyId,
 		pin.issuer,
 		pin.authConfigRevision,
-		JSON.stringify([[1, "group-a", key.publicKey, "fingerprint"]]),
+		JSON.stringify([
+			[1, "group-a", key.publicKey, "fingerprint"],
+			...(options.turnedOffGroup ? [[3, "group-b", key.publicKey, "fingerprint"]] : []),
+		]),
 		options.alias ? "[2]" : "[]",
 		options.browserStartHash ?? "e".repeat(64),
 		now - 20,
@@ -103,6 +109,25 @@ export async function prepareConfirmation(
 		`UPDATE coordinator_device_rejoin_attempts SET state='oidc_verified',link_id='link-a',
 	link_authority_kind='controller_attestation',link_generation=?`,
 		options.generation,
+	);
+}
+
+/** The enrollment comes first, because a removed key can't be enrolled again. */
+async function seedTurnedOffGroup(db: Fixture, key: { publicKey: string; keyId: string }) {
+	await db.run("INSERT INTO groups (group_id,created_at) VALUES ('group-b','then')");
+	await db.run(
+		`INSERT INTO enrolled_devices
+	(group_id,device_id,public_key,fingerprint,enabled,created_at,key_id)
+	VALUES ('group-b','twin',?,'fingerprint',0,'then',?)`,
+		key.publicKey,
+		key.keyId,
+	);
+	await db.run(
+		`INSERT INTO coordinator_device_removals
+	(removal_seq,removal_id,group_id,device_id,public_key,fingerprint,key_id,identity_id,removed_at)
+	VALUES (3,'removal-b','group-b','removed',?,'fingerprint',?,'identity-a','then')`,
+		key.publicKey,
+		key.keyId,
 	);
 }
 
