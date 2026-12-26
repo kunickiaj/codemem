@@ -123,6 +123,32 @@ it.each([
 	},
 );
 
+it.each(["coordinator_teams", "coordinator_team_members", "coordinator_team_device_choices"])(
+	"edits the stored roster when a temporary table is named %s",
+	async (table) => {
+		const db = connectCoordinator(":memory:");
+		try {
+			db.exec(`INSERT INTO groups (group_id, created_at) VALUES ('group-old', 'then');
+			 INSERT INTO coordinator_team_group_bindings (team_id, group_id, bound_at, source)
+			  VALUES ('team-old', 'group-old', 'then', 'admin')`);
+			const store = new TeamRosterOperations(sqliteRosterBatch(db));
+			const contents = (identityId: string) => ({
+				deviceMode: "person_all_devices" as const,
+				memberIdentityIds: [identityId],
+				deviceChoices: [],
+			});
+			await store.adopt(TEAM, contents("before"), "device-old");
+			db.exec(`CREATE TEMP TABLE ${table} AS SELECT * FROM main.${table} WHERE 0`);
+
+			expect(await store.edit(TEAM, 1, contents("after"))).toBe(2);
+
+			expect(await store.read(TEAM)).toMatchObject({ revision: 2, ...contents("after") });
+		} finally {
+			db.close();
+		}
+	},
+);
+
 it("ships the exact same additive DDL for SQLite, migration 0061 and the fresh Worker schema", () => {
 	const worker = new URL("../../cloudflare-coordinator-worker/", import.meta.url);
 	const migration = readFileSync(

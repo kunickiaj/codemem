@@ -7,19 +7,21 @@ import {
 	deriveSpaceMembers,
 } from "./coordinator-audience-derivation.js";
 import { planAudienceEvidence } from "./coordinator-audience-evidence.js";
+import type { AuthRead } from "./coordinator-auth-read-set.js";
 import type { DeviceRemovalBackend } from "./coordinator-device-removal.js";
 import { ed25519KeyIdForRevocation } from "./coordinator-ed25519-key-id-compat.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
-interface Fixture extends Pick<DeviceRemovalBackend, "batch"> {
+export interface AudienceFixture extends Pick<DeviceRemovalBackend, "batch"> {
 	readonly prefix: string;
 	query(sql: string, ...values: (string | number | null)[]): Promise<unknown[]>;
 }
+type Fixture = AudienceFixture;
 type Scope = Awaited<ReturnType<typeof seedScope>>;
 type Device = Awaited<ReturnType<typeof seedDevice>>;
 type Options = Parameters<typeof seedDevice>[4];
 type Audience = readonly CoordinatorAudienceEntry[];
-interface Context {
+export interface AudienceContext {
 	db: Fixture;
 	scope: Scope;
 	device(name: string, options?: Options): Promise<Device>;
@@ -27,10 +29,12 @@ interface Context {
 	/** Derives from one read, and checks that nothing was written. */
 	derive(audience: Audience, boundary?: Partial<AudienceBoundary>): Promise<unknown>;
 }
-type Run = (test: (context: Context) => Promise<void>) => Promise<void>;
+type Context = AudienceContext;
+export type AudienceRun = (test: (context: Context) => Promise<void>) => Promise<void>;
+type Run = AudienceRun;
 
-const identity = (identityId: string) => ({ kind: "identity", identityId }) as const;
-const team = (teamId: string) => ({ kind: "team", teamId }) as const;
+export const identity = (identityId: string) => ({ kind: "identity", identityId }) as const;
+export const team = (teamId: string) => ({ kind: "team", teamId }) as const;
 const NOTHING = { gains: [], loses: [], unchanged: [], staysRemoved: [] };
 type Lists = { [List in keyof typeof NOTHING]?: string[] };
 const members = (lists: Lists = {}) => ({ kind: "complete", ...NOTHING, ...lists });
@@ -56,9 +60,16 @@ const TABLES = [
 	"coordinator_team_member_removals",
 	"coordinator_team_recovery_denials",
 	"coordinator_device_removals",
+	"coordinator_scope_membership_effect_receipts",
+	"coordinator_managed_scopes",
+	"coordinator_preserved_scope_vetoes",
+	"coordinator_group_access",
+	"coordinator_space_audience_entries",
+	"coordinator_space_device_denials",
+	"coordinator_access_commits",
 ];
 
-async function snapshot(db: Fixture) {
+export async function snapshot(db: Fixture) {
 	const schema = await db.query("SELECT * FROM sqlite_schema ORDER BY type, name");
 	const records = await Promise.all(
 		TABLES.map((table) => db.query(`SELECT * FROM ${table} ORDER BY rowid`)),
@@ -151,7 +162,7 @@ async function seedDevice(
 	return { entry, publicKey, keyId, groupId, deviceId, identityId };
 }
 
-function revoke(db: Fixture, device: Device, kind: "device_id" | "ed25519_key") {
+export function revoke(db: Fixture, device: Device, kind: "device_id" | "ed25519_key") {
 	return db.query(
 		`INSERT INTO coordinator_device_revocations
 		 (subject_kind, subject_value, revocation_id, evidence_group_id, evidence_device_id,
@@ -167,16 +178,21 @@ function revoke(db: Fixture, device: Device, kind: "device_id" | "ed25519_key") 
 	);
 }
 
-const setEnrollment = (db: Fixture, deviceId: string, assignment: string, ...values: string[]) =>
-	db.query(`UPDATE enrolled_devices SET ${assignment} WHERE device_id = ?`, ...values, deviceId);
-const turnOff = (db: Fixture, { deviceId }: Device) => setEnrollment(db, deviceId, "enabled = 0");
-const setMembership = (db: Fixture, { deviceId }: Device, assignment: string) =>
+export const setEnrollment = (
+	db: Fixture,
+	deviceId: string,
+	assignment: string,
+	...values: string[]
+) => db.query(`UPDATE enrolled_devices SET ${assignment} WHERE device_id = ?`, ...values, deviceId);
+export const turnOff = (db: Fixture, { deviceId }: Device) =>
+	setEnrollment(db, deviceId, "enabled = 0");
+export const setMembership = (db: Fixture, { deviceId }: Device, assignment: string) =>
 	db.query(`UPDATE coordinator_scope_memberships SET ${assignment} WHERE device_id = ?`, deviceId);
 
 type Removed = { deviceId: string; publicKey: string; keyId: string | null };
 
 /** Records a removal of this device, or of an earlier one described by `earlier`. */
-function recordRemoval(db: Fixture, device: Device, earlier: Partial<Removed> = {}) {
+export function recordRemoval(db: Fixture, device: Device, earlier: Partial<Removed> = {}) {
 	const { deviceId, publicKey, keyId }: Removed = { ...device, ...earlier };
 	return db.query(
 		`INSERT INTO coordinator_device_removals
@@ -196,7 +212,7 @@ async function removeDevice(db: Fixture, device: Device) {
 	await db.query("DELETE FROM enrolled_devices WHERE device_id = ?", device.deviceId);
 }
 
-function choose(
+export function choose(
 	db: Fixture,
 	teamId: string,
 	pin: Pick<Device["entry"], "deviceId" | "ownershipBindingId" | "keyFingerprint">,
@@ -212,7 +228,13 @@ function choose(
 	);
 }
 
-function deny(db: Fixture, scope: Scope, teamId: string, device: Device, coordinatorId?: string) {
+export function deny(
+	db: Fixture,
+	scope: Scope,
+	teamId: string,
+	device: Device,
+	coordinatorId?: string,
+) {
 	return db.query(
 		"INSERT INTO coordinator_team_recovery_denials VALUES (?, ?, ?, ?, ?, ?)",
 		coordinatorId ?? scope.coordinatorId,
@@ -224,7 +246,7 @@ function deny(db: Fixture, scope: Scope, teamId: string, device: Device, coordin
 	);
 }
 
-function removePerson(db: Fixture, groupId: string, teamId: string, identityId: string) {
+export function removePerson(db: Fixture, groupId: string, teamId: string, identityId: string) {
 	return db.query(
 		`INSERT INTO coordinator_team_member_removals (group_id, team_id, identity_id, removed_at)
 		 VALUES (?, ?, ?, 'then')`,
@@ -251,14 +273,24 @@ async function seedTeam(db: Fixture, scope: Scope, teamId: string, member: Devic
 	await db.query("INSERT INTO coordinator_team_members VALUES (?, ?)", teamId, member.identityId);
 }
 
+/** The rows of each read, as `readSnapshot` returns them. */
+async function readRows(db: Fixture, reads: readonly AuthRead[]): Promise<unknown[][]> {
+	const results = await db.batch(
+		reads.map(({ sql, values }) => ({ sql, values: values as string[], read: true })),
+	);
+	return (results as { results: { row: string }[] }[]).map((result) =>
+		result.results.map(({ row }) => JSON.parse(row)),
+	);
+}
+
 async function capture(db: Fixture, boundary: AudienceBoundary, audience: Audience) {
 	const plan = planAudienceEvidence({
 		...boundary,
 		teamIds: audience.flatMap((entry) => (entry.kind === "team" ? [entry.teamId] : [])),
 	});
-	expect(plan.statements.every(({ read, sql }) => read && /^SELECT\b/u.test(sql))).toBe(true);
+	expect(plan.reads.every(({ sql }) => /^SELECT\b/u.test(sql))).toBe(true);
 	const before = await snapshot(db);
-	const evidence = plan.decode(await db.batch([...plan.statements]));
+	const evidence = plan.decode(await readRows(db, plan.reads));
 	expect(await snapshot(db)).toEqual(before);
 	return evidence;
 }
@@ -620,10 +652,10 @@ function registerBoundary(run: Run) {
 		run(async ({ db, scope, device, team: seed }) => {
 			const teamId = await seed(await device("a"));
 			const plan = planAudienceEvidence({ ...scope, teamIds: [teamId] });
-			const results = await db.batch([...plan.statements]);
+			const results = await readRows(db, plan.reads);
 			expect(plan.decode(results)?.teams).toHaveLength(1);
 			for (const index of results.keys()) {
-				expect(plan.decode(results.with(index, { success: false, results: [] }))).toBeNull();
+				expect(plan.decode(results.with(index, undefined as never))).toBeNull();
 				expect(plan.decode(results.slice(0, index))).toBeNull();
 			}
 		}));
@@ -641,11 +673,12 @@ function registerBoundary(run: Run) {
 		}));
 }
 
-export function registerAudienceDerivationTests(
-	withFixture: (use: (db: Fixture) => Promise<void>) => Promise<void>,
-) {
-	let key = 2_000;
-	const run: Run = (test) =>
+type WithFixture = (use: (db: Fixture) => Promise<void>) => Promise<void>;
+
+/** Gives each test one group with one Space. */
+export function audienceRun(withFixture: WithFixture, firstKey: number): AudienceRun {
+	let key = firstKey;
+	return (test) =>
 		withFixture(async (db) => {
 			const scope = await seedScope(db);
 			let teams = 0;
@@ -664,6 +697,10 @@ export function registerAudienceDerivationTests(
 				},
 			});
 		});
+}
+
+export function registerAudienceDerivationTests(withFixture: WithFixture) {
+	const run = audienceRun(withFixture, 2_000);
 	registerLists(run);
 	registerDeviceEntries(run);
 	registerRefusals(run);

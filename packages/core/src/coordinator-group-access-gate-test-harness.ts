@@ -11,12 +11,18 @@ export type ClosedState = "frozen" | "adopted";
 type Exec = (sql: string, ...values: string[]) => Promise<unknown>;
 
 /** Nothing in the product writes these rows yet, so tests insert them as adoption will. */
-export async function closeGroup(exec: Exec, groupId: string, state: ClosedState) {
+export async function closeGroup(
+	exec: Exec,
+	groupId: string,
+	state: ClosedState,
+	coordinatorId = "coordinator",
+) {
 	await exec(
 		`INSERT INTO coordinator_group_access
 		(group_id, state, coordinator_id, frozen_by_device_id, frozen_at)
-		VALUES (?, 'frozen', 'coordinator', 'admin', 'then')`,
+		VALUES (?, 'frozen', ?, 'admin', 'then')`,
 		groupId,
+		coordinatorId,
 	);
 	if (state === "frozen") return;
 	await exec(

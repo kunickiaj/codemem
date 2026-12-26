@@ -6,7 +6,7 @@ import {
 	type AudienceTeam,
 	isAudienceId,
 } from "./coordinator-audience-derivation.js";
-import type { DeviceRemovalBackend } from "./coordinator-device-removal.js";
+import type { AuthRead } from "./coordinator-auth-read-set.js";
 import { MANAGED_SCOPE_STORAGE_PRESENT_SQL } from "./coordinator-managed-scope-schema.js";
 import {
 	isCurrentScopeMember,
@@ -19,17 +19,17 @@ import { TEAM_MEMBER_REMOVAL_STORAGE_PRESENT_SQL } from "./coordinator-team-memb
 import { teamRosterReadResult, teamRosterReadStatements } from "./coordinator-team-roster.js";
 import { TEAM_ROSTER_STORAGE_PRESENT_SQL } from "./coordinator-team-roster-schema.js";
 
-type Statement = Parameters<DeviceRemovalBackend["batch"]>[0][number];
 type BoundaryTarget = AudienceBoundary & { readonly teamIds: readonly string[] };
 
 interface AudienceEvidencePlan {
-	readonly statements: readonly Statement[];
-	/** Null when any of the evidence is missing or malformed. */
-	decode(results: readonly unknown[]): AudienceSnapshot | null;
+	/** A write can pin what these returned: see `readSnapshot`. */
+	readonly reads: readonly AuthRead[];
+	/** Takes the rows of every read, in order. Null when any evidence is missing or malformed. */
+	decode(rowsOfReads: readonly unknown[]): AudienceSnapshot | null;
 }
 
 /** Every kind of Space, the ones created for a Project included. */
-const SPACE = `SELECT s.* FROM coordinator_scopes s JOIN groups g ON g.group_id = s.group_id
+const SPACE = `SELECT s.* FROM main.coordinator_scopes s JOIN main.groups g ON g.group_id = s.group_id
  WHERE s.scope_id = ? AND s.group_id = ? AND s.coordinator_id = ?
  AND s.status = 'active' AND s.authority_type = 'coordinator' AND g.archived_at IS NULL`;
 
@@ -37,19 +37,19 @@ const ENROLLMENTS = `SELECT e.device_id AS deviceId, e.identity_id AS identityId
  e.enabled, e.key_id AS keyId, e.public_key AS publicKey, e.fingerprint AS keyFingerprint,
  b.identity_id AS ownerIdentityId, b.coordinator_id AS ownerCoordinatorId,
  b.key_id AS ownerKeyId, b.binding_id AS ownershipBindingId,
- (EXISTS (SELECT 1 FROM coordinator_device_revocations
+ (EXISTS (SELECT 1 FROM main.coordinator_device_revocations
    WHERE subject_kind = 'ed25519_key' AND subject_value = e.key_id)
-  OR EXISTS (SELECT 1 FROM coordinator_device_removals r
+  OR EXISTS (SELECT 1 FROM main.coordinator_device_removals r
    WHERE r.group_id = e.group_id AND r.lifted_at IS NULL
     AND ((r.key_id <> '' AND r.key_id = e.key_id) OR r.public_key = e.public_key))) AS keyRefused
- FROM enrolled_devices e
- LEFT JOIN coordinator_device_ownership_bindings b ON b.device_id = e.device_id
+ FROM main.enrolled_devices e
+ LEFT JOIN main.coordinator_device_ownership_bindings b ON b.device_id = e.device_id
  WHERE e.group_id = ?`;
 
 // Refusals by device ID. Removal deletes the enrollment, so ENROLLMENTS can lack these devices.
-const REFUSED = `SELECT device_id AS deviceId FROM coordinator_device_removals
+const REFUSED = `SELECT device_id AS deviceId FROM main.coordinator_device_removals
  WHERE group_id = ? AND lifted_at IS NULL
- UNION SELECT subject_value FROM coordinator_device_revocations WHERE subject_kind = 'device_id'`;
+ UNION SELECT subject_value FROM main.coordinator_device_revocations WHERE subject_kind = 'device_id'`;
 
 const MEMBER_FIELDS = [
 	"scope_id",
@@ -61,17 +61,17 @@ const MEMBER_FIELDS = [
 	"manifest_issuer_device_id",
 	"manifest_hash",
 ] as const;
-const MEMBERS = `SELECT ${MEMBER_FIELDS.join(", ")} FROM coordinator_scope_memberships
+const MEMBERS = `SELECT ${MEMBER_FIELDS.join(", ")} FROM main.coordinator_scope_memberships
  WHERE scope_id = ?`;
 
 const IDENTITIES = `SELECT DISTINCT identity_id AS identityId
- FROM coordinator_device_ownership_bindings WHERE coordinator_id = ?`;
+ FROM main.coordinator_device_ownership_bindings WHERE coordinator_id = ?`;
 
 const REMOVALS = `SELECT removal_seq, group_id, team_id, identity_id, removed_at, removed_by_device_id
- FROM coordinator_team_member_removals WHERE group_id = ? AND team_id = ?`;
+ FROM main.coordinator_team_member_removals WHERE group_id = ? AND team_id = ?`;
 
 // A denial outlives a new key or a new coordinator ID, so neither narrows this read.
-const DENIALS = `SELECT DISTINCT device_id AS deviceId FROM coordinator_team_recovery_denials
+const DENIALS = `SELECT DISTINCT device_id AS deviceId FROM main.coordinator_team_recovery_denials
  WHERE group_id = ? AND team_id = ?`;
 
 const TEAM_STORAGE = [
@@ -81,13 +81,59 @@ const TEAM_STORAGE = [
 	MANAGED_SCOPE_STORAGE_PRESENT_SQL,
 ];
 
-const select = (sql: string, ...values: string[]): Statement => ({ sql, values, read: true });
+/** One JSON object for each row, in a fixed order, so that equal rows always read the same. */
+function select(columns: readonly string[], sql: string, ...values: string[]): AuthRead {
+	const fields = columns.map((column) => `'${column}', source.${column}`).join(", ");
+	return { sql: `SELECT json_object(${fields}) AS row FROM (${sql}) source ORDER BY row`, values };
+}
+
+const ENROLLMENT_COLUMNS = [
+	"deviceId",
+	"identityId",
+	"enabled",
+	"keyId",
+	"publicKey",
+	"keyFingerprint",
+	"ownerIdentityId",
+	"ownerCoordinatorId",
+	"ownerKeyId",
+	"ownershipBindingId",
+	"keyRefused",
+];
+const REMOVAL_COLUMNS = [
+	"removal_seq",
+	"group_id",
+	"team_id",
+	"identity_id",
+	"removed_at",
+	"removed_by_device_id",
+];
+const ROSTER_COLUMNS = [
+	["revision", "deviceMode", "adoptedByDeviceId", "adoptedAt"],
+	["identity_id"],
+	["deviceId", "ownershipBindingId", "keyFingerprint", "decision"],
+];
+
+/**
+ * Measures the devices and memberships before they are read, because D1 can't return more than
+ * 2 MB as one value. `bytes` is the size of the larger of the two.
+ */
+export function audienceSizeRead(target: { groupId: string; scopeId: string }): AuthRead {
+	const enrollments = select(ENROLLMENT_COLUMNS, ENROLLMENTS, target.groupId);
+	const members = select(MEMBER_FIELDS, MEMBERS, target.scopeId);
+	const sized = (read: AuthRead) =>
+		`(SELECT count(*) AS total, coalesce(sum(length(CAST(row AS BLOB)) + 1), 0) AS bytes
+		 FROM (${read.sql}))`;
+	return {
+		sql: `SELECT json_object('devices', d.total, 'bytes', max(d.bytes, m.bytes)) AS row FROM ${sized(enrollments)} d, ${sized(members)} m`,
+		values: [...enrollments.values, ...members.values],
+	};
+}
 
 function rows<T>(result: unknown): T[] {
-	const output = result as { success?: boolean; results?: unknown } | null;
-	if (output?.success === false || !Array.isArray(output?.results))
-		throw new Error("audience_read_incomplete");
-	return output.results as T[];
+	const output = (result as { results?: unknown } | null | undefined)?.results;
+	if (!Array.isArray(output)) throw new Error("audience_read_incomplete");
+	return output as T[];
 }
 
 function removalIdentities(result: unknown, groupId: string, teamId: string): string[] {
@@ -136,8 +182,8 @@ function readTeam(
 }
 
 /**
- * Run these reads in one SQLite transaction or D1 batch. Denials for a single
- * Space have no storage yet, so the caller adds them to `refusedDeviceIds`.
+ * Run these reads in one SQLite transaction or D1 batch. They leave out denials for a single
+ * Space, which the caller adds to `refusedDeviceIds`.
  */
 export function planAudienceEvidence(target: BoundaryTarget): AudienceEvidencePlan {
 	const { scopeId, groupId, coordinatorId } = target;
@@ -145,24 +191,27 @@ export function planAudienceEvidence(target: BoundaryTarget): AudienceEvidencePl
 	if (![scopeId, groupId, coordinatorId, ...teamIds].every(isAudienceId))
 		throw new Error("audience_boundary_invalid");
 	const boundary = { scopeId, groupId, coordinatorId };
-	const statements = [
-		select(SPACE, scopeId, groupId, coordinatorId),
-		select(ENROLLMENTS, groupId),
-		select(IDENTITIES, coordinatorId),
-		select(REFUSED, groupId),
-		select(MEMBERS, scopeId),
-		...(teamIds.length > 0 ? TEAM_STORAGE.map((sql) => select(sql)) : []),
+	const reads = [
+		select(SCOPE_FIELDS, SPACE, scopeId, groupId, coordinatorId),
+		select(ENROLLMENT_COLUMNS, ENROLLMENTS, groupId),
+		select(["identityId"], IDENTITIES, coordinatorId),
+		select(["deviceId"], REFUSED, groupId),
+		select(MEMBER_FIELDS, MEMBERS, scopeId),
+		...(teamIds.length > 0 ? TEAM_STORAGE.map((sql) => select(["present"], sql)) : []),
 		...teamIds.flatMap((teamId) => [
-			...teamRosterReadStatements({ groupId, teamId }),
-			select(REMOVALS, groupId, teamId),
-			select(DENIALS, groupId, teamId),
+			...teamRosterReadStatements({ groupId, teamId }).map(({ sql }, index) =>
+				select(ROSTER_COLUMNS[index] ?? [], sql, teamId, groupId),
+			),
+			select(REMOVAL_COLUMNS, REMOVALS, groupId, teamId),
+			select(["deviceId"], DENIALS, groupId, teamId),
 		]),
 	];
 	return {
-		statements,
-		decode(results): AudienceSnapshot | null {
+		reads,
+		decode(rowsOfReads): AudienceSnapshot | null {
+			const results = rowsOfReads.map((read) => ({ results: read }));
 			try {
-				// The shared roster decoder does not check for a failed result, so check them all here.
+				// The shared roster decoder does not check for a missing result, so check them all here.
 				for (const result of results) rows(result);
 				return decodeEvidence(results, boundary, teamIds);
 			} catch {
