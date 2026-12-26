@@ -12,6 +12,7 @@ import {
 	rejoinLinkEvidenceCtes,
 } from "./coordinator-device-rejoin-link-evidence.js";
 import { verifyDeviceRejoinProof } from "./coordinator-device-rejoin-proof.js";
+import { groupsRestoringDevice, restoredAccessGuardOrNull } from "./coordinator-restored-access.js";
 
 const ATTEMPTS = "coordinator_device_rejoin_attempts";
 const DAY_MS = 86_400_000;
@@ -318,9 +319,16 @@ export async function finalizeDeviceRejoin(
 	}
 	const storage = await readDeviceRejoinLinkStorage(backend);
 	if (!storage) return { kind: "refused", reason: "account_not_linked" };
+	const restored = groupsRestoringDevice({
+		groupIds: receipt.group_ids,
+		deviceId: receipt.device_id,
+		publicKey: row.public_key,
+	});
+	const access = await restoredAccessGuardOrNull(backend, restored);
+	if (!access) return { kind: "refused", reason: "retry" };
 	const wrote = await writeGuarded(
 		backend,
-		[],
+		[access],
 		[
 			winningUpdate(c, i, storage, row, encoded),
 			changedRows(),

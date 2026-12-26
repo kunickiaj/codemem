@@ -286,6 +286,13 @@ import {
 } from "./coordinator-recipient-owner-consistency.js";
 import { ResolvedAccountOwnerStatusOperations } from "./coordinator-resolved-account-owner-status.js";
 import {
+	groupsRestoringDevice,
+	groupsRestoringGroup,
+	groupsRestoringSpace,
+	guardRestoredAccess,
+	type RestoredAccessGuard,
+} from "./coordinator-restored-access.js";
+import {
 	type CapturedScopeMember,
 	captureScopeAuthorizationInput,
 	ENROLLMENT_FIELDS,
@@ -883,6 +890,25 @@ async function enrollmentWriteBatch(db: D1DatabaseLike, statements: D1PreparedSt
 	return results;
 }
 
+/**
+ * Runs the writes unless they would restore access in a frozen or adopted group. The check
+ * leads the batch, so no statement that reads changes() follows it.
+ */
+async function writeUnlessRestoring(
+	db: D1DatabaseLike,
+	restored: AuthLinkStatement,
+	statements: D1PreparedStatementLike[],
+) {
+	const access = await guardRestoredAccess(createRawD1AuthLinkBackend(db), restored);
+	const guard = db.prepare(access.guard.sql).bind(...access.guard.values);
+	try {
+		return (await enrollmentWriteBatch(db, [guard, ...statements])).slice(1);
+	} catch (error) {
+		await access.explain(error);
+		throw error;
+	}
+}
+
 async function adminWriteChanges(db: D1DatabaseLike, statement: D1PreparedStatementLike) {
 	const [result] = await enrollmentWriteBatch(db, [statement]);
 	return legacyDeviceWriteChanges(result);
@@ -1182,6 +1208,8 @@ interface RecipientInviteGuard {
 	 * write itself changes had moved, and the batch then still had to confirm these.
 	 */
 	unpinned?: AuthLinkStatement[];
+	/** Only for a write that can enroll the device. */
+	access?: RestoredAccessGuard;
 }
 
 /** The guards, the writes and the eligibility confirmation in one batch. Changes of each write. */
@@ -1192,7 +1220,9 @@ async function confirmRecipientInviteBatch(
 	guards: AuthLinkStatement[],
 ): Promise<number[]> {
 	if (!db.batch) throw new Error("device_ownership_authorization_unavailable");
-	const lead = guards.map(({ sql, values }) => db.prepare(sql).bind(...values));
+	const lead = [...(guard.access ? [guard.access.guard] : []), ...guards].map(({ sql, values }) =>
+		db.prepare(sql).bind(...values),
+	);
 	const results = await db.batch([
 		...lead,
 		...statements,
@@ -1221,6 +1251,7 @@ async function runRecipientInviteBatch(
 		return await confirmRecipientInviteBatch(db, statements, guard, guard.guards ?? []);
 	} catch (error) {
 		// A SQL assertion rolls back the batch; malformed metadata may arrive after commit.
+		await guard.access?.explain(error);
 		if (guard.unpinned && isSnapshotChanged(error)) {
 			const unpinned = await confirmRecipientInviteBatch(db, [], guard, guard.unpinned).then(
 				() => true,
@@ -1570,19 +1601,20 @@ async function runProjectInviteBatch(
 	db: D1DatabaseLike,
 	statements: D1PreparedStatementLike[],
 	options: {
-		initial: CoordinatorInvite;
+		consume: ProjectInviteConsume;
 		guard: Awaited<ReturnType<typeof prepareProjectInviteGuards>>;
 		enrollmentValues: string[];
 	},
 ): Promise<boolean> {
-	const { initial, guard, enrollmentValues } = options;
+	const { consume, guard, enrollmentValues } = options;
 	const changes = await runRecipientInviteBatch(db, statements, {
 		sql: `${guard.boundEligibilitySql} AND ${PROJECT_INVITE_ENROLLMENT_SQL}`,
 		values: [...guard.boundEligibilityValues, ...enrollmentValues],
 		assertEligible: guard.assertEligible,
 		guards: guard.lift,
+		access: await guardInvitedDevice(db, consume),
 	});
-	return !initial.consumed_at && inviteConsumeWon(changes);
+	return !consume.invite.consumed_at && inviteConsumeWon(changes);
 }
 
 /** The fragments and the bound value that store `keyId`, or nothing when it is null. */
@@ -1724,6 +1756,22 @@ function prepareFreshRecipientInvite(
 	return [...statements, ...prepareRecipientInviteBootstrap(db, write)];
 }
 
+/**
+ * Accepting the invitation enrolls the device in the invitation's group. A retry of a consumed
+ * invitation needs no check: it repairs the enrollment and never turns it on.
+ */
+async function guardInvitedDevice(
+	db: D1DatabaseLike,
+	{
+		invite,
+		opts: { deviceId, publicKey },
+	}: { invite: CoordinatorInvite; opts: { deviceId: string; publicKey: string } },
+): Promise<RestoredAccessGuard | undefined> {
+	if (invite.consumed_at) return undefined;
+	const restored = groupsRestoringDevice({ groupIds: [invite.group_id], deviceId, publicKey });
+	return guardRestoredAccess(createRawD1AuthLinkBackend(db), restored);
+}
+
 async function consumeFreshRecipientInvite(
 	db: D1DatabaseLike,
 	write: RecipientInviteConsume,
@@ -1735,6 +1783,7 @@ async function consumeFreshRecipientInvite(
 	if (write.invite.consumed_at) return 0;
 	if (!db.batch) throw new Error("D1 batch support is required for atomic invite consume.");
 	const { lift, consistency } = options;
+	const access = await guardInvitedDevice(db, write);
 	const changes = await runRecipientInviteBatch(
 		db,
 		prepareFreshRecipientInvite(db, write, {
@@ -1744,6 +1793,7 @@ async function consumeFreshRecipientInvite(
 			sql: write.eligibilitySql,
 			values: write.eligibilityValues,
 			assertEligible: options.assertEligible,
+			access,
 			guards: [...consistency.guards, ...lift],
 			unpinned: lift.length ? undefined : consistency.retainedGuards,
 		},
@@ -2770,16 +2820,15 @@ export class D1CoordinatorStore implements CoordinatorStore {
 	}
 
 	async unarchiveGroup(_groupId: string): Promise<boolean> {
-		return (
-			(await adminWriteChanges(
-				this.db,
-				this.db
-					.prepare(
-						"UPDATE groups SET archived_at = NULL WHERE group_id = ? AND archived_at IS NOT NULL",
-					)
-					.bind(_groupId),
-			)) > 0
-		);
+		if (((await this.getGroup(_groupId))?.archived_at ?? null) === null) return false;
+		const [result] = await writeUnlessRestoring(this.db, groupsRestoringGroup(_groupId), [
+			this.db
+				.prepare(
+					"UPDATE groups SET archived_at = NULL WHERE group_id = ? AND archived_at IS NOT NULL",
+				)
+				.bind(_groupId),
+		]);
+		return legacyDeviceWriteChanges(result) > 0;
 	}
 
 	async enrollDevice(
@@ -2819,7 +2868,8 @@ export class D1CoordinatorStore implements CoordinatorStore {
 				inviteId,
 			};
 			const writes = legacyEnrollmentWriteStatements(enrollment);
-			if (legacyEnrollmentWritten(await this.runLegacyEnrollmentWrites(writes))) return;
+			const restored = groupsRestoringDevice({ groupIds: [_groupId], deviceId, publicKey });
+			if (legacyEnrollmentWritten(await this.runLegacyEnrollmentWrites(writes, restored))) return;
 			const denial = legacyEnrollmentDenialStatement(enrollment);
 			throw new Error(
 				legacyDeviceDenial(
@@ -2836,9 +2886,12 @@ export class D1CoordinatorStore implements CoordinatorStore {
 	 * rewrite, and its completion assertion, runs as one atomic batch. The assertion
 	 * raises inside the batch, so a reset that the rewrite did not follow never commits.
 	 */
-	private async runLegacyEnrollmentWrites(writes: LegacyEnrollmentStatement[]): Promise<number[]> {
+	private async runLegacyEnrollmentWrites(
+		writes: LegacyEnrollmentStatement[],
+		restored: AuthLinkStatement,
+	): Promise<number[]> {
 		const statements = writes.map(({ sql, values }) => this.db.prepare(sql).bind(...values));
-		const results = await enrollmentWriteBatch(this.db, statements);
+		const results = await writeUnlessRestoring(this.db, restored, statements);
 		return results.filter((_, index) => !writes[index]?.assertion).map(legacyDeviceWriteChanges);
 	}
 
@@ -2914,11 +2967,12 @@ export class D1CoordinatorStore implements CoordinatorStore {
 				};
 				if (publicKey !== null) {
 					const write = legacyEnableWriteStatement(input);
-					const changes = await adminWriteChanges(
+					const [result] = await writeUnlessRestoring(
 						this.db,
-						this.db.prepare(write.sql).bind(...write.values),
+						groupsRestoringDevice({ groupIds: [_groupId], deviceId: _deviceId, publicKey }),
+						[this.db.prepare(write.sql).bind(...write.values)],
 					);
-					if (changes === 1) return true;
+					if (legacyDeviceWriteChanges(result) === 1) return true;
 				} else if (!input.storeKeyId) return false;
 				const denial = legacyEnableDenialStatement(input);
 				return legacyEnableDenied(
@@ -3564,7 +3618,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 				),
 		];
 		const accepted = await runProjectInviteBatch(this.db, statements, {
-			initial,
+			consume,
 			guard,
 			enrollmentValues,
 		});
@@ -3739,7 +3793,9 @@ export class D1CoordinatorStore implements CoordinatorStore {
 				await this.storedKeyId(row.public_key),
 			),
 		);
-		const approval = { groupId: row.group_id, requestId: _opts.requestId, guard };
+		const { device_id: deviceId, public_key: publicKey } = row;
+		const restored = groupsRestoringDevice({ groupIds: [row.group_id], deviceId, publicKey });
+		const approval = { groupId: row.group_id, requestId: _opts.requestId, guard, restored };
 		if (!(await this.executeJoinApprovalBatch(statements, approval)))
 			return this.classifyJoinReviewFailure(_opts.requestId, guard);
 		return this.readCompletedJoinReview(_opts.requestId, bootstrapGrantId);
@@ -3853,13 +3909,16 @@ export class D1CoordinatorStore implements CoordinatorStore {
 			groupId: string;
 			requestId: string;
 			guard: Awaited<ReturnType<D1CoordinatorStore["prepareJoinApproval"]>>["guard"];
+			restored: AuthLinkStatement;
 		},
 	): Promise<boolean> {
 		if (!this.db.batch) throw new Error("join_review_unavailable");
 		let results: unknown[];
 		try {
-			results = await enrollmentWriteBatch(this.db, statements);
+			results = await writeUnlessRestoring(this.db, options.restored, statements);
 		} catch (error) {
+			// The group's state refused the approval, before or inside the batch. Nothing was written.
+			if (error instanceof CoordinatorMembershipError) throw error;
 			// A transport error may follow commit. Only a still-pending request permits denial diagnosis.
 			let latest: { status: unknown } | null;
 			try {
@@ -4389,9 +4448,18 @@ export class D1CoordinatorStore implements CoordinatorStore {
 			assertGroupAccessOpen(state);
 			statements.unshift(this.db.prepare(guard.sql).bind(...guard.values));
 		}
+		const access = write.activates
+			? await guardRestoredAccess(
+					createRawD1AuthLinkBackend(this.db),
+					groupsRestoringSpace(existing.scope_id),
+				)
+			: null;
+		if (access) statements.unshift(this.db.prepare(access.guard.sql).bind(...access.guard.values));
 		const results = await this.db.batch(statements).catch(async (error: unknown) => {
-			if (!isSnapshotChanged(error) || !groupsToCheck) throw error;
-			assertGroupAccessOpen((await readGroupAccess(this.db, groupsToCheck)).state);
+			if (!isSnapshotChanged(error)) throw error;
+			await access?.explain(error);
+			if (groupsToCheck)
+				assertGroupAccessOpen((await readGroupAccess(this.db, groupsToCheck)).state);
 			throw new Error("scope_update_conflict");
 		});
 		if (batchResultChanges(results.at(-1)) !== 1) throw new Error("scope_update_conflict");

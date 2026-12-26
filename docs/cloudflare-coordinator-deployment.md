@@ -1222,6 +1222,10 @@ Expected result:
 The Worker path assumes explicit operator-managed enrollment in D1. The old Python bootstrap helper has been archived with
 the legacy runtime, so the current path is manual.
 
+Use this SQL only for the first device of a new group. It skips the checks that the
+coordinator makes when it enrolls a device. In an existing group, create an invitation or
+send the device to `POST /v1/admin/devices`.
+
 Generate or write SQL that creates the group and inserts the enrolled device row:
 
 ```sql

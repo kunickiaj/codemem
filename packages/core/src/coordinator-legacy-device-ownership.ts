@@ -8,6 +8,7 @@ import {
 import { DEVICE_REVOCATION_SUBJECT_EXISTS_SQL } from "./coordinator-device-revocation.js";
 import { disabledEnrollment } from "./coordinator-disabled-enrollment.js";
 import { invitationRemovalFence } from "./coordinator-invitation-removal.js";
+import { CoordinatorMembershipError } from "./coordinator-membership-effects.js";
 import type { projectInviteGuardEvidence } from "./coordinator-project-invite-guards.js";
 import type {
 	CoordinatorConsumeProjectInviteInput,
@@ -471,6 +472,7 @@ export function legacyDeviceDenial(row: unknown): string {
 
 export function legacyDeviceAuthorizationFailure(error: unknown): never {
 	rethrowDeviceRemovedAbort(error);
+	if (error instanceof CoordinatorMembershipError) throw error;
 	if (
 		error instanceof Error &&
 		[

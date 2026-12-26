@@ -742,7 +742,10 @@ function deviceRevokedResponse(c: Context, error: unknown): Response {
 	throw error;
 }
 
+/** Refusals that every enrollment route answers alike: the group's state, then ownership. */
 function deviceOwnershipErrorResponse(c: Context, error: unknown): Response | null {
+	const refused = groupAccessErrorResponse(c, error);
+	if (refused) return refused;
 	if (!(error instanceof Error)) return null;
 	if (error.message === "device_ownership_requires_verified_identity") {
 		return c.json({ error: "device_ownership_requires_verified_identity" }, 403);
@@ -1383,14 +1386,32 @@ function adminMembershipErrorResponse(c: Context, action: "grant" | "revoke", er
 	return c.json({ error: message }, message === SCOPE_MEMBERSHIP_EFFECT_CONFLICT ? 409 : 400);
 }
 
-/** A frozen or adopted group refuses the change with a code. Anything else is an input error. */
-function adminScopeErrorResponse(c: Context, error: unknown) {
-	if (error instanceof CoordinatorMembershipError) {
-		if (error.code === "group_access_frozen" || error.code === "scope_membership_managed")
-			return c.json({ error: error.code }, 409);
-		if (error.code === "scope_membership_authority_unavailable")
-			return c.json({ error: error.code }, 503);
+/** The refusal of a frozen or adopted group, or null for any other error. */
+function groupAccessErrorResponse(c: Context, error: unknown): Response | null {
+	if (!(error instanceof CoordinatorMembershipError)) return null;
+	if (error.code === "group_access_frozen" || error.code === "scope_membership_managed")
+		return c.json({ error: error.code }, 409);
+	if (error.code === "scope_membership_authority_unavailable")
+		return c.json({ error: error.code }, 503);
+	return null;
+}
+
+async function unarchiveGroupResponse(c: Context, store: CoordinatorStore, groupId: string) {
+	try {
+		const ok = await store.unarchiveGroup(groupId);
+		if (!ok) return c.json({ error: "group_not_found_or_not_archived" }, 404);
+		return c.json({ ok: true, group: await store.getGroup(groupId) });
+	} catch (error) {
+		const refused = groupAccessErrorResponse(c, error);
+		if (refused) return refused;
+		throw error;
 	}
+}
+
+/** Anything but a refusal by the group's state is an input error. */
+function adminScopeErrorResponse(c: Context, error: unknown) {
+	const refused = groupAccessErrorResponse(c, error);
+	if (refused) return refused;
 	return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
 }
 
@@ -2101,9 +2122,7 @@ export function createCoordinatorApp(
 
 		const store = createStore();
 		try {
-			const ok = await store.unarchiveGroup(groupId);
-			if (!ok) return c.json({ error: "group_not_found_or_not_archived" }, 404);
-			return c.json({ ok: true, group: await store.getGroup(groupId) });
+			return await unarchiveGroupResponse(c, store, groupId);
 		} finally {
 			await store.close();
 		}

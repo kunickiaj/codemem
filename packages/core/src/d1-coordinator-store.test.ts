@@ -4,7 +4,12 @@ import { join } from "node:path";
 import type { Database as DatabaseType, Statement } from "better-sqlite3";
 import { describe, expect, it, vi } from "vitest";
 import { connectCoordinator } from "./better-sqlite-coordinator-store.js";
-import { assertWithinD1Limits, workerSchemaSql } from "./coordinator-auth-store-test-fixtures.js";
+import {
+	assertWithinD1Limits,
+	setupStore,
+	sqliteD1,
+	workerSchemaSql,
+} from "./coordinator-auth-store-test-fixtures.js";
 import {
 	COORDINATOR_LEGACY_TEAM_COMPLETION_MAX_BYTES,
 	type CoordinatorLegacyTeamCompletionManifestV1,
@@ -25,16 +30,43 @@ import {
 
 const adminWrites = [
 	["archive", (store: D1CoordinatorStore) => store.archiveGroup("group")],
-	["unarchive", (store: D1CoordinatorStore) => store.unarchiveGroup("group")],
 	["rename", (store: D1CoordinatorStore) => store.renameDevice("group", "device", "New name")],
 	["disable", (store: D1CoordinatorStore) => store.setDeviceEnabled("group", "device", false)],
 ] as const;
 
+const malformedReceipts = [
+	{ success: false, meta: { changes: 1 } },
+	{ success: true, meta: {} },
+];
+
+// Unarchiving reads the group first, so this runs on a working database.
+it.each(malformedReceipts)(
+	"D1 admin unarchive rejects malformed write receipt %j",
+	async (receipt) => {
+		const { store: seed, db } = setupStore("D1");
+		try {
+			await seed.createGroup("group");
+			await seed.archiveGroup("group");
+			const d1 = sqliteD1(db);
+			const batch = vi.fn(async (statements: D1PreparedStatementLike[]) => {
+				const results = await d1.batch?.(statements);
+				return [...(results ?? []).slice(0, -1), receipt];
+			});
+			const store = new D1CoordinatorStore({ prepare: d1.prepare, batch });
+
+			await expect(store.unarchiveGroup("group")).rejects.toThrow(
+				"device_ownership_authorization_unavailable",
+			);
+			expect(batch).toHaveBeenCalledOnce();
+		} finally {
+			await seed.close();
+			if (db.open) db.close();
+		}
+	},
+);
+
 describe.each(adminWrites)("D1 admin %s", (_action, write) => {
-	it.each([
-		{ success: false, meta: { changes: 1 } },
-		{ success: true, meta: {} },
-	])("rejects malformed write receipt %j", async (receipt) => {
+	it.each(malformedReceipts)("rejects malformed write receipt %j", async (receipt) => {
 		const statement = {} as Pick<D1PreparedStatementLike, "bind" | "run">;
 		const prepare = vi.fn(() => statement as D1PreparedStatementLike);
 		statement.bind = vi.fn(prepare);

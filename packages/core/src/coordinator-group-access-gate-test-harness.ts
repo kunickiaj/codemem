@@ -225,6 +225,25 @@ function registerRefusedSpaceTests(withFixture: WithFixture, prefix: string) {
 			}),
 	);
 
+	it("creates no Space in an adopted group when something else adds an audience entry", () =>
+		withFixture(async (f) => {
+			const groupId = `${prefix}-create-with-entry`;
+			const scopeId = `${groupId}-space`;
+			await f.store.createGroup(groupId);
+			await closeGroup(f.exec, groupId, "adopted");
+			await f.exec(`CREATE TRIGGER fixture_adds_entry AFTER INSERT ON coordinator_managed_scopes
+				WHEN NEW.scope_id = '${scopeId}' BEGIN
+				INSERT INTO coordinator_space_audience_entries(scope_id, kind, subject_id)
+				VALUES (NEW.scope_id, 'team', 'team');
+				END`);
+
+			const creating = f.store.createScope({ scopeId, label: "New", groupId });
+
+			await expect(creating).rejects.toThrow("scope_create_conflict");
+			await f.exec("DROP TRIGGER fixture_adds_entry");
+			expect(await spaceRows(f, scopeId)).toEqual([[], [], [], []]);
+		}));
+
 	it("creates a Space without an audience in a frozen group", () =>
 		withFixture(async (f) => {
 			const groupId = `${prefix}-create-frozen`;

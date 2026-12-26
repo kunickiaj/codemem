@@ -394,6 +394,12 @@ import {
 } from "./coordinator-recipient-owner-consistency.js";
 import { ResolvedAccountOwnerStatusOperations } from "./coordinator-resolved-account-owner-status.js";
 import {
+	groupsRestoringDevice,
+	groupsRestoringGroup,
+	groupsRestoringSpace,
+	restoredAccessVerdict,
+} from "./coordinator-restored-access.js";
+import {
 	type CapturedScopeMember,
 	captureScopeAuthorizationInput,
 	ENROLLMENT_FIELDS,
@@ -618,8 +624,23 @@ function inLegacyMembershipTransaction<T>(
 		.immediate();
 }
 
-/** Call inside the transaction that makes the change. */
+/** Call these inside the transaction that makes the change. */
 function groupAccessSync(db: DatabaseType, groupIds: (string | null)[]): GroupAccessState {
+	return readAccessStateSync(db, (layout, options) =>
+		groupAccessVerdict(layout, listedGroups(groupIds), options),
+	);
+}
+
+function assertRestoresNoAccess(db: DatabaseType, restored: AuthLinkStatement): void {
+	assertGroupAccessOpen(
+		readAccessStateSync(db, (layout, options) => restoredAccessVerdict(layout, restored, options)),
+	);
+}
+
+function readAccessStateSync(
+	db: DatabaseType,
+	verdict: (layout: unknown, options: { checkTemp: true }) => AuthLinkStatement,
+): GroupAccessState {
 	const options = { checkTemp: true } as const;
 	const read = ({ sql, values }: AuthLinkStatement): unknown => {
 		try {
@@ -631,8 +652,7 @@ function groupAccessSync(db: DatabaseType, groupIds: (string | null)[]): GroupAc
 			throw groupAccessUnavailable();
 		}
 	};
-	const layout = read(groupAccessStorage(options));
-	return groupAccessState(read(groupAccessVerdict(layout, listedGroups(groupIds), options)));
+	return groupAccessState(read(verdict(read(groupAccessStorage(options)), options)));
 }
 
 /** Revoke the membership only if it is still the row that was read. */
@@ -1929,6 +1949,10 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 				checkRemoval: options?.checkRemoval === true,
 				inviteId: options?.inviteId,
 			};
+			assertRestoresNoAccess(
+				this.db,
+				groupsRestoringDevice({ groupIds: [groupId], deviceId, publicKey }),
+			);
 			const writes = legacyEnrollmentWriteStatements(enrollment);
 			// The caller's immediate transaction rolls a first statement back when a later one,
 			// or the completion assertion, fails.
@@ -2299,13 +2323,18 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	}
 
 	async unarchiveGroup(groupId: string): Promise<boolean> {
-		return (
-			this.db
-				.prepare(
-					"UPDATE groups SET archived_at = NULL WHERE group_id = ? AND archived_at IS NOT NULL",
-				)
-				.run(groupId).changes > 0
-		);
+		return this.db
+			.transaction(() => {
+				const restored = this.db
+					.prepare(
+						"UPDATE groups SET archived_at = NULL WHERE group_id = ? AND archived_at IS NOT NULL",
+					)
+					.run(groupId);
+				if (restored.changes === 0) return false;
+				assertRestoresNoAccess(this.db, groupsRestoringGroup(groupId));
+				return true;
+			})
+			.immediate();
 	}
 
 	async enrollDevice(
@@ -2392,6 +2421,10 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 							storeKeyId: this.hasRemovalSchema(),
 						};
 						if (publicKey !== null) {
+							assertRestoresNoAccess(
+								this.db,
+								groupsRestoringDevice({ groupIds: [groupId], deviceId, publicKey }),
+							);
 							const write = legacyEnableWriteStatement(input);
 							const result = this.db.prepare(write.sql).run(...write.values);
 							if (legacyDeviceWriteChanges({ meta: result }) === 1) return true;
@@ -3111,6 +3144,11 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		},
 	): number {
 		const { identityId, displayName, authorization } = write;
+		const { deviceId, publicKey } = opts;
+		assertRestoresNoAccess(
+			this.db,
+			groupsRestoringDevice({ groupIds: [groupId], deviceId, publicKey }),
+		);
 		const keyId = this.storedKeyIdWrite(opts.publicKey);
 		const existing = this.db
 			.prepare("SELECT 1 FROM enrolled_devices WHERE group_id = ? AND device_id = ?")
@@ -4038,6 +4076,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		if (!existing) return null;
 		const write = scopePolicyUpdate(opts, existing, nowISO());
 		if (write.groupsToCheck) assertGroupAccessOpen(groupAccessSync(this.db, write.groupsToCheck));
+		if (write.activates) assertRestoresNoAccess(this.db, groupsRestoringSpace(existing.scope_id));
 		if (this.db.prepare(write.sql).run(...write.values).changes !== 1)
 			throw new Error("scope_update_conflict");
 		return this.getScopeSync(existing.scope_id);

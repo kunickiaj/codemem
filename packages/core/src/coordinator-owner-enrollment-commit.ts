@@ -19,6 +19,7 @@ import {
 	verifyOwnerEnrollmentCompletion,
 } from "./coordinator-owner-enrollment-proof.js";
 import { readNegativeOwnerConsistency } from "./coordinator-owner-negative-read-set.js";
+import { groupsRestoringDevice, restoredAccessGuardOrNull } from "./coordinator-restored-access.js";
 import { readOwnerLinkAuthority } from "./owner-enrollment-link-authority.js";
 import { matchesAdmissionOwner } from "./owner-enrollment-owner-pin.js";
 
@@ -137,8 +138,8 @@ export async function commitOwnerEnrollment(input: OwnerEnrollmentCommitInput): 
 	const { grants } = proof;
 	const snapshot = await collisionSnapshot(backend, a);
 	if (snapshot === null) return false;
-	const consistency = await prepareEnrollmentNegativeConsistency(backend, a);
-	if (!consistency) return false;
+	const guards = await enrollmentGuards(backend, a, grants);
+	if (!guards) return false;
 	const bindingId = globalThis.crypto.randomUUID();
 	const eventId = globalThis.crypto.randomUUID();
 	const outcome = JSON.stringify({
@@ -182,7 +183,24 @@ export async function commitOwnerEnrollment(input: OwnerEnrollmentCommitInput): 
 		update,
 		...(await dependentWrites(backend, winner, { now, grantCount: grants.length })),
 	];
-	return writeOwnerEnrollment(backend, consistency.guards, writes, winner);
+	return writeOwnerEnrollment(backend, guards, writes, winner);
+}
+
+/**
+ * Everything the winning batch checks first, or null when the enrollment is refused: the
+ * retained ownership, and that no pinned group is closed to access this would restore.
+ */
+async function enrollmentGuards(
+	backend: AuthLinkBackend,
+	a: OwnerAttempt,
+	grants: readonly { groupId: string }[],
+): Promise<AuthLinkStatement[] | null> {
+	const consistency = await prepareEnrollmentNegativeConsistency(backend, a);
+	if (!consistency) return null;
+	const groupIds = grants.map((g) => g.groupId);
+	const device = { groupIds, deviceId: a.device_id, publicKey: a.public_key };
+	const access = await restoredAccessGuardOrNull(backend, groupsRestoringDevice(device));
+	return access && [access, ...consistency.guards];
 }
 
 /**

@@ -17,6 +17,7 @@ import {
 import { finalizeDeviceRejoin } from "./coordinator-device-rejoin-finalize.js";
 import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
 import { captureEnrollmentBatch } from "./coordinator-enrollment-receipt-test-fixtures.js";
+import { closeGroup } from "./coordinator-group-access-gate-test-harness.js";
 
 type Fixture = RejoinConfirmationFixture & { batch: AuthLinkBackend["batch"] };
 
@@ -88,6 +89,7 @@ export function registerRejoinFinalizeTests(
 ) {
 	registerFinalizeSuccess(withFixture);
 	registerFinalizeSkippedGroup(withFixture);
+	registerFinalizeClosedGroup(withFixture);
 	registerFinalizeRollback(withFixture);
 	registerFinalizeLimitTest(withFixture);
 	registerFinalizeRaceTests(withFixture);
@@ -162,6 +164,43 @@ function registerFinalizeSkippedGroup(
 			});
 			expect(enrollments).toEqual({ rows: '[["group-a","removed",1],["group-b","twin",0]]' });
 		}));
+}
+
+function registerFinalizeClosedGroup(
+	withFixture: (use: (db: Fixture) => Promise<void>) => Promise<void>,
+) {
+	it.each(["before the request", "between the read and the batch"])(
+		"refuses to bring back access in a group that is frozen %s",
+		(when) =>
+			withFixture(async (db) => {
+				const input = await signedFinalize(db);
+				await db.run(`INSERT INTO coordinator_scopes(scope_id, label, group_id, created_at, updated_at)
+				 VALUES ('space', 'Space', 'group-a', 'then', 'then')`);
+				await db.run(`INSERT INTO coordinator_scope_memberships(scope_id, device_id, updated_at)
+				 VALUES ('space', 'removed', 'then')`);
+				const freeze = () =>
+					closeGroup(async (sql, ...v) => db.run(sql, ...v), "group-a", "frozen");
+				const late = backend(db);
+				late.batch = async (statements) => {
+					await freeze();
+					return db.batch(statements);
+				};
+				if (when === "before the request") await freeze();
+
+				const refused = await finalizeDeviceRejoin(
+					when === "before the request" ? backend(db) : late,
+					scope,
+					input,
+				);
+
+				expect(refused).toEqual({ kind: "refused", reason: "retry" });
+				expect(await effects(db)).toMatchObject({ attempt: "confirmed", lifted: 0, devices: "[]" });
+				await db.run("DELETE FROM coordinator_group_access");
+				expect(await finalizeDeviceRejoin(backend(db), scope, input)).toMatchObject({
+					kind: "finalized",
+				});
+			}),
+	);
 }
 
 function registerFinalizeRollback(
