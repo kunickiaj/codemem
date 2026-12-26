@@ -975,9 +975,11 @@ hold:
 1. The signature covers this method, path, query, timestamp and nonce, and matches
    the key of the device's enrollment in this group. For a removed device that is
    the key of its active tombstone.
-2. A read after the signature check finds the same key and the same refusal. A
-   block is never undone, so for a blocked device that is still enrolled this read
-   only confirms the key.
+2. A read after the signature check still finds the record with the same key. For an
+   enrollment that was refused as disabled, it must still be disabled. A block is
+   never undone, so for a blocked device that is still enrolled only the key is
+   confirmed. For a removed device, this read confirms the active tombstone. An
+   earlier read, also after the signature check, says whether the device is blocked.
 
 A signature doesn't cover the device ID, so two device IDs that share a key can each
 use a request that the other one signed. `device_id` names the record that was
@@ -993,14 +995,16 @@ same `unknown_device` as before.
 
 The fields describe the moment of the last read. An enable or lift that comes later
 doesn't change an answer that was already sent. A removed device that is blocked
-during the check can still get `device_removed`, and gets `device_revoked` on its next
-request.
+between the two reads still gets `device_removed`. While its tombstone is active, its
+next request with a valid signature gets `device_revoked`, unless it is over the rate
+limit.
 
 The rate limit for refused requests runs before the added signature check of a
 disabled device and before the added read. A request over the limit gets `429` and
-causes neither. That limit counts each URL separately, so a second limit of the same
-size counts the added checks for each refused device in a group. Over that one, the
-refusal is sent without the fields. No nonce is stored for a refusal, so the same
+causes neither. That limit counts each method and path separately, so a second limit
+of the same size counts the added checks for each refused device in a group, apart for
+each of the two routes. Over that one, the refusal is sent without the fields. A
+`HEAD` request never causes the added checks. No nonce is stored for a refusal, so the same
 signed request can be answered again while its timestamp is accepted.
 
 Clients must treat a refusal without the fields as before. Coordinators from before

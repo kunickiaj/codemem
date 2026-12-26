@@ -63,7 +63,9 @@ function fixtureApp(f: GrantFixture, duringCheck?: () => Promise<unknown>) {
 			headers: Object.fromEntries(response.headers),
 		};
 	};
-	return { read, verifier };
+	const head = (path: string) =>
+		app.request(path, { method: "HEAD", headers: headers(f, path, NONCE) });
+	return { read, head, verifier };
 }
 
 const groupId = (f: GrantFixture) => f.review.groupId;
@@ -430,6 +432,25 @@ function registerDeviceLimit(test: Test) {
 		expect(reads).toHaveBeenCalledTimes(requests + UNAUTHENTICATED_LIMIT);
 	});
 
+	test("unsigned requests for Spaces don't use up the catalogue's checks", async ({
+		fixture: f,
+	}) => {
+		await seed(f);
+		await disable(f);
+		const { read } = fixtureApp(f);
+		for (let n = 0; n < UNAUTHENTICATED_LIMIT + 1; n += 1)
+			await read(pathFor(f, `absent-${n}`), { "X-Opencode-Nonce": "other" });
+		expect((await read(catalogPath(f))).body).toEqual(bound(f, "device_disabled"));
+	});
+
+	test("a HEAD request causes no check", async ({ fixture: f }) => {
+		await seed(f);
+		await disable(f);
+		const { head, verifier } = fixtureApp(f);
+		expect((await head(catalogPath(f))).status).toBe(403);
+		expect(verifier).not.toHaveBeenCalled();
+	});
+
 	test("one device's refused requests don't use up another device's checks", async ({
 		fixture: f,
 	}) => {
@@ -439,7 +460,7 @@ function registerDeviceLimit(test: Test) {
 		await f.store.setDeviceEnabled(groupId(f), peer, false);
 		const { read } = fixtureApp(f);
 		for (let n = 0; n < UNAUTHENTICATED_LIMIT + 1; n += 1) await read(pathFor(f, `absent-${n}`));
-		const answer = await read(catalogPath(f), { "X-Opencode-Device": peer });
+		const answer = await read(pathFor(f), { "X-Opencode-Device": peer });
 		// Both use the same key, and the signature doesn't cover the device ID. The refusal
 		// names the device whose record was checked.
 		expect(answer.body).toEqual({ ...bound(f, "device_disabled"), device_id: peer });

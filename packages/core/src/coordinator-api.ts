@@ -1240,8 +1240,13 @@ function registerSignedReadRoutes(
 	rateLimit: ScopeReadRateLimit,
 	mayBind: RefusalBudget,
 ): void {
-	app.get("/v1/scopes", (c) => scopeCatalogueResponse(c, opts, rateLimit, mayBind));
-	app.get("/v1/scopes/:scope_id/members", (c) => scopeMemberResponse(c, opts, rateLimit, mayBind));
+	// Requests for any Space must not use up the checks of the catalogue, which a device reads first.
+	const forCatalogue: RefusalBudget = (device) => mayBind(`catalogue:${device}`);
+	const forMembers: RefusalBudget = (device) => mayBind(`members:${device}`);
+	app.get("/v1/scopes", (c) => scopeCatalogueResponse(c, opts, rateLimit, forCatalogue));
+	app.get("/v1/scopes/:scope_id/members", (c) =>
+		scopeMemberResponse(c, opts, rateLimit, forMembers),
+	);
 	const relayInfo = relayInfoByGroup(opts.relayAdmission);
 	app.get("/v1/relay/info", (c) => relayInfoResponse(c, opts, relayInfo, rateLimit));
 }
