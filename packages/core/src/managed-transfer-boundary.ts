@@ -12,6 +12,7 @@ import {
 	validManagedTransferContext,
 } from "./managed-transfer-permission-contract.js";
 import { TransferPausedError } from "./transfer-paused.js";
+import { recordingUnapplied } from "./unapplied-changes.js";
 
 export interface SignedManagedTransferPage {
 	bytes: Uint8Array;
@@ -61,7 +62,8 @@ export function applyManagedTransferTransaction<T>(
 		}
 	});
 	try {
-		return { kind: "finished", result: apply.immediate() };
+		// Changes skipped inside are recorded once this transaction has ended, unless it failed.
+		return { kind: "finished", result: recordingUnapplied(db, () => apply.immediate()) };
 	} catch (error) {
 		// Do not treat an error during commit or rollback as proof that nothing committed.
 		if (!callbackFailure || callbackFailure.error !== error || db.inTransaction) throw error;

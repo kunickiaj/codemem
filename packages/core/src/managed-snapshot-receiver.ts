@@ -190,6 +190,7 @@ function commitSnapshot(
 	const result = applyReplicationOps(db, ops, receiver.deviceId, scanner, {
 		activityPeerDeviceId: sender.deviceId,
 		requiredInboundWriteScope: scopeId,
+		unappliedStream: scopeId,
 		inboundScopeValidation: {
 			enabled: true,
 			peerDeviceId: sender.deviceId,

@@ -240,6 +240,7 @@ function prepareManagedApply(
 			const result = applyReplicationOps(db, ops, localDeviceId, scanner, {
 				activityPeerDeviceId: peerDeviceId,
 				requiredInboundWriteScope: scopeId,
+				unappliedStream: scopeId,
 				inboundScopeValidation: {
 					enabled: true,
 					peerDeviceId: sender.deviceId,
