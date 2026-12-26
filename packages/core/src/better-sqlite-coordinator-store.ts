@@ -1572,7 +1572,9 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		this.path = path ?? DEFAULT_COORDINATOR_DB_PATH;
 		this.db = connectCoordinator(this.path, options);
 		const ledgerBackend = sqliteLedgerBackend(() => this.db);
-		this.deviceRevocations = new DeviceRevocationOperations(ledgerBackend, options.authClock);
+		this.deviceRevocations = new DeviceRevocationOperations(ledgerBackend, options.authClock, {
+			checkTemp: true,
+		});
 		this.deviceRemovals = new DeviceRemovalOperations(ledgerBackend, options.authClock);
 		this.sourceAttachments = new SourceAttachmentOperations(ledgerBackend, { checkTemp: true });
 		this.teamMemberRemovals = new TeamMemberRemovalOperations(ledgerBackend, options.authClock, {

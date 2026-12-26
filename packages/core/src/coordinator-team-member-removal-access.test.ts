@@ -18,7 +18,12 @@ import {
 	turnOff,
 } from "./coordinator-audience-derivation-test-harness.js";
 import { idList, planAudienceEvidence } from "./coordinator-audience-evidence.js";
-import { type Editor, editorRun } from "./coordinator-space-audience-commit-test-harness.js";
+import { block } from "./coordinator-device-block-access-test-harness.js";
+import {
+	type Editor,
+	editorRun,
+	storedEndings,
+} from "./coordinator-space-audience-commit-test-harness.js";
 import {
 	audienceBackend,
 	denySpace,
@@ -28,7 +33,10 @@ import {
 	SPACE_AUDIENCE_MIGRATION,
 	SPACE_AUDIENCE_TABLES,
 } from "./coordinator-space-audience-schema.js";
-import { withAudienceDatabase } from "./coordinator-space-audience-sqlite-test-fixture.js";
+import {
+	loseAudienceTables,
+	withAudienceDatabase,
+} from "./coordinator-space-audience-sqlite-test-fixture.js";
 import type { LostAccess } from "./coordinator-team-member-removal-access.js";
 import {
 	activeIn,
@@ -116,31 +124,6 @@ it("records the removal on a database that lost the audience tables", () =>
 			{ identity_id: target.identityId },
 		]);
 	}));
-
-/** Takes every audience table away, and returns what puts them back with their rows. */
-async function loseAudienceTables(db: Editor["db"]) {
-	const names = SPACE_AUDIENCE_TABLES.map((name) => `'${name}'`).join(", ");
-	const definitions = (await db.query(
-		`SELECT type, sql FROM sqlite_schema WHERE tbl_name IN (${names}) AND sql IS NOT NULL`,
-	)) as { type: string; sql: string }[];
-	const stored: [table: string, rows: Record<string, string>[]][] = [];
-	for (const table of SPACE_AUDIENCE_TABLES)
-		stored.push([table, (await db.query(`SELECT * FROM ${table}`)) as Record<string, string>[]]);
-	for (const table of SPACE_AUDIENCE_TABLES.toReversed()) await db.query(`DROP TABLE ${table}`);
-	return async () => {
-		const [tables, others] = [true, false].map((wanted) =>
-			definitions.filter(({ type }) => (type === "table") === wanted),
-		) as [typeof definitions, typeof definitions];
-		for (const { sql } of tables) await db.query(sql);
-		for (const [table, rows] of stored)
-			for (const row of rows)
-				await db.query(
-					`INSERT INTO ${table} (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => "?")})`,
-					...Object.values(row),
-				);
-		for (const { sql } of others) await db.query(sql);
-	};
-}
 
 it.each([
 	["before the group is read", 3],
@@ -438,6 +421,39 @@ propTest(
 			expect(await activeIn(editor)).toEqual(kept.sort());
 			expect(access?.ended).toBe(seeded.length - kept.length);
 			expectLossesNamed(access?.lost_access ?? [], { audience, kept });
+		}),
+	),
+);
+
+/** Blocked devices go through the same shapes, because both events name entries with one SQL. */
+propTest(
+	"ends a blocked device's access, and no other, with the reasons that an edit gives",
+	{ maxRuns: 150, failureDir: ".tmp/tear-failures", timeout: 60_000 },
+	property(shape, (input) =>
+		run(async (editor) => {
+			const { person, first, second, seeded, audience } = await seedShape(editor, input);
+			const [{ device, spec }, ...others] = seeded as [(typeof seeded)[number], ...typeof seeded];
+			const { deviceId } = device;
+			await block(editor.db, device);
+
+			expect(await activeIn(editor)).toEqual(others.map((other) => other.device.deviceId).sort());
+			const evidence = await evidenceFor(editor, [first, second], deviceId);
+			const derived = await deriveSpaceMembers(
+				{
+					...evidence,
+					members: [{ deviceId, status: "active", current: true }],
+					unenrolledOwners: recordsOf(deviceId, spec, person).unenrolledOwners,
+				},
+				audience,
+			);
+			if (derived.kind !== "complete") return;
+			expect(derived.loses).toEqual([deviceId]);
+			const [ending] = await storedEndings(editor);
+			const inOrder = (reasons: readonly (readonly string[])[]) =>
+				reasons.map((reason) => reason.join(" ")).sort();
+			expect(inOrder(ending?.reasons as string[][])).toEqual(
+				inOrder(derived.lostAccess.map((loss) => [loss.entryKind, loss.entryId, loss.reason])),
+			);
 		}),
 	),
 );

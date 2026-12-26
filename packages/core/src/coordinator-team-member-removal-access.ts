@@ -4,6 +4,12 @@ import {
 	keyCheck,
 	type RefusalReason,
 } from "./coordinator-audience-derivation.js";
+import {
+	NAMING_JOINS,
+	namesDevice,
+	PERSON,
+	REMOVAL_RECORDED,
+} from "./coordinator-audience-entry-sql.js";
 import type { DeviceRemovalBackend, RemovalStatement } from "./coordinator-device-removal.js";
 import { KEY_REFUSED_SQL } from "./coordinator-key-refusal.js";
 import {
@@ -59,8 +65,6 @@ export const TEAM_MEMBER_REMOVAL_ACTOR_TYPE = "team_member_removal";
 export const REMOVAL_ACCESS_LIST_SIZE = 1000;
 const EVENT = "team_member_removed";
 
-/** Either record can name the person, so that a disagreement is noticed. */
-const PERSON = "(e.identity_id, b.identity_id)";
 const OWNED = `(e.identity_id IS b.identity_id AND b.coordinator_id = s.coordinator_id
   AND e.key_id IS b.key_id)`;
 const KEY_UNVERIFIED = `EXISTS (SELECT 1 FROM json_each(q.unverified) k
@@ -70,8 +74,7 @@ const CHOICE_CHANGED = `(c.decision = 'included'
   AND (c.ownership_binding_id IS NOT b.binding_id OR c.key_fingerprint IS NOT e.fingerprint))`;
 
 /** Whether member `p` is recorded as removed from the entry's Team, or is being removed now. */
-const MEMBER_REMOVED = `(EXISTS (SELECT 1 FROM main.coordinator_team_member_removals r
-   WHERE r.group_id = q.group_id AND r.team_id = x.subject_id AND r.identity_id = p.identity_id)
+const MEMBER_REMOVED = `(${REMOVAL_RECORDED}
   OR (x.subject_id = q.team_id AND q.identity_id = p.identity_id))`;
 
 /** Refused by ID, by key or for this Space, whatever the audience says. */
@@ -85,16 +88,8 @@ const DEVICE_REFUSED = `(EXISTS (SELECT 1 FROM main.coordinator_device_removals 
    WHERE r.scope_id = m.scope_id AND r.device_id = m.device_id)
   OR (e.device_id IS NOT NULL AND ${KEY_REFUSED_SQL}))`;
 
-/** Whether the entry names the device or its person. */
-const NAMES_DEVICE = `CASE x.kind
-  WHEN 'device' THEN x.subject_id = m.device_id
-  WHEN 'identity' THEN x.subject_id IN ${PERSON}
-  ELSE t.team_id IS NOT NULL AND EXISTS (SELECT 1 FROM main.coordinator_team_members p
-   WHERE p.team_id = t.team_id AND p.identity_id IN ${PERSON}
-    AND NOT ${MEMBER_REMOVED}) END`;
-
 /** 'valid', what is out of date, or null when the entry doesn't name the device. */
-const ROUTE = `CASE WHEN NOT coalesce(${NAMES_DEVICE}, 0) THEN NULL
+const ROUTE = `CASE WHEN NOT coalesce(${namesDevice(MEMBER_REMOVED)}, 0) THEN NULL
   WHEN e.device_id IS NULL THEN 'device_not_enrolled'
   WHEN x.kind = 'device' AND (x.key_fingerprint IS NOT e.fingerprint
    OR (x.ownership_binding_id IS NOT NULL AND x.ownership_binding_id IS NOT b.binding_id))
@@ -128,11 +123,7 @@ const ENTRIES_SQL = `SELECT m.scope_id, m.device_id, m.rowid AS membership, x.ki
  CROSS JOIN main.coordinator_scopes s ON s.scope_id = m.scope_id AND s.group_id = q.group_id
   AND s.coordinator_id = g.coordinator_id AND s.status = 'active' AND s.authority_type = 'coordinator'
  CROSS JOIN main.coordinator_space_audience_entries x ON x.scope_id = m.scope_id
- LEFT JOIN main.enrolled_devices e ON e.group_id = q.group_id AND e.device_id = m.device_id
- LEFT JOIN main.coordinator_device_ownership_bindings b ON b.device_id = m.device_id
- LEFT JOIN main.coordinator_teams t ON x.kind = 'team' AND t.team_id = x.subject_id AND t.revision > 0
-  AND EXISTS (SELECT 1 FROM main.coordinator_team_group_bindings o
-   WHERE o.team_id = t.team_id AND o.group_id = q.group_id)
+ ${NAMING_JOINS}
  LEFT JOIN main.coordinator_team_device_choices c ON c.team_id = t.team_id AND c.device_id = m.device_id
  WHERE EXISTS (SELECT 1 FROM main.coordinator_space_audience_entries n
   WHERE n.scope_id = m.scope_id AND n.kind = 'team' AND n.subject_id = q.team_id)`;

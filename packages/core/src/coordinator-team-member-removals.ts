@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
+import type { AuthLinkStatement } from "./coordinator-auth-link.js";
 import type { DeviceRemovalBackend, RemovalStatement } from "./coordinator-device-removal.js";
 import {
-	groupAccessState,
 	groupAccessStorage,
 	groupAccessUnavailable,
-	groupAccessVerdict,
-	listedGroups,
+	spaceManagement,
 } from "./coordinator-group-access-gate.js";
 import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
 import {
@@ -342,27 +341,10 @@ export class TeamMemberRemovalOperations implements CoordinatorTeamMemberRemoval
 		return stored?.storage;
 	}
 
-	/**
-	 * Whether this coordinator can manage Spaces at all. Throws when that storage is damaged, or
-	 * lost after its migration. `guard` stops a batch when that has changed in the meantime.
-	 */
-	private async groupAccess(
-		groupId: string,
-		layout: string | undefined,
-	): Promise<{ managesSpaces: boolean; guard: RemovalStatement }> {
-		const verdict = groupAccessVerdict(layout, listedGroups([groupId]), this.storage);
-		const [group] = resultRows<{ verdict: string }>(
-			await this.backend.all({ ...verdict, read: true }),
-		);
-		groupAccessState(group?.verdict);
-		const guard = {
-			sql: `SELECT CASE WHEN verdict = 'invalid'
-			 THEN json_extract('{}', 'scope_membership_authority_unavailable') ELSE 1 END AS usable
-			 FROM (${verdict.sql})`,
-			values: verdict.values,
-			read: true as const,
-		};
-		return { managesSpaces: layout === "present", guard };
+	private groupAccess(groupId: string, layout: string | undefined) {
+		const first = async (statement: AuthLinkStatement) =>
+			resultRows(await this.backend.all({ ...statement, read: true }))[0];
+		return spaceManagement(first, layout, { ...this.storage, groupId });
 	}
 
 	/** Records the removal, and ends the access that goes with it, in one batch. */
@@ -381,7 +363,7 @@ export class TeamMemberRemovalOperations implements CoordinatorTeamMemberRemoval
 					unverified: await unverifiedKeys(this.backend, input),
 				})
 			: null;
-		const batch = [...record, guard, ...(ending?.statements ?? [])];
+		const batch = [...record, { ...guard, read: true as const }, ...(ending?.statements ?? [])];
 		const results = await this.backend.batch(batch);
 		const recorded = decodeRecord(results.slice(0, record.length));
 		const access = ending?.decode(results.slice(record.length + 1));

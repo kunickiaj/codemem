@@ -119,6 +119,8 @@ A preview and a commit return these lists of device IDs:
     edit never stores them for a device that was also removed, blocked or denied at the time.
   - The record of a Team member removal names the Team and the person. It can have one of these two
     reasons for another Team, and the removal is still permanent.
+  - The record of a block has `blockedDeviceId`, the device that was blocked. It is permanent, also
+    when its list is empty.
   - A block, a denial or a removal can come later, so check what holds now as well. A later direct
     revoke stores nothing, because the membership has already ended.
 - A preview also has `warnings`, a list of `code` and `message`. A client shows each message before
@@ -262,6 +264,34 @@ batch also ends the person's memberships in every active Space that names the Te
   `503 scope_membership_authority_unavailable`. Repeat the request after repairing the tables.
 
 `coordinator-team-member-removal-access.ts` holds these rules.
+
+## Block a device
+
+A block covers the whole coordinator, for good: the device ID with any key, and the key under any
+device ID. In a group that manages its Spaces on the coordinator, the same transaction or D1 batch
+also ends the active memberships, in every active Space, of the blocked device ID and of each
+device enrolled in that group with the blocked key.
+
+- No entry can keep such a membership, so the block doesn't wait for a review of the audience.
+  Evidence that is out of date doesn't matter, and the coordinator sets no limit on the number of
+  memberships.
+- The receipt of each ended membership stores `blockedDeviceId`, and `device_refused` for each
+  entry that names the device. The list is empty when none does.
+- An open or frozen group gets no change beyond the block itself. Memberships in a Space that isn't
+  active stay as they are, and so do the audiences.
+- An enrollment whose stored key ID is the blocked one, but which has another key, isn't affected.
+  When one with a new key gets that ID while the request runs, the block goes on record alone, as
+  below.
+- Repeating the block ends whatever has become active since.
+- **The block goes on record even when ending the access fails**, for example because the tables
+  from migration `0067` are lost or damaged. The answer is then `503 device_revocation_incomplete`.
+  The device is already refused everywhere. Repeat the block after the repair to end its
+  memberships.
+- An audience or roster edit that was previewed before the block is refused with
+  `409 audience_plan_changed`, unless it would still change exactly what the preview said.
+
+`coordinator-device-block-access.ts` holds these rules.
+[Device revocations](coordinator-device-revocations.md) describes the block itself.
 
 ## Source
 
