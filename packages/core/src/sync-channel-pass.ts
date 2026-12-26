@@ -16,7 +16,6 @@ import {
 	saveCoordinatorFreeSnapshot,
 	snapshotResumeCursor,
 } from "./coordinator-free-lane.js";
-import type { AttachmentKey } from "./coordinator-source-attachment-types.js";
 import type { Database } from "./db.js";
 import {
 	captureLegacySourceAdmission,
@@ -28,23 +27,13 @@ import {
 	legacySourceGenerationFields,
 	legacySourceResponseMatches,
 } from "./legacy-source-generation-wire.js";
-import {
-	legacySourceTransportScopes,
-	readPreparedLegacyAssignment,
-} from "./legacy-source-history-store.js";
-import { persistPrivateProjectAssignment } from "./opaque-project-assignment.js";
+import { legacySourceTransportScopes } from "./legacy-source-history-store.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { createPeerHttpExecutor, type PeerHttpConnectionFactory } from "./peer-http-client.js";
 import { adoptPeerHttpConnection } from "./peer-http-client-lifecycle.js";
-import {
-	PRIVATE_PROJECT_ASSIGNMENT_PATH,
-	privateAssignmentFields,
-	readPrivateAssignmentName,
-} from "./private-project-assignment-wire.js";
 import { parseRelayEd25519PublicKey } from "./relay-ed25519.js";
 import type { RelayFailureReason } from "./relay-failure-reason.js";
 import { readAuthenticatedRelayNoisePeerPin } from "./relay-noise.js";
-import { canonicalKeyId } from "./retired-device-aliases.js";
 import type { SecretScanner } from "./secret-scanner.js";
 import { buildDirectPeerAuthHeaders } from "./sync-auth.js";
 import {
@@ -384,53 +373,6 @@ function signedHeaders(context: Context, method: string, url: string, bodyBytes:
 		[SYNC_CAPABILITY_HEADER]: "scoped",
 		[SYNC_FEATURES_HEADER]: LOCAL_SYNC_FEATURES.join(","),
 	};
-}
-
-/**
- * Fetch a private name only through a fresh owned Noise connection. The caller provides
- * the factory explicitly. There is no plaintext fallback or coordinator acknowledgement.
- */
-export async function pullPreparedProjectAssignment(
-	options: ScopedChannelSyncOptions,
-	key: AttachmentKey,
-): Promise<boolean> {
-	if (options.scopeId !== key.sourceScopeId) return false;
-	try {
-		const prepared = readPreparedLegacyAssignment(options.db, key);
-		if (!prepared || prepared.initiatorDeviceId !== options.peerDeviceId) return false;
-		const context = captureContext(options);
-		if (
-			!prepared.participantDeviceIds.includes(context.local.device_id) ||
-			canonicalKeyId(context.peer.public_key) !== prepared.initiatorKeyId
-		)
-			return false;
-		const fields = privateAssignmentFields(prepared.key, prepared.sourceGeneration);
-		const params = new URLSearchParams(
-			Object.entries(fields).map(([field, value]): [string, string] => [field, String(value)]),
-		);
-		const url = `${context.logicalOrigin}${PRIVATE_PROJECT_ASSIGNMENT_PATH}?${params}`;
-		const [status, payload] = await channelExecutor(context)("GET", url, {
-			headers: signedHeaders(context, "GET", url, Buffer.alloc(0)),
-			maxResponseBytes: 16_384,
-		});
-		if (status !== 200 || !payload) return false;
-		const projectName = readPrivateAssignmentName(payload, prepared.key, prepared.sourceGeneration);
-		if (projectName === undefined) return false;
-		return context.db
-			.transaction(() => {
-				checkAuthorization(context);
-				return persistPrivateProjectAssignment(context.db, prepared.key, {
-					sourceGeneration: prepared.sourceGeneration,
-					localDeviceId: context.local.device_id,
-					initiatorDeviceId: prepared.initiatorDeviceId,
-					initiatorKeyId: prepared.initiatorKeyId,
-					projectName,
-				});
-			})
-			.immediate();
-	} catch {
-		return false;
-	}
 }
 
 function checkedBoundary(value: unknown, scopeId: string): Scope["sync_reset"] {

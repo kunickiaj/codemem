@@ -58,11 +58,6 @@ export interface DirectNoiseGateOptions {
 	readonly limits?: Partial<DirectNoiseGateLimits>;
 	/** Explicit fixture cutover; also enables private assignment reads on this Noise listener. */
 	readonly legacySourceScopeIds?: ReadonlySet<string>;
-	/**
-	 * Serves the private Project name of a move this device prepared, so the move's other
-	 * devices can confirm it. Space migration turns this on without narrowing other routes.
-	 */
-	readonly privateProjectAssignment?: boolean;
 	/** Disposable, snapshot-only listener. Request targets only select locally approved plans. */
 	readonly managedSnapshot?: {
 		readonly enabled: true;
@@ -427,8 +422,6 @@ export function attachDirectNoiseGate(
 			mode: "noise-direct",
 			limiter: admit.limiter,
 			...legacySourceRelayChannelOptions(options.legacySourceScopeIds),
-			privateProjectAssignment:
-				options.privateProjectAssignment === true || Boolean(options.legacySourceScopeIds?.size),
 		}),
 	};
 	server.on("upgrade", (request: IncomingMessage, socket: Socket, head: Buffer) => {

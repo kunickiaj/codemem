@@ -24,8 +24,6 @@ export interface SyncAppOptions {
 	legacySourceSnapshotScopeIds?: ReadonlySet<string>;
 	/** Explicit direct POST /v1/ops selection. No default caller supplies this. */
 	legacySourcePostScopeIds?: ReadonlySet<string>;
-	/** Enables private assignments only on an explicitly constructed direct Noise channel. */
-	privateProjectAssignment?: boolean;
 	syncRequestRateLimit?: {
 		limiter?: InMemoryRequestRateLimiter;
 		readLimit?: number;
@@ -47,7 +45,6 @@ export function createSyncApp(opts?: SyncAppOptions) {
 		"/",
 		syncProtocolRoutes(storeFactory, {
 			mode: opts?.mode,
-			privateProjectAssignment: opts?.privateProjectAssignment,
 			legacySourceOpsScopeIds: opts?.legacySourceOpsScopeIds,
 			legacySourceChannelOpsScopeIds: opts?.legacySourceChannelOpsScopeIds,
 			legacySourceChannelSnapshotScopeIds: opts?.legacySourceChannelSnapshotScopeIds,

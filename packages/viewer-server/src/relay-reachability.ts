@@ -39,8 +39,6 @@ export interface ViewerRelayReachabilityOptions {
 	readonly signal?: AbortSignal;
 	/** Explicit scope selection for inbound and outbound channels. Defaults to ordinary relay traffic. */
 	readonly legacySourceScopeIds?: ReadonlySet<string>;
-	/** Serves a Space move's Project name to the move's devices that reach this one only by relay. */
-	readonly privateProjectAssignment?: boolean;
 	readonly log?: (message: string, level: RelayLogLevel) => void;
 	/** Test seam that replaces the coordinator fetch and pin check for one group. */
 	readonly resolveGroup?: (db: Database, groupId: string) => Promise<RelayGroupResolution>;
@@ -183,7 +181,6 @@ export function relayDispatcherOptions(options: ViewerRelayReachabilityOptions) 
 	return {
 		storeFactory: () => options.store,
 		...legacySourceRelayChannelOptions(options.legacySourceScopeIds),
-		privateProjectAssignment: options.privateProjectAssignment === true,
 	};
 }
 

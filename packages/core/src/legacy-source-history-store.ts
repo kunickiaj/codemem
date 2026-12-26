@@ -255,32 +255,6 @@ function readInstalledLegacyAttempt(db: Database, key: AttachmentKey) {
 		.get(key.attemptId, attachmentKeyJson(key), key.groupId);
 }
 
-/** The prepared tuple still matches the currently installed source generation. */
-export function readPreparedLegacyAssignment(db: Database, key: AttachmentKey) {
-	const row = readInstalledLegacyAttempt(db, key);
-	if (
-		row?.state !== "paused" ||
-		row.source_generation === null ||
-		row.source_generation !== row.fence_generation ||
-		!row.initiator_device_id ||
-		!row.initiator_key_id
-	)
-		return null;
-	const { groupId, sourceScopeId, destinationScopeId, assignmentId, attemptId } = key;
-	return {
-		key: { groupId, sourceScopeId, destinationScopeId, assignmentId, attemptId },
-		sourceGeneration: row.source_generation,
-		initiatorDeviceId: row.initiator_device_id,
-		initiatorKeyId: row.initiator_key_id,
-		participantDeviceIds: JSON.parse(row.participants_json) as string[],
-		createsDestination: row.creates_destination === 1,
-	};
-}
-
-export function isInstalledCancelledLegacyAssignment(db: Database, key: AttachmentKey): boolean {
-	return readInstalledLegacyAttempt(db, key)?.state === "cancelled";
-}
-
 /** A committed assignment can supply proof only while its source's current window is open. */
 export function readCommittedLegacyAssignment(db: Database, key: AttachmentKey) {
 	const row = readInstalledLegacyAttempt(db, key);
