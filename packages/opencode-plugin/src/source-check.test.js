@@ -14,7 +14,7 @@ vi.mock("node:child_process", async (importOriginal) => ({
 	},
 }));
 
-import { createSourceCheck, takeSources } from "../.opencode/lib/source-check.js";
+import { createSourceCheck, sourcesWithout, takeSources } from "../.opencode/lib/source-check.js";
 import { createFakeCodemem, DB_PATH, WAYS } from "./source-check.fixture.js";
 
 let fake;
@@ -144,6 +144,38 @@ describe.each(keepsEveryPrompt)("older prompts, new pack: %s", (name) => {
 		const before = await twoPrompts(way);
 		expect(before[0]).toContain("memory 1");
 		expect(await way.ask(["one", "second"])).toEqual(before);
+	});
+});
+
+describe.each(keepsEveryPrompt)("a memory in two packs: %s", (name) => {
+	/** The second pack has memory 1 again, and memory 2. */
+	async function repeatMemory(way) {
+		fake.next = [1];
+		await way.ask(["one"]);
+		fake.next = [1, 2];
+		return way.ask(["one", "second"]);
+	}
+
+	it("checks a memory only for the part that has its text", async () => {
+		const way = await open(name);
+		const [first, second] = await repeatMemory(way);
+		expect(first).toContain("memory 1");
+		expect(second).toContain("memory 2");
+		expect(second).not.toContain("memory 1");
+		fake.endAccess(1);
+		expect(await way.ask(["one", "second"])).toEqual(["", second]);
+		fake.endAccess(2);
+		expect(await way.ask(["one", "second"])).toEqual(["", ""]);
+	});
+
+	it("checks it for both parts when its text couldn't be cut out of the second", async () => {
+		const way = await open(name);
+		fake.hasSpans = false;
+		const [, second] = await repeatMemory(way);
+		expect(second).toContain("memory 1");
+		expect(second).toContain("memory 2");
+		fake.endAccess(1);
+		expect(await way.ask(["one", "second"])).toEqual(["", ""]);
 	});
 });
 
@@ -463,6 +495,13 @@ it("leaves the same pack text to log and to hash as without tokens", () => {
 		stdout: JSON.stringify(pack),
 		sources: ["1.x"],
 	});
+});
+
+it("keeps every token that it can't tell to be of a memory that was cut out", () => {
+	expect(sourcesWithout(["1.pack.a", "12.pack.b", "x"], [1])).toEqual(["12.pack.b", "x"]);
+	expect(sourcesWithout(["1.pack.a"], [1])).toEqual(["1.pack.a"]);
+	expect(sourcesWithout(null, [1])).toBeNull();
+	expect(sourcesWithout(false, [1])).toBe(false);
 });
 
 const part = (id) => ({ id, text: `text ${id}` });

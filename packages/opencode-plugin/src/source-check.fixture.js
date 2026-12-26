@@ -29,6 +29,8 @@ class FakeCodemem {
 	profile = {};
 	/** How many tokens the packs leave out. */
 	missingTokens = 0;
+	/** Whether packs say where each memory's text is. Without that, none can be cut out. */
+	hasSpans = true;
 	/** Replaces the Viewer's answer to a check. */
 	answerCheck = null;
 	/** Changes what the pack command prints, on both outputs. It then ends with an error. */
@@ -74,7 +76,7 @@ class FakeCodemem {
 		const rendered_items = picked.map(({ id, text }) => {
 			const span = { start, end: start + text.length };
 			start = span.end + 1;
-			return { id, fingerprint: digest(text), spans: [span] };
+			return { id, fingerprint: digest(text), spans: this.hasSpans ? [span] : [] };
 		});
 		const pack = {
 			pack_text: picked.map(({ text }) => text).join("\n"),

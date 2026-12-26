@@ -19,6 +19,7 @@ import {
 	type SourceCheck,
 	type SourceCheckViewer,
 	type SourcePart,
+	sourcesWithout,
 } from "../../opencode-plugin/.opencode/lib/source-check.js";
 import type { PiCodememClient } from "./client.js";
 import type { PiExtensionConfig } from "./config.js";
@@ -147,8 +148,8 @@ function filterRetainedPack(
 	renderedItems: unknown,
 	itemCount: unknown,
 	retained: Set<string>,
-): { text: string; fingerprints: string[] } {
-	const fallback = { text: packText, fingerprints: [] as string[] };
+): { text: string; fingerprints: string[]; omitted: number[] } {
+	const fallback = { text: packText, fingerprints: [], omitted: [] };
 	if (!Array.isArray(renderedItems) || !renderedItems.length) return fallback;
 	if (itemCount !== renderedItems.length) return fallback;
 	const valid: Array<{ id: number; fingerprint: string }> = [];
@@ -174,6 +175,7 @@ function filterRetainedPack(
 	return {
 		text: kept.length ? text : "",
 		fingerprints: kept.map(({ id, fingerprint }) => `${id}:${fingerprint}`),
+		omitted: valid.filter((item) => !kept.includes(item)).map(({ id }) => id),
 	};
 }
 
@@ -267,10 +269,10 @@ async function fetchDecision(
 	try {
 		const pack = await client.fetchPackText(query, signal, { tokenBudget: packBudget });
 		if (pack.fromPackCommand && pack.sources === null) await onPackWithoutSources();
-		const { sources } = pack;
 		if (!pack.text.trim()) return INJECT_NOTHING;
 		const dedup = filterRetainedPack(pack.text, pack.renderedItems, pack.itemCount, retained);
 		if (!dedup.text.trim()) return INJECT_NOTHING;
+		const sources = sourcesWithout(pack.sources, dedup.omitted);
 		if (pack.preformatted) return { block: dedup.text, fingerprints: dedup.fingerprints, sources };
 		const block = formatPiInjectionBlock(dedup.text, config.injectMaxChars);
 		const bodyMaxChars = config.injectMaxChars - CODEMEM_MEMORIES_HEADER.length;

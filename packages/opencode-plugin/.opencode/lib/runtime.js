@@ -43,6 +43,7 @@ import {
   SOURCES_HEADER,
   SOURCES_VARIABLE,
   slowCheckNotifier,
+  sourcesWithout,
   takeSources,
 } from "./source-check.js";
 import { viewerFeedback } from "./v2-feedback.js";
@@ -4092,7 +4093,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
       }
       return {
         text,
-        recall,
+        recall, sources: sourcesWithout(result.sources, filtered.omitted),
         duplicates: filtered.duplicates,
         evaluation,
         skipReason,
@@ -4100,7 +4101,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
     };
     return {
       ...refilter(context.retainedItems),
-      refilter, sources: result.sources,
+      refilter,
       ...(metrics ? { metrics } : {}),
       ...packAttempt(injectedIdentity, result),
       queryHash,

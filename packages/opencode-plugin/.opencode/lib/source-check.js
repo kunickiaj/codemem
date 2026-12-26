@@ -53,6 +53,17 @@ export function splitSources(payload) {
   return { pack, sources: complete ? tokens : false };
 }
 
+/**
+ * The tokens of a pack after the text of some memories was cut out of it, because an earlier part
+ * has them. That part is checked for them, so a change to one leaves this pack alone.
+ */
+export function sourcesWithout(sources, omitted = []) {
+  if (!sources) return sources;
+  const kept = sources.filter((token) => !omitted.includes(Number(token.split(".")[0])));
+  // A part without any token would never be removed.
+  return kept.length > 0 ? kept : sources;
+}
+
 const withoutTokens = (text) => typeof text === "string" ? text.replace(TOKEN_TEXT, "[token]") : text;
 
 /** Moves the tokens of a pack answer from its text to `sources`, before a later step logs or hashes it. */

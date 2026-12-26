@@ -34,6 +34,10 @@ export const SLOW_CHECK_NOTICE: string;
 
 export function withoutSources(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
 export function splitSources(payload: unknown): { pack: unknown; sources: PackSources };
+export function sourcesWithout<Sources extends PackSources | undefined>(
+	sources: Sources,
+	omitted?: number[],
+): Sources;
 export function takeSources<Result extends { stdout?: string }>(
 	result: Result,
 ): Result & { sources?: PackSources };
