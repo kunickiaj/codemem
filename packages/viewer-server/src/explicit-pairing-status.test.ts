@@ -176,3 +176,18 @@ it("names no refusal for a peer that couldn't be reached", async () => {
 
 	expect(await f.status()).toMatchObject({ has_error: true, direct_sync_refusal: null });
 });
+
+it("never records an acceptance for a pairing saved in the Viewer", async () => {
+	const f = fixture();
+	expect((await f.pair()).status).toBe(200);
+	expect(
+		f.store.db
+			.prepare(`SELECT explicit_pairing_fingerprint, pair_accepted_fingerprint,
+				pair_accepted_instance_id FROM sync_peers WHERE peer_device_id = ?`)
+			.get(peerId),
+	).toEqual({
+		explicit_pairing_fingerprint: pin,
+		pair_accepted_fingerprint: null,
+		pair_accepted_instance_id: null,
+	});
+});

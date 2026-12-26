@@ -1,7 +1,9 @@
 import {
+	type AcceptedPairing,
 	applyCoordinatorFreeOps,
 	applyCoordinatorFreeSnapshot,
 	COORDINATOR_FREE_LANE,
+	COORDINATOR_FREE_PAIR_ACCEPTED_FIELD,
 	COORDINATOR_FREE_SNAPSHOT,
 	coordinatorFreeEligibility,
 	coordinatorFreeOutboundOps,
@@ -16,9 +18,11 @@ import {
 	loadCoordinatorFreeSnapshotPage,
 	loadReplicationOpsForPeer,
 	type MemoryStore,
+	PairingChangedError,
 	SnapshotItemError,
 	SyncEntryTooLargeError,
 	snapshotResumeCursor,
+	withAcceptedPairing,
 } from "@codemem/core";
 import type { Context } from "hono";
 
@@ -32,6 +36,8 @@ export interface CoordinatorFreeRequest {
 	store: MemoryStore;
 	peerDeviceId: string;
 	peerSigningKey: string;
+	/** The peer's pairing instance, read before the request was authenticated. */
+	pairingInstanceId: string | null;
 	localDeviceId: string;
 	localFingerprint: string;
 	keysDir: string | undefined;
@@ -55,6 +61,7 @@ function status(c: Context, input: CoordinatorFreeRequest, consent: boolean): Re
 			? {
 					lane: COORDINATOR_FREE_LANE,
 					consent: true,
+					[COORDINATOR_FREE_PAIR_ACCEPTED_FIELD]: true,
 					sync_reset: laneBoundary(input.store),
 					snapshot: COORDINATOR_FREE_SNAPSHOT,
 				}
@@ -248,7 +255,29 @@ export function serveCoordinatorFree(c: Context, input: CoordinatorFreeRequest):
 	});
 	const path = new URL(c.req.url).pathname;
 	if (path === "/v1/status") return status(c, input, eligibility.eligible);
-	if (!eligibility.eligible) return c.json({ error: "coordinator_free_not_allowed" }, 403);
+	// Content moves only when this device is eligible, its own acceptance included, and the
+	// asking device says its person accepted too.
+	if (!eligibility.eligible || c.req.query(COORDINATOR_FREE_PAIR_ACCEPTED_FIELD) !== "1")
+		return refused(c);
+	const pairing: AcceptedPairing = {
+		peerDeviceId: input.peerDeviceId,
+		fingerprint: fingerprintPublicKey(input.peerSigningKey),
+		instanceId: input.pairingInstanceId,
+		access: c.req.method === "GET" ? "read" : "write",
+	};
+	try {
+		return withAcceptedPairing(input.store.db, pairing, () => serveContent(c, input, path));
+	} catch (error) {
+		if (error instanceof PairingChangedError) return refused(c);
+		throw error;
+	}
+}
+
+function refused(c: Context): Response {
+	return c.json({ error: "coordinator_free_not_allowed" }, 403);
+}
+
+function serveContent(c: Context, input: CoordinatorFreeRequest, path: string): Response {
 	if (path === "/v1/ops" && c.req.method === "GET") return pull(c, input);
 	if (path === "/v1/ops" && c.req.method === "POST") return push(c, input);
 	if (path === "/v1/snapshot" && c.req.method === "GET") return snapshot(c, input);

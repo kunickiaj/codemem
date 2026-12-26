@@ -1,5 +1,11 @@
 # User Guide
 
+## Upgrading a device to 0.53
+
+Stop codemem before you upgrade. Quit any app that runs a codemem MCP server, stop the local service with `codemem service stop`, and close any standalone Viewer or sync process that uses the same database. A process you leave running stays on the old version until you restart it.
+
+Then update the CLI and your integrations, start the service with `codemem service start` if you use it, and reopen your apps.
+
 ## Upgrading a device to 0.52
 
 The first upgrade needs exclusive access to the device database, including when you upgrade from an earlier 0.52 release candidate. An older client with the database open can overwrite newer edits.
@@ -1438,6 +1444,7 @@ A pairing authenticates the two devices to each other. With a coordinator, it mo
 
 Once a release starts it, two of your devices that never used a coordinator will sync with each other after you pair them with `codemem sync pair`:
 
+- You have to accept the pairing on each of the two devices with `codemem sync pair --accept` or `--accept-file`. Saving a pairing in **Devices** does not count, and neither does a pairing made by an earlier version, so accept those again. `codemem sync doctor` lists the pairings that wait. Until both devices have accepted, nothing moves in either direction.
 - Each device sends only shared memories it wrote itself. It also syncs **Forget** for those memories. An earlier copy can stay readable if codemem can't verify which copy to remove. Private memories never leave their device.
 - They move only over the encrypted direct connection. Plain HTTP carries none of them.
 - Both devices must have no coordinator configured. Joining a coordinator on either device ends this for that device's key permanently, which is why the join asks you to confirm.

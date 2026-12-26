@@ -253,23 +253,29 @@ export {
 	type WitnessBackend,
 } from "./coordinator-free-attestation.js";
 export {
+	type AcceptedPairing,
 	applyCoordinatorFreeOps,
 	applyCoordinatorFreeSnapshot,
 	COORDINATOR_FREE_CURSOR_SCOPE,
 	COORDINATOR_FREE_LANE,
+	COORDINATOR_FREE_PAIR_ACCEPTED_FIELD,
 	COORDINATOR_FREE_RECOVERY_UNAVAILABLE,
 	COORDINATOR_FREE_SNAPSHOT,
 	type CoordinatorFreeEligibility,
 	coordinatorConfigured,
 	coordinatorFreeEligibility,
 	coordinatorFreeInboundRejections,
+	coordinatorFreeOpen,
 	coordinatorFreeOutboundOps,
 	coordinatorFreeOutboundRules,
 	coordinatorFreeSendableNow,
 	LaneApplyError,
 	latestLocalOpCursor,
+	PairingChangedError,
+	pairingsAwaitingAcceptance,
 	SnapshotItemError,
 	snapshotResumeCursor,
+	withAcceptedPairing,
 } from "./coordinator-free-lane.js";
 export type {
 	CoordinatorGroupPreference,
@@ -1116,6 +1122,7 @@ export {
 	withShortPackWriteWait,
 } from "./pack.js";
 export { type PackCheckout, packCheckoutSchema } from "./pack-checkout.js";
+export { pairAccepted, recordPairAcceptance } from "./pair-acceptance.js";
 export { readPairingInstanceId } from "./pairing-instance.js";
 export {
 	type PairingRemoval,

@@ -108,6 +108,7 @@ it("still records that recovery is unavailable with a peer that offers no snapsh
 					coordinator_free: {
 						lane: COORDINATOR_FREE_LANE,
 						consent: true,
+						pair_accepted: true,
 						sync_reset: { ...getSyncResetState(server.store.db), scope_id: "local-default" },
 					},
 				})

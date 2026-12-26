@@ -12,6 +12,7 @@ import {
 	LOCAL_SYNC_CAPABILITY,
 	loadPublicKey,
 	MemoryStore,
+	recordPairAcceptance,
 	SYNC_CAPABILITY_HEADER,
 	setPeerProjectFilter,
 	syncOnce,
@@ -29,6 +30,22 @@ import {
 	type SyncChannelResponse,
 } from "./sync-channel-dispatch.js";
 import { openNoisePair } from "./sync-channel-pass-test-fixtures.js";
+import { channelRouteAllowed } from "./sync-server-mode.js";
+
+// Runs right before a lane transaction, after the exchange's earlier checks, as another
+// process changing the pairing in between would.
+const lane = vi.hoisted(() => ({
+	beforeTransaction: null as ((db: unknown) => void) | null,
+}));
+
+vi.mock("../../core/src/coordinator-free-lane.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../../core/src/coordinator-free-lane.js")>();
+	const withAcceptedPairing: typeof actual.withAcceptedPairing = (db, pairing, work) => {
+		lane.beforeTransaction?.(db);
+		return actual.withAcceptedPairing(db, pairing, work);
+	};
+	return { ...actual, withAcceptedPairing };
+});
 
 const ORIGIN = "https://peer.invalid";
 const _CURSOR_SCOPE = "coordinator-free-lane";
@@ -43,6 +60,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+	lane.beforeTransaction = null;
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 	vi.unstubAllEnvs();
 	rmSync(directory, { recursive: true, force: true });
@@ -70,12 +88,14 @@ function pair(a: Device, b: Device) {
 	for (const [self, other] of [
 		[a, b],
 		[b, a],
-	] as const)
+	] as const) {
 		updatePeerAddresses(self.store.db, other.deviceId, ["127.0.0.1:7337"], {
 			pinnedFingerprint: fingerprintPublicKey(other.publicKey),
 			publicKey: other.publicKey,
 			replaceTrust: true,
 		});
+		recordPairAcceptance(self.store.db, other.deviceId);
+	}
 }
 
 function remember(d: Device, title: string, visibility?: "private" | "shared") {
@@ -197,6 +217,7 @@ it.each([
 			protocol_version: protocolVersion,
 			coordinator_free: {
 				consent: true,
+				pair_accepted: true,
 				sync_reset: { ...getSyncResetState(server.store.db), scope_id: "local-default" },
 				snapshot: COORDINATOR_FREE_SNAPSHOT,
 			},
@@ -345,7 +366,7 @@ function upsert(from: Device, entityId: string, payload: Record<string, unknown>
 	};
 }
 
-const LANE_OPS = "/v1/ops?lane=coordinator_free_v1";
+const LANE_OPS = "/v1/ops?lane=coordinator_free_v1&pair_accepted=1";
 
 it("refuses a pushed batch with any op the sender may not send, and applies none of it", async () => {
 	const server = device("server");
@@ -556,4 +577,218 @@ it("doesn't let one peer reserve the ID another peer's snapshot item would use",
 
 	expect(result).toMatchObject({ ok: true });
 	expect(titles(server)).toContain("author's memory");
+});
+
+/** A pairing saved on one side by a build that asked nobody, or by the Viewer. */
+function withoutAcceptance(d: Device) {
+	d.store.db
+		.prepare(
+			"UPDATE sync_peers SET pair_accepted_fingerprint = NULL, pair_accepted_instance_id = NULL",
+		)
+		.run();
+}
+
+it.each(["server", "client"] as const)(
+	"moves nothing either way while the %s has not accepted",
+	async (missing) => {
+		const server = device("server");
+		const client = device("client");
+		pair(server, client);
+		withoutAcceptance(missing === "server" ? server : client);
+		remember(server, "server shared", "shared");
+		remember(client, "client shared", "shared");
+
+		await exchange(server, client);
+
+		expect(titles(client)).toEqual(["client shared"]);
+		expect(titles(server)).toEqual(["server shared"]);
+	},
+);
+
+it("starts no transfer on an older peer's affirmative status", async () => {
+	const server = device("server");
+	const client = device("client");
+	pair(server, client);
+	remember(server, "server shared", "shared");
+	remember(client, "client shared", "shared");
+	const requests: string[] = [];
+	// What a build without the confirmation answers for an eligible pairing.
+	const status = {
+		device_id: server.deviceId,
+		fingerprint: fingerprintPublicKey(server.publicKey),
+		protocol_version: "2",
+		coordinator_free: {
+			consent: true,
+			sync_reset: { ...getSyncResetState(server.store.db), scope_id: "local-default" },
+			snapshot: COORDINATOR_FREE_SNAPSHOT,
+		},
+	};
+
+	const result = await exchange(server, client, (request) => {
+		const path = new URL(request.url).pathname;
+		requests.push(path);
+		if (path !== "/v1/status") return null;
+		return {
+			status: 200,
+			headers: { "content-type": "application/json" },
+			bodyBytes: new TextEncoder().encode(JSON.stringify(status)),
+		};
+	});
+
+	expect(result).toMatchObject({ ok: true, opsIn: 0, opsOut: 0 });
+	expect(requests).toEqual(["/v1/status"]);
+	expect(titles(client)).toEqual(["client shared"]);
+	expect(titles(server)).toEqual(["server shared"]);
+});
+
+it.each([
+	["GET", "/v1/ops"],
+	["POST", "/v1/ops"],
+	["GET", "/v1/snapshot"],
+	["POST", "/v1/snapshot"],
+] as const)(
+	"refuses %s %s from a device that doesn't say its person accepted",
+	async (method, path) => {
+		const server = device("server");
+		const client = device("client");
+		pair(server, client);
+		const body = method === "POST" ? {} : undefined;
+
+		for (const query of ["", "&pair_accepted=0"]) {
+			const target = `${path}?lane=coordinator_free_v1${query}`;
+			const reply = await laneRequest(server, client, method, target, body);
+			expect(reply).toMatchObject({
+				status: 403,
+				body: { error: "coordinator_free_not_allowed" },
+			});
+		}
+	},
+);
+
+it.each([
+	["GET", "/v1/status"],
+	["GET", "/v1/ops"],
+	["POST", "/v1/ops"],
+	["GET", "/v1/snapshot"],
+	["POST", "/v1/snapshot"],
+])("never serves %s %s without a coordinator over relay", (method, path) => {
+	const relay = { kind: "relay", peerPin: () => null } as const;
+	expect(channelRouteAllowed(relay, method, path, { lane: true })).toBe(false);
+});
+
+const OTHER_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOtherFixtureKeyNotARealKey00000000000000";
+
+/** Ways the pairing `d` holds with `other` can stop being the one an exchange started under. */
+const PAIRING_CHANGES = {
+	"its acceptance is cleared": (d: Device) => withoutAcceptance(d),
+	"it is removed and accepted again": (d: Device, other: Device) => {
+		d.store.db.prepare("DELETE FROM sync_peers WHERE peer_device_id = ?").run(other.deviceId);
+		pairOneSide(d, other, other.publicKey);
+	},
+	"its key is replaced and accepted": (d: Device, other: Device) =>
+		pairOneSide(d, other, OTHER_KEY),
+};
+
+function pairOneSide(self: Device, other: Device, publicKey: string) {
+	updatePeerAddresses(self.store.db, other.deviceId, ["127.0.0.1:7337"], {
+		pinnedFingerprint: fingerprintPublicKey(publicKey),
+		publicKey,
+		replaceTrust: true,
+	});
+	recordPairAcceptance(self.store.db, other.deviceId);
+}
+
+/** Changes `d`'s pairing through a second connection, once, before its next lane transaction. */
+function changeBeforeTransaction(d: Device, change: () => void) {
+	lane.beforeTransaction = (db) => {
+		if (db !== d.store.db) return;
+		lane.beforeTransaction = null;
+		change();
+	};
+}
+
+const CONTENT_REQUESTS = [
+	["GET", "/v1/ops"],
+	["POST", "/v1/ops"],
+	["GET", "/v1/snapshot"],
+	["POST", "/v1/snapshot"],
+] as const;
+
+it.each(
+	CONTENT_REQUESTS.flatMap(([method, path]) =>
+		Object.keys(PAIRING_CHANGES).map(
+			(change) => [method, path, change as keyof typeof PAIRING_CHANGES] as const,
+		),
+	),
+)("answers %s %s with nothing when %s after the first check", async (method, path, change) => {
+	const server = device("server");
+	const client = device("client");
+	pair(server, client);
+	remember(server, "server shared", "shared");
+	const boundary = getSyncResetState(server.store.db);
+	const query = new URLSearchParams({
+		lane: "coordinator_free_v1",
+		pair_accepted: "1",
+		generation: String(boundary.generation),
+		snapshot_id: boundary.snapshot_id,
+	});
+	const body = {
+		"/v1/ops": { ops: [upsert(client, "client-op")] },
+		"/v1/snapshot": {
+			snapshot_id: "snapshot-1",
+			items: [{ ...upsert(client, "client-item"), device_id: undefined }],
+		},
+	}[path];
+	changeBeforeTransaction(server, () => PAIRING_CHANGES[change](server, client));
+
+	const reply = await laneRequest(
+		server,
+		client,
+		method,
+		`${path}?${query}`,
+		method === "POST" ? body : undefined,
+	);
+
+	expect(reply).toEqual({ status: 403, body: { error: "coordinator_free_not_allowed" } });
+	expect(titles(server)).toEqual(["server shared"]);
+});
+
+it.each(Object.keys(PAIRING_CHANGES) as (keyof typeof PAIRING_CHANGES)[])(
+	"applies and marks nothing when this device's side changes before it writes: %s",
+	async (change) => {
+		const server = device("server");
+		const client = device("client");
+		pair(server, client);
+		remember(server, "server shared", "shared");
+		remember(client, "client shared", "shared");
+		changeBeforeTransaction(client, () => PAIRING_CHANGES[change](client, server));
+
+		const result = await exchange(server, client);
+
+		expect(result.ok).toBe(false);
+		expect(titles(client)).toEqual(["client shared"]);
+		expect(
+			client.store.db
+				.prepare(`SELECT 1 FROM replication_cursors_v2 WHERE scope_id = ?
+					AND (last_applied_cursor IS NOT NULL OR last_acked_cursor IS NOT NULL)`)
+				.all(_CURSOR_SCOPE),
+		).toEqual([]);
+	},
+);
+
+it("refuses a request whose pairing is made again while it is authenticated", async () => {
+	const server = device("server");
+	const client = device("client");
+	pair(server, client);
+	remember(server, "server shared", "shared");
+	// The nonce is recorded during authentication, after the pinned key was read.
+	server.store.db.exec(`CREATE TRIGGER test_pairing_made_again AFTER INSERT ON sync_nonces BEGIN
+		UPDATE sync_peers SET pairing_instance_id = 'made-again';
+		UPDATE sync_peers SET pair_accepted_fingerprint = pinned_fingerprint,
+			pair_accepted_instance_id = pairing_instance_id;
+	END`);
+
+	const reply = await laneRequest(server, client, "GET", `${LANE_OPS}&pair_accepted=1`);
+
+	expect(reply).toEqual({ status: 403, body: { error: "coordinator_free_not_allowed" } });
 });

@@ -6,6 +6,7 @@ import {
 	applyCoordinatorFreeSnapshot,
 	COORDINATOR_FREE_CURSOR_SCOPE,
 	COORDINATOR_FREE_LANE,
+	COORDINATOR_FREE_PAIR_ACCEPTED_FIELD,
 	COORDINATOR_FREE_RECOVERY_UNAVAILABLE,
 	COORDINATOR_FREE_SNAPSHOT,
 	coordinatorFreeEligibility,
@@ -15,6 +16,7 @@ import {
 	readCoordinatorFreeSnapshot,
 	saveCoordinatorFreeSnapshot,
 	snapshotResumeCursor,
+	withAcceptedPairing,
 } from "./coordinator-free-lane.js";
 import type { Database } from "./db.js";
 import {
@@ -565,7 +567,7 @@ async function pushBatch(
 	// signed only once it is open. This first check only avoids opening a channel
 	// for a batch with nothing left to send. Split retries come back here.
 	if (decide(context, batch).length === 0) return;
-	const lane = context.coordinatorFreeLane ? `?lane=${COORDINATOR_FREE_LANE}` : "";
+	const lane = context.coordinatorFreeLane ? `?${new URLSearchParams(LANE_QUERY)}` : "";
 	const url = `${context.logicalOrigin}/v1/ops${lane}`;
 	let ops: ReplicationOp[] = [];
 	let preparingFailed: unknown;
@@ -592,7 +594,13 @@ async function pushBatch(
 	if (!legacySourceResponseMatches(admission, payload))
 		throw new TransferPausedError(context.scopeId);
 	if (options.acknowledge) return options.acknowledge(ops);
-	context.db.transaction(() => recordChannelSend(context, ops))();
+	saveChannelSend(context, ops);
+}
+
+function saveChannelSend(context: Context, ops: ReplicationOp[]): void {
+	const record = () => recordChannelSend(context, ops);
+	if (context.coordinatorFreeLane) inAcceptedPairing(context, record);
+	else context.db.transaction(record)();
 }
 
 function canSplitChannelPush(
@@ -1162,7 +1170,11 @@ export async function syncScopedChannelOnce(
 	}
 }
 
-const LANE_QUERY = { lane: COORDINATOR_FREE_LANE };
+// Every lane request follows a check that this device's own acceptance holds.
+const LANE_QUERY = {
+	lane: COORDINATOR_FREE_LANE,
+	[COORDINATOR_FREE_PAIR_ACCEPTED_FIELD]: "1",
+};
 
 /** The peer's boundary and snapshot support when it takes part, or null. */
 async function fetchLaneStatus(
@@ -1181,9 +1193,10 @@ async function fetchLaneStatus(
 		throw new ChannelNegotiationError("trust");
 	if (syncProtocolMismatch(payload)) throw new ChannelNegotiationError("compatibility");
 	const lane = payload.coordinator_free as
-		| { consent?: unknown; sync_reset?: unknown; snapshot?: unknown }
+		| { consent?: unknown; pair_accepted?: unknown; sync_reset?: unknown; snapshot?: unknown }
 		| undefined;
-	if (lane?.consent !== true) return null;
+	// `consent` alone comes from a build that asked nobody, so the peer's acceptance is separate.
+	if (lane?.consent !== true || lane[COORDINATOR_FREE_PAIR_ACCEPTED_FIELD] !== true) return null;
 	return {
 		boundary: checkedBoundary(lane.sync_reset, DEFAULT_SYNC_SCOPE_ID),
 		snapshot: lane.snapshot === COORDINATOR_FREE_SNAPSHOT,
@@ -1191,6 +1204,23 @@ async function fetchLaneStatus(
 }
 
 /** The ops applied, or null when the peer can't continue from this device's position. */
+/** Writes what a lane pass applied or sent only while its pairing still holds. */
+function inAcceptedPairing<T>(context: Context, work: () => T): T {
+	const pairing = {
+		peerDeviceId: context.peerDeviceId,
+		fingerprint: context.peer.pinned_fingerprint,
+		instanceId: context.pairingInstanceId,
+		access: "write" as const,
+	};
+	return withAcceptedPairing(context.db, pairing, work);
+}
+
+function forgetLaneSnapshot(context: Context, direction: "pull" | "push"): void {
+	inAcceptedPairing(context, () =>
+		saveCoordinatorFreeSnapshot(context.db, context.peerDeviceId, direction, null),
+	);
+}
+
 async function pullLane(
 	context: Context,
 	execute: RequestJsonExecutor,
@@ -1219,21 +1249,24 @@ async function pullLane(
 	if (!Array.isArray(payload.ops) || ops.length !== payload.ops.length)
 		throw new Error("channel pull returned malformed ops");
 	checkAuthorization(context);
-	const applied = applyCoordinatorFreeOps(context.db, ops, {
-		localDeviceId: context.local.device_id,
-		peerDeviceId: context.peerDeviceId,
-		peerFingerprint: context.peer.pinned_fingerprint,
-		scanner: context.scanner,
+	const cursor = payload.next_cursor;
+	return inAcceptedPairing(context, () => {
+		const applied = applyCoordinatorFreeOps(context.db, ops, {
+			localDeviceId: context.local.device_id,
+			peerDeviceId: context.peerDeviceId,
+			peerFingerprint: context.peer.pinned_fingerprint,
+			scanner: context.scanner,
+		});
+		if (applied.rejections.length > 0) throw new Error("channel pull rejected");
+		if (typeof cursor === "string")
+			setReplicationCursor(
+				context.db,
+				context.peerDeviceId,
+				{ lastApplied: cursor },
+				COORDINATOR_FREE_CURSOR_SCOPE,
+			);
+		return applied.applied;
 	});
-	if (applied.rejections.length > 0) throw new Error("channel pull rejected");
-	if (typeof payload.next_cursor === "string")
-		setReplicationCursor(
-			context.db,
-			context.peerDeviceId,
-			{ lastApplied: payload.next_cursor },
-			COORDINATOR_FREE_CURSOR_SCOPE,
-		);
-	return applied.applied;
 }
 
 /**
@@ -1298,19 +1331,17 @@ function pushWindow(context: Context): PushWindow | null {
  * pruned meanwhile may have been left out of it. False, and nothing saved, when one may have.
  */
 function saveAckedIfRetained(context: Context, window: PushWindow, acked: string): boolean {
-	return context.db
-		.transaction(() => {
-			const floor = getSyncResetState(context.db).retained_floor_cursor;
-			if (floor != null && (window.start == null || floor > window.start)) return false;
-			setReplicationCursor(
-				context.db,
-				context.peerDeviceId,
-				{ lastAcked: acked },
-				COORDINATOR_FREE_CURSOR_SCOPE,
-			);
-			return true;
-		})
-		.immediate();
+	return inAcceptedPairing(context, () => {
+		const floor = getSyncResetState(context.db).retained_floor_cursor;
+		if (floor != null && (window.start == null || floor > window.start)) return false;
+		setReplicationCursor(
+			context.db,
+			context.peerDeviceId,
+			{ lastAcked: acked },
+			COORDINATOR_FREE_CURSOR_SCOPE,
+		);
+		return true;
+	});
 }
 
 /** The ops sent, or null when this device can no longer send everything after the cursor. */
@@ -1447,7 +1478,7 @@ async function fetchSnapshotPage(
 	});
 	if (status === 409 && payload?.error === "reset_required") {
 		// The peer's boundary changed, so the snapshot starts over on the next exchange.
-		saveCoordinatorFreeSnapshot(context.db, context.peerDeviceId, "pull", null);
+		forgetLaneSnapshot(context, "pull");
 		throw new Error("channel snapshot boundary changed");
 	}
 	if (status !== 200 || !payload) throw new Error("channel snapshot failed");
@@ -1493,7 +1524,7 @@ function applySnapshotPage(
 	items: SyncMemorySnapshotItem[],
 	state: SnapshotState,
 ): number {
-	return context.db.transaction(() => {
+	return inAcceptedPairing(context, () => {
 		const result = applyCoordinatorFreeSnapshot(context.db, items, {
 			localDeviceId: context.local.device_id,
 			peerDeviceId: context.peerDeviceId,
@@ -1511,7 +1542,7 @@ function applySnapshotPage(
 				COORDINATOR_FREE_CURSOR_SCOPE,
 			);
 		return result.applied;
-	})();
+	});
 }
 
 /**
@@ -1534,13 +1565,15 @@ async function pullWithSnapshot(
 		return counts.applied;
 	const opsIn = await pullLane(context, execute, boundary);
 	if (opsIn !== null) return counts.applied + opsIn;
-	saveCoordinatorFreeSnapshot(context.db, context.peerDeviceId, "pull", null);
-	setReplicationCursor(
-		context.db,
-		context.peerDeviceId,
-		{ lastApplied: null },
-		COORDINATOR_FREE_CURSOR_SCOPE,
-	);
+	inAcceptedPairing(context, () => {
+		saveCoordinatorFreeSnapshot(context.db, context.peerDeviceId, "pull", null);
+		setReplicationCursor(
+			context.db,
+			context.peerDeviceId,
+			{ lastApplied: null },
+			COORDINATOR_FREE_CURSOR_SCOPE,
+		);
+	});
 	if (!(await pullSnapshot(context, execute, boundary, counts))) return counts.applied;
 	const afterSnapshot = await pullLane(context, execute, boundary);
 	if (afterSnapshot === null) throw new Error("channel pull reset after snapshot");
@@ -1591,7 +1624,7 @@ async function pushSnapshotBatch(
 	checkPushReply(payload, DEFAULT_SYNC_SCOPE_ID);
 	checkAuthorization(context);
 	// The peer acknowledged these items, so they count as sent, as a pushed op batch does.
-	context.db.transaction(() => {
+	inAcceptedPairing(context, () => {
 		recordSyncTransferReceipts(
 			context.db,
 			context.peerDeviceId,
@@ -1600,7 +1633,7 @@ async function pushSnapshotBatch(
 			{ kind: "snapshot" },
 		);
 		recordSyncTransferObservation(context.db, context.peerDeviceId, "send");
-	})();
+	});
 	return items.length;
 }
 
@@ -1630,7 +1663,7 @@ function countPushRestart(progress: PushProgress): void {
 /** Starts the push snapshot over, failing the pass once it has done so too often. */
 function restartPushSnapshot(context: Context, progress: PushProgress): SnapshotState {
 	countPushRestart(progress);
-	saveCoordinatorFreeSnapshot(context.db, context.peerDeviceId, "push", null);
+	forgetLaneSnapshot(context, "push");
 	return startPushSnapshot(context);
 }
 
@@ -1701,7 +1734,7 @@ function asBatchEntry(item: SyncMemorySnapshotItem): ReplicationOp {
 }
 
 function savePushSnapshot(context: Context, state: SnapshotState): void {
-	context.db.transaction(() => {
+	inAcceptedPairing(context, () => {
 		saveCoordinatorFreeSnapshot(context.db, context.peerDeviceId, "push", state);
 		if (state.completed_at && state.resume_cursor)
 			setReplicationCursor(
@@ -1710,7 +1743,7 @@ function savePushSnapshot(context: Context, state: SnapshotState): void {
 				{ lastAcked: state.resume_cursor },
 				COORDINATOR_FREE_CURSOR_SCOPE,
 			);
-	})();
+	});
 }
 
 /**
@@ -1727,8 +1760,7 @@ async function pushWithSnapshot(context: Context, execute: RequestJsonExecutor):
 			if (sent !== null) return progress.sent + sent;
 		}
 		// A completed snapshot that no longer covers the ops is done with. One underway resumes.
-		if (saved?.completed_at)
-			saveCoordinatorFreeSnapshot(context.db, context.peerDeviceId, "push", null);
+		if (saved?.completed_at) forgetLaneSnapshot(context, "push");
 		if (snapshots > 0) countPushRestart(progress);
 		if (!(await pushSnapshot(context, execute, progress))) return progress.sent;
 	}

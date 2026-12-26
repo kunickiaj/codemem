@@ -131,6 +131,8 @@ export function channelRouteAllowed(
 	options: { lane?: boolean } = {},
 ): boolean {
 	const route = `${method} ${path}`;
+	// Sync without a coordinator is direct only, whatever else a relay channel may reach.
+	if (options.lane === true && mode.kind === "relay") return false;
 	if (mode.kind === "plain-direct" || CHANNEL_ROUTES.has(route)) return true;
 	return options.lane === true && LANE_ONLY_CHANNEL_ROUTES.has(route);
 }
