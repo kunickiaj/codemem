@@ -80,6 +80,8 @@ describe("the time fields of an imported memory", () => {
 				"2026-02-29T12:00:00Z",
 				"2026-04-31 12:00:00",
 				"2026-03-01T24:00:00Z",
+				"9999-12-31T23:59:59-01:00",
+				`2026-03-01T00:00:01.${"1".repeat(400)}Z`,
 			];
 			for (const value of values) {
 				expect(() => importMemories(payload({ [field]: value }), { dbPath }), `${value}`).toThrow(

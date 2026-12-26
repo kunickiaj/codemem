@@ -2,10 +2,11 @@
  * Stored times are compared as text and read by SQLite's date functions, so an imported memory's
  * time has to be a date and a time that both can use. This covers what codemem and SQLite write:
  * `T` or a space, with or without seconds, a fraction and an offset. SQLite reads an offset only
- * with a colon, up to 14 hours.
+ * with a colon, up to 14 hours. Years stop at 2999, so that no offset can carry a time past the
+ * last date that SQLite reads, and a fraction stops at nine digits.
  */
 const DATE_AND_TIME =
-	/^(\d{4}-\d{2}-\d{2})[T ]([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d+)?)?(Z|[+-](0\d|1[0-4]):[0-5]\d)?$/;
+	/^([12]\d{3}-\d{2}-\d{2})[T ]([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d{1,9})?)?(Z|[+-](0\d|1[0-4]):[0-5]\d)?$/;
 
 const TIME_FIELDS = ["created_at", "updated_at", "deleted_at"] as const;
 
