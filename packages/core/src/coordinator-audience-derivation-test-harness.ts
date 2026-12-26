@@ -634,6 +634,17 @@ function registerTeamFailures(run: Run) {
 			expect(await derive([team("bound-only")])).toEqual(problem("team_unavailable", "bound-only"));
 			expect(await derive([team("missing")])).toEqual(problem("team_unavailable", "missing"));
 		}));
+
+	it.each(["included", "excluded"] as const)(
+		"fails when the device that a choice says is %s can't be read",
+		(decision) =>
+			run(async ({ db, device, team: seed, derive }) => {
+				const a = await device("a");
+				const teamId = await seed(a);
+				await choose(db, teamId, { ...a.entry, deviceId: `${a.deviceId}\u200b` }, decision);
+				expect(await derive([team(teamId), a.entry])).toEqual(problem("team_unavailable", teamId));
+			}),
+	);
 }
 
 function registerMembershipEvidence(run: Run) {

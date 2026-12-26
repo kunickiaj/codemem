@@ -142,6 +142,19 @@ function registerReviews(run: Run) {
 			expect(await preview(editor, entries)).toMatchObject({ gains: [], unchanged: [] });
 		}));
 
+	it("doesn't doubt an included device whose records name different people", () =>
+		run(async (editor) => {
+			const { db, scope } = editor;
+			const { candidate, teamId, identityId } = await seedTeam(editor, "reviewed_allowlist");
+			const { identityId: other } = await editor.device("other");
+			await choose(db, teamId, candidate.entry, "included");
+			await removePerson(db, scope.groupId, teamId, identityId);
+			await setEnrollment(db, candidate.deviceId, "identity_id = ?", other);
+			expect(await preview(editor, [team(teamId), candidate.entry])).toMatchObject({
+				gains: [candidate.deviceId],
+			});
+		}));
+
 	it("refuses no device of a person who was never in the Team", () =>
 		run(async (editor) => {
 			const { teamId } = await seedTeam(editor, "reviewed_allowlist");

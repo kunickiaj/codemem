@@ -247,6 +247,7 @@ function checkTeam(evidence: Evidence, teamId: string): AudienceTeam {
 		(team.deviceMode !== "person_all_devices" && team.deviceMode !== "reviewed_allowlist") ||
 		!ids.every((list) => Array.isArray(list) && list.every(isAudienceId)) ||
 		new Set(choices.map((choice) => choice.deviceId)).size !== choices.length ||
+		!choices.every(({ deviceId }) => isAudienceId(deviceId)) ||
 		!choices.every(({ decision }) => decision === "included" || decision === "excluded")
 	)
 		throw new AudienceUnavailable("team_unavailable", isAudienceId(teamId) ? teamId : null);
