@@ -218,6 +218,7 @@ export type PeerScopeRejectionReason =
 	| "receiver_not_member"
 	| "stale_epoch"
 	| "scope_mismatch"
+	| "unreadable_version"
 	| "visibility_filter"
 	| "project_filter";
 

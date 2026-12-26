@@ -4673,7 +4673,9 @@ export type InboundScopeRejectionReason =
 	| "sender_not_member"
 	| "receiver_not_member"
 	| "stale_epoch"
-	| "scope_mismatch";
+	| "scope_mismatch"
+	/** A snapshot item whose revision, time or writer can't order it against other versions. */
+	| "unreadable_version";
 
 export interface InboundScopeRejection {
 	op_id: string;
@@ -5042,7 +5044,10 @@ function ensureSyncScopeRejectionLogTable(db: Database): void {
 	`);
 }
 
-function recordInboundScopeRejections(db: Database, rejections: InboundScopeRejection[]): void {
+export function recordInboundScopeRejections(
+	db: Database,
+	rejections: InboundScopeRejection[],
+): void {
 	if (rejections.length === 0) return;
 	ensureSyncScopeRejectionLogTable(db);
 	const now = new Date().toISOString();
