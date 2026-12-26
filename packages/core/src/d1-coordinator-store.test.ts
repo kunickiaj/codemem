@@ -591,7 +591,7 @@ describe("D1CoordinatorStore", () => {
 		}
 	});
 
-	it("returns false without audit when D1 revoke loses the guarded update race", async () => {
+	it("reports success without a second audit row when another revoke commits first", async () => {
 		const { db, cleanup } = setupStore();
 		const normalStore = new D1CoordinatorStore(new SqliteD1Database(db));
 		const racingStore = new D1CoordinatorStore(new RacingRevokeBatchD1Database(db));
@@ -621,7 +621,7 @@ describe("D1CoordinatorStore", () => {
 					scopeId: "scope-acme",
 					deviceId: "device-a",
 				}),
-			).resolves.toBe(false);
+			).resolves.toBe(true);
 			vi.useRealTimers();
 
 			expect(await normalStore.listScopeMemberships("scope-acme", true)).toEqual([
@@ -848,4 +848,44 @@ describe("D1CoordinatorStore", () => {
 			await cleanup();
 		}
 	});
+});
+
+it.each([
+	["returns the saved outcome when an identical revoke", 5],
+	["reports a conflict when another revoke with the same effect ID", 6],
+])("%s commits between its reads", async (_name, committedEpoch) => {
+	const db = connectCoordinator(":memory:");
+	const d1 = new SqliteD1Database(db);
+	const store = new D1CoordinatorStore(d1);
+	const request = { effectId: "revoke", scopeId: "scope-acme", deviceId: "device-a" };
+	const revoke = { ...request, membershipEpoch: 5 };
+	let raced = false;
+	const racing = new D1CoordinatorStore({
+		prepare: (sql) => {
+			const statement = d1.prepare(sql);
+			if (!sql.includes("FROM coordinator_scope_memberships")) return statement;
+			const first = statement.first.bind(statement);
+			statement.first = async <T>() => {
+				if (!raced) {
+					raced = true;
+					await store.revokeScopeMembership({ ...revoke, membershipEpoch: committedEpoch });
+				}
+				return await first<T>();
+			};
+			return statement;
+		},
+		batch: d1.batch.bind(d1),
+	});
+	try {
+		await store.createScope({ scopeId: "scope-acme", label: "Acme Work" });
+		await store.grantScopeMembership({ ...request, effectId: "grant" });
+		const outcome = racing.revokeScopeMembership(revoke);
+		if (committedEpoch === revoke.membershipEpoch) expect(await outcome).toBe(true);
+		else await expect(outcome).rejects.toThrow("scope_membership_effect_conflict");
+		expect(raced).toBe(true);
+		expect(await store.listScopeMembershipAuditEvents({ scopeId: "scope-acme" })).toHaveLength(2);
+	} finally {
+		await store.close();
+		db.close();
+	}
 });

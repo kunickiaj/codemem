@@ -8,6 +8,7 @@ import type {
 	CoordinatorInviteKind,
 	CoordinatorRecipientInviteInspection,
 	CoordinatorReviewJoinRequestBootstrapGrantInput,
+	CoordinatorRevokeScopeMembershipInput,
 	CoordinatorScope,
 	CoordinatorScopeMembership,
 	CoordinatorUpdateScopeInput,
@@ -292,11 +293,56 @@ export async function inspectCoordinatorRecipientInvite(
 	return null;
 }
 
+/**
+ * Reads reject an unsafe integer. Revokes and Space changes add one to the stored epoch, so
+ * requests stop at half the safe range.
+ */
+const MAX_REQUESTED_EPOCH = 2 ** 52;
+
 export function normalizeEpoch(value: number | null | undefined, fallback = 0): number {
 	if (value == null) return fallback;
 	if (!Number.isFinite(value) || value < 0)
 		throw new Error("membershipEpoch must be non-negative.");
+	if (value > MAX_REQUESTED_EPOCH) throw new Error("membershipEpoch is too large.");
 	return Math.trunc(value);
+}
+
+export function normalizeCoordinatorRevokeScopeMembershipInput(
+	opts: CoordinatorRevokeScopeMembershipInput,
+) {
+	const scopeId = clean(opts.scopeId);
+	const deviceId = clean(opts.deviceId);
+	if (!scopeId || !deviceId) throw new Error("scopeId and deviceId are required.");
+	return {
+		scopeId,
+		deviceId,
+		groupId: clean(opts.groupId),
+		membershipEpoch: opts.membershipEpoch ?? null,
+		manifestHash: clean(opts.manifestHash),
+		signedManifestJson: clean(opts.signedManifestJson),
+		actorType: clean(opts.actorType),
+		actorId: clean(opts.actorId),
+	};
+}
+
+/**
+ * Checks the values that a new revoke stores and returns its epoch. Look for a saved receipt
+ * first, so that an exact retry of an older revoke still gets its answer.
+ */
+export function revokedMembershipEpoch(
+	input: ReturnType<typeof normalizeCoordinatorRevokeScopeMembershipInput>,
+	existing: CoordinatorScopeMembership | null,
+): number {
+	// Later reads reject the whole Space's memberships if one holds a null character.
+	if (input.manifestHash?.includes("\0")) {
+		throw new Error("manifestHash must not contain a null character.");
+	}
+	const currentEpoch = existing?.membership_epoch ?? -1;
+	// A row at the largest readable epoch still has to lose its access.
+	if (input.membershipEpoch == null) return Math.min(currentEpoch + 1, Number.MAX_SAFE_INTEGER);
+	const epoch = normalizeEpoch(input.membershipEpoch);
+	if (epoch <= currentEpoch) throw new Error("membershipEpoch must increase on revoke.");
+	return epoch;
 }
 
 export function normalizeCoordinatorCreateScopeInput(opts: CoordinatorCreateScopeInput) {

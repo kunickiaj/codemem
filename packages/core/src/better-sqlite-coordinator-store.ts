@@ -446,7 +446,8 @@ import {
 	normalizeCoordinatorCreateScopeInput,
 	normalizeCoordinatorGrantScopeMembershipInput,
 	normalizeCoordinatorInviteMetadata,
-	normalizeEpoch,
+	normalizeCoordinatorRevokeScopeMembershipInput,
+	revokedMembershipEpoch,
 } from "./coordinator-store-input-rules.js";
 import {
 	TEAM_GROUP_BINDING_MIGRATION_SQL,
@@ -598,23 +599,22 @@ function inLegacyMembershipTransaction<T>(
 /** Revoke the membership only if it is still the row that was read. */
 function revokeMembershipRowSync(
 	db: DatabaseType,
-	opts: CoordinatorRevokeScopeMembershipInput,
-	input: { existing: CoordinatorScopeMembership; membershipEpoch: number | null; now: string },
+	input: ReturnType<typeof normalizeCoordinatorRevokeScopeMembershipInput>,
+	write: { existing: CoordinatorScopeMembership; membershipEpoch: number; now: string },
 ): boolean {
-	const { existing, membershipEpoch, now } = input;
+	const { existing, membershipEpoch, now } = write;
 	const result = db
 		.prepare(`UPDATE coordinator_scope_memberships
 			 SET status = 'revoked',
-				 membership_epoch = CASE WHEN ? IS NULL THEN membership_epoch + 1 ELSE ? END,
+				 membership_epoch = ?,
 				 manifest_hash = COALESCE(?, manifest_hash),
 				 signed_manifest_json = COALESCE(?, signed_manifest_json),
 				 updated_at = ?
 			 WHERE scope_id = ? AND device_id = ? AND membership_epoch = ? AND status = ?`)
 		.run(
 			membershipEpoch,
-			membershipEpoch,
-			clean(opts.manifestHash),
-			clean(opts.signedManifestJson),
+			input.manifestHash,
+			input.signedManifestJson,
 			now,
 			existing.scope_id,
 			existing.device_id,
@@ -4119,9 +4119,8 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	}
 
 	async revokeScopeMembership(opts: CoordinatorRevokeScopeMembershipInput): Promise<boolean> {
-		const scopeId = clean(opts.scopeId);
-		const deviceId = clean(opts.deviceId);
-		if (!scopeId || !deviceId) throw new Error("scopeId and deviceId are required.");
+		const input = normalizeCoordinatorRevokeScopeMembershipInput(opts);
+		const { scopeId, deviceId, groupId: requestedGroupId } = input;
 		const effectId = normalizeMembershipEffectId(opts.effectId);
 		const requestJson = revokeMembershipEffectRequestJson(opts);
 		// Ending access never depends on the managed marker, so a conflicting or damaged one
@@ -4132,14 +4131,14 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 				assertMatchingMembershipEffectReceipt(receipt, "revoke", requestJson);
 				return receipt.outcome_applied === 1;
 			}
-			const membershipEpoch =
-				opts.membershipEpoch == null ? null : normalizeEpoch(opts.membershipEpoch);
-			const requestedGroupId = clean(opts.groupId);
 			const scope = requestedGroupId ? this.getScopeSync(scopeId) : null;
 			if (requestedGroupId && requestedGroupId !== scope?.group_id) {
 				throw new CoordinatorMembershipError("scope_group_mismatch");
 			}
 			const existing = this.getScopeMembershipSync(scopeId, deviceId);
+			// A revocation is final, so there is nothing left to end or to record.
+			if (existing?.status === "revoked") return true;
+			const membershipEpoch = revokedMembershipEpoch(input, existing);
 			const now = nowISO();
 			if (!existing) {
 				insertMembershipEffectReceiptSync(this.db, {
@@ -4154,10 +4153,8 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 				});
 				return false;
 			}
-			if (membershipEpoch != null && membershipEpoch <= existing.membership_epoch) {
-				throw new Error("membershipEpoch must increase on revoke.");
-			}
-			if (!revokeMembershipRowSync(this.db, opts, { existing, membershipEpoch, now })) return false;
+			if (!revokeMembershipRowSync(this.db, input, { existing, membershipEpoch, now }))
+				return false;
 			const membership = this.getScopeMembershipSync(scopeId, deviceId);
 			if (!membership) throw new Error("scope membership revoke was not applied.");
 			insertMembershipAuditSync(this.db, {
@@ -4165,8 +4162,8 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 				action: "revoke",
 				current: membership,
 				previous: existing,
-				actorType: clean(opts.actorType),
-				actorId: clean(opts.actorId),
+				actorType: input.actorType,
+				actorId: input.actorId,
 				createdAt: now,
 			});
 			insertMembershipEffectReceiptSync(this.db, {

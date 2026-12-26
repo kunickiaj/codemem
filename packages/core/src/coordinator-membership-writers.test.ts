@@ -1,0 +1,52 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative } from "node:path";
+import { expect, it } from "vitest";
+
+const packages = join(import.meta.dirname, "../..");
+const isTest = (path: string) => /(\.test\.|test-(harness|fixture|setup)|fixtures?\.)/.test(path);
+
+/** Source files of every package, without tests and test support. */
+function productionSources() {
+	return readdirSync(packages).flatMap((name) => {
+		const src = join(packages, name, "src");
+		let files: string[];
+		try {
+			files = readdirSync(src, { recursive: true, encoding: "utf8" });
+		} catch {
+			return [];
+		}
+		return files
+			.filter((file) => file.endsWith(".ts") && !isTest(file))
+			.map((file) => join(src, file))
+			.map((path) => ({ path: relative(packages, path), text: readFileSync(path, "utf8") }));
+	});
+}
+
+function matches(pattern: RegExp) {
+	const found: Record<string, string[]> = {};
+	for (const { path, text } of productionSources()) {
+		const verbs = [...text.matchAll(pattern)].map(([, verb = ""]) => verb.replace(/\s+/g, " "));
+		if (verbs.length > 0) found[path] = verbs;
+	}
+	return found;
+}
+
+/**
+ * Each of these decides who can read a Space. Before adding one, make sure that it respects a
+ * managed Space and never makes a revoked membership active again.
+ */
+it("lists every statement that writes a Space membership", () => {
+	const writes =
+		/\b(INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s+(?:main\.)?["`]?coordinator_scope_memberships\b/gi;
+	expect(matches(writes)).toEqual({
+		"core/src/better-sqlite-coordinator-store.ts": ["UPDATE"],
+		"core/src/coordinator-device-removal-dependents.ts": ["UPDATE"],
+		"core/src/coordinator-membership-enrollment.ts": ["INSERT INTO"],
+		"core/src/coordinator-project-move-commit.ts": ["INSERT INTO"],
+		"core/src/d1-coordinator-store.ts": ["UPDATE"],
+	});
+});
+
+it("leaves the managed transfer route off in every production coordinator", () => {
+	expect(matches(/\b(managedTransfers)\s*:\s*\{/g)).toEqual({});
+});
