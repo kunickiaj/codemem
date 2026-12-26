@@ -20,6 +20,7 @@ import {
 import { assertImportedMemoryTimes } from "./import-timestamps.js";
 import { localReadContext, resolveLocalDeviceId } from "./local-read-context.js";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
+import { withoutDedupKey } from "./memory-reads.js";
 import { writeMemoryRevision } from "./memory-revision-writes.js";
 import { expandUserPath } from "./observer-config.js";
 import { resolveProject as resolveProjectName } from "./project.js";
@@ -394,11 +395,12 @@ function fetchMemoryRows(
 		if (filter) clauses.push(filter.clause);
 		params.push(...(filter?.params ?? []));
 	}
-	return db
+	const rows = db
 		.prepare(
 			`SELECT memory_items.* FROM memory_items JOIN sessions ON sessions.id = memory_items.session_id WHERE ${clauses.join(" AND ")} ORDER BY memory_items.created_at ASC`,
 		)
 		.all(...params) as JsonObject[];
+	return rows.map(withoutDedupKey);
 }
 
 export function exportMemories(opts: ExportOptions = {}): ExportPayload {

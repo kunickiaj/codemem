@@ -15,7 +15,7 @@ import {
 } from "./filters.js";
 import { parsePositiveMemoryId } from "./integers.js";
 import { inferMemoryRole } from "./memory-quality.js";
-import { inOneSnapshot, resolveOwnershipFilterContext } from "./memory-reads.js";
+import { inOneSnapshot, resolveOwnershipFilterContext, withoutDedupKey } from "./memory-reads.js";
 import { projectMatchesFilter } from "./project.js";
 import { projectCandidateIds } from "./project-candidates.js";
 import { sanitizeSearchQuery } from "./query-sanitizer.js";
@@ -1565,7 +1565,7 @@ function timelineAround(
 	rows.push(...afterRows);
 
 	return rows.map((row) => {
-		const { metadata_json, ...rest } = row;
+		const { metadata_json, ...rest } = withoutDedupKey(row);
 		return { ...rest, metadata_json: fromJson(metadata_json), linked_prompt: null };
 	});
 }

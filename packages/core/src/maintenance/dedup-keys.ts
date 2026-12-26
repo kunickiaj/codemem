@@ -161,9 +161,9 @@ export function applyMemoryDedupKeyUpdates(
 ): void {
 	if (updates.length <= 0) return;
 	const now = new Date().toISOString();
-	const updateStmt = db.prepare(
-		"UPDATE memory_items SET dedup_key = ?, updated_at = ? WHERE id = ?",
-	);
+	// A forgotten memory keeps its time: together with the revision it says which deletion hid it.
+	const updateStmt = db.prepare(`UPDATE memory_items SET dedup_key = ?,
+		updated_at = CASE WHEN active = 1 THEN ? ELSE updated_at END WHERE id = ?`);
 	db.transaction(() => {
 		for (const update of updates) {
 			updateStmt.run(update.dedupKey, now, update.id);

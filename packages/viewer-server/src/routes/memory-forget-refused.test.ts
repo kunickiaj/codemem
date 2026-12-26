@@ -79,9 +79,39 @@ it.each([
 	expect(answer).toEqual(notFound("memory not found"));
 });
 
-it("forgets no Project whose memories a refusal hid after they were listed", async () => {
+/** Has the group refuse the device right before the next write transaction begins. */
+function refuseBeforeNextWrite(store: MemoryStore) {
+	const begin = store.db.transaction.bind(store.db) as (run: () => unknown) => {
+		(): unknown;
+		immediate(): unknown;
+	};
+	const spy = vi.spyOn(store.db, "transaction");
+	spy.mockImplementation(((run: () => unknown) => {
+		const transaction = begin(run);
+		const immediate = () => {
+			spy.mockRestore();
+			refuseDevice(store, GROUP);
+			return transaction.immediate();
+		};
+		return Object.assign(() => transaction(), { immediate });
+	}) as never);
+}
+
+it.each([
+	["the memory itself", returnCopy],
+	[
+		"a forgotten one of the same session",
+		({ author }: SamePersonDevices) => {
+			author.db.exec(`INSERT INTO memory_items(session_id, kind, title, body_text, scope_id,
+				import_key, origin_device_id, visibility, active, deleted_at, rev, metadata_json,
+				created_at, updated_at)
+			SELECT session_id, kind, 'Received', body_text, scope_id, 'received', 'device-second',
+				visibility, 0, updated_at, 1, '{}', created_at, updated_at FROM memory_items`);
+		},
+	],
+])("forgets no Project when a refusal hides %s after the confirmation", async (_which, prepare) => {
 	const { author } = devices;
-	returnCopy(devices);
+	prepare(devices);
 	const routes = syncRoutes(() => author);
 	const request = async (path: string, body?: object) => {
 		const init = { method: "POST", headers: { "Content-Type": "application/json" } };
@@ -94,25 +124,30 @@ it("forgets no Project whose memories a refusal hid after they were listed", asy
 	const [{ workspace_identity }] = (await request("projects")).body.projects;
 	const { preview } = (await request("projects/forget", { workspace_identity })).body;
 	expect(preview).toMatchObject({ local_owned_memory_count: 1 });
-
 	const { confirmation_token } = preview;
 	const confirmed = { workspace_identity, confirmation_token, confirmed: true };
+
 	const { written } = storedState(author);
-	const owned = author.buildOwnershipPredicate.bind(author);
-	vi.spyOn(author, "buildOwnershipPredicate").mockImplementationOnce(() => {
-		refuseDevice(author, GROUP);
-		return owned();
-	});
-	const answer = await request("projects/forget", confirmed);
-	expect(answer).toMatchObject({
-		body: { error: expect.stringContaining("refresh and try again") },
+	refuseBeforeNextWrite(author);
+	expect(await request("projects/forget", confirmed)).toEqual({
+		status: 404,
+		body: { error: "project identity not found" },
 	});
 	// Only the refusal.
 	expect(storedState(author).written).toBe(Number(written) + 1);
-	expect((await request("projects/forget", confirmed)).status).toBe(404);
 
 	author.db.exec("DELETE FROM space_read_denials");
 	expect(await request("projects/forget", confirmed)).toMatchObject({
 		body: { ok: true, forgotten_memory_count: 1 },
 	});
+});
+
+it("returns no memory with its title key", async () => {
+	const { author } = devices;
+	const routes = memoryRoutes(() => author);
+	for (const path of ["memory", "observations"]) {
+		const body = await (await routes.request(`/api/${path}`)).text();
+		expect(body).toContain("Build");
+		expect(body).not.toContain("dedup_key");
+	}
 });

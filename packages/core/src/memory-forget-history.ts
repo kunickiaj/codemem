@@ -89,6 +89,17 @@ export function isDeletedCopy(
 	return change === "deleted";
 }
 
+/** Every stored copy of a memory. `isDeletedCopy` compares those in the copy's own Space. */
+export function copiesOfMemory(
+	db: Database,
+	{ id, import_key }: Pick<MemoryRow, "id" | "import_key">,
+): number[] {
+	return db
+		.prepare("SELECT id FROM memory_items WHERE id = ? OR import_key = ?")
+		.pluck()
+		.all(id, import_key) as number[];
+}
+
 function hiddenByMove(db: Database, row: MemoryRow, revision: HiddenRevision): boolean {
 	const evidence = projectMoveDeletionEvidence(db, {
 		source: "row",

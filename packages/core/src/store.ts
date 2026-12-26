@@ -60,7 +60,7 @@ import {
 	recordLocalCreationSnapshot,
 } from "./memory-creation-provenance.js";
 import { buildMemoryDedupKey, normalizeMemoryDedupTitle } from "./memory-dedup.js";
-import { isDeletedCopy } from "./memory-forget-history.js";
+import { copiesOfMemory, isDeletedCopy } from "./memory-forget-history.js";
 import { validateMemoryKind } from "./memory-kinds.js";
 import {
 	adoptLocalCapture,
@@ -1856,7 +1856,7 @@ export class MemoryStore {
 				// While sync pauses Forget, say nothing about this copy's history either.
 				this.assertSharedMutationAllowed(row.visibility);
 				// While the Space is refused, hidden copies in other Spaces don't change the answer.
-				const among = this.canMutateMemory(memoryId) ? undefined : [memoryId];
+				const among = this.canMutateMemory(memoryId) ? undefined : copiesOfMemory(this.db, row);
 				if (isDeletedCopy(this.db, row, this.deviceId, among)) return true;
 				this.forget(memoryId);
 				return true;

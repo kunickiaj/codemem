@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import type { CoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
+import { exportMemories } from "./export-import.js";
+import { backfillMemoryDedupKeys } from "./maintenance.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import { refreshProjectSpaceCache } from "./project-space-cache.js";
 import {
@@ -400,6 +402,39 @@ describe("filing while a group refuses this device", () => {
 		// Only one memory of a session can hold the title's key.
 		const hasKey = db.prepare("SELECT dedup_key IS NOT NULL FROM memory_items ORDER BY id");
 		expect(hasKey.pluck().all()).toEqual([1, 0]);
+	});
+
+	/** Saves a title before and after the refusal, and returns the memory in Local only. */
+	function captureTwice() {
+		const sessionId = start();
+		capture("rememberForUser", sessionId);
+		refuse();
+		capture("rememberForUser", sessionId);
+		return Number(db.prepare("SELECT MAX(id) FROM memory_items").pluck().get());
+	}
+
+	it("still knows after the title key was filled in that such a memory was forgotten", () => {
+		const id = captureTwice();
+		vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 1000 });
+		expect(store.forgetForUser(id)).toBe(true);
+		vi.setSystemTime(Date.now() + 1000);
+		expect(backfillMemoryDedupKeys(db).updated).toBe(1);
+		vi.useRealTimers();
+		const written = () => db.prepare("SELECT total_changes()").pluck().get();
+		const before = written();
+		expect(store.forgetForUser(id)).toBe(true);
+		expect(written()).toBe(before);
+	});
+
+	it("returns no title key, which would tell of the memory in the refused Space", () => {
+		const id = captureTwice();
+		const { memory_items } = exportMemories({ dbPath: join(dir, "mem.sqlite"), allProjects: true });
+		const read = { one: [store.get(id)], recent: store.recent(5), memory_items };
+		const around = store.timeline(null, id, 5, 5);
+		for (const rows of [...Object.values(read), around]) {
+			expect(rows).toContainEqual(expect.objectContaining({ id }));
+			expect(JSON.stringify(rows)).not.toContain("dedup_key");
+		}
 	});
 
 	it.each([

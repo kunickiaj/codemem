@@ -89,11 +89,20 @@ function buildWhereSql(clauses: string[], params: unknown[]): SQL {
 }
 
 /**
+ * A stored row without its dedup key, for every reader that hands whole rows out. Whether a row
+ * has a key can depend on a memory in a Space that this device can't read.
+ */
+export function withoutDedupKey<Row extends object>(row: Row): Row {
+	const { dedup_key: _dedupKey, ...rest } = row as Row & { dedup_key?: unknown };
+	return rest as Row;
+}
+
+/**
  * Parse a row's metadata_json string into a plain object.
  * Returns a new MemoryItemResponse with metadata_json as a parsed object.
  */
 function parseMetadata(row: MemoryItem): MemoryItemResponse {
-	const { metadata_json, ...rest } = row;
+	const { metadata_json, ...rest } = withoutDedupKey(row);
 	return { ...rest, metadata_json: fromJson(metadata_json) };
 }
 

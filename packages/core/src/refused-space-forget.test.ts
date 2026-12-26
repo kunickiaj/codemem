@@ -115,27 +115,32 @@ it("allows no other change to a memory that was created here", () => {
 	expect(storedState(author).written).toBe(before.written);
 });
 
-it("answers the same whether or not a hidden copy in another Space changed at the same time", () => {
-	const { author, authoredId } = devices;
-	const { db } = author;
-	expect(author.forgetForUser(authoredId)).toBe(true);
-	// As an older version left it: a deletion that doesn't say which copy it was for.
-	db.exec("DELETE FROM replication_op_copies; DELETE FROM memory_tombstones");
-	refuseDevice(author, GROUP);
-	const answer = () => {
-		try {
-			return author.forgetForUser(authoredId);
-		} catch (error) {
-			return String(error);
-		}
-	};
-	const alone = answer();
-	db.exec(`INSERT INTO memory_items(session_id, kind, title, body_text, scope_id, import_key,
+it.each([
+	["true, as without the copy,", "another Space", "elsewhere", true],
+	["that it can't tell", "the same Space", null, "ForgetHistoryUncertainError"],
+])(
+	"answers %s when a hidden copy in %s changed at the same time",
+	(_answer, _space, scopeId, expected) => {
+		const { author, authoredId } = devices;
+		const { db } = author;
+		expect(author.forgetForUser(authoredId)).toBe(true);
+		// As an older version left it: a deletion that doesn't say which copy it was for.
+		db.exec("DELETE FROM replication_op_copies; DELETE FROM memory_tombstones");
+		refuseDevice(author, GROUP);
+		const answer = () => {
+			try {
+				return author.forgetForUser(authoredId);
+			} catch (error) {
+				return (error as Error).name;
+			}
+		};
+		expect(answer()).toBe(true);
+		db.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, scope_id, import_key,
 			visibility, active, rev, metadata_json, created_at, updated_at)
-		SELECT session_id, kind, 'Hidden', body_text, 'elsewhere', import_key, visibility, 1, rev,
-			metadata_json, created_at, updated_at FROM memory_items`);
-	const before = storedState(author).written;
-	expect(answer()).toEqual(alone);
-	expect(alone).toBe(true);
-	expect(storedState(author).written).toBe(before);
-});
+		SELECT session_id, kind, 'Hidden', body_text, COALESCE(?, scope_id), import_key, visibility, 1,
+			rev, metadata_json, created_at, updated_at FROM memory_items`).run(scopeId);
+		const before = storedState(author).written;
+		expect(answer()).toBe(expected);
+		expect(storedState(author).written).toBe(before);
+	},
+);

@@ -20,6 +20,7 @@ import {
 	summaryLikeSqlPredicate,
 	uncheckedAuthorCondition,
 	unreadableMemoriesSql,
+	withoutDedupKey,
 } from "@codemem/core";
 import {
 	type FeedContextResponse,
@@ -313,7 +314,7 @@ function serializeMemoryRow(
 	// fallback) before we overwrite metadata_json with the parsed object.
 	const owned_by_self = ownedBySelf(row);
 	return {
-		...row,
+		...withoutDedupKey(row),
 		kind: canonicalMemoryKind((row.kind as string | null | undefined) ?? null, row.metadata_json),
 		metadata_json: metadata,
 		owned_by_self,
