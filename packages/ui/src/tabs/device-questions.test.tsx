@@ -6,6 +6,13 @@ import type { DeviceQuestion } from "../lib/api/device-questions";
 import { DeviceQuestions, type DeviceQuestionsApi } from "./device-questions";
 import { mountDevices } from "./devices";
 
+const check = vi.hoisted(() => ({ enabled: true }));
+vi.mock("../../../core/src/memory-author-check.js", () => ({
+	get MEMORY_AUTHOR_CHECK_ENABLED() {
+		return check.enabled;
+	},
+}));
+
 const OWN: DeviceQuestion = {
 	kind: "confirm_own_device",
 	device_id: "device-a",
@@ -25,6 +32,7 @@ const CHANGED: DeviceQuestion = {
 let mount: HTMLElement;
 
 beforeEach(() => {
+	check.enabled = true;
 	mount = document.createElement("div");
 	document.body.append(mount);
 });
@@ -129,8 +137,7 @@ it("reads the questions again when Devices reloads, and offers a retry when that
 	expect(mount.textContent).toContain("Travel laptop");
 });
 
-it("is part of Devices, except while Devices loads", async () => {
-	const api = fakeApi([OWN]);
+function openDevices(api: DeviceQuestionsApi, { loading }: { loading: boolean }) {
 	const intent = {
 		version: 1,
 		teams: [],
@@ -139,17 +146,29 @@ it("is part of Devices, except while Devices loads", async () => {
 		identityDevices: [],
 		projectRecipients: [],
 	} as unknown as Parameters<typeof mountDevices>[1];
-	const open = (loading: boolean) =>
-		act(async () =>
-			mountDevices(mount, intent, { version: 1, items: [] }, [], [], {
-				deviceQuestionsApi: api,
-				deviceQuestionsRevision: 1,
-				loading,
-			}),
-		);
-	await open(true);
+	return act(async () =>
+		mountDevices(mount, intent, { version: 1, items: [] }, [], [], {
+			deviceQuestionsApi: api,
+			deviceQuestionsRevision: 1,
+			loading,
+		}),
+	);
+}
+
+it("is part of Devices, except while Devices loads", async () => {
+	const api = fakeApi([OWN]);
+	await openDevices(api, { loading: true });
 	expect(api.load).not.toHaveBeenCalled();
-	await open(false);
+	await openDevices(api, { loading: false });
 	await act(async () => {});
 	expect(mount.querySelector("#devices-questions-heading")?.textContent).toBe("Confirm devices");
+});
+
+it("is neither asked for nor shown in Devices while the check is off", async () => {
+	check.enabled = false;
+	const load = vi.fn<DeviceQuestionsApi["load"]>().mockRejectedValue(new Error("offline"));
+	await openDevices(fakeApi([], { load }), { loading: false });
+	await act(async () => {});
+	expect(load).not.toHaveBeenCalled();
+	expect(mount.querySelector("#devices-questions-heading")).toBeNull();
 });

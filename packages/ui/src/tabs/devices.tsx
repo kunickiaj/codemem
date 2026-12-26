@@ -1,3 +1,4 @@
+import { MEMORY_AUTHOR_CHECK_ENABLED } from "@codemem/core/recipient-policy-contract";
 import { type RefObject, render } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { DeviceEnrollmentIssues } from "../components/device-enrollment-issues";
@@ -2788,7 +2789,7 @@ function visibleDevicesCount(options: DevicesRendererOptions, projection: Device
 function DevicesForReview({ options }: { options: DevicesRendererOptions }) {
 	return (
 		<>
-			{options.deviceQuestionsRevision !== undefined ? (
+			{MEMORY_AUTHOR_CHECK_ENABLED && options.deviceQuestionsRevision !== undefined ? (
 				<DeviceQuestions
 					api={options.deviceQuestionsApi}
 					revision={options.deviceQuestionsRevision}

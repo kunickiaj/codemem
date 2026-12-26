@@ -1,3 +1,4 @@
+export { MEMORY_AUTHOR_CHECK_ENABLED } from "./memory-author-check.js";
 export { displayProjectRemote } from "./project-inventory-repository.js";
 export { EXACT_PROJECT_SHARES_PAUSED } from "./project-share-policy.js";
 

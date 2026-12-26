@@ -19,6 +19,8 @@ import {
 import { collectOperationalStatus } from "./operational-status.js";
 import type { MemoryStore } from "./store.js";
 
+vi.mock("./memory-author-check.js", () => ({ MEMORY_AUTHOR_CHECK_ENABLED: true }));
+
 const NEW_KEY = "ssh-ed25519 another-fixture-key";
 let fixture: AuthorFixture;
 let store: MemoryStore;

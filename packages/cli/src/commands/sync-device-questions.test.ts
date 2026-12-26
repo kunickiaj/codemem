@@ -8,6 +8,7 @@ import { recordFirstAuthorKey } from "../../../core/src/memory-author-keys.js";
 import { assign, pair } from "../../../core/src/memory-author-test-fixtures.js";
 import { testSigner } from "../../../core/src/relay-server-test-fixtures.js";
 import { createStatusCommand } from "./status.js";
+import { syncCommand } from "./sync.js";
 import { buildDeviceQuestionCommands } from "./sync-device-questions.js";
 import { buildSyncPairCommand } from "./sync-pair.js";
 
@@ -15,6 +16,13 @@ vi.mock("@clack/prompts", async (original) => ({
 	...(await original<typeof import("@clack/prompts")>()),
 	confirm: vi.fn(async () => true),
 	log: { success: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), message: vi.fn() },
+}));
+
+const check = vi.hoisted(() => ({ enabled: true }));
+vi.mock("../../../core/src/memory-author-check.js", () => ({
+	get MEMORY_AUTHOR_CHECK_ENABLED() {
+		return check.enabled;
+	},
 }));
 
 const OLD = testSigner(3).publicKey;
@@ -67,6 +75,7 @@ function changeLaptopKey(store: MemoryStore) {
 }
 
 beforeEach(() => {
+	check.enabled = true;
 	dir = mkdtempSync(join(tmpdir(), "sync-device-questions-"));
 	dbPath = join(dir, "mem.sqlite");
 	writeFileSync(join(dir, "config.json"), JSON.stringify({ sync_enabled: true }));
@@ -98,6 +107,12 @@ afterEach(() => {
 	terminal(false);
 	process.exitCode = undefined;
 	rmSync(dir, { recursive: true, force: true });
+});
+
+it("registers both commands under sync peers", () => {
+	const peers = syncCommand.commands.find((command) => command.name() === "peers");
+	const names = peers?.commands.map((command) => command.name());
+	expect(names).toEqual(["remove", "confirm", "approve-key"]);
 });
 
 describe("sync peers confirm", () => {
@@ -240,6 +255,18 @@ describe("sync pair with a device that had another key", () => {
 		expect(json()).toEqual({ ok: true, peer_device_id: "laptop", needs_key_approval: true });
 		expect(open()).toContain("approve_key laptop");
 	});
+
+	it("asks nothing and reports no open question while the check is off", async () => {
+		check.enabled = false;
+		terminal(true);
+
+		await run("pair", "--accept", payload, "--json");
+
+		expect(json()).toEqual({ ok: true, peer_device_id: "laptop" });
+		await run("pair", "--accept", payload);
+		expect(p.confirm).not.toHaveBeenCalled();
+		expect(shown()).not.toContain("approve-key");
+	});
 });
 
 describe("status", () => {
@@ -264,6 +291,14 @@ describe("status", () => {
 		);
 		writeFileSync(join(dir, "config.json"), JSON.stringify({ sync_enabled: false }));
 		expect(await attention()).not.toContain("own_device_unconfirmed");
+	});
+
+	it("shows no question while the check is off", async () => {
+		withStore(changeLaptopKey);
+		check.enabled = false;
+		const codes = await attention();
+		expect(codes).not.toContain("own_device_unconfirmed");
+		expect(codes).not.toContain("device_key_changed");
 	});
 
 	it("stops asking after the answer", async () => {
