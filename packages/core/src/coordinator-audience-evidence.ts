@@ -114,22 +114,6 @@ const ROSTER_COLUMNS = [
 	["deviceId", "ownershipBindingId", "keyFingerprint", "decision"],
 ];
 
-/**
- * Measures the devices and memberships before they are read, because D1 can't return more than
- * 2 MB as one value. `bytes` is the size of the larger of the two.
- */
-export function audienceSizeRead(target: { groupId: string; scopeId: string }): AuthRead {
-	const enrollments = select(ENROLLMENT_COLUMNS, ENROLLMENTS, target.groupId);
-	const members = select(MEMBER_FIELDS, MEMBERS, target.scopeId);
-	const sized = (read: AuthRead) =>
-		`(SELECT count(*) AS total, coalesce(sum(length(CAST(row AS BLOB)) + 1), 0) AS bytes
-		 FROM (${read.sql}))`;
-	return {
-		sql: `SELECT json_object('devices', d.total, 'bytes', max(d.bytes, m.bytes)) AS row FROM ${sized(enrollments)} d, ${sized(members)} m`,
-		values: [...enrollments.values, ...members.values],
-	};
-}
-
 function rows<T>(result: unknown): T[] {
 	const output = (result as { results?: unknown } | null | undefined)?.results;
 	if (!Array.isArray(output)) throw new Error("audience_read_incomplete");

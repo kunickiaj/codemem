@@ -8,7 +8,7 @@ import {
 	deriveSpaceMembers,
 	isAudienceId,
 } from "./coordinator-audience-derivation.js";
-import { audienceSizeRead, planAudienceEvidence } from "./coordinator-audience-evidence.js";
+import { planAudienceEvidence } from "./coordinator-audience-evidence.js";
 import type { AuthLinkBackend, AuthLinkStatement } from "./coordinator-auth-link.js";
 import { type AuthRead, readSnapshot } from "./coordinator-auth-read-set.js";
 import { groupAccessStorage } from "./coordinator-group-access-gate.js";
@@ -114,7 +114,6 @@ type Rows = {
 	storage: { audiences: number; markers: number }[];
 	access: { state: string; coordinatorId: string }[];
 	header: { coordinatorId: string; groupId: string; revision: number }[];
-	size: { devices: number; bytes: number }[];
 	entries: StoredEntry[];
 	denials: { deviceId: string }[];
 	additions: { any: number }[];
@@ -232,7 +231,7 @@ function editRefusal({ revision, entries }: AudienceEdit): AudienceRefusal | nul
 }
 
 interface SpaceEvidence {
-	readonly rows: Omit<Rows, "size">;
+	readonly rows: Rows;
 	readonly snapshot: AudienceSnapshot;
 	readonly refusedInGroup: readonly string[];
 	readonly revision: number;
@@ -254,10 +253,21 @@ function spaceCoordinator(
 	return header.coordinatorId;
 }
 
-const oversized = ({ devices, bytes }: Rows["size"][number]) =>
-	devices > AUDIENCE_LIMITS.devices || bytes > AUDIENCE_LIMITS.valueBytes;
+/**
+ * Measures what each read would return, because D1 can't collect more than 2 MB into one value.
+ * Reading a list that is larger fails without saying why.
+ */
+async function fitsInValues(backend: Backend, reads: readonly AuthRead[]): Promise<boolean> {
+	const sizes = await backend.readBatch<{ bytes: number }>(
+		reads.map(({ sql, values }) => ({
+			sql: `SELECT coalesce(sum(length(CAST(row AS BLOB)) + 1), 0) AS bytes FROM (${sql})`,
+			values,
+		})),
+	);
+	return sizes.every(([size]) => size !== undefined && size.bytes <= AUDIENCE_LIMITS.valueBytes);
+}
 
-/** The result comes from one batch. The reads before it find the coordinator and the size. */
+/** The result comes from one batch. The reads before it find the coordinator and the sizes. */
 async function readSpace(
 	backend: Backend,
 	target: SpaceTarget,
@@ -272,22 +282,22 @@ async function readSpace(
 	const marked = await backend.first<{ present: number }>({ sql: markers, values: [] });
 	if (layout?.storage !== "present" || marked?.present !== 1) return refuse("audience_unavailable");
 
-	const first = await readSnapshot<Pick<Rows, "access" | "header" | "size">>(backend, {
-		size: audienceSizeRead(target),
+	const first = await readSnapshot<Pick<Rows, "access" | "header">>(backend, {
 		access: accessRead(target.groupId),
 		header: headerRead(target.scopeId),
 	});
 	const coordinatorId = spaceCoordinator(first.rows, target.groupId);
 	if (typeof coordinatorId !== "string") return coordinatorId;
-	if (first.rows.size.some(oversized)) return refuse("audience_too_large");
 
 	const evidence = planAudienceEvidence({ ...target, coordinatorId, teamIds });
 	const names = evidence.reads.map((_read, index) => `evidence${index}` as const);
-	const started = Date.now();
-	const { rows, guards } = await readSnapshot<Omit<Rows, "size">>(backend, {
+	const reads = {
 		...spaceReads(target, options),
 		...Object.fromEntries(names.map((name, index) => [name, evidence.reads[index] as AuthRead])),
-	});
+	};
+	if (!(await fitsInValues(backend, Object.values(reads)))) return refuse("audience_too_large");
+	const started = Date.now();
+	const { rows, guards } = await readSnapshot<Rows>(backend, reads);
 	const batchMs = Date.now() - started;
 	const [storage] = rows.storage;
 	if (storage?.audiences !== 1 || storage.markers !== 1) return refuse("audience_unavailable");
@@ -296,6 +306,7 @@ async function readSpace(
 	const snapshot = evidence.decode(names.map((name) => rows[name]));
 	const [header] = rows.header;
 	if (!snapshot || !header) return refuse("audience_unavailable");
+	if (snapshot.enrollments.length > AUDIENCE_LIMITS.devices) return refuse("audience_too_large");
 	const denied = rows.denials.map(({ deviceId }) => deviceId);
 	return {
 		rows,
@@ -349,10 +360,9 @@ function changedPin(space: SpaceEvidence, entries: readonly CoordinatorAudienceE
 	});
 }
 
-function tooLarge({ guards, snapshot }: SpaceEvidence, lists: DerivedMembers): boolean {
+function tooLarge({ guards }: SpaceEvidence, lists: DerivedMembers): boolean {
 	const bytes = new TextEncoder();
 	return (
-		snapshot.enrollments.length > AUDIENCE_LIMITS.devices ||
 		lists.gains.length + lists.loses.length > AUDIENCE_LIMITS.changes ||
 		guards.some(({ values }) =>
 			values.some((value) => bytes.encode(String(value)).length > AUDIENCE_LIMITS.valueBytes),

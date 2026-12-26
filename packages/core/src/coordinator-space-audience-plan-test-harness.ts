@@ -520,6 +520,30 @@ function registerSizeLimits(adopted: Run) {
 		}));
 }
 
+const TEAM_MEMBERS = ["coordinator_team_members (team_id, identity_id)", "team, name || i"];
+/** The first is over the limit of 1.5 MB. The test backend can't return the others at all. */
+const TEAM_LISTS: [string, number, string[]][] = [
+	["members", 8_000, TEAM_MEMBERS],
+	["members", 12_000, TEAM_MEMBERS],
+	[
+		"device choices",
+		8_000,
+		[
+			`coordinator_team_device_choices
+			 (team_id, device_id, ownership_binding_id, key_fingerprint, decision)`,
+			`team, name || i, 'binding', '${"a".repeat(64)}', 'excluded'`,
+		],
+	],
+	[
+		"removed members",
+		8_000,
+		[
+			"coordinator_team_member_removals (group_id, team_id, identity_id, removed_at)",
+			"grp, team, name || i, 'then'",
+		],
+	],
+];
+
 function registerValueLimits(adopted: Run) {
 	it("refuses a group whose devices don't fit in one value, before reading them", () =>
 		adopted(async (context) => {
@@ -529,19 +553,39 @@ function registerValueLimits(adopted: Run) {
 			expect(await plan(context, [])).toEqual(tooLarge);
 		}));
 
-	it("refuses a Team whose members don't fit in one value", () =>
+	it.each(TEAM_LISTS)("refuses a Team whose %s don't fit in one value (%i)", (_name, count, sql) =>
 		adopted(async (context) => {
-			const { db, device } = context;
+			const { db, scope, device } = context;
 			const teamId = await context.team(await device("a"));
+			const [target, columns] = sql;
 			await db.query(
-				`INSERT INTO coordinator_team_members ${manyRows(8_000)}
-				 SELECT ?, ? || i FROM n`,
+				`INSERT INTO ${target} ${manyRows(count)}
+				 SELECT ${columns} FROM n, (SELECT ? AS team, ? AS name, ? AS grp)`,
 				teamId,
 				"m".repeat(200),
+				scope.groupId,
 			);
 			expect(await plan(context, [team(teamId)])).toEqual(tooLarge);
-		}));
+		}),
+	);
 
+	it("refuses when the devices removed from the group don't fit in one value", () =>
+		adopted(async (context) => {
+			const { db, scope } = context;
+			await db.query(
+				`INSERT INTO coordinator_device_removals
+				 (removal_id, group_id, device_id, public_key, fingerprint, key_id, removed_at)
+				 ${manyRows(10_000)}
+				 SELECT ? || i, ?, ? || i, 'key', 'fingerprint', NULL, 'then' FROM n`,
+				`${scope.groupId}-removed-`,
+				scope.groupId,
+				`${scope.groupId}-${"r".repeat(200)}`,
+			);
+			expect(await plan(context, [])).toEqual(tooLarge);
+		}));
+}
+
+function registerChangeLimit(adopted: Run) {
 	it("refuses too many membership changes", () =>
 		adopted(async (context) => {
 			const { db, scope } = context;
@@ -648,6 +692,7 @@ export function registerSpaceAudiencePlanTests(
 		registerLimits(adopted);
 		registerSizeLimits(adopted);
 		registerValueLimits(adopted);
+		registerChangeLimit(adopted);
 	});
 	describe("guards", () => registerGuards(adopted));
 }
