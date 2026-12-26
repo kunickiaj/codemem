@@ -30,6 +30,9 @@ import { confirmedOwnDevice } from "./own-device-grants.js";
 import { SCHEMA_MIGRATIONS } from "./schema-migrations.js";
 import { MemoryStore } from "./store.js";
 
+// The device questions are asked only while the check is on.
+vi.mock("./memory-author-switch.js", () => ({ MEMORY_AUTHOR_CHECK_ENABLED: true }));
+
 /**
  * Changes to make between the phases of a repair: just before the handle that writes is opened,
  * and just after the repair commits.

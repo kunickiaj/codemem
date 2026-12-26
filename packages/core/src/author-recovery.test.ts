@@ -1,5 +1,5 @@
 /* A person's answer about a device leaves a request to read that device's memories again. */
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { requestAuthorRecovery } from "./author-recovery.js";
 import { answerDeviceQuestion, listDeviceQuestions } from "./device-questions.js";
 import { authorKeyState, pinnedKey, recordFirstAuthorKey } from "./memory-author-keys.js";
@@ -13,6 +13,9 @@ import {
 } from "./memory-author-test-fixtures.js";
 import { confirmedOwnDevice } from "./own-device-grants.js";
 import type { MemoryStore } from "./store.js";
+
+// The device questions are asked only while the check is on.
+vi.mock("./memory-author-switch.js", () => ({ MEMORY_AUTHOR_CHECK_ENABLED: true }));
 
 const NEW_KEY = "ssh-ed25519 another-fixture-key";
 let fixture: AuthorFixture;

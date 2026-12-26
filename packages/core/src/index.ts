@@ -1012,6 +1012,7 @@ export {
 	repairAuthorTriggers,
 } from "./memory-author-repair.js";
 export { authorTriggerWarning, missingMemoryAuthorTriggers } from "./memory-author-schema.js";
+export { MEMORY_AUTHOR_CHECK_ENABLED } from "./memory-author-switch.js";
 export {
 	listMemoryCopies,
 	type MemoryCopyState,

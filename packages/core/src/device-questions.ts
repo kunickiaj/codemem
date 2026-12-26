@@ -8,6 +8,7 @@ import {
 	earlierAuthorKeys,
 	pinnedKey,
 } from "./memory-author-keys.js";
+import { MEMORY_AUTHOR_CHECK_ENABLED } from "./memory-author-switch.js";
 import { confirmOwnDevice, unconfirmedOwnDevice } from "./own-device-grants.js";
 import { tableExists } from "./schema-lookups.js";
 
@@ -92,6 +93,8 @@ export function listDeviceQuestions(db: Database, localActorId: string): DeviceQ
 }
 
 function readQuestions(db: Database, localActorId: string): DeviceQuestion[] {
+	// Without the check an answer would do nothing, so there is nothing to ask or to answer.
+	if (!MEMORY_AUTHOR_CHECK_ENABLED) return [];
 	// A store that an older version wrote has no answers yet, and `status` reads it without upgrading.
 	if (!tableExists(db, "own_device_grants") || !tableExists(db, "sync_peers")) return [];
 	const peers = db

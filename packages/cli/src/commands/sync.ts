@@ -19,6 +19,7 @@ import {
 	isIncomplete,
 	listPerPeerScopeSyncState,
 	loadRuntimeSigningPublicKey,
+	MEMORY_AUTHOR_CHECK_ENABLED,
 	MemoryStore,
 	mdnsEnabled,
 	missingMemoryAuthorTriggers,
@@ -1011,7 +1012,8 @@ peersRemoveCmd.action((peerRef: string, opts: { db?: string; dbPath?: string; js
 	removeSyncPeer(peerRef, opts),
 );
 peersCommand.addCommand(peersRemoveCmd);
-for (const command of buildDeviceQuestionCommands()) peersCommand.addCommand(command);
+if (MEMORY_AUTHOR_CHECK_ENABLED)
+	for (const command of buildDeviceQuestionCommands()) peersCommand.addCommand(command);
 syncCommand.addCommand(peersCommand);
 syncCommand.addCommand(relayKeysCommand);
 syncCommand.addCommand(approveRelayKeyCommand);

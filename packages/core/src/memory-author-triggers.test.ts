@@ -9,6 +9,9 @@ import { confirmedOwnDevice, unconfirmedOwnDevice } from "./own-device-grants.js
 import { applySchemaMigrations, SCHEMA_MIGRATIONS } from "./schema-migrations.js";
 import { MemoryStore } from "./store.js";
 
+// The device questions are asked only while the check is on.
+vi.mock("./memory-author-switch.js", () => ({ MEMORY_AUTHOR_CHECK_ENABLED: true }));
+
 const GRANT = [
 	"own_device_grants_end_new_pairing",
 	"own_device_grants_end_new_assignment",
