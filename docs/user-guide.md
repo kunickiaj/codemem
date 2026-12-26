@@ -1434,6 +1434,14 @@ status before you start again.
 - `codemem service status` and `codemem status` show the same local operational report.
 - `codemem sync peers` shows peer health, including per-scope received and pending work.
 
+### Pruning sync history
+
+Codemem keeps the history of changes that other devices read when they sync. Scheduled pruning is off by default. Setting `sync_retention_enabled` turns it on, with a default age limit of 30 days and a size limit of 512 MB per Space.
+
+`codemem maintenance database prune-history` applies the same default limits once. **Pruning can remove deletions that devices which haven't synced recently still need.** Such a device can keep showing a memory you deleted or moved. Sync all your devices and check them before you prune.
+
+Add `--dry-run` to see the plan without deleting anything. It counts the deletions, access cleanups and moves to another Space written by this device that are past the age limit. The size limit can remove newer ones too, and the plan doesn't count those.
+
 ### Manual pairing
 
 Use manual pairing for same-person devices, existing integrations, or compatibility—not normal teammate sharing.

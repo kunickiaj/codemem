@@ -2611,6 +2611,28 @@ export function bulkPruneReplicationOpsByAgeCutoff(
 	};
 }
 
+/** Counts entries before `cutoff`. A device that hasn't read one yet can keep a memory it names. */
+function countOwnRemovalsBefore(
+	db: Database,
+	cutoff: string,
+): ReplicationOpsAgePrunePlan["own_removals"] {
+	const rows = db
+		.prepare<[string, string, string, string], { op_type: string; total: number }>(
+			`SELECT op_type, COUNT(*) AS total FROM replication_ops
+			 WHERE created_at < ? AND device_id IN (SELECT device_id FROM sync_device)
+			 AND (op_type IN ('delete', ?) OR (op_type = ?
+			  AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.side') END = ?))
+			 GROUP BY op_type`,
+		)
+		.all(cutoff, ACCESS_CLEANUP_OP_TYPE, REASSIGN_SCOPE_OP_TYPE, "old");
+	const totals = new Map(rows.map((row) => [row.op_type, row.total]));
+	return {
+		deletions: totals.get("delete") ?? 0,
+		access_cleanups: totals.get(ACCESS_CLEANUP_OP_TYPE) ?? 0,
+		moves: totals.get(REASSIGN_SCOPE_OP_TYPE) ?? 0,
+	};
+}
+
 export function planReplicationOpsAgePrune(
 	db: Database,
 	maxAgeDays: number,
@@ -2648,6 +2670,7 @@ export function planReplicationOpsAgePrune(
 			? computeCursor(String(boundary.created_at), String(boundary.op_id))
 			: null,
 		estimated_batches: candidateOps > 0 ? Math.ceil(candidateOps / Math.max(1, batchOps)) : 0,
+		own_removals: countOwnRemovalsBefore(db, cutoff),
 	};
 }
 
