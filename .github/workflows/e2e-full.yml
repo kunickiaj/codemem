@@ -118,3 +118,76 @@ jobs:
           name: full-e2e-${{ matrix.artifact }}-artifacts
           path: .tmp/e2e-artifacts
           if-no-files-found: ignore
+
+  # Pull requests run the fixed sequences when sync code or the harness changed. Other runs add
+  # generated sequences. The check is not required.
+  device-model:
+    name: Device Model Test (not required)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # PR scoping diffs against the base commit.
+          fetch-depth: 0
+
+      - name: Check whether sync can have changed
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -z "$BASE" ] || git diff --name-only "$BASE" HEAD | grep -vE '\.test\.ts$' | grep -qE '^(\.github/workflows/e2e-full\.yml$|packages/viewer-server/src/device-harness/|packages/core/src/(sync|snapshot|replication|project-(move|scope|space)|memory-(cop|creation|placement|scope|tombstone)|scope|peer|direct-noise|held-pull|local-copy|retired-device))'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install pnpm
+        if: steps.scope.outputs.run == 'true'
+        uses: pnpm/action-setup@v5
+
+      - name: Set up Node
+        if: steps.scope.outputs.run == 'true'
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+
+      # tear runs its test files in bun. The devices run in Node.
+      - name: Install bun
+        if: steps.scope.outputs.run == 'true'
+        run: npm install --global bun@1.3.14
+
+      - name: Install dependencies
+        if: steps.scope.outputs.run == 'true'
+        run: pnpm install --frozen-lockfile
+
+      - name: Run the fixed sequences
+        if: steps.scope.outputs.run == 'true'
+        shell: bash
+        env:
+          HARNESS_TRACE: "1"
+        run: |
+          mkdir -p .tmp/device-model
+          pnpm --filter @codemem/server test:model:sequences --host-stderr 2>&1 | tee .tmp/device-model/sequences.log
+
+      # The run ID is a new seed for each run, and the same one when a failed run is repeated.
+      - name: Run generated sequences
+        if: github.event_name != 'pull_request' && !cancelled()
+        shell: bash
+        env:
+          HARNESS_TRACE: "1"
+        run: |
+          mkdir -p .tmp/device-model
+          echo "seed: $GITHUB_RUN_ID" | tee .tmp/device-model/generated.log
+          pnpm --filter @codemem/server test:model:generated --runs 25 --seed "$GITHUB_RUN_ID" --no-shrink --host-stderr 2>&1 | tee -a .tmp/device-model/generated.log
+
+      - name: Upload the logs with the seed and replay token
+        if: always() && steps.scope.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: device-model-logs
+          path: .tmp/device-model
+          include-hidden-files: true
+          if-no-files-found: ignore
