@@ -1,4 +1,12 @@
-import { dedupeOrderedIds, type MemoryItemResponse, projectMatchesFilter } from "@codemem/core";
+import {
+	dedupeOrderedIds,
+	inOneSnapshot,
+	type MemoryFilters,
+	type MemoryItemResponse,
+	type MemoryStore,
+	projectMatchesFilter,
+	shownProjects,
+} from "@codemem/core";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { withMcpRetrieval } from "../mcp-retrieval-ledger.js";
@@ -26,6 +34,8 @@ const expandInputSchema = {
 	include_observations: z.boolean().default(false).describe("Include full observation details"),
 	...filterSchema,
 };
+
+type ExpandArguments = z.infer<z.ZodObject<typeof expandInputSchema>>;
 
 export function registerTimelineTools(server: McpServer, context: ToolRegistrationContext): void {
 	const { defaultProject, store } = context;
@@ -93,140 +103,96 @@ export function registerTimelineTools(server: McpServer, context: ToolRegistrati
 					sourceSessionId: extra?.sessionId,
 					invocationIdentity: extra?.mcpReq.signal,
 				},
-				(filters) => {
-					const resolvedProject = filters?.project ?? null;
-					const { ordered: orderedIds, invalid: invalidIds } = dedupeOrderedIds(args.ids);
-					const errors: Array<Record<string, unknown>> = [];
-
-					if (invalidIds.length > 0) {
-						errors.push({
-							code: "INVALID_ARGUMENT",
-							field: "ids",
-							message: "some ids are not valid integers",
-							ids: invalidIds,
-						});
-					}
-
-					const missingNotFound: number[] = [];
-					const missingProjectMismatch: number[] = [];
-					const missingFilterMismatch: number[] = [];
-					const anchors: MemoryItemResponse[] = [];
-					const timelineItems: MemoryItemResponse[] = [];
-					const timelineSeen = new Set<number>();
-					const sessionProjects = new Map<number, string | null>();
-
-					for (const memoryId of orderedIds) {
-						const item = store.get(memoryId);
-						if (!item?.active) {
-							missingNotFound.push(memoryId);
-							continue;
-						}
-
-						const sessionId = item.session_id;
-						if (resolvedProject && sessionId > 0) {
-							if (!sessionProjects.has(sessionId)) {
-								const row = store.db
-									.prepare("SELECT project FROM sessions WHERE id = ? LIMIT 1")
-									.get(sessionId) as { project: string | null } | undefined;
-								sessionProjects.set(
-									sessionId,
-									typeof row?.project === "string" ? row.project : null,
-								);
-							}
-							if (!projectMatchesFilter(resolvedProject, sessionProjects.get(sessionId) ?? null)) {
-								missingProjectMismatch.push(memoryId);
-								continue;
-							}
-						} else if (resolvedProject && sessionId <= 0) {
-							missingProjectMismatch.push(memoryId);
-							continue;
-						}
-
-						const expanded = store.timeline(
-							null,
-							memoryId,
-							args.depth_before,
-							args.depth_after,
-							filters,
-						);
-						const anchor = expanded.find((expandedItem) => expandedItem.id === memoryId);
-						if (!anchor) {
-							missingFilterMismatch.push(memoryId);
-							continue;
-						}
-
-						anchors.push(anchor);
-						for (const expandedItem of expanded) {
-							const expandedId = expandedItem.id;
-							if (expandedId <= 0 || timelineSeen.has(expandedId)) continue;
-							timelineSeen.add(expandedId);
-							timelineItems.push(expandedItem);
-						}
-					}
-
-					if (missingNotFound.length > 0) {
-						errors.push({
-							code: "NOT_FOUND",
-							field: "ids",
-							message: "some requested ids were not found",
-							ids: missingNotFound,
-						});
-					}
-					if (missingProjectMismatch.length > 0) {
-						errors.push({
-							code: "PROJECT_MISMATCH",
-							field: "project",
-							message: "some requested ids are outside the requested project scope",
-							ids: missingProjectMismatch,
-						});
-					}
-					if (missingFilterMismatch.length > 0) {
-						errors.push({
-							code: "FILTER_MISMATCH",
-							field: "filters",
-							message: "some requested ids are outside the requested filters",
-							ids: missingFilterMismatch,
-						});
-					}
-
-					let observations: MemoryItemResponse[] = [];
-					if (args.include_observations) {
-						const observationSeen = new Set<number>();
-						const observationIds: number[] = [];
-						for (const item of [...anchors, ...timelineItems]) {
-							if (item.id > 0 && !observationSeen.has(item.id)) {
-								observationSeen.add(item.id);
-								observationIds.push(item.id);
-							}
-						}
-						observations = getManyForMcp(store, observationIds, filters);
-					}
-
-					const value = {
-						anchors,
-						timeline: timelineItems,
-						observations,
-						missing_ids: orderedIds.filter(
-							(memoryId: number) =>
-								missingNotFound.includes(memoryId) ||
-								missingProjectMismatch.includes(memoryId) ||
-								missingFilterMismatch.includes(memoryId),
-						),
-						errors,
-						metadata: {
-							project: resolvedProject,
-							requested_ids_count: orderedIds.length,
-							returned_anchor_count: anchors.length,
-							timeline_count: timelineItems.length,
-							include_observations: args.include_observations,
-						},
-					};
-					const memoryIds = [
-						...new Set([...anchors, ...timelineItems, ...observations].map((item) => item.id)),
-					];
-					return { value, memoryIds, filters };
-				},
+				// One snapshot, so that access that ends now hides a memory's Project and text alike.
+				(filters) => inOneSnapshot(store.db, () => expandMemories(store, args, filters)),
 			);
 		},
 	);
+}
+
+/** Why an ID isn't expanded, in the order in which the answer lists the reasons. */
+const EXPAND_ERRORS = {
+	INVALID_ARGUMENT: { field: "ids", message: "some ids are not valid integers" },
+	NOT_FOUND: { field: "ids", message: "some requested ids were not found" },
+	PROJECT_MISMATCH: {
+		field: "project",
+		message: "some requested ids are outside the requested project scope",
+	},
+	FILTER_MISMATCH: {
+		field: "filters",
+		message: "some requested ids are outside the requested filters",
+	},
+} as const;
+
+type ExpandErrorCode = keyof typeof EXPAND_ERRORS;
+
+function expandErrors(ids: Record<ExpandErrorCode, unknown[]>) {
+	return (Object.keys(EXPAND_ERRORS) as ExpandErrorCode[])
+		.filter((code) => ids[code].length > 0)
+		.map((code) => ({ code, ...EXPAND_ERRORS[code], ids: ids[code] }));
+}
+
+/** Each memory with an ID once, in the order given. */
+function uniqueMemories(items: readonly MemoryItemResponse[]): MemoryItemResponse[] {
+	const byId = new Map<number, MemoryItemResponse>();
+	for (const item of items) if (item.id > 0 && !byId.has(item.id)) byId.set(item.id, item);
+	return [...byId.values()];
+}
+
+function expandMemories(
+	store: MemoryStore,
+	args: ExpandArguments,
+	filters: MemoryFilters | undefined,
+) {
+	const project = filters?.project ?? null;
+	const { ordered: requestedIds, invalid } = dedupeOrderedIds(args.ids);
+	const projects = project
+		? shownProjects(store.db, () => store.ownershipFilterContext(), requestedIds)
+		: null;
+	const anchors: MemoryItemResponse[] = [];
+	const around: MemoryItemResponse[] = [];
+
+	const expand = (id: number): ExpandErrorCode | null => {
+		if (!store.get(id)?.active) return "NOT_FOUND";
+		if (projects && !projectMatchesFilter(project, projects.get(id))) return "PROJECT_MISMATCH";
+		const expanded = store.timeline(null, id, args.depth_before, args.depth_after, filters);
+		const anchor = expanded.find((item) => item.id === id);
+		if (!anchor) return "FILTER_MISMATCH";
+		anchors.push(anchor);
+		around.push(...expanded);
+		return null;
+	};
+	const failed = new Map(requestedIds.map((id) => [id, expand(id)]));
+	const failedWith = (code: ExpandErrorCode) =>
+		requestedIds.filter((id) => failed.get(id) === code);
+
+	const timeline = uniqueMemories(around);
+	const observations = args.include_observations
+		? getManyForMcp(
+				store,
+				uniqueMemories([...anchors, ...timeline]).map(({ id }) => id),
+				filters,
+			)
+		: [];
+	const value = {
+		anchors,
+		timeline,
+		observations,
+		missing_ids: requestedIds.filter((id) => failed.get(id)),
+		errors: expandErrors({
+			INVALID_ARGUMENT: invalid,
+			NOT_FOUND: failedWith("NOT_FOUND"),
+			PROJECT_MISMATCH: failedWith("PROJECT_MISMATCH"),
+			FILTER_MISMATCH: failedWith("FILTER_MISMATCH"),
+		}),
+		metadata: {
+			project,
+			requested_ids_count: requestedIds.length,
+			returned_anchor_count: anchors.length,
+			timeline_count: timeline.length,
+			include_observations: args.include_observations,
+		},
+	};
+	const memoryIds = [...new Set([...anchors, ...timeline, ...observations].map(({ id }) => id))];
+	return { value, memoryIds, filters };
 }

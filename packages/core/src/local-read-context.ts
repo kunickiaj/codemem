@@ -1,0 +1,40 @@
+import type { Database } from "./db.js";
+import { buildFilterClausesWithContext, type CheckedReadContext } from "./filters.js";
+import { resolveOwnershipFilterContext } from "./memory-reads.js";
+import { loadRuntimeSigningPublicKey } from "./sync-identity.js";
+
+/** The device that this store belongs to, as far as the store or the environment says. */
+export function resolveLocalDeviceId(db: Database): string {
+	const fromEnvironment = process.env.CODEMEM_DEVICE_ID?.trim();
+	if (fromEnvironment) return fromEnvironment;
+	try {
+		const stored = db.prepare("SELECT device_id FROM sync_device LIMIT 1").pluck().get();
+		return (typeof stored === "string" && stored.trim()) || "local";
+	} catch {
+		return "local";
+	}
+}
+
+/** The check on Spaces for a command that opened the database itself, without a store. */
+export function localReadContext(db: Database, keysDir?: string): CheckedReadContext {
+	const deviceId = resolveLocalDeviceId(db);
+	const runtimeKeysDir = keysDir ?? (process.env.CODEMEM_KEYS_DIR?.trim() || undefined);
+	return resolveOwnershipFilterContext(
+		// Which Spaces are readable depends on the device alone, so no Identity is named.
+		{ db, deviceId, actorId: "local-command", sameActorPeerIds: () => [] },
+		{
+			loadExpectedPublicKey: () =>
+				loadRuntimeSigningPublicKey(db, { deviceId, keysDir: runtimeKeysDir }) ?? undefined,
+		},
+	);
+}
+
+/** SQL that is 1 when the reader may read the `memory_items` row under this alias, otherwise 0. */
+export function readableMemorySql(
+	context: CheckedReadContext,
+	alias = "memory_items",
+): { sql: string; params: unknown[] } {
+	const { clauses, params } = buildFilterClausesWithContext(null, context);
+	const check = clauses.join(" AND ").replaceAll("memory_items.", `${alias}.`);
+	return { sql: `COALESCE((${check}), 0)`, params };
+}

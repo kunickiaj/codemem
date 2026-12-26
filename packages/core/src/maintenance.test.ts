@@ -554,7 +554,7 @@ describe("maintenance", { timeout: 15_000 }, () => {
 
 		const report = getMemoryArtifactReport(dbPath, { project: "codemem" });
 
-		expect(report.totals).toEqual({ memories: 5, active: 5, sessions: 1 });
+		expect(report.totals).toEqual({ memories: 5, active: 5, sessions: 1, unreadable: 0 });
 		expect(report.counts_by_artifact).toEqual({
 			session_summary: 1,
 			derived_fact: 2,
@@ -606,7 +606,7 @@ describe("maintenance", { timeout: 15_000 }, () => {
 		seedMemoryArtifactReportDb(dbPath);
 
 		const allProjects = getMemoryArtifactReport(dbPath, { allProjects: true });
-		expect(allProjects.totals).toEqual({ memories: 6, active: 6, sessions: 2 });
+		expect(allProjects.totals).toEqual({ memories: 6, active: 6, sessions: 2, unreadable: 0 });
 		expect(allProjects.counts_by_artifact).toEqual({
 			session_summary: 1,
 			derived_fact: 3,
@@ -619,7 +619,7 @@ describe("maintenance", { timeout: 15_000 }, () => {
 			project: "codemem",
 			includeInactive: true,
 		});
-		expect(includeInactive.totals).toEqual({ memories: 6, active: 5, sessions: 1 });
+		expect(includeInactive.totals).toEqual({ memories: 6, active: 5, sessions: 1, unreadable: 0 });
 		expect(includeInactive.counts_by_artifact.telemetry).toBe(2);
 		expect(includeInactive.high_confidence_telemetry.total).toBe(2);
 	});

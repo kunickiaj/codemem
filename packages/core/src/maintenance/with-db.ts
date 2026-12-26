@@ -42,6 +42,15 @@ export function withReadOnlyDb<T>(
 	}
 }
 
+/** The same opener, with everything that the callback reads taken from one snapshot. */
+export function readingOneSnapshot(open: typeof withReadOnlyDb): typeof withReadOnlyDb {
+	return (dbPath, fn) =>
+		open(dbPath, (db, resolvedPath) => db.transaction(() => fn(db, resolvedPath))());
+}
+
+/** Like `withReadOnlyDb`, with everything that the callback reads taken from one snapshot. */
+export const withReadOnlySnapshot = readingOneSnapshot(withReadOnlyDb);
+
 /** Open for a maintenance mutation, applying pending schema steps before the callback. */
 export function withWritableDb<T>(
 	dbPath: string | undefined,

@@ -124,6 +124,7 @@ it.each(["first", "second"])("hides the worse of two duplicates when it was save
 		checked: 1,
 		deactivated: 1,
 		skipped: 0,
+		unreadable: 0,
 		pairs: [{ kept_id: better, deactivated_id: worse, title }],
 	});
 
@@ -143,6 +144,7 @@ it("hides and counts a duplicate once when it is worse than two others", () => {
 		checked: 3,
 		deactivated: 2,
 		skipped: 0,
+		unreadable: 0,
 		pairs: [
 			{ kept_id: middle, deactivated_id: worst, title },
 			{ kept_id: best, deactivated_id: middle, title },
@@ -255,7 +257,7 @@ it.each(Object.entries(cleanups))(
 		const pairs = [{ kept_id: betterId, deactivated_id: id, title }];
 		expect(result).toEqual(
 			name === "duplicate"
-				? { checked: 2, deactivated: 1, skipped: 1, pairs }
+				? { checked: 2, deactivated: 1, skipped: 1, unreadable: 0, pairs }
 				: { checked: 4, deactivated: 1 },
 		);
 		expect(row(forgotten.id)).toMatchObject({ active: 0, rev: 2 });
@@ -284,7 +286,7 @@ it.each(stalePairs)(
 	({ changed, apply }) => {
 		const { id, title, betterId } = saveUnwanted("Release notes");
 		const pairs = [{ kept_id: betterId, deactivated_id: id, title }];
-		const planned = { checked: 1, deactivated: 1, skipped: 0, pairs };
+		const planned = { checked: 1, deactivated: 1, skipped: 0, unreadable: 0, pairs };
 		expect(dedupNearDuplicateMemories(store.db, { dryRun: true })).toEqual(planned);
 		let afterChange: unknown;
 
@@ -299,7 +301,7 @@ it.each(stalePairs)(
 		expect(afterChange).toBeDefined();
 		expect(stored()).toEqual(afterChange);
 		expect(row(changed === "better" ? id : betterId)).toMatchObject({ active: 1, rev: 1 });
-		expect(result).toEqual({ checked: 1, deactivated: 0, skipped: 1, pairs: [] });
+		expect(result).toEqual({ checked: 1, deactivated: 0, skipped: 1, unreadable: 0, pairs: [] });
 	},
 );
 
@@ -351,6 +353,7 @@ it.each(chains)(
 			checked,
 			deactivated: hidden.length,
 			skipped: 2 - hidden.length,
+			unreadable: 0,
 			pairs: preview.pairs.filter(({ deactivated_id }) => hiddenIds.includes(deactivated_id)),
 		});
 		if (forgotten === "none") return;
@@ -394,7 +397,7 @@ it("hides nothing for a better import that is marked deleted", () => {
 	importWithOldDeletion(0.99);
 	const readable = save("decision", "Maintenance", 0.2);
 	const before = stored();
-	const nothing = { checked: 1, deactivated: 0, skipped: 0, pairs: [] };
+	const nothing = { checked: 1, deactivated: 0, skipped: 0, unreadable: 0, pairs: [] };
 
 	expect(dedupNearDuplicateMemories(store.db, { dryRun: true })).toEqual(nothing);
 	expect(dedupNearDuplicateMemories(store.db)).toEqual(nothing);
@@ -407,7 +410,7 @@ it("hides nothing for a better memory with a blank deletion time", () => {
 	const { id, betterId } = saveUnwanted("Release notes");
 	setColumn("deleted_at", "")(betterId);
 
-	const nothing = { checked: 1, deactivated: 0, skipped: 0, pairs: [] };
+	const nothing = { checked: 1, deactivated: 0, skipped: 0, unreadable: 0, pairs: [] };
 
 	expect(dedupNearDuplicateMemories(store.db, { dryRun: true })).toEqual(nothing);
 	expect(dedupNearDuplicateMemories(store.db)).toEqual(nothing);
@@ -468,7 +471,7 @@ it("chooses no other better memory when the marked one changes while the cleanup
 		},
 	);
 
-	expect(result).toMatchObject({ deactivated: 0, skipped: 0, pairs: [] });
+	expect(result).toMatchObject({ deactivated: 0, skipped: 0, unreadable: 0, pairs: [] });
 	expect(deliverable()).toEqual([middle, worst].sort((a, b) => a - b));
 	// With nothing to hide, cleanup never takes the write lock, so the change never ran.
 	expect(afterChange).toBeUndefined();
@@ -484,7 +487,7 @@ it.each(["2026-01-01T00:00:00.000Z", ""])(
 			() => setColumn("deleted_at", deletedAt)(betterId),
 		);
 
-		expect(result).toEqual({ checked: 1, deactivated: 0, skipped: 1, pairs: [] });
+		expect(result).toEqual({ checked: 1, deactivated: 0, skipped: 1, unreadable: 0, pairs: [] });
 		expect(deliverable()).toEqual([id]);
 	},
 );
@@ -501,7 +504,7 @@ it.each(Object.entries(chainOrders))(
 
 		// The middle one is still hidden for the best one, and is no reason to hide the worst.
 		const pairs = [{ kept_id: best, deactivated_id: middle, title: "Release notes" }];
-		expect(result).toEqual({ checked, deactivated: 1, skipped: 1, pairs });
+		expect(result).toEqual({ checked, deactivated: 1, skipped: 1, unreadable: 0, pairs });
 		expect(deliverable()).toEqual([best, worst]);
 	},
 );
@@ -514,6 +517,6 @@ it("counts a pair with a better memory marked deleted toward the limit", () => {
 
 	const result = dedupNearDuplicateMemories(store.db, { limit: 1 });
 
-	expect(result).toEqual({ checked: 1, deactivated: 0, skipped: 0, pairs: [] });
+	expect(result).toEqual({ checked: 1, deactivated: 0, skipped: 0, unreadable: 0, pairs: [] });
 	expect(deliverable()).toEqual([older.id, older.betterId, newer.id]);
 });

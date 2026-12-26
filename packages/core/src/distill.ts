@@ -1,5 +1,6 @@
 import { chunkText, embedTexts, hashText } from "./embeddings.js";
 import { projectBasename } from "./project.js";
+import { shownProjects } from "./session-reads.js";
 import type { MemoryStore } from "./store.js";
 import type { MemoryFilters, MemoryItemResponse } from "./types.js";
 import { resolveSemanticSearchModels } from "./vectors.js";
@@ -183,7 +184,6 @@ export const DEFAULT_CONTEXT_FACT_KINDS = ["discovery", "decision"] as const;
 
 const DEFAULT_BATCH_SIZE = 500;
 const VECTOR_LOOKUP_BATCH_SIZE = 500;
-const SESSION_LOOKUP_BATCH_SIZE = 500;
 const DEFAULT_MAX_RECURRENCE_COUNT = 8;
 const DEFAULT_MAX_SESSION_COUNT = 4;
 const DEFAULT_MAX_TIME_SPREAD_DAYS = 21;
@@ -454,31 +454,6 @@ export function projectContextFactFeatures(items: MemoryItemResponse[]): Context
 	});
 }
 
-function loadSessionProjects(store: MemoryStore, sessionIds: number[]): Map<number, string | null> {
-	const result = new Map<number, string | null>();
-	if (sessionIds.length === 0) return result;
-
-	try {
-		for (let start = 0; start < sessionIds.length; start += SESSION_LOOKUP_BATCH_SIZE) {
-			const batch = sessionIds.slice(start, start + SESSION_LOOKUP_BATCH_SIZE);
-			const placeholders = batch.map(() => "?").join(", ");
-			const rows = store.db
-				.prepare(`SELECT id, project FROM sessions WHERE id IN (${placeholders})`)
-				.all(...batch) as Array<Record<string, unknown>>;
-			for (const row of rows) {
-				const id = Number(row.id);
-				if (!Number.isFinite(id)) continue;
-				result.set(id, clean(typeof row.project === "string" ? row.project : null));
-			}
-		}
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		if (!/no such table:\s*sessions/i.test(message)) throw error;
-	}
-
-	return result;
-}
-
 export function loadDistillVectorFeatures(
 	store: MemoryStore,
 	items: MemoryItemResponse[],
@@ -489,20 +464,13 @@ export function loadDistillVectorFeatures(
 	// Project attribution is canonical on sessions.project. A Feed move in an earlier
 	// version updated only that column and left memory_items.project stale. Resolve the
 	// session project so candidate routing never points at a stale target.
-	const sessionIdByMemory = new Map<number, number | null>(
-		items.map((item) => [item.id, item.session_id]),
+	const projects = shownProjects(
+		store.db,
+		() => store.ownershipFilterContext(),
+		items.map((item) => item.id),
 	);
-	const projectBySession = loadSessionProjects(store, [
-		...new Set(
-			items
-				.map((item) => item.session_id)
-				.filter((sessionId): sessionId is number => typeof sessionId === "number"),
-		),
-	]);
 	const baseFeatures = projectedFeatures.map((feature) => {
-		const sessionId = sessionIdByMemory.get(feature.memory_id);
-		const sessionProject =
-			typeof sessionId === "number" ? projectBySession.get(sessionId) : undefined;
+		const sessionProject = clean(projects.get(feature.memory_id));
 		// Prefer the canonical session project, but keep the denormalized
 		// memory-row project when the session has none (e.g. replicated rows whose
 		// project was backfilled only on memory_items.project).

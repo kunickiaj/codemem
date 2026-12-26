@@ -57,6 +57,17 @@ export interface MemoryRoleReportOptions {
 	probes?: string[];
 }
 
+export interface MemoryReportTotals {
+	memories: number;
+	active: number;
+	sessions: number;
+	/**
+	 * How many of these memories this device may not read. The totals count them. The rest of the
+	 * report leaves them out.
+	 */
+	unreadable: number;
+}
+
 export interface MemoryArtifactReportOptions {
 	project?: string | null;
 	allProjects?: boolean;
@@ -64,7 +75,7 @@ export interface MemoryArtifactReportOptions {
 }
 
 export interface MemoryArtifactReport {
-	totals: { memories: number; active: number; sessions: number };
+	totals: MemoryReportTotals;
 	counts_by_artifact: MemoryArtifactClassCount;
 	counts_by_action: Record<"store" | "store_demoted" | "suppress", number>;
 	counts_by_reason: Record<string, number>;
@@ -155,11 +166,7 @@ export interface MemoryRoleProbeResult {
 }
 
 export interface MemoryRoleReport {
-	totals: {
-		memories: number;
-		active: number;
-		sessions: number;
-	};
+	totals: MemoryReportTotals;
 	counts_by_kind: Record<string, number>;
 	counts_by_role: Record<MemoryRole, number>;
 	counts_by_mapping: Record<"mapped" | "unmapped", number>;

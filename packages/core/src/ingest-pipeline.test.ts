@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { connect } from "./db.js";
 import {
 	budgetToolEvents,
+	eventToToolEvent,
 	extractToolEvents,
 	isInternalMemoryTool,
 	normalizeToolName,
@@ -100,12 +101,26 @@ describe("ingest-events", () => {
 		it("detects codemem memory tools", () => {
 			expect(isInternalMemoryTool("codemem_memory_search")).toBe(true);
 			expect(isInternalMemoryTool("codemem_memory_pack")).toBe(true);
+			expect(isInternalMemoryTool("mcp__codemem__memory_pack")).toBe(true);
+			expect(isInternalMemoryTool("memory_session_search")).toBe(true);
+			expect(isInternalMemoryTool("codemem.memory_get")).toBe(true);
+			expect(isInternalMemoryTool("mcp:codemem_memory_get")).toBe(true);
 		});
 
 		it("does not flag non-memory tools", () => {
 			expect(isInternalMemoryTool("bash")).toBe(false);
 			expect(isInternalMemoryTool("read")).toBe(false);
+			expect(isInternalMemoryTool("memory_profile")).toBe(false);
+			expect(isInternalMemoryTool("other.memory_get")).toBe(false);
 		});
+	});
+
+	it("leaves out codemem's own results, but not those of another server's tool of that name", () => {
+		const extracted = (tool: string) =>
+			eventToToolEvent({ type: "tool.execute.after", tool, result: "text" }, 1000)?.toolName;
+		expect(extracted("memory_get")).toBeUndefined();
+		expect(extracted("codemem.memory_get")).toBeUndefined();
+		expect(extracted("other.memory_get")).toBe("memory_get");
 	});
 
 	describe("extractToolEvents", () => {

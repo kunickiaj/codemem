@@ -377,6 +377,14 @@ function resolveMemoryRoleReportInput(opts: MemoryRoleOptions) {
 	};
 }
 
+/** Says that the totals count memories that the rest of the report leaves out. */
+function renderUnreadable(count: number): void {
+	if (count === 0) return;
+	p.log.info(
+		`These totals include ${count} ${count === 1 ? "memory" : "memories"} from Spaces that this device can't read. The rest of the report leaves ${count === 1 ? "it" : "them"} out.`,
+	);
+}
+
 function renderMemoryRoleSummary(result: MemoryRoleReport): void {
 	p.intro("codemem diagnostics memory roles");
 	p.log.info(
@@ -386,6 +394,7 @@ function renderMemoryRoleSummary(result: MemoryRoleReport): void {
 			`Sessions: ${result.totals.sessions}`,
 		].join("\n"),
 	);
+	renderUnreadable(result.totals.unreadable);
 	p.log.info("Counts by role:");
 	for (const [role, count] of Object.entries(result.counts_by_role)) {
 		p.log.message(`  ${role.padEnd(10)} ${String(count)}`);
@@ -640,6 +649,7 @@ function renderMemoryArtifactReport(result: ReturnType<typeof getMemoryArtifactR
 			`Sessions: ${result.totals.sessions}`,
 		].join("\n"),
 	);
+	renderUnreadable(result.totals.unreadable);
 	p.log.info("Counts by artifact:");
 	for (const [artifact, count] of Object.entries(result.counts_by_artifact)) {
 		p.log.message(`  ${artifact.padEnd(16)} ${String(count)}`);

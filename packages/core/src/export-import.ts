@@ -13,10 +13,11 @@ import {
 } from "./db.js";
 import {
 	buildFilterClausesWithContext,
+	type CheckedReadContext,
 	memoryProjectClause,
-	type OwnershipFilterContext,
 	unreadableMemoriesSql,
 } from "./filters.js";
+import { localReadContext, resolveLocalDeviceId } from "./local-read-context.js";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
 import { writeMemoryRevision } from "./memory-revision-writes.js";
 import { expandUserPath } from "./observer-config.js";
@@ -30,14 +31,13 @@ import {
 	isCanonicalSessionKey,
 	remappedSessionKey,
 } from "./session-export-identity.js";
-import { loadRuntimeSigningPublicKey } from "./sync-identity.js";
 import { queueVectorBackfill } from "./vector-backfill-queue.js";
 
 type JsonObject = Record<string, unknown>;
 type MemoryInsert = typeof schema.memoryItems.$inferInsert;
 
 interface ScopeFilter {
-	context: OwnershipFilterContext;
+	context: CheckedReadContext;
 	clauses: string[];
 	params: unknown[];
 }
@@ -113,30 +113,8 @@ function cleanString(value: unknown): string | null {
 	return trimmed ? trimmed : null;
 }
 
-function resolveLocalDeviceId(db: Database): string {
-	const envDeviceId = cleanString(process.env.CODEMEM_DEVICE_ID);
-	if (envDeviceId) return envDeviceId;
-	try {
-		const row = db.prepare("SELECT device_id FROM sync_device LIMIT 1").get() as
-			| { device_id: string | null }
-			| undefined;
-		return cleanString(row?.device_id) ?? "local";
-	} catch {
-		return "local";
-	}
-}
-
 function buildScopeFilter(db: Database, keysDir?: string): ScopeFilter {
-	const deviceId = resolveLocalDeviceId(db);
-	const runtimeKeysDir = keysDir ?? (process.env.CODEMEM_KEYS_DIR?.trim() || undefined);
-	const context: OwnershipFilterContext = {
-		actorId: "export",
-		deviceId,
-		enforceScopeVisibility: true,
-		scopeVisibilityDb: db,
-		loadExpectedPublicKey: () =>
-			loadRuntimeSigningPublicKey(db, { deviceId, keysDir: runtimeKeysDir }) ?? undefined,
-	};
+	const context = localReadContext(db, keysDir);
 	const { clauses, params } = buildFilterClausesWithContext(null, context);
 	return { context, clauses, params };
 }
