@@ -31,6 +31,17 @@ const WRITE = new RegExp(
 	"gi",
 );
 
+/** An UPDATE up to its own WHERE clause, past any WHERE inside parentheses. */
+function assignments(rest: string) {
+	let depth = 0;
+	for (const { 0: token, index } of rest.matchAll(/[()]|\bWHERE\b/gi)) {
+		if (token === "(") depth += 1;
+		else if (token === ")") depth -= 1;
+		else if (depth === 0) return rest.slice(0, index);
+	}
+	return rest;
+}
+
 /**
  * The statements that can leave an enrollment enabled: every insert, because `enabled`
  * defaults to 1, and every update that names the column before its WHERE clause.
@@ -39,7 +50,7 @@ function enablingVerbs(text: string) {
 	return [...text.matchAll(WRITE)]
 		.filter(
 			([, verb = "", rest = ""]) =>
-				!/^UPDATE/i.test(verb) || /\benabled\b/i.test(rest.split(/\bWHERE\b/i)[0] ?? ""),
+				!/^UPDATE/i.test(verb) || /\benabled\b/i.test(assignments(rest)),
 		)
 		.map(([, verb = ""]) => verb.replace(/\s+/g, " "))
 		.sort();
@@ -59,6 +70,7 @@ it.each([
 	'UPDATE "main"."enrolled_devices" SET "enabled" = 1',
 	"UPDATE \\`enrolled_devices\\` SET \\`enabled\\` = 1",
 	"UPDATE main.enrolled_devices SET (key_id, enabled) = (?, 1)",
+	"UPDATE enrolled_devices SET key_id = (SELECT k FROM t WHERE t.id = 1), enabled = 1 WHERE 1",
 	"INSERT OR REPLACE INTO [enrolled_devices] VALUES (?)",
 	"CREATE TRIGGER t AFTER INSERT ON groups BEGIN UPDATE enrolled_devices SET enabled = 1; END",
 ])("recognizes %s", (sql) => {

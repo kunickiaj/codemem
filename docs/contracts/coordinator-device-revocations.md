@@ -154,9 +154,14 @@ read is refused too. HTTP answers are `403`.
 - A removal deletes the enrollment, disabled or not, and the removal record then
   decides how the device can return. A rejoin leaves out a group where another
   device ID with the same key is disabled, with the reason `device_disabled`. The
-  rejoin lifts that group's removal with the others, because a removal that is
-  active in any group refuses the key everywhere. The device then needs a new
-  invitation to that group, after an admin turns the key on there.
+  rejoin lifts that group's removal with the others, as it does for every group
+  that it leaves out, because a removal that is active in any group refuses the
+  key everywhere. No removal then names the device in that group, so a later
+  rejoin does not bring it back there.
+- The admin action refuses a device whose ID or key has an ownership binding, with
+  `device_ownership_requires_verified_identity`. Such a device returns by being
+  removed and signing in again, as described under "Lifting a removal by owner
+  sign-in".
 - An owner enrollment inserts only new devices and refuses any enrolled device ID
   or key.
 

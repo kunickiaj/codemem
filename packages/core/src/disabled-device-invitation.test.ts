@@ -6,7 +6,10 @@ import { revocationInput } from "./coordinator-device-revocation-test-harness.js
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { UNRELATED_PUBLIC_KEY } from "./coordinator-enrollment-revocation-test-harness.js";
 import { projectGuardedD1, projectInvite } from "./coordinator-project-revocation-test-harness.js";
-import { recipientInvite } from "./coordinator-recipient-revocation-test-harness.js";
+import {
+	recipientGuardedD1,
+	recipientInvite,
+} from "./coordinator-recipient-revocation-test-harness.js";
 import type { CoordinatorStore } from "./coordinator-store-contract.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
@@ -167,6 +170,43 @@ describe.each(["SQLite", "D1"] as const)(
 			}));
 	},
 );
+
+// D1 reads the reason after the insert, so an admin can act in between.
+it("D1 names the disabled device when an admin turns it on before the answer", async () => {
+	const local = setupStore("D1");
+	try {
+		await local.store.createGroup(GROUP);
+		await local.store.enrollDevice(GROUP, ENROLLED);
+		const invite = await local.store.createInvite({
+			groupId: GROUP,
+			policy: "approval_required",
+			expiresAt: "2099-01-01T00:00:00Z",
+		});
+		await local.store.setDeviceEnabled(GROUP, DEVICE, false);
+		const enable = local.db.prepare("UPDATE enrolled_devices SET enabled = 1");
+		const racing = recipientGuardedD1(
+			sqliteD1(local.db),
+			async () => {},
+			(query) => {
+				if (query.includes("INSERT INTO coordinator_join_requests")) enable.run();
+			},
+		);
+
+		const requesting = racing.createJoinRequest({
+			...ENROLLED,
+			groupId: GROUP,
+			inviteId: invite.invite_id,
+			token: invite.token,
+		});
+
+		await expect(requesting).rejects.toThrow("device_disabled");
+		expect(await local.store.getEnrollment(GROUP, DEVICE)).toMatchObject({ enabled: 1 });
+		expect(await local.store.listJoinRequests(GROUP)).toEqual([]);
+	} finally {
+		await local.store.close();
+		if (local.db.open) local.db.close();
+	}
+});
 
 // D1 commits the acceptance before the last check. SQLite does both in one transaction.
 describe("D1 acceptance of a device that is turned off right after it", () => {

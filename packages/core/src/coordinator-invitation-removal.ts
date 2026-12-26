@@ -123,6 +123,8 @@ export function joinRequestCreationGuard(
 	const fence = invitationRemovalFence(ready, subject);
 	const disabled = disabledEnrollment({ ...subject, storeKeyId: ready });
 	const { deviceId, keyId } = subject;
+	// The insert has two conditions, and a stale invitation stays stale. A fresh one was refused
+	// for a disabled device, even if an admin has turned it on since.
 	const stale = fence
 		? ` WHEN NOT (${fence.ordered.sql}) THEN COALESCE((${fence.denial.sql}), 'invite_invalid')`
 		: "";
@@ -131,12 +133,11 @@ export function joinRequestCreationGuard(
 		values: [...disabled.values, ...(fence?.ordered.values ?? [])],
 		denial: {
 			sql: `SELECT CASE WHEN ${DEVICE_REVOCATION_SUBJECT_EXISTS_SQL} THEN 'device_revoked'${stale}
- WHEN ${disabled.sql} THEN 'device_disabled' ELSE 'invite_invalid' END AS denial`,
+ ELSE 'device_disabled' END AS denial`,
 			values: [
 				deviceId,
 				keyId,
 				...(fence ? [...fence.ordered.values, ...fence.denial.values] : []),
-				...disabled.values,
 			],
 		},
 	};
