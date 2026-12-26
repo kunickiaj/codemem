@@ -2,6 +2,7 @@ import type { Database } from "better-sqlite3";
 import { compiledRead } from "./compiled-read.js";
 import { getEffectiveCachedScopeAuthorization } from "./scope-membership-cache-read.js";
 import { LEGACY_SHARED_REVIEW_SCOPE_ID, LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
+import { readSpaceReadDenials } from "./space-read-denials.js";
 
 export interface ScopeVisibilityOptions {
 	/** Public key of the runtime's actual signing key, not an enrolled DB row. */
@@ -24,6 +25,7 @@ function resolveVisibilityPublicKey(
  * Resolve readable scopes once per request. Coordinator membership SQL lists
  * candidates only; retained proof must match the supplied actual signing key.
  * Unknown scopes deny, while local/manual/invite scopes retain existing rules.
+ * A Space whose coordinator refuses this device is left out (`space-read-denials.ts`).
  * NULL scopes remain the filter's dedicated local-default branch.
  */
 export function resolveVisibleScopeIds(
@@ -52,21 +54,32 @@ export function resolveVisibleScopeIds(
 			   AND sm.membership_epoch >= rs.membership_epoch`,
 	).all(deviceId) as Array<{ scope_id: string | null; authority_type: string }>;
 	const expectedPublicKey = resolveVisibilityPublicKey(memberScopes, options);
+	const mayRead = coordinatorSpaceCheck(db, deviceId, expectedPublicKey);
 	for (const row of memberScopes) {
 		if (row.scope_id == null) continue;
 		if (["local", "manual", "invite"].includes(row.authority_type)) {
 			visible.add(row.scope_id);
 			continue;
 		}
-		if (row.authority_type !== "coordinator") continue;
-		if (!expectedPublicKey?.trim()) continue;
-		const authorization = getEffectiveCachedScopeAuthorization(db, {
-			deviceId,
-			scopeId: row.scope_id,
-			expectedPublicKey,
-		});
-		if (!authorization.authorized) continue;
-		visible.add(row.scope_id);
+		if (row.authority_type === "coordinator" && mayRead(row.scope_id)) visible.add(row.scope_id);
 	}
 	return [...visible];
+}
+
+/** Whether this device has proven access to a coordinator's Space that the coordinator didn't end. */
+function coordinatorSpaceCheck(
+	db: Database,
+	deviceId: string,
+	expectedPublicKey: string | null | undefined,
+): (scopeId: string) => boolean {
+	if (!expectedPublicKey?.trim()) return () => false;
+	const denials = readSpaceReadDenials(db, deviceId);
+	return (scopeId) => {
+		const authorization = getEffectiveCachedScopeAuthorization(db, {
+			deviceId,
+			scopeId,
+			expectedPublicKey,
+		});
+		return authorization.authorized && denials.reasonFor(authorization) === null;
+	};
 }

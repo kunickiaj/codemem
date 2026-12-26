@@ -15,6 +15,7 @@ import {
 	ensureDeviceIdentity,
 	expandUserPath,
 	getCodememConfigPath,
+	hiddenMemoryReport,
 	listPerPeerScopeSyncState,
 	loadRuntimeSigningPublicKey,
 	MemoryStore,
@@ -52,6 +53,7 @@ import {
 import { buildCoordinatorCommand } from "./coordinator.js";
 import { pairedDeliveryLossLines } from "./coordinator-join-preview.js";
 import { buildSyncBootstrapCommand } from "./sync-bootstrap.js";
+import { printHiddenMemories } from "./sync-doctor-hidden.js";
 import { directSyncPeerIssues } from "./sync-doctor-transport.js";
 import { buildSyncDuplicatesCommand } from "./sync-duplicates.js";
 import {
@@ -466,6 +468,15 @@ function printAwaitingPairings(awaiting: Array<{ peer_device_id: string; name: s
 	}
 }
 
+/** The daemon's last error with its time, unless it has worked since. */
+function currentDaemonError(
+	state: typeof schema.syncDaemonState.$inferSelect | undefined,
+): string | null {
+	if (!state?.last_error) return null;
+	if (state.last_ok_at && state.last_ok_at >= (state.last_error_at ?? "")) return null;
+	return `${state.last_error} (at ${state.last_error_at ?? "unknown"})`;
+}
+
 const doctorCmd = new Command("doctor")
 	.configureHelp(helpStyle)
 	.description("Check sync configuration and connectivity");
@@ -521,12 +532,8 @@ doctorCmd.action(
 					issues.push(identityError);
 				}
 			}
-			if (
-				daemonState?.last_error &&
-				(!daemonState.last_ok_at || daemonState.last_ok_at < (daemonState.last_error_at ?? ""))
-			) {
-				issues.push("daemon error");
-			}
+			const daemonError = currentDaemonError(daemonState);
+			if (daemonError) issues.push("daemon error");
 			if (peers.length === 0) issues.push("no peers");
 			const transportIssues = directSyncPeerIssues(store.db);
 			issues.push(...transportIssues);
@@ -536,6 +543,7 @@ doctorCmd.action(
 				config: readCoordinatorSyncConfig(config),
 				keysDir: process.env.CODEMEM_KEYS_DIR?.trim() || undefined,
 			});
+			const hiddenMemories = hiddenMemoryReport(store);
 
 			const peerDetails = await checkDoctorPeers(peers, issues);
 
@@ -556,6 +564,8 @@ doctorCmd.action(
 						peers: peerDetails,
 						coordinator_transport: coordinator.transport,
 						pairings_awaiting_acceptance: awaiting.map((peer) => peer.peer_device_id),
+						hidden_memories: hiddenMemories.hidden,
+						unclear_memories: hiddenMemories.unclear,
 						issues: [...new Set(issues)],
 						ok: issues.length === 0,
 					}),
@@ -576,14 +586,7 @@ doctorCmd.action(
 				if (identityError) console.log(`- Identity error: ${identityError}`);
 			}
 
-			if (
-				daemonState?.last_error &&
-				(!daemonState.last_ok_at || daemonState.last_ok_at < (daemonState.last_error_at ?? ""))
-			) {
-				console.log(
-					`- Daemon error: ${daemonState.last_error} (at ${daemonState.last_error_at ?? "unknown"})`,
-				);
-			}
+			if (daemonError) console.log(`- Daemon error: ${daemonError}`);
 
 			if (peers.length === 0) {
 				console.log("- Peers: none (pair a device first)");
@@ -597,6 +600,7 @@ doctorCmd.action(
 			}
 
 			printAwaitingPairings(awaiting);
+			printHiddenMemories(hiddenMemories);
 			printDoctorVerdict({ transportIssues, coordinator, issues });
 		} catch (error) {
 			const code = error instanceof DeviceIdentityError ? error.code : "doctor_failed";

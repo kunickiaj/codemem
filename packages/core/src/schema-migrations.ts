@@ -1248,6 +1248,26 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 		// a coordinator until a person accepts it again.
 		up: (db) => addPairAcceptanceSchema(db),
 	},
+	{
+		id: 42,
+		name: "space_read_denials",
+		up(db) {
+			// Spaces whose coordinator refuses this device (space-read-denials.ts). Earlier releases
+			// ignore the table and show what they show today. An empty Space means the whole group.
+			db.exec(`
+				CREATE TABLE IF NOT EXISTS space_read_denials (
+					coordinator_id TEXT NOT NULL,
+					group_id TEXT NOT NULL,
+					device_id TEXT NOT NULL,
+					key_id TEXT NOT NULL,
+					scope_id TEXT NOT NULL,
+					reason TEXT NOT NULL,
+					denied_at TEXT NOT NULL,
+					PRIMARY KEY (coordinator_id, group_id, device_id, key_id, scope_id)
+				) STRICT, WITHOUT ROWID;
+			`);
+		},
+	},
 ];
 
 /** The metadata keys under which releases before step 35 noted a move made on this device. */

@@ -111,9 +111,9 @@ describe("a saved pairing", () => {
 		store.db.exec(`DROP TRIGGER sync_peers_pair_acceptance_cleared;
 			ALTER TABLE sync_peers DROP COLUMN pair_accepted_fingerprint;
 			ALTER TABLE sync_peers DROP COLUMN pair_accepted_instance_id;
-			DELETE FROM schema_migrations WHERE id = 41;`);
+			DELETE FROM schema_migrations WHERE id >= 41;`);
 
-		expect(applySchemaMigrations(store.db)).toEqual([41]);
+		expect(applySchemaMigrations(store.db)).toEqual([41, 42]);
 
 		expect(eligibility()).toEqual({ eligible: false, reason: "peer_not_accepted" });
 	});

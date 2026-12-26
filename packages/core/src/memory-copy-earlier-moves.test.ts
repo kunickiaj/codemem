@@ -163,7 +163,7 @@ const rejoinProject: Step = () => {
 
 function upgrade({ db }: Pick<MemoryStore, "db">): void {
 	db.exec(`${rewindCopyWrites} DELETE FROM schema_migrations WHERE id >= 35`);
-	expect(applySchemaMigrations(db, stepsForOpenStore)).toEqual([35, 36, 37, 38, 39, 40, 41]);
+	expect(applySchemaMigrations(db, stepsForOpenStore)).toEqual([35, 36, 37, 38, 39, 40, 41, 42]);
 }
 
 /** The note a Project's move leaves on a copy, as whoever saves a memory can also write it. */

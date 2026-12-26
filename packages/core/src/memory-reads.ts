@@ -199,8 +199,26 @@ export function deliverableMemoryIds(
 	memoryIds: readonly number[],
 ): Set<number> {
 	if (memoryIds.length === 0) return new Set();
+	const rows = queries(reader.db).all<{ id: number }>(
+		sql`SELECT memory_items.id FROM memory_items WHERE ${deliverableWhere(reader, memoryIds)}`,
+	);
+	return new Set(rows.map((row) => row.id));
+}
+
+/** The stored rows of {@link deliverableMemoryIds}, every column as it is stored. */
+export function deliverableMemories(
+	reader: FilteredQuerySource,
+	memoryIds: readonly number[],
+): MemoryItem[] {
+	if (memoryIds.length === 0) return [];
+	return queries(reader.db).all<MemoryItem>(
+		sql`SELECT memory_items.* FROM memory_items WHERE ${deliverableWhere(reader, memoryIds)}`,
+	);
+}
+
+function deliverableWhere(reader: FilteredQuerySource, memoryIds: readonly number[]): SQL {
 	const filterResult = buildFilterClausesWithContext(null, reader.ownershipFilterContext());
-	const whereSql = buildWhereSql(
+	return buildWhereSql(
 		[
 			"memory_items.id IN (SELECT value FROM json_each(?))",
 			"memory_items.active = 1",
@@ -209,10 +227,6 @@ export function deliverableMemoryIds(
 		],
 		[JSON.stringify(memoryIds), ...filterResult.params],
 	);
-	const rows = queries(reader.db).all<{ id: number }>(
-		sql`SELECT memory_items.id FROM memory_items WHERE ${whereSql}`,
-	);
-	return new Set(rows.map((row) => row.id));
 }
 
 /** The session's memories that {@link getMemory} would return, forgotten ones included. */

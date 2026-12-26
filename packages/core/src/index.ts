@@ -762,6 +762,7 @@ export {
 	FORGET_FAILED_MESSAGE,
 	type ForgetRefusal,
 } from "./forget-not-saved.js";
+export { type HiddenMemoryReport, hiddenMemoryReport } from "./hidden-memories.js";
 export type {
 	HookTranscriptExtraction,
 	HookTranscriptOutcome,

@@ -150,6 +150,7 @@ import {
 	hasReadySemanticCatalog,
 } from "./semantic/semantic-worker-executor.js";
 import { summarySessionId } from "./semantic/semantic-worker-ranking.js";
+import { sourceTokens, stillReadable } from "./source-tokens.js";
 import { loadRuntimeSigningPublicKey } from "./sync-identity.js";
 import {
 	recordForgottenMemoryTombstone,
@@ -3693,6 +3694,19 @@ export class MemoryStore {
 	/** Which of these memories may be delivered to the current Identity: visible and not forgotten. */
 	deliverableMemoryIds(memoryIds: readonly number[]): Set<number> {
 		return deliverableMemoryIds(this, memoryIds);
+	}
+
+	/**
+	 * A token for each of these memories that may be delivered now. Ask in the same read
+	 * transaction that picked the text, so the token stands for the version the text came from.
+	 */
+	sourceTokens(memoryIds: readonly number[]): Map<number, string> {
+		return sourceTokens(this, memoryIds);
+	}
+
+	/** Which source tokens still hold: this store made them, and the memory is readable and unchanged. */
+	stillReadable(tokens: readonly string[]): Set<string> {
+		return stillReadable(this, tokens);
 	}
 
 	/** The memories {@link get} would return whose key is stored more than once. */
