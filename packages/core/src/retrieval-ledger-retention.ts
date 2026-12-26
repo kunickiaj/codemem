@@ -5,8 +5,8 @@
  * the rows whose date has passed, in short transactions, so a store with a large backlog
  * sheds it over several runs without holding the write lock for long. The candidates an
  * attempt did not select are removed sooner, after NON_SELECTED_EXPOSURE_RETENTION_DAYS; the
- * attempt and its selected candidates stay. Pinned rows, rows without a date and turns the user
- * rated are never removed.
+ * attempt and its selected candidates stay. Pinned rows, rows without a date, turns the user
+ * rated and records that show why extraction withholds a session are never removed.
  */
 import type { Database } from "better-sqlite3";
 import {
@@ -27,7 +27,6 @@ import {
 	expiredAttemptsClause,
 	purgeExpiredRetrievalAttempts,
 	purgeStaleNonSelectedExposures,
-	RETRIEVAL_LEDGER_CONTRACT_VERSION,
 } from "./retrieval-ledger.js";
 
 /**
@@ -185,6 +184,7 @@ export function retrievalLedgerStats(
 	const expired =
 		"contract_version = ? AND retention_pinned = 0 AND retention_until IS NOT NULL AND retention_until <= ?";
 	const attempts = tableExists(db, "retrieval_attempts");
+	const expiredAttempts = attempts ? expiredAttemptsClause(db, now) : null;
 	const evidence = tableExists(db, "outcome_evidence");
 	const exposures = tableExists(db, "retrieval_exposures");
 	return {
@@ -195,11 +195,10 @@ export function retrievalLedgerStats(
 			: 0,
 		stale_non_selected_retrieval_exposures:
 			exposures && attempts ? countStaleNonSelectedExposures(db, now) : 0,
-		expired_retrieval_attempts: attempts
+		expired_retrieval_attempts: expiredAttempts
 			? count(
-					`SELECT count(*) FROM retrieval_attempts WHERE ${expiredAttemptsClause(db)}`,
-					RETRIEVAL_LEDGER_CONTRACT_VERSION,
-					now,
+					`SELECT count(*) FROM retrieval_attempts WHERE ${expiredAttempts.sql}`,
+					...expiredAttempts.params,
 				)
 			: 0,
 		oldest_retrieval_attempt_started_at: attempts

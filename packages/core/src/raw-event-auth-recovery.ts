@@ -1,3 +1,4 @@
+import { SourcesUnavailableError } from "./held-sources.js";
 import { type IngestOptions, ingest, rawEventObserverStatusFromError } from "./ingest-pipeline.js";
 import { ObserverAuthError } from "./observer-client.js";
 import { buildFlushSessionContext } from "./raw-event-flush.js";
@@ -7,6 +8,7 @@ import {
 } from "./raw-event-recovery-windows.js";
 import { ScopeWriteAuthorityError } from "./scope-write-authority-error.js";
 import type { MemoryStore } from "./store.js";
+import { isSessionWithheld } from "./withheld-sessions.js";
 
 const RECOVERY_VERSION = "raw_events_auth_recovery_v1";
 const MAX_EVENTS = 100;
@@ -238,7 +240,9 @@ function nextRecoveryWindow(
 		if (completed.length > MAX_RANGES_PER_STREAM)
 			throw new Error("observer recovery completed-range limit exceeded");
 		const covered = completed.map(recoveryRange);
+		// Sends nothing, so it comes first. A session with nothing left to recover isn't waiting.
 		const uncovered = acknowledgeCoveredRanges(store, missingRows, covered);
+		if (isSessionWithheld(store, { source: stream.source, streamId: stream.stream_id })) continue;
 		const windows = planRawEventRecoveryWindows(uncovered.map(recoveryRange), covered, MAX_EVENTS);
 		const eligible = eligibleRecoveryWindow(
 			store,
@@ -392,14 +396,20 @@ async function inferRecoveryWindow(
 	);
 }
 
+/** The recovery can run later, so it doesn't count as an attempt. */
+type RecoveryAdmissionError =
+	| ObserverAuthError
+	| ScopeWriteAuthorityError
+	| SourcesUnavailableError;
+
 function releaseRecoveryAdmissionFailure(
 	store: MemoryStore,
 	batchId: number,
 	error: unknown,
-): ObserverAuthError | ScopeWriteAuthorityError | null {
-	if (error instanceof ScopeWriteAuthorityError) {
+): RecoveryAdmissionError | null {
+	if (error instanceof ScopeWriteAuthorityError || error instanceof SourcesUnavailableError) {
 		const released = store.releaseRawEventFlushBatchAfterAuthError(batchId, {
-			code: "scope_authority",
+			code: error instanceof SourcesUnavailableError ? "session_withheld" : "scope_authority",
 			provider: null,
 			model: null,
 			runtime: null,
@@ -434,7 +444,7 @@ function releaseRecoveryFailure(
 	claim: RecoveryClaim,
 	error: unknown,
 	completedInferenceStartedAt: string | null,
-): ObserverAuthError | ScopeWriteAuthorityError | null {
+): RecoveryAdmissionError | null {
 	// Content persistence has already rolled back. Release and debit together so an
 	// attempt-neutral scope race cannot erase the returned invocation's hourly slot.
 	return store.db
@@ -450,7 +460,8 @@ function releaseRecoveryFailure(
 						.prepare("DELETE FROM usage_events WHERE event = ?")
 						.run(`${CALL_CLOCK_PREFIX}${claim.batchId}`);
 			}
-			if (released instanceof ScopeWriteAuthorityError && completedInferenceStartedAt) {
+			const refused = released && !(released instanceof ObserverAuthError);
+			if (refused && completedInferenceStartedAt) {
 				store.db
 					.prepare(`INSERT INTO usage_events(event, created_at)
 					VALUES ('observer_recovery_scope_denial', ?)`)

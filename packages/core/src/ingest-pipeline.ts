@@ -21,6 +21,7 @@ import {
 	buildTieredObserverSelection,
 	decideExtractionReplayTier,
 } from "./extraction-tier-routing.js";
+import { askWhileReadable, SourcesUnavailableError } from "./held-sources.js";
 import {
 	budgetToolEvents,
 	eventToToolEvent,
@@ -95,6 +96,11 @@ import type { CreatedMemory, MemoryStore } from "./store.js";
 import { recordReplicationOp } from "./sync-replication.js";
 import { deriveTags } from "./tags.js";
 import { storeVectors } from "./vectors.js";
+import {
+	type CapturedSession,
+	extractionCheck,
+	withoutUntracedMemories,
+} from "./withheld-sessions.js";
 
 // ---------------------------------------------------------------------------
 // Allowed memory kinds (matches Python)
@@ -517,6 +523,8 @@ interface IngestSessionStage {
 	historicalRecovery: IngestOptions["historicalRecovery"];
 	rawFlushPersistence: IngestOptions["rawFlushPersistence"];
 	completedFlushClaim?: RawEventFlushClaim;
+	/** Whether the chosen events may still be sent, and the answer kept. False until they are chosen. */
+	mayUseEvents: () => boolean;
 }
 
 interface PreparedIngestStage {
@@ -716,6 +724,7 @@ function createIngestSession(
 		storeTyped,
 		historicalRecovery: options.historicalRecovery,
 		rawFlushPersistence: options.rawFlushPersistence,
+		mayUseEvents: () => false,
 	};
 }
 
@@ -912,6 +921,12 @@ function recordTierOutcome(
 	options.observer.recordTierStatus?.(selection.tier, selection.observer.getStatus());
 }
 
+/** The conversation that the events come from, or null for events that don't name one. */
+function capturedSession(context: SessionContext): CapturedSession | null {
+	const streamId = context.streamId ?? context.opencodeSessionId;
+	return streamId ? { source: context.source ?? "opencode", streamId } : null;
+}
+
 async function runObserverInference(
 	store: MemoryStore,
 	stage: IngestSessionStage,
@@ -927,12 +942,14 @@ async function runObserverInference(
 	selection.observer.noteContentSections?.(prompt);
 	const { system, user } = prompt;
 	options.historicalRecovery?.onObserverInferenceStart?.();
-	const output = await observeRawEventOutput(selection.observer, system, user, outputCapability, {
-		store,
-		sessionId: stage.sessionId,
-		project: stage.project,
-		rawFlushPersistence: stage.rawFlushPersistence,
-	}).finally(() => recordTierOutcome(options, selection));
+	const output = await askWhileReadable(stage.mayUseEvents, () =>
+		observeRawEventOutput(selection.observer, system, user, outputCapability, {
+			store,
+			sessionId: stage.sessionId,
+			project: stage.project,
+			rawFlushPersistence: stage.rawFlushPersistence,
+		}).finally(() => recordTierOutcome(options, selection)),
+	);
 	options.historicalRecovery?.onObserverInferenceComplete?.();
 	return {
 		observerStatus: selection.observer.getStatus(),
@@ -1487,6 +1504,7 @@ function persistIngestPlan(
 		if (stage.rawFlushPersistence)
 			requireRawEventFlushClaim(store, stage.rawFlushPersistence.claim);
 		store.assertSessionScopeWritable(stage.sessionId);
+		if (!stage.mayUseEvents()) throw new SourcesUnavailableError();
 		withCaptureBatch(store.db, () => {
 			for (const [index, memory] of plan.memories.entries()) {
 				let supersededIds: number[] = [];
@@ -1579,6 +1597,7 @@ function persistSkippedIngest(
 		.transaction(() => {
 			requireRawEventFlushClaim(store, context.claim);
 			store.assertSessionScopeWritable(stage.sessionId);
+			if (!stage.mayUseEvents()) throw new SourcesUnavailableError();
 			recordObserverUsage(store, stage.sessionId, usageRecord.tokens, usageRecord.metadata);
 			return completeRawEventFlush(store, context);
 		})
@@ -1687,7 +1706,9 @@ async function processIngestSession(
 	stage: IngestSessionStage,
 	options: IngestOptions,
 ): Promise<void> {
-	const prepared = prepareIngestInput(stage);
+	const events = withoutUntracedMemories(store, stage.events);
+	stage.mayUseEvents = extractionCheck(store, capturedSession(stage.sessionContext), events);
+	const prepared = prepareIngestInput({ ...stage, events });
 	if (handleUnprocessableInput(store, stage, prepared, options.observer)) return;
 	store.assertSessionScopeWritable(stage.sessionId);
 	const inference = await runObserverInference(store, stage, prepared, options);

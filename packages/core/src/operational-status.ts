@@ -10,6 +10,11 @@ import {
 } from "./unapplied-changes-status.js";
 import { vectorStoreExists } from "./vector-layout.js";
 import { VECTOR_MODEL_MIGRATION_JOB } from "./vector-migration.js";
+import {
+	localSessionReader,
+	type WithheldSessions,
+	withheldSessionReport,
+} from "./withheld-sessions.js";
 
 export type OperationalMaintenanceState = "idle" | "running" | "failed" | "unknown";
 export type OperationalSemanticState =
@@ -50,6 +55,8 @@ export interface OperationalStatusSnapshot {
 		available: boolean;
 		pending: number;
 		failed_batches: number;
+		/** Sessions that extraction doesn't send until access to a Space returns. */
+		withheld_sessions?: WithheldSessions[];
 	};
 	observer: {
 		available: boolean;
@@ -275,9 +282,11 @@ function collectRawEvents(
 			pending = 0;
 		}
 	}
+	const available = sessionsTablePresent && eventsTablePresent && batchesTablePresent;
 	return {
-		available: sessionsTablePresent && eventsTablePresent && batchesTablePresent,
+		available,
 		pending,
+		withheld_sessions: available ? withheldSessionReport(localSessionReader(db)) : [],
 		failed_batches:
 			aggregateCount(
 				db,

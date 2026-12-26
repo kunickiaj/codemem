@@ -300,10 +300,11 @@ describe("rated turns", () => {
 	it("finds a small batch behind many rated turns without scanning the training tables", () => {
 		for (let index = 0; index < 50; index++) rate(`rated-${index}`, "reader", "missing");
 		insertAttempt(db, "unrated", "2026-10-30T00:00:00.000Z");
+		const expired = expiredAttemptsClause(db, NOW);
 		const plan = db
 			.prepare(`EXPLAIN QUERY PLAN SELECT 1 FROM retrieval_attempts
-				WHERE ${expiredAttemptsClause(db)} ORDER BY retention_until LIMIT 1`)
-			.all(1, NOW) as { detail: string }[];
+				WHERE ${expired.sql} ORDER BY retention_until LIMIT 1`)
+			.all(...expired.params) as { detail: string }[];
 		expect(plan.map((step) => step.detail).join("\n")).not.toMatch(/SCAN (owned|feedback)/);
 
 		expect(purgeExpiredRetrievalAttempts(db, NOW, { limit: 1 })).toBe(1);

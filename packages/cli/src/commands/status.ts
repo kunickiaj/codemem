@@ -12,6 +12,7 @@ import {
 	type UnappliedReport,
 	unappliedLines,
 	VERSION,
+	type WithheldSessions,
 } from "@codemem/core";
 import { Command } from "commander";
 import { helpStyle } from "../help-style.js";
@@ -29,6 +30,7 @@ import {
 	parseViewerPidRecord,
 	type ViewerRuntimeObservation,
 } from "../viewer-runtime.js";
+import { withheldSessionLines } from "./sync-doctor-hidden.js";
 
 export type DatabaseState = "ready" | "missing" | "unavailable" | "unknown";
 export type SyncState = "healthy" | "incomplete" | "degraded" | "disabled" | "error" | "unknown";
@@ -67,7 +69,12 @@ export interface OperationalStatusReport {
 	sync: { state: SyncState; unapplied?: Omit<UnappliedReport, "entries"> };
 	maintenance: { state: MaintenanceState };
 	semantic_index: { state: SemanticIndexState };
-	raw_events: { state: RawEventsState; pending: number };
+	raw_events: {
+		state: RawEventsState;
+		pending: number;
+		/** Sessions that extraction doesn't send until access to a Space returns. */
+		withheld_sessions?: WithheldSessions[];
+	};
 	observer: { state: ObserverState };
 	attention: StatusAttention[];
 }
@@ -379,6 +386,11 @@ function addRuntimeAttention(
 	}
 }
 
+function withheldField({ raw_events }: OperationalStatusSnapshot) {
+	const withheld = raw_events.withheld_sessions ?? [];
+	return withheld.length > 0 ? { withheld_sessions: withheld } : {};
+}
+
 function projectDatabaseSubsystems(
 	snapshot: OperationalStatusSnapshot | null,
 	configuredObserver: boolean,
@@ -464,7 +476,7 @@ function projectDatabaseSubsystems(
 	return {
 		maintenance: { state: snapshot.maintenance.state },
 		semantic_index: { state: snapshot.semantic_index.state },
-		raw_events: { state: rawState, pending },
+		raw_events: { state: rawState, pending, ...withheldField(snapshot) },
 		observer: { state: observerState },
 	};
 }
@@ -562,6 +574,7 @@ export function renderStatusReport(report: OperationalStatusReport): string {
 		`Raw events:     ${report.raw_events.state}${
 			report.raw_events.pending > 0 ? ` (${report.raw_events.pending} pending)` : ""
 		}`,
+		...withheldSessionLines(report.raw_events.withheld_sessions ?? []).map((line) => `  ${line}`),
 		`Observer:       ${report.observer.state}`,
 	];
 	if (report.attention.length > 0) {

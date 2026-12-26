@@ -20,6 +20,7 @@ import {
 	DEFAULT_RAW_EVENT_FLUSH_MAX_EVENTS,
 	flushRawEvents,
 	ingestRawEvents,
+	isSessionWithheld,
 	loadSqliteVec,
 	MemoryStore,
 	ObserverClient,
@@ -265,7 +266,9 @@ function isPiBoundaryComplete(
 	const cursor = store.rawEventFlushState(sessionId, "pi");
 	return (
 		cursor >= throughEventSeq ||
-		store.rawEventsSinceBySeq(sessionId, "pi", cursor, 1, throughEventSeq).length === 0
+		store.rawEventsSinceBySeq(sessionId, "pi", cursor, 1, throughEventSeq).length === 0 ||
+		// The events are stored, and the next run after access returns extracts them.
+		isSessionWithheld(store, { source: "pi", streamId: sessionId })
 	);
 }
 

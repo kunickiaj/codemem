@@ -15,7 +15,6 @@ import {
 	ensureDeviceIdentity,
 	expandUserPath,
 	getCodememConfigPath,
-	hiddenMemoryReport,
 	isIncomplete,
 	listPerPeerScopeSyncState,
 	loadRuntimeSigningPublicKey,
@@ -59,7 +58,7 @@ import { buildCoordinatorCommand } from "./coordinator.js";
 import { pairedDeliveryLossLines } from "./coordinator-join-preview.js";
 import { buildSyncBootstrapCommand } from "./sync-bootstrap.js";
 import { buildDeviceQuestionCommands } from "./sync-device-questions.js";
-import { printHiddenMemories } from "./sync-doctor-hidden.js";
+import { printWithheldText, readWithheldText, withheldTextJson } from "./sync-doctor-hidden.js";
 import { directSyncPeerIssues } from "./sync-doctor-transport.js";
 import { buildSyncDuplicatesCommand, printable } from "./sync-duplicates.js";
 import {
@@ -588,7 +587,7 @@ doctorCmd.action(
 			if (!config.sync_enabled) issues.push("sync is disabled");
 			const coordinator = checkCoordinatorTransport(config, issues);
 			const waiting = readDoctorWaiting(store, config, issues);
-			const hiddenMemories = hiddenMemoryReport(store);
+			const withheldText = readWithheldText(store);
 
 			const peerDetails = await checkDoctorPeers(peers, issues);
 
@@ -610,8 +609,7 @@ doctorCmd.action(
 						coordinator_transport: coordinator.transport,
 						pairings_awaiting_acceptance: waiting.awaiting.map((peer) => peer.peer_device_id),
 						unapplied_changes: { ...waiting.unapplied, entries: undefined },
-						hidden_memories: hiddenMemories.hidden,
-						unclear_memories: hiddenMemories.unclear,
+						...withheldTextJson(withheldText),
 						issues: [...new Set(issues)],
 						ok: issues.length === 0,
 					}),
@@ -646,7 +644,7 @@ doctorCmd.action(
 			}
 
 			printWaiting(waiting);
-			printHiddenMemories(hiddenMemories);
+			printWithheldText(withheldText);
 			printDoctorVerdict({ transportIssues, coordinator, issues });
 		} catch (error) {
 			const code = error instanceof DeviceIdentityError ? error.code : "doctor_failed";

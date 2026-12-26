@@ -63,7 +63,7 @@ describe("collectOperationalStatus", () => {
 				},
 				maintenance: { state: "idle", running: 0, failed: 0 },
 				semantic_index: { state: "failed", vector_table_present: false },
-				raw_events: { available: true, pending: 2, failed_batches: 1 },
+				raw_events: { available: true, pending: 2, failed_batches: 1, withheld_sessions: [] },
 				observer: {
 					available: true,
 					failed_batches: 1,
@@ -225,7 +225,7 @@ describe("operational status compatibility", () => {
 				},
 				maintenance: { state: "unknown", running: 0, failed: 0 },
 				semantic_index: { state: "disabled", vector_table_present: false },
-				raw_events: { available: false, pending: 0, failed_batches: 0 },
+				raw_events: { available: false, pending: 0, failed_batches: 0, withheld_sessions: [] },
 				observer: {
 					available: false,
 					failed_batches: 0,

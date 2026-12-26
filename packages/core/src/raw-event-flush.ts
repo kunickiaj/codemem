@@ -14,6 +14,7 @@ import {
 	partitionDelegatedBriefEvents,
 	promptContextText,
 } from "./capture-context.js";
+import { SourcesUnavailableError } from "./held-sources.js";
 import { extractAdapterEvent, projectAdapterToolEvent } from "./ingest-events.js";
 import {
 	type IngestOptions,
@@ -45,6 +46,7 @@ import { LIVE_RAW_EVENT_EXTRACTOR } from "./raw-event-flush-cursor.js";
 import { isV2Event, oneHostGeneration } from "./raw-event-host-generation.js";
 import { ScopeWriteAuthorityError } from "./scope-write-authority-error.js";
 import type { MemoryStore } from "./store.js";
+import { isSessionWithheld, unlessWithheld } from "./withheld-sessions.js";
 
 /** Default batch size shared by background workers and CLI fallback extraction. */
 export const DEFAULT_RAW_EVENT_FLUSH_MAX_EVENTS = 100;
@@ -225,6 +227,12 @@ function normalizedFlushErrorType(
 	return type;
 }
 
+/** For errors that say nothing about the batch, so they don't count as an attempt. */
+function admissionReleaseCode(exc: unknown): string | null {
+	if (exc instanceof SourcesUnavailableError) return "session_withheld";
+	return exc instanceof ScopeWriteAuthorityError ? "scope_authority" : null;
+}
+
 function recordFlushFailure(
 	store: MemoryStore,
 	ingestOpts: IngestOptions,
@@ -232,9 +240,10 @@ function recordFlushFailure(
 	isLegacyRediagnosis: boolean,
 	exc: unknown,
 ): unknown {
-	if (exc instanceof ScopeWriteAuthorityError) {
+	const releaseCode = admissionReleaseCode(exc);
+	if (releaseCode) {
 		store.releaseRawEventFlushBatchAfterAuthError(batchId, {
-			code: "scope_authority",
+			code: releaseCode,
 			provider: null,
 			model: null,
 			runtime: null,
@@ -274,7 +283,7 @@ function handleFlushFailure(
 	claim: RawEventFlushClaim,
 	isLegacyRediagnosis: boolean,
 	exc: unknown,
-): never {
+): { flushed: number; updatedState: number } {
 	// Throw after the transaction commits so failure and admission-release writes survive.
 	const error = store.db
 		.transaction(() => {
@@ -282,6 +291,8 @@ function handleFlushFailure(
 			return recordFlushFailure(store, ingestOpts, claim.batchId, isLegacyRediagnosis, exc);
 		})
 		.immediate();
+	// Access ended while the request was on its way. The session waits like any other withheld one.
+	if (error instanceof SourcesUnavailableError) return { flushed: 0, updatedState: 0 };
 	throw error;
 }
 
@@ -554,14 +565,13 @@ function finishWithoutIngest(
 	context: { source: string; streamId: string; batchId: number; lastEventSeq: number },
 	eventCount: number,
 ): { flushed: number; updatedState: number } {
-	return store.db
-		.transaction(() => {
-			const claim = claimRawEventFlush(store, context.batchId);
-			if (!claim) return { flushed: 0, updatedState: 0 };
-			completeRawEventFlush(store, { ...context, claim });
-			return { flushed: eventCount, updatedState: 1 };
-		})
-		.immediate();
+	const finished = unlessWithheld(store, context, () => {
+		const claim = claimRawEventFlush(store, context.batchId);
+		if (!claim) return null;
+		completeRawEventFlush(store, { ...context, claim });
+		return { flushed: eventCount, updatedState: 1 };
+	});
+	return finished ?? { flushed: 0, updatedState: 0 };
 }
 
 function rawEventSequenceRange(
@@ -601,10 +611,12 @@ function finalizeExhaustedBatch(
 		return { result: null, isLegacyRediagnosis: true };
 	}
 	const completedNoOp = isTerminalNoOutputBatch(events, batch);
-	const finalized = finalizeFailedRawEventFlush(
-		store,
-		{ claim: batch.snapshot, ...stream },
-		completedNoOp ? "completed" : "gave_up",
+	const finalized = unlessWithheld(store, stream, () =>
+		finalizeFailedRawEventFlush(
+			store,
+			{ claim: batch.snapshot, ...stream },
+			completedNoOp ? "completed" : "gave_up",
+		),
 	);
 	if (!finalized) return { result: { flushed: 0, updatedState: 0 }, isLegacyRediagnosis: false };
 	return {
@@ -615,6 +627,8 @@ function finalizeExhaustedBatch(
 
 function planRawEventFlush(store: MemoryStore, opts: FlushRawEventsOptions & { source: string }) {
 	const { opencodeSessionId: streamId, source, maxEvents, throughEventSeq } = opts;
+	// Its events wait, without a batch, a request or a counted attempt, until access returns.
+	if (isSessionWithheld(store, { source, streamId })) return null;
 	const preferred = readPreferredRawEventFlushRange(store, { source, streamId });
 	if (preferred) {
 		if (throughEventSeq != null && preferred.lastEventSeq > throughEventSeq) return null;
@@ -763,7 +777,7 @@ export async function flushRawEvents(
 			rawFlushPersistence,
 		});
 	} catch (exc) {
-		handleFlushFailure(store, ingestOpts, claim, isLegacyRediagnosis, exc);
+		return handleFlushFailure(store, ingestOpts, claim, isLegacyRediagnosis, exc);
 	}
 
 	// Ingest committed completion and the cursor together with content and usage.
