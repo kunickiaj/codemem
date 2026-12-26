@@ -83,7 +83,7 @@ export async function managedSpace(context: AudienceContext, name: string, ...en
 }
 type Entry = Parameters<typeof storeEntry>[1];
 
-const join = (
+export const join = (
 	{ db, scope }: AudienceContext,
 	{ deviceId }: Pick<Device, "deviceId">,
 	status = "active",

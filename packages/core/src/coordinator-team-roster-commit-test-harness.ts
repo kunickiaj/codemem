@@ -1,0 +1,346 @@
+import { describe, expect, it } from "vitest";
+import {
+	type AudienceContext,
+	type AudienceFixture,
+	bindTeam,
+	choose,
+	identity,
+	setMembership,
+	snapshot,
+	team,
+	turnOff,
+} from "./coordinator-audience-derivation-test-harness.js";
+import type { AuthLinkStatement } from "./coordinator-auth-link.js";
+import { commitSpaceAudience } from "./coordinator-space-audience-commit.js";
+import {
+	AUDIT,
+	commitBackend,
+	expectNothingWritten,
+	refused,
+	reviewed,
+	SIGNERS,
+} from "./coordinator-space-audience-commit-test-harness.js";
+import { audienceBackend, storeEntry } from "./coordinator-space-audience-plan-test-harness.js";
+import type { TeamRosterContents } from "./coordinator-team-roster.js";
+import { commitTeamRoster, type TeamRosterCommit } from "./coordinator-team-roster-commit.js";
+import { planTeamRoster, readTeamRoster } from "./coordinator-team-roster-plan.js";
+import {
+	choice,
+	join,
+	managedSpace,
+	otherSpaces,
+	ROSTER_CHANGES,
+	type RosterContext,
+	roster,
+	rosterRun,
+} from "./coordinator-team-roster-plan-test-harness.js";
+
+type Device = Awaited<ReturnType<AudienceContext["device"]>>;
+
+export interface RosterEditor extends RosterContext {
+	/** Signs the edits, and is in no Space. */
+	readonly admin: Device;
+	readonly backend: ReturnType<typeof commitBackend>;
+	/** Previews the edit and commits what the preview says, unless `change` says otherwise. */
+	edit(
+		contents: TeamRosterContents,
+		change?: Partial<TeamRosterCommit>,
+	): ReturnType<typeof commitTeamRoster>;
+}
+type Run = (test: (editor: RosterEditor) => Promise<void>) => Promise<void>;
+
+/** The commit request for an edit, with the digest of its preview. */
+export async function reviewedRoster(
+	{ db, scope, admin, teamId }: Pick<RosterEditor, "db" | "scope" | "admin" | "teamId">,
+	contents: TeamRosterContents,
+): Promise<TeamRosterCommit> {
+	const target = { groupId: scope.groupId, teamId };
+	const stored = await readTeamRoster(audienceBackend(db), target);
+	const edit = { ...target, contents, revision: stored.kind === "roster" ? stored.revision : 0 };
+	const preview = await planTeamRoster(audienceBackend(db), edit);
+	return {
+		...edit,
+		digest: "plan" in preview ? preview.plan.digest : "f".repeat(64),
+		adminDevicesUpgraded: true,
+		signedBy: { deviceId: admin.deviceId, publicKey: admin.publicKey },
+	};
+}
+
+const members = async ({ db, scope }: AudienceContext) =>
+	(
+		await db.query(
+			`SELECT device_id, status, membership_epoch FROM coordinator_scope_memberships
+			 WHERE scope_id = ? ORDER BY device_id`,
+			scope.scopeId,
+		)
+	).map((row) => Object.values(row as object).join(" "));
+
+function registerWrites(run: Run) {
+	it("replaces the roster, and changes the memberships of every Space that names the Team", () =>
+		run(async (editor) => {
+			const { db, scope, admin, a, b, teamId, edit } = editor;
+			await choose(db, teamId, a.entry, "included");
+			const second = await managedSpace(editor, "second", team(teamId), identity(a.identityId));
+			await join(second, a);
+			const contents = roster([b], {
+				deviceMode: "reviewed_allowlist",
+				deviceChoices: [choice(b), choice(a, "excluded")],
+			});
+
+			const result = await edit(contents);
+
+			const spaces = [
+				{ scopeId: scope.scopeId, gains: [b.deviceId], loses: [a.deviceId] },
+				{ scopeId: second.scope.scopeId, gains: [b.deviceId], unchanged: [a.deviceId] },
+			];
+			expect(result).toMatchObject({ kind: "committed", revision: 2, spaces });
+			if (result.kind !== "committed") return;
+			expect(await members(editor)).toEqual([`${a.deviceId} revoked 3`, `${b.deviceId} active 2`]);
+			expect(await members(second)).toEqual([`${a.deviceId} active 9`, `${b.deviceId} active 7`]);
+			const stored = await readTeamRoster(audienceBackend(db), { ...scope, teamId });
+			expect(stored).toMatchObject({
+				revision: 2,
+				contents: { ...contents, deviceChoices: [choice(a, "excluded"), choice(b)] },
+			});
+			expect(
+				await db.query("SELECT * FROM coordinator_access_commits WHERE subject_id = ?", teamId),
+			).toEqual([
+				{
+					commit_id: result.commitId,
+					group_id: scope.groupId,
+					kind: "team_edit",
+					subject_id: teamId,
+					event: null,
+					revision: 2,
+					plan_digest: result.digest,
+					signed_by_device_id: admin.deviceId,
+					created_at: expect.any(String),
+				},
+			]);
+		}));
+}
+
+function registerRecords(run: Run) {
+	it("writes a receipt and an audit row for each changed membership", () =>
+		run(async (editor) => {
+			const { db, scope, admin, a, b, edit } = editor;
+			expect(await edit(roster([b]))).toMatchObject({ kind: "committed" });
+			const record = {
+				actor_type: "space_audience",
+				actor_id: admin.deviceId,
+				outcome_applied: 1,
+			};
+			expect(await db.query(AUDIT, scope.scopeId)).toMatchObject([
+				{ action: "revoke", device_id: a.deviceId, receipt_status: "revoked", ...record },
+				{ action: "grant", device_id: b.deviceId, receipt_status: "active", ...record },
+			]);
+		}));
+
+	it("gives a Team its first roster, and keeps who did that through later edits", () =>
+		run(async (editor) => {
+			const { db, scope, admin, a, b } = editor;
+			const teamId = `${db.prefix}-new`;
+			await bindTeam(db, scope.groupId, teamId);
+			const commit = async (contents: TeamRosterContents, signer = admin) =>
+				commitTeamRoster(
+					editor.backend,
+					await reviewedRoster({ ...editor, teamId, admin: signer }, contents),
+				);
+			const adopted = () =>
+				db.query(
+					`SELECT revision, adopted_by_device_id AS by, adopted_at AS at
+					 FROM coordinator_teams WHERE team_id = ?`,
+					teamId,
+				);
+			expect(await commit(roster([a]))).toMatchObject({ kind: "committed", revision: 1 });
+			const [first] = (await adopted()) as object[];
+			expect(first).toEqual({ revision: 1, by: admin.deviceId, at: expect.any(String) });
+			expect(await commit(roster([]), b)).toMatchObject({ kind: "committed", revision: 2 });
+			expect(await adopted()).toEqual([{ ...first, revision: 2 }]);
+		}));
+
+	it("leaves the memberships of an archived Space alone", () =>
+		run(async (editor) => {
+			const { a, edit } = editor;
+			const { archived } = await otherSpaces(editor);
+			await join(archived, a);
+			const before = await members(archived);
+			expect(await edit(roster([]))).toMatchObject({ kind: "committed" });
+			expect(await members(archived)).toEqual(before);
+		}));
+
+	it("never brings back a revoked membership", () =>
+		run(async (editor) => {
+			const { a, edit } = editor;
+			expect(await edit(roster([]))).toMatchObject({ kind: "committed" });
+			expect(await edit(roster([a]))).toMatchObject({
+				spaces: [{ gains: [], staysRemoved: [a.deviceId] }],
+			});
+			expect(await members(editor)).toEqual([`${a.deviceId} revoked 3`]);
+		}));
+}
+
+/** Makes `change` land after a commit has read its evidence and before it writes. */
+function racing(editor: RosterEditor, change: () => Promise<unknown>) {
+	const { db, backend } = editor;
+	const batch = async (statements: AuthLinkStatement[]) => {
+		await change();
+		const before = await snapshot(db);
+		return backend.batch(statements).finally(async () => {
+			expect(await snapshot(db)).toEqual(before);
+		});
+	};
+	return { ...backend, batch };
+}
+
+function registerRaces(run: Run) {
+	it.each(ROSTER_CHANGES)(
+		"writes nothing after a change to %s since the preview",
+		(_name, change) =>
+			run(async (editor) => {
+				const { a, b } = editor;
+				const other = await otherSpaces(editor);
+				const request = await reviewedRoster(editor, roster([a, b]));
+				let raced = false;
+				const backend = racing(editor, async () => {
+					raced = true;
+					await change(editor, other);
+				});
+				expect(await commitTeamRoster(backend, request)).toEqual(refused("audience_plan_changed"));
+				expect(raced).toBe(true);
+			}),
+	);
+
+	it.each(["the Team edit", "the audience edit"])(
+		"commits only one of a Team edit and an audience edit of the same Space, %s first",
+		(first) =>
+			run(async (editor) => {
+				const { a, b, teamId, backend } = editor;
+				const edit = await reviewedRoster(editor, roster([a, b]));
+				const audience = await reviewed(editor, [team(teamId), a.entry]);
+				const [winner, loser] = [
+					(on = backend) => commitTeamRoster(on, edit),
+					(on = backend) => commitSpaceAudience(on, audience),
+				].toSorted(() => (first === "the Team edit" ? 0 : -1)) as [
+					(on?: typeof backend) => Promise<unknown>,
+					(on?: typeof backend) => Promise<unknown>,
+				];
+				const changes = racing(editor, async () => {
+					expect(await winner()).toMatchObject({ kind: "committed" });
+				});
+				expect(await loser(changes)).toEqual(refused("audience_plan_changed"));
+			}),
+	);
+}
+
+function registerLaterReviews(run: Run) {
+	it("writes nothing when an audience starts to name the Team", () =>
+		run(async (editor) => {
+			const { a, b, teamId, backend } = editor;
+			const second = await managedSpace(editor, "second");
+			const edit = await reviewedRoster(editor, roster([a, b]));
+			const audience = await reviewed({ ...editor, scope: second.scope }, [team(teamId)]);
+			const changes = racing(editor, async () => {
+				expect(await commitSpaceAudience(backend, audience)).toMatchObject({ kind: "committed" });
+			});
+			expect(await commitTeamRoster(changes, edit)).toEqual(refused("audience_plan_changed"));
+		}));
+
+	it("commits one of two edits that were reviewed together", () =>
+		run(async (editor) => {
+			const { a, b, backend } = editor;
+			const requests = [
+				await reviewedRoster(editor, roster([a, b])),
+				await reviewedRoster(editor, roster([b])),
+			];
+			const results = [];
+			for (const request of requests) results.push(await commitTeamRoster(backend, request));
+			expect(results).toEqual([
+				expect.objectContaining({ kind: "committed" }),
+				refused("roster_revision_conflict"),
+			]);
+		}));
+
+	it("refuses a plan that is no longer the one reviewed", () =>
+		run(async (editor) => {
+			const { db, a, b, backend } = editor;
+			const request = await reviewedRoster(editor, roster([a, b]));
+			await turnOff(db, b);
+			await expectNothingWritten(editor, "audience_plan_changed", () =>
+				commitTeamRoster(backend, request),
+			);
+		}));
+}
+
+function registerRequests(run: Run) {
+	it.each(SIGNERS)("refuses a request signed by a device that %s", (_name, change) =>
+		run(async (editor) => {
+			await change(editor);
+			await expectNothingWritten(editor, "signer_not_current", () => editor.edit(roster([])));
+		}),
+	);
+
+	it("asks for the upgrade confirmation when the edit adds the group's first device", () =>
+		run(async (editor) => {
+			const { a, b, edit } = editor;
+			const unconfirmed = { adminDevicesUpgraded: false };
+			await expectNothingWritten(editor, "upgrade_confirmation_required", () =>
+				edit(roster([a, b]), unconfirmed),
+			);
+			expect(await edit(roster([a, b]))).toMatchObject({ kind: "committed" });
+			// A Team edit counts as the first addition for an audience edit as well.
+			const c = await editor.device("c");
+			const audience = await reviewed(editor, [a.entry, b.entry, c.entry]);
+			expect(
+				await commitSpaceAudience(editor.backend, { ...audience, ...unconfirmed }),
+			).toMatchObject({ kind: "committed", gains: [c.deviceId] });
+		}));
+
+	it("writes nothing anywhere when one Space has incomplete evidence", () =>
+		run(async (editor) => {
+			const { db, a, b, teamId, edit } = editor;
+			const second = await managedSpace(editor, "second", team(teamId));
+			await join(second, a);
+			await setMembership(db, { ...a }, "membership_epoch = 1");
+			await expectNothingWritten(editor, "audience_evidence_incomplete", () =>
+				edit(roster([a, b])),
+			);
+			await storeEntry(second, identity("unknown"));
+			await expectNothingWritten(editor, "audience_evidence_incomplete", () => edit(roster([])));
+		}));
+}
+
+/** Gives each test a Team that a Space names, and an admin device that is in no Space. */
+export function rosterEditorRun(
+	withFixture: (use: (db: AudienceFixture) => Promise<void>) => Promise<void>,
+	firstKey: number,
+): Run {
+	const run = rosterRun(withFixture, firstKey);
+	return (test) =>
+		run(async (context) => {
+			const admin = await context.device("z-admin");
+			const backend = commitBackend(context.db);
+			const editor = { ...context, admin, backend };
+			await test({
+				...editor,
+				edit: async (contents, change) =>
+					commitTeamRoster(backend, { ...(await reviewedRoster(editor, contents)), ...change }),
+			});
+		});
+}
+
+/** The rules that both stores share. */
+export function registerTeamRosterCommitTests(
+	withFixture: (use: (db: AudienceFixture) => Promise<void>) => Promise<void>,
+) {
+	const run = rosterEditorRun(withFixture, 120_000);
+	describe("write", () => {
+		registerWrites(run);
+		registerRecords(run);
+	});
+	describe("races", () => {
+		registerRaces(run);
+		registerLaterReviews(run);
+	});
+	describe("requests", () => registerRequests(run));
+}

@@ -84,7 +84,7 @@ export interface AudiencePlan extends SpaceTarget, Omit<DerivedMembers, "kind"> 
 /** The plan, and what a write needs to check that nothing it was worked out from has changed. */
 export interface PinnedAudiencePlan {
 	readonly plan: AudiencePlan;
-	readonly snapshot: AudienceSnapshot;
+	readonly enrollments: readonly AudienceEnrollment[];
 	/** Removed from the group or blocked, without the devices only this Space denies. */
 	readonly refusedInGroup: readonly string[];
 	readonly guards: readonly AuthLinkStatement[];
@@ -242,7 +242,7 @@ export async function planSpaceAudience(
 	};
 	return {
 		plan: { ...plan, batchMs: space.batchMs, digest: await planDigest(plan) },
-		snapshot: space.found.snapshot,
+		enrollments: space.evidence.enrollments,
 		refusedInGroup: space.evidence.refusedDeviceIds,
 		guards: space.guards,
 	};

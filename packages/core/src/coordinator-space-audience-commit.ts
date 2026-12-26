@@ -1,10 +1,10 @@
+import type { AudienceEnrollment } from "./coordinator-audience-derivation.js";
 import type { AuthLinkBackend, AuthLinkStatement } from "./coordinator-auth-link.js";
 import { requireReadBatch, writeGuarded } from "./coordinator-auth-read-set.js";
 import {
 	type AudienceEdit,
 	type AudiencePlan,
 	type AudienceRefusal,
-	type PinnedAudiencePlan,
 	planSpaceAudience,
 	readSpaceAudience,
 	type SpaceAudience,
@@ -15,7 +15,8 @@ import { membershipStatements } from "./coordinator-space-membership-write.js";
 import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
 import { matchesEnrollmentKeyEvidence } from "./coordinator-team-roster-choice-evidence.js";
 
-export interface AudienceCommit extends AudienceEdit {
+/** What an admin sends with an edit they have previewed. */
+export interface ReviewedEdit {
 	/** The digest of the plan the admin reviewed. */
 	readonly digest: string;
 	/** The admin's word that every admin device runs 0.53 or newer. */
@@ -24,24 +25,27 @@ export interface AudienceCommit extends AudienceEdit {
 	readonly signedBy: { readonly deviceId: string; readonly publicKey: string };
 }
 
-export type AudienceCommitRefusal =
-	| AudienceRefusal
-	| {
-			readonly kind: "refused";
-			readonly reason:
-				| "audience_plan_changed"
-				| "upgrade_confirmation_required"
-				| "signer_not_current";
-	  };
+export interface AudienceCommit extends AudienceEdit, ReviewedEdit {}
+
+export interface CommitRefusal {
+	readonly kind: "refused";
+	readonly reason: "audience_plan_changed" | "upgrade_confirmation_required" | "signer_not_current";
+}
+
+export type AudienceCommitRefusal = AudienceRefusal | CommitRefusal;
 
 export interface CommittedAudience extends Omit<AudiencePlan, "kind"> {
 	readonly kind: "committed";
 	readonly commitId: string;
 }
 
-const refuse = (
-	reason: Exclude<AudienceCommitRefusal["reason"], AudienceRefusal["reason"]>,
-): AudienceCommitRefusal => ({ kind: "refused", reason });
+const refuse = (reason: CommitRefusal["reason"]): CommitRefusal => ({ kind: "refused", reason });
+
+interface PlannedEdit {
+	readonly plan: { readonly digest: string; readonly needsUpgradeConfirmation: boolean };
+	readonly enrollments: readonly AudienceEnrollment[];
+	readonly refusedInGroup: readonly string[];
+}
 
 /**
  * The guards pin the enrollments, so a signer that is current here still is when it is written.
@@ -49,10 +53,10 @@ const refuse = (
  * refused.
  */
 async function signerIsCurrent(
-	{ snapshot, refusedInGroup }: PinnedAudiencePlan,
-	{ deviceId, publicKey }: AudienceCommit["signedBy"],
+	{ enrollments, refusedInGroup }: PlannedEdit,
+	{ deviceId, publicKey }: ReviewedEdit["signedBy"],
 ): Promise<boolean> {
-	const row = snapshot.enrollments.find((candidate) => candidate.deviceId === deviceId);
+	const row = enrollments.find((candidate) => candidate.deviceId === deviceId);
 	return (
 		row?.enabled === 1 &&
 		row.keyRefused === 0 &&
@@ -60,6 +64,18 @@ async function signerIsCurrent(
 		!refusedInGroup.includes(deviceId) &&
 		(await matchesEnrollmentKeyEvidence(row, row.keyFingerprint))
 	);
+}
+
+/** Why the plan, worked out again for the write, may not be written. */
+export async function reviewRefusal(
+	planned: PlannedEdit,
+	{ digest, adminDevicesUpgraded, signedBy }: ReviewedEdit,
+): Promise<CommitRefusal | null> {
+	if (!(await signerIsCurrent(planned, signedBy))) return refuse("signer_not_current");
+	if (planned.plan.digest !== digest) return refuse("audience_plan_changed");
+	if (planned.plan.needsUpgradeConfirmation && adminDevicesUpgraded !== true)
+		return refuse("upgrade_confirmation_required");
+	return null;
 }
 
 interface Write {
@@ -112,10 +128,8 @@ export async function commitSpaceAudience(
 	const planned = await planSpaceAudience(backend, input, options);
 	if ("kind" in planned) return planned;
 	const { plan: reviewed, guards } = planned;
-	if (!(await signerIsCurrent(planned, input.signedBy))) return refuse("signer_not_current");
-	if (reviewed.digest !== input.digest) return refuse("audience_plan_changed");
-	if (reviewed.needsUpgradeConfirmation && input.adminDevicesUpgraded !== true)
-		return refuse("upgrade_confirmation_required");
+	const refusal = await reviewRefusal(planned, input);
+	if (refusal) return refusal;
 
 	const plan = { ...reviewed, revision: reviewed.revision + 1 };
 	const commitId = globalThis.crypto.randomUUID();
