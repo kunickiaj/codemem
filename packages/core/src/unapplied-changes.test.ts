@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
@@ -658,13 +658,14 @@ describe("the planner says a change was left out as unclear", () => {
 
 it("is read only by status output", () => {
 	const packages = join(dirname(fileURLToPath(import.meta.url)), "../..");
-	const sources = readdirSync(packages, { withFileTypes: true }).flatMap((entry) =>
-		entry.isDirectory()
-			? readdirSync(join(packages, entry.name), { recursive: true, encoding: "utf8" })
-					.filter((file) => /^src\/.*\.tsx?$/.test(file) && !/test|fixtures/.test(file))
-					.map((file) => join(packages, entry.name, file))
-			: [],
-	);
+	// Only each package's sources are listed. Walking whole packages reads their node_modules too.
+	const sources = readdirSync(packages).flatMap((name) => {
+		const src = join(packages, name, "src");
+		if (!existsSync(src)) return [];
+		return readdirSync(src, { recursive: true, encoding: "utf8" })
+			.filter((file) => /\.tsx?$/.test(file) && !/test|fixtures/.test(file))
+			.map((file) => join(src, file));
+	});
 	const using = (pattern: RegExp) =>
 		sources
 			.filter((file) => pattern.test(readFileSync(file, "utf8")))
