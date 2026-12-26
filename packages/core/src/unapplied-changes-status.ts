@@ -265,15 +265,15 @@ export function unappliedLines({
 }
 
 function deviceLines(message: string, { spaces }: UnappliedDevice): string[] {
-	return [
-		message,
-		...spaces.map(({ label, open, seen, since }) => {
-			const listed = open || seen;
-			const changes = listed === 1 ? "1 change" : `${listed} changes`;
-			const state = open === 0 ? ", marked as seen" : "";
-			return `  ${label ?? "More than one Space"}: ${changes} since ${since}${state}`;
-		}),
-	];
+	return [message, ...spaces.map(spaceLine)];
+}
+
+/** Changes marked as seen still count, because `since` is the first of all of them. */
+function spaceLine({ label, open, seen, since }: UnappliedSpaceCount): string {
+	const listed = open + seen;
+	const changes = listed === 1 ? "1 change" : `${listed} changes`;
+	const marked = open === 0 ? ", marked as seen" : `, ${seen} marked as seen`;
+	return `  ${label ?? "More than one Space"}: ${changes} since ${since}${seen ? marked : ""}`;
 }
 
 /** Marks one listed change as seen. False when the list has no such change. */

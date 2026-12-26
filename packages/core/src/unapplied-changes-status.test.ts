@@ -354,3 +354,14 @@ it("doesn't name a device by its warning when its changes are all in hidden Spac
 		"More changes were not applied and are not listed. They will not arrive by themselves, and this version cannot fix that yet.",
 	]);
 });
+
+it("keeps counting a change that was marked as seen in its Space's total", () => {
+	const first = record();
+	record();
+
+	dismissUnappliedChange(db, first, visible("team"));
+
+	expect(unappliedLines(everything())[1]).toBe(
+		`  Team notes: 2 changes since ${FIRST}, 1 marked as seen`,
+	);
+});
