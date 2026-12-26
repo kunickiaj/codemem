@@ -2820,7 +2820,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 	}
 
 	async unarchiveGroup(_groupId: string): Promise<boolean> {
-		if (!(await this.getGroup(_groupId))?.archived_at) return false;
+		if (((await this.getGroup(_groupId))?.archived_at ?? null) === null) return false;
 		const [result] = await writeUnlessRestoring(this.db, groupsRestoringGroup(_groupId), [
 			this.db
 				.prepare(

@@ -26,13 +26,14 @@ works as it did before migration `0067`.
   any kind of invitation, by owner sign-in and by a rejoin. A new device without such a
   membership can still enroll. It receives no Space.
 - The membership isn't revoked instead, because a revoked membership can't be granted
-  again. An admin can revoke it directly, and then the change works.
+  again. An admin can revoke it directly. This rule then no longer refuses the change.
 - While a group is frozen, a device that is off and still has a membership can't be
   turned on. An owner who lost a device's key can't enroll that device ID again with a new
-  key. Both work again when the freeze is cancelled.
+  key. Cancelling the freeze ends both refusals. The other enrollment rules still apply.
 - A rejoin answers `device_rejoin_refused` with the reason `retry`, and owner sign-in
-  answers `owner_enrollment_unavailable`. They don't name the group's state. Nothing is
-  enrolled in any group then.
+  answers `owner_enrollment_unavailable`. They don't name the group's state. If something
+  else also refuses a rejoin, the answer can name that reason. Nothing is enrolled in any
+  group then.
 - A frozen group answers `409 group_access_frozen`. An adopted group answers
   `409 scope_membership_managed`.
 - When the tables from migration `0067` don't match their definitions, these
@@ -41,7 +42,8 @@ works as it did before migration `0067`.
   device, turning a Space active or unarchiving a group when it restores no access.
 - The check runs in the same transaction or D1 batch as the write, so a group that
   is frozen after the first read is respected. A new Space whose group changed in
-  between answers `scope_create_conflict` and can be created again.
+  between answers `scope_create_conflict` and can be created again. Rows written to the
+  database by hand skip the check.
 - A Space created in an adopted group belongs to that group's coordinator. It gets a
   `coordinator_managed_scopes` row at revision 1 and no audience entries. The
   request is refused if it names another coordinator or authority type.

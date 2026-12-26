@@ -185,6 +185,18 @@ function registerAllowedChanges(withFixture: WithFixture, prefix: string) {
 		}),
 	);
 
+	it("unarchives a group whose archive time is empty", () =>
+		withFixture(async (f) => {
+			const groupId = `${prefix}-empty-time`;
+			await f.store.createGroup(groupId);
+			await f.store.archiveGroup(groupId, "");
+
+			expect(await f.store.unarchiveGroup(groupId)).toBe(true);
+			expect(await f.store.getGroup(groupId)).toMatchObject({ archived_at: null });
+			expect(await f.store.unarchiveGroup(groupId)).toBe(false);
+			expect(await f.store.unarchiveGroup(`${groupId}-missing`)).toBe(false);
+		}));
+
 	it("doesn't count a membership of another device or in another group", () =>
 		withFixture(async (f) => {
 			const other = await arrangeRestoringChange(
