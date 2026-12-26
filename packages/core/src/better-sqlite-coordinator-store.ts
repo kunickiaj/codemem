@@ -19,6 +19,11 @@ import {
 	listedGroups,
 } from "./coordinator-group-access-gate.js";
 import {
+	type GroupViewRequester,
+	type GroupViewResult,
+	readGroupView,
+} from "./coordinator-group-view.js";
+import {
 	assertLegacyMembershipFence,
 	legacyMembershipFenceStorage,
 	legacyMembershipFenceUnavailable,
@@ -4104,6 +4109,10 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		} catch {
 			return { kind: "rejected", error: "scope_authorization_unavailable" };
 		}
+	}
+
+	async readGroupView(requester: GroupViewRequester): Promise<GroupViewResult> {
+		return readGroupView(this.schemaBackend.readBatch, requester);
 	}
 
 	private captureScopeAuthorizationMembers(

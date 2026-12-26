@@ -1,6 +1,7 @@
 import type { CoordinatorAuthSchemaStore } from "./coordinator-auth-schema.js";
 import type { CoordinatorDeviceRemovalStore } from "./coordinator-device-removal.js";
 import type { CoordinatorDeviceRevocationStore } from "./coordinator-device-revocation.js";
+import type { GroupViewRequester, GroupViewResult } from "./coordinator-group-view.js";
 import type { CoordinatorInviteRevocationStore } from "./coordinator-invite-revocation.js";
 import type { InviteTokenLookupFence } from "./coordinator-invite-token-fence.js";
 import type {
@@ -675,6 +676,8 @@ export interface CoordinatorStore
 	getScopeAuthorization(
 		input: CoordinatorScopeAuthorizationInput,
 	): Promise<CoordinatorScopeAuthorizationResult>;
+	/** The requester's Spaces in the group and their members, from one transaction. */
+	readGroupView(requester: GroupViewRequester): Promise<GroupViewResult>;
 	readCommittedManagedTransferPermission?(
 		request: ManagedTransferPermissionRequest,
 	): Promise<ManagedTransferAuthoritySnapshot | null>;

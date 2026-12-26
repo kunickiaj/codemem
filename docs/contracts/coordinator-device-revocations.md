@@ -963,8 +963,8 @@ No nonce is recorded and no route handler runs.
 
 ### Refusals that name their request
 
-`GET /v1/scopes` and `GET /v1/scopes/:scope_id/members` add four fields to a
-`403` with `device_disabled`, `device_removed` or `device_revoked`:
+`GET /v1/scopes`, `GET /v1/scopes/:scope_id/members` and `GET /v1/group-view` add
+four fields to a `403` with `device_disabled`, `device_removed` or `device_revoked`:
 
 | Field | Value |
 | --- | --- |
@@ -1008,7 +1008,7 @@ The rate limit for refused requests runs before the added signature check of a
 disabled device and before the added read. A request over the limit gets `429` and
 causes neither. That limit counts each method and path separately, so a second limit
 of the same size counts the added checks for each refused device in a group, apart for
-each of the two routes. Over that one, the refusal is sent without the fields. A
+each of the three routes. Over that one, the refusal is sent without the fields. A
 `HEAD` request never causes the added checks. No nonce is stored for a refusal, so the same
 signed request can be answered again while its timestamp is accepted.
 

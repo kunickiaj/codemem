@@ -12,6 +12,7 @@ import type {
 	GrantFixture,
 } from "./coordinator-identity-group-grant-test-harness.js";
 import { D1CoordinatorStore, type D1DatabaseLike } from "./d1-coordinator-store.js";
+import type { InMemoryRequestRateLimiter } from "./request-rate-limit.js";
 import { buildCanonicalRequest, verifySignature } from "./sync-auth.js";
 
 type Test = ReturnType<typeof contractHarness>;
@@ -22,7 +23,9 @@ export const pathFor = (f: GrantFixture, id = scopeId(f)) =>
 	`/v1/scopes/${id}/members?group_id=${f.review.groupId}`;
 const adminHeaders = { "X-Codemem-Coordinator-Admin": "fixture-admin" };
 
-function appFor(f: GrantFixture) {
+const NO_LIMIT: InMemoryRequestRateLimiter = { check: () => ({ allowed: true, retryAfterS: 1 }) };
+
+export function appFor(f: GrantFixture, limiter = NO_LIMIT) {
 	return createCoordinatorApp({
 		storeFactory: () => f.store,
 		runtime: {
@@ -31,7 +34,7 @@ function appFor(f: GrantFixture) {
 		},
 		requestVerifier: async (input) =>
 			verifySignature({ ...input, bodyBytes: Buffer.from(input.bodyBytes) }),
-		requestRateLimit: { limiter: { check: () => ({ allowed: true, retryAfterS: 1 }) } },
+		requestRateLimit: { limiter },
 	});
 }
 export function headers(f: GrantFixture, path: string, nonce = "scope-api-nonce") {
@@ -52,7 +55,7 @@ export function headers(f: GrantFixture, path: string, nonce = "scope-api-nonce"
 		"X-Opencode-Signature": `v2:${sign(null, buildCanonicalRequest("GET", path, timestamp, nonce, Buffer.alloc(0)), key).toString("base64")}`,
 	};
 }
-async function addMember(f: GrantFixture, suffix: string, id = scopeId(f)) {
+export async function addMember(f: GrantFixture, suffix: string, id = scopeId(f)) {
 	const deviceId = memberId(f, suffix);
 	await f.store.enrollDevice(f.review.groupId, {
 		deviceId,
@@ -68,7 +71,7 @@ async function addMember(f: GrantFixture, suffix: string, id = scopeId(f)) {
 		manifestHash: "fixture-manifest",
 	});
 }
-async function addScope(f: GrantFixture, id = scopeId(f)) {
+export async function addScope(f: GrantFixture, id = scopeId(f)) {
 	await f.store.createScope({
 		scopeId: id,
 		groupId: f.review.groupId,
@@ -138,7 +141,7 @@ function registerCatalog(test: Test) {
 		},
 	);
 }
-async function addRevokedAlias(f: GrantFixture) {
+export async function addRevokedAlias(f: GrantFixture) {
 	await addMember(f, "key-alias");
 	await changeEnrollmentKey(
 		f.exec,
