@@ -106,6 +106,14 @@ A preview and a commit return these lists of device IDs:
     hasn't reviewed it.
   - `device_refused`: the device is removed, blocked, or denied for the Space or a Team. Each entry
     that names it is listed.
+- Reading the audience also returns `needs_review`: each device with an active membership that the
+  next edit of the Space ends because a Team hasn't reviewed it, as `device_id` and `team_id`. This
+  happens when a device gets an ownership record, and its person is already on the roster of a Team
+  with `reviewed_allowlist`. An admin can include the device in the Team before the next edit. A
+  device of a person who was removed from the Team is listed too, but can't be included any more.
+- When the stored audience can't be worked out, `needs_review` is `null` and `needs_review_problem`
+  has the `problem` and the `subject_id`. When the Teams' data is too large to read, the problem is
+  `team_unavailable`, and the subject is one of the Space's Teams.
 - The record of each membership that an edit ends keeps the same reasons. They are in `reasons` of
   the receipt's request, in the form that a Team member removal uses. The list is empty when no
   entry names the device any more. The coordinator works the reasons out from what it has stored,
@@ -186,13 +194,23 @@ and an edit of revision 0 gives it one. The roster has three fields:
   and ownership record. A stored choice can be sent again as it is.
 
 A preview and a commit return `scopes`, with `scope_id`, `gains`, `loses`, `lost_access`,
-`unchanged` and `stays_removed` for each Space that names the Team. They also return
+`unchanged`, `stays_removed` and `needs_review` for each Space that names the Team. They also return
 `added_identity_ids`, the people that the edit adds. A preview has the same `warnings` as an
 audience edit's.
 
 - A device that another entry of the audience still admits keeps its membership, unless the new
   roster refuses it. An exclusion, or a change to `reviewed_allowlist` without a choice for the
   device, ends its access in every Space that names the Team, whichever entry gave it.
+- **Two Teams with `reviewed_allowlist` can review a device one after the other.** An edit that
+  includes a device for the first time doesn't end its active membership because another Team of the
+  Space still has to review it. `needs_review` of the Space in `scopes` names the device and each
+  such Team.
+  - The device's person must be on the edited Team's roster, and the Team must have
+    `reviewed_allowlist`. The edit adds no membership this way and keeps no other device.
+  - It doesn't help a device that is removed, blocked or denied, that another Team excludes, or
+    whose person was removed from a Team of the Space. This edit then ends the membership.
+  - Any later edit ends it if a Team still hasn't reviewed the device, unless that edit includes the
+    device in another Team.
 - An exclusion counts for the device ID even after its key or owner has changed. An inclusion
   doesn't: it stops the edit with `team_choice_changed` until the device is reviewed again.
 - One Space with missing or contradictory evidence stops the whole edit. The answer is

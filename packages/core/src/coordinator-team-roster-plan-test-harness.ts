@@ -186,7 +186,10 @@ function registerPlans(run: Run) {
 
 			const { plan: result } = await planned(context, roster([b]));
 
-			const none = { gains: [], loses: [], lostAccess: [], unchanged: [], staysRemoved: [] };
+			const none = {
+				...{ gains: [], loses: [], lostAccess: [], unchanged: [], staysRemoved: [] },
+				needsReview: [],
+			};
 			expect(result).toEqual({
 				kind: "plan",
 				groupId: scope.groupId,

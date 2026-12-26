@@ -1,5 +1,5 @@
 import type { Context } from "hono";
-import type { AccessLoss } from "./coordinator-audience-derivation.js";
+import type { AccessLoss, MissingReview } from "./coordinator-audience-derivation.js";
 import { type CoordinatorSignedRouteDeps, signedCaller } from "./coordinator-signed-route.js";
 import type { CoordinatorEnrollment, CoordinatorStore } from "./coordinator-store-contract.js";
 
@@ -31,6 +31,10 @@ export const lostAccessJson = (losses: readonly AccessLoss[]) =>
 		problem: reason,
 		permanent: true,
 	}));
+
+/** Devices with a membership that a Team of the Space still has to review. */
+export const needsReviewJson = (reviews: readonly MissingReview[]) =>
+	reviews.map(({ deviceId, teamId }) => ({ device_id: deviceId, team_id: teamId }));
 
 const LOST_FOR_GOOD = {
 	code: "access_lost_for_good",

@@ -96,12 +96,26 @@ export interface AccessLoss {
 	readonly reason: RefusalReason;
 }
 
+/** A Team that takes reviewed devices only, and a device of its people that it hasn't reviewed. */
+export interface MissingReview {
+	readonly deviceId: string;
+	readonly teamId: string;
+}
+
+/** The devices that a Team edit includes for the first time. */
+export interface NewReviews {
+	readonly teamId: string;
+	readonly deviceIds: ReadonlySet<string>;
+}
+
 export interface DerivedMembers {
 	readonly kind: "complete";
 	readonly gains: readonly string[];
 	readonly loses: readonly string[];
 	/** By device ID. A device in `loses` that isn't here has no entry left. */
 	readonly lostAccess: readonly AccessLoss[];
+	/** Devices in `unchanged` that only `keptByNewReview` keeps, with each Team still to review them. */
+	readonly needsReview: readonly MissingReview[];
 	readonly unchanged: readonly string[];
 	/** The audience admits these, but their membership was revoked and stays revoked. */
 	readonly staysRemoved: readonly string[];
@@ -255,8 +269,11 @@ async function admitIdentities(
 	return admitted;
 }
 
+const teamIn = ({ teams }: AudienceSnapshot, teamId: string) =>
+	teams.find((candidate) => candidate.teamId === teamId);
+
 function checkTeam(evidence: Evidence, teamId: string): AudienceTeam {
-	const team = evidence.snapshot.teams.find((candidate) => candidate.teamId === teamId);
+	const team = teamIn(evidence.snapshot, teamId);
 	const ids = [team?.memberIdentityIds, team?.removedIdentityIds, team?.deniedDeviceIds];
 	const choices = team?.deviceChoices ?? [];
 	if (
@@ -411,6 +428,43 @@ function decisiveRefusal(refused: ReadonlySet<string>, teams: readonly TeamRefus
 	return reason ? { reason, teamIds: teamsWith(reason) } : null;
 }
 
+/**
+ * The devices that keep a membership although another Team of the Space still has to review them.
+ * An admin can review for one Team at a time, so without this the first review would end the
+ * access. It covers a device that this edit includes for the first time, that has a membership,
+ * and whose person is on the edited Team's roster, so that Team admits it. Everything else that
+ * refuses the device still does: a removal, a block, a denial, an exclusion, or the recorded
+ * removal of its person from any Team of the Space.
+ */
+function keptByNewReview(
+	{ snapshot, inventory, refused, active }: Evidence,
+	refusals: readonly TeamRefusals[],
+	{ teamId, deviceIds }: NewReviews,
+): Map<string, string[]> {
+	const kept = new Map<string, string[]>();
+	const teams = refusals.map((team) => ({ ...team, team: teamIn(snapshot, team.teamId) }));
+	const edited = teams.find((team) => team.teamId === teamId)?.team;
+	if (edited?.deviceMode !== "reviewed_allowlist") return kept;
+	const people = currentMembers(edited);
+	for (const deviceId of deviceIds) {
+		const row = inventory.get(deviceId);
+		if (!row || refused.has(deviceId) || !active.has(deviceId)) continue;
+		if (!people.has(row.identityId ?? "")) continue;
+		const refusing = teams.filter((team) => team.refused.has(deviceId));
+		// A Team answers this only for a device whose ownership record it could check.
+		const onlyUnreviewed = refusing.every(
+			(team) => team.refused.get(deviceId) === "device_not_reviewed",
+		);
+		const personRemoved = teams.some(({ team }) =>
+			mayBelongTo(row, new Set(team?.removedIdentityIds)),
+		);
+		if (!onlyUnreviewed || personRemoved) continue;
+		const teamIds = refusing.map((team) => team.teamId);
+		kept.set(deviceId, teamIds);
+	}
+	return kept;
+}
+
 /** Why each of these devices has no access, for those that the audience still names. */
 function explainLosses(
 	{ evidence, teams }: { evidence: Evidence; teams: readonly TeamRefusals[] },
@@ -438,7 +492,7 @@ function explainLosses(
 function compareMembers(
 	evidence: Evidence,
 	admitted: ReadonlySet<string>,
-): Omit<DerivedMembers, "lostAccess"> {
+): Omit<DerivedMembers, "lostAccess" | "needsReview"> {
 	const { active, revoked, inventory, refused, snapshot } = evidence;
 	for (const { deviceId, status, current } of snapshot.members) {
 		if (status === "revoked") continue;
@@ -468,15 +522,20 @@ export async function deriveSpaceMembers(
 	snapshot: AudienceSnapshot,
 	audience: readonly CoordinatorAudienceEntry[],
 	hasKey: KeyCheck = keyCheck(),
+	newReviews: NewReviews | null = null,
 ): Promise<AudienceDerivation> {
 	try {
 		const checked = checkEvidence(snapshot, hasKey);
 		const teams = audience.flatMap((entry) =>
 			entry.kind === "team" ? [refusalsOf(checked, checkTeam(checked, entry.teamId))] : [],
 		);
+		const kept = newReviews
+			? keptByNewReview(checked, teams, newReviews)
+			: new Map<string, string[]>();
+		const refusedByTeam = teams.flatMap((team) => [...team.refused.keys()]);
 		const refused = new Set([
 			...checked.refused,
-			...teams.flatMap((team) => [...team.refused.keys()]),
+			...refusedByTeam.filter((deviceId) => !kept.has(deviceId)),
 		]);
 		const evidence = { ...checked, refused };
 		const admitted = new Set<string>();
@@ -486,7 +545,12 @@ export async function deriveSpaceMembers(
 			if (admitted.has(deviceId)) throw new AudienceUnavailable(problem, deviceId);
 		const members = compareMembers(evidence, admitted);
 		const lostAccess = explainLosses({ evidence: checked, teams }, audience, members.loses);
-		return { ...members, lostAccess };
+		const needsReview = members.unchanged.flatMap((deviceId) =>
+			(kept.get(deviceId) ?? [])
+				.toSorted(compareCodepoints)
+				.map((teamId) => ({ deviceId, teamId })),
+		);
+		return { ...members, lostAccess, needsReview };
 	} catch (error) {
 		if (!(error instanceof AudienceUnavailable)) throw error;
 		return { kind: "unavailable", problem: error.problem, subjectId: error.subjectId };
