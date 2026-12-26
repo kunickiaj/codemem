@@ -34,7 +34,7 @@
 		"@radix-ui/react-toast": "^1.2.23",
 		"@radix-ui/react-toggle-group": "^1.1.19",
 		"@radix-ui/react-tooltip": "^1.2.16",
-		"dompurify": "^3.4.13",
+		"dompurify": "3.5.0",
 		"lucide": "1.52.0",
 		"marked": "^18.0.11",
 		"preact": "^10.29.8",
