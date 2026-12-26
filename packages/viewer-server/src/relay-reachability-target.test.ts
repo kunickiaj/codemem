@@ -23,8 +23,8 @@ import { runSyncPass } from "../../core/src/sync-orchestration.js";
 import { setSyncResetState } from "../../core/src/sync-replication.js";
 import { createViewerRelayReachability } from "./relay-reachability.js";
 import {
+	CLOSED_LOOPBACK_URL,
 	COORDINATOR,
-	closedLoopbackUrl,
 	identity,
 	relayConfig,
 	resolver,
@@ -90,7 +90,7 @@ async function targetDevice() {
 	const source = relay.client("source");
 	f.client.db
 		.prepare("UPDATE sync_peers SET addresses_json = ? WHERE peer_device_id = ?")
-		.run(JSON.stringify([await closedLoopbackUrl()]), f.remote.localDeviceId);
+		.run(JSON.stringify([CLOSED_LOOPBACK_URL]), f.remote.localDeviceId);
 	const syncFromSource = (requestExecutor?: RequestJsonExecutor) =>
 		runSyncPass(f.client.db, f.remote.localDeviceId, {
 			keysDir: f.remote.peerKeysDir,
