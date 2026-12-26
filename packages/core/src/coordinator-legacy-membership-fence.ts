@@ -1,66 +1,79 @@
 import type { AuthLinkStatement } from "./coordinator-auth-link.js";
+import { groupAccessStorage, groupAccessVerdict } from "./coordinator-group-access-gate.js";
 import {
 	MANAGED_SCOPE_MIGRATION_NAME,
 	MANAGED_SCOPE_STORAGE_PRESENT_SQL,
 } from "./coordinator-managed-scope-schema.js";
 import { CoordinatorMembershipError } from "./coordinator-membership-effects.js";
+import {
+	type GuardedStorage,
+	type StorageLayoutOptions,
+	storageLayoutSql,
+	storageVerdict,
+} from "./coordinator-storage-layout.js";
 
-const managedNames = `('coordinator_managed_scopes', 'coordinator_team_recovery_denials',
- 'coordinator_preserved_scope_vetoes')`;
+const TABLES = [
+	"coordinator_managed_scopes",
+	"coordinator_team_recovery_denials",
+	"coordinator_preserved_scope_vetoes",
+];
+const names = `(${TABLES.map((name) => `'${name}'`).join(", ")})`;
 
-// A colliding view/index/trigger is evidence of broken storage, even if no table exists.
-const managedObjects = `lower(name) IN ${managedNames} OR lower(tbl_name) IN ${managedNames}`;
+const STORAGE: GuardedStorage = {
+	migration: MANAGED_SCOPE_MIGRATION_NAME,
+	present: `(${MANAGED_SCOPE_STORAGE_PRESENT_SQL}) = 1 AND NOT EXISTS (
+	  SELECT 1 FROM main.sqlite_schema
+	  WHERE (type = 'trigger' AND (lower(name) IN ${names} OR lower(tbl_name) IN ${names}))
+	   OR (type != 'table' AND lower(name) IN ${names}))`,
+	objects: TABLES,
+	tables: TABLES,
+};
 
-function storageSql(options: { checkTemp?: true }): string {
-	const tempCollision = options.checkTemp
-		? `WHEN EXISTS (SELECT 1 FROM temp.sqlite_schema WHERE ${managedObjects}) THEN 'invalid'`
-		: "";
-	return `SELECT CASE ${tempCollision}
-	 WHEN (${MANAGED_SCOPE_STORAGE_PRESENT_SQL}) = 1 AND NOT EXISTS (
-	  SELECT 1 FROM main.sqlite_schema WHERE ((${managedObjects}) AND type = 'trigger')
-	   OR (lower(name) IN ${managedNames} AND type != 'table')
-	 ) THEN 'present'
-	 WHEN EXISTS (SELECT 1 FROM main.sqlite_schema WHERE ${managedObjects}) THEN 'invalid'
-	 WHEN EXISTS (SELECT 1 FROM main.sqlite_schema WHERE lower(name) = 'd1_migrations'
-	  AND (type != 'table' OR name != 'd1_migrations')) THEN 'invalid'
-	 WHEN EXISTS (SELECT 1 FROM main.sqlite_schema WHERE name = 'd1_migrations') THEN 'ledger'
-	 ELSE 'absent' END AS storage`;
-}
-
+/** The layout of the managed Space tables and of the group access tables. */
 export function legacyMembershipFenceStorage(
-	options: { checkTemp?: true } = {},
+	options: StorageLayoutOptions = {},
 ): AuthLinkStatement {
-	return { sql: storageSql(options), values: [] };
+	return {
+		sql: `SELECT (${storageLayoutSql(STORAGE, options)}) || ' ' ||
+		 (${groupAccessStorage(options).sql}) AS storage`,
+		values: [],
+	};
 }
 
-// Absent-table queries must not mention the managed table: SQLite resolves table names
-// even in untaken CASE branches. The chosen query rechecks the layout before allowing
-// legacy access, so a D1 migration between layout discovery and the batch cannot open it.
+/**
+ * `legacy` while the Space can still be granted directly. A managed Space can't, and neither
+ * can any Space of a frozen or adopted group, whether it has a marker or not.
+ */
 export function legacyMembershipFenceVerdict(
 	storage: unknown,
 	scopeId: string | null,
-	options: { checkTemp?: true } = {},
+	options: StorageLayoutOptions = {},
 ): AuthLinkStatement {
-	const layout = `(${storageSql(options)})`;
-	if (storage === "absent") {
-		return {
-			sql: `SELECT CASE WHEN ${layout} = 'absent' THEN 'legacy' ELSE 'invalid' END AS verdict`,
-			values: [],
-		};
-	}
-	if (storage === "ledger") {
-		return {
-			sql: `SELECT CASE WHEN ${layout} = 'ledger' AND NOT EXISTS (
-			 SELECT 1 FROM main.d1_migrations WHERE name = ?
-			) THEN 'legacy' ELSE 'invalid' END AS verdict`,
-			values: [MANAGED_SCOPE_MIGRATION_NAME],
-		};
-	}
-	if (storage !== "present") throw legacyMembershipFenceUnavailable();
+	const [managed, access] = typeof storage === "string" ? storage.split(" ") : [];
+	const scopeGroup = {
+		sql: "SELECT group_id FROM main.coordinator_scopes WHERE scope_id = ?",
+		values: [scopeId],
+	};
+	const marker = storageVerdict(
+		STORAGE,
+		managed,
+		{ whenAbsent: "legacy", whenPresent: markerVerdict(scopeId) },
+		options,
+	);
+	if (!marker) throw legacyMembershipFenceUnavailable();
+	const group = groupAccessVerdict(access, scopeGroup, options);
 	return {
-		sql: `SELECT CASE
-		 WHEN ${layout} != 'present' THEN 'invalid'
-		 ELSE COALESCE((
+		sql: `SELECT CASE WHEN marker != 'legacy' THEN marker ELSE
+		 CASE access WHEN 'open' THEN 'legacy' WHEN 'adopted' THEN 'managed' ELSE access END
+		 END AS verdict
+		 FROM (SELECT (${marker.sql}) AS marker, (${group.sql}) AS access)`,
+		values: [...marker.values, ...group.values],
+	};
+}
+
+function markerVerdict(scopeId: string | null): AuthLinkStatement {
+	return {
+		sql: `COALESCE((
 		  SELECT CASE WHEN scope.authority_type = 'coordinator'
 		   AND scope.coordinator_id = marker.coordinator_id AND scope.group_id = marker.group_id
 		   AND length(trim(marker.coordinator_id)) > 0 AND instr(marker.coordinator_id, char(0)) = 0
@@ -71,7 +84,7 @@ export function legacyMembershipFenceVerdict(
 		  FROM main.coordinator_managed_scopes marker
 		  LEFT JOIN main.coordinator_scopes scope ON scope.scope_id = marker.scope_id
 		  WHERE marker.scope_id = ?
-		 ), 'legacy') END AS verdict`,
+		 ), 'legacy')`,
 		values: [scopeId],
 	};
 }
@@ -83,5 +96,6 @@ export function legacyMembershipFenceUnavailable(): CoordinatorMembershipError {
 export function assertLegacyMembershipFence(verdict: unknown): void {
 	if (verdict === "legacy") return;
 	if (verdict === "managed") throw new CoordinatorMembershipError("scope_membership_managed");
+	if (verdict === "frozen") throw new CoordinatorMembershipError("group_access_frozen");
 	throw legacyMembershipFenceUnavailable();
 }

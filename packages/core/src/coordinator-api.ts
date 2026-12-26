@@ -1288,6 +1288,17 @@ function adminMembershipErrorResponse(c: Context, action: "grant" | "revoke", er
 	return c.json({ error: message }, message === SCOPE_MEMBERSHIP_EFFECT_CONFLICT ? 409 : 400);
 }
 
+/** A frozen or adopted group refuses the change with a code. Anything else is an input error. */
+function adminScopeErrorResponse(c: Context, error: unknown) {
+	if (error instanceof CoordinatorMembershipError) {
+		if (error.code === "group_access_frozen" || error.code === "scope_membership_managed")
+			return c.json({ error: error.code }, 409);
+		if (error.code === "scope_membership_authority_unavailable")
+			return c.json({ error: error.code }, 503);
+	}
+	return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+}
+
 function adminMembershipErrorDetails(
 	action: "grant" | "revoke",
 	code: CoordinatorMembershipError["code"],
@@ -1295,6 +1306,7 @@ function adminMembershipErrorDetails(
 	switch (code) {
 		case "scope_membership_changed":
 		case "scope_membership_managed":
+		case "group_access_frozen":
 			return { reason: code, status: 409 } as const;
 		case "scope_membership_authority_unavailable":
 			return { reason: code, status: 503 } as const;
@@ -2069,7 +2081,7 @@ export function createCoordinatorApp(
 			});
 			return c.json({ ok: true, scope }, 201);
 		} catch (error) {
-			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+			return adminScopeErrorResponse(c, error);
 		} finally {
 			await store.close();
 		}
@@ -2121,7 +2133,7 @@ export function createCoordinatorApp(
 			if (!scope) return c.json({ error: "scope_not_found" }, 404);
 			return c.json({ ok: true, scope });
 		} catch (error) {
-			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+			return adminScopeErrorResponse(c, error);
 		} finally {
 			await store.close();
 		}

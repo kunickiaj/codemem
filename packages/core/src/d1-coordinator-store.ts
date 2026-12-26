@@ -137,6 +137,15 @@ import {
 	withEnrollmentOwnership,
 } from "./coordinator-enrollment-ownership.js";
 import {
+	adoptedCoordinator,
+	assertGroupAccessOpen,
+	groupAccessState,
+	groupAccessStorage,
+	groupAccessUnavailable,
+	groupAccessVerdict,
+	listedGroups,
+} from "./coordinator-group-access-gate.js";
+import {
 	type CoordinatorIdentityGroupGrant,
 	type CoordinatorIdentityGroupGrantIssueInput,
 	type CoordinatorIdentityGroupGrantIssueResult,
@@ -283,7 +292,13 @@ import {
 	SCOPE_FIELDS,
 	scopeAuthorizationError,
 } from "./coordinator-scope-authorization.js";
-import { scopePolicyUpdate } from "./coordinator-scope-policy-update.js";
+import {
+	emptyAudienceInsert,
+	emptyAudienceWrittenSql,
+	noMembershipsSql,
+	scopePolicyUpdate,
+	spaceForAdoptedGroup,
+} from "./coordinator-scope-policy-update.js";
 import { SourceAttachmentOperations } from "./coordinator-source-attachment-operations.js";
 import type {
 	CoordinatorBootstrapGrant,
@@ -732,6 +747,51 @@ async function runLegacyMembershipBatch(
 		}
 		throw error;
 	}
+}
+
+/** The state of these groups, and a guard that fails the batch if it changed since. */
+async function readGroupAccess(db: D1DatabaseLike, groupIds: (string | null)[]) {
+	const read = async <T>({ sql, values }: AuthLinkStatement): Promise<T | null> => {
+		try {
+			return await db
+				.prepare(sql)
+				.bind(...values)
+				.first<T>();
+		} catch {
+			throw groupAccessUnavailable();
+		}
+	};
+	const layout = await read<{ storage: string }>(groupAccessStorage());
+	const verdict = groupAccessVerdict(layout?.storage, listedGroups(groupIds));
+	const state = groupAccessState((await read<{ verdict: string }>(verdict))?.verdict);
+	const guard = snapshotGuard({
+		sql: `(${verdict.sql}) = ?`,
+		values: [...verdict.values, state],
+	});
+	return { state, guard };
+}
+
+/** Prepares a new Space, with the guards and the empty audience that an adopted group needs. */
+async function newSpaceWrites(
+	db: D1DatabaseLike,
+	scope: ReturnType<typeof normalizeCoordinatorCreateScopeInput>,
+) {
+	if (scope.groupId === null) return { scope, guards: [], audience: [] };
+	const { state, guard } = await readGroupAccess(db, [scope.groupId]);
+	if (state === "open") return { scope, guards: [guard], audience: [] };
+	const guards = [guard, snapshotGuard(noMembershipsSql(scope.scopeId))];
+	if (state === "frozen") return { scope, guards, audience: [] };
+	const { sql, values } = adoptedCoordinator(scope.groupId);
+	const group = await db
+		.prepare(sql)
+		.bind(...values)
+		.first<{ coordinator_id: string }>();
+	const adopted = spaceForAdoptedGroup(scope, group?.coordinator_id);
+	return {
+		scope: adopted,
+		guards,
+		audience: [emptyAudienceInsert(adopted), snapshotGuard(emptyAudienceWrittenSql(adopted))],
+	};
 }
 
 function batchResultChanges(result: unknown): number {
@@ -4273,10 +4333,11 @@ export class D1CoordinatorStore implements CoordinatorStore {
 	}
 
 	async createScope(opts: CoordinatorCreateScopeInput): Promise<CoordinatorScope> {
-		const normalized = normalizeCoordinatorCreateScopeInput(opts);
-		if (await this.getScope(normalized.scopeId)) throw new Error("scopeId already exists.");
+		const requested = normalizeCoordinatorCreateScopeInput(opts);
+		if (await this.getScope(requested.scopeId)) throw new Error("scopeId already exists.");
 		const now = nowISO();
 		if (!this.db.batch) throw new Error("scope_create_atomic_batch_required");
+		const { scope: normalized, guards, audience } = await newSpaceWrites(this.db, requested);
 		const insert = this.db
 			.prepare(`INSERT INTO coordinator_scopes(
 					scope_id, label, kind, authority_type, coordinator_id, group_id,
@@ -4296,8 +4357,14 @@ export class D1CoordinatorStore implements CoordinatorStore {
 				now,
 				now,
 			);
-		const [receipt] = await this.db.batch([insert]);
-		if (batchResultChanges(receipt) !== 1) throw new Error("scope insert returned no row");
+		const prepare = ({ sql, values }: AuthLinkStatement) => this.db.prepare(sql).bind(...values);
+		const results = await this.db
+			.batch([...guards.map(prepare), insert, ...audience.map(prepare)])
+			.catch((error: unknown) => {
+				throw isSnapshotChanged(error) ? new Error("scope_create_conflict") : error;
+			});
+		if (batchResultChanges(results[guards.length]) !== 1)
+			throw new Error("scope insert returned no row");
 		const scope = await this.getScope(normalized.scopeId);
 		if (!scope) throw new Error("scope insert returned no row");
 		return scope;
@@ -4309,8 +4376,20 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		if (!existing) return null;
 		const write = scopePolicyUpdate(opts, existing, nowISO());
 		if (!this.db.batch) throw new Error("scope_update_atomic_batch_required");
-		const [receipt] = await this.db.batch([this.db.prepare(write.sql).bind(...write.values)]);
-		if (batchResultChanges(receipt) !== 1) throw new Error("scope_update_conflict");
+		const { groupsToCheck } = write;
+		const update = this.db.prepare(write.sql).bind(...write.values);
+		const statements = [update];
+		if (groupsToCheck) {
+			const { state, guard } = await readGroupAccess(this.db, groupsToCheck);
+			assertGroupAccessOpen(state);
+			statements.unshift(this.db.prepare(guard.sql).bind(...guard.values));
+		}
+		const results = await this.db.batch(statements).catch(async (error: unknown) => {
+			if (!isSnapshotChanged(error) || !groupsToCheck) throw error;
+			assertGroupAccessOpen((await readGroupAccess(this.db, groupsToCheck)).state);
+			throw new Error("scope_update_conflict");
+		});
+		if (batchResultChanges(results.at(-1)) !== 1) throw new Error("scope_update_conflict");
 		return await this.getScope(existing.scope_id);
 	}
 

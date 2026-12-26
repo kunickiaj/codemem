@@ -9,6 +9,16 @@ import type { CoordinatorListDeviceRemovalsInput } from "./coordinator-device-re
 import type { CoordinatorDeviceRemovalPreviewInput } from "./coordinator-device-removal-target.js";
 import { DEVICE_DISABLED, disabledEnrollment } from "./coordinator-disabled-enrollment.js";
 import {
+	adoptedCoordinator,
+	assertGroupAccessOpen,
+	type GroupAccessState,
+	groupAccessState,
+	groupAccessStorage,
+	groupAccessUnavailable,
+	groupAccessVerdict,
+	listedGroups,
+} from "./coordinator-group-access-gate.js";
+import {
 	assertLegacyMembershipFence,
 	legacyMembershipFenceStorage,
 	legacyMembershipFenceUnavailable,
@@ -28,7 +38,13 @@ import {
 	setProjectSpace,
 } from "./coordinator-project-space-store.js";
 import { startCoordinatorSchema } from "./coordinator-schema-startup.js";
-import { scopePolicyUpdate } from "./coordinator-scope-policy-update.js";
+import {
+	emptyAudienceInsert,
+	emptyAudienceWrittenSql,
+	noMembershipsSql,
+	scopePolicyUpdate,
+	spaceForAdoptedGroup,
+} from "./coordinator-scope-policy-update.js";
 /**
  * BetterSqliteCoordinatorStore — SQLite-backed state for the coordinator relay server.
  *
@@ -595,6 +611,23 @@ function inLegacyMembershipTransaction<T>(
 			return result;
 		})
 		.immediate();
+}
+
+/** Call inside the transaction that makes the change. */
+function groupAccessSync(db: DatabaseType, groupIds: (string | null)[]): GroupAccessState {
+	const options = { checkTemp: true } as const;
+	const read = ({ sql, values }: AuthLinkStatement): unknown => {
+		try {
+			return db
+				.prepare(sql)
+				.pluck()
+				.get(...values);
+		} catch {
+			throw groupAccessUnavailable();
+		}
+	};
+	const layout = read(groupAccessStorage(options));
+	return groupAccessState(read(groupAccessVerdict(layout, listedGroups(groupIds), options)));
 }
 
 /** Revoke the membership only if it is still the row that was read. */
@@ -1506,7 +1539,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		const ledgerBackend = sqliteLedgerBackend(() => this.db);
 		this.deviceRevocations = new DeviceRevocationOperations(ledgerBackend, options.authClock);
 		this.deviceRemovals = new DeviceRemovalOperations(ledgerBackend, options.authClock);
-		this.sourceAttachments = new SourceAttachmentOperations(ledgerBackend);
+		this.sourceAttachments = new SourceAttachmentOperations(ledgerBackend, { checkTemp: true });
 		this.teamMemberRemovals = new TeamMemberRemovalOperations(ledgerBackend, options.authClock);
 		this.teamGroupBindings = new TeamGroupBindingOperations(ledgerBackend, options.authClock);
 		this.inviteRevocations = new InviteRevocationOperations(ledgerBackend, options.authClock);
@@ -3945,8 +3978,21 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	}
 
 	private createScopeSync(opts: CoordinatorCreateScopeInput): CoordinatorScope {
-		const normalized = normalizeCoordinatorCreateScopeInput(opts);
+		let normalized = normalizeCoordinatorCreateScopeInput(opts);
 		if (this.getScopeSync(normalized.scopeId)) throw new Error("scopeId already exists.");
+		const { groupId } = normalized;
+		const access = groupId === null ? "open" : groupAccessSync(this.db, [groupId]);
+		const read = ({ sql, values }: AuthLinkStatement) =>
+			this.db
+				.prepare(sql)
+				.pluck()
+				.get(...values);
+		const requireTrue = ({ sql, values }: AuthLinkStatement) => {
+			if (read({ sql: `SELECT ${sql}`, values }) !== 1) throw new Error("scope_create_conflict");
+		};
+		if (access !== "open") requireTrue(noMembershipsSql(normalized.scopeId));
+		if (groupId !== null && access === "adopted")
+			normalized = spaceForAdoptedGroup(normalized, read(adoptedCoordinator(groupId)));
 		const now = nowISO();
 		this.db
 			.prepare(`INSERT INTO coordinator_scopes(
@@ -3967,6 +4013,11 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 				now,
 				now,
 			);
+		if (access === "adopted") {
+			const audience = emptyAudienceInsert(normalized);
+			this.db.prepare(audience.sql).run(...audience.values);
+			requireTrue(emptyAudienceWrittenSql(normalized));
+		}
 		const scope = this.getScopeSync(normalized.scopeId);
 		if (!scope) throw new Error("scope insert returned no row");
 		return scope;
@@ -3981,6 +4032,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		const existing = scopeId ? this.getScopeSync(scopeId) : null;
 		if (!existing) return null;
 		const write = scopePolicyUpdate(opts, existing, nowISO());
+		if (write.groupsToCheck) assertGroupAccessOpen(groupAccessSync(this.db, write.groupsToCheck));
 		if (this.db.prepare(write.sql).run(...write.values).changes !== 1)
 			throw new Error("scope_update_conflict");
 		return this.getScopeSync(existing.scope_id);

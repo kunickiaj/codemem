@@ -8,6 +8,7 @@ export const SCOPE_MEMBERSHIP_EFFECT_CONFLICT = "scope_membership_effect_conflic
 
 export type CoordinatorMembershipErrorCode =
 	| "device_not_enrolled"
+	| "group_access_frozen"
 	| "scope_group_mismatch"
 	| "scope_inactive"
 	| "scope_membership_authority_unavailable"
@@ -18,6 +19,7 @@ export type CoordinatorMembershipErrorCode =
 
 const MEMBERSHIP_ERROR_MESSAGES: Record<CoordinatorMembershipErrorCode, string> = {
 	device_not_enrolled: "device must be enrolled and enabled in the scope group.",
+	group_access_frozen: "access changes in this group are paused. Removing access still works.",
 	scope_group_mismatch: "membership groupId must match the scope groupId.",
 	scope_inactive: "scope is not active.",
 	scope_membership_authority_unavailable: "scope_membership_authority_unavailable",
