@@ -20,7 +20,7 @@
  */
 
 import type { Database } from "../db.js";
-import { splitImportMark } from "../imported-copy.js";
+import { RECOVERY_ORIGIN_SOURCE, splitImportMark } from "../imported-copy.js";
 import { memoryWrittenHere } from "../memory-copy-provenance.js";
 import { writeMemoryRevision } from "../memory-revision-writes.js";
 import { normalizeConcept } from "../ref-populate.js";
@@ -231,6 +231,12 @@ function scanTagsText(
 	};
 }
 
+/** The recovery origin is a fixed word that marks the copy, so it is not scanned. */
+function scanOriginSource(value: string | null, scanner: SecretScanner) {
+	if (value === RECOVERY_ORIGIN_SOURCE) return { value, detections: [], changed: false };
+	return scanString(value, scanner);
+}
+
 function scanString(
 	value: string | null,
 	scanner: SecretScanner,
@@ -389,7 +395,7 @@ export function scanSecretsRetroactive(
 		const bodyResult = scanString(row.body_text, scanner);
 		const narrativeResult = scanString(row.narrative, scanner);
 		const actorNameResult = scanString(row.actor_display_name, scanner);
-		const originSourceResult = scanString(row.origin_source, scanner);
+		const originSourceResult = scanOriginSource(row.origin_source, scanner);
 		const tagsResult = scanTagsText(row.tags_text, scanner);
 		const factsResult = scanArrayJson(row.facts, scanner);
 		const conceptsResult = scanArrayJson(row.concepts, scanner);

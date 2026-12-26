@@ -136,6 +136,24 @@ describe("the mark an import or recovery path stores", () => {
 		expect(stored).not.toContain('"note":"exported"');
 	});
 
+	it("keeps the recovery origin through a redaction rule that matches it", () => {
+		store.db
+			.prepare("UPDATE memory_items SET origin_source = 'manual_recovery', body_text = ?")
+			.run("manual step");
+		const scanner = new SecretScanner({ rules: [{ kind: "fixture", pattern: /manual/g }] });
+		scanSecretsRetroactive(store.db, { scanner });
+		const row = store.db.prepare("SELECT origin_source, body_text FROM memory_items").get();
+		expect(row).toMatchObject({ origin_source: "manual_recovery" });
+		expect(row).not.toMatchObject({ body_text: "manual step" });
+	});
+
+	it("reads unreadable metadata without logging it", () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		importedOrRecoveredCopy({ origin_source: null, metadata_json: "not json: fixture text" });
+		expect(warn).not.toHaveBeenCalled();
+		warn.mockRestore();
+	});
+
 	it.each([
 		["an earlier claude-mem import", null, '{"source":"claude-mem"}', true],
 		["a recovery without its metadata", "manual_recovery", "{}", true],
