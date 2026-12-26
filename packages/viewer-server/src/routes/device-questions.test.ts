@@ -9,6 +9,13 @@ import {
 import { createApp } from "../index.js";
 import type { ViewerAuthorityOptions } from "../viewer-authority.js";
 
+const check = vi.hoisted(() => ({ enabled: true }));
+vi.mock("../../../core/src/memory-author-check.js", () => ({
+	get MEMORY_AUTHOR_CHECK_ENABLED() {
+		return check.enabled;
+	},
+}));
+
 const PATH = "/api/sync/devices/questions";
 let fixture: AuthorFixture;
 let app: ReturnType<typeof createApp>;
@@ -25,6 +32,7 @@ const viewer = (listener: Listener) =>
 	});
 
 beforeEach(() => {
+	check.enabled = true;
 	fixture = openAuthorStore();
 	app = viewer(HERE);
 });
@@ -123,4 +131,15 @@ it("answers about a device with an ID of any length, and refuses an oversized an
 it("doesn't let another site show the page in a frame", async () => {
 	const page = await read("/");
 	expect(page.headers.get("content-security-policy")).toBe("frame-ancestors 'none'");
+});
+
+it("lists nothing and refuses an answer while the check is off", async () => {
+	const answer = await laptop();
+	check.enabled = false;
+
+	expect(await items()).toEqual([]);
+	expect((await send(answer)).status).toBe(409);
+
+	const grants = fixture.store.db.prepare("SELECT COUNT(*) FROM own_device_grants").pluck().get();
+	expect(grants).toBe(0);
 });
