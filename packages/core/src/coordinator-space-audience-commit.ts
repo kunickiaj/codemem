@@ -1,5 +1,5 @@
 import type { AuthLinkBackend, AuthLinkStatement } from "./coordinator-auth-link.js";
-import { writeGuarded } from "./coordinator-auth-read-set.js";
+import { requireReadBatch, writeGuarded } from "./coordinator-auth-read-set.js";
 import {
 	AUDIENCE_ACTOR_TYPE,
 	type AudienceEdit,
@@ -8,6 +8,9 @@ import {
 	entryRow,
 	type PinnedAudiencePlan,
 	planSpaceAudience,
+	readSpaceAudience,
+	type SpaceAudience,
+	type SpaceTarget,
 } from "./coordinator-space-audience-plan.js";
 import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
 import { matchesEnrollmentKeyEvidence } from "./coordinator-team-roster-choice-evidence.js";
@@ -257,4 +260,27 @@ export async function commitSpaceAudience(
 	]);
 	if (written !== "committed") return refuse("audience_plan_changed");
 	return { ...plan, kind: "committed", commitId };
+}
+
+/** What a store offers the audience routes. */
+export interface SpaceAudienceOperations {
+	read(target: SpaceTarget): Promise<SpaceAudience | AudienceRefusal>;
+	/** Writes nothing. */
+	preview(edit: AudienceEdit): Promise<AudiencePlan | AudienceRefusal>;
+	commit(request: AudienceCommit): Promise<CommittedAudience | AudienceCommitRefusal>;
+}
+
+export function spaceAudienceOperations(
+	backend: AuthLinkBackend,
+	options: StorageLayoutOptions = {},
+): SpaceAudienceOperations {
+	const atomic: Backend = { ...backend, readBatch: requireReadBatch(backend).readBatch };
+	return {
+		read: (target) => readSpaceAudience(atomic, target, options),
+		preview: async (edit) => {
+			const planned = await planSpaceAudience(atomic, edit, options);
+			return "plan" in planned ? planned.plan : planned;
+		},
+		commit: (request) => commitSpaceAudience(atomic, request, options),
+	};
 }
