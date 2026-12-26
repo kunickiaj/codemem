@@ -3,6 +3,7 @@
 import { h } from "preact";
 import * as api from "../lib/api";
 import { FeedCursorUnavailableError } from "../lib/api/feed-request";
+import type { PaginatedResponse } from "../lib/api/types";
 import type { ReadRequestOptions } from "../lib/read-request";
 import { state } from "../lib/state";
 
@@ -194,14 +195,14 @@ async function requestFeedPages(
 					limit: OBSERVATION_PAGE_SIZE,
 					...feedPagingOptions(observationProgress, options),
 				})
-			: Promise.resolve({ items: [] }),
+			: Promise.resolve<PaginatedResponse>({ items: [] }),
 		summariesRequested
 			? api.loadSummariesPage(context.project, {
 					...common,
 					limit: SUMMARY_PAGE_SIZE,
 					...feedPagingOptions(summaryProgress, options),
 				})
-			: Promise.resolve({ items: [] }),
+			: Promise.resolve<PaginatedResponse>({ items: [] }),
 	]);
 	return { observations, summaries, observationsRequested, summariesRequested };
 }
@@ -447,7 +448,7 @@ export function updateFeedView(force = false) {
 	const scrollY = window.scrollY;
 	const visible = filterByType(state.lastFeedItems as FeedItem[]);
 
-	const sig = computeSignature(visible);
+	const sig = `${computeSignature(visible)}:${state.feedUncheckedAuthors}`;
 	const changed = force || sig !== state.lastFeedSignature;
 	state.lastFeedSignature = sig;
 
@@ -505,6 +506,8 @@ function refreshFeedPages(pages: Awaited<ReturnType<typeof requestFeedPages>>, q
 	state.pendingFeedItems = null;
 	state.lastFeedItems = feedItems;
 	feedLoadError = "";
+	state.feedUncheckedAuthors =
+		(pages.observations.unchecked_authors ?? 0) + (pages.summaries.unchecked_authors ?? 0);
 	state.lastFeedFilteredCount = Math.max(state.lastFeedFilteredCount, filteredCount);
 }
 

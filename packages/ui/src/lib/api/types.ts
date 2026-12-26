@@ -13,6 +13,8 @@ export interface PaginatedResponse<T = unknown> {
 		next_offset?: number | null;
 		next_cursor?: string | null;
 	};
+	/** Memories from other devices without an author check, on a first page. */
+	unchecked_authors?: number;
 }
 
 export interface CoordinatorInviteResult {

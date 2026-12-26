@@ -10,6 +10,14 @@ export type FeedProjectionInfo = {
 	local_copy_removal?: { revision: string };
 };
 
+/**
+ * What is known here about who wrote a memory from another device.
+ * - `confirmed`: this device checked the author, and somebody confirmed here whose device it is.
+ * - `unconfirmed`: this device checked the author, but nobody confirmed here whose device it is.
+ * - `unchecked`: there is no check, or it ended because the stored copy changed.
+ */
+export type AuthorCheck = "confirmed" | "unconfirmed" | "unchecked";
+
 export type FeedContextResponse = { id: number; revision: string; context: string };
 
 export type FeedListItem = {
@@ -30,6 +38,8 @@ export type FeedListItem = {
 	origin_source?: string;
 	origin_device_id?: string;
 	resolved_device_display_name?: string;
+	/** Only for a memory from another device, while codemem checks who wrote arriving memories. */
+	author_check?: AuthorCheck;
 	facts: string[];
 	tags: string[];
 	files: string[];
@@ -248,6 +258,7 @@ function identity(item: FeedRow) {
 	if (typeof item.session_id === "number" || typeof item.session_id === "string")
 		result.session_id = item.session_id;
 	if (typeof item.owned_by_self === "boolean") result.owned_by_self = item.owned_by_self;
+	if (item.author_check) result.author_check = item.author_check as AuthorCheck;
 	const meta = metadata(item);
 	for (const key of [
 		"visibility",

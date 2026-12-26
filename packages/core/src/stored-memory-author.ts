@@ -69,7 +69,11 @@ interface Person {
 	name: string;
 }
 
-function confirmedPerson(db: Database, evidence: AuthorEvidence): Person | null {
+/** The person that somebody confirmed here for the device that vouches for a memory. */
+export function confirmedPerson(
+	db: Database,
+	evidence: { voucherDeviceId: string },
+): Person | null {
 	const local = localActorId(db);
 	const deviceId = evidence.voucherDeviceId;
 	// An own device vouches only for memories from this person's devices.

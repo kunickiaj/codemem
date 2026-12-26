@@ -17,6 +17,7 @@ import {
 	normalizeFeedQuery,
 } from "../data/card-view-model";
 import {
+	authorChipVariant,
 	authorLabel,
 	deviceLabel,
 	isOwnedBySelf,
@@ -98,6 +99,7 @@ function visibilitySelection(value: string): VisibilitySelection {
 
 type FeedCardDetails = {
 	actor: string;
+	actorVariant: ReturnType<typeof authorChipVariant>;
 	createdAtRaw: unknown;
 	device: string;
 	detailId: string;
@@ -130,6 +132,7 @@ function buildFeedCardDetails(
 	}
 	return {
 		actor: authorLabel(item),
+		actorVariant: authorChipVariant(item),
 		createdAtRaw: item.created_at || item.created_at_utc,
 		device,
 		detailId: `feed-detail-${model.rowKey.replace(/[^a-zA-Z0-9_-]/g, "-")}`,
@@ -424,7 +427,7 @@ function renderFeedCardMeta(input: FeedCardRenderInput) {
 		),
 		h(ProvenanceChip, {
 			label: details.actor,
-			variant: details.ownedBySelf ? "mine" : "author",
+			variant: details.actorVariant,
 		}),
 		h(ProvenanceChip, {
 			label: input.visibilityKnown ? input.selectedVisibility : "Visibility unknown",

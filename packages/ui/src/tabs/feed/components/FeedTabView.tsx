@@ -1,6 +1,7 @@
 import { Fragment, h } from "preact";
 import { useState } from "preact/hooks";
 import { setFeedScopeFilter, setFeedTypeFilter, state } from "../../../lib/state";
+import { uncheckedAuthorsText } from "../data/helpers";
 import { feedMetaText } from "../data/meta";
 import type { FeedItem, FeedViewOps } from "../types";
 import { ContextInspectorPanel } from "./ContextInspectorPanel";
@@ -14,6 +15,11 @@ export function FeedStatus({ text }: { text: string }) {
 		{ "aria-live": "polite", className: "section-meta", id: "feedMeta", role: "status" },
 		text,
 	);
+}
+
+function UncheckedAuthors({ count }: { count: number }) {
+	const text = uncheckedAuthorsText(count);
+	return text ? h("p", { className: "section-meta", id: "feedUncheckedAuthors" }, text) : null;
 }
 
 export function FeedSearchInput({
@@ -158,6 +164,7 @@ export function FeedTabView({
 		null,
 		h(FeedControls, { inspectorOpen, items, loadingText, onInspectorToggle, ops }),
 		h(ContextInspectorPanel, { open: inspectorOpen }),
+		h(UncheckedAuthors, { count: state.feedUncheckedAuthors }),
 		shouldRenderFirstRunGuide(loadingText, state.viewerReconnectOpen)
 			? h(FirstRunGuide, {
 					hasMemories: items.length > 0,
