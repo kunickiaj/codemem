@@ -89,10 +89,9 @@ export {
 	type RelayWebSocketRuntimeHandle,
 	type RelayWebSocketRuntimeOptions,
 } from "../relay-websocket-runtime.js";
-export {
-	legacySourceRelayChannelOptions,
-	type SyncPeerReachabilityResolver,
-	type SyncReachabilityOptions,
+export type {
+	SyncPeerReachabilityResolver,
+	SyncReachabilityOptions,
 } from "../sync-reachability-pass.js";
 export { parseAccessCleanupPayload } from "../sync-replication.js";
 export { DIRECT_NOISE_ACTIVE } from "../sync-transport-policy.js";

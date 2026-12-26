@@ -60,32 +60,18 @@ export interface RelayPeerReachabilityOptions {
 	readonly clients: () => readonly RelayPeerClient[];
 	readonly logicalOrigin?: string;
 	readonly signal?: AbortSignal;
-	readonly legacySourceScopeIds?: ReadonlySet<string>;
-}
-
-function selectedPeerScope(db: Database, peerDeviceId: string, scopeIds?: ReadonlySet<string>) {
-	if (!scopeIds?.size) return undefined;
-	// A stale membership can hide the relay route. It cannot make direct sync safe.
-	const scopes = db
-		.prepare("SELECT scope_id FROM scope_memberships WHERE device_id = ? ORDER BY scope_id")
-		.pluck()
-		.all(peerDeviceId) as string[];
-	return scopes.find((scopeId) => scopeIds.has(scopeId));
 }
 
 /**
  * Daemon resolver that routes each peer through the client of the group that
- * owns this tick's shared Space. An explicit selection keeps the whole pass
- * off direct transport for a peer that can touch a selected Space.
+ * owns this tick's shared Space.
  */
 export function createRelayPeerReachability(
 	options: RelayPeerReachabilityOptions,
 ): SyncPeerReachabilityResolver {
 	const rotate = createRelayScopeRotation();
 	const logicalOrigin = options.logicalOrigin ?? RELAY_LOGICAL_ORIGIN;
-	const { coordinatorId, legacySourceScopeIds } = options;
-	const firstSelected = legacySourceScopeIds?.values().next().value;
-	const selectedRoute = (scopeId: string) => ({ scopeId, logicalOrigin, legacySourceScopeIds });
+	const { coordinatorId } = options;
 
 	function relayRoute(db: Database, peerDeviceId: string): SyncReachabilityOptions | undefined {
 		if (!coordinatorId) return undefined;
@@ -99,23 +85,7 @@ export function createRelayPeerReachability(
 	}
 
 	return {
-		forPeer(db, peerDeviceId) {
-			const selected = selectedPeerScope(db, peerDeviceId, legacySourceScopeIds);
-			const route = relayRoute(db, peerDeviceId);
-			if (!selected) return route;
-			if (!route) return selectedRoute(selected);
-			return { ...route, legacySourceScopeIds };
-		},
-		routeOnFailure(db, peerDeviceId) {
-			if (firstSelected === undefined) return undefined;
-			try {
-				const selected = selectedPeerScope(db, peerDeviceId, legacySourceScopeIds);
-				return selected === undefined ? undefined : selectedRoute(selected);
-			} catch {
-				// Without membership evidence, do not start a pass that might touch a fence.
-				return selectedRoute(firstSelected);
-			}
-		},
+		forPeer: relayRoute,
 		clients: options.clients,
 		signal: options.signal,
 	};

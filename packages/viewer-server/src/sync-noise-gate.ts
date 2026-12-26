@@ -11,7 +11,6 @@ import {
 	DIRECT_NOISE_TRANSPORT_LABEL,
 	DIRECT_NOISE_UPGRADE_PROTOCOL,
 	isEarlierDirectNoiseUpgrade,
-	legacySourceRelayChannelOptions,
 	MANAGED_OPERATION_PATH,
 	MANAGED_SNAPSHOT_PATH,
 	type ManagedOperationPublisherPlan,
@@ -56,8 +55,6 @@ export interface DirectNoiseGateOptions {
 	readonly storeFactory: () => MemoryStore;
 	readonly keysDir?: string;
 	readonly limits?: Partial<DirectNoiseGateLimits>;
-	/** Explicit fixture cutover; also enables private assignment reads on this Noise listener. */
-	readonly legacySourceScopeIds?: ReadonlySet<string>;
 	/** Disposable, snapshot-only listener. Request targets only select locally approved plans. */
 	readonly managedSnapshot?: {
 		readonly enabled: true;
@@ -421,7 +418,6 @@ export function attachDirectNoiseGate(
 			storeFactory: () => options.storeFactory(),
 			mode: "noise-direct",
 			limiter: admit.limiter,
-			...legacySourceRelayChannelOptions(options.legacySourceScopeIds),
 		}),
 	};
 	server.on("upgrade", (request: IncomingMessage, socket: Socket, head: Buffer) => {

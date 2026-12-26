@@ -26,17 +26,6 @@ export interface SyncReachabilityOptions {
 	readonly relay?: RelayPeerClient;
 	readonly signal?: AbortSignal;
 	readonly deadlineMs?: number;
-	/** Explicit paired channel scopes. A nonempty set makes this pass relay-only. */
-	readonly legacySourceScopeIds?: ReadonlySet<string>;
-}
-
-/** The same caller-owned selection applies to both channel reads and writes. */
-export function legacySourceRelayChannelOptions(scopeIds?: ReadonlySet<string>) {
-	return {
-		legacySourceChannelOpsScopeIds: scopeIds,
-		legacySourceChannelSnapshotScopeIds: scopeIds,
-		legacySourceChannelPostScopeIds: scopeIds,
-	};
 }
 
 export type SyncReachabilityMaintenance = Pick<
@@ -51,11 +40,6 @@ export type SyncReachabilityMaintenance = Pick<
 export interface SyncPeerReachabilityResolver {
 	/** This tick's relay route for one peer, or undefined for direct-only sync. */
 	forPeer(db: Database, peerDeviceId: string): SyncReachabilityOptions | undefined;
-	/** Wait if a failed lookup cannot rule out a fenced scope for this peer. */
-	routeOnFailure?(
-		db: Database,
-		peerDeviceId: string,
-	): Omit<SyncReachabilityOptions, "relay"> | undefined;
 	/** Relay clients whose registration the daemon maintains once per tick. */
 	clients(): readonly RelayPeerClient[];
 	/** Cancels maintenance and every pass this resolver selects. */
@@ -239,17 +223,11 @@ async function selectedPass(
 	const peer = db
 		.prepare("SELECT pinned_fingerprint, public_key FROM sync_peers WHERE peer_device_id = ?")
 		.get(peerDeviceId) as { pinned_fingerprint: string; public_key: string } | undefined;
-	const relayOnly = Boolean(reachability.legacySourceScopeIds?.size);
 	if (!peer?.pinned_fingerprint)
 		return {
-			...failure(relayOnly ? "wait" : "direct", "Peer is not pinned"),
+			...failure("direct", "Peer is not pinned"),
 			failureCategory: "trust",
 		};
-	if (relayOnly) {
-		// The ordinary direct pass can touch multiple scopes, including a fenced one.
-		const unavailable = failure("wait", "Scoped relay transport is unavailable");
-		return relayPass(db, peerDeviceId, peer.public_key, options, reachability, signal, unavailable);
-	}
 	return directFirstPass(db, peerDeviceId, addresses, {
 		peer,
 		options,
@@ -324,7 +302,6 @@ async function relayPass(
 	const skip = relaySkipReason(db, peerDeviceId);
 	if (skip) return { ...direct, transport: "wait", relaySkipped: skip };
 	const scoped = await syncScopedChannelOnce({
-		...legacySourceRelayChannelOptions(reachability.legacySourceScopeIds),
 		db,
 		peerDeviceId,
 		scopeId: reachability.scopeId,

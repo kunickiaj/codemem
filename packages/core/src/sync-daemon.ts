@@ -789,7 +789,7 @@ function resolvePeerRoute(
 		return route;
 	} catch (error) {
 		routeFailures.failed(failureCategory(error), subjectIn(db.name, peerDeviceId));
-		return input.routeOnFailure?.(db, peerDeviceId);
+		return undefined;
 	}
 }
 
@@ -927,7 +927,6 @@ function daemonReachability(options?: SyncDaemonOptions): SyncDaemonReachability
 	if (isPeerResolver(reachability)) {
 		return {
 			forPeer: (db, peerDeviceId) => reachability.forPeer(db, peerDeviceId),
-			routeOnFailure: (db, peerDeviceId) => reachability.routeOnFailure?.(db, peerDeviceId),
 			clients: () => reachability.clients(),
 			signal,
 		};
