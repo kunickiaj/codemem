@@ -2,6 +2,8 @@ version: 2
 updates:
   - package-ecosystem: npm
     directory: "/"
+    # An explicit target keeps this allowlist scoped to version updates.
+    target-branch: main
     schedule:
       interval: daily
       time: "09:00"
