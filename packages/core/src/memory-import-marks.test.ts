@@ -6,10 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { connect } from "./db.js";
 import { exportMemories, importMemories } from "./export-import.js";
 import { importedOrRecoveredCopy } from "./imported-copy.js";
+import { scanSecretsRetroactive } from "./maintenance/scan-secrets.js";
 import {
 	commitMemoryOwnershipRecovery,
 	previewMemoryOwnershipRecovery,
 } from "./memory-ownership-recovery.js";
+import { SecretScanner } from "./secret-scanner.js";
 import { MemoryStore } from "./store.js";
 import { ensureDeviceIdentity } from "./sync-identity.js";
 import { initTestSchema } from "./test-utils.js";
@@ -20,15 +22,15 @@ import { initTestSchema } from "./test-utils.js";
  * a mark that `importedOrRecoveredCopy` reads, and a new path of any kind must be listed here.
  */
 const MEMORY_WRITERS = {
-	"core/src/export-import.ts": "import, marked",
-	"core/src/memory-ownership-recovery.ts": "recovery, marked",
-	"core/src/store.ts": "capture, this device's own",
-	"core/src/sync-bootstrap.ts": "received from a peer",
-	"core/src/sync-replication.ts": "received from a peer",
-};
+	"core/src/export-import.ts": [1, "import, marked"],
+	"core/src/memory-ownership-recovery.ts": [1, "recovery, marked"],
+	"core/src/store.ts": [1, "capture, this device's own"],
+	"core/src/sync-bootstrap.ts": [1, "received from a peer"],
+	"core/src/sync-replication.ts": [1, "received from a peer"],
+} as const;
 
 const PACKAGES = fileURLToPath(new URL("../../", import.meta.url));
-const INSERT = /insert\(\s*schema\.memoryItems\s*\)|INSERT\s+(OR\s+\w+\s+)?INTO\s+memory_items\b/i;
+const INSERT = /insert\(\s*schema\.memoryItems\s*\)|INSERT\s+(OR\s+\w+\s+)?INTO\s+memory_items\b/gi;
 const TEST_CODE = /(\.test|\.eval|\.test-helper|fixtures|harness)\.ts$|(^|\/)test-|harness\//;
 
 function productSources(): string[] {
@@ -47,11 +49,13 @@ function productSources(): string[] {
 }
 
 it("lists every path that adds a memory", () => {
-	const writers = productSources()
-		.filter((file) => INSERT.test(readFileSync(file, "utf8")))
-		.map((file) => relative(PACKAGES, file))
-		.sort();
-	expect(writers).toEqual(Object.keys(MEMORY_WRITERS).sort());
+	const writers = productSources().flatMap((file) => {
+		const inserts = readFileSync(file, "utf8").match(INSERT)?.length ?? 0;
+		return inserts > 0 ? [[relative(PACKAGES, file), inserts] as const] : [];
+	});
+	expect(Object.fromEntries(writers)).toEqual(
+		Object.fromEntries(Object.entries(MEMORY_WRITERS).map(([file, [count]]) => [file, count])),
+	);
 });
 
 describe("the mark an import or recovery path stores", () => {
@@ -110,6 +114,26 @@ describe("the mark an import or recovery path stores", () => {
 			.prepare("SELECT origin_source, metadata_json FROM memory_items WHERE id > 1")
 			.all() as Array<{ origin_source: string | null; metadata_json: string | null }>;
 		expect(rows.map(importedOrRecoveredCopy)).toEqual([true]);
+	});
+
+	it("keeps the import mark through a redaction rule that matches it", () => {
+		const payload = exportMemories({ dbPath: store.dbPath, allProjects: true });
+		for (const memory of payload.memory_items)
+			Object.assign(memory, {
+				title: "imported",
+				import_key: "imported",
+				metadata_json: { note: "exported" },
+			});
+		importMemories(payload, { dbPath: store.dbPath });
+		const scanner = new SecretScanner({ rules: [{ kind: "fixture", pattern: /export/g }] });
+		scanSecretsRetroactive(store.db, { scanner });
+		expect(marked()).toEqual({ native: false, imported: true });
+		const stored = store.db
+			.prepare("SELECT metadata_json FROM memory_items WHERE title = 'imported'")
+			.pluck()
+			.get() as string;
+		expect(stored).toContain('"source":"export"');
+		expect(stored).not.toContain('"note":"exported"');
 	});
 
 	it.each([

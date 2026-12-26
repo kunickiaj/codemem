@@ -1446,7 +1446,7 @@ Once a release starts it, two of your devices that never used a coordinator will
 
 - You have to accept the pairing on each of the two devices with `codemem sync pair --accept` or `--accept-file`. Saving a pairing in **Devices** does not count, and neither does a pairing made by an earlier version, so accept those again. `codemem sync doctor` lists the pairings that wait. Until both devices have accepted, nothing moves in either direction.
 - Each device sends only shared memories it wrote itself. It also syncs **Forget** for those memories. An earlier copy can stay readable if codemem can't verify which copy to remove. Private memories never leave their device.
-- A memory you imported, or a copy made by ownership recovery, is not sent. Forgetting one still syncs. codemem recognizes these from what the import or recovery saved with each memory, including imports by earlier versions. A memory added to the database some other way counts as one written on that device.
+- A memory you imported, or a copy made by ownership recovery, is not sent. If the other device already got that memory from this one, forgetting it here still syncs. codemem recognizes these from what the import or recovery saved with each memory, including imports by earlier versions. A memory added to the database some other way counts as one written on that device.
 - They move only over the encrypted direct connection. Plain HTTP carries none of them.
 - Both devices must have no coordinator configured. Joining a coordinator on either device ends this for that device's key permanently, which is why the join asks you to confirm.
 - Project filters on the pairing still apply.

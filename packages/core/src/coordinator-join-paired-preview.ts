@@ -3,6 +3,7 @@ import type { AttestationOptions } from "./coordinator-free-attestation.js";
 import { coordinatorFreeOpen, explicitlyPaired } from "./coordinator-free-lane.js";
 import { deviceHasCoordinatorHistory } from "./coordinator-history.js";
 import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
+import { importedOrRecoveredCopy } from "./imported-copy.js";
 import { type CopyProjects, copyProjectsConflict } from "./project-space-send.js";
 import {
 	DEFAULT_SYNC_SCOPE_ID,
@@ -58,22 +59,30 @@ interface LocalOnlyProjectRow extends CopyProjects {
 	memories: number;
 }
 
+type LocalOnlyRow = CopyProjects & { origin_source: string | null; metadata_json: string | null };
+
 /**
  * Live memories the lane carries, by the Projects their session and they themselves name: this
- * device's own, shared, in Local only, and the only copy of their key. Sync sends a memory whose
- * session names another Project to no device, so those are left out.
+ * device's own, shared, in Local only, neither imported nor recovered, and the only copy of their
+ * key. Sync sends a memory whose session names another Project to no device, so those are left
+ * out.
  */
 function localOnlyProjects(db: Database, localDeviceId: string): LocalOnlyProjectRow[] {
 	const rows = db
 		.prepare(`SELECT session.project AS session_project, memory.project AS memory_project,
-				COUNT(*) AS memories
+				memory.origin_source, memory.metadata_json
 			FROM memory_items AS memory JOIN sessions AS session ON session.id = memory.session_id
 			WHERE memory.scope_id = ? AND memory.origin_device_id = ? AND memory.visibility = 'shared'
 			AND memory.active = 1 AND memory.deleted_at IS NULL AND memory.import_key IS NOT NULL
-			AND (SELECT COUNT(*) FROM memory_items AS copy WHERE copy.import_key = memory.import_key) = 1
-			GROUP BY 1, 2`)
-		.all(DEFAULT_SYNC_SCOPE_ID, localDeviceId) as LocalOnlyProjectRow[];
-	return rows.filter((row) => !copyProjectsConflict(row));
+			AND (SELECT COUNT(*) FROM memory_items AS copy WHERE copy.import_key = memory.import_key) = 1`)
+		.all(DEFAULT_SYNC_SCOPE_ID, localDeviceId) as LocalOnlyRow[];
+	return rows
+		.filter((row) => !importedOrRecoveredCopy(row) && !copyProjectsConflict(row))
+		.map(({ session_project, memory_project }) => ({
+			session_project,
+			memory_project,
+			memories: 1,
+		}));
 }
 
 /** Counts by the Project shown for a memory: its session's, or its own when that names none. */

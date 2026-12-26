@@ -20,6 +20,7 @@
  */
 
 import type { Database } from "../db.js";
+import { splitImportMark } from "../imported-copy.js";
 import { memoryWrittenHere } from "../memory-copy-provenance.js";
 import { writeMemoryRevision } from "../memory-revision-writes.js";
 import { normalizeConcept } from "../ref-populate.js";
@@ -191,7 +192,8 @@ function scanMetadataJson(
 	if (parsed === null || typeof parsed !== "object") {
 		return { json, detections: [], changed: false };
 	}
-	const r = scanner.redactValue(parsed);
+	const { mark, rest } = splitImportMark(parsed);
+	const r = scanner.redactValue(rest);
 	if (r.detections.length === 0) {
 		// Nothing matched. Preserve the original JSON bytes — re-stringifying a
 		// parse round-trip would canonicalize whitespace and key order, which
@@ -199,7 +201,8 @@ function scanMetadataJson(
 		// spurious UPDATE for content that was never actually touched.
 		return { json, detections: [], changed: false };
 	}
-	return { json: JSON.stringify(r.value), detections: r.detections, changed: true };
+	const value = Array.isArray(r.value) ? r.value : { ...mark, ...(r.value as object) };
+	return { json: JSON.stringify(value), detections: r.detections, changed: true };
 }
 
 function scanTagsText(

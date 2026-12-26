@@ -4,6 +4,18 @@ import { fromJson } from "./db.js";
 const IMPORT_SOURCES: ReadonlySet<unknown> = new Set(["export", "claude-mem"]);
 
 /**
+ * Splits the import source off stored metadata, for a caller that rewrites the rest of it, such
+ * as secret redaction. The source is one of two fixed words, and dropping it would make an
+ * imported copy look like a capture.
+ */
+export function splitImportMark(metadata: object): { mark: { source?: unknown }; rest: object } {
+	if (Array.isArray(metadata)) return { mark: {}, rest: metadata };
+	const { source, ...rest } = metadata as { source?: unknown };
+	if (!IMPORT_SOURCES.has(source)) return { mark: {}, rest: metadata };
+	return { mark: { source }, rest };
+}
+
+/**
  * Whether this stored copy was imported, or made by ownership recovery, going by what that path
  * stored with the row when it created it. Later writes keep these fields, and earlier releases
  * wrote the same ones. A recovered copy has a creation record here, so `memoryWrittenHere`

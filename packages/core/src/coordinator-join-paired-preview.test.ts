@@ -97,6 +97,18 @@ describe("coordinatorJoinPairedPreview", () => {
 		});
 	});
 
+	it("leaves out imported and recovered memories, which no paired device gets", () => {
+		pair("laptop-id", LAPTOP_KEY, "laptop");
+		remember("docs");
+		const imported = remember("docs");
+		const recovered = remember("docs");
+		const mark = store.db.prepare("UPDATE memory_items SET metadata_json = ? WHERE id = ?");
+		mark.run(JSON.stringify({ source: "export" }), imported);
+		mark.run(JSON.stringify({ recovered_copy: true }), recovered);
+
+		expect(preview().paired_devices[0]).toMatchObject({ memories: 1 });
+	});
+
 	it("counts only the Projects each device's Project filters let through", () => {
 		// Arrange
 		pair("laptop-id", LAPTOP_KEY, "laptop");
