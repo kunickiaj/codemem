@@ -4,6 +4,7 @@ import type {
 } from "./coordinator-api.js";
 import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
 import type { CoordinatorStore } from "./coordinator-store-contract.js";
+import type { InMemoryRequestRateLimiter } from "./request-rate-limit.js";
 
 /** The signed request that was refused, and the stored key of the device that it names. */
 export interface RefusedRequest {
@@ -25,6 +26,13 @@ export interface RefusalBinding {
 	key_id: string;
 }
 
+/** Whether this device's refusals may cause more of the added work. The key names the device. */
+export type RefusalBudget = (key: string) => boolean;
+
+export function refusalBudget(limiter: InMemoryRequestRateLimiter, limit: number): RefusalBudget {
+	return (key) => limiter.check(`GET:bind-refusal:${key}`, limit).allowed;
+}
+
 const BOUND_ERRORS = new Set(["device_disabled", "device_removed", "device_revoked"]);
 
 /** A block is never undone, so a blocked device only has to keep the key that was checked. */
@@ -41,15 +49,18 @@ async function enrollmentStillRefused(
 /**
  * Binds a refusal to the request that caused it. Returns null when the signature doesn't match,
  * the refusal no longer holds or a check fails. The caller then sends the refusal without it.
- * This verifies a signature and reads the store, so call it after the rate limit.
+ * This verifies a signature and reads the store. The caller's rate limit counts URLs, which
+ * anyone can vary, so `mayCheck` limits the work for each refused device.
  */
 export async function bindRefusal(
 	store: CoordinatorStore,
 	verify: CoordinatorRequestVerifier,
 	{ error, refused }: { error: string; refused?: RefusedRequest },
+	mayCheck: RefusalBudget,
 ): Promise<RefusalBinding | null> {
 	if (!refused || !BOUND_ERRORS.has(error)) return null;
 	const { groupId, publicKey, proof, state } = refused;
+	if (!mayCheck(JSON.stringify([groupId, proof.deviceId]))) return null;
 	try {
 		if (state === "unchecked" && (await verify({ ...proof, publicKey })) !== true) return null;
 		const keyId = await ed25519KeyId(publicKey);

@@ -115,6 +115,7 @@ export function registerBoundRefusals(test: Test) {
 	registerChangesDuringTheCheck(test);
 	registerPlainAnswers(test);
 	registerThrottling(test);
+	registerDeviceLimit(test);
 }
 
 function registerBoundAnswers(test: Test) {
@@ -364,8 +365,9 @@ function registerPlainAnswers(test: Test) {
 	});
 }
 
+const countReads = (store: Store) => vi.spyOn(store, "getEnrollment");
+
 function registerThrottling(test: Test) {
-	const countReads = (store: Store) => vi.spyOn(store, "getEnrollment");
 	test("the added check runs only for requests that the rate limit lets through", async ({
 		fixture: f,
 	}) => {
@@ -404,5 +406,42 @@ function registerThrottling(test: Test) {
 		const first = await read(catalogPath(f));
 		expect(await read(catalogPath(f))).toEqual(first);
 		expect(admit).not.toHaveBeenCalled();
+	});
+}
+
+function registerDeviceLimit(test: Test) {
+	test("asking for many Spaces doesn't get a disabled device more checks", async ({
+		fixture: f,
+	}) => {
+		await seed(f);
+		await disable(f);
+		const { read, verifier } = fixtureApp(f);
+		const reads = countReads(f.store);
+		const requests = UNAUTHENTICATED_LIMIT + 4;
+		const answers = [];
+		for (let n = 0; n < requests; n += 1) answers.push(await read(pathFor(f, `absent-${n}`)));
+		expect(answers.map(({ status }) => status)).toEqual(Array(requests).fill(403));
+		expect(answers.map(({ body }) => body)).toEqual([
+			...Array(UNAUTHENTICATED_LIMIT).fill(bound(f, "device_disabled")),
+			...Array(requests - UNAUTHENTICATED_LIMIT).fill({ error: "device_disabled" }),
+		]);
+		expect(answers.at(-1)?.headers).not.toHaveProperty("retry-after");
+		expect(verifier).toHaveBeenCalledTimes(UNAUTHENTICATED_LIMIT);
+		expect(reads).toHaveBeenCalledTimes(requests + UNAUTHENTICATED_LIMIT);
+	});
+
+	test("one device's refused requests don't use up another device's checks", async ({
+		fixture: f,
+	}) => {
+		await seed(f);
+		const peer = memberId(f, "peer");
+		await disable(f);
+		await f.store.setDeviceEnabled(groupId(f), peer, false);
+		const { read } = fixtureApp(f);
+		for (let n = 0; n < UNAUTHENTICATED_LIMIT + 1; n += 1) await read(pathFor(f, `absent-${n}`));
+		const answer = await read(catalogPath(f), { "X-Opencode-Device": peer });
+		// Both use the same key, and the signature doesn't cover the device ID. The refusal
+		// names the device whose record was checked.
+		expect(answer.body).toEqual({ ...bound(f, "device_disabled"), device_id: peer });
 	});
 }

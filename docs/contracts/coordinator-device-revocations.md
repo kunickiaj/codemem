@@ -979,6 +979,11 @@ hold:
    block is never undone, so for a blocked device that is still enrolled this read
    only confirms the key.
 
+A signature doesn't cover the device ID, so two device IDs that share a key can each
+use a request that the other one signed. `device_id` names the record that was
+checked. A client must compare all four fields with its own request, group, device ID
+and current key, and ignore the fields when one differs.
+
 If a check fails or can't be completed, the refusal is sent without the fields. This
 includes a stored key that has no canonical key ID, and a device that is enabled,
 removed or given another key during the check. A removal that is lifted during the
@@ -986,10 +991,17 @@ check returns `unknown_device`. A `401`, `404` or `409` never carries the fields
 neither does `scope_membership_required`. A device that was never enrolled gets the
 same `unknown_device` as before.
 
+The fields describe the moment of the last read. An enable or lift that comes later
+doesn't change an answer that was already sent. A removed device that is blocked
+during the check can still get `device_removed`, and gets `device_revoked` on its next
+request.
+
 The rate limit for refused requests runs before the added signature check of a
 disabled device and before the added read. A request over the limit gets `429` and
-causes neither. No nonce is stored for a refusal, so the same signed request gets the
-same answer again while its timestamp is accepted.
+causes neither. That limit counts each URL separately, so a second limit of the same
+size counts the added checks for each refused device in a group. Over that one, the
+refusal is sent without the fields. No nonce is stored for a refusal, so the same
+signed request can be answered again while its timestamp is accepted.
 
 Clients must treat a refusal without the fields as before. Coordinators from before
 this change never send them.
