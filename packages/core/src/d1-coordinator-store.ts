@@ -146,6 +146,11 @@ import {
 	listedGroups,
 } from "./coordinator-group-access-gate.js";
 import {
+	type GroupViewRequester,
+	type GroupViewResult,
+	readGroupView,
+} from "./coordinator-group-view.js";
+import {
 	type CoordinatorIdentityGroupGrant,
 	type CoordinatorIdentityGroupGrantIssueInput,
 	type CoordinatorIdentityGroupGrantIssueResult,
@@ -4467,6 +4472,10 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		} catch {
 			return { kind: "rejected", error: "scope_authorization_unavailable" };
 		}
+	}
+
+	async readGroupView(requester: GroupViewRequester): Promise<GroupViewResult> {
+		return readGroupView(createRawD1AuthLinkBackend(this.db).readBatch, requester);
 	}
 
 	private async captureScopeAuthorizationMembers(

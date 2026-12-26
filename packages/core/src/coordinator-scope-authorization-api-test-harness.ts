@@ -22,7 +22,7 @@ export const pathFor = (f: GrantFixture, id = scopeId(f)) =>
 	`/v1/scopes/${id}/members?group_id=${f.review.groupId}`;
 const adminHeaders = { "X-Codemem-Coordinator-Admin": "fixture-admin" };
 
-function appFor(f: GrantFixture) {
+export function appFor(f: GrantFixture) {
 	return createCoordinatorApp({
 		storeFactory: () => f.store,
 		runtime: {
@@ -52,7 +52,7 @@ export function headers(f: GrantFixture, path: string, nonce = "scope-api-nonce"
 		"X-Opencode-Signature": `v2:${sign(null, buildCanonicalRequest("GET", path, timestamp, nonce, Buffer.alloc(0)), key).toString("base64")}`,
 	};
 }
-async function addMember(f: GrantFixture, suffix: string, id = scopeId(f)) {
+export async function addMember(f: GrantFixture, suffix: string, id = scopeId(f)) {
 	const deviceId = memberId(f, suffix);
 	await f.store.enrollDevice(f.review.groupId, {
 		deviceId,
@@ -68,7 +68,7 @@ async function addMember(f: GrantFixture, suffix: string, id = scopeId(f)) {
 		manifestHash: "fixture-manifest",
 	});
 }
-async function addScope(f: GrantFixture, id = scopeId(f)) {
+export async function addScope(f: GrantFixture, id = scopeId(f)) {
 	await f.store.createScope({
 		scopeId: id,
 		groupId: f.review.groupId,
@@ -138,7 +138,7 @@ function registerCatalog(test: Test) {
 		},
 	);
 }
-async function addRevokedAlias(f: GrantFixture) {
+export async function addRevokedAlias(f: GrantFixture) {
 	await addMember(f, "key-alias");
 	await changeEnrollmentKey(
 		f.exec,

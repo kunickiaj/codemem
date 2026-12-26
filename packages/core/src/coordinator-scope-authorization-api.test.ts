@@ -1,7 +1,14 @@
 import { describe, expect, vi } from "vitest";
 import { review, setupStore, sqliteD1 } from "./coordinator-auth-store-test-fixtures.js";
 import { registerBoundRefusals } from "./coordinator-bound-refusal-test-harness.js";
-import { contractHarness } from "./coordinator-identity-group-grant-test-harness.js";
+import {
+	registerGroupView,
+	registerGroupViewSingleRead,
+} from "./coordinator-group-view-test-harness.js";
+import {
+	contractHarness,
+	type GrantFixture,
+} from "./coordinator-identity-group-grant-test-harness.js";
 import {
 	registerScopeApiQueryBudget,
 	registerScopeAuthorizationApi,
@@ -35,10 +42,13 @@ describe.each(["SQLite", "D1"] as const)("%s public scope authorization API", (b
 	});
 	registerScopeAuthorizationApi(test);
 	registerBoundRefusals(test);
-	if (backend === "D1")
-		registerScopeApiQueryBudget(test, (f) => {
-			const db = databases.get(f.store);
-			if (!db) throw new Error("Missing fixture database");
-			return db;
-		});
+	registerGroupView(test);
+	if (backend !== "D1") return;
+	const database = (f: GrantFixture) => {
+		const db = databases.get(f.store);
+		if (!db) throw new Error("Missing fixture database");
+		return db;
+	};
+	registerScopeApiQueryBudget(test, database);
+	registerGroupViewSingleRead(test, database);
 });

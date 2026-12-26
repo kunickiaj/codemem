@@ -27,7 +27,8 @@ const NONCE = "bound-refusal-nonce";
 const UNAUTHENTICATED_LIMIT = 3;
 
 const catalogPath = (f: GrantFixture) => `/v1/scopes?group_id=${f.review.groupId}`;
-const ROUTES = { catalog: catalogPath, members: (f: GrantFixture) => pathFor(f) };
+const viewPath = (f: GrantFixture) => `/v1/group-view?group_id=${f.review.groupId}`;
+const ROUTES = { catalog: catalogPath, members: (f: GrantFixture) => pathFor(f), view: viewPath };
 
 /** `duringCheck` runs once, after the first signature check has passed or failed. */
 function fixtureApp(f: GrantFixture, duringCheck?: () => Promise<unknown>) {
@@ -123,7 +124,7 @@ export function registerBoundRefusals(test: Test) {
 function registerBoundAnswers(test: Test) {
 	test.for(
 		Object.keys(REFUSED).flatMap((name) =>
-			(["catalog", "members"] as const).map((route) => [name, route] as const),
+			(["catalog", "members", "view"] as const).map((route) => [name, route] as const),
 		),
 	)(
 		"a %s device's %s request gets a refusal that names it",
@@ -441,6 +442,17 @@ function registerDeviceLimit(test: Test) {
 		for (let n = 0; n < UNAUTHENTICATED_LIMIT + 1; n += 1)
 			await read(pathFor(f, `absent-${n}`), { "X-Opencode-Nonce": "other" });
 		expect((await read(catalogPath(f))).body).toEqual(bound(f, "device_disabled"));
+	});
+
+	test("the group view has its own checks", async ({ fixture: f }) => {
+		await seed(f);
+		await disable(f);
+		const { read } = fixtureApp(f);
+		for (let n = 0; n < UNAUTHENTICATED_LIMIT + 1; n += 1) {
+			await read(pathFor(f, `absent-${n}`));
+			await read(catalogPath(f));
+		}
+		expect((await read(viewPath(f))).body).toEqual(bound(f, "device_disabled"));
 	});
 
 	test("a HEAD request causes no check", async ({ fixture: f }) => {
