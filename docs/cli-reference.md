@@ -72,7 +72,7 @@ codemem coordinator project delete garden
 | Command | What it does |
 |---|---|
 | `coordinator project list` | Lists the group's Projects with their Space, approved remotes and revision. |
-| `coordinator project review` | Lists the Projects whose memories on this device sit in more than one Space, or in a Space no record names. |
+| `coordinator project review` | Lists the Projects whose memories on this device sit in more than one Space, or in a Space no record names. It counts only memories that this device can read, and says how many others there are. |
 | `coordinator project set <project> <space>` | Files the Project into the Space. Each `--remote` approves a repository remote: memories from another remote stay where they are. Each `--source-space` also notifies that Space that the Project left it. |
 | `coordinator project delete <project>` | Deletes the Project's record. Each device moves the memories it wrote for that Project back to **This device only**. |
 
@@ -164,6 +164,13 @@ memory, and `totals.unreadable` says how many of them this device can't read. Al
 counts and examples come from readable memories. With a Project filter, unreadable
 memories aren't counted at all. `diagnostics extraction report` stops with an error if
 this device can't read one of the session's memories.
+
+### Projects with memories this device can't read
+
+Project lists, the policy review and **Split Projects** leave out what this device can't read. If it
+can't read one of a session's memories, the session's folder, Project name and Git remote aren't
+shown. Its readable memories still count in **Split Projects** if they have a Project label of
+their own.
 
 ### Command migration
 

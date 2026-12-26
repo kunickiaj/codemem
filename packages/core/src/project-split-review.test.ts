@@ -10,8 +10,8 @@ import { applyProjectSpaceRefiles } from "./project-space-refile.js";
 import {
 	confirmTestProjectSpaces,
 	installTestCommittedSpaceMove,
+	listTestSplitReview,
 } from "./project-space-test-fixtures.js";
-import { listProjectSplitReviewItems } from "./project-split-review.js";
 import {
 	recordTestLocalIdentity,
 	refreshTestScopeRows,
@@ -93,7 +93,7 @@ function memories(
 		);
 }
 
-const names = () => listProjectSplitReviewItems(db).map((item) => item.project_name);
+const names = () => listTestSplitReview(db).items.map((item) => item.project_name);
 
 describe("listing the review items for existing splits", () => {
 	it("lists a Project split across Spaces with its Spaces and remotes counted", () => {
@@ -102,7 +102,7 @@ describe("listing the review items for existing splits", () => {
 		memories(1, { scope: "local-default" });
 		memories(3, { scope: SPACE_A, project: "orchard" });
 
-		expect(listProjectSplitReviewItems(db)).toEqual([
+		expect(listTestSplitReview(db).items).toEqual([
 			{
 				project_name: "garden",
 				record_scope_id: null,
@@ -138,7 +138,7 @@ describe("listing the review items for existing splits", () => {
 			approvedRemotes: { garden: [kept] },
 		});
 
-		expect(listProjectSplitReviewItems(db)[0]).toMatchObject({
+		expect(listTestSplitReview(db).items[0]).toMatchObject({
 			remotes: [
 				{ remote: APPROVED, memories: 2 },
 				{ remote: null, memories: 1 },
@@ -157,7 +157,7 @@ describe("listing the review items for existing splits", () => {
 				records: { garden: SPACE_A },
 				approvedRemotes: { garden: approved },
 			});
-			return listProjectSplitReviewItems(db).map((item) => item.record_matches);
+			return listTestSplitReview(db).items.map((item) => item.record_matches);
 		};
 
 		expect(await items([])).toEqual([false]);
@@ -181,7 +181,7 @@ describe("listing the review items for existing splits", () => {
 			approvedRemotes: { garden: [APPROVED] },
 		});
 
-		expect(listProjectSplitReviewItems(db).map((item) => item.record_matches)).toEqual([false]);
+		expect(listTestSplitReview(db).items.map((item) => item.record_matches)).toEqual([false]);
 	});
 
 	it("leaves out a Project in one Space its record names, and one only on this device", async () => {
@@ -212,7 +212,7 @@ describe("listing the review items for existing splits", () => {
 			sync_coordinator_admin_secret: "secret",
 		});
 
-		expect(listProjectSplitReviewItems(db)[0]?.can_write_records).toBe(true);
+		expect(listTestSplitReview(db).items[0]?.can_write_records).toBe(true);
 	});
 
 	it("drops the item once the record exists and the refile leaves one Space", async () => {
@@ -230,7 +230,7 @@ describe("listing the review items for existing splits", () => {
 				{ revision: 1, project_name: "garden", left_scope_id: SPACE_B, entered_scope_id: SPACE_A },
 			],
 		});
-		expect(listProjectSplitReviewItems(db)[0]).toMatchObject({
+		expect(listTestSplitReview(db).items[0]).toMatchObject({
 			record_scope_id: SPACE_A,
 			suggested_scope_id: SPACE_A,
 			suggestion_source: "record",
@@ -252,10 +252,10 @@ describe("memories shared before Spaces in a review item", () => {
 			records: { garden: SPACE_A },
 			approvedRemotes: { garden: [APPROVED] },
 		});
-		const items = () => listProjectSplitReviewItems(db).map((item) => item.record_matches);
+		const items = () => listTestSplitReview(db).items.map((item) => item.record_matches);
 
 		expect(items()).toEqual([true]);
-		expect(listProjectSplitReviewItems(db)[0]?.spaces).toEqual([
+		expect(listTestSplitReview(db).items[0]?.spaces).toEqual([
 			{ scope_id: "legacy-shared-review", label: null, memories: 2 },
 			{ scope_id: SPACE_A, label: "Label space-a", memories: 1 },
 		]);
@@ -304,12 +304,12 @@ describe("suggesting a Space for a review item", () => {
 		db.prepare(`INSERT INTO project_scope_mappings(project_pattern, scope_id, priority, source,
 			created_at, updated_at) VALUES ('/work/*', ?, 100, 'user', ?, ?)`).run(SPACE_B, STAMP, STAMP);
 		const prepare = vi.spyOn(db, "prepare");
-		expect(listProjectSplitReviewItems(db)[0]?.suggested_scope_id).toBe(SPACE_B);
+		expect(listTestSplitReview(db).items[0]?.suggested_scope_id).toBe(SPACE_B);
 		const scans = prepare.mock.calls.filter(([sql]) => /SELECT DISTINCT cwd\b/i.test(sql));
 		expect(scans.length).toBeLessThanOrEqual(2);
 		prepare.mockRestore();
 		db.prepare("UPDATE project_scope_mappings SET scope_id = ?").run(SPACE_A);
-		expect(listProjectSplitReviewItems(db)[0]?.suggested_scope_id).toBe(SPACE_A);
+		expect(listTestSplitReview(db).items[0]?.suggested_scope_id).toBe(SPACE_A);
 	});
 
 	it("seeds the suggestion from this device's released mapping rows", () => {
@@ -322,7 +322,7 @@ describe("suggesting a Space for a review item", () => {
 			STAMP,
 		);
 
-		expect(listProjectSplitReviewItems(db)[0]).toMatchObject({
+		expect(listTestSplitReview(db).items[0]).toMatchObject({
 			suggested_scope_id: SPACE_B,
 			suggestion_source: "mapping",
 		});
@@ -343,7 +343,7 @@ describe("suggesting a Space for a review item", () => {
 			records: { garden: SPACE_A },
 		});
 
-		expect(listProjectSplitReviewItems(db)[0]).toMatchObject({
+		expect(listTestSplitReview(db).items[0]).toMatchObject({
 			suggested_scope_id: SPACE_A,
 			suggestion_source: "record",
 		});
@@ -361,7 +361,7 @@ describe("committed Space moves", () => {
 		memories(2, { scope: destination });
 		memories(1, { scope: SPACE_A });
 
-		expect(listProjectSplitReviewItems(db)).toEqual([
+		expect(listTestSplitReview(db).items).toEqual([
 			expect.objectContaining({
 				project_name: "garden",
 				record_scope_id: null,
@@ -390,6 +390,6 @@ describe("source Spaces a review item names", () => {
 
 		// space-a is inactive and space-c has no membership row: memories leave both on any change,
 		// and the coordinator would refuse either one as a source.
-		expect(listProjectSplitReviewItems(db)[0]?.resolve_source_spaces).toEqual([SPACE_B]);
+		expect(listTestSplitReview(db).items[0]?.resolve_source_spaces).toEqual([SPACE_B]);
 	});
 });

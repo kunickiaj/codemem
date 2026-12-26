@@ -1,4 +1,5 @@
 import type { Database } from "./db.js";
+import type { CheckedReadContext } from "./filters.js";
 import { isPolicyTeamMembershipActiveForMode } from "./policy-team-device-eligibility.js";
 import {
 	RECIPIENT_POLICY_CONTRACT_VERSION,
@@ -9,10 +10,7 @@ import {
 	type RecipientPolicyTeamMembershipV1,
 	type RecipientPolicyTeamV1,
 } from "./recipient-policy-contract.js";
-import {
-	canonicalRepositoryProjectIdentity,
-	repositoryIdentitiesByWorkspace,
-} from "./repository-mapping-aliases.js";
+import { readSavedProjectNames } from "./shown-repository-identities.js";
 
 export interface RecipientPolicyIntentGraphV1 {
 	version: RecipientPolicyContractVersion;
@@ -52,14 +50,11 @@ function recipientIntentSource(
 
 function projectRecipientFromRow(
 	value: Record<string, unknown>,
-	repositoryIdentities: ReadonlyMap<string, string>,
+	canonicalProjectIdentity: string,
 ): RecipientPolicyProjectRecipientV1 {
 	const base = {
 		version: RECIPIENT_POLICY_CONTRACT_VERSION,
-		canonicalProjectIdentity: canonicalRepositoryProjectIdentity(
-			repositoryIdentities,
-			String(value.canonical_project_identity ?? ""),
-		),
+		canonicalProjectIdentity,
 		intentSource: recipientIntentSource(value.provenance),
 		policyRevision: String(value.policy_revision ?? ""),
 		status: value.status === "active" ? ("active" as const) : ("revoked" as const),
@@ -75,8 +70,11 @@ function projectRecipientKey(recipient: RecipientPolicyProjectRecipientV1): stri
 	return `${recipient.canonicalProjectIdentity}\u0000${recipient.recipientKind}\u0000${recipientId}`;
 }
 
-function projectRecipientIntent(db: Database): RecipientPolicyProjectRecipientV1[] {
-	const repositoryIdentities = repositoryIdentitiesByWorkspace(db);
+function projectRecipientIntent(
+	db: Database,
+	readContext: CheckedReadContext | undefined,
+): RecipientPolicyProjectRecipientV1[] {
+	const { policyIdentity, shownAs } = readSavedProjectNames(db, readContext);
 	const rows = db
 		.prepare(
 			`SELECT canonical_project_identity, recipient_kind, recipient_id, status,
@@ -88,10 +86,10 @@ function projectRecipientIntent(db: Database): RecipientPolicyProjectRecipientV1
 	const recipients = new Map<string, RecipientPolicyProjectRecipientV1>();
 	const winnerByKey = new Map<string, { persistedProjectIdentity: string; updatedAt: string }>();
 	for (const value of rows) {
-		const recipient = projectRecipientFromRow(value, repositoryIdentities);
+		const persistedProjectIdentity = String(value.canonical_project_identity ?? "");
+		const recipient = projectRecipientFromRow(value, policyIdentity(persistedProjectIdentity));
 		const key = projectRecipientKey(recipient);
 		const current = recipients.get(key);
-		const persistedProjectIdentity = String(value.canonical_project_identity ?? "");
 		const updatedAt = String(value.updated_at ?? "");
 		const winner = winnerByKey.get(key);
 		const winnerIsCanonical =
@@ -105,10 +103,19 @@ function projectRecipientIntent(db: Database): RecipientPolicyProjectRecipientV1
 			winnerByKey.set(key, { persistedProjectIdentity, updatedAt });
 		}
 	}
-	return [...recipients.values()];
+	// Which row wins is decided per Project. Only its names depend on what is shown.
+	return [...recipients].flatMap(([key, recipient]) =>
+		shownAs(
+			winnerByKey.get(key)?.persistedProjectIdentity ?? recipient.canonicalProjectIdentity,
+		).map((canonicalProjectIdentity) => ({ ...recipient, canonicalProjectIdentity })),
+	);
 }
 
-export function listRecipientPolicyIntent(db: Database): RecipientPolicyIntentGraphV1 {
+/** With `readContext`, Projects are named as the lists for that reader name them. */
+export function listRecipientPolicyIntent(
+	db: Database,
+	readContext?: CheckedReadContext,
+): RecipientPolicyIntentGraphV1 {
 	const identities = db
 		.prepare(
 			`SELECT actor_id, display_name, is_local, status, merged_into_actor_id
@@ -183,7 +190,7 @@ export function listRecipientPolicyIntent(db: Database): RecipientPolicyIntentGr
 				status: value.status === "active" ? "active" : "revoked",
 			};
 		});
-	const projectRecipients = projectRecipientIntent(db);
+	const projectRecipients = projectRecipientIntent(db, readContext);
 	return {
 		version: RECIPIENT_POLICY_CONTRACT_VERSION,
 		identities,

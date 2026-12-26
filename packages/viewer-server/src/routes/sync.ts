@@ -33,6 +33,7 @@ import type {
 	RecipientReviewedIntentV1,
 	ReplicationOp,
 	RepositoryIdentitySnapshot,
+	RepositoryIdentitySnapshots,
 	SemanticIndexDiagnostics,
 	ShareOperationLifecycleStepInput,
 	ShareOperationPlan,
@@ -56,7 +57,6 @@ import {
 	CoordinatorJoinConfirmationRequiredError,
 	CoordinatorReciprocalApprovalRequestChangedError,
 	CoordinatorUrlRefusedError,
-	canonicalRepositoryProjectIdentity,
 	canonicalWorkspaceIdentity,
 	claimRecipientPolicyActorMutations,
 	claimRecipientPolicyPublicationMutation,
@@ -124,6 +124,7 @@ import {
 	getSyncResetState,
 	type InboundScopeRejectionPeerSummary,
 	type InvitePayload,
+	inOneSnapshot,
 	inviteTokenDigest,
 	isCoordinatorAdminDevice,
 	isPeerTrustBindingCompatible,
@@ -191,6 +192,8 @@ import {
 	readCodememConfigFile,
 	readCoordinatorSyncConfig,
 	readPairingInstanceId,
+	readSavedProjectNames,
+	readShownRepositoryIdentitySnapshot,
 	readViewerPidFile,
 	recheckRemovalFromSharing,
 	recipientInviteAuthoritativeIdentityId,
@@ -225,11 +228,13 @@ import {
 	SYNC_FEATURES_HEADER,
 	SYNC_SCOPE_QUERY_PARAM,
 	SyncEntryTooLargeError,
+	savedProjectNames,
 	schema,
 	scopeResetReason,
 	scopesWrittenByInboundOp,
 	serializeRecipientPolicyTeamMutation,
 	setPeerProjectFilterChecked,
+	shownSessionSql,
 	spaceDecision,
 	summarizeInboundScopeRejections,
 	supportsSyncFeature,
@@ -3032,30 +3037,30 @@ export function listRecipientPolicyReconciliationStatus(
 			)
 			.all() as Array<{ canonical_project_identity: string }>
 	).map((row) => row.canonical_project_identity);
-	const repositoryIdentities = repositoryIdentitiesByWorkspace(store.db);
+	const { policyIdentity, shownAs } = inOneSnapshot(store.db, () =>
+		readSavedProjectNames(store.db, store.ownershipFilterContext()),
+	);
 	const aliasesByProject = new Map<string, string[]>();
 	for (const projectId of projectIds) {
-		const canonical = canonicalRepositoryProjectIdentity(repositoryIdentities, projectId);
+		const canonical = policyIdentity(projectId);
 		aliasesByProject.set(canonical, [...(aliasesByProject.get(canonical) ?? []), projectId]);
 	}
 	const canonicalProjectIds = [...aliasesByProject.keys()].toSorted();
 	return {
 		version: 1,
-		items: canonicalProjectIds.map((canonicalProjectIdentity) => {
+		items: canonicalProjectIds.flatMap((projectId) => {
+			const saved = aliasesByProject.get(projectId) ?? [];
 			const state = recipientPolicyReadState(
-				recipientPolicyAuthorityForAliases(
-					store,
-					canonicalProjectIdentity,
-					aliasesByProject.get(canonicalProjectIdentity) ?? [],
-				),
+				recipientPolicyAuthorityForAliases(store, projectId, saved),
 			);
-			return {
+			const named = saved.includes(projectId) ? projectId : (saved[0] ?? projectId);
+			return shownAs(named).map((canonicalProjectIdentity) => ({
 				canonicalProjectIdentity,
 				state,
 				...recipientPolicyReadCopy(state),
 				deliveredCopiesMayRemain: true,
 				revocationWarning: SCOPE_MEMBERSHIP_REVOCATION_LIMITATION,
-			};
+			}));
 		}),
 	};
 }
@@ -4962,7 +4967,12 @@ function collectLegacySharedReviewGroups(store: MemoryStore) {
 		};
 	}
 	const ownedBySelf = store.buildOwnershipPredicate();
-	const repositoryIdentities = repositoryIdentitiesByWorkspace(store.db);
+	const repositoryIdentities = repositoryIdentitiesByWorkspace(store.db, {
+		repositoryIdentitySnapshot: readShownRepositoryIdentitySnapshot(
+			store.db,
+			store.ownershipFilterContext(),
+		),
+	});
 	const groups = new Map<string, LegacySharedReviewGroupAccumulator>();
 	let memoryCount = 0;
 	let lastUpdatedAt: string | null = null;
@@ -5045,8 +5055,10 @@ function syncStatusQuery(query: Record<string, string>, options: { adminReads: b
 }
 
 function legacySharedReviewSummary(store: MemoryStore): Record<string, unknown> {
-	const collected = collectLegacySharedReviewGroups(store);
-	const groups = materializeLegacySharedReviewGroups(store, collected.groups);
+	const { collected, groups } = inOneSnapshot(store.db, () => {
+		const collected = collectLegacySharedReviewGroups(store);
+		return { collected, groups: materializeLegacySharedReviewGroups(store, collected.groups) };
+	});
 	return {
 		scope_id: LEGACY_SHARED_REVIEW_SCOPE_ID,
 		memory_count: collected.memoryCount,
@@ -5116,7 +5128,9 @@ function legacySharedReviewMemorySample(
 	};
 }
 
+/** A session with a memory that this device may not read shows only its memories' own labels. */
 function legacySharedReviewSummaryRows(store: MemoryStore): Iterable<LegacySharedReviewSummaryRow> {
+	const shown = shownSessionSql(store.ownershipFilterContext());
 	return store.db
 		.prepare(
 			`SELECT m.id,
@@ -5124,23 +5138,26 @@ function legacySharedReviewSummaryRows(store: MemoryStore): Iterable<LegacyShare
 			        m.updated_at,
 			        m.kind,
 			        m.title,
-			        s.project,
+			        CASE WHEN s.id IS NULL THEN m.project ELSE s.project END AS project,
 			        s.cwd,
 			        s.git_remote,
 			        s.git_branch,
-			        m.workspace_id,
+			        CASE WHEN s.id IS NULL THEN NULL ELSE m.workspace_id END AS workspace_id,
 			        m.actor_id,
 			        m.origin_device_id,
 			        m.metadata_json,
 			        s.metadata_json AS session_metadata_json
 			 FROM memory_items m
-			 LEFT JOIN sessions s ON s.id = m.session_id
+			 LEFT JOIN sessions s ON s.id = m.session_id AND ${shown.sql}
 			 WHERE m.scope_id = ?
 			   AND m.active = 1
 			   AND m.deleted_at IS NULL
 			 ORDER BY COALESCE(m.updated_at, m.created_at, '') DESC, m.id DESC`,
 		)
-		.iterate(LEGACY_SHARED_REVIEW_SCOPE_ID) as Iterable<LegacySharedReviewSummaryRow>;
+		.iterate(
+			...shown.params,
+			LEGACY_SHARED_REVIEW_SCOPE_ID,
+		) as Iterable<LegacySharedReviewSummaryRow>;
 }
 
 function legacySharedReviewSampleBodies(
@@ -5192,10 +5209,12 @@ export interface ProjectInventoryMemoryRow {
 	session_metadata_json: string | null;
 }
 
+/** The Project's memories as the Project list counts them, so none in a withheld session. */
 export function projectInventoryRowsForWorkspace(
 	store: MemoryStore,
 	workspaceIdentity: string,
 ): ProjectInventoryMemoryRow[] {
+	const shown = shownSessionSql(store.ownershipFilterContext(), "m.session_id");
 	const rows = store.db
 		.prepare(
 			`SELECT m.id,
@@ -5212,10 +5231,16 @@ export function projectInventoryRowsForWorkspace(
 			 FROM memory_items m
 			 LEFT JOIN sessions s ON s.id = m.session_id
 			 WHERE m.active = 1
-			   AND m.deleted_at IS NULL`,
+			   AND m.deleted_at IS NULL
+			   AND ${shown.sql}`,
 		)
-		.all() as ProjectInventoryMemoryRow[];
-	const repositoryIdentities = repositoryIdentitiesByWorkspace(store.db);
+		.all(...shown.params) as ProjectInventoryMemoryRow[];
+	const repositoryIdentities = repositoryIdentitiesByWorkspace(store.db, {
+		repositoryIdentitySnapshot: readShownRepositoryIdentitySnapshot(
+			store.db,
+			store.ownershipFilterContext(),
+		),
+	});
 	return rows.filter((row) => {
 		const identity = canonicalWorkspaceIdentity({
 			cwd: row.cwd,
@@ -5255,7 +5280,9 @@ function forgetProjectInventoryLocalMemories(
 	if (!input.workspaceIdentity.trim()) {
 		throw new Error("workspace_identity must be a non-empty string");
 	}
-	const rows = projectInventoryRowsForWorkspace(store, input.workspaceIdentity);
+	const rows = inOneSnapshot(store.db, () =>
+		projectInventoryRowsForWorkspace(store, input.workspaceIdentity),
+	);
 	if (rows.length === 0) throw new Error("project identity not found");
 	const ownedBySelf = store.buildOwnershipPredicate();
 	const localRows = rows.filter((row) => ownedBySelf(row as unknown as Record<string, unknown>));
@@ -6571,7 +6598,7 @@ function serializeProjectScopeInventory(
 function projectSharingByRepository(
 	store: MemoryStore,
 	operations: Awaited<ReturnType<typeof shareOperationReadModels>>,
-	repositoryIdentitySnapshot?: RepositoryIdentitySnapshot,
+	snapshots: RepositoryIdentitySnapshots,
 ): Map<string, Array<Record<string, unknown>>> {
 	const operationById = new Map(operations.map((operation) => [operation.operation_id, operation]));
 	const sharingByProject = new Map<string, Array<Record<string, unknown>>>();
@@ -6579,12 +6606,19 @@ function projectSharingByRepository(
 	const mappings = store.db
 		.prepare("SELECT workspace_identity, project_pattern FROM project_scope_mappings")
 		.all() as Array<{ workspace_identity: string | null; project_pattern: string }>;
-	const repositoryIdentities = repositoryIdentitiesByWorkspace(store.db, {
-		repositoryIdentitySnapshot,
-		knownRepositoryIdentities: mappings.flatMap((mapping) => [
-			mapping.workspace_identity,
-			mapping.project_pattern,
-		]),
+	const knownRepositoryIdentities = mappings.flatMap((mapping) => [
+		mapping.workspace_identity,
+		mapping.project_pattern,
+	]);
+	const identities = (repositoryIdentitySnapshot: RepositoryIdentitySnapshot) =>
+		repositoryIdentitiesByWorkspace(store.db, {
+			repositoryIdentitySnapshot,
+			knownRepositoryIdentities,
+		});
+	const { policyIdentity, shownAs } = savedProjectNames({
+		all: identities(snapshots.all),
+		shown: identities(snapshots.shown),
+		shownSnapshot: snapshots.shown,
 	});
 	const seenOperationProjects = new Set<string>();
 	const reviewed = store.db
@@ -6596,23 +6630,20 @@ function projectSharingByRepository(
 	for (const item of reviewed) {
 		const operation = operationById.get(item.operation_id);
 		if (!operation) continue;
-		const projectId = canonicalRepositoryProjectIdentity(
-			repositoryIdentities,
-			item.canonical_project_identity,
-		);
+		const projectId = policyIdentity(item.canonical_project_identity);
 		const operationProjectKey = `${item.operation_id}\u0000${projectId}`;
 		if (seenOperationProjects.has(operationProjectKey)) continue;
 		seenOperationProjects.add(operationProjectKey);
-		const current = sharingByProject.get(projectId) ?? [];
-		current.push({
+		const sharing = {
 			person: operation.person,
 			lifecycle: {
 				state: operation.lifecycle.state,
 				label: operation.lifecycle.label,
 				explanation: operation.lifecycle.explanation,
 			},
-		});
-		sharingByProject.set(projectId, current);
+		};
+		for (const shown of shownAs(item.canonical_project_identity))
+			sharingByProject.set(shown, [...(sharingByProject.get(shown) ?? []), sharing]);
 	}
 	return sharingByProject;
 }
@@ -6975,18 +7006,30 @@ async function revokeBootstrapGrantRoute(c: Context) {
 	}
 }
 
-/** Only `false` or `0` prunes, so clients that omit the parameter keep the full list. */
+function shownRecipientPolicyIntent(store: MemoryStore) {
+	return inOneSnapshot(store.db, () =>
+		listRecipientPolicyIntent(store.db, store.ownershipFilterContext()),
+	);
+}
+
+function shownProjectCandidates(store: MemoryStore, limit: number) {
+	return inOneSnapshot(store.db, () =>
+		listProjectScopeCandidates(store.db, { limit, readContext: store.ownershipFilterContext() }),
+	);
+}
+
 function sharingDomainSettingsRoute(c: Context, store: MemoryStore) {
 	const includeProjects = c.req.query("include_projects") !== "false";
 	const limit = Math.max(1, queryInt(c.req.query("limit"), 250));
 	return c.json({
 		scopes: listSharingDomainSettingsScopes(store.db),
 		mappings: listProjectScopeSettingsMappings(store.db),
-		projects: includeProjects ? listProjectScopeCandidates(store.db, { limit }) : [],
+		projects: includeProjects ? shownProjectCandidates(store, limit) : [],
 		local_default_scope_id: LOCAL_DEFAULT_SCOPE_ID,
 	});
 }
 
+/** Only `false` or `0` prunes, so clients that omit the parameter keep the full list. */
 function includeEmptyProjectsParam(value: string | undefined): boolean {
 	const normalized = value?.trim().toLowerCase();
 	return normalized !== "false" && normalized !== "0";
@@ -7018,12 +7061,12 @@ async function projectScopeInventoryRoute(
 		signal,
 	);
 	if (!result?.listing) return c.json(PROJECT_INVENTORY_UNAVAILABLE, 503);
-	const { inventory, repositoryIdentitySnapshot } = result.listing;
+	const { inventory, repositoryIdentitySnapshots } = result.listing;
 	const operations = await shareOperationReadModels(store, undefined, false);
 	const sharingByProject = projectSharingByRepository(
 		store,
 		operations,
-		repositoryIdentitySnapshot,
+		repositoryIdentitySnapshots,
 	);
 	const payload = serializeProjectScopeInventory(store, inventory, sharingByProject);
 	if (signal.aborted || !result.isCurrent()) return c.json(PROJECT_INVENTORY_UNAVAILABLE, 503);
@@ -7084,6 +7127,7 @@ function resolveReviewIfAllowed(
 	const context = {
 		localActorId: store.actorId,
 		localDeviceId: store.deviceId,
+		readContext: () => store.ownershipFilterContext(),
 		beforeResolve: () => {
 			if (!canChangeRecipientAccess(readConfig)) throw new Error(ACCESS_CHANGE_REFUSAL.error);
 			requireLocalActorRecord(store);
@@ -8181,8 +8225,7 @@ export function syncRoutes(
 	app.get("/api/sync/sharing-domains/settings", (c) => sharingDomainSettingsRoute(c, getStore()));
 
 	app.route("/", deviceRenameRoutes(getStore)).get("/api/sync/recipient-policy/v1/intent", (c) => {
-		const store = getStore();
-		return c.json(listRecipientPolicyIntent(store.db));
+		return c.json(shownRecipientPolicyIntent(getStore()));
 	});
 
 	app.get("/api/sync/recipient-policy/v1/reconciliation-status", (c) => {

@@ -34,9 +34,9 @@ import {
 	confirmTestProjectSpaces,
 	installTestCommittedSpaceMove,
 	installTestPendingSpaceMove,
+	listTestSplitReview,
 	type TestProjectSpaceChange,
 } from "./project-space-test-fixtures.js";
-import { listProjectSplitReviewItems } from "./project-split-review.js";
 import { RESERVED_SPACES } from "./reserved-space-ids.js";
 import { authorityId, refreshConfiguredScopeMembershipCache } from "./scope-membership-cache.js";
 import {
@@ -1179,7 +1179,7 @@ describe("a Space move this device committed before the upgrade", () => {
 		await recordProjects({});
 		releaseSpaceMovePauses(db);
 		const suggested = () =>
-			listProjectSplitReviewItems(db).find((item) => item.project_name === "meadow");
+			listTestSplitReview(db).items.find((item) => item.project_name === "meadow");
 		expect(suggested()).toMatchObject({
 			suggested_scope_id: destination,
 			suggestion_source: "committed_move",

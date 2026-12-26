@@ -6,6 +6,7 @@ import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { unreadableMemoriesSql } from "./filters.js";
 import { populateMemoryRefs } from "./ref-populate.js";
 import { MemoryStore } from "./store.js";
 
@@ -47,6 +48,17 @@ function median(read: () => unknown[]): string {
 	return `${times[RUNS >> 1]?.toFixed(1)} ms`;
 }
 
+/** How SQLite looks up the sessions with unreadable memories. It must scan no table or index. */
+function lookupPlan(store: MemoryStore): string {
+	const lookup = unreadableMemoriesSql(store.ownershipFilterContext(), "session_id");
+	if (!lookup) throw new Error("Expected a check on Spaces");
+	const plan = store.db.prepare(`EXPLAIN QUERY PLAN ${lookup.sql}`).all(...lookup.params);
+	const steps = (plan as { detail: string }[]).map(({ detail }) => detail);
+	const reads = steps.filter((detail) => /memory_items|later/.test(detail));
+	for (const read of reads) expect(read).toMatch(/^SEARCH /);
+	return reads.map((read) => `  ${read}\n`).join("");
+}
+
 it.skipIf(!RESULT)(
 	"measures reads with a Project filter",
 	() => {
@@ -56,7 +68,8 @@ it.skipIf(!RESULT)(
 			const project = { project: "p10" };
 			const search = median(() => store.search("needle number", 10, project));
 			const files = median(() => store.findByFile("src/a.ts", project));
-			appendFileSync(RESULT ?? "", `${stored}: search ${search}, findByFile ${files}\n`);
+			const times = `search ${search}, findByFile ${files}`;
+			appendFileSync(RESULT ?? "", `${stored}: ${times}\n${lookupPlan(store)}`);
 		};
 		try {
 			store.db.transaction(() => fill(store))();

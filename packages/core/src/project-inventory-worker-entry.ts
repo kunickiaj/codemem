@@ -2,27 +2,29 @@ import { isMainThread, parentPort, workerData } from "node:worker_threads";
 import { isDatabaseFileUnchanged } from "./database-file-identity.js";
 import { connectReadOnly, type Database } from "./db.js";
 import { readLocalIdentityGenerationMarker } from "./local-identity-generation.js";
+import { readContextOf } from "./local-read-context.js";
 import { readProjectInventory } from "./project-inventory-read.js";
 import {
+	type ProjectReadAnswer,
 	type ProjectReadRequest,
 	type ProjectReadResult,
 	type ProjectReadWorkerJob,
+	readRecipientPolicyReviewFor,
 	sameInventoryIdentityGeneration,
 } from "./project-inventory-worker-proof.js";
 import { readProjectSplitReview } from "./project-split-review.js";
-import { listRecipientPolicyReview } from "./recipient-policy-review.js";
 
 function readProjects(db: Database, request: ProjectReadRequest): ProjectReadResult {
 	if (request.kind === "splitReview") {
 		return { kind: request.kind, value: readProjectSplitReview(db, request.input) };
 	}
 	if (request.kind === "recipientPolicyReview") {
-		return { kind: request.kind, value: listRecipientPolicyReview(db, request.input) };
+		return { kind: request.kind, value: readRecipientPolicyReviewFor(db, request.input) };
 	}
 	return { kind: request.kind, value: readProjectInventory(db, request.input) };
 }
 
-function run({ file, identityGeneration, request }: ProjectReadWorkerJob) {
+function run({ file, identityGeneration, request }: ProjectReadWorkerJob): ProjectReadAnswer {
 	if (!isDatabaseFileUnchanged(file)) throw new Error("project_inventory_file_changed");
 	const db = connectReadOnly(file.path);
 	try {
@@ -33,7 +35,8 @@ function run({ file, identityGeneration, request }: ProjectReadWorkerJob) {
 		const result = db
 			.transaction(() => {
 				if (!generationMatches()) throw new Error("project_inventory_identity_changed");
-				return readProjects(db, request);
+				const { visibleScopeIds } = readContextOf(db, request.input.reader);
+				return { ...readProjects(db, request), readableSpaces: visibleScopeIds };
 			})
 			.deferred();
 		if (!generationMatches() || !isDatabaseFileUnchanged(file)) {

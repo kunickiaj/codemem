@@ -147,6 +147,17 @@ describe("the Split Projects list", () => {
 		);
 	});
 
+	it("says how many memories aren't counted, if any", async () => {
+		await renderList();
+		expect(section()?.textContent).not.toContain("Not counted");
+		routes[`GET ${PATH}/review`] = { body: { items: [item()], unreadable: 3 } };
+		await renderList();
+		expect(section()?.textContent).toContain("Not counted: 3 memories this device can't read");
+		routes[`GET ${PATH}/review`] = { body: { items: [], unreadable: 3 } };
+		await renderList();
+		expect(section()?.textContent).toContain("Not counted: 3 memories this device can't read");
+	});
+
 	it("does not say sharing is paused when every split Project has a Space", async () => {
 		routes[`GET ${PATH}/review`] = {
 			body: { items: [item({ record_scope_id: "space-team" })] },

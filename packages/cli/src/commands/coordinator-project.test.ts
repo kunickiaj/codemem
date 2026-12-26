@@ -24,7 +24,12 @@ import { BetterSqliteCoordinatorStore, createCoordinatorApp, MemoryStore } from 
 import { readCoordinatorSyncConfig } from "../../../core/src/coordinator-sync-config.js";
 import { applyProjectSpaceRefiles } from "../../../core/src/project-space-refile.js";
 import { applyProjectSpaceRemovals } from "../../../core/src/project-space-send.js";
-import { confirmTestProjectSpaces } from "../../../core/src/project-space-test-fixtures.js";
+import {
+	addReadableTestSpace,
+	confirmTestProjectSpaces,
+} from "../../../core/src/project-space-test-fixtures.js";
+import { refreshTestScopeRows } from "../../../core/src/scope-membership-cache-test-fixtures.js";
+import { ensureDeviceIdentity, loadPublicKey } from "../../../core/src/sync-identity.js";
 import { buildCoordinatorProjectCommand } from "./coordinator-project.js";
 
 const ORIGIN = "https://coordinator.example.test";
@@ -501,6 +506,18 @@ function joinSpaces(device: MemoryStore, spaces: string[]): void {
 	}
 }
 
+/** Gives a device a real key and memberships for it, so that it may read its coordinator Spaces. */
+async function proveMemberships(device: MemoryStore, deviceId: string): Promise<void> {
+	const keysDir = join(dir, `${deviceId}-keys`);
+	vi.stubEnv("CODEMEM_KEYS_DIR", keysDir);
+	device.db.exec("DELETE FROM sync_device");
+	ensureDeviceIdentity(device.db, { deviceId, keysDir });
+	device.db.exec(
+		"UPDATE replication_scopes SET coordinator_id = 'coordinator' WHERE group_id > ''",
+	);
+	await refreshTestScopeRows(device.db, { [deviceId]: loadPublicKey(keysDir) ?? "" }, { keysDir });
+}
+
 /** Refreshes a device's records with every change its Spaces read, then applies them. */
 async function syncDevice(path: string, spaces: string[]) {
 	const device = new MemoryStore(path);
@@ -737,6 +754,7 @@ describe("naming a source Space the admin device can't see", () => {
 		const peerPath = peerCopy("laptop", "space-c");
 		const authorDevice = new MemoryStore(authorPath);
 		joinSpaces(authorDevice, ["space-b", "space-c"]);
+		await proveMemberships(authorDevice, "author");
 		await confirmTestProjectSpaces(authorDevice.db, {
 			coordinatorUrl: ORIGIN,
 			groupId: GROUP,
@@ -774,6 +792,23 @@ describe("naming a source Space the admin device can't see", () => {
 	});
 });
 
+it("says how many memories this device can't read", async () => {
+	const local = new MemoryStore(dbPath);
+	// A Space that this device isn't in.
+	local.db
+		.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
+			active, scope_id, origin_device_id, project)
+			SELECT session_id, kind, 'third', body_text, created_at, updated_at, 1, 'space-unknown',
+				'peer', 'hidden-project' FROM memory_items LIMIT 1`)
+		.run();
+	local.close();
+	await buildCoordinatorProjectCommand().parseAsync(["review", "--db-path", dbPath], {
+		from: "user",
+	});
+	expect(printed()).toContain("Memories that this device can't read, not counted here: 1.");
+	expect(printed()).not.toContain("hidden-project");
+});
+
 describe("codemem coordinator project review", () => {
 	const review = (...args: string[]) =>
 		buildCoordinatorProjectCommand().parseAsync(["review", ...args, "--db-path", dbPath], {
@@ -783,6 +818,7 @@ describe("codemem coordinator project review", () => {
 	beforeEach(() => {
 		// garden now also has a memory in space-a, beside the one on this device.
 		const local = new MemoryStore(dbPath);
+		for (const scopeId of ["space-a", "space-b"]) addReadableTestSpace(local.db, scopeId);
 		local.db
 			.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
 				active, scope_id, origin_device_id, project)
@@ -801,7 +837,7 @@ describe("codemem coordinator project review", () => {
 				record_scope_id: null,
 				spaces: [
 					{ scope_id: "local-default", label: null, memories: 1 },
-					{ scope_id: "space-a", label: null, memories: 1 },
+					{ scope_id: "space-a", label: "Label space-a", memories: 1 },
 				],
 				remotes: [{ remote: null, memories: 2 }],
 				suggested_scope_id: null,
@@ -814,7 +850,7 @@ describe("codemem coordinator project review", () => {
 		]);
 
 		await review();
-		expect(printed()).toContain("garden: local-default 1, space-a 1");
+		expect(printed()).toContain("garden: local-default 1, Label space-a 1");
 		expect(printed()).toContain("  Remotes: unknown 2");
 		expect(printed()).toContain(
 			`  Resolve: codemem coordinator project set garden <space> --db-path ${dbPath}`,

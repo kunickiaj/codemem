@@ -53,6 +53,7 @@ beforeEach(() => {
 		dbPath,
 		deviceId: "device-local",
 		actorId: "identity-local",
+		runtimeKeyOptions: { keysDir },
 	});
 	const device = readAccountLinkDevice(dbPath);
 	own = {

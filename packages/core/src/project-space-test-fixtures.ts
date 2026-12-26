@@ -7,7 +7,9 @@ import {
 	LEGACY_SOURCE_HISTORY_SCHEMA_SQL,
 	pinLegacySourceTransport,
 } from "./legacy-source-history-store.js";
+import type { LocalReader } from "./local-read-context.js";
 import { refreshProjectSpaceCache } from "./project-space-cache.js";
+import { listProjectSplitReview, type ProjectSplitReview } from "./project-split-review.js";
 import { authorityId } from "./scope-membership-cache.js";
 
 export interface TestProjectSpaceChange {
@@ -147,4 +149,23 @@ export function installTestPendingSpaceMove(
 		options.groupId,
 		new Set([options.sourceScopeId]),
 	);
+}
+
+/** The split review of the device that `recordTestLocalIdentity` recorded. */
+export function listTestSplitReview(db: Database): ProjectSplitReview {
+	const reader = db
+		.prepare("SELECT device_id AS deviceId, public_key AS publicKey FROM sync_device")
+		.get() as LocalReader | undefined;
+	return listProjectSplitReview({
+		db,
+		localReader: () => reader ?? { deviceId: "local", publicKey: null },
+	});
+}
+
+/** Records a Space that a person set up here, so its memories are readable without a coordinator. */
+export function addReadableTestSpace(db: Database, scopeId: string): void {
+	db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type,
+			membership_epoch, status, created_at, updated_at)
+		VALUES (?, ?, 'team', 'local', 0, 'active', 'now', 'now')
+		ON CONFLICT(scope_id) DO UPDATE SET authority_type = 'local'`).run(scopeId, `Label ${scopeId}`);
 }

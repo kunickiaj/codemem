@@ -49,6 +49,27 @@ export function withWithheldSessions(
 }
 
 /**
+ * A condition on a session ID that leaves out the sessions with an unreadable memory. In the `ON` of
+ * a left join it keeps their readable memories without the session's folder, Project name and
+ * remote. Without a context it leaves out nothing, for decisions that have to know every session.
+ */
+export function shownSessionSql(
+	context: CheckedReadContext | undefined,
+	sessionId = "s.id",
+): { sql: string; params: unknown[] } {
+	const unreadable = unreadableMemoriesSql(context, "session_id");
+	if (!unreadable) return { sql: "1", params: [] };
+	return { sql: `${sessionId} NOT IN (${unreadable.sql})`, params: unreadable.params };
+}
+
+/** Whether no session has an unreadable memory, so that what is shown is what decisions read. */
+export function everySessionShown(db: Database, context: CheckedReadContext): boolean {
+	const unreadable = unreadableMemoriesSql(context, "session_id");
+	if (!unreadable) throw new Error("The context doesn't check Spaces");
+	return !db.prepare(`SELECT 1 FROM (${unreadable.sql}) LIMIT 1`).get(...unreadable.params);
+}
+
+/**
  * The Project to show for each memory. One that isn't in the answer has no session, or isn't readable
  * any more. Access is looked up in the snapshot that reads the rows.
  */

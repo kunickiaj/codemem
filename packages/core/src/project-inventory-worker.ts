@@ -13,13 +13,14 @@ import {
 	readProjectInventory,
 } from "./project-inventory-read.js";
 import {
+	type ProjectReadAnswer,
 	type ProjectReadRequest,
-	type ProjectReadResult,
 	type ProjectReadWorkerJob,
+	readRecipientPolicyReviewFor,
 	sameInventoryIdentityGeneration,
+	sameReadableSpaces,
 } from "./project-inventory-worker-proof.js";
 import { readProjectSplitReview, splitReviewInput } from "./project-split-review.js";
-import { listRecipientPolicyReview } from "./recipient-policy-review.js";
 import { ensureScopeBackfillScopes } from "./scope-backfill.js";
 import type { MemoryStore } from "./store.js";
 
@@ -60,10 +61,10 @@ function waitForRead(
 	worker: Worker,
 	signal: AbortSignal,
 	remainingMs: number,
-): Promise<ProjectReadResult | null> {
+): Promise<ProjectReadAnswer | null> {
 	return new Promise((resolve) => {
 		let settled = false;
-		const finish = (result: ProjectReadResult | null) => {
+		const finish = (result: ProjectReadAnswer | null) => {
 			if (settled) return;
 			settled = true;
 			clearTimeout(timeout);
@@ -162,6 +163,18 @@ function startProjectRead(store: MemoryStore, job: ProjectReadWorkerJob, release
 	return worker;
 }
 
+/** An answer may leave only while exactly the Spaces that the worker could read are readable. */
+function currentAnswer(
+	store: MemoryStore,
+	storeUnchanged: () => boolean,
+	result: ProjectReadAnswer | null,
+) {
+	if (!result) return null;
+	const isCurrent = () =>
+		storeUnchanged() && sameReadableSpaces(result.readableSpaces, store.visibleScopeIds());
+	return isCurrent() ? { result, isCurrent } : null;
+}
+
 /** Each Viewer admits a small number of reads. A file-backed read never runs inline. */
 function createFileReader(limit: number) {
 	const slots = projectReadSlots(limit);
@@ -182,8 +195,7 @@ function createFileReader(limit: number) {
 			const worker = startProjectRead(store, read.job, slots.release);
 			reserved = false;
 			const result = await waitForRead(worker, signal, deadline - performance.now());
-			if (!result || !canRead()) return null;
-			return { result, isCurrent: read.isCurrent };
+			return signal.aborted ? null : currentAnswer(store, read.isCurrent, result);
 		} catch {
 			return null;
 		} finally {
@@ -196,10 +208,11 @@ export function createProjectReaders() {
 	const readFromFile = createFileReader(MAX_ACTIVE_WORKERS);
 	async function readInventory(
 		store: MemoryStore,
-		input: ProjectInventoryReadRequest,
+		request: Omit<ProjectInventoryReadRequest, "reader">,
 		signal: AbortSignal,
 	) {
 		if (signal.aborted) return null;
+		const input = { ...request, reader: store.localReader() };
 		if (store.db.memory) {
 			return inventoryDelivery(readProjectInventory(store.db, input), () => true);
 		}
@@ -218,10 +231,11 @@ export function createProjectReaders() {
 		const input = {
 			localActorId: store.actorId,
 			localDeviceId: store.deviceId,
+			reader: store.localReader(),
 			coordinatorEnabled: coordinatorEnabled(readCoordinatorSyncConfig()),
 		};
 		if (store.db.memory) {
-			return { value: listRecipientPolicyReview(store.db, input), isCurrent: () => true };
+			return { value: readRecipientPolicyReviewFor(store.db, input), isCurrent: () => true };
 		}
 		const read = await readFromFile(store, { kind: "recipientPolicyReview", input }, signal);
 		if (read?.result.kind !== "recipientPolicyReview") return null;
@@ -240,12 +254,14 @@ export function createSplitReviewReader() {
 		signal: AbortSignal,
 	) {
 		if (signal.aborted) return null;
-		const input = splitReviewInput(config);
-		if (!input) return [];
-		if (store.db.memory) return readProjectSplitReview(store.db, input);
+		const input = splitReviewInput(config, store.localReader());
+		if (!input) return { value: { items: [], unreadable: 0 }, isCurrent: () => true };
+		if (store.db.memory) {
+			return { value: readProjectSplitReview(store.db, input), isCurrent: () => true };
+		}
 		const read = await readFromFile(store, { kind: "splitReview", input }, signal);
-		if (read?.result.kind !== "splitReview" || signal.aborted || !read.isCurrent()) return null;
-		return read.result.value;
+		if (read?.result.kind !== "splitReview") return null;
+		return { value: read.result.value, isCurrent: read.isCurrent };
 	};
 }
 

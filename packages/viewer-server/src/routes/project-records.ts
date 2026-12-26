@@ -13,6 +13,7 @@ import {
 	coordinatorListProjectSpacesAction,
 	coordinatorListScopesAction,
 	createSplitReviewReader,
+	inOneSnapshot,
 	listCachedProjectRecords,
 	type MemoryStore,
 	type ProjectRecordAdminTarget,
@@ -24,6 +25,7 @@ import {
 	readCodememConfigFile,
 	readCoordinatorSyncConfig,
 	repositoryIdentityFromMetadata,
+	shownSessionSql,
 } from "@codemem/core";
 import { type Context, Hono } from "hono";
 import { parseViewerJsonBody, type StoreFactory } from "./sync.js";
@@ -104,16 +106,19 @@ async function listRecords(c: Context, store: MemoryStore, readConfig: ReadConfi
  * This store's memories of a Project by the approved-remote form of their session's remote. The
  * remote is read as the filing check reads it: the session's `git_remote`, else the repository
  * identity its metadata recorded, which capture keeps for sessions whose `git_remote` is empty.
+ * A session with a memory that this device may not read tells no remote.
  */
 function detectedRemotes(store: MemoryStore, projectName: string) {
+	const shown = shownSessionSql(store.ownershipFilterContext());
 	const rows = store.db
 		.prepare(
 			`SELECT s.git_remote AS remote, s.metadata_json AS metadata_json, COUNT(*) AS memories
 			 FROM memory_items m JOIN sessions s ON s.id = m.session_id
 			 WHERE m.active = 1 AND COALESCE(NULLIF(TRIM(m.project), ''), s.project) = ?
+			   AND ${shown.sql}
 			 GROUP BY s.git_remote, s.metadata_json`,
 		)
-		.all(projectName) as Array<{
+		.all(projectName, ...shown.params) as Array<{
 		remote: string | null;
 		metadata_json: string | null;
 		memories: number;
@@ -264,16 +269,20 @@ export function projectRecordRoutes(
 	app.get(PROJECT_RECORDS_PATH, (c) => listRecords(c, getStore(), readConfig));
 	const readSplitReview = createSplitReviewReader();
 	app.get(`${PROJECT_RECORDS_PATH}/review`, async (c) => {
-		const items = await readSplitReview(getStore(), readConfig(), c.req.raw.signal);
-		if (!items) return c.json({ error: "project_review_unavailable" }, 503);
-		return c.json({ items });
+		const { signal } = c.req.raw;
+		const review = await readSplitReview(getStore(), readConfig(), signal);
+		if (!review || signal.aborted || !review.isCurrent())
+			return c.json({ error: "project_review_unavailable" }, 503);
+		return c.json(review.value);
 	});
 	app.get(
 		`${PROJECT_RECORDS_PATH}/remotes`,
 		withAdmin((c) => {
 			const project = c.req.query("project")?.trim();
 			if (!project) return c.json({ error: "project_record_invalid" }, 400);
-			return c.json({ remotes: detectedRemotes(getStore(), project) });
+			return c.json({
+				remotes: inOneSnapshot(getStore().db, () => detectedRemotes(getStore(), project)),
+			});
 		}),
 	);
 	app.post(

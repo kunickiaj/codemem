@@ -157,19 +157,21 @@ function leavesSpace(db: Database, project: string, scopeId: string, deviceId: s
  * The coordinator Spaces this device's own memories of a Project sit in, other than `target`, where
  * a record change must name the Space before those memories may leave it: the same active
  * memberships `leavesSpace` checks. Memories in an inactive Space, or one this device left, move on
- * any change, and the coordinator would refuse such a Space as a source.
+ * any change, and the coordinator would refuse such a Space as a source. Only the memories in
+ * `shown` count, those that may be shown as this Project's.
  */
 export function ownMemoryCoordinatorSpaces(
 	db: Database,
 	rules: ProjectSpaceRules,
 	project: string,
 	target: string | null,
+	shown: ReadonlySet<number>,
 ): string[] {
 	const deviceId = rules.localDeviceId;
 	if (!deviceId) return [];
-	const scopes = ownMemories(db, rules, project, deviceId).map(
-		(row) => clean(row.scope_id) ?? LOCAL_DEFAULT_SCOPE_ID,
-	);
+	const scopes = ownMemories(db, rules, project, deviceId)
+		.filter((row) => shown.has(row.id))
+		.map((row) => clean(row.scope_id) ?? LOCAL_DEFAULT_SCOPE_ID);
 	return [...new Set(scopes)]
 		.filter((scopeId) => scopeId !== target && isCoordinatorSpaceMember(db, scopeId, deviceId))
 		.sort();

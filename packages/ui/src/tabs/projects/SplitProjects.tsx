@@ -8,6 +8,7 @@ import type { SplitReviewItem } from "../../lib/api/project-records";
 import { ProjectReviewList } from "./ProjectReviewList";
 import { openChooseSpace } from "./ProjectSpaceCell";
 import {
+	notCountedNote,
 	pausedSharingNote,
 	remoteDetailsSummary,
 	SPLIT_PROJECTS_HEADING,
@@ -106,12 +107,15 @@ export function SplitProjects({ scopeLabels }: Labels) {
 			</section>
 		);
 	}
-	if (review.status === "hidden" || review.items.length === 0) return null;
-	const { items } = review;
+	if (review.status === "hidden") return null;
+	const { items, unreadable } = review;
+	const notCounted = notCountedNote(unreadable);
+	if (items.length === 0 && !notCounted) return null;
 	const note = pausedSharingNote(items.filter(sharingPaused).length, spacesEditable());
 	return (
 		<section aria-labelledby="splitProjectsHeading" className="project-split-review">
 			{note ? <p className="project-split-paused">{note}</p> : null}
+			{notCounted ? <p className="small">{notCounted}</p> : null}
 			<ProjectReviewList
 				headingId="splitProjectsHeading"
 				count={items.length}

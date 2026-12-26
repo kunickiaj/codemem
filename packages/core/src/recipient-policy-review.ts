@@ -1,5 +1,6 @@
 import { coordinatorEnabled, readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
+import type { CheckedReadContext } from "./filters.js";
 import {
 	isLegacyUmbrellaScopeKind,
 	type LegacyRecipientPolicyConditionCodeV1,
@@ -35,6 +36,8 @@ import {
 	repositoryIdentityForWorkspace,
 } from "./repository-mapping-aliases.js";
 import { canonicalWorkspaceIdentity } from "./scope-resolution.js";
+import { shownSessionSql } from "./session-reads.js";
+import { readShownRepositoryIdentitySnapshot } from "./shown-repository-identities.js";
 
 export interface RecipientPolicyReviewContext {
 	localActorId: string;
@@ -44,6 +47,12 @@ export interface RecipientPolicyReviewContext {
 	 * has no access to the caller's environment, so the caller passes it.
 	 */
 	coordinatorEnabled?: boolean;
+	/**
+	 * What the reader may read, so that the review leaves out sessions with an unreadable memory. It
+	 * is asked again for each list and each decision. Both need the same answer, because a decision
+	 * names the state that was shown.
+	 */
+	readContext?: () => CheckedReadContext;
 	now?: () => string;
 	/**
 	 * Runs first inside the write transaction, before any decision is read or
@@ -241,8 +250,14 @@ export function recipientPolicyReviewSourceFingerprint(
 	return digest("recipient-policy-source-v1", semanticProjection(projection, conditionCode));
 }
 
-function memoryCountsByProject(db: Database): Map<string, number> {
-	const repositoryIdentities = repositoryIdentitiesByWorkspace(db);
+function memoryCountsByProject(
+	db: Database,
+	readContext: CheckedReadContext | undefined,
+): Map<string, number> {
+	const shown = shownSessionSql(readContext);
+	const repositoryIdentities = repositoryIdentitiesByWorkspace(db, {
+		repositoryIdentitySnapshot: readShownRepositoryIdentitySnapshot(db, readContext),
+	});
 	const rows = db
 		.prepare(
 			`WITH session_counts AS (
@@ -255,9 +270,9 @@ function memoryCountsByProject(db: Database): Map<string, number> {
 				${repositoryIdentitySql("s.metadata_json")} AS repository_identity,
 				c.workspace_id, c.memory_count
 			 FROM session_counts c
-			 JOIN sessions s ON s.id = c.session_id`,
+			 JOIN sessions s ON s.id = c.session_id AND ${shown.sql}`,
 		)
-		.all() as Array<{
+		.all(...shown.params) as Array<{
 		cwd: string | null;
 		project: string | null;
 		git_remote: string | null;
@@ -285,16 +300,20 @@ function memoryCountsByProject(db: Database): Map<string, number> {
 	return counts;
 }
 
-function repositoryIdentitiesByProject(db: Database): Map<string, string> {
+function repositoryIdentitiesByProject(
+	db: Database,
+	readContext: CheckedReadContext | undefined,
+): Map<string, string> {
+	const shown = shownSessionSql(readContext, "id");
 	const rows = db
 		.prepare(
 			`SELECT cwd, project, git_remote, git_branch,
 				${repositoryIdentitySql("metadata_json")} AS repository_identity
 			 FROM sessions
-			 WHERE COALESCE(tool_version, '') <> 'sync_replication'
+			 WHERE COALESCE(tool_version, '') <> 'sync_replication' AND ${shown.sql}
 			 ORDER BY id`,
 		)
-		.all() as Array<{
+		.all(...shown.params) as Array<{
 		cwd: string | null;
 		project: string | null;
 		git_remote: string | null;
@@ -520,12 +539,12 @@ function blockedOwner(code: LegacyRecipientPolicyConditionCodeV1): {
 	}
 }
 
-function actionableProjectDetails(db: Database) {
+function actionableProjectDetails(db: Database, readContext: CheckedReadContext | undefined) {
 	let memoryCounts: Map<string, number> | undefined;
 	let repositoryIdentities: Map<string, string> | undefined;
 	return (projectId: string) => {
-		memoryCounts ??= memoryCountsByProject(db);
-		repositoryIdentities ??= repositoryIdentitiesByProject(db);
+		memoryCounts ??= memoryCountsByProject(db, readContext);
+		repositoryIdentities ??= repositoryIdentitiesByProject(db, readContext);
 		return {
 			memoryCount: memoryCounts.get(projectId) ?? 0,
 			repositoryIdentity: repositoryIdentities.get(projectId),
@@ -538,7 +557,7 @@ function actionableProjectDetails(db: Database) {
  * coordinator. Its records decide each Project's Space and the older mappings no longer do, so
  * repairing a mapping could never clear it. A repository can also hold memories of several
  * Projects on purpose. Each Project that is split, or outside the Space its record names, has its
- * own item from `listProjectSplitReviewItems`. The configuration is read only for such a finding.
+ * own item from `listProjectSplitReview`. The configuration is read only for such a finding.
  */
 function reviewableConditionsReader(context: RecipientPolicyReviewContext) {
 	let recordsDecide = context.coordinatorEnabled;
@@ -550,12 +569,15 @@ function reviewableConditionsReader(context: RecipientPolicyReviewContext) {
 	};
 }
 
+const reviewedProjections = (db: Database, context: RecipientPolicyReviewContext) =>
+	listLegacyRecipientPolicyProjections(db, { ...context, readContext: context.readContext?.() });
+
 function deriveRecipientPolicyReviewCandidates(
 	db: Database,
 	context: RecipientPolicyReviewContext,
-	projections = listLegacyRecipientPolicyProjections(db, context),
+	projections = reviewedProjections(db, context),
 ) {
-	const projectDetails = actionableProjectDetails(db);
+	const projectDetails = actionableProjectDetails(db, context.readContext?.());
 	const allReviewItems: Array<ReturnType<typeof actionableReviewCandidate>> = [];
 	const blockedItems: RecipientPolicyBlockedItemV1[] = [];
 	const preservedDiagnosticFindings: RecipientPolicyDerivedReviewState["preservedDiagnosticFindings"] =
@@ -864,7 +886,7 @@ function deriveResolutionOperation(
 	db: Database,
 	context: RecipientPolicyReviewContext,
 ): RecipientPolicyResolutionOperation {
-	const projections = listLegacyRecipientPolicyProjections(db, context);
+	const projections = reviewedProjections(db, context);
 	const state = deriveRecipientPolicyReviewState(db, context, projections);
 	return {
 		projections,

@@ -9,6 +9,7 @@ import {
 	type ProjectRecordList,
 	type ProjectRecordListing,
 	type ProjectRecordPreview,
+	type SplitReview,
 	type SplitReviewItem,
 } from "../../lib/api/project-records";
 
@@ -43,7 +44,7 @@ export const recordDialog = signal<RecordDialog | null>(null);
 type SplitReviewState =
 	| { status: "hidden" }
 	| { status: "unavailable" }
-	| { status: "ready"; items: SplitReviewItem[] };
+	| ({ status: "ready" } & SplitReview);
 
 export const splitReviewState = signal<SplitReviewState>({ status: "hidden" });
 
@@ -86,7 +87,7 @@ async function loadReview(state: ProjectRecordsState): Promise<SplitReviewState>
 	if (state.status === "failed") return { status: "unavailable" };
 	if (state.status !== "ready") return { status: "hidden" };
 	try {
-		return { status: "ready", items: await loadSplitReview() };
+		return { status: "ready", ...(await loadSplitReview()) };
 	} catch {
 		return { status: "unavailable" };
 	}

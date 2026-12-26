@@ -1323,7 +1323,8 @@ export {
 export { approvedRemoteForm, PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
 export { refreshRequestedProjectSpaces } from "./project-space-sync-refresh.js";
 export {
-	listProjectSplitReviewItems,
+	listProjectSplitReview,
+	type ProjectSplitReview,
 	type ProjectSplitReviewItem,
 	type ProjectSplitSuggestionSource,
 } from "./project-split-review.js";
@@ -1697,7 +1698,7 @@ export {
 	SESSION_CONTEXT_BACKFILL_JOB,
 	SessionContextBackfillRunner,
 } from "./session-context-backfill.js";
-export { sessionsWithUnreadableMemories, shownProjects } from "./session-reads.js";
+export { sessionsWithUnreadableMemories, shownProjects, shownSessionSql } from "./session-reads.js";
 export { SessionRepositoryIdentityRunner } from "./session-repository-identity.js";
 export type {
 	AcceptedProjectIntent,
@@ -1746,6 +1747,12 @@ export {
 	planShareProvisioning,
 	projectIdentityLocal,
 } from "./share-provisioning.js";
+export {
+	type RepositoryIdentitySnapshots,
+	readSavedProjectNames,
+	readShownRepositoryIdentitySnapshot,
+	savedProjectNames,
+} from "./shown-repository-identities.js";
 export { type CreatedMemory, MemoryStore, type MemoryStoreOptions } from "./store.js";
 export {
 	hasPendingSummaryDedupBackfill,

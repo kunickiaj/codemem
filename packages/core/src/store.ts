@@ -48,6 +48,7 @@ import {
 	rawEventTransaction,
 } from "./learning-capture.js";
 import { assertLocalIdentityCurrent } from "./local-identity-generation.js";
+import type { LocalReader } from "./local-read-context.js";
 import { forgetUnrecordedRevision } from "./memory-copy-provenance.js";
 import { type MemoryCorrection, memoryCorrection } from "./memory-correction.js";
 import {
@@ -1128,6 +1129,12 @@ export class MemoryStore {
 		options: ScopeVisibilityOptions = this.scopeResolutionDeviceContext(),
 	): CheckedReadContext {
 		return resolveOwnershipFilterContext(this, options);
+	}
+
+	/** Who reads, for a thread that opens the database itself and has no access to the keys. */
+	localReader(): LocalReader {
+		const publicKey = this.scopeResolutionDeviceContext().loadExpectedPublicKey?.();
+		return { deviceId: this.deviceId, publicKey: publicKey ?? null };
 	}
 
 	private scopeVisibleFilterContext(): CheckedReadContext {

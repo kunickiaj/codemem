@@ -11,6 +11,9 @@ import {
 	readCoordinatorSyncConfig,
 } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
+import type { CheckedReadContext } from "./filters.js";
+import { type LocalReader, readableMemorySql, readContextOf } from "./local-read-context.js";
+import { inOneSnapshot } from "./memory-reads.js";
 import { readCommittedSpaceAttachments } from "./opaque-project-assignment.js";
 import { memoryRemote } from "./project-space-filing.js";
 import {
@@ -20,6 +23,8 @@ import {
 import { configuredAuthorities, readProjectSpaceRules } from "./project-space-send.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 import { createReviewScopeResolver } from "./scope-stamping.js";
+import { shownSessionSql } from "./session-reads.js";
+import type { MemoryStore } from "./store.js";
 
 /** Where the suggested Space came from: the record, a committed Space move, or mapping rows. */
 export type ProjectSplitSuggestionSource = "record" | "committed_move" | "mapping";
@@ -61,7 +66,10 @@ interface ProjectSpaceCount {
 }
 
 interface ProjectMemoryEvidence {
+	id: number;
 	session_id: number;
+	/** Whether the session may be used, which needs every memory in it to be readable. */
+	session_shown: number;
 	received: number;
 	session_project: string | null;
 	memory_project: string | null;
@@ -72,20 +80,34 @@ interface ProjectMemoryEvidence {
 
 const PROJECT_NAME = "COALESCE(NULLIF(TRIM(m.project), ''), NULLIF(TRIM(s.project), ''))";
 
-const SPACE_COUNTS = `SELECT ${PROJECT_NAME} AS project,
+/**
+ * The readable memories, each with its session unless that is withheld. Then only the memory's own
+ * label names its Project, and only its own metadata tells a remote.
+ */
+function readableMemories(context: CheckedReadContext) {
+	const session = shownSessionSql(context);
+	const readable = readableMemorySql(context, "m");
+	return {
+		sql: `memory_items m LEFT JOIN sessions s ON s.id = m.session_id AND ${session.sql}
+			WHERE m.active = 1 AND ${readable.sql}`,
+		params: [...session.params, ...readable.params],
+	};
+}
+
+const spaceCounts = (memories: string) => `SELECT ${PROJECT_NAME} AS project,
 		COALESCE(NULLIF(TRIM(m.scope_id), ''), '${LOCAL_DEFAULT_SCOPE_ID}') AS scope_id,
 		COUNT(*) AS memories
-	FROM memory_items m LEFT JOIN sessions s ON s.id = m.session_id
-	WHERE m.active = 1 AND ${PROJECT_NAME} IS NOT NULL
+	FROM ${memories} AND ${PROJECT_NAME} IS NOT NULL
 	GROUP BY 1, 2 ORDER BY 1, 2`;
 
-const PROJECT_MEMORIES = `SELECT m.session_id, s.project AS session_project,
+const projectMemories = (
+	memories: string,
+) => `SELECT m.id, m.session_id, s.project AS session_project,
 		m.project AS memory_project, s.git_remote, s.metadata_json AS session_metadata_json,
 		m.metadata_json AS memory_metadata_json,
 		(COALESCE(TRIM(s.user), '') = 'sync' OR COALESCE(TRIM(s.tool_version), '') = 'sync_replication')
-			AS received
-	FROM memory_items m LEFT JOIN sessions s ON s.id = m.session_id
-	WHERE m.active = 1 AND ${PROJECT_NAME} = ?`;
+			AS received, s.id IS NOT NULL AS session_shown
+	FROM ${memories} AND ${PROJECT_NAME} = ?`;
 
 /** A split: several Spaces, or a coordinator Space the record does not name. */
 function isSplit(spaces: readonly ProjectSpaceCount[], recordScopeId: string | null): boolean {
@@ -150,7 +172,11 @@ function mappedScope(
 	resolve: ReturnType<typeof createReviewScopeResolver>,
 	rows: readonly ProjectMemoryEvidence[],
 ): string | null {
-	const sessions = [...new Set(rows.filter((row) => !row.received).map((row) => row.session_id))];
+	const sessions = [
+		...new Set(
+			rows.filter((row) => row.session_shown && !row.received).map((row) => row.session_id),
+		),
+	];
 	const scopes = sessions.flatMap((sessionId) => {
 		const resolution = resolve(sessionId);
 		const mapped = resolution.mapping !== null && resolution.scopeId !== LOCAL_DEFAULT_SCOPE_ID;
@@ -183,41 +209,67 @@ function suggestion(
 }
 
 /** Pass only the local lookup keys and capabilities to the worker, never admin credentials. */
-export function splitReviewInput(config: CoordinatorSyncConfig) {
+export function splitReviewInput(config: CoordinatorSyncConfig, reader: LocalReader) {
 	if (!coordinatorEnabled(config)) return null;
 	return {
+		reader,
 		authorities: configuredAuthorities(config),
 		syncIntervalS: config.syncIntervalS,
 		canWrite: config.syncCoordinatorAdminSecret.trim() !== "",
 	};
 }
 
+export interface ProjectSplitReview {
+	items: ProjectSplitReviewItem[];
+	/**
+	 * How many active memories in this store the items don't count, because this device may not read
+	 * them. They are of any Project, which isn't told. Without a coordinator there is no review, so
+	 * nothing is counted.
+	 */
+	unreadable: number;
+}
+
 /** Lists the review items. Without a coordinator there are none. Reads only. */
-export function listProjectSplitReviewItems(
-	db: Database,
+export function listProjectSplitReview(
+	store: Pick<MemoryStore, "db" | "localReader">,
 	config: CoordinatorSyncConfig = readCoordinatorSyncConfig(),
-): ProjectSplitReviewItem[] {
-	const input = splitReviewInput(config);
-	return input ? readProjectSplitReview(db, input) : [];
+): ProjectSplitReview {
+	const input = splitReviewInput(config, store.localReader());
+	if (!input) return { items: [], unreadable: 0 };
+	return inOneSnapshot(store.db, () => readProjectSplitReview(store.db, input));
+}
+
+function countUnreadable(db: Database, context: CheckedReadContext): number {
+	const readable = readableMemorySql(context, "m");
+	return db
+		.prepare(`SELECT COUNT(*) FROM memory_items m WHERE m.active = 1 AND NOT ${readable.sql}`)
+		.pluck()
+		.get(...readable.params) as number;
 }
 
 export function readProjectSplitReview(
 	db: Database,
 	input: NonNullable<ReturnType<typeof splitReviewInput>>,
-): ProjectSplitReviewItem[] {
+): ProjectSplitReview {
+	const context = readContextOf(db, input.reader);
+	const memories = readableMemories(context);
 	const rules = readProjectSpaceRules(db, input.authorities, input);
 	const byProject = new Map<string, ProjectSpaceCount[]>();
-	for (const row of db.prepare(SPACE_COUNTS).all() as ProjectSpaceCount[])
+	for (const row of db
+		.prepare(spaceCounts(memories.sql))
+		.all(...memories.params) as ProjectSpaceCount[])
 		byProject.set(row.project, [...(byProject.get(row.project) ?? []), row]);
 	const labels = scopeLabels(db);
 	const moves = committedMoveDestinations(db);
 	const items: ProjectSplitReviewItem[] = [];
+	const evidence = db.prepare(projectMemories(memories.sql));
 	let resolve: ReturnType<typeof createReviewScopeResolver> | undefined;
 	for (const [project, spaces] of byProject) {
 		const record = rules.recordFor(project);
 		const recordScopeId = record?.scopeId ?? null;
 		if (!isSplit(spaces, recordScopeId)) continue;
-		const rows = db.prepare(PROJECT_MEMORIES).all(project) as ProjectMemoryEvidence[];
+		const rows = evidence.all(...memories.params, project) as ProjectMemoryEvidence[];
+		const shown = new Set(rows.map(({ id }) => id));
 		const remotes = remoteCounts(rows);
 		const known = remotes.flatMap(({ remote }) => (remote ? [remote] : []));
 		const suggested = suggestion(recordScopeId, moves.get(project), () => {
@@ -240,13 +292,14 @@ export function readProjectSplitReview(
 				rules,
 				project,
 				suggested.suggested_scope_id,
+				shown,
 			),
 			record_matches:
 				record !== null &&
 				known.every((remote) => record.approvedRemotes.includes(remote)) &&
-				memoriesARecordChangeWouldFile(db, rules, project).length === 0,
+				!memoriesARecordChangeWouldFile(db, rules, project).some((id) => shown.has(id)),
 			can_write_records: input.canWrite,
 		});
 	}
-	return items;
+	return { items, unreadable: countUnreadable(db, context) };
 }
