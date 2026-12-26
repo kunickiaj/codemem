@@ -122,16 +122,17 @@ export function noteUnappliedOp(
 	});
 }
 
-/** Notes a snapshot item whose move was skipped because its placement is unclear. */
+/** Notes a snapshot item that was refused, or whose move was skipped as unclear. */
 export function noteUnappliedSnapshotItem(
 	db: Database,
 	source: UnappliedSource,
 	item: UnappliedItem,
+	reason: UnappliedReason = "unclear_move",
 ): void {
 	note(db, source, "pending", () => ({
 		...itemFields(db, item),
 		change: token("change", JSON.stringify(changeParts(item))),
-		reason: "unclear_move",
+		reason,
 	}));
 }
 
