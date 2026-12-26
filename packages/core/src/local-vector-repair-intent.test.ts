@@ -974,7 +974,7 @@ it.each([
 	{ active: "1", deleted_at: "", queues: true },
 	{ active: "invalid", deleted_at: "   ", queues: true },
 	{ active: "0", deleted_at: null, queues: false },
-	{ active: 1, deleted_at: "2026-01-02", queues: false },
+	{ active: 1, deleted_at: "2026-01-02T00:00:00Z", queues: false },
 ])("queues normalized import eligibility for %j", (eligibility) => {
 	// Arrange
 	const payload = importPayload();
