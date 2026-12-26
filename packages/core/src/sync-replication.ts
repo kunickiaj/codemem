@@ -116,7 +116,11 @@ import {
 	requestProjectSpaceRefresh,
 	settleArrivalRefusal,
 } from "./project-space-send.js";
-import { recordReceivedEvidence, updateCoversCopy } from "./received-memory-evidence.js";
+import {
+	receivedEvidence,
+	recordReceivedEvidence,
+	updateCoversCopy,
+} from "./received-memory-evidence.js";
 import { clearMemoryRefs, populateMemoryRefs } from "./ref-populate.js";
 import { knownSpace } from "./refused-memory-text.js";
 import { requestReplicationBackfillRecheck } from "./replication-backfill-state.js";
@@ -140,6 +144,7 @@ import { snapshotSessionExportKeysForMemoryIds } from "./session-export-identity
 import { copiesMovedOutOfScope } from "./snapshot-moved-copy-guard.js";
 import { openSnapshotReceiptWindow } from "./snapshot-receipt-continuation.js";
 import { clearScopeSnapshotResume, clearSnapshotResume } from "./snapshot-resume.js";
+import { storedAuthor, withoutNames } from "./stored-memory-author.js";
 import { SyncEntryTooLargeError, syncEntryBytes } from "./sync-entry-size.js";
 import { loadRuntimeSigningPublicKey } from "./sync-identity.js";
 import {
@@ -7189,6 +7194,7 @@ function authorCheckRules(
 			opInWithdrawnScope(db, op) ||
 			opWasRecorded(db, op),
 		movesCopy: (op) => projectMoveOpPlan(db, op, inboundMoveSender(options))?.action === "move",
+		onlyOwnMemories: options.refusedPath !== undefined,
 		list(op, reason) {
 			if (reason !== "unreadable" && onlyVersionDiffers(db, op)) return;
 			const listed = reason === "unreadable" ? reason : "author_not_checked";
@@ -7236,10 +7242,12 @@ export function onlyVersionDiffers(
 		.prepare("SELECT * FROM memory_items WHERE import_key = ? LIMIT 2")
 		.all(op.entity_id) as MemoryItemRow[];
 	if (!held || second || cleanText(op.scope_id) !== cleanText(held.scope_id)) return false;
-	const here = withoutVersion(buildPayloadFromMemoryRow(held));
+	// Names that were stored without a check can be wrong, so a change that corrects them differs.
+	const said = receivedEvidence(db, held.id) ? withoutNamesOrVersion : withoutVersion;
+	const here = said(buildPayloadFromMemoryRow(held));
 	try {
 		const sent = parseMemoryPayload({ ...op, op_id: "" }, []);
-		return sent !== null && isDeepStrictEqual(withoutVersion(sent), here);
+		return sent !== null && isDeepStrictEqual(said(sent), here);
 	} catch {
 		return false;
 	}
@@ -7251,6 +7259,13 @@ function withoutVersion(payload: MemoryPayload) {
 		payload;
 	const { clock_device_id, ...metadata } = metadata_json ?? {};
 	return { ...rest, metadata };
+}
+
+/** Leaves out the names too, for a copy that has the ones this device checked. */
+function withoutNamesOrVersion(payload: MemoryPayload) {
+	const { actor_id, actor_display_name, origin_device_id, metadata, ...said } =
+		withoutVersion(payload);
+	return { ...said, metadata: withoutNames(metadata) };
 }
 
 /**
@@ -7687,7 +7702,6 @@ function applyReplicationOpsInternal(
 								tags_text: sql`COALESCE(NULLIF(TRIM(${payload.tags_text}), ''), ${schema.memoryItems.tags_text})`,
 								active: writtenActive,
 								updated_at: op.clock_updated_at,
-								metadata_json: toJson(metaObj),
 								rev: op.clock_rev,
 								// Honor the wire intent flag: only clear/set the tombstone
 								// when the payload actually carried `deleted_at`; otherwise
@@ -7719,6 +7733,7 @@ function applyReplicationOpsInternal(
 								// payload carries it; preserve the existing value when
 								// the sender (older code) omitted the field.
 								project: sql`COALESCE(${typeof payload.project === "string" && payload.project.trim() ? payload.project.trim() : null}, ${schema.memoryItems.project})`,
+								...storedAuthor(db, op, options.authorCheck?.evidenceOf(op), metaObj),
 							})
 							// Only the row whose clock was compared: another copy under the same
 							// import key may hold a newer revision.
@@ -7757,7 +7772,6 @@ function applyReplicationOpsInternal(
 								active: payload.active != null ? Number(payload.active) : 1,
 								created_at: payload.created_at ?? op.clock_updated_at,
 								updated_at: op.clock_updated_at,
-								metadata_json: toJson(metaObj),
 								import_key: op.entity_id,
 								deleted_at: payload.deleted_at,
 								rev: op.clock_rev,
@@ -7781,6 +7795,7 @@ function applyReplicationOpsInternal(
 								// model can surface this memory under its originating
 								// project identity without joining through sessions.
 								project: replicatedProject,
+								...storedAuthor(db, op, options.authorCheck?.evidenceOf(op), metaObj),
 							})
 							.returning({ id: schema.memoryItems.id })
 							.all();

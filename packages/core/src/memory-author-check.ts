@@ -8,7 +8,6 @@ import {
 	isAuthenticatedSender,
 } from "./memory-author-decision.js";
 import { MEMORY_AUTHOR_CHECK_ENABLED } from "./memory-author-switch.js";
-import { recordReceivedEvidence } from "./received-memory-evidence.js";
 import { type Refusal, type RefusalReason, recordRefusedChanges } from "./refused-memory-text.js";
 import type { ReplicationOp } from "./types.js";
 
@@ -35,6 +34,8 @@ export interface SyncRules {
 	skips(op: ReplicationOp): boolean;
 	/** Whether the change, given what is stored now, would file a copy in another Space. */
 	movesCopy(op: ReplicationOp): boolean;
+	/** Whether the sender may only bring memories that it created itself. */
+	onlyOwnMemories: boolean;
 	/** Lists a refused change for the person. */
 	list(op: ReplicationOp, reason: RefusalReason): void;
 }
@@ -143,19 +144,18 @@ export function checkArrivingChanges(
 }
 
 /**
- * Records again who vouched for a copy that the change just wrote, for a caller that then replaced
- * the rest of the copy with what the change says. Call it in the transaction that did both.
+ * Who vouches for a memory that a change just wrote, for a caller that then replaces the rest of
+ * the copy with what the change says. Call it in the transaction that does both.
  */
-export function recordEvidenceOfWholeCopy(
+export function evidenceOfWholeCopy(
 	db: Database,
-	memoryId: number,
 	entityId: string,
 	context: { localDeviceId: string; sender: ClaimedSender },
-): void {
-	if (!MEMORY_AUTHOR_CHECK_ENABLED) return;
+): AuthorEvidence | null {
+	if (!MEMORY_AUTHOR_CHECK_ENABLED) return null;
 	// The stored copy names its origin by now.
 	const author = authorDecisions(db, context)?.({ entityId, claimedOriginDeviceId: null });
-	if (author?.accepted) recordReceivedEvidence(db, memoryId, author);
+	return author?.accepted ? author : null;
 }
 
 function decide(op: ReplicationOp, decideAuthor: DecideAuthor, rules: SyncRules): Verdict {
@@ -163,10 +163,12 @@ function decide(op: ReplicationOp, decideAuthor: DecideAuthor, rules: SyncRules)
 	if (effect === "other") return { action: "pass", evidence: null };
 	const unreadable: Verdict = { action: "refuse", reason: "unreadable" };
 	if (typeof op.entity_id !== "string") return unreadable;
-	const author = decideAuthor({
+	const decided = decideAuthor({
 		entityId: op.entity_id,
 		claimedOriginDeviceId: rules.claimedOrigin(op),
 	});
+	const passedOn = rules.onlyOwnMemories && decided.accepted && decided.kind === "own_device";
+	const author = passedOn ? ({ accepted: false, reason: "not_from_creator" } as const) : decided;
 	if (author.accepted) return { action: "pass", evidence: author };
 	if (author.reason === "pairing_changed") throw new Error("memory_author_sender_changed");
 	if (!hasReadableFields(op)) return unreadable;
@@ -194,7 +196,7 @@ function hasReadableFields(op: ReplicationOp): boolean {
 }
 
 /** The Identity this device uses. Null while that is unclear, so that no device counts as its own. */
-function localActorId(db: Database): string | null {
+export function localActorId(db: Database): string | null {
 	const [actorId, second] = db
 		.prepare(`SELECT actor_id FROM actors WHERE is_local = 1 AND status = 'active'
 			AND merged_into_actor_id IS NULL LIMIT 2`)

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Database } from "./db.js";
-import { type AuthorEvidence, knownOrigin } from "./memory-author-decision.js";
+import type { AuthorEvidence } from "./memory-author-decision.js";
 import { recordFirstAuthorKey } from "./memory-author-keys.js";
 import { certifiedContentSql, evidenceTriggersPresentSql } from "./memory-author-schema.js";
 import { memoryCopyId } from "./memory-copy-provenance.js";
@@ -19,8 +19,6 @@ const KEPT_FIELDS = [
 	"title",
 	"body_text",
 	"tags_text",
-	"actor_id",
-	"actor_display_name",
 	"visibility",
 	"workspace_id",
 	"workspace_kind",
@@ -29,7 +27,7 @@ const KEPT_FIELDS = [
 ] as const;
 
 type KeptField = (typeof KEPT_FIELDS)[number];
-type SentFields = { [Field in KeptField | "origin_device_id"]?: string | null };
+type SentFields = { [Field in KeptField]?: string | null };
 
 /**
  * Whether the evidence for an update holds for the whole copy that results from it. It doesn't when
@@ -43,11 +41,8 @@ export function updateCoversCopy(
 ): boolean {
 	if (receivedEvidence(db, memoryId) && isEvidenceForCopy(db, memoryId, evidence)) return true;
 	const held = db
-		.prepare(`SELECT ${KEPT_FIELDS}, origin_device_id FROM memory_items WHERE id = ?`)
+		.prepare(`SELECT ${KEPT_FIELDS} FROM memory_items WHERE id = ?`)
 		.get(memoryId) as Record<keyof SentFields, string | null>;
-	// A known origin stays, whatever the update says.
-	const origin = knownOrigin(held.origin_device_id);
-	if (origin !== null && origin !== sent.origin_device_id) return false;
 	const keeps = (field: KeptField) =>
 		field === "tags_text" ? !sent.tags_text?.trim() : sent[field] == null;
 	return KEPT_FIELDS.every((field) => !held[field] || !keeps(field));

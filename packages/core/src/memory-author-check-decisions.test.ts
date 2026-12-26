@@ -85,6 +85,7 @@ describe("a checked batch", () => {
 					claimedOrigin: () => MIA,
 					skips: () => false,
 					movesCopy: () => false,
+					onlyOwnMemories: false,
 					list: () => {},
 				},
 			},

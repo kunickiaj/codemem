@@ -153,8 +153,6 @@ describe("text for a copy that nobody vouched for yet", () => {
 		["body_text", "Held body"],
 		["tags_text", "held"],
 		["tags_text", "held", " "],
-		["actor_id", "somebody"],
-		["actor_display_name", "Somebody"],
 		["visibility", "shared"],
 		["workspace_id", "shared:held"],
 		["workspace_kind", "shared"],
@@ -173,10 +171,14 @@ describe("text for a copy that nobody vouched for yet", () => {
 		},
 	);
 
-	it("doesn't cover a held origin that it contradicts", () => {
-		holdMias({ origin_device_id: TOM });
+	it.each([
+		["actor_id", "somebody"],
+		["actor_display_name", "Somebody"],
+		["origin_device_id", TOM],
+	])("covers a copy whose %s it replaced with what was checked here", (field, held) => {
+		holdMias({ [field]: held });
 		expect(receive(db, MIA, [upsert(MIAS)])).toMatchObject({ applied: 1 });
-		expect(evidenceFor(db, MIAS)).toBeNull();
+		expect(evidenceFor(db, MIAS)).toEqual(FROM_MIA);
 	});
 
 	it("covers a copy whose origin wasn't known", () => {
@@ -195,14 +197,14 @@ describe("text for a copy that nobody vouched for yet", () => {
 });
 
 describe("text for a copy with evidence", () => {
-	beforeEach(() => receive(db, MIA, [upsert(MIAS, { actor_display_name: "Mia" })]));
+	beforeEach(() => receive(db, MIA, [upsert(MIAS, { trust_state: "trusted" })]));
 
 	it("covers what it leaves out", () => {
 		const partial = upsert(MIAS, { title: null, body_text: "Newer" }, { clock_rev: 6 });
 		expect(receive(db, MIA, [partial])).toMatchObject({ applied: 1 });
-		expect(
-			db.prepare("SELECT title, body_text, actor_display_name FROM memory_items").all(),
-		).toEqual([{ title: "New title", body_text: "Newer", actor_display_name: "Mia" }]);
+		expect(db.prepare("SELECT title, body_text, trust_state FROM memory_items").all()).toEqual([
+			{ title: "New title", body_text: "Newer", trust_state: "trusted" },
+		]);
 		expect(evidenceFor(db, MIAS)).toEqual(FROM_MIA);
 	});
 
@@ -229,8 +231,8 @@ describe("text for a copy with evidence", () => {
 
 	it("covers the copy with other evidence when it leaves nothing out", () => {
 		confirmAsOwn(MIA, TOM);
-		const names = { actor_display_name: "Mia", tags_text: "discovery" };
-		const whole = text(MIA, { body_text: "Newer", ...names });
+		const kept = { trust_state: "trusted", tags_text: "discovery" };
+		const whole = text(MIA, { body_text: "Newer", ...kept });
 		const next = change(TOM, MIAS, { payload: whole, clock_rev: 6 });
 		expect(receive(db, TOM, [next])).toMatchObject({ applied: 1 });
 		expect(evidenceFor(db, MIAS)).toEqual({

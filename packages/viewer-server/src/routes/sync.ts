@@ -4114,6 +4114,7 @@ function claimLegacyDeviceAsSelf(store: MemoryStore, originDeviceId: string): nu
 			   AND origin_device_id NOT IN (
 			         SELECT peer_device_id FROM sync_peers WHERE peer_device_id IS NOT NULL
 			   )
+			   AND origin_device_id NOT IN (SELECT device_id FROM memory_author_keys)
 			   AND (
 			         (
 			             actor_id IS NULL
