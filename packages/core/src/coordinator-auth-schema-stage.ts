@@ -146,9 +146,10 @@ const STAGE_LAST_MIGRATION: Readonly<Record<"v2" | "prior_extension" | "current"
 	current: COORDINATOR_AUTH_STAGE_MIGRATIONS.accountUnlink,
 };
 
-// Several migrations need managed Space storage. The baseline statement checks it once, in a
-// WITH clause, because a copy of the check for each of them would exceed D1's statement limit.
-const MANAGED_SCOPE_READY_SQL = "SELECT present FROM managed_scope_storage";
+// Several migrations need managed Space storage. The baseline statement joins the check once,
+// because a copy of it for each of them would exceed D1's statement limit. A WITH name can't be
+// used here: D1's SQLite counts its tables again for each reference and refuses the statement.
+const MANAGED_SCOPE_READY_SQL = "managed_scope_storage.present";
 
 /**
  * Migrations numbered after the last auth stage. They do not change the stage, so a
@@ -260,7 +261,7 @@ export function coordinatorAuthStageBaselineSql(
 	ledger = "d1_migrations",
 ): string {
 	const names = coordinatorD1BaselineMigrations(stage);
-	return `INSERT INTO ${ledger} (name) WITH managed_scope_storage AS (${MANAGED_SCOPE_STORAGE_PRESENT_SQL}) SELECT column1 FROM (VALUES ${names.map((n) => `(${quote(n)})`).join(",")}) WHERE (${stageGuardSql(stage)}) AND ${BASE_INVENTORY_SQL} AND ${POST_STAGE_GUARD_SQL} AND column1 NOT IN (SELECT name FROM ${ledger})`;
+	return `INSERT INTO ${ledger} (name) SELECT column1 FROM (VALUES ${names.map((n) => `(${quote(n)})`).join(",")}) CROSS JOIN (${MANAGED_SCOPE_STORAGE_PRESENT_SQL}) AS managed_scope_storage WHERE (${stageGuardSql(stage)}) AND ${BASE_INVENTORY_SQL} AND ${POST_STAGE_GUARD_SQL} AND column1 NOT IN (SELECT name FROM ${ledger})`;
 }
 
 const statementFile = (header: string[], statements: readonly string[]) =>
