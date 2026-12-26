@@ -1445,7 +1445,9 @@ The effect spans the whole selected database: that device ID with any key, and
 that canonical key with any device ID, across all groups. Another device continues
 only when both its subjects differ. This adds no propagation, push notification,
 offline enforcement, or manual/direct-peer trust policy. Existing account links,
-sessions, Identity grants, memberships, and stored data are not rewritten.
+sessions, Identity grants, and stored data are not rewritten. Memberships are ended only in a
+group that manages its Spaces on the coordinator; see
+[Block a device](coordinator-group-access.md#block-a-device).
 
 Existing group disable/removal does not create global subjects automatically.
 Account links, browser sessions, Identity-group grants, memberships, and stored

@@ -188,6 +188,26 @@ function registerPermanentReasons(run: Run) {
 	);
 }
 
+function registerTakenOutTeam(run: Run) {
+	it("stores the permanent reason when the edit itself denies the device by taking a Team out", () =>
+		run(async (editor) => {
+			const { db, scope } = editor;
+			// One Team excludes the device, another hasn't reviewed it, and the third denies it.
+			const { teammate, member, entries } = await seedReasons(editor);
+			const denying = await editor.team(teammate);
+			await storeEntry(editor, team(denying));
+			await deny(db, scope, denying, member);
+			expect(await editor.edit(entries)).toMatchObject({
+				loses: [member.deviceId],
+				deniedForGood: [member.deviceId],
+			});
+			const [ending] = await storedEndings(editor);
+			const reasons = ending?.reasons as string[][];
+			expect(reasons).toHaveLength(entries.length);
+			expect(reasons.map(([, , reason]) => reason)).toEqual(reasons.map(() => "device_refused"));
+		}));
+}
+
 function registerReasons(run: Run) {
 	it("names only the Teams with the decisive reason", () =>
 		run(async (editor) => {
@@ -521,6 +541,7 @@ export function registerTeamRefusalTests(
 		registerReviews(run);
 		registerReasons(run);
 		registerPermanentReasons(run);
+		registerTakenOutTeam(run);
 		registerUnsure(run);
 	});
 	describe("taking a Team out", () => {

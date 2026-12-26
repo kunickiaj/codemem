@@ -1,9 +1,13 @@
 import { isAuthControllerId } from "./coordinator-auth-controller.js";
+import type { AuthLinkStatement } from "./coordinator-auth-link.js";
+import { endBlockedAccess } from "./coordinator-device-block-access.js";
 import { hashEd25519KeyId } from "./coordinator-ed25519-key-id.js";
 import {
 	ed25519KeyIdForRevocation,
 	parseSshEd25519PublicKeyForRevocation,
 } from "./coordinator-ed25519-key-id-compat.js";
+import { groupAccessStorage, spaceManagement } from "./coordinator-group-access-gate.js";
+import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
 
 export interface CoordinatorDeviceRevocationRecord {
 	readonly subject_kind: "device_id" | "ed25519_key";
@@ -245,12 +249,16 @@ ELSE 'nonce_replay' END AS status
 FROM input i LEFT JOIN groups g ON g.group_id = i.group_id
 LEFT JOIN enrolled_devices e ON e.group_id = i.group_id AND e.device_id = i.device_id`;
 
-function revocationStatements(
-	input: CapturedRevocation,
-	keyId: string | null,
-	now: string,
-): RevocationStatement[] {
-	const tuple = [input.groupId, input.deviceId, input.publicKey, input.fingerprint];
+const tupleOf = (input: CapturedRevocation) => [
+	input.groupId,
+	input.deviceId,
+	input.publicKey,
+	input.fingerprint,
+];
+
+/** Selects a row while the enrollment or removal that the request names is still there. */
+function evidenceStatement(input: CapturedRevocation) {
+	const tuple = tupleOf(input);
 	let evidenceSql =
 		input.evidenceKind === "enrollment" ? CURRENT_TUPLE_SQL : CURRENT_TOMBSTONE_TUPLE_SQL;
 	const evidenceValues = [...tuple];
@@ -258,6 +266,16 @@ function revocationStatements(
 		evidenceSql += " AND t.removal_id = ?";
 		evidenceValues.push(input.requiredRemovalId);
 	}
+	return { sql: evidenceSql, values: evidenceValues };
+}
+
+function revocationStatements(
+	input: CapturedRevocation,
+	keyId: string | null,
+	now: string,
+): RevocationStatement[] {
+	const tuple = tupleOf(input);
+	const { sql: evidenceSql, values: evidenceValues } = evidenceStatement(input);
 	const subjects = [{ kind: "device_id", value: input.deviceId }];
 	if (keyId) subjects.push({ kind: "ed25519_key", value: keyId });
 	const revocationId = globalThis.crypto.randomUUID();
@@ -280,6 +298,7 @@ export class DeviceRevocationOperations implements CoordinatorDeviceRevocationSt
 	constructor(
 		private readonly backend: DeviceRevocationBackend,
 		private readonly clock: () => number = Date.now,
+		private readonly storage: StorageLayoutOptions = {},
 	) {}
 
 	async getDeviceRevocationTombstone(
@@ -320,6 +339,50 @@ t.public_key AS publicKey, t.fingerprint ${ACTIVE_TOMBSTONE_SQL}${requiredRemova
 		}
 	}
 
+	/** What ends the blocked device's access. Empty when no group can manage its Spaces here. */
+	private async accessStatements(
+		input: CapturedRevocation,
+		keyId: string | null,
+		now: string,
+	): Promise<RevocationStatement[]> {
+		const first = async ({ sql, values }: AuthLinkStatement) =>
+			resultRows(
+				await this.backend.all({ sql, values: values as (string | null)[], read: true }),
+			)[0];
+		const stored = (await first(groupAccessStorage(this.storage))) as { storage: string };
+		const { managesSpaces, guard } = await spaceManagement(first, stored?.storage, this.storage);
+		if (!managesSpaces) return [];
+		const { deviceId, publicKey, actorId } = input;
+		const { writes, complete } = endBlockedAccess(
+			{ deviceId, publicKey, keyId, evidence: evidenceStatement(input) },
+			{ commitId: globalThis.crypto.randomUUID(), actorId, now },
+		);
+		return [
+			{ ...guard, read: true },
+			...writes,
+			{ ...complete, read: true },
+		] as RevocationStatement[];
+	}
+
+	/**
+	 * Records the block and ends the access in one batch. When that fails, the block goes on
+	 * record alone. The caller then has to report a failure, and repeating the block ends the access.
+	 */
+	private async record(input: CapturedRevocation, keyId: string | null) {
+		const now = new Date(this.clock()).toISOString();
+		const record = revocationStatements(input, keyId, now);
+		try {
+			const batch = [...record, ...(await this.accessStatements(input, keyId, now))];
+			const results = await this.backend.batch(batch);
+			if (results.length !== batch.length) return incompleteResult();
+			return { results: results.slice(0, record.length), accessEnded: true };
+		} catch {
+			const results = await this.backend.batch(record).catch(incompleteResult);
+			if (results.length !== record.length) return incompleteResult();
+			return { results, accessEnded: false };
+		}
+	}
+
 	async createDeviceRevocation(
 		raw: CoordinatorCreateDeviceRevocationInput,
 	): Promise<CoordinatorCreateDeviceRevocationResult> {
@@ -328,9 +391,7 @@ t.public_key AS publicKey, t.fingerprint ${ACTIVE_TOMBSTONE_SQL}${requiredRemova
 		const keyId = await ed25519KeyIdForRevocation(input.publicKey);
 		if (input.evidenceKind === "removal_tombstone" && !keyId)
 			return { kind: "rejected", error: "invalid_input" };
-		const statements = revocationStatements(input, keyId, new Date(this.clock()).toISOString());
-		const results = await this.backend.batch(statements).catch(incompleteResult);
-		if (results.length !== statements.length) throw new Error("device_revocation_incomplete");
+		const { results, accessEnded } = await this.record(input, keyId);
 		for (const result of results.slice(1, -1)) resultChanges(result);
 		if (resultRows(results[0]).length === 0)
 			return { kind: "rejected", error: "enrollment_mismatch" };
@@ -340,6 +401,7 @@ t.public_key AS publicKey, t.fingerprint ${ACTIVE_TOMBSTONE_SQL}${requiredRemova
 			(keyId && !records.some((r) => r.subject_kind === "ed25519_key" && r.subject_value === keyId))
 		)
 			throw new Error("device_revocation_incomplete");
+		if (!accessEnded) return incompleteResult();
 		return { kind: "revoked", records };
 	}
 

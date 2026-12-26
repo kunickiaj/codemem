@@ -18,7 +18,12 @@ import {
 	turnOff,
 } from "./coordinator-audience-derivation-test-harness.js";
 import { idList, planAudienceEvidence } from "./coordinator-audience-evidence.js";
-import { type Editor, editorRun } from "./coordinator-space-audience-commit-test-harness.js";
+import { block } from "./coordinator-device-block-access-test-harness.js";
+import {
+	type Editor,
+	editorRun,
+	storedEndings,
+} from "./coordinator-space-audience-commit-test-harness.js";
 import {
 	audienceBackend,
 	denySpace,
@@ -438,6 +443,39 @@ propTest(
 			expect(await activeIn(editor)).toEqual(kept.sort());
 			expect(access?.ended).toBe(seeded.length - kept.length);
 			expectLossesNamed(access?.lost_access ?? [], { audience, kept });
+		}),
+	),
+);
+
+/** Blocked devices go through the same shapes, because both events name entries with one SQL. */
+propTest(
+	"ends a blocked device's access, and no other, with the reasons that an edit gives",
+	{ maxRuns: 150, failureDir: ".tmp/tear-failures", timeout: 60_000 },
+	property(shape, (input) =>
+		run(async (editor) => {
+			const { person, first, second, seeded, audience } = await seedShape(editor, input);
+			const [{ device, spec }, ...others] = seeded as [(typeof seeded)[number], ...typeof seeded];
+			const { deviceId } = device;
+			await block(editor.db, device);
+
+			expect(await activeIn(editor)).toEqual(others.map((other) => other.device.deviceId).sort());
+			const evidence = await evidenceFor(editor, [first, second], deviceId);
+			const derived = await deriveSpaceMembers(
+				{
+					...evidence,
+					members: [{ deviceId, status: "active", current: true }],
+					unenrolledOwners: recordsOf(deviceId, spec, person).unenrolledOwners,
+				},
+				audience,
+			);
+			if (derived.kind !== "complete") return;
+			expect(derived.loses).toEqual([deviceId]);
+			const [ending] = await storedEndings(editor);
+			const inOrder = (reasons: readonly (readonly string[])[]) =>
+				reasons.map((reason) => reason.join(" ")).sort();
+			expect(inOrder(ending?.reasons as string[][])).toEqual(
+				inOrder(derived.lostAccess.map((loss) => [loss.entryKind, loss.entryId, loss.reason])),
+			);
 		}),
 	),
 );
