@@ -16,7 +16,7 @@ allowBuilds:
 overrides:
   better-sqlite3: 13.0.3
   fast-uri: 3.1.9
-  '@modelcontextprotocol/sdk>@hono/node-server': 1.19.18
+  '@modelcontextprotocol/sdk>@hono/node-server': 2.1.6
   '@modelcontextprotocol/sdk>hono': 4.13.28
   'express-rate-limit>ip-address': 10.7.4
   'express>body-parser': 2.4.0
