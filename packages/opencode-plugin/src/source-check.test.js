@@ -1,0 +1,459 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const io = vi.hoisted(() => ({ appendFile: vi.fn(), spawn: vi.fn() }));
+vi.mock("node:fs/promises", async (importOriginal) => ({
+	...(await importOriginal()),
+	appendFile: io.appendFile,
+	mkdir: vi.fn(async () => undefined),
+}));
+vi.mock("node:child_process", async (importOriginal) => ({
+	...(await importOriginal()),
+	spawn: io.spawn,
+	execSync: () => {
+		throw new Error("No real commands in this test");
+	},
+}));
+
+import { createSourceCheck, takeSources } from "../.opencode/lib/source-check.js";
+import { createFakeCodemem, DB_PATH, WAYS } from "./source-check.fixture.js";
+
+let fake;
+let notices;
+let opened;
+
+beforeEach(() => {
+	fake = createFakeCodemem();
+	notices = [];
+	opened = [];
+	for (const [key, value] of Object.entries({
+		HOME: "/fixture",
+		CODEMEM_DB: DB_PATH,
+		CODEMEM_PLUGIN_IGNORE: "0",
+		CODEMEM_PLUGIN_DEBUG: "1",
+		CODEMEM_PLUGIN_LOG: "1",
+		CODEMEM_VIEWER: "1",
+		CODEMEM_VIEWER_AUTO: "0",
+		CODEMEM_RAW_EVENTS: "0",
+		CODEMEM_BACKEND_UPDATE_POLICY: "off",
+		CODEMEM_INJECT_CONTEXT: "1",
+		CODEMEM_INJECT_SURFACE: "message",
+		CODEMEM_RUNNER: "node",
+		CODEMEM_RUNNER_FROM: "/fixture/cli.js",
+		// An inherited variable must not reach any other command.
+		CODEMEM_PACK_SOURCES: "tokens",
+	}))
+		vi.stubEnv(key, value);
+	io.appendFile.mockReset().mockResolvedValue();
+	io.spawn.mockReset().mockImplementation(fake.spawn);
+	vi.stubGlobal("fetch", fake.fetch);
+	for (const id of [1, 2, 3]) fake.write(id);
+});
+
+afterEach(async () => {
+	for (const way of opened) await way.close();
+	vi.unstubAllGlobals();
+	vi.unstubAllEnvs();
+});
+
+async function open(name, options = {}) {
+	const way = await WAYS[name]({ fake, notify: (message) => notices.push(message), ...options });
+	opened.push(way);
+	return way;
+}
+
+const isSlowNotice = (message) => /slow|isn't answering/.test(message);
+
+/** A conversation with memory 1 in its first prompt and memory 2 in its second. */
+async function twoPrompts(way) {
+	fake.next = [1];
+	await way.ask(["one"]);
+	fake.next = [2];
+	return way.ask(["one", "second"]);
+}
+
+const names = Object.keys(WAYS);
+const keepsEveryPrompt = names.filter((name) => !name.endsWith("system"));
+const NOTHING = [""];
+
+describe.each(keepsEveryPrompt)("older prompts: %s", (name) => {
+	it.each([
+		["access ends", () => fake.endAccess(1)],
+		["it's deleted", () => fake.remove(1)],
+		["it's edited", () => fake.write(1, "another text")],
+	])("drops only the part whose memory changed after %s", async (_label, change) => {
+		const way = await open(name);
+		const before = await twoPrompts(way);
+		expect(before[0]).toContain("memory 1");
+		expect(before[1]).toContain("memory 2");
+		expect(await way.ask(["one", "second"])).toEqual(before);
+		change();
+		expect(await way.ask(["one", "second"])).toEqual(["", before[1]]);
+	});
+
+	it("leaves a conversation alone that didn't use the memory", async () => {
+		const way = await open(name);
+		await twoPrompts(way);
+		fake.next = [3];
+		const other = await way.ask(["one"], { sessionID: "other" });
+		fake.endAccess(1);
+		await way.ask(["one", "second"]);
+		expect(await way.ask(["one"], { sessionID: "other" })).toEqual(other);
+	});
+});
+
+describe.each(keepsEveryPrompt)("older prompts, new pack: %s", (name) => {
+	it("never brings a removed part back, but can pick its memory again", async () => {
+		const way = await open(name);
+		const [, second] = await twoPrompts(way);
+		fake.endAccess(1);
+		await way.ask(["one", "second"]);
+		fake.restoreAccess(1);
+		expect(await way.ask(["one", "second"])).toEqual(["", second]);
+		fake.next = [1];
+		const answers = await way.ask(["one", "second", "the third"]);
+		expect(answers.slice(0, 2)).toEqual(["", second]);
+		expect(answers[2]).toContain("memory 1");
+	});
+
+	it("counts a removed memory as not delivered, so the next pack can hold it", async () => {
+		const way = await open(name);
+		fake.next = [1];
+		await way.ask(["one"]);
+		fake.touch(1);
+		const [first, second] = await way.ask(["one", "second"]);
+		expect(first).toBe("");
+		expect(second).toContain("memory 1");
+	});
+
+	it("sends neither the old nor the new part when access ends while a pack is built", async () => {
+		const way = await open(name);
+		await twoPrompts(way);
+		fake.next = [3];
+		fake.afterPack = () => {
+			for (const id of [1, 3]) fake.endAccess(id);
+		};
+		const answers = await way.ask(["one", "second", "the third"]);
+		expect(answers[0]).toBe("");
+		expect(answers[1]).toContain("memory 2");
+		expect(answers[2]).toBe("");
+	});
+
+	it("keeps the parts of an older codemem that proves its version", async () => {
+		fake.knowsTokens = false;
+		const way = await open(name);
+		const before = await twoPrompts(way);
+		expect(before[0]).toContain("memory 1");
+		expect(await way.ask(["one", "second"])).toEqual(before);
+	});
+});
+
+describe.each(names)("newest prompt: %s", (name) => {
+	it("drops the part between two steps of a turn", async () => {
+		const way = await open(name);
+		fake.next = [1];
+		expect((await way.ask(["one"]))[0]).toContain("memory 1");
+		fake.endAccess(1);
+		expect(await way.ask(["one"])).toEqual(NOTHING);
+	});
+
+	it("drops the whole part when one of its memories can't be read any more", async () => {
+		const way = await open(name);
+		fake.next = [1, 2];
+		fake.afterPack = () => fake.endAccess(1);
+		expect(await way.ask(["one"])).toEqual(NOTHING);
+	});
+
+	it("gets a new pack for the next step after its part was dropped", async () => {
+		const way = await open(name);
+		fake.next = [1];
+		await way.ask(["one"]);
+		fake.touch(1);
+		await way.ask(["one"]);
+		expect((await way.ask(["one"]))[0]).toContain("memory 1");
+	});
+
+	it("drops a pack whose memory became unreadable before it was sent", async () => {
+		const way = await open(name);
+		fake.next = [1];
+		fake.afterPack = () => fake.endAccess(1);
+		expect(await way.ask(["one"])).toEqual(NOTHING);
+	});
+
+	it("drops a pack with a memory that has no token", async () => {
+		const way = await open(name);
+		fake.next = [1, 2];
+		fake.missingTokens = 1;
+		expect(await way.ask(["one"])).toEqual(NOTHING);
+	});
+});
+
+describe.each(names)("no Viewer: %s", (name) => {
+	it("asks the command while no Viewer answers, and says so once", async () => {
+		const way = await open(name);
+		fake.next = [1];
+		fake.viewer = false;
+		expect((await way.ask(["one"]))[0]).toContain("memory 1");
+		expect((await way.ask(["one"]))[0]).toContain("memory 1");
+		expect(fake.runs("check-sources")).toBeGreaterThan(1);
+		await vi.waitFor(() => expect(notices.filter(isSlowNotice)).toHaveLength(1));
+		fake.endAccess(1);
+		expect(await way.ask(["one"])).toEqual(NOTHING);
+		expect(notices.filter(isSlowNotice)).toHaveLength(1);
+	});
+
+	it("drops every part when neither the Viewer nor the command can check", async () => {
+		const way = await open(name);
+		fake.next = [1];
+		fake.afterPack = () => {
+			fake.viewer = false;
+			fake.command = false;
+		};
+		expect(await way.ask(["one"])).toEqual(NOTHING);
+	});
+
+	it.each([
+		["no list", { error: "invalid" }],
+		["a list of other values", { held: [1] }],
+	])("asks the command when the Viewer answers with %s", async (_label, answer) => {
+		const way = await open(name);
+		fake.next = [1];
+		fake.answerCheck = () => answer;
+		expect((await way.ask(["one"]))[0]).toContain("memory 1");
+		fake.command = false;
+		expect(await way.ask(["one"])).toEqual(NOTHING);
+	});
+});
+
+describe.each(names)("packs without tokens: %s", (name) => {
+	it.each([
+		["the Viewer's profile", true],
+		["the command's version", false],
+	])("keeps a pack without tokens on proof from %s", async (_label, viewer) => {
+		fake.knowsTokens = false;
+		fake.version = "0.52.1";
+		fake.viewer = viewer;
+		const way = await open(name);
+		fake.next = [1];
+		expect((await way.ask(["one"]))[0]).toContain("memory 1");
+		expect((await way.ask(["one"]))[0]).toContain("memory 1");
+	});
+
+	it.each(["0.53.0", "0.53.0-rc.1", "0.60.2", "unknown"])(
+		"drops a pack without tokens from command version %s",
+		async (version) => {
+			fake.knowsTokens = false;
+			fake.version = version;
+			fake.viewer = false;
+			const way = await open(name);
+			fake.next = [1];
+			expect(await way.ask(["one"])).toEqual(NOTHING);
+		},
+	);
+
+	it.each([
+		["names the check", { capabilities: ["pack_source_check"] }],
+		["is of another database", { db_path: "/fixture/other.sqlite" }],
+		["is of another service", { service: "other" }],
+	])("drops a pack without tokens when the Viewer's profile %s", async (_label, profile) => {
+		fake.knowsTokens = false;
+		fake.version = "0.52.1";
+		const way = await open(name);
+		fake.next = [1];
+		fake.afterPack = () => {
+			fake.profile = profile;
+		};
+		expect(await way.ask(["one"])).toEqual(NOTHING);
+	});
+});
+
+describe.each(names)("tokens stay private: %s", (name) => {
+	it("shows no token in a request, a log line or a notice, and asks for them only in packs", async () => {
+		const way = await open(name);
+		fake.next = [1];
+		const answers = [await way.ask(["one"])];
+		fake.viewer = false;
+		answers.push(await way.ask(["one", "second"]));
+		fake.command = false;
+		answers.push(await way.ask(["one", "second", "the third"]));
+		const seen = JSON.stringify([answers, notices, io.appendFile.mock.calls]);
+		for (const token of fake.tokens()) {
+			expect(seen).not.toContain(token);
+			expect(seen).not.toContain(token.split(".").at(-1));
+		}
+		expect(fake.commands.length).toBeGreaterThan(1);
+		for (const { args, env } of fake.commands) {
+			expect([args, env.CODEMEM_PACK_SOURCES]).toEqual([
+				args,
+				args.includes("pack") ? "tokens" : undefined,
+			]);
+		}
+	});
+});
+
+it("checks the replayed request after a compaction in Pi", async () => {
+	const way = await open("Pi");
+	const [, second] = await twoPrompts(way);
+	fake.endAccess(1);
+	way.compact();
+	expect(await way.ask(["one", "second"])).toEqual(["", second]);
+});
+
+it("checks parts that OpenCode 1 kept in the compaction request", async () => {
+	const way = await open("OpenCode 1, message");
+	await twoPrompts(way);
+	const kept = await way.keep(["one", "second"]);
+	fake.endAccess(1);
+	await way.compact();
+	const [first, second] = await way.ask(["one", "second"], { kept });
+	expect(first).toBe("");
+	expect(second).toContain("memory 2");
+});
+
+// The system hook of OpenCode 1 notes the use after its last check, and doesn't wait for it.
+it.each(["OpenCode 1, message", "OpenCode 2, message", "OpenCode 2, system"])(
+	"drops a memory that becomes unreadable while its use is noted: %s",
+	async (name) => {
+		const way = await open(name);
+		fake.next = [1];
+		let noted = 0;
+		fake.onLedger = () => {
+			noted += 1;
+			fake.endAccess(1);
+		};
+		const answer = await way.ask(["one"]);
+		if (noted > 0) expect(answer).toEqual(NOTHING);
+		await vi.waitFor(() => expect(noted).toBeGreaterThan(0));
+		expect(await way.ask(["one"])).toEqual(NOTHING);
+	},
+);
+
+it("keeps the text of Pi's hook command only with a Viewer that proves to be older", async () => {
+	const way = await open("Pi");
+	fake.next = [1];
+	fake.viewer = false;
+	fake.packCommand = false;
+	fake.version = "0.52.1";
+	expect(await way.ask(["one"])).toEqual(NOTHING);
+	expect(fake.runs("pi-hook-inject")).toBe(1);
+	fake.knowsTokens = false;
+	fake.afterPack = () => {
+		fake.viewer = true;
+	};
+	expect((await way.ask(["one"]))[0]).toContain("memory 1");
+});
+
+describe.each(["OpenCode 1, message", "OpenCode 2, message"])("restart: %s", (name) => {
+	it.each([
+		["drops a part that the coding tool kept", true, ""],
+		["keeps it with an older codemem", false, "memory 1"],
+	])("%s", async (_label, knowsTokens, expected) => {
+		fake.knowsTokens = knowsTokens;
+		fake.next = [1];
+		const kept = await (await open(name)).keep(["one"]);
+		await opened.pop().close();
+		fake.next = [2];
+		const answers = await (await open(name)).ask(["one", "second"], { kept });
+		expect(answers[0]).toContain(expected);
+		expect(answers[0] === "").toBe(expected === "");
+		expect(answers[1]).toContain("memory 2");
+	});
+});
+
+it.each([
+	["whole", (output) => output],
+	["cut off", (output) => output.slice(0, -3)],
+])("logs no token from the %s output of a failed pack command", async (_label, breakOutput) => {
+	const way = await open("OpenCode 1, message");
+	fake.next = [1];
+	fake.viewer = false;
+	fake.breakPackOutput = breakOutput;
+	expect(await way.ask(["one"])).toEqual(NOTHING);
+	const logged = JSON.stringify(io.appendFile.mock.calls);
+	expect(logged).toContain("inject.pack");
+	expect(logged).not.toContain(fake.tokens()[0].split(".").at(-1));
+});
+
+it("leaves the same pack text to log and to hash as without tokens", () => {
+	const pack = { pack_text: "text", metrics: { total_items: 1 }, items: [{ id: 1 }] };
+	const withTokens = { ...pack, source_tokens: ["1.x"] };
+	expect(takeSources({ exitCode: 0, stdout: JSON.stringify(withTokens) })).toEqual({
+		exitCode: 0,
+		stdout: JSON.stringify(pack),
+		sources: ["1.x"],
+	});
+});
+
+const part = (id) => ({ id, text: `text ${id}` });
+const answersAll = async (_args, { stdinText }) => ({
+	exitCode: 0,
+	stdout: JSON.stringify({ held: JSON.parse(stdinText).source_tokens }),
+});
+describe("createSourceCheck", () => {
+	function commandCheck() {
+		const running = [];
+		const runCli = vi.fn(
+			(_args, { stdinText }) =>
+				new Promise((resolve) => {
+					running.push(() =>
+						resolve({
+							exitCode: 0,
+							stdout: JSON.stringify({ held: JSON.parse(stdinText).source_tokens }),
+						}),
+					);
+				}),
+		);
+		return { running, runCli, check: createSourceCheck({ viewer: () => null, runCli }) };
+	}
+
+	it("runs one command at a time for a conversation", async () => {
+		const { running, runCli, check } = commandCheck();
+		for (const session of ["a", "b"]) check.remember(session, part("one"), ["1.x"]);
+		const answers = ["a", "a", "b"].map((session) => check.unreadable(session, [part("one")]));
+		await vi.waitFor(() => expect(running).toHaveLength(2));
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		expect(runCli).toHaveBeenCalledTimes(2);
+		for (const finish of running.splice(0)) finish();
+		await vi.waitFor(() => expect(running).toHaveLength(1));
+		running[0]();
+		for (const answer of answers) expect((await answer).size).toBe(0);
+	});
+
+	it("keeps the tokens of a part for as long as it's in the messages", async () => {
+		const check = createSourceCheck({ viewer: () => null, runCli: answersAll });
+		check.remember("a", part("first"), ["1.x"]);
+		for (let index = 0; index < 150; index += 1) {
+			check.remember("a", part(`branch-${index}`), ["2.x"]);
+			expect((await check.unreadable("a", [part("first")])).size).toBe(0);
+		}
+	});
+});
+
+describe("createSourceCheck, removed parts", () => {
+	it("doesn't keep a removed part on proof of an older version", async () => {
+		let held = false;
+		const check = createSourceCheck({
+			viewer: () => null,
+			runCli: async (args, options) => {
+				if (args.includes("--version")) return { exitCode: 0, stdout: "0.52.1" };
+				return held ? answersAll(args, options) : { exitCode: 1, stdout: "" };
+			},
+		});
+		check.remember("a", part("one"), ["1.x"]);
+		expect((await check.unreadable("a", [part("one")], { turn: "t" })).size).toBe(1);
+		held = true;
+		await check.recordCommandPack("a", "t");
+		check.remember("a", part("two"), null);
+		const [one, two] = [part("one"), part("two")];
+		expect(await check.unreadable("a", [one, two], { turn: "t" })).toEqual(new Set([one]));
+	});
+
+	it("removes every part when the check itself fails", async () => {
+		const viewer = () => {
+			throw new Error("broken");
+		};
+		const check = createSourceCheck({ viewer, runCli: vi.fn() });
+		check.remember("a", part("one"), ["1.x"]);
+		const parts = [part("one")];
+		expect(await check.unreadable("a", parts)).toEqual(new Set(parts));
+	});
+});

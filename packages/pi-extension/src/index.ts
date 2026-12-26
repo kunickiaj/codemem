@@ -36,6 +36,7 @@ import type {
 	ToolExecutionStartEvent,
 	ToolResultEvent,
 } from "@earendil-works/pi-coding-agent";
+import { SLOW_CHECK_NOTICE } from "../../opencode-plugin/.opencode/lib/source-check.js";
 import {
 	CLI_PACK_TIMEOUT_MS,
 	type ExecCodememFn,
@@ -208,6 +209,19 @@ function mcpJsonHasCodememEntry(path: string): boolean {
 	}
 }
 
+function notifyUser(ctx: ExtensionContext | null, message: string): void {
+	try {
+		const ui = (ctx as { ui?: { notify?: (m: string) => void } } | null)?.ui;
+		if (ui && typeof ui.notify === "function") {
+			ui.notify(message);
+			return;
+		}
+	} catch {
+		// fall through to console
+	}
+	console.warn(message);
+}
+
 /**
  * D6: when native tools are registered but a codemem mcp.json entry also exists,
  * warn once so the user can pick a single surface via pi.tools_mode.
@@ -219,16 +233,7 @@ function warnDuplicateToolSurface(ctx: ExtensionContext, cwd: string): void {
 		if (!hit) return;
 		const msg =
 			'codemem: both native tools and an mcp.json codemem entry are present. Pick one surface: set pi.tools_mode to "mcp-adapter" (or CODEMEM_PI_TOOLS_MODE=mcp-adapter) to use MCP only, or remove the codemem entry from mcp.json to keep native tools.';
-		try {
-			const ui = (ctx as { ui?: { notify?: (m: string) => void } }).ui;
-			if (ui && typeof ui.notify === "function") {
-				ui.notify(msg);
-				return;
-			}
-		} catch {
-			// fall through to console
-		}
-		console.warn(msg);
+		notifyUser(ctx, msg);
 	} catch {
 		// best-effort; never break session_start
 	}
@@ -545,6 +550,7 @@ export default function codememPiExtension(pi: ExtensionAPI): void {
 	});
 
 	let missingTimestampSeq = 0;
+	let latestContext: ExtensionContext | null = null;
 	const injector = createPiInjector({
 		client,
 		config,
@@ -558,6 +564,7 @@ export default function codememPiExtension(pi: ExtensionAPI): void {
 			missingTimestampSeq += 1;
 			return `inject-n:${missingTimestampSeq}`;
 		},
+		notifySlow: () => notifyUser(latestContext, SLOW_CHECK_NOTICE),
 	});
 
 	// Native tools only when not in mcp-adapter mode (D6).
@@ -580,7 +587,10 @@ export default function codememPiExtension(pi: ExtensionAPI): void {
 	pi.on("session_compact", (event) => onSessionCompact(injector, event));
 	pi.on("session_compact_failed", () => onSessionCompactFailed(injector));
 	pi.on("agent_settled", () => injector.clearCompaction());
-	pi.on("context", (event, ctx) => onContext(injector, config, event, ctx));
+	pi.on("context", (event, ctx) => {
+		latestContext = ctx;
+		return onContext(injector, config, event, ctx);
+	});
 }
 
 /**

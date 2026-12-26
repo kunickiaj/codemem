@@ -996,6 +996,8 @@ async function correctViewerContext(input, surface, state, attemptId) {
   }, state.abortController.signal);
   if (!text || !state.active || input.sessionID !== sessionID || part.text !== ordinary) return;
   if (currentRecallPart(input, surface, user) !== part) return;
+  // The Viewer has just checked the new text. The ordinary pack's tokens still have to hold.
+  state.runtime.sourceCheck.replaceText(sessionID, part.metadata.codememPart, ordinary, text);
   // Only the outgoing V2 part changes. The runtime cached the ordinary pack.
   part.metadata.codememPart.corrected = true;
   part.text = text;
@@ -1030,7 +1032,28 @@ async function stageHttpRecall(input, surface, state, attemptId, binding) {
   // Legacy supervised recorders still supply their own marker-based exchange.
   const marker = `pending-context-${crypto.randomUUID()}`;
   if (accept(Object.freeze({ sessionID, surface, ordinaryText, ordinaryDigest, marker })) === true) {
-    part.text = `[codemem context]\n${marker}`;
+    const pending = `[codemem context]\n${marker}`;
+    state.runtime.sourceCheck.replaceText(sessionID, part.metadata.codememPart, ordinaryText, pending);
+    part.text = pending;
+  }
+}
+
+/**
+ * The last step before OpenCode sends the request: removes the parts with memories that are no longer
+ * readable or can't be checked.
+ */
+async function removeUnreadableParts(input, state) {
+  const latestUser = input.messages?.findLast?.((message) => message?.role === "user");
+  const lists = () => [input.system, ...(input.messages ?? []).map((message) => message?.content)]
+    .filter(Array.isArray);
+  const views = lists().flat().filter(hasV2CodememMarker)
+    .map((part) => ({ id: part.metadata[CODEMEM_V2_PART_METADATA_KEY].id, text: part.text, part }));
+  if (views.length === 0) return;
+  const unreadable = await state.runtime.sourceCheck.unreadable(input.sessionID, views, { turn: latestUser?.id });
+  const unwanted = new Set([...unreadable].map(({ part }) => part));
+  for (const parts of lists()) {
+    const kept = parts.filter((part) => !unwanted.has(part));
+    if (kept.length < parts.length) parts.splice(0, parts.length, ...kept);
   }
 }
 
@@ -1077,7 +1100,11 @@ const registerContextHook = (context, state, options) =>
           return;
         }
         state.shadow?.sample(sessionID).catch(() => {});
-        await supplyViewerTurn(input, state, options, binding);
+        try {
+          await supplyViewerTurn(input, state, options, binding);
+        } finally {
+          await removeUnreadableParts(input, state);
+        }
       });
     } catch {
       await reportDiagnosticWithinTimeout(

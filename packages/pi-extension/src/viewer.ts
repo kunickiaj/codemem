@@ -9,6 +9,11 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import {
+	SOURCES_HEADER,
+	splitSources,
+	withoutSources,
+} from "../../opencode-plugin/.opencode/lib/source-check.js";
 import type { PiExtensionConfig } from "./config.js";
 
 const DEFAULT_EMBEDDING_MODEL = "Xenova/bge-small-en-v1.5";
@@ -144,6 +149,9 @@ export type RenderedPackItem = {
 	spans: Array<{ start: number; end: number }>;
 };
 
+/** Tokens by memory. Null when a pack came without them, false when they can't cover the pack. */
+export type PackSources = string[] | null | false;
+
 /** Successful proven pack body; null when unproven, failing, or non-JSON. */
 export type ProvenPack = {
 	packText: string;
@@ -153,6 +161,8 @@ export type ProvenPack = {
 	itemCount?: number;
 	/** metrics.pack_tokens from the same response, when present. */
 	packTokens?: number;
+	/** The tokens that prove which memories can still be read, when the caller asked for them. */
+	sources?: PackSources;
 };
 
 function canonicalJson(value: unknown): string {
@@ -269,6 +279,8 @@ export async function proveAndPostPack(
 		tokenBudget?: number;
 		/** Records in which conversation the memories were used. */
 		attempt?: PackAttempt;
+		/** Asks for the tokens of the memories, to check them again later. */
+		withSources?: boolean;
 	},
 ): Promise<ProvenPack | null> {
 	if (!config.viewerEnabled) return null;
@@ -288,7 +300,7 @@ export async function proveAndPostPack(
 	const res = await fetch(packUrl(config), {
 		method: "POST",
 		redirect: "manual",
-		headers: { "Content-Type": "application/json" },
+		headers: { "Content-Type": "application/json", ...(args.withSources ? SOURCES_HEADER : {}) },
 		body: JSON.stringify({
 			context: args.context,
 			limit: args.limit ?? config.injectLimit,
@@ -300,7 +312,9 @@ export async function proveAndPostPack(
 		signal: args.signal,
 	});
 	if (!res.ok) return null;
-	return parseProvenPack(await readJson(res));
+	const { pack: body, sources } = splitSources(await readJson(res));
+	const pack = parseProvenPack(body);
+	return pack && args.withSources ? { ...pack, sources } : pack;
 }
 
 /** Probe viewer with a cheap GET. Returns true when reachable. */
@@ -356,7 +370,7 @@ export async function ensureViewerRunning(
 	try {
 		const child = spawn("codemem", args, {
 			cwd: opts.cwd || process.cwd(),
-			env: process.env,
+			env: withoutSources(process.env),
 			detached: true,
 			stdio: "ignore",
 		});

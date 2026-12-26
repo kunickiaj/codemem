@@ -223,6 +223,10 @@ missing host identity, or sibling IDs. Explicit `pack` and MCP requests keep
 their existing behavior. See
 [the requester-session contract](docs/opencode-retained-recall.md#requester-session-continuity).
 
+OpenCode and Pi check the memories in a running conversation before each model request. Memories that
+were changed, deleted or are no longer readable on this device leave the conversation. See
+[what is checked and what isn't](docs/plugin-reference.md#memories-in-a-running-conversation-are-checked-again).
+
 </details>
 
 ### Claude Code (marketplace install)

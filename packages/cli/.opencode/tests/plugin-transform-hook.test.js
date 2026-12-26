@@ -32,8 +32,13 @@ const spawnMock = vi.fn();
 const execSyncMock = vi.fn(() => "test-version");
 const pluginRegistrationsKey = Symbol.for("codemem.opencode-plugin.registrations");
 
+// The packs in this file come without source tokens, as an older codemem builds them. Its version is
+// part of the proof that the plugin asks for, so it has an answer of its own here.
 vi.mock("node:child_process", () => ({
-	spawn: (...args) => spawnMock(...args),
+	spawn: (command, args, ...rest) =>
+		args?.at(-1) === "--version"
+			? makeProcess({ stdout: "0.52.1" })
+			: spawnMock(command, args, ...rest),
 	execSync: (...args) => execSyncMock(...args),
 }));
 

@@ -185,7 +185,12 @@ describe("fetchPackText preformatted flag", () => {
 
 		const result = await client.fetchPackText("what changed?");
 
-		expect(result).toEqual({ text: "raw pack text", preformatted: false, itemCount: 1 });
+		expect(result).toEqual({
+			text: "raw pack text",
+			preformatted: false,
+			itemCount: 1,
+			sources: null,
+		});
 	});
 
 	it("does zero fetch and uses CLI when viewerEnabled is false", async () => {
@@ -250,7 +255,13 @@ describe("fetchPackText preformatted flag", () => {
 
 		const result = await client.fetchPackText("what changed?");
 
-		expect(result).toEqual({ text: "json pack text", preformatted: false, itemCount: 1 });
+		expect(result).toEqual({
+			text: "json pack text",
+			preformatted: false,
+			itemCount: 1,
+			sources: null,
+			fromPackCommand: true,
+		});
 	});
 
 	it("never sniffs ## codemem memories inside HTTP pack text (flag decides framing)", async () => {
@@ -824,7 +835,12 @@ describe("HTTP pack identity proof", () => {
 
 		const result = await client.fetchPackText("fix auth callback");
 
-		expect(result).toEqual({ text: "viewer pack body", preformatted: false, itemCount: 1 });
+		expect(result).toEqual({
+			text: "viewer pack body",
+			preformatted: false,
+			itemCount: 1,
+			sources: null,
+		});
 		const packRequests = requests.filter(
 			(r) => r.path === "/api/prompt-pack-profile" || r.path === "/api/pack",
 		);
@@ -918,6 +934,31 @@ describe("viewerEnabled HTTP gate", () => {
 	});
 });
 
+describe("command environment", () => {
+	afterEach(() => {
+		execFileMock.mockReset();
+		vi.unstubAllEnvs();
+	});
+
+	it("asks for source tokens only in the pack command", async () => {
+		vi.stubEnv("CODEMEM_PACK_SOURCES", "tokens");
+		const asked: Record<string, string | undefined> = {};
+		execFileMock.mockImplementation((_file, args, options, callback) => {
+			asked[args[1] ?? args[0]] = options.env.CODEMEM_PACK_SOURCES;
+			queueMicrotask(() => callback(null, "", ""));
+			return { kill: () => {}, stdin: { on: () => {}, write: () => true, end: () => {} } };
+		});
+		const client = new PiCodememClient(offlineConfig, createViewerRuntime(), {});
+		await client.fetchPackText("garden");
+		await client.execCodemem(["memory", "check-sources"]);
+		expect(asked).toEqual({
+			pack: "tokens",
+			"pi-hook-inject": undefined,
+			"check-sources": undefined,
+		});
+	});
+});
+
 describe("execCodemem abort listener", () => {
 	afterEach(() => {
 		execFileMock.mockReset();
@@ -930,7 +971,7 @@ describe("execCodemem abort listener", () => {
 				kill: (sig?: NodeJS.Signals) => {
 					kills.push(String(sig ?? "kill"));
 				},
-				stdin: { write: () => true, end: () => undefined },
+				stdin: { on: () => undefined, write: () => true, end: () => undefined },
 			};
 			queueMicrotask(() => {
 				if (typeof cb === "function") cb(null, "ok", "");

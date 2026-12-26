@@ -45,7 +45,7 @@ Install on either host with `codemem setup --opencode-only` (or `npx -y codemem 
 
 Troubleshooting:
 
-- **No automatic recall on OpenCode 2.** Recall runs through `session.context` and requires a non-empty, non-whitespace latest user-message ID. When the ID is missing or blank, that turn skips recall. Capture and the manual tools continue. Retries and tool continuations reuse the ordinary pack and recheck correction permission.
+- **No automatic recall on OpenCode 2.** Recall runs through `session.context` and requires a non-empty, non-whitespace latest user-message ID. When the ID is missing or blank, that turn skips recall. Capture and the manual tools continue. Retries and tool continuations reuse the ordinary pack, [after a check](#memories-in-a-running-conversation-are-checked-again), and recheck correction permission.
 - **No notifications on OpenCode 2.** OpenCode 2 loads `@codemem/opencode-plugin/tui` automatically beside the server plugin. The companion subscribes to the server plugin's location-scoped RPC notices and replays notices emitted during startup. Restart the TUI after installing or upgrading the plugin; notification delivery is best-effort and does not affect capture or recall.
 - **Duplicate registration warning.** `codemem duplicate plugin registration skipped` in `~/.codemem/plugin.log` means OpenCode loaded Codemem twice for one project, usually a configured npm entry plus a checkout-local copy. Remove one of them. The first server registration owns notifications as well as capture and recall.
 - **Capture looks stalled on either host.** Run `codemem diagnostics capture status` and follow the [post-restart config sanity checklist](#post-restart-config-sanity-checklist); both hosts share the same raw-event pipeline and spool behavior.
@@ -362,7 +362,7 @@ Uninstall: remove the `@codemem/pi-extension` packages entry and restart Pi. The
 | Surface | Behavior |
 |---|---|
 | Ingest | Ordinary events prefer `POST /api/pi-hooks` (compatibility alias into the canonical envelope, `source: "pi"`), with `codemem pi-hook-ingest` CLI fallback (spool on failure). `session_before_compact` and `session_shutdown` always attempt the CLI path so a flush can run; failure is fail-open and does not break the session |
-| Injection | `context` appends `## codemem memories` to the latest user message of the request copy. Older messages replay the exact in-memory block. The system prompt and saved transcript are not modified. Decisions clear on `session_start`; a restart refetches |
+| Injection | `context` appends `## codemem memories` to the latest user message of the request copy. Older messages replay the exact in-memory block, [after a check](#memories-in-a-running-conversation-are-checked-again). The system prompt and saved transcript are not modified. Decisions clear on `session_start`; a restart refetches |
 | File context | After a successful built-in `read`, related memories may be appended to that tool result. Errors and other tools do not |
 | Tools | 15 native `memory_*` tools via `pi.registerTool` when `pi.tools_mode` is `native` (the default), including `memory_session_search`. No MCP required; the codemem MCP server also registers `memory_session_search` (15 tools) for MCP-connected surfaces |
 | Compaction | `session_before_compact` attempts a flush only and does not skip recall. `session_compact` skips one new fetch only when `willRetry` is set and `reason` is not `manual` (overflow resume). Failed compaction, `agent_settled`, manual compaction, and a later user message clear that skip. A threshold compact skips only if that same guard matches |
@@ -901,6 +901,22 @@ Some uses aren't recorded:
 - The database stays busy for as long as a command can wait, or it reports another storage error. The command still gives out the pack and writes a line to the plugin log. Memories added when a file is read are given out as well, without that line.
 - An MCP client calls a memory tool without naming its conversation. The use is then recorded without a conversation.
 - A model uses one of Pi's own `memory_*` tools, or runs a `codemem` command in a shell.
+
+## Memories in a running conversation are checked again
+
+OpenCode and Pi send the memories of earlier prompts again with every model request. Before each request, the plugin asks codemem whether they can still be sent. If a memory was changed or deleted, or this device lost access to it, the plugin takes the whole block with that memory out of the request. The block doesn't come back. The memories that were in it can be picked again for a new prompt if they are still readable.
+
+- **With a Viewer,** a check adds about 2 ms to a model request.
+- **Without a Viewer,** the plugin waits up to 250 ms for one and then runs a `codemem` command. On a busy laptop, a turn with 30 model requests took about 13 seconds longer. The plugin says once per conversation that this is happening. Start the Viewer to avoid the wait.
+- **If neither can check,** the plugin removes all memories from the request. The prompt itself is still sent.
+- **After the plugin restarts,** it can't check blocks that OpenCode kept in older messages, so it removes them.
+- **With codemem older than 0.53,** blocks stay as before, because that version can't check them. After you upgrade codemem during a conversation, the plugin removes the blocks from before the upgrade.
+
+These memories aren't checked again:
+
+- What the model wrote, the results of memory tools, and memories added when Pi or Claude Code reads a file. They are part of the conversation that the coding tool keeps.
+- Memories in Claude Code and Codex. Their hook adds memories to a prompt once, and the coding tool keeps them. The hook can't change earlier prompts.
+- A request that OpenCode sends without calling the plugin.
 
 ## Project label normalization
 

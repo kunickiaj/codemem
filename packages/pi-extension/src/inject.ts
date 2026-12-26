@@ -3,7 +3,9 @@
  *
  * Replays the exact framed bytes already decided for older user messages and
  * fetches at most one new pack for the latest undecided user message, appending
- * the block to that message only. Mutates the request copy in place and never
+ * the block to that message only. Before anything is attached, codemem confirms
+ * that the memories in each block can still be read. A block that fails is
+ * dropped for good. Mutates the request copy in place and never
  * returns anything — a context handler that returns { messages } drops system
  * messages on Pi 0.84 and collapses them mid-conversation on Pi 0.87.
  *
@@ -12,6 +14,12 @@
  * after new decisions build up.
  */
 
+import {
+	createSourceCheck,
+	type SourceCheck,
+	type SourceCheckViewer,
+	type SourcePart,
+} from "../../opencode-plugin/.opencode/lib/source-check.js";
 import type { PiCodememClient } from "./client.js";
 import type { PiExtensionConfig } from "./config.js";
 import {
@@ -21,6 +29,13 @@ import {
 	formatPiInjectionBlock,
 	stableMessageEntryId,
 } from "./payloads.js";
+import {
+	type PackSources,
+	packUrl,
+	profileMatchesViewerTarget,
+	promptPackProfileUrl,
+	viewerRequestTarget,
+} from "./viewer.js";
 
 /** Structural view of a pi AgentMessage (pi-agent-core types are not a dependency). */
 export type PiContextMessage = {
@@ -48,6 +63,8 @@ type InjectDecision = {
 	block: string;
 	/** Item fingerprints cut out of later packs; empty when spans were missing, malformed, or truncated. */
 	fingerprints: string[];
+	/** The tokens of the pack that the block came from. */
+	sources?: PackSources;
 };
 
 type InjectUser = {
@@ -55,6 +72,9 @@ type InjectUser = {
 	text: string;
 	key: string;
 };
+
+/** A block that is about to be attached to a user message. */
+type UserBlock = SourcePart & { user: InjectUser; decision: InjectDecision };
 
 const INJECT_NOTHING: InjectDecision = { block: "", fingerprints: [] };
 
@@ -71,8 +91,8 @@ function estimateTokens(text: string): number {
  * OpenCode resolveRetainedTokenBudget: unset, invalid, zero, and negative mean
  * no cap. Only an explicit positive integer (decimal digits) enables the ceiling.
  */
-function resolveRetainedTokenBudget(value: string | undefined): number {
-	const text = String(value ?? "").trim();
+function resolveRetainedTokenBudget(): number {
+	const text = String(process.env.CODEMEM_INJECT_RETAINED_TOKEN_BUDGET ?? "").trim();
 	const parsed = Number(text);
 	return /^\d+$/.test(text) && Number.isSafeInteger(parsed) && parsed > 0
 		? parsed
@@ -200,21 +220,11 @@ function dropDecisionsForAbsentMessages(
 	}
 }
 
-/** Attach one decided user message's block; returns its token estimate (0 when skipped). */
-function replayDecision(
-	decisions: Map<string, InjectDecision>,
-	user: InjectUser,
-	attached: Set<PiContextMessage>,
-	retained: Set<string>,
-): number {
-	if (attached.has(user.message)) return 0;
-	const decision = decisions.get(user.key);
-	if (!decision) return 0;
-	attached.add(user.message);
-	if (!decision.block) return 0;
-	appendBlockToMessage(user.message, decision.block);
-	for (const fingerprint of decision.fingerprints) retained.add(fingerprint);
-	return estimateTokens(decision.block);
+function decidedBlocks(decisions: Map<string, InjectDecision>, users: InjectUser[]): UserBlock[] {
+	return users.flatMap((user) => {
+		const decision = decisions.get(user.key);
+		return decision?.block ? [{ id: user.key, text: decision.block, user, decision }] : [];
+	});
 }
 
 /**
@@ -239,30 +249,87 @@ function packRequestBudget(
 	return { allowance, packBudget };
 }
 
+type PackRequest = {
+	query: string;
+	allowance: number | null;
+	packBudget: number;
+	retained: Set<string>;
+	onPackWithoutSources: () => Promise<void>;
+	signal?: AbortSignal;
+};
+
 async function fetchDecision(
 	client: PiCodememClient,
 	config: PiExtensionConfig,
-	query: string,
-	allowance: number | null,
-	packBudget: number,
-	retained: Set<string>,
-	signal?: AbortSignal,
+	request: PackRequest,
 ): Promise<InjectDecision> {
+	const { query, allowance, packBudget, retained, onPackWithoutSources, signal } = request;
 	try {
 		const pack = await client.fetchPackText(query, signal, { tokenBudget: packBudget });
+		if (pack.fromPackCommand && pack.sources === null) await onPackWithoutSources();
+		const { sources } = pack;
 		if (!pack.text.trim()) return INJECT_NOTHING;
 		const dedup = filterRetainedPack(pack.text, pack.renderedItems, pack.itemCount, retained);
 		if (!dedup.text.trim()) return INJECT_NOTHING;
-		if (pack.preformatted) return { block: dedup.text, fingerprints: dedup.fingerprints };
+		if (pack.preformatted) return { block: dedup.text, fingerprints: dedup.fingerprints, sources };
 		const block = formatPiInjectionBlock(dedup.text, config.injectMaxChars);
 		const bodyMaxChars = config.injectMaxChars - CODEMEM_MEMORIES_HEADER.length;
 		const truncated = bodyMaxChars <= 0 || dedup.text.trim().length > bodyMaxChars;
-		if (truncated) return { block, fingerprints: [] };
+		if (truncated) return { block, fingerprints: [], sources };
 		if (allowance != null && estimateTokens(block) > allowance) return INJECT_NOTHING;
-		return { block, fingerprints: dedup.fingerprints };
+		return { block, fingerprints: dedup.fingerprints, sources };
 	} catch {
 		return INJECT_NOTHING;
 	}
+}
+
+/** Where to check the memories of a conversation again. Null when the Viewer is turned off. */
+function sourceCheckViewer(config: PiExtensionConfig, cwd: string): SourceCheckViewer | null {
+	if (!config.viewerEnabled) return null;
+	const { db_path: dbPath, identity_target: identityTarget } = viewerRequestTarget(cwd);
+	return {
+		checkUrl: `${packUrl(config)}/check`,
+		profileUrl: promptPackProfileUrl(config),
+		dbPath,
+		identityTarget,
+		isMatchingProfile: (profile) => profileMatchesViewerTarget(profile, dbPath, identityTarget),
+	};
+}
+
+function attachBlocks(blocks: UserBlock[]): void {
+	for (const { user, text } of blocks) appendBlockToMessage(user.message, text);
+}
+
+function createPiSourceCheck(options: {
+	client: PiCodememClient;
+	config: PiExtensionConfig;
+	notifySlow?: () => void;
+}): SourceCheck {
+	const { client, config, notifySlow } = options;
+	return createSourceCheck({
+		viewer: () => sourceCheckViewer(config, client.cwd),
+		runCli: (args, { stdinText, timeoutMs } = {}) =>
+			client.execCodemem(args, { stdin: stdinText, timeoutMs }).then(
+				({ stdout }) => ({ exitCode: 0, stdout }),
+				() => ({ exitCode: 1, stdout: "" }),
+			),
+		notifySlow,
+	});
+}
+
+/** The blocks whose memories can still be read. The others are dropped from `decisions` for good. */
+async function checkBlocks(
+	sourceCheck: SourceCheck,
+	decisions: Map<string, InjectDecision>,
+	{ session, users, last }: { session: string; users: InjectUser[]; last: boolean },
+): Promise<UserBlock[]> {
+	const blocks = decidedBlocks(decisions, users);
+	const turn = users.at(-1)?.key;
+	const unreadable = await sourceCheck.unreadable(session, blocks, { turn, last });
+	for (const { id, decision } of unreadable) {
+		if (decisions.get(id) === decision) decisions.delete(id);
+	}
+	return blocks.filter((block) => !unreadable.has(block));
 }
 
 export function createPiInjector(options: {
@@ -273,55 +340,58 @@ export function createPiInjector(options: {
 	 * not the ingest counter, so a missing timestamp is not cached.
 	 */
 	discriminator: (message: PiContextMessage) => string | number;
+	/** Called once per conversation when each request has to wait for a command. */
+	notifySlow?: () => void;
 }): PiInjector {
 	const { client, config, discriminator } = options;
 	/** Decision key (stableMessageEntryId) → frozen decision. */
 	const decisions = new Map<string, InjectDecision>();
 	let compactionPending = false;
 	let sessionId: string | null = null;
-	const retainedTokenBudget = resolveRetainedTokenBudget(
-		process.env.CODEMEM_INJECT_RETAINED_TOKEN_BUDGET,
-	);
+	const retainedTokenBudget = resolveRetainedTokenBudget();
 	const headerTokens = estimateTokens(CODEMEM_MEMORIES_HEADER);
+	const sourceCheck = createPiSourceCheck(options);
+
+	/** Decides once what a new prompt gets. */
+	async function decide(
+		session: string,
+		users: InjectUser[],
+		latest: InjectUser,
+		signal?: AbortSignal,
+	): Promise<void> {
+		const attached = await checkBlocks(sourceCheck, decisions, { session, users, last: false });
+		const retained = new Set(attached.flatMap(({ decision }) => decision.fingerprints));
+		const retainedTokens = attached.reduce((sum, { text }) => sum + estimateTokens(text), 0);
+		const budget = packRequestBudget(config, retainedTokenBudget, headerTokens, retainedTokens);
+		if (!budget) return;
+		const decision = await fetchDecision(client, config, {
+			...budget,
+			query: latest.text,
+			retained,
+			onPackWithoutSources: () => sourceCheck.recordCommandPack(session, latest.key),
+			signal,
+		});
+		if (sessionId !== session) return;
+		sourceCheck.remember(session, { id: latest.key, text: decision.block }, decision.sources);
+		decisions.set(latest.key, decision);
+	}
 
 	async function inject(messages: PiContextMessage[], signal?: AbortSignal): Promise<void> {
 		if (!sessionId) return;
+		const session = sessionId;
 		const oneShotCompaction = compactionPending;
 		compactionPending = false;
 
-		const users = collectUsers(messages, sessionId, discriminator);
+		const users = collectUsers(messages, session, discriminator);
 		if (oneShotCompaction) dropDecisionsForAbsentMessages(decisions, users);
-		if (!users.length) return;
-
-		const attached = new Set<PiContextMessage>();
-		const retained = new Set<string>();
-		let retainedTokens = 0;
-		const replay = () => {
-			for (const user of users) {
-				retainedTokens += replayDecision(decisions, user, attached, retained);
-			}
-		};
-
-		replay();
-		if (oneShotCompaction) return;
-		const latest = users[users.length - 1];
+		const latest = users.at(-1);
 		if (!latest) return;
-		if (decisions.has(latest.key)) return;
 
-		const budget = packRequestBudget(config, retainedTokenBudget, headerTokens, retainedTokens);
-		if (!budget) return;
-
-		const decision = await fetchDecision(
-			client,
-			config,
-			latest.text,
-			budget.allowance,
-			budget.packBudget,
-			retained,
-			signal,
-		);
-		decisions.set(latest.key, decision);
-		replay(); // replay again after the await — attaches the new decision too
+		if (!oneShotCompaction && !decisions.has(latest.key)) {
+			await decide(session, users, latest, signal);
+		}
+		// Nothing may wait between this check and the end, or access could end in between.
+		attachBlocks(await checkBlocks(sourceCheck, decisions, { session, users, last: true }));
 	}
 
 	return {
@@ -333,6 +403,7 @@ export function createPiInjector(options: {
 			compactionPending = false;
 		},
 		rekey(nextSessionId: string) {
+			sourceCheck.clearSession(sessionId);
 			sessionId = nextSessionId;
 			decisions.clear();
 			compactionPending = false;

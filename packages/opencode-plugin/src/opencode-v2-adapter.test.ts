@@ -43,6 +43,7 @@ function makeRuntime() {
 		handleEvent: vi.fn(async (_event: Record<string, unknown>) => undefined),
 		handleToolResult: vi.fn(async () => undefined),
 		reportDiagnostic: vi.fn(async () => undefined),
+		sourceCheck: { unreadable: vi.fn(async () => new Set()), replaceText: vi.fn() },
 		transformMessages: vi.fn(
 			async (
 				_input: { sessionID?: string | null },

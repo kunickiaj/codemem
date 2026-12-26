@@ -779,7 +779,10 @@ it("treats a ledger-shaped 409 profile response as unexpected and keeps CLI fall
 	// Arrange
 	const runtime = await fixture();
 	let profileRequests = 0;
-	fetch.mockImplementation(async (_url, init) => {
+	const source_tokens = [`1.pack.${"a".repeat(64)}`];
+	const isCheck = (url) => String(url).endsWith("/api/pack/check");
+	fetch.mockImplementation(async (url, init) => {
+		if (isCheck(url)) return response({ held: source_tokens });
 		if (init.method === "GET") {
 			profileRequests++;
 			if (profileRequests === 1) return response(compatibleProfile());
@@ -788,7 +791,7 @@ it("treats a ledger-shaped 409 profile response as unexpected and keeps CLI fall
 				409,
 			);
 		}
-		return response({ pack_text: "retrieved context", metrics: { total_items: 1 } });
+		return response({ pack_text: "retrieved context", metrics: { total_items: 1 }, source_tokens });
 	});
 	// Act
 	const output = await transform(runtime);
@@ -804,7 +807,9 @@ it("treats a ledger-shaped 409 profile response as unexpected and keeps CLI fall
 	});
 	expect(commands("prompt-pack-ledger")).toHaveLength(1);
 	expect(commands("pack")).toHaveLength(0);
-	expect(fetch.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
+	expect(
+		fetch.mock.calls.filter(([url, init]) => init.method === "POST" && !isCheck(url)),
+	).toHaveLength(1);
 	expect(JSON.stringify(entries())).not.toContain("private-profile-reason");
 });
 
@@ -1005,7 +1010,7 @@ it("measures profile plus POST time but excludes the subsequent CLI fallback", a
 	});
 	const spawn = io.spawn.getMockImplementation();
 	io.spawn.mockImplementation((...args) => {
-		monotonic += 1_000;
+		if (args[1]?.includes("pack")) monotonic += 1_000;
 		return spawn(...args);
 	});
 	// Act

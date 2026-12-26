@@ -13,6 +13,7 @@ Automatic message recall must preserve retained bytes and derive allowance from 
 
 The host message list is the evidence for which message IDs remain in context.
 
+- One rule comes before all others here: a block stays only while codemem confirms that every memory in it can still be sent. The plugin asks as its last step before each model request. A block that fails is removed as a whole and doesn't return, and its items no longer count as retained. This includes blocks that the host kept across a plugin restart, because the plugin holds the proof for a block only in memory. See [Memories in a running conversation are checked again](plugin-reference.md#memories-in-a-running-conversation-are-checked-again).
 - Identify automatic text parts by the existing `codemem-context-` part ID prefix, not by matching prose inside user messages.
 - Adopt host-provided parts without changing their text or order, including the latest message after restart. Never retrieve merely to repair a historical ledger identity.
 - Replay cached parts only for message IDs present in the current session's transform. Serialized V1 transforms remove absent entries immediately. V2 keeps a bounded per-session replay cache because distinct turns can overlap; an older in-flight turn must not evict a newer turn's bytes. Cache membership alone is not retained usage.

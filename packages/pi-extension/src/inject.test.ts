@@ -18,7 +18,13 @@ type QueuedResponse = string | Error;
  */
 function makeExecSpy(queue: QueuedResponse[]) {
 	const calls: string[][] = [];
-	const execImpl: ExecCodememFn = async (args) => {
+	const execImpl: ExecCodememFn = async (args, opts) => {
+		if (args[1] === "check-sources") {
+			const { source_tokens: held } = JSON.parse(opts?.stdin ?? "{}");
+			return { stdout: JSON.stringify({ held }), stderr: "" };
+		}
+		// These packs come without source tokens, as an older codemem builds them.
+		if (args[0] === "--version") return { stdout: "0.52.1", stderr: "" };
 		calls.push([...args]);
 		const next = queue.shift();
 		if (next instanceof Error) throw next;
@@ -343,7 +349,12 @@ describe("createPiInjector compaction", () => {
 describe("createPiInjector retained-token ceiling", () => {
 	it("with the cap below the already-replayed total, the next inject replays old bytes, fetches nothing, and appends nothing", async () => {
 		vi.stubEnv("CODEMEM_INJECT_RETAINED_TOKEN_BUDGET", "200");
-		const { execImpl, fetchCount } = makeExecSpy([spannedPackBody("Z".repeat(400), [])]);
+		const body = {
+			pack_text: "Z".repeat(400),
+			metrics: { total_items: 1 },
+			source_tokens: ["1.a"],
+		};
+		const { execImpl, fetchCount } = makeExecSpy([JSON.stringify(body)]);
 		const { injector } = makeInjector(execImpl);
 
 		// Turn 1 fits under the cap: ~175 estimated tokens for header + pack.
