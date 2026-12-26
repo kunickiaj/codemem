@@ -1,9 +1,11 @@
-import { connect, resolveDbPath } from "./db.js";
+import { connect, type Database, resolveDbPath } from "./db.js";
 import type { ParsedOutput } from "./ingest-types.js";
 import {
 	inspectObserverResponseStructure,
 	type ObserverResponseStructuralDiagnostics,
 } from "./ingest-xml-parser.js";
+import { localReadContext } from "./local-read-context.js";
+import { sessionsWithUnreadableMemories } from "./session-reads.js";
 import { getSummaryMetadata, isSummaryLikeMemory } from "./summary-memory.js";
 
 export type ExtractionStructuralDiagnostics = ObserverResponseStructuralDiagnostics;
@@ -322,6 +324,37 @@ export function evaluateSessionExtractionItems(
 	};
 }
 
+function loadSession(db: Database, sessionId: number) {
+	const sessionRow = db
+		.prepare(
+			`SELECT id, project, cwd, started_at, ended_at, metadata_json
+			 FROM sessions
+			 WHERE id = ?`,
+		)
+		.get(sessionId) as
+		| {
+				id: number;
+				project: string | null;
+				cwd: string;
+				started_at: string;
+				ended_at: string | null;
+				metadata_json: string | null;
+		  }
+		| undefined;
+	if (!sessionRow) {
+		throw new Error(`Session ${sessionId} not found`);
+	}
+	return sessionRow;
+}
+
+/** An evaluation of a part of the session would score it as if the rest had not been extracted. */
+function assertSessionReadable(db: Database, sessionId: number): void {
+	if (sessionsWithUnreadableMemories(db, localReadContext(db), [sessionId]).size === 0) return;
+	throw new Error(
+		`Session ${sessionId} has memories that this device may not read, so it can't be evaluated`,
+	);
+}
+
 export function getSessionExtractionEval(
 	dbPath: string | undefined,
 	opts:
@@ -369,25 +402,7 @@ export function getSessionExtractionEval(
 				`Flush batch ${opts.batchId} is not linked to a local session and cannot be evaluated yet`,
 			);
 		}
-		const sessionRow = db
-			.prepare(
-				`SELECT id, project, cwd, started_at, ended_at, metadata_json
-				 FROM sessions
-				 WHERE id = ?`,
-			)
-			.get(sessionId) as
-			| {
-					id: number;
-					project: string | null;
-					cwd: string;
-					started_at: string;
-					ended_at: string | null;
-					metadata_json: string | null;
-			  }
-			| undefined;
-		if (!sessionRow) {
-			throw new Error(`Session ${sessionId} not found`);
-		}
+		const sessionRow = loadSession(db, sessionId);
 		const rows = (
 			"batchId" in opts
 				? db
@@ -426,6 +441,7 @@ export function getSessionExtractionEval(
 			created_at: string;
 			metadata_json: string | null;
 		}>;
+		assertSessionReadable(db, sessionId);
 		const sessionMetadata = getSummaryMetadata(sessionRow.metadata_json);
 		const post =
 			sessionMetadata.post &&

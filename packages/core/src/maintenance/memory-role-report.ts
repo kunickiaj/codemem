@@ -17,13 +17,14 @@ import {
 	runRoleProbes,
 	sessionPostMetadata,
 } from "./memory-role-probes.js";
+import { type ReportReadability, reportReadability } from "./report-readability.js";
 import type {
 	MemoryRoleReport,
 	MemoryRoleReportComparison,
 	MemoryRoleReportComparisonOptions,
 	MemoryRoleReportOptions,
 } from "./types.js";
-import { withDb as withExistingDb, withWritableDb } from "./with-db.js";
+import { readingOneSnapshot, withDb as withExistingDb, withWritableDb } from "./with-db.js";
 
 export function getMemoryRoleReport(
 	dbPath?: string,
@@ -32,17 +33,29 @@ export function getMemoryRoleReport(
 	// Probes open a MemoryStore, which can't upgrade the store while this connection has it
 	// open. So a report with probes upgrades it first.
 	const withDb = opts.probes?.length ? withWritableDb : withExistingDb;
-	return withDb(dbPath, (db, resolvedPath) => roleReportOf(db, resolvedPath, opts));
+	return readingOneSnapshot(withDb)(dbPath, (db, resolvedPath) =>
+		roleReportOf(db, resolvedPath, opts),
+	);
 }
 
-function projectCondition(project: string | null) {
-	return project ? { clause: "AND s.project = ?", params: [project] } : { clause: "", params: [] };
+function projectCondition(visibility: ReportReadability, project: string | null) {
+	if (!project) return { clause: "", params: [] };
+	return {
+		clause: `AND ${visibility.projectColumn} = ? AND ${visibility.readableOnly}`,
+		params: [project],
+	};
 }
 
-function loadRows(db: Database, project: string | null, includeInactive: boolean) {
-	const inProject = projectCondition(project);
+/** The readable memories. A withheld session tells nothing about itself. */
+function loadRows(
+	db: Database,
+	visibility: ReportReadability,
+	project: string | null,
+	includeInactive: boolean,
+) {
+	const inProject = projectCondition(visibility, project);
 	const activeClause = includeInactive ? "" : "AND m.active = 1";
-	return db
+	const storedRows = db
 		.prepare(
 			`SELECT
 				m.id,
@@ -54,7 +67,8 @@ function loadRows(db: Database, project: string | null, includeInactive: boolean
 				m.active,
 				m.metadata_json,
 				m.facts,
-				s.project,
+				${visibility.projectColumn} AS project,
+				${visibility.readableColumn},
 				s.metadata_json AS session_metadata_json,
 				CASE
 					WHEN s.ended_at IS NOT NULL THEN (julianday(s.ended_at) - julianday(s.started_at)) * 24 * 60
@@ -70,8 +84,9 @@ function loadRows(db: Database, project: string | null, includeInactive: boolean
 			) os ON os.session_id = m.session_id
 			WHERE 1 = 1 ${activeClause} ${inProject.clause}`,
 		)
-		.all(...inProject.params) as Array<{
+		.all(...visibility.params, ...inProject.params) as Array<{
 		id: number;
+		readable: number;
 		session_id: number;
 		import_key: string | null;
 		kind: string;
@@ -85,21 +100,35 @@ function loadRows(db: Database, project: string | null, includeInactive: boolean
 		session_minutes: number | null;
 		has_opencode_mapping: number;
 	}>;
+
+	return storedRows
+		.filter((row) => row.readable === 1)
+		.map((row) =>
+			visibility.isWithheld(row.session_id)
+				? { ...row, session_metadata_json: null, session_minutes: null }
+				: row,
+		);
 }
 
-function loadTotals(db: Database, project: string | null): MemoryRoleReport["totals"] {
-	const inProject = projectCondition(project);
+function loadTotals(
+	db: Database,
+	visibility: ReportReadability,
+	project: string | null,
+): MemoryRoleReport["totals"] {
+	const inProject = projectCondition(visibility, project);
 	return db
 		.prepare(
 			`SELECT
 				COUNT(*) AS memories,
-				SUM(CASE WHEN m.active = 1 THEN 1 ELSE 0 END) AS active,
-				COUNT(DISTINCT m.session_id) AS sessions
-			 FROM memory_items m
-			 JOIN sessions s ON s.id = m.session_id
-			 WHERE 1 = 1 ${inProject.clause}`,
+				SUM(CASE WHEN active = 1 THEN 1 ELSE 0 END) AS active,
+				COUNT(DISTINCT session_id) AS sessions,
+				SUM(1 - readable) AS unreadable
+			 FROM (SELECT m.active, m.session_id, ${visibility.readableColumn}
+				FROM memory_items m
+				JOIN sessions s ON s.id = m.session_id
+				WHERE 1 = 1 ${inProject.clause})`,
 		)
-		.get(...inProject.params) as MemoryRoleReport["totals"];
+		.get(...visibility.params, ...inProject.params) as MemoryRoleReport["totals"];
 }
 
 type RoleReportRow = ReturnType<typeof loadRows>[number];
@@ -179,8 +208,9 @@ function roleReportOf(
 	resolvedPath: string,
 	opts: MemoryRoleReportOptions,
 ): MemoryRoleReport {
+	const visibility = reportReadability(db);
 	const project = opts.allProjects ? null : opts.project?.trim() || null;
-	const rows = loadRows(db, project, opts.includeInactive === true);
+	const rows = loadRows(db, visibility, project, opts.includeInactive === true);
 	const kinds: Record<string, number> = {};
 	const mapping = { mapped: 0, unmapped: 0 };
 	const projectQuality = { normal: 0, empty: 0, garbage_like: 0 };
@@ -189,12 +219,13 @@ function roleReportOf(
 		mapping[mappingOf(row)] += 1;
 		projectQuality[classifyProjectQuality(row.project)] += 1;
 	}
-	const totals = loadTotals(db, project);
+	const totals = loadTotals(db, visibility, project);
 	return {
 		totals: {
 			memories: Number(totals.memories ?? 0),
 			active: Number(totals.active ?? 0),
 			sessions: Number(totals.sessions ?? 0),
+			unreadable: Number(totals.unreadable ?? 0),
 		},
 		counts_by_kind: kinds,
 		counts_by_mapping: mapping,
@@ -221,6 +252,7 @@ export function compareMemoryRoleReports(
 				memories: candidate.totals.memories - baseline.totals.memories,
 				active: candidate.totals.active - baseline.totals.active,
 				sessions: candidate.totals.sessions - baseline.totals.sessions,
+				unreadable: candidate.totals.unreadable - baseline.totals.unreadable,
 			},
 			counts_by_role: subtractKeyedCounts(baseline.counts_by_role, candidate.counts_by_role),
 			counts_by_mapping: subtractKeyedCounts(

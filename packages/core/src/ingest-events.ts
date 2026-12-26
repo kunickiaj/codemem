@@ -33,9 +33,31 @@ export const LOW_SIGNAL_TOOLS = new Set([
 // Tool name helpers
 // ---------------------------------------------------------------------------
 
-/** Return true for codemem's own MCP tools (avoids feedback loops). */
+const MEMORY_TOOLS = new Set([
+	"memory_distill_candidates",
+	"memory_expand",
+	"memory_explain",
+	"memory_forget",
+	"memory_get",
+	"memory_get_observations",
+	"memory_learn",
+	"memory_pack",
+	"memory_recent",
+	"memory_remember",
+	"memory_schema",
+	"memory_search",
+	"memory_search_index",
+	"memory_session_search",
+	"memory_timeline",
+]);
+
+/**
+ * Return true for codemem's own tools. Their results are memories, so extracting from them would
+ * store and send those a second time. Pi registers the bare names. MCP hosts put the server's name
+ * in front, such as `codemem_memory_get` and `mcp__codemem__memory_get`.
+ */
 export function isInternalMemoryTool(tool: string): boolean {
-	return tool.startsWith("codemem_memory_");
+	return MEMORY_TOOLS.has(tool) || /^(mcp__)?codemem_{1,2}memory_/.test(tool);
 }
 
 /** Extract a clean, lowercase tool name from a raw event. */

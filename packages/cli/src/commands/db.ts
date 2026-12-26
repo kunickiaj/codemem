@@ -814,6 +814,31 @@ export function createMemoryDeduplicateCommand(name = "deduplicate"): Command {
 	return dedupCmd.action(runMemoryDeduplicate);
 }
 
+const HIDDEN_TITLE = "title not shown, because this device can't read the memory";
+
+function renderDeduplication(
+	result: ReturnType<typeof dedupNearDuplicateMemories>,
+	action: string,
+): void {
+	if (result.pairs.length > 0 && result.pairs.length <= 20) {
+		for (const pair of result.pairs) {
+			p.log.info(
+				`${action} [${pair.deactivated_id}] (kept [${pair.kept_id}]): ${pair.title?.slice(0, 80) ?? HIDDEN_TITLE}`,
+			);
+		}
+	}
+	if (result.skipped > 0) {
+		p.log.warn(
+			`Skipped ${result.skipped} ${result.skipped === 1 ? "duplicate" : "duplicates"} because a memory changed during cleanup. Run this command again to check for remaining duplicates.`,
+		);
+	}
+	if (result.unreadable > 0) {
+		p.log.info(
+			`Left ${result.unreadable} ${result.unreadable === 1 ? "duplicate" : "duplicates"} alone, because this device can't read the better copy.`,
+		);
+	}
+}
+
 const runMemoryDeduplicate = (
 	opts: DbOpts &
 		JsonOpts & {
@@ -830,6 +855,7 @@ const runMemoryDeduplicate = (
 			windowMs,
 			limit,
 			dryRun: opts.dryRun === true,
+			readContext: () => store.ownershipFilterContext(),
 		});
 
 		if (opts.json) {
@@ -839,18 +865,7 @@ const runMemoryDeduplicate = (
 
 		const action = opts.dryRun ? "Would deactivate" : "Deactivated";
 		p.intro("codemem maintenance memory deduplicate");
-		if (result.pairs.length > 0 && result.pairs.length <= 20) {
-			for (const pair of result.pairs) {
-				p.log.info(
-					`${action} [${pair.deactivated_id}] (kept [${pair.kept_id}]): ${pair.title.slice(0, 80)}`,
-				);
-			}
-		}
-		if (result.skipped > 0) {
-			p.log.warn(
-				`Skipped ${result.skipped} ${result.skipped === 1 ? "duplicate" : "duplicates"} because a memory changed during cleanup. Run this command again to check for remaining duplicates.`,
-			);
-		}
+		renderDeduplication(result, action);
 		p.outro(`${action} ${result.deactivated} duplicates from ${result.checked} pairs`);
 	} catch (error) {
 		p.log.error(error instanceof Error ? error.message : String(error));

@@ -1,4 +1,9 @@
-import { dedupeOrderedIds, type MemoryItemResponse, projectMatchesFilter } from "@codemem/core";
+import {
+	dedupeOrderedIds,
+	type MemoryItemResponse,
+	projectMatchesFilter,
+	shownProjects,
+} from "@codemem/core";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { withMcpRetrieval } from "../mcp-retrieval-ledger.js";
@@ -113,7 +118,9 @@ export function registerTimelineTools(server: McpServer, context: ToolRegistrati
 					const anchors: MemoryItemResponse[] = [];
 					const timelineItems: MemoryItemResponse[] = [];
 					const timelineSeen = new Set<number>();
-					const sessionProjects = new Map<number, string | null>();
+					const projects = resolvedProject
+						? shownProjects(store.db, () => store.ownershipFilterContext(), orderedIds)
+						: null;
 
 					for (const memoryId of orderedIds) {
 						const item = store.get(memoryId);
@@ -122,22 +129,7 @@ export function registerTimelineTools(server: McpServer, context: ToolRegistrati
 							continue;
 						}
 
-						const sessionId = item.session_id;
-						if (resolvedProject && sessionId > 0) {
-							if (!sessionProjects.has(sessionId)) {
-								const row = store.db
-									.prepare("SELECT project FROM sessions WHERE id = ? LIMIT 1")
-									.get(sessionId) as { project: string | null } | undefined;
-								sessionProjects.set(
-									sessionId,
-									typeof row?.project === "string" ? row.project : null,
-								);
-							}
-							if (!projectMatchesFilter(resolvedProject, sessionProjects.get(sessionId) ?? null)) {
-								missingProjectMismatch.push(memoryId);
-								continue;
-							}
-						} else if (resolvedProject && sessionId <= 0) {
+						if (projects && !projectMatchesFilter(resolvedProject, projects.get(memoryId))) {
 							missingProjectMismatch.push(memoryId);
 							continue;
 						}

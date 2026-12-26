@@ -12,7 +12,6 @@ import {
 	normalizeFilterStrings,
 	normalizeVisibilityValues,
 	normalizeWorkspaceKinds,
-	shownProjectSql,
 } from "./filters.js";
 import { parsePositiveMemoryId } from "./integers.js";
 import { inferMemoryRole } from "./memory-quality.js";
@@ -24,7 +23,7 @@ import { memoryLooksRecapLike, queryPrefersRecap, recapPenaltyMultiplier } from 
 import { findByConcept, findByFile, type RefQueryOptions } from "./ref-queries.js";
 import type { ScopeVisibilityOptions } from "./scope-visibility.js";
 import type { PackSemanticExecutor } from "./semantic/semantic-executor-seam.js";
-import { withWithheldSessions } from "./session-reads.js";
+import { shownProjects, withWithheldSessions } from "./session-reads.js";
 import { canonicalMemoryKind, summaryContinuityFilter } from "./summary-memory.js";
 import { rankTextMatches } from "./text-ranking.js";
 import type {
@@ -1726,16 +1725,11 @@ function loadItemsByIdsForExplain(
 }
 
 function loadProjects(store: StoreHandle, items: MemoryResult[]): Map<number, string | null> {
-	const ids = JSON.stringify(items.map(({ id }) => id));
-	const rows = inOneSnapshot(store.db, () => {
-		const project = shownProjectSql(ownershipFilterContext(store));
-		return store.db
-			.prepare(`SELECT memory_items.id, ${project.sql} AS project
-				FROM memory_items JOIN sessions ON sessions.id = memory_items.session_id
-				WHERE memory_items.id IN (SELECT value FROM json_each(?))`)
-			.all(...project.params, ids) as Array<{ id: number; project: string | null }>;
-	});
-	return new Map(rows.map((row) => [row.id, row.project]));
+	return shownProjects(
+		store.db,
+		() => ownershipFilterContext(store),
+		items.map(({ id }) => id),
+	);
 }
 
 /**

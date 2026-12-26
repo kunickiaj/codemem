@@ -142,6 +142,10 @@ and it does not look for another reason to hide that memory. It can still hide t
 marked memory when a better duplicate is not marked as deleted. Pairs left alone for
 this reason count toward `checked` and `--limit`, but not toward `skipped`.
 
+If this device can read a duplicate but not the better memory, because its access to
+that Space ended, the command leaves the duplicate alone and counts it under
+`unreadable`. A title that this device can't read is `null` in the JSON output.
+
 If either memory in a pair is forgotten or changed while the command runs, the
 command does not hide the duplicate. Run it again to check for remaining duplicates.
 With `--json`, `skipped` counts the memories that the command planned to hide but
@@ -152,6 +156,14 @@ smaller than `checked` minus `deactivated`. It is always `0` in a dry run.
 codemem maintenance memory deduplicate --dry-run
 codemem maintenance memory deduplicate --json
 ```
+
+### Reports on stored memories
+
+The totals of `diagnostics memory roles`, `compare` and `artifacts` count every
+memory, and `totals.unreadable` says how many of them this device can't read. All other
+counts and examples come from readable memories. With a Project filter, unreadable
+memories aren't counted at all. `diagnostics extraction report` stops with an error if
+this device can't read one of the session's memories.
 
 ### Command migration
 

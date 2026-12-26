@@ -1,0 +1,54 @@
+/* The Project that memory_expand matches in a session with a memory that isn't readable. */
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+	type DeniableStore,
+	openDeniableStore,
+} from "../../core/src/space-denial-test-fixtures.js";
+import { callCodememToolLocally } from "./local-call.js";
+
+let dir: string;
+let fixture: DeniableStore;
+
+beforeEach(async () => {
+	dir = mkdtempSync(join(tmpdir(), "codemem-timeline-project-"));
+	fixture = await openDeniableStore(dir);
+	const { store, spaces } = fixture;
+	store.db
+		.prepare("UPDATE sessions SET project = 'hidden-project' WHERE id = ?")
+		.run(spaces.sessionId);
+	store.db
+		.prepare("UPDATE memory_items SET project = 'own-label' WHERE id = ?")
+		.run(spaces.personalId);
+});
+
+afterEach(() => {
+	vi.unstubAllEnvs();
+	fixture.store.close();
+	rmSync(dir, { recursive: true, force: true });
+});
+
+/** Whether the memory is found in the Project, or else the reason it isn't. */
+async function expandIn(project: string): Promise<"found" | string[]> {
+	const { store, spaces } = fixture;
+	const outcome = await callCodememToolLocally(store, "memory_expand", {
+		ids: [spaces.personalId],
+		project,
+	});
+	if (!outcome.ok) throw new Error(outcome.error);
+	const { anchors, errors } = outcome.result as {
+		anchors: { id: number }[];
+		errors: { code: string }[];
+	};
+	return anchors.length > 0 ? "found" : errors.map(({ code }) => code);
+}
+
+it("matches a memory by its own label once its session is withheld", async () => {
+	expect(await expandIn("hidden-project")).toBe("found");
+	expect(await expandIn("own-label")).toEqual(["PROJECT_MISMATCH"]);
+	fixture.deny();
+	expect(await expandIn("hidden-project")).toEqual(["PROJECT_MISMATCH"]);
+	expect(await expandIn("own-label")).toBe("found");
+});

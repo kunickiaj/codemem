@@ -5,7 +5,7 @@
  * addition; it does not expand the thin-host/OpenCode native catalog.
  */
 
-import type { MemoryStore } from "@codemem/core";
+import { isInternalMemoryTool, type MemoryStore } from "@codemem/core";
 import { listMemoryToolContracts, MEMORY_TOOL_NAMES } from "@codemem/memory-tools";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -84,6 +84,11 @@ describe("memory tool contract parity with the MCP server", () => {
 		expect(listed.map((tool) => tool.name).toSorted()).toEqual(
 			[...MEMORY_TOOL_NAMES, "memory_session_search"].toSorted(),
 		);
+	});
+
+	it("keeps the results of every tool out of what is extracted from a conversation", () => {
+		const extracted = listed.map(({ name }) => name).filter((name) => !isInternalMemoryTool(name));
+		expect(extracted).toEqual([]);
 	});
 
 	for (const contract of listMemoryToolContracts()) {

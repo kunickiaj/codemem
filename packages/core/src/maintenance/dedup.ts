@@ -2,6 +2,8 @@
  */
 
 import type { Database } from "../db.js";
+import type { CheckedReadContext } from "../filters.js";
+import { localReadContext, readableMemorySql } from "../local-read-context.js";
 import { writeMemoryRevision } from "../memory-revision-writes.js";
 
 export interface DedupNearDuplicatesResult {
@@ -9,7 +11,10 @@ export interface DedupNearDuplicatesResult {
 	deactivated: number;
 	/** Memories planned to be hidden but left alone, because one of their pair changed first. */
 	skipped: number;
-	pairs: Array<{ kept_id: number; deactivated_id: number; title: string }>;
+	/** Memories planned to be hidden but left alone, because this device can't read the better one. */
+	unreadable: number;
+	/** The title is null when this device may not read the memory it comes from. */
+	pairs: Array<{ kept_id: number; deactivated_id: number; title: string | null }>;
 }
 
 export interface DedupNearDuplicatesOptions {
@@ -17,6 +22,35 @@ export interface DedupNearDuplicatesOptions {
 	windowMs?: number;
 	limit?: number | null;
 	dryRun?: boolean;
+	/** What this device may read, asked again for each check. By default it comes from the store. */
+	readContext?: () => CheckedReadContext;
+}
+
+/** Checks memories against the Spaces that this device may read, at the time of the call. */
+type ReadableIds = (ids: readonly number[]) => Set<number>;
+
+function readableIds(db: Database, context: () => CheckedReadContext): ReadableIds {
+	return (ids) => {
+		const readable = readableMemorySql(context());
+		const rows = db
+			.prepare(`SELECT id FROM memory_items
+				WHERE id IN (SELECT value FROM json_each(?)) AND ${readable.sql}`)
+			.pluck()
+			.all(JSON.stringify(ids), ...readable.params) as number[];
+		return new Set(rows);
+	};
+}
+
+/** Whether hiding the duplicate would leave this device without a copy that it can read. */
+function hidesLastReadable({ kept, hidden }: PlannedPair, readable: Set<number>): boolean {
+	return readable.has(hidden.id) && !readable.has(kept.id);
+}
+
+function reportedPair({ kept, hidden }: PlannedPair, readable: Set<number>): HiddenPair {
+	// Both titles are the same except for case and spaces. The older memory's is shown if possible.
+	const byAge = [kept, hidden].sort((a, b) => a.id - b.id);
+	const title = byAge.find(({ id }) => readable.has(id))?.title ?? null;
+	return { kept_id: kept.id, deactivated_id: hidden.id, title };
 }
 
 interface DuplicateRow {
@@ -63,8 +97,9 @@ interface MemoryAsRead {
 interface PlannedPair {
 	kept: MemoryAsRead;
 	hidden: MemoryAsRead;
-	pair: DedupNearDuplicatesResult["pairs"][number];
 }
+
+type HiddenPair = DedupNearDuplicatesResult["pairs"][number];
 
 function planPair(row: DuplicateRow): PlannedPair {
 	const first: MemoryAsRead = {
@@ -88,7 +123,7 @@ function planPair(row: DuplicateRow): PlannedPair {
 		deletedAt: row.deleted_b,
 	};
 	const [kept, hidden] = keepsFirst(row) ? [first, second] : [second, first];
-	return { kept, hidden, pair: { kept_id: kept.id, deactivated_id: hidden.id, title: row.title } };
+	return { kept, hidden };
 }
 
 /**
@@ -126,15 +161,16 @@ function isMarkedDeleted(db: Database, id: number): boolean {
  * deleted. The caller's transaction must hold the write lock, so that nothing changes between a
  * check and its write.
  */
-function hideDuplicates(db: Database, planned: PlannedPair[]): PlannedPair["pair"][] {
+function hideDuplicates(db: Database, planned: PlannedPair[], readable: Set<number>): HiddenPair[] {
 	const now = new Date().toISOString();
 	const readableUntilHiddenHere = new Set<number>();
 	const justifiesHiding = (kept: MemoryAsRead) =>
 		// The better memory may itself have been hidden just now, for one that is better still.
 		readableUntilHiddenHere.has(kept.id) ||
 		(isUnchanged(db, kept) && !isMarkedDeleted(db, kept.id));
-	const pairs: PlannedPair["pair"][] = [];
-	for (const { kept, hidden, pair } of planned) {
+	const pairs: HiddenPair[] = [];
+	for (const plan of planned) {
+		const { kept, hidden } = plan;
 		if (!justifiesHiding(kept) || !isUnchanged(db, hidden)) continue;
 		// Hiding the memory clears its deletion time.
 		const wasMarkedDeleted = isMarkedDeleted(db, hidden.id);
@@ -146,7 +182,7 @@ function hideDuplicates(db: Database, planned: PlannedPair[]): PlannedPair["pair
 		});
 		if (!written) continue;
 		if (!wasMarkedDeleted) readableUntilHiddenHere.add(hidden.id);
-		pairs.push(pair);
+		pairs.push(reportedPair(plan, readable));
 	}
 	return pairs;
 }
@@ -157,8 +193,8 @@ function hideDuplicates(db: Database, planned: PlannedPair[]): PlannedPair["pair
  *
  * Keeps the higher-confidence member (ties: most recent). Does not delete
  * rows: it sets `active = 0` and clears any old deletion time. Hides nothing for a
- * better memory that is marked deleted. Skips a pair when either memory was
- * forgotten or changed after the pair was found.
+ * better memory that is marked deleted, or that this device can't read while it can read the
+ * duplicate. Skips a pair when either memory was forgotten or changed after the pair was found.
  */
 export function dedupNearDuplicateMemories(
 	db: Database,
@@ -204,13 +240,30 @@ export function dedupNearDuplicateMemories(
 	// instead could hide a memory that would otherwise stay.
 	const planned = [...duplicates.values()].filter(({ kept }) => kept.deletedAt === null);
 
+	const readableNow = readableIds(db, opts.readContext ?? (() => localReadContext(db)));
+	const allowed = () => {
+		const readable = readableNow(planned.flatMap(({ kept, hidden }) => [kept.id, hidden.id]));
+		return { readable, plans: planned.filter((plan) => !hidesLastReadable(plan, readable)) };
+	};
 	if (planned.length === 0 || opts.dryRun === true) {
-		const pairs = planned.map(({ pair }) => pair);
-		return { checked, deactivated: pairs.length, skipped: 0, pairs };
+		const { readable, plans } = allowed();
+		const pairs = plans.map((plan) => reportedPair(plan, readable));
+		const unreadable = planned.length - plans.length;
+		return { checked, deactivated: pairs.length, skipped: 0, unreadable, pairs };
 	}
 
 	// Each deactivation is a new revision with its delete op, so peers that hold the memory drop it.
-	const pairs = db.transaction(() => hideDuplicates(db, planned)).immediate();
-	const skipped = planned.length - pairs.length;
-	return { checked, deactivated: pairs.length, skipped, pairs };
+	return db
+		.transaction(() => {
+			const { readable, plans } = allowed();
+			const pairs = hideDuplicates(db, plans, readable);
+			return {
+				checked,
+				deactivated: pairs.length,
+				skipped: plans.length - pairs.length,
+				unreadable: planned.length - plans.length,
+				pairs,
+			};
+		})
+		.immediate();
 }

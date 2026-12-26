@@ -106,6 +106,7 @@ it.each([
 		checked: 3,
 		deactivated: 1,
 		skipped,
+		unreadable: 0,
 		pairs: [{ kept_id: 1, deactivated_id: 2, title: "Release notes" }],
 	};
 	vi.mocked(dedupNearDuplicateMemories).mockReturnValueOnce(result);

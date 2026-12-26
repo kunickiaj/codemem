@@ -100,11 +100,14 @@ describe("ingest-events", () => {
 		it("detects codemem memory tools", () => {
 			expect(isInternalMemoryTool("codemem_memory_search")).toBe(true);
 			expect(isInternalMemoryTool("codemem_memory_pack")).toBe(true);
+			expect(isInternalMemoryTool("mcp__codemem__memory_pack")).toBe(true);
+			expect(isInternalMemoryTool("memory_session_search")).toBe(true);
 		});
 
 		it("does not flag non-memory tools", () => {
 			expect(isInternalMemoryTool("bash")).toBe(false);
 			expect(isInternalMemoryTool("read")).toBe(false);
+			expect(isInternalMemoryTool("memory_profile")).toBe(false);
 		});
 	});
 

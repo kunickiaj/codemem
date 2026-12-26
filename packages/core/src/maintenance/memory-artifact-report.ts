@@ -2,12 +2,13 @@ import type { Database } from "../db.js";
 import { classifyMemoryWorthiness, type MemoryArtifactClass } from "../memory-quality.js";
 import { projectColumnClause } from "../project.js";
 import { safeParseMetadata } from "./memory-role-helpers.js";
+import { type ReportReadability, reportReadability } from "./report-readability.js";
 import type {
 	MemoryArtifactClassCount,
 	MemoryArtifactReport,
 	MemoryArtifactReportOptions,
 } from "./types.js";
-import { withReadOnlyDb } from "./with-db.js";
+import { withReadOnlySnapshot } from "./with-db.js";
 
 const ARTIFACTS: MemoryArtifactClass[] = [
 	"session_summary",
@@ -51,15 +52,15 @@ function incrementNestedArtifactCount(
 	bucket[artifact] = (bucket[artifact] ?? 0) + 1;
 }
 
-function loadRows(db: Database, opts: MemoryArtifactReportOptions) {
+function loadRows(db: Database, visibility: ReportReadability, opts: MemoryArtifactReportOptions) {
 	const projectFilter = opts.allProjects ? null : opts.project?.trim() || null;
 	const activeClause = opts.includeInactive ? "" : "AND m.active = 1";
 	// Basename-aware matching so a path-style filter (e.g. /Users/me/codemem)
 	// matches sessions.project stored as "codemem".
 	const { clause: projectMatch, params: projectParams } = projectFilter
-		? projectColumnClause("s.project", projectFilter)
+		? projectColumnClause(visibility.projectColumn, projectFilter)
 		: { clause: "", params: [] as string[] };
-	const projectClause = projectMatch ? `AND ${projectMatch}` : "";
+	const projectClause = projectMatch ? `AND ${projectMatch} AND ${visibility.readableOnly}` : "";
 
 	return db
 		.prepare(
@@ -73,7 +74,8 @@ function loadRows(db: Database, opts: MemoryArtifactReportOptions) {
 				m.metadata_json,
 				m.facts,
 				m.active,
-				s.project,
+				${visibility.projectColumn} AS project,
+				${visibility.readableColumn},
 				CASE
 					WHEN s.ended_at IS NOT NULL THEN (julianday(s.ended_at) - julianday(s.started_at)) * 24 * 60
 					ELSE NULL
@@ -82,8 +84,9 @@ function loadRows(db: Database, opts: MemoryArtifactReportOptions) {
 			JOIN sessions s ON s.id = m.session_id
 			WHERE 1 = 1 ${activeClause} ${projectClause}`,
 		)
-		.all(...projectParams) as Array<{
+		.all(...visibility.params, ...projectParams) as Array<{
 		id: number;
+		readable: number;
 		session_id: number;
 		kind: string;
 		title: string;
@@ -138,7 +141,10 @@ function addTelemetry(
 	}
 }
 
-function reportOn(rows: readonly ArtifactReportRow[]): MemoryArtifactReport {
+function reportOn(
+	counted: ReturnType<typeof loadRows>,
+	visibility: ReportReadability,
+): MemoryArtifactReport {
 	const countsByArtifact = emptyArtifactCounts();
 	const countsByAction: MemoryArtifactReport["counts_by_action"] = {
 		store: 0,
@@ -153,6 +159,11 @@ function reportOn(rows: readonly ArtifactReportRow[]): MemoryArtifactReport {
 		by_reason: {},
 		examples: [],
 	};
+	const rows = counted
+		.filter((row) => row.readable === 1)
+		.map((row) =>
+			visibility.isWithheld(row.session_id) ? { ...row, session_minutes: null } : row,
+		);
 
 	for (const row of rows) {
 		const result = classify(row);
@@ -175,9 +186,10 @@ function reportOn(rows: readonly ArtifactReportRow[]): MemoryArtifactReport {
 
 	return {
 		totals: {
-			memories: rows.length,
-			active: rows.filter((row) => row.active === 1).length,
-			sessions: new Set(rows.map((row) => row.session_id)).size,
+			memories: counted.length,
+			active: counted.filter((row) => row.active === 1).length,
+			sessions: new Set(counted.map((row) => row.session_id)).size,
+			unreadable: counted.length - rows.length,
 		},
 		counts_by_artifact: countsByArtifact,
 		counts_by_action: countsByAction,
@@ -192,5 +204,8 @@ export function getMemoryArtifactReport(
 	dbPath?: string,
 	opts: MemoryArtifactReportOptions = {},
 ): MemoryArtifactReport {
-	return withReadOnlyDb(dbPath, (db) => reportOn(loadRows(db, opts)));
+	return withReadOnlySnapshot(dbPath, (db) => {
+		const visibility = reportReadability(db);
+		return reportOn(loadRows(db, visibility, opts), visibility);
+	});
 }

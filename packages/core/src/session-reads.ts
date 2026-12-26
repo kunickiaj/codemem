@@ -2,8 +2,10 @@ import type { Database } from "./db.js";
 import {
 	type CheckedReadContext,
 	hasMemoriesInOtherSpaces,
+	shownProjectSql,
 	unreadableMemoriesSql,
 } from "./filters.js";
+import { inOneSnapshot } from "./memory-reads.js";
 
 /**
  * Sessions with a stored memory that the reader may not read, forgotten memories included.
@@ -43,4 +45,28 @@ export function withWithheldSessions(
 		? [...sessionsWithUnreadableMemories(db, context)]
 		: [];
 	return { ...context, withheldSessionIds };
+}
+
+/**
+ * The Project to show for each memory. One that isn't in the answer has no session. Access is looked
+ * up in the snapshot that reads the rows.
+ */
+export function shownProjects(
+	db: Database,
+	readContext: () => CheckedReadContext,
+	memoryIds: readonly number[],
+): Map<number, string | null> {
+	if (memoryIds.length === 0) return new Map();
+	const rows = inOneSnapshot(db, () => {
+		const project = shownProjectSql(readContext());
+		return db
+			.prepare(`SELECT memory_items.id, ${project.sql} AS project
+				FROM memory_items JOIN sessions ON sessions.id = memory_items.session_id
+				WHERE memory_items.id IN (SELECT value FROM json_each(?))`)
+			.all(...project.params, JSON.stringify(memoryIds)) as Array<{
+			id: number;
+			project: string | null;
+		}>;
+	});
+	return new Map(rows.map((row) => [row.id, row.project]));
 }
