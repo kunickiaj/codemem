@@ -3,7 +3,7 @@
  */
 
 import { createHash } from "node:crypto";
-import type { MemoryFilters, MemoryStore } from "@codemem/core";
+import type { CheckedReadContext, MemoryFilters, MemoryStore } from "@codemem/core";
 import {
 	buildFilterBranchesWithContext,
 	buildFilterClausesWithContext,
@@ -15,7 +15,9 @@ import {
 	parsePositiveMemoryId,
 	parseStrictInteger,
 	schema,
+	sessionsWithUnreadableMemories,
 	summaryLikeSqlPredicate,
+	unreadableMemoriesSql,
 } from "@codemem/core";
 import {
 	type FeedContextResponse,
@@ -299,21 +301,27 @@ function serializeMemoryRow(
 	};
 }
 
+/** The fields of these sessions can come from a memory that isn't readable, so only their IDs are. */
+function withheldSessions(store: MemoryStore, sessionIds?: readonly number[]): Set<number> {
+	return sessionsWithUnreadableMemories(store.db, store.ownershipFilterContext(), sessionIds);
+}
+
+function sessionIdsOf(items: readonly Record<string, unknown>[]): number[] {
+	const ids = items
+		.filter((item) => item.session_id != null)
+		.map((item) => Number(item.session_id));
+	return [...new Set(ids)].filter((id) => !Number.isNaN(id));
+}
+
 /**
- * Attach session project/cwd fields to memory items.
+ * Attach session project/cwd fields to memory items, except for withheld sessions.
  */
 function attachSessionFields(store: MemoryStore, items: Record<string, unknown>[]): void {
-	const sessionIds: number[] = [];
-	const seen = new Set<number>();
-	for (const item of items) {
-		const value = item.session_id;
-		if (value == null) continue;
-		const sid = Number(value);
-		if (Number.isNaN(sid) || seen.has(sid)) continue;
-		seen.add(sid);
-		sessionIds.push(sid);
-	}
+	const sessionIds = sessionIdsOf(items);
 	if (sessionIds.length === 0) return;
+	const withheld = withheldSessions(store, sessionIds);
+	const readableIds = sessionIds.filter((id) => !withheld.has(id));
+	if (readableIds.length === 0) return;
 
 	const d = drizzle(store.db, { schema });
 	const rows = d
@@ -323,7 +331,7 @@ function attachSessionFields(store: MemoryStore, items: Record<string, unknown>[
 			cwd: schema.sessions.cwd,
 		})
 		.from(schema.sessions)
-		.where(inArray(schema.sessions.id, sessionIds))
+		.where(inArray(schema.sessions.id, readableIds))
 		.all();
 
 	const bySession = new Map<number, { project: string; cwd: string }>();
@@ -378,7 +386,15 @@ function countVisibleMemoryRows(store: MemoryStore, filters?: MemoryFilters | nu
 	return Number(row?.total ?? 0);
 }
 
-function memorySearchSql(query: string): { clause: string; params: unknown[] } {
+function memorySearchSql(
+	query: string,
+	ownership: CheckedReadContext,
+): { clause: string; params: unknown[] } {
+	// A match by the Project of a withheld session would tell its name.
+	const withheld = unreadableMemoriesSql(ownership, "session_id") ?? {
+		sql: "SELECT NULL WHERE 0",
+		params: [],
+	};
 	const textClause = `INSTR(codemem_casefold(
 		COALESCE(memory_items.title, '') || CHAR(10) ||
 		COALESCE(memory_items.body_text, '') || CHAR(10) ||
@@ -388,7 +404,8 @@ function memorySearchSql(query: string): { clause: string; params: unknown[] } {
 		COALESCE(
 			memory_items.project,
 			codemem_project_basename(
-				(SELECT sessions.project FROM sessions WHERE sessions.id = memory_items.session_id)
+				(SELECT sessions.project FROM sessions WHERE sessions.id = memory_items.session_id
+					AND sessions.id NOT IN (${withheld.sql}))
 			),
 			''
 		) || CHAR(10) ||
@@ -408,9 +425,12 @@ function memorySearchSql(query: string): { clause: string; params: unknown[] } {
 	const memoryId =
 		parsedMemoryId != null && String(parsedMemoryId) === query ? parsedMemoryId : null;
 	if (memoryId != null) {
-		return { clause: `(memory_items.id = ? OR ${textClause})`, params: [memoryId, query] };
+		return {
+			clause: `(memory_items.id = ? OR ${textClause})`,
+			params: [memoryId, ...withheld.params, query],
+		};
 	}
-	return { clause: textClause, params: [query] };
+	return { clause: textClause, params: [...withheld.params, query] };
 }
 
 function countVisibleMemoryClassifications(store: MemoryStore, filters?: MemoryFilters | null) {
@@ -434,18 +454,17 @@ function countVisibleMemoryClassifications(store: MemoryStore, filters?: MemoryF
 }
 
 function sessionAllowsArtifactAccess(store: MemoryStore, sessionId: number): boolean {
-	const visibleCount = countVisibleMemoryRows(store, { session_id: sessionId });
-	if (visibleCount === 0) return false;
-	const row = store.db
-		.prepare(
-			`SELECT COUNT(*) AS total FROM memory_items
-			 WHERE session_id = ? AND active = 1`,
-		)
-		.get(sessionId) as Record<string, unknown> | undefined;
-	return visibleCount === Number(row?.total ?? 0);
+	// The filter below takes 0 as no session, and no session has it.
+	if (sessionId <= 0 || countVisibleMemoryRows(store, { session_id: sessionId }) === 0)
+		return false;
+	return !withheldSessions(store, [sessionId]).has(sessionId);
 }
 
-function countVisiblePromptRows(store: MemoryStore, project?: string | null): number {
+function countVisiblePromptRows(
+	store: MemoryStore,
+	project: string | null,
+	withheld: string,
+): number {
 	const filterResult = buildViewerMemoryFilters(store, null);
 	const clauses = [
 		"user_prompts.session_id IS NOT NULL",
@@ -455,8 +474,15 @@ function countVisiblePromptRows(store: MemoryStore, project?: string | null): nu
 			  AND memory_items.active = 1
 			  AND ${filterResult.clauses.join(" AND ")}
 		)`,
+		"user_prompts.session_id NOT IN (SELECT value FROM json_each(?))",
 	];
-	const params: unknown[] = [...filterResult.params];
+	const params: unknown[] = [...filterResult.params, withheld];
+	// As in an export: a memory can be in another session than its prompt.
+	const named = unreadableMemoriesSql(store.ownershipFilterContext(), "user_prompt_id");
+	if (named) {
+		clauses.push(`user_prompts.id NOT IN (${named.sql})`);
+		params.push(...named.params);
+	}
 	if (project) {
 		clauses.unshift("user_prompts.project = ?");
 		params.unshift(project);
@@ -467,7 +493,11 @@ function countVisiblePromptRows(store: MemoryStore, project?: string | null): nu
 	return Number(row?.total ?? 0);
 }
 
-function countVisibleArtifactRows(store: MemoryStore, project?: string | null): number {
+function countVisibleArtifactRows(
+	store: MemoryStore,
+	project: string | null,
+	withheld: string,
+): number {
 	const filterResult = buildViewerMemoryFilters(store, null);
 	const clauses = [
 		`EXISTS (
@@ -476,8 +506,9 @@ function countVisibleArtifactRows(store: MemoryStore, project?: string | null): 
 			  AND memory_items.active = 1
 			  AND ${filterResult.clauses.join(" AND ")}
 		)`,
+		"artifacts.session_id NOT IN (SELECT value FROM json_each(?))",
 	];
-	const params: unknown[] = [...filterResult.params];
+	const params: unknown[] = [...filterResult.params, withheld];
 	const from = project
 		? "artifacts JOIN sessions ON sessions.id = artifacts.session_id"
 		: "artifacts";
@@ -489,6 +520,120 @@ function countVisibleArtifactRows(store: MemoryStore, project?: string | null): 
 		.prepare(`SELECT COUNT(*) AS total FROM ${from} WHERE ${clauses.join(" AND ")}`)
 		.get(...params) as Record<string, unknown> | undefined;
 	return Number(row?.total ?? 0);
+}
+
+/**
+ * Sessions with a readable memory, newest first. A withheld session is only its ID, and its place
+ * comes from its oldest readable memory, because the order would tell when it began.
+ */
+function listSessions(store: MemoryStore, limit: number) {
+	const readable = buildViewerMemoryFilters(store, null);
+	const readableMemories = ["memory_items.active = 1", ...readable.clauses].join(" AND ");
+	const withheld = JSON.stringify([...withheldSessions(store)]);
+	const whole = store.db
+		.prepare(
+			`SELECT sessions.* FROM sessions
+			 WHERE EXISTS (SELECT 1 FROM memory_items
+				WHERE memory_items.session_id = sessions.id AND ${readableMemories})
+			 AND sessions.id NOT IN (SELECT value FROM json_each(?))
+			 ORDER BY sessions.started_at DESC, sessions.id DESC
+			 LIMIT ?`,
+		)
+		.all(...readable.params, withheld, limit) as Array<
+		Record<string, unknown> & { id: number; started_at: string }
+	>;
+	const partial = store.db
+		.prepare(
+			`SELECT session_id AS id, MIN(created_at) AS started_at FROM memory_items
+			 WHERE session_id IN (SELECT value FROM json_each(?)) AND ${readableMemories}
+			 GROUP BY session_id ORDER BY started_at DESC, id DESC
+			 LIMIT ?`,
+		)
+		.all(withheld, ...readable.params, limit) as Array<{ id: number; started_at: string }>;
+	const sessions = [
+		...whole.map((row) => ({
+			id: row.id,
+			start: row.started_at,
+			item: { ...row, metadata_json: fromJson((row.metadata_json as string | null) ?? null) },
+		})),
+		...partial.map(({ id, started_at }) => ({ id, start: started_at, item: { id } })),
+	]
+		.sort((a, b) => compareText(b.start, a.start) || b.id - a.id)
+		.map(({ item }) => item);
+	// A negative limit is none, as in SQL.
+	return limit < 0 ? sessions : sessions.slice(0, limit);
+}
+
+/** By code unit, as SQLite compares text. */
+function compareText(a: string, b: string): number {
+	if (a === b) return 0;
+	return a < b ? -1 : 1;
+}
+
+/**
+ * Project names of sessions with a readable memory. From a withheld session, only the names that its
+ * readable memories carry themselves.
+ */
+function listProjectNames(store: MemoryStore): string[] {
+	const readable = buildViewerMemoryFilters(store, null);
+	const withheld = [...withheldSessions(store)];
+	const clauses = [
+		"memory_items.session_id = sessions.id",
+		"memory_items.active = 1",
+		...readable.clauses,
+	];
+	// Nested existence checks keep memory lookups tied to each session even without planner statistics.
+	const names = store.db
+		.prepare(
+			`SELECT candidates.project AS project
+			 FROM (SELECT DISTINCT project FROM sessions WHERE project IS NOT NULL) candidates
+			 WHERE EXISTS (SELECT 1 FROM sessions
+			 WHERE sessions.project = candidates.project
+			 ${withheld.length > 0 ? "AND sessions.id NOT IN (SELECT value FROM json_each(?))" : ""}
+			 AND EXISTS (SELECT 1 FROM memory_items WHERE ${clauses.join(" AND ")}))`,
+		)
+		.pluck()
+		.all(...(withheld.length > 0 ? [JSON.stringify(withheld)] : []), ...readable.params);
+	if (withheld.length > 0) {
+		names.push(
+			...store.db
+				.prepare(
+					`SELECT DISTINCT memory_items.project FROM memory_items
+					 WHERE memory_items.session_id IN (SELECT value FROM json_each(?))
+					 AND memory_items.active = 1 AND ${readable.clauses.join(" AND ")}`,
+				)
+				.pluck()
+				.all(JSON.stringify(withheld), ...readable.params),
+		);
+	}
+	const shown = names
+		.map((name) => String(name ?? "").trim())
+		.filter((name) => name && !name.toLowerCase().startsWith("fatal:"))
+		.map(projectBasename)
+		.filter(Boolean);
+	return [...new Set(shown)].sort();
+}
+
+/** How many readable memories, prompts and artifacts there are. */
+function sessionTotals(store: MemoryStore, project: string | null) {
+	const { memories, observations } = countVisibleMemoryClassifications(
+		store,
+		project ? { project } : undefined,
+	);
+	const withheld = JSON.stringify([...withheldSessions(store)]);
+	const prompts = countVisiblePromptRows(store, project, withheld);
+	const artifacts = countVisibleArtifactRows(store, project, withheld);
+	return { total: prompts + artifacts + memories, memories, artifacts, prompts, observations };
+}
+
+/** The artifacts of a session, or null when it has no readable memory or is withheld. */
+function sessionArtifacts(store: MemoryStore, sessionId: number) {
+	if (!sessionAllowsArtifactAccess(store, sessionId)) return null;
+	return drizzle(store.db, { schema })
+		.select()
+		.from(schema.artifacts)
+		.where(eq(schema.artifacts.session_id, sessionId))
+		.all();
 }
 
 type MemoryReadOptions = {
@@ -504,7 +649,8 @@ function buildMemoryReadQuery(store: MemoryStore, options: MemoryReadOptions) {
 	if (options.project) filters.project = options.project;
 	if (options.scope) filters.ownership_scope = options.scope;
 
-	const filterResult = buildViewerMemoryFilters(store, filters);
+	const ownership = store.ownershipFilterContext();
+	const filterResult = buildFilterClausesWithContext(filters, ownership);
 	const clauses = ["memory_items.active = 1"];
 	if (options.classification) {
 		const summaryPredicate = summaryLikeSqlPredicate();
@@ -515,7 +661,7 @@ function buildMemoryReadQuery(store: MemoryStore, options: MemoryReadOptions) {
 	clauses.push(...filterResult.clauses);
 	const params: unknown[] = [...filterResult.params];
 	if (options.q) {
-		const search = memorySearchSql(options.q);
+		const search = memorySearchSql(options.q, ownership);
 		clauses.push(search.clause);
 		params.push(...search.params);
 	}
@@ -641,12 +787,15 @@ function handleMemoryListRequest(
 	};
 	const paging = parseMemoryPaging(c, store, readOptions);
 	if (!paging) return c.json({ error: "invalid_cursor" }, 400);
-	const items = queryMemoryPage(store, { ...readOptions, limit, paging });
-	const hasMore = items.length > limit;
-	const result = hasMore ? items.slice(0, limit) : items;
+	// One snapshot, so a session's fields are judged by the access that its memories were read with.
+	const { result, hasMore } = store.db.transaction(() => {
+		const items = queryMemoryPage(store, { ...readOptions, limit, paging });
+		const page = items.slice(0, limit);
+		attachSessionFields(store, page);
+		return { result: page, hasMore: items.length > limit };
+	})();
 	const pagination = memoryPagePagination({ paging, limit, hasMore, items: result });
 	if (pagination === null) return c.json({ error: "cursor_unavailable" }, 409);
-	attachSessionFields(store, result);
 	attachResolvedIdentityFields(store, result);
 	return c.json({
 		items:
@@ -693,9 +842,12 @@ function queryMemoryContextItem(
 
 /** An active, readable memory with the fields the Feed lists it by. */
 function readFeedItem(store: MemoryStore, id: number): Record<string, unknown> | null {
-	const item = queryMemoryContextItem(store, id, {});
+	const item = store.db.transaction(() => {
+		const found = queryMemoryContextItem(store, id, {});
+		if (found) attachSessionFields(store, [found]);
+		return found;
+	})();
 	if (!item) return null;
-	attachSessionFields(store, [item]);
 	attachResolvedIdentityFields(store, [item]);
 	return item;
 }
@@ -760,64 +912,15 @@ async function handleLegacyPackRequest(c: Context, getStore: StoreFactory) {
 export function memoryRoutes(getStore: StoreFactory, authority?: ViewerAuthorityOptions) {
 	const app = new Hono();
 
-	// GET /api/sessions
 	app.get("/api/sessions", (c) => {
 		const store = getStore();
-		{
-			const limit = queryInt(c.req.query("limit"), 20);
-			const filterResult = buildViewerMemoryFilters(store, null);
-			const clauses = [
-				"memory_items.session_id = sessions.id",
-				"memory_items.active = 1",
-				...filterResult.clauses,
-			];
-			const rows = store.db
-				.prepare(
-					`SELECT sessions.* FROM sessions
-					 WHERE EXISTS (SELECT 1 FROM memory_items WHERE ${clauses.join(" AND ")})
-					 ORDER BY sessions.started_at DESC
-					 LIMIT ?`,
-				)
-				.all(...filterResult.params, limit) as Record<string, unknown>[];
-			const items = rows.map((row) => ({
-				...row,
-				metadata_json: fromJson((row.metadata_json as string | null | undefined) ?? null),
-			}));
-			return c.json({ items });
-		}
+		const limit = queryInt(c.req.query("limit"), 20);
+		return c.json({ items: store.db.transaction(() => listSessions(store, limit))() });
 	});
 
-	// GET /api/projects
 	app.get("/api/projects", (c) => {
 		const store = getStore();
-		{
-			const filterResult = buildViewerMemoryFilters(store, null);
-			const clauses = [
-				"memory_items.session_id = sessions.id",
-				"memory_items.active = 1",
-				...filterResult.clauses,
-			];
-			// Nested existence checks keep memory lookups tied to each session even without planner statistics.
-			const rows = store.db
-				.prepare(
-					`SELECT candidates.project AS project
-					 FROM (SELECT DISTINCT project FROM sessions WHERE project IS NOT NULL) candidates
-					 WHERE EXISTS (SELECT 1 FROM sessions
-					 WHERE sessions.project = candidates.project
-					 AND EXISTS (SELECT 1 FROM memory_items WHERE ${clauses.join(" AND ")}))`,
-				)
-				.all(...filterResult.params) as Record<string, unknown>[];
-			const projects = [
-				...new Set(
-					rows
-						.map((r) => String(r.project ?? "").trim())
-						.filter((p) => p && !p.toLowerCase().startsWith("fatal:"))
-						.map((p) => projectBasename(p))
-						.filter(Boolean),
-				),
-			].sort();
-			return c.json({ projects });
-		}
+		return c.json({ projects: store.db.transaction(() => listProjectNames(store))() });
 	});
 
 	// GET /api/observations (aliased from /api/memories)
@@ -826,27 +929,10 @@ export function memoryRoutes(getStore: StoreFactory, authority?: ViewerAuthority
 		return c.redirect(`/api/observations${search}`, 301);
 	});
 
-	// GET /api/session (aggregate counts)
 	app.get("/api/session", (c) => {
 		const store = getStore();
-		{
-			const project = c.req.query("project") || null;
-			let prompts: number;
-			let artifacts: number;
-			const { memories, observations } = countVisibleMemoryClassifications(
-				store,
-				project ? { project } : undefined,
-			);
-			if (project) {
-				prompts = countVisiblePromptRows(store, project);
-				artifacts = countVisibleArtifactRows(store, project);
-			} else {
-				prompts = countVisiblePromptRows(store);
-				artifacts = countVisibleArtifactRows(store);
-			}
-			const total = prompts + artifacts + memories;
-			return c.json({ total, memories, artifacts, prompts, observations });
-		}
+		const project = c.req.query("project") || null;
+		return c.json(store.db.transaction(() => sessionTotals(store, project))());
 	});
 
 	// GET /api/pack
@@ -925,37 +1011,24 @@ export function memoryRoutes(getStore: StoreFactory, authority?: ViewerAuthority
 			const filters: MemoryFilters = {};
 			if (kind) filters.kind = kind;
 			if (project) filters.project = project;
-			const items = store.recent(limit, filters);
-			const asRecords = items as unknown as Record<string, unknown>[];
-			attachSessionFields(store, asRecords);
+			const asRecords = store.db.transaction(() => {
+				const items = store.recent(limit, filters) as unknown as Record<string, unknown>[];
+				attachSessionFields(store, items);
+				return items;
+			})();
 			attachResolvedIdentityFields(store, asRecords);
 			return c.json({ items: asRecords });
 		}
 	});
 
-	// GET /api/artifacts
 	app.get("/api/artifacts", (c) => {
+		const sessionIdStr = c.req.query("session_id");
+		if (!sessionIdStr) return c.json({ error: "session_id required" }, 400);
+		const sessionId = parseStrictInteger(sessionIdStr);
+		if (sessionId == null) return c.json({ error: "session_id must be int" }, 400);
 		const store = getStore();
-		{
-			const sessionIdStr = c.req.query("session_id");
-			if (!sessionIdStr) {
-				return c.json({ error: "session_id required" }, 400);
-			}
-			const sessionId = parseStrictInteger(sessionIdStr);
-			if (sessionId == null) {
-				return c.json({ error: "session_id must be int" }, 400);
-			}
-			if (!sessionAllowsArtifactAccess(store, sessionId)) {
-				return c.json({ error: "session not found" }, 404);
-			}
-			const d = drizzle(store.db, { schema });
-			const rows = d
-				.select()
-				.from(schema.artifacts)
-				.where(eq(schema.artifacts.session_id, sessionId))
-				.all();
-			return c.json({ items: rows });
-		}
+		const items = store.db.transaction(() => sessionArtifacts(store, sessionId))();
+		return items ? c.json({ items }) : c.json({ error: "session not found" }, 404);
 	});
 
 	registerMemoryLists(app, getStore, authority);

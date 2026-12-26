@@ -1959,7 +1959,7 @@ function seedProjectQueryFixtures(store: MemoryStore): void {
 
 describe("GET /api/projects visibility equivalence", () => {
 	it.each([true, false])(
-		"matches original visibility with managed access %s",
+		"lists the Projects of readable sessions with managed access %s",
 		async (allowManaged) => {
 			// Arrange: denied rows share project names and sessions with visible rows.
 			const { app, ensureStore, cleanup } = createTestApp();
@@ -1970,11 +1970,18 @@ describe("GET /api/projects visibility equivalence", () => {
 				grantSyncScopeToDevices(store, "project-denied", []);
 				seedProjectQueryFixtures(store);
 				const filter = core.buildFilterClausesWithContext(null, store.ownershipFilterContext());
+				const withheld = JSON.stringify([
+					...core.sessionsWithUnreadableMemories(store.db, store.ownershipFilterContext()),
+				]);
 				const originalSql = `SELECT DISTINCT sessions.project AS project FROM sessions
 			JOIN memory_items ON memory_items.session_id = sessions.id
 			WHERE memory_items.session_id = sessions.id AND memory_items.active = 1
+			AND sessions.id NOT IN (SELECT value FROM json_each(?))
 			AND sessions.project IS NOT NULL AND ${filter.clauses.join(" AND ")}`;
-				const originalRows = store.db.prepare(originalSql).all(...filter.params);
+				const originalRows = store.db
+					.prepare(originalSql)
+					.pluck()
+					.all(withheld, ...filter.params);
 				const prepare = vi.spyOn(store.db, "prepare");
 
 				// Act: capture the actual route statement, including its correlation aliases.
@@ -1984,13 +1991,17 @@ describe("GET /api/projects visibility equivalence", () => {
 					.map(([sql]) => sql)
 					.filter((sql) => sql.includes("AS project") && sql.includes("memory_items"));
 				prepare.mockRestore();
-				const routeRows = store.db.prepare(projectQueries[0] ?? "").all(...filter.params);
+				const routeRows = store.db
+					.prepare(projectQueries[0] ?? "")
+					.pluck()
+					.all(withheld, ...filter.params);
 
 				// Assert: one statement preserves raw visibility and public normalization/order.
 				expect(projectQueries).toHaveLength(1);
 				expect(routeRows).toEqual(expect.arrayContaining(originalRows));
 				expect(routeRows).toHaveLength(originalRows.length);
 				expect(response.status).toBe(200);
+				// z-local is missing, because one memory of its session is denied.
 				const expected = [
 					"authored-history",
 					"mixed",
@@ -1998,7 +2009,6 @@ describe("GET /api/projects visibility equivalence", () => {
 					"received-local-scope",
 					"same-name",
 					"trimmed",
-					"z-local",
 				];
 				if (allowManaged) expected.push("a-received");
 				expect(body).toEqual({ projects: expected.sort() });
