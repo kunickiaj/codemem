@@ -15,6 +15,7 @@ import { runSyncPass } from "../../core/src/sync-orchestration.js";
 import { getReplicationCursor, setReplicationCursor } from "../../core/src/sync-replication.js";
 import { readPeerSyncActivity } from "../../core/src/sync-transfer-activity.js";
 import { createSyncApp } from "./index.js";
+import { CLOSED_LOOPBACK_URL } from "./relay-reachability-test-fixtures.js";
 import {
 	onSourceFrame,
 	relaySyncCleanups,
@@ -35,14 +36,7 @@ afterEach(async () => {
 const fixture = relaySyncFixture;
 
 async function storeUnreachableAddress(f: Awaited<ReturnType<typeof fixture>>) {
-	const server = createServer();
-	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-	const address = server.address();
-	if (!address || typeof address === "string") throw new Error("Missing disposable listener");
-	const url = `http://127.0.0.1:${address.port}`;
-	await new Promise<void>((resolve, reject) =>
-		server.close((error) => (error ? reject(error) : resolve())),
-	);
+	const url = CLOSED_LOOPBACK_URL;
 	f.client.db
 		.prepare("UPDATE sync_peers SET addresses_json = ? WHERE peer_device_id = ?")
 		.run(JSON.stringify([url]), f.remote.localDeviceId);
