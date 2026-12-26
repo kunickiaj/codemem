@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
-import { StoreUpgradeBlockedError } from "@codemem/core";
-import { describe, expect, it, vi } from "vitest";
+import { SchemaMigrationFailedError, StoreUpgradeBlockedError } from "@codemem/core";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	DATABASE_BUSY_MESSAGE,
 	installDatabaseBusyHandler,
@@ -28,6 +28,29 @@ function fakeProcess() {
 	};
 	return { emitter, writes, exit, flush };
 }
+
+describe("a stopped upgrade", () => {
+	afterEach(() => vi.unstubAllEnvs());
+
+	const stopped = () =>
+		new SchemaMigrationFailedError("schema_migration_failed: step 38: stopped", {
+			cause: new Error("stopped"),
+		});
+
+	it("prints the message without a stack trace", () => {
+		vi.stubEnv("CODEMEM_DEBUG", "");
+		const { emitter, writes } = fakeProcess();
+		emitter.emit("uncaughtException", stopped());
+		expect(writes).toEqual(["schema_migration_failed: step 38: stopped\n"]);
+	});
+
+	it("prints the stack trace with CODEMEM_DEBUG=1", () => {
+		vi.stubEnv("CODEMEM_DEBUG", "1");
+		const { emitter, writes } = fakeProcess();
+		emitter.emit("uncaughtException", stopped());
+		expect(writes[0]).toMatch(/\n\s+at /);
+	});
+});
 
 describe("database busy handler", () => {
 	it("recognizes SQLite lock errors", () => {

@@ -1632,7 +1632,11 @@ export type {
 } from "./schema.js";
 export * as schema from "./schema.js";
 export { bootstrapSchema, ensureSchemaBootstrapped } from "./schema-bootstrap.js";
-export { StoreNeedsNewerCodememError, StoreUpgradeBlockedError } from "./schema-migrations.js";
+export {
+	SchemaMigrationFailedError,
+	StoreNeedsNewerCodememError,
+	StoreUpgradeBlockedError,
+} from "./schema-migrations.js";
 export type {
 	LegacyMemoryScopeClassification,
 	LegacyMemoryScopeInput,
