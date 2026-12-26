@@ -29,6 +29,7 @@ afterEach(() => {
 	document.body.innerHTML = "";
 	localStorage.clear();
 	state.viewerReconnectOpen = false;
+	state.feedUncheckedAuthors = 0;
 });
 
 describe("FeedTabView accessibility primitives", () => {
@@ -93,6 +94,19 @@ describe("FeedTabView accessibility primitives", () => {
 		expect(mount.querySelector('[role="alert"]')?.textContent).toContain("Feed refresh failed");
 		expect(mount.textContent).toContain("Cached memory");
 		expect(mount.textContent).toContain("Retry");
+	});
+
+	it("says once how many memories have no author check", () => {
+		const mount = document.createElement("div");
+		document.body.appendChild(mount);
+		const show = (count: number) => {
+			state.feedUncheckedAuthors = count;
+			act(() => render(h(FeedTabView, { items: [], ops: feedOps() }), mount));
+			return mount.querySelector("#feedUncheckedAuthors")?.textContent;
+		};
+
+		expect(show(3)).toContain("3 memories from other devices have no author check.");
+		expect(show(0)).toBeUndefined();
 	});
 
 	it("does not complete Find it again by toggling the inspector", () => {

@@ -112,6 +112,7 @@ const UNCHECKED: Record<string, readonly string[]> = {
 		"core/src/retrieval-surface-ledger.ts",
 	],
 	"gets the condition or the readable rows from its caller": [
+		"core/src/shown-memory-author.ts",
 		"core/src/maintenance/memory-artifact-report.ts",
 		"core/src/maintenance/memory-role-report.ts",
 		"core/src/project-candidates.ts",

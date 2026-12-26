@@ -67,13 +67,20 @@ function dropNames(metadata: Record<string, unknown>): Record<string, unknown> {
 interface Person {
 	actorId: string;
 	name: string;
+	/** Whether it is this device's own person. */
+	self: boolean;
 }
 
-function confirmedPerson(db: Database, evidence: AuthorEvidence): Person | null {
+/** The person that somebody confirmed here for the device that vouches for a memory. */
+export function confirmedPerson(
+	db: Database,
+	evidence: { voucherDeviceId: string },
+): Person | null {
 	const local = localActorId(db);
 	const deviceId = evidence.voucherDeviceId;
 	// An own device vouches only for memories from this person's devices.
-	if (local && confirmedOwnDevice(db, deviceId, local)) return activePerson(db, local);
+	if (local && confirmedOwnDevice(db, deviceId, local))
+		return activePerson(db, local, { self: true });
 	// Only an assignment that somebody made in Devices here counts, and an own device needs more. A
 	// Team setup can give the device to another person later and leaves the provenance as it was.
 	const assigned = db
@@ -85,13 +92,17 @@ function confirmedPerson(db: Database, evidence: AuthorEvidence): Person | null 
 						AND resulting_assignment_version = assignment_version)`)
 		.pluck()
 		.get(deviceId) as string | undefined;
-	return assigned === undefined ? null : activePerson(db, assigned);
+	return assigned === undefined ? null : activePerson(db, assigned, { self: false });
 }
 
-function activePerson(db: Database, actorId: string): Person | null {
+function activePerson(
+	db: Database,
+	actorId: string,
+	{ self }: Pick<Person, "self">,
+): Person | null {
 	const person = db
 		.prepare(`SELECT actor_id AS actorId, display_name AS name FROM actors
 			WHERE actor_id = ? AND status = 'active'`)
-		.get(actorId) as Person | undefined;
-	return person ?? null;
+		.get(actorId) as Omit<Person, "self"> | undefined;
+	return person ? { ...person, self } : null;
 }
