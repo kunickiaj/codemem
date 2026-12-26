@@ -13,6 +13,7 @@ import {
 	type ManagedTransferContext,
 	managedTransferRequestBody,
 } from "./managed-transfer-permission-contract.js";
+import { readPairingInstanceId } from "./pairing-instance.js";
 import { TransferPausedError } from "./transfer-paused.js";
 
 const snapshotRequest = {
@@ -56,6 +57,7 @@ export function managedSnapshotPublisher(
 async function pullSnapshotPage(
 	endpoint: DirectNoiseEndpoint,
 	boundary: ManagedSnapshotLocalBoundary,
+	pairingInstanceId: string | null,
 	scanner?: Parameters<typeof applyManagedSnapshotWithPermit>[3],
 ) {
 	const { page, admitted } = await readManagedPeerPage(endpoint, boundary, snapshotRequest);
@@ -65,6 +67,7 @@ async function pullSnapshotPage(
 		admitted,
 		scanner,
 		boundary.snapshotPage.nextPageToken,
+		pairingInstanceId,
 	);
 }
 
@@ -121,9 +124,10 @@ export async function pullManagedDirectSnapshotSequence(
 		permission: { ...page.permission, context: structuredClone(page.permission.context) },
 	}));
 	validateSnapshotSequence(captured);
+	const pairingInstanceId = readPairingInstanceId(endpoint.db, endpoint.peerDeviceId);
 	const results = [];
 	for (const boundary of captured) {
-		const result = await pullSnapshotPage(endpoint, boundary, scanner);
+		const result = await pullSnapshotPage(endpoint, boundary, pairingInstanceId, scanner);
 		if (!result.permitCompleted) throw new TransferPausedError(boundary.permission.context.scopeId);
 		results.push(result.result);
 	}

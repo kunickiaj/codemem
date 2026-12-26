@@ -1346,6 +1346,7 @@ export {
 } from "./project-withdrawal-state.js";
 export * from "./prompt-pack-ledger.js";
 export * from "./prompt-transport.js";
+export { writingPush } from "./push-transaction.js";
 export type { FlushRawEventsOptions } from "./raw-event-flush.js";
 export {
 	buildSessionContext,
@@ -1979,6 +1980,7 @@ export {
 	syncProjectAllowed,
 	syncProjectAllowedByFilters,
 	syncVisibilityAllowed,
+	takeOutRefusedChanges,
 } from "./sync-replication.js";
 export { listRetentionScopeIds, SyncRetentionRunner } from "./sync-retention-runner.js";
 export type {

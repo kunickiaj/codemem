@@ -19,6 +19,7 @@ import {
 	replicationOpRequiresPersonalScopeAuthorization,
 	SYNC_PAGE_MAX_BYTES,
 	scopesWrittenByInboundOp,
+	takeOutRefusedChanges,
 } from "./sync-replication.js";
 import { TransferPausedError } from "./transfer-paused.js";
 
@@ -152,6 +153,8 @@ interface ManagedApplyInput {
 	page: SignedManagedTransferPage;
 	localDeviceId: string;
 	peerDeviceId: string;
+	/** The sender's pairing, read before the page was requested. */
+	pairingInstanceId?: string | null;
 	scanner?: ApplyArgs[3];
 	/** Opt in with the sender pairing instance captured before fetching the window. */
 	finalizeCursor?: { pairingInstanceId: string };
@@ -232,20 +235,26 @@ function prepareManagedApply(
 			const ops = key && verifyManagedOperationPage(context, envelope, nonce, key);
 			if (!ops || !ordinaryPage(ops, scopeId, sender.deviceId, window))
 				throw new TransferPausedError(scopeId);
-			assertInboundOperationsStayInScope(db, ops, peerDeviceId, scopeId);
-			const finishCursor =
-				pairingInstanceId === undefined
-					? undefined
-					: prepareCursorFinalization(db, context, pairingInstanceId);
-			const result = applyReplicationOps(db, ops, localDeviceId, scanner, {
+			const options = {
 				activityPeerDeviceId: peerDeviceId,
 				requiredInboundWriteScope: scopeId,
 				unappliedStream: scopeId,
+				admittedPairing: input.pairingInstanceId,
 				inboundScopeValidation: {
 					enabled: true,
 					peerDeviceId: sender.deviceId,
 					pinnedFingerprint: sender.fingerprint,
 				},
+			};
+			const checked = takeOutRefusedChanges(db, { ops }, localDeviceId, options);
+			assertInboundOperationsStayInScope(db, checked.ops, peerDeviceId, scopeId);
+			const finishCursor =
+				pairingInstanceId === undefined
+					? undefined
+					: prepareCursorFinalization(db, context, pairingInstanceId);
+			const result = applyReplicationOps(db, checked.ops, localDeviceId, scanner, {
+				...options,
+				refusedEarlier: checked.refusedEarlier,
 			});
 			if (result.rejected || result.errors.length) throw new TransferPausedError(scopeId);
 			finishCursor?.();

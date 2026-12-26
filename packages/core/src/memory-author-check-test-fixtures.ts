@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
+import { unprovenKey } from "./delivery-gate-test-fixtures.js";
 import { writeReleasedSourceState } from "./legacy-source-released-state-fixtures.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { recordProjectBoundaryMigration } from "./project-boundary-migration-records.js";
@@ -22,6 +23,8 @@ export const TOM = "device-tom";
 export const SPACE = "space-old";
 /** Where a committed Project move sends the memories of SPACE, once `recordPair` ran. */
 export const BOUNDARY = "space-new";
+export const SELF_KEY = unprovenKey();
+/** Of the key that both other devices use. */
 export const FINGERPRINT = fingerprintPublicKey(CANONICAL_PUBLIC_KEY);
 export const START = "2026-12-01T00:00:00.000Z";
 
@@ -33,7 +36,7 @@ export const idFrom = (device: string, digit = 1) =>
 export async function openCheckedStore({ miaIsIn = [SPACE, BOUNDARY] } = {}): Promise<Db> {
 	const db = new Database(":memory:");
 	initTestSchema(db);
-	recordTestLocalIdentity(db, SELF);
+	recordTestLocalIdentity(db, SELF, SELF_KEY);
 	for (const peer of [MIA, TOM]) insertTestPeer(db, peer);
 	for (const scopeId of [SPACE, BOUNDARY]) {
 		db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type, coordinator_id,
@@ -48,7 +51,7 @@ export async function openCheckedStore({ miaIsIn = [SPACE, BOUNDARY] } = {}): Pr
 			db.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status, membership_epoch,
 				updated_at) VALUES (?, ?, 'member', 'active', 1, ?)`).run(scopeId, member, START);
 	}
-	await refreshTestScopeRows(db);
+	await refreshTestScopeRows(db, { [SELF]: SELF_KEY });
 	ensureSyncTransferActivitySchema(db);
 	return db;
 }

@@ -19,6 +19,7 @@ import {
 	SYNC_PAGE_MAX_BYTES,
 	scopesWrittenByInboundOp,
 	snapshotScopeBlocked,
+	takeOutRefusedChanges,
 } from "./sync-replication.js";
 import { syncVisibilityAllowed } from "./sync-visibility.js";
 import { TransferPausedError } from "./transfer-paused.js";
@@ -148,6 +149,7 @@ export async function applyManagedSnapshotWithPermit(
 	boundary: ManagedTransferPageBoundary,
 	scanner?: Scanner,
 	nextPageToken: string | null = null,
+	pairingInstanceId: string | null = null,
 ) {
 	const context = structuredClone(boundary.permission.context);
 	if (page.bytes.byteLength > SYNC_PAGE_MAX_BYTES) throw new TransferPausedError(context.scopeId);
@@ -159,16 +161,21 @@ export async function applyManagedSnapshotWithPermit(
 	if (!ops) throw new TransferPausedError(context.scopeId);
 	const captured = { ...boundary, permission: { ...boundary.permission, context } };
 	return runWithManagedTransferPermit(captured, "receiver", () =>
-		applyManagedTransferTransaction(db, () => commitSnapshot(db, context, key, ops, scanner)),
+		applyManagedTransferTransaction(db, () =>
+			commitSnapshot(db, context, { key, pairingInstanceId, ops, scanner }),
+		),
 	);
 }
 
 function commitSnapshot(
 	db: Database,
 	context: ManagedTransferContext,
-	key: string,
-	ops: ReplicationOp[],
-	scanner?: Scanner,
+	page: {
+		key: string;
+		pairingInstanceId: string | null;
+		ops: ReplicationOp[];
+		scanner?: Scanner;
+	},
 ) {
 	const { scopeId, sender, receiver } = context;
 	const assertScope = (op: ReplicationOp) => {
@@ -179,7 +186,24 @@ function commitSnapshot(
 		)
 			throw new TransferPausedError(scopeId);
 	};
-	if (currentSenderKey(db, context) !== key) throw new TransferPausedError(scopeId);
+	if (currentSenderKey(db, context) !== page.key) throw new TransferPausedError(scopeId);
+	const options = {
+		activityPeerDeviceId: sender.deviceId,
+		requiredInboundWriteScope: scopeId,
+		unappliedStream: scopeId,
+		admittedPairing: page.pairingInstanceId,
+		inboundScopeValidation: {
+			enabled: true,
+			peerDeviceId: sender.deviceId,
+			pinnedFingerprint: sender.fingerprint,
+		},
+	};
+	const { ops, refusedEarlier } = takeOutRefusedChanges(
+		db,
+		{ ops: page.ops },
+		receiver.deviceId,
+		options,
+	);
 	for (const op of ops) {
 		assertScope(op);
 		verifyAuthenticatedMemorySource(db, {
@@ -187,15 +211,9 @@ function commitSnapshot(
 			verifiedPeerDeviceId: sender.deviceId,
 		});
 	}
-	const result = applyReplicationOps(db, ops, receiver.deviceId, scanner, {
-		activityPeerDeviceId: sender.deviceId,
-		requiredInboundWriteScope: scopeId,
-		unappliedStream: scopeId,
-		inboundScopeValidation: {
-			enabled: true,
-			peerDeviceId: sender.deviceId,
-			pinnedFingerprint: sender.fingerprint,
-		},
+	const result = applyReplicationOps(db, ops, receiver.deviceId, page.scanner, {
+		...options,
+		refusedEarlier,
 	});
 	if (result.rejected || result.errors.length) throw new TransferPausedError(scopeId);
 	// Local routing may move an incoming copy. Roll back rather than let that

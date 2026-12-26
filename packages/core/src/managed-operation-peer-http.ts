@@ -59,9 +59,7 @@ export async function pullManagedDirectOperations(
 	scanner?: Parameters<typeof applyManagedOperationsWithPermit>[1]["scanner"],
 	options?: { finalizeCursor?: true },
 ) {
-	const pairingInstanceId = options?.finalizeCursor
-		? readPairingInstanceId(endpoint.db, endpoint.peerDeviceId)
-		: null;
+	const pairingInstanceId = readPairingInstanceId(endpoint.db, endpoint.peerDeviceId);
 	if (options?.finalizeCursor && !pairingInstanceId)
 		throw new TransferPausedError(boundary.permission.context.scopeId);
 	const { page, admitted } = await readManagedPeerPage(endpoint, boundary, operationRequest);
@@ -71,8 +69,11 @@ export async function pullManagedDirectOperations(
 			page,
 			localDeviceId: endpoint.localDeviceId,
 			peerDeviceId: endpoint.peerDeviceId,
+			pairingInstanceId,
 			scanner,
-			...(pairingInstanceId ? { finalizeCursor: { pairingInstanceId } } : {}),
+			...(options?.finalizeCursor && pairingInstanceId
+				? { finalizeCursor: { pairingInstanceId } }
+				: {}),
 		},
 		admitted,
 	);

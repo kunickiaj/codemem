@@ -1974,11 +1974,11 @@ function applyOptedScopedOps(
 		window: { scopeIds: ReadonlySet<string>; admission: LegacySourceAdmission };
 	},
 ): SyncScopeResult {
-	const { scope, peerDeviceId, keysDir, pinnedFingerprint, deviceId } = options;
+	const { scope, deviceId } = options;
 	const apply = db.transaction(() => {
 		requireOptedScopedOpsAccess(db, options);
 		const applied = applyReplicationOps(db, ops, deviceId, options.scanner, {
-			...scopedInboundOptions(peerDeviceId, keysDir, pinnedFingerprint),
+			...scopedInboundOptions(options),
 			legacySourceInbound: {
 				...window,
 				scopeId: scope.scope_id,
@@ -2178,26 +2178,22 @@ export function syncPassPreflight(db: Database, options: { maxRuntimeMs?: number
 
 type PeerResetBoundary = NonNullable<ReturnType<typeof parsePeerResetBoundary>>;
 
-function scopedInboundOptions(
-	peerDeviceId: string,
-	keysDir: string | undefined,
-	pinnedFingerprint: string,
-) {
+function scopedInboundOptions(options: ScopedPeerPullOptions) {
+	const { peerDeviceId, pinnedFingerprint } = options;
 	return {
 		...RECEIVE_WINDOW_OPTIONS,
 		activityPeerDeviceId: peerDeviceId,
 		inboundScopeValidation: { peerDeviceId, pinnedFingerprint },
-		keysDir,
+		admittedPairing: options.pairingInstanceId,
+		keysDir: options.keysDir,
 	};
 }
 
 function regularScopedInboundOptions(options: ScopedPeerPullOptions) {
-	const { peerDeviceId, keysDir, pinnedFingerprint } = options;
 	const scopeIds = legacySourceReadScopeIds(options);
 	return {
-		...scopedInboundOptions(peerDeviceId, keysDir, pinnedFingerprint),
+		...scopedInboundOptions(options),
 		unappliedStream: options.scope.scope_id,
-		admittedPairing: options.pairingInstanceId,
 		// Unrelated reads stay on v1, but applying them can touch a selected old copy.
 		legacySourceInbound: scopeIds?.size ? { scopeIds, scopeId: options.scope.scope_id } : undefined,
 	};

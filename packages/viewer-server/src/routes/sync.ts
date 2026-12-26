@@ -204,7 +204,6 @@ import {
 	reconcileShareOperationAcceptance,
 	recordDeviceCoordinatorHistory,
 	recordHighestObservedDirectSignatureVersion,
-	recordingUnapplied,
 	recordNonce,
 	recordPairingTransportEvidence,
 	recordProjectSpacesWith,
@@ -241,6 +240,7 @@ import {
 	TRANSFER_PAUSED_ERROR,
 	TRANSFER_PAUSED_STATUS,
 	TransferPausedError,
+	takeOutRefusedChanges,
 	teamIdsForBindingRead,
 	teamInvitationGroup,
 	updatePeerAddresses,
@@ -250,6 +250,7 @@ import {
 	verifyRecipientReviewedIntent,
 	verifySignature,
 	wakeRecipientPoliciesForIdentities,
+	writingPush,
 } from "@codemem/core";
 import type { SyncPeerReachabilityResolver } from "@codemem/core/internal/relay-runtime";
 import {
@@ -4716,18 +4717,22 @@ async function finishProtocolPush(
 	return response;
 }
 
-function peerApplyOptions(auth: AuthenticatedSyncPeer, scopeId: string | null) {
+function peerApplyOptions(auth: AuthenticatedSyncPeer, scopeId: string | null, selected: boolean) {
+	const fingerprint = fingerprintPublicKey(auth.authenticatedPeerSigningKey);
+	const verified = {
+		peerDeviceId: auth.signatureVersion === 3 ? auth.deviceId : undefined,
+		pinnedFingerprint: fingerprint,
+	};
 	return {
 		keysDir: syncKeysDir(),
 		peerDeviceId: auth.deviceId,
+		activityPeerDeviceId: auth.deviceId,
+		activitySource: "inbound" as const,
 		unappliedStream: scopeId,
 		admittedPairing: auth.pairingInstanceId,
+		admittedFingerprint: fingerprint,
+		...(selected ? { inboundScopeValidation: verified } : {}),
 	};
-}
-
-/** A selected write has its own transaction, which the record of skipped changes waits for. */
-function inSelectedTransaction<T>(db: MemoryStore["db"], write: () => T): T {
-	return recordingUnapplied(db, () => db.transaction(write).immediate());
 }
 
 function writeProtocolPush(
@@ -4746,12 +4751,24 @@ function writeProtocolPush(
 	const { context, auth, body, ops, scopeId, filtered } = input;
 	const selection = currentPostSelection(store.db, input.selection);
 	const { localDeviceId, peerDeviceId } = context;
+	// What the sender may hear about. A change that was refused names nothing in the answer.
+	let answered = ops;
 	const write = () => {
 		const admission = selection
 			? directPostAdmission(auth, body, scopeId, selection.selected, ops)
 			: undefined;
+		const options = peerApplyOptions(auth, scopeId, selection !== undefined);
+		const { refusedEarlier, originalOps, ...checked } = takeOutRefusedChanges(
+			store.db,
+			{ ops: filtered.allowed, originalOps: ops },
+			localDeviceId,
+			options,
+		);
+		answered = originalOps;
 		// Withdrawn scopes are skipped by apply. Check the original signed batch at the fence.
-		const eligible = ops.filter((op) => !isProjectScopeWithdrawn(context.db, cleanOpScopeId(op)));
+		const eligible = originalOps.filter(
+			(op) => !isProjectScopeWithdrawn(context.db, cleanOpScopeId(op)),
+		);
 		const admittedCleanupScopeId =
 			admission && eligible.some((op) => op.scope_id === LOCAL_DEFAULT_SCOPE_ID)
 				? admission.sourceScopeId
@@ -4761,27 +4778,21 @@ function writeProtocolPush(
 			admittedCleanupScopeId,
 		});
 		if (rejected) return rejected;
-		const result = applyPeerReplicationOps(store, filtered.allowed, localDeviceId, {
-			...peerApplyOptions(auth, scopeId),
-			...(selection
-				? {
-						inboundScopeValidation: {
-							peerDeviceId: auth.signatureVersion === 3 ? peerDeviceId : undefined,
-							pinnedFingerprint: fingerprintPublicKey(auth.authenticatedPeerSigningKey),
-						},
-						legacySourceInbound: {
-							scopeIds: selection.scopeIds,
-							scopeId,
-							admission,
-							originalOps: ops,
-						},
-					}
-				: {}),
+		// The sender isn't told how many of its changes were refused.
+		const { refused: _, ...result } = applyPeerReplicationOps(store, checked.ops, localDeviceId, {
+			...options,
+			refusedEarlier,
+			legacySourceInbound: selection && {
+				scopeIds: selection.scopeIds,
+				scopeId,
+				admission,
+				originalOps,
+			},
 		});
 		return c.json({
 			...result,
 			...(selection && result.rejected
-				? { rejections: peerFacingRejections(ops, result.rejections) }
+				? { rejections: peerFacingRejections(originalOps, result.rejections) }
 				: {}),
 			skipped: result.skipped + filtered.skipped,
 			skipped_detail: filtered.skippedDetail,
@@ -4791,16 +4802,19 @@ function writeProtocolPush(
 		});
 	};
 	try {
-		return selection ? inSelectedTransaction(store.db, write) : write();
+		return writingPush(store.db, { peerDeviceId, selected: selection !== undefined }, write);
 	} catch (error) {
 		if (!(error instanceof TransferPausedError) || !selection) throw error;
-		const named =
-			scopeId === error.scopeId || ops.some((op) => cleanOpScopeId(op) === error.scopeId);
-		return c.json(
-			{ error: TRANSFER_PAUSED_ERROR, ...(named ? { scope_id: error.scopeId } : {}) },
-			TRANSFER_PAUSED_STATUS,
-		);
+		const named = [scopeId, ...answered.map(cleanOpScopeId)].includes(error.scopeId);
+		return pausedPushReply(c, named ? error.scopeId : null);
 	}
+}
+
+function pausedPushReply(c: Context, scopeId: string | null) {
+	return c.json(
+		{ error: TRANSFER_PAUSED_ERROR, ...(scopeId === null ? {} : { scope_id: scopeId }) },
+		TRANSFER_PAUSED_STATUS,
+	);
 }
 
 function currentPostSelection(
