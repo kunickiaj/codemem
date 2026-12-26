@@ -3,6 +3,7 @@ import { propTest } from "@anomaly/tear/pbt/vitest";
 import { describe, expect, it } from "vitest";
 import {
 	type AudienceContext,
+	deny,
 	identity,
 	revoke,
 	snapshot,
@@ -111,6 +112,7 @@ const steps = gen.array(
 			"audience",
 			"audience",
 			"deny",
+			"teamDeny",
 			"block",
 			"off",
 			"revoke",
@@ -120,6 +122,7 @@ const steps = gen.array(
 		devices: gen.array(device, { maxLength: 3 }),
 		people: gen.array(gen.int({ min: 0, max: PEOPLE.length - 1 }), { maxLength: 3 }),
 		excluded: gen.array(device, { maxLength: 2 }),
+		reviewedOnly: gen.bool(),
 		namesTeam: gen.bool(),
 	}),
 	{ minLength: 1, maxLength: 10 },
@@ -131,6 +134,7 @@ type Step = {
 	devices: number[];
 	people: number[];
 	excluded: number[];
+	reviewedOnly: boolean;
 	namesTeam: boolean;
 };
 type Device = Awaited<ReturnType<AudienceContext["device"]>>;
@@ -150,7 +154,13 @@ interface ModelSpace {
 class Model {
 	readonly blocked = new Set<number>();
 	readonly off = new Set<number>();
-	roster: { people: number[]; excluded: number[] } = { people: [], excluded: [] };
+	readonly deniedByTeam = new Set<number>();
+	roster = {
+		people: [] as number[],
+		excluded: [] as number[],
+		included: [] as number[],
+		reviewedOnly: false,
+	};
 	readonly spaces = [0, 1].map(
 		(): ModelSpace => ({
 			devices: [],
@@ -161,15 +171,20 @@ class Model {
 		}),
 	);
 
+	/** Whether the Team keeps the device out of every Space that names it. */
+	refusedByTeam(index: number) {
+		const { people, excluded, included, reviewedOnly } = this.roster;
+		const unreviewed = reviewedOnly && people.includes(ownerOf(index)) && !included.includes(index);
+		return this.deniedByTeam.has(index) || excluded.includes(index) || unreviewed;
+	}
+
 	settle(space: ModelSpace) {
 		for (let index = 0; index < DEVICES; index++) {
 			const owner = ownerOf(index);
-			const byTeam =
-				space.namesTeam &&
-				this.roster.people.includes(owner) &&
-				!this.roster.excluded.includes(index);
+			const byTeam = space.namesTeam && this.roster.people.includes(owner);
 			const allowed =
 				(byTeam || space.devices.includes(index) || space.people.includes(owner)) &&
+				!(space.namesTeam && this.refusedByTeam(index)) &&
 				!space.denied.has(index) &&
 				!this.blocked.has(index);
 			const status = space.status.get(index);
@@ -191,14 +206,22 @@ async function applyEdit({ editor, model, devices, spaces }: World, step: Step) 
 	const people = [...new Set(step.people)];
 	const pick = (indexes: number[]) => devices.filter((_device, index) => indexes.includes(index));
 	if (step.kind === "team") {
+		const { excluded, reviewedOnly } = step;
+		const included = step.devices.filter((index) => !excluded.includes(index));
 		const result = await editor.edit(
 			roster(
 				people.map((index) => ({ identityId: PEOPLE[index] as string })),
-				{ deviceChoices: pick(step.excluded).map((item) => choice(item, "excluded")) },
+				{
+					deviceMode: reviewedOnly ? "reviewed_allowlist" : "person_all_devices",
+					deviceChoices: [
+						...pick(excluded).map((item) => choice(item, "excluded")),
+						...pick(included).map((item) => choice(item)),
+					],
+				},
 			),
 		);
 		expect(result).toMatchObject({ kind: "committed" });
-		model.roster = { people, excluded: step.excluded };
+		model.roster = { people, excluded, included, reviewedOnly };
 		for (const space of model.spaces.filter(({ namesTeam }) => namesTeam)) model.settle(space);
 		return;
 	}
@@ -211,11 +234,14 @@ async function applyEdit({ editor, model, devices, spaces }: World, step: Step) 
 	const request = await reviewed({ ...editor, scope: context.scope }, entries);
 	expect(await commitSpaceAudience(backend, request)).toMatchObject({ kind: "committed" });
 	const space = model.spaces[step.space] as ModelSpace;
+	// Only a denial outlives the Team's entry. An admin can undo the other refusals.
+	if (space.namesTeam && !step.namesTeam)
+		for (const index of model.deniedByTeam) space.denied.add(index);
 	Object.assign(space, { devices: step.devices, people, namesTeam: step.namesTeam });
 	model.settle(space);
 }
 
-async function applyEvent({ editor: { db }, model, devices, spaces }: World, step: Step) {
+async function applyEvent({ editor: { db, teamId }, model, devices, spaces }: World, step: Step) {
 	const { target } = step;
 	const item = devices[target] as Device;
 	const space = model.spaces[step.space] as ModelSpace;
@@ -226,6 +252,9 @@ async function applyEvent({ editor: { db }, model, devices, spaces }: World, ste
 	} else if (step.kind === "deny" && !space.denied.has(target)) {
 		await denySpace(context, item);
 		space.denied.add(target);
+	} else if (step.kind === "teamDeny" && !model.deniedByTeam.has(target)) {
+		await deny(db, context.scope, teamId, item);
+		model.deniedByTeam.add(target);
 	} else if (step.kind === "block" && !model.blocked.has(target)) {
 		await revoke(db, item, "device_id");
 		model.blocked.add(target);

@@ -283,6 +283,7 @@ function registerPlans(adopted: Run) {
 				unchanged: [kept.deviceId],
 				staysRemoved: [revoked.deviceId],
 				withoutAccess: [off.deviceId],
+				deniedForGood: [],
 				needsUpgradeConfirmation: true,
 				batchMs: expect.any(Number),
 				digest: expect.stringMatching(/^[a-f0-9]{64}$/u),
@@ -637,6 +638,10 @@ export const CHANGES: [string, Change][] = [
 	["a new member", ({ device }) => device("late", { membership: true })],
 	["an enrollment", ({ db }, { a }) => turnOff(db, a)],
 	["a denial", (context, { a }) => denySpace(context, a)],
+	[
+		"a Team denial",
+		({ db, scope }, { a, teamId }) => deny(db, scope, teamId, { ...a, deviceId: "late" }),
+	],
 	["a preserved veto", (context, { a, teamId }) => vetoSpace(context, teamId, a)],
 	["the stored audience", (context) => storeEntry(context, identity("late"))],
 	[

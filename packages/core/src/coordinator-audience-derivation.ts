@@ -216,19 +216,22 @@ function requireOwnership(row: AudienceEnrollment, coordinatorId: string): void 
 		throw new AudienceUnavailable("ownership_unverified", row.deviceId);
 }
 
+/** Whether either record names one of these people, so that a disagreement is noticed. */
+const mayBelongTo = (row: AudienceEnrollment, identityIds: ReadonlySet<string>) =>
+	[row.identityId, row.ownerIdentityId].some((id) => identityIds.has(id ?? ""));
+
 async function admitIdentities(
 	evidence: Evidence,
 	identityIds: ReadonlySet<string>,
-	accepts: (row: AudienceEnrollment) => boolean = () => true,
+	check: (row: AudienceEnrollment) => void = () => {},
 ): Promise<string[]> {
 	const admitted: string[] = [];
 	for (const row of evidence.inventory.values()) {
-		// Match both columns, so that a disagreement fails instead of hiding the device.
-		const owned = [row.identityId, row.ownerIdentityId].some((id) => identityIds.has(id ?? ""));
-		if (!owned || !canReceive(evidence, row)) continue;
+		if (!mayBelongTo(row, identityIds) || !canReceive(evidence, row)) continue;
 		requireOwnership(row, evidence.snapshot.coordinatorId);
 		await requireKey(evidence, row);
-		if (accepts(row)) admitted.push(row.deviceId);
+		check(row);
+		admitted.push(row.deviceId);
 	}
 	return admitted;
 }
@@ -250,39 +253,63 @@ function checkTeam(evidence: Evidence, teamId: string): AudienceTeam {
 	return team;
 }
 
-function choiceAccepts(
-	team: AudienceTeam,
-	choice: Choice | undefined,
-	row: AudienceEnrollment,
-): boolean {
-	if (!choice) return team.deviceMode === "person_all_devices";
-	// A choice about an older key or owner says nothing certain about this one, exclusions included.
-	if (
-		choice.ownershipBindingId !== row.ownershipBindingId ||
-		choice.keyFingerprint !== row.keyFingerprint
-	)
-		throw new AudienceUnavailable("team_choice_changed", row.deviceId);
-	return choice.decision === "included";
+/** A choice about an older key or owner says nothing certain about this one. */
+const isAbout = (choice: Choice, row: AudienceEnrollment) =>
+	choice.ownershipBindingId === row.ownershipBindingId &&
+	choice.keyFingerprint === row.keyFingerprint;
+
+const choicesWith = ({ deviceChoices }: AudienceTeam, decision: Choice["decision"]) =>
+	new Map(
+		deviceChoices
+			.filter((choice) => choice.decision === decision)
+			.map((choice) => [choice.deviceId, choice]),
+	);
+
+interface TeamRefusals {
+	readonly refused: readonly string[];
+	/** Devices the Team may refuse, with what stops it from being certain. */
+	readonly unsure: ReadonlyMap<string, AudienceProblem>;
 }
 
-async function admitTeam(evidence: Evidence, teamId: string): Promise<string[]> {
-	const team = checkTeam(evidence, teamId);
+/**
+ * The devices a Team keeps out of every Space that names it, whichever entry would admit them:
+ * - a device with a denial for the Team, or that its roster excludes, whatever its key or owner is
+ * - when the Team takes reviewed devices only, a device that nobody has reviewed and whose person
+ *   is in the Team or was removed from it
+ */
+function refusalsOf({ inventory, snapshot }: Evidence, team: AudienceTeam): TeamRefusals {
+	const refused = [...team.deniedDeviceIds, ...choicesWith(team, "excluded").keys()];
+	const unsure = new Map<string, AudienceProblem>();
+	if (team.deviceMode !== "reviewed_allowlist") return { refused, unsure };
+	const people = new Set([...team.memberIdentityIds, ...team.removedIdentityIds]);
+	const included = choicesWith(team, "included");
+	for (const row of inventory.values()) {
+		const choice = included.get(row.deviceId);
+		if (choice) {
+			if (!isAbout(choice, row)) unsure.set(row.deviceId, "team_choice_changed");
+		} else if (mayBelongTo(row, people)) {
+			if (isOwnedDevice(row, snapshot.coordinatorId)) refused.push(row.deviceId);
+			else unsure.set(row.deviceId, "ownership_unverified");
+		}
+	}
+	return { refused, unsure };
+}
+
+async function admitTeam(evidence: Evidence, team: AudienceTeam): Promise<string[]> {
 	const removed = new Set(team.removedIdentityIds);
 	const people = new Set(team.memberIdentityIds.filter((id) => !removed.has(id)));
-	const denied = new Set(team.deniedDeviceIds);
-	const missing = team.deviceChoices.find(
-		({ deviceId, decision }) =>
-			decision === "included" &&
-			![evidence.inventory, evidence.refused, denied].some((known) => known.has(deviceId)),
+	const included = choicesWith(team, "included");
+	const missing = [...included.keys()].find(
+		(deviceId) => !evidence.inventory.has(deviceId) && !evidence.refused.has(deviceId),
 	);
 	// An included device that is no longer enrolled, with no removal on record, may be rejoining.
-	if (people.size > 0 && missing)
-		throw new AudienceUnavailable("device_not_enrolled", missing.deviceId);
-	const choices = new Map(team.deviceChoices.map((choice) => [choice.deviceId, choice]));
-	const inventory = new Map([...evidence.inventory].filter(([id]) => !denied.has(id)));
-	return admitIdentities({ ...evidence, inventory }, people, (row) =>
-		choiceAccepts(team, choices.get(row.deviceId), row),
-	);
+	if (people.size > 0 && missing) throw new AudienceUnavailable("device_not_enrolled", missing);
+	// Every other device of these people is refused by now, unless the Team takes them all.
+	return admitIdentities(evidence, people, (row) => {
+		const choice = included.get(row.deviceId);
+		if (choice && !isAbout(choice, row))
+			throw new AudienceUnavailable("team_choice_changed", row.deviceId);
+	});
 }
 
 function admitEntry(evidence: Evidence, entry: CoordinatorAudienceEntry): Promise<string[]> {
@@ -297,7 +324,7 @@ function admitEntry(evidence: Evidence, entry: CoordinatorAudienceEntry): Promis
 				);
 			return admitIdentities(evidence, new Set([entry.identityId]));
 		case "team":
-			return admitTeam(evidence, entry.teamId);
+			return admitTeam(evidence, checkTeam(evidence, entry.teamId));
 		default:
 			throw new AudienceUnavailable("entry_invalid");
 	}
@@ -335,10 +362,17 @@ export async function deriveSpaceMembers(
 	hasKey: KeyCheck = keyCheck(),
 ): Promise<AudienceDerivation> {
 	try {
-		const evidence = checkEvidence(snapshot, hasKey);
+		const checked = checkEvidence(snapshot, hasKey);
+		const teams = audience.flatMap((entry) =>
+			entry.kind === "team" ? [refusalsOf(checked, checkTeam(checked, entry.teamId))] : [],
+		);
+		const refused = new Set([...checked.refused, ...teams.flatMap((team) => team.refused)]);
+		const evidence = { ...checked, refused };
 		const admitted = new Set<string>();
 		for (const entry of audience)
 			for (const deviceId of await admitEntry(evidence, entry)) admitted.add(deviceId);
+		for (const [deviceId, problem] of teams.flatMap(({ unsure }) => [...unsure]))
+			if (admitted.has(deviceId)) throw new AudienceUnavailable(problem, deviceId);
 		return compareMembers(evidence, admitted);
 	} catch (error) {
 		if (!(error instanceof AudienceUnavailable)) throw error;

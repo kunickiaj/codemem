@@ -331,10 +331,10 @@ function registerChoiceRefusals(run: Run) {
 			await choose(db, teamId, old, "excluded");
 			expect(await plan(context, withChoice(old))).toHaveProperty("plan");
 			expect(await plan(context, withChoice({ ...old, decision: "included" }))).toEqual(changed);
-			// Once the person joins, the old choice decides about their device, so it has to be current.
+			// An old exclusion still refuses the device once the person joins.
 			expect(
 				await plan(context, { ...withChoice(old), memberIdentityIds: [b.identityId] }),
-			).toEqual(incomplete("team_choice_changed", b.deviceId, { scopeId: context.scope.scopeId }));
+			).toMatchObject({ plan: { spaces: [{ gains: [] }] } });
 		}));
 
 	it.each<[string, Parameters<AudienceContext["device"]>[1]]>([

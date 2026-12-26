@@ -563,21 +563,35 @@ function registerTeamEntries(run: Run) {
 			}),
 	);
 
-	it("applies removals, denials and exclusions only through the Team they belong to", () =>
+	it("applies the removal of a person only through the Team it belongs to", () =>
 		run(async ({ db, scope, device, team: seed, derive }) => {
-			const [removed, denied, excluded] = [await device("a"), await device("b"), await device("c")];
+			const removed = await device("a");
 			const teamId = await seed(removed);
-			for (const { identityId } of [denied, excluded])
-				await db.query("INSERT INTO coordinator_team_members VALUES (?, ?)", teamId, identityId);
 			await removePerson(db, scope.groupId, teamId, removed.identityId);
-			await deny(db, scope, teamId, denied, "an-earlier-coordinator-id");
-			await choose(db, teamId, excluded.entry, "excluded");
 			const other = await seed(removed);
 			await removePerson(db, scope.otherGroup, other, removed.identityId);
 			expect(await derive([team(teamId)])).toEqual(members());
-			expect(
-				await derive([team(teamId), team(other), identity(denied.identityId), excluded.entry]),
-			).toEqual(members({ gains: [removed, denied, excluded].map(({ deviceId }) => deviceId) }));
+			expect(await derive([team(teamId), team(other)])).toEqual(
+				members({ gains: [removed.deviceId] }),
+			);
+		}));
+
+	it("applies a denial or an exclusion to every entry, but only in a Space that names the Team", () =>
+		run(async ({ db, scope, device, team: seed, derive }) => {
+			const [denied, excluded] = [await device("a"), await device("b")];
+			const teamId = await seed(denied);
+			await db.query(
+				"INSERT INTO coordinator_team_members VALUES (?, ?)",
+				teamId,
+				excluded.identityId,
+			);
+			await deny(db, scope, teamId, denied, "an-earlier-coordinator-id");
+			await choose(db, teamId, excluded.entry, "excluded");
+			const others = [team(await seed(denied)), identity(denied.identityId), excluded.entry];
+			expect(await derive([team(teamId), ...others])).toEqual(members());
+			expect(await derive(others)).toEqual(
+				members({ gains: [denied.deviceId, excluded.deviceId] }),
+			);
 		}));
 }
 
@@ -585,11 +599,11 @@ function registerTeamFailures(run: Run) {
 	it.each([
 		["ownership record", { ownershipBindingId: "stale" }],
 		["key", { keyFingerprint: "f".repeat(64) }],
-	])("fails for a choice about an earlier %s, exclusions included", (_name, pin) =>
+	])("fails for an inclusion about an earlier %s", (_name, pin) =>
 		run(async ({ db, device, team: seed, derive }) => {
 			const a = await device("a");
 			const teamId = await seed(a);
-			await choose(db, teamId, { ...a.entry, ...pin }, "excluded");
+			await choose(db, teamId, { ...a.entry, ...pin }, "included");
 			expect(await derive([team(teamId)])).toEqual(problem("team_choice_changed", a.deviceId));
 		}),
 	);

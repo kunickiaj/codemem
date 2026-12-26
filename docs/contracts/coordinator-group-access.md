@@ -84,10 +84,26 @@ A preview and a commit return these lists of device IDs:
 | `loses` | Its membership ends |
 | `unchanged` | Keeps its membership |
 | `stays_removed` | The audience admits it, but its membership was revoked. A revoked membership is never made active again |
-| `without_access` | Has its own entry, but is removed, blocked, denied for this Space, or turned off |
+| `without_access` | Has its own entry, but is removed, blocked, denied for this Space, refused by a Team that the Space names, or turned off |
+| `denied_for_good` | Will never be admitted to this Space again, because the edit takes out a Team that has a denial for it. Nothing lifts this |
 
 - A device that is turned off keeps a membership that the audience still allows. It never gets
   a new one.
+- A Team that the audience names can also refuse a device. Such a device isn't admitted by any
+  entry: not by another Team, its person or its own entry. A Team refuses:
+  - a device with a denial for the Team, which is permanent
+  - a device that the Team's roster excludes, for as long as it does
+  - with `reviewed_allowlist`, a device that the roster doesn't include, when its person is in the
+    Team or was removed from it. Including the device ends this
+- So adding a Team to a Space can end the access of a device that has its own entry, and a
+  membership that ends isn't given back. The preview lists it under `loses`.
+- A device that the Team includes keeps what other entries give it after its person is removed
+  from the Team.
+- An edit that takes a Team out of a Space stores a Space denial for each device with a denial for
+  that Team, and lists them in `denied_for_good`. They already count for that edit. A roster's
+  exclusions and unreviewed devices are not stored, so the audience that is left decides about
+  them. An edit always carries the whole audience, so this includes an edit that empties or
+  replaces it. A Team can't be deleted, and archiving a Space or a group keeps its audience.
 - The commit works the plan out again. It writes only if the plan has the reviewed `digest` and
   nothing it was based on has changed. The check and the writes run in one transaction or D1
   batch. Otherwise it answers `409 audience_plan_changed` or `409 audience_revision_conflict`,
@@ -123,7 +139,8 @@ to the group, or they answer `404 team_not_found`. A Team without a roster reads
 and an edit of revision 0 gives it one. The roster has three fields:
 
 - `device_mode`: with `person_all_devices`, all of a member's devices count unless a choice
-  excludes one. With `reviewed_allowlist`, only the devices that a choice includes count.
+  excludes one. With `reviewed_allowlist`, only the devices that a choice includes count, and an
+  unreviewed device of a member is refused in every Space that names the Team.
 - `member_identity_ids`: the people.
 - `device_choices`: `{"device_id", "ownership_binding_id", "key_fingerprint", "decision"}`, with
   the decision `included` or `excluded`. A new or changed choice names the device's current key
@@ -132,7 +149,11 @@ and an edit of revision 0 gives it one. The roster has three fields:
 A preview and a commit return `scopes`, with `scope_id`, `gains`, `loses`, `unchanged` and
 `stays_removed` for each Space that names the Team.
 
-- A device that another entry of the audience still admits keeps its membership.
+- A device that another entry of the audience still admits keeps its membership, unless the new
+  roster refuses it. An exclusion, or a change to `reviewed_allowlist` without a choice for the
+  device, ends its access in every Space that names the Team, whichever entry gave it.
+- An exclusion counts for the device ID even after its key or owner has changed. An inclusion
+  doesn't: it stops the edit with `team_choice_changed` until the device is reviewed again.
 - One Space with missing or contradictory evidence stops the whole edit. The answer is
   `409 audience_evidence_incomplete` with the `scope_id`, the `problem` and the `subject_id`.
   When a Space can't be read at all, it is `503 audience_unavailable` with the `scope_id`.
@@ -163,5 +184,6 @@ the checks that both kinds of route share.
 
 `coordinator-group-access-gate.ts` holds the check, and `coordinator-restored-access.ts`
 the one for changes that restore access. `coordinator-membership-writers.test.ts` lists
-every statement that writes a Space membership, and `coordinator-enrollment-writers.test.ts`
-every statement that can leave a device enrolled and on.
+every statement that writes a Space membership or can take a Team out of a Space, and
+`coordinator-enrollment-writers.test.ts` every statement that can leave a device enrolled
+and on.

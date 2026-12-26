@@ -89,6 +89,12 @@ interface Write {
 
 function audienceStatements(write: Write): AuthLinkStatement[] {
 	const { plan, commitId, signedBy, now, entries } = write;
+	const denials = {
+		sql: `INSERT INTO main.coordinator_space_device_denials
+		 (scope_id, device_id, source, recorded_by_device_id, recorded_at)
+		 SELECT ?, value, 'team_taken_out', ?, ? FROM json_each(?)`,
+		values: [plan.scopeId, signedBy, now, JSON.stringify(plan.deniedForGood)],
+	};
 	return [
 		{
 			sql: `INSERT INTO main.coordinator_access_commits
@@ -111,6 +117,7 @@ function audienceStatements(write: Write): AuthLinkStatement[] {
 			  json_extract(value, '$[2]'), json_extract(value, '$[3]') FROM json_each(?)`,
 			values: [plan.scopeId, entries],
 		},
+		...(plan.deniedForGood.length > 0 ? [denials] : []),
 	];
 }
 

@@ -108,6 +108,7 @@ const planJson = (plan: Omit<AudiencePlan, "kind">) => ({
 	unchanged: plan.unchanged,
 	stays_removed: plan.staysRemoved,
 	without_access: plan.withoutAccess,
+	denied_for_good: plan.deniedForGood,
 	digest: plan.digest,
 });
 
