@@ -1,10 +1,10 @@
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { listDeviceQuestions } from "./device-questions.js";
 import { missingMemoryAuthorTriggers } from "./memory-author-schema.js";
 import { type AuthorFixture, confirm, openAuthorStore } from "./memory-author-test-fixtures.js";
 import { collectOperationalStatus } from "./operational-status.js";
-import { confirmedOwnDevice } from "./own-device-grants.js";
+import { confirmedOwnDevice, unconfirmedOwnDevice } from "./own-device-grants.js";
 import { applySchemaMigrations, SCHEMA_MIGRATIONS } from "./schema-migrations.js";
 import { MemoryStore } from "./store.js";
 
@@ -128,4 +128,31 @@ it.each(GRANT)("counts no confirmation while %s is missing", (name) => {
 	expect(confirmedOwnDevice(store.db, "laptop", store.actorId)).not.toBeNull();
 	store.db.exec(`DROP TRIGGER ${name}`);
 	expect(confirmedOwnDevice(store.db, "laptop", store.actorId)).toBeNull();
+});
+
+/** Has another connection drop the trigger just before the first statement that matches. */
+function dropBefore(statement: RegExp, trigger: string): void {
+	const other = new Database(store.db.name);
+	const prepare = store.db.prepare.bind(store.db);
+	const spy = vi.spyOn(store.db, "prepare").mockImplementation((sql: string) => {
+		if (statement.test(sql)) {
+			spy.mockRestore();
+			other.exec(`DROP TRIGGER ${trigger}`);
+			other.close();
+		}
+		return prepare(sql);
+	});
+}
+
+it("counts no confirmation when a trigger is dropped while it is being read", () => {
+	expect(confirm(store, "laptop")).toBe(true);
+	dropBefore(/FROM own_device_grants/, "own_device_grants_end_unpaired");
+	expect(confirmedOwnDevice(store.db, "laptop", store.actorId)).toBeNull();
+	expect(missing()).toEqual(["own_device_grants_end_unpaired"]);
+});
+
+it("asks nothing when a trigger is dropped while the question is being worked out", () => {
+	dropBefore(/FROM own_device_grants/, "own_device_grants_end_unpaired");
+	expect(unconfirmedOwnDevice(store.db, "laptop", store.actorId)).toBe(false);
+	expect(missing()).toEqual(["own_device_grants_end_unpaired"]);
 });

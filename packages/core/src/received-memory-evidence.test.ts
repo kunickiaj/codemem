@@ -238,3 +238,20 @@ it("doesn't put a lost trigger back with that step", () => {
 	expect(() => applySchemaMigrations(store.db)).toThrow("received_memory_evidence_end");
 	expect(contentTrigger()).toBeUndefined();
 });
+
+it("replaces its own trigger beside a temporary one of the same name", () => {
+	const current = asStepFortyFourLeftIt();
+	store.db.exec(`CREATE TEMP TRIGGER received_memory_evidence_end
+		AFTER DELETE ON main.memory_items BEGIN SELECT 1; END`);
+	expect(applySchemaMigrations(store.db)).toEqual([45]);
+	expect(contentTrigger()).toBe(current);
+});
+
+it("doesn't replace a trigger of that name on another table", () => {
+	store.db.exec("DROP TRIGGER received_memory_evidence_end");
+	store.db.exec(`CREATE TRIGGER received_memory_evidence_end
+		AFTER DELETE ON sync_peers BEGIN SELECT 1; END`);
+	store.db.exec("DELETE FROM schema_migrations WHERE id = 45");
+	expect(() => applySchemaMigrations(store.db)).toThrow("received_memory_evidence_end");
+	expect(store.db.prepare("SELECT 1 FROM schema_migrations WHERE id = 45").get()).toBeUndefined();
+});

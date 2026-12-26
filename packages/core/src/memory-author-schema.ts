@@ -255,9 +255,19 @@ export function ownDeviceGrantTriggersPresent(db: Database): boolean {
 	return missingFrom(db, triggersIn(GRANT_TRIGGERS)).length === 0;
 }
 
+/** SQL for the same, to read along with a confirmation. */
+export function ownDeviceGrantTriggersPresentSql(): string {
+	return triggersPresentSql(GRANT_TRIGGERS);
+}
+
 /** SQL for whether every trigger that ends a piece of evidence is there, to read along with it. */
 export function evidenceTriggersPresentSql(): string {
-	const triggers = triggersIn(EVIDENCE_TRIGGERS);
+	return triggersPresentSql(EVIDENCE_TRIGGERS);
+}
+
+/** One statement with the read it guards, so no other connection can drop a trigger in between. */
+function triggersPresentSql(sql: string): string {
+	const triggers = triggersIn(sql);
 	return `(SELECT COUNT(*) FROM sqlite_schema WHERE type = 'trigger'
 		AND tbl_name || '.' || name IN (${triggers.map((trigger) => `'${trigger}'`).join(", ")})) = ${triggers.length}`;
 }
@@ -295,7 +305,11 @@ export function assertMemoryAuthorTriggers(db: Database): void {
  * gone, because putting it back would hide that.
  */
 export function replaceEvidenceContentTrigger(db: Database): void {
-	db.exec("DROP TRIGGER received_memory_evidence_end");
+	const trigger = "memory_items.received_memory_evidence_end";
+	if (missingFrom(db, [trigger]).length > 0)
+		throw new Error(`memory_author_triggers_missing: ${trigger}`);
+	// By its schema, because an unqualified drop takes a temporary trigger of the same name first.
+	db.exec("DROP TRIGGER main.received_memory_evidence_end");
 	db.exec(EVIDENCE_CONTENT_TRIGGER);
 }
 

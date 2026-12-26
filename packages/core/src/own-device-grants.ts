@@ -1,7 +1,10 @@
 import type { Database } from "./db.js";
 import { readLocalIdentityGenerationMarker } from "./local-identity-generation.js";
 import { type PinnedKey, pinnedKey } from "./memory-author-keys.js";
-import { ownDeviceGrantTriggersPresent } from "./memory-author-schema.js";
+import {
+	ownDeviceGrantTriggersPresent,
+	ownDeviceGrantTriggersPresentSql,
+} from "./memory-author-schema.js";
 import { activeActor } from "./same-actor-peers.js";
 
 /*
@@ -73,10 +76,11 @@ export function unconfirmedOwnDevice(
 	localActorId: string,
 ): boolean {
 	return (
-		// No answer could count, so there is nothing to ask.
-		ownDeviceGrantTriggersPresent(db) &&
 		ownAssignment(db, deviceId, localActorId) !== null &&
-		confirmedOwnDevice(db, deviceId, localActorId) === null
+		confirmedOwnDevice(db, deviceId, localActorId) === null &&
+		// No answer could count, so there is nothing to ask. Checked last: a trigger dropped
+		// during the reads above also makes the confirmation read as absent.
+		ownDeviceGrantTriggersPresent(db)
 	);
 }
 
@@ -86,15 +90,14 @@ export function confirmedOwnDevice(
 	deviceId: string,
 	localActorId: string,
 ): PinnedKey | null {
-	// Without its triggers, a confirmation may have outlived what it was given for.
-	if (!ownDeviceGrantTriggersPresent(db)) return null;
 	const key = pinnedKey(db, deviceId);
 	const assignment = ownAssignment(db, deviceId, localActorId);
 	if (!key || !assignment) return null;
+	// Without its triggers, a confirmation may have outlived what it was given for.
 	const confirmed = db
 		.prepare(`SELECT 1 FROM own_device_grants WHERE device_id = ? AND identity_id = ?
 			AND identity_generation = ? AND assignment_version = ? AND fingerprint = ?
-			AND pairing_instance_id = ?`)
+			AND pairing_instance_id = ? AND ${ownDeviceGrantTriggersPresentSql()}`)
 		.get(
 			deviceId,
 			localActorId,
