@@ -8,7 +8,7 @@ import { connect, type Database } from "./db.js";
 import { MAX_LATE_PACK_RECORDS } from "./late-pack-records.js";
 import { buildMemoryPackWithTrace, withShortPackWriteWait } from "./pack.js";
 import { recordPromptPackArtifacts, recordPromptPackTerminal } from "./prompt-pack-ledger.js";
-import { getRetrievalAttempt } from "./retrieval-ledger.js";
+import { getRetrievalAttempt, type RecordRetrievalAttemptInput } from "./retrieval-ledger.js";
 import { MemoryStore } from "./store.js";
 
 const PACK_TIME = "2026-04-01T10:00:00.000Z";
@@ -210,17 +210,72 @@ it("stores the memories under another attempt when something else was stored abo
 	expect(store.latePackRecords().size).toBe(0);
 });
 
-it("doesn't repeat memories that were stored for the attempt at another time", () => {
+it.each([
+	["doesn't repeat uses that were stored for the attempt at another time", "conversation", 1],
+	["stores the uses again when the stored ones name no conversation", null, 2],
+	["stores the uses again when the stored ones name another conversation", "other", 2],
+] as const)("%s", (_name, streamId, count) => {
 	other.exec("BEGIN IMMEDIATE");
 	const id = givePack();
 	other.exec("ROLLBACK");
-	const metadata = { attemptId: id, startedAt: PACK_TIME, completedAt: "2026-04-01T10:00:09.000Z" };
+	const metadata = {
+		attemptId: id,
+		startedAt: PACK_TIME,
+		completedAt: "2026-04-01T10:00:09.000Z",
+		source: "claude",
+		streamId,
+	};
 	const artifacts = buildMemoryPackWithTrace(store, "gateway");
 	const outcome = recordPromptPackArtifacts(store.db, metadata, "gateway", undefined, artifacts);
 	expect(outcome.ok).toBe(true);
 	vi.advanceTimersByTime(5_000);
-	expect(allUses()).toEqual([memoryId]);
+	expect(allUses()).toHaveLength(count);
+	const inConversation = store.db
+		.prepare("SELECT COUNT(*) FROM retrieval_attempts WHERE stream_id = 'conversation'")
+		.pluck();
+	expect(inConversation.get()).toBe(1);
 	expect(store.latePackRecords().size).toBe(0);
+});
+
+it("keeps both Spaces of a memory that moved between two packs of an attempt", () => {
+	const artifacts = buildMemoryPackWithTrace(store, "gateway");
+	const give = (attemptId: string) =>
+		recordPromptPackArtifacts(
+			store.db,
+			{ attemptId, startedAt: PACK_TIME, completedAt: PACK_TIME, source: "claude" },
+			"gateway",
+			undefined,
+			artifacts,
+			{ onNotStored: (record) => store.latePackRecords().add(record) },
+		);
+	const before = store.get(memoryId)?.scope_id;
+	const id = randomUUID();
+	other.exec("BEGIN IMMEDIATE");
+	give(id);
+	other.exec("ROLLBACK");
+	other.exec("UPDATE memory_items SET scope_id = 'another-space', rev = rev + 1");
+	other.exec("BEGIN IMMEDIATE");
+	give(id);
+	give(id);
+	expect(store.latePackRecords().size).toBe(2);
+	other.exec("ROLLBACK");
+	vi.advanceTimersByTime(5_000);
+	const spaces = store.db.prepare("SELECT memory_scope_id FROM retrieval_exposures").pluck().all();
+	expect(spaces).toEqual([before, "another-space"]);
+});
+
+it("keeps a record that says more memories were given out than it lists", () => {
+	const late = store.latePackRecords();
+	const record = {
+		attemptId: randomUUID(),
+		selectedCount: 1,
+		exposures: [{ memoryId, rank: 1, disposition: "selected" }],
+	} as unknown as RecordRetrievalAttemptInput;
+	late.add(record);
+	late.add(record);
+	expect(late.size).toBe(1);
+	late.add({ ...record, selectedCount: 2 });
+	expect(late.size).toBe(2);
 });
 
 it("keeps one record of an attempt, and a second one only for other memories", () => {
@@ -237,6 +292,8 @@ it("keeps one record of an attempt, and a second one only for other memories", (
 	);
 	other.exec("BEGIN IMMEDIATE");
 	givePack("gateway", id);
+	givePack("gateway", id);
+	givePack("gateway", id);
 	expect(store.latePackRecords().size).toBe(2);
 	other.exec("ROLLBACK");
 	vi.advanceTimersByTime(5_000);
@@ -244,23 +301,45 @@ it("keeps one record of an attempt, and a second one only for other memories", (
 	expect(allUses()).toEqual([memoryId, memoryId, second]);
 });
 
-it("tries the other records when the database keeps refusing one, and still drops the oldest", () => {
+it("tries the other records when the database keeps refusing some, and still drops the oldest", () => {
 	other.exec("BEGIN IMMEDIATE");
-	const refused = givePack();
+	const refused = [givePack(), givePack()];
 	const next = givePack();
+	// Until each was refused at least once.
+	vi.advanceTimersByTime(10_000);
 	other.exec("ROLLBACK");
 	store.db.exec(`CREATE TEMP TRIGGER refuse BEFORE INSERT ON main.retrieval_attempts
-		WHEN NEW.attempt_id = '${refused}' BEGIN SELECT RAISE(ABORT, 'disk trouble'); END`);
-	vi.advanceTimersByTime(5_000);
-	expect(uses(refused)).toBeUndefined();
+		WHEN NEW.attempt_id IN ('${refused.join("', '")}')
+		BEGIN SELECT RAISE(ABORT, 'disk trouble'); END`);
+	vi.advanceTimersByTime(10_000);
+	expect(refused.map(uses)).toEqual([undefined, undefined]);
 	expect(uses(next)).toHaveLength(1);
 	other.exec("BEGIN IMMEDIATE");
 	recordAgain(MAX_LATE_PACK_RECORDS);
 	store.db.exec("DROP TRIGGER refuse");
 	other.exec("ROLLBACK");
-	vi.advanceTimersByTime(5_000);
-	expect(uses(refused)).toBeUndefined();
+	vi.advanceTimersByTime(10_000);
+	expect(refused.map(uses)).toEqual([undefined, undefined]);
 	expect(attempts()).toBe(MAX_LATE_PACK_RECORDS + 1);
+});
+
+it("writes a record at most twice in a retry when the database keeps reporting a conflict", () => {
+	other.exec("BEGIN IMMEDIATE");
+	givePack();
+	other.exec("ROLLBACK");
+	let writes = 0;
+	store.db.function("count_write", () => {
+		writes++;
+		return null;
+	});
+	store.db.exec(`CREATE TEMP TRIGGER refuse BEFORE INSERT ON main.retrieval_attempts
+		BEGIN SELECT count_write(); SELECT RAISE(ABORT, 'conflict'); END`);
+	vi.advanceTimersByTime(100);
+	expect(writes).toBe(2);
+	expect(store.latePackRecords().size).toBe(1);
+	store.db.exec("DROP TRIGGER refuse");
+	vi.advanceTimersByTime(5_000);
+	expect(allUses()).toEqual([memoryId]);
 });
 
 it("leaves the rest to the next retry when one has worked long enough", () => {

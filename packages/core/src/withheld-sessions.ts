@@ -73,16 +73,17 @@ function oneSession({ source, streamId }: CapturedSession): Sql {
  * removed one lost its link to the use, and is found by its key. The Space that it had when it was
  * used counts too. When no row is left, nothing tells which Space it had last, so it counts, with
  * null as its Space if the earlier one is readable. So does an attempt that returned more memories
- * than it recorded, and uses that this process couldn't store yet. Null when no refusal is stored.
+ * than it recorded, and uses that couldn't be stored yet. Null when no refusal is stored.
  */
 function deniedUses(reader: SessionReader, sessions: Sql): Sql | null {
 	const { db, deviceId } = reader;
+	// Before the first read, or a record could be stored in between and be found nowhere.
+	const waiting = waitingUses(db);
 	if (!hasSpaceReadDenials(db, deviceId) || !tableExists(db, "retrieval_exposures")) return null;
 	const context = reader.ownershipFilterContext();
 	const { visibleScopeIds } = context;
 	if (!visibleScopeIds) throw new Error("The context doesn't check Spaces");
 	const readable = readableMemorySql(context, "memory");
-	const waiting = waitingUses(db);
 	return {
 		sql: `SELECT source, stream_id, attempt_id,
 				CASE WHEN readable = 0 THEN space_now WHEN then_unreadable THEN space_then END AS space_id

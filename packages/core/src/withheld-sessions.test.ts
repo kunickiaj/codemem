@@ -1,6 +1,14 @@
 /* A conversation in which an unreadable memory was used isn't sent to the observer model. */
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+	existsSync,
+	mkdtempSync,
+	realpathSync,
+	rmSync,
+	statSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -23,6 +31,8 @@ import {
 	writeBefore,
 	writeBeforeLock,
 } from "./space-denial-test-fixtures.js";
+import { MemoryStore } from "./store.js";
+import { announceWaitingUses, waitingUses } from "./waiting-uses.js";
 import { isSessionWithheld, withheldSessionReport } from "./withheld-sessions.js";
 
 vi.mock("./vectors.js", async (original) => ({
@@ -189,11 +199,66 @@ it("waits as well while the uses of a pack aren't stored yet", async () => {
 	vi.advanceTimersByTime(5_000);
 	vi.useRealTimers();
 	expect(store.latePackRecords().size).toBe(0);
+	expect(waitingUses(store.db)).toEqual([]);
 	await flush(settings);
 	expect(sent).toEqual([]);
 	await flush(settings, "another talk");
 	expect(sent).toHaveLength(1);
 });
+
+it("waits in another process as well while the uses of a pack aren't stored yet", () => {
+	const { store, deny } = fixture;
+	capture();
+	capture("another talk");
+	deny();
+	const cli = new MemoryStore(store.dbPath, { keysDir: join(dir, "keys") });
+	const talk = { source: "opencode", streamId: "talk" };
+	const note = `${realpathSync(store.dbPath)}-waiting-uses.json`;
+	const use = { source: "opencode", streamId: "talk", sessionId: null };
+	try {
+		expect(isSessionWithheld(cli, talk)).toBe(false);
+		expect(announceWaitingUses(store.db, [use])).toBe(true);
+		expect(statSync(note).mode & 0o777).toBe(0o600);
+		expect(isSessionWithheld(cli, talk)).toBe(true);
+		expect(isSessionWithheld(cli, { ...talk, streamId: "another talk" })).toBe(false);
+		// Nobody writes it any more when the process died, so it doesn't count for long.
+		const old = new Date(Date.now() - 61_000);
+		utimesSync(note, old, old);
+		expect(isSessionWithheld(cli, talk)).toBe(false);
+		expect(isSessionWithheld(store, talk)).toBe(true);
+		writeFileSync(note, "not a list");
+		expect(isSessionWithheld(cli, talk)).toBe(false);
+		announceWaitingUses(store.db, []);
+		expect(existsSync(note)).toBe(false);
+		expect(isSessionWithheld(store, talk)).toBe(false);
+	} finally {
+		cli.close();
+	}
+});
+
+it.each([1, 2, 3, 4, 5])(
+	"finds a record that is stored before step %i of a check elsewhere",
+	(step) => {
+		const { store, spaces, deny } = fixture;
+		capture();
+		deny();
+		announceWaitingUses(store.db, [{ source: "opencode", streamId: "talk", sessionId: null }]);
+		const cli = new MemoryStore(store.dbPath, { keysDir: join(dir, "keys") });
+		const prepare = cli.db.prepare.bind(cli.db);
+		let steps = 0;
+		vi.spyOn(cli.db, "prepare").mockImplementation(((sql: string) => {
+			steps++;
+			if (steps === step) {
+				use(spaces.unauthorizedId);
+				announceWaitingUses(store.db, []);
+			}
+			return prepare(sql);
+		}) as never);
+		expect(isSessionWithheld(cli, { source: "opencode", streamId: "talk" })).toBe(true);
+		expect(steps).toBeGreaterThanOrEqual(step);
+		cli.close();
+	},
+);
 
 it("sends a session in which only readable memories were used", async () => {
 	const { spaces, deny } = fixture;
