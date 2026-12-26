@@ -52,6 +52,10 @@ import {
 import { passFixture } from "./sync-channel-pass-test-fixtures.js";
 import { createGuardedSyncServer } from "./sync-listener-guard.js";
 
+// No case here is about this limit. The test's own limit ends a request that is stuck, so a
+// busy machine can't fail one against the in-process coordinator first.
+const COORDINATOR_TIMEOUT_S = 60;
+
 const GROUP = "managed-page-test";
 const SCOPE = `scope-${GROUP}`;
 const SNAPSHOT = "fixture-snapshot";
@@ -291,7 +295,7 @@ async function buildPlans(f: Peers, fixture: CoordinatorFixture, scenario: Scena
 			config: {
 				syncCoordinatorUrl: COORDINATOR,
 				syncCoordinatorGroups: [GROUP],
-				syncCoordinatorTimeoutS: 3,
+				syncCoordinatorTimeoutS: COORDINATOR_TIMEOUT_S,
 			},
 			context: mismatchedPagePin(context, role, scenario),
 			device: data[role],
@@ -889,7 +893,7 @@ function operationPermission(
 				config: {
 					syncCoordinatorUrl: COORDINATOR,
 					syncCoordinatorGroups: [GROUP],
-					syncCoordinatorTimeoutS: 3,
+					syncCoordinatorTimeoutS: COORDINATOR_TIMEOUT_S,
 				},
 				context,
 				device: role === "sender" ? sender : receiver,
