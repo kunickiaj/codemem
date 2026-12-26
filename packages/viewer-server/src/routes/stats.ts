@@ -7,9 +7,14 @@
 import {
 	automaticRecallHealth,
 	buildFilterClausesWithContext,
+	type CheckedReadContext,
+	inOneSnapshot,
 	listMaintenanceJobs,
 	type MemoryStore,
+	sessionsWithUnreadableMemories,
+	shownSessionSql,
 	VERSION,
+	withWithheldSessions,
 } from "@codemem/core";
 import { type Context, Hono } from "hono";
 import { networkAdminRefused } from "../network-admin-guard.js";
@@ -49,6 +54,8 @@ type UsageRow = {
 type UsageVisibility = {
 	visibleMemoryIds: Set<number>;
 	visibleSessionIds: Set<number>;
+	/** Sessions with an unreadable memory. */
+	withheldSessionIds: Set<number>;
 };
 
 function toUsageRow(
@@ -140,6 +147,9 @@ function buildUsageVisibility(store: MemoryStore, rows: UsageRow[]): UsageVisibi
 	return {
 		visibleMemoryIds: visibleMemoryIdSet(store, memoryIds),
 		visibleSessionIds: visibleSessionIdSet(store, sessionIds),
+		withheldSessionIds: sessionsWithUnreadableMemories(store.db, store.ownershipFilterContext(), [
+			...sessionIds,
+		]),
 	};
 }
 
@@ -160,10 +170,12 @@ function usageRowVisible(row: UsageRow, visibility: UsageVisibility): boolean {
 }
 
 function sanitizePackUsageMetadata(
-	metadata: Record<string, unknown> | null,
+	{ session_id: sessionId, metadata_json: metadata }: UsageRow,
 	visibility: UsageVisibility,
 ): Record<string, unknown> | null {
 	if (!metadata) return null;
+	// Of a session with an unreadable memory, the metadata tells at least the Project.
+	const isWithheld = sessionId !== null && visibility.withheldSessionIds.has(sessionId);
 	const hasUnresolvedReference = MEMORY_ID_METADATA_KEYS.some((key) => {
 		if (!Object.hasOwn(metadata, key)) return false;
 		const ids = metadata[key];
@@ -176,7 +188,8 @@ function sanitizePackUsageMetadata(
 	});
 	// Arbitrary text and nested fields cannot be attributed to individual memories.
 	// When any reference is unresolved, expose only confirmed visible ID arrays.
-	const sanitized: Record<string, unknown> = hasUnresolvedReference ? {} : { ...metadata };
+	const sanitized: Record<string, unknown> =
+		isWithheld || hasUnresolvedReference ? {} : { ...metadata };
 	for (const key of MEMORY_ID_METADATA_KEYS) {
 		const ids = metadata[key];
 		if (Array.isArray(ids)) {
@@ -273,9 +286,13 @@ function totalsFromAggregate(rows: UsageAggregateRow[]): UsageAggregateTotals {
 	);
 }
 
-function usageAggregatePayload(store: MemoryStore, project: string | null) {
+function usageAggregatePayload(
+	store: MemoryStore,
+	project: string | null,
+	context?: CheckedReadContext,
+) {
 	const globalRows = store.classifiedUsageAggregate();
-	const filteredRows = project ? store.classifiedUsageAggregate(project) : null;
+	const filteredRows = project ? store.classifiedUsageAggregate(project, context) : null;
 	return {
 		eventsGlobal: mapAggregateEvents(globalRows),
 		totalsGlobal: totalsFromAggregate(globalRows),
@@ -383,9 +400,37 @@ function scopeVisibilityGeneration(store: MemoryStore): string {
 	}
 }
 
-function usageCacheKey(store: MemoryStore, projectFilter: string | null): string {
+/**
+ * Totals of a Project leave out the withheld sessions, so the key names those: access can also end
+ * without a change in the store, when the device's key is gone.
+ */
+function usageCacheKey(
+	store: MemoryStore,
+	projectFilter: string | null,
+	context?: CheckedReadContext,
+): string {
 	const visibilityGeneration = scopeVisibilityGeneration(store);
-	return `${store.dbPath}|${store.actorId}|${store.deviceId}|${projectFilter ?? ""}|${visibilityGeneration}`;
+	const withheld = context?.withheldSessionIds?.join() ?? "";
+	return `${store.dbPath}|${store.actorId}|${store.deviceId}|${projectFilter ?? ""}|${visibilityGeneration}|${withheld}`;
+}
+
+/**
+ * Token/event aggregates are unfiltered SQL GROUP BYs (matching store.stats()), so they never load
+ * the full usage_events table into JS.
+ */
+function cachedUsageAggregates(
+	store: MemoryStore,
+	projectFilter: string | null,
+	context?: CheckedReadContext,
+) {
+	const cacheKey = usageCacheKey(store, projectFilter, context);
+	const cached = usagePayloadCache.get(cacheKey);
+	if (cached && Date.now() < cached.expiresAtMs) return cached.payload;
+	const payload = usageAggregatePayload(store, projectFilter, context);
+	const setAtMs = Date.now();
+	sweepUsagePayloadCache(usagePayloadCache, setAtMs);
+	usagePayloadCache.set(cacheKey, { payload, expiresAtMs: setAtMs + USAGE_PAYLOAD_CACHE_MS });
+	return payload;
 }
 
 /** The running version, and whether this viewer refuses changes because it listens on the network. */
@@ -453,25 +498,6 @@ export function statsRoutes(getStore: () => MemoryStore) {
 		const store = getStore();
 		{
 			const projectFilter = c.req.query("project") || null;
-			const cacheKey = usageCacheKey(store, projectFilter);
-			const nowMs = Date.now();
-			const cached = usagePayloadCache.get(cacheKey);
-
-			// Token/event aggregates are unfiltered SQL GROUP BYs (matching
-			// store.stats()), so they never load the full usage_events table
-			// into JS. Only the small surfaced recent_packs window below keeps
-			// per-row scope visibility + metadata sanitization.
-			const cacheHit = cached && nowMs < cached.expiresAtMs;
-			const aggregates = cacheHit ? cached.payload : usageAggregatePayload(store, projectFilter);
-			if (!cacheHit) {
-				const setAtMs = Date.now();
-				sweepUsagePayloadCache(usagePayloadCache, setAtMs);
-				usagePayloadCache.set(cacheKey, {
-					payload: aggregates,
-					expiresAtMs: setAtMs + USAGE_PAYLOAD_CACHE_MS,
-				});
-			}
-
 			// recent_packs candidate window. Over-fetch the most-recent pack
 			// events (20x the 10 we surface) so that, in the common case where a
 			// device sees most of its own packs, 10 *visible* packs survive the
@@ -483,7 +509,11 @@ export function statsRoutes(getStore: () => MemoryStore) {
 			// activity is dominated by other scopes; for an activity widget the
 			// bounded recompute on a 5s poll is the right call.
 			const RECENT_PACK_SCAN_LIMIT = 200;
-			const loadRecentPackWindow = (project?: string | null): UsageRow[] => {
+			const loadRecentPackWindow = (
+				project: string | null,
+				context?: CheckedReadContext,
+			): UsageRow[] => {
+				const shown = shownSessionSql(context, "sessions.id");
 				const rows = project
 					? (store.db
 							.prepare(
@@ -492,11 +522,11 @@ export function statsRoutes(getStore: () => MemoryStore) {
 									usage_events.created_at, usage_events.metadata_json
 								 FROM usage_events
 								 JOIN sessions ON sessions.id = usage_events.session_id
-								 WHERE sessions.project = ? AND usage_events.event = 'pack'
+								 WHERE sessions.project = ? AND ${shown.sql} AND usage_events.event = 'pack'
 								 ORDER BY usage_events.created_at DESC
 								 LIMIT ?`,
 							)
-							.all(project, RECENT_PACK_SCAN_LIMIT) as Record<string, unknown>[])
+							.all(project, ...shown.params, RECENT_PACK_SCAN_LIMIT) as Record<string, unknown>[])
 					: (store.db
 							.prepare(
 								`SELECT id, session_id, event, tokens_read, tokens_written, tokens_saved,
@@ -509,14 +539,20 @@ export function statsRoutes(getStore: () => MemoryStore) {
 							.all(RECENT_PACK_SCAN_LIMIT) as Record<string, unknown>[]);
 				return rows.map((row) => toUsageRow(row, parseMetadataJson(row.metadata_json)));
 			};
-			const recentWindow = loadRecentPackWindow(projectFilter);
-			const recentVisibility = buildUsageVisibility(store, recentWindow);
+			const [aggregates, recentWindow, recentVisibility] = inOneSnapshot(store.db, () => {
+				const context = projectFilter
+					? withWithheldSessions(store.db, store.ownershipFilterContext())
+					: undefined;
+				const window = loadRecentPackWindow(projectFilter, context);
+				const visibility = buildUsageVisibility(store, window);
+				return [cachedUsageAggregates(store, projectFilter, context), window, visibility] as const;
+			});
 			const recentPacks = recentWindow
 				.filter((row) => usageRowVisible(row, recentVisibility))
 				.slice(0, 10)
 				.map((row) => ({
 					...row,
-					metadata_json: sanitizePackUsageMetadata(row.metadata_json, recentVisibility),
+					metadata_json: sanitizePackUsageMetadata(row, recentVisibility),
 				}));
 
 			const payload: UsagePayload = {

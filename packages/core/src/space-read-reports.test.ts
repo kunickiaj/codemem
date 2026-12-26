@@ -6,11 +6,19 @@ import BetterSqlite3 from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { loadDistillVectorFeatures } from "./distill.js";
 import { getSessionExtractionEval } from "./extraction-eval.js";
+import { replayBatchExtraction } from "./extraction-replay.js";
 import {
 	dedupNearDuplicateMemories,
 	getMemoryArtifactReport,
 	getMemoryRoleReport,
+	getRawEventRelinkReport,
+	getRawEventStatus,
+	scanSecretsRetroactive,
 } from "./maintenance.js";
+import type { ObserverClient } from "./observer-client.js";
+import { buildRawEventEnvelopeFromPiEvent } from "./pi-hooks.js";
+import { searchPiSessions } from "./pi-session-search.js";
+import { ingestRawEvents } from "./raw-event-ingest.js";
 import { shownProjects } from "./session-reads.js";
 import {
 	type DeniableStore,
@@ -104,6 +112,14 @@ it.each(reports)("shows nothing written after access ended, in the report on %s"
 	expect(report().totals).toMatchObject({ unreadable: 1 });
 });
 
+function linkPiSession(): void {
+	fixture.store.db
+		.prepare(`INSERT INTO opencode_sessions(source, stream_id, opencode_session_id, session_id,
+				created_at)
+			VALUES ('pi', 'conversation', 'conversation', ?, '2026-04-01')`)
+		.run(fixture.spaces.sessionId);
+}
+
 const linkToOpenCode = () =>
 	fixture.store.db
 		.prepare(`INSERT INTO opencode_sessions(source, stream_id, opencode_session_id, session_id,
@@ -174,6 +190,36 @@ it("doesn't evaluate a session that is withheld when it is read", () => {
 		}),
 	).toThrow("memories that this device may not read");
 	expect(written()).toBe(true);
+});
+
+it("doesn't replay the extraction of a withheld session", async () => {
+	const { store, dbPath, deny } = fixture;
+	linkToOpenCode();
+	store.db.exec(`INSERT INTO raw_event_flush_batches(id, source, stream_id, opencode_session_id,
+			start_event_seq, end_event_seq, extractor_version, status, created_at, updated_at)
+		VALUES (7, 'opencode', 'stream', 'stream', 0, 1, 'v1', 'completed', '2026-04-01', '2026-04-02')`);
+	store.db.exec(`INSERT INTO raw_events(source, stream_id, opencode_session_id, event_seq, event_type,
+			ts_wall_ms, payload_json, created_at)
+		VALUES ('opencode', 'stream', 'stream', 0, 'user_prompt', 1,
+			'{"type":"user_prompt","prompt_text":"Explain how the garden is watered"}', '2026-04-01')`);
+	const asked = vi.fn(() => {
+		throw new Error("asked the model");
+	});
+	const observer = { maxChars: 12_000, observe: asked } as unknown as ObserverClient;
+	const replay = () =>
+		replayBatchExtraction(dbPath, observer, { batchId: 7, scenarioId: "simple-batch-shape" });
+	await expect(replay()).rejects.toThrow("asked the model");
+	expect(asked).toHaveBeenCalled();
+	asked.mockClear();
+	deny();
+	await expect(replay()).rejects.toThrow("memories that this device may not read");
+	// Access that returns after the events were read doesn't count for them.
+	const written = writeBefore("FROM raw_events", dbPath, (db) => {
+		db.exec("DELETE FROM space_read_denials");
+	});
+	await expect(replay()).rejects.toThrow("memories that this device may not read");
+	expect(written()).toBe(true);
+	expect(asked).not.toHaveBeenCalled();
 });
 
 it("doesn't read the memories of a batch before it checks them", () => {
@@ -341,4 +387,171 @@ it("suggests lessons for the memory's own Project once its session is withheld",
 		[spaces.authorizedId, null],
 		[spaces.personalId, "own-label"],
 	]);
+});
+
+it("tells neither the folder nor the Project of a withheld session that waits for processing", () => {
+	const { store, spaces, dbPath, deny } = fixture;
+	linkToOpenCode();
+	// While a session's link is missing, only its metadata names the conversation.
+	store.db
+		.prepare("UPDATE sessions SET metadata_json = ? WHERE id = ?")
+		.run('{"session_context":{"streamId":"unlinked"}}', spaces.sessionId);
+	const waiting = store.db.prepare(`INSERT INTO raw_event_sessions(source, stream_id,
+			opencode_session_id, cwd, project, last_received_event_seq, last_flushed_event_seq, updated_at)
+		VALUES ('opencode', @stream, @stream, '/hidden/folder', 'hidden-project', 0, -1, @stream)`);
+	const event = store.db.prepare(`INSERT INTO raw_events(source, stream_id, opencode_session_id,
+			event_seq, event_type, payload_json, created_at)
+		VALUES ('opencode', @stream, @stream, 0, 'user_prompt', '{}', '2026-04-01')`);
+	for (const stream of ["unlinked", "stream", "new-stream"]) {
+		waiting.run({ stream });
+		event.run({ stream });
+	}
+	const shown = () =>
+		getRawEventStatus(dbPath).items.map(({ stream_id, cwd, project }) => [stream_id, cwd, project]);
+	const streams = ["unlinked", "stream", "new-stream"];
+	expect(shown()).toEqual(streams.map((stream) => [stream, "/hidden/folder", "hidden-project"]));
+	deny();
+	expect(shown()).toEqual([
+		["unlinked", null, null],
+		["stream", null, null],
+		["new-stream", "/hidden/folder", "hidden-project"],
+	]);
+});
+
+it("redacts an unreadable memory without showing its title", () => {
+	const { store, spaces, deny } = fixture;
+	const secret = `ghp_${"a1B2".repeat(9)}`;
+	store.db.prepare("UPDATE memory_items SET body_text = ?").run(`token ${secret}`);
+	const redact = (dryRun: boolean) =>
+		scanSecretsRetroactive(store.db, { dryRun, readContext: () => store.ownershipFilterContext() });
+	const untitled = (result: ReturnType<typeof redact>) =>
+		result.samples.filter((sample) => sample.redactedTitle === null).map(({ id }) => id);
+	expect(redact(true).samples).toHaveLength(3);
+	expect(untitled(redact(true))).toEqual([]);
+	deny();
+	expect(untitled(redact(true))).toEqual([spaces.unauthorizedId]);
+	const redacted = redact(false);
+	expect(redacted.updated).toBe(3);
+	expect(untitled(redacted)).toEqual([spaces.unauthorizedId]);
+});
+
+it("shows no title in a redaction that a memory had before it became readable", () => {
+	const { store, spaces, dbPath, deny } = fixture;
+	store.db.prepare("UPDATE memory_items SET body_text = ?").run(`token ghp_${"a1B2".repeat(9)}`);
+	deny();
+	const { samples } = scanSecretsRetroactive(store.db, {
+		dryRun: true,
+		readContext: () => {
+			const other = new BetterSqlite3(dbPath);
+			other.exec("DELETE FROM space_read_denials");
+			other
+				.prepare("UPDATE memory_items SET title = 'New title' WHERE id = ?")
+				.run(spaces.unauthorizedId);
+			other.close();
+			return store.ownershipFilterContext();
+		},
+	});
+	const sample = samples.find(({ id }) => id === spaces.unauthorizedId);
+	expect(sample?.redactedTitle).toBe("New title");
+});
+
+/** A conversation of another Project, and a withheld session that doesn't name its conversation. */
+function addPiConversationElsewhere(): void {
+	const { store, spaces } = fixture;
+	store.db.exec(`INSERT INTO sessions(started_at, project, metadata_json)
+		VALUES ('2026-04-01', 'hidden-project', '{"session_context":{"source":"pi"}}')`);
+	store.db.exec(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
+			scope_id)
+		SELECT (SELECT MAX(id) FROM sessions), kind, title, body_text, created_at, updated_at, scope_id
+		FROM memory_items WHERE id = ${spaces.unauthorizedId}`);
+	const event = buildRawEventEnvelopeFromPiEvent({
+		piEvent: "message_end",
+		sessionId: "elsewhere",
+		entryId: "elsewhere",
+		role: "user",
+		text: "Another gateway",
+		ts: "2026-04-01T00:00:00.000Z",
+		project: "other-project",
+	});
+	if (!event) throw new Error("The event was not mapped");
+	const { session_stream_id, project } = event;
+	ingestRawEvents({ db: store.db }, { source: "pi", session_stream_id, project, events: [event] });
+}
+
+it.each([
+	["its link", linkPiSession],
+	[
+		"its metadata",
+		() =>
+			fixture.store.db
+				.prepare("UPDATE sessions SET metadata_json = ? WHERE id = ?")
+				.run(
+					'{"session_context":{"source":"pi","streamId":"conversation"}}',
+					fixture.spaces.sessionId,
+				),
+	],
+])("finds a conversation without the Project of its withheld session, known by %s", (_, link) => {
+	const { store, deny } = fixture;
+	const event = buildRawEventEnvelopeFromPiEvent({
+		piEvent: "message_end",
+		sessionId: "conversation",
+		entryId: "entry",
+		role: "user",
+		text: "Where is the gateway?",
+		ts: "2026-04-01T00:00:00.000Z",
+		project: "hidden-project",
+	});
+	if (!event) throw new Error("The event was not mapped");
+	const { session_stream_id, project } = event;
+	ingestRawEvents({ db: store.db }, { source: "pi", session_stream_id, project, events: [event] });
+	link();
+	addPiConversationElsewhere();
+	const found = (project?: string) => {
+		const answer = searchPiSessions(store.db, "gateway", { project });
+		return answer.results.map((result) => result.project);
+	};
+	expect(found()).toEqual(["other-project", "hidden-project"]);
+	expect(found("hidden-project")).toEqual(["hidden-project"]);
+	deny();
+	expect(found()).toEqual(["other-project", null]);
+	expect(found("hidden-project")).toEqual([]);
+	expect(found("other-project")).toEqual(["other-project"]);
+	// Many messages of it don't make a search in the Project look cut off either.
+	store.db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+		INSERT INTO raw_events(source, stream_id, opencode_session_id, event_seq, event_type,
+			ts_wall_ms, payload_json, created_at)
+		SELECT source, stream_id, opencode_session_id, 1000 + i, event_type, ts_wall_ms, payload_json,
+			created_at FROM raw_events, n`);
+	expect(searchPiSessions(store.db, "gateway", { project: "hidden-project" })).toMatchObject({
+		total_matches: 0,
+		truncated: false,
+	});
+	expect(searchPiSessions(store.db, "gateway").truncated).toBe(true);
+});
+
+it("reports sessions that could be merged without the Project of a withheld one", () => {
+	const { store, spaces, dbPath, deny } = fixture;
+	store.db
+		.prepare("UPDATE sessions SET metadata_json = ? WHERE id = ?")
+		.run('{"session_context":{"flusher":"raw_events","streamId":"stream"}}', spaces.sessionId);
+	const projects = (project?: string) =>
+		getRawEventRelinkReport(dbPath, { project }).groups.map((group) => group.project);
+	expect([projects(), projects("hidden-project")]).toEqual([
+		["hidden-project"],
+		["hidden-project"],
+	]);
+	deny();
+	expect([projects(), projects("hidden-project")]).toEqual([[null], []]);
+});
+
+it("counts no use by a withheld session for its Project", () => {
+	const { store, spaces, deny } = fixture;
+	store.db
+		.prepare(`INSERT INTO usage_events(session_id, event, tokens_read, created_at)
+			VALUES (?, 'pack', 5, '2026-04-01')`)
+		.run(spaces.sessionId);
+	expect(store.usageAggregate("hidden-project")).toHaveLength(1);
+	deny();
+	expect(store.usageAggregate("hidden-project")).toEqual([]);
+	expect(store.usageAggregate()).toHaveLength(1);
 });

@@ -22,6 +22,7 @@ import type {
 import {
 	buildDistillReport,
 	dedupeOrderedIds,
+	inOneSnapshot,
 	judgeDistillReport,
 	MEMORY_FILTER_FIELD_TYPES,
 	MEMORY_FILTER_NAMES,
@@ -35,6 +36,7 @@ import {
 	resolveProject,
 	resolveProjectRoot,
 	searchPiSessions,
+	shownProjects,
 	toJson,
 } from "@codemem/core";
 import {
@@ -354,7 +356,9 @@ function expandMemories(
 	const anchors: MemoryItemResponse[] = [];
 	const timelineItems: MemoryItemResponse[] = [];
 	const timelineSeen = new Set<number>();
-	const sessionProjects = new Map<number, string | null>();
+	const projects = resolvedProject
+		? shownProjects(store.db, () => store.ownershipFilterContext(), orderedIds)
+		: null;
 
 	for (const memoryId of orderedIds) {
 		const item = store.get(memoryId);
@@ -363,19 +367,7 @@ function expandMemories(
 			continue;
 		}
 
-		const sessionId = item.session_id;
-		if (resolvedProject && sessionId > 0) {
-			if (!sessionProjects.has(sessionId)) {
-				const row = store.db
-					.prepare("SELECT project FROM sessions WHERE id = ? LIMIT 1")
-					.get(sessionId) as { project: string | null } | undefined;
-				sessionProjects.set(sessionId, typeof row?.project === "string" ? row.project : null);
-			}
-			if (!projectMatchesFilter(resolvedProject, sessionProjects.get(sessionId) ?? null)) {
-				missingProjectMismatch.push(memoryId);
-				continue;
-			}
-		} else if (resolvedProject && sessionId <= 0) {
+		if (projects && !projectMatchesFilter(resolvedProject, projects.get(memoryId))) {
 			missingProjectMismatch.push(memoryId);
 			continue;
 		}
@@ -480,6 +472,7 @@ function piSessionSearchRoutes(getStore: StoreFactory) {
 			session_id: c.req.query("session_id"),
 			limit: queryInt(c.req.query("limit"), 10),
 			snippet_chars: queryInt(c.req.query("snippet_chars"), 1200),
+			readContext: () => store.ownershipFilterContext(),
 		});
 		return c.json(result);
 	});
@@ -599,14 +592,15 @@ export function memoryToolRoutes(getStore: StoreFactory) {
 		const parsedFilters = buildFilters(args, null);
 		if (!parsedFilters.ok) return c.json({ error: parsedFilters.error }, 400);
 
-		const value = expandMemories(store, {
+		const request = {
 			ids: args.ids,
 			depth_before: depthBefore,
 			depth_after: depthAfter,
 			include_observations: includeObservations === true,
 			filters: parsedFilters.filters,
-		});
-		return c.json(value);
+		};
+		// One snapshot, so that access that ends now hides a memory's Project and text alike.
+		return c.json(inOneSnapshot(store.db, () => expandMemories(store, request)));
 	});
 
 	// GET /api/memories/schema — twin of memory_schema

@@ -4,11 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+	addPiConversation,
 	type DeniableStore,
 	openDeniableStore,
 	writeBefore,
 } from "../../../core/src/space-denial-test-fixtures.js";
 import { memoryRoutes } from "./memory.js";
+import { memoryToolRoutes } from "./memory-tools.js";
+import { rawEventsRoutes } from "./raw-events.js";
 
 const SESSION_WORDS = /mixed-domain-fixture"|Prompt text|Artifact text|Artifact path/;
 
@@ -210,4 +213,31 @@ it("has no artifacts for session 0, which the memory filter takes as no session"
 	db.prepare(`INSERT INTO artifacts(session_id, kind, content_text, content_hash, created_at)
 		VALUES (0, 'note', 'Text', 'hash', '2026-04-01')`).run();
 	expect((await get("/api/artifacts?session_id=0")).status).toBe(404);
+});
+
+it("tells neither the folder nor the Project of a withheld session's captured events", async () => {
+	const { store, spaces, deny } = fixture;
+	store.db.exec(`INSERT INTO raw_event_sessions(source, stream_id, opencode_session_id, cwd, project,
+			updated_at)
+		VALUES ('opencode', 'stream', 'stream', '/hidden/folder', 'hidden-project', '2026-04-01')`);
+	store.db.exec(`INSERT INTO opencode_sessions(source, stream_id, opencode_session_id, session_id,
+			created_at)
+		VALUES ('opencode', 'stream', 'stream', ${spaces.sessionId}, '2026-04-01')`);
+	const events = rawEventsRoutes(() => store);
+	const shown = async () =>
+		(await (await events.request("/api/raw-events/status")).json()).items[0];
+	expect(await shown()).toMatchObject({ cwd: "/hidden/folder", project: "hidden-project" });
+	deny();
+	expect(await shown()).toMatchObject({ stream_id: "stream", cwd: null, project: null });
+});
+
+it("finds a readable Pi session by its Project when the store has its own keys folder", async () => {
+	addPiConversation(fixture, "Where is the gateway?");
+	vi.stubEnv("CODEMEM_KEYS_DIR", join(dir, "no-keys"));
+	const routes = memoryToolRoutes(() => fixture.store);
+	const search = async () =>
+		(await routes.request("/api/pi/sessions/search?query=gateway&project=atlas")).text();
+	expect(await search()).toContain("Where is the gateway?");
+	fixture.deny();
+	expect(await search()).not.toContain("Where is the gateway?");
 });

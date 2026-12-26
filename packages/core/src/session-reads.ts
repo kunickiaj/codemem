@@ -62,6 +62,55 @@ export function shownSessionSql(
 	return { sql: `${sessionId} NOT IN (${unreadable.sql})`, params: unreadable.params };
 }
 
+/** A captured conversation: which coding tool it came from, and its ID there. */
+interface Capture {
+	source: string;
+	stream_id: string;
+}
+
+/**
+ * Tells which captured conversations became a session with an unreadable memory. A session names its
+ * conversation in its metadata too, which is all there is while the link to it is missing.
+ */
+export function readWithheldCaptures(
+	db: Database,
+	readContext: () => CheckedReadContext,
+): { has(capture: Capture): boolean; streamIds(source: string): string[] } {
+	const context = withWithheldSessions(db, readContext());
+	const withheld = JSON.stringify(context.withheldSessionIds ?? []);
+	const rows = db
+		.prepare(`SELECT source, stream_id FROM opencode_sessions
+				WHERE session_id IN (SELECT value FROM json_each(?))
+			UNION
+			SELECT COALESCE(session_context ->> 'source', metadata ->> 'source', 'opencode'),
+				COALESCE(session_context ->> 'streamId', session_context ->> 'opencodeSessionId')
+			FROM (SELECT metadata_json AS metadata, metadata_json -> 'session_context' AS session_context
+				FROM sessions WHERE id IN (SELECT value FROM json_each(?)) AND json_valid(metadata_json))
+			WHERE COALESCE(session_context ->> 'streamId', session_context ->> 'opencodeSessionId')
+				IS NOT NULL`)
+		.all(withheld, withheld) as Capture[];
+	const keyOf = ({ source, stream_id }: Capture) => JSON.stringify([source, stream_id]);
+	const keys = new Set(rows.map(keyOf));
+	return {
+		has: (capture) => keys.has(keyOf(capture)),
+		streamIds: (source) =>
+			rows.filter((row) => row.source === source).map(({ stream_id }) => stream_id),
+	};
+}
+
+/**
+ * Captured sessions as a list may show them: one that became a session with an unreadable memory
+ * doesn't tell its folder and Project. `read` runs in the snapshot in which access is looked up.
+ */
+export function shownCapturedSessions<
+	T extends Capture & { cwd: string | null; project: string | null },
+>(db: Database, readContext: () => CheckedReadContext, read: () => T[]): T[] {
+	return inOneSnapshot(db, () => {
+		const withheld = readWithheldCaptures(db, readContext);
+		return read().map((row) => (withheld.has(row) ? { ...row, cwd: null, project: null } : row));
+	});
+}
+
 /** Whether no session has an unreadable memory, so that what is shown is what decisions read. */
 export function everySessionShown(db: Database, context: CheckedReadContext): boolean {
 	const unreadable = unreadableMemoriesSql(context, "session_id");

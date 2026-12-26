@@ -1697,7 +1697,13 @@ export {
 	SESSION_CONTEXT_BACKFILL_JOB,
 	SessionContextBackfillRunner,
 } from "./session-context-backfill.js";
-export { sessionsWithUnreadableMemories, shownProjects, shownSessionSql } from "./session-reads.js";
+export {
+	sessionsWithUnreadableMemories,
+	shownCapturedSessions,
+	shownProjects,
+	shownSessionSql,
+	withWithheldSessions,
+} from "./session-reads.js";
 export { SessionRepositoryIdentityRunner } from "./session-repository-identity.js";
 export type {
 	AcceptedProjectIntent,

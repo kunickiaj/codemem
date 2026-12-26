@@ -5,8 +5,10 @@
 import { eq, inArray, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { type Database, tableExists } from "../db.js";
+import { localReadContext } from "../local-read-context.js";
 import * as schema from "../schema.js";
 import { snapshotSessionExportKeysForMemoryIds } from "../session-export-identity-mutation.js";
+import { shownSessionSql, withWithheldSessions } from "../session-reads.js";
 import type {
 	RawEventRelinkAction,
 	RawEventRelinkApplyOptions,
@@ -17,7 +19,7 @@ import type {
 	RawEventRelinkReport,
 	RawEventRelinkReportOptions,
 } from "./types.js";
-import { withDb, withWritableDb } from "./with-db.js";
+import { readingOneSnapshot, withDb, withWritableDb } from "./with-db.js";
 
 function hasOutOfGroupBridgeRows(
 	db: Database,
@@ -46,10 +48,21 @@ function countActiveMemories(db: Database, sessionIds: number[]): Map<number, nu
 	return new Map(sessionIds.map((id) => [id, Number(count.get(id))]));
 }
 
-function loadRelinkSessions(db: Database, opts: RawEventRelinkReportOptions) {
+/**
+ * What a report reads. It leaves out the Project name of a session with an unreadable memory, and
+ * doesn't find a group by a Project that only such sessions have. Whether and how a group is merged
+ * is told from all its sessions, so that the report says what a change would do.
+ */
+interface RelinkReadOptions extends RawEventRelinkReportOptions {
+	countAll?: boolean;
+	shown?: ReturnType<typeof shownSessionSql>;
+}
+
+function loadRelinkSessions(db: Database, opts: RelinkReadOptions) {
+	const shown = opts.shown ?? { sql: "1", params: [] };
 	const projectFilter = opts.allProjects ? null : opts.project?.trim() || null;
 	const projectClauseSql = projectFilter ? "AND s.project = ?" : "";
-	const params = projectFilter ? [projectFilter] : [];
+	const params = [...shown.params, ...(projectFilter ? [projectFilter] : [])];
 	return db
 		.prepare(
 			`SELECT
@@ -60,6 +73,7 @@ function loadRelinkSessions(db: Database, opts: RawEventRelinkReportOptions) {
 					'opencode'
 				) AS source,
 				s.project,
+				${shown.sql} AS session_shown,
 				s.started_at,
 				s.ended_at,
 				COALESCE(
@@ -93,6 +107,7 @@ function loadRelinkSessions(db: Database, opts: RawEventRelinkReportOptions) {
 		id: number;
 		source: string;
 		project: string | null;
+		session_shown: number;
 		started_at: string | null;
 		ended_at: string | null;
 		stable_id: string;
@@ -100,23 +115,33 @@ function loadRelinkSessions(db: Database, opts: RawEventRelinkReportOptions) {
 	}>;
 }
 
-function getRawEventRelinkReportFromDb(
-	db: Database,
-	opts: RawEventRelinkReportOptions & { countAll?: boolean } = {},
-): RawEventRelinkReport {
-	const limit = Math.max(1, opts.limit ?? 25);
-	const rows = loadRelinkSessions(db, opts);
+function shownProject(session: { project: string | null; session_shown: number }): string | null {
+	return session.session_shown ? session.project : null;
+}
 
-	const groups = new Map<string, typeof rows>();
-	for (const row of rows) {
+type RelinkSession = ReturnType<typeof loadRelinkSessions>[number];
+
+function groupRelinkSessions(db: Database, opts: RelinkReadOptions): Map<string, RelinkSession[]> {
+	const groups = new Map<string, RelinkSession[]>();
+	for (const row of loadRelinkSessions(db, opts)) {
 		const stableId = String(row.stable_id || "").trim();
 		const source = String(row.source || "opencode").trim() || "opencode";
 		const key = `${source}:${stableId}`;
-		if (!key) continue;
 		const list = groups.get(key) ?? [];
 		list.push(row);
 		groups.set(key, list);
 	}
+	if (opts.allProjects || !opts.project?.trim()) return groups;
+	return new Map([...groups].filter(([, group]) => group.some((row) => row.session_shown)));
+}
+
+function getRawEventRelinkReportFromDb(
+	db: Database,
+	opts: RelinkReadOptions = {},
+): RawEventRelinkReport {
+	const limit = Math.max(1, opts.limit ?? 25);
+	const groups = groupRelinkSessions(db, opts);
+	const rows = [...groups.values()].flat();
 
 	// Applying the plan runs every time the Viewer starts. Counting memories for sessions with
 	// nothing to merge took 11 seconds on a 13 GB store, so only the report counts them all.
@@ -207,7 +232,7 @@ function getRawEventRelinkReportFromDb(
 					.filter(Boolean)
 					.sort()
 					.at(-1) ?? null,
-			project: canonical.project,
+			project: shownProject(canonical),
 		});
 	}
 
@@ -376,7 +401,10 @@ export function getRawEventRelinkReport(
 	dbPath?: string,
 	opts: RawEventRelinkReportOptions = {},
 ): RawEventRelinkReport {
-	return withDb(dbPath, (db) => getRawEventRelinkReportFromDb(db, { ...opts, countAll: true }));
+	return readingOneSnapshot(withDb)(dbPath, (db) => {
+		const shown = shownSessionSql(withWithheldSessions(db, localReadContext(db)));
+		return getRawEventRelinkReportFromDb(db, { ...opts, countAll: true, shown });
+	});
 }
 
 export function getRawEventRelinkPlan(

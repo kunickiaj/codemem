@@ -48,6 +48,7 @@ export function registerSessionSearchTools(
 				session_id: args.session_id,
 				limit: args.limit,
 				snippet_chars: args.snippet_chars,
+				readContext: () => store.ownershipFilterContext(),
 			});
 			return jsonContent(response);
 		},

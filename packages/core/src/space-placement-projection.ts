@@ -1,7 +1,10 @@
 import type { Database } from "better-sqlite3";
+import type { CheckedReadContext } from "./filters.js";
+import { resolveOwnershipFilterContext } from "./memory-reads.js";
 import { normalizeProjectLabel } from "./project-label.js";
 import { LEGACY_SHARED_REVIEW_SCOPE_ID, LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
-import { resolveVisibleScopeIds, type ScopeVisibilityOptions } from "./scope-visibility.js";
+import type { ScopeVisibilityOptions } from "./scope-visibility.js";
+import { shownSessionSql, withWithheldSessions } from "./session-reads.js";
 import { deviceCoordinatorConfigured, spaceDisplayLabel } from "./space-display-label.js";
 
 const NO_PROJECT = "No Project";
@@ -70,18 +73,20 @@ function readSpaces(db: Database, visible: readonly string[]): SpaceRow[] {
 function readProjectCounts(
 	db: Database,
 	scopeIds: readonly string[],
-	{ sharedOnly }: { sharedOnly: boolean },
+	{ sharedOnly, readContext }: { sharedOnly: boolean; readContext: CheckedReadContext },
 ): ProjectCountRow[] {
+	// A session with an unreadable memory doesn't name a Project.
+	const shown = shownSessionSql(readContext, "s.id");
 	return db
-		.prepare<[string, number], ProjectCountRow>(
+		.prepare<unknown[], ProjectCountRow>(
 			`SELECT m.scope_id, COALESCE(m.project, s.project) AS project, COUNT(*) AS count
-			FROM memory_items m LEFT JOIN sessions s ON s.id = m.session_id
+			FROM memory_items m LEFT JOIN sessions s ON s.id = m.session_id AND ${shown.sql}
 			WHERE m.scope_id IN (SELECT value FROM json_each(?))
 			  AND m.active = 1 AND m.deleted_at IS NULL
 			  AND (? = 0 OR m.visibility = 'shared')
 			GROUP BY m.scope_id, COALESCE(m.project, s.project)`,
 		)
-		.all(JSON.stringify(scopeIds), sharedOnly ? 1 : 0);
+		.all(...shown.params, JSON.stringify(scopeIds), sharedOnly ? 1 : 0);
 }
 
 function readDevices(db: Database, scopeIds: readonly string[]): DeviceRow[] {
@@ -145,15 +150,27 @@ export function readSpacePlacementPanel(
 	const coordinatorConfigured = deviceCoordinatorConfigured();
 	return db
 		.transaction(() => {
-			const visible = resolveVisibleScopeIds(db, runtime.deviceId, runtime);
-			const spaces = readSpaces(db, visible);
+			const reader = {
+				db,
+				deviceId: runtime.deviceId,
+				actorId: "space-placement",
+				sameActorPeerIds: () => [],
+			};
+			const context = resolveOwnershipFilterContext(reader, runtime);
+			const readContext = withWithheldSessions(db, context);
+			const spaces = readSpaces(db, readContext.visibleScopeIds);
 			const scopeIds = spaces.map(({ scope_id }) => scope_id);
-			const projects = projectsFrom(readProjectCounts(db, scopeIds, { sharedOnly: true }));
+			const projects = projectsFrom(
+				readProjectCounts(db, scopeIds, { sharedOnly: true, readContext }),
+			);
 			const devices = devicesFrom(readDevices(db, scopeIds), runtime.deviceId);
 			// Without a coordinator, paired devices receive only the shared memories, so those are
 			// what the card counts. With one, every memory in the Space stays on this device.
 			const local = projectsFrom(
-				readProjectCounts(db, [LOCAL_DEFAULT_SCOPE_ID], { sharedOnly: !coordinatorConfigured }),
+				readProjectCounts(db, [LOCAL_DEFAULT_SCOPE_ID], {
+					sharedOnly: !coordinatorConfigured,
+					readContext,
+				}),
 			);
 			return {
 				spaces: spaces.map((row) => ({

@@ -61,6 +61,7 @@ export function runPiSessionSearch(
 			session_id: opts.sessionId,
 			limit: intOption(opts.limit),
 			snippet_chars: intOption(opts.snippetChars),
+			readContext: () => store.ownershipFilterContext(),
 		});
 	} finally {
 		store.close();

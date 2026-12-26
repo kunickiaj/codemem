@@ -14,6 +14,7 @@ import {
 	ingestRawEvents,
 	RawEventIngestValidationError,
 	schema,
+	shownCapturedSessions,
 	validateRawEvents,
 } from "@codemem/core";
 import { desc } from "drizzle-orm";
@@ -409,6 +410,31 @@ async function postCodexHookRequest(
 	}
 }
 
+/** The conversations captured last. */
+function readCapturedSessions(store: MemoryStore, limit: number) {
+	const d = drizzle(store.db, { schema });
+	const readRows = () =>
+		d
+			.select({
+				source: schema.rawEventSessions.source,
+				stream_id: schema.rawEventSessions.stream_id,
+				opencode_session_id: schema.rawEventSessions.opencode_session_id,
+				cwd: schema.rawEventSessions.cwd,
+				project: schema.rawEventSessions.project,
+				started_at: schema.rawEventSessions.started_at,
+				last_seen_ts_wall_ms: schema.rawEventSessions.last_seen_ts_wall_ms,
+				last_received_event_seq: schema.rawEventSessions.last_received_event_seq,
+				last_flushed_event_seq: schema.rawEventSessions.last_flushed_event_seq,
+				updated_at: schema.rawEventSessions.updated_at,
+			})
+			.from(schema.rawEventSessions)
+			.orderBy(desc(schema.rawEventSessions.updated_at))
+			.limit(limit)
+			.all();
+	const readContext = () => store.ownershipFilterContext();
+	return shownCapturedSessions(store.db, readContext, readRows);
+}
+
 export function rawEventsRoutes(
 	getStore: StoreFactory,
 	sweeper?: RawEventSweeper | null,
@@ -440,24 +466,7 @@ export function rawEventsRoutes(
 			});
 		}
 		const store = getStore();
-		const d = drizzle(store.db, { schema });
-		const rows = d
-			.select({
-				source: schema.rawEventSessions.source,
-				stream_id: schema.rawEventSessions.stream_id,
-				opencode_session_id: schema.rawEventSessions.opencode_session_id,
-				cwd: schema.rawEventSessions.cwd,
-				project: schema.rawEventSessions.project,
-				started_at: schema.rawEventSessions.started_at,
-				last_seen_ts_wall_ms: schema.rawEventSessions.last_seen_ts_wall_ms,
-				last_received_event_seq: schema.rawEventSessions.last_received_event_seq,
-				last_flushed_event_seq: schema.rawEventSessions.last_flushed_event_seq,
-				updated_at: schema.rawEventSessions.updated_at,
-			})
-			.from(schema.rawEventSessions)
-			.orderBy(desc(schema.rawEventSessions.updated_at))
-			.limit(limit)
-			.all();
+		const rows = readCapturedSessions(store, limit);
 		const items = rows.map((row) => {
 			const streamId = String(row.stream_id ?? row.opencode_session_id ?? "");
 			return {
