@@ -114,6 +114,7 @@ import { storedSyncVisibilityAllowed, syncVisibilityAllowed } from "./sync-visib
 import { TransferPausedError } from "./transfer-paused.js";
 import type { SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 import {
+	endArrivedMove,
 	noteRefusedSnapshot,
 	noteUnappliedSnapshotItem,
 	recordingUnapplied,
@@ -1049,6 +1050,7 @@ function addSnapshotItem(
 	recordForeignMemoryRevision(target.db, item.entity_id, "bootstrap");
 	target.result.applied++;
 	recordSnapshotReceipt(target.db, target.peerDeviceId, item, target.scopeId);
+	endArrivedMove(target.db, { peerDeviceId: target.peerDeviceId, scopeId }, item);
 	return inserted.embeddable ? 1 : 0;
 }
 

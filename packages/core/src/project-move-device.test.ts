@@ -732,6 +732,35 @@ it.each([false, true])(
 	},
 );
 
+it.each([
+	["newer than", 4],
+	["older than", 2],
+])("still fails a planned move %s a removed copy in a Space it doesn't name", async (_, rev) => {
+	await announce();
+	const id = memory({ id: "received-copy", origin: peer });
+	const { newSide } = peerReassignment(id);
+	const payload = JSON.parse(newSide.payload_json ?? "{}");
+	const throughOtherSpace = {
+		...newSide,
+		clock_rev: rev,
+		payload_json: JSON.stringify({ ...payload, revision: rev, old_scope_id: "space-in-between" }),
+	};
+	db()
+		.prepare(`UPDATE memory_items SET active = 0, deleted_at = ?, rev = 3, metadata_json = ?
+			WHERE id = ?`)
+		.run(now, JSON.stringify({ clock_device_id: peer }), id);
+	const row = db().prepare("SELECT * FROM memory_items WHERE import_key = 'received-copy'");
+	const before = row.all();
+
+	const result = applyReplicationOps(db(), [throughOtherSpace], self, undefined, {
+		activityPeerDeviceId: peer,
+		inboundScopeValidation: { peerDeviceId: peer },
+	});
+	expect(result.errors).toEqual([expect.stringContaining("reassign_existing_scope_mismatch")]);
+	expect(row.all()).toEqual(before);
+	expect(db().prepare("SELECT * FROM unapplied_changes").all()).toEqual([]);
+});
+
 it.each(["merge", "replace"] as const)(
 	"keeps live boundary content when a %s snapshot carries a newer old-side marker",
 	async (mode) => {

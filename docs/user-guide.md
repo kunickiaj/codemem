@@ -1634,9 +1634,11 @@ After a coordinator removes this device from sharing, sync no longer contacts th
   It also counts the stored memories that this device doesn't show, by Space, with the reason.
   It also says which changes from paired devices weren't applied on this device.
 - `codemem sync unapplied` lists those changes. A change isn't applied when this device can't tell
-  which stored copy it's for, for example because it has two copies of the same memory. These
-  changes will not arrive by themselves, and this version cannot fix that yet. To see the copies,
-  run `codemem sync duplicates --all-spaces`.
+  which stored copy it's for, for example because it has two copies of the same memory, or
+  because it has only a removed copy, or a newer version from another device, in a Space that a
+  move doesn't name. These changes will not arrive by themselves, and this version cannot fix that
+  yet. A skipped move leaves the list when the memory arrives in that Space with a later change. To
+  see the copies, run `codemem sync duplicates --all-spaces`.
   - `codemem status`, `sync doctor`, `sync peers` and the Viewer's device list say how many there
     are for each device and Space, and since when. Such a device is shown as incomplete.
   - `codemem sync unapplied --dismiss <id>` marks a change as seen. `--dismiss-unlisted <device>`

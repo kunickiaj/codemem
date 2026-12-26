@@ -148,7 +148,12 @@ import type {
 	SyncDirtyLocalState,
 	SyncMemorySnapshotItem,
 } from "./types.js";
-import { noteUnappliedOp, recordingUnapplied, type UnappliedReason } from "./unapplied-changes.js";
+import {
+	endArrivedMove,
+	noteUnappliedOp,
+	recordingUnapplied,
+	type UnappliedReason,
+} from "./unapplied-changes.js";
 
 export { syncVisibilityAllowed } from "./sync-visibility.js";
 
@@ -6551,6 +6556,63 @@ function nextReplicatedActivity(
 	};
 }
 
+function moveNamesCopySpace(
+	{ old_scope_id, new_scope_id }: ReassignScopePayload,
+	held: { scope_id: string | null },
+): boolean {
+	const scopeId = cleanText(held.scope_id) ?? DEFAULT_SYNC_SCOPE_ID;
+	return scopeId === old_scope_id || scopeId === new_scope_id;
+}
+
+/**
+ * Whether a move is left out and listed, because the stored copy is in a Space it doesn't name and
+ * doesn't show where the memory is now. Nothing is stored in the new Space either way.
+ *
+ * - The move is newer and the copy is a removed one. An earlier move leaves that here when the
+ *   memory then moves on from a Space this device isn't in. A copy that was deleted or forgotten
+ *   can look the same and must stay gone. An error would hold the read position, and with it
+ *   everything the peer sends later.
+ * - The move is older than a version that another device wrote. When the move's own writer wrote
+ *   that version, they moved the memory back, and the move is only out of date.
+ */
+function listsUnplacedMove(
+	op: ReplicationOp,
+	held: CopyActivity & Parameters<typeof acceptsReplicatedUpsert>[1],
+	reassignment: ReassignScopePayload | null,
+	move: MoveArrivalPlan | null,
+): boolean {
+	if (move || !reassignment || moveNamesCopySpace(reassignment, held)) return false;
+	const newer = acceptsReplicatedUpsert(op, held, null, null);
+	if (newer) return !isLiveCopy(held);
+	return clockDeviceIdFromMetadataJson(held.metadata_json) !== op.clock_device_id;
+}
+
+/** Settles an upsert that doesn't change the stored copy, and says how to count it. */
+function refuseReplicatedUpsert(
+	db: Database,
+	op: ReplicationOp,
+	held: Parameters<typeof listsUnplacedMove>[1],
+	{
+		reassignment,
+		move,
+		options,
+	}: {
+		reassignment: ReassignScopePayload | null;
+		move: MoveArrivalPlan | null;
+		options: ApplyReplicationOpsOptions;
+	},
+): "skipped" | "conflicts" | null {
+	if (listsUnplacedMove(op, held, reassignment, move)) {
+		// Not recorded as applied, like every change on that list.
+		noteUnapplied(db, op, options, "unclear_move");
+		return "skipped";
+	}
+	if (acceptsReplicatedUpsert(op, held, reassignment, move)) return null;
+	// Still record the op so we don't re-process it
+	insertReplicationOpRow(drizzle(db, { schema }), op);
+	return "conflicts";
+}
+
 function acceptsReplicatedUpsert(
 	op: ReplicationOp,
 	held: {
@@ -6562,23 +6624,20 @@ function acceptsReplicatedUpsert(
 	reassignment: ReassignScopePayload | null,
 	move: MoveArrivalPlan | null,
 ): boolean {
-	const currentScope = cleanText(held.scope_id) ?? DEFAULT_SYNC_SCOPE_ID;
-	if (
-		reassignment &&
-		![reassignment.old_scope_id, reassignment.new_scope_id].includes(currentScope)
-	)
-		throw new Error("reassign_existing_scope_mismatch");
-	if (moveAppliesIncoming(move)) return true;
 	const stored = clockTuple(
 		held.rev ?? 0,
 		held.updated_at ?? "",
 		clockDeviceIdFromMetadataJson(held.metadata_json),
 	);
 	const incoming = clockTuple(op.clock_rev, op.clock_updated_at, op.clock_device_id);
-	if (isNewerClock(incoming, stored)) return true;
+	const newer = isNewerClock(incoming, stored);
+	// A stale move is only a conflict, wherever the copy is now.
+	if (reassignment && !moveNamesCopySpace(reassignment, held) && (move || newer))
+		throw new Error("reassign_existing_scope_mismatch");
+	if (moveAppliesIncoming(move) || newer) return true;
 	return (
 		reassignment?.side === "new" &&
-		currentScope === reassignment.old_scope_id &&
+		(cleanText(held.scope_id) ?? DEFAULT_SYNC_SCOPE_ID) === reassignment.old_scope_id &&
 		incoming.every((field, index) => field === stored[index])
 	);
 }
@@ -6742,6 +6801,17 @@ function writeTombstone(
 		},
 		{ replaceClock },
 	);
+}
+
+function recordAppliedOp(
+	db: Database,
+	op: ReplicationOp,
+	options: ApplyReplicationOpsOptions,
+	move: MoveArrivalPlan | null,
+): void {
+	insertReplicationOpRow(drizzle(db, { schema }), op);
+	const scopeId = inboundWriteScope(move, op);
+	endArrivedMove(db, { peerDeviceId: inboundSender(options), scopeId }, op);
 }
 
 function rollbackReplicationOp(
@@ -7339,10 +7409,9 @@ function applyReplicationOpsInternal(
 						.get();
 
 					if (memRow) {
-						if (!acceptsReplicatedUpsert(op, memRow, reassignment, move)) {
-							result.conflicts++;
-							// Still record the op so we don't re-process it
-							insertReplicationOpRow(d, op);
+						const refused = refuseReplicatedUpsert(db, op, memRow, { reassignment, move, options });
+						if (refused) {
+							result[refused]++;
 							continue;
 						}
 
@@ -7554,8 +7623,7 @@ function applyReplicationOpsInternal(
 					continue;
 				}
 
-				// Record the applied op
-				insertReplicationOpRow(d, op);
+				recordAppliedOp(db, op, options, move);
 				result.applied++;
 			} catch (err) {
 				rollbackReplicationOp(db, result, opVectorWork);

@@ -78,13 +78,13 @@ const frames = new WeakMap<Database, Frame>();
 export function recordingUnapplied<T>(db: Database, work: () => T): T {
 	const outer = frames.get(db);
 	const frame = outer ?? emptyFrame();
-	const start = frame.pending.length;
+	const pending = [...frame.pending];
 	const overflowed = new Map(frame.overflowed.pending);
 	frames.set(db, frame);
 	try {
 		return work();
 	} catch (error) {
-		frame.pending.length = start;
+		frame.pending = pending;
 		frame.overflowed.pending = overflowed;
 		throw error;
 	} finally {
@@ -126,6 +126,67 @@ export function noteUnappliedSnapshotItem(
 		change: token("change", JSON.stringify(changeParts(item))),
 		reason: "unclear_move",
 	}));
+}
+
+/** The kinds of change that a live copy in the same Space settles. A move out or a deletion isn't. */
+const ARRIVES: readonly UnappliedKind[] = ["move_new", "content"];
+
+/**
+ * Ends the entry of a move that was skipped as unclear, once a change from the same peer has
+ * made the memory live in that Space, at that version or a later revision. `scopeId` is the Space the
+ * change was written to. Call it last in the transaction that applied the change, so the entry
+ * is back when that transaction fails. An entry from a request that named no Space stays, and so
+ * does one marked as seen.
+ */
+export function endArrivedMove(
+	db: Database,
+	{ peerDeviceId, scopeId }: { peerDeviceId: string | null; scopeId: string | null },
+	item: UnappliedItem,
+): void {
+	if (!peerDeviceId || !scopeId || item.op_type === "delete") return;
+	try {
+		if (!arrivedLive(db, scopeId, item)) return;
+		const key = token("key", item.entity_id);
+		const settled = (noted: Listed) =>
+			noted.stream === scopeId && ARRIVES.includes(noted.kind) && sameOrOlder(noted, item);
+		const listed = db
+			.prepare(`SELECT id, stream, kind, version, changed_at AS changedAt, writer_token AS writer
+				FROM unapplied_changes WHERE peer_device_id = ? AND key_token = ?
+				AND reason = 'unclear_move' AND dismissed_at IS NULL`)
+			.all(peerDeviceId, key) as Array<Listed & { id: number }>;
+		const end = db.prepare("DELETE FROM unapplied_changes WHERE id = ?");
+		for (const entry of listed) if (settled(entry)) end.run(entry.id);
+		const frame = frames.get(db);
+		if (!frame) return;
+		frame.pending = frame.pending.filter(
+			(noted) =>
+				noted.peer !== peerDeviceId ||
+				noted.key !== key ||
+				noted.reason !== "unclear_move" ||
+				!settled(noted),
+		);
+	} catch (error) {
+		warn(error);
+	}
+}
+
+type Listed = Pick<Observation, "stream" | "kind" | "version" | "changedAt" | "writer">;
+
+function arrivedLive(db: Database, scopeId: string, item: UnappliedItem): boolean {
+	const live = db.prepare(`SELECT 1 FROM memory_items WHERE import_key = ? AND scope_id = ?
+		AND rev = ? AND updated_at = ? AND active = 1 AND deleted_at IS NULL`);
+	return live.get(item.entity_id, scopeId, item.clock_rev, item.clock_updated_at) !== undefined;
+}
+
+/** Whether the noted change is this very version, or has an older revision. */
+function sameOrOlder({ version, changedAt, writer }: Listed, item: UnappliedItem): boolean {
+	if (version === null) return false;
+	if (version !== item.clock_rev) return version < item.clock_rev;
+	return (
+		changedAt !== null &&
+		changedAt === fixedTime(item.clock_updated_at) &&
+		writer === token("writer", item.clock_device_id)
+	);
 }
 
 /** Notes a snapshot that was refused as a whole. Each page of one snapshot is the same unit. */
