@@ -1028,6 +1028,7 @@ function connectPairedLosses(opts: SyncConnectOptions): string[] {
 		const preview = coordinatorJoinPairedPreview(store.db, {
 			localDeviceId: store.deviceId,
 			config: readCliConfig(opts.config),
+			readContext: () => store.ownershipFilterContext(),
 		});
 		return pairedDeliveryLossLines(preview);
 	} finally {

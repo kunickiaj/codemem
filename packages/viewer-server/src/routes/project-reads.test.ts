@@ -14,7 +14,11 @@ import {
 	openDeniableStore,
 } from "../../../core/src/space-denial-test-fixtures.js";
 import { PROJECT_RECORDS_PATH, projectRecordRoutes } from "./project-records.js";
-import { listRecipientPolicyReconciliationStatus, syncRoutes } from "./sync.js";
+import {
+	listRecipientPolicyReconciliationStatus,
+	previewRecipientInvitation,
+	syncRoutes,
+} from "./sync.js";
 import { __teamSetupTestHooks } from "./team-setup.js";
 
 const HIDDEN = /hidden/i;
@@ -209,4 +213,48 @@ it("names a shown session by its folder where only withheld ones tell the remote
 		post("/api/sync/projects/forget", { workspace_identity });
 	expect(await forget(folder)).toMatchObject({ status: 409 });
 	expect(await forget(remote)).toMatchObject({ status: 404 });
+});
+
+it("shares no Project that isn't shown", async () => {
+	const { store, deny } = fixture;
+	store.db.exec(`INSERT INTO actors(actor_id, display_name, is_local, status, created_at, updated_at)
+		VALUES ('someone', 'Someone', 0, 'active', 'now', 'now')`);
+	store.db.exec(`INSERT INTO identity_devices(device_id, identity_id, display_name, status, provenance,
+			revision, migration_state, idempotency_key, created_at, updated_at)
+		VALUES ('laptop', 'someone', 'Laptop', 'active', 'user', 'r1', 'user_managed', 'k1', 'now', 'now')`);
+	const change = {
+		canonicalProjectIdentity: await firstProjectId(),
+		recipient: { recipientKind: "identity", identityId: "someone" },
+		action: "add",
+	};
+	const path = "/api/sync/recipient-policy/v1/edges";
+	const preview = () => post(`${path}/preview`, { version: 1, changes: [change] });
+	const reviewed = await preview();
+	expect(JSON.stringify(reviewed.body)).toMatch(/hidden-project/);
+	deny();
+	expect(await preview()).toEqual({ status: 404, body: { error: "project_not_found" } });
+	const { reviewedPolicyDigest } = reviewed.body as { reviewedPolicyDigest: string };
+	const commit = await post(`${path}/commit`, {
+		version: 1,
+		changes: [change],
+		reviewedPolicyDigest,
+	});
+	expect(commit.status).toBe(404);
+});
+
+it("names no Project that isn't shown in an invitation", () => {
+	const { store, deny } = fixture;
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", "https://coordinator.example.test");
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_GROUP", "fixture-group");
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET", "admin-secret-for-tests");
+	store.db
+		.prepare(`INSERT INTO actors(actor_id, display_name, is_local, status, created_at, updated_at)
+			VALUES (?, 'Someone', 1, 'active', 'now', 'now')`)
+		.run(store.actorId);
+	const preview = () =>
+		previewRecipientInvitation(store, { kind: "add_device", target_identity_id: store.actorId });
+	expect(JSON.stringify(preview())).toMatch(/hidden-project/);
+	deny();
+	expect(preview()).toMatchObject({ httpStatus: 200 });
+	expect(JSON.stringify(preview())).not.toMatch(HIDDEN);
 });

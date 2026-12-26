@@ -116,11 +116,11 @@ function openStore(options: Options): MemoryStore {
 
 async function withStore<T>(
 	options: Options,
-	read: (db: MemoryStore["db"]) => Promise<T>,
+	read: (store: MemoryStore) => Promise<T>,
 ): Promise<T> {
 	const store = openStore(options);
 	try {
-		return await read(store.db);
+		return await read(store);
 	} finally {
 		store.close();
 	}
@@ -190,7 +190,9 @@ function report(options: Options, preview: ProjectRecordPreview, result: ChangeR
 async function changeRecord(proposal: ProjectRecordProposal, options: Options): Promise<void> {
 	try {
 		const target = adminTarget(options);
-		const preview = await withStore(options, (db) => previewProjectRecord(db, target, proposal));
+		const preview = await withStore(options, (store) =>
+			previewProjectRecord(store.db, target, proposal, () => store.ownershipFilterContext()),
+		);
 		if (!options.json) console.log(projectRecordPreviewLines(preview).join("\n"));
 		if (preview.unchanged) return report(options, preview, "unchanged");
 		const held = await confirmChange(options, preview);
@@ -205,7 +207,7 @@ async function changeRecord(proposal: ProjectRecordProposal, options: Options): 
 		const result =
 			proposal.scopeId === null
 				? await deleteConfirmedProjectRecord(target, confirmed)
-				: await withStore(options, (db) => applyConfirmedProjectRecord(db, target, confirmed));
+				: await withStore(options, ({ db }) => applyConfirmedProjectRecord(db, target, confirmed));
 		report(options, preview, result);
 	} catch (error) {
 		errorFailure(options, error, proposal.scopeId);

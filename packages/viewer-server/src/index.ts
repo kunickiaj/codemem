@@ -335,7 +335,11 @@ function registerConfigRoutes(
 			onCoordinatorConfigChanged: hooks.onCoordinatorConfigChanged,
 			pairedDeliveryPreview: (config) => {
 				const store = hooks.storeFactory();
-				return coordinatorJoinPairedPreview(store.db, { localDeviceId: store.deviceId, config });
+				return coordinatorJoinPairedPreview(store.db, {
+					localDeviceId: store.deviceId,
+					config,
+					readContext: () => store.ownershipFilterContext(),
+				});
 			},
 		}),
 	);

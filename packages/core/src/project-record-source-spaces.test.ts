@@ -10,6 +10,7 @@ import { createCoordinatorApp } from "./coordinator-api.js";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { PROJECT_SPACE_RECORDS_FEATURE } from "./coordinator-project-space-store.js";
 import { toJson } from "./db.js";
+import { localReadContext } from "./local-read-context.js";
 import { applyConfirmedProjectRecord, previewProjectRecord } from "./project-record-admin.js";
 import { refreshProjectSpaceCache } from "./project-space-cache.js";
 import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
@@ -149,7 +150,9 @@ describe("a first record for a Project whose memories sit in another Space", () 
 		const member = await deviceWithMemory("dev-member", "dev-author");
 
 		const proposal = { projectName: "garden", scopeId: SPACE_B, approvedRemotes: [] };
-		const preview = await previewProjectRecord(adminDb, admin, proposal);
+		const preview = await previewProjectRecord(adminDb, admin, proposal, () =>
+			localReadContext(adminDb),
+		);
 		expect(preview.source_scope_ids).toEqual([SPACE_A]);
 		expect(
 			await applyConfirmedProjectRecord(adminDb, admin, {

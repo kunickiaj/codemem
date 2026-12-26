@@ -14,6 +14,8 @@ import {
 import type { ReviewedSpaceMember } from "./coordinator-project-space-audience.js";
 import type { CoordinatorScopeMembership } from "./coordinator-store-contract.js";
 import type { Database } from "./db.js";
+import type { CheckedReadContext } from "./filters.js";
+import { inOneSnapshot } from "./memory-reads.js";
 import {
 	type ProjectRecordEvidence,
 	type ProjectRecordPreview,
@@ -139,21 +141,26 @@ async function reviewProjectRecord(
 	db: Database,
 	target: ProjectRecordAdminTarget,
 	proposal: ProjectRecordProposal,
+	readContext?: () => CheckedReadContext,
 ): Promise<ProjectRecordReview> {
 	const evidence = await readProjectRecordEvidence(db, target, proposal);
-	const preview = previewProjectRecordChange(db, proposal, evidence);
+	const preview = inOneSnapshot(db, () =>
+		previewProjectRecordChange(db, proposal, evidence, readContext?.()),
+	);
 	const members = affectedMembers(preview, evidence);
 	const { lastChange } = evidence;
 	const review_digest = projectRecordReviewDigest(target, preview, { members, lastChange });
 	return { preview: { ...preview, review_digest }, members, lastChange };
 }
 
+/** `readContext` says what this device may read. It is asked once the coordinator has answered. */
 export async function previewProjectRecord(
 	db: Database,
 	target: ProjectRecordAdminTarget,
 	proposal: ProjectRecordProposal,
+	readContext: () => CheckedReadContext,
 ): Promise<ReviewableProjectRecordPreview> {
-	return (await reviewProjectRecord(db, target, proposal)).preview;
+	return (await reviewProjectRecord(db, target, proposal, readContext)).preview;
 }
 
 /** A change an admin confirmed, with the preview it was confirmed from. */

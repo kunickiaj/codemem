@@ -361,6 +361,23 @@ describe("listing Project records without the coordinator's admin answer", () =>
 });
 
 describe("incomplete preview evidence", () => {
+	it("doesn't count or name the author of memories in a Space this device can't read", async () => {
+		const session = store.db
+			.prepare(`INSERT INTO sessions(started_at, project, metadata_json)
+				VALUES ('now', 'garden', '{"project_name_source":"chosen"}')`)
+			.run().lastInsertRowid;
+		store.db
+			.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
+					active, scope_id, origin_device_id)
+				VALUES (?, 'discovery', 't', 'b', 'now', 'now', 1, 'space-a', 'admin')`)
+			.run(session);
+		const authors = async () =>
+			(await json(await request("/preview", garden("space-b")))).preview?.authors;
+		expect(await authors()).toEqual([]);
+		addReadableTestSpace(store.db, "space-a");
+		expect(await authors()).toMatchObject([{ device_id: "admin", memories: 1 }]);
+	});
+
 	it("lists devices the coordinator does not list as not counted", async () => {
 		await enroll("ghost", [RECORDS_FEATURE], ["space-b"]);
 		// The member is in the Space the Project leaves, so no other list names it.

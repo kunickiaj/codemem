@@ -3,13 +3,13 @@ import {
 	reactivateEndedBindingInTransaction,
 	wakeRecipientPoliciesForIdentities,
 } from "./device-identity-binding.js";
+import type { CheckedReadContext } from "./filters.js";
 import {
 	assignIdentityDeviceInTransaction,
 	IdentityDeviceAssignmentError,
 } from "./identity-device-assignment.js";
 import { managedProjectScopeId } from "./managed-project-scope.js";
 import { derivePolicyTeamDeviceEligibility } from "./policy-team-device-eligibility.js";
-import { repositoryIdentitySql } from "./project.js";
 import { normalizeIdentityDisplayName } from "./project-invite-identity.js";
 import {
 	isStrictRecipientPolicyId,
@@ -23,10 +23,12 @@ import {
 import {
 	canonicalRepositoryProjectIdentity,
 	repositoryIdentitiesByWorkspace,
-	repositoryIdentityForWorkspace,
 } from "./repository-mapping-aliases.js";
-import { canonicalWorkspaceIdentity } from "./scope-resolution.js";
-import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
+import {
+	readShownProjectFacts,
+	type ShownProjectFact,
+	type ShownProjectFacts,
+} from "./shown-project-facts.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { buildBaseUrl } from "./sync-http-client.js";
 import { isTeamMemberRemoved } from "./team-member-removal-policy.js";
@@ -168,12 +170,6 @@ type NormalizedRequest =
 	  })
 	| (NormalizedRequestBase & { journey: "add_device" });
 
-interface ProjectFact {
-	canonicalProjectIdentity: string;
-	displayName: string;
-	existingMemoryCount: number;
-}
-
 interface IntentRow {
 	table: "policy_team_memberships" | "identity_devices" | "project_recipients";
 	key: Record<string, string>;
@@ -277,113 +273,23 @@ function normalizeRequest(request: RecipientPolicyOnboardingPreviewRequestV1): N
 	throw new RecipientPolicyOnboardingRequestError("invalid", "journey_invalid");
 }
 
-interface ProjectFactRow {
-	cwd: string | null;
-	project: string | null;
-	git_remote: string | null;
-	git_branch: string | null;
-	repository_identity: string | null;
-	workspace_id: string | null;
-	memory_count: number;
-}
-
-function repositoryIdentityForProjectFact(
-	repositoryIdentities: ReadonlyMap<string, string>,
-	row: ProjectFactRow,
-): string | null {
-	return repositoryIdentityForWorkspace(repositoryIdentities, {
-		cwd: row.cwd,
-		gitRemote: row.git_remote,
-		repositoryIdentity: row.repository_identity,
-	});
-}
-
-function addPersistedProjectFact(
-	projects: Map<string, ProjectFact>,
-	repositoryIdentities: ReadonlyMap<string, string>,
-	projectId: unknown,
-	displayName: unknown,
-): void {
-	if (typeof projectId !== "string" || !projectId || projectId.startsWith("unmapped:")) return;
-	const canonicalProjectIdentity = canonicalRepositoryProjectIdentity(
-		repositoryIdentities,
-		projectId,
-	);
-	if (projects.has(canonicalProjectIdentity)) return;
-	projects.set(canonicalProjectIdentity, {
-		canonicalProjectIdentity,
-		displayName:
-			typeof displayName === "string" && displayName.trim()
-				? displayName.trim()
-				: canonicalProjectIdentity,
-		existingMemoryCount: 0,
-	});
-}
-
-function projectFacts(db: Database): Map<string, ProjectFact> {
-	const repositoryIdentities = repositoryIdentitiesByWorkspace(db);
-	const rows = db
-		.prepare(
-			`SELECT s.id, s.cwd, s.project, s.git_remote, s.git_branch,
-			 ${repositoryIdentitySql("s.metadata_json")} AS repository_identity,
-			 (SELECT mi.workspace_id FROM memory_items mi
-			  WHERE mi.session_id = s.id AND mi.workspace_id IS NOT NULL AND TRIM(mi.workspace_id) <> ''
-			  ORDER BY mi.id DESC LIMIT 1) AS workspace_id,
-			 COUNT(mi_count.id) AS memory_count
-			 FROM sessions s
-			 LEFT JOIN memory_items mi_count ON mi_count.session_id = s.id
-			  AND mi_count.active = 1 AND mi_count.deleted_at IS NULL
-			 WHERE (COALESCE(TRIM(s.git_remote), TRIM(s.cwd), TRIM(s.project), '') <> '' OR mi_count.id IS NOT NULL)
-			  AND (s.cwd IS NULL OR substr(s.cwd, 1, length(?)) <> ?)
-			 GROUP BY s.id ORDER BY s.id`,
-		)
-		.all(SYNC_BOOTSTRAP_CWD_PREFIX, SYNC_BOOTSTRAP_CWD_PREFIX) as ProjectFactRow[];
-	const projects = new Map<string, ProjectFact>();
-	for (const row of rows) {
-		const identity = canonicalWorkspaceIdentity({
-			cwd: row.cwd,
-			project: row.project,
-			gitRemote: row.git_remote,
-			gitBranch: row.git_branch,
-			repositoryIdentity: repositoryIdentityForProjectFact(repositoryIdentities, row),
-			workspaceId: row.workspace_id,
-		});
-		if (identity.value.startsWith("unmapped:")) continue;
-		const existing = projects.get(identity.value);
-		projects.set(identity.value, {
-			canonicalProjectIdentity: identity.value,
-			displayName: existing?.displayName ?? identity.displayProject ?? identity.value,
-			existingMemoryCount: (existing?.existingMemoryCount ?? 0) + Number(row.memory_count ?? 0),
-		});
-	}
-	const add = (projectId: unknown, displayName: unknown): void =>
-		addPersistedProjectFact(projects, repositoryIdentities, projectId, displayName);
-	for (const row of db
-		.prepare(
-			`SELECT canonical_project_identity, display_name
-			 FROM share_operation_projects ORDER BY operation_id, ordinal`,
-		)
-		.all() as Array<Record<string, unknown>>) {
-		add(row.canonical_project_identity, row.display_name);
-	}
-	for (const row of db
-		.prepare(
-			`SELECT canonical_project_identity FROM project_recipients
-			 ORDER BY canonical_project_identity`,
-		)
-		.all() as Array<Record<string, unknown>>) {
-		add(row.canonical_project_identity, row.canonical_project_identity);
-	}
-	for (const row of db
-		.prepare(
-			`SELECT canonical_project_identity, display_name
-			 FROM recipient_managed_project_projections
-			 ORDER BY source_operation_id, canonical_project_identity`,
-		)
-		.all() as Array<Record<string, unknown>>) {
-		add(row.canonical_project_identity, row.display_name);
-	}
-	return projects;
+/** Names and counts of the Projects in the lists, and of those that only saved rows name. */
+function projectFacts(
+	db: Database,
+	readContext: CheckedReadContext | undefined,
+): ShownProjectFacts {
+	const facts = readShownProjectFacts(db, readContext);
+	for (const query of [
+		`SELECT canonical_project_identity, display_name
+		 FROM share_operation_projects ORDER BY operation_id, ordinal`,
+		`SELECT canonical_project_identity, canonical_project_identity FROM project_recipients
+		 ORDER BY canonical_project_identity`,
+		`SELECT canonical_project_identity, display_name FROM recipient_managed_project_projections
+		 ORDER BY source_operation_id, canonical_project_identity`,
+	])
+		for (const [saved, displayName] of db.prepare(query).raw().all() as unknown[][])
+			facts.addSaved(saved, displayName);
+	return facts;
 }
 
 function canonicalDirectProjectIdentities(db: Database, request: NormalizedRequest): string[] {
@@ -409,14 +315,7 @@ function canonicalizeDirectProjectRequest(
 	};
 }
 
-function previewProjectFacts(db: Database, request: NormalizedRequest) {
-	return {
-		facts: projectFacts(db),
-		canonicalProjectIdentities: canonicalDirectProjectIdentities(db, request),
-	};
-}
-
-function managedProjectFact(db: Database, projectId: string): ProjectFact | null {
+function managedProjectFact(db: Database, projectId: string): ShownProjectFact | null {
 	for (const row of db
 		.prepare(
 			`SELECT scope.scope_id, scope.label, scope.group_id
@@ -466,24 +365,39 @@ function sourceKey(source: RecipientPolicyOnboardingProjectSourceV1): string {
 	return source.kind === "direct" ? "direct" : `team\u0000${source.teamId}`;
 }
 
+interface ProjectSources {
+	/** The identity in the saved row, for what is shown. */
+	saved: string;
+	sources: RecipientPolicyOnboardingProjectSourceV1[];
+}
+
+/** By the identity that policies use. */
+type SourcesByProject = Map<string, ProjectSources>;
+
+interface SavedProject {
+	projectId: string;
+	saved: string;
+}
+
 function addSource(
-	sources: Map<string, RecipientPolicyOnboardingProjectSourceV1[]>,
-	projectId: string,
+	sources: SourcesByProject,
+	{ projectId, saved }: SavedProject,
 	source: RecipientPolicyOnboardingProjectSourceV1,
 ): void {
-	const current = sources.get(projectId) ?? [];
-	if (!current.some((candidate) => sourceKey(candidate) === sourceKey(source)))
-		current.push(source);
+	const current = sources.get(projectId) ?? { saved, sources: [] };
+	if (!current.sources.some((candidate) => sourceKey(candidate) === sourceKey(source)))
+		current.sources.push(source);
 	sources.set(projectId, current);
 }
 
 function addCanonicalSource(
-	sources: Map<string, RecipientPolicyOnboardingProjectSourceV1[]>,
+	sources: SourcesByProject,
 	repositoryIdentities: ReadonlyMap<string, string>,
-	projectId: string,
+	saved: string,
 	source: RecipientPolicyOnboardingProjectSourceV1,
 ): void {
-	addSource(sources, canonicalRepositoryProjectIdentity(repositoryIdentities, projectId), source);
+	const projectId = canonicalRepositoryProjectIdentity(repositoryIdentities, saved);
+	addSource(sources, { projectId, saved }, source);
 }
 
 function teamFact(db: Database, teamId: string): { teamId: string; displayName: string } {
@@ -505,7 +419,7 @@ interface CanonicalRecipientProjectRow {
 function activeCanonicalProjectsFromRows(
 	repositoryIdentities: ReadonlyMap<string, string>,
 	rows: CanonicalRecipientProjectRow[],
-): string[] {
+): SavedProject[] {
 	const winners = new Map<string, (typeof rows)[number]>();
 	for (const row of rows) {
 		const projectId = canonicalRepositoryProjectIdentity(
@@ -525,8 +439,8 @@ function activeCanonicalProjectsFromRows(
 	}
 	return [...winners]
 		.filter(([, row]) => row.status === "active")
-		.map(([projectId]) => projectId)
-		.toSorted(compareText);
+		.map(([projectId, row]) => ({ projectId, saved: row.canonical_project_identity }))
+		.toSorted((left, right) => compareText(left.projectId, right.projectId));
 }
 
 function activeCanonicalRecipientProjects(
@@ -534,7 +448,7 @@ function activeCanonicalRecipientProjects(
 	repositoryIdentities: ReadonlyMap<string, string>,
 	recipientKind: "identity" | "team",
 	recipientId: string,
-): string[] {
+): SavedProject[] {
 	const rows = db
 		.prepare(
 			`SELECT canonical_project_identity, status, updated_at FROM project_recipients
@@ -547,16 +461,16 @@ function activeCanonicalRecipientProjects(
 function teamSources(
 	db: Database,
 	team: { teamId: string; displayName: string },
-): Map<string, RecipientPolicyOnboardingProjectSourceV1[]> {
-	const result = new Map<string, RecipientPolicyOnboardingProjectSourceV1[]>();
+): SourcesByProject {
+	const result = new Map() as SourcesByProject;
 	const repositoryIdentities = repositoryIdentitiesByWorkspace(db);
-	for (const projectId of activeCanonicalRecipientProjects(
+	for (const project of activeCanonicalRecipientProjects(
 		db,
 		repositoryIdentities,
 		"team",
 		team.teamId,
 	)) {
-		addSource(result, projectId, {
+		addSource(result, project, {
 			kind: "team",
 			teamId: team.teamId,
 			displayName: team.displayName,
@@ -574,15 +488,15 @@ function directIdentitySources(
 	db: Database,
 	identityId: string,
 	repositoryIdentities: ReadonlyMap<string, string>,
-): Map<string, RecipientPolicyOnboardingProjectSourceV1[]> {
-	const result = new Map<string, RecipientPolicyOnboardingProjectSourceV1[]>();
-	for (const projectId of activeCanonicalRecipientProjects(
+): SourcesByProject {
+	const result = new Map() as SourcesByProject;
+	for (const project of activeCanonicalRecipientProjects(
 		db,
 		repositoryIdentities,
 		"identity",
 		identityId,
 	)) {
-		addSource(result, projectId, {
+		addSource(result, project, {
 			kind: "direct",
 		});
 	}
@@ -596,7 +510,7 @@ interface InheritedTeamProjectRow extends CanonicalRecipientProjectRow {
 }
 
 function addInheritedTeamSources(
-	result: Map<string, RecipientPolicyOnboardingProjectSourceV1[]>,
+	result: SourcesByProject,
 	repositoryIdentities: ReadonlyMap<string, string>,
 	teamProjectRows: InheritedTeamProjectRow[],
 	inheritableTeamIds: ReadonlySet<string>,
@@ -609,11 +523,11 @@ function addInheritedTeamSources(
 	}
 	for (const row of new Map(teamProjectRows.map((team) => [team.team_id, team])).values()) {
 		if (!inheritableTeamIds.has(row.team_id)) continue;
-		for (const projectId of activeCanonicalProjectsFromRows(
+		for (const project of activeCanonicalProjectsFromRows(
 			repositoryIdentities,
 			projectRowsByTeam.get(row.team_id) ?? [],
 		)) {
-			addSource(result, projectId, {
+			addSource(result, project, {
 				kind: "team",
 				teamId: row.team_id,
 				displayName: row.display_name,
@@ -672,7 +586,7 @@ function inheritedSources(
 	identityId: string,
 	deviceId: string,
 	options: { addDeviceTeamEligibility?: "binding_device" | "prospective_device" } = {},
-): Map<string, RecipientPolicyOnboardingProjectSourceV1[]> {
+): SourcesByProject {
 	const repositoryIdentities = repositoryIdentitiesByWorkspace(db);
 	const result = directIdentitySources(db, identityId, repositoryIdentities);
 	for (const row of db
@@ -913,52 +827,76 @@ function inheritedSources(
 	return result;
 }
 
+/** A Project that the invitation shares, once for each entry that the lists have of it. */
+function sharedProjects(
+	db: Database,
+	facts: ShownProjectFacts,
+	projectId: string,
+	saved: string,
+): ShownProjectFact[] {
+	return facts.names.shownAs(saved).map((identity) => {
+		const known = facts.byIdentity.get(identity);
+		if (known) return known;
+		const managed = facts.isWithheld(saved) ? null : managedProjectFact(db, projectId);
+		return {
+			canonicalProjectIdentity: identity,
+			displayName: managed?.displayName ?? identity,
+			existingMemoryCount: 0,
+		};
+	});
+}
+
+interface PreviewOptions {
+	addDeviceTeamEligibility?: "binding_device" | "prospective_device";
+	/**
+	 * What the caller may read. Sessions with an unreadable memory then name and count no Project.
+	 * The reviewed digest covers names and counts, so a commit without it can answer "stale".
+	 */
+	readContext?: CheckedReadContext;
+}
+
 function buildPreview(
 	db: Database,
 	request: NormalizedRequest,
-	options: { addDeviceTeamEligibility?: "binding_device" | "prospective_device" } = {},
+	options: PreviewOptions = {},
 ): RecipientPolicyOnboardingPreviewV1 {
 	assertActiveIdentity(db, request.binding.identityId);
-	const { facts, canonicalProjectIdentities } = previewProjectFacts(db, request);
+	const facts = projectFacts(db, options.readContext);
 	let team: RecipientPolicyOnboardingPreviewV1["team"] = null;
-	let sources = new Map<string, RecipientPolicyOnboardingProjectSourceV1[]>();
+	let sources = new Map() as SourcesByProject;
 	if (request.journey === "team") {
 		const selectedTeam = teamFact(db, request.teamId);
 		team = { ...selectedTeam, futureProjectsInherit: true };
 		sources = teamSources(db, selectedTeam);
 	}
 	if (request.journey === "direct_project") {
-		for (const projectId of canonicalProjectIdentities) {
-			if (!facts.has(projectId)) {
+		for (const asked of request.canonicalProjectIdentities) {
+			// Checked as asked, because the repository of a shown folder can be a withheld one.
+			if (!facts.isShown(asked)) {
 				throw new RecipientPolicyOnboardingRequestError("not_found", "project_not_found");
 			}
-			addSource(sources, projectId, { kind: "direct" });
+			const projectId = facts.names.policyIdentity(asked);
+			addSource(sources, { projectId, saved: asked }, { kind: "direct" });
 		}
 	}
 	if (request.journey === "add_device") {
 		sources = inheritedSources(db, request.binding.identityId, request.binding.deviceId, options);
 	}
-	const projects = [...sources.entries()]
-		.map(([projectId, projectSources]): RecipientPolicyOnboardingProjectV1 => {
-			const fact = facts.get(projectId) ??
-				managedProjectFact(db, projectId) ?? {
-					canonicalProjectIdentity: projectId,
-					displayName: projectId,
-					existingMemoryCount: 0,
-				};
-			return {
+	const projects = [...sources]
+		.flatMap(([projectId, source]) =>
+			sharedProjects(db, facts, projectId, source.saved).map((fact) => ({
 				...fact,
-				futureMemoriesShared: true,
-				sources: projectSources.toSorted((left, right) =>
+				futureMemoriesShared: true as const,
+				sources: source.sources.toSorted((left, right) =>
 					compareText(sourceKey(left), sourceKey(right)),
 				),
-			};
-		})
+			})),
+		)
 		.toSorted((left, right) =>
 			compareText(left.canonicalProjectIdentity, right.canonicalProjectIdentity),
 		);
-	const excludedProjects = [...facts.values()]
-		.filter((project) => !sources.has(project.canonicalProjectIdentity))
+	const excludedProjects = [...facts.byIdentity.values()]
+		.filter((project) => !sources.has(facts.names.policyIdentity(project.canonicalProjectIdentity)))
 		.toSorted((left, right) =>
 			compareText(left.canonicalProjectIdentity, right.canonicalProjectIdentity),
 		);
@@ -968,6 +906,8 @@ function buildPreview(
 		team,
 		projects,
 		excludedProjectIdentities: excludedProjects.map((project) => project.canonicalProjectIdentity),
+		// A folder can stand for another repository than when this was reviewed.
+		policyProjectIdentities: [...sources.keys()].toSorted(compareText),
 	});
 	return {
 		version: 1,
@@ -983,9 +923,9 @@ function buildPreview(
 export function previewRecipientPolicyOnboarding(
 	db: Database,
 	request: RecipientPolicyOnboardingPreviewRequestV1,
-	options: { addDeviceTeamEligibility?: "binding_device" | "prospective_device" } = {},
+	options: PreviewOptions = {},
 ): RecipientPolicyOnboardingPreviewV1 {
-	return buildPreview(db, canonicalizeDirectProjectRequest(db, normalizeRequest(request)), options);
+	return buildPreview(db, normalizeRequest(request), options);
 }
 
 function reviewedIntentTarget(request: NormalizedRequest) {

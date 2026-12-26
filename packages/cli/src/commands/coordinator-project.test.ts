@@ -469,6 +469,13 @@ async function recordedElsewhere(): Promise<void> {
 	local.close();
 }
 
+/** Lets this device read what it holds in space-a, so that the preview counts it. */
+function makeSpaceReadable(): void {
+	const local = new MemoryStore(dbPath);
+	addReadableTestSpace(local.db, "space-a");
+	local.close();
+}
+
 /**
  * The changes a member of these Spaces reads, as the coordinator's member route lists them: one
  * per Space of its own the Project left, entering the record's Space only when it is one.
@@ -631,8 +638,19 @@ describe("writing the record a Project already has", () => {
 		}
 	});
 
+	it("doesn't count or name the author of memories in a Space this device can't read", async () => {
+		await recordedElsewhere();
+
+		await run("set", "garden", "space-b", "--yes", "--json");
+
+		const { preview } = lastJson();
+		expect(preview.authors).toEqual([]);
+		expect(preview.source_scope_ids).toEqual(["space-a"]);
+	});
+
 	it("names the Space a memory leaves in the rewrite, and the device moves it", async () => {
 		await recordedElsewhere();
+		makeSpaceReadable();
 
 		await run("set", "garden", "space-b", "--yes", "--json");
 
@@ -681,6 +699,7 @@ describe("a copy in a Space no record change names", () => {
 		expect(await syncDevice(peerPath, ["space-a"])).toEqual(["space-a"]);
 
 		// A rewrite from this device, which sees its memory in A, names A.
+		makeSpaceReadable();
 		await run("set", "garden", "space-b", "--yes", "--json");
 		expect(lastJson().result).toBe("recorded");
 		expect(lastJson().preview.devices).toContainEqual(

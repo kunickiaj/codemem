@@ -3,8 +3,11 @@ import type { AttestationOptions } from "./coordinator-free-attestation.js";
 import { coordinatorFreeOpen, explicitlyPaired } from "./coordinator-free-lane.js";
 import { deviceHasCoordinatorHistory } from "./coordinator-history.js";
 import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
+import type { CheckedReadContext } from "./filters.js";
 import { importedOrRecoveredCopy } from "./imported-copy.js";
+import { inOneSnapshot } from "./memory-reads.js";
 import { type CopyProjects, copyProjectsConflict } from "./project-space-send.js";
+import { shownSessionSql } from "./session-reads.js";
 import {
 	DEFAULT_SYNC_SCOPE_ID,
 	effectiveSyncProjectFilters,
@@ -40,6 +43,8 @@ export interface CoordinatorJoinPairedPreviewInput {
 	/** The codemem config the join would change, before the change. */
 	config: Record<string, unknown>;
 	attestation?: AttestationOptions;
+	/** What this device may read. A session with an unreadable memory doesn't name its Project. */
+	readContext: () => CheckedReadContext;
 }
 
 function pairedDevices(db: Database): Array<{ device_id: string; name: string | null }> {
@@ -56,10 +61,14 @@ function pairedDevices(db: Database): Array<{ device_id: string; name: string | 
 }
 
 interface LocalOnlyProjectRow extends CopyProjects {
-	memories: number;
+	/** Whether the session may name its Project here. The filters read its name either way. */
+	session_shown: number;
 }
 
-type LocalOnlyRow = CopyProjects & { origin_source: string | null; metadata_json: string | null };
+type LocalOnlyRow = LocalOnlyProjectRow & {
+	origin_source: string | null;
+	metadata_json: string | null;
+};
 
 /**
  * Live memories the lane carries, by the Projects their session and they themselves name: this
@@ -67,30 +76,30 @@ type LocalOnlyRow = CopyProjects & { origin_source: string | null; metadata_json
  * key. Sync sends a memory whose session names another Project to no device, so those are left
  * out.
  */
-function localOnlyProjects(db: Database, localDeviceId: string): LocalOnlyProjectRow[] {
+function localOnlyProjects(
+	db: Database,
+	{ localDeviceId, readContext }: CoordinatorJoinPairedPreviewInput,
+): LocalOnlyProjectRow[] {
+	const shown = shownSessionSql(readContext(), "session.id");
 	const rows = db
 		.prepare(`SELECT session.project AS session_project, memory.project AS memory_project,
+				(${shown.sql}) AS session_shown,
 				memory.origin_source, memory.metadata_json
 			FROM memory_items AS memory JOIN sessions AS session ON session.id = memory.session_id
 			WHERE memory.scope_id = ? AND memory.origin_device_id = ? AND memory.visibility = 'shared'
 			AND memory.active = 1 AND memory.deleted_at IS NULL AND memory.import_key IS NOT NULL
 			AND (SELECT COUNT(*) FROM memory_items AS copy WHERE copy.import_key = memory.import_key) = 1`)
-		.all(DEFAULT_SYNC_SCOPE_ID, localDeviceId) as LocalOnlyRow[];
-	return rows
-		.filter((row) => !importedOrRecoveredCopy(row) && !copyProjectsConflict(row))
-		.map(({ session_project, memory_project }) => ({
-			session_project,
-			memory_project,
-			memories: 1,
-		}));
+		.all(...shown.params, DEFAULT_SYNC_SCOPE_ID, localDeviceId) as LocalOnlyRow[];
+	return rows.filter((row) => !importedOrRecoveredCopy(row) && !copyProjectsConflict(row));
 }
 
 /** Counts by the Project shown for a memory: its session's, or its own when that names none. */
 function countByProject(rows: readonly LocalOnlyProjectRow[]): PairedDeliveryLossProject[] {
 	const counts = new Map<string | null, number>();
 	for (const row of rows) {
-		const project = row.session_project?.trim() || row.memory_project?.trim() || null;
-		counts.set(project, (counts.get(project) ?? 0) + row.memories);
+		const session = row.session_shown ? row.session_project?.trim() : null;
+		const project = session || row.memory_project?.trim() || null;
+		counts.set(project, (counts.get(project) ?? 0) + 1);
 	}
 	return [...counts]
 		.map(([project, memories]) => ({ project, memories }))
@@ -113,7 +122,7 @@ export function coordinatorJoinPairedPreview(
 	if (!open) return { paired_devices: [] };
 	const devices = pairedDevices(db);
 	if (devices.length === 0) return { paired_devices: [] };
-	const projects = localOnlyProjects(db, input.localDeviceId);
+	const projects = inOneSnapshot(db, () => localOnlyProjects(db, input));
 	return {
 		paired_devices: devices.map((device) => {
 			const filters = effectiveSyncProjectFilters(db, device.device_id, input.config);

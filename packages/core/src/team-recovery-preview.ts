@@ -2,6 +2,7 @@ import type { CoordinatorLegacyTeamCompletionManifestV1 } from "./coordinator-le
 import type { CoordinatorTeamGroupBinding } from "./coordinator-team-group-bindings.js";
 import type { CoordinatorTeamMemberRemoval } from "./coordinator-team-member-removals.js";
 import type { Database } from "./db.js";
+import type { CheckedReadContext } from "./filters.js";
 import type { LegacyTeamRosterDeviceSnapshot } from "./legacy-team-candidate.js";
 import {
 	areLegacyTeamSetupCompletionPolicyFactsAdditivelyCompatible,
@@ -11,6 +12,7 @@ import {
 	validateLegacyTeamSetupCompletionManifest,
 } from "./legacy-team-setup-completion-manifest.js";
 import { LEGACY_TEAM_SETUP_MAX_DEVICES } from "./legacy-team-setup-limits.js";
+import { inOneSnapshot } from "./memory-reads.js";
 import { isWithdrawnPolicyIdentity } from "./policy-team-device-eligibility.js";
 import {
 	compareCodepoints,
@@ -19,6 +21,7 @@ import {
 	legacyTeamCandidateId,
 	recipientPolicyDigest,
 } from "./recipient-policy-identifiers.js";
+import { readShownProjectFacts } from "./shown-project-facts.js";
 import {
 	removedTeamMemberIdentityIds,
 	teamCoordinatorLinkStateWithSetup,
@@ -708,8 +711,39 @@ export function previewTeamRecovery(
 	db: Database,
 	input: { coordinatorId: string; groupId: string },
 	evidence: TeamRecoveryEvidence,
-	options: { nowMs?: number } = {},
+	options: { nowMs?: number; readContext?: () => CheckedReadContext } = {},
 ): TeamRecoveryPreviewResult {
 	const plan = planTeamRecovery(db, input, evidence, options);
-	return plan.state === "planned" ? plan.preview : plan;
+	return plan.state === "planned"
+		? shownTeamRecoveryPreview(db, plan.preview, options.readContext)
+		: plan;
+}
+
+/**
+ * A planned or committed recovery as it is shown. The names and folders were saved during setup, some
+ * from sessions that can hold an unreadable memory by now. Such a Project keeps only its identity.
+ */
+export function shownTeamRecoveryPreview(
+	db: Database,
+	preview: TeamRecoveryPreview,
+	readContext?: () => CheckedReadContext,
+): TeamRecoveryPreview {
+	return inOneSnapshot(db, () => {
+		const facts = readShownProjectFacts(db, readContext?.());
+		const setupFolders = db
+			.prepare(`SELECT source_project_identity FROM legacy_team_setup_draft_projects
+				WHERE resolved_project_identity = ?`)
+			.pluck();
+		const projects = preview.projects.map((project) => {
+			const { projectIdentity } = project;
+			const saved = [projectIdentity, ...(setupFolders.all(projectIdentity) as string[])];
+			if (!saved.some((identity) => facts.isWithheld(identity))) return project;
+			const restoredMappings = project.restoredMappings.map(({ scopeId }) => ({
+				sourceProjectIdentity: projectIdentity,
+				scopeId,
+			}));
+			return { ...project, displayName: null, restoredMappings };
+		});
+		return { ...preview, projects };
+	});
 }

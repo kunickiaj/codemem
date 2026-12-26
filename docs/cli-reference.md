@@ -172,6 +172,11 @@ can't read one of a session's memories, the session's folder, Project name and G
 shown. Its readable memories still count in **Split Projects** if they have a Project label of
 their own.
 
+Previews of sharing changes and invitations follow the same rule. You can't add a recipient to a
+Project that isn't shown, but you can still remove one. `coordinator project` previews still list
+everyone who gains or loses access. They show the number of memories as unknown where this device
+can't read some of them.
+
 ### Command migration
 
 | Previous command | Use now |

@@ -5,6 +5,8 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { markCoordinatorManaged } from "./coordinator-free-attestation.js";
 import { coordinatorJoinPairedPreview } from "./coordinator-join-paired-preview.js";
+import { addReadableTestSpace } from "./project-space-test-fixtures.js";
+import { writeBefore } from "./space-denial-test-fixtures.js";
 import { MemoryStore } from "./store.js";
 import { setPeerProjectFilter } from "./sync-discovery.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
@@ -39,6 +41,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	store.close();
+	vi.restoreAllMocks();
 	vi.unstubAllEnvs();
 	rmSync(directory, { recursive: true, force: true });
 });
@@ -66,8 +69,52 @@ function preview(config: Record<string, unknown> = {}) {
 		localDeviceId: local,
 		config,
 		attestation: { keysDir },
+		readContext: () => store.ownershipFilterContext(),
 	});
 }
+
+describe("the Projects of a paired device", () => {
+	it("names a Project only by the memory where another one of the session isn't readable", () => {
+		pair("laptop-id", LAPTOP_KEY, "laptop");
+		const labeled = remember("docs");
+		remember("site");
+		const { db } = store;
+		db.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
+				visibility, scope_id)
+			SELECT session_id, kind, 'Hidden', 'body', 'now', 'now', 'shared', 'other-space'
+			FROM memory_items`).run();
+		const projects = () => preview().paired_devices[0]?.projects;
+		db.exec("UPDATE memory_items SET project = NULL");
+		expect(projects()).toEqual([{ project: null, memories: 2 }]);
+		db.prepare("UPDATE memory_items SET project = 'docs' WHERE id = ?").run(labeled);
+		expect(projects()).toEqual([
+			{ project: null, memories: 1 },
+			{ project: "docs", memories: 1 },
+		]);
+		// The filters still decide by the session's Project.
+		setPeerProjectFilter(db, "laptop-id", { include: [], exclude: ["site"] });
+		expect(projects()).toEqual([{ project: "docs", memories: 1 }]);
+	});
+
+	it("shows no Project name written after access ended", () => {
+		pair("laptop-id", LAPTOP_KEY, "laptop");
+		remember("docs");
+		const { db } = store;
+		db.exec("UPDATE memory_items SET project = NULL");
+		addReadableTestSpace(db, "space-x");
+		db.exec(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
+				visibility, scope_id)
+			SELECT session_id, kind, 'Other', 'body', 'now', 'now', 'shared', 'space-x' FROM memory_items`);
+		const written = writeBefore("AS session_shown", join(directory, "mem.sqlite"), (other) => {
+			other.exec("DELETE FROM replication_scopes WHERE scope_id = 'space-x'");
+			other.exec("UPDATE sessions SET project = 'later-name'");
+		});
+		expect(JSON.stringify(preview())).not.toContain("later-name");
+		expect(written()).toBe(true);
+		vi.restoreAllMocks();
+		expect(preview().paired_devices[0]?.projects).toEqual([{ project: null, memories: 1 }]);
+	});
+});
 
 describe("coordinatorJoinPairedPreview", () => {
 	it("lists each paired device with the Projects and counts it would stop receiving", () => {

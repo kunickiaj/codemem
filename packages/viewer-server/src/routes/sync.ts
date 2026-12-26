@@ -1093,6 +1093,22 @@ function localOnboardingBinding(
 	};
 }
 
+type OnboardingPreview = Parameters<typeof previewRecipientPolicyOnboarding>;
+
+/** Names and counts only Projects that this device may show, because invites carry the preview. */
+function onboardingPreview(
+	store: MemoryStore,
+	request: OnboardingPreview[1],
+	options?: OnboardingPreview[2],
+) {
+	return inOneSnapshot(store.db, () =>
+		previewRecipientPolicyOnboarding(store.db, request, {
+			...options,
+			readContext: store.ownershipFilterContext(),
+		}),
+	);
+}
+
 function recipientInviteOnboardingPreview(
 	store: MemoryStore,
 	body: Record<string, unknown>,
@@ -1104,7 +1120,7 @@ function recipientInviteOnboardingPreview(
 	const targetIdentityId = optionalViewerStrictString(body, "target_identity_id");
 	if (kind === "team_member") {
 		if (!teamId || targetIdentityId) throw new Error("recipient_invite_metadata_invalid");
-		return previewRecipientPolicyOnboarding(store.db, {
+		return onboardingPreview(store, {
 			version: 1,
 			journey: "team",
 			invitationId,
@@ -1114,8 +1130,8 @@ function recipientInviteOnboardingPreview(
 		});
 	}
 	if (!targetIdentityId || teamId) throw new Error("recipient_invite_metadata_invalid");
-	return previewRecipientPolicyOnboarding(
-		store.db,
+	return onboardingPreview(
+		store,
 		{
 			version: 1,
 			journey: "add_device",
@@ -7166,9 +7182,12 @@ function previewEdgesForAddition(
 	body: unknown,
 	readConfig: typeof readCoordinatorSyncConfig,
 ) {
-	return previewRecipientPolicyEdges(store.db, body, {
-		refuseAddition: recipientAdditionRefusal(store, readConfig),
-	});
+	return inOneSnapshot(store.db, () =>
+		previewRecipientPolicyEdges(store.db, body, {
+			readContext: () => store.ownershipFilterContext(),
+			refuseAddition: recipientAdditionRefusal(store, readConfig),
+		}),
+	);
 }
 
 function commitEdgesIfAllowed(
@@ -7177,6 +7196,7 @@ function commitEdgesIfAllowed(
 	readConfig: typeof readCoordinatorSyncConfig,
 ) {
 	return commitRecipientPolicyEdges(store.db, request, {
+		readContext: () => store.ownershipFilterContext(),
 		stillAllowed: () => canChangeRecipientAccess(readConfig),
 		refuseAddition: recipientAdditionRefusal(store, readConfig),
 	});

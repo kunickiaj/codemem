@@ -17,6 +17,9 @@ import {
 } from "./space-denial-test-fixtures.js";
 import { insertTestSession } from "./test-utils.js";
 
+// Each worker thread loads the source again, and some tests start three. That is slow in CI.
+vi.setConfig({ testTimeout: 40_000 });
+
 const config = {
 	...readCoordinatorSyncConfig({}),
 	syncCoordinatorUrl: "https://coordinator.example.test",
