@@ -25,13 +25,13 @@ type ReadChoiceEvidence = (
 	statement: ChoiceEvidenceRead,
 ) => TeamRosterChoiceEvidence | null | Promise<TeamRosterChoiceEvidence | null>;
 
-const CURRENT_CHOICE_SOURCE = `FROM enrolled_devices e
- JOIN groups g ON g.group_id = e.group_id
- JOIN coordinator_device_ownership_bindings b ON b.device_id = e.device_id
+const CURRENT_CHOICE_SOURCE = `FROM main.enrolled_devices e
+ JOIN main.groups g ON g.group_id = e.group_id
+ JOIN main.coordinator_device_ownership_bindings b ON b.device_id = e.device_id
   AND b.identity_id = e.identity_id AND b.key_id = e.key_id
  WHERE g.archived_at IS NULL AND e.enabled = 1
   AND NOT EXISTS (
-    SELECT 1 FROM coordinator_device_revocations r
+    SELECT 1 FROM main.coordinator_device_revocations r
     WHERE (r.subject_kind = 'device_id' AND r.subject_value = e.device_id)
        OR (r.subject_kind = 'ed25519_key' AND r.subject_value = b.key_id)
   )`;

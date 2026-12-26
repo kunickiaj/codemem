@@ -42,21 +42,22 @@ type Statement = Parameters<Batch["batch"]>[0][number];
 type EvidencePredicate = ReturnType<typeof currentTeamRosterChoicesPredicate>;
 type RosterWrite = { adoptedByDeviceId: string } | { expectedRevision: number };
 
-const BINDING_SOURCE = "FROM coordinator_team_group_bindings WHERE team_id = ? AND group_id = ?";
+const BINDING_SOURCE =
+	"FROM main.coordinator_team_group_bindings WHERE team_id = ? AND group_id = ?";
 const BOUND_TEAM = `SELECT team_id ${BINDING_SOURCE}`;
-const ROSTER = `SELECT 1 FROM coordinator_teams WHERE team_id = (${BOUND_TEAM})`;
+const ROSTER = `SELECT 1 FROM main.coordinator_teams WHERE team_id = (${BOUND_TEAM})`;
 const CURRENT_REVISION = `${ROSTER} AND revision = ?`;
 
 const READ_SCOPE = `WHERE team.team_id = (${BOUND_TEAM}) AND team.revision > 0`;
 const HEADER = `SELECT revision, device_mode AS deviceMode,
  adopted_by_device_id AS adoptedByDeviceId, adopted_at AS adoptedAt
- FROM coordinator_teams AS team ${READ_SCOPE}`;
+ FROM main.coordinator_teams AS team ${READ_SCOPE}`;
 
-const ADOPT = `INSERT INTO coordinator_teams
+const ADOPT = `INSERT INTO main.coordinator_teams
  (team_id, revision, device_mode, adopted_by_device_id, adopted_at)
  SELECT team_id, 0, ?, ?, ? ${BINDING_SOURCE}`;
 
-const WRITE_REVISION = `UPDATE coordinator_teams SET revision = revision + 1, device_mode = ?
+const WRITE_REVISION = `UPDATE main.coordinator_teams SET revision = revision + 1, device_mode = ?
  WHERE team_id = (${BOUND_TEAM}) AND revision = ?`;
 
 function key({ teamId, groupId }: TeamGroup): [string, string] {
@@ -77,16 +78,16 @@ export function teamRosterReadStatements(target: TeamGroup): Statement[] {
 	return [
 		{ sql: HEADER, values, read: true },
 		{
-			sql: `SELECT identity_id FROM coordinator_team_members
-			 JOIN coordinator_teams AS team USING (team_id) ${READ_SCOPE}
+			sql: `SELECT identity_id FROM main.coordinator_team_members
+			 JOIN main.coordinator_teams AS team USING (team_id) ${READ_SCOPE}
 			 ORDER BY identity_id`,
 			values,
 			read: true,
 		},
 		{
 			sql: `SELECT device_id AS deviceId, ownership_binding_id AS ownershipBindingId,
-			  key_fingerprint AS keyFingerprint, decision FROM coordinator_team_device_choices
-			 JOIN coordinator_teams AS team USING (team_id) ${READ_SCOPE}
+			  key_fingerprint AS keyFingerprint, decision FROM main.coordinator_team_device_choices
+			 JOIN main.coordinator_teams AS team USING (team_id) ${READ_SCOPE}
 			 ORDER BY device_id`,
 			values,
 			read: true,
@@ -152,20 +153,20 @@ function replaceContents(
 	const current = [...target, revision];
 	return [
 		mutation(
-			`DELETE FROM coordinator_team_members WHERE team_id = ? AND EXISTS (${CURRENT_REVISION})`,
+			`DELETE FROM main.coordinator_team_members WHERE team_id = ? AND EXISTS (${CURRENT_REVISION})`,
 			[target[0], ...current],
 		),
 		mutation(
-			`DELETE FROM coordinator_team_device_choices WHERE team_id = ? AND EXISTS (${CURRENT_REVISION})`,
+			`DELETE FROM main.coordinator_team_device_choices WHERE team_id = ? AND EXISTS (${CURRENT_REVISION})`,
 			[target[0], ...current],
 		),
 		mutation(
-			`INSERT INTO coordinator_team_members (team_id, identity_id)
+			`INSERT INTO main.coordinator_team_members (team_id, identity_id)
 			 SELECT ?, value FROM json_each(?) WHERE EXISTS (${CURRENT_REVISION})`,
 			[target[0], JSON.stringify(contents.memberIdentityIds), ...current],
 		),
 		mutation(
-			`INSERT INTO coordinator_team_device_choices
+			`INSERT INTO main.coordinator_team_device_choices
 			 (team_id, device_id, ownership_binding_id, key_fingerprint, decision)
 			 SELECT ?, value ->> '$.deviceId', value ->> '$.ownershipBindingId',
 			  value ->> '$.keyFingerprint', value ->> '$.decision'
