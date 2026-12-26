@@ -27,7 +27,7 @@ overrides:
   '@esbuild-kit/core-utils>esbuild': 0.28.1
   'drizzle-kit>esbuild': 0.28.1
   '@opentelemetry/core': 2.8.0
-  'onnxruntime-node>adm-zip': 0.6.0
+  'onnxruntime-node>adm-zip': 0.6.1
   '@huggingface/transformers>sharp': 0.35.4
   undici: '>=7.29.1 <8'
 
