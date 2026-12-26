@@ -8,7 +8,7 @@
  *
  * What a device should hold is worked out in ledger.ts from the actions sent here, never from the
  * product's own access functions. */
-import { possibleActions } from "./ledger.js";
+import { KNOWN_BUGS, possibleActions } from "./ledger.js";
 import { deviceModel } from "./model.js";
 
 /** Room for the last settle after the generated actions. */
@@ -17,5 +17,6 @@ const STEPS = 20;
 export default deviceModel({
 	id: "devices",
 	steps: STEPS,
+	knownBugs: Object.keys(KNOWN_BUGS),
 	next: (step, ledger) => (step === STEPS ? [[{ op: "settle" }, 1]] : possibleActions(ledger)),
 });

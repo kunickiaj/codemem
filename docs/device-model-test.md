@@ -59,7 +59,9 @@ Checked after `settle`, which starts every device and runs passes until nothing 
 
 ## Known failures
 
-There are none now. When a sequence reaches a filed bug, end it in `model.ts` with tear's `knownBug` and the Bead's ID. The report then marks the sequence as masked.
+- `codemem-6tyd2`: a device reads that a Project moved before it reads that it was removed from the old Space, and leaves its own memory there. "A move read before a revocation" ends in it.
+
+When a sequence reaches a filed bug, add the bug to `KNOWN_BUGS` in `ledger.ts` with the differences it explains. The report marks a run that ends in one as masked. A run fails when it shows any difference that the bug doesn't explain. Give a fixed sequence the Bead's ID as `reaches`, so that it fails once the bug is fixed.
 
 ## Not covered
 

@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { Observation } from "./harness.js";
-import { type Action, DEVICES, newLedger, noteDeletions, record, violations } from "./ledger.js";
+import {
+	type Action,
+	DEVICES,
+	knownBugFor,
+	newLedger,
+	noteDeletions,
+	record,
+	violations,
+} from "./ledger.js";
 import type { StoredCopy } from "./protocol.js";
 
 /*
@@ -234,5 +242,51 @@ describe("a forgotten memory that is live again", () => {
 		expect(violations(ledger, returned)["forgotten-stays-forgotten"]).toEqual([
 			"memory 1 returned on bix",
 		]);
+	});
+});
+
+describe("codemem-6tyd2, a memory left in a Space its author left", () => {
+	const move: Action = { op: "record", project: "alpha", space: "blue" };
+	const leave: Action = { op: "revoke", space: "red", device: "ada" };
+	const NAME = "members-hold-the-same-version";
+
+	/** The filed bug that a run may end in, from what the devices hold. */
+	function bug(ledger: ReturnType<typeof newLedger>, copies: Copies, issues = ["codemem-6tyd2"]) {
+		const observation = seen(ledger, copies);
+		const found = violations(ledger, observation)[NAME] ?? [];
+		return knownBugFor(issues, { ledger, seen: observation, found })?.issue ?? null;
+	}
+
+	it("explains a member that lacks the memory", () => {
+		const ledger = after(write, move, leave, settle);
+		expect(bug(ledger, { ada: copy() })).toBe("codemem-6tyd2");
+		expect(bug(ledger, { ada: copy() }, [])).toBeNull();
+	});
+
+	it("explains nothing when the members agree", () => {
+		const ledger = after(write, move, leave, settle);
+		const moved = copy({ space: "blue" });
+		expect(bug(ledger, { ada: moved, bix: moved })).toBeNull();
+	});
+
+	it("doesn't explain a memory that did move", () => {
+		const ledger = after(write, move, leave, settle);
+		expect(bug(ledger, { ada: copy({ space: "blue" }) })).toBeNull();
+	});
+
+	it("doesn't explain a memory in a Space its author is still in", () => {
+		expect(bug(after(write, move, settle), { ada: copy() })).toBeNull();
+	});
+
+	it("doesn't explain a difference on another memory", () => {
+		const ledger = after(write, move, leave, settle);
+		const found = ["bix differs on memory 1", "bix differs on memory 2"];
+		const state = { ledger, seen: seen(ledger, { ada: copy() }), found };
+		expect(knownBugFor(["codemem-6tyd2"], state)).toBeNull();
+	});
+
+	it("doesn't explain a memory in Local only", () => {
+		const ledger = after(write, move, leave, settle);
+		expect(bug(ledger, { ada: copy({ space: "local-default" }) })).toBeNull();
 	});
 });

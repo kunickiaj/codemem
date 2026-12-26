@@ -415,6 +415,42 @@ const SETTLED: Record<string, Check> = {
 		}),
 };
 
+/**
+ * Filed bugs by Bead: what each makes `members-hold-the-same-version` find once the devices have
+ * settled. A run may end in one only when it explains everything that check found.
+ */
+export const KNOWN_BUGS: Record<string, { name: string; explains: Check }> = {
+	"codemem-6tyd2": {
+		name: "own-memory-left-in-an-old-space",
+		explains: (ledger, seen) =>
+			memoriesOf(ledger).flatMap(([title, memory]) => {
+				const { author } = memory;
+				const space = liveCopy(seen, author, title)?.space;
+				const others = readers(ledger, memory).filter((device) => device !== author);
+				const leftBehind =
+					space !== undefined &&
+					ledger.granted.includes(`${space}/${author}`) &&
+					!ledger.members[space]?.includes(author);
+				return leftBehind ? others.map((device) => `${device} differs on ${title}`) : [];
+			}),
+	},
+};
+
+/** The first of these filed bugs that explains every difference between the members, if any does. */
+export function knownBugFor(
+	issues: readonly string[],
+	{ ledger, seen, found }: { ledger: LedgerView; seen: Observation; found: readonly string[] },
+): { issue: string; name: string } | null {
+	if (!ledger.settled || found.length === 0) return null;
+	for (const issue of issues) {
+		const bug = KNOWN_BUGS[issue];
+		const explained = bug?.explains(ledger, seen) ?? [];
+		if (bug && found.every((difference) => explained.includes(difference)))
+			return { issue, name: bug.name };
+	}
+	return null;
+}
+
 /** What a state shows, for the report of how much a batch covered. */
 export function labels(ledger: LedgerView): string[] {
 	const memories = Object.values(ledger.memories);
