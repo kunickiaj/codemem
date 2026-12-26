@@ -1,5 +1,5 @@
 /* Shared types for the Feed tab. */
-import type { FeedProjectionInfo } from "@codemem/core/feed-contract";
+import type { AuthorCheck, FeedProjectionInfo } from "@codemem/core/feed-contract";
 
 /**
  * A feed item — observations and session summaries are pulled from different
@@ -50,6 +50,7 @@ export interface FeedItem {
 	origin_source?: string;
 	origin_device_id?: string;
 	resolved_device_display_name?: string;
+	author_check?: AuthorCheck;
 	trust_state?: string;
 	metadata_json?: FeedItemMetadata;
 	summary?: unknown;

@@ -437,6 +437,8 @@ export const state = {
 	feedQuery: "",
 	lastFeedItems: [] as FeedItem[],
 	lastFeedFilteredCount: 0,
+	/** Memories from other devices without an author check, in the whole store. */
+	feedUncheckedAuthors: 0,
 	lastFeedSignature: "",
 	pendingFeedItems: null as unknown[] | null,
 	feedProcessingStatus: { kind: "unknown" } as FeedProcessingStatus,

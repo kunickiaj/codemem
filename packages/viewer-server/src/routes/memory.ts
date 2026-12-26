@@ -16,7 +16,9 @@ import {
 	parseStrictInteger,
 	schema,
 	sessionsWithUnreadableMemories,
+	shownAuthors,
 	summaryLikeSqlPredicate,
+	uncheckedAuthorCondition,
 	unreadableMemoriesSql,
 } from "@codemem/core";
 import {
@@ -271,7 +273,8 @@ function attachResolvedIdentityFieldsUnsafe(
 			? (resolvedActorName(actorId) ?? humanName(item.actor_display_name))
 			: (resolvedActorName(peerActorId) ?? humanName(item.actor_display_name));
 		const deviceName = deviceNameById.get(deviceId) ?? humanName(peer?.name);
-		if (actorName) item.resolved_actor_display_name = actorName;
+		// With a check, the name comes from that check alone.
+		if (actorName && !item.author_check) item.resolved_actor_display_name = actorName;
 		if (deviceName) item.resolved_device_display_name = deviceName;
 	}
 }
@@ -282,6 +285,21 @@ function attachResolvedIdentityFields(store: MemoryStore, items: Record<string, 
 	} catch {
 		// Presentation enrichment is optional; neutral Feed fallbacks must remain
 		// available for legacy or partially initialized databases.
+	}
+}
+
+/** Says for each memory from another device whether it is known here who wrote it. */
+function attachAuthorChecks(store: MemoryStore, items: Record<string, unknown>[]): void {
+	const authors = shownAuthors(
+		store.db,
+		store.deviceId,
+		items.map((item) => Number(item.id)),
+	);
+	for (const item of items) {
+		const author = authors.get(Number(item.id));
+		if (!author) continue;
+		item.author_check = author.check;
+		if (author.name) item.resolved_actor_display_name = author.name;
 	}
 }
 
@@ -792,6 +810,7 @@ function handleMemoryListRequest(
 		const items = queryMemoryPage(store, { ...readOptions, limit, paging });
 		const page = items.slice(0, limit);
 		attachSessionFields(store, page);
+		attachAuthorChecks(store, page);
 		return { result: page, hasMore: items.length > limit };
 	})();
 	const pagination = memoryPagePagination({ paging, limit, hasMore, items: result });
@@ -803,7 +822,23 @@ function handleMemoryListRequest(
 				? feedResponseItems(result, q, localCopyRevisions(store, options.authority))
 				: result,
 		pagination,
+		...(isFirstPage(paging) ? uncheckedAuthors(store, options.classification) : {}),
 	});
+}
+
+const isFirstPage = (paging: MemoryPaging) =>
+	paging.mode === "cursor" ? paging.position === null : paging.offset === 0;
+
+/** How many memories from other devices have no author check. The Feed says it once, store-wide. */
+function uncheckedAuthors(store: MemoryStore, classification: "observation" | "summary") {
+	const unchecked = uncheckedAuthorCondition(store.db, store.deviceId);
+	if (!unchecked) return {};
+	const { from, where, params } = buildMemoryReadQuery(store, { classification });
+	const count = store.db
+		.prepare(`SELECT COUNT(*) FROM ${from} WHERE ${where} AND ${unchecked.sql}`)
+		.pluck()
+		.get(...params, ...unchecked.params) as number;
+	return { unchecked_authors: count };
 }
 
 function fullContextRevision(context: string): string {
@@ -844,12 +879,24 @@ function queryMemoryContextItem(
 function readFeedItem(store: MemoryStore, id: number): Record<string, unknown> | null {
 	const item = store.db.transaction(() => {
 		const found = queryMemoryContextItem(store, id, {});
-		if (found) attachSessionFields(store, [found]);
+		if (found) {
+			attachSessionFields(store, [found]);
+			attachAuthorChecks(store, [found]);
+		}
 		return found;
 	})();
 	if (!item) return null;
 	attachResolvedIdentityFields(store, [item]);
 	return item;
+}
+
+function readRecentItems(store: MemoryStore, limit: number, filters: MemoryFilters) {
+	return store.db.transaction(() => {
+		const items = store.recent(limit, filters) as unknown as Record<string, unknown>[];
+		attachSessionFields(store, items);
+		attachAuthorChecks(store, items);
+		return items;
+	})();
 }
 
 function handleMemoryContextRequest(c: Context, getStore: StoreFactory) {
@@ -1011,11 +1058,7 @@ export function memoryRoutes(getStore: StoreFactory, authority?: ViewerAuthority
 			const filters: MemoryFilters = {};
 			if (kind) filters.kind = kind;
 			if (project) filters.project = project;
-			const asRecords = store.db.transaction(() => {
-				const items = store.recent(limit, filters) as unknown as Record<string, unknown>[];
-				attachSessionFields(store, items);
-				return items;
-			})();
+			const asRecords = readRecentItems(store, limit, filters);
 			attachResolvedIdentityFields(store, asRecords);
 			return c.json({ items: asRecords });
 		}

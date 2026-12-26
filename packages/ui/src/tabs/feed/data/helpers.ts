@@ -128,7 +128,33 @@ export function originSourceLabel(value: unknown): string {
 	return ORIGIN_SOURCE_LABELS[source] || "Other source";
 }
 
+/** What the card says instead of a name, for a memory whose author isn't known here. */
+function unknownAuthorLabel(item: FeedItem): string {
+	if (item.author_check === "unchecked") return "Author not checked";
+	if (item.author_check !== "unconfirmed") return "";
+	const deviceName = humanPresentationLabel(item.resolved_device_display_name);
+	return `From ${deviceName ? `device ${deviceName}` : "another device"}, not verified`;
+}
+
+/** The Feed's line about memories without an author check. Empty when there are none. */
+export function uncheckedAuthorsText(count: number): string {
+	if (count <= 0) return "";
+	if (count === 1) {
+		return "1 memory from another device has no author check. It arrived before author checks were added, or it changed on this device later.";
+	}
+	return `${count.toLocaleString()} memories from other devices have no author check. They arrived before author checks were added, or they changed on this device later.`;
+}
+
+/** How the card shows the author. A memory that only claims to be this person's isn't marked as theirs. */
+export function authorChipVariant(item: FeedItem): "mine" | "author" | "unchecked" {
+	if (item.author_check === "unchecked") return "unchecked";
+	if (item.author_check === "unconfirmed") return "author";
+	return isOwnedBySelf(item) ? "mine" : "author";
+}
+
 export function authorLabel(item: FeedItem): string {
+	const unknown = unknownAuthorLabel(item);
+	if (unknown) return unknown;
 	if (isOwnedBySelf(item)) return "You";
 	const actorId = String(item.actor_id || "").trim();
 	const actorName = humanPresentationLabel(item.resolved_actor_display_name);
