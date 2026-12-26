@@ -569,6 +569,14 @@ function createTeamSetupAdminApp(options: AppOptions) {
 	});
 }
 
+/** As after a capture, the session and its memories name the Project. */
+function setSessionProject(store: MemoryStore, sessionId: number, project: string): void {
+	store.db.prepare("UPDATE sessions SET project = ? WHERE id = ?").run(project, sessionId);
+	store.db
+		.prepare("UPDATE memory_items SET project = ? WHERE session_id = ?")
+		.run(project, sessionId);
+}
+
 function insertTestMemory(
 	store: MemoryStore,
 	options: {
@@ -6314,9 +6322,6 @@ describe("viewer-server", () => {
 				await grantVisibleReaderScope(store, "authorized-team");
 				grantSyncScopeToDevices(store, "unauthorized-team", []);
 				const projectSessionId = insertTestSession(store.db);
-				store.db
-					.prepare("UPDATE sessions SET project = ? WHERE id = ?")
-					.run("search-project", projectSessionId);
 				const otherSessionId = insertTestSession(store.db);
 				store.db
 					.prepare("UPDATE sessions SET project = ? WHERE id = ?")
@@ -6360,6 +6365,7 @@ describe("viewer-server", () => {
 					title: "Boundary keyword other project",
 					scopeId: "authorized-team",
 				});
+				setSessionProject(store, projectSessionId, "search-project");
 
 				const payload = (await (
 					await app.request(

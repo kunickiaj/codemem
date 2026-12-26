@@ -300,7 +300,12 @@ export function rankPrevalidatedSnapshot(
 	if (!db.inTransaction) throw new Error("ranking_snapshot_required");
 	validateRankingRequest(request);
 	const query = vectorBytes(request.query.vectors[0] as Float32Array);
-	const candidates = projectCandidateIds(db, request.filters);
+	const candidates = projectCandidateIds(db, request.filters, {
+		...request.context,
+		enforceScopeVisibility: true,
+		visibleScopeIds: undefined,
+		scopeVisibilityDb: db,
+	});
 	const scope = candidateScope(db, request, { ...options, candidates });
 	const { models } = options;
 	// Without the validated index, one unreadable vector could hide nearer ones from this search.

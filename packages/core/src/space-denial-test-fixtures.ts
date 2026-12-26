@@ -1,0 +1,81 @@
+import { join } from "node:path";
+import BetterSqlite3 from "better-sqlite3";
+import { vi } from "vitest";
+import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
+import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
+import { MemoryStore } from "./store.js";
+import { ensureDeviceIdentity, loadPublicKey } from "./sync-identity.js";
+import { type MixedScopeFixture, seedMixedScopeFixture } from "./test-utils.js";
+
+/** One session with a memory in Local only and one in each of two Spaces, all readable at first. */
+export interface DeniableStore {
+	store: MemoryStore;
+	spaces: MixedScopeFixture;
+	dbPath: string;
+	keysDir: string;
+	/** Stores the coordinator's refusal for one Space, on any connection. */
+	deny(spaceId?: string, db?: Pick<MemoryStore["db"], "prepare">): void;
+}
+
+/** No code stores a refusal yet, so tests plant one with `deny`. */
+export async function openDeniableStore(dir: string): Promise<DeniableStore> {
+	const [dbPath, keysDir] = [join(dir, "mem.sqlite"), join(dir, "keys")];
+	vi.stubEnv("CODEMEM_CONFIG", join(dir, "config.json"));
+	vi.stubEnv("CODEMEM_KEYS_DIR", keysDir);
+	const seed = new MemoryStore(dbPath, { keysDir });
+	const [deviceId] = ensureDeviceIdentity(seed.db, { keysDir });
+	seed.close();
+	const store = new MemoryStore(dbPath, { keysDir });
+	const publicKey = loadPublicKey(keysDir) ?? "";
+	const spaces = seedMixedScopeFixture(store.db, deviceId);
+	// Without a label of their own, the memories show the Project only where the session tells it.
+	store.db.exec("UPDATE memory_items SET project = NULL");
+	store.db
+		.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status, membership_epoch,
+				coordinator_id, group_id, updated_at)
+			VALUES (?, ?, 'member', 'active', 0, 'fixture-coordinator', 'fixture-group', '2026-04-01')`)
+		.run(spaces.unauthorizedScopeId, deviceId);
+	await refreshTestScopeRows(store.db, { [deviceId]: publicKey });
+	const keyId = await ed25519KeyId(publicKey);
+	return {
+		store,
+		spaces,
+		dbPath,
+		keysDir,
+		deny: (spaceId = spaces.unauthorizedScopeId, db = store.db) => {
+			db.prepare(`INSERT INTO space_read_denials(coordinator_id, group_id, device_id, key_id,
+					scope_id, reason, denied_at)
+				VALUES ('fixture-coordinator', 'fixture-group', ?, ?, ?, 'device_removed', '2026-04-02')`).run(
+				deviceId,
+				keyId,
+				spaceId,
+			);
+		},
+	};
+}
+
+/**
+ * Lets another process write right before the first query whose text contains `query` is prepared,
+ * whichever connection prepares it. Returns whether that happened.
+ */
+export function writeBefore(
+	query: string,
+	dbPath: string,
+	write: (db: BetterSqlite3.Database) => void,
+): () => boolean {
+	const prepare = BetterSqlite3.prototype.prepare;
+	let written = false;
+	vi.spyOn(BetterSqlite3.prototype, "prepare").mockImplementation(function (
+		this: BetterSqlite3.Database,
+		sql: string,
+	) {
+		if (!written && sql.includes(query)) {
+			written = true;
+			const other = new BetterSqlite3(dbPath);
+			write(other);
+			other.close();
+		}
+		return prepare.call(this, sql);
+	});
+	return () => written;
+}

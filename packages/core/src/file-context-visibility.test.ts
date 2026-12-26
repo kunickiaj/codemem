@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { seedProvenMixedScopeFixture } from "./managed-scope-test-fixtures.js";
 import { useLocalCaptureFixture } from "./memory-local-capture-test-fixtures.js";
 import { buildMemoryPack } from "./pack.js";
-import { findByFile, type RefQueryOptions } from "./ref-queries.js";
+import type { RefQueryOptions } from "./ref-queries.js";
 import { generateKeypair } from "./sync-identity.js";
 import type { MixedScopeFixture } from "./test-utils.js";
 
@@ -84,10 +84,13 @@ describe("file context uses the existing memory read boundary", () => {
 			.prepare("UPDATE memory_items SET active = 0 WHERE id = ?")
 			.run(scopes.personalId);
 		// Act
-		const raw = findByFile(fixture.store.db, file, { limit: 1 });
+		const newest = fixture.store.db
+			.prepare("SELECT id FROM memory_items WHERE active = 1 ORDER BY created_at DESC LIMIT 1")
+			.pluck()
+			.get();
 		const visible = fixture.store.findByFile(file, { limit: 1 });
 		// Assert: filtering after LIMIT would lose this older authorized row entirely.
-		expect(deniedIds).toContain(raw[0]?.id);
+		expect(deniedIds).toContain(newest);
 		expect(visible.map(({ id }) => id)).toEqual([scopes.authorizedId]);
 	});
 
@@ -234,19 +237,19 @@ describe("file visibility composes with reference filters", () => {
 		expect(other).toEqual([scopes.personalId]);
 	});
 
-	it("preserves session project precedence and memory-project fallback", () => {
-		// Arrange: session project wins while present, even if the row names another project.
+	it("matches a session with a hidden memory only by the project on its other memories", () => {
+		// Arrange: the session names one project and its rows another.
 		fixture.store.db.prepare("UPDATE memory_items SET project = 'row-project'").run();
 		// Act
 		const sessionMatches = scopedIds(path, { project: "mixed-domain-fixture" });
-		const shadowedRowMatches = scopedIds(path, { project: "row-project" });
+		const rowMatches = scopedIds(path, { project: "row-project" });
 		fixture.store.db
 			.prepare("UPDATE sessions SET project = NULL WHERE id = ?")
 			.run(scopes.sessionId);
 		const fallbackMatches = scopedIds(path, { project: "row-project" });
-		// Assert: authorization intersects both project paths, never widens them.
-		expect(sessionMatches.sort()).toEqual([...scopes.visibleIds].sort());
-		expect(shadowedRowMatches).toEqual([]);
+		// Assert: a match by the session's project would tell its name.
+		expect(sessionMatches).toEqual([]);
+		expect(rowMatches.sort()).toEqual([...scopes.visibleIds].sort());
 		expect(fallbackMatches.sort()).toEqual([...scopes.visibleIds].sort());
 	});
 

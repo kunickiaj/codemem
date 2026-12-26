@@ -2,31 +2,29 @@
  * FTS5 full-text search, timeline, and explain for memory items.
  *
  * FTS5 MATCH queries and BM25 scoring use raw SQL (Drizzle has no FTS5 support).
- * Simple queries (anchor lookup, batch ID fetch, session projects) use Drizzle typed queries.
  * Dynamic filter queries use raw SQL since the filter builder returns SQL strings.
  */
 
-import { inArray } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/better-sqlite3";
-import type { Database } from "./db.js";
 import { fromJson } from "./db.js";
 import {
 	buildFilterClausesWithContext,
+	type CheckedReadContext,
 	normalizeFilterStrings,
 	normalizeVisibilityValues,
 	normalizeWorkspaceKinds,
-	type OwnershipFilterContext,
+	shownProjectSql,
 } from "./filters.js";
 import { parsePositiveMemoryId } from "./integers.js";
 import { inferMemoryRole } from "./memory-quality.js";
+import { inOneSnapshot, resolveOwnershipFilterContext } from "./memory-reads.js";
 import { projectMatchesFilter } from "./project.js";
 import { projectCandidateIds } from "./project-candidates.js";
 import { sanitizeSearchQuery } from "./query-sanitizer.js";
 import { memoryLooksRecapLike, queryPrefersRecap, recapPenaltyMultiplier } from "./recap-policy.js";
 import { findByConcept, findByFile, type RefQueryOptions } from "./ref-queries.js";
-import * as schema from "./schema.js";
-import { resolveVisibleScopeIds, type ScopeVisibilityOptions } from "./scope-visibility.js";
+import type { ScopeVisibilityOptions } from "./scope-visibility.js";
 import type { PackSemanticExecutor } from "./semantic/semantic-executor-seam.js";
+import { withWithheldSessions } from "./session-reads.js";
 import { canonicalMemoryKind, summaryContinuityFilter } from "./summary-memory.js";
 import { rankTextMatches } from "./text-ranking.js";
 import type {
@@ -43,11 +41,6 @@ import type {
 
 export interface ExplainOptions {
 	includePackContext?: boolean;
-}
-
-/** Lazily wrap a better-sqlite3 Database in a Drizzle ORM instance. */
-function getDrizzle(db: Database) {
-	return drizzle(db, { schema });
 }
 
 /** Structural type for the store parameter (avoids circular import). */
@@ -108,19 +101,10 @@ const MEMORY_KIND_BONUS: Record<string, number> = {
 export function ownershipFilterContext(
 	store: StoreHandle,
 	options: ScopeVisibilityOptions = store.scopeResolutionDeviceContext?.() ?? {},
-): OwnershipFilterContext {
-	const claimedDeviceIds = store.sameActorPeerIds?.() ?? [];
-	return {
-		actorId: store.actorId,
-		deviceId: store.deviceId,
-		claimedDeviceIds,
-		legacyActorIds: claimedDeviceIds.map((peerId) => `legacy-sync:${peerId}`),
-		enforceScopeVisibility: true,
-		visibleScopeIds: resolveVisibleScopeIds(store.db, store.deviceId, options),
-		scopeVisibilityDb: store.db,
-		expectedPublicKey: options.expectedPublicKey,
-		loadExpectedPublicKey: options.loadExpectedPublicKey,
-	};
+): CheckedReadContext {
+	const { db, actorId, deviceId } = store;
+	const sameActorPeerIds = () => store.sameActorPeerIds?.() ?? [];
+	return resolveOwnershipFilterContext({ db, actorId, deviceId, sameActorPeerIds }, options);
 }
 
 const PERSONAL_FIRST_BONUS = 0.45;
@@ -491,12 +475,9 @@ function projectWideningFilters(filters: MemoryFilters | undefined): MemoryFilte
 
 function markProjectWideningMetadata(store: StoreHandle, items: MemoryResult[]): MemoryResult[] {
 	if (items.length === 0) return items;
-	const sessionIds = new Set(
-		items.map((item) => item.session_id).filter((id): id is number => !!id),
-	);
-	const sessionProjects = loadSessionProjects(store, sessionIds);
+	const projects = loadProjects(store, items);
 	return items.map((item) => {
-		const sourceProject = sessionProjects.get(item.session_id) ?? null;
+		const sourceProject = projects.get(item.id) ?? null;
 		return {
 			...item,
 			metadata: {
@@ -856,12 +837,13 @@ function fetchResultsByIds(
 	ids: number[],
 	filters: MemoryFilters | undefined,
 	preserveFilteredKind: boolean,
+	readContext: CheckedReadContext,
 ): MemoryResult[] {
 	if (ids.length === 0) return [];
 	const placeholders = ids.map(() => "?").join(", ");
 	const params: unknown[] = [...ids];
 	const whereClauses = [`memory_items.id IN (${placeholders})`, "memory_items.active = 1"];
-	const filterResult = buildFilterClausesWithContext(filters, ownershipFilterContext(store));
+	const filterResult = buildFilterClausesWithContext(filters, readContext);
 	whereClauses.push(...filterResult.clauses);
 	params.push(...filterResult.params);
 	const joinClause = filterResult.joinSessions
@@ -1075,14 +1057,16 @@ export function search(
 	const effectiveQuery = sanitizeSearchQuery(query).clean_query;
 	let primary = searchOnce(store, effectiveQuery, limit, filters, eligible, summarySessionId);
 	if (primary.length === 0 && hasFallbackScriptQuery(effectiveQuery)) {
-		primary = searchFallbackResults(
-			store,
-			effectiveQuery,
-			substringTerms(effectiveQuery),
-			limit,
-			filters,
-			eligible,
-			summarySessionId,
+		primary = inOneSnapshot(store.db, () =>
+			searchFallbackResults(
+				store,
+				effectiveQuery,
+				substringTerms(effectiveQuery),
+				limit,
+				filters,
+				eligible,
+				summarySessionId,
+			),
 		);
 	}
 	const withShared = applySharedWidening(
@@ -1190,15 +1174,12 @@ function applyProjectWidening(
 		summarySessionId,
 	);
 	const seen = new Set(primary.map((item) => item.id));
-	const candidateSessionIds = new Set(
-		candidates.map((item) => item.session_id).filter((id): id is number => !!id),
-	);
-	const candidateSessionProjects = loadSessionProjects(store, candidateSessionIds);
+	const candidateProjects = loadProjects(store, candidates);
 
 	const foreign: MemoryResult[] = [];
 	for (const candidate of candidates) {
 		if (seen.has(candidate.id)) continue;
-		const sourceProject = candidateSessionProjects.get(candidate.session_id) ?? null;
+		const sourceProject = candidateProjects.get(candidate.id) ?? null;
 		if (sourceProject && projectMatchesFilter(projectFilter, sourceProject)) continue;
 		foreign.push(candidate);
 		seen.add(candidate.id);
@@ -1212,11 +1193,11 @@ function applyProjectWidening(
 function fileHintCandidateIds(
 	store: StoreHandle,
 	query: string,
-	scopeContext: OwnershipFilterContext,
+	scopeContext: CheckedReadContext,
 	options: RefQueryOptions,
 ): number[] {
 	return queryPathHints(query).flatMap((path) =>
-		findByFile(store.db, path, options, scopeContext).map((row) => row.id),
+		findByFile(store.db, path, () => scopeContext, options).map((row) => row.id),
 	);
 }
 
@@ -1354,13 +1335,31 @@ function searchFallbackResults(
 	return rerankResults(store, results, effectiveLimit, filters, query);
 }
 
-function searchOnce(
+type SearchPass = [
 	store: StoreHandle,
 	query: string,
-	limit = 10,
+	limit: number,
 	filters?: MemoryFilters,
-	eligible: (item: MemoryResult) => boolean = () => true,
+	eligible?: (item: MemoryResult) => boolean,
 	summarySessionId?: number | null,
+];
+
+/** One pass of the search. Access that ends meanwhile hides later text, because one snapshot decides. */
+function searchOnce(...pass: SearchPass): MemoryResult[] {
+	return inOneSnapshot(pass[0].db, () => searchSnapshot(...pass));
+}
+
+/** What one pass of the search may read. All its queries share it, so they agree. */
+function searchReadContext(
+	store: StoreHandle,
+	filters: MemoryFilters | undefined,
+): CheckedReadContext {
+	const context = ownershipFilterContext(store);
+	return filters?.project ? withWithheldSessions(store.db, context) : context;
+}
+
+function searchSnapshot(
+	...[store, query, limit, filters, eligible = () => true, summarySessionId]: SearchPass
 ): MemoryResult[] {
 	const effectiveLimit = Math.max(1, Math.trunc(limit));
 	const expanded = expandQuery(query);
@@ -1370,7 +1369,7 @@ function searchOnce(
 	// that SQL ordering missed, so we fetch more than the final limit.
 	const queryLimit = Math.min(Math.max(effectiveLimit * 4, effectiveLimit + 8), 200);
 
-	const scopeContext = ownershipFilterContext(store);
+	const scopeContext = searchReadContext(store, filters);
 	const filterResult = buildFilterClausesWithContext(filters, scopeContext);
 	const continuityFilter = summaryContinuityFilter(summarySessionId);
 	const rows = rankTextMatches(store.db, {
@@ -1379,7 +1378,7 @@ function searchOnce(
 		clauses: [...filterResult.clauses, ...continuityFilter.clauses],
 		params: [...filterResult.params, ...continuityFilter.params],
 		limit: queryLimit,
-		candidates: projectCandidateIds(store.db, filters),
+		candidates: projectCandidateIds(store.db, filters, scopeContext),
 	});
 	const preserveFilteredKind = typeof filters?.kind === "string" && filters.kind.trim().length > 0;
 	const results = rows.map((row) => rowToMemoryResult(row, preserveFilteredKind)).filter(eligible);
@@ -1391,7 +1390,7 @@ function searchOnce(
 			summarySessionId,
 		}),
 		...queryConceptHints(query).flatMap((concept) =>
-			findByConcept(store.db, concept, {
+			findByConcept(store.db, concept, () => scopeContext, {
 				limit: queryLimit,
 				project: filters?.project,
 				since: filters?.since,
@@ -1410,7 +1409,9 @@ function searchOnce(
 		newIds.length > 0
 			? [
 					...results,
-					...fetchResultsByIds(store, newIds, filters, preserveFilteredKind).filter(eligible),
+					...fetchResultsByIds(store, newIds, filters, preserveFilteredKind, scopeContext).filter(
+						eligible,
+					),
 				]
 			: results;
 
@@ -1724,18 +1725,16 @@ function loadItemsByIdsForExplain(
 	return { items, missingNotFound, missingProjectMismatch, missingFilterMismatch };
 }
 
-function loadSessionProjects(
-	store: StoreHandle,
-	sessionIds: Set<number>,
-): Map<number, string | null> {
-	if (sessionIds.size === 0) return new Map();
-	const orderedIds = [...sessionIds].sort((a, b) => a - b);
-	const d = getDrizzle(store.db);
-	const rows = d
-		.select({ id: schema.sessions.id, project: schema.sessions.project })
-		.from(schema.sessions)
-		.where(inArray(schema.sessions.id, orderedIds))
-		.all();
+function loadProjects(store: StoreHandle, items: MemoryResult[]): Map<number, string | null> {
+	const ids = JSON.stringify(items.map(({ id }) => id));
+	const rows = inOneSnapshot(store.db, () => {
+		const project = shownProjectSql(ownershipFilterContext(store));
+		return store.db
+			.prepare(`SELECT memory_items.id, ${project.sql} AS project
+				FROM memory_items JOIN sessions ON sessions.id = memory_items.session_id
+				WHERE memory_items.id IN (SELECT value FROM json_each(?))`)
+			.all(...project.params, ids) as Array<{ id: number; project: string | null }>;
+	});
 	return new Map(rows.map((row) => [row.id, row.project]));
 }
 
@@ -1840,9 +1839,9 @@ export function explain(
 		? (sanitizedQuery.match(/[A-Za-z0-9_]+/g) ?? []).map((t) => t.toLowerCase())
 		: [];
 
-	const sessionProjects = loadSessionProjects(
+	const projects = loadProjects(
 		store,
-		new Set(orderedItems.map(({ item }) => item.session_id).filter((sessionId) => sessionId > 0)),
+		orderedItems.map(({ item }) => item),
 	);
 	const referenceNow = new Date();
 	const itemsPayload = orderedItems.map(({ item, source, rank }) =>
@@ -1852,7 +1851,7 @@ export function explain(
 			rank,
 			queryTokens,
 			filters?.project ?? null,
-			sessionProjects.get(item.session_id) ?? null,
+			projects.get(item.id) ?? null,
 			includePackContext,
 			referenceNow,
 		),

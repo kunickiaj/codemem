@@ -37,7 +37,7 @@ import {
 	toJson,
 	toJsonNullable,
 } from "./db.js";
-import { buildFilterBranchesWithContext, type OwnershipFilterContext } from "./filters.js";
+import { buildFilterBranchesWithContext, type CheckedReadContext } from "./filters.js";
 import { saveForget } from "./forget-not-saved.js";
 import {
 	accountCaptureWrite,
@@ -1126,11 +1126,11 @@ export class MemoryStore {
 	 */
 	ownershipFilterContext(
 		options: ScopeVisibilityOptions = this.scopeResolutionDeviceContext(),
-	): OwnershipFilterContext {
+	): CheckedReadContext {
 		return resolveOwnershipFilterContext(this, options);
 	}
 
-	private scopeVisibleFilterContext(): OwnershipFilterContext {
+	private scopeVisibleFilterContext(): CheckedReadContext {
 		return this.ownershipFilterContext();
 	}
 
@@ -3918,12 +3918,12 @@ export class MemoryStore {
 
 	/** Find memories associated with a file path via the junction table index. */
 	findByFile(filePath: string, options?: RefQueryOptions): RefQueryResult[] {
-		return findByFileFn(this.db, filePath, options, this.ownershipFilterContext());
+		return findByFileFn(this.db, filePath, () => this.ownershipFilterContext(), options);
 	}
 
 	/** Find memories associated with a concept via the junction table index. */
 	findByConcept(concept: string, options?: RefQueryOptions): RefQueryResult[] {
-		return findByConceptFn(this.db, concept, options);
+		return findByConceptFn(this.db, concept, () => this.ownershipFilterContext(), options);
 	}
 
 	// close

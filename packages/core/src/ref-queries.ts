@@ -10,8 +10,12 @@
  */
 
 import type { Database } from "./db.js";
-import { buildFilterClausesWithContext, type OwnershipFilterContext } from "./filters.js";
-import { projectColumnClause } from "./project.js";
+import {
+	buildFilterClausesWithContext,
+	type CheckedReadContext,
+	memoryProjectClause,
+} from "./filters.js";
+import { inOneSnapshot } from "./memory-reads.js";
 import { normalizeConcept } from "./ref-populate.js";
 import { summaryLikeSqlPredicate } from "./summary-memory.js";
 
@@ -68,78 +72,51 @@ function appendSummaryEligibility(
 }
 
 /**
- * Find memories associated with a file path via the `memory_file_refs` index.
- *
- * If `filePath` ends with `/`, it is treated as a directory prefix and matches
- * all files under that directory. Otherwise, it performs an exact match.
- *
- * Store-backed callers must supply the current internal ownership context.
- * Omitting it preserves the unscoped low-level API for trusted database fixtures;
- * never use that form for runtime file-context retrieval.
+ * Looks up what the reader may read. It is called in the snapshot that also reads the rows, so
+ * access that another process ends meanwhile hides later text.
  */
-export function findByFile(
+export type ReadContextLookup = () => CheckedReadContext;
+
+/** The rows a reference index names, checked and filtered, newest first. */
+function referencedMemories(
 	db: Database,
-	filePath: string,
-	options?: RefQueryOptions,
-	ownership?: OwnershipFilterContext,
+	reference: { sql: string; params: unknown[] },
+	readContext: ReadContextLookup,
+	options: RefQueryOptions | undefined,
 ): RefQueryResult[] {
-	const trimmed = filePath.trim();
-	if (!trimmed) return [];
+	return inOneSnapshot(db, () => readReferenced(db, reference, readContext(), options));
+}
 
-	const limit = options?.limit ?? 20;
-	const isDir = trimmed.endsWith("/");
-
-	const refClauses: string[] = [];
-	const refParams: unknown[] = [];
-
-	if (isDir) {
-		const escaped = escapeSqlLikePattern(trimmed);
-		refClauses.push("mfr.file_path LIKE ? ESCAPE '\\'");
-		refParams.push(`${escaped}%`);
-	} else {
-		refClauses.push("mfr.file_path = ?");
-		refParams.push(trimmed);
-	}
-
-	if (options?.relation) {
-		refClauses.push("mfr.relation = ?");
-		refParams.push(options.relation);
-	}
-
-	const outerClauses: string[] = ["mi.active = 1"];
-	const outerParams: unknown[] = [];
+function readReferenced(
+	db: Database,
+	reference: { sql: string; params: unknown[] },
+	ownership: CheckedReadContext,
+	options: RefQueryOptions | undefined,
+): RefQueryResult[] {
+	const clauses: string[] = ["mi.active = 1"];
+	const params: unknown[] = [...reference.params];
 	let joinClause = "";
-
 	if (options?.project) {
-		const { clause, params } = projectColumnClause(
-			"COALESCE(sessions.project, mi.project)",
-			options.project,
-		);
-		if (clause) {
+		const project = memoryProjectClause(options.project, ownership, { memories: "mi" });
+		if (project) {
 			joinClause = " JOIN sessions ON sessions.id = mi.session_id";
-			outerClauses.push(clause);
-			outerParams.push(...params);
+			clauses.push(project.clause);
+			params.push(...project.params);
 		}
 	}
-
 	if (options?.kind) {
-		outerClauses.push("mi.kind = ?");
-		outerParams.push(options.kind);
+		clauses.push("mi.kind = ?");
+		params.push(options.kind);
 	}
-
 	if (options?.since) {
-		outerClauses.push("mi.created_at > ?");
-		outerParams.push(options.since);
+		clauses.push("mi.created_at > ?");
+		params.push(options.since);
 	}
-	appendSummaryEligibility(outerClauses, outerParams, options?.summarySessionId);
+	appendSummaryEligibility(clauses, params, options?.summarySessionId);
 	const visibility = buildFilterClausesWithContext(null, ownership);
 	// The shared predicates qualify memory_items; this query uses the mi alias.
-	outerClauses.push(
-		...visibility.clauses.map((clause) => clause.replaceAll("memory_items.", "mi.")),
-	);
-	outerParams.push(...visibility.params);
-
-	const params: unknown[] = [...refParams, ...outerParams, limit];
+	clauses.push(...visibility.clauses.map((clause) => clause.replaceAll("memory_items.", "mi.")));
+	params.push(...visibility.params, options?.limit ?? 20);
 
 	const sql = `
 		SELECT mi.id, mi.session_id, mi.kind, mi.title, mi.subtitle,
@@ -147,17 +124,37 @@ export function findByFile(
 			mi.created_at, mi.updated_at, mi.files_read, mi.files_modified,
 			mi.concepts, mi.metadata_json
 		FROM memory_items mi${joinClause}
-		WHERE mi.id IN (
-			SELECT DISTINCT mfr.memory_id
-			FROM memory_file_refs mfr
-			WHERE ${refClauses.join(" AND ")}
-		)
-		AND ${outerClauses.join(" AND ")}
+		WHERE mi.id IN (${reference.sql})
+		AND ${clauses.join(" AND ")}
 		ORDER BY mi.created_at DESC
 		LIMIT ?
 	`;
-
 	return db.prepare(sql).all(...params) as RefQueryResult[];
+}
+
+/**
+ * Find memories associated with a file path via the `memory_file_refs` index.
+ *
+ * If `filePath` ends with `/`, it is treated as a directory prefix and matches
+ * all files under that directory. Otherwise, it performs an exact match.
+ */
+export function findByFile(
+	db: Database,
+	filePath: string,
+	readContext: ReadContextLookup,
+	options?: RefQueryOptions,
+): RefQueryResult[] {
+	const trimmed = filePath.trim();
+	if (!trimmed) return [];
+	const isDir = trimmed.endsWith("/");
+	const clauses = [isDir ? "mfr.file_path LIKE ? ESCAPE '\\'" : "mfr.file_path = ?"];
+	const params: unknown[] = [isDir ? `${escapeSqlLikePattern(trimmed)}%` : trimmed];
+	if (options?.relation) {
+		clauses.push("mfr.relation = ?");
+		params.push(options.relation);
+	}
+	const sql = `SELECT DISTINCT mfr.memory_id FROM memory_file_refs mfr WHERE ${clauses.join(" AND ")}`;
+	return referencedMemories(db, { sql, params }, readContext, options);
 }
 
 /**
@@ -169,57 +166,11 @@ export function findByFile(
 export function findByConcept(
 	db: Database,
 	concept: string,
+	readContext: ReadContextLookup,
 	options?: RefQueryOptions,
 ): RefQueryResult[] {
 	const normalized = normalizeConcept(concept);
 	if (!normalized) return [];
-
-	const limit = options?.limit ?? 20;
-
-	const outerClauses: string[] = ["mi.active = 1"];
-	const outerParams: unknown[] = [];
-	let joinClause = "";
-
-	if (options?.project) {
-		const { clause, params } = projectColumnClause(
-			"COALESCE(sessions.project, mi.project)",
-			options.project,
-		);
-		if (clause) {
-			joinClause = " JOIN sessions ON sessions.id = mi.session_id";
-			outerClauses.push(clause);
-			outerParams.push(...params);
-		}
-	}
-
-	if (options?.kind) {
-		outerClauses.push("mi.kind = ?");
-		outerParams.push(options.kind);
-	}
-
-	if (options?.since) {
-		outerClauses.push("mi.created_at > ?");
-		outerParams.push(options.since);
-	}
-	appendSummaryEligibility(outerClauses, outerParams, options?.summarySessionId);
-
-	const params: unknown[] = [normalized, ...outerParams, limit];
-
-	const sql = `
-		SELECT mi.id, mi.session_id, mi.kind, mi.title, mi.subtitle,
-			mi.body_text, mi.narrative, mi.confidence, mi.tags_text,
-			mi.created_at, mi.updated_at, mi.files_read, mi.files_modified,
-			mi.concepts, mi.metadata_json
-		FROM memory_items mi${joinClause}
-		WHERE mi.id IN (
-			SELECT DISTINCT mcr.memory_id
-			FROM memory_concept_refs mcr
-			WHERE mcr.concept = ?
-		)
-		AND ${outerClauses.join(" AND ")}
-		ORDER BY mi.created_at DESC
-		LIMIT ?
-	`;
-
-	return db.prepare(sql).all(...params) as RefQueryResult[];
+	const sql = "SELECT DISTINCT mcr.memory_id FROM memory_concept_refs mcr WHERE mcr.concept = ?";
+	return referencedMemories(db, { sql, params: [normalized] }, readContext, options);
 }

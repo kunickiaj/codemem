@@ -1,4 +1,5 @@
 import type { Database } from "./db.js";
+import { type OwnershipFilterContext, withheldSessionsSql } from "./filters.js";
 import { projectColumnClause } from "./project.js";
 import type { MemoryFilters } from "./types.js";
 
@@ -14,18 +15,21 @@ const MAX_PROJECT_CANDIDATES = 5000;
 export function projectCandidateIds(
 	db: Database,
 	filters: MemoryFilters | null | undefined,
+	ownership?: OwnershipFilterContext,
 ): number[] | null {
 	if (!filters?.project) return null;
 	const { clause, params } = projectColumnClause("sessions.project", filters.project);
 	if (!clause) return null;
 	const alias = filters.projectRecallAlias?.label ?? null;
-	// A session without a project falls back to the project on the memory.
+	const withheld = withheldSessionsSql(ownership);
+	// In a session without a project, or one that is withheld, the project on the memory counts.
 	const ids = db
 		.prepare(`SELECT memory_items.id FROM sessions
 		CROSS JOIN memory_items ON memory_items.session_id = sessions.id
 		WHERE ${clause} OR sessions.project = ? OR sessions.project IS NULL
+		${withheld ? `OR sessions.id IN (${withheld.sql})` : ""}
 		LIMIT ?`)
 		.pluck()
-		.all(...params, alias, MAX_PROJECT_CANDIDATES + 1) as number[];
+		.all(...params, alias, ...(withheld?.params ?? []), MAX_PROJECT_CANDIDATES + 1) as number[];
 	return ids.length > MAX_PROJECT_CANDIDATES ? null : ids;
 }

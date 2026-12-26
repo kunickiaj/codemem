@@ -11,11 +11,16 @@ import {
 	toJson,
 	toJsonNullable,
 } from "./db.js";
-import { buildFilterClausesWithContext } from "./filters.js";
+import {
+	buildFilterClausesWithContext,
+	memoryProjectClause,
+	type OwnershipFilterContext,
+	unreadableMemoriesSql,
+} from "./filters.js";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
 import { writeMemoryRevision } from "./memory-revision-writes.js";
 import { expandUserPath } from "./observer-config.js";
-import { projectColumnClause, resolveProject as resolveProjectName } from "./project.js";
+import { resolveProject as resolveProjectName } from "./project.js";
 import { cleanProjectIdentity } from "./project-identity.js";
 import * as schema from "./schema.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
@@ -32,6 +37,7 @@ type JsonObject = Record<string, unknown>;
 type MemoryInsert = typeof schema.memoryItems.$inferInsert;
 
 interface ScopeFilter {
+	context: OwnershipFilterContext;
 	clauses: string[];
 	params: unknown[];
 }
@@ -123,14 +129,16 @@ function resolveLocalDeviceId(db: Database): string {
 function buildScopeFilter(db: Database, keysDir?: string): ScopeFilter {
 	const deviceId = resolveLocalDeviceId(db);
 	const runtimeKeysDir = keysDir ?? (process.env.CODEMEM_KEYS_DIR?.trim() || undefined);
-	return buildFilterClausesWithContext(null, {
+	const context: OwnershipFilterContext = {
 		actorId: "export",
 		deviceId,
 		enforceScopeVisibility: true,
 		scopeVisibilityDb: db,
 		loadExpectedPublicKey: () =>
 			loadRuntimeSigningPublicKey(db, { deviceId, keysDir: runtimeKeysDir }) ?? undefined,
-	});
+	};
+	const { clauses, params } = buildFilterClausesWithContext(null, context);
+	return { context, clauses, params };
 }
 
 function resolveImportDeviceId(db: Database): string {
@@ -261,32 +269,44 @@ function querySessions(
 	scopeFilter: ScopeFilter,
 	includeInactive: boolean,
 ): JsonObject[] {
-	let sql = "SELECT * FROM sessions";
 	const params: unknown[] = [];
-	const clauses: string[] = [];
 	const memoryClauses = ["memory_items.session_id = sessions.id", ...scopeFilter.clauses];
 	if (project) {
-		const filter = projectColumnClause("COALESCE(sessions.project, memory_items.project)", project);
-		if (filter.clause) memoryClauses.push(filter.clause);
+		const filter = memoryProjectClause(project, scopeFilter.context);
+		if (filter) memoryClauses.push(filter.clause);
 		// Scope parameters precede project parameters inside this EXISTS.
-		params.push(...scopeFilter.params, ...filter.params);
+		params.push(...scopeFilter.params, ...(filter?.params ?? []));
 	} else {
 		params.push(...scopeFilter.params);
 	}
 	if (!includeInactive) memoryClauses.splice(1, 0, "memory_items.active = 1");
 	if (since) {
-		memoryClauses.push(
-			"(sessions.started_at >= ? OR (sessions.started_at = '' AND memory_items.created_at >= ?))",
-		);
+		memoryClauses.push("(shown_start >= ? OR (shown_start = '' AND memory_items.created_at >= ?))");
 		params.push(since, since);
 	}
-	clauses.push(`EXISTS (SELECT 1 FROM memory_items WHERE ${memoryClauses.join(" AND ")})`);
-	if (clauses.length > 0) sql += ` WHERE ${clauses.join(" AND ")}`;
-	sql += " ORDER BY started_at ASC";
-	const rows = db.prepare(sql).all(...params) as JsonObject[];
+	// The order and the cutoff date would tell when a withheld session began. It counts as one
+	// without a date, like a session that was imported without its data.
+	const withheld = unreadableMemoriesSql(scopeFilter.context, "session_id");
+	const start = withheld
+		? `CASE WHEN id IN (${withheld.sql}) THEN '' ELSE started_at END`
+		: "started_at";
+	const rows = db
+		.prepare(`SELECT * FROM (SELECT *, ${start} AS shown_start,
+				${withheld ? `id IN (${withheld.sql})` : "0"} AS withheld FROM sessions) AS sessions
+			WHERE EXISTS (SELECT 1 FROM memory_items WHERE ${memoryClauses.join(" AND ")})
+			ORDER BY shown_start ASC, id ASC`)
+		.all(...(withheld ? [...withheld.params, ...withheld.params] : []), ...params) as JsonObject[];
 	return rows
-		.filter((row) => !since || String(row.started_at) >= since || isRedactedSessionPlaceholder(row))
-		.map((row) => parseRowJsonFields(row, ["metadata_json"]));
+		.filter(
+			(row) =>
+				!since ||
+				String(row.shown_start) >= since ||
+				row.withheld === 1 ||
+				isRedactedSessionPlaceholder(row),
+		)
+		.map(({ shown_start: _start, withheld: _withheld, ...row }) =>
+			parseRowJsonFields(row, ["metadata_json"]),
+		);
 }
 
 function fetchBySessionIds(
@@ -391,12 +411,9 @@ function fetchMemoryRows(
 	const params: unknown[] = [...sessionIds, ...scopeFilter.params];
 	if (!opts.includeInactive) clauses.push("memory_items.active = 1");
 	if (opts.project) {
-		const filter = projectColumnClause(
-			"COALESCE(sessions.project, memory_items.project)",
-			opts.project,
-		);
-		if (filter.clause) clauses.push(filter.clause);
-		params.push(...filter.params);
+		const filter = memoryProjectClause(opts.project, scopeFilter.context);
+		if (filter) clauses.push(filter.clause);
+		params.push(...(filter?.params ?? []));
 	}
 	return db
 		.prepare(
@@ -409,66 +426,88 @@ export function exportMemories(opts: ExportOptions = {}): ExportPayload {
 	const db = connect(resolveDbPath(opts.dbPath));
 	try {
 		assertSchemaReady(db);
-		const resolvedProject = resolveExportProject(opts);
-		const filters: JsonObject = {};
-		if (resolvedProject) filters.project = resolvedProject;
-		if (opts.since) filters.since = opts.since;
-		const scopeFilter = buildScopeFilter(db, opts.keysDir);
-
-		const { sessions, sessionIds, safeIds } = queryExportSessions(
-			db,
-			resolvedProject,
-			opts,
-			scopeFilter,
-		);
-
-		const memories = fetchMemoryRows(db, sessionIds, scopeFilter, {
-			includeInactive: opts.includeInactive,
-			project: resolvedProject,
-		}).map((row) => parseMemoryExportRow(row));
-
-		const summaries = fetchBySessionIds(
-			db,
-			"session_summaries",
-			safeIds,
-			"created_at_epoch ASC",
-		).map((row) => parseRowJsonFields(row, ["metadata_json", "files_read", "files_edited"]));
-
-		const prompts = fetchBySessionIds(db, "user_prompts", safeIds, "created_at_epoch ASC").map(
-			(row) => parseRowJsonFields(row, ["metadata_json"]),
-		);
-
-		const promptImportKeys = new Map<number, string>();
-		for (const prompt of prompts) {
-			if (typeof prompt.id === "number" && typeof prompt.import_key === "string") {
-				promptImportKeys.set(prompt.id, prompt.import_key);
-			}
-		}
-		for (const memory of memories) {
-			if (typeof memory.user_prompt_id === "number") {
-				memory.user_prompt_import_key = promptImportKeys.get(memory.user_prompt_id) ?? null;
-			}
-		}
-
-		return {
-			version: "1.0",
-			exported_at: nowIso(),
-			export_metadata: {
-				tool_version: "codemem",
-				projects: [...new Set(sessions.map((s) => String(s.project ?? "")).filter(Boolean))],
-				total_memories: memories.length,
-				total_sessions: sessions.length,
-				include_inactive: Boolean(opts.includeInactive),
-				filters,
-			},
-			sessions,
-			memory_items: memories,
-			session_summaries: summaries,
-			user_prompts: prompts,
-		};
+		// One snapshot, so access that another process ends meanwhile hides all of a session or nothing.
+		return db.transaction(() => readExport(db, opts))();
 	} finally {
 		db.close();
 	}
+}
+
+/**
+ * Prompts that name an unreadable memory. A memory can be in another session than its prompt, so a
+ * readable session doesn't show where the prompt came from.
+ */
+function promptsOfUnreadableMemories(
+	db: Database,
+	prompts: JsonObject[],
+	scopeFilter: ScopeFilter,
+): Set<unknown> {
+	const rows = db
+		.prepare(`SELECT DISTINCT user_prompt_id FROM memory_items
+			WHERE user_prompt_id IN (SELECT value FROM json_each(?))
+			AND NOT COALESCE((${scopeFilter.clauses.join(" AND ")}), 0)`)
+		.pluck()
+		.all(JSON.stringify(prompts.map((prompt) => prompt.id)), ...scopeFilter.params);
+	return new Set(rows);
+}
+
+function readExport(db: Database, opts: ExportOptions): ExportPayload {
+	const resolvedProject = resolveExportProject(opts);
+	const filters: JsonObject = {};
+	if (resolvedProject) filters.project = resolvedProject;
+	if (opts.since) filters.since = opts.since;
+	const scopeFilter = buildScopeFilter(db, opts.keysDir);
+
+	const { sessions, sessionIds, safeIds } = queryExportSessions(
+		db,
+		resolvedProject,
+		opts,
+		scopeFilter,
+	);
+
+	const memories = fetchMemoryRows(db, sessionIds, scopeFilter, {
+		includeInactive: opts.includeInactive,
+		project: resolvedProject,
+	}).map((row) => parseMemoryExportRow(row));
+
+	const summaries = fetchBySessionIds(db, "session_summaries", safeIds, "created_at_epoch ASC").map(
+		(row) => parseRowJsonFields(row, ["metadata_json", "files_read", "files_edited"]),
+	);
+
+	const storedPrompts = fetchBySessionIds(db, "user_prompts", safeIds, "created_at_epoch ASC");
+	const withheld = promptsOfUnreadableMemories(db, storedPrompts, scopeFilter);
+	const prompts = storedPrompts
+		.filter((row) => !withheld.has(row.id))
+		.map((row) => parseRowJsonFields(row, ["metadata_json"]));
+
+	const promptImportKeys = new Map<number, string>();
+	for (const prompt of prompts) {
+		if (typeof prompt.id === "number" && typeof prompt.import_key === "string") {
+			promptImportKeys.set(prompt.id, prompt.import_key);
+		}
+	}
+	for (const memory of memories) {
+		if (typeof memory.user_prompt_id === "number") {
+			memory.user_prompt_import_key = promptImportKeys.get(memory.user_prompt_id) ?? null;
+		}
+	}
+
+	return {
+		version: "1.0",
+		exported_at: nowIso(),
+		export_metadata: {
+			tool_version: "codemem",
+			projects: [...new Set(sessions.map((s) => String(s.project ?? "")).filter(Boolean))],
+			total_memories: memories.length,
+			total_sessions: sessions.length,
+			include_inactive: Boolean(opts.includeInactive),
+			filters,
+		},
+		sessions,
+		memory_items: memories,
+		session_summaries: summaries,
+		user_prompts: prompts,
+	};
 }
 
 export function readImportPayload(inputFile: string): ExportPayload {
