@@ -244,6 +244,26 @@ function projectDaemonError(
 	return "error";
 }
 
+/** Asks for what only a person can answer about paired devices. It doesn't change the sync state. */
+function addDeviceQuestions(
+	open: OperationalStatusSnapshot["sync"]["device_questions"],
+	attention: StatusAttention[],
+): void {
+	if (!open) return;
+	if (open.approve_key > 0)
+		attention.push({
+			code: "device_key_changed",
+			severity: "warning",
+			message: `${plural(open.approve_key, "paired device has", "paired devices have")} another key than before; run \`codemem sync peers approve-key\``,
+		});
+	if (open.confirm_own_device > 0)
+		attention.push({
+			code: "own_device_unconfirmed",
+			severity: "warning",
+			message: `${plural(open.confirm_own_device, "of your devices waits", "of your devices wait")} for your confirmation; run \`codemem sync peers confirm\``,
+		});
+}
+
 function projectSync(
 	enabled: boolean,
 	snapshot: OperationalStatusSnapshot | null,
@@ -252,6 +272,16 @@ function projectSync(
 ): SyncState {
 	if (!enabled) return "disabled";
 	if (!snapshot) return "unknown";
+	const state = projectPeerSync(snapshot, checkedAt, attention);
+	addDeviceQuestions(snapshot.sync.device_questions, attention);
+	return state;
+}
+
+function projectPeerSync(
+	snapshot: OperationalStatusSnapshot,
+	checkedAt: Date,
+	attention: StatusAttention[],
+): SyncState {
 	if (snapshot.sync.daemon_error || snapshot.sync.needs_attention) {
 		return projectDaemonError(snapshot.sync, checkedAt, attention);
 	}

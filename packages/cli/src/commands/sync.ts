@@ -57,6 +57,7 @@ import {
 import { buildCoordinatorCommand } from "./coordinator.js";
 import { pairedDeliveryLossLines } from "./coordinator-join-preview.js";
 import { buildSyncBootstrapCommand } from "./sync-bootstrap.js";
+import { buildDeviceQuestionCommands } from "./sync-device-questions.js";
 import { printHiddenMemories } from "./sync-doctor-hidden.js";
 import { directSyncPeerIssues } from "./sync-doctor-transport.js";
 import { buildSyncDuplicatesCommand, printable } from "./sync-duplicates.js";
@@ -1000,6 +1001,7 @@ peersRemoveCmd.action((peerRef: string, opts: { db?: string; dbPath?: string; js
 	removeSyncPeer(peerRef, opts),
 );
 peersCommand.addCommand(peersRemoveCmd);
+for (const command of buildDeviceQuestionCommands()) peersCommand.addCommand(command);
 syncCommand.addCommand(peersCommand);
 syncCommand.addCommand(relayKeysCommand);
 syncCommand.addCommand(approveRelayKeyCommand);

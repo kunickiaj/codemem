@@ -1,4 +1,5 @@
 import { columnExists, type Database, tableExists } from "./db.js";
+import { countDeviceQuestions, type DeviceQuestionKind } from "./device-questions.js";
 import { resolveVisibleScopeIds } from "./scope-visibility.js";
 import { loadRuntimeSigningPublicKey } from "./sync-identity.js";
 import {
@@ -30,6 +31,8 @@ export interface OperationalStatusSnapshot {
 		latest_peer_sync_at?: string | null;
 		/** Changes that weren't applied, as this device may see them now. */
 		unapplied?: UnappliedReport;
+		/** Open questions about paired devices that a person has to answer. */
+		device_questions?: Record<DeviceQuestionKind, number>;
 	};
 	maintenance: {
 		state: OperationalMaintenanceState;
@@ -126,7 +129,16 @@ function collectSync(db: Database): OperationalStatusSnapshot["sync"] {
 		latest_peer_sync_at: peersTablePresent
 			? latestTimestamp(db, "SELECT MAX(last_sync_at) AS at FROM sync_peers")
 			: null,
+		device_questions: deviceQuestions(db),
 	};
+}
+
+function deviceQuestions(db: Database): Record<DeviceQuestionKind, number> {
+	try {
+		return countDeviceQuestions(db);
+	} catch {
+		return { approve_key: 0, confirm_own_device: 0 };
+	}
 }
 
 function timestamp(value: unknown): string | null {

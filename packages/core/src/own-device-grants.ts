@@ -63,6 +63,18 @@ export function confirmOwnDevice(db: Database, input: OwnDeviceConfirmation): bo
 		.immediate();
 }
 
+/** Whether the device is assigned to this person and still waits for their confirmation. Reads only. */
+export function unconfirmedOwnDevice(
+	db: Database,
+	deviceId: string,
+	localActorId: string,
+): boolean {
+	return (
+		ownAssignment(db, deviceId, localActorId) !== null &&
+		confirmedOwnDevice(db, deviceId, localActorId) === null
+	);
+}
+
 /** The device's pinned key while a person's confirmation covers it, or null. Reads only. */
 export function confirmedOwnDevice(
 	db: Database,

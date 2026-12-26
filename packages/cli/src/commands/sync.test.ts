@@ -458,8 +458,8 @@ describe("formatSyncAttempt", () => {
 
 	it("registers peer repair subcommands", () => {
 		const peers = syncCommand.commands.find((command) => command.name() === "peers");
-		expect(peers?.commands.map((command) => command.name())).toEqual(["remove"]);
-		expect(peers?.helpInformation()).toContain("remove");
+		const names = peers?.commands.map((command) => command.name());
+		expect(names).toEqual(["remove", "confirm", "approve-key"]);
 	});
 
 	it("signs bootstrap status and snapshot requests for the selected peer", async () => {
