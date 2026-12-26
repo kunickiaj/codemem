@@ -38,6 +38,15 @@ export type DeviceCommand =
 	| { do: "write"; title: string; project: string; text: string }
 	| { do: "edit"; title: string; text: string }
 	| { do: "forget"; title: string }
+	/** Stops sending a Project to a peer, as the Project filter of a pairing does. */
+	| { do: "filter"; peer: string; project: string }
+	/**
+	 * Stores a second copy of a memory in another Space. Sync no longer makes one on purpose, but
+	 * stores from earlier releases can hold them. Works only for a memory that the device received.
+	 */
+	| { do: "duplicate"; title: string; space: string }
+	/** Deletes the copy in this Space, so the other one is left as if it had been the only one. */
+	| { do: "removeDuplicate"; title: string; space: string }
 	/** One pass of the sync daemon. */
 	| { do: "pass" }
 	| { do: "report" };
@@ -65,8 +74,10 @@ export interface SyncAttempt {
 	transport: string | null;
 }
 export interface DeviceReport {
-	/** By title. */
+	/** One copy by title: the live one stored first, or the one stored first if none is live. */
 	memories: Record<string, StoredCopy>;
+	/** Every other stored copy, for the titles that have more than one. */
+	extraCopies: Record<string, StoredCopy[]>;
 	/** The keys of memories this device holds a deletion record for. */
 	deletions: string[];
 	/** The devices this one holds as current members, by Space. */

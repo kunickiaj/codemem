@@ -14,6 +14,7 @@ import {
 	loadPublicKey,
 	MemoryStore,
 	recordPairingTransportEvidence,
+	setPeerProjectFilterChecked,
 	updatePeerAddresses,
 } from "@codemem/core";
 import { serve } from "@hono/node-server";
@@ -127,10 +128,53 @@ function edit({ title, text }: Extract<DeviceCommand, { do: "edit" }>): void {
 	store.memoryCorrectionForUser(id, { ...reviewed, audienceToken: audience?.token, ...change });
 }
 
-function memories(): DeviceReport["memories"] {
+/** Adds the Project to the pairing's excluded ones, with the check the Viewer and the CLI make. */
+function filter({ peer, project }: Extract<DeviceCommand, { do: "filter" }>): void {
+	const row = store.db
+		.prepare(`SELECT projects_include_json AS include, projects_exclude_json AS exclude
+			FROM sync_peers WHERE peer_device_id = ?`)
+		.get(peer) as { include: string | null; exclude: string | null } | undefined;
+	if (!row) throw new Error(`${spec.id} has no pairing with ${peer}`);
+	const list = (json: string | null) => JSON.parse(json ?? "[]") as string[];
+	const exclude = [...new Set([...list(row.exclude), project])];
+	const lists = { include: list(row.include), exclude };
+	const saved = setPeerProjectFilterChecked(store.db, peer, lists);
+	if (saved !== "saved") throw new Error(saved);
+}
+
+const copiesIn = (title: string, space: string) =>
+	store.db
+		.prepare("SELECT id FROM memory_items WHERE title = ? AND scope_id = ?")
+		.pluck()
+		.all(title, space) as number[];
+
+function duplicate({ title, space }: Extract<DeviceCommand, { do: "duplicate" }>): void {
+	if (copiesIn(title, space).length > 0) throw new Error(`${title} is already in ${space}`);
+	const names = store.db.prepare("SELECT name FROM pragma_table_info('memory_items')").pluck();
+	const columns = (names.all() as string[]).filter((name) => name !== "id");
+	const values = columns.map((name) => (name === "scope_id" ? "?" : name));
+	store.db
+		.prepare(
+			`INSERT INTO memory_items (${columns}) SELECT ${values} FROM memory_items WHERE id = ?`,
+		)
+		.run(space, liveMemory(title));
+}
+
+function removeDuplicate({ title, space }: Extract<DeviceCommand, { do: "removeDuplicate" }>) {
+	const [id, ...others] = copiesIn(title, space);
+	const stored = store.db
+		.prepare("SELECT COUNT(*) FROM memory_items WHERE title = ?")
+		.pluck()
+		.get(title);
+	if (id === undefined || others.length > 0 || Number(stored) < 2)
+		throw new Error(`${spec.id} holds no second copy of ${title} in ${space}`);
+	store.db.prepare("DELETE FROM memory_items WHERE id = ?").run(id);
+}
+
+function copies(): Pick<DeviceReport, "memories" | "extraCopies"> {
 	const rows = store.db
 		.prepare(`SELECT id, import_key AS key, title, active, body_text AS text, rev AS revision, scope_id AS space
-			FROM memory_items ORDER BY title, active`)
+			FROM memory_items ORDER BY title, active DESC, id`)
 		.all() as Array<{
 		id: number;
 		key: string;
@@ -140,14 +184,16 @@ function memories(): DeviceReport["memories"] {
 		revision: number;
 		space: string;
 	}>;
-	const report: DeviceReport["memories"] = {};
-	for (const { id, title, active, ...copy } of rows) {
-		if (active === 1 && report[title]?.live) throw new Error(`Two live copies of ${title}`);
+	const memories: DeviceReport["memories"] = {};
+	const extraCopies: DeviceReport["extraCopies"] = {};
+	for (const { id, title, active, ...row } of rows) {
 		const received = !memoryWrittenHere(store.db, id, store.deviceId);
 		const readable = active === 1 && store.get(id) !== null;
-		report[title] = { ...copy, live: active === 1, readable, received };
+		const copy = { ...row, live: active === 1, readable, received };
+		if (memories[title]) extraCopies[title] = [...(extraCopies[title] ?? []), copy];
+		else memories[title] = copy;
 	}
-	return report;
+	return { memories, extraCopies };
 }
 
 const deletions = (): string[] =>
@@ -188,6 +234,12 @@ await serveChannel<DeviceCommand>((command) => {
 			return edit(command);
 		case "forget":
 			return store.forget(liveMemory(command.title));
+		case "filter":
+			return filter(command);
+		case "duplicate":
+			return duplicate(command);
+		case "removeDuplicate":
+			return removeDuplicate(command);
 		case "pass":
 			return runTickOnce(
 				dbPath,
@@ -200,7 +252,7 @@ await serveChannel<DeviceCommand>((command) => {
 			);
 		case "report":
 			return {
-				memories: memories(),
+				...copies(),
 				deletions: deletions(),
 				members: members(),
 				attempts: attempts(),

@@ -335,6 +335,24 @@ export class DeviceHarness {
 		return this.device(id).send({ do: "forget", title });
 	}
 
+	/** Stops sending the Project to the peer. What the peer holds already stays there. */
+	filter(id: string, peer: string, project: string): Promise<unknown> {
+		return this.device(id).send({ do: "filter", peer, project });
+	}
+
+	/**
+	 * Gives the device a second copy of a memory, in another Space. Works only for a memory that the
+	 * device received.
+	 */
+	duplicate(id: string, title: string, space: string): Promise<unknown> {
+		return this.device(id).send({ do: "duplicate", title, space });
+	}
+
+	/** Deletes the device's copy in this Space, while it holds another. */
+	removeDuplicate(id: string, title: string, space: string): Promise<unknown> {
+		return this.device(id).send({ do: "removeDuplicate", title, space });
+	}
+
 	async report(id: string): Promise<DeviceReport> {
 		return (await this.device(id).send({ do: "report" })) as DeviceReport;
 	}
@@ -360,7 +378,9 @@ export class DeviceHarness {
 		for (let round = 0; round < MAX_SETTLE_ROUNDS; round += 1) {
 			for (const id of this.options.devices) await this.pass(id);
 			const { devices } = await this.observe();
-			const after = JSON.stringify(Object.values(devices).map(({ memories }) => memories));
+			const after = JSON.stringify(
+				Object.values(devices).map(({ memories, extraCopies }) => [memories, extraCopies]),
+			);
 			unchanged = after === before ? unchanged + 1 : 0;
 			if (unchanged === 2) return true;
 			before = after;
