@@ -22,6 +22,7 @@ import {
 import { canonicalKeyId } from "../../core/src/retired-device-aliases.js";
 import { releaseSpaceMovePauses, runTickOnce } from "../../core/src/sync-daemon.js";
 import { getReplicationCursor, pruneReplicationOps } from "../../core/src/sync-replication.js";
+import { CLOSED_LOOPBACK_URL } from "./relay-reachability-test-fixtures.js";
 import { createSyncApp } from "./sync-app.js";
 import { SCOPE } from "./sync-channel-dispatch-test-fixtures.js";
 import { passFixture } from "./sync-channel-pass-test-fixtures.js";
@@ -380,13 +381,10 @@ it.each(flows)(
 
 it("reports a peer whose listener is down as a connectivity failure, and sends no plaintext", async () => {
 	const f = await defaultsFixture();
-	// A port nothing listens on, as when the peer's device is off.
-	const closed = createNetServer();
-	await new Promise<void>((resolve) => closed.listen(0, "127.0.0.1", resolve));
-	const { port } = closed.address() as AddressInfo;
-	await new Promise((resolve) => closed.close(resolve));
+	// An address that refuses, as when the peer's device is off.
+	const { host } = new URL(CLOSED_LOOPBACK_URL);
 
-	const result = await syncOnce(f.client.db, f.remote.localDeviceId, [`127.0.0.1:${port}`], {
+	const result = await syncOnce(f.client.db, f.remote.localDeviceId, [host], {
 		keysDir: f.remote.peerKeysDir,
 		dbPath: f.options.dbPath,
 		scanner: f.client.scanner,
