@@ -13,12 +13,10 @@ import { cleanProjectIdentity, isMalformedProjectIdentity } from "./project-iden
 import { projectInventoryGroupKeys, projectInventoryNameKey } from "./project-inventory-groups.js";
 import { receivedProjectOriginSql } from "./project-inventory-index.js";
 import {
-	canonicalRepositoryProjectIdentity,
 	hasConflictingRepositoryMappings,
 	hasRecordedRepositoryWorkspace,
 	normalizeRepositoryWorkspaceIdentity,
 	type RepositoryIdentitySnapshot,
-	readRepositoryIdentitySnapshot,
 	repositoryIdentitiesByWorkspace,
 	repositoryIdentityForWorkspace,
 	withRepositoryMappingAliases,
@@ -36,6 +34,13 @@ import {
 } from "./scope-resolution.js";
 import { resolveMemoryScopeId } from "./scope-stamping.js";
 import { shownSessionSql } from "./session-reads.js";
+import {
+	type RepositoryIdentitySnapshots,
+	readRepositoryIdentitySnapshots,
+	readShownRepositoryIdentitySnapshot,
+	type ShownRepositoryIdentities,
+	shownRepositoryIdentityReader,
+} from "./shown-repository-identities.js";
 import {
 	describeSpaceAccessChange,
 	type SpaceAccessChange,
@@ -178,7 +183,8 @@ export interface ProjectScopeInventoryOptions {
 	 * A decision that has to know every Project leaves it out.
 	 */
 	readContext?: CheckedReadContext;
-	repositoryIdentitySnapshot?: RepositoryIdentitySnapshot;
+	/** Read earlier with the same `readContext`. */
+	repositoryIdentitySnapshots?: RepositoryIdentitySnapshots;
 	identitySource?: string | null;
 	/**
 	 * When false, leaves out Projects with no memories that `pruneEmptyProjects` can hide.
@@ -1681,7 +1687,7 @@ function candidatesForProjectScopeDraft(
 			mappings: effectiveMappings,
 			scopes,
 			// This decides which Projects a mapping changes, so it has to see all of them.
-			shown: shownSessionSql(undefined),
+			readContext: undefined,
 		}),
 		scopes,
 	);
@@ -1884,9 +1890,10 @@ function candidateWalkCeiling(limit: number | null, maxScannedRows: number | nul
 
 function candidatePageQueries(
 	db: Database,
-	excludePeerReceived: boolean,
-	shown: ReturnType<typeof shownSessionSql>,
+	input: { excludePeerReceived: boolean; readContext: CheckedReadContext | undefined },
 ) {
+	const { excludePeerReceived } = input;
+	const shown = shownSessionSql(input.readContext);
 	const pageSize = 500;
 	const filter = `(
 		COALESCE(TRIM(s.git_remote), TRIM(s.cwd), TRIM(s.project), '') <> ''
@@ -1931,13 +1938,15 @@ function collectProjectScopeCandidates(
 		excludePeerReceived: boolean;
 		mappings: ProjectScopeSettingsMapping[];
 		scopes: SharingDomainSettingsScope[];
-		shown: ReturnType<typeof shownSessionSql>;
+		/** Without it, every session counts, for decisions. */
+		readContext: CheckedReadContext | undefined;
 	},
 ): ProjectScopeCandidate[] {
-	const queries = candidatePageQueries(db, input.excludePeerReceived, input.shown);
+	const queries = candidatePageQueries(db, input);
 	const seen = new Set<string>();
 	const repositories = repositoryIdentitiesByWorkspace(db, {
 		knownRepositoryIdentities: knownRepositoryIdentitiesForMappings(input.mappings),
+		repositoryIdentitySnapshot: readShownRepositoryIdentitySnapshot(db, input.readContext),
 	});
 	const conflictsByRepository = new Map<string, boolean>();
 	const candidates: ProjectScopeCandidate[] = [];
@@ -2029,13 +2038,16 @@ export function listProjectScopeCandidates(
 	const mappings = withRepositoryMappingAliases(
 		db,
 		listProjectScopeSettingsMappingsForScopes(db, scopes),
+		{
+			repositoryIdentitySnapshot: readShownRepositoryIdentitySnapshot(db, options.readContext),
+		},
 	);
 	const candidates = collectProjectScopeCandidates(db, {
 		candidateCeiling,
 		excludePeerReceived: options.excludePeerReceived === true,
 		mappings,
 		scopes,
-		shown: shownSessionSql(options.readContext),
+		readContext: options.readContext,
 	});
 	if (maxScannedRows != null && candidates.length > maxScannedRows) {
 		throw new Error("project_scope_candidate_scan_too_large");
@@ -2338,13 +2350,21 @@ function applyMostRecordedNames(
 	}
 }
 
+/** Only sessions that are shown name repositories in the list. All of them tell who receives one. */
 function inventoryRepositoryContext(db: Database, options: ProjectScopeInventoryOptions) {
-	const repositoryIdentitySnapshot =
-		options.repositoryIdentitySnapshot ?? readRepositoryIdentitySnapshot(db);
+	const { all, shown } =
+		options.repositoryIdentitySnapshots ?? readRepositoryIdentitySnapshots(db, options.readContext);
 	const mappings = withRepositoryMappingAliases(db, listProjectScopeSettingsMappings(db), {
-		repositoryIdentitySnapshot,
+		repositoryIdentitySnapshot: shown,
 	});
-	return { snapshot: repositoryIdentitySnapshot, mappings };
+	const identities = (repositoryIdentitySnapshot: RepositoryIdentitySnapshot) =>
+		repositoryIdentitiesByCwd(db, [], mappings, repositoryIdentitySnapshot);
+	const withRecipients = projectsWithActiveRecipients(db, {
+		all: identities(all),
+		shown: identities(shown),
+		shownFolders: shown.workspaces.map(({ cwd }) => cwd),
+	});
+	return { snapshot: shown, mappings, withRecipients };
 }
 
 export function listProjectScopeInventory(
@@ -2354,7 +2374,7 @@ export function listProjectScopeInventory(
 	ensureScopeBackfillScopes(db);
 	const limit = Math.max(1, Math.min(options.limit ?? 50, 250));
 	const offset = Math.max(0, options.offset ?? 0);
-	const { snapshot, mappings } = inventoryRepositoryContext(db, options);
+	const { snapshot, mappings, withRecipients } = inventoryRepositoryContext(db, options);
 	const scopes = listSharingDomainSettingsScopes(db);
 	const rows = listLocalProjectScopeInventoryRows(db, options.readContext);
 	const bootstrapRows = listPeerReceivedProjectScopeInventoryRows(db, options.readContext);
@@ -2390,7 +2410,6 @@ export function listProjectScopeInventory(
 	const matched = withGuardrails
 		.filter((project) => matchesInventoryFilters(project, options))
 		.toSorted(compareInventoryProjects);
-	const withRecipients = projectsWithActiveRecipients(db, repositoryIdentityByWorkspace);
 	const named = shouldHideUnnamedProjects(options)
 		? matched.filter((project) => !isHiddenUnnamedProject(project, withRecipients))
 		: matched;
@@ -2541,18 +2560,16 @@ function shouldPruneEmptyProjects(options: ProjectScopeInventoryOptions): boolea
  */
 function projectsWithActiveRecipients(
 	db: Database,
-	repositoryIdentities: ReadonlyMap<string, string>,
+	repositoryIdentities: ShownRepositoryIdentities,
 ): Set<string> {
+	const shownIdentity = shownRepositoryIdentityReader(repositoryIdentities);
 	const rows = db
 		.prepare(
 			"SELECT DISTINCT canonical_project_identity FROM project_recipients WHERE status = 'active'",
 		)
 		.all() as Array<{ canonical_project_identity: string }>;
 	return new Set(
-		rows.flatMap(({ canonical_project_identity: identity }) => [
-			identity,
-			canonicalRepositoryProjectIdentity(repositoryIdentities, identity),
-		]),
+		rows.flatMap(({ canonical_project_identity: identity }) => [identity, shownIdentity(identity)]),
 	);
 }
 

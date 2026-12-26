@@ -37,6 +37,7 @@ import {
 } from "./repository-mapping-aliases.js";
 import { canonicalWorkspaceIdentity } from "./scope-resolution.js";
 import { shownSessionSql } from "./session-reads.js";
+import { readShownRepositoryIdentitySnapshot } from "./shown-repository-identities.js";
 
 export interface RecipientPolicyReviewContext {
 	localActorId: string;
@@ -254,7 +255,9 @@ function memoryCountsByProject(
 	readContext: CheckedReadContext | undefined,
 ): Map<string, number> {
 	const shown = shownSessionSql(readContext);
-	const repositoryIdentities = repositoryIdentitiesByWorkspace(db);
+	const repositoryIdentities = repositoryIdentitiesByWorkspace(db, {
+		repositoryIdentitySnapshot: readShownRepositoryIdentitySnapshot(db, readContext),
+	});
 	const rows = db
 		.prepare(
 			`WITH session_counts AS (

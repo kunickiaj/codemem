@@ -1747,6 +1747,12 @@ export {
 	planShareProvisioning,
 	projectIdentityLocal,
 } from "./share-provisioning.js";
+export {
+	type RepositoryIdentitySnapshots,
+	readShownRepositoryIdentitySnapshot,
+	shownProjectIdentityReader,
+	shownRepositoryIdentityReader,
+} from "./shown-repository-identities.js";
 export { type CreatedMemory, MemoryStore, type MemoryStoreOptions } from "./store.js";
 export {
 	hasPendingSummaryDedupBackfill,

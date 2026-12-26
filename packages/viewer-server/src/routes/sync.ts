@@ -33,6 +33,7 @@ import type {
 	RecipientReviewedIntentV1,
 	ReplicationOp,
 	RepositoryIdentitySnapshot,
+	RepositoryIdentitySnapshots,
 	SemanticIndexDiagnostics,
 	ShareOperationLifecycleStepInput,
 	ShareOperationPlan,
@@ -56,7 +57,6 @@ import {
 	CoordinatorJoinConfirmationRequiredError,
 	CoordinatorReciprocalApprovalRequestChangedError,
 	CoordinatorUrlRefusedError,
-	canonicalRepositoryProjectIdentity,
 	canonicalWorkspaceIdentity,
 	claimRecipientPolicyActorMutations,
 	claimRecipientPolicyPublicationMutation,
@@ -192,6 +192,7 @@ import {
 	readCodememConfigFile,
 	readCoordinatorSyncConfig,
 	readPairingInstanceId,
+	readShownRepositoryIdentitySnapshot,
 	readViewerPidFile,
 	recheckRemovalFromSharing,
 	recipientInviteAuthoritativeIdentityId,
@@ -231,6 +232,8 @@ import {
 	scopesWrittenByInboundOp,
 	serializeRecipientPolicyTeamMutation,
 	setPeerProjectFilterChecked,
+	shownProjectIdentityReader,
+	shownRepositoryIdentityReader,
 	shownSessionSql,
 	spaceDecision,
 	summarizeInboundScopeRejections,
@@ -3034,10 +3037,12 @@ export function listRecipientPolicyReconciliationStatus(
 			)
 			.all() as Array<{ canonical_project_identity: string }>
 	).map((row) => row.canonical_project_identity);
-	const repositoryIdentities = repositoryIdentitiesByWorkspace(store.db);
+	const shownIdentity = inOneSnapshot(store.db, () =>
+		shownProjectIdentityReader(store.db, store.ownershipFilterContext()),
+	);
 	const aliasesByProject = new Map<string, string[]>();
 	for (const projectId of projectIds) {
-		const canonical = canonicalRepositoryProjectIdentity(repositoryIdentities, projectId);
+		const canonical = shownIdentity(projectId);
 		aliasesByProject.set(canonical, [...(aliasesByProject.get(canonical) ?? []), projectId]);
 	}
 	const canonicalProjectIds = [...aliasesByProject.keys()].toSorted();
@@ -4964,7 +4969,12 @@ function collectLegacySharedReviewGroups(store: MemoryStore) {
 		};
 	}
 	const ownedBySelf = store.buildOwnershipPredicate();
-	const repositoryIdentities = repositoryIdentitiesByWorkspace(store.db);
+	const repositoryIdentities = repositoryIdentitiesByWorkspace(store.db, {
+		repositoryIdentitySnapshot: readShownRepositoryIdentitySnapshot(
+			store.db,
+			store.ownershipFilterContext(),
+		),
+	});
 	const groups = new Map<string, LegacySharedReviewGroupAccumulator>();
 	let memoryCount = 0;
 	let lastUpdatedAt: string | null = null;
@@ -5134,7 +5144,7 @@ function legacySharedReviewSummaryRows(store: MemoryStore): Iterable<LegacyShare
 			        s.cwd,
 			        s.git_remote,
 			        s.git_branch,
-			        m.workspace_id,
+			        CASE WHEN s.id IS NULL THEN NULL ELSE m.workspace_id END AS workspace_id,
 			        m.actor_id,
 			        m.origin_device_id,
 			        m.metadata_json,
@@ -5227,7 +5237,12 @@ export function projectInventoryRowsForWorkspace(
 			   AND ${shown.sql}`,
 		)
 		.all(...shown.params) as ProjectInventoryMemoryRow[];
-	const repositoryIdentities = repositoryIdentitiesByWorkspace(store.db);
+	const repositoryIdentities = repositoryIdentitiesByWorkspace(store.db, {
+		repositoryIdentitySnapshot: readShownRepositoryIdentitySnapshot(
+			store.db,
+			store.ownershipFilterContext(),
+		),
+	});
 	return rows.filter((row) => {
 		const identity = canonicalWorkspaceIdentity({
 			cwd: row.cwd,
@@ -6585,7 +6600,7 @@ function serializeProjectScopeInventory(
 function projectSharingByRepository(
 	store: MemoryStore,
 	operations: Awaited<ReturnType<typeof shareOperationReadModels>>,
-	repositoryIdentitySnapshot?: RepositoryIdentitySnapshot,
+	snapshots: RepositoryIdentitySnapshots,
 ): Map<string, Array<Record<string, unknown>>> {
 	const operationById = new Map(operations.map((operation) => [operation.operation_id, operation]));
 	const sharingByProject = new Map<string, Array<Record<string, unknown>>>();
@@ -6593,12 +6608,19 @@ function projectSharingByRepository(
 	const mappings = store.db
 		.prepare("SELECT workspace_identity, project_pattern FROM project_scope_mappings")
 		.all() as Array<{ workspace_identity: string | null; project_pattern: string }>;
-	const repositoryIdentities = repositoryIdentitiesByWorkspace(store.db, {
-		repositoryIdentitySnapshot,
-		knownRepositoryIdentities: mappings.flatMap((mapping) => [
-			mapping.workspace_identity,
-			mapping.project_pattern,
-		]),
+	const knownRepositoryIdentities = mappings.flatMap((mapping) => [
+		mapping.workspace_identity,
+		mapping.project_pattern,
+	]);
+	const identities = (repositoryIdentitySnapshot: RepositoryIdentitySnapshot) =>
+		repositoryIdentitiesByWorkspace(store.db, {
+			repositoryIdentitySnapshot,
+			knownRepositoryIdentities,
+		});
+	const shownIdentity = shownRepositoryIdentityReader({
+		all: identities(snapshots.all),
+		shown: identities(snapshots.shown),
+		shownFolders: snapshots.shown.workspaces.map(({ cwd }) => cwd),
 	});
 	const seenOperationProjects = new Set<string>();
 	const reviewed = store.db
@@ -6610,10 +6632,7 @@ function projectSharingByRepository(
 	for (const item of reviewed) {
 		const operation = operationById.get(item.operation_id);
 		if (!operation) continue;
-		const projectId = canonicalRepositoryProjectIdentity(
-			repositoryIdentities,
-			item.canonical_project_identity,
-		);
+		const projectId = shownIdentity(item.canonical_project_identity);
 		const operationProjectKey = `${item.operation_id}\u0000${projectId}`;
 		if (seenOperationProjects.has(operationProjectKey)) continue;
 		seenOperationProjects.add(operationProjectKey);
@@ -6989,6 +7008,12 @@ async function revokeBootstrapGrantRoute(c: Context) {
 	}
 }
 
+function shownRecipientPolicyIntent(store: MemoryStore) {
+	return inOneSnapshot(store.db, () =>
+		listRecipientPolicyIntent(store.db, store.ownershipFilterContext()),
+	);
+}
+
 function shownProjectCandidates(store: MemoryStore, limit: number) {
 	return inOneSnapshot(store.db, () =>
 		listProjectScopeCandidates(store.db, { limit, readContext: store.ownershipFilterContext() }),
@@ -7038,12 +7063,12 @@ async function projectScopeInventoryRoute(
 		signal,
 	);
 	if (!result?.listing) return c.json(PROJECT_INVENTORY_UNAVAILABLE, 503);
-	const { inventory, repositoryIdentitySnapshot } = result.listing;
+	const { inventory, repositoryIdentitySnapshots } = result.listing;
 	const operations = await shareOperationReadModels(store, undefined, false);
 	const sharingByProject = projectSharingByRepository(
 		store,
 		operations,
-		repositoryIdentitySnapshot,
+		repositoryIdentitySnapshots,
 	);
 	const payload = serializeProjectScopeInventory(store, inventory, sharingByProject);
 	if (signal.aborted || !result.isCurrent()) return c.json(PROJECT_INVENTORY_UNAVAILABLE, 503);
@@ -8202,8 +8227,7 @@ export function syncRoutes(
 	app.get("/api/sync/sharing-domains/settings", (c) => sharingDomainSettingsRoute(c, getStore()));
 
 	app.route("/", deviceRenameRoutes(getStore)).get("/api/sync/recipient-policy/v1/intent", (c) => {
-		const store = getStore();
-		return c.json(listRecipientPolicyIntent(store.db));
+		return c.json(shownRecipientPolicyIntent(getStore()));
 	});
 
 	app.get("/api/sync/recipient-policy/v1/reconciliation-status", (c) => {

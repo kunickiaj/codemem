@@ -2,7 +2,11 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LEGACY_SHARED_REVIEW_SCOPE_ID, readCoordinatorSyncConfig } from "@codemem/core";
+import {
+	canonicalWorkspaceIdentity,
+	LEGACY_SHARED_REVIEW_SCOPE_ID,
+	readCoordinatorSyncConfig,
+} from "@codemem/core";
 import type { Hono } from "hono";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
@@ -10,7 +14,7 @@ import {
 	openDeniableStore,
 } from "../../../core/src/space-denial-test-fixtures.js";
 import { PROJECT_RECORDS_PATH, projectRecordRoutes } from "./project-records.js";
-import { syncRoutes } from "./sync.js";
+import { listRecipientPolicyReconciliationStatus, syncRoutes } from "./sync.js";
 import { __teamSetupTestHooks } from "./team-setup.js";
 
 const HIDDEN = /hidden/i;
@@ -88,7 +92,8 @@ it("forgets a Project only as far as the list shows it", async () => {
 it("shows older shared memories without the details of a withheld session", async () => {
 	const { store, spaces, deny } = fixture;
 	store.db
-		.prepare("UPDATE memory_items SET scope_id = ?, project = 'own-label' WHERE id = ?")
+		.prepare(`UPDATE memory_items SET scope_id = ?, project = 'own-label',
+				workspace_id = '/work/hidden-folder' WHERE id = ?`)
 		.run(LEGACY_SHARED_REVIEW_SCOPE_ID, spaces.authorizedId);
 	const review = async () =>
 		(await get("/api/sync/status?includeDiagnostics=1")).legacy_shared_review;
@@ -131,4 +136,60 @@ it("accepts no decision on a review item that isn't shown any more", async () =>
 	expect(await decide()).toMatchObject({ status: 404, body: { status: "not_found" } });
 	store.db.exec("DELETE FROM space_read_denials");
 	expect(await decide()).toMatchObject({ status: 200, body: { status: "applied" } });
+});
+
+it("names a shown session by its folder where only withheld ones tell the remote", async () => {
+	const { store, deny } = fixture;
+	const session = store.db
+		.prepare(`INSERT INTO sessions(started_at, cwd, project, tool_version)
+			VALUES ('2026-04-01', '/work/hidden-folder', 'shown-project', 'test')`)
+		.run().lastInsertRowid;
+	store.db
+		.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, active, created_at,
+				updated_at, visibility, scope_id)
+			VALUES (?, 'discovery', 'Shown', 'body', 1, 'now', 'now', 'shared', ?)`)
+		.run(session, LEGACY_SHARED_REVIEW_SCOPE_ID);
+	const remote = canonicalWorkspaceIdentity({
+		gitRemote: "https://example.test/hidden/remote.git",
+	}).value;
+	store.db.exec(`INSERT INTO project_recipients(canonical_project_identity, recipient_kind,
+			recipient_id, status, provenance, policy_revision, migration_state, idempotency_key,
+			created_at, updated_at)
+		VALUES ('/work/hidden-folder', 'identity', 'someone', 'active', 'user', 'r1', 'user_managed',
+			'k1', 'now', 'now')`);
+	store.db
+		.prepare(`INSERT INTO share_operations(operation_id, state, inviter_actor_id,
+				inviter_device_ids_json, person_id, person_kind, teammate_name, history_policy,
+				reviewed_project_set_digest, coordinator_group_id, invite_token_digest,
+				invite_expires_at, created_at, updated_at)
+			VALUES ('share', 'active', ?, '[]', 'someone', 'existing', 'Someone', 'existing_and_future',
+				'digest', 'group', 'invite', '2099-01-01', '2026-04-01', '2026-04-01')`)
+		.run(store.actorId);
+	store.db
+		.prepare(`INSERT INTO share_operation_projects(operation_id, canonical_project_identity,
+				display_name, identity_source, existing_memory_count, ordinal)
+			VALUES ('share', ?, 'shared', 'git_remote', 1, 0)`)
+		.run(remote);
+	const named = async () => {
+		const status = await get("/api/sync/status?includeDiagnostics=1");
+		const intent = await get("/api/sync/recipient-policy/v1/intent");
+		const { projects } = await get("/api/sync/projects");
+		const shared = projects as Array<{ workspace_identity: string; sharing: unknown[] }>;
+		return [
+			shared.find(({ sharing }) => sharing.length > 0)?.workspace_identity,
+			(intent.projectRecipients as Array<{ canonicalProjectIdentity: string }>)[0]
+				?.canonicalProjectIdentity,
+			(status.legacy_shared_review as { groups: Array<{ workspace_identity: string }> }).groups[0]
+				?.workspace_identity,
+			listRecipientPolicyReconciliationStatus(store).items[0]?.canonicalProjectIdentity,
+		];
+	};
+	expect(new Set(await named())).toEqual(new Set([remote]));
+	deny();
+	const folder = "/work/hidden-folder";
+	expect(new Set(await named())).toEqual(new Set([folder]));
+	const forget = (workspace_identity: string) =>
+		post("/api/sync/projects/forget", { workspace_identity });
+	expect(await forget(folder)).toMatchObject({ status: 409 });
+	expect(await forget(remote)).toMatchObject({ status: 404 });
 });

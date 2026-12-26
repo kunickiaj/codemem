@@ -1,6 +1,7 @@
 import { initTestSchema, type MemoryStore } from "@codemem/core";
 import Database from "better-sqlite3";
 import { expect, it } from "vitest";
+import { localReadContext } from "../../core/src/local-read-context.js";
 import { listRecipientPolicyReconciliationStatus } from "./routes/sync.js";
 
 it("shows one canonical status for a recipient alias and its authority", () => {
@@ -29,7 +30,10 @@ it("shows one canonical status for a recipient alias and its authority", () => {
 				canonical_project_identity, authority_state, generation, state_changed_at, created_at, updated_at
 			 ) VALUES (?, ?, 1, ?, ?, ?)`).run(identity, state, now, now, now);
 		}
-		const store = { db } as unknown as MemoryStore;
+		const store = {
+			db,
+			ownershipFilterContext: () => localReadContext(db),
+		} as unknown as MemoryStore;
 		expect(listRecipientPolicyReconciliationStatus(store).items).toMatchObject([
 			{ canonicalProjectIdentity: repository, state: "active" },
 		]);

@@ -6,6 +6,7 @@ import {
 } from "@codemem/core";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { localReadContext } from "../../core/src/local-read-context.js";
 import { reconcileRecipientPolicyProjectsOperation } from "./application/coordinator-maintenance.js";
 import { listRecipientPolicyReconciliationStatus } from "./routes/sync.js";
 
@@ -65,7 +66,11 @@ describe("Projects in a shared multi-Project scope", () => {
 	beforeEach(() => {
 		db = new Database(":memory:");
 		initTestSchema(db);
-		store = { db, deviceId: "device-local" } as unknown as MemoryStore;
+		store = {
+			db,
+			deviceId: "device-local",
+			ownershipFilterContext: () => localReadContext(db),
+		} as unknown as MemoryStore;
 		db.prepare(
 			`INSERT INTO replication_scopes(
 				scope_id, label, kind, authority_type, coordinator_id, group_id, status, created_at, updated_at
@@ -171,7 +176,10 @@ describe("recipient policy read state", () => {
 				NOW,
 				NOW,
 			);
-			const store = { db } as unknown as MemoryStore;
+			const store = {
+				db,
+				ownershipFilterContext: () => localReadContext(db),
+			} as unknown as MemoryStore;
 
 			const states = Object.fromEntries(
 				listRecipientPolicyReconciliationStatus(store).items.map((item) => [

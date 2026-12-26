@@ -13,11 +13,12 @@ import {
 	readProjectInventory,
 } from "./project-inventory-read.js";
 import {
+	type ProjectReadAnswer,
 	type ProjectReadRequest,
-	type ProjectReadResult,
 	type ProjectReadWorkerJob,
 	readRecipientPolicyReviewFor,
 	sameInventoryIdentityGeneration,
+	sameReadableSpaces,
 } from "./project-inventory-worker-proof.js";
 import { readProjectSplitReview, splitReviewInput } from "./project-split-review.js";
 import { ensureScopeBackfillScopes } from "./scope-backfill.js";
@@ -60,10 +61,10 @@ function waitForRead(
 	worker: Worker,
 	signal: AbortSignal,
 	remainingMs: number,
-): Promise<ProjectReadResult | null> {
+): Promise<ProjectReadAnswer | null> {
 	return new Promise((resolve) => {
 		let settled = false;
-		const finish = (result: ProjectReadResult | null) => {
+		const finish = (result: ProjectReadAnswer | null) => {
 			if (settled) return;
 			settled = true;
 			clearTimeout(timeout);
@@ -162,6 +163,18 @@ function startProjectRead(store: MemoryStore, job: ProjectReadWorkerJob, release
 	return worker;
 }
 
+/** An answer may leave only while exactly the Spaces that the worker could read are readable. */
+function currentAnswer(
+	store: MemoryStore,
+	storeUnchanged: () => boolean,
+	result: ProjectReadAnswer | null,
+) {
+	if (!result) return null;
+	const isCurrent = () =>
+		storeUnchanged() && sameReadableSpaces(result.readableSpaces, store.visibleScopeIds());
+	return isCurrent() ? { result, isCurrent } : null;
+}
+
 /** Each Viewer admits a small number of reads. A file-backed read never runs inline. */
 function createFileReader(limit: number) {
 	const slots = projectReadSlots(limit);
@@ -182,8 +195,7 @@ function createFileReader(limit: number) {
 			const worker = startProjectRead(store, read.job, slots.release);
 			reserved = false;
 			const result = await waitForRead(worker, signal, deadline - performance.now());
-			if (!result || !canRead()) return null;
-			return { result, isCurrent: read.isCurrent };
+			return signal.aborted ? null : currentAnswer(store, read.isCurrent, result);
 		} catch {
 			return null;
 		} finally {

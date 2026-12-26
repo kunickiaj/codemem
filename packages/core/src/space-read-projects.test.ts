@@ -8,6 +8,7 @@ import { createProjectReaders, createSplitReviewReader } from "./project-invento
 import { listProjectScopeCandidates, listProjectScopeInventory } from "./project-scope-settings.js";
 import { confirmTestProjectSpaces } from "./project-space-test-fixtures.js";
 import { listProjectSplitReview } from "./project-split-review.js";
+import { listRecipientPolicyIntent } from "./recipient-policy-intent.js";
 import { listRecipientPolicyReview } from "./recipient-policy-review.js";
 import {
 	type DeniableStore,
@@ -248,4 +249,127 @@ it("doesn't tell that a record change would also move memories that aren't count
 	expect(matches()).toBe(false);
 	deny();
 	expect(matches()).toBe(true);
+});
+
+/** Another session in the same folder. It has no remote of its own, and its memory stays readable. */
+function addShownSession(): number {
+	const { db } = fixture.store;
+	const session = insertTestSession(db);
+	db.prepare(`UPDATE sessions SET cwd = '/work/hidden-folder', project = 'shown-project',
+			git_remote = NULL, tool_version = 'test' WHERE id = ?`).run(session);
+	db.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, active, created_at,
+				updated_at, visibility, scope_id)
+			VALUES (?, 'discovery', 'Shown', 'body', 1, 'now', 'now', 'shared', 'local-default')`).run(
+		session,
+	);
+	return session;
+}
+
+function mapFolder(): void {
+	fixture.store.db
+		.prepare(`INSERT INTO project_scope_mappings(workspace_identity, project_pattern, scope_id,
+				priority, source, created_at, updated_at)
+			VALUES ('/work/hidden-folder', '/work/hidden-folder', ?, 100, 'user', 'now', 'now')`)
+		.run(fixture.spaces.authorizedScopeId);
+}
+
+const REMOTE = "https://example.test/hidden/remote";
+
+async function inventory() {
+	const read = await createProjectReaders().readInventory(
+		fixture.store,
+		{ filters: { limit: 50 } } as never,
+		signal(),
+	);
+	return read?.listing.inventory.projects.map(({ workspace_identity }) => workspace_identity);
+}
+
+it("doesn't take the remote for a mapped folder from a withheld session", async () => {
+	mapFolder();
+	const { store, deny } = fixture;
+	const candidates = () =>
+		listProjectScopeCandidates(store.db, { readContext: store.ownershipFilterContext() });
+	expect(await inventory()).toEqual([REMOTE]);
+	deny();
+	expect(await inventory()).toEqual(["/work/hidden-folder"]);
+	expect(candidates()).toEqual([]);
+});
+
+it("lists a shown session by its folder once only withheld ones tell the remote", async () => {
+	addShownSession();
+	const { store, deny } = fixture;
+	const reader = () => store.ownershipFilterContext();
+	const lists = async () => [
+		await inventory(),
+		listProjectScopeCandidates(store.db, { readContext: reader() }).map(
+			({ workspace_identity }) => workspace_identity,
+		),
+	];
+	expect(await lists()).toEqual([[REMOTE], [REMOTE]]);
+	deny();
+	expect(await lists()).toEqual([["/work/hidden-folder"], ["/work/hidden-folder"]]);
+	expect(listProjectScopeCandidates(store.db)).toMatchObject([{ workspace_identity: REMOTE }]);
+});
+
+it("shows what is saved for a repository at the folder that stands for it", async () => {
+	const session = addShownSession();
+	const { store, deny } = fixture;
+	store.db.exec(`INSERT INTO project_recipients(canonical_project_identity, recipient_kind,
+			recipient_id, status, provenance, policy_revision, migration_state, idempotency_key,
+			created_at, updated_at)
+		VALUES ('${REMOTE}', 'identity', 'someone', 'active', 'user', 'r1', 'user_managed', 'k1',
+			'now', 'now')`);
+	const saved = () =>
+		listRecipientPolicyIntent(store.db, store.ownershipFilterContext()).projectRecipients.map(
+			({ canonicalProjectIdentity }) => canonicalProjectIdentity,
+		);
+	expect(saved()).toEqual([REMOTE]);
+	deny();
+	expect(saved()).toEqual(["/work/hidden-folder"]);
+	// Without memories, only the recipient keeps the Project in the list.
+	store.db.prepare("DELETE FROM memory_items WHERE session_id = ?").run(session);
+	const kept = listProjectScopeInventory(store.db, {
+		includeEmpty: false,
+		readContext: store.ownershipFilterContext(),
+	});
+	expect(kept.projects).toMatchObject([{ workspace_identity: "/work/hidden-folder" }]);
+	store.db.prepare("DELETE FROM sessions WHERE id = ?").run(session);
+	expect(saved()).toEqual([REMOTE]);
+});
+
+it("reviews a shown session without the remote that only withheld ones tell", async () => {
+	addShownSession();
+	const { store, spaces, deny } = fixture;
+	store.db
+		.prepare("UPDATE memory_items SET scope_id = 'local-default' WHERE id = ?")
+		.run(spaces.authorizedId);
+	const review = async () =>
+		(await createProjectReaders().readRecipientPolicyReview(store, signal()))?.value.reviewItems;
+	expect(JSON.stringify(await review())).toContain(REMOTE);
+	deny();
+	const after = await review();
+	expect(after).not.toEqual([]);
+	expect(JSON.stringify(after)).not.toContain("example.test");
+	expect(after?.[0]?.options[0]?.preview.affectedMemoryCount).toBe(1);
+});
+
+it("drops a list whose access changed after the worker read it", async () => {
+	const { store, spaces, deny } = fixture;
+	const readers = createProjectReaders();
+	const read = await readers.readInventory(store, { filters: { limit: 50 } } as never, signal());
+	const review = await readers.readRecipientPolicyReview(store, signal());
+	expect([read?.isCurrent(), review?.isCurrent()]).toEqual([true, true]);
+	deny();
+	expect([read?.isCurrent(), review?.isCurrent()]).toEqual([false, false]);
+	expect(store.visibleScopeIds()).not.toContain(spaces.unauthorizedScopeId);
+});
+
+it("answers no split review that was read before access ended", async () => {
+	const { store, deny } = fixture;
+	const current = store.visibleScopeIds.bind(store);
+	vi.spyOn(store, "visibleScopeIds").mockImplementation(() => {
+		deny();
+		return current();
+	});
+	expect(await createSplitReviewReader()(store, config, signal())).toBeNull();
 });

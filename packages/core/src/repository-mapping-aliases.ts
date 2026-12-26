@@ -172,15 +172,18 @@ type RecordedRepositoryRow = {
  * installed the column, every row's metadata is parsed, as before. Rows with neither an
  * identity nor a remote give no evidence, so the checked read leaves them out.
  */
-function readRecordedRepositoryRows(db: Database): RecordedRepositoryRow[] {
-	const cwdFilter = "cwd IS NOT NULL AND TRIM(cwd) <> ''";
+function readRecordedRepositoryRows(
+	db: Database,
+	shown: SessionCondition,
+): RecordedRepositoryRow[] {
+	const cwdFilter = `cwd IS NOT NULL AND TRIM(cwd) <> '' AND ${shown.sql}`;
 	if (!sessionRepositoryIdentityReady(db)) {
 		return db
 			.prepare(
 				`SELECT DISTINCT cwd, git_remote, metadata_json FROM sessions
 				 WHERE ${cwdFilter} AND ${MAY_RECORD_REPOSITORY_SQL}`,
 			)
-			.all() as RecordedRepositoryRow[];
+			.all(...shown.params) as RecordedRepositoryRow[];
 	}
 	// One statement, so checked and unchecked rows come from one snapshot: a row the
 	// worker checks during the read is in exactly one half.
@@ -200,11 +203,14 @@ function readRecordedRepositoryRows(db: Database): RecordedRepositoryRow[] {
 			WHERE ${SESSION_IDENTITY_CHECKED_COLUMN} IS NULL AND ${cwdFilter}
 			  AND ${MAY_RECORD_REPOSITORY_SQL}`,
 		)
-		.all() as RecordedRepositoryRow[];
+		.all(...shown.params, ...shown.params) as RecordedRepositoryRow[];
 }
 
-export function recordedRepositoryIdentitySetsByWorkspace(db: Database): Map<string, Set<string>> {
-	return recordedRepositoryIdentities(readRecordedRepositoryRows(db)).byWorkspace;
+export function recordedRepositoryIdentitySetsByWorkspace(
+	db: Database,
+	sessions = EVERY_SESSION,
+): Map<string, Set<string>> {
+	return recordedRepositoryIdentities(readRecordedRepositoryRows(db, sessions)).byWorkspace;
 }
 
 export function recordedRepositoryIdentityEvidence(db: Database): {
@@ -264,22 +270,34 @@ export function discoverKnownRepositoryIdentity(
 		: null;
 }
 
+/** A condition on `sessions`, with its values. */
+export interface SessionCondition {
+	sql: string;
+	params: unknown[];
+}
+
+const EVERY_SESSION: SessionCondition = { sql: "1", params: [] };
+
 /** Recorded evidence shared only for the lifetime of one inventory request. */
 export interface RepositoryIdentitySnapshot {
 	readonly recordedByWorkspace: ReadonlyMap<string, ReadonlySet<string>>;
 	readonly workspaces: readonly { readonly cwd: string }[];
 }
 
-export function readRepositoryIdentitySnapshot(db: Database): RepositoryIdentitySnapshot {
-	const recordedByWorkspace = recordedRepositoryIdentitySetsByWorkspace(db);
+/** For what is shown to a reader, use `readShownRepositoryIdentitySnapshot`. */
+export function readRepositoryIdentitySnapshot(
+	db: Database,
+	sessions = EVERY_SESSION,
+): RepositoryIdentitySnapshot {
+	const recordedByWorkspace = recordedRepositoryIdentitySetsByWorkspace(db, sessions);
 	const workspaces = db
 		.prepare(
 			`SELECT DISTINCT cwd
 			 FROM sessions
-			 WHERE cwd IS NOT NULL AND TRIM(cwd) <> ''
+			 WHERE cwd IS NOT NULL AND TRIM(cwd) <> '' AND ${sessions.sql}
 			 ORDER BY cwd`,
 		)
-		.all() as Array<{ cwd: string }>;
+		.all(...sessions.params) as Array<{ cwd: string }>;
 	return { recordedByWorkspace, workspaces };
 }
 
@@ -658,7 +676,9 @@ export function hasConflictingRepositoryMappings(
 export function withRepositoryMappingAliases<T extends ScopeMapping>(
 	db: Database,
 	mappings: T[],
-	options: { repositoryIdentitySnapshot?: RepositoryIdentitySnapshot } = {},
+	options: {
+		repositoryIdentitySnapshot?: RepositoryIdentitySnapshot;
+	} = {},
 ): T[] {
 	if (mappings.length === 0) return mappings;
 	const repositoryIdentities = repositoryIdentitiesByWorkspace(db, options);

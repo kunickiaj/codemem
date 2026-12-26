@@ -107,9 +107,10 @@ export function SplitProjects({ scopeLabels }: Labels) {
 			</section>
 		);
 	}
-	if (review.status === "hidden" || review.items.length === 0) return null;
+	if (review.status === "hidden") return null;
 	const { items, unreadable } = review;
 	const notCounted = notCountedNote(unreadable);
+	if (items.length === 0 && !notCounted) return null;
 	const note = pausedSharingNote(items.filter(sharingPaused).length, spacesEditable());
 	return (
 		<section aria-labelledby="splitProjectsHeading" className="project-split-review">

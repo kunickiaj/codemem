@@ -43,6 +43,15 @@ export type ProjectReadResult =
 	| { kind: "inventory"; value: ReturnType<typeof readProjectInventory> }
 	| { kind: "recipientPolicyReview"; value: RecipientPolicyReviewListV1 };
 
+/** What a worker posts, with the Spaces that were readable in the snapshot that it read. */
+export type ProjectReadAnswer = ProjectReadResult & { readableSpaces: readonly string[] };
+
+/** Whether the same Spaces are readable, in any order. */
+export function sameReadableSpaces(left: readonly string[], right: readonly string[]): boolean {
+	const spaces = new Set(left);
+	return spaces.size === new Set(right).size && right.every((space) => spaces.has(space));
+}
+
 export interface ProjectReadWorkerJob {
 	file: DatabaseFileIdentity;
 	identityGeneration: LocalIdentityGenerationMarker | null;

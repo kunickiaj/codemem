@@ -62,6 +62,13 @@ export function shownSessionSql(
 	return { sql: `${sessionId} NOT IN (${unreadable.sql})`, params: unreadable.params };
 }
 
+/** Whether no session has an unreadable memory, so that what is shown is what decisions read. */
+export function everySessionShown(db: Database, context: CheckedReadContext): boolean {
+	const unreadable = unreadableMemoriesSql(context, "session_id");
+	if (!unreadable) throw new Error("The context doesn't check Spaces");
+	return !db.prepare(`SELECT 1 FROM (${unreadable.sql}) LIMIT 1`).get(...unreadable.params);
+}
+
 /**
  * The Project to show for each memory. One that isn't in the answer has no session, or isn't readable
  * any more. Access is looked up in the snapshot that reads the rows.

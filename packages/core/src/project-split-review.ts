@@ -223,7 +223,8 @@ export interface ProjectSplitReview {
 	items: ProjectSplitReviewItem[];
 	/**
 	 * How many active memories in this store the items don't count, because this device may not read
-	 * them. They are of any Project, which isn't told.
+	 * them. They are of any Project, which isn't told. Without a coordinator there is no review, so
+	 * nothing is counted.
 	 */
 	unreadable: number;
 }

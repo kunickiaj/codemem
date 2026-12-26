@@ -30,6 +30,7 @@ import {
 } from "./scope-resolution.js";
 import { shownSessionSql } from "./session-reads.js";
 import { shareProjectSetDigest } from "./share-operation.js";
+import { readShownRepositoryIdentitySnapshot } from "./shown-repository-identities.js";
 import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
 import { matchesWildcard } from "./wildcard-match.js";
 
@@ -913,13 +914,20 @@ function canonicalShareProject(
 	return canonicalRepositoryProjectIdentity(repositoryIdentities, identity);
 }
 
-function legacyProjectContext(db: Database): {
+function legacyProjectContext(
+	db: Database,
+	readContext: CheckedReadContext | undefined,
+): {
+	projectRows: LegacyProjectRow[];
 	mappings: ReturnType<typeof loadProjectScopeMappings>;
 	repositoryIdentities: ReadonlyMap<string, string>;
 	repositoryIdentityForRow: (row: LegacyProjectRow) => string | null;
 } {
-	const repositoryIdentities = repositoryIdentitiesByWorkspace(db);
+	const repositoryIdentities = repositoryIdentitiesByWorkspace(db, {
+		repositoryIdentitySnapshot: readShownRepositoryIdentitySnapshot(db, readContext),
+	});
 	return {
+		projectRows: loadLegacyProjectRows(db, readContext),
 		mappings: loadProjectScopeMappings(db),
 		repositoryIdentities,
 		repositoryIdentityForRow: (row) =>
@@ -965,8 +973,8 @@ function loadSnapshot(
 	db: Database,
 	options: ListLegacyRecipientPolicyProjectionsOptions,
 ): LegacyRecipientPolicySnapshot {
-	const projectRows = loadLegacyProjectRows(db, options.readContext);
-	const { mappings, repositoryIdentities, repositoryIdentityForRow } = legacyProjectContext(db);
+	const context = legacyProjectContext(db, options.readContext);
+	const { projectRows, mappings, repositoryIdentities, repositoryIdentityForRow } = context;
 	// Guided setup materializes an explicit Project resolution as a mapping
 	// whose pattern is the original `unmapped:` identity and whose workspace
 	// identity is the reviewed target. Session rows still canonicalize to the
