@@ -51,6 +51,7 @@ export interface FeedItem {
 	origin_device_id?: string;
 	resolved_device_display_name?: string;
 	author_check?: AuthorCheck;
+	author_is_self?: boolean;
 	trust_state?: string;
 	metadata_json?: FeedItemMetadata;
 	summary?: unknown;

@@ -15,6 +15,8 @@ export interface ShownAuthor {
 	check: AuthorCheck;
 	/** Only for a confirmed author. */
 	name: string | null;
+	/** Whether the confirmed author is this device's person. */
+	self: boolean;
 }
 
 /** A condition for `memory_items`. */
@@ -63,7 +65,8 @@ export function shownAuthors(
 
 function shownAuthor(db: Database, memoryId: number): ShownAuthor {
 	const evidence = receivedEvidence(db, memoryId);
-	if (!evidence) return { check: "unchecked", name: null };
+	if (!evidence) return { check: "unchecked", name: null, self: false };
 	const person = confirmedPerson(db, evidence);
-	return person ? { check: "confirmed", name: person.name } : { check: "unconfirmed", name: null };
+	if (!person) return { check: "unconfirmed", name: null, self: false };
+	return { check: "confirmed", name: person.name, self: person.self };
 }

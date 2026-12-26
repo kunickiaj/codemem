@@ -109,6 +109,23 @@ it.each(LISTS)("%s gives the name only once somebody confirmed the device", asyn
 	]);
 });
 
+it.each(LISTS)(
+	"%s says whose device it is now, whoever is stored with the memory",
+	async (path) => {
+		const id = hold();
+		vouch(id);
+		assignToMia();
+		store.db.prepare("UPDATE memory_items SET actor_id = 'ada' WHERE id = ?").run(id);
+		vouch(id);
+		const [item] = (await page(path)).items;
+		expect(item).toMatchObject({
+			author_check: "confirmed",
+			author_is_self: false,
+			resolved_actor_display_name: "Mia",
+		});
+	},
+);
+
 it("counts memories without a check on the first page, whatever the Feed is filtered by", async () => {
 	hold();
 	hold();

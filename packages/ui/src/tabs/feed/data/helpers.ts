@@ -7,10 +7,16 @@ import { humanPresentationLabel } from "../../../lib/identity-presentation";
 import { state } from "../../../lib/state";
 import type { FeedItem, FeedItemMetadata } from "../types";
 
+/** Whether this person may act on the memory as theirs. For what to show, use `isShownAsOwn`. */
 export function isOwnedBySelf(item: FeedItem): boolean {
 	if (item.owned_by_self === true) return true;
 	const actorId = String(item.actor_id || "").trim();
 	return Boolean(actorId && actorId === state.viewerActorId);
+}
+
+/** Whether the card says that this person wrote it. A check here counts before the stored owner. */
+export function isShownAsOwn(item: FeedItem): boolean {
+	return item.author_check ? item.author_is_self === true : isOwnedBySelf(item);
 }
 
 /** A title that fits in a sentence, such as in a confirmation. */
@@ -148,14 +154,13 @@ export function uncheckedAuthorsText(count: number): string {
 /** How the card shows the author. A memory that only claims to be this person's isn't marked as theirs. */
 export function authorChipVariant(item: FeedItem): "mine" | "author" | "unchecked" {
 	if (item.author_check === "unchecked") return "unchecked";
-	if (item.author_check === "unconfirmed") return "author";
-	return isOwnedBySelf(item) ? "mine" : "author";
+	return isShownAsOwn(item) ? "mine" : "author";
 }
 
 export function authorLabel(item: FeedItem): string {
 	const unknown = unknownAuthorLabel(item);
 	if (unknown) return unknown;
-	if (isOwnedBySelf(item)) return "You";
+	if (isShownAsOwn(item)) return "You";
 	const actorId = String(item.actor_id || "").trim();
 	const actorName = humanPresentationLabel(item.resolved_actor_display_name);
 	if (actorName) return actorName;
@@ -163,7 +168,7 @@ export function authorLabel(item: FeedItem): string {
 }
 
 export function deviceLabel(item: FeedItem, metadata: FeedItemMetadata = {}): string {
-	if (isOwnedBySelf(item)) return "";
+	if (isShownAsOwn(item)) return "";
 	const deviceId = String(item.origin_device_id || metadata.origin_device_id || "").trim();
 	if (!deviceId) return "";
 	const deviceName = humanPresentationLabel(item.resolved_device_display_name);

@@ -21,6 +21,7 @@ import {
 	authorLabel,
 	deviceLabel,
 	isOwnedBySelf,
+	isShownAsOwn,
 	mergeMetadata,
 	originSourceLabel,
 	shortTitle,
@@ -127,7 +128,7 @@ function buildFeedCardDetails(
 	const originSource = ["Observer", "Session summary"].includes(sourceLabel) ? "" : sourceLabel;
 	const device = deviceLabel(item, metadata);
 	let trustLabel = "";
-	if (!ownedBySelf && trustState !== "trusted") {
+	if (!isShownAsOwn(item) && trustState !== "trusted") {
 		trustLabel = trustState ? trustStateLabel(trustState) : "Trust unknown";
 	}
 	return {

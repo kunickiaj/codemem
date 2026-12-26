@@ -40,6 +40,8 @@ export type FeedListItem = {
 	resolved_device_display_name?: string;
 	/** Only for a memory from another device, while codemem checks who wrote arriving memories. */
 	author_check?: AuthorCheck;
+	/** Whether the confirmed author is this person. The stored owner can be from an earlier check. */
+	author_is_self?: boolean;
 	facts: string[];
 	tags: string[];
 	files: string[];
@@ -259,6 +261,7 @@ function identity(item: FeedRow) {
 		result.session_id = item.session_id;
 	if (typeof item.owned_by_self === "boolean") result.owned_by_self = item.owned_by_self;
 	if (item.author_check) result.author_check = item.author_check as AuthorCheck;
+	if (typeof item.author_is_self === "boolean") result.author_is_self = item.author_is_self;
 	const meta = metadata(item);
 	for (const key of [
 		"visibility",

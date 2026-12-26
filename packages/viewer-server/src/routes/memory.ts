@@ -299,6 +299,7 @@ function attachAuthorChecks(store: MemoryStore, items: Record<string, unknown>[]
 		const author = authors.get(Number(item.id));
 		if (!author) continue;
 		item.author_check = author.check;
+		if (author.check === "confirmed") item.author_is_self = author.self;
 		if (author.name) item.resolved_actor_display_name = author.name;
 	}
 }

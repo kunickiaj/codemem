@@ -28,8 +28,8 @@ vi.mock("./memory-author-switch.js", () => ({
 
 const MIAS = idFrom(MIA);
 const CLAIMS = { actor_id: "ada", actor_display_name: "Ada" };
-const UNCHECKED = { check: "unchecked", name: null };
-const UNCONFIRMED = { check: "unconfirmed", name: null };
+const UNCHECKED = { check: "unchecked", name: null, self: false };
+const UNCONFIRMED = { check: "unconfirmed", name: null, self: false };
 
 let db: Db;
 
@@ -80,7 +80,7 @@ describe("a memory that was checked when it arrived", () => {
 	it("gets the name when somebody confirms the device later", () => {
 		deliver();
 		assignToMia();
-		expect(shown()).toEqual({ check: "confirmed", name: "Mia" });
+		expect(shown()).toEqual({ check: "confirmed", name: "Mia", self: false });
 	});
 
 	it("loses the name when the assignment ends", () => {
@@ -94,7 +94,17 @@ describe("a memory that was checked when it arrived", () => {
 		assign(ada(), MIA);
 		confirm(ada(), MIA, FINGERPRINT);
 		deliver();
-		expect(shown()).toEqual({ check: "confirmed", name: "Ada" });
+		expect(shown()).toEqual({ check: "confirmed", name: "Ada", self: true });
+	});
+
+	it("names the person that the device was given to later", () => {
+		assign(ada(), MIA);
+		confirm(ada(), MIA, FINGERPRINT);
+		deliver();
+		expect(db.prepare("SELECT actor_id FROM memory_items").pluck().get()).toBe("ada");
+		db.exec("DELETE FROM identity_devices");
+		assignToMia();
+		expect(shown()).toEqual({ check: "confirmed", name: "Mia", self: false });
 	});
 
 	it("counts as unchecked once the stored copy changes", () => {

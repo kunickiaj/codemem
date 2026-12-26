@@ -125,6 +125,8 @@ export interface ApiMemoryItem extends MemoryItemResponse {
 	resolved_device_display_name?: string;
 	/** Only for a memory from another device, while codemem checks who wrote arriving memories. */
 	author_check?: AuthorCheck;
+	/** Whether the confirmed author is this person. The stored owner can be from an earlier check. */
+	author_is_self?: boolean;
 }
 
 /**

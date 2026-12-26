@@ -94,13 +94,27 @@ describe("Feed labels for memories from another device", () => {
 	it("name a confirmed author", () => {
 		const item = { author_check: "confirmed" as const, resolved_actor_display_name: "Mia" };
 		expect(authorLabel(item)).toBe("Mia");
-		expect(authorLabel({ ...item, owned_by_self: true })).toBe("You");
+		expect(authorLabel({ ...item, author_is_self: true })).toBe("You");
+	});
+
+	it("follow the current check when the device has another person now", () => {
+		const now = { author_check: "confirmed" as const, resolved_actor_display_name: "Mia" };
+		const mias = { ...claims, ...now, author_is_self: false, origin_device_id: "device" };
+		expect(authorLabel(mias)).toBe("Mia");
+		expect(authorChipVariant(mias)).toBe("author");
+		expect(deviceLabel(mias)).toBe("Shared device");
+		const own = { ...now, actor_id: "mia", author_is_self: true, origin_device_id: "device" };
+		expect(authorLabel(own)).toBe("You");
+		expect(authorChipVariant(own)).toBe("mine");
+		expect(deviceLabel(own)).toBe("");
 	});
 
 	it("mark only a confirmed memory as this person's own", () => {
 		expect(authorChipVariant({ ...claims, author_check: "unchecked" })).toBe("unchecked");
 		expect(authorChipVariant({ ...claims, author_check: "unconfirmed" })).toBe("author");
-		expect(authorChipVariant({ ...claims, author_check: "confirmed" })).toBe("mine");
+		expect(authorChipVariant({ ...claims, author_check: "confirmed", author_is_self: true })).toBe(
+			"mine",
+		);
 		expect(authorChipVariant(claims)).toBe("mine");
 		expect(authorChipVariant({ resolved_actor_display_name: "Mia" })).toBe("author");
 	});
