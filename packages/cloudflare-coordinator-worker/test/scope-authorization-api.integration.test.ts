@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, vi } from "vitest";
+import { registerBoundRefusals } from "../../core/src/coordinator-bound-refusal-test-harness.js";
 import { contractHarness } from "../../core/src/coordinator-identity-group-grant-test-harness.js";
 import { registerScopeApiQueryBudget, registerScopeAuthorizationApi, scopeApiNowMs } from "../../core/src/coordinator-scope-authorization-api-test-harness.js";
 import { D1CoordinatorStore } from "../../core/src/d1-coordinator-store.js";
@@ -28,5 +29,6 @@ describe("native D1 signed public scope API", () => {
 		}
 	});
 	registerScopeAuthorizationApi(test);
+	registerBoundRefusals(test);
 	registerScopeApiQueryBudget(test, () => env.COORDINATOR_DB);
 });

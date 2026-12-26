@@ -16,9 +16,9 @@ import { buildCanonicalRequest, verifySignature } from "./sync-auth.js";
 
 type Test = ReturnType<typeof contractHarness>;
 export const scopeApiNowMs = Date.parse("2026-10-07T00:00:00Z");
-const scopeId = (f: GrantFixture) => `${f.review.groupId}-scope`;
-const memberId = (f: GrantFixture, suffix = "requester") => `${f.review.deviceId}-${suffix}`;
-const pathFor = (f: GrantFixture, id = scopeId(f)) =>
+export const scopeId = (f: GrantFixture) => `${f.review.groupId}-scope`;
+export const memberId = (f: GrantFixture, suffix = "requester") => `${f.review.deviceId}-${suffix}`;
+export const pathFor = (f: GrantFixture, id = scopeId(f)) =>
 	`/v1/scopes/${id}/members?group_id=${f.review.groupId}`;
 const adminHeaders = { "X-Codemem-Coordinator-Admin": "fixture-admin" };
 
@@ -34,7 +34,7 @@ function appFor(f: GrantFixture) {
 		requestRateLimit: { limiter: { check: () => ({ allowed: true, retryAfterS: 1 }) } },
 	});
 }
-function headers(f: GrantFixture, path: string, nonce = "scope-api-nonce") {
+export function headers(f: GrantFixture, path: string, nonce = "scope-api-nonce") {
 	// RFC 8032 public test vector, not a live credential.
 	const key = createPrivateKey({
 		key: Buffer.from(
@@ -79,13 +79,13 @@ async function addScope(f: GrantFixture, id = scopeId(f)) {
 		manifestHash: "fixture-manifest",
 	});
 }
-async function seed(f: GrantFixture) {
+export async function seed(f: GrantFixture) {
 	await f.store.createGroup(f.review.groupId);
 	await addScope(f);
 	await addMember(f, "requester");
 	await addMember(f, "peer");
 }
-async function revoke(f: GrantFixture, suffix: string) {
+export async function revoke(f: GrantFixture, suffix: string) {
 	// ID-only evidence avoids revoking the requester's shared fixture key.
 	await f.exec(
 		"INSERT INTO coordinator_device_revocations(subject_kind,subject_value,revocation_id,evidence_group_id,evidence_device_id,evidence_public_key,evidence_fingerprint,created_at) VALUES(?,?,?,?,?,?,?,?)",
@@ -224,7 +224,7 @@ function registerPrivateFailures(test: Test) {
 		const response = await appFor(f).request(path, { headers: headers(f, path) });
 		// Assert
 		expect(response.status).toBe(403);
-		expect(await response.json()).toEqual({ error: "device_revoked" });
+		expect(await response.json()).toMatchObject({ error: "device_revoked" });
 		expect(getter).not.toHaveBeenCalled();
 	});
 	test.for(["unsigned", "invalid"] as const)(

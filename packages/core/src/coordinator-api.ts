@@ -15,6 +15,7 @@ import {
 	assertConfiguredAuthSchema,
 	authSchemaUpgradeResponse,
 } from "./coordinator-auth-schema.js";
+import { bindRefusal, type RefusedRequest } from "./coordinator-bound-refusal.js";
 import type {
 	CoordinatorBrowserAuth,
 	CoordinatorBrowserAuthClientKey,
@@ -510,6 +511,12 @@ interface AuthResult {
 	ok: boolean;
 	error: string;
 	enrollment: CoordinatorEnrollment | null;
+	/** Set when a stored record of this device refuses it. `bindRefusal` uses it. */
+	refused?: RefusedRequest;
+}
+
+function refusal(error: string, refused: RefusedRequest): AuthResult {
+	return { ok: false, error, enrollment: null, refused };
 }
 
 async function removedDeviceDenial(
@@ -530,7 +537,8 @@ async function removedDeviceDenial(
 		// A lift or replacement may have committed while signature verification was in flight.
 		const current = await store.getDeviceRevocationTombstone(groupId, deviceId);
 		if (current?.publicKey !== publicKey || current.fingerprint !== fingerprint) return unknown;
-		return { ...unknown, error: blocked.length ? "device_revoked" : "device_removed" };
+		const error = blocked.length ? "device_revoked" : "device_removed";
+		return refusal(error, { groupId, publicKey, proof, state: "confirmed" });
 	} catch {
 		return unknown;
 	}
@@ -573,7 +581,8 @@ export async function authorizeRequest(
 	}
 	const enrollment = { ...sourceEnrollment };
 	if (enrollment.enabled !== 1) {
-		return { ok: false, error: "device_disabled", enrollment: null };
+		const refused = { groupId: opts.groupId, publicKey: enrollment.public_key, proof };
+		return refusal("device_disabled", { ...refused, state: "unchecked" });
 	}
 	const group = await store.getGroup(opts.groupId);
 	if (!group) {
@@ -606,7 +615,7 @@ export async function authorizeRequest(
 		createdAt,
 	});
 	if (admission !== "recorded") {
-		return { ok: false, error: admission, enrollment: null };
+		return refusal(admission, { groupId: opts.groupId, publicKey, proof, state: "signed" });
 	}
 
 	// Clock-source note: the nonce timestamp/cutoff below is driven by the
@@ -1056,12 +1065,24 @@ function coordinatorAppWithRelay(options?: CoordinatorRelayAdmissionOptions): Ho
 
 type ScopeReadRateLimit = (c: Context, key: string, authenticated: boolean) => Response | null;
 
+/** A refused membership read names its request, so the device can act on the refusal. */
+async function membershipReadRefusal(
+	c: Context,
+	store: CoordinatorStore,
+	opts: CreateCoordinatorAppOptions,
+	auth: AuthResult,
+): Promise<Response> {
+	const binding = await bindRefusal(store, opts.requestVerifier, auth);
+	return c.json({ error: auth.error, ...binding }, authErrorStatus(auth.error));
+}
+
 async function authorizeScopeGroupMember(
 	store: CoordinatorStore,
 	groupId: string,
 	c: Context,
 	opts: CreateCoordinatorAppOptions,
 	rateLimitedResponse: ScopeReadRateLimit,
+	refuse?: typeof membershipReadRefusal,
 ) {
 	const auth = await authorizeRequest(store, opts.runtime, opts.requestVerifier, {
 		method: c.req.method,
@@ -1078,6 +1099,7 @@ async function authorizeScopeGroupMember(
 			auth,
 			response:
 				rateLimitedResponse(c, c.req.path, false) ??
+				(await refuse?.(c, store, opts, auth)) ??
 				c.json({ error: auth.error }, authErrorStatus(auth.error)),
 		};
 	opts.relayHealth?.verifiedGroupMember(c.req.raw, String(auth.enrollment.device_id), groupId);
@@ -1103,7 +1125,14 @@ async function scopeCatalogueResponse(
 	if (!groupId) return c.json({ error: "group_id_required" }, 400);
 	const store = opts.storeFactory();
 	try {
-		const { auth, response } = await authorizeScopeGroupMember(store, groupId, c, opts, rateLimit);
+		const { auth, response } = await authorizeScopeGroupMember(
+			store,
+			groupId,
+			c,
+			opts,
+			rateLimit,
+			membershipReadRefusal,
+		);
 		if (response) return response;
 		if (!auth.enrollment) return c.json({ error: "unknown_device" }, 401);
 		const scopes = await store.listScopes({ groupId, includeInactive: false });
@@ -1142,7 +1171,14 @@ async function scopeMemberResponse(
 	if (!scopeId) return c.json({ error: "scope_id_required" }, 400);
 	const store = opts.storeFactory();
 	try {
-		const { auth, response } = await authorizeScopeGroupMember(store, groupId, c, opts, rateLimit);
+		const { auth, response } = await authorizeScopeGroupMember(
+			store,
+			groupId,
+			c,
+			opts,
+			rateLimit,
+			membershipReadRefusal,
+		);
 		if (response) return response;
 		if (!auth.enrollment) return c.json({ error: "unknown_device" }, 401);
 		return await scopeAuthorizationResponse(c, store, {
