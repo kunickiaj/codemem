@@ -17,6 +17,7 @@ import {
 	editorRun,
 	refused,
 	reviewed,
+	storedEndings,
 } from "./coordinator-space-audience-commit-test-harness.js";
 import { type AudienceEdit, planSpaceAudience } from "./coordinator-space-audience-plan.js";
 import {
@@ -144,16 +145,40 @@ function registerReasons(run: Run) {
 		const { teammate, member, teamId } = await seedTeam(editor, "reviewed_allowlist");
 		const other = await editor.team(teammate);
 		await choose(editor.db, other, member.entry, "excluded");
-		return { member, other, entries: [team(teamId), team(other), member.entry] };
+		return { teammate, member, teamId, other, entries: [team(teamId), team(other), member.entry] };
 	}
 
 	it("names only the Teams with the decisive reason", () =>
 		run(async (editor) => {
 			const { member, other, entries } = await seedReasons(editor);
 			const { deviceId } = member;
-			expect(await editor.edit(entries)).toMatchObject({
+			const result = await editor.edit(entries);
+			expect(result).toMatchObject({
 				lostAccess: [{ deviceId, entryKind: "team", entryId: other, reason: "device_excluded" }],
 			});
+			// The record says the same, for good.
+			const { commitId } = result as { commitId: string };
+			const reasons = [["team", other, "device_excluded"]];
+			expect(await storedEndings(editor)).toEqual([{ deviceId, commitId, reasons }]);
+		}));
+
+	it("stores the reasons of each device, with every entry that names a denied one", () =>
+		run(async (editor) => {
+			const { teammate, member, teamId, other, entries } = await seedReasons(editor);
+			await deny(editor.db, editor.scope, other, member);
+			await choose(editor.db, other, teammate.entry, "excluded");
+			const result = await editor.edit(entries);
+			expect(result).toMatchObject({ loses: [teammate.deviceId, member.deviceId] });
+			const { commitId } = result as { commitId: string };
+			const denied = [
+				["device", member.deviceId],
+				["team", teamId],
+				["team", other],
+			].map((entry) => [...entry, "device_refused"]);
+			expect(await storedEndings(editor)).toEqual([
+				{ deviceId: teammate.deviceId, commitId, reasons: [["team", other, "device_excluded"]] },
+				{ deviceId: member.deviceId, commitId, reasons: denied },
+			]);
 		}));
 
 	it("stops an edit when the reason for a loss has changed since the preview", () =>

@@ -106,6 +106,9 @@ A preview and a commit return these lists of device IDs:
     hasn't reviewed it.
   - `device_refused`: the device is removed, blocked, or denied for the Space or a Team. Each entry
     that names it is listed.
+- The record of each membership that an edit ends keeps the same reasons. They are in `reasons` of
+  the receipt's request, in the form that a Team member removal uses. The list is empty when no
+  entry names the device any more.
 - A preview also has `warnings`, a list of `code` and `message`. A client shows each message before
   the admin commits. `access_lost_for_good` comes with every edit that ends a membership.
 - A device that the Team includes keeps what other entries give it after its person is removed

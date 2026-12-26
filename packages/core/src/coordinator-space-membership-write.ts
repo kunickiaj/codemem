@@ -1,3 +1,4 @@
+import type { AccessLoss } from "./coordinator-audience-derivation.js";
 import type { AuthLinkStatement } from "./coordinator-auth-link.js";
 
 /** The actor type of a membership change that an audience or Team edit made. */
@@ -8,6 +9,8 @@ export interface SpaceMembershipChanges {
 	readonly scopeId: string;
 	readonly gains: readonly string[];
 	readonly loses: readonly string[];
+	/** Why, for each device in `loses` that an entry still names. Stored with the change. */
+	readonly lostAccess: readonly AccessLoss[];
 	readonly unchanged: readonly string[];
 }
 
@@ -87,7 +90,8 @@ function changeStatements(write: MembershipWrite, changes: string): AuthLinkStat
 			values: receiptValues,
 		},
 		{
-			sql: receipts(`SELECT ? || c.key, 'revoke', json_object('commitId', ?), 1, m.scope_id,
+			sql: receipts(`SELECT ? || c.key, 'revoke', json_object('commitId', ?,
+			  'reasons', json(json_extract(c.value, '$[3]'))), 1, m.scope_id,
 			 m.device_id, m.role, 'revoked', min(m.membership_epoch + 1, ${MAX_EPOCH}),
 			 m.coordinator_id, m.group_id, m.manifest_issuer_device_id, m.manifest_hash,
 			 m.signed_manifest_json, ?, ?
@@ -156,6 +160,7 @@ function completeStatement(
 		  AND r.device_id = json_extract(c.value, '$[1]')
 		  AND r.action = json_extract(c.value, '$[2]')
 		  AND r.status = CASE r.action WHEN 'grant' THEN 'active' ELSE 'revoked' END
+		  AND json_extract(r.request_json, '$.reasons') IS json_extract(c.value, '$[3]')
 		 JOIN main.coordinator_scope_membership_audit_log a ON a.effect_id = r.effect_id
 		  AND a.scope_id = r.scope_id AND a.device_id = r.device_id AND a.action = r.action
 		 JOIN main.coordinator_scope_memberships m ON m.scope_id = r.scope_id
@@ -169,11 +174,20 @@ function completeStatement(
 	};
 }
 
-/** `[Space ID, device ID, action]`, as JSON. The position names the change's receipt. */
+/** As `[entry kind, entry ID, reason]`, the form in which a Team member removal stores them too. */
+const reasonsFor = (losses: readonly AccessLoss[], deviceId: string) =>
+	losses
+		.filter((loss) => loss.deviceId === deviceId)
+		.map(({ entryKind, entryId, reason }) => [entryKind, entryId, reason]);
+
+/**
+ * `[Space ID, device ID, action]`, as JSON, and the reasons of a revocation. The position names
+ * the change's receipt.
+ */
 export const changesOf = (spaces: MembershipWrite["spaces"]) =>
 	JSON.stringify(
-		spaces.flatMap(({ scopeId, gains, loses }) => [
-			...loses.map((deviceId) => [scopeId, deviceId, "revoke"]),
+		spaces.flatMap(({ scopeId, gains, loses, lostAccess }) => [
+			...loses.map((deviceId) => [scopeId, deviceId, "revoke", reasonsFor(lostAccess, deviceId)]),
 			...gains.map((deviceId) => [scopeId, deviceId, "grant"]),
 		]),
 	);

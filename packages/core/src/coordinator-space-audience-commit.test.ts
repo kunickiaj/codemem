@@ -88,6 +88,23 @@ it.each([
 	}),
 );
 
+it.each([
+	["leaves the reasons out", "json_remove(request_json, '$.reasons')"],
+	["stores another reason", "json_set(request_json, '$.reasons', json('[1]'))"],
+])("writes nothing when a trigger %s", (_name, request) =>
+	run(async ({ db, device, edit }) => {
+		await device("a", { membership: true });
+		await db.query(
+			`CREATE TRIGGER changes AFTER INSERT ON coordinator_scope_membership_effect_receipts BEGIN
+			 UPDATE coordinator_scope_membership_effect_receipts SET request_json = ${request}
+			  WHERE effect_id = NEW.effect_id; END`,
+		);
+		const before = await snapshot(db);
+		await expect(edit([])).rejects.toThrow("space_audience_commit_incomplete");
+		expect(await snapshot(db)).toEqual(before);
+	}),
+);
+
 it("writes nothing when a trigger swaps the Spaces of two changes", () =>
 	run(async (editor) => {
 		const { db, scope, device } = editor;
