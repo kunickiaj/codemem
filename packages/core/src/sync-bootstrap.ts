@@ -30,6 +30,9 @@ import {
 	type LegacySourceReceiptPair,
 	requireLegacySourceReceipt,
 } from "./legacy-source-receipt.js";
+import { authorDecisions } from "./memory-author-check.js";
+import type { AuthorDecision, AuthorEvidence } from "./memory-author-decision.js";
+import { MEMORY_AUTHOR_CHECK_ENABLED } from "./memory-author-switch.js";
 import { clockDeviceIdFromMetadataJson } from "./memory-clock.js";
 import {
 	copyRemovedHere,
@@ -69,6 +72,8 @@ import {
 	loadProjectSpaceRules,
 	type ProjectSpaceRules,
 } from "./project-space-send.js";
+import { recordReceivedEvidence } from "./received-memory-evidence.js";
+import { type RefusalReason, recordRefusedChanges } from "./refused-memory-text.js";
 import { requestReplicationBackfillFrom } from "./replication-backfill-state.js";
 import * as schema from "./schema.js";
 import { redactMemoryFields, SecretScanner } from "./secret-scanner.js";
@@ -94,10 +99,12 @@ import { parseSyncEntryTooLarge, SyncEntryTooLargeReply } from "./sync-entry-siz
 import { type RequestJsonExecutor, requestJson } from "./sync-http-client.js";
 import { copiesInSyncScope, storedSyncVisibilityFields } from "./sync-memory-copies.js";
 import {
+	claimedMemoryOrigin,
 	clearReplicationCursorLastApplied,
 	DEFAULT_SYNC_SCOPE_ID,
 	isNewerClock,
 	type LegacySourceInboundWindow,
+	onlyVersionDiffers,
 	privatePayloadOutsidePersonalScope,
 	requireLegacyReceiptScopeAuthorization,
 	SCOPED_NULL_BASELINE_BOOTSTRAP_CURSOR_MARKER,
@@ -135,6 +142,8 @@ export interface BootstrapResult {
 	applied: number;
 	deleted: number;
 	error?: string;
+	/** Versions this call refused for the first time, when the author check is on. */
+	authorRefusals?: number;
 }
 
 /**
@@ -162,10 +171,30 @@ export interface BootstrapApplicationOptions {
 		/** From authenticated snapshot fetch, never from the item's fields. */
 		verifiedSender?: { deviceId: string; pinnedFingerprint?: string };
 	};
+	/**
+	 * This device as the exchange authenticated it, and the peer that sent the snapshot with the key
+	 * and pairing the exchange started with. With the author check on, a snapshot without it, or from
+	 * a peer that changed since, isn't applied.
+	 */
+	authorCheck?: AuthorCheckContext;
 	/** Checked inside the write transaction. Returns why the snapshot can no longer be applied. */
 	refusal?: () => string | null;
 	/** Commit the authenticated channel's completion with snapshot content and cursors. */
 	onApplied?: () => void;
+}
+
+type AuthorCheckContext = Parameters<typeof authorDecisions>[1];
+
+export const MEMORIES_APPEARED_ERROR = "needs_attention:shared_memories_appeared_during_bootstrap";
+
+/** The same as for a peer whose pairing changed during the exchange. */
+const SENDER_UNKNOWN_ERROR = "missing_scope";
+
+export function hasLocalRowsInScope(db: Database, scopeId: string): boolean {
+	const row = db
+		.prepare("SELECT 1 FROM memory_items WHERE import_key IS NOT NULL AND scope_id = ? LIMIT 1")
+		.get(scopeId) as { 1: number } | undefined;
+	return row !== undefined;
 }
 
 /**
@@ -726,6 +755,15 @@ interface SnapshotTarget {
 	recordsReadSinceArrival: () => boolean;
 	legacySourceScopes?: ReadonlySet<string>;
 	verifiedSender?: { deviceId: string; pinnedFingerprint?: string };
+	authorCheck?: AuthorCheckContext;
+	/** Decides about one item on what is stored now. Set while the author check is on. */
+	decideAuthor?: (item: SyncMemorySnapshotItem) => AuthorDecision;
+	/** Who vouches for each item that passed the author check. */
+	vouched: Map<SyncMemorySnapshotItem, AuthorEvidence>;
+	/** An item that passed the check at the start didn't pass it when it came to be written. */
+	refusedWhileWriting: boolean;
+	/** What the author check took out, recorded in one call when the transaction ends. */
+	refusals: SnapshotRefusals;
 	scanner: SecretScanner;
 	result: BootstrapResult;
 	moves: ReturnType<typeof projectMovePairs>;
@@ -734,7 +772,7 @@ interface SnapshotTarget {
 	/** Placements of the copies the items can replace, read before any copy is removed. */
 	placements: Map<string, StoredPlacement>;
 	/** Updates whose version can't be read. They store nothing. */
-	refused: ReadonlySet<SyncMemorySnapshotItem>;
+	refused: Set<SyncMemorySnapshotItem>;
 	/** Copies that a merge marked deleted where they are, with the time each now has. */
 	deactivated: Array<{ id: number; updatedAt: string }>;
 }
@@ -746,6 +784,7 @@ function snapshotTarget(
 	scanner: SecretScanner,
 	result: BootstrapResult,
 	options?: BootstrapApplicationOptions,
+	refusals: SnapshotRefusals = [],
 ): SnapshotTarget {
 	return {
 		db,
@@ -755,6 +794,10 @@ function snapshotTarget(
 		recordsReadSinceArrival: options?.recordsReadSinceArrival ?? (() => false),
 		legacySourceScopes: legacySourceTransportScopes(db, options?.legacySourceInbound?.scopeIds),
 		verifiedSender: options?.legacySourceInbound?.verifiedSender,
+		authorCheck: options?.authorCheck,
+		vouched: new Map(),
+		refusedWhileWriting: false,
+		refusals,
 		scanner,
 		result,
 		moves: projectMovePairs(db),
@@ -881,10 +924,116 @@ function unreadableUpdates(items: SyncMemorySnapshotItem[]): Set<SyncMemorySnaps
 	);
 }
 
-function snapshotItemsForApply(target: SnapshotTarget, items: SyncMemorySnapshotItem[]) {
+/**
+ * The items that can pass the author check, or every item while it's off. The others are recorded
+ * as refused and listed, and nothing later sees them. Passing here isn't final. Null when the
+ * sender isn't the peer the exchange started with, which refuses the whole snapshot.
+ */
+function vouchedSnapshotItems(
+	target: SnapshotTarget,
+	items: SyncMemorySnapshotItem[],
+): SyncMemorySnapshotItem[] | null {
+	if (!MEMORY_AUTHOR_CHECK_ENABLED) return items;
+	const { db, authorCheck, peerDeviceId } = target;
+	if (authorCheck?.sender.deviceId !== peerDeviceId) return null;
+	const decide = authorDecisions(db, authorCheck);
+	if (!decide) return null;
+	target.result.authorRefusals = 0;
+	target.decideAuthor = (item) =>
+		decide({
+			entityId: item.entity_id,
+			claimedOriginDeviceId: claimedMemoryOrigin(item.payload_json),
+		});
+	const refused: RefusedSnapshotItem[] = [];
+	const vouched = items.filter((item) => {
+		const reason = authorRefusal(target, item);
+		if (reason) refused.push({ item, reason });
+		return !reason;
+	});
+	refuseSnapshotItems(target, refused);
+	return vouched;
+}
+
+/** Why the item doesn't pass the author check now, or null. Keeps who vouches for it. */
+function authorRefusal(target: SnapshotTarget, item: SyncMemorySnapshotItem): RefusalReason | null {
+	const author = target.decideAuthor?.(item);
+	if (!author) return null;
+	if (author.accepted) {
+		target.vouched.set(item, author);
+		return null;
+	}
+	if (author.reason === "pairing_changed") throw new Error("memory_author_sender_changed");
+	return author.reason;
+}
+
+/**
+ * Decides again right before anything is written for the item, because an earlier item of the same
+ * snapshot can change the answer for an ID that names no creator.
+ */
+function stillVouched(target: SnapshotTarget, item: SyncMemorySnapshotItem): boolean {
+	const reason = authorRefusal(target, item);
+	if (!reason) return true;
+	target.refused.delete(item);
+	target.refusedWhileWriting = true;
+	refuseSnapshotItems(target, [{ item, reason }]);
+	return false;
+}
+
+const textOrEmpty = (value: unknown) => (typeof value === "string" ? value : "");
+
+type SnapshotRefusals = Parameters<typeof recordRefusedChanges>[2][number][];
+
+/** A snapshot's transaction, which ends by recording what the author check took out of it. */
+function recordingAuthorRefusals(
+	db: Database,
+	{ peerDeviceId, result }: { peerDeviceId: string; result: BootstrapResult },
+	apply: (refusals: SnapshotRefusals) => void,
+) {
+	return db.transaction(() => {
+		const refusals: SnapshotRefusals = [];
+		apply(refusals);
+		if (refusals.length > 0)
+			result.authorRefusals = recordRefusedChanges(db, peerDeviceId, refusals);
+	});
+}
+
+interface RefusedSnapshotItem {
+	item: SyncMemorySnapshotItem;
+	reason: RefusalReason;
+}
+
+function refuseSnapshotItems(target: SnapshotTarget, refused: RefusedSnapshotItem[]): void {
+	const { db, scopeId } = target;
+	// An item for a memory retired here is dropped without a trace, whoever wrote it.
+	const traced = refused.filter(
+		({ item }) => retirementSnapshotItems(db, [item], scopeId).length > 0,
+	);
+	target.refusals.push(
+		...traced.map(({ item, reason }) => ({ change: { ...item, scope_id: scopeId }, reason })),
+	);
+	for (const { item } of traced) {
+		if (onlyVersionDiffers(db, { ...item, scope_id: scopeId })) continue;
+		// The list reads these as text, and a peer can send a value that can't be read as one.
+		const listable = {
+			...item,
+			clock_device_id: textOrEmpty(item.clock_device_id),
+			clock_updated_at: textOrEmpty(item.clock_updated_at),
+		};
+		noteUnappliedSnapshotItem(db, snapshotSource(target), listable, "author_not_checked");
+	}
+}
+
+/** Null when the snapshot is refused as a whole, because its sender isn't known. */
+function snapshotItemsForApply(
+	target: SnapshotTarget,
+	items: SyncMemorySnapshotItem[],
+	{ receiptsAtWrite = false } = {},
+) {
+	const vouched = vouchedSnapshotItems(target, items);
+	if (!vouched) return null;
 	const allowed = recordedSnapshotItems(
 		target,
-		retirementSnapshotItems(target.db, items, target.scopeId),
+		retirementSnapshotItems(target.db, vouched, target.scopeId),
 	);
 	target.refused = unreadableUpdates(allowed);
 	const eligible = allowed.filter((item) => !target.refused.has(item));
@@ -894,13 +1043,65 @@ function snapshotItemsForApply(target: SnapshotTarget, items: SyncMemorySnapshot
 		eligible.map(({ entity_id }) => entity_id),
 	);
 	const receiptKeys: string[] = [];
-	if (target.legacySourceScopes?.size) {
+	if (target.legacySourceScopes?.size && !receiptsAtWrite) {
 		for (const item of allowed) {
 			if (readSnapshotReceipt(target, item)) receiptKeys.push(item.entity_id);
 		}
 	}
-	return { allowed, eligible, receiptKeys };
+	return { allowed, eligible, receiptKeys, refusedAny: vouched.length < items.length };
 }
+
+/**
+ * The items a replacement applies, or null with the reason in the result. A refused item replaces
+ * nothing, so what the Space holds must not be deleted for it.
+ */
+function replacementSnapshotItems(target: SnapshotTarget, items: SyncMemorySnapshotItem[]) {
+	const checked = snapshotItemsForApply(target, items);
+	if (!checked) {
+		target.result.error = SENDER_UNKNOWN_ERROR;
+		return null;
+	}
+	const { db, scopeId } = target;
+	const holdsMemories = scopeId !== null && hasLocalRowsInScope(db, scopeId);
+	if (checked.refusedAny && holdsMemories) {
+		target.result.error = MEMORIES_APPEARED_ERROR;
+		return null;
+	}
+	return { ...checked, holdsMemories };
+}
+
+/** The items a merge applies, or null with the reason in the result. */
+function mergedSnapshotItems(target: SnapshotTarget, items: SyncMemorySnapshotItem[]) {
+	// The author check can still take an item out when it's written, and its receipt with it.
+	const receiptsAtWrite = MEMORY_AUTHOR_CHECK_ENABLED;
+	const checked = snapshotItemsForApply(target, items, { receiptsAtWrite });
+	if (!checked) target.result.error = SENDER_UNKNOWN_ERROR;
+	return checked;
+}
+
+function replaceHeldItems(
+	target: SnapshotTarget,
+	{ allowed, holdsMemories }: { allowed: SyncMemorySnapshotItem[]; holdsMemories: boolean },
+	held: Set<string>,
+): number {
+	const embeddableApplied = replaceSnapshotItems(target, allowed, held);
+	if (holdsMemories && target.refusedWhileWriting) throw new RefusedWhileReplacing();
+	return embeddableApplied;
+}
+
+/** Runs a replacement's transaction. One that had to be undone reports why. */
+function runReplacement(db: Database, apply: () => void, result: BootstrapResult): BootstrapResult {
+	try {
+		recordingUnapplied(db, apply);
+		return result;
+	} catch (error) {
+		if (!(error instanceof RefusedWhileReplacing)) throw error;
+		return { ...newBootstrapResult(), error: MEMORIES_APPEARED_ERROR };
+	}
+}
+
+/** Undoes a replacement that had deleted memories when one of its items was refused. */
+class RefusedWhileReplacing extends Error {}
 
 /** The creator's own version of a memory, sent by the creator. Only that sets a placement. */
 function isCreatorsVersion(target: SnapshotTarget, item: SyncMemorySnapshotItem): boolean {
@@ -1051,6 +1252,10 @@ function addSnapshotItem(
 	target.result.applied++;
 	recordSnapshotReceipt(target.db, target.peerDeviceId, item, target.scopeId);
 	endArrivedMove(target.db, { peerDeviceId: target.peerDeviceId, scopeId }, item);
+	// Last, because a later write to the copy ends the evidence.
+	const evidence = target.vouched.get(item);
+	if (evidence && item.op_type === "upsert" && inserted.memoryId)
+		recordReceivedEvidence(target.db, inserted.memoryId, evidence);
 	return inserted.embeddable ? 1 : 0;
 }
 
@@ -1263,7 +1468,10 @@ function applyPlannedSnapshotMove(
 	payload.metadata_json = metadata;
 	if (!shared && typeof payload.visibility !== "string") payload.visibility = "private";
 	payload.origin_device_id = origin ?? "";
-	return addSnapshotItem(target, { ...item, payload_json: toJson(payload) }, null, plan.scopeId);
+	const moved = { ...item, payload_json: toJson(payload) };
+	const evidence = target.vouched.get(item);
+	if (evidence) target.vouched.set(moved, evidence);
+	return addSnapshotItem(target, moved, null, plan.scopeId);
 }
 
 function requirePlannedSnapshotWrites(
@@ -1352,6 +1560,7 @@ function replaceSnapshotItems(
 ): number {
 	let embeddableApplied = 0;
 	for (const item of items) {
+		if (!stillVouched(target, item)) continue;
 		const moved = applyRedirectedSnapshotItem(target, item);
 		if (typeof moved === "number") {
 			embeddableApplied += moved;
@@ -1461,7 +1670,7 @@ export function applyBootstrapSnapshot(
 	const bootstrapScopeId = normalizeBootstrapScopeId(resetInfo.scope_id);
 	validateSnapshotItems(items, bootstrapScopeId);
 
-	const apply = db.transaction(() => {
+	const apply = db.transaction((refusals: SnapshotRefusals) => {
 		const refused = snapshotRefusal(db, bootstrapScopeId, options);
 		if (refused) {
 			result.error = refused;
@@ -1485,8 +1694,11 @@ export function applyBootstrapSnapshot(
 			activeScanner,
 			result,
 			options,
+			refusals,
 		);
-		const { allowed, eligible, receiptKeys } = snapshotItemsForApply(target, items);
+		const checked = replacementSnapshotItems(target, items);
+		if (!checked) return;
+		const { allowed, eligible, receiptKeys } = checked;
 		if (refusesUnclearPlacement(target, resetInfo, eligible, repeatedKeys(eligible))) return;
 		const held = legacyHeldKeys(target);
 		if (bootstrapScopeId) {
@@ -1504,7 +1716,7 @@ export function applyBootstrapSnapshot(
 		// 2. Insert snapshot items, grouping by project.
 		bootstrapSessionCache.clear();
 
-		const embeddableApplied = replaceSnapshotItems(target, allowed, held);
+		const embeddableApplied = replaceHeldItems(target, checked, held);
 		recordRefusedUpdates(db, target, target.refused);
 
 		// 3. Update replication cursor to baseline_cursor.
@@ -1525,9 +1737,8 @@ export function applyBootstrapSnapshot(
 
 		finishSnapshotActivity(db, peerDeviceId, result, options);
 	});
-	recordingUnapplied(db, () => apply.immediate());
-
-	return result;
+	const recorded = recordingAuthorRefusals(db, { peerDeviceId, result }, apply);
+	return runReplacement(db, () => recorded.immediate(), result);
 }
 
 function deleteSyncedMemoriesInScope(
@@ -1626,7 +1837,7 @@ export function mergeBootstrapSnapshot(
 				eq(schema.memoryItems.scope_id, DEFAULT_SYNC_SCOPE_ID),
 			);
 
-	const apply = db.transaction(() => {
+	const apply = db.transaction((refusals: SnapshotRefusals) => {
 		const refused = snapshotRefusal(db, bootstrapScopeId, options);
 		if (refused) {
 			result.error = refused;
@@ -1642,11 +1853,15 @@ export function mergeBootstrapSnapshot(
 			activeScanner,
 			result,
 			options,
+			refusals,
 		);
-		const { allowed, eligible } = snapshotItemsForApply(target, items);
+		const checked = mergedSnapshotItems(target, items);
+		if (!checked) return;
+		const { allowed, eligible } = checked;
 		// A merge puts items in one at a time, so a repeated item replaces the one before it.
 		if (refusesUnclearPlacement(target, resetInfo, eligible, new Set())) return;
 		for (const item of allowed) {
+			if (!stillVouched(target, item)) continue;
 			const moved = applyRedirectedSnapshotItem(target, item);
 			if (typeof moved === "number") {
 				embeddableApplied += moved;
@@ -1668,7 +1883,8 @@ export function mergeBootstrapSnapshot(
 		queueMergedSnapshotVectors(db, embeddableApplied, options?.vectorCatchUp);
 		finishSnapshotActivity(db, peerDeviceId, result, options);
 	});
-	recordingUnapplied(db, () => apply.immediate());
+	const recorded = recordingAuthorRefusals(db, { peerDeviceId, result }, apply);
+	recordingUnapplied(db, () => recorded.immediate());
 
 	return result;
 }

@@ -43,6 +43,8 @@ import {
 	type BootstrapResult,
 	fetchAllSnapshotPages,
 	fetchSnapshotPage,
+	hasLocalRowsInScope,
+	MEMORIES_APPEARED_ERROR,
 	mergeBootstrapSnapshot,
 	SnapshotRecordsOutdatedError,
 } from "./sync-bootstrap.js";
@@ -839,19 +841,6 @@ function parseAuthorizedScopes(value: unknown): PeerAuthorizedScope[] {
 	return entries;
 }
 
-/**
- * True when the local DB has any memory_items belonging to the given scope.
- * Used to decide between bootstrap (no local rows) and incremental (some local
- * rows) on first pull for a scope. Matches the predicate
- * `loadMemorySnapshotPageForPeer` uses for snapshot eligibility.
- */
-function hasLocalRowsInScope(db: Database, scopeId: string): boolean {
-	const row = db
-		.prepare("SELECT 1 FROM memory_items WHERE import_key IS NOT NULL AND scope_id = ? LIMIT 1")
-		.get(scopeId) as { 1: number } | undefined;
-	return row !== undefined;
-}
-
 function scopedSnapshotAccessFailure(
 	db: Database,
 	options: ScopedSnapshotAccess,
@@ -1113,6 +1102,14 @@ function scopedSnapshotApplication(
 ): BootstrapApplicationOptions {
 	return {
 		...RECEIVE_WINDOW_OPTIONS,
+		authorCheck: {
+			localDeviceId: access.localDeviceId,
+			sender: {
+				deviceId: access.peerDeviceId,
+				fingerprint: access.pinnedFingerprint,
+				pairingInstanceId: access.pairingInstanceId,
+			},
+		},
 		legacySourceInbound: access.legacySourceScopeIds?.size
 			? {
 					scopeIds: access.legacySourceScopeIds,
@@ -1244,8 +1241,6 @@ async function mergeScopeSnapshotPages(
 		saveSnapshotResume(db, peer, resetInfo, token);
 	}
 }
-
-const MEMORIES_APPEARED_ERROR = "needs_attention:shared_memories_appeared_during_bootstrap";
 
 /**
  * Admission for a first snapshot, which replaces the rows of an empty Space. Another process can
@@ -2047,15 +2042,21 @@ async function receiveOptedScopedSnapshot(
 			apply(db, peerDeviceId, items, reset, scanner, {
 				...RECEIVE_WINDOW_OPTIONS,
 				...records,
+				authorCheck: {
+					localDeviceId: deviceId,
+					sender: {
+						deviceId: peerDeviceId,
+						fingerprint: options.pinnedFingerprint,
+						pairingInstanceId: options.pairingInstanceId,
+					},
+				},
 				legacySourceInbound: {
 					...window,
 					verifiedSender: { deviceId: peerDeviceId, pinnedFingerprint: options.pinnedFingerprint },
 				},
 				refusal: () => {
 					checkAccess();
-					return !merge && hasLocalRowsInScope(db, scopeId)
-						? "needs_attention:shared_memories_appeared_during_bootstrap"
-						: null;
+					return !merge && hasLocalRowsInScope(db, scopeId) ? MEMORIES_APPEARED_ERROR : null;
 				},
 				onApplied: options.completeSelectedPull,
 			}),
@@ -2342,7 +2343,18 @@ function directSnapshotApplication(
 		return firstSnapshotApplication(context.db, directSnapshotAccess(context, reset.scope_id));
 	// An unscoped snapshot writes no content but still sets this peer's cursor and the
 	// default boundary, so it needs the pairing that was admitted. A first bootstrap has no proof.
-	return { ...RECEIVE_WINDOW_OPTIONS, refusal: () => pairingChangedSince(context) };
+	return {
+		...RECEIVE_WINDOW_OPTIONS,
+		authorCheck: {
+			localDeviceId: context.deviceId,
+			sender: {
+				deviceId: context.peerDeviceId,
+				fingerprint: context.pinnedFingerprint,
+				pairingInstanceId: context.pairingInstanceId,
+			},
+		},
+		refusal: () => pairingChangedSince(context),
+	};
 }
 
 function pairingChangedSince(context: SyncExchangeContext): "missing_scope" | null {

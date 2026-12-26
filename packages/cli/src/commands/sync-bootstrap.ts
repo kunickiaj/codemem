@@ -218,6 +218,14 @@ async function copyFromPeer(
 	reportApplied(
 		opts,
 		applyBootstrapSnapshot(store.db, peerDeviceId, items, resetInfo, store.scanner, {
+			authorCheck: {
+				localDeviceId: context.deviceId,
+				sender: {
+					deviceId: peerDeviceId,
+					fingerprint: context.pairing.pinnedFingerprint,
+					pairingInstanceId: context.pairing.pairingInstanceId,
+				},
+			},
 			refusal: () => (peerPairingChanged(store.db, context.pairing) ? PAIRING_CHANGED : null),
 		}),
 	);
