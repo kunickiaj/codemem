@@ -123,6 +123,7 @@ import type {
 import { CoordinatorReciprocalApprovalRequestChangedError } from "./coordinator-store-contract.js";
 import { registerCoordinatorTeamGroupBindingRoutes } from "./coordinator-team-group-binding-routes.js";
 import { registerCoordinatorTeamMemberRemovalRoutes } from "./coordinator-team-member-removal-routes.js";
+import { registerCoordinatorTeamRosterRoutes } from "./coordinator-team-roster-route.js";
 import { PROJECT_INVITE_PENDING_STATUS } from "./project-invite-acceptance.js";
 import {
 	normalizeDeviceDisplayName,
@@ -389,6 +390,7 @@ function registerSpaceRoutes(
 	};
 	registerCoordinatorProjectSpaceRoutes(app, signed);
 	registerCoordinatorSpaceAudienceRoutes(app, signed);
+	registerCoordinatorTeamRosterRoutes(app, signed);
 }
 
 function registerCoordinatorRuntimeRoutes(

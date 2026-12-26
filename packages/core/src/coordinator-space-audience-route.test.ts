@@ -1,18 +1,13 @@
-import { expect, it, vi } from "vitest";
-import { createCoordinatorApp } from "./coordinator-api.js";
-import { setupStore } from "./coordinator-auth-store-test-fixtures.js";
+import { expect } from "vitest";
 import {
-	type DeviceKey,
-	deviceKey,
-	NOW,
-	signedHeaders,
-} from "./coordinator-device-headless-link-test-fixtures.js";
-import { closeGroup } from "./coordinator-group-access-gate-test-harness.js";
-import { verifySignature } from "./sync-auth.js";
+	commitOf,
+	GROUP,
+	type RouteRequest,
+	routeTest,
+	SPACE,
+} from "./coordinator-access-route-test-fixture.js";
+import { type DeviceKey, deviceKey } from "./coordinator-device-headless-link-test-fixtures.js";
 
-const SECRET = "fixture-admin";
-const GROUP = "group a/1";
-const SPACE = "space-1";
 const pathOf = (group = GROUP, space = SPACE) =>
 	`/v1/admin/groups/${encodeURIComponent(group)}/scopes/${space}/audience`;
 
@@ -23,92 +18,8 @@ const entry = (key: DeviceKey) => ({
 	ownership_binding_id: null,
 });
 
-interface Request {
-	key?: DeviceKey;
-	secret?: string;
-	path?: string;
-	signedBody?: string;
-}
-
-async function setup(kind: "SQLite" | "D1") {
-	const { store, db } = setupStore(kind);
-	vi.spyOn(store, "close").mockResolvedValue();
-	const app = createCoordinatorApp({
-		storeFactory: () => store,
-		runtime: { adminSecret: () => SECRET, now: () => new Date(NOW).toISOString() },
-		requestVerifier: async (input) =>
-			verifySignature({ ...input, bodyBytes: Buffer.from(input.bodyBytes) }),
-	});
-	const [admin, member, candidate] = ["admin", "member", "candidate"].map(deviceKey) as [
-		DeviceKey,
-		DeviceKey,
-		DeviceKey,
-	];
-	await store.createGroup(GROUP);
-	for (const key of [admin, member, candidate]) await store.enrollDevice(GROUP, key);
-	await store.createScope({
-		scopeId: SPACE,
-		label: "Space",
-		groupId: GROUP,
-		coordinatorId: "coordinator",
-	});
-	await store.grantScopeMembership({
-		scopeId: SPACE,
-		deviceId: member.deviceId,
-		effectId: "grant",
-	});
-	const adopt = async () => {
-		const run = async (sql: string, ...values: string[]) => db.prepare(sql).run(...values);
-		await closeGroup(run, GROUP, "adopted");
-		await run(
-			"INSERT INTO coordinator_managed_scopes VALUES (?, 'coordinator', ?, 1)",
-			SPACE,
-			GROUP,
-		);
-	};
-	const send = async (method: "GET" | "POST", body?: object, request: Request = {}) => {
-		const { key = admin, secret = SECRET, path = pathOf() } = request;
-		const text = body ? JSON.stringify(body) : "";
-		const headers = {
-			...signedHeaders(key, method, path, request.signedBody ?? text),
-			"X-Codemem-Coordinator-Admin": secret,
-		};
-		const init = { method, headers, ...(body ? { body: text } : {}) };
-		const respond = async () => {
-			const response = await app.request(path, init);
-			expect(response.headers.get("Cache-Control")).toBe("no-store");
-			return { status: response.status, body: await response.json() };
-		};
-		return { ...(await respond()), nonce: headers["X-Opencode-Nonce"], again: respond };
-	};
-	const members = () =>
-		db
-			.prepare(
-				"SELECT device_id || ' ' || status FROM coordinator_scope_memberships ORDER BY device_id",
-			)
-			.pluck()
-			.all();
-	return { admin, member, candidate, adopt, send, members, store, db };
-}
-
-type Fixture = Awaited<ReturnType<typeof setup>>;
 const PREVIEW = { path: `${pathOf()}/preview` };
-const commitOf = (edit: object, digest: string) => ({
-	...edit,
-	digest,
-	admin_devices_upgraded: true,
-});
-
-const stores = (name: string, test: (fixture: Fixture) => Promise<void>) =>
-	it.each(["SQLite", "D1"] as const)(`${name} (%s)`, async (kind) => {
-		using _clock = vi.spyOn(Date, "now").mockReturnValue(NOW);
-		const fixture = await setup(kind);
-		try {
-			await test(fixture);
-		} finally {
-			fixture.db.close();
-		}
-	});
+const stores = routeTest(pathOf());
 
 stores("reads, previews and commits an edit", async (fixture) => {
 	const { candidate, member, admin, adopt, send, members } = fixture;
@@ -251,7 +162,7 @@ stores("needs the admin secret, a signature from the group, and a new nonce", as
 	const edit = { revision: 1, entries: [entry(candidate)] };
 	const { digest } = (await send("POST", edit, PREVIEW)).body;
 	const commit = commitOf(edit, digest);
-	const denied = async (error: string, request: Request, status = 401) =>
+	const denied = async (error: string, request: RouteRequest, status = 401) =>
 		expect(await send("POST", commit, request)).toMatchObject({ status, body: { error } });
 
 	await denied("invalid_admin_secret", { secret: "wrong" });

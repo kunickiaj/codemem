@@ -1,0 +1,196 @@
+import type { Context, Hono } from "hono";
+import {
+	type AccessCall,
+	type Fields,
+	hasOnly,
+	isFields,
+	isText,
+	serveAccessRoute,
+} from "./coordinator-access-edit-route.js";
+import type { CoordinatorSignedRouteDeps } from "./coordinator-signed-route.js";
+import type { TeamRosterContents } from "./coordinator-team-roster.js";
+import type {
+	TeamRosterCommitRefusal,
+	TeamRosterEditOperations,
+} from "./coordinator-team-roster-commit.js";
+import type {
+	TeamRosterEdit,
+	TeamRosterPlan,
+	TeamRosterView,
+	TeamTarget,
+} from "./coordinator-team-roster-plan.js";
+
+const PATH = "/v1/admin/groups/:group_id/teams/:team_id/roster";
+
+type Choice = TeamRosterContents["deviceChoices"][number];
+
+const REFUSAL_STATUS = {
+	roster_invalid: 400,
+	audience_unavailable: 503,
+	group_not_adopted: 409,
+	team_not_found: 404,
+	roster_revision_conflict: 409,
+	member_removed: 409,
+	audience_too_large: 413,
+	audience_evidence_incomplete: 409,
+	audience_plan_changed: 409,
+	upgrade_confirmation_required: 409,
+	signer_not_current: 403,
+} as const satisfies Record<TeamRosterCommitRefusal["reason"], number>;
+
+/** Checks the form only. The store decides whether the values make sense. */
+function choiceFrom(value: unknown): Choice | null {
+	const names = ["device_id", "ownership_binding_id", "key_fingerprint", "decision"];
+	if (!isFields(value) || !hasOnly(value, names)) return null;
+	const { device_id: deviceId, ownership_binding_id: ownershipBindingId, decision } = value;
+	const { key_fingerprint: keyFingerprint } = value;
+	if (!isText(deviceId) || !isText(ownershipBindingId) || !isText(keyFingerprint)) return null;
+	if (decision !== "included" && decision !== "excluded") return null;
+	return { deviceId, ownershipBindingId, keyFingerprint, decision };
+}
+
+function editFrom(fields: Fields, target: TeamTarget): TeamRosterEdit | null {
+	const { revision, device_mode: deviceMode, member_identity_ids: people } = fields;
+	const { device_choices: list } = fields;
+	if (typeof revision !== "number" || !Array.isArray(people) || !Array.isArray(list)) return null;
+	if (deviceMode !== "person_all_devices" && deviceMode !== "reviewed_allowlist") return null;
+	const deviceChoices = list.map(choiceFrom).filter((choice) => choice !== null);
+	if (!people.every(isText) || deviceChoices.length !== list.length) return null;
+	return {
+		...target,
+		revision,
+		contents: { deviceMode, memberIdentityIds: people, deviceChoices },
+	};
+}
+
+const EDIT_FIELDS = ["revision", "device_mode", "member_identity_ids", "device_choices"];
+const COMMIT_FIELDS = [...EDIT_FIELDS, "digest", "admin_devices_upgraded"];
+
+const contentsJson = (contents: TeamRosterContents) => ({
+	device_mode: contents.deviceMode,
+	member_identity_ids: contents.memberIdentityIds,
+	device_choices: contents.deviceChoices.map((choice) => ({
+		device_id: choice.deviceId,
+		ownership_binding_id: choice.ownershipBindingId,
+		key_fingerprint: choice.keyFingerprint,
+		decision: choice.decision,
+	})),
+});
+
+const headerJson = (roster: TeamTarget & { readonly revision: number }) => ({
+	group_id: roster.groupId,
+	team_id: roster.teamId,
+	revision: roster.revision,
+});
+
+const NO_ROSTER = { device_mode: null, member_identity_ids: [], device_choices: [] };
+
+const rosterJson = (roster: TeamRosterView) => ({
+	...headerJson(roster),
+	...(roster.contents ? contentsJson(roster.contents) : NO_ROSTER),
+	coordinator_id: roster.coordinatorId,
+	removed_identity_ids: roster.removedIdentityIds,
+	scope_ids: roster.scopeIds,
+	devices: roster.devices.map((device) => ({
+		device_id: device.deviceId,
+		identity_id: device.identityId,
+		enabled: device.enabled === 1,
+		key_fingerprint: device.keyFingerprint,
+		ownership_binding_id: device.ownershipBindingId,
+	})),
+});
+
+const planJson = (plan: Omit<TeamRosterPlan, "kind">) => ({
+	...headerJson(plan),
+	...contentsJson(plan.contents),
+	scopes: plan.spaces.map((space) => ({
+		scope_id: space.scopeId,
+		gains: space.gains,
+		loses: space.loses,
+		unchanged: space.unchanged,
+		stays_removed: space.staysRemoved,
+	})),
+	archived_scope_ids: plan.archivedScopeIds,
+	digest: plan.digest,
+});
+
+type Answer = TeamRosterCommitRefusal | { kind: "answer"; json: Fields };
+interface Call extends Pick<AccessCall, "caller" | "body"> {
+	readonly operations: TeamRosterEditOperations;
+	readonly target: TeamTarget;
+}
+
+const INVALID = { kind: "refused", reason: "roster_invalid" } as const;
+const UNAVAILABLE = { kind: "refused", reason: "audience_unavailable" } as const;
+
+async function read({ operations, target }: Call): Promise<Answer> {
+	const roster = await operations.read(target);
+	return roster.kind === "refused" ? roster : { kind: "answer", json: rosterJson(roster) };
+}
+
+async function preview({ operations, target, body }: Call): Promise<Answer> {
+	const edit = hasOnly(body, EDIT_FIELDS) ? editFrom(body, target) : null;
+	if (!edit) return INVALID;
+	const result = await operations.preview(edit);
+	if (result.kind === "refused") return result;
+	const { batchMs: batch_ms, needsUpgradeConfirmation: needs_upgrade_confirmation } = result;
+	return {
+		kind: "answer",
+		json: { ...planJson(result), needs_upgrade_confirmation, batch_ms },
+	};
+}
+
+async function commit({ operations, target, body, caller }: Call): Promise<Answer> {
+	const edit = hasOnly(body, COMMIT_FIELDS) ? editFrom(body, target) : null;
+	const { digest, admin_devices_upgraded: adminDevicesUpgraded } = body;
+	if (!edit || !isText(digest) || typeof adminDevicesUpgraded !== "boolean") return INVALID;
+	const signedBy = { deviceId: caller.device_id, publicKey: caller.public_key };
+	const result = await operations.commit({ ...edit, digest, adminDevicesUpgraded, signedBy });
+	if (result.kind === "refused") return result;
+	return { kind: "answer", json: { ...planJson(result), commit_id: result.commitId } };
+}
+
+function refusalJson(refusal: TeamRosterCommitRefusal) {
+	const { reason, scopeId, problem, subjectId, spaces, changes } = {
+		scopeId: undefined,
+		problem: undefined,
+		subjectId: undefined,
+		spaces: undefined,
+		changes: undefined,
+		...refusal,
+	};
+	// JSON leaves out what is undefined.
+	return { error: reason, scope_id: scopeId, problem, subject_id: subjectId, spaces, changes };
+}
+
+function respond(c: Context, answer: Answer): Response {
+	if (answer.kind === "answer")
+		return c.json({ ...answer.json, request_nonce: c.req.header("X-Opencode-Nonce") });
+	return c.json(refusalJson(answer), REFUSAL_STATUS[answer.reason]);
+}
+
+const serve = (
+	c: Context,
+	deps: CoordinatorSignedRouteDeps,
+	answer: (call: Call) => Promise<Answer>,
+) =>
+	serveAccessRoute(c, deps, {
+		invalid: () => respond(c, INVALID),
+		unavailable: () => respond(c, UNAVAILABLE),
+		answer: async ({ store, groupId, caller, body }) => {
+			const operations = store.teamRosters;
+			if (!operations) return respond(c, UNAVAILABLE);
+			const target = { groupId, teamId: String(c.req.param("team_id") ?? "") };
+			return respond(c, await answer({ operations, target, caller, body }));
+		},
+	});
+
+/** Reads, previews and commits the roster of a Team in an adopted group. */
+export function registerCoordinatorTeamRosterRoutes(
+	app: Hono,
+	deps: CoordinatorSignedRouteDeps,
+): void {
+	app.get(PATH, (c) => serve(c, deps, read));
+	app.post(`${PATH}/preview`, (c) => serve(c, deps, preview));
+	app.post(PATH, (c) => serve(c, deps, commit));
+}

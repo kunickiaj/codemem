@@ -1,6 +1,13 @@
 import type { Context, Hono } from "hono";
+import {
+	type Fields,
+	hasOnly,
+	isFields,
+	isText,
+	serveAccessRoute,
+} from "./coordinator-access-edit-route.js";
 import type { CoordinatorAudienceEntry } from "./coordinator-audience-derivation.js";
-import { type CoordinatorSignedRouteDeps, signedCaller } from "./coordinator-signed-route.js";
+import type { CoordinatorSignedRouteDeps } from "./coordinator-signed-route.js";
 import type { AudienceCommitRefusal } from "./coordinator-space-audience-commit.js";
 import type {
 	AudienceEdit,
@@ -11,10 +18,7 @@ import type {
 import type { CoordinatorEnrollment, CoordinatorStore } from "./coordinator-store-contract.js";
 
 const PATH = "/v1/admin/groups/:group_id/scopes/:scope_id/audience";
-/** Room for the largest audience an edit may hold, with IDs of ordinary length. */
-const MAX_BODY_BYTES = 512 * 1024;
 
-type Fields = Record<string, unknown>;
 type Operations = NonNullable<CoordinatorStore["spaceAudiences"]>;
 
 const REFUSAL_STATUS = {
@@ -30,14 +34,10 @@ const REFUSAL_STATUS = {
 	signer_not_current: 403,
 } as const satisfies Record<AudienceCommitRefusal["reason"], number>;
 
-const hasOnly = (fields: Fields, names: readonly string[]) =>
-	Object.keys(fields).length === names.length && names.every((name) => name in fields);
-const isText = (value: unknown): value is string => typeof value === "string";
-
 /** Checks the form only. The store decides whether the values make sense. */
 function entryFrom(value: unknown): CoordinatorAudienceEntry | null {
-	if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
-	const fields = value as Fields;
+	if (!isFields(value)) return null;
+	const fields = value;
 	const { kind, identity_id: identityId, team_id: teamId } = fields;
 	if (kind === "identity" && hasOnly(fields, ["kind", "identity_id"]) && isText(identityId))
 		return { kind, identityId };
@@ -120,6 +120,7 @@ interface Call {
 }
 
 const INVALID = { kind: "refused", reason: "audience_invalid" } as const;
+const UNAVAILABLE = { kind: "refused", reason: "audience_unavailable" } as const;
 
 async function read({ operations, target }: Call): Promise<Answer> {
 	const audience = await operations.read(target);
@@ -158,42 +159,21 @@ function respond(c: Context, answer: Answer): Response {
 	return c.json({ error: reason, ...detail }, REFUSAL_STATUS[reason]);
 }
 
-/** Needs the admin secret and the signature of a device enrolled in the group. */
-async function serve(
+const serve = (
 	c: Context,
 	deps: CoordinatorSignedRouteDeps,
 	answer: (call: Call) => Promise<Answer>,
-): Promise<Response> {
-	c.header("Cache-Control", "no-store");
-	const admin = deps.authorizeAdmin(c.req.header("X-Codemem-Coordinator-Admin"));
-	if (!admin.ok)
-		return (
-			deps.rateLimitedResponse(c, c.req.path, { authenticated: false }) ??
-			c.json({ error: admin.error }, 401)
-		);
-	if (new URL(c.req.url).search) return respond(c, INVALID);
-	const raw = await deps.readRequestBytes(c, MAX_BODY_BYTES);
-	if (!raw) return c.json({ error: "body_too_large" }, 413);
-	const body = c.req.method === "GET" ? {} : deps.parseJsonObject(raw);
-	if (!body) return respond(c, INVALID);
-	const target = {
-		groupId: String(c.req.param("group_id") ?? ""),
-		scopeId: String(c.req.param("scope_id") ?? ""),
-	};
-	const store = deps.storeFactory();
-	try {
-		const caller = await signedCaller(c, deps, store, target.groupId, raw);
-		if (caller instanceof Response) return caller;
-		const operations = store.spaceAudiences;
-		if (!operations) return respond(c, { kind: "refused", reason: "audience_unavailable" });
-		return respond(c, await answer({ operations, target, caller, body }));
-	} catch {
-		// A write that failed here may still have been applied. The caller reads the audience again.
-		return respond(c, { kind: "refused", reason: "audience_unavailable" });
-	} finally {
-		await store.close();
-	}
-}
+) =>
+	serveAccessRoute(c, deps, {
+		invalid: () => respond(c, INVALID),
+		unavailable: () => respond(c, UNAVAILABLE),
+		answer: async ({ store, groupId, caller, body }) => {
+			const operations = store.spaceAudiences;
+			if (!operations) return respond(c, UNAVAILABLE);
+			const target = { groupId, scopeId: String(c.req.param("scope_id") ?? "") };
+			return respond(c, await answer({ operations, target, caller, body }));
+		},
+	});
 
 /** Reads, previews and commits the audience of a Space in an adopted group. */
 export function registerCoordinatorSpaceAudienceRoutes(
