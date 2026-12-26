@@ -140,14 +140,15 @@ const UNCHECKED: Record<string, readonly string[]> = {
 	"picks a session, whose memories its caller then reads with a check": [
 		"core/src/automatic-continuity.ts",
 	],
-	"processes captured events, without a check before each model request yet": [
-		"core/src/ingest-pipeline.ts",
-		"core/src/observer-output.ts",
-		"core/src/raw-event-context.ts",
-		"core/src/raw-event-flush-claim.ts",
-		"core/src/raw-event-flush-cursor.ts",
-		"core/src/raw-event-ingest.ts",
-	],
+	"processes captured events, and `ingest-pipeline.ts` checks the session before each model request":
+		[
+			"core/src/ingest-pipeline.ts",
+			"core/src/observer-output.ts",
+			"core/src/raw-event-context.ts",
+			"core/src/raw-event-flush-claim.ts",
+			"core/src/raw-event-flush-cursor.ts",
+			"core/src/raw-event-ingest.ts",
+		],
 };
 
 function productionFiles(): string[] {

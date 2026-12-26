@@ -15,6 +15,7 @@ import {
 	decideExtractionReplayTier,
 	type ExtractionReplayTierRoutingInput,
 } from "./extraction-tier-routing.js";
+import { askWhileReadable } from "./held-sources.js";
 import {
 	budgetToolEvents,
 	eventToToolEvent,
@@ -42,6 +43,7 @@ import type {
 	ToolEvent,
 } from "./ingest-types.js";
 import { SUPPORTED_OBSERVATION_KINDS } from "./ingest-xml-parser.js";
+import { inOneSnapshot } from "./memory-reads.js";
 import {
 	type ObserverClient,
 	ObserverClient as ObserverClientImpl,
@@ -66,6 +68,13 @@ import {
 	resolveAdjacentDelegatedBriefs,
 } from "./raw-event-context.js";
 import { buildSessionContext } from "./raw-event-flush.js";
+import {
+	assertSessionRepeatable,
+	type CapturedSession,
+	extractionCheck,
+	localSessionReader,
+	withoutUntracedMemories,
+} from "./withheld-sessions.js";
 
 function normalizePath(path: string, repoRoot: string | null): string {
 	if (!path) return "";
@@ -379,6 +388,8 @@ export function extractionReplayObserverIdentity(
 }
 
 interface PreparedReplayBatch {
+	/** Whether a request may still send the conversation. */
+	mayStillSend: () => boolean;
 	scenario: ReturnType<typeof getSessionExtractionEvalScenario> extends infer T
 		? Exclude<T, null>
 		: never;
@@ -518,16 +529,62 @@ function buildReplayItems(
 	return replayItems;
 }
 
+interface ReplayedSession extends CapturedSession {
+	sessionId: number;
+}
+
+function replayableEvents(
+	db: Database,
+	rows: RawEventContextRow[],
+	batch: { source: string; stream_id: string },
+) {
+	const stream = { source: batch.source, streamId: batch.stream_id };
+	const captured = rows.map((row) => hydrateRawEvent(row, stream));
+	return withoutUntracedMemories(localSessionReader(db), captured);
+}
+
+function assertSessionReplayable(db: Database, session: ReplayedSession): void {
+	assertSessionReadable(db, session.sessionId);
+	assertSessionRepeatable(localSessionReader(db), session);
+}
+
+function replayableSession(
+	db: Database,
+	batch: { id: number; session_id: number | null; source: string; stream_id: string },
+): ReplayedSession {
+	if (batch.session_id == null)
+		throw new Error(`Flush batch ${batch.id} is not linked to a local session`);
+	const session = {
+		sessionId: batch.session_id,
+		source: batch.source,
+		streamId: batch.stream_id,
+	};
+	assertSessionReplayable(db, session);
+	return session;
+}
+
 /** Access, the batch and its events come from one snapshot, which closing the database ends. */
 function beginSnapshot(db: Database): void {
 	db.exec("BEGIN");
 }
 
-function readableSessionId(db: Database, batch: { id: number; session_id: number | null }): number {
-	if (batch.session_id == null)
-		throw new Error(`Flush batch ${batch.id} is not linked to a local session`);
-	assertSessionReadable(db, batch.session_id);
-	return batch.session_id;
+/** Looks access up again, right before a request. */
+function isSessionReplayable(
+	dbPath: string | undefined,
+	session: ReplayedSession,
+	events: Array<Record<string, unknown>>,
+): boolean {
+	const db = connect(resolveDbPath(dbPath));
+	try {
+		return inOneSnapshot(db, () => {
+			assertSessionReplayable(db, session);
+			return extractionCheck(localSessionReader(db), session, events)();
+		});
+	} catch {
+		return false;
+	} finally {
+		db.close();
+	}
 }
 
 async function prepareReplayBatch(
@@ -605,16 +662,14 @@ async function prepareReplayBatch(
 				batch.start_event_seq,
 				batch.end_event_seq,
 			) as RawEventContextRow[];
-		const events = rawRows.map((row) =>
-			hydrateRawEvent(row, { source: batch.source, streamId: batch.stream_id }),
-		);
+		const events = replayableEvents(db, rawRows, batch);
 		if (events.length === 0) {
 			throw new Error(`Flush batch ${opts.batchId} has no raw events in range`);
 		}
 		if (batch.source === "opencode" && isDelegatedBriefOnlyBatch(events)) {
 			throw new ContextOnlyReplayError(batch.id);
 		}
-		const sessionId = readableSessionId(db, batch);
+		const replayed = replayableSession(db, batch);
 
 		// Claude Code raw events arrive as `claude.hook` with an adapter envelope;
 		// normalize them to the flat user_prompt / tool.execute.after shapes before
@@ -733,17 +788,18 @@ async function prepareReplayBatch(
 				? (sessionMeta.post as Record<string, unknown>)
 				: {};
 		return {
+			mayStillSend: () => isSessionReplayable(dbPath, replayed, events),
 			scenario,
 			batch: {
 				...batch,
-				session_id: sessionId,
+				session_id: replayed.sessionId,
 			},
 			sessionContext,
 			observerContext,
 			sessionPost: post,
 			analysis: {
 				batchId: batch.id,
-				sessionId,
+				sessionId: replayed.sessionId,
 				eventSpan: batch.end_event_seq - batch.start_event_seq + 1,
 				promptCount: sessionContext.promptCount ?? 0,
 				toolCount: sessionContext.toolCount ?? 0,
@@ -771,11 +827,8 @@ async function replayPreparedBatch(
 		maxChars: observer.maxChars,
 	});
 	observer.noteContentSections?.(prompt);
-	const response = await observeAndNormalizeObserverOutput(
-		observer,
-		prompt.system,
-		prompt.user,
-		outputCapability,
+	const response = await askWhileReadable(prepared.mayStillSend, () =>
+		observeAndNormalizeObserverOutput(observer, prompt.system, prompt.user, outputCapability),
 	);
 	const requestedModel = configuredModel || response.initial.model;
 	const session = {

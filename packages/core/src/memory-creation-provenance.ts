@@ -113,14 +113,6 @@ export function hasRecordedLocalCreation(db: Database, entityId: string): boolea
 
 /** Read-only SQL, using primary-key lookups for both creation and negative facts. */
 export function matchingLocalCreationClause(db: Database): string | null {
-	if (!hasTable(db, "memory_local_creation_snapshots") || !hasTable(db, "memory_foreign_revisions"))
-		return null;
-	let keyMatchSql = "creation.source_public_key IS NULL";
-	if (hasTable(db, "sync_device"))
-		keyMatchSql = `(creation.source_public_key IS NULL OR EXISTS (SELECT 1 FROM sync_device creation_device
-			WHERE creation_device.device_id = (SELECT source_device_id FROM memory_source_bindings WHERE entity_id = creation.entity_id)
-			AND creation_device.public_key = creation.source_public_key
-			AND creation_device.fingerprint = creation.source_fingerprint))`;
 	const contentMatch =
 		hasTable(db, "project_boundary_migrations") &&
 		hasTable(db, "memory_copy_identities") &&
@@ -137,6 +129,44 @@ export function matchingLocalCreationClause(db: Database): string | null {
 				'$.last_scope_reassignment.new_scope_id') = memory_items.scope_id
 			AND creation.content_json = ${creationContentSql(", '$.last_scope_reassignment'")}))`
 			: `creation.scope_id IS memory_items.scope_id AND creation.content_json = ${CREATION_CONTENT_SQL}`;
+	return creationClause(db, contentMatch);
+}
+
+/** Where a move leaves both Spaces in the metadata. Moving into a boundary also writes `scope_id`. */
+const MOVE_NOTES = ["$.last_scope_reassignment", "$.last_project_space_refile"];
+const MOVED_CONTENT_SQL = creationContentSql(
+	["$.scope_id", ...MOVE_NOTES].map((path) => `, '${path}'`).join(""),
+);
+/** A memory starts at 1 and a move adds 1 or 2, so a way back through its first Space ends above. */
+const MAX_REV_AFTER_ONE_MOVE = 3;
+
+/**
+ * The same proof for a memory that has moved since: it was created here in the Space that `spaceSql`
+ * names, one move took it from there straight to its Space of now, and nothing else has changed.
+ */
+export function localCreationBeforeMoveClause(db: Database, spaceSql: string): string | null {
+	const metadata =
+		"CASE WHEN json_valid(memory_items.metadata_json) THEN memory_items.metadata_json END";
+	const movedDirectly = MOVE_NOTES.map(
+		(path) => `(json_extract(${metadata}, '${path}.old_scope_id') = creation.scope_id
+			AND json_extract(${metadata}, '${path}.new_scope_id') = memory_items.scope_id)`,
+	).join(" OR ");
+	return creationClause(
+		db,
+		`creation.scope_id = ${spaceSql} AND memory_items.rev <= ${MAX_REV_AFTER_ONE_MOVE}
+		AND (${movedDirectly}) AND creation.content_json = ${MOVED_CONTENT_SQL}`,
+	);
+}
+
+function creationClause(db: Database, contentMatch: string): string | null {
+	if (!hasTable(db, "memory_local_creation_snapshots") || !hasTable(db, "memory_foreign_revisions"))
+		return null;
+	let keyMatchSql = "creation.source_public_key IS NULL";
+	if (hasTable(db, "sync_device"))
+		keyMatchSql = `(creation.source_public_key IS NULL OR EXISTS (SELECT 1 FROM sync_device creation_device
+			WHERE creation_device.device_id = (SELECT source_device_id FROM memory_source_bindings WHERE entity_id = creation.entity_id)
+			AND creation_device.public_key = creation.source_public_key
+			AND creation_device.fingerprint = creation.source_fingerprint))`;
 	return `EXISTS (SELECT 1 FROM memory_local_creation_snapshots creation
 		WHERE creation.entity_id = memory_items.import_key
 		AND (${contentMatch})

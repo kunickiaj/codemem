@@ -9,6 +9,12 @@ vi.mock("./raw-event-flush-claim.js", async (importOriginal) => ({
 	ownsRawEventFlushClaim: () => true,
 }));
 
+// The fake database below has no tables, so nothing is refused.
+vi.mock("./space-read-denials.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("./space-read-denials.js")>()),
+	hasSpaceReadDenials: () => false,
+}));
+
 afterEach(() => {
 	vi.unstubAllEnvs();
 });
@@ -82,7 +88,8 @@ it.each([
 		const store = {
 			db: {
 				prepare,
-				transaction: (action: () => unknown) => ({ immediate: action }),
+				transaction: (action: () => unknown) =>
+					Object.assign(() => action(), { immediate: action }),
 			},
 			getOrCreateSessionForOpencodeSession: vi.fn(() => 1),
 			assertSessionScopeWritable: vi.fn(),

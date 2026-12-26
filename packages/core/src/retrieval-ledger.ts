@@ -7,6 +7,7 @@ import type {
 	PackTraceCandidateScores,
 	PackTraceSection,
 } from "./types.js";
+import { notWithholdingSql } from "./withheld-sessions.js";
 
 export const RETRIEVAL_LEDGER_CONTRACT_VERSION = 1 as const;
 export const DEFAULT_RETRIEVAL_LEDGER_RETENTION_DAYS = 90;
@@ -1577,23 +1578,22 @@ function batchLimit(limit: number | undefined): number | null {
 }
 
 /**
- * Narrows a purge to its first `limit` matching attempts by expiry. It reads their IDs once, so
- * the later statements of the transaction don't repeat the search.
+ * Narrows a purge to its first `limit` matching attempts by expiry. It reads their IDs once. The
+ * condition can depend on rows that the transaction deletes, so the later statements can't repeat it.
  */
-function limitPurgeSelection(
+function selectPurgedAttempts(
 	db: Database,
 	whereClause: string,
 	params: Array<string | number>,
 	limit: number | null,
 ): { whereClause: string; params: Array<string | number> } {
-	if (limit === null) return { whereClause, params };
 	const attemptIds = db
 		.prepare(
 			`SELECT attempt_id FROM retrieval_attempts WHERE ${whereClause}
 			 ORDER BY retention_until LIMIT ?`,
 		)
 		.pluck()
-		.all(...params, limit);
+		.all(...params, limit ?? -1);
 	return {
 		whereClause: "attempt_id IN (SELECT value FROM json_each(?))",
 		params: [JSON.stringify(attemptIds)],
@@ -1602,13 +1602,13 @@ function limitPurgeSelection(
 
 function purgeRetrievalAttemptsWhere(
 	db: Database,
-	matchClause: string,
-	matchParams: Array<string | number>,
+	match: () => { sql: string; params: Array<string | number> },
 	limit: number | null = null,
 ): number {
 	return db
 		.transaction(() => {
-			const { whereClause, params } = limitPurgeSelection(db, matchClause, matchParams, limit);
+			const matched = match();
+			const { whereClause, params } = selectPurgedAttempts(db, matched.sql, matched.params, limit);
 			const attributionTables = new Set(
 				db
 					.prepare(
@@ -1712,12 +1712,21 @@ function ratedTurn(db: Database, attempts: "attempts" | "retrieval_attempts"): s
 }
 
 /**
- * Which attempts expire. Takes the contract version and the current time as parameters. A turn
- * the user rated stays until they delete the rating, which then lets the next pass remove it.
+ * Which attempts have expired. A turn the user rated stays until they delete the rating, which then
+ * lets the next pass remove it. One that shows why extraction withholds a session stays as well,
+ * until access returns.
  */
-export function expiredAttemptsClause(db: Database): string {
-	return `contract_version = ? AND retention_pinned = 0 AND retention_until IS NOT NULL
-		AND retention_until <= ? AND NOT ${ratedTurn(db, "retrieval_attempts")}`;
+export function expiredAttemptsClause(
+	db: Database,
+	now: string,
+): { sql: string; params: Array<string | number> } {
+	const notWithholding = notWithholdingSql(db);
+	return {
+		sql: `contract_version = ? AND retention_pinned = 0 AND retention_until IS NOT NULL
+		AND retention_until <= ? AND NOT ${ratedTurn(db, "retrieval_attempts")}
+		${notWithholding.sql}`,
+		params: [RETRIEVAL_LEDGER_CONTRACT_VERSION, now, ...notWithholding.params],
+	};
 }
 
 /**
@@ -1736,12 +1745,7 @@ export function purgeExpiredRetrievalAttempts(
 	}
 	const limit = batchLimit(options.limit);
 	// Contract v1 defines these retention fields; future versions own their expiry semantics.
-	return purgeRetrievalAttemptsWhere(
-		db,
-		expiredAttemptsClause(db),
-		[RETRIEVAL_LEDGER_CONTRACT_VERSION, timestamp],
-		limit,
-	);
+	return purgeRetrievalAttemptsWhere(db, () => expiredAttemptsClause(db, timestamp), limit);
 }
 
 /** When non-selected candidates of attempts started before `now` become removable. */
@@ -1836,18 +1840,24 @@ export function purgeRetrievalAttemptsForPrivacy(
 	// Explicit privacy deletion applies across versions, including rows this reader cannot interpret.
 	if (selector.sessionId != null) {
 		const sessionId = nonNegativeInteger(selector.sessionId, "sessionId") as number;
-		return purgeRetrievalAttemptsWhere(db, "session_id = ?", [sessionId]);
+		return purgeRetrievalAttemptsWhere(db, () => ({
+			sql: "session_id = ?",
+			params: [sessionId],
+		}));
 	}
 	const source = requiredString(selector.source, "source", 128);
 	if (selector.surface != null) {
 		if (!RETRIEVAL_SURFACES.has(selector.surface)) {
 			throw new Error("surface is invalid for contract version 1");
 		}
-		return purgeRetrievalAttemptsWhere(db, "source = ? AND surface = ?", [
-			source,
-			selector.surface,
-		]);
+		return purgeRetrievalAttemptsWhere(db, () => ({
+			sql: "source = ? AND surface = ?",
+			params: [source, selector.surface],
+		}));
 	}
 	const streamId = requiredString(selector.streamId, "streamId");
-	return purgeRetrievalAttemptsWhere(db, "source = ? AND stream_id = ?", [source, streamId]);
+	return purgeRetrievalAttemptsWhere(db, () => ({
+		sql: "source = ? AND stream_id = ?",
+		params: [source, streamId],
+	}));
 }

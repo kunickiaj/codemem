@@ -2196,3 +2196,9 @@ export {
 	viewerWriterLockOwnerPath,
 	viewerWriterLockPath,
 } from "./viewer-writer-lock.js";
+export {
+	isSessionWithheld,
+	SessionWithheldError,
+	type WithheldSessions,
+	withheldSessionReport,
+} from "./withheld-sessions.js";

@@ -183,6 +183,7 @@ import { configuredVectorIndexModel, VectorIndexMaintenance } from "./vector-ind
 import { ensureVectorIndexReady } from "./vector-index-upgrade.js";
 import { vectorStoreExists } from "./vector-layout.js";
 import { type SemanticSearchResult, semanticSearch, storeVectors } from "./vectors.js";
+import { notWithheldSql } from "./withheld-sessions.js";
 
 /** Memories moved per write transaction when this device adopts its identity. */
 const ACTOR_CANONICALIZATION_BATCH = 500;
@@ -293,6 +294,12 @@ function observerAdmissionErrorDetails(code: string): { type: string; message: s
 		return {
 			type: "ScopeWriteAuthorityError",
 			message: "Scope write authority is unavailable; refresh scope membership and retry.",
+		};
+	}
+	if (code === "session_withheld") {
+		return {
+			type: "SessionWithheldError",
+			message: "A memory was used in this session that this device may not read any more.",
 		};
 	}
 	if (code === "model_unavailable") {
@@ -2656,7 +2663,7 @@ export class MemoryStore {
 	 * flushed one, so the cost follows the sessions with work and not the size of
 	 * `raw_events`. Every writer of raw events advances the received sequence. The newest
 	 * stored event is still checked per session, because retention can remove events a
-	 * session received.
+	 * session received. Withheld sessions are left out, so that they don't take the place of others.
 	 */
 	private rawEventSessionsPendingFlushQuery(
 		limit: number | null,
@@ -2673,6 +2680,9 @@ export class MemoryStore {
 			filters.push("AND s.last_seen_ts_wall_ms <= ?");
 			parameters.push(idleBeforeTsWallMs);
 		}
+		const notWithheld = notWithheldSql(this);
+		filters.push(notWithheld.sql);
+		parameters.push(...notWithheld.params);
 		const rows = this.db
 			.prepare(
 				`SELECT s.source, s.stream_id FROM raw_event_sessions s
@@ -2694,6 +2704,7 @@ export class MemoryStore {
 	 * retry status by sessions that have nothing to flush are not read on every tick.
 	 */
 	rawEventSessionsWithPendingQueue(limit = 25): { source: string; streamId: string }[] {
+		const notWithheld = notWithheldSql(this);
 		const rows = this.db
 			.prepare(
 				`SELECT source, stream_id FROM (
@@ -2705,11 +2716,12 @@ export class MemoryStore {
 					FROM raw_event_sessions s
 					WHERE s.last_received_event_seq > s.last_flushed_event_seq
 					AND ${NEWEST_STORED_EVENT_SEQ_SQL} > s.last_flushed_event_seq
+					${notWithheld.sql}
 				 )
 				 WHERE oldest_pending_update IS NOT NULL
 				 ORDER BY oldest_pending_update LIMIT ?`,
 			)
-			.all(limit) as Array<{ source: string; stream_id: string }>;
+			.all(...notWithheld.params, limit) as Array<{ source: string; stream_id: string }>;
 		return rows.filter((row) => row.stream_id).map(toStreamIdentity);
 	}
 
@@ -3081,7 +3093,9 @@ export class MemoryStore {
 				observer_runtime: failure.runtime,
 				observer_auth_source: failure.authSource,
 				observer_auth_type: failure.authType,
-				observer_error_code: failure.code === "scope_authority" ? null : failure.code,
+				observer_error_code: ["scope_authority", "session_withheld"].includes(failure.code)
+					? null
+					: failure.code,
 				observer_error_message: null,
 			})
 			.where(
