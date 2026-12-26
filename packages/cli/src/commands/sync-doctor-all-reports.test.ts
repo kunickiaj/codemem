@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	authorTriggerWarning,
 	connect,
 	fingerprintPublicKey,
 	initTestSchema,
@@ -102,8 +103,10 @@ async function doctor(dbPath: string) {
 	await syncCommand.parseAsync(["doctor", ...args], { from: "user" });
 	log.mockRestore();
 	const count = (text: string) => lines.filter((line) => line.includes(text)).length;
+	// The warning as core words it, so a rewording there can't leave this count behind.
+	const lostTrigger = authorTriggerWarning(["own_device_grants_end_unpaired"], dbPath);
 	return {
-		trigger: count("The database is missing a trigger"),
+		trigger: count(lostTrigger),
 		pairing: count("Waiting for you to accept: waiting-peer."),
 		unapplied: count("1 change from Work laptop was not applied"),
 		hidden: count("Hidden memories: 1 in Space fixture-oss-hidden"),
