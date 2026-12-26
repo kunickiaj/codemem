@@ -255,7 +255,7 @@ export async function createEmbeddingRuntime({
 		dimensions,
 		identity: {
 			package: "@huggingface/transformers",
-			version: "4.2.0",
+			version: "4.3.2",
 			model,
 			revision,
 			requestedRevision,

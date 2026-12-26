@@ -22,7 +22,7 @@ overrides:
   'express>body-parser': 2.4.0
   'express>qs': 6.16.1
   'router>path-to-regexp': 8.4.2
-  'miniflare>sharp': 0.35.4
+  'miniflare>sharp': 0.35.5
   'miniflare>ws': 8.23.1
   '@rollup/pluginutils@5>picomatch': 4.0.4
   '@esbuild-kit/core-utils>esbuild': 0.28.1
@@ -30,7 +30,7 @@ overrides:
   '@opentelemetry/core': 2.8.0
   '@earendil-works/pi-coding-agent>semver': 7.8.6
   'onnxruntime-node>adm-zip': 0.6.1
-  '@huggingface/transformers>sharp': 0.35.4
+  '@huggingface/transformers>sharp': 0.35.5
   undici: 7.30.1
 
 catalog:

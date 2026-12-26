@@ -1954,7 +1954,7 @@ Codemem runs semantic inference on the CPU. `ONNXRUNTIME_NODE_INSTALL=skip`
 prevents ONNX Runtime's Linux installer from downloading unused GPU provider
 libraries; the CPU binaries remain available. Apple silicon macOS and Windows
 users can omit the environment variable. Intel (x64) Macs have no ONNX Runtime
-1.24.3 artifact, so Codemem reports the unavailable semantic runtime and stays on
+1.30.0 artifact, so Codemem reports the unavailable semantic runtime and stays on
 FTS5 keyword retrieval; installing the runtime there does not enable semantic
 search.
 
@@ -1995,7 +1995,7 @@ A CPU-only migration of 31,779 memories on an Apple M4 Max took about 30 minutes
 and peaked at 3.24 GiB RSS. Runtime varies with text length, corpus size, and
 hardware; the rebuild runs outside the viewer process in bounded batches.
 
-ONNX Runtime 1.24.3 has no macOS x64 artifact, so Intel Macs continue using
+ONNX Runtime 1.30.0 has no macOS x64 artifact, so Intel Macs continue using
 FTS5 keyword retrieval instead of semantic inference.
 
 ### Required SQLite native binding

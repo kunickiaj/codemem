@@ -29,7 +29,7 @@ keyword-only install, use `npm install -g codemem --omit=optional` and set
 because npm also omits sqlite-vec's optional platform package; the CLI then
 remains functional with FTS5.
 
-Intel x64 Macs have no ONNX Runtime 1.24.3 artifact and remain on FTS5 retrieval.
+Intel x64 Macs have no ONNX Runtime 1.30.0 artifact and remain on FTS5 retrieval.
 
 Or run without installing:
 
