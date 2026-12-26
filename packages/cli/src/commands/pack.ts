@@ -361,10 +361,14 @@ function recordCommandPack(
 	filters: MemoryFilters | undefined,
 	artifacts: PackArtifacts,
 ): RetrievalLedgerWriteOutcome | undefined {
-	if (!payload) return undefined;
+	const givesMemories = artifacts.response.items.length > 0;
+	if (!payload) {
+		if (givesMemories) logMissingRecord("command", "no_metadata");
+		return undefined;
+	}
 	try {
 		const outcome = handleInstrumentedPackLedger(store.db, payload, context, filters, artifacts);
-		if (artifacts.response.items.length > 0) logMissingRecord("command", outcome);
+		if (givesMemories && !outcome.ok) logMissingRecord("command", outcome.reason);
 		return outcome;
 	} catch {
 		return undefined;

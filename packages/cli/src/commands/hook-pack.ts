@@ -4,7 +4,6 @@ import {
 	type MemoryFilters,
 	MemoryStore,
 	type PackArtifacts,
-	type RetrievalLedgerWriteOutcome,
 	recordPromptPackArtifacts,
 	withShortPackWriteWait,
 } from "@codemem/core";
@@ -45,9 +44,8 @@ export function recordWaitMs(
 }
 
 /** Says in the plugin log that a pack was given out and nothing tells which memories it held. */
-export function logMissingRecord(from: string, outcome: RetrievalLedgerWriteOutcome): void {
-	if (!outcome.ok)
-		logHookEvent(`codemem ${from} pack given out without a record: ${outcome.reason}`);
+export function logMissingRecord(from: string, reason: string): void {
+	logHookEvent(`codemem ${from} pack given out without a record: ${reason}`);
 }
 
 function parsePositiveInt(value: string | undefined, fallback: number): number {
@@ -82,7 +80,7 @@ function recordHookPack(
 			),
 		recordWaitMs(request.timeLimitMs),
 	);
-	logMissingRecord(request.source, outcome);
+	if (!outcome.ok) logMissingRecord(request.source, outcome.reason);
 }
 
 export async function buildHookPack(request: HookPackRequest): Promise<HookPackResult> {

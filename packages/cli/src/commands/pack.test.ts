@@ -1218,11 +1218,24 @@ describe("pack for a named host", () => {
 			reason: "storage_unavailable",
 		} as never);
 		const output = vi.spyOn(console, "log").mockImplementation(() => {});
-		const log = vi.mocked(logHookEvent);
+		const log = vi.mocked(logHookEvent).mockClear();
 		await parsePackCommand(["safe query", "--json", "--internal-ledger", "--all-projects"]);
 		expect(output).toHaveBeenCalledTimes(1);
 		expect(log.mock.calls).toEqual([
 			["codemem command pack given out without a record: storage_unavailable"],
+		]);
+	});
+
+	it("logs a pack that came without metadata for its record", async () => {
+		vi.spyOn(process, "stdin", "get").mockReturnValue(
+			Readable.from(["not-json"]) as unknown as typeof process.stdin,
+		);
+		buildMemoryPackAsync.mockResolvedValue(packFixture());
+		vi.spyOn(console, "log").mockImplementation(() => {});
+		vi.mocked(logHookEvent).mockClear();
+		await parsePackCommand(["safe query", "--json", "--internal-ledger", "--all-projects"]);
+		expect(vi.mocked(logHookEvent).mock.calls).toEqual([
+			["codemem command pack given out without a record: no_metadata"],
 		]);
 	});
 
