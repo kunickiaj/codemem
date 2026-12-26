@@ -228,6 +228,10 @@ export function healthResourceIsStale(
 }
 
 export interface CachedSyncStatus {
+	/** Some change from a paired device is missing and not marked as seen. */
+	unapplied_incomplete?: boolean;
+	/** Unapplied changes that belong to no listed device. */
+	unapplied_note?: string;
 	sync_health?: import("./sync-health").OverallSyncHealth | null;
 	device_id?: string | null;
 	daemon_state?: TeamSyncDaemonState;
@@ -262,7 +266,18 @@ export interface SyncPeerStatus {
 	recent_failed_attempt?: boolean;
 }
 
+/** What a peer sent that this device did not apply. The server words it. */
+export interface SyncPeerUnapplied {
+	state: "incomplete" | "seen";
+	/** Shown where the device would otherwise read as synced. */
+	label: string;
+	message: string;
+	spaces: Array<{ label: string | null; open: number; seen: number; since: string }>;
+}
+
 export interface SyncPeer {
+	unapplied?: SyncPeerUnapplied;
+	unapplied_earlier?: string;
 	sync_health?: import("./sync-health").PeerSyncHealth | null;
 	/** Why this device refused to sync with the peer directly, as a code. */
 	direct_sync_refusal?: string | null;

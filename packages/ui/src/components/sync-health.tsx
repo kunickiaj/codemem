@@ -47,23 +47,31 @@ function summaryHeadline(health?: OverallSyncHealth | null): string {
 export function SyncHealthSummary({
 	health,
 	unavailable = false,
+	incomplete = false,
 }: {
 	health?: OverallSyncHealth | null;
 	unavailable?: boolean;
+	/** Changes from paired devices are missing here, so a working sync isn't OK. */
+	incomplete?: boolean;
 }) {
 	const current = unavailable ? null : health;
+	const missing = incomplete && current?.state === "exchange_succeeded";
+	const state = missing ? "stale" : current?.state;
 	const showCounts = current && current.state !== "disabled" && current.state !== "no_peers";
 	return (
 		<section
 			className="sync-health-summary"
-			data-state={current?.state ?? "not_verified"}
+			data-state={state ?? "not_verified"}
 			aria-label="Sync health"
 			role="status"
 		>
 			<div className="sync-health-overview">
 				<div className="sync-health-heading">
 					<strong>
-						<SyncHealthState label={summaryHeadline(current)} state={current?.state} />
+						<SyncHealthState
+							label={missing ? "Sync: Incomplete" : summaryHeadline(current)}
+							state={state}
+						/>
 					</strong>
 					<p>{summaryContext(current)}</p>
 				</div>

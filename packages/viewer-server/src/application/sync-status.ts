@@ -18,6 +18,7 @@ import { drizzle } from "drizzle-orm/better-sqlite3";
 import { safeJsonList } from "../helpers.js";
 import { type BackgroundValue, readInBackground } from "./background-refresh.js";
 import { overallSyncHealth, readPeerSyncHealth } from "./sync-health.js";
+import { addUnappliedChanges } from "./sync-unapplied.js";
 
 export type SyncRuntimeStatus = {
 	phase:
@@ -710,6 +711,7 @@ export async function buildSyncStatusResponse(
 		input.operations.isRecentIso,
 	);
 	markPeerFailures(peers, failedPeerIds);
+	const unapplied = addUnappliedChanges(input.store, peers.items);
 	const statusBlock: Record<string, unknown> = {
 		...base.statusPayload,
 		background_maintenance: input.operations.summarizeMaintenanceJobs(
@@ -743,6 +745,8 @@ export async function buildSyncStatusResponse(
 		recipient_policy_reconciliation: recipientPolicyReconciliation,
 		coordinator,
 	};
+	if (unapplied.incomplete) response.unapplied_incomplete = true;
+	if (unapplied.note) response.unapplied_note = unapplied.note;
 	if (input.includeJoinRequests && input.showDiagnostics) response.join_requests = joinRequests;
 	return response;
 }

@@ -704,6 +704,7 @@ it("is read only by status output", () => {
 		"core/src/index.ts",
 		"core/src/operational-status.ts",
 		"core/src/unapplied-changes-status.ts",
+		"viewer-server/src/application/sync-unapplied.ts",
 	]);
 	expect(using(/FROM unapplied_change/)).toEqual([
 		"core/src/unapplied-changes-status.ts",

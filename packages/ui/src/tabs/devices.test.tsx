@@ -418,6 +418,52 @@ function peerEvidence() {
 	};
 }
 
+describe("devices with changes that were not applied", () => {
+	it.each([
+		["incomplete", "Incomplete", "exchange_succeeded", "Sync: Incomplete", "stale"],
+		[
+			"seen",
+			"Last sync worked, 2 changes were never applied",
+			"exchange_succeeded",
+			"Sync: Last sync worked, 2 changes were never applied",
+			"exchange_succeeded",
+		],
+		["incomplete", "Incomplete", "needs_attention", "Sync: Attempt failed", "needs_attention"],
+	] as const)(
+		"never reads a device with %s changes as OK (%s, %s)",
+		(changes, label, state, shown, tone) => {
+			const peer = {
+				...peerEvidence(),
+				syncHealth: {
+					...peerEvidence().syncHealth,
+					state,
+					send: { ...peerEvidence().syncHealth.send, state: "succeeded" as const },
+					receive: { ...peerEvidence().syncHealth.receive, state: "succeeded" as const },
+				},
+				unapplied: {
+					state: changes,
+					label,
+					message: "2 changes from Work laptop were not applied.",
+					spaces: [{ label: "Team notes", open: 2, seen: 0, since: "2026-11-01T10:00:00.000Z" }],
+				},
+				unappliedEarlier: "From an earlier pairing: 1 change was never applied.",
+			};
+
+			mount(intent(), reconciliation(), { peerSyncMetadata: [peer] });
+
+			const cell = document
+				.getElementById("device-identity-card-device-address-fingerprint-secret")
+				?.querySelector(".devices-table-device");
+			const chip = cell?.querySelector(".sync-health-state");
+			expect(chip?.textContent).toContain(shown);
+			expect(chip?.getAttribute("data-state")).toBe(tone);
+			expect(cell?.textContent).toContain("2 changes from Work laptop were not applied.");
+			expect(cell?.textContent).toContain("Team notes: 2 changes since ");
+			expect(cell?.textContent).toContain("From an earlier pairing");
+		},
+	);
+});
+
 describe("Devices peer state presentation", () => {
 	it("names a failed latest attempt while preserving both historical direction successes", () => {
 		// Arrange: the peer-level result contains evidence that direction results cannot override.

@@ -27,6 +27,8 @@ export function devicePeerSyncInput(
 			syncHealth: peer.sync_health,
 			statusAvailable,
 			directSyncRefusal: peer.direct_sync_refusal ?? null,
+			unapplied: peer.unapplied ?? null,
+			unappliedEarlier: peer.unapplied_earlier ?? null,
 		},
 	];
 }

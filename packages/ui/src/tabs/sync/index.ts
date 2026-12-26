@@ -48,6 +48,8 @@ export { renderSyncPeers } from "./people";
 
 let lastSyncHash = "";
 type SyncStatusResponseLike = {
+	unapplied_incomplete?: boolean;
+	unapplied_note?: string;
 	sync_health?: import("../../lib/sync-health").OverallSyncHealth | null;
 	status?: Record<string, unknown> | null;
 	peers?: Array<{ peer_device_id?: string }>;
@@ -421,7 +423,12 @@ async function runLoadSyncData(
 function updateSyncHealthStatus(payload: SyncStatusResponseLike) {
 	const status = payload.status;
 	if (!status || typeof status !== "object") return null;
-	state.lastSyncStatus = { ...status, sync_health: payload.sync_health ?? null };
+	state.lastSyncStatus = {
+		...status,
+		sync_health: payload.sync_health ?? null,
+		unapplied_incomplete: payload.unapplied_incomplete,
+		unapplied_note: payload.unapplied_note,
+	};
 	return state.lastSyncStatus;
 }
 
