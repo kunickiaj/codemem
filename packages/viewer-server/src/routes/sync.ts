@@ -4721,7 +4721,7 @@ function peerApplyOptions(auth: AuthenticatedSyncPeer, scopeId: string | null) {
 		keysDir: syncKeysDir(),
 		peerDeviceId: auth.deviceId,
 		unappliedStream: scopeId,
-		unappliedPairing: auth.pairingInstanceId,
+		admittedPairing: auth.pairingInstanceId,
 	};
 }
 

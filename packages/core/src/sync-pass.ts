@@ -2197,7 +2197,7 @@ function regularScopedInboundOptions(options: ScopedPeerPullOptions) {
 	return {
 		...scopedInboundOptions(peerDeviceId, keysDir, pinnedFingerprint),
 		unappliedStream: options.scope.scope_id,
-		unappliedPairing: options.pairingInstanceId,
+		admittedPairing: options.pairingInstanceId,
 		// Unrelated reads stay on v1, but applying them can touch a selected old copy.
 		legacySourceInbound: scopeIds?.size ? { scopeIds, scopeId: options.scope.scope_id } : undefined,
 	};
@@ -2743,7 +2743,7 @@ function applyMixedWindow(context: SyncExchangeContext, ops: ReplicationOp[]) {
 			...RECEIVE_WINDOW_OPTIONS,
 			activityPeerDeviceId: context.peerDeviceId,
 			inboundScopeValidation: admitted,
-			unappliedPairing: context.pairingInstanceId,
+			admittedPairing: context.pairingInstanceId,
 			keysDir: context.keysDir,
 			legacySourceInbound: {
 				scopeIds: context.directPost?.scopeIds ?? new Set(),
