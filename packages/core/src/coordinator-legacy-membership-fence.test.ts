@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { BetterSqliteCoordinatorStore } from "./better-sqlite-coordinator-store.js";
 import {
+	checkGrantsRefusedAndRevokesWork,
 	checkLegacyMembershipReplay,
-	checkMembershipFenceDenial,
 	type FenceFixture,
 	membershipFenceSnapshot,
 } from "./coordinator-legacy-membership-fence-test-harness.js";
@@ -27,17 +27,17 @@ it("allows legacy writes and receipt replay when migration 0062 is genuinely abs
 	await checkLegacyMembershipReplay(f, "prior");
 });
 
-it("denies new writes and historical receipt replay after a verified marker appears", async () => {
+it("refuses grants and old grant receipts after a verified marker appears, and still revokes", async () => {
 	const req = await checkLegacyMembershipReplay(f, "switched");
 	await req.mark();
-	await checkMembershipFenceDenial(f, req, "scope_membership_managed");
+	await checkGrantsRefusedAndRevokesWork(f, req, "scope_membership_managed");
 	await checkLegacyMembershipReplay(f, "still-legacy");
 });
 
 it("treats a marker with conflicting authority as unavailable", async () => {
 	const req = await checkLegacyMembershipReplay(f, "conflict");
 	await req.mark("other-coordinator");
-	await checkMembershipFenceDenial(f, req, "scope_membership_authority_unavailable");
+	await checkGrantsRefusedAndRevokesWork(f, req, "scope_membership_authority_unavailable");
 });
 
 it("treats a marker with a corrupt revision as unavailable", async () => {
@@ -46,30 +46,30 @@ it("treats a marker with a corrupt revision as unavailable", async () => {
 	store.db.pragma("ignore_check_constraints = ON");
 	await f.exec("UPDATE coordinator_managed_scopes SET revision = 0");
 	store.db.pragma("ignore_check_constraints = OFF");
-	await checkMembershipFenceDenial(f, req, "scope_membership_authority_unavailable");
+	await checkGrantsRefusedAndRevokesWork(f, req, "scope_membership_authority_unavailable");
 });
 
 it("treats partial storage with no marker table as unavailable", async () => {
 	const req = await checkLegacyMembershipReplay(f, "partial");
 	await f.exec("DROP TABLE coordinator_preserved_scope_vetoes");
 	await f.exec("DROP TABLE coordinator_managed_scopes");
-	await checkMembershipFenceDenial(f, req, "scope_membership_authority_unavailable");
+	await checkGrantsRefusedAndRevokesWork(f, req, "scope_membership_authority_unavailable");
 });
 
 it("does not let a temporary table hide the main marker", async () => {
 	const req = await checkLegacyMembershipReplay(f, "shadowed");
 	await req.mark();
 	await f.exec("CREATE TEMP TABLE coordinator_managed_scopes (scope_id TEXT)");
-	await checkMembershipFenceDenial(f, req, "scope_membership_authority_unavailable");
+	await checkGrantsRefusedAndRevokesWork(f, req, "scope_membership_authority_unavailable");
 });
 
 it("rolls back the membership, audit and receipt if a write trigger installs a marker", async () => {
 	const req = await checkLegacyMembershipReplay(f, "during-write");
-	await f.exec(`CREATE TRIGGER synthetic_switch BEFORE UPDATE ON coordinator_scope_memberships
+	await f.exec(`CREATE TRIGGER synthetic_switch BEFORE INSERT ON coordinator_scope_memberships
 	 BEGIN INSERT INTO coordinator_managed_scopes VALUES ('during-write', 'coordinator',
 	  'during-write-group', 1); END`);
 	const before = await membershipFenceSnapshot(f, "during-write");
-	await expect(f.store.revokeScopeMembership(req.newRevoke)).rejects.toMatchObject({
+	await expect(f.store.grantScopeMembership(req.newGrant)).rejects.toMatchObject({
 		code: "scope_membership_managed",
 	});
 	expect(await membershipFenceSnapshot(f, "during-write")).toEqual(before);

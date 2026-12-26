@@ -74,7 +74,7 @@ export async function checkLegacyMembershipReplay(f: FenceFixture, scopeId: stri
 	expect(await f.store.revokeScopeMembership(req.oldRevoke)).toBe(true);
 	expect(await f.store.revokeScopeMembership(req.oldNoop)).toBe(false);
 	expect(await membershipFenceSnapshot(f, scopeId)).toEqual(before);
-	// Leave an active membership so a denied revoke would otherwise change a row.
+	// Leave an active membership for a later revoke to end.
 	await f.store.grantScopeMembership({
 		...req.newRevoke,
 		effectId: `${scopeId}-active-grant`,
@@ -82,7 +82,8 @@ export async function checkLegacyMembershipReplay(f: FenceFixture, scopeId: stri
 	return req;
 }
 
-export async function checkMembershipFenceDenial(
+/** Grants and their old receipts are refused with `code`, and a revoke still ends access. */
+export async function checkGrantsRefusedAndRevokesWork(
 	f: FenceFixture,
 	req: Awaited<ReturnType<typeof seedFenceScope>>,
 	code: "scope_membership_managed" | "scope_membership_authority_unavailable",
@@ -92,8 +93,28 @@ export async function checkMembershipFenceDenial(
 	for (const grant of [req.oldGrant, req.newGrant]) {
 		await expect(f.store.grantScopeMembership(grant)).rejects.toMatchObject({ code });
 	}
-	for (const revoke of [req.oldRevoke, req.oldNoop, req.newRevoke, req.newNoop]) {
-		await expect(f.store.revokeScopeMembership(revoke)).rejects.toMatchObject({ code });
-	}
 	expect(await membershipFenceSnapshot(f, scopeId)).toEqual(before);
+
+	const { effectId, deviceId } = req.newRevoke;
+	for (const _attempt of ["first", "retry"]) {
+		expect(await f.store.revokeScopeMembership(req.newRevoke)).toBe(true);
+		expect(await f.store.revokeScopeMembership(req.oldRevoke)).toBe(true);
+		expect(await f.store.revokeScopeMembership(req.oldNoop)).toBe(false);
+		expect(await f.store.revokeScopeMembership(req.newNoop)).toBe(false);
+	}
+	const [scopes, members] = await membershipFenceSnapshot(f, scopeId);
+	expect(scopes).toEqual(before[0]);
+	expect(members).toContainEqual(
+		expect.objectContaining({ device_id: deviceId, status: "revoked" }),
+	);
+	const audit = "SELECT action, device_id FROM coordinator_scope_membership_audit_log";
+	expect(await f.rows(`${audit} WHERE effect_id = ?`, effectId)).toEqual([
+		{ action: "revoke", device_id: deviceId },
+	]);
+	const receipt =
+		"SELECT action, outcome_applied FROM coordinator_scope_membership_effect_receipts";
+	expect(await f.rows(`${receipt} WHERE effect_id = ?`, effectId)).toEqual([
+		{ action: "revoke", outcome_applied: 1 },
+	]);
+	await expect(f.store.grantScopeMembership(req.newGrant)).rejects.toMatchObject({ code });
 }

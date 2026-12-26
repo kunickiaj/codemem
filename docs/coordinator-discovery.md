@@ -281,6 +281,10 @@ Operational rules:
 - Membership epochs make cached grants stale after revocation or replacement.
 - Revocation stops future sync after peers refresh membership. It does not erase
   memories already copied to a revoked device.
+- Revoking a device that is already revoked succeeds, changes nothing, and doesn't
+  record the effect id. If other requests keep changing the membership during a
+  revocation, the coordinator answers `409 scope_membership_changed`. The same
+  request can be sent again.
 - A new grant or a retry cannot restore revoked access to a domain. If the
   request passes the other grant checks, the coordinator returns
   `scope_membership_revoked`. The device keeps its access to other domains.

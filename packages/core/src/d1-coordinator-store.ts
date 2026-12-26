@@ -338,7 +338,8 @@ import {
 	normalizeCoordinatorCreateScopeInput,
 	normalizeCoordinatorGrantScopeMembershipInput,
 	normalizeCoordinatorInviteMetadata,
-	normalizeEpoch,
+	normalizeCoordinatorRevokeScopeMembershipInput,
+	revokedMembershipEpoch,
 } from "./coordinator-store-input-rules.js";
 import { TeamGroupBindingOperations } from "./coordinator-team-group-bindings.js";
 import {
@@ -557,6 +558,7 @@ function prepareGrantEffectReceipt(
 		.bind(input.effectId, input.requestJson, input.createdAt, input.scopeId, input.deviceId);
 }
 
+/** Saves "nothing to revoke" only when there is no membership, not when the row changed. */
 function prepareRevokeEffectReceipt(
 	db: D1DatabaseLike,
 	input: {
@@ -582,7 +584,10 @@ function prepareRevokeEffectReceipt(
 			ON changed.applied = 1 AND membership.scope_id = ? AND membership.device_id = ?
 		WHERE NOT EXISTS (
 			SELECT 1 FROM coordinator_scope_membership_effect_receipts WHERE effect_id = ?
-		)`)
+		)
+		AND (changed.applied = 1 OR NOT EXISTS (
+			SELECT 1 FROM coordinator_scope_memberships WHERE scope_id = ? AND device_id = ?
+		))`)
 		.bind(
 			input.effectId,
 			input.requestJson,
@@ -592,7 +597,76 @@ function prepareRevokeEffectReceipt(
 			input.scopeId,
 			input.deviceId,
 			input.effectId,
+			input.scopeId,
+			input.deviceId,
 		);
+}
+
+const REVOKE_ATTEMPTS = 5;
+
+interface MembershipRevokeRequest {
+	readonly input: ReturnType<typeof normalizeCoordinatorRevokeScopeMembershipInput>;
+	readonly effectId: string;
+	readonly requestJson: string;
+}
+
+function isSameMembership(
+	before: CoordinatorScopeMembership,
+	now: CoordinatorScopeMembership | null,
+): boolean {
+	return (
+		now?.membership_epoch === before.membership_epoch &&
+		now.status === before.status &&
+		now.role === before.role
+	);
+}
+
+/** Ends the membership only if it is still the row that was read, then records it. */
+function membershipRevokeStatements(
+	db: D1DatabaseLike,
+	{ input, effectId, requestJson }: MembershipRevokeRequest,
+	existing: CoordinatorScopeMembership | null,
+): D1PreparedStatementLike[] {
+	const { scopeId, deviceId } = input;
+	const now = nowISO();
+	const membershipEpoch = revokedMembershipEpoch(input, existing);
+	const update = db
+		.prepare(`UPDATE coordinator_scope_memberships
+			SET status = 'revoked', membership_epoch = ?,
+				manifest_hash = COALESCE(?, manifest_hash),
+				signed_manifest_json = COALESCE(?, signed_manifest_json),
+				updated_at = ?
+			WHERE scope_id = ? AND device_id = ? AND membership_epoch = ? AND status = ? AND role = ?
+			AND NOT EXISTS (
+				SELECT 1 FROM coordinator_scope_membership_effect_receipts WHERE effect_id = ?
+			)`)
+		.bind(
+			membershipEpoch,
+			input.manifestHash,
+			input.signedManifestJson,
+			now,
+			scopeId,
+			deviceId,
+			existing?.membership_epoch ?? -1,
+			existing?.status ?? "",
+			existing?.role ?? "",
+			effectId,
+		);
+	const target = { effectId, requestJson, scopeId, deviceId, createdAt: now };
+	return [
+		update,
+		prepareRevokeEffectReceipt(db, target),
+		prepareMembershipAuditFromCurrentRow(db, {
+			...target,
+			action: "revoke",
+			previous: existing,
+			status: "revoked",
+			membershipEpoch,
+			updatedAt: now,
+			actorType: input.actorType,
+			actorId: input.actorId,
+		}),
+	];
 }
 
 async function readLegacyMembershipFence(
@@ -627,24 +701,29 @@ async function readLegacyMembershipFence(
 	return { verdict, receipt: row?.effect_id == null ? null : row };
 }
 
+function membershipBatch(db: D1DatabaseLike) {
+	if (!db.batch) {
+		throw new Error("D1 batch support is required for audited scope membership changes.");
+	}
+	return db.batch.bind(db);
+}
+
 async function runLegacyMembershipBatch(
 	db: D1DatabaseLike,
 	scopeId: string,
 	verdict: AuthLinkStatement,
 	statements: D1PreparedStatementLike[],
 ): Promise<void> {
-	if (!db.batch) {
-		throw new Error("D1 batch support is required for audited scope membership changes.");
-	}
+	const batch = membershipBatch(db);
 	const guard = snapshotGuard({
 		sql: `(${verdict.sql}) = 'legacy'`,
 		values: verdict.values,
 	});
 	const prepareGuard = () => db.prepare(guard.sql).bind(...guard.values);
 	try {
-		// Recheck before any write, including a no-op revoke receipt. The final
+		// Recheck before any write. The final
 		// guard also rolls back the batch if one of its writes changed a marker.
-		await db.batch([prepareGuard(), ...statements, prepareGuard()]);
+		await batch([prepareGuard(), ...statements, prepareGuard()]);
 	} catch (error) {
 		const { verdict: current } = await readLegacyMembershipFence(db, scopeId);
 		if (current.sql !== verdict.sql || isSnapshotChanged(error)) {
@@ -4415,109 +4494,51 @@ export class D1CoordinatorStore implements CoordinatorStore {
 	}
 
 	async revokeScopeMembership(opts: CoordinatorRevokeScopeMembershipInput): Promise<boolean> {
-		const scopeId = clean(opts.scopeId);
-		const deviceId = clean(opts.deviceId);
-		if (!scopeId || !deviceId) throw new Error("scopeId and deviceId are required.");
-		const effectId = normalizeMembershipEffectId(opts.effectId);
-		const requestJson = revokeMembershipEffectRequestJson(opts);
-		const { verdict, receipt: priorReceipt } = await readLegacyMembershipFence(
-			this.db,
-			scopeId,
-			effectId,
-		);
-		if (priorReceipt) {
-			assertMatchingMembershipEffectReceipt(priorReceipt, "revoke", requestJson);
-			return priorReceipt.outcome_applied === 1;
+		const request = {
+			input: normalizeCoordinatorRevokeScopeMembershipInput(opts),
+			effectId: normalizeMembershipEffectId(opts.effectId),
+			requestJson: revokeMembershipEffectRequestJson(opts),
+		};
+		// Another request can change the membership between the read and the batch. Read it
+		// again, so that access never stays active because of that.
+		for (let attempt = 0; attempt < REVOKE_ATTEMPTS; attempt++) {
+			const outcome = await this.tryRevokeScopeMembership(request);
+			if (outcome !== "changed") return outcome;
 		}
-		const membershipEpoch =
-			opts.membershipEpoch == null ? null : normalizeEpoch(opts.membershipEpoch);
-		const requestedGroupId = clean(opts.groupId);
-		const scope = requestedGroupId ? await this.getScope(scopeId) : null;
-		if (requestedGroupId && requestedGroupId !== scope?.group_id) {
-			throw new CoordinatorMembershipError("scope_group_mismatch");
-		}
-		const existing = await this.getScopeMembership(scopeId, deviceId);
-		if (membershipEpoch != null && existing && membershipEpoch <= existing.membership_epoch) {
-			throw new Error("membershipEpoch must increase on revoke.");
-		}
-		const now = nowISO();
-		const revokedEpoch = membershipEpoch ?? (existing?.membership_epoch ?? -1) + 1;
-		const updateStatement = this.db
-			.prepare(`UPDATE coordinator_scope_memberships
-						 SET status = 'revoked',
-							 membership_epoch = CASE WHEN ? IS NULL THEN membership_epoch + 1 ELSE ? END,
-							 manifest_hash = COALESCE(?, manifest_hash),
-							 signed_manifest_json = COALESCE(?, signed_manifest_json),
-							 updated_at = ?
-						 WHERE scope_id = ? AND device_id = ? AND membership_epoch = ? AND status = ?
-						   AND NOT EXISTS (
-							SELECT 1 FROM coordinator_scope_membership_effect_receipts WHERE effect_id = ?
-						   )`)
-			.bind(
-				membershipEpoch,
-				membershipEpoch,
-				clean(opts.manifestHash),
-				clean(opts.signedManifestJson),
-				now,
-				scopeId,
-				deviceId,
-				existing?.membership_epoch ?? -1,
-				existing?.status ?? "",
-				effectId,
-			);
-		const receiptStatement = prepareRevokeEffectReceipt(this.db, {
-			effectId,
-			requestJson,
-			scopeId,
-			deviceId,
-			createdAt: now,
-		});
-		const auditStatement = prepareMembershipAuditFromCurrentRow(this.db, {
-			effectId,
-			requestJson,
-			action: "revoke",
-			previous: existing,
-			scopeId,
-			deviceId,
-			status: "revoked",
-			membershipEpoch: revokedEpoch,
-			updatedAt: now,
-			actorType: clean(opts.actorType),
-			actorId: clean(opts.actorId),
-			createdAt: now,
-		});
-		try {
-			await runLegacyMembershipBatch(this.db, scopeId, verdict, [
-				updateStatement,
-				receiptStatement,
-				auditStatement,
-			]);
-		} catch (err) {
-			return this.handleMembershipRevokeRace(err, scopeId, deviceId, existing);
-		}
-		const receipt = await getMembershipEffectReceipt(this.db, effectId);
-		if (!receipt) throw new Error("scope membership revoke receipt was not persisted.");
-		assertMatchingMembershipEffectReceipt(receipt, "revoke", requestJson);
-		return receipt.outcome_applied === 1;
+		throw new CoordinatorMembershipError("scope_membership_changed");
 	}
 
-	private async handleMembershipRevokeRace(
-		error: unknown,
-		scopeId: string,
-		deviceId: string,
-		existing: CoordinatorScopeMembership | null,
-	): Promise<false> {
-		if (error instanceof CoordinatorMembershipError) throw error;
-		const current = await this.getScopeMembership(scopeId, deviceId);
-		if (
-			existing &&
-			(!current ||
-				current.membership_epoch !== existing.membership_epoch ||
-				current.status !== existing.status)
-		) {
-			return false;
+	private async tryRevokeScopeMembership(request: MembershipRevokeRequest) {
+		const { scopeId, deviceId, groupId } = request.input;
+		// Ending access never depends on the managed marker, so a conflicting or damaged one
+		// can't block it. Read the receipt last, so an identical request that already committed
+		// answers this one.
+		const existing = await this.getScopeMembership(scopeId, deviceId);
+		const priorOutcome = await this.readRevokeOutcome(request);
+		if (priorOutcome !== null) return priorOutcome;
+		const scope = groupId ? await this.getScope(scopeId) : null;
+		if (groupId && groupId !== scope?.group_id) {
+			throw new CoordinatorMembershipError("scope_group_mismatch");
 		}
-		throw error;
+		// A revocation is final, so there is nothing left to end or to record.
+		if (existing?.status === "revoked") return true;
+		const statements = membershipRevokeStatements(this.db, request, existing);
+		try {
+			await membershipBatch(this.db)(statements);
+		} catch (error) {
+			const current = await this.getScopeMembership(scopeId, deviceId);
+			if (existing && !isSameMembership(existing, current)) return "changed";
+			throw error;
+		}
+		return (await this.readRevokeOutcome(request)) ?? "changed";
+	}
+
+	/** The saved outcome of this revoke, or null when none is saved. */
+	private async readRevokeOutcome(request: MembershipRevokeRequest): Promise<boolean | null> {
+		const receipt = await getMembershipEffectReceipt(this.db, request.effectId);
+		if (!receipt) return null;
+		assertMatchingMembershipEffectReceipt(receipt, "revoke", request.requestJson);
+		return receipt.outcome_applied === 1;
 	}
 
 	readManagedCurrentScope(input: ManagedCurrentScopeInput): Promise<ManagedCurrentScopeResult> {

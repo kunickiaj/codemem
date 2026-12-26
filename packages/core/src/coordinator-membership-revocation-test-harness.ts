@@ -5,6 +5,7 @@ import {
 	type RemovalTest,
 	target,
 } from "./coordinator-device-removal-test-harness.js";
+import { revokeMembershipEffectRequestJson } from "./coordinator-membership-effects.js";
 
 const REFUSED = { code: "scope_membership_revoked" };
 
@@ -13,6 +14,8 @@ export function registerMembershipRevocationContract(test: RemovalTest) {
 	registerRefusedGrants(test);
 	registerRefusedReplay(test);
 	registerUnaffectedGrants(test);
+	registerFinalRevocations(test);
+	registerLargeEpochs(test);
 }
 
 async function activeMember(f: RemovalFixture) {
@@ -138,6 +141,90 @@ function registerUnaffectedGrants(test: RemovalTest) {
 	});
 }
 
+function registerFinalRevocations(test: RemovalTest) {
+	test("another revoke of a revoked member succeeds and rewrites nothing", async ({
+		fixture: f,
+	}) => {
+		const c = await revokedMember(f);
+		for (const epoch of [undefined, 1, 50]) {
+			const again = { ...c.request(`again-${epoch}`, epoch), manifestHash: "other-hash" };
+			expect(await f.store.revokeScopeMembership(again)).toBe(true);
+		}
+		expect(await c.records()).toEqual(c.revoked);
+	});
+
+	test("a revoke or grant with a value that later reads reject writes nothing", async ({
+		fixture: f,
+	}) => {
+		const c = await activeMember(f);
+		const before = await c.records();
+		for (const epoch of [2 ** 52 + 1, Number.MAX_SAFE_INTEGER, 1e300]) {
+			await expect(f.store.revokeScopeMembership(c.request("revoke", epoch))).rejects.toThrow(
+				"membershipEpoch is too large.",
+			);
+			await expect(f.store.grantScopeMembership(c.request("grant", epoch))).rejects.toThrow(
+				"membershipEpoch is too large.",
+			);
+		}
+		await expect(
+			f.store.revokeScopeMembership({ ...c.request("revoke"), manifestHash: "a\0b" }),
+		).rejects.toThrow("manifestHash must not contain a null character.");
+		expect(await c.records()).toEqual(before);
+	});
+}
+
+function registerLargeEpochs(test: RemovalTest) {
+	test("epochs derived from the largest accepted one can still be read", async ({ fixture: f }) => {
+		const c = await activeMember(f);
+		const peer = await target(f, "peer");
+		await enroll(f, peer);
+		await f.store.grantScopeMembership(c.request("largest", 2 ** 52));
+		expect(await f.store.revokeScopeMembership(c.request("revoke"))).toBe(true);
+		// A new binding moves the Space past every membership, and the next grant inherits that.
+		await f.store.updateScope({ scopeId: c.scopeId, coordinatorId: "https://other.example.test" });
+		const inherited = { ...c.request("inherited"), deviceId: peer.deviceId };
+		await f.store.grantScopeMembership(inherited);
+		await f.store.revokeScopeMembership({ ...inherited, effectId: `${f.prefix}-peer-revoke` });
+		const spaces = await f.rows<{ membership_epoch: number }>(
+			"SELECT membership_epoch FROM coordinator_scopes WHERE scope_id = ?",
+			c.scopeId,
+		);
+		const members = (await c.records()).memberships as { membership_epoch: number }[];
+		const epochs = [...spaces, ...members].map((row) => row.membership_epoch - 2 ** 52);
+		expect(epochs).toEqual([2, 1, 3]);
+	});
+
+	test("a revoke ends an older membership that is already at the largest readable epoch", async ({
+		fixture: f,
+	}) => {
+		const c = await activeMember(f);
+		await f.exec(
+			"UPDATE coordinator_scope_memberships SET membership_epoch = ? WHERE scope_id = ?",
+			Number.MAX_SAFE_INTEGER,
+			c.scopeId,
+		);
+		expect(await f.store.revokeScopeMembership(c.request("revoke"))).toBe(true);
+		const { memberships, audit } = await c.records();
+		expect(memberships).toMatchObject([
+			{ status: "revoked", membership_epoch: Number.MAX_SAFE_INTEGER },
+		]);
+		expect(audit).toHaveLength(2);
+	});
+
+	test("an exact retry of a revoke saved before the epoch limit still gets its answer", async ({
+		fixture: f,
+	}) => {
+		const c = await revokedMember(f);
+		const saved = c.request("revoke", Number.MAX_SAFE_INTEGER);
+		await f.exec(
+			"UPDATE coordinator_scope_membership_effect_receipts SET request_json = ? WHERE effect_id = ?",
+			revokeMembershipEffectRequestJson(saved),
+			saved.effectId,
+		);
+		expect(await f.store.revokeScopeMembership(saved)).toBe(true);
+	});
+}
+
 /**
  * D1 reads first and writes in a later batch, so another request can commit in
  * between. SQLite reads and writes in one immediate transaction.
@@ -194,5 +281,48 @@ export function registerMembershipRevocationRaces(test: RemovalTest) {
 		await expect(store.grantScopeMembership(grant)).rejects.toMatchObject(REFUSED);
 		expect(committed?.receipts).toHaveLength(3);
 		expect(await c.records()).toEqual(committed);
+	});
+	registerRevokeRaces(test);
+}
+
+function registerRevokeRaces(test: RemovalTest) {
+	for (const [change, epoch, role] of [
+		["later epoch", 60, "admin"],
+		["new role at the same epoch", 1, "member"],
+	] as const) {
+		test(`a revoke still ends access when a grant with a ${change} commits before its batch`, async ({
+			fixture: f,
+		}) => {
+			const c = await activeMember(f);
+			const store = f.interleave(["UPDATE coordinator_scope_memberships"], async () => {
+				await f.store.grantScopeMembership({ ...c.request("overlapping", epoch), role });
+			});
+			for (const _attempt of ["first", "retry"]) {
+				expect(await store.revokeScopeMembership(c.request("revoke"))).toBe(true);
+			}
+			const { memberships, audit } = await c.records();
+			expect(memberships).toMatchObject([{ status: "revoked", membership_epoch: epoch + 1 }]);
+			expect(audit).toHaveLength(3);
+			expect(audit[2]).toMatchObject({
+				action: "revoke",
+				previous_role: role,
+				previous_membership_epoch: epoch,
+			});
+		});
+	}
+
+	test("a revoke ends a first grant that commits before its batch", async ({ fixture: f }) => {
+		const c = await activeMember(f);
+		const peer = await target(f, "peer");
+		await enroll(f, peer);
+		const request = (effect: string) => ({ ...c.request(effect), deviceId: peer.deviceId });
+		const store = f.interleave(["UPDATE coordinator_scope_memberships"], async () => {
+			await f.store.grantScopeMembership(request("peer-grant"));
+		});
+		expect(await store.revokeScopeMembership(request("peer-revoke"))).toBe(true);
+		expect((await c.records()).memberships).toMatchObject([
+			{ device_id: c.device.deviceId, status: "active" },
+			{ device_id: peer.deviceId, status: "revoked" },
+		]);
 	});
 }

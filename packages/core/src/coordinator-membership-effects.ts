@@ -11,6 +11,7 @@ export type CoordinatorMembershipErrorCode =
 	| "scope_group_mismatch"
 	| "scope_inactive"
 	| "scope_membership_authority_unavailable"
+	| "scope_membership_changed"
 	| "scope_membership_managed"
 	| "scope_membership_revoked"
 	| "scope_not_found";
@@ -20,6 +21,7 @@ const MEMBERSHIP_ERROR_MESSAGES: Record<CoordinatorMembershipErrorCode, string> 
 	scope_group_mismatch: "membership groupId must match the scope groupId.",
 	scope_inactive: "scope is not active.",
 	scope_membership_authority_unavailable: "scope_membership_authority_unavailable",
+	scope_membership_changed: "device access changed during the request. Try again.",
 	scope_membership_managed: "scope_membership_managed",
 	scope_membership_revoked: "device access to this scope was revoked and cannot be granted again.",
 	scope_not_found: "scopeId must reference an existing scope.",

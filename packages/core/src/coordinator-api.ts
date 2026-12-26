@@ -1293,6 +1293,7 @@ function adminMembershipErrorDetails(
 	code: CoordinatorMembershipError["code"],
 ) {
 	switch (code) {
+		case "scope_membership_changed":
 		case "scope_membership_managed":
 			return { reason: code, status: 409 } as const;
 		case "scope_membership_authority_unavailable":
