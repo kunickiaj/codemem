@@ -1,8 +1,11 @@
 import { configDefaults, defineConfig } from "vitest/config";
+import BalancedSequencer from "./scripts/balanced-sequencer.mjs";
 import { REPO_READ_TRIGGERS, TEST_CONFIG_TRIGGERS } from "./scripts/test-rerun-triggers.mjs";
 
 export default defineConfig({
 	test: {
+		// Only `--shard` uses it, which only CI passes.
+		sequence: { sequencer: BalancedSequencer },
 		// PR test selection (`--changed`) runs everything when one of these changes.
 		forceRerunTriggers: [
 			...configDefaults.forceRerunTriggers,

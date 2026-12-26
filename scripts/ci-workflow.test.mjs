@@ -6,6 +6,8 @@ import { delimiter, join } from "node:path";
 import { describe, it } from "node:test";
 import { Script } from "node:vm";
 
+import { assignShards } from "./balanced-sequencer.mjs";
+
 const ciWorkflow = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
 const fullE2eWorkflow = readFileSync(
 	new URL("../.github/workflows/e2e-full.yml", import.meta.url),
@@ -464,6 +466,37 @@ describe("CI sharding contract", () => {
 		assert.ok(commands.includes("pnpm run build"));
 		assert.ok(commands.indexOf("pnpm run build") < commands.indexOf(testCommands[0]));
 		assert.doesNotMatch(shards, /^ {4}needs:|continue-on-error|--maxWorkers|test:ci:isolated/mu);
+	});
+});
+
+describe("balanced test shards", () => {
+	it("puts each file in exactly one shard, whatever order the files arrive in", () => {
+		const paths = Array.from({ length: 100 }, (_, i) => `packages/core/src/file-${i}.test.ts`);
+		const durations = { [paths[3]]: 90, [paths[40]]: 45, "packages/core/src/deleted.test.ts": 60 };
+
+		const shards = assignShards(paths, 3, durations);
+		const reversed = assignShards([...paths].reverse(), 3, durations);
+
+		// Each runner works the split out alone, so a difference would leave a file in no shard.
+		assert.deepEqual([...shards.keys()].sort(), [...paths].sort());
+		assert.ok([...shards.values()].every((shard) => [0, 1, 2].includes(shard)));
+		for (const path of paths) assert.equal(reversed.get(path), shards.get(path));
+	});
+
+	it("evens out the time per shard rather than the number of files", () => {
+		const paths = ["a", "b", "c", "d", "e", "f"];
+		const shards = assignShards(paths, 2, { a: 200, b: 40, c: 30, d: 30 });
+
+		// One long file against five shorter ones.
+		assert.deepEqual(
+			paths.filter((path) => shards.get(path) === shards.get("a")),
+			["a"],
+		);
+	});
+
+	it("is the sequencer the root test config uses", () => {
+		const config = readFileSync(new URL("../vitest.config.ts", import.meta.url), "utf8");
+		assert.match(config, /sequence: \{ sequencer: BalancedSequencer \}/u);
 	});
 });
 
