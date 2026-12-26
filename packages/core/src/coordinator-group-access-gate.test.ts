@@ -4,8 +4,10 @@ import { createCoordinatorApp } from "./coordinator-api.js";
 import { setupStore, sqliteD1 } from "./coordinator-auth-store-test-fixtures.js";
 import {
 	closeGroup,
+	expectStored,
 	registerGroupAccessGateContract,
 	registerGroupAccessRaces,
+	revokeAgain,
 } from "./coordinator-group-access-gate-test-harness.js";
 import {
 	checkGrantsRefusedAndRevokesWork,
@@ -55,6 +57,17 @@ describe.each(["SQLite", "D1"] as const)("%s group access", (backend) => {
 			expect(await membershipFenceSnapshot(f, "broken")).toEqual(before);
 			await checkGrantsRefusedAndRevokesWork(f, req, unavailable.code);
 		}));
+
+	it.each([
+		["changed", "DROP TRIGGER coordinator_group_access_only_adopts"],
+		["partly lost", "DROP TABLE coordinator_space_device_denials"],
+	])("stores a direct revoke of an ended membership when the access tables are %s", (_name, sql) =>
+		withFixture(async (f) => {
+			await checkLegacyMembershipReplay(f, "broken");
+			await f.exec(sql);
+			expectStored(await revokeAgain(f, "broken"));
+		}),
+	);
 
 	it("creates no Space in an adopted group when its audience row isn't written", () =>
 		withFixture(async (f) => {

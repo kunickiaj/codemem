@@ -705,6 +705,42 @@ function membershipRevokeStatements(
 	];
 }
 
+/** Records a direct revoke of a membership that has already ended. The membership stays as it is. */
+function laterRevokeStatements(
+	db: D1DatabaseLike,
+	{ input, effectId, requestJson }: MembershipRevokeRequest,
+	ended: CoordinatorScopeMembership,
+): D1PreparedStatementLike[] {
+	const { scopeId, deviceId, actorType, actorId } = input;
+	const createdAt = nowISO();
+	const receipt = db
+		.prepare(`INSERT INTO coordinator_scope_membership_effect_receipts(
+			effect_id, action, request_json, outcome_applied, scope_id, device_id,
+			role, status, membership_epoch, coordinator_id, group_id, manifest_issuer_device_id,
+			manifest_hash, signed_manifest_json, updated_at, created_at
+		)
+		SELECT ?, 'revoke', ?, 1, scope_id, device_id, role, status, membership_epoch,
+			coordinator_id, group_id, manifest_issuer_device_id, manifest_hash,
+			signed_manifest_json, updated_at, ?
+		FROM coordinator_scope_memberships
+		WHERE scope_id = ? AND device_id = ? AND status = 'revoked' AND membership_epoch = ?
+		AND NOT EXISTS (
+			SELECT 1 FROM coordinator_scope_membership_effect_receipts WHERE effect_id = ?
+		)`)
+		.bind(effectId, requestJson, createdAt, scopeId, deviceId, ended.membership_epoch, effectId);
+	return [
+		receipt,
+		prepareMembershipAuditFromCurrentRow(db, {
+			...{ effectId, requestJson, scopeId, deviceId, actorType, actorId, createdAt },
+			action: "revoke",
+			previous: ended,
+			status: ended.status,
+			membershipEpoch: ended.membership_epoch,
+			updatedAt: ended.updated_at,
+		}),
+	];
+}
+
 async function readLegacyMembershipFence(
 	db: D1DatabaseLike,
 	scopeId: string | null,
@@ -789,6 +825,15 @@ async function readGroupAccess(db: D1DatabaseLike, groupIds: (string | null)[]) 
 		values: [...verdict.values, state],
 	});
 	return { state, guard };
+}
+
+/** Also true when nobody can tell, so that a direct revoke is never lost there. */
+async function mayBeAdopted(db: D1DatabaseLike, groupId: string | null): Promise<boolean> {
+	try {
+		return (await readGroupAccess(db, [groupId])).state === "adopted";
+	} catch {
+		return true;
+	}
 }
 
 /** Prepares a new Space, with the guards and the empty audience that an adopted group needs. */
@@ -4714,8 +4759,14 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		if (groupId && groupId !== scope?.group_id) {
 			throw new CoordinatorMembershipError("scope_group_mismatch");
 		}
-		// A revocation is final, so there is nothing left to end or to record.
-		if (existing?.status === "revoked") return true;
+		if (existing?.status === "revoked") {
+			// A revocation is final, so there is nothing left to end. An adopted group still keeps
+			// the request, because the first ending may have a reason that an admin can undo.
+			const group = (scope ?? (await this.getScope(scopeId)))?.group_id ?? null;
+			if (!(await mayBeAdopted(this.db, group))) return true;
+			await membershipBatch(this.db)(laterRevokeStatements(this.db, request, existing));
+			return (await this.readRevokeOutcome(request)) ?? "changed";
+		}
 		const statements = membershipRevokeStatements(this.db, request, existing);
 		try {
 			await membershipBatch(this.db)(statements);
