@@ -38,6 +38,14 @@ import {
   MAX_MESSAGE_INJECTION_CACHE_ENTRIES,
   setSessionMessageInjectionCacheEntry,
 } from "./recall-lifecycle.js";
+import {
+  createSourceCheck,
+  SOURCES_HEADER,
+  SOURCES_VARIABLE,
+  slowCheckNotifier,
+  sourcesWithout,
+  takeSources,
+} from "./source-check.js";
 import { viewerFeedback } from "./v2-feedback.js";
 import { viewerContextRelease, viewerPackRelease } from "./viewer-pack-release.js";
 import { viewerRegistration } from "./viewer-registration.js";
@@ -1216,6 +1224,23 @@ const promptPackArtifactFingerprint = (stdout, packText) => {
   }
 };
 
+async function showInjectionToastOnce(sessionID, { injectionToastShown, showToast }, metrics) {
+  if (injectionToastShown.has(sessionID) || !showToast) return;
+  injectionToastShown.add(sessionID);
+  try {
+    await showToast(buildInjectionToastMessage(metrics));
+  } catch {
+    // best-effort only
+  }
+}
+
+/** Whether every memory of a pack for the system prompt can still be sent. */
+async function isPackReadable(sourceCheck, sessionID, { text, sources }) {
+  const part = { id: `system:${sessionID || "unknown"}`, text };
+  sourceCheck.remember(sessionID, part, sources);
+  return (await sourceCheck.unreadable(sessionID, [part], { turn: part.id })).size === 0;
+}
+
 const applyInjectedContextToOutput = async ({
   injectEnabled,
   input,
@@ -1226,6 +1251,7 @@ const applyInjectedContextToOutput = async ({
   buildInjectedContext,
   confirmDelivery,
   recordSkipped,
+  sourceCheck,
 }) => {
   if (!injectEnabled) {
     recordSkipped?.("injection_disabled", input?.sessionID || null);
@@ -1251,13 +1277,11 @@ const applyInjectedContextToOutput = async ({
     return false;
   }
 
-  if (!injectionToastShown.has(input.sessionID) && showToast) {
-    injectionToastShown.add(input.sessionID);
-    try {
-      await showToast(buildInjectionToastMessage(injected.metrics));
-    } catch {
-      // best-effort only
-    }
+  await showInjectionToastOnce(input.sessionID, { injectionToastShown, showToast }, injected.metrics);
+  // The last thing to wait for before the text goes into the request.
+  if (sourceCheck && !(await isPackReadable(sourceCheck, sessionID, injected))) {
+    if (injected.attemptId) confirmDelivery?.(injected.attemptId, "failed");
+    return false;
   }
 
   try {
@@ -1494,15 +1518,83 @@ const scopeMessagesToSession = (messages, sessionID) => messages.filter((entry) 
   return !entrySession || !sessionID || entrySession === sessionID;
 });
 
-function appendFreshContext(latestUser, injected, { latestMessageId, sessionID, confirmDelivery, report }) {
+/** Removes parts with memories from the array that the host reads. */
+function removeContextParts(messages, isUnwanted) {
+  for (const { parts } of messages) {
+    if (!Array.isArray(parts)) continue;
+    const kept = parts.filter((part) => !isCodememContextPart(part) || !isUnwanted(part));
+    if (kept.length < parts.length) parts.splice(0, parts.length, ...kept);
+  }
+}
+
+/** Removes the parts with memories that are no longer readable or can't be checked. */
+async function removeUnreadableParts(messages, sourceCheck, sessionID, options) {
+  const parts = messages.flatMap((entry) => entry?.parts || []).filter(isCodememContextPart);
+  const unreadable = await sourceCheck.unreadable(sessionID, parts, options);
+  removeContextParts(messages, (part) => unreadable.has(part));
+}
+
+/** The last step before OpenCode 1 sends the messages. */
+export async function checkOutgoingMessages(sourceCheck, input, messages) {
+  if (!Array.isArray(messages)) return;
+  const latestUser = findLatestUserMessage(messages);
+  const sessionID = input?.sessionID || (latestUser && resolveEntrySessionID(latestUser.entry));
+  await removeUnreadableParts(messages, sourceCheck, sessionID, {
+    turn: latestUser && fallbackEntryMessageId(latestUser.entry, latestUser.index),
+  });
+}
+
+/** Keeps removed and unknown parts out of the messages and the replay cache while a request is built. */
+function replayFilter(sourceCheck, messages, sessionID) {
+  const dropRemoved = (sessionCache) => {
+    if (!sourceCheck) return;
+    const isUnknown = (part) => !sourceCheck.knows(sessionID, part);
+    removeContextParts(messages, isUnknown);
+    for (const [messageId, cached] of sessionCache || []) {
+      if (cached?.parts?.some(isUnknown)) sessionCache.delete(messageId);
+    }
+  };
+  return {
+    dropRemoved,
+    /** A removed part frees its budget, and its memories can be picked again for a new prompt. */
+    dropUnreadable: async (sessionCache) => {
+      if (!sourceCheck) return;
+      await removeUnreadableParts(messages, sourceCheck, sessionID, { last: false });
+      dropRemoved(sessionCache);
+    },
+    keepDuringCompaction: (sessionCache, commitDelivery) => {
+      dropRemoved(sessionCache);
+      normalizeInjectedMessageParts(messages, sessionCache, {
+        pruneAbsent: false,
+        evictionSnapshot: sessionCache ? new Map(sessionCache) : null,
+        commitDelivery,
+      });
+    },
+  };
+}
+
+/** Asks the pack command for a pack. One without tokens can prove that codemem is an older version. */
+async function runPackCommand(packArgs, { runCli, sourceCheck, metadata, env, sessionID, turn }) {
+  const result = takeSources(await runCli(packArgs, {
+    stdinText: JSON.stringify(metadata),
+    env: { ...env, ...SOURCES_VARIABLE },
+  }));
+  if (result?.sources === null && parsePackOutput(result).itemCount !== null) {
+    await sourceCheck.recordCommandPack(sessionID, turn);
+  }
+  return result;
+}
+
+function appendFreshContext(latestUser, injected, options) {
+  const { latestMessageId, sessionID, confirmDelivery, report, sourceCheck } = options;
   try {
-    latestUser.entry.parts.push(
-      buildInjectedContextPart(latestUser.entry, latestUser.index, injected.text, {
-        messageId: latestMessageId || undefined,
-        sessionID: sessionID || undefined,
-        recall: injected.recall,
-      })
-    );
+    const part = buildInjectedContextPart(latestUser.entry, latestUser.index, injected.text, {
+      messageId: latestMessageId || undefined,
+      sessionID: sessionID || undefined,
+      recall: injected.recall,
+    });
+    sourceCheck?.remember(sessionID, part, injected.sources);
+    latestUser.entry.parts.push(part);
   } catch (error) {
     if (injected.attemptId) confirmDelivery?.(injected.attemptId, "failed", injected.evaluation);
     report("delivery_failed", 0, injected.duplicates || 0);
@@ -1539,6 +1631,7 @@ function viewerHeaders(operation, payload, training, host, profile, registration
   const route = training?.route;
   const leaseHeaders = route?.capture ? route.capture() : registration?.headers(sessionID, payload.cwd);
   const headers = { "Content-Type": "application/json", ...leaseHeaders };
+  if (operation === "pack") Object.assign(headers, SOURCES_HEADER);
   if (operation === "pack" && payload.automatic_context) headers["X-Codemem-Pack"] = "prepare";
   if (route?.capture && !leaseHeaders) return headers;
   if (!training || !["127.0.0.1", "::1", "[::1]"].includes(host)) return headers;
@@ -1609,7 +1702,7 @@ const applyInjectedContextToMessages = async ({
   pruneAbsentCacheEntries = true,
   requireLatestUserMessageID = false,
   cacheSuccessfulEmpty = false,
-  surface = "message",
+  surface = "message", sourceCheck,
 }) => {
   const hasMessages = Array.isArray(output?.messages);
   const hookSessionID = input?.sessionID || null;
@@ -1618,6 +1711,7 @@ const applyInjectedContextToMessages = async ({
   const sessionID = hookSessionID || (latestUser ? resolveEntrySessionID(latestUser.entry) : null);
   // Both transforms use the hook session when an entry omits session identity.
   const messages = scopeMessagesToSession(hookMessages, sessionID);
+  const replay = replayFilter(sourceCheck, messages, sessionID);
   const report = (reason, newTokens = 0, duplicates = 0) => {
     const systemPart = latestUser?.entry.parts?.find(isCodememContextPart);
     const measurement = {
@@ -1641,11 +1735,7 @@ const applyInjectedContextToMessages = async ({
   }
   if (consumeCompactionInjectionSkip(compactionInjectionSkips, sessionID)) {
     const cache = getSessionMessageInjectionCache(messageInjectionCache, sessionID);
-    normalizeInjectedMessageParts(messages, cache, {
-      pruneAbsent: false,
-      evictionSnapshot: cache ? new Map(cache) : null,
-      commitDelivery,
-    });
+    replay.keepDuringCompaction(cache, commitDelivery);
     recordSkipped?.("compaction_skipped", sessionID);
     report("compaction_skipped");
     return false;
@@ -1661,6 +1751,7 @@ const applyInjectedContextToMessages = async ({
   const emptySessionCache = cacheSuccessfulEmpty
     ? getSessionMessageInjectionCache(emptyRecallCache, sessionID)
     : null;
+  replay.dropRemoved(sessionCache);
   const evictionSnapshot = sessionCache ? new Map(sessionCache) : null;
   const emptyEvictionSnapshot = emptySessionCache ? new Map(emptySessionCache) : null;
   normalizeInjectedMessageParts(messages, sessionCache, {
@@ -1686,6 +1777,7 @@ const applyInjectedContextToMessages = async ({
     report("missing_message_identity");
     return false;
   }
+  if (!latestWasCached && !latestWasEmpty) await replay.dropUnreadable(sessionCache);
   const retainedTokens = countRetainedInjectionTokens(messages);
   const fullBudget = Math.min(injectTokenBudget, Math.max(0, retainedTokenBudget - retainedTokens));
   let latestWasBuilt = false;
@@ -1747,7 +1839,7 @@ const applyInjectedContextToMessages = async ({
     if (injected?.text && estimateTokens(injected.text) <= deliveryBudget) {
       latestWasBuilt = true;
       if (Array.isArray(latestUser.entry.parts)) {
-        appendFreshContext(latestUser, injected, { latestMessageId, sessionID, confirmDelivery, report });
+        appendFreshContext(latestUser, injected, { latestMessageId, sessionID, confirmDelivery, report, sourceCheck });
         newlyDelivered = estimateTokens(injected.text);
         reason = "delivered";
         if (injected.attemptId) {
@@ -2539,6 +2631,12 @@ function viewerEndpoints(viewerHost, viewerPort, enabled, dbPath, identityTarget
     rawEventsUrl: `${api}/raw-events`,
     rawEventsStatusUrl: `${api}/raw-events/status?limit=0`,
     packUrl: `${api}/pack`,
+    sourceCheckViewer: enabled ? {
+      checkUrl: `${api}/pack/check`,
+      profileUrl: promptPackProfileUrl,
+      dbPath, identityTarget,
+      isMatchingProfile: (profile) => viewerProfileFailureKind(profile, dbPath, identityTarget) === null,
+    } : null,
     promptPackLedgerUrl: `${api}/prompt-pack-ledger`,
     viewerHealthUrl: `${api}/health`,
     registration: enabled ? viewerRegistration({
@@ -2696,7 +2794,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
     process.env.CODEMEM_RAW_EVENTS || "1"
   );
   const { viewerUrlHost, rawEventsUrl, rawEventsStatusUrl, packUrl, promptPackProfileUrl,
-    promptPackLedgerUrl, viewerHealthUrl, registration } = viewerEndpoints(
+    sourceCheckViewer, promptPackLedgerUrl, viewerHealthUrl, registration } = viewerEndpoints(
     viewerHost, viewerPort, viewerEnabled, promptPackDbPath, promptPackIdentityTarget,
   );
   const rawEventsBackoffMs = parseNumber(
@@ -3072,9 +3170,8 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
       logLine("auto-starting viewer").catch(() => {});
       const child = nodeSpawn(cmd[0], cmd.slice(1), {
         cwd,
-        env: process.env,
-        detached: true,
-        stdio: "ignore", windowsHide: true,
+        env: childEnvFor(null),
+        detached: true, stdio: "ignore", windowsHide: true,
       });
       child.once("spawn", () => {
         viewerStarted = true;
@@ -3307,6 +3404,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
     getPromptCounter: () => promptCounter,
     defaultSurface: injectSurface,
   });
+  const sourceCheck = createSourceCheck({ viewer: () => sourceCheckViewer, runCli, notifySlow: slowCheckNotifier(hostNotify) });
   const {
     injectionToastShown,
     messageInjectionCache,
@@ -3698,10 +3796,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
         validate: isValidPackHttpPayload,
       });
       if (httpResult.ok) {
-        return {
-          packArgs,
-          result: viewerPackResult(httpResult),
-        };
+        return { packArgs, result: takeSources(viewerPackResult(httpResult)) };
       }
 
       const { cause, retryable } = httpResult.classification;
@@ -3715,7 +3810,8 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
         };
       }
 
-      const result = await runCli(packArgs, { stdinText: JSON.stringify(metadata) });
+      const result = await runPackCommand(packArgs, { runCli, sourceCheck, metadata, env: childEnvFor(sessionDirectory),
+        sessionID: requesterHostSessionID, turn: context.requestKey });
       if (rejectsInternalLedgerFlag(result)) {
         // An older CLI cannot enforce requester-session continuity. Do not retry
         // through its generic pack path, which may inject an unrelated summary.
@@ -3997,7 +4093,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
       }
       return {
         text,
-        recall,
+        recall, sources: sourcesWithout(result.sources, filtered.omitted),
         duplicates: filtered.duplicates,
         evaluation,
         skipReason,
@@ -4615,7 +4711,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
           pruneAbsentCacheEntries: options.pruneAbsentCacheEntries !== false,
           requireLatestUserMessageID: options.requireLatestUserMessageID === true,
           cacheSuccessfulEmpty: options.cacheSuccessfulEmpty === true,
-          surface: injectSurface,
+          surface: injectSurface, sourceCheck,
         });
       } catch (err) {
         await delivery.finish("failed");
@@ -4636,6 +4732,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
       }
       return transformResult(applied, injectSurface, delivery);
     },
+    sourceCheck,
     transformSystem: async (input, output) => {
       if (injectSurface !== "system") {
         return;
@@ -4677,7 +4774,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
           resolveInjectQuery,
           buildInjectedContext,
           confirmDelivery: confirmPromptPackDelivery,
-          recordSkipped: recordSkippedPromptPack,
+          recordSkipped: recordSkippedPromptPack, sourceCheck,
         });
       } catch (err) {
         await logLine(
@@ -4685,7 +4782,8 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
         );
       }
       if (debug) {
-        await logLine(
+        // Not waited for, because the checked text is in the request by now.
+        void logLine(
           `inject.transform.result sessionID=${input.sessionID} applied=${Boolean(applied)} system_entries=${Array.isArray(output.system) ? output.system.length : 0}`
         );
       }

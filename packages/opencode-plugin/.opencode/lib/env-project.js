@@ -1,4 +1,5 @@
 import { isAbsolute, relative, resolve, sep } from "node:path";
+import { withoutSources } from "./source-check.js";
 
 // Tools like direnv set CODEMEM_PROJECT for the folder a program starts in.
 // OpenCode serves sessions in other folders from that same process, and
@@ -22,12 +23,13 @@ export const envProjectFor = (directory, { env = process.env, root = startDirect
 
 /**
  * Environment for a codemem CLI child working for a session in `directory`.
- * The CLI reads CODEMEM_PROJECT itself, so it is left out where it doesn't apply.
+ * The CLI reads CODEMEM_PROJECT itself, so it is left out where it doesn't apply. CODEMEM_PACK_SOURCES
+ * makes the pack command print source tokens, so only the caller that takes them out sets it.
  */
 export const childEnvFor = (directory, { env = process.env, root = startDirectory } = {}) => {
   if (env.CODEMEM_PROJECT === undefined || envProjectFor(directory, { env, root }) !== undefined) {
-    return env;
+    return withoutSources(env);
   }
   const { CODEMEM_PROJECT: _project, ...rest } = env;
-  return rest;
+  return withoutSources(rest);
 };

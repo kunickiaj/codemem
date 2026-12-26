@@ -5,6 +5,11 @@
 
 import { execFile } from "node:child_process";
 import { resolveProject } from "../../core/src/project.js";
+import {
+	SOURCES_VARIABLE,
+	splitSources,
+	withoutSources,
+} from "../../opencode-plugin/.opencode/lib/source-check.js";
 import type { PiExtensionConfig } from "./config.js";
 import { logPiInjectPack } from "./plugin-log.js";
 import {
@@ -14,6 +19,7 @@ import {
 	isStreamInBackoff,
 	isViewerTargetConflict,
 	markStreamFailure,
+	type PackSources,
 	type ProvenPack,
 	packAttempt,
 	parseProvenPack,
@@ -61,7 +67,14 @@ export type IngestOutcome = {
 
 export type ExecCodememFn = (
 	args: string[],
-	opts?: { stdin?: string; signal?: AbortSignal; timeoutMs?: number; cwd?: string },
+	opts?: {
+		stdin?: string;
+		signal?: AbortSignal;
+		timeoutMs?: number;
+		cwd?: string;
+		/** Added to the environment of this command only. */
+		env?: Record<string, string>;
+	},
 ) => Promise<{ stdout: string; stderr: string }>;
 
 /**
@@ -80,10 +93,14 @@ export type PackFetch = {
 	renderedItems?: RenderedPackItem[];
 	/** metrics.total_items from the same span-bearing response. */
 	itemCount?: number;
+	/** The tokens for checking the memories again. Null or undefined when the pack has none. */
+	sources?: PackSources;
+	/** The pack command built it. Without tokens, that can mean an older codemem. */
+	fromPackCommand?: boolean;
 };
 
 function packFetchFromProven(pack: ProvenPack): PackFetch {
-	const result: PackFetch = { text: pack.packText, preformatted: false };
+	const result: PackFetch = { text: pack.packText, preformatted: false, sources: pack.sources };
 	if (pack.renderedItems) result.renderedItems = pack.renderedItems;
 	if (pack.itemCount != null) result.itemCount = pack.itemCount;
 	return result;
@@ -305,11 +322,13 @@ export class PiCodememClient {
 				stdin: JSON.stringify(packAttempt(this.sessionId)),
 				signal,
 				timeoutMs: CLI_PACK_TIMEOUT_MS,
+				env: SOURCES_VARIABLE,
 			});
-			const parsed = parseProvenPack(JSON.parse(stdout));
+			const { pack: body, sources } = splitSources(JSON.parse(stdout));
+			const parsed = parseProvenPack(body);
 			if (!parsed) throw new Error("pack response is not a PackResponse");
 			logFetchedPack("local", parsed, query, this.project);
-			return packFetchFromProven(parsed);
+			return { ...packFetchFromProven({ ...parsed, sources }), fromPackCommand: true };
 		} catch {
 			// Last resort: pi-hook-inject prints the framed block without span data.
 		}
@@ -351,6 +370,7 @@ export class PiCodememClient {
 				tokenBudget,
 				signal: controller.signal,
 				attempt: packAttempt(this.sessionId),
+				withSources: true,
 			});
 			if (!pack) return null;
 			logFetchedPack("viewer", pack, context, this.project);
@@ -365,7 +385,12 @@ export class PiCodememClient {
 
 	async execCodemem(
 		args: string[],
-		opts: { stdin?: string; signal?: AbortSignal; timeoutMs?: number } = {},
+		opts: {
+			stdin?: string;
+			signal?: AbortSignal;
+			timeoutMs?: number;
+			env?: Record<string, string>;
+		} = {},
 	): Promise<{ stdout: string; stderr: string }> {
 		if (this.execImpl) {
 			return this.execImpl(args, { ...opts, cwd: this.cwd });
@@ -385,7 +410,7 @@ export class PiCodememClient {
 				args,
 				{
 					cwd: this.cwd,
-					env: process.env,
+					env: { ...withoutSources(process.env), ...opts.env },
 					timeout,
 					maxBuffer: 8 * 1024 * 1024,
 					killSignal: "SIGTERM",
@@ -406,6 +431,8 @@ export class PiCodememClient {
 				if (opts.signal.aborted) onAbort();
 				else opts.signal.addEventListener("abort", onAbort, { once: true });
 			}
+			// A command that ends without reading its input must not end Pi.
+			child.stdin?.on("error", () => {});
 			if (opts.stdin != null && child.stdin) {
 				child.stdin.write(opts.stdin);
 				child.stdin.end();

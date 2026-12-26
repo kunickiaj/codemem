@@ -43,6 +43,10 @@ function makeRuntime() {
 		handleEvent: vi.fn(async (_event: Record<string, unknown>) => undefined),
 		handleToolResult: vi.fn(async () => undefined),
 		reportDiagnostic: vi.fn(async () => undefined),
+		sourceCheck: {
+			unreadable: vi.fn(async (_sessionID: string, _parts: unknown[]) => new Set<unknown>()),
+			replaceText: vi.fn(),
+		},
 		transformMessages: vi.fn(
 			async (
 				_input: { sessionID?: string | null },
@@ -490,47 +494,48 @@ it("keeps exact-turn feedback out of tools, events and the notification drain", 
 	expect(await feedback.listTurn(turn, call)).toEqual({ unavailable: true });
 });
 
-describe("Viewer corrections during context preparation", () => {
-	async function setup(surface: string) {
-		const fixture = makeContext();
-		const runtime = makeRecallRuntime();
-		const transform = runtime.transformMessages.getMockImplementation();
-		if (!transform) throw new Error("Missing fixture transform");
-		let fresh = true;
-		runtime.transformMessages.mockImplementation(async (input, output) => {
-			await transform(input, output);
-			return { applied: true, surface, viewerAttemptId: fresh ? "fresh" : undefined };
-		});
-		const releaseViewerContext = vi.fn(async () => "[codemem context]\nnew fact");
-		const cleanup = await adapter.createOpenCodeV2Adapter({
-			viewerContextRecall: true,
-			createRuntime: async () => ({ ...runtime, releaseViewerContext }),
-		})(fixture.context);
-		const input = { sessionID: "session", system: [], messages: [userMessage("latest", "prompt")] };
-		return {
-			fixture,
-			digest: () =>
-				(
-					runtime.transformMessages.mock.calls.at(-1) as unknown as [
-						unknown,
-						unknown,
-						{ suppliedTurn: { digest: Promise<string> } },
-					]
-				)[2].suppliedTurn.digest,
-			releaseViewerContext,
-			cleanup,
-			input,
-			optOut: () => {
-				fresh = false;
-			},
-		};
-	}
+async function setupCorrection(surface: string) {
+	const fixture = makeContext();
+	const runtime = makeRecallRuntime();
+	const transform = runtime.transformMessages.getMockImplementation();
+	if (!transform) throw new Error("Missing fixture transform");
+	let fresh = true;
+	runtime.transformMessages.mockImplementation(async (input, output) => {
+		await transform(input, output);
+		return { applied: true, surface, viewerAttemptId: fresh ? "fresh" : undefined };
+	});
+	const releaseViewerContext = vi.fn(async () => "[codemem context]\nnew fact");
+	const cleanup = await adapter.createOpenCodeV2Adapter({
+		viewerContextRecall: true,
+		createRuntime: async () => ({ ...runtime, releaseViewerContext }),
+	})(fixture.context);
+	const input = { sessionID: "session", system: [], messages: [userMessage("latest", "prompt")] };
+	return {
+		fixture,
+		digest: () =>
+			(
+				runtime.transformMessages.mock.calls.at(-1) as unknown as [
+					unknown,
+					unknown,
+					{ suppliedTurn: { digest: Promise<string> } },
+				]
+			)[2].suppliedTurn.digest,
+		releaseViewerContext,
+		sourceCheck: runtime.sourceCheck,
+		cleanup,
+		input,
+		optOut: () => {
+			fresh = false;
+		},
+	};
+}
 
+describe("Viewer corrections during context preparation", () => {
 	it.each(["message", "system"])(
 		"removes a returned correction on the next %s retrieval",
 		async (surface) => {
 			const { fixture, releaseViewerContext, cleanup, input, optOut, digest } =
-				await setup(surface);
+				await setupCorrection(surface);
 			try {
 				expect(fixture.context.session.hook.mock.calls.map(([name]) => name)).toEqual(["context"]);
 				await fixture.invokeContext(input);
@@ -553,12 +558,79 @@ describe("Viewer corrections during context preparation", () => {
 	);
 
 	it("retains the ordinary pack on a failed Viewer check", async () => {
-		const { fixture, releaseViewerContext, cleanup, input } = await setup("message");
+		const { fixture, releaseViewerContext, cleanup, input } = await setupCorrection("message");
 		try {
 			releaseViewerContext.mockRejectedValueOnce(new Error("Viewer unavailable"));
 			await fixture.invokeContext(input);
 			expect(releaseViewerContext).toHaveBeenCalledOnce();
 			expect(recallText(input.messages[0])).toBe(RECALL_TEXT);
+		} finally {
+			await cleanup();
+		}
+	});
+});
+
+describe("the age of a Viewer correction", () => {
+	it.each([
+		["sends", 200, "[codemem context]\nnew fact"],
+		["goes back from", 300, RECALL_TEXT],
+		["goes back from", Number.NaN, RECALL_TEXT],
+	])("%s a correction that is %s ms old after the last check", async (_label, waited, expected) => {
+		const { fixture, sourceCheck, cleanup, input, digest } = await setupCorrection("message");
+		let now = 1_000;
+		const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+		sourceCheck.unreadable.mockImplementationOnce(async () => {
+			now += waited;
+			return new Set();
+		});
+		try {
+			await fixture.invokeContext(input);
+			expect(input.messages[0]?.content.at(-1)?.text).toBe(expected);
+			expect(await digest()).toBe(createHash("sha256").update(expected).digest("hex"));
+		} finally {
+			clock.mockRestore();
+			await cleanup();
+		}
+	});
+
+	it("goes back to the ordinary pack when the Viewer's answer took too long", async () => {
+		const { fixture, releaseViewerContext, cleanup, input } = await setupCorrection("message");
+		let now = 1_000;
+		const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+		releaseViewerContext.mockImplementationOnce(async () => {
+			now += 300;
+			return "[codemem context]\nnew fact";
+		});
+		try {
+			await fixture.invokeContext(input);
+			expect(recallText(input.messages[0])).toBe(RECALL_TEXT);
+		} finally {
+			clock.mockRestore();
+			await cleanup();
+		}
+	});
+
+	it("checks a corrected part as the pack that it replaced", async () => {
+		const { fixture, sourceCheck, cleanup, input } = await setupCorrection("message");
+		try {
+			await fixture.invokeContext(input);
+			expect(input.messages[0]?.content.at(-1)?.text).toBe("[codemem context]\nnew fact");
+			expect(sourceCheck.unreadable).toHaveBeenCalledOnce();
+			expect(sourceCheck.unreadable.mock.calls[0]?.[1]).toEqual([
+				expect.objectContaining({ text: RECALL_TEXT }),
+			]);
+		} finally {
+			await cleanup();
+		}
+	});
+
+	it("reports nothing as supplied when the last check removes the part", async () => {
+		const { fixture, sourceCheck, cleanup, input, digest } = await setupCorrection("message");
+		sourceCheck.unreadable.mockImplementationOnce(async (_session, parts) => new Set(parts));
+		try {
+			await fixture.invokeContext(input);
+			expect(recallText(input.messages[0])).toBeUndefined();
+			expect(await digest()).toBe("none");
 		} finally {
 			await cleanup();
 		}
@@ -1951,19 +2023,16 @@ describe("OpenCode 2 unidentified retained recall", () => {
 		const fixture = await makeRuntimeRecallFixture();
 		try {
 			const retainedText = runtimeModule.__testUtils.wrapInjectedContext(fixture.pack.pack_text);
+			const earlier = {
+				sessionID: "session-1",
+				messages: [userMessage("user-1", "Historical prompt")],
+			};
+			await fixture.invokeContext(earlier);
+			expect(injectedTexts(earlier.messages[0])).toEqual([retainedText]);
+			fixture.retrieve.mockClear();
+			// The host kept the part, but not the message's ID.
 			const retained = userMessage(undefined, "Historical prompt");
-			retained.content.push({
-				type: "text",
-				text: retainedText,
-				metadata: {
-					codemem: {
-						v: 1,
-						digest: createHash("sha256").update(retainedText).digest("hex"),
-						items: fixture.pack.rendered_items.map(({ id, fingerprint }) => ({ id, fingerprint })),
-					},
-					codememPart: { v: 1, synthetic: true, id: "codemem-context-user-1" },
-				},
-			});
+			retained.content = earlier.messages[0]?.content ?? [];
 			const originalContent = structuredClone(retained.content);
 			const translated = adapter.translateV2Messages([retained], "session-1");
 

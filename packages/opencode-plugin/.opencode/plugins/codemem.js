@@ -8,6 +8,7 @@ import { formatMemoryToolOutcome, isMemoryToolId, memoryToolId } from "../lib/me
 import {
   __testUtils,
   buildInjectionToastMessage,
+  checkOutgoingMessages,
   createCodememRuntime,
 } from "../lib/runtime.js";
 
@@ -199,10 +200,14 @@ const createOpenCodeV1Adapter = async ({ project, client, directory, worktree })
     "experimental.session.compacting": (input) => runtime.handleCompacting({
       sessionID: extractV1HookSessionID(input),
     }),
-    "experimental.chat.messages.transform": (input, output) => runtime.transformMessages(
-      translateV1PromptInput(input),
-      output,
-    ),
+    "experimental.chat.messages.transform": async (input, output) => {
+      const promptInput = translateV1PromptInput(input);
+      try {
+        return await runtime.transformMessages(promptInput, output);
+      } finally {
+        await checkOutgoingMessages(runtime.sourceCheck, promptInput, output?.messages);
+      }
+    },
     "experimental.chat.system.transform": (input, output) => runtime.transformSystem(
       translateV1PromptInput(input),
       output,
