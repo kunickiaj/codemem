@@ -132,15 +132,29 @@ export function matchingLocalCreationClause(db: Database): string | null {
 	return creationClause(db, contentMatch);
 }
 
+/** Where a move leaves both Spaces in the metadata. Moving into a boundary also writes `scope_id`. */
+const MOVE_NOTES = ["$.last_scope_reassignment", "$.last_project_space_refile"];
+const MOVED_CONTENT_SQL = creationContentSql(
+	["$.scope_id", ...MOVE_NOTES].map((path) => `, '${path}'`).join(""),
+);
+/** A memory starts at 1 and a move adds 1 or 2, so a way back through its first Space ends above. */
+const MAX_REV_AFTER_ONE_MOVE = 3;
+
 /**
- * The same proof for a memory that may have moved since: it was created here in the Space that
- * `spaceSql` names, and nothing has changed since but its Space and the notes that a move leaves.
+ * The same proof for a memory that has moved since: it was created here in the Space that `spaceSql`
+ * names, one move took it from there straight to its Space of now, and nothing else has changed.
  */
-export function localCreationInSpaceClause(db: Database, spaceSql: string): string | null {
+export function localCreationBeforeMoveClause(db: Database, spaceSql: string): string | null {
+	const metadata =
+		"CASE WHEN json_valid(memory_items.metadata_json) THEN memory_items.metadata_json END";
+	const movedDirectly = MOVE_NOTES.map(
+		(path) => `(json_extract(${metadata}, '${path}.old_scope_id') = creation.scope_id
+			AND json_extract(${metadata}, '${path}.new_scope_id') = memory_items.scope_id)`,
+	).join(" OR ");
 	return creationClause(
 		db,
-		`creation.scope_id IS ${spaceSql} AND creation.content_json IN (${CREATION_CONTENT_SQL},
-			${creationContentSql(", '$.last_scope_reassignment', '$.last_project_space_refile'")})`,
+		`creation.scope_id = ${spaceSql} AND memory_items.rev <= ${MAX_REV_AFTER_ONE_MOVE}
+		AND (${movedDirectly}) AND creation.content_json = ${MOVED_CONTENT_SQL}`,
 	);
 }
 

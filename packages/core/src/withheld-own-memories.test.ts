@@ -1,13 +1,17 @@
 /* A memory written here that leaves a Space before access to it ends doesn't withhold a conversation. */
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
 import { recordOwnMemoryScopeMove } from "./project-scope-settings.js";
+import { addReadableTestSpace } from "./project-space-test-fixtures.js";
 import { recordRetrievalSurface } from "./retrieval-surface-ledger.js";
 import { type DeniableStore, openDeniableStore } from "./space-denial-test-fixtures.js";
+import { MemoryStore } from "./store.js";
+import { ensureDeviceIdentity, loadPublicKey } from "./sync-identity.js";
+import { recordScopeReassignment } from "./sync-replication.js";
 import { isSessionWithheld } from "./withheld-sessions.js";
 
 const TALK = { source: "opencode", streamId: "talk" };
@@ -96,17 +100,28 @@ function refile(id: number, spaceId: string) {
 	)();
 }
 
+/** As sharing a Project moves its memories into the boundary. */
+function moveToBoundary(id: number, spaceId: string) {
+	const { db, deviceId } = fixture.store;
+	const oldScopeId = db
+		.prepare("SELECT scope_id FROM memory_items WHERE id = ?")
+		.pluck()
+		.get(id) as string;
+	recordScopeReassignment(db, {
+		operationId: randomUUID(),
+		memoryId: id,
+		oldScopeId,
+		newScopeId: spaceId,
+		deviceId,
+		claimLocalOrigin: true,
+	});
+}
+
 it.each([
 	["stays in the Space", () => {}],
 	["was moved by a person", reassign],
 	["was moved with its Project", refile],
-	[
-		"was moved twice",
-		(id: number, spaceId: string) => {
-			refile(id, "local-default");
-			reassign(id, spaceId);
-		},
-	],
+	["was moved into a Project's boundary", moveToBoundary],
 ])("sends a conversation whose own memory %s", (_name, move) => {
 	const { store, deny } = fixture;
 	const id = write(refused);
@@ -166,6 +181,116 @@ it("withholds it for a received memory, whatever device that names as its author
 		.run(store.deviceId, id);
 	use(id);
 	store.db.prepare("UPDATE memory_items SET scope_id = ? WHERE id = ?").run(readable, id);
+	deny();
+	expect(store.get(id)).not.toBeNull();
+	expect(isSessionWithheld(store, TALK)).toBe(true);
+});
+
+it.each([
+	["by a person", reassign],
+	["into boundaries", moveToBoundary],
+])("withholds it when the memory went through another refused Space, moved %s", (_name, move) => {
+	const { store, deny } = fixture;
+	const id = write(refused);
+	use(id);
+	addReadableTestSpace(store.db, "between");
+	move(id, "between");
+	move(id, readable);
+	deny();
+	deny("between");
+	expect(store.get(id)).not.toBeNull();
+	expect(isSessionWithheld(store, TALK)).toBe(true);
+});
+
+it("withholds it when the memory came back to its first Space before the last move", () => {
+	const { store, deny } = fixture;
+	const id = write(refused);
+	use(id);
+	addReadableTestSpace(store.db, "between");
+	moveToBoundary(id, "between");
+	moveToBoundary(id, refused);
+	moveToBoundary(id, readable);
+	deny();
+	expect(store.get(id)).not.toBeNull();
+	expect(isSessionWithheld(store, TALK)).toBe(true);
+});
+
+it("withholds it for a replacement under the same key, even with the same content", () => {
+	const { store, deny } = fixture;
+	const id = write(refused);
+	use(id);
+	reassign(id, readable);
+	const { db } = store;
+	db.exec(`CREATE TEMP TABLE kept AS SELECT * FROM memory_items WHERE id = ${id}`);
+	db.prepare("DELETE FROM memory_items WHERE id = ?").run(id);
+	db.exec(`UPDATE kept SET id = ${id + 100}; INSERT INTO memory_items SELECT * FROM kept`);
+	deny();
+	expect(keyOf(id + 100)).toBeTruthy();
+	expect(store.get(id + 100)).not.toBeNull();
+	expect(isSessionWithheld(store, TALK)).toBe(true);
+});
+
+it("withholds it when a move that leaves no note followed the first one", () => {
+	const { store, deny } = fixture;
+	const id = write(refused);
+	use(id);
+	addReadableTestSpace(store.db, "between");
+	moveToBoundary(id, "between");
+	store.db
+		.prepare("UPDATE memory_items SET scope_id = ?, rev = rev + 1 WHERE id = ?")
+		.run(readable, id);
+	deny();
+	expect(store.get(id)).not.toBeNull();
+	expect(isSessionWithheld(store, TALK)).toBe(true);
+});
+
+it("withholds it when the use names another Space than the one the memory was written in", () => {
+	const { store, deny } = fixture;
+	addReadableTestSpace(store.db, "first");
+	const id = write("first");
+	use(id);
+	reassign(id, readable);
+	const named = store.db
+		.prepare("UPDATE retrieval_exposures SET memory_scope_id = ? WHERE memory_id = ?")
+		.run(refused, id);
+	expect(named.changes).toBe(1);
+	deny();
+	expect(isSessionWithheld(store, TALK)).toBe(true);
+});
+
+it("withholds it when this device has another key than the one that wrote the memory", () => {
+	const { store, deny } = fixture;
+	const id = write(refused);
+	use(id);
+	addReadableTestSpace(store.db, "local-team");
+	reassign(id, "local-team");
+	const keysDir = join(dir, "new-keys");
+	const other = new MemoryStore(join(dir, "other.sqlite"), { keysDir });
+	const [, fingerprint] = ensureDeviceIdentity(other.db, { keysDir });
+	other.close();
+	cpSync(keysDir, fixture.keysDir, { recursive: true });
+	store.db
+		.prepare("UPDATE sync_device SET public_key = ?, fingerprint = ?")
+		.run(loadPublicKey(keysDir), fingerprint);
+	deny();
+	expect(store.get(id)).not.toBeNull();
+	expect(isSessionWithheld(store, TALK)).toBe(true);
+});
+
+it("withholds it when another device wrote the memory", () => {
+	const { store, deny } = fixture;
+	const id = write(refused);
+	use(id);
+	addReadableTestSpace(store.db, "local-team");
+	reassign(id, "local-team");
+	const { db } = store;
+	const triggers = db
+		.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name IN (?, ?)")
+		.pluck()
+		.all("memory_source_bindings", "memory_local_creation_snapshots");
+	for (const name of triggers) db.exec(`DROP TRIGGER ${name}`);
+	db.exec(`UPDATE memory_source_bindings SET source_device_id = 'other-device';
+		UPDATE memory_local_creation_snapshots SET source_public_key = NULL`);
 	deny();
 	expect(store.get(id)).not.toBeNull();
 	expect(isSessionWithheld(store, TALK)).toBe(true);

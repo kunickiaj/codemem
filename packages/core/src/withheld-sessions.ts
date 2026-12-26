@@ -8,7 +8,7 @@ import type { CheckedReadContext } from "./filters.js";
 import { NO_ACCESS, spaceClassifier } from "./hidden-memories.js";
 import { extractAdapterEvent, projectAdapterToolEvent } from "./ingest-events.js";
 import { localReadContext, readableMemorySql, resolveLocalDeviceId } from "./local-read-context.js";
-import { localCreationInSpaceClause } from "./memory-creation-provenance.js";
+import { localCreationBeforeMoveClause } from "./memory-creation-provenance.js";
 import { localCreationSourceIds } from "./memory-local-capture.js";
 import { inOneSnapshot } from "./memory-reads.js";
 import { tableExists } from "./schema-lookups.js";
@@ -72,10 +72,10 @@ function oneSession({ source, streamId }: CapturedSession): Sql {
  * SQL that lists the uses of memories that this device may not read, with their Space. A memory that
  * is still stored is judged as a read would judge it, so one that was written here doesn't count. A
  * removed one lost its link to the use, and is found by its key. The Space that it had when it was
- * used counts too, unless the memory was written here in that Space and is unchanged. When no row is
- * left, nothing tells which Space it had last, so it counts, with null as its Space if the earlier
- * one is readable. So does an attempt that returned more memories than it recorded. Null when no
- * refusal is stored.
+ * used counts too, unless the memory was written here in that Space and only one move has changed it
+ * since. When no row is left, nothing tells which Space it had last, so it counts, with null as its
+ * Space if the earlier one is readable. So does an attempt that returned more memories than it
+ * recorded. Null when no refusal is stored.
  */
 function deniedUses(reader: SessionReader, sessions: Sql): Sql | null {
 	const { db, deviceId } = reader;
@@ -118,13 +118,17 @@ function deniedUses(reader: SessionReader, sessions: Sql): Sql | null {
 	};
 }
 
-/** SQL that is 1 when `memory` was written on this device in the Space of the use, and is unchanged. */
+/**
+ * SQL that is 1 when `memory` is the row that was used, this device wrote it in the Space of the use,
+ * and one move from there is its only change. It is never null, because `NOT` of that would send. A
+ * row found by its key can be a replacement, so that one is never exempt.
+ */
 function writtenThereSql(db: Database, context: CheckedReadContext): Sql {
-	const created = localCreationInSpaceClause(db, "uses.memory_scope_id");
+	const created = localCreationBeforeMoveClause(db, "uses.memory_scope_id");
 	const sources = localCreationSourceIds(db, context.deviceId, context);
 	if (!created || sources.length === 0) return { sql: "0", params: [] };
 	return {
-		sql: `(${created.replaceAll("memory_items.", "memory.")} AND EXISTS (
+		sql: `(uses.memory_id IS NOT NULL AND ${created.replaceAll("memory_items.", "memory.")} AND EXISTS (
 			SELECT 1 FROM memory_source_bindings source WHERE source.entity_id = memory.import_key
 				AND source.evidence = 'local_creation'
 				AND source.source_device_id IN (SELECT value FROM json_each(?))))`,
