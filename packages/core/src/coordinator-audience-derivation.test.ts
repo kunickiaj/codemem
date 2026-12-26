@@ -72,6 +72,7 @@ function evidence(change: Partial<AudienceSnapshot> = {}): AudienceSnapshot {
 		refusedDeviceIds: [],
 		teams: [],
 		members: [],
+		unenrolledOwners: [],
 		...change,
 	};
 }

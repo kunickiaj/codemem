@@ -3,6 +3,7 @@ import type { DeviceRemovalBackend, RemovalStatement } from "./coordinator-devic
 import {
 	groupAccessState,
 	groupAccessStorage,
+	groupAccessUnavailable,
 	groupAccessVerdict,
 	listedGroups,
 } from "./coordinator-group-access-gate.js";
@@ -251,6 +252,10 @@ function resultChanges(result: unknown): number {
 	return changes;
 }
 
+/** Whether the check of the audience storage itself failed, here or as a batch's guard. */
+const isStorageRefusal = (error: unknown) =>
+	error instanceof Error && error.message.includes(groupAccessUnavailable().message);
+
 const nullableId = (value: unknown) => value === null || isStrictRecipientPolicyId(value);
 
 /** A stored row, checked field by field, so a broken read never reaches a client. */
@@ -330,17 +335,22 @@ export class TeamMemberRemovalOperations implements CoordinatorTeamMemberRemoval
 		return work();
 	}
 
+	private async audienceLayout(): Promise<string | undefined> {
+		const [stored] = resultRows<{ storage: string }>(
+			await this.backend.all({ ...groupAccessStorage(this.storage), read: true }),
+		);
+		return stored?.storage;
+	}
+
 	/**
 	 * Whether this coordinator can manage Spaces at all. Throws when that storage is damaged, or
 	 * lost after its migration. `guard` stops a batch when that has changed in the meantime.
 	 */
 	private async groupAccess(
 		groupId: string,
+		layout: string | undefined,
 	): Promise<{ managesSpaces: boolean; guard: RemovalStatement }> {
-		const [stored] = resultRows<{ storage: string }>(
-			await this.backend.all({ ...groupAccessStorage(this.storage), read: true }),
-		);
-		const verdict = groupAccessVerdict(stored?.storage, listedGroups([groupId]), this.storage);
+		const verdict = groupAccessVerdict(layout, listedGroups([groupId]), this.storage);
 		const [group] = resultRows<{ verdict: string }>(
 			await this.backend.all({ ...verdict, read: true }),
 		);
@@ -352,7 +362,7 @@ export class TeamMemberRemovalOperations implements CoordinatorTeamMemberRemoval
 			values: verdict.values,
 			read: true as const,
 		};
-		return { managesSpaces: stored?.storage === "present", guard };
+		return { managesSpaces: layout === "present", guard };
 	}
 
 	/** Records the removal, and ends the access that goes with it, in one batch. */
@@ -360,8 +370,9 @@ export class TeamMemberRemovalOperations implements CoordinatorTeamMemberRemoval
 		input: ReturnType<typeof captureRecord>,
 		record: RemovalStatement[],
 		now: string,
+		layout: string | undefined,
 	): Promise<CoordinatorRecordTeamMemberRemovalResult> {
-		const { managesSpaces, guard } = await this.groupAccess(input.groupId);
+		const { managesSpaces, guard } = await this.groupAccess(input.groupId, layout);
 		const ending = managesSpaces
 			? endRemovalAccess(input, {
 					commitId: randomUUID(),
@@ -377,6 +388,17 @@ export class TeamMemberRemovalOperations implements CoordinatorTeamMemberRemoval
 		return access ? { ...recorded, access } : recorded;
 	}
 
+	/**
+	 * Whether a removal failed because the audience tables are damaged or gone. A statement that
+	 * names a lost table fails before the guard runs, so this looks again if they were there.
+	 */
+	private async lostStorage(error: unknown, layout: string | undefined): Promise<boolean> {
+		if (isStorageRefusal(error)) return true;
+		if (layout !== "present") return false;
+		const now = await this.audienceLayout().catch(() => layout);
+		return now !== "present";
+	}
+
 	async recordTeamMemberRemoval(
 		raw: CoordinatorRecordTeamMemberRemovalInput,
 	): Promise<CoordinatorRecordTeamMemberRemovalResult> {
@@ -384,17 +406,14 @@ export class TeamMemberRemovalOperations implements CoordinatorTeamMemberRemoval
 		return this.withStorage(async () => {
 			const now = new Date(this.clock()).toISOString();
 			const record = recordStatements(input, now);
+			const layout = await this.audienceLayout();
 			try {
-				return await this.recordAndEndAccess(input, record, now);
+				return await this.recordAndEndAccess(input, record, now, layout);
 			} catch (error) {
-				try {
-					await this.groupAccess(input.groupId);
-				} catch (unavailable) {
-					// The removal goes on record all the same, and repeating it ends the access.
-					decodeRecord(await this.backend.batch(record));
-					throw unavailable;
-				}
-				throw error;
+				if (!(await this.lostStorage(error, layout))) throw error;
+				// The removal goes on record all the same, and repeating it ends the access.
+				decodeRecord(await this.backend.batch(record));
+				throw groupAccessUnavailable();
 			}
 		});
 	}
@@ -408,7 +427,8 @@ export class TeamMemberRemovalOperations implements CoordinatorTeamMemberRemoval
 				await this.backend.all({ sql: GROUP_EXISTS_SQL, values: [input.groupId], read: true }),
 			);
 			if (group?.present !== 1) throw new Error("group_not_found");
-			const { managesSpaces } = await this.groupAccess(input.groupId);
+			const layout = await this.audienceLayout();
+			const { managesSpaces } = await this.groupAccess(input.groupId, layout);
 			return managesSpaces ? previewRemovalAccess(this.backend, input) : null;
 		});
 	}

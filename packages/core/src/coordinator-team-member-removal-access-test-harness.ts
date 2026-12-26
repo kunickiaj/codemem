@@ -535,6 +535,28 @@ function registerRefusedDevices(run: Run) {
 	);
 }
 
+/** Its ownership record still names the person, so an edit has to say why the access ends. */
+function registerUnenrolled(run: Run) {
+	it("gives the reasons of an edit for a blocked device that is no longer enrolled", () =>
+		run(async (editor) => {
+			const { db, scope } = editor;
+			const seated = await seat(editor, "person_all_devices", { otherGroup: true });
+			const { deviceId, identityId } = seated.target;
+			await storeEntry(editor, identity(identityId));
+			await revoke(db, seated.target, "device_id");
+			expect((await preview(seated))?.lost_access).toEqual([
+				expect.objectContaining(byPerson(seated, "device_refused")),
+			]);
+
+			await removePerson(db, scope.groupId, seated.teamId, identityId);
+			const loss = { deviceId, entryKind: "identity", entryId: identityId };
+			const lists = { loses: [deviceId], lostAccess: [{ ...loss, reason: "device_refused" }] };
+			expect(await auditSpace(editor)).toMatchObject({ plan: lists });
+			const request = await reviewed(editor, [team(seated.teamId), identity(identityId)]);
+			expect(await commitSpaceAudience(editor.backend, request)).toMatchObject(lists);
+		}));
+}
+
 function registerTies(run: Run) {
 	it.each(KEEPS)("keeps a device that has %s", (_name, mode, tie, options) =>
 		run(async (editor) => {
@@ -976,6 +998,33 @@ function registerDamage(run: Run) {
 	);
 }
 
+function registerQuickRepair(run: Run) {
+	it("answers unavailable, and records the removal, when the damage is repaired right after", () =>
+		run(async (editor) => {
+			const { db } = editor;
+			const seated = await seat(editor);
+			const definitions = await denialDefinitions(db);
+			let damaged = false;
+			const operations = removalOperations({
+				batch: async (statements) => {
+					if (damaged || statements.length === 1) return db.batch(statements);
+					damaged = true;
+					await db.query("DROP TRIGGER coordinator_space_device_denial_no_delete");
+					try {
+						return await db.batch(statements);
+					} finally {
+						await repairDenials(db, definitions);
+					}
+				},
+			});
+			await expect(operations.recordTeamMemberRemoval(removalOf(seated))).rejects.toThrow(
+				"scope_membership_authority_unavailable",
+			);
+			expect(await activeIn(editor)).toEqual([seated.target.deviceId]);
+			expect(await record(seated)).toMatchObject({ status: "existing", access: { ended: 1 } });
+		}));
+}
+
 /** What the removal writes in a group whose Spaces aren't managed here: the removal and no more. */
 function registerOtherGroups(withFixture: WithFixture) {
 	const run = audienceRun(withFixture, 170_000);
@@ -1021,6 +1070,7 @@ export function registerRemovalAccessTests(withFixture: WithFixture) {
 	describe("entries", () => {
 		registerTies(run);
 		registerRefusedDevices(run);
+		registerUnenrolled(run);
 	});
 	describe("records", () => {
 		registerRecords(run);
@@ -1035,6 +1085,9 @@ export function registerRemovalAccessTests(withFixture: WithFixture) {
 		registerBecomesMembers(run);
 	});
 	describe("edits at the same time", () => registerRaces(run));
-	describe("damaged storage", () => registerDamage(run));
+	describe("damaged storage", () => {
+		registerDamage(run);
+		registerQuickRepair(run);
+	});
 	describe("other groups", () => registerOtherGroups(withFixture));
 }

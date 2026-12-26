@@ -64,6 +64,8 @@ export interface AudienceSnapshot extends AudienceBoundary {
 	readonly refusedDeviceIds: readonly string[];
 	readonly teams: readonly AudienceTeam[];
 	readonly members: readonly AudienceMember[];
+	/** Whom an active member belongs to that isn't enrolled here. Explains a loss, admits nobody. */
+	readonly unenrolledOwners: readonly { readonly deviceId: string; readonly identityId: string }[];
 }
 
 export type AudienceProblem =
@@ -389,11 +391,13 @@ function namingEntries(
 		return team ? currentMembers(team) : new Set<string>();
 	};
 	const people = new Map(audience.map((entry) => [entry, peopleOf(entry)]));
+	const owners = new Map(snapshot.unenrolledOwners.map((row) => [row.deviceId, row.identityId]));
 	return (deviceId: string) => {
 		const row = inventory.get(deviceId);
 		return audience.filter((entry) => {
 			if (entry.kind === "device") return entry.deviceId === deviceId;
-			return row !== undefined && mayBelongTo(row, people.get(entry) ?? new Set());
+			const named = people.get(entry) ?? new Set<string>();
+			return row ? mayBelongTo(row, named) : named.has(owners.get(deviceId) ?? "");
 		});
 	};
 }

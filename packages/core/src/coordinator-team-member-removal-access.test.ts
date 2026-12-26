@@ -29,6 +29,7 @@ import {
 	SPACE_AUDIENCE_TABLES,
 } from "./coordinator-space-audience-schema.js";
 import { withAudienceDatabase } from "./coordinator-space-audience-sqlite-test-fixture.js";
+import type { LostAccess } from "./coordinator-team-member-removal-access.js";
 import {
 	activeIn,
 	registerRemovalAccessTests,
@@ -51,7 +52,7 @@ async function seed(editor: Editor) {
 	const input = { groupId: editor.scope.groupId, teamId, identityId: target.identityId };
 	const record = () => removalOperations(editor.db).recordTeamMemberRemoval(input);
 	const preview = () => removalOperations(editor.db).previewTeamMemberRemoval(input);
-	return { target, record, preview };
+	return { target, input, record, preview };
 }
 
 it.each([
@@ -116,6 +117,102 @@ it("records the removal on a database that lost the audience tables", () =>
 		]);
 	}));
 
+/** Takes every audience table away, and returns what puts them back with their rows. */
+async function loseAudienceTables(db: Editor["db"]) {
+	const names = SPACE_AUDIENCE_TABLES.map((name) => `'${name}'`).join(", ");
+	const definitions = (await db.query(
+		`SELECT type, sql FROM sqlite_schema WHERE tbl_name IN (${names}) AND sql IS NOT NULL`,
+	)) as { type: string; sql: string }[];
+	const stored: [table: string, rows: Record<string, string>[]][] = [];
+	for (const table of SPACE_AUDIENCE_TABLES)
+		stored.push([table, (await db.query(`SELECT * FROM ${table}`)) as Record<string, string>[]]);
+	for (const table of SPACE_AUDIENCE_TABLES.toReversed()) await db.query(`DROP TABLE ${table}`);
+	return async () => {
+		const [tables, others] = [true, false].map((wanted) =>
+			definitions.filter(({ type }) => (type === "table") === wanted),
+		) as [typeof definitions, typeof definitions];
+		for (const { sql } of tables) await db.query(sql);
+		for (const [table, rows] of stored)
+			for (const row of rows)
+				await db.query(
+					`INSERT INTO ${table} (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => "?")})`,
+					...Object.values(row),
+				);
+		for (const { sql } of others) await db.query(sql);
+	};
+}
+
+it.each([
+	["before the group is read", 3],
+	["before the write", 0],
+])("records the removal when every audience table is lost %s", (_name, single) =>
+	run(async (editor) => {
+		const { db } = editor;
+		const { target, input, record } = await seed(editor);
+		const removal = async () =>
+			db.query("SELECT identity_id FROM coordinator_team_member_removals");
+		let repair: (() => Promise<void>) | undefined;
+		let reads = 0;
+		const operations = removalOperations({
+			batch: async (statements) => {
+				reads += statements.length === 1 ? 1 : 0;
+				if (!repair && (single ? reads === single : statements.length > 1))
+					repair = await loseAudienceTables(db);
+				return db.batch(statements);
+			},
+		});
+		await expect(operations.recordTeamMemberRemoval(input)).rejects.toThrow(
+			"scope_membership_authority_unavailable",
+		);
+		expect(await removal()).toEqual([{ identity_id: target.identityId }]);
+		expect(await activeIn(editor)).toEqual([target.deviceId]);
+
+		await repair?.();
+		expect(await record()).toMatchObject({ status: "existing", access: { ended: 1 } });
+		expect(await activeIn(editor)).toEqual([]);
+	}),
+);
+
+it("writes nothing when a write fails on a coordinator without the audience tables", () =>
+	run(async (editor) => {
+		const { db } = editor;
+		const { input } = await seed(editor);
+		await loseAudienceTables(db);
+		let failed = false;
+		const operations = removalOperations({
+			batch: async (statements) => {
+				if (failed || statements.length === 1) return db.batch(statements);
+				failed = true;
+				throw new Error("connection lost");
+			},
+		});
+		await expect(operations.recordTeamMemberRemoval(input)).rejects.toThrow("connection lost");
+		expect(await db.query("SELECT 1 FROM coordinator_team_member_removals")).toEqual([]);
+	}));
+
+it("answers with the first error, and writes nothing, when the check after it fails too", () =>
+	run(async (editor) => {
+		const { db } = editor;
+		const { input } = await seed(editor);
+		await db.query(
+			`CREATE TRIGGER drops BEFORE UPDATE ON coordinator_scope_memberships
+			 BEGIN SELECT RAISE(IGNORE); END`,
+		);
+		const before = await snapshot(db);
+		let failing = false;
+		const operations = removalOperations({
+			batch: async (statements) => {
+				if (failing && statements.length === 1) throw new Error("connection lost");
+				failing ||= statements.length > 1;
+				return db.batch(statements);
+			},
+		});
+		await expect(operations.recordTeamMemberRemoval(input)).rejects.toThrow(
+			"team_member_removal_incomplete",
+		);
+		expect(await snapshot(db)).toEqual(before);
+	}));
+
 const maybe = (...values: string[]) => gen.constantFrom("none", "none", ...values);
 const deviceShape = gen.record({
 	records: gen.constantFrom("both", "both", "both", "enrollment", "owner", "none"),
@@ -126,6 +223,7 @@ const deviceShape = gen.record({
 	second: maybe("included", "excluded", "stale", "denied"),
 	refused: gen.constantFrom("no", "no", "no", "no", "space"),
 	off: gen.bool(),
+	enrolled: gen.constantFrom("here", "here", "here", "elsewhere"),
 });
 const shape = gen.record({
 	devices: gen.array(deviceShape, { minLength: 1, maxLength: 5 }),
@@ -160,6 +258,7 @@ async function seedDevice(editor: Editor, input: Shape, index: number, person: s
 		membership: true,
 		identityId: spec.records === "both" || spec.records === "owner" ? person : "someone",
 		omitBinding: spec.record === "missing",
+		otherGroup: spec.enrolled === "elsewhere",
 		...(spec.record === "elsewhere" ? { coordinatorId: "elsewhere" } : {}),
 	});
 	if (spec.records === "owner") await setEnrollment(db, device.deviceId, "identity_id = 'someone'");
@@ -207,6 +306,18 @@ async function seedShape(editor: Editor, input: Shape) {
 	for (const entry of shared) await storeEntry(editor, entry);
 	const own = seeded.flatMap(({ entry }) => (entry ? [entry] : []));
 	return { person, first, second, seeded, audience: [...shared, ...own] };
+}
+
+/** Whether a record names the person, and whom an unenrolled device belongs to. */
+function recordsOf(deviceId: string, spec: Shape["devices"][number], person: string) {
+	const enrolled = spec.enrolled === "here";
+	const owned = spec.records === "owner" || spec.records === "both";
+	const bound = spec.record !== "missing";
+	const owner = { deviceId, identityId: owned ? person : "someone" };
+	return {
+		theirs: (owned && bound) || (enrolled && ["enrollment", "both"].includes(spec.records)),
+		unenrolledOwners: bound && !enrolled ? [owner] : [],
+	};
 }
 
 /** What previews read, with only this device in it. */
@@ -277,6 +388,27 @@ function expectLossesNamed(
 	expect(listed).toEqual(expect.arrayContaining(own.filter((id) => !kept.includes(id))));
 }
 
+/** When an edit can tell why the device loses its access, the removal gives the same reasons. */
+async function expectReasonsOfPreview(
+	lost: readonly LostAccess[],
+	{ before, audience }: { before: AudienceSnapshot; audience: readonly CoordinatorAudienceEntry[] },
+) {
+	const [member] = before.members;
+	const derived = await deriveSpaceMembers(before, audience);
+	if (derived.kind !== "complete") return;
+	expect(derived.loses).toEqual([member?.deviceId]);
+	expect(lost.filter(({ device_id }) => device_id === member?.deviceId)).toEqual(
+		derived.lostAccess.map(({ deviceId, entryKind, entryId, reason }) =>
+			expect.objectContaining({
+				device_id: deviceId,
+				entry_kind: entryKind,
+				entry_id: entryId,
+				problem: reason,
+			}),
+		),
+	);
+}
+
 propTest(
 	"keeps a membership exactly when an entry with current evidence still admits the device",
 	{ maxRuns: 250, failureDir: ".tmp/tear-failures", timeout: 60_000 },
@@ -293,17 +425,15 @@ propTest(
 			for (const { device, spec } of seeded) {
 				const { deviceId } = device;
 				const evidence = await evidenceFor(editor, [first, second], deviceId);
+				const { theirs, unenrolledOwners } = recordsOf(deviceId, spec, person);
 				// A membership counts as active here even after it ended, to ask what admits it.
 				const before = {
 					...evidence,
 					members: [{ deviceId, status: "active" as const, current: true }],
+					unenrolledOwners,
 				};
-				const owned = spec.records === "owner" || spec.records === "both";
-				const theirs =
-					(owned && spec.record !== "missing") ||
-					spec.records === "enrollment" ||
-					spec.records === "both";
 				if (!theirs || (await stillAdmitted(before, audience))) kept.push(deviceId);
+				else await expectReasonsOfPreview(access?.lost_access ?? [], { before, audience });
 			}
 			expect(await activeIn(editor)).toEqual(kept.sort());
 			expect(access?.ended).toBe(seeded.length - kept.length);
