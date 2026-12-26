@@ -7,7 +7,7 @@ import {
 	type DerivedMembers,
 	deriveSpaceMembers,
 } from "./coordinator-audience-derivation.js";
-import { idList } from "./coordinator-audience-evidence.js";
+import { type IdSource, idList } from "./coordinator-audience-evidence.js";
 import type { AuthLinkStatement } from "./coordinator-auth-link.js";
 import {
 	AUDIENCE_LIMITS,
@@ -22,6 +22,7 @@ import {
 	withinLimits,
 } from "./coordinator-space-audience-read.js";
 import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
+import { compareCodepoints } from "./recipient-policy-identifiers.js";
 
 export interface SpaceTarget {
 	readonly groupId: string;
@@ -71,6 +72,11 @@ export interface AudiencePlan extends SpaceTarget, Omit<DerivedMembers, "kind"> 
 	/** Devices with their own entry that get no access: removed, blocked, refused or turned off. */
 	readonly withoutAccess: readonly string[];
 	/**
+	 * Devices that this edit denies the Space for good, because it takes out a Team that has a
+	 * denial for them. Nothing lifts a Space denial, whatever the audience says later.
+	 */
+	readonly deniedForGood: readonly string[];
+	/**
 	 * This would be the first edit in the group to add a device. An admin device older than 0.53
 	 * could revoke the addition, and a revoked membership can't be granted again.
 	 */
@@ -119,15 +125,11 @@ type OneSpace = AudienceReading & { readonly found: SpaceEvidence };
 async function readSpace(
 	backend: AudienceReadBackend,
 	{ groupId, scopeId }: SpaceTarget,
-	teamIds: readonly string[],
+	teams: IdSource | null,
 	options: StorageLayoutOptions,
 ): Promise<OneSpace | AudienceRefusal> {
 	if (![groupId, scopeId].every(isStorableId)) return refuse("audience_invalid");
-	const target = {
-		groupId,
-		spaces: idList([scopeId]),
-		teams: teamIds.length > 0 ? idList(teamIds) : null,
-	};
+	const target = { groupId, spaces: idList([scopeId]), teams };
 	const reading = await readAudiences(backend, target, options);
 	if (typeof reading === "string") return refuse(reading);
 	const [header] = reading.headers;
@@ -143,7 +145,7 @@ export async function readSpaceAudience(
 	options: StorageLayoutOptions = {},
 ): Promise<SpaceAudience | AudienceRefusal> {
 	const { groupId, scopeId } = target;
-	const space = await readSpace(backend, { groupId, scopeId }, [], options);
+	const space = await readSpace(backend, { groupId, scopeId }, null, options);
 	if ("kind" in space) return space;
 	const { snapshot, revision, entries } = space.found;
 	return {
@@ -179,15 +181,51 @@ function changedPin(space: SpaceEvidence, entries: readonly CoordinatorAudienceE
 
 async function planDigest(plan: Omit<AudiencePlan, "digest" | "batchMs">): Promise<string> {
 	const { groupId, scopeId, coordinatorId, revision, entries } = plan;
-	const { gains, loses, unchanged, staysRemoved, withoutAccess } = plan;
+	const { gains, loses, unchanged, staysRemoved, withoutAccess, deniedForGood } = plan;
 	const text = JSON.stringify([
 		"space-audience-plan-v1",
 		[groupId, scopeId, coordinatorId, revision],
 		entries.map((entry) => Object.values(entryRow(entry))),
-		[gains, loses, unchanged, staysRemoved, withoutAccess],
+		[gains, loses, unchanged, staysRemoved, withoutAccess, deniedForGood],
 	]);
 	const hash = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
 	return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+const teamsIn = (entries: readonly CoordinatorAudienceEntry[]) =>
+	entries.flatMap((entry) => (entry.kind === "team" ? [entry.teamId] : []));
+
+/** The Teams of the new audience, and those of the stored one, which the edit may take out. */
+const teamsNeeded = (scopeId: string, entries: readonly CoordinatorAudienceEntry[]): IdSource => ({
+	sql: `SELECT value FROM json_each(?) UNION SELECT subject_id
+	 FROM main.coordinator_space_audience_entries WHERE kind = 'team' AND scope_id = ?`,
+	values: [JSON.stringify(teamsIn(entries)), scopeId],
+});
+
+/**
+ * The denials to store for the Teams that the edit takes out. A Team's own denial only counts while
+ * the Space names the Team. The Team's roster isn't needed, so a broken one can be taken out. The
+ * list fits in a value, because the read it comes from does.
+ */
+function denialsToStore(
+	{ found, evidence }: OneSpace,
+	entries: readonly CoordinatorAudienceEntry[],
+): readonly string[] | AudienceRefusal {
+	const kept = new Set(teamsIn(entries));
+	const stored = new Set(found.deniedDeviceIds);
+	const denied = new Set<string>();
+	for (const teamId of teamsIn(found.entries)) {
+		if (kept.has(teamId)) continue;
+		const refusals = evidence.refusalsOf(teamId);
+		if (!refusals)
+			return refuse("audience_evidence_incomplete", {
+				problem: "team_unavailable",
+				subjectId: teamId,
+			});
+		for (const deviceId of refusals.deniedDeviceIds)
+			if (!stored.has(deviceId)) denied.add(deviceId);
+	}
+	return [...denied].sort(compareCodepoints);
 }
 
 /**
@@ -203,12 +241,19 @@ export async function planSpaceAudience(
 	if (invalid) return invalid;
 	const { groupId, scopeId, revision } = input;
 	const entries = sortedEntries(input.entries);
-	const teamIds = entries.flatMap((entry) => (entry.kind === "team" ? [entry.teamId] : []));
-	const space = await readSpace(backend, { groupId, scopeId }, teamIds, options);
+	const teams = teamsNeeded(scopeId, entries);
+	const space = await readSpace(backend, { groupId, scopeId }, teams, options);
 	if ("kind" in space) return space;
 	if (space.found.revision !== revision) return refuse("audience_revision_conflict");
 
-	const lists: AudienceDerivation = await deriveSpaceMembers(space.found.snapshot, entries);
+	const deniedForGood = denialsToStore(space, entries);
+	if ("kind" in deniedForGood) return deniedForGood;
+	const { snapshot } = space.found;
+	const refusedDeviceIds = [...snapshot.refusedDeviceIds, ...deniedForGood];
+	const lists: AudienceDerivation = await deriveSpaceMembers(
+		{ ...snapshot, refusedDeviceIds },
+		entries,
+	);
 	if (lists.kind === "unavailable")
 		return refuse("audience_evidence_incomplete", {
 			problem: lists.problem,
@@ -238,6 +283,7 @@ export async function planSpaceAudience(
 		withoutAccess: entries.flatMap((entry) =>
 			entry.kind === "device" && !listed.has(entry.deviceId) ? [entry.deviceId] : [],
 		),
+		deniedForGood,
 		needsUpgradeConfirmation: gains.length > 0 && !space.hasAdded,
 	};
 	return {

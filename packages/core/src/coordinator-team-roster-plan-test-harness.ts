@@ -279,6 +279,27 @@ function registerRefusedDevices(run: Run) {
 			const { plan: result } = await planned(context, roster([a, b]));
 			expect(result.spaces.map(({ gains }) => gains)).toEqual([[b.deviceId], [a.deviceId]]);
 		}));
+
+	it("accepts a choice that includes a blocked device or one that is off, and gives neither access", () =>
+		run(async (context) => {
+			const { db, device, b } = context;
+			const { identityId } = b;
+			const byId = await device("by-id", { identityId });
+			const byKey = await device("by-key", { identityId });
+			const off = await device("off", { identityId });
+			await revoke(db, byId, "device_id");
+			await revoke(db, byKey, "ed25519_key");
+			await turnOff(db, off);
+			const { plan: result } = await planned(
+				context,
+				roster([b], {
+					deviceMode: "reviewed_allowlist",
+					deviceChoices: [b, byId, byKey, off].map((item) => choice(item)),
+				}),
+			);
+			expect(result.contents.deviceChoices).toHaveLength(4);
+			expect(result.spaces.map(({ gains }) => gains)).toEqual([[b.deviceId]]);
+		}));
 }
 
 function registerRosterRefusals(run: Run) {
@@ -331,10 +352,10 @@ function registerChoiceRefusals(run: Run) {
 			await choose(db, teamId, old, "excluded");
 			expect(await plan(context, withChoice(old))).toHaveProperty("plan");
 			expect(await plan(context, withChoice({ ...old, decision: "included" }))).toEqual(changed);
-			// Once the person joins, the old choice decides about their device, so it has to be current.
+			// An old exclusion still refuses the device once the person joins.
 			expect(
 				await plan(context, { ...withChoice(old), memberIdentityIds: [b.identityId] }),
-			).toEqual(incomplete("team_choice_changed", b.deviceId, { scopeId: context.scope.scopeId }));
+			).toMatchObject({ plan: { spaces: [{ gains: [] }] } });
 		}));
 
 	it.each<[string, Parameters<AudienceContext["device"]>[1]]>([

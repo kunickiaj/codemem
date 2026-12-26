@@ -147,17 +147,18 @@ propTest(
 
 		const result = await deriveSpaceMembers(snapshot, audience);
 
-		const throughTeam = (spec: (typeof all)[number]) =>
+		const refusedByTeam = (spec: (typeof all)[number]) =>
 			shape.team &&
-			!shape.teamPersonRemoved &&
-			spec.person === 1 &&
-			spec.refused !== "team" &&
-			(spec.choice === "included" ||
-				(spec.choice === "none" && shape.mode === "person_all_devices"));
+			(spec.refused === "team" ||
+				spec.choice === "excluded" ||
+				(spec.choice === "none" && spec.person === 1 && shape.mode === "reviewed_allowlist"));
+		const throughTeam = (spec: (typeof all)[number]) =>
+			shape.team && !shape.teamPersonRemoved && spec.person === 1;
 		const allowed = all.filter(
 			(spec) =>
 				spec.keyRefused === 0 &&
 				spec.refused !== "space" &&
+				!refusedByTeam(spec) &&
 				(spec.named || (shape.identity && spec.person === 0) || throughTeam(spec)),
 		);
 		const ids = (list: typeof all) => list.map(({ id }) => id);

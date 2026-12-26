@@ -62,7 +62,7 @@ type Rows = {
 	access: { state: string; coordinatorId: string }[];
 	headers: SpaceHeader[];
 	entries: (StoredEntry & { scopeId: string })[];
-	denials: { scopeId: string; deviceId: string }[];
+	denials: { scopeId: string; deviceId: string; stored: number }[];
 	additions: { any: number }[];
 	[extra: `extra${number}`]: unknown[];
 	[evidence: `evidence${number}`]: unknown[];
@@ -112,10 +112,11 @@ const spaceReads = ({ sql: ids, values }: IdSource) => ({
 	denials: {
 		// A veto kept from an earlier Team recovery refuses the device for this Space, as the
 		// check for a transfer does.
-		sql: `SELECT json_object('scopeId', scope_id, 'deviceId', device_id) AS row FROM (
-		  SELECT scope_id, device_id FROM main.coordinator_space_device_denials
+		sql: `SELECT json_object('scopeId', scope_id, 'deviceId', device_id, 'stored', stored) AS row
+		 FROM (
+		  SELECT scope_id, device_id, 1 AS stored FROM main.coordinator_space_device_denials
 		   WHERE scope_id IN (${ids})
-		  UNION SELECT scope_id, device_id FROM main.coordinator_preserved_scope_vetoes
+		  UNION SELECT scope_id, device_id, 0 FROM main.coordinator_preserved_scope_vetoes
 		   WHERE scope_id IN (${ids})
 		 ) ORDER BY row`,
 		values: [...values, ...values],
@@ -163,6 +164,8 @@ export interface SpaceEvidence {
 	readonly scopeId: string;
 	readonly revision: number;
 	readonly entries: readonly CoordinatorAudienceEntry[];
+	/** The devices with a stored denial for this Space, enrolled or not. */
+	readonly deniedDeviceIds: readonly string[];
 	/** Counts the devices only this Space denies as refused. */
 	readonly snapshot: AudienceSnapshot;
 }
@@ -247,11 +250,13 @@ function readingFrom(rows: Rows, evidence: AudienceEvidence) {
 		const snapshot = evidence.spaces.get(scopeId);
 		if (snapshot?.groupId !== groupId || snapshot.coordinatorId !== coordinatorId) return null;
 		const ofSpace = (row: { scopeId: string }) => row.scopeId === scopeId;
-		const denied = rows.denials.filter(ofSpace).map(({ deviceId }) => deviceId);
+		const denials = rows.denials.filter(ofSpace);
+		const denied = denials.map(({ deviceId }) => deviceId);
 		return {
 			scopeId,
 			revision,
 			entries: sortedEntries(rows.entries.filter(ofSpace).map(storedEntry)),
+			deniedDeviceIds: denials.filter(({ stored }) => stored === 1).map(({ deviceId }) => deviceId),
 			snapshot: { ...snapshot, refusedDeviceIds: [...snapshot.refusedDeviceIds, ...denied] },
 		};
 	};

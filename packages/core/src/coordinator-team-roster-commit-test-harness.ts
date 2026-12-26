@@ -85,11 +85,12 @@ function registerWrites(run: Run) {
 		run(async (editor) => {
 			const { db, scope, admin, a, b, teamId, edit } = editor;
 			await choose(db, teamId, a.entry, "included");
+			const c = await editor.device("c", { identityId: b.identityId });
 			const second = await managedSpace(editor, "second", team(teamId), identity(a.identityId));
 			await join(second, a);
 			const contents = roster([b], {
 				deviceMode: "reviewed_allowlist",
-				deviceChoices: [choice(b), choice(a, "excluded")],
+				deviceChoices: [choice(c, "excluded"), choice(b)],
 			});
 
 			const result = await edit(contents);
@@ -105,7 +106,7 @@ function registerWrites(run: Run) {
 			const stored = await readTeamRoster(audienceBackend(db), { ...scope, teamId });
 			expect(stored).toMatchObject({
 				revision: 2,
-				contents: { ...contents, deviceChoices: [choice(a, "excluded"), choice(b)] },
+				contents: { ...contents, deviceChoices: [choice(b), choice(c, "excluded")] },
 			});
 			expect(
 				await db.query("SELECT * FROM coordinator_access_commits WHERE subject_id = ?", teamId),

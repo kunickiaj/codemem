@@ -63,6 +63,23 @@ it("lists every statement that writes a Team roster", () => {
 	});
 });
 
+/**
+ * An edit that takes a Team out of a Space stores a denial for each device the Team denies. A new
+ * statement that ends an entry, a Team or its group binding has to do the same.
+ */
+it("lists every statement that can take a Team out of a Space", () => {
+	const verbs = String.raw`(INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)`;
+	const on = (tables: string, verb = verbs) =>
+		new RegExp(String.raw`\b${verb}\s+(?:main\.)?["\`]?(?:${tables})\b`, "gi");
+	expect(
+		matches(on("coordinator_space_audience_entries|coordinator_space_device_denials")),
+	).toEqual({
+		"core/src/coordinator-space-audience-commit.ts": ["INSERT INTO", "DELETE FROM", "INSERT INTO"],
+	});
+	const ended = "coordinator_teams|coordinator_team_group_bindings|coordinator_managed_scopes";
+	expect(matches(on(ended, String.raw`(DELETE\s+FROM|REPLACE\s+INTO)`))).toEqual({});
+});
+
 it("leaves the managed transfer route off in every production coordinator", () => {
 	expect(matches(/\b(managedTransfers)\s*:\s*\{/g)).toEqual({});
 });

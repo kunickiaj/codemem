@@ -53,6 +53,7 @@ stores("reads, previews and commits an edit", async (fixture) => {
 		unchanged: [],
 		stays_removed: [],
 		without_access: [],
+		denied_for_good: [],
 	};
 	const preview = await send("POST", edit, PREVIEW);
 	expect(preview).toMatchObject({
