@@ -16,7 +16,7 @@ import {
 	type LedgerView,
 	labels,
 	newLedger,
-	noteDeletions,
+	noteSeen,
 	PROJECTS,
 	record,
 	SPACES,
@@ -59,6 +59,12 @@ async function perform(harness: DeviceHarness, action: Action): Promise<Outcome>
 		case "forget":
 			await harness.forget(action.device, action.title);
 			break;
+		case "duplicate":
+			await harness.duplicate(action.device, action.title, action.space);
+			break;
+		case "removeDuplicate":
+			await harness.removeDuplicate(action.device, action.title, action.space);
+			break;
 		case "record":
 			await harness.recordProject(action.project, action.space);
 			break;
@@ -85,9 +91,11 @@ async function perform(harness: DeviceHarness, action: Action): Promise<Outcome>
 
 /** What every device holds after an action, and why its last sync with a peer failed. */
 function trace(action: Action, outcome: Outcome, { devices }: Observation): string {
-	const lines = Object.entries(devices).map(([device, { memories, attempts }]) => {
-		const copies = Object.entries(memories).map(
-			([title, { live, text, space }]) => `${live ? text : `${title}, forgotten`} (${space})`,
+	const lines = Object.entries(devices).map(([device, { memories, extraCopies, attempts }]) => {
+		const copies = Object.entries(memories).flatMap(([title, first]) =>
+			[first, ...(extraCopies[title] ?? [])].map(
+				({ live, text, space }) => `${live ? text : `${title}, forgotten`} (${space})`,
+			),
 		);
 		const failures = Object.entries(attempts)
 			.filter(([, { error }]) => error)
@@ -166,7 +174,7 @@ export const deviceModel = ({ id, steps, next, reaches, knownBugs = [] }: ModelO
 		choices: (w): Choice<Action>[] =>
 			next(w.step, w.state).map(([action, weight]) => choice<Action>(action, weight)),
 		act(w, action) {
-			noteDeletions(w.state, w.snapshots.team);
+			noteSeen(w.state, w.snapshots.team);
 			w.hosts.team.send(action);
 		},
 		reply(w, { action }, outcome) {

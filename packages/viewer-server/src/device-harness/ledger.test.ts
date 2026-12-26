@@ -3,9 +3,10 @@ import type { Observation } from "./harness.js";
 import {
 	type Action,
 	DEVICES,
+	KNOWN_BUGS,
 	knownBugFor,
 	newLedger,
-	noteDeletions,
+	noteSeen,
 	record,
 	violations,
 } from "./ledger.js";
@@ -37,14 +38,17 @@ const copy = (change: Partial<StoredCopy> = {}): StoredCopy => ({
 	...change,
 });
 
-type Copies = Partial<Record<(typeof DEVICES)[number], StoredCopy | null>>;
+/** What each device holds. A list is a memory stored more than once. */
+type Copies = Partial<Record<(typeof DEVICES)[number], StoredCopy | StoredCopy[]>>;
 
 /** What the devices report when these hold the memory, and the coordinator agrees with the ledger. */
 function seen(ledger: ReturnType<typeof newLedger>, copies: Copies): Observation {
 	const devices = DEVICES.map((device) => {
-		const held = copies[device];
-		const memories = held ? { [TITLE]: held } : {};
-		return [device, { memories, deletions: [] as string[], members: {}, attempts: {} }] as const;
+		const [first, ...others] = [copies[device] ?? []].flat();
+		const memories: Record<string, StoredCopy> = first ? { [TITLE]: first } : {};
+		const extraCopies: Record<string, StoredCopy[]> = others.length ? { [TITLE]: others } : {};
+		const deletions: string[] = [];
+		return [device, { memories, extraCopies, deletions, members: {}, attempts: {} }] as const;
 	});
 	const members = Object.entries(ledger.members).map(([space, ids]) => [space, [...ids].sort()]);
 	return { devices: Object.fromEntries(devices), members: Object.fromEntries(members) };
@@ -61,6 +65,17 @@ const broken = (ledger: ReturnType<typeof newLedger>, observation: Observation) 
 	Object.entries(violations(ledger, observation))
 		.filter(([, found]) => found.length > 0)
 		.map(([name]) => name);
+
+/** The filed bug that explains every difference between the members, if one of these does. */
+function bug(
+	ledger: ReturnType<typeof newLedger>,
+	copies: Copies,
+	issues = Object.keys(KNOWN_BUGS),
+) {
+	const observation = seen(ledger, copies);
+	const found = violations(ledger, observation)["members-hold-the-same-version"] ?? [];
+	return knownBugFor(issues, { ledger, seen: observation, found })?.issue ?? null;
+}
 
 const EVERYONE: Copies = { ada: copy(), bix: copy(), cal: copy() };
 const revoke: Action = { op: "revoke", space: "red", device: "bix" };
@@ -225,7 +240,7 @@ describe("a forgotten memory that is live again", () => {
 	it("breaks forgotten-stays-forgotten on a device whose copy was inactive", () => {
 		const ledger = after(write, settle, forget);
 		const inactive = copy({ live: false });
-		noteDeletions(ledger, seen(ledger, { ada: inactive, bix: inactive, cal: copy() }));
+		noteSeen(ledger, seen(ledger, { ada: inactive, bix: inactive, cal: copy() }));
 		const returned = seen(ledger, { ada: inactive, bix: copy(), cal: copy() });
 		expect(violations(ledger, returned)["forgotten-stays-forgotten"]).toEqual([
 			"memory 1 returned on bix",
@@ -237,7 +252,7 @@ describe("a forgotten memory that is live again", () => {
 		const inactive = copy({ live: false });
 		const before = seen(ledger, { ada: inactive });
 		before.devices.bix?.deletions.push(inactive.key);
-		noteDeletions(ledger, before);
+		noteSeen(ledger, before);
 		const returned = seen(ledger, { ada: inactive, bix: copy() });
 		expect(violations(ledger, returned)["forgotten-stays-forgotten"]).toEqual([
 			"memory 1 returned on bix",
@@ -248,14 +263,6 @@ describe("a forgotten memory that is live again", () => {
 describe("codemem-6tyd2, a memory left in a Space its author left", () => {
 	const move: Action = { op: "record", project: "alpha", space: "blue" };
 	const leave: Action = { op: "revoke", space: "red", device: "ada" };
-	const NAME = "members-hold-the-same-version";
-
-	/** The filed bug that a run may end in, from what the devices hold. */
-	function bug(ledger: ReturnType<typeof newLedger>, copies: Copies, issues = ["codemem-6tyd2"]) {
-		const observation = seen(ledger, copies);
-		const found = violations(ledger, observation)[NAME] ?? [];
-		return knownBugFor(issues, { ledger, seen: observation, found })?.issue ?? null;
-	}
 
 	it("explains a member that lacks the memory", () => {
 		const ledger = after(write, move, leave, settle);
@@ -288,5 +295,92 @@ describe("codemem-6tyd2, a memory left in a Space its author left", () => {
 	it("doesn't explain a memory in Local only", () => {
 		const ledger = after(write, move, leave, settle);
 		expect(bug(ledger, { ada: copy({ space: "local-default" }) })).toBeNull();
+	});
+});
+
+describe("a memory that a device stores twice", () => {
+	const second = { device: "bix", title: TITLE, space: "green" };
+	const plant: Action = { op: "duplicate", ...second };
+	const removeSecond: Action = { op: "removeDuplicate", ...second };
+	const edit: Action = { op: "edit", device: "ada", title: TITLE, text: "version 2" };
+	const forget: Action = { op: "forget", device: "ada", title: TITLE };
+	const edited = copy({ text: "version 2" });
+	const twice = [copy(), copy({ space: "green" })];
+
+	/** A ledger that saw bix hold both copies, and then these actions. */
+	function planted(...actions: Action[]) {
+		const ledger = after(write, settle, plant);
+		noteSeen(ledger, seen(ledger, { ...EVERYONE, bix: twice }));
+		for (const action of actions) record(ledger, action);
+		return ledger;
+	}
+
+	it("breaks stored-once when the test didn't plant the second copy", () => {
+		const ledger = after(write, settle);
+		expect(broken(ledger, seen(ledger, { ...EVERYONE, bix: twice }))).toEqual(["stored-once"]);
+		const withInactive = [copy(), copy({ live: false, space: "green" })];
+		expect(broken(ledger, seen(ledger, { ...EVERYONE, bix: withInactive }))).toEqual([]);
+	});
+
+	it("may keep both copies as they were while the author's version changes", () => {
+		const ledger = planted(edit, settle);
+		const observation = seen(ledger, { ada: edited, bix: twice, cal: edited });
+		expect(broken(ledger, observation)).toEqual([]);
+	});
+
+	it.each<{ change: string; copies: StoredCopy[] }>([
+		{ change: "the first copy changes", copies: [edited, copy({ space: "green" })] },
+		{ change: "the second copy changes", copies: [copy(), { ...edited, space: "green" }] },
+		{ change: "a copy is gone", copies: [copy()] },
+	])("breaks unclear-change-alters-no-copy when $change", ({ copies }) => {
+		const ledger = planted(edit, settle);
+		const observation = seen(ledger, { ada: edited, bix: copies, cal: edited });
+		expect(broken(ledger, observation)).toEqual(["unclear-change-alters-no-copy"]);
+	});
+
+	it.each<{ change: string; actions: Action[]; current?: StoredCopy }>([
+		{ change: "an edit", actions: [edit], current: edited },
+		{ change: "a deletion", actions: [forget] },
+	])(
+		"ends in codemem-b0snw.77 when $change doesn't arrive once one copy is left",
+		({ actions, current }) => {
+			const ledger = planted(...actions, settle, removeSecond, settle);
+			const others = current ? { ada: current, cal: current } : {};
+			const behind = { ...others, bix: copy() };
+			expect(broken(ledger, seen(ledger, behind))).toEqual(["members-hold-the-same-version"]);
+			expect(bug(ledger, behind)).toBe("codemem-b0snw.77");
+			const caughtUp = seen(ledger, current ? { ...others, bix: current } : {});
+			expect(broken(ledger, caughtUp)).toEqual([]);
+		},
+	);
+
+	it("must receive an edit made after the second copy is gone", () => {
+		const ledger = planted(removeSecond, edit, settle);
+		const behind = { ada: edited, bix: copy(), cal: edited };
+		expect(broken(ledger, seen(ledger, behind))).toEqual(["members-hold-the-same-version"]);
+		expect(bug(ledger, behind)).toBeNull();
+	});
+
+	it("doesn't explain another device that lacks the edit", () => {
+		const ledger = planted(edit, settle, removeSecond, settle);
+		expect(bug(ledger, { ada: edited, bix: copy(), cal: copy() })).toBeNull();
+	});
+
+	it.each<{ breaks: string; actions: Action[]; held: StoredCopy[] }>([
+		{
+			breaks: "withheld-after-revocation",
+			actions: [write, settle, plant, revoke, settle, edit],
+			held: [copy(), { ...edited, space: "green" }],
+		},
+		{
+			breaks: "only-members-read",
+			actions: [write, settle, plant, revoke, settle],
+			held: [copy({ readable: false }), copy({ space: "green" })],
+		},
+	])("breaks $breaks through its second copy", ({ breaks, actions, held }) => {
+		const ledger = after(...actions);
+		const current = actions.includes(edit) ? edited : copy();
+		const observation = seen(ledger, { ada: current, bix: held, cal: current });
+		expect(violations(ledger, observation)[breaks]).toHaveLength(1);
 	});
 });
