@@ -162,6 +162,9 @@ jobs:
         env:
           CI_TEST_BASE: ${{ !contains(github.event.pull_request.labels.*.name, 'ci:full') && github.event.pull_request.base.sha || '' }}
           CI_TEST_SHARD: ${{ matrix.shard }}/3
+          # Many tests commit to SQLite files under the temporary directory. In memory, a commit
+          # does not wait for the runner's disk.
+          TMPDIR: /dev/shm
         run: node scripts/ci-changed-tests.mjs test:ci:parallel
 
   ts-test:
