@@ -11,13 +11,17 @@ import {
 } from "./coordinator-audience-derivation-test-harness.js";
 import { commitSpaceAudience } from "./coordinator-space-audience-commit.js";
 import { reviewed } from "./coordinator-space-audience-commit-test-harness.js";
-import { denySpace } from "./coordinator-space-audience-plan-test-harness.js";
-import { withAudienceDatabase } from "./coordinator-space-audience-sqlite-test-fixture.js";
+import { audienceBackend, denySpace } from "./coordinator-space-audience-plan-test-harness.js";
+import {
+	EVIDENCE_TABLES,
+	withAudienceDatabase,
+} from "./coordinator-space-audience-sqlite-test-fixture.js";
 import {
 	type RosterEditor,
 	registerTeamRosterCommitTests,
 	rosterEditorRun,
 } from "./coordinator-team-roster-commit-test-harness.js";
+import { readTeamRoster } from "./coordinator-team-roster-plan.js";
 import { choice, managedSpace, roster } from "./coordinator-team-roster-plan-test-harness.js";
 
 const run = rosterEditorRun((use) => withAudienceDatabase((fixture) => use(fixture)), 130_000);
@@ -70,6 +74,31 @@ it.each(["device_mode = 'reviewed_allowlist'", "revision = 9"])(
 			expect(await snapshot(db)).toEqual(before);
 		}),
 );
+
+it("writes the stored tables when temporary ones have the same names", () =>
+	withAudienceDatabase((fixture, sqlite) =>
+		rosterEditorRun(
+			(use) => use(fixture),
+			140_000,
+		)(async ({ db, scope, a, b, teamId, edit }) => {
+			for (const table of EVIDENCE_TABLES)
+				sqlite.exec(`CREATE TEMP TABLE ${table} AS SELECT * FROM main.${table} WHERE 0`);
+			const contents = roster([b], { deviceChoices: [choice(b)] });
+			expect(await edit(contents)).toMatchObject({ kind: "committed" });
+			const read = await readTeamRoster(audienceBackend(db), { ...scope, teamId });
+			expect(read).toMatchObject({ revision: 2, contents });
+			expect(
+				await db.query(
+					`SELECT device_id AS id, status FROM main.coordinator_scope_memberships
+					 WHERE scope_id = ? ORDER BY id`,
+					scope.scopeId,
+				),
+			).toEqual([
+				{ id: a.deviceId, status: "revoked" },
+				{ id: b.deviceId, status: "active" },
+			]);
+		}),
+	));
 
 const DEVICES = 5;
 const PEOPLE = ["p0", "p1", "p2"];

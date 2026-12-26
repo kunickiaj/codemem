@@ -20,7 +20,12 @@ import {
 	reviewed,
 	SIGNERS,
 } from "./coordinator-space-audience-commit-test-harness.js";
-import { audienceBackend, storeEntry } from "./coordinator-space-audience-plan-test-harness.js";
+import {
+	audienceBackend,
+	manyRows,
+	storeEntry,
+} from "./coordinator-space-audience-plan-test-harness.js";
+import { AUDIENCE_LIMITS } from "./coordinator-space-audience-read.js";
 import type { TeamRosterContents } from "./coordinator-team-roster.js";
 import { commitTeamRoster, type TeamRosterCommit } from "./coordinator-team-roster-commit.js";
 import { planTeamRoster, readTeamRoster } from "./coordinator-team-roster-plan.js";
@@ -117,6 +122,33 @@ function registerWrites(run: Run) {
 					created_at: expect.any(String),
 				},
 			]);
+		}));
+}
+
+function registerFullRoster(run: Run) {
+	it("writes the largest roster with the longest IDs", () =>
+		run(async (editor) => {
+			const { db, teamId, edit } = editor;
+			// Each of these characters takes 3 bytes.
+			const id = `'${"長".repeat(250)}' || i`;
+			await db.query("DELETE FROM coordinator_team_members WHERE team_id = ?", teamId);
+			await db.query(
+				`INSERT INTO coordinator_team_members ${manyRows(AUDIENCE_LIMITS.people)}
+				 SELECT ?, ${id} FROM n`,
+				teamId,
+			);
+			await db.query(
+				`INSERT INTO coordinator_team_device_choices ${manyRows(AUDIENCE_LIMITS.choices)}
+				 SELECT ?, ${id}, ${id}, ?, 'excluded' FROM n`,
+				teamId,
+				"a".repeat(64),
+			);
+			const read = () => readTeamRoster(audienceBackend(db), { ...editor.scope, teamId });
+			const before = await read();
+			if (before.kind !== "roster" || !before.contents) throw new Error("no roster");
+			const contents = { ...before.contents, deviceMode: "reviewed_allowlist" as const };
+			expect(await edit(contents)).toMatchObject({ kind: "committed", revision: 2 });
+			expect(await read()).toMatchObject({ revision: 2, contents });
 		}));
 }
 
@@ -336,6 +368,7 @@ export function registerTeamRosterCommitTests(
 	const run = rosterEditorRun(withFixture, 120_000);
 	describe("write", () => {
 		registerWrites(run);
+		registerFullRoster(run);
 		registerRecords(run);
 	});
 	describe("races", () => {

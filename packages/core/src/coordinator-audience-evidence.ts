@@ -17,7 +17,7 @@ import {
 import type { CoordinatorScope } from "./coordinator-store-contract.js";
 import { TEAM_GROUP_BINDING_STORAGE_PRESENT_SQL } from "./coordinator-team-group-bindings.js";
 import { TEAM_MEMBER_REMOVAL_STORAGE_PRESENT_SQL } from "./coordinator-team-member-removals.js";
-import type { TeamRoster } from "./coordinator-team-roster.js";
+import type { TeamRosterHeader } from "./coordinator-team-roster.js";
 import { TEAM_ROSTER_STORAGE_PRESENT_SQL } from "./coordinator-team-roster-schema.js";
 
 /** A SELECT that returns one column of IDs. */
@@ -215,10 +215,9 @@ function ids<Column extends string>(list: readonly Record<Column, string>[], col
 	return found;
 }
 
-type RosterHeader = Omit<TeamRoster, "groupId" | "memberIdentityIds" | "deviceChoices">;
 type ChoiceRow = AudienceTeam["deviceChoices"][number] & { readonly teamId: string };
 
-const validHeader = (header: RosterHeader) =>
+const validHeader = (header: TeamRosterHeader) =>
 	isAudienceId(header.adoptedByDeviceId) && Number.isFinite(Date.parse(header.adoptedAt));
 
 function decodeTeams(
@@ -249,7 +248,7 @@ function decodeTeams(
 			return null;
 		}
 	};
-	const teams = rows<RosterHeader>(headers).flatMap((header): AudienceTeam[] => {
+	const teams = rows<TeamRosterHeader>(headers).flatMap((header): AudienceTeam[] => {
 		const refusals = refusalsOf(header.teamId);
 		if (!refusals || !validHeader(header)) return [];
 		return [

@@ -35,6 +35,9 @@ export const AUDIENCE_LIMITS = {
 	changes: 2_000,
 	/** How many Spaces one Team edit may change. */
 	spaces: 500,
+	/** What one Team roster may hold. */
+	people: 500,
+	choices: 500,
 	/** D1 refuses a bound value over 2 MB. Local D1 doesn't, so tests can't show it. */
 	valueBytes: 1_500_000,
 } as const;
