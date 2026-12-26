@@ -106,6 +106,59 @@ A preview and a commit return these lists of device IDs:
 `coordinator-space-audience-plan.ts` works out an edit, `coordinator-space-audience-commit.ts`
 writes it, and `coordinator-space-audience-route.ts` serves both.
 
+## Edit a Team's roster
+
+A Team's roster says which people belong to it, and which of their devices count. Editing the
+roster changes the memberships of every Space whose audience names the Team, in the same
+transaction or D1 batch. These routes also answer `409 group_not_adopted` for every group today.
+
+| Request | Does |
+|---|---|
+| `GET /v1/admin/groups/:group_id/teams/:team_id/roster` | Returns the roster, its revision, the Spaces that name the Team, the people removed from it, and the group's devices |
+| `POST …/roster/preview` with the whole new roster and its `revision` | Returns what the edit would change in each Space, and a `digest`. Changes nothing but the record of used nonces |
+| `POST …/roster` with the same fields, `digest` and `admin_devices_upgraded` | Writes the edit |
+
+The routes need the same admin secret and signature as an audience edit. The Team must be bound
+to the group, or they answer `404 team_not_found`. A Team without a roster reads as revision 0,
+and an edit of revision 0 gives it one. The roster has three fields:
+
+- `device_mode`: with `person_all_devices`, all of a member's devices count unless a choice
+  excludes one. With `reviewed_allowlist`, only the devices that a choice includes count.
+- `member_identity_ids`: the people.
+- `device_choices`: `{"device_id", "ownership_binding_id", "key_fingerprint", "decision"}`, with
+  the decision `included` or `excluded`. A new or changed choice names the device's current key
+  and ownership record. A stored choice can be sent again as it is.
+
+A preview and a commit return `scopes`, with `scope_id`, `gains`, `loses`, `unchanged` and
+`stays_removed` for each Space that names the Team.
+
+- A device that another entry of the audience still admits keeps its membership.
+- One Space with missing or contradictory evidence stops the whole edit. The answer is
+  `409 audience_evidence_incomplete` with the `scope_id`, the `problem` and the `subject_id`.
+  When a Space can't be read at all, it is `503 audience_unavailable` with the `scope_id`.
+- The edit leaves the memberships of a Space that isn't active alone, and lists the Space in
+  `archived_scope_ids`. They give no access, and the Space can't become active while one of them
+  is still active.
+- An edit can't add a person whose removal from the Team is on record. It answers
+  `409 member_removed`. Taking a person off the roster ends what the Team gave them and records
+  no removal.
+- The commit works the plan out again and writes only what the admin reviewed, as an audience
+  edit does. After another edit of the same Space, it is refused unless it would still change
+  exactly what the preview said. A Team edit doesn't change an audience's revision.
+- `admin_devices_upgraded` applies to the group's first added device, whichever kind of edit
+  adds it.
+- A roster can hold 500 people and 500 device choices. One edit can change 500 Spaces, which can
+  name 50 Teams between them, and 2,000 memberships. The group can have 500 enrolled devices. A
+  larger edit answers `413 audience_too_large`, with the number of `spaces` and `changes` when
+  they are known.
+- D1 can't return a value over 2 MB, so each list the coordinator reads can be 1.5 MB. The first
+  list to reach that is usually the stored memberships of the affected Spaces, at about 5,000 with
+  36-character IDs. Revoked memberships count too.
+
+`coordinator-team-roster-plan.ts` works out an edit, `coordinator-team-roster-commit.ts` writes
+it, and `coordinator-team-roster-route.ts` serves both. `coordinator-access-edit-route.ts` holds
+the checks that both kinds of route share.
+
 ## Source
 
 `coordinator-group-access-gate.ts` holds the check, and `coordinator-restored-access.ts`

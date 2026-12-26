@@ -54,6 +54,10 @@ import {
 	type SpaceAudienceOperations,
 	spaceAudienceOperations,
 } from "./coordinator-space-audience-commit.js";
+import {
+	type TeamRosterEditOperations,
+	teamRosterEditOperations,
+} from "./coordinator-team-roster-commit.js";
 /**
  * BetterSqliteCoordinatorStore — SQLite-backed state for the coordinator relay server.
  *
@@ -1528,6 +1532,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	/** The raw backend, without the auth schema wrapper. */
 	private readonly schemaBackend: AuthLinkBackend;
 	readonly spaceAudiences: SpaceAudienceOperations;
+	readonly teamRosters: TeamRosterEditOperations;
 	private readonly accountChangeBackend: AuthLinkBackend;
 	private readonly accountChangesCapability: AccountChangeOperations;
 	readonly path: string;
@@ -1577,6 +1582,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		this.assertAuthSchemaReady = () => assertCoordinatorAuthSchema(rawAuthBackend);
 		this.schemaBackend = rawAuthBackend;
 		this.spaceAudiences = spaceAudienceOperations(rawAuthBackend, { checkTemp: true });
+		this.teamRosters = teamRosterEditOperations(rawAuthBackend, { checkTemp: true });
 		const inviteTokenKeys = options.inviteTokenKeys;
 		this.inviteTokens = new InviteTokenStorage(
 			rawAuthBackend,

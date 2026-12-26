@@ -379,6 +379,10 @@ import {
 	type CoordinatorRecordTeamMemberRemovalInput,
 	TeamMemberRemovalOperations,
 } from "./coordinator-team-member-removals.js";
+import {
+	type TeamRosterEditOperations,
+	teamRosterEditOperations,
+} from "./coordinator-team-roster-commit.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
 interface D1RunResultLike {
@@ -2095,6 +2099,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 	private readonly accountChangeBackend: AuthLinkBackend;
 	private readonly controllerBackend: AuthLinkBackend;
 	readonly spaceAudiences: SpaceAudienceOperations;
+	readonly teamRosters: TeamRosterEditOperations;
 	private readonly accountChangesCapability: AccountChangeOperations;
 	readonly db: D1DatabaseLike;
 	private readonly authLinks: AuthLinkOperations;
@@ -2132,6 +2137,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 	) {
 		this.db = db;
 		this.spaceAudiences = spaceAudienceOperations(createRawD1AuthLinkBackend(db));
+		this.teamRosters = teamRosterEditOperations(createRawD1AuthLinkBackend(db));
 		const inviteTokenKeys = options.inviteTokenKeys;
 		this.inviteTokens = new InviteTokenStorage(
 			createRawD1AuthLinkBackend(db),
