@@ -235,9 +235,13 @@ jobs:
           CODEMEM_WORKER_D1_PROFILE: '1'
         run: node ../../scripts/ci-changed-tests.mjs test:worker
 
-  d1-statement-check:
-    name: D1 Statement Check
+  # Coordinator SQL lives in core and the Worker package. Pull requests that change neither
+  # skip the D1 statement check; main and ci:full always run it.
+  d1-scope:
+    name: D1 Statement Scope
     runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
 
     steps:
       - uses: actions/checkout@v6
@@ -245,8 +249,6 @@ jobs:
           # PR scoping diffs against the base commit.
           fetch-depth: 0
 
-      # Coordinator SQL lives in core and the Worker package. Pull requests that change neither
-      # skip the check; main and ci:full always run it.
       - name: Check whether coordinator SQL can have changed
         id: scope
         env:
@@ -258,25 +260,76 @@ jobs:
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
 
+  # Capturing statements reruns the core coordinator tests, about ten minutes on one runner,
+  # so three runners each capture a third. The check below compiles all three together.
+  d1-statement-capture:
+    name: D1 Statement Capture ${{ matrix.part }}/3
+    needs: d1-scope
+    if: needs.d1-scope.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+
+    steps:
+      - uses: actions/checkout@v6
+
       - name: Install pnpm
-        if: steps.scope.outputs.run == 'true'
         uses: pnpm/action-setup@v5
 
       - name: Set up Node
-        if: steps.scope.outputs.run == 'true'
         uses: actions/setup-node@v6
         with:
           node-version: 24
           cache: pnpm
 
       - name: Install dependencies
-        if: steps.scope.outputs.run == 'true'
         run: pnpm install --frozen-lockfile
 
-      # Runs beside the Worker job, because capturing statements reruns the core coordinator tests.
+      - name: Capture the statements the core coordinator tests prepare
+        env:
+          D1_CAPTURE_SHARD: ${{ matrix.part }}/3
+        run: pnpm --filter @codemem/cloudflare-coordinator-worker check:d1-statements:capture "$RUNNER_TEMP/d1-statements"
+
+      - name: Upload the captured statements
+        uses: actions/upload-artifact@v6
+        with:
+          name: d1-statements-${{ matrix.part }}
+          path: ${{ runner.temp }}/d1-statements
+          if-no-files-found: error
+          retention-days: 1
+
+  d1-statement-check:
+    name: D1 Statement Check
+    needs: [d1-scope, d1-statement-capture]
+    if: needs.d1-scope.outputs.run == 'true'
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v5
+
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # One directory per capture job, so files named after a process id cannot collide.
+      - name: Download the captured statements
+        uses: actions/download-artifact@v6
+        with:
+          pattern: d1-statements-*
+          path: ${{ runner.temp }}/d1-statements
+
       - name: Compile coordinator statements on production D1's SQLite
-        if: steps.scope.outputs.run == 'true'
-        run: pnpm --filter @codemem/cloudflare-coordinator-worker check:d1-statements
+        run: pnpm --filter @codemem/cloudflare-coordinator-worker check:d1-statements:compile "$RUNNER_TEMP/d1-statements"
 
   ts-lint:
     name: TypeScript Lint

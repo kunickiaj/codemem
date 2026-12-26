@@ -1383,6 +1383,11 @@ every excused statement, and it fails when an excuse matches nothing. Statements
 captured test prepares are not checked. Its report gives the seconds spent capturing and
 compiling separately.
 
+CI runs the capture on three runners, each taking a third of the tests
+(`check:d1-statements:capture <directory>` with `D1_CAPTURE_SHARD=2/3`, for example), and
+then compiles all three parts in one job (`check:d1-statements:compile <directory>`). The
+result is the same as the single command; each capture job reports its own seconds.
+
 CI runs this check as its own job alongside the Worker tests. Pull requests that change
 neither `packages/core` nor the Worker package nor the lockfile skip it. Set
 `CODEMEM_D1_STATEMENT_CHECK_VERBOSE=1` to list the checked statements.

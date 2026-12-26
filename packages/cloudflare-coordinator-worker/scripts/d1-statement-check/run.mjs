@@ -9,11 +9,17 @@
  * statement there. The check fails when a statement exceeds a D1 limit on any schema,
  * compiles on none of them, or a schema object cannot be created. Only test oracles
  * listed in classify.mjs are excluded, and they are reported.
+ *
+ * With no argument it does both steps. CI splits them, because the capture reruns about
+ * ten minutes of tests: `capture <directory>` runs the tests, or the D1_CAPTURE_SHARD
+ * part of them (for example `2/3`), and `compile <directory>` checks every capture file
+ * under a directory, so the parts run on separate runners and are checked together.
  */
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 // An alias pinned to the Wrangler whose local D1 matches production. The package's own
 // wrangler stays on the version the native Vitest pool supports.
 import { getPlatformProxy } from "wrangler-d1-parity";
@@ -46,17 +52,35 @@ function runCapture(directory, selection) {
 	if (result.status !== 0) throw new Error("The core coordinator tests failed during capture.");
 }
 
-/** The captured statements and schemas, and how long each capture run took. */
-function captureStatements(directory) {
-	const runs = CAPTURE_RUNS.map(({ name, selection }) => {
+/**
+ * The capture runs for one part, `index/count`, or all of them for an empty part. The core
+ * coordinator tests are split with Vitest's own shards. The owner-proof suite is one file,
+ * so it goes to the first part whole.
+ */
+export function captureRuns(part) {
+	if (!part) return CAPTURE_RUNS;
+	if (!/^[1-9]\d*\/[1-9]\d*$/.test(part)) throw new Error(`Invalid D1_CAPTURE_SHARD: ${part}`);
+	const [core, isolated] = CAPTURE_RUNS;
+	const shard = { ...core, selection: [...core.selection, `--shard=${part}`] };
+	return part.startsWith("1/") ? [shard, isolated] : [shard];
+}
+
+/** Runs the capture into a directory and returns how long each run took. */
+function capture(directory, part) {
+	return captureRuns(part).map(({ name, selection }) => {
 		const started = performance.now();
 		runCapture(directory, selection);
 		return { name, seconds: secondsSince(started) };
 	});
-	const lines = readdirSync(directory).flatMap((file) =>
-		readFileSync(join(directory, file), "utf8").split("\n"),
-	);
-	return { capture: readCapture(lines), runs };
+}
+
+/** Every statement and schema in the capture files under a directory, at any depth. */
+function readCaptures(directory) {
+	const files = readdirSync(directory, { recursive: true, withFileTypes: true })
+		.filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
+		.map((entry) => join(entry.parentPath, entry.name));
+	if (files.length === 0) throw new Error(`No capture files under ${directory}.`);
+	return readCapture(files.flatMap((file) => readFileSync(file, "utf8").split("\n")));
 }
 
 const brief = (sql) => sql.replace(/\s+/g, " ").slice(0, 140);
@@ -64,8 +88,10 @@ const brief = (sql) => sql.replace(/\s+/g, " ").slice(0, 140);
 function reportCapture({ capture, runs }) {
 	const seconds = runs.reduce((total, run) => total + run.seconds, 0);
 	const each = runs.map((run) => `${run.name} ${run.seconds}s`).join(", ");
+	// Capture files made by an earlier `capture` step carry no timings.
+	const took = runs.length ? ` in ${seconds}s (${each})` : "";
 	console.log(
-		`Captured ${capture.statements.length} statement and schema pairs and ${capture.schemas.size} schemas in ${seconds}s (${each}).`,
+		`Captured ${capture.statements.length} statement and schema pairs and ${capture.schemas.size} schemas${took}.`,
 	);
 }
 
@@ -88,15 +114,15 @@ function report(result, seconds) {
 	for (const reason of result.unusedExclusions) console.log(`stale exclusion: ${reason}`);
 }
 
-async function main() {
-	const directory = mkdtempSync(join(tmpdir(), "codemem-d1-statements-"));
+/** Compiles every captured statement under a directory in a local D1. */
+async function compile(directory, runs) {
 	const proxy = await getPlatformProxy({
 		configPath: join(here, "wrangler.jsonc"),
 		persist: false,
 		remoteBindings: false,
 	});
 	try {
-		const captured = captureStatements(directory);
+		const captured = { capture: readCaptures(directory), runs };
 		reportCapture(captured);
 		const started = performance.now();
 		const result = await checkStatements(proxy.env.COORDINATOR_DB, captured.capture);
@@ -106,8 +132,29 @@ async function main() {
 		return outcome.ok ? 0 : 1;
 	} finally {
 		await proxy.dispose();
+	}
+}
+
+async function main([mode, target]) {
+	if (mode === "capture" || mode === "compile") {
+		if (!target) throw new Error(`Usage: run.mjs ${mode} <directory>`);
+		const directory = resolve(target);
+		if (mode === "compile") return compile(directory, []);
+		mkdirSync(directory, { recursive: true });
+		const part = process.env.D1_CAPTURE_SHARD ?? "";
+		const each = capture(directory, part).map((run) => `${run.name} ${run.seconds}s`);
+		console.log(`Captured${part ? ` part ${part}` : ""}: ${each.join(", ")}.`);
+		return 0;
+	}
+	if (mode) throw new Error(`Unknown mode: ${mode}`);
+	const directory = mkdtempSync(join(tmpdir(), "codemem-d1-statements-"));
+	try {
+		return await compile(directory, capture(directory, ""));
+	} finally {
 		rmSync(directory, { recursive: true, force: true });
 	}
 }
 
-process.exitCode = await main();
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+	process.exitCode = await main(process.argv.slice(2));
+}
