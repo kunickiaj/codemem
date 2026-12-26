@@ -162,6 +162,9 @@ jobs:
         env:
           CI_TEST_BASE: ${{ !contains(github.event.pull_request.labels.*.name, 'ci:full') && github.event.pull_request.base.sha || '' }}
           CI_TEST_SHARD: ${{ matrix.shard }}/3
+          # Temporary folders in memory. Test databases are thrown away, and on the runner's
+          # disk SQLite's syncs took most of some files' time and timed tests out.
+          TMPDIR: /dev/shm
         run: node scripts/ci-changed-tests.mjs test:ci:parallel
 
   ts-test:
