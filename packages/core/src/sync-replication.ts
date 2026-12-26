@@ -36,6 +36,13 @@ import {
 	resolveOutboundLegacySourceReceipt,
 } from "./legacy-source-receipt.js";
 import { claimLocalOrigin, keepImportMarker } from "./local-origin-claim.js";
+import {
+	type ArrivingEffect,
+	type CheckedBatch,
+	checkArrivingChanges,
+	type SyncRules,
+} from "./memory-author-check.js";
+import { MEMORY_AUTHOR_CHECK_ENABLED } from "./memory-author-switch.js";
 import { clockDeviceIdFromMetadataJson } from "./memory-clock.js";
 import { chunkCopyLookups, copyScopeKey, duplicatedCopyKeys } from "./memory-copy-lookups.js";
 import {
@@ -85,6 +92,7 @@ import {
 	decideProjectMoveDelete,
 	deleteMoveCopy,
 	keepMoveCopy,
+	type MoveArrival,
 	type MoveArrivalPlan,
 	markProjectMoveDeletion,
 	stampMoveMetadata,
@@ -108,6 +116,7 @@ import {
 	settleArrivalRefusal,
 } from "./project-space-send.js";
 import { clearMemoryRefs, populateMemoryRefs } from "./ref-populate.js";
+import { knownSpace } from "./refused-memory-text.js";
 import { requestReplicationBackfillRecheck } from "./replication-backfill-state.js";
 import { nextOwnOpStamp, withOwnOpWriteLock } from "./replication-op-stamp.js";
 import { isReservedSpaceId, LEGACY_SHARED_REVIEW_SCOPE_ID } from "./reserved-space-ids.js";
@@ -492,7 +501,10 @@ function asStringArrayOrNull(value: unknown): string[] | null {
 	return strings.length > 0 ? strings : null;
 }
 
-function parseMemoryPayload(op: ReplicationOp, errors: string[]): MemoryPayload | null {
+function parseMemoryPayload(
+	op: Pick<ReplicationOp, "op_id" | "payload_json">,
+	errors: string[],
+): MemoryPayload | null {
 	if (!op.payload_json) return null;
 	let raw: Record<string, unknown>;
 	try {
@@ -4204,6 +4216,8 @@ export interface ApplyResult {
 	errors: string[];
 	rejections: InboundScopeRejection[];
 	vectorWork: ReplicationVectorWork;
+	/** Changes refused because nothing shows that their author sent them. Left out when none was. */
+	refused?: number;
 }
 
 export interface ReplicationVectorWork {
@@ -4738,8 +4752,8 @@ export interface ApplyReplicationOpsOptions extends LocalCreationContext {
 	inboundScopeValidation?: InboundScopeValidationOptions | null;
 	/** The Space the request was for, kept with a change that could not be applied. */
 	unappliedStream?: string | null;
-	/** The pairing the pull started under, kept with such a change. */
-	unappliedPairing?: string | null;
+	/** The pairing the exchange started under. It's kept with such a change. */
+	admittedPairing?: string | null;
 	/** A permitted snapshot must refuse a locally routed move before recording the op. */
 	requiredInboundWriteScope?: string;
 	keysDir?: string;
@@ -6227,9 +6241,11 @@ function inboundSender(options: ApplyReplicationOpsOptions): string | null {
 	return cleanText(options.inboundScopeValidation?.peerDeviceId ?? options.activityPeerDeviceId);
 }
 
+const opWasRecorded = (db: Database, op: ReplicationOp): boolean =>
+	db.prepare("SELECT 1 FROM replication_ops WHERE op_id = ?").get(op.op_id) !== undefined;
+
 function skipOwnRetiredOrAppliedOp(
 	db: Database,
-	d: ReturnType<typeof drizzle>,
 	op: ReplicationOp,
 	localDeviceId: string,
 	options: ApplyReplicationOpsOptions,
@@ -6250,12 +6266,7 @@ function skipOwnRetiredOrAppliedOp(
 	// The move planner already compared author evidence across the authorized
 	// pair. The ordinary single-scope check is keyed to the op's writer.
 	if (!move && opCreatesContent(op) && newerTombstoneSuppresses(db, op)) return true;
-	const applied =
-		d
-			.select({ one: sql<number>`1` })
-			.from(schema.replicationOps)
-			.where(eq(schema.replicationOps.op_id, op.op_id))
-			.get() !== undefined;
+	const applied = opWasRecorded(db, op);
 	// Inside the op's savepoint, so a delete that then fails to apply records nothing.
 	if (!applied && op.op_type === "delete")
 		recordAuthorizedTombstone(db, op, { options, move, editedCopyId, localDeviceId });
@@ -6267,11 +6278,12 @@ function noteUnapplied(
 	op: ReplicationOp,
 	options: ApplyReplicationOpsOptions,
 	reason: UnappliedReason,
+	unnamedStream = "",
 ): void {
 	const source = {
 		peerDeviceId: inboundSender(options),
-		admittedPairing: options.unappliedPairing,
-		stream: options.unappliedStream ?? options.legacySourceInbound?.scopeId ?? "",
+		admittedPairing: options.admittedPairing,
+		stream: options.unappliedStream ?? options.legacySourceInbound?.scopeId ?? unnamedStream,
 		path: options.activitySource === "inbound" ? ("push" as const) : ("pull" as const),
 	};
 	noteUnappliedOp(db, source, op, reason);
@@ -6310,27 +6322,39 @@ function planProjectContentOp(
 	scopeId: string,
 	receipt?: LegacySourceReceiptPair,
 ): MoveArrivalPlan | null {
-	const payload = parsePayload(op.payload_json);
 	const reassignment = projectReassignment(op);
 	if (op.op_type === REASSIGN_SCOPE_OP_TYPE && !reassignment) return null;
-	const retracts = reassignment?.side === "old";
-	const origin = typeof payload?.origin_device_id === "string" ? payload.origin_device_id : null;
-	return decideProjectMoveArrival(
-		db,
-		{
-			key: op.entity_id,
-			scopeId,
-			origin: retracts ? cleanText(op.device_id) : origin,
-			shared: syncVisibilityAllowed(payload),
-			clock: [op.clock_rev, op.clock_updated_at, op.clock_device_id],
-			state: retracts ? "retracted" : opPayloadState(payload),
-			kind: reassignment ? "reassignment" : "upsert",
-			reassignmentSource: reassignment?.old_scope_id,
-			reassignmentBoundary: reassignment?.new_scope_id,
-		},
-		receipt ? [receipt] : undefined,
-	);
+	const arrival = contentMoveArrival(op, scopeId, reassignment);
+	return decideProjectMoveArrival(db, arrival, receipt ? [receipt] : undefined);
 }
+
+/** What the move planner reads from the op itself. It throws when a field can't be read. */
+function contentMoveArrival(
+	op: ReplicationOp,
+	scopeId: string,
+	reassignment: ReassignScopePayload | null,
+): MoveArrival {
+	const payload = parsePayload(op.payload_json);
+	const retracts = reassignment?.side === "old";
+	return {
+		key: op.entity_id,
+		scopeId,
+		origin: retracts ? cleanText(op.device_id) : claimedOrigin(payload),
+		shared: syncVisibilityAllowed(payload),
+		clock: [op.clock_rev, op.clock_updated_at, op.clock_device_id],
+		state: retracts ? "retracted" : opPayloadState(payload),
+		kind: reassignment ? "reassignment" : "upsert",
+		reassignmentSource: reassignment?.old_scope_id,
+		reassignmentBoundary: reassignment?.new_scope_id,
+	};
+}
+
+/** The origin that an arriving memory's payload names, or null. */
+export const claimedMemoryOrigin = (payloadJson: unknown): string | null =>
+	typeof payloadJson === "string" ? claimedOrigin(parsePayload(payloadJson)) : null;
+
+const claimedOrigin = (payload: Record<string, unknown> | null): string | null =>
+	typeof payload?.origin_device_id === "string" ? payload.origin_device_id : null;
 
 function projectReassignment(op: ReplicationOp): ReassignScopePayload | null {
 	if (op.op_type !== REASSIGN_SCOPE_OP_TYPE) return null;
@@ -7000,7 +7024,10 @@ function applyReplicationOpsOnce(
 	return db
 		.transaction(() => {
 			const window = { ...options.legacySourceInbound, scopeIds };
-			options = { ...options, legacySourceInbound: window };
+			({ ops, options } = withAuthorCheck(db, ops, localDeviceId, {
+				...options,
+				legacySourceInbound: window,
+			}));
 			requireLegacyInboundWindow(db, ops, options);
 			const result = applyReplicationOpsWithActivity(db, ops, localDeviceId, scanner, options);
 			// No op applied in a rejected batch. Preserve cutoff refusals against the unchanged rows.
@@ -7017,17 +7044,24 @@ function applyReplicationOpsWithActivity(
 	ops: ReplicationOp[],
 	localDeviceId: string,
 	scanner: SecretScanner | undefined,
-	options: ApplyReplicationOpsOptions,
+	options: CheckedApplyOptions,
 ): ApplyResult {
 	const peer = options.activityPeerDeviceId;
-	if (!peer) return applyReplicationOpsInternal(db, ops, localDeviceId, scanner, options);
+	if (!peer) {
+		// No transaction is open here, so nothing could be decided about the authors.
+		const unchecked = MEMORY_AUTHOR_CHECK_ENABLED ? { ...options, senderChanged: true } : options;
+		return applyReplicationOpsInternal(db, ops, localDeviceId, scanner, unchecked);
+	}
 	ensureSyncTransferActivitySchema(db);
 	try {
 		const apply = db.transaction(() => {
-			const result = applyReplicationOpsInternal(db, ops, localDeviceId, scanner, {
-				...options,
+			const checked = withAuthorCheck(db, ops, localDeviceId, options);
+			const result = applyReplicationOpsInternal(db, checked.ops, localDeviceId, scanner, {
+				...checked.options,
 				activityPeerDeviceId: peer,
 			});
+			const refused = checked.options.authorCheck?.refused;
+			if (refused) result.refused = refused;
 			let errorCode: "scope_rejected" | "apply_failed" | undefined;
 			if (result.rejected > 0) errorCode = "scope_rejected";
 			else if (result.errors.length > 0) errorCode = "apply_failed";
@@ -7049,6 +7083,124 @@ function applyReplicationOpsWithActivity(
 		});
 		throw error;
 	}
+}
+
+/** The options of one apply, with what the check of the batch's authors decided. */
+type CheckedApplyOptions = ApplyReplicationOpsOptions & {
+	authorCheck?: CheckedBatch;
+	/** The sender isn't the device the exchange started with, so nothing of the batch applies. */
+	senderChanged?: boolean;
+};
+
+/**
+ * Takes the changes nobody vouches for out of a batch. It must be the first step inside the
+ * transaction that applies the batch. A batch that was checked already stays as it is.
+ */
+function withAuthorCheck(
+	db: Database,
+	ops: ReplicationOp[],
+	localDeviceId: string,
+	options: CheckedApplyOptions,
+): { ops: ReplicationOp[]; options: CheckedApplyOptions } {
+	if (!MEMORY_AUTHOR_CHECK_ENABLED || options.authorCheck || options.senderChanged)
+		return { ops, options };
+	const window = options.legacySourceInbound;
+	const batch = { ops, originalOps: window?.originalOps };
+	const authorCheck = checkArrivingChanges(db, batch, {
+		localDeviceId,
+		sender: {
+			deviceId: inboundSender(options),
+			fingerprint: options.inboundScopeValidation?.pinnedFingerprint,
+			pairingInstanceId: options.admittedPairing,
+		},
+		rules: authorCheckRules(db, localDeviceId, options),
+	});
+	if (!authorCheck) return { ops, options: { ...options, senderChanged: true } };
+	const legacySourceInbound = window && { ...window, originalOps: authorCheck.originalOps };
+	return { ops: authorCheck.ops, options: { ...options, legacySourceInbound, authorCheck } };
+}
+
+function authorCheckRules(
+	db: Database,
+	localDeviceId: string,
+	options: ApplyReplicationOpsOptions,
+): SyncRules {
+	return {
+		effect: arrivingEffect,
+		claimedOrigin: (op) => claimedMemoryOrigin(op.payload_json),
+		skips: (op) =>
+			skipOwnOrRetiredMemoryOp(db, op, localDeviceId) ||
+			opInWithdrawnScope(db, op) ||
+			opWasRecorded(db, op),
+		movesCopy: (op) => projectMoveOpPlan(db, op, inboundMoveSender(options))?.action === "move",
+		list(op, reason) {
+			if (reason !== "unreadable" && onlyVersionDiffers(db, op)) return;
+			const listed = reason === "unreadable" ? reason : "author_not_checked";
+			noteUnapplied(db, listableOp(op), options, listed, knownSpace(db, op.scope_id));
+		},
+	};
+}
+
+/** What the op's own fields say it does, read the way the apply and the move planner read them. */
+function arrivingEffect(op: ReplicationOp): ArrivingEffect {
+	if (op.entity_type !== "memory_item" || !MEMORY_WRITE_OP_TYPES.has(op.op_type)) return "other";
+	if (op.op_type === "upsert") return "text";
+	if (op.op_type !== REASSIGN_SCOPE_OP_TYPE) return "removal";
+	try {
+		const reassignment = parseReassignScopePayload(op);
+		if (reassignment.side === "new") return "text";
+		contentMoveArrival(op, reassignment.old_scope_id, reassignment);
+		return "removal";
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Whether an upsert says just what the one stored copy says already, under another version. False
+ * when a field of it can't be read.
+ */
+export function onlyVersionDiffers(
+	db: Database,
+	op: Pick<ReplicationOp, "op_type" | "entity_id" | "scope_id" | "payload_json">,
+): boolean {
+	if (op.op_type !== "upsert") return false;
+	const [held, second] = db
+		.prepare("SELECT * FROM memory_items WHERE import_key = ? LIMIT 2")
+		.all(op.entity_id) as MemoryItemRow[];
+	if (!held || second || cleanText(op.scope_id) !== cleanText(held.scope_id)) return false;
+	const here = withoutVersion(buildPayloadFromMemoryRow(held));
+	try {
+		const sent = parseMemoryPayload({ ...op, op_id: "" }, []);
+		return sent !== null && isDeepStrictEqual(withoutVersion(sent), here);
+	} catch {
+		return false;
+	}
+}
+
+/** Leaves out the version, and what each device keeps for itself. */
+function withoutVersion(payload: MemoryPayload) {
+	const { rev, updated_at, session_id, import_key, has_deleted_at, metadata_json, ...rest } =
+		payload;
+	const { clock_device_id, ...metadata } = metadata_json ?? {};
+	return { ...rest, metadata };
+}
+
+/**
+ * The op with text in the fields that name it, so that one with unreadable fields is listed too. A
+ * list or an object can be nested too deep to write out, so only its type is kept.
+ */
+function listableOp(op: ReplicationOp): ReplicationOp {
+	const text = (value: unknown) =>
+		value !== null && typeof value === "object" ? "[object]" : String(value ?? "");
+	return {
+		...op,
+		op_id: text(op.op_id),
+		entity_id: text(op.entity_id),
+		clock_updated_at: text(op.clock_updated_at),
+		clock_device_id: text(op.clock_device_id),
+		payload_json: text(op.payload_json),
+	};
 }
 
 function requireLegacyInboundWindow(
@@ -7187,10 +7339,11 @@ export function requireLegacyReceiptScopeAuthorization(
 function* legacyInboundWriteOps(
 	db: Database,
 	ops: ReplicationOp[],
-	options: ApplyReplicationOpsOptions,
+	options: CheckedApplyOptions,
 	batch: ApplyResult,
 ) {
 	for (const op of ops) {
+		if (options.authorCheck?.takesOut(op)) continue;
 		// Earlier ops can change which copies this one would write.
 		const receiptPlan = requireLegacyInboundStoredScopes(db, op, options);
 		const refusal = unprovenStaleCopyRefusal(db, op, options);
@@ -7271,7 +7424,7 @@ function applyReplicationOpsInternal(
 	ops: ReplicationOp[],
 	localDeviceId: string,
 	scanner: SecretScanner | undefined,
-	options: ApplyReplicationOpsOptions,
+	options: CheckedApplyOptions,
 ): ApplyResult {
 	const d = drizzle(db, { schema });
 	// Peer-shipped content goes through the same redaction policy as
@@ -7313,7 +7466,7 @@ function applyReplicationOpsInternal(
 				const target = inboundApplyTarget(db, d, op, options, localDeviceId, receiptPlan);
 				const { move } = target;
 				if (
-					skipOwnRetiredOrAppliedOp(db, d, op, localDeviceId, options, target) ||
+					skipOwnRetiredOrAppliedOp(db, op, localDeviceId, options, target) ||
 					refuseOrKeepInboundMove(db, d, op, target, queueVectorDelete)
 				) {
 					result.skipped++;
@@ -7660,11 +7813,18 @@ function rejectedInboundBatch(
 	db: Database,
 	ops: ReplicationOp[],
 	localDeviceId: string,
-	options: ApplyReplicationOpsOptions,
+	options: CheckedApplyOptions,
 ): ApplyResult | null {
 	const validation = options.inboundScopeValidation;
 	// These hold for every apply, whatever capability or validation mode was negotiated.
 	const sender = cleanText(validation?.peerDeviceId ?? options.activityPeerDeviceId);
+	if (options.senderChanged) {
+		const refusals = ops.map((op) => inboundScopeRejection(op, "sender_not_member", sender, null));
+		const result = inboundRejectionResult(db, refusals);
+		// Without a change to reject, the sender would take the result for a success.
+		if (ops.length === 0) result.errors.push("rejected — sender_not_member");
+		return result;
+	}
 	const structural = [
 		...unsupportedEntityRejections(ops, sender),
 		...(sender ? localOnlyRowRejections(db, ops, localDeviceId, sender) : []),
