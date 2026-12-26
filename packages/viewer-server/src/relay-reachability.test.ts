@@ -16,8 +16,8 @@ import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test
 import { runSyncPass } from "../../core/src/sync-orchestration.js";
 import { createViewerRelayReachability } from "./relay-reachability.js";
 import {
+	CLOSED_LOOPBACK_URL,
 	COORDINATOR,
-	closedLoopbackUrl,
 	identity,
 	resolver,
 } from "./relay-reachability-test-fixtures.js";
@@ -130,7 +130,7 @@ async function twoTeams() {
 	for (const peer of [a.remote.localDeviceId, b.remote.localDeviceId])
 		a.client.db
 			.prepare("UPDATE sync_peers SET addresses_json = ? WHERE peer_device_id = ?")
-			.run(JSON.stringify([await closedLoopbackUrl()]), peer);
+			.run(JSON.stringify([CLOSED_LOOPBACK_URL]), peer);
 	const relays = {
 		"team-a": await teamRelay(a.remote, a.remote, "team-a"),
 		"team-b": await teamRelay(a.remote, b.remote, "team-b"),

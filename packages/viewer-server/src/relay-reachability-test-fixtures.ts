@@ -1,5 +1,4 @@
 import { createPrivateKey } from "node:crypto";
-import { createServer } from "node:net";
 import type { Database } from "@codemem/core";
 import {
 	canonicalRelayServiceKey,
@@ -62,11 +61,9 @@ export function resolver(
 	};
 }
 
-export async function closedLoopbackUrl() {
-	const server = createServer();
-	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-	const address = server.address();
-	if (!address || typeof address === "string") throw new Error("Missing disposable listener");
-	await new Promise<void>((resolve) => server.close(() => resolve()));
-	return `http://127.0.0.1:${address.port}`;
-}
+/**
+ * A direct address that refuses at once. A port that was free a moment ago won't do: a
+ * fixture relay started later can be given it, and that server never answers a direct
+ * request, so the sync waits out its 60 s limit. Port 1 is never handed out that way.
+ */
+export const CLOSED_LOOPBACK_URL = "http://127.0.0.1:1";
