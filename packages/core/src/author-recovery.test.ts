@@ -2,14 +2,16 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { requestAuthorRecovery } from "./author-recovery.js";
 import { answerDeviceQuestion, listDeviceQuestions } from "./device-questions.js";
-import { recordFirstAuthorKey } from "./memory-author-keys.js";
+import { authorKeyState, pinnedKey, recordFirstAuthorKey } from "./memory-author-keys.js";
 import {
 	type AuthorFixture,
 	confirm,
+	fingerprintOf,
 	openAuthorStore,
 	pair,
 	pairingInstance,
 } from "./memory-author-test-fixtures.js";
+import { confirmedOwnDevice } from "./own-device-grants.js";
 import type { MemoryStore } from "./store.js";
 
 const NEW_KEY = "ssh-ed25519 another-fixture-key";
@@ -68,15 +70,42 @@ it("asks for the memories of the device whose key was approved", () => {
 	expect(requests()).toEqual([request("mia", "key_approved")]);
 });
 
-it("keeps one request per device, from the last answer", () => {
+it.each([
+	["approved, then confirmed", ["approve_key", "confirm_own_device"]],
+	["confirmed, then approved", ["confirm_own_device", "approve_key"]],
+])("keeps one request that outlives the confirmation when a device is %s", (_name, answers) => {
+	changeKey("laptop");
+	for (const kind of answers) answer(kind, "laptop");
+	expect(requests()).toEqual([request("laptop", "key_approved")]);
+
+	// The confirmation ends with the assignment, and the approval still counts.
+	store.db.prepare("DELETE FROM identity_devices WHERE device_id = 'laptop'").run();
+	expect(confirmedOwnDevice(store.db, "laptop", store.actorId)).toBeNull();
+	const { fingerprint } = pinnedKey(store.db, "laptop") ?? {};
+	expect(authorKeyState(store.db, "laptop", fingerprint ?? "")).toBe("accepted");
+});
+
+const setLaptop = (change: string) =>
+	store.db.exec(`UPDATE authorship_recovery SET ${change} WHERE peer_device_id = 'laptop'`);
+
+it.each([
+	["was finished", () => setLaptop("finished_at = '2026-01-02'")],
+	["belongs to an earlier pairing", () => setLaptop("pairing_instance_id = 'earlier'")],
+	["was for another key", () => pair(store, "laptop", "ssh-ed25519 a-third-fixture-key")],
+])("asks because of the confirmation when the request from an approval %s", (_name, change) => {
 	changeKey("laptop");
 	answer("approve_key", "laptop");
+	change();
 	answer("confirm_own_device", "laptop");
-	answer("confirm_own_device", "phone");
-	expect(requests()).toEqual([
-		request("laptop", "device_confirmed"),
-		request("phone", "device_confirmed"),
-	]);
+	expect(requests()).toEqual([request("laptop", "device_confirmed")]);
+});
+
+it("doesn't take a repeated confirmation for an approval of the first key", () => {
+	store.db.transaction(() => recordFirstAuthorKey(store.db, "laptop"))();
+	answer("confirm_own_device", "laptop");
+	store.db.prepare("UPDATE identity_devices SET assignment_version = assignment_version + 1").run();
+	answer("confirm_own_device", "laptop");
+	expect(requests()).toEqual([request("laptop", "device_confirmed")]);
 });
 
 it("starts from the first page again, and leaves other devices' requests alone", () => {
@@ -96,10 +125,13 @@ it("asks for nothing when the answer isn't stored", () => {
 
 it("stores no answer when the request can't be stored", () => {
 	changeKey("mia");
+	readPartly("laptop", pairingInstance(store, "laptop"));
+	const before = requests();
 	store.db.exec(`CREATE TRIGGER refuse BEFORE INSERT ON authorship_recovery
 		BEGIN SELECT RAISE(ABORT, 'refused'); END`);
 	expect(() => answer("confirm_own_device", "laptop")).toThrow("refused");
 	expect(() => answer("approve_key", "mia")).toThrow("refused");
+	expect(requests()).toEqual(before);
 	expect(store.db.prepare("SELECT 1 FROM own_device_grants").all()).toEqual([]);
 	expect(
 		store.db.prepare("SELECT source FROM memory_author_keys WHERE device_id = 'mia'").pluck().get(),
@@ -107,7 +139,11 @@ it("stores no answer when the request can't be stored", () => {
 });
 
 it("needs the transaction that stores the answer", () => {
-	const device = { deviceId: "laptop", pairingInstanceId: pairingInstance(store, "laptop") };
+	const device = {
+		deviceId: "laptop",
+		fingerprint: fingerprintOf("laptop"),
+		pairingInstanceId: pairingInstance(store, "laptop"),
+	};
 	expect(() => requestAuthorRecovery(store.db, device, "device_confirmed")).toThrow(
 		"memory_author_transaction_required",
 	);
