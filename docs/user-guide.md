@@ -1289,7 +1289,7 @@ Setting up or changing a device's Identity needs a device with a coordinator and
 
 #### Confirm your devices and changed keys
 
-codemem asks you two things about paired devices, in `codemem status` and on the command line. It will use the answers to check who wrote the memories that this device receives. Sync doesn't use them yet.
+codemem asks you two things about paired devices, in **Devices → Confirm devices**, in `codemem status`, and on the command line. It will use the answers to check who wrote the memories that this device receives. Sync doesn't use them yet.
 
 - **Is this device yours?** codemem asks once for each device that is assigned to you, on each of your devices. An assignment can come from the coordinator or from an older version, so it doesn't count as your answer. If the device isn't yours, don't confirm it, and change its Identity.
 - **Does the new key belong to the same device?** codemem asks when a paired device has another key than before. That happens after codemem was set up again on it, but also when another device took its place. Ask the person who uses it before you approve. Pairing it again doesn't approve the key.
@@ -1302,6 +1302,8 @@ codemem sync peers approve-key <device>
 ```
 
 Without a device, each command lists what is open. With one, it shows the fingerprints and asks. To compare a fingerprint, run `codemem sync pair --payload-only` on the other device, which prints its own. To answer from a script, list the questions with `--json`, then pass the fingerprint you checked with `--key` and the question's `revision` with `--revision`. If the key, the name, the pairing or the assignment changed after you saw the question, nothing is stored.
+
+In the Viewer, you can only answer on the machine it runs on. A Viewer that listens on the network refuses answers, also with `CODEMEM_VIEWER_ALLOW_NETWORK_ADMIN=1`.
 
 A confirmation ends when the device is unpaired, gets another key, or is assigned again. codemem then asks again.
 

@@ -51,6 +51,7 @@ import {
 } from "./device-history-attach";
 import { DeviceJoinRequests, type DeviceJoinRequestsApi } from "./device-join-requests";
 import { type DevicePairingApi, DevicePairingForm } from "./device-pairing-form";
+import { DeviceQuestions, type DeviceQuestionsApi } from "./device-questions";
 import { DeviceRejoinHistory } from "./device-rejoin-history";
 import { DeviceRejoinNotice } from "./device-rejoin-notice";
 import {
@@ -134,6 +135,9 @@ export interface DevicesRendererOptions {
 	/** Set when a coordinator is configured. Changes each time Devices reloads. */
 	joinRequestsRevision?: number;
 	joinRequestsApi?: DeviceJoinRequestsApi;
+	/** Changes each time Devices reloads, which reads the open questions about devices again. */
+	deviceQuestionsRevision?: number;
+	deviceQuestionsApi?: DeviceQuestionsApi;
 	pairingApi?: DevicePairingApi;
 	/** Team devices the coordinator lists that this device can pair with or approve. */
 	discoveredRows?: TeamSyncDiscoveredRow[];
@@ -2780,6 +2784,30 @@ function visibleDevicesCount(options: DevicesRendererOptions, projection: Device
 	);
 }
 
+/** Devices that wait for something from the person, apart from requests to join a group. */
+function DevicesForReview({ options }: { options: DevicesRendererOptions }) {
+	return (
+		<>
+			{options.deviceQuestionsRevision !== undefined ? (
+				<DeviceQuestions
+					api={options.deviceQuestionsApi}
+					revision={options.deviceQuestionsRevision}
+				/>
+			) : null}
+			<DevicesToReview
+				api={options.discoveredApi ?? discoveredDevicesApi(() => void options.onCommitted?.())}
+				onDone={() => options.onCommitted?.()}
+				rows={options.discoveredRows ?? []}
+			/>
+			<DeviceHistoryAttach
+				api={options.historyApi}
+				devices={options.legacyDevices ?? []}
+				onAttached={() => options.onCommitted?.()}
+			/>
+		</>
+	);
+}
+
 function DevicesRoot({
 	intent,
 	options,
@@ -2811,20 +2839,7 @@ function DevicesRoot({
 					openRevision={options.joinRequestsRevision}
 				/>
 			) : null}
-			{!options.loading && !options.loadError ? (
-				<DevicesToReview
-					api={options.discoveredApi ?? discoveredDevicesApi(() => void options.onCommitted?.())}
-					onDone={() => options.onCommitted?.()}
-					rows={options.discoveredRows ?? []}
-				/>
-			) : null}
-			{!options.loading && !options.loadError ? (
-				<DeviceHistoryAttach
-					api={options.historyApi}
-					devices={options.legacyDevices ?? []}
-					onAttached={() => options.onCommitted?.()}
-				/>
-			) : null}
+			{!options.loading && !options.loadError ? <DevicesForReview options={options} /> : null}
 			<DevicesView
 				intent={intent}
 				onOpenPairing={pairing.onOpen}

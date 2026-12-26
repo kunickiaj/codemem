@@ -89,6 +89,17 @@ export function viewerListenerReach(
 	return policy.aliases ? "this_machine" : "network";
 }
 
+/**
+ * Whether this Viewer is known to listen on this machine alone. For what only the person at this
+ * machine may do, whatever CODEMEM_VIEWER_ALLOW_NETWORK_ADMIN says.
+ */
+export function listensOnThisMachineOnly(options: ViewerAuthorityOptions | undefined): boolean {
+	return (
+		options !== undefined &&
+		viewerListenerReach(options, { requireBoundAddress: true }) === "this_machine"
+	);
+}
+
 function parseHost(host: string, protocol: string): URL | null {
 	// URL parsing alone accepts userinfo, paths, whitespace, and numeric shorthand.
 	const match = /^(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9.-]+)(?::([0-9]+))?$/.exec(host);
