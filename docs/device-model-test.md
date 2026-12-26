@@ -41,6 +41,7 @@ Checked after every action:
 - A device keeps every memory it wrote and did not forget.
 - A forgotten memory does not return to a device that holds its deletion.
 - A device outside a Space doesn't receive a version written after every device learned that it is outside.
+- A memory that a device wrote for a Project whose Space it is not in stays on that device.
 - A device lists no member that the coordinator never granted.
 - The coordinator lists the members that its admin calls set.
 
