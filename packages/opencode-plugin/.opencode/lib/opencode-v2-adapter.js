@@ -1059,17 +1059,17 @@ async function stageHttpRecall(input, surface, state, attemptId, binding) {
 
 /** The marked parts that must not go into the request. */
 async function findUnwantedParts(input, state, { ownership, correction }, parts) {
-  const { sourceCheck } = state.runtime;
   const views = parts.map((part) => ({
     id: part.metadata[CODEMEM_V2_PART_METADATA_KEY].id,
     // A corrected text stands or falls with the pack that it replaced.
     text: correction?.part === part ? correction.ordinary : part.text,
     part,
   }));
-  // The session's own checkout can have a plugin that adds and checks its parts. It doesn't know ours.
-  if (ownership === "foreign") return views.filter((view) => sourceCheck.knows(input.sessionID, view));
+  // The session belongs to another checkout. OpenCode runs the hooks of one checkout for a request,
+  // so no other codemem plugin adds parts to this one or checks them.
+  if (ownership === "foreign" || !state.active) return views;
   const turn = input.messages?.findLast?.((message) => message?.role === "user")?.id;
-  const unreadable = state.active ? await sourceCheck.unreadable(input.sessionID, views, { turn }) : views;
+  const unreadable = await state.runtime.sourceCheck.unreadable(input.sessionID, views, { turn });
   // A plugin that was stopped meanwhile can't vouch for anything.
   return state.active ? unreadable : views;
 }

@@ -914,6 +914,8 @@ OpenCode and Pi send the memories of earlier prompts again with every model requ
 - **After the plugin restarts,** it can't check blocks that OpenCode kept in older messages, so it removes them.
 - **With codemem older than 0.53,** blocks stay as before, because that version can't check them. After you upgrade codemem during a conversation, the plugin removes the blocks from before the upgrade.
 
+For these checks, the plugin and the Viewer exchange one token per memory. A token holds the memory's number and a keyed hash, and no text. codemem doesn't log tokens, but a crash dump, or a tool that logs local requests or the output of commands, can contain them.
+
 These memories aren't checked again:
 
 - What the model wrote, the results of memory tools, and memories added when Pi or Claude Code reads a file. They are part of the conversation that the coding tool keeps.

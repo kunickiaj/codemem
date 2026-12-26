@@ -46,7 +46,6 @@ function makeRuntime() {
 		sourceCheck: {
 			unreadable: vi.fn(async (_sessionID: string, _parts: unknown[]) => new Set<unknown>()),
 			replaceText: vi.fn(),
-			knows: vi.fn(() => false),
 		},
 		transformMessages: vi.fn(
 			async (

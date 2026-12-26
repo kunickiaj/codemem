@@ -413,7 +413,7 @@ it.each(["OpenCode 2, message", "OpenCode 2, system"])(
 	},
 );
 
-it("drops its own parts of a session that moved, and no part of the other checkout", async () => {
+it("drops every part of a session that moved to another checkout, known or not", async () => {
 	const way = await open("OpenCode 2, message");
 	await twoPrompts(way);
 	const kept = await way.keep(["one", "second"]);
@@ -423,9 +423,9 @@ it("drops its own parts of a session that moved, and no part of the other checko
 		location: { directory: "/other" },
 	}));
 	const [part] = kept.get("second");
-	const other = { ...structuredClone(part), text: "[codemem context]\nof the other plugin" };
-	kept.get("second").push(other);
-	expect(await way.ask(["one", "second"], { kept })).toEqual(["", other.text]);
+	const unknown = { ...structuredClone(part), text: "[codemem context]\nfrom before a restart" };
+	kept.get("second").push(unknown);
+	expect(await way.ask(["one", "second"], { kept })).toEqual(["", ""]);
 });
 
 it("doesn't wait for the log after the system prompt of OpenCode 1 was checked", async () => {
