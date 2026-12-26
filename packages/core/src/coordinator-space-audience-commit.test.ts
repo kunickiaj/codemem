@@ -12,6 +12,8 @@ import {
 	type Editor,
 	editorRun,
 	registerSpaceAudienceCommitTests,
+	secondSpace,
+	writeMemberships,
 } from "./coordinator-space-audience-commit-test-harness.js";
 import { denySpace } from "./coordinator-space-audience-plan-test-harness.js";
 import { withAudienceDatabase } from "./coordinator-space-audience-sqlite-test-fixture.js";
@@ -85,6 +87,28 @@ it.each([
 		expect(await snapshot(db)).toEqual(before);
 	}),
 );
+
+it("writes nothing when a trigger swaps the Spaces of two changes", () =>
+	run(async (editor) => {
+		const { db, scope, device } = editor;
+		const [a, b] = [await device("a"), await device("b")];
+		const second = await secondSpace(editor);
+		await db.query(
+			`CREATE TRIGGER swaps AFTER INSERT ON coordinator_scope_membership_effect_receipts BEGIN
+			 UPDATE coordinator_scope_membership_effect_receipts
+			  SET scope_id = iif(scope_id = '${second}', '${scope.scopeId}', '${second}')
+			  WHERE effect_id = NEW.effect_id; END`,
+		);
+		const before = await snapshot(db);
+		const spaces: Parameters<typeof writeMemberships>[1][1] = [
+			[scope.scopeId, [a.deviceId], [], []],
+			[second, [b.deviceId], [], []],
+		];
+		await expect(writeMemberships(editor, ["swapped", spaces])).rejects.toThrow(
+			"space_audience_commit_incomplete",
+		);
+		expect(await snapshot(db)).toEqual(before);
+	}));
 
 const COUNT = 5;
 const index = gen.int({ min: 0, max: COUNT - 1 });

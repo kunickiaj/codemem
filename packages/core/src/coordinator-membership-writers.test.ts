@@ -43,7 +43,7 @@ it("lists every statement that writes a Space membership", () => {
 		"core/src/coordinator-device-removal-dependents.ts": ["UPDATE"],
 		"core/src/coordinator-membership-enrollment.ts": ["INSERT INTO"],
 		"core/src/coordinator-project-move-commit.ts": ["INSERT INTO"],
-		"core/src/coordinator-space-audience-commit.ts": ["UPDATE", "INSERT INTO"],
+		"core/src/coordinator-space-membership-write.ts": ["UPDATE", "INSERT INTO"],
 		"core/src/d1-coordinator-store.ts": ["UPDATE"],
 	});
 });

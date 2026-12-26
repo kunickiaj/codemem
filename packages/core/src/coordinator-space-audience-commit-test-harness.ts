@@ -27,6 +27,8 @@ import {
 	storeEntry,
 } from "./coordinator-space-audience-plan-test-harness.js";
 
+import { membershipStatements } from "./coordinator-space-membership-write.js";
+
 type Entries = AudienceEdit["entries"];
 type Device = Awaited<ReturnType<AudienceContext["device"]>>;
 
@@ -223,6 +225,82 @@ function registerOtherWrites(run: Run) {
 			expect(await edit([])).toMatchObject({ loses: [a.deviceId] });
 
 			expect(await read()).toEqual(before);
+		}));
+}
+
+type SpaceLists = [scopeId: string, gains: string[], loses: string[], unchanged: string[]];
+
+export const writeMemberships = (
+	{ admin, backend }: Editor,
+	[commitId, spaces]: [commitId: string, spaces: SpaceLists[]],
+) =>
+	backend.batch(
+		membershipStatements({
+			commitId,
+			signedBy: admin.deviceId,
+			now: "now",
+			spaces: spaces.map(([scopeId, gains, loses, unchanged]) => ({
+				scopeId,
+				gains,
+				loses,
+				unchanged,
+			})),
+		}),
+	);
+
+/** A second Space of the group, at another epoch. */
+export async function secondSpace({ db, scope }: Editor): Promise<string> {
+	const scopeId = `${scope.scopeId}-second`;
+	await db.query(
+		`INSERT INTO coordinator_scopes (scope_id, label, kind, authority_type, coordinator_id,
+		  group_id, membership_epoch, status, created_at, updated_at)
+		 SELECT ?, label, kind, authority_type, coordinator_id, group_id, membership_epoch + 5,
+		  status, created_at, updated_at FROM coordinator_scopes WHERE scope_id = ?`,
+		scopeId,
+		scope.scopeId,
+	);
+	return scopeId;
+}
+
+function registerSeveralSpaces(run: Run) {
+	it("writes the changes of several Spaces, or none of them", () =>
+		run(async (editor) => {
+			const { db, scope, device } = editor;
+			const [a, b] = [await device("a", { membership: true }), await device("b")];
+			const second = await secondSpace(editor);
+			const write = (...args: Parameters<typeof writeMemberships>[1]) =>
+				writeMemberships(editor, args);
+			const stored = async () =>
+				(
+					await db.query(
+						`SELECT m.scope_id, m.device_id, m.status, m.membership_epoch - s.membership_epoch AS ahead
+						 FROM coordinator_scope_memberships m JOIN coordinator_scopes s USING (scope_id)
+						 WHERE s.group_id = ? ORDER BY m.scope_id, m.device_id`,
+						scope.groupId,
+					)
+				).map((row) => Object.values(row as object).join(" "));
+
+			await write("first", [
+				[scope.scopeId, [b.deviceId], [a.deviceId], []],
+				[second, [a.deviceId, b.deviceId], [], []],
+			]);
+			const expected = [
+				`${scope.scopeId} ${a.deviceId} revoked 1`,
+				`${scope.scopeId} ${b.deviceId} active 0`,
+				`${second} ${a.deviceId} active 0`,
+				`${second} ${b.deviceId} active 0`,
+			];
+			expect(await stored()).toEqual(expected);
+
+			// The second Space has one more member than the plan says.
+			const before = await snapshot(db);
+			await expect(
+				write("second", [
+					[scope.scopeId, [], [b.deviceId], []],
+					[second, [], [a.deviceId], []],
+				]),
+			).rejects.toThrow("space_audience_commit_incomplete");
+			expect(await snapshot(db)).toEqual(before);
 		}));
 }
 
@@ -428,6 +506,7 @@ export function registerSpaceAudienceCommitTests(
 		registerRecords(run);
 		registerOtherWrites(run);
 	});
+	describe("devices without access", () => registerSeveralSpaces(run));
 	describe("devices without access", () => registerRefusedDevices(run));
 	describe("stale plans", () => registerStale(run));
 	describe("requests", () => registerRequests(run));
