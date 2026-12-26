@@ -38,7 +38,7 @@
 		"@modelcontextprotocol/node": "2.1.2",
 		"@modelcontextprotocol/server": "2.4.0",
 		"@modelcontextprotocol/server-legacy": "2.4.0",
-		"express": "^5.2.1",
+		"express": "^5.3.0",
 		"express-rate-limit": "^8.7.0",
 		"zod": "catalog:"
 	},
