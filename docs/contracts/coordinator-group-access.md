@@ -8,22 +8,37 @@ works as it did before migration `0067`.
 |---|---|---|---|
 | Grant a device access to a Space, or repeat an earlier grant request | Allowed | Refused | Refused |
 | Revoke access, or remove a device or Team member | Allowed | Allowed | Allowed |
-| Change a Space's label or status | Allowed | Allowed | Allowed |
+| Change a Space's label | Allowed | Allowed | Allowed |
 | Change its group, coordinator, manifest, epoch, kind or authority type | Allowed | Refused | Refused |
 | Move a Space into the group from another one | Allowed | Refused | Refused |
 | Preview, prepare or commit a source attachment | Allowed | Refused | Refused |
 | Create a Space | Allowed | Allowed | Allowed, with an empty audience |
-| Turn a device on, enroll it again with another key, or unarchive the group | Allowed | Allowed | Allowed |
+| Enroll a device, turn it on or change its key, turn an inactive Space active, or unarchive the group | Allowed | Refused if it restores access | Refused if it restores access |
+| Turn a device off, make a Space inactive, or archive the group | Allowed | Allowed | Allowed |
 
-- The changes in the last row, and turning an inactive Space active, add no
-  membership, but they can make an existing one count again. The rules for them in
-  a frozen or adopted group come with the change that applies device events to
-  audiences, before any group can be frozen.
+- Some changes add no membership but can make a stored one count again. They are refused
+  only when they would do that. "Restores access" means:
+  - for a device: it has an active membership in one of the group's Spaces, and it isn't
+    already on with the same key
+  - for a Space: it has an active membership
+  - for the group: one of its Spaces has an active membership
+- That covers every way to enroll a device: by an admin, by an approved join request, by
+  any kind of invitation, by owner sign-in and by a rejoin. A new device without such a
+  membership can still enroll. It receives no Space.
+- The membership isn't revoked instead, because a revoked membership can't be granted
+  again. An admin can revoke it directly, and then the change works.
+- While a group is frozen, a device that is off and still has a membership can't be
+  turned on. An owner who lost a device's key can't enroll that device ID again with a new
+  key. Both work again when the freeze is cancelled.
+- A rejoin answers `device_rejoin_refused` with the reason `retry`, and owner sign-in
+  answers `owner_enrollment_unavailable`. They don't name the group's state. Nothing is
+  enrolled in any group then.
 - A frozen group answers `409 group_access_frozen`. An adopted group answers
   `409 scope_membership_managed`.
 - When the tables from migration `0067` don't match their definitions, these
   changes answer `503 scope_membership_authority_unavailable`. Source attachments
-  answer `503 source_approval_unavailable`. Revokes still work.
+  answer `503 source_approval_unavailable`. Revokes still work, and so does enrolling a
+  device, turning a Space active or unarchiving a group when it restores no access.
 - The check runs in the same transaction or D1 batch as the write, so a group that
   is frozen after the first read is respected. A new Space whose group changed in
   between answers `scope_create_conflict` and can be created again.
@@ -36,5 +51,7 @@ works as it did before migration `0067`.
   committed. An attempt that was prepared before the freeze can't commit. It
   expires after its normal deadline and can then be cancelled.
 
-`coordinator-group-access-gate.ts` holds the check. `coordinator-membership-writers.test.ts`
-lists every statement that writes a Space membership.
+`coordinator-group-access-gate.ts` holds the check, and `coordinator-restored-access.ts`
+the one for changes that restore access. `coordinator-membership-writers.test.ts` lists
+every statement that writes a Space membership, and `coordinator-enrollment-writers.test.ts`
+every statement that can leave a device enrolled and on.

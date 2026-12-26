@@ -55,12 +55,13 @@ export function emptyAudienceInsert(scope: NewScope): AuthLinkStatement {
 	};
 }
 
-/** True once the Space has its first audience revision. */
+/** True once the Space has its first audience revision, and no entries. */
 export function emptyAudienceWrittenSql(scope: NewScope): AuthLinkStatement {
 	return {
 		sql: `EXISTS (SELECT 1 FROM main.coordinator_managed_scopes
-		 WHERE (scope_id, coordinator_id, group_id, revision) = (?, ?, ?, 1))`,
-		values: [scope.scopeId, scope.coordinatorId, scope.groupId],
+		 WHERE (scope_id, coordinator_id, group_id, revision) = (?, ?, ?, 1))
+		 AND NOT EXISTS (SELECT 1 FROM main.coordinator_space_audience_entries WHERE scope_id = ?)`,
+		values: [scope.scopeId, scope.coordinatorId, scope.groupId, scope.scopeId],
 	};
 }
 
@@ -109,6 +110,8 @@ export function scopePolicyUpdate(
 		"kind,authority_type,coordinator_id,group_id,manifest_issuer_device_id,membership_epoch,manifest_hash,status";
 	return {
 		groupsToCheck: groupsToCheck(next, old),
+		/** The Space's stored memberships count again after this update. */
+		activates: next.status === "active" && old.status !== "active",
 		sql: `UPDATE coordinator_scopes SET (label,${columns},updated_at)=(?,?,?,?,?,?,${epoch.sql},?,?,?)
 WHERE scope_id=? AND (label,${columns}) IS (?,?,?,?,?,?,?,?,?)`,
 		values: [

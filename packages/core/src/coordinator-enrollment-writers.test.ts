@@ -95,6 +95,10 @@ it("lists every file that holds the table name as a value", () => {
  * statement here, make sure that it refuses a device or a key that is turned off in the group.
  * Most carry `NOT` of `disabledEnrollment`. A rejoin leaves such a group out of its
  * destinations, and an owner enrollment refuses any device or key that is already enrolled.
+ *
+ * It must also ask `coordinator-restored-access.ts` in its own transaction or batch, so that it
+ * can't bring access back in a frozen or adopted group. Add its action to `RESTORING_CHANGES`
+ * in that file's test harness. Rejoin and owner enrollment have their own tests.
  */
 it("lists every statement that can write an enabled enrollment", () => {
 	expect(enablingWrites()).toEqual({

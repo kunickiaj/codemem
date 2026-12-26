@@ -8,6 +8,7 @@ import {
 	changeEnrollmentKey,
 	deleteEnrollmentWithoutTombstone,
 } from "./coordinator-enrollment-test-fixtures.js";
+import { closeGroup } from "./coordinator-group-access-gate-test-harness.js";
 import {
 	commitOwnerEnrollment,
 	type OwnerAttempt,
@@ -152,6 +153,46 @@ test.for(["SQLite", "D1"] as const)(
 		);
 		expect(rows.some((row) => "key_id" in row)).toBe(false);
 		expect(await readOwnerEnrollmentReceipt(f.backend, f.finalRow())).toBe(true);
+	},
+);
+
+test.for([
+	["SQLite", "before the request"],
+	["SQLite", "between the read and the batch"],
+	["D1", "before the request"],
+	["D1", "between the read and the batch"],
+] as const)(
+	"%s commit brings back no access in a group that is frozen %s",
+	async ([backend, when], { writer: f }) => {
+		// Arrange: one of the two pinned groups has a membership left over for the device.
+		await f.exec(`INSERT INTO coordinator_scopes(scope_id, label, group_id, created_at, updated_at)
+			VALUES ('space', 'Space', 'group-b', 'then', 'then')`);
+		await f.exec(
+			`INSERT INTO coordinator_scope_memberships(scope_id, device_id, updated_at)
+			VALUES ('space', ?, 'then')`,
+			f.row.device_id,
+		);
+		const freeze = () =>
+			closeGroup(async (sql, ...values) => f.exec(sql, ...values), "group-b", "frozen");
+		const input = f.input();
+		if (backend === "D1") input.backend = createD1AuthLinkBackend(sqliteD1(f.db));
+		const { backend: plain } = input;
+		if (when === "before the request") await freeze();
+		else
+			input.backend = {
+				...plain,
+				batch: async (statements) => {
+					await freeze();
+					return plain.batch(statements);
+				},
+			};
+
+		// Act and assert
+		expect(await commitOwnerEnrollment(input)).toBe(false);
+		expect(f.rows("enrolled_devices")).toEqual([]);
+		expect(f.rows("coordinator_device_ownership_bindings")).toEqual([]);
+		await f.exec("DELETE FROM coordinator_group_access");
+		expect(await commitOwnerEnrollment({ ...input, backend: plain })).toBe(true);
 	},
 );
 
