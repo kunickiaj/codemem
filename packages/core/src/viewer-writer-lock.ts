@@ -204,6 +204,9 @@ function removeOwnOwner(path: string): void {
 	}
 }
 
+/** The locks that this process holds. */
+const heldHere = new Set<string>();
+
 /**
  * Takes the lock or throws without waiting: `ViewerWriterLockHeldError` while
  * another process holds it, `ViewerWriterLockUnavailableError` when it cannot
@@ -223,10 +226,12 @@ export function acquireViewerWriterLock(
 		throw new ViewerWriterLockUnavailableError(path, errorCode(error), { cause: error });
 	}
 	const ownerPath = `${path}.owner`;
+	heldHere.add(path);
 	let released = false;
 	const release = () => {
 		if (released) return;
 		released = true;
+		heldHere.delete(path);
 		if (options.owner) removeOwnOwner(ownerPath);
 		try {
 			lock.exec("ROLLBACK");
@@ -272,6 +277,11 @@ export function isViewerWriterLockHeld(dbPath: string): boolean {
 	} finally {
 		lock.close();
 	}
+}
+
+/** Whether a Viewer in another process has this database open. */
+export function isViewerRunningElsewhere(dbPath: string): boolean {
+	return !heldHere.has(viewerWriterLockPath(dbPath)) && isViewerWriterLockHeld(dbPath);
 }
 
 function readOwnerFile(path: string): ViewerWriterLockOwner | null {

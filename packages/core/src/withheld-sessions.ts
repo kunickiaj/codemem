@@ -11,6 +11,7 @@ import { localReadContext, readableMemorySql, resolveLocalDeviceId } from "./loc
 import { inOneSnapshot } from "./memory-reads.js";
 import { tableExists } from "./schema-lookups.js";
 import { hasSpaceReadDenials } from "./space-read-denials.js";
+import { isViewerRunningElsewhere } from "./viewer-writer-lock.js";
 import { waitingUses } from "./waiting-uses.js";
 
 /** A captured conversation: which coding tool it came from, and its ID there. */
@@ -73,17 +74,16 @@ function oneSession({ source, streamId }: CapturedSession): Sql {
  * removed one lost its link to the use, and is found by its key. The Space that it had when it was
  * used counts too. When no row is left, nothing tells which Space it had last, so it counts, with
  * null as its Space if the earlier one is readable. So does an attempt that returned more memories
- * than it recorded, and uses that couldn't be stored yet. Null when no refusal is stored.
+ * than it recorded, and uses that this process couldn't store yet. Null when no refusal is stored.
  */
 function deniedUses(reader: SessionReader, sessions: Sql): Sql | null {
 	const { db, deviceId } = reader;
-	// Before the first read, or a record could be stored in between and be found nowhere.
-	const waiting = waitingUses(db);
 	if (!hasSpaceReadDenials(db, deviceId) || !tableExists(db, "retrieval_exposures")) return null;
 	const context = reader.ownershipFilterContext();
 	const { visibleScopeIds } = context;
 	if (!visibleScopeIds) throw new Error("The context doesn't check Spaces");
 	const readable = readableMemorySql(context, "memory");
+	const waiting = waitingUses(db);
 	return {
 		sql: `SELECT source, stream_id, attempt_id,
 				CASE WHEN readable = 0 THEN space_now WHEN then_unreadable THEN space_then END AS space_id
@@ -122,9 +122,26 @@ function deniedUses(reader: SessionReader, sessions: Sql): Sql | null {
 	};
 }
 
-/** Whether a memory was used in this conversation that this device may not read. */
+/**
+ * Runs `check` in one snapshot, and tells it whether extraction is left to a Viewer in another
+ * process. While a refusal is stored, only that Viewer knows which uses aren't stored yet. It is
+ * looked up before the snapshot begins, so what a Viewer stored before it stopped is in there.
+ */
+export function inExtractionSnapshot<T>(
+	{ db, deviceId }: Pick<SessionReader, "db" | "deviceId">,
+	check: (leftToViewer: boolean) => T,
+): T {
+	const elsewhere = isViewerRunningElsewhere(db.name);
+	return inOneSnapshot(db, () => check(elsewhere && hasSpaceReadDenials(db, deviceId)));
+}
+
+/**
+ * Whether a memory was used in this conversation that this device may not read, or this process can't
+ * tell because a Viewer is running.
+ */
 export function isSessionWithheld(reader: SessionReader, session: CapturedSession): boolean {
-	return inOneSnapshot(reader.db, () => {
+	return inExtractionSnapshot(reader, (leftToViewer) => {
+		if (leftToViewer) return true;
 		const uses = deniedUses(reader, oneSession(session));
 		return !!uses && reader.db.prepare(`${uses.sql} LIMIT 1`).get(...uses.params) !== undefined;
 	});
@@ -205,8 +222,13 @@ export class SessionWithheldError extends Error {
  * finished is recorded, because the record can have expired.
  */
 export function assertSessionRepeatable(reader: SessionReader, session: CapturedSession): void {
-	inOneSnapshot(reader.db, () => {
+	inExtractionSnapshot(reader, (leftToViewer) => {
 		if (!hasSpaceReadDenials(reader.db, reader.deviceId)) return;
+		if (leftToViewer) {
+			throw new SessionWithheldError(
+				"This device may not read some Spaces any more, and a running Viewer may still have to store which memories this session used. Stop the Viewer and try again",
+			);
+		}
 		if (isSessionWithheld(reader, session)) {
 			throw new SessionWithheldError(
 				"A memory was used in this session that this device may not read any more",
@@ -263,7 +285,8 @@ export function extractionCheck(
 ): () => boolean {
 	const untraced = events.some(mayShowMemories);
 	return () =>
-		inOneSnapshot(reader.db, () => {
+		inExtractionSnapshot(reader, (leftToViewer) => {
+			if (leftToViewer) return false;
 			if (untraced && hasSpaceReadDenials(reader.db, reader.deviceId)) return false;
 			return !session || !isSessionWithheld(reader, session);
 		});

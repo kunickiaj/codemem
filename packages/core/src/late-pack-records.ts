@@ -40,7 +40,12 @@ function usesIn(
 	const uses = record.exposures
 		.filter(({ disposition }) => disposition === "selected")
 		.map(({ memoryId, memoryImportKey, memoryScopeId }) =>
-			JSON.stringify([...conversation, memoryImportKey ?? memoryId ?? null, memoryScopeId ?? null]),
+			JSON.stringify([
+				...conversation,
+				memoryId ?? null,
+				memoryImportKey ?? null,
+				memoryScopeId ?? null,
+			]),
 		);
 	const missing = record.selectedCount > uses.length;
 	return missing ? [...uses, JSON.stringify([...conversation, "missing"])] : uses;
@@ -94,8 +99,7 @@ export class LatePackRecords {
 			record: earlier.length > 0 ? underNewId(record) : { ...record, attemptId: attempt },
 			refused: 0,
 		});
-		if (!this.announce())
-			this.log("couldn't tell other processes that the record of a pack is waiting");
+		this.announce();
 		this.schedule();
 	}
 
@@ -186,8 +190,8 @@ export class LatePackRecords {
 		return true;
 	}
 
-	private announce(): boolean {
-		return announceWaitingUses(
+	private announce(): void {
+		announceWaitingUses(
 			this.db,
 			this.waiting.map(({ record }) => ({
 				source: record.source ?? null,

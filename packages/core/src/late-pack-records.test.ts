@@ -264,6 +264,25 @@ it("keeps both Spaces of a memory that moved between two packs of an attempt", (
 	expect(spaces).toEqual([before, "another-space"]);
 });
 
+it("keeps the uses of two copies of a memory apart", () => {
+	const late = store.latePackRecords();
+	const copy = (id: number) =>
+		({
+			attemptId: "018f2db4-f9d3-7a22-8d18-000000000001",
+			selectedCount: 1,
+			exposures: [
+				{
+					memoryId: id,
+					memoryImportKey: "same key",
+					memoryScopeId: "space",
+					disposition: "selected",
+				},
+			],
+		}) as unknown as RecordRetrievalAttemptInput;
+	for (const id of [1, 2, 1, 2]) late.add(copy(id));
+	expect(late.size).toBe(2);
+});
+
 it("keeps a record that says more memories were given out than it lists", () => {
 	const late = store.latePackRecords();
 	const record = {
