@@ -41,6 +41,7 @@ import { buildFilterBranchesWithContext, type CheckedReadContext } from "./filte
 import { saveForget } from "./forget-not-saved.js";
 import type { HeldPack } from "./held-pack.js";
 import { SourcesUnavailableError } from "./held-sources.js";
+import { LatePackRecords } from "./late-pack-records.js";
 import {
 	accountCaptureWrite,
 	accountRawEventWrite,
@@ -493,6 +494,7 @@ export class MemoryStore {
 	private readonly pendingVectorWrites = new Set<Promise<void>>();
 	private readonly vectorWriteAbort = new AbortController();
 	private semanticExecutor: PackSemanticExecutor | undefined;
+	private lateRecords: LatePackRecords | undefined;
 	private packWorkerEnabled = false;
 	private identityChanges = 0;
 	private packWorker: PackWorkerExecutor | undefined;
@@ -3970,6 +3972,17 @@ export class MemoryStore {
 
 	// close
 
+	/**
+	 * Records of packs that the database didn't take in time. They are written until they are
+	 * stored, at the latest when this store closes.
+	 */
+	latePackRecords(): LatePackRecords {
+		this.lateRecords ??= new LatePackRecords(this.db, (message) =>
+			console.warn(`[codemem pack-records] ${message}`),
+		);
+		return this.lateRecords;
+	}
+
 	/** Cancels best-effort derived writes. Semantic/audit owners must await closeAsync(). */
 	close(): void {
 		if (this.closed) return;
@@ -4018,6 +4031,7 @@ export class MemoryStore {
 	private closeDatabase(): void {
 		this.identityChangeListeners.clear();
 		try {
+			this.lateRecords?.close();
 			optimizeWithoutWaiting(this.db);
 		} finally {
 			this.db.close();

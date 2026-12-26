@@ -1,4 +1,4 @@
-import { MemoryStore, resolveDbPath, resolveHookProject } from "@codemem/core";
+import { resolveDbPath, resolveHookProject } from "@codemem/core";
 import { Command } from "commander";
 import { helpStyle } from "../help-style.js";
 import { addDbOption, type DbOpts, resolveDbOpt } from "../shared-options.js";
@@ -10,6 +10,7 @@ import {
 	trackHookSessionState,
 	workingSetPathsFromState,
 } from "./claude-hook-session-state.js";
+import { buildHookPack, type HookPackResult, hookSessionId } from "./hook-pack.js";
 
 type InjectResult = {
 	continue: true;
@@ -27,11 +28,7 @@ const HOOK_EVENT_NAME = "UserPromptSubmit" as const;
 
 type InjectOpts = DbOpts;
 
-export type PackResult = {
-	packText: string;
-	items: number;
-	packTokens: number;
-};
+export type PackResult = HookPackResult;
 
 const EMPTY_PACK: PackResult = { packText: "", items: 0, packTokens: 0 };
 
@@ -115,46 +112,27 @@ function resolveInjectProject(payload: Record<string, unknown>): string | null {
 	return resolveHookProject(cwd, payload.project);
 }
 
+/** The plugin stops this command after 8 s, see `runInject` in its prompt hook. */
+const TIME_LIMIT_MS = 8_000;
+
 async function buildLocalPack(
 	context: string,
 	project: string | null,
 	dbPath: string,
 	workingSetPaths: string[] = [],
+	sessionId: string | null = null,
 ): Promise<PackResult> {
-	const store = new MemoryStore(dbPath);
-	let sources: readonly string[] = [];
-	try {
-		const limit = parsePositiveInt(process.env.CODEMEM_INJECT_LIMIT, 8);
-		const budget = parsePositiveInt(process.env.CODEMEM_INJECT_TOKEN_BUDGET, 800);
-		const filters: { project?: string; working_set_paths?: string[] } = {};
-		if (project) {
-			filters.project = project;
-		}
-		if (workingSetPaths.length > 0) {
-			filters.working_set_paths = workingSetPaths;
-		}
-		const pack = await store.buildMemoryPackAsync(
-			context,
-			limit,
-			budget,
-			filters,
-			undefined,
-			undefined,
-			{
-				onSources: (tokens) => {
-					sources = tokens;
-				},
-			},
-		);
-		const packText = String(pack.pack_text ?? "").trim();
-		const items = Array.isArray(pack.items) ? pack.items.length : 0;
-		const packTokens = Number.isFinite(Number(pack.metrics?.pack_tokens))
-			? Number(pack.metrics.pack_tokens)
-			: 0;
-		return { packText, items, packTokens };
-	} finally {
-		await store.closeAsync(() => store.assertStillReadable(sources));
-	}
+	return buildHookPack({
+		source: "claude",
+		sessionId,
+		context,
+		filters: {
+			...(project ? { project } : {}),
+			...(workingSetPaths.length > 0 ? { working_set_paths: workingSetPaths } : {}),
+		},
+		dbPath,
+		timeLimitMs: TIME_LIMIT_MS,
+	});
 }
 
 export async function buildClaudeHookInjection(
@@ -198,7 +176,13 @@ export async function buildClaudeHookInjection(
 	const packStartedAt = Date.now();
 	try {
 		const dbPath = resolveDb(resolveDbOpt(opts));
-		pack = await buildPack(query, project, dbPath, workingSetPaths);
+		pack = await buildPack(
+			query,
+			project,
+			dbPath,
+			workingSetPaths,
+			hookSessionId(payload.session_id),
+		);
 		if (pack.packText) {
 			origin = "local";
 		}

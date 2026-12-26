@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MemoryStore, withShortPackWriteWait } from "@codemem/core";
+import { getRetrievalAttempt, MemoryStore, withShortPackWriteWait } from "@codemem/core";
 import { expect, it, vi } from "vitest";
 import { memoryRoutes } from "./memory.js";
 import { packTransportRoutes } from "./pack.js";
@@ -80,6 +80,66 @@ it("serves traced and ordinary packs during a competing write and resumes record
 		expect(count("usage_events")).toBe(1);
 		expect(count("retrieval_attempts")).toBe(1);
 		expect(store.db.pragma("busy_timeout", { simple: true })).toBe(750);
+	} finally {
+		if (writer.db.inTransaction) writer.db.exec("ROLLBACK");
+		await writer.closeAsync();
+		await store.closeAsync();
+		vi.unstubAllEnvs();
+	}
+});
+
+it("stores the record of a pack that was given out while the database was busy", async () => {
+	using temp = mkdtempDisposableSync(join(tmpdir(), "pack-late-record-"));
+	const path = join(temp.path, "test.sqlite");
+	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
+	const store = new MemoryStore(path);
+	const writer = new MemoryStore(path);
+	const app = packTransportRoutes(() => store);
+	const post = (route: string, body: object) =>
+		app.request(`/api/${route}`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(body),
+		});
+	const giveOut = async (source: string) => {
+		const attempt = { attempt_id: randomUUID(), source, source_session_id: "conversation" };
+		const response = await post("pack", {
+			context: "fixture contention",
+			all_projects: true,
+			attempt,
+		});
+		expect((await response.json()).item_ids).toHaveLength(1);
+		return attempt.attempt_id;
+	};
+	const record = (id: string) => getRetrievalAttempt(writer.db, id);
+	try {
+		store.remember(
+			store.startSession({ cwd: temp.path }),
+			"feature",
+			"fixture contention",
+			"sample",
+		);
+		writer.db.exec("BEGIN IMMEDIATE");
+		const ids = [await giveOut("claude"), await giveOut("codex"), await giveOut("pi")];
+		expect(ids.map(record)).toEqual([null, null, null]);
+		writer.db.exec("ROLLBACK");
+		// The host reports about its pack before the next retry.
+		const delivery = { action: "delivery", attempt_id: ids[0], delivery_status: "handed_off" };
+		expect((await post("prompt-pack-ledger", delivery)).status).toBe(200);
+		expect(record(ids[0] ?? "")).toMatchObject({
+			sourceSessionId: "conversation",
+			selectedCount: 1,
+			deliveryStatus: "handed_off",
+		});
+		await vi.waitFor(() =>
+			expect(ids.map((id) => record(id)?.source)).toEqual(["claude", "codex", "pi"]),
+		);
+
+		writer.db.exec("BEGIN IMMEDIATE");
+		const last = await giveOut("pi");
+		writer.db.exec("ROLLBACK");
+		await store.closeAsync();
+		expect(record(last)).toMatchObject({ source: "pi", sourceSessionId: "conversation" });
 	} finally {
 		if (writer.db.inTransaction) writer.db.exec("ROLLBACK");
 		await writer.closeAsync();

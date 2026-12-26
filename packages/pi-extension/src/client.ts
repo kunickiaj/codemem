@@ -15,6 +15,7 @@ import {
 	isViewerTargetConflict,
 	markStreamFailure,
 	type ProvenPack,
+	packAttempt,
 	parseProvenPack,
 	piHooksUrl,
 	proveAndPostPack,
@@ -299,8 +300,9 @@ export class PiCodememClient {
 		try {
 			const args = ["memory", "pack", query, "--json", "-n", String(this.config.injectLimit)];
 			if (this.project) args.push("--project", this.project);
-			args.push("--token-budget", String(tokenBudget));
+			args.push("--token-budget", String(tokenBudget), "--internal-ledger");
 			const { stdout } = await this.execCodemem(args, {
+				stdin: JSON.stringify(packAttempt(this.sessionId)),
 				signal,
 				timeoutMs: CLI_PACK_TIMEOUT_MS,
 			});
@@ -319,6 +321,7 @@ export class PiCodememClient {
 					context: query,
 					cwd: this.cwd,
 					project: this.project,
+					sessionId: this.sessionId,
 				}),
 				signal,
 				timeoutMs: CLI_PACK_TIMEOUT_MS,
@@ -347,6 +350,7 @@ export class PiCodememClient {
 				project: this.project,
 				tokenBudget,
 				signal: controller.signal,
+				attempt: packAttempt(this.sessionId),
 			});
 			if (!pack) return null;
 			logFetchedPack("viewer", pack, context, this.project);

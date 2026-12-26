@@ -3053,10 +3053,10 @@ function assembleOnThisThread(
  */
 /** Only wrap synchronous, best-effort writes. The timeout belongs to the whole
  * connection and must be restored before another request can use it. */
-export function withShortPackWriteWait<T>(db: Database, write: () => T): T {
+export function withShortPackWriteWait<T>(db: Database, write: () => T, waitMs = 25): T {
 	const previous = Number(db.pragma("busy_timeout", { simple: true }));
-	if (previous <= 25) return write();
-	db.pragma("busy_timeout = 25");
+	if (previous <= waitMs) return write();
+	db.pragma(`busy_timeout = ${waitMs}`);
 	try {
 		return write();
 	} finally {

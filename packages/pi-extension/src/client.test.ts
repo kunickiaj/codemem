@@ -619,6 +619,51 @@ describe("pi inject metrics", () => {
 	});
 });
 
+describe("conversation of a pack", () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
+	const NAMED = { source: "pi", stream_id: "conversation", source_session_id: "conversation" };
+
+	it("names the conversation to the Viewer", async () => {
+		stubPackBody({ pack_text: "viewer pack", metrics: { total_items: 1 } });
+		const client = new PiCodememClient(onlineConfig, createViewerRuntime(), {
+			sessionId: "conversation",
+		});
+		await client.fetchPackText("first");
+		await client.fetchPackText("second");
+		const attempts = vi
+			.mocked(fetch)
+			.mock.calls.filter(([, init]) => init?.method === "POST")
+			.map(([, init]) => JSON.parse(String(init?.body)).attempt);
+		expect(attempts).toEqual([expect.objectContaining(NAMED), expect.objectContaining(NAMED)]);
+		expect(attempts[0].attempt_id).not.toBe(attempts[1].attempt_id);
+	});
+
+	it("names the conversation to both commands without the Viewer", async () => {
+		const inputs: Record<string, unknown> = {};
+		const client = new PiCodememClient(offlineConfig, createViewerRuntime(), {
+			sessionId: "conversation",
+			execImpl: async (args, options) => {
+				inputs[args[0] ?? ""] = { args, input: JSON.parse(options?.stdin ?? "null") };
+				if (args[0] === "memory") throw new Error("pack missing");
+				return { stdout: "plain block", stderr: "" };
+			},
+		});
+		await client.fetchPackText("what changed?");
+		expect(inputs).toEqual({
+			memory: {
+				args: expect.arrayContaining(["pack", "--internal-ledger"]),
+				input: expect.objectContaining(NAMED),
+			},
+			"pi-hook-inject": {
+				args: ["pi-hook-inject"],
+				input: expect.objectContaining({ sessionId: "conversation" }),
+			},
+		});
+	});
+});
+
 describe("boundary CLI timeout budget", () => {
 	afterEach(() => {
 		vi.unstubAllGlobals();
