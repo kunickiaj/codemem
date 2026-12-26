@@ -60,7 +60,7 @@ const PAIR_FILTERS_REFUSED =
 	"These filters would send this pairing Projects it does not receive now. Only an administrator's device can do that. This device can send less. Nothing was changed.";
 
 const PAIR_ACCEPTED_NOTICE =
-	"Only pair devices you own. Once both devices have accepted, shared memories from every Project this pairing allows can sync between them without a coordinator.";
+	"Only pair devices you own. Nothing syncs between them without a coordinator yet. When it does, both devices must have accepted, and it sends shared memories from every Project this pairing allows.";
 
 const STALE_PIN =
 	"Pairing payload conflicts with the existing trusted fingerprint for this device. Remove or repair the old peer before accepting this pairing payload.";

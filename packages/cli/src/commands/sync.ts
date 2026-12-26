@@ -458,7 +458,7 @@ function printDoctorVerdict(report: {
 function printAwaitingPairings(awaiting: Array<{ peer_device_id: string; name: string | null }>) {
 	for (const peer of awaiting) {
 		console.log(
-			`- Waiting for you to accept: ${peer.name || peer.peer_device_id}. To sync with it without a coordinator, run \`codemem sync pair --accept-file\` with its pairing payload.`,
+			`- Waiting for you to accept: ${peer.name || peer.peer_device_id}. Sync without a coordinator isn't running yet. To allow it for this device, run \`codemem sync pair --accept-file\` with its pairing payload.`,
 		);
 	}
 }
