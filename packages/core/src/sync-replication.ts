@@ -161,6 +161,7 @@ import type {
 import {
 	endArrivedMove,
 	noteUnappliedOp,
+	noteUnappliedSnapshotItem,
 	recordingUnapplied,
 	type UnappliedReason,
 } from "./unapplied-changes.js";
@@ -4759,6 +4760,8 @@ export interface ApplyReplicationOpsOptions extends LocalCreationContext {
 	admittedFingerprint?: string;
 	/** How many changes `takeOutRefusedChanges` took out before. */
 	refusedEarlier?: number;
+	/** How a refused change arrived, where the list tells that apart from a regular exchange. */
+	refusedPath?: "paired" | "paired_snapshot";
 	/** A permitted snapshot must refuse a locally routed move before recording the op. */
 	requiredInboundWriteScope?: string;
 	keysDir?: string;
@@ -7170,7 +7173,18 @@ function authorCheckRules(
 		list(op, reason) {
 			if (reason !== "unreadable" && onlyVersionDiffers(db, op)) return;
 			const listed = reason === "unreadable" ? reason : "author_not_checked";
-			noteUnapplied(db, listableOp(op), options, listed, knownSpace(db, op.scope_id));
+			const space = knownSpace(db, op.scope_id);
+			const { refusedPath: path } = options;
+			if (!path) return noteUnapplied(db, listableOp(op), options, listed, space);
+			const source = {
+				peerDeviceId: inboundSender(options),
+				admittedPairing: options.admittedPairing,
+				stream: space,
+				path,
+			};
+			// A snapshot item gets another ID each time it's sent.
+			if (path === "paired_snapshot") noteUnappliedSnapshotItem(db, source, op, listed);
+			else noteUnappliedOp(db, source, listableOp(op), listed);
 		},
 	};
 }

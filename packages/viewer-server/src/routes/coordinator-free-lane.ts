@@ -151,6 +151,7 @@ function push(c: Context, input: CoordinatorFreeRequest): Response {
 			localDeviceId: input.localDeviceId,
 			peerDeviceId: input.peerDeviceId,
 			peerFingerprint: fingerprintPublicKey(input.peerSigningKey),
+			pairingInstanceId: input.pairingInstanceId,
 			scanner: input.store.scanner,
 		});
 		return c.json({
@@ -230,6 +231,7 @@ function receiveSnapshot(c: Context, input: CoordinatorFreeRequest): Response {
 			localDeviceId: input.localDeviceId,
 			peerDeviceId: input.peerDeviceId,
 			peerFingerprint: fingerprintPublicKey(input.peerSigningKey),
+			pairingInstanceId: input.pairingInstanceId,
 			snapshotId,
 			scanner: input.store.scanner,
 		});

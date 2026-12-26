@@ -10,11 +10,13 @@ import {
 	type CoordinatorSyncConfig,
 	readCoordinatorSyncConfig,
 } from "./coordinator-sync-config.js";
+import { MEMORY_AUTHOR_CHECK_ENABLED } from "./memory-author-switch.js";
 import { pairAccepted } from "./pair-acceptance.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { redactMemoryFields, SecretScanner } from "./secret-scanner.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import {
+	type ApplyReplicationOpsOptions,
 	type ApplyResult,
 	applyReplicationOps,
 	type CoordinatorFreeOutboundRules,
@@ -25,6 +27,7 @@ import {
 	replicationOpRequiresPersonalScopeAuthorization,
 	syncProjectAllowed,
 	syncVisibilityAllowed,
+	takeOutRefusedChanges,
 } from "./sync-replication.js";
 import { recordSyncTransferReceipts } from "./sync-transfer-activity.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
@@ -489,6 +492,7 @@ export function applyCoordinatorFreeOps(
 		localDeviceId: string;
 		peerDeviceId: string;
 		peerFingerprint: string;
+		pairingInstanceId?: string | null;
 		scanner?: SecretScanner;
 	},
 ): CoordinatorFreeApplyResult {
@@ -498,11 +502,11 @@ export function applyCoordinatorFreeOps(
 function applyInboundBatch(
 	db: Database,
 	ops: ReplicationOp[],
-	context: ApplyContext & { peerFingerprint: string },
+	context: ApplyContext,
 ): CoordinatorFreeApplyResult {
 	return recordingUnapplied(db, () => {
-		const outcome = applyInboundTransaction(db, ops, context);
-		noteAmbiguousBatch(db, ops, outcome.rejections, context);
+		const { checked, ...outcome } = applyInboundTransaction(db, ops, context);
+		noteAmbiguousBatch(db, checked, outcome.rejections, context);
 		return outcome;
 	});
 }
@@ -529,20 +533,47 @@ function noteAmbiguousBatch(
 function applyInboundTransaction(
 	db: Database,
 	ops: ReplicationOp[],
-	context: ApplyContext & { peerFingerprint: string },
-): CoordinatorFreeApplyResult {
+	context: ApplyContext,
+): CoordinatorFreeApplyResult & { checked: ReplicationOp[] } {
 	return db
-		.transaction((): CoordinatorFreeApplyResult => {
-			const rejections = coordinatorFreeInboundRejections(db, ops, context.peerDeviceId);
-			if (rejections.length > 0) return { applied: 0, skipped: 0, rejections, result: null };
-			const { result, written } = applyEach(db, ops, context);
+		.transaction(() => {
+			const checked = withoutRefused(db, ops, context);
+			const rejections = coordinatorFreeInboundRejections(db, checked, context.peerDeviceId);
+			if (rejections.length > 0)
+				return { applied: 0, skipped: 0, rejections, result: null, checked };
+			const { result, written } = applyEach(db, checked, context);
 			recordProvenance(db, written, context);
 			// Embeddings follow the rows written, in the same transaction as the writes.
 			queueVectorBackfillForIncrementalSync(db, result.vectorWork);
-			return { applied: result.applied, skipped: result.skipped, rejections: [], result };
+			const { applied, skipped } = result;
+			return { applied, skipped, rejections: [], result, checked };
 		})
 		.immediate();
 }
+
+/** The ops left once those that nobody vouches for are taken out. One of another form holds all. */
+function withoutRefused(
+	db: Database,
+	ops: ReplicationOp[],
+	context: ApplyContext,
+): ReplicationOp[] {
+	if (!MEMORY_AUTHOR_CHECK_ENABLED) return ops;
+	if (!ops.every((op) => laneOp(op, context.peerDeviceId))) return ops;
+	const skips = (op: ReplicationOp) => skipsOp(db, op, context);
+	return takeOutRefusedChanges(db, { ops }, context.localDeviceId, applyOptions(context), skips)
+		.ops;
+}
+
+/**
+ * The authenticated sender is the author apply checks tombstones against, and records a snapshot
+ * deletion for, as it does for the sender's ops.
+ */
+const applyOptions = (context: ApplyContext): ApplyReplicationOpsOptions => ({
+	activityPeerDeviceId: context.peerDeviceId,
+	admittedFingerprint: context.peerFingerprint,
+	admittedPairing: context.pairingInstanceId,
+	refusedPath: context.snapshotId == null ? "paired" : "paired_snapshot",
+});
 
 /**
  * Applies a page of the peer's snapshot. Each item becomes the op its author, the device the
@@ -557,6 +588,7 @@ export function applyCoordinatorFreeSnapshot(
 		localDeviceId: string;
 		peerDeviceId: string;
 		peerFingerprint: string;
+		pairingInstanceId?: string | null;
 		snapshotId: string;
 		scanner?: SecretScanner;
 	},
@@ -622,6 +654,9 @@ function wantedNow(db: Database, op: ReplicationOp, peerDeviceId: string): boole
 interface ApplyContext {
 	localDeviceId: string;
 	peerDeviceId: string;
+	peerFingerprint: string;
+	/** The pairing the exchange started under. */
+	pairingInstanceId?: string | null;
 	scanner?: SecretScanner;
 	/** Set for a snapshot page from the peer, whose items are tracked by receipt, not op ID. */
 	snapshotId?: string;
@@ -711,21 +746,21 @@ export function coordinatorFreeSnapshotTransferId(
 	]);
 }
 
+function skipsOp(db: Database, op: ReplicationOp, context: ApplyContext): boolean {
+	const received =
+		context.snapshotId != null && hasSnapshotReceipt(db, snapshotReceipt(op, context));
+	return received || !wantedNow(db, op, context.peerDeviceId);
+}
+
 function applyOne(db: Database, op: ReplicationOp, context: ApplyContext, totals: ApplyTotals) {
 	const total = totals.result;
 	const snapshot = context.snapshotId != null;
-	if (
-		(snapshot && hasSnapshotReceipt(db, snapshotReceipt(op, context))) ||
-		!wantedNow(db, op, context.peerDeviceId)
-	) {
+	if (skipsOp(db, op, context)) {
 		total.skipped += 1;
 		return;
 	}
-	// The authenticated sender is the author apply checks tombstones against, and records a
-	// snapshot deletion for, as it does for the sender's ops.
-	const result = applyReplicationOps(db, [op], context.localDeviceId, context.scanner, {
-		activityPeerDeviceId: context.peerDeviceId,
-	});
+	const { localDeviceId, scanner } = context;
+	const result = applyReplicationOps(db, [op], localDeviceId, scanner, applyOptions(context));
 	if (snapshot) forgetSnapshotItemOp(db, op, context, { applied: result.applied > 0 });
 	if (result.rejected > 0 || result.errors.length > 0) throw new LaneApplyError(result);
 	total.applied += result.applied;

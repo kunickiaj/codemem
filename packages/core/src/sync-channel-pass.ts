@@ -1255,6 +1255,7 @@ async function pullLane(
 			localDeviceId: context.local.device_id,
 			peerDeviceId: context.peerDeviceId,
 			peerFingerprint: context.peer.pinned_fingerprint,
+			pairingInstanceId: context.pairingInstanceId,
 			scanner: context.scanner,
 		});
 		if (applied.rejections.length > 0) throw new Error("channel pull rejected");
@@ -1529,6 +1530,7 @@ function applySnapshotPage(
 			localDeviceId: context.local.device_id,
 			peerDeviceId: context.peerDeviceId,
 			peerFingerprint: context.peer.pinned_fingerprint,
+			pairingInstanceId: context.pairingInstanceId,
 			snapshotId: state.snapshot_id,
 			scanner: context.scanner,
 		});
