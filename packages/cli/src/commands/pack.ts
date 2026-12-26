@@ -46,6 +46,11 @@ type PackCommandOptions = DbOpts &
 		internalLedger?: boolean;
 	};
 
+/**
+ * With the value `tokens`, a pack with `--internal-ledger` names its source tokens. A variable,
+ * because a codemem from before 0.53 fails on an unknown option.
+ */
+const SOURCES_VARIABLE = "CODEMEM_PACK_SOURCES";
 const MAX_INTERNAL_LEDGER_INPUT_BYTES = 16 * 1024;
 const INTERNAL_LEDGER_INPUT_TIMEOUT_MS = 1000;
 const FORBIDDEN_INTERNAL_KEYS = new Set([
@@ -420,6 +425,7 @@ async function packAction(
 				ledgerOutcome?.ok === false && ledgerOutcome.reason === "idempotency_conflict"
 					? ledgerOutcome
 					: undefined,
+				process.env[SOURCES_VARIABLE] === "tokens" ? sources : undefined,
 			);
 			return;
 		}
@@ -435,6 +441,7 @@ function emitPackResult(
 	output: ContextOutputOptions,
 	ledgerArtifactFingerprint?: string,
 	ledgerOutcome?: Extract<RetrievalLedgerWriteOutcome, { ok: false }>,
+	sourceTokens?: readonly string[],
 ): void {
 	if (opts.json) {
 		console.log(
@@ -445,6 +452,7 @@ function emitPackResult(
 						? { ledger_artifact_fingerprint: ledgerArtifactFingerprint }
 						: {}),
 					...(ledgerOutcome ? { ledger_outcome: ledgerOutcome } : {}),
+					...(sourceTokens ? { source_tokens: sourceTokens } : {}),
 				},
 				null,
 				2,
