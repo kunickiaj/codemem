@@ -79,10 +79,27 @@ export type AudienceProblem =
 	| "member_not_enrolled"
 	| "membership_out_of_date";
 
+/** Why a refused device has no access, the decisive reason first. */
+const REFUSAL_REASONS = ["device_refused", "device_excluded", "device_not_reviewed"] as const;
+export type RefusalReason = (typeof REFUSAL_REASONS)[number];
+
+/**
+ * Why a device loses its access although the audience still names it. For `device_refused`, each
+ * entry that names the device. Otherwise each Team that excludes it, or hasn't reviewed it.
+ */
+export interface AccessLoss {
+	readonly deviceId: string;
+	readonly entryKind: CoordinatorAudienceEntry["kind"];
+	readonly entryId: string;
+	readonly reason: RefusalReason;
+}
+
 export interface DerivedMembers {
 	readonly kind: "complete";
 	readonly gains: readonly string[];
 	readonly loses: readonly string[];
+	/** By device ID. A device in `loses` that isn't here has no entry left. */
+	readonly lostAccess: readonly AccessLoss[];
 	readonly unchanged: readonly string[];
 	/** The audience admits these, but their membership was revoked and stays revoked. */
 	readonly staysRemoved: readonly string[];
@@ -267,9 +284,31 @@ const choicesWith = ({ deviceChoices }: AudienceTeam, decision: Choice["decision
 	);
 
 interface TeamRefusals {
-	readonly refused: readonly string[];
+	readonly teamId: string;
+	readonly refused: ReadonlyMap<string, RefusalReason>;
 	/** Devices the Team may refuse, with what stops it from being certain. */
 	readonly unsure: ReadonlyMap<string, AudienceProblem>;
+}
+
+/** What a Team that takes reviewed devices only does with the devices of the people on its roster. */
+function unreviewedDevices(
+	{ inventory, snapshot }: Evidence,
+	team: AudienceTeam,
+): Pick<TeamRefusals, "unsure"> & { readonly notReviewed: readonly string[] } {
+	const notReviewed: string[] = [];
+	const unsure = new Map<string, AudienceProblem>();
+	const people = new Set(team.memberIdentityIds);
+	const included = choicesWith(team, "included");
+	for (const row of inventory.values()) {
+		const choice = included.get(row.deviceId);
+		if (choice) {
+			if (!isAbout(choice, row)) unsure.set(row.deviceId, "team_choice_changed");
+		} else if (mayBelongTo(row, people)) {
+			if (isOwnedDevice(row, snapshot.coordinatorId)) notReviewed.push(row.deviceId);
+			else unsure.set(row.deviceId, "ownership_unverified");
+		}
+	}
+	return { notReviewed, unsure };
 }
 
 /**
@@ -279,27 +318,28 @@ interface TeamRefusals {
  *   the roster lists. A removed person stays listed. A removal alone doesn't make its person
  *   someone the Team knew
  */
-function refusalsOf({ inventory, snapshot }: Evidence, team: AudienceTeam): TeamRefusals {
-	const refused = [...team.deniedDeviceIds, ...choicesWith(team, "excluded").keys()];
-	const unsure = new Map<string, AudienceProblem>();
-	if (team.deviceMode !== "reviewed_allowlist") return { refused, unsure };
-	const people = new Set(team.memberIdentityIds);
-	const included = choicesWith(team, "included");
-	for (const row of inventory.values()) {
-		const choice = included.get(row.deviceId);
-		if (choice) {
-			if (!isAbout(choice, row)) unsure.set(row.deviceId, "team_choice_changed");
-		} else if (mayBelongTo(row, people)) {
-			if (isOwnedDevice(row, snapshot.coordinatorId)) refused.push(row.deviceId);
-			else unsure.set(row.deviceId, "ownership_unverified");
-		}
-	}
-	return { refused, unsure };
+function refusalsOf(evidence: Evidence, team: AudienceTeam): TeamRefusals {
+	const { notReviewed, unsure } =
+		team.deviceMode === "reviewed_allowlist"
+			? unreviewedDevices(evidence, team)
+			: { notReviewed: [], unsure: new Map() };
+	const refused = new Map<string, RefusalReason>();
+	// The decisive reason for a device is set last.
+	for (const deviceId of notReviewed) refused.set(deviceId, "device_not_reviewed");
+	for (const deviceId of choicesWith(team, "excluded").keys())
+		refused.set(deviceId, "device_excluded");
+	for (const deviceId of team.deniedDeviceIds) refused.set(deviceId, "device_refused");
+	return { teamId: team.teamId, refused, unsure };
+}
+
+/** The people who can get something from the Team. */
+function currentMembers(team: AudienceTeam): Set<string> {
+	const removed = new Set(team.removedIdentityIds);
+	return new Set(team.memberIdentityIds.filter((id) => !removed.has(id)));
 }
 
 async function admitTeam(evidence: Evidence, team: AudienceTeam): Promise<string[]> {
-	const removed = new Set(team.removedIdentityIds);
-	const people = new Set(team.memberIdentityIds.filter((id) => !removed.has(id)));
+	const people = currentMembers(team);
 	const included = choicesWith(team, "included");
 	const missing = [...included.keys()].find(
 		(deviceId) => !evidence.inventory.has(deviceId) && !evidence.refused.has(deviceId),
@@ -332,7 +372,69 @@ function admitEntry(evidence: Evidence, entry: CoordinatorAudienceEntry): Promis
 	}
 }
 
-function compareMembers(evidence: Evidence, admitted: ReadonlySet<string>): DerivedMembers {
+const entryId = (entry: CoordinatorAudienceEntry) => {
+	if (entry.kind === "device") return entry.deviceId;
+	return entry.kind === "team" ? entry.teamId : entry.identityId;
+};
+
+/** Says which entries name a device or its person, whether or not they admit it. */
+function namingEntries(
+	{ inventory, snapshot }: Evidence,
+	audience: readonly CoordinatorAudienceEntry[],
+) {
+	const teams = new Map(snapshot.teams.map((team) => [team.teamId, team]));
+	const peopleOf = (entry: CoordinatorAudienceEntry) => {
+		if (entry.kind === "identity") return new Set([entry.identityId]);
+		const team = entry.kind === "team" ? teams.get(entry.teamId) : undefined;
+		return team ? currentMembers(team) : new Set<string>();
+	};
+	const people = new Map(audience.map((entry) => [entry, peopleOf(entry)]));
+	return (deviceId: string) => {
+		const row = inventory.get(deviceId);
+		return audience.filter((entry) => {
+			if (entry.kind === "device") return entry.deviceId === deviceId;
+			return row !== undefined && mayBelongTo(row, people.get(entry) ?? new Set());
+		});
+	};
+}
+
+/** The reason that decides, and the Teams it comes from. */
+function decisiveRefusal(refused: ReadonlySet<string>, teams: readonly TeamRefusals[], id: string) {
+	const teamsWith = (reason: RefusalReason) =>
+		teams.filter((team) => team.refused.get(id) === reason).map(({ teamId }) => teamId);
+	if (refused.has(id)) return { reason: "device_refused" as const, teamIds: [] };
+	const reason = REFUSAL_REASONS.find((candidate) => teamsWith(candidate).length > 0);
+	return reason ? { reason, teamIds: teamsWith(reason) } : null;
+}
+
+/** Why each of these devices has no access, for those that the audience still names. */
+function explainLosses(
+	{ evidence, teams }: { evidence: Evidence; teams: readonly TeamRefusals[] },
+	audience: readonly CoordinatorAudienceEntry[],
+	lost: readonly string[],
+): AccessLoss[] {
+	if (lost.length === 0) return [];
+	const naming = namingEntries(evidence, audience);
+	return lost.flatMap((deviceId) => {
+		const named = naming(deviceId);
+		const refusal = decisiveRefusal(evidence.refused, teams, deviceId);
+		if (named.length === 0 || !refusal) return [];
+		const { reason, teamIds } = refusal;
+		const entries: Pick<AccessLoss, "entryKind" | "entryId">[] =
+			reason === "device_refused"
+				? named.map((entry) => ({ entryKind: entry.kind, entryId: entryId(entry) }))
+				: teamIds.map((teamId) => ({ entryKind: "team", entryId: teamId }));
+		const order = (entry: (typeof entries)[number]) => `${entry.entryKind} ${entry.entryId}`;
+		return entries
+			.sort((a, b) => compareCodepoints(order(a), order(b)))
+			.map((entry) => ({ deviceId, ...entry, reason }));
+	});
+}
+
+function compareMembers(
+	evidence: Evidence,
+	admitted: ReadonlySet<string>,
+): Omit<DerivedMembers, "lostAccess"> {
 	const { active, revoked, inventory, refused, snapshot } = evidence;
 	for (const { deviceId, status, current } of snapshot.members) {
 		if (status === "revoked") continue;
@@ -368,14 +470,19 @@ export async function deriveSpaceMembers(
 		const teams = audience.flatMap((entry) =>
 			entry.kind === "team" ? [refusalsOf(checked, checkTeam(checked, entry.teamId))] : [],
 		);
-		const refused = new Set([...checked.refused, ...teams.flatMap((team) => team.refused)]);
+		const refused = new Set([
+			...checked.refused,
+			...teams.flatMap((team) => [...team.refused.keys()]),
+		]);
 		const evidence = { ...checked, refused };
 		const admitted = new Set<string>();
 		for (const entry of audience)
 			for (const deviceId of await admitEntry(evidence, entry)) admitted.add(deviceId);
 		for (const [deviceId, problem] of teams.flatMap(({ unsure }) => [...unsure]))
 			if (admitted.has(deviceId)) throw new AudienceUnavailable(problem, deviceId);
-		return compareMembers(evidence, admitted);
+		const members = compareMembers(evidence, admitted);
+		const lostAccess = explainLosses({ evidence: checked, teams }, audience, members.loses);
+		return { ...members, lostAccess };
 	} catch (error) {
 		if (!(error instanceof AudienceUnavailable)) throw error;
 		return { kind: "unavailable", problem: error.problem, subjectId: error.subjectId };

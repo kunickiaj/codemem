@@ -33,11 +33,16 @@ describe("SQLite Team roster commit", () => {
 });
 
 it.each([
-	["one more person", "members", "INSERT INTO coordinator_team_members VALUES (NEW.team_id, 'x')"],
+	[
+		"one more person",
+		"members",
+		"INSERT OR IGNORE INTO coordinator_team_members VALUES (NEW.team_id, 'x')",
+	],
 	[
 		"another person",
 		"members",
-		"UPDATE coordinator_team_members SET identity_id = 'x' WHERE identity_id = NEW.identity_id",
+		`UPDATE coordinator_team_members SET identity_id = 'x' || identity_id
+		 WHERE identity_id = NEW.identity_id`,
 	],
 	[
 		"one more choice",
@@ -51,12 +56,12 @@ it.each([
 		"UPDATE coordinator_team_device_choices SET decision = 'excluded' WHERE team_id = NEW.team_id",
 	],
 ])("writes nothing when a trigger leaves %s", (_name, table, statement) =>
-	run(async ({ db, b, edit }) => {
+	run(async ({ db, a, b, edit }) => {
 		await db.query(
 			`CREATE TRIGGER changes AFTER INSERT ON coordinator_team_${table} BEGIN ${statement}; END`,
 		);
 		const before = await snapshot(db);
-		await expect(edit(roster([b], { deviceChoices: [choice(b)] }))).rejects.toThrow(
+		await expect(edit(roster([a, b], { deviceChoices: [choice(b)] }))).rejects.toThrow(
 			"team_roster_commit_incomplete",
 		);
 		expect(await snapshot(db)).toEqual(before);
@@ -66,13 +71,13 @@ it.each([
 it.each(["device_mode = 'reviewed_allowlist'", "revision = 9"])(
 	"writes nothing when a trigger sets %s on the Team",
 	(assignment) =>
-		run(async ({ db, b, edit }) => {
+		run(async ({ db, a, b, edit }) => {
 			await db.query(
 				`CREATE TRIGGER changes AFTER INSERT ON coordinator_team_members BEGIN
 				 UPDATE coordinator_teams SET ${assignment} WHERE team_id = NEW.team_id; END`,
 			);
 			const before = await snapshot(db);
-			await expect(edit(roster([b]))).rejects.toThrow("team_roster_commit_incomplete");
+			await expect(edit(roster([a, b]))).rejects.toThrow("team_roster_commit_incomplete");
 			expect(await snapshot(db)).toEqual(before);
 		}),
 );
@@ -85,7 +90,7 @@ it("writes the stored tables when temporary ones have the same names", () =>
 		)(async ({ db, scope, a, b, teamId, edit }) => {
 			for (const table of EVIDENCE_TABLES)
 				sqlite.exec(`CREATE TEMP TABLE ${table} AS SELECT * FROM main.${table} WHERE 0`);
-			const contents = roster([b], { deviceChoices: [choice(b)] });
+			const contents = roster([a, b], { deviceChoices: [choice(a, "excluded"), choice(b)] });
 			expect(await edit(contents)).toMatchObject({ kind: "committed" });
 			const read = await readTeamRoster(audienceBackend(db), { ...scope, teamId });
 			expect(read).toMatchObject({ revision: 2, contents });
@@ -219,40 +224,47 @@ interface World {
 	readonly spaces: AudienceContext[];
 }
 
-async function applyEdit({ editor, model, devices, spaces }: World, step: Step) {
-	const { teamId, backend } = editor;
-	const isTeam = step.kind === "team";
-	// The roster can't take back a person who was removed from the Team.
-	const people = [...new Set(step.people)].filter((index) => !isTeam || !model.removed.has(index));
-	const pick = (indexes: number[]) => devices.filter((_device, index) => indexes.includes(index));
-	if (isTeam) {
-		const { excluded, reviewedOnly } = step;
-		// Nobody can review a device of a removed person any more. An older review counts.
-		const reviewable = (index: number) =>
-			!model.removed.has(ownerOf(index)) || model.roster.included.includes(index);
-		const included = step.devices.filter((index) => !excluded.includes(index) && reviewable(index));
-		const result = await editor.edit(
+const pick = (devices: Device[], indexes: number[]) =>
+	devices.filter((_device, index) => indexes.includes(index));
+
+async function applyTeamEdit({ editor, model, devices }: World, step: Step) {
+	const { excluded, reviewedOnly } = step;
+	// Nobody can review a device of a removed person any more. An older review counts.
+	const reviewable = (index: number) =>
+		!model.removed.has(ownerOf(index)) || model.roster.included.includes(index);
+	const included = step.devices.filter((index) => !excluded.includes(index) && reviewable(index));
+	const edit = (people: number[]) =>
+		editor.edit(
 			roster(
 				people.map((index) => ({ identityId: PEOPLE[index] as string })),
 				{
 					deviceMode: reviewedOnly ? "reviewed_allowlist" : "person_all_devices",
 					deviceChoices: [
-						...pick(excluded).map((item) => choice(item, "excluded")),
-						...pick(included).map((item) => choice(item)),
+						...pick(devices, excluded).map((item) => choice(item, "excluded")),
+						...pick(devices, included).map((item) => choice(item)),
 					],
 				},
 			),
 		);
-		expect(result).toMatchObject({ kind: "committed" });
-		// The edit leaves removed people out, and the roster keeps them.
-		const kept = model.roster.people.filter((index) => model.removed.has(index));
-		model.roster = { people: [...people, ...kept], excluded, included, reviewedOnly };
-		for (const space of model.spaces.filter(({ namesTeam }) => namesTeam)) model.settle(space);
-		return;
-	}
+	// The roster can't take back a person who was removed from the Team.
+	const wanted = [...new Set(step.people)].filter((index) => !model.removed.has(index));
+	const staying = model.roster.people.filter((index) => !model.removed.has(index));
+	if (staying.some((index) => !wanted.includes(index)))
+		expect(await edit(wanted)).toMatchObject({ reason: "member_not_removed" });
+	const people = [...new Set([...wanted, ...staying])];
+	expect(await edit(people)).toMatchObject({ kind: "committed" });
+	// The edit leaves removed people out, and the roster keeps them.
+	const kept = model.roster.people.filter((index) => model.removed.has(index));
+	model.roster = { people: [...people, ...kept], excluded, included, reviewedOnly };
+	for (const space of model.spaces.filter(({ namesTeam }) => namesTeam)) model.settle(space);
+}
+
+async function applyAudienceEdit({ editor, model, devices, spaces }: World, step: Step) {
+	const { teamId, backend } = editor;
+	const people = [...new Set(step.people)];
 	const context = spaces[step.space] as AudienceContext;
 	const entries = [
-		...pick(step.devices).map(({ entry }) => entry),
+		...pick(devices, step.devices).map(({ entry }) => entry),
 		...people.map((index) => identity(PEOPLE[index] as string)),
 		...(step.namesTeam ? [team(teamId)] : []),
 	];
@@ -331,10 +343,13 @@ propTest(
 				await managedSpace(editor, "two", team(editor.teamId)),
 			];
 			const world = { editor, model: new Model(), devices, spaces };
+			await editor.db.query("DELETE FROM coordinator_team_members");
 			expect(await editor.edit(roster([]))).toMatchObject({ kind: "committed" });
 			for (const step of sequence) {
 				const isEdit = step.kind === "team" || step.kind === "audience";
-				await (isEdit ? applyEdit(world, step) : applyEvent(world, step));
+				await (isEdit
+					? (step.kind === "team" ? applyTeamEdit : applyAudienceEdit)(world, step)
+					: applyEvent(world, step));
 				expect(await memberStatus(world)).toEqual(world.model.spaces.map(({ status }) => status));
 			}
 		}),

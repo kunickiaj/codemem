@@ -1,4 +1,5 @@
 import {
+	type AccessLoss,
 	type AudienceEnrollment,
 	type AudienceProblem,
 	type AudienceTeam,
@@ -47,6 +48,7 @@ export interface TeamRosterRefusal {
 		| "team_not_found"
 		| "roster_revision_conflict"
 		| "member_removed"
+		| "member_not_removed"
 		| "audience_too_large"
 		| "audience_evidence_incomplete";
 	/** The Space that stops the edit, when one does. */
@@ -81,10 +83,16 @@ export interface TeamRosterPlan extends TeamTarget {
 	readonly coordinatorId: string;
 	readonly revision: number;
 	readonly contents: TeamRosterContents;
+	/**
+	 * People this edit adds. They can leave the Team only when their removal is recorded, and then
+	 * no edit can add them again.
+	 */
+	readonly addedIdentityIds: readonly string[];
 	/** What changes in each Space whose audience names the Team, by Space ID. */
 	readonly spaces: readonly (SpaceMembershipChanges & {
 		/** The audience admits these, but their membership was revoked and stays revoked. */
 		readonly staysRemoved: readonly string[];
+		readonly lostAccess: readonly AccessLoss[];
 	})[];
 	/**
 	 * Archived Spaces that name the Team. The edit leaves their memberships alone. They give no
@@ -238,7 +246,8 @@ export async function readTeamRoster(
 /**
  * The new roster, with everyone on the stored one whose removal is on record. They get nothing
  * from the Team. Their place on the roster is the only record that the Team knew them, and it
- * keeps refusing their devices that nobody reviewed.
+ * keeps refusing their devices that nobody reviewed. For the same reason, an edit can't leave out
+ * anyone else (`droppedMemberRefusal`).
  */
 function withRemovedMembers(
 	contents: TeamRosterContents,
@@ -252,6 +261,21 @@ function withRemovedMembers(
 	});
 }
 
+/**
+ * Leaving someone out would let in their unreviewed devices that have another entry, and nothing
+ * would show later that the Team knew the person. This doesn't depend on the device mode, because
+ * an edit can change that.
+ */
+function droppedMemberRefusal(
+	{ team }: TeamReading,
+	contents: TeamRosterContents,
+): TeamRosterRefusal | null {
+	const listed = new Set(contents.memberIdentityIds);
+	const dropped = team?.memberIdentityIds.filter((identityId) => !listed.has(identityId)) ?? [];
+	const [subjectId] = dropped.sort(compareCodepoints);
+	return subjectId === undefined ? null : refuse("member_not_removed", { subjectId });
+}
+
 function addedMemberRefusal(
 	{ team, refusals, evidence }: TeamReading,
 	contents: TeamRosterContents,
@@ -261,7 +285,7 @@ function addedMemberRefusal(
 	const known = new Set(evidence.ledgerIdentityIds);
 	for (const identityId of contents.memberIdentityIds) {
 		if (kept.has(identityId)) continue;
-		// The person would get nothing. Coming back takes a new invitation.
+		// A removal from a Team is permanent.
 		if (removed.has(identityId)) return refuse("member_removed", { subjectId: identityId });
 		if (!known.has(identityId)) return incomplete("identity_unknown", identityId);
 	}
@@ -324,8 +348,8 @@ async function changesIn(
 			hasKey,
 		);
 		if (lists.kind === "unavailable") return incomplete(lists.problem, lists.subjectId, scopeId);
-		const { gains, loses, unchanged, staysRemoved } = lists;
-		changes.push({ scopeId, gains, loses, unchanged, staysRemoved });
+		const { gains, loses, lostAccess, unchanged, staysRemoved } = lists;
+		changes.push({ scopeId, gains, loses, lostAccess, unchanged, staysRemoved });
 	}
 	return changes;
 }
@@ -339,12 +363,9 @@ async function planDigest(
 		[groupId, teamId, coordinatorId, revision],
 		[contents.deviceMode, contents.memberIdentityIds],
 		contents.deviceChoices.map((choice) => Object.values(choice)),
-		spaces.map(({ scopeId, gains, loses, unchanged, staysRemoved }) => [
-			scopeId,
-			gains,
-			loses,
-			unchanged,
-			staysRemoved,
+		spaces.map(({ scopeId, gains, loses, lostAccess, unchanged, staysRemoved }) => [
+			...[scopeId, gains, loses, unchanged, staysRemoved],
+			lostAccess.map((loss) => Object.values(loss)),
 		]),
 		archivedScopeIds,
 	]);
@@ -360,7 +381,9 @@ async function rosterRefusal(
 ): Promise<TeamRosterRefusal | null> {
 	if ((reading.team?.revision ?? 0) !== revision) return refuse("roster_revision_conflict");
 	return (
-		addedMemberRefusal(reading, contents) ?? (await changedChoiceRefusal(reading, contents, hasKey))
+		droppedMemberRefusal(reading, contents) ??
+		addedMemberRefusal(reading, contents) ??
+		(await changedChoiceRefusal(reading, contents, hasKey))
 	);
 }
 
@@ -408,6 +431,9 @@ export async function planTeamRoster(
 		coordinatorId: reading.coordinatorId,
 		revision,
 		contents,
+		addedIdentityIds: contents.memberIdentityIds.filter(
+			(identityId) => !reading.team?.memberIdentityIds.includes(identityId),
+		),
 		spaces,
 		archivedScopeIds: reading.headers
 			.filter(({ active }) => active !== 1)

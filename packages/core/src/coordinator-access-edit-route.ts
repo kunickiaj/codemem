@@ -1,4 +1,5 @@
 import type { Context } from "hono";
+import type { AccessLoss } from "./coordinator-audience-derivation.js";
 import { type CoordinatorSignedRouteDeps, signedCaller } from "./coordinator-signed-route.js";
 import type { CoordinatorEnrollment, CoordinatorStore } from "./coordinator-store-contract.js";
 
@@ -20,6 +21,25 @@ export interface AccessCall {
 	/** Empty for a GET. */
 	readonly body: Fields;
 }
+
+/** The entries of a preview's `lost_access`. A removal from a Team answers the same fields. */
+export const lostAccessJson = (losses: readonly AccessLoss[]) =>
+	losses.map(({ deviceId, entryKind, entryId, reason }) => ({
+		device_id: deviceId,
+		entry_kind: entryKind,
+		entry_id: entryId,
+		problem: reason,
+		permanent: true,
+	}));
+
+const LOST_FOR_GOOD = {
+	code: "access_lost_for_good",
+	message:
+		"A device that loses access to a Space loses it for good. The same device ID doesn't get it back, even if an exclusion is undone or the device is reviewed later.",
+};
+
+/** What an admin has to know before committing an edit that ends access. */
+export const accessWarnings = (endsAccess: boolean) => (endsAccess ? [LOST_FOR_GOOD] : []);
 
 interface AccessRoute {
 	invalid(): Response;

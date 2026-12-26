@@ -2,6 +2,7 @@ import { expect } from "vitest";
 import {
 	commitOf,
 	GROUP,
+	LOST_FOR_GOOD,
 	type RouteFixture,
 	type RouteRequest,
 	routeTest,
@@ -88,11 +89,13 @@ stores("reads, previews and commits an edit", async (fixture) => {
 	const { revision: _revision, ...contents } = edit;
 	const lists = {
 		...contents,
+		added_identity_ids: ["person-c"],
 		scopes: [
 			{
 				scope_id: SPACE,
 				gains: [candidate.deviceId],
 				loses: [member.deviceId],
+				lost_access: [],
 				unchanged: [],
 				stays_removed: [],
 			},
@@ -106,6 +109,14 @@ stores("reads, previews and commits an edit", async (fixture) => {
 		revision: 0,
 		...lists,
 		digest: expect.any(String),
+		warnings: [
+			LOST_FOR_GOOD,
+			{
+				code: "people_leave_only_by_removal",
+				message:
+					"A person added to a Team can leave it only when their removal from the Team is recorded. After that, a roster edit can't add the person again.",
+			},
+		],
 		needs_upgrade_confirmation: true,
 		batch_ms: 0,
 		request_nonce: preview.nonce,
@@ -128,6 +139,52 @@ stores("reads, previews and commits an edit", async (fixture) => {
 		status: 409,
 		body: { error: "roster_revision_conflict" },
 	});
+});
+
+stores("says before an exclusion is committed that it ends access for good", async (fixture) => {
+	const { candidate, send, members } = fixture;
+	await nameTeam(fixture);
+	const first = editOf(fixture);
+	await send("POST", commitOf(first, (await send("POST", first, PREVIEW)).body.digest));
+	const [included] = first.device_choices;
+	const excluding = {
+		...first,
+		revision: 1,
+		device_choices: [{ ...included, decision: "excluded" }],
+	};
+	const preview = await send("POST", excluding, PREVIEW);
+	expect(preview.body).toMatchObject({
+		added_identity_ids: [],
+		scopes: [
+			{
+				loses: [candidate.deviceId],
+				lost_access: [
+					{
+						device_id: candidate.deviceId,
+						entry_kind: "team",
+						entry_id: TEAM,
+						problem: "device_excluded",
+						permanent: true,
+					},
+				],
+			},
+		],
+		warnings: [LOST_FOR_GOOD],
+	});
+	expect(members()).toContain("candidate active");
+	await send("POST", commitOf(excluding, preview.body.digest));
+
+	const again = await send("POST", { ...first, revision: 2 }, PREVIEW);
+	expect(again.body).toMatchObject({
+		scopes: [{ gains: [], loses: [], stays_removed: [candidate.deviceId] }],
+		warnings: [],
+	});
+	expect(await send("POST", { ...first, revision: 2, member_identity_ids: [] }, PREVIEW)).toEqual(
+		expect.objectContaining({
+			status: 409,
+			body: { error: "member_not_removed", subject_id: "person-c" },
+		}),
+	);
 });
 
 stores("answers each refusal with its status and details, and changes nothing", async (fixture) => {

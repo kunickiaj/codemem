@@ -2,6 +2,7 @@ import {
 	type AudienceEnrollment,
 	type AudienceProblem,
 	keyCheck,
+	type RefusalReason,
 } from "./coordinator-audience-derivation.js";
 import type { DeviceRemovalBackend, RemovalStatement } from "./coordinator-device-removal.js";
 import { KEY_REFUSED_SQL } from "./coordinator-key-refusal.js";
@@ -38,11 +39,8 @@ export interface LostAccess {
 	readonly device_id: string;
 	readonly entry_kind: "device" | "identity" | "team";
 	readonly entry_id: string;
-	/**
-	 * What is out of date about the entry, that the Team hasn't reviewed the device, or that the
-	 * device is refused by a removal, a block, a denial or a Team's exclusion.
-	 */
-	readonly problem: AudienceProblem | "device_not_reviewed" | "device_refused";
+	/** What is out of date about the entry, or why the device is refused (see `AccessLoss`). */
+	readonly problem: AudienceProblem | RefusalReason;
 	/** This device ID never gets the Space back, whatever is repaired or reviewed later. */
 	readonly permanent: true;
 }
@@ -106,17 +104,18 @@ const ROUTE = `CASE WHEN NOT coalesce(${NAMES_DEVICE}, 0) THEN NULL
   WHEN ${CHOICE_CHANGED} THEN 'team_choice_changed'
   ELSE 'valid' END`;
 
-/** 'refused' or 'not_reviewed' when the Team keeps the device out, what leaves that open, or null. */
+/** A `RefusalReason` when the Team keeps the device out, what leaves that open, or null. */
 const VETO = `CASE WHEN x.kind <> 'team' THEN NULL
-  WHEN c.decision = 'excluded' OR EXISTS (SELECT 1 FROM main.coordinator_team_recovery_denials n
+  WHEN EXISTS (SELECT 1 FROM main.coordinator_team_recovery_denials n
    WHERE n.group_id = q.group_id AND n.team_id = x.subject_id AND n.device_id = m.device_id)
-   THEN 'refused'
+   THEN 'device_refused'
+  WHEN c.decision = 'excluded' THEN 'device_excluded'
   WHEN t.team_id IS NULL THEN 'team_unavailable'
   WHEN t.device_mode <> 'reviewed_allowlist' THEN NULL
   WHEN ${CHOICE_CHANGED} THEN 'team_choice_changed'
   WHEN c.device_id IS NULL AND EXISTS (SELECT 1
     FROM main.coordinator_team_members p WHERE p.team_id = t.team_id AND p.identity_id IN ${PERSON})
-   THEN CASE WHEN ${OWNED} THEN 'not_reviewed' ELSE 'ownership_unverified' END END`;
+   THEN CASE WHEN ${OWNED} THEN 'device_not_reviewed' ELSE 'ownership_unverified' END END`;
 
 /** One row for each active membership of the person in a Space that names the Team, and each entry. */
 const ENTRIES_SQL = `SELECT m.scope_id, m.device_id, m.rowid AS membership, x.kind, x.subject_id,
@@ -146,12 +145,14 @@ const PROBLEM = "coalesce(nullif(route, 'valid'), veto)";
  */
 const LOST_SQL = `SELECT scope_id, device_id, membership,
   CASE WHEN count(route) = 0 THEN '[]'
-   WHEN max(refused) OR max(veto = 'refused')
+   WHEN max(refused) OR max(veto = 'device_refused')
     THEN json_group_array(json_array(kind, subject_id, 'device_refused'))
      FILTER (WHERE route IS NOT NULL)
-   WHEN max(veto = 'not_reviewed')
-    THEN json_group_array(json_array(kind, subject_id, 'device_not_reviewed'))
-     FILTER (WHERE veto = 'not_reviewed')
+   WHEN max(veto = 'device_excluded')
+    THEN json_group_array(json_array(kind, subject_id, veto)) FILTER (WHERE veto = 'device_excluded')
+   WHEN max(veto = 'device_not_reviewed')
+    THEN json_group_array(json_array(kind, subject_id, veto))
+     FILTER (WHERE veto = 'device_not_reviewed')
    ELSE json_group_array(json_array(kind, subject_id, ${PROBLEM}))
     FILTER (WHERE ${PROBLEM} IS NOT NULL) END AS reasons
  FROM (${ENTRIES_SQL}) GROUP BY scope_id, device_id

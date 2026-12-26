@@ -1,9 +1,11 @@
 import type { Context, Hono } from "hono";
 import {
+	accessWarnings,
 	type Fields,
 	hasOnly,
 	isFields,
 	isText,
+	lostAccessJson,
 	serveAccessRoute,
 } from "./coordinator-access-edit-route.js";
 import type { CoordinatorAudienceEntry } from "./coordinator-audience-derivation.js";
@@ -105,6 +107,7 @@ const planJson = (plan: Omit<AudiencePlan, "kind">) => ({
 	...headerJson(plan),
 	gains: plan.gains,
 	loses: plan.loses,
+	lost_access: lostAccessJson(plan.lostAccess),
 	unchanged: plan.unchanged,
 	stays_removed: plan.staysRemoved,
 	without_access: plan.withoutAccess,
@@ -137,7 +140,12 @@ async function preview({ operations, target, body }: Call): Promise<Answer> {
 	const { batchMs: batch_ms, needsUpgradeConfirmation: needs_upgrade_confirmation } = result;
 	return {
 		kind: "answer",
-		json: { ...planJson(result), needs_upgrade_confirmation, batch_ms },
+		json: {
+			...planJson(result),
+			warnings: accessWarnings(result.loses.length > 0),
+			needs_upgrade_confirmation,
+			batch_ms,
+		},
 	};
 }
 

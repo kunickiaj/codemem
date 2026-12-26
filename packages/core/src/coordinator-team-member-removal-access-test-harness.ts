@@ -253,14 +253,7 @@ const REFUSED: Tie[] = [
 			await revoke(seated.editor.db, seated.target, "device_id");
 		},
 	],
-	[
-		"is excluded by the Team",
-		"person_all_devices",
-		async (seated) => {
-			await ownEntry(seated);
-			await choose(seated.editor.db, seated.teamId, seated.target.entry, "excluded");
-		},
-	],
+
 	[
 		"has a denial for the Team",
 		"person_all_devices",
@@ -270,15 +263,7 @@ const REFUSED: Tie[] = [
 			await deny(editor.db, editor.scope, teamId, target);
 		},
 	],
-	[
-		"is excluded by another Team, with an earlier key",
-		"person_all_devices",
-		async (seated) => {
-			await ownEntry(seated);
-			const pin = { ...seated.target.entry, ...earlier };
-			await choose(seated.editor.db, await otherTeam(seated), pin, "excluded");
-		},
-	],
+
 	[
 		"has a denial for another Team",
 		"person_all_devices",
@@ -371,6 +356,26 @@ const LOST: [string, Mode, (seated: Seat) => Promise<Problem[]>, DeviceOptions?]
 		async (seated) => {
 			await ownEntry(seated);
 			return [byTeam(await otherTeam(seated, "reviewed_allowlist"), "device_not_reviewed")];
+		},
+	],
+	[
+		"the Team excludes it",
+		"person_all_devices",
+		async (seated) => {
+			await ownEntry(seated);
+			await choose(seated.editor.db, seated.teamId, seated.target.entry, "excluded");
+			return [byTeam(seated.teamId, "device_excluded")];
+		},
+	],
+	[
+		"another Team excludes it with an earlier key, and the Team hasn't reviewed it",
+		"reviewed_allowlist",
+		async (seated) => {
+			await ownEntry(seated);
+			const other = await otherTeam(seated);
+			const pin = { ...seated.target.entry, ...earlier };
+			await choose(seated.editor.db, other, pin, "excluded");
+			return [byTeam(other, "device_excluded")];
 		},
 	],
 	[
@@ -663,7 +668,9 @@ function registerScope(run: Run) {
 				teammate.identityId,
 			);
 			const named = await managedSpace(editor, "named", team(teamId));
-			const unrelated = await managedSpace(editor, "unrelated", target.entry);
+			// Its entry is out of date, which would end the access in a Space that names the Team.
+			const stale = { ...target.entry, keyFingerprint: earlier.keyFingerprint };
+			const unrelated = await managedSpace(editor, "unrelated", stale);
 			for (const space of [named, unrelated]) await join(space, target);
 
 			expect(await record(seated)).toMatchObject({ access: { ended: 2 } });

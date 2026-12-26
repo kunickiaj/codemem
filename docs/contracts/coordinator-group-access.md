@@ -83,7 +83,8 @@ A preview and a commit return these lists of device IDs:
 | List | Meaning |
 |---|---|
 | `gains` | Gets a membership |
-| `loses` | Its membership ends |
+| `loses` | Its membership ends, for good for that device ID |
+| `lost_access` | Why a device in `loses` has no access although an entry still names it. See below |
 | `unchanged` | Keeps its membership |
 | `stays_removed` | The audience admits it, but its membership was revoked. A revoked membership is never made active again |
 | `without_access` | Has its own entry, but is removed, blocked, denied for this Space, refused by a Team that the Space names, or turned off |
@@ -95,10 +96,18 @@ A preview and a commit return these lists of device IDs:
   entry: not by another Team, its person or its own entry. A Team refuses:
   - a device with a denial for the Team, which is permanent
   - a device that the Team's roster excludes, for as long as it does
-  - with `reviewed_allowlist`, a device that the roster doesn't include, when its person is in the
-    Team or was removed from it. Including the device ends this
-- So adding a Team to a Space can end the access of a device that has its own entry, and a
-  membership that ends isn't given back. The preview lists it under `loses`.
+  - with `reviewed_allowlist`, a device that the roster doesn't include, when its person is on the
+    roster. Removed people stay on it. Including the device ends this
+- **So an edit can end the access of a device that another entry admits, and that is permanent.**
+  Undoing the exclusion or reviewing the device later doesn't give the membership back. The
+  preview and the commit list each such device in `lost_access`, with `device_id`, `entry_kind`,
+  `entry_id`, `permanent: true` and a `problem`:
+  - `device_excluded` or `device_not_reviewed`: the entry is the Team that excludes the device, or
+    hasn't reviewed it.
+  - `device_refused`: the device is removed, blocked, or denied for the Space or a Team. Each entry
+    that names it is listed.
+- A preview also has `warnings`, a list of `code` and `message`. A client shows each message before
+  the admin commits. `access_lost_for_good` comes with every edit that ends a membership.
 - A device that the Team includes keeps what other entries give it after its person is removed
   from the Team.
 - An edit that takes a Team out of a Space stores a Space denial for each device with a denial for
@@ -148,8 +157,10 @@ and an edit of revision 0 gives it one. The roster has three fields:
   the decision `included` or `excluded`. A new or changed choice names the device's current key
   and ownership record. A stored choice can be sent again as it is.
 
-A preview and a commit return `scopes`, with `scope_id`, `gains`, `loses`, `unchanged` and
-`stays_removed` for each Space that names the Team.
+A preview and a commit return `scopes`, with `scope_id`, `gains`, `loses`, `lost_access`,
+`unchanged` and `stays_removed` for each Space that names the Team. They also return
+`added_identity_ids`, the people that the edit adds. A preview has the same `warnings` as an
+audience edit's.
 
 - A device that another entry of the audience still admits keeps its membership, unless the new
   roster refuses it. An exclusion, or a change to `reviewed_allowlist` without a choice for the
@@ -162,11 +173,16 @@ A preview and a commit return `scopes`, with `scope_id`, `gains`, `loses`, `unch
 - The edit leaves the memberships of a Space that isn't active alone, and lists the Space in
   `archived_scope_ids`. They give no access, and the Space can't become active while one of them
   is still active.
-- An edit can't add a person whose removal from the Team is on record, and can't newly include one
-  of their devices. It answers `409 member_removed`. Taking a person off the roster ends what the
-  Team gave them and records no removal.
-- **A removed person who is on the roster stays there.** An edit that leaves them out keeps them,
-  and its answer lists them. The Team gives them nothing. With `reviewed_allowlist`, their place
+- **An edit can't take a person off the roster unless their removal from the Team is on record.** It
+  answers `409 member_not_removed` with the person in `subject_id`, whatever the device mode is.
+  Without this, a person's unreviewed devices could get in through another entry, and nothing
+  would show later that the Team knew the person.
+- An edit can't add a person whose removal is on record, and can't newly include one of their
+  devices. It answers `409 member_removed`. So a person added by mistake can leave only through a
+  recorded removal, and no edit can add them again. The preview of an edit that adds people warns
+  about this, with the code `people_leave_only_by_removal`.
+- **A removed person stays on the roster.** An edit that leaves them out keeps them, and its
+  answer lists them. The Team gives them nothing. With `reviewed_allowlist`, their place
   on the roster is what keeps refusing their unreviewed devices. The refusal ends when the Team
   changes to `person_all_devices`, or in a Space that no longer names the Team. The preview shows
   each device that gains access. Neither change stores a denial or brings back a revoked
@@ -216,7 +232,7 @@ batch also ends the person's memberships in every active Space that names the Te
 | Field | Meaning |
 |---|---|
 | `ended` | How many memberships end |
-| `lost_access` | Why a device loses its access although another entry names it: `scope_id`, `device_id`, `entry_kind`, `entry_id`, `problem` and `permanent`, which is always `true`. The `problem` says what is out of date about the entry. `device_not_reviewed` names the Team that hasn't reviewed the device. `device_refused` means that a removal, a block, a denial or a Team's exclusion refuses the device whatever the entry says |
+| `lost_access` | Why a device loses its access although another entry names it: `scope_id`, `device_id`, `entry_kind`, `entry_id`, `problem` and `permanent`, which is always `true`. The `problem` says what is out of date about the entry. `device_not_reviewed` names the Team that hasn't reviewed the device. `device_excluded` names the Team that excludes it. `device_refused` means that a removal, a block or a denial refuses the device whatever the entry says |
 | `truncated` | `true` when there are more than the 1,000 reasons listed |
 
 - Repeating the request ends whatever has become active since. Its answer covers everything that

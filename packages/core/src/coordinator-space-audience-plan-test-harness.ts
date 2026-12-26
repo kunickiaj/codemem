@@ -280,6 +280,7 @@ function registerPlans(adopted: Run) {
 				entries: [gained, kept, off, revoked].map(({ entry }) => entry),
 				gains: [gained.deviceId],
 				loses: [lost.deviceId],
+				lostAccess: [],
 				unchanged: [kept.deviceId],
 				staysRemoved: [revoked.deviceId],
 				withoutAccess: [off.deviceId],

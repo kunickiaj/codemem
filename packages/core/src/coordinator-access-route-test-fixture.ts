@@ -12,6 +12,12 @@ import { verifySignature } from "./sync-auth.js";
 
 const SECRET = "fixture-admin";
 export const GROUP = "group a/1";
+/** What a preview says about an edit that ends access. */
+export const LOST_FOR_GOOD = {
+	code: "access_lost_for_good",
+	message:
+		"A device that loses access to a Space loses it for good. The same device ID doesn't get it back, even if an exclusion is undone or the device is reviewed later.",
+};
 export const SPACE = "space-1";
 
 export interface RouteRequest {

@@ -167,7 +167,8 @@ function registerReads(run: Run) {
 function registerPlans(run: Run) {
 	it("lists what changes in every Space that names the Team, and in no other", () =>
 		run(async (context) => {
-			const { scope, device, a, b, teamId } = context;
+			const { db, scope, device, a, b, teamId } = context;
+			await removePerson(db, scope.groupId, teamId, a.identityId);
 			const revoked = await device("revoked", { identityId: b.identityId });
 			const otherMember = await device("other");
 			const otherTeam = await context.team(otherMember);
@@ -185,14 +186,15 @@ function registerPlans(run: Run) {
 
 			const { plan: result } = await planned(context, roster([b]));
 
-			const none = { gains: [], loses: [], unchanged: [], staysRemoved: [] };
+			const none = { gains: [], loses: [], lostAccess: [], unchanged: [], staysRemoved: [] };
 			expect(result).toEqual({
 				kind: "plan",
 				groupId: scope.groupId,
 				teamId,
 				coordinatorId: scope.coordinatorId,
 				revision: 1,
-				contents: roster([b]),
+				contents: roster([a, b]),
+				addedIdentityIds: [b.identityId],
 				spaces: [
 					{
 						...none,
@@ -292,7 +294,7 @@ function registerRefusedDevices(run: Run) {
 			await turnOff(db, off);
 			const { plan: result } = await planned(
 				context,
-				roster([b], {
+				roster([context.a, b], {
 					deviceMode: "reviewed_allowlist",
 					deviceChoices: [b, byId, byKey, off].map((item) => choice(item)),
 				}),
@@ -334,6 +336,32 @@ function registerRosterRefusals(run: Run) {
 		}));
 }
 
+function registerLeaving(run: Run) {
+	it.each(["person_all_devices", "reviewed_allowlist"] as const)(
+		"refuses to take someone off the roster while no removal is on record (%s)",
+		(deviceMode) =>
+			run(async (context) => {
+				const { db, scope, a, b, teamId } = context;
+				const notRemoved = refused("member_not_removed", { subjectId: a.identityId });
+				for (const contents of [roster([], { deviceMode }), roster([b], { deviceMode })])
+					expect(await plan(context, contents)).toEqual(notRemoved);
+				await removePerson(db, scope.groupId, teamId, a.identityId);
+				expect((await planned(context, roster([], { deviceMode }))).plan.contents).toMatchObject({
+					memberIdentityIds: [a.identityId],
+				});
+			}),
+	);
+
+	it("names the people it adds, and nobody who was there already", () =>
+		run(async (context) => {
+			const { a, b } = context;
+			const added = async (contents: TeamRosterContents) =>
+				(await planned(context, contents)).plan.addedIdentityIds;
+			expect(await added(roster([a, b]))).toEqual([b.identityId]);
+			expect(await added(roster([a]))).toEqual([]);
+		}));
+}
+
 function registerRemovedOnRoster(run: Run) {
 	it("counts a removed person who stays on the roster towards its size", () =>
 		run(async (context) => {
@@ -341,8 +369,10 @@ function registerRemovedOnRoster(run: Run) {
 			const others = Array.from({ length: AUDIENCE_LIMITS.people }, (_item, index) => ({
 				identityId: `other-${index}`,
 			}));
-			// Large enough to reach the check of the people themselves.
-			expect(await plan(context, roster(others))).toMatchObject({ problem: "identity_unknown" });
+			// As many people as fit, so this reaches the check of the people themselves.
+			expect(await plan(context, roster([a, ...others.slice(1)]))).toMatchObject({
+				problem: "identity_unknown",
+			});
 			await removePerson(db, scope.groupId, teamId, a.identityId);
 			expect(await plan(context, roster(others))).toEqual(refused("audience_too_large"));
 		}));
@@ -368,7 +398,10 @@ function registerChoiceRefusals(run: Run) {
 			expect(await plan(context, withChoice({ ...old, decision: "included" }))).toEqual(changed);
 			// An old exclusion still refuses the device once the person joins.
 			expect(
-				await plan(context, { ...withChoice(old), memberIdentityIds: [b.identityId] }),
+				await plan(context, {
+					...withChoice(old),
+					memberIdentityIds: [a, b].map(({ identityId }) => identityId),
+				}),
 			).toMatchObject({ plan: { spaces: [{ gains: [] }] } });
 		}));
 
@@ -419,10 +452,10 @@ function registerBrokenSpaces(run: Run) {
 		],
 	])("refuses the whole edit when one Space %s, and names the Space", (_name, breakIt, answer) =>
 		run(async (context) => {
-			const { b, teamId } = context;
+			const { a, b, teamId } = context;
 			const second = await managedSpace(context, "second", team(teamId));
 			await breakIt(second);
-			expect(await plan(context, roster([b]))).toEqual({
+			expect(await plan(context, roster([a, b]))).toEqual({
 				...answer,
 				scopeId: second.scope.scopeId,
 			});
@@ -506,7 +539,7 @@ function registerConfirmation(run: Run) {
 			const asks = async (contents: TeamRosterContents) =>
 				(await planned(context, contents)).plan.needsUpgradeConfirmation;
 			expect(await asks(roster([a, b]))).toBe(true);
-			expect(await asks(roster([]))).toBe(false);
+			expect(await asks(roster([a]))).toBe(false);
 			await recordEdit(context, { id: `${scope.scopeId}-grant`, action: "grant" });
 			expect(await asks(roster([a, b]))).toBe(false);
 		}));
@@ -710,6 +743,7 @@ export function registerTeamRosterPlanTests(
 	});
 	describe("refusals", () => {
 		registerRosterRefusals(run);
+		registerLeaving(run);
 		registerRemovedOnRoster(run);
 		registerChoiceRefusals(run);
 		registerBrokenSpaces(run);
