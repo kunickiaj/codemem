@@ -457,6 +457,8 @@ describe("CI sharding contract", () => {
 		assert.deepEqual(testCommands, ["node scripts/ci-changed-tests.mjs test:ci:parallel"]);
 		assert.ok(step, "expected the Test shard step");
 		assert.match(step, /^ {10}CI_TEST_SHARD: \$\{\{ matrix\.shard \}\}\/3$/m);
+		// Test databases are thrown away, and syncing them to the runner's disk timed tests out.
+		assert.match(step, /^ {10}TMPDIR: \/dev\/shm$/m);
 		assert.match(
 			step,
 			/^ {10}CI_TEST_BASE: \$\{\{ !contains\(github\.event\.pull_request\.labels\.\*\.name, 'ci:full'\) && github\.event\.pull_request\.base\.sha \|\| '' \}\}$/m,
