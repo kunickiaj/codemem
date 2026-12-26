@@ -28,7 +28,7 @@ const stored = () => db.prepare("SELECT * FROM memory_copy_placements").all();
 
 const beforeStep37 = `DROP TRIGGER memory_copy_placements_end;
 	DROP TRIGGER memory_copy_placements_forget; DROP TABLE memory_copy_placements;
-	DELETE FROM schema_migrations WHERE id >= 37;`;
+	DROP TABLE space_read_denials; DELETE FROM schema_migrations WHERE id >= 37;`;
 
 beforeEach(() => {
 	db = new Database(":memory:");
@@ -48,7 +48,7 @@ it("starts empty on an existing store, whatever a memory's metadata says", () =>
 	const copyId = memoryCopyId(db, memoryId);
 	const before = db.prepare("SELECT * FROM memory_items").all();
 
-	expect(applySchemaMigrations(db, stepsForOpenStore)).toEqual([37, 38, 39, 40, 41]);
+	expect(applySchemaMigrations(db, stepsForOpenStore)).toEqual([37, 38, 39, 40, 41, 42]);
 
 	expect(stored()).toEqual([]);
 	expect(db.prepare("SELECT * FROM memory_items").all()).toEqual(before);

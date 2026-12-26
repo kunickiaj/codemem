@@ -497,6 +497,7 @@ describe("the creator step, which runs in the same transaction", () => {
 			expect.objectContaining({ id: 39 }),
 			expect.objectContaining({ id: 40 }),
 			expect.objectContaining({ id: 41 }),
+			expect.objectContaining({ id: 42 }),
 		]);
 		const store = open();
 		cleanups.push(() => store.close());

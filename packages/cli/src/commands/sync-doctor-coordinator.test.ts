@@ -28,6 +28,8 @@ async function doctor(coordinatorUrl: string) {
 	return JSON.parse(String(log.mock.calls[0]?.[0])) as {
 		coordinator_transport: string;
 		issues: string[];
+		hidden_memories: unknown[];
+		unclear_memories: unknown[];
 	};
 }
 
@@ -54,4 +56,5 @@ it("accepts plain http when this device allows it", async () => {
 it("reports nothing for an HTTPS coordinator", async () => {
 	const report = await doctor("https://coordinator.example.test");
 	expect(report.coordinator_transport).toBe("ok");
+	expect(report).toMatchObject({ hidden_memories: [], unclear_memories: [] });
 });
