@@ -17,6 +17,7 @@ import {
 } from "./recipient-policy-identifiers.js";
 
 const EXPECTED_COORDINATOR_TABLES = [
+	"coordinator_access_commits",
 	"coordinator_account_change_attempts",
 	"coordinator_auth_account_connection_history",
 	"coordinator_auth_account_connection_orders",
@@ -40,6 +41,7 @@ const EXPECTED_COORDINATOR_TABLES = [
 	"coordinator_device_rejoin_audit_log",
 	"coordinator_device_removals",
 	"coordinator_device_revocations",
+	"coordinator_group_access",
 	"coordinator_headless_link_code_limits",
 	"coordinator_headless_link_provenance",
 	"coordinator_identity_group_grants",
@@ -67,6 +69,8 @@ const EXPECTED_COORDINATOR_TABLES = [
 	"coordinator_source_attachment_assignments",
 	"coordinator_source_attachment_attempts",
 	"coordinator_source_attachments",
+	"coordinator_space_audience_entries",
+	"coordinator_space_device_denials",
 	"coordinator_team_device_choices",
 	"coordinator_team_group_bindings",
 	"coordinator_team_member_removals",

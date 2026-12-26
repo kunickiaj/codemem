@@ -65,6 +65,10 @@ import {
 	SOURCE_ATTACHMENT_MIGRATION_NAME,
 	SOURCE_ATTACHMENT_STORAGE_PRESENT_SQL,
 } from "./coordinator-source-attachment-storage.js";
+import {
+	SPACE_AUDIENCE_MIGRATION,
+	SPACE_AUDIENCE_PRESENT_SQL,
+} from "./coordinator-space-audience-schema.js";
 import { TEAM_GROUP_BINDING_MIGRATION_NAME } from "./coordinator-team-group-bindings.js";
 import {
 	TEAM_MEMBER_REMOVAL_MIGRATION_NAME,
@@ -142,6 +146,11 @@ const STAGE_LAST_MIGRATION: Readonly<Record<"v2" | "prior_extension" | "current"
 	current: COORDINATOR_AUTH_STAGE_MIGRATIONS.accountUnlink,
 };
 
+// Several migrations need managed Space storage. The baseline statement joins the check once,
+// because a copy of it for each of them would exceed D1's statement limit. A WITH name can't be
+// used here: D1's SQLite counts its tables again for each reference and refuses the statement.
+const MANAGED_SCOPE_READY_SQL = "managed_scope_storage.present";
+
 /**
  * Migrations numbered after the last auth stage. They do not change the stage, so a
  * current database may or may not contain one. A baseline records each of them only
@@ -171,14 +180,16 @@ const POST_STAGE_MIGRATION_READINESS_SQL: Readonly<Record<string, string>> = Obj
 	[PROJECT_INVENTORY_MIGRATION]: PROJECT_INVENTORY_PRESENT,
 	[SOURCE_ATTACHMENT_MIGRATION_NAME]: SOURCE_ATTACHMENT_STORAGE_PRESENT_SQL,
 	[TEAM_ROSTER_MIGRATION_NAME]: TEAM_ROSTER_STORAGE_PRESENT_SQL,
-	[MANAGED_SCOPE_MIGRATION_NAME]: MANAGED_SCOPE_STORAGE_PRESENT_SQL,
+	[MANAGED_SCOPE_MIGRATION_NAME]: MANAGED_SCOPE_READY_SQL,
 	[MANAGED_TRANSFER_WINDOW_MIGRATION]: `SELECT
-		(${MANAGED_SCOPE_STORAGE_PRESENT_SQL}) AND (${MANAGED_TRANSFER_WINDOW_PRESENT_SQL})`,
+		(${MANAGED_SCOPE_READY_SQL}) AND (${MANAGED_TRANSFER_WINDOW_PRESENT_SQL})`,
 	[MANAGED_MEMBER_APPROVAL_MIGRATION]: `SELECT
-		(${MANAGED_SCOPE_STORAGE_PRESENT_SQL}) AND (${MANAGED_MEMBER_APPROVAL_PRESENT})`,
+		(${MANAGED_SCOPE_READY_SQL}) AND (${MANAGED_MEMBER_APPROVAL_PRESENT})`,
 	[MANAGED_TRANSFER_DRAIN_MIGRATION]: `SELECT
-		(${MANAGED_SCOPE_STORAGE_PRESENT_SQL}) AND (${MANAGED_TRANSFER_DRAIN_PRESENT_SQL})`,
+		(${MANAGED_SCOPE_READY_SQL}) AND (${MANAGED_TRANSFER_DRAIN_PRESENT_SQL})`,
 	[PROJECT_SPACE_MIGRATION]: `SELECT (${PROJECT_SPACE_PRESENT_SQL})`,
+	[SPACE_AUDIENCE_MIGRATION]: `SELECT
+		(${MANAGED_SCOPE_READY_SQL}) AND (${SPACE_AUDIENCE_PRESENT_SQL})`,
 });
 
 /**
@@ -250,7 +261,7 @@ export function coordinatorAuthStageBaselineSql(
 	ledger = "d1_migrations",
 ): string {
 	const names = coordinatorD1BaselineMigrations(stage);
-	return `INSERT INTO ${ledger} (name) SELECT column1 FROM (VALUES ${names.map((n) => `(${quote(n)})`).join(",")}) WHERE (${stageGuardSql(stage)}) AND ${BASE_INVENTORY_SQL} AND ${POST_STAGE_GUARD_SQL} AND column1 NOT IN (SELECT name FROM ${ledger})`;
+	return `INSERT INTO ${ledger} (name) SELECT column1 FROM (VALUES ${names.map((n) => `(${quote(n)})`).join(",")}) CROSS JOIN (${MANAGED_SCOPE_STORAGE_PRESENT_SQL}) AS managed_scope_storage WHERE (${stageGuardSql(stage)}) AND ${BASE_INVENTORY_SQL} AND ${POST_STAGE_GUARD_SQL} AND column1 NOT IN (SELECT name FROM ${ledger})`;
 }
 
 const statementFile = (header: string[], statements: readonly string[]) =>
