@@ -73,4 +73,28 @@ describe("AdvancedSyncStatus", () => {
 			expect(root.textContent).not.toContain("Sync is on");
 		},
 	);
+
+	it("doesn't read as OK while changes from a paired device are missing", () => {
+		state.lastSyncStatus = {
+			unapplied_incomplete: true,
+			sync_health: {
+				state: "exchange_succeeded",
+				peer_count: 1,
+				attention_count: 0,
+				unverified_count: 0,
+				stale_count: 0,
+			},
+		};
+
+		const root = renderStatus({
+			state: "healthy",
+			badgeLabel: "Healthy",
+			meta: "",
+			nextAction: null,
+		});
+
+		expect(root.querySelector('[role="status"] .sync-health-state')?.textContent).toContain(
+			"Sync: Incomplete",
+		);
+	});
 });

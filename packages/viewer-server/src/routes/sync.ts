@@ -270,6 +270,7 @@ import {
 } from "../application/coordinator-maintenance.js";
 import { readPeerSyncHealth } from "../application/sync-health.js";
 import { buildSyncStatusResponse, type SyncRuntimeStatus } from "../application/sync-status.js";
+import { addUnappliedChanges } from "../application/sync-unapplied.js";
 import { snapshotErrorStatus, snapshotPageRequest } from "../snapshot-source.js";
 import {
 	type ChannelBinding,
@@ -5496,7 +5497,7 @@ function readPeerScopeDiagnostics(store: MemoryStore, showDiag: boolean) {
 		.get();
 	const localDeviceId = deviceRow?.device_id ?? null;
 	const loadDiagnosticKey = createPeerScopeDiagnosticKeyLoader();
-	return rows.map((row) => ({
+	const peers: Record<string, unknown>[] = rows.map((row) => ({
 		...mapPeerRow(
 			store,
 			row,
@@ -5508,6 +5509,8 @@ function readPeerScopeDiagnostics(store: MemoryStore, showDiag: boolean) {
 		),
 		sync_health: health.get(String(row.peer_device_id)),
 	}));
+	addUnappliedChanges(store, peers);
+	return peers;
 }
 
 /** The apply skips a change in a Space this device left, so the batch is not refused for it. */

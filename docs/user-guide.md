@@ -1616,7 +1616,7 @@ After a coordinator removes this device from sharing, sync no longer contacts th
   which stored copy it's for, for example because it has two copies of the same memory. These
   changes will not arrive by themselves, and this version cannot fix that yet. To see the copies,
   run `codemem sync duplicates --all-spaces`.
-  - `codemem status`, `sync doctor` and `sync peers` say how many there
+  - `codemem status`, `sync doctor`, `sync peers` and the Viewer's device list say how many there
     are for each device and Space, and since when. Such a device is shown as incomplete.
   - `codemem sync unapplied --dismiss <id>` marks a change as seen. `--dismiss-unlisted <device>`
     does the same for a device's changes that aren't listed. This ends the warning. It doesn't

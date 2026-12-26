@@ -733,3 +733,30 @@ describe("overall sync summary", () => {
 		expect(mount.textContent).not.toContain("OK");
 	});
 });
+
+it.each([
+	["exchange_succeeded", "Sync: Incomplete", "stale"],
+	["needs_attention", "Sync needs attention", "needs_attention"],
+] as const)(
+	"never heads a %s summary with OK while changes are missing",
+	(state, headline, tone) => {
+		const health: OverallSyncHealth = {
+			state,
+			peer_count: 1,
+			attention_count: 0,
+			unverified_count: 0,
+			stale_count: 0,
+		};
+
+		act(() =>
+			render(
+				<SyncHealthSummary health={health} incomplete />,
+				document.body.firstElementChild as HTMLElement,
+			),
+		);
+
+		const summary = document.querySelector(".sync-health-summary");
+		expect(summary?.querySelector(".sync-health-state")?.textContent).toContain(headline);
+		expect(summary?.getAttribute("data-state")).toBe(tone);
+	},
+);

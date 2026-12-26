@@ -33,8 +33,9 @@ import {
 	serviceDeviceItems,
 } from "../lib/device-identity-inventory";
 import { copyToClipboard } from "../lib/dom";
+import { formatTimestamp } from "../lib/format";
 import { hasPendingPairingCode, onPendingPairingCode } from "../lib/pairing-handoff";
-import { state } from "../lib/state";
+import { type SyncPeerUnapplied, state } from "../lib/state";
 import { syncHealthLabel as evidenceLabel, type PeerSyncHealth } from "../lib/sync-health";
 import { confirmAndBlockEnrolledDevice } from "./device-block-enrolled";
 import { confirmAndDisconnectDevice, type DeviceDisconnectDependencies } from "./device-disconnect";
@@ -96,6 +97,8 @@ export interface DevicePeerSyncInput {
 	statusAvailable: boolean;
 	/** Why this device refused to sync with the peer directly, as the server's code. */
 	directSyncRefusal?: string | null;
+	unapplied?: SyncPeerUnapplied | null;
+	unappliedEarlier?: string | null;
 }
 
 export interface DeviceSyncFeedback {
@@ -1797,6 +1800,9 @@ function syncHealthLabel(
 	if (sendFailed) return "Send failed";
 	if (receiveFailed) return "Receive failed";
 	if (peer.syncHealth?.state === "needs_attention") return "Attempt failed";
+	// A device whose changes are missing here never reads as OK.
+	if (peer.syncHealth?.state === "exchange_succeeded" && peer.unapplied)
+		return peer.unapplied.label;
 	return evidenceLabel(peer.syncHealth);
 }
 
@@ -1806,6 +1812,13 @@ function deviceSyncStatusUnavailable(device: DeviceProjection, options: DevicesR
 		options.refreshError === true ||
 		device.syncPeer?.statusAvailable === false
 	);
+}
+
+/** Missing changes color a device that would otherwise read as working. */
+function syncHealthTone(peer: DevicePeerSyncInput | null | undefined) {
+	const health = peer?.syncHealth?.state;
+	if (health !== "needs_attention" && peer?.unapplied?.state === "incomplete") return "stale";
+	return health;
 }
 
 function DeviceNameSyncState({
@@ -1820,12 +1833,35 @@ function DeviceNameSyncState({
 	const unavailable = deviceSyncStatusUnavailable(device, options);
 	const showState = device.syncPeer?.paired && !unavailable;
 	return (
-		<SyncHealthState
-			label={`Sync: ${syncHealthLabel(device, isLocal, unavailable)}`}
-			state={showState ? device.syncPeer?.syncHealth?.state : undefined}
-		/>
+		<>
+			<SyncHealthState
+				label={`Sync: ${syncHealthLabel(device, isLocal, unavailable)}`}
+				state={showState ? syncHealthTone(device.syncPeer) : undefined}
+			/>
+			{showState ? <DeviceUnapplied peer={device.syncPeer} /> : null}
+		</>
 	);
 }
+
+function DeviceUnapplied({ peer }: { peer: DevicePeerSyncInput | null | undefined }) {
+	const unapplied = peer?.unapplied;
+	const earlier = peer?.unappliedEarlier;
+	if (!unapplied && !earlier) return null;
+	return (
+		<div className="small devices-unapplied">
+			{unapplied ? <p>{unapplied.message}</p> : null}
+			{unapplied?.spaces.map((space) => (
+				<p key={`${space.label}:${space.since}`}>
+					{space.label ?? "More than one Space"}: {changeCount(space.open + space.seen)} since{" "}
+					{formatTimestamp(space.since)}
+				</p>
+			))}
+			{earlier ? <p>{earlier}</p> : null}
+		</div>
+	);
+}
+
+const changeCount = (count: number) => (count === 1 ? "1 change" : `${count} changes`);
 
 function DeviceSyncCell({
 	device,
@@ -2635,7 +2671,14 @@ function DevicesSyncSummary({ options }: { options: DevicesRendererOptions }) {
 		options.refreshError || options.syncStatusUnavailable || options.loading || options.loadError;
 	return (
 		<>
-			<SyncHealthSummary health={state.lastSyncStatus?.sync_health} unavailable={unavailable} />
+			<SyncHealthSummary
+				health={state.lastSyncStatus?.sync_health}
+				unavailable={unavailable}
+				incomplete={state.lastSyncStatus?.unapplied_incomplete}
+			/>
+			{!unavailable && state.lastSyncStatus?.unapplied_note ? (
+				<p className="small">{state.lastSyncStatus.unapplied_note}</p>
+			) : null}
 			{options.rejoinHistoryRevision !== undefined ? (
 				<DeviceRejoinHistory
 					key={options.rejoinHistoryProfile}
