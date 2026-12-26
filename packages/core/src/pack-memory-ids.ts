@@ -210,9 +210,18 @@ const ARTIFACTS: MemoryIdFields<PackArtifacts> = {
  * visibility check.
  */
 export function packArtifactMemoryIds(artifacts: PackArtifacts): number[] | null {
+	return completeIds(() => idsIn(ARTIFACTS, artifacts));
+}
+
+/** The same for the pack alone, without the memories that only its trace names. */
+export function packResponseMemoryIds(response: PackResponse): number[] | null {
+	return completeIds(() => idsIn(RESPONSE, response));
+}
+
+function completeIds(read: () => unknown[]): number[] | null {
 	let ids: unknown[];
 	try {
-		ids = idsIn(ARTIFACTS, artifacts);
+		ids = read();
 	} catch (error) {
 		if (error instanceof UnknownPackField) return null;
 		throw error;

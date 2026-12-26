@@ -774,6 +774,7 @@ export {
 	FORGET_FAILED_MESSAGE,
 	type ForgetRefusal,
 } from "./forget-not-saved.js";
+export { packSources } from "./held-pack.js";
 export {
 	askWhileReadable,
 	type HeldSources,

@@ -59,6 +59,14 @@ it("gives a pack's tokens to a plugin that asks, and says which still hold", asy
 	expect(held.some((token) => token.startsWith(`${spaces.unauthorizedId}.`))).toBe(false);
 });
 
+it("gives no token for a memory that didn't fit into the pack", async () => {
+	vi.stubEnv("CODEMEM_PACK_SOURCES", "tokens");
+	const whole = JSON.parse(await pack("--internal-ledger"));
+	const small = JSON.parse(await pack("--internal-ledger", "--budget", "1"));
+	expect(small.item_ids.length).toBeLessThan(whole.item_ids.length);
+	expect(small.source_tokens).toHaveLength(small.item_ids.length);
+});
+
 it("shows no token to anyone else", async () => {
 	const plain = await pack("--internal-ledger");
 	expect(plain).toContain(fixture.spaces.unauthorizedTitle);

@@ -71,6 +71,46 @@ describe("the tokens of a pack", () => {
 		expect(pack.source_tokens).toEqual([]);
 	});
 
+	it("leave out memories that were considered and didn't fit", async () => {
+		const small = { ...request(), attempt: attempt(), token_budget: 1 };
+		const pack = await (await post("/api/pack", small, ASKS)).json();
+		const ids = pack.source_tokens.map((token: string) => Number(token.split(".")[0]));
+		const all = await (await post("/api/pack", request(), ASKS)).json();
+		expect(pack.item_ids.length).toBeLessThan(all.item_ids.length);
+		expect(ids.sort()).toEqual([...pack.item_ids].sort());
+	});
+
+	it("are never kept by a cache", async () => {
+		const cached = async (headers: object) =>
+			(await post("/api/pack", request(), headers as never)).headers.get("Cache-Control");
+		expect(await cached(ASKS)).toBe("no-store");
+	});
+
+	it.each([
+		["the Viewer's own page", { Origin: ORIGIN }],
+		["a browser that sends no origin", { "Sec-Fetch-Site": "same-origin" }],
+	])("aren't given to %s", async (_name, headers) => {
+		const refused = await post("/api/pack", request(), { ...ASKS, ...headers });
+		expect(refused.status).toBe(403);
+		expect(await refused.text()).toBe("");
+		expect((await post("/api/pack", request(), headers)).status).toBe(200);
+		const tokens = { ...target, source_tokens: [] };
+		expect((await post("/api/pack/check", tokens, headers)).status).toBe(403);
+	});
+
+	it("can't be asked for with a release, whose text is another one", async () => {
+		const release = { session_id: "talk", attempt_id: randomUUID(), ordinary_digest: "a" };
+		const refused = await post(
+			"/api/pack",
+			{ ...target, release },
+			{
+				...ASKS,
+				"X-Codemem-Pack": "release",
+			},
+		);
+		expect(refused.status).toBe(400);
+	});
+
 	it.each([
 		["a pack", () => post("/api/pack", request())],
 		["a pack with an attempt", () => post("/api/pack", { ...request(), attempt: attempt() })],
@@ -136,11 +176,35 @@ describe("the check", () => {
 		["no Identity", { identity_target: undefined }, 400],
 		["a field it doesn't know", { more: 1 }, 400],
 		["a token that isn't text", { source_tokens: [1] }, 400],
+		["a token that is too long", { source_tokens: ["1".repeat(129)] }, 400],
 		["too many tokens", { source_tokens: Array(10_001).fill("1") }, 400],
 	])("confirms nothing for a request with %s", async (_name, more, status) => {
 		const response = await check(tokens, more);
 		expect(response.status).toBe(status);
 		expect(await response.text()).not.toMatch(TOKEN);
+	});
+
+	it("stops reading a request that is too large, without opening the store", async () => {
+		const open = vi.spyOn(fixture.store, "hasCurrentIdentity");
+		let read = 0;
+		const body = new ReadableStream({
+			pull(controller) {
+				read += 1;
+				controller.enqueue(new Uint8Array(65_536).fill(32));
+				if (read === 1000) controller.close();
+			},
+		});
+		const init = { method: "POST", body, duplex: "half" } as RequestInit;
+		const response = await app.request(`${ORIGIN}/api/pack/check`, init);
+		expect(response.status).toBe(413);
+		expect(read).toBeLessThan(30);
+		expect(open).not.toHaveBeenCalled();
+	});
+
+	it("has room for the largest list", async () => {
+		const longest = `${"9".repeat(16)}.pack.${"a".repeat(64)}`;
+		const response = await check(Array(10_000).fill(longest));
+		expect(await response.json()).toEqual({ held: [] });
 	});
 
 	it("confirms nothing when the store can't be used", async () => {
