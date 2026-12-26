@@ -125,14 +125,15 @@ function deniedUses(reader: SessionReader, sessions: Sql): Sql | null {
 /**
  * Runs `check` in one snapshot, and tells it whether extraction is left to a Viewer in another
  * process. While a refusal is stored, only that Viewer knows which uses aren't stored yet. It is
- * looked up before the snapshot begins, so what a Viewer stored before it stopped is in there.
+ * looked up before the snapshot begins, so what a Viewer stored before it stopped is in there. A
+ * refusal that is stored after the first look counts as if a Viewer were running, until the next try.
  */
 export function inExtractionSnapshot<T>(
 	{ db, deviceId }: Pick<SessionReader, "db" | "deviceId">,
 	check: (leftToViewer: boolean) => T,
 ): T {
-	const elsewhere = isViewerRunningElsewhere(db.name);
-	return inOneSnapshot(db, () => check(elsewhere && hasSpaceReadDenials(db, deviceId)));
+	const mayBeElsewhere = !hasSpaceReadDenials(db, deviceId) || isViewerRunningElsewhere(db.name);
+	return inOneSnapshot(db, () => check(mayBeElsewhere && hasSpaceReadDenials(db, deviceId)));
 }
 
 /**

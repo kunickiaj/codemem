@@ -217,6 +217,7 @@ it("leaves extraction to a Viewer in another process while a refusal is stored",
 	try {
 		// Without a refusal there is nothing that a waiting record could tell.
 		expect(isSessionWithheld(store, TALK)).toBe(false);
+		expect(isViewerRunningElsewhere).not.toHaveBeenCalled();
 		deny();
 		expect(await flush(settings)).toEqual({ flushed: 0, updatedState: 0 });
 		expect(sent).toEqual([]);
@@ -232,6 +233,19 @@ it("leaves extraction to a Viewer in another process while a refusal is stored",
 	const lock = acquireViewerWriterLock(dbPath);
 	expect(isSessionWithheld(store, TALK)).toBe(false);
 	lock.release();
+});
+
+it("waits for the next try when a refusal is stored while it is being checked", () => {
+	const { store, spaces, deny } = fixture;
+	capture();
+	use(spaces.authorizedId);
+	const transaction = store.db.transaction.bind(store.db);
+	vi.spyOn(store.db, "transaction").mockImplementationOnce(((run: () => unknown) => {
+		deny();
+		return transaction(run);
+	}) as never);
+	expect(isSessionWithheld(store, TALK)).toBe(true);
+	expect(isSessionWithheld(store, TALK)).toBe(false);
 });
 
 it("stops extraction and replay in another process when a Viewer starts before the request", async () => {
