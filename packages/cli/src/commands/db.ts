@@ -1056,6 +1056,7 @@ const runMemoryRedactSecrets = (
 			limit,
 			dryRun: opts.dryRun === true,
 			scanner: store.scanner,
+			readContext: () => store.ownershipFilterContext(),
 		});
 
 		if (opts.json) {

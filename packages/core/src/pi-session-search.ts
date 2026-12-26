@@ -15,8 +15,11 @@
  */
 
 import type { Database } from "./db.js";
+import { localReadContext } from "./local-read-context.js";
+import { inOneSnapshot } from "./memory-reads.js";
 import { projectColumnClause, projectMatchesFilter } from "./project.js";
 import { expandQuery } from "./search.js";
+import { readWithheldCaptures } from "./session-reads.js";
 
 export interface PiSessionTextEvent {
 	role: "user" | "assistant";
@@ -151,8 +154,8 @@ interface PiSessionEventRow {
 function loadCandidateRows(
 	db: Database,
 	tokens: string[],
-	sessionId: string,
-	projectFilter: string,
+	{ sessionId, projectFilter }: ParsedSearchOptions,
+	withheldStreamIds: readonly string[],
 ): PiSessionEventRow[] {
 	const likeClauses = tokens.map(() => "payload_json LIKE ? ESCAPE '\\'");
 	const params: unknown[] = tokens.map(likePattern);
@@ -171,6 +174,8 @@ function loadCandidateRows(
 	if (projectPrefilter.clause) {
 		sql += ` AND ${projectPrefilter.clause}`;
 		params.push(...projectPrefilter.params);
+		sql += " AND r.stream_id NOT IN (SELECT value FROM json_each(?))";
+		params.push(JSON.stringify(withheldStreamIds));
 	}
 	if (sessionId) {
 		sql += " AND r.stream_id = ?";
@@ -179,6 +184,23 @@ function loadCandidateRows(
 	sql += " ORDER BY r.ts_wall_ms DESC, r.id DESC LIMIT ?";
 	params.push(MAX_SCAN_ROWS);
 	return db.prepare(sql).all(...params) as PiSessionEventRow[];
+}
+
+/**
+ * The candidates, in the snapshot that looks up access. A conversation whose session has an
+ * unreadable memory is found by its text, but doesn't tell its Project.
+ */
+function readCandidates(
+	db: Database,
+	tokens: string[],
+	options: ParsedSearchOptions,
+): PiSessionEventRow[] {
+	return inOneSnapshot(db, () => {
+		const withheld = new Set(readWithheldCaptures(db, () => localReadContext(db)).streamIds("pi"));
+		return loadCandidateRows(db, tokens, options, [...withheld]).map((row) =>
+			withheld.has(row.stream_id) ? { ...row, project: null } : row,
+		);
+	});
 }
 
 function buildSnippet(
@@ -288,7 +310,7 @@ export function searchPiSessions(
 	};
 	if (tokens.length === 0) return capQueryEcho(empty);
 
-	const rows = loadCandidateRows(db, tokens, parsed.sessionId, parsed.projectFilter);
+	const rows = readCandidates(db, tokens, parsed);
 	const windowSaturated = rows.length >= MAX_SCAN_ROWS;
 	const loweredTokens = tokens.map((token) => token.toLowerCase());
 	const matches = collectMatches(rows, loweredTokens, parsed.snippetChars, parsed.projectFilter);

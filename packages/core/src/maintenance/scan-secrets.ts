@@ -20,8 +20,11 @@
  */
 
 import type { Database } from "../db.js";
+import type { CheckedReadContext } from "../filters.js";
 import { RECOVERY_ORIGIN_SOURCE, splitImportMark } from "../imported-copy.js";
+import { localReadContext, readableMemorySql } from "../local-read-context.js";
 import { memoryWrittenHere } from "../memory-copy-provenance.js";
+import { inOneSnapshot } from "../memory-reads.js";
 import { writeMemoryRevision } from "../memory-revision-writes.js";
 import { normalizeConcept } from "../ref-populate.js";
 import { mergeDetections, type ScanDetection, SecretScanner } from "../secret-scanner.js";
@@ -42,13 +45,15 @@ export interface ScanSecretsRetroactiveOptions {
 	 * before this check.
 	 */
 	maxRowBytes?: number;
+	/** Which Spaces this device may read, resolved after the scan. Defaults to what the store says. */
+	readContext?: () => CheckedReadContext;
 }
 
 /**
  * Per-row summary of what got redacted. The redacted title is safe to display
  * (markers, not the original value) and lets a caller manually look the
  * memory up in the DB to confirm a hit was a real secret vs. a false positive
- * before committing to a non-dry-run sweep.
+ * before committing to a non-dry-run sweep. It is null for a memory that this device may not read.
  */
 export interface ScanSecretsRetroactiveSample {
 	id: number;
@@ -502,7 +507,40 @@ export function scanSecretsRetroactive(
 		skippedOversized,
 		staleWrites,
 		detections: Array.from(detectionCounts.entries()).map(([kind, count]) => ({ kind, count })),
-		samples,
+		samples: shownSamples(db, { samples, scanner, readContext: opts.readContext }),
 		unpropagatedRedactions,
 	};
+}
+
+/**
+ * Hidden memories are redacted like the others, but reported without their title. A shown title is
+ * read again, because the scanned one can be from before this device could read the memory.
+ */
+function shownSamples(
+	db: Database,
+	options: {
+		samples: ScanSecretsRetroactiveSample[];
+		scanner: SecretScanner;
+		readContext?: () => CheckedReadContext;
+	},
+): ScanSecretsRetroactiveSample[] {
+	const { samples, scanner, readContext = () => localReadContext(db) } = options;
+	if (samples.length === 0) return samples;
+	const titles = inOneSnapshot(db, () => {
+		const readable = readableMemorySql(readContext());
+		return new Map(
+			db
+				.prepare(`SELECT id, title FROM memory_items
+					WHERE id IN (SELECT value FROM json_each(?)) AND ${readable.sql}`)
+				.raw()
+				.all(JSON.stringify(samples.map(({ id }) => id)), ...readable.params) as Array<
+				[number, string | null]
+			>,
+		);
+	});
+	return samples.map((sample) => {
+		if (sample.redactedTitle === null) return sample;
+		const title = titles.get(sample.id) ?? null;
+		return { ...sample, redactedTitle: scanString(title, scanner).value };
+	});
 }

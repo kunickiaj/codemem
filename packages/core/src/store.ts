@@ -151,6 +151,7 @@ import {
 	hasReadySemanticCatalog,
 } from "./semantic/semantic-worker-executor.js";
 import { summarySessionId } from "./semantic/semantic-worker-ranking.js";
+import { shownSessionSql } from "./session-reads.js";
 import { sourceTokens, stillReadable } from "./source-tokens.js";
 import { loadRuntimeSigningPublicKey } from "./sync-identity.js";
 import {
@@ -1908,18 +1909,29 @@ export class MemoryStore {
 		);
 	}
 
-	classifiedUsageAggregate(projectFilter?: string | null): ClassifiedUsageEventRow[] {
+	classifiedUsageAggregate(
+		projectFilter?: string | null,
+		context?: CheckedReadContext,
+	): ClassifiedUsageEventRow[] {
 		// The global variant avoids a needless sessions join; both paths share the
 		// same projection so historical observer-length handling cannot drift.
 		const hasProject = typeof projectFilter === "string" && projectFilter.length > 0;
+		// A session with an unreadable memory doesn't tell its Project, so it matches none.
+		const shown = shownSessionSql(
+			hasProject ? (context ?? this.ownershipFilterContext()) : undefined,
+			"sessions.id",
+		);
 		const sourceSql = hasProject
 			? `FROM usage_events
 				 JOIN sessions ON sessions.id = usage_events.session_id
-				 WHERE sessions.project = ?`
+				 WHERE sessions.project = ? AND ${shown.sql}`
 			: "FROM usage_events";
 		const aggregateSql = classifiedUsageSql(sourceSql);
 		const rows = hasProject
-			? (this.db.prepare(aggregateSql).all(projectFilter) as Record<string, unknown>[])
+			? (this.db.prepare(aggregateSql).all(projectFilter, ...shown.params) as Record<
+					string,
+					unknown
+				>[])
 			: (this.db.prepare(aggregateSql).all() as Record<string, unknown>[]);
 		return rows.map(mapClassifiedUsageRow);
 	}

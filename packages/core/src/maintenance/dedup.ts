@@ -3,7 +3,7 @@
 
 import type { Database } from "../db.js";
 import type { CheckedReadContext } from "../filters.js";
-import { localReadContext, readableMemorySql } from "../local-read-context.js";
+import { localReadContext, readableMemoryIds } from "../local-read-context.js";
 import { inOneSnapshot } from "../memory-reads.js";
 import { writeMemoryRevision } from "../memory-revision-writes.js";
 
@@ -25,21 +25,6 @@ export interface DedupNearDuplicatesOptions {
 	dryRun?: boolean;
 	/** What this device may read, asked again for each check. By default it comes from the store. */
 	readContext?: () => CheckedReadContext;
-}
-
-/** Checks memories against the Spaces that this device may read, at the time of the call. */
-type ReadableIds = (ids: readonly number[]) => Set<number>;
-
-function readableIds(db: Database, context: () => CheckedReadContext): ReadableIds {
-	return (ids) => {
-		const readable = readableMemorySql(context());
-		const rows = db
-			.prepare(`SELECT id FROM memory_items
-				WHERE id IN (SELECT value FROM json_each(?)) AND ${readable.sql}`)
-			.pluck()
-			.all(JSON.stringify(ids), ...readable.params) as number[];
-		return new Set(rows);
-	};
 }
 
 /** Whether hiding the duplicate would leave this device without a copy that it can read. */
@@ -247,9 +232,10 @@ function dedup(db: Database, opts: DedupNearDuplicatesOptions): DedupNearDuplica
 	// instead could hide a memory that would otherwise stay.
 	const planned = [...duplicates.values()].filter(({ kept }) => kept.deletedAt === null);
 
-	const readableNow = readableIds(db, opts.readContext ?? (() => localReadContext(db)));
+	const readContext = opts.readContext ?? (() => localReadContext(db));
 	const allowed = () => {
-		const readable = readableNow(planned.flatMap(({ kept, hidden }) => [kept.id, hidden.id]));
+		const ids = planned.flatMap(({ kept, hidden }) => [kept.id, hidden.id]);
+		const readable = readableMemoryIds(db, readContext(), ids);
 		return { readable, plans: planned.filter((plan) => !hidesLastReadable(plan, readable)) };
 	};
 	if (planned.length === 0 || opts.dryRun === true) {

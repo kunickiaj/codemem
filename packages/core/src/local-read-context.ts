@@ -50,6 +50,21 @@ function contextFor(
 	);
 }
 
+/** Which of these memories the reader may read now. */
+export function readableMemoryIds(
+	db: Database,
+	context: CheckedReadContext,
+	ids: readonly number[],
+): Set<number> {
+	const readable = readableMemorySql(context);
+	const rows = db
+		.prepare(`SELECT id FROM memory_items
+			WHERE id IN (SELECT value FROM json_each(?)) AND ${readable.sql}`)
+		.pluck()
+		.all(JSON.stringify(ids), ...readable.params) as number[];
+	return new Set(rows);
+}
+
 /** SQL that is 1 when the reader may read the `memory_items` row under this alias, otherwise 0. */
 export function readableMemorySql(
 	context: CheckedReadContext,

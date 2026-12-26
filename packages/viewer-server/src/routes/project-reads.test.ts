@@ -6,6 +6,7 @@ import {
 	canonicalWorkspaceIdentity,
 	LEGACY_SHARED_REVIEW_SCOPE_ID,
 	readCoordinatorSyncConfig,
+	resolveKeyPaths,
 } from "@codemem/core";
 import type { Hono } from "hono";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -13,7 +14,9 @@ import {
 	type DeniableStore,
 	openDeniableStore,
 } from "../../../core/src/space-denial-test-fixtures.js";
+import { memoryToolRoutes } from "./memory-tools.js";
 import { PROJECT_RECORDS_PATH, projectRecordRoutes } from "./project-records.js";
+import { statsRoutes } from "./stats.js";
 import {
 	listRecipientPolicyReconciliationStatus,
 	previewRecipientInvitation,
@@ -56,8 +59,8 @@ async function get(path: string): Promise<Record<string, unknown>> {
 	return (await (await app.request(path)).json()) as Record<string, unknown>;
 }
 
-async function post(path: string, body: unknown) {
-	const response = await app.request(path, {
+async function post(path: string, body: unknown, routes = app) {
+	const response = await routes.request(path, {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify(body),
@@ -258,3 +261,51 @@ it("names no Project that isn't shown in an invitation", () => {
 	expect(preview()).toMatchObject({ httpStatus: 200 });
 	expect(JSON.stringify(preview())).not.toMatch(HIDDEN);
 });
+
+it("doesn't confirm the Project of a withheld session when memories are expanded", async () => {
+	const { store, spaces, deny } = fixture;
+	const tools = memoryToolRoutes(() => store);
+	const expand = async (project: string) => {
+		const request = { ids: [spaces.authorizedId], project };
+		return (await post("/api/memories/expand", request, tools)).body as {
+			anchors: unknown[];
+			errors: Array<{ code: string }>;
+		};
+	};
+	expect((await expand("hidden-project")).anchors).toHaveLength(1);
+	deny();
+	expect((await expand("hidden-project")).errors).toMatchObject([{ code: "PROJECT_MISMATCH" }]);
+	store.db
+		.prepare("UPDATE memory_items SET project = 'own-label' WHERE id = ?")
+		.run(spaces.authorizedId);
+	expect((await expand("own-label")).anchors).toHaveLength(1);
+});
+
+it.each([
+	["the coordinator refused this device", 1, () => fixture.deny()],
+	// Without the key, the pack's memory isn't readable either.
+	["its key is gone", 0, () => rmSync(resolveKeyPaths(fixture.keysDir)[0])],
+])(
+	"tells no Project of a withheld session in the usage counts after %s",
+	async (_, shownPacks, endAccess) => {
+		const { store, spaces } = fixture;
+		const used = { project: "hidden-project", pack_item_ids: [spaces.authorizedId] };
+		store.db
+			.prepare(`INSERT INTO usage_events(session_id, event, tokens_read, created_at, metadata_json)
+			VALUES (?, 'pack', 5, '2026-04-01', ?)`)
+			.run(spaces.sessionId, JSON.stringify(used));
+		const routes = statsRoutes(() => store);
+		const usage = async (query = "") => {
+			const body = await (await routes.request(`/api/usage${query}`)).json();
+			const packs = body.recent_packs.map((pack: { metadata_json: unknown }) => pack.metadata_json);
+			return { packs, counted: body.events.length };
+		};
+		const ofProject = "?project=hidden-project";
+		expect(await usage()).toEqual({ packs: [used], counted: 1 });
+		expect(await usage(ofProject)).toEqual({ packs: [used], counted: 1 });
+		endAccess();
+		const { project, ...ids } = used;
+		expect(await usage()).toEqual({ packs: [ids].slice(0, shownPacks), counted: 1 });
+		expect(await usage(ofProject)).toEqual({ packs: [], counted: 0 });
+	},
+);

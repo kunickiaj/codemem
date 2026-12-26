@@ -162,8 +162,12 @@ codemem maintenance memory deduplicate --json
 The totals of `diagnostics memory roles`, `compare` and `artifacts` count every
 memory, and `totals.unreadable` says how many of them this device can't read. All other
 counts and examples come from readable memories. With a Project filter, unreadable
-memories aren't counted at all. `diagnostics extraction report` stops with an error if
-this device can't read one of the session's memories.
+memories aren't counted at all. `diagnostics extraction report` and `replay` stop with an
+error if this device can't read one of the session's memories.
+
+`diagnostics capture status` and `diagnostics memory relink` list such a session without
+its folder and Project name. `maintenance memory redact-secrets` also redacts memories
+that this device can't read, and lists them without their title.
 
 ### Projects with memories this device can't read
 

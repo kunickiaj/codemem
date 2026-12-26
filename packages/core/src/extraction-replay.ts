@@ -3,8 +3,9 @@ import {
 	isDelegatedBriefOnlyBatch,
 	partitionDelegatedBriefEvents,
 } from "./capture-context.js";
-import { connect, resolveDbPath } from "./db.js";
+import { connect, type Database, resolveDbPath } from "./db.js";
 import {
+	assertSessionReadable,
 	evaluateExtractionStructure,
 	evaluateSessionExtractionItems,
 	getSessionExtractionEvalScenario,
@@ -517,6 +518,18 @@ function buildReplayItems(
 	return replayItems;
 }
 
+/** Access, the batch and its events come from one snapshot, which closing the database ends. */
+function beginSnapshot(db: Database): void {
+	db.exec("BEGIN");
+}
+
+function readableSessionId(db: Database, batch: { id: number; session_id: number | null }): number {
+	if (batch.session_id == null)
+		throw new Error(`Flush batch ${batch.id} is not linked to a local session`);
+	assertSessionReadable(db, batch.session_id);
+	return batch.session_id;
+}
+
 async function prepareReplayBatch(
 	dbPath: string | undefined,
 	opts: {
@@ -532,6 +545,7 @@ async function prepareReplayBatch(
 
 	const db = connect(resolveDbPath(dbPath));
 	try {
+		beginSnapshot(db);
 		const batch = db
 			.prepare(
 				`SELECT
@@ -600,9 +614,7 @@ async function prepareReplayBatch(
 		if (batch.source === "opencode" && isDelegatedBriefOnlyBatch(events)) {
 			throw new ContextOnlyReplayError(batch.id);
 		}
-		if (batch.session_id == null) {
-			throw new Error(`Flush batch ${opts.batchId} is not linked to a local session`);
-		}
+		const sessionId = readableSessionId(db, batch);
 
 		// Claude Code raw events arrive as `claude.hook` with an adapter envelope;
 		// normalize them to the flat user_prompt / tool.execute.after shapes before
@@ -724,14 +736,14 @@ async function prepareReplayBatch(
 			scenario,
 			batch: {
 				...batch,
-				session_id: batch.session_id,
+				session_id: sessionId,
 			},
 			sessionContext,
 			observerContext,
 			sessionPost: post,
 			analysis: {
 				batchId: batch.id,
-				sessionId: batch.session_id,
+				sessionId,
 				eventSpan: batch.end_event_seq - batch.start_event_seq + 1,
 				promptCount: sessionContext.promptCount ?? 0,
 				toolCount: sessionContext.toolCount ?? 0,

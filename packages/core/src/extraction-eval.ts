@@ -348,8 +348,11 @@ function loadSession(db: Database, sessionId: number) {
 	return sessionRow;
 }
 
-/** An evaluation of a part of the session would score it as if the rest had not been extracted. */
-function assertSessionReadable(db: Database, sessionId: number): void {
+/**
+ * An evaluation of a part of the session would score it as if the rest had not been extracted, and
+ * its conversation can contain the unreadable part.
+ */
+export function assertSessionReadable(db: Database, sessionId: number): void {
 	if (sessionsWithUnreadableMemories(db, localReadContext(db), [sessionId]).size === 0) return;
 	throw new Error(
 		`Session ${sessionId} has memories that this device may not read, so it can't be evaluated`,
