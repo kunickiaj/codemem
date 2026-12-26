@@ -15,6 +15,7 @@ export function registerMembershipRevocationContract(test: RemovalTest) {
 	registerRefusedReplay(test);
 	registerUnaffectedGrants(test);
 	registerFinalRevocations(test);
+	registerUnknownReasons(test);
 	registerLargeEpochs(test);
 }
 
@@ -54,6 +55,31 @@ async function records(f: RemovalFixture, scopeId: string) {
 		receipts: await read("coordinator_scope_membership_effect_receipts"),
 		audit: await read("coordinator_scope_membership_audit_log"),
 	};
+}
+
+/** Only `reasons` says why access ended, so without it nobody can take the ending for reversible. */
+function registerUnknownReasons(test: RemovalTest) {
+	for (const ending of ["direct revoke", "device removal"] as const) {
+		test(`a ${ending} stores no reasons, even when the caller sends some`, async ({
+			fixture: f,
+		}) => {
+			const c = await activeMember(f);
+			const reasons = [["team", "team", "device_excluded"]];
+			if (ending === "device removal")
+				await f.store.removeDevice(c.device.groupId, c.device.deviceId);
+			else
+				await f.store.revokeScopeMembership({ ...c.request("revoke"), reasons } as ReturnType<
+					typeof c.request
+				>);
+			const { memberships, receipts } = await c.records();
+			expect(memberships).toMatchObject([{ status: "revoked" }]);
+			const requests = (receipts as { action: string; request_json: string }[])
+				.filter(({ action }) => action === "revoke")
+				.map((row) => JSON.parse(row.request_json) as object);
+			expect(requests).toHaveLength(1);
+			expect(requests[0]).not.toHaveProperty("reasons");
+		});
+	}
 }
 
 function registerRefusedGrants(test: RemovalTest) {

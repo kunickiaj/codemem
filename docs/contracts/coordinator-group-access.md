@@ -108,7 +108,19 @@ A preview and a commit return these lists of device IDs:
     that names it is listed.
 - The record of each membership that an edit ends keeps the same reasons. They are in `reasons` of
   the receipt's request, in the form that a Team member removal uses. The list is empty when no
-  entry names the device any more.
+  entry names the device any more. The coordinator works the reasons out from what it has stored,
+  and the write checks that all of that still holds. A caller can't send them.
+- Whoever reads a stored ending later has to follow these rules:
+  - No `reasons` means that the reason is unknown. That goes for a direct revoke, the removal of a
+    device, and every edit from before reasons were stored. Never treat it as something an admin
+    has undone.
+  - An empty list means that the device was taken out.
+  - `device_excluded` and `device_not_reviewed` are the only reasons that an admin can undo. An
+    edit never stores them for a device that was also removed, blocked or denied at the time.
+  - The record of a Team member removal names the Team and the person. It can have one of these two
+    reasons for another Team, and the removal is still permanent.
+  - A block, a denial or a removal can come later, so check what holds now as well. A later direct
+    revoke stores nothing, because the membership has already ended.
 - A preview also has `warnings`, a list of `code` and `message`. A client shows each message before
   the admin commits. `access_lost_for_good` comes with every edit that ends a membership.
 - A device that the Team includes keeps what other entries give it after its person is removed
