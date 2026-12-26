@@ -67,7 +67,7 @@ export async function reviewed(
 
 const MEMBERS = `SELECT device_id, role, status, membership_epoch, coordinator_id, group_id,
  manifest_hash FROM coordinator_scope_memberships WHERE scope_id = ? ORDER BY device_id`;
-const AUDIT = `SELECT a.action, a.device_id, a.status, a.membership_epoch, a.previous_status,
+export const AUDIT = `SELECT a.action, a.device_id, a.status, a.membership_epoch, a.previous_status,
  a.previous_membership_epoch, a.actor_type, a.actor_id, r.outcome_applied, r.status AS receipt_status
  FROM coordinator_scope_membership_audit_log a
  JOIN coordinator_scope_membership_effect_receipts r ON r.effect_id = a.effect_id
@@ -75,10 +75,10 @@ const AUDIT = `SELECT a.action, a.device_id, a.status, a.membership_epoch, a.pre
 
 type Run = (test: (editor: Editor) => Promise<void>) => Promise<void>;
 
-const refused = (reason: string) => expect.objectContaining({ kind: "refused", reason });
+export const refused = (reason: string) => expect.objectContaining({ kind: "refused", reason });
 
 /** Runs an edit that has to be refused, and checks that it wrote nothing. */
-async function expectNothingWritten(
+export async function expectNothingWritten(
 	{ db }: Pick<Editor, "db">,
 	reason: string,
 	commit: () => Promise<unknown>,
@@ -375,7 +375,11 @@ function registerStale(run: Run) {
 		}));
 }
 
-const SIGNERS: [string, (editor: Editor) => Promise<unknown>][] = [
+/** Each makes the admin device one that may not sign an edit. */
+export const SIGNERS: [
+	string,
+	(editor: Pick<Editor, "db" | "admin" | "scope">) => Promise<unknown>,
+][] = [
 	["is off", ({ db, admin }) => turnOff(db, admin)],
 	["is blocked by ID", ({ db, admin }) => revoke(db, admin, "device_id")],
 	["is blocked by key", ({ db, admin }) => revoke(db, admin, "ed25519_key")],
