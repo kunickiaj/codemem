@@ -13,6 +13,7 @@ const METADATA_TEXT = [
 	"subtitle",
 	"narrative",
 	"facts",
+	"concepts",
 	"files_read",
 	"files_modified",
 	"request",

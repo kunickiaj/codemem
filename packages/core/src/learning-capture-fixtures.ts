@@ -19,7 +19,10 @@ export const rewindMemoryAuthor = `
 	DROP TABLE authorship_recovery;
 `;
 
-/** Removes what schema steps 35 to 44 add. The caller drops the steps from the ledger. */
+/**
+ * Removes what schema steps 35 to 44 add, except for step 43, which can run again over its own
+ * tables. The caller drops the steps from the ledger.
+ */
 export const rewindCopyWrites = `
 	${rewindMemoryAuthor}
 	DROP TABLE space_read_denials;

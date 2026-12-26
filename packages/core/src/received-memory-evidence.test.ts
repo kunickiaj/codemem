@@ -71,6 +71,7 @@ it.each([
 	`metadata_json = '{"summary":{"request":"Other"}}'`,
 	`metadata_json = '{"import_metadata":{"request":"Other"}}'`,
 	`metadata_json = '{"origin_source":"other"}'`,
+	`metadata_json = '{"concepts":["other"]}'`,
 ])("ends for good with a write that sets %s, also when that is undone", (assignment) => {
 	const column = assignment.split(" ")[0];
 	const read = store.db.prepare(`SELECT ${column} FROM memory_items WHERE id = ?`).pluck();
