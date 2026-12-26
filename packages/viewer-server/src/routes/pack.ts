@@ -811,6 +811,26 @@ async function buildHeldArtifacts(
 	return { artifacts, sources };
 }
 
+/** Records the pack before it is given out, or keeps the record while the database is busy. */
+function recordPack(
+	store: MemoryStore,
+	request: ValidatedPackRequest,
+	attempt: AttemptPayload,
+	artifacts: Awaited<ReturnType<MemoryStore["buildMemoryPackWithTraceAsync"]>>,
+): RetrievalLedgerWriteOutcome {
+	storeEarlierRecords(store, attempt);
+	return withShortPackWriteWait(store.db, () =>
+		recordPromptPackArtifacts(
+			store.db,
+			attemptMetadata(attempt),
+			request.context,
+			request.filters,
+			artifacts,
+			{ onNotStored: (record) => store.latePackRecords().add(record) },
+		),
+	);
+}
+
 export function packTransportRoutes(getStore: StoreFactory, defaults: PackOptions = {}) {
 	const app = new Hono();
 
@@ -843,17 +863,7 @@ export function packTransportRoutes(getStore: StoreFactory, defaults: PackOption
 			const ledgerArtifactFingerprint = packFingerprint(store, request, artifacts);
 			let ledgerOutcome: RetrievalLedgerWriteOutcome | undefined;
 			try {
-				storeEarlierRecords(store, attempt);
-				ledgerOutcome = withShortPackWriteWait(store.db, () =>
-					recordPromptPackArtifacts(
-						store.db,
-						attemptMetadata(attempt),
-						request.context,
-						request.filters,
-						artifacts,
-						{ onNotStored: (record) => store.latePackRecords().add(record) },
-					),
-				);
+				ledgerOutcome = recordPack(store, request, attempt, artifacts);
 				finish?.(ledgerOutcome, artifacts)?.catch(() => {
 					// Comparison runs synchronously, but delivery does not wait for observer promises.
 				});
