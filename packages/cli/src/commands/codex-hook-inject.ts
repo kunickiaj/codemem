@@ -4,7 +4,6 @@ import {
 	arePromptTransportProtocolRangesCompatible,
 	buildViewerIdentityTarget,
 	classifyPromptTransportFailure,
-	MemoryStore,
 	namesStore,
 	normalizePromptTransportProtocolRange,
 	PROMPT_TRANSPORT_PROTOCOL_RANGE,
@@ -17,6 +16,7 @@ import { helpStyle } from "../help-style.js";
 import { addDbOption, type DbOpts, resolveDbOpt } from "../shared-options.js";
 import { logHookEvent, logHookEventAfterOutput } from "./claude-hook-plugin-log.js";
 import { normalizePromptText } from "./claude-hook-session-state.js";
+import { buildHookPack, type HookPackResult, hookSessionId } from "./hook-pack.js";
 import { viewerBaseUrl } from "./viewer-http-target.js";
 
 type InjectResult = {
@@ -27,11 +27,7 @@ type InjectResult = {
 	};
 };
 
-export type CodexPackResult = {
-	packText: string;
-	items: number;
-	packTokens: number;
-};
+export type CodexPackResult = HookPackResult;
 
 type InjectDeps = {
 	buildLocalPack?: typeof buildLocalPack;
@@ -384,41 +380,23 @@ function buildCodexInjectQuery(prompt: string, project: string | null): string {
 	return parts.join(" ").slice(0, 500) || "recent work";
 }
 
+/** The shorter of the two limits in `runCompatibilityFallback` of the plugin's prompt hook. */
+const TIME_LIMIT_MS = 1_500;
+
 async function buildLocalPack(
 	context: string,
 	project: string | null,
 	dbPath: string,
+	sessionId: string | null = null,
 ): Promise<CodexPackResult> {
-	const store = new MemoryStore(dbPath);
-	let sources: readonly string[] = [];
-	try {
-		const limit = parsePositiveInt(process.env.CODEMEM_INJECT_LIMIT, 8);
-		const budget = parsePositiveInt(process.env.CODEMEM_INJECT_TOKEN_BUDGET, 800);
-		const filters: { project?: string } = {};
-		if (project) filters.project = project;
-		const pack = await store.buildMemoryPackAsync(
-			context,
-			limit,
-			budget,
-			filters,
-			undefined,
-			undefined,
-			{
-				onSources: (tokens) => {
-					sources = tokens;
-				},
-			},
-		);
-		return {
-			packText: String(pack.pack_text ?? "").trim(),
-			items: Array.isArray(pack.items) ? pack.items.length : 0,
-			packTokens: Number.isFinite(Number(pack.metrics?.pack_tokens))
-				? Number(pack.metrics?.pack_tokens)
-				: 0,
-		};
-	} finally {
-		await store.closeAsync(() => store.assertStillReadable(sources));
-	}
+	return buildHookPack({
+		source: "codex",
+		sessionId,
+		context,
+		filters: project ? { project } : {},
+		dbPath,
+		timeLimitMs: TIME_LIMIT_MS,
+	});
 }
 
 async function prepareCodexHookInjection(
@@ -455,7 +433,7 @@ async function prepareCodexHookInjection(
 		origin = "viewer";
 	} else if (viewer.disposition !== "terminal") {
 		try {
-			pack = await buildPack(query, project, dbPath);
+			pack = await buildPack(query, project, dbPath, hookSessionId(payload.session_id));
 			if (pack.packText) origin = "local";
 		} catch (err) {
 			logHookEvent(

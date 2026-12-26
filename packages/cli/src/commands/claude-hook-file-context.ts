@@ -146,6 +146,7 @@ function fileContextRunner(
 	return createFileContextRunner({
 		getStore: store.getStore,
 		sourceSessionId: sourceSessionId(payload),
+		source: payload.source === "pi" ? "pi" : "claude",
 		ledgerEnabled: () => envNotDisabled(process.env.CODEMEM_RETRIEVAL_LEDGER || "1"),
 		now: deps.now,
 		createAttemptId: deps.createAttemptId,

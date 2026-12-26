@@ -250,7 +250,8 @@ Claude and Codex plugins normalize native hooks at the plugin edge and send the 
 
 Claude and Codex `UserPromptSubmit` hooks are dependency-free direct Viewer clients. They perform a
 payload-free compatible-profile check, retrieve an identity-gated `POST /api/pack` response, return
-host-compatible `additionalContext`, and record delivery best-effort (capped at 500 ms). Healthy retrieval
+host-compatible `additionalContext`, and record delivery best-effort (capped at 500 ms). Codemem also records
+[which memories each conversation used](docs/plugin-reference.md#which-memories-a-conversation-used). Healthy retrieval
 starts no `codemem` or `npx` child. Retryable Viewer/version/profile failures—including structured
 request errors before a compatible handshake—use one local compatibility chain. Validated request errors
 after compatibility is established, plus policy, authorization, and compatible-profile contract failures,

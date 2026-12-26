@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	acquireViewerWriterLock,
 	canonicalViewerDbPath,
+	isViewerRunningElsewhere,
 	isViewerWriterLockHeld,
 	processStartIdentity,
 	readViewerPidFile,
@@ -184,6 +185,20 @@ describe("viewer writer lock owner", () => {
 		}
 		expect(isViewerWriterLockHeld(dbPath)).toBe(false);
 		acquireViewerWriterLock(dbPath).release();
+	});
+
+	it("tells a Viewer in another process from this one", async () => {
+		const own = acquireViewerWriterLock(dbPath);
+		expect(isViewerWriterLockHeld(dbPath)).toBe(true);
+		expect(isViewerRunningElsewhere(dbPath)).toBe(false);
+		own.release();
+		expect(isViewerRunningElsewhere(dbPath)).toBe(false);
+		const holder = await holdViewerLockInAnotherProcess(dbPath);
+		try {
+			expect(isViewerRunningElsewhere(dbPath)).toBe(true);
+		} finally {
+			await stopHolder(holder);
+		}
 	});
 
 	it.skipIf(process.getuid?.() === 0)(

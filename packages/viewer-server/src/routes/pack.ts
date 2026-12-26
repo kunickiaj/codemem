@@ -526,6 +526,14 @@ function validateLedgerPayload(value: unknown): LedgerValidation {
 	return { ok: true, payload: parsed.data };
 }
 
+/** The host can name a pack whose record still waits for the database. */
+function storeEarlierRecords(store: MemoryStore, payload: AttemptPayload | LedgerPayload): void {
+	const late = store.latePackRecords();
+	late.storeNow(payload.attempt_id);
+	if ("original_attempt_id" in payload && payload.original_attempt_id)
+		late.storeNow(payload.original_attempt_id);
+}
+
 async function handleLedgerRequest(c: Context, getStore: StoreFactory, options: PackOptions) {
 	const body = await c.req.json().catch(() => INVALID_JSON);
 	if (body === INVALID_JSON) return c.json(invalidRequest("invalid json body"), 400);
@@ -538,6 +546,7 @@ async function handleLedgerRequest(c: Context, getStore: StoreFactory, options: 
 		});
 		if (!target.ok) return c.json(target.body, target.status);
 		const training = optionalTraining(() => trainingRequest(c, options, store, validated.payload));
+		storeEarlierRecords(store, validated.payload);
 		const outcome = withShortPackWriteWait(store.db, () =>
 			dispatchLedger(store, validated.payload, training),
 		);
@@ -802,6 +811,26 @@ async function buildHeldArtifacts(
 	return { artifacts, sources };
 }
 
+/** Records the pack before it is given out, or keeps the record while the database is busy. */
+function recordPack(
+	store: MemoryStore,
+	request: ValidatedPackRequest,
+	attempt: AttemptPayload,
+	artifacts: Awaited<ReturnType<MemoryStore["buildMemoryPackWithTraceAsync"]>>,
+): RetrievalLedgerWriteOutcome {
+	storeEarlierRecords(store, attempt);
+	return withShortPackWriteWait(store.db, () =>
+		recordPromptPackArtifacts(
+			store.db,
+			attemptMetadata(attempt),
+			request.context,
+			request.filters,
+			artifacts,
+			{ onNotStored: (record) => store.latePackRecords().add(record) },
+		),
+	);
+}
+
 export function packTransportRoutes(getStore: StoreFactory, defaults: PackOptions = {}) {
 	const app = new Hono();
 
@@ -834,15 +863,7 @@ export function packTransportRoutes(getStore: StoreFactory, defaults: PackOption
 			const ledgerArtifactFingerprint = packFingerprint(store, request, artifacts);
 			let ledgerOutcome: RetrievalLedgerWriteOutcome | undefined;
 			try {
-				ledgerOutcome = withShortPackWriteWait(store.db, () =>
-					recordPromptPackArtifacts(
-						store.db,
-						attemptMetadata(attempt),
-						request.context,
-						request.filters,
-						artifacts,
-					),
-				);
+				ledgerOutcome = recordPack(store, request, attempt, artifacts);
 				finish?.(ledgerOutcome, artifacts)?.catch(() => {
 					// Comparison runs synchronously, but delivery does not wait for observer promises.
 				});

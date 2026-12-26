@@ -938,8 +938,10 @@ describe("file-context pack budget", () => {
 
 	it("file-context exec uses the pack/inject budget instead of a 3s probe", async () => {
 		const timeouts: number[] = [];
+		const inputs: Array<Record<string, unknown>> = [];
 		__setTestExecImpl(async (args, opts) => {
 			if (args[0] === "claude-hook-file-context") {
+				inputs.push(JSON.parse(opts?.stdin ?? "null"));
 				timeouts.push(opts?.timeoutMs ?? -1);
 				return {
 					stdout: JSON.stringify({
@@ -975,6 +977,9 @@ describe("file-context pack budget", () => {
 		)) as { content?: Array<{ type: string; text: string }> } | undefined;
 
 		expect(timeouts).toHaveLength(1);
+		expect(inputs).toEqual([
+			expect.objectContaining({ source: "pi", session_id: ctx.sessionManager.getSessionId() }),
+		]);
 		expect(timeouts[0]).toBe(CLI_PACK_TIMEOUT_MS);
 		expect(timeouts[0]).not.toBe(3_000);
 		expect(result?.content).toHaveLength(2);

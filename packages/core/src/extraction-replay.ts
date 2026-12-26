@@ -43,7 +43,6 @@ import type {
 	ToolEvent,
 } from "./ingest-types.js";
 import { SUPPORTED_OBSERVATION_KINDS } from "./ingest-xml-parser.js";
-import { inOneSnapshot } from "./memory-reads.js";
 import {
 	type ObserverClient,
 	ObserverClient as ObserverClientImpl,
@@ -72,6 +71,7 @@ import {
 	assertSessionRepeatable,
 	type CapturedSession,
 	extractionCheck,
+	inExtractionSnapshot,
 	localSessionReader,
 	withoutUntracedMemories,
 } from "./withheld-sessions.js";
@@ -576,9 +576,11 @@ function isSessionReplayable(
 ): boolean {
 	const db = connect(resolveDbPath(dbPath));
 	try {
-		return inOneSnapshot(db, () => {
+		const reader = localSessionReader(db);
+		return inExtractionSnapshot(reader, (leftToViewer) => {
+			if (leftToViewer) return false;
 			assertSessionReplayable(db, session);
-			return extractionCheck(localSessionReader(db), session, events)();
+			return extractionCheck(reader, session, events)();
 		});
 	} catch {
 		return false;

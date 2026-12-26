@@ -6,15 +6,15 @@
  * Fail-open: any error yields empty stdout so the pi turn is never blocked.
  *
  * Usage (from the pi extension CLI fallback):
- *   echo '{"prompt":"fix auth","cwd":"/path","project":"codemem"}' \
+ *   echo '{"prompt":"fix auth","cwd":"/path","project":"codemem","sessionId":"..."}' \
  *     | codemem pi-hook-inject
  */
+import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import {
 	arePromptTransportProtocolRangesCompatible,
 	buildViewerIdentityTarget,
 	classifyPromptTransportFailure,
-	MemoryStore,
 	namesStore,
 	normalizePromptTransportProtocolRange,
 	PROMPT_TRANSPORT_PROTOCOL_RANGE,
@@ -28,12 +28,9 @@ import { helpStyle } from "../help-style.js";
 import { addDbOption, type DbOpts, resolveDbOpt } from "../shared-options.js";
 import { logHookEvent, logHookEventAfterOutput } from "./claude-hook-plugin-log.js";
 import { normalizePromptText } from "./claude-hook-session-state.js";
+import { buildHookPack, type HookPackResult, hookSessionId } from "./hook-pack.js";
 
-export type PiPackResult = {
-	packText: string;
-	items: number;
-	packTokens: number;
-};
+export type PiPackResult = HookPackResult;
 
 type InjectDeps = {
 	buildLocalPack?: typeof buildLocalPack;
@@ -123,41 +120,23 @@ function buildPiInjectQuery(prompt: string, project: string | null): string {
 	return parts.join(" ").slice(0, 500) || "recent work";
 }
 
+/** `CLI_PACK_TIMEOUT_MS` of the Pi extension. */
+const TIME_LIMIT_MS = 8_000;
+
 async function buildLocalPack(
 	context: string,
 	project: string | null,
 	dbPath: string,
+	sessionId: string | null = null,
 ): Promise<PiPackResult> {
-	const store = new MemoryStore(dbPath);
-	let sources: readonly string[] = [];
-	try {
-		const limit = parsePositiveInt(process.env.CODEMEM_INJECT_LIMIT, 8);
-		const budget = parsePositiveInt(process.env.CODEMEM_INJECT_TOKEN_BUDGET, 800);
-		const filters: { project?: string } = {};
-		if (project) filters.project = project;
-		const pack = await store.buildMemoryPackAsync(
-			context,
-			limit,
-			budget,
-			filters,
-			undefined,
-			undefined,
-			{
-				onSources: (tokens) => {
-					sources = tokens;
-				},
-			},
-		);
-		return {
-			packText: String(pack.pack_text ?? "").trim(),
-			items: Array.isArray(pack.items) ? pack.items.length : 0,
-			packTokens: Number.isFinite(Number(pack.metrics?.pack_tokens))
-				? Number(pack.metrics?.pack_tokens)
-				: 0,
-		};
-	} finally {
-		await store.closeAsync(() => store.assertStillReadable(sources));
-	}
+	return buildHookPack({
+		source: "pi",
+		sessionId,
+		context,
+		filters: project ? { project } : {},
+		dbPath,
+		timeLimitMs: TIME_LIMIT_MS,
+	});
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -259,6 +238,7 @@ async function targetedViewerPackPost(
 	dbPath: string,
 	fetchImpl: typeof fetch,
 	signal: AbortSignal,
+	sessionId: string | null,
 ): Promise<ViewerPackOutcome> {
 	let packResponse: Response;
 	try {
@@ -273,6 +253,12 @@ async function targetedViewerPackPost(
 				...(project ? { project } : {}),
 				db_path: dbPath,
 				identity_target: identity,
+				attempt: {
+					attempt_id: randomUUID(),
+					started_at: new Date().toISOString(),
+					source: "pi",
+					...(sessionId ? { stream_id: sessionId, source_session_id: sessionId } : {}),
+				},
 			}),
 			signal,
 		});
@@ -372,6 +358,7 @@ async function fetchViewerPack(
 	dbPath: string,
 	maxTimeMs: number,
 	deps: InjectDeps = {},
+	sessionId: string | null = null,
 ): Promise<ViewerPackOutcome> {
 	const baseUrl = viewerBaseUrl();
 	if (!baseUrl) {
@@ -401,6 +388,7 @@ async function fetchViewerPack(
 			dbPath,
 			fetchImpl,
 			controller.signal,
+			sessionId,
 		);
 	} finally {
 		clearTimeout(timeout);
@@ -414,11 +402,12 @@ async function resolvePiInjectPack(
 	buildPack: typeof buildLocalPack,
 	viewerPackFn: typeof fetchViewerPack,
 	deps: InjectDeps,
+	sessionId: string | null,
 ): Promise<{ pack: PiPackResult; origin: "local" | "viewer" | "none"; blocked: boolean }> {
 	let pack: PiPackResult = EMPTY_PACK;
 	let origin: "local" | "viewer" | "none" = "none";
 	try {
-		pack = await buildPack(query, project, dbPath);
+		pack = await buildPack(query, project, dbPath, sessionId);
 		if (pack.packText) origin = "local";
 	} catch (err) {
 		logHookEvent(
@@ -426,7 +415,7 @@ async function resolvePiInjectPack(
 		);
 	}
 	if (!pack.packText && envNotDisabled(process.env.CODEMEM_INJECT_HTTP_FALLBACK || "1")) {
-		const viewer = await viewerPackFn(query, project, dbPath, httpMaxTimeMs, deps);
+		const viewer = await viewerPackFn(query, project, dbPath, httpMaxTimeMs, deps, sessionId);
 		if (viewer.ok && viewer.pack.packText) {
 			pack = viewer.pack;
 			origin = "viewer";
@@ -487,6 +476,7 @@ export async function buildPiHookInjection(
 		deps.buildLocalPack ?? buildLocalPack,
 		deps.viewerPack ?? fetchViewerPack,
 		deps,
+		hookSessionId(payload.sessionId) ?? hookSessionId(payload.session_id),
 	);
 	if (blocked) {
 		logHookEvent(

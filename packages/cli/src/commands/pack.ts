@@ -30,6 +30,7 @@ import {
 	type JsonOpts,
 	resolveDbOpt,
 } from "../shared-options.js";
+import { logMissingRecord } from "./hook-pack.js";
 import { addPackRequestOptions, buildPackRequestOptions, PackUsageError } from "./pack-shared.js";
 
 type PackCommandOptions = DbOpts &
@@ -335,10 +336,11 @@ async function withStore(
 
 function ledgerAutomaticContext(
 	payload: InternalLedgerPayload | undefined,
-): AutomaticContext | null {
-	// Internal ledger stdin comes only from the OpenCode plugin; keep the same source guard as Viewer.
-	if (payload?.source?.trim().toLowerCase() !== "opencode") return null;
-	if (!payload.source_session_id) return null;
+): AutomaticContext | null | undefined {
+	// Keep the same source guard as the Viewer: another named host gets an ordinary pack.
+	const source = payload?.source?.trim().toLowerCase();
+	if (source && source !== "opencode") return undefined;
+	if (!source || !payload?.source_session_id) return null;
 	return { source: "opencode", hostSessionId: payload.source_session_id };
 }
 
@@ -347,6 +349,28 @@ async function readOptionalLedgerPayload(): Promise<InternalLedgerPayload | unde
 		return await readInternalLedgerPayload();
 	} catch {
 		// Instrumentation metadata is best-effort; pack output remains available.
+		return undefined;
+	}
+}
+
+/** The pack is given out also when this fails. */
+function recordCommandPack(
+	store: MemoryStore,
+	payload: InternalLedgerPayload | undefined,
+	context: string,
+	filters: MemoryFilters | undefined,
+	artifacts: PackArtifacts,
+): RetrievalLedgerWriteOutcome | undefined {
+	const givesMemories = artifacts.response.items.length > 0;
+	if (!payload) {
+		if (givesMemories) logMissingRecord("command", "no_metadata");
+		return undefined;
+	}
+	try {
+		const outcome = handleInstrumentedPackLedger(store.db, payload, context, filters, artifacts);
+		if (givesMemories && !outcome.ok) logMissingRecord("command", outcome.reason);
+		return outcome;
+	} catch {
 		return undefined;
 	}
 }
@@ -372,6 +396,7 @@ async function packAction(
 				renderOptions,
 				ledgerAutomaticContext(ledgerPayload),
 				{
+					usageLockWait: "short",
 					onSources: (tokens) => {
 						sources = tokens;
 					},
@@ -384,19 +409,7 @@ async function packAction(
 			} catch {
 				// Fingerprinting is instrumentation and must not block pack delivery.
 			}
-			let ledgerOutcome: RetrievalLedgerWriteOutcome | undefined;
-			try {
-				if (!ledgerPayload) throw new Error("internal ledger metadata unavailable");
-				ledgerOutcome = handleInstrumentedPackLedger(
-					store.db,
-					ledgerPayload,
-					context,
-					filters,
-					artifacts,
-				);
-			} catch {
-				// Instrumentation is best-effort and must not change pack output or exit status.
-			}
+			const ledgerOutcome = recordCommandPack(store, ledgerPayload, context, filters, artifacts);
 			store.assertStillReadable(sources);
 			emitPackResult(
 				context,
