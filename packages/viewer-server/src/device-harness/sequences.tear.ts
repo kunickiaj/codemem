@@ -110,3 +110,41 @@ export const moveReadBeforeRevocation = sequence(
 	[...moveAndRevocation, pass("cal"), settle],
 	{ reaches: "codemem-6tyd2" },
 );
+
+const edit = (version: number): Action => ({
+	op: "edit",
+	device: "cal",
+	title: "memory 1",
+	text: `memory 1, version ${version}`,
+});
+const secondCopy = { device: "bix", title: "memory 1", space: "green" };
+
+/**
+ * Bix holds cal's memory in red and in green, and cal may write in both Spaces, so an edit could
+ * mean either copy. It alters neither, also after a restart, and cal's other memory still arrives.
+ */
+const editWhileStoredTwice: readonly Action[] = [
+	write("cal"),
+	settle,
+	{ op: "duplicate", ...secondCopy },
+	edit(2),
+	write("cal", "memory 2"),
+	settle,
+	stop("bix"),
+	settle,
+	{ op: "removeDuplicate", ...secondCopy },
+];
+
+/** Once bix holds one copy, the edit it missed should arrive. */
+export const missedEdit = sequence(
+	"an edit to a memory stored twice",
+	[...editWhileStoredTwice, settle],
+	{ reaches: "codemem-b0snw.77" },
+);
+
+/** The next edit brings bix up to date. */
+export const nextEdit = sequence("the next edit after a second copy is gone", [
+	...editWhileStoredTwice,
+	edit(3),
+	settle,
+]);

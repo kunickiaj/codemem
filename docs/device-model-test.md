@@ -48,21 +48,24 @@ Checked after every action:
 - A memory that a device wrote for a Project whose Space it is not in stays on that device.
 - A device lists no member that the coordinator never granted.
 - The coordinator lists the members that its admin calls set.
+- A device stores one copy of a memory, unless the test planted a second one.
+- While a device holds a planted second copy in another Space, a change that could mean either copy alters neither.
 
 Checked after `settle`, which starts every device and runs passes until nothing changes:
 
 - Only a Space's members, and the author, can read a memory.
 - A device outside the Space holds no copy of a memory whose author is still in the Team.
-- Every member holds the author's latest version.
+- Every member holds the author's latest version. A device with a planted second copy is left out until that copy is removed.
 
 `ledger.ts` works out what each device should hold from the actions the test sent. It never calls the product's own access functions, so a mistake in those can't hide itself.
 
 ## Known failures
 
 - `codemem-6tyd2`: a device reads that a Project moved before it reads that it was removed from the old Space, and leaves its own memory there. "A move read before a revocation" ends in it. "A move and a revocation read together" can end in it too, when a request to the coordinator fails or takes longer than 3 seconds.
+- `codemem-b0snw.77`: an edit that a device receives while it holds two copies of the memory doesn't arrive after one copy is removed. The next edit does. "An edit to a memory stored twice" ends in it.
 
 When a sequence reaches a filed bug, add the bug to `KNOWN_BUGS` in `ledger.ts` with the differences it explains. The report marks a run that ends in one as masked. A run fails when it shows any difference that the bug doesn't explain. Give a fixed sequence the Bead's ID as `reaches`, so that it fails once the bug is fixed.
 
 ## Not covered
 
-Relay transport, the Cloudflare coordinator, invitations, and corrections to a memory that another device wrote.
+Relay transport, the Cloudflare coordinator, invitations, and corrections to a memory that another device wrote. Generated sequences don't plant a second copy.

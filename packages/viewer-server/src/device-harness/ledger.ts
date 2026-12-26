@@ -20,6 +20,8 @@ export type Action =
 	| { op: "write"; device: string; title: string; project: string; text: string }
 	| { op: "edit"; device: string; title: string; text: string }
 	| { op: "forget"; device: string; title: string }
+	/** Plants a second copy on a device that received the memory, or removes the copy in a Space. */
+	| { op: "duplicate" | "removeDuplicate"; device: string; title: string; space: string }
 	| { op: "record"; project: string; space: string }
 	| { op: "grant" | "revoke"; space: string; device: string }
 	| { op: "remove" | "stop"; device: string }
@@ -54,6 +56,10 @@ interface Memory {
 	 * device knew that. A grant or record change that lets a device in lifts it for that device.
 	 */
 	withheldFrom: string[];
+	/** The devices that hold a planted second copy, with the text both copies had at that time. */
+	twiceOn: Record<string, string | null>;
+	/** The devices that held two copies when this version was written or forgotten. */
+	changedWhileTwice: string[];
 }
 
 /** Which Space each Project is in, and who is in each Space. */
@@ -250,6 +256,8 @@ function writeVersion(ledger: Ledger, action: Extract<Action, { op: "write" | "e
 		key: before?.key ?? "",
 		deletedOn: [],
 		withheldFrom: outsiders(ledger, project).filter((outsider) => outsider !== device),
+		twiceOn: before?.twiceOn ?? {},
+		changedWhileTwice: Object.keys(before?.twiceOn ?? {}),
 	};
 }
 
@@ -263,9 +271,19 @@ export function record(ledger: Ledger, action: Action): void {
 			return;
 		case "forget": {
 			const memory = ledger.memories[action.title];
-			if (memory) memory.forgotten = true;
+			if (!memory) return;
+			memory.forgotten = true;
+			memory.changedWhileTwice = Object.keys(memory.twiceOn);
 			return;
 		}
+		case "duplicate": {
+			const memory = ledger.memories[action.title];
+			if (memory) memory.twiceOn[action.device] = null;
+			return;
+		}
+		case "removeDuplicate":
+			delete ledger.memories[action.title]?.twiceOn[action.device];
+			return;
 		case "record":
 			changeRecord(ledger, action.project, action.space);
 			return;
@@ -297,15 +315,30 @@ export function record(ledger: Ledger, action: Action): void {
 	}
 }
 
-const liveCopy = (seen: Observation, device: string, title: string) => {
-	const copy = seen.devices[device]?.memories[title];
-	return copy?.live ? copy : null;
-};
+/** Every live copy a device holds of a memory. More than one is a break unless the test planted it. */
+function liveCopies({ devices }: Observation, device: string, title: string) {
+	const seen = devices[device];
+	const first = seen?.memories[title];
+	return [...(first ? [first] : []), ...(seen?.extraCopies[title] ?? [])].filter(
+		({ live }) => live,
+	);
+}
 
-/** Notes which devices know that a memory was forgotten, so its return can be told apart. */
-export function noteDeletions(ledger: Ledger, { devices }: Observation): void {
+/** Notes what a device held when its second copy was planted. */
+function notePlanted(memory: Memory, title: string, seen: Observation): void {
+	for (const device of Object.keys(memory.twiceOn))
+		memory.twiceOn[device] ??= liveCopies(seen, device, title)[0]?.text ?? null;
+}
+
+/**
+ * Notes what later checks compare with: which devices know that a memory was forgotten, and what a
+ * device held when its second copy was planted.
+ */
+export function noteSeen(ledger: Ledger, seen: Observation): void {
+	const { devices } = seen;
 	for (const [title, memory] of Object.entries(ledger.memories)) {
 		memory.key = devices[memory.author]?.memories[title]?.key ?? memory.key;
+		notePlanted(memory, title, seen);
 		if (!memory.forgotten) continue;
 		for (const [device, { memories, deletions }] of Object.entries(devices)) {
 			const copy = memories[title];
@@ -323,28 +356,44 @@ const ALWAYS: Record<string, Check> = {
 	"author-keeps-its-memories": (ledger, seen) =>
 		memoriesOf(ledger)
 			.filter(([, { author, forgotten }]) => !forgotten && seen.devices[author])
-			.filter(([title, { author, text }]) => liveCopy(seen, author, title)?.text !== text)
+			.filter(([title, { author, text }]) => liveCopies(seen, author, title)[0]?.text !== text)
 			.map(([title, { author }]) => `${author} lost ${title}`),
 	"forgotten-stays-forgotten": (ledger, seen) =>
 		memoriesOf(ledger).flatMap(([title, { deletedOn }]) =>
 			deletedOn
-				.filter((device) => liveCopy(seen, device, title))
+				.filter((device) => liveCopies(seen, device, title).length > 0)
 				.map((device) => `${title} returned on ${device}`),
 		),
 	"withheld-after-revocation": (ledger, seen) =>
 		memoriesOf(ledger).flatMap(([title, { withheldFrom, text }]) =>
 			withheldFrom
-				.filter((device) => liveCopy(seen, device, title)?.text === text)
+				.filter((device) => liveCopies(seen, device, title).some((copy) => copy.text === text))
 				.map((device) => `${device} received "${text}"`),
 		),
 	"local-only-stays-with-its-author": (ledger, seen) =>
 		memoriesOf(ledger)
 			.filter(([, { filing }]) => filing === "local")
 			.flatMap(([title, { author }]) =>
-				DEVICES.filter((device) => device !== author && liveCopy(seen, device, title)).map(
-					(device) => `${device} received ${title}`,
-				),
+				DEVICES.filter(
+					(device) => device !== author && liveCopies(seen, device, title).length > 0,
+				).map((device) => `${device} received ${title}`),
 			),
+	"stored-once": (ledger, seen) =>
+		memoriesOf(ledger).flatMap(([title, { twiceOn }]) =>
+			DEVICES.filter((device) => !(device in twiceOn))
+				.filter((device) => liveCopies(seen, device, title).length > 1)
+				.map((device) => `${device} stores ${title} twice`),
+		),
+	"unclear-change-alters-no-copy": (ledger, seen) =>
+		memoriesOf(ledger).flatMap(([title, { twiceOn }]) =>
+			Object.entries(twiceOn)
+				.filter(([device, text]) => text !== null && seen.devices[device])
+				.filter(([device, text]) => {
+					const copies = liveCopies(seen, device, title);
+					return copies.length !== 2 || copies.some((copy) => copy.text !== text);
+				})
+				.map(([device]) => `${device} changed a copy of ${title}`),
+		),
 	"members-were-granted": (ledger, seen) =>
 		[seen.members, ...Object.values(seen.devices).map(({ members }) => members)]
 			.flatMap((lists) => Object.entries(lists))
@@ -369,10 +418,7 @@ function copiesOutside(ledger: LedgerView, seen: Observation, title: string, mem
 	const space = ledger.members[ledger.records[memory.project] ?? ""] ?? [];
 	return inGroup(ledger)
 		.filter((device) => device !== memory.author && !space.includes(device))
-		.flatMap((device) => {
-			const copy = liveCopy(seen, device, title);
-			return copy ? [{ device, copy }] : [];
-		});
+		.flatMap((device) => liveCopies(seen, device, title).map((copy) => ({ device, copy })));
 }
 
 /**
@@ -383,6 +429,15 @@ function nobodyAsks(ledger: LedgerView, author: string, device: string, space: s
 	const revoked =
 		ledger.granted.includes(`${space}/${device}`) && !ledger.members[space]?.includes(device);
 	return ledger.removed.includes(author) && revoked;
+}
+
+/** Whether a device holds the author's latest version, or nothing once that is forgotten. */
+function isCurrent(seen: Observation, device: string, title: string, memory: MemoryView): boolean {
+	const copies = liveCopies(seen, device, title);
+	if (memory.forgotten) return copies.length === 0;
+	return (
+		copies.length > 0 && copies.every(({ text, readable }) => readable && text === memory.text)
+	);
 }
 
 /** Checked when the devices have settled. Removal doesn't erase what a device already holds. */
@@ -401,16 +456,12 @@ const SETTLED: Record<string, Check> = {
 		),
 	"members-hold-the-same-version": (ledger, seen) =>
 		memoriesOf(ledger).flatMap(([title, memory]) => {
-			const expected = memory.forgotten ? null : memory.text;
 			const members = readers(ledger, memory);
 			const others = members.filter((device) => device !== memory.author);
-			if (memory.filing !== "space" && !others.some((device) => liveCopy(seen, device, title)))
-				return [];
+			const shared = others.some((device) => liveCopies(seen, device, title).length > 0);
+			if (memory.filing !== "space" && !shared) return [];
 			return members
-				.filter((device) => {
-					const copy = liveCopy(seen, device, title);
-					return (copy?.text ?? null) !== expected || copy?.readable === false;
-				})
+				.filter((device) => !(device in memory.twiceOn) && !isCurrent(seen, device, title, memory))
 				.map((device) => `${device} differs on ${title}`);
 		}),
 };
@@ -425,7 +476,7 @@ export const KNOWN_BUGS: Record<string, { name: string; explains: Check }> = {
 		explains: (ledger, seen) =>
 			memoriesOf(ledger).flatMap(([title, memory]) => {
 				const { author } = memory;
-				const space = liveCopy(seen, author, title)?.space;
+				const space = liveCopies(seen, author, title)[0]?.space;
 				const others = readers(ledger, memory).filter((device) => device !== author);
 				const leftBehind =
 					space !== undefined &&
@@ -433,6 +484,15 @@ export const KNOWN_BUGS: Record<string, { name: string; explains: Check }> = {
 					!ledger.members[space]?.includes(author);
 				return leftBehind ? others.map((device) => `${device} differs on ${title}`) : [];
 			}),
+	},
+	"codemem-b0snw.77": {
+		name: "change-missed-while-stored-twice",
+		explains: (ledger) =>
+			memoriesOf(ledger).flatMap(([title, { changedWhileTwice, twiceOn }]) =>
+				changedWhileTwice
+					.filter((device) => !(device in twiceOn))
+					.map((device) => `${device} differs on ${title}`),
+			),
 	},
 };
 
@@ -462,6 +522,7 @@ export function labels(ledger: LedgerView): string[] {
 		"settled with a forgotten memory": ledger.settled && memories.some((m) => m.forgotten),
 		"a version withheld from a device": memories.some((m) => m.withheldFrom.length > 0),
 		"a Local only memory": memories.some((m) => m.filing === "local"),
+		"a memory stored twice": memories.some((m) => Object.keys(m.twiceOn).length > 0),
 		"a device removed": ledger.removed.length > 0,
 	};
 	return Object.keys(seen).filter((label) => seen[label]);
