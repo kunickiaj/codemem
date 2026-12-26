@@ -1,3 +1,6 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -5,6 +8,8 @@ const mocks = vi.hoisted(() => ({
 	buildDistillReport: vi.fn(),
 	closeStore: vi.fn(),
 	observe: vi.fn(),
+	areReadable: vi.fn((_ids: readonly number[]) => true),
+	confirm: vi.fn(),
 	storePaths: [] as Array<string | undefined>,
 }));
 
@@ -12,7 +17,10 @@ vi.mock("@codemem/core", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@codemem/core")>();
 	return {
 		...actual,
-		buildDistillReport: mocks.buildDistillReport,
+		buildHeldDistillReport: async (...args: unknown[]) => ({
+			report: await mocks.buildDistillReport(...args),
+			sources: { areReadable: mocks.areReadable },
+		}),
 		MemoryStore: class {
 			constructor(dbPath?: string) {
 				mocks.storePaths.push(dbPath);
@@ -25,6 +33,11 @@ vi.mock("@codemem/core", async (importOriginal) => {
 		resolveDbPath: (value?: string) => value,
 	};
 });
+
+vi.mock("@clack/prompts", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@clack/prompts")>()),
+	confirm: mocks.confirm,
+}));
 
 import { distillCommand, renderDistillReport } from "./distill.js";
 
@@ -417,3 +430,112 @@ describe("distill command", () => {
 		expect(out.draft.rule).toBe("Use the HTTPS rewrite when Graphite SSH auth stalls.");
 	});
 });
+
+it("shows no candidate whose memories stopped being readable while the model was asked", async () => {
+	const report = userScopeReport();
+	report.candidates.push(...report.candidates.map((item) => ({ ...item, member_ids: [5, 6] })));
+	mocks.buildDistillReport.mockResolvedValue(report);
+	mocks.observe.mockRejectedValueOnce(new Error("no answer"));
+	mocks.observe.mockImplementationOnce(async () => {
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		mocks.areReadable.mockImplementation((ids) => ids.includes(5));
+		throw new Error("no answer");
+	});
+	const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+	await parseDistillCommand(["--json"]);
+	mocks.areReadable.mockImplementation(() => true);
+	const { candidates, metadata } = JSON.parse(String(logSpy.mock.calls.at(-1)?.[0]));
+	expect(metadata.judged).toBe(false);
+	expect(candidates).toMatchObject([{ member_ids: [5, 6] }]);
+});
+
+it("writes a confirmed rule only while its memories are readable", async () => {
+	const home = mkdtempSync(join(tmpdir(), "codemem-distill-"));
+	const target = join(home, ".config/opencode/AGENTS.md");
+	vi.stubEnv("HOME", home);
+	vi.spyOn(process.stdout, "write").mockReturnValue(true);
+	vi.spyOn(console, "log").mockImplementation(() => {});
+	const rule = "Use the HTTPS rewrite when Graphite SSH auth stalls.";
+	mocks.buildDistillReport.mockResolvedValue(userScopeReport());
+	mocks.observe.mockResolvedValue({ raw: `- ${rule}` });
+	try {
+		mocks.confirm.mockImplementationOnce(async () => {
+			mocks.areReadable.mockReturnValue(false);
+			return true;
+		});
+		await parseDistillCommand(["--no-judge", "--apply"]);
+		expect(existsSync(target)).toBe(false);
+		expect(process.exitCode).toBe(1);
+
+		mocks.areReadable.mockReturnValue(true);
+		mocks.confirm.mockResolvedValueOnce(true);
+		await parseDistillCommand(["--no-judge", "--apply"]);
+		expect(readFileSync(target, "utf8")).toContain(rule);
+	} finally {
+		vi.unstubAllEnvs();
+		rmSync(home, { recursive: true, force: true });
+	}
+});
+
+it("doesn't repeat a model's error when access ends before it's printed", async () => {
+	mocks.buildDistillReport.mockResolvedValue(userScopeReport());
+	mocks.observe.mockRejectedValue(new Error("rejected: HTTPS rewrite"));
+	// Checks before the one for the message: the list, the request and its error.
+	let checks = 0;
+	mocks.areReadable.mockImplementation(() => {
+		checks += 1;
+		return checks < 4;
+	});
+	const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+	const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+	await parseDistillCommand(["--no-judge", "--draft", "--json"]);
+	mocks.areReadable.mockImplementation(() => true);
+	const printed = [...logSpy.mock.calls, ...errorSpy.mock.calls].join();
+	expect(checks).toBe(4);
+	expect(printed).toContain("draft_failed");
+	expect(printed).not.toContain("HTTPS rewrite");
+});
+
+it("leaves out a candidate that isn't readable when the unjudged report is printed", async () => {
+	mocks.buildDistillReport.mockResolvedValue(userScopeReport());
+	mocks.areReadable.mockReturnValueOnce(false);
+	const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+	await parseDistillCommand(["--no-judge", "--json"]);
+	expect(JSON.parse(String(logSpy.mock.calls.at(-1)?.[0]))).toMatchObject({
+		candidates: [],
+		metadata: { candidate_count: 0 },
+	});
+});
+
+it.each([
+	["a declined draft", "SKIP", 4],
+	["a rule", "- Use the HTTPS rewrite when Graphite SSH auth stalls.", 5],
+])(
+	"prints and writes nothing of %s when access ends after the answer",
+	async (_name, raw, check) => {
+		const home = mkdtempSync(join(tmpdir(), "codemem-distill-"));
+		vi.stubEnv("HOME", home);
+		mocks.buildDistillReport.mockResolvedValue(userScopeReport());
+		mocks.observe.mockResolvedValue({ raw });
+		// Checks before this one: the list, the request and the answer.
+		let checks = 0;
+		mocks.areReadable.mockImplementation(() => {
+			checks += 1;
+			return checks < check;
+		});
+		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			await parseDistillCommand(["--no-judge", "--apply", "--json"]);
+			expect(checks).toBe(check);
+			expect(process.exitCode).toBe(1);
+			expect(existsSync(join(home, ".config/opencode/AGENTS.md"))).toBe(false);
+			expect([...logSpy.mock.calls, ...errorSpy.mock.calls].join()).toContain("distill_failed");
+			expect([...logSpy.mock.calls, ...errorSpy.mock.calls].join()).not.toContain("HTTPS rewrite");
+		} finally {
+			mocks.areReadable.mockImplementation(() => true);
+			vi.unstubAllEnvs();
+			rmSync(home, { recursive: true, force: true });
+		}
+	},
+);

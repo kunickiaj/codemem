@@ -11,6 +11,7 @@ import {
 	initTestSchema,
 	insertTestSession,
 	MemoryStore,
+	ObserverClient,
 	PROJECT_NAME_SOURCE_METADATA_KEY,
 	type RawEventSweeper,
 } from "@codemem/core";
@@ -908,6 +909,73 @@ it("records a Project named in a Viewer remember as chosen, so it files by name"
 		const { id } = (await res.json()) as { id: number };
 		expect(getStore()?.get(id)?.metadata_json?.[PROJECT_NAME_SOURCE_METADATA_KEY]).toBe("chosen");
 	} finally {
+		cleanup();
+	}
+});
+
+it("leaves out a distill candidate whose memories changed while the model was asked", async () => {
+	const { app, ensureStore, cleanup } = createTestApp();
+	try {
+		const store = ensureStore();
+		const sessionId = insertTestSession(store.db);
+		for (const lesson of ["watering roses recurring lesson", "invoice rounding pitfall"])
+			for (const title of [lesson, `${lesson} again`])
+				store.remember(sessionId, "discovery", title, `${title} body`, 0.8);
+		const distill = async () => {
+			const response = await app.request("/api/memories/distill_candidates", {
+				method: "POST",
+				headers: jsonHeaders(),
+				body: JSON.stringify({ limit: 5, min_recurrence: 2, judge: true, all_projects: true }),
+			});
+			return (await response.json()) as { candidates: unknown[] };
+		};
+		const observe = vi
+			.spyOn(ObserverClient.prototype, "observe")
+			.mockRejectedValue(new Error("no answer"));
+		expect((await distill()).candidates).toHaveLength(2);
+		// The other candidate was asked about before, and changes only now.
+		observe.mockRejectedValueOnce(new Error("no answer"));
+		observe.mockImplementationOnce(async (_system, user) => {
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			store.db
+				.prepare("UPDATE memory_items SET title = 'Edited' WHERE instr(?, title) = 0")
+				.run(user);
+			throw new Error("no answer");
+		});
+		expect((await distill()).candidates).toHaveLength(1);
+	} finally {
+		vi.restoreAllMocks();
+		cleanup();
+	}
+});
+
+it("leaves out a distill candidate that changed right after the report was made", async () => {
+	const { app, ensureStore, cleanup } = createTestApp();
+	try {
+		const store = ensureStore();
+		const sessionId = insertTestSession(store.db);
+		for (const title of [
+			"watering roses recurring lesson",
+			"watering roses recurring lesson again",
+		])
+			store.remember(sessionId, "discovery", title, `${title} body`, 0.8);
+		const tokens = store.sourceTokens.bind(store);
+		vi.spyOn(store, "sourceTokens").mockImplementationOnce((ids) => {
+			const held = tokens(ids);
+			store.db.exec("UPDATE memory_items SET title = 'Edited'");
+			return held;
+		});
+		const response = await app.request("/api/memories/distill_candidates", {
+			method: "POST",
+			headers: jsonHeaders(),
+			body: JSON.stringify({ limit: 5, min_recurrence: 2, judge: false, all_projects: true }),
+		});
+		expect(await response.json()).toMatchObject({
+			candidates: [],
+			metadata: { candidate_count: 0 },
+		});
+	} finally {
+		vi.restoreAllMocks();
 		cleanup();
 	}
 });

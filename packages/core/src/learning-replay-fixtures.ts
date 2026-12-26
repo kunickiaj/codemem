@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { buildDistillReport } from "./distill.js";
+import { buildHeldDistillReport } from "./distill.js";
 import { judgeDistillReport } from "./distill-judge.js";
 import { buildMemoryPackAsync, estimateTokens } from "./pack.js";
 import type { MemoryStore } from "./store.js";
@@ -87,12 +87,12 @@ export async function timedReplayBaseline(store: MemoryStore, probe: Probe) {
 	const filters = { project: probe.project };
 	const pack = await buildMemoryPackAsync(store, probe.prompt, 10, budget, filters);
 	const packed = performance.now();
-	const batch = await buildDistillReport(store, {
+	const { report: batch, sources } = await buildHeldDistillReport(store, {
 		corpus: { filters },
 		scoring: { referenceNow: cutoff },
 		contextDocuments: [{ path: "AGENTS.md", text: instructions, scope: "project" }],
 	});
-	const judged = await judgeDistillReport(batch, async () => judgeReply);
+	const judged = await judgeDistillReport(batch, async () => judgeReply, { sources });
 	const finished = performance.now();
 	const identity = createHash("sha256")
 		.update(

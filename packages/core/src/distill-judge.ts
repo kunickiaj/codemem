@@ -1,5 +1,6 @@
 import type { DistillCandidate, DistillReport } from "./distill.js";
 import { type DistillRuleDrafter, stripSurroundingQuotes } from "./distill-draft.js";
+import { askWhileReadable, type HeldSources, SourcesUnavailableError } from "./held-sources.js";
 
 /**
  * B-side worthiness gate for distill candidates.
@@ -89,14 +90,20 @@ export function parseJudgeVerdict(text: string | null | undefined): {
 export async function judgeDistillCandidate(
 	candidate: DistillCandidate,
 	drafter: DistillRuleDrafter,
+	sources: HeldSources,
 ): Promise<DistillCandidateJudgement> {
 	const { system, user } = buildDistillJudgePrompt(candidate);
-	const raw = await drafter(system, user);
+	const raw = await askWhileReadable(
+		() => sources.areReadable(candidate.member_ids),
+		() => drafter(system, user),
+	);
 	const { verdict, reason } = parseJudgeVerdict(raw);
 	return { verdict, reason, raw: raw ?? null };
 }
 
 export interface DistillJudgeOptions {
+	/** The members of all candidates, held since the report was made. */
+	sources: HeldSources;
 	/** Concurrent judge calls; candidates stay in order. */
 	concurrency?: number;
 }
@@ -106,13 +113,12 @@ const DEFAULT_JUDGE_CONCURRENCY = 4;
 export async function judgeDistillCandidates(
 	candidates: DistillCandidate[],
 	drafter: DistillRuleDrafter,
-	options: DistillJudgeOptions = {},
+	options: DistillJudgeOptions,
 ): Promise<JudgedDistillCandidate[]> {
 	const concurrency = Math.max(1, options.concurrency ?? DEFAULT_JUDGE_CONCURRENCY);
 	const results: JudgedDistillCandidate[] = new Array(candidates.length);
 	let nextIndex = 0;
-	let errorCount = 0;
-	let firstError: unknown;
+	const errors = new Map<DistillCandidate, unknown>();
 	const workers = Array.from(
 		{ length: Math.min(concurrency, candidates.length) },
 		async (): Promise<void> => {
@@ -127,10 +133,10 @@ export async function judgeDistillCandidates(
 				// this one unjudged and keep it (fail open, human review follows).
 				let judge: DistillCandidateJudgement;
 				try {
-					judge = await judgeDistillCandidate(candidate, drafter);
+					judge = await judgeDistillCandidate(candidate, drafter, options.sources);
 				} catch (error) {
-					errorCount += 1;
-					firstError ??= error;
+					if (error instanceof SourcesUnavailableError) continue;
+					errors.set(candidate, error);
 					judge = { verdict: "unjudged", reason: null, raw: null };
 				}
 				results[index] = { ...candidate, judge };
@@ -138,11 +144,20 @@ export async function judgeDistillCandidates(
 		},
 	);
 	await Promise.all(workers);
+	const readable = candidates.flatMap((candidate, index) => {
+		const judged = results[index];
+		return judged && options.sources.areReadable(candidate.member_ids)
+			? [{ candidate, judged }]
+			: [];
+	});
 	// Every call failing means the judge itself is unavailable (no observer
 	// configured, auth broken) — surface that to the caller's fallback path
-	// instead of returning a silently all-unjudged report.
-	if (candidates.length > 0 && errorCount === candidates.length) throw firstError;
-	return results.filter((item): item is JudgedDistillCandidate => item != null);
+	// instead of returning a silently all-unjudged report. An error can repeat the
+	// prompt, so one of a candidate that isn't readable any more isn't used.
+	const [first] = readable;
+	if (first && readable.every(({ candidate }) => errors.has(candidate)))
+		throw errors.get(first.candidate);
+	return readable.map(({ judged }) => judged);
 }
 
 /**
@@ -153,7 +168,7 @@ export async function judgeDistillCandidates(
 export async function judgeDistillReport(
 	report: DistillReport,
 	drafter: DistillRuleDrafter,
-	options: DistillJudgeOptions = {},
+	options: DistillJudgeOptions,
 ): Promise<DistillReport> {
 	const judged = await judgeDistillCandidates(report.candidates, drafter, options);
 	const kept = judged.filter((item) => item.judge.verdict !== "routine");
@@ -166,5 +181,37 @@ export async function judgeDistillReport(
 			judged: true,
 			routine_filtered_count: judged.length - kept.length,
 		},
+	};
+}
+
+const JUDGE_ERROR_LEFT_OUT =
+	"The request failed, and a memory behind it changed or isn't readable any more";
+
+/**
+ * The report without the candidates whose memories changed or aren't readable any more. A model's
+ * error can repeat the text of one of them, so it's left out too. Call it right before the report is
+ * printed or sent.
+ */
+export function withReadableCandidates(report: DistillReport, sources: HeldSources): DistillReport {
+	const candidates = report.candidates.filter(({ member_ids }) => sources.areReadable(member_ids));
+	if (candidates.length === report.candidates.length) return report;
+	return {
+		...report,
+		candidates,
+		metadata: {
+			...report.metadata,
+			candidate_count: candidates.length,
+			...(report.metadata.judge_error ? { judge_error: JUDGE_ERROR_LEFT_OUT } : {}),
+		},
+	};
+}
+
+/** The first candidates of a report, for a caller that asked for more than it gives out. */
+export function limitCandidates(report: DistillReport, limit: number): DistillReport {
+	if (report.candidates.length <= limit) return report;
+	return {
+		...report,
+		candidates: report.candidates.slice(0, limit),
+		metadata: { ...report.metadata, candidate_count: limit },
 	};
 }

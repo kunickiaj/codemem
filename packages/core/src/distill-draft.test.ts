@@ -28,6 +28,8 @@ function candidate(overrides: Partial<DistillCandidate> = {}): DistillCandidate 
 	};
 }
 
+const sources = { areReadable: () => true };
+
 describe("distill draft", () => {
 	it("builds a prompt that carries scope, concepts, and evidence", () => {
 		const { system, user } = buildDistillDraftPrompt(candidate());
@@ -70,10 +72,14 @@ describe("distill draft", () => {
 	});
 
 	it("drafts a rule via the injected drafter and honors SKIP", async () => {
-		const ok = await draftDistillRule(candidate(), async () => "- Always run preflight on main.");
+		const ok = await draftDistillRule(
+			candidate(),
+			async () => "- Always run preflight on main.",
+			sources,
+		);
 		expect(ok.rule).toBe("Always run preflight on main.");
 
-		const skipped = await draftDistillRule(candidate(), async () => "SKIP");
+		const skipped = await draftDistillRule(candidate(), async () => "SKIP", sources);
 		expect(skipped.rule).toBeNull();
 		expect(skipped.raw).toBe("SKIP");
 	});

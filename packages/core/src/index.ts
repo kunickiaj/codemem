@@ -592,9 +592,11 @@ export type {
 	DistillScoredCluster,
 	DistillScoringOptions,
 	DistillVectorFeature,
+	HeldDistillReport,
 } from "./distill.js";
 export {
 	buildDistillReport,
+	buildHeldDistillReport,
 	chunkDistillContextDocuments,
 	clusterDistillFeatures,
 	createContextFactDetector,
@@ -635,7 +637,9 @@ export {
 	judgeDistillCandidate,
 	judgeDistillCandidates,
 	judgeDistillReport,
+	limitCandidates,
 	parseJudgeVerdict,
+	withReadableCandidates,
 } from "./distill-judge.js";
 export type {
 	EmbeddingClient,
@@ -770,6 +774,12 @@ export {
 	FORGET_FAILED_MESSAGE,
 	type ForgetRefusal,
 } from "./forget-not-saved.js";
+export {
+	askWhileReadable,
+	type HeldSources,
+	holdSources,
+	SourcesUnavailableError,
+} from "./held-sources.js";
 export { type HiddenMemoryReport, hiddenMemoryReport } from "./hidden-memories.js";
 export type {
 	HookTranscriptExtraction,

@@ -1,4 +1,5 @@
 import { Service } from "@opencode/client/service";
+import { postWhileReadable } from "./held-sources.js";
 
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 120_000;
@@ -378,8 +379,7 @@ async function requestGeneration(
 	input: { provider: string; model: string; prompt: string; variant: string | null },
 	controller: AbortController,
 ): Promise<AttemptResult> {
-	const response = await fetch(new URL("/api/experimental/generate", target.url), {
-		method: "POST",
+	const response = await postWhileReadable(new URL("/api/experimental/generate", target.url), {
 		headers: { ...Service.headers(target.endpoint), "content-type": "application/json" },
 		body: JSON.stringify({
 			model: {

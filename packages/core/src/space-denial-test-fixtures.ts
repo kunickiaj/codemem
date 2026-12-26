@@ -65,6 +65,21 @@ export function writeBefore(
 	dbPath: string,
 	write: (db: BetterSqlite3.Database) => void,
 ): () => boolean {
+	return onPrepare(query, () => {
+		const other = new BetterSqlite3(dbPath);
+		write(other);
+		other.close();
+	});
+}
+
+/**
+ * Like {@link writeBefore}, but writes on the connection that prepares the query. For a query in a
+ * write transaction, in which another connection couldn't write.
+ */
+export function onPrepare(
+	query: string,
+	write: (db: BetterSqlite3.Database) => void,
+): () => boolean {
 	const prepare = BetterSqlite3.prototype.prepare;
 	let written = false;
 	vi.spyOn(BetterSqlite3.prototype, "prepare").mockImplementation(function (
@@ -73,9 +88,7 @@ export function writeBefore(
 	) {
 		if (!written && sql.includes(query)) {
 			written = true;
-			const other = new BetterSqlite3(dbPath);
-			write(other);
-			other.close();
+			write(this);
 		}
 		return prepare.call(this, sql);
 	});

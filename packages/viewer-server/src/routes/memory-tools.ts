@@ -20,10 +20,11 @@ import type {
 	MemoryStore,
 } from "@codemem/core";
 import {
-	buildDistillReport,
+	buildHeldDistillReport,
 	dedupeOrderedIds,
 	inOneSnapshot,
 	judgeDistillReport,
+	limitCandidates,
 	MEMORY_FILTER_FIELD_TYPES,
 	MEMORY_FILTER_NAMES,
 	MEMORY_KIND_DESCRIPTIONS as MEMORY_KINDS,
@@ -38,6 +39,7 @@ import {
 	searchPiSessions,
 	shownProjects,
 	toJson,
+	withReadableCandidates,
 } from "@codemem/core";
 import {
 	clampSearchIndexLimit,
@@ -699,7 +701,7 @@ export function memoryToolRoutes(getStore: StoreFactory) {
 			const kinds = typeof args.kind === "string" && args.kind.trim() ? [args.kind] : undefined;
 			const fetchLimit = judge ? Math.min(limit * 3, limit + 20) : limit;
 
-			let result = await buildDistillReport(store, {
+			const { report, sources } = await buildHeldDistillReport(store, {
 				candidate: {
 					includeDocumented,
 					maxEvidenceItems,
@@ -715,13 +717,13 @@ export function memoryToolRoutes(getStore: StoreFactory) {
 				minRecurrence,
 			});
 
+			let result = report;
 			if (judge) {
 				try {
 					const client = new ObserverClient();
-					result = await judgeDistillReport(result, async (system, user) => {
-						const response = await client.observe(system, user);
-						return response.raw;
-					});
+					const ask = async (system: string, user: string) =>
+						(await client.observe(system, user)).raw;
+					result = await judgeDistillReport(result, ask, { sources });
 				} catch (err) {
 					const message = err instanceof Error ? err.message : String(err);
 					result = {
@@ -729,16 +731,9 @@ export function memoryToolRoutes(getStore: StoreFactory) {
 						metadata: { ...result.metadata, judged: false, judge_error: message },
 					};
 				}
-				if (result.candidates.length > limit) {
-					result = {
-						...result,
-						candidates: result.candidates.slice(0, limit),
-						metadata: { ...result.metadata, candidate_count: limit },
-					};
-				}
 			}
 
-			return c.json(result);
+			return c.json(limitCandidates(withReadableCandidates(result, sources), limit));
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : String(err);
 			return c.json({ error: msg }, 400);
