@@ -142,7 +142,6 @@
 	"packages/core/src/project-mapping-recipients.test.ts": 7,
 	"packages/core/src/project-move-device.test.ts": 9,
 	"packages/core/src/project-move-recipients.test.ts": 83,
-	"packages/core/src/project-scope-reassignment-refusal.test.ts": 8,
 	"packages/core/src/raw-event-auth-recovery.test.ts": 8,
 	"packages/core/src/raw-event-backlog-totals.test.ts": 7,
 	"packages/core/src/raw-event-flush-retry-range.test.ts": 5,

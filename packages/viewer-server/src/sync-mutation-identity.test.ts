@@ -37,23 +37,15 @@ afterEach(() => {
 
 const keyFile = () => join(keysDir, "device.key");
 
-it("reads a key for the device a store would adopt, and otherwise for the one it runs as", () => {
+it("reads the key of the device that the store runs as", () => {
 	const current = store.scopeResolutionDeviceContext();
-	const candidate = store.scopeResolutionDeviceContext(deviceId);
 	const enrolledKey = readFileSync(`${keyFile()}.pub`, "utf-8").trim();
 	expect(current.loadExpectedPublicKey?.()).toBeUndefined();
-	expect(candidate.loadExpectedPublicKey?.()).toBe(enrolledKey);
 	store.adoptEnsuredDeviceIdentity(deviceId);
 	expect(current.loadExpectedPublicKey?.()).toBe(enrolledKey);
 
 	const runtimeSigningKey = { deviceId: "injected-device", publicKey: "ssh-ed25519 injected" };
 	const injected = new MemoryStore(store.dbPath, { keysDir, runtimeSigningKey });
-	const keyFor = (id?: string) =>
-		injected.scopeResolutionDeviceContext(id).loadExpectedPublicKey?.();
-	expect(["injected-device", deviceId, undefined].map(keyFor)).toEqual([
-		"ssh-ed25519 injected",
-		undefined,
-		undefined,
-	]);
+	expect(injected.scopeResolutionDeviceContext().loadExpectedPublicKey?.()).toBeUndefined();
 	injected.close();
 });

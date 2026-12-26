@@ -1100,13 +1100,13 @@ export class MemoryStore {
 
 	/**
 	 * Lazy read-only actual-key context for managed access and proven local history. It follows the
-	 * device this store runs as, unless the caller names the enrolled one it hasn't adopted yet.
+	 * device this store runs as.
 	 */
-	scopeResolutionDeviceContext(enrolledDeviceId?: string): ScopeVisibilityOptions {
+	scopeResolutionDeviceContext(): ScopeVisibilityOptions {
 		const injected = this.runtimeKeyOptions.runtimeSigningKey;
 		return {
 			loadExpectedPublicKey: () => {
-				const deviceId = enrolledDeviceId ?? this.deviceId;
+				const deviceId = this.deviceId;
 				if (injected) return injected.deviceId === deviceId ? injected.publicKey : undefined;
 				return (
 					loadRuntimeSigningPublicKey(this.db, {

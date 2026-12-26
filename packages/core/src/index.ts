@@ -1291,7 +1291,6 @@ export type {
 	ProjectScopeInventoryStatus,
 	ProjectScopeMappingChangeGuardrailAnalysis,
 	ProjectScopeSettingsMapping,
-	ReassignProjectScopeInventoryProjectResult,
 	SharingDomainSettingsScope,
 	UpsertProjectScopeMappingInput,
 } from "./project-scope-settings.js";
@@ -1305,7 +1304,6 @@ export {
 	listProjectScopeSettingsMappings,
 	listSharingDomainSettingsScopes,
 	projectScopeMappingSavesOnlyNarrow,
-	reassignProjectScopeInventoryProject,
 	upsertProjectScopeSettingsMapping,
 	upsertProjectScopeSettingsMappings,
 } from "./project-scope-settings.js";
