@@ -73,10 +73,18 @@ export interface SourceAttachmentCandidate {
 export type SourceAttachmentApprovalRequest = SourceAttachmentCandidate &
 	({ action: "preview" } | { action: "prepare"; approvedManifest: string });
 
+type SourceAttachmentApprovalRefusal =
+	| "approval_unavailable"
+	| "approval_changed"
+	| "prepare_conflict"
+	/** The group is frozen, or adopted, and takes no direct access changes. */
+	| "group_access_frozen"
+	| "scope_membership_managed";
+
 export type SourceAttachmentApprovalResult =
 	| { kind: "preview"; manifest: string }
 	| { kind: "prepared"; sourceGeneration: number; expiresAtMs: number }
-	| { kind: "refused"; reason: "approval_unavailable" | "approval_changed" | "prepare_conflict" };
+	| { kind: "refused"; reason: SourceAttachmentApprovalRefusal };
 
 export interface SourceAttachmentCommitRequest extends SourceAttachmentCandidate {
 	action: "commit";

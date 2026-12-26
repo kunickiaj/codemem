@@ -296,7 +296,7 @@ function verifyReceiptConsistency(withBackend: WithBackend) {
 		}));
 }
 
-async function createFixture(
+export async function createFixture(
 	backend: DeviceRemovalBackend,
 	name: string,
 	destinationChar: string,
@@ -354,7 +354,7 @@ async function createFixture(
 	return { key, ops, approval, exec, query, acknowledge, snapshot };
 }
 
-const emptyDestination = { scope: [], grants: [], audits: [], receipts: [] };
+export const emptyDestination = { scope: [], grants: [], audits: [], receipts: [] };
 
 function verifyCreateApproval(withBackend: WithBackend) {
 	it("requires the approved create mode, exact recipients, and all drain acknowledgments", () =>

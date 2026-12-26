@@ -86,7 +86,10 @@ export async function checkLegacyMembershipReplay(f: FenceFixture, scopeId: stri
 export async function checkGrantsRefusedAndRevokesWork(
 	f: FenceFixture,
 	req: Awaited<ReturnType<typeof seedFenceScope>>,
-	code: "scope_membership_managed" | "scope_membership_authority_unavailable",
+	code:
+		| "group_access_frozen"
+		| "scope_membership_managed"
+		| "scope_membership_authority_unavailable",
 ) {
 	const { scopeId } = req.oldGrant;
 	const before = await membershipFenceSnapshot(f, scopeId);

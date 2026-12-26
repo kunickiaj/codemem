@@ -1,4 +1,11 @@
 import type { DeviceRemovalBackend } from "./coordinator-device-removal.js";
+import {
+	groupAccessRefusal,
+	groupAccessState,
+	groupAccessStorage,
+	groupAccessVerdict,
+	listedGroups,
+} from "./coordinator-group-access-gate.js";
 import { projectMoveProvisioningStatements } from "./coordinator-project-move-commit.js";
 import {
 	ACKNOWLEDGE_ATTACHMENT_SQL,
@@ -29,6 +36,7 @@ import {
 	type SourceAttachmentRecoveryAction,
 	type SourceAttachmentRecoveryResult,
 } from "./coordinator-source-attachment-types.js";
+import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
 import {
 	type LegacySourceHistory,
 	MAX_LEGACY_SOURCE_HISTORY,
@@ -117,6 +125,12 @@ function appendAttachment(
 		key.attemptId,
 		createsDestination ? 1 : 0,
 	);
+}
+
+interface GroupAccess {
+	refusal(): Promise<ReturnType<typeof groupAccessRefusal>>;
+	/** Fails the batch unless the group is still open. */
+	guard: Statement;
 }
 
 type CommitRequest = { createDestination: boolean; recipientDeviceIds: string[] | null };
@@ -387,7 +401,32 @@ function publicHistoryEntry(row: HistoryRow, groupId: string, sourceScopeId: str
 
 /** Trusted coordinator-internal API. Callers must authenticate the admin or sender before calling. */
 export class SourceAttachmentOperations {
-	constructor(private readonly backend: DeviceRemovalBackend) {}
+	constructor(
+		private readonly backend: DeviceRemovalBackend,
+		private readonly storage: StorageLayoutOptions = {},
+	) {}
+
+	/**
+	 * An attachment copies members into a Project, so a frozen or adopted group takes none. It is
+	 * refused before anything is prepared, because a prepared attempt pauses its participants.
+	 */
+	private async groupAccess(groupId: string): Promise<GroupAccess> {
+		const layout = first<{ storage: string }>(
+			await this.backend.all({ ...groupAccessStorage(this.storage), read: true }),
+		);
+		const verdict = groupAccessVerdict(layout?.storage, listedGroups([groupId]), this.storage);
+		return {
+			refusal: async () => {
+				const found = await this.backend.all({ ...verdict, read: true });
+				return groupAccessRefusal(groupAccessState(first<{ verdict: string }>(found)?.verdict));
+			},
+			guard: read(
+				`SELECT CASE WHEN (${verdict.sql}) = 'open' THEN 1
+				ELSE json('source_attachment_group_access') END`,
+				...verdict.values,
+			),
+		};
+	}
 
 	/** One ordered snapshot. Callers must authorize the source before exposing history. */
 	async readSourceHistory(
@@ -455,6 +494,9 @@ export class SourceAttachmentOperations {
 		const { key, createDestination } = request;
 		if (createDestination && !/^managed-project:[a-f0-9]{64}$/u.test(key.destinationScopeId))
 			return refuse("approval_unavailable");
+		const access = await this.groupAccess(key.groupId);
+		const closed = await access.refusal();
+		if (closed) return refuse(closed);
 		const snapshot = first<{ audience: string; source_generation: number }>(
 			await this.backend.all(read(audienceSql(createDestination), ...facts(key, proof.deviceId))),
 		);
@@ -474,24 +516,29 @@ export class SourceAttachmentOperations {
 			approvalManifest(request, generation, audience) !== request.approvedManifest
 		)
 			return refuse("approval_changed");
-		return this.prepareCandidate(request, proof.deviceId, snapshot.audience, audience, generation);
+		return this.prepareCandidate(
+			request,
+			proof.deviceId,
+			{ raw: snapshot.audience, audience, generation },
+			access,
+		);
 	}
 
 	private async prepareCandidate(
 		candidate: SourceAttachmentCandidate,
 		deviceId: string,
-		rawAudience: string,
-		audience: CoordinatorAttachmentEvidence,
-		generation: number,
+		reviewed: { raw: string; audience: CoordinatorAttachmentEvidence; generation: number },
+		access: GroupAccess,
 	): Promise<SourceAttachmentApprovalResult> {
 		const { key } = candidate;
 		try {
 			const statements = [
-				guardApproval(candidate, deviceId, rawAudience, generation),
+				access.guard,
+				guardApproval(candidate, deviceId, reviewed.raw, reviewed.generation),
 				...prepareStatements(
 					key,
 					deviceId,
-					serializeAudience(audience, candidate.excludedDeviceIds),
+					serializeAudience(reviewed.audience, candidate.excludedDeviceIds),
 					Date.now() + 600_000,
 					{ preserveOriginalDeadline: true },
 				),
@@ -507,7 +554,7 @@ export class SourceAttachmentOperations {
 			};
 		} catch (error) {
 			if (!batchRefusal(error)) throw error;
-			return refuse("prepare_conflict");
+			return refuse((await access.refusal()) ?? "prepare_conflict");
 		}
 	}
 
@@ -533,8 +580,12 @@ export class SourceAttachmentOperations {
 		const excluded = audience.excludedDeviceIds ?? [];
 		if (excluded.length && !validExclusions(audience, excluded)) return refuse("invalid_approval");
 		const approved = serializeAudience(audience, excluded);
+		const access = await this.groupAccess(key.groupId);
 		try {
-			await this.backend.batch(prepareStatements(key, initiatorDeviceId, approved, expiresAtMs));
+			await this.backend.batch([
+				access.guard,
+				...prepareStatements(key, initiatorDeviceId, approved, expiresAtMs),
+			]);
 			return { kind: "prepared" } as const;
 		} catch (error) {
 			if (!batchRefusal(error)) throw error;
@@ -547,7 +598,7 @@ export class SourceAttachmentOperations {
 				saved.expired === 1
 			)
 				return refuse("attempt_expired");
-			return refuse("prepare_conflict");
+			return refuse((await access.refusal()) ?? "prepare_conflict");
 		}
 	}
 
@@ -640,8 +691,10 @@ export class SourceAttachmentOperations {
 			initiatorDeviceId,
 			pending?.state === "prepared" ? audience : null,
 		);
+		const access = await this.groupAccess(key.groupId);
 		try {
 			await this.backend.batch([
+				access.guard,
 				appendAttachment(key, decision, { createsDestination: provisioning.length > 0 }),
 				...provisioning,
 				write(
@@ -652,7 +705,10 @@ export class SourceAttachmentOperations {
 			]);
 			return { ...receipt, repeated: false };
 		} catch (error) {
-			return commitFailure(this.backend, key, decision, error);
+			const failure = await commitFailure(this.backend, key, decision, error);
+			// Any other reason, and a repeat of a committed attempt, come first.
+			if (failure.kind !== "refused" || failure.reason !== "changed_during_commit") return failure;
+			return refuse((await access.refusal()) ?? failure.reason);
 		}
 	}
 

@@ -7,6 +7,7 @@ import {
 	type WithBackend,
 } from "../../core/src/coordinator-source-attachment-attempt-test-harness.js";
 import { registerAttachmentCommitContract } from "../../core/src/coordinator-source-attachment-commit-test-harness.js";
+import { registerAttachmentGroupAccess } from "../../core/src/coordinator-source-attachment-group-access-test-harness.js";
 import { registerAttachmentHistoryContract } from "../../core/src/coordinator-source-attachment-history-test-harness.js";
 
 // The Worker test pool provides a disposable local database with the numbered migrations.
@@ -24,4 +25,5 @@ describe("local D1 source attachments", () => {
 	registerAttachmentAttemptContract(withBackend);
 	registerAttachmentCommitContract(withBackend);
 	registerAttachmentHistoryContract(withBackend);
+	registerAttachmentGroupAccess(withBackend);
 });
