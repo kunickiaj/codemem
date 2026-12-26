@@ -7238,6 +7238,10 @@ export function onlyVersionDiffers(
 	if (!held || second || cleanText(op.scope_id) !== cleanText(held.scope_id)) return false;
 	const here = withoutVersion(buildPayloadFromMemoryRow(held));
 	try {
+		// Accepting it would give the copy this placement. A change that names none is still a repeat,
+		// because only the creator's own version names one.
+		const placement = namedPlacementId(parsePayload(op.payload_json));
+		if (placement && placement !== storedPlacementId(db, held.id)) return false;
 		const sent = parseMemoryPayload({ ...op, op_id: "" }, []);
 		return sent !== null && isDeepStrictEqual(withoutVersion(sent), here);
 	} catch {
