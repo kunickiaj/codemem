@@ -21,7 +21,7 @@ const VIEWER_TIMEOUT_MS = 250;
 const COMMAND_TIMEOUT_MS = 5_000;
 const MAX_SESSIONS = 20;
 const MAX_ABSENT_PARTS = 100;
-/** A token, or what is left of one in output that was cut off at either end. */
+/** Tokens only go to standard output. This is for an error message that repeats one. */
 const TOKEN_TEXT = /(?:\d+\.)?pack\.[0-9a-f]*|(?:\d+\.)?[0-9a-f]{16,}/g;
 
 const isRecord = (value) => value != null && typeof value === "object" && !Array.isArray(value);
@@ -63,7 +63,8 @@ export function takeSources(answer) {
     const { pack, sources } = splitSources(JSON.parse(result.stdout));
     return { ...result, stdout: sources === null ? result.stdout : JSON.stringify(pack), sources };
   } catch {
-    return { ...result, stdout: withoutTokens(result.stdout), sources: null };
+    // Cut off output can end or begin inside a token, where nothing tells it from other text.
+    return { ...result, stdout: `[${result.stdout.length} characters that aren't JSON]`, sources: null };
   }
 }
 
@@ -181,8 +182,10 @@ class SourceCheck {
     const needsProof = last && entries.some(({ sources }) => sources === null);
     const older = needsProof ? await this.#provesOlder(session, turn) : !last;
     const held = await this.#stillHeld(session, [...new Set(entries.flatMap(({ sources }) => sources || []))]);
+    // Without its entry, nothing tells whether another request removed a part meanwhile.
+    const isCurrent = [...this.#sessions.values()].includes(session);
     const stays = ({ key, sources }) => {
-      // Another request of this conversation can have removed the part meanwhile.
+      if (!isCurrent) return false;
       if (!sources && sources !== null || session.sources.get(key) !== sources) return false;
       return sources === null ? older : sources.every((token) => held.has(token));
     };

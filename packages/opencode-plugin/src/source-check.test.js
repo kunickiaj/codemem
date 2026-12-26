@@ -389,21 +389,43 @@ describe.each(["OpenCode 2, message", "OpenCode 2, system"])("early ways out: %s
 		await way.close();
 		expect(await answer).toEqual(["", ""]);
 	});
+});
 
-	it("leaves the parts of another checkout's session to that checkout's plugin", async () => {
+it.each(["OpenCode 2, message", "OpenCode 2, system"])(
+	"drops every part when the plugin stops during the last check: %s",
+	async (name) => {
 		const way = await open(name);
 		await twoPrompts(way);
-		const kept = await way.keep(["one", "second"]);
-		way.lookUp(async ({ sessionID }) => ({
-			id: sessionID,
-			projectID: "project",
-			location: { directory: "/other" },
-		}));
-		const checks = vi.spyOn(fake, "answerCheck", "get");
-		const answers = await way.ask(["one", "second"], { kept });
-		expect(checks).not.toHaveBeenCalled();
-		if (name.endsWith("message")) expect(answers[0]).toContain("memory 1");
-	});
+		const { promise, resolve } = Promise.withResolvers();
+		const asked = vi.fn();
+		vi.stubGlobal("fetch", async (url, init) => {
+			if (!String(url).endsWith("/api/pack/check")) return fake.fetch(url, init);
+			asked();
+			await promise;
+			return fake.fetch(url, init);
+		});
+		const answer = way.ask(["one", "second"]);
+		await vi.waitFor(() => expect(asked).toHaveBeenCalled());
+		const closed = way.close();
+		resolve();
+		expect(await answer).toEqual(["", ""]);
+		await closed;
+	},
+);
+
+it("drops its own parts of a session that moved, and no part of the other checkout", async () => {
+	const way = await open("OpenCode 2, message");
+	await twoPrompts(way);
+	const kept = await way.keep(["one", "second"]);
+	way.lookUp(async ({ sessionID }) => ({
+		id: sessionID,
+		projectID: "project",
+		location: { directory: "/other" },
+	}));
+	const [part] = kept.get("second");
+	const other = { ...structuredClone(part), text: "[codemem context]\nof the other plugin" };
+	kept.get("second").push(other);
+	expect(await way.ask(["one", "second"], { kept })).toEqual(["", other.text]);
 });
 
 it("doesn't wait for the log after the system prompt of OpenCode 1 was checked", async () => {
@@ -419,7 +441,7 @@ it.each([
 	["whole", (stdout) => ({ stdout })],
 	["cut off after a token", (stdout) => ({ stdout: stdout.slice(0, -3) })],
 	["cut off inside a token", (stdout) => ({ stdout: stdout.slice(0, -20) })],
-	["cut off at the start", (stdout) => ({ stdout: stdout.slice(-50) })],
+	["cut off at the start", (stdout) => ({ stdout: stdout.slice(-15) })],
 	["on standard error", (stdout) => ({ stdout: "", stderr: `could not use ${stdout}` })],
 ])("logs no token from a failed pack command, output %s", async (_label, breakOutput) => {
 	const way = await open("OpenCode 1, message");
@@ -561,6 +583,15 @@ describe("createSourceCheck, overlapping requests", () => {
 		const [earlier, later] = [check.unreadable("a", [one]), check.unreadable("a", [one])];
 		questions[1].answer({ held: [] });
 		expect(await later).toEqual(new Set([one]));
+		questions[0].answer({ held: ["1.x"] });
+		expect(await earlier).toEqual(new Set([one]));
+	});
+
+	it("removes every part when the conversation was dropped during the check", async () => {
+		const { questions, check } = askedViewer();
+		check.remember("a", one, ["1.x"]);
+		const earlier = check.unreadable("a", [one]);
+		for (let index = 0; index < 20; index += 1) check.remember(`other-${index}`, two, ["2.x"]);
 		questions[0].answer({ held: ["1.x"] });
 		expect(await earlier).toEqual(new Set([one]));
 	});

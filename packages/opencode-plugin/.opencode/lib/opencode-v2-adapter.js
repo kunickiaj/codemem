@@ -988,7 +988,12 @@ function removePreviousCorrection(input) {
   for (const message of input.messages ?? []) remove(message?.content);
 }
 
-/** How old the Viewer's last look at a corrected text may be when the request goes out. */
+/**
+ * How long before the request goes out the Viewer may have been asked for a corrected text. That text
+ * can hold one more memory, which no token stands for, so the last check can't tell if access to it
+ * ends in that time. The ordinary pack has such a gap too: between the last check in codemem and the
+ * arrival of its answer. It's at most 250 ms with the Viewer, and 5 s with the command.
+ */
 const MAX_CORRECTION_AGE_MS = 250;
 
 async function correctViewerContext(input, surface, state, { attemptId, turn }) {
@@ -997,23 +1002,22 @@ async function correctViewerContext(input, surface, state, { attemptId, turn }) 
   const part = currentRecallPart(input, surface, user);
   const ordinary = part?.text;
   if (!attemptId || !sessionID || !ordinary?.startsWith("[codemem context]\n")) return;
+  const askedAt = performance.now();
   const text = await state.runtime.releaseViewerContext({
     session_id: sessionID, attempt_id: attemptId,
     ordinary_digest: createHash("sha256").update(ordinary).digest("hex"),
   }, state.abortController.signal);
   if (!text || !state.active || input.sessionID !== sessionID || part.text !== ordinary) return;
   if (currentRecallPart(input, surface, user) !== part) return;
-  // The corrected text can hold one more memory, which no token stands for.
-  turn.correction = { part, ordinary, checkedAt: performance.now() };
-  state.runtime.sourceCheck.replaceText(sessionID, part.metadata.codememPart, ordinary, text);
+  turn.correction = { part, ordinary, askedAt };
   // Only the outgoing V2 part changes. The runtime cached the ordinary pack.
   part.metadata.codememPart.corrected = true;
   part.text = text;
 }
 
-/** Goes back to the ordinary pack when the last check took too long for the corrected text. */
+/** Goes back to the ordinary pack when the corrected text is too old, or its age can't be told. */
 function dropOldCorrection({ correction }) {
-  if (!correction || performance.now() - correction.checkedAt <= MAX_CORRECTION_AGE_MS) return;
+  if (!correction || performance.now() - correction.askedAt <= MAX_CORRECTION_AGE_MS) return;
   correction.part.text = correction.ordinary;
   delete correction.part.metadata.codememPart.corrected;
 }
@@ -1053,19 +1057,30 @@ async function stageHttpRecall(input, surface, state, attemptId, binding) {
   }
 }
 
+/** The marked parts that must not go into the request. */
+async function findUnwantedParts(input, state, { ownership, correction }, parts) {
+  const { sourceCheck } = state.runtime;
+  const views = parts.map((part) => ({
+    id: part.metadata[CODEMEM_V2_PART_METADATA_KEY].id,
+    // A corrected text stands or falls with the pack that it replaced.
+    text: correction?.part === part ? correction.ordinary : part.text,
+    part,
+  }));
+  // The session's own checkout can have a plugin that adds and checks its parts. It doesn't know ours.
+  if (ownership === "foreign") return views.filter((view) => sourceCheck.knows(input.sessionID, view));
+  const turn = input.messages?.findLast?.((message) => message?.role === "user")?.id;
+  const unreadable = state.active ? await sourceCheck.unreadable(input.sessionID, views, { turn }) : views;
+  // A plugin that was stopped meanwhile can't vouch for anything.
+  return state.active ? unreadable : views;
+}
+
 /** Removes the parts with memories that are no longer readable or can't be checked. */
-async function removeUnreadableParts(input, state) {
-  const latestUser = input?.messages?.findLast?.((message) => message?.role === "user");
+async function removeUnreadableParts(input, state, turn) {
   const lists = () => [input?.system, ...(input?.messages ?? []).map((message) => message?.content)]
     .filter(Array.isArray);
-  const views = lists().flat().filter(hasV2CodememMarker)
-    .map((part) => ({ id: part.metadata[CODEMEM_V2_PART_METADATA_KEY].id, text: part.text, part }));
-  if (views.length === 0) return;
-  // A plugin that was stopped can't check anything.
-  const unreadable = state.active
-    ? await state.runtime.sourceCheck.unreadable(input.sessionID, views, { turn: latestUser?.id })
-    : views;
-  const unwanted = new Set([...unreadable].map(({ part }) => part));
+  const marked = lists().flat().filter(hasV2CodememMarker);
+  if (marked.length === 0) return;
+  const unwanted = new Set([...await findUnwantedParts(input, state, turn, marked)].map(({ part }) => part));
   for (const parts of lists()) {
     const kept = parts.filter((part) => !unwanted.has(part));
     if (kept.length < parts.length) parts.splice(0, parts.length, ...kept);
@@ -1075,8 +1090,7 @@ async function removeUnreadableParts(input, state) {
 /** The last step before OpenCode sends the request, on every way out of the hook. */
 async function finishRequest(input, state, turn) {
   try {
-    // The plugin of the session's own checkout checks its parts. They are unknown here.
-    if (turn.ownership !== "foreign") await removeUnreadableParts(input, state);
+    await removeUnreadableParts(input, state, turn);
     dropOldCorrection(turn);
   } finally {
     turn.settle?.();
