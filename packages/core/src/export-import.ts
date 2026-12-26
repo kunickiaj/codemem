@@ -17,6 +17,7 @@ import {
 	memoryProjectClause,
 	unreadableMemoriesSql,
 } from "./filters.js";
+import { assertImportedMemoryTimes } from "./import-timestamps.js";
 import { localReadContext, resolveLocalDeviceId } from "./local-read-context.js";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
 import { writeMemoryRevision } from "./memory-revision-writes.js";
@@ -1246,6 +1247,7 @@ function importMappedSummaries(summaries: JsonObject[], context: MappedImportCon
 export function importMemories(payload: ExportPayload, opts: ImportOptions = {}): ImportResult {
 	const { sessionsData, sessionsById, memoriesData, summariesData, promptsData } =
 		importableRecords(payload);
+	assertImportedMemoryTimes(memoriesData);
 
 	const path = resolveDbPath(opts.dbPath);
 	const db = opts.dryRun ? connect(path) : connectForWrite(path);
