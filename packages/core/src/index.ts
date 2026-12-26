@@ -2099,6 +2099,8 @@ export type {
 	UsageEvent,
 	UserPrompt,
 } from "./types.js";
+export { recordingUnapplied } from "./unapplied-changes.js";
+export { countUnappliedChanges, type UnappliedChangeCount } from "./unapplied-changes-status.js";
 export {
 	clearUnpairedPeerPins,
 	listUnpairedPeerPins,

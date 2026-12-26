@@ -114,6 +114,11 @@ import { storedSyncVisibilityAllowed, syncVisibilityAllowed } from "./sync-visib
 import { TransferPausedError } from "./transfer-paused.js";
 import type { SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 import {
+	noteRefusedSnapshot,
+	noteUnappliedSnapshotItem,
+	recordingUnapplied,
+} from "./unapplied-changes.js";
+import {
 	queueVectorBackfillForIncrementalSync,
 	queueVectorBackfillForSyncBootstrap,
 } from "./vector-migration.js";
@@ -905,6 +910,10 @@ function isCreatorsVersion(target: SnapshotTarget, item: SyncMemorySnapshotItem)
 const itemPlacementId = (item: SyncMemorySnapshotItem) =>
 	namedPlacementId(parseSnapshotPayload(item));
 
+function snapshotSource({ peerDeviceId, scopeId }: SnapshotTarget) {
+	return { peerDeviceId, stream: scopeId ?? "", path: "snapshot" as const };
+}
+
 /**
  * Refuses a snapshot that can't tell which copy keeps a placement. A snapshot removes stored rows
  * and adds new ones, and a new row takes over the placement of the one it replaces. That is clear
@@ -912,17 +921,20 @@ const itemPlacementId = (item: SyncMemorySnapshotItem) =>
  */
 function refusesUnclearPlacement(
 	target: SnapshotTarget,
+	resetInfo: SyncResetRequired,
 	items: SyncMemorySnapshotItem[],
 	repeatedItems: ReadonlySet<string>,
 ): boolean {
-	const unclear = items.some((item) => {
+	const unclear = items.find((item) => {
 		const stored = target.placements.get(item.entity_id);
 		if ((stored?.copies ?? 0) < 2 && !repeatedItems.has(item.entity_id)) return false;
 		if (stored?.placementId) return true;
 		return itemPlacementId(item) !== null && isCreatorsVersion(target, item);
 	});
-	if (unclear) target.result.error = "copy_placement_unclear";
-	return unclear;
+	if (!unclear) return false;
+	target.result.error = "copy_placement_unclear";
+	noteRefusedSnapshot(target.db, snapshotSource(target), resetInfo, unclear.entity_id);
+	return true;
 }
 
 /** The memories that a snapshot names more than once. */
@@ -1232,7 +1244,10 @@ function applyPlannedSnapshotMove(
 	}: { payload: Record<string, unknown>; origin: string | null; shared: boolean },
 ): number {
 	target.result.deleted += discardSnapshotMoveCopies(target.db, plan.discardCopyIds ?? []);
-	if (plan.action === "none") return 0;
+	if (plan.action === "none") {
+		if (plan.unclear) noteUnappliedSnapshotItem(target.db, snapshotSource(target), item);
+		return 0;
+	}
 	if (plan.action === "move") {
 		keepMoveCopy(target.db, plan);
 		return 0;
@@ -1444,7 +1459,7 @@ export function applyBootstrapSnapshot(
 	const bootstrapScopeId = normalizeBootstrapScopeId(resetInfo.scope_id);
 	validateSnapshotItems(items, bootstrapScopeId);
 
-	db.transaction(() => {
+	const apply = db.transaction(() => {
 		const refused = snapshotRefusal(db, bootstrapScopeId, options);
 		if (refused) {
 			result.error = refused;
@@ -1470,7 +1485,7 @@ export function applyBootstrapSnapshot(
 			options,
 		);
 		const { allowed, eligible, receiptKeys } = snapshotItemsForApply(target, items);
-		if (refusesUnclearPlacement(target, eligible, repeatedKeys(eligible))) return;
+		if (refusesUnclearPlacement(target, resetInfo, eligible, repeatedKeys(eligible))) return;
 		const held = legacyHeldKeys(target);
 		if (bootstrapScopeId) {
 			// The move planner needs the existing destination clock even when the pair
@@ -1507,7 +1522,8 @@ export function applyBootstrapSnapshot(
 		queueVectorBackfillForSyncBootstrap(db, { embeddableTotal: embeddableApplied });
 
 		finishSnapshotActivity(db, peerDeviceId, result, options);
-	}).immediate();
+	});
+	recordingUnapplied(db, () => apply.immediate());
 
 	return result;
 }
@@ -1608,7 +1624,7 @@ export function mergeBootstrapSnapshot(
 				eq(schema.memoryItems.scope_id, DEFAULT_SYNC_SCOPE_ID),
 			);
 
-	db.transaction(() => {
+	const apply = db.transaction(() => {
 		const refused = snapshotRefusal(db, bootstrapScopeId, options);
 		if (refused) {
 			result.error = refused;
@@ -1627,7 +1643,7 @@ export function mergeBootstrapSnapshot(
 		);
 		const { allowed, eligible } = snapshotItemsForApply(target, items);
 		// A merge puts items in one at a time, so a repeated item replaces the one before it.
-		if (refusesUnclearPlacement(target, eligible, new Set())) return;
+		if (refusesUnclearPlacement(target, resetInfo, eligible, new Set())) return;
 		for (const item of allowed) {
 			const moved = applyRedirectedSnapshotItem(target, item);
 			if (typeof moved === "number") {
@@ -1649,7 +1665,8 @@ export function mergeBootstrapSnapshot(
 		followUpDeactivatedCopies(target);
 		queueMergedSnapshotVectors(db, embeddableApplied, options?.vectorCatchUp);
 		finishSnapshotActivity(db, peerDeviceId, result, options);
-	}).immediate();
+	});
+	recordingUnapplied(db, () => apply.immediate());
 
 	return result;
 }

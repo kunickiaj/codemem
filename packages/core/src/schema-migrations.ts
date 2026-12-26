@@ -19,6 +19,7 @@ import { MEMORY_FTS_UPDATE_V8 } from "./memory-fts-update.js";
 import { addPairAcceptanceSchema } from "./pair-acceptance.js";
 import { repositoryIdentitySql } from "./project.js";
 import { tableExists } from "./schema-lookups.js";
+import { addUnappliedChangesSchema } from "./unapplied-changes-schema.js";
 
 export interface SchemaMigration {
 	/** Position in the list, counting from 1. A released step keeps its number and name. */
@@ -1267,6 +1268,11 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 				) STRICT, WITHOUT ROWID;
 			`);
 		},
+	},
+	{
+		id: 43,
+		name: "unapplied_changes",
+		up: (db) => addUnappliedChangesSchema(db),
 	},
 ];
 

@@ -1,0 +1,358 @@
+/*
+ * Records the changes from a paired device that this device did not apply because it could not
+ * tell which stored copy they were for.
+ *
+ * This is a diagnostic. It changes nothing about sync, so none of these functions throws. A
+ * decision site only notes a change in memory. The rows are written in their own transaction
+ * after the outermost sync transaction has ended. A crash before that loses them, and so does
+ * another writer holding the database at that moment.
+ */
+
+import { createHash } from "node:crypto";
+import { type Database, withoutBusyWait } from "./db.js";
+
+export type UnappliedPath = "pull" | "push" | "snapshot" | "paired" | "paired_snapshot";
+export type UnappliedReason = "two_copies" | "unclear_move" | "unclear_placement";
+type UnappliedKind = "content" | "deletion" | "move_old" | "move_new" | "batch" | "snapshot";
+
+/** Who sent the change and how it arrived, from the local pairing and request. */
+export interface UnappliedSource {
+	peerDeviceId: string | null;
+	/** The Space the request was for, or empty when it named none. */
+	stream: string;
+	path: UnappliedPath;
+	/** The pairing the request started under. Without it, the current one is read. */
+	admittedPairing?: string | null;
+}
+
+/** The parts of a replication op or snapshot item that identify a change. */
+export interface UnappliedItem {
+	entity_id: string;
+	op_type: string;
+	clock_rev: number;
+	clock_updated_at: string;
+	clock_device_id: string;
+	payload_json?: string | null;
+}
+
+interface Observation {
+	peer: string;
+	instance: string;
+	stream: string;
+	path: UnappliedPath;
+	change: string;
+	key: string | null;
+	writer: string | null;
+	kind: UnappliedKind;
+	reason: UnappliedReason;
+	version: number | null;
+	changedAt: string | null;
+	copyIds: number[];
+}
+
+interface Frame {
+	/** Dropped when the work that noted them throws, because sync tries that work again. */
+	pending: Observation[];
+	/** Refusals that are final even when the caller then throws to report them. */
+	refused: Observation[];
+	/** Peers with more changes than one pass keeps, dropped or kept like the list they overflow. */
+	overflowed: { pending: Set<string>; refused: Set<string> };
+}
+
+const MAX_PER_PASS = 1_000;
+const MAX_ROWS_PER_PEER = 1_000;
+const MAX_ROWS = 10_000;
+const MAX_PEER_MARKS = 10_000;
+const MAX_COPIES = 20;
+const STORE_MARK = "";
+
+const frames = new WeakMap<Database, Frame>();
+
+/**
+ * Runs sync work and then stores what it noted. Calls nest: only the outermost one writes, so a
+ * caller that wraps an apply in its own transaction wraps that transaction in this too.
+ */
+export function recordingUnapplied<T>(db: Database, work: () => T): T {
+	const outer = frames.get(db);
+	const frame = outer ?? emptyFrame();
+	const start = frame.pending.length;
+	const overflowed = new Set(frame.overflowed.pending);
+	frames.set(db, frame);
+	try {
+		return work();
+	} catch (error) {
+		frame.pending.length = start;
+		frame.overflowed.pending = overflowed;
+		throw error;
+	} finally {
+		if (!outer) {
+			frames.delete(db);
+			store(db, frame);
+		}
+	}
+}
+
+const emptyFrame = (): Frame => ({
+	pending: [],
+	refused: [],
+	overflowed: { pending: new Set(), refused: new Set() },
+});
+
+/** Notes an incremental op that was skipped because its target is unclear. */
+export function noteUnappliedOp(
+	db: Database,
+	source: UnappliedSource,
+	op: UnappliedItem & { op_id: string },
+	reason: UnappliedReason,
+): void {
+	note(db, source, "pending", () => {
+		// A replay of a change that was applied before lost nothing.
+		if (db.prepare("SELECT 1 FROM replication_ops WHERE op_id = ?").get(op.op_id)) return null;
+		return { ...itemFields(db, op), change: token("change", op.op_id), reason };
+	});
+}
+
+/** Notes a snapshot item whose move was skipped because its placement is unclear. */
+export function noteUnappliedSnapshotItem(
+	db: Database,
+	source: UnappliedSource,
+	item: UnappliedItem,
+): void {
+	note(db, source, "pending", () => ({
+		...itemFields(db, item),
+		change: token("change", JSON.stringify(changeParts(item))),
+		reason: "unclear_move",
+	}));
+}
+
+/** Notes a snapshot that was refused as a whole. Each page of one snapshot is the same unit. */
+export function noteRefusedSnapshot(
+	db: Database,
+	source: UnappliedSource,
+	snapshot: { generation: number; snapshot_id: string },
+	unclearKey: string,
+): void {
+	note(db, source, "refused", () =>
+		unitFields(db, "snapshot", "unclear_placement", {
+			unit: [source.stream, snapshot.generation, snapshot.snapshot_id],
+			keys: [unclearKey],
+		}),
+	);
+}
+
+/** Notes a batch that was refused as a whole, identified by the changes that had two targets. */
+export function noteRefusedBatch(
+	db: Database,
+	source: UnappliedSource,
+	ambiguous: readonly UnappliedItem[],
+	snapshotId: string | null,
+): void {
+	if (ambiguous.length === 0) return;
+	const changes = () => ambiguous.map((item) => JSON.stringify(changeParts(item))).sort();
+	note(db, source, "refused", () =>
+		unitFields(db, "batch", "two_copies", {
+			unit: [source.path, snapshotId, ...changes()],
+			keys: ambiguous.map((item) => item.entity_id),
+		}),
+	);
+}
+
+type ObservedFields = Omit<Observation, "peer" | "instance" | "stream" | "path">;
+
+function note(
+	db: Database,
+	{ peerDeviceId, stream, path, admittedPairing }: UnappliedSource,
+	list: "pending" | "refused",
+	read: () => ObservedFields | null,
+): void {
+	const frame = frames.get(db);
+	if (!frame || !peerDeviceId) return;
+	try {
+		if (frame[list].length >= MAX_PER_PASS) {
+			frame.overflowed[list].add(peerDeviceId);
+			return;
+		}
+		const fields = read();
+		if (!fields) return;
+		const instance =
+			admittedPairing === undefined ? currentPairing(db, peerDeviceId) : admittedPairing;
+		frame[list].push({
+			...fields,
+			peer: peerDeviceId,
+			instance: instance ?? "",
+			stream,
+			path,
+		});
+	} catch (error) {
+		warn(error);
+	}
+}
+
+function currentPairing(db: Database, peerDeviceId: string): string | null {
+	const id = db
+		.prepare("SELECT pairing_instance_id FROM sync_peers WHERE peer_device_id = ?")
+		.pluck()
+		.get(peerDeviceId);
+	return typeof id === "string" ? id : null;
+}
+
+function itemFields(db: Database, item: UnappliedItem): Omit<ObservedFields, "change" | "reason"> {
+	return {
+		key: token("key", item.entity_id),
+		writer: token("writer", item.clock_device_id),
+		kind: itemKind(item),
+		version: Number.isSafeInteger(item.clock_rev) && item.clock_rev >= 0 ? item.clock_rev : null,
+		changedAt: fixedTime(item.clock_updated_at),
+		copyIds: copyIds(db, [item.entity_id]),
+	};
+}
+
+function unitFields(
+	db: Database,
+	kind: "batch" | "snapshot",
+	reason: UnappliedReason,
+	{ unit, keys }: { unit: readonly unknown[]; keys: readonly string[] },
+): ObservedFields {
+	return {
+		change: token(kind, JSON.stringify(unit)),
+		key: null,
+		writer: null,
+		kind,
+		reason,
+		version: null,
+		changedAt: null,
+		copyIds: copyIds(db, keys),
+	};
+}
+
+const changeParts = (item: UnappliedItem) => [
+	item.entity_id,
+	item.op_type,
+	item.clock_rev,
+	item.clock_updated_at,
+	item.clock_device_id,
+];
+
+function itemKind({ op_type, payload_json }: UnappliedItem): UnappliedKind {
+	if (op_type === "delete") return "deletion";
+	const payload = storedPayload(payload_json);
+	if (op_type === "reassign_scope") return payload.side === "old" ? "move_old" : "move_new";
+	return payload.deleted_at == null ? "content" : "deletion";
+}
+
+function storedPayload(text: string | null | undefined): { side?: unknown; deleted_at?: unknown } {
+	try {
+		const parsed: unknown = JSON.parse(text ?? "null");
+		return parsed && typeof parsed === "object" ? parsed : {};
+	} catch {
+		return {};
+	}
+}
+
+/** A fixed-size stand-in for a value a peer chose, different for each kind of value. */
+function token(field: string, value: string): string {
+	return createHash("sha256").update(`codemem:unapplied:${field}\0${value}`).digest("hex");
+}
+
+/** The time in the one 24-character form, or null when it can't be written that way. */
+function fixedTime(value: string): string | null {
+	const time = Date.parse(value);
+	if (!Number.isFinite(time)) return null;
+	const text = new Date(time).toISOString();
+	return text.length === 24 ? text : null;
+}
+
+/** Memory numbers are never used twice, so a number keeps naming the same stored copy. */
+function copyIds(db: Database, keys: readonly string[]): number[] {
+	return db
+		.prepare(`SELECT id FROM memory_items WHERE import_key IN (SELECT value FROM json_each(?))
+			ORDER BY id LIMIT ${MAX_COPIES}`)
+		.pluck()
+		.all(JSON.stringify(keys.slice(0, MAX_COPIES))) as number[];
+}
+
+function store(db: Database, { pending, refused, overflowed }: Frame): void {
+	const observations = [...refused, ...pending];
+	const unlisted = new Set([...overflowed.refused, ...overflowed.pending]);
+	if (observations.length === 0 && unlisted.size === 0) return;
+	// An outer transaction that did not wrap itself could still roll back what was noted.
+	if (db.inTransaction) {
+		warn({ code: "open_transaction" });
+		return;
+	}
+	const write = db.transaction(() => {
+		const now = new Date().toISOString();
+		for (const observation of observations) storeRow(db, observation, now);
+		for (const peer of unlisted) markPeer(db, peer, now);
+	});
+	try {
+		// Waiting for another writer would delay the sync reply or pass that is still to come.
+		withoutBusyWait(db, () => write.immediate());
+	} catch (error) {
+		warn(error);
+	}
+}
+
+function storeRow(db: Database, seen: Observation, now: string): void {
+	const identity = [seen.peer, seen.instance, seen.stream, seen.change];
+	const known = db
+		.prepare(`UPDATE unapplied_changes SET last_seen_at = ? WHERE peer_device_id = ?
+			AND pairing_instance = ? AND stream = ? AND change_token = ?`)
+		.run(now, ...identity);
+	if (known.changes > 0) return;
+	const count = (sql: string, ...values: string[]) =>
+		db
+			.prepare(sql)
+			.pluck()
+			.get(...values) as number;
+	const full =
+		count("SELECT COUNT(*) FROM unapplied_changes WHERE peer_device_id = ?", seen.peer) >=
+			MAX_ROWS_PER_PEER || count("SELECT COUNT(*) FROM unapplied_changes") >= MAX_ROWS;
+	if (full) {
+		markPeer(db, seen.peer, now);
+		return;
+	}
+	db.prepare(`INSERT INTO unapplied_changes (peer_device_id, pairing_instance, stream,
+			change_token, key_token, writer_token, kind, reason, path, version, changed_at, copy_ids,
+			first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+		...identity,
+		seen.key,
+		seen.writer,
+		seen.kind,
+		seen.reason,
+		seen.path,
+		seen.version,
+		seen.changedAt,
+		JSON.stringify(seen.copyIds),
+		now,
+		now,
+	);
+}
+
+/** Says there are more changes than are listed. Written only when that is news. */
+function markPeer(db: Database, peer: string, now: string): void {
+	const mark = db
+		.prepare("SELECT dismissed_at FROM unapplied_change_marks WHERE peer_device_id = ?")
+		.get(peer);
+	if (!mark && peer !== STORE_MARK) {
+		const marks = db
+			.prepare("SELECT COUNT(*) FROM unapplied_change_marks WHERE peer_device_id <> ''")
+			.pluck()
+			.get() as number;
+		if (marks >= MAX_PEER_MARKS) {
+			markPeer(db, STORE_MARK, now);
+			return;
+		}
+	}
+	db.prepare(`INSERT INTO unapplied_change_marks (peer_device_id, since) VALUES (?, ?)
+		ON CONFLICT (peer_device_id) DO UPDATE SET since = excluded.since, dismissed_at = NULL
+		WHERE since IS NULL OR dismissed_at IS NOT NULL`).run(peer, now);
+}
+
+/** Only the SQLite code: a message can quote stored values. */
+function warn(error: unknown): void {
+	const code = (error as { code?: unknown } | null)?.code;
+	console.warn(
+		`[codemem] could not record a change that was not applied (${typeof code === "string" ? code : "error"})`,
+	);
+}

@@ -17,7 +17,7 @@ import {
 import { SecretScanner } from "./secret-scanner.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import * as replication from "./sync-replication.js";
-import { initTestSchema } from "./test-utils.js";
+import { initTestSchema, insertTestSession } from "./test-utils.js";
 import { TransferPausedError } from "./transfer-paused.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 
@@ -423,4 +423,48 @@ it.each([
 	expect(verifyManagedSnapshotSignature).toHaveBeenCalledOnce();
 	expect(sendManagedTransferPermitCommand).not.toHaveBeenCalled();
 	expect(receivedCopies()).toEqual([]);
+});
+
+/** Two stored copies of the memory an operation names, so it has no clear target. */
+function storeTwice(key: string) {
+	const session = insertTestSession(db);
+	for (const title of ["First", "Second"])
+		db.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
+			import_key, rev, visibility, scope_id, origin_device_id, metadata_json)
+			VALUES (?, 'discovery', ?, 'body', ?, ?, ?, 0, 'shared', ?, ?, '{}')`).run(
+			session,
+			title,
+			stamp,
+			stamp,
+			key,
+			scopeId,
+			senderId,
+		);
+}
+
+const unapplied = () =>
+	db.prepare("SELECT peer_device_id, stream, reason FROM unapplied_changes").all();
+
+it("records an operation a managed receive leaves unapplied, once its transaction ended", async () => {
+	const ambiguous = operation("c", 1);
+	storeTwice(ambiguous.entity_id);
+
+	await receiveOperations([ambiguous]);
+
+	expect(unapplied()).toEqual([
+		{ peer_device_id: senderId, stream: scopeId, reason: "two_copies" },
+	]);
+});
+
+it("records nothing for a managed receive that is rolled back", async () => {
+	const ambiguous = operation("a", 1);
+	storeTwice(ambiguous.entity_id);
+	db.exec(`CREATE TEMP TRIGGER fixture_refused_write BEFORE INSERT ON memory_items
+		BEGIN SELECT RAISE(ABORT, 'fixture'); END`);
+
+	await expect(receiveOperations([ambiguous, operation("c", 3)])).rejects.toThrow(
+		TransferPausedError,
+	);
+
+	expect(unapplied()).toEqual([]);
 });

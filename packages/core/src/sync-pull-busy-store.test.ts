@@ -18,6 +18,7 @@ import {
 } from "./sync-replication.js";
 import { initTestSchema, insertTestSession } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
+import { recordingUnapplied } from "./unapplied-changes.js";
 
 /*
  * The viewer, its maintenance worker and the CLI write to one store. In a transaction that reads
@@ -254,6 +255,67 @@ it("cleanup with nothing to delete leaves the write lock alone", () => {
 	expect(result).toMatchObject({ deleted: 0, retained: 1 });
 	expect(statements.filter((sql) => /^BEGIN IMMEDIATE/i.test(sql))).toEqual([]);
 });
+
+/** Two copies of the memory the peer's ops name, so that a change to it has no clear target. */
+function storeTwice() {
+	for (const title of ["First", "Second"])
+		db.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
+			import_key, rev, visibility, scope_id, origin_device_id, metadata_json)
+			VALUES (?, 'discovery', ?, 'body', ?, ?, 'peer-memory', 1, 'shared', ?, ?, '{}')`).run(
+			insertTestSession(db),
+			title,
+			T,
+			T,
+			SHARED,
+			PEER,
+		);
+}
+
+const recordedPairings = () =>
+	db.prepare("SELECT pairing_instance FROM unapplied_changes").pluck().all();
+
+it("drops the record at once, not waiting, when another process holds the database", () => {
+	storeTwice();
+	db.pragma("busy_timeout = 5000");
+	const started = performance.now();
+
+	const result = recordingUnapplied(db, () => {
+		const applied = applyReplicationOps(db, [peerOp()], LOCAL, undefined, {
+			activityPeerDeviceId: PEER,
+		});
+		other.exec("BEGIN IMMEDIATE");
+		return applied;
+	});
+
+	expect(performance.now() - started).toBeLessThan(2_000);
+	other.exec("ROLLBACK");
+	expect(result).toMatchObject({ skipped: 1, errors: [] });
+	expect(recordedPairings()).toEqual([]);
+	expect(db.pragma("busy_timeout", { simple: true })).toBe(5000);
+});
+
+it.each(["scoped", "default"] as const)(
+	"keeps a change that a %s pull skips with the pairing the pull started under",
+	async (stream) => {
+		storeTwice();
+		const pairAs = db.prepare("UPDATE sync_peers SET pairing_instance_id = ?");
+		pairAs.run("first-pairing");
+		const serve = peer(stream, [peerOp()]);
+
+		await syncOnce(db, PEER, ["http://busy.example.test:47337"], {
+			requestExecutor: async (method, url, options) => {
+				// The device is unpaired and paired again while this request is out.
+				const { pathname, searchParams } = new URL(url);
+				const underTest = searchParams.get("scope_id") === (stream === "scoped" ? SHARED : null);
+				if (method === "GET" && pathname === "/v1/ops" && underTest) pairAs.run("second-pairing");
+				return serve(method, url, options);
+			},
+			scanner: new SecretScanner(),
+		});
+
+		expect(recordedPairings()).toEqual(["first-pairing"]);
+	},
+);
 
 it("does not wait a second time to record that applying timed out", () => {
 	db.pragma("busy_timeout = 50");
