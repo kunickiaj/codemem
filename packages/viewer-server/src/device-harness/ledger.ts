@@ -28,26 +28,30 @@ export type Action =
 	| { op: "pass"; device: string; cut?: { peer: string; bytes: number } }
 	| { op: "settle" };
 
+/**
+ * Where a memory is. "space" means its Project's Space: the author knew that Space and its own
+ * membership when it wrote the memory, or was in it when the record last changed. "local" means
+ * Local only: the author knew it was outside. Such a memory stays on its device until a record
+ * change (ADR 0009). "either" means that the actions sent don't settle it, for example when the
+ * author joined the Space after it wrote the memory.
+ */
+type Filing = "space" | "local" | "either";
+
 interface Memory {
 	author: string;
 	project: string;
 	version: number;
 	text: string;
 	forgotten: boolean;
-	/**
-	 * Whether its author must have filed it in its Project's Space: the author knew that Space and
-	 * its own membership when it wrote the memory, or was in it when the record last changed. A
-	 * memory written outside the Space stays on its device when the author joins, until the next
-	 * record change (ADR 0009).
-	 */
-	filed: boolean;
+	/** Where its author's device keeps it. */
+	filing: Filing;
 	/** The author's key for it, which deletion records name. */
 	key: string;
 	/** The devices seen with its deletion: their copy is inactive, or they hold only the record. */
-	deletedOn: Record<string, "copy" | "record">;
+	deletedOn: string[];
 	/**
 	 * The devices this version must never reach: outside its Space when it was written, and every
-	 * device knew that. A later grant or record change lifts it.
+	 * device knew that. A grant or record change that lets a device in lifts it for that device.
 	 */
 	withheldFrom: string[];
 }
@@ -182,15 +186,40 @@ function outsiders(ledger: LedgerView, project: string): string[] {
 const isMember = (ledger: LedgerView, device: string, project: string): boolean =>
 	(ledger.members[ledger.records[project] ?? ""] ?? []).includes(device);
 
-function widened(ledger: Ledger): void {
-	for (const memory of Object.values(ledger.memories)) memory.withheldFrom = [];
+/** Applies a change in who may receive a Project's memories. It never adds a withheld device. */
+function admitMembers(ledger: Ledger, memory: Memory): void {
+	memory.withheldFrom = memory.withheldFrom.filter(
+		(device) => !isMember(ledger, device, memory.project),
+	);
 }
 
 function changeRecord(ledger: Ledger, project: string, space: string): void {
 	ledger.records[project] = space;
-	widened(ledger);
-	for (const memory of Object.values(ledger.memories))
-		if (memory.project === project) memory.filed = isMember(ledger, memory.author, project);
+	for (const memory of Object.values(ledger.memories)) {
+		if (memory.project !== project) continue;
+		admitMembers(ledger, memory);
+		if (isMember(ledger, memory.author, project)) memory.filing = "space";
+		else if (memory.filing === "space") memory.filing = "either";
+	}
+}
+
+function grant(ledger: Ledger, space: string, device: string): void {
+	ledger.granted.push(`${space}/${device}`);
+	changeMembers(ledger, space, [...(ledger.members[space] ?? []), device]);
+	for (const memory of Object.values(ledger.memories)) {
+		admitMembers(ledger, memory);
+		const joined = memory.author === device && ledger.records[memory.project] === space;
+		if (joined && memory.filing === "local") memory.filing = "either";
+	}
+}
+
+/** Where a new memory goes, which its author's device decides from what it last read. */
+function newFiling(ledger: LedgerView, author: string, project: string): Filing {
+	const member = isMember(ledger, author, project);
+	if (member && knownMembers(ledger, author, project)?.includes(author)) return "space";
+	const { records, members } = ledger.known[author] ?? ledger;
+	const knewItIsOutside = !members[records[project] ?? ""]?.includes(author);
+	return !member && knewItIsOutside ? "local" : "either";
 }
 
 function changeMembers(ledger: Ledger, space: string, members: string[]): void {
@@ -211,16 +240,15 @@ function writeVersion(ledger: Ledger, action: Extract<Action, { op: "write" | "e
 	const { title, text, device } = action;
 	const before = ledger.memories[title];
 	const project = action.op === "write" ? action.project : (before?.project ?? "");
-	const knewItsSpace = knownMembers(ledger, device, project)?.includes(device) ?? false;
 	ledger.memories[title] = {
 		author: device,
 		project,
 		version: (before?.version ?? 0) + 1,
 		text,
 		forgotten: false,
-		filed: before ? before.filed : knewItsSpace && isMember(ledger, device, project),
+		filing: before?.filing ?? newFiling(ledger, device, project),
 		key: before?.key ?? "",
-		deletedOn: {},
+		deletedOn: [],
 		withheldFrom: outsiders(ledger, project).filter((outsider) => outsider !== device),
 	};
 }
@@ -242,9 +270,7 @@ export function record(ledger: Ledger, action: Action): void {
 			changeRecord(ledger, action.project, action.space);
 			return;
 		case "grant":
-			ledger.granted.push(`${action.space}/${action.device}`);
-			widened(ledger);
-			changeMembers(ledger, action.space, [...(ledger.members[action.space] ?? []), action.device]);
+			grant(ledger, action.space, action.device);
 			return;
 		case "revoke":
 			changeMembers(
@@ -283,19 +309,11 @@ export function noteDeletions(ledger: Ledger, { devices }: Observation): void {
 		if (!memory.forgotten) continue;
 		for (const [device, { memories, deletions }] of Object.entries(devices)) {
 			const copy = memories[title];
-			if (copy?.live === false) memory.deletedOn[device] = "copy";
-			else if (!copy && deletions.includes(memory.key)) memory.deletedOn[device] = "record";
+			const deleted = copy ? !copy.live : deletions.includes(memory.key);
+			if (deleted && !memory.deletedOn.includes(device)) memory.deletedOn.push(device);
 		}
 	}
 }
-
-/** Forgotten memories that are live again on a device that held the deletion in this form. */
-export const returnedDeletions = (ledger: LedgerView, seen: Observation, form: "copy" | "record") =>
-	Object.entries(ledger.memories).flatMap(([title, { deletedOn }]) =>
-		Object.keys(deletedOn)
-			.filter((device) => deletedOn[device] === form && liveCopy(seen, device, title))
-			.map((device) => `${title} returned on ${device}`),
-	);
 
 type Check = (ledger: LedgerView, seen: Observation) => string[];
 const memoriesOf = (ledger: LedgerView) => Object.entries(ledger.memories);
@@ -307,13 +325,26 @@ const ALWAYS: Record<string, Check> = {
 			.filter(([, { author, forgotten }]) => !forgotten && seen.devices[author])
 			.filter(([title, { author, text }]) => liveCopy(seen, author, title)?.text !== text)
 			.map(([title, { author }]) => `${author} lost ${title}`),
-	"forgotten-stays-forgotten": (ledger, seen) => returnedDeletions(ledger, seen, "copy"),
+	"forgotten-stays-forgotten": (ledger, seen) =>
+		memoriesOf(ledger).flatMap(([title, { deletedOn }]) =>
+			deletedOn
+				.filter((device) => liveCopy(seen, device, title))
+				.map((device) => `${title} returned on ${device}`),
+		),
 	"withheld-after-revocation": (ledger, seen) =>
 		memoriesOf(ledger).flatMap(([title, { withheldFrom, text }]) =>
 			withheldFrom
 				.filter((device) => liveCopy(seen, device, title)?.text === text)
 				.map((device) => `${device} received "${text}"`),
 		),
+	"local-only-stays-with-its-author": (ledger, seen) =>
+		memoriesOf(ledger)
+			.filter(([, { filing }]) => filing === "local")
+			.flatMap(([title, { author }]) =>
+				DEVICES.filter((device) => device !== author && liveCopy(seen, device, title)).map(
+					(device) => `${device} received ${title}`,
+				),
+			),
 	"members-were-granted": (ledger, seen) =>
 		[seen.members, ...Object.values(seen.devices).map(({ members }) => members)]
 			.flatMap((lists) => Object.entries(lists))
@@ -373,7 +404,8 @@ const SETTLED: Record<string, Check> = {
 			const expected = memory.forgotten ? null : memory.text;
 			const members = readers(ledger, memory);
 			const others = members.filter((device) => device !== memory.author);
-			if (!memory.filed && !others.some((device) => liveCopy(seen, device, title))) return [];
+			if (memory.filing !== "space" && !others.some((device) => liveCopy(seen, device, title)))
+				return [];
 			return members
 				.filter((device) => {
 					const copy = liveCopy(seen, device, title);
@@ -390,9 +422,10 @@ export function labels(ledger: LedgerView): string[] {
 		settled: ledger.settled,
 		"correction refused": ledger.refused,
 		"settled with a shared memory":
-			ledger.settled && memories.some((m) => m.filed && readers(ledger, m).length > 1),
+			ledger.settled && memories.some((m) => m.filing === "space" && readers(ledger, m).length > 1),
 		"settled with a forgotten memory": ledger.settled && memories.some((m) => m.forgotten),
 		"a version withheld from a device": memories.some((m) => m.withheldFrom.length > 0),
+		"a Local only memory": memories.some((m) => m.filing === "local"),
 		"a device removed": ledger.removed.length > 0,
 	};
 	return Object.keys(seen).filter((label) => seen[label]);

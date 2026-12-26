@@ -6,7 +6,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { assert, type Choice, choice, expect, host, knownBug, test } from "@anomaly/tear/mbt";
+import { assert, type Choice, choice, expect, host, test } from "@anomaly/tear/mbt";
 import { DeviceHarness, type HarnessCopy, type Observation } from "./harness.js";
 import {
 	type Action,
@@ -18,7 +18,6 @@ import {
 	noteDeletions,
 	PROJECTS,
 	record,
-	returnedDeletions,
 	SPACES,
 	violations,
 } from "./ledger.js";
@@ -136,14 +135,9 @@ export interface ModelOptions {
 	steps: number;
 	/** What may happen next, with weights. Steps count from 1. */
 	next(step: number, ledger: LedgerView): ReadonlyArray<readonly [Action, number]>;
-	/** The filed bug that this sequence must still reach. When it no longer does, the test fails. */
-	reaches?: string;
 }
 
-/** The Bead for the known failure that the deletion sequence ends in. */
-export const DELETION_WITHOUT_A_ROW = "codemem-b0snw.5";
-
-export const deviceModel = ({ id, steps, next, reaches }: ModelOptions) =>
+export const deviceModel = ({ id, steps, next }: ModelOptions) =>
 	test<Action, Ledger, { team: typeof team }>({
 		id,
 		maxSteps: steps,
@@ -162,12 +156,8 @@ export const deviceModel = ({ id, steps, next, reaches }: ModelOptions) =>
 		},
 		check(w) {
 			const seen = w.snapshots.team;
-			if (returnedDeletions(w.state, seen, "record").length > 0)
-				knownBug("deletion-without-a-row", { issue: DELETION_WITHOUT_A_ROW });
 			for (const [name, found] of Object.entries(violations(w.state, seen)))
 				expect(found, name).toEqual([]);
 			for (const label of labels(w.state)) w.collect(label);
-			if (reaches && w.step >= steps)
-				assert(false, "still-reaches-its-bug", `${reaches} no longer happens here`);
 		},
 	});

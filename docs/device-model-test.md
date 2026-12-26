@@ -41,6 +41,7 @@ Checked after every action:
 - A device keeps every memory it wrote and did not forget.
 - A forgotten memory does not return to a device that holds its deletion.
 - A device outside a Space doesn't receive a version written after every device learned that it is outside.
+- A memory that a device wrote for a Project whose Space it is not in stays on that device.
 - A device lists no member that the coordinator never granted.
 - The coordinator lists the members that its admin calls set.
 
@@ -54,7 +55,7 @@ Checked after `settle`, which starts every device and runs passes until nothing 
 
 ## Known failures
 
-A sequence that reaches a filed bug ends there and names the Bead, and the report marks it as masked. A fixed sequence with a known failure fails once the bug no longer happens. Then remove its `reaches` argument, and the `knownBug` call in `model.ts` if no other sequence needs it.
+There are none now. When a sequence reaches a filed bug, end it in `model.ts` with tear's `knownBug` and the Bead's ID. The report then marks the sequence as masked.
 
 ## Not covered
 

@@ -1,14 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Observation } from "./harness.js";
-import {
-	type Action,
-	DEVICES,
-	newLedger,
-	noteDeletions,
-	record,
-	returnedDeletions,
-	violations,
-} from "./ledger.js";
+import { type Action, DEVICES, newLedger, noteDeletions, record, violations } from "./ledger.js";
 import type { StoredCopy } from "./protocol.js";
 
 /*
@@ -157,6 +149,53 @@ describe("the ledger's properties", () => {
 		expect(broken(ledger, seen(ledger, { ada: copy(), cal: copy() }))).toEqual([]);
 	});
 
+	it.each<{ change: string; action: Action }>([
+		{
+			change: "a grant in another Space",
+			action: { op: "grant", space: "green", device: "ada" },
+		},
+		{
+			change: "another Project's move",
+			action: { op: "record", project: "beta", space: "green" },
+		},
+		{
+			change: "a move to a Space the device is not in",
+			action: { op: "record", project: "alpha", space: "blue" },
+		},
+	])("a version stays withheld from a revoked device after $change", ({ action }) => {
+		const leaveBoth: Action = { op: "revoke", space: "blue", device: "bix" };
+		const ledger = after(revoke, leaveBoth, settle, write, action);
+		expect(broken(ledger, seen(ledger, { ada: copy(), bix: copy() }))).toEqual([
+			"withheld-after-revocation",
+		]);
+	});
+
+	it.each<{ change: string; action: Action }>([
+		{ change: "a grant", action: { op: "grant", space: "blue", device: "cal" } },
+		{ change: "a move", action: { op: "record", project: "beta", space: "red" } },
+	])("a version may reach a device let in by $change", ({ action }) => {
+		const ledger = after({ ...write, project: "beta" }, action);
+		expect(broken(ledger, seen(ledger, { ada: copy(), cal: copy() }))).toEqual([]);
+	});
+
+	describe("a memory its author wrote outside the Project's Space", () => {
+		const local: Action = { ...write, device: "cal", project: "beta" };
+
+		it("must stay with its author", () => {
+			const ledger = after(local, settle);
+			expect(broken(ledger, seen(ledger, { cal: copy() }))).toEqual([]);
+			expect(broken(ledger, seen(ledger, EVERYONE))).toEqual(["local-only-stays-with-its-author"]);
+		});
+
+		it.each<{ change: string; action: Action }>([
+			{ change: "a grant", action: { op: "grant", space: "blue", device: "cal" } },
+			{ change: "a move", action: { op: "record", project: "beta", space: "red" } },
+		])("may be shared once $change puts its author in the Space", ({ action }) => {
+			const ledger = after(local, settle, action, settle);
+			expect(broken(ledger, seen(ledger, EVERYONE))).toEqual([]);
+		});
+	});
+
 	it("members-were-granted fails when a device lists a member nobody granted", () => {
 		const ledger = newLedger();
 		const observation = seen(ledger, {});
@@ -185,14 +224,15 @@ describe("a forgotten memory that is live again", () => {
 		]);
 	});
 
-	it("is told apart on a device that held only the deletion record", () => {
+	it("breaks forgotten-stays-forgotten on a device that held only the deletion record", () => {
 		const ledger = after(write, settle, forget);
 		const inactive = copy({ live: false });
 		const before = seen(ledger, { ada: inactive });
 		before.devices.bix?.deletions.push(inactive.key);
 		noteDeletions(ledger, before);
 		const returned = seen(ledger, { ada: inactive, bix: copy() });
-		expect(violations(ledger, returned)["forgotten-stays-forgotten"]).toEqual([]);
-		expect(returnedDeletions(ledger, returned, "record")).toEqual(["memory 1 returned on bix"]);
+		expect(violations(ledger, returned)["forgotten-stays-forgotten"]).toEqual([
+			"memory 1 returned on bix",
+		]);
 	});
 });
