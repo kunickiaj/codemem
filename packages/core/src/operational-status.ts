@@ -1,4 +1,7 @@
 import { columnExists, type Database, tableExists } from "./db.js";
+import { resolveVisibleScopeIds } from "./scope-visibility.js";
+import { loadRuntimeSigningPublicKey } from "./sync-identity.js";
+import { readUnappliedChanges, type UnappliedReport } from "./unapplied-changes-status.js";
 import { vectorStoreExists } from "./vector-layout.js";
 import { VECTOR_MODEL_MIGRATION_JOB } from "./vector-migration.js";
 
@@ -21,6 +24,8 @@ export interface OperationalStatusSnapshot {
 		daemon_error_at?: string | null;
 		/** The most recent successful sync with any peer. */
 		latest_peer_sync_at?: string | null;
+		/** Changes that weren't applied, as this device may see them now. */
+		unapplied?: UnappliedReport;
 	};
 	maintenance: {
 		state: OperationalMaintenanceState;
@@ -101,7 +106,9 @@ function collectSync(db: Database): OperationalStatusSnapshot["sync"] {
 		}
 	}
 
+	const unapplied = collectUnapplied(db);
 	return {
+		...(unapplied ? { unapplied } : {}),
 		available: daemonTablePresent && peersTablePresent,
 		daemon_error: daemonError,
 		needs_attention: needsAttention,
@@ -129,6 +136,31 @@ function latestTimestamp(db: Database, sql: string, params: unknown[] = []): str
 		return timestamp(row?.at);
 	} catch {
 		return null;
+	}
+}
+
+/** The Spaces this device may see now, resolved without opening the store. */
+function visibleSpaces(db: Database): string[] {
+	const enrolled = tableExists(db, "sync_device")
+		? (db.prepare("SELECT device_id FROM sync_device LIMIT 1").pluck().get() as string)
+		: undefined;
+	const deviceId = process.env.CODEMEM_DEVICE_ID?.trim() || enrolled || "local";
+	const keysDir = process.env.CODEMEM_KEYS_DIR?.trim() || undefined;
+	return resolveVisibleScopeIds(db, deviceId, {
+		loadExpectedPublicKey: () =>
+			loadRuntimeSigningPublicKey(db, { deviceId, keysDir }) ?? undefined,
+	});
+}
+
+/** Reads the record as this device reads memories. Undefined when there is nothing to say. */
+function collectUnapplied(db: Database): UnappliedReport | undefined {
+	if (!tableExists(db, "unapplied_changes")) return undefined;
+	try {
+		const report = readUnappliedChanges(db, { visibleScopeIds: () => visibleSpaces(db) });
+		const { devices, earlier, hidden, more } = report;
+		return devices.length || earlier.length || hidden.count || more ? report : undefined;
+	} catch {
+		return undefined;
 	}
 }
 

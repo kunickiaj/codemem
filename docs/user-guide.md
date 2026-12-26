@@ -1611,9 +1611,20 @@ After a coordinator removes this device from sharing, sync no longer contacts th
 - `codemem sync attempts` shows recent sync attempt history per peer.
 - `codemem sync doctor` shows detailed sync configuration and reachability diagnostics.
   It also counts the stored memories that this device doesn't show, by Space, with the reason.
-  It says how many changes from paired devices weren't applied on this device, for example because
-  this device stores two copies of the same memory. That count starts when you upgrade, and a
-  change stays counted even if a later one succeeds.
+  It also says which changes from paired devices weren't applied on this device.
+- `codemem sync unapplied` lists those changes. A change isn't applied when this device can't tell
+  which stored copy it's for, for example because it has two copies of the same memory. These
+  changes will not arrive by themselves, and this version cannot fix that yet. To see the copies,
+  run `codemem sync duplicates --all-spaces`.
+  - `codemem status`, `sync doctor` and `sync peers` say how many there
+    are for each device and Space, and since when. Such a device is shown as incomplete.
+  - `codemem sync unapplied --dismiss <id>` marks a change as seen. `--dismiss-unlisted <device>`
+    does the same for a device's changes that aren't listed. This ends the warning. It doesn't
+    apply the change, and the device still says that changes were never applied.
+  - Changes in Spaces that you can't see now are one number, without devices, names or times.
+    No device is shown as incomplete because of them, but `codemem status` and `sync doctor`
+    still report sync as incomplete.
+  - The list starts when you upgrade, and a change stays listed even if a later one succeeds.
 - `codemem sync duplicates` lists the memories this device stores more than once in one scope,
   with the row ID of each copy. Sync sends, serves and applies none of their copies. Remove all
   but one copy, and sync uses the one that is left again.
