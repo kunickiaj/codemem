@@ -70,6 +70,21 @@ it.each([
 	}),
 );
 
+it.each(["'elsewhere'", "NULL"])("records the block alone when the receipt names commit %s", (id) =>
+	run(async (editor) => {
+		const { db } = editor;
+		const target = await editor.device("target", { membership: true });
+		await db.query(
+			`CREATE TRIGGER changes AFTER UPDATE ON coordinator_scope_memberships
+			 BEGIN UPDATE coordinator_scope_membership_effect_receipts
+			  SET request_json = json_set(request_json, '$.commitId', ${id}); END`,
+		);
+		await expect(block(db, target)).rejects.toThrow("device_revocation_incomplete");
+		expect(await db.query("SELECT 1 FROM coordinator_device_revocations")).toHaveLength(2);
+		expect(await activeIn(editor)).toEqual([target.deviceId]);
+	}),
+);
+
 it("reports a failure when the audience tables are installed during the request", () =>
 	run(async (editor) => {
 		const { db } = editor;

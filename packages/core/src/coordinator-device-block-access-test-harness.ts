@@ -277,6 +277,34 @@ function registerKeys(run: Run) {
 		}));
 }
 
+function registerLateKeys(run: Run) {
+	it.each([
+		["has another key", "public_key = 'other', key_id = ?"],
+		["has the blocked key as other text", "public_key = public_key || ' renamed', key_id = ?"],
+	])("ends nothing yet when an enrollment that %s gets the key ID after the check", (_n, change) =>
+		run(async (editor) => {
+			const { db } = editor;
+			const target = await editor.device("target", { membership: true });
+			const late = await sameKey(editor, target);
+			await setEnrollment(db, late.deviceId, "key_id = ''");
+			let changed = false;
+			const batch: AudienceFixture["batch"] = async (statements) => {
+				if (!changed && statements.length > 1) {
+					changed = true;
+					await setEnrollment(db, late.deviceId, change, target.keyId);
+				}
+				return db.batch(statements);
+			};
+			await expect(block({ batch }, target)).rejects.toThrow("device_revocation_incomplete");
+			expect(await blocksOf(editor, target)).toEqual(BOTH_BLOCKS);
+			expect(await activeIn(editor)).toHaveLength(2);
+
+			expect(await block(db, target)).toMatchObject({ kind: "revoked" });
+			expect(await activeIn(editor)).toEqual(change.includes("other") ? [late.deviceId] : []);
+		}),
+	);
+}
+
 /** Changing a key's text needs its ID to change too, so the ID is cleared first. */
 async function changeWithId(editor: Editor, twin: Device, target: Device, change: string) {
 	const { db } = editor;
@@ -589,7 +617,10 @@ function registerOtherGroups(withFixture: WithFixture) {
 export function registerBlockAccessTests(withFixture: WithFixture) {
 	const run = editorRun(audienceRun(withFixture, 200_000));
 	describe("entries", () => registerTies(run));
-	describe("keys", () => registerKeys(run));
+	describe("keys", () => {
+		registerKeys(run);
+		registerLateKeys(run);
+	});
 	describe("records", () => {
 		registerRecords(run);
 		registerRequests(run);

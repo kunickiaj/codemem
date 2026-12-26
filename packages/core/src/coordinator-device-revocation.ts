@@ -339,22 +339,22 @@ t.public_key AS publicKey, t.fingerprint ${ACTIVE_TOMBSTONE_SQL}${requiredRemova
 		}
 	}
 
-	/** Enrollments that have this key ID but another key, as JSON. */
-	private async otherKeys(keyId: string | null): Promise<string> {
-		const enrollments = resultRows<{ group_id: string; device_id: string; public_key: string }>(
+	/** See `BlockedDevice.checkedKeys`. */
+	private async checkedKeys(keyId: string | null): Promise<string> {
+		const enrollments = resultRows<{ public_key: string }>(
 			await this.backend.all({
-				sql: "SELECT group_id, device_id, public_key FROM main.enrolled_devices WHERE key_id = ?",
+				sql: "SELECT DISTINCT public_key FROM main.enrolled_devices WHERE key_id = ?",
 				values: [keyId],
 				read: true,
 			}),
 		);
 		const checked = await Promise.all(
-			enrollments.map(async ({ group_id, device_id, public_key }) => ({
-				row: [group_id, device_id, public_key],
-				other: (await ed25519KeyIdForRevocation(public_key)) !== keyId,
-			})),
+			enrollments.map(async ({ public_key }) => {
+				const hasKey = (await ed25519KeyIdForRevocation(public_key)) === keyId;
+				return [public_key, hasKey ? 1 : 0];
+			}),
 		);
-		return JSON.stringify(checked.filter(({ other }) => other).map(({ row }) => row));
+		return JSON.stringify(checked);
 	}
 
 	/** What ends the blocked device's access, after a check that the storage hasn't changed. */
@@ -377,7 +377,7 @@ t.public_key AS publicKey, t.fingerprint ${ACTIVE_TOMBSTONE_SQL}${requiredRemova
 				deviceId,
 				publicKey,
 				keyId,
-				otherKeys: await this.otherKeys(keyId),
+				checkedKeys: await this.checkedKeys(keyId),
 				evidence: evidenceStatement(input),
 			},
 			{ commitId: globalThis.crypto.randomUUID(), actorId, now },

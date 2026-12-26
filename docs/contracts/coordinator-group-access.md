@@ -280,6 +280,8 @@ device enrolled in that group with the blocked key.
 - An open or frozen group gets no change beyond the block itself. Memberships in a Space that isn't
   active stay as they are, and so do the audiences.
 - An enrollment whose stored key ID is the blocked one, but which has another key, isn't affected.
+  When one with a new key gets that ID while the request runs, the block goes on record alone, as
+  below.
 - Repeating the block ends whatever has become active since.
 - **The block goes on record even when ending the access fails**, for example because the tables
   from migration `0067` are lost or damaged. The answer is then `503 device_revocation_incomplete`.

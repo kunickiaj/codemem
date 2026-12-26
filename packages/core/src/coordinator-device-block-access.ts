@@ -21,10 +21,10 @@ export interface BlockedDevice {
 	/** Null when the key has no canonical ID. Only the device ID is blocked then. */
 	readonly keyId: string | null;
 	/**
-	 * Enrollments with this key ID that have another key, as JSON. SQL can't check that. Naming the
-	 * bad ones means that an enrollment that changes before the write counts as good.
+	 * The public key of every enrollment with this key ID, as JSON: `[public key, whether the ID
+	 * belongs to it]`. SQL can't check that. The write fails when it finds a key that isn't listed.
 	 */
-	readonly otherKeys: string;
+	readonly checkedKeys: string;
 	/** Selects a row while what the request says about the device still holds. */
 	readonly evidence: AuthLinkStatement;
 }
@@ -39,6 +39,8 @@ export interface BlockAccessWrite {
 export const DEVICE_BLOCK_ACTOR_TYPE = "device_block";
 const EVENT = "device_blocked";
 
+const CHECKED = `SELECT 1 FROM json_each(?) o WHERE json_extract(o.value, '$[0]') = k.public_key`;
+
 /** Found through the stored blocks, so a request that recorded none ends nothing. */
 const blockedMemberships = ({ evidence, ...device }: BlockedDevice): AuthLinkStatement => ({
 	sql: `SELECT m.scope_id, m.device_id, m.rowid AS membership, q.group_row,
@@ -51,10 +53,8 @@ const blockedMemberships = ({ evidence, ...device }: BlockedDevice): AuthLinkSta
 	   FROM main.coordinator_group_access g JOIN main.coordinator_device_revocations r
 	    ON r.subject_kind = 'ed25519_key' AND r.subject_value = ?
 	   JOIN main.enrolled_devices k ON k.group_id = g.group_id
-	    AND (k.public_key = ? OR (k.key_id = r.subject_value AND NOT EXISTS (
-	     SELECT 1 FROM json_each(?) o WHERE json_extract(o.value, '$[0]') = k.group_id
-	      AND json_extract(o.value, '$[1]') = k.device_id
-	      AND json_extract(o.value, '$[2]') = k.public_key))) WHERE g.state = 'adopted') q
+	    AND (k.public_key = ? OR (k.key_id = r.subject_value
+	     AND EXISTS (${CHECKED} AND json_extract(o.value, '$[1]') = 1))) WHERE g.state = 'adopted') q
 	 CROSS JOIN main.coordinator_scope_memberships m
 	  ON m.device_id = q.device_id AND m.status = 'active'
 	 CROSS JOIN main.coordinator_scopes s ON s.scope_id = m.scope_id AND s.group_id = q.group_id
@@ -64,7 +64,7 @@ const blockedMemberships = ({ evidence, ...device }: BlockedDevice): AuthLinkSta
 	 ${NAMING_JOINS}
 	 WHERE EXISTS (${evidence.sql}) GROUP BY m.scope_id, m.device_id`,
 	values: [
-		...[device.deviceId, device.keyId, device.publicKey, device.otherKeys],
+		...[device.deviceId, device.keyId, device.publicKey, device.checkedKeys],
 		...evidence.values,
 	],
 });
@@ -110,7 +110,10 @@ const commitStatement = (
 const RECEIPT_KEPT = `(json_extract(r.request_json, '$.blockedDeviceId') IS ?
   AND json_type(r.request_json, '$.reasons') IS 'array'
   AND NOT EXISTS (SELECT 1 FROM json_each(r.request_json, '$.reasons') o
-   WHERE json_extract(o.value, '$[2]') IS NOT 'device_refused'))`;
+   WHERE json_extract(o.value, '$[2]') IS NOT 'device_refused')
+  AND EXISTS (SELECT 1 FROM main.coordinator_access_commits c
+   WHERE c.commit_id = json_extract(r.request_json, '$.commitId') AND c.event = '${EVENT}'
+    AND instr(r.effect_id, 'device-block:' || c.commit_id || ':') = 1))`;
 
 /** Raises when a row is missing or was changed, and the batch then rolls back. */
 function completeStatement(device: BlockedDevice, own: ReceiptRange): AuthLinkStatement {
@@ -119,8 +122,13 @@ function completeStatement(device: BlockedDevice, own: ReceiptRange): AuthLinkSt
 		sql: `SELECT CASE WHEN NOT EXISTS (${lost.sql})
 		  AND NOT EXISTS (SELECT 1 FROM main.coordinator_scope_membership_effect_receipts r
 		   WHERE ${own.sql} AND NOT (${revocationsAppliedSql} AND ${RECEIPT_KEPT}))
+		  AND NOT EXISTS (SELECT 1 FROM main.enrolled_devices k
+		   WHERE k.key_id = ? AND NOT EXISTS (${CHECKED}))
 		 THEN 1 ELSE json_extract('{}', 'device_revocation_incomplete') END AS complete`,
-		values: [...lost.values, ...own.values, device.deviceId],
+		values: [
+			...[...lost.values, ...own.values],
+			...[device.deviceId, device.keyId, device.checkedKeys],
+		],
 	};
 }
 
