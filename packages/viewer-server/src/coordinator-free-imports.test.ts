@@ -1,15 +1,18 @@
 import { chmodSync, copyFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
+	commitMemoryOwnershipRecovery,
 	exportMemories,
 	importMemories,
 	MemoryStore,
+	previewMemoryOwnershipRecovery,
 	runReplicationBackfillSlice,
 } from "@codemem/core";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { memoryWrittenHere } from "../../core/src/memory-copy-provenance.js";
 import {
 	type LaneDevice,
+	laneActiveTitles,
 	laneDevice,
 	laneExchange,
 	lanePair,
@@ -19,16 +22,10 @@ import {
 } from "./coordinator-free-lane-test-fixtures.js";
 
 /*
- * A device restored from a backup made before its captures, which then imports its own export
- * file. It has the same device ID and key, and no proof that it wrote the imported copies, so
- * docs/adr/0011 lets it publish none of them. What its paired peer ends up storing is measured
- * apart from that rule: UNAUTHORIZED_ARRIVALS is an observation of the current code
- * (codemem-0607q.12), and this test fails when a fix changes it.
+ * What a paired peer ends up storing when a device holds copies it imported or recovered. The
+ * first test is a device restored from a backup made before its captures, which then imports its
+ * own export file: it has the same device ID and key, and no proof that it wrote those copies.
  */
-const UNAUTHORIZED_ARRIVALS = {
-	bySnapshot: { quartz: "quartz body" },
-	byOpsAfterBackfill: { willow: "willow body" },
-};
 /** One imported and one captured after the restore. Neither may ever reach the peer. */
 const PRIVATE = { "quartz private": "quartz private body", "fresh private": "fresh private body" };
 
@@ -97,40 +94,48 @@ async function peerReads(server: LaneDevice, peer: LaneDevice): Promise<string[]
 	return [...routes].sort();
 }
 
-it("sends a paired peer the imports a restored device can't prove it wrote", async () => {
-	const paired = laneDevice("author");
-	const peer = laneDevice("peer");
-	lanePair(paired, peer);
+/** A device whose backup predates the memories `write` adds, restored from that backup. */
+async function restoredAfter<T>(paired: LaneDevice, write: (author: LaneDevice) => T) {
 	const backup = join(dirname(paired.dbPath), "backup.sqlite");
 	await paired.store.db.backup(backup);
 	chmodSync(backup, 0o444);
 	paired.store.close();
 
 	const author = openWithKey(paired, paired.dbPath);
-	laneRemember(author, "quartz");
-	laneRemember(author, "quartz private", { visibility: "private" });
-	const firstFile = exported(author);
-	laneRemember(author, "willow");
-	const secondFile = exported(author);
-	expect(provenHere(author)).toEqual(["quartz", "quartz private", "willow"]);
+	const written = write(author);
 	author.store.close();
 
-	const dbPath = join(dirname(author.dbPath), "restored.sqlite");
+	const dbPath = join(dirname(paired.dbPath), "restored.sqlite");
 	copyFileSync(backup, dbPath);
 	chmodSync(dbPath, 0o600);
-	const restored = openWithKey(author, dbPath);
+	return { restored: openWithKey(paired, dbPath), written };
+}
+
+it("keeps a restored device's imports off its paired peer", async () => {
+	const paired = laneDevice("author");
+	const peer = laneDevice("peer");
+	lanePair(paired, peer);
+	const { restored, written } = await restoredAfter(paired, (author) => {
+		laneRemember(author, "quartz");
+		laneRemember(author, "quartz private", { visibility: "private" });
+		const firstFile = exported(author);
+		laneRemember(author, "willow");
+		const secondFile = exported(author);
+		expect(provenHere(author)).toEqual(["quartz", "quartz private", "willow"]);
+		return { firstFile, secondFile };
+	});
+	const { firstFile, secondFile } = written;
 	try {
 		expect(stored(restored)).toEqual({});
-		const file = { dbPath, keysDir: restored.keysDir };
+		const file = { dbPath: restored.dbPath, keysDir: restored.keysDir };
 		importMemories(firstFile, file);
 		laneRemember(restored, "fresh");
 		laneRemember(restored, "fresh private", { visibility: "private" });
 		expect(provenHere(restored)).toEqual(["fresh", "fresh private"]);
 
 		// First contact: the peer reads a snapshot.
-		const { bySnapshot, byOpsAfterBackfill } = UNAUTHORIZED_ARRIVALS;
 		expect(await peerReads(restored, peer)).toContain("/v1/snapshot");
-		const first = { fresh: "fresh body", ...bySnapshot };
+		const first = { fresh: "fresh body" };
 		expectArrived({ peer, from: restored, texts: first });
 
 		// Later the peer reads ops only. An import has none until the backfill records one.
@@ -141,13 +146,79 @@ it("sends a paired peer the imports a restored device can't prove it wrote", asy
 		const second = { ...first, later: "later body" };
 		expectArrived({ peer, from: restored, texts: second });
 
-		// The backfill every sync pass runs makes the import publishable without any new proof.
+		// The backfill every sync pass runs records ops for the imports. They still don't go.
 		const slice = runReplicationBackfillSlice(restored.store.db, { clock: () => 0 });
 		expect(slice.complete).toBe(true);
 		expect(provenHere(restored)).toEqual(["fresh", "fresh private", "later"]);
 		expect(await peerReads(restored, peer)).toEqual(["/v1/ops", "/v1/status"]);
-		expectArrived({ peer, from: restored, texts: { ...second, ...byOpsAfterBackfill } });
+		expectArrived({ peer, from: restored, texts: second });
 	} finally {
 		restored.store.close();
 	}
 });
+
+it("sends the deletion of an imported copy to a peer that holds the memory", async () => {
+	const paired = laneDevice("author");
+	const peer = laneDevice("peer");
+	lanePair(paired, peer);
+	const { restored, written: file } = await restoredAfter(paired, (author) => {
+		laneRemember(author, "quartz");
+		expect(author.store.db.prepare("SELECT 1 FROM memory_items").all()).toHaveLength(1);
+		return { payload: exported(author), author };
+	});
+	try {
+		importMemories(file.payload, { dbPath: restored.dbPath, keysDir: restored.keysDir });
+		// The peer got the memory before the device was restored.
+		importMemories(file.payload, { dbPath: peer.dbPath, keysDir: peer.keysDir });
+		expect(laneActiveTitles(peer)).toEqual(["quartz"]);
+
+		const id = restored.store.db.prepare("SELECT id FROM memory_items").pluck().get();
+		restored.store.forget(Number(id));
+		expect(await laneExchange(restored, peer)).toMatchObject({ ok: true });
+
+		expect(laneActiveTitles(peer)).toEqual([]);
+	} finally {
+		restored.store.close();
+	}
+});
+
+/** Imports a copy of the device's own memory under another title and key. */
+function importCopyOf(d: LaneDevice, title: string): void {
+	const payload = exported(d);
+	for (const memory of payload.memory_items) Object.assign(memory, { title, import_key: title });
+	importMemories(payload, { dbPath: d.dbPath, keysDir: d.keysDir });
+}
+
+function recoverCopyOf(d: LaneDevice, memoryId: number): void {
+	const { store } = openWithKey(d, d.dbPath);
+	try {
+		const preview = previewMemoryOwnershipRecovery(store, { version: 1, memoryIds: [memoryId] });
+		commitMemoryOwnershipRecovery(store, {
+			...preview.request,
+			reviewedDigest: preview.reviewedDigest,
+			operationId: "fixture_recovery_operation",
+			acknowledgeOriginalsRetained: true,
+		});
+	} finally {
+		store.close();
+	}
+}
+
+it.each(["the peer", "the device that holds the copies"])(
+	"sends no imported or recovered copy when %s starts the exchange",
+	async (starter) => {
+		const author = laneDevice("author");
+		const peer = laneDevice("peer");
+		lanePair(author, peer);
+		const native = laneRemember(author, "native");
+		importCopyOf(author, "imported");
+		recoverCopyOf(author, native);
+		expect(laneActiveTitles(author)).toEqual(["imported", "native", "native"]);
+		runReplicationBackfillSlice(author.store.db, { clock: () => 0 });
+
+		const [server, client] = starter === "the peer" ? [author, peer] : [peer, author];
+		expect(await laneExchange(server, client)).toMatchObject({ ok: true });
+
+		expect(laneActiveTitles(peer)).toEqual(["native"]);
+	},
+);

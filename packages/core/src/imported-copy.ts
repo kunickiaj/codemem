@@ -1,0 +1,19 @@
+import { fromJson } from "./db.js";
+
+/** The metadata sources of the import paths, this release's and earlier ones'. */
+const IMPORT_SOURCES: ReadonlySet<unknown> = new Set(["export", "claude-mem"]);
+
+/**
+ * Whether this stored copy was imported, or made by ownership recovery, going by what that path
+ * stored with the row when it created it. Later writes keep these fields, and earlier releases
+ * wrote the same ones. A recovered copy has a creation record here, so `memoryWrittenHere`
+ * alone doesn't tell it from a capture.
+ */
+export function importedOrRecoveredCopy(row: {
+	metadata_json: string | null;
+	origin_source: string | null;
+}): boolean {
+	if (row.origin_source === "manual_recovery") return true;
+	const metadata = fromJson(row.metadata_json);
+	return IMPORT_SOURCES.has(metadata.source) || metadata.recovered_copy === true;
+}

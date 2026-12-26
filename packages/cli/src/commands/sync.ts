@@ -1034,7 +1034,7 @@ const connectCmd = new Command("connect")
 	.option("--group <group>", "sync group ID")
 	.option(
 		"--confirm-coordinator-join",
-		"Connect even though paired devices stop receiving memories from this device",
+		"Connect even though memories then stay on this device instead of syncing to paired devices",
 	);
 addConfigOption(connectCmd);
 addDbOption(connectCmd);

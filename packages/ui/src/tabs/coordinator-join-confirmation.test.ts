@@ -83,7 +83,7 @@ it("lists the paired devices that stop receiving memories from this device befor
 	// Assert
 	expect(confirm).toHaveBeenCalledWith(
 		expect.objectContaining({
-			description: `${DETAIL} This can't be undone. After joining, these paired devices stop receiving memories from this device:`,
+			description: `${DETAIL} This can't be undone. After joining, these memories stay on this device and don't sync to these paired devices:`,
 			details: ["laptop: 3 memories (docs: 2, No Project: 1)", "studio-id: no memories yet"],
 		}),
 	);
@@ -144,7 +144,7 @@ describe("saveConfigWithJoinConfirmation", () => {
 
 		expect(confirm).toHaveBeenCalledWith(
 			expect.objectContaining({
-				description: `${DETAIL} This can't be undone. After joining, these paired devices stop receiving memories from this device:`,
+				description: `${DETAIL} This can't be undone. After joining, these memories stay on this device and don't sync to these paired devices:`,
 				details: ["laptop: 1 memory (docs: 1)"],
 			}),
 		);

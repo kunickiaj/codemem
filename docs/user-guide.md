@@ -175,7 +175,7 @@ anything, and on a filesystem without hard links it asks for a configured key in
   coordinator for this device's key. Scripts that run `codemem coordinator invitation accept` with `--json` or
   without a terminal must add `--confirm-coordinator-join`.
 - Before joining, the Viewer and `codemem coordinator invitation accept` list the devices paired with
-  `codemem sync pair` that stop receiving memories from this device, with each device's Projects and memory
+  `codemem sync pair` that this device's memories will not sync to, with each device's Projects and memory
   counts. `codemem sync connect` shows the same list and asks before saving the coordinator URL. Without a terminal
   it saves nothing until you add `--confirm-coordinator-join`. When no paired device is affected, it doesn't ask.
   Saving a coordinator group in the Viewer's settings shows the same list and asks before saving.
@@ -1446,11 +1446,14 @@ Once a release starts it, two of your devices that never used a coordinator will
 
 - You have to accept the pairing on each of the two devices with `codemem sync pair --accept` or `--accept-file`. Saving a pairing in **Devices** does not count, and neither does a pairing made by an earlier version, so accept those again. `codemem sync doctor` lists the pairings that wait. Until both devices have accepted, nothing moves in either direction.
 - Each device sends only shared memories it wrote itself. It also syncs **Forget** for those memories. An earlier copy can stay readable if codemem can't verify which copy to remove. Private memories never leave their device.
+- A memory you imported, or a copy made by ownership recovery, is not sent. Forgetting one still syncs. codemem recognizes these from what the import or recovery saved with each memory, including imports by earlier versions. A memory added to the database some other way counts as one written on that device.
 - They move only over the encrypted direct connection. Plain HTTP carries none of them.
 - Both devices must have no coordinator configured. Joining a coordinator on either device ends this for that device's key permanently, which is why the join asks you to confirm.
 - Project filters on the pairing still apply.
 - The first exchange copies each device's current shared memories to the other, including ones written before this version. After that only changes move. A device that pruned sync history the other never received sends a fresh copy of its current state instead, and a copy that stops partway resumes where it stopped.
 - A copy only adds and updates. It never deletes a memory the other device no longer has, and it never brings back a memory you forgot.
+
+Restoring an older copy of a database can bring back a pairing, or Project filters, that you changed since then. codemem can't detect this. After a restore, check your pairings and their filters before you sync.
 
 Teams, people and sharing a Project with someone else still need a coordinator.
 
@@ -2085,10 +2088,10 @@ Viewer asks you to confirm first. In a terminal, `invitation accept` asks as wel
 with `--json` or without a terminal, add `--confirm-coordinator-join` to join. A
 device that already uses a coordinator is not asked again.
 
-Devices paired with `codemem sync pair` stop receiving shared memories from this
-device once it joins. Before you confirm, the Viewer and `invitation accept`
-list each of those paired devices with the Projects and memory counts it receives
-today, after its Project filters. With `--json`, the refusal includes the list as `paired_devices`, one entry per
+Once this device joins, the memories it would sync through a pairing stay on it
+and don't sync to devices paired with `codemem sync pair`. Before you confirm, the Viewer and
+`invitation accept` list each of those paired devices with the Projects and memory
+counts this affects, after its Project filters. With `--json`, the refusal includes the list as `paired_devices`, one entry per
 device with `device_id`, `name`, `memories`, and `projects`. Each Project entry has
 `project` and `memories`, and `project` is `null` for memories written without a
 Project. After joining, those memories stay on this device.

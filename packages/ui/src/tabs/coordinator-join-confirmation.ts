@@ -21,7 +21,7 @@ export function coordinatorJoinConfirmation(
 ) {
 	const pairedLoss =
 		pairedDevices.length > 0
-			? " After joining, these paired devices stop receiving memories from this device:"
+			? " After joining, these memories stay on this device and don't sync to these paired devices:"
 			: "";
 	return {
 		title: "Join this coordinator?",
