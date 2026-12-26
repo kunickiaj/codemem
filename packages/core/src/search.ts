@@ -24,6 +24,7 @@ import { memoryLooksRecapLike, queryPrefersRecap, recapPenaltyMultiplier } from 
 import { findByConcept, findByFile, type RefQueryOptions } from "./ref-queries.js";
 import type { ScopeVisibilityOptions } from "./scope-visibility.js";
 import type { PackSemanticExecutor } from "./semantic/semantic-executor-seam.js";
+import { withWithheldSessions } from "./session-reads.js";
 import { canonicalMemoryKind, summaryContinuityFilter } from "./summary-memory.js";
 import { rankTextMatches } from "./text-ranking.js";
 import type {
@@ -836,12 +837,13 @@ function fetchResultsByIds(
 	ids: number[],
 	filters: MemoryFilters | undefined,
 	preserveFilteredKind: boolean,
+	readContext: CheckedReadContext,
 ): MemoryResult[] {
 	if (ids.length === 0) return [];
 	const placeholders = ids.map(() => "?").join(", ");
 	const params: unknown[] = [...ids];
 	const whereClauses = [`memory_items.id IN (${placeholders})`, "memory_items.active = 1"];
-	const filterResult = buildFilterClausesWithContext(filters, ownershipFilterContext(store));
+	const filterResult = buildFilterClausesWithContext(filters, readContext);
 	whereClauses.push(...filterResult.clauses);
 	params.push(...filterResult.params);
 	const joinClause = filterResult.joinSessions
@@ -1347,6 +1349,15 @@ function searchOnce(...pass: SearchPass): MemoryResult[] {
 	return inOneSnapshot(pass[0].db, () => searchSnapshot(...pass));
 }
 
+/** What one pass of the search may read. All its queries share it, so they agree. */
+function searchReadContext(
+	store: StoreHandle,
+	filters: MemoryFilters | undefined,
+): CheckedReadContext {
+	const context = ownershipFilterContext(store);
+	return filters?.project ? withWithheldSessions(store.db, context) : context;
+}
+
 function searchSnapshot(
 	...[store, query, limit, filters, eligible = () => true, summarySessionId]: SearchPass
 ): MemoryResult[] {
@@ -1358,7 +1369,7 @@ function searchSnapshot(
 	// that SQL ordering missed, so we fetch more than the final limit.
 	const queryLimit = Math.min(Math.max(effectiveLimit * 4, effectiveLimit + 8), 200);
 
-	const scopeContext = ownershipFilterContext(store);
+	const scopeContext = searchReadContext(store, filters);
 	const filterResult = buildFilterClausesWithContext(filters, scopeContext);
 	const continuityFilter = summaryContinuityFilter(summarySessionId);
 	const rows = rankTextMatches(store.db, {
@@ -1398,7 +1409,9 @@ function searchSnapshot(
 		newIds.length > 0
 			? [
 					...results,
-					...fetchResultsByIds(store, newIds, filters, preserveFilteredKind).filter(eligible),
+					...fetchResultsByIds(store, newIds, filters, preserveFilteredKind, scopeContext).filter(
+						eligible,
+					),
 				]
 			: results;
 

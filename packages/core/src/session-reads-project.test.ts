@@ -127,6 +127,21 @@ it.each<[string, string, () => unknown]>([
 	expect(JSON.stringify(read())).not.toMatch(/Later|Hidden OSS/);
 });
 
+it("looks up withheld sessions again for each search, and once for all queries of one", () => {
+	const { store, spaces, deny } = fixture;
+	const found = () => search(store, "mixedscopeleak", 20, { project: HIDDEN }).map(({ id }) => id);
+	expect(found().sort()).toEqual(spaces.allIds);
+	// Another process ends access after the search chose its candidates.
+	const written = writeBefore("'+2 days'", fixture.dbPath, (db) => fixture.deny(undefined, db));
+	expect(found().sort()).toEqual(spaces.allIds);
+	expect(written()).toBe(true);
+	expect(found()).toEqual([]);
+	store.db.exec("DELETE FROM space_read_denials");
+	expect(found().sort()).toEqual(spaces.allIds);
+	deny();
+	expect(found()).toEqual([]);
+});
+
 it("explains no Project written after access ended", () => {
 	const { store, spaces } = fixture;
 	const shown = () =>

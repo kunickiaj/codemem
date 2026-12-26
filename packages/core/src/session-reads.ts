@@ -1,5 +1,9 @@
 import type { Database } from "./db.js";
-import { type CheckedReadContext, unreadableMemoriesSql } from "./filters.js";
+import {
+	type CheckedReadContext,
+	hasMemoriesInOtherSpaces,
+	unreadableMemoriesSql,
+} from "./filters.js";
 
 /**
  * Sessions with a stored memory that the reader may not read, forgotten memories included.
@@ -24,4 +28,19 @@ export function sessionsWithUnreadableMemories(
 		.pluck()
 		.all(...unreadable.params, ...(sessionIds ? [JSON.stringify(sessionIds)] : [])) as number[];
 	return new Set(rows);
+}
+
+/**
+ * The context with the withheld sessions looked up once, for a read that needs them in several
+ * queries. Use it only inside the transaction it was made in.
+ */
+export function withWithheldSessions(
+	db: Database,
+	context: CheckedReadContext,
+): CheckedReadContext {
+	if (!db.inTransaction) throw new Error("withheld_sessions_transaction_required");
+	const withheldSessionIds = hasMemoriesInOtherSpaces(db, context.visibleScopeIds)
+		? [...sessionsWithUnreadableMemories(db, context)]
+		: [];
+	return { ...context, withheldSessionIds };
 }

@@ -44,6 +44,11 @@ export interface OwnershipFilterContext {
 	expectedPublicKey?: string;
 	/** Lazy read-only actual-key loader; used only for managed scope candidates. */
 	loadExpectedPublicKey?: () => string | undefined;
+	/**
+	 * The withheld sessions, when `withWithheldSessions` already found them. Only for queries of the
+	 * same transaction, because access can end after it.
+	 */
+	withheldSessionIds?: readonly number[];
 }
 
 declare const checkedRead: unique symbol;
@@ -403,6 +408,24 @@ export function buildFilterClauses(filters: MemoryFilters | undefined | null): F
 }
 
 /**
+ * The Spaces that stored memories name, except the ones in the JSON list. It goes from each Space to
+ * the next in the index, one step per Space, because DISTINCT reads an entry for every memory. The
+ * CROSS JOIN after it makes SQLite start here, and most stores have no such Space.
+ */
+const OTHER_SPACES_SQL = `WITH RECURSIVE stored(scope_id) AS (
+		SELECT MIN(scope_id) FROM memory_items
+		UNION ALL SELECT (SELECT MIN(later.scope_id) FROM memory_items later
+			WHERE later.scope_id > stored.scope_id)
+		FROM stored WHERE stored.scope_id IS NOT NULL)
+	SELECT scope_id FROM stored
+	WHERE scope_id IS NOT NULL AND scope_id NOT IN (SELECT value FROM json_each(?))`;
+
+/** Whether any memory is stored in a Space that isn't in the list. */
+export function hasMemoriesInOtherSpaces(db: Database, scopeIds: readonly string[]): boolean {
+	return db.prepare(`${OTHER_SPACES_SQL} LIMIT 1`).get(JSON.stringify(scopeIds)) !== undefined;
+}
+
+/**
  * SQL that lists one column of every stored memory that the reader may not read, forgotten memories
  * included. With `session_id` these are the withheld sessions, see `sessionsWithUnreadableMemories`.
  * Null when the context doesn't check Spaces.
@@ -418,16 +441,34 @@ export function unreadableMemoriesSql(
 		enforceScopeVisibility: true,
 		visibleScopeIds,
 	});
-	// Most stores have no other Space. The index answers that without reading any memory.
-	const inOtherSpaces = visibleScopeIds
-		? `memory_items.scope_id IN (SELECT DISTINCT scope_id FROM memory_items
-			WHERE scope_id IS NOT NULL AND scope_id NOT IN (SELECT value FROM json_each(?)))`
-		: "memory_items.scope_id IS NOT NULL";
+	const unreadable = `memory_items.${column} IS NOT NULL
+		AND NOT COALESCE((${clauses.join(" AND ")}), 0)`;
+	if (!visibleScopeIds) {
+		return {
+			sql: `SELECT memory_items.${column} FROM memory_items
+				WHERE memory_items.scope_id IS NOT NULL AND ${unreadable}`,
+			params,
+		};
+	}
 	return {
-		sql: `SELECT memory_items.${column} FROM memory_items WHERE ${inOtherSpaces}
-			AND memory_items.${column} IS NOT NULL AND NOT COALESCE((${clauses.join(" AND ")}), 0)`,
-		params: [...(visibleScopeIds ? [JSON.stringify(visibleScopeIds)] : []), ...params],
+		sql: `SELECT memory_items.${column} FROM (${OTHER_SPACES_SQL}) other_spaces
+			CROSS JOIN memory_items ON memory_items.scope_id = other_spaces.scope_id
+			WHERE ${unreadable}`,
+		params: [JSON.stringify(visibleScopeIds), ...params],
 	};
+}
+
+/**
+ * SQL that lists the withheld sessions, see `sessionsWithUnreadableMemories`. Null when there are
+ * none or the context doesn't check Spaces.
+ */
+export function withheldSessionsSql(
+	ownership: OwnershipFilterContext | undefined,
+): { sql: string; params: unknown[] } | null {
+	const found = ownership?.withheldSessionIds;
+	if (!found) return unreadableMemoriesSql(ownership, "session_id");
+	if (found.length === 0) return null;
+	return { sql: "SELECT value FROM json_each(?)", params: [JSON.stringify(found)] };
 }
 
 /**
@@ -438,7 +479,7 @@ export function shownProjectSql(ownership: OwnershipFilterContext): {
 	sql: string;
 	params: unknown[];
 } {
-	const withheld = unreadableMemoriesSql(ownership, "session_id");
+	const withheld = withheldSessionsSql(ownership);
 	if (!withheld) return { sql: "sessions.project", params: [] };
 	return {
 		sql: `CASE WHEN sessions.id IN (${withheld.sql})
@@ -467,7 +508,7 @@ export function memoryProjectClause(
 			 COALESCE(NULLIF(TRIM(${recorded}), ''), TRIM(sessions.git_remote)) = ?))`;
 		usual.params.push(alias.label, alias.repositoryIdentity);
 	}
-	const withheld = unreadableMemoriesSql(ownership, "session_id");
+	const withheld = withheldSessionsSql(ownership);
 	if (!withheld) return usual;
 	// A match by the label or remote of a withheld session would tell what they are.
 	const own = projectColumnClause(`${memories}.project`, project);

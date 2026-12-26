@@ -4,10 +4,11 @@ import { join } from "node:path";
 import type BetterSqlite3 from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { exportMemories } from "./export-import.js";
+import { unreadableMemoriesSql } from "./filters.js";
 import { populateMemoryRefs } from "./ref-populate.js";
 import { findByConcept, findByFile } from "./ref-queries.js";
 import { search } from "./search.js";
-import { sessionsWithUnreadableMemories } from "./session-reads.js";
+import { sessionsWithUnreadableMemories, withWithheldSessions } from "./session-reads.js";
 import {
 	type DeniableStore,
 	openDeniableStore,
@@ -81,6 +82,40 @@ it("counts a memory without a Space as readable", () => {
 	expect(withheld()).toEqual([]);
 	setSpace.run("unknown-space", spaces.unauthorizedId);
 	expect(withheld()).toEqual([spaces.sessionId]);
+});
+
+it("finds the same sessions for several queries as for one, only inside a transaction", () => {
+	const { store, spaces, deny } = fixture;
+	const lookup = () => withWithheldSessions(store.db, store.ownershipFilterContext());
+	const kept = () => store.db.transaction(lookup)().withheldSessionIds;
+	expect(lookup).toThrow("withheld_sessions_transaction_required");
+	expect(kept()).toEqual([]);
+	// A readable Space on either side in the index doesn't hide the one between them.
+	const setSpace = store.db.prepare("UPDATE memory_items SET scope_id = ? WHERE id = ?");
+	addLocalSession();
+	for (const space of ["a-first-space", "zz-last-space"]) {
+		setSpace.run(space, spaces.unauthorizedId);
+		expect(kept()).toEqual([spaces.sessionId]);
+		expect(kept()).toEqual(withheld());
+	}
+	setSpace.run(spaces.unauthorizedScopeId, spaces.unauthorizedId);
+	deny();
+	expect(kept()).toEqual([spaces.sessionId]);
+});
+
+it("reads no memory to see that no other Space is stored", () => {
+	const { db } = fixture.store;
+	const { sql, params } =
+		unreadableMemoriesSql(fixture.store.ownershipFilterContext(), "session_id") ?? {};
+	db.exec("ANALYZE");
+	const plan = (
+		db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...(params ?? [])) as { detail: string }[]
+	)
+		.map(({ detail }) => detail)
+		.filter((detail) => /memory_items|later/.test(detail));
+	// The step to the next Space, which reads one entry. DISTINCT would read one per memory.
+	expect(plan).toContainEqual(expect.stringMatching(/^SEARCH later .*\(scope_id>\?\)$/));
+	for (const detail of plan) expect(detail).toMatch(/^SEARCH /);
 });
 
 it("finds no unreadable memory by file or concept, on every way to ask", () => {

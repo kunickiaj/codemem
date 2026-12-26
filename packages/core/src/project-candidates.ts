@@ -1,5 +1,5 @@
 import type { Database } from "./db.js";
-import { type OwnershipFilterContext, unreadableMemoriesSql } from "./filters.js";
+import { type OwnershipFilterContext, withheldSessionsSql } from "./filters.js";
 import { projectColumnClause } from "./project.js";
 import type { MemoryFilters } from "./types.js";
 
@@ -21,7 +21,7 @@ export function projectCandidateIds(
 	const { clause, params } = projectColumnClause("sessions.project", filters.project);
 	if (!clause) return null;
 	const alias = filters.projectRecallAlias?.label ?? null;
-	const withheld = unreadableMemoriesSql(ownership, "session_id");
+	const withheld = withheldSessionsSql(ownership);
 	// In a session without a project, or one that is withheld, the project on the memory counts.
 	const ids = db
 		.prepare(`SELECT memory_items.id FROM sessions
