@@ -459,6 +459,18 @@ describe("the list of refused items", () => {
 		expect(listed()).toEqual([]);
 	});
 
+	it("has an item that only names another placement than the held copy", () => {
+		const complete = { active: 1, confidence: 0.5, tags_text: "", trust_state: "trusted" };
+		const [held, other] = ["1", "2"].map((n) => `${n.repeat(8)}-0000-4000-8000-000000000000`);
+		const placed = (placement_id?: string) => item({ payload: { ...complete, placement_id } });
+		deliver(mergeBootstrapSnapshot, AUTHOR, [placed(held)]);
+
+		deliver(mergeBootstrapSnapshot, CARRIER, [{ ...placed(held), clock_rev: 4 }]);
+		expect(listed()).toEqual([]);
+		deliver(mergeBootstrapSnapshot, CARRIER, [{ ...placed(other), clock_rev: 4 }]);
+		expect(listed()).toMatchObject([{ reason: "author_not_checked", version: 4 }]);
+	});
+
 	it("neither records nor lists an item for a memory retired here", () => {
 		const input = { entityId: KEY, sourceDeviceId: AUTHOR, retiredScopeId: BOUNDARY };
 		db.transaction(() =>

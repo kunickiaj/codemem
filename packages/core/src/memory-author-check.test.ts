@@ -21,6 +21,7 @@ import {
 	text,
 } from "./memory-author-check-test-fixtures.js";
 import { assign, confirm } from "./memory-author-test-fixtures.js";
+import { storePlacementId } from "./memory-placement.js";
 import { recordMemoryScopeRetirement } from "./memory-scope-retirement.js";
 import { verifyAuthenticatedMemorySource } from "./memory-source-identity.js";
 import { retainPersonMoveDelete } from "./project-move-deletion-evidence.js";
@@ -168,6 +169,24 @@ describe("an upsert that its author didn't send", () => {
 		expect(listed()).toEqual([]);
 		receive(db, MIA, [change(MIA, TOMS, { clock_rev: 6, payload: { ...same, facts: ["x"] } })]);
 		expect(listed()).toHaveLength(1);
+	});
+
+	it("is listed when only the placement it names is another one", () => {
+		hold(db, TOMS);
+		const held = db.prepare("SELECT * FROM memory_items").get() as Record<string, unknown>;
+		const [here, other] = ["1", "2"].map((n) => `${n.repeat(8)}-0000-4000-8000-000000000000`);
+		storePlacementId(db, Number(held.id), here ?? null);
+		const same = { ...held, metadata_json: JSON.parse(String(held.metadata_json)) };
+		const listedAfter = (rev: number, placement: object) => {
+			const sent = change(MIA, TOMS, { clock_rev: rev, payload: { ...same, ...placement } });
+			expect(receive(db, MIA, [sent])).toMatchObject({ applied: 0, refused: 1 });
+			return listed();
+		};
+		expect(listedAfter(5, {})).toEqual([]);
+		expect(listedAfter(6, { placement_id: here })).toEqual([]);
+		expect(listedAfter(7, { placement_id: other })).toEqual([
+			{ kind: "content", reason: "author_not_checked" },
+		]);
 	});
 
 	it("doesn't stand in the way of what the author sends later", () => {
