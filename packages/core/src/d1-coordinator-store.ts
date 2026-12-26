@@ -293,6 +293,7 @@ import {
 } from "./coordinator-scope-authorization.js";
 import {
 	emptyAudienceInsert,
+	emptyAudienceWrittenSql,
 	noMembershipsSql,
 	scopePolicyUpdate,
 	spaceForAdoptedGroup,
@@ -776,7 +777,9 @@ async function newSpaceWrites(
 ) {
 	if (scope.groupId === null) return { scope, guards: [], audience: [] };
 	const { state, guard } = await readGroupAccess(db, [scope.groupId]);
-	if (state !== "adopted") return { scope, guards: [guard], audience: [] };
+	if (state === "open") return { scope, guards: [guard], audience: [] };
+	const guards = [guard, snapshotGuard(noMembershipsSql(scope.scopeId))];
+	if (state === "frozen") return { scope, guards, audience: [] };
 	const { sql, values } = adoptedCoordinator(scope.groupId);
 	const group = await db
 		.prepare(sql)
@@ -785,8 +788,8 @@ async function newSpaceWrites(
 	const adopted = spaceForAdoptedGroup(scope, group?.coordinator_id);
 	return {
 		scope: adopted,
-		guards: [guard, snapshotGuard(noMembershipsSql(scope.scopeId))],
-		audience: [emptyAudienceInsert(adopted)],
+		guards,
+		audience: [emptyAudienceInsert(adopted), snapshotGuard(emptyAudienceWrittenSql(adopted))],
 	};
 }
 

@@ -13,7 +13,12 @@ works as it did before migration `0067`.
 | Move a Space into the group from another one | Allowed | Refused | Refused |
 | Preview, prepare or commit a source attachment | Allowed | Refused | Refused |
 | Create a Space | Allowed | Allowed | Allowed, with an empty audience |
+| Turn a device on, enroll it again with another key, or unarchive the group | Allowed | Allowed | Allowed |
 
+- The changes in the last row, and turning an inactive Space active, add no
+  membership, but they can make an existing one count again. The rules for them in
+  a frozen or adopted group come with the change that applies device events to
+  audiences, before any group can be frozen.
 - A frozen group answers `409 group_access_frozen`. An adopted group answers
   `409 scope_membership_managed`.
 - When the tables from migration `0067` don't match their definitions, these
@@ -24,8 +29,9 @@ works as it did before migration `0067`.
   between answers `scope_create_conflict` and can be created again.
 - A Space created in an adopted group belongs to that group's coordinator. It gets a
   `coordinator_managed_scopes` row at revision 1 and no audience entries. The
-  request is refused if it names another coordinator or authority type, or if the
-  Space ID already has memberships.
+  request is refused if it names another coordinator or authority type.
+- A new Space of a frozen or adopted group is refused with `scope_create_conflict`
+  if its ID already has memberships.
 - A repeated commit of an attachment that is already committed still answers as
   committed. An attempt that was prepared before the freeze can't commit. It
   expires after its normal deadline and can then be cancelled.

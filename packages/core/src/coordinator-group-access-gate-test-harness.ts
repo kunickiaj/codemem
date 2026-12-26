@@ -68,14 +68,28 @@ function registerClosedGroupTests(withFixture: WithFixture, prefix: string) {
 		(state) =>
 			withFixture(async (f) => {
 				const scopeId = `${prefix}-remove-${state}`;
-				const req = await checkLegacyMembershipReplay(f, scopeId);
-				await closeGroup(f.exec, `${scopeId}-group`, state);
+				const groupId = `${scopeId}-group`;
+				await checkLegacyMembershipReplay(f, scopeId);
+				// A removal refuses the device ID and key in every group of a shared database.
+				const deviceId = `${scopeId}-device`;
+				await f.store.enrollDevice(groupId, {
+					deviceId,
+					fingerprint: `${deviceId}-fingerprint`,
+					publicKey: `${deviceId}-key`,
+				});
+				await f.store.grantScopeMembership({
+					effectId: `${deviceId}-grant`,
+					scopeId,
+					deviceId,
+					groupId,
+				});
+				await closeGroup(f.exec, groupId, state);
 
-				expect(await f.store.removeDevice(`${scopeId}-group`, req.newRevoke.deviceId)).toBe(true);
+				expect(await f.store.removeDevice(groupId, deviceId)).toBe(true);
 
 				const [, members] = await membershipFenceSnapshot(f, scopeId);
 				expect(members).toContainEqual(
-					expect.objectContaining({ device_id: req.newRevoke.deviceId, status: "revoked" }),
+					expect.objectContaining({ device_id: deviceId, status: "revoked" }),
 				);
 			}),
 	);
@@ -176,7 +190,7 @@ function registerCreatedSpaceTests(withFixture: WithFixture, prefix: string) {
 }
 
 function registerRefusedSpaceTests(withFixture: WithFixture, prefix: string) {
-	it("refuses a Space that an adopted group can't manage, or that would start with members", () =>
+	it("refuses a Space that an adopted group can't manage", () =>
 		withFixture(async (f) => {
 			const groupId = `${prefix}-create-refused`;
 			const scopeId = `${groupId}-space`;
@@ -188,14 +202,28 @@ function registerRefusedSpaceTests(withFixture: WithFixture, prefix: string) {
 			await expect(create({ coordinatorId: "other" })).rejects.toThrow("coordinatorId must be");
 			await expect(create({ authorityType: "local" })).rejects.toThrow("authorityType must be");
 			expect(await spaceRows(f, scopeId)).toEqual([[], [], [], []]);
-			await f.exec(
-				`INSERT INTO coordinator_scope_memberships(scope_id, device_id, updated_at)
-				VALUES (?, 'left-behind', 'then')`,
-				scopeId,
-			);
-			await expect(create()).rejects.toThrow("scope_create_conflict");
-			expect(await spaceRows(f, scopeId)).toEqual([[], [], [], [{ device_id: "left-behind" }]]);
 		}));
+
+	it.each(["frozen", "adopted"] as const)(
+		"refuses a Space ID that already has members in a group that is %s",
+		(state) =>
+			withFixture(async (f) => {
+				const groupId = `${prefix}-left-behind-${state}`;
+				const scopeId = `${groupId}-space`;
+				await f.store.createGroup(groupId);
+				await closeGroup(f.exec, groupId, state);
+				await f.exec(
+					`INSERT INTO coordinator_scope_memberships(scope_id, device_id, updated_at)
+					VALUES (?, 'left-behind', 'then')`,
+					scopeId,
+				);
+
+				const creating = f.store.createScope({ scopeId, label: "New", groupId });
+
+				await expect(creating).rejects.toThrow("scope_create_conflict");
+				expect(await spaceRows(f, scopeId)).toEqual([[], [], [], [{ device_id: "left-behind" }]]);
+			}),
+	);
 
 	it("creates a Space without an audience in a frozen group", () =>
 		withFixture(async (f) => {

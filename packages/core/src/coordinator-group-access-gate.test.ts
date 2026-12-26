@@ -56,6 +56,23 @@ describe.each(["SQLite", "D1"] as const)("%s group access", (backend) => {
 			await checkGrantsRefusedAndRevokesWork(f, req, unavailable.code);
 		}));
 
+	it("creates no Space in an adopted group when its audience row isn't written", () =>
+		withFixture(async (f) => {
+			await f.store.createGroup("suppressed");
+			await closeGroup(f.exec, "suppressed", "adopted");
+			await f.exec(`CREATE TRIGGER skip_audience BEFORE INSERT ON coordinator_managed_scopes
+				BEGIN SELECT RAISE(IGNORE); END`);
+
+			const creating = f.store.createScope({
+				scopeId: "suppressed-space",
+				label: "New",
+				groupId: "suppressed",
+			});
+
+			await expect(creating).rejects.toThrow("scope_create_conflict");
+			expect(await f.rows("SELECT scope_id FROM coordinator_scopes")).toEqual([]);
+		}));
+
 	it("works as before on a database from before the access tables", () =>
 		withFixture(async (f) => {
 			for (const table of SPACE_AUDIENCE_TABLES.toReversed()) await f.exec(`DROP TABLE ${table}`);

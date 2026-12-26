@@ -39,6 +39,7 @@ import {
 import { startCoordinatorSchema } from "./coordinator-schema-startup.js";
 import {
 	emptyAudienceInsert,
+	emptyAudienceWrittenSql,
 	noMembershipsSql,
 	scopePolicyUpdate,
 	spaceForAdoptedGroup,
@@ -3951,18 +3952,18 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		let normalized = normalizeCoordinatorCreateScopeInput(opts);
 		if (this.getScopeSync(normalized.scopeId)) throw new Error("scopeId already exists.");
 		const { groupId } = normalized;
-		const adopted = groupId !== null && groupAccessSync(this.db, [groupId]) === "adopted";
-		if (adopted) {
-			const read = ({ sql, values }: AuthLinkStatement) =>
-				this.db
-					.prepare(sql)
-					.pluck()
-					.get(...values);
+		const access = groupId === null ? "open" : groupAccessSync(this.db, [groupId]);
+		const read = ({ sql, values }: AuthLinkStatement) =>
+			this.db
+				.prepare(sql)
+				.pluck()
+				.get(...values);
+		const requireTrue = ({ sql, values }: AuthLinkStatement) => {
+			if (read({ sql: `SELECT ${sql}`, values }) !== 1) throw new Error("scope_create_conflict");
+		};
+		if (access !== "open") requireTrue(noMembershipsSql(normalized.scopeId));
+		if (groupId !== null && access === "adopted")
 			normalized = spaceForAdoptedGroup(normalized, read(adoptedCoordinator(groupId)));
-			const empty = noMembershipsSql(normalized.scopeId);
-			if (read({ ...empty, sql: `SELECT ${empty.sql}` }) !== 1)
-				throw new Error("scope_create_conflict");
-		}
 		const now = nowISO();
 		this.db
 			.prepare(`INSERT INTO coordinator_scopes(
@@ -3983,9 +3984,10 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 				now,
 				now,
 			);
-		if (adopted) {
+		if (access === "adopted") {
 			const audience = emptyAudienceInsert(normalized);
 			this.db.prepare(audience.sql).run(...audience.values);
+			requireTrue(emptyAudienceWrittenSql(normalized));
 		}
 		const scope = this.getScopeSync(normalized.scopeId);
 		if (!scope) throw new Error("scope insert returned no row");

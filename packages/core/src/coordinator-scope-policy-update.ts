@@ -55,6 +55,15 @@ export function emptyAudienceInsert(scope: NewScope): AuthLinkStatement {
 	};
 }
 
+/** True once the Space has its first audience revision. */
+export function emptyAudienceWrittenSql(scope: NewScope): AuthLinkStatement {
+	return {
+		sql: `EXISTS (SELECT 1 FROM main.coordinator_managed_scopes
+		 WHERE (scope_id, coordinator_id, group_id, revision) = (?, ?, ?, 1))`,
+		values: [scope.scopeId, scope.coordinatorId, scope.groupId],
+	};
+}
+
 /** False when memberships were left behind under this Space ID, which would admit devices. */
 export function noMembershipsSql(scopeId: string): AuthLinkStatement {
 	return {
