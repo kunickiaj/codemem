@@ -61,7 +61,6 @@ Checked after `settle`, which starts every device and runs passes until nothing 
 
 ## Known failures
 
-- `codemem-6tyd2`: a device reads that a Project moved before it reads that it was removed from the old Space, and leaves its own memory there. "A move read before a revocation" ends in it. "A move and a revocation read together" can end in it too, when a request to the coordinator fails or takes longer than 3 seconds.
 - `codemem-b0snw.77`: an edit that a device receives while it holds two copies of the memory doesn't arrive after one copy is removed. The next edit does. "An edit to a memory stored twice" ends in it.
 
 When a sequence reaches a filed bug, add the bug to `KNOWN_BUGS` in `ledger.ts` with the differences it explains. The report marks a run that ends in one as masked. A run fails when it shows any difference that the bug doesn't explain. Give a fixed sequence the Bead's ID as `reaches`, so that it fails once the bug is fixed.
