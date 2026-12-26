@@ -100,6 +100,7 @@ describe("memory command aliases", () => {
 			"forget",
 			"context",
 			"pack",
+			"check-sources",
 			"distill",
 			"stats",
 			"export",
