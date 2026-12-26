@@ -23,6 +23,7 @@ import {
 } from "./memory-author-check-test-fixtures.js";
 import { assign, confirm, recordBinding } from "./memory-author-test-fixtures.js";
 import { ensureScopeBackfillScopes } from "./scope-backfill.js";
+import { keptPersonNow } from "./sent-memory-person-test-fixtures.js";
 import type { MemoryStore } from "./store.js";
 import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
 import { setSyncResetState } from "./sync-replication.js";
@@ -51,13 +52,15 @@ const CLAIMS = {
 
 let db: Db;
 
-beforeEach(async () => {
-	check.on = true;
+beforeEach(() => start());
+
+async function start({ on = true } = {}): Promise<void> {
+	check.on = on;
 	db = await openCheckedStore();
 	setSyncResetState(db, RESET, SPACE);
 	addPerson("ada", "Ada", { local: true });
 	addPerson("mia", "Mia");
-});
+}
 
 afterEach(() => db.close());
 
@@ -174,6 +177,25 @@ describe.each([
 		expect(evidenceFor(db, MIAS)).toMatchObject({ creatorDeviceId: MIA });
 	});
 
+	it.each([{}, { actor_id: "" }, { actor_id: null }, { actor_id: 5 }, { metadata_json: {} }])(
+		"keeps the person IDs that would be stored without the check, with %j",
+		async (changes) => {
+			const sent = { ...CLAIMS, ...changes };
+			const idOf = () =>
+				db.prepare("SELECT id FROM memory_items WHERE active = 1").pluck().get() as number;
+			arrive(MIAS, sent);
+			const kept = keptPersonNow(db, idOf());
+			db.close();
+			await start({ on: false });
+			arrive(MIAS, sent);
+			const row = db
+				.prepare(`SELECT actor_id AS actorId, metadata_json ->> 'actor_id' AS metadataActorId
+					FROM memory_items WHERE id = ?`)
+				.get(idOf());
+			expect(kept ?? { actorId: null, metadataActorId: null }).toEqual(row);
+		},
+	);
+
 	it("stores the person that somebody assigned the device to", () => {
 		assignTo("mia");
 		expect(arrive(MIAS, CLAIMS)).toMatchObject({ applied: 1 });
@@ -279,6 +301,28 @@ describe("a sync without a coordinator, from an own device", () => {
  * While the check is off, sync holds an edit beside a second copy when the copies and the edit
  * don't name the same person and device. With it on, the copies say only what was checked here.
  */
+it("keeps nobody when an update without a coordinator names nobody, as without the check", async () => {
+	const update = (actor_id: string | null, clock_rev: number) =>
+		lane([
+			upsert(
+				MIAS,
+				{ ...LANE_TEXT, ...NAMES, origin_device_id: MIA, metadata_json: {}, actor_id },
+				{ scope_id: LANE, clock_rev },
+			),
+		]);
+	const personNow = () =>
+		db.prepare("SELECT id, actor_id FROM memory_items").get() as { id: number; actor_id: string };
+	update("tom", 4);
+	expect(keptPersonNow(db, personNow().id)).toMatchObject({ actorId: "tom" });
+	update(null, 5);
+	expect(keptPersonNow(db, personNow().id)).toBeNull();
+	db.close();
+	await start({ on: false });
+	update("tom", 4);
+	update(null, 5);
+	expect(personNow().actor_id).toBeNull();
+});
+
 describe("an edit beside a copy from before Spaces", () => {
 	const REVIEW = "legacy-shared-review";
 

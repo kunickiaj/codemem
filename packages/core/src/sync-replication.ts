@@ -140,6 +140,14 @@ import {
 } from "./scope-membership-cache.js";
 import { ensureBackfilledOpScopeId, ensureMemoryScopeId } from "./scope-stamping.js";
 import { redactMemoryFields, SecretScanner } from "./secret-scanner.js";
+import {
+	type KeptPerson,
+	keptPerson,
+	personKeptByUpdate,
+	type ReadVersion,
+	recordSentPerson,
+	withSentPerson,
+} from "./sent-memory-person.js";
 import { snapshotSessionExportKeysForMemoryIds } from "./session-export-identity-mutation.js";
 import { copiesMovedOutOfScope } from "./snapshot-moved-copy-guard.js";
 import { openSnapshotReceiptWindow } from "./snapshot-receipt-continuation.js";
@@ -1894,6 +1902,7 @@ function snapshotItemForPeer(
 	const deleted = sentAsDeletion(row.memory);
 	const copy = {
 		memoryId: row.memory.id,
+		version: row.memory,
 		payload: payload as unknown as Record<string, unknown>,
 		memoryProject: row.memory.project,
 		project: row.sessionProject,
@@ -3195,6 +3204,8 @@ function coordinatorFreeDeleteRefusal(
 }
 
 interface ExistingMemoryFilterContext {
+	memoryId: number;
+	version: ReadVersion;
 	payload: Record<string, unknown>;
 	project: string | null;
 	scopeId: string | null;
@@ -3250,6 +3261,7 @@ function payloadContradictsOutboundScope(
 /** A copy of a memory this device stores, as sync judges who may read it. */
 interface StoredMemoryCopy {
 	memoryId: number;
+	version: ReadVersion;
 	payload: Record<string, unknown>;
 	memoryProject: string | null;
 	/** Its session's Project, which the peer's filters check first (`syncCopyContentAllowed`). */
@@ -3286,15 +3298,20 @@ function storedCopyRefusal(
 	projectSpaces: ProjectSpaceRules | null,
 ): OutboundRefusal | null {
 	const scope = { scope_id: copy.scopeId };
-	if (storedCopyWithheld(copy, duplicated))
+	const sent = keptPerson(db, copy.memoryId, copy.version);
+	if (storedCopyWithheld(copy, duplicated) || arrivedWithFallbackActor(sent))
 		return { reason: "scope_filter", scope_id: copy.scopeId };
-	const outsidePersonalSpace =
-		!copy.deleted && privatePayloadOutsidePersonalScope(copy.scopeId, copy.payload);
-	if (
-		outsidePersonalSpace ||
-		(memoryPersonalScopeRequirement(scope, copy.payload).private &&
-			!peerCanSyncPrivateOpByPersonalScopeGrant(db, scope, copy.payload, peerDeviceId))
-	) {
+	const outsidePersonalSpace = (payload: Record<string, unknown>) =>
+		!copy.deleted && privatePayloadOutsidePersonalScope(copy.scopeId, payload);
+	const refused = refusedForStoredOrSent(
+		copy.payload,
+		sent,
+		(payload) =>
+			outsidePersonalSpace(payload) ||
+			(memoryPersonalScopeRequirement(scope, payload).private &&
+				!peerCanSyncPrivateOpByPersonalScopeGrant(db, scope, payload, peerDeviceId)),
+	);
+	if (refused) {
 		const visibility = copy.payload.visibility;
 		return {
 			reason: "visibility_filter",
@@ -3362,6 +3379,42 @@ function storedCopyWithheld(copy: StoredMemoryCopy, duplicated: ReadonlySet<stri
 	if (!copy.deleted && copyProjectsConflict(projects)) return true;
 	const importKey = cleanText(copy.payload.import_key as string | null);
 	return importKey != null && duplicated.has(copyScopeKey(importKey, copy.scopeId));
+}
+
+/** The same for a received copy that arrived with that actor, or that may have. */
+function arrivedWithFallbackActor(sent: KeptPerson): boolean {
+	return sent === "lost" || sent?.actorId === FALLBACK_LOCAL_ACTOR_ID;
+}
+
+/**
+ * Whether a rule for private memories refuses a copy, either as it is stored or with the person it
+ * arrived with. When that person is lost, no rule for a private copy can pass.
+ */
+function refusedForStoredOrSent(
+	payload: Record<string, unknown>,
+	sent: KeptPerson,
+	refuses: (payload: Record<string, unknown>) => boolean,
+): boolean {
+	if (refuses(payload)) return true;
+	if (sent === "lost") return memoryPersonalScopeRequirement({ scope_id: null }, payload).private;
+	return sent !== null && refuses(withSentPerson(payload, sent));
+}
+
+/** Whether a stored copy is private and the peer may not know of it. */
+function privateCopyRefused(
+	db: Database,
+	op: ReplicationOp,
+	{ memoryId, version, payload: stored }: ExistingMemoryFilterContext,
+	peerDeviceId: string | null,
+): boolean {
+	return refusedForStoredOrSent(
+		stored,
+		keptPerson(db, memoryId, version),
+		(payload) =>
+			(replicationOpRequiresPersonalScopeAuthorization(op, payload) ||
+				!syncVisibilityAllowed(payload)) &&
+			!peerCanSyncPrivateOpByPersonalScopeGrant(db, op, payload, peerDeviceId),
+	);
 }
 
 /** Whether the op carries a memory's content, as against a tombstone, cleanup or move retraction. */
@@ -3589,6 +3642,7 @@ function outboundDecision(
 	if (!copy || sentAsDeletion(copy.row)) return { refusal: scopeRefusal };
 	const readable = {
 		memoryId: copy.row.id,
+		version: copy.row,
 		payload: buildPayloadFromMemoryRow(copy.row) as unknown as Record<string, unknown>,
 		memoryProject: copy.row.project,
 		project: copy.sessionProject,
@@ -3771,12 +3825,15 @@ function existingMemoryFilterContext(
 	const row = db
 		.prepare(
 			`SELECT
+				m.id,
 				m.actor_id,
 				m.metadata_json,
 				m.scope_id,
 				m.visibility,
 				m.workspace_id,
 				m.workspace_kind,
+				m.rev,
+				m.updated_at,
 				s.project
 			 FROM memory_items m
 			 LEFT JOIN sessions s ON s.id = m.session_id
@@ -3785,6 +3842,7 @@ function existingMemoryFilterContext(
 		)
 		.get(key) as
 		| {
+				id: number;
 				actor_id: string | null;
 				metadata_json: string | null;
 				project: string | null;
@@ -3792,10 +3850,14 @@ function existingMemoryFilterContext(
 				visibility: string | null;
 				workspace_id: string | null;
 				workspace_kind: string | null;
+				rev: number;
+				updated_at: string;
 		  }
 		| undefined;
 	if (!row) return null;
 	return {
+		memoryId: row.id,
+		version: row,
 		payload: {
 			actor_id: row.actor_id,
 			metadata_json: fromJson(row.metadata_json),
@@ -3883,14 +3945,7 @@ function legacyDefaultReassignAllowed(
 	peerDeviceId: string | null,
 ): boolean {
 	const existing = existingMemoryFilterContext(db, op.entity_id);
-	if (!existing) return false;
-	if (
-		(replicationOpRequiresPersonalScopeAuthorization(op, existing.payload) ||
-			!syncVisibilityAllowed(existing.payload)) &&
-		!peerCanSyncPrivateOpByPersonalScopeGrant(db, op, existing.payload, peerDeviceId)
-	) {
-		return false;
-	}
+	if (!existing || privateCopyRefused(db, op, existing, peerDeviceId)) return false;
 	return syncProjectAllowed(db, existing.project, peerDeviceId);
 }
 
@@ -3929,11 +3984,7 @@ function existingDeleteRejection(
 	if (options.applyScopeFilter && existing.scopeId && existing.scopeId !== cleanText(op.scope_id)) {
 		return { reason: "scope_filter", scope_id: cleanText(op.scope_id) };
 	}
-	if (
-		(replicationOpRequiresPersonalScopeAuthorization(op, existing.payload) ||
-			!syncVisibilityAllowed(existing.payload)) &&
-		!peerCanSyncPrivateOpByPersonalScopeGrant(db, op, existing.payload, peerDeviceId)
-	) {
+	if (privateCopyRefused(db, op, existing, peerDeviceId)) {
 		return {
 			reason: "visibility_filter",
 			visibility:
@@ -6931,7 +6982,11 @@ function updateOfCopy(
 	{ id, payload, options }: { id: number; payload: MemoryPayload; options: CheckedApplyOptions },
 ) {
 	const evidence = options.authorCheck?.evidenceOf(op);
-	return { coversCopy: evidence != null && updateCoversCopy(db, id, payload, evidence) };
+	if (!evidence) return { coversCopy: false, sentActorId: null };
+	return {
+		coversCopy: updateCoversCopy(db, id, payload, evidence),
+		sentActorId: payload.actor_id ?? personKeptByUpdate(db, id),
+	};
 }
 
 /**
@@ -6947,7 +7002,7 @@ function settleInboundCopy(
 		options: CheckedApplyOptions;
 		move: MoveArrivalPlan | null;
 		/** Set when the op updated a copy that was here. */
-		update?: { coversCopy: boolean };
+		update?: { coversCopy: boolean; sentActorId: unknown };
 	},
 ): void {
 	const { memoryId, payload, options, update } = stored;
@@ -6961,7 +7016,10 @@ function settleInboundCopy(
 		asStringArrayOrNull(payload.concepts),
 	);
 	const evidence = options.authorCheck?.evidenceOf(op);
-	if (evidence) recordReceivedEvidence(db, memoryId, evidence, update);
+	if (!evidence) return;
+	const actorId = update ? update.sentActorId : payload.actor_id;
+	recordSentPerson(db, memoryId, { actorId, metadata: payload.metadata_json });
+	recordReceivedEvidence(db, memoryId, evidence, update);
 }
 
 /** The one copy that the creator's own notice names by its placement, or null. */

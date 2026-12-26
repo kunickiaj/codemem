@@ -17,6 +17,22 @@ export const stepsForOpenStore = SCHEMA_MIGRATIONS.map((step) => ({
 	needsExclusiveStore: false,
 }));
 
+const releasedSteps = SCHEMA_MIGRATIONS.length;
+
+/** Adds a step after the last one, so that opening a store has something to run. */
+export function addLaterStep(up: SchemaMigration["up"]): void {
+	(SCHEMA_MIGRATIONS as SchemaMigration[]).push({
+		id: SCHEMA_MIGRATIONS.length + 1,
+		name: "later step",
+		up,
+	});
+}
+
+/** Takes away what `addLaterStep` added. */
+export function removeLaterSteps(): void {
+	(SCHEMA_MIGRATIONS as SchemaMigration[]).splice(releasedSteps);
+}
+
 /** Runs synchronous `work` as an earlier release, which knows only the first `knownSteps`. */
 export function asEarlierRelease<T>(work: () => T, knownSteps = exclusiveUpgradeIndex): T {
 	const steps = SCHEMA_MIGRATIONS as SchemaMigration[];

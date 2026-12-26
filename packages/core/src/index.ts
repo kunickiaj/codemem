@@ -1011,7 +1011,11 @@ export {
 	planAuthorTriggerRepair,
 	repairAuthorTriggers,
 } from "./memory-author-repair.js";
-export { authorTriggerWarning, missingMemoryAuthorTriggers } from "./memory-author-schema.js";
+export {
+	authorTriggerWarning,
+	missingMemoryAuthorTriggers,
+	SENT_PERSON_TRIGGER,
+} from "./memory-author-schema.js";
 export {
 	listMemoryCopies,
 	type MemoryCopyState,
@@ -1715,6 +1719,7 @@ export {
 	search,
 	timeline,
 } from "./search.js";
+export { arrivedWithoutPersonSql } from "./sent-memory-person.js";
 export {
 	hasPendingSessionContextBackfill,
 	runSessionContextBackfillPass,

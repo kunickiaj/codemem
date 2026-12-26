@@ -24,7 +24,11 @@ import {
 	LATEST_STABLE_UPGRADE_VERSION,
 	OLDEST_UPGRADE_VERSION,
 } from "./locked-published-cli.mjs";
-import { smokeOlderPeerAfterRemoval, smokeUpgradeFromPublished } from "./packed-upgrade-smoke.mjs";
+import {
+	smokeOlderPeerAfterRemoval,
+	smokeOlderReleaseRefusal,
+	smokeUpgradeFromPublished,
+} from "./packed-upgrade-smoke.mjs";
 
 const packageRoot = resolve(import.meta.dirname, "..");
 const workspaceRoot = resolve(packageRoot, "..", "..");
@@ -928,10 +932,9 @@ try {
 	smokeCaptureInspection(installDir, tempDir, { runtimeEnv });
 	await smokeTeamRecovery(installDir, tempDir, { runtimeEnv });
 	// Each published fixture uses its release commit's lockfile in a separate install.
-	await smokeUpgradeFromPublished(installDir, tempDir, {
-		runtimeEnv,
-		from: LATEST_STABLE_UPGRADE_VERSION,
-	});
+	const latestStable = { runtimeEnv, from: LATEST_STABLE_UPGRADE_VERSION };
+	const stableInstall = await smokeUpgradeFromPublished(installDir, tempDir, latestStable);
+	await smokeOlderReleaseRefusal(installDir, stableInstall, tempDir, latestStable);
 	const publishedInstall = await smokeUpgradeFromPublished(installDir, tempDir, {
 		runtimeEnv,
 		from: OLDEST_UPGRADE_VERSION,

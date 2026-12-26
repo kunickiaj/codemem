@@ -1,5 +1,7 @@
 /** Removes what the step for checking who wrote a memory adds. */
 export const rewindMemoryAuthor = `
+	DROP TRIGGER sent_memory_persons_forget;
+	DROP TABLE sent_memory_persons;
 	DROP TRIGGER received_memory_evidence_end;
 	DROP TRIGGER received_memory_evidence_end_replaced;
 	DROP TRIGGER received_memory_evidence_end_new_placement;
@@ -20,7 +22,7 @@ export const rewindMemoryAuthor = `
 `;
 
 /**
- * Removes what schema steps 35 to 45 add, except for step 43, which can run again over its own
+ * Removes what schema steps 35 to 46 add, except for step 43, which can run again over its own
  * tables. The caller drops the steps from the ledger.
  */
 export const rewindCopyWrites = `

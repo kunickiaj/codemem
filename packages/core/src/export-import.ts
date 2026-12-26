@@ -29,6 +29,11 @@ import * as schema from "./schema.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 import { resolveSessionScopeId } from "./scope-stamping.js";
 import {
+	exportsPersonAsUnknown,
+	type ReadVersion,
+	recordImportedPerson,
+} from "./sent-memory-person.js";
+import {
 	exportedSessionKey,
 	isCanonicalSessionKey,
 	remappedSessionKey,
@@ -62,7 +67,8 @@ export interface ImportOptions {
 }
 
 export interface ExportPayload {
-	version: "1.0";
+	/** "1.1" has a memory marked `person_unknown`. Releases that don't know the mark refuse it. */
+	version: "1.0" | "1.1";
 	exported_at: string;
 	export_metadata: {
 		tool_version: "codemem";
@@ -379,6 +385,14 @@ function parseMemoryExportRow(row: JsonObject): JsonObject {
 	};
 }
 
+function exportedMemory(db: Database, row: JsonObject): JsonObject {
+	const memory = parseMemoryExportRow(row);
+	// Says only that the stored person isn't the whole answer, never whom the memory names.
+	const version = row as unknown as ReadVersion;
+	if (exportsPersonAsUnknown(db, Number(row.id), version)) memory.person_unknown = true;
+	return memory;
+}
+
 function fetchMemoryRows(
 	db: Database,
 	sessionIds: number[],
@@ -432,7 +446,7 @@ function promptsOfUnreadableMemories(
 	return new Set(rows);
 }
 
-function readExport(db: Database, opts: ExportOptions): ExportPayload {
+export function readExport(db: Database, opts: ExportOptions): ExportPayload {
 	const resolvedProject = resolveExportProject(opts);
 	const filters: JsonObject = {};
 	if (resolvedProject) filters.project = resolvedProject;
@@ -449,7 +463,7 @@ function readExport(db: Database, opts: ExportOptions): ExportPayload {
 	const memories = fetchMemoryRows(db, sessionIds, scopeFilter, {
 		includeInactive: opts.includeInactive,
 		project: resolvedProject,
-	}).map((row) => parseMemoryExportRow(row));
+	}).map((row) => exportedMemory(db, row));
 
 	const summaries = fetchBySessionIds(db, "session_summaries", safeIds, "created_at_epoch ASC").map(
 		(row) => parseRowJsonFields(row, ["metadata_json", "files_read", "files_edited"]),
@@ -474,7 +488,7 @@ function readExport(db: Database, opts: ExportOptions): ExportPayload {
 	}
 
 	return {
-		version: "1.0",
+		version: memories.some((memory) => memory.person_unknown) ? "1.1" : "1.0",
 		exported_at: nowIso(),
 		export_metadata: {
 			tool_version: "codemem",
@@ -499,7 +513,7 @@ export function readImportPayload(inputFile: string): ExportPayload {
 		throw new Error("Import payload must be a JSON object");
 	}
 	const payload = parsed as ExportPayload;
-	if (payload.version !== "1.0") {
+	if (payload.version !== "1.0" && payload.version !== "1.1") {
 		throw new Error(
 			`Unsupported export version: ${String((parsed as JsonObject).version ?? "unknown")}`,
 		);
@@ -1209,6 +1223,10 @@ function importMappedMemories(
 			},
 			deviceId,
 		);
+		recordImportedPerson(db, inserted.id, {
+			marked: memory.person_unknown === true,
+			localDeviceId: deviceId,
+		});
 		if (inserted.active === 1 && inserted.deletedAt == null) vectorMemoryIds.push(inserted.id);
 		importedMemories += 1;
 	}

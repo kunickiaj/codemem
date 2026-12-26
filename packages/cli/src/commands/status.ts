@@ -13,6 +13,7 @@ import {
 	readCoordinatorSyncConfig,
 	readViewerPidFile,
 	resolveDbPath,
+	SENT_PERSON_TRIGGER,
 	type UnappliedReport,
 	unappliedLines,
 	VERSION,
@@ -350,14 +351,23 @@ function projectSyncState(
 	return { state: state === "healthy" ? "incomplete" : state, unapplied };
 }
 
+/** What the snapshot says is missing, as far as the advice depends on it. */
+function missingAuthorParts(sync: OperationalStatusSnapshot["sync"]): string[] {
+	const lost: string[] = [];
+	if (sync.database_accepted_keys_missing) lost.push("memory_author_keys");
+	if (sync.database_sent_persons_missing) lost.push("sent_memory_persons");
+	if (lost.length > 0) return lost;
+	if (sync.database_only_sent_person_trigger_missing) return [SENT_PERSON_TRIGGER];
+	return ["own_device_grants"];
+}
+
 function addTriggerAttention(
 	snapshot: OperationalStatusSnapshot | null,
 	dbPath: string,
 	attention: StatusAttention[],
 ): void {
 	if (!snapshot?.sync.database_trigger_missing) return;
-	const lost = snapshot.sync.database_accepted_keys_missing ? ["memory_author_keys"] : [];
-	const message = authorTriggerWarning(lost, resolve(dbPath));
+	const message = authorTriggerWarning(missingAuthorParts(snapshot.sync), resolve(dbPath));
 	attention.push({ code: "database_trigger_missing", severity: "warning", message });
 }
 

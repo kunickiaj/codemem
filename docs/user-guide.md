@@ -2,9 +2,15 @@
 
 ## Upgrading a device to 0.53
 
-Stop codemem before you upgrade. Quit any app that runs a codemem MCP server, stop the local service with `codemem service stop`, and close any standalone Viewer or sync process that uses the same database. A process you leave running stays on the old version until you restart it.
+The first upgrade needs exclusive access to the device database, and versions before 0.53 can't open the database afterwards.
 
-Then update the CLI and your integrations, start the service with `codemem service start` if you use it, and reopen your apps.
+1. Quit any app that runs a codemem MCP server. Stop the local service with `codemem service stop` and close any standalone Viewer or sync process that uses the same database.
+2. Before opening the database with the new version, make a private backup using a SQLite backup tool. A memory export alone won't preserve your pairing or pending changes.
+3. Update the CLI and your integrations. Start the updated service with `codemem service start` if you use it, then reopen your apps.
+
+If codemem reports that the database is in use, close the other clients and retry. If it asks for a new database file, [upgrade a separate copy](#if-codemem-asks-for-a-new-database-file).
+
+To go back to an older version, use the backup you made before upgrading. It won't include changes made since you took it.
 
 ## Upgrading a device to 0.52
 
@@ -1883,9 +1889,9 @@ codemem maintenance database repair-triggers --dry-run
 codemem maintenance database repair-triggers
 ```
 
-The repair removes the records that stopped counting, puts the triggers back, and runs any pending upgrade. Your memories and pairings are kept. If it removes device confirmations, those devices ask to be confirmed again. Removed records can't be restored.
+The repair removes the records that stopped counting, puts the triggers back, and runs any pending upgrade. An upgrade that needs every other codemem process closed waits for the next command that opens the database. Your memories and pairings are kept. If it removes device confirmations, those devices ask to be confirmed again. Removed records can't be restored.
 
-The repair refuses when the database has lost the record of accepted device keys. In that case, export your memories with `codemem memory export --all-projects <file>` and import them into a new database with `codemem memory import <file>`. The new database starts without pairings or sync state.
+The repair refuses when the database has lost the record of accepted device keys, or the record of who received memories named. In either case, export your memories with `codemem memory export --all-projects <file>` and import them into a new database with `codemem memory import <file>`. The new database starts without pairings or sync state.
 
 ### Inspect retained rejected events
 

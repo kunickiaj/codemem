@@ -4,7 +4,11 @@ import {
 } from "./coordinator-sync-config.js";
 import { columnExists, type Database, tableExists } from "./db.js";
 import { countDeviceQuestions, type DeviceQuestionKind } from "./device-questions.js";
-import { missingMemoryAuthorTriggers } from "./memory-author-schema.js";
+import {
+	irreplaceableTables,
+	missingMemoryAuthorTriggers,
+	SENT_PERSON_TRIGGER,
+} from "./memory-author-schema.js";
 import { type RefusedGroup, refusedGroups } from "./refused-groups.js";
 import { resolveVisibleScopeIds } from "./scope-visibility.js";
 import { hasSpaceReadDenials } from "./space-read-denials.js";
@@ -51,6 +55,10 @@ export interface OperationalStatusSnapshot {
 		database_trigger_missing?: true;
 		/** What is missing includes the accepted keys, which the repair command can't restore. */
 		database_accepted_keys_missing?: true;
+		/** The same for the record of who received memories named. */
+		database_sent_persons_missing?: true;
+		/** Only the trigger on that record is gone, so confirmations and other records still count. */
+		database_only_sent_person_trigger_missing?: true;
 	};
 	maintenance: {
 		state: OperationalMaintenanceState;
@@ -83,9 +91,19 @@ export interface OperationalStatusSnapshot {
 function authorTriggerState(db: Database) {
 	const missing = missingMemoryAuthorTriggers(db);
 	if (missing.length === 0) return {};
-	const state = { database_trigger_missing: true as const };
-	if (!missing.includes("memory_author_keys")) return state;
-	return { ...state, database_accepted_keys_missing: true as const };
+	const lost = irreplaceableTables(missing);
+	return {
+		database_trigger_missing: true as const,
+		...(lost.includes("memory_author_keys")
+			? { database_accepted_keys_missing: true as const }
+			: {}),
+		...(lost.includes("sent_memory_persons")
+			? { database_sent_persons_missing: true as const }
+			: {}),
+		...(missing.every((name) => name === SENT_PERSON_TRIGGER)
+			? { database_only_sent_person_trigger_missing: true as const }
+			: {}),
+	};
 }
 
 function count(row: { count?: unknown } | undefined): number {

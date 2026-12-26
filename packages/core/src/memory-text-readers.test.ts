@@ -134,6 +134,7 @@ const UNCHECKED: Record<string, readonly string[]> = {
 		"core/src/learning-review.ts",
 		"core/src/learning-shadow-replay.ts",
 	],
+	"reads only who a memory names, to hold it back": ["core/src/sent-memory-person.ts"],
 	"names only sessions whose memories are all in Local only": ["core/src/project-relabel.ts"],
 	"stores conversations of the coding tool, and prints at most counts": [
 		"core/src/pi-sessions-import.ts",

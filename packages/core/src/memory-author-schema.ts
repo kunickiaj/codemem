@@ -241,6 +241,27 @@ const EVIDENCE_COPY_TRIGGERS = `
 const EVIDENCE_TRIGGERS = `${EVIDENCE_COPY_TRIGGERS}
 ${contentTrigger("CREATE TRIGGER IF NOT EXISTS ", STEP_44_METADATA)}`;
 
+/*
+ * The person IDs that a received memory named, while others or none are stored with it
+ * (sent-memory-person.ts). An imported copy can have a row that says only that its person is
+ * unknown. A row goes when its copy does. Losing the table loses what the copies
+ * named, so it can't be put back empty.
+ */
+const SENT_PERSON_TABLE = `
+	CREATE TABLE IF NOT EXISTS sent_memory_persons (
+		copy_id TEXT PRIMARY KEY NOT NULL,
+		actor_id TEXT,
+		metadata_actor_id TEXT,
+		unknown INTEGER NOT NULL DEFAULT 0 CHECK (unknown IN (0, 1))
+	) STRICT, WITHOUT ROWID;
+`;
+
+const SENT_PERSON_TRIGGERS = `
+	CREATE TRIGGER IF NOT EXISTS sent_memory_persons_forget
+	AFTER DELETE ON memory_copy_identities
+	BEGIN DELETE FROM sent_memory_persons WHERE copy_id = OLD.copy_id; END;
+`;
+
 /** Each trigger in this SQL, after the table it watches. */
 const triggersIn = (sql: string) =>
 	[...sql.matchAll(/CREATE TRIGGER IF NOT EXISTS (\w+)\s[\s\S]*?\sON (\w+)/g)].map(
@@ -271,6 +292,11 @@ export function ownDeviceGrantTriggersPresentSql(): string {
 /** SQL for whether every trigger that ends a piece of evidence is there, to read along with it. */
 export function evidenceTriggersPresentSql(): string {
 	return triggersPresentSql(EVIDENCE_TRIGGERS);
+}
+
+/** SQL for whether the trigger that removes what a received memory named is there. */
+export function sentPersonRecordPresentSql(): string {
+	return `(${triggersPresentSql(SENT_PERSON_TRIGGERS)})`;
 }
 
 /** One statement with the read it guards, so no other connection can drop a trigger in between. */
@@ -317,6 +343,34 @@ export function rebuildAuthorRecordFamily(db: Database, { table, sql }: AuthorRe
 	db.exec(sql.replaceAll("CREATE TRIGGER IF NOT EXISTS ", "CREATE TRIGGER main."));
 }
 
+export const SENT_PERSON_TRIGGER = triggersIn(SENT_PERSON_TRIGGERS)[0] as string;
+
+/**
+ * Puts the trigger back that removes what a deleted copy named. The rows of other copies stay,
+ * because they hold memories back and nothing changed them while it was gone.
+ */
+export function restoreSentPersonTrigger(db: Database, missing: readonly string[]): void {
+	if (!missing.includes(SENT_PERSON_TRIGGER)) return;
+	db.exec(
+		"DELETE FROM main.sent_memory_persons WHERE copy_id NOT IN (SELECT copy_id FROM main.memory_copy_identities)",
+	);
+	db.exec("DROP TRIGGER IF EXISTS main.sent_memory_persons_forget");
+	db.exec(SENT_PERSON_TRIGGERS.replace("CREATE TRIGGER IF NOT EXISTS ", "CREATE TRIGGER main."));
+}
+
+/** Tables whose content only this store had, with what losing each means. */
+const IRREPLACEABLE: Record<string, string> = {
+	memory_author_keys:
+		"The record of accepted device keys is gone, which can't be repaired without forgetting those keys.",
+	sent_memory_persons:
+		"The record of who received memories named is gone, which can't be repaired. Without it, received memories aren't sent on to other devices.",
+};
+
+/** The missing tables that a repair can't put back. */
+export function irreplaceableTables(missing: readonly string[]): string[] {
+	return missing.filter((name) => name in IRREPLACEABLE);
+}
+
 /**
  * The path as one argument of a command line, read the same by POSIX shells and fish: a quote or a
  * backslash goes outside the quotes, escaped. Windows paths can't hold a double quote.
@@ -337,23 +391,34 @@ export function exportToNewStoreAdvice(storePath: string): string {
 
 /** What a person can do about a store that lost one of these triggers or tables. */
 export function authorRepairAdvice(missing: readonly string[], storePath: string): string {
-	if (missing.includes("memory_author_keys"))
-		return `The record of accepted device keys is gone, which can't be repaired without forgetting those keys. ${exportToNewStoreAdvice(storePath)}`;
-	return `Run \`${authorRepairCommand(storePath)}\`, then start codemem again. It removes the device confirmations or received-memory records that stopped counting when the trigger was lost. Memories and pairings are kept.`;
+	const lost = irreplaceableTables(missing).map((table) => IRREPLACEABLE[table]);
+	if (lost.length > 0) return `${lost.join(" ")} ${exportToNewStoreAdvice(storePath)}`;
+	const removes = missing.every((name) => name === SENT_PERSON_TRIGGER)
+		? ""
+		: " It removes any device confirmations or received-memory records that stopped counting when the trigger was lost.";
+	return `Run \`${authorRepairCommand(storePath)}\`, then start codemem again.${removes} Memories and pairings are kept.`;
 }
 
 /** What status and doctor say about a store that lost one of these triggers or tables. */
 export function authorTriggerWarning(missing: readonly string[], storePath: string): string {
 	const advice = authorRepairAdvice(missing, storePath);
-	// Losing the accepted keys ends nothing by itself, so it gets no word about what stopped counting.
-	if (missing.includes("memory_author_keys")) return advice;
-	return `The database is missing something codemem added, so some device confirmations and records about received memories don't count. ${advice}`;
+	// The advice already says what such a loss means.
+	if (irreplaceableTables(missing).length > 0) return advice;
+	const effects = [
+		...(missing.some((name) => name !== SENT_PERSON_TRIGGER)
+			? ["some device confirmations and records about received memories don't count"]
+			: []),
+		...(missing.includes(SENT_PERSON_TRIGGER)
+			? ["received memories aren't sent on to other devices"]
+			: []),
+	];
+	return `The database is missing something codemem added, so ${effects.join(", and ")}. ${advice}`;
 }
 
 /** Whether the store recorded the step that added these tables and triggers. */
-function ranAuthorStep(db: Database): boolean {
+function ranStep(db: Database, id: number): boolean {
 	if (!tableExists(db, "schema_migrations")) return false;
-	return db.prepare("SELECT 1 FROM schema_migrations WHERE id = 44").get() !== undefined;
+	return db.prepare("SELECT 1 FROM schema_migrations WHERE id = ?").get(id) !== undefined;
 }
 
 /**
@@ -362,11 +427,16 @@ function ranAuthorStep(db: Database): boolean {
  * run again. A store from before that step is not checked.
  */
 export function missingMemoryAuthorTriggers(db: Database): string[] {
-	if (!ranAuthorStep(db)) return [];
-	const tables = [...TABLES.matchAll(/CREATE TABLE IF NOT EXISTS (\w+)/g)].map(([, name]) => name);
+	if (!ranStep(db, 44)) return [];
+	const keepsSentPersons = ranStep(db, 46);
+	const tableSql = keepsSentPersons ? `${TABLES}${SENT_PERSON_TABLE}` : TABLES;
+	const triggerSql = `${GRANT_TRIGGERS}${EVIDENCE_TRIGGERS}${keepsSentPersons ? SENT_PERSON_TRIGGERS : ""}`;
+	const tables = [...tableSql.matchAll(/CREATE TABLE IF NOT EXISTS (\w+)/g)].map(
+		([, name]) => name,
+	);
 	return [
 		...tables.filter((table): table is string => !!table && !tableExists(db, table)),
-		...missingFrom(db, triggersIn(`${GRANT_TRIGGERS}${EVIDENCE_TRIGGERS}`)),
+		...missingFrom(db, triggersIn(triggerSql)),
 	];
 }
 
@@ -392,6 +462,12 @@ export function replaceEvidenceContentTrigger(db: Database): void {
 	// Both name their schema, because a temporary trigger or table of the same name comes first.
 	db.exec("DROP TRIGGER main.received_memory_evidence_end");
 	db.exec(contentTrigger("CREATE TRIGGER main.", CERTIFIED_METADATA));
+}
+
+/** Adds the table and trigger for what a received memory named, empty. */
+export function addSentPersonSchema(db: Database): void {
+	db.exec(SENT_PERSON_TABLE);
+	db.exec(SENT_PERSON_TRIGGERS);
 }
 
 /** Adds the tables and triggers, all empty. Running it again changes nothing. */
