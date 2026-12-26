@@ -1,4 +1,6 @@
 import { chunkText, embedTexts, hashText } from "./embeddings.js";
+import { type HeldSources, holdSources } from "./held-sources.js";
+import { inOneSnapshot } from "./memory-reads.js";
 import { projectBasename } from "./project.js";
 import { shownProjects } from "./session-reads.js";
 import type { MemoryStore } from "./store.js";
@@ -985,6 +987,44 @@ export async function buildDistillReport(
 	store: MemoryStore,
 	options: DistillReportOptions = {},
 ): Promise<DistillReport> {
+	return distillReport(store, options);
+}
+
+export interface HeldDistillReport {
+	report: DistillReport;
+	/** The memories behind every candidate, as they were when the report was made from them. */
+	sources: HeldSources;
+}
+
+/** For a caller that waits for something, such as a model, before it gives the report out. */
+export async function buildHeldDistillReport(
+	store: MemoryStore,
+	options: DistillReportOptions = {},
+): Promise<HeldDistillReport> {
+	return inOneSnapshot(store.db, () => {
+		const report = distillReport(store, options);
+		const ids = report.candidates.flatMap(({ member_ids }) => member_ids);
+		return { report, sources: holdShownSources(store, ids) };
+	});
+}
+
+/** A report names Projects too, and access to another memory of a session can hide its Project. */
+function holdShownSources(store: MemoryStore, memoryIds: readonly number[]): HeldSources {
+	const projects = (ids: readonly number[]) =>
+		shownProjects(store.db, () => store.ownershipFilterContext(), ids);
+	const memories = holdSources(store, memoryIds);
+	const shown = projects(memoryIds);
+	return {
+		areReadable: (asked) =>
+			inOneSnapshot(store.db, () => {
+				if (!memories.areReadable(asked)) return false;
+				const now = projects(asked);
+				return asked.every((id) => now.get(id) === shown.get(id));
+			}),
+	};
+}
+
+function distillReport(store: MemoryStore, options: DistillReportOptions): DistillReport {
 	const minRecurrence = Math.max(1, Math.floor(options.minRecurrence ?? 2));
 	const limit = Math.max(1, Math.floor(options.limit ?? 10));
 	// Bound the corpus that feeds the O(n^2) clustering step. An explicit

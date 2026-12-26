@@ -2,14 +2,16 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
-	buildDistillReport,
+	buildHeldDistillReport,
 	type DistillContextDocument,
 	judgeDistillReport,
+	limitCandidates,
 	type MemoryFilters,
 	ObserverClient,
 	projectMatchesFilter,
 	resolveProject,
 	resolveProjectRoot,
+	withReadableCandidates,
 } from "@codemem/core";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
@@ -127,7 +129,7 @@ export function registerDistillTools(server: McpServer, context: ToolRegistratio
 				// When judging, mine extra candidates so routine drops are backfilled
 				// from the next-ranked clusters instead of shrinking the caller's limit.
 				const fetchLimit = args.judge ? Math.min(args.limit * 3, args.limit + 20) : args.limit;
-				let result = await buildDistillReport(store, {
+				const { report, sources } = await buildHeldDistillReport(store, {
 					candidate: {
 						includeDocumented: args.include_documented,
 						maxEvidenceItems: args.max_evidence_items,
@@ -140,13 +142,13 @@ export function registerDistillTools(server: McpServer, context: ToolRegistratio
 					limit: fetchLimit,
 					minRecurrence: args.min_recurrence,
 				});
+				let result = report;
 				if (args.judge) {
 					try {
 						const client = new ObserverClient();
-						result = await judgeDistillReport(result, async (system, user) => {
-							const response = await client.observe(system, user);
-							return response.raw;
-						});
+						const ask = async (system: string, user: string) =>
+							(await client.observe(system, user)).raw;
+						result = await judgeDistillReport(result, ask, { sources });
 					} catch (err) {
 						// Fall back to unjudged output rather than failing the tool —
 						// the caller sees judged:false + judge_error and can decide.
@@ -156,15 +158,8 @@ export function registerDistillTools(server: McpServer, context: ToolRegistratio
 							metadata: { ...result.metadata, judged: false, judge_error: message },
 						};
 					}
-					if (result.candidates.length > args.limit) {
-						result = {
-							...result,
-							candidates: result.candidates.slice(0, args.limit),
-							metadata: { ...result.metadata, candidate_count: args.limit },
-						};
-					}
 				}
-				return jsonContent(result);
+				return jsonContent(limitCandidates(withReadableCandidates(result, sources), args.limit));
 			} catch (err) {
 				return errorContent(err instanceof Error ? err.message : String(err));
 			}

@@ -4,13 +4,16 @@ import { dirname, join } from "node:path";
 import * as p from "@clack/prompts";
 import {
 	applyDistillRule,
-	buildDistillReport,
+	buildHeldDistillReport,
 	type DistillCandidate,
 	type DistillCandidateJudgement,
 	type DistillContextDocument,
 	type DistillReport,
 	draftDistillRule,
+	type HeldDistillReport,
+	type HeldSources,
 	judgeDistillReport,
+	limitCandidates,
 	type MemoryFilters,
 	MemoryStore,
 	ObserverClient,
@@ -19,6 +22,8 @@ import {
 	resolveDbPath,
 	resolveProject,
 	resolveProjectRoot,
+	SourcesUnavailableError,
+	withReadableCandidates,
 } from "@codemem/core";
 import { Command } from "commander";
 import { helpStyle } from "../help-style.js";
@@ -130,9 +135,9 @@ async function runDistill(
 	store: MemoryStore,
 	opts: DistillCommandOptions,
 	limit: number,
-): Promise<DistillReport> {
+): Promise<HeldDistillReport> {
 	const minRecurrence = parsePositiveInteger(opts.minRecurrence, "min recurrence");
-	return buildDistillReport(store, {
+	return buildHeldDistillReport(store, {
 		candidate: {
 			includeDocumented: opts.includeDocumented ?? false,
 			maxEvidenceItems: opts.explain ? 10 : 5,
@@ -152,12 +157,10 @@ async function runDistill(
  * routine-activity clusters are dropped. Recurrence alone cannot make this
  * call — releases, review passes, and context lookups recur by definition.
  */
-async function judgeReport(report: DistillReport): Promise<DistillReport> {
+async function judgeReport(report: DistillReport, sources: HeldSources): Promise<DistillReport> {
 	const client = new ObserverClient();
-	return judgeDistillReport(report, async (system, user) => {
-		const response = await client.observe(system, user);
-		return response.raw;
-	});
+	const ask = async (system: string, user: string) => (await client.observe(system, user)).raw;
+	return judgeDistillReport(report, ask, { sources });
 }
 
 export function renderDistillReport(report: DistillReport, explain = false): string {
@@ -196,9 +199,42 @@ function resolveCandidateTarget(candidate: DistillCandidate): { path: string; di
 	return { path: join(root, "AGENTS.md"), display: "AGENTS.md" };
 }
 
+function assertReadable(candidate: DistillCandidate, sources: HeldSources): void {
+	if (!sources.areReadable(candidate.member_ids)) throw new SourcesUnavailableError();
+}
+
+/** Asks for the rule, or says why there is none. */
+async function requestDraft(
+	candidate: DistillCandidate,
+	opts: DistillCommandOptions,
+	sources: HeldSources,
+): Promise<{ rule: string | null; raw: string | null } | null> {
+	try {
+		const client = new ObserverClient();
+		const ask = async (system: string, user: string) => (await client.observe(system, user)).raw;
+		return await draftDistillRule(candidate, ask, sources);
+	} catch (error) {
+		// The model's error can repeat the text of its memories.
+		const isUnavailable =
+			error instanceof SourcesUnavailableError || !sources.areReadable(candidate.member_ids);
+		const message = error instanceof Error ? error.message : String(error);
+		const guidance = isUnavailable
+			? new SourcesUnavailableError().message
+			: `drafting needs a configured observer model: ${message}`;
+		if (opts.json) {
+			emitJsonError("draft_failed", guidance, 1);
+		} else {
+			p.log.error(guidance);
+			process.exitCode = 1;
+		}
+		return null;
+	}
+}
+
 async function draftTopCandidate(
 	report: DistillReport,
 	opts: DistillCommandOptions,
+	sources: HeldSources,
 ): Promise<void> {
 	const candidate = report.candidates[0];
 	if (!candidate) {
@@ -249,28 +285,10 @@ async function draftTopCandidate(
 	const target = resolveCandidateTarget(candidate);
 	const current = existsSync(target.path) ? readFileSync(target.path, "utf8") : "";
 
-	let rule: string | null;
-	let raw: string | null;
-	try {
-		const client = new ObserverClient();
-		const drafted = await draftDistillRule(candidate, async (system, user) => {
-			const response = await client.observe(system, user);
-			return response.raw;
-		});
-		rule = drafted.rule;
-		raw = drafted.raw;
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		const guidance = `drafting needs a configured observer model: ${message}`;
-		if (opts.json) {
-			emitJsonError("draft_failed", guidance, 1);
-		} else {
-			p.log.error(guidance);
-			process.exitCode = 1;
-		}
-		return;
-	}
-
+	const drafted = await requestDraft(candidate, opts, sources);
+	if (!drafted) return;
+	const { rule, raw } = drafted;
+	assertReadable(candidate, sources);
 	if (!rule) {
 		if (opts.json) {
 			console.log(
@@ -295,6 +313,7 @@ async function draftTopCandidate(
 
 	const applied = applyDistillRule(current, rule);
 	const diff = renderUnifiedDiff(target.display, current, applied.text);
+	assertReadable(candidate, sources);
 
 	if (opts.json) {
 		const wrote = Boolean(opts.apply && applied.changed);
@@ -346,6 +365,7 @@ async function draftTopCandidate(
 		p.outro("aborted — nothing written");
 		return;
 	}
+	assertReadable(candidate, sources);
 	mkdirSync(dirname(target.path), { recursive: true });
 	writeFileSync(target.path, applied.text);
 	p.outro(`wrote ${target.display}`);
@@ -357,14 +377,16 @@ async function distillAction(opts: DistillCommandOptions): Promise<void> {
 		store = new MemoryStore(resolveDbPath(resolveDbOpt(opts)));
 		const limit = parsePositiveInteger(opts.limit, "limit");
 		const judging = opts.judge !== false;
-		let result = await runDistill(store, opts, judging ? judgeFetchLimit(limit) : limit);
+		const fetchLimit = judging ? judgeFetchLimit(limit) : limit;
+		const { report, sources } = await runDistill(store, opts, fetchLimit);
+		let result = report;
 		// Judged by default: recurrence scoring alone cannot tell recurring
 		// lessons from recurring routine activity, so unjudged output is only
 		// offered as an explicit opt-out. Judge failure falls back to unjudged
 		// output rather than failing the command.
 		if (judging) {
 			try {
-				result = await judgeReport(result);
+				result = await judgeReport(result, sources);
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
 				result = {
@@ -372,18 +394,12 @@ async function distillAction(opts: DistillCommandOptions): Promise<void> {
 					metadata: { ...result.metadata, judged: false, judge_error: message },
 				};
 			}
-			// Trim the overfetched window back to the requested limit; survivors
-			// beyond it exist only to backfill judged-out routine clusters.
-			if (result.candidates.length > limit) {
-				result = {
-					...result,
-					candidates: result.candidates.slice(0, limit),
-					metadata: { ...result.metadata, candidate_count: limit },
-				};
-			}
 		}
+		// Trim the overfetched window back to the requested limit; survivors
+		// beyond it exist only to backfill judged-out routine clusters.
+		result = limitCandidates(withReadableCandidates(result, sources), limit);
 		if (opts.draft || opts.apply) {
-			await draftTopCandidate(result, opts);
+			await draftTopCandidate(result, opts, sources);
 			return;
 		}
 		if (opts.json) {

@@ -25,6 +25,8 @@ function candidate(overrides: Partial<DistillCandidate> = {}): DistillCandidate 
 	};
 }
 
+const sources = { areReadable: () => true };
+
 describe("distill judge", () => {
 	it("builds a prompt that defines the worthiness bar and routine-activity exclusions", () => {
 		const { system, user } = buildDistillJudgePrompt(candidate());
@@ -75,7 +77,11 @@ describe("distill judge", () => {
 	});
 
 	it("judges a candidate through the injected drafter", async () => {
-		const judged = await judgeDistillCandidate(candidate(), async () => "ROUTINE: status noise");
+		const judged = await judgeDistillCandidate(
+			candidate(),
+			async () => "ROUTINE: status noise",
+			sources,
+		);
 		expect(judged.verdict).toBe("routine");
 		expect(judged.reason).toBe("status noise");
 		expect(judged.raw).toBe("ROUTINE: status noise");
@@ -84,8 +90,11 @@ describe("distill judge", () => {
 	it("annotates all candidates in order and preserves the original fields", async () => {
 		const first = candidate({ representative_id: 1 });
 		const second = candidate({ representative_id: 2, concepts: ["signing"] });
-		const results = await judgeDistillCandidates([first, second], async (_system, user) =>
-			user.includes("signing") ? "LESSON: signing constraint" : "ROUTINE: release noise",
+		const results = await judgeDistillCandidates(
+			[first, second],
+			async (_system, user) =>
+				user.includes("signing") ? "LESSON: signing constraint" : "ROUTINE: release noise",
+			{ sources },
 		);
 		expect(results.map((item) => item.judge.verdict)).toEqual(["routine", "lesson"]);
 		expect(results[0]?.representative_id).toBe(1);
@@ -94,7 +103,7 @@ describe("distill judge", () => {
 	});
 
 	it("marks a candidate unjudged when the model returns nothing", async () => {
-		const judged = await judgeDistillCandidate(candidate(), async () => null);
+		const judged = await judgeDistillCandidate(candidate(), async () => null, sources);
 		expect(judged.verdict).toBe("unjudged");
 		expect(judged.raw).toBeNull();
 	});
@@ -102,21 +111,31 @@ describe("distill judge", () => {
 	it("keeps other verdicts when a single judge call fails", async () => {
 		const first = candidate({ representative_id: 1, concepts: ["flaky"] });
 		const second = candidate({ representative_id: 2, concepts: ["signing"] });
-		const results = await judgeDistillCandidates([first, second], async (_system, user) => {
-			if (user.includes("flaky")) throw new Error("transient rate limit");
-			return "LESSON: durable constraint";
-		});
+		const results = await judgeDistillCandidates(
+			[first, second],
+			async (_system, user) => {
+				if (user.includes("flaky")) throw new Error("transient rate limit");
+				return "LESSON: durable constraint";
+			},
+			{ sources },
+		);
 		expect(results.map((item) => item.judge.verdict)).toEqual(["unjudged", "lesson"]);
 	});
 
 	it("rejects when every judge call fails so callers can fall back", async () => {
 		await expect(
-			judgeDistillCandidates([candidate()], async () => {
-				throw new Error("no observer auth configured");
-			}),
+			judgeDistillCandidates(
+				[candidate()],
+				async () => {
+					throw new Error("no observer auth configured");
+				},
+				{ sources },
+			),
 		).rejects.toThrow("no observer auth configured");
 	});
+});
 
+describe("a judged report", () => {
 	it("filters routine candidates out of a report and keeps unjudged ones", async () => {
 		const report = {
 			version: 1 as const,
@@ -136,11 +155,15 @@ describe("distill judge", () => {
 				min_recurrence: 2,
 			},
 		};
-		const judged = await judgeDistillReport(report, async (_system, user) => {
-			if (user.includes("release-status")) return "ROUTINE: status narration";
-			if (user.includes("signing")) return "LESSON: durable constraint";
-			return "shrug";
-		});
+		const judged = await judgeDistillReport(
+			report,
+			async (_system, user) => {
+				if (user.includes("release-status")) return "ROUTINE: status narration";
+				if (user.includes("signing")) return "LESSON: durable constraint";
+				return "shrug";
+			},
+			{ sources },
+		);
 		expect(judged.candidates.map((item) => item.representative_id)).toEqual([2, 3]);
 		expect(judged.metadata.candidate_count).toBe(2);
 		expect(judged.metadata.judged).toBe(true);

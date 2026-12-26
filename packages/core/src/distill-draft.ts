@@ -1,4 +1,5 @@
 import type { DistillCandidate } from "./distill.js";
+import { askWhileReadable, type HeldSources } from "./held-sources.js";
 
 /**
  * Injected LLM call. Returns the model's raw text, or null when unavailable.
@@ -100,9 +101,13 @@ export function sanitizeRuleLine(text: string | null | undefined): string | null
 export async function draftDistillRule(
 	candidate: DistillCandidate,
 	drafter: DistillRuleDrafter,
+	sources: HeldSources,
 ): Promise<DistillDraftResult> {
 	const { system, user } = buildDistillDraftPrompt(candidate);
-	const raw = await drafter(system, user);
+	const raw = await askWhileReadable(
+		() => sources.areReadable(candidate.member_ids),
+		() => drafter(system, user),
+	);
 	return { rule: sanitizeRuleLine(raw), raw: raw ?? null };
 }
 

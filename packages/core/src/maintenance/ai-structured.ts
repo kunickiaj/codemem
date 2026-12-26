@@ -11,12 +11,16 @@
  */
 
 import type { Database } from "../db.js";
+import { askWhileReadable, SourcesUnavailableError } from "../held-sources.js";
+import { readLocalIdentityGenerationMarker } from "../local-identity-generation.js";
+import { localReadContext, readableMemorySql } from "../local-read-context.js";
 import {
 	completeMaintenanceJob,
 	failMaintenanceJob,
 	startMaintenanceJob,
 	updateMaintenanceJob,
 } from "../maintenance-jobs.js";
+import { inOneSnapshot } from "../memory-reads.js";
 import { writeMemoryRevision } from "../memory-revision-writes.js";
 import {
 	loadObserverConfig,
@@ -96,6 +100,7 @@ interface ParsedStructuredBackfill {
 
 type StructuredBackfillRow = {
 	id: number;
+	scope_id: string | null;
 	rev: number | null;
 	kind: string;
 	title: string;
@@ -104,6 +109,8 @@ type StructuredBackfillRow = {
 	narrative: string | null;
 	facts: string | null;
 	concepts: string | null;
+	/** How often this device had switched to another Identity when the row was read. */
+	identitySwitches: number;
 };
 
 function createStructuredBackfillObserver(): StructuredBackfillObserver {
@@ -275,6 +282,8 @@ function parseStructuredBackfillResponse(raw: string | null): ParsedStructuredBa
 	return { narrative, facts, concepts };
 }
 
+type Sample = NonNullable<AIBackfillStructuredContentResult["samples"]>[number];
+
 interface StructuredBackfillWrite {
 	narrative: string | null;
 	facts: string[];
@@ -282,16 +291,17 @@ interface StructuredBackfillWrite {
 }
 
 /**
- * Adopt one backfill result if the row still has the revision read before the
- * observer call. Returns false when a concurrent write changed the revision.
+ * Adopt one backfill result if the row is still as it was read before the observer
+ * call and is still readable. Returns false when it changed or access ended.
  * Throws (rolling back the row and its references) if any statement fails.
  */
 function writeStructuredBackfill(
 	db: Database,
-	row: Pick<StructuredBackfillRow, "id" | "rev">,
+	row: StructuredBackfillRow,
 	next: StructuredBackfillWrite,
 ): boolean {
-	return db.transaction(() => {
+	const write = db.transaction(() => {
+		if (!isReadableAndUnchanged(db, row)) return false;
 		const written = writeMemoryRevision(db, {
 			memoryId: row.id,
 			changes: {
@@ -311,7 +321,78 @@ function writeStructuredBackfill(
 			if (normalized) insertRef.run(row.id, normalized);
 		}
 		return true;
-	})();
+	});
+	return write.immediate();
+}
+
+const ROW_COLUMNS = [
+	"id",
+	"rev",
+	"scope_id",
+	"kind",
+	"title",
+	"body_text",
+	"metadata_json",
+	"narrative",
+	"facts",
+	"concepts",
+] as const satisfies ReadonlyArray<keyof StructuredBackfillRow>;
+
+/**
+ * Whether this device may still read the memory, as it was when its text was read. Removing a secret
+ * changes the text and keeps the revision, and so does a move to another Space that arrives from
+ * another device, so this compares every column.
+ */
+function isReadableAndUnchanged(db: Database, row: StructuredBackfillRow): boolean {
+	return inOneSnapshot(db, () => {
+		if (identitySwitches(db) !== row.identitySwitches) return false;
+		const readable = readableMemorySql(localReadContext(db));
+		const unchanged = ROW_COLUMNS.map((column) => `${column} IS ?`).join(" AND ");
+		const found = db
+			.prepare(`SELECT 1 FROM memory_items
+				WHERE ${unchanged} AND active = 1 AND ${readable.sql}`)
+			.get(...ROW_COLUMNS.map((column) => row[column] ?? null), ...readable.params);
+		return found !== undefined;
+	});
+}
+
+function identitySwitches(db: Database): number {
+	return readLocalIdentityGenerationMarker(db)?.generation ?? 0;
+}
+
+/** The memories to work on. Access is looked up in the snapshot that reads them. */
+function selectBackfillRows(
+	db: Database,
+	kinds: readonly string[],
+	opts: Pick<AIBackfillStructuredContentOptions, "limit" | "overwrite">,
+): StructuredBackfillRow[] {
+	const placeholders = kinds.map(() => "?").join(",");
+	const limitClause = opts.limit != null && opts.limit > 0 ? `LIMIT ${Number(opts.limit)}` : "";
+	const structuredFilter = opts.overwrite
+		? "1=1"
+		: `(narrative IS NULL OR LENGTH(narrative) = 0 OR facts IS NULL OR LENGTH(facts) <= 2 OR concepts IS NULL OR LENGTH(concepts) <= 2)`;
+	const rows = inOneSnapshot(db, () => {
+		const readable = readableMemorySql(localReadContext(db));
+		const switches = identitySwitches(db);
+		const found = db
+			.prepare(
+				`SELECT ${ROW_COLUMNS.join(", ")}
+				 FROM memory_items
+				 WHERE active = 1
+				   AND kind IN (${placeholders})
+				   AND body_text IS NOT NULL
+				   AND LENGTH(body_text) > 0
+				   AND ${structuredFilter}
+				   AND ${readable.sql}
+				 ORDER BY created_at ASC
+				 ${limitClause}`,
+			)
+			.all(...kinds, ...readable.params) as Array<Omit<StructuredBackfillRow, "identitySwitches">>;
+		return found.map((row) => ({ ...row, identitySwitches: switches }));
+	});
+	return rows.filter(
+		(row) => !isSummaryLikeMemory({ kind: row.kind, metadata: row.metadata_json }),
+	);
 }
 
 /**
@@ -324,27 +405,7 @@ export async function aiBackfillStructuredContent(
 	opts: AIBackfillStructuredContentOptions = {},
 ): Promise<AIBackfillStructuredContentResult> {
 	const kinds = opts.kinds?.length ? opts.kinds : [...AI_BACKFILL_KINDS];
-	const placeholders = kinds.map(() => "?").join(",");
-	const limitClause = opts.limit != null && opts.limit > 0 ? `LIMIT ${Number(opts.limit)}` : "";
-	const structuredFilter = opts.overwrite
-		? "1=1"
-		: `(narrative IS NULL OR LENGTH(narrative) = 0 OR facts IS NULL OR LENGTH(facts) <= 2 OR concepts IS NULL OR LENGTH(concepts) <= 2)`;
-	const rows = db
-		.prepare(
-			`SELECT id, rev, kind, title, body_text, metadata_json, narrative, facts, concepts
-			 FROM memory_items
-			 WHERE active = 1
-			   AND kind IN (${placeholders})
-			   AND body_text IS NOT NULL
-			   AND LENGTH(body_text) > 0
-			   AND ${structuredFilter}
-			 ORDER BY created_at ASC
-			 ${limitClause}`,
-		)
-		.all(...kinds) as StructuredBackfillRow[];
-	const eligibleRows = rows.filter(
-		(row) => !isSummaryLikeMemory({ kind: row.kind, metadata: row.metadata_json }),
-	);
+	const eligibleRows = selectBackfillRows(db, kinds, opts);
 
 	const observer = opts.observer ?? createStructuredBackfillObserver();
 	const scanner = opts.scanner ?? new SecretScanner();
@@ -367,7 +428,7 @@ export async function aiBackfillStructuredContent(
 	let skipped = 0;
 	let failed = 0;
 	let staleWrites = 0;
-	const samples: NonNullable<AIBackfillStructuredContentResult["samples"]> = [];
+	const samples: Array<{ row: StructuredBackfillRow; sample: Sample }> = [];
 
 	try {
 		for (const row of eligibleRows) {
@@ -384,11 +445,15 @@ export async function aiBackfillStructuredContent(
 
 			try {
 				const prompt = buildStructuredBackfillPrompt(row);
-				const response = await observer.observeStructuredJson(
-					prompt.system,
-					prompt.user,
-					AI_BACKFILL_SCHEMA_NAME,
-					AI_BACKFILL_SCHEMA,
+				const response = await askWhileReadable(
+					() => isReadableAndUnchanged(db, row),
+					() =>
+						observer.observeStructuredJson(
+							prompt.system,
+							prompt.user,
+							AI_BACKFILL_SCHEMA_NAME,
+							AI_BACKFILL_SCHEMA,
+						),
 				);
 				const parsed =
 					response.usedStructuredOutputs && response.parsed
@@ -424,7 +489,10 @@ export async function aiBackfillStructuredContent(
 					skipped++;
 				} else if (opts.dryRun) {
 					if (samples.length < 10) {
-						samples.push({ id: row.id, kind: row.kind, title: row.title, ...next });
+						samples.push({
+							row,
+							sample: { id: row.id, kind: row.kind, title: row.title, ...next },
+						});
 					}
 					updated++;
 				} else if (writeStructuredBackfill(db, row, next)) {
@@ -432,8 +500,9 @@ export async function aiBackfillStructuredContent(
 				} else {
 					staleWrites++;
 				}
-			} catch {
-				failed++;
+			} catch (error) {
+				if (error instanceof SourcesUnavailableError) staleWrites++;
+				else failed++;
 			}
 
 			updateMaintenanceJob(db, AI_BACKFILL_JOB_KIND, {
@@ -488,6 +557,12 @@ export async function aiBackfillStructuredContent(
 		skipped,
 		failed,
 		staleWrites,
-		...(opts.dryRun ? { samples } : {}),
+		...(opts.dryRun
+			? {
+					samples: samples
+						.filter(({ row }) => isReadableAndUnchanged(db, row))
+						.map(({ sample }) => sample),
+				}
+			: {}),
 	};
 }

@@ -148,9 +148,6 @@ const UNCHECKED: Record<string, readonly string[]> = {
 		"core/src/raw-event-flush-cursor.ts",
 		"core/src/raw-event-ingest.ts",
 	],
-	"rewrites memories with a model, without a check before each request yet": [
-		"core/src/maintenance/ai-structured.ts",
-	],
 };
 
 function productionFiles(): string[] {

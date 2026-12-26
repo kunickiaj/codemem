@@ -13,6 +13,12 @@ import { type ExecFileOptions, execFile, execFileSync, spawn } from "node:child_
 import { existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import {
+	assertMayAsk,
+	mayStillUseSources,
+	postWhileReadable,
+	SourcesUnavailableError,
+} from "./held-sources.js";
 import { codememHomeDir } from "./home.js";
 
 import {
@@ -1030,6 +1036,26 @@ export class ObserverAuthRetryError extends ObserverAuthError {
 
 function isAuthStatus(status: number): boolean {
 	return status === 401 || status === 403;
+}
+
+function codexSidecarEnv(): NodeJS.ProcessEnv {
+	// Belt-and-suspenders against recursion: suppress codemem's own hooks and
+	// viewer side effects in the spawned process. CODEX_HOME is preserved
+	// implicitly via ...process.env so the codex CLI resolves ChatGPT/Codex
+	// auth from ~/.codex. Scrub Claude-Code session markers so a codex_sidecar
+	// run launched from inside Claude Code does not leak a stale Claude session
+	// identity into the spawned process (mirrors the claude_sidecar path).
+	const env: NodeJS.ProcessEnv = {
+		...process.env,
+		CODEMEM_PLUGIN_IGNORE: "1",
+		CODEMEM_VIEWER: "0",
+		CODEMEM_VIEWER_AUTO: "0",
+		CODEMEM_VIEWER_AUTO_STOP: "0",
+	};
+	delete env.CLAUDE_CODE_ENTRYPOINT;
+	delete env.CLAUDE_CODE_SESSION;
+	delete env.CLAUDECODE;
+	return env;
 }
 
 // ---------------------------------------------------------------------------
@@ -2912,6 +2938,7 @@ export class ObserverClient {
 				usage: null,
 			};
 		}
+		assertMayAsk();
 		const args = cmd.slice(1);
 		// Clear Claude-Code session markers so the spawned `claude` process starts
 		// fresh rather than inheriting the parent harness's session identity.
@@ -3053,27 +3080,13 @@ export class ObserverClient {
 				reportedModel: null,
 			};
 		}
+		assertMayAsk();
 		const args = cmd.slice(1);
 
 		// The prompt is sent on stdin: system prompt, blank line, then user prompt.
 		const stdinPayload = `${systemPrompt}\n\n${userPrompt}`;
 
-		// Belt-and-suspenders against recursion: suppress codemem's own hooks and
-		// viewer side effects in the spawned process. CODEX_HOME is preserved
-		// implicitly via ...process.env so the codex CLI resolves ChatGPT/Codex
-		// auth from ~/.codex. Scrub Claude-Code session markers so a codex_sidecar
-		// run launched from inside Claude Code does not leak a stale Claude session
-		// identity into the spawned process (mirrors the claude_sidecar path).
-		const env: NodeJS.ProcessEnv = {
-			...process.env,
-			CODEMEM_PLUGIN_IGNORE: "1",
-			CODEMEM_VIEWER: "0",
-			CODEMEM_VIEWER_AUTO: "0",
-			CODEMEM_VIEWER_AUTO_STOP: "0",
-		};
-		delete env.CLAUDE_CODE_ENTRYPOINT;
-		delete env.CLAUDE_CODE_SESSION;
-		delete env.CLAUDECODE;
+		const env = codexSidecarEnv();
 
 		try {
 			const result = await this._spawnCodex(executable, args, env, stdinPayload);
@@ -3270,8 +3283,7 @@ export class ObserverClient {
 		},
 	): Promise<ObserverCallResult> {
 		try {
-			const response = await fetch(url, {
-				method: "POST",
+			const response = await postWhileReadable(url, {
 				headers,
 				body: JSON.stringify(payload),
 				signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
@@ -3316,7 +3328,7 @@ export class ObserverClient {
 				httpStatus: null,
 			};
 		} catch (err) {
-			if (err instanceof ObserverAuthError) throw err;
+			if (err instanceof ObserverAuthError || err instanceof SourcesUnavailableError) throw err;
 			const error = this._processingError(err, opts.providerLabel);
 			return {
 				...emptyCallResult(null, error),
@@ -3338,8 +3350,7 @@ export class ObserverClient {
 		opts: { providerLabel: string; authErrorMessage: string },
 	): Promise<ObserverCallResult> {
 		try {
-			const response = await fetch(url, {
-				method: "POST",
+			const response = await postWhileReadable(url, {
 				headers,
 				body: JSON.stringify(payload),
 				signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
@@ -3383,7 +3394,7 @@ export class ObserverClient {
 			);
 			return result;
 		} catch (err) {
-			if (err instanceof ObserverAuthError) throw err;
+			if (err instanceof ObserverAuthError || err instanceof SourcesUnavailableError) throw err;
 			const error = this._processingError(err, opts.providerLabel);
 			return {
 				...emptyCallResult(null, error),
@@ -3437,8 +3448,10 @@ export class ObserverClient {
 				code,
 			);
 		}
+		// The error can repeat the prompt.
+		const shown = mayStillUseSources() ? redactText(error) : detail.message;
 		console.warn(
-			`[codemem] observer ${opts.providerLabel.toLowerCase()}_sidecar call failed: ${redactText(error)}`,
+			`[codemem] observer ${opts.providerLabel.toLowerCase()}_sidecar call failed: ${shown}`,
 		);
 		return emptyCallResult(null, detail);
 	}
