@@ -31,6 +31,8 @@ const channel = vi.hoisted(() => ({
 	afterDownload: undefined as (() => void) | undefined,
 	/** Runs after the command read the peer and before it reads the pairing. */
 	betweenAdmissionReads: undefined as (() => void) | undefined,
+	/** What the command handed to the apply step for the author check. */
+	authorCheck: undefined as unknown,
 }));
 vi.mock("@codemem/core", async (original) => {
 	const actual = await original<typeof import("@codemem/core")>();
@@ -43,7 +45,11 @@ vi.mock("@codemem/core", async (original) => {
 		channel.betweenAdmissionReads?.();
 		return actual.readPairingInstanceId(...args);
 	};
-	return { ...actual, fetchAllSnapshotPages, readPairingInstanceId };
+	const applyBootstrapSnapshot: typeof actual.applyBootstrapSnapshot = (...args) => {
+		channel.authorCheck = args[5]?.authorCheck;
+		return actual.applyBootstrapSnapshot(...args);
+	};
+	return { ...actual, applyBootstrapSnapshot, fetchAllSnapshotPages, readPairingInstanceId };
 });
 vi.mock("../../../viewer-server/src/sync-channel-dispatch.js", async (original) => {
 	const actual =
@@ -70,6 +76,7 @@ afterEach(async () => {
 	channel.items = [];
 	channel.afterDownload = undefined;
 	channel.betweenAdmissionReads = undefined;
+	channel.authorCheck = undefined;
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 	vi.restoreAllMocks();
 	vi.unstubAllEnvs();
@@ -161,6 +168,22 @@ it("bootstraps over Noise with no plaintext sync request, and promotes the seed"
 	expect(s.result()).toMatchObject({ ok: true, applied: 0 });
 	expect(s.plainPaths).toEqual([]);
 	expect(s.policy()).toBe("noise_required");
+});
+
+it("hands over this device and the key and pairing that the copy started with", async () => {
+	const s = await seedAndWorker({ gate: true });
+
+	await s.bootstrap();
+
+	expect(s.result()).toMatchObject({ ok: true });
+	expect(channel.authorCheck).toEqual({
+		localDeviceId: s.peerDeviceId,
+		sender: {
+			deviceId: s.localDeviceId,
+			fingerprint: fingerprintPublicKey(s.localPublicKey),
+			pairingInstanceId: expect.any(String),
+		},
+	});
 });
 
 it("sends no plaintext to a noise_required seed whose Upgrade is refused", async () => {
