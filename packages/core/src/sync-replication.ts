@@ -6566,32 +6566,27 @@ function moveNamesCopySpace(
 
 /**
  * Whether a move is left out and listed, because the stored copy is in a Space it doesn't name and
- * doesn't show where the memory is now. Nothing is stored in the new Space either way.
+ * doesn't show where the memory is now. Nothing is stored in the new Space and the copy stays as it
+ * is. An error would hold the read position, and with it everything the peer sends later.
  *
- * - The move is newer and the copy is a removed one. An earlier move leaves that here when the
- *   memory then moves on from a Space this device isn't in. A copy that was deleted or forgotten
- *   can look the same and must stay gone. An error would hold the read position, and with it
- *   everything the peer sends later.
+ * - The move is newer. This device wasn't sent, or hasn't read, the move that took the memory out
+ *   of the copy's Space. The copy may still be live, or an earlier move left it as a removed one. A
+ *   copy that was deleted or forgotten can look the same and must stay gone.
  * - The move is older than a version that another device wrote. When the move's own writer wrote
  *   that version, they moved the memory back, and the move is only out of date.
  */
-function listsUnplacedMove(
-	op: ReplicationOp,
-	held: CopyActivity & Parameters<typeof acceptsReplicatedUpsert>[1],
-	reassignment: ReassignScopePayload | null,
-	move: MoveArrivalPlan | null,
-): boolean {
-	if (move || !reassignment || moveNamesCopySpace(reassignment, held)) return false;
-	const newer = acceptsReplicatedUpsert(op, held, null, null);
-	if (newer) return !isLiveCopy(held);
-	return clockDeviceIdFromMetadataJson(held.metadata_json) !== op.clock_device_id;
+function listsUnplacedMove(op: ReplicationOp, held: HeldVersion): boolean {
+	return (
+		isNewerThanHeld(op, held) ||
+		clockDeviceIdFromMetadataJson(held.metadata_json) !== op.clock_device_id
+	);
 }
 
 /** Settles an upsert that doesn't change the stored copy, and says how to count it. */
 function refuseReplicatedUpsert(
 	db: Database,
 	op: ReplicationOp,
-	held: Parameters<typeof listsUnplacedMove>[1],
+	held: HeldVersion,
 	{
 		reassignment,
 		move,
@@ -6602,43 +6597,53 @@ function refuseReplicatedUpsert(
 		options: ApplyReplicationOpsOptions;
 	},
 ): "skipped" | "conflicts" | null {
-	if (listsUnplacedMove(op, held, reassignment, move)) {
+	const unplaced = reassignment !== null && !moveNamesCopySpace(reassignment, held);
+	if (unplaced && listsUnplacedMove(op, held)) {
 		// Not recorded as applied, like every change on that list.
 		noteUnapplied(db, op, options, "unclear_move");
 		return "skipped";
 	}
-	if (acceptsReplicatedUpsert(op, held, reassignment, move)) return null;
+	// A stale move is only a conflict, wherever the copy is now.
+	if (!unplaced && acceptsReplicatedUpsert(op, held, reassignment, move)) return null;
 	// Still record the op so we don't re-process it
 	insertReplicationOpRow(drizzle(db, { schema }), op);
 	return "conflicts";
 }
 
-function acceptsReplicatedUpsert(
-	op: ReplicationOp,
-	held: {
-		scope_id: string | null;
-		rev: number | null;
-		updated_at: string | null;
-		metadata_json: string | null;
-	},
-	reassignment: ReassignScopePayload | null,
-	move: MoveArrivalPlan | null,
-): boolean {
-	const stored = clockTuple(
+interface HeldVersion {
+	scope_id: string | null;
+	rev: number | null;
+	updated_at: string | null;
+	metadata_json: string | null;
+}
+
+const heldClock = (held: HeldVersion) =>
+	clockTuple(
 		held.rev ?? 0,
 		held.updated_at ?? "",
 		clockDeviceIdFromMetadataJson(held.metadata_json),
 	);
-	const incoming = clockTuple(op.clock_rev, op.clock_updated_at, op.clock_device_id);
-	const newer = isNewerClock(incoming, stored);
-	// A stale move is only a conflict, wherever the copy is now.
-	if (reassignment && !moveNamesCopySpace(reassignment, held) && (move || newer))
-		throw new Error("reassign_existing_scope_mismatch");
-	if (moveAppliesIncoming(move) || newer) return true;
+
+const opClock = (op: ReplicationOp) =>
+	clockTuple(op.clock_rev, op.clock_updated_at, op.clock_device_id);
+
+function isNewerThanHeld(op: ReplicationOp, held: HeldVersion): boolean {
+	return isNewerClock(opClock(op), heldClock(held));
+}
+
+/** For a move, the held copy is in a Space it names (`moveNamesCopySpace`). */
+function acceptsReplicatedUpsert(
+	op: ReplicationOp,
+	held: HeldVersion,
+	reassignment: ReassignScopePayload | null,
+	move: MoveArrivalPlan | null,
+): boolean {
+	if (moveAppliesIncoming(move) || isNewerThanHeld(op, held)) return true;
+	const stored = heldClock(held);
 	return (
 		reassignment?.side === "new" &&
 		(cleanText(held.scope_id) ?? DEFAULT_SYNC_SCOPE_ID) === reassignment.old_scope_id &&
-		incoming.every((field, index) => field === stored[index])
+		opClock(op).every((field, index) => field === stored[index])
 	);
 }
 

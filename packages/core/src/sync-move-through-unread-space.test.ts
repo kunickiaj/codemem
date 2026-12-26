@@ -535,15 +535,71 @@ describe("a move whose memory has only a removed copy here", () => {
 		expect(recorded()).toContain(sentHere().find((op) => op.scope_id === LAST)?.op_id);
 		expect(readPosition()).toBe(lastSent());
 	});
+});
 
-	it("still fails while a live copy is in a Space the move doesn't name", async () => {
-		await moveThroughMiddle();
-		local.prepare("UPDATE memory_items SET active = 1, deleted_at = NULL").run();
+describe("a move read while this device still has the memory live in its first Space", () => {
+	/** The author moved the memory twice, and this device has yet to read the move out of FIRST. */
+	async function readLastFirst(): Promise<void> {
+		const memoryId = write(MOVED, FIRST);
+		await pull();
+		write("memory:ahead-in-first", FIRST);
+		move(memoryId, FIRST, MIDDLE);
+		move(memoryId, MIDDLE, LAST);
+		write(OTHER, LAST);
+	}
+
+	it("lists the move, leaves the copy as it is and reads on", async () => {
+		await readLastFirst();
 		const before = row(MOVED);
-		expect(await pull()).toMatchObject({ ok: false });
+		// One change per Space: the unrelated memory in FIRST, and the move in LAST.
+		expect(await pull(1)).toMatchObject({ ok: true });
 		expect(row(MOVED)).toBe(before);
+		expect(listed()).toEqual(MOVE_LISTED);
+		expect(readPosition()).toBe(position(sent(MOVE)[0] as ReplicationOp));
+
+		// The move out of FIRST ends the old copy, and later memories in LAST arrive.
+		expect(await pull(1)).toMatchObject({ ok: true });
+		expect(copies(MOVED)).toEqual([{ scope_id: FIRST, active: 0 }]);
+		expect(copies(OTHER)).toEqual([{ scope_id: LAST, active: 1 }]);
+		expect(listed()).toEqual(MOVE_LISTED);
+	});
+
+	it("files the memory with the author's plain copy before it reads the move out of FIRST", async () => {
+		await readLastFirst();
+		backfillReplicationOps(author);
+		const inLast = sentInLast().filter((op) => op.entity_id === MOVED);
+		for (const op of inLast) applyReplicationOps(local, [op], LOCAL, undefined, FROM_AUTHOR);
+		expect(copies(MOVED)).toEqual([{ scope_id: LAST, active: 1 }]);
 		expect(listed()).toEqual([]);
-		expect(readPosition()).toBe(BASELINE);
+
+		await pull();
+		expect(copies(MOVED)).toEqual([{ scope_id: LAST, active: 1 }]);
+		expect(readPosition()).toBe(lastSent());
+	});
+
+	it("receives the memory as before when it knows that it left FIRST", async () => {
+		await readLastFirst();
+		await leaveFirstSpace();
+		await pull();
+		expect(copies(MOVED)).toEqual([{ scope_id: LAST, active: 1 }]);
+		expect(readPosition()).toBe(lastSent());
+		expect(entries()).toBe(0);
+	});
+
+	it("is missing the memory until the plain copy when it learns later that it left FIRST", async () => {
+		await readLastFirst();
+		await pull(1);
+		await leaveFirstSpace();
+		await pull();
+		expect(copies(MOVED)).toEqual([]);
+		expect(copies(OTHER)).toEqual([{ scope_id: LAST, active: 1 }]);
+		// The entry involved FIRST, so it is one of the changes in Spaces this device can't see.
+		expect(hiddenCount()).toBe(1);
+
+		backfillReplicationOps(author);
+		await pull();
+		expect(copies(MOVED)).toEqual([{ scope_id: LAST, active: 1 }]);
+		expect(entries()).toBe(0);
 	});
 });
 
