@@ -6,11 +6,12 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { assert, type Choice, choice, expect, host, test } from "@anomaly/tear/mbt";
+import { assert, type Choice, choice, expect, host, knownBug, test } from "@anomaly/tear/mbt";
 import { DeviceHarness, type HarnessCopy, type Observation } from "./harness.js";
 import {
 	type Action,
 	DEVICES,
+	knownBugFor,
 	type Ledger,
 	type LedgerView,
 	labels,
@@ -135,9 +136,28 @@ export interface ModelOptions {
 	steps: number;
 	/** What may happen next, with weights. Steps count from 1. */
 	next(step: number, ledger: LedgerView): ReadonlyArray<readonly [Action, number]>;
+	/** The filed bugs that a run may end in. Any other run that shows one fails. */
+	knownBugs?: readonly string[];
+	/** The filed bug that this sequence must still reach. When it no longer does, the test fails. */
+	reaches?: string;
 }
 
-export const deviceModel = ({ id, steps, next }: ModelOptions) =>
+/** Fails on the first property that broke, or ends the run in a filed bug that it may end in. */
+function checkProperties(
+	ledger: LedgerView,
+	seen: Parameters<typeof violations>[1],
+	knownBugs: readonly string[],
+) {
+	for (const [name, found] of Object.entries(violations(ledger, seen))) {
+		if (name === "members-hold-the-same-version") {
+			const bug = knownBugFor(knownBugs, { ledger, seen, found });
+			if (bug) knownBug(bug.name, { issue: bug.issue });
+		}
+		expect(found, name).toEqual([]);
+	}
+}
+
+export const deviceModel = ({ id, steps, next, reaches, knownBugs = [] }: ModelOptions) =>
 	test<Action, Ledger, { team: typeof team }>({
 		id,
 		maxSteps: steps,
@@ -156,8 +176,9 @@ export const deviceModel = ({ id, steps, next }: ModelOptions) =>
 		},
 		check(w) {
 			const seen = w.snapshots.team;
-			for (const [name, found] of Object.entries(violations(w.state, seen)))
-				expect(found, name).toEqual([]);
+			checkProperties(w.state, seen, reaches ? [reaches] : knownBugs);
 			for (const label of labels(w.state)) w.collect(label);
+			if (reaches && w.step >= steps)
+				assert(false, "still-reaches-its-bug", `${reaches} no longer happens here`);
 		},
 	});

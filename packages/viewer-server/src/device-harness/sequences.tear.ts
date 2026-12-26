@@ -3,11 +3,12 @@
 import type { Action } from "./ledger.js";
 import { deviceModel } from "./model.js";
 
-const sequence = (id: string, actions: readonly Action[]) =>
+const sequence = (id: string, actions: readonly Action[], reaches?: string) =>
 	deviceModel({
 		id,
 		steps: actions.length,
 		next: (step) => [[actions[step - 1] ?? { op: "settle" }, 1]],
+		reaches,
 	});
 
 const pass = (device: string): Action => ({ op: "pass", device });
@@ -82,3 +83,25 @@ export const deletionBeforeTheMemory = sequence("a deletion that arrives before 
 	pass("ada"),
 	settle,
 ]);
+
+/** The Project moves to green while bix, which is in green, is removed from red. */
+const moveAndRevocation: readonly Action[] = [
+	write("cal"),
+	write("bix", "memory 2"),
+	{ op: "record", project: "alpha", space: "green" },
+	{ op: "revoke", space: "red", device: "bix" },
+];
+
+/** Bix reads both changes at the start of its own pass, and moves its memory. */
+export const moveReadWithRevocation = sequence("a move and a revocation read together", [
+	...moveAndRevocation,
+	pass("bix"),
+	settle,
+]);
+
+/** Cal's memory makes bix read the move before the revocation, and bix leaves its own behind. */
+export const moveReadBeforeRevocation = sequence(
+	"a move read before a revocation",
+	[...moveAndRevocation, pass("cal"), settle],
+	"codemem-6tyd2",
+);
