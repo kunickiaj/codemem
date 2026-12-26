@@ -341,6 +341,17 @@ describe("FeedItemCard metadata and controls", () => {
 		expect(mount.querySelector(".provenance-chip.mine")).toBeNull();
 	});
 
+	it.each([
+		["unchecked", "Author not checked", "not verified"],
+		["unconfirmed", "not verified", "Author not checked"],
+	] as const)("says one thing about the author of an %s memory", (author_check, says, other) => {
+		renderCard(observation({ author_check, resolved_actor_display_name: "Ada Lovelace" }));
+
+		expect(mount.textContent?.split(says)).toHaveLength(2);
+		expect(mount.textContent).not.toContain(other);
+		expect(mount.textContent).not.toContain("Ada Lovelace");
+	});
+
 	it("keeps identity metadata in the header and tags with the card footer", () => {
 		renderCard(
 			observation({
