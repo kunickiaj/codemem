@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { Database } from "./db.js";
 import type { MemoryStore } from "./store.js";
 
 type SourceStore = Pick<MemoryStore, "sourceTokens" | "stillReadable">;
@@ -98,4 +99,35 @@ export async function postWhileReadable(url: string | URL, init: RequestInit): P
 		if (next.origin !== new URL(target).origin) headers = headersForAnotherOrigin(headers);
 		target = next;
 	}
+}
+
+/** Takes back what a record says, for text that wasn't given out after all. */
+export type UndoRecord = () => void;
+
+/**
+ * Records that text from stored memories is given out, unless they aren't readable any more. Give
+ * the text out right after. Without `record` it only checks, and never waits for another writer.
+ */
+export function recordWhileReadable(
+	db: Database,
+	isReadable: () => boolean,
+	record: (() => UndoRecord | undefined) | null,
+): void {
+	let undo: UndoRecord | undefined;
+	if (record) {
+		const checkAndRecord = () => {
+			if (!isReadable()) throw new SourcesUnavailableError();
+			return record();
+		};
+		try {
+			undo = db.transaction(checkAndRecord).immediate();
+		} catch (error) {
+			if (error instanceof SourcesUnavailableError) throw error;
+			// Only the record is lost, for example because another process keeps the store locked.
+		}
+	}
+	// The commit can take a while after it lets other writers in, and access can end meanwhile.
+	if (isReadable()) return;
+	undo?.();
+	throw new SourcesUnavailableError();
 }

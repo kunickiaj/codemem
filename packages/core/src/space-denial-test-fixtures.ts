@@ -73,6 +73,62 @@ export function writeBefore(
 }
 
 /**
+ * Lets another process write right before `db` next begins a transaction that locks the store.
+ * Returns whether that happened.
+ */
+export function writeBeforeLock(
+	db: Pick<MemoryStore["db"], "transaction">,
+	dbPath: string,
+	write: (db: BetterSqlite3.Database) => void,
+): () => boolean {
+	const transaction = db.transaction.bind(db);
+	let written = false;
+	vi.spyOn(db, "transaction").mockImplementation(((work: () => unknown) => {
+		const run = transaction(work);
+		const immediate = () => {
+			if (!written) {
+				written = true;
+				const other = new BetterSqlite3(dbPath);
+				write(other);
+				other.close();
+			}
+			return run.immediate();
+		};
+		return Object.assign(() => run(), { immediate });
+	}) as never);
+	return () => written;
+}
+
+/**
+ * Lets another process write right after `db` committed a transaction that locked the store, before
+ * the caller runs on. It's the first commit after which `isDue` holds. Returns whether that happened.
+ */
+export function writeAfterCommit(
+	db: Pick<MemoryStore["db"], "transaction" | "inTransaction">,
+	dbPath: string,
+	write: (db: BetterSqlite3.Database) => void,
+	isDue: () => boolean = () => true,
+): () => boolean {
+	const transaction = db.transaction.bind(db);
+	let written = false;
+	vi.spyOn(db, "transaction").mockImplementation(((work: () => unknown) => {
+		const run = transaction(work);
+		const immediate = () => {
+			const result = run.immediate();
+			if (!written && !db.inTransaction && isDue()) {
+				written = true;
+				const other = new BetterSqlite3(dbPath);
+				write(other);
+				other.close();
+			}
+			return result;
+		};
+		return Object.assign(() => run(), { immediate });
+	}) as never);
+	return () => written;
+}
+
+/**
  * Like {@link writeBefore}, but writes on the connection that prepares the query. For a query in a
  * write transaction, in which another connection couldn't write.
  */

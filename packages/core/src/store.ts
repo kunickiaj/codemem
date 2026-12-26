@@ -39,6 +39,8 @@ import {
 } from "./db.js";
 import { buildFilterBranchesWithContext, type CheckedReadContext } from "./filters.js";
 import { saveForget } from "./forget-not-saved.js";
+import type { HeldPack } from "./held-pack.js";
+import { SourcesUnavailableError } from "./held-sources.js";
 import {
 	accountCaptureWrite,
 	accountRawEventWrite,
@@ -3728,6 +3730,13 @@ export class MemoryStore {
 		return stillReadable(this, tokens);
 	}
 
+	/** Throws unless all of these tokens still hold. For a check after the last wait. */
+	assertStillReadable(tokens: readonly string[]): void {
+		if (this.stillReadable(tokens).size !== new Set(tokens).size) {
+			throw new SourcesUnavailableError();
+		}
+	}
+
 	/** The memories {@link get} would return whose key is stored more than once. */
 	readableRowsStoredTwice(): MemoryItem[] {
 		return readableRowsStoredTwice(this);
@@ -3760,7 +3769,7 @@ export class MemoryStore {
 	async assemblePackOffThread(
 		request: PackAssemblyRequest,
 		options?: { signal?: AbortSignal },
-	): Promise<PackArtifacts | null> {
+	): Promise<HeldPack | null> {
 		if (!this.packWorkerEnabled || this.semanticClosing || this.closed) return null;
 		if (!this.packWorker) {
 			// Without a file identified at open there is nothing a second connection could be
@@ -3964,21 +3973,30 @@ export class MemoryStore {
 		this.closeDatabase();
 	}
 
-	/** Flushes admitted derived writes and joins semantic/audit work before closing SQLite. */
-	closeAsync(): Promise<void> {
+	/**
+	 * Flushes admitted derived writes and joins semantic/audit work before closing SQLite.
+	 * `lastRead` runs after those waits, while the store can still be read.
+	 */
+	closeAsync(lastRead?: () => void): Promise<void> {
 		if (this.closePromise) return this.closePromise;
 		this.semanticClosing = true;
-		this.closePromise = this.finishAsyncClose();
+		this.closePromise = this.finishAsyncClose(lastRead);
 		return this.closePromise;
 	}
 
-	private async finishAsyncClose(): Promise<void> {
+	private async finishAsyncClose(lastRead?: () => void): Promise<void> {
 		await this.semanticExecutor?.close();
 		await this.packWorker?.close();
 		await Promise.allSettled([...this.pendingSemanticSearches]);
 		const maintenance = await Promise.allSettled([this.vectorIndexMaintenance?.close()]);
 		await this.flushPendingVectorWrites();
-		if (!this.closed) this.closeDatabase();
+		if (!this.closed) {
+			try {
+				lastRead?.();
+			} finally {
+				this.closeDatabase();
+			}
+		}
 		const outcome = maintenance[0];
 		if (outcome?.status === "rejected") throw outcome.reason;
 	}

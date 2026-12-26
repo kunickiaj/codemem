@@ -15,6 +15,12 @@ const pack = (packText: string, items = 0, packTokens = 0): PackResult => ({
 	packTokens,
 });
 
+/** The hook logs once its output is written. */
+async function loggedLines(path: string): Promise<string[]> {
+	await new Promise(setImmediate);
+	return readFileSync(path, "utf8").trim().split("\n");
+}
+
 describe("claude-hook-inject command", () => {
 	let stateDir: string;
 	let pluginLogPath: string;
@@ -30,7 +36,9 @@ describe("claude-hook-inject command", () => {
 		process.env.CODEMEM_PLUGIN_LOG_PATH = pluginLogPath;
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		// The hooks log once their output is written.
+		await new Promise(setImmediate);
 		if (originalContextDir === undefined) delete process.env.CODEMEM_CLAUDE_HOOK_CONTEXT_DIR;
 		else process.env.CODEMEM_CLAUDE_HOOK_CONTEXT_DIR = originalContextDir;
 		if (originalPluginLogPath === undefined) delete process.env.CODEMEM_PLUGIN_LOG_PATH;
@@ -355,8 +363,7 @@ describe("claude-hook-inject command", () => {
 			},
 		);
 
-		const log = readFileSync(pluginLogPath, "utf8");
-		const line = log.trim().split("\n").pop() ?? "";
+		const line = (await loggedLines(pluginLogPath)).pop() ?? "";
 		expect(line).toContain("inject.pack.ok");
 		expect(line).toContain("source=claude");
 		expect(line).toContain("origin=local");
@@ -384,13 +391,8 @@ describe("claude-hook-inject command", () => {
 			},
 		);
 
-		const log = readFileSync(pluginLogPath, "utf8");
-		const okLine =
-			log
-				.trim()
-				.split("\n")
-				.reverse()
-				.find((l) => l.includes("inject.pack.ok")) ?? "";
+		const lines = await loggedLines(pluginLogPath);
+		const okLine = lines.reverse().find((l) => l.includes("inject.pack.ok")) ?? "";
 		expect(okLine).toContain("origin=none");
 		expect(okLine).toContain("empty=true");
 	});
@@ -413,8 +415,7 @@ describe("claude-hook-inject command", () => {
 				},
 			);
 
-			const log = readFileSync(pluginLogPath, "utf8");
-			const line = log.trim().split("\n").pop() ?? "";
+			const line = (await loggedLines(pluginLogPath)).pop() ?? "";
 			expect(line).toContain("inject.pack.ok");
 			expect(line).toContain("empty=true");
 			expect(line).toContain("items=0");

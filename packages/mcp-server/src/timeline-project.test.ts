@@ -56,7 +56,7 @@ it("matches a memory by its own label once its session is withheld", async () =>
 	expect(await expandIn("own-label")).toBe("found");
 });
 
-it("answers as of one moment when access ends meanwhile", async () => {
+it("gives no answer when access ends meanwhile", async () => {
 	const { store, spaces, dbPath, deny } = fixture;
 	const timeline = store.timeline.bind(store);
 	vi.spyOn(store, "timeline").mockImplementationOnce((...args) => {
@@ -65,7 +65,9 @@ it("answers as of one moment when access ends meanwhile", async () => {
 		other.close();
 		return timeline(...args);
 	});
-	// Another answer would tell that the memory was in this Project.
-	expect(await expandIn("hidden-project", spaces.unauthorizedId)).toBe("found");
+	// A reason would tell that the memory was, or wasn't, in this Project.
+	await expect(expandIn("hidden-project", spaces.unauthorizedId)).rejects.toThrow(
+		"may not read it any more",
+	);
 	expect(await expandIn("hidden-project", spaces.unauthorizedId)).toEqual(["NOT_FOUND"]);
 });

@@ -18,6 +18,8 @@ import { createHash } from "node:crypto";
 import { automaticSummarySession } from "./automatic-continuity.js";
 import type { Database } from "./db.js";
 import { buildFilterClausesWithContext } from "./filters.js";
+import { holdReadablePack, isHeldPackReadable } from "./held-pack.js";
+import { SourcesUnavailableError } from "./held-sources.js";
 import { captureAssembly } from "./learning-attempt-capture.js";
 import { inferMemoryRole, readArtifactClass } from "./memory-quality.js";
 import { unverifiedAuthorIds } from "./memory-reads.js";
@@ -3044,7 +3046,8 @@ function assembleOnThisThread(
  * The synchronous half of an async pack build, and its delivery.
  *
  * A store that assembles packs off its own thread does so here, and has then checked what
- * the pack names. Otherwise, or when it declines, the pack is assembled on this thread.
+ * the pack names. Otherwise, or when it declines, the pack is assembled on this thread and
+ * checked in the same way.
  * Either way the request's hold on its Identity is checked last, after every read the pack
  * depends on, and usage is recorded only for a pack that passed.
  */
@@ -3068,14 +3071,19 @@ async function assembleRetrievedPack(
 ): Promise<PackArtifacts> {
 	const offThread = await store.assemblePackOffThread?.(request, { signal: options.signal });
 	options.signal?.throwIfAborted();
-	const artifacts = offThread ?? assembleOnThisThread(store, request, { recordUsage: false });
+	const held = offThread ?? holdReadablePack(store, () => assemblePackArtifacts(store, request));
 	options.delivery?.assertCurrent();
+	if (!held) throw new SourcesUnavailableError();
+	const { artifacts } = held;
 	if (options.recordUsage) {
 		const write = () => recordPackUsage(store, artifacts.response.metrics);
 		if (options.usageLockWait === "short") withShortPackWriteWait(store.db, write);
 		else write();
 	}
 	captureAssembly(store.db, request, artifacts);
+	// Recording can wait while another process writes, for example the end of an access.
+	if (!isHeldPackReadable(store, held.sources)) throw new SourcesUnavailableError();
+	options.onSources?.(held.sources ?? []);
 	return artifacts;
 }
 

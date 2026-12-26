@@ -789,6 +789,8 @@ export interface SemanticExecutionOptions {
 
 export interface PackExecutionOptions extends SemanticExecutionOptions {
 	usageLockWait?: "short";
+	/** Gets the source tokens of the pack, for a caller that waits before it hands the pack over. */
+	onSources?: (tokens: readonly string[]) => void;
 }
 
 /** Controls how pack text is rendered. Passed separately from retrieval filters. */

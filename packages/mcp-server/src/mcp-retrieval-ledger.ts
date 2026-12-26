@@ -1,10 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+	holdSources,
+	inOneSnapshot,
 	type MemoryFilters,
 	type RetrievalStatus,
 	type RetrievalSurface,
 	reconcileFailedRetrievalSurface,
 	recordRetrievalSurface,
+	recordWhileReadable,
+	tryWithdrawRetrievalHandoff,
 } from "@codemem/core";
 import { canonicalJson } from "./canonical-json.js";
 import { errorContent, jsonContent } from "./content.js";
@@ -61,26 +65,44 @@ interface SessionIdentityTracker {
 const sessionIdentityTrackers = new WeakMap<ToolRegistrationContext, SessionIdentityTracker>();
 let fallbackAttemptSequence = 0;
 
+type LedgerRecord = Parameters<typeof recordRetrievalSurface>[1];
+
+/** The attempt that this call stored. A repeated request can find the one of an earlier call. */
 function recordMcpRetrieval(
 	context: ToolRegistrationContext,
-	input: Parameters<typeof recordRetrievalSurface>[1],
+	input: LedgerRecord,
 	reconcileTransientFailure: boolean,
-): void {
-	if (!context.captureRetrievalLedger) return;
+): string | null {
+	if (!context.captureRetrievalLedger) return null;
+	const { db } = context.store;
 	try {
-		const outcome = recordRetrievalSurface(context.store.db, input);
-		if (
-			reconcileTransientFailure &&
-			!outcome.ok &&
-			outcome.reason === "idempotency_conflict" &&
-			((input.retrievalStatus === "succeeded" && input.deliveryStatus === "handed_off") ||
-				(input.retrievalStatus === "no_results" && input.deliveryStatus === "not_attempted"))
-		) {
-			reconcileFailedRetrievalSurface(context.store.db, input);
-		}
+		const outcome = recordRetrievalSurface(db, input);
+		if (outcome.ok) return outcome.value.inserted ? input.attemptId : null;
+		if (!reconcileTransientFailure || outcome.reason !== "idempotency_conflict") return null;
+		const isHandoff =
+			input.retrievalStatus === "succeeded" && input.deliveryStatus === "handed_off";
+		const isEmpty =
+			input.retrievalStatus === "no_results" && input.deliveryStatus === "not_attempted";
+		if (!isHandoff && !isEmpty) return null;
+		if (reconcileFailedRetrievalSurface(db, input).ok) return input.attemptId;
+		return isHandoff ? recordRepeatedHandoff(context, input) : null;
 	} catch {
 		// MCP responses must remain independent from local diagnostics.
+		return null;
 	}
+}
+
+/**
+ * For a repeated request whose record says something else, because its handoff was taken back or
+ * other memories were found. What is given out now gets a record of its own.
+ */
+function recordRepeatedHandoff(
+	context: ToolRegistrationContext,
+	input: LedgerRecord,
+): string | null {
+	const attemptId = randomUUID();
+	const own = { ...input, attemptId, requestId: undefined };
+	return recordRetrievalSurface(context.store.db, own).ok ? attemptId : null;
 }
 
 function requestAttemptId(requestId: string | null): string {
@@ -317,9 +339,30 @@ function withCallIdentity(
 	return { ...input, requestId: identity.requestId, sourceSessionId: identity.sessionId };
 }
 
-type Retrieve<T> = (
+interface HeldMcpRetrieval<T> {
+	output: McpRetrievalResult<T>;
+	/** Whether the memories behind the result are still readable and unchanged. */
+	isReadable: () => boolean;
+}
+
+/** Either reads the store at once, or waits for something and holds its memories itself. */
+type Retrieve<T> =
+	| ((filters: MemoryFilters | undefined) => McpRetrievalResult<T>)
+	| { held: (filters: MemoryFilters | undefined) => Promise<HeldMcpRetrieval<T>> };
+
+/** Reads and holds in one snapshot, so a later edit isn't taken for what was read. */
+async function retrieveHeld<T>(
+	{ store }: ToolRegistrationContext,
+	retrieve: Retrieve<T>,
 	filters: MemoryFilters | undefined,
-) => McpRetrievalResult<T> | Promise<McpRetrievalResult<T>>;
+): Promise<HeldMcpRetrieval<T>> {
+	if (typeof retrieve !== "function") return retrieve.held(filters);
+	return inOneSnapshot(store.db, () => {
+		const output = retrieve(filters);
+		const sources = holdSources(store, output.memoryIds);
+		return { output, isReadable: () => sources.areReadable(output.memoryIds) };
+	});
+}
 
 export function withMcpRetrieval<T>(
 	context: ToolRegistrationContext,
@@ -329,94 +372,123 @@ export function withMcpRetrieval<T>(
 	return retrieveAndRecord(context, withCallIdentity(context, input), retrieve);
 }
 
+interface RetrievalRun {
+	context: ToolRegistrationContext;
+	input: McpRetrievalInput;
+	invocation: InvocationLedgerIdentity;
+	startedAt: Date;
+}
+
+/** What every record of a call holds, whatever came out of it. */
+function callFields({ context, input, invocation, startedAt }: RetrievalRun) {
+	const completedAt = new Date();
+	return {
+		attemptId: invocation.attemptId,
+		surface: input.surface,
+		trigger: "explicit",
+		startedAt: startedAt.toISOString(),
+		completedAt: completedAt.toISOString(),
+		recorderVersion: "mcp-retrieval-v1",
+		source: "mcp",
+		streamId: input.sourceSessionId ?? context.retrievalLedgerScopeId,
+		sourceSessionId: input.sourceSessionId ?? null,
+		requestId: invocation.requestId,
+		latencyMs: Math.max(0, completedAt.getTime() - startedAt.getTime()),
+		query: input.query,
+		limitRequested: input.limit,
+	} satisfies Partial<LedgerRecord>;
+}
+
+function failedRecord(run: RetrievalRun, filters: MemoryFilters | undefined): LedgerRecord {
+	return {
+		...callFields(run),
+		retrievalStatus: "failed",
+		deliveryStatus: "not_attempted",
+		candidateIds: [],
+		selectedIds: [],
+		filters,
+		failureCode: "tool_failed",
+		failureStage: "retrieval",
+	};
+}
+
+function resultRecord(
+	run: RetrievalRun,
+	output: McpRetrievalResult<unknown>,
+	filters: MemoryFilters | undefined,
+): LedgerRecord {
+	const { memoryIds, error, retrievalStatus } = output;
+	if (memoryIds.length > 0 && error == null)
+		return {
+			...callFields(run),
+			retrievalStatus: retrievalStatus === "unknown" ? "unknown" : "succeeded",
+			deliveryStatus: "handed_off",
+			candidateIds: memoryIds,
+			selectedIds: memoryIds,
+			candidateCount: output.candidateCount,
+			filters: output.filters ?? filters,
+		};
+	const isNotFound = error === "not_found" && memoryIds.length === 0;
+	const isFailed = (error != null && !isNotFound) || retrievalStatus === "failed";
+	const nothing = { ...failedRecord(run, output.filters ?? filters), candidateCount: 0 };
+	if (isFailed) return nothing;
+	return {
+		...nothing,
+		retrievalStatus: "no_results",
+		failureCode: undefined,
+		failureStage: undefined,
+	};
+}
+
+/** The use was recorded, and then its memories weren't given out. */
+class HandoffWithdrawnError extends Error {}
+
+/** Records the result right before it's given out. Throws when its memories aren't readable. */
+function recordHandoff(run: RetrievalRun, record: LedgerRecord, isReadable: () => boolean): void {
+	const { context } = run;
+	let withdrawn = false;
+	const store = () => {
+		const attemptId = recordMcpRetrieval(context, record, record.retrievalStatus !== "failed");
+		if (!attemptId) return undefined;
+		return () => {
+			withdrawn = true;
+			tryWithdrawRetrievalHandoff(context.store.db, attemptId);
+		};
+	};
+	try {
+		recordWhileReadable(
+			context.store.db,
+			isReadable,
+			context.captureRetrievalLedger ? store : null,
+		);
+	} catch (error) {
+		if (withdrawn && error instanceof Error) throw new HandoffWithdrawnError(error.message);
+		throw error;
+	}
+}
+
 async function retrieveAndRecord<T>(
 	context: ToolRegistrationContext,
 	input: McpRetrievalInput,
-	retrieve: (
-		filters: MemoryFilters | undefined,
-	) => McpRetrievalResult<T> | Promise<McpRetrievalResult<T>>,
+	retrieve: Retrieve<T>,
 ) {
 	const invocation = safeBeginInvocation(context, input);
-	const ledgerRequestId = invocation.requestId;
-	const attemptId = invocation.attemptId;
-	const startedAt = new Date();
+	const run = { context, input, invocation, startedAt: new Date() };
 	let filters: MemoryFilters | undefined;
 	try {
 		filters = input.resolveFilters?.();
-		const output = await retrieve(filters);
-		const completedAt = new Date();
+		const { output, isReadable } = await retrieveHeld(context, retrieve, filters);
 		const response = output.error ? errorContent(output.error) : jsonContent(output.value);
-		const streamId = input.sourceSessionId ?? context.retrievalLedgerScopeId;
-		const hasResults = output.memoryIds.length > 0;
-		const isNotFoundCompletion = output.error === "not_found" && !hasResults;
-		const isFailedResult =
-			(output.error != null && !isNotFoundCompletion) ||
-			(output.retrievalStatus === "failed" && !hasResults);
-		const recordedMemoryIds = isFailedResult ? [] : output.memoryIds;
-		const deliveredRetrievalStatus = output.retrievalStatus === "unknown" ? "unknown" : "succeeded";
-		recordMcpRetrieval(
-			context,
-			{
-				attemptId,
-				surface: input.surface,
-				trigger: "explicit",
-				startedAt: startedAt.toISOString(),
-				completedAt: completedAt.toISOString(),
-				retrievalStatus: isFailedResult
-					? "failed"
-					: hasResults
-						? deliveredRetrievalStatus
-						: "no_results",
-				deliveryStatus: isFailedResult || !hasResults ? "not_attempted" : "handed_off",
-				candidateIds: recordedMemoryIds,
-				selectedIds: recordedMemoryIds,
-				candidateCount: hasResults && !isFailedResult ? output.candidateCount : 0,
-				recorderVersion: "mcp-retrieval-v1",
-				source: "mcp",
-				streamId,
-				sourceSessionId: input.sourceSessionId ?? null,
-				requestId: ledgerRequestId,
-				latencyMs: Math.max(0, completedAt.getTime() - startedAt.getTime()),
-				filters: output.filters ?? filters,
-				query: input.query,
-				limitRequested: input.limit,
-				failureCode: isFailedResult ? "tool_failed" : undefined,
-				failureStage: isFailedResult ? "retrieval" : undefined,
-			},
-			!isFailedResult,
-		);
-		safeCompleteInvocation(context, invocation, isFailedResult ? "failed" : "completed");
+		const record = resultRecord(run, output, filters);
+		recordHandoff(run, record, isReadable);
+		const status = record.retrievalStatus === "failed" ? "failed" : "completed";
+		safeCompleteInvocation(context, invocation, status);
 		return response;
 	} catch (error) {
-		const completedAt = new Date();
-		const streamId = input.sourceSessionId ?? context.retrievalLedgerScopeId;
-		recordMcpRetrieval(
-			context,
-			{
-				attemptId,
-				surface: input.surface,
-				trigger: "explicit",
-				startedAt: startedAt.toISOString(),
-				completedAt: completedAt.toISOString(),
-				retrievalStatus: "failed",
-				deliveryStatus: "not_attempted",
-				candidateIds: [],
-				selectedIds: [],
-				recorderVersion: "mcp-retrieval-v1",
-				source: "mcp",
-				streamId,
-				sourceSessionId: input.sourceSessionId ?? null,
-				requestId: ledgerRequestId,
-				latencyMs: Math.max(0, completedAt.getTime() - startedAt.getTime()),
-				query: input.query,
-				limitRequested: input.limit,
-				filters,
-				failureCode: "tool_failed",
-				failureStage: "retrieval",
-			},
-			false,
-		);
-		safeCompleteInvocation(context, invocation, "failed");
+		// A withdrawn handoff has its final record, so a repeated request gets one of its own.
+		const isRecorded = error instanceof HandoffWithdrawnError;
+		if (!isRecorded) recordMcpRetrieval(context, failedRecord(run, filters), false);
+		safeCompleteInvocation(context, invocation, isRecorded ? "completed" : "failed");
 		return errorContent(error instanceof Error ? error.message : String(error));
 	}
 }

@@ -8,6 +8,7 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { isDatabaseFileUnchanged } from "../database-file-identity.js";
 import { connectReadOnly } from "../db.js";
+import { holdPack } from "../held-pack.js";
 import {
 	type LocalIdentityGenerationMarker,
 	readLocalIdentityGenerationMarker,
@@ -98,14 +99,15 @@ port.on("message", (message: PackWorkerRequest) => {
 			port.postMessage({ type: "error", id: message.id, code: "refused" });
 			return;
 		}
-		const store = createMemoryReadHandle(db, message.job.proof);
-		const artifacts = assemblePackArtifacts(store, message.job.request);
+		const { proof, request } = message.job;
+		const store = { ...createMemoryReadHandle(db, proof), databaseFile: () => opened };
+		const held = holdPack(store, () => assemblePackArtifacts(store, request));
 		// A switch that committed while the pack was assembled may have changed what it read.
 		if (!generationMatches(message.job)) {
 			port.postMessage({ type: "error", id: message.id, code: "refused" });
 			return;
 		}
-		port.postMessage({ type: "result", id: message.id, artifacts });
+		port.postMessage({ type: "result", id: message.id, held });
 	} catch {
 		port.postMessage({ type: "error", id: message.id, code: "assembly_failed" });
 	}

@@ -35,7 +35,12 @@ const row = (overrides: Partial<RefQueryResult> = {}): RefQueryResult => ({
 
 function fixture(rows = [row()], overrides: Partial<FileContextRunnerOptions> = {}) {
 	const findByFile = vi.fn(() => rows);
-	const store = { db: {} as MemoryStore["db"], findByFile };
+	const store = {
+		db: { inTransaction: true } as MemoryStore["db"],
+		findByFile,
+		sourceTokens: (ids: readonly number[]) => new Map(ids.map((id) => [id, `${id}`])),
+		stillReadable: vi.fn((tokens: readonly string[]) => new Set(tokens)),
+	};
 	const dependencies = {
 		getStore: vi.fn(() => store),
 		findByFile,
@@ -84,6 +89,13 @@ describe("createFileContextRunner selection parity", () => {
 			expect(text).not.toMatch(/^25 /m);
 		},
 	);
+
+	it("gives no context when a memory stopped being readable while it was recorded", () => {
+		const f = fixture([row({ id: 7 })], { findByFile: undefined });
+		f.store.stillReadable.mockReturnValue(new Set());
+		expect(f.runner.run(request)).toEqual({ continue: true });
+		expect(f.updateDelivery).toHaveBeenLastCalledWith("attempt-1", "failed");
+	});
 
 	it("scores files_modified, ignores files_read breadth, and dedupes by origin session", () => {
 		// Arrange: reuse the CLI's broad crawl / older targeted-fix case, plus ties.

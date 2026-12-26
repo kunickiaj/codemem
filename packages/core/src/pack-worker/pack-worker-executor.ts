@@ -22,7 +22,8 @@ import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { type DatabaseFileIdentity, isDatabaseFileUnchanged } from "../database-file-identity.js";
-import type { PackArtifacts, PackAssemblyRequest } from "../pack.js";
+import { type HeldPack, hasCompleteSources, isHeldPackReadable } from "../held-pack.js";
+import type { PackAssemblyRequest } from "../pack.js";
 import { packArtifactMemoryIds } from "../pack-memory-ids.js";
 import { SemanticIdentityChangedError } from "../semantic/semantic-executor-seam.js";
 import {
@@ -72,7 +73,7 @@ export interface PackWorkerExecutor {
 	assemble(
 		request: PackAssemblyRequest,
 		options?: { signal?: AbortSignal },
-	): Promise<PackArtifacts | null>;
+	): Promise<HeldPack | null>;
 	close(): Promise<void>;
 }
 
@@ -142,7 +143,7 @@ export function startPackWorkerThread(
 }
 
 interface PendingJob {
-	finish(artifacts: PackArtifacts | null): void;
+	finish(held: HeldPack | null): void;
 	timer: ReturnType<typeof setTimeout>;
 }
 
@@ -173,7 +174,7 @@ class PackWorkerClient {
 		return !this.closed && this.consecutiveFailures < MAX_CONSECUTIVE_FAILURES;
 	}
 
-	async run(job: PackWorkerJob, signal?: AbortSignal): Promise<PackArtifacts | null> {
+	async run(job: PackWorkerJob, signal?: AbortSignal): Promise<HeldPack | null> {
 		if (!this.usable || this.pending.size + this.starting >= this.options.maxPending) {
 			return null;
 		}
@@ -192,13 +193,13 @@ class PackWorkerClient {
 		if (!transport) return null;
 		const id = this.nextId++;
 		return new Promise((resolve) => {
-			const finish = (artifacts: PackArtifacts | null) => {
+			const finish = (held: HeldPack | null) => {
 				const entry = this.pending.get(id);
 				if (!entry) return;
 				this.pending.delete(id);
 				clearTimeout(entry.timer);
 				signal?.removeEventListener("abort", abandon);
-				resolve(artifacts);
+				resolve(held);
 			};
 			const abandon = () => finish(null);
 			// A worker that is still busy after the limit is replaced, not waited for.
@@ -283,7 +284,7 @@ class PackWorkerClient {
 		if (!entry) return;
 		if (reply.type === "result") {
 			this.consecutiveFailures = 0;
-			entry.finish(reply.artifacts);
+			entry.finish(reply.held);
 			return;
 		}
 		entry.finish(null);
@@ -325,13 +326,14 @@ class PackWorkerClient {
 /**
  * Whether the pack may go to the store's current Identity: every memory it or its trace
  * names is visible to that Identity and not forgotten. A pack with no complete inventory
- * of the memories it names may not.
+ * of the memories it names may not, nor one that doesn't prove for each memory which version
+ * its text came from, or whose text came from another version.
  */
-function mayDeliver(store: PackWorkerStore, artifacts: PackArtifacts): boolean {
-	const ids = packArtifactMemoryIds(artifacts);
-	if (!ids) return false;
+function mayDeliver(store: PackWorkerStore, held: HeldPack): boolean {
+	const ids = packArtifactMemoryIds(held.artifacts);
+	if (!ids || !hasCompleteSources(held)) return false;
 	const deliverable = store.deliverableMemoryIds(ids);
-	return ids.every((id) => deliverable.has(id));
+	return ids.every((id) => deliverable.has(id)) && isHeldPackReadable(store, held.sources);
 }
 
 /** The path must still lead to the file the store's connection opened. */
@@ -361,15 +363,15 @@ export function createPackWorkerExecutor(options: PackWorkerOptions): PackWorker
 			const requestGeneration = generation;
 			const proof = captureDeliveryProof(store);
 			assertStoreFileUnchanged(opened);
-			const artifacts = await client.run({ proof, request }, executionOptions?.signal);
-			const deliverable = artifacts !== null && mayDeliver(store, artifacts);
+			const held = await client.run({ proof, request }, executionOptions?.signal);
+			const deliverable = held !== null && mayDeliver(store, held);
 			// Read last, after the check of what the pack names: a switch that commits while
 			// that check runs must still refuse the pack. Read whether or not the worker
 			// answered, so that a failed request is not served under a new Identity either.
 			assertStoreFileUnchanged(opened);
 			assertProofUnchanged(store, proof);
 			if (generation !== requestGeneration) throw new SemanticIdentityChangedError();
-			return deliverable ? artifacts : null;
+			return deliverable ? held : null;
 		},
 		async close() {
 			await client.close();
