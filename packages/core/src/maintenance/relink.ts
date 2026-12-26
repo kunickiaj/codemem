@@ -50,8 +50,8 @@ function countActiveMemories(db: Database, sessionIds: number[]): Map<number, nu
 
 /**
  * What a report reads. It leaves out the Project name of a session with an unreadable memory, and
- * doesn't find such a session by its Project. Whether a group can be merged is told from every name,
- * so that the report says what a change would do.
+ * doesn't find a group by a Project that only such sessions have. Whether and how a group is merged
+ * is told from all its sessions, so that the report says what a change would do.
  */
 interface RelinkReadOptions extends RawEventRelinkReportOptions {
 	countAll?: boolean;
@@ -61,8 +61,8 @@ interface RelinkReadOptions extends RawEventRelinkReportOptions {
 function loadRelinkSessions(db: Database, opts: RelinkReadOptions) {
 	const shown = opts.shown ?? { sql: "1", params: [] };
 	const projectFilter = opts.allProjects ? null : opts.project?.trim() || null;
-	const projectClauseSql = projectFilter ? `AND s.project = ? AND ${shown.sql}` : "";
-	const params = [...shown.params, ...(projectFilter ? [projectFilter, ...shown.params] : [])];
+	const projectClauseSql = projectFilter ? "AND s.project = ?" : "";
+	const params = [...shown.params, ...(projectFilter ? [projectFilter] : [])];
 	return db
 		.prepare(
 			`SELECT
@@ -119,23 +119,29 @@ function shownProject(session: { project: string | null; session_shown: number }
 	return session.session_shown ? session.project : null;
 }
 
+type RelinkSession = ReturnType<typeof loadRelinkSessions>[number];
+
+function groupRelinkSessions(db: Database, opts: RelinkReadOptions): Map<string, RelinkSession[]> {
+	const groups = new Map<string, RelinkSession[]>();
+	for (const row of loadRelinkSessions(db, opts)) {
+		const stableId = String(row.stable_id || "").trim();
+		const source = String(row.source || "opencode").trim() || "opencode";
+		const key = `${source}:${stableId}`;
+		const list = groups.get(key) ?? [];
+		list.push(row);
+		groups.set(key, list);
+	}
+	if (opts.allProjects || !opts.project?.trim()) return groups;
+	return new Map([...groups].filter(([, group]) => group.some((row) => row.session_shown)));
+}
+
 function getRawEventRelinkReportFromDb(
 	db: Database,
 	opts: RelinkReadOptions = {},
 ): RawEventRelinkReport {
 	const limit = Math.max(1, opts.limit ?? 25);
-	const rows = loadRelinkSessions(db, opts);
-
-	const groups = new Map<string, typeof rows>();
-	for (const row of rows) {
-		const stableId = String(row.stable_id || "").trim();
-		const source = String(row.source || "opencode").trim() || "opencode";
-		const key = `${source}:${stableId}`;
-		if (!key) continue;
-		const list = groups.get(key) ?? [];
-		list.push(row);
-		groups.set(key, list);
-	}
+	const groups = groupRelinkSessions(db, opts);
+	const rows = [...groups.values()].flat();
 
 	// Applying the plan runs every time the Viewer starts. Counting memories for sessions with
 	// nothing to merge took 11 seconds on a 13 GB store, so only the report counts them all.
