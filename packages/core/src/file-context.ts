@@ -1,8 +1,16 @@
 import { randomUUID } from "node:crypto";
+import {
+	holdSources,
+	recordWhileReadable,
+	SourcesUnavailableError,
+	type UndoRecord,
+} from "./held-sources.js";
+import { inOneSnapshot } from "./memory-reads.js";
 import type { RefQueryResult } from "./ref-queries.js";
 import {
 	type RetrievalLedgerWriteOutcome,
 	tryUpdateRetrievalDelivery,
+	tryWithdrawRetrievalHandoff,
 } from "./retrieval-ledger.js";
 import {
 	type RetrievalSurfaceRecordInput,
@@ -40,7 +48,7 @@ export interface FileContextSkip {
 
 export interface FileContextRunnerOptions {
 	/** Caller owns the store lifetime; skipped attempts can also acquire it for the ledger. */
-	getStore: () => Pick<MemoryStore, "db" | "findByFile">;
+	getStore: () => Pick<MemoryStore, "db" | "findByFile" | "sourceTokens" | "stillReadable">;
 	sourceSessionId: string | null;
 	requestId?: string;
 	/** Transports acknowledge only after the host output has been written. */
@@ -114,18 +122,30 @@ function recordAttempt(context: RunnerContext, input: AttemptInput): void {
 	}
 }
 
-function updateDelivery(context: RunnerContext, status: "handed_off" | "failed"): void {
-	if (status === "handed_off" && context.deferDelivery) return;
+/** Returns how to take the handoff back, when this call stored it. */
+function updateDelivery(
+	context: RunnerContext,
+	status: "handed_off" | "failed",
+): UndoRecord | undefined {
 	if (context.ledgerEnabled?.() === false) return;
 	try {
 		if (context.updateDelivery) {
 			context.updateDelivery(context.attemptId, status);
 			return;
 		}
-		tryUpdateRetrievalDelivery(context.getStore().db, context.attemptId, status);
+		const { db } = context.getStore();
+		const outcome = tryUpdateRetrievalDelivery(db, context.attemptId, status);
+		if (status === "handed_off" && outcome.ok && outcome.value.changed)
+			return () => tryWithdrawRetrievalHandoff(db, context.attemptId);
 	} catch {
 		// Delivery remains successful even if attribution cannot be updated.
 	}
+}
+
+/** Null when the caller records the handoff later, or nothing is recorded at all. */
+function handoffRecord(context: RunnerContext): (() => UndoRecord | undefined) | null {
+	if (context.deferDelivery || context.ledgerEnabled?.() === false) return null;
+	return () => updateDelivery(context, "handed_off");
 }
 
 function parseJsonArray(value: string | null | undefined): string[] {
@@ -259,12 +279,42 @@ function fileStaleness(rows: RefQueryResult[], fileMtimeMs: number): Staleness {
 	return null;
 }
 
-function queryRows(context: RunnerContext, request: FileContextRequest): RefQueryResult[] | null {
+interface HeldRows {
+	rows: RefQueryResult[];
+	/** Records that some of the rows are given out. Throws when they changed or aren't readable. */
+	release(shown: RefQueryResult[], record: (() => UndoRecord | undefined) | null): void;
+}
+
+/** Reads the rows and holds them in one snapshot, so a later edit isn't taken for what was read. */
+function findRows(context: RunnerContext, { relativePath, project }: FileContextRequest): HeldRows {
+	const options = { limit: FETCH_LIMIT, ...(project ? { project } : {}) };
+	// Rows from an injected lookup don't come from the store.
+	if (context.findByFile)
+		return {
+			rows: context.findByFile(relativePath, options),
+			release: (_, record) => void record?.(),
+		};
+	const store = context.getStore();
+	return inOneSnapshot(store.db, () => {
+		const rows = store.findByFile(relativePath, options);
+		const sources = holdSources(
+			store,
+			rows.map((row) => row.id),
+		);
+		return {
+			rows,
+			release(shown, record) {
+				const ids = shown.map((row) => row.id);
+				recordWhileReadable(store.db, () => sources.areReadable(ids), record);
+			},
+		};
+	});
+}
+
+function queryRows(context: RunnerContext, request: FileContextRequest): HeldRows | null {
 	const { relativePath, project } = request;
 	try {
-		const options = { limit: FETCH_LIMIT, ...(project ? { project } : {}) };
-		if (context.findByFile) return context.findByFile(relativePath, options);
-		return context.getStore().findByFile(relativePath, options);
+		return findRows(context, request);
 	} catch (err) {
 		context.log?.(
 			`codemem claude-hook-file-context query failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -304,7 +354,7 @@ function recordSelection(
 function deliverContext(
 	context: RunnerContext,
 	request: FileContextRequest,
-	rows: RefQueryResult[],
+	found: HeldRows,
 	top: RefQueryResult[],
 	staleness: Staleness,
 ): FileContextResult {
@@ -317,9 +367,15 @@ function deliverContext(
 		return { continue: true };
 	}
 	context.log?.(
-		`file_context.ok path=${JSON.stringify(relativePath)} candidates=${rows.length} surfaced=${top.length} project=${JSON.stringify(project ?? "")} stale=${staleness ? "true" : "false"}`,
+		`file_context.ok path=${JSON.stringify(relativePath)} candidates=${found.rows.length} surfaced=${top.length} project=${JSON.stringify(project ?? "")} stale=${staleness ? "true" : "false"}`,
 	);
-	updateDelivery(context, "handed_off");
+	try {
+		found.release(top, handoffRecord(context));
+	} catch (error) {
+		if (!(error instanceof SourcesUnavailableError)) throw error;
+		updateDelivery(context, "failed");
+		return { continue: true };
+	}
 	return {
 		hookSpecificOutput: {
 			hookEventName: "PreToolUse",
@@ -331,8 +387,9 @@ function deliverContext(
 
 function runFileContext(context: RunnerContext, request: FileContextRequest): FileContextResult {
 	const { relativePath, project } = request;
-	const rows = queryRows(context, request);
-	if (rows === null) return { continue: true };
+	const found = queryRows(context, request);
+	if (found === null) return { continue: true };
+	const { rows } = found;
 	if (rows.length === 0) {
 		context.log?.(
 			`file_context.skip reason=no_observations path=${JSON.stringify(relativePath)} project=${JSON.stringify(project ?? "")}`,
@@ -356,7 +413,7 @@ function runFileContext(context: RunnerContext, request: FileContextRequest): Fi
 	}
 	const staleness = fileStaleness(top, request.fileMtimeMs);
 	recordSelection(context, request, rows, top);
-	return deliverContext(context, request, rows, top, staleness);
+	return deliverContext(context, request, found, top, staleness);
 }
 
 /**

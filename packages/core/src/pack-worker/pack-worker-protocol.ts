@@ -1,6 +1,7 @@
 import type { DatabaseFileIdentity } from "../database-file-identity.js";
+import type { HeldPack } from "../held-pack.js";
 import type { LocalIdentityGenerationMarker } from "../local-identity-generation.js";
-import type { PackArtifacts, PackAssemblyRequest } from "../pack.js";
+import type { PackAssemblyRequest } from "../pack.js";
 import type { RuntimeProof } from "../semantic/semantic-worker-protocol.js";
 
 /** What the worker is started with: the store file as the store identified it at open. */
@@ -37,5 +38,5 @@ export type PackWorkerRequest =
  */
 export type PackWorkerReply =
 	| { type: "ready" }
-	| { type: "result"; id: number; artifacts: PackArtifacts }
+	| { type: "result"; id: number; held: HeldPack }
 	| { type: "error"; id: number; code: "assembly_failed" | "expired" | "refused" };

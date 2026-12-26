@@ -23,6 +23,12 @@ The following entries are automatically recalled past-session memories that may 
 
 ${packText}`;
 
+/** The hook logs once its output is written. */
+async function loggedLines(path: string): Promise<string[]> {
+	await new Promise(setImmediate);
+	return readFileSync(path, "utf8").trim().split("\n");
+}
+
 describe("codex-hook-inject command", () => {
 	let tempDir: string;
 	let pluginLogPath: string;
@@ -38,7 +44,9 @@ describe("codex-hook-inject command", () => {
 		process.env.CODEMEM_CODEX_LOCAL_PACK_ONLY = "1";
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		// The hooks log once their output is written.
+		await new Promise(setImmediate);
 		if (originalLocalPackOnly === undefined) delete process.env.CODEMEM_CODEX_LOCAL_PACK_ONLY;
 		else process.env.CODEMEM_CODEX_LOCAL_PACK_ONLY = originalLocalPackOnly;
 		if (originalPluginLogPath === undefined) delete process.env.CODEMEM_PLUGIN_LOG_PATH;
@@ -581,8 +589,7 @@ describe("codex-hook-inject command", () => {
 			},
 		);
 
-		const log = readFileSync(pluginLogPath, "utf8");
-		const line = log.trim().split("\n").pop() ?? "";
+		const line = (await loggedLines(pluginLogPath)).pop() ?? "";
 		expect(line).toContain("inject.pack.ok");
 		expect(line).toContain("source=codex");
 		expect(line).toContain("origin=local");

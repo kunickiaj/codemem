@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { logHookEvent, pluginLogPath } from "./claude-hook-plugin-log.js";
+import { logHookEvent, logHookEventAfterOutput, pluginLogPath } from "./claude-hook-plugin-log.js";
 
 function slashPath(value: string): string {
 	return value.replace(/\\/g, "/");
@@ -26,6 +26,16 @@ describe("claude-hook-plugin-log", () => {
 			else process.env[key] = value;
 		}
 		rmSync(baseDir, { recursive: true, force: true });
+	});
+
+	it("writes a later line to the log that was set when it was asked for", async () => {
+		const target = join(baseDir, "asked.log");
+		process.env.CODEMEM_PLUGIN_LOG_PATH = target;
+		logHookEventAfterOutput("inject.pack.ok");
+		process.env.CODEMEM_PLUGIN_LOG_PATH = join(baseDir, "other.log");
+		await new Promise(setImmediate);
+		expect(readFileSync(target, "utf8")).toContain("inject.pack.ok");
+		expect(existsSync(join(baseDir, "other.log"))).toBe(false);
 	});
 
 	describe("pluginLogPath", () => {

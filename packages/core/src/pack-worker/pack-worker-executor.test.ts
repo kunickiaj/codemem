@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "../coordinator-ed25519-key-id-test-fixtures.js";
+import { type HeldPack, holdPack } from "../held-pack.js";
 import { ensureLocalIdentitySwitchSchema } from "../local-identity-switch.js";
 import { assemblePackArtifacts, type PackArtifacts, type PackAssemblyRequest } from "../pack.js";
 import { packArtifactMemoryIds } from "../pack-memory-ids.js";
@@ -43,6 +44,15 @@ function request(overrides: Partial<PackAssemblyRequest> = {}): PackAssemblyRequ
 function usageRows(): number {
 	const row = store.db.prepare("SELECT count(*) AS n FROM usage_events WHERE event = 'pack'").get();
 	return (row as { n: number }).n;
+}
+
+/** A reply with a token for each memory, also for one that the store gives none for. */
+function held(artifacts: PackArtifacts): HeldPack {
+	const removed = new Set(artifacts.response.metrics.removed_ids);
+	const ids = (packArtifactMemoryIds(artifacts) ?? []).filter((id) => !removed.has(id));
+	const tokens = store.sourceTokens(ids);
+	const sources = [...new Set(ids)].map((id) => tokens.get(id) ?? `${id}.${"0".repeat(64)}`);
+	return { artifacts, sources };
 }
 
 /** A worker that answers each request with what `reply` returns, on the next turn. */
@@ -137,10 +147,12 @@ describe("a pack assembled in the worker thread", () => {
 		const fromWorker = await executor.assemble(request());
 		const fromThisThread = assemblePackArtifacts(store, request());
 
-		expect(fromWorker).toEqual(fromThisThread);
-		expect(fromWorker?.response.item_ids.toSorted()).toEqual(fixture.visibleIds.toSorted());
-		expect(fromWorker?.response.pack_text).not.toContain(fixture.unauthorizedTitle);
-		expect(packArtifactMemoryIds(fromWorker as PackArtifacts)).not.toContain(
+		expect(fromWorker?.artifacts).toEqual(fromThisThread);
+		expect(fromWorker?.artifacts.response.item_ids.toSorted()).toEqual(
+			fixture.visibleIds.toSorted(),
+		);
+		expect(fromWorker?.artifacts.response.pack_text).not.toContain(fixture.unauthorizedTitle);
+		expect(packArtifactMemoryIds(fromWorker?.artifacts as PackArtifacts)).not.toContain(
 			fixture.unauthorizedId,
 		);
 	}, 30_000);
@@ -152,8 +164,8 @@ describe("a pack assembled in the worker thread", () => {
 		const fromWorker = await executor.assemble(request());
 
 		// Without the key the coordinator scope is closed to the worker as it is to the store.
-		expect(fromWorker?.response.item_ids).toEqual([fixture.personalId]);
-		expect(fromWorker).toEqual(assemblePackArtifacts(store, request()));
+		expect(fromWorker?.artifacts.response.item_ids).toEqual([fixture.personalId]);
+		expect(fromWorker?.artifacts).toEqual(assemblePackArtifacts(store, request()));
 	}, 30_000);
 
 	it("records no usage itself: the store's async build records it once", async () => {
@@ -164,7 +176,7 @@ describe("a pack assembled in the worker thread", () => {
 			project: "mixed-domain-fixture",
 		});
 
-		expect(await offThread.mock.results[0]?.value).toEqual(artifacts);
+		expect((await offThread.mock.results[0]?.value)?.artifacts).toEqual(artifacts);
 		expect(artifacts.response.item_ids.toSorted()).toEqual(fixture.visibleIds.toSorted());
 		expect(usageRows()).toBe(1);
 	}, 30_000);
@@ -175,7 +187,7 @@ describe("delivery checks on this thread", () => {
 		const real = assemblePackArtifacts(store, request());
 		const worker = fakeWorker((message) => {
 			store.actorId = "local:someone-else";
-			return { type: "result", id: message.id, artifacts: real };
+			return { type: "result", id: message.id, held: held(real) };
 		});
 		executor = createPackWorkerExecutor({ store, createWorker: worker.createWorker });
 
@@ -193,7 +205,7 @@ describe("delivery checks on this thread", () => {
 			vi.mocked(store.scopeResolutionDeviceContext).mockReturnValue({
 				expectedPublicKey: "another-runtime-key",
 			});
-			return { type: "result", id: message.id, artifacts: real };
+			return { type: "result", id: message.id, held: held(real) };
 		});
 		executor = createPackWorkerExecutor({ store, createWorker: worker.createWorker });
 
@@ -227,7 +239,7 @@ describe("delivery checks on this thread", () => {
 		const worker = fakeWorker((message) => ({
 			type: "result",
 			id: message.id,
-			artifacts: withHidden,
+			held: held(withHidden),
 		}));
 		executor = createPackWorkerExecutor({ store, createWorker: worker.createWorker });
 
@@ -241,8 +253,37 @@ describe("delivery checks on this thread", () => {
 		const worker = fakeWorker((message) => ({
 			type: "result",
 			id: message.id,
-			artifacts: withHidden,
+			held: held(withHidden),
 		}));
+		executor = createPackWorkerExecutor({ store, createWorker: worker.createWorker });
+
+		expect(await executor.assemble(request())).toBeNull();
+	});
+
+	it("hands back a pack when a memory was edited while the worker assembled it", async () => {
+		const real = holdPack(store, () => assemblePackArtifacts(store, request()));
+		const edit = store.db.prepare("UPDATE memory_items SET title = ? WHERE id = ?");
+		const worker = fakeWorker((message) => {
+			if (message.id === 2) edit.run("Edited", fixture.authorizedId);
+			return { type: "result", id: message.id, held: real };
+		});
+		executor = createPackWorkerExecutor({ store, createWorker: worker.createWorker });
+
+		expect((await executor.assemble(request()))?.artifacts).toEqual(real.artifacts);
+		expect(await executor.assemble(request())).toBeNull();
+	});
+
+	it.each<[string, (tokens: string[], others: string[]) => string[] | null]>([
+		["the tokens of its memories", () => null],
+		["any token", () => []],
+		["the token of one memory", (tokens) => tokens.slice(1)],
+		["the right tokens", (tokens, others) => [...tokens.slice(1), ...others]],
+	])("hands back a pack without %s", async (_name, change) => {
+		const { artifacts, sources } = holdPack(store, () => assemblePackArtifacts(store, request()));
+		const others = [...store.sourceTokens([memoryInItsOwnProject()]).values()];
+		expect(others).toHaveLength(1);
+		const reply = { artifacts, sources: change([...(sources ?? [])], others) };
+		const worker = fakeWorker((message) => ({ type: "result", id: message.id, held: reply }));
 		executor = createPackWorkerExecutor({ store, createWorker: worker.createWorker });
 
 		expect(await executor.assemble(request())).toBeNull();
@@ -254,7 +295,7 @@ describe("delivery checks on this thread", () => {
 			store.db
 				.prepare("DELETE FROM scope_memberships WHERE scope_id = ?")
 				.run(fixture.authorizedScopeId);
-			return { type: "result", id: message.id, artifacts: real };
+			return { type: "result", id: message.id, held: held(real) };
 		});
 		executor = createPackWorkerExecutor({ store, createWorker: worker.createWorker });
 
@@ -264,7 +305,7 @@ describe("delivery checks on this thread", () => {
 
 	it("sends the worker the Identity and nothing else about the caller", async () => {
 		const real = assemblePackArtifacts(store, request());
-		const worker = fakeWorker((message) => ({ type: "result", id: message.id, artifacts: real }));
+		const worker = fakeWorker((message) => ({ type: "result", id: message.id, held: held(real) }));
 		executor = createPackWorkerExecutor({ store, createWorker: worker.createWorker });
 
 		await executor.assemble(request());
@@ -290,7 +331,7 @@ describe("a memory forgotten while the worker assembled the pack", () => {
 		const real = assemblePackArtifacts(store, request());
 		const worker = fakeWorker((message) => {
 			store.forget(fixture.personalId);
-			return { type: "result", id: message.id, artifacts: real };
+			return { type: "result", id: message.id, held: held(real) };
 		});
 		executor = createPackWorkerExecutor({ store, createWorker: worker.createWorker });
 
@@ -305,7 +346,7 @@ describe("a memory forgotten while the worker assembled the pack", () => {
 		withTrimmed.trace.assembly.trimmed_ids.push(fixture.personalId);
 		const worker = fakeWorker((message) => {
 			store.forget(fixture.personalId);
-			return { type: "result", id: message.id, artifacts: withTrimmed };
+			return { type: "result", id: message.id, held: held(withTrimmed) };
 		});
 		executor = createPackWorkerExecutor({ store, createWorker: worker.createWorker });
 
@@ -335,7 +376,7 @@ describe("a memory named only in the change from the previous pack", () => {
 			store.db
 				.prepare("DELETE FROM scope_memberships WHERE scope_id = ?")
 				.run(fixture.authorizedScopeId);
-			return { type: "result", id: message.id, artifacts: withRemoved };
+			return { type: "result", id: message.id, held: held(withRemoved) };
 		});
 		executor = createPackWorkerExecutor({ store, createWorker: worker.createWorker });
 
@@ -350,7 +391,7 @@ describe("a local Identity switch that committed in the store only", () => {
 		const worker = fakeWorker((message) => {
 			// The configuration still names the old Identity, so the process looks current.
 			commitSwitchInStore("local:switched-to");
-			return { type: "result", id: message.id, artifacts: real };
+			return { type: "result", id: message.id, held: held(real) };
 		});
 		executor = createPackWorkerExecutor({ store, createWorker: worker.createWorker });
 
@@ -390,7 +431,7 @@ describe("a local Identity switch that committed in the store only", () => {
 
 	it("refuses a pack when the switch commits while its memories are checked for delivery", async () => {
 		const real = assemblePackArtifacts(store, request());
-		const worker = fakeWorker((message) => ({ type: "result", id: message.id, artifacts: real }));
+		const worker = fakeWorker((message) => ({ type: "result", id: message.id, held: held(real) }));
 		executor = createPackWorkerExecutor({ store, createWorker: worker.createWorker });
 		const check = store.deliverableMemoryIds.bind(store);
 		vi.spyOn(store, "deliverableMemoryIds").mockImplementation((ids) => {
@@ -457,7 +498,7 @@ describe("a local Identity switch that committed in the store only", () => {
 
 	it("refuses before asking the worker when the switch had already committed", async () => {
 		const real = assemblePackArtifacts(store, request());
-		const worker = fakeWorker((message) => ({ type: "result", id: message.id, artifacts: real }));
+		const worker = fakeWorker((message) => ({ type: "result", id: message.id, held: held(real) }));
 		executor = createPackWorkerExecutor({ store, createWorker: worker.createWorker });
 		commitSwitchInStore("local:switched-to");
 
@@ -470,12 +511,12 @@ describe("a local Identity switch that committed in the store only", () => {
 	it("sends the worker the generation the store has persisted", async () => {
 		commitSwitchInStore(store.actorId);
 		const real = assemblePackArtifacts(store, request());
-		const worker = fakeWorker((message) => ({ type: "result", id: message.id, artifacts: real }));
+		const worker = fakeWorker((message) => ({ type: "result", id: message.id, held: held(real) }));
 		executor = createPackWorkerExecutor({ store, createWorker: worker.createWorker });
 
 		const delivered = await executor.assemble(request());
 
-		expect(delivered).toEqual(real);
+		expect(delivered).toEqual(held(real));
 		expect(worker.posted[0]).toMatchObject({
 			job: { proof: { identityGeneration: { generation: 1, actorId: store.actorId } } },
 		});
@@ -566,7 +607,7 @@ describe("a worker that cannot do the work", () => {
 
 	it("asks the worker for no more packs at once than its limit, however they arrive", async () => {
 		const real = assemblePackArtifacts(store, request());
-		const worker = fakeWorker((message) => ({ type: "result", id: message.id, artifacts: real }));
+		const worker = fakeWorker((message) => ({ type: "result", id: message.id, held: held(real) }));
 		executor = createPackWorkerExecutor({
 			store,
 			createWorker: worker.createWorker,
@@ -582,7 +623,7 @@ describe("a worker that cannot do the work", () => {
 		expect(worker.posted.filter((message) => message.type === "assemble")).toHaveLength(8);
 		expect(outcomes.filter((outcome) => outcome !== null)).toHaveLength(8);
 		// The limit is on packs waiting at once: later requests are taken again.
-		expect(await assembler.assemble(request())).toEqual(real);
+		expect((await assembler.assemble(request()))?.artifacts).toEqual(real);
 	});
 
 	it("hands back packs that wait for the worker to start when it is closed", async () => {

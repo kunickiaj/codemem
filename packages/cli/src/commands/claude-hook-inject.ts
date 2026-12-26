@@ -2,7 +2,7 @@ import { MemoryStore, resolveDbPath, resolveHookProject } from "@codemem/core";
 import { Command } from "commander";
 import { helpStyle } from "../help-style.js";
 import { addDbOption, type DbOpts, resolveDbOpt } from "../shared-options.js";
-import { logHookEvent } from "./claude-hook-plugin-log.js";
+import { logHookEvent, logHookEventAfterOutput } from "./claude-hook-plugin-log.js";
 import {
 	buildInjectQuery,
 	normalizePromptText,
@@ -122,6 +122,7 @@ async function buildLocalPack(
 	workingSetPaths: string[] = [],
 ): Promise<PackResult> {
 	const store = new MemoryStore(dbPath);
+	let sources: readonly string[] = [];
 	try {
 		const limit = parsePositiveInt(process.env.CODEMEM_INJECT_LIMIT, 8);
 		const budget = parsePositiveInt(process.env.CODEMEM_INJECT_TOKEN_BUDGET, 800);
@@ -132,7 +133,19 @@ async function buildLocalPack(
 		if (workingSetPaths.length > 0) {
 			filters.working_set_paths = workingSetPaths;
 		}
-		const pack = await store.buildMemoryPackAsync(context, limit, budget, filters);
+		const pack = await store.buildMemoryPackAsync(
+			context,
+			limit,
+			budget,
+			filters,
+			undefined,
+			undefined,
+			{
+				onSources: (tokens) => {
+					sources = tokens;
+				},
+			},
+		);
 		const packText = String(pack.pack_text ?? "").trim();
 		const items = Array.isArray(pack.items) ? pack.items.length : 0;
 		const packTokens = Number.isFinite(Number(pack.metrics?.pack_tokens))
@@ -140,7 +153,7 @@ async function buildLocalPack(
 			: 0;
 		return { packText, items, packTokens };
 	} finally {
-		await store.closeAsync();
+		await store.closeAsync(() => store.assertStillReadable(sources));
 	}
 }
 
@@ -211,7 +224,7 @@ export async function buildClaudeHookInjection(
 	if (project) {
 		fields.push(`project=${JSON.stringify(project)}`);
 	}
-	logHookEvent(fields.join(" "));
+	logHookEventAfterOutput(fields.join(" "));
 	return continueResult(truncateAdditionalContext(pack.packText, maxChars));
 }
 

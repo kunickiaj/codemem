@@ -17,7 +17,10 @@ import {
 } from "../../core/src/managed-scope-test-fixtures.js";
 import { createCodememMcpServer } from "./index.js";
 import { callCodememToolLocally } from "./local-call.js";
-import { withMcpRetrieval } from "./mcp-retrieval-ledger.js";
+import {
+	type McpRetrievalResult,
+	withMcpRetrieval as runMcpRetrieval,
+} from "./mcp-retrieval-ledger.js";
 import {
 	forgetMemoryForMcp,
 	getManyForMcp,
@@ -25,6 +28,17 @@ import {
 	rememberMemoryForMcp,
 } from "./memory-access.js";
 import type { ToolRegistrationContext } from "./tool-context.js";
+
+/** Runs a retrieval that waits for something. Access to its memories never ends here. */
+function withMcpRetrieval<T>(
+	context: ToolRegistrationContext,
+	input: Parameters<typeof runMcpRetrieval>[1],
+	retrieve: () => Promise<McpRetrievalResult<T>>,
+) {
+	return runMcpRetrieval<T>(context, input, {
+		held: async () => ({ output: await retrieve(), isReadable: () => true }),
+	});
+}
 
 type RegisteredTool = {
 	handler: (

@@ -26,7 +26,7 @@ import {
 import { Command } from "commander";
 import { helpStyle } from "../help-style.js";
 import { addDbOption, type DbOpts, resolveDbOpt } from "../shared-options.js";
-import { logHookEvent } from "./claude-hook-plugin-log.js";
+import { logHookEvent, logHookEventAfterOutput } from "./claude-hook-plugin-log.js";
 import { normalizePromptText } from "./claude-hook-session-state.js";
 
 export type PiPackResult = {
@@ -129,12 +129,25 @@ async function buildLocalPack(
 	dbPath: string,
 ): Promise<PiPackResult> {
 	const store = new MemoryStore(dbPath);
+	let sources: readonly string[] = [];
 	try {
 		const limit = parsePositiveInt(process.env.CODEMEM_INJECT_LIMIT, 8);
 		const budget = parsePositiveInt(process.env.CODEMEM_INJECT_TOKEN_BUDGET, 800);
 		const filters: { project?: string } = {};
 		if (project) filters.project = project;
-		const pack = await store.buildMemoryPackAsync(context, limit, budget, filters);
+		const pack = await store.buildMemoryPackAsync(
+			context,
+			limit,
+			budget,
+			filters,
+			undefined,
+			undefined,
+			{
+				onSources: (tokens) => {
+					sources = tokens;
+				},
+			},
+		);
 		return {
 			packText: String(pack.pack_text ?? "").trim(),
 			items: Array.isArray(pack.items) ? pack.items.length : 0,
@@ -143,7 +156,7 @@ async function buildLocalPack(
 				: 0,
 		};
 	} finally {
-		await store.closeAsync();
+		await store.closeAsync(() => store.assertStillReadable(sources));
 	}
 }
 
@@ -446,7 +459,7 @@ function logPiInjectMetrics(
 	];
 	if (blocked) fields.push("blocked=target_mismatch");
 	if (project) fields.push(`project=${JSON.stringify(project)}`);
-	logHookEvent(fields.join(" "));
+	logHookEventAfterOutput(fields.join(" "));
 }
 /**
  * Build the formatted pi injection block (plain text).

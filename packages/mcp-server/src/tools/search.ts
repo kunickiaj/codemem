@@ -1,4 +1,4 @@
-import type { MemoryResult, PackRenderOptions } from "@codemem/core";
+import type { MemoryFilters, MemoryResult, MemoryStore, PackRenderOptions } from "@codemem/core";
 import {
 	projectSearchIndex,
 	SEARCH_INDEX_DEFAULT_LIMIT,
@@ -81,6 +81,36 @@ function packRenderOptions(args: {
 		compact: args.compact ?? (args.compact_detail_count != null ? true : undefined),
 		compactDetailCount: args.compact_detail_count,
 		compressionMode: args.compression_mode,
+	};
+}
+
+async function buildHeldPack(
+	store: MemoryStore,
+	args: { context: string; limit?: number } & Parameters<typeof packRenderOptions>[0],
+	filters: MemoryFilters | undefined,
+	signal: AbortSignal | undefined,
+) {
+	let sources: readonly string[] = [];
+	const result = await store.buildMemoryPackAsync(
+		args.context,
+		args.limit ?? undefined,
+		null,
+		filters,
+		packRenderOptions(args),
+		undefined,
+		{
+			signal,
+			onSources: (tokens) => {
+				sources = tokens;
+			},
+		},
+	);
+	signal?.throwIfAborted();
+	// Renderer spans and fingerprints belong to automatic recall, not model context.
+	const { rendered_items: _renderedItems, ...value } = result;
+	return {
+		output: { value, memoryIds: result.item_ids, filters },
+		isReadable: () => store.stillReadable(sources).size === new Set(sources).size,
 	};
 }
 
@@ -262,21 +292,7 @@ export function registerSearchTools(server: McpServer, context: ToolRegistration
 					sourceSessionId: extra?.sessionId,
 					invocationIdentity: extra?.mcpReq.signal,
 				},
-				async (filters) => {
-					const result = await store.buildMemoryPackAsync(
-						args.context,
-						args.limit ?? undefined,
-						null,
-						filters,
-						packRenderOptions(args),
-						undefined,
-						{ signal: extra?.mcpReq.signal },
-					);
-					extra?.mcpReq.signal.throwIfAborted();
-					// Renderer spans and fingerprints belong to automatic recall, not model context.
-					const { rendered_items: _renderedItems, ...value } = result;
-					return { value, memoryIds: result.item_ids, filters };
-				},
+				{ held: (filters) => buildHeldPack(store, args, filters, extra?.mcpReq.signal) },
 			);
 		},
 	);

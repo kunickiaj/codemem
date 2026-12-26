@@ -43,6 +43,7 @@ const buildMemoryPackWithTraceAsync = vi.fn(async (...args: unknown[]) => {
 });
 const buildMemoryPackTraceAsync = vi.fn();
 const closeStore = vi.fn();
+const assertStillReadable = vi.fn();
 const closeStoreAsync = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
 type MockLedgerOutcome =
 	| { ok: true; value: { inserted: boolean } }
@@ -75,6 +76,7 @@ vi.mock("@codemem/core", async (importOriginal) => {
 			buildMemoryPackTraceAsync = buildMemoryPackTraceAsync;
 			close = closeStore;
 			closeAsync = closeStoreAsync;
+			assertStillReadable = assertStillReadable;
 		},
 		promptPackArtifactFingerprint: () => "a".repeat(64),
 		recordPromptPackArtifacts,
@@ -93,6 +95,7 @@ afterEach(() => {
 	buildMemoryPackWithTraceAsync.mockClear();
 	buildMemoryPackTraceAsync.mockReset();
 	closeStore.mockReset();
+	assertStillReadable.mockReset();
 	closeStoreAsync.mockReset().mockResolvedValue(undefined);
 	recordPromptPackArtifacts.mockReset();
 	recordPromptPackArtifacts.mockReturnValue({ ok: true, value: { inserted: true } });
@@ -387,6 +390,7 @@ describe("hidden pack compatibility", () => {
 				{},
 				undefined,
 				metadata === "valid" ? { source: "opencode", hostSessionId: "session-fixture" } : null,
+				{ onSources: expect.any(Function) },
 			);
 			expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toEqual({
 				...result,
@@ -756,6 +760,7 @@ describe("automatic ledger continuity", () => {
 			{},
 			undefined,
 			null,
+			{ onSources: expect.any(Function) },
 		);
 		expect(JSON.parse(String(logSpy.mock.calls.at(-1)?.[0]))).toMatchObject({
 			pack_text: "## Summary\n[101] (decision) Safe output",
@@ -795,6 +800,7 @@ describe("automatic ledger continuity", () => {
 			{},
 			undefined,
 			{ source: "opencode", hostSessionId: "host-session-1" },
+			{ onSources: expect.any(Function) },
 		);
 	});
 
@@ -815,10 +821,31 @@ describe("automatic ledger continuity", () => {
 			{},
 			undefined,
 			null,
+			{ onSources: expect.any(Function) },
 		);
 	});
 });
 describe("pack command ledger delivery", () => {
+	it("prints no pack when access to a memory ended while it was recorded", async () => {
+		vi.spyOn(process, "stdin", "get").mockReturnValue(
+			Readable.from([
+				JSON.stringify({ attempt_id: "018f2db4-f9d3-7a22-8d18-000000000005" }),
+			]) as unknown as typeof process.stdin,
+		);
+		buildMemoryPackAsync.mockResolvedValue(packFixture());
+		assertStillReadable.mockImplementation(() => {
+			expect(recordPromptPackArtifacts).toHaveBeenCalledOnce();
+			throw new Error("not readable");
+		});
+		const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+		await parsePackCommand(["safe query", "--json", "--internal-ledger", "--all-projects"]);
+
+		expect(log.mock.calls.map(([value]) => JSON.parse(String(value)))).toEqual([
+			{ error: "pack_failed", message: "not readable" },
+		]);
+	});
+
 	it("waits for internal ledger persistence before emitting instrumented pack output", async () => {
 		buildMemoryPackAsync.mockResolvedValue({
 			items: [{ id: 101, kind: "decision", title: "Early output", subtitle: null }],

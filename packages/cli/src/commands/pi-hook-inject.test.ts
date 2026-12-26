@@ -51,7 +51,9 @@ describe("pi-hook-inject command", () => {
 	beforeEach(() => {
 		env = installPiInjectEnv();
 	});
-	afterEach(() => {
+	afterEach(async () => {
+		// The hooks log once their output is written.
+		await new Promise(setImmediate);
 		env.cleanup();
 	});
 
@@ -140,7 +142,9 @@ describe("pi-hook-inject disable paths", () => {
 	beforeEach(() => {
 		env = installPiInjectEnv();
 	});
-	afterEach(() => {
+	afterEach(async () => {
+		// The hooks log once their output is written.
+		await new Promise(setImmediate);
 		env.cleanup();
 	});
 
@@ -222,7 +226,9 @@ describe("pi-hook-inject formatting", () => {
 	beforeEach(() => {
 		env = installPiInjectEnv();
 	});
-	afterEach(() => {
+	afterEach(async () => {
+		// The hooks log once their output is written.
+		await new Promise(setImmediate);
 		env.cleanup();
 	});
 
@@ -294,6 +300,8 @@ describe("pi-hook-inject formatting", () => {
 			},
 		);
 
+		// Logged once the output is written.
+		await new Promise(setImmediate);
 		const log = readFileSync(env.pluginLogPath, "utf8");
 		const line = log.trim().split("\n").pop() ?? "";
 		expect(line).toContain("inject.pack.ok");
@@ -319,6 +327,8 @@ describe("pi-hook-inject formatting", () => {
 		);
 
 		expect(result).toContain("viewer pack body");
+		// Logged once the output is written.
+		await new Promise(setImmediate);
 		const log = readFileSync(env.pluginLogPath, "utf8");
 		expect(log.trim().split("\n").pop()).toContain("origin=viewer");
 	});
@@ -337,6 +347,8 @@ describe("pi-hook-inject formatting", () => {
 
 		// Terminal viewer mismatch: no injection, and the reason is logged.
 		expect(result).toBe("");
+		// Logged once the output is written.
+		await new Promise(setImmediate);
 		const log = readFileSync(env.pluginLogPath, "utf8");
 		expect(log).toContain("different database or identity");
 		expect(log.trim().split("\n").pop()).toContain("blocked=target_mismatch");

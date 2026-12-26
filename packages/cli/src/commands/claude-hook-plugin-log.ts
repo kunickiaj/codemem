@@ -38,12 +38,20 @@ export function pluginLogPath(): string {
  * filesystem error is swallowed so a logging failure can never bubble up
  * into a Claude hook crash.
  */
-export function logHookEvent(message: string): void {
-	const path = pluginLogPath();
+export function logHookEvent(message: string, path = pluginLogPath()): void {
 	try {
 		mkdirSync(dirname(path), { recursive: true });
 		appendFileSync(path, `${new Date().toISOString()} ${message}\n`, { encoding: "utf8" });
 	} catch {
 		// best-effort
 	}
+}
+
+/**
+ * Logs once the caller has written its output. A slow disk then can't hold back text that was
+ * checked before, while access to the memories behind it ends.
+ */
+export function logHookEventAfterOutput(message: string): void {
+	const path = pluginLogPath();
+	setImmediate(() => logHookEvent(message, path));
 }

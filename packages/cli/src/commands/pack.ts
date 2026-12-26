@@ -363,6 +363,7 @@ async function packAction(
 		let result: Awaited<ReturnType<MemoryStore["buildMemoryPackAsync"]>>;
 		if (opts.internalLedger) {
 			const ledgerPayload = await readOptionalLedgerPayload();
+			let sources: readonly string[] = [];
 			const artifacts = await store.buildMemoryPackWithTraceAsync(
 				context,
 				limit,
@@ -370,6 +371,11 @@ async function packAction(
 				filters,
 				renderOptions,
 				ledgerAutomaticContext(ledgerPayload),
+				{
+					onSources: (tokens) => {
+						sources = tokens;
+					},
+				},
 			);
 			result = artifacts.response;
 			let artifactFingerprint: string | undefined;
@@ -391,6 +397,7 @@ async function packAction(
 			} catch {
 				// Instrumentation is best-effort and must not change pack output or exit status.
 			}
+			store.assertStillReadable(sources);
 			emitPackResult(
 				context,
 				opts,

@@ -4,6 +4,7 @@ import type {
 	AutomaticRecallWriteOutcome,
 	MemoryFilters,
 	MemoryStore,
+	PackExecutionOptions,
 	PackRenderOptions,
 	PromptPackAttemptMetadata,
 	RetrievalLedgerDeliveryOutcome,
@@ -309,7 +310,11 @@ function packRenderOptions(value: PackRequestPayload): PackRenderOptions | undef
 	};
 }
 
-function packRequestArgs(request: ValidatedPackRequest, signal: AbortSignal) {
+function packRequestArgs(
+	request: ValidatedPackRequest,
+	signal: AbortSignal,
+	onSources?: PackExecutionOptions["onSources"],
+) {
 	return [
 		request.context,
 		request.limit,
@@ -317,7 +322,7 @@ function packRequestArgs(request: ValidatedPackRequest, signal: AbortSignal) {
 		request.filters,
 		request.renderOptions,
 		request.automaticContext,
-		{ signal, usageLockWait: "short" },
+		{ signal, usageLockWait: "short", onSources },
 	] as const;
 }
 
@@ -783,6 +788,20 @@ function checkoutOptions(c: Context, getStore: StoreFactory, options: PackOption
 	return { authority, capabilities, registrations, ...(registered || {}) };
 }
 
+async function buildHeldArtifacts(
+	store: MemoryStore,
+	request: ValidatedPackRequest,
+	signal: AbortSignal,
+) {
+	let sources: readonly string[] = [];
+	const artifacts = await store.buildMemoryPackWithTraceAsync(
+		...packRequestArgs(request, signal, (tokens) => {
+			sources = tokens;
+		}),
+	);
+	return { artifacts, sources };
+}
+
 export function packTransportRoutes(getStore: StoreFactory, defaults: PackOptions = {}) {
 	const app = new Hono();
 
@@ -810,9 +829,7 @@ export function packTransportRoutes(getStore: StoreFactory, defaults: PackOption
 			const capture = optionalTraining(() =>
 				trainingRequest(c, options, store, parsed)?.prepare(parsed),
 			);
-			const artifacts = await store.buildMemoryPackWithTraceAsync(
-				...packRequestArgs(request, c.req.raw.signal),
-			);
+			const { artifacts, sources } = await buildHeldArtifacts(store, request, c.req.raw.signal);
 			c.req.raw.signal.throwIfAborted();
 			const ledgerArtifactFingerprint = packFingerprint(store, request, artifacts);
 			let ledgerOutcome: RetrievalLedgerWriteOutcome | undefined;
@@ -835,6 +852,7 @@ export function packTransportRoutes(getStore: StoreFactory, defaults: PackOption
 			} catch {
 				// Ledger instrumentation is best-effort and must not block pack delivery.
 			}
+			store.assertStillReadable(sources);
 			return c.json({
 				...artifacts.response,
 				...ledgerFields(ledgerArtifactFingerprint, ledgerOutcome),

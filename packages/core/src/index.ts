@@ -778,6 +778,7 @@ export {
 	askWhileReadable,
 	type HeldSources,
 	holdSources,
+	recordWhileReadable,
 	SourcesUnavailableError,
 } from "./held-sources.js";
 export { type HiddenMemoryReport, hiddenMemoryReport } from "./hidden-memories.js";

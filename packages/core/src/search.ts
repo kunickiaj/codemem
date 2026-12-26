@@ -57,7 +57,9 @@ export interface StoreHandle {
 	assemblePackOffThread?(
 		request: import("./pack.js").PackAssemblyRequest,
 		options?: { signal?: AbortSignal },
-	): Promise<import("./pack.js").PackArtifacts | null>;
+	): Promise<import("./held-pack.js").HeldPack | null>;
+	/** The file this handle's connection opened. Without it, a pack from a file isn't released. */
+	databaseFile?(): import("./database-file-identity.js").DatabaseFileIdentity | null;
 	readonly db: import("better-sqlite3").Database;
 	readonly actorId: string;
 	readonly deviceId: string;

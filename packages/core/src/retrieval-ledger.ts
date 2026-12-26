@@ -1457,6 +1457,28 @@ export function updateRetrievalDelivery(
 	return { changed, attempt };
 }
 
+/**
+ * For a caller that stored a handoff itself and then didn't give the memories out. Which memories
+ * were selected stays recorded.
+ */
+export function tryWithdrawRetrievalHandoff(db: Database, attemptId: string): void {
+	try {
+		db.transaction(() => {
+			const { changes } = db
+				.prepare(
+					"UPDATE retrieval_attempts SET delivery_status = 'failed' WHERE attempt_id = ? AND delivery_status = 'handed_off'",
+				)
+				.run(attemptId);
+			if (changes === 0) return;
+			db.prepare(
+				"UPDATE retrieval_exposures SET handoff_status = 'failed' WHERE attempt_id = ? AND disposition = 'selected'",
+			).run(attemptId);
+		}).immediate();
+	} catch {
+		// The record then says more than happened, which can only withhold a session, never send one.
+	}
+}
+
 export function tryUpdateRetrievalDelivery(
 	db: Database,
 	attemptId: string,
