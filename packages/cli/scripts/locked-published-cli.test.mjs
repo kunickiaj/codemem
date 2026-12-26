@@ -3,11 +3,17 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { downloadPublishedTarball } from "./locked-published-cli.mjs";
+import {
+	downloadPublishedTarball,
+	LATEST_STABLE_UPGRADE_VERSION,
+	OLDEST_UPGRADE_VERSION,
+	publishedPackages,
+} from "./locked-published-cli.mjs";
 
 const bytes = Buffer.from([0x1f, 0x8b, 0, 0xff]);
 const archive = {
 	name: "@codemem/core",
+	version: "0.49.1",
 	integrity: `sha512-${createHash("sha512").update(bytes).digest("base64")}`,
 };
 const roots = [];
@@ -23,6 +29,16 @@ afterEach(() => {
 });
 
 describe("published CLI tarball", () => {
+	it("pins every package of each release the upgrade starts from", () => {
+		for (const version of [OLDEST_UPGRADE_VERSION, LATEST_STABLE_UPGRADE_VERSION]) {
+			for (const pkg of Object.values(publishedPackages(version))) {
+				expect(pkg.version).toBe(version);
+				expect(pkg.integrity).toMatch(/^sha512-[A-Za-z0-9+/]{86}==$/);
+			}
+		}
+		expect(() => publishedPackages("0.0.0")).toThrow("No pinned artifacts for codemem 0.0.0");
+	});
+
 	it("stores only the pinned bytes from the exact public package URL", async () => {
 		const destination = tarballPath();
 		await downloadPublishedTarball(archive, destination, async (url, options) => {
