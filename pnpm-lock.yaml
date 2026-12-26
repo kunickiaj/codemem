@@ -201,7 +201,7 @@ catalogs:
 overrides:
   better-sqlite3: 13.0.3
   fast-uri: 3.1.9
-  '@modelcontextprotocol/sdk>@hono/node-server': 1.19.18
+  '@modelcontextprotocol/sdk>@hono/node-server': 2.1.6
   '@modelcontextprotocol/sdk>hono': 4.13.28
   express-rate-limit>ip-address: 10.7.4
   express>body-parser: 2.4.0
@@ -1658,12 +1658,6 @@ packages:
     peerDependenciesMeta:
       '@modelcontextprotocol/sdk':
         optional: true
-
-  '@hono/node-server@1.19.18':
-    resolution: {integrity: sha512-609kppIP9GITS+EwPyB6Kiq8z2yXONaYD1VHpo7MMP9celRJYbkFr9KakJncHwK0EK/XYtlogqmrLchDv5HX5w==}
-    engines: {node: '>=18.14.1'}
-    peerDependencies:
-      hono: ^4
 
   '@hono/node-server@2.1.6':
     resolution: {integrity: sha512-p/KH9MnfNcsm3sR6x4lNgm5j+QN4Et8srKredl9DZfXiyZ1UQ3aQ2YVpFLbqktYN5JI+DB+VZFKM2PqE5hLKjQ==}
@@ -6438,11 +6432,6 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@hono/node-server@1.19.18(hono@4.13.28)':
-    dependencies:
-      hono: 4.13.28
-    optional: true
-
   '@hono/node-server@2.1.6(hono@4.13.28)':
     dependencies:
       hono: 4.13.28
@@ -6710,7 +6699,7 @@ snapshots:
 
   '@modelcontextprotocol/sdk@1.32.1(supports-color@10.2.2)(zod@4.6.6)':
     dependencies:
-      '@hono/node-server': 1.19.18(hono@4.13.28)
+      '@hono/node-server': 2.1.6(hono@4.13.28)
       ajv: 8.20.0
       ajv-formats: 3.0.1
       content-type: 1.0.5
