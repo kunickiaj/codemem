@@ -1,0 +1,135 @@
+import type { Database } from "./db.js";
+import { authorKeyState, pinnedKey } from "./memory-author-keys.js";
+import { blankPlaceholderSql } from "./memory-author-schema.js";
+import { localAuthorSourceIds } from "./memory-copy-provenance.js";
+import { verifiedMemoryCreator } from "./memory-creation-provenance.js";
+import { confirmedOwnDevice } from "./own-device-grants.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
+
+/*
+ * Decides whether text that arrives for a memory comes from the device that wrote the memory. An ID
+ * made since memories carry their source names that device. An older ID names nobody, so what
+ * is known about it stays provisional.
+ */
+
+/** The device at the other end, as the transport authenticated it. Nothing here is a claim. */
+export interface AuthenticatedSender {
+	deviceId: string;
+	publicKey: string;
+	/** The pairing the exchange started under. */
+	pairingInstanceId: string;
+}
+
+export interface ArrivingText {
+	entityId: string;
+	/** The origin that the item names. It's only a claim. */
+	claimedOriginDeviceId: string | null;
+	sender: AuthenticatedSender;
+}
+
+/** Why the text may be stored, and who vouches for it. */
+export interface AuthorEvidence {
+	accepted: true;
+	kind: "creator" | "own_device" | "provisional";
+	/** Null for provisional evidence, which proves no creator. */
+	creatorDeviceId: string | null;
+	/** Null when the creator is this device or isn't proven. */
+	creatorFingerprint: string | null;
+	voucherDeviceId: string;
+	voucherFingerprint: string;
+	pairingInstanceId: string;
+}
+
+export type AuthorRefusal =
+	| "pairing_changed"
+	| "key_not_approved"
+	| "creator_not_confirmed"
+	| "creator_unknown"
+	| "not_from_creator";
+
+export type AuthorDecision = AuthorEvidence | { accepted: false; reason: AuthorRefusal };
+
+interface LocalDevice {
+	deviceId: string;
+	actorId: string;
+}
+
+const refused = (reason: AuthorRefusal): AuthorDecision => ({ accepted: false, reason });
+
+/** Reads only. Call it in the transaction that would store the text. */
+export function decideMemoryAuthor(
+	db: Database,
+	local: LocalDevice,
+	item: ArrivingText,
+): AuthorDecision {
+	if (!db.inTransaction) throw new Error("memory_author_transaction_required");
+	const { sender } = item;
+	const key = pinnedKey(db, sender.deviceId);
+	if (
+		key?.fingerprint !== fingerprintPublicKey(sender.publicKey) ||
+		key.pairingInstanceId !== sender.pairingInstanceId
+	)
+		return refused("pairing_changed");
+	const evidence = (
+		kind: AuthorEvidence["kind"],
+		creatorDeviceId: string | null,
+		creatorFingerprint: string | null,
+	): AuthorEvidence => ({
+		accepted: true,
+		kind,
+		creatorDeviceId,
+		creatorFingerprint,
+		voucherDeviceId: sender.deviceId,
+		voucherFingerprint: key.fingerprint,
+		pairingInstanceId: key.pairingInstanceId,
+	});
+	const senderKeyChanged = authorKeyState(db, sender.deviceId, key.fingerprint) === "changed";
+
+	const creator = verifiedMemoryCreator(db, item.entityId);
+	if (creator === null) {
+		const reason = provisionalRefusal(db, item);
+		if (reason) return refused(reason);
+		return senderKeyChanged ? refused("key_not_approved") : evidence("provisional", null, null);
+	}
+	if (creator === sender.deviceId)
+		return senderKeyChanged
+			? refused("key_not_approved")
+			: evidence("creator", creator, key.fingerprint);
+	if (!confirmedOwnDevice(db, sender.deviceId, local.actorId)) return refused("not_from_creator");
+	if (localAuthorSourceIds(db, local.deviceId).includes(creator))
+		return evidence("own_device", local.deviceId, null);
+	const creatorKey = confirmedOwnDevice(db, creator, local.actorId);
+	if (!creatorKey) return refused("creator_not_confirmed");
+	// Confirming a device as one's own doesn't approve a key that replaced another one.
+	if (authorKeyState(db, creator, creatorKey.fingerprint) === "changed")
+		return refused("key_not_approved");
+	return evidence("own_device", creator, creatorKey.fingerprint);
+}
+
+/**
+ * Why text for an ID that names no creator is refused, or null. The stored copies' origin counts, or
+ * the sender's own claim while no copy is here. An own device doesn't count for these.
+ */
+function provisionalRefusal(db: Database, item: ArrivingText): AuthorRefusal | null {
+	const stored = storedOrigins(db, item.entityId);
+	const origins = stored.length > 0 ? stored : [knownOrigin(item.claimedOriginDeviceId)];
+	const origin = origins[0] ?? null;
+	if (origin === null || origins.some((other) => other !== origin)) return "creator_unknown";
+	return origin === item.sender.deviceId ? null : "not_from_creator";
+}
+
+/** The origin of every stored copy, except a blank placeholder. */
+function storedOrigins(db: Database, entityId: string): Array<string | null> {
+	const origins = db
+		.prepare(`SELECT origin_device_id FROM memory_items AS memory
+			WHERE import_key = ? AND NOT ${blankPlaceholderSql("memory")}`)
+		.pluck()
+		.all(entityId) as Array<string | null>;
+	return origins.map(knownOrigin);
+}
+
+/** Releases wrote an empty origin or `local` when they didn't know it. */
+function knownOrigin(deviceId: string | null): string | null {
+	const origin = deviceId?.trim() ?? "";
+	return origin === "" || origin === "local" ? null : origin;
+}

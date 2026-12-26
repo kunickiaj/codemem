@@ -6,12 +6,15 @@ export interface RetirementPeer {
 	publicKey: string;
 }
 
-interface PinnedPeer {
+export interface PinnedPeer {
 	public_key: string | null;
 	pinned_fingerprint: string | null;
 }
 
-function validPin(row: PinnedPeer | undefined): row is PinnedPeer & { public_key: string } {
+/** Whether a stored key and the fingerprint it was pinned by belong together. */
+export function validPin(
+	row: PinnedPeer | undefined,
+): row is { public_key: string; pinned_fingerprint: string } {
 	return Boolean(
 		row?.public_key &&
 			row.pinned_fingerprint &&
