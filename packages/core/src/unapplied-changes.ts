@@ -55,8 +55,11 @@ interface Frame {
 	pending: Observation[];
 	/** Refusals that are final even when the caller then throws to report them. */
 	refused: Observation[];
-	/** Peers with more changes than one pass keeps, dropped or kept like the list they overflow. */
-	overflowed: { pending: Set<string>; refused: Set<string> };
+	/**
+	 * Peers with more changes than one pass keeps, with the pairing they were noted under.
+	 * Dropped or kept like the list they overflow.
+	 */
+	overflowed: { pending: Map<string, string>; refused: Map<string, string> };
 }
 
 const MAX_PER_PASS = 1_000;
@@ -76,7 +79,7 @@ export function recordingUnapplied<T>(db: Database, work: () => T): T {
 	const outer = frames.get(db);
 	const frame = outer ?? emptyFrame();
 	const start = frame.pending.length;
-	const overflowed = new Set(frame.overflowed.pending);
+	const overflowed = new Map(frame.overflowed.pending);
 	frames.set(db, frame);
 	try {
 		return work();
@@ -95,7 +98,7 @@ export function recordingUnapplied<T>(db: Database, work: () => T): T {
 const emptyFrame = (): Frame => ({
 	pending: [],
 	refused: [],
-	overflowed: { pending: new Set(), refused: new Set() },
+	overflowed: { pending: new Map(), refused: new Map() },
 });
 
 /** Notes an incremental op that was skipped because its target is unclear. */
@@ -167,19 +170,20 @@ function note(
 ): void {
 	const frame = frames.get(db);
 	if (!frame || !peerDeviceId) return;
+	const pairing = () =>
+		(admittedPairing === undefined ? currentPairing(db, peerDeviceId) : admittedPairing) ?? "";
 	try {
 		if (frame[list].length >= MAX_PER_PASS) {
-			frame.overflowed[list].add(peerDeviceId);
+			const overflowed = frame.overflowed[list];
+			if (!overflowed.has(peerDeviceId)) overflowed.set(peerDeviceId, pairing());
 			return;
 		}
 		const fields = read();
 		if (!fields) return;
-		const instance =
-			admittedPairing === undefined ? currentPairing(db, peerDeviceId) : admittedPairing;
 		frame[list].push({
 			...fields,
 			peer: peerDeviceId,
-			instance: instance ?? "",
+			instance: pairing(),
 			stream,
 			path,
 		});
@@ -262,18 +266,27 @@ function fixedTime(value: string): string | null {
 	return text.length === 24 ? text : null;
 }
 
-/** Memory numbers are never used twice, so a number keeps naming the same stored copy. */
+/**
+ * Stored copies of these memories: one in every Space that holds any, so a reader can tell
+ * whether one of those Spaces is hidden, and otherwise the oldest up to the limit. Memory
+ * numbers are never used twice, so a number keeps naming the same stored copy.
+ */
 function copyIds(db: Database, keys: readonly string[]): number[] {
-	return db
-		.prepare(`SELECT id FROM memory_items WHERE import_key IN (SELECT value FROM json_each(?))
-			ORDER BY id LIMIT ${MAX_COPIES}`)
-		.pluck()
-		.all(JSON.stringify(keys.slice(0, MAX_COPIES))) as number[];
+	const copies = db
+		.prepare(`SELECT id, ROW_NUMBER() OVER (PARTITION BY scope_id ORDER BY id) AS nth
+			FROM memory_items WHERE import_key IN (SELECT value FROM json_each(?))
+			ORDER BY nth > 1, id`)
+		.all(JSON.stringify(keys)) as Array<{ id: number; nth: number }>;
+	const spaces = copies.filter((copy) => copy.nth === 1).length;
+	return copies
+		.slice(0, Math.max(MAX_COPIES, spaces))
+		.map((copy) => copy.id)
+		.sort((one, other) => one - other);
 }
 
 function store(db: Database, { pending, refused, overflowed }: Frame): void {
 	const observations = [...refused, ...pending];
-	const unlisted = new Set([...overflowed.refused, ...overflowed.pending]);
+	const unlisted = new Map([...overflowed.refused, ...overflowed.pending]);
 	if (observations.length === 0 && unlisted.size === 0) return;
 	// An outer transaction that did not wrap itself could still roll back what was noted.
 	if (db.inTransaction) {
@@ -283,7 +296,7 @@ function store(db: Database, { pending, refused, overflowed }: Frame): void {
 	const write = db.transaction(() => {
 		const now = new Date().toISOString();
 		for (const observation of observations) storeRow(db, observation, now);
-		for (const peer of unlisted) markPeer(db, peer, now);
+		for (const [peer, instance] of unlisted) markPeer(db, { peer, instance }, now);
 	});
 	try {
 		// Waiting for another writer would delay the sync reply or pass that is still to come.
@@ -309,7 +322,7 @@ function storeRow(db: Database, seen: Observation, now: string): void {
 		count("SELECT COUNT(*) FROM unapplied_changes WHERE peer_device_id = ?", seen.peer) >=
 			MAX_ROWS_PER_PEER || count("SELECT COUNT(*) FROM unapplied_changes") >= MAX_ROWS;
 	if (full) {
-		markPeer(db, seen.peer, now);
+		markPeer(db, seen, now);
 		return;
 	}
 	db.prepare(`INSERT INTO unapplied_changes (peer_device_id, pairing_instance, stream,
@@ -329,24 +342,39 @@ function storeRow(db: Database, seen: Observation, now: string): void {
 	);
 }
 
-/** Says there are more changes than are listed. Written only when that is news. */
-function markPeer(db: Database, peer: string, now: string): void {
+/**
+ * Says there are more changes than are listed. Written only when that is news. A mark names no
+ * pairing, so none is written for a pairing that ended after the change was noted.
+ */
+function markPeer(
+	db: Database,
+	{ peer, instance }: { peer: string; instance: string },
+	now: string,
+): void {
+	if ((currentPairing(db, peer) ?? "") !== instance) return;
 	const mark = db
 		.prepare("SELECT dismissed_at FROM unapplied_change_marks WHERE peer_device_id = ?")
 		.get(peer);
-	if (!mark && peer !== STORE_MARK) {
+	if (!mark) {
 		const marks = db
 			.prepare("SELECT COUNT(*) FROM unapplied_change_marks WHERE peer_device_id <> ''")
 			.pluck()
 			.get() as number;
 		if (marks >= MAX_PEER_MARKS) {
-			markPeer(db, STORE_MARK, now);
+			writeMark(db, STORE_MARK, now);
 			return;
 		}
 	}
+	writeMark(db, peer, now);
+}
+
+function writeMark(db: Database, peer: string, now: string): void {
 	db.prepare(`INSERT INTO unapplied_change_marks (peer_device_id, since) VALUES (?, ?)
 		ON CONFLICT (peer_device_id) DO UPDATE SET since = excluded.since, dismissed_at = NULL
-		WHERE since IS NULL OR dismissed_at IS NOT NULL`).run(peer, now);
+		WHERE since IS NULL OR dismissed_at IS NOT NULL
+			-- Set under a pairing that has ended, so this one is news.
+			OR julianday(since) < (SELECT julianday(created_at) FROM sync_peers
+				WHERE peer_device_id = excluded.peer_device_id)`).run(peer, now);
 }
 
 /** Only the SQLite code: a message can quote stored values. */

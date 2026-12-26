@@ -16,7 +16,6 @@ import {
 } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 import { noteRefusedBatch, noteUnappliedOp, recordingUnapplied } from "./unapplied-changes.js";
-import { countUnappliedChanges } from "./unapplied-changes-status.js";
 
 const NOW = "2026-11-27T12:00:00.000Z";
 const KEY = "key:duplicated";
@@ -113,6 +112,17 @@ interface Row {
 	copy_ids: string;
 	dismissed_at: string | null;
 }
+
+/** What the store lists and whether it says there are more, read straight from the tables. */
+const countUnappliedChanges = (target: Db) => ({
+	count: target
+		.prepare("SELECT COUNT(*) FROM unapplied_changes WHERE dismissed_at IS NULL")
+		.pluck()
+		.get() as number,
+	more:
+		target.prepare("SELECT 1 FROM unapplied_change_marks WHERE since IS NOT NULL LIMIT 1").get() !==
+		undefined,
+});
 
 const rows = (target = db) =>
 	target.prepare("SELECT * FROM unapplied_changes ORDER BY id").all() as Row[];
@@ -562,14 +572,25 @@ describe("a refused unit", () => {
 		]);
 	});
 
-	it("looks up the copies of at most 20 of its memories", () => {
+	it("keeps 20 copies, and one from every Space that holds any", () => {
 		const keys = Array.from({ length: 25 }, (_, index) => `key:${index}`);
 		const ids = keys.map((key) => copy(db, key));
-		const items = [...keys].reverse().map((key) => change(key, { entity_id: key }));
+		const elsewhere = copy(db, keys[24], "scope-b");
+		const items = keys.map((key) => change(key, { entity_id: key }));
 
 		recordingUnapplied(db, () => noteRefusedBatch(db, from(PEER), items, null));
 
-		expect(rows()).toMatchObject([{ copy_ids: JSON.stringify(ids.slice(5)) }]);
+		expect(rows()).toMatchObject([{ copy_ids: JSON.stringify([...ids.slice(0, 19), elsewhere]) }]);
+	});
+
+	it("keeps one copy from every Space, also beyond 20", () => {
+		const keys = Array.from({ length: 22 }, (_, index) => `key:${index}`);
+		const ids = keys.map((key, index) => copy(db, key, `scope-${index}`));
+		const items = keys.map((key) => change(key, { entity_id: key }));
+
+		recordingUnapplied(db, () => noteRefusedBatch(db, from(PEER), items, null));
+
+		expect(rows()).toMatchObject([{ copy_ids: JSON.stringify(ids) }]);
 	});
 
 	it("names only the copies of the memory that made a snapshot be refused", () => {
@@ -673,7 +694,7 @@ it("is read only by status output", () => {
 			.sort();
 
 	expect(using(/unapplied-changes-status\.js/)).toEqual(["core/src/index.ts"]);
-	expect(using(/countUnappliedChanges/)).toEqual([
+	expect(using(/countUnappliedChanges|readUnappliedChanges|dismissUnapplied/)).toEqual([
 		"cli/src/commands/sync.ts",
 		"core/src/index.ts",
 		"core/src/unapplied-changes-status.ts",
@@ -682,4 +703,36 @@ it("is read only by status output", () => {
 		"core/src/unapplied-changes-status.ts",
 		"core/src/unapplied-changes.ts",
 	]);
+});
+
+it("renews a warning that was set before the current pairing", () => {
+	db.prepare("UPDATE sync_peers SET created_at = ?").run(NOW);
+	db.prepare("INSERT INTO unapplied_change_marks (peer_device_id, since) VALUES (?, ?)").run(
+		PEER,
+		"2020-01-01T00:00:00.000Z",
+	);
+	twoCopies();
+	const items = Array.from({ length: 1_001 }, (_, index) => change(`op-${index}`));
+
+	recordingUnapplied(db, () => {
+		for (const item of items) noteUnappliedOp(db, from(PEER), item, "two_copies");
+	});
+
+	const since = db
+		.prepare("SELECT since FROM unapplied_change_marks WHERE peer_device_id = ?")
+		.pluck()
+		.get(PEER) as string;
+	expect(since > NOW).toBe(true);
+});
+
+it("writes no warning for a pairing that ended after the changes were noted", () => {
+	twoCopies();
+	const items = Array.from({ length: 1_001 }, (_, index) => change(`op-${index}`));
+
+	recordingUnapplied(db, () => {
+		for (const item of items) noteUnappliedOp(db, from(PEER), item, "two_copies");
+		db.prepare("UPDATE sync_peers SET pairing_instance_id = 'pairing-2'").run();
+	});
+
+	expect(countUnappliedChanges(db)).toEqual({ count: 1_000, more: false });
 });
