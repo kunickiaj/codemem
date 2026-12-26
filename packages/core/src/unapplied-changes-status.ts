@@ -1,9 +1,79 @@
 /*
- * Reads the record of changes that were not applied, for status output only. Nothing that
- * applies, refuses or sends a change may import this.
+ * The one view of the record of changes that were not applied, for every output. It checks
+ * what this device may see each time it is read: everything about Spaces that are hidden now
+ * is one number, which no device's entry reflects. Nothing that applies, refuses or sends a
+ * change may import this.
  */
 
+import { createHash } from "node:crypto";
 import type { Database } from "./db.js";
+import type { UnappliedReason } from "./unapplied-changes.js";
+
+export interface UnappliedSpaceCount {
+	/** Null when the change named no Space and its copies are in more than one. */
+	space_id: string | null;
+	label: string | null;
+	/** Changes not yet marked as seen. */
+	open: number;
+	seen: number;
+	/** When the first of these changes was seen. */
+	since: string;
+}
+
+export interface UnappliedDevice {
+	peer_device_id: string;
+	name: string;
+	/** `incomplete` until every change is marked as seen. It never goes back to synced. */
+	state: "incomplete" | "seen";
+	/** Changes listed in Spaces this device can see now. */
+	open: number;
+	seen: number;
+	/** There were more changes than are listed, and that isn't marked as seen. */
+	more: boolean;
+	spaces: UnappliedSpaceCount[];
+	/** Shown where the device would otherwise read as synced. */
+	label: string;
+	message: string;
+}
+
+export interface UnappliedEntry {
+	/** Names the entry for dismissing it. It says nothing about the entries that aren't listed. */
+	id: string;
+	peer_device_id: string;
+	name: string;
+	earlier_pairing: boolean;
+	space_id: string | null;
+	space_label: string | null;
+	kind: string;
+	reason: UnappliedReason;
+	first_seen_at: string;
+	last_seen_at: string;
+	dismissed_at: string | null;
+	/** From a normal read of a stored copy, when the caller can read one. */
+	title: string | null;
+}
+
+export interface UnappliedReport {
+	/** Devices as they are paired now. */
+	devices: UnappliedDevice[];
+	/** Changes received under a pairing that has ended. They don't count against the current one. */
+	earlier: UnappliedDevice[];
+	entries: UnappliedEntry[];
+	/** Changes in all the Spaces this device can't see now, together. */
+	hidden: { count: number; more: boolean };
+	/** More devices had changes than the record keeps. */
+	more: boolean;
+}
+
+export interface UnappliedReadOptions {
+	/**
+	 * The Spaces this device may see now. It's asked inside the transaction that reads the
+	 * record, so that access that ends can't be read around.
+	 */
+	visibleScopeIds: () => readonly string[];
+	/** The title of one stored copy, or null when this device may not read it. */
+	titleOf?: (memoryId: number) => string | null;
+}
 
 export interface UnappliedChangeCount {
 	/** Changes and refused batches listed and not dismissed. */
@@ -12,6 +82,7 @@ export interface UnappliedChangeCount {
 	more: boolean;
 }
 
+/** The store-wide number `codemem sync doctor` prints. */
 export function countUnappliedChanges(db: Database): UnappliedChangeCount {
 	const count = db
 		.prepare("SELECT COUNT(*) FROM unapplied_changes WHERE dismissed_at IS NULL")
@@ -23,4 +94,447 @@ export function countUnappliedChanges(db: Database): UnappliedChangeCount {
 		)
 		.get();
 	return { count, more: marked !== undefined };
+}
+
+interface Row {
+	id: number;
+	peer_device_id: string;
+	pairing_instance: string;
+	stream: string;
+	change_token: string;
+	kind: string;
+	reason: UnappliedReason;
+	copy_ids: string;
+	first_seen_at: string;
+	last_seen_at: string;
+	dismissed_at: string | null;
+}
+
+interface Peer {
+	name: string | null;
+	pairing: string;
+	pairedAt: number;
+}
+
+/** What one device's changes add up to, before it is worded. */
+interface Tally {
+	peer: string;
+	spaces: Map<string, UnappliedSpaceCount>;
+	reasons: Set<UnappliedReason>;
+	open: number;
+	seen: number;
+	more: boolean;
+	seenMore: boolean;
+}
+
+interface Tallies {
+	current: Map<string, Tally>;
+	earlier: Map<string, Tally>;
+}
+
+interface Readable {
+	peers: Map<string, Peer>;
+	/** The Space of each stored copy the rows name. */
+	copies: Map<number, string>;
+	labels: Map<string, string>;
+	visible: ReadonlySet<string>;
+}
+
+export function readUnappliedChanges(
+	db: Database,
+	{ visibleScopeIds, titleOf }: UnappliedReadOptions,
+): UnappliedReport {
+	return db.transaction(() => {
+		const rows = readRows(db);
+		// Only rows need access resolved, and resolving it can read this device's key.
+		const context = readContext(db, rows, rows.length > 0 ? visibleScopeIds() : []);
+		const tallies: Tallies = { current: new Map(), earlier: new Map() };
+		const entries: UnappliedEntry[] = [];
+		let hidden = 0;
+		for (const row of rows) {
+			const place = placeOf(row, context);
+			if (place) entries.push(addRow(tallies, row, { place, context, titleOf }));
+			else if (!row.dismissed_at) hidden += 1;
+		}
+		const marks = addMarks(db, { tallies, rows, entries, context });
+		const { current, earlier } = tallies;
+		return {
+			devices: [...current.values()].map((tally) => describe(tally, context)),
+			earlier: [...earlier.values()].map((tally) => describe(tally, context)),
+			entries,
+			hidden: { count: hidden, more: marks.unnamed || (hidden > 0 && marks.unlisted) },
+			more: marks.store,
+		};
+	})();
+}
+
+/**
+ * Adds each device's "more changes" warning to it. A device whose changes are all in hidden
+ * Spaces isn't named by its warning either, which then counts with the hidden ones.
+ */
+function addMarks(
+	db: Database,
+	{
+		tallies,
+		rows,
+		entries,
+		context,
+	}: { tallies: Tallies; rows: Row[]; entries: UnappliedEntry[]; context: Readable },
+) {
+	const listed = new Set(entries.map((entry) => entry.peer_device_id));
+	const recorded = new Set(rows.map((row) => row.peer_device_id));
+	const { peers, store } = readMarks(db);
+	let unnamed = false;
+	for (const mark of peers) {
+		if (recorded.has(mark.peer) && !listed.has(mark.peer)) unnamed ||= !mark.seen;
+		else addMark(tallies, mark, context);
+	}
+	return { store, unnamed, unlisted: store || peers.some((mark) => !mark.seen) };
+}
+
+/** Counts one row that may be listed for its device, and returns what may be said about it. */
+function addRow(
+	{ current, earlier }: Tallies,
+	row: Row,
+	{
+		place,
+		context,
+		titleOf,
+	}: {
+		place: { spaceId: string | null };
+		context: Readable;
+		titleOf: UnappliedReadOptions["titleOf"];
+	},
+): UnappliedEntry {
+	const earlierPairing = context.peers.get(row.peer_device_id)?.pairing !== row.pairing_instance;
+	const tally = tallyFor(earlierPairing ? earlier : current, row.peer_device_id);
+	const space = place.spaceId === null ? null : spaceName(context, place.spaceId);
+	count(tally, row, { spaceId: place.spaceId, label: space });
+	return entryFor(row, context, { earlierPairing, spaceId: place.spaceId, space, titleOf });
+}
+
+/** A mark set before the current pairing was made belongs to an earlier one. */
+function addMark(
+	{ current, earlier }: Tallies,
+	{ peer, seen, since }: { peer: string; seen: boolean; since: string },
+	{ peers }: Readable,
+): void {
+	const pairedAt = peers.get(peer)?.pairedAt;
+	const now = pairedAt !== undefined && !(Date.parse(since) < pairedAt);
+	const tally = tallyFor(now ? current : earlier, peer);
+	if (seen) tally.seenMore = true;
+	else tally.more = true;
+}
+
+/**
+ * Whether sync as a whole is incomplete: a device as paired now, the hidden total or the record
+ * itself has changes not marked as seen.
+ */
+export function isIncomplete({
+	devices,
+	hidden,
+	more,
+}: Pick<UnappliedReport, "devices" | "hidden" | "more">): boolean {
+	const inHidden = hidden.count > 0 || hidden.more;
+	return more || inHidden || devices.some((device) => device.state === "incomplete");
+}
+
+/** The report in words, the same in every output that prints text. */
+export function unappliedLines({
+	devices,
+	earlier,
+	hidden,
+	more,
+}: Omit<UnappliedReport, "entries">): string[] {
+	const lines = [
+		...devices.flatMap((device) => deviceLines(device.message, device)),
+		...earlier.flatMap((device) =>
+			deviceLines(`From an earlier pairing: ${device.message}`, device),
+		),
+	];
+	if (hidden.count === 0 && hidden.more)
+		lines.push(`More changes were not applied and are not listed. ${staysAway(false)}`);
+	if (hidden.count > 0) {
+		const changes = hidden.count === 1 ? "1 change was" : `${hidden.count} changes were`;
+		const extra = hidden.more ? "At least " : "";
+		const where = "in Spaces not available on this device";
+		lines.push(`${extra}${changes} not applied ${where}. ${staysAway(hidden.count === 1)}`);
+	}
+	if (more) lines.push("More devices had changes that were not applied than the record keeps.");
+	return lines;
+}
+
+function deviceLines(message: string, { spaces }: UnappliedDevice): string[] {
+	return [message, ...spaces.map(spaceLine)];
+}
+
+/** Changes marked as seen still count, because `since` is the first of all of them. */
+function spaceLine({ label, open, seen, since }: UnappliedSpaceCount): string {
+	const listed = open + seen;
+	const changes = listed === 1 ? "1 change" : `${listed} changes`;
+	const marked = open === 0 ? ", marked as seen" : `, ${seen} marked as seen`;
+	return `  ${label ?? "More than one Space"}: ${changes} since ${since}${seen ? marked : ""}`;
+}
+
+/** Marks one listed change as seen. False when the list has no such change. */
+export function dismissUnappliedChange(
+	db: Database,
+	id: string,
+	options: UnappliedReadOptions,
+): boolean {
+	return db
+		.transaction(() => {
+			const listed = readUnappliedChanges(db, options).entries.some((entry) => entry.id === id);
+			const matching = readRows(db).filter((each) => entryId(each) === id);
+			const [row] = matching;
+			// Two rows under one handle can't be told apart, so neither is marked.
+			if (!listed || !row || matching.length > 1) return false;
+			db.prepare(
+				"UPDATE unapplied_changes SET dismissed_at = COALESCE(dismissed_at, ?) WHERE id = ?",
+			).run(new Date().toISOString(), row.id);
+			return true;
+		})
+		.immediate();
+}
+
+const readRows = (db: Database) =>
+	db.prepare("SELECT * FROM unapplied_changes ORDER BY id").all() as Row[];
+
+/** Row numbers would show where hidden rows fall between listed ones. */
+function entryId(row: Row): string {
+	const identity = [row.peer_device_id, row.pairing_instance, row.stream, row.change_token];
+	return createHash("sha256")
+		.update(`codemem:unapplied:entry\0${JSON.stringify(identity)}`)
+		.digest("hex")
+		.slice(0, 12);
+}
+
+/**
+ * Marks the "more changes, not listed" warning of one listed device as seen, or without a device
+ * the one for the whole store. False when no such warning is listed.
+ */
+export function dismissUnlistedChanges(
+	db: Database,
+	peerDeviceId: string,
+	options: UnappliedReadOptions,
+): boolean {
+	return db
+		.transaction(() => {
+			const { devices, earlier } = readUnappliedChanges(db, options);
+			const listed = [...devices, ...earlier].some(
+				(device) => device.more && device.peer_device_id === peerDeviceId,
+			);
+			if (peerDeviceId !== "" && !listed) return false;
+			const marked = db
+				.prepare(`UPDATE unapplied_change_marks SET dismissed_at = ?
+					WHERE peer_device_id = ? AND since IS NOT NULL AND dismissed_at IS NULL`)
+				.run(new Date().toISOString(), peerDeviceId);
+			return marked.changes > 0;
+		})
+		.immediate();
+}
+
+function readContext(db: Database, rows: Row[], visibleScopeIds: readonly string[]): Readable {
+	const peers = db
+		.prepare("SELECT peer_device_id, name, pairing_instance_id, created_at FROM sync_peers")
+		.all() as Array<{
+		peer_device_id: string;
+		name: string | null;
+		pairing_instance_id: string | null;
+		created_at: string;
+	}>;
+	const copyIds = [...new Set(rows.flatMap((row) => storedIds(row.copy_ids)))];
+	const copies = db
+		.prepare("SELECT id, scope_id FROM memory_items WHERE id IN (SELECT value FROM json_each(?))")
+		.all(JSON.stringify(copyIds)) as Array<{ id: number; scope_id: string | null }>;
+	const labels = db.prepare("SELECT scope_id, label FROM replication_scopes").all() as Array<{
+		scope_id: string;
+		label: string | null;
+	}>;
+	return {
+		peers: new Map(
+			peers.map((peer) => [
+				peer.peer_device_id,
+				{
+					name: peer.name,
+					pairing: peer.pairing_instance_id ?? "",
+					pairedAt: Date.parse(peer.created_at),
+				},
+			]),
+		),
+		copies: new Map(copies.map((copy) => [copy.id, copy.scope_id ?? ""])),
+		labels: new Map(labels.flatMap((row) => (row.label ? [[row.scope_id, row.label]] : []))),
+		visible: new Set(visibleScopeIds),
+	};
+}
+
+function storedIds(json: string): number[] {
+	const parsed: unknown = JSON.parse(json);
+	return Array.isArray(parsed) ? parsed.filter((id) => typeof id === "number") : [];
+}
+
+/**
+ * The Space a change is shown under, or null when it involves a Space that is hidden now, or
+ * may: every copy recorded for it must still be stored.
+ */
+function placeOf(row: Row, { copies, visible }: Readable): { spaceId: string | null } | null {
+	const ids = storedIds(row.copy_ids);
+	// A copy that is gone may have been the only one recorded from a Space that is hidden now.
+	if (ids.some((id) => !copies.has(id))) return null;
+	const spaces = new Set(ids.flatMap((id) => (copies.has(id) ? [copies.get(id) as string] : [])));
+	if ([...spaces].some((space) => !visible.has(space))) return null;
+	if (row.stream) return visible.has(row.stream) ? { spaceId: row.stream } : null;
+	if (spaces.size === 0) return null;
+	return { spaceId: spaces.size === 1 ? ([...spaces][0] as string) : null };
+}
+
+/** Text that others chose, without characters that could rewrite a terminal. */
+const printable = (value: string) => value.replace(/[\p{Cc}\p{Cf}]/gu, "");
+
+const spaceName = ({ labels }: Readable, spaceId: string) =>
+	printable(labels.get(spaceId) ?? spaceId);
+
+function tallyFor(tallies: Map<string, Tally>, peer: string): Tally {
+	const known = tallies.get(peer);
+	if (known) return known;
+	const tally: Tally = {
+		peer,
+		spaces: new Map(),
+		reasons: new Set(),
+		open: 0,
+		seen: 0,
+		more: false,
+		seenMore: false,
+	};
+	tallies.set(peer, tally);
+	return tally;
+}
+
+function count(
+	tally: Tally,
+	row: Row,
+	{ spaceId, label }: { spaceId: string | null; label: string | null },
+): void {
+	const key = JSON.stringify(spaceId);
+	const space = tally.spaces.get(key) ?? {
+		space_id: spaceId,
+		label,
+		open: 0,
+		seen: 0,
+		since: row.first_seen_at,
+	};
+	if (row.first_seen_at < space.since) space.since = row.first_seen_at;
+	tally.spaces.set(key, space);
+	if (row.dismissed_at) {
+		space.seen += 1;
+		tally.seen += 1;
+		return;
+	}
+	space.open += 1;
+	tally.open += 1;
+	tally.reasons.add(row.reason);
+}
+
+function entryFor(
+	row: Row,
+	context: Readable,
+	{
+		earlierPairing,
+		spaceId,
+		space,
+		titleOf,
+	}: {
+		earlierPairing: boolean;
+		spaceId: string | null;
+		space: string | null;
+		titleOf: UnappliedReadOptions["titleOf"];
+	},
+): UnappliedEntry {
+	let title: string | null = null;
+	for (const id of storedIds(row.copy_ids)) {
+		title = titleOf?.(id) ?? null;
+		if (title !== null) break;
+	}
+	return {
+		id: entryId(row),
+		peer_device_id: row.peer_device_id,
+		name: deviceName(context, row.peer_device_id),
+		earlier_pairing: earlierPairing,
+		space_id: spaceId,
+		space_label: space,
+		kind: row.kind,
+		reason: row.reason,
+		first_seen_at: row.first_seen_at,
+		last_seen_at: row.last_seen_at,
+		dismissed_at: row.dismissed_at,
+		title: title === null ? null : printable(title),
+	};
+}
+
+const deviceName = ({ peers }: Readable, peer: string) => printable(peers.get(peer)?.name || peer);
+
+function readMarks(db: Database): {
+	peers: Array<{ peer: string; seen: boolean; since: string }>;
+	store: boolean;
+} {
+	const marks = db
+		.prepare(
+			"SELECT peer_device_id, since, dismissed_at FROM unapplied_change_marks WHERE since IS NOT NULL",
+		)
+		.all() as Array<{ peer_device_id: string; since: string; dismissed_at: string | null }>;
+	return {
+		peers: marks
+			.filter((mark) => mark.peer_device_id !== "")
+			.map((mark) => ({
+				peer: mark.peer_device_id,
+				since: mark.since,
+				seen: mark.dismissed_at !== null,
+			})),
+		store: marks.some((mark) => mark.peer_device_id === "" && mark.dismissed_at === null),
+	};
+}
+
+function describe(tally: Tally, context: Readable): UnappliedDevice {
+	const name = deviceName(context, tally.peer);
+	const incomplete = tally.open > 0 || tally.more;
+	return {
+		peer_device_id: tally.peer,
+		name,
+		state: incomplete ? "incomplete" : "seen",
+		open: tally.open,
+		seen: tally.seen,
+		more: tally.more,
+		spaces: [...tally.spaces.values()],
+		label: incomplete ? "Incomplete" : `Last sync worked, ${neverApplied(tally)}`,
+		message: incomplete ? waitingMessage(tally, name) : seenMessage(tally, name),
+	};
+}
+
+/** Says nothing will bring these changes, because nothing in this release does. */
+function waitingMessage(tally: Tally, name: string): string {
+	const { open, more, reasons } = tally;
+	if (open === 0)
+		return `Some changes from ${name} were not applied, and are not listed. ${staysAway(false)}`;
+	const one = open === 1 && !more;
+	const changes = `${more ? "At least " : ""}${open === 1 ? "1 change" : `${open} changes`}`;
+	const twoCopies = reasons.size === 1 && reasons.has("two_copies");
+	const why = twoCopies
+		? "this device has two copies of the same memory"
+		: `this device can't tell which stored copy ${one ? "it was" : "they were"} for`;
+	return `${changes} from ${name} ${open === 1 ? "was" : "were"} not applied, because ${why}. ${staysAway(one)}`;
+}
+
+const staysAway = (one: boolean) =>
+	`${one ? "It will not arrive by itself" : "They will not arrive by themselves"}, and this version cannot fix that yet.`;
+
+/** Numbered only while every change seen is listed. */
+function neverApplied({ seen, seenMore }: Tally, from = ""): string {
+	if (seen === 0 || seenMore) return `some changes${from} were never applied`;
+	if (seen === 1) return `1 change${from} was never applied`;
+	return `${seen} changes${from} were never applied`;
+}
+
+function seenMessage(tally: Tally, name: string): string {
+	const sentence = neverApplied(tally, ` from ${name}`);
+	return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}.`;
 }
