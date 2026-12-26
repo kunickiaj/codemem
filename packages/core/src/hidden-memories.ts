@@ -4,7 +4,7 @@ import { getEffectiveCachedScopeAuthorization } from "./scope-membership-cache-r
 import { readSpaceReadDenials } from "./space-read-denials.js";
 
 /** Reason for a Space that no coordinator refused, but that this device has no proven access to. */
-const NO_ACCESS = "no_access";
+export const NO_ACCESS = "no_access";
 
 export interface HiddenMemories {
 	space_id: string;
@@ -55,7 +55,11 @@ function readReport(source: HiddenMemorySource): HiddenMemoryReport {
 	return report;
 }
 
-function spaceClassifier({ db, deviceId }: HiddenMemorySource, publicKey: string) {
+/** Why this device can't read each Space, for a report that names Spaces and no memories. */
+export function spaceClassifier(
+	{ db, deviceId }: Pick<HiddenMemorySource, "db" | "deviceId">,
+	publicKey: string,
+) {
 	const denials = readSpaceReadDenials(db, deviceId);
 	return (spaceId: string) => {
 		// Reads treat a blank Space ID as no Space, and no coordinator manages one.

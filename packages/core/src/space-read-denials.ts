@@ -27,6 +27,16 @@ export interface SpaceReadDenials {
 
 const NONE: SpaceReadDenials = { reasonFor: () => null, isUnclear: () => false };
 
+/** Whether any coordinator refuses this device a Space that it could read before. */
+export function hasSpaceReadDenials(db: Database, deviceId: string): boolean {
+	if (!tableExists(db, "space_read_denials")) return false;
+	const denial = compiledRead(
+		db,
+		"SELECT 1 FROM space_read_denials WHERE device_id = ? LIMIT 1",
+	).get(deviceId);
+	return denial !== undefined;
+}
+
 /** Whether the denial is for this group, key and Space, whichever coordinator it came from. */
 function names(denial: DenialRow, { scope, keyId }: ProvenAccess): boolean {
 	return (

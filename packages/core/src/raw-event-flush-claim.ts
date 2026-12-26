@@ -8,6 +8,7 @@ import {
 } from "./raw-event-flush-cursor.js";
 import { isV2Event } from "./raw-event-host-generation.js";
 import type { MemoryStore } from "./store.js";
+import { isSessionWithheld } from "./withheld-sessions.js";
 
 export function rawEventStuckBatchMs(): number {
 	const parsed = Number.parseInt(process.env.CODEMEM_RAW_EVENTS_STUCK_BATCH_MS ?? "", 10);
@@ -148,6 +149,7 @@ export function getRawEventFlushBatchSnapshot(
 		const source = rawSource.trim().toLowerCase() || "opencode";
 		const range = { source, streamId, startEventSeq, lastEventSeq };
 		if (extractor !== LIVE_RAW_EVENT_EXTRACTOR) return null;
+		if (isSessionWithheld(store, range)) return null;
 		if (hasActiveRawEventFlush(store, range) || !isRawEventFlushPrefix(store, range)) return null;
 		const preferred = readPreferredRawEventFlushRange(store, range);
 		if (
@@ -245,6 +247,7 @@ export function repairCompletedRawEventFlush(
 ): boolean {
 	return store.db
 		.transaction(() => {
+			if (isSessionWithheld(store, context)) return false;
 			if (!ownsRawEventFlushClaim(store, context.claim, "completed")) return false;
 			const range = persistenceRange(store, context);
 			if (!range || hasActiveRawEventFlush(store, range) || !isRawEventFlushPrefix(store, range))
