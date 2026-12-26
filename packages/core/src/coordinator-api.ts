@@ -1071,16 +1071,21 @@ function coordinatorAppWithRelay(options?: CoordinatorRelayAdmissionOptions): Ho
 
 type ScopeReadRateLimit = (c: Context, key: string, authenticated: boolean) => Response | null;
 
-/** A refused membership read names its request, so the device can act on the refusal. */
-async function membershipReadRefusal(
+/**
+ * With `mayBind`, a signed refusal names its request, so the device can act on it. That comes
+ * before the limit of the path, which all devices share and which unsigned requests can use up.
+ */
+async function groupMemberRefusal(
 	c: Context,
 	store: CoordinatorStore,
 	opts: CreateCoordinatorAppOptions,
 	auth: AuthResult,
-	mayBind: RefusalBudget,
+	{ rateLimit, mayBind }: { rateLimit: ScopeReadRateLimit; mayBind?: RefusalBudget },
 ): Promise<Response> {
-	const binding = await bindRefusal(store, opts.requestVerifier, auth, mayBind);
-	return c.json({ error: auth.error, ...binding }, authErrorStatus(auth.error));
+	const status = authErrorStatus(auth.error);
+	const binding = mayBind && (await bindRefusal(store, opts.requestVerifier, auth, mayBind));
+	if (binding) return c.json({ error: auth.error, ...binding }, status);
+	return rateLimit(c, c.req.path, false) ?? c.json({ error: auth.error }, status);
 }
 
 async function authorizeScopeGroupMember(
@@ -1104,11 +1109,10 @@ async function authorizeScopeGroupMember(
 	if (!auth.ok || !auth.enrollment)
 		return {
 			auth,
-			response:
-				rateLimitedResponse(c, c.req.path, false) ??
-				(mayBind
-					? await membershipReadRefusal(c, store, opts, auth, mayBind)
-					: c.json({ error: auth.error }, authErrorStatus(auth.error))),
+			response: await groupMemberRefusal(c, store, opts, auth, {
+				rateLimit: rateLimitedResponse,
+				mayBind,
+			}),
 		};
 	opts.relayHealth?.verifiedGroupMember(c.req.raw, String(auth.enrollment.device_id), groupId);
 	return { auth, response: rateLimitedResponse(c, String(auth.enrollment.device_id), true) };

@@ -1004,13 +1004,19 @@ between the two reads still gets `device_removed`. While its tombstone is active
 next request with a valid signature gets `device_revoked`, unless it is over the rate
 limit.
 
-The rate limit for refused requests runs before the added signature check of a
-disabled device and before the added read. A request over the limit gets `429` and
-causes neither. That limit counts each method and path separately, so a second limit
-of the same size counts the added checks for each refused device in a group, apart for
-each of the three routes. Over that one, the refusal is sent without the fields. A
-`HEAD` request never causes the added checks. No nonce is stored for a refusal, so the same
-signed request can be answered again while its timestamp is accepted.
+Refusals with the fields have their own limit for each device in a group on each of the
+three routes. It counts only requests whose signature matches the stored key, and
+applies before the extra read of the enrollment. Every other refusal, including a
+signed one over that limit, counts against the limit for its method and path, which all
+devices share. Over that one, the answer is `429`. Requests whose signature doesn't
+match can therefore use up neither the limit for the device's signed refusals nor the
+extra reads.
+
+The signature is verified before either limit, as it is for an enabled device. For a
+removed device, the reads of its tombstone and of its blocks also come before both. A
+`HEAD` request never gets the fields or causes the extra read. No nonce is stored for a
+refusal, so the same signed request can be answered again while its timestamp is
+accepted, and counts again.
 
 Clients must treat a refusal without the fields as before. Coordinators from before
 this change never send them.

@@ -26,7 +26,7 @@ export interface RefusalBinding {
 	key_id: string;
 }
 
-/** Whether one device's refusals on one route may cause more of the added work. */
+/** Whether one device's signed refusals on one route may cause more of the added work. */
 export type RefusalBudget = (key: string) => boolean;
 
 export function refusalBudget(limiter: InMemoryRequestRateLimiter, limit: number): RefusalBudget {
@@ -49,9 +49,10 @@ async function enrollmentStillRefused(
 /**
  * Binds a refusal to the request that caused it. Returns null when the signature doesn't match,
  * the refusal no longer holds or a check fails. The caller then sends the refusal without it.
- * This verifies a signature and reads the store. The caller's rate limit counts URLs, which
- * anyone can vary, so `mayCheck` limits the work for each refused device. A HEAD answer has
- * no body that could carry the binding.
+ * `mayCheck` limits the key ID and the second read for each refused device. It counts only
+ * signed requests, because anyone could use up a limit that counts others. The signature of an
+ * enabled device is also verified before any limit. A HEAD answer has no body that could carry
+ * the binding.
  */
 export async function bindRefusal(
 	store: CoordinatorStore,
@@ -62,9 +63,9 @@ export async function bindRefusal(
 	if (!refused || !BOUND_ERRORS.has(error)) return null;
 	const { groupId, publicKey, proof, state } = refused;
 	if (proof.method !== "GET") return null;
-	if (!mayCheck(JSON.stringify([groupId, proof.deviceId]))) return null;
 	try {
 		if (state === "unchecked" && (await verify({ ...proof, publicKey })) !== true) return null;
+		if (!mayCheck(JSON.stringify([groupId, proof.deviceId]))) return null;
 		const keyId = await ed25519KeyId(publicKey);
 		if (!keyId) return null;
 		if (state !== "confirmed" && !(await enrollmentStillRefused(store, refused, error)))
