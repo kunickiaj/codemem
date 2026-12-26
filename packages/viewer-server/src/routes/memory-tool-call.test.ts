@@ -157,7 +157,7 @@ describe("parseMemoryToolCall", () => {
 });
 
 describe("prompt-pack profile capabilities", () => {
-	it("advertises only the capabilities it is given", async () => {
+	it("advertises the check of a pack's memories, and otherwise only the capabilities it is given", async () => {
 		const withCall = new Hono().route(
 			"/",
 			packTransportRoutes(storeStub, { capabilities: [MEMORY_TOOL_CALL_CAPABILITY] }),
@@ -167,7 +167,7 @@ describe("prompt-pack profile capabilities", () => {
 		const advertised = await (await withCall.request("/api/prompt-pack-profile")).json();
 		const absent = await (await without.request("/api/prompt-pack-profile")).json();
 
-		expect(advertised).toMatchObject({ capabilities: ["memory_tool_call"] });
-		expect(absent).toMatchObject({ capabilities: [] });
+		expect(advertised).toMatchObject({ capabilities: ["pack_source_check", "memory_tool_call"] });
+		expect(absent).toMatchObject({ capabilities: ["pack_source_check"] });
 	});
 });

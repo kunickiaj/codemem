@@ -16,7 +16,7 @@ export function holdPack(store: StoreHandle, assemble: () => PackArtifacts): Hel
 	return inOneSnapshot(store.db, () => {
 		const artifacts = assemble();
 		const ids = packArtifactMemoryIds(withoutRemovedIds(artifacts));
-		const tokens = ids && sourceTokens(readerOf(store), ids);
+		const tokens = ids && sourceTokens(readerOf(store), ids, "pack");
 		const complete = tokens?.size === ids?.length;
 		return { artifacts, sources: tokens && complete ? [...tokens.values()] : null };
 	});

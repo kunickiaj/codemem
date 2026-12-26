@@ -247,6 +247,16 @@ Omit unknown fields and omit the object when both are unknown. These hints
 distinguish pack fingerprints. They grant no access and the retrieval ledger
 excludes them from its filter summary.
 
+A plugin that keeps a pack in a conversation can check it again later. With the header
+`X-Codemem-Sources: tokens`, the answer to `POST /api/pack` has a `source_tokens` list with one opaque
+token per memory. `POST /api/pack/check` takes these tokens with `db_path` and `identity_target`, and
+returns in `held` the ones whose memory is still stored, readable and unchanged. It gives no reason for
+the others. A Viewer that serves the check lists `pack_source_check` among the `capabilities` of its
+profile. Without a Viewer, `codemem memory pack --internal-ledger --json` adds the list when
+`CODEMEM_PACK_SOURCES=tokens` is set, and `codemem memory check-sources` reads
+`{"source_tokens": [...]}` from standard input. Tokens must stay out of messages, logs and model
+requests.
+
 Healthy retrieval starts no `codemem` or `npx` prompt child. Retryable Viewer transport, version,
 profile mismatch, or structured request errors before a compatible handshake use one local compatibility
 chain. Validated request errors after compatibility is established, plus policy, authorization, and
