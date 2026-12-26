@@ -19,6 +19,10 @@
  * Space and is a member there, or when the memory stays in a Space no removal notice covers.
  * Each Space's members see a memory only where sync sends it there (`storedMemoryReach`): a
  * private memory reaches no other device outside its author's personal Space.
+ *
+ * This device can hold copies in a Space that it may no longer read. They still decide who gains or
+ * loses access and which Spaces are notified, so that an admin reviews every change. Their number is
+ * unknown in the preview, and their authors aren't named.
  */
 import {
 	type CoordinatorProjectSpaceRecord,
@@ -31,7 +35,9 @@ import type {
 	CoordinatorScopeMembership,
 } from "./coordinator-store-contract.js";
 import type { Database } from "./db.js";
+import type { CheckedReadContext } from "./filters.js";
 import { canClaimLocalOrigin, hasUnattributedOrigin } from "./local-origin-claim.js";
+import { readableMemorySql } from "./local-read-context.js";
 import { memoryWrittenHere } from "./memory-copy-provenance.js";
 import { memoryFilingCheck, memoryNameSource } from "./project-space-filing.js";
 import { isReservedSpaceId } from "./reserved-space-ids.js";
@@ -120,13 +126,16 @@ interface ProjectMemoryRow extends MemoryReachColumns {
 	scope_id: string | null;
 	origin_device_id: string | null;
 	received: number;
+	readable: number;
 	memory_project: string | null;
 	session_project: string | null;
 	git_remote: string | null;
 	session_metadata_json: string | null;
 }
 
-const PROJECT_MEMORIES = `SELECT m.id, m.scope_id, m.origin_device_id, m.project AS memory_project,
+const projectMemories = (
+	readable = "1",
+) => `SELECT m.id, (${readable}) AS readable, m.scope_id, m.origin_device_id, m.project AS memory_project,
 		m.visibility, m.workspace_id, m.workspace_kind, m.actor_id, m.metadata_json,
 		s.project AS session_project, s.git_remote, s.metadata_json AS session_metadata_json,
 		(COALESCE(TRIM(s.user), '') = 'sync' OR COALESCE(TRIM(s.tool_version), '') = 'sync_replication')
@@ -139,7 +148,7 @@ const PROJECT_MEMORIES = `SELECT m.id, m.scope_id, m.origin_device_id, m.project
  * there now. The Spaces every device keeps for itself are left out: no other device sees them.
  */
 export function projectMemorySpaces(db: Database, projectName: string): string[] {
-	const rows = db.prepare(PROJECT_MEMORIES).all(projectName) as ProjectMemoryRow[];
+	const rows = db.prepare(projectMemories()).all(projectName) as ProjectMemoryRow[];
 	return [...new Set(memorySpaces(rows))].sort();
 }
 
@@ -159,6 +168,8 @@ interface PredictedMemory {
 	moves: boolean | null;
 	/** The preview cannot tell whether the memory passes the record's filing check. */
 	filingUnknown: boolean;
+	/** Whether this device may show it. If not, it is never counted, and its author isn't named. */
+	readable: boolean;
 	/** Whether sync sends the memory to a Space's members: false for private memories there. */
 	reaches(scopeId: string): boolean;
 }
@@ -264,7 +275,8 @@ function predictAuthorless(ctx: ModelContext, row: ProjectMemoryRow): PredictedM
 	const target = ctx.proposal.scopeId;
 	const after = target && target !== before ? [before, target] : [before];
 	const reaches = (scopeId: string) => storedMemoryReach(row, scopeId).reachesMembers;
-	return { author: null, before, after, moves: null, filingUnknown: false, reaches };
+	const readable = row.readable === 1;
+	return { author: null, before, after, moves: null, filingUnknown: false, readable, reaches };
 }
 
 function predict(ctx: ModelContext, row: ProjectMemoryRow): PredictedMemory {
@@ -276,7 +288,15 @@ function predict(ctx: ModelContext, row: ProjectMemoryRow): PredictedMemory {
 	// A retired author never refiles, so its memories stay where they are.
 	const retired = authorStatus(ctx, author) === "retired";
 	const reaches = (scopeId: string) => storedMemoryReach(row, scopeId).reachesMembers;
-	return { author, before, after: retired ? [before] : refiled, moves, filingUnknown, reaches };
+	return {
+		author,
+		before,
+		after: retired ? [before] : refiled,
+		moves,
+		filingUnknown,
+		readable: row.readable === 1,
+		reaches,
+	};
 }
 
 interface ModelContext {
@@ -382,9 +402,16 @@ function anySees(
 	return seen.includes(null) ? null : false;
 }
 
-/** Counts a memory every outcome changes, and marks the delta unknown when only some may. */
-function tally(delta: Delta, changed: readonly (boolean | null)[]): void {
-	if (changed.every((value) => value === true)) delta.count += 1;
+/**
+ * Counts a memory every outcome changes. The delta is unknown when only some outcomes may change it,
+ * or when this device may not show the memory.
+ */
+function tally(
+	delta: Delta,
+	{ readable }: PredictedMemory,
+	changed: readonly (boolean | null)[],
+): void {
+	if (readable && changed.every((value) => value === true)) delta.count += 1;
 	else if (changed.some((value) => value !== false)) delta.unknown = true;
 }
 
@@ -406,10 +433,12 @@ function accessDelta(ctx: PreviewContext, viewers: readonly string[], own: Reado
 		const received = memory.after.map((scope) => anySees(memory, scope, recipients, after));
 		tally(
 			gains,
+			memory,
 			received.map((sees) => and(not(was), sees)),
 		);
 		tally(
 			loses,
+			memory,
 			will.map((sees) => and(was, not(sees))),
 		);
 	}
@@ -434,12 +463,16 @@ function readContext(
 	db: Database,
 	proposal: ProjectRecordProposal,
 	evidence: ProjectRecordEvidence,
+	reader: CheckedReadContext | undefined,
 ): PreviewContext {
 	const current = evidence.records.find((record) => record.project_name === proposal.projectName);
 	const oldScopeId = current?.scope_id ?? null;
 	const oldMembers = currentMembers(evidence, oldScopeId);
 	const newMembers = currentMembers(evidence, proposal.scopeId);
-	const rows = db.prepare(PROJECT_MEMORIES).all(proposal.projectName) as ProjectMemoryRow[];
+	const readable = reader && readableMemorySql(reader, "m");
+	const rows = db
+		.prepare(projectMemories(readable?.sql))
+		.all(...(readable?.params ?? []), proposal.projectName) as ProjectMemoryRow[];
 	const extras = proposal.extraSourceScopeIds ?? [];
 	const members = spaceMembers(evidence, [
 		oldScopeId,
@@ -622,7 +655,7 @@ function authorsOf(ctx: PreviewContext): ProjectRecordPreview["authors"] {
 	const byAuthor = new Map<string, Delta>();
 	for (const memory of ctx.memories) {
 		// A copy with no known author is in the access counts, but no author refiles it.
-		if (memory.moves === false || !memory.author) continue;
+		if (memory.moves === false || !memory.author || !memory.readable) continue;
 		const delta = byAuthor.get(memory.author) ?? { count: 0, unknown: false };
 		if (memory.moves) delta.count += 1;
 		else delta.unknown = true;
@@ -713,13 +746,17 @@ function filesOwnMemories(ctx: PreviewContext): boolean {
 	);
 }
 
-/** Computes the preview. Reads only. */
+/**
+ * Computes the preview. Reads only. Without `reader` it counts every stored memory, so then only
+ * decide with it. The recipients and Spaces are the same either way.
+ */
 export function previewProjectRecordChange(
 	db: Database,
 	proposal: ProjectRecordProposal,
 	evidence: ProjectRecordEvidence,
+	reader?: CheckedReadContext,
 ): ProjectRecordPreview {
-	const ctx = readContext(db, proposal, evidence);
+	const ctx = readContext(db, proposal, evidence, reader);
 	// A Space the admin named still gets its removal notice, even where this device holds copies.
 	const notifiesMore = (proposal.extraSourceScopeIds ?? []).some((scopeId) =>
 		ctx.sourceScopeIds.includes(scopeId),

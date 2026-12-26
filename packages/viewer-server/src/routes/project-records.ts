@@ -223,7 +223,9 @@ async function previewChange(c: Context, store: MemoryStore, target: ProjectReco
 	const change = await readChange(c);
 	if (!change.ok) return c.json({ error: change.error }, 400);
 	try {
-		const preview = await previewProjectRecord(store.db, target, change.proposal);
+		const preview = await previewProjectRecord(store.db, target, change.proposal, () =>
+			store.ownershipFilterContext(),
+		);
 		return c.json({ preview: withUncountedEvidence(preview, store) });
 	} catch (error) {
 		return coordinatorFailure(c, error);

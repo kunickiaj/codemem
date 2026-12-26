@@ -26,10 +26,7 @@ import {
 import {
 	canonicalRepositoryProjectIdentity,
 	repositoryIdentitiesByWorkspace,
-	repositoryIdentityForWorkspace,
 } from "./repository-mapping-aliases.js";
-import { canonicalWorkspaceIdentity } from "./scope-resolution.js";
-import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
 import { readEffectiveTeamDeviceDecisions } from "./team-recovery-exclusions.js";
 
 export type {
@@ -47,7 +44,8 @@ export type {
 	RecipientPolicyEdgeSelectedRecipientV1,
 } from "./recipient-policy-contract.js";
 
-import { repositoryIdentitySql } from "./project.js";
+import type { CheckedReadContext } from "./filters.js";
+import { readShownProjectFacts, type ShownProjectFacts } from "./shown-project-facts.js";
 
 export class RecipientPolicyEdgeRequestError extends Error {
 	readonly status: "invalid" | "not_found";
@@ -60,8 +58,6 @@ export class RecipientPolicyEdgeRequestError extends Error {
 		this.errorCode = errorCode;
 	}
 }
-
-type ProjectFact = RecipientPolicyEdgePreviewProjectV1;
 
 interface IdentityFact extends RecipientPolicyEdgeIdentitySummaryV1 {
 	status: "active" | "pending";
@@ -96,7 +92,11 @@ interface StoredEdge {
 interface PreviewState {
 	response: RecipientPolicyEdgePreviewResponseV1;
 	edgesByKey: Map<string, StoredEdge>;
+	/** With the identities that policies use. Everything in `response` has the shown ones. */
 	changes: RecipientPolicyEdgeChangeV1[];
+	shownOutcomes: (
+		outcomes: RecipientPolicyEdgeCommitOutcomeV1[],
+	) => RecipientPolicyEdgeCommitOutcomeV1[];
 }
 
 const CONTROL_CHARACTER = /\p{Cc}/u;
@@ -231,108 +231,29 @@ export function parseRecipientPolicyEdgeCommitRequest(
 		: null;
 }
 
-interface ProjectFactRow {
-	cwd: string | null;
-	project: string | null;
-	git_remote: string | null;
-	git_branch: string | null;
-	repository_identity: string | null;
-	workspace_id: string | null;
-	memory_count: number;
-}
-
-function mappedProjectRows(db: Database): Array<{ displayName: unknown; projectId: unknown }> {
-	const repositoryIdentities = repositoryIdentitiesByWorkspace(db);
-	return (
-		db
-			.prepare(
-				`SELECT workspace_identity, project_pattern FROM project_scope_mappings
-				 WHERE workspace_identity IS NOT NULL AND TRIM(workspace_identity) <> '' ORDER BY id`,
-			)
-			.all() as Array<Record<string, unknown>>
-	).map((row) => {
-		const workspaceIdentity = row.workspace_identity;
-		const normalized =
-			typeof workspaceIdentity === "string"
-				? workspaceIdentity.trim().replaceAll("\\", "/").replace(/\/+$/u, "")
-				: "";
-		return {
-			displayName: row.project_pattern,
-			projectId: repositoryIdentities.get(normalized) ?? workspaceIdentity,
-		};
-	});
-}
-
-function projectFacts(db: Database): Map<string, ProjectFact> {
-	const repositoryIdentities = repositoryIdentitiesByWorkspace(db);
-	const rows = db
+/** Names and counts of the Projects in the lists, and of those that only saved rows name. */
+function projectFacts(
+	db: Database,
+	readContext: CheckedReadContext | undefined,
+): ShownProjectFacts {
+	const facts = readShownProjectFacts(db, readContext);
+	for (const [saved, displayName] of db
 		.prepare(
-			`SELECT s.id, s.cwd, s.project, s.git_remote, s.git_branch,
-				${repositoryIdentitySql("s.metadata_json")} AS repository_identity,
-				(SELECT mi.workspace_id FROM memory_items mi
-				 WHERE mi.session_id = s.id AND mi.workspace_id IS NOT NULL AND TRIM(mi.workspace_id) <> ''
-				 ORDER BY mi.id DESC LIMIT 1) AS workspace_id,
-				COUNT(mi_count.id) AS memory_count
-			 FROM sessions s
-			 LEFT JOIN memory_items mi_count ON mi_count.session_id = s.id
-				AND mi_count.active = 1 AND mi_count.deleted_at IS NULL
-			 WHERE (COALESCE(TRIM(s.git_remote), TRIM(s.cwd), TRIM(s.project), '') <> '' OR mi_count.id IS NOT NULL)
-			   AND (s.cwd IS NULL OR substr(s.cwd, 1, length(?)) <> ?)
-			 GROUP BY s.id ORDER BY s.id`,
+			`SELECT workspace_identity, project_pattern FROM project_scope_mappings
+			 WHERE workspace_identity IS NOT NULL AND TRIM(workspace_identity) <> '' ORDER BY id`,
 		)
-		.all(SYNC_BOOTSTRAP_CWD_PREFIX, SYNC_BOOTSTRAP_CWD_PREFIX) as ProjectFactRow[];
-	const projects = new Map<string, ProjectFact>();
-	for (const row of rows) {
-		const identity = canonicalWorkspaceIdentity({
-			cwd: row.cwd,
-			project: row.project,
-			gitRemote: row.git_remote,
-			gitBranch: row.git_branch,
-			repositoryIdentity: repositoryIdentityForWorkspace(repositoryIdentities, {
-				cwd: row.cwd,
-				gitRemote: row.git_remote,
-				repositoryIdentity: row.repository_identity,
-			}),
-			workspaceId: row.workspace_id,
-		});
-		if (identity.value.startsWith("unmapped:")) continue;
-		const current = projects.get(identity.value);
-		projects.set(identity.value, {
-			canonicalProjectIdentity: identity.value,
-			displayName: current?.displayName ?? identity.displayProject ?? identity.value,
-			existingMemoryCount: (current?.existingMemoryCount ?? 0) + Number(row.memory_count ?? 0),
-			futureMemoriesShared: true,
-		});
-	}
-	const addProjection = (projectId: unknown, displayName: unknown, memoryCount = 0): void => {
-		if (typeof projectId !== "string" || !projectId || projectId.startsWith("unmapped:")) return;
-		const canonicalProjectIdentity = canonicalRepositoryProjectIdentity(
-			repositoryIdentities,
-			projectId,
-		);
-		if (projects.has(canonicalProjectIdentity)) return;
-		projects.set(canonicalProjectIdentity, {
-			canonicalProjectIdentity,
-			displayName:
-				typeof displayName === "string" && displayName.trim()
-					? displayName.trim()
-					: canonicalProjectIdentity,
-			existingMemoryCount: memoryCount,
-			futureMemoriesShared: true,
-		});
-	};
-	for (const row of mappedProjectRows(db)) {
-		addProjection(row.projectId, row.displayName);
-	}
-	for (const row of db
+		.raw()
+		.all() as unknown[][])
+		facts.addSaved(saved, displayName);
+	for (const [saved, displayName] of db
 		.prepare(
 			`SELECT canonical_project_identity, display_name
 			 FROM share_operation_projects ORDER BY operation_id, ordinal`,
 		)
-		.all() as Array<Record<string, unknown>>) {
-		addProjection(row.canonical_project_identity, row.display_name);
-	}
-	return projects;
+		.raw()
+		.all() as unknown[][])
+		facts.addSaved(saved, displayName);
+	return facts;
 }
 
 function loadIdentityFacts(db: Database): Map<string, IdentityFact> {
@@ -570,6 +491,7 @@ function loadEdges(db: Database, projectIds: string[]): Map<string, StoredEdge> 
 function canonicalizeEdgeChanges(
 	db: Database,
 	changes: RecipientPolicyEdgeChangeV1[],
+	facts: ShownProjectFacts,
 ): RecipientPolicyEdgeChangeV1[] {
 	const repositoryIdentities = repositoryIdentitiesByWorkspace(db);
 	const canonical = changes.map((change) => ({
@@ -587,6 +509,9 @@ function canonicalizeEdgeChanges(
 		),
 	);
 	if (new Set(keys).size !== keys.length) {
+		// Otherwise the answer confirms that a folder belongs to a repository that isn't shown.
+		if (!changes.every((change) => facts.isShown(change.canonicalProjectIdentity)))
+			throw new RecipientPolicyEdgeRequestError("not_found", "project_not_found");
 		throw new RecipientPolicyEdgeRequestError("invalid", "changes_duplicate");
 	}
 	return canonical.toSorted(compareChanges);
@@ -886,14 +811,44 @@ function changedProjectIds(changes: RecipientPolicyEdgeChangeV1[]): string[] {
 	return [...new Set(changes.map((change) => change.canonicalProjectIdentity))].toSorted();
 }
 
-function buildPreview(db: Database, request: RecipientPolicyEdgePreviewRequestV1): PreviewState {
-	const changes = canonicalizeEdgeChanges(db, request.changes);
-	const projectsById = projectFacts(db);
-	const projectIds = changedProjectIds(changes);
-	const edgesByKey = loadEdges(db, projectIds);
-	const projects = projectIds.map((projectId) => {
-		const project = projectsById.get(projectId);
-		if (project) return project;
+/**
+ * What the caller may read, asked again in each transaction. Sessions with an unreadable memory then
+ * name and count no Project. The reviewed digest covers names and counts, so the preview and the
+ * commit both need it.
+ */
+interface ReaderOption {
+	readContext?: () => CheckedReadContext;
+}
+
+/**
+ * What to call a Project that is asked for. A policy can belong to a repository that only withheld
+ * sessions tell for a folder. The answer then names the folder. If the repository is asked for too, it
+ * counts as not shown, so that the answer doesn't confirm that both are one Project.
+ */
+function shownProjectIdentity(
+	{ names, byIdentity }: ShownProjectFacts,
+	requested: readonly RecipientPolicyEdgeChangeV1[],
+): (policyIdentity: string) => string {
+	const shown = new Map<string, string>();
+	for (const { canonicalProjectIdentity } of requested) {
+		const policyIdentity = names.policyIdentity(canonicalProjectIdentity);
+		const identity = names.shownIdentity(canonicalProjectIdentity);
+		if (!shown.has(policyIdentity) || !byIdentity.has(identity))
+			shown.set(policyIdentity, identity);
+	}
+	return (policyIdentity) => shown.get(policyIdentity) ?? policyIdentity;
+}
+
+/** The changed Projects. One that isn't shown is only accepted to remove its active recipients. */
+function previewProjects(
+	projectIds: string[],
+	{ changes, edgesByKey }: Pick<PreviewState, "changes" | "edgesByKey">,
+	facts: ShownProjectFacts,
+	shownIdentity: (policyIdentity: string) => string,
+): RecipientPolicyEdgePreviewProjectV1[] {
+	return projectIds.map((projectId) => {
+		const project = facts.byIdentity.get(shownIdentity(projectId));
+		if (project) return { ...project, futureMemoriesShared: true };
 		const projectChanges = changes.filter(
 			(change) => change.canonicalProjectIdentity === projectId,
 		);
@@ -907,12 +862,31 @@ function buildPreview(db: Database, request: RecipientPolicyEdgePreviewRequestV1
 			throw new RecipientPolicyEdgeRequestError("not_found", "project_not_found");
 		}
 		return {
-			canonicalProjectIdentity: projectId,
-			displayName: projectId,
+			canonicalProjectIdentity: shownIdentity(projectId),
+			displayName: shownIdentity(projectId),
 			existingMemoryCount: 0,
-			futureMemoriesShared: true as const,
+			futureMemoriesShared: true,
 		};
 	});
+}
+
+function buildPreview(
+	db: Database,
+	request: RecipientPolicyEdgePreviewRequestV1,
+	{ readContext }: ReaderOption,
+): PreviewState {
+	const facts = projectFacts(db, readContext?.());
+	const changes = canonicalizeEdgeChanges(db, request.changes, facts);
+	const shownIdentity = shownProjectIdentity(facts, request.changes);
+	const shown = <T extends { canonicalProjectIdentity: string }>(item: T): T => ({
+		...item,
+		canonicalProjectIdentity: shownIdentity(item.canonicalProjectIdentity),
+	});
+	const shownOutcomes: PreviewState["shownOutcomes"] = (list) =>
+		list.map(({ change, outcome }) => ({ change: shown(change), outcome }));
+	const projectIds = changedProjectIds(changes);
+	const edgesByKey = loadEdges(db, projectIds);
+	const projects = previewProjects(projectIds, { changes, edgesByKey }, facts, shownIdentity);
 	const identities = loadIdentityFacts(db);
 	const teamIdentities = loadTeamIdentityFacts(db);
 	const devices = loadDeviceFacts(db, identities);
@@ -936,14 +910,14 @@ function buildPreview(db: Database, request: RecipientPolicyEdgePreviewRequestV1
 		);
 		if (change.action === "add" && current?.status !== "active") {
 			addCount += 1;
-			changedProjects.add(change.canonicalProjectIdentity);
+			changedProjects.add(shownIdentity(change.canonicalProjectIdentity));
 			outcomes.push({ change, outcome: "added" });
 		} else if (change.action === "add") {
 			outcomes.push({ change, outcome: "already_present" });
 		}
 		if (change.action === "remove" && current?.status === "active") {
 			removeCount += 1;
-			changedProjects.add(change.canonicalProjectIdentity);
+			changedProjects.add(shownIdentity(change.canonicalProjectIdentity));
 			outcomes.push({ change, outcome: "removed" });
 		} else if (change.action === "remove") {
 			outcomes.push({ change, outcome: "already_absent" });
@@ -966,11 +940,11 @@ function buildPreview(db: Database, request: RecipientPolicyEdgePreviewRequestV1
 	return {
 		response: {
 			version: 1,
-			normalizedChanges: changes,
-			outcomes,
+			normalizedChanges: changes.map(shown),
+			outcomes: shownOutcomes(outcomes),
 			projects,
 			selectedRecipients: recipients,
-			effectiveDevices: resultingDevices,
+			effectiveDevices: resultingDevices.map(shown),
 			unchangedProjects: projects.filter(
 				(project) => !changedProjects.has(project.canonicalProjectIdentity),
 			),
@@ -981,6 +955,7 @@ function buildPreview(db: Database, request: RecipientPolicyEdgePreviewRequestV1
 		},
 		edgesByKey,
 		changes,
+		shownOutcomes,
 	};
 }
 
@@ -1007,11 +982,11 @@ function additionRefusal(
 export function previewRecipientPolicyEdges(
 	db: Database,
 	value: unknown,
-	options: { refuseAddition?: RecipientAdditionRefusal } = {},
+	options: ReaderOption & { refuseAddition?: RecipientAdditionRefusal } = {},
 ): RecipientPolicyEdgePreviewResponseV1 {
 	const request = parseRecipientPolicyEdgePreviewRequest(value);
 	if (!request) throw new RecipientPolicyEdgeRequestError("invalid", "request_invalid");
-	const { response, changes } = buildPreview(db, request);
+	const { response, changes } = buildPreview(db, request, options);
 	const refusal = additionRefusal(changes, options.refuseAddition);
 	if (refusal) throw new RecipientPolicyEdgeRequestError("invalid", refusal);
 	return response;
@@ -1064,7 +1039,10 @@ function commitChangedRecipientPolicies(
 function previewOrRefusal(
 	db: Database,
 	request: RecipientPolicyEdgeCommitRequestV1,
-	options: { stillAllowed?: () => boolean; refuseAddition?: RecipientAdditionRefusal },
+	options: ReaderOption & {
+		stillAllowed?: () => boolean;
+		refuseAddition?: RecipientAdditionRefusal;
+	},
 ): { state: ReturnType<typeof buildPreview> } | { refused: RecipientPolicyEdgeCommitResultV1 } {
 	if (options.stillAllowed?.() === false) {
 		return {
@@ -1075,7 +1053,7 @@ function previewOrRefusal(
 			),
 		};
 	}
-	const state = buildPreview(db, request);
+	const state = buildPreview(db, request, options);
 	const refusal = additionRefusal(state.changes, options.refuseAddition);
 	if (refusal) {
 		return { refused: emptyCommitResult("conflict", refusal, request.reviewedPolicyDigest) };
@@ -1093,7 +1071,7 @@ function previewOrRefusal(
 export function commitRecipientPolicyEdges(
 	db: Database,
 	value: unknown,
-	options: {
+	options: ReaderOption & {
 		now?: () => string;
 		/** Whether the caller may still change access, checked inside the write transaction. */
 		stillAllowed?: () => boolean;
@@ -1183,7 +1161,7 @@ export function commitRecipientPolicyEdges(
 				status: "applied",
 				reviewedPolicyDigest: state.response.reviewedPolicyDigest,
 				errorCode: null,
-				outcomes,
+				outcomes: state.shownOutcomes(outcomes),
 				writeCount,
 				idempotent: writeCount === 0,
 			};

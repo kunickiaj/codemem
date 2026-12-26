@@ -8,6 +8,7 @@ import type {
 	CoordinatorScopeMembership,
 } from "./coordinator-store-contract.js";
 import { toJson } from "./db.js";
+import { localReadContext } from "./local-read-context.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import {
 	FILING_EVIDENCE_MISSING,
@@ -185,6 +186,28 @@ function storeGarden(): void {
 }
 
 const move = { projectName: "garden", scopeId: "space-b", approvedRemotes: [] };
+
+describe("previewing with memories this device can't read", () => {
+	it("names every recipient, but no count or author of memories this device may not read", () => {
+		storeGarden();
+		// This device wrote it in Local only, so it stays readable and counted.
+		memories(1, { scope: "local-default", chosen: true });
+		db.prepare(`INSERT INTO sync_device(device_id, public_key, fingerprint, created_at)
+			VALUES (?, 'k', 'fp', 'now')`).run(ADMIN);
+
+		const stored = previewProjectRecordChange(db, move, evidence());
+		const shown = previewProjectRecordChange(db, move, evidence(), localReadContext(db));
+
+		const { devices, authors, offline_authors, retired_authors, ...decided } = shown;
+		expect(stored).toMatchObject(decided);
+		const access = ({ devices }: typeof shown) => devices.map((d) => [d.device_id, d.access]);
+		expect(access(shown)).toEqual(access(stored));
+		expect(stored.devices.every((d) => d.memories !== null)).toBe(true);
+		expect(devices.every((d) => d.memories === null)).toBe(true);
+		expect(authors).toMatchObject([{ device_id: ADMIN, memories: 1 }]);
+		expect([offline_authors.devices, retired_authors.devices]).toEqual([0, 0]);
+	});
+});
 
 describe("previewing a Project record change", () => {
 	it("counts who gains and loses the Project's memories, by device, person and Team", () => {

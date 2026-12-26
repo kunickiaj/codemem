@@ -2054,6 +2054,7 @@ export {
 export { isTeamRecoveryHoldAbandoned } from "./team-recovery-holds.js";
 export {
 	previewTeamRecovery,
+	shownTeamRecoveryPreview,
 	type TeamRecoveryEvidence,
 	type TeamRecoveryPerson,
 	type TeamRecoveryPreview,

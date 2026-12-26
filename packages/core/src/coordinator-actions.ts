@@ -74,6 +74,7 @@ import type {
 import { isCoordinatorAssignedIdentityId } from "./coordinator-store-contract.js";
 import { assertCoordinatorUrlAccepted } from "./coordinator-url-policy.js";
 import { connect, type Database, resolveDbPath } from "./db.js";
+import { localReadContext } from "./local-read-context.js";
 import { initDatabase } from "./maintenance.js";
 import {
 	assertLocalCaptureAdoptionActors,
@@ -2821,6 +2822,7 @@ function prepareStoreForJoin({ device, confirmed, config }: InviteJoinTransport)
 					localDeviceId: device.deviceId,
 					config,
 					attestation: { keysDir: device.keysDir },
+					readContext: () => localReadContext(conn, device.keysDir),
 				}),
 			);
 		}

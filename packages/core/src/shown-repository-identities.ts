@@ -50,6 +50,8 @@ export interface SavedProjectNames {
 	policyIdentity(saved: string): string;
 	/** The entries of the lists that this Project has. */
 	shownAs(saved: string): string[];
+	/** The entry of the lists for this identity, if that has the same policies. Otherwise itself. */
+	shownIdentity(asked: string): string;
 }
 
 function foldersByHiddenRepository(identities: ShownRepositoryIdentities): Map<string, string[]> {
@@ -83,6 +85,24 @@ export function savedProjectNames(identities: ShownRepositoryIdentities): SavedP
 			if (listed.has(project)) return [project];
 			return folders.get(project) ?? [normalizeRepositoryWorkspaceIdentity(saved) ?? saved];
 		},
+		shownIdentity(asked) {
+			// Shown sessions can tell another repository for a folder than all sessions do.
+			const entry = canonicalRepositoryProjectIdentity(identities.shown, asked);
+			return policyIdentity(entry) === policyIdentity(asked) ? entry : asked;
+		},
+	};
+}
+
+/** What every session tells and what the shown ones tell, read in the caller's transaction. */
+export function readShownRepositoryIdentities(
+	db: Database,
+	readContext?: CheckedReadContext,
+): ShownRepositoryIdentities {
+	const { all, shown } = readRepositoryIdentitySnapshots(db, readContext);
+	return {
+		all: repositoryIdentitiesByWorkspace(db, { repositoryIdentitySnapshot: all }),
+		shown: repositoryIdentitiesByWorkspace(db, { repositoryIdentitySnapshot: shown }),
+		shownSnapshot: shown,
 	};
 }
 
@@ -91,10 +111,5 @@ export function readSavedProjectNames(
 	db: Database,
 	readContext?: CheckedReadContext,
 ): SavedProjectNames {
-	const { all, shown } = readRepositoryIdentitySnapshots(db, readContext);
-	return savedProjectNames({
-		all: repositoryIdentitiesByWorkspace(db, { repositoryIdentitySnapshot: all }),
-		shown: repositoryIdentitiesByWorkspace(db, { repositoryIdentitySnapshot: shown }),
-		shownSnapshot: shown,
-	});
+	return savedProjectNames(readShownRepositoryIdentities(db, readContext));
 }

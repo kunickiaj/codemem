@@ -2138,7 +2138,7 @@ and don't sync to devices paired with `codemem sync pair`. Before you confirm, t
 counts this affects, after its Project filters. With `--json`, the refusal includes the list as `paired_devices`, one entry per
 device with `device_id`, `name`, `memories`, and `projects`. Each Project entry has
 `project` and `memories`, and `project` is `null` for memories written without a
-Project. After joining, those memories stay on this device.
+Project, or if this device can't read one of their session's memories. After joining, those memories stay on this device.
 Changed access or device bindings require a fresh review and explicit
 acceptance. There is no automatic acceptance or `--yes` bypass; omitting the digest
 on a recipient import changes nothing. Do not combine `--review` and

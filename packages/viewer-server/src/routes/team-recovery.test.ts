@@ -15,14 +15,17 @@ import {
 } from "@codemem/core";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { localReadContext } from "../../../core/src/local-read-context.js";
 import { isScopeDeviceAdmissionRefused } from "../../../core/src/scope-device-admission.js";
 import {
 	CANDIDATE,
 	COORDINATOR_ID,
 	DESKTOP,
 	GROUP_ID,
+	insertCheckout,
 	LAPTOP_REMOVAL,
 	NOW,
+	PROJECT,
 	quarantinedTeam,
 	TABLET,
 } from "../../../core/src/team-recovery-test-fixtures.js";
@@ -88,6 +91,7 @@ function app(options: AppOptions = {}) {
 		db,
 		actorId: "identity-local",
 		deviceId: "device-local",
+		ownershipFilterContext: () => localReadContext(db),
 	} as unknown as MemoryStore;
 	const routes = teamRecoveryRoutes(() => store, {
 		readCoordinatorConfig: () => ({
@@ -132,6 +136,45 @@ describe("Team recovery routes", () => {
 		expect([commitStatus, commit.state]).toEqual([200, "recovered"]);
 		expect(teamState()).toBe("active:completed");
 		expect(db.prepare("SELECT COUNT(*) FROM policy_team_recovery_holds").pluck().get()).toBe(0);
+	});
+
+	it("previews no saved name of a Project whose session has an unreadable memory", async () => {
+		insertCheckout(db, "/nonexistent/acme/api", PROJECT);
+		const shownNames = async () => {
+			const [, preview] = await app().post("preview", {});
+			return preview.projects.map((project: { displayName: string }) => project.displayName);
+		};
+		expect(await shownNames()).toEqual(["API"]);
+		db.exec(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
+				visibility, scope_id)
+			SELECT MAX(id), 'discovery', 'Hidden', 'body', 'now', 'now', 'shared', 'scope-engineering'
+			FROM sessions`);
+		expect(await shownNames()).toEqual([null]);
+	});
+
+	it.each([
+		["the Project", [PROJECT]],
+		["another repository by now", ["https://example.test/moved.git"]],
+		["two others by now", ["https://example.test/moved.git", "https://example.test/again.git"]],
+	])("tells no saved name or folder of a withheld session of %s", async (_, repositories) => {
+		const folder = "/nonexistent/acme/api";
+		for (const repository of repositories) insertCheckout(db, folder, repository);
+		db.exec(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
+				visibility, scope_id)
+			SELECT id, 'discovery', 'Hidden', 'body', 'now', 'now', 'shared', 'scope-engineering'
+			FROM sessions`);
+		db.prepare("UPDATE legacy_team_setup_draft_projects SET source_project_identity = ?").run(
+			folder,
+		);
+		const { post } = app();
+		const [, preview] = await post("preview", {});
+		const [, commit] = await post("commit", { expectedDigest: preview.expectedDigest });
+		expect(commit.state).toBe("recovered");
+		for (const body of [preview, commit.preview]) {
+			expect(body.projects).toMatchObject([{ projectIdentity: PROJECT, displayName: null }]);
+			expect(body.projects[0].restoredMappings).toHaveLength(1);
+			expect(JSON.stringify(body)).not.toMatch(/nonexistent|"API"/);
+		}
 	});
 
 	it.each(["preview", "commit"])(
@@ -532,7 +575,13 @@ describe("Team recovery routes against a coordinator, with this device's own rea
 		});
 	}
 
-	const store = () => ({ db, dbPath: ":memory:", deviceId: "unused" }) as unknown as MemoryStore;
+	const store = () =>
+		({
+			db,
+			dbPath: ":memory:",
+			deviceId: "unused",
+			ownershipFilterContext: () => localReadContext(db),
+		}) as unknown as MemoryStore;
 
 	/** The real routes for a store on this test's database, with no read replaced unless given. */
 	function realRoutes(actions?: TeamRecoveryEvidenceActions) {

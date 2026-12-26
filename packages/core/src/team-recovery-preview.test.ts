@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CoordinatorLegacyTeamCompletionManifestV1 } from "./coordinator-legacy-team-completion.js";
 import { refreshLegacyTeamSetupDraft } from "./legacy-team-setup-draft.js";
+import { localReadContext } from "./local-read-context.js";
 import {
 	previewTeamRecovery,
 	type TeamRecoveryEvidence,
@@ -126,6 +127,23 @@ describe("Team recovery preview", () => {
 		]);
 		expect(result.projects).toMatchObject([{ projectIdentity: PROJECT, outcome: "restored" }]);
 		expect(databaseSnapshot()).toEqual(before);
+	});
+
+	it("doesn't show a Project's saved name when its session has an unreadable memory", () => {
+		insertCheckout(db, CHECKOUT, PROJECT);
+		const shown = () =>
+			previewTeamRecovery(db, TARGET, evidence(), { readContext: () => localReadContext(db) });
+		const reviewed = ready();
+		expect(shown()).toEqual(reviewed);
+		run(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
+				visibility, scope_id)
+			SELECT MAX(id), 'discovery', 'Hidden', 'body', 'now', 'now', 'shared', 'scope-engineering'
+			FROM sessions`);
+		// The same change can still be confirmed.
+		expect(shown()).toEqual({
+			...reviewed,
+			projects: [{ ...reviewed.projects[0], displayName: null }],
+		});
 	});
 
 	it("binds the outcome in a digest that changes with what recovery would do", () => {

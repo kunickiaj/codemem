@@ -1,4 +1,5 @@
 import {
+	type CheckedReadContext,
 	commitTeamRecovery,
 	coordinatorTeamRecoveryEvidenceActions,
 	isCoordinatorAdminDevice,
@@ -7,6 +8,7 @@ import {
 	previewTeamRecovery,
 	readCoordinatorSyncConfig,
 	readTeamRecoveryEvidence,
+	shownTeamRecoveryPreview,
 	type TeamRecoveryCommitRefusal,
 	type TeamRecoveryCommitResult,
 	type TeamRecoveryEvidenceActions,
@@ -93,6 +95,8 @@ interface Request {
 	 * of the setup's coordinator and group with the secret the request started with.
 	 */
 	stillAuthorized: () => boolean;
+	/** What this device may read now. */
+	readContext: () => CheckedReadContext;
 }
 
 type Refused = { error: string; status: Status };
@@ -156,7 +160,8 @@ function recoveryRequest(
 		);
 	};
 	const actions = options.actions ?? evidenceActions(store, config);
-	return { db: store.db, target, actions, stillAuthorized };
+	const readContext = () => store.ownershipFilterContext();
+	return { db: store.db, target, actions, stillAuthorized, readContext };
 }
 
 /** The response for a commit that did not leave the Team recovered. */
@@ -215,7 +220,10 @@ export function teamRecoveryRoutes(getStore: StoreFactory, options: TeamRecovery
 		// The commit refuses evidence this old, so no plan is offered on it.
 		if (isTeamRecoveryEvidenceStale(startedAtMs, nowMs))
 			return c.json({ error: "evidence_stale" }, REFUSAL_STATUS.evidence_stale);
-		const preview = previewTeamRecovery(request.db, request.target, evidence, { nowMs });
+		const preview = previewTeamRecovery(request.db, request.target, evidence, {
+			nowMs,
+			readContext: request.readContext,
+		});
 		if (preview.state === "ready") return c.json(preview);
 		const failure = commitFailure(preview);
 		return c.json(failure.body, failure.status);
@@ -239,7 +247,11 @@ export function teamRecoveryRoutes(getStore: StoreFactory, options: TeamRecovery
 					stillAuthorized: request.stillAuthorized,
 				},
 			);
-			if (result.state === "recovered") return c.json(result);
+			if (result.state === "recovered")
+				return c.json({
+					...result,
+					preview: shownTeamRecoveryPreview(request.db, result.preview, request.readContext),
+				});
 			const failure = commitFailure(result);
 			return c.json(failure.body, failure.status);
 		} finally {

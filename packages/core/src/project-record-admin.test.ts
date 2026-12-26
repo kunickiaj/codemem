@@ -5,12 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BetterSqliteCoordinatorStore } from "./better-sqlite-coordinator-store.js";
 import { createCoordinatorApp } from "./coordinator-api.js";
 import { PROJECT_SPACE_RECORDS_FEATURE } from "./coordinator-project-space-store.js";
+import { localReadContext } from "./local-read-context.js";
 import {
 	applyConfirmedProjectRecord,
 	previewProjectRecord,
 	projectRecordRemoteForm,
 	type ReviewableProjectRecordPreview,
 } from "./project-record-admin.js";
+import { addReadableTestSpace } from "./project-space-test-fixtures.js";
 import { initTestSchema } from "./test-utils.js";
 
 const ORIGIN = "https://coordinator.example.test";
@@ -74,6 +76,8 @@ const garden = (scopeId: string | null) => ({
 	approvedRemotes: [],
 });
 
+const reader = () => localReadContext(db);
+
 /** Confirms a preview of garden, as the Viewer and CLI do. */
 const confirm = (preview: ReviewableProjectRecordPreview) =>
 	applyConfirmedProjectRecord(db, target, {
@@ -94,7 +98,7 @@ describe("changing a Project's record as an admin", () => {
 			VALUES (?, 'discovery', 't', 'b', 'now', 'now', 1, 'local-default', 'admin', 'garden')`).run(
 			session,
 		);
-		const preview = await previewProjectRecord(db, target, garden("space-b"));
+		const preview = await previewProjectRecord(db, target, garden("space-b"), reader);
 		expect(preview.current).toBeNull();
 		expect(preview.devices.map((d) => [d.device_id, d.access, d.memories])).toEqual([
 			["studio", "gains", 1],
@@ -103,31 +107,31 @@ describe("changing a Project's record as an admin", () => {
 		expect(await confirm(preview)).toBe("recorded");
 		// The admin's refile files its memory into B.
 		db.prepare("UPDATE memory_items SET scope_id = 'space-b'").run();
-		const moved = await previewProjectRecord(db, target, garden("space-a"));
+		const moved = await previewProjectRecord(db, target, garden("space-a"), reader);
 		expect(moved.current).toMatchObject({ scope_id: "space-b", revision: 1 });
 		expect(moved.devices.map((d) => [d.device_id, d.access])).toEqual([["studio", "loses"]]);
 	});
 
 	it("reports a record changed since the preview as a conflict", async () => {
-		const preview = await previewProjectRecord(db, target, garden("space-b"));
-		await confirm(await previewProjectRecord(db, target, garden("space-a")));
+		const preview = await previewProjectRecord(db, target, garden("space-b"), reader);
+		await confirm(await previewProjectRecord(db, target, garden("space-a"), reader));
 
 		expect(await confirm(preview)).toBe("conflict");
 	});
 
 	it("deletes a record", async () => {
-		await confirm(await previewProjectRecord(db, target, garden("space-b")));
+		await confirm(await previewProjectRecord(db, target, garden("space-b"), reader));
 
-		const preview = await previewProjectRecord(db, target, garden(null));
+		const preview = await previewProjectRecord(db, target, garden(null), reader);
 		expect(await confirm(preview)).toBe("recorded");
-		expect((await previewProjectRecord(db, target, garden(null))).current).toBeNull();
+		expect((await previewProjectRecord(db, target, garden(null), reader)).current).toBeNull();
 	});
 
 	it("does not delete from a preview that another process made", async () => {
-		await confirm(await previewProjectRecord(db, target, garden("space-b")));
+		await confirm(await previewProjectRecord(db, target, garden("space-b"), reader));
 		vi.resetModules();
 		const otherProcess = await import("./project-record-admin.js");
-		const preview = await otherProcess.previewProjectRecord(db, target, garden(null));
+		const preview = await otherProcess.previewProjectRecord(db, target, garden(null), reader);
 
 		expect(await confirm(preview)).toBe("conflict");
 		expect(await store.listProjectSpaces(GROUP)).toHaveLength(1);
@@ -136,13 +140,13 @@ describe("changing a Project's record as an admin", () => {
 	it("names older clients and reports the coordinator holding the change", async () => {
 		await enroll("legacy", [], ["space-b"]);
 
-		const preview = await previewProjectRecord(db, target, garden("space-b"));
+		const preview = await previewProjectRecord(db, target, garden("space-b"), reader);
 		expect(preview.older_clients.map((d) => d.device_id)).toEqual(["legacy"]);
 		expect(await confirm(preview)).toBe("older_clients");
 	});
 
 	it("refuses a Space the coordinator does not have", async () => {
-		await expect(previewProjectRecord(db, target, garden("space-z"))).rejects.toThrow(
+		await expect(previewProjectRecord(db, target, garden("space-z"), reader)).rejects.toThrow(
 			"project_space_scope_not_found",
 		);
 	});
@@ -176,8 +180,9 @@ describe("the evidence for a first record of memories already in a Space", () =>
 			VALUES (?, 'discovery', 't', 'b', 'now', 'now', 1, 'shared', 'space-a', 'admin', 'garden')`).run(
 			session,
 		);
+		addReadableTestSpace(db, "space-a");
 
-		const preview = await previewProjectRecord(db, target, garden("space-b"));
+		const preview = await previewProjectRecord(db, target, garden("space-b"), reader);
 
 		// The admin's refile moves its memory out of A, so orchard, which saw it there, loses it.
 		expect(preview.devices.map((d) => [d.device_id, d.access, d.memories])).toEqual([
@@ -201,7 +206,7 @@ describe("writing a first record of memories already in a Space", () => {
 			session,
 		);
 
-		const preview = await previewProjectRecord(db, target, garden("space-b"));
+		const preview = await previewProjectRecord(db, target, garden("space-b"), reader);
 		expect(preview.source_scope_ids).toEqual(["space-a"]);
 		expect(await confirm(preview)).toBe("recorded");
 
@@ -246,7 +251,7 @@ describe("a record an older coordinator put in a Space with a reserved ID", () =
 		["moves to a real Space", "space-b"],
 		["is deleted", null],
 	])("%s from a preview that names no reserved source", async (_name, scopeId) => {
-		const preview = await previewProjectRecord(db, target, garden(scopeId));
+		const preview = await previewProjectRecord(db, target, garden(scopeId), reader);
 
 		expect(preview.current).toMatchObject({ scope_id: REVIEW });
 		expect(preview.source_scope_ids).toEqual([]);
@@ -257,7 +262,7 @@ describe("a record an older coordinator put in a Space with a reserved ID", () =
 	});
 
 	it("does not move once the members of the Space it leaves changed", async () => {
-		const preview = await previewProjectRecord(db, target, garden("space-b"));
+		const preview = await previewProjectRecord(db, target, garden("space-b"), reader);
 		await store.revokeScopeMembership({
 			scopeId: REVIEW,
 			deviceId: "orchard",
@@ -269,14 +274,16 @@ describe("a record an older coordinator put in a Space with a reserved ID", () =
 	});
 
 	it("can't be previewed into a reserved Space or with one as a source", async () => {
-		await expect(previewProjectRecord(db, target, garden(LOCAL_ONLY))).rejects.toThrow(
+		await expect(previewProjectRecord(db, target, garden(LOCAL_ONLY), reader)).rejects.toThrow(
 			"project_space_scope_not_found",
 		);
 		await expect(
-			previewProjectRecord(db, target, {
-				...garden("space-b"),
-				extraSourceScopeIds: [LOCAL_ONLY],
-			}),
+			previewProjectRecord(
+				db,
+				target,
+				{ ...garden("space-b"), extraSourceScopeIds: [LOCAL_ONLY] },
+				reader,
+			),
 		).rejects.toThrow();
 	});
 });
