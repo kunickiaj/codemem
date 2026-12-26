@@ -48,7 +48,7 @@ interface Memory {
 	/** The author's key for it, which deletion records name. */
 	key: string;
 	/** The devices seen with its deletion: their copy is inactive, or they hold only the record. */
-	deletedOn: Record<string, "copy" | "record">;
+	deletedOn: string[];
 	/**
 	 * The devices this version must never reach: outside its Space when it was written, and every
 	 * device knew that. A grant or record change that lets a device in lifts it for that device.
@@ -248,7 +248,7 @@ function writeVersion(ledger: Ledger, action: Extract<Action, { op: "write" | "e
 		forgotten: false,
 		filing: before?.filing ?? newFiling(ledger, device, project),
 		key: before?.key ?? "",
-		deletedOn: {},
+		deletedOn: [],
 		withheldFrom: outsiders(ledger, project).filter((outsider) => outsider !== device),
 	};
 }
@@ -309,19 +309,11 @@ export function noteDeletions(ledger: Ledger, { devices }: Observation): void {
 		if (!memory.forgotten) continue;
 		for (const [device, { memories, deletions }] of Object.entries(devices)) {
 			const copy = memories[title];
-			if (copy?.live === false) memory.deletedOn[device] = "copy";
-			else if (!copy && deletions.includes(memory.key)) memory.deletedOn[device] = "record";
+			const deleted = copy ? !copy.live : deletions.includes(memory.key);
+			if (deleted && !memory.deletedOn.includes(device)) memory.deletedOn.push(device);
 		}
 	}
 }
-
-/** Forgotten memories that are live again on a device that held the deletion in this form. */
-export const returnedDeletions = (ledger: LedgerView, seen: Observation, form: "copy" | "record") =>
-	Object.entries(ledger.memories).flatMap(([title, { deletedOn }]) =>
-		Object.keys(deletedOn)
-			.filter((device) => deletedOn[device] === form && liveCopy(seen, device, title))
-			.map((device) => `${title} returned on ${device}`),
-	);
 
 type Check = (ledger: LedgerView, seen: Observation) => string[];
 const memoriesOf = (ledger: LedgerView) => Object.entries(ledger.memories);
@@ -333,7 +325,12 @@ const ALWAYS: Record<string, Check> = {
 			.filter(([, { author, forgotten }]) => !forgotten && seen.devices[author])
 			.filter(([title, { author, text }]) => liveCopy(seen, author, title)?.text !== text)
 			.map(([title, { author }]) => `${author} lost ${title}`),
-	"forgotten-stays-forgotten": (ledger, seen) => returnedDeletions(ledger, seen, "copy"),
+	"forgotten-stays-forgotten": (ledger, seen) =>
+		memoriesOf(ledger).flatMap(([title, { deletedOn }]) =>
+			deletedOn
+				.filter((device) => liveCopy(seen, device, title))
+				.map((device) => `${title} returned on ${device}`),
+		),
 	"withheld-after-revocation": (ledger, seen) =>
 		memoriesOf(ledger).flatMap(([title, { withheldFrom, text }]) =>
 			withheldFrom

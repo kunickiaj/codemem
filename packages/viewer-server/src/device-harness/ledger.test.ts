@@ -1,14 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Observation } from "./harness.js";
-import {
-	type Action,
-	DEVICES,
-	newLedger,
-	noteDeletions,
-	record,
-	returnedDeletions,
-	violations,
-} from "./ledger.js";
+import { type Action, DEVICES, newLedger, noteDeletions, record, violations } from "./ledger.js";
 import type { StoredCopy } from "./protocol.js";
 
 /*
@@ -232,14 +224,15 @@ describe("a forgotten memory that is live again", () => {
 		]);
 	});
 
-	it("is told apart on a device that held only the deletion record", () => {
+	it("breaks forgotten-stays-forgotten on a device that held only the deletion record", () => {
 		const ledger = after(write, settle, forget);
 		const inactive = copy({ live: false });
 		const before = seen(ledger, { ada: inactive });
 		before.devices.bix?.deletions.push(inactive.key);
 		noteDeletions(ledger, before);
 		const returned = seen(ledger, { ada: inactive, bix: copy() });
-		expect(violations(ledger, returned)["forgotten-stays-forgotten"]).toEqual([]);
-		expect(returnedDeletions(ledger, returned, "record")).toEqual(["memory 1 returned on bix"]);
+		expect(violations(ledger, returned)["forgotten-stays-forgotten"]).toEqual([
+			"memory 1 returned on bix",
+		]);
 	});
 });

@@ -1,14 +1,13 @@
 /* Fixed sequences for the device model, each run once: ones that generated actions rarely reach, and
  * ones that must keep working. Run with `pnpm run test:model:sequences`. */
 import type { Action } from "./ledger.js";
-import { DELETION_WITHOUT_A_ROW, deviceModel } from "./model.js";
+import { deviceModel } from "./model.js";
 
-const sequence = (id: string, actions: readonly Action[], reaches?: string) =>
+const sequence = (id: string, actions: readonly Action[]) =>
 	deviceModel({
 		id,
 		steps: actions.length,
 		next: (step) => [[actions[step - 1] ?? { op: "settle" }, 1]],
-		reaches,
 	});
 
 const pass = (device: string): Action => ({ op: "pass", device });
@@ -58,32 +57,28 @@ export const resetNamesASpace = sequence("a reset that names a Space", [
 	settle,
 ]);
 
-/** Ada hears of cal's deletion before it ever held the memory. */
-export const deletionBeforeTheMemory = sequence(
-	"a deletion that arrives before the memory",
-	[
-		{ op: "record", project: "alpha", space: "green" },
-		settle,
-		stop("bix"),
-		{ op: "grant", space: "green", device: "ada" },
-		pass("ada"),
-		pass("cal"),
-		pass("ada"),
-		stop("ada"),
-		start("bix"),
-		write("cal"),
-		pass("cal"),
-		pass("bix"),
-		stop("bix"),
-		{ op: "forget", device: "cal", title: "memory 1" },
-		start("ada"),
-		pass("cal"),
-		pass("ada"),
-		stop("cal"),
-		start("bix"),
-		pass("bix"),
-		pass("ada"),
-		settle,
-	],
-	DELETION_WITHOUT_A_ROW,
-);
+/** Ada hears of cal's deletion before it ever held the memory, then syncs with bix, which has it. */
+export const deletionBeforeTheMemory = sequence("a deletion that arrives before the memory", [
+	{ op: "record", project: "alpha", space: "green" },
+	settle,
+	stop("bix"),
+	{ op: "grant", space: "green", device: "ada" },
+	pass("ada"),
+	pass("cal"),
+	pass("ada"),
+	stop("ada"),
+	start("bix"),
+	write("cal"),
+	pass("cal"),
+	pass("bix"),
+	stop("bix"),
+	{ op: "forget", device: "cal", title: "memory 1" },
+	start("ada"),
+	pass("cal"),
+	pass("ada"),
+	stop("cal"),
+	start("bix"),
+	pass("bix"),
+	pass("ada"),
+	settle,
+]);
