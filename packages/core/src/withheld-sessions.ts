@@ -8,6 +8,8 @@ import type { CheckedReadContext } from "./filters.js";
 import { NO_ACCESS, spaceClassifier } from "./hidden-memories.js";
 import { extractAdapterEvent, projectAdapterToolEvent } from "./ingest-events.js";
 import { localReadContext, readableMemorySql, resolveLocalDeviceId } from "./local-read-context.js";
+import { localCreationInSpaceClause } from "./memory-creation-provenance.js";
+import { localCreationSourceIds } from "./memory-local-capture.js";
 import { inOneSnapshot } from "./memory-reads.js";
 import { tableExists } from "./schema-lookups.js";
 import { hasSpaceReadDenials } from "./space-read-denials.js";
@@ -70,9 +72,10 @@ function oneSession({ source, streamId }: CapturedSession): Sql {
  * SQL that lists the uses of memories that this device may not read, with their Space. A memory that
  * is still stored is judged as a read would judge it, so one that was written here doesn't count. A
  * removed one lost its link to the use, and is found by its key. The Space that it had when it was
- * used counts too. When no row is left, nothing tells which Space it had last, so it counts, with
- * null as its Space if the earlier one is readable. So does an attempt that returned more memories
- * than it recorded. Null when no refusal is stored.
+ * used counts too, unless the memory was written here in that Space and is unchanged. When no row is
+ * left, nothing tells which Space it had last, so it counts, with null as its Space if the earlier
+ * one is readable. So does an attempt that returned more memories than it recorded. Null when no
+ * refusal is stored.
  */
 function deniedUses(reader: SessionReader, sessions: Sql): Sql | null {
 	const { db, deviceId } = reader;
@@ -81,6 +84,7 @@ function deniedUses(reader: SessionReader, sessions: Sql): Sql | null {
 	const { visibleScopeIds } = context;
 	if (!visibleScopeIds) throw new Error("The context doesn't check Spaces");
 	const readable = readableMemorySql(context, "memory");
+	const writtenThere = writtenThereSql(db, context);
 	return {
 		sql: `SELECT source, stream_id, attempt_id,
 				CASE WHEN readable = 0 THEN space_now WHEN then_unreadable THEN space_then END AS space_id
@@ -88,7 +92,8 @@ function deniedUses(reader: SessionReader, sessions: Sql): Sql | null {
 				AND space_then NOT IN (SELECT value FROM json_each(?)) AS then_unreadable
 			FROM (SELECT session.source, session.stream_id, attempts.attempt_id,
 					uses.memory_scope_id AS space_then, memory.scope_id AS space_now,
-					CASE WHEN memory.id IS NOT NULL THEN ${readable.sql} END AS readable
+					CASE WHEN memory.id IS NOT NULL THEN ${readable.sql} END AS readable,
+					${writtenThere.sql} AS written_there
 				FROM (${sessions.sql}) session
 				CROSS JOIN retrieval_attempts attempts ON ${ATTEMPT_IN_SESSION}
 				CROSS JOIN retrieval_exposures uses ON uses.attempt_id = attempts.attempt_id
@@ -97,7 +102,7 @@ function deniedUses(reader: SessionReader, sessions: Sql): Sql | null {
 						WHERE uses.memory_id IS NULL AND import_key = uses.memory_import_key)
 				WHERE uses.disposition = 'selected'))
 			WHERE readable = 0 OR readable IS NULL
-				OR (then_unreadable AND space_now IS NOT space_then)
+				OR (then_unreadable AND space_now IS NOT space_then AND NOT written_there)
 			UNION ALL SELECT session.source, session.stream_id, attempts.attempt_id, NULL
 				FROM (${sessions.sql}) session
 				CROSS JOIN retrieval_attempts attempts ON ${ATTEMPT_IN_SESSION}
@@ -106,9 +111,24 @@ function deniedUses(reader: SessionReader, sessions: Sql): Sql | null {
 		params: [
 			JSON.stringify(visibleScopeIds),
 			...(readable.params as Array<string | number>),
+			...writtenThere.params,
 			...sessions.params,
 			...sessions.params,
 		],
+	};
+}
+
+/** SQL that is 1 when `memory` was written on this device in the Space of the use, and is unchanged. */
+function writtenThereSql(db: Database, context: CheckedReadContext): Sql {
+	const created = localCreationInSpaceClause(db, "uses.memory_scope_id");
+	const sources = localCreationSourceIds(db, context.deviceId, context);
+	if (!created || sources.length === 0) return { sql: "0", params: [] };
+	return {
+		sql: `(${created.replaceAll("memory_items.", "memory.")} AND EXISTS (
+			SELECT 1 FROM memory_source_bindings source WHERE source.entity_id = memory.import_key
+				AND source.evidence = 'local_creation'
+				AND source.source_device_id IN (SELECT value FROM json_each(?))))`,
+		params: [JSON.stringify(sources)],
 	};
 }
 

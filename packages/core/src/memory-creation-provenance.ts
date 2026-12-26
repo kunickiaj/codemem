@@ -113,14 +113,6 @@ export function hasRecordedLocalCreation(db: Database, entityId: string): boolea
 
 /** Read-only SQL, using primary-key lookups for both creation and negative facts. */
 export function matchingLocalCreationClause(db: Database): string | null {
-	if (!hasTable(db, "memory_local_creation_snapshots") || !hasTable(db, "memory_foreign_revisions"))
-		return null;
-	let keyMatchSql = "creation.source_public_key IS NULL";
-	if (hasTable(db, "sync_device"))
-		keyMatchSql = `(creation.source_public_key IS NULL OR EXISTS (SELECT 1 FROM sync_device creation_device
-			WHERE creation_device.device_id = (SELECT source_device_id FROM memory_source_bindings WHERE entity_id = creation.entity_id)
-			AND creation_device.public_key = creation.source_public_key
-			AND creation_device.fingerprint = creation.source_fingerprint))`;
 	const contentMatch =
 		hasTable(db, "project_boundary_migrations") &&
 		hasTable(db, "memory_copy_identities") &&
@@ -137,6 +129,30 @@ export function matchingLocalCreationClause(db: Database): string | null {
 				'$.last_scope_reassignment.new_scope_id') = memory_items.scope_id
 			AND creation.content_json = ${creationContentSql(", '$.last_scope_reassignment'")}))`
 			: `creation.scope_id IS memory_items.scope_id AND creation.content_json = ${CREATION_CONTENT_SQL}`;
+	return creationClause(db, contentMatch);
+}
+
+/**
+ * The same proof for a memory that may have moved since: it was created here in the Space that
+ * `spaceSql` names, and nothing has changed since but its Space and the notes that a move leaves.
+ */
+export function localCreationInSpaceClause(db: Database, spaceSql: string): string | null {
+	return creationClause(
+		db,
+		`creation.scope_id IS ${spaceSql} AND creation.content_json IN (${CREATION_CONTENT_SQL},
+			${creationContentSql(", '$.last_scope_reassignment', '$.last_project_space_refile'")})`,
+	);
+}
+
+function creationClause(db: Database, contentMatch: string): string | null {
+	if (!hasTable(db, "memory_local_creation_snapshots") || !hasTable(db, "memory_foreign_revisions"))
+		return null;
+	let keyMatchSql = "creation.source_public_key IS NULL";
+	if (hasTable(db, "sync_device"))
+		keyMatchSql = `(creation.source_public_key IS NULL OR EXISTS (SELECT 1 FROM sync_device creation_device
+			WHERE creation_device.device_id = (SELECT source_device_id FROM memory_source_bindings WHERE entity_id = creation.entity_id)
+			AND creation_device.public_key = creation.source_public_key
+			AND creation_device.fingerprint = creation.source_fingerprint))`;
 	return `EXISTS (SELECT 1 FROM memory_local_creation_snapshots creation
 		WHERE creation.entity_id = memory_items.import_key
 		AND (${contentMatch})
