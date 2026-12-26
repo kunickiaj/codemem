@@ -17,6 +17,7 @@ import {
 } from "./project-space-filing.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
+import { refuseDevice } from "./space-denial-test-fixtures.js";
 import { MemoryStore } from "./store.js";
 
 const COORDINATOR = "https://coordinator.example.test";
@@ -109,6 +110,7 @@ const file = (evidence: SessionProjectEvidence, config = CONFIG) =>
 	fileByProjectRecord(db, {
 		session: evidence,
 		canWrite: (scopeId) => store.isScopeWritable(scopeId),
+		isRefused: () => false,
 		config,
 	});
 
@@ -321,5 +323,65 @@ describe("remember", () => {
 			.get(id) as { scope_id: string; metadata_json: string };
 		expect(row.scope_id).toBe("space-workshop");
 		expect(JSON.parse(row.metadata_json)[PROJECT_NAME_SOURCE_METADATA_KEY]).toBe("remote");
+	});
+});
+
+describe("filing while a group refuses this device", () => {
+	const OTHER_GROUP = "group-b";
+	const WAYS = ["remember", "rememberForUser"] as const;
+
+	/** `group-a` records the Project in one Space and `group-b` in another. This device is in both. */
+	beforeEach(async () => {
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", COORDINATOR);
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_GROUPS", GROUP);
+		db.prepare(`INSERT INTO replication_scopes
+			(scope_id,label,kind,authority_type,coordinator_id,group_id,membership_epoch,status,created_at,updated_at)
+			VALUES ('space-other', 'Other', 'team', 'coordinator', ?, ?, 1, 'active', ?, ?)`).run(
+			COORDINATOR,
+			OTHER_GROUP,
+			STAMP,
+			STAMP,
+		);
+		await seed(["space-workshop", "space-other"], { "garden-api": "space-workshop" });
+		await recordInGroup(OTHER_GROUP, { "garden-api": "space-other" });
+	});
+
+	/** The Space that a new memory of the Project is filed in. */
+	function capture(way: (typeof WAYS)[number]) {
+		const sessionId = store.startSession({
+			cwd: "/work/garden-api",
+			project: "garden-api",
+			gitRemote: `https://${APPROVED}.git`,
+		});
+		const id = store[way](sessionId, "decision", "Watering", "Twice a week in summer.");
+		return db.prepare("SELECT scope_id FROM memory_items WHERE id = ?").pluck().get(id);
+	}
+	const refuse = () => refuseDevice(store, { coordinatorId: COORDINATOR, groupId: GROUP });
+
+	it.each(WAYS)("%s keeps the memory in Local only until the refusal ends", (way) => {
+		expect(capture(way)).toBe("space-workshop");
+		refuse();
+		expect(capture(way)).toBe(LOCAL_DEFAULT_SCOPE_ID);
+		db.exec("DELETE FROM space_read_denials");
+		expect(capture(way)).toBe("space-workshop");
+	});
+
+	it.each(WAYS)("%s doesn't use the Space that another group records instead", (way) => {
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_GROUPS", `${GROUP},${OTHER_GROUP}`);
+		refuse();
+		expect(capture(way)).toBe(LOCAL_DEFAULT_SCOPE_ID);
+	});
+
+	it("follows the other group once the refusing one isn't in the settings any more", () => {
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_GROUPS", OTHER_GROUP);
+		refuse();
+		expect(capture("rememberForUser")).toBe("space-other");
+	});
+
+	it("doesn't count the record of a Space that this device wasn't in before the refusal", () => {
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_GROUPS", `${GROUP},${OTHER_GROUP}`);
+		db.exec("UPDATE scope_memberships SET status = 'revoked' WHERE scope_id = 'space-workshop'");
+		refuse();
+		expect(capture("rememberForUser")).toBe("space-other");
 	});
 });

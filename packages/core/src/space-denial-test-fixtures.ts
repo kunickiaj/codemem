@@ -4,6 +4,7 @@ import { vi } from "vitest";
 import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
 import { buildRawEventEnvelopeFromPiEvent } from "./pi-hooks.js";
 import { ingestRawEvents } from "./raw-event-ingest.js";
+import { canonicalKeyId } from "./retired-device-aliases.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { MemoryStore } from "./store.js";
 import { ensureDeviceIdentity, loadPublicKey } from "./sync-identity.js";
@@ -54,6 +55,18 @@ export async function openDeniableStore(dir: string): Promise<DeniableStore> {
 			);
 		},
 	};
+}
+
+/** Stores a group's refusal of this device, for all Spaces of the group. */
+export function refuseDevice(
+	store: MemoryStore,
+	{ coordinatorId, groupId, reason = "device_removed" }: Record<string, string>,
+): void {
+	const { deviceId, publicKey } = store.localReader();
+	store.db
+		.prepare(`INSERT INTO space_read_denials(coordinator_id, group_id, device_id, key_id, scope_id,
+			reason, denied_at) VALUES (?, ?, ?, ?, '', ?, '2026-04-02')`)
+		.run(coordinatorId, groupId, deviceId, canonicalKeyId(publicKey), reason);
 }
 
 /**

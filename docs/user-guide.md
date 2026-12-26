@@ -485,6 +485,8 @@ codemem status --db-path ./codemem.sqlite --config ./codemem.json
 - Capture failure messages identify the known processing stage. `no_processable_input` means input preparation stopped before observer inference. Structural repair failures mean incomplete output could not be repaired, while output validation and filtering failures mean returned output produced no storable content. Technical details in Health diagnostics distinguish these stages and empty responses without including captured content. Unknown stages remain unspecified. These descriptions do not change retry or completion rules.
 - Observer batches in `failed` or `error` with a provider error code updated in the last 24 hours produce `observer.state: degraded` and an `observer_recent_failures` warning that gives their number and the age of the most recent one. Older rows remain in capture history without adding this warning. A batch that later succeeds on retry no longer counts. This count does not predict whether a batch will retry.
 - While sync is on, `own_device_unconfirmed` and `device_key_changed` warnings count the paired devices that wait for your answer. See [Confirm your devices and changed keys](#confirm-your-devices-and-changed-keys). They don't change the sync state.
+- A `group_refuses_device` warning names each coordinator group that disabled, removed or blocked this device. It appears also while sync is off. See [When a group refuses this device](#when-a-group-refuses-this-device).
+- Under `Raw events`, status counts the sessions that wait before extraction because a memory was used in them that this device can't read now, by Space, with the reason.
 - Sync reports `error` while the sync daemon's last pass failed and no peer has synced since, or when sync needs attention. When peers have synced after the daemon's error, for example after a failed coordinator maintenance step, sync reports `degraded` with a `sync_daemon_warning` that gives both ages. Peers whose last sync attempt failed, such as offline devices, add a `sync_degraded` warning with their count.
 - Status no longer labels database failures as observer `backoff`. It only probes viewer health, so it cannot confirm an active retry pause. The viewer's `/api/observer-status` reports the running worker's authentication-backoff timer. An `idle` CLI observer state means there are no recent recorded failures to report. An active runtime pause may still exist.
 - `codemem service status` replaces `codemem sync status` for operational health.
@@ -1373,6 +1375,18 @@ Devices gets this notice from the coordinator's device list or from signed peer 
 
 Devices linked to the same coordinator Identity can also see rejoin events they missed while offline. Devices remembers the last event it showed and resumes from there on the next refresh.
 
+### When a group refuses this device
+
+`codemem status` and `codemem sync doctor` can say that the coordinator disabled this device in a group, removed it from the group or blocked it there. While they do:
+
+- Memories that this device received from other devices in the group's Spaces are hidden. They are still stored, and nothing is deleted. `codemem sync doctor` counts them for each Space.
+- Memories that you saved on this device stay readable, unless another device changed them later. You can't edit them, but you can still forget them. The deletion reaches the other devices when this device can sync that Space with them.
+- `codemem memory forget <id>` also forgets a memory that you saved here and that another device changed later, although this device doesn't show it any more.
+- New memories for the group's Projects are saved in Local only. If another group records the same Project, they don't go to that group's Space either. They stay in Local only when the group accepts this device again.
+- A session in which a hidden memory was used waits before extraction, so its text isn't sent to the observer model. `codemem status` counts those sessions for each Space.
+
+To get access back, ask the person who manages the group. If you take the group out of this device's settings instead, its memories stay hidden.
+
 ## Advanced operator and compatibility guidance
 
 **Sharing is the primary supported Team experience.** Use **Sharing → Teams** for Team membership, Team names, Identity relationships, and inherited Project access. Use **Projects** to choose exact Project recipients.
@@ -1631,7 +1645,9 @@ After a coordinator removes this device from sharing, sync no longer contacts th
 - `codemem sync peers` shows peer health, including per-scope received and pending work.
 - `codemem sync attempts` shows recent sync attempt history per peer.
 - `codemem sync doctor` shows detailed sync configuration and reachability diagnostics.
+  It names each coordinator group that refuses this device.
   It also counts the stored memories that this device doesn't show, by Space, with the reason.
+  The lines that start with `Not extracted` count the sessions that wait for access to a Space.
   It also says which changes from paired devices weren't applied on this device.
 - `codemem sync unapplied` lists those changes. A change isn't applied when this device can't tell
   which stored copy it's for, for example because it has two copies of the same memory, or

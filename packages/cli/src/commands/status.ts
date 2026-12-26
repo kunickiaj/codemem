@@ -7,8 +7,10 @@ import {
 	isEmbeddingDisabled,
 	isIncomplete,
 	type OperationalStatusSnapshot,
+	type RefusedGroup,
 	readCodememConfigFile,
 	readCodememConfigFileAtPath,
+	readCoordinatorSyncConfig,
 	readViewerPidFile,
 	resolveDbPath,
 	type UnappliedReport,
@@ -32,7 +34,7 @@ import {
 	parseViewerPidRecord,
 	type ViewerRuntimeObservation,
 } from "../viewer-runtime.js";
-import { withheldSessionLines } from "./sync-doctor-hidden.js";
+import { refusedGroupLines, withheldSessionLines } from "./sync-doctor-hidden.js";
 
 export type DatabaseState = "ready" | "missing" | "unavailable" | "unknown";
 export type SyncState = "healthy" | "incomplete" | "degraded" | "disabled" | "error" | "unknown";
@@ -68,7 +70,12 @@ export interface OperationalStatusReport {
 	version: string;
 	database: { state: DatabaseState };
 	runtime: { viewer: ViewerRuntimeObservation["state"]; pid?: number };
-	sync: { state: SyncState; unapplied?: Omit<UnappliedReport, "entries"> };
+	sync: {
+		state: SyncState;
+		unapplied?: Omit<UnappliedReport, "entries">;
+		/** Coordinator groups that refuse this device. Missing without one. */
+		refused_groups?: RefusedGroup[];
+	};
 	maintenance: { state: MaintenanceState };
 	semantic_index: { state: SemanticIndexState };
 	raw_events: {
@@ -308,8 +315,23 @@ function projectPeerSync(
 	return "healthy";
 }
 
-/** A sync that otherwise works is incomplete while changes from a paired device are missing. */
+/** Sync, and the groups that refuse this device. Those matter for sharing also while sync is off. */
 function projectSyncReport(
+	enabled: boolean,
+	snapshot: OperationalStatusSnapshot | null,
+	checkedAt: Date,
+	attention: StatusAttention[],
+): OperationalStatusReport["sync"] {
+	const sync = projectSyncState(enabled, snapshot, checkedAt, attention);
+	const groups = snapshot?.sync.refused_groups ?? [];
+	if (groups.length === 0) return sync;
+	for (const message of refusedGroupLines(groups))
+		attention.push({ code: "group_refuses_device", severity: "warning", message });
+	return { ...sync, refused_groups: groups };
+}
+
+/** A sync that otherwise works is incomplete while changes from a paired device are missing. */
+function projectSyncState(
 	enabled: boolean,
 	snapshot: OperationalStatusSnapshot | null,
 	checkedAt: Date,
@@ -497,6 +519,10 @@ function recentObserverFailureMessage(
 	return `${failed} failed in the last 24 hours${latest}. Run \`codemem diagnostics capture status\``;
 }
 
+function recentFailureCutoff(checkedAt: Date): string {
+	return new Date(checkedAt.getTime() - RECENT_FAILURE_WINDOW_MS).toISOString();
+}
+
 export async function collectStatusReport(
 	opts: StatusOptions,
 	deps: StatusDependencies = defaultDependencies,
@@ -519,9 +545,8 @@ export async function collectStatusReport(
 			try {
 				snapshot = deps.collectDatabase(db, {
 					embeddingDisabled: deps.embeddingDisabled(),
-					recentFailureCutoff: new Date(
-						checkedAt.getTime() - RECENT_FAILURE_WINDOW_MS,
-					).toISOString(),
+					recentFailureCutoff: recentFailureCutoff(checkedAt),
+					coordinator: readCoordinatorSyncConfig(config),
 				});
 				databaseState = "ready";
 			} finally {

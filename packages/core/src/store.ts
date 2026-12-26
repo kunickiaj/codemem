@@ -41,6 +41,7 @@ import { buildFilterBranchesWithContext, type CheckedReadContext } from "./filte
 import { saveForget } from "./forget-not-saved.js";
 import type { HeldPack } from "./held-pack.js";
 import { SourcesUnavailableError } from "./held-sources.js";
+import { spaceClassifier } from "./hidden-memories.js";
 import { LatePackRecords } from "./late-pack-records.js";
 import {
 	accountCaptureWrite,
@@ -52,7 +53,7 @@ import {
 } from "./learning-capture.js";
 import { assertLocalIdentityCurrent } from "./local-identity-generation.js";
 import type { LocalReader } from "./local-read-context.js";
-import { forgetUnrecordedRevision } from "./memory-copy-provenance.js";
+import { forgetUnrecordedRevision, memoryWrittenHere } from "./memory-copy-provenance.js";
 import { type MemoryCorrection, memoryCorrection } from "./memory-correction.js";
 import {
 	recordForeignMemoryRevision,
@@ -156,6 +157,7 @@ import {
 import { summarySessionId } from "./semantic/semantic-worker-ranking.js";
 import { shownSessionSql } from "./session-reads.js";
 import { sourceTokens, stillReadable } from "./source-tokens.js";
+import { hasSpaceReadDenials } from "./space-read-denials.js";
 import { loadRuntimeSigningPublicKey } from "./sync-identity.js";
 import {
 	recordForgottenMemoryTombstone,
@@ -1041,6 +1043,7 @@ export class MemoryStore {
 		const filed = fileByProjectRecord(this.db, {
 			session,
 			canWrite: (scopeId) => this.isScopeWritable(scopeId),
+			isRefused: (scopeId) => this.isRefusedSpace(scopeId),
 			config: readCoordinatorSyncConfig(),
 		});
 		if (filed) return filed;
@@ -1164,10 +1167,30 @@ export class MemoryStore {
 		return this.visibleScopeIds().includes(scopeId ?? "");
 	}
 
+	/** Whether a coordinator's refusal is all that keeps this device out of the Space. */
+	private isRefusedSpace(scopeId: string): boolean {
+		if (!hasSpaceReadDenials(this.db, this.deviceId)) return false;
+		const { expectedPublicKey, loadExpectedPublicKey } = this.scopeResolutionDeviceContext();
+		const publicKey = expectedPublicKey ?? loadExpectedPublicKey?.();
+		return !!publicKey && spaceClassifier(this, publicKey)(scopeId).reason !== null;
+	}
+
 	/** Current scope authority for user-facing mutations, not authored-history read access. */
 	canMutateMemory(memoryId: number): boolean {
 		const scopeId = resolveMemoryScopeId(this.db, memoryId);
 		return scopeId != null && this.isScopeWritable(scopeId);
+	}
+
+	/**
+	 * Whether a person may forget this copy. That needs the access an edit needs, with one exception:
+	 * while a coordinator refuses this device, a copy that was created here can still be forgotten,
+	 * even when another device changed its text and it isn't shown any more.
+	 */
+	canForgetMemory(memoryId: number): boolean {
+		if (this.getForMutation(memoryId)) return true;
+		const scopeId = resolveMemoryScopeId(this.db, memoryId);
+		if (scopeId == null || !this.isRefusedSpace(scopeId)) return false;
+		return memoryWrittenHere(this.db, memoryId, this.deviceId);
 	}
 
 	/** Keep read eligibility and current write authority separate at mutation entrypoints. */
@@ -1800,7 +1823,7 @@ export class MemoryStore {
 	forgetForUser(memoryId: number): boolean {
 		return saveForget(
 			this.db.transaction(() => {
-				if (!this.getForMutation(memoryId)) return false;
+				if (!this.canForgetMemory(memoryId)) return false;
 				const row = this.d
 					.select()
 					.from(schema.memoryItems)

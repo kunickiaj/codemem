@@ -1588,6 +1588,7 @@ export {
 export { clearMemoryRefs, normalizeConcept, populateMemoryRefs } from "./ref-populate.js";
 export type { RefQueryOptions, RefQueryResult } from "./ref-queries.js";
 export { findByConcept, findByFile } from "./ref-queries.js";
+export { type RefusedGroup, refusedGroups } from "./refused-groups.js";
 export * from "./release-discovery.js";
 export { localRemovedDeviceIds } from "./removed-device-local-ids.js";
 export { recheckRemovalFromSharing } from "./removed-device-peers.js";
