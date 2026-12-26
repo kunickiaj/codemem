@@ -11,7 +11,11 @@ import {
 	registerBlockAccessTests,
 } from "./coordinator-device-block-access-test-harness.js";
 import { editorRun } from "./coordinator-space-audience-commit-test-harness.js";
-import { withAudienceDatabase } from "./coordinator-space-audience-sqlite-test-fixture.js";
+import { storeEntry } from "./coordinator-space-audience-plan-test-harness.js";
+import {
+	loseAudienceTables,
+	withAudienceDatabase,
+} from "./coordinator-space-audience-sqlite-test-fixture.js";
 import { activeIn } from "./coordinator-team-member-removal-access-test-harness.js";
 
 const run = editorRun(
@@ -45,6 +49,45 @@ it.each([
 		expect(await activeIn(editor)).toEqual([]);
 	}),
 );
+
+it.each([
+	["another reason", "replace(request_json, 'device_refused', 'device_excluded')"],
+	["no blocked device", "json_remove(request_json, '$.blockedDeviceId')"],
+	["no reasons", "json_remove(request_json, '$.reasons')"],
+])("records the block alone when a trigger leaves %s in the receipt", (_name, change) =>
+	run(async (editor) => {
+		const { db } = editor;
+		const target = await editor.device("target", { membership: true });
+		await storeEntry(editor, target.entry);
+		await db.query(
+			`CREATE TRIGGER changes AFTER INSERT ON coordinator_scope_membership_effect_receipts
+			 BEGIN UPDATE coordinator_scope_membership_effect_receipts SET request_json = ${change}
+			  WHERE effect_id = NEW.effect_id; END`,
+		);
+		await expect(block(db, target)).rejects.toThrow("device_revocation_incomplete");
+		expect(await db.query("SELECT 1 FROM coordinator_device_revocations")).toHaveLength(2);
+		expect(await activeIn(editor)).toEqual([target.deviceId]);
+	}),
+);
+
+it("reports a failure when the audience tables are installed during the request", () =>
+	run(async (editor) => {
+		const { db } = editor;
+		const target = await editor.device("target", { membership: true });
+		const restore = await loseAudienceTables(db);
+		let restored = false;
+		const batch: AudienceFixture["batch"] = async (statements) => {
+			if (!restored && statements.length > 1) {
+				restored = true;
+				await restore();
+			}
+			return db.batch(statements);
+		};
+		await expect(block({ batch }, target)).rejects.toThrow("device_revocation_incomplete");
+		expect(await db.query("SELECT 1 FROM coordinator_device_revocations")).toHaveLength(2);
+		expect(await block(db, target)).toMatchObject({ kind: "revoked" });
+		expect(await activeIn(editor)).toEqual([]);
+	}));
 
 /** Uses the store's own database, so that a test can call the store itself. */
 const fixtureOf = ({ db }: ReturnType<typeof setupStore>): AudienceFixture => {
@@ -82,5 +125,23 @@ it("records the block when a temporary table hides the audience storage", () => 
 		);
 		expect(await stored.store.listDeviceRevocations({ deviceId: target.deviceId })).toHaveLength(1);
 		expect(await activeIn(editor)).toEqual([target.deviceId]);
+	}).finally(() => stored.store.close());
+});
+
+it("records the block in the database itself when a temporary table hides the blocks", () => {
+	const stored = setupStore("SQLite");
+	return editorRun(audienceRun((use) => use(fixtureOf(stored)), 250_000))(async (editor) => {
+		const target = await editor.device("target", { membership: true });
+		stored.db.exec(
+			`CREATE TEMP TABLE coordinator_device_revocations AS
+			 SELECT * FROM main.coordinator_device_revocations;
+			 CREATE UNIQUE INDEX temp.one ON coordinator_device_revocations (subject_kind, subject_value)`,
+		);
+		expect(await stored.store.createDeviceRevocation(blockOf(target))).toMatchObject({
+			kind: "revoked",
+		});
+		const blocks = stored.db.prepare("SELECT 1 FROM main.coordinator_device_revocations").all();
+		expect(blocks).toHaveLength(2);
+		expect(await activeIn(editor)).toEqual([]);
 	}).finally(() => stored.store.close());
 });

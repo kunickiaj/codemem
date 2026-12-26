@@ -207,12 +207,12 @@ function incompleteResult(): never {
 	throw new Error("device_revocation_incomplete");
 }
 
-const CURRENT_TUPLE_SQL = `SELECT 1 FROM enrolled_devices
+const CURRENT_TUPLE_SQL = `SELECT 1 FROM main.enrolled_devices
 WHERE group_id = ? AND device_id = ? AND public_key = ? AND fingerprint = ?`;
 // Enrollment in the requested group has precedence, even if its key differs.
-const ACTIVE_TOMBSTONE_SQL = `FROM coordinator_device_removals t
+const ACTIVE_TOMBSTONE_SQL = `FROM main.coordinator_device_removals t
 WHERE t.group_id = ? AND t.device_id = ? AND t.lifted_at IS NULL
-AND NOT EXISTS (SELECT 1 FROM enrolled_devices e
+AND NOT EXISTS (SELECT 1 FROM main.enrolled_devices e
   WHERE e.group_id = t.group_id AND e.device_id = t.device_id)`;
 const CURRENT_TOMBSTONE_TUPLE_SQL = `SELECT 1 ${ACTIVE_TOMBSTONE_SQL}
 AND t.public_key = ? AND t.fingerprint = ?`;
@@ -221,7 +221,7 @@ export const DEVICE_REVOCATION_SUBJECT_EXISTS_SQL = `EXISTS (
 SELECT 1 FROM coordinator_device_revocations WHERE
 (subject_kind = 'device_id' AND subject_value = ?) OR
 (subject_kind = 'ed25519_key' AND subject_value = ?))`;
-const SUBJECTS_SQL = `SELECT * FROM coordinator_device_revocations WHERE
+const SUBJECTS_SQL = `SELECT * FROM main.coordinator_device_revocations WHERE
 (subject_kind = 'device_id' AND subject_value = ?) OR
 (subject_kind = 'ed25519_key' AND subject_value = ?)
 ORDER BY subject_kind, subject_value`;
@@ -280,7 +280,7 @@ function revocationStatements(
 	if (keyId) subjects.push({ kind: "ed25519_key", value: keyId });
 	const revocationId = globalThis.crypto.randomUUID();
 	const writes = subjects.map(({ kind, value }) => ({
-		sql: `INSERT INTO coordinator_device_revocations(subject_kind, subject_value, revocation_id,
+		sql: `INSERT INTO main.coordinator_device_revocations(subject_kind, subject_value, revocation_id,
 evidence_group_id, evidence_device_id, evidence_public_key, evidence_fingerprint, actor_id, created_at)
 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (${evidenceSql})
 ON CONFLICT(subject_kind, subject_value) DO NOTHING`,
@@ -339,7 +339,25 @@ t.public_key AS publicKey, t.fingerprint ${ACTIVE_TOMBSTONE_SQL}${requiredRemova
 		}
 	}
 
-	/** What ends the blocked device's access. Empty when no group can manage its Spaces here. */
+	/** Enrollments that have this key ID but another key, as JSON. */
+	private async otherKeys(keyId: string | null): Promise<string> {
+		const enrollments = resultRows<{ group_id: string; device_id: string; public_key: string }>(
+			await this.backend.all({
+				sql: "SELECT group_id, device_id, public_key FROM main.enrolled_devices WHERE key_id = ?",
+				values: [keyId],
+				read: true,
+			}),
+		);
+		const checked = await Promise.all(
+			enrollments.map(async ({ group_id, device_id, public_key }) => ({
+				row: [group_id, device_id, public_key],
+				other: (await ed25519KeyIdForRevocation(public_key)) !== keyId,
+			})),
+		);
+		return JSON.stringify(checked.filter(({ other }) => other).map(({ row }) => row));
+	}
+
+	/** What ends the blocked device's access, after a check that the storage hasn't changed. */
 	private async accessStatements(
 		input: CapturedRevocation,
 		keyId: string | null,
@@ -351,17 +369,20 @@ t.public_key AS publicKey, t.fingerprint ${ACTIVE_TOMBSTONE_SQL}${requiredRemova
 			)[0];
 		const stored = (await first(groupAccessStorage(this.storage))) as { storage: string };
 		const { managesSpaces, guard } = await spaceManagement(first, stored?.storage, this.storage);
-		if (!managesSpaces) return [];
+		const check = { ...guard, read: true } as RevocationStatement;
+		if (!managesSpaces) return [check];
 		const { deviceId, publicKey, actorId } = input;
 		const { writes, complete } = endBlockedAccess(
-			{ deviceId, publicKey, keyId, evidence: evidenceStatement(input) },
+			{
+				deviceId,
+				publicKey,
+				keyId,
+				otherKeys: await this.otherKeys(keyId),
+				evidence: evidenceStatement(input),
+			},
 			{ commitId: globalThis.crypto.randomUUID(), actorId, now },
 		);
-		return [
-			{ ...guard, read: true },
-			...writes,
-			{ ...complete, read: true },
-		] as RevocationStatement[];
+		return [check, ...writes, { ...complete, read: true }] as RevocationStatement[];
 	}
 
 	/**
@@ -393,6 +414,8 @@ t.public_key AS publicKey, t.fingerprint ${ACTIVE_TOMBSTONE_SQL}${requiredRemova
 			return { kind: "rejected", error: "invalid_input" };
 		const { results, accessEnded } = await this.record(input, keyId);
 		for (const result of results.slice(1, -1)) resultChanges(result);
+		// The first attempt may have been committed, so its evidence can't be called wrong any more.
+		if (!accessEnded) return incompleteResult();
 		if (resultRows(results[0]).length === 0)
 			return { kind: "rejected", error: "enrollment_mismatch" };
 		const records = resultRows<CoordinatorDeviceRevocationRecord>(results.at(-1));
@@ -401,7 +424,6 @@ t.public_key AS publicKey, t.fingerprint ${ACTIVE_TOMBSTONE_SQL}${requiredRemova
 			(keyId && !records.some((r) => r.subject_kind === "ed25519_key" && r.subject_value === keyId))
 		)
 			throw new Error("device_revocation_incomplete");
-		if (!accessEnded) return incompleteResult();
 		return { kind: "revoked", records };
 	}
 

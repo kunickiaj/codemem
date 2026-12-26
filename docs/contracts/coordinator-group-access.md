@@ -273,11 +273,13 @@ also ends the active memberships, in every active Space, of the blocked device I
 device enrolled in that group with the blocked key.
 
 - No entry can keep such a membership, so the block doesn't wait for a review of the audience.
-  Evidence that is out of date doesn't matter, and the number of memberships has no limit.
+  Evidence that is out of date doesn't matter, and the coordinator sets no limit on the number of
+  memberships.
 - The receipt of each ended membership stores `blockedDeviceId`, and `device_refused` for each
   entry that names the device. The list is empty when none does.
 - An open or frozen group gets no change beyond the block itself. Memberships in a Space that isn't
   active stay as they are, and so do the audiences.
+- An enrollment whose stored key ID is the blocked one, but which has another key, isn't affected.
 - Repeating the block ends whatever has become active since.
 - **The block goes on record even when ending the access fails**, for example because the tables
   from migration `0067` are lost or damaged. The answer is then `503 device_revocation_incomplete`.

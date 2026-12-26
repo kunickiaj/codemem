@@ -20,6 +20,11 @@ export interface BlockedDevice {
 	readonly publicKey: string;
 	/** Null when the key has no canonical ID. Only the device ID is blocked then. */
 	readonly keyId: string | null;
+	/**
+	 * Enrollments with this key ID that have another key, as JSON. SQL can't check that. Naming the
+	 * bad ones means that an enrollment that changes before the write counts as good.
+	 */
+	readonly otherKeys: string;
 	/** Selects a row while what the request says about the device still holds. */
 	readonly evidence: AuthLinkStatement;
 }
@@ -46,7 +51,10 @@ const blockedMemberships = ({ evidence, ...device }: BlockedDevice): AuthLinkSta
 	   FROM main.coordinator_group_access g JOIN main.coordinator_device_revocations r
 	    ON r.subject_kind = 'ed25519_key' AND r.subject_value = ?
 	   JOIN main.enrolled_devices k ON k.group_id = g.group_id
-	    AND (k.key_id = r.subject_value OR k.public_key = ?) WHERE g.state = 'adopted') q
+	    AND (k.public_key = ? OR (k.key_id = r.subject_value AND NOT EXISTS (
+	     SELECT 1 FROM json_each(?) o WHERE json_extract(o.value, '$[0]') = k.group_id
+	      AND json_extract(o.value, '$[1]') = k.device_id
+	      AND json_extract(o.value, '$[2]') = k.public_key))) WHERE g.state = 'adopted') q
 	 CROSS JOIN main.coordinator_scope_memberships m
 	  ON m.device_id = q.device_id AND m.status = 'active'
 	 CROSS JOIN main.coordinator_scopes s ON s.scope_id = m.scope_id AND s.group_id = q.group_id
@@ -55,7 +63,10 @@ const blockedMemberships = ({ evidence, ...device }: BlockedDevice): AuthLinkSta
 	 LEFT JOIN main.coordinator_space_audience_entries x ON x.scope_id = m.scope_id
 	 ${NAMING_JOINS}
 	 WHERE EXISTS (${evidence.sql}) GROUP BY m.scope_id, m.device_id`,
-	values: [device.deviceId, device.keyId, device.publicKey, ...evidence.values],
+	values: [
+		...[device.deviceId, device.keyId, device.publicKey, device.otherKeys],
+		...evidence.values,
+	],
 });
 
 /** One commit for each group, because a commit belongs to one. */
@@ -95,15 +106,21 @@ const commitStatement = (
 	values: [deviceId, now, ...own.values],
 });
 
-/** Raises when a row that should have been written is missing, and the batch then rolls back. */
+/** Whether receipt `r` still says that this block ended the access. Nothing else is permanent. */
+const RECEIPT_KEPT = `(json_extract(r.request_json, '$.blockedDeviceId') IS ?
+  AND json_type(r.request_json, '$.reasons') IS 'array'
+  AND NOT EXISTS (SELECT 1 FROM json_each(r.request_json, '$.reasons') o
+   WHERE json_extract(o.value, '$[2]') IS NOT 'device_refused'))`;
+
+/** Raises when a row is missing or was changed, and the batch then rolls back. */
 function completeStatement(device: BlockedDevice, own: ReceiptRange): AuthLinkStatement {
 	const lost = blockedMemberships(device);
 	return {
 		sql: `SELECT CASE WHEN NOT EXISTS (${lost.sql})
 		  AND NOT EXISTS (SELECT 1 FROM main.coordinator_scope_membership_effect_receipts r
-		   WHERE ${own.sql} AND NOT ${revocationsAppliedSql})
+		   WHERE ${own.sql} AND NOT (${revocationsAppliedSql} AND ${RECEIPT_KEPT}))
 		 THEN 1 ELSE json_extract('{}', 'device_revocation_incomplete') END AS complete`,
-		values: [...lost.values, ...own.values],
+		values: [...lost.values, ...own.values, device.deviceId],
 	};
 }
 

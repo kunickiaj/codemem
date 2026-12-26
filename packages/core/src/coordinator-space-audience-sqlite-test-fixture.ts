@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import { initializeBaseSchema } from "./better-sqlite-coordinator-store.js";
 import type { AudienceFixture } from "./coordinator-audience-derivation-test-harness.js";
+import { SPACE_AUDIENCE_TABLES } from "./coordinator-space-audience-schema.js";
 
 /** Every table an edit is worked out from. */
 export const EVIDENCE_TABLES = [
@@ -50,4 +51,29 @@ export async function withAudienceDatabase(
 	} finally {
 		db.close();
 	}
+}
+
+/** Takes every audience table away, and returns what puts them back with their rows. */
+export async function loseAudienceTables(db: Pick<AudienceFixture, "query">) {
+	const names = SPACE_AUDIENCE_TABLES.map((name) => `'${name}'`).join(", ");
+	const definitions = (await db.query(
+		`SELECT type, sql FROM sqlite_schema WHERE tbl_name IN (${names}) AND sql IS NOT NULL`,
+	)) as { type: string; sql: string }[];
+	const stored: [table: string, rows: Record<string, string>[]][] = [];
+	for (const table of SPACE_AUDIENCE_TABLES)
+		stored.push([table, (await db.query(`SELECT * FROM ${table}`)) as Record<string, string>[]]);
+	for (const table of SPACE_AUDIENCE_TABLES.toReversed()) await db.query(`DROP TABLE ${table}`);
+	return async () => {
+		const [tables, others] = [true, false].map((wanted) =>
+			definitions.filter(({ type }) => (type === "table") === wanted),
+		) as [typeof definitions, typeof definitions];
+		for (const { sql } of tables) await db.query(sql);
+		for (const [table, rows] of stored)
+			for (const row of rows)
+				await db.query(
+					`INSERT INTO ${table} (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => "?")})`,
+					...Object.values(row),
+				);
+		for (const { sql } of others) await db.query(sql);
+	};
 }

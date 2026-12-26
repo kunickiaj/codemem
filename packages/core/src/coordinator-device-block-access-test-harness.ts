@@ -258,6 +258,16 @@ function registerKeys(run: Run) {
 		}),
 	);
 
+	it("leaves a device alone that has another key under the blocked key's ID", () =>
+		run(async (editor) => {
+			const target = await editor.device("target", { membership: true });
+			const { keyId: keyIdOverride } = target;
+			const options = { membership: true, omitBinding: true, keyIdOverride };
+			const other = await editor.device("other", options);
+			expect(await block(editor.db, target)).toMatchObject({ kind: "revoked" });
+			expect(await activeIn(editor)).toEqual([other.deviceId]);
+		}));
+
 	it("leaves a device ID alone that has the blocked key in another group only", () =>
 		run(async (editor) => {
 			const target = await editor.device("target", { membership: true });
@@ -494,6 +504,26 @@ function registerRaces(run: Run) {
 	);
 }
 
+function registerLostAnswer(run: Run) {
+	it("reports a failure, not a refusal, when the answer is lost and the key then changes", () =>
+		run(async (editor) => {
+			const { db } = editor;
+			const target = await editor.device("target", { membership: true });
+			let lost = false;
+			const batch: AudienceFixture["batch"] = async (statements) => {
+				const results = await db.batch(statements);
+				if (lost || statements.length === 1) return results;
+				lost = true;
+				await setEnrollment(db, target.deviceId, "fingerprint = 'changed'");
+				throw new Error("connection lost");
+			};
+			await expect(block({ batch }, target)).rejects.toThrow("device_revocation_incomplete");
+			expect(lost).toBe(true);
+			expect(await blocksOf(editor, target)).toEqual(BOTH_BLOCKS);
+			expect(await activeIn(editor)).toEqual([]);
+		}));
+}
+
 const LOST_TRIGGER = "coordinator_space_device_denial_no_delete";
 
 function registerDamage(run: Run) {
@@ -569,6 +599,9 @@ export function registerBlockAccessTests(withFixture: WithFixture) {
 		registerLarge(run);
 	});
 	describe("edits at the same time", () => registerRaces(run));
-	describe("damaged storage", () => registerDamage(run));
+	describe("failures", () => {
+		registerLostAnswer(run);
+		registerDamage(run);
+	});
 	describe("other groups", () => registerOtherGroups(withFixture));
 }
