@@ -163,8 +163,10 @@ read is refused too. HTTP answers are `403`.
   names no person or the person in the binding. It changes no key, person, binding
   or Space membership. Any other binding for the device ID or key refuses it with
   `device_ownership_requires_verified_identity`, also when the binding is added
-  after the first read. Such a device returns by being removed and signing in
-  again, as described under "Lifting a removal by owner sign-in".
+  after the first read. Don't remove such an enrollment just to bring the device
+  back. "Lifting a removal by owner sign-in" needs a binding for the same device ID
+  and key, and a removal that names the device ID with another key also stops the
+  device that has the binding from signing in again.
 - An owner enrollment inserts only new devices and refuses any enrolled device ID
   or key.
 

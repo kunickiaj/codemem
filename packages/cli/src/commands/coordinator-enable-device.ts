@@ -54,7 +54,7 @@ async function enableDevice(group: string, device: string, options: Options) {
 			return fail(
 				options,
 				code,
-				"This device's ID or key belongs to a different device or person. Remove the device, then sign in on it again.",
+				"The device was not enabled. Its ID or key is recorded for a different device or person. Check whose device this is before you change it.",
 			);
 		return fail(
 			options,

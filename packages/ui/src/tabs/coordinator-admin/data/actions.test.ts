@@ -96,7 +96,7 @@ function resetAdminActions() {
 describe("coordinator admin device enable", () => {
 	beforeEach(resetAdminActions);
 
-	it("explains that a device can't be enabled because its ID or key belongs to someone else", async () => {
+	it("says that the ID or key is recorded for someone else, without suggesting a removal", async () => {
 		mocks.enableCoordinatorAdminDevice.mockRejectedValue(
 			new Error(
 				"Remote coordinator request failed (403): device_ownership_requires_verified_identity",
@@ -110,7 +110,7 @@ describe("coordinator admin device enable", () => {
 		await actions.runDeviceAction("device-a", "group-alpha", "Laptop", "enable");
 
 		expect(mocks.showGlobalNotice).toHaveBeenCalledWith(
-			"Could not enable this device. Its ID or key belongs to a different device or person. Remove the device, then sign in on it again.",
+			"The device was not enabled. Its ID or key is recorded for a different device or person. Check whose device this is before you change it.",
 			"warning",
 		);
 	});

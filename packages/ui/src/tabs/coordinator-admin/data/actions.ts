@@ -42,7 +42,7 @@ function deviceActionFailure(kind: string, cause: unknown): string {
 	const ownedByAnother =
 		cause instanceof Error && cause.message.includes("device_ownership_requires_verified_identity");
 	if (kind === "enable" && ownedByAnother)
-		return "Could not enable this device. Its ID or key belongs to a different device or person. Remove the device, then sign in on it again.";
+		return "The device was not enabled. Its ID or key is recorded for a different device or person. Check whose device this is before you change it.";
 	return `Could not ${kind} the legacy coordinator device. Sharing policy is unchanged; check coordinator recovery status and retry.`;
 }
 
