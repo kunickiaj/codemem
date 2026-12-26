@@ -354,6 +354,10 @@ servers. The default, `--caller-context process`, is the existing behavior.
 The host must supply the argument. On OpenCode 2 the codemem plugin does; see
 [Shared MCP server](plugin-reference.md#shared-mcp-server-on-opencode-2-opt-in).
 
+### Memory import times
+
+`codemem memory import` refuses the whole file, and writes nothing, when a memory's `created_at`, `updated_at` or `deleted_at` isn't a date and a time, such as `2026-03-01T10:00:00Z`. A space may replace the `T`, and an offset needs a colon (`+02:00`). A time that the file leaves out is filled in, and a blank `deleted_at` means that the memory wasn't deleted. If an import is refused, correct the field that the message names and run it again.
+
 ### Memory export visibility
 
 Exports include only memories readable under the device's current Sharing domain authority and exclude sessions with no exportable memories. If any memory in a session is inaccessible, including inactive or deleted history, exports omit that session's prompts, summaries, and metadata and retain only a numeric ID, an opaque stable session key, and a redaction marker so readable memories can still be imported. A prompt that an inaccessible memory names is omitted too, even if that memory belongs to another session. Project, date, and activity filters do not reduce authority for otherwise readable session records.
