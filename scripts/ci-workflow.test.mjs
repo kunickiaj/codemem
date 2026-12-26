@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import { Script } from "node:vm";
 
 import { assignShards } from "./balanced-sequencer.mjs";
+import { expandScripts } from "./ci-changed-tests.mjs";
 
 const ciWorkflow = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
 const fullE2eWorkflow = readFileSync(
@@ -251,7 +252,7 @@ it("keeps the CI test selector and its tests unchanged under the existing Biome 
 
 it("opts into D1 profiling only for the Worker integration test step", () => {
 	// Arrange
-	const job = getJob(ciWorkflow, "worker-test");
+	const job = getJob(ciWorkflow, "worker-test-parts");
 	// Act
 	const step = job
 		.split(/^ {6}- /m)
@@ -259,8 +260,42 @@ it("opts into D1 profiling only for the Worker integration test step", () => {
 	// Assert: the step opts in, without enabling profiling for other steps or jobs.
 	assert.ok(step, "expected the Worker integration test step");
 	assert.match(step, /^ {8}env:\n(?:^ {10}.*\n)*^ {10}CODEMEM_WORKER_D1_PROFILE: '1'$/m);
-	assert.match(step, /^ {8}run: node \.\.\/\.\.\/scripts\/ci-changed-tests\.mjs test:worker$/m);
+	assert.match(
+		step,
+		/^ {8}run: node \.\.\/\.\.\/scripts\/ci-changed-tests\.mjs \$\{\{ matrix\.script \}\}$/m,
+	);
 	assert.doesNotMatch(ciWorkflow.replace(step, ""), /CODEMEM_WORKER_D1_PROFILE/u);
+});
+
+describe("Worker test jobs", () => {
+	it("splits all of test:worker between the Worker runners", () => {
+		// Arrange
+		const scripts = getJob(ciWorkflow, "worker-test-parts").match(/^ {8}script: \[(.+)\]$/m);
+		assert.ok(scripts, "expected the Worker script matrix");
+		// Act
+		const onRunners = [...scripts[1].matchAll(/'([^']+)'/gu)].map((match) => match[1]);
+		// Assert: a command in test:worker but on no runner would silently never run in CI.
+		assert.deepEqual(
+			expandScripts(onRunners, workerPackage.scripts).sort(),
+			expandScripts(["test:worker"], workerPackage.scripts).sort(),
+		);
+	});
+
+	it("fails the required Worker check unless both parts succeed", () => {
+		// Arrange
+		const gate = getJob(ciWorkflow, "worker-test");
+		const script = gate.match(/^ {8}run: \|\n((?: {10}.*\n)+)/m);
+		assert.ok(script, "expected an executable gate");
+		const status = (PARTS_RESULT) =>
+			spawnSync("bash", ["-e", "-c", script[1]], { env: { PARTS_RESULT } }).status;
+		// Assert: a skipped required check counts as passed, so the gate must always run.
+		assert.match(gate, /^ {4}name: Cloudflare Worker Test$/m);
+		assert.match(gate, /^ {4}needs: worker-test-parts$/m);
+		assert.match(gate, /^ {4}if: always\(\)$/m);
+		assert.match(gate, /^ {10}PARTS_RESULT: \$\{\{ needs\.worker-test-parts\.result \}\}$/m);
+		assert.equal(status("success"), 0);
+		for (const bad of ["failure", "cancelled", "skipped", ""]) assert.equal(status(bad), 1, bad);
+	});
 });
 
 describe("normal CI workflow source contract", () => {
@@ -284,8 +319,7 @@ describe("normal CI workflow source contract", () => {
 			.filter((word) => word.endsWith(".test.ts"))
 			.sort();
 		assert.deepEqual(nodeTests, sourceTests);
-		assert.match(workerPackage.scripts["test:worker"], /pnpm run test:node/u);
-		assert.match(ciWorkflow, /ci-changed-tests\.mjs test:worker/u);
+		assert.match(workerPackage.scripts["test:worker:checks"], /pnpm run test:node/u);
 	});
 
 	it("contains only main push, default pull request, and workflow call triggers", () => {
@@ -307,7 +341,10 @@ describe("normal CI workflow source contract", () => {
 			"node scripts/ci-changed-tests.mjs test:release test:adapter-normalizers test:ci-workflow test:semantic-installed test:ci:isolated",
 		],
 		["ts-test-shards", "node scripts/ci-changed-tests.mjs test:ci:parallel"],
-		["worker-test", "node ../../scripts/ci-changed-tests.mjs test:worker"],
+		[
+			"worker-test-parts",
+			`node ../../scripts/ci-changed-tests.mjs ${githubExpressionOpen} matrix.script }}`,
+		],
 	]) {
 		it(`runs ${id} once through the PR test selector with full history`, () => {
 			// Arrange

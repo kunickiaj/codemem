@@ -18,7 +18,8 @@
 		"check:d1-statements": "node --import ../core/src/test-process-isolation.ts --test scripts/d1-statement-check/classify.test.mjs scripts/d1-statement-check/compile.test.mjs scripts/d1-statement-check/run.test.mjs && node scripts/d1-statement-check/run.mjs",
 		"check:d1-statements:capture": "node scripts/d1-statement-check/run.mjs capture",
 		"check:d1-statements:compile": "node --import ../core/src/test-process-isolation.ts --test scripts/d1-statement-check/classify.test.mjs scripts/d1-statement-check/compile.test.mjs scripts/d1-statement-check/run.test.mjs && node scripts/d1-statement-check/run.mjs compile",
-		"test:worker": "pnpm run check:bundle && pnpm run test:node && pnpm run test:native && pnpm run test:bindings && pnpm run test:auth-http"
+		"test:worker": "pnpm run test:worker:checks && pnpm run test:native",
+		"test:worker:checks": "pnpm run check:bundle && pnpm run test:node && pnpm run test:bindings && pnpm run test:auth-http"
 	},
 	"dependencies": {
 		"@codemem/core": "workspace:^"

@@ -205,9 +205,15 @@ jobs:
       - name: Run synthetic account browser acceptance
         run: pnpm --filter @codemem/ui test:account-browser
 
-  worker-test:
-    name: Cloudflare Worker Test
+  # The native suite takes longer than all the other Worker checks together, and neither needs
+  # the other, so each has its own runner. Together they are the package's test:worker.
+  worker-test-parts:
+    name: Cloudflare Worker Test Part (${{ matrix.script }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        script: ['test:native', 'test:worker:checks']
 
     steps:
       - uses: actions/checkout@v6
@@ -233,7 +239,23 @@ jobs:
           CI_TEST_BASE: ${{ !contains(github.event.pull_request.labels.*.name, 'ci:full') && github.event.pull_request.base.sha || '' }}
           # Attribute cold enrollment delays in the two synthetic receipt cases.
           CODEMEM_WORKER_D1_PROFILE: '1'
-        run: node ../../scripts/ci-changed-tests.mjs test:worker
+        run: node ../../scripts/ci-changed-tests.mjs ${{ matrix.script }}
+
+  # The required check. It always runs: GitHub counts a skipped required check as passed.
+  worker-test:
+    name: Cloudflare Worker Test
+    needs: worker-test-parts
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require both parts
+        env:
+          PARTS_RESULT: ${{ needs.worker-test-parts.result }}
+        run: |
+          if [ "$PARTS_RESULT" != success ]; then
+            echo "Cloudflare Worker Test failed: parts=$PARTS_RESULT. Expected success." >&2
+            exit 1
+          fi
 
   # Coordinator SQL lives in core and the Worker package. Pull requests that change neither
   # skip the D1 statement check; main and ci:full always run it.
