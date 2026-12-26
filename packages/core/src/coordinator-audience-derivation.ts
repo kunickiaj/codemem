@@ -109,8 +109,22 @@ export function isAudienceId(value: unknown): value is string {
 	return isStrictRecipientPolicyId(value) && value.isWellFormed();
 }
 
+/** Whether the device's stored fingerprint and key ID belong to its public key. */
+export type KeyCheck = (row: AudienceEnrollment) => Promise<boolean>;
+
+/** Checks each enrollment once. Pass the same check on when deriving several Spaces. */
+export function keyCheck(): KeyCheck {
+	const checked = new Map<AudienceEnrollment, Promise<boolean>>();
+	return (row) => {
+		const known = checked.get(row) ?? matchesEnrollmentKeyEvidence(row, row.keyFingerprint);
+		checked.set(row, known);
+		return known;
+	};
+}
+
 interface Evidence {
 	readonly snapshot: AudienceSnapshot;
+	readonly hasKey: KeyCheck;
 	readonly inventory: ReadonlyMap<string, AudienceEnrollment>;
 	readonly refused: ReadonlySet<string>;
 	readonly active: ReadonlySet<string>;
@@ -128,7 +142,7 @@ function isFlag(value: number): boolean {
 	return value === 0 || value === 1;
 }
 
-function checkEvidence(snapshot: AudienceSnapshot): Evidence {
+function checkEvidence(snapshot: AudienceSnapshot, hasKey: KeyCheck): Evidence {
 	const { enrollments, members, teams, scopeId, groupId, coordinatorId } = snapshot;
 	uniqueIds(enrollments.map((row) => row.deviceId));
 	uniqueIds(members.map((member) => member.deviceId));
@@ -145,6 +159,7 @@ function checkEvidence(snapshot: AudienceSnapshot): Evidence {
 	const refusedByKey = enrollments.filter((row) => row.keyRefused === 1);
 	return {
 		snapshot,
+		hasKey,
 		inventory: new Map(enrollments.map((row) => [row.deviceId, row])),
 		refused: new Set([...snapshot.refusedDeviceIds, ...refusedByKey.map((row) => row.deviceId)]),
 		active: withStatus("active"),
@@ -161,9 +176,8 @@ function canReceive(evidence: Evidence, row: AudienceEnrollment): boolean {
 	return row.enabled === 1 || evidence.active.has(row.deviceId);
 }
 
-async function requireKey(row: AudienceEnrollment): Promise<void> {
-	if (!(await matchesEnrollmentKeyEvidence(row, row.keyFingerprint)))
-		throw new AudienceUnavailable("device_key_unverified", row.deviceId);
+async function requireKey({ hasKey }: Evidence, row: AudienceEnrollment): Promise<void> {
+	if (!(await hasKey(row))) throw new AudienceUnavailable("device_key_unverified", row.deviceId);
 }
 
 async function admitDevice(evidence: Evidence, entry: DeviceEntry): Promise<string[]> {
@@ -184,16 +198,21 @@ async function admitDevice(evidence: Evidence, entry: DeviceEntry): Promise<stri
 		(ownershipBindingId !== null && row.ownershipBindingId !== ownershipBindingId)
 	)
 		throw new AudienceUnavailable("device_changed", deviceId);
-	await requireKey(row);
+	await requireKey(evidence, row);
 	return [deviceId];
 }
 
+/** Whether the enrollment and this coordinator's ownership record agree on the owner and key. */
+export function isOwnedDevice(row: AudienceEnrollment, coordinatorId: string): boolean {
+	return (
+		row.identityId === row.ownerIdentityId &&
+		row.ownerCoordinatorId === coordinatorId &&
+		row.keyId === row.ownerKeyId
+	);
+}
+
 function requireOwnership(row: AudienceEnrollment, coordinatorId: string): void {
-	if (
-		row.identityId !== row.ownerIdentityId ||
-		row.ownerCoordinatorId !== coordinatorId ||
-		row.keyId !== row.ownerKeyId
-	)
+	if (!isOwnedDevice(row, coordinatorId))
 		throw new AudienceUnavailable("ownership_unverified", row.deviceId);
 }
 
@@ -208,7 +227,7 @@ async function admitIdentities(
 		const owned = [row.identityId, row.ownerIdentityId].some((id) => identityIds.has(id ?? ""));
 		if (!owned || !canReceive(evidence, row)) continue;
 		requireOwnership(row, evidence.snapshot.coordinatorId);
-		await requireKey(row);
+		await requireKey(evidence, row);
 		if (accepts(row)) admitted.push(row.deviceId);
 	}
 	return admitted;
@@ -313,9 +332,10 @@ function compareMembers(evidence: Evidence, admitted: ReadonlySet<string>): Deri
 export async function deriveSpaceMembers(
 	snapshot: AudienceSnapshot,
 	audience: readonly CoordinatorAudienceEntry[],
+	hasKey: KeyCheck = keyCheck(),
 ): Promise<AudienceDerivation> {
 	try {
-		const evidence = checkEvidence(snapshot);
+		const evidence = checkEvidence(snapshot, hasKey);
 		const admitted = new Set<string>();
 		for (const entry of audience)
 			for (const deviceId of await admitEntry(evidence, entry)) admitted.add(deviceId);

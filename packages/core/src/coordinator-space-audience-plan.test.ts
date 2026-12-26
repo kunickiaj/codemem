@@ -18,30 +18,10 @@ import {
 	storeEntry,
 	vetoSpace,
 } from "./coordinator-space-audience-plan-test-harness.js";
-import { withAudienceDatabase } from "./coordinator-space-audience-sqlite-test-fixture.js";
-
-const EVIDENCE_TABLES = [
-	"groups",
-	"enrolled_devices",
-	"coordinator_scopes",
-	"coordinator_scope_memberships",
-	"coordinator_scope_membership_audit_log",
-	"coordinator_device_ownership_bindings",
-	"coordinator_device_removals",
-	"coordinator_device_revocations",
-	"coordinator_managed_scopes",
-	"coordinator_preserved_scope_vetoes",
-	"coordinator_team_recovery_denials",
-	"coordinator_team_group_bindings",
-	"coordinator_teams",
-	"coordinator_team_members",
-	"coordinator_team_device_choices",
-	"coordinator_team_member_removals",
-	"coordinator_space_audience_entries",
-	"coordinator_space_device_denials",
-	"coordinator_access_commits",
-	"coordinator_group_access",
-];
+import {
+	EVIDENCE_TABLES,
+	withAudienceDatabase,
+} from "./coordinator-space-audience-sqlite-test-fixture.js";
 
 /** One Team whose devices are each refused for another reason, except the first. */
 async function seedEveryRefusal(context: AudienceContext) {
