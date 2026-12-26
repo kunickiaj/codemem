@@ -103,7 +103,7 @@ async function doctor(dbPath: string) {
 	log.mockRestore();
 	const count = (text: string) => lines.filter((line) => line.includes(text)).length;
 	return {
-		trigger: count("The database is missing a trigger"),
+		trigger: count("The database is missing something codemem added"),
 		pairing: count("Waiting for you to accept: waiting-peer."),
 		unapplied: count("1 change from Work laptop was not applied"),
 		hidden: count("Hidden memories: 1 in Space fixture-oss-hidden"),
