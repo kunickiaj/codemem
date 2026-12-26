@@ -1028,6 +1028,7 @@ export {
 	isDerivedFactRow,
 	readArtifactClass,
 } from "./memory-quality.js";
+export { inOneSnapshot } from "./memory-reads.js";
 export { probeRequiredNativeRuntime } from "./native-runtime.js";
 export type { ObserverAuthMaterial } from "./observer-auth.js";
 export {

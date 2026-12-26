@@ -5,6 +5,7 @@ import {
 	shownProjectSql,
 	unreadableMemoriesSql,
 } from "./filters.js";
+import { readableMemorySql } from "./local-read-context.js";
 import { inOneSnapshot } from "./memory-reads.js";
 
 /**
@@ -48,8 +49,8 @@ export function withWithheldSessions(
 }
 
 /**
- * The Project to show for each memory. One that isn't in the answer has no session. Access is looked
- * up in the snapshot that reads the rows.
+ * The Project to show for each memory. One that isn't in the answer has no session, or isn't readable
+ * any more. Access is looked up in the snapshot that reads the rows.
  */
 export function shownProjects(
 	db: Database,
@@ -58,12 +59,14 @@ export function shownProjects(
 ): Map<number, string | null> {
 	if (memoryIds.length === 0) return new Map();
 	const rows = inOneSnapshot(db, () => {
-		const project = shownProjectSql(readContext());
+		const context = readContext();
+		const project = shownProjectSql(context);
+		const readable = readableMemorySql(context);
 		return db
 			.prepare(`SELECT memory_items.id, ${project.sql} AS project
 				FROM memory_items JOIN sessions ON sessions.id = memory_items.session_id
-				WHERE memory_items.id IN (SELECT value FROM json_each(?))`)
-			.all(...project.params, JSON.stringify(memoryIds)) as Array<{
+				WHERE memory_items.id IN (SELECT value FROM json_each(?)) AND ${readable.sql}`)
+			.all(...project.params, JSON.stringify(memoryIds), ...readable.params) as Array<{
 			id: number;
 			project: string | null;
 		}>;

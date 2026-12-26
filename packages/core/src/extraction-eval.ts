@@ -5,6 +5,7 @@ import {
 	type ObserverResponseStructuralDiagnostics,
 } from "./ingest-xml-parser.js";
 import { localReadContext } from "./local-read-context.js";
+import { inOneSnapshot } from "./memory-reads.js";
 import { sessionsWithUnreadableMemories } from "./session-reads.js";
 import { getSummaryMetadata, isSummaryLikeMemory } from "./summary-memory.js";
 
@@ -355,11 +356,13 @@ function assertSessionReadable(db: Database, sessionId: number): void {
 	);
 }
 
+type EvalTarget =
+	| { sessionId: number; scenarioId: string; includeInactive?: boolean; batchId?: never }
+	| { sessionId?: never; scenarioId: string; includeInactive?: boolean; batchId: number };
+
 export function getSessionExtractionEval(
 	dbPath: string | undefined,
-	opts:
-		| { sessionId: number; scenarioId: string; includeInactive?: boolean; batchId?: never }
-		| { sessionId?: never; scenarioId: string; includeInactive?: boolean; batchId: number },
+	opts: EvalTarget,
 ): SessionExtractionEvalResult {
 	const scenario = getSessionExtractionEvalScenario(opts.scenarioId);
 	if (!scenario) {
@@ -367,112 +370,121 @@ export function getSessionExtractionEval(
 	}
 	const db = connect(resolveDbPath(dbPath));
 	try {
-		const batchRow =
-			"batchId" in opts
-				? (db
-						.prepare(
-							`SELECT
-								b.id,
-								b.opencode_session_id,
-								b.created_at,
-								b.updated_at,
-								os.session_id
-							 FROM raw_event_flush_batches b
-							 LEFT JOIN opencode_sessions os
-							   ON os.source = b.source
-							  AND os.stream_id = b.stream_id
-							 WHERE b.id = ?`,
-						)
-						.get(opts.batchId) as
-						| {
-								id: number;
-								opencode_session_id: string;
-								created_at: string;
-								updated_at: string;
-								session_id: number | null;
-						  }
-						| undefined)
-				: undefined;
-		if ("batchId" in opts && !batchRow) {
-			throw new Error(`Flush batch ${opts.batchId} not found`);
-		}
-		const sessionId = "batchId" in opts ? batchRow?.session_id : opts.sessionId;
-		if (sessionId == null) {
-			throw new Error(
-				`Flush batch ${opts.batchId} is not linked to a local session and cannot be evaluated yet`,
-			);
-		}
-		const sessionRow = loadSession(db, sessionId);
-		const rows = (
-			"batchId" in opts
-				? db
-						.prepare(
-							`SELECT id, kind, title, body_text, active, created_at, metadata_json
-							 FROM memory_items
-							 WHERE session_id = ?
-							   AND (? = 1 OR active = 1)
-							   AND (
-							     json_extract(metadata_json, '$.flush_batch.batch_id') = ?
-							     OR created_at BETWEEN ? AND ?
-							   )
-							 ORDER BY created_at ASC, id ASC`,
-						)
-						.all(
-							sessionId,
-							opts.includeInactive === true ? 1 : 0,
-							opts.batchId,
-							batchRow?.created_at,
-							batchRow?.updated_at,
-						)
-				: db
-						.prepare(
-							`SELECT id, kind, title, body_text, active, created_at, metadata_json
-							 FROM memory_items
-							 WHERE session_id = ? AND (? = 1 OR active = 1)
-							 ORDER BY created_at ASC, id ASC`,
-						)
-						.all(sessionId, opts.includeInactive === true ? 1 : 0)
-		) as Array<{
-			id: number;
-			kind: string;
-			title: string;
-			body_text: string;
-			active: number;
-			created_at: string;
-			metadata_json: string | null;
-		}>;
-		assertSessionReadable(db, sessionId);
-		const sessionMetadata = getSummaryMetadata(sessionRow.metadata_json);
-		const post =
-			sessionMetadata.post &&
-			typeof sessionMetadata.post === "object" &&
-			!Array.isArray(sessionMetadata.post)
-				? (sessionMetadata.post as Record<string, unknown>)
-				: {};
-		const session = {
-			id: sessionRow.id,
-			project: sessionRow.project,
-			cwd: sessionRow.cwd,
-			startedAt: sessionRow.started_at,
-			endedAt: sessionRow.ended_at,
-			sessionClass: String(post.session_class ?? "unknown"),
-			summaryDisposition: String(post.summary_disposition ?? "unknown"),
-		};
-		const items = rows.map<SessionExtractionEvalItem>((row) => ({
-			id: row.id,
-			kind: row.kind,
-			title: row.title,
-			bodyText: row.body_text,
-			active: row.active === 1,
-			createdAt: row.created_at,
-			metadata: row.metadata_json,
-		}));
-		const target: SessionExtractionEvalTarget =
-			"batchId" in opts && typeof opts.batchId === "number"
-				? { type: "batch", sessionId, batchId: opts.batchId }
-				: { type: "session", sessionId };
-		return evaluateSessionExtractionItems(target, session, items, scenario);
+		// One snapshot, so that nothing is read of a memory whose access ended before the check.
+		return inOneSnapshot(db, () => evaluateStored(db, scenario, opts));
 	} finally {
 		db.close();
 	}
+}
+
+function evaluateStored(
+	db: Database,
+	scenario: SessionExtractionEvalScenario,
+	opts: EvalTarget,
+): SessionExtractionEvalResult {
+	const batchRow =
+		"batchId" in opts
+			? (db
+					.prepare(
+						`SELECT
+							b.id,
+							b.opencode_session_id,
+							b.created_at,
+							b.updated_at,
+							os.session_id
+						 FROM raw_event_flush_batches b
+						 LEFT JOIN opencode_sessions os
+						   ON os.source = b.source
+						  AND os.stream_id = b.stream_id
+						 WHERE b.id = ?`,
+					)
+					.get(opts.batchId) as
+					| {
+							id: number;
+							opencode_session_id: string;
+							created_at: string;
+							updated_at: string;
+							session_id: number | null;
+					  }
+					| undefined)
+			: undefined;
+	if ("batchId" in opts && !batchRow) {
+		throw new Error(`Flush batch ${opts.batchId} not found`);
+	}
+	const sessionId = "batchId" in opts ? batchRow?.session_id : opts.sessionId;
+	if (sessionId == null) {
+		throw new Error(
+			`Flush batch ${opts.batchId} is not linked to a local session and cannot be evaluated yet`,
+		);
+	}
+	const sessionRow = loadSession(db, sessionId);
+	assertSessionReadable(db, sessionId);
+	const rows = (
+		"batchId" in opts
+			? db
+					.prepare(
+						`SELECT id, kind, title, body_text, active, created_at, metadata_json
+						 FROM memory_items
+						 WHERE session_id = ?
+						   AND (? = 1 OR active = 1)
+						   AND (
+						     json_extract(metadata_json, '$.flush_batch.batch_id') = ?
+						     OR created_at BETWEEN ? AND ?
+						   )
+						 ORDER BY created_at ASC, id ASC`,
+					)
+					.all(
+						sessionId,
+						opts.includeInactive === true ? 1 : 0,
+						opts.batchId,
+						batchRow?.created_at,
+						batchRow?.updated_at,
+					)
+			: db
+					.prepare(
+						`SELECT id, kind, title, body_text, active, created_at, metadata_json
+						 FROM memory_items
+						 WHERE session_id = ? AND (? = 1 OR active = 1)
+						 ORDER BY created_at ASC, id ASC`,
+					)
+					.all(sessionId, opts.includeInactive === true ? 1 : 0)
+	) as Array<{
+		id: number;
+		kind: string;
+		title: string;
+		body_text: string;
+		active: number;
+		created_at: string;
+		metadata_json: string | null;
+	}>;
+	const sessionMetadata = getSummaryMetadata(sessionRow.metadata_json);
+	const post =
+		sessionMetadata.post &&
+		typeof sessionMetadata.post === "object" &&
+		!Array.isArray(sessionMetadata.post)
+			? (sessionMetadata.post as Record<string, unknown>)
+			: {};
+	const session = {
+		id: sessionRow.id,
+		project: sessionRow.project,
+		cwd: sessionRow.cwd,
+		startedAt: sessionRow.started_at,
+		endedAt: sessionRow.ended_at,
+		sessionClass: String(post.session_class ?? "unknown"),
+		summaryDisposition: String(post.summary_disposition ?? "unknown"),
+	};
+	const items = rows.map<SessionExtractionEvalItem>((row) => ({
+		id: row.id,
+		kind: row.kind,
+		title: row.title,
+		bodyText: row.body_text,
+		active: row.active === 1,
+		createdAt: row.created_at,
+		metadata: row.metadata_json,
+	}));
+	const target: SessionExtractionEvalTarget =
+		"batchId" in opts && typeof opts.batchId === "number"
+			? { type: "batch", sessionId, batchId: opts.batchId }
+			: { type: "session", sessionId };
+	return evaluateSessionExtractionItems(target, session, items, scenario);
 }

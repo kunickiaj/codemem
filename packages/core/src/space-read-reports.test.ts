@@ -2,6 +2,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import BetterSqlite3 from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { loadDistillVectorFeatures } from "./distill.js";
 import { getSessionExtractionEval } from "./extraction-eval.js";
@@ -10,6 +11,7 @@ import {
 	getMemoryArtifactReport,
 	getMemoryRoleReport,
 } from "./maintenance.js";
+import { shownProjects } from "./session-reads.js";
 import {
 	type DeniableStore,
 	openDeniableStore,
@@ -102,7 +104,14 @@ it.each(reports)("shows nothing written after access ended, in the report on %s"
 	expect(report().totals).toMatchObject({ unreadable: 1 });
 });
 
-it("shows neither the length nor the outcome of a withheld session", () => {
+const linkToOpenCode = () =>
+	fixture.store.db
+		.prepare(`INSERT INTO opencode_sessions(source, stream_id, opencode_session_id, session_id,
+				created_at)
+			VALUES ('opencode', 'stream', 'stream', ?, '2026-04-01')`)
+		.run(fixture.spaces.sessionId);
+
+it("shows neither the length nor the outcome nor the source of a withheld session", () => {
 	const { store, spaces, dbPath, deny } = fixture;
 	store.db
 		.prepare(`UPDATE sessions SET ended_at = datetime(started_at, '+30 seconds'), metadata_json = ?
@@ -111,9 +120,11 @@ it("shows neither the length nor the outcome of a withheld session", () => {
 	store.db
 		.prepare("UPDATE memory_items SET kind = 'session_summary' WHERE id = ?")
 		.run(spaces.personalId);
+	linkToOpenCode();
 	const shown = () => {
 		const roles = getMemoryRoleReport(dbPath, { allProjects: true });
 		return {
+			mapped: [roles.counts_by_mapping.mapped, roles.summary_mapping.mapped],
 			lasted: Object.entries(roles.session_duration_buckets).filter(([, count]) => count > 0),
 			classes: roles.session_class_buckets,
 			outcomes: roles.summary_disposition_buckets,
@@ -121,6 +132,7 @@ it("shows neither the length nor the outcome of a withheld session", () => {
 		};
 	};
 	expect(shown()).toMatchObject({
+		mapped: [3, 1],
 		lasted: [["<1m", 1]],
 		classes: { working: 1 },
 		outcomes: { stored: 1 },
@@ -129,6 +141,7 @@ it("shows neither the length nor the outcome of a withheld session", () => {
 	deny();
 	const after = shown();
 	expect(after).toMatchObject({
+		mapped: [0, 0],
 		lasted: [["open", 1]],
 		classes: { unknown: 1 },
 		outcomes: { unknown: 1 },
@@ -146,6 +159,40 @@ it("doesn't evaluate the extraction of a withheld session", () => {
 	expect(evaluate().session.project).toBe("hidden-project");
 	deny();
 	expect(evaluate).toThrow("memories that this device may not read");
+});
+
+it("doesn't evaluate a session that is withheld when it is read", () => {
+	const { spaces, dbPath, deny } = fixture;
+	deny();
+	const written = writeBefore("SELECT DISTINCT session_id", dbPath, (db) => {
+		db.prepare("DELETE FROM memory_items WHERE id = ?").run(spaces.unauthorizedId);
+	});
+	expect(() =>
+		getSessionExtractionEval(dbPath, {
+			sessionId: spaces.sessionId,
+			scenarioId: "rich-batch-shape",
+		}),
+	).toThrow("memories that this device may not read");
+	expect(written()).toBe(true);
+});
+
+it("doesn't read the memories of a batch before it checks them", () => {
+	const { store, spaces, dbPath, deny } = fixture;
+	linkToOpenCode();
+	store.db.exec(`INSERT INTO raw_event_flush_batches(id, source, stream_id, opencode_session_id,
+			start_event_seq, end_event_seq, extractor_version, status, created_at, updated_at)
+		VALUES (7, 'opencode', 'stream', 'stream', 0, 1, 'v1', 'completed', '2026-04-01', '2026-04-02')`);
+	store.db
+		.prepare("UPDATE memory_items SET metadata_json = 'not JSON', active = 0 WHERE id = ?")
+		.run(spaces.unauthorizedId);
+	deny();
+	expect(() =>
+		getSessionExtractionEval(dbPath, {
+			batchId: 7,
+			scenarioId: "rich-batch-shape",
+			includeInactive: true,
+		}),
+	).toThrow("memories that this device may not read");
 });
 
 /** A copy of a memory in a new session, better or worse than the original. */
@@ -221,6 +268,23 @@ it("shows the title of the readable one of two duplicates", () => {
 	]);
 });
 
+it("doesn't show the title that a memory had before it became readable", () => {
+	const { store, spaces, dbPath, deny } = fixture;
+	const better = addDuplicate(spaces.unauthorizedId, { confidence: 0.99 });
+	deny();
+	const readContext = () => {
+		const other = new BetterSqlite3(dbPath);
+		other
+			.prepare("UPDATE memory_items SET title = 'Shared', scope_id = 'local-default' WHERE id = ?")
+			.run(better);
+		other.close();
+		return store.ownershipFilterContext();
+	};
+	expect(dedupNearDuplicateMemories(store.db, { dryRun: true, readContext }).pairs).toEqual([
+		{ kept_id: better, deactivated_id: spaces.unauthorizedId, title: null },
+	]);
+});
+
 it("checks what is readable once it may write", () => {
 	const { store, spaces } = fixture;
 	addDuplicate(spaces.personalId, { confidence: 0.99, spaceId: spaces.unauthorizedScopeId });
@@ -237,6 +301,18 @@ it("checks what is readable once it may write", () => {
 	expect(written()).toBe(true);
 	expect(result).toMatchObject({ deactivated: 0, unreadable: 1 });
 	expect(isActive(spaces.personalId)).toBe(true);
+});
+
+it("tells no Project of a memory that isn't readable any more", () => {
+	const { store, spaces, deny } = fixture;
+	store.db
+		.prepare("UPDATE memory_items SET project = 'hidden-label' WHERE id = ?")
+		.run(spaces.unauthorizedId);
+	deny();
+	const ids = [spaces.personalId, spaces.unauthorizedId];
+	expect([...shownProjects(store.db, () => store.ownershipFilterContext(), ids)]).toEqual([
+		[spaces.personalId, "own-label"],
+	]);
 });
 
 it("suggests lessons for the memory's own Project once its session is withheld", () => {

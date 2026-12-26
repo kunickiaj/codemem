@@ -2,6 +2,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { connect } from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
 	type DeniableStore,
@@ -31,10 +32,12 @@ afterEach(() => {
 });
 
 /** Whether the memory is found in the Project, or else the reason it isn't. */
-async function expandIn(project: string): Promise<"found" | string[]> {
-	const { store, spaces } = fixture;
-	const outcome = await callCodememToolLocally(store, "memory_expand", {
-		ids: [spaces.personalId],
+async function expandIn(
+	project: string,
+	id = fixture.spaces.personalId,
+): Promise<"found" | string[]> {
+	const outcome = await callCodememToolLocally(fixture.store, "memory_expand", {
+		ids: [id],
 		project,
 	});
 	if (!outcome.ok) throw new Error(outcome.error);
@@ -51,4 +54,18 @@ it("matches a memory by its own label once its session is withheld", async () =>
 	fixture.deny();
 	expect(await expandIn("hidden-project")).toEqual(["PROJECT_MISMATCH"]);
 	expect(await expandIn("own-label")).toBe("found");
+});
+
+it("answers as of one moment when access ends meanwhile", async () => {
+	const { store, spaces, dbPath, deny } = fixture;
+	const timeline = store.timeline.bind(store);
+	vi.spyOn(store, "timeline").mockImplementationOnce((...args) => {
+		const other = connect(dbPath);
+		deny(undefined, other);
+		other.close();
+		return timeline(...args);
+	});
+	// Another answer would tell that the memory was in this Project.
+	expect(await expandIn("hidden-project", spaces.unauthorizedId)).toBe("found");
+	expect(await expandIn("hidden-project", spaces.unauthorizedId)).toEqual(["NOT_FOUND"]);
 });

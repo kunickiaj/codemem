@@ -105,7 +105,7 @@ function loadRows(
 		.filter((row) => row.readable === 1)
 		.map((row) =>
 			visibility.isWithheld(row.session_id)
-				? { ...row, session_metadata_json: null, session_minutes: null }
+				? { ...row, session_metadata_json: null, session_minutes: null, has_opencode_mapping: 0 }
 				: row,
 		);
 }

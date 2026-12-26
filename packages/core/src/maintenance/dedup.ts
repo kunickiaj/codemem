@@ -4,6 +4,7 @@
 import type { Database } from "../db.js";
 import type { CheckedReadContext } from "../filters.js";
 import { localReadContext, readableMemorySql } from "../local-read-context.js";
+import { inOneSnapshot } from "../memory-reads.js";
 import { writeMemoryRevision } from "../memory-revision-writes.js";
 
 export interface DedupNearDuplicatesResult {
@@ -200,6 +201,12 @@ export function dedupNearDuplicateMemories(
 	db: Database,
 	opts: DedupNearDuplicatesOptions = {},
 ): DedupNearDuplicatesResult {
+	// A dry run shows titles from the plan, so they are checked as of when they were read. Otherwise
+	// the check runs again under the write lock, and each memory is compared with the plan.
+	return opts.dryRun === true ? inOneSnapshot(db, () => dedup(db, opts)) : dedup(db, opts);
+}
+
+function dedup(db: Database, opts: DedupNearDuplicatesOptions): DedupNearDuplicatesResult {
 	const windowMs = opts.windowMs ?? 3_600_000; // 1 hour
 	const windowSeconds = windowMs / 1000;
 	const limitClause = opts.limit != null && opts.limit > 0 ? `LIMIT ${Number(opts.limit)}` : "";
