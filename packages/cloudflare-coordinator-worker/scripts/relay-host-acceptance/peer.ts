@@ -11,13 +11,18 @@ import { closeServer, emit, isolateProcess, listenLoopback, type PeerInput } fro
 const input = JSON.parse(readFileSync(process.argv[2] ?? "", "utf8")) as PeerInput;
 isolateProcess(input.home);
 const device = await import("./device.js");
-const { createSyncApp } = await import("../../../viewer-server/src/index.js");
+const { createGuardedSyncServer, createSyncApp } = await import("../../../viewer-server/src/index.js");
 const { createRelayPeerClient, createRelayCoordinatorClient, relayCoordinatorEndpoint, relayGroupClientConfig } =
 	await import("../../../core/src/internal/relay-runtime.js");
 const { serve } = createRequire(
 	fileURLToPath(new URL("../../../viewer-server/package.json", import.meta.url)),
 )("@hono/node-server") as {
-	serve(options: { fetch: (request: Request) => Response | Promise<Response>; hostname: string; port: number }): unknown;
+	serve(options: {
+		fetch: (request: Request) => Response | Promise<Response>;
+		hostname: string;
+		port: number;
+		createServer: ReturnType<typeof createGuardedSyncServer>;
+	}): unknown;
 };
 
 const store = device.deviceStore(input.home, input.identity, [{ ...input.source }]);
@@ -29,7 +34,14 @@ let relay: ReturnType<typeof device.createViewerRelayReachability> = null;
 
 async function directOn() {
 	if (direct) return;
-	direct = serve({ fetch: app.fetch, port: input.directPort, hostname: "127.0.0.1" }) as Server;
+	direct = serve({
+		fetch: app.fetch,
+		port: input.directPort,
+		hostname: "127.0.0.1",
+		createServer: createGuardedSyncServer({
+			directNoise: { storeFactory: () => store, keysDir: process.env.CODEMEM_KEYS_DIR },
+		}),
+	}) as Server;
 	await new Promise<void>((resolve, reject) => {
 		direct?.once("listening", resolve);
 		direct?.once("error", reject);
@@ -95,7 +107,7 @@ const actions: Record<string, (params: URLSearchParams) => Promise<unknown> | un
 	"direct-off": directOff,
 	"foreign-register": foreignRegister,
 	seed: (params) =>
-		device.seedMemory(store, input.identity.deviceId, input.source.deviceId, params.get("title") ?? "", input.workScope),
+		device.seedMemory(store, input.identity.deviceId, params.get("title") ?? "", input.workScope),
 };
 
 const control = createServer(async (request, response) => {

@@ -67,8 +67,8 @@ export async function pass(ctx: StageContext, peer: PeerHandle, options: { direc
 	});
 }
 
-const seedLocal = (ctx: StageContext, receiver: string, title: string, scope: string) =>
-	seedMemory(ctx.store, ctx.fixture.ids.source.deviceId, receiver, title, scope);
+const seedLocal = (ctx: StageContext, title: string, scope: string) =>
+	seedMemory(ctx.store, ctx.fixture.ids.source.deviceId, title, scope);
 
 function expectOk(result: PassResult, transport: string, label: string) {
 	assert(result.ok && result.transport === transport, `${label}: ${JSON.stringify(summary(result))}`);
@@ -99,14 +99,14 @@ export async function directBaseline(ctx: StageContext): Promise<void> {
 export async function relayConvergence(ctx: StageContext): Promise<void> {
 	await ctx.b.control("direct-off");
 	await ctx.b.control("seed", { title: "relay-remote" });
-	seedLocal(ctx, ctx.b.deviceId, "relay-local", "work-a");
-	seedLocal(ctx, ctx.b.deviceId, "personal-only", "personal-a");
-	seedLocal(ctx, ctx.b.deviceId, "local-only", "local-default");
+	const localOp = seedLocal(ctx, "relay-local", "work-a");
+	seedLocal(ctx, "personal-only", "personal-a");
+	seedLocal(ctx, "local-only", "local-default");
 	const relayed = await pass(ctx, ctx.b);
 	expectOk(relayed, "relay", "relay convergence");
 	assert(relayed.opsIn >= 1 && relayed.opsOut >= 1, JSON.stringify(summary(relayed)));
 	const ack = getSyncChannelProgress(ctx.store.db, ctx.b.deviceId, "work-a")?.last_acked_cursor;
-	assert(ack?.includes("relay-local-op"), "outbound ACK");
+	assert(ack?.includes(localOp), "outbound ACK");
 	const remote = (await ctx.b.control("status")) as RemoteStatus;
 	assert.deepEqual(titles(ctx.store, "work-a"), remote.work);
 	assert.deepEqual(remote.all.filter((row) => row.scope_id !== "work-a"), []);
@@ -140,7 +140,7 @@ export async function secondTeam(ctx: StageContext): Promise<void> {
 	await ctx.c.control("target-on");
 	await ctx.c.control("direct-off");
 	await ctx.c.control("seed", { title: "team-b-remote" });
-	seedLocal(ctx, ctx.c.deviceId, "team-b-local", "work-b");
+	seedLocal(ctx, "team-b-local", "work-b");
 	const proxyA = ctx.front.proxy("team-a").events.length;
 	const result = await pass(ctx, ctx.c);
 	expectOk(result, "relay", "second team");
@@ -155,7 +155,7 @@ export async function secondTeam(ctx: StageContext): Promise<void> {
 export async function offlineDrop(ctx: StageContext): Promise<void> {
 	await ctx.b.control("target-off");
 	await delay(6500);
-	seedLocal(ctx, ctx.b.deviceId, "offline-pending", "work-a");
+	seedLocal(ctx, "offline-pending", "work-a");
 	const ack = getSyncChannelProgress(ctx.store.db, ctx.b.deviceId, "work-a")?.last_acked_cursor;
 	const cursor = core.getReplicationCursor(ctx.store.db, ctx.b.deviceId, "work-a");
 	const offline = await pass(ctx, ctx.b);

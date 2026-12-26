@@ -14,10 +14,12 @@ import {
 	loadReplicationOpsSince,
 	MemoryStore,
 	type ReplicationOp,
+	readPairingInstanceId,
 	setReplicationCursor,
 	setSyncResetState,
 	toJson,
 } from "../../packages/core/src/index.ts";
+import { MEMORY_AUTHOR_CHECK_ENABLED } from "../../packages/core/src/memory-author-switch.ts";
 import { refreshTestScopeRows } from "../../packages/core/src/scope-membership-cache-test-fixtures.ts";
 import { generateKeypair } from "../../packages/core/src/sync-identity.ts";
 import {
@@ -820,6 +822,8 @@ function makeHostileOp(input: {
 			workspace_id: input.scopeId,
 			workspace_kind: "shared",
 			scope_id: input.scopeId,
+			// The sender says it wrote the memory, so the author check passes it on to the scope checks.
+			origin_device_id: peerDeviceId,
 			...input.payload,
 		}),
 		clock_rev: input.clockRev ?? 1,
@@ -835,19 +839,33 @@ function assertHostileRejection(
 	store: MemoryStore,
 	op: ReplicationOp,
 	expectedReason: string,
-	peerDeviceId = MALICIOUS_PEER,
+	options: { overAnothersMemory?: boolean } = {},
 ): void {
+	const peerDeviceId = op.device_id;
 	const beforeMemoryCount = memoryRowCount(store);
 	const beforeOpCount = replicationOpCount(store);
 	const beforeSnapshot = mutationSnapshot(store);
+	// The sender as sync names it: the device, the key it used and the pairing.
 	const result = applyReplicationOps(store.db, [op], MIXED_DEVICE, store.scanner, {
-		inboundScopeValidation: { peerDeviceId, enabled: true },
+		inboundScopeValidation: {
+			peerDeviceId,
+			enabled: true,
+			pinnedFingerprint: fingerprintPublicKey(signingPublicKey(peerDeviceId)),
+		},
+		admittedPairing: readPairingInstanceId(store.db, peerDeviceId),
+		activityPeerDeviceId: peerDeviceId,
 	});
-	assert(result.rejected === 1, `${op.op_id}: expected one rejected op, got ${result.rejected}`);
-	assert(
-		result.rejections[0]?.reason === expectedReason,
-		`${op.op_id}: expected ${expectedReason}, got ${result.rejections[0]?.reason}`,
-	);
+	// The author check runs first. It refuses a change over a memory that another device wrote, so
+	// that one never reaches the scope checks while the check is on.
+	if (MEMORY_AUTHOR_CHECK_ENABLED && options.overAnothersMemory) {
+		assert(result.refused === 1, `${op.op_id}: expected one refused op, got ${result.refused}`);
+	} else {
+		assert(result.rejected === 1, `${op.op_id}: expected one rejected op, got ${result.rejected}`);
+		assert(
+			result.rejections[0]?.reason === expectedReason,
+			`${op.op_id}: expected ${expectedReason}, got ${result.rejections[0]?.reason}`,
+		);
+	}
 	assert(
 		memoryRowCount(store) === beforeMemoryCount,
 		`${op.op_id}: hostile op changed memory row count`,
@@ -914,6 +932,7 @@ async function assertHostilePeerFixtures(fixture: SmokeFixture): Promise<void> {
 				entityId: fixture.importKeys.work,
 			}),
 			"sender_not_member",
+			{ overAnothersMemory: true },
 		);
 		assertHostileRejection(
 			store,
