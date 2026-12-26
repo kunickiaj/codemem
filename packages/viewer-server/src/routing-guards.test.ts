@@ -24,6 +24,7 @@ import {
 	buildProbeRequests,
 	describeRequest,
 	EXHAUSTIVE,
+	firstHandler,
 	guardOrderViolations,
 	type InstrumentedApp,
 	instrumentApp,
@@ -359,6 +360,37 @@ describe("the instrumented copy of the Viewer route table", PASS_TIMEOUT, () => 
 			(route) => !route.global && !route.middleware && !reached.has(route.index),
 		);
 		expect(unreached.map((route) => `${route.method} ${route.path}`)).toEqual([]);
+	});
+
+	// The spelling checks compare with what ran on the plain path, so a guard registered
+	// after its handler would be missing from both. This check does not use that baseline.
+	it("runs each path-scoped guard before the handler on the plain paths it covers", async () => {
+		// Arrange
+		const app = instrumented;
+		const guards = app.routes.filter(
+			(route) => route.middleware && SCOPED_GUARDS.includes(route.path),
+		);
+		const covers = (pattern: string, path: string) =>
+			new RegExp(`^${pattern.replace("/*", "/.+").replace(":id", "[^/]+")}$`).test(path);
+		const covered = new Set<string>();
+		const late: string[] = [];
+
+		// Act
+		const results = await probe({ ...app, port: instrumentedPort }, "url-as-sent", "own-page");
+
+		// Assert
+		results.forEach((result, index) => {
+			const request = requests[index] as ProbeRequest;
+			const handler = firstHandler(app.routes, result);
+			if (!request.plain || handler === undefined) return;
+			const before = result.ran.slice(0, result.ran.indexOf(handler));
+			for (const guard of guards.filter((each) => covers(each.path, request.path))) {
+				covered.add(guard.path);
+				if (!before.includes(guard.index)) late.push(`${describeRequest(request)}: ${guard.path}`);
+			}
+		});
+		expect(late).toEqual([]);
+		expect(covered).toEqual(new Set(SCOPED_GUARDS));
 	});
 });
 
