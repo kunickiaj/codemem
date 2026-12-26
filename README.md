@@ -158,7 +158,7 @@ Upgrade the Codemem CLI and the OpenCode plugin or Pi extension together. These 
 
 Generated MCP configurations use the global `codemem` binary when available. Otherwise, setup-managed `npx` launchers request both packages in one temporary environment. Restart the updated host and the local service with `codemem service restart` after an installation change. An already-running Claude or Codex MCP host keeps lexical-only recall until it restarts; restarting the local service does not restart that child.
 
-The semantic runtime is pinned to CPU inference on every platform. ONNX Runtime 1.24.3 does not ship a macOS x64 binary, so Intel Macs continue with FTS5 keyword retrieval when semantic runtime initialization fails.
+The semantic runtime is pinned to CPU inference on every platform. ONNX Runtime 1.30.0 does not ship a macOS x64 binary, so Intel Macs continue with FTS5 keyword retrieval when semantic runtime initialization fails.
 
 </details>
 

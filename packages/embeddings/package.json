@@ -21,7 +21,7 @@
 		"test:packed-runtime": "node ./scripts/packed-runtime-smoke.mjs"
 	},
 	"dependencies": {
-		"@huggingface/transformers": "4.2.0"
+		"@huggingface/transformers": "4.3.2"
 	},
 	"devDependencies": {
 		"typescript": "catalog:",
