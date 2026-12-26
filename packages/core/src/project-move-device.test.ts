@@ -382,6 +382,65 @@ it.each(["ops", "snapshot merge", "snapshot"] as const)(
 	},
 );
 
+describe.each([
+	["a merged snapshot", mergeBootstrapSnapshot],
+	["a replacing snapshot", applyBootstrapSnapshot],
+])("an update with an unreadable time in %s, for a moved memory", (_path, apply) => {
+	const update = (key: string, rev: number, updatedAt = "zzzz"): SyncMemorySnapshotItem => ({
+		entity_id: key,
+		op_type: "upsert",
+		clock_rev: rev,
+		clock_updated_at: updatedAt,
+		clock_device_id: peer,
+		payload_json: JSON.stringify({
+			scope_id: boundary,
+			kind: "discovery",
+			title: "Moved",
+			body_text: "incoming",
+			visibility: "shared",
+			origin_device_id: peer,
+		}),
+	});
+	const receive = (...items: SyncMemorySnapshotItem[]) =>
+		apply(db(), peer, items, matrixReset(boundary));
+
+	it("removes the copies that a recorded deletion covers, and stores nothing", async () => {
+		await announce();
+		const key = identifiedMoveKey;
+		verifyMoveKey(key);
+		seedMoveLive(key, source, 2);
+		seedMoveLive(key, boundary, 2);
+		seedRetainedPersonDelete(key, source, 5);
+		expect(receive(update(key, 3))).toMatchObject({ ok: true, applied: 0, deleted: 2 });
+		expect(liveMoveRows(key)).toEqual([]);
+	});
+
+	it("removes them also when a readable update follows in the same page", async () => {
+		await announce();
+		const key = identifiedMoveKey;
+		verifyMoveKey(key);
+		seedMoveLive(key, source, 2);
+		seedMoveLive(key, boundary, 2);
+		seedRetainedPersonDelete(key, source, 5);
+		expect(receive(update(key, 3), update(key, 6, now)).ok).toBe(true);
+		expect(liveMoveRows(key)).toMatchObject([{ scope_id: boundary, rev: 6 }]);
+	});
+
+	it.each([
+		["a copy in its own Space", "destination", 3],
+		["an older copy in the other Space", "source", 3],
+		["a newer copy in the other Space", "source", 1],
+	] as const)("leaves %s as it was without a deletion", async (_case, space, rev) => {
+		await announce();
+		const key = identifiedMoveKey;
+		verifyMoveKey(key);
+		seedMoveLive(key, space === "source" ? source : boundary, 2);
+		const before = liveMoveRows(key);
+		expect(receive(update(key, rev))).toMatchObject({ ok: true, applied: 0, deleted: 0 });
+		expect(liveMoveRows(key)).toEqual(before);
+	});
+});
+
 it("does not use a durable deletion from outside the recorded pair", async () => {
 	await announce();
 	seedRetainedPersonDelete("received-copy", "unrelated-scope", 4);

@@ -78,8 +78,10 @@ import {
 	crossScopeSnapshotContext,
 	type SnapshotMoveOrigin,
 } from "./snapshot-cross-scope-reconcile.js";
+import { readSnapshotItemClock } from "./snapshot-item-clock.js";
 import { echoesPrivateOriginal } from "./snapshot-private-echo.js";
 import { deletedBeforeSnapshotItem } from "./snapshot-recorded-deletion.js";
+import { recordRefusedUpdates } from "./snapshot-refused-updates.js";
 import { buildAuthHeaders, buildDirectPeerAuthHeaders } from "./sync-auth.js";
 import { SYNC_BOOTSTRAP_CWD_PREFIX } from "./sync-bootstrap-constants.js";
 import {
@@ -725,6 +727,8 @@ interface SnapshotTarget {
 	omittedMoveOrigins: CrossScopeSnapshotContext;
 	/** Placements of the copies the items can replace, read before any copy is removed. */
 	placements: Map<string, StoredPlacement>;
+	/** Updates whose version can't be read. They store nothing. */
+	refused: ReadonlySet<SyncMemorySnapshotItem>;
 	/** Copies that a merge marked deleted where they are, with the time each now has. */
 	deactivated: Array<{ id: number; updatedAt: string }>;
 }
@@ -751,6 +755,7 @@ function snapshotTarget(
 		legacyMoves: crossScopeSnapshotContext(db, peerDeviceId),
 		omittedMoveOrigins: crossScopeSnapshotContext(db, peerDeviceId, "one-way"),
 		placements: new Map(),
+		refused: new Set(),
 		deactivated: [],
 	};
 }
@@ -860,11 +865,23 @@ function recordedSnapshotItems(
 	);
 }
 
+/**
+ * The updates whose version can't be read. A deletion always applies, so a memory never stays
+ * because its deletion's version is unreadable.
+ */
+function unreadableUpdates(items: SyncMemorySnapshotItem[]): Set<SyncMemorySnapshotItem> {
+	return new Set(
+		items.filter((item) => item.op_type === "upsert" && readSnapshotItemClock(item) === null),
+	);
+}
+
 function snapshotItemsForApply(target: SnapshotTarget, items: SyncMemorySnapshotItem[]) {
-	const eligible = recordedSnapshotItems(
+	const allowed = recordedSnapshotItems(
 		target,
 		retirementSnapshotItems(target.db, items, target.scopeId),
 	);
+	target.refused = unreadableUpdates(allowed);
+	const eligible = allowed.filter((item) => !target.refused.has(item));
 	target.placements = storedPlacements(
 		target.db,
 		target.scopeId,
@@ -872,11 +889,11 @@ function snapshotItemsForApply(target: SnapshotTarget, items: SyncMemorySnapshot
 	);
 	const receiptKeys: string[] = [];
 	if (target.legacySourceScopes?.size) {
-		for (const item of eligible) {
+		for (const item of allowed) {
 			if (readSnapshotReceipt(target, item)) receiptKeys.push(item.entity_id);
 		}
 	}
-	return { eligible, receiptKeys };
+	return { allowed, eligible, receiptKeys };
 }
 
 /** The creator's own version of a memory, sent by the creator. Only that sets a placement. */
@@ -1179,24 +1196,27 @@ function applyMoveSnapshotItem(
 		throw new TransferPausedError(receipt.source);
 	if (!plan) return null;
 	if (plan.action === "ordinary") return plan.unattributed ? "ordinary" : null;
-	if (moveDestinationRefused(target, item, plan.scopeId)) return 0;
+	if (movePlanRefused(target, item, plan)) return 0;
 	requirePlannedSnapshotWrites(target, plan, receipt);
 	return applyPlannedSnapshotMove(target, item, plan, { payload, origin, shared });
 }
 
 /**
- * Whether the Project's record refuses the Space a retained move plan writes the item into. The
- * item was checked against the snapshot's own Space, and the plan can name another one. As on the
- * incremental path, a refused item writes nothing, its plan's discards included.
+ * Whether a retained move plan may not run. An update whose version can't be read replaces and
+ * moves no copy, so only a plan that removes copies runs for it. Otherwise the Project's record can
+ * refuse the Space the plan writes the item into: the item was checked against the snapshot's own
+ * Space, and the plan can name another one. As on the incremental path, a refused item writes
+ * nothing, its plan's discards included.
  */
-function moveDestinationRefused(
+function movePlanRefused(
 	target: SnapshotTarget,
 	item: SyncMemorySnapshotItem,
-	destination: string,
+	plan: MoveArrivalPlan,
 ): boolean {
+	if (target.refused.has(item) && plan.action !== "none") return true;
 	if (item.op_type !== "upsert") return false;
 	return recordsRefuseItem(loadProjectSpaceRules(target.db), item, {
-		scopeId: destination,
+		scopeId: plan.scopeId,
 		recordsReadSinceArrival: target.recordsReadSinceArrival,
 	});
 }
@@ -1334,9 +1354,15 @@ function replaceSnapshotItems(
 	return embeddableApplied;
 }
 
-/** Applies an item that a boundary move takes. Otherwise returns the move plan. */
+/**
+ * Applies an item that a boundary move takes. Otherwise returns the move plan. A refused update
+ * ends here and stores nothing, but keeps its turn: a recorded deletion can remove the copies of a
+ * moved memory when any version of it arrives, and a later item in the page can hide that.
+ */
 function applyRedirectedSnapshotItem(target: SnapshotTarget, item: SyncMemorySnapshotItem) {
-	return applyMoveSnapshotItem(target, item);
+	if (!target.refused.has(item)) return applyMoveSnapshotItem(target, item);
+	applyMoveSnapshotItem(target, item);
+	return 0;
 }
 
 function resetHeldSnapshotCopies(
@@ -1443,14 +1469,14 @@ export function applyBootstrapSnapshot(
 			result,
 			options,
 		);
-		const { eligible, receiptKeys } = snapshotItemsForApply(target, items);
+		const { allowed, eligible, receiptKeys } = snapshotItemsForApply(target, items);
 		if (refusesUnclearPlacement(target, eligible, repeatedKeys(eligible))) return;
 		const held = legacyHeldKeys(target);
 		if (bootstrapScopeId) {
 			// The move planner needs the existing destination clock even when the pair
 			// comes from an item receipt rather than a recorded move.
 			const moveKeys = hasSnapshotMoves(target)
-				? eligible.map(({ entity_id }) => entity_id)
+				? allowed.map(({ entity_id }) => entity_id)
 				: undefined;
 			result.deleted = deleteSyncedMemoriesInScope(db, bootstrapScopeId, {
 				moveKeys,
@@ -1461,7 +1487,8 @@ export function applyBootstrapSnapshot(
 		// 2. Insert snapshot items, grouping by project.
 		bootstrapSessionCache.clear();
 
-		const embeddableApplied = replaceSnapshotItems(target, eligible, held);
+		const embeddableApplied = replaceSnapshotItems(target, allowed, held);
+		recordRefusedUpdates(db, target, target.refused);
 
 		// 3. Update replication cursor to baseline_cursor.
 		advanceReplacedSnapshotBoundary(db, peerDeviceId, resetInfo);
@@ -1598,10 +1625,10 @@ export function mergeBootstrapSnapshot(
 			result,
 			options,
 		);
-		const { eligible } = snapshotItemsForApply(target, items);
+		const { allowed, eligible } = snapshotItemsForApply(target, items);
 		// A merge puts items in one at a time, so a repeated item replaces the one before it.
 		if (refusesUnclearPlacement(target, eligible, new Set())) return;
-		for (const item of eligible) {
+		for (const item of allowed) {
 			const moved = applyRedirectedSnapshotItem(target, item);
 			if (typeof moved === "number") {
 				embeddableApplied += moved;
@@ -1614,6 +1641,8 @@ export function mergeBootstrapSnapshot(
 				moved === "ordinary",
 			);
 		}
+
+		recordRefusedUpdates(db, target, target.refused);
 
 		advanceMergedSnapshotBoundary(db, peerDeviceId, resetInfo, options);
 

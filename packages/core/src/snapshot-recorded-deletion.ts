@@ -1,10 +1,9 @@
 import { type Database, fromJson } from "./db.js";
 import { verifiedMemoryCreator } from "./memory-creation-provenance.js";
 import { retainedMemoryTombstones, type TombstoneRecord } from "./memory-tombstones.js";
+import { readSnapshotItemClock, type SnapshotItemClock } from "./snapshot-item-clock.js";
 import { isNewerClock } from "./sync-replication.js";
 import type { SyncMemorySnapshotItem } from "./types.js";
-
-type Clock = [number, string, string];
 
 /**
  * The devices whose recorded deletions decide about this memory. When its key or binding proves the
@@ -27,23 +26,16 @@ function deletionAuthors(
 	]);
 }
 
-/** The item's clock, or null when a field is missing or can't be a clock. The peer sent it. */
-function readableClock(item: SyncMemorySnapshotItem): Clock | null {
-	const received: Partial<Record<keyof SyncMemorySnapshotItem, unknown>> = item;
-	const { clock_rev: rev, clock_updated_at: time, clock_device_id: writer } = received;
-	if (typeof rev !== "number" || !Number.isSafeInteger(rev)) return null;
-	if (typeof time !== "string" || !/^\d{4}-\d{2}-\d{2}[T ]/.test(time)) return null;
-	if (Number.isNaN(Date.parse(time)) || typeof writer !== "string") return null;
-	return [rev, time, writer];
-}
+/** Times are compared as text, so only one that starts with date and time can prove a later version. */
+const DATE_AND_TIME = /^\d{4}-\d{2}-\d{2}[T ]/;
 
 /**
  * Whether the item is a later version than the deletion, in the order that every stored copy uses.
  * That order compares times as text, so at the same revision the moment itself must not be earlier.
  */
-function isLaterVersion(item: SyncMemorySnapshotItem, deletion: Clock): boolean {
-	const clock = readableClock(item);
-	if (!clock || !isNewerClock(clock, deletion)) return false;
+function isLaterVersion(item: SyncMemorySnapshotItem, deletion: SnapshotItemClock): boolean {
+	const clock = readSnapshotItemClock(item);
+	if (!clock || !DATE_AND_TIME.test(clock[1]) || !isNewerClock(clock, deletion)) return false;
 	return clock[0] !== deletion[0] || !(Date.parse(clock[1]) < Date.parse(deletion[1]));
 }
 
