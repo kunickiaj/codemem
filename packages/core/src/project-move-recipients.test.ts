@@ -59,9 +59,6 @@ const KNOWN_GAPS = {
 	laterCaptureForAll: { gained: "", lost: "ABCDE" },
 	/** A relay serves a removed peer until it refreshes its own roster. */
 	staleRelay: { gained: "D", lost: "" },
-	/** Imports with this device's origin go wherever their labels reach. */
-	importedAlpha: { gained: "ACD", lost: "" },
-	importedBeta: { gained: "BCE", lost: "" },
 } satisfies Record<string, Delta>;
 
 const without = (peers: string, removed: string) =>
@@ -417,8 +414,7 @@ describe("a move that is refused today, each device in its own process", () => {
 });
 
 describe("devices paired without a coordinator, each in its own process", () => {
-	const { importedAlpha, importedBeta, movedCopy } = KNOWN_GAPS;
-	const none: Delta = { gained: "", lost: "" };
+	const { movedCopy } = KNOWN_GAPS;
 	const paired = { link: "paired" } as const;
 	const fileOf = (name: "unmoved" | "moved") => join(root, `${name}.json`);
 	beforeAll(() => {
@@ -447,33 +443,17 @@ describe("devices paired without a coordinator, each in its own process", () => 
 	});
 
 	describe.each(["full", "slice"] as const)("importing a file and running a %s backfill", (by) => {
-		it.each([
-			{
-				name: "unmoved",
-				alpha: importedAlpha,
-				arrivals: { D: ["cedar", "quartz", "willow"], E: ["harbor"] },
-			},
-			{
-				name: "moved",
-				// The moved ones have two names, so only harbor goes out.
-				alpha: none,
-				arrivals: { D: ["cedar"], E: ["harbor"] },
-			},
-		] as const)("publishes $name copies it can't prove it wrote", (file) => {
-			const { imported, backfilled } = importInto("author", file.name, by);
+		it.each(["unmoved", "moved"] as const)("offers nobody the %s copies it imported", (name) => {
+			const { imported, backfilled } = importInto("author", name, by);
 			const proof = Object.entries(imported?.held ?? {}).map(([t, held]) => [t, held.writtenHere]);
 			const unproven = { quartz: false, willow: false, harbor: false };
 			expect(Object.fromEntries(proof)).toEqual({ ...unproven, cedar: true });
 
-			const gaps = { quartz: file.alpha, willow: file.alpha, harbor: importedBeta };
-			expectApproved(imported, "ops", IMPORTED);
-			expectApproved(imported, "snapshot", IMPORTED, gaps);
-			expectApproved(backfilled, "ops", IMPORTED, gaps);
-			expectApproved(backfilled, "snapshot", IMPORTED, gaps);
-			// Continuity: what this store did write reaches its approved peers throughout.
+			// An imported copy is never offered to a paired device, whatever its labels reach. What
+			// this store did write reaches its approved peers throughout.
+			const approvals = { ...IMPORTED, cedar: "ACD" };
 			for (const report of [imported, backfilled])
-				for (const route of ["ops", "snapshot"] as const)
-					expectApproved(report, route, { cedar: "ACD" });
+				for (const route of ["ops", "snapshot"] as const) expectApproved(report, route, approvals);
 
 			// The offers are real: paired peers store them.
 			for (const peer of ["D", "E"] as const) {
@@ -481,8 +461,8 @@ describe("devices paired without a coordinator, each in its own process", () => 
 				const steps: Step[] = [{ do: "merge", from: "author", items }, REPORT];
 				const [stored] = runProcess(newDevice(peer, paired), steps);
 				const sent = (t: string) => ({ ...revisionIn(backfilled, t), body: `${t} body` });
-				const expected = file.arrivals[peer].map((title) => [title, sent(title)]);
-				expect(revisionsIn(stored)).toEqual(Object.fromEntries(expected));
+				const expected = { D: { cedar: sent("cedar") }, E: {} };
+				expect(revisionsIn(stored)).toEqual(expected[peer]);
 			}
 		});
 
