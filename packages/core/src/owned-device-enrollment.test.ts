@@ -480,6 +480,37 @@ describe("SQLite shared enrollment callers", () => {
 	}
 });
 
+it.each(["SQLite", "D1"] as const)("%s admin route turns an owned device on", async (backend) => {
+	// Arrange
+	const f = setupStore(backend);
+	const close = vi.spyOn(f.store, "close").mockResolvedValue();
+	try {
+		await f.store.createGroup(ownedGroup);
+		await prepareApiEnrollment(f, "enable");
+		await insertOwnership(fixture(f));
+		const app = createCoordinatorApp({
+			storeFactory: () => f.store,
+			requestVerifier: async () => ({ ok: false, error: "invalid_signature" }),
+			runtime: { adminSecret: () => "fixture", now: () => "2026-10-07T00:00:00.000Z" },
+		});
+		// Act
+		const response = await app.request("/v1/admin/devices/enable", {
+			method: "POST",
+			headers: { "Content-Type": "application/json", "X-Codemem-Coordinator-Admin": "fixture" },
+			body: JSON.stringify({ group_id: ownedGroup, device_id: ownedEnrollment.deviceId }),
+		});
+		// Assert
+		expect(response.status).toBe(200);
+		expect(await f.store.getEnrollment(ownedGroup, ownedEnrollment.deviceId)).toMatchObject({
+			enabled: 1,
+		});
+	} finally {
+		close.mockRestore();
+		await f.store.close();
+		if (f.db.open) f.db.close();
+	}
+});
+
 /** The enrollment write: an insert, or an update of the row that was read first. */
 function isEnrollmentRowWrite(sql: string) {
 	return (
@@ -510,7 +541,10 @@ async function prepareApiScenario(f: ReturnType<typeof setupStore>, scenario: st
 		await f.store.setDeviceEnabled(ownedGroup, ownedEnrollment.deviceId, true);
 		await seedStoredOwnedAlias(fixture(f));
 	}
-	if (scenario === "owned" || scenario === "wrong secret") await insertOwnership(fixture(f));
+	if (scenario === "wrong secret") await insertOwnership(fixture(f));
+	// The admin enable action accepts the device's own record, so this one names another person.
+	if (scenario === "owned")
+		await insertOwnership(fixture(f), { ...ownedRow, identity_id: "another-person" });
 	if (scenario === "unavailable") f.db.exec("DROP TABLE coordinator_device_ownership_bindings");
 }
 function apiIncoming(scenario: string) {

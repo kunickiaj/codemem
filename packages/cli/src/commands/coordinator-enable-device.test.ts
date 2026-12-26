@@ -73,6 +73,16 @@ it("reports a blocked device and leaves it disabled", async () => {
 	expect(process.exitCode).toBe(1);
 });
 
+it("explains that the device's ID or key belongs to someone else", async () => {
+	const refusal = new Error("device_ownership_requires_verified_identity");
+	vi.spyOn(BetterSqliteCoordinatorStore.prototype, "setDeviceEnabled").mockRejectedValue(refusal);
+	expect(await enable()).toMatchObject({
+		error: "device_ownership_requires_verified_identity",
+		message: expect.stringContaining("Remove the device, then sign in on it again"),
+	});
+	expect(process.exitCode).toBe(1);
+});
+
 it("reports an unknown device without naming a removal", async () => {
 	expect(await enable("missing")).toMatchObject({ error: "device_not_enabled" });
 	expect(process.exitCode).toBe(1);

@@ -45,54 +45,79 @@ vi.mock("../../sync/sync-dialogs", () => ({
 	openSyncConfirmDialog: mocks.openSyncConfirmDialog,
 }));
 
-describe("coordinator admin actions", () => {
-	beforeEach(() => {
-		mocks.archiveCoordinatorAdminGroup.mockReset();
-		mocks.createCoordinatorAdminGroup.mockReset();
-		mocks.createCoordinatorInvite.mockReset();
-		mocks.disableCoordinatorAdminDevice.mockReset();
-		mocks.enableCoordinatorAdminDevice.mockReset();
-		mocks.openSyncConfirmDialog.mockReset();
-		mocks.openSyncConfirmDialog.mockResolvedValue(true);
-		mocks.renameCoordinatorAdminGroup.mockReset();
-		mocks.removeCoordinatorAdminDevice.mockReset();
-		mocks.showGlobalNotice.mockReset();
-		mocks.unarchiveCoordinatorAdminGroup.mockReset();
-		state.coordinatorAdminTargetGroup = "";
-		state.lastCoordinatorAdminStatus = {
-			coordinator_url: "https://coordinator.example",
-			readiness: "ready",
-		};
-		state.lastCoordinatorAdminGroups = [
-			{ group_id: "group-alpha", display_name: "Current Alpha", archived_at: null },
-		];
-		state.lastCoordinatorAdminDevices = [
-			{ device_id: "device-a", group_id: "group-alpha", display_name: "Laptop" },
-		];
-		state.lastTeamInvite = null;
-		coordinatorAdminState.loadGeneration = 0;
-		coordinatorAdminState.createGroupId = "";
-		coordinatorAdminState.createGroupDisplayName = "";
-		coordinatorAdminState.groupActionPendingKind = "";
-		coordinatorAdminState.groupActionPendingId = "";
-		coordinatorAdminState.groupRenameDrafts.clear();
-		coordinatorAdminState.groupPresentationAliases.clear();
-		coordinatorAdminState.deviceActionPendingId = "";
-		coordinatorAdminState.deviceActionPendingKind = "";
-		coordinatorAdminState.devicesSnapshotTarget = {
-			coordinatorUrl: "https://coordinator.example",
-			groupId: "group-alpha",
-		};
-		coordinatorAdminState.inviteGroup = "";
-		coordinatorAdminState.invitePending = false;
-		coordinatorAdminState.invitePolicy = "auto_admit";
-		coordinatorAdminState.inviteTtlHours = "24";
-		coordinatorAdminState.teamSetupGuide = null;
-		completeSurfaceRefresh(coordinatorAdminState.recovery, "status");
-		completeSurfaceRefresh(coordinatorAdminState.recovery, "groups");
-		completeSurfaceRefresh(coordinatorAdminState.recovery, "devices");
-		localStorage.clear();
+function resetAdminActions() {
+	mocks.archiveCoordinatorAdminGroup.mockReset();
+	mocks.createCoordinatorAdminGroup.mockReset();
+	mocks.createCoordinatorInvite.mockReset();
+	mocks.disableCoordinatorAdminDevice.mockReset();
+	mocks.enableCoordinatorAdminDevice.mockReset();
+	mocks.openSyncConfirmDialog.mockReset();
+	mocks.openSyncConfirmDialog.mockResolvedValue(true);
+	mocks.renameCoordinatorAdminGroup.mockReset();
+	mocks.removeCoordinatorAdminDevice.mockReset();
+	mocks.showGlobalNotice.mockReset();
+	mocks.unarchiveCoordinatorAdminGroup.mockReset();
+	state.coordinatorAdminTargetGroup = "";
+	state.lastCoordinatorAdminStatus = {
+		coordinator_url: "https://coordinator.example",
+		readiness: "ready",
+	};
+	state.lastCoordinatorAdminGroups = [
+		{ group_id: "group-alpha", display_name: "Current Alpha", archived_at: null },
+	];
+	state.lastCoordinatorAdminDevices = [
+		{ device_id: "device-a", group_id: "group-alpha", display_name: "Laptop" },
+	];
+	state.lastTeamInvite = null;
+	coordinatorAdminState.loadGeneration = 0;
+	coordinatorAdminState.createGroupId = "";
+	coordinatorAdminState.createGroupDisplayName = "";
+	coordinatorAdminState.groupActionPendingKind = "";
+	coordinatorAdminState.groupActionPendingId = "";
+	coordinatorAdminState.groupRenameDrafts.clear();
+	coordinatorAdminState.groupPresentationAliases.clear();
+	coordinatorAdminState.deviceActionPendingId = "";
+	coordinatorAdminState.deviceActionPendingKind = "";
+	coordinatorAdminState.devicesSnapshotTarget = {
+		coordinatorUrl: "https://coordinator.example",
+		groupId: "group-alpha",
+	};
+	coordinatorAdminState.inviteGroup = "";
+	coordinatorAdminState.invitePending = false;
+	coordinatorAdminState.invitePolicy = "auto_admit";
+	coordinatorAdminState.inviteTtlHours = "24";
+	coordinatorAdminState.teamSetupGuide = null;
+	completeSurfaceRefresh(coordinatorAdminState.recovery, "status");
+	completeSurfaceRefresh(coordinatorAdminState.recovery, "groups");
+	completeSurfaceRefresh(coordinatorAdminState.recovery, "devices");
+	localStorage.clear();
+}
+
+describe("coordinator admin device enable", () => {
+	beforeEach(resetAdminActions);
+
+	it("explains that a device can't be enabled because its ID or key belongs to someone else", async () => {
+		mocks.enableCoordinatorAdminDevice.mockRejectedValue(
+			new Error(
+				"Remote coordinator request failed (403): device_ownership_requires_verified_identity",
+			),
+		);
+
+		const actions = createCoordinatorAdminActions({
+			renderShell: vi.fn(),
+			reloadData: vi.fn().mockResolvedValue(undefined),
+		});
+		await actions.runDeviceAction("device-a", "group-alpha", "Laptop", "enable");
+
+		expect(mocks.showGlobalNotice).toHaveBeenCalledWith(
+			"Could not enable this device. Its ID or key belongs to a different device or person. Remove the device, then sign in on it again.",
+			"warning",
+		);
 	});
+});
+
+describe("coordinator admin actions", () => {
+	beforeEach(resetAdminActions);
 
 	it("opens the guided setup callout after creating a Team with a default Space", async () => {
 		mocks.createCoordinatorAdminGroup.mockResolvedValue({

@@ -50,6 +50,12 @@ async function enableDevice(group: string, device: string, options: Options) {
 			);
 		if (code === "device_revoked")
 			return fail(options, code, "This device is permanently blocked.");
+		if (code === "device_ownership_requires_verified_identity")
+			return fail(
+				options,
+				code,
+				"This device's ID or key belongs to a different device or person. Remove the device, then sign in on it again.",
+			);
 		return fail(
 			options,
 			"enable_failed",

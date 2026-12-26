@@ -158,10 +158,13 @@ read is refused too. HTTP answers are `403`.
   that it leaves out, because a removal that is active in any group refuses the
   key everywhere. No removal then names the device in that group, so a later
   rejoin does not bring it back there.
-- The admin action refuses a device whose ID or key has an ownership binding, with
-  `device_ownership_requires_verified_identity`. Such a device returns by being
-  removed and signing in again, as described under "Lifting a removal by owner
-  sign-in".
+- The admin action turns on a device that has an ownership binding when the binding
+  has the same device ID and canonical key as the enrollment, and the enrollment
+  names no person or the person in the binding. It changes no key, person, binding
+  or Space membership. Any other binding for the device ID or key refuses it with
+  `device_ownership_requires_verified_identity`, also when the binding is added
+  after the first read. Such a device returns by being removed and signing in
+  again, as described under "Lifting a removal by owner sign-in".
 - An owner enrollment inserts only new devices and refuses any enrolled device ID
   or key.
 

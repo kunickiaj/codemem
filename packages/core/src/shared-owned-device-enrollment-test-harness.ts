@@ -44,6 +44,7 @@ type Test = ReturnType<typeof ownershipHarness>;
 export function registerOwnedEnrollmentContract(test: Test) {
 	registerDeniedWrites(test);
 	registerEnable(test);
+	registerEnableOwnDevice(test);
 	registerLegacy(test);
 	registerRetention(test);
 	registerRevocation(test);
@@ -326,6 +327,62 @@ function registerEnable(test: Test) {
 			expect(await f.query(`SELECT * FROM ${OWNERSHIP_TABLE}`)).toEqual([ownedRow]);
 		});
 	}
+}
+function registerEnableOwnDevice(test: Test) {
+	const ownKeyAlias = `${CANONICAL_PUBLIC_KEY} renamed`;
+	for (const [name, change] of [
+		["names the same person", {}],
+		["names no person", { identityId: undefined }],
+		["stores the same key in another text form", { publicKey: ownKeyAlias }],
+	] as const) {
+		test(`an admin turns an owned device on when its enrollment ${name}`, async ({
+			fixture: f,
+		}) => {
+			// Arrange
+			await f.store.createGroup(ownedGroup);
+			await f.store.enrollDevice(ownedGroup, { ...ownedEnrollment, ...change });
+			await insertOwnership(f);
+			const before = await ownedSnapshot(f);
+			await f.store.setDeviceEnabled(ownedGroup, ownedEnrollment.deviceId, false);
+			expect(await f.store.getEnrollment(ownedGroup, ownedEnrollment.deviceId)).toBeNull();
+			// Act
+			const enabled = await f.store.setDeviceEnabled(ownedGroup, ownedEnrollment.deviceId, true);
+			// Assert: the enrollment and its ownership record are as they were before it was off.
+			expect(enabled).toBe(true);
+			expect(await ownedSnapshot(f)).toEqual(before);
+		});
+	}
+	test("enable refuses an owned device whose enrollment names another person", async ({
+		fixture: f,
+	}) => {
+		// Arrange
+		await f.store.createGroup(ownedGroup);
+		await f.store.enrollDevice(ownedGroup, { ...ownedEnrollment, identityId: "someone-else" });
+		await insertOwnership(f);
+		await f.store.setDeviceEnabled(ownedGroup, ownedEnrollment.deviceId, false);
+		const before = await ownedSnapshot(f);
+		// Act
+		const pending = f.store.setDeviceEnabled(ownedGroup, ownedEnrollment.deviceId, true);
+		// Assert
+		await expect(pending).rejects.toThrow(new RegExp(`^${OWNED_DENIAL}$`));
+		expect(await ownedSnapshot(f)).toEqual(before);
+	});
+	test("a person named in another group doesn't decide for this one", async ({ fixture: f }) => {
+		// Arrange: only the other group's enrollment agrees with the ownership record.
+		const otherGroup = `${ownedGroup}-other`;
+		await f.store.createGroup(ownedGroup);
+		await f.store.createGroup(otherGroup);
+		await f.store.enrollDevice(ownedGroup, { ...ownedEnrollment, identityId: "someone-else" });
+		await f.store.enrollDevice(otherGroup, ownedEnrollment);
+		await insertOwnership(f);
+		await f.store.setDeviceEnabled(ownedGroup, ownedEnrollment.deviceId, false);
+		await f.store.setDeviceEnabled(otherGroup, ownedEnrollment.deviceId, false);
+		// Act and assert
+		const refused = f.store.setDeviceEnabled(ownedGroup, ownedEnrollment.deviceId, true);
+		await expect(refused).rejects.toThrow(new RegExp(`^${OWNED_DENIAL}$`));
+		expect(await f.store.setDeviceEnabled(otherGroup, ownedEnrollment.deviceId, true)).toBe(true);
+		expect(await f.store.getEnrollment(ownedGroup, ownedEnrollment.deviceId)).toBeNull();
+	});
 }
 function registerLegacy(test: Test) {
 	for (const publicKey of [CANONICAL_PUBLIC_KEY, "opaque-legacy-key"]) {
