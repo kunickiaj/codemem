@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import { initializeBaseSchema } from "./better-sqlite-coordinator-store.js";
 import type { AudienceFixture } from "./coordinator-audience-derivation-test-harness.js";
+import type { setupStore } from "./coordinator-auth-store-test-fixtures.js";
 import { SPACE_AUDIENCE_TABLES } from "./coordinator-space-audience-schema.js";
 
 /** Every table an edit is worked out from. */
@@ -77,3 +78,18 @@ export async function loseAudienceTables(db: Pick<AudienceFixture, "query">) {
 		for (const { sql } of others) await db.query(sql);
 	};
 }
+
+/** Uses the store's own database, so that a test can call the store itself. */
+export const fixtureOf = ({ db }: ReturnType<typeof setupStore>): AudienceFixture => {
+	const execute = (sql: string, values: readonly unknown[]) => {
+		const statement = db.prepare(sql);
+		if (statement.reader) return { results: statement.all(...values), meta: { changes: 0 } };
+		return { results: [], meta: { changes: statement.run(...values).changes } };
+	};
+	return {
+		prefix: "store",
+		query: async (sql, ...values) => execute(sql, values).results,
+		batch: async (statements) =>
+			db.transaction(() => statements.map(({ sql, values }) => execute(sql, values)))(),
+	};
+};

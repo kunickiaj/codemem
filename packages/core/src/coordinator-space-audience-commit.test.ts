@@ -9,6 +9,7 @@ import {
 	snapshot,
 	turnOff,
 } from "./coordinator-audience-derivation-test-harness.js";
+import { setupStore } from "./coordinator-auth-store-test-fixtures.js";
 import {
 	type Editor,
 	editorRun,
@@ -16,7 +17,10 @@ import {
 	writeMemberships,
 } from "./coordinator-space-audience-commit-test-harness.js";
 import { denySpace } from "./coordinator-space-audience-plan-test-harness.js";
-import { withAudienceDatabase } from "./coordinator-space-audience-sqlite-test-fixture.js";
+import {
+	fixtureOf,
+	withAudienceDatabase,
+} from "./coordinator-space-audience-sqlite-test-fixture.js";
 
 const run = editorRun(
 	audienceRun((use) => withAudienceDatabase((fixture) => use(fixture)), 90_000),
@@ -217,3 +221,27 @@ propTest(
 		}),
 	),
 );
+
+it("stores a direct revoke that comes after an edit ended the access", () => {
+	const stored = setupStore("SQLite");
+	return editorRun(audienceRun((use) => use(fixtureOf(stored)), 260_000))(async (editor) => {
+		const [lost, kept] = [
+			await editor.device("lost", { membership: true }),
+			await editor.device("kept", { membership: true }),
+		];
+		expect(await editor.edit([kept.entry])).toMatchObject({ loses: [lost.deviceId] });
+		const { scopeId } = editor.scope;
+		const revoke = { effectId: "later", scopeId, deviceId: lost.deviceId, actorType: "admin" };
+		expect(await stored.store.revokeScopeMembership(revoke)).toBe(true);
+		const receipts = await editor.db.query<{ reasons: string | null }>(
+			`SELECT json_extract(request_json, '$.reasons') AS reasons, membership_epoch AS epoch
+			 FROM coordinator_scope_membership_effect_receipts
+			 WHERE device_id = ? AND action = 'revoke' ORDER BY rowid`,
+			lost.deviceId,
+		);
+		const [edited, later] = receipts as { reasons: string | null; epoch: number }[];
+		expect(receipts).toHaveLength(2);
+		expect(edited?.reasons).toBe("[]");
+		expect(later).toEqual({ reasons: null, epoch: edited?.epoch });
+	}).finally(() => stored.store.close());
+});

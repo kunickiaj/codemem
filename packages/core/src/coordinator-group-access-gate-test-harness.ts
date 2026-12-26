@@ -166,11 +166,20 @@ export function expectStored({
 	]);
 }
 
+/** Makes the ending of `scopeId`'s first membership look like one that an edit stored. */
+export const endedByEdit = (f: FenceFixture, scopeId: string, reasons = "json('[]')") =>
+	f.exec(
+		`UPDATE coordinator_scope_membership_effect_receipts
+		 SET request_json = json_set(request_json, '$.reasons', ${reasons}) WHERE effect_id = ?`,
+		`${scopeId}-old-revoke`,
+	);
+
 function registerLaterRevokes(withFixture: WithFixture, prefix: string) {
-	it("stores a direct revoke of an ended membership once in an adopted group", () =>
+	it("stores a direct revoke once when the membership ended for a stored reason", () =>
 		withFixture(async (f) => {
-			const scopeId = `${prefix}-later-adopted`;
+			const scopeId = `${prefix}-later-reason`;
 			await checkLegacyMembershipReplay(f, scopeId);
+			await endedByEdit(f, scopeId);
 			await closeGroup(f.exec, `${scopeId}-group`, "adopted");
 			const stored = await revokeAgain(f, scopeId);
 			expectStored(stored);
@@ -188,13 +197,37 @@ function registerLaterRevokes(withFixture: WithFixture, prefix: string) {
 			expect(await f.rows(RECEIPTS, effectId)).toHaveLength(1);
 		}));
 
-	it.each(["open", "frozen"] as const)(
-		"stores nothing for a direct revoke of an ended membership in a group that is %s",
+	it("stores a direct revoke when the record of the ending can't be read", () =>
+		withFixture(async (f) => {
+			const scopeId = `${prefix}-later-unreadable`;
+			await checkLegacyMembershipReplay(f, scopeId);
+			await f.exec(
+				"UPDATE coordinator_scope_membership_effect_receipts SET request_json = '{' WHERE effect_id = ?",
+				`${scopeId}-old-revoke`,
+			);
+			expectStored(await revokeAgain(f, scopeId));
+		}));
+
+	it.each(["open", "frozen", "adopted"] as const)(
+		"stores nothing for a revoke after an ending without a reason, in a group that is %s",
 		(state) =>
 			withFixture(async (f) => {
 				const scopeId = `${prefix}-later-${state}`;
 				await checkLegacyMembershipReplay(f, scopeId);
-				if (state === "frozen") await closeGroup(f.exec, `${scopeId}-group`, state);
+				// The reasons of another device or Space don't count.
+				await checkLegacyMembershipReplay(f, `${scopeId}-other`);
+				await endedByEdit(f, `${scopeId}-other`);
+				await f.store.revokeScopeMembership({
+					effectId: `${scopeId}-active`,
+					scopeId,
+					deviceId: "active-device",
+				});
+				await f.exec(
+					`UPDATE coordinator_scope_membership_effect_receipts
+					 SET request_json = json_set(request_json, '$.reasons', json('[]')) WHERE effect_id = ?`,
+					`${scopeId}-active`,
+				);
+				if (state !== "open") await closeGroup(f.exec, `${scopeId}-group`, state);
 				expect(await revokeAgain(f, scopeId)).toMatchObject({ receipts: [], audit: [] });
 			}),
 	);
@@ -417,13 +450,21 @@ function registerLaterRevokeRaces(withFixture: WithFixture, racing: Racing, pref
 			const scopeId = `${prefix}-race-${first}`;
 			const groupId = `${scopeId}-group`;
 			await checkLegacyMembershipReplay(f, scopeId);
+			await endedByEdit(f, scopeId);
 			await closeGroup(f.exec, groupId, "adopted");
 			const request = { scopeId, groupId, deviceId };
 			let calls = 0;
 			const store = racing(f, async () => {
 				calls++;
 				if (calls > 1) return;
-				await f.store.revokeScopeMembership({ ...request, effectId: `${scopeId}-${first}` });
+				const effectId = `${scopeId}-${first}`;
+				await f.store.revokeScopeMembership({ ...request, effectId });
+				if (first === "late") return;
+				await f.exec(
+					`UPDATE coordinator_scope_membership_effect_receipts
+					 SET request_json = json_set(request_json, '$.reasons', json('[]')) WHERE effect_id = ?`,
+					effectId,
+				);
 			});
 
 			const late = { ...request, effectId: `${scopeId}-late` };

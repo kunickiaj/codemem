@@ -245,6 +245,7 @@ import {
 	assertScopeMembershipNotRevoked,
 	type CoordinatorMembershipEffectReceipt,
 	CoordinatorMembershipError,
+	ENDING_WITH_REASONS_SQL,
 	grantMembershipEffectRequestJson,
 	membershipFromEffectReceipt,
 	normalizeMembershipEffectId,
@@ -825,15 +826,6 @@ async function readGroupAccess(db: D1DatabaseLike, groupIds: (string | null)[]) 
 		values: [...verdict.values, state],
 	});
 	return { state, guard };
-}
-
-/** Also true when nobody can tell, so that a direct revoke is never lost there. */
-async function mayBeAdopted(db: D1DatabaseLike, groupId: string | null): Promise<boolean> {
-	try {
-		return (await readGroupAccess(db, [groupId])).state === "adopted";
-	} catch {
-		return true;
-	}
 }
 
 /** Prepares a new Space, with the guards and the empty audience that an adopted group needs. */
@@ -4760,10 +4752,10 @@ export class D1CoordinatorStore implements CoordinatorStore {
 			throw new CoordinatorMembershipError("scope_group_mismatch");
 		}
 		if (existing?.status === "revoked") {
-			// A revocation is final, so there is nothing left to end. An adopted group still keeps
-			// the request, because the first ending may have a reason that an admin can undo.
-			const group = (scope ?? (await this.getScope(scopeId)))?.group_id ?? null;
-			if (!(await mayBeAdopted(this.db, group))) return true;
+			// A revocation is final, so there is nothing left to end. The request is still stored
+			// when the ending has a reason. See `ENDING_WITH_REASONS_SQL`.
+			const reasoned = this.db.prepare(ENDING_WITH_REASONS_SQL).bind(scopeId, deviceId);
+			if (!(await reasoned.first())) return true;
 			await membershipBatch(this.db)(laterRevokeStatements(this.db, request, existing));
 			return (await this.readRevokeOutcome(request)) ?? "changed";
 		}

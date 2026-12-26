@@ -361,6 +361,7 @@ import {
 	assertScopeMembershipNotRevoked,
 	type CoordinatorMembershipEffectReceipt,
 	CoordinatorMembershipError,
+	ENDING_WITH_REASONS_SQL,
 	grantMembershipEffectRequestJson,
 	membershipFromEffectReceipt,
 	normalizeMembershipEffectId,
@@ -637,15 +638,6 @@ function groupAccessSync(db: DatabaseType, groupIds: (string | null)[]): GroupAc
 	return readAccessStateSync(db, (layout, options) =>
 		groupAccessVerdict(layout, listedGroups(groupIds), options),
 	);
-}
-
-/** Also true when nobody can tell, so that a direct revoke is never lost there. */
-function mayBeAdoptedSync(db: DatabaseType, groupId: string | null): boolean {
-	try {
-		return groupAccessSync(db, [groupId]) === "adopted";
-	} catch {
-		return true;
-	}
 }
 
 function assertRestoresNoAccess(db: DatabaseType, restored: AuthLinkStatement): void {
@@ -4350,12 +4342,12 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	}
 
 	/**
-	 * A revocation is final, so there is nothing left to end. An adopted group still keeps the
-	 * request, because the first ending may have a reason that an admin can undo.
+	 * A revocation is final, so there is nothing left to end. The request is still stored when the
+	 * ending has a reason. See `ENDING_WITH_REASONS_SQL`.
 	 */
 	private recordLaterRevoke(request: RevokeRecord, ended: CoordinatorScopeMembership): void {
-		const group = this.getScopeSync(ended.scope_id)?.group_id ?? null;
-		if (!mayBeAdoptedSync(this.db, group)) return;
+		const { scope_id: scopeId, device_id: deviceId } = ended;
+		if (!this.db.prepare(ENDING_WITH_REASONS_SQL).get(scopeId, deviceId)) return;
 		insertRevokeRecordsSync(this.db, request, { current: ended, previous: ended });
 	}
 

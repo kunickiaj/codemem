@@ -54,8 +54,8 @@ it("lists every statement that writes a Space membership", () => {
  * - audience and roster edits, and the removal of a person from a Team: `reasons`, one for each
  *   entry that still names the device. The list is empty when none does
  * - a block: `reasons` too, which are all `device_refused`, and `blockedDeviceId`
- * - the removal of a device, and a direct revoke by an admin: the `actorType` of the request. An
- *   adopted group also stores a direct revoke of a membership that has already ended
+ * - the removal of a device, and a direct revoke by an admin: the `actorType` of the request. A
+ *   direct revoke of a membership that has already ended is stored too when that ending has `reasons`
  */
 it("lists every statement that records why a membership ended", () => {
 	const writes = /\b(INSERT\s+INTO)\s+(?:main\.)?coordinator_scope_membership_effect_receipts\b/gi;

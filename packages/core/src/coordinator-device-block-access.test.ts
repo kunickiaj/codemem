@@ -13,6 +13,7 @@ import {
 import { editorRun } from "./coordinator-space-audience-commit-test-harness.js";
 import { adoptSpace, storeEntry } from "./coordinator-space-audience-plan-test-harness.js";
 import {
+	fixtureOf,
 	loseAudienceTables,
 	withAudienceDatabase,
 } from "./coordinator-space-audience-sqlite-test-fixture.js";
@@ -125,21 +126,6 @@ it("ends the access when repeated, after the first group was adopted during the 
 		expect(await block(db, target)).toMatchObject({ kind: "revoked" });
 		expect(await activeIn(context)).toEqual([]);
 	}));
-
-/** Uses the store's own database, so that a test can call the store itself. */
-const fixtureOf = ({ db }: ReturnType<typeof setupStore>): AudienceFixture => {
-	const execute = (sql: string, values: readonly unknown[]) => {
-		const statement = db.prepare(sql);
-		if (statement.reader) return { results: statement.all(...values), meta: { changes: 0 } };
-		return { results: [], meta: { changes: statement.run(...values).changes } };
-	};
-	return {
-		prefix: "store",
-		query: async (sql, ...values) => execute(sql, values).results,
-		batch: async (statements) =>
-			db.transaction(() => statements.map(({ sql, values }) => execute(sql, values)))(),
-	};
-};
 
 it.each(["SQLite", "D1"] as const)("ends the access through the %s store", (backend) => {
 	const stored = setupStore(backend);
