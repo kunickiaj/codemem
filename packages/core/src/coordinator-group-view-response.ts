@@ -17,7 +17,7 @@ const encoder = new TextEncoder();
 interface Place {
 	until: number;
 }
-/** The devices whose views are being built, each with one place. Shared, as the memory is. */
+/** One place for each group and device whose view is being built. Shared, as the memory is. */
 const places = new Map<string, Place>();
 
 function takePlace(device: string, now: number): Place | null {

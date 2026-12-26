@@ -111,6 +111,7 @@ export function registerGroupView(test: Test) {
 	registerUnrelatedRows(test);
 	registerWork(test);
 	registerPlaces(test);
+	registerEndedPlaces(test);
 }
 
 const endMembership = (f: GrantFixture, suffix: string, space: string) =>
@@ -567,14 +568,19 @@ async function heldViews(f: GrantFixture) {
 	const limiter = { check: vi.fn(() => ({ allowed: true, retryAfterS: 0 })) };
 	const app = new Hono().get("/:device", (c) =>
 		groupViewResponse(c, f.store, {
-			requester: { ...requester, device_id: c.req.param("device") },
+			requester: {
+				...requester,
+				group_id: c.req.query("group") ?? requester.group_id,
+				device_id: c.req.param("device"),
+			},
 			requestNonce: "nonce",
 			limiter,
 		}),
 	);
 	return {
 		limiter,
-		ask: async (device: string) => app.request(`/${device}`),
+		ask: async (device: string, group = f.review.groupId) =>
+			app.request(`/${device}?group=${group}`),
 		started: (count: number) => vi.waitFor(() => expect(waiting).toHaveLength(count)),
 		finish: (index: number) => waiting[index]?.(),
 	};
@@ -605,6 +611,26 @@ function registerPlaces(test: Test) {
 		expect((await third).status).toBe(200);
 	});
 
+	test("one device can have a view built in each of two groups", async ({ fixture: f }) => {
+		await seed(f);
+		const { ask, started, finish } = await heldViews(f);
+		const first = ask("a");
+		await started(1);
+		const other = ask("a", "another-group");
+		await started(2);
+		finish(0);
+		expect((await first).status).toBe(200);
+		// The place in the first group is free again. The other one is still taken.
+		expect((await ask("a", "another-group")).status).toBe(429);
+		const again = ask("a");
+		await started(3);
+		finish(1);
+		finish(2);
+		for (const view of [other, again]) expect((await view).status).toBe(200);
+	});
+}
+
+function registerEndedPlaces(test: Test) {
 	test("a build whose place ended gives no view and frees no other place", async ({
 		fixture: f,
 	}) => {

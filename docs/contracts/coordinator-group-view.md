@@ -77,6 +77,7 @@ learn that the coordinator has more than 10,000 blocked keys. The other limits c
 only what the device shares.
 
 A device gets 12 views per minute in each group, on top of the limit for signed reads.
-One coordinator process builds views for two devices at once, and one view for each
-device. It answers `429` with `Retry-After: 1` to any other request, which doesn't count
-towards the 12. A view that takes over a minute to read isn't sent and also answers `429`.
+One coordinator process builds two views at once, and only one for the same device in
+the same group. A device that is enrolled in two groups can have one in each. Any other
+request gets `429` with `Retry-After: 1`, which doesn't count towards the 12. A view that
+takes over a minute to read isn't sent and also answers `429`.
