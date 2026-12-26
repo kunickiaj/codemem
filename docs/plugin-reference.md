@@ -909,7 +909,7 @@ Some uses aren't recorded:
 OpenCode and Pi send the memories of earlier prompts again with every model request. Before each request, the plugin asks codemem whether they can still be sent. If a memory was changed or deleted, or this device lost access to it, the plugin takes the whole block with that memory out of the request. The block doesn't come back. The memories that were in it can be picked again for a new prompt if they are still readable.
 
 - **With a Viewer,** a check adds about 2 ms to a model request.
-- **Without a Viewer,** the plugin waits up to 250 ms for one and then runs a `codemem` command. On a busy laptop, a turn with 30 model requests took about 13 seconds longer. The plugin says once per conversation that this is happening. Start the Viewer to avoid the wait.
+- **Without a Viewer,** the plugin waits up to 250 ms for one and then runs a `codemem` command. On a laptop, a turn with 30 model requests took about 5 seconds longer, and about 13 seconds longer while the laptop was busy. The plugin says once per conversation that this is happening. Start the Viewer to avoid the wait.
 - **If neither can check,** the plugin removes all memories from the request. The prompt itself is still sent.
 - **After the plugin restarts,** it can't check blocks that OpenCode kept in older messages, so it removes them.
 - **With codemem older than 0.53,** blocks stay as before, because that version can't check them. After you upgrade codemem during a conversation, the plugin removes the blocks from before the upgrade.
