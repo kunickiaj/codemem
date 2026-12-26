@@ -38,6 +38,7 @@ import {
 	openDeviceDatabase,
 	withOfflineDeviceDatabase,
 } from "./device-database-open.js";
+import { assertMemoryAuthorTriggers } from "./memory-author-schema.js";
 import { ensureMemoryOwnershipSchemas } from "./memory-ownership-recovery-schema.js";
 import { ensureMemoryReferenceSchema } from "./memory-reference-schema.js";
 import { expandUserPath } from "./observer-config.js";
@@ -437,6 +438,13 @@ interface ConnectSteps {
 	validate?: (db: DatabaseType) => void;
 }
 
+/** A repair that comes before the others. Like them, it fails on a lost trigger if it changed the schema. */
+function repairAndCheck(db: DatabaseType, repair: (db: DatabaseType) => void): void {
+	const before = db.pragma("schema_version", { simple: true });
+	repair(db);
+	if (db.pragma("schema_version", { simple: true }) !== before) assertMemoryAuthorTriggers(db);
+}
+
 function connectAfterUpgrade(dbPath: string, steps: ConnectSteps): DatabaseType {
 	const db = connectWithValidation(dbPath, steps);
 	if (!needsExclusiveUpgrade(db)) return db;
@@ -467,7 +475,7 @@ function connectWithValidation(
 		if (!configureWal) return db;
 		// The upgrade makes this repair on a store that still needs it. A client can have the store
 		// open here, so nothing may change its tables yet.
-		if (!needsExclusiveUpgrade(db)) ensureRawEventFlushClaimSchema(db);
+		if (!needsExclusiveUpgrade(db)) repairAndCheck(db, ensureRawEventFlushClaimSchema);
 
 		if (!isNew && !mustKeepJournalMode(db)) enableWal(db);
 		db.pragma("synchronous = NORMAL");
@@ -1412,6 +1420,7 @@ function ensureAlwaysOnSchemaCompatibility(db: DatabaseType): void {
 export function ensureAdditiveSchemaCompatibility(db: DatabaseType): void {
 	// Before any repair, so a store that another process has open is not changed.
 	if (needsExclusiveUpgrade(db)) assertOnlyStoreConnection(db);
+	const schemaBefore = db.pragma("schema_version", { simple: true });
 	// Older runtimes could mark compatibility after reference-table creation failed.
 	ensureMemoryReferenceSchema(db);
 	ensureAlwaysOnSchemaCompatibility(db);
@@ -1444,8 +1453,13 @@ export function ensureAdditiveSchemaCompatibility(db: DatabaseType): void {
 	}
 	// The repair helpers also run on partial schemas. Numbered steps may bind
 	// triggers to baseline tables and must stay pending until the store is ready.
-	if (REQUIRED_TABLES.every((table) => tableExists(db, table))) applySchemaMigrations(db);
+	const complete = REQUIRED_TABLES.every((table) => tableExists(db, table));
+	if (complete) applySchemaMigrations(db);
 	deleteLeftoverReplicationCursors(db);
+	// An open that changed the schema fails on a lost trigger. Any other open goes through, so no
+	// memory is out of reach, and the reads that depend on a missing trigger refuse.
+	if (complete && db.pragma("schema_version", { simple: true }) !== schemaBefore)
+		assertMemoryAuthorTriggers(db);
 }
 
 function deleteLeftoverReplicationCursors(db: DatabaseType): void {

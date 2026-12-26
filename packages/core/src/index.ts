@@ -993,6 +993,7 @@ export {
 	updateMaintenanceJob,
 } from "./maintenance-jobs.js";
 export { recordProjectSpacesWith } from "./managed-project-record.js";
+export { missingMemoryAuthorTriggers } from "./memory-author-schema.js";
 export {
 	listMemoryCopies,
 	type MemoryCopyState,

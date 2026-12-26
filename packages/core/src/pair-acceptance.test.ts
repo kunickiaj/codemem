@@ -113,7 +113,7 @@ describe("a saved pairing", () => {
 			ALTER TABLE sync_peers DROP COLUMN pair_accepted_instance_id;
 			DELETE FROM schema_migrations WHERE id >= 41;`);
 
-		expect(applySchemaMigrations(store.db)).toEqual([41, 42, 43, 44]);
+		expect(applySchemaMigrations(store.db)).toEqual([41, 42, 43, 44, 45]);
 
 		expect(eligibility()).toEqual({ eligible: false, reason: "peer_not_accepted" });
 	});

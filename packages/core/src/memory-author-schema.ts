@@ -1,4 +1,5 @@
 import type { Database } from "./db.js";
+import { tableExists } from "./schema-lookups.js";
 
 /*
  * The tables that say who wrote a received memory. Nothing uses them yet.
@@ -17,6 +18,7 @@ const METADATA_TEXT = [
 	"files_read",
 	"files_modified",
 	"request",
+	"request_original",
 	"outcome",
 	"plan",
 	"completed",
@@ -194,6 +196,19 @@ const GRANT_TRIGGERS = `
 	BEGIN DELETE FROM own_device_grants WHERE device_id = OLD.device_id; END;
 `;
 
+/** Ends evidence when what it covers changes. */
+const EVIDENCE_CONTENT_TRIGGER = `
+	CREATE TRIGGER IF NOT EXISTS received_memory_evidence_end
+	AFTER UPDATE OF ${[...CERTIFIED_COLUMNS, "metadata_json"].join(", ")} ON memory_items
+	WHEN EXISTS (SELECT 1 FROM memory_copy_identities AS copy
+			JOIN received_memory_evidence USING (copy_id) WHERE copy.memory_id = NEW.id)
+		AND ${certifiedContentSql("OLD")} IS NOT ${certifiedContentSql("NEW")}
+	BEGIN
+		DELETE FROM received_memory_evidence WHERE copy_id =
+			(SELECT copy_id FROM memory_copy_identities WHERE memory_id = NEW.id);
+	END;
+`;
+
 const EVIDENCE_TRIGGERS = `
 	CREATE TRIGGER IF NOT EXISTS received_memory_evidence_end_replaced
 	AFTER INSERT ON memory_items
@@ -216,16 +231,73 @@ const EVIDENCE_TRIGGERS = `
 	CREATE TRIGGER IF NOT EXISTS received_memory_evidence_forget
 	AFTER DELETE ON memory_copy_identities
 	BEGIN DELETE FROM received_memory_evidence WHERE copy_id = OLD.copy_id; END;
-	CREATE TRIGGER IF NOT EXISTS received_memory_evidence_end
-	AFTER UPDATE OF ${[...CERTIFIED_COLUMNS, "metadata_json"].join(", ")} ON memory_items
-	WHEN EXISTS (SELECT 1 FROM memory_copy_identities AS copy
-			JOIN received_memory_evidence USING (copy_id) WHERE copy.memory_id = NEW.id)
-		AND ${certifiedContentSql("OLD")} IS NOT ${certifiedContentSql("NEW")}
-	BEGIN
-		DELETE FROM received_memory_evidence WHERE copy_id =
-			(SELECT copy_id FROM memory_copy_identities WHERE memory_id = NEW.id);
-	END;
-`;
+${EVIDENCE_CONTENT_TRIGGER}`;
+
+/** Each trigger in this SQL, after the table it watches. */
+const triggersIn = (sql: string) =>
+	[...sql.matchAll(/CREATE TRIGGER IF NOT EXISTS (\w+)\s[\s\S]*?\sON (\w+)/g)].map(
+		([, name, table]) => `${table}.${name}`,
+	);
+
+/** The triggers, as `table.name`, that are not on their table now. */
+function missingFrom(db: Database, expected: readonly string[]): string[] {
+	const present = new Set(
+		db
+			.prepare("SELECT tbl_name || '.' || name FROM sqlite_schema WHERE type = 'trigger'")
+			.pluck()
+			.all() as string[],
+	);
+	return expected.filter((trigger) => !present.has(trigger));
+}
+
+/** Whether every trigger that ends a confirmation is there. Without one, no confirmation counts. */
+export function ownDeviceGrantTriggersPresent(db: Database): boolean {
+	return missingFrom(db, triggersIn(GRANT_TRIGGERS)).length === 0;
+}
+
+/** SQL for whether every trigger that ends a piece of evidence is there, to read along with it. */
+export function evidenceTriggersPresentSql(): string {
+	const triggers = triggersIn(EVIDENCE_TRIGGERS);
+	return `(SELECT COUNT(*) FROM sqlite_schema WHERE type = 'trigger'
+		AND tbl_name || '.' || name IN (${triggers.map((trigger) => `'${trigger}'`).join(", ")})) = ${triggers.length}`;
+}
+
+/** Whether the store recorded the step that added these tables and triggers. */
+function ranAuthorStep(db: Database): boolean {
+	if (!tableExists(db, "schema_migrations")) return false;
+	return db.prepare("SELECT 1 FROM schema_migrations WHERE id = 44").get() !== undefined;
+}
+
+/**
+ * The triggers that end a confirmation or a piece of evidence, and the tables of that step, that are
+ * gone. A later step or repair that rebuilds a table loses them, and the step that added them doesn't
+ * run again. A store from before that step is not checked.
+ */
+export function missingMemoryAuthorTriggers(db: Database): string[] {
+	if (!ranAuthorStep(db)) return [];
+	const tables = [...TABLES.matchAll(/CREATE TABLE IF NOT EXISTS (\w+)/g)].map(([, name]) => name);
+	return [
+		...tables.filter((table): table is string => !!table && !tableExists(db, table)),
+		...missingFrom(db, triggersIn(`${GRANT_TRIGGERS}${EVIDENCE_TRIGGERS}`)),
+	];
+}
+
+/** For the end of a run that changed the schema, so that a change that drops one is noticed. */
+export function assertMemoryAuthorTriggers(db: Database): void {
+	const missing = missingMemoryAuthorTriggers(db);
+	if (missing.length === 0) return;
+	throw new Error(`memory_author_triggers_missing: ${missing.join(", ")}`);
+}
+
+/**
+ * Replaces the trigger that compares a copy's content, so that a store which ran the step before
+ * `request_original` was listed ends with the trigger of a new store. It fails when the trigger is
+ * gone, because putting it back would hide that.
+ */
+export function replaceEvidenceContentTrigger(db: Database): void {
+	db.exec("DROP TRIGGER received_memory_evidence_end");
+	db.exec(EVIDENCE_CONTENT_TRIGGER);
+}
 
 /** Adds the tables and triggers, all empty. Running it again changes nothing. */
 export function addMemoryAuthorSchema(db: Database): void {

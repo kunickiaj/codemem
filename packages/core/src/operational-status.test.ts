@@ -217,6 +217,8 @@ describe("operational status compatibility", () => {
 					daemon_error: false,
 					needs_attention: false,
 					peer_errors: 0,
+					// Dropping sync_peers took its triggers along.
+					database_trigger_missing: true,
 					daemon_error_at: null,
 					latest_peer_sync_at: null,
 					device_questions: { approve_key: 0, confirm_own_device: 0 },
