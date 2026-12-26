@@ -12,6 +12,7 @@ import type {
 	GrantFixture,
 } from "./coordinator-identity-group-grant-test-harness.js";
 import { D1CoordinatorStore, type D1DatabaseLike } from "./d1-coordinator-store.js";
+import type { InMemoryRequestRateLimiter } from "./request-rate-limit.js";
 import { buildCanonicalRequest, verifySignature } from "./sync-auth.js";
 
 type Test = ReturnType<typeof contractHarness>;
@@ -22,7 +23,9 @@ export const pathFor = (f: GrantFixture, id = scopeId(f)) =>
 	`/v1/scopes/${id}/members?group_id=${f.review.groupId}`;
 const adminHeaders = { "X-Codemem-Coordinator-Admin": "fixture-admin" };
 
-export function appFor(f: GrantFixture) {
+const NO_LIMIT: InMemoryRequestRateLimiter = { check: () => ({ allowed: true, retryAfterS: 1 }) };
+
+export function appFor(f: GrantFixture, limiter = NO_LIMIT) {
 	return createCoordinatorApp({
 		storeFactory: () => f.store,
 		runtime: {
@@ -31,7 +34,7 @@ export function appFor(f: GrantFixture) {
 		},
 		requestVerifier: async (input) =>
 			verifySignature({ ...input, bodyBytes: Buffer.from(input.bodyBytes) }),
-		requestRateLimit: { limiter: { check: () => ({ allowed: true, retryAfterS: 1 }) } },
+		requestRateLimit: { limiter },
 	});
 }
 export function headers(f: GrantFixture, path: string, nonce = "scope-api-nonce") {

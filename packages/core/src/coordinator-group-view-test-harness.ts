@@ -6,6 +6,11 @@ import {
 import { UNRELATED_PUBLIC_KEY } from "./coordinator-enrollment-revocation-test-harness.js";
 import { changeEnrollmentKey } from "./coordinator-enrollment-test-fixtures.js";
 import { GROUP_VIEW_LIMITS, type GroupView } from "./coordinator-group-view.js";
+import {
+	GROUP_VIEW_PLACE_MS,
+	GROUP_VIEWS_AT_ONCE,
+	GROUP_VIEWS_PER_DEVICE,
+} from "./coordinator-group-view-response.js";
 import type {
 	contractHarness,
 	GrantFixture,
@@ -26,6 +31,7 @@ import {
 import type { CoordinatorScope } from "./coordinator-store-contract.js";
 import type { D1DatabaseLike } from "./d1-coordinator-store.js";
 import { D1CoordinatorStore } from "./d1-coordinator-store.js";
+import { createInMemoryRequestRateLimiter } from "./request-rate-limit.js";
 
 type Test = ReturnType<typeof contractHarness>;
 type ViewBody = Pick<GroupView, "devices"> & { items: GroupView["spaces"] };
@@ -34,13 +40,14 @@ type Answer = ViewBody & { scope: CoordinatorScope };
 const NOW = new Date(scopeApiNowMs).toISOString();
 let nonce = 0;
 
-async function read(f: GrantFixture, path: string) {
+async function read(f: GrantFixture, path: string, app = appFor(f)) {
 	nonce += 1;
 	const signed = headers(f, path, `group-view-${nonce}`);
-	const response = await appFor(f).request(path, { headers: signed });
+	const response = await app.request(path, { headers: signed });
 	return { response, nonce: signed["X-Opencode-Nonce"], body: (await response.json()) as Answer };
 }
-const readView = (f: GrantFixture) => read(f, `/v1/group-view?group_id=${f.review.groupId}`);
+const readView = (f: GrantFixture, app = appFor(f)) =>
+	read(f, `/v1/group-view?group_id=${f.review.groupId}`, app);
 const boundFields = (f: GrantFixture, requestNonce: string) => ({
 	version: 1,
 	request_nonce: requestNonce,
@@ -97,8 +104,19 @@ export function registerGroupView(test: Test) {
 	registerCurrentMemberships(test);
 	registerDeviceState(test);
 	registerChangesAfterTheSignature(test);
+	registerDamage(test);
 	registerSizes(test);
+	registerStoredSizes(test);
+	registerUnrelatedRows(test);
+	registerWork(test);
 }
+
+const endMembership = (f: GrantFixture, suffix: string, space: string) =>
+	f.exec(
+		"UPDATE coordinator_scope_memberships SET status = 'revoked' WHERE scope_id = ? AND device_id = ?",
+		space,
+		memberId(f, suffix),
+	);
 
 /** Two Spaces, and one member for each reason to leave a membership out. */
 async function seedEveryKindOfMember(f: GrantFixture, second: string) {
@@ -129,6 +147,16 @@ async function seedEveryKindOfMember(f: GrantFixture, second: string) {
 	);
 	await addScope(f, second);
 	await addMember(f, "requester", second);
+	// Both are still members of the first Space.
+	await addMember(f, "peer", second);
+	await endMembership(f, "peer", second);
+	await addMember(f, "left-behind");
+	await addMember(f, "left-behind", second);
+	await f.exec(
+		`UPDATE coordinator_scope_memberships SET membership_epoch = 1 ${where}`,
+		second,
+		memberId(f, "left-behind"),
+	);
 	await f.store.setDeviceEnabled(f.review.groupId, memberId(f, "disabled"), false);
 }
 
@@ -141,8 +169,9 @@ function registerContents(test: Test) {
 
 		expect(view.items.map(({ scope }) => scope.scope_id)).toEqual([scopeId(f), second]);
 		expect(view.devices.map(({ enrollment }) => enrollment.device_id).sort()).toEqual(
-			[memberId(f, "peer"), memberId(f)].sort(),
+			[memberId(f, "left-behind"), memberId(f, "peer"), memberId(f)].sort(),
 		);
+		expect(view.items[1]?.members.map((row) => row.device_id)).toEqual([memberId(f)]);
 		expect(view.items[0]?.members).toContainEqual({
 			device_id: memberId(f, "peer"),
 			role: "member",
@@ -187,6 +216,7 @@ function registerListedSpaces(test: Test) {
 		await addMember(f, "outsider", `${scopeId(f)}-foreign`);
 		await addScope(f, `${scopeId(f)}-inactive`);
 		await addMember(f, "requester", `${scopeId(f)}-inactive`);
+		await addMember(f, "outsider", `${scopeId(f)}-inactive`);
 		await f.store.updateScope({ scopeId: `${scopeId(f)}-inactive`, status: "archived" });
 		const text = JSON.stringify((await readView(f)).body);
 		expect(text).toContain(memberId(f, "peer"));
@@ -202,6 +232,7 @@ function registerListedSpaces(test: Test) {
 		const elsewhere = `${scopeId(f)}-elsewhere`;
 		await addScope(f, elsewhere);
 		await addMember(f, "requester", elsewhere);
+		await addMember(f, "outsider", elsewhere);
 		const moveTo = async (groupId: string) => {
 			for (const table of ["coordinator_scopes", "coordinator_scope_memberships"])
 				await f.exec(`UPDATE ${table} SET group_id = ? WHERE scope_id = ?`, groupId, elsewhere);
@@ -211,6 +242,7 @@ function registerListedSpaces(test: Test) {
 		// The cleanup after a native test finds Spaces by their group.
 		await moveTo(f.review.groupId);
 		expect(body.items.map(({ scope }) => scope.scope_id)).toEqual([scopeId(f)]);
+		expect(JSON.stringify(body)).not.toContain(memberId(f, "outsider"));
 		expect((await readView(f)).body.items).toHaveLength(2);
 	});
 
@@ -236,6 +268,15 @@ function registerCurrentMemberships(test: Test) {
 			scopeId(f),
 		);
 		expect((await expectSameAsBothRoutes(f)).items).toEqual([]);
+	});
+
+	test("a Space that only the other members kept isn't listed, nor are they", async ({
+		fixture: f,
+	}) => {
+		await seed(f);
+		await changeMember(f, "requester", "membership_epoch = 1");
+		const view = await expectSameAsBothRoutes(f);
+		expect(view).toMatchObject({ devices: [], items: [] });
 	});
 
 	test.for(["coordinator_id", "group_id", "manifest_issuer_device_id", "manifest_hash"])(
@@ -273,11 +314,74 @@ function registerDeviceState(test: Test) {
 	});
 }
 
+/** Damage that the rule for a current member would read as access that ended. */
+const DAMAGE = {
+	"a Space's epoch": (f: GrantFixture) =>
+		f.exec(
+			"UPDATE coordinator_scopes SET membership_epoch = 'broken' WHERE scope_id = ?",
+			scopeId(f),
+		),
+	"the requester's epoch": (f: GrantFixture) =>
+		changeMember(f, "requester", "membership_epoch = -1"),
+	"the requester's group": (f: GrantFixture) => changeMember(f, "requester", "group_id = ''"),
+	"a member's epoch": (f: GrantFixture) => changeMember(f, "peer", "membership_epoch = -1"),
+	"a member's fractional epoch": (f: GrantFixture) =>
+		changeMember(f, "peer", "membership_epoch = 1.5"),
+	"a member's empty group": (f: GrantFixture) => changeMember(f, "peer", "group_id = ''"),
+	"a member's coordinator": (f: GrantFixture) =>
+		changeMember(f, "peer", "coordinator_id = 'a' || char(0)"),
+	"a member's manifest": (f: GrantFixture) => changeMember(f, "peer", "manifest_hash = x'01'"),
+	"a member's enabled state": (f: GrantFixture) =>
+		f.exec(
+			"UPDATE enrolled_devices SET enabled = 'broken' WHERE device_id = ?",
+			memberId(f, "peer"),
+		),
+};
+const changeMember = (f: GrantFixture, suffix: string, change: string) =>
+	f.exec(
+		`UPDATE coordinator_scope_memberships SET ${change} WHERE device_id = ?`,
+		memberId(f, suffix),
+	);
+
+function registerDamage(test: Test) {
+	test.for(Object.keys(DAMAGE) as (keyof typeof DAMAGE)[])(
+		"%s that is damaged stops the answer",
+		async (name, { fixture: f }) => {
+			await seed(f);
+			await DAMAGE[name](f);
+			const { response, body } = await readView(f);
+			expect(body).toEqual({ error: "group_view_unavailable" });
+			expect(response.status).toBe(503);
+		},
+	);
+}
+
+/** Every fixture on a native database uses the same key, so the test must unblock it. */
+const blockKeys = (f: GrantFixture, keyIds: string[]) =>
+	f.exec(
+		`INSERT INTO coordinator_device_revocations(subject_kind, subject_value, revocation_id,
+		 evidence_group_id, evidence_device_id, evidence_public_key, evidence_fingerprint, created_at)
+		 SELECT 'ed25519_key', value, ? || value, ?, 'evidence', 'evidence', 'evidence', ? FROM json_each(?)`,
+		`${scopeId(f)}-key-`,
+		f.review.groupId,
+		NOW,
+		JSON.stringify(keyIds),
+	);
+const unblockKeys = (f: GrantFixture) =>
+	f.exec(
+		"DELETE FROM coordinator_device_revocations WHERE evidence_group_id = ? AND evidence_device_id = 'evidence'",
+		f.review.groupId,
+	);
+
+const setSelf = (f: GrantFixture, field: "identity_id" | "fingerprint") =>
+	f.exec(`UPDATE enrolled_devices SET ${field} = 'another' WHERE device_id = ?`, memberId(f));
+
 function registerChangesAfterTheSignature(test: Test) {
 	const changes: Record<string, (f: GrantFixture) => Promise<unknown>> = {
 		disabled: (f) => f.store.setDeviceEnabled(f.review.groupId, memberId(f), false),
 		removed: (f) => f.store.removeDevice(f.review.groupId, memberId(f)),
 		blocked: (f) => revoke(f, "requester"),
+		"left with a blocked key": (f) => blockKeys(f, [EXPECTED_KEY_ID]),
 		"given another key": (f) =>
 			changeEnrollmentKey(
 				f.exec,
@@ -285,6 +389,8 @@ function registerChangesAfterTheSignature(test: Test) {
 				"device_id = ?",
 				memberId(f),
 			),
+		"given to another person": (f) => setSelf(f, "identity_id"),
+		"given another fingerprint": (f) => setSelf(f, "fingerprint"),
 		"left in an archived group": (f) => f.store.archiveGroup(f.review.groupId),
 	};
 	test.for(Object.keys(changes))(
@@ -297,10 +403,28 @@ function registerChangesAfterTheSignature(test: Test) {
 				return readGroupView(requester);
 			});
 			const { response, body } = await readView(f);
+			await unblockKeys(f);
 			expect(response.status).toBe(503);
 			expect(body).toEqual({ error: "group_view_unavailable" });
 		},
 	);
+
+	test("a device that changed is refused the same way when its group is too large", async ({
+		fixture: f,
+	}) => {
+		await seed(f);
+		await storeText(f, "coordinator_scopes", "label");
+		const before = await requesterOf(f);
+		await setSelf(f, "identity_id");
+		expect(await f.store.readGroupView(before)).toEqual({
+			kind: "refused",
+			error: "group_view_unavailable",
+		});
+		expect(await f.store.readGroupView(await requesterOf(f))).toEqual({
+			kind: "refused",
+			error: "group_view_too_large",
+		});
+	});
 
 	test("a failed read says nothing about the cause", async ({ fixture: f }) => {
 		await seed(f);
@@ -351,25 +475,108 @@ async function joinAll(f: GrantFixture, deviceId = "%") {
 	);
 }
 
-function registerSizes(test: Test) {
-	const { devices, spaces, memberships } = GROUP_VIEW_LIMITS;
-	const tooLarge = async (f: GrantFixture) => {
-		const { response, body } = await readView(f);
-		expect(body).toEqual({ error: "group_view_too_large" });
-		expect(response.status).toBe(422);
-	};
+/** The parts of an answer, each with a field that has no limit of its own. */
+const OVERSIZED = [
+	["coordinator_scopes", "label"],
+	["enrolled_devices", "display_name"],
+	["coordinator_scope_memberships", "signed_manifest_json"],
+] as const;
 
+/** Stores more than one part may hold. One character needs six bytes as JSON. */
+async function storeText(f: GrantFixture, table: string, field: string) {
+	const bytes = table === "coordinator_scope_memberships" ? 900_000 : 200_000;
+	await f.exec(
+		`UPDATE ${table} SET ${field} = replace(hex(zeroblob(?)), '00', char(1)) WHERE group_id = ?`,
+		bytes,
+		f.review.groupId,
+	);
+}
+
+function registerUnrelatedRows(test: Test) {
+	test("devices that share no Space with the requester don't change the answer", async ({
+		fixture: f,
+	}) => {
+		await seed(f);
+		await f.exec(
+			"UPDATE coordinator_scope_memberships SET status = 'revoked' WHERE device_id = ?",
+			memberId(f),
+		);
+		await addDevices(f, GROUP_VIEW_LIMITS.devices.rows);
+		await f.exec(
+			"UPDATE enrolled_devices SET enabled = 'broken' WHERE device_id = ?",
+			memberId(f, "peer"),
+		);
+		const { response, body } = await readView(f);
+		expect(response.status).toBe(200);
+		expect(body).toMatchObject({ devices: [], items: [] });
+	});
+}
+
+function registerWork(test: Test) {
+	test("a device gets a limited number of views, apart from its other reads", async ({
+		fixture: f,
+	}) => {
+		await seed(f);
+		const app = appFor(f, createInMemoryRequestRateLimiter());
+		for (let n = 0; n < GROUP_VIEWS_PER_DEVICE; n += 1)
+			expect((await readView(f, app)).response.status).toBe(200);
+		const { response, body } = await readView(f, app);
+		expect(response.status).toBe(429);
+		expect(body).toMatchObject({ error: "rate_limited" });
+		expect(response.headers.get("Retry-After")).toBeTruthy();
+		const catalogue = await read(f, `/v1/scopes?group_id=${f.review.groupId}`, app);
+		expect(catalogue.response.status).toBe(200);
+	});
+
+	test("only a few views are built at once", async ({ fixture: f }) => {
+		await seed(f);
+		const readGroupView = f.store.readGroupView.bind(f.store);
+		let finish = () => {};
+		const held = new Promise<void>((resolve) => {
+			finish = resolve;
+		});
+		const spy = vi.spyOn(f.store, "readGroupView").mockImplementation(async (requester) => {
+			await held;
+			return readGroupView(requester);
+		});
+		const building = Array.from({ length: GROUP_VIEWS_AT_ONCE }, () => readView(f));
+		await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(GROUP_VIEWS_AT_ONCE));
+		const refused = await readView(f);
+		expect(refused.response.status).toBe(429);
+		expect(refused.response.headers.get("Retry-After")).toBe("1");
+		expect(spy).toHaveBeenCalledTimes(GROUP_VIEWS_AT_ONCE);
+
+		// A dropped request never frees its place, so the place ends by itself.
+		const now = Date.now();
+		const clock = vi.spyOn(Date, "now").mockReturnValue(now + GROUP_VIEW_PLACE_MS);
+		const later = readView(f);
+		await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(GROUP_VIEWS_AT_ONCE + 1));
+		clock.mockReturnValue(now);
+		finish();
+		for (const view of [...building, later]) expect((await view).response.status).toBe(200);
+		expect((await readView(f)).response.status).toBe(200);
+	});
+}
+
+async function expectTooLarge(f: GrantFixture) {
+	const { response, body } = await readView(f);
+	expect(body).toEqual({ error: "group_view_too_large" });
+	expect(response.status).toBe(422);
+}
+
+function registerSizes(test: Test) {
+	const devices = GROUP_VIEW_LIMITS.devices.rows;
+	const spaces = GROUP_VIEW_LIMITS.spaces.rows;
+	const memberships = GROUP_VIEW_LIMITS.memberships.rows;
 	// `seed` adds two devices and one Space.
 	test("a group with too many devices is refused", async ({ fixture: f }) => {
 		await seed(f);
 		await addDevices(f, devices - 2);
-		expect((await readView(f)).response.status).toBe(200);
-		await f.store.enrollDevice(f.review.groupId, {
-			deviceId: memberId(f, "one-more"),
-			publicKey: CANONICAL_PUBLIC_KEY,
-			fingerprint: f.review.fingerprint,
-		});
-		await tooLarge(f);
+		await addSpaces(f, 1);
+		await joinAll(f);
+		expect((await readView(f)).body.devices).toHaveLength(devices);
+		await addMember(f, "one-more");
+		await expectTooLarge(f);
 	});
 
 	test("a device in too many Spaces is refused", async ({ fixture: f }) => {
@@ -379,7 +586,10 @@ function registerSizes(test: Test) {
 		expect((await readView(f)).body.items).toHaveLength(spaces);
 		await addScope(f, `${scopeId(f)}-one-more`);
 		await addMember(f, "requester", `${scopeId(f)}-one-more`);
-		await tooLarge(f);
+		await expectTooLarge(f);
+		// Spaces that the device has left don't count.
+		await endMembership(f, "requester", scopeId(f));
+		expect((await readView(f)).body.items).toHaveLength(spaces);
 	});
 
 	test("a group with too many memberships is refused", async ({ fixture: f }) => {
@@ -387,7 +597,7 @@ function registerSizes(test: Test) {
 		await addDevices(f, devices - 2);
 		await addSpaces(f, memberships / devices);
 		await joinAll(f);
-		await tooLarge(f);
+		await expectTooLarge(f);
 		// Without the first Space and its two members, exactly the limit is left.
 		await f.exec("DELETE FROM coordinator_scope_memberships WHERE scope_id = ?", scopeId(f));
 		const { response, body } = await readView(f);
@@ -395,6 +605,29 @@ function registerSizes(test: Test) {
 		const listed = body.items.reduce((sum, { members }) => sum + members.length, 0);
 		expect(listed).toBe(memberships);
 	}, 60_000);
+}
+
+function registerStoredSizes(test: Test) {
+	test("too many blocked keys to compare are refused", async ({ fixture: f }) => {
+		await seed(f);
+		const keys = Array.from({ length: GROUP_VIEW_LIMITS.blockedKeys + 1 }, (_, n) =>
+			n.toString(16).padStart(64, "0"),
+		);
+		await blockKeys(f, keys);
+		const { body } = await readView(f);
+		await unblockKeys(f);
+		expect(body).toEqual({ error: "group_view_too_large" });
+		expect((await readView(f)).response.status).toBe(200);
+	});
+
+	test.for(OVERSIZED)(
+		"%s.%s over its size limit is refused",
+		async ([table, field], { fixture: f }) => {
+			await seed(f);
+			await storeText(f, table, field);
+			await expectTooLarge(f);
+		},
+	);
 
 	test("an answer over the size limit is refused", async ({ fixture: f }) => {
 		await seed(f);
@@ -402,11 +635,17 @@ function registerSizes(test: Test) {
 		vi.spyOn(f.store, "readGroupView").mockImplementation(async (requester) => {
 			const view = await readGroupView(requester);
 			if (view.kind !== "view" || !view.spaces[0]) throw new Error("Expected a view");
-			view.spaces[0].scope.label = "é".repeat(GROUP_VIEW_LIMITS.bytes / 2);
+			view.spaces[0].scope.label = "é".repeat(GROUP_VIEW_LIMITS.answerBytes / 2);
 			return view;
 		});
-		await tooLarge(f);
+		await expectTooLarge(f);
 	});
+}
+
+async function requesterOf(f: GrantFixture) {
+	const enrollment = await f.store.getEnrollment(f.review.groupId, memberId(f));
+	if (!enrollment) throw new Error("Missing fixture enrollment");
+	return enrollment;
 }
 
 /** D1 runs a batch in one transaction, so reads outside it could show another state. */
@@ -430,13 +669,33 @@ export function registerGroupViewSingleRead(
 				return db.batch(statements);
 			},
 		};
-		const result = await new D1CoordinatorStore(counted).readGroupView({
-			groupId: f.review.groupId,
-			deviceId: memberId(f),
-			publicKey: CANONICAL_PUBLIC_KEY,
-		});
+		const result = await new D1CoordinatorStore(counted).readGroupView(await requesterOf(f));
 		expect(result.kind).toBe("view");
 		// Every prepared statement ran in the one batch.
 		expect(batches).toEqual([prepared]);
 	});
+
+	test.for(OVERSIZED)(
+		"D1 doesn't return %s.%s when it is over its size limit",
+		async ([table, field], { fixture: f }) => {
+			await seed(f);
+			await storeText(f, table, field);
+			const requester = { ...(await requesterOf(f)) };
+			const db = database(f);
+			let returned = 0;
+			const measured: D1DatabaseLike = {
+				prepare: (sql) => db.prepare(sql),
+				batch: async (statements) => {
+					if (!db.batch) throw new Error("Missing fixture batch");
+					const results = await db.batch(statements);
+					returned += JSON.stringify(results.slice(1)).length;
+					return results;
+				},
+			};
+			const result = await new D1CoordinatorStore(measured).readGroupView(requester);
+			expect(result).toEqual({ kind: "refused", error: "group_view_too_large" });
+			expect(returned).toBeGreaterThan(0);
+			expect(returned).toBeLessThan(20_000);
+		},
+	);
 }

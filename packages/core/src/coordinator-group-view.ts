@@ -2,26 +2,33 @@ import type { AuthLinkBackend, AuthLinkStatement } from "./coordinator-auth-link
 import { ed25519KeyIdForRevocation } from "./coordinator-ed25519-key-id-compat.js";
 import {
 	ENROLLMENT_FIELDS,
+	isCurrentScopeMember,
 	requireScopeAuthorizationRecord,
 	SCOPE_FIELDS,
 } from "./coordinator-scope-authorization.js";
-import type { CoordinatorEnrollment, CoordinatorScope } from "./coordinator-store-contract.js";
+import type {
+	CoordinatorEnrollment,
+	CoordinatorScope,
+	CoordinatorScopeMembership,
+} from "./coordinator-store-contract.js";
 
-/** What one answer may hold. A larger group is refused, because pages could mix two states. */
+/**
+ * What one answer may hold. A larger group is refused, because pages could mix two states.
+ * `bytes` limits the stored values as JSON. The answer itself has the limit `answerBytes`.
+ */
 export const GROUP_VIEW_LIMITS = {
-	devices: 500,
-	spaces: 500,
-	memberships: 50_000,
+	devices: { rows: 500, bytes: 1_000_000 },
+	spaces: { rows: 500, bytes: 1_000_000 },
+	memberships: { rows: 50_000, bytes: 10_000_000 },
 	blockedKeys: 10_000,
-	bytes: 10_000_000,
+	answerBytes: 10_000_000,
 } as const;
 
-/** The device whose signature was verified, with the key that it was verified against. */
-export interface GroupViewRequester {
-	groupId: string;
-	deviceId: string;
-	publicKey: string;
-}
+/** The enrollment that the signature was verified against. */
+export type GroupViewRequester = Pick<
+	CoordinatorEnrollment,
+	"group_id" | "device_id" | "public_key" | "fingerprint" | "identity_id"
+>;
 
 /** A current membership. Its group, coordinator and manifest are those of its Space. */
 export interface GroupViewMember {
@@ -48,46 +55,139 @@ export type GroupViewResult =
 type ReadBatch = NonNullable<AuthLinkBackend["readBatch"]>;
 type Row = Record<string, unknown>;
 
-const columns = (alias: string, fields: readonly string[]) =>
-	fields.map((field) => `${alias}.${field}`).join(", ");
+/** Result names and the columns that they come from. */
+type Columns = Record<string, string>;
+const columns = (alias: string, fields: readonly string[], prefix = ""): Columns =>
+	Object.fromEntries(fields.map((field) => [prefix + field, `${alias}.${field}`]));
+const selected = (read: Columns) =>
+	Object.entries(read)
+		.map(([name, column]) => `${column} AS ${name}`)
+		.join(", ");
 
-/** The same rule as `isCurrentScopeMember`, for a membership of Space `s`. */
-const currentMember = (alias: string) => `${alias}.status = 'active'
- AND ${alias}.membership_epoch >= s.membership_epoch
- AND ${["group_id", "coordinator_id", "manifest_issuer_device_id", "manifest_hash"]
-		.map((field) => `(${alias}.${field} IS NULL OR ${alias}.${field} = s.${field})`)
-		.join(" AND ")}`;
+const BINDING_FIELDS = ["group_id", "coordinator_id", "manifest_issuer_device_id", "manifest_hash"];
+const REQUESTER_FIELDS = ["scope_id", "status", "membership_epoch", ...BINDING_FIELDS];
+const MEMBER_FIELDS = ["scope_id", "device_id", "role", "membership_epoch", "updated_at"];
 
-const REQUESTER_SPACES = `coordinator_scope_memberships mine
- JOIN coordinator_scopes s ON s.scope_id = mine.scope_id`;
-const REQUESTER_SPACES_WHERE = `mine.device_id = ? AND s.group_id = ? AND s.status = 'active'
- AND ${currentMember("mine")}`;
+/** The same rule as `isCurrentScopeMember`, for an active membership of Space `s`. */
+const isCurrent = (alias: string) => `${alias}.membership_epoch >= s.membership_epoch
+ AND ${BINDING_FIELDS.map(
+		(field) => `(${alias}.${field} IS NULL OR ${alias}.${field} = s.${field})`,
+ ).join(" AND ")}`;
 
-const GROUP_SQL = "SELECT group_id FROM groups WHERE group_id = ? AND archived_at IS NULL";
-const DEVICES_SQL = `SELECT ${columns("e", ENROLLMENT_FIELDS)} FROM enrolled_devices e
- WHERE e.group_id = ? AND e.enabled = 1 AND NOT EXISTS (
-  SELECT 1 FROM coordinator_device_revocations r
-  WHERE r.subject_kind = 'device_id' AND r.subject_value = e.device_id)
- LIMIT ${GROUP_VIEW_LIMITS.devices + 1}`;
+/** Whether the fields that `isCurrent` compares are ones that the member route would accept. */
+const isReadable = (alias: string) => `(typeof(${alias}.membership_epoch) = 'integer'
+ AND ${alias}.membership_epoch BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER}
+ AND ${BINDING_FIELDS.map((field) => {
+		const value = `${alias}.${field}`;
+		return `(${value} IS NULL OR (typeof(${value}) = 'text' AND ${value} <> '' AND instr(${value}, char(0)) = 0))`;
+ }).join(" AND ")})`;
+
+const notBlocked = (kind: string, value: string) => `NOT EXISTS (
+ SELECT 1 FROM coordinator_device_revocations r
+ WHERE r.subject_kind = '${kind}' AND r.subject_value = ${value})`;
+
+interface Part {
+	columns: Columns;
+	/** Everything after FROM, with `values` bound to its placeholders. */
+	source: string;
+	values: string[];
+	order: string;
+	limit: { rows: number; bytes: number };
+	/** Counts rows that could be left out only because they are damaged. */
+	damaged?: string;
+}
+
+/**
+ * Measures a part, then reads it only if it fits, so an oversized part never leaves the database.
+ * The two statements must run in one transaction.
+ */
+function measuredRead(part: Part): AuthLinkStatement[] {
+	const { source, values, order, limit, damaged = "0" } = part;
+	const stored = Object.values(part.columns).join(", ");
+	const measured = `(SELECT length(CAST(json_array(${stored}) AS BLOB)) AS bytes, ${damaged} AS damaged
+  FROM ${source} LIMIT ${limit.rows + 1})`;
+	const fits = `COUNT(*) <= ${limit.rows} AND COALESCE(SUM(bytes), 0) <= ${limit.bytes}`;
+	return [
+		{
+			sql: `SELECT ${fits} AS fits, COALESCE(SUM(damaged), 0) AS damaged FROM ${measured}`,
+			values,
+		},
+		{
+			sql: `SELECT ${selected(part.columns)} FROM ${source} AND (SELECT ${fits} FROM ${measured}) ORDER BY ${order}`,
+			values: [...values, ...values],
+		},
+	];
+}
+
+const SELF_SQL = `SELECT ${selected(columns("e", ENROLLMENT_FIELDS))} FROM enrolled_devices e
+ JOIN groups g ON g.group_id = e.group_id AND g.archived_at IS NULL
+ WHERE e.group_id = ? AND e.device_id = ? AND ${notBlocked("device_id", "e.device_id")}
+ AND ${notBlocked("ed25519_key", "?")}`;
 // Devices enrolled by an older coordinator can lack a stored key ID, so SQL can't match these.
 const BLOCKED_KEYS_SQL = `SELECT subject_value FROM coordinator_device_revocations
  WHERE subject_kind = 'ed25519_key' LIMIT ${GROUP_VIEW_LIMITS.blockedKeys + 1}`;
-const SPACES_SQL = `SELECT ${columns("s", SCOPE_FIELDS)} FROM ${REQUESTER_SPACES}
- WHERE ${REQUESTER_SPACES_WHERE} ORDER BY s.scope_id LIMIT ${GROUP_VIEW_LIMITS.spaces + 1}`;
-const MEMBER_FIELDS = ["scope_id", "device_id", "role", "membership_epoch", "updated_at"];
-const MEMBERS_SQL = `SELECT ${columns("m", MEMBER_FIELDS)}, m.signed_manifest_json
- FROM ${REQUESTER_SPACES} JOIN coordinator_scope_memberships m ON m.scope_id = s.scope_id
- WHERE ${REQUESTER_SPACES_WHERE} AND ${currentMember("m")}
- ORDER BY m.scope_id, m.device_id LIMIT ${GROUP_VIEW_LIMITS.memberships + 1}`;
 
-function readStatements({ groupId, deviceId }: GroupViewRequester): AuthLinkStatement[] {
+// Spaces are few, so they are read before the rule for a current member is applied.
+const SPACES = `coordinator_scope_memberships mine
+ JOIN coordinator_scopes s ON s.scope_id = mine.scope_id
+ WHERE mine.device_id = ? AND mine.status = 'active' AND s.group_id = ? AND s.status = 'active'`;
+const MEMBERS = `coordinator_scope_memberships mine
+ JOIN coordinator_scopes s ON s.scope_id = mine.scope_id
+ JOIN coordinator_scope_memberships m ON m.scope_id = s.scope_id
+ WHERE mine.device_id = ? AND mine.status = 'active' AND s.group_id = ? AND s.status = 'active'
+ AND ${isCurrent("mine")} AND m.status = 'active' AND (${isCurrent("m")} OR NOT ${isReadable("m")})`;
+const DEVICES = `enrolled_devices e
+ WHERE e.group_id = ? AND ${notBlocked("device_id", "e.device_id")} AND EXISTS (
+  SELECT 1 FROM coordinator_scope_memberships m
+  JOIN coordinator_scopes s ON s.scope_id = m.scope_id
+  JOIN coordinator_scope_memberships mine ON mine.scope_id = m.scope_id AND mine.device_id = ?
+  WHERE m.device_id = e.device_id AND m.status = 'active' AND ${isCurrent("m")}
+  AND s.group_id = e.group_id AND s.status = 'active'
+  AND mine.status = 'active' AND ${isCurrent("mine")})`;
+
+function readStatements(requester: GroupViewRequester, keyId: string): AuthLinkStatement[] {
+	const { group_id: groupId, device_id: deviceId } = requester;
 	return [
-		{ sql: GROUP_SQL, values: [groupId] },
-		{ sql: DEVICES_SQL, values: [groupId] },
+		{ sql: SELF_SQL, values: [groupId, deviceId, keyId] },
 		{ sql: BLOCKED_KEYS_SQL, values: [] },
-		{ sql: SPACES_SQL, values: [deviceId, groupId] },
-		{ sql: MEMBERS_SQL, values: [deviceId, groupId] },
+		...measuredRead({
+			columns: columns("e", ENROLLMENT_FIELDS),
+			source: DEVICES,
+			values: [groupId, deviceId],
+			order: "e.device_id",
+			limit: GROUP_VIEW_LIMITS.devices,
+		}),
+		...measuredRead({
+			columns: {
+				...columns("s", SCOPE_FIELDS),
+				...columns("mine", REQUESTER_FIELDS, "mine_"),
+			},
+			source: SPACES,
+			values: [deviceId, groupId],
+			order: "s.scope_id",
+			limit: GROUP_VIEW_LIMITS.spaces,
+		}),
+		...measuredRead({
+			columns: columns("m", [...MEMBER_FIELDS, "signed_manifest_json"]),
+			source: MEMBERS,
+			values: [deviceId, groupId],
+			order: "m.scope_id, m.device_id",
+			limit: GROUP_VIEW_LIMITS.memberships,
+			damaged: `NOT ${isReadable("m")}`,
+		}),
 	];
+}
+
+const unavailable = () => new Error("group_view_unavailable");
+
+/** The device can have changed since its signature was checked. Its next request says how. */
+function requireSameRequester(rows: Row[], requester: GroupViewRequester): void {
+	const [current] = rows;
+	requireScopeAuthorizationRecord(current, ENROLLMENT_FIELDS);
+	const same = (["public_key", "fingerprint", "identity_id"] as const).every(
+		(field) => current?.[field] === requester[field],
+	);
+	if (!same || current?.enabled !== 1) throw unavailable();
 }
 
 type ViewDevice = GroupView["devices"][number];
@@ -99,6 +199,7 @@ async function usableDevices(rows: Row[], blocked: Row[]): Promise<Map<string, V
 	for (const row of rows) {
 		requireScopeAuthorizationRecord(row, ENROLLMENT_FIELDS);
 		const enrollment = row as unknown as CoordinatorEnrollment;
+		if (enrollment.enabled !== 1) continue;
 		const keyId = await ed25519KeyIdForRevocation(enrollment.public_key);
 		if (keyId && !blockedKeys.has(keyId))
 			devices.set(enrollment.device_id, { enrollment, key_id: keyId });
@@ -107,15 +208,21 @@ async function usableDevices(rows: Row[], blocked: Row[]): Promise<Map<string, V
 }
 
 function viewSpaces(rows: Row[]): Map<string, GroupView["spaces"][number]> {
-	return new Map(
-		rows.map((row) => {
-			requireScopeAuthorizationRecord(row, SCOPE_FIELDS);
-			const scope = row as unknown as CoordinatorScope;
-			// Leaving the Space out would tell the device that it lost it.
-			if (scope.authority_type !== "coordinator") throw new Error("group_view_unavailable");
-			return [scope.scope_id, { scope, members: [] }];
-		}),
-	);
+	const spaces = new Map<string, GroupView["spaces"][number]>();
+	for (const row of rows) {
+		const pick = (fields: readonly string[], prefix = "") =>
+			Object.fromEntries(fields.map((field) => [field, row[prefix + field]]));
+		const space = pick(SCOPE_FIELDS);
+		const mine = pick(REQUESTER_FIELDS, "mine_");
+		requireScopeAuthorizationRecord(space, SCOPE_FIELDS);
+		requireScopeAuthorizationRecord(mine, REQUESTER_FIELDS);
+		const scope = space as unknown as CoordinatorScope;
+		if (!isCurrentScopeMember(scope, mine as unknown as CoordinatorScopeMembership)) continue;
+		// Leaving the Space out would tell the device that it lost it.
+		if (scope.authority_type !== "coordinator") throw unavailable();
+		spaces.set(scope.scope_id, { scope, members: [] });
+	}
+	return spaces;
 }
 
 function viewMember(row: Row): GroupViewMember {
@@ -124,31 +231,6 @@ function viewMember(row: Row): GroupViewMember {
 	return {
 		...(member as unknown as GroupViewMember),
 		...(manifest === null ? {} : { signed_manifest_json: manifest as string }),
-	};
-}
-
-async function assembleView(requester: GroupViewRequester, rows: Row[][]): Promise<GroupView> {
-	const [groups = [], enrolled = [], blocked = [], spaceRows = [], memberRows = []] = rows;
-	const devices = await usableDevices(enrolled, blocked);
-	const self = devices.get(requester.deviceId);
-	// The device can have changed since its signature was checked. Its next request says how.
-	if (groups.length !== 1 || self?.enrollment.public_key !== requester.publicKey)
-		throw new Error("group_view_unavailable");
-	const spaces = viewSpaces(spaceRows);
-	const listed = new Set<string>();
-	for (const row of memberRows) {
-		const member = viewMember(row);
-		const space = spaces.get(String(row.scope_id));
-		if (!space) throw new Error("group_view_unavailable");
-		if (!devices.has(member.device_id)) continue;
-		space.members.push(member);
-		listed.add(member.device_id);
-	}
-	return {
-		kind: "view",
-		keyId: self.key_id,
-		devices: [...devices.values()].filter(({ enrollment }) => listed.has(enrollment.device_id)),
-		spaces: [...spaces.values()],
 	};
 }
 
@@ -161,15 +243,38 @@ export async function readGroupView(
 	requester: GroupViewRequester,
 ): Promise<GroupViewResult> {
 	try {
-		if (!readBatch) throw new Error("group_view_unavailable");
-		const rows = await readBatch<Row>(readStatements(requester));
-		const { devices, blockedKeys, spaces, memberships } = GROUP_VIEW_LIMITS;
-		const limits = [1, devices, blockedKeys, spaces, memberships];
-		if (rows.length !== limits.length) throw new Error("group_view_unavailable");
-		if (rows.some((result, index) => result.length > (limits[index] ?? 0)))
+		const keyId = await ed25519KeyIdForRevocation(requester.public_key);
+		if (!readBatch || !keyId) throw unavailable();
+		const read = await readBatch<Row>(readStatements(requester, keyId));
+		const [self = [], blocked = [], deviceSize, devices, spaceSize, spaces, memberSize, members] =
+			read;
+		if (!deviceSize || !devices || !spaceSize || !spaces || !memberSize || !members)
+			throw unavailable();
+		requireSameRequester(self, requester);
+		const sizes = [deviceSize[0], spaceSize[0], memberSize[0]];
+		if (blocked.length > GROUP_VIEW_LIMITS.blockedKeys || sizes.some((size) => size?.fits !== 1))
 			return { kind: "refused", error: "group_view_too_large" };
-		return await assembleView(requester, rows);
+		if (sizes.some((size) => size?.damaged !== 0)) throw unavailable();
+		return {
+			kind: "view",
+			keyId,
+			...withMembers(viewSpaces(spaces), await usableDevices(devices, blocked), members),
+		};
 	} catch {
 		return { kind: "refused", error: "group_view_unavailable" };
 	}
+}
+
+function withMembers(
+	spaces: ReturnType<typeof viewSpaces>,
+	devices: Map<string, ViewDevice>,
+	rows: Row[],
+): Pick<GroupView, "devices" | "spaces"> {
+	for (const row of rows) {
+		const member = viewMember(row);
+		const space = spaces.get(String(row.scope_id));
+		if (!space) throw unavailable();
+		if (devices.has(member.device_id)) space.members.push(member);
+	}
+	return { devices: [...devices.values()], spaces: [...spaces.values()] };
 }
