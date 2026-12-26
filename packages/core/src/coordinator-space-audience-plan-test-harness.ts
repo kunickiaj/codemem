@@ -131,7 +131,7 @@ async function planned(context: AudienceContext, entries: Entries) {
 }
 
 /** Writes what an earlier edit left behind, with one audit row. */
-async function recordEdit(
+export async function recordEdit(
 	{ db, scope }: AudienceContext,
 	commit: {
 		id: string;
@@ -458,7 +458,7 @@ function registerInvalidEdits(adopted: Run) {
 	);
 }
 
-const manyRows = (count: number) =>
+export const manyRows = (count: number) =>
 	`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${count})`;
 
 const tooLarge = refused("audience_too_large");
