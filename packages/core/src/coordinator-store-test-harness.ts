@@ -2314,9 +2314,7 @@ export function runCoordinatorStoreContract<TStore extends CoordinatorStore>(
 					});
 					await store.setDeviceEnabled("g1", "accepted-device", false);
 
-					await expect(store.consumeProjectInvite(input)).rejects.toThrow(
-						"invite_acceptance_incomplete",
-					);
+					await expect(store.consumeProjectInvite(input)).rejects.toThrow("device_disabled");
 					expect(await store.getEnrollment("g1", "accepted-device")).toBeNull();
 				});
 			});

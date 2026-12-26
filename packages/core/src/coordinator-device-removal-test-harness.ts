@@ -142,8 +142,8 @@ export const ARRANGED_DISPLAY_NAME = "arranged by the test";
 /** The creation time of every arranged enrollment. A writer's insert never uses it. */
 export const ARRANGED_CREATED_AT = "2026-11-17T00:00:00.000Z";
 
-/** A disabled enrollment with no Identity, as another writer could add it at any moment. */
-export function insertDisabledEnrollment(target: Enrollment): RemovalChange {
+/** An enrollment with no Identity, as another writer could add it at any moment. */
+export function insertArrangedEnrollment(target: Enrollment): RemovalChange {
 	return (database) =>
 		seedEnrollment(database, {
 			groupId: target.groupId,
@@ -151,7 +151,7 @@ export function insertDisabledEnrollment(target: Enrollment): RemovalChange {
 			publicKey: target.key.publicKey,
 			fingerprint: target.key.fingerprint,
 			displayName: ARRANGED_DISPLAY_NAME,
-			enabled: false,
+			enabled: true,
 			createdAt: ARRANGED_CREATED_AT,
 		});
 }

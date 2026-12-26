@@ -2,7 +2,11 @@ import type { AuthLinkBackend } from "./coordinator-auth-link.js";
 import { REJOIN_EVIDENCE_SELECT_SQL } from "./coordinator-device-rejoin-start-evidence.js";
 import { ownerExcludedLegacyDecisionSql } from "./coordinator-owner-enrollment-commit.js";
 
-/** The caller supplies an `attempt` CTE scoped to the exact stored attempt. */
+/**
+ * A removed device can have an enrollment of the same key under another device ID. While an
+ * admin has that one turned off, the group is not a destination, so a rejoin cannot turn the
+ * key back on. The caller supplies an `attempt` CTE scoped to the exact stored attempt.
+ */
 export const REJOIN_DESTINATION_CTES = `input AS (SELECT device_id, key_id, coordinator_id FROM attempt),
 evidence AS MATERIALIZED (${REJOIN_EVIDENCE_SELECT_SQL}),
 checked AS (
@@ -17,6 +21,8 @@ checked AS (
   WHEN g.archived_at IS NOT NULL THEN 'archived'
   WHEN r.group_id IS NOT NULL AND (r.status <> 'active' OR r.revoked_at IS NOT NULL) THEN 'grant_revoked'
   WHEN ${ownerExcludedLegacyDecisionSql("t.group_id")} THEN 'excluded'
+  WHEN EXISTS (SELECT 1 FROM enrolled_devices off WHERE off.group_id = t.group_id AND off.enabled <> 1
+   AND (off.device_id = a.device_id OR off.key_id = a.key_id)) THEN 'device_disabled'
   WHEN r.group_id IS NULL AND t.identity_id IS NOT a.identity_id THEN 'identity_changed'
  END AS reason
  FROM checked a
@@ -34,18 +40,24 @@ SELECT (SELECT json_group_array(json_array(group_id, revision, reason))
  FROM (SELECT * FROM groups_with_reasons ORDER BY group_id COLLATE BINARY)) AS groups_json
 FROM checked`;
 
-type NonDestinationReason = "archived" | "grant_revoked" | "excluded" | "identity_changed";
+export type NonDestinationReason =
+	| "archived"
+	| "grant_revoked"
+	| "excluded"
+	| "device_disabled"
+	| "identity_changed";
 
 export interface DeviceRejoinDestinations {
 	destinations: { groupId: string; grantRevision: number | null }[];
 	nonDestinations: { groupId: string; reason: NonDestinationReason }[];
 }
 
-function isNonDestinationReason(value: unknown): value is NonDestinationReason {
+export function isNonDestinationReason(value: unknown): value is NonDestinationReason {
 	return (
 		value === "archived" ||
 		value === "grant_revoked" ||
 		value === "excluded" ||
+		value === "device_disabled" ||
 		value === "identity_changed"
 	);
 }

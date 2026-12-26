@@ -134,9 +134,23 @@ describe("SQLite direct recipient INSERT gate", () => {
 	}
 });
 
+type Scenario = "ordinary" | "revoked" | "disabled" | "invalid token";
+
+/** Puts the recipient in the state that makes the coordinator refuse it. */
+async function refuseRecipient(
+	f: RevocationFixture,
+	input: Parameters<typeof revokeRecipient>[1],
+	scenario: Scenario,
+) {
+	if (scenario === "ordinary") return;
+	if (scenario !== "disabled") return void (await revokeRecipient(f, input));
+	await f.store.enrollDevice(f.input.groupId, input);
+	await f.store.setDeviceEnabled(f.input.groupId, input.deviceId, false);
+}
+
 describe("real SQLite recipient API errors", () => {
 	for (const kind of ["team_member", "add_device"] as const) {
-		it.each(["ordinary", "revoked", "invalid token"] as const)(
+		it.each(["ordinary", "revoked", "disabled", "invalid token"] as const)(
 			`${kind} %s has a fixed response and validates the invite before revocation`,
 			async (scenario) => {
 				// Arrange
@@ -152,7 +166,7 @@ describe("real SQLite recipient API errors", () => {
 				};
 				try {
 					const { input } = await recipientInvite(f, kind);
-					if (scenario !== "ordinary") await revokeRecipient(f, input);
+					await refuseRecipient(f, input, scenario);
 					const before = await recipientSnapshot(f);
 					const lookup = vi.spyOn(local.store, "listDeviceRevocations");
 					const consume = vi.spyOn(local.store, "consumeRecipientInvite");
@@ -193,15 +207,19 @@ describe("real SQLite recipient API errors", () => {
 	}
 });
 
-function assertRecipientResponse(
-	status: number,
-	body: unknown,
-	scenario: "ordinary" | "revoked" | "invalid token",
-) {
-	expect(status).toBe({ ordinary: 200, revoked: 403, "invalid token": 404 }[scenario]);
+function assertRecipientResponse(status: number, body: unknown, scenario: Scenario) {
+	expect(status).toBe(
+		{ ordinary: 200, revoked: 403, disabled: 403, "invalid token": 404 }[scenario],
+	);
 	if (scenario === "ordinary") {
 		expect(body).toMatchObject({ ok: true, status: "accepted" });
 		return;
 	}
-	expect(body).toEqual({ error: scenario === "revoked" ? "device_revoked" : "invite_invalid" });
+	expect(body).toEqual({
+		error: {
+			revoked: "device_revoked",
+			disabled: "device_disabled",
+			"invalid token": "invite_invalid",
+		}[scenario],
+	});
 }

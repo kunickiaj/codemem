@@ -6,6 +6,7 @@ import {
 	rethrowDeviceRemovedAbort,
 } from "./coordinator-device-removal.js";
 import { DEVICE_REVOCATION_SUBJECT_EXISTS_SQL } from "./coordinator-device-revocation.js";
+import { disabledEnrollment } from "./coordinator-disabled-enrollment.js";
 import { invitationRemovalFence } from "./coordinator-invitation-removal.js";
 import type { projectInviteGuardEvidence } from "./coordinator-project-invite-guards.js";
 import type {
@@ -49,19 +50,24 @@ SELECT 1 FROM coordinator_device_ownership_bindings WHERE device_id = ? OR key_i
 /** Project actor labels never prove ownership; only the target enrollment is mutated. */
 export function legacyProjectInviteOwnershipEvidence(
 	evidence: ReturnType<typeof projectInviteGuardEvidence>,
-	deviceId: string,
+	subject: { groupId: string; deviceId: string; publicKey: string; storeKeyId: boolean },
 	keyIds: { incoming: string | null; current: string | null },
 ) {
+	const { deviceId } = subject;
+	const disabled = disabledEnrollment({ ...subject, keyId: keyIds.incoming });
 	const ownershipSql = `${DEVICE_OWNERSHIP_SUBJECT_EXISTS_SQL} OR ${DEVICE_OWNERSHIP_SUBJECT_EXISTS_SQL}`;
 	const ownershipValues = [deviceId, keyIds.incoming, deviceId, keyIds.current];
+	const guardSql = `NOT (${ownershipSql}) AND NOT ${disabled.sql}`;
+	const guardValues = [...ownershipValues, ...disabled.values];
 	return {
 		...evidence,
+		disabled,
 		ownershipSql,
 		ownershipValues,
-		eligibilitySql: `${evidence.eligibilitySql} AND NOT (${ownershipSql})`,
-		eligibilityValues: [...evidence.eligibilityValues, ...ownershipValues],
-		boundEligibilitySql: `${evidence.boundEligibilitySql} AND NOT (${ownershipSql})`,
-		boundEligibilityValues: [...evidence.boundEligibilityValues, ...ownershipValues],
+		eligibilitySql: `${evidence.eligibilitySql} AND ${guardSql}`,
+		eligibilityValues: [...evidence.eligibilityValues, ...guardValues],
+		boundEligibilitySql: `${evidence.boundEligibilitySql} AND ${guardSql}`,
+		boundEligibilityValues: [...evidence.boundEligibilityValues, ...guardValues],
 	};
 }
 
@@ -90,19 +96,15 @@ const legacyEnrollmentRowGuardSql = (guard: string) => `public_key = ?
 AND (? IS NULL OR identity_id IS NULL OR identity_id = ?)
 AND ${guard}`;
 
-/** Bind group and device. True while the group's enrollment of the device is turned off. */
-const LEGACY_ENROLLMENT_DISABLED_SQL = `EXISTS (SELECT 1 FROM enrolled_devices
-WHERE group_id = ? AND device_id = ? AND enabled = 0)`;
-
 /**
  * What an invitation acceptance may do to an enrollment that already exists: refresh a
- * row that is on and already has the joining key. It never turns a disabled device
- * back on and never replaces a key, because the invitations that reach this write can
- * be used many times. Only an admin enrollment or an approved join request does either.
+ * row that already has the joining key. It never replaces a key, because the
+ * invitations that reach this write can be used many times. Only an admin enrollment
+ * or an approved join request does.
  */
 function invitationRowGuardSql(input: LegacyEnrollmentWrite): string {
-	if (input.inviteId === undefined) return "";
-	return input.publicKey === input.currentPublicKey ? "enabled = 1 AND " : "0 AND ";
+	const replacesKey = input.publicKey !== input.currentPublicKey;
+	return input.inviteId !== undefined && replacesKey ? "0 AND " : "";
 }
 
 /** A captured enrollment: the source match holds only while the row keeps the captured key. */
@@ -214,9 +216,7 @@ export function legacyEnrollmentDenialStatement(
 ): LegacyEnrollmentStatement {
 	const removal = legacyEnrollmentRemoval(input);
 	const invite = legacyEnrollmentInvite(input);
-	// The removal fence is absent on a schema without removal storage. The write refuses
-	// a disabled row for an invitation there too, so its refusal is named there too.
-	const invited = input.inviteId !== undefined;
+	const disabled = disabledEnrollment(input);
 	return {
 		sql: `SELECT CASE
 WHEN ${DEVICE_REVOCATION_SUBJECT_EXISTS_SQL} THEN 'device_revoked'
@@ -224,7 +224,7 @@ WHEN ${DEVICE_OWNERSHIP_SUBJECT_EXISTS_SQL} OR ${DEVICE_OWNERSHIP_SUBJECT_EXISTS
 THEN 'device_ownership_requires_verified_identity'
  ${invite ? `WHEN NOT (${invite.eligible.sql}) THEN COALESCE((${invite.denial.sql}), 'invite_invalid')` : ""}
  ${removal ? `WHEN NOT (${removal.sql}) THEN 'device_removed'` : ""}
- ${invited ? `WHEN ${LEGACY_ENROLLMENT_DISABLED_SQL} THEN 'device_disabled'` : ""}
+WHEN ${disabled.sql} THEN 'device_disabled'
 WHEN NOT ${LEGACY_ENROLLMENT_SOURCE_MATCH_SQL} THEN 'device_ownership_authorization_unavailable'
 ELSE 'invite_identity_conflict' END AS denial`,
 		values: [
@@ -233,7 +233,7 @@ ELSE 'invite_identity_conflict' END AS denial`,
 			...legacyEnrollmentOwnershipValues(input),
 			...(invite ? [...invite.eligible.values, ...invite.denial.values] : []),
 			...(removal?.values ?? []),
-			...(invited ? [input.groupId, input.deviceId] : []),
+			...disabled.values,
 			...legacyEnrollmentSourceValues(input),
 		],
 	};
@@ -254,12 +254,14 @@ export function legacyEnrollmentWriteStatements(
 ): LegacyEnrollmentStatement[] {
 	const { groupId, deviceId, currentPublicKey } = input;
 	const removal = legacyEnrollmentInvite(input)?.eligible ?? legacyEnrollmentRemoval(input);
-	const guard = `${LEGACY_ENROLLMENT_GUARD_SQL}${removal ? ` AND (${removal.sql})` : ""}`;
+	const disabled = disabledEnrollment(input);
+	const guard = `${LEGACY_ENROLLMENT_GUARD_SQL} AND NOT ${disabled.sql}${removal ? ` AND (${removal.sql})` : ""}`;
 	const guards = [
 		deviceId,
 		input.keyId,
 		...legacyEnrollmentOwnershipValues(input),
 		...legacyEnrollmentSourceValues(input),
+		...disabled.values,
 		...(removal?.values ?? []),
 	];
 	const keyIdSql = enrollmentKeyIdSql(input.storeKeyId);

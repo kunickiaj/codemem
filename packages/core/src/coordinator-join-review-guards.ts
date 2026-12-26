@@ -1,4 +1,5 @@
 import { DEVICE_REVOCATION_SUBJECT_EXISTS_SQL } from "./coordinator-device-revocation.js";
+import { disabledEnrollment } from "./coordinator-disabled-enrollment.js";
 import {
 	changesKeyTextOnly,
 	DEVICE_OWNERSHIP_SUBJECT_EXISTS_SQL,
@@ -12,13 +13,28 @@ import type {
 export const JOIN_REVIEW_COLUMNS = `request_id, group_id, device_id, public_key, fingerprint,
  display_name, token, status, created_at, reviewed_at, reviewed_by`;
 
+type JoinReviewRow = CoordinatorJoinRequest & { public_key: string };
+
+/** The requesting device, or its key, is turned off in the group. */
+function disabledRequestDevice(row: JoinReviewRow, keyId: string | null, storeKeyId: boolean) {
+	return disabledEnrollment({
+		groupId: row.group_id,
+		deviceId: row.device_id,
+		publicKey: row.public_key,
+		keyId,
+		storeKeyId,
+	});
+}
+
 /** Evidence captured before hashing must remain current at every approval writer. */
 export function joinReviewGuardEvidence(
-	row: CoordinatorJoinRequest & { public_key: string },
+	row: JoinReviewRow,
 	seed: CoordinatorEnrollment | null,
 	keys: { recipient: string | null; seed: string | null; current: string | null },
 	currentPublicKey: string | null,
+	storeKeyId: boolean,
 ) {
+	const disabled = disabledRequestDevice(row, keys.recipient, storeKeyId);
 	const revocationSql = `${DEVICE_REVOCATION_SUBJECT_EXISTS_SQL} OR ${DEVICE_REVOCATION_SUBJECT_EXISTS_SQL}`;
 	const revocationValues = [row.device_id, keys.recipient, seed?.device_id ?? null, keys.seed];
 	// Reviewer/seed identity is not recipient ownership proof. Retain the old key even after upsert.
@@ -61,9 +77,10 @@ export function joinReviewGuardEvidence(
 		revocationValues,
 		ownershipSql,
 		ownershipValues,
+		disabled,
 		sourceSql: LEGACY_ENROLLMENT_SOURCE_MATCH_SQL,
 		sourceValues,
-		eligibilitySql: `${tupleSql} AND ${seedSql} AND NOT (${revocationSql}) AND NOT (${ownershipSql})`,
+		eligibilitySql: `${tupleSql} AND ${seedSql} AND NOT (${revocationSql}) AND NOT (${ownershipSql}) AND NOT ${disabled.sql}`,
 		eligibilityValues: [
 			...tupleValues,
 			seed ? 1 : 0,
@@ -73,6 +90,7 @@ export function joinReviewGuardEvidence(
 			seed?.fingerprint ?? null,
 			...revocationValues,
 			...ownershipValues,
+			...disabled.values,
 		],
 	};
 }

@@ -10,6 +10,9 @@ type EnrollmentTest = ReturnType<typeof revocationHarness>;
 // RFC 8032 section 7.1, test 2: unrelated public test vector, not a user credential.
 export const UNRELATED_PUBLIC_KEY =
 	"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAID1AF8PoQ4lakrcKp00bfrycmCzPLsSWjMDNVfEq9GYM";
+/** A third key, for a device that must share its key with no other fixture device. */
+export const THIRD_PUBLIC_KEY =
+	"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKLhaYESfmL1p6MEOf19cwlZjsKWx8iBPwcAih9S7Idf";
 
 export function registerEnrollmentRevocationContract(test: EnrollmentTest) {
 	registerOrdinaryWrites(test);
@@ -29,7 +32,6 @@ function registerOrdinaryWrites(test: EnrollmentTest) {
 		// Act
 		await f.store.enrollDevice(original.groupId, original);
 		const created = await f.store.getEnrollment(original.groupId, original.deviceId, true);
-		await f.store.setDeviceEnabled(original.groupId, original.deviceId, false);
 		await f.store.enrollDevice(original.groupId, {
 			...original,
 			publicKey: "replacement-fixture-key",

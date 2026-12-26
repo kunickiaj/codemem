@@ -134,6 +134,8 @@ function failureMessage(request: DeviceJoinRequest, action: "approve" | "deny", 
 	const name = requestName(request);
 	if (isMissingRequest(error))
 		return `The join request from ${name} no longer exists. The list was refreshed.`;
+	if (error instanceof Error && error.message.includes("device_disabled"))
+		return `${name} is turned off in this coordinator group. Turn it on first, then approve the request.`;
 	return `Could not ${action} ${name}. Check the coordinator connection and try again.`;
 }
 

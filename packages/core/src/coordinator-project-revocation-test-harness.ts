@@ -4,7 +4,10 @@ import type {
 	RevocationFixture,
 	revocationHarness,
 } from "./coordinator-device-revocation-test-harness.js";
-import { UNRELATED_PUBLIC_KEY } from "./coordinator-enrollment-revocation-test-harness.js";
+import {
+	THIRD_PUBLIC_KEY,
+	UNRELATED_PUBLIC_KEY,
+} from "./coordinator-enrollment-revocation-test-harness.js";
 import {
 	changeEnrollmentKey,
 	removeDeviceWithoutTombstone,
@@ -228,7 +231,7 @@ function registerReceiverDenials(test: ProjectTest) {
 				const setup = await projectInvite(f);
 				const { input } = setup;
 				if (subject === "ID with new key") {
-					input.publicKey = UNRELATED_PUBLIC_KEY;
+					input.publicKey = THIRD_PUBLIC_KEY;
 					input.fingerprint = fingerprintPublicKey(input.publicKey);
 				} else {
 					input.deviceId += "-clean";

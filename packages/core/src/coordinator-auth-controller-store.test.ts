@@ -334,8 +334,8 @@ function registerLiveTests(test: ReturnType<typeof it.extend<{ fixture: Fixture 
 				await fixture.store.getActiveAuthControllerAttestation("coordinator-a", "attestation-a"),
 			).toBeNull();
 			// Act
-			await enroll(fixture.store);
 			await fixture.store.setDeviceEnabled("group-a", "device-a", true);
+			await enroll(fixture.store);
 			await fixture.store.unarchiveGroup("group-a");
 			const restored = await fixture.store.getActiveAuthControllerAttestation(
 				"coordinator-a",

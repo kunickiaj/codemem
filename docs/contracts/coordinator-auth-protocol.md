@@ -518,9 +518,10 @@ The array binds:
   or null where the Identity has no grant row for that group and the own
   tombstone of that group records the binding's Identity
 - the groups named by an own tombstone that are not destinations, each with its
-  reason: `archived`, `grant_revoked`, `excluded` or `identity_changed`. The
-  last one is a group with no grant row whose own tombstone records another
-  Identity or none.
+  reason: `archived`, `grant_revoked`, `excluded`, `device_disabled` or
+  `identity_changed`. `device_disabled` is a group where an admin has the same key
+  turned off under another device ID. `identity_changed` is a group with no grant
+  row whose own tombstone records another Identity or none.
 
 `confirmation_view` returns the destinations and the non-destination groups
 with their reasons, so the device can show the same list the browser showed.

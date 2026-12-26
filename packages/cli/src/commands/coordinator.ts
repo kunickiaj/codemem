@@ -175,6 +175,30 @@ async function acceptInviteWithProfileCheck(
 	return coordinatorImportInviteAction({ ...profile, reviewedOnboardingDigest: digest });
 }
 
+/** A local coordinator names the refusal alone, and a remote one after its status. */
+function joinReviewFailure(error: unknown): string {
+	const message = error instanceof Error ? error.message : String(error);
+	if (!/(^|: )device_disabled$/u.test(message)) return message;
+	return "An admin turned this device, or another device with the same key, off in this group. Turn it on first, then approve the request.";
+}
+
+function enrollFailure(error: unknown): string {
+	const message = error instanceof Error ? error.message : String(error);
+	return message === "device_disabled" ? ENROLL_DEVICE_OFF : message;
+}
+
+function reportFailure(opts: { json?: boolean }, code: string, message: string): void {
+	if (opts.json) {
+		emitJsonError(code, message);
+		return;
+	}
+	p.log.error(message);
+	process.exitCode = 1;
+}
+
+const ENROLL_DEVICE_OFF =
+	"This device, or another device with the same key, is turned off in this group. Find it with codemem coordinator device list <group> --include-disabled, then turn it on with codemem coordinator device enable <group> <device-id>.";
+
 const COORDINATOR_JOIN_WARNING =
 	"Joining a coordinator permanently turns off syncing without a coordinator for this device's key, including other codemem profiles that use the same key.";
 
@@ -501,12 +525,7 @@ export function buildCoordinatorCommand(): Command {
 				p.log.success(`Enrolled ${deviceId.trim()} in ${groupId.trim()}`);
 				p.outro(String(enrollment.display_name ?? enrollment.device_id ?? deviceId.trim()));
 			} catch (err) {
-				if (opts.json) {
-					emitJsonError("enroll_failed", err instanceof Error ? err.message : String(err));
-					return;
-				}
-				p.log.error(err instanceof Error ? err.message : String(err));
-				process.exitCode = 1;
+				reportFailure(opts, "enroll_failed", enrollFailure(err));
 			}
 		},
 	);
@@ -1429,12 +1448,7 @@ export function buildCoordinatorCommand(): Command {
 					p.log.success(`${approve ? "Approved" : "Denied"} join request ${requestId.trim()}`);
 					p.outro(String(request.status ?? "updated"));
 				} catch (err) {
-					if (opts.json) {
-						emitJsonError("review_failed", err instanceof Error ? err.message : String(err));
-						return;
-					}
-					p.log.error(err instanceof Error ? err.message : String(err));
-					process.exitCode = 1;
+					reportFailure(opts, "review_failed", joinReviewFailure(err));
 				}
 			},
 		);

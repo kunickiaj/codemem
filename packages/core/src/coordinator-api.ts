@@ -200,7 +200,7 @@ export type CoordinatorAppBrowserAuthOptions =
 	| { kind: "unavailable"; error?: typeof AUTH_SCHEMA_UPGRADE_REQUIRED };
 
 function recipientInviteErrorStatus(code: string): 403 | 404 | 409 | 410 {
-	if (code === "device_revoked" || code === "device_removed") return 403;
+	if (DEVICE_REFUSALS.has(code)) return 403;
 	if (code === "invite_expired") return 410;
 	if (code === "invite_invalid") return 404;
 	return 409;
@@ -782,7 +782,7 @@ function projectInviteAcceptanceErrorResponse(c: Context, error: unknown): Respo
 	const ownership = deviceOwnershipErrorResponse(c, error);
 	if (ownership) return ownership;
 	const code = error instanceof Error ? error.message : "invite_invalid";
-	if (code === "device_revoked" || code === "device_removed") return c.json({ error: code }, 403);
+	if (DEVICE_REFUSALS.has(code)) return c.json({ error: code }, 403);
 	if (code === "invite_expired") return c.json({ error: code }, 410);
 	if (code === "invite_invalid") return c.json({ error: code }, 404);
 	return c.json({ error: code }, 409);

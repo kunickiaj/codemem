@@ -20,14 +20,17 @@ import { captureEnrollmentBatch } from "./coordinator-enrollment-receipt-test-fi
 
 type Fixture = RejoinConfirmationFixture & { batch: AuthLinkBackend["batch"] };
 
-export async function signedFinalize(db: RejoinConfirmationFixture) {
+export async function signedFinalize(
+	db: RejoinConfirmationFixture,
+	options: { turnedOffGroup?: true } = {},
+) {
 	const key = generateKeyPairSync("ed25519");
 	const raw = key.publicKey.export({ format: "der", type: "spki" }).subarray(-32);
 	const wire = Buffer.concat([Buffer.from("0000000b7373682d6564323535313900000020", "hex"), raw]);
 	const publicKey = `ssh-ed25519 ${wire.toString("base64")}`;
 	const keyId = await ed25519KeyId(publicKey);
 	if (!keyId) throw new Error("Fixture key could not be parsed");
-	await prepareConfirmation(db, { key: { publicKey, keyId }, alias: true });
+	await prepareConfirmation(db, { key: { publicKey, keyId }, alias: true, ...options });
 	const review = await readDeviceRejoinConfirmation(db, scope);
 	if (!review) throw new Error("Fixture could not be reviewed");
 	const token = new Uint8Array(32).fill(7);
@@ -84,6 +87,7 @@ export function registerRejoinFinalizeTests(
 	withFixture: (use: (db: Fixture) => Promise<void>) => Promise<void>,
 ) {
 	registerFinalizeSuccess(withFixture);
+	registerFinalizeSkippedGroup(withFixture);
 	registerFinalizeRollback(withFixture);
 	registerFinalizeLimitTest(withFixture);
 	registerFinalizeRaceTests(withFixture);
@@ -134,6 +138,29 @@ function registerFinalizeSuccess(
 				...result,
 				kind: "prior_commit",
 			});
+		}));
+}
+
+function registerFinalizeSkippedGroup(
+	withFixture: (use: (db: Fixture) => Promise<void>) => Promise<void>,
+) {
+	// A removal that is still active in any group refuses the key everywhere, so all are lifted.
+	it("lifts the removal of a group with the key turned off, and leaves that group as it is", () =>
+		withFixture(async (db) => {
+			const input = await signedFinalize(db, { turnedOffGroup: true });
+
+			const result = await finalizeDeviceRejoin(backend(db), scope, input);
+
+			expect(result).toMatchObject({
+				kind: "finalized",
+				receipt: { lifted_removal_seqs: [1, 2, 3], group_ids: ["group-a"] },
+			});
+			const enrollments = await db.first({
+				sql: `SELECT json_group_array(json_array(group_id, device_id, enabled)) AS rows
+				FROM (SELECT * FROM enrolled_devices ORDER BY group_id)`,
+				values: [],
+			});
+			expect(enrollments).toEqual({ rows: '[["group-a","removed",1],["group-b","twin",0]]' });
 		}));
 }
 

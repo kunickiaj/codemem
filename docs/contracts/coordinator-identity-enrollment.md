@@ -720,8 +720,8 @@ that evidence, not a background guess.
 ### Coordinator-wide device revocation
 
 Add durable device-ID and canonical-key-ID revocation records independent of
-enrollment rows. Current group removal hard-deletes rows and current enrollment
-upserts can re-enable disabled devices; those paths are not global revocation.
+enrollment rows. Group removal hard-deletes rows, and a disabled enrollment
+applies to one group only; neither is global revocation.
 Every enrollment writer, invite acceptance, join approval and signed-device
 authorization must check the new record. Writers must compare it atomically with
 their writes on both SQLite and D1. New owner registration is insert-only and

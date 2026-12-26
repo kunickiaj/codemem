@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BetterSqliteCoordinatorStore } from "@codemem/core";
+import { BetterSqliteCoordinatorStore, fingerprintPublicKey } from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildCoordinatorCommand } from "./coordinator.js";
 
@@ -76,4 +76,52 @@ it("reports a blocked device and leaves it disabled", async () => {
 it("reports an unknown device without naming a removal", async () => {
 	expect(await enable("missing")).toMatchObject({ error: "device_not_enabled" });
 	expect(process.exitCode).toBe(1);
+});
+
+async function run(...args: string[]) {
+	await buildCoordinatorCommand().parseAsync([...args, "--db-path", path, "--json"], {
+		from: "user",
+	});
+	return JSON.parse(String(vi.mocked(console.log).mock.lastCall?.[0]));
+}
+
+it("does not turn a device on by enrolling it, and says how to", async () => {
+	const fingerprint = fingerprintPublicKey(publicKey);
+	const key = ["--public-key", publicKey, "--fingerprint", fingerprint];
+
+	for (const id of [deviceId, "another-device"]) {
+		expect(await run("device", "enroll", groupId, id, ...key)).toMatchObject({
+			error: "enroll_failed",
+			message: expect.stringContaining("codemem coordinator device enable"),
+		});
+	}
+
+	expect(await store.listEnrolledDevices(groupId, true)).toMatchObject([
+		{ device_id: deviceId, enabled: 0 },
+	]);
+	expect(process.exitCode).toBe(1);
+});
+
+it("does not turn a device on by approving its join request, and says how to", async () => {
+	const invite = await store.createInvite({
+		groupId,
+		policy: "approval_required",
+		expiresAt: "2099-01-01T00:00:00.000Z",
+	});
+	const fingerprint = fingerprintPublicKey(publicKey);
+	const request = await store.createJoinRequest({
+		groupId,
+		deviceId,
+		publicKey,
+		fingerprint,
+		token: String(invite.token),
+	});
+
+	expect(await run("request", "approve", request.request_id)).toMatchObject({
+		error: "review_failed",
+		message: expect.stringContaining("Turn it on first"),
+	});
+
+	expect(await store.getEnrollment(groupId, deviceId)).toBeNull();
+	expect(await store.listJoinRequests(groupId)).toMatchObject([{ status: "pending" }]);
 });

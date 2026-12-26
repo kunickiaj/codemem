@@ -955,6 +955,8 @@ function projectInviteAcceptanceFailure(error: unknown): {
 	}
 	const code = error instanceof Error ? error.message : "project_invite_acceptance_failed";
 	const detailByCode: Record<string, string> = {
+		device_disabled:
+			"A coordinator admin turned this device off. Ask them to turn it on, then accept the invitation again.",
 		invite_already_bound:
 			"This invitation was accepted by another device. Ask the owner to create a new invitation.",
 		invite_coordinator_url_refused:
@@ -1196,6 +1198,7 @@ function recipientInviteOnboardingPreviewFromReviewedIntent(
 }
 
 const SAFE_RECIPIENT_INVITE_ERRORS = new Set([
+	"device_disabled",
 	"device_display_name_invalid",
 	"device_display_name_required",
 	"device_display_name_too_long",

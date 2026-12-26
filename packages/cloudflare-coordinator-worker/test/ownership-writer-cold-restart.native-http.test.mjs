@@ -115,7 +115,14 @@ for (const writer of ["enroll", "enable", "add_device", "team_member", "project"
         db = await mf.getD1Database("DB");
         assert.deepEqual(await snapshot(db), before);
         // Act: replay the captured operation inside the new Worker's request context.
-        const result = await request({operation: prepared.body.operation});
+        let result = await request({operation: prepared.body.operation});
+        // The device was off before the restart, and only the admin enable action turns it on.
+        if (!owned && writer !== "enable") {
+          assert.deepEqual(result, {status: 403, body: {error: "device_disabled"}});
+          assert.deepEqual(await snapshot(db), before);
+          await db.prepare("UPDATE enrolled_devices SET enabled = 1 WHERE device_id = ?").bind(original.deviceId).run();
+          result = await request({operation: prepared.body.operation});
+        }
         // Assert: retained evidence denies without altering any persisted application rows.
         if (owned) {
           assert.deepEqual(result, {status: 403, body: {error: "device_ownership_requires_verified_identity"}});

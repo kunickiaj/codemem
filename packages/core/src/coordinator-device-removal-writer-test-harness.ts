@@ -8,7 +8,7 @@ import {
 	type Enrollment,
 	enroll,
 	enrollments,
-	insertDisabledEnrollment,
+	insertArrangedEnrollment,
 	insertTombstone,
 	invitationFixture,
 	legacyInsert,
@@ -54,7 +54,7 @@ async function arrangeRace(
 	race: Race,
 	enrollment: Enrollment,
 ): Promise<RemovalChange> {
-	if (race === "appears") return insertDisabledEnrollment(enrollment);
+	if (race === "appears") return insertArrangedEnrollment(enrollment);
 	await enroll(f, enrollment);
 	await f.exec(
 		`UPDATE enrolled_devices SET display_name = ?, created_at = ?
@@ -222,6 +222,66 @@ async function enrollmentUntouched(f: RemovalFixture, enrollment: Enrollment) {
 		enrollment.deviceId,
 	);
 	return rows.every((row) => row.display_name === ARRANGED_DISPLAY_NAME);
+}
+
+/** Only D1 reads before its atomic write. The SQLite store reads and writes in one immediate transaction. */
+export function registerDisableRaces(test: RemovalTest) {
+	const families = { recipient: teamAcceptance, Project: projectAcceptance };
+	const unconsumed = (f: RemovalFixture, inviteId: string) =>
+		f.rows("SELECT consumed_at FROM coordinator_invites WHERE invite_id = ?", inviteId);
+	/** An enrolled device, and the change that turns it off after an operation has read it. */
+	const arrangeDisable = async (f: RemovalFixture, { groupId, deviceId, key }: Enrollment) => {
+		await enroll(f, { groupId, deviceId, key });
+		return () =>
+			f.exec(
+				"UPDATE enrolled_devices SET enabled = 0 WHERE group_id = ? AND device_id = ?",
+				groupId,
+				deviceId,
+			);
+	};
+	for (const [family, arrange] of Object.entries(families)) {
+		test(`a ${family} invitation does not turn on a device that is turned off after the reads`, async ({
+			fixture: f,
+		}) => {
+			const acceptance = await arrange(f, await removalDeviceKey(`${f.prefix}-joining`));
+			const change = await arrangeDisable(f, acceptance.enrollment);
+
+			const pending = acceptance.accept(f.interleave(INVITE_CONSUME, change));
+
+			await expect(pending).rejects.toThrow(/^device_disabled$/u);
+			expect(await unconsumed(f, acceptance.inviteId)).toEqual([{ consumed_at: null }]);
+		});
+	}
+	test("a join approval does not turn on a device that is turned off after the reads", async ({
+		fixture: f,
+	}) => {
+		const joining = await target(f, "joining");
+		const change = await arrangeDisable(f, joining);
+		const requestId = await requestToJoin(f, joining);
+
+		const racing = f.interleave(JOIN_TRANSITION, change);
+		const pending = racing.reviewJoinRequest({ requestId, approved: true });
+
+		await expect(pending).rejects.toThrow(/^device_disabled$/u);
+		expect(
+			await f.rows("SELECT status FROM coordinator_join_requests WHERE request_id = ?", requestId),
+		).toEqual([{ status: "pending" }]);
+	});
+	test("an admin enrollment does not turn on a device that is turned off after its read", async ({
+		fixture: f,
+	}) => {
+		const enrolled = await target(f);
+		const change = await arrangeDisable(f, enrolled);
+
+		const racing = f.interleave(["UPDATE enrolled_devices SET public_key"], change);
+		const pending = racing.enrollDevice(enrolled.groupId, {
+			deviceId: enrolled.deviceId,
+			publicKey: enrolled.key.publicKey,
+			fingerprint: enrolled.key.fingerprint,
+		});
+
+		await expect(pending).rejects.toThrow(/^device_disabled$/u);
+	});
 }
 
 function registerKeyIdOnUpdate(test: RemovalTest) {
@@ -497,8 +557,9 @@ function registerDirectEnableRemovalGuards(test: RemovalTest) {
 		const blocked = await target(f);
 		const alias = { ...blocked, deviceId: `${f.prefix}-alias` };
 		await enroll(f, alias);
+		await enroll(f, blocked);
 		expect(await f.store.setDeviceEnabled(alias.groupId, alias.deviceId, false)).toBe(true);
-		await revokeAndRemove(f, blocked);
+		await revokeAndRemove(f, blocked, { enrolled: true });
 		const before = await enrollmentRow(f, alias);
 
 		expect(await refusal(f.store.setDeviceEnabled(alias.groupId, alias.deviceId, true))).toBe(
@@ -521,8 +582,12 @@ function registerRemovedDeviceRefusals(test: RemovalTest) {
 }
 
 /** Enrolls the device, records a revocation of its ID and key, and removes it through the store. */
-async function revokeAndRemove(f: RemovalFixture, device: Enrollment): Promise<void> {
-	await enroll(f, device);
+async function revokeAndRemove(
+	f: RemovalFixture,
+	device: Enrollment,
+	options?: { enrolled: true },
+): Promise<void> {
+	if (!options?.enrolled) await enroll(f, device);
 	const revoked = await f.store.createDeviceRevocation({
 		groupId: device.groupId,
 		deviceId: device.deviceId,

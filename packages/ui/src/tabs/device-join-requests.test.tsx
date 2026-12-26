@@ -186,6 +186,22 @@ describe("Devices join request review", () => {
 		expect(api.load).toHaveBeenCalledTimes(2);
 	});
 
+	it("says that a turned-off device has to be turned on before it is approved", async () => {
+		const api = fakeApi([joinRequest()], {
+			review: vi.fn(async () => {
+				throw new Error("Remote coordinator request failed (403): device_disabled");
+			}),
+		});
+		await show(api);
+
+		await act(async () => button("Approve join request from Travel laptop").click());
+		await act(async () => {});
+
+		expect(mount.querySelector('[role="status"]')?.textContent).toBe(
+			"Travel laptop is turned off in this coordinator group. Turn it on first, then approve the request.",
+		);
+	});
+
 	it("keeps the coordinator's detail out of the failure message and lets the person retry", async () => {
 		const api = fakeApi([joinRequest()], {
 			review: vi.fn(async () => {

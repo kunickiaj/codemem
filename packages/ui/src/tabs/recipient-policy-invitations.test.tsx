@@ -1158,6 +1158,10 @@ it.each([
 		"The invitation details do not match the reviewed access. Ask the owner to create a new invitation.",
 	],
 	[
+		"device_disabled",
+		"A coordinator admin turned this device off. Ask them to turn it on, then accept the invitation again.",
+	],
+	[
 		"invite_identity_conflict",
 		"This device already belongs to a different Identity. Use a fresh device or ask the owner for the correct invitation.",
 	],
