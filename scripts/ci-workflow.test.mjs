@@ -941,11 +941,23 @@ describe("device model workflow contract", () => {
 			"packages/core/src/snapshot-recorded-deletion.ts",
 			"packages/core/src/project-move-arrival.ts",
 			"packages/core/src/memory-tombstones.ts",
+			"packages/core/src/delivery-decision.ts",
+			"packages/core/src/recipient-policy-deny-overlay.ts",
+			"packages/core/src/coordinator-peer-discovery.ts",
+			"packages/viewer-server/src/sync-app.ts",
+			"packages/viewer-server/src/sync-listener-guard.ts",
+			"packages/viewer-server/src/snapshot-source.ts",
+			"packages/viewer-server/src/routes/sync.ts",
 			"packages/viewer-server/src/device-harness/ledger.ts",
 			".github/workflows/e2e-full.yml",
 		])
 			assert.match(path, scope);
-		for (const path of ["packages/core/src/learning-replacement.ts", "packages/ui/src/app.ts"])
+		for (const path of [
+			"packages/core/src/learning-replacement.ts",
+			"packages/core/src/coordinator-browser-link.ts",
+			"packages/viewer-server/src/routes/stats.ts",
+			"packages/ui/src/app.ts",
+		])
 			assert.doesNotMatch(path, scope);
 	});
 });

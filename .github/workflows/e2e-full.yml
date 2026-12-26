@@ -119,8 +119,8 @@ jobs:
           path: .tmp/e2e-artifacts
           if-no-files-found: ignore
 
-  # Pull requests run the fixed sequences when sync code or the harness changed. Other runs add
-  # generated sequences. The check is not required.
+  # Pull requests run the fixed sequences when the harness or sync code in core or the viewer server
+  # changed. Other runs add generated sequences. The check is not required.
   device-model:
     name: Device Model Test (not required)
     runs-on: ubuntu-latest
@@ -137,7 +137,7 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          if [ -z "$BASE" ] || git diff --name-only "$BASE" HEAD | grep -vE '\.test\.ts$' | grep -qE '^(\.github/workflows/e2e-full\.yml$|packages/viewer-server/src/device-harness/|packages/core/src/(sync|snapshot|replication|project-(move|scope|space)|memory-(cop|creation|placement|scope|tombstone)|scope|peer|direct-noise|held-pull|local-copy|retired-device))'; then
+          if [ -z "$BASE" ] || git diff --name-only "$BASE" HEAD | grep -vE '\.test\.ts$' | grep -qE '^(\.github/workflows/e2e-full\.yml$|packages/viewer-server/src/((routes/)?(sync|coordinator-free)|snapshot-source|device-harness/)|packages/core/src/(sync|snapshot|replication|project-(move|scope|space)|memory-(cop|creation|placement|scope|tombstone)|scope|peer|direct-noise|held-pull|local-copy|retired-device|delivery-decision|recipient-|coordinator-(free|peer|presence|project-space|scope|sync)))'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
