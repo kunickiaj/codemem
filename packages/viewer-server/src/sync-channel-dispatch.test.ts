@@ -776,6 +776,39 @@ it.each(READ_ROUTES)(
 	},
 );
 
+it("answers a peer that is no longer paired with 401 on every sync route", async () => {
+	const f = await fixture();
+	const requests = () => [
+		signedRequest(f, { target: readTarget(f, "/v1/status") }),
+		signedRequest(f, { target: readTarget(f, "/v1/ops") }),
+		signedRequest(f, { target: readTarget(f, "/v1/snapshot") }),
+		signedRequest(f, {
+			method: "POST",
+			target: "/v1/ops",
+			bodyBytes: bytes({
+				scope_id: SCOPE,
+				sync_capability: LOCAL_SYNC_CAPABILITY,
+				ops: [memoryOp(f)],
+			}),
+		}),
+	];
+	const send = async () => {
+		const responses = [];
+		for (const request of requests()) responses.push((await f.dispatch(request)).status);
+		return responses;
+	};
+	const stored = f.store.db.prepare("SELECT COUNT(*) FROM memory_items").pluck();
+	expect(await send()).toEqual([200, 200, 200, 200]);
+	f.store.db.prepare("DELETE FROM memory_items").run();
+	f.store.db.prepare("DELETE FROM replication_ops").run();
+
+	// Unpairing, removing and blocking a device all end its pairing here.
+	f.store.db.prepare("DELETE FROM sync_peers WHERE peer_device_id = ?").run(f.peerDeviceId);
+
+	expect(await send()).toEqual([401, 401, 401, 401]);
+	expect(stored.get()).toBe(0);
+});
+
 it.each(READ_ROUTES)(
 	"never attempts bootstrap or coordinator refresh fallback on %s",
 	async (route) => {

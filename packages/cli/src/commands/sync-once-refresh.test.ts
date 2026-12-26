@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect } from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { recordCoordinatorDeviceRemoved } from "../../../core/src/coordinator-removal-notice.js";
 import {
 	legacySourceTransportScopes,
 	pinLegacySourceTransport,
@@ -21,6 +22,7 @@ vi.mock("@codemem/core", async (original) => ({
 	runSyncPass: mocks.pass,
 }));
 const { syncCommand } = await import("./sync.js");
+const { runSyncPass } = await vi.importActual<typeof import("@codemem/core")>("@codemem/core");
 
 let dir = "";
 let dbPath = "";
@@ -109,4 +111,33 @@ it("reports a peer that the pass refuses to contact", async () => {
 		],
 	});
 	expect(process.exitCode).toBe(1);
+});
+
+it("contacts no peer its coordinator provided while this device is removed from sharing", async () => {
+	const coordinator = "https://coordinator.test";
+	const config = join(dir, "config.json");
+	writeFileSync(
+		config,
+		JSON.stringify({ sync_coordinator_url: coordinator, sync_coordinator_group: "group-a" }),
+	);
+	vi.stubEnv("CODEMEM_CONFIG", config);
+	const db = connect(dbPath);
+	db.prepare(
+		`UPDATE sync_peers SET pinned_fingerprint = 'fp', discovered_via_coordinator_id = ?,
+		 addresses_json = '["http://peer-a.invalid"]'`,
+	).run(coordinator);
+	recordCoordinatorDeviceRemoved(db, { coordinatorId: coordinator, groupIds: ["group-a"] });
+	db.close();
+	const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("network disabled"));
+	mocks.pass.mockImplementationOnce(runSyncPass);
+
+	await once();
+
+	expect(JSON.parse(String(vi.mocked(console.log).mock.calls.at(-1)?.[0]))).toEqual({
+		ok: false,
+		results: [
+			{ peer_device_id: "peer-a", ok: false, error: "this device was removed from sharing" },
+		],
+	});
+	expect(fetch.mock.calls.filter(([url]) => String(url).includes("peer-a"))).toEqual([]);
 });
