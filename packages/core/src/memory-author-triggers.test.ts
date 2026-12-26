@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { listDeviceQuestions } from "./device-questions.js";
+import { initDatabase } from "./maintenance/init-vacuum.js";
 import { missingMemoryAuthorTriggers } from "./memory-author-schema.js";
 import { type AuthorFixture, confirm, openAuthorStore } from "./memory-author-test-fixtures.js";
 import { collectOperationalStatus } from "./operational-status.js";
@@ -155,4 +156,17 @@ it("asks nothing when a trigger is dropped while the question is being worked ou
 	dropBefore(/FROM own_device_grants/, "own_device_grants_end_unpaired");
 	expect(unconfirmedOwnDevice(store.db, "laptop", store.actorId)).toBe(false);
 	expect(missing()).toEqual(["own_device_grants_end_unpaired"]);
+});
+
+it("still lists the other questions when the assignment table is gone", () => {
+	expect(confirm(store, "laptop")).toBe(true);
+	store.db.exec("DROP TABLE identity_devices");
+	expect(confirmedOwnDevice(store.db, "laptop", store.actorId)).toBeNull();
+	expect(unconfirmedOwnDevice(store.db, "laptop", store.actorId)).toBe(false);
+});
+
+it("fails db init when its own repair changes a store without a trigger", () => {
+	store.db.exec("DROP TRIGGER own_device_grants_end_unpaired");
+	store.db.exec("DROP INDEX idx_maintenance_jobs_status_updated");
+	expect(() => initDatabase(store.db.name)).toThrow("memory_author_triggers_missing: sync_peers.");
 });

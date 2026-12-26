@@ -255,3 +255,20 @@ it("doesn't replace a trigger of that name on another table", () => {
 	expect(() => applySchemaMigrations(store.db)).toThrow("received_memory_evidence_end");
 	expect(store.db.prepare("SELECT 1 FROM schema_migrations WHERE id = 45").get()).toBeUndefined();
 });
+
+it("leaves step 44 with the trigger it had", () => {
+	const current = contentTrigger();
+	store.db.exec("DROP TRIGGER received_memory_evidence_end");
+	addMemoryAuthorSchema(store.db);
+	expect(contentTrigger()).not.toContain("request_original");
+	store.db.exec("DELETE FROM schema_migrations WHERE id = 45");
+	applySchemaMigrations(store.db);
+	expect(contentTrigger()).toBe(current);
+});
+
+it("replaces its trigger beside a temporary table named like the watched one", () => {
+	const current = asStepFortyFourLeftIt();
+	store.db.exec("CREATE TEMP TABLE memory_items AS SELECT * FROM main.memory_items WHERE 0");
+	expect(applySchemaMigrations(store.db)).toEqual([45]);
+	expect(contentTrigger()).toBe(current);
+});

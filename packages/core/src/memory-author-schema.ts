@@ -76,9 +76,9 @@ const metadataFields = (row: string, keys: readonly string[]) =>
  * text, attribution and visibility. It leaves out versions, activity and local bookkeeping. A
  * metadata key that occurs twice counts twice, because readers differ in which one they take.
  */
-export function certifiedContentSql(row: string): string {
+export function certifiedContentSql(row: string, metadataKeys = CERTIFIED_METADATA): string {
 	const metadata = `(SELECT json_group_array(json_array(key, type, value)) FROM (
-		SELECT key, type, value FROM ${metadataFields(row, CERTIFIED_METADATA)} ORDER BY key, id))`;
+		SELECT key, type, value FROM ${metadataFields(row, metadataKeys)} ORDER BY key, id))`;
 	const columns = CERTIFIED_COLUMNS.map((column) => `${row}.${column}`);
 	return `json_array(${[...columns, metadata].join(", ")})`;
 }
@@ -197,17 +197,20 @@ const GRANT_TRIGGERS = `
 `;
 
 /** Ends evidence when what it covers changes. */
-const EVIDENCE_CONTENT_TRIGGER = `
-	CREATE TRIGGER IF NOT EXISTS received_memory_evidence_end
+const contentTrigger = (create: string, metadataKeys: string[]) => `
+	${create}received_memory_evidence_end
 	AFTER UPDATE OF ${[...CERTIFIED_COLUMNS, "metadata_json"].join(", ")} ON memory_items
 	WHEN EXISTS (SELECT 1 FROM memory_copy_identities AS copy
 			JOIN received_memory_evidence USING (copy_id) WHERE copy.memory_id = NEW.id)
-		AND ${certifiedContentSql("OLD")} IS NOT ${certifiedContentSql("NEW")}
+		AND ${certifiedContentSql("OLD", metadataKeys)} IS NOT ${certifiedContentSql("NEW", metadataKeys)}
 	BEGIN
 		DELETE FROM received_memory_evidence WHERE copy_id =
 			(SELECT copy_id FROM memory_copy_identities WHERE memory_id = NEW.id);
 	END;
 `;
+
+/** The keys step 44's trigger compares. Step 45 adds the one it left out. */
+const STEP_44_METADATA = CERTIFIED_METADATA.filter((key) => key !== "request_original");
 
 const EVIDENCE_TRIGGERS = `
 	CREATE TRIGGER IF NOT EXISTS received_memory_evidence_end_replaced
@@ -231,7 +234,7 @@ const EVIDENCE_TRIGGERS = `
 	CREATE TRIGGER IF NOT EXISTS received_memory_evidence_forget
 	AFTER DELETE ON memory_copy_identities
 	BEGIN DELETE FROM received_memory_evidence WHERE copy_id = OLD.copy_id; END;
-${EVIDENCE_CONTENT_TRIGGER}`;
+${contentTrigger("CREATE TRIGGER IF NOT EXISTS ", STEP_44_METADATA)}`;
 
 /** Each trigger in this SQL, after the table it watches. */
 const triggersIn = (sql: string) =>
@@ -308,9 +311,9 @@ export function replaceEvidenceContentTrigger(db: Database): void {
 	const trigger = "memory_items.received_memory_evidence_end";
 	if (missingFrom(db, [trigger]).length > 0)
 		throw new Error(`memory_author_triggers_missing: ${trigger}`);
-	// By its schema, because an unqualified drop takes a temporary trigger of the same name first.
+	// Both name their schema, because a temporary trigger or table of the same name comes first.
 	db.exec("DROP TRIGGER main.received_memory_evidence_end");
-	db.exec(EVIDENCE_CONTENT_TRIGGER);
+	db.exec(contentTrigger("CREATE TRIGGER main.", CERTIFIED_METADATA));
 }
 
 /** Adds the tables and triggers, all empty. Running it again changes nothing. */

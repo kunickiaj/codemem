@@ -438,8 +438,8 @@ interface ConnectSteps {
 	validate?: (db: DatabaseType) => void;
 }
 
-/** A repair that comes before the others. Like them, it fails on a lost trigger if it changed the schema. */
-function repairAndCheck(db: DatabaseType, repair: (db: DatabaseType) => void): void {
+/** A repair run apart from the others. Like them, it fails on a lost trigger if it changed the schema. */
+export function repairAndCheck(db: DatabaseType, repair: (db: DatabaseType) => void): void {
 	const before = db.pragma("schema_version", { simple: true });
 	repair(db);
 	if (db.pragma("schema_version", { simple: true }) !== before) assertMemoryAuthorTriggers(db);

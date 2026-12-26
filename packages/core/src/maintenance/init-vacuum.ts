@@ -7,6 +7,7 @@ import {
 	connectUpgraded,
 	ensureAdditiveSchemaCompatibility,
 	getSchemaVersion,
+	repairAndCheck,
 	resolveDbPath,
 } from "../db.js";
 import { ensureMaintenanceJobsSchema } from "../maintenance-jobs.js";
@@ -25,7 +26,7 @@ export function initDatabase(dbPath?: string): { path: string; sizeBytes: number
 		}
 		assertSchemaReady(db);
 		ensureAdditiveSchemaCompatibility(db);
-		ensureMaintenanceJobsSchema(db);
+		repairAndCheck(db, ensureMaintenanceJobsSchema);
 		applyRawEventRelinkPlanWithDb(db);
 		const stats = statSync(resolvedPath);
 		return { path: resolvedPath, sizeBytes: stats.size };

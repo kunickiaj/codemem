@@ -76,9 +76,11 @@ export function unconfirmedOwnDevice(
 	localActorId: string,
 ): boolean {
 	return (
+		// Checked first, because a missing table takes its triggers with it.
+		ownDeviceGrantTriggersPresent(db) &&
 		ownAssignment(db, deviceId, localActorId) !== null &&
 		confirmedOwnDevice(db, deviceId, localActorId) === null &&
-		// No answer could count, so there is nothing to ask. Checked last: a trigger dropped
+		// No answer could count, so there is nothing to ask. Checked again: a trigger dropped
 		// during the reads above also makes the confirmation read as absent.
 		ownDeviceGrantTriggersPresent(db)
 	);
@@ -90,6 +92,7 @@ export function confirmedOwnDevice(
 	deviceId: string,
 	localActorId: string,
 ): PinnedKey | null {
+	if (!ownDeviceGrantTriggersPresent(db)) return null;
 	const key = pinnedKey(db, deviceId);
 	const assignment = ownAssignment(db, deviceId, localActorId);
 	if (!key || !assignment) return null;
