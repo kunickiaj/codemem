@@ -1,4 +1,5 @@
 import {
+	COORDINATOR_D1_BASELINE_LAST_MIGRATION,
 	coordinatorAuthStageBaselineSql,
 	coordinatorD1ApplyOnlyMigrations,
 	coordinatorD1BaselineMigrations,
@@ -19,8 +20,9 @@ interface Options {
 /** Names the migrations a baseline leaves for `wrangler d1 migrations apply`, which must run their data steps. */
 function applyOnlyMigrationsText(stage: Stage): string {
 	if (stage !== "current") return "";
-	const names = coordinatorD1ApplyOnlyMigrations();
-	return `-- Never records ${names.join(" or ")}, even when its objects exist: wrangler d1 migrations apply runs it, including its data steps.\n`;
+	const last = COORDINATOR_D1_BASELINE_LAST_MIGRATION;
+	const names = coordinatorD1ApplyOnlyMigrations().filter((name) => name < last);
+	return `-- Never records ${names.join(" or ")}, even when its objects exist: wrangler d1 migrations apply runs it, including its data steps.\n-- Records nothing after ${last}. wrangler d1 migrations apply runs every later migration.\n`;
 }
 
 /** Names the migrations that the statement records only when their objects exist. */
@@ -55,7 +57,7 @@ export function buildCoordinatorD1BaselineCommand(): Command {
 		)
 		.addHelpText(
 			"after",
-			"\nFor a D1 database whose schema came from outside the numbered migrations, such as schema.sql or an\nexported auth install. Back up and compare the schema before creating the ledger (wrangler d1 migrations list).\nThen run the statement with wrangler d1 execute and apply the rest with wrangler d1 migrations apply.\nThe statement checks auth-stage readiness and remaining table and column names. The inventory does not\ncheck types, constraints, indexes, triggers or row validity. This command opens no database.\n",
+			"\nFor a D1 database whose schema came from outside the numbered migrations, such as schema.sql or an\nexported auth install. Back up and compare the schema before creating the ledger (wrangler d1 migrations list).\nThen run the statement with wrangler d1 execute and apply the rest with wrangler d1 migrations apply.\nThe statement records nothing after 0066. wrangler d1 migrations apply runs every later one.\nIt checks auth-stage readiness and remaining table and column names. The inventory does not\ncheck types, constraints, indexes, triggers or row validity. This command opens no database.\n",
 		);
 	addJsonOption(command);
 	command.action((options: Options) => exportBaseline(options));

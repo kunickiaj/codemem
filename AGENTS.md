@@ -47,6 +47,7 @@
 - If you change plugin behavior, update `README.md` and any affected docs under `docs/`.
 - If you change memory kinds or their presentation, update all three surfaces together: `packages/core/src/store.ts`, `packages/mcp-server/src/index.ts`, and `packages/ui/src/tabs/feed.ts`.
 - Add a change to the device store's schema as a numbered step at the end of `SCHEMA_MIGRATIONS` in `packages/core/src/schema-migrations.ts`. Do not add schema changes to `bootstrapSchema`, `ensureAdditiveSchemaCompatibility`, or anything they call. Those build the baseline that the steps start from. A released step keeps its number, name and effect, and the comment on `SchemaMigration.up` lists what a step cannot do.
+- Add a change to the coordinator's D1 schema as a numbered migration only. `schema.sql` and the baseline statement are frozen at `0066`; see [Add a D1 migration](docs/cloudflare-coordinator-deployment.md#add-a-d1-migration).
 
 ## Code shape
 

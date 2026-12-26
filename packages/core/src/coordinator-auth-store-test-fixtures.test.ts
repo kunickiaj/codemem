@@ -1,14 +1,11 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database, { type Database as SqliteDatabase } from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
-import { setupStore } from "./coordinator-auth-store-test-fixtures.js";
+import { setupStore, workerSchemaSql } from "./coordinator-auth-store-test-fixtures.js";
 
-const schema = readFileSync(
-	join(import.meta.dirname, "../../cloudflare-coordinator-worker/schema.sql"),
-	"utf8",
-);
+const schema = workerSchemaSql();
 const databases: SqliteDatabase[] = [];
 const directories: string[] = [];
 

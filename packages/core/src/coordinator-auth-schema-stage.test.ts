@@ -51,11 +51,6 @@ import {
 	SOURCE_ATTACHMENT_MIGRATION_NAME,
 	SOURCE_ATTACHMENT_STORAGE_PRESENT_SQL,
 } from "./coordinator-source-attachment-storage.js";
-import {
-	SPACE_AUDIENCE_MIGRATION,
-	SPACE_AUDIENCE_OBJECTS,
-	SPACE_AUDIENCE_TABLES,
-} from "./coordinator-space-audience-schema.js";
 import { TEAM_GROUP_BINDING_MIGRATION_NAME } from "./coordinator-team-group-bindings.js";
 import { TEAM_MEMBER_REMOVAL_MIGRATION_NAME } from "./coordinator-team-member-removals.js";
 import { TEAM_ROSTER_MIGRATION_NAME } from "./coordinator-team-roster-schema.js";
@@ -259,8 +254,10 @@ const names = (db: Database.Database) =>
 		({ name }) => name,
 	);
 const current = () => chainThrough(numbered.at(-1) as string);
-/** Every numbered migration a baseline records: all but 0053, which only apply records. */
-const baselined = numbered.filter((name) => name !== TEAM_GROUP_BINDING_MIGRATION_NAME);
+/** Every migration a baseline records: through 0066, without 0053, which only apply records. */
+const baselined = numbered.filter(
+	(name) => name !== TEAM_GROUP_BINDING_MIGRATION_NAME && name <= PROJECT_SPACE_MIGRATION,
+);
 const fromWorkerSchema = () => {
 	const db = new Database(":memory:");
 	databases.push(db);
@@ -471,35 +468,6 @@ it("records 0066 only when both Project-to-Space tables and their indexes match"
 	db.exec(baseline);
 	expect(names(db)).toEqual(baselined.filter((name) => name <= PROJECT_SPACE_MIGRATION));
 });
-it("records 0067 only when every audience object matches and managed Space storage is ready", () => {
-	const db = chainThrough(PROJECT_SPACE_MIGRATION);
-	db.exec(ledger);
-	const baseline = coordinatorAuthStageBaselineSql("current");
-	const recorded = () => {
-		db.exec(baseline);
-		return names(db).includes(SPACE_AUDIENCE_MIGRATION);
-	};
-	expect(recorded()).toBe(false);
-	for (const { type, name } of SPACE_AUDIENCE_OBJECTS.filter(({ type }) => type !== "table")) {
-		apply(db, SPACE_AUDIENCE_MIGRATION);
-		db.exec(`DROP ${type} ${name}`);
-		expect(recorded()).toBe(false);
-	}
-	apply(db, SPACE_AUDIENCE_MIGRATION);
-	// SQLite keeps a trigger's or an index's table name as it was typed.
-	const tables = SPACE_AUDIENCE_TABLES.flatMap((table) => [table, table.toUpperCase()]);
-	for (const table of [...tables, "coordinator_managed_scopes"]) {
-		db.exec(`CREATE TRIGGER fixture_trigger BEFORE UPDATE ON ${table} BEGIN SELECT 1; END`);
-		expect(recorded()).toBe(false);
-		db.exec("DROP TRIGGER fixture_trigger");
-	}
-	db.exec("CREATE UNIQUE INDEX fixture_index ON coordinator_access_commits (created_at)");
-	expect(recorded()).toBe(false);
-	db.exec("DROP INDEX fixture_index");
-	expect(recorded()).toBe(true);
-	expect(names(db)).toEqual(baselined);
-});
-
 describe("ledger baseline of migrations after the last auth stage", () => {
 	it("records the roster migration only when all three table definitions match", () => {
 		const db = chainThrough(SOURCE_ATTACHMENT_MIGRATION_NAME);
@@ -569,9 +537,7 @@ describe("ledger baseline of migrations after the last auth stage", () => {
 			VALUES ('prior', 'group-a', 'prior-token', 'auto_admit', 'later', 't', 'team_member', 'team-a')`);
 		db.exec(ledger);
 		db.exec(coordinatorAuthStageBaselineSql("current"));
-		expect(names(db)).toEqual(
-			numbered.filter((name) => name !== TEAM_GROUP_BINDING_MIGRATION_NAME),
-		);
+		expect(names(db)).toEqual(baselined);
 		expect(db.prepare("SELECT COUNT(*) FROM coordinator_team_group_bindings").pluck().get()).toBe(
 			0,
 		);
@@ -619,10 +585,10 @@ describe("ledger baseline of migrations after the last auth stage", () => {
 });
 
 describe("guarded ledger baseline", () => {
-	it("leaves at least 3,000 bytes in the current D1 baseline statement", () => {
+	it("leaves at least 12,000 bytes in the frozen D1 baseline statement", () => {
 		const bytes = Buffer.byteLength(coordinatorAuthStageBaselineSql("current"), "utf8");
 
-		expect(bytes).toBeLessThanOrEqual(D1_MAX_STATEMENT_BYTES - 3_000);
+		expect(bytes).toBeLessThanOrEqual(D1_MAX_STATEMENT_BYTES - 12_000);
 	});
 
 	it("baselines a fresh Worker schema without prerequisite repairs", () => {

@@ -12,7 +12,7 @@ Current source-of-truth files:
 
 - Worker entrypoint: `packages/cloudflare-coordinator-worker/src/index.ts`
 - Worker request verifier: `packages/cloudflare-coordinator-worker/src/request-verifier.ts`
-- D1 schema: `packages/cloudflare-coordinator-worker/schema.sql`
+- D1 schema: the numbered files in `packages/cloudflare-coordinator-worker/migrations`
 - Example Wrangler config wrapper: `examples/cloudflare-coordinator/wrangler.toml.example`
 
 The example wrapper is the only deployment template. The package's `wrangler.jsonc` is the checked-in local-test and bundle-validation configuration with a placeholder database ID; do not edit it with a production database ID. Keep real deployment configuration in the ignored `examples/cloudflare-coordinator/wrangler.toml` file.
@@ -212,10 +212,11 @@ eligible existing group grant; it does not create them.
 ## 5. Apply the D1 migrations
 
 The example Wrangler template already sets `migrations_dir`. The numbered migrations are the complete schema: a new
-database that applies them all, through `0047`, ends on the current coordinator schema, including the authority
+database that applies them all ends on the current coordinator schema, including the authority
 cutover and account management. No exported SQL, separate install or `schema.sql` baseline is needed.
-`packages/cloudflare-coordinator-worker/schema.sql` describes the same fresh schema, but using it directly does not
-record which migrations were applied.
+`packages/cloudflare-coordinator-worker/schema.sql` is not the current schema. It holds the schema through `0066` and
+records no migrations. A database built from it needs
+[the baseline procedure](#baseline-a-d1-database-whose-schema-came-from-outside-the-migrations) before a Worker uses it.
 
 For a **new, empty database**, run this from the repository root after setting the real database ID in the ignored
 deployment config:
@@ -1004,7 +1005,11 @@ matching migration records, and often no `d1_migrations` ledger at all. `wrangle
 every migration from `0001` and fail on the first change that already exists. Record what is already present first:
 
 1. Pause auth writers and back up the database. Compare its schema with the numbered chain for the expected stage,
-   including indexes, triggers and constraints, before recording migration history.
+   including indexes, triggers and constraints, before recording migration history. Stop if anything differs, except
+   for the `0035` repair below. This procedure doesn't cover a database that matches no stage, such as one built from
+   an older or prerelease `schema.sql`, or one where a migration was only partly applied. The baseline records nothing
+   for some of these. For others it leaves the migration pending, and applying it then fails, for example with
+   `duplicate column name`.
 
    Older `schema.sql` installations omitted `coordinator_owner_enrollment_qualifications` and its five triggers.
    If inspection confirms that this table is absent, review migration `0035_add_owner_enrollment_qualifications.sql`
@@ -1025,7 +1030,8 @@ every migration from `0001` and fail on the first change that already exists. Re
    ```
 
    If it exists, also read `SELECT name FROM d1_migrations ORDER BY id`. If it already lists migrations, stop and
-   compare them with the schema before going on.
+   compare each one with the schema before going on. The baseline doesn't check or repair rows that are already there,
+   and Wrangler skips a listed migration even when its objects are missing.
 3. Only if the ledger is missing, create it as a separate step. `wrangler d1 migrations list` creates Wrangler's empty
    `d1_migrations` table and applies nothing:
 
@@ -1041,14 +1047,12 @@ every migration from `0001` and fail on the first change that already exists. Re
    ```
 
    The statement records every numbered migration from `0001` through that stage's last migration (`0045` for `v2`,
-   `0046` for `prior_extension`, `0047` for `current`). For `current` it also records `0048` when the device removal
-   storage that `0048` adds already exists, `0049` when its enrollment triggers already exist,
-   `0050` when its readiness record storage already exists, `0051` when its rejoin storage already exists,
-   and `0052` when every object of its Team member removal storage exists with the shipped definition. Each is
-   checked on its own. It never records `0053`, even when its objects exist, because `0053` also binds existing
-   Teams and checks that it bound every Team whose invitations came from one group. The next `migrations apply`
-   runs `0053` on top of the existing objects and records it only when that check passes.
-   A migration whose objects are missing stays unrecorded and the next
+   `0046` for `prior_extension`, `0047` for `current`). For `current` it also records each migration from `0048` to
+   `0066` whose own objects already exist. Each is checked on its own. It never records `0053`, even when its objects
+   exist, because `0053` also binds existing Teams and checks that it bound every Team whose invitations came from one
+   group. The next `migrations apply` runs `0053` on top of the existing objects and records it only when that check
+   passes. The baseline records nothing after `0066`. `migrations apply` runs and records every later migration.
+   A migration whose objects are all missing stays unrecorded and the next
    `migrations apply` runs it. The statement requires that stage's auth readiness checks to pass and
    checks table and column names for the remaining earlier tables, including controller attestations and sign-in
    purge floors. This inventory does not validate column types, constraints, indexes, triggers or row validity.
@@ -1069,9 +1073,25 @@ every migration from `0001` and fail on the first change that already exists. Re
      part of the earlier chain is missing. A database you expected to be current but that matches no stage is partial
      or unknown and needs inspection. Retry with `--stage prior_extension` or `--stage v2` only if you have evidence the
      database stopped at that stage.
-7. Apply the remaining migrations with `wrangler d1 migrations apply`, then deploy the Worker.
+7. Run `wrangler d1 migrations list` again. It should list only `0053`, migrations whose objects are all missing, and
+   those after `0066`. If the database already has part of any other pending migration, stop and inspect it.
+8. Apply the remaining migrations with `wrangler d1 migrations apply`, then deploy the Worker.
 
 Nothing runs the baseline automatically, and Workers never write the migration ledger.
+
+#### Add a D1 migration
+
+Add the numbered file in `packages/cloudflare-coordinator-worker/migrations` and its name in
+`packages/core/src/coordinator-d1-schema-inventory.ts`. Leave these two unchanged, because both are frozen at `0066`:
+
+- **The baseline statement.** Each migration it could record added a check to it. D1 refuses a statement longer than
+  100,000 bytes, and with `0067` it had reached 96,039.
+- **`schema.sql`.** The baseline can't record a migration after `0066`, so Wrangler runs all of them on a database that
+  the baseline prepared. If `schema.sql` already had their objects, they would run a second time. Adding a column
+  twice fails. So does a migration that checks its own definitions, once a later migration has changed them.
+
+A database that matches `schema.sql` therefore starts at `0066`, and every later migration runs on it once, in order.
+`coordinator-d1-schema-parity.test.ts` fails when either one changes.
 
 The `upgrade-account` and `upgrade-auth` commands remain for local SQLite files and for exporting the same statements;
 `upgrade-account --owner-resolution` is still the only installer for owner-resolution receipt storage.

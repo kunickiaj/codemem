@@ -17,13 +17,11 @@ import {
 
 const worker = new URL("../../cloudflare-coordinator-worker/", import.meta.url);
 
-it("ships the same additive DDL in 0067 and in the fresh Worker schema", () => {
+it("ships additive DDL in 0067 and leaves it out of the frozen schema.sql", () => {
 	const migration = readFileSync(new URL(`migrations/${SPACE_AUDIENCE_MIGRATION}`, worker), "utf8");
 	expect(migration).toBe(SPACE_AUDIENCE_MIGRATION_SQL);
 	const pristine = readFileSync(new URL("schema.sql", worker), "utf8");
-	expect(pristine).toContain(
-		`-- migration ${SPACE_AUDIENCE_MIGRATION}\n${SPACE_AUDIENCE_SCHEMA_SQL}`,
-	);
+	for (const table of SPACE_AUDIENCE_TABLES) expect(pristine).not.toContain(table);
 	const statements = SPACE_AUDIENCE_SCHEMA_SQL.trim().split(/;\n\n/u);
 	expect(statements).toHaveLength(SPACE_AUDIENCE_OBJECTS.length);
 	for (const statement of statements)
