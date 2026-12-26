@@ -130,6 +130,30 @@ inside a transaction. Invitation/join batch consumption, retries, and
 bootstrap/controller/link/group-grant authority writes have their own checks,
 described below; they do not rely solely on this shared primitive.
 
+### Turning a device on
+
+Only the admin enable action, `setDeviceEnabled(..., true)`, turns a device on.
+Every other writer refuses with `device_disabled` and changes nothing while the
+group has a disabled enrollment with the same device ID or the same key. That
+covers every kind of invitation, join approval and direct admin enrollment. The
+statement that writes the enrollment checks this itself, so a device that is
+turned off after the first read is refused too. HTTP answers are `403`.
+
+- `device_revoked`, `device_removed` and ownership refusals can be returned
+  instead when they apply as well. An invitation for a device ID that is enrolled
+  with another key answers `invite_identity_conflict`.
+- The key is compared by its canonical key ID. An enrollment without a stored key
+  ID is compared by its exact key text.
+- Other groups are not affected.
+- A removal deletes the enrollment, disabled or not, and the removal record then
+  decides how the device can return. A rejoin leaves out a group where another
+  device ID with the same key is disabled, with the reason `device_disabled`.
+- An owner enrollment inserts only new devices and refuses any enrolled device ID
+  or key.
+
+`coordinator-enrollment-writers.test.ts` lists every statement that can write an
+enabled enrollment, and fails when one is added.
+
 ## Recipient invitation guards
 
 Team-member and add-device invitation acceptance checks both the recipient and

@@ -294,7 +294,12 @@ Use `codemem coordinator device enable <group> <device>` to enable a disabled
 enrollment in the local coordinator database named by `--db-path`. The command
 never contacts a remote coordinator, even when the saved configuration names
 one. It refuses a removed device, which needs a new invitation, and a
-permanently blocked device, and it leaves their records unchanged.
+permanently blocked device, and it leaves their records unchanged. On a remote
+coordinator, use **Advanced → Coordinator Administration** in the viewer.
+
+Only that admin action turns a device on. While a device is off, `device enroll`,
+`request approve` and `invitation accept` refuse it, and refuse its key under
+another device ID in the same group. They change nothing.
 
 `codemem serve` remains a compatibility entrypoint. Existing `serve` invocations
 continue to work, and bare `codemem serve` runs the local service in the foreground.

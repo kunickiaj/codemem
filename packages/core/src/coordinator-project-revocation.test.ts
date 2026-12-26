@@ -148,13 +148,16 @@ describe.each(["SQLite", "D1"] as const)("%s project revocation", (backend) => {
 });
 
 function registerProjectApi(test: ReturnType<typeof revocationHarness>) {
-	for (const scenario of ["ordinary", "revoked", "invalid token"] as const) {
+	for (const scenario of ["ordinary", "revoked", "disabled", "invalid token"] as const) {
 		test(`real project join route maps ${scenario} without mocking acceptance`, async ({
 			fixture: f,
 		}) => {
 			// Arrange: valid project operation, stored intent, digest, and recipient identity.
 			const { input } = await projectInvite(f);
-			if (scenario !== "ordinary") await revokeProjectReceiver(f, input);
+			if (scenario === "disabled") {
+				await f.store.enrollDevice(f.input.groupId, input);
+				await f.store.setDeviceEnabled(f.input.groupId, input.deviceId, false);
+			} else if (scenario !== "ordinary") await revokeProjectReceiver(f, input);
 			const before = await recipientSnapshot(f);
 			vi.spyOn(f.store, "close").mockResolvedValue();
 			const app = createCoordinatorApp({
@@ -179,7 +182,9 @@ function registerProjectApi(test: ReturnType<typeof revocationHarness>) {
 			});
 			const body = await response.json();
 			// Assert
-			expect(response.status).toBe({ ordinary: 200, revoked: 403, "invalid token": 404 }[scenario]);
+			expect(response.status).toBe(
+				{ ordinary: 200, revoked: 403, disabled: 403, "invalid token": 404 }[scenario],
+			);
 			assertProjectBody(body, scenario, input.operationId);
 			if (scenario !== "ordinary") {
 				expect(await recipientSnapshot(f)).toEqual(before);
@@ -190,12 +195,18 @@ function registerProjectApi(test: ReturnType<typeof revocationHarness>) {
 
 function assertProjectBody(
 	body: unknown,
-	scenario: "ordinary" | "revoked" | "invalid token",
+	scenario: "ordinary" | "revoked" | "disabled" | "invalid token",
 	operationId: string,
 ) {
 	if (scenario === "ordinary") {
 		expect(body).toMatchObject({ ok: true, status: "pending_setup", operation_id: operationId });
 		return;
 	}
-	expect(body).toEqual({ error: scenario === "revoked" ? "device_revoked" : "invite_invalid" });
+	expect(body).toEqual({
+		error: {
+			revoked: "device_revoked",
+			disabled: "device_disabled",
+			"invalid token": "invite_invalid",
+		}[scenario],
+	});
 }

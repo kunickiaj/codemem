@@ -243,6 +243,7 @@ type CoordinatorInviteIdentity =
 	  };
 
 const PROJECT_INVITE_ACCEPTANCE_ERROR_CODES = new Set([
+	"device_disabled",
 	"device_display_name_invalid",
 	"device_display_name_required",
 	"device_display_name_too_long",

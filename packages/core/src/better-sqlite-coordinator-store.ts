@@ -7,6 +7,7 @@ import type {
 import type { CoordinatorRemoveDeviceEnrollmentsInput } from "./coordinator-device-removal-commit.js";
 import type { CoordinatorListDeviceRemovalsInput } from "./coordinator-device-removal-list.js";
 import type { CoordinatorDeviceRemovalPreviewInput } from "./coordinator-device-removal-target.js";
+import { DEVICE_DISABLED, disabledEnrollment } from "./coordinator-disabled-enrollment.js";
 import {
 	assertLegacyMembershipFence,
 	legacyMembershipFenceStorage,
@@ -2783,25 +2784,45 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		subjects: (string | null)[],
 	): void {
 		this.validateRecipientInviteParticipants(invite, opts);
+		const disabled = this.disabledInviteDevice(invite, opts);
 		try {
 			const row = this.db
 				.prepare(`SELECT (${DEVICE_REVOCATION_SUBJECT_EXISTS_SQL}
 				OR ${DEVICE_REVOCATION_SUBJECT_EXISTS_SQL}) AS revoked,
-				(${DEVICE_OWNERSHIP_SUBJECT_EXISTS_SQL}) AS owned`)
-				.get(...subjects, ...subjects.slice(0, 2)) as
-				| { revoked: number; owned: number }
+				(${DEVICE_OWNERSHIP_SUBJECT_EXISTS_SQL}) AS owned, ${disabled.sql} AS disabled`)
+				.get(...subjects, ...subjects.slice(0, 2), ...disabled.values) as
+				| { revoked: number; owned: number; disabled: number }
 				| undefined;
 			if (
 				!row ||
 				("success" in row && row.success === false) ||
-				[row.revoked, row.owned].some((value) => value !== 0 && value !== 1)
+				[row.revoked, row.owned, row.disabled].some((value) => value !== 0 && value !== 1)
 			)
 				throw new Error("device_ownership_authorization_unavailable");
 			if (row.revoked === 1) throw new Error("device_revoked");
 			if (row.owned === 1) throw new Error("device_ownership_requires_verified_identity");
+			if (row.disabled === 1) throw new Error(DEVICE_DISABLED);
 		} catch (error) {
 			legacyDeviceAuthorizationFailure(error);
 		}
+	}
+
+	private isTrue({ sql, values }: AuthLinkStatement): boolean {
+		return this.db.prepare(`SELECT 1 WHERE ${sql}`).get(...values) !== undefined;
+	}
+
+	/** The joining device, or its key, is turned off in the invitation's group. */
+	private disabledInviteDevice(
+		invite: CoordinatorInvite,
+		{ deviceId, publicKey }: Pick<CoordinatorConsumeRecipientInviteInput, "deviceId" | "publicKey">,
+	) {
+		return disabledEnrollment({
+			groupId: invite.group_id,
+			deviceId,
+			publicKey,
+			keyId: enrollmentRevocationKeyId(publicKey),
+			storeKeyId: this.hasRemovalSchema(),
+		});
 	}
 
 	private recipientInviteAuthorization(
@@ -2809,11 +2830,12 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		opts: CoordinatorConsumeRecipientInviteInput,
 		subjects: (string | null)[],
 	) {
+		const disabled = this.disabledInviteDevice(invite, opts);
 		return {
 			sql: `NOT (${DEVICE_REVOCATION_SUBJECT_EXISTS_SQL}
 				OR ${DEVICE_REVOCATION_SUBJECT_EXISTS_SQL}
-				OR ${DEVICE_OWNERSHIP_SUBJECT_EXISTS_SQL})`,
-			values: [...subjects, ...subjects.slice(0, 2)],
+				OR ${DEVICE_OWNERSHIP_SUBJECT_EXISTS_SQL} OR ${disabled.sql})`,
+			values: [...subjects, ...subjects.slice(0, 2), ...disabled.values],
 			assertAuthorized: () => this.assertRecipientInviteAuthorized(invite, opts, subjects),
 		};
 	}
@@ -3214,15 +3236,20 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 			recipient: incomingKeyId,
 			inviter: inviter ? enrollmentRevocationKeyId(inviter.public_key) : null,
 		});
-		const guard = legacyProjectInviteOwnershipEvidence(evidence, opts.deviceId, {
-			incoming: incomingKeyId,
-			current: currentPublicKey === null ? null : enrollmentRevocationKeyId(currentPublicKey),
-		});
+		const guard = legacyProjectInviteOwnershipEvidence(
+			evidence,
+			{ ...opts, groupId: invite.group_id, storeKeyId: this.hasRemovalSchema() },
+			{
+				incoming: incomingKeyId,
+				current: currentPublicKey === null ? null : enrollmentRevocationKeyId(currentPublicKey),
+			},
+		);
 		this.assertProjectInviteOwnership(guard);
 		this.validateRecipientInviteParticipants(invite, {
 			...opts,
 			identityId: opts.recipientActorId,
 		});
+		if (this.isTrue(guard.disabled)) throw new Error(DEVICE_DISABLED);
 		this.assertProjectInviteIdentityUnclaimed(guard);
 		const removal = invitationRemovalFence(this.hasRemovalSchema(), {
 			...opts,
@@ -3679,6 +3706,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 				current: currentPublicKey === null ? null : enrollmentRevocationKeyId(currentPublicKey),
 			},
 			currentPublicKey,
+			this.hasRemovalSchema(),
 		);
 		const removal = joinRequestRemovalFence(
 			this.hasRemovalSchema(),
@@ -3707,6 +3735,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 			throw new Error("device_ownership_authorization_unavailable");
 		}
 		if (owned) throw new Error("device_ownership_requires_verified_identity");
+		if (this.isTrue(guard.disabled)) throw new Error(DEVICE_DISABLED);
 		this.assertInvitationRemovalClear(guard.removal);
 		if (!this.db.prepare(`SELECT 1 WHERE ${guard.eligibilitySql}`).get(...guard.eligibilityValues))
 			throw new Error("join_review_incomplete");

@@ -152,8 +152,8 @@ const REMOVED_DEVICE_REQUESTS: Record<string, (f: ApiFixture) => Promise<Request
 		// The same key under two device IDs. One is disabled, and the other is removed.
 		await f.store.createGroup(GROUP);
 		await f.store.enrollDevice(GROUP, f.device);
-		await f.store.setDeviceEnabled(GROUP, DEVICE, false);
 		await f.enrollAndRemove(`${DEVICE}-alias`);
+		await f.store.setDeviceEnabled(GROUP, DEVICE, false);
 		return { path: "/v1/admin/devices/enable", body: { group_id: GROUP, device_id: DEVICE } };
 	},
 	"enabling the device whose enrollment was removed": async (f) => {

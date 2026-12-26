@@ -98,7 +98,6 @@ function registerOrdinary(test: JoinTest) {
 					identityId: "retained-identity",
 					displayName: "Old label",
 				});
-				await f.store.setDeviceEnabled(f.input.groupId, f.input.deviceId, false);
 				const before = await f.store.getEnrollment(f.input.groupId, f.input.deviceId, true);
 				if (grant === "without grant") options.bootstrapGrant = null;
 				// Act

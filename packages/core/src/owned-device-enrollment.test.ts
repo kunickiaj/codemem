@@ -505,7 +505,11 @@ function applyDirectWrite(
 	return store.setDeviceEnabled(ownedGroup, ownedEnrollment.deviceId, true);
 }
 async function prepareApiScenario(f: ReturnType<typeof setupStore>, scenario: string) {
-	if (scenario === "stored owned") await seedStoredOwnedAlias(fixture(f));
+	// The stored alias has the same key as the enrollment that the enable case turned off.
+	if (scenario === "stored owned") {
+		await f.store.setDeviceEnabled(ownedGroup, ownedEnrollment.deviceId, true);
+		await seedStoredOwnedAlias(fixture(f));
+	}
 	if (scenario === "owned" || scenario === "wrong secret") await insertOwnership(fixture(f));
 	if (scenario === "unavailable") f.db.exec("DROP TABLE coordinator_device_ownership_bindings");
 }

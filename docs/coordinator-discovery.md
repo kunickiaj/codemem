@@ -294,7 +294,7 @@ Operational rules:
   recipients. Codemem checks what every approved device supports before it grants
   any of them, so new grants still wait while the revoked device is offline.
 - Disabling a device enrollment revokes future delivery only for that coordinator group; merely being offline does not. The global identity device can remain active and retain access through other groups.
-- Re-enabling that group enrollment clears the disabled state. The next owner reconciliation pass grants only the Projects currently authorized through direct shares and Team policies for the group; unrelated Projects stay absent. A Project whose access was already revoked while the enrollment was disabled stays revoked. A global identity-device revocation is separate and is not restored by re-enabling a group enrollment.
+- Only an admin can turn that group enrollment back on. Accepting an invitation, approving a join request and enrolling the device again are refused while it is off. Re-enabling clears the disabled state. The next owner reconciliation pass grants only the Projects currently authorized through direct shares and Team policies for the group; unrelated Projects stay absent. A Project whose access was already revoked while the enrollment was disabled stays revoked. A global identity-device revocation is separate and is not restored by re-enabling a group enrollment.
 - Project include/exclude filters can only narrow data after the Sharing-domain
   membership check passes.
 - Local-only domains and migration review domains are not valid broad sharing

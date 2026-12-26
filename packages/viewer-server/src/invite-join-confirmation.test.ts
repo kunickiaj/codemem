@@ -168,3 +168,21 @@ it("answers an invitation whose key binding can't be verified with how to repair
 		});
 	}
 });
+
+it("answers an invitation for a turned-off device with what an admin has to do", () => {
+	const error = new Error("device_disabled");
+
+	expect(
+		inviteImportFailureResponse(error, { projectInvite: false, recipientInvite: true }),
+	).toEqual({ status: 400, body: { error: "device_disabled" } });
+	expect(
+		inviteImportFailureResponse(error, { projectInvite: true, recipientInvite: false }),
+	).toEqual({
+		status: 400,
+		body: {
+			error: "device_disabled",
+			detail:
+				"A coordinator admin turned this device off. Ask them to turn it on, then accept the invitation again.",
+		},
+	});
+});

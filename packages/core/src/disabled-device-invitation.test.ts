@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createCoordinatorApp } from "./coordinator-api.js";
 import { setupStore } from "./coordinator-auth-store-test-fixtures.js";
+import { opaqueKey } from "./coordinator-device-removal-test-harness.js";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { UNRELATED_PUBLIC_KEY } from "./coordinator-enrollment-revocation-test-harness.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
@@ -86,16 +87,112 @@ describe.each(["SQLite", "D1"] as const)(
 				expect(await store.getEnrollment(GROUP, "device-new")).toMatchObject({ enabled: 1 });
 			}));
 
-		it("lets an admin enrollment turn a disabled device back on", () =>
+		it.each(["an invitation", "an admin enrollment"])(
+			"%s refuses a disabled key under a new device ID until an admin turns it on",
+			(by) =>
+				withGroup(backend, "auto_admit", async ({ store, invite }) => {
+					const publicKey = `${CANONICAL_PUBLIC_KEY} other-comment`;
+					const invitation = by === "an invitation" ? { inviteId: invite.invite_id } : undefined;
+					const joining = {
+						deviceId: "device-new",
+						publicKey,
+						fingerprint: fingerprintPublicKey(publicKey),
+					};
+					await store.setDeviceEnabled(GROUP, DEVICE, false);
+
+					for (const device of [joining, ENROLLED])
+						await expect(store.enrollDevice(GROUP, device, invitation)).rejects.toThrow(
+							"device_disabled",
+						);
+					expect(await store.listEnrolledDevices(GROUP, true)).toMatchObject([
+						{ device_id: DEVICE, enabled: 0 },
+					]);
+
+					expect(await store.setDeviceEnabled(GROUP, DEVICE, true)).toBe(true);
+					await store.enrollDevice(GROUP, joining, invitation);
+					expect(await store.getEnrollment(GROUP, "device-new")).toMatchObject({ enabled: 1 });
+				}),
+		);
+
+		// Such a key has no key ID, so only its text can match.
+		it("refuses a disabled key that isn't Ed25519 under a new device ID", () =>
+			withGroup(backend, "auto_admit", async ({ store }) => {
+				const { publicKey, fingerprint } = opaqueKey("shared");
+				await store.enrollDevice(GROUP, { deviceId: "opaque", publicKey, fingerprint });
+				await store.setDeviceEnabled(GROUP, "opaque", false);
+
+				const enrolling = store.enrollDevice(GROUP, {
+					deviceId: "device-new",
+					publicKey,
+					fingerprint,
+				});
+
+				await expect(enrolling).rejects.toThrow("device_disabled");
+				expect(await store.getEnrollment(GROUP, "device-new", true)).toBeNull();
+			}));
+
+		it("does not apply to another group", () =>
 			withGroup(backend, "auto_admit", async ({ store }) => {
 				await store.setDeviceEnabled(GROUP, DEVICE, false);
+				await store.createGroup("group-b");
 
-				await store.enrollDevice(GROUP, ENROLLED);
+				await store.enrollDevice("group-b", ENROLLED);
 
-				expect(await store.getEnrollment(GROUP, DEVICE)).toMatchObject({ enabled: 1 });
+				expect(await store.getEnrollment("group-b", DEVICE)).toMatchObject({ enabled: 1 });
 			}));
 	},
 );
+
+describe("admin routes for a disabled device", () => {
+	it("answers 403 to an enrollment and an approval, and leaves the device off", () =>
+		withGroup("SQLite", "approval_required", async ({ store, invite }) => {
+			// Arrange: the request was pending before the admin turned the device off.
+			const request = await store.createJoinRequest({
+				...ENROLLED,
+				groupId: GROUP,
+				token: invite.token,
+			});
+			await store.setDeviceEnabled(GROUP, DEVICE, false);
+			const close = vi.spyOn(store, "close").mockResolvedValue();
+			const app = createCoordinatorApp({
+				storeFactory: () => store,
+				runtime: {
+					adminSecret: () => "disposable-test-credential",
+					now: () => "2026-12-10T00:00:00.000Z",
+				},
+				requestVerifier: async () => true,
+			});
+			const post = (path: string, body: object) =>
+				app.request(path, {
+					method: "POST",
+					headers: {
+						"Content-Type": "application/json",
+						"X-Codemem-Coordinator-Admin": "disposable-test-credential",
+					},
+					body: JSON.stringify(body),
+				});
+
+			// Act
+			const responses = [
+				await post("/v1/admin/devices", {
+					group_id: GROUP,
+					device_id: DEVICE,
+					public_key: ENROLLED.publicKey,
+					fingerprint: ENROLLED.fingerprint,
+				}),
+				await post("/v1/admin/join-requests/approve", { request_id: request.request_id }),
+			];
+			close.mockRestore();
+
+			// Assert
+			for (const response of responses) {
+				expect(response.status).toBe(403);
+				expect(await response.json()).toEqual({ error: "device_disabled" });
+			}
+			expect(await store.getEnrollment(GROUP, DEVICE, true)).toMatchObject({ enabled: 0 });
+			expect(await store.listJoinRequests(GROUP)).toMatchObject([{ status: "pending" }]);
+		}));
+});
 
 describe.each(["auto_admit", "approval_required"] as const)(
 	"POST /v1/join with an older %s invitation",

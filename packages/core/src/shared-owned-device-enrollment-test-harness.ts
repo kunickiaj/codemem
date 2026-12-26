@@ -114,7 +114,7 @@ async function mutateStoredKeyRace(f: OwnershipFixture, scenario: string) {
 	if (scenario === "delete captured owned row")
 		return deleteEnrollmentWithoutTombstone(f.exec, "device_id = ?", storedOwnedAlias.deviceId);
 	return f.exec(
-		"INSERT INTO enrolled_devices (group_id,device_id,public_key,fingerprint,enabled,created_at) VALUES (?,?,?,?,0,?)",
+		"INSERT INTO enrolled_devices (group_id,device_id,public_key,fingerprint,enabled,created_at) VALUES (?,?,?,?,1,?)",
 		ownedGroup,
 		storedOwnedAlias.deviceId,
 		CANONICAL_PUBLIC_KEY,

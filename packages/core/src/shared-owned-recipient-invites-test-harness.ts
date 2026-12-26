@@ -14,7 +14,10 @@ import {
 	CANONICAL_PUBLIC_KEY,
 	NODE_ONLY_ALIASES,
 } from "./coordinator-ed25519-key-id-test-fixtures.js";
-import { UNRELATED_PUBLIC_KEY } from "./coordinator-enrollment-revocation-test-harness.js";
+import {
+	THIRD_PUBLIC_KEY,
+	UNRELATED_PUBLIC_KEY,
+} from "./coordinator-enrollment-revocation-test-harness.js";
 import { changeEnrollmentKey } from "./coordinator-enrollment-test-fixtures.js";
 import {
 	recipientInvite,
@@ -178,7 +181,8 @@ function registerCurrentEnrollment(test: Test, kind: Kind) {
 }
 async function prepareCurrentEnrollment(f: RevocationFixture, kind: Kind, stage: string) {
 	const { input, seed } = await recipientInvite(f, kind);
-	input.publicKey = UNRELATED_PUBLIC_KEY;
+	// The inviter's device is off in one stage, so this device must not share its key.
+	input.publicKey = THIRD_PUBLIC_KEY;
 	input.fingerprint = fingerprintPublicKey(input.publicKey);
 	if (stage === "grant recovery")
 		await f.store.setDeviceEnabled(seed.groupId, seed.deviceId, false);

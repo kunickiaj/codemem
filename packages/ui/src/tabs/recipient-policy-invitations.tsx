@@ -94,8 +94,12 @@ function normalizeProjectShareAcceptance(result: ImportInviteResult): ProjectSha
 	};
 }
 
+const DEVICE_OFF =
+	"A coordinator admin turned this device off. Ask them to turn it on, then accept the invitation again.";
+
 /** What to tell the person for each refusal of an invitation they create or review. */
 const RECIPIENT_INVITE_GUIDANCE: Record<string, string> = {
+	device_disabled: DEVICE_OFF,
 	reviewed_onboarding_stale: "Invitation details changed. Review them again before creating it.",
 	recipient_invite_review_unavailable:
 		"The invitation review is unavailable. Ask the owner to create a new invitation.",
@@ -116,6 +120,7 @@ function errorMessage(cause: unknown, fallback: string): string {
 	if (!(cause instanceof Error)) return fallback;
 	if (cause instanceof api.ProjectInviteAcceptanceError) {
 		const guidance: Record<string, string> = {
+			device_disabled: DEVICE_OFF,
 			device_display_name_invalid:
 				"Enter a human-readable device name instead of an internal identifier.",
 			device_display_name_required: "Enter a device display name.",

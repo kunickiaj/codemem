@@ -32,7 +32,10 @@ import {
 	removalDeviceKey,
 	removalHarness,
 } from "./coordinator-device-removal-test-harness.js";
-import { registerEnrollmentWriterContract } from "./coordinator-device-removal-writer-test-harness.js";
+import {
+	registerDisableRaces,
+	registerEnrollmentWriterContract,
+} from "./coordinator-device-removal-writer-test-harness.js";
 import { revocationInput } from "./coordinator-device-revocation-test-harness.js";
 import { registerMembershipEnrollmentContract } from "./coordinator-membership-enrollment-test-harness.js";
 import {
@@ -152,6 +155,7 @@ describe.each(["SQLite", "D1"] as const)("%s device removal contract", (backend)
 	registerMembershipEnrollmentContract(test);
 	registerMembershipRevocationContract(test);
 	if (backend === "D1") registerMembershipRevocationRaces(test);
+	if (backend === "D1") registerDisableRaces(test);
 	registerPeerRemovalQueryContract(test);
 });
 
@@ -336,14 +340,14 @@ const DROP_REMOVAL_STORAGE_SQL = `${ENROLLMENT_REMOVAL_TRIGGER_NAMES.map(
 	ALTER TABLE coordinator_invites DROP COLUMN issued_after_removal_seq;
 	ALTER TABLE coordinator_join_requests DROP COLUMN issued_after_removal_seq;`;
 
+type SetupWithoutStorage = () => {
+	store: CoordinatorStore;
+	db: Database.Database;
+	cleanup(): void;
+};
+
 /** Recipient and Project acceptance on the earlier schema, for a new and for an enrolled device. */
-function registerAcceptanceWithoutStorage(
-	setupWithoutRemovalStorage: () => {
-		store: CoordinatorStore;
-		db: Database.Database;
-		cleanup(): void;
-	},
-) {
+function registerAcceptanceWithoutStorage(setupWithoutRemovalStorage: SetupWithoutStorage) {
 	it.each([
 		["recipient", "new"],
 		["recipient", "enrolled"],
@@ -388,6 +392,27 @@ function registerAcceptanceWithoutStorage(
 			}
 		},
 	);
+}
+
+function registerDisabledKeyWithoutStorage(setupWithoutRemovalStorage: SetupWithoutStorage) {
+	// Without the key ID column, only the key text can match.
+	it("refuses a disabled key under a new device ID", async () => {
+		const f = setupWithoutRemovalStorage();
+		const { publicKey, fingerprint } = await removalDeviceKey("no-storage-disabled");
+		try {
+			await f.store.createGroup("g1");
+			await f.store.enrollDevice("g1", { deviceId: "d1", publicKey, fingerprint });
+			await f.store.setDeviceEnabled("g1", "d1", false);
+
+			const enrolling = f.store.enrollDevice("g1", { deviceId: "d2", publicKey, fingerprint });
+
+			await expect(enrolling).rejects.toThrow("device_disabled");
+			expect(await f.store.getEnrollment("g1", "d2", true)).toBeNull();
+		} finally {
+			await f.store.close();
+			f.cleanup();
+		}
+	});
 }
 
 describe.each(["SQLite", "D1"] as const)(
@@ -479,6 +504,7 @@ describe.each(["SQLite", "D1"] as const)(
 		});
 
 		registerAcceptanceWithoutStorage(setupWithoutRemovalStorage);
+		registerDisabledKeyWithoutStorage(setupWithoutRemovalStorage);
 
 		it("stores the key ID from the same store as soon as the storage exists", async () => {
 			// Arrange: the store's first write found no storage and wrote without a key ID.

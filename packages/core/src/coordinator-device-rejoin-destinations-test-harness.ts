@@ -11,7 +11,14 @@ const ATTEMPT = { coordinatorId: "coordinator", attemptId: "attempt" };
 
 async function seedAttempt(
 	db: Fixture,
-	groups: { group: string; identity?: string | null; archived?: boolean; alias?: boolean }[],
+	groups: {
+		group: string;
+		identity?: string | null;
+		archived?: boolean;
+		alias?: boolean;
+		/** Whether the device's key is also enrolled under another device ID, on or off. */
+		twin?: "on" | "off";
+	}[],
 ) {
 	await db.run(
 		`INSERT INTO coordinator_device_ownership_bindings
@@ -19,6 +26,8 @@ async function seedAttempt(
 		VALUES ('device', ?, 'coordinator', 'identity', 'binding', 'owner_enrollment', 'fixture', 'then')`,
 		KEY_ID,
 	);
+	// A removed key can't be enrolled again, so these enrollments come before any removal.
+	for (const { group, twin } of groups) if (twin) await seedTwin(db, group, twin);
 	const own: [number, string, string, string][] = [];
 	const aliases: number[] = [];
 	for (const [index, { group, identity, archived, alias }] of groups.entries()) {
@@ -73,6 +82,18 @@ function seedGrant(
 	);
 }
 
+/** The removed device's key, still enrolled under another device ID. */
+function seedTwin(db: Fixture, group: string, state: "on" | "off") {
+	return db.run(
+		`INSERT INTO enrolled_devices
+		(group_id, device_id, public_key, fingerprint, enabled, created_at, key_id)
+		VALUES (?, 'twin', 'fixture-key', 'fixture-fingerprint', ?, 'then', ?)`,
+		group,
+		state === "on" ? 1 : 0,
+		KEY_ID,
+	);
+}
+
 function seedExclusion(db: Fixture, group: string) {
 	return db.run(
 		`INSERT INTO coordinator_legacy_team_completions
@@ -113,6 +134,8 @@ export function registerRejoinDestinationTests(
 				{ group: "other", identity: "previous" },
 				{ group: "null-identity", identity: null },
 				{ group: "alias", alias: true },
+				{ group: "turned-off", twin: "off" },
+				{ group: "twin-on", twin: "on" },
 			]);
 			await seedGrant(db, "active", "active");
 			await seedGrant(db, "revoked", "revoked");
@@ -126,6 +149,7 @@ export function registerRejoinDestinationTests(
 				destinations: [
 					{ groupId: "active", grantRevision: 3 },
 					{ groupId: "same-identity", grantRevision: null },
+					{ groupId: "twin-on", grantRevision: null },
 				],
 				nonDestinations: [
 					{ groupId: "archived", reason: "archived" },
@@ -133,6 +157,7 @@ export function registerRejoinDestinationTests(
 					{ groupId: "null-identity", reason: "identity_changed" },
 					{ groupId: "other", reason: "identity_changed" },
 					{ groupId: "revoked", reason: "grant_revoked" },
+					{ groupId: "turned-off", reason: "device_disabled" },
 				],
 			});
 			expect(await effects(db)).toEqual(before);

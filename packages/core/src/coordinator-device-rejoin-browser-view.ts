@@ -34,6 +34,7 @@ const EXCLUSION: ReadonlyMap<string, string> = new Map([
 	["archived", "Archived"],
 	["grant_revoked", "Access revoked"],
 	["excluded", "Device excluded"],
+	["device_disabled", "Turned off by an admin"],
 	["identity_changed", "Removed under a different Identity or no Identity"],
 ]);
 

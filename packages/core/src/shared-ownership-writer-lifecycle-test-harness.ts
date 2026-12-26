@@ -174,6 +174,9 @@ export function registerOwnershipWriterLifecycle(test: Test) {
 	registerRevocationPriority(test);
 	registerSeparateAuthorityCleanup(test);
 }
+/** Only the admin enable action turns a device on. Any other writer refuses the device and its key. */
+const refusesDisabled = (target: Target, action: Transition) =>
+	target !== "enable" && (action === "disable" || action === "history cleanup");
 function registerWriterPair(test: Test, source: Writer, target: Target) {
 	for (const action of transitions) {
 		for (const evidence of ["ID", "incoming key", "current key"] as Evidence[]) {
@@ -189,8 +192,9 @@ function registerWriterPair(test: Test, source: Writer, target: Target) {
 					// Act
 					const pending = run();
 					// Assert: exact denial leaves every actual row unchanged after planned cleanup.
-					if (owned) {
-						await expect(pending).rejects.toThrow(new RegExp(`^${OWNED_DENIAL}$`));
+					if (owned || refusesDisabled(target, action)) {
+						const denial = owned ? OWNED_DENIAL : "device_disabled";
+						await expect(pending).rejects.toThrow(new RegExp(`^${denial}$`));
 						expect(await lifecycleSnapshot(f)).toEqual(before);
 						return;
 					}
@@ -444,10 +448,9 @@ function registerSeparateAuthorityCleanup(test: Test) {
 				identityId: "identity-a",
 			});
 			// Assert
-			if (owned) {
-				await expect(pending).rejects.toThrow(new RegExp(`^${OWNED_DENIAL}$`));
-				expect(await lifecycleSnapshot(f)).toEqual(before);
-			} else await pending;
+			const denial = owned ? OWNED_DENIAL : "device_disabled";
+			await expect(pending).rejects.toThrow(new RegExp(`^${denial}$`));
+			expect(await lifecycleSnapshot(f)).toEqual(before);
 			expect(await Promise.all(preservedTables.map(f.rows))).toEqual(preserved);
 		});
 	}

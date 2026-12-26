@@ -130,6 +130,7 @@ import {
 	DEVICE_REVOCATION_SUBJECT_EXISTS_SQL,
 	DeviceRevocationOperations,
 } from "./coordinator-device-revocation.js";
+import { DEVICE_DISABLED, disabledEnrollment } from "./coordinator-disabled-enrollment.js";
 import { ed25519KeyIdForRevocation } from "./coordinator-ed25519-key-id-compat.js";
 import {
 	ENROLLMENT_OWNERSHIP_COLUMNS,
@@ -901,20 +902,33 @@ function validateAcceptedRecipientEnrollment(
 	if (enrollment.identity_id !== opts.identityId) throw new Error("invite_identity_conflict");
 }
 
+/** Refuses the joining device, or its key, while an admin has it turned off in the group. */
+function recipientInviteEligibility(
+	initial: CoordinatorInvite,
+	{ deviceId, publicKey }: CoordinatorConsumeRecipientInviteInput,
+	keyIds: { recipient: string | null; stored: boolean },
+) {
+	const disabled = disabledEnrollment({
+		groupId: initial.group_id,
+		deviceId,
+		publicKey,
+		keyId: keyIds.recipient,
+		storeKeyId: keyIds.stored,
+	});
+	return { disabled, eligibilitySql: `${RECIPIENT_ELIGIBILITY_SQL} AND NOT ${disabled.sql}` };
+}
+
 function recipientInviteGuardEvidence(
 	initial: CoordinatorInvite,
 	opts: CoordinatorConsumeRecipientInviteInput,
 	inviter: CoordinatorEnrollment | null,
-	keyIds: { recipient: string | null; inviter: string | null },
+	keyIds: { recipient: string | null; inviter: string | null; stored: boolean },
 ) {
-	const revocationValues = [
-		opts.deviceId,
-		keyIds.recipient,
-		initial.inviter_device_id,
-		keyIds.inviter,
-	];
+	const { disabled, eligibilitySql } = recipientInviteEligibility(initial, opts, keyIds);
+	const { recipient, inviter: seedKeyId } = keyIds;
+	const revocationValues = [opts.deviceId, recipient, initial.inviter_device_id, seedKeyId];
 	// Only the recipient enrollment is mutated; inviter ownership is not transferred.
-	const ownershipValues = [opts.deviceId, keyIds.recipient];
+	const ownershipValues = [opts.deviceId, recipient];
 	const eligibilityValues = [
 		initial.invite_id,
 		initial.group_id,
@@ -942,6 +956,7 @@ function recipientInviteGuardEvidence(
 		opts.identityId,
 		...revocationValues,
 		...ownershipValues,
+		...disabled.values,
 	];
 	const bindingValues = [
 		initial.invite_id,
@@ -952,10 +967,11 @@ function recipientInviteGuardEvidence(
 	];
 	return {
 		revocationValues,
-		ownershipValues,
-		eligibilitySql: RECIPIENT_ELIGIBILITY_SQL,
+		disabledSql: disabled.sql,
+		decisionValues: [...revocationValues, ...ownershipValues, ...disabled.values],
+		eligibilitySql,
 		eligibilityValues,
-		boundEligibilitySql: `${RECIPIENT_ELIGIBILITY_SQL} AND ${RECIPIENT_BINDING_SQL}`,
+		boundEligibilitySql: `${eligibilitySql} AND ${RECIPIENT_BINDING_SQL}`,
 		boundEligibilityValues: [...eligibilityValues, ...bindingValues],
 	};
 }
@@ -982,6 +998,7 @@ async function prepareRecipientInviteGuards(
 	db: D1DatabaseLike,
 	initial: CoordinatorInvite,
 	opts: CoordinatorConsumeRecipientInviteInput,
+	storeKeyId: boolean,
 ) {
 	const recipientKeyId = await ed25519KeyIdForRevocation(opts.publicKey);
 	const inviterRow = initial.inviter_device_id
@@ -997,6 +1014,7 @@ async function prepareRecipientInviteGuards(
 	const evidence = recipientInviteGuardEvidence(initial, opts, inviter, {
 		recipient: recipientKeyId,
 		inviter: inviterKeyId,
+		stored: storeKeyId,
 	});
 	const assertEligible = async (options: { requireBinding: boolean }): Promise<void> => {
 		const sql = options.requireBinding
@@ -1024,18 +1042,20 @@ async function prepareRecipientInviteGuards(
 			() =>
 				db
 					.prepare(`SELECT (${RECIPIENT_REVOCATION_SQL}) AS revoked,
-				(${RECIPIENT_OWNERSHIP_SQL}) AS owned, (${sql}) AS eligible`)
-					.bind(...evidence.revocationValues, ...evidence.ownershipValues, ...values),
-			["revoked", "owned", "eligible"],
+				(${RECIPIENT_OWNERSHIP_SQL}) AS owned, ${evidence.disabledSql} AS disabled,
+				(${sql}) AS eligible`)
+					.bind(...evidence.decisionValues, ...values),
+			["revoked", "owned", "disabled", "eligible"],
 		);
 		if (row.revoked === 1) throw new Error("device_revoked");
+		if (row.owned === 0 && row.disabled === 1) throw new Error(DEVICE_DISABLED);
 		if (row.eligible === 0) {
 			await rejectStaleRecipientInviteEvidence(db, initial, opts, recipientKeyId, {
 				owned: row.owned === 1,
 			});
 		}
 	};
-	return { ...evidence, assertEligible, recipientKeyId };
+	return { ...evidence, assertEligible, recipientKeyId, removalSchema: storeKeyId };
 }
 
 async function prepareRecipientInvitationRemoval(
@@ -1043,7 +1063,6 @@ async function prepareRecipientInvitationRemoval(
 	initial: CoordinatorInvite,
 	opts: CoordinatorConsumeRecipientInviteInput,
 	authorization: Awaited<ReturnType<typeof prepareRecipientInviteGuards>>,
-	ready: boolean,
 	consumedAt: string,
 ) {
 	const subject = {
@@ -1052,7 +1071,7 @@ async function prepareRecipientInvitationRemoval(
 		keyId: authorization.recipientKeyId,
 		publicKey: opts.publicKey,
 	};
-	const fence = invitationRemovalFence(ready, subject);
+	const fence = invitationRemovalFence(authorization.removalSchema, subject);
 	if (!fence) return { ...authorization, lift: [] };
 	const read = () =>
 		firstRow<InvitationRemovalState>(db.prepare(fence.read.sql).bind(...fence.read.values));
@@ -1273,10 +1292,11 @@ function prepareProjectInviteDecision(
 	const enrollmentValues = enrollmentSql === "1" ? [] : [initial.group_id, opts.deviceId];
 	return db
 		.prepare(`SELECT (${guard.revocationSql}) AS revoked, (${guard.ownershipSql}) AS owned,
-		(${sql} AND ${enrollmentSql}) AS eligible, ${guard.identityClaimedSql} AS claimed`)
+		${guard.disabled.sql} AS disabled, (${sql} AND ${enrollmentSql}) AS eligible, ${guard.identityClaimedSql} AS claimed`)
 		.bind(
 			...guard.revocationValues,
 			...guard.ownershipValues,
+			...guard.disabled.values,
 			...values,
 			...enrollmentValues,
 			...guard.identityClaimedValues,
@@ -1318,10 +1338,11 @@ async function prepareProjectInviteGuards(
 		recipient: recipientKeyId,
 		inviter: inviterKeyId,
 	});
-	const guard = legacyProjectInviteOwnershipEvidence(evidence, opts.deviceId, {
-		incoming: recipientKeyId,
-		current: currentKeyId,
-	});
+	const guard = legacyProjectInviteOwnershipEvidence(
+		evidence,
+		{ ...opts, groupId: initial.group_id, storeKeyId: acceptance.hasRemovalSchema },
+		{ incoming: recipientKeyId, current: currentKeyId },
+	);
 	const subject = { ...opts, inviteId: initial.invite_id, keyId: recipientKeyId };
 	const removal = invitationRemovalFence(acceptance.hasRemovalSchema, subject);
 	const assertEligible = projectInviteEligibility(db, {
@@ -1396,9 +1417,13 @@ function projectInviteEligibility(
 	}): Promise<void> => {
 		const state = await readRecipientInviteDecision(
 			() => prepareProjectInviteDecision(db, initial, opts, guard, options),
-			["revoked", "owned", "eligible", "claimed"],
+			["revoked", "owned", "disabled", "eligible", "claimed"],
 		);
 		if (state.revoked === 1) throw new Error("device_revoked");
+		if (state.owned === 0 && state.disabled === 1) {
+			validateRecipientEnrollmentTuple(enrollment, participantOpts);
+			throw new Error(DEVICE_DISABLED);
+		}
 		if (state.owned === 0 && options.checkRemoval !== false)
 			await assertInvitationRemovalClear(db, removal, { missing: "invite_invalid" });
 		if (state.eligible === 0) {
@@ -3297,7 +3322,8 @@ export class D1CoordinatorStore implements CoordinatorStore {
 				.bind(initial.group_id, _opts.deviceId),
 		);
 		validateRecipientEnrollmentTuple(existingEnrollment, _opts);
-		const authorization = await prepareRecipientInviteGuards(this.db, initial, _opts);
+		const stored = await this.hasRemovalSchema();
+		const authorization = await prepareRecipientInviteGuards(this.db, initial, _opts, stored);
 		await authorization.assertEligible({ requireBinding: Boolean(initial.consumed_at) });
 		const {
 			eligibilitySql,
@@ -3306,14 +3332,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 			boundEligibilityValues,
 			assertEligible,
 			lift,
-		} = await prepareRecipientInvitationRemoval(
-			this.db,
-			initial,
-			_opts,
-			authorization,
-			await this.hasRemovalSchema(),
-			consumedAt,
-		);
+		} = await prepareRecipientInvitationRemoval(this.db, initial, _opts, authorization, consumedAt);
 		const consistency = await this.prepareEligibleRecipientOwner(_opts);
 		const changed = await consumeFreshRecipientInvite(
 			this.db,
@@ -3706,6 +3725,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 					currentPublicKey === null ? null : await ed25519KeyIdForRevocation(currentPublicKey),
 			},
 			currentPublicKey,
+			await this.hasRemovalSchema(),
 		);
 		const guard = await this.joinApprovalRemovalGuard(row, keyId, evidence);
 		await this.assertJoinApprovalEligible(guard);
@@ -3751,12 +3771,14 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		const state = await readRecipientInviteDecision(
 			() =>
 				this.db
-					.prepare(`SELECT (${guard.revocationSql}) AS revoked, (${guard.ownershipSql}) AS owned`)
-					.bind(...guard.revocationValues, ...guard.ownershipValues),
-			["revoked", "owned"],
+					.prepare(`SELECT (${guard.revocationSql}) AS revoked, (${guard.ownershipSql}) AS owned,
+					${guard.disabled.sql} AS disabled`)
+					.bind(...guard.revocationValues, ...guard.ownershipValues, ...guard.disabled.values),
+			["revoked", "owned", "disabled"],
 		);
 		if (state.revoked === 1) throw new Error("device_revoked");
 		if (state.owned === 1) throw new Error("device_ownership_requires_verified_identity");
+		if (state.disabled === 1) throw new Error(DEVICE_DISABLED);
 		await assertInvitationRemovalClear(this.db, guard.removal);
 	}
 

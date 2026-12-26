@@ -1,5 +1,9 @@
 import { isAuthControllerId } from "./coordinator-auth-controller.js";
 import type { AuthLinkBackend } from "./coordinator-auth-link.js";
+import {
+	isNonDestinationReason,
+	type NonDestinationReason,
+} from "./coordinator-device-rejoin-destinations.js";
 import type { RejoinReceipt } from "./coordinator-device-rejoin-finalize.js";
 import {
 	type DeviceRejoinStatusInput,
@@ -8,7 +12,7 @@ import {
 } from "./coordinator-device-rejoin-status.js";
 
 type Destination = [string, number | null];
-type NonDestination = [string, "archived" | "grant_revoked" | "excluded" | "identity_changed"];
+type NonDestination = [string, NonDestinationReason];
 export interface DeviceRejoinConfirmationView {
 	destinations: Destination[];
 	non_destinations: NonDestination[];
@@ -83,9 +87,7 @@ function confirmationView(row: ProjectionRow): DeviceRejoinConfirmationView {
 	);
 	const nonDestinations = orderedGroups<NonDestination>(
 		parseArray(row.non_destinations_json),
-		(value) =>
-			typeof value === "string" &&
-			["archived", "grant_revoked", "excluded", "identity_changed"].includes(value),
+		isNonDestinationReason,
 	);
 	const all = [...destinations, ...nonDestinations].map(([group]) => group);
 	if (destinations.length === 0 || new Set(all).size !== all.length)
