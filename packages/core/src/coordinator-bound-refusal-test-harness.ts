@@ -118,6 +118,7 @@ export function registerBoundRefusals(test: Test) {
 	registerChangesDuringTheCheck(test);
 	registerPlainAnswers(test);
 	registerThrottling(test);
+	registerUnsignedRequests(test);
 	registerDeviceLimit(test);
 }
 
@@ -371,23 +372,27 @@ function registerPlainAnswers(test: Test) {
 const countReads = (store: Store) => vi.spyOn(store, "getEnrollment");
 
 function registerThrottling(test: Test) {
-	test("the added check runs only for requests that the rate limit lets through", async ({
+	test("signed requests over the device's limit count against the limit of the path", async ({
 		fixture: f,
 	}) => {
 		await seed(f);
 		await disable(f);
 		const { read, verifier } = fixtureApp(f);
 		const reads = countReads(f.store);
-		const requests = UNAUTHENTICATED_LIMIT + 4;
-		const statuses: number[] = [];
-		for (let n = 0; n < requests; n += 1) statuses.push((await read(catalogPath(f))).status);
-		expect(statuses).toEqual([
-			...Array(UNAUTHENTICATED_LIMIT).fill(403),
-			...Array(requests - UNAUTHENTICATED_LIMIT).fill(429),
+		const requests = UNAUTHENTICATED_LIMIT * 2 + 1;
+		const answers = [];
+		for (let n = 0; n < requests; n += 1) answers.push(await read(catalogPath(f)));
+		expect(answers.map(({ status }) => status)).toEqual([
+			...Array(UNAUTHENTICATED_LIMIT * 2).fill(403),
+			429,
 		]);
-		// Every request reads the enrollment once, as before. The check adds a signature
-		// verification and one more read.
-		expect(verifier).toHaveBeenCalledTimes(UNAUTHENTICATED_LIMIT);
+		expect(answers.map(({ body }) => JSON.stringify(body).includes("request_nonce"))).toEqual([
+			...Array(UNAUTHENTICATED_LIMIT).fill(true),
+			...Array(UNAUTHENTICATED_LIMIT + 1).fill(false),
+		]);
+		// The signature of an enabled device is also checked before any limit. Only requests
+		// within the device's limit cause a second read.
+		expect(verifier).toHaveBeenCalledTimes(requests);
 		expect(reads).toHaveBeenCalledTimes(requests + UNAUTHENTICATED_LIMIT);
 	});
 
@@ -412,6 +417,45 @@ function registerThrottling(test: Test) {
 	});
 }
 
+function registerUnsignedRequests(test: Test) {
+	const wrongNonce = { "X-Opencode-Nonce": "other" };
+	const cases = Object.keys(REFUSED).flatMap((name) =>
+		(["catalog", "members", "view"] as const).map((route) => [name, route] as const),
+	);
+	test.for(cases)(
+		"requests that a %s device didn't sign don't use up its limits on the %s route",
+		async ([name, route], { fixture: f }) => {
+			await seed(f);
+			const { error, arrange } = REFUSED[name] as (typeof REFUSED)[string];
+			await arrange(f);
+			const { read } = fixtureApp(f);
+			const path = ROUTES[route](f);
+			const statuses: number[] = [];
+			for (const device of [memberId(f), memberId(f, "peer"), `${memberId(f)}-stranger`])
+				for (let n = 0; n < UNAUTHENTICATED_LIMIT; n += 1)
+					statuses.push((await read(path, { ...wrongNonce, "X-Opencode-Device": device })).status);
+			// The limit of the path still applies to them.
+			expect(statuses.filter((status) => status !== 429)).toHaveLength(UNAUTHENTICATED_LIMIT);
+
+			for (let n = 0; n < UNAUTHENTICATED_LIMIT; n += 1)
+				expect((await read(path)).body).toEqual(bound(f, error));
+			expect((await read(path)).status).toBe(429);
+		},
+	);
+
+	test("an unsigned request for a disabled device never causes a second read", async ({
+		fixture: f,
+	}) => {
+		await seed(f);
+		await disable(f);
+		const { read } = fixtureApp(f);
+		const reads = countReads(f.store);
+		const requests = UNAUTHENTICATED_LIMIT + 2;
+		for (let n = 0; n < requests; n += 1) await read(catalogPath(f), wrongNonce);
+		expect(reads).toHaveBeenCalledTimes(requests);
+	});
+}
+
 function registerDeviceLimit(test: Test) {
 	test("asking for many Spaces doesn't get a disabled device more checks", async ({
 		fixture: f,
@@ -429,7 +473,7 @@ function registerDeviceLimit(test: Test) {
 			...Array(requests - UNAUTHENTICATED_LIMIT).fill({ error: "device_disabled" }),
 		]);
 		expect(answers.at(-1)?.headers).not.toHaveProperty("retry-after");
-		expect(verifier).toHaveBeenCalledTimes(UNAUTHENTICATED_LIMIT);
+		expect(verifier).toHaveBeenCalledTimes(requests);
 		expect(reads).toHaveBeenCalledTimes(requests + UNAUTHENTICATED_LIMIT);
 	});
 
