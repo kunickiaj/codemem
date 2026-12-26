@@ -578,6 +578,10 @@ stored key is retained under another device ID. The final write pins the current
 public key or row absence across hashing; changed evidence cannot refresh an
 unconfirmed attempt into success.
 
+The admin enable action has a narrower check, because it writes no key or person. It
+refuses only an ownership record that disagrees with the enrollment, as described under
+"Turning a device on" in `coordinator-device-revocations.md`.
+
 Ownership denial uses `device_ownership_requires_verified_identity` (HTTP 403)
 after existing admission and rate limits. Revocation retains its earlier denial
 priority and reactivation behavior. Missing or unconfirmed ownership storage uses

@@ -38,6 +38,14 @@ function isMissingDeviceError(cause: unknown): boolean {
 	return message.includes("device_not_found") || message.includes("device not found");
 }
 
+function deviceActionFailure(kind: string, cause: unknown): string {
+	const ownedByAnother =
+		cause instanceof Error && cause.message.includes("device_ownership_requires_verified_identity");
+	if (kind === "enable" && ownedByAnother)
+		return "The device was not enabled. Its ID or key is recorded for a different device or person. Check whose device this is before you change it.";
+	return `Could not ${kind} the legacy coordinator device. Sharing policy is unchanged; check coordinator recovery status and retry.`;
+}
+
 export interface CoordinatorAdminActionDeps {
 	renderShell: () => void;
 	reloadData: () => Promise<void>;
@@ -379,10 +387,7 @@ export function createCoordinatorAdminActions(
 					);
 				}
 			} else {
-				showGlobalNotice(
-					`Could not ${kind} the legacy coordinator device. Sharing policy is unchanged; check coordinator recovery status and retry.`,
-					"warning",
-				);
+				showGlobalNotice(deviceActionFailure(kind, error), "warning");
 			}
 		} finally {
 			coordinatorAdminState.deviceActionPendingId = "";

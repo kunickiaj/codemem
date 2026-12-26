@@ -310,15 +310,32 @@ type LegacyEnableInput = {
 	storeKeyId: boolean;
 };
 
+/**
+ * True when an ownership record of the device ID or key describes something else than this
+ * enrollment: another device, another key, or another person than the one the enrollment
+ * names. Turning a device on writes none of those, so a record that agrees doesn't stop it.
+ */
+function conflictingOwnership({ groupId, deviceId, keyId }: LegacyEnableInput) {
+	return {
+		sql: `EXISTS (SELECT 1 FROM coordinator_device_ownership_bindings b
+WHERE (b.device_id = ? OR b.key_id = ?) AND NOT EXISTS (
+SELECT 1 FROM enrolled_devices e WHERE e.group_id = ? AND e.device_id = ?
+AND b.device_id = e.device_id AND b.key_id = ?
+AND (e.identity_id IS NULL OR e.identity_id = b.identity_id)))`,
+		values: [deviceId, keyId, groupId, deviceId, keyId],
+	};
+}
+
 export function legacyEnableWriteStatement(input: LegacyEnableInput): LegacyEnrollmentStatement {
 	const { groupId, deviceId, publicKey, keyId, storeKeyId } = input;
 	const storedKey = enrollmentKeyIdSql(storeKeyId);
 	const removal = storeKeyId ? activeEnrollmentRemoval(input) : null;
+	const ownership = conflictingOwnership(input);
 	return {
 		sql: `UPDATE enrolled_devices SET enabled = 1${storedKey.assignment}
 WHERE group_id = ? AND device_id = ? AND public_key = ?
 AND NOT ${DEVICE_REVOCATION_SUBJECT_EXISTS_SQL}
-AND NOT ${DEVICE_OWNERSHIP_SUBJECT_EXISTS_SQL}${removal ? ` AND NOT ${removal.sql}` : ""}`,
+AND NOT ${ownership.sql}${removal ? ` AND NOT ${removal.sql}` : ""}`,
 		values: [
 			...(storeKeyId ? [enrollmentKeyIdColumn(keyId)] : []),
 			groupId,
@@ -326,8 +343,7 @@ AND NOT ${DEVICE_OWNERSHIP_SUBJECT_EXISTS_SQL}${removal ? ` AND NOT ${removal.sq
 			publicKey,
 			deviceId,
 			keyId,
-			deviceId,
-			keyId,
+			...ownership.values,
 			...(removal?.values ?? []),
 		],
 	};
@@ -336,7 +352,7 @@ AND NOT ${DEVICE_OWNERSHIP_SUBJECT_EXISTS_SQL}${removal ? ` AND NOT ${removal.sq
 export function legacyEnableDenialStatement(input: LegacyEnableInput): LegacyEnrollmentStatement {
 	const { deviceId, keyId, publicKey, storeKeyId } = input;
 	const removal = storeKeyId ? activeEnrollmentRemoval(input) : null;
-	const ownership = publicKey !== null;
+	const ownership = publicKey === null ? null : conflictingOwnership(input);
 	return {
 		// Revocation alone has historically returned false. Name it when it outranks removal.
 		sql: `SELECT CASE
@@ -346,8 +362,8 @@ WHEN removed THEN 'device_removed'
 ELSE 'invite_identity_conflict' END AS denial
 FROM (SELECT ${removal?.sql ?? "0"} AS removed,
 ${DEVICE_REVOCATION_SUBJECT_EXISTS_SQL} AS revoked,
-${ownership ? DEVICE_OWNERSHIP_SUBJECT_EXISTS_SQL : "0"} AS owned)`,
-		values: [...(removal?.values ?? []), deviceId, keyId, ...(ownership ? [deviceId, keyId] : [])],
+${ownership?.sql ?? "0"} AS owned)`,
+		values: [...(removal?.values ?? []), deviceId, keyId, ...(ownership?.values ?? [])],
 	};
 }
 
