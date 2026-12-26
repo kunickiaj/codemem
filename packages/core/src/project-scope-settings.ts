@@ -5,10 +5,7 @@ import { claimLocalOrigin } from "./local-origin-claim.js";
 import { readableMemorySql } from "./local-read-context.js";
 import { withNewPlacement } from "./memory-placement.js";
 import { repositoryIdentityFromMetadata } from "./project.js";
-import {
-	ProjectChangeUnavailableError,
-	ProjectMappingChangeUnavailableError,
-} from "./project-change-unavailable.js";
+import { ProjectMappingChangeUnavailableError } from "./project-change-unavailable.js";
 import { cleanProjectIdentity, isMalformedProjectIdentity } from "./project-identity.js";
 import { projectInventoryGroupKeys, projectInventoryNameKey } from "./project-inventory-groups.js";
 import { receivedProjectOriginSql } from "./project-inventory-index.js";
@@ -236,14 +233,6 @@ export interface ProjectScopeMappingChangeGuardrailAnalysis {
 }
 
 const PEER_RECEIVED_WORKSPACE_IDENTITY_PREFIX = "peer-received:";
-
-export interface ReassignProjectScopeInventoryProjectResult {
-	workspace_identity: string;
-	project: string;
-	previous_projects: string[];
-	moved_session_count: number;
-	moved_memory_count: number;
-}
 
 interface ProjectScopeCandidateRow {
 	id: number;
@@ -2609,49 +2598,6 @@ function pruneEmptyProjects(
 	return projects.filter((project) => !prunable.has(project) || listedGroups.has(groupOf(project)));
 }
 
-function projectRowsForScopeReassignment(db: Database): ProjectScopeCandidateRow[] {
-	return db
-		.prepare(
-			`SELECT s.id, s.started_at, s.cwd, s.project, s.git_remote, s.git_branch,
-				s.metadata_json,
-				(
-					SELECT mi.workspace_id FROM memory_items mi
-					WHERE mi.session_id = s.id
-					  AND mi.workspace_id IS NOT NULL
-					  AND TRIM(mi.workspace_id) <> ''
-					ORDER BY mi.id DESC LIMIT 1
-				) AS workspace_id,
-				COUNT(mi_count.id) AS memory_count
-			 FROM sessions s
-			 LEFT JOIN memory_items mi_count ON mi_count.session_id = s.id
-			 WHERE COALESCE(TRIM(s.git_remote), TRIM(s.cwd), TRIM(s.project), '') <> ''
-			    OR mi_count.id IS NOT NULL
-			 GROUP BY s.id`,
-		)
-		.all() as ProjectScopeCandidateRow[];
-}
-
-function sourceOwnedMemoriesForSessions(
-	db: Database,
-	sessionIds: number[],
-	deviceId: string,
-): Array<{ id: number; project: string | null; session_id: number; scope_id: string | null }> {
-	const placeholders = sessionIds.map(() => "?").join(", ");
-	return db
-		.prepare(
-			`SELECT id, session_id, project, scope_id FROM memory_items
-			 WHERE session_id IN (${placeholders})
-			   AND active = 1
-			   AND (origin_device_id IS NULL OR TRIM(origin_device_id) = '' OR origin_device_id = ?)`,
-		)
-		.all(...sessionIds, deviceId) as Array<{
-		id: number;
-		project: string | null;
-		session_id: number;
-		scope_id: string | null;
-	}>;
-}
-
 function assertScopeWritesAllowed(
 	scopeIds: Array<string | null>,
 	canWriteScope?: (scopeId: string | null) => boolean,
@@ -2659,144 +2605,6 @@ function assertScopeWritesAllowed(
 	if (canWriteScope && [...new Set(scopeIds)].some((scopeId) => !canWriteScope(scopeId))) {
 		throw new Error("unauthorized_scope");
 	}
-}
-
-function validatedReassignmentInput(input: {
-	deviceId: string;
-	workspaceIdentity: string;
-	project: string;
-}): { deviceId: string; workspaceIdentity: string; project: string } {
-	const deviceId = clean(input.deviceId);
-	if (!deviceId) throw new Error("device_id must be a non-empty string");
-	const workspaceIdentity = normalizeWorkspaceIdentity(input.workspaceIdentity);
-	if (!workspaceIdentity) throw new Error("workspace_identity must be a non-empty string");
-	if (workspaceIdentity.startsWith("unmapped:")) {
-		throw new Error("unmapped projects cannot be reassigned until they have a stable identity");
-	}
-	const project = clean(input.project);
-	if (!project) throw new Error("project must be a non-empty string");
-	return { deviceId, workspaceIdentity, project };
-}
-
-/**
- * Answers for a Project that already has the requested name, and refuses any other name.
- *
- * Peer filters and Project records choose recipients by name, and a session's name also files its
- * later captures. No store records who was last approved to receive a memory, so nothing here can
- * prove that another name keeps the same recipients (ADR 0011). A matching name or origin, a
- * common Space, a private memory and an empty peer list are not proof.
- *
- * Reads only. A refusal and an answer both leave names, pending Spaces and queued ops as they are.
- */
-export function reassignProjectScopeInventoryProject(
-	db: Database,
-	input: {
-		deviceId: string;
-		workspaceIdentity: string;
-		project: string;
-		canWriteScope?: (scopeId: string | null) => boolean;
-	},
-): ReassignProjectScopeInventoryProjectResult {
-	// One read snapshot, so the permission check and the comparison see the same rows.
-	return db.transaction(() => checkInventoryProjectName(db, input)).deferred();
-}
-
-function checkInventoryProjectName(
-	db: Database,
-	input: Parameters<typeof reassignProjectScopeInventoryProject>[1],
-): ReassignProjectScopeInventoryProjectResult {
-	const { deviceId, workspaceIdentity, project } = validatedReassignmentInput(input);
-	const matched = inventorySessions(db, workspaceIdentity);
-	assertStoredSpacesReadable(db, matched, input.canWriteScope);
-	const { sessions, memories } = sourceOwnedSelection(db, matched, deviceId);
-	assertSessionMemoryWritesAllowed(db, sessions, input.canWriteScope);
-	// Only a null label takes the session's name. Some readers use a blank one as the name. Earlier
-	// versions kept a memory's label that differs only in the spaces around it, so that is no change.
-	const alreadyNamed =
-		sessions.every((session) => session.project === project) &&
-		memories.every((memory) => memory.project === null || clean(memory.project) === project);
-	if (!alreadyNamed) throw new ProjectChangeUnavailableError();
-	return {
-		moved_memory_count: 0,
-		moved_session_count: 0,
-		previous_projects: [project],
-		project,
-		workspace_identity: workspaceIdentity,
-	};
-}
-
-function inventorySessions(db: Database, workspaceIdentity: string): ProjectScopeCandidateRow[] {
-	const rows = projectRowsForScopeReassignment(db);
-	const mappings = readStoredMappings(db);
-	const repositoryIdentityByCwd = repositoryIdentitiesByCwd(db, rows, mappings);
-	const matched = rows.filter((row) => {
-		const identity = workspaceIdentityForRow(identifyRepositoryRow(row, repositoryIdentityByCwd));
-		return identity.value === workspaceIdentity;
-	});
-	if (matched.length === 0) throw new Error("project identity not found");
-	return matched;
-}
-
-/**
- * The sessions and memories a name for this Project would apply to. It leaves out other devices'
- * memories, so a difference in one of those doesn't show in the answer.
- */
-function sourceOwnedSelection(db: Database, matched: ProjectScopeCandidateRow[], deviceId: string) {
-	const memories = sourceOwnedMemoriesForSessions(
-		db,
-		matched.map((row) => row.id),
-		deviceId,
-	);
-	const sourceOwnedSessionIds = new Set(memories.map((memory) => memory.session_id));
-	const sessions = matched.filter(
-		(row) => sourceOwnedSessionIds.has(row.id) || Number(row.memory_count ?? 0) === 0,
-	);
-	if (sessions.length === 0) {
-		throw new Error("project identity has no source-owned memories on this device");
-	}
-	return { sessions, memories };
-}
-
-/**
- * Denies a user's request for a Project with a memory stored under an untrimmed Space, such as "  ".
- * Write checks trim it and reads match it exactly, so only such a memory can be writable but
- * unreadable. Answering from its label or state would reveal them, so this ignores both.
- */
-function assertStoredSpacesReadable(
-	db: Database,
-	sessions: Array<{ id: number }>,
-	canWriteScope?: (scopeId: string | null) => boolean,
-): void {
-	if (!canWriteScope) return;
-	const scopeIds = db
-		.prepare(
-			`SELECT DISTINCT scope_id FROM memory_items
-			 WHERE scope_id IS NOT NULL AND session_id IN (${sessions.map(() => "?").join(", ")})`,
-		)
-		.pluck()
-		.all(...sessions.map((session) => session.id)) as string[];
-	assertScopeWritesAllowed(
-		scopeIds.filter((scopeId) => scopeId.trim() !== scopeId),
-		canWriteScope,
-	);
-}
-
-function assertSessionMemoryWritesAllowed(
-	db: Database,
-	sessions: Array<{ id: number }>,
-	canWriteScope?: (scopeId: string | null) => boolean,
-): void {
-	if (!canWriteScope || sessions.length === 0) return;
-	const scopes = db
-		.prepare(
-			`SELECT id FROM memory_items
-		 WHERE session_id IN (${sessions.map(() => "?").join(", ")})`,
-		)
-		.all(...sessions.map((session) => session.id)) as Array<{ id: number }>;
-	assertScopeWritesAllowed(
-		scopes.map((memory) => resolveMemoryScopeId(db, memory.id)),
-		canWriteScope,
-	);
 }
 
 /** Denies values that no mapping on this device may have. */

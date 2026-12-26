@@ -7,7 +7,6 @@ import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures
 import { seedEarlierProjectMapping } from "./earlier-project-mapping-test-fixtures.js";
 import {
 	deleteProjectScopeSettingsMapping,
-	reassignProjectScopeInventoryProject,
 	upsertProjectScopeSettingsMapping,
 	upsertProjectScopeSettingsMappings,
 } from "./project-scope-settings.js";
@@ -104,13 +103,6 @@ function mutate(action: string) {
 	if (action === "forget") return store.forgetForUser(memoryId);
 	if (action === "visibility") return store.updateMemoryVisibilityForUser(memoryId, "private");
 	if (action === "project") return store.moveMemoryProjectForUser(memoryId, "renamed");
-	if (action === "inventory")
-		return reassignProjectScopeInventoryProject(store.db, {
-			deviceId: store.deviceId,
-			workspaceIdentity: "/fixture/project",
-			project: "renamed",
-			canWriteScope: (scopeId) => store.isScopeWritable(scopeId),
-		});
 	const canWriteScope = (scopeId: string | null) => store.isScopeWritable(scopeId);
 	if (action === "mapping delete")
 		return deleteProjectScopeSettingsMapping(store.db, storedMapping().id, { canWriteScope });
@@ -134,7 +126,6 @@ const actions = [
 	"forget",
 	"visibility",
 	"project",
-	"inventory",
 	"mapping",
 	"mapping batch",
 	"mapping delete",
@@ -142,7 +133,6 @@ const actions = [
 ];
 /** Allowed by the scope, but refused because the devices that receive the memory could change. */
 const pausedActions: Record<string, string> = {
-	inventory: "Project change unavailable",
 	mapping: "Space change unavailable",
 	"mapping batch": "Space change unavailable",
 	"mapping delete": "Space change unavailable",
@@ -163,7 +153,7 @@ it.each(deniedCases)(
 		// Act
 		const attempt = () => mutate(action);
 		if (action === "forget") expect(attempt()).toBe(false);
-		else if (["inventory", "mapping delete", "mapping resave"].includes(action))
+		else if (["mapping delete", "mapping resave"].includes(action))
 			expect(attempt).toThrow("unauthorized_scope");
 		// The same answer as for a missing memory, even for the project it is already in.
 		else if (action === "project") {
@@ -504,7 +494,7 @@ it.each([false, true])(
 	},
 );
 
-it.each(["project", "inventory"])(
+it.each(["project"])(
 	"denies %s attribution when a pending sibling resolves to revoked managed scope",
 	async (action) => {
 		// Arrange: the requested memory is Local; only its sibling has a pending managed assignment.
