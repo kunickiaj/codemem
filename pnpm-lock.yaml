@@ -168,8 +168,8 @@ catalogs:
       specifier: ^2.5.11
       version: 2.5.11
     '@hono/node-server':
-      specifier: ^2.1.1
-      version: 2.1.1
+      specifier: ^2.1.6
+      version: 2.1.6
     '@types/better-sqlite3':
       specifier: ^9.6.0
       version: 9.6.0
@@ -177,8 +177,8 @@ catalogs:
       specifier: ^0.45.2
       version: 0.45.2
     hono:
-      specifier: ^4.13.5
-      version: 4.13.5
+      specifier: ^4.13.28
+      version: 4.13.28
     limiter:
       specifier: ^3.0.0
       version: 3.0.0
@@ -201,8 +201,8 @@ catalogs:
 overrides:
   better-sqlite3: 13.0.3
   fast-uri: 3.1.9
-  '@modelcontextprotocol/sdk>@hono/node-server': 1.19.17
-  '@modelcontextprotocol/sdk>hono': 4.13.5
+  '@modelcontextprotocol/sdk>@hono/node-server': 1.19.18
+  '@modelcontextprotocol/sdk>hono': 4.13.28
   express-rate-limit>ip-address: 10.7.4
   express>body-parser: 2.4.0
   express>qs: 6.16.1
@@ -272,7 +272,7 @@ importers:
         version: link:../viewer-server
       '@hono/node-server':
         specifier: 'catalog:'
-        version: 2.1.1(hono@4.13.5)
+        version: 2.1.6(hono@4.13.28)
       commander:
         specifier: ^15.0.0
         version: 15.0.0
@@ -386,7 +386,7 @@ importers:
         version: 4.1.0
       hono:
         specifier: 'catalog:'
-        version: 4.13.5
+        version: 4.13.28
       limiter:
         specifier: 'catalog:'
         version: 3.0.0
@@ -652,13 +652,13 @@ importers:
         version: link:../core
       '@hono/node-server':
         specifier: 'catalog:'
-        version: 2.1.1(hono@4.13.5)
+        version: 2.1.6(hono@4.13.28)
       drizzle-orm:
         specifier: 'catalog:'
         version: 0.45.2(@cloudflare/workers-types@5.20261019.1)(@opentelemetry/api@1.9.0)(@types/better-sqlite3@9.6.0)(better-sqlite3@13.0.3)
       hono:
         specifier: 'catalog:'
-        version: 4.13.5
+        version: 4.13.28
       limiter:
         specifier: 'catalog:'
         version: 3.0.0
@@ -1659,15 +1659,9 @@ packages:
       '@modelcontextprotocol/sdk':
         optional: true
 
-  '@hono/node-server@1.19.17':
-    resolution: {integrity: sha512-dSneS5qhiauZWGDCeK4o695Xd9nUNjviSZCMQrj10eetr8Uln1ucn6bbphOM6UynAMMtNIzZNSpL9vnASJwrPQ==}
+  '@hono/node-server@1.19.18':
+    resolution: {integrity: sha512-609kppIP9GITS+EwPyB6Kiq8z2yXONaYD1VHpo7MMP9celRJYbkFr9KakJncHwK0EK/XYtlogqmrLchDv5HX5w==}
     engines: {node: '>=18.14.1'}
-    peerDependencies:
-      hono: ^4
-
-  '@hono/node-server@2.1.1':
-    resolution: {integrity: sha512-ELuehkj5VCBdgEw9zs+ivkKwyzzUCSQuE96YmiPvn1ECBoZCczbFXJLeEGMTYjphP6gydh4pHMqEYPVMYUVgQg==}
-    engines: {node: '>=20'}
     peerDependencies:
       hono: ^4
 
@@ -3930,8 +3924,8 @@ packages:
   highlight.js@10.7.3:
     resolution: {integrity: sha512-tzcUFauisWKNHaRkN4Wjl/ZA07gENAjFl3J/c480dprkGTg5EQstgaNFqBfUqCq54kZRIEcreTsAgF/m2quD7A==}
 
-  hono@4.13.5:
-    resolution: {integrity: sha512-O6+/eCYRkzzzy0rPWwKLiGBR1nFuUPZynnwjxN1MBA62NNqbT0wQEzQyK2gSO5yDIDB336sXQleAhOHrzlYyKw==}
+  hono@4.13.28:
+    resolution: {integrity: sha512-LasKPaq2ZPkVTAOZj374th7lD1UXJx3Pl6dBmGzMi1KAoLd9JIiRABP8mlA3oKKF5JQmVD3EtBMUjVY6CtCwtw==}
     engines: {node: '>=16.9.0'}
 
   hosted-git-info@9.0.3:
@@ -6444,18 +6438,14 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@hono/node-server@1.19.17(hono@4.13.5)':
+  '@hono/node-server@1.19.18(hono@4.13.28)':
     dependencies:
-      hono: 4.13.5
+      hono: 4.13.28
     optional: true
 
-  '@hono/node-server@2.1.1(hono@4.13.5)':
+  '@hono/node-server@2.1.6(hono@4.13.28)':
     dependencies:
-      hono: 4.13.5
-
-  '@hono/node-server@2.1.6(hono@4.13.5)':
-    dependencies:
-      hono: 4.13.5
+      hono: 4.13.28
 
   '@huggingface/jinja@0.5.9': {}
 
@@ -6714,13 +6704,13 @@ snapshots:
 
   '@modelcontextprotocol/node@2.1.2(@modelcontextprotocol/server@2.4.0)':
     dependencies:
-      '@hono/node-server': 2.1.6(hono@4.13.5)
+      '@hono/node-server': 2.1.6(hono@4.13.28)
       '@modelcontextprotocol/server': 2.4.0
-      hono: 4.13.5
+      hono: 4.13.28
 
   '@modelcontextprotocol/sdk@1.32.1(supports-color@10.2.2)(zod@4.6.6)':
     dependencies:
-      '@hono/node-server': 1.19.17(hono@4.13.5)
+      '@hono/node-server': 1.19.18(hono@4.13.28)
       ajv: 8.20.0
       ajv-formats: 3.0.1
       content-type: 1.0.5
@@ -6730,7 +6720,7 @@ snapshots:
       eventsource-parser: 3.1.0
       express: 5.3.0(supports-color@10.2.2)
       express-rate-limit: 8.7.0(express@5.3.0(supports-color@10.2.2))(supports-color@10.2.2)
-      hono: 4.13.5
+      hono: 4.13.28
       jose: 6.2.12
       json-schema-typed: 8.0.2
       pkce-challenge: 5.0.1
@@ -8616,7 +8606,7 @@ snapshots:
 
   highlight.js@10.7.3: {}
 
-  hono@4.13.5: {}
+  hono@4.13.28: {}
 
   hosted-git-info@9.0.3:
     dependencies:
