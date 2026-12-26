@@ -1005,7 +1005,13 @@ export {
 	updateMaintenanceJob,
 } from "./maintenance-jobs.js";
 export { recordProjectSpacesWith } from "./managed-project-record.js";
-export { missingMemoryAuthorTriggers } from "./memory-author-schema.js";
+export {
+	type AuthorRecordRepair,
+	type AuthorTriggerRepair,
+	planAuthorTriggerRepair,
+	repairAuthorTriggers,
+} from "./memory-author-repair.js";
+export { authorTriggerWarning, missingMemoryAuthorTriggers } from "./memory-author-schema.js";
 export {
 	listMemoryCopies,
 	type MemoryCopyState,

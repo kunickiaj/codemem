@@ -16,6 +16,7 @@ import {
 	mkdirSync,
 	openSync,
 	readdirSync,
+	realpathSync,
 	type Stats,
 	statSync,
 	unlinkSync,
@@ -436,6 +437,46 @@ function mustKeepJournalMode(db: DatabaseType): boolean {
 interface ConnectSteps {
 	open?: (path: string) => DatabaseType;
 	validate?: (db: DatabaseType) => void;
+}
+
+/** Whether a codemem with a newer schema version marked the store, in either place. */
+export function hasNewerSchemaVersion(db: DatabaseType): boolean {
+	if (getSchemaVersion(db) > SCHEMA_VERSION) return true;
+	if (!tableExists(db, "schema_compat_state")) return false;
+	const marked = db
+		.prepare("SELECT 1 FROM schema_compat_state WHERE applied_schema_version > ?")
+		.get(SCHEMA_VERSION);
+	return marked !== undefined;
+}
+
+/** The one file a repair works on, so that a link or a default changed meanwhile can't move it. */
+export function locateStoreForRepair(dbPath: string): string {
+	assertNotRealCodememPath(dbPath, "store");
+	const path = locateWritableStore(dbPath);
+	return existsSync(path) ? realpathSync(path) : resolve(path);
+}
+
+/** Opens exactly this file: nothing is looked up, created, repaired or upgraded on the way. */
+export function openStoreForRepair(
+	path: string,
+	{ readonly }: { readonly: boolean },
+): DatabaseType {
+	assertNotRealCodememPath(path, "store");
+	const db = openDeviceDatabase(path, { fileMustExist: true, readonly });
+	db.pragma("foreign_keys = ON");
+	db.pragma("busy_timeout = 5000");
+	return db;
+}
+
+/**
+ * Runs the pending schema steps on a connection that is already open, so that they change the
+ * file it holds and nothing is found again by path. Only for a store that is past every step that
+ * must run alone, as those are refused here. Closes db when it fails.
+ */
+export function upgradeOpenStore(db: DatabaseType): void {
+	connectWithValidation(db.name, { open: () => db });
+	assertSchemaReady(db);
+	ensureAdditiveSchemaCompatibility(db);
 }
 
 /** A repair run apart from the others. Like them, it fails on a lost trigger if it changed the schema. */
