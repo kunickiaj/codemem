@@ -1,0 +1,178 @@
+import { gen, property } from "@anomaly/tear/pbt";
+import { propTest } from "@anomaly/tear/pbt/vitest";
+import { describe, expect, it } from "vitest";
+import {
+	audienceRun,
+	identity,
+	setMembership,
+	snapshot,
+	turnOff,
+} from "./coordinator-audience-derivation-test-harness.js";
+import {
+	type Editor,
+	editorRun,
+	registerSpaceAudienceCommitTests,
+} from "./coordinator-space-audience-commit-test-harness.js";
+import { denySpace } from "./coordinator-space-audience-plan-test-harness.js";
+import { withAudienceDatabase } from "./coordinator-space-audience-sqlite-test-fixture.js";
+
+const run = editorRun(
+	audienceRun((use) => withAudienceDatabase((fixture) => use(fixture)), 90_000),
+);
+
+describe("SQLite Space audience commit", () => {
+	registerSpaceAudienceCommitTests((use) => withAudienceDatabase((fixture) => use(fixture)));
+
+	it.each([
+		["coordinator_scope_membership_effect_receipts", "INSERT"],
+		["coordinator_scope_membership_audit_log", "INSERT"],
+		["coordinator_scope_memberships", "INSERT"],
+		["coordinator_scope_memberships", "UPDATE"],
+	])("writes nothing when a trigger on %s skips an %s", (table, verb) =>
+		run(async ({ db, device, edit }) => {
+			const [lost, gained] = [await device("a", { membership: true }), await device("b")];
+			await db.query(
+				`CREATE TRIGGER skips BEFORE ${verb} ON ${table} BEGIN SELECT RAISE(IGNORE); END`,
+			);
+			const before = await snapshot(db);
+			await expect(edit([gained.entry])).rejects.toThrow("space_audience_commit_incomplete");
+			expect(await snapshot(db)).toEqual(before);
+			await db.query("DROP TRIGGER skips");
+			expect(await edit([gained.entry])).toMatchObject({ loses: [lost.deviceId] });
+		}),
+	);
+});
+
+it.each([
+	["role = 'owner'"],
+	["membership_epoch = membership_epoch + 1"],
+	["group_id = 'elsewhere'"],
+])("writes nothing when a trigger sets %s on a new membership", (assignment) =>
+	run(async ({ db, device, edit }) => {
+		const a = await device("a");
+		await db.query(
+			`CREATE TRIGGER changes AFTER INSERT ON coordinator_scope_memberships BEGIN
+			 UPDATE coordinator_scope_memberships SET ${assignment} WHERE device_id = NEW.device_id; END`,
+		);
+		const before = await snapshot(db);
+		await expect(edit([a.entry])).rejects.toThrow("space_audience_commit_incomplete");
+		expect(await snapshot(db)).toEqual(before);
+	}),
+);
+
+it.each([
+	[
+		"a receipt that names another device",
+		"coordinator_scope_membership_effect_receipts",
+		"UPDATE coordinator_scope_membership_effect_receipts SET device_id = 'other' WHERE effect_id = NEW.effect_id",
+	],
+	[
+		"an audit row that names another device",
+		"coordinator_scope_membership_audit_log",
+		"UPDATE coordinator_scope_membership_audit_log SET device_id = 'other' WHERE effect_id = NEW.effect_id",
+	],
+	[
+		"one more member",
+		"coordinator_scope_membership_audit_log",
+		"INSERT INTO coordinator_scope_memberships (scope_id, device_id, membership_epoch, updated_at) VALUES (NEW.scope_id, 'other', 2, 'then')",
+	],
+])("writes nothing when a trigger leaves %s", (_name, table, statement) =>
+	run(async ({ db, device, edit }) => {
+		const a = await device("a");
+		await db.query(`CREATE TRIGGER changes AFTER INSERT ON ${table} BEGIN ${statement}; END`);
+		const before = await snapshot(db);
+		await expect(edit([a.entry])).rejects.toThrow("space_audience_commit_incomplete");
+		expect(await snapshot(db)).toEqual(before);
+	}),
+);
+
+const COUNT = 5;
+const index = gen.int({ min: 0, max: COUNT - 1 });
+const steps = gen.array(
+	gen.record({
+		kind: gen.constantFrom("edit", "edit", "edit", "revoke", "deny", "off"),
+		target: index,
+		named: gen.array(index, { maxLength: COUNT }),
+		person: gen.bool(),
+	}),
+	{ minLength: 1, maxLength: 8 },
+);
+
+type Step = { kind: string; target: number; named: number[]; person: boolean };
+type Device = Awaited<ReturnType<Editor["device"]>>;
+
+/** Which devices should have a membership, worked out apart from the coordinator's own rules. */
+class Model {
+	readonly denied = new Set<string>();
+	readonly off = new Set<string>();
+	constructor(readonly status: Map<string, string>) {}
+
+	edit(devices: Device[], isAllowed: (device: Device) => boolean) {
+		for (const device of devices) {
+			const { deviceId } = device;
+			const allowed = isAllowed(device) && !this.denied.has(deviceId);
+			const status = this.status.get(deviceId);
+			if (status === "active" && !allowed) this.status.set(deviceId, "revoked");
+			if (!status && allowed && !this.off.has(deviceId)) this.status.set(deviceId, "active");
+		}
+	}
+}
+
+async function takeStep(editor: Editor, model: Model, devices: Device[], step: Step) {
+	const target = devices[step.target] as Device;
+	const { deviceId, identityId } = target;
+	switch (step.kind) {
+		case "revoke":
+			if (!model.status.has(deviceId)) return;
+			await setMembership(editor.db, target, "status = 'revoked'");
+			model.status.set(deviceId, "revoked");
+			return;
+		case "deny":
+			if (!model.denied.has(deviceId)) await denySpace(editor, target);
+			model.denied.add(deviceId);
+			return;
+		case "off":
+			await turnOff(editor.db, target);
+			model.off.add(deviceId);
+			return;
+		default: {
+			const named = devices.filter((_device, i) => step.named.includes(i));
+			const entries = named.map(({ entry }) => entry);
+			const people = step.person ? [identity(identityId)] : [];
+			const result = await editor.edit([...entries, ...people]);
+			expect(result).toMatchObject({ kind: "committed" });
+			model.edit(
+				devices,
+				(device) => named.includes(device) || (step.person && device.identityId === identityId),
+			);
+		}
+	}
+}
+
+const memberStatus = async ({ db }: Editor) =>
+	new Map(
+		(await db.query("SELECT device_id, status FROM coordinator_scope_memberships")).map(
+			(row) => Object.values(row as object) as [string, string],
+		),
+	);
+
+propTest(
+	"keeps the members in line with the audience through any sequence of edits and refusals",
+	{ maxRuns: 60, failureDir: ".tmp/tear-failures" },
+	property(gen.tuple(steps, gen.array(index, { maxLength: 3 })), ([sequence, members]) =>
+		run(async (editor) => {
+			const devices: Device[] = [];
+			for (let i = 0; i < COUNT; i++) {
+				// The first two devices belong to one person.
+				const identityId = `person-${Math.max(1, i)}`;
+				const membership = members.includes(i);
+				devices.push(await editor.device(`d${i}`, { membership, identityId }));
+			}
+			const model = new Model(await memberStatus(editor));
+			for (const step of sequence) {
+				await takeStep(editor, model, devices, step);
+				expect(await memberStatus(editor)).toEqual(model.status);
+			}
+		}),
+	),
+);
