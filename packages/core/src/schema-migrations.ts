@@ -1623,6 +1623,20 @@ function checkedHistory(db: Database, migrations: readonly SchemaMigration[]) {
 	return recorded;
 }
 
+/**
+ * The steps a store has recorded. Throws on a record this codemem can't continue, and on any step
+ * it doesn't know, also one that doesn't block older releases.
+ */
+export function knownRecordedSteps(db: Database): ReadonlySet<number> {
+	const recorded = checkedHistory(db, SCHEMA_MIGRATIONS);
+	const unknown = [...recorded.keys()].find((id) => id > SCHEMA_MIGRATIONS.length);
+	if (unknown !== undefined)
+		throw new Error(
+			`A newer codemem changed this store (step ${unknown}). Run the command with that version.`,
+		);
+	return new Set(recorded.keys());
+}
+
 /** Read-only check so direct writers skip baseline repair on an up-to-date store. */
 export function hasPendingSchemaMigrations(db: Database): boolean {
 	const recorded = checkedHistory(db, SCHEMA_MIGRATIONS);
@@ -1702,9 +1716,11 @@ export function applySchemaMigrations(
 			const pending = migrations.filter((migration) => !current.has(migration.id));
 			const needsExclusiveStore = pending.some((migration) => migration.needsExclusiveStore);
 			if (needsExclusiveStore && current.size > 0) assertOnlyStoreConnection(db);
+			// A trigger that is already gone is the store's own loss, which the repair command ends.
+			assertMemoryAuthorTriggers(db);
 			for (const migration of pending) runStep(db, migration);
 			// Inside the transaction, so a step that loses one of these triggers isn't kept.
-			assertMemoryAuthorTriggers(db);
+			assertMemoryAuthorTriggers(db, { removedByUpgrade: true });
 			return pending.map((migration) => migration.id);
 		})
 		.immediate();

@@ -53,7 +53,13 @@ function questionRevision(
 		assignment ?? null,
 		[localActorId, readLocalIdentityGenerationMarker(db)?.generation ?? 0],
 	];
-	return createHash("sha256").update(JSON.stringify(about)).digest("hex");
+	// Repairing a lost trigger ends confirmations and changes the schema, so an answer given before
+	// it can't confirm again.
+	const shownWith =
+		kind === "confirm_own_device"
+			? [...about, db.pragma("schema_version", { simple: true })]
+			: about;
+	return createHash("sha256").update(JSON.stringify(shownWith)).digest("hex");
 }
 
 function questionsAbout(

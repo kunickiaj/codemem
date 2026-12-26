@@ -36,6 +36,8 @@ export interface OperationalStatusSnapshot {
 		device_questions?: Record<DeviceQuestionKind, number>;
 		/** Set when the store lacks a trigger, so what depends on it doesn't count. */
 		database_trigger_missing?: true;
+		/** What is missing includes the accepted keys, which the repair command can't restore. */
+		database_accepted_keys_missing?: true;
 	};
 	maintenance: {
 		state: OperationalMaintenanceState;
@@ -61,6 +63,14 @@ export interface OperationalStatusSnapshot {
 		/** Failed/error rows within the requested window. Does not predict retry eligibility. */
 		recent_failed_batches: number;
 	};
+}
+
+function authorTriggerState(db: Database) {
+	const missing = missingMemoryAuthorTriggers(db);
+	if (missing.length === 0) return {};
+	const state = { database_trigger_missing: true as const };
+	if (!missing.includes("memory_author_keys")) return state;
+	return { ...state, database_accepted_keys_missing: true as const };
 }
 
 function count(row: { count?: unknown } | undefined): number {
@@ -119,7 +129,7 @@ function collectSync(db: Database): OperationalStatusSnapshot["sync"] {
 	const unapplied = collectUnapplied(db);
 	return {
 		...(unapplied ? { unapplied } : {}),
-		...(missingMemoryAuthorTriggers(db).length > 0 ? { database_trigger_missing: true } : {}),
+		...authorTriggerState(db),
 		available: daemonTablePresent && peersTablePresent,
 		daemon_error: daemonError,
 		needs_attention: needsAttention,
