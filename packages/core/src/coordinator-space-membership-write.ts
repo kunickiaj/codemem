@@ -1,0 +1,157 @@
+import type { AuthLinkStatement } from "./coordinator-auth-link.js";
+import { AUDIENCE_ACTOR_TYPE } from "./coordinator-space-audience-plan.js";
+
+/** What a commit changes in one Space. */
+export interface SpaceMembershipChanges {
+	readonly scopeId: string;
+	readonly gains: readonly string[];
+	readonly loses: readonly string[];
+	readonly unchanged: readonly string[];
+}
+
+export interface MembershipWrite {
+	/** Names the commit row that this write belongs to. */
+	readonly commitId: string;
+	readonly signedBy: string;
+	readonly now: string;
+	readonly spaces: readonly SpaceMembershipChanges[];
+}
+
+const MAX_EPOCH = Number.MAX_SAFE_INTEGER;
+const OWN_RECEIPTS = "r.effect_id >= ? AND r.effect_id < ?";
+const effectPrefix = (commitId: string) => `audience:${commitId}:`;
+/** `;` follows `:`, so this holds every effect ID of the commit and no other. */
+const ownReceipts = (commitId: string) => [effectPrefix(commitId), `audience:${commitId};`];
+
+/**
+ * A grant copies the Space's values and a revocation keeps the membership's own. The insert has
+ * no conflict clause, so it can't bring back a membership that was revoked.
+ */
+function changeStatements(write: MembershipWrite, changes: string): AuthLinkStatement[] {
+	const { commitId, signedBy, now } = write;
+	const receiptValues = [effectPrefix(commitId), commitId, now, now, changes];
+	const receipts = (sql: string) => `INSERT INTO main.coordinator_scope_membership_effect_receipts(
+	 effect_id, action, request_json, outcome_applied, scope_id, device_id, role, status,
+	 membership_epoch, coordinator_id, group_id, manifest_issuer_device_id, manifest_hash,
+	 signed_manifest_json, updated_at, created_at) ${sql}`;
+	return [
+		{
+			sql: receipts(`SELECT ? || c.key, 'grant', json_object('commitId', ?), 1, s.scope_id,
+			 json_extract(c.value, '$[1]'), 'member', 'active', s.membership_epoch, s.coordinator_id,
+			 s.group_id, s.manifest_issuer_device_id, s.manifest_hash, NULL, ?, ?
+			 FROM json_each(?) c JOIN main.coordinator_scopes s
+			  ON s.scope_id = json_extract(c.value, '$[0]')
+			 WHERE json_extract(c.value, '$[2]') = 'grant'`),
+			values: receiptValues,
+		},
+		{
+			sql: receipts(`SELECT ? || c.key, 'revoke', json_object('commitId', ?), 1, m.scope_id,
+			 m.device_id, m.role, 'revoked', min(m.membership_epoch + 1, ${MAX_EPOCH}),
+			 m.coordinator_id, m.group_id, m.manifest_issuer_device_id, m.manifest_hash,
+			 m.signed_manifest_json, ?, ?
+			 FROM json_each(?) c JOIN main.coordinator_scope_memberships m
+			  ON m.scope_id = json_extract(c.value, '$[0]')
+			  AND m.device_id = json_extract(c.value, '$[1]')
+			 WHERE json_extract(c.value, '$[2]') = 'revoke'`),
+			values: receiptValues,
+		},
+		{
+			sql: `INSERT INTO main.coordinator_scope_membership_audit_log(
+			 effect_id, action, scope_id, device_id, role, status, membership_epoch, previous_role,
+			 previous_status, previous_membership_epoch, coordinator_id, group_id, actor_type, actor_id,
+			 manifest_hash, created_at)
+			 SELECT r.effect_id, r.action, r.scope_id, r.device_id, r.role, r.status, r.membership_epoch,
+			  m.role, m.status, m.membership_epoch, r.coordinator_id, r.group_id, '${AUDIENCE_ACTOR_TYPE}', ?,
+			  r.manifest_hash, r.created_at
+			 FROM main.coordinator_scope_membership_effect_receipts r
+			 LEFT JOIN main.coordinator_scope_memberships m
+			  ON m.scope_id = r.scope_id AND m.device_id = r.device_id
+			 WHERE ${OWN_RECEIPTS}`,
+			values: [signedBy, ...ownReceipts(commitId)],
+		},
+		{
+			sql: `UPDATE main.coordinator_scope_memberships AS m
+			 SET status = 'revoked', membership_epoch = r.membership_epoch, updated_at = r.updated_at
+			 FROM main.coordinator_scope_membership_effect_receipts r
+			 WHERE ${OWN_RECEIPTS} AND r.action = 'revoke'
+			  AND m.scope_id = r.scope_id AND m.device_id = r.device_id`,
+			values: ownReceipts(commitId),
+		},
+		{
+			sql: `INSERT INTO main.coordinator_scope_memberships(
+			 scope_id, device_id, role, status, membership_epoch, coordinator_id, group_id,
+			 manifest_issuer_device_id, manifest_hash, signed_manifest_json, updated_at)
+			 SELECT r.scope_id, r.device_id, r.role, r.status, r.membership_epoch, r.coordinator_id,
+			  r.group_id, r.manifest_issuer_device_id, r.manifest_hash, r.signed_manifest_json,
+			  r.updated_at
+			 FROM main.coordinator_scope_membership_effect_receipts r
+			 WHERE ${OWN_RECEIPTS} AND r.action = 'grant'`,
+			values: ownReceipts(commitId),
+		},
+	];
+}
+
+const WRITTEN_COLUMNS = [
+	"role",
+	"status",
+	"membership_epoch",
+	"coordinator_id",
+	"group_id",
+	"manifest_issuer_device_id",
+	"manifest_hash",
+	"signed_manifest_json",
+	"updated_at",
+]
+	.map((column) => `m.${column} IS r.${column}`)
+	.join(" AND ");
+
+/**
+ * Compares what is stored with the plan. It raises when a row was left out, names another device
+ * or holds other values, for example because a trigger skipped or changed it without an error.
+ * The whole edit then rolls back. The audience tables need no such check: the guards refuse them
+ * when they have any other trigger.
+ */
+function completeStatement(
+	{ commitId, spaces }: MembershipWrite,
+	changes: string,
+): AuthLinkStatement {
+	const active = JSON.stringify(
+		spaces.map(({ scopeId, gains, unchanged }) => [scopeId, gains.length + unchanged.length]),
+	);
+	return {
+		sql: `SELECT CASE WHEN (SELECT count(*) FROM json_each(?) c
+		 JOIN main.coordinator_scope_membership_effect_receipts r ON r.effect_id = ? || c.key
+		  AND r.scope_id = json_extract(c.value, '$[0]')
+		  AND r.device_id = json_extract(c.value, '$[1]')
+		  AND r.action = json_extract(c.value, '$[2]')
+		  AND r.status = CASE r.action WHEN 'grant' THEN 'active' ELSE 'revoked' END
+		 JOIN main.coordinator_scope_membership_audit_log a ON a.effect_id = r.effect_id
+		  AND a.scope_id = r.scope_id AND a.device_id = r.device_id AND a.action = r.action
+		 JOIN main.coordinator_scope_memberships m ON m.scope_id = r.scope_id
+		  AND m.device_id = r.device_id AND ${WRITTEN_COLUMNS}) = json_array_length(?)
+		 AND NOT EXISTS (SELECT 1 FROM json_each(?) s
+		  WHERE json_extract(s.value, '$[1]') <> (SELECT count(*)
+		   FROM main.coordinator_scope_memberships
+		   WHERE scope_id = json_extract(s.value, '$[0]') AND status = 'active'))
+		 THEN 1 ELSE json_extract('{}', 'space_audience_commit_incomplete') END AS complete`,
+		values: [changes, effectPrefix(commitId), changes, active],
+	};
+}
+
+/** `[Space ID, device ID, action]`, as JSON. The position names the change's receipt. */
+const changesOf = (spaces: MembershipWrite["spaces"]) =>
+	JSON.stringify(
+		spaces.flatMap(({ scopeId, gains, loses }) => [
+			...loses.map((deviceId) => [scopeId, deviceId, "revoke"]),
+			...gains.map((deviceId) => [scopeId, deviceId, "grant"]),
+		]),
+	);
+
+/**
+ * Writes the receipts, audit rows and memberships of one commit, and checks what was stored.
+ * Put them last in the batch, behind the guards of the plan.
+ */
+export function membershipStatements(write: MembershipWrite): AuthLinkStatement[] {
+	const changes = changesOf(write.spaces);
+	return [...changeStatements(write, changes), completeStatement(write, changes)];
+}

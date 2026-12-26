@@ -325,6 +325,17 @@ function registerBatchResultChecks(test: Test): void {
 		await expect(store.read(a)).rejects.toThrow(/^team_roster_incomplete$/u);
 	});
 
+	for (const [index, name] of ["header", "members", "choices"].entries())
+		test(`rejects a read whose ${name} failed, even with an empty list`, async ({ fixture }) => {
+			const { a, store } = await world(fixture);
+			await store.adopt(a, REVIEWED, "device-adopter");
+			const failed = rosterWithAlteredResults(fixture, (results) =>
+				results.map((result, at) => (at === index ? { success: false, results: [] } : result)),
+			);
+
+			await expect(failed.read(a)).rejects.toThrow(/^team_roster_incomplete$/u);
+		});
+
 	test("rejects a short adoption batch even when it returned the final write result", async ({
 		fixture,
 	}) => {

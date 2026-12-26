@@ -67,9 +67,10 @@ function key({ teamId, groupId }: TeamGroup): [string, string] {
 }
 
 function rows<T>(result: unknown): T[] {
-	const value = (result as { results?: unknown } | null)?.results;
-	if (!Array.isArray(value)) throw new Error("team_roster_incomplete");
-	return value as T[];
+	const { results, success } = (result ?? {}) as { results?: unknown; success?: unknown };
+	// A failed result can carry an empty list, which must not read as an empty roster.
+	if (success === false || !Array.isArray(results)) throw new Error("team_roster_incomplete");
+	return results as T[];
 }
 
 /** Read these together with any other evidence that must match this roster revision. */
