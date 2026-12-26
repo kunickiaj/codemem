@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
 import { recordOwnMemoryScopeMove } from "./project-scope-settings.js";
 import { addReadableTestSpace } from "./project-space-test-fixtures.js";
+import { runLedgerRetentionPass } from "./retrieval-ledger-retention.js";
 import { recordRetrievalSurface } from "./retrieval-surface-ledger.js";
 import { type DeniableStore, openDeniableStore } from "./space-denial-test-fixtures.js";
 import { MemoryStore } from "./store.js";
@@ -52,9 +53,8 @@ function write(spaceId: string): number {
 	return id;
 }
 
-function use(memoryId: number) {
+function use(memoryId: number, at = new Date().toISOString()) {
 	const { db } = fixture.store;
-	const at = new Date().toISOString();
 	const outcome = recordRetrievalSurface(db, {
 		attemptId: randomUUID(),
 		surface: "prompt_pack",
@@ -293,5 +293,26 @@ it("withholds it when another device wrote the memory", () => {
 		UPDATE memory_local_creation_snapshots SET source_public_key = NULL`);
 	deny();
 	expect(store.get(id)).not.toBeNull();
+	expect(isSessionWithheld(store, TALK)).toBe(true);
+});
+
+it("keeps the record of a use that no longer withholds, for a Space that is refused later", async () => {
+	const { store, spaces, deny } = fixture;
+	const id = write(refused);
+	store.recordRawEvent({
+		opencodeSessionId: TALK.streamId,
+		eventId: "one",
+		eventType: "user_prompt",
+		payload: { type: "user_prompt", prompt_text: "How is the garden watered?" },
+		tsWallMs: Date.now(),
+	});
+	const received = spaces.authorizedId;
+	for (const memoryId of [id, received]) use(memoryId, "2020-01-01T00:00:00.000Z");
+	reassign(id, readable);
+	deny();
+	expect(isSessionWithheld(store, TALK)).toBe(false);
+	await runLedgerRetentionPass(store.db);
+	deny(readable);
+	expect(store.get(received)).toBeNull();
 	expect(isSessionWithheld(store, TALK)).toBe(true);
 });

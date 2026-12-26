@@ -75,16 +75,16 @@ function oneSession({ source, streamId }: CapturedSession): Sql {
  * used counts too, unless the memory was written here in that Space and only one move has changed it
  * since. When no row is left, nothing tells which Space it had last, so it counts, with null as its
  * Space if the earlier one is readable. So does an attempt that returned more memories than it
- * recorded. Null when no refusal is stored.
+ * recorded. Null when no refusal is stored. With `countMoved`, one that moved always counts.
  */
-function deniedUses(reader: SessionReader, sessions: Sql): Sql | null {
+function deniedUses(reader: SessionReader, sessions: Sql, { countMoved = false } = {}): Sql | null {
 	const { db, deviceId } = reader;
 	if (!hasSpaceReadDenials(db, deviceId) || !tableExists(db, "retrieval_exposures")) return null;
 	const context = reader.ownershipFilterContext();
 	const { visibleScopeIds } = context;
 	if (!visibleScopeIds) throw new Error("The context doesn't check Spaces");
 	const readable = readableMemorySql(context, "memory");
-	const writtenThere = writtenThereSql(db, context);
+	const writtenThere = countMoved ? { sql: "0", params: [] } : writtenThereSql(db, context);
 	return {
 		sql: `SELECT source, stream_id, attempt_id,
 				CASE WHEN readable = 0 THEN space_now WHEN then_unreadable THEN space_then END AS space_id
@@ -157,11 +157,13 @@ export function notWithheldSql(reader: SessionReader): Sql {
 /**
  * Condition on `attempt_id` that keeps every record of uses of a waiting conversation that is
  * withheld. If retention removed those, the conversation would be sent, now or when the refusal of
- * one Space ends while that of another begins. Call it in the transaction that deletes.
+ * one Space ends while that of another begins. A memory that was written here and moved counts for
+ * the same reason: the record can also name a memory of a Space that is refused later. Call it in the
+ * transaction that deletes.
  */
 export function notWithholdingSql(db: Database): Sql {
 	if (!tableExists(db, "raw_event_sessions")) return { sql: "", params: [] };
-	const uses = deniedUses(localSessionReader(db), WAITING_SESSIONS);
+	const uses = deniedUses(localSessionReader(db), WAITING_SESSIONS, { countMoved: true });
 	if (!uses) return { sql: "", params: [] };
 	return {
 		sql: `AND attempt_id NOT IN (SELECT attempts.attempt_id
