@@ -25,6 +25,8 @@ import { runSyncBootstrap } from "./sync-bootstrap.js";
 const channel = vi.hoisted(() => ({
 	paths: [] as string[],
 	status: {} as Record<string, unknown>,
+	/** A Space that the seed's status names in its reset boundary. */
+	resetScope: undefined as string | undefined,
 	/** Memories a seed puts in its snapshot although the request names no Space. */
 	items: [] as SyncMemorySnapshotItem[],
 	/** Runs on this device once the snapshot has arrived, before it is stored. */
@@ -60,8 +62,10 @@ vi.mock("../../../viewer-server/src/sync-channel-dispatch.js", async (original) 
 			const response = await dispatch(request);
 			const path = new URL(request.url).pathname;
 			channel.paths.push(path);
-			if (path !== "/v1/status" || Object.keys(channel.status).length === 0) return response;
+			const unchanged = Object.keys(channel.status).length === 0 && !channel.resetScope;
+			if (path !== "/v1/status" || unchanged) return response;
 			const status = JSON.parse(Buffer.from(response.bodyBytes).toString());
+			if (channel.resetScope) status.sync_reset.scope_id = channel.resetScope;
 			const bodyBytes = Buffer.from(JSON.stringify({ ...status, ...channel.status }));
 			return { ...response, bodyBytes };
 		};
@@ -73,6 +77,7 @@ const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
 	channel.paths.length = 0;
 	channel.status = {};
+	channel.resetScope = undefined;
 	channel.items = [];
 	channel.afterDownload = undefined;
 	channel.betweenAdmissionReads = undefined;
@@ -342,8 +347,13 @@ it("changes nothing here when another process pairs the seed again while the com
 	expect(syncProgress(s.worker)).toEqual(before);
 });
 
-it("keeps every memory stored here, because the default stream names no Space", async () => {
+it.each([
+	{ seed: "names no Space", resetScope: undefined },
+	{ seed: "names a Space", resetScope: "space-a" },
+])("keeps every memory stored here when the seed's status $seed", async ({ resetScope }) => {
 	const s = await seedAndWorker({ gate: true });
+	// The command must not copy the Space into the snapshot it applies, which deletes that Space.
+	channel.resetScope = resetScope;
 	const session = s.worker.startSession({ cwd: "/fixture/project", project: "project" });
 	const kept = s.worker.rememberForUser(session, "discovery", "Kept", "Only on this device");
 	s.worker.db
