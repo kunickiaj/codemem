@@ -111,7 +111,7 @@ function pairWithLaptop() {
 }
 
 const LAPTOP_LOSS = [
-	"After joining, these paired devices stop receiving memories from this device:",
+	"After joining, these memories stay on this device and don't sync to these paired devices:",
 	"- laptop: 1 memory (docs: 1)",
 ].join("\n");
 

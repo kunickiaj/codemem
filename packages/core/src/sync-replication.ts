@@ -15,6 +15,7 @@ import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { Database } from "./db.js";
 import { fromJson, fromJsonStrict, toJson, toJsonNullable } from "./db.js";
 import { refusals, spaceDecision } from "./delivery-decision.js";
+import { importedOrRecoveredCopy } from "./imported-copy.js";
 import { accountCaptureWrite } from "./learning-capture.js";
 import { belongsInLegacyReview, type LegacyReviewRow } from "./legacy-memory-scope.js";
 import {
@@ -3064,7 +3065,8 @@ export interface FilterReplicationOpsForSyncOptions {
  * peer otherwise. With these rules it goes to this peer only as this device's own memory
  * upserts and deletions, each for a copy that this device created, that says `shared` in its
  * visibility, and that is the only stored row for its key, on top of every rule a scope's ops
- * follow. A deletion goes without content, and only while its copy is deleted.
+ * follow. A copy that was imported or recovered sends no content. A deletion goes without
+ * content, and only while its copy is deleted.
  */
 export interface CoordinatorFreeOutboundRules {
 	/** Whether the peer is still eligible, checked for each window and each request. */
@@ -3133,6 +3135,8 @@ function coordinatorFreeRowRefusal(
 	if (!localDeviceId || row.origin_device_id !== localDeviceId) return scopeRefusal;
 	if (row.visibility !== "shared")
 		return { reason: "visibility_filter", visibility: row.visibility };
+	// An imported or recovered copy isn't sent as this device's own. Its deletion still is.
+	if (!sentAsDeletion(row) && importedOrRecoveredCopy(row)) return scopeRefusal;
 	const copies = db
 		.prepare("SELECT COUNT(*) FROM memory_items WHERE import_key = ?")
 		.pluck()

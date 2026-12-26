@@ -18,7 +18,7 @@ function deviceLine(device: PairedDeliveryLoss): string {
 export function pairedDeliveryLossLines(preview: CoordinatorJoinPairedPreview): string[] {
 	if (preview.paired_devices.length === 0) return [];
 	return [
-		"After joining, these paired devices stop receiving memories from this device:",
+		"After joining, these memories stay on this device and don't sync to these paired devices:",
 		...preview.paired_devices.map(deviceLine),
 	];
 }
