@@ -28,7 +28,7 @@ import {
 	storeEntry,
 } from "./coordinator-space-audience-plan-test-harness.js";
 
-import { membershipStatements } from "./coordinator-space-membership-write.js";
+import { AUDIENCE_ACTOR_TYPE, membershipStatements } from "./coordinator-space-membership-write.js";
 
 type Entries = AudienceEdit["entries"];
 type Device = Awaited<ReturnType<AudienceContext["device"]>>;
@@ -298,7 +298,7 @@ export const writeMemberships = (
 	backend.batch(
 		membershipStatements({
 			commitId,
-			signedBy: admin.deviceId,
+			actor: { type: AUDIENCE_ACTOR_TYPE, id: admin.deviceId },
 			now: "now",
 			spaces: spaces.map(([scopeId, gains, loses, unchanged]) => ({
 				scopeId,

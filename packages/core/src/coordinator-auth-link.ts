@@ -84,6 +84,7 @@ import {
 	readFirstLinkDeviceClaimOwnershipComplete,
 } from "./coordinator-device-claim-binding.js";
 import { ed25519KeyIdForRevocation } from "./coordinator-ed25519-key-id-compat.js";
+import { grantAccessAfterEvent } from "./coordinator-event-grants.js";
 import { readNegativeOwnerConsistency } from "./coordinator-owner-negative-read-set.js";
 
 export * from "./coordinator-auth-link-contract.js";
@@ -1490,9 +1491,18 @@ export class AuthLinkOperations implements CoordinatorAuthLinkStore {
 			if (isDeviceClaimBindingConflict(error)) return rejected("attempt_unavailable");
 			throw authPersistenceError(error, "auth_link_persistence_error");
 		}
-		return this.deviceReceipt(i, c, now, linkId, await this.finalizeSource(i, c, now), {
-			requireCompleteBinding: true,
-		});
+		const receipt = await this.deviceReceipt(
+			i,
+			c,
+			now,
+			linkId,
+			await this.finalizeSource(i, c, now),
+			{ requireCompleteBinding: true },
+		);
+		// A later link of the same person writes no ownership record.
+		if (receipt.kind === "applied" && !row.prior_link_id)
+			await grantAccessAfterEvent(this.backend, { event: "device_claimed", deviceId: i.deviceId });
+		return receipt;
 	}
 	private async prepareFirstClaimBinding(
 		i: FinalizeRequest,

@@ -2,6 +2,7 @@ import type { AuthLinkBackend, AuthLinkStatement } from "./coordinator-auth-link
 import { requireReadBatch, writeGuarded } from "./coordinator-auth-read-set.js";
 import {
 	type CommitRefusal,
+	editor,
 	type ReviewedEdit,
 	reviewRefusal,
 } from "./coordinator-space-audience-commit.js";
@@ -131,7 +132,7 @@ export async function commitTeamRoster(
 	};
 	const written = await writeGuarded(backend, planned.guards, [
 		...rosterStatements(write),
-		...membershipStatements({ ...write, spaces: plan.spaces }),
+		...membershipStatements({ ...write, actor: editor(write), spaces: plan.spaces }),
 	]);
 	if (written !== "committed") return { kind: "refused", reason: "audience_plan_changed" };
 	return { ...plan, kind: "committed", commitId: write.commitId };

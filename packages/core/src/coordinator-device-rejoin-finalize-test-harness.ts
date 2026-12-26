@@ -1,6 +1,6 @@
 import { generateKeyPairSync, sign } from "node:crypto";
 import { expect, it } from "vitest";
-import type { AuthLinkBackend } from "./coordinator-auth-link.js";
+import type { AuthLinkBackend, AuthLinkStatement } from "./coordinator-auth-link.js";
 import {
 	encodeCoordinatorAuthProof32,
 	hashCoordinatorAuthProofBytes32,
@@ -17,7 +17,9 @@ import {
 import { finalizeDeviceRejoin } from "./coordinator-device-rejoin-finalize.js";
 import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
 import { captureEnrollmentBatch } from "./coordinator-enrollment-receipt-test-fixtures.js";
+import { addedByEvent, type Query, teamSpace } from "./coordinator-event-grants-test-fixture.js";
 import { closeGroup } from "./coordinator-group-access-gate-test-harness.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
 type Fixture = RejoinConfirmationFixture & { batch: AuthLinkBackend["batch"] };
 
@@ -25,13 +27,15 @@ export async function signedFinalize(
 	db: RejoinConfirmationFixture,
 	options: { turnedOffGroup?: true } = {},
 ) {
-	const key = generateKeyPairSync("ed25519");
-	const raw = key.publicKey.export({ format: "der", type: "spki" }).subarray(-32);
+	const pair = generateKeyPairSync("ed25519");
+	const raw = pair.publicKey.export({ format: "der", type: "spki" }).subarray(-32);
 	const wire = Buffer.concat([Buffer.from("0000000b7373682d6564323535313900000020", "hex"), raw]);
 	const publicKey = `ssh-ed25519 ${wire.toString("base64")}`;
 	const keyId = await ed25519KeyId(publicKey);
 	if (!keyId) throw new Error("Fixture key could not be parsed");
-	await prepareConfirmation(db, { key: { publicKey, keyId }, alias: true, ...options });
+	const fingerprint = fingerprintPublicKey(publicKey);
+	const key = { publicKey, keyId, fingerprint };
+	await prepareConfirmation(db, { key, alias: true, ...options });
 	const review = await readDeviceRejoinConfirmation(db, scope);
 	if (!review) throw new Error("Fixture could not be reviewed");
 	const token = new Uint8Array(32).fill(7);
@@ -53,7 +57,7 @@ export async function signedFinalize(
 		deviceId,
 		publicKey,
 		keyId,
-		"fingerprint",
+		fingerprint,
 		scope.issuer,
 		"identity-a",
 		"binding",
@@ -65,7 +69,7 @@ export async function signedFinalize(
 		attemptId: scope.attemptId,
 		deviceId,
 		completion,
-		signature: sign(null, Buffer.from(proof), key.privateKey).toString("base64url"),
+		signature: sign(null, Buffer.from(proof), pair.privateKey).toString("base64url"),
 	};
 }
 
@@ -88,6 +92,7 @@ export function registerRejoinFinalizeTests(
 	withFixture: (use: (db: Fixture) => Promise<void>) => Promise<void>,
 ) {
 	registerFinalizeSuccess(withFixture);
+	registerFinalizeAccess(withFixture);
 	registerFinalizeSkippedGroup(withFixture);
 	registerFinalizeClosedGroup(withFixture);
 	registerFinalizeRollback(withFixture);
@@ -140,6 +145,51 @@ function registerFinalizeSuccess(
 				...result,
 				kind: "prior_commit",
 			});
+		}));
+}
+
+function registerFinalizeAccess(
+	withFixture: (use: (db: Fixture) => Promise<void>) => Promise<void>,
+) {
+	it("adds the device to a Space of its Team, unless its access there has ended", () =>
+		withFixture(async (db) => {
+			const input = await signedFinalize(db);
+			const readBatch = async <T>(statements: AuthLinkStatement[]) =>
+				((await db.batch(statements)) as (T[] | { results: T[] })[]).map((result) =>
+					Array.isArray(result) ? result : result.results,
+				);
+			const query: Query = async (sql, ...values) => {
+				if (/^\s*SELECT/u.test(sql)) return (await readBatch([{ sql, values }]))[0] ?? [];
+				await db.run(sql, ...values);
+				return [];
+			};
+			const { coordinatorId } = scope;
+			const group = { groupId: "group-a", coordinatorId, identityId: "identity-a" };
+			const scopeId = await teamSpace(query, group);
+			await query(
+				`INSERT INTO coordinator_scopes (scope_id, label, kind, group_id, coordinator_id,
+				 membership_epoch, created_at, updated_at)
+				 SELECT 'ended', label, kind, group_id, coordinator_id, 2, 'then', 'then'
+				 FROM coordinator_scopes WHERE scope_id = ?`,
+				scopeId,
+			);
+			await query(
+				"INSERT INTO coordinator_managed_scopes VALUES ('ended', ?, 'group-a', 1)",
+				coordinatorId,
+			);
+			await query(`INSERT INTO coordinator_space_audience_entries
+			 SELECT 'ended', kind, subject_id, NULL, NULL FROM coordinator_space_audience_entries`);
+			await query(`INSERT INTO coordinator_scope_memberships
+			 (scope_id, device_id, status, membership_epoch, updated_at)
+			 VALUES ('ended', 'removed', 'revoked', 3, 'then')`);
+
+			const result = await finalizeDeviceRejoin({ ...backend(db), readBatch }, scope, input);
+
+			expect(result).toMatchObject({ kind: "finalized" });
+			expect(await addedByEvent(query, scopeId)).toEqual([
+				{ deviceId: "removed", status: "active", event: "device_rejoined" },
+			]);
+			expect(await addedByEvent(query, "ended")).toMatchObject([{ status: "revoked" }]);
 		}));
 }
 

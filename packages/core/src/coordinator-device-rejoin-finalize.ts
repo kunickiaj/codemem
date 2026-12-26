@@ -12,6 +12,7 @@ import {
 	rejoinLinkEvidenceCtes,
 } from "./coordinator-device-rejoin-link-evidence.js";
 import { verifyDeviceRejoinProof } from "./coordinator-device-rejoin-proof.js";
+import { grantAccessAfterEvent } from "./coordinator-event-grants.js";
 import { groupsRestoringDevice, restoredAccessGuardOrNull } from "./coordinator-restored-access.js";
 
 const ATTEMPTS = "coordinator_device_rejoin_attempts";
@@ -335,6 +336,10 @@ export async function finalizeDeviceRejoin(
 			...finalizeEffects(c, receipt, encoded),
 		],
 	);
-	if (wrote === "committed") return { kind: "finalized", receipt };
+	if (wrote === "committed") {
+		const { device_id: deviceId, group_ids: groupIds } = receipt;
+		await grantAccessAfterEvent(backend, { event: "device_rejoined", deviceId, groupIds });
+		return { kind: "finalized", receipt };
+	}
 	return { kind: "refused", reason: await finalizeRefusal(backend, c, i, storage) };
 }

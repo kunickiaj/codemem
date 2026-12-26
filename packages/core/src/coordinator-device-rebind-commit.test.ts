@@ -158,6 +158,20 @@ function registerGuardRefusals(kind: Backend) {
 			 SELECT device_id, key_id, '${TARGET}', coordinator_id, 'binding-old', 'owner_enrollment', 'old', 'bound'
 			 FROM coordinator_device_rebind_attempts`,
 		],
+		// A rebind would otherwise change which ownership record the entry's device has.
+		[
+			"a Space's entry names the device's ownership record",
+			`INSERT INTO coordinator_device_ownership_bindings
+			 (device_id, key_id, identity_id, coordinator_id, binding_id, provenance, source_ref, bound_at)
+			 SELECT device_id, key_id, '${CURRENT}', coordinator_id, 'binding-old', 'owner_enrollment', 'old', 'bound'
+			 FROM coordinator_device_rebind_attempts;
+			 INSERT INTO coordinator_scopes (scope_id, label, group_id, coordinator_id, created_at, updated_at)
+			 VALUES ('space', 'Space', 'group-a', '${COORDINATOR}', 'then', 'then');
+			 INSERT INTO coordinator_managed_scopes VALUES ('space', '${COORDINATOR}', 'group-a', 1);
+			 INSERT INTO coordinator_space_audience_entries
+			 SELECT 'space', 'device', device_id, fingerprint, 'binding-old'
+			 FROM coordinator_device_rebind_attempts`,
+		],
 		[
 			"an enrollment names a third Identity",
 			"UPDATE enrolled_devices SET identity_id = 'identity-third' WHERE group_id = 'group-a'",

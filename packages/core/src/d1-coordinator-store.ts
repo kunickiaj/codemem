@@ -136,6 +136,7 @@ import {
 	ENROLLMENT_OWNERSHIP_COLUMNS,
 	withEnrollmentOwnership,
 } from "./coordinator-enrollment-ownership.js";
+import { grantAccessAfterEvent } from "./coordinator-event-grants.js";
 import {
 	adoptedCoordinator,
 	assertGroupAccessOpen,
@@ -2998,40 +2999,10 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		assertLegacyDeviceScope(_groupId, _deviceId);
 		if (typeof _enabled !== "boolean") throw new Error("invalid_input");
 		if (_enabled) {
-			try {
-				const publicKey = captureLegacyEnrollmentPublicKey(
-					await firstRow<unknown>(
-						this.db
-							.prepare(
-								"SELECT public_key FROM enrolled_devices WHERE group_id = ? AND device_id = ?",
-							)
-							.bind(_groupId, _deviceId),
-					),
-				);
-				const input = {
-					groupId: _groupId,
-					deviceId: _deviceId,
-					publicKey,
-					keyId: publicKey === null ? null : await ed25519KeyIdForRevocation(publicKey),
-					storeKeyId: await this.hasRemovalSchema(),
-				};
-				if (publicKey !== null) {
-					const raise = enableMembershipEpochStatement(input, nowISO());
-					const write = legacyEnableWriteStatement(input);
-					const [, result] = await writeUnlessRestoring(
-						this.db,
-						groupsRestoringDevice({ groupIds: [_groupId], deviceId: _deviceId, publicKey }),
-						[raise, write].map(({ sql, values }) => this.db.prepare(sql).bind(...values)),
-					);
-					if (legacyDeviceWriteChanges(result) === 1) return true;
-				} else if (!input.storeKeyId) return false;
-				const denial = legacyEnableDenialStatement(input);
-				return legacyEnableDenied(
-					await firstRow<unknown>(this.db.prepare(denial.sql).bind(...denial.values)),
-				);
-			} catch (error) {
-				legacyDeviceAuthorizationFailure(error);
-			}
+			const turnedOn = await this.turnDeviceOn(_groupId, _deviceId);
+			const event = { event: "device_enabled", deviceId: _deviceId, groupIds: [_groupId] } as const;
+			if (turnedOn) await grantAccessAfterEvent(createRawD1AuthLinkBackend(this.db), event);
+			return turnedOn;
 		}
 		return (
 			(await adminWriteChanges(
@@ -3039,9 +3010,44 @@ export class D1CoordinatorStore implements CoordinatorStore {
 				this.db
 					.prepare(`UPDATE enrolled_devices SET enabled = ?
 					 WHERE group_id = ? AND device_id = ?`)
-					.bind(_enabled ? 1 : 0, _groupId, _deviceId),
+					.bind(0, _groupId, _deviceId),
 			)) > 0
 		);
+	}
+
+	private async turnDeviceOn(groupId: string, deviceId: string): Promise<boolean> {
+		try {
+			const publicKey = captureLegacyEnrollmentPublicKey(
+				await firstRow<unknown>(
+					this.db
+						.prepare("SELECT public_key FROM enrolled_devices WHERE group_id = ? AND device_id = ?")
+						.bind(groupId, deviceId),
+				),
+			);
+			const input = {
+				groupId,
+				deviceId,
+				publicKey,
+				keyId: publicKey === null ? null : await ed25519KeyIdForRevocation(publicKey),
+				storeKeyId: await this.hasRemovalSchema(),
+			};
+			if (publicKey !== null) {
+				const raise = enableMembershipEpochStatement(input, nowISO());
+				const write = legacyEnableWriteStatement(input);
+				const [, result] = await writeUnlessRestoring(
+					this.db,
+					groupsRestoringDevice({ groupIds: [groupId], deviceId, publicKey }),
+					[raise, write].map(({ sql, values }) => this.db.prepare(sql).bind(...values)),
+				);
+				if (legacyDeviceWriteChanges(result) === 1) return true;
+			} else if (!input.storeKeyId) return false;
+			const denial = legacyEnableDenialStatement(input);
+			return legacyEnableDenied(
+				await firstRow<unknown>(this.db.prepare(denial.sql).bind(...denial.values)),
+			);
+		} catch (error) {
+			legacyDeviceAuthorizationFailure(error);
+		}
 	}
 
 	/**

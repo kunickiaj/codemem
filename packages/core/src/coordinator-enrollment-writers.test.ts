@@ -99,6 +99,13 @@ it("lists every file that holds the table name as a value", () => {
  * It must also ask `coordinator-restored-access.ts` in its own transaction or batch, so that it
  * can't bring access back in a frozen or adopted group. Add its action to `RESTORING_CHANGES`
  * in that file's test harness. Rejoin and owner enrollment have their own tests.
+ *
+ * In an adopted group a Team may admit the device, so the caller also calls
+ * `grantAccessAfterEvent` once the write is stored. Owner enrollment, rejoin and
+ * `setDeviceEnabled` do. The others need no call, because they refuse a device or a key with an
+ * ownership record, and a Team admits no device without one:
+ * - direct enrollment, also when it changes the text of the key
+ * - every kind of invitation, and the approval of a join request
  */
 it("lists every statement that can write an enabled enrollment", () => {
 	expect(enablingWrites()).toEqual({

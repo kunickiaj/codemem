@@ -16,6 +16,7 @@ import {
 	prepareFirstLinkDeviceClaimBinding,
 } from "./coordinator-device-claim-binding-sql.js";
 import { ed25519KeyIdForRevocation } from "./coordinator-ed25519-key-id-compat.js";
+import { grantAccessAfterEvent } from "./coordinator-event-grants.js";
 
 export type {
 	DeviceClaimBindingInput,
@@ -104,7 +105,8 @@ export async function readDeviceClaimBindingReadiness(
 }
 
 /** Unknown outcomes propagate. Callers must read the receipt before retrying.
- * No grants, membership, other-device or local Identity writes occur here.
+ * The batch writes no grants, membership, other-device or local Identity. In an adopted group, a
+ * Team can then admit the device, and a later batch adds its memberships.
  */
 export async function completeDeviceClaimBinding(
 	backend: AuthLinkBackend,
@@ -129,5 +131,7 @@ export async function completeDeviceClaimBinding(
 	);
 	const committed = await readDeviceClaimBindingReceipt(backend, i, c);
 	if (!committed) throw new Error("device_claim_binding_outcome_unknown");
+	const { deviceId } = i.signer;
+	await grantAccessAfterEvent(backend, { event: "device_claimed", deviceId });
 	return { kind: "completed", receipt: committed };
 }

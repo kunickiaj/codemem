@@ -11,6 +11,7 @@ import {
 	ed25519KeyIdForRevocation,
 	parseSshEd25519PublicKeyForRevocation,
 } from "./coordinator-ed25519-key-id-compat.js";
+import { grantAccessAfterEvent } from "./coordinator-event-grants.js";
 import { COORDINATOR_LEGACY_TEAM_COMPLETION_MAX_RECORDS } from "./coordinator-legacy-team-completion.js";
 import {
 	type OwnerAuthorityAttempt as OwnerAttempt,
@@ -183,7 +184,7 @@ export async function commitOwnerEnrollment(input: OwnerEnrollmentCommitInput): 
 		update,
 		...(await dependentWrites(backend, winner, { now, grantCount: grants.length })),
 	];
-	return writeOwnerEnrollment(backend, guards, writes, winner);
+	return writeOwnerEnrollment(backend, guards, writes, { winner, deviceId: a.device_id });
 }
 
 /**
@@ -211,15 +212,16 @@ async function writeOwnerEnrollment(
 	backend: AuthLinkBackend,
 	guards: AuthLinkStatement[],
 	writes: AuthLinkStatement[],
-	winner: string[],
+	{ winner, deviceId }: { winner: string[]; deviceId: string },
 ): Promise<boolean> {
 	const written = await writeGuarded(backend, guards, writes).catch((error: unknown) => {
 		// A tombstone-match abort rolled the batch back. Both backends report it by one fixed error.
 		rethrowDeviceRemovedAbort(error);
 		throw error;
 	});
-	if (written === "changed") return false;
-	return readCommittedOwnerEnrollment(backend, winner);
+	if (written === "changed" || !(await readCommittedOwnerEnrollment(backend, winner))) return false;
+	await grantAccessAfterEvent(backend, { event: "owner_enrolled", deviceId });
+	return true;
 }
 
 /**
