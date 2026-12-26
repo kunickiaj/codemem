@@ -12,7 +12,6 @@ import { drizzle } from "drizzle-orm/better-sqlite3";
 import { propagateCoordinatorManaged } from "./coordinator-free-attestation.js";
 import { recordConfiguredCoordinatorHistory } from "./coordinator-history.js";
 import type { createCoordinatorRefreshLifecycle } from "./coordinator-refresh-lifecycle.js";
-import { readCoordinatorRemovalState } from "./coordinator-removal-notice.js";
 import {
 	coordinatorEnabled,
 	fetchCoordinatorStalePeers,
@@ -32,12 +31,14 @@ import { FailureLog, failureCategory, logWithoutThrowing } from "./failure-log.j
 import { HeldPullWaits } from "./held-pull-waits.js";
 import { releaseUncommittedLegacySourcePauses } from "./legacy-source-history-store.js";
 import type { RelayPeerClient } from "./relay-peer-client.js";
-import { listRetiredDeviceAliases, retiredAliasApplies } from "./retired-device-aliases.js";
+import {
+	coordinatorPeersWhileRemoved,
+	REMOVED_FROM_SHARING_REASON,
+} from "./removed-device-peers.js";
 import * as schema from "./schema.js";
 import { refreshConfiguredScopeMembershipCache } from "./scope-membership-cache.js";
 import type { SecretScanner } from "./secret-scanner.js";
 import { advertiseMdns, mdnsEnabled } from "./sync-discovery.js";
-import { buildBaseUrl } from "./sync-http-client.js";
 import { DeviceIdentityError, ensureDeviceIdentity } from "./sync-identity.js";
 import { runSyncPass } from "./sync-orchestration.js";
 import { shouldSkipOfflinePeer, syncPassPreflight } from "./sync-pass.js";
@@ -317,70 +318,6 @@ export async function refreshCoordinatorPresenceForDaemon(
 // Sync tick
 // ---------------------------------------------------------------------------
 
-/**
- * The peers this device found through its coordinator, while the coordinator
- * says this device was removed from sharing. Those peers have dropped it, so
- * dialing them only fails. Direct and manual pairings are not in the set.
- */
-function coordinatorPeersWhileRemoved(
-	db: Database,
-	config: ReturnType<typeof readCoordinatorSyncConfig>,
-): Set<string> {
-	if (
-		!coordinatorEnabled(config) ||
-		!tableColumnExists(db, "sync_peers", "discovered_via_coordinator_id")
-	)
-		return new Set();
-	const coordinatorId = buildBaseUrl(config.syncCoordinatorUrl);
-	const state = readCoordinatorRemovalState(db, {
-		coordinatorId,
-		groupIds: config.syncCoordinatorGroups,
-	});
-	if (!state.removed) return new Set();
-	const retired = listRetiredDeviceAliases(db);
-	// The two-subject Block operation records its enrollment ID and canonical key in one row.
-	const blockedKeys = [...retired.values()]
-		.filter((alias) => alias.kind === "key" || alias.keyId !== null)
-		.map((alias) => ({ ...alias, kind: "key" as const }));
-	const explicitPin = tableColumnExists(db, "sync_peers", "explicit_pairing_fingerprint")
-		? "explicit_pairing_fingerprint"
-		: "NULL AS explicit_pairing_fingerprint";
-	// Writers store the configured URL as typed or in its normalized form, so compare normalized.
-	const discovered = db
-		.prepare(
-			`SELECT peer_device_id, discovered_via_coordinator_id, pinned_fingerprint, public_key,
-			 ${explicitPin} FROM sync_peers
-			 WHERE discovered_via_coordinator_id IS NOT NULL`,
-		)
-		.all() as Array<{
-		peer_device_id: string;
-		discovered_via_coordinator_id: string;
-		pinned_fingerprint: string | null;
-		public_key: string | null;
-		explicit_pairing_fingerprint: string | null;
-	}>;
-	return new Set(
-		discovered
-			.filter((peer) => {
-				if (buildBaseUrl(peer.discovered_via_coordinator_id) !== coordinatorId) return false;
-				if (
-					!peer.pinned_fingerprint ||
-					peer.explicit_pairing_fingerprint !== peer.pinned_fingerprint
-				)
-					return true;
-				const pin = {
-					publicKey: peer.public_key,
-					fingerprint: peer.pinned_fingerprint,
-				};
-				return (
-					retiredAliasApplies(retired.get(peer.peer_device_id), pin) ||
-					blockedKeys.some((alias) => retiredAliasApplies(alias, pin))
-				);
-			})
-			.map((peer) => peer.peer_device_id),
-	);
-}
-
 const BACKOFF_SKIP_REASON = "peer offline (backoff)";
 const ALL_PEERS_FAILED_PREFIX = "sync failed for every attempted peer";
 
@@ -399,7 +336,7 @@ function tickSkipReason(
 	stalePeers: Set<string> | undefined,
 	removedFromSharing: Set<string>,
 ): string | null {
-	if (removedFromSharing.has(peer.peerDeviceId)) return "this device was removed from sharing";
+	if (removedFromSharing.has(peer.peerDeviceId)) return REMOVED_FROM_SHARING_REASON;
 	if (
 		stalePeers?.has(peer.peerDeviceId) ||
 		(peer.stalePeerKey && stalePeers?.has(peer.stalePeerKey))
@@ -445,7 +382,6 @@ export async function syncDaemonTick(
 	const opsLimit = config.syncOpsLimit;
 
 	syncPassPreflight(db);
-	const unreachable = coordinatorPeersWhileRemoved(db, config);
 	const refreshScopes = staleScopeRefresh({ config, keysDir, dbPath });
 	const tickRoutes = tickReachability(reachability, refreshScopes);
 
@@ -455,7 +391,9 @@ export async function syncDaemonTick(
 		const pinnedFingerprint = String(row.pinned_fingerprint ?? "").trim();
 		const stalePeerKey = pinnedFingerprint ? `${peerDeviceId}:${pinnedFingerprint}` : "";
 
-		const skipReason = tickSkipReason(db, { peerDeviceId, stalePeerKey }, stalePeers, unreachable);
+		// Read for each peer, because a removal can arrive during an earlier peer's pass.
+		const refused = coordinatorPeersWhileRemoved(db, config);
+		const skipReason = tickSkipReason(db, { peerDeviceId, stalePeerKey }, stalePeers, refused);
 		if (skipReason) {
 			results.push({ ok: false, skipped: true, reason: skipReason });
 			continue;

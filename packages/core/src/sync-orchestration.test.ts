@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { recordCoordinatorDeviceRemoved } from "./coordinator-removal-notice.js";
 import { refreshProjectSpacesForSync } from "./project-space-sync-refresh.js";
 import { runSyncPass } from "./sync-orchestration.js";
 import { syncOnce } from "./sync-pass.js";
@@ -33,5 +34,58 @@ describe("a sync pass and the Project records", () => {
 		});
 		expect(syncOnce).toHaveBeenCalledOnce();
 		db.close();
+	});
+});
+
+describe("a sync pass while this device is removed from sharing", () => {
+	const COORDINATOR = "https://coordinator.example.test";
+	let db: InstanceType<typeof Database>;
+	const removeThisDevice = () =>
+		recordCoordinatorDeviceRemoved(db, { coordinatorId: COORDINATOR, groupIds: ["group-a"] });
+
+	beforeEach(() => {
+		vi.mocked(syncOnce).mockClear();
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", COORDINATOR);
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_GROUP", "group-a");
+		db = new Database(":memory:");
+		initTestSchema(db);
+		const insert = db.prepare(
+			`INSERT INTO sync_peers(peer_device_id, pinned_fingerprint, discovered_via_coordinator_id, created_at)
+			 VALUES (?, 'fp', ?, '2026-01-01')`,
+		);
+		insert.run("coordinator-peer", COORDINATOR);
+		insert.run("manual-peer", null);
+	});
+	afterEach(() => {
+		vi.unstubAllEnvs();
+		db.close();
+	});
+
+	it("contacts only a peer the coordinator did not provide, and says why", async () => {
+		removeThisDevice();
+
+		expect(await runSyncPass(db, "coordinator-peer")).toEqual({
+			ok: false,
+			error: "this device was removed from sharing",
+			opsIn: 0,
+			opsOut: 0,
+			addressErrors: [],
+		});
+		expect(syncOnce).not.toHaveBeenCalled();
+		expect(await runSyncPass(db, "manual-peer")).toMatchObject({ ok: true });
+	});
+
+	it("contacts nobody when the removal arrives while the pass prepares", async () => {
+		vi.mocked(refreshProjectSpacesForSync).mockImplementationOnce(async () => {
+			removeThisDevice();
+			return undefined as never;
+		});
+
+		expect(await runSyncPass(db, "coordinator-peer")).toMatchObject({ ok: false });
+		expect(syncOnce).not.toHaveBeenCalled();
+	});
+
+	it("contacts the peer while this device takes part in sharing", async () => {
+		expect(await runSyncPass(db, "coordinator-peer")).toMatchObject({ ok: true });
 	});
 });

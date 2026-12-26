@@ -4,7 +4,10 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type PeerRemovalLookupEntry, queryPeerRemoval } from "./coordinator-peer-revocation.js";
-import { readCoordinatorRemovalState } from "./coordinator-removal-notice.js";
+import {
+	readCoordinatorRemovalState,
+	recordCoordinatorDeviceRemoved,
+} from "./coordinator-removal-notice.js";
 import {
 	registerCoordinatorPresence,
 	removeCoordinatorRevokedPeers,
@@ -13,6 +16,7 @@ import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import { ensureMemoryRetirementDeliverySchema } from "./memory-retirement-delivery-schema.js";
 import { removePairingState } from "./pairing-removal.js";
 import { readAppliedRemovalSeq } from "./peer-removal-check-state.js";
+import { coordinatorPeersWhileRemoved, recheckRemovalFromSharing } from "./removed-device-peers.js";
 import { listRetiredDeviceAliases } from "./retired-device-aliases.js";
 import { saveSyncChannelCompletedBoundary } from "./sync-channel-progress.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
@@ -654,4 +658,61 @@ it("does not follow a redirect when it asks which paired devices were removed", 
 
 	expect(redirects.length).toBeGreaterThan(0);
 	expect(redirects.every((redirect) => redirect === "error")).toBe(true);
+});
+
+describe("manual sync while a stored removal would stop it", () => {
+	const recheck = (peerDeviceIds = ["peer-a"]) =>
+		recheckRemovalFromSharing({ db, dbPath: ":memory:" }, config, { peerDeviceIds, keysDir });
+	const skipped = () => [...coordinatorPeersWhileRemoved(db, config)];
+
+	beforeEach(() => {
+		db.prepare(
+			"UPDATE sync_peers SET discovered_via_coordinator_id = ? WHERE peer_device_id = 'peer-a'",
+		).run(COORDINATOR);
+		recordCoordinatorDeviceRemoved(db, { coordinatorId: COORDINATOR, groupIds: GROUPS });
+	});
+
+	it("allows the peer again once the coordinator accepts this device", async () => {
+		stubCoordinator(() => valid({}));
+		expect(skipped()).toEqual(["peer-a"]);
+
+		await recheck();
+
+		expect(skipped()).toEqual([]);
+	});
+
+	it("names no peer to the coordinator and changes no pairing, whatever the reply lists", async () => {
+		stubCoordinator(() => valid({ revoked: ["peer-a"], removed: ["peer-b"] }));
+		const pairings = () =>
+			["sync_peers", "identity_devices", "replication_cursors_v2"].map((table) =>
+				db.prepare(`SELECT * FROM ${table}`).all(),
+			);
+		const before = pairings();
+
+		await recheck();
+
+		expect(lookups.map((call) => call.entries)).toEqual([[]]);
+		expect(pairings()).toEqual(before);
+		expect(readAppliedRemovalSeq(db)).toBe(0);
+	});
+
+	it.each([
+		["the coordinator still refuses this device", () => refused("device_removed")],
+		["the coordinator can't answer", () => new Response("", { status: 503 })],
+	])("keeps refusing the peer when %s", async (_, answer) => {
+		stubCoordinator(answer);
+
+		await recheck();
+
+		expect(lookups.length).toBeGreaterThan(0);
+		expect(skipped()).toEqual(["peer-a"]);
+	});
+
+	it("asks nothing when the removal stops none of the peers", async () => {
+		stubCoordinator(() => valid({}));
+
+		await recheck(["peer-b"]);
+
+		expect(lookups).toEqual([]);
+	});
 });

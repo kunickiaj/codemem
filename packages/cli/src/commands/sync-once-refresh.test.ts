@@ -12,10 +12,12 @@ const mocks = vi.hoisted(() => ({
 	calls: [] as string[],
 	refresh: vi.fn(),
 	pass: vi.fn(),
+	recheck: vi.fn(),
 }));
 vi.mock("@codemem/core", async (original) => ({
 	...(await original<typeof import("@codemem/core")>()),
 	refreshConfiguredScopeMembershipCache: mocks.refresh,
+	recheckRemovalFromSharing: mocks.recheck,
 	runSyncPass: mocks.pass,
 }));
 const { syncCommand } = await import("./sync.js");
@@ -29,6 +31,7 @@ beforeEach(() => {
 		mocks.calls.push(`refresh:${options.onlyIfStale}`);
 		return { status: "refreshed", coordinatorId: "c", groups: [] };
 	});
+	mocks.recheck.mockReset();
 	mocks.pass.mockReset().mockImplementation(async (_db, peer) => {
 		mocks.calls.push(`pass:${peer}`);
 		return { ok: true, opsIn: 0, opsOut: 0, addressErrors: [] };
@@ -81,4 +84,29 @@ it("releases a 0.51 pin before a one-shot sync, so it needs no membership refres
 	db = connect(dbPath);
 	expect(legacySourceTransportScopes(db)).toBeUndefined();
 	db.close();
+});
+
+it("checks a stored removal from sharing for the chosen peers before the first pass", async () => {
+	const recheck = mocks.recheck.mockImplementationOnce(async () => {
+		mocks.calls.push("recheck");
+	});
+
+	await once();
+
+	expect(mocks.calls).toEqual(["recheck", "pass:peer-a"]);
+	expect(recheck.mock.calls[0]?.[2]).toMatchObject({ peerDeviceIds: ["peer-a"] });
+});
+
+it("reports a peer that the pass refuses to contact", async () => {
+	mocks.pass.mockResolvedValueOnce({ ok: false, error: "this device was removed from sharing" });
+
+	await once();
+
+	expect(JSON.parse(String(vi.mocked(console.log).mock.calls.at(-1)?.[0]))).toEqual({
+		ok: false,
+		results: [
+			{ peer_device_id: "peer-a", ok: false, error: "this device was removed from sharing" },
+		],
+	});
+	expect(process.exitCode).toBe(1);
 });

@@ -6,8 +6,10 @@ import type { Database } from "./db.js";
  * each such answer. Once every configured group of the coordinator has given
  * it, this device is removed from sharing: it stops outbound sync to peers it
  * found through that coordinator and deletes nothing. Only the removal lookup
- * reads these answers, and only a lookup that every batch answered with a valid
- * reply clears the record. Other signed requests neither set nor clear it.
+ * sets the record. Two things clear it, both on the coordinator accepting a
+ * signed request: a removal lookup that every batch answered with a valid reply,
+ * and the recheck before a sync that a person starts. Other signed requests
+ * neither set nor clear it.
  */
 
 const TABLE = "sync_coordinator_device_removed";

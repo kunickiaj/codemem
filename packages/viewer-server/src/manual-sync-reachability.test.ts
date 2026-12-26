@@ -17,6 +17,7 @@ vi.mock("@codemem/core", async (importOriginal) => ({
 		coordinatorId: null,
 		groups: [],
 	})),
+	recheckRemovalFromSharing: vi.fn(async () => {}),
 	runSyncPass: vi.fn(),
 }));
 
@@ -436,5 +437,28 @@ describe("manual sync refresh failures across peers", () => {
 		await f.run({ peer_device_id: "peer-a" });
 		await f.run({ peer_device_id: "peer-a" });
 		expect(refreshAuthorization).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe("manual sync while this device is removed from sharing", () => {
+	it("checks the stored removal of the requested peers before the first pass", async () => {
+		const order: string[] = [];
+		vi.mocked(core.recheckRemovalFromSharing).mockImplementationOnce(async () => {
+			order.push("recheck");
+		});
+		runSyncPass.mockImplementation(async (_db, peerId) => {
+			order.push(peerId);
+			return result;
+		});
+		const f = fixture();
+
+		await f.run({ peer_device_id: "peer-a" });
+
+		expect(order).toEqual(["recheck", "peer-a"]);
+		expect(core.recheckRemovalFromSharing).toHaveBeenCalledWith(
+			f.store,
+			expect.objectContaining({ syncEnabled: true }),
+			expect.objectContaining({ peerDeviceIds: ["peer-a"], keysDir: "/manual-sync-test-keys" }),
+		);
 	});
 });

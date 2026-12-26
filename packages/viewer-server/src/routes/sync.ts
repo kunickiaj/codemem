@@ -191,6 +191,7 @@ import {
 	readCodememConfigFile,
 	readCoordinatorSyncConfig,
 	readViewerPidFile,
+	recheckRemovalFromSharing,
 	recipientInviteAuthoritativeIdentityId,
 	recipientPolicyBoundaryRefusal,
 	recipientReviewedIntentDigest,
@@ -420,6 +421,11 @@ function manualSyncHandler(
 			runRefresh,
 			refreshFailed: false,
 		};
+		await recheckRemovalFromSharing(store, config, {
+			peerDeviceIds: peerIds,
+			keysDir: syncKeysDir(),
+			runRefresh,
+		});
 		for (const peerId of peerIds) {
 			const result = await runManualSyncPass(store, peerId, manualSyncOptions);
 			items.push({

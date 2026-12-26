@@ -1579,6 +1579,8 @@ When selected history may already have replicated, all participating owner devic
 - `codemem sync once` syncs all peers once.
 - `codemem sync once --peer <name-or-device-id>` syncs one peer.
 
+After a coordinator removes this device from sharing, sync no longer contacts the peers that coordinator provided. `codemem sync once` and **Sync now** in the Viewer report `this device was removed from sharing` for them. Devices you paired yourself still sync. If the coordinator lets this device back in, the next manual or background sync picks that up.
+
 ### Autostart
 
 - codemem does not ship a `sync install` helper in the TS CLI.
@@ -1598,6 +1600,8 @@ When selected history may already have replicated, all participating owner devic
   is in use, forgotten, Only me or left behind by a move, and whether this device wrote it. Compare
   copies with `codemem memory show <id>`. The command only lists copies.
 - `codemem sync bootstrap <peer-device-id>` bootstraps sync state from a peer's snapshot.
+  If the pairing with that device changes in the meantime, the command applies no snapshot, keeps its
+  sync positions unchanged and asks you to run it again.
 - `codemem sync relay-keys` lists the relay service key pinned for each coordinator group. When a
   coordinator advertises a different key, relay pauses for that group and sync stays direct until
   you check the new key with the coordinator operator and run

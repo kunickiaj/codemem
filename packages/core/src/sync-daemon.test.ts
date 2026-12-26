@@ -1956,6 +1956,26 @@ describe("syncDaemonTick while this device is removed from sharing", () => {
 		expect(runSyncPass).toHaveBeenCalledWith(db, "other-coordinator", expect.anything());
 	});
 
+	it("H14: skips the next peer when the removal arrives during an earlier peer's pass", async () => {
+		db.exec("DELETE FROM sync_peers WHERE peer_device_id = 'coordinator-peer'");
+		db.prepare(
+			`INSERT INTO sync_peers(peer_device_id, pinned_fingerprint, discovered_via_coordinator_id, created_at)
+			 VALUES ('a-later-peer', 'fp', ?, '2026-11-18T00:00:00.000Z')`,
+		).run(COORDINATOR);
+		vi.mocked(runSyncPass).mockImplementationOnce(async () => {
+			recordCoordinatorDeviceRemoved(db, {
+				coordinatorId: COORDINATOR,
+				groupIds: ["group-a", "group-b"],
+			});
+			return { ok: true, opsIn: 0, opsOut: 0, addressErrors: [] };
+		});
+
+		const results = await syncDaemonTick(db);
+
+		expect(vi.mocked(runSyncPass).mock.calls.map(([, id]) => id)).toEqual(["manual-peer"]);
+		expect(results.at(-1)).toMatchObject({ skipped: true });
+	});
+
 	it("H14: keeps syncing with every peer while one configured group has not answered device_removed", async () => {
 		recordCoordinatorDeviceRemoved(db, { coordinatorId: COORDINATOR, groupIds: ["group-a"] });
 
