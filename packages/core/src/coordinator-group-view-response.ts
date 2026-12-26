@@ -7,18 +7,24 @@ import type { InMemoryRequestRateLimiter } from "./request-rate-limit.js";
 export const GROUP_VIEWS_PER_DEVICE = 12;
 /** The largest views take tens of megabytes to build, and a Worker has 128 MB in total. */
 export const GROUP_VIEWS_AT_ONCE = 2;
-/** A Worker can drop a request without running its cleanup, so a place frees itself. */
-export const GROUP_VIEW_PLACE_MS = 30_000;
+/**
+ * A Worker can drop a request without running its cleanup, so a place also ends by itself. That is
+ * later than the longest query that D1 allows (30 seconds), and a build whose place ended stops.
+ */
+export const GROUP_VIEW_PLACE_MS = 60_000;
 
 const encoder = new TextEncoder();
-/** When each view that is being built gives up its place. Shared, as the memory is. */
-const places = new Map<symbol, number>();
+interface Place {
+	until: number;
+}
+/** The devices whose views are being built, each with one place. Shared, as the memory is. */
+const places = new Map<string, Place>();
 
-function takePlace(now: number): symbol | null {
-	for (const [place, until] of places) if (until <= now) places.delete(place);
-	if (places.size >= GROUP_VIEWS_AT_ONCE) return null;
-	const place = Symbol("group view");
-	places.set(place, now + GROUP_VIEW_PLACE_MS);
+function takePlace(device: string, now: number): Place | null {
+	for (const [holder, { until }] of places) if (until <= now) places.delete(holder);
+	if (places.has(device) || places.size >= GROUP_VIEWS_AT_ONCE) return null;
+	const place = { until: now + GROUP_VIEW_PLACE_MS };
+	places.set(device, place);
 	return place;
 }
 
@@ -42,14 +48,16 @@ export async function groupViewResponse(
 ): Promise<Response> {
 	const { group_id: groupId, device_id: deviceId } = request.requester;
 	const device = JSON.stringify([groupId, deviceId]);
-	const allowed = request.limiter.check(`GET:group-view:${device}`, GROUP_VIEWS_PER_DEVICE);
-	if (!allowed.allowed) return rateLimited(c, allowed.retryAfterS);
-	const place = takePlace(Date.now());
+	const place = takePlace(device, Date.now());
+	// Checked first, so that waiting for a place doesn't use up the device's views.
 	if (!place) return rateLimited(c, 1);
+	const holdsPlace = () => Date.now() < place.until;
 	try {
-		return await buildResponse(c, store, request);
+		const allowed = request.limiter.check(`GET:group-view:${device}`, GROUP_VIEWS_PER_DEVICE);
+		if (!allowed.allowed) return rateLimited(c, allowed.retryAfterS);
+		return await buildResponse(c, store, request, holdsPlace);
 	} finally {
-		places.delete(place);
+		if (places.get(device) === place) places.delete(device);
 	}
 }
 
@@ -57,8 +65,10 @@ async function buildResponse(
 	c: Context,
 	store: CoordinatorStore,
 	{ requester, requestNonce }: GroupViewRequest,
+	holdsPlace: () => boolean,
 ): Promise<Response> {
 	const result = await store.readGroupView(requester);
+	if (!holdsPlace()) return rateLimited(c, 1);
 	if (result.kind === "refused")
 		return c.json({ error: result.error }, result.error === "group_view_too_large" ? 422 : 503);
 	const body = encoder.encode(

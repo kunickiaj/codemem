@@ -1,3 +1,4 @@
+import { Hono } from "hono";
 import { expect, vi } from "vitest";
 import {
 	CANONICAL_PUBLIC_KEY,
@@ -8,8 +9,8 @@ import { changeEnrollmentKey } from "./coordinator-enrollment-test-fixtures.js";
 import { GROUP_VIEW_LIMITS, type GroupView } from "./coordinator-group-view.js";
 import {
 	GROUP_VIEW_PLACE_MS,
-	GROUP_VIEWS_AT_ONCE,
 	GROUP_VIEWS_PER_DEVICE,
+	groupViewResponse,
 } from "./coordinator-group-view-response.js";
 import type {
 	contractHarness,
@@ -109,6 +110,7 @@ export function registerGroupView(test: Test) {
 	registerStoredSizes(test);
 	registerUnrelatedRows(test);
 	registerWork(test);
+	registerPlaces(test);
 }
 
 const endMembership = (f: GrantFixture, suffix: string, space: string) =>
@@ -324,6 +326,11 @@ const DAMAGE = {
 	"the requester's epoch": (f: GrantFixture) =>
 		changeMember(f, "requester", "membership_epoch = -1"),
 	"the requester's group": (f: GrantFixture) => changeMember(f, "requester", "group_id = ''"),
+	"the requester's status": (f: GrantFixture) => changeMember(f, "requester", "status = ''"),
+	"a member's status": (f: GrantFixture) => changeMember(f, "peer", "status = ''"),
+	"a member's binary status": (f: GrantFixture) => changeMember(f, "peer", "status = x'01'"),
+	"a Space's status": (f: GrantFixture) =>
+		f.exec("UPDATE coordinator_scopes SET status = '' WHERE scope_id = ?", scopeId(f)),
 	"a member's epoch": (f: GrantFixture) => changeMember(f, "peer", "membership_epoch = -1"),
 	"a member's fractional epoch": (f: GrantFixture) =>
 		changeMember(f, "peer", "membership_epoch = 1.5"),
@@ -354,6 +361,24 @@ function registerDamage(test: Test) {
 			expect(response.status).toBe(503);
 		},
 	);
+
+	test("a Space whose group can't be read stops the answer", async ({ fixture: f }) => {
+		await seed(f);
+		const setGroup = (groupId: string) =>
+			f.exec("UPDATE coordinator_scopes SET group_id = ? WHERE scope_id = ?", groupId, scopeId(f));
+		await setGroup("");
+		const { body } = await readView(f);
+		// The cleanup after a native test finds Spaces by their group.
+		await setGroup(f.review.groupId);
+		expect(body).toEqual({ error: "group_view_unavailable" });
+	});
+
+	test("damage in a membership that has ended doesn't matter", async ({ fixture: f }) => {
+		await seed(f);
+		await changeMember(f, "peer", "status = 'revoked', membership_epoch = -1");
+		const { body } = await readView(f);
+		expect(body.items[0]?.members.map((row) => row.device_id)).toEqual([memberId(f)]);
+	});
 }
 
 /** Every fixture on a native database uses the same key, so the test must unblock it. */
@@ -527,34 +552,93 @@ function registerWork(test: Test) {
 		const catalogue = await read(f, `/v1/scopes?group_id=${f.review.groupId}`, app);
 		expect(catalogue.response.status).toBe(200);
 	});
+}
 
-	test("only a few views are built at once", async ({ fixture: f }) => {
+/** Asks for views as several devices. Each view waits in the store until `finish` is called. */
+async function heldViews(f: GrantFixture) {
+	const requester = await requesterOf(f);
+	const waiting: (() => void)[] = [];
+	vi.spyOn(f.store, "readGroupView").mockImplementation(async () => {
+		await new Promise<void>((resolve) => {
+			waiting.push(resolve);
+		});
+		return { kind: "view", keyId: EXPECTED_KEY_ID, devices: [], spaces: [] };
+	});
+	const limiter = { check: vi.fn(() => ({ allowed: true, retryAfterS: 0 })) };
+	const app = new Hono().get("/:device", (c) =>
+		groupViewResponse(c, f.store, {
+			requester: { ...requester, device_id: c.req.param("device") },
+			requestNonce: "nonce",
+			limiter,
+		}),
+	);
+	return {
+		limiter,
+		ask: async (device: string) => app.request(`/${device}`),
+		started: (count: number) => vi.waitFor(() => expect(waiting).toHaveLength(count)),
+		finish: (index: number) => waiting[index]?.(),
+	};
+}
+
+function registerPlaces(test: Test) {
+	test("two devices' views are built at once, one for each", async ({ fixture: f }) => {
 		await seed(f);
-		const readGroupView = f.store.readGroupView.bind(f.store);
-		let finish = () => {};
-		const held = new Promise<void>((resolve) => {
-			finish = resolve;
-		});
-		const spy = vi.spyOn(f.store, "readGroupView").mockImplementation(async (requester) => {
-			await held;
-			return readGroupView(requester);
-		});
-		const building = Array.from({ length: GROUP_VIEWS_AT_ONCE }, () => readView(f));
-		await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(GROUP_VIEWS_AT_ONCE));
-		const refused = await readView(f);
-		expect(refused.response.status).toBe(429);
-		expect(refused.response.headers.get("Retry-After")).toBe("1");
-		expect(spy).toHaveBeenCalledTimes(GROUP_VIEWS_AT_ONCE);
+		const { ask, started, finish, limiter } = await heldViews(f);
+		const first = ask("a");
+		await started(1);
+		const again = await ask("a");
+		expect(again.status).toBe(429);
+		expect(again.headers.get("Retry-After")).toBe("1");
+		// Waiting for a place doesn't use up the device's views.
+		expect(limiter.check).toHaveBeenCalledTimes(1);
 
-		// A dropped request never frees its place, so the place ends by itself.
+		const second = ask("b");
+		await started(2);
+		expect((await ask("c")).status).toBe(429);
+		finish(0);
+		expect((await first).status).toBe(200);
+		const third = ask("c");
+		await started(3);
+		finish(1);
+		finish(2);
+		expect((await second).status).toBe(200);
+		expect((await third).status).toBe(200);
+	});
+
+	test("a build whose place ended gives no view and frees no other place", async ({
+		fixture: f,
+	}) => {
+		await seed(f);
+		const { ask, started, finish } = await heldViews(f);
 		const now = Date.now();
-		const clock = vi.spyOn(Date, "now").mockReturnValue(now + GROUP_VIEW_PLACE_MS);
-		const later = readView(f);
-		await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(GROUP_VIEWS_AT_ONCE + 1));
+		const dropped = [ask("a"), ask("b")];
+		await started(2);
+		const clock = vi.spyOn(Date, "now").mockReturnValue(now + GROUP_VIEW_PLACE_MS - 1);
+		expect((await ask("c")).status).toBe(429);
+		clock.mockReturnValue(now + GROUP_VIEW_PLACE_MS);
+		const retried = ask("a");
+		await started(3);
+		finish(0);
+		finish(1);
+		for (const view of dropped) expect((await view).status).toBe(429);
+		expect((await ask("a")).status).toBe(429);
+		finish(2);
+		expect((await retried).status).toBe(200);
 		clock.mockReturnValue(now);
-		finish();
-		for (const view of [...building, later]) expect((await view).response.status).toBe(200);
-		expect((await readView(f)).response.status).toBe(200);
+	});
+
+	test("a build that outlasts its place gives no view, also when nobody else asked", async ({
+		fixture: f,
+	}) => {
+		await seed(f);
+		const { ask, started, finish } = await heldViews(f);
+		const now = Date.now();
+		const view = ask("a");
+		await started(1);
+		const clock = vi.spyOn(Date, "now").mockReturnValue(now + GROUP_VIEW_PLACE_MS);
+		finish(0);
+		expect((await view).status).toBe(429);
+		clock.mockReturnValue(now);
 	});
 }
 
@@ -698,4 +782,39 @@ export function registerGroupViewSingleRead(
 			expect(returned).toBeLessThan(20_000);
 		},
 	);
+}
+
+export function registerGroupViewLookup(test: Test, database: (f: GrantFixture) => D1DatabaseLike) {
+	test("D1 looks devices up by the members of the shared Spaces", async ({ fixture: f }) => {
+		await seed(f);
+		const db = database(f);
+		const lookups: Promise<{ results?: { detail: string }[] }>[] = [];
+		const explained: D1DatabaseLike = {
+			prepare: (sql) => {
+				const statement = db.prepare(sql);
+				if (!sql.includes("FROM enrolled_devices e") || !sql.includes("LIMIT")) return statement;
+				return {
+					...statement,
+					bind: (...values) => {
+						lookups.push(
+							db
+								.prepare(`EXPLAIN QUERY PLAN ${sql}`)
+								.bind(...values)
+								.all(),
+						);
+						return statement.bind(...values);
+					},
+				};
+			},
+			batch: async (statements) => db.batch?.(statements) ?? [],
+		};
+		await new D1CoordinatorStore(explained).readGroupView(await requesterOf(f));
+		expect(lookups).toHaveLength(2);
+		for (const lookup of lookups) {
+			const plan = ((await lookup).results ?? []).map(({ detail }) => detail);
+			const devices = plan.filter((detail) => /\be\b USING/.test(detail));
+			expect(devices.length).toBeGreaterThan(0);
+			for (const detail of devices) expect(detail).toContain("(group_id=? AND device_id=?)");
+		}
+	});
 }

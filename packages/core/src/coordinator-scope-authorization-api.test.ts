@@ -3,6 +3,7 @@ import { review, setupStore, sqliteD1 } from "./coordinator-auth-store-test-fixt
 import { registerBoundRefusals } from "./coordinator-bound-refusal-test-harness.js";
 import {
 	registerGroupView,
+	registerGroupViewLookup,
 	registerGroupViewSingleRead,
 } from "./coordinator-group-view-test-harness.js";
 import {
@@ -51,4 +52,5 @@ describe.each(["SQLite", "D1"] as const)("%s public scope authorization API", (b
 	};
 	registerScopeApiQueryBudget(test, database);
 	registerGroupViewSingleRead(test, database);
+	registerGroupViewLookup(test, database);
 });

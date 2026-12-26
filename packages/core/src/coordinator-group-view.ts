@@ -74,13 +74,19 @@ const isCurrent = (alias: string) => `${alias}.membership_epoch >= s.membership_
 		(field) => `(${alias}.${field} IS NULL OR ${alias}.${field} = s.${field})`,
  ).join(" AND ")}`;
 
+const isText = (value: string) =>
+	`(typeof(${value}) = 'text' AND ${value} <> '' AND instr(${value}, char(0)) = 0)`;
+
 /** Whether the fields that `isCurrent` compares are ones that the member route would accept. */
 const isReadable = (alias: string) => `(typeof(${alias}.membership_epoch) = 'integer'
  AND ${alias}.membership_epoch BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER}
- AND ${BINDING_FIELDS.map((field) => {
-		const value = `${alias}.${field}`;
-		return `(${value} IS NULL OR (typeof(${value}) = 'text' AND ${value} <> '' AND instr(${value}, char(0)) = 0))`;
- }).join(" AND ")})`;
+ AND ${BINDING_FIELDS.map((field) => `(${alias}.${field} IS NULL OR ${isText(`${alias}.${field}`)})`).join(" AND ")})`;
+
+/** An active membership, or one whose status can't be read. Treating that as ended would guess. */
+const mayBeActive = (alias: string) =>
+	`(${alias}.status = 'active' OR NOT ${isText(`${alias}.status`)})`;
+const isDamaged = (alias: string) => `(NOT ${isText(`${alias}.status`)}
+ OR (${alias}.status = 'active' AND NOT ${isReadable(alias)}))`;
 
 const notBlocked = (kind: string, value: string) => `NOT EXISTS (
  SELECT 1 FROM coordinator_device_revocations r
@@ -130,20 +136,22 @@ const BLOCKED_KEYS_SQL = `SELECT subject_value FROM coordinator_device_revocatio
 // Spaces are few, so they are read before the rule for a current member is applied.
 const SPACES = `coordinator_scope_memberships mine
  JOIN coordinator_scopes s ON s.scope_id = mine.scope_id
- WHERE mine.device_id = ? AND mine.status = 'active' AND s.group_id = ? AND s.status = 'active'`;
-const MEMBERS = `coordinator_scope_memberships mine
+ WHERE mine.device_id = ? AND ${mayBeActive("mine")} AND ${mayBeActive("s")}
+ AND (s.group_id = ? OR (s.group_id IS NOT NULL AND NOT ${isText("s.group_id")}))`;
+const SHARED = `coordinator_scope_memberships mine
  JOIN coordinator_scopes s ON s.scope_id = mine.scope_id
  JOIN coordinator_scope_memberships m ON m.scope_id = s.scope_id
  WHERE mine.device_id = ? AND mine.status = 'active' AND s.group_id = ? AND s.status = 'active'
- AND ${isCurrent("mine")} AND m.status = 'active' AND (${isCurrent("m")} OR NOT ${isReadable("m")})`;
+ AND ${isCurrent("mine")}`;
+const CURRENT = `m.status = 'active' AND ${isCurrent("m")}`;
+const MEMBERS = `${SHARED} AND ((${CURRENT}) OR ${isDamaged("m")})`;
+// Starts from the shared Spaces, so that the rest of a large group costs nothing. More rows
+// than the inner limit can't be answered, because the part for memberships doesn't fit then.
 const DEVICES = `enrolled_devices e
- WHERE e.group_id = ? AND ${notBlocked("device_id", "e.device_id")} AND EXISTS (
-  SELECT 1 FROM coordinator_scope_memberships m
-  JOIN coordinator_scopes s ON s.scope_id = m.scope_id
-  JOIN coordinator_scope_memberships mine ON mine.scope_id = m.scope_id AND mine.device_id = ?
-  WHERE m.device_id = e.device_id AND m.status = 'active' AND ${isCurrent("m")}
-  AND s.group_id = e.group_id AND s.status = 'active'
-  AND mine.status = 'active' AND ${isCurrent("mine")})`;
+ WHERE e.group_id = ? AND e.device_id IN (
+  SELECT m.device_id FROM ${SHARED} AND ${CURRENT}
+  LIMIT ${GROUP_VIEW_LIMITS.memberships.rows + 1})
+ AND ${notBlocked("device_id", "e.device_id")}`;
 
 function readStatements(requester: GroupViewRequester, keyId: string): AuthLinkStatement[] {
 	const { group_id: groupId, device_id: deviceId } = requester;
@@ -153,7 +161,7 @@ function readStatements(requester: GroupViewRequester, keyId: string): AuthLinkS
 		...measuredRead({
 			columns: columns("e", ENROLLMENT_FIELDS),
 			source: DEVICES,
-			values: [groupId, deviceId],
+			values: [groupId, deviceId, groupId],
 			order: "e.device_id",
 			limit: GROUP_VIEW_LIMITS.devices,
 		}),
@@ -173,7 +181,7 @@ function readStatements(requester: GroupViewRequester, keyId: string): AuthLinkS
 			values: [deviceId, groupId],
 			order: "m.scope_id, m.device_id",
 			limit: GROUP_VIEW_LIMITS.memberships,
-			damaged: `NOT ${isReadable("m")}`,
+			damaged: isDamaged("m"),
 		}),
 	];
 }
