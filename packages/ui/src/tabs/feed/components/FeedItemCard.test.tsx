@@ -333,6 +333,14 @@ describe("FeedItemCard disclosure", () => {
 });
 
 describe("FeedItemCard metadata and controls", () => {
+	it("doesn't mark a memory without an author check as this person's own", () => {
+		renderCard(observation({ author_check: "unchecked", owned_by_self: true }));
+		expect(mount.querySelector(".provenance-chip.unchecked")?.textContent).toBe(
+			"Author not checked",
+		);
+		expect(mount.querySelector(".provenance-chip.mine")).toBeNull();
+	});
+
 	it("keeps identity metadata in the header and tags with the card footer", () => {
 		renderCard(
 			observation({

@@ -108,6 +108,33 @@ function setupFeedSearchTests() {
 	});
 }
 
+describe("Feed count of memories without an author check", () => {
+	setupFeedSearchTests();
+
+	it("adds up both lists, and renders again when only the count changed", async () => {
+		document.body.innerHTML = '<div id="tab-feed"></div>';
+		const load = async (observations?: number, summaries?: number) => {
+			apiMocks.loadMemoriesPage.mockResolvedValue({
+				...shortPage(1, false),
+				unchecked_authors: observations,
+			});
+			apiMocks.loadSummariesPage.mockResolvedValue({
+				...page(2),
+				items: [],
+				unchecked_authors: summaries,
+			});
+			await loadFeedData();
+			return state.feedUncheckedAuthors;
+		};
+
+		expect(await load(3, 2)).toBe(5);
+		const renders = mountMocks.renderIntoFeedMount.mock.calls.length;
+		expect(await load(3, 1)).toBe(4);
+		expect(mountMocks.renderIntoFeedMount.mock.calls.length).toBe(renders + 1);
+		expect(await load()).toBe(0);
+	});
+});
+
 describe("Feed first-run search completion", () => {
 	setupFeedSearchTests();
 

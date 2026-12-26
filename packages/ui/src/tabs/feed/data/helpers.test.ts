@@ -1,7 +1,14 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { MACHINE_PRESENTATION_LABEL_FIXTURES } from "../../../lib/identity-presentation";
 import { state } from "../../../lib/state";
-import { authorLabel, deviceLabel, itemTags, originSourceLabel } from "./helpers";
+import {
+	authorChipVariant,
+	authorLabel,
+	deviceLabel,
+	itemTags,
+	originSourceLabel,
+	uncheckedAuthorsText,
+} from "./helpers";
 
 beforeEach(() => {
 	state.viewerActorId = null;
@@ -67,6 +74,45 @@ describe("Feed identity labels", () => {
 
 	it("uses unknown author when no actor provenance exists", () => {
 		expect(authorLabel({})).toBe("Unknown author");
+	});
+});
+
+describe("Feed labels for memories from another device", () => {
+	const claims = { actor_id: "actor-local", actor_display_name: "Ada", owned_by_self: true };
+
+	it.each([
+		[{ author_check: "unchecked" as const }, "Author not checked"],
+		[{ author_check: "unconfirmed" as const }, "From another device, not verified"],
+		[
+			{ author_check: "unconfirmed" as const, resolved_device_display_name: "Laptop" },
+			"From device Laptop, not verified",
+		],
+	])("say what isn't known, whoever the memory names: %j", (known, label) => {
+		expect(authorLabel({ ...claims, ...known })).toBe(label);
+	});
+
+	it("name a confirmed author", () => {
+		const item = { author_check: "confirmed" as const, resolved_actor_display_name: "Mia" };
+		expect(authorLabel(item)).toBe("Mia");
+		expect(authorLabel({ ...item, owned_by_self: true })).toBe("You");
+	});
+
+	it("mark only a confirmed memory as this person's own", () => {
+		expect(authorChipVariant({ ...claims, author_check: "unchecked" })).toBe("unchecked");
+		expect(authorChipVariant({ ...claims, author_check: "unconfirmed" })).toBe("author");
+		expect(authorChipVariant({ ...claims, author_check: "confirmed" })).toBe("mine");
+		expect(authorChipVariant(claims)).toBe("mine");
+		expect(authorChipVariant({ resolved_actor_display_name: "Mia" })).toBe("author");
+	});
+
+	it("count the memories without a check once for the whole store", () => {
+		expect(uncheckedAuthorsText(0)).toBe("");
+		expect(uncheckedAuthorsText(1)).toBe(
+			"1 memory from another device has no author check. It arrived before author checks were added, or it changed on this device later.",
+		);
+		expect(uncheckedAuthorsText(412)).toBe(
+			"412 memories from other devices have no author check. They arrived before author checks were added, or they changed on this device later.",
+		);
 	});
 });
 

@@ -11,6 +11,7 @@
  * Import existing store/entity types where shapes match.
  */
 
+import type { AuthorCheck } from "./feed-contract.js";
 import type { HookTranscriptOutcome } from "./hook-transcript.js";
 import type { SyncCapability, SyncFeature } from "./sync-capability.js";
 import type {
@@ -122,6 +123,8 @@ export interface ApiMemoryItem extends MemoryItemResponse {
 	resolved_actor_display_name?: string;
 	/** Presentation-only device label resolved from trusted local identity data. */
 	resolved_device_display_name?: string;
+	/** Only for a memory from another device, while codemem checks who wrote arriving memories. */
+	author_check?: AuthorCheck;
 }
 
 /**
