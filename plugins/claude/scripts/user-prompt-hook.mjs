@@ -656,7 +656,7 @@ function runInject(command, args, raw, env) {
 		encoding: "utf8",
 		stdio: ["pipe", "pipe", "ignore"],
 		timeout: 8_000,
-		env,
+		env: { ...env, CODEMEM_HOOK_DEADLINE_MS: String(Date.now() + 8_000) },
 	});
 	if (result.status !== 0) return null;
 	try {

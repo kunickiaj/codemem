@@ -597,6 +597,8 @@ async function fetchFileContextBlock(
 			stdin: JSON.stringify({
 				tool_input: { file_path: filePath },
 				cwd: client.cwd,
+				source: "pi",
+				session_id: client.sessionId,
 			}),
 			signal,
 			timeoutMs: CLI_PACK_TIMEOUT_MS,

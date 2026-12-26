@@ -315,6 +315,21 @@ describe("createFileContextRunner ledger parity", () => {
 		},
 	);
 
+	it("names Pi as the reader of a file when it says so", () => {
+		const f = fixture(undefined, {
+			sourceSessionId: "talk",
+			source: "pi",
+			recordAttempt: undefined,
+			updateDelivery: undefined,
+		});
+		f.runner.run({ ...request, project: null });
+		expect(resolveRetrievalSession).toHaveBeenCalledWith(f.store.db, "pi", "talk");
+		expect(recordRetrievalSurface).toHaveBeenCalledWith(
+			f.store.db,
+			expect.objectContaining({ source: "pi", streamId: "talk" }),
+		);
+	});
+
 	it.each(["run", "skip"] as const)(
 		"does not acquire storage for disabled-ledger %s with an injected query",
 		(operation) => {

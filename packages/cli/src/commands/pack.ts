@@ -19,7 +19,6 @@ import {
 	recordPromptPackTerminal,
 	resolveDbPath,
 	tryUpdateRetrievalDelivery,
-	withShortPackWriteWait,
 } from "@codemem/core";
 import { Command, Option } from "commander";
 import { helpStyle } from "../help-style.js";
@@ -31,6 +30,7 @@ import {
 	type JsonOpts,
 	resolveDbOpt,
 } from "../shared-options.js";
+import { logMissingRecord } from "./hook-pack.js";
 import { addPackRequestOptions, buildPackRequestOptions, PackUsageError } from "./pack-shared.js";
 
 type PackCommandOptions = DbOpts &
@@ -96,8 +96,6 @@ const INTERNAL_LEDGER_KEYS = new Set([
 	"failure_stage",
 	"original_attempt_id",
 ]);
-/** A busy database delays the pack by this much at most. Its plugins stop waiting after 8 s or more. */
-const LEDGER_WAIT_MS = 2_000;
 const INTERNAL_LEDGER_ACTIONS = new Set(["record", "delivery", "cache_reuse", "recall"]);
 const INTERNAL_RETRIEVAL_STATUSES = new Set(["skipped", "failed"]);
 const INTERNAL_DELIVERY_STATUSES = new Set(["handed_off", "failed", "unknown"]);
@@ -226,11 +224,7 @@ export function handleInstrumentedPackLedger(
 	filters: MemoryFilters | undefined,
 	artifacts: PackArtifacts,
 ): RetrievalLedgerWriteOutcome {
-	return withShortPackWriteWait(
-		db,
-		() => recordPromptPackArtifacts(db, attemptMetadata(payload), context, filters, artifacts),
-		LEDGER_WAIT_MS,
-	);
+	return recordPromptPackArtifacts(db, attemptMetadata(payload), context, filters, artifacts);
 }
 
 function describeCandidate(candidate: PackTrace["retrieval"]["candidates"][number]): string[] {
@@ -359,6 +353,24 @@ async function readOptionalLedgerPayload(): Promise<InternalLedgerPayload | unde
 	}
 }
 
+/** The pack is given out also when this fails. */
+function recordCommandPack(
+	store: MemoryStore,
+	payload: InternalLedgerPayload | undefined,
+	context: string,
+	filters: MemoryFilters | undefined,
+	artifacts: PackArtifacts,
+): RetrievalLedgerWriteOutcome | undefined {
+	if (!payload) return undefined;
+	try {
+		const outcome = handleInstrumentedPackLedger(store.db, payload, context, filters, artifacts);
+		if (artifacts.response.items.length > 0) logMissingRecord("command", outcome);
+		return outcome;
+	} catch {
+		return undefined;
+	}
+}
+
 async function packAction(
 	context: string,
 	opts: PackCommandOptions,
@@ -393,19 +405,7 @@ async function packAction(
 			} catch {
 				// Fingerprinting is instrumentation and must not block pack delivery.
 			}
-			let ledgerOutcome: RetrievalLedgerWriteOutcome | undefined;
-			try {
-				if (!ledgerPayload) throw new Error("internal ledger metadata unavailable");
-				ledgerOutcome = handleInstrumentedPackLedger(
-					store.db,
-					ledgerPayload,
-					context,
-					filters,
-					artifacts,
-				);
-			} catch {
-				// Instrumentation is best-effort and must not change pack output or exit status.
-			}
+			const ledgerOutcome = recordCommandPack(store, ledgerPayload, context, filters, artifacts);
 			store.assertStillReadable(sources);
 			emitPackResult(
 				context,
