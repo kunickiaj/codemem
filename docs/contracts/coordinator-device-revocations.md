@@ -961,6 +961,60 @@ active tombstone, the coordinator verifies the signature against the tombstone's
 returns `unknown_device` as today, so only the key holder learns of the removal.
 No nonce is recorded and no route handler runs.
 
+### Refusals that name their request
+
+`GET /v1/scopes` and `GET /v1/scopes/:scope_id/members` add four fields to a
+`403` with `device_disabled`, `device_removed` or `device_revoked`:
+
+| Field | Value |
+| --- | --- |
+| `request_nonce` | The nonce that the request signed |
+| `group_id` | The group whose record refuses the device |
+| `device_id` | The device ID in that record |
+| `key_id` | The canonical Ed25519 key ID of the key that the signature was checked against |
+
+`error` and the status are the same as without the fields, and the answer carries
+`Cache-Control: no-store`. The coordinator adds the fields only when both of these
+hold:
+
+1. The signature covers this method, path, query, timestamp and nonce, and matches
+   the key of the device's enrollment in this group. For a removed device that is
+   the key of its active tombstone.
+2. A read after the signature check still finds the record with the same key. For an
+   enrollment that was refused as disabled, it must still be disabled. A block is
+   never undone, so for a blocked device that is still enrolled only the key is
+   confirmed. For a removed device, this read confirms the active tombstone. An
+   earlier read, also after the signature check, says whether the device is blocked.
+
+A signature doesn't cover the device ID, so two device IDs that share a key can each
+use a request that the other one signed. `device_id` names the record that was
+checked. A client must compare all four fields with its own request, group, device ID
+and current key, and ignore the fields when one differs.
+
+If a check fails or can't be completed, the refusal is sent without the fields. This
+includes a stored key that has no canonical key ID, and a device that is enabled,
+removed or given another key during the check. A removal that is lifted during the
+check returns `unknown_device`. A `401`, `404` or `409` never carries the fields, and
+neither does `scope_membership_required`. A device that was never enrolled gets the
+same `unknown_device` as before.
+
+The fields describe the moment of the last read. An enable or lift that comes later
+doesn't change an answer that was already sent. A removed device that is blocked
+between the two reads still gets `device_removed`. While its tombstone is active, its
+next request with a valid signature gets `device_revoked`, unless it is over the rate
+limit.
+
+The rate limit for refused requests runs before the added signature check of a
+disabled device and before the added read. A request over the limit gets `429` and
+causes neither. That limit counts each method and path separately, so a second limit
+of the same size counts the added checks for each refused device in a group, apart for
+each of the two routes. Over that one, the refusal is sent without the fields. A
+`HEAD` request never causes the added checks. No nonce is stored for a refusal, so the same
+signed request can be answered again while its timestamp is accepted.
+
+Clients must treat a refusal without the fields as before. Coordinators from before
+this change never send them.
+
 ### Revocation from a removal tombstone
 
 The operator preview and commit keep their request bodies. When no enrollment

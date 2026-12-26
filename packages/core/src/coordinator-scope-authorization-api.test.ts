@@ -1,5 +1,6 @@
 import { describe, expect, vi } from "vitest";
 import { review, setupStore, sqliteD1 } from "./coordinator-auth-store-test-fixtures.js";
+import { registerBoundRefusals } from "./coordinator-bound-refusal-test-harness.js";
 import { contractHarness } from "./coordinator-identity-group-grant-test-harness.js";
 import {
 	registerScopeApiQueryBudget,
@@ -33,6 +34,7 @@ describe.each(["SQLite", "D1"] as const)("%s public scope authorization API", (b
 		}
 	});
 	registerScopeAuthorizationApi(test);
+	registerBoundRefusals(test);
 	if (backend === "D1")
 		registerScopeApiQueryBudget(test, (f) => {
 			const db = databases.get(f.store);

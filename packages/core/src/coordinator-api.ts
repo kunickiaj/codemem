@@ -15,6 +15,12 @@ import {
 	assertConfiguredAuthSchema,
 	authSchemaUpgradeResponse,
 } from "./coordinator-auth-schema.js";
+import {
+	bindRefusal,
+	type RefusalBudget,
+	type RefusedRequest,
+	refusalBudget,
+} from "./coordinator-bound-refusal.js";
 import type {
 	CoordinatorBrowserAuth,
 	CoordinatorBrowserAuthClientKey,
@@ -510,6 +516,12 @@ interface AuthResult {
 	ok: boolean;
 	error: string;
 	enrollment: CoordinatorEnrollment | null;
+	/** Set when a stored record of this device refuses it. `bindRefusal` uses it. */
+	refused?: RefusedRequest;
+}
+
+function refusal(error: string, refused: RefusedRequest): AuthResult {
+	return { ok: false, error, enrollment: null, refused };
 }
 
 async function removedDeviceDenial(
@@ -530,7 +542,8 @@ async function removedDeviceDenial(
 		// A lift or replacement may have committed while signature verification was in flight.
 		const current = await store.getDeviceRevocationTombstone(groupId, deviceId);
 		if (current?.publicKey !== publicKey || current.fingerprint !== fingerprint) return unknown;
-		return { ...unknown, error: blocked.length ? "device_revoked" : "device_removed" };
+		const error = blocked.length ? "device_revoked" : "device_removed";
+		return refusal(error, { groupId, publicKey, proof, state: "confirmed" });
 	} catch {
 		return unknown;
 	}
@@ -573,7 +586,8 @@ export async function authorizeRequest(
 	}
 	const enrollment = { ...sourceEnrollment };
 	if (enrollment.enabled !== 1) {
-		return { ok: false, error: "device_disabled", enrollment: null };
+		const refused = { groupId: opts.groupId, publicKey: enrollment.public_key, proof };
+		return refusal("device_disabled", { ...refused, state: "unchecked" });
 	}
 	const group = await store.getGroup(opts.groupId);
 	if (!group) {
@@ -606,7 +620,7 @@ export async function authorizeRequest(
 		createdAt,
 	});
 	if (admission !== "recorded") {
-		return { ok: false, error: admission, enrollment: null };
+		return refusal(admission, { groupId: opts.groupId, publicKey, proof, state: "signed" });
 	}
 
 	// Clock-source note: the nonce timestamp/cutoff below is driven by the
@@ -1056,12 +1070,25 @@ function coordinatorAppWithRelay(options?: CoordinatorRelayAdmissionOptions): Ho
 
 type ScopeReadRateLimit = (c: Context, key: string, authenticated: boolean) => Response | null;
 
+/** A refused membership read names its request, so the device can act on the refusal. */
+async function membershipReadRefusal(
+	c: Context,
+	store: CoordinatorStore,
+	opts: CreateCoordinatorAppOptions,
+	auth: AuthResult,
+	mayBind: RefusalBudget,
+): Promise<Response> {
+	const binding = await bindRefusal(store, opts.requestVerifier, auth, mayBind);
+	return c.json({ error: auth.error, ...binding }, authErrorStatus(auth.error));
+}
+
 async function authorizeScopeGroupMember(
 	store: CoordinatorStore,
 	groupId: string,
 	c: Context,
 	opts: CreateCoordinatorAppOptions,
 	rateLimitedResponse: ScopeReadRateLimit,
+	mayBind?: RefusalBudget,
 ) {
 	const auth = await authorizeRequest(store, opts.runtime, opts.requestVerifier, {
 		method: c.req.method,
@@ -1078,7 +1105,9 @@ async function authorizeScopeGroupMember(
 			auth,
 			response:
 				rateLimitedResponse(c, c.req.path, false) ??
-				c.json({ error: auth.error }, authErrorStatus(auth.error)),
+				(mayBind
+					? await membershipReadRefusal(c, store, opts, auth, mayBind)
+					: c.json({ error: auth.error }, authErrorStatus(auth.error))),
 		};
 	opts.relayHealth?.verifiedGroupMember(c.req.raw, String(auth.enrollment.device_id), groupId);
 	return { auth, response: rateLimitedResponse(c, String(auth.enrollment.device_id), true) };
@@ -1097,13 +1126,21 @@ async function scopeCatalogueResponse(
 	c: Context,
 	opts: CreateCoordinatorAppOptions,
 	rateLimit: ScopeReadRateLimit,
+	mayBind: RefusalBudget,
 ): Promise<Response> {
 	const nonce = membershipReadNonce(c);
 	const groupId = (c.req.query("group_id") ?? "").trim();
 	if (!groupId) return c.json({ error: "group_id_required" }, 400);
 	const store = opts.storeFactory();
 	try {
-		const { auth, response } = await authorizeScopeGroupMember(store, groupId, c, opts, rateLimit);
+		const { auth, response } = await authorizeScopeGroupMember(
+			store,
+			groupId,
+			c,
+			opts,
+			rateLimit,
+			mayBind,
+		);
 		if (response) return response;
 		if (!auth.enrollment) return c.json({ error: "unknown_device" }, 401);
 		const scopes = await store.listScopes({ groupId, includeInactive: false });
@@ -1134,6 +1171,7 @@ async function scopeMemberResponse(
 	c: Context,
 	opts: CreateCoordinatorAppOptions,
 	rateLimit: ScopeReadRateLimit,
+	mayBind: RefusalBudget,
 ): Promise<Response> {
 	const nonce = membershipReadNonce(c);
 	const groupId = (c.req.query("group_id") ?? "").trim();
@@ -1142,7 +1180,14 @@ async function scopeMemberResponse(
 	if (!scopeId) return c.json({ error: "scope_id_required" }, 400);
 	const store = opts.storeFactory();
 	try {
-		const { auth, response } = await authorizeScopeGroupMember(store, groupId, c, opts, rateLimit);
+		const { auth, response } = await authorizeScopeGroupMember(
+			store,
+			groupId,
+			c,
+			opts,
+			rateLimit,
+			mayBind,
+		);
 		if (response) return response;
 		if (!auth.enrollment) return c.json({ error: "unknown_device" }, 401);
 		return await scopeAuthorizationResponse(c, store, {
@@ -1184,15 +1229,24 @@ async function relayInfoResponse(
 }
 
 /**
- * GET /v1/scopes/:scope_id/members, then GET /v1/relay/info, which returns the
- * relay service key and paths for a served group. Both share one rate limiter.
+ * The membership reads: GET /v1/scopes is a discovery catalogue, never member or
+ * key authority, and GET /v1/scopes/:scope_id/members lists the members of an
+ * authorized scope. Then GET /v1/relay/info, which returns the relay service key
+ * and paths for a served group. All share one rate limiter.
  */
-function registerScopeMemberAndRelayInfoRoutes(
+function registerSignedReadRoutes(
 	app: InstanceType<typeof Hono>,
 	opts: CreateCoordinatorAppOptions,
 	rateLimit: ScopeReadRateLimit,
+	mayBind: RefusalBudget,
 ): void {
-	app.get("/v1/scopes/:scope_id/members", (c) => scopeMemberResponse(c, opts, rateLimit));
+	// Requests for any Space must not use up the checks of the catalogue, which a device reads first.
+	const forCatalogue: RefusalBudget = (device) => mayBind(`catalogue:${device}`);
+	const forMembers: RefusalBudget = (device) => mayBind(`members:${device}`);
+	app.get("/v1/scopes", (c) => scopeCatalogueResponse(c, opts, rateLimit, forCatalogue));
+	app.get("/v1/scopes/:scope_id/members", (c) =>
+		scopeMemberResponse(c, opts, rateLimit, forMembers),
+	);
 	const relayInfo = relayInfoByGroup(opts.relayAdmission);
 	app.get("/v1/relay/info", (c) => relayInfoResponse(c, opts, relayInfo, rateLimit));
 }
@@ -1606,16 +1660,11 @@ export function createCoordinatorApp(
 	});
 
 	// -----------------------------------------------------------------------
-	// GET /v1/scopes — discovery catalogue, never member/key authority
+	// GET /v1/scopes and /v1/scopes/:scope_id/members, then GET /v1/relay/info
 	// -----------------------------------------------------------------------
 
-	app.get("/v1/scopes", (c) => scopeCatalogueResponse(c, opts, rateLimitedResponse));
-
-	// -----------------------------------------------------------------------
-	// GET /v1/scopes/:scope_id/members — list members of an authorized scope
-	// -----------------------------------------------------------------------
-
-	registerScopeMemberAndRelayInfoRoutes(app, opts, rateLimitedResponse);
+	const mayBind = refusalBudget(rateLimiter, unauthenticatedReadLimit);
+	registerSignedReadRoutes(app, opts, rateLimitedResponse, mayBind);
 
 	// -----------------------------------------------------------------------
 	// GET /v1/reciprocal-approvals — list pending local approval state
