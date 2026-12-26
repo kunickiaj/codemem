@@ -135,7 +135,14 @@ it.each(["coordinator_teams", "coordinator_team_members", "coordinator_team_devi
 			const contents = (identityId: string) => ({
 				deviceMode: "person_all_devices" as const,
 				memberIdentityIds: [identityId],
-				deviceChoices: [],
+				deviceChoices: [
+					{
+						deviceId: `${identityId}-device`,
+						ownershipBindingId: `${identityId}-binding`,
+						keyFingerprint: "a".repeat(64),
+						decision: "included" as const,
+					},
+				],
 			});
 			await store.adopt(TEAM, contents("before"), "device-old");
 			db.exec(`CREATE TEMP TABLE ${table} AS SELECT * FROM main.${table} WHERE 0`);
