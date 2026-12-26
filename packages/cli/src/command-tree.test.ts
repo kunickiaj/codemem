@@ -141,6 +141,7 @@ describe("public command tree", () => {
 			children: [
 				"init",
 				"vacuum",
+				"repair-triggers",
 				"stats",
 				"prune-events",
 				"prune-history",

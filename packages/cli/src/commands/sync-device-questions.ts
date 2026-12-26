@@ -149,7 +149,7 @@ async function agreed(question: DeviceQuestion, opts: DeviceQuestionOptions): Pr
 		if (opts.revision.trim() === question.revision) return true;
 		throw new DeviceQuestionRefusal(
 			"device_changed",
-			"This device changed since the list showed that revision. Nothing was stored. List the open questions again.",
+			"The question changed since the list showed that revision. Nothing was stored. List the open questions again.",
 		);
 	}
 	const named = opts.key !== undefined || opts.revision !== undefined;
@@ -167,7 +167,7 @@ function storeAnswer(store: MemoryStore, question: DeviceQuestion): void {
 	if (!answerDeviceQuestion(store.db, question.revision, store.actorId))
 		throw new DeviceQuestionRefusal(
 			"device_changed",
-			"This device's key or assignment changed in the meantime. Nothing was stored. Run the command again.",
+			"The question changed in the meantime. Nothing was stored. Run the command again.",
 		);
 }
 

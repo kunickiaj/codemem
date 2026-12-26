@@ -9,6 +9,7 @@ import net from "node:net";
 import * as p from "@clack/prompts";
 import {
 	assertCoordinatorUrlAccepted,
+	authorTriggerWarning,
 	coordinatorJoinPairedPreview,
 	DeviceIdentityError,
 	describeCoordinatorUrlRefusal,
@@ -478,10 +479,11 @@ function readDoctorWaiting(
 		visibleScopeIds: () => store.visibleScopeIds(),
 	});
 	if (isIncomplete(unapplied)) issues.push("changes not applied");
-	const triggerMissing = missingMemoryAuthorTriggers(store.db).length > 0;
+	const lost = missingMemoryAuthorTriggers(store.db);
+	const triggerMissing = lost.length > 0;
 	if (triggerMissing) issues.push("database trigger missing");
 	return {
-		triggerMissing,
+		triggerAdvice: triggerMissing ? authorTriggerWarning(lost, store.db.name) : null,
 		awaiting: pairingsAwaitingAcceptance(store.db, {
 			config: readCoordinatorSyncConfig(config),
 			keysDir: process.env.CODEMEM_KEYS_DIR?.trim() || undefined,
@@ -492,10 +494,7 @@ function readDoctorWaiting(
 
 function printWaiting(waiting: ReturnType<typeof readDoctorWaiting>) {
 	// The verdict after these lines lists only a few issues, so each is said here.
-	if (waiting.triggerMissing)
-		console.log(
-			"- The database is missing a trigger that codemem added. Device confirmations and records about received memories that depend on it don't count.",
-		);
+	if (waiting.triggerAdvice) console.log(`- ${waiting.triggerAdvice}`);
 	printAwaitingPairings(waiting.awaiting);
 	printUnappliedChanges(waiting.unapplied);
 }

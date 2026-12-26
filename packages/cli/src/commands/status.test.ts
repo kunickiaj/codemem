@@ -344,6 +344,23 @@ describe("status sync projection", () => {
 		const report = JSON.parse(stdout[0] ?? "{}") as OperationalStatusReport;
 		expect(report.sync.state).toBe("healthy");
 		expect(report.attention.map((item) => item.code)).toEqual(["database_trigger_missing"]);
+		expect(report.attention[0]?.message).toContain(
+			"maintenance database repair-triggers --db-path '/safe/test.sqlite'",
+		);
+	});
+
+	it("names export and import when the accepted keys are what is missing", async () => {
+		const snapshot = structuredClone(healthySnapshot);
+		snapshot.sync.database_trigger_missing = true;
+		snapshot.sync.database_accepted_keys_missing = true;
+		const { command, stdout } = harness({ snapshot });
+
+		await command.parseAsync(["--json"], { from: "user" });
+
+		const report = JSON.parse(stdout[0] ?? "{}") as OperationalStatusReport;
+		expect(report.attention[0]?.message).toContain("codemem memory export");
+		expect(report.attention[0]?.message).not.toContain("repair-triggers");
+		expect(report.attention[0]?.message).not.toContain("don't count");
 	});
 
 	it("reports offline peers as a warning with their count", async () => {
