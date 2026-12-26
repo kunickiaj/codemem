@@ -3,8 +3,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { coordinatorFreeEligibility, pairingsAwaitingAcceptance } from "./coordinator-free-lane.js";
+import {
+	coordinatorFreeEligibility,
+	PairingChangedError,
+	pairingsAwaitingAcceptance,
+	withAcceptedPairing,
+} from "./coordinator-free-lane.js";
+import { recordDeviceCoordinatorHistory } from "./coordinator-history.js";
 import { pairAccepted, recordPairAcceptance } from "./pair-acceptance.js";
+import { readPairingInstanceId } from "./pairing-instance.js";
 import { applySchemaMigrations } from "./schema-migrations.js";
 import { MemoryStore } from "./store.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
@@ -116,6 +123,43 @@ describe("a saved pairing", () => {
 		expect(applySchemaMigrations(store.db)).toEqual([41, 42, 43, 44, 45]);
 
 		expect(eligibility()).toEqual({ eligible: false, reason: "peer_not_accepted" });
+	});
+});
+
+// Neither change touches what the acceptance is tied to, so only the recheck sees it.
+describe("a pairing that changes during an exchange", () => {
+	function exchange() {
+		acceptedPairing();
+		const pairing = {
+			peerDeviceId: PEER,
+			fingerprint: fingerprintPublicKey(KEY),
+			instanceId: readPairingInstanceId(store.db, PEER),
+			access: "write" as const,
+		};
+		const work = vi.fn();
+		return { work, run: () => withAcceptedPairing(store.db, pairing, work) };
+	}
+
+	it("runs the work while the pairing is unchanged", () => {
+		const { run, work } = exchange();
+		run();
+		expect(work).toHaveBeenCalledOnce();
+	});
+
+	it("runs no more work once a coordinator has known the peer", () => {
+		const { run, work } = exchange();
+		recordDeviceCoordinatorHistory(store.db, { deviceId: PEER, source: "coordinator_peer_list" });
+		expect(run).toThrow(PairingChangedError);
+		expect(work).not.toHaveBeenCalled();
+		expect(pairAccepted(store.db, PEER)).toBe(true);
+	});
+
+	it("runs no more work once the pairing no longer counts as made by a person", () => {
+		const { run, work } = exchange();
+		store.db.prepare("UPDATE sync_peers SET explicit_pairing_fingerprint = NULL").run();
+		expect(run).toThrow(PairingChangedError);
+		expect(work).not.toHaveBeenCalled();
+		expect(pairAccepted(store.db, PEER)).toBe(true);
 	});
 });
 
