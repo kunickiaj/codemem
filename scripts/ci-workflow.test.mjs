@@ -908,3 +908,56 @@ describe("full E2E workflow source contract", () => {
 		assert.deepEqual(getMatrixScenarios(specializedJob), specializedScenarios);
 	});
 });
+
+describe("device model workflow contract", () => {
+	it("runs the device model's fixed sequences on sync pull requests and generated ones otherwise", () => {
+		const steps = getJob(fullE2eWorkflow, "device-model").split(/^ {6}- /m);
+		const step = (text) => steps.find((candidate) => candidate.includes(text)) ?? "";
+
+		assert.match(steps[0], /^ {4}name: Device Model Test \(not required\)$/m);
+		assert.match(step("test:model:sequences"), /if: steps\.scope\.outputs\.run == 'true'/);
+		const generated = step("test:model:generated");
+		assert.match(generated, /if: github\.event_name != 'pull_request' && !cancelled\(\)/);
+		assert.match(generated, /--seed "\$GITHUB_RUN_ID"/);
+		assert.match(step("upload-artifact"), /if: always\(\)/);
+		// bash sets pipefail, without which tee would hide a failure.
+		const piped = steps.filter((candidate) => candidate.includes("| tee"));
+		assert.equal(piped.length, 2);
+		for (const candidate of piped) assert.match(candidate, /shell: bash/);
+		// A failed run is the only report. The job can't open issues or comment.
+		assert.equal(
+			getTopLevelBlock(fullE2eWorkflow, "permissions"),
+			"permissions:\n  contents: read",
+		);
+	});
+
+	it("scopes the device model to sync code and the harness on pull requests", () => {
+		const pattern = getJob(fullE2eWorkflow, "device-model").match(/grep -qE '([^']+)'/)?.[1];
+		assert.ok(pattern, "expected the scope pattern");
+		const scope = new RegExp(pattern);
+
+		for (const path of [
+			"packages/core/src/sync-pass.ts",
+			"packages/core/src/snapshot-recorded-deletion.ts",
+			"packages/core/src/project-move-arrival.ts",
+			"packages/core/src/memory-tombstones.ts",
+			"packages/core/src/delivery-decision.ts",
+			"packages/core/src/recipient-policy-deny-overlay.ts",
+			"packages/core/src/coordinator-peer-discovery.ts",
+			"packages/viewer-server/src/sync-app.ts",
+			"packages/viewer-server/src/sync-listener-guard.ts",
+			"packages/viewer-server/src/snapshot-source.ts",
+			"packages/viewer-server/src/routes/sync.ts",
+			"packages/viewer-server/src/device-harness/ledger.ts",
+			".github/workflows/e2e-full.yml",
+		])
+			assert.match(path, scope);
+		for (const path of [
+			"packages/core/src/learning-replacement.ts",
+			"packages/core/src/coordinator-browser-link.ts",
+			"packages/viewer-server/src/routes/stats.ts",
+			"packages/ui/src/app.ts",
+		])
+			assert.doesNotMatch(path, scope);
+	});
+});

@@ -10,7 +10,7 @@ Each device is a process with its own store, keys and config file. It runs the s
 pnpm --filter @codemem/server test:model
 ```
 
-This runs the fixed sequences in `sequences.tear.ts` once each, then a batch of 20 generated sequences from `devices.tear.ts`. The whole run takes a few minutes. The regular test command and CI don't run it.
+This runs the fixed sequences in `sequences.tear.ts` once each, then a batch of 20 generated sequences from `devices.tear.ts`. The whole run takes a few minutes. `pnpm run test` doesn't run it.
 
 Run one part, or choose the batch:
 
@@ -20,6 +20,10 @@ pnpm --filter @codemem/server test:model:generated --runs 50 --seed 7
 ```
 
 The test needs `bun`, because [tear](https://github.com/anomalyco/tear) runs the driver in it. The devices run in Node.
+
+## In CI
+
+The Full E2E workflow has a job for it, "Device Model Test (not required)". Every night, and when someone starts the workflow, it runs the fixed sequences and 25 generated ones with a new seed. On a pull request that changes sync code or the harness, it runs only the fixed sequences. Each run uploads its logs as `device-model-logs`, with the seed and the replay token of a failure.
 
 ## Read a failure
 
