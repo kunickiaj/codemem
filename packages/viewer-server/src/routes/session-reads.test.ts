@@ -4,11 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+	addPiConversation,
 	type DeniableStore,
 	openDeniableStore,
 	writeBefore,
 } from "../../../core/src/space-denial-test-fixtures.js";
 import { memoryRoutes } from "./memory.js";
+import { memoryToolRoutes } from "./memory-tools.js";
 import { rawEventsRoutes } from "./raw-events.js";
 
 const SESSION_WORDS = /mixed-domain-fixture"|Prompt text|Artifact text|Artifact path/;
@@ -227,4 +229,15 @@ it("tells neither the folder nor the Project of a withheld session's captured ev
 	expect(await shown()).toMatchObject({ cwd: "/hidden/folder", project: "hidden-project" });
 	deny();
 	expect(await shown()).toMatchObject({ stream_id: "stream", cwd: null, project: null });
+});
+
+it("finds a readable Pi session by its Project when the store has its own keys folder", async () => {
+	addPiConversation(fixture, "Where is the gateway?");
+	vi.stubEnv("CODEMEM_KEYS_DIR", join(dir, "no-keys"));
+	const routes = memoryToolRoutes(() => fixture.store);
+	const search = async () =>
+		(await routes.request("/api/pi/sessions/search?query=gateway&project=atlas")).text();
+	expect(await search()).toContain("Where is the gateway?");
+	fixture.deny();
+	expect(await search()).not.toContain("Where is the gateway?");
 });

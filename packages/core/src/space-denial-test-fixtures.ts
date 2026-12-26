@@ -2,6 +2,8 @@ import { join } from "node:path";
 import BetterSqlite3 from "better-sqlite3";
 import { vi } from "vitest";
 import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
+import { buildRawEventEnvelopeFromPiEvent } from "./pi-hooks.js";
+import { ingestRawEvents } from "./raw-event-ingest.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { MemoryStore } from "./store.js";
 import { ensureDeviceIdentity, loadPublicKey } from "./sync-identity.js";
@@ -78,4 +80,28 @@ export function writeBefore(
 		return prepare.call(this, sql);
 	});
 	return () => written;
+}
+
+/** Stores a message of a Pi conversation that belongs to the mixed session. */
+export function addPiConversation(
+	{ store, spaces }: DeniableStore,
+	text: string,
+	projectName = "atlas",
+): void {
+	const event = buildRawEventEnvelopeFromPiEvent({
+		piEvent: "message_end",
+		sessionId: "conversation",
+		entryId: "entry",
+		role: "user",
+		text,
+		ts: "2026-04-01T00:00:00.000Z",
+		project: projectName,
+	});
+	if (!event) throw new Error("The event was not mapped");
+	const { session_stream_id, project } = event;
+	ingestRawEvents({ db: store.db }, { source: "pi", session_stream_id, project, events: [event] });
+	store.db
+		.prepare(`INSERT INTO opencode_sessions(source, stream_id, opencode_session_id, session_id,
+			created_at) VALUES ('pi', 'conversation', 'conversation', ?, '2026-04-01')`)
+		.run(spaces.sessionId);
 }

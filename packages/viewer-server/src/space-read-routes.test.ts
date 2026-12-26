@@ -3,9 +3,9 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildRawEventEnvelopeFromPiEvent, ingestRawEvents } from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+	addPiConversation,
 	type DeniableStore,
 	openDeniableStore,
 } from "../../core/src/space-denial-test-fixtures.js";
@@ -44,6 +44,9 @@ const NOT_ANSWERED: Record<string, readonly string[]> = {
 };
 /** What the unreadable memory and its session store, each with a word of its own. */
 const MARKERS = /mark[a-z]+/g;
+
+// Each test sends up to 254 requests, which takes a busy CI runner more than 10 seconds.
+vi.setConfig({ testTimeout: 40_000 });
 
 let dir: string;
 let fixture: DeniableStore;
@@ -109,7 +112,8 @@ beforeEach(async () => {
 		at,
 		JSON.stringify({ project: "markproject", pack_item_ids: [spaces.authorizedId] }),
 	);
-	addPiConversation(at);
+	// What a person wrote stays searchable, so the message has no word of its own.
+	addPiConversation(fixture, "findme", "markproject");
 });
 
 afterEach(() => {
@@ -118,26 +122,6 @@ afterEach(() => {
 	fixture.store.close();
 	rmSync(dir, { recursive: true, force: true });
 });
-
-/** What a person wrote stays searchable, so the message has no word of its own. */
-function addPiConversation(at: string): void {
-	const { db } = fixture.store;
-	const event = buildRawEventEnvelopeFromPiEvent({
-		piEvent: "message_end",
-		sessionId: "conversation",
-		entryId: "entry",
-		role: "user",
-		text: "findme",
-		ts: at,
-		project: "markproject",
-	});
-	if (!event) throw new Error("The event was not mapped");
-	const { session_stream_id, project } = event;
-	ingestRawEvents({ db }, { source: "pi", session_stream_id, project, events: [event] });
-	db.prepare(`INSERT INTO opencode_sessions(source, stream_id, opencode_session_id, session_id,
-			created_at)
-		VALUES ('pi', 'conversation', 'conversation', ?, ?)`).run(fixture.spaces.sessionId, at);
-}
 
 function getRoutes(): string[] {
 	const paths = app.routes

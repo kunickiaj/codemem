@@ -472,6 +472,7 @@ function piSessionSearchRoutes(getStore: StoreFactory) {
 			session_id: c.req.query("session_id"),
 			limit: queryInt(c.req.query("limit"), 10),
 			snippet_chars: queryInt(c.req.query("snippet_chars"), 1200),
+			readContext: () => store.ownershipFilterContext(),
 		});
 		return c.json(result);
 	});

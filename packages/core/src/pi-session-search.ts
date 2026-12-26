@@ -15,6 +15,7 @@
  */
 
 import type { Database } from "./db.js";
+import type { CheckedReadContext } from "./filters.js";
 import { localReadContext } from "./local-read-context.js";
 import { inOneSnapshot } from "./memory-reads.js";
 import { projectColumnClause, projectMatchesFilter } from "./project.js";
@@ -75,6 +76,8 @@ export interface PiSessionSearchOptions {
 	limit?: number;
 	/** Per-result snippet cap in chars; clamped to 100–4000 (default 1200). */
 	snippet_chars?: number;
+	/** What the caller's store may read. Without it, the device's default key decides. */
+	readContext?: () => CheckedReadContext;
 }
 
 export interface PiSessionSearchMatch {
@@ -107,6 +110,7 @@ interface ParsedSearchOptions {
 	snippetChars: number;
 	sessionId: string;
 	projectFilter: string;
+	readContext?: () => CheckedReadContext;
 }
 
 function parseSearchOptions(options: PiSessionSearchOptions): ParsedSearchOptions {
@@ -124,6 +128,7 @@ function parseSearchOptions(options: PiSessionSearchOptions): ParsedSearchOption
 		),
 		sessionId: typeof options.session_id === "string" ? options.session_id.trim() : "",
 		projectFilter: typeof options.project === "string" ? options.project.trim() : "",
+		readContext: options.readContext,
 	};
 }
 
@@ -196,7 +201,8 @@ function readCandidates(
 	options: ParsedSearchOptions,
 ): PiSessionEventRow[] {
 	return inOneSnapshot(db, () => {
-		const withheld = new Set(readWithheldCaptures(db, () => localReadContext(db)).streamIds("pi"));
+		const readContext = options.readContext ?? (() => localReadContext(db));
+		const withheld = new Set(readWithheldCaptures(db, readContext).streamIds("pi"));
 		return loadCandidateRows(db, tokens, options, [...withheld]).map((row) =>
 			withheld.has(row.stream_id) ? { ...row, project: null } : row,
 		);
