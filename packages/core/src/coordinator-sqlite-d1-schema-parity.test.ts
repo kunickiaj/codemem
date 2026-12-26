@@ -1,9 +1,7 @@
-import { readFileSync } from "node:fs";
 import Database from "better-sqlite3";
 import { expect, it } from "vitest";
 import { connectCoordinator } from "./better-sqlite-coordinator-store.js";
-
-const D1_SCHEMA = new URL("../../cloudflare-coordinator-worker/schema.sql", import.meta.url);
+import { workerSchemaSql } from "./coordinator-auth-store-test-fixtures.js";
 
 // List exact names, so another object in any of these features still fails parity.
 // coordinator-d1-schema-parity.test.ts checks the D1-only definitions against migrations.
@@ -145,7 +143,7 @@ it("compares every explicit definition from fresh self-hosted and D1 coordinator
 	const sqlite = connectCoordinator(":memory:");
 	const d1 = new Database(":memory:");
 	try {
-		d1.exec(readFileSync(D1_SCHEMA, "utf8"));
+		d1.exec(workerSchemaSql());
 		const differences = compareDefinitions(definitions(sqlite), definitions(d1));
 
 		expect.soft(differences.sqliteOnly, "Objects present only in self-hosted SQLite").toEqual([]);

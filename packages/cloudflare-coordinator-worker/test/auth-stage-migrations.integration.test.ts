@@ -3,6 +3,7 @@ import { env } from "cloudflare:workers";
 import { expect, it } from "vitest";
 import {
 	COORDINATOR_AUTH_STAGE_MIGRATIONS,
+	COORDINATOR_D1_BASELINE_LAST_MIGRATION,
 	coordinatorAuthStageBaselineSql,
 	coordinatorD1ApplyOnlyMigrations,
 	coordinatorD1BaselineMigrations,
@@ -25,6 +26,9 @@ const ledger = async () =>
 	);
 const definitions = async () =>
 	(await db.prepare("SELECT type, name, sql FROM sqlite_master ORDER BY type, name").all()).results;
+/** Everything but Wrangler's ledger, whose text depends on which tool created it. */
+const coordinatorDefinitions = async () =>
+	(await definitions()).filter(({ name }) => name !== "d1_migrations");
 const linkTables = [
 	"coordinator_auth_link_attempts",
 	"coordinator_auth_browser_transactions",
@@ -105,10 +109,16 @@ const bootstrapLedger = `CREATE TABLE IF NOT EXISTS d1_migrations(
 		name       TEXT UNIQUE,
 		applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
 );`;
-/** A current database with live rows whose schema came from outside the numbered chain. */
+/**
+ * A current database with live rows whose schema came from outside the numbered chain. It
+ * stops at the last migration a baseline records, as every such database does.
+ */
 async function currentWithoutLedger() {
 	await resetNativeAuthStage("legacy");
-	await applyD1Migrations(db, env.TEST_MIGRATIONS);
+	await applyD1Migrations(
+		db,
+		env.TEST_MIGRATIONS.filter(({ name }) => name <= COORDINATOR_D1_BASELINE_LAST_MIGRATION),
+	);
 	await seed(`${seedEnrollmentSql} ${seedLinkSql}`);
 	await seedD1ConnectionOrder(db, config.coordinatorId);
 	await db.prepare("DROP TABLE d1_migrations").run();
@@ -116,27 +126,37 @@ async function currentWithoutLedger() {
 }
 const retained = () => Promise.all(linkTables.map(async (table) => (await rows(table)).results));
 
-it("baselines an existing current database without a ledger once, then the chain has nothing to apply", async () => {
+it("baselines an existing current database without a ledger once, then applies the rest of the chain", async () => {
 	// Arrange
+	await resetNativeAuthStage("legacy");
+	await applyD1Migrations(db, env.TEST_MIGRATIONS);
+	const complete = await coordinatorDefinitions();
 	await currentWithoutLedger();
 	const before = await retained();
 	// Act: no ledger is an error of its own; the operator then creates the empty ledger.
 	const missing = db.prepare(coordinatorAuthStageBaselineSql("current")).run();
 	await expect(missing).rejects.toThrow(/no such table: d1_migrations/u);
 	await db.prepare(bootstrapLedger).run();
-	const schema = await definitions();
 	await db.prepare(coordinatorAuthStageBaselineSql("current")).run();
 	await db.prepare(coordinatorAuthStageBaselineSql("current")).run();
 	const baselined = await ledger();
 	await applyD1Migrations(db, env.TEST_MIGRATIONS);
 	// Assert: every numbered migration is recorded once. Only the migrations a
-	// baseline never records, such as 0053, ran, on objects that exist, so they
-	// follow later migrations the baseline did record, such as 0054.
+	// baseline never records ran: 0053, on objects that exist, and those after 0066.
+	// So 0053 follows migrations the baseline did record, such as 0054.
 	expect(baselined).toEqual([...coordinatorD1BaselineMigrations("current")]);
 	expect([...(await ledger())].sort()).toEqual(env.TEST_MIGRATIONS.map(({ name }) => name).sort());
 	expect(await ledger()).toEqual([...baselined, ...coordinatorD1ApplyOnlyMigrations()]);
-	expect(await definitions()).toEqual(schema);
-	expect(await retained()).toEqual(before);
+	expect(await coordinatorDefinitions()).toEqual(complete);
+	// A later migration may add a column, so compare the columns that were there before.
+	const after = await retained();
+	expect(
+		after.map((kept, table) =>
+			kept.map((row) =>
+				Object.fromEntries(Object.keys(before[table]?.[0] ?? {}).map((k) => [k, row[k]])),
+			),
+		),
+	).toEqual(before);
 });
 
 it.each([

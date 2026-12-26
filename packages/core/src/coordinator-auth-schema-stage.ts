@@ -65,10 +65,6 @@ import {
 	SOURCE_ATTACHMENT_MIGRATION_NAME,
 	SOURCE_ATTACHMENT_STORAGE_PRESENT_SQL,
 } from "./coordinator-source-attachment-storage.js";
-import {
-	SPACE_AUDIENCE_MIGRATION,
-	SPACE_AUDIENCE_PRESENT_SQL,
-} from "./coordinator-space-audience-schema.js";
 import { TEAM_GROUP_BINDING_MIGRATION_NAME } from "./coordinator-team-group-bindings.js";
 import {
 	TEAM_MEMBER_REMOVAL_MIGRATION_NAME,
@@ -152,9 +148,17 @@ const STAGE_LAST_MIGRATION: Readonly<Record<"v2" | "prior_extension" | "current"
 const MANAGED_SCOPE_READY_SQL = "managed_scope_storage.present";
 
 /**
- * Migrations numbered after the last auth stage. They do not change the stage, so a
- * current database may or may not contain one. A baseline records each of them only
- * when its own readiness query finds its storage.
+ * The last migration a baseline can record, and the last one that schema.sql contains.
+ * Both are frozen. Every check made the statement longer, and D1 accepts 100,000 bytes.
+ * Only `wrangler d1 migrations apply` runs and records a later migration.
+ */
+export const COORDINATOR_D1_BASELINE_LAST_MIGRATION = PROJECT_SPACE_MIGRATION;
+
+/**
+ * Migrations numbered after the last auth stage, through the last one a baseline can
+ * record. They do not change the stage, so a current database may or may not contain
+ * one. A baseline records each of them only when its own readiness query finds its
+ * storage. Do not add a later migration here.
  */
 const POST_STAGE_MIGRATION_READINESS_SQL: Readonly<Record<string, string>> = Object.freeze({
 	[DEVICE_REMOVAL_MIGRATION_NAME]: DEVICE_REMOVAL_SCHEMA_READINESS_SQL,
@@ -188,8 +192,6 @@ const POST_STAGE_MIGRATION_READINESS_SQL: Readonly<Record<string, string>> = Obj
 	[MANAGED_TRANSFER_DRAIN_MIGRATION]: `SELECT
 		(${MANAGED_SCOPE_READY_SQL}) AND (${MANAGED_TRANSFER_DRAIN_PRESENT_SQL})`,
 	[PROJECT_SPACE_MIGRATION]: `SELECT (${PROJECT_SPACE_PRESENT_SQL})`,
-	[SPACE_AUDIENCE_MIGRATION]: `SELECT
-		(${MANAGED_SCOPE_READY_SQL}) AND (${SPACE_AUDIENCE_PRESENT_SQL})`,
 });
 
 /**
@@ -200,23 +202,30 @@ const POST_STAGE_MIGRATION_READINESS_SQL: Readonly<Record<string, string>> = Obj
  */
 const APPLY_ONLY_MIGRATIONS: readonly string[] = Object.freeze([TEAM_GROUP_BINDING_MIGRATION_NAME]);
 
-/** Migrations that only `wrangler d1 migrations apply` records, never a baseline. */
+/**
+ * Migrations that only `wrangler d1 migrations apply` records, never a baseline: 0053,
+ * and every migration after the last one a baseline can record.
+ */
 export function coordinatorD1ApplyOnlyMigrations(): readonly string[] {
-	return APPLY_ONLY_MIGRATIONS;
+	const baselined = coordinatorD1BaselineMigrations("current");
+	return COORDINATOR_D1_MIGRATION_NAMES.filter((name) => !baselined.includes(name));
 }
 
 /**
  * Every numbered migration, from 0001, that a baseline of a database at `stage` can
  * record. For `current` the list ends with the migrations after the last auth stage,
- * which the baseline statement records only when their storage exists.
+ * through COORDINATOR_D1_BASELINE_LAST_MIGRATION, which the baseline statement records
+ * only when their storage exists.
  */
 export function coordinatorD1BaselineMigrations(
 	stage: "v2" | "prior_extension" | "current",
 ): readonly string[] {
-	if (stage === "current")
-		return COORDINATOR_D1_MIGRATION_NAMES.filter((name) => !APPLY_ONLY_MIGRATIONS.includes(name));
-	const last = COORDINATOR_D1_MIGRATION_NAMES.indexOf(STAGE_LAST_MIGRATION[stage]);
-	return COORDINATOR_D1_MIGRATION_NAMES.slice(0, last + 1);
+	const last =
+		stage === "current" ? COORDINATOR_D1_BASELINE_LAST_MIGRATION : STAGE_LAST_MIGRATION[stage];
+	return COORDINATOR_D1_MIGRATION_NAMES.slice(
+		0,
+		COORDINATOR_D1_MIGRATION_NAMES.indexOf(last) + 1,
+	).filter((name) => !APPLY_ONLY_MIGRATIONS.includes(name));
 }
 
 /**

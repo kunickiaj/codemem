@@ -1,9 +1,10 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import Database, { type Database as SqliteDatabase } from "better-sqlite3";
 import { BetterSqliteCoordinatorStore } from "./better-sqlite-coordinator-store.js";
 import { setupV2Store } from "./coordinator-account-schema-sqlite-test-fixtures.js";
 import type { CoordinatorAuthControllerReviewInput } from "./coordinator-auth-controller.js";
+import { COORDINATOR_D1_BASELINE_LAST_MIGRATION } from "./coordinator-auth-schema-stage.js";
 import {
 	D1CoordinatorStore,
 	type D1DatabaseLike,
@@ -117,14 +118,24 @@ export function sqliteD1(db: SqliteDatabase, hooks: SqliteD1Hooks = {}): D1Datab
 
 /** Where the Worker schema's V2 prefix ends and account management begins. */
 export const WORKER_SCHEMA_ACCOUNT_MARKER = "-- Account management (migrations 0046 and 0047)";
+/** The migrations after the ones that schema.sql contains, in order. */
+export function laterWorkerMigrationsSql(): string {
+	const directory = new URL("../../cloudflare-coordinator-worker/migrations/", import.meta.url);
+	return readdirSync(directory)
+		.filter((name) => name.endsWith(".sql") && name > COORDINATOR_D1_BASELINE_LAST_MIGRATION)
+		.sort()
+		.map((name) => readFileSync(new URL(name, directory), "utf8"))
+		.join("\n");
+}
+
 /**
- * The fresh Worker schema, or with `accountSchema: "v2"` its prefix: the V2 schema a
+ * The complete Worker schema, or with `accountSchema: "v2"` its prefix: the V2 schema a
  * D1 coordinator had before migrations 0046 and 0047.
  */
 export function workerSchemaSql(accountSchema: "current" | "v2" = "current"): string {
 	const worker = join(import.meta.dirname, "../../cloudflare-coordinator-worker");
 	const schema = readFileSync(join(worker, "schema.sql"), "utf8");
-	if (accountSchema === "current") return schema;
+	if (accountSchema === "current") return `${schema}\n${laterWorkerMigrationsSql()}`;
 	const end = schema.indexOf(WORKER_SCHEMA_ACCOUNT_MARKER);
 	if (end < 0) throw new Error("worker_schema_account_marker_missing");
 	return schema.slice(0, end);

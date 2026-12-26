@@ -1,6 +1,7 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, it } from "vitest";
+import { coordinatorAuthStageBaselineSql } from "../../core/src/coordinator-auth-schema-stage.js";
 import {
 	SPACE_AUDIENCE_MIGRATION,
 	SPACE_AUDIENCE_OBJECTS,
@@ -17,6 +18,9 @@ const DEFINITIONS_SQL = `SELECT name, type, sql FROM sqlite_schema
  WHERE tbl_name IN (${SPACE_AUDIENCE_TABLES.map((table) => `'${table}'`).join(",")})
  AND sql IS NOT NULL ORDER BY name`;
 const PRIOR_SQL = DEFINITIONS_SQL.replace(" IN (", " NOT IN ('d1_migrations', 'sqlite_sequence', ");
+/** Wrangler's own ledger table, as `wrangler d1 migrations list` creates it. */
+const LEDGER_TABLE_SQL = `CREATE TABLE d1_migrations(id INTEGER PRIMARY KEY AUTOINCREMENT,
+ name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)`;
 const LEDGER_SQL = `SELECT name FROM d1_migrations WHERE name = '${SPACE_AUDIENCE_MIGRATION}'`;
 
 async function batch(db: D1Database, statements: readonly string[]) {
@@ -49,7 +53,15 @@ it("adds audience storage to native D1 without changing what was there", async (
 	await batch(db, [String(firstTable), String(firstTrigger)]);
 	await applyD1Migrations(db, migration);
 	expect(await batch(db, [LEDGER_SQL])).toEqual([[{ name: SPACE_AUDIENCE_MIGRATION }]]);
+	// A database built from schema.sql gets there with the baseline and Wrangler's migrations.
 	await batch(fresh, env.TEST_FRESH_SCHEMA_QUERIES);
+	await batch(fresh, [LEDGER_TABLE_SQL, coordinatorAuthStageBaselineSql("current")]);
+	expect(await batch(fresh, [LEDGER_SQL])).toEqual([[]]);
+	await applyD1Migrations(
+		fresh,
+		TEST_MIGRATIONS.filter(({ name }) => name <= SPACE_AUDIENCE_MIGRATION),
+	);
+	expect(await batch(fresh, [LEDGER_SQL])).toEqual([[{ name: SPACE_AUDIENCE_MIGRATION }]]);
 
 	const [ready, definitions] = await batch(db, [SPACE_AUDIENCE_PRESENT_SQL, DEFINITIONS_SQL]);
 	expect(ready).toEqual([{ present: 1 }]);

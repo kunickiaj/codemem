@@ -1,6 +1,10 @@
 import { readdirSync, readFileSync } from "node:fs";
 import Database from "better-sqlite3";
 import { afterAll, describe, expect, it } from "vitest";
+import {
+	COORDINATOR_D1_BASELINE_LAST_MIGRATION,
+	coordinatorAuthStageBaselineSql,
+} from "./coordinator-auth-schema-stage.js";
 
 const worker = new URL("../../cloudflare-coordinator-worker/", import.meta.url);
 const read = (path: string) => readFileSync(new URL(path, worker), "utf8");
@@ -11,17 +15,25 @@ interface SchemaObject {
 	sql: string | null;
 }
 
-/** A coordinator that applied every migration in order, one transaction per file. */
-function migratedDatabase(): Database.Database {
-	const db = new Database(":memory:");
-	const names = readdirSync(new URL("migrations/", worker))
-		.filter((name) => name.endsWith(".sql"))
-		.sort();
+const migrations = readdirSync(new URL("migrations/", worker))
+	.filter((name) => name.endsWith(".sql"))
+	.sort();
+
+function apply(db: Database.Database, names: readonly string[]) {
 	for (const name of names) db.transaction(() => db.exec(read(`migrations/${name}`)))();
+}
+
+/** A coordinator that applied every migration through `last`, one transaction per file. */
+function migratedDatabase(last: string | undefined): Database.Database {
+	const db = new Database(":memory:");
+	apply(
+		db,
+		migrations.filter((name) => name <= String(last)),
+	);
 	return db;
 }
 
-/** A coordinator created from schema.sql, as a new deployment is. */
+/** A database created from schema.sql, before its baseline. */
 function freshDatabase(): Database.Database {
 	const db = new Database(":memory:");
 	db.exec(read("schema.sql"));
@@ -84,8 +96,8 @@ const COLUMNS_IN_ANOTHER_ORDER = [
 	"table groups",
 ];
 
-describe("the D1 schema a new coordinator gets and the one an upgraded coordinator has", () => {
-	const migrated = migratedDatabase();
+describe("schema.sql and a database that stopped at the last migration it contains", () => {
+	const migrated = migratedDatabase(COORDINATOR_D1_BASELINE_LAST_MIGRATION);
 	const fresh = freshDatabase();
 	afterAll(() => {
 		migrated.close();
@@ -115,4 +127,38 @@ describe("the D1 schema a new coordinator gets and the one an upgraded coordinat
 		// The table stays on the list only while the order differs.
 		expect(migratedSql).not.toBe(freshSql);
 	});
+});
+
+// Changing this would leave databases built from an earlier schema.sql without a safe upgrade.
+it("keeps the baseline and schema.sql frozen at 0066", () => {
+	const statement = coordinatorAuthStageBaselineSql("current");
+	const named = [...statement.matchAll(/'(\d{4}_\w+\.sql)'/gu)].map(([, name = ""]) => name);
+
+	expect(named.toSorted().at(-1)).toBe("0066_add_project_space_records.sql");
+	expect(COORDINATOR_D1_BASELINE_LAST_MIGRATION).toBe("0066_add_project_space_records.sql");
+});
+
+it("upgrades a database built from schema.sql to the same schema as the whole chain", () => {
+	const db = freshDatabase();
+	const complete = migratedDatabase(migrations.at(-1));
+	try {
+		db.exec("CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY, name TEXT UNIQUE)");
+		db.exec(coordinatorAuthStageBaselineSql("current"));
+		const recorded = db.prepare<[], string>("SELECT name FROM d1_migrations").pluck().all();
+		const remaining = migrations.filter((name) => !recorded.includes(name));
+		apply(db, remaining);
+
+		expect(remaining).toEqual([
+			"0053_add_team_group_bindings.sql",
+			...migrations.filter((name) => name > COORDINATOR_D1_BASELINE_LAST_MIGRATION),
+		]);
+		const [built, chain] = [definitions(db), definitions(complete)];
+		expect([...built.keys()]).toEqual([...chain.keys()]);
+		// The tests above compare the tables whose columns are in another order.
+		for (const key of COLUMNS_IN_ANOTHER_ORDER) for (const map of [built, chain]) map.delete(key);
+		expect(Object.fromEntries(built)).toEqual(Object.fromEntries(chain));
+	} finally {
+		db.close();
+		complete.close();
+	}
 });

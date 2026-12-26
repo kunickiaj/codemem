@@ -22,7 +22,7 @@ it("exports the guarded baseline for the named stage without applying it", async
 	});
 });
 
-it("says that each migration after 0047 is recorded only when its objects exist", async () => {
+it("names what it records only with its objects, and what it leaves for Wrangler", async () => {
 	// Arrange
 	const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
 	// Act
@@ -54,17 +54,18 @@ it("says that each migration after 0047 is recorded only when its objects exist"
 		"0064_add_managed_member_approvals.sql",
 		"0065_add_managed_transfer_drain.sql",
 		"0066_add_project_space_records.sql",
-		"0067_add_space_audiences.sql",
 	];
 	const unconditional = coordinatorD1BaselineMigrations("current").length - conditional.length;
 	expect(current?.[0]).toBe(
 		`-- Records ${unconditional} migrations, 0001_init.sql through 0047_add_account_unlink.sql, in the existing d1_migrations ledger`,
 	);
-	expect(current?.slice(2, 5)).toEqual([
+	expect(current?.slice(2, 6)).toEqual([
 		`-- Also records ${conditional.join(" and ")}, each only when the objects it adds already exist.`,
 		"-- A migration without them stays unrecorded, and wrangler d1 migrations apply runs it.",
 		"-- Never records 0053_add_team_group_bindings.sql, even when its objects exist: wrangler d1 migrations apply runs it, including its data steps.",
+		"-- Records nothing after 0066_add_project_space_records.sql. wrangler d1 migrations apply runs every later migration.",
 	]);
+	expect(current?.join("\n")).not.toContain("0067");
 	expect(prior?.[0]).toMatch(/ through 0046_\S+, in the existing d1_migrations ledger$/u);
 	for (const name of conditional) expect(prior?.join("\n")).not.toContain(name);
 });

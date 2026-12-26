@@ -187,6 +187,7 @@ export {
 export {
 	COORDINATOR_AUTH_STAGE_APPLIED,
 	COORDINATOR_AUTH_STAGE_MIGRATIONS,
+	COORDINATOR_D1_BASELINE_LAST_MIGRATION,
 	type CoordinatorAuthSchemaStage,
 	coordinatorAuthStageBaselineSql,
 	coordinatorD1ApplyOnlyMigrations,
