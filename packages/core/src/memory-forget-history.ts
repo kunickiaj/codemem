@@ -28,6 +28,17 @@ export class ForgetMemoryMovedError extends Error {
 	}
 }
 
+/** A memory that this user may not forget for others, because its device is somebody else's now. */
+export class ForgetReassignedDeviceError extends Error {
+	readonly code = "forget_device_reassigned";
+	constructor() {
+		super(
+			"You can't forget this memory. It came from a device that now belongs to someone else. Nothing changed.",
+		);
+		this.name = "ForgetReassignedDeviceError";
+	}
+}
+
 type MemoryRow = Pick<
 	typeof schema.memoryItems.$inferSelect,
 	| "id"

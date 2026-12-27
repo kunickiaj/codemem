@@ -42,7 +42,8 @@ it("is read only where a copy, a deletion or a move is held, a device is claimed
 		// Leaves the person out of an export. It never says whom the memory named.
 		"core/src/exported-person.ts": 1,
 		"core/src/recipient-policy-onboarding.ts": 1,
-		"core/src/sent-memory-person.ts": 6,
+		// Two of these decide whether this user may still change a memory on other devices.
+		"core/src/sent-memory-person.ts": 8,
 		"core/src/store.ts": 1,
 		"core/src/sync-replication.ts": 3,
 		"viewer-server/src/routes/sync.ts": 1,
@@ -94,10 +95,14 @@ it("has its table named only by its own module, the schema and the advice about 
 	]);
 });
 
-it("takes a person back only for an assignment made in Devices", () => {
+it("takes a person back only for an assignment made in Devices, and asks for a change only in the store", () => {
 	expect(countByFile(/\btakeBackConfirmedPerson\(/g)).toEqual({
 		"core/src/device-identity-binding.ts": 1,
 		"core/src/sent-memory-person.ts": 1,
 	});
 	expect(countByFile(/\bwriteBinding\(/g)).toEqual({ "core/src/device-identity-binding.ts": 2 });
+	expect(countByFile(/\bownedAsItArrived\(/g)).toEqual({
+		"core/src/sent-memory-person.ts": 1,
+		"core/src/store.ts": 1,
+	});
 });

@@ -10,6 +10,7 @@ import {
 	canonicalMemoryKind,
 	ForgetHistoryUncertainError,
 	ForgetMemoryMovedError,
+	ForgetReassignedDeviceError,
 	fromJson,
 	normalizeHumanPresentationName,
 	parsePositiveMemoryId,
@@ -1236,6 +1237,9 @@ function forgetFailure(
 ): [body: { error: string; code?: string }, status: 400 | 403 | 404 | 409 | 503] {
 	if (err instanceof ForgetHistoryUncertainError || err instanceof ForgetMemoryMovedError) {
 		return [{ error: err.message, code: err.code }, 409];
+	}
+	if (err instanceof ForgetReassignedDeviceError) {
+		return [{ error: err.message, code: err.code }, 403];
 	}
 	const msg = err instanceof Error ? err.message : String(err);
 	const code = err instanceof Error && "code" in err ? String(err.code) : "";

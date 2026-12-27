@@ -60,7 +60,11 @@ import {
 	recordLocalCreationSnapshot,
 } from "./memory-creation-provenance.js";
 import { buildMemoryDedupKey, normalizeMemoryDedupTitle } from "./memory-dedup.js";
-import { copiesOfMemory, isDeletedCopy } from "./memory-forget-history.js";
+import {
+	copiesOfMemory,
+	ForgetReassignedDeviceError,
+	isDeletedCopy,
+} from "./memory-forget-history.js";
 import { validateMemoryKind } from "./memory-kinds.js";
 import {
 	adoptLocalCapture,
@@ -155,7 +159,7 @@ import {
 	hasReadySemanticCatalog,
 } from "./semantic/semantic-worker-executor.js";
 import { summarySessionId } from "./semantic/semantic-worker-ranking.js";
-import { arrivedWithoutPersonSql } from "./sent-memory-person.js";
+import { arrivedWithoutPersonSql, ownedAsItArrived } from "./sent-memory-person.js";
 import { shownSessionSql } from "./session-reads.js";
 import { sourceTokens, stillReadable } from "./source-tokens.js";
 import { hasSpaceReadDenials } from "./space-read-denials.js";
@@ -1833,6 +1837,25 @@ export class MemoryStore {
 		return snapshotOwnershipPredicate(this);
 	}
 
+	/** `mayChangeForOthers` for many memories. Build it again for each request. */
+	buildChangeForOthersPredicate(): (memoryId: number) => boolean {
+		const isOwned = this.buildOwnershipPredicate();
+		const stored = this.db.prepare("SELECT * FROM memory_items WHERE id = ?");
+		return (memoryId) => {
+			const row = stored.get(memoryId) as MemoryItem | undefined;
+			if (!row || !isOwned(row)) return false;
+			return ownedAsItArrived(this.db, row, { actorId: this.actorId, isOwned });
+		};
+	}
+
+	/**
+	 * Whether this user may make a change to the memory that other devices receive, such as Forget. It
+	 * has to be theirs, and more than that when its device is somebody else's now.
+	 */
+	mayChangeForOthers(memoryId: number): boolean {
+		return this.buildChangeForOthersPredicate()(memoryId);
+	}
+
 	// forget
 
 	/**
@@ -1841,7 +1864,8 @@ export class MemoryStore {
 	 * Repeating this on a deleted copy succeeds without a write. A newer deletion would hide
 	 * what another device did to the memory since the first. It doesn't restore a missing op.
 	 * Throws, also without a write, ForgetMemoryMovedError when a move to another Space left this
-	 * copy behind, and ForgetHistoryUncertainError when nothing here shows what hid it.
+	 * copy behind, ForgetHistoryUncertainError when nothing here shows what hid it, and
+	 * ForgetReassignedDeviceError when `mayChangeForOthers` is the only thing against it.
 	 *
 	 * `onlyIf` is asked under the lock too. A caller that found the memory by what this device shows
 	 * needs it: a refusal can hide the memory in between, and this would still forget it.
@@ -1856,6 +1880,7 @@ export class MemoryStore {
 					.where(eq(schema.memoryItems.id, memoryId))
 					.get();
 				if (!row || !this.memoryOwnedBySelf(row)) return false;
+				if (!this.mayChangeForOthers(memoryId)) throw new ForgetReassignedDeviceError();
 				// While sync pauses Forget, say nothing about this copy's history either.
 				this.assertSharedMutationAllowed(row.visibility);
 				// While the Space is refused, hidden copies in other Spaces don't change the answer.
@@ -2292,7 +2317,7 @@ export class MemoryStore {
 					.where(and(eq(schema.memoryItems.id, memoryId), eq(schema.memoryItems.active, 1)))
 					.get() as MemoryItem | undefined;
 				if (!row) throw new Error("memory not found");
-				if (!this.memoryOwnedBySelf(row)) throw new Error("memory not owned by this device");
+				if (!this.mayChangeForOthers(memoryId)) throw new Error("memory not owned by this device");
 
 				const targetScope = this.d
 					.select({ scope_id: schema.replicationScopes.scope_id })

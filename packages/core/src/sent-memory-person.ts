@@ -1,8 +1,9 @@
 import { currentIdentity } from "./current-identity.js";
-import type { Database } from "./db.js";
+import { type Database, fromJson } from "./db.js";
 import { sentPersonRecordPresentSql } from "./memory-author-schema.js";
 import { MEMORY_AUTHOR_CHECK_ENABLED } from "./memory-author-switch.js";
 import { memoryCopyId } from "./memory-copy-provenance.js";
+import { ownerOf } from "./memory-owner.js";
 import { tableExists } from "./schema-lookups.js";
 
 /*
@@ -144,6 +145,35 @@ export function takeBackConfirmedPerson(
 	const assigned = currentIdentity(db, identityId);
 	for (const { id, person } of confirmed)
 		if (currentIdentity(db, person) !== assigned) takeBack.run(id);
+}
+
+/** A memory as it is stored, and whose it is by a given rule. */
+export interface OwnedCopy extends ReadVersion {
+	id: number;
+}
+
+/**
+ * Whether a memory that counts as this user's also did when it arrived, asked only while its device
+ * is assigned to somebody else. The confirmation of an earlier assignment isn't enough then to change
+ * the memory on other devices.
+ */
+export function ownedAsItArrived(
+	db: Database,
+	copy: OwnedCopy,
+	{ actorId, isOwned }: { actorId: string; isOwned: (row: Record<string, unknown>) => boolean },
+): boolean {
+	if (!MEMORY_AUTHOR_CHECK_ENABLED) return true;
+	const row = { ...copy };
+	const holder = db
+		.prepare("SELECT identity_id FROM identity_devices WHERE device_id = ? AND status = 'active'")
+		.pluck()
+		.get(ownerOf(row).deviceId) as string | undefined;
+	if (holder === undefined || currentIdentity(db, holder) === actorId) return true;
+	const kept = keptPerson(db, copy.id, copy);
+	if (kept === null) return true;
+	if (kept === "lost") return false;
+	const arrived = withSentPerson({ ...row, metadata_json: fromJson(copy.metadata_json) }, kept);
+	return isOwned({ ...arrived, metadata: arrived.metadata_json });
 }
 
 /**

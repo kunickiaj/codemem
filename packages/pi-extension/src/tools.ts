@@ -744,6 +744,8 @@ async function executeMemoryForget(
 				if (res.ok) return viewerForgetSaved(res.data);
 				if (res.status === 404) return errorResult("not_found");
 				const refusal = viewerForgetRefusal(res);
+				// Final, also when another codemem version on the PATH would answer differently.
+				if (refusal && res.code === "forget_device_reassigned") return refusal;
 				if (res.safeFallback) {
 					viewerRefusal = refusal;
 					return null;
@@ -780,6 +782,7 @@ const FORGET_REFUSAL_CODES = new Set([
 	"forget_not_saved",
 	"forget_memory_moved",
 	"forget_history_uncertain",
+	"forget_device_reassigned",
 	"sync_rebootstrap_in_progress",
 	"forget_failed",
 ]);

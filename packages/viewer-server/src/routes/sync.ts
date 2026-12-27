@@ -5301,10 +5301,10 @@ function projectForgetConfirmationToken(
 	store: MemoryStore,
 	rows: ProjectInventoryMemoryRow[],
 ): string {
-	const ownedBySelf = store.buildOwnershipPredicate();
+	const mayForget = store.buildChangeForOthersPredicate();
 	const payload = rows
 		.map((row) => {
-			const ownership = ownedBySelf(row as unknown as Record<string, unknown>) ? "local" : "peer";
+			const ownership = mayForget(row.id) ? "local" : "peer";
 			return `${row.id}:${row.rev ?? 0}:${ownership}`;
 		})
 		.sort()
@@ -5316,8 +5316,8 @@ function projectForgetConfirmationToken(
 function projectForgetInventory(store: MemoryStore, workspaceIdentity: string) {
 	const rows = projectInventoryRowsForWorkspace(store, workspaceIdentity);
 	if (rows.length === 0) throw new Error("project identity not found");
-	const ownedBySelf = store.buildOwnershipPredicate();
-	const localRows = rows.filter((row) => ownedBySelf(row as unknown as Record<string, unknown>));
+	const mayForget = store.buildChangeForOthersPredicate();
+	const localRows = rows.filter((row) => mayForget(row.id));
 	const preview = {
 		confirmation_token: projectForgetConfirmationToken(store, rows),
 		local_owned_memory_count: localRows.length,

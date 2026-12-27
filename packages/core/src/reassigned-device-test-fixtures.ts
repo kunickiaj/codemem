@@ -179,3 +179,59 @@ export const OUTSIDE_MOVES = {
 	"an accepted invitation": acceptInvitation,
 	"a Team setup": (store: MemoryStore) => moveOutside(store),
 };
+
+/**
+ * Which of the laptop's memories Ada can forget with the given command, one for each of NAMED: while
+ * the laptop is hers, after each move to Mia, and once it is hers again. Every point has its own store.
+ */
+export async function forgettableAtEachPoint(
+	forget: (store: MemoryStore, id: number) => Promise<boolean>,
+): Promise<Record<string, boolean[]>> {
+	const points: Record<string, (store: MemoryStore) => void> = { hers: () => {} };
+	for (const [name, move] of Object.entries(OUTSIDE_MOVES)) {
+		points[name] = move;
+		points[`${name}, then hers again`] = (store) => {
+			move(store);
+			const { status } = assignInDevices(store.db as Db, LAPTOP, "ada");
+			if (status !== "applied") throw new Error(`assignment ${status}`);
+		};
+	}
+	const answers: Record<string, boolean[]> = {};
+	for (const [point, reach] of Object.entries(points)) {
+		const { store, close } = await openAdasStore();
+		try {
+			reach(store);
+			const ids = store.db
+				.prepare("SELECT id FROM memory_items WHERE origin_device_id = ? ORDER BY id LIMIT ?")
+				.pluck()
+				.all(LAPTOP, NAMED.length) as number[];
+			const active = store.db.prepare("SELECT active FROM memory_items WHERE id = ?").pluck();
+			const results: boolean[] = [];
+			for (const id of ids) {
+				const forgotten = await forget(store, id);
+				if (forgotten !== (active.get(id) === 0)) throw new Error("the answer isn't what happened");
+				results.push(forgotten);
+			}
+			answers[point] = results;
+		} finally {
+			close();
+		}
+	}
+	return answers;
+}
+
+/** What `forgettableAtEachPoint` has to answer, with the check on or off. */
+export const FORGETTABLE = Object.fromEntries([
+	["hers", NAMED.map(() => true)],
+	...Object.keys(OUTSIDE_MOVES).flatMap((name) => [
+		[name, NAMED_ADA],
+		[`${name}, then hers again`, NAMED.map(() => true)],
+	]),
+]);
+
+/** What every command says when it refuses because the laptop is Mia's now. */
+export const REASSIGNED_REFUSAL = {
+	code: "forget_device_reassigned",
+	message:
+		"You can't forget this memory. It came from a device that now belongs to someone else. Nothing changed.",
+};
