@@ -41,6 +41,9 @@ const MEMBERSHIP_OF_REMOVED_SQL = `(t.group_id = (SELECT s.group_id FROM coordin
 const effectIdSql = (removalId: string, seq: string, membership: string) =>
 	`'device-removal:' || ${removalId} || ':' || ${seq} || ':' || ${membership}.rowid`;
 
+/** The next epoch of a membership `m`. Readers refuse a value above the limit. */
+const NEXT_EPOCH_SQL = `min(m.membership_epoch + 1, ${Number.MAX_SAFE_INTEGER})`;
+
 /**
  * One receipt for each active membership the removal revokes, written before the
  * revocation with the values the membership will have after it. The request text
@@ -60,7 +63,7 @@ SELECT ${effectIdSql("MIN(t.removal_id)", "MIN(t.removal_seq)", "m")}, 'revoke',
   json_object('scopeId', m.scope_id, 'deviceId', m.device_id, 'groupId', NULL,
     'membershipEpoch', NULL, 'manifestHash', NULL, 'signedManifestJson', NULL,
     'actorType', '${DEVICE_REMOVAL_ACTOR_TYPE}', 'actorId', ?),
-  1, m.scope_id, m.device_id, m.role, 'revoked', m.membership_epoch + 1, m.coordinator_id,
+  1, m.scope_id, m.device_id, m.role, 'revoked', ${NEXT_EPOCH_SQL}, m.coordinator_id,
   m.group_id, m.manifest_issuer_device_id, m.manifest_hash, m.signed_manifest_json, ?, ?
 FROM coordinator_device_removals t
 JOIN coordinator_scope_memberships m ON m.device_id = t.device_id AND m.status = 'active'
@@ -96,7 +99,7 @@ WHERE ${own.sql}`,
 function membershipStatement(own: OwnTombstones, now: string): RemovalDependentStatement {
 	return {
 		sql: `UPDATE coordinator_scope_memberships AS m
-SET status = 'revoked', membership_epoch = membership_epoch + 1, updated_at = ?
+SET status = 'revoked', membership_epoch = ${NEXT_EPOCH_SQL}, updated_at = ?
 WHERE m.status = 'active' AND EXISTS (SELECT 1 FROM coordinator_device_removals t
   ${OWN_RECEIPT_JOIN_SQL}
   WHERE ${own.sql} AND t.device_id = m.device_id)`,
