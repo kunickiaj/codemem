@@ -92,7 +92,7 @@ function removable(store: MemoryStore, row: MemoryRow): boolean {
 		row.deleted_at === null &&
 		sharedBeforeSpaces(row) &&
 		!importedFromFile(store.db, row) &&
-		!store.memoryOwnedBySelf(row) &&
+		!store.mayChangeForOthers(row.id) &&
 		!memoryWrittenHere(store.db, row.id, localReplicationDeviceId(store.db))
 	);
 }

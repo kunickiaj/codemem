@@ -456,6 +456,7 @@ describe("memory_forget CLI rejections", () => {
 	it.each([
 		"forget_memory_moved",
 		"forget_history_uncertain",
+		"forget_device_reassigned",
 		"sync_rebootstrap_in_progress",
 		"forget_failed",
 	])("shows the CLI's advice and code for %s, and does not try again", async (error) => {
@@ -691,6 +692,19 @@ describe("memory_forget replies", () => {
 
 		expect(cli.details.isError).toBeUndefined();
 		expect(viewer.details.isError).toBeUndefined();
+	});
+
+	it("doesn't ask the CLI after the Viewer said that the memory's device is someone else's", async () => {
+		const body = { error: "Fixture refusal.", code: "forget_device_reassigned" };
+		const cli = vi.fn(answering('{"id":3,"status":"forgotten"}'));
+
+		const result = await forget(cli, { status: 403, body });
+
+		expect(cli).not.toHaveBeenCalled();
+		expect(result).toEqual({
+			content: [{ type: "text", text: "Fixture refusal." }],
+			details: { isError: true, code: "forget_device_reassigned" },
+		});
 	});
 
 	it("keeps the Viewer's refusal when the CLI can't look the memory up", async () => {

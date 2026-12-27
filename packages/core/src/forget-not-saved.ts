@@ -1,4 +1,8 @@
-import { ForgetHistoryUncertainError, ForgetMemoryMovedError } from "./memory-forget-history.js";
+import {
+	ForgetHistoryUncertainError,
+	ForgetMemoryMovedError,
+	ForgetReassignedDeviceError,
+} from "./memory-forget-history.js";
 
 /**
  * A Forget whose transaction rolled back, so running it again is safe. People see this message.
@@ -22,14 +26,21 @@ export function saveForget<T>(transaction: { immediate: () => T }): T {
 	try {
 		return transaction.immediate();
 	} catch (error) {
-		if (error instanceof ForgetNotSavedError || isHistoryRefusal(error) || isSyncRefusal(error))
+		if (error instanceof ForgetNotSavedError || isMemoryRefusal(error) || isSyncRefusal(error))
 			throw error;
 		throw new ForgetNotSavedError(error);
 	}
 }
 
-function isHistoryRefusal(error: unknown): boolean {
-	return error instanceof ForgetHistoryUncertainError || error instanceof ForgetMemoryMovedError;
+/** Refusals of this one memory, whose message already says why. */
+function isMemoryRefusal(
+	error: unknown,
+): error is ForgetHistoryUncertainError | ForgetMemoryMovedError | ForgetReassignedDeviceError {
+	return (
+		error instanceof ForgetHistoryUncertainError ||
+		error instanceof ForgetMemoryMovedError ||
+		error instanceof ForgetReassignedDeviceError
+	);
 }
 
 function isSyncRefusal(error: unknown): boolean {
@@ -44,6 +55,7 @@ export interface ForgetRefusal {
 		| "forget_not_saved"
 		| "forget_memory_moved"
 		| "forget_history_uncertain"
+		| "forget_device_reassigned"
 		| "sync_rebootstrap_in_progress";
 	/** Safe to show: it never holds memory text, table names or another device. */
 	message: string;
@@ -51,9 +63,7 @@ export interface ForgetRefusal {
 
 /** The code and advice for a Forget that changed nothing. Null for any other error. */
 export function describeForgetRefusal(error: unknown): ForgetRefusal | null {
-	if (error instanceof ForgetHistoryUncertainError || error instanceof ForgetMemoryMovedError) {
-		return { code: error.code, message: error.message };
-	}
+	if (isMemoryRefusal(error)) return { code: error.code, message: error.message };
 	if (error instanceof ForgetNotSavedError) return { code: error.code, message: error.message };
 	if (!isSyncRefusal(error)) return null;
 	return { code: "sync_rebootstrap_in_progress", message: SYNC_BLOCKED_MESSAGE };
