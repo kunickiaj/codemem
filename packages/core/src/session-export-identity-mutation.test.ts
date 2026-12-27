@@ -406,7 +406,10 @@ describe("legacy session snapshot helper", () => {
 });
 
 describe("legacy session key assignment", () => {
-	it("backfill snapshots its own blank-key assignment after the migration limit is exhausted", () => {
+	// It stores and backfills 2,000 memories, which took close to 10 seconds on a slow CI runner.
+	it("backfill snapshots its own blank-key assignment after the migration limit is exhausted", {
+		timeout: 30_000,
+	}, () => {
 		// Arrange: the first 2,000 rows consume migration's batch, leaving this assignment to backfill.
 		device();
 		const filler = session(canonical);
