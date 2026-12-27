@@ -9,7 +9,7 @@ import {
 	applyReplicationOps,
 	DEFAULT_SYNC_SCOPE_ID,
 } from "./sync-replication.js";
-import { initTestSchema, insertTestPeer } from "./test-utils.js";
+import { initTestSchema, insertTestPeer, pairedSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 /*
@@ -91,6 +91,7 @@ function peerOp(overrides: Partial<ReplicationOp>): ReplicationOp {
 			body_text: "Peer body",
 			visibility: "shared",
 			scope_id: PROJECT,
+			origin_device_id: PEER,
 		}),
 		clock_rev: 9,
 		clock_updated_at: "2026-01-02T00:00:00Z",
@@ -111,7 +112,13 @@ function move(side: "old" | "new", oldScopeId: string): ReplicationOp {
 		revision: 9,
 		side,
 		...(side === "new"
-			? { kind: "discovery", title: "Moved", body_text: "Peer body", scope_id: PROJECT }
+			? {
+					kind: "discovery",
+					title: "Moved",
+					body_text: "Peer body",
+					scope_id: PROJECT,
+					origin_device_id: PEER,
+				}
 			: {}),
 	};
 	return peerOp({
@@ -135,8 +142,14 @@ const MODES: Array<[string, ApplyReplicationOpsOptions]> = [
 	["a push with no validation", { activityPeerDeviceId: PEER }],
 ];
 
+/** The options with the pairing of the peer that they name, if any. */
+function fromPeer(target: typeof db, options: ApplyReplicationOpsOptions = {}) {
+	const named = Object.keys(options).length > 0;
+	return named ? { ...pairedSender(target, PEER), ...options } : options;
+}
+
 function apply(op: ReplicationOp, options: ApplyReplicationOpsOptions) {
-	return applyReplicationOps(db, [op], LOCAL, undefined, options);
+	return applyReplicationOps(db, [op], LOCAL, undefined, fromPeer(db, options));
 }
 
 function row(scopeId?: string) {
@@ -259,7 +272,7 @@ describe("a memory held for review after a coordinator's Space replaced the revi
 
 			const outcome = (target: typeof db, name: "delete" | "upsert") => {
 				const trial = new Database(target.serialize());
-				applyReplicationOps(trial, [OPS[name]()], LOCAL, undefined, options);
+				applyReplicationOps(trial, [OPS[name]()], LOCAL, undefined, fromPeer(trial, options));
 				const rows = trial.prepare("SELECT title, scope_id, active FROM memory_items").all();
 				trial.close();
 				return rows;
@@ -276,7 +289,12 @@ describe("a memory held for review after a coordinator's Space replaced the revi
 		"takes no new memory from a recorded member under %s",
 		async (_mode, options) => {
 			await replaceReviewRecord([LOCAL, PEER]);
-			const payload_json = JSON.stringify({ kind: "discovery", title: "New", scope_id: REVIEW });
+			const payload_json = JSON.stringify({
+				kind: "discovery",
+				title: "New",
+				scope_id: REVIEW,
+				origin_device_id: PEER,
+			});
 
 			const result = apply(peerOp({ scope_id: REVIEW, payload_json }), options);
 
@@ -310,11 +328,22 @@ describe("a memory held both in a local-only scope and in a shared Project", () 
 		const later = peerOp({
 			op_id: "peer-later",
 			entity_id: "other-key",
-			payload_json: JSON.stringify({ kind: "discovery", title: "Later", scope_id: PROJECT }),
+			payload_json: JSON.stringify({
+				kind: "discovery",
+				title: "Later",
+				scope_id: PROJECT,
+				origin_device_id: PEER,
+			}),
 		});
 
 		// Act: the delete arrives in one batch with another op.
-		const result = applyReplicationOps(db, [OPS.delete(), later], LOCAL, undefined, options);
+		const result = applyReplicationOps(
+			db,
+			[OPS.delete(), later],
+			LOCAL,
+			undefined,
+			fromPeer(db, options),
+		);
 
 		// Assert: nothing is refused, the local copy is untouched, and both ops apply.
 		expect(result).toMatchObject({ applied: 2, rejected: 0 });
@@ -386,7 +415,8 @@ describe("a peer's delete of a memory held here only in a local-only scope", () 
 					);
 					const protectedBefore = copies.all(KEY, LOCAL_SCOPE);
 					for (const batch of batches) {
-						applyReplicationOps(trialDb, batch, LOCAL, undefined, MODES[mode]?.[1]);
+						const sender = fromPeer(trialDb, MODES[mode]?.[1]);
+						applyReplicationOps(trialDb, batch, LOCAL, undefined, sender);
 						expect(copies.all(KEY, LOCAL_SCOPE), "protected local copy is unchanged").toEqual(
 							protectedBefore,
 						);

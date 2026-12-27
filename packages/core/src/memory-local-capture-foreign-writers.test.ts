@@ -1,12 +1,30 @@
-import { expect, it } from "vitest";
+import { beforeEach, expect, it } from "vitest";
 import { exportMemories, importMemories } from "./export-import.js";
-import { reset, scopeId, useLocalCaptureFixture } from "./memory-local-capture-test-fixtures.js";
+import {
+	pairOwnDevice,
+	reset,
+	scopeId,
+	useLocalCaptureFixture,
+} from "./memory-local-capture-test-fixtures.js";
 import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
 import { applyReplicationOps } from "./sync-replication.js";
+import { pairedSender, pairedSnapshotSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
-const { fixture, remember, rememberScoped, captureOp, row, ledger, factRows } =
+const { fixture, remember, rememberScoped, captureOp, row, ledger, factRows, enroll } =
 	useLocalCaptureFixture();
+// Only a device with a signing identity syncs, and a device of the same person passes on its text.
+beforeEach(async () => {
+	enroll();
+	await pairOwnDevice(fixture.store, "peer");
+});
+
+const applyFromPeer = (op: ReplicationOp) => {
+	const { db, deviceId } = fixture.store;
+	return applyReplicationOps(db, [op], deviceId, undefined, pairedSender(db, "peer"));
+};
+const snapshotSender = () => pairedSnapshotSender(fixture.store.db, fixture.store.deviceId, "peer");
+
 function foreignOp(id: number): ReplicationOp & { payload_json: string } {
 	const original = captureOp(id);
 	return {
@@ -77,14 +95,14 @@ it.each(["upsert", "reassign_scope", "delete"] as const)(
 				side: "old",
 			});
 		// Act
-		const result = applyReplicationOps(fixture.store.db, [op], fixture.store.deviceId);
+		const result = applyFromPeer(op);
 		// Assert
 		expect(result).toMatchObject({ applied: 1, errors: [] });
 		expect(foreignFacts()).toMatchObject([{ entity_id: op.entity_id, write_path: "replication" }]);
 		expect(ledger()).toEqual(before);
 		if (type === "upsert") expect(row(id).body_text).toBe("Foreign body");
 		else expect(row(id).active).toBe(0);
-		expect(applyReplicationOps(fixture.store.db, [op], fixture.store.deviceId).skipped).toBe(1);
+		expect(applyFromPeer(op).skipped).toBe(1);
 		expect(foreignFacts()).toHaveLength(1);
 	},
 );
@@ -103,10 +121,19 @@ it.each([applyBootstrapSnapshot, mergeBootstrapSnapshot])(
 				"peer",
 				[{ ...op, op_type: "upsert", clock_rev: 0 }],
 				reset,
+				undefined,
+				snapshotSender(),
 			).applied,
 		).toBe(0);
 		expect(foreignFacts()).toEqual([]);
-		const result = apply(fixture.store.db, "peer", [{ ...op, op_type: "upsert" }], reset);
+		const result = apply(
+			fixture.store.db,
+			"peer",
+			[{ ...op, op_type: "upsert" }],
+			reset,
+			undefined,
+			snapshotSender(),
+		);
 		expect(result).toMatchObject({ ok: true, applied: 1 });
 		expect(foreignFacts()).toMatchObject([{ entity_id: op.entity_id, write_path: "bootstrap" }]);
 		expect(rawRows(op.entity_id)).toMatchObject([{ body_text: "Foreign body" }]);
@@ -143,7 +170,10 @@ it("rejected replication scope collisions and unauthorized import cannot issue f
 		[{ ...op, scope_id: "local-default" }],
 		fixture.store.deviceId,
 		undefined,
-		{ inboundScopeValidation: { peerDeviceId: "peer", enabled: false } },
+		{
+			...pairedSender(fixture.store.db, "peer"),
+			inboundScopeValidation: { peerDeviceId: "peer", enabled: false },
+		},
 	);
 	// Assert
 	expect(result.rejected).toBe(1);
@@ -179,11 +209,17 @@ it.each(["replication", "replace", "merge", "import"])(
 		fixture.store.db.exec(`CREATE TRIGGER fail_foreign BEFORE ${event} ON memory_items
 			BEGIN SELECT RAISE(ABORT, 'foreign_write_failed'); END`);
 		const apply = () => {
-			if (path === "replication")
-				return applyReplicationOps(fixture.store.db, [op], fixture.store.deviceId);
+			if (path === "replication") return applyFromPeer(op);
 			if (path === "import") return importMemories(payload, { dbPath: fixture.store.dbPath });
 			const snapshot = path === "replace" ? applyBootstrapSnapshot : mergeBootstrapSnapshot;
-			return snapshot(fixture.store.db, "peer", [{ ...op, op_type: "upsert" }], reset);
+			return snapshot(
+				fixture.store.db,
+				"peer",
+				[{ ...op, op_type: "upsert" }],
+				reset,
+				undefined,
+				snapshotSender(),
+			);
 		};
 		// Act / Assert: failed content writes cannot taint unchanged genuine creation proof.
 		if (path === "replication")
@@ -216,7 +252,7 @@ it.each(["insert", "delete", "reassign content", "reassign operation", "foreign 
 		db.exec(`CREATE TRIGGER fail_replication BEFORE ${event} ON ${table}
 			BEGIN SELECT RAISE(ABORT, 'replication_write_failed'); END`);
 		// Act
-		const result = applyReplicationOps(db, [op], fixture.store.deviceId);
+		const result = applyFromPeer(op);
 		// Assert: failed operations are not counted as applied and cannot taint proof.
 		expect(result).toMatchObject({
 			applied: 0,
@@ -230,7 +266,7 @@ it.each(["insert", "delete", "reassign content", "reassign operation", "foreign 
 		expect(factRows("replication_ops")).toEqual(operations);
 		expect(factRows("sync_reset_state_v2")).toEqual(resetState);
 		db.exec("DROP TRIGGER fail_replication");
-		expect(applyReplicationOps(db, [op], fixture.store.deviceId)).toMatchObject({
+		expect(applyFromPeer(op)).toMatchObject({
 			applied: 1,
 			errors: [],
 		});

@@ -9,6 +9,7 @@ import { importMemories } from "./export-import.js";
 import { dedupNearDuplicateMemories } from "./maintenance/dedup.js";
 import { deactivateLowSignalMemories } from "./maintenance/low-signal.js";
 import {
+	confirmAsOwnDevice,
 	openSamePersonDevices,
 	replaceFromSecond,
 	type SamePersonDevices,
@@ -38,6 +39,7 @@ import {
 	pruneReplicationOps,
 	recordScopeReassignment,
 } from "./sync-replication.js";
+import { pairedSender, pairedSnapshotSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 vi.mock("./project.js", async (importOriginal) => ({
@@ -125,11 +127,18 @@ function receive({ store: to }: Held, { store: from }: Held, ops: ReplicationOp[
 		ops,
 		to.deviceId,
 		to.scanner,
-		{ inboundScopeValidation: { peerDeviceId: from.deviceId } },
+		{
+			...pairedSender(to.db, from.deviceId),
+			inboundScopeValidation: { peerDeviceId: from.deviceId },
+		},
 	);
 	expect(errors).toEqual([]);
 	return { revisions: ops.map(({ clock_rev }) => clock_rev), applied, conflicts, skipped };
 }
+
+/** Applies a hand-built op as a paired member of the Space sends it. */
+const applyFromMember = (db: MemoryStore["db"], ops: ReplicationOp[], localDeviceId: string) =>
+	applyReplicationOps(db, ops, localDeviceId, undefined, pairedSender(db, "device-newcomer"));
 
 /** Sends the ops this device may offer the other one, as ordinary sync does. */
 function send(from: Held, to: Held, stored: ReplicationOp[]) {
@@ -435,7 +444,7 @@ it("doesn't take the record of an earlier Forget for what hid the copy later", (
 	at(2);
 	const leaving = { ...deletionOf(held, 3), op_id: "~scope-reassign:move:0-delete" };
 	const { db, deviceId } = held.store;
-	expect(applyReplicationOps(db, [leaving], deviceId)).toMatchObject({ applied: 1 });
+	expect(applyFromMember(db, [leaving], deviceId)).toMatchObject({ applied: 1 });
 	pruneOps(held);
 
 	expect(forgetAndCompare(held)).toEqual(UNCERTAIN_UNCHANGED);
@@ -487,7 +496,7 @@ function deletionOf(held: Held, revision: number, device = "device-newcomer"): R
 function receiveDeletion(held: Held, revision: number, device?: string): void {
 	const { db, deviceId } = held.store;
 	const deletion = deletionOf(held, revision, device);
-	expect(applyReplicationOps(db, [deletion], deviceId)).toMatchObject({ applied: 1 });
+	expect(applyFromMember(db, [deletion], deviceId)).toMatchObject({ applied: 1 });
 	const { clock_updated_at: updated_at } = deletion;
 	expect(row(held)).toMatchObject({ active: 0, rev: revision, updated_at });
 }
@@ -520,6 +529,7 @@ async function receiveRemoval(forgetter: Forgetter, change: Change) {
 	await addSecondSpace();
 	const { forgetting, other } = heldBy(forgetter);
 	at(1);
+	if (forgetter === "the creator") confirmAsOwnDevice(forgetting.store, other.store.deviceId);
 	const [leaving, arriving] = removeFromFirstSpace(change, other);
 	expect(receive(forgetting, other, [leaving])).toMatchObject({ applied: 1 });
 	const { clock_updated_at: updated_at } = leaving;
@@ -607,7 +617,7 @@ it("leaves a half-moved memory alone when an equal deletion lost to the move", a
 	const { db, deviceId } = forgetting.store;
 	// The device ID settles the tie, and this one sorts before the creator's.
 	const lost = deletionOf(forgetting, 2, "device-a");
-	expect(applyReplicationOps(db, [lost], deviceId)).toMatchObject({ applied: 0, conflicts: 1 });
+	expect(applyFromMember(db, [lost], deviceId)).toMatchObject({ applied: 0, conflicts: 1 });
 
 	expect(forgetAndCompare(forgetting)).toEqual(MOVED_UNCHANGED);
 });
@@ -616,7 +626,7 @@ it("is uncertain when a move and a deletion have the copy's exact revision", asy
 	const { forgetting, other } = await receiveRemoval("my other device", moveOps);
 	const { db, deviceId } = forgetting.store;
 	const equal = deletionOf(forgetting, 2, other.store.deviceId);
-	expect(applyReplicationOps(db, [equal], deviceId)).toMatchObject({ applied: 0, conflicts: 1 });
+	expect(applyFromMember(db, [equal], deviceId)).toMatchObject({ applied: 0, conflicts: 1 });
 
 	expect(forgetAndCompare(forgetting)).toEqual(UNCERTAIN_UNCHANGED);
 });
@@ -640,7 +650,9 @@ function receiveSnapshotCopy(held: Held, mover: Held, arrived: ReplicationOp): H
 	const item = { entity_id, ...payload, ...clock };
 	const boundary = { ...getSyncResetState(db, "scope-b"), scope_id: "scope-b" };
 	const reset = { ...boundary, reset_required: true, reason: "missing_scope" } as const;
-	const merged = mergeBootstrapSnapshot(db, mover.store.deviceId, [item], reset);
+	const sender = pairedSnapshotSender(db, held.store.deviceId, mover.store.deviceId);
+	const from = mover.store.deviceId;
+	const merged = mergeBootstrapSnapshot(db, from, [item], reset, undefined, sender);
 	expect(merged).toMatchObject({ ok: true, applied: 1 });
 	const find = db.prepare("SELECT id FROM memory_items WHERE scope_id = 'scope-b'").pluck();
 	return { store: held.store, id: find.get() as number };
@@ -734,7 +746,10 @@ async function openWithSnapshotOf({ store: from, id }: Held, evidence: boolean):
 		projectMoveEvidence: evidence,
 	});
 	const reset = { ...boundary, reset_required: true, reason: "initial_bootstrap" } as const;
-	expect(applyBootstrapSnapshot(db, from.deviceId, items, reset)).toMatchObject({ applied: 1 });
+	confirmAsOwnDevice(later.author, from.deviceId);
+	const sender = pairedSnapshotSender(db, deviceId, from.deviceId);
+	const applied = applyBootstrapSnapshot(db, from.deviceId, items, reset, undefined, sender);
+	expect(applied).toMatchObject({ applied: 1 });
 	const ops = db.prepare("SELECT 1 FROM replication_ops WHERE entity_id = ?").all(import_key);
 	expect(ops).toEqual([]);
 	const find = db.prepare("SELECT id FROM memory_items WHERE import_key = ?").pluck();
@@ -777,7 +792,7 @@ it.each(["kept", "pruned"])(
 		const moved = { store, id: movedId };
 		at(1);
 		const leaving = { ...deletionOf(moved, 2), op_id: "~scope-reassign:move:0-delete" };
-		expect(applyReplicationOps(store.db, [leaving], store.deviceId)).toMatchObject({ applied: 1 });
+		expect(applyFromMember(store.db, [leaving], store.deviceId)).toMatchObject({ applied: 1 });
 		receiveDeletion(deleted, 2);
 		if (ops === "pruned") {
 			pruneOps(deleted);

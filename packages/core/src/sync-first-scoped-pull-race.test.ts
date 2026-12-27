@@ -22,7 +22,7 @@ import {
 	SCOPED_NULL_BASELINE_BOOTSTRAP_CURSOR_MARKER,
 	setReplicationCursor,
 } from "./sync-replication.js";
-import { insertTestPeer } from "./test-utils.js";
+import { insertTestPeer, pairedSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 /*
@@ -102,7 +102,7 @@ afterEach(() => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
-const memoryPayload = (title: string, spaceId: string) =>
+const memoryPayload = (title: string, spaceId: string, origin: string) =>
 	JSON.stringify({
 		kind: "discovery",
 		title,
@@ -112,6 +112,7 @@ const memoryPayload = (title: string, spaceId: string) =>
 		updated_at: T,
 		scope_id: spaceId,
 		visibility: "shared",
+		origin_device_id: origin,
 	});
 
 const captureLocally = (spaceId = SPACE) => {
@@ -126,7 +127,7 @@ function applyFromPeerB() {
 		entity_type: "memory_item",
 		entity_id: "peer-b-memory",
 		op_type: "upsert",
-		payload_json: memoryPayload(ARRIVED, SPACE),
+		payload_json: memoryPayload(ARRIVED, SPACE, PEER_B),
 		clock_rev: 1,
 		clock_updated_at: T,
 		clock_device_id: PEER_B,
@@ -135,6 +136,7 @@ function applyFromPeerB() {
 		scope_id: SPACE,
 	};
 	return applyReplicationOps(other.db, [op], LOCAL, other.scanner, {
+		...pairedSender(other.db, PEER_B),
 		inboundScopeValidation: { peerDeviceId: PEER_B, pinnedFingerprint: FINGERPRINT },
 	});
 }
@@ -237,7 +239,7 @@ async function pull(options: PullOptions = {}) {
 		const item = {
 			entity_id: `peer-a-memory-${spaceId}`,
 			op_type: "upsert",
-			payload_json: memoryPayload(FROM_A, spaceId ?? ""),
+			payload_json: memoryPayload(FROM_A, spaceId ?? "", PEER_A),
 			clock_rev: 1,
 			clock_updated_at: T,
 			clock_device_id: PEER_A,

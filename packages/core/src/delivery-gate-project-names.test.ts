@@ -24,6 +24,7 @@ import {
 	opsStillSendableToPeer,
 	setSyncResetState,
 } from "./sync-replication.js";
+import { pairedSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 const KEY = "gate-own";
@@ -185,6 +186,7 @@ describe("a change this device pulls", () => {
 		const db = await storeWithFilter(NOT_GARDEN);
 		const op = change("upsert", "garden", GATE_PEER);
 		const result = applyReplicationOps(db, [op], GATE_LOCAL, undefined, {
+			...pairedSender(db, GATE_PEER),
 			inboundScopeValidation: { peerDeviceId: GATE_PEER },
 		});
 
