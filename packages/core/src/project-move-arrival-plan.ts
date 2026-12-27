@@ -15,6 +15,8 @@ export interface MoveVersion {
 export interface HeldMoveVersion extends MoveVersion {
 	id: number;
 	deleteAuthorized?: boolean;
+	/** How this user hid a copy that isn't live (own-copy-change.ts). */
+	hiddenByUser?: "removed" | "forgotten" | null;
 }
 
 export interface MoveFacts {
@@ -28,6 +30,8 @@ export interface MoveFacts {
 	/** Key-level creation evidence can veto a cross-scope match. */
 	verifiedOrigin?: string | null;
 	durableDeletion?: { clock: MoveClock; scopes: readonly string[] } | null;
+	/** The user made the memory private here, or moved it, and the arrival isn't newer than that. */
+	olderThanOwnCopy?: boolean;
 	/** Incremental deletes use the authenticated writer's ownership instead of its origin. */
 	authorizeDelete?: boolean;
 }
@@ -136,8 +140,11 @@ function multiCopyDeleteOutcome(
 function incomingWins(incoming: MoveFacts["incoming"], held: HeldMoveVersion): boolean {
 	if (incoming.state === "retracted") return false;
 	const order = compareMoveClock(incoming.clock, held.clock);
-	if (incoming.state === "live" && held.state !== "live")
-		return held.state !== "deleted" || order >= 0;
+	if (incoming.state === "live" && held.state !== "live") {
+		// A copy that was only removed here keeps the version that is offered again.
+		if (held.hiddenByUser === "removed") return order > 0;
+		return (held.state !== "deleted" && !held.hiddenByUser) || order >= 0;
+	}
 	if (held.state === "live" && incoming.state !== "live")
 		return incoming.state === "deleted" && order > 0;
 	return (
@@ -154,6 +161,8 @@ function outcomeForCopy(facts: MoveFacts, copy: HeldMoveVersion, boundary: strin
 		const scopeId = facts.authorizeDelete ? copy.scopeId : boundary;
 		return { action: scopeId === copy.scopeId ? "apply" : "both", scopeId, copy };
 	}
+	// It stays where it is, so that no other Space learns of it.
+	if (copy.hiddenByUser) return { action: "none", scopeId: copy.scopeId, copy };
 	const scopeId = facts.authorizeDelete && copy.state !== "live" ? copy.scopeId : boundary;
 	return { action: copy.scopeId === scopeId ? "none" : "move", scopeId, copy };
 }
@@ -219,7 +228,17 @@ function planContentArrival(facts: MoveFacts): MoveOutcome {
 		return incoming.state === "live"
 			? { action: "ordinary", reason: "ambiguous" }
 			: noCopyOutcome(scopeId, newerThanAll(incoming, inScope));
-	return copy ? outcomeForCopy(facts, copy, scopeId) : independentOutcome(facts);
+	if (copy) return outcomeForCopy(facts, copy, scopeId);
+	return undoesOwnChange(facts) ? { action: "none", scopeId } : independentOutcome(facts);
+}
+
+/** Whether the arrival would be stored beside a copy that the user made private, moved or hid. */
+function undoesOwnChange(facts: MoveFacts): boolean {
+	const { incoming, held, olderThanOwnCopy } = facts;
+	if (incoming.state !== "live") return false;
+	return (
+		olderThanOwnCopy || held.some((copy) => copy.hiddenByUser && !incomingWins(incoming, copy))
+	);
 }
 
 function planOwnedDelete(facts: MoveFacts): MoveOutcome {

@@ -3,6 +3,7 @@ import { hasUnattributedOrigin } from "./local-origin-claim.js";
 import { recordForeignCopyChange } from "./memory-copy-provenance.js";
 import { isMemoryScopeRetired } from "./memory-scope-retirement.js";
 import { getVerifiedMemorySource } from "./memory-source-identity.js";
+import { hiddenByUser, olderThanPrivateOrMovedCopy } from "./own-copy-change.js";
 import { listProjectBoundaryMigrationRecords } from "./project-boundary-migration-records.js";
 import {
 	compareMoveClock,
@@ -148,6 +149,7 @@ function planStoredMove(
 		durableDeletion: retainedMoveDeletion(db, item, held, authorized, verifiedOrigin),
 		authorizeDelete: !!deletion,
 		pairs: authorized,
+		olderThanOwnCopy: item.state === "live" && olderThanPrivateOrMovedCopy(db, item),
 	});
 	return storedOutcome(item, outcome);
 }
@@ -284,24 +286,28 @@ function storedMoveVersion(db: Database, key: string, row: Copy): HeldMoveVersio
 	const metadata = fromJson(row.metadata_json);
 	const device = typeof metadata.clock_device_id === "string" ? metadata.clock_device_id : "";
 	const clock = [row.rev ?? 0, row.updated_at, device] as const;
+	const state = storedMoveState(db, key, row, { metadata, clock });
 	return {
 		id: row.id,
 		scopeId: row.scope_id,
 		origin: row.origin_device_id,
 		shared: storedSyncVisibilityAllowed(row),
-		state:
-			row.active !== 0 && row.deleted_at === null
-				? "live"
-				: projectMoveDeletionEvidence(db, {
-						source: "row",
-						key,
-						scopeId: row.scope_id,
-						origin: row.origin_device_id,
-						metadata,
-						clock,
-					}).kind,
+		state,
 		clock,
+		hiddenByUser: state === "inactive" ? hiddenByUser(db, { ...row, writer: device }) : null,
 	};
+}
+
+function storedMoveState(
+	db: Database,
+	key: string,
+	row: Copy,
+	{ metadata, clock }: { metadata: Record<string, unknown>; clock: MoveClock },
+): HeldMoveVersion["state"] {
+	if (row.active !== 0 && row.deleted_at === null) return "live";
+	const { scope_id: scopeId, origin_device_id: origin } = row;
+	const stored = { source: "row", key, scopeId, origin, metadata, clock } as const;
+	return projectMoveDeletionEvidence(db, stored).kind;
 }
 
 export function keepMoveCopy(db: Database, plan: MoveArrivalPlan): void {

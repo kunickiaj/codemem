@@ -14,6 +14,7 @@ import {
 	ensureMemorySourceIdentitySchema,
 	verifyAuthenticatedMemorySource,
 } from "./memory-source-identity.js";
+import { olderThanPrivateOrMovedCopy } from "./own-copy-change.js";
 import {
 	type ProjectBoundaryMigrationState,
 	recordProjectBoundaryMigration,
@@ -21,7 +22,6 @@ import {
 import { projectMovePairs } from "./project-move-arrival.js";
 import { retainPersonMoveDelete } from "./project-move-deletion-evidence.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
-import { olderThanPrivateOrMovedCopy } from "./snapshot-own-change.js";
 import {
 	applyBootstrapSnapshot,
 	type BootstrapApplicationOptions,
@@ -826,7 +826,9 @@ describe("a committed move, merged beside a copy already in the boundary", () =>
 
 	it("replaces the older copy also when the item is older than a private one", () => {
 		const echo = recordSharedVersionOfPrivateCopy();
-		expect(olderThanPrivateOrMovedCopy(db, echo)).toBe(true);
+		const { entity_id: key, clock_rev, clock_updated_at, clock_device_id } = echo;
+		const clock = [clock_rev, clock_updated_at, clock_device_id] as const;
+		expect(olderThanPrivateOrMovedCopy(db, { key, clock })).toBe(true);
 
 		expect(merge(echo)).toMatchObject({ applied: 1, deleted: 1 });
 

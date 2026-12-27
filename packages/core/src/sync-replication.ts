@@ -87,6 +87,7 @@ import {
 import { memorySourceNamespace } from "./memory-source-identity.js";
 import { retainedMemoryTombstoneClock, storeTombstone } from "./memory-tombstones.js";
 import { readCodememConfigFile } from "./observer-config.js";
+import { MOVE_RECORDS } from "./own-copy-change.js";
 import { pairingStillExists } from "./pairing-instance.js";
 import { readRetainedPeerProjectFilters } from "./peer-project-filter-retention.js";
 import { projectBasename } from "./project.js";
@@ -6262,13 +6263,6 @@ function editsLiveCopy(
 	if (payloadContradictsInboundScope(cleanText(copy.scope_id) ?? "", payload)) return false;
 	return !recordsNewMove(op, metadataRecord(payload), fromJson(copy.metadata_json));
 }
-
-/** Where a memory's metadata keeps its last move to another Space, for each way it can move. */
-export const MOVE_RECORDS = [
-	"last_project_space_refile",
-	"last_project_scope_mapping",
-	"last_scope_reassignment",
-];
 
 /**
  * Whether an update brings the memory into its Space instead of editing it there. A refile

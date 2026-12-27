@@ -71,7 +71,7 @@ const UNCHECKED: Record<string, readonly string[]> = {
 		"core/src/share-provisioning.ts",
 		"core/src/snapshot-cross-scope-reconcile.ts",
 		"core/src/snapshot-moved-copy-guard.ts",
-		"core/src/snapshot-own-change.ts",
+		"core/src/own-copy-change.ts",
 		"core/src/sync-bootstrap.ts",
 		"core/src/sync-memory-copies.ts",
 		"core/src/sync-pass.ts",
