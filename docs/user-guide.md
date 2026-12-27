@@ -1909,10 +1909,10 @@ This source workflow has not yet been validated end-to-end against a live coordi
 
 If an admin turned a device off and on again while the coordinator ran codemem 0.52.1 or earlier, your other devices can stop accepting changes to the group's member list. A device that checked the list while the other one was off refuses every later list for that group. It keeps syncing with the devices it already knew, and it doesn't accept the returned device or anyone who joins afterwards.
 
-To check, run this on the device that doesn't accept the others. It only reads the database.
+To check, run this on the device that doesn't accept the others. It works whether codemem is running or stopped, and it changes none of your data.
 
 ```fish
-sqlite3 -readonly ~/.codemem/mem.sqlite "SELECT group_id, last_success_at, last_error FROM scope_membership_cache_state"
+sqlite3 "file:$HOME/.codemem/mem.sqlite?mode=rw" "SELECT group_id, last_success_at, last_error FROM scope_membership_cache_state"
 ```
 
 The group has this problem when `last_error` is `Current scope snapshot cannot revive cached revoked membership at the same epoch.`
