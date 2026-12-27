@@ -5,10 +5,29 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { storeTombstone } from "./memory-tombstones.js";
-import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
+import {
+	applyBootstrapSnapshot as applySnapshot,
+	mergeBootstrapSnapshot as mergeSnapshot,
+} from "./sync-bootstrap.js";
 import { applyReplicationOps } from "./sync-replication.js";
-import { initTestSchemaWithPeers, insertTestSession } from "./test-utils.js";
+import {
+	initTestSchemaWithPeers,
+	insertTestSession,
+	pairedSender,
+	pairedSnapshotSender,
+} from "./test-utils.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
+
+/** Each snapshot names the paired peer that sends it, as a sync pass does. */
+const fromPairedPeer =
+	(apply: typeof applySnapshot): typeof applySnapshot =>
+	(target, sender, items, info, scanner, options) =>
+		apply(target, sender, items, info, scanner, {
+			...pairedSnapshotSender(target, LOCAL, sender),
+			...options,
+		});
+const applyBootstrapSnapshot = fromPairedPeer(applySnapshot);
+const mergeBootstrapSnapshot = fromPairedPeer(mergeSnapshot);
 
 const LOCAL = "local";
 const CREATOR = "device-creator";
@@ -66,7 +85,7 @@ function receiveDeletion(
 		created_at: clockAt(rev),
 		scope_id: scope,
 	};
-	applyReplicationOps(db, [op], LOCAL, undefined, { activityPeerDeviceId: writer });
+	applyReplicationOps(db, [op], LOCAL, undefined, pairedSender(db, writer));
 }
 
 function version(rev: number, options: Version = {}): SyncMemorySnapshotItem {

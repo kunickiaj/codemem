@@ -8,7 +8,7 @@ import {
 	mergeBootstrapSnapshot,
 	SYNC_BOOTSTRAP_CWD_PREFIX,
 } from "./sync-bootstrap.js";
-import { initTestSchemaWithPeers } from "./test-utils.js";
+import { initTestSchemaWithPeers, pairedSnapshotSender } from "./test-utils.js";
 import type { SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 
 /*
@@ -105,6 +105,7 @@ function snapshotItem({ project, deleted }: Arrival, index: number): SyncMemoryS
 			visibility: "shared",
 			scope_id: SPACE,
 			project,
+			origin_device_id: PEER,
 		}),
 		clock_rev: 1,
 		clock_updated_at: T,
@@ -122,7 +123,14 @@ interface StoredArrival {
 
 /** Applies the arrivals as one snapshot and returns what was stored, in arrival order. */
 function receive(db: Db, mode: Mode, arrivals: Arrival[]): StoredArrival[] {
-	const result = APPLY[mode](db, PEER, arrivals.map(snapshotItem), resetInfo);
+	const result = APPLY[mode](
+		db,
+		PEER,
+		arrivals.map(snapshotItem),
+		resetInfo,
+		undefined,
+		pairedSnapshotSender(db, "local", PEER),
+	);
 	expect(result, "every arrival applies").toMatchObject({ ok: true, applied: arrivals.length });
 	return db
 		.prepare(`SELECT m.project, s.project AS session_project, s.cwd, m.session_id, m.active

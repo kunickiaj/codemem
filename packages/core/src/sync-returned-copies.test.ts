@@ -13,6 +13,7 @@ import { applyCoordinatorFreeOps } from "./coordinator-free-lane.js";
 import { type ExportPayload, importMemories } from "./export-import.js";
 import { storePlacementId } from "./memory-placement.js";
 import { writeMemoryRevision } from "./memory-revision-writes.js";
+import { readPairingInstanceId } from "./pairing-instance.js";
 import { recordProjectBoundaryMigration } from "./project-boundary-migration-records.js";
 import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
 import { applyProjectSpaceRefiles } from "./project-space-refile.js";
@@ -37,7 +38,13 @@ import {
 	recordScopeReassignment,
 	setSyncResetState,
 } from "./sync-replication.js";
-import { failUnappliedRecording, initTestSchema, insertTestPeer } from "./test-utils.js";
+import {
+	failUnappliedRecording,
+	initTestSchema,
+	insertTestPeer,
+	pairedSender,
+	pairedSnapshotSender,
+} from "./test-utils.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 
 type Db = InstanceType<typeof Database>;
@@ -184,7 +191,7 @@ function page(to: Peer, stream: string): ReplicationOp[] {
 
 function apply(to: Pick<Peer, "id" | "db">, ops: ReplicationOp[], from = CREATOR) {
 	const result = applyReplicationOps(to.db, ops, to.id, undefined, {
-		activityPeerDeviceId: from,
+		...pairedSender(to.db, from),
 		inboundScopeValidation: { peerDeviceId: from, enabled: true },
 	});
 	expect(result).toMatchObject({ errors: [], rejected: 0 });
@@ -195,7 +202,7 @@ function apply(to: Pick<Peer, "id" | "db">, ops: ReplicationOp[], from = CREATOR
  * is applied is off, so what remains is what the op itself may do.
  */
 function applyMismatched(to: Peer, op: ReplicationOp, from: string) {
-	applyReplicationOps(to.db, [op], to.id, undefined, { activityPeerDeviceId: from });
+	applyReplicationOps(to.db, [op], to.id, undefined, { ...pairedSender(to.db, from) });
 }
 
 function deliver(to: Peer, ...streams: string[]) {
@@ -248,7 +255,7 @@ function snapshot(
 		items = snapshotItems(to, scopeId, from) as SyncMemorySnapshotItem[],
 	} = {},
 ): string | undefined {
-	const result = store(to.db, from.id, items, {
+	const reset = {
 		reset_required: true,
 		reason: "generation_mismatch",
 		generation: 1,
@@ -256,7 +263,9 @@ function snapshot(
 		baseline_cursor: LATER_BASELINE,
 		retained_floor_cursor: null,
 		scope_id: scopeId,
-	});
+	} as const;
+	const sender = pairedSnapshotSender(to.db, to.id, from.id);
+	const result = store(to.db, from.id, items, reset, undefined, sender);
 	expect(result.ok).toBe(result.error === undefined);
 	return result.error;
 }
@@ -749,6 +758,7 @@ describe("moves a share makes", () => {
 			localDeviceId: to.id,
 			peerDeviceId: CREATOR,
 			peerFingerprint: fingerprintPublicKey(CANONICAL_PUBLIC_KEY),
+			pairingInstanceId: readPairingInstanceId(to.db, CREATOR),
 		});
 		expect(live(to)).toEqual([LOCAL]);
 	}

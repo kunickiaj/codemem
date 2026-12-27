@@ -14,6 +14,7 @@ import {
 import { reconcileStalePeerReceivedRows, setPeerProjectFilter } from "./index.js";
 import { getMaintenanceJob } from "./maintenance-jobs.js";
 import { recordPairAcceptance } from "./pair-acceptance.js";
+import { readPairingInstanceId } from "./pairing-instance.js";
 import { MemoryStore } from "./store.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { ensureDeviceIdentity, loadPublicKey } from "./sync-identity.js";
@@ -131,6 +132,7 @@ function apply(ops: ReplicationOp[]) {
 		localDeviceId: local,
 		peerDeviceId: PEER,
 		peerFingerprint: fingerprintPublicKey(PEER_KEY),
+		pairingInstanceId: readPairingInstanceId(store.db, PEER),
 		scanner: store.scanner,
 	});
 }
@@ -690,6 +692,7 @@ describe.each([
 			localDeviceId: local,
 			peerDeviceId: PEER,
 			peerFingerprint: fingerprintPublicKey(PEER_KEY),
+			pairingInstanceId: readPairingInstanceId(store.db, PEER),
 			snapshotId: "snapshot-1",
 		});
 

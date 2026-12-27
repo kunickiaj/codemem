@@ -16,8 +16,12 @@ import {
 	verifyAuthenticatedMemorySource,
 } from "./memory-source-identity.js";
 import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
-import { initTestSchema } from "./test-utils.js";
+import { initTestSchema, pairedSnapshotSender } from "./test-utils.js";
 import type { SyncMemorySnapshotItem } from "./types.js";
+
+/** The snapshot options that name the paired peer as its sender. */
+const checked = (target: Parameters<typeof pairedSnapshotSender>[0], sender: string) =>
+	[undefined, pairedSnapshotSender(target, "local", sender)] as const;
 
 const { fixture, remember, row, restrict, binding, enroll, ledger } = useLocalCaptureFixture();
 it.each([
@@ -103,13 +107,19 @@ it.each([applyBootstrapSnapshot, mergeBootstrapSnapshot])(
 				body_text: "copy",
 				created_at: now,
 				scope_id: scopeId,
-				origin_device_id: "local",
+				origin_device_id: "peer",
 				visibility: "shared",
 				metadata_json: { local_creation: true, source_device_id: fixture.store.deviceId },
 			}),
 		};
 		// Act
-		const result = apply(fixture.store.db, "peer", [item], reset);
+		const result = apply(
+			fixture.store.db,
+			"peer",
+			[item],
+			reset,
+			...checked(fixture.store.db, "peer"),
+		);
 		// Assert
 		expect(result.ok).toBe(true);
 		expect(result.applied).toBe(1);

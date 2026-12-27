@@ -17,6 +17,7 @@ import { type ExportPayload, exportMemories, importMemories } from "./export-imp
 import { memoryWrittenHere } from "./memory-copy-provenance.js";
 import { writeMemoryRevision } from "./memory-revision-writes.js";
 import { recordPairAcceptance } from "./pair-acceptance.js";
+import { readPairingInstanceId } from "./pairing-instance.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import { confirmTestProjectSpaces } from "./project-space-test-fixtures.js";
 import { runReplicationBackfillSlice } from "./replication-backfill.js";
@@ -43,7 +44,7 @@ import {
 } from "./sync-replication.js";
 import { parseSyncScopeRequest } from "./sync-scope-protocol.js";
 import { testPublicKey } from "./team-recovery-test-fixtures.js";
-import { initTestSchema, insertTestPeer } from "./test-utils.js";
+import { initTestSchema, insertTestPeer, pairedSnapshotSender } from "./test-utils.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 
 export type ProjectName = "Alpha" | "Beta";
@@ -333,6 +334,7 @@ function receiveOps(device: Device, from: DeviceId, ops: ReplicationOp[]): void 
 			enabled: true,
 			pinnedFingerprint: fingerprintPublicKey(testPublicKey(from)),
 		},
+		admittedPairing: readPairingInstanceId(store.db, from),
 		loadExpectedPublicKey: store.scopeResolutionDeviceContext().loadExpectedPublicKey,
 	});
 	if (result.applied !== ops.length) throw new Error(`Arrival refused: ${JSON.stringify(result)}`);
@@ -344,7 +346,12 @@ function receiveSnapshot(
 ): void {
 	if (link === "paired") {
 		const peerFingerprint = fingerprintPublicKey(testPublicKey(from));
-		const context = { localDeviceId: id, peerDeviceId: from, peerFingerprint };
+		const context = {
+			localDeviceId: id,
+			peerDeviceId: from,
+			peerFingerprint,
+			pairingInstanceId: readPairingInstanceId(store.db, from),
+		};
 		const result = applyCoordinatorFreeSnapshot(store.db, items, { ...context, snapshotId: "one" });
 		if (result.applied !== items.length) throw new Error(`Refused: ${JSON.stringify(result)}`);
 		return;
@@ -352,7 +359,8 @@ function receiveSnapshot(
 	const boundary = { ...BOUNDARY, scope_id: SPACE, retained_floor_cursor: null };
 	const reset = { ...boundary, reset_required: true, reason: "initial_bootstrap" } as const;
 	const apply = how === "merge" ? mergeBootstrapSnapshot : applyBootstrapSnapshot;
-	const result = apply(store.db, from, items, reset);
+	const sender = pairedSnapshotSender(store.db, id, from);
+	const result = apply(store.db, from, items, reset, undefined, sender);
 	if (!result.ok) throw new Error(`Snapshot refused: ${result.error}`);
 }
 

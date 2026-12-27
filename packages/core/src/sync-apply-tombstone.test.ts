@@ -10,7 +10,7 @@ import { UNVERIFIED_TOMBSTONES_PER_SENDER } from "./memory-tombstone-limits.js";
 import { ensureMemoryTombstoneSchema } from "./memory-tombstones.js";
 import { MemoryStore } from "./store.js";
 import { applyReplicationOps } from "./sync-replication.js";
-import { initTestSchemaWithPeers, insertTestSession } from "./test-utils.js";
+import { initTestSchemaWithPeers, insertTestSession, pairedSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 const KEY = "key:unknown-here";
@@ -58,6 +58,7 @@ function op(
 						body_text: `Revision ${rev}`,
 						visibility: "shared",
 						scope_id: scope,
+						origin_device_id: author,
 					})
 				: null,
 		clock_rev: rev,
@@ -71,7 +72,7 @@ function op(
 
 /** Applies ops a peer sent, as the authenticated sender. */
 function fromPeer(ops: ReplicationOp[], sender = "peer-a") {
-	return applyReplicationOps(db, ops, "local", undefined, { activityPeerDeviceId: sender });
+	return applyReplicationOps(db, ops, "local", undefined, { ...pairedSender(db, sender) });
 }
 
 function liveMemories(): unknown[] {
@@ -134,6 +135,7 @@ describe("a move into a scope after its author's delete there", () => {
 				kind: "discovery",
 				title: "Title",
 				body_text: `Moved at ${rev}`,
+				origin_device_id: "peer-a",
 				visibility: "shared",
 				operation_id: `move-operation-${rev}`,
 				memory_id: KEY,
@@ -326,7 +328,9 @@ describe("forgetting a memory", () => {
 			created_at: created.updated_at,
 			scope_id: created.scope_id,
 		};
-		applyReplicationOps(store.db, [stale], store.deviceId);
+		applyReplicationOps(store.db, [stale], store.deviceId, undefined, {
+			...pairedSender(store.db, "peer-a"),
+		});
 
 		expect(
 			store.db
@@ -339,7 +343,7 @@ describe("forgetting a memory", () => {
 	it("another device created records nothing", () => {
 		const received = { ...op("upsert", 1), clock_device_id: "peer-a", device_id: "peer-a" };
 		applyReplicationOps(store.db, [received], store.deviceId, undefined, {
-			activityPeerDeviceId: "peer-a",
+			...pairedSender(store.db, "peer-a"),
 		});
 		const memoryId = store.db.prepare("SELECT id FROM memory_items").pluck().get() as number;
 

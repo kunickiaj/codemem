@@ -13,7 +13,7 @@ import {
 	migrateLegacyImportKeys,
 	reconcileStalePeerReceivedRows,
 } from "./sync-replication.js";
-import { initTestSchema } from "./test-utils.js";
+import { initTestSchema, pairedSender, pairedSnapshotSender } from "./test-utils.js";
 import type { ReplicationOp, SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 
 const now = "2026-01-01T00:00:00Z";
@@ -95,6 +95,7 @@ function snapshotItem(key: string): SyncMemorySnapshotItem {
 			created_at: now,
 			visibility: "shared",
 			scope_id: "work",
+			origin_device_id: "remote",
 		}),
 	};
 }
@@ -116,7 +117,8 @@ function cleanupOp(): ReplicationOp {
 }
 
 function cleanup(hook: string): void {
-	if (hook === "access") applyReplicationOps(db, [cleanupOp()], "local");
+	if (hook === "access")
+		applyReplicationOps(db, [cleanupOp()], "local", undefined, pairedSender(db, "remote"));
 	else reconcileStalePeerReceivedRows(db, { localDeviceId: "local" });
 }
 
@@ -498,7 +500,14 @@ describe("legacy session bootstrap predicates", () => {
 			const expected = marker(affected);
 			const mutate = hook === "replace" ? applyBootstrapSnapshot : mergeBootstrapSnapshot;
 			// Act
-			const result = mutate(db, "remote", [snapshotItem("target")], reset);
+			const result = mutate(
+				db,
+				"remote",
+				[snapshotItem("target")],
+				reset,
+				undefined,
+				pairedSnapshotSender(db, "local", "remote"),
+			);
 			// Assert
 			expect(result.ok).toBe(true);
 			expect(db.prepare("SELECT id FROM memory_items WHERE id = ?").get(id)).toBeUndefined();
@@ -519,10 +528,13 @@ describe("legacy session bootstrap predicates", () => {
 			db.exec(
 				"CREATE TRIGGER fail_delete BEFORE DELETE ON memory_items BEGIN SELECT RAISE(ABORT, 'delete_failed'); END",
 			);
+			const sender = pairedSnapshotSender(db, "local", "remote");
 			const before = db.serialize();
 			const mutate = hook === "replace" ? applyBootstrapSnapshot : mergeBootstrapSnapshot;
 			// Act / Assert
-			expect(() => mutate(db, "remote", [snapshotItem("target")], reset)).toThrow("delete_failed");
+			expect(() =>
+				mutate(db, "remote", [snapshotItem("target")], reset, undefined, sender),
+			).toThrow("delete_failed");
 			expect(db.serialize().equals(before)).toBe(true);
 			expect(row(sid).import_key).toBeNull();
 		},
