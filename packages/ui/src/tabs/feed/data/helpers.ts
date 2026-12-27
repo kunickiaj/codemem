@@ -4,14 +4,14 @@
 import { feedProjectionInfo } from "@codemem/core/feed-contract";
 import { normalize, parseJsonArray } from "../../../lib/format";
 import { humanPresentationLabel } from "../../../lib/identity-presentation";
-import { state } from "../../../lib/state";
 import type { FeedItem, FeedItemMetadata } from "../types";
 
-/** Whether this person may act on the memory as theirs. For what to show, use `isShownAsOwn`. */
+/**
+ * Whether this person may act on the memory as theirs. The server sends the answer with every memory.
+ * For what to show, use `isShownAsOwn`.
+ */
 export function isOwnedBySelf(item: FeedItem): boolean {
-	if (item.owned_by_self === true) return true;
-	const actorId = String(item.actor_id || "").trim();
-	return Boolean(actorId && actorId === state.viewerActorId);
+	return item.owned_by_self === true;
 }
 
 /** Whether the card says that this person wrote it. A check here counts before the stored owner. */

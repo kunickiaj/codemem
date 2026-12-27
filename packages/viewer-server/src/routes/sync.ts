@@ -214,6 +214,7 @@ import {
 	refreshRequestedProjectSpaces,
 	refusals,
 	rejectInboundScopeFailures,
+	removeNamesFromMetadata,
 	removePeerFromThisDevice,
 	renameRecipientPolicyTeam,
 	repositoryIdentitiesByWorkspace,
@@ -4102,9 +4103,8 @@ function claimLegacyDeviceAsSelf(store: MemoryStore, originDeviceId: string): nu
 	const deviceId = String(originDeviceId || "").trim();
 	if (!deviceId || deviceId === "unknown" || deviceId === store.deviceId) return 0;
 	const personalWorkspaceId = `personal:${store.actorId}`;
-	const result = store.db
-		.prepare(
-			`UPDATE memory_items
+	const claim = store.db.prepare(
+		`UPDATE memory_items
 			 SET actor_id = ?,
 			     actor_display_name = ?,
 			     visibility = 'private',
@@ -4132,18 +4132,24 @@ function claimLegacyDeviceAsSelf(store: MemoryStore, originDeviceId: string): nu
 			          OR workspace_id = ?
 			          OR trust_state = 'legacy_unknown'
 			         )
-			     )`,
-		)
-		.run(
-			store.actorId,
-			store.actorDisplayName,
-			personalWorkspaceId,
-			deviceId,
-			store.actorId,
-			LEGACY_SYNC_ACTOR_DISPLAY_NAME,
-			LEGACY_SHARED_WORKSPACE_ID,
-		);
-	return Number(result.changes ?? 0);
+			     )
+			 RETURNING id, metadata_json`,
+	);
+	return store.db
+		.transaction(() => {
+			const claimed = claim.all(
+				store.actorId,
+				store.actorDisplayName,
+				personalWorkspaceId,
+				deviceId,
+				store.actorId,
+				LEGACY_SYNC_ACTOR_DISPLAY_NAME,
+				LEGACY_SHARED_WORKSPACE_ID,
+			) as Array<Parameters<typeof removeNamesFromMetadata>[1]>;
+			for (const memory of claimed) removeNamesFromMetadata(store.db, memory);
+			return claimed.length;
+		})
+		.immediate();
 }
 
 function redactCoordinatorStatus(

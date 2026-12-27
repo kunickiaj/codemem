@@ -62,7 +62,10 @@ async function start({ on = true } = {}): Promise<void> {
 	addPerson("mia", "Mia");
 }
 
-afterEach(() => db.close());
+afterEach(() => {
+	vi.restoreAllMocks();
+	db.close();
+});
 
 function addPerson(id: string, name: string, { local = false, status = "active" } = {}): void {
 	db.prepare(`INSERT INTO actors(actor_id, display_name, is_local, status, created_at, updated_at)
@@ -195,6 +198,43 @@ describe.each([
 			expect(kept ?? { actorId: null, metadataActorId: null }).toEqual(row);
 		},
 	);
+
+	it("stores no name from an earlier import, however often the memory was imported", () => {
+		const second = { ...NAMES, level: 2, import_metadata: { ...NAMES, level: 3 } };
+		const metadata_json = { ...NAMES, import_metadata: { ...NAMES, import_metadata: second } };
+		expect(arrive(MIAS, { ...CLAIMS, metadata_json })).toMatchObject({ applied: 1 });
+		expect(stored(MIAS).metadata).toEqual({
+			import_metadata: { import_metadata: { level: 2, import_metadata: { level: 3 } } },
+		});
+	});
+
+	it.each([
+		[
+			"an object",
+			JSON.stringify({ ...NAMES, source: "kept" }),
+			{ import_metadata: { source: "kept" } },
+		],
+		["a list", JSON.stringify([NAMES]), {}],
+		["text", "Ada", {}],
+	])(
+		"reads %s that was imported as text, and stores no name from it",
+		(_, import_metadata, left) => {
+			expect(arrive(MIAS, { ...CLAIMS, metadata_json: { import_metadata } })).toMatchObject({
+				applied: 1,
+			});
+			expect(stored(MIAS).metadata).toEqual(left);
+		},
+	);
+
+	it("stores a key once that the sender wrote twice", () => {
+		const write = JSON.stringify;
+		const twice = (value: unknown) => write(value).replaceAll('"first"', '"note"');
+		vi.spyOn(JSON, "stringify").mockImplementation(twice);
+		const metadata_json = { first: "1", note: "2" };
+		expect(arrive(MIAS, { ...CLAIMS, metadata_json })).toMatchObject({ applied: 1 });
+		const raw = db.prepare("SELECT metadata_json FROM memory_items WHERE active = 1").pluck().get();
+		expect(String(raw).match(/"note":"."/g)).toEqual(['"note":"2"']);
+	});
 
 	it("stores the person that somebody assigned the device to", () => {
 		assignTo("mia");
@@ -397,6 +437,23 @@ it("removes names from metadata that is nested too deep for SQLite", () => {
 	receive(db, MIA, [upsert(MIAS, { metadata_json: { ...NAMES, deep } })]);
 	const metadata = db.prepare("SELECT metadata_json FROM memory_items").pluck().get();
 	expect(Object.keys(JSON.parse(String(metadata))).sort()).toEqual(["clock_device_id", "deep"]);
+});
+
+it("drops what was imported too many times", () => {
+	const chain = (levels: number): object =>
+		levels === 0 ? { ...NAMES } : { ...NAMES, import_metadata: chain(levels - 1) };
+	const levelsOf = (metadata: { import_metadata?: object }): number =>
+		metadata.import_metadata ? 1 + levelsOf(metadata.import_metadata) : 0;
+	for (const [id, sent] of [
+		[MIAS, 100],
+		[idFrom(MIA, 2), 101],
+		[idFrom(MIA, 3), 1100],
+	] as const) {
+		receive(db, MIA, [upsert(id, { metadata_json: chain(sent) })]);
+		const { metadata } = stored(id);
+		expect(levelsOf(metadata)).toBe(100);
+		expect(JSON.stringify(metadata)).not.toMatch(/actor|origin/);
+	}
 });
 
 it("doesn't list a repeated memory only because its names weren't stored", () => {

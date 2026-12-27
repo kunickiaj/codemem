@@ -17,6 +17,7 @@ import {
 	memoryProjectClause,
 	unreadableMemoriesSql,
 } from "./filters.js";
+import { normalizeImportMetadata } from "./import-metadata.js";
 import { assertImportedMemoryTimes } from "./import-timestamps.js";
 import { localReadContext, resolveLocalDeviceId } from "./local-read-context.js";
 import { recordForeignMemoryRevision } from "./memory-creation-provenance.js";
@@ -174,23 +175,6 @@ function parseRowJsonFields<T extends JsonObject>(row: T, fields: string[]): Jso
 		parsed[field] = parseDbObject(row[field]);
 	}
 	return parsed;
-}
-
-function normalizeImportMetadata(importMetadata: unknown): JsonObject | null {
-	if (importMetadata == null) return null;
-	if (typeof importMetadata === "string") {
-		try {
-			const parsed = JSON.parse(importMetadata) as unknown;
-			return parsed != null && typeof parsed === "object" && !Array.isArray(parsed)
-				? (parsed as JsonObject)
-				: null;
-		} catch {
-			return null;
-		}
-	}
-	return typeof importMetadata === "object" && !Array.isArray(importMetadata)
-		? ({ ...(importMetadata as JsonObject) } as JsonObject)
-		: null;
 }
 
 export function buildImportKey(

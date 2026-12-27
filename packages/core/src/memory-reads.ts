@@ -18,6 +18,7 @@ import {
 	type OwnershipFilterContext,
 } from "./filters.js";
 import { canClaimLocalOrigin, hasUnattributedOrigin } from "./local-origin-claim.js";
+import { ownerOf } from "./memory-owner.js";
 import { resolveSameActorPeerIds } from "./same-actor-peers.js";
 import * as schema from "./schema.js";
 import { resolveVisibleScopeIds, type ScopeVisibilityOptions } from "./scope-visibility.js";
@@ -155,19 +156,6 @@ export function inOneSnapshot<T>(db: Database, read: () => T): T {
 	return db.inTransaction ? read() : db.transaction(read)();
 }
 
-/** Who wrote an item and from which device, from its columns or else its metadata. */
-function authorOf(item: OwnedItem): { actorId: string | null; deviceId: string | null } {
-	const rec = item as Record<string, unknown>;
-	let meta = (rec.metadata ?? {}) as Record<string, unknown>;
-	if (!rec.metadata && typeof rec.metadata_json === "string") {
-		meta = fromJson(rec.metadata_json);
-	}
-	return {
-		actorId: cleanStr(rec.actor_id) ?? cleanStr(meta.actor_id),
-		deviceId: cleanStr(rec.origin_device_id) ?? cleanStr(meta.origin_device_id),
-	};
-}
-
 /**
  * Snapshot the current ownership state into a fast inline predicate.
  *
@@ -182,7 +170,7 @@ export function snapshotOwnershipPredicate(reader: OwnershipSource): (item: Owne
 	const ownerActorId = reader.actorId;
 	const ownerDeviceId = reader.deviceId;
 	return (item) => {
-		const { actorId, deviceId } = authorOf(item);
+		const { actorId, deviceId } = ownerOf(item as Record<string, unknown>);
 		if (actorId === ownerActorId) return true;
 		if (deviceId === ownerDeviceId) return true;
 		if (deviceId && claimedDeviceIds.has(deviceId)) return true;
