@@ -472,6 +472,23 @@ it("leaves the statement out of a push that has no room for it", async () => {
 	expect(await pushedStatements(f, false)).toEqual([undefined]);
 });
 
+it("names in a push body only the features a peer reads there", async () => {
+	const f = await fixture({ posts: true });
+	writtenPostOp(f, "features");
+	const named: unknown[] = [];
+	const execute = executeViewerPost(f);
+	await pushDirect(f, {
+		requestExecutor: async (method, url, options) => {
+			const body = options?.body as { sync_features?: string[] } | undefined;
+			if (method === "POST") named.push(...(body?.sync_features ?? []));
+			return execute(method, url, options);
+		},
+	});
+
+	expect(named).toContain("project_boundary_migration_v1");
+	expect(named).not.toContain("author_statement_v1");
+});
+
 it("pushes one op again without its statement once the peer finds it too large", async () => {
 	const f = await fixture({ posts: true });
 	writtenPostOp(f, "refused-once");

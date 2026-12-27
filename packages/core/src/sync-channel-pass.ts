@@ -40,6 +40,7 @@ import type { SecretScanner } from "./secret-scanner.js";
 import { buildDirectPeerAuthHeaders } from "./sync-auth.js";
 import {
 	LOCAL_SYNC_FEATURES,
+	pushSyncFeatures,
 	SYNC_CAPABILITY_HEADER,
 	SYNC_FEATURES_HEADER,
 	supportsSyncFeature,
@@ -503,7 +504,7 @@ function pushBody(
 			...legacySourceGenerationFields(scopeId, admission),
 			ops,
 			sync_capability: "scoped",
-			sync_features: LOCAL_SYNC_FEATURES,
+			sync_features: pushSyncFeatures(),
 		}),
 	);
 }

@@ -2313,6 +2313,24 @@ it("splits an op push into requests as if the ops had no statements", async () =
 	expect(sizes).toHaveLength(1);
 });
 
+it("pushes one op that fills a request exactly, as it did without statements", async () => {
+	const size = async (length: number) => {
+		const f = await fixture();
+		incremental(f);
+		f.seed("client", "only", "x".repeat(length));
+		await syncScopedChannelOnce(f.options);
+		return posts(f);
+	};
+	const [measured] = await size(1_046_000);
+	const length = 1_046_000 + 1_048_576 - (measured?.bodyBytes.byteLength ?? 0);
+
+	const sent = await size(length);
+
+	expect(sent.map((request) => request.bodyBytes.byteLength)).toEqual([1_048_576]);
+	const body = JSON.parse(Buffer.from(sent[0]?.bodyBytes ?? []).toString());
+	expect(body.sync_features).not.toContain("author_statement_v1");
+});
+
 it("leaves out of a split retry a memory that moved while the first request was in flight", async () => {
 	// Arrange: the first push is refused as too large, and one memory moves meanwhile.
 	const f = await fixture();

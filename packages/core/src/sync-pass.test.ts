@@ -24,7 +24,7 @@ import * as syncAuth from "./sync-auth.js";
 import * as syncBootstrap from "./sync-bootstrap.js";
 import {
 	LOCAL_SYNC_CAPABILITY,
-	LOCAL_SYNC_FEATURES,
+	pushSyncFeatures,
 	SYNC_CAPABILITY_HEADER,
 } from "./sync-capability.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
@@ -69,7 +69,7 @@ const acknowledgeEmptyPush: RequestJsonExecutor = async (method, url, request) =
 	expect(request?.body).toEqual({
 		ops: [],
 		sync_capability: LOCAL_SYNC_CAPABILITY,
-		sync_features: LOCAL_SYNC_FEATURES,
+		sync_features: pushSyncFeatures(),
 	});
 	expect(request?.headers?.[SYNC_CAPABILITY_HEADER]).toBe(LOCAL_SYNC_CAPABILITY);
 	expect(request?.bodyBytes).toEqual(Buffer.from(JSON.stringify(request?.body), "utf-8"));

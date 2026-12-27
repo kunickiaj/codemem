@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	entriesWithinLimit,
 	parseSyncEntryTooLarge,
+	replyStatementsThatFit,
 	SyncEntryTooLargeError,
 	statementsThatFit,
 	syncEntryBytes,
@@ -89,13 +90,7 @@ describe("sizes with a writer's statement", () => {
 	it("keeps statements that there is room for", () => {
 		const entries = [signed(10), bare(10)];
 
-		expect(statementsThatFit(entries, 2_000)).toEqual(entries);
-	});
-
-	it("drops a statement that would take its entry past the transport's limit", () => {
-		const limit = syncEntryBytes(bare(100)) + 10;
-
-		expect(statementsThatFit([signed(100)], limit)).toEqual([bare(100)]);
+		expect(replyStatementsThatFit(entries, 2_000)).toEqual(entries);
 	});
 
 	it("drops statements that would take a page past what it can carry", () => {
@@ -116,8 +111,15 @@ describe("sizes with a writer's statement", () => {
 	it("keeps a statement at exactly the transport's limit, and drops it one byte under", () => {
 		const limit = Buffer.byteLength(JSON.stringify(signed(100))) + 1;
 
-		expect(statementsThatFit([signed(100)], limit)).toEqual([signed(100)]);
-		expect(statementsThatFit([signed(100)], limit - 1)).toEqual([bare(100)]);
+		expect(replyStatementsThatFit([signed(100)], limit)).toEqual([signed(100)]);
+		expect(replyStatementsThatFit([signed(100)], limit - 1)).toEqual([bare(100)]);
+	});
+
+	it("gives a reply the room of a response, above a request's", () => {
+		const large = signed(2 * MiB);
+
+		expect(replyStatementsThatFit([large])).toEqual([large]);
+		expect(statementsThatFit([large])).toEqual([bare(2 * MiB)]);
 	});
 
 	it("leaves statements out of the size of a push batch", () => {

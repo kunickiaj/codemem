@@ -52,6 +52,7 @@ import {
 	LOCAL_SYNC_CAPABILITY,
 	LOCAL_SYNC_FEATURES,
 	normalizeSyncFeatures,
+	pushSyncFeatures,
 	SYNC_AUTHORIZATION_REFRESH_HEADER,
 	SYNC_CAPABILITY_HEADER,
 	SYNC_FEATURES_HEADER,
@@ -655,7 +656,7 @@ function sendPushBatch(push: PushRequest, ops: ReplicationOp[], admission?: Lega
 	const body = {
 		ops,
 		sync_capability: LOCAL_SYNC_CAPABILITY,
-		sync_features: LOCAL_SYNC_FEATURES,
+		sync_features: pushSyncFeatures(),
 		...(scopeId ? { scope_id: scopeId, ...legacySourceGenerationFields(scopeId, admission) } : {}),
 	};
 	const bodyBytes = Buffer.from(JSON.stringify(body), "utf-8");

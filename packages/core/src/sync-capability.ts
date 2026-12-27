@@ -44,6 +44,13 @@ export const LOCAL_SYNC_FEATURES: SyncFeature[] = [
 ];
 
 /**
+ * The features a push body names. A push is held to a size limit, and a peer reads whether this
+ * device signs from its status, so that name stays out.
+ */
+export const pushSyncFeatures = (): SyncFeature[] =>
+	LOCAL_SYNC_FEATURES.filter((feature) => feature !== "author_statement_v1");
+
+/**
  * Turn a locally advertised feature on or off for this process. The viewer calls
  * this for `relay` once it knows whether it runs a relay client, before any peer
  * exchange, so status replies and outbound headers describe this device truthfully.
