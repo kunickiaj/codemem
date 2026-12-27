@@ -2454,6 +2454,8 @@ it.each(["empty", "populated"])(
 			expect(new URL(page.url).searchParams.get("page_token")).toBeTruthy();
 		assertSignedScope(f);
 	},
+	// 2,001 items, each with its author checked, take close to the suite's limit on a slow CI runner.
+	30_000,
 );
 
 it("rejects a snapshot boundary mismatch without replacing local rows or advancing a cursor", async () => {
