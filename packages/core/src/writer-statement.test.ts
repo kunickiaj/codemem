@@ -1,6 +1,8 @@
 import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { ALLOWED_MEMORY_KINDS } from "./memory-kinds.js";
 import { relayEd25519KeyId } from "./relay-ed25519.js";
+import { receivedTagsText } from "./tags.js";
 import {
 	createWriterStatement,
 	verifyWriterStatement,
@@ -52,7 +54,8 @@ const CONTENT: Record<string, unknown> = {
 	metadata_json: { is_summary: true, request: "r", clock_device_id: "writer" },
 };
 
-const COVERED = Object.keys(CONTENT).filter((name) => name !== "metadata_json");
+const NAMES = ["actor_id", "actor_display_name", "origin_device_id"];
+const COVERED = Object.keys(CONTENT).filter((name) => ![...NAMES, "metadata_json"].includes(name));
 const key = keyPair();
 
 function statement(content: Record<string, unknown> = CONTENT) {
@@ -65,8 +68,7 @@ function verified(value: unknown, content = CONTENT, version = VERSION, publicKe
 	return verifyWriterStatement(value, { version, content, publicKey });
 }
 
-const digest = (content: Record<string, unknown>) =>
-	writerContentDigest(content, VERSION.updatedAt);
+const digest = (content: Record<string, unknown>) => writerContentDigest(content, VERSION);
 
 describe("writerContentDigest", () => {
 	it.each(COVERED)("changes with the covered field %s", (name) => {
@@ -100,14 +102,32 @@ describe("writerContentDigest", () => {
 		expect(digest({ ...CONTENT, ...local, metadata_json })).toBe(digest(CONTENT));
 	});
 
+	it("leaves out the person and origin, wherever the content names them", () => {
+		const metadata = CONTENT.metadata_json as object;
+		const names = Object.fromEntries(NAMES.map((name) => [name, "other"]));
+		const named = {
+			...CONTENT,
+			...names,
+			metadata_json: { ...metadata, ...names, import_metadata: { ...names, request: "old" } },
+		};
+		const unnamed = {
+			...CONTENT,
+			...Object.fromEntries(NAMES.map((name) => [name, null])),
+			metadata_json: { ...metadata, import_metadata: { request: "old" } },
+		};
+
+		expect(digest(named)).toBe(digest(unnamed));
+		expect(digest(named)).not.toBe(digest(CONTENT));
+	});
+
 	it("treats an absent field, null and the apply default alike", () => {
-		const bare = {};
-		const nulls = Object.fromEntries(COVERED.map((name) => [name, null]));
+		const bare = { tags_text: "tag" };
+		const nulls = { ...Object.fromEntries(COVERED.map((name) => [name, null])), ...bare };
 		const defaults = {
 			kind: "discovery",
 			title: "",
 			body_text: "",
-			tags_text: "",
+			tags_text: "tag",
 			confidence: 0.5,
 			created_at: VERSION.updatedAt,
 			metadata_json: { request: null },
@@ -115,6 +135,36 @@ describe("writerContentDigest", () => {
 
 		expect(digest(nulls)).toBe(digest(bare));
 		expect(digest(defaults)).toBe(digest(bare));
+	});
+
+	it("derives tags for a memory sent without any, as a receiver stores them", () => {
+		const bare = { ...CONTENT, tags_text: "" };
+		const derived = { ...CONTENT, tags_text: receivedTagsText(bare) };
+
+		expect(derived.tags_text).toBe("decision x-ts");
+		expect(digest(bare)).toBe(digest(derived));
+		expect(digest({ ...CONTENT, tags_text: null })).toBe(digest(derived));
+		expect(digest({ ...CONTENT, tags_text: " decision\n x-ts " })).toBe(digest(derived));
+		expect(digest({ ...CONTENT, tags_text: "x-ts decision" })).not.toBe(digest(derived));
+	});
+
+	it.each([...ALLOWED_MEMORY_KINDS])("derives a tag from the kind %s alone", (kind) => {
+		expect(receivedTagsText({ kind })).not.toBe("");
+	});
+
+	it("fills and trims the other fields as a receiver does", () => {
+		const { visibility, workspace_id, workspace_kind, trust_state, ...rest } = CONTENT;
+		const filled = {
+			...rest,
+			visibility: "shared",
+			workspace_id: "shared:default",
+			workspace_kind: "shared",
+			trust_state: "trusted",
+		};
+
+		expect(digest(rest)).toBe(digest(filled));
+		expect(digest({ ...CONTENT, project: " alpha " })).toBe(digest(CONTENT));
+		expect(digest({ ...CONTENT, project: "  " })).toBe(digest({ ...CONTENT, project: null }));
 	});
 
 	it.each([

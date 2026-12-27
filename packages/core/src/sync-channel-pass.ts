@@ -536,7 +536,9 @@ function checkPushReply(payload: Record<string, unknown> | null, scopeId: string
 function sendableNow(context: Context, batch: ReplicationOp[]): ReplicationOp[] {
 	if (context.coordinatorFreeLane)
 		return coordinatorFreeSendableNow(context.db, batch, laneOf(context));
-	return opsStillSendableToPeer(context.db, batch, context.peerDeviceId, context.local.device_id);
+	return opsStillSendableToPeer(context.db, batch, context.peerDeviceId, context.local.device_id, {
+		keysDir: context.keysDir,
+	});
 }
 
 function laneOf(context: Context) {
@@ -702,6 +704,7 @@ function openFencedPostPage(
 		db.transaction(() => {
 			requireChannelPostWindow(context, boundary, admission);
 			return opsStillSendableToPeer(db, ops, peerDeviceId, local.device_id, {
+				keysDir: context.keysDir,
 				legacySourceCutoff: cutoff,
 				onProjectMoveHeld: fence.record,
 			});
@@ -769,6 +772,7 @@ async function pushFencedOutboundPage(
 		context.peerDeviceId,
 		{
 			localDeviceId: context.local.device_id,
+			keysDir: context.keysDir,
 			legacySourceCutoff: post.cutoff,
 			onProjectMoveHeld: post.fence.record,
 			supportsReassignScope: supportsSyncFeature(features, "reassign_scope"),
@@ -868,6 +872,7 @@ async function pushOutboundPage(
 	const fence = projectMoveOutboundFence(window, scan.from);
 	const [ops, cursor] = filterReplicationOpsForSyncWithStatus(db, window, peerDeviceId, {
 		localDeviceId: context.local.device_id,
+		keysDir: context.keysDir,
 		onProjectMoveHeld: fence.record,
 		supportsReassignScope: supportsSyncFeature(features, "reassign_scope"),
 	});
@@ -889,6 +894,7 @@ async function pushOutboundPage(
 		await pushBatch(context, execute, batch, {
 			decide: (ctx, pending) =>
 				opsStillSendableToPeer(ctx.db, pending, ctx.peerDeviceId, ctx.local.device_id, {
+					keysDir: ctx.keysDir,
 					onProjectMoveHeld: fence.record,
 				}),
 			acknowledge: (sent) => {
@@ -1583,7 +1589,11 @@ async function pullWithSnapshot(
 }
 
 function laneSnapshotOptions(context: Context) {
-	return { localDeviceId: context.local.device_id, peerDeviceId: context.peerDeviceId };
+	return {
+		localDeviceId: context.local.device_id,
+		peerDeviceId: context.peerDeviceId,
+		keysDir: context.keysDir,
+	};
 }
 
 /**

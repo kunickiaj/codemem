@@ -167,3 +167,31 @@ export function deriveTags(opts: {
 	}
 	return deduped;
 }
+
+/** A received memory's fields that its stored tags come from. */
+export interface ReceivedTagSource {
+	tags_text?: unknown;
+	kind?: unknown;
+	title?: unknown;
+	concepts?: unknown;
+	files_read?: unknown;
+	files_modified?: unknown;
+}
+
+/**
+ * The tags a received memory is stored with: the ones it carries, else ones derived from its
+ * content. It reads nothing but these fields. A writer statement covers this value, so changing the
+ * result for the same content changes the statement format.
+ */
+export function receivedTagsText(content: ReceivedTagSource): string {
+	const incoming = ((content.tags_text as string | null | undefined) ?? "").trim();
+	if (incoming) return incoming;
+	const list = (value: unknown) => (Array.isArray(value) ? value.map(String) : []);
+	return deriveTags({
+		kind: (content.kind as string | null | undefined) ?? "",
+		title: (content.title as string | null | undefined) ?? undefined,
+		concepts: list(content.concepts),
+		filesRead: list(content.files_read),
+		filesModified: list(content.files_modified),
+	}).join(" ");
+}

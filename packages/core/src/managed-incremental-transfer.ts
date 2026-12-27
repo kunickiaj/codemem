@@ -64,6 +64,7 @@ function prepareManagedRelease(
 		const [allowed] = filterReplicationOpsForSyncWithStatus(db, page.ops, receiver.deviceId, {
 			localDeviceId: sender.deviceId,
 			applyScopeFilter: true,
+			keysDir: pageBoundary.permission.keysDir,
 		});
 		// A changed page needs a new window. Do not acknowledge any omitted operation.
 		if (

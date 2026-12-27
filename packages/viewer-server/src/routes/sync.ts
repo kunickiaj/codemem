@@ -4501,6 +4501,7 @@ function filterOpsForPeer(
 		received: options.received,
 		supportsReassignScope: options.supportsReassignScope,
 		legacySourceCutoff: options.legacySourceCutoff,
+		keysDir: syncKeysDir(),
 		onProjectMoveHeld: (_op, before) => {
 			if (cursorBeforeHold === undefined) cursorBeforeHold = before;
 		},
@@ -5804,6 +5805,7 @@ function serveAuthorizedSnapshot(
 		);
 		const result = loadMemorySnapshotPageForPeer(store.db, {
 			...pageRequest,
+			keysDir: syncKeysDir(),
 			maxEntryBytes: entryByteLimit(options.mode),
 			peerDeviceId,
 			localDeviceId,

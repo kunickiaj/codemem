@@ -194,6 +194,7 @@ function snapshot(c: Context, input: CoordinatorFreeRequest): Response {
 				pageToken,
 				limit: Number.isFinite(rawLimit) ? rawLimit : 200,
 				maxEntryBytes: input.maxEntryBytes,
+				keysDir: input.keysDir,
 			}),
 		}))();
 		return c.json({

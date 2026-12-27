@@ -28,6 +28,7 @@ export const rewindMemoryAuthor = `
 export const rewindCopyWrites = `
 	DROP TABLE memory_writer_statements;
 	DROP TRIGGER memory_writer_statements_copy_gone;
+	DROP TRIGGER memory_writer_statements_version_changed;
 	${rewindMemoryAuthor}
 	DROP TABLE space_read_denials;
 	DROP TRIGGER memory_copy_placements_end;

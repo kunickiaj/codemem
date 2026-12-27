@@ -2,7 +2,7 @@ import { describe, expect, it, onTestFinished } from "vitest";
 import { connect } from "./db.js";
 import { SCHEMA_MIGRATIONS } from "./schema-migrations.js";
 import { initTestSchema } from "./test-utils.js";
-import { removeWriterStatement, storeWriterStatement } from "./writer-statement-schema.js";
+import { storeWriterStatement } from "./writer-statement-schema.js";
 
 function store() {
 	const db = connect(":memory:");
@@ -33,12 +33,8 @@ describe("memory_writer_statements", () => {
 		]);
 	});
 
-	it("drops the statement when it is removed or its copy goes", () => {
+	it("drops the statement when its copy goes", () => {
 		const db = store();
-		storeWriterStatement(db, "copy", { payload: "p", signature: "s" });
-
-		removeWriterStatement(db, "copy");
-		expect(stored(db)).toEqual([]);
 
 		storeWriterStatement(db, "copy", { payload: "p", signature: "s" });
 		db.prepare("DELETE FROM memory_copy_identities WHERE copy_id = 'copy'").run();

@@ -289,6 +289,8 @@ it.each(["relay", "noise-direct"] as const)(
 				expect(JSON.parse(Buffer.from(request.bodyBytes).toString())).toMatchObject({
 					scope_id: SCOPE,
 					[sourceField]: 1,
+					// Rows held back for a legacy source are built again for their POST.
+					ops: [{ author_statement: expect.any(Object) }],
 				});
 				expect(JSON.parse(Buffer.from(response.bodyBytes).toString())).toMatchObject({
 					scope_id: SCOPE,

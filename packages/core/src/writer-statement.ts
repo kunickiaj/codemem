@@ -1,7 +1,8 @@
 /**
  * A signed statement by the device that wrote a version of a memory. It travels beside the
  * content as `author_statement` and says which content the writer sent as which version in which
- * Space. A statement proves a device, never a person.
+ * Space. A statement proves a device, never a person, so the content it covers names none: a
+ * receiver stores a person only from what it confirmed itself.
  *
  * The digest is over the content as it is on the wire, so the writer and a receiver compute it
  * from the same object. The covered fields are part of the format: changing them needs a new
@@ -18,7 +19,9 @@ import {
 import type { Database } from "./db.js";
 import { canonicalRecipientPolicyJson } from "./recipient-policy-identifiers.js";
 import { parseRelayEd25519PublicKey } from "./relay-ed25519.js";
+import { withoutNames } from "./stored-memory-author.js";
 import { loadEnrolledSigningKey } from "./sync-identity.js";
+import { receivedTagsText } from "./tags.js";
 
 export const AUTHOR_STATEMENT_FIELD = "author_statement";
 
@@ -52,7 +55,10 @@ const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 
 type Kind = "text" | "list" | "number";
 
-/** Each covered field with its type and what an absent or null value stands for. */
+/**
+ * Each covered field with its type and what an absent or null value stands for. Where a receiver
+ * fills in or trims a field, the digest does the same, so the stored copy gives the writer's digest.
+ */
 const COVERED_FIELDS: ReadonlyArray<readonly [name: string, kind: Kind, absent: unknown]> = [
 	["kind", "text", "discovery"],
 	["title", "text", ""],
@@ -64,13 +70,11 @@ const COVERED_FIELDS: ReadonlyArray<readonly [name: string, kind: Kind, absent: 
 	["concepts", "list", null],
 	["files_read", "list", null],
 	["files_modified", "list", null],
-	["visibility", "text", null],
-	["workspace_id", "text", null],
-	["workspace_kind", "text", null],
-	["trust_state", "text", null],
-	["actor_id", "text", null],
-	["actor_display_name", "text", null],
-	["origin_device_id", "text", null],
+	// A snapshot fills these four in. An op leaves them empty.
+	["visibility", "text", "shared"],
+	["workspace_id", "text", "shared:default"],
+	["workspace_kind", "text", "shared"],
+	["trust_state", "text", "trusted"],
 	["origin_source", "text", null],
 	["project", "text", null],
 	["confidence", "number", 0.5],
@@ -95,9 +99,6 @@ const COVERED_METADATA = [
 	"notes",
 	"summary",
 	"import_metadata",
-	"actor_id",
-	"actor_display_name",
-	"origin_device_id",
 	"origin_source",
 	"visibility",
 	"workspace_id",
@@ -123,11 +124,19 @@ function coveredMetadata(value: unknown): Record<string, unknown> {
 	if (value === undefined || value === null) return {};
 	if (typeof value !== "object" || Array.isArray(value))
 		throw new TypeError("writer_statement_metadata_type");
-	const metadata = value as Record<string, unknown>;
+	// The same list of names that a receiver drops before it stores the metadata.
+	const metadata = withoutNames(value as Record<string, unknown>);
 	const present = COVERED_METADATA.filter(
 		(key) => Object.hasOwn(metadata, key) && metadata[key] !== null,
 	);
 	return Object.fromEntries(present.map((key) => [key, metadata[key]]));
+}
+
+/** The text fields as a receiver stores them: tags split or derived, and the Project trimmed. */
+function asStored(content: Record<string, unknown>): Record<string, unknown> {
+	const tags = receivedTagsText(content).split(/\s+/).filter(Boolean).join(" ");
+	const project = coveredValue(content.project, "text", null) as string | null;
+	return { ...content, tags_text: tags, project: project?.trim() || null };
 }
 
 /**
@@ -136,12 +145,13 @@ function coveredMetadata(value: unknown): Record<string, unknown> {
  */
 export function writerContentDigest(
 	content: Record<string, unknown>,
-	updatedAt: string,
+	version: Pick<WrittenVersion, "updatedAt">,
 ): string | null {
 	try {
+		const stored = asStored(content);
 		const covered = [
-			...COVERED_FIELDS.map(([name, kind, absent]) => coveredValue(content[name], kind, absent)),
-			coveredValue(content.created_at, "text", updatedAt),
+			...COVERED_FIELDS.map(([name, kind, absent]) => coveredValue(stored[name], kind, absent)),
+			coveredValue(content.created_at, "text", version.updatedAt),
 			coveredMetadata(content.metadata_json),
 		];
 		return createHash("sha256").update(canonicalRecipientPolicyJson(covered), "utf8").digest("hex");
@@ -178,7 +188,7 @@ export function createWriterStatement(
 	content: Record<string, unknown>,
 	key: { publicKey: string; privateKey: KeyObject },
 ): WriterStatement | null {
-	const digest = writerContentDigest(content, version.updatedAt);
+	const digest = writerContentDigest(content, version);
 	const keyId = writerKeyId(key.publicKey);
 	if (!digest || !keyId) return null;
 	const payload = JSON.stringify({
@@ -256,44 +266,71 @@ export function verifyWriterStatement(
 	const record = payloadRecord(statement.payload);
 	if (!record || !namesVersion(record, expected.version)) return null;
 	if (record.key_id !== writerKeyId(expected.publicKey)) return null;
-	const digest = writerContentDigest(expected.content, expected.version.updatedAt);
+	const digest = writerContentDigest(expected.content, expected.version);
 	if (!digest || record.content_sha256 !== digest) return null;
 	return signatureHolds(statement, expected.publicKey) ? statement : null;
 }
 
-/** Signs for this store's own device. */
-export interface WriterSigner {
-	deviceId: string;
-	/** Null unless this device is the version's writer and the content has a covered form. */
-	statementFor(version: WrittenVersion, content: Record<string, unknown>): WriterStatement | null;
+/** Largest entry that still takes a statement, so that one never stops an entry that fits now. */
+const MAX_ENTRY_WITH_STATEMENT_BYTES = 1_048_576 - 4096;
+const FAILED_KEY_RETRY_MS = 60_000;
+
+/**
+ * Loaded keys by key directory and fingerprint, since a keychain read starts a process. A failed
+ * read is tried again after a minute.
+ */
+const signingKeys = new Map<string, { key: KeyObject | null; readAt: number }>();
+
+function signingKey(
+	keysDir: string | undefined,
+	identity: { deviceId: string; publicKey: string; fingerprint: string },
+): KeyObject | null {
+	const directory = keysDir ?? (process.env.CODEMEM_KEYS_DIR?.trim() || undefined);
+	const name = JSON.stringify([directory ?? null, identity.fingerprint]);
+	const cached = signingKeys.get(name);
+	if (cached && (cached.key || Date.now() - cached.readAt < FAILED_KEY_RETRY_MS)) return cached.key;
+	let key: KeyObject | null = null;
+	try {
+		const stored = loadEnrolledSigningKey(directory, identity);
+		if (stored) key = privateKeyObject(stored);
+	} catch {
+		key = null;
+	}
+	signingKeys.set(name, { key, readAt: Date.now() });
+	return key;
 }
 
 /**
- * The signer for the identity in this store, or null when the store has none or its private key
- * can't be read. A missing statement never stops a send.
+ * This device's statement about its own version, or null when the store's device isn't the writer,
+ * its key can't be read or the content has no covered form. A missing statement never stops a send.
  */
-export function createWriterSigner(db: Database, keysDir: string | undefined): WriterSigner | null {
+export function ownWriterStatement(
+	db: Database,
+	keysDir: string | undefined,
+	version: WrittenVersion,
+	content: Record<string, unknown>,
+): WriterStatement | null {
 	const row = db.prepare("SELECT device_id, public_key, fingerprint FROM sync_device").get() as
 		| { device_id: string; public_key: string; fingerprint: string }
 		| undefined;
-	if (!row) return null;
+	if (!row || row.device_id !== version.writer) return null;
 	const identity = {
 		deviceId: row.device_id,
 		publicKey: row.public_key,
 		fingerprint: row.fingerprint,
 	};
-	let privateKey: KeyObject;
-	try {
-		const stored = loadEnrolledSigningKey(keysDir, identity);
-		if (!stored) return null;
-		privateKey = privateKeyObject(stored);
-	} catch {
-		return null;
-	}
-	const key = { publicKey: identity.publicKey, privateKey };
-	return {
-		deviceId: identity.deviceId,
-		statementFor: (version, content) =>
-			version.writer === identity.deviceId ? createWriterStatement(version, content, key) : null,
-	};
+	const privateKey = signingKey(keysDir, identity);
+	if (!privateKey) return null;
+	return createWriterStatement(version, content, { publicKey: identity.publicKey, privateKey });
+}
+
+/** The entry with its statement, or as it is when the two together would be too large to send. */
+export function withStatement<T extends object>(
+	entry: T,
+	statement: WriterStatement | null,
+): T & { author_statement?: unknown } {
+	if (!statement) return entry;
+	const signed = { ...entry, [AUTHOR_STATEMENT_FIELD]: statement };
+	const bytes = Buffer.byteLength(JSON.stringify(signed));
+	return bytes > MAX_ENTRY_WITH_STATEMENT_BYTES ? entry : signed;
 }

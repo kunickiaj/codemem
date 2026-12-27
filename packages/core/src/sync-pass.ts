@@ -3005,6 +3005,7 @@ function defaultPushRequest(
 			return opsStillSendableToPeer(context.db, sendable, context.peerDeviceId, context.deviceId, {
 				onProjectMoveHeld,
 				legacySourceCutoff: context.directPost,
+				keysDir: context.keysDir,
 			});
 		},
 		selected: context.directPost,
@@ -3023,6 +3024,7 @@ function confirmPushedOps(
 	requirePeerStillAuthorized(context, ops);
 	const current = opsStillSendableToPeer(context.db, ops, context.peerDeviceId, context.deviceId, {
 		legacySourceCutoff: context.directPost,
+		keysDir: context.keysDir,
 	});
 	const ids = new Set(current.map((op) => op.op_id));
 	for (const op of ops) if (!ids.has(op.op_id)) hold(op);
@@ -3091,6 +3093,7 @@ async function pushDefaultPage(
 		context.peerDeviceId,
 		{
 			localDeviceId: context.deviceId,
+			keysDir: context.keysDir,
 			onProjectMoveHeld: page.onProjectMoveHeld,
 			legacySourceCutoff: context.directPost,
 			supportsReassignScope: supportsSyncFeature(
@@ -3268,6 +3271,7 @@ function pushedSourcesStillCurrent(context: SyncExchangeContext, ops: Replicatio
 	return (
 		opsStillSendableToPeer(context.db, ops, context.peerDeviceId, context.deviceId, {
 			legacySourceCutoff: selection,
+			keysDir: context.keysDir,
 		}).length === ops.length
 	);
 }
