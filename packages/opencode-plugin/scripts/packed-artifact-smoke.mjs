@@ -34,6 +34,8 @@ function fail(message, result) {
 const COMMAND_TIMEOUT_MS = 5 * 60_000;
 // A healthy OpenCode 1 host answers each probe in a few seconds.
 const HOST_PROBE_TIMEOUT_MS = 2 * 60_000;
+// How long the OpenCode 1 host gets to print its listening line. A busy CI runner can be slow.
+const HOST_LISTEN_TIMEOUT_MS = 30_000;
 
 /** One timestamped line per stage, so a stopped run shows where it was. */
 function stage(message) {
@@ -116,13 +118,22 @@ async function exerciseV1Host(opencode, cwd, env, activationLog) {
 
 	try {
 		let baseURL;
-		for (let attempt = 0; attempt < 100; attempt += 1) {
+		const listenStarted = Date.now();
+		const listenDeadline = listenStarted + HOST_LISTEN_TIMEOUT_MS;
+		while (Date.now() < listenDeadline) {
 			if (child.exitCode !== null) break;
 			baseURL = output.match(/server listening on (http:\/\/\S+)/)?.[1];
 			if (baseURL) break;
 			await new Promise((resolvePromise) => setTimeout(resolvePromise, 50));
 		}
-		if (!baseURL) return { activated: false, output };
+		// Without the line, no request reaches the plugin, so this can't count as "not activated".
+		if (!baseURL) {
+			const waited = ((Date.now() - listenStarted) / 1000).toFixed(1);
+			const ended = child.exitCode === null ? "" : ` and exited with code ${child.exitCode}`;
+			throw new Error(
+				`OpenCode 1 host in ${cwd} never printed its listening line; waited ${waited}s${ended}\n${output}`,
+			);
+		}
 
 		const probePaths = [
 			"/global/health",
