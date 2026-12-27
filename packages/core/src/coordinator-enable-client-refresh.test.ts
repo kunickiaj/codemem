@@ -80,7 +80,32 @@ async function world(backend: "SQLite" | "D1") {
 	};
 	const turn = (peer: { deviceId: string }, on: boolean) =>
 		store.setDeviceEnabled(GROUP, peer.deviceId, on);
-	return { device, turn };
+	/** An admin's grant as released clients send it, which always names epoch 1. */
+	const grantAtFixedEpoch = async (peer: { deviceId: string }, effect: string) => {
+		const answer = await app.request(`/v1/admin/groups/${GROUP}/scopes/${SPACE}/members`, {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				"X-Codemem-Coordinator-Admin": "fixture-admin",
+			},
+			body: JSON.stringify({
+				effect_id: effect,
+				device_id: peer.deviceId,
+				role: "admin",
+				membership_epoch: 1,
+			}),
+		});
+		return { status: answer.status, body: await answer.json() };
+	};
+	const block = (peer: { deviceId: string }) =>
+		db
+			.prepare(
+				`INSERT INTO coordinator_device_revocations(subject_kind, subject_value, revocation_id,
+				 evidence_group_id, evidence_device_id, evidence_public_key, evidence_fingerprint, created_at)
+				VALUES ('device_id', ?, 'block', 'group', 'device', 'key', 'fingerprint', 'then')`,
+			)
+			.run(peer.deviceId);
+	return { device, turn, grantAtFixedEpoch, block };
 }
 
 describe.each(["SQLite", "D1"] as const)("%s: a device that is turned off and on", (backend) => {
@@ -114,5 +139,37 @@ describe.each(["SQLite", "D1"] as const)("%s: a device that is turned off and on
 		for (const each of [peer, returning, peer]) expect(await each.refresh()).toBe("refreshed");
 		expect([peer, returning].map(peer.accepts)).toEqual([true, true]);
 		expect([peer, returning].map(returning.accepts)).toEqual([true, true]);
+	});
+
+	it("can be granted its Space again at the fixed epoch that released clients send", async () => {
+		const { device, turn, grantAtFixedEpoch } = await world(backend);
+		const peer = await device("peer");
+		const returning = await device("returning");
+		await turn(returning, false);
+		await peer.refresh();
+		await turn(returning, true);
+
+		const answer = await grantAtFixedEpoch(returning, "setup");
+		expect(answer).toMatchObject({
+			status: 201,
+			body: { membership: { role: "admin", status: "active", membership_epoch: 2 } },
+		});
+		expect(await grantAtFixedEpoch(returning, "setup")).toEqual(answer);
+		expect(await peer.refresh()).toBe("refreshed");
+		expect(peer.accepts(returning)).toBe(true);
+	});
+
+	it("gets no access from such a grant once it is blocked", async () => {
+		const { device, turn, grantAtFixedEpoch, block } = await world(backend);
+		const peer = await device("peer");
+		const returning = await device("returning");
+		await turn(returning, false);
+		await turn(returning, true);
+		block(returning);
+
+		await grantAtFixedEpoch(returning, "setup");
+		expect(await peer.refresh()).toBe("refreshed");
+		expect(peer.accepts(returning)).toBe(false);
+		expect(await returning.refresh()).not.toBe("refreshed");
 	});
 });

@@ -5,6 +5,7 @@ import {
 	registerEnableEpochRace,
 } from "./coordinator-enable-epoch-test-harness.js";
 import type { FenceFixture } from "./coordinator-legacy-membership-fence-test-harness.js";
+import { registerLowerEpochGrantContract } from "./coordinator-lower-epoch-grant-test-harness.js";
 import { D1CoordinatorStore } from "./d1-coordinator-store.js";
 
 type LocalFixture = FenceFixture & { db: ReturnType<typeof setupStore>["db"] };
@@ -48,4 +49,8 @@ describe("D1 membership epochs of a device turned on", () => {
 		},
 		"enable",
 	);
+});
+
+describe.each(["SQLite", "D1"] as const)("%s grants below a member's epoch", (backend) => {
+	registerLowerEpochGrantContract(fixtureOn(backend), "lower");
 });

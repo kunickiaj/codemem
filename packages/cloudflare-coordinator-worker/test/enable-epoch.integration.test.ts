@@ -5,6 +5,7 @@ import {
 	registerEnableEpochRace,
 } from "../../core/src/coordinator-enable-epoch-test-harness.js";
 import type { FenceFixture } from "../../core/src/coordinator-legacy-membership-fence-test-harness.js";
+import { registerLowerEpochGrantContract } from "../../core/src/coordinator-lower-epoch-grant-test-harness.js";
 import { D1CoordinatorStore } from "../../core/src/d1-coordinator-store.js";
 
 const { COORDINATOR_DB: db } = env;
@@ -33,4 +34,8 @@ describe("native D1 membership epochs of a device turned on", () => {
 			}),
 		"native-enable",
 	);
+});
+
+describe("native D1 grants below a member's epoch", () => {
+	registerLowerEpochGrantContract(withFixture, "native-lower");
 });

@@ -463,10 +463,13 @@ function normalizeMembershipEpoch(
 	}
 	// The write refuses a revoked row at every epoch, so its epoch must not decide the error here.
 	const currentEpoch = existing && existing.status !== "revoked" ? existing.membership_epoch : 0;
-	if (requestedEpoch != null && requestedEpoch < currentEpoch) {
+	// Released clients ask for a fixed epoch, and turning a device off and on raises its own. An
+	// active member's lower request counts as one without an epoch, so its epoch stays.
+	const belowMember = requestedEpoch != null && requestedEpoch < currentEpoch;
+	if (belowMember && existing?.status !== "active") {
 		throw new Error("membershipEpoch must not move backwards.");
 	}
-	return requestedEpoch ?? Math.max(inheritedEpoch, currentEpoch);
+	return Math.max(requestedEpoch ?? inheritedEpoch, currentEpoch);
 }
 
 export function normalizeCoordinatorAuditLimit(limit: number | null | undefined): number {
