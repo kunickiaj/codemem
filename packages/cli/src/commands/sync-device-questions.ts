@@ -139,7 +139,7 @@ const canAsk = () => process.stdin.isTTY === true && process.stderr.isTTY === tr
 
 async function askPerson(question: DeviceQuestion): Promise<boolean> {
 	const takeBack = listedApart(question)
-		? `\nTo take back a wrong answer, run \`codemem sync peers remove ${printable(question.deviceId)}\`.`
+		? `\nTo take back a wrong answer, run \`codemem sync peers remove ${printable(question.deviceId)}\`. That doesn't undo what it already changed.`
 		: "";
 	p.log.message(`${questionText(question)}\n${COMPARE}${takeBack}`, { output: process.stderr });
 	const answer = await p.confirm({

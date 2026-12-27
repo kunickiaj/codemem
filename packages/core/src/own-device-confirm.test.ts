@@ -9,17 +9,21 @@ import {
 	change,
 	type Db,
 	everything,
+	hold,
 	idFrom,
 	MIA,
 	openCheckedStore,
 	receive,
 	SELF,
+	SPACE,
 	TOM,
 	text,
 } from "./memory-author-check-test-fixtures.js";
 import { confirmedOwnDevice } from "./own-device-grants.js";
+import { removePeerFromThisDevice } from "./peer-removal.js";
 import { openFromMemory } from "./reassigned-device-test-fixtures.js";
 import { shownAuthors } from "./shown-memory-author.js";
+import { loadMemorySnapshotPageForPeer, setSyncResetState } from "./sync-replication.js";
 
 /*
  * Ada's store. Her laptop is paired, and nothing here assigns it to anybody: it joined with an
@@ -301,4 +305,64 @@ it.each([
 	expect(arrive(db, { actor_id: "ada" }, LAPTOP, id)).toBe(0);
 	confirm(db);
 	expect(arrive(db, { actor_id: "ada" }, LAPTOP, id)).toBe(1);
+});
+
+it.each([
+	{ what: "a memory written here", id: idFrom(SELF) },
+	{ what: "a memory that my other confirmed device wrote", id: idFrom(PHONE) },
+])("takes $what from a device with a new key only once I approved the key", async ({ id }) => {
+	const db = await openAdas();
+	// The laptop was known by another key, and Ada confirms it before approving the new one.
+	db.prepare(`INSERT INTO memory_author_keys(device_id, public_key, fingerprint, source,
+		accepted_at) VALUES (?, 'key-before', 'fingerprint-before', 'paired', 'now')`).run(LAPTOP);
+	confirm(db);
+	confirm(db, PHONE);
+
+	expect(arrive(db, { actor_id: "ada" }, LAPTOP, id)).toBe(0);
+	const approval = listDeviceQuestions(db, "ada").find((open) => open.kind === "approve_key");
+	expect(approval && answerDeviceQuestion(db, approval.revision, "ada")).toBe(true);
+	expect(arrive(db, { actor_id: "ada" }, LAPTOP, id)).toBe(1);
+});
+
+// Stated on purpose: a wrong yes gives the device what a confirmed own device has, and unpairing
+// stops it from then on without undoing what it changed.
+it("sends on a wrongly confirmed device's newer version of my memory until I unpair it", async () => {
+	const db = await openAdas();
+	const id = idFrom(SELF);
+	hold(db, id, { origin_device_id: SELF, actor_id: "ada", metadata_json: "{}" });
+	const newer = (revision: number, body: string) =>
+		receive(db, LAPTOP, [
+			change(LAPTOP, id, {
+				clock_rev: revision,
+				payload: text(SELF, { actor_id: "mia", body_text: body }),
+			}),
+		]).applied;
+	/** What the next snapshot for another member of the Space carries for the memory. */
+	const sentOn = () => {
+		const boundary = {
+			generation: 1,
+			snapshot_id: "snapshot-1",
+			baseline_cursor: "2026-12-10T00:00:00.000Z|op-1",
+		};
+		setSyncResetState(db, boundary, SPACE);
+		const page = loadMemorySnapshotPageForPeer(db, {
+			peerDeviceId: PHONE,
+			localDeviceId: SELF,
+			scopeId: SPACE,
+			generation: boundary.generation,
+			snapshotId: boundary.snapshot_id,
+			baselineCursor: boundary.baseline_cursor,
+		});
+		return page.items.map((item) => JSON.parse(item.payload_json ?? "{}").body_text);
+	};
+
+	expect(newer(5, "Laptop's version")).toBe(0);
+	confirm(db);
+	expect(newer(5, "Laptop's version")).toBe(1);
+	expect(sentOn()).toEqual(["Laptop's version"]);
+
+	removePeerFromThisDevice(db, { localDeviceId: SELF, peerDeviceId: LAPTOP });
+
+	expect(newer(6, "Laptop's next version")).toBe(0);
+	expect(sentOn()).toEqual(["Laptop's version"]);
 });

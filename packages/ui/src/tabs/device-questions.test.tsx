@@ -93,7 +93,7 @@ it("keeps a device that nothing assigns closed until it is opened", async () => 
 	expect(api.answer).toHaveBeenCalledWith(other);
 	expect(status()).toBe("Confirmed Mia. Answer on your other devices too.");
 	expect(vi.mocked(api.confirm).mock.calls[0]?.[0].description).toContain(
-		"To take back a wrong answer, unpair the device.",
+		"To take back a wrong answer, unpair the device. That doesn't undo what it already changed.",
 	);
 });
 

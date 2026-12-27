@@ -32,7 +32,8 @@ function detailsOf(question: DeviceQuestion): string[] {
 	];
 }
 
-const TAKE_BACK = "To take back a wrong answer, unpair the device.";
+const TAKE_BACK =
+	"To take back a wrong answer, unpair the device. That doesn't undo what it already changed.";
 
 const COMPARE =
 	"On that device, codemem sync pair --payload-only prints its fingerprint. Compare all of it with the one below.";
