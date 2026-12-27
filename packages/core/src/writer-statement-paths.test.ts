@@ -323,6 +323,22 @@ const SHAPES: Array<[string, Written]> = [
 	["non-ASCII text", { title: "Überprüfung 工作 🚀", body: "İstanbul\n\tK" }],
 	["a Project name with spaces around it", { project: "  beta  " }],
 	["files and concepts but no tags", { metadata: { concepts: ["a b"], files_read: ["x/y/z.ts"] } }],
+	[
+		"imported twice, with names at each level",
+		{
+			metadata: {
+				import_metadata: {
+					actor_id: "first",
+					note: "kept",
+					import_metadata: { actor_display_name: "Ada", origin_device_id: "elsewhere" },
+				},
+			},
+		},
+	],
+	[
+		"imported, with the earlier metadata as JSON text",
+		{ metadata: { import_metadata: JSON.stringify({ actor_id: "first", note: "kept" }) } },
+	],
 ];
 
 // With the check on, a receiver that nobody told about the writer's person stores none.

@@ -81,14 +81,22 @@ describe("writerContentDigest", () => {
 		expect(value).not.toEqual(other);
 	});
 
-	it.each(["is_summary", "request", "import_metadata", "visibility"])(
-		"changes with the covered metadata key %s",
-		(name) => {
-			const metadata_json = { ...(CONTENT.metadata_json as object), [name]: "other" };
+	it.each([
+		["is_summary", "other"],
+		["request", "other"],
+		["import_metadata", { request: "old" }],
+		["visibility", "other"],
+	])("changes with the covered metadata key %s", (name, value) => {
+		const metadata_json = { ...(CONTENT.metadata_json as object), [name]: value };
 
-			expect(digest({ ...CONTENT, metadata_json })).not.toBe(digest(CONTENT));
-		},
-	);
+		expect(digest({ ...CONTENT, metadata_json })).not.toBe(digest(CONTENT));
+	});
+
+	it("leaves out earlier import metadata that a receiver drops", () => {
+		const metadata_json = { ...(CONTENT.metadata_json as object), import_metadata: "other" };
+
+		expect(digest({ ...CONTENT, metadata_json })).toBe(digest(CONTENT));
+	});
 
 	it("leaves out what differs between devices", () => {
 		const metadata_json = {
