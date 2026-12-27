@@ -34,7 +34,7 @@ afterEach(() => {
 	check.on = true;
 });
 
-const FIELDS = { empty: null, local: "local", foreign: "a-device-unknown-here" };
+const FIELDS = { missing: null, blank: "", local: "local", foreign: "a-device-unknown-here" };
 const SENT = Object.entries(FIELDS).flatMap(([field, origin]) =>
 	["mia", null].map((person) => ({ field, origin, person })),
 );
@@ -124,8 +124,8 @@ it.each(Object.keys(PATHS))(
 	"lets Ada move and forget them after %s while the laptop is hers",
 	async (path) => {
 		expect(await changes(true, path, () => {})).toEqual(answers(() => true));
-		// Without the check, only a snapshot fills in an empty field.
-		const filledIn = (field: string) => path !== "a change" && field === "empty";
+		// Without the check, only a snapshot fills in a missing field.
+		const filledIn = (field: string) => path !== "a change" && field === "missing";
 		expect(await changes(false, path, () => {})).toEqual(answers(filledIn));
 	},
 );
