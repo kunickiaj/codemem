@@ -758,6 +758,8 @@ it("upgrades legacy cache-state history only on the writer path, without inferri
 			last_error: "old-offline",
 			updated_at: cacheTime,
 			refresh_revision: 0,
+			access_revision: 0,
+			access_restored_at: null,
 		},
 	});
 	expect(result).toMatchObject({ status: "refreshed" });

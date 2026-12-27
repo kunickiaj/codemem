@@ -2,7 +2,9 @@
 
 `GET /v1/group-view?group_id=<group>` returns everything the coordinator says about
 the requesting device's access in one group, from one read. The request is signed
-like `GET /v1/scopes`. No released client calls it yet.
+like `GET /v1/scopes`. Devices from release 0.53 on ask for it while they hide memories
+because the group refused them. See "When a group refuses this device" in the
+[user guide](../user-guide.md#when-a-group-refuses-this-device).
 
 A device can also read its access with `GET /v1/scopes` and one
 `GET /v1/scopes/:scope_id/members` for each Space. Those answers come from separate

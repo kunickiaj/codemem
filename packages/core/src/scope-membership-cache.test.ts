@@ -666,7 +666,7 @@ describe("overlapping source history refreshes", () => {
 			});
 			await expect(optedInRefresh(fixture)).resolves.toMatchObject({
 				status: "stale",
-				groups: [{ error: "Current scope snapshot superseded by a device removal." }],
+				groups: [{ error: "Current scope snapshot superseded by an access change." }],
 			});
 			expect(historyState(fixture)).toEqual(held);
 		}));

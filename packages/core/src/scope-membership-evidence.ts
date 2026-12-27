@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { parseSshEd25519PublicKeyForRevocation } from "./coordinator-ed25519-key-id-compat.js";
 import type { CoordinatorScope, CoordinatorScopeMembership } from "./coordinator-store-contract.js";
 import type { Database } from "./db.js";
+import { tableExists } from "./schema-lookups.js";
 import {
 	normalizeScopeSnapshot,
 	type ScopeMembershipSnapshot,
@@ -170,10 +171,10 @@ function pruneEvidence(db: Database, batches: Batch[], authority: Authority): vo
 const REMOVAL_STATE_TABLE = "scope_membership_removal_state";
 
 /**
- * Counts local device removals across the whole database. A cache refresh
- * reads it before contacting the coordinator and writes nothing if it changed
- * by commit time, so no answer older than a removal can restore a deleted
- * proof, even a group's first refresh. 0 until the first removal.
+ * Counts changes of access across the whole database: a device removed here, and a group's refusal
+ * of this device that is stored or lifted. A cache refresh reads it before contacting the
+ * coordinator and writes nothing if it changed by commit time. So no answer older than the change
+ * can bring access back, whichever address or group it was asked for. 0 until the first change.
  */
 export function readScopeAuthorizationRemovalGeneration(db: Database): number {
 	const table = db
@@ -186,7 +187,11 @@ export function readScopeAuthorizationRemovalGeneration(db: Database): number {
 	return row?.generation ?? 0;
 }
 
-function advanceRemovalGeneration(db: Database): void {
+/**
+ * Makes every refresh that began earlier discard its answer and ask again. Run it inside the
+ * transaction that changes access.
+ */
+export function dropRefreshesUnderWay(db: Database): void {
 	db.exec(`CREATE TABLE IF NOT EXISTS ${REMOVAL_STATE_TABLE} (
 		id INTEGER PRIMARY KEY CHECK (id = 1),
 		generation INTEGER NOT NULL
@@ -207,12 +212,49 @@ function advanceRemovalGeneration(db: Database): void {
  */
 export function endRetainedScopeAuthorization(db: Database, deviceIds: readonly string[]): number {
 	if (deviceIds.length === 0) return 0;
-	advanceRemovalGeneration(db);
+	dropRefreshesUnderWay(db);
 	if (!scopeEvidenceTableExists(db)) return 0;
 	const remove = db.prepare(
 		"DELETE FROM scope_membership_authorization_evidence WHERE device_id = ?",
 	);
 	return deviceIds.reduce((total, deviceId) => total + remove.run(deviceId).changes, 0);
+}
+
+const AUTHORITY_STATE = "scope_membership_cache_state WHERE coordinator_id = ? AND group_id = ?";
+
+/**
+ * Counts the group's answers about this device's access: each refresh that was stored without an
+ * error, and each refusal that was stored. Whoever asks the coordinator reads it first, and acts on
+ * the answer only if it hasn't changed. Failures and lifts don't raise it.
+ */
+export function readAccessRevision(db: Database, authority: Authority): number {
+	const revision =
+		db
+			.prepare(`SELECT access_revision FROM ${AUTHORITY_STATE}`)
+			.pluck()
+			.get(authority.coordinatorId, authority.groupId) ?? 0;
+	if (!Number.isSafeInteger(revision)) throw new Error("Access revision unavailable.");
+	return revision as number;
+}
+
+/** Counts a stored refusal. Access that came back earlier has ended with it. */
+export function raiseAccessRevision(db: Database, authority: Authority, now: string): void {
+	db.prepare(`INSERT INTO scope_membership_cache_state(
+			coordinator_id, group_id, last_refresh_at, updated_at, access_revision
+		) VALUES (?, ?, ?, ?, 1)
+		ON CONFLICT(coordinator_id, group_id) DO UPDATE SET
+			access_revision = scope_membership_cache_state.access_revision + 1,
+			access_restored_at = NULL`).run(authority.coordinatorId, authority.groupId, now, now);
+}
+
+/** Notes when the group's refusal was lifted, so that status can say whether sync ran since. */
+export function recordAccessRestored(db: Database, authority: Authority, now: string): void {
+	db.prepare(`UPDATE scope_membership_cache_state SET access_restored_at = ?
+		WHERE coordinator_id = ? AND group_id = ?`).run(
+		now,
+		authority.coordinatorId,
+		authority.groupId,
+	);
 }
 
 /** Evidence is not a lease: freshness policy remains with the caller. Malformed storage denies. */
@@ -271,4 +313,26 @@ export function getRetainedScopeAuthorizationMember(
 	} catch {
 		return null;
 	}
+}
+
+/** Whether a refresh of the group succeeded after `time`. */
+export function hasAnsweredSince(
+	db: Database,
+	authority: { coordinatorId: string; groupId: string },
+	time: string,
+): boolean {
+	if (!tableExists(db, "scope_membership_cache_state")) return false;
+	return !!db
+		.prepare(`SELECT 1 FROM ${AUTHORITY_STATE} AND last_success_at > ?`)
+		.get(authority.coordinatorId, authority.groupId, time);
+}
+
+/** The groups that accepted this device again after `time`, and haven't refused it since. */
+export function groupsRestoredAfter(db: Database, time: string): string[] {
+	if (!tableExists(db, "scope_membership_cache_state")) return [];
+	return db
+		.prepare(`SELECT DISTINCT group_id FROM scope_membership_cache_state
+			WHERE access_restored_at > ? ORDER BY group_id`)
+		.pluck()
+		.all(time) as string[];
 }

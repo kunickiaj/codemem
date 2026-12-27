@@ -270,6 +270,48 @@ export function listCachedScopesForDevice(
 	};
 }
 
+/** One Space that this device can read now, apart from refusals and local rules. */
+export interface ProvenGrant {
+	scopeId: string;
+	deviceId: string;
+	scopeEpoch: number;
+	memberEpoch: number;
+}
+
+/**
+ * The device's access to the group's Spaces that is proven for this key. A Space that a refusal or
+ * a rule on this device hides now is listed too, because ending the rule would show it again.
+ */
+export function listProvenGrants(
+	db: Database,
+	{
+		coordinatorId,
+		groupId,
+		deviceId,
+		keyId,
+	}: ScopeMembershipCacheAuthority & { deviceId: string; keyId: string },
+): ProvenGrant[] {
+	const rows = db
+		.prepare(
+			joinedMembershipSelect(
+				`WHERE sm.device_id = ? AND sm.status = 'active' AND rs.status = 'active'
+				 AND rs.coordinator_id = ? AND rs.group_id = ? AND sm.membership_epoch >= rs.membership_epoch`,
+			),
+		)
+		.all(deviceId, coordinatorId, groupId) as JoinedMembershipRow[];
+	return rows.flatMap((row) => {
+		const scope = scopeFromJoinedRow(row);
+		const member = membershipFromJoinedRow(row);
+		if (!scope || getRetainedScopeAuthorizationKey(db, scope, member) !== keyId) return [];
+		return {
+			scopeId: row.scope_id,
+			deviceId,
+			scopeEpoch: scope.membership_epoch,
+			memberEpoch: row.membership_epoch,
+		};
+	});
+}
+
 export function getCachedScopeAuthorization(
 	db: Database,
 	input: { deviceId: string; scopeId: string } & ScopeMembershipCacheLookupOptions,

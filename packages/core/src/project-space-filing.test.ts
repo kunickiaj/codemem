@@ -328,6 +328,29 @@ describe("remember", () => {
 	});
 });
 
+it("saves the same title again in the same session after its Project went to another Space", async () => {
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", COORDINATOR);
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_GROUPS", GROUP);
+	await seed(["space-workshop", "space-garden"], { "garden-api": "space-workshop" });
+	const sessionId = store.startSession({
+		cwd: "/work/garden-api",
+		project: "garden-api",
+		gitRemote: `https://${APPROVED}.git`,
+	});
+	const save = () => store.remember(sessionId, "decision", "Watering", "Twice a week.", 0.5);
+	const first = save();
+	db.exec("UPDATE project_space_records SET scope_id = 'space-garden'");
+
+	const second = save();
+
+	expect(second).not.toBe(first);
+	expect(save()).toBe(second);
+	expect(db.prepare("SELECT scope_id FROM memory_items ORDER BY id").pluck().all()).toEqual([
+		"space-workshop",
+		"space-garden",
+	]);
+});
+
 describe("filing while a group refuses this device", () => {
 	const OTHER_GROUP = "group-b";
 	const WAYS = ["remember", "rememberForUser"] as const;

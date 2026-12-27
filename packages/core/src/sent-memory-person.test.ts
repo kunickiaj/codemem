@@ -767,9 +767,9 @@ it("exports as before while the check is off", async () => {
 it("is added to a store that already ran the earlier steps", async () => {
 	db = await openCheckedStore();
 	db.exec(LOSSES.table);
-	db.exec("DELETE FROM schema_migrations WHERE id = 46");
+	db.exec("DELETE FROM schema_migrations WHERE id >= 46");
 	expect(missingMemoryAuthorTriggers(db)).toEqual([]);
-	expect(applySchemaMigrations(db)).toEqual([46]);
+	expect(applySchemaMigrations(db)).toEqual([46, 47]);
 	expect(kept()).toEqual([]);
 	expect(missingMemoryAuthorTriggers(db)).toEqual([]);
 });
@@ -781,8 +781,8 @@ it("still counts a memory stored before the upgrade by the person it names, and 
 		receive(db, MIA, [change(MIA, id, { payload: text(MIA, { actor_id: "ada" }) })]);
 	bringsAdas(before);
 	db.exec(LOSSES.table);
-	db.exec("DELETE FROM schema_migrations WHERE id = 46");
-	expect(applySchemaMigrations(db)).toEqual([46]);
+	db.exec("DELETE FROM schema_migrations WHERE id >= 46");
+	expect(applySchemaMigrations(db)).toEqual([46, 47]);
 
 	check.on = true;
 	bringsAdas(after);
