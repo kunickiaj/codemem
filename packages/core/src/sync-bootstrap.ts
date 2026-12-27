@@ -105,6 +105,7 @@ import {
 	clearReplicationCursorLastApplied,
 	DEFAULT_SYNC_SCOPE_ID,
 	isNewerClock,
+	keepWriterStatement,
 	type LegacySourceInboundWindow,
 	onlyVersionDiffers,
 	privatePayloadOutsidePersonalScope,
@@ -1264,6 +1265,11 @@ function addSnapshotItem(
 	// Last, because a later write to the copy ends the evidence.
 	if (evidence && item.op_type === "upsert" && inserted.memoryId)
 		recordReceivedEvidence(target.db, inserted.memoryId, evidence);
+	if (item.op_type === "upsert" && inserted.memoryId)
+		keepWriterStatement(target.db, inserted.memoryId, item, {
+			senderDeviceId: target.peerDeviceId,
+			scopeId,
+		});
 	return inserted.embeddable ? 1 : 0;
 }
 

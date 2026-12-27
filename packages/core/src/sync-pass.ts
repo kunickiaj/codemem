@@ -52,6 +52,7 @@ import {
 	LOCAL_SYNC_CAPABILITY,
 	LOCAL_SYNC_FEATURES,
 	normalizeSyncFeatures,
+	pushSyncFeatures,
 	SYNC_AUTHORIZATION_REFRESH_HEADER,
 	SYNC_CAPABILITY_HEADER,
 	SYNC_FEATURES_HEADER,
@@ -65,10 +66,13 @@ import {
 import { recordPeerSuccess } from "./sync-discovery.js";
 import {
 	entryTooLargeOf,
+	hasStatement,
 	parseSyncEntryTooLarge,
 	type SyncEntryTooLargeRefusal,
 	SyncEntryTooLargeReply,
+	statementsThatFit,
 	syncEntryTooLargeMessage,
+	withoutStatement,
 } from "./sync-entry-size.js";
 import {
 	categorizeSyncFailure,
@@ -587,10 +591,13 @@ interface PushRequest {
 	dbPath?: string;
 	selected?: LegacySourceCutoffSelection;
 	holdOp?: (op: ReplicationOp) => void;
+	/** Set after the peer found a request with statements too large. */
+	withoutStatements?: boolean;
 }
 
 async function pushOps(push: PushRequest, batch: ReplicationOp[], depth = 0): Promise<void> {
-	const ops = push.stillSendable(batch);
+	const current = push.stillSendable(batch);
+	const ops = push.withoutStatements ? current.map(withoutStatement) : statementsThatFit(current);
 	// An empty batch is still sent to verify the signed path, but not one emptied here.
 	if (ops.length === 0 && batch.length > 0) return;
 	const admission = selectedPushAdmission(push, ops[0]);
@@ -602,6 +609,9 @@ async function pushOps(push: PushRequest, batch: ReplicationOp[], depth = 0): Pr
 		for (const half of [ops.slice(0, mid), ops.slice(mid)]) await pushOps(push, half, depth + 1);
 		return;
 	}
+	// The peer's limit can be below this device's. What can't split goes again without statements.
+	if (status === 413 && hasStatement(ops))
+		return pushOps({ ...push, withoutStatements: true }, batch, depth);
 	const paused = pausedPushScope(status, detail, payload);
 	if (paused) throw new TransferPausedError(paused);
 	if (push.holdOp && status === TRANSFER_PAUSED_STATUS && detail === TRANSFER_PAUSED_ERROR)
@@ -646,7 +656,7 @@ function sendPushBatch(push: PushRequest, ops: ReplicationOp[], admission?: Lega
 	const body = {
 		ops,
 		sync_capability: LOCAL_SYNC_CAPABILITY,
-		sync_features: LOCAL_SYNC_FEATURES,
+		sync_features: pushSyncFeatures(),
 		...(scopeId ? { scope_id: scopeId, ...legacySourceGenerationFields(scopeId, admission) } : {}),
 	};
 	const bodyBytes = Buffer.from(JSON.stringify(body), "utf-8");
@@ -3005,6 +3015,7 @@ function defaultPushRequest(
 			return opsStillSendableToPeer(context.db, sendable, context.peerDeviceId, context.deviceId, {
 				onProjectMoveHeld,
 				legacySourceCutoff: context.directPost,
+				keysDir: context.keysDir,
 			});
 		},
 		selected: context.directPost,
@@ -3023,6 +3034,7 @@ function confirmPushedOps(
 	requirePeerStillAuthorized(context, ops);
 	const current = opsStillSendableToPeer(context.db, ops, context.peerDeviceId, context.deviceId, {
 		legacySourceCutoff: context.directPost,
+		keysDir: context.keysDir,
 	});
 	const ids = new Set(current.map((op) => op.op_id));
 	for (const op of ops) if (!ids.has(op.op_id)) hold(op);
@@ -3091,6 +3103,7 @@ async function pushDefaultPage(
 		context.peerDeviceId,
 		{
 			localDeviceId: context.deviceId,
+			keysDir: context.keysDir,
 			onProjectMoveHeld: page.onProjectMoveHeld,
 			legacySourceCutoff: context.directPost,
 			supportsReassignScope: supportsSyncFeature(
@@ -3268,6 +3281,7 @@ function pushedSourcesStillCurrent(context: SyncExchangeContext, ops: Replicatio
 	return (
 		opsStillSendableToPeer(context.db, ops, context.peerDeviceId, context.deviceId, {
 			legacySourceCutoff: selection,
+			keysDir: context.keysDir,
 		}).length === ops.length
 	);
 }

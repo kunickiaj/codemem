@@ -35,6 +35,7 @@ import {
 	recordSyncTransferObservation,
 } from "../../core/src/sync-transfer-activity.js";
 import type { SyncMemorySnapshotItem } from "../../core/src/types.js";
+import { takeLookupsWithoutKeysDir } from "./signing-key-watch-test-fixtures.js";
 import { createSyncChannelDispatcher } from "./sync-channel-dispatch.js";
 import { bytes, ORIGIN, SCOPE, signedRequest } from "./sync-channel-dispatch-test-fixtures.js";
 import {
@@ -42,6 +43,12 @@ import {
 	passFixture,
 	prepareStaleChannelPull,
 } from "./sync-channel-pass-test-fixtures.js";
+
+vi.mock("../../core/src/writer-statement.js", async (original) => {
+	const { watchSigningKeys } = await import("./signing-key-watch-test-fixtures.js");
+	return watchSigningKeys(await original());
+});
+afterEach(() => expect(takeLookupsWithoutKeysDir()).toBe(0));
 
 type Fixture = Awaited<ReturnType<typeof passFixture>>;
 const cleanups: (() => Promise<void>)[] = [];
@@ -289,6 +296,8 @@ it.each(["relay", "noise-direct"] as const)(
 				expect(JSON.parse(Buffer.from(request.bodyBytes).toString())).toMatchObject({
 					scope_id: SCOPE,
 					[sourceField]: 1,
+					// Rows held back for a legacy source are built again for their POST.
+					ops: [{ author_statement: expect.any(Object) }],
 				});
 				expect(JSON.parse(Buffer.from(response.bodyBytes).toString())).toMatchObject({
 					scope_id: SCOPE,
@@ -2257,6 +2266,69 @@ it("splits only after a completed authenticated 413 and uses fresh nonces for th
 			.all(f.remote.localDeviceId),
 	).toEqual(["split-a-op", "split-b-op"]);
 	assertSignedScope(f);
+});
+
+it("sends one memory again without its statement once the peer finds the request too large", async () => {
+	const f = await fixture();
+	incremental(f);
+	f.seed("client", "only");
+	let refused = false;
+	f.control.beforeDispatch = (request) => {
+		if (request.method === "POST" && !refused)
+			f.remote.store.db.exec("SAVEPOINT controlled_refusal");
+	};
+	f.control.afterDispatch = (request, response) => {
+		if (request.method !== "POST" || refused) return response;
+		refused = true;
+		f.remote.store.db.exec("ROLLBACK TO controlled_refusal; RELEASE controlled_refusal");
+		return { status: 413, bodyBytes: bytes({ error: "payload_too_large" }) };
+	};
+
+	expect(await syncScopedChannelOnce(f.options)).toMatchObject({ ok: true, opsOut: 1 });
+
+	expect(
+		posts(f).map(
+			(request) =>
+				"author_statement" in JSON.parse(Buffer.from(request.bodyBytes).toString()).ops[0],
+		),
+	).toEqual([true, false]);
+});
+
+/** The sizes of the requests that push two memories with bodies of this length as ops. */
+async function opPushSizes(length: number): Promise<number[]> {
+	const f = await fixture();
+	incremental(f);
+	f.seed("client", "first", "x".repeat(length));
+	f.seed("client", "other", "x".repeat(length));
+	await syncScopedChannelOnce(f.options);
+	return posts(f).map((request) => request.bodyBytes.byteLength);
+}
+
+it("splits an op push into requests as if the ops had no statements", async () => {
+	const [small = 0] = await opPushSizes(1_000);
+
+	// With both statements the one request would be just over the limit.
+	const sizes = await opPushSizes(1_000 + Math.ceil((1_048_576 + 30 - small) / 2));
+
+	expect(sizes).toHaveLength(1);
+});
+
+it("pushes one op that fills a request exactly, as it did without statements", async () => {
+	const size = async (length: number) => {
+		const f = await fixture();
+		incremental(f);
+		f.seed("client", "only", "x".repeat(length));
+		await syncScopedChannelOnce(f.options);
+		return posts(f);
+	};
+	const [measured] = await size(1_046_000);
+	const length = 1_046_000 + 1_048_576 - (measured?.bodyBytes.byteLength ?? 0);
+
+	const sent = await size(length);
+
+	expect(sent.map((request) => request.bodyBytes.byteLength)).toEqual([1_048_576]);
+	const body = JSON.parse(Buffer.from(sent[0]?.bodyBytes ?? []).toString());
+	expect(body.sync_features).not.toContain("author_statement_v1");
 });
 
 it("leaves out of a split retry a memory that moved while the first request was in flight", async () => {

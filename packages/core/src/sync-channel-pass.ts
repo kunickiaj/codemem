@@ -40,6 +40,7 @@ import type { SecretScanner } from "./secret-scanner.js";
 import { buildDirectPeerAuthHeaders } from "./sync-auth.js";
 import {
 	LOCAL_SYNC_FEATURES,
+	pushSyncFeatures,
 	SYNC_CAPABILITY_HEADER,
 	SYNC_FEATURES_HEADER,
 	supportsSyncFeature,
@@ -53,7 +54,12 @@ import {
 	saveSyncChannelCompletedBoundary,
 	saveSyncChannelOutboundAck,
 } from "./sync-channel-progress.js";
-import { syncEntryTooLargeMessage } from "./sync-entry-size.js";
+import {
+	hasStatement,
+	statementsThatFit,
+	syncEntryTooLargeMessage,
+	withoutStatement,
+} from "./sync-entry-size.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
 import { ensureDeviceIdentity, fingerprintPublicKey } from "./sync-identity.js";
 import {
@@ -498,7 +504,7 @@ function pushBody(
 			...legacySourceGenerationFields(scopeId, admission),
 			ops,
 			sync_capability: "scoped",
-			sync_features: LOCAL_SYNC_FEATURES,
+			sync_features: pushSyncFeatures(),
 		}),
 	);
 }
@@ -509,7 +515,8 @@ function planBatches(
 	admission?: LegacySourceAdmission,
 ): ReplicationOp[][] {
 	if (ops.length === 0) return [];
-	if (pushBody(scopeId, ops, admission).length <= MAX_BODY_BYTES) return [ops];
+	if (pushBody(scopeId, ops.map(withoutStatement), admission).length <= MAX_BODY_BYTES)
+		return [ops];
 	if (ops.length === 1) throw new Error("channel operation too large");
 	const middle = Math.floor(ops.length / 2);
 	return [
@@ -533,10 +540,17 @@ function checkPushReply(payload: Record<string, unknown> | null, scopeId: string
 }
 
 /** The ops of a batch the peer may receive now, as they go out. */
-function sendableNow(context: Context, batch: ReplicationOp[]): ReplicationOp[] {
+function sendableNow(
+	context: Context,
+	batch: ReplicationOp[],
+	onProjectMoveHeld?: (op: ReplicationOp) => void,
+): ReplicationOp[] {
 	if (context.coordinatorFreeLane)
 		return coordinatorFreeSendableNow(context.db, batch, laneOf(context));
-	return opsStillSendableToPeer(context.db, batch, context.peerDeviceId, context.local.device_id);
+	return opsStillSendableToPeer(context.db, batch, context.peerDeviceId, context.local.device_id, {
+		keysDir: context.keysDir,
+		onProjectMoveHeld,
+	});
 }
 
 function laneOf(context: Context) {
@@ -554,6 +568,8 @@ interface ChannelPushBatch {
 	admission?: LegacySourceAdmission;
 	acknowledge?: (ops: ReplicationOp[]) => void;
 	holdReceiverOnly?: (op: ReplicationOp) => void;
+	/** Set after the peer found a request with statements too large. */
+	withoutStatements?: boolean;
 }
 
 async function pushBatch(
@@ -574,6 +590,7 @@ async function pushBatch(
 	const prepare = () => {
 		try {
 			ops = decide(context, batch);
+			ops = options.withoutStatements ? ops.map(withoutStatement) : statementsThatFit(ops);
 			const bodyBytes = pushBody(context.scopeId, ops, admission);
 			return { bodyBytes, headers: signedHeaders(context, "POST", url, bodyBytes) };
 		} catch (error) {
@@ -588,6 +605,9 @@ async function pushBatch(
 		return holdChannelPush(context, execute, ops, payload, options);
 	if (canSplitChannelPush(status, payload, ops))
 		return splitChannelPush(context, execute, ops, options);
+	// The peer's limit can be below this device's. One entry goes again as it would without a statement.
+	if (status === 413 && hasStatement(ops))
+		return pushBatch(context, execute, batch, { ...options, withoutStatements: true });
 	if (status !== 200) throw new Error("channel push failed");
 	checkPushReply(payload, context.scopeId);
 	checkAuthorization(context);
@@ -702,6 +722,7 @@ function openFencedPostPage(
 		db.transaction(() => {
 			requireChannelPostWindow(context, boundary, admission);
 			return opsStillSendableToPeer(db, ops, peerDeviceId, local.device_id, {
+				keysDir: context.keysDir,
 				legacySourceCutoff: cutoff,
 				onProjectMoveHeld: fence.record,
 			});
@@ -769,6 +790,7 @@ async function pushFencedOutboundPage(
 		context.peerDeviceId,
 		{
 			localDeviceId: context.local.device_id,
+			keysDir: context.keysDir,
 			legacySourceCutoff: post.cutoff,
 			onProjectMoveHeld: post.fence.record,
 			supportsReassignScope: supportsSyncFeature(features, "reassign_scope"),
@@ -868,6 +890,7 @@ async function pushOutboundPage(
 	const fence = projectMoveOutboundFence(window, scan.from);
 	const [ops, cursor] = filterReplicationOpsForSyncWithStatus(db, window, peerDeviceId, {
 		localDeviceId: context.local.device_id,
+		keysDir: context.keysDir,
 		onProjectMoveHeld: fence.record,
 		supportsReassignScope: supportsSyncFeature(features, "reassign_scope"),
 	});
@@ -887,10 +910,7 @@ async function pushOutboundPage(
 	// what the peer already applied instead of resending the whole window next pass.
 	for (const batch of planBatches(scopeId, unsent)) {
 		await pushBatch(context, execute, batch, {
-			decide: (ctx, pending) =>
-				opsStillSendableToPeer(ctx.db, pending, ctx.peerDeviceId, ctx.local.device_id, {
-					onProjectMoveHeld: fence.record,
-				}),
+			decide: (ctx, pending) => sendableNow(ctx, pending, fence.record),
 			acknowledge: (sent) => {
 				db.transaction(() => recordChannelSend(context, sent))();
 				for (const op of sent) scan.delivered.add(op.op_id);
@@ -1583,7 +1603,11 @@ async function pullWithSnapshot(
 }
 
 function laneSnapshotOptions(context: Context) {
-	return { localDeviceId: context.local.device_id, peerDeviceId: context.peerDeviceId };
+	return {
+		localDeviceId: context.local.device_id,
+		peerDeviceId: context.peerDeviceId,
+		keysDir: context.keysDir,
+	};
 }
 
 /**
@@ -1597,6 +1621,7 @@ async function pushSnapshotBatch(
 	state: SnapshotState,
 	keys: string[],
 	progress: PushProgress,
+	withoutStatements = false,
 ): Promise<number> {
 	const itemsNow = () =>
 		coordinatorFreeSnapshotItemsForKeys(context.db, keys, laneSnapshotOptions(context));
@@ -1607,6 +1632,7 @@ async function pushSnapshotBatch(
 	const [status, payload] = await execute("POST", url, {
 		prepare: () => {
 			items = itemsNow();
+			items = withoutStatements ? items.map(withoutStatement) : statementsThatFit(items);
 			const bodyBytes = Buffer.from(
 				JSON.stringify({
 					generation: state.generation,
@@ -1622,6 +1648,8 @@ async function pushSnapshotBatch(
 		const first = await pushSnapshotBatch(context, execute, state, keys.slice(0, middle), progress);
 		return first + (await pushSnapshotBatch(context, execute, state, keys.slice(middle), progress));
 	}
+	if (status === 413 && hasStatement(items))
+		return pushSnapshotBatch(context, execute, state, keys, progress, true);
 	if (status !== 200) throw new Error("channel snapshot push failed");
 	checkPushReply(payload, DEFAULT_SYNC_SCOPE_ID);
 	checkAuthorization(context);

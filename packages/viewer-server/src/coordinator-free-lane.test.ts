@@ -24,6 +24,7 @@ import { servePeerHttpConnection } from "../../core/src/peer-http-server.js";
 import { syncCoordinatorFreeChannelOnce } from "../../core/src/sync-channel-pass.js";
 import { updatePeerAddresses } from "../../core/src/sync-peer-addresses.js";
 import { createSyncApp } from "./index.js";
+import { takeLookupsWithoutKeysDir } from "./signing-key-watch-test-fixtures.js";
 import {
 	createSyncChannelDispatcher,
 	type SyncChannelRequest,
@@ -31,6 +32,12 @@ import {
 } from "./sync-channel-dispatch.js";
 import { openNoisePair } from "./sync-channel-pass-test-fixtures.js";
 import { channelRouteAllowed } from "./sync-server-mode.js";
+
+vi.mock("../../core/src/writer-statement.js", async (original) => {
+	const { watchSigningKeys } = await import("./signing-key-watch-test-fixtures.js");
+	return watchSigningKeys(await original());
+});
+afterEach(() => expect(takeLookupsWithoutKeysDir()).toBe(0));
 
 // Runs right before a lane transaction, after the exchange's earlier checks, as another
 // process changing the pairing in between would.
@@ -75,7 +82,7 @@ function device(name: string) {
 	const [deviceId] = ensureDeviceIdentity(db, { keysDir });
 	db.close();
 	const publicKey = loadPublicKey(keysDir) ?? "";
-	const store = new MemoryStore(dbPath);
+	const store = new MemoryStore(dbPath, { keysDir });
 	cleanups.push(() => store.close());
 	const pin = publicKey.trim().split(/\s+/).slice(0, 2).join(" ");
 	return { name, store, keysDir, dbPath, deviceId, publicKey, pin };

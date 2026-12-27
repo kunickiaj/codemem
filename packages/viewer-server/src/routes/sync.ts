@@ -218,6 +218,7 @@ import {
 	removeNamesFromMetadata,
 	removePeerFromThisDevice,
 	renameRecipientPolicyTeam,
+	replyStatementsThatFit,
 	repositoryIdentitiesByWorkspace,
 	repositoryIdentityForWorkspace,
 	requestJson,
@@ -4501,6 +4502,7 @@ function filterOpsForPeer(
 		received: options.received,
 		supportsReassignScope: options.supportsReassignScope,
 		legacySourceCutoff: options.legacySourceCutoff,
+		keysDir: syncKeysDir(),
 		onProjectMoveHeld: (_op, before) => {
 			if (cursorBeforeHold === undefined) cursorBeforeHold = before;
 		},
@@ -5804,6 +5806,7 @@ function serveAuthorizedSnapshot(
 		);
 		const result = loadMemorySnapshotPageForPeer(store.db, {
 			...pageRequest,
+			keysDir: syncKeysDir(),
 			maxEntryBytes: entryByteLimit(options.mode),
 			peerDeviceId,
 			localDeviceId,
@@ -5823,7 +5826,7 @@ function serveAuthorizedSnapshot(
 			baseline_cursor: result.boundary.baseline_cursor,
 			retained_floor_cursor: result.boundary.retained_floor_cursor,
 			sync_capability: LOCAL_SYNC_CAPABILITY,
-			items: result.items,
+			items: replyStatementsThatFit(result.items, entryByteLimit(options.mode)),
 			next_page_token: result.nextPageToken,
 			has_more: result.hasMore,
 		});
@@ -5941,7 +5944,7 @@ function servePeerPullWindow(
 		snapshot_id: boundary.snapshot_id,
 		baseline_cursor: boundary.baseline_cursor,
 		retained_floor_cursor: boundary.retained_floor_cursor,
-		ops,
+		ops: replyStatementsThatFit(ops, maxEntryBytes),
 		next_cursor: ack,
 		...(scanCursor ? { scan_cursor: scanCursor } : {}),
 		skipped: filtered.skipped,

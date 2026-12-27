@@ -29,6 +29,7 @@ describe("peer_removal_check feature", () => {
 		setLocalSyncFeature("relay", true);
 		try {
 			expect(LOCAL_SYNC_FEATURES).toEqual([
+				"author_statement_v1",
 				"peer_removal_check",
 				"project_boundary_migration_v1",
 				"reassign_scope",
@@ -39,6 +40,7 @@ describe("peer_removal_check feature", () => {
 			setLocalSyncFeature("relay", false);
 		}
 		expect(LOCAL_SYNC_FEATURES).toEqual([
+			"author_statement_v1",
 			"peer_removal_check",
 			"project_boundary_migration_v1",
 			"reassign_scope",

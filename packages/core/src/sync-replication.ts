@@ -43,12 +43,14 @@ import {
 	checkArrivingChanges,
 	type SyncRules,
 } from "./memory-author-check.js";
+import { pinnedKey } from "./memory-author-keys.js";
 import { MEMORY_AUTHOR_CHECK_ENABLED } from "./memory-author-switch.js";
 import { clockDeviceIdFromMetadataJson } from "./memory-clock.js";
 import { chunkCopyLookups, copyScopeKey, duplicatedCopyKeys } from "./memory-copy-lookups.js";
 import {
 	copyRemovedHere,
 	endCopyRemovedHere,
+	memoryCopyId,
 	memoryWrittenHere,
 	recordOpCopy,
 	removedHereIdsSql,
@@ -147,13 +149,14 @@ import {
 	type ReadVersion,
 	recordSentPerson,
 	withSentPerson,
+	writtenOnlyHere,
 } from "./sent-memory-person.js";
 import { snapshotSessionExportKeysForMemoryIds } from "./session-export-identity-mutation.js";
 import { copiesMovedOutOfScope } from "./snapshot-moved-copy-guard.js";
 import { openSnapshotReceiptWindow } from "./snapshot-receipt-continuation.js";
 import { clearScopeSnapshotResume, clearSnapshotResume } from "./snapshot-resume.js";
 import { storedAuthor, withoutNames } from "./stored-memory-author.js";
-import { SyncEntryTooLargeError, syncEntryBytes } from "./sync-entry-size.js";
+import { SyncEntryTooLargeError, syncEntryBytes, withoutStatement } from "./sync-entry-size.js";
 import { loadRuntimeSigningPublicKey } from "./sync-identity.js";
 import {
 	ensureSyncTransferActivitySchema,
@@ -163,7 +166,7 @@ import {
 } from "./sync-transfer-activity.js";
 import { recordSyncTransferFailure } from "./sync-transfer-failure.js";
 import { storedSyncVisibilityAllowed, syncVisibilityAllowed } from "./sync-visibility.js";
-import { deriveTags } from "./tags.js";
+import { receivedTagsText } from "./tags.js";
 import { TransferPausedError } from "./transfer-paused.js";
 import type {
 	ReplicationOp,
@@ -179,6 +182,14 @@ import {
 	recordingUnapplied,
 	type UnappliedReason,
 } from "./unapplied-changes.js";
+import {
+	ownWriterStatement,
+	verifyWriterStatement,
+	type WrittenVersion,
+	withStatement,
+	writerContentDigest,
+} from "./writer-statement.js";
+import { storeWriterStatement } from "./writer-statement-schema.js";
 
 export { syncVisibilityAllowed } from "./sync-visibility.js";
 
@@ -290,6 +301,8 @@ export interface LoadMemorySnapshotPageForPeerOptions {
 	generation?: number | null;
 	snapshotId?: string | null;
 	baselineCursor?: string | null;
+	/** Where this device's signing key is, for statements about the versions it wrote. */
+	keysDir?: string;
 }
 
 export interface LoadMemorySnapshotPageForPeerResult {
@@ -572,28 +585,6 @@ function parseMemoryPayload(
 	};
 }
 
-/**
- * Resolve tags_text for a replicated memory: use incoming tags if non-empty,
- * otherwise derive tags from available metadata (kind, title, concepts, files).
- */
-function resolveReplicatedTags(payload: MemoryPayload): string {
-	const incoming = (payload.tags_text ?? "").trim();
-	if (incoming) return incoming;
-	const concepts = Array.isArray(payload.concepts) ? payload.concepts.map(String) : [];
-	const filesRead = Array.isArray(payload.files_read) ? payload.files_read.map(String) : [];
-	const filesModified = Array.isArray(payload.files_modified)
-		? payload.files_modified.map(String)
-		: [];
-	const tags = deriveTags({
-		kind: payload.kind ?? "",
-		title: payload.title ?? undefined,
-		concepts,
-		filesRead,
-		filesModified,
-	});
-	return tags.join(" ");
-}
-
 function normalizeCursor(value: string | null | undefined): string | null {
 	const trimmed = String(value ?? "").trim();
 	return trimmed.length > 0 ? trimmed : null;
@@ -846,7 +837,7 @@ export function chunkOpsBySize(ops: ReplicationOp[], maxBytes: number): Replicat
 	let currentBytes = WRAPPER_OVERHEAD;
 
 	for (const op of ops) {
-		const opBytes = encoder.encode(JSON.stringify(op)).byteLength;
+		const opBytes = encoder.encode(JSON.stringify(withoutStatement(op))).byteLength;
 		const addedBytes = current.length === 0 ? opBytes : opBytes + COMMA_OVERHEAD;
 
 		if (currentBytes + addedBytes <= maxBytes) {
@@ -1917,7 +1908,7 @@ function snapshotItemForPeer(
 		String(row.memory.updated_at ?? row.memory.created_at ?? new Date().toISOString()),
 		snapshotClockDeviceId(payload, row.memory),
 	] as const;
-	return {
+	const item: SyncMemorySnapshotItem = {
 		entity_id: importKey,
 		op_type: deleted ? "delete" : "upsert",
 		payload_json: toJson(
@@ -1933,6 +1924,7 @@ function snapshotItemForPeer(
 		clock_updated_at: clock[1],
 		clock_device_id: clock[2],
 	};
+	return deleted ? item : signedEntry(db, item, row.memory, copy.scopeId, options.keysDir);
 }
 
 function snapshotCopyCutoffRefuses(
@@ -1967,6 +1959,8 @@ export interface CoordinatorFreeSnapshotPageOptions {
 	maxEntryBytes?: number;
 	/** Rows one page may read. A page that reaches it ends there, short or not, with a token. */
 	maxScannedRows?: number;
+	/** Where this device's signing key is, for statements about the versions it wrote. */
+	keysDir?: string;
 }
 
 const COORDINATOR_FREE_SNAPSHOT_SCAN_ROWS = 2000;
@@ -3093,6 +3087,8 @@ export interface FilterReplicationOpsForSyncOptions {
 	legacySourceCutoff?: LegacySourceCutoffSelection;
 	/** Serve local-default to sync without a coordinator, under its rules, and nothing else. */
 	coordinatorFree?: CoordinatorFreeOutboundRules;
+	/** Where this device's signing key is, for statements about the versions it wrote. */
+	keysDir?: string;
 }
 
 /**
@@ -3657,6 +3653,52 @@ function outboundDecision(
 	return { op: { ...op, payload_json: toJson(content) } };
 }
 
+/**
+ * The entry with this device's statement about it, when the entry is the version that the device
+ * wrote and its row still holds: the same revision, time and writer. The writer an entry names can
+ * come from another device, so only a copy created here and changed by no other device is signed.
+ */
+function signedEntry<T extends SyncMemorySnapshotItem>(
+	db: Database,
+	entry: T,
+	row: MemoryItemRow,
+	scopeId: string | null,
+	keysDir: string | undefined,
+): T {
+	const held =
+		Number(row.rev ?? 0) === entry.clock_rev &&
+		row.updated_at === entry.clock_updated_at &&
+		clockDeviceIdFromMetadataJson(row.metadata_json) === entry.clock_device_id;
+	const content = parsePayload(entry.payload_json);
+	if (!held || !scopeId || !content || !writtenOnlyHere(db, row.id)) return entry;
+	const version = {
+		entityId: entry.entity_id,
+		rev: entry.clock_rev,
+		updatedAt: entry.clock_updated_at,
+		writer: entry.clock_device_id,
+		scopeId,
+	};
+	return withStatement(entry, ownWriterStatement(db, keysDir, version, content));
+}
+
+/** An upsert, or the new side of a move, with the writer's statement about the content it carries. */
+function signedOp(
+	db: Database,
+	page: OutboundPage,
+	decision: OutboundDecision,
+	keysDir: string | undefined,
+): OutboundDecision {
+	if (decision.refusal) return decision;
+	// Content is rebuilt on every call, so a statement about an earlier build never stays on it.
+	const { author_statement: _earlier, ...op } = decision.op;
+	const row = currentCopyForOp(page, op)?.row;
+	const upsert = op.op_type === "upsert" || op.op_type === REASSIGN_SCOPE_OP_TYPE;
+	if (!row || !upsert || !op.payload_json) return { op };
+	const item = { ...op, op_type: "upsert" as const, payload_json: op.payload_json };
+	const signed = signedEntry(db, item, row, cleanText(op.scope_id), keysDir);
+	return { op: { ...signed, op_type: op.op_type } };
+}
+
 /** The placement a copy goes out with. Only the memory's creator names one. */
 function sentPlacement(db: Database, copy: Pick<MemoryItemRow, "id" | "import_key">) {
 	const id = storedPlacementId(db, copy.id);
@@ -3760,7 +3802,7 @@ export function opsStillSendableToPeer(
 	localDeviceId: string | null,
 	options: Pick<
 		FilterReplicationOpsForSyncOptions,
-		"coordinatorFree" | "onProjectMoveHeld" | "legacySourceCutoff"
+		"coordinatorFree" | "onProjectMoveHeld" | "legacySourceCutoff" | "keysDir"
 	> = {},
 ): ReplicationOp[] {
 	const cutoff = durableLegacyCutoff(db, options.legacySourceCutoff);
@@ -3779,12 +3821,12 @@ function readOpsStillSendableToPeer(
 	localDeviceId: string | null,
 	options: Pick<
 		FilterReplicationOpsForSyncOptions,
-		"coordinatorFree" | "onProjectMoveHeld" | "legacySourceCutoff"
+		"coordinatorFree" | "onProjectMoveHeld" | "legacySourceCutoff" | "keysDir"
 	>,
 ): ReplicationOp[] {
 	const page = outboundPage(db, ops, { localDeviceId, coordinatorFree: options.coordinatorFree });
 	return ops.flatMap((op) => {
-		const decision = finalOutboundDecision(db, page, op, peerDeviceId, options.legacySourceCutoff);
+		const decision = finalOutboundDecision(db, page, op, peerDeviceId, options);
 		if (decision.refusal?.projectMoveHeld) options.onProjectMoveHeld?.(op, null);
 		return decision.refusal ? [] : [decision.op];
 	});
@@ -3795,7 +3837,10 @@ function finalOutboundDecision(
 	page: OutboundPage,
 	op: ReplicationOp,
 	peerDeviceId: string,
-	cutoff: LegacySourceCutoffSelection | undefined,
+	{
+		legacySourceCutoff: cutoff,
+		keysDir,
+	}: Pick<FilterReplicationOpsForSyncOptions, "legacySourceCutoff" | "keysDir">,
 ): OutboundDecision {
 	const refusal = legacyOpRefusal(db, page, op, cutoff);
 	if (refusal) return { refusal };
@@ -3805,15 +3850,13 @@ function finalOutboundDecision(
 	const payload = op.entity_type === "memory_item" ? parsePayload(op.payload_json) : null;
 	// A lane deletion is decided again too: its copy must still be deleted and readable.
 	if (!opCarriesMemoryContent(op, payload) && !page.coordinatorFree) return { op };
-	return outboundReceiptDecision(
+	const decision = outboundReceiptDecision(
 		db,
 		outboundDecision(db, op, payload, peerDeviceId, page),
 		page.localDeviceId,
-		{
-			cutoff,
-			admitted: payload,
-		},
+		{ cutoff, admitted: payload },
 	);
+	return opCarriesMemoryContent(op, payload) ? signedOp(db, page, decision, keysDir) : decision;
 }
 
 function existingMemoryFilterContext(
@@ -4178,15 +4221,16 @@ function windowContentDecision(
 	payload: Record<string, unknown> | null,
 	peerDeviceId: string | null,
 	page: OutboundPage | null,
-	{ legacySourceCutoff: cutoff }: FilterReplicationOpsForSyncOptions,
+	{ legacySourceCutoff: cutoff, keysDir }: FilterReplicationOpsForSyncOptions,
 ): OutboundDecision {
 	if (!page) return { op };
-	return outboundReceiptDecision(
+	const decision = outboundReceiptDecision(
 		db,
 		outboundDecision(db, op, payload, peerDeviceId, page),
 		page.localDeviceId,
 		{ cutoff },
 	);
+	return opCarriesMemoryContent(op, payload) ? signedOp(db, page, decision, keysDir) : decision;
 }
 
 function opPayloadRefusal(
@@ -7016,10 +7060,78 @@ function settleInboundCopy(
 		asStringArrayOrNull(payload.concepts),
 	);
 	const evidence = options.authorCheck?.evidenceOf(op);
-	if (!evidence) return;
-	const actorId = update ? update.sentActorId : payload.actor_id;
-	recordSentPerson(db, memoryId, { actorId, metadata: payload.metadata_json });
-	recordReceivedEvidence(db, memoryId, evidence, update);
+	if (evidence) {
+		const actorId = update ? update.sentActorId : payload.actor_id;
+		recordSentPerson(db, memoryId, { actorId, metadata: payload.metadata_json });
+		recordReceivedEvidence(db, memoryId, evidence, update);
+	}
+	keepWriterStatement(db, memoryId, op, {
+		senderDeviceId: inboundMoveSender(options),
+		scopeId: cleanText(op.scope_id),
+	});
+}
+
+/** The copy's content as this device would send it on, or null when the row isn't this version. */
+function storedVersionContent(
+	db: Database,
+	memoryId: number,
+	version: WrittenVersion,
+): Record<string, unknown> | null {
+	const found = db
+		.prepare(
+			`SELECT memory.*, session.project AS session_project FROM memory_items AS memory
+			 JOIN sessions AS session ON session.id = memory.session_id WHERE memory.id = ?`,
+		)
+		.get(memoryId) as (MemoryItemRow & { session_project: string | null }) | undefined;
+	if (!found) return null;
+	const { session_project: sessionProject, ...row } = found;
+	const same =
+		row.import_key === version.entityId &&
+		row.scope_id === version.scopeId &&
+		Number(row.rev ?? 0) === version.rev &&
+		row.updated_at === version.updatedAt &&
+		clockDeviceIdFromMetadataJson(row.metadata_json) === version.writer;
+	if (!same || sentAsDeletion(row as MemoryItemRow)) return null;
+	const content = buildPayloadFromMemoryRow(row as MemoryItemRow);
+	return { ...content, project: cleanText(sessionProject) };
+}
+
+/**
+ * Keeps an arriving statement beside the copy it came with: only the sender's own, about the version
+ * now stored, under the sender's current pin, and only while the stored copy gives the same digest,
+ * so that this device could pass it on. Anything else stores nothing and changes nothing else.
+ */
+export function keepWriterStatement(
+	db: Database,
+	memoryId: number,
+	arrived: Pick<
+		ReplicationOp,
+		| "entity_id"
+		| "clock_rev"
+		| "clock_updated_at"
+		| "clock_device_id"
+		| "payload_json"
+		| "author_statement"
+	>,
+	{ senderDeviceId, scopeId }: { senderDeviceId: string | null; scopeId: string | null },
+): void {
+	if (!arrived.author_statement || !scopeId || senderDeviceId !== arrived.clock_device_id) return;
+	const pin = pinnedKey(db, arrived.clock_device_id);
+	const wire = parsePayload(arrived.payload_json);
+	if (!pin || !wire) return;
+	const version = {
+		entityId: arrived.entity_id,
+		rev: arrived.clock_rev,
+		updatedAt: arrived.clock_updated_at,
+		writer: arrived.clock_device_id,
+		scopeId,
+	};
+	const expected = { version, content: wire, publicKey: pin.publicKey };
+	const statement = verifyWriterStatement(arrived.author_statement, expected);
+	const stored = statement ? storedVersionContent(db, memoryId, version) : null;
+	if (!statement || !stored) return;
+	if (writerContentDigest(stored, version) !== writerContentDigest(wire, version)) return;
+	storeWriterStatement(db, memoryCopyId(db, memoryId), statement);
 }
 
 /** The one copy that the creator's own notice names by its placement, or null. */
@@ -7830,7 +7942,7 @@ function applyReplicationOpsInternal(
 								subtitle: payload.subtitle,
 								body_text: payload.body_text ?? "",
 								confidence: payload.confidence != null ? Number(payload.confidence) : 0.5,
-								tags_text: resolveReplicatedTags(payload),
+								tags_text: receivedTagsText(payload),
 								active: payload.active != null ? Number(payload.active) : 1,
 								created_at: payload.created_at ?? op.clock_updated_at,
 								updated_at: op.clock_updated_at,

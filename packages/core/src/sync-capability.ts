@@ -26,19 +26,29 @@ export const SYNC_FEATURES = [
 	"relay_aware",
 	"peer_removal_check",
 	"project_boundary_migration_v1",
+	"author_statement_v1",
 ] as const;
 // `relay_aware` marks a build that reports `relay` truthfully, so a peer can tell "this device
 // runs no relay client" from "this device predates the `relay` feature". `relay` itself is
 // advertised only by a viewer that runs a relay client; see `setLocalSyncFeature`.
 // `peer_removal_check` marks a build that asks the coordinator about removed peers at each
 // refresh and reports `applied_removal_seq` in presence. A build without it never drops a
-// removed peer's pairing. The list stays sorted, as `setLocalSyncFeature` keeps it.
+// removed peer's pairing. `author_statement_v1` marks a build that signs the versions it wrote.
+// The list stays sorted, as `setLocalSyncFeature` keeps it.
 export const LOCAL_SYNC_FEATURES: SyncFeature[] = [
+	"author_statement_v1",
 	"peer_removal_check",
 	"project_boundary_migration_v1",
 	"reassign_scope",
 	"relay_aware",
 ];
+
+/**
+ * The features a push body names. A push is held to a size limit, and a peer reads whether this
+ * device signs from its status, so that name stays out.
+ */
+export const pushSyncFeatures = (): SyncFeature[] =>
+	LOCAL_SYNC_FEATURES.filter((feature) => feature !== "author_statement_v1");
 
 /**
  * Turn a locally advertised feature on or off for this process. The viewer calls

@@ -74,7 +74,7 @@ export function laneDevice(name: string): LaneDevice {
 	const [deviceId] = ensureDeviceIdentity(db, { keysDir });
 	db.close();
 	const publicKey = loadPublicKey(keysDir) ?? "";
-	const store = new MemoryStore(dbPath);
+	const store = new MemoryStore(dbPath, { keysDir });
 	cleanups.push(() => store.close());
 	const pin = publicKey.trim().split(/\s+/).slice(0, 2).join(" ");
 	return { name, store, keysDir, dbPath, deviceId, publicKey, pin };

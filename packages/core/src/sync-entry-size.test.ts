@@ -2,9 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
 	entriesWithinLimit,
 	parseSyncEntryTooLarge,
+	replyStatementsThatFit,
 	SyncEntryTooLargeError,
+	statementsThatFit,
+	syncEntryBytes,
 	syncEntryTooLargeMessage,
 } from "./sync-entry-size.js";
+import { chunkOpsBySize } from "./sync-replication.js";
+import type { ReplicationOp } from "./types.js";
 
 const MiB = 1024 * 1024;
 
@@ -70,5 +75,57 @@ describe("sync entry size", () => {
 		const reply = { error: "sync_entry_too_large", kind: "op", bytes: MiB, limit: 1 };
 		for (const key of ["line\nbreak", "\u001b[31mred", "x".repeat(201), 42])
 			expect(parseSyncEntryTooLarge({ ...reply, key })?.key).toBe("unknown");
+	});
+});
+
+describe("sizes with a writer's statement", () => {
+	const statement = { payload: "p".repeat(400), signature: "s".repeat(88) };
+	const signed = (body: number) => ({ body: "x".repeat(body), author_statement: statement });
+	const bare = (body: number) => ({ body: "x".repeat(body) });
+
+	it("leaves the statement out of an entry's size", () => {
+		expect(syncEntryBytes(signed(10))).toBe(syncEntryBytes(bare(10)));
+	});
+
+	it("keeps statements that there is room for", () => {
+		const entries = [signed(10), bare(10)];
+
+		expect(replyStatementsThatFit(entries, 2_000)).toEqual(entries);
+	});
+
+	it("drops statements that would take a page past what it can carry", () => {
+		// Two entries that fit one request together only without their statements.
+		const half = MiB / 2 - 2_448;
+
+		expect(statementsThatFit([signed(half), signed(half)])).toEqual([signed(half), bare(half)]);
+	});
+
+	it("keeps a statement at exactly the room there is, and drops it one byte over", () => {
+		const room = MiB - 4096;
+		const fill = room - (Buffer.byteLength(JSON.stringify(signed(0))) + 1);
+
+		expect(statementsThatFit([signed(fill)])).toEqual([signed(fill)]);
+		expect(statementsThatFit([signed(fill + 1)])).toEqual([bare(fill + 1)]);
+	});
+
+	it("keeps a statement at exactly the transport's limit, and drops it one byte under", () => {
+		const limit = Buffer.byteLength(JSON.stringify(signed(100))) + 1;
+
+		expect(replyStatementsThatFit([signed(100)], limit)).toEqual([signed(100)]);
+		expect(replyStatementsThatFit([signed(100)], limit - 1)).toEqual([bare(100)]);
+	});
+
+	it("gives a reply the room of a response, above a request's", () => {
+		const large = signed(2 * MiB);
+
+		expect(replyStatementsThatFit([large])).toEqual([large]);
+		expect(statementsThatFit([large])).toEqual([bare(2 * MiB)]);
+	});
+
+	it("leaves statements out of the size of a push batch", () => {
+		const ops = [signed(100), signed(100)] as unknown as ReplicationOp[];
+		const bareBytes = Buffer.byteLength(JSON.stringify({ ops: [bare(100), bare(100)] }));
+
+		expect(chunkOpsBySize(ops, bareBytes)).toEqual([ops]);
 	});
 });

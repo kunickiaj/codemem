@@ -27,6 +27,7 @@ import {
 	DEFAULT_SYNC_SCOPE_ID,
 	filterReplicationOpsForSyncWithStatus,
 	getSyncResetState,
+	keepWriterStatement,
 	opsStillSendableToPeer,
 	replicationOpRequiresPersonalScopeAuthorization,
 	syncProjectAllowed,
@@ -423,6 +424,7 @@ export function coordinatorFreeOutboundOps(
 		context.peerDeviceId,
 		{
 			localDeviceId: context.localDeviceId,
+			keysDir: context.keysDir,
 			coordinatorFree: coordinatorFreeOutboundRules(db, context),
 		},
 	);
@@ -436,6 +438,7 @@ export function coordinatorFreeSendableNow(
 	context: CoordinatorFreeOutboundContext,
 ): ReplicationOp[] {
 	return opsStillSendableToPeer(db, ops, context.peerDeviceId, context.localDeviceId, {
+		keysDir: context.keysDir,
 		coordinatorFree: coordinatorFreeOutboundRules(db, context),
 	});
 }
@@ -639,6 +642,7 @@ function snapshotItemOp(item: SyncMemorySnapshotItem, sender: string): Replicati
 		device_id: sender,
 		created_at: item.clock_updated_at,
 		scope_id: DEFAULT_SYNC_SCOPE_ID,
+		author_statement: item.author_statement,
 	};
 }
 
@@ -797,6 +801,11 @@ function applyOne(db: Database, op: ReplicationOp, context: ApplyContext, totals
 			recordSentPerson(db, id, sent);
 			recordReceivedEvidence(db, id, evidence);
 		}
+		// Again, now that the fields apply had kept from the earlier version are gone.
+		keepWriterStatement(db, id, op, {
+			senderDeviceId: context.peerDeviceId,
+			scopeId: DEFAULT_SYNC_SCOPE_ID,
+		});
 	}
 	totals.written.push(id);
 }

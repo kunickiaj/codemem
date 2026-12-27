@@ -12,6 +12,7 @@ import {
 } from "./managed-transfer-permission-contract.js";
 import { getVerifiedMemorySource, memorySourceNamespace } from "./memory-source-identity.js";
 import { buildAuthHeaders, verifySignature } from "./sync-auth.js";
+import { statementsThatFit } from "./sync-entry-size.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import {
 	getSyncResetState,
@@ -115,8 +116,10 @@ function signSnapshotPage(
 	boundary: ManagedTransferPageBoundary,
 	plan: ManagedSnapshotPagePlan,
 ): SignedManagedTransferPage {
-	const page = db.transaction(() => readSnapshotPage(db, context, plan)).deferred();
-	const bytes = Buffer.from(JSON.stringify(page));
+	const { keysDir } = boundary.permission;
+	const page = db.transaction(() => readSnapshotPage(db, context, { ...plan, keysDir })).deferred();
+	const sent = { ...page, items: statementsThatFit(page.items) };
+	const bytes = Buffer.from(JSON.stringify(sent));
 	const { requestNonce, permission } = boundary;
 	if (!validEnvelope(context, bytes, requestNonce)) throw new TransferPausedError(context.scopeId);
 	const headers = (permission.sign ?? buildAuthHeaders)(
@@ -140,7 +143,7 @@ function signSnapshotPage(
 function readSnapshotPage(
 	db: Database,
 	context: ManagedTransferContext,
-	plan: ManagedSnapshotPagePlan,
+	plan: ManagedSnapshotPagePlan & { keysDir?: string },
 ) {
 	const { scopeId, groupId, coordinatorId, membershipEpoch, window, sender, receiver } = context;
 	const peer = db
@@ -174,6 +177,7 @@ function readSnapshotPage(
 		baselineCursor: reset.baseline_cursor,
 		pageToken: window.pageToken,
 		limit: plan.limit,
+		keysDir: plan.keysDir,
 	});
 	if (
 		result.hasMore !== (plan.nextPageToken !== null) ||

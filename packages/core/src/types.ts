@@ -325,6 +325,8 @@ export interface ReplicationOp {
 	device_id: string;
 	created_at: string;
 	scope_id: string | null;
+	/** The writer's signed statement about this version, as received. Unchecked until verified. */
+	author_statement?: unknown;
 }
 
 export interface ReplicationScope {
@@ -459,6 +461,8 @@ export interface SyncMemorySnapshotItem {
 	clock_rev: number;
 	clock_updated_at: string;
 	clock_device_id: string;
+	/** The writer's signed statement about this version, as received. Unchecked until verified. */
+	author_statement?: unknown;
 }
 
 export interface ReplicationOpsPruneResult {

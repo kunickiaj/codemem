@@ -230,7 +230,7 @@ export function exportsPersonAsUnknown(db: Database, memoryId: number, read: Rea
  * Whether this copy was created here and no other device has changed it since. What is stored with a
  * copy can't show that, because this person's other devices send memories back that were made here.
  */
-function writtenOnlyHere(db: Database, memoryId: number): boolean {
+export function writtenOnlyHere(db: Database, memoryId: number): boolean {
 	const evidence = ["memory_copy_creations", "memory_copy_foreign_writes"];
 	if (!evidence.every((table) => tableExists(db, table))) return false;
 	return (

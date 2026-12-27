@@ -27,6 +27,7 @@ import { addPairAcceptanceSchema } from "./pair-acceptance.js";
 import { repositoryIdentitySql } from "./project.js";
 import { tableExists } from "./schema-lookups.js";
 import { addUnappliedChangesSchema } from "./unapplied-changes-schema.js";
+import { addWriterStatementSchema } from "./writer-statement-schema.js";
 
 export interface SchemaMigration {
 	/** Position in the list, counting from 1. A released step keeps its number and name. */
@@ -1310,6 +1311,11 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 		blocksOlderReleases: true,
 		needsExclusiveStore: true,
 		up: (db) => addAccessStateColumns(db),
+	},
+	{
+		id: 48,
+		name: "memory_writer_statements",
+		up: (db) => addWriterStatementSchema(db),
 	},
 ];
 

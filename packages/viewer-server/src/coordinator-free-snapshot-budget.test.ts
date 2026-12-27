@@ -24,9 +24,9 @@ const MANY_REQUESTS_MS = 30_000;
 beforeEach(() => laneSetup());
 afterEach(() => laneTeardown());
 
-function pairedDevices() {
-	const server = laneDevice("server");
-	const client = laneDevice("client");
+function pairedDevices(pair = "") {
+	const server = laneDevice(`server${pair}`);
+	const client = laneDevice(`client${pair}`);
 	lanePair(server, client);
 	return { server, client };
 }
@@ -83,6 +83,41 @@ it(
 		expect(results).toEqual(Array(3).fill(expect.objectContaining({ ok: true })));
 		expect(postsPerPass).toEqual([20, 20, 5]);
 		expect(laneActiveTitles(server)).toEqual(titles);
+	},
+	MANY_REQUESTS_MS,
+);
+
+const MAX_REQUEST_BYTES = 1_048_576;
+
+/** The bodies of the snapshot POSTs that send two memories with bodies of this length. */
+async function snapshotPosts(pair: string, bodyLength: number): Promise<number[]> {
+	const { server, client } = pairedDevices(pair);
+	const session = client.store.startSession({ project: "alpha" });
+	for (const title of ["first", "second"])
+		client.store.remember(session, "discovery", title, "a".repeat(bodyLength), 0.5, [], {
+			visibility: "shared",
+		});
+	const sizes: number[] = [];
+	const intercept = (request: SyncChannelRequest) => {
+		if (request.method === "POST" && isSnapshot(request)) sizes.push(request.bodyBytes.byteLength);
+		return null;
+	};
+	await laneExchange(server, client, { intercept });
+	return sizes;
+}
+
+it(
+	"leaves statements out of a snapshot request that they would overfill",
+	async () => {
+		const [small = 0] = await snapshotPosts("-a", 1_000);
+		// With both statements the request would be just over the limit.
+		const sizes = await snapshotPosts(
+			"-b",
+			1_000 + Math.ceil((MAX_REQUEST_BYTES + 30 - small) / 2),
+		);
+
+		expect(sizes).toHaveLength(1);
+		expect(sizes[0]).toBeLessThanOrEqual(MAX_REQUEST_BYTES);
 	},
 	MANY_REQUESTS_MS,
 );

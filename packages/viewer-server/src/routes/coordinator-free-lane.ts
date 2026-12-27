@@ -19,6 +19,7 @@ import {
 	loadReplicationOpsForPeer,
 	type MemoryStore,
 	PairingChangedError,
+	replyStatementsThatFit,
 	SnapshotItemError,
 	SyncEntryTooLargeError,
 	snapshotResumeCursor,
@@ -127,7 +128,7 @@ function pull(c: Context, input: CoordinatorFreeRequest): Response {
 		generation: result.boundary.generation,
 		snapshot_id: result.boundary.snapshot_id,
 		baseline_cursor: result.boundary.baseline_cursor,
-		ops,
+		ops: replyStatementsThatFit(ops, input.maxEntryBytes),
 		next_cursor: result.nextCursor ?? nextCursor,
 	});
 }
@@ -194,13 +195,14 @@ function snapshot(c: Context, input: CoordinatorFreeRequest): Response {
 				pageToken,
 				limit: Number.isFinite(rawLimit) ? rawLimit : 200,
 				maxEntryBytes: input.maxEntryBytes,
+				keysDir: input.keysDir,
 			}),
 		}))();
 		return c.json({
 			scope_id: DEFAULT_SYNC_SCOPE_ID,
 			generation: boundary.generation,
 			snapshot_id: boundary.snapshot_id,
-			items: read.page.items,
+			items: replyStatementsThatFit(read.page.items, input.maxEntryBytes),
 			next_page_token: read.page.nextPageToken,
 			resume_cursor: read.resume,
 		});

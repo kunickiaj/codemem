@@ -39,9 +39,53 @@ export class SyncEntryTooLargeError extends Error {
 	}
 }
 
-/** Serialized size of one page entry, as the page JSON carries it. */
+/** The entry as it would be without a writer's statement. */
+export function withoutStatement<T>(entry: T): T {
+	if (!entry || typeof entry !== "object" || !("author_statement" in entry)) return entry;
+	const { author_statement: _statement, ...rest } = entry;
+	return rest as T;
+}
+
+export const hasStatement = (entries: readonly unknown[]) =>
+	entries.some((entry) => withoutStatement(entry) !== entry);
+
+const serializedBytes = (entry: unknown) => Buffer.byteLength(JSON.stringify(entry)) + 1;
+
+/**
+ * Serialized size of one page entry. A writer's statement is left out, so it never changes where a
+ * page ends or which entry is refused.
+ */
 export function syncEntryBytes(entry: unknown): number {
-	return Buffer.byteLength(JSON.stringify(entry)) + 1;
+	return serializedBytes(withoutStatement(entry));
+}
+
+/** Bytes of entries that one request or signed page can carry around the rest of its body. */
+const REQUEST_ROOM_BYTES = 1_048_576 - 4096;
+
+/** Each entry keeps its statement only while all the entries stay within the room. */
+function fitting<T>(entries: readonly T[], roomBytes: number): T[] {
+	let total = entries.reduce((sum, entry) => sum + syncEntryBytes(entry), 0);
+	return entries.map((entry) => {
+		const bare = withoutStatement(entry);
+		if (bare === entry) return entry;
+		const added = serializedBytes(entry) - serializedBytes(bare);
+		if (total + added > roomBytes) return bare;
+		total += added;
+		return entry;
+	});
+}
+
+/** The entries as they go out in a request or a signed page. */
+export function statementsThatFit<T>(entries: readonly T[]): T[] {
+	return fitting(entries, REQUEST_ROOM_BYTES);
+}
+
+/** The same for a pull reply, which has a channel's response ceiling and so far more room. */
+export function replyStatementsThatFit<T>(
+	entries: readonly T[],
+	maxEntryBytes = CHANNEL_MAX_ENTRY_BYTES,
+): T[] {
+	return fitting(entries, maxEntryBytes);
 }
 
 /** Returns the entries unchanged, or throws for the first one over the limit. */

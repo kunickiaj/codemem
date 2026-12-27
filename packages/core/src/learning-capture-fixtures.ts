@@ -22,10 +22,13 @@ export const rewindMemoryAuthor = `
 `;
 
 /**
- * Removes what schema steps 35 to 47 add, except for steps 43 and 47, which can run again over
+ * Removes what schema steps 35 to 48 add, except for steps 43 and 47, which can run again over
  * their own tables. The caller drops the steps from the ledger.
  */
 export const rewindCopyWrites = `
+	DROP TABLE memory_writer_statements;
+	DROP TRIGGER memory_writer_statements_copy_gone;
+	DROP TRIGGER memory_writer_statements_version_changed;
 	${rewindMemoryAuthor}
 	DROP TABLE space_read_denials;
 	DROP TRIGGER memory_copy_placements_end;

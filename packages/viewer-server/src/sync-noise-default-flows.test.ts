@@ -23,6 +23,7 @@ import { canonicalKeyId } from "../../core/src/retired-device-aliases.js";
 import { releaseSpaceMovePauses, runTickOnce } from "../../core/src/sync-daemon.js";
 import { getReplicationCursor, pruneReplicationOps } from "../../core/src/sync-replication.js";
 import { CLOSED_LOOPBACK_URL } from "./relay-reachability-test-fixtures.js";
+import { takeLookupsWithoutKeysDir } from "./signing-key-watch-test-fixtures.js";
 import { createSyncApp } from "./sync-app.js";
 import { SCOPE } from "./sync-channel-dispatch-test-fixtures.js";
 import { passFixture } from "./sync-channel-pass-test-fixtures.js";
@@ -40,6 +41,11 @@ const channel = vi.hoisted(() => ({
 	requests: [] as string[],
 	beforeSnapshotReply: undefined as (() => Promise<void>) | undefined,
 }));
+vi.mock("../../core/src/writer-statement.js", async (original) => {
+	const { watchSigningKeys } = await import("./signing-key-watch-test-fixtures.js");
+	return watchSigningKeys(await original());
+});
+afterEach(() => expect(takeLookupsWithoutKeysDir()).toBe(0));
 vi.mock("./sync-channel-dispatch.js", async (original) => {
 	const actual = await original<typeof import("./sync-channel-dispatch.js")>();
 	return {
