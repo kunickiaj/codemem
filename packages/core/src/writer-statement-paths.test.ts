@@ -326,6 +326,10 @@ const SHAPES: Array<[string, Written]> = [
 	["a Project name with spaces around it", { project: "  beta  " }],
 	["files and concepts but no tags", { metadata: { concepts: ["a b"], files_read: ["x/y/z.ts"] } }],
 	[
+		"a concept and a file that can't be turned into text, and no tags",
+		{ metadata: { concepts: [{ toString: null }, "a b"], files_read: [{ toString: 1 }] } },
+	],
+	[
 		"imported twice, with names at each level",
 		{
 			metadata: {
@@ -744,6 +748,17 @@ describe("no statement is kept", () => {
 		expect(receiver.store.db.prepare("SELECT body_text FROM memory_items").pluck().get()).not.toBe(
 			secret,
 		);
+		expect(kept()).toEqual([]);
+	});
+
+	it("for a memory whose writer's codemem has no statement for its lists", () => {
+		write({ metadata: { concepts: [{ toString: null }, "Sync"] } });
+		const ops = sendNow(windowOps()).map((op) => unsigned(op));
+
+		expect(receive(ops)).toMatchObject({ applied: 1 });
+
+		const tags = receiver.store.db.prepare("SELECT tags_text FROM memory_items").pluck();
+		expect(tags.all()).toEqual(["discovery sync"]);
 		expect(kept()).toEqual([]);
 	});
 

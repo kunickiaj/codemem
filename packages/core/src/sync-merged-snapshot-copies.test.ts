@@ -391,6 +391,14 @@ function nameCopyInHistory(copyId: string | null): void {
 const editPrivately = ({ author, authoredId: memoryId }: SamePersonDevices) =>
 	writeMemoryRevision(author.db, { memoryId, changes: { body_text: "Private words." } });
 
+/** The memory had these concepts, and the other device derived these tags from it. */
+const withConcepts = (concepts: unknown[], tags_text: string) => ({
+	happen: inHistory(
+		`payload_json = json_set(payload_json, '$.concepts', json('${JSON.stringify(concepts)}'))`,
+	),
+	change: withContent({ concepts, tags_text }),
+});
+
 describe("an echo of what the creator shared before Only me", () => {
 	const later: Record<string, { happen?(): unknown; change?: ItemChange }> = {
 		"right after Only me": {},
@@ -399,6 +407,11 @@ describe("an echo of what the creator shared before Only me", () => {
 			happen: () => devices.author.forgetForUser(devices.authoredId),
 		},
 		"when the other device left the tags blank": { change: withContent({ tags_text: "" }) },
+		"with a concept that isn't text": withConcepts([{ toString: null }, "Sync"], "discovery sync"),
+		"with a number that an older release made a tag of": withConcepts(
+			[5, "Sync"],
+			"discovery 5 sync",
+		),
 		"when the op's content doesn't name its writer": {
 			happen: inHistory(
 				"payload_json = json_remove(payload_json, '$.metadata_json.clock_device_id')",

@@ -30,15 +30,6 @@ const KEPT_FIELDS = [
 type KeptField = (typeof KEPT_FIELDS)[number];
 type SentFields = { [Field in KeptField]?: string | null } & Omit<ReceivedTagSource, KeptField>;
 
-/** Null when a list has an entry that can't be turned into text. That must not stop the update. */
-function derivedTags(sent: SentFields): string | null {
-	try {
-		return receivedTagsText(sent);
-	} catch {
-		return null;
-	}
-}
-
 /**
  * Whether the evidence for an update holds for the whole copy that results from it. It doesn't when
  * the update keeps a field that came without that same evidence. Tags are an exception when they are
@@ -58,7 +49,7 @@ export function updateCoversCopy(
 	const keeps = (field: KeptField) =>
 		field === "tags_text" ? !sent.tags_text?.trim() : sent[field] == null;
 	const derives = (field: KeptField) =>
-		field === "tags_text" && held.tags_text === derivedTags(sent);
+		field === "tags_text" && held.tags_text === receivedTagsText(sent);
 	return KEPT_FIELDS.every((field) => !held[field] || !keeps(field) || derives(field));
 }
 

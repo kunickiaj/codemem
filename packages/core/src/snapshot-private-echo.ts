@@ -18,7 +18,7 @@ import {
 	parseReassignScopePayload,
 	REASSIGN_SCOPE_OP_TYPE,
 } from "./sync-replication.js";
-import { deriveTags } from "./tags.js";
+import { deriveTags, receivedTagsText } from "./tags.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 
 type Payload = Record<string, unknown>;
@@ -96,15 +96,25 @@ const tagsOf = ({ tags_text: tags }: Payload) => (typeof tags === "string" ? tag
 function tagsAsReceived(sent: Payload): string[] {
 	const tags = tagsOf(sent);
 	if (tags) return [tags];
+	const content = { ...sent, kind: String(sent.kind ?? ""), title: String(sent.title ?? "") };
+	return ["", receivedTagsText(content), ...tagsFromOlderRelease(content)];
+}
+
+/** Through 0.52.1 each list entry was turned into text. A memory where that fails wasn't stored. */
+function tagsFromOlderRelease(sent: Payload & { kind: string; title: string }): string[] {
 	const list = (value: unknown) => (Array.isArray(value) ? value.map(String) : []);
-	const derived = deriveTags({
-		kind: String(sent.kind ?? ""),
-		title: String(sent.title ?? ""),
-		concepts: list(sent.concepts),
-		filesRead: list(sent.files_read),
-		filesModified: list(sent.files_modified),
-	});
-	return ["", derived.join(" ")];
+	try {
+		const derived = deriveTags({
+			kind: sent.kind,
+			title: sent.title,
+			concepts: list(sent.concepts),
+			filesRead: list(sent.files_read),
+			filesModified: list(sent.files_modified),
+		});
+		return [derived.join(" ")];
+	} catch {
+		return [];
+	}
 }
 
 /** The metadata without its writer, which is part of the clock and which a receiver fills in. */

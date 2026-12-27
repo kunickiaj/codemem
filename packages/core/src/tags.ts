@@ -180,14 +180,16 @@ export interface ReceivedTagSource {
 
 /**
  * The tags a received memory is stored with: the ones it carries, else ones derived from its
- * content. It reads nothing but these fields. A writer statement covers this value, so changing the
+ * content. It reads nothing but these fields, and of the lists only the entries that are text, so
+ * every device gets the same result. A writer statement covers this value, so changing the
  * result for the same content changes the statement format. received-memory-evidence.ts compares
  * stored tags with it too.
  */
 export function receivedTagsText(content: ReceivedTagSource): string {
 	const incoming = ((content.tags_text as string | null | undefined) ?? "").trim();
 	if (incoming) return incoming;
-	const list = (value: unknown) => (Array.isArray(value) ? value.map(String) : []);
+	const list = (value: unknown) =>
+		Array.isArray(value) ? value.filter((entry) => typeof entry === "string") : [];
 	return deriveTags({
 		kind: (content.kind as string | null | undefined) ?? "",
 		title: (content.title as string | null | undefined) ?? undefined,

@@ -406,6 +406,17 @@ describe("a held copy", () => {
 		expect(stored().copies).toMatchObject([{ rev: 9, active: 1 }]);
 	});
 
+	it.each([mergeBootstrapSnapshot, applyBootstrapSnapshot])(
+		"may have a concept that isn't text",
+		(apply) => {
+			const concepts = [{ toString: null }, "Sync"];
+			const result = deliver(apply, AUTHOR, [item({ payload: { concepts } })]);
+			expect(result).toMatchObject({ ok: true, applied: 1 });
+			const [stored] = db.prepare("SELECT tags_text, concepts FROM memory_items").all();
+			expect(stored).toEqual({ tags_text: "", concepts: JSON.stringify(concepts) });
+		},
+	);
+
 	it("is replaced as before when a replacement refuses no item", () => {
 		holdCopy(BOUNDARY, { key: CARRIERS_KEY, origin: CARRIER });
 
