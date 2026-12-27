@@ -26,6 +26,8 @@ export const rewindMemoryAuthor = `
  * their own tables. The caller drops the steps from the ledger.
  */
 export const rewindCopyWrites = `
+	DROP TABLE memory_writer_statements;
+	DROP TRIGGER memory_writer_statements_copy_gone;
 	${rewindMemoryAuthor}
 	DROP TABLE space_read_denials;
 	DROP TRIGGER memory_copy_placements_end;

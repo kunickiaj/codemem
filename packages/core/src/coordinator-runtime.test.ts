@@ -50,6 +50,7 @@ const EXPECTED_PRESENCE_CAPABILITIES = {
 	sync_capability: "scoped",
 	// The last says this device follows the coordinator's Project records (ADR 0009).
 	sync_features: [
+		"author_statement_v1",
 		"peer_removal_check",
 		"reassign_scope",
 		"relay_aware",
