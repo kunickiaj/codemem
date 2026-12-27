@@ -6,6 +6,7 @@ import {
 	type CoordinatorAudienceEntry,
 	type DerivedMembers,
 	deriveSpaceMembers,
+	type MissingReview,
 } from "./coordinator-audience-derivation.js";
 import { type IdSource, idList } from "./coordinator-audience-evidence.js";
 import type { AuthLinkStatement } from "./coordinator-auth-link.js";
@@ -62,9 +63,18 @@ export interface SpaceAudience extends SpaceTarget {
 		AudienceEnrollment,
 		"deviceId" | "enabled" | "keyFingerprint" | "ownershipBindingId"
 	>[];
+	/**
+	 * Devices with a membership that a Team of the Space hasn't reviewed. The next edit of the Space
+	 * ends it. Null when the evidence is incomplete, and `reviewProblem` then says what is wrong.
+	 */
+	readonly needsReview: readonly MissingReview[] | null;
+	readonly reviewProblem: {
+		readonly problem: AudienceProblem;
+		readonly subjectId: string | null;
+	} | null;
 }
 
-export interface AudiencePlan extends SpaceTarget, Omit<DerivedMembers, "kind"> {
+export interface AudiencePlan extends SpaceTarget, Omit<DerivedMembers, "kind" | "needsReview"> {
 	readonly kind: "plan";
 	readonly coordinatorId: string;
 	readonly revision: number;
@@ -138,6 +148,22 @@ async function readSpace(
 	return found ? { ...reading, found } : refuse("audience_unavailable");
 }
 
+/** What the next edit would end because nobody has reviewed the device. */
+async function missingReviews({
+	snapshot,
+	entries,
+}: SpaceEvidence): Promise<Pick<SpaceAudience, "needsReview" | "reviewProblem">> {
+	const lists = await deriveSpaceMembers(snapshot, entries);
+	if (lists.kind === "unavailable") {
+		const { problem, subjectId } = lists;
+		return { needsReview: null, reviewProblem: { problem, subjectId } };
+	}
+	const needsReview = lists.lostAccess
+		.filter(({ reason }) => reason === "device_not_reviewed")
+		.map(({ deviceId, entryId: teamId }) => ({ deviceId, teamId }));
+	return { needsReview, reviewProblem: null };
+}
+
 /** The Space's audience and members, and the devices an edit can name. */
 export async function readSpaceAudience(
 	backend: AudienceReadBackend,
@@ -145,7 +171,10 @@ export async function readSpaceAudience(
 	options: StorageLayoutOptions = {},
 ): Promise<SpaceAudience | AudienceRefusal> {
 	const { groupId, scopeId } = target;
-	const space = await readSpace(backend, { groupId, scopeId }, null, options);
+	const withTeams = await readSpace(backend, target, teamsNeeded(scopeId, []), options);
+	// Teams can make the evidence too large. The audience itself can still be read then.
+	const tooLarge = "kind" in withTeams && withTeams.reason === "audience_too_large";
+	const space = tooLarge ? await readSpace(backend, target, null, options) : withTeams;
 	if ("kind" in space) return space;
 	const { snapshot, revision, entries } = space.found;
 	return {
@@ -162,6 +191,7 @@ export async function readSpaceAudience(
 			keyFingerprint: row.keyFingerprint,
 			ownershipBindingId: row.ownershipBindingId,
 		})),
+		...(await missingReviews(space.found)),
 	};
 }
 

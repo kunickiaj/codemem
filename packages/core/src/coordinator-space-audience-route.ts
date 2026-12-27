@@ -6,6 +6,7 @@ import {
 	isFields,
 	isText,
 	lostAccessJson,
+	needsReviewJson,
 	serveAccessRoute,
 } from "./coordinator-access-edit-route.js";
 import type { CoordinatorAudienceEntry } from "./coordinator-audience-derivation.js";
@@ -101,6 +102,11 @@ const audienceJson = (audience: SpaceAudience) => ({
 		key_fingerprint: device.keyFingerprint,
 		ownership_binding_id: device.ownershipBindingId,
 	})),
+	needs_review: audience.needsReview && needsReviewJson(audience.needsReview),
+	needs_review_problem: audience.reviewProblem && {
+		problem: audience.reviewProblem.problem,
+		subject_id: audience.reviewProblem.subjectId,
+	},
 });
 
 const planJson = (plan: Omit<AudiencePlan, "kind">) => ({

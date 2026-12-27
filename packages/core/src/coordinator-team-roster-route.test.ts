@@ -98,6 +98,7 @@ stores("reads, previews and commits an edit", async (fixture) => {
 				lost_access: [],
 				unchanged: [],
 				stays_removed: [],
+				needs_review: [],
 			},
 		],
 		archived_scope_ids: [],

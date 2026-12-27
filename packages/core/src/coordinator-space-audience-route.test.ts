@@ -36,6 +36,8 @@ stores("reads, previews and commits an edit", async (fixture) => {
 			revision: 1,
 			entries: [],
 			members: [{ device_id: member.deviceId, status: "active", current: true }],
+			needs_review: [],
+			needs_review_problem: null,
 			request_nonce: read.nonce,
 		},
 	});
@@ -82,6 +84,47 @@ stores("reads, previews and commits an edit", async (fixture) => {
 	expect(await send("POST", commitOf(edit, preview.body.digest))).toMatchObject({
 		status: 409,
 		body: { error: "audience_revision_conflict" },
+	});
+});
+
+stores("lists the devices that a Team still has to review, to an admin only", async (fixture) => {
+	const { member, admin, adopt, send, db } = fixture;
+	await adopt();
+	db.exec(`INSERT INTO coordinator_team_group_bindings VALUES ('team', '${GROUP}', 'then', 'admin');
+	 INSERT INTO coordinator_teams (team_id, revision, device_mode, adopted_by_device_id, adopted_at)
+	  VALUES ('team', 1, 'reviewed_allowlist', '${admin.deviceId}', '2026-01-01T00:00:00.000Z');
+	 INSERT INTO coordinator_team_members VALUES ('team', 'person-m');
+	 INSERT INTO coordinator_device_ownership_bindings (device_id, key_id, identity_id,
+	  coordinator_id, binding_id, provenance, source_ref, bound_at)
+	  SELECT device_id, key_id, 'person-m', 'coordinator', 'record-m', 'owner_enrollment', 's', 'then'
+	  FROM enrolled_devices WHERE device_id = '${member.deviceId}';
+	 UPDATE enrolled_devices SET identity_id = 'person-m' WHERE device_id = '${member.deviceId}';
+	 INSERT INTO coordinator_space_audience_entries VALUES ('${SPACE}', 'team', 'team', NULL, NULL)`);
+	db.prepare("INSERT INTO coordinator_space_audience_entries VALUES (?, 'device', ?, ?, NULL)").run(
+		SPACE,
+		member.deviceId,
+		member.fingerprint,
+	);
+	expect(await send("GET")).toMatchObject({
+		status: 200,
+		body: {
+			needs_review: [{ device_id: member.deviceId, team_id: "team" }],
+			needs_review_problem: null,
+		},
+	});
+	for (const secret of ["", "wrong"]) {
+		const refusal = await send("GET", undefined, { secret, key: member });
+		expect(refusal.status).toBe(401);
+		expect(Object.keys(refusal.body)).toEqual(["error"]);
+	}
+	db.exec(`INSERT INTO coordinator_space_audience_entries
+	 VALUES ('${SPACE}', 'identity', 'unknown', NULL, NULL)`);
+	expect(await send("GET")).toMatchObject({
+		status: 200,
+		body: {
+			needs_review: null,
+			needs_review_problem: { problem: "identity_unknown", subject_id: "unknown" },
+		},
 	});
 });
 

@@ -35,7 +35,7 @@ type Run = AudienceRun;
 
 export const identity = (identityId: string) => ({ kind: "identity", identityId }) as const;
 export const team = (teamId: string) => ({ kind: "team", teamId }) as const;
-const NOTHING = { gains: [], loses: [], unchanged: [], staysRemoved: [] };
+const NOTHING = { gains: [], loses: [], unchanged: [], staysRemoved: [], needsReview: [] };
 type Lists = { [List in keyof typeof NOTHING]?: string[] };
 /** The tests of Team refusals and the property test check why a device loses its access. */
 const members = (lists: Lists = {}) => ({

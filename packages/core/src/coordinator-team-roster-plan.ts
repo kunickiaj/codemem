@@ -7,6 +7,8 @@ import {
 	isOwnedDevice,
 	type KeyCheck,
 	keyCheck,
+	type MissingReview,
+	type NewReviews,
 } from "./coordinator-audience-derivation.js";
 import type { IdSource } from "./coordinator-audience-evidence.js";
 import type { AuthLinkStatement } from "./coordinator-auth-link.js";
@@ -93,6 +95,12 @@ export interface TeamRosterPlan extends TeamTarget {
 		/** The audience admits these, but their membership was revoked and stays revoked. */
 		readonly staysRemoved: readonly string[];
 		readonly lostAccess: readonly AccessLoss[];
+		/**
+		 * Devices that this edit includes and that keep their membership for now, with each other
+		 * Team of the Space that still has to review them. The next edit ends the membership if a
+		 * Team still hasn't, unless that edit includes the device in another Team.
+		 */
+		readonly needsReview: readonly MissingReview[];
 	})[];
 	/**
 	 * Archived Spaces that name the Team. The edit leaves their memberships alone. They give no
@@ -334,9 +342,18 @@ function affectedSpaces({ headers, space }: TeamReading): SpaceEvidence[] | Team
 	return affected;
 }
 
+/** The devices that the new roster includes and the stored one doesn't. */
+function newReviews({ team }: TeamReading, { teamId, deviceChoices }: AudienceTeam): NewReviews {
+	const included = (choices: readonly Choice[] = []) =>
+		choices.filter(({ decision }) => decision === "included").map(({ deviceId }) => deviceId);
+	const before = new Set(included(team?.deviceChoices));
+	const deviceIds = included(deviceChoices).filter((deviceId) => !before.has(deviceId));
+	return { teamId, deviceIds: new Set(deviceIds) };
+}
+
 async function changesIn(
 	spaces: readonly SpaceEvidence[],
-	proposed: AudienceTeam,
+	{ proposed, reviews }: { proposed: AudienceTeam; reviews: NewReviews },
 	hasKey: KeyCheck,
 ): Promise<TeamRosterPlan["spaces"][number][] | TeamRosterRefusal> {
 	const changes: TeamRosterPlan["spaces"][number][] = [];
@@ -346,10 +363,11 @@ async function changesIn(
 			{ ...snapshot, teams: [...others, proposed] },
 			entries,
 			hasKey,
+			reviews,
 		);
 		if (lists.kind === "unavailable") return incomplete(lists.problem, lists.subjectId, scopeId);
-		const { gains, loses, lostAccess, unchanged, staysRemoved } = lists;
-		changes.push({ scopeId, gains, loses, lostAccess, unchanged, staysRemoved });
+		const { kind: _complete, ...changed } = lists;
+		changes.push({ scopeId, ...changed });
 	}
 	return changes;
 }
@@ -363,9 +381,10 @@ async function planDigest(
 		[groupId, teamId, coordinatorId, revision],
 		[contents.deviceMode, contents.memberIdentityIds],
 		contents.deviceChoices.map((choice) => Object.values(choice)),
-		spaces.map(({ scopeId, gains, loses, lostAccess, unchanged, staysRemoved }) => [
+		spaces.map(({ scopeId, gains, loses, lostAccess, unchanged, staysRemoved, needsReview }) => [
 			...[scopeId, gains, loses, unchanged, staysRemoved],
 			lostAccess.map((loss) => Object.values(loss)),
+			needsReview.map(({ deviceId, teamId: waiting }) => [deviceId, waiting]),
 		]),
 		archivedScopeIds,
 	]);
@@ -416,7 +435,8 @@ export async function planTeamRoster(
 	if (new Set(named).size > AUDIENCE_LIMITS.teams)
 		return refuse("audience_too_large", { spaces: affected.length });
 	const proposed = { ...contents, ...reading.refusals, teamId, revision: revision + 1 };
-	const spaces = await changesIn(affected, proposed, hasKey);
+	const reviews = newReviews(reading, proposed);
+	const spaces = await changesIn(affected, { proposed, reviews }, hasKey);
 	if ("kind" in spaces) return spaces;
 	if (!withinLimits(reading, spaces))
 		return refuse("audience_too_large", {

@@ -202,6 +202,9 @@ function registerReads(adopted: Run) {
 						ownershipBindingId: null,
 					},
 				],
+				// Nobody knows this person, so an edit of the stored audience would stop too.
+				needsReview: null,
+				reviewProblem: { problem: "identity_unknown", subjectId: "person" },
 			});
 		}));
 }
@@ -587,6 +590,12 @@ function registerValueLimits(adopted: Run) {
 				scope.groupId,
 			);
 			expect(await plan(context, [team(teamId)])).toEqual(tooLarge);
+			await storeEntry(context, team(teamId));
+			expect(await readSpaceAudience(audienceBackend(db), scope)).toMatchObject({
+				entries: [team(teamId)],
+				needsReview: null,
+				reviewProblem: { problem: "team_unavailable", subjectId: teamId },
+			});
 		}),
 	);
 

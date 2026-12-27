@@ -7,6 +7,7 @@ import {
 	isFields,
 	isText,
 	lostAccessJson,
+	needsReviewJson,
 	serveAccessRoute,
 } from "./coordinator-access-edit-route.js";
 import type { CoordinatorSignedRouteDeps } from "./coordinator-signed-route.js";
@@ -120,6 +121,7 @@ const planJson = (plan: Omit<TeamRosterPlan, "kind">) => ({
 		lost_access: lostAccessJson(space.lostAccess),
 		unchanged: space.unchanged,
 		stays_removed: space.staysRemoved,
+		needs_review: needsReviewJson(space.needsReview),
 	})),
 	archived_scope_ids: plan.archivedScopeIds,
 	digest: plan.digest,

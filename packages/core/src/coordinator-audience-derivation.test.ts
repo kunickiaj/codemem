@@ -190,6 +190,7 @@ propTest(
 		expect(result).toEqual({
 			kind: "complete",
 			lostAccess,
+			needsReview: [],
 			gains: ids(allowed.filter((spec) => spec.membership === "none" && spec.enabled === 1)),
 			loses: ids(lost),
 			unchanged: ids(active.filter((spec) => allowed.includes(spec))),
@@ -198,6 +199,104 @@ propTest(
 			),
 		});
 	}),
+);
+
+const reviewTeams = ["team-0", "team-1", "team-2"];
+const perTeam = gen.record({
+	mode: gen.constantFrom("reviewed_allowlist", "reviewed_allowlist", "person_all_devices"),
+	listed: gen.constantFrom(true, true, false),
+	personRemoved: gen.constantFrom(false, false, false, true),
+});
+const reviewDevices = gen.array(
+	gen.record({
+		person: flag,
+		enabled: flag,
+		refused: gen.constantFrom(false, false, false, true),
+		membership: gen.constantFrom("active", "active", "none", "revoked"),
+		named: gen.bool(),
+		isNew: gen.bool(),
+		choices: gen.array(gen.constantFrom("none", "none", "included", "excluded", "denied"), {
+			minLength: 3,
+			maxLength: 3,
+		}),
+	}),
+	{ maxLength: 5 },
+);
+
+propTest(
+	"a new review keeps a membership only against Teams that haven't reviewed the device",
+	{ maxRuns: 500, failureDir: ".tmp/tear-failures" },
+	property(
+		gen.tuple(reviewDevices, gen.array(perTeam, { minLength: 3, maxLength: 3 })),
+		async ([specs, shapes]) => {
+			const all = specs.map((spec, index) => ({ ...spec, id: `device-${index}` }));
+			const snapshot = evidence({
+				enrollments: all.map(({ id, person, enabled }) =>
+					enrollment(id, { identityId: `person-${person}`, enabled }),
+				),
+				refusedDeviceIds: all.filter(({ refused }) => refused).map(({ id }) => id),
+				members: all.flatMap(({ id, membership }) =>
+					membership === "none" ? [] : [{ deviceId: id, status: membership, current: true }],
+				),
+				teams: shapes.map((shape, index) => ({
+					teamId: `team-${index}`,
+					revision: 1,
+					deviceMode: shape.mode,
+					memberIdentityIds: shape.listed ? ["person-1"] : [],
+					removedIdentityIds: shape.personRemoved ? ["person-1"] : [],
+					deniedDeviceIds: all
+						.filter(({ choices }) => choices[index] === "denied")
+						.map(({ id }) => id),
+					deviceChoices: all.flatMap(({ id, choices }) => {
+						const decision = choices[index];
+						if (decision !== "included" && decision !== "excluded") return [];
+						return [{ deviceId: id, ownershipBindingId: `${id}-record`, keyFingerprint, decision }];
+					}),
+				})),
+			});
+			const audience: CoordinatorAudienceEntry[] = [
+				...all.filter(({ named }) => named).map(({ id }) => entryFor(id)),
+				...reviewTeams.map((teamId) => ({ kind: "team" as const, teamId })),
+			];
+			const added = all.filter(({ isNew, choices }) => isNew && choices[0] === "included");
+			const deviceIds = new Set(added.map(({ id }) => id));
+
+			const without = await deriveSpaceMembers(snapshot, audience);
+			const reviews = { teamId: "team-0", deviceIds };
+			const result = await deriveSpaceMembers(snapshot, audience, undefined, reviews);
+
+			if (result.kind !== "complete" || without.kind !== "complete")
+				throw new Error("The evidence of this test is complete.");
+			const [edited] = shapes;
+			const kept = added.filter(
+				(spec) =>
+					spec.membership === "active" &&
+					!spec.refused &&
+					spec.person === 1 &&
+					edited?.mode === "reviewed_allowlist" &&
+					edited.listed &&
+					!shapes.some(({ personRemoved }) => personRemoved) &&
+					!spec.choices.some((choice) => choice === "denied" || choice === "excluded"),
+			);
+			const waitsFor = ({ choices }: (typeof all)[number]) =>
+				reviewTeams.filter((_team, index) => {
+					const shape = shapes[index];
+					return shape?.listed && shape.mode === "reviewed_allowlist" && choices[index] === "none";
+				});
+			const needsReview = kept.flatMap((spec) =>
+				waitsFor(spec).map((teamId) => ({ deviceId: spec.id, teamId })),
+			);
+			const keeps = new Set(needsReview.map(({ deviceId }) => deviceId));
+			expect(result).toEqual({
+				...without,
+				loses: without.loses.filter((id) => !keeps.has(id)),
+				lostAccess: without.lostAccess.filter(({ deviceId }) => !keeps.has(deviceId)),
+				unchanged: [...without.unchanged, ...keeps].sort(),
+				needsReview,
+			});
+			for (const id of keeps) expect(without.loses).toContain(id);
+		},
+	),
 );
 
 const twice = <Item>(item: Item) => [item, item];
