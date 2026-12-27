@@ -104,6 +104,7 @@ it("lists every read of the membership, proof and Project record tables", () => 
 		"core/src/share-provisioning.ts": 2,
 		"core/src/space-access-change.ts": 3,
 		"core/src/space-placement-projection.ts": 2,
+		"core/src/stale-groups.ts": 1,
 		"core/src/store.ts": 1,
 		"core/src/sync-replication.ts": 5,
 		"core/src/sync-scope-protocol.ts": 1,
