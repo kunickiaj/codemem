@@ -85,9 +85,12 @@ describe.each([
 	["a change", asChange],
 	["a snapshot", asSnapshot],
 ])("the author's own version, sent as %s", (_, deliver) => {
-	it("ends his entry when the memory was here before his key changed", () => {
+	it.each([
+		["edited", "title = 'Edited since'"],
+		["made private", "visibility = 'private'"],
+	])("ends his entry when the memory was %s here before his key changed", (_change, set) => {
 		deliver(TOM, "upsert");
-		db.exec("UPDATE memory_items SET title = 'Edited since', rev = 6");
+		db.exec(`UPDATE memory_items SET ${set}, rev = 6`);
 		changeKey();
 		deliver(TOM, "upsert");
 		deliver(TOM, "upsert", NEVER_ARRIVES);

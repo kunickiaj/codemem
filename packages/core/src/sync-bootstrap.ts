@@ -1221,8 +1221,10 @@ function applyLegacySnapshotItem(
 		!hadCopy &&
 		existingIds.length === 0 &&
 		olderThanOwnCopy(target.db, item)
-	)
+	) {
+		endSkippedEntry(target, item);
 		return 0;
+	}
 	const replaced = plan?.kind === "replace" ? plan.memoryIds : [];
 	const deletions = [...replaced, ...existingIds];
 	requireSnapshotCopyWrites(target, deletions);
