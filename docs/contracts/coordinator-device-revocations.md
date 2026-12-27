@@ -182,6 +182,14 @@ read is refused too. HTTP answers are `403`.
     names an epoch must name a later one, and a revoke without an epoch always works.
     An approved source attachment that includes the device is refused with
     `stale_approval` and needs a new approval.
+  - Released clients name epoch 1 when an admin device sets up a Project's Space. For
+    an active membership, a grant whose epoch is below the member's and not below the
+    Space's is handled as a grant that names no epoch: the membership keeps its epoch,
+    and the role, `updated_at`, the receipt and the audit row are written as usual. A
+    new grant below the Space's epoch and any grant of an ended membership are still
+    refused. As for every grant, a repeat with the same effect ID and request gets the
+    first answer again and writes nothing, also when the device is off by then or the
+    Space's epoch has risen. It gives no access.
 - An owner enrollment inserts only new devices and refuses any enrolled device ID
   or key.
 

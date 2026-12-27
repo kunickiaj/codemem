@@ -631,7 +631,7 @@ export function runCoordinatorStoreContract<TStore extends CoordinatorStore>(
 						});
 					expect(await grant()).toMatchObject({ status: "active", membership_epoch: 7 });
 					expect(await grant(9)).toMatchObject({ status: "active", membership_epoch: 9 });
-					await expect(grant(8)).rejects.toThrow("membershipEpoch must not move backwards");
+					expect(await grant(8)).toMatchObject({ status: "active", membership_epoch: 9 });
 					const revoke = (membershipEpoch?: number) =>
 						store.revokeScopeMembership({
 							effectId: nextEffect("revoke"),

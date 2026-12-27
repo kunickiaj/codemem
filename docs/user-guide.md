@@ -1898,8 +1898,6 @@ To repair the group:
 
 You don't need to update the devices. With a 0.53 coordinator, turning a device off and on no longer causes this.
 
-Known limit: an admin device that was turned off and on can fail to set up sharing for a Project whose Space it is already a member of. This happens when another admin device added it to that Space. Setting up a group's default Space can fail for the same reason. The Project then says that sharing needs attention, and the memories of that Project on this device don't reach the others. Nobody gains access because of this.
-
 ### Repair a lost database trigger
 
 codemem keeps triggers in the database that remove a device confirmation, or a record about who wrote a received memory, when what it was based on changes. If one of these triggers is gone, `codemem status` and `codemem sync doctor` say so, the affected records stop counting, and a later upgrade fails with `memory_author_triggers_missing`.

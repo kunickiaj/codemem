@@ -144,7 +144,7 @@ function registerUnaffectedGrants(test: RemovalTest) {
 		]);
 	});
 
-	test("an active member still takes role changes and later epochs, and replays its first grant", async ({
+	test("an active member still takes role changes and later epochs, keeps its epoch, and replays its first grant", async ({
 		fixture: f,
 	}) => {
 		const c = await activeMember(f);
@@ -160,9 +160,11 @@ function registerUnaffectedGrants(test: RemovalTest) {
 			status: "active",
 			membership_epoch: 5,
 		});
-		await expect(update("earlier-epoch", "admin", 4)).rejects.toThrow(
-			"membershipEpoch must not move backwards",
-		);
+		expect(await update("earlier-epoch", "member", 4)).toMatchObject({
+			role: "member",
+			status: "active",
+			membership_epoch: 5,
+		});
 		expect(await f.store.grantScopeMembership(c.original)).toEqual(c.granted);
 	});
 }
