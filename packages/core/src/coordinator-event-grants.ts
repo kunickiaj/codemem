@@ -50,7 +50,8 @@ export interface DeviceEvent {
 	readonly groupIds?: readonly string[];
 }
 
-type Backend = Required<Pick<AuthLinkBackend, "first" | "readBatch" | "batch">>;
+type GrantBackend = Pick<AuthLinkBackend, "checkTemp" | "first" | "readBatch" | "batch">;
+type Backend = GrantBackend & Required<Pick<AuthLinkBackend, "readBatch">>;
 
 /** The actor type of a membership that an event added. */
 const DEVICE_EVENT_ACTOR_TYPE = "device_event";
@@ -131,29 +132,6 @@ async function gainsIn(reading: AudienceReading, deviceId: string) {
 	return gains;
 }
 
-/**
- * The commit row says why the device has access. The second statement raises when a trigger
- * skipped or changed the row, and nothing of the batch is then stored.
- */
-function commitStatements(
-	row: readonly [id: string, group: string, device: string, event: string],
-) {
-	return [
-		{
-			sql: `INSERT INTO main.coordinator_access_commits
-			 (commit_id, group_id, kind, subject_id, event, created_at)
-			 VALUES (?, ?, 'event', ?, ?, ?)`,
-			values: [...row, new Date().toISOString()],
-		},
-		{
-			sql: `SELECT CASE WHEN EXISTS (SELECT 1 FROM main.coordinator_access_commits
-			  WHERE commit_id = ? AND group_id = ? AND kind = 'event' AND subject_id = ? AND event = ?)
-			 THEN 1 ELSE json_extract('{}', 'event_commit_incomplete') END AS complete`,
-			values: [...row],
-		},
-	];
-}
-
 async function grantInGroup(
 	backend: Backend,
 	groupId: string,
@@ -162,17 +140,23 @@ async function grantInGroup(
 	const spaces = spacesToCheck(groupId, deviceId);
 	const target = { groupId, spaces, teams: teamsOf(spaces) };
 	for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
-		const reading = await readAudiences(backend, target, {});
+		const reading = await readAudiences(backend, target, { checkTemp: backend.checkTemp });
 		if (typeof reading === "string" || !reading.hasAdded) return;
 		const gains = await gainsIn(reading, deviceId);
 		if (gains.length === 0) return;
 		const commitId = globalThis.crypto.randomUUID();
+		const now = new Date().toISOString();
 		const written = await writeGuarded(backend, reading.guards, [
-			...commitStatements([commitId, groupId, deviceId, event]),
+			{
+				sql: `INSERT INTO main.coordinator_access_commits
+				 (commit_id, group_id, kind, subject_id, event, created_at)
+				 VALUES (?, ?, 'event', ?, ?, ?)`,
+				values: [commitId, groupId, deviceId, event, now],
+			},
 			...membershipStatements({
 				commitId,
 				actor: { type: DEVICE_EVENT_ACTOR_TYPE, id: deviceId },
-				now: new Date().toISOString(),
+				now,
 				spaces: gains,
 			}),
 		]);
@@ -190,7 +174,7 @@ const adoptedGroups = ({ deviceId, groupIds }: DeviceEvent) => ({
 
 /** Call this after the event is stored. It never throws, because the event has already happened. */
 export async function grantAccessAfterEvent(
-	backend: Pick<AuthLinkBackend, "first" | "readBatch" | "batch">,
+	backend: GrantBackend,
 	event: DeviceEvent,
 ): Promise<void> {
 	try {

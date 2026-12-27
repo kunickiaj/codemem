@@ -2,6 +2,7 @@ import type Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import type { AuthLinkBackend, AuthLinkStatement } from "./coordinator-auth-link.js";
 import { deviceKey } from "./coordinator-auth-link-test-fixtures.js";
+import { withCoordinatorAuthSchema } from "./coordinator-auth-schema.js";
 import { type Backend, setupStore, sqliteD1 } from "./coordinator-auth-store-test-fixtures.js";
 import { completeDeviceClaimBinding } from "./coordinator-device-claim-binding.js";
 import { commitDeviceRebind } from "./coordinator-device-rebind-commit.js";
@@ -11,7 +12,7 @@ import { addedByEvent, type Query, teamSpace } from "./coordinator-event-grants-
 import { commitOwnerEnrollment } from "./coordinator-owner-enrollment-commit.js";
 import { commitWriterFixture } from "./coordinator-owner-enrollment-historical-test-fixture.js";
 import { loseAudienceTables } from "./coordinator-space-audience-sqlite-test-fixture.js";
-import { createD1AuthLinkBackend } from "./d1-coordinator-store.js";
+import { createD1AuthLinkBackend, D1CoordinatorStore } from "./d1-coordinator-store.js";
 import { LEGACY_SETUP, linkedLegacySetupFixture } from "./linked-legacy-setup-test-fixtures.js";
 
 interface Arranged {
@@ -139,28 +140,6 @@ describe.each(["SQLite", "D1"] as const)("%s", (kind) => {
 		}
 	});
 
-	it("adds nothing when a trigger of the connection skips the event's row", async () => {
-		const f = await required(EVENTS.device_enabled)(kind);
-		try {
-			const query = queryOf(f.db);
-			const scopeId = await teamSpace(query, f.group);
-			f.db.exec(`CREATE TEMP TRIGGER quiet BEFORE INSERT ON main.coordinator_access_commits
-			 BEGIN SELECT RAISE(IGNORE); END`);
-			const written = () =>
-				[
-					"coordinator_access_commits",
-					"coordinator_scope_membership_effect_receipts",
-					"coordinator_scope_membership_audit_log",
-				].map((table) => f.db.prepare(`SELECT * FROM ${table}`).all());
-			const before = written();
-			expect(await f.act()).toEqual(f.done);
-			expect(await addedByEvent(query, scopeId)).toEqual([]);
-			expect(written()).toEqual(before);
-		} finally {
-			await f.close();
-		}
-	});
-
 	it.each(["open", "frozen"] as const)("adds nothing in a group that is %s", async (state) => {
 		const f = await required(EVENTS.device_rebound)(kind);
 		try {
@@ -212,6 +191,76 @@ describe.each(["SQLite", "D1"] as const)("%s", (kind) => {
 			expect(await query("SELECT * FROM coordinator_scope_memberships")).toEqual([]);
 		} finally {
 			await f.close();
+		}
+	});
+});
+
+it("adds nothing on D1 when somebody else turns the device on right before the write", async () => {
+	const f = await required(EVENTS.device_enabled)("SQLite");
+	try {
+		const query = queryOf(f.db);
+		const scopeId = await teamSpace(query, f.group);
+		const enable = "UPDATE enrolled_devices SET enabled = 1";
+		let raced = 0;
+		const store = new D1CoordinatorStore(
+			sqliteD1(f.db, {
+				beforeBatch: (statements) => {
+					if (!statements.some((statement) => statement.query.startsWith(enable))) return;
+					raced += 1;
+					f.db.prepare(enable).run();
+				},
+			}),
+		);
+		expect(await store.setDeviceEnabled(f.group.groupId, f.deviceId, true)).toBe(true);
+		expect(raced).toBe(1);
+		expect(await addedByEvent(query, scopeId)).toEqual([]);
+	} finally {
+		await f.close();
+	}
+});
+
+describe("a SQLite connection with a temporary trigger on the audience tables", () => {
+	it.each([
+		["skips the event's row", "SELECT RAISE(IGNORE)"],
+		[
+			"takes the Team out of the Space",
+			"DELETE FROM coordinator_space_audience_entries WHERE kind = 'team'",
+		],
+	])("adds nothing when it %s", async (_name, sql) => {
+		const f = await required(EVENTS.device_enabled)("SQLite");
+		try {
+			const query = queryOf(f.db);
+			const scopeId = await teamSpace(query, f.group);
+			f.db.exec(`CREATE TEMP TRIGGER fixture BEFORE INSERT ON main.coordinator_access_commits
+			 BEGIN ${sql}; END`);
+			const written = () =>
+				[
+					"coordinator_access_commits",
+					"coordinator_space_audience_entries",
+					"coordinator_scope_membership_effect_receipts",
+					"coordinator_scope_membership_audit_log",
+				].map((table) => f.db.prepare(`SELECT * FROM ${table}`).all());
+			const before = written();
+			expect(await f.act()).toEqual(f.done);
+			expect(await addedByEvent(query, scopeId)).toEqual([]);
+			expect(written()).toEqual(before);
+		} finally {
+			await f.close();
+		}
+	});
+
+	it("is looked for through every backend that an event can use", async () => {
+		const { store } = setupStore("SQLite");
+		try {
+			const raw = required(await store.readDeviceRebindBackend?.());
+			const others = [
+				await store.readDeviceRejoinBackend?.(),
+				withCoordinatorAuthSchema(raw),
+				withCoordinatorAuthSchema(raw, { connections: true }),
+			];
+			for (const backend of [raw, ...others]) expect(backend?.checkTemp).toBe(true);
+		} finally {
+			store.close();
 		}
 	});
 });

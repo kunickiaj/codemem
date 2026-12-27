@@ -1521,6 +1521,7 @@ function rawSqliteAuthBackend(db: DatabaseType): AuthLinkBackend {
 	const changes = (statement: AuthLinkStatement) =>
 		db.prepare(statement.sql).run(...statement.values).changes;
 	return {
+		checkTemp: true,
 		all: async <T>(statement: AuthLinkStatement) =>
 			db.prepare(statement.sql).all(...statement.values) as T[],
 		first: async <T>(statement: AuthLinkStatement) =>
@@ -2446,11 +2447,10 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		assertLegacyDeviceScope(groupId, deviceId);
 		if (typeof enabled !== "boolean") throw new Error("invalid_input");
 		if (enabled) {
-			const wasOn = (await this.getEnrollment(groupId, deviceId)) !== null;
-			const turnedOn = this.turnDeviceOn(groupId, deviceId);
+			const { on, wasOff } = this.turnDeviceOn(groupId, deviceId);
 			const event = { event: "device_enabled", deviceId, groupIds: [groupId] } as const;
-			if (turnedOn && !wasOn) await grantAccessAfterEvent(this.schemaBackend, event);
-			return turnedOn;
+			if (on && wasOff) await grantAccessAfterEvent(this.schemaBackend, event);
+			return on;
 		}
 		return (
 			this.db
@@ -2460,17 +2460,18 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		);
 	}
 
-	private turnDeviceOn(groupId: string, deviceId: string): boolean {
+	/** Also says whether the device was off, because turning it on again changes nothing. */
+	private turnDeviceOn(groupId: string, deviceId: string): { on: boolean; wasOff: boolean } {
 		try {
 			return this.db
 				.transaction(() => {
-					const publicKey = captureLegacyEnrollmentPublicKey(
-						this.db
-							.prepare(
-								"SELECT public_key FROM enrolled_devices WHERE group_id = ? AND device_id = ?",
-							)
-							.get(groupId, deviceId) ?? null,
-					);
+					const row = this.db
+						.prepare(
+							"SELECT public_key, enabled FROM enrolled_devices WHERE group_id = ? AND device_id = ?",
+						)
+						.get(groupId, deviceId) as { enabled: number } | undefined;
+					const wasOff = row?.enabled === 0;
+					const publicKey = captureLegacyEnrollmentPublicKey(row ?? null);
 					const input = {
 						groupId,
 						deviceId,
@@ -2487,10 +2488,11 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 						this.db.prepare(raise.sql).run(...raise.values);
 						const write = legacyEnableWriteStatement(input);
 						const result = this.db.prepare(write.sql).run(...write.values);
-						if (legacyDeviceWriteChanges({ meta: result }) === 1) return true;
-					} else if (!input.storeKeyId) return false;
+						if (legacyDeviceWriteChanges({ meta: result }) === 1) return { on: true, wasOff };
+					} else if (!input.storeKeyId) return { on: false, wasOff };
 					const denial = legacyEnableDenialStatement(input);
-					return legacyEnableDenied(this.db.prepare(denial.sql).get(...denial.values));
+					const on = legacyEnableDenied(this.db.prepare(denial.sql).get(...denial.values));
+					return { on, wasOff };
 				})
 				.immediate();
 		} catch (error) {

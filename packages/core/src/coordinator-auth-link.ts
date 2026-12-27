@@ -93,6 +93,8 @@ export interface AuthLinkStatement {
 	values: (string | number | null)[];
 }
 export interface AuthLinkBackend {
+	/** Set on SQLite, where the connection can have temporary triggers. D1 has none. */
+	readonly checkTemp?: true;
 	/** Internal predicate preparation only; consumers must use checked SQL for output/writes. */
 	prepareAuthLinkSource?: (
 		attemptId: string,
