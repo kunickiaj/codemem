@@ -17,6 +17,7 @@ import {
  */
 export function registerDeviceRemovalDependentsContract(test: RemovalTest) {
 	registerMembershipRevocation(test);
+	registerEpochLimit(test);
 	registerMovedScopeRemoval(test);
 	registerLaterGrant(test);
 	registerMembershipRevocationRows(test);
@@ -129,6 +130,41 @@ function registerMembershipRevocation(test: RemovalTest) {
 				created_at: CLOCK,
 			},
 		]);
+	});
+}
+
+function registerEpochLimit(test: RemovalTest) {
+	test("a removal never stores an epoch above the largest that readers accept", async ({
+		fixture: f,
+	}) => {
+		const removed = await target(f);
+		await enroll(f, removed);
+		const limit = Number.MAX_SAFE_INTEGER;
+		for (const [name, epoch] of [
+			["at-limit", limit],
+			["below-limit", limit - 1],
+		] as const) {
+			const scopeId = await scope(f, name, removed.groupId);
+			await grant(f, scopeId, removed.deviceId);
+			await f.exec(
+				"UPDATE coordinator_scope_memberships SET membership_epoch = ? WHERE scope_id = ?",
+				epoch,
+				scopeId,
+			);
+		}
+
+		await remove(f, removed);
+		const ended = { status: "revoked", membership_epoch: limit };
+		const stored = await f.rows(
+			`SELECT status, membership_epoch FROM coordinator_scope_memberships WHERE device_id = ?`,
+			removed.deviceId,
+		);
+		expect(stored).toEqual([ended, ended]);
+		for (const table of ["effect_receipts", "audit_log"])
+			expect(await removalEffects(f, `coordinator_scope_membership_${table}`)).toMatchObject([
+				ended,
+				ended,
+			]);
 	});
 }
 
