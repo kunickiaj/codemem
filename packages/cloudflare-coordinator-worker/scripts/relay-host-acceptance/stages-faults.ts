@@ -100,7 +100,7 @@ async function runCase(ctx: StageContext, fault: FaultCase): Promise<string | un
 
 export async function faultCases(ctx: StageContext): Promise<void> {
 	await ctx.relay.close();
-	seedMemory(ctx.store, ctx.fixture.ids.source.deviceId, ctx.b.deviceId, "fault-pending", "work-a");
+	seedMemory(ctx.store, ctx.fixture.ids.source.deviceId, "fault-pending", "work-a");
 	const faults: Record<string, string | undefined> = {};
 	for (const fault of CASES) faults[fault.name] = await runCase(ctx, fault);
 	assert.equal(ctx.front.proxy("team-a").held(), 0, "proxy still holds frames");

@@ -60,33 +60,32 @@ export async function refreshMembership(
 		throw new Error(`membership refresh failed: ${JSON.stringify(result)}`);
 }
 
-/** Authors one shared memory in a scope, through the normal apply path. */
-export function seedMemory(store: Store, author: string, receiver: string, title: string, scope: string) {
+/**
+ * Writes one shared memory on the store's own device, as a local write. The sync pass that sends it
+ * names this device, so the receiver's check of who wrote it accepts it. Returns the change's ID.
+ */
+export function seedMemory(store: Store, author: string, title: string, scope: string) {
 	const now = new Date().toISOString();
-	const op = {
-		op_id: `${title}-op`,
-		entity_type: "memory_item",
-		entity_id: `memory-source-v1:${Buffer.from(author).toString("base64url")}:${randomUUID()}`,
-		op_type: "upsert",
-		scope_id: scope,
-		device_id: author,
-		clock_device_id: author,
-		clock_rev: 1,
-		clock_updated_at: now,
-		created_at: now,
-		payload_json: JSON.stringify({
-			kind: "discovery",
-			title,
-			body_text: "Synthetic relay acceptance marker",
-			created_at: now,
-			updated_at: now,
-			scope_id: scope,
-			visibility: "shared",
-			origin_device_id: author,
-		}),
-	};
-	const result = core.applyReplicationOps(store.db, [op], receiver, store.scanner);
-	if (result.applied !== 1 || result.errors.length) throw new Error("synthetic seed failed");
+	const importKey = `memory-source-v1:${Buffer.from(author).toString("base64url")}:${randomUUID()}`;
+	return store.db
+		.transaction(() => {
+			const sessionId = store.db
+				.prepare("INSERT INTO sessions(started_at) VALUES (?)")
+				.run(now).lastInsertRowid;
+			const memoryId = store.db
+				.prepare(
+					`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
+						import_key, scope_id, visibility, origin_device_id)
+					VALUES (?, 'discovery', ?, 'Synthetic relay acceptance marker', ?, ?, ?, ?, 'shared', ?)`,
+				)
+				.run(sessionId, title, now, now, importKey, scope, author).lastInsertRowid;
+			return core.recordReplicationOp(store.db, {
+				memoryId: Number(memoryId),
+				opType: "upsert",
+				deviceId: author,
+			});
+		})
+		.immediate();
 }
 
 export function titles(store: Store, scope: string): string[] {
