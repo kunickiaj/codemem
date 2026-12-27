@@ -210,6 +210,23 @@ function registerUnusualRecords(run: Run) {
 			});
 		}));
 
+	it.each(["a-first", "z-last"])(
+		"names both people of a device in a fixed order, with %s",
+		(other) =>
+			run(async (editor) => {
+				const added = await newDevice(editor);
+				await relink(editor, added, "second");
+				await setEnrollment(editor.db, added.deviceId, `identity_id = '${other}'`);
+				const person = { ...personOf(editor, added), identityId: other };
+				await linkAccount(editor.db.query, person);
+				await relinkAccount(editor.db.query, person, { account: "third", link: "third" });
+				const { accountChanged } = await previewSpace(editor, [added.entry]);
+				expect(accountChanged.map(({ identityId }) => identityId)).toEqual(
+					[other, added.identityId].sort(),
+				);
+			}),
+	);
+
 	it.each([
 		["nobody", "identity_id = NULL"],
 		["somebody else", "identity_id = 'somebody-else'"],

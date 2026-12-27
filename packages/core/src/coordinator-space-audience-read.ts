@@ -212,7 +212,10 @@ export function changedAccounts(
 	const listed = new Set(deviceIds);
 	return evidence.changedAccounts
 		.filter(({ deviceId }) => listed.has(deviceId))
-		.sort((a, b) => compareCodepoints(a.deviceId, b.deviceId));
+		.sort(
+			(a, b) =>
+				compareCodepoints(a.deviceId, b.deviceId) || compareCodepoints(a.identityId, b.identityId),
+		);
 }
 
 /** The coordinator of an adopted group. */
