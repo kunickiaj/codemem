@@ -6,6 +6,7 @@ import {
 } from "./coordinator-audience-derivation.js";
 import type { IdSource } from "./coordinator-audience-evidence.js";
 import type { AuthLinkBackend } from "./coordinator-auth-link.js";
+import { authLinkLiveGenerationSql } from "./coordinator-auth-link-liveness.js";
 import { requireReadBatch, writeGuarded } from "./coordinator-auth-read-set.js";
 import {
 	type AudienceReading,
@@ -24,6 +25,8 @@ import {
  * - the device's person wasn't removed from any Team of the Space. Another Team can still admit
  *   them, but an admin decides that in an edit
  * - the device never had a membership there, not even one that was revoked
+ * - the device's person has an account linked now. An ownership record stays when the account is
+ *   disconnected, and turning a device on asks for no sign-in
  * - an audience or roster edit has added a device in the group before. That edit had the admin's
  *   word that every admin device runs 0.53 or newer, which an event can't ask for
  *
@@ -58,6 +61,14 @@ const DEVICE_EVENT_ACTOR_TYPE = "device_event";
 /** Something else in the group can change between the read and the write. */
 const ATTEMPTS = 3;
 
+/** The ownership record comes from a sign-in, and an account is linked to its Identity now. */
+const ACCOUNT_LINKED_SQL = `EXISTS (SELECT 1 FROM main.coordinator_device_ownership_bindings b
+	 JOIN main.coordinator_auth_account_links l
+	  ON l.coordinator_id = b.coordinator_id AND l.identity_id = b.identity_id
+	 WHERE b.device_id = e.device_id AND b.key_id = e.key_id AND b.identity_id = e.identity_id
+	  AND b.provenance = 'owner_enrollment'
+	  AND ${authLinkLiveGenerationSql({ link: "l", connections: true })})`;
+
 /** Active Spaces of the group that name a Team of the device's person, and never had the device. */
 const spacesToCheck = (groupId: string, deviceId: string): IdSource => ({
 	sql: `SELECT x.scope_id FROM main.coordinator_space_audience_entries x
@@ -66,7 +77,8 @@ const spacesToCheck = (groupId: string, deviceId: string): IdSource => ({
 	 JOIN main.enrolled_devices e ON e.group_id = s.group_id AND e.identity_id = p.identity_id
 	 WHERE x.kind = 'team' AND s.status = 'active' AND s.group_id = ? AND e.device_id = ?
 	  AND NOT EXISTS (SELECT 1 FROM main.coordinator_scope_memberships m
-	   WHERE m.scope_id = x.scope_id AND m.device_id = e.device_id)`,
+	   WHERE m.scope_id = x.scope_id AND m.device_id = e.device_id)
+	  AND ${ACCOUNT_LINKED_SQL}`,
 	values: [groupId, deviceId],
 });
 

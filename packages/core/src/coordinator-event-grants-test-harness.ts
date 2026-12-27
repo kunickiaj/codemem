@@ -14,6 +14,12 @@ import {
 } from "./coordinator-audience-derivation-test-harness.js";
 import type { AuthLinkStatement } from "./coordinator-auth-link.js";
 import { grantAccessAfterEvent } from "./coordinator-event-grants.js";
+import {
+	disconnectAccount,
+	linkAccount,
+	revokeAccount,
+	revokeEarlierAccount,
+} from "./coordinator-event-grants-test-fixture.js";
 import { planSpaceAudience } from "./coordinator-space-audience-plan.js";
 import {
 	audienceBackend,
@@ -39,6 +45,22 @@ const EVENT = "device_claimed" as const;
 export const confirmFirst = (editor: RosterEditor) =>
 	recordEdit(editor, { id: `${editor.scope.scopeId}-first`, action: "grant" });
 
+const personOf = ({ scope }: Pick<RosterEditor, "scope">, { identityId }: Device) => ({
+	coordinatorId: scope.coordinatorId,
+	identityId,
+});
+/** Another device of a person who has an account. */
+export async function linkedDevice(
+	editor: RosterEditor,
+	suffix: string,
+	options: Parameters<RosterEditor["device"]>[1] = {},
+) {
+	const device = await editor.device(suffix, options);
+	const { coordinatorId, identityId } = { ...personOf(editor, device), ...options };
+	await linkAccount(editor.db.query, { coordinatorId, identityId });
+	return device;
+}
+
 export const signIn = (
 	{ backend }: Pick<RosterEditor, "backend">,
 	{ deviceId }: Target,
@@ -48,7 +70,7 @@ export const signIn = (
 /** A second device of the person on the Team, which the Team admits and which has no access yet. */
 async function newDevice(editor: RosterEditor) {
 	await confirmFirst(editor);
-	return editor.device("new", { identityId: editor.a.identityId });
+	return linkedDevice(editor, "new", { identityId: editor.a.identityId });
 }
 
 async function expectNoAccess(editor: RosterEditor, device: Target) {
@@ -218,6 +240,18 @@ const STOPS: [string, Change][] = [
 	["its key is blocked", ({ db }, d) => revoke(db, d, "ed25519_key")],
 	["it was removed from the group", ({ db }, d) => recordRemoval(db, d)],
 	["it is turned off", ({ db }, d) => turnOff(db, d)],
+	[
+		"its person disconnected their account",
+		(editor, d) => disconnectAccount(editor.db.query, personOf(editor, d)),
+	],
+	[
+		"its person's account was revoked",
+		(editor, d) => revokeAccount(editor.db.query, personOf(editor, d)),
+	],
+	[
+		"an earlier account of its person was revoked",
+		(editor, d) => revokeEarlierAccount(editor.db.query, personOf(editor, d)),
+	],
 	["its access there has ended", (editor, d) => join(editor, d, "revoked")],
 	["the Space is archived", (editor) => scopeRow(editor, "status = 'archived'")],
 	[
@@ -251,7 +285,7 @@ function registerStops(run: Run) {
 		run(async (editor) => {
 			await confirmFirst(editor);
 			const { identityId } = editor.a;
-			await expectNoAccess(editor, await editor.device("new", { ...options, identityId }));
+			await expectNoAccess(editor, await linkedDevice(editor, "new", { ...options, identityId }));
 		}),
 	);
 }
@@ -260,7 +294,7 @@ function registerWaits(run: Run) {
 	it("adds nothing for an entry that names the person or the device", () =>
 		run(async (editor) => {
 			await confirmFirst(editor);
-			const added = await editor.device("new");
+			const added = await linkedDevice(editor, "new");
 			await storeEntry(editor, identity(added.identityId));
 			await storeEntry(editor, added.entry);
 			const unrelated = await editor.team(editor.b);
@@ -288,7 +322,7 @@ function registerWaits(run: Run) {
 	it("never adds the first device in a group", () =>
 		run(async (editor) => {
 			const { db, scope, a } = editor;
-			const added = await editor.device("new", { identityId: a.identityId });
+			const added = await linkedDevice(editor, "new", { identityId: a.identityId });
 			await expectNoAccess(editor, added);
 			// Neither an edit that only ended access nor an earlier event counts.
 			const record = (id: string, commit: object) =>

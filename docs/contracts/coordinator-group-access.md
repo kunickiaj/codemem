@@ -277,6 +277,9 @@ access today.
 - **An event never adds the first device in a group.** The first edit that adds one needs
   `admin_devices_upgraded: true`, and an event can't ask for it. Until such an edit, every device
   waits.
+- **The device's person needs a linked account at that moment.** The ownership record stays when
+  the account is disconnected or revoked, but an event then adds nothing. An edit can still add
+  the device.
 - An event never ends a membership. When it makes a Team refuse the device, the next edit does,
   and until then `needs_review` lists the device.
 - An invitation, a join request and an enrollment by an admin add nothing. They refuse a device or

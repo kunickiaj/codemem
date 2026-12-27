@@ -96,9 +96,14 @@ async function confirmed(f: LinkFixture, signer = input.signer) {
 for (const backend of ["SQLite", "D1"] as const) {
 	const test = backendTest(backend);
 	test.for([
-		["gets its ownership record", { owned: false, person: null }, true],
-		["gets its person on an enrollment", { owned: true, person: null }, true],
-		["has both already", { owned: true, person: input.identityId }, false],
+		["gets its ownership record", { owned: null, person: null }, true],
+		["gets its person on an enrollment", { owned: "owner_enrollment", person: null }, true],
+		[
+			"gets its person, with an ownership record that no sign-in made",
+			{ owned: "reviewed_legacy_migration", person: null },
+			false,
+		],
+		["has both already", { owned: "owner_enrollment", person: input.identityId }, false],
 	] as const)(`${backend} access of a device that %s`, async ([, before, adds], { fixture: f }) => {
 		const { publicKey, groupId, deviceId } = input.signer;
 		const signer = { ...input.signer, fingerprint: fingerprintPublicKey(publicKey) };
@@ -110,7 +115,7 @@ for (const backend of ["SQLite", "D1"] as const) {
 			before.person,
 			deviceId,
 		);
-		if (before.owned) f.db.exec(seedBindingSql);
+		if (before.owned) f.db.exec(seedBindingSql.replace("reviewed_legacy_migration", before.owned));
 		const { coordinatorId } = f.cfg;
 		const { identityId } = input;
 		const scopeId = await teamSpace(query, { groupId, coordinatorId, identityId });

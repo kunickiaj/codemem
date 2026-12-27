@@ -8,7 +8,13 @@ import { completeDeviceClaimBinding } from "./coordinator-device-claim-binding.j
 import { commitDeviceRebind } from "./coordinator-device-rebind-commit.js";
 import { COORDINATOR, rebindFixture, TARGET } from "./coordinator-device-rebind-test-fixtures.js";
 import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
-import { addedByEvent, type Query, teamSpace } from "./coordinator-event-grants-test-fixture.js";
+import {
+	addedByEvent,
+	disconnectAccount,
+	linkAccount,
+	type Query,
+	teamSpace,
+} from "./coordinator-event-grants-test-fixture.js";
 import { commitOwnerEnrollment } from "./coordinator-owner-enrollment-commit.js";
 import { commitWriterFixture } from "./coordinator-owner-enrollment-historical-test-fixture.js";
 import { loseAudienceTables } from "./coordinator-space-audience-sqlite-test-fixture.js";
@@ -100,6 +106,7 @@ const EVENTS: Record<string, (kind: Backend) => Promise<Arranged>> = {
 			 (device_id, key_id, identity_id, coordinator_id, binding_id, provenance, source_ref, bound_at)
 			 VALUES (?, ?, ?, ?, 'binding-a', 'owner_enrollment', 'fixture', 'then')`,
 		).run(deviceId, await ed25519KeyId(publicKey), identityId, group.coordinatorId);
+		await linkAccount(queryOf(db), group);
 		return {
 			db,
 			group,
@@ -110,6 +117,18 @@ const EVENTS: Record<string, (kind: Backend) => Promise<Arranged>> = {
 		};
 	},
 };
+
+/** Ends the account link once the event is stored, right before anything looks for access to add. */
+function endLinkBeforeGrant(db: Database.Database) {
+	const prepare = db.prepare.bind(db);
+	const spy = vi.spyOn(db, "prepare").mockImplementation((sql: string) => {
+		if (sql.includes("g.state = 'adopted'") && sql.includes("e.enabled = 1")) {
+			spy.mockRestore();
+			prepare("DELETE FROM coordinator_auth_account_links").run();
+		}
+		return prepare(sql);
+	});
+}
 
 // `device_rejoined` has its tests in coordinator-device-rejoin-finalize-test-harness.ts.
 describe.each(["SQLite", "D1"] as const)("%s", (kind) => {
@@ -242,6 +261,58 @@ describe.each(["SQLite", "D1"] as const)("%s", (kind) => {
 			expect(await f.act()).toEqual(f.done);
 			await restore();
 			expect(await query("SELECT * FROM coordinator_scope_memberships")).toEqual([]);
+		} finally {
+			await f.close();
+		}
+	});
+});
+
+describe.each(["SQLite", "D1"] as const)("a disconnected account on %s", (kind) => {
+	it.each(Object.keys(EVENTS))(
+		"%s adds nothing when the account is disconnected right after it",
+		async (event) => {
+			const f = await required(EVENTS[event])(kind);
+			try {
+				const query = queryOf(f.db);
+				const scopeId = await teamSpace(query, f.group);
+				endLinkBeforeGrant(f.db);
+				expect(await f.act()).toEqual(f.done);
+				expect(await query("SELECT * FROM coordinator_auth_account_links")).toEqual([]);
+				expect(await addedByEvent(query, scopeId)).toEqual([]);
+			} finally {
+				await f.close();
+			}
+		},
+	);
+
+	it("adds nothing when an admin turns on a device whose account was disconnected", async () => {
+		const f = await required(EVENTS.device_enabled)(kind);
+		try {
+			const query = queryOf(f.db);
+			const scopeId = await teamSpace(query, f.group);
+			await disconnectAccount(query, f.group);
+			expect(await f.act()).toEqual(f.done);
+			expect(await query("SELECT enabled FROM enrolled_devices")).toEqual([{ enabled: 1 }]);
+			expect(await addedByEvent(query, scopeId)).toEqual([]);
+		} finally {
+			await f.close();
+		}
+	});
+
+	it("neither completes a claim nor adds anything after the account was disconnected", async () => {
+		const f = await required(EVENTS.device_claimed)(kind);
+		try {
+			const query = queryOf(f.db);
+			const scopeId = await teamSpace(query, f.group);
+			await disconnectAccount(query, f.group);
+			expect(await f.act()).toEqual({ kind: "requires_review" });
+			expect(
+				await query(
+					"SELECT * FROM coordinator_device_ownership_bindings WHERE device_id = ?",
+					f.deviceId,
+				),
+			).toEqual([]);
+			expect(await addedByEvent(query, scopeId)).toEqual([]);
 		} finally {
 			await f.close();
 		}

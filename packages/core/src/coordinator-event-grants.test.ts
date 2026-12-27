@@ -2,6 +2,7 @@ import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/vitest";
 import { describe, expect } from "vitest";
 import {
+	type AudienceFixture,
 	choose,
 	deny,
 	identity,
@@ -12,25 +13,38 @@ import {
 	team,
 	turnOff,
 } from "./coordinator-audience-derivation-test-harness.js";
+import { setupStore } from "./coordinator-auth-store-test-fixtures.js";
+import { disconnectAccount } from "./coordinator-event-grants-test-fixture.js";
 import {
 	confirmFirst,
+	linkedDevice,
 	nextGains,
 	registerEventGrantTests,
 	signIn,
 } from "./coordinator-event-grants-test-harness.js";
 import { denySpace, storeEntry } from "./coordinator-space-audience-plan-test-harness.js";
-import { withAudienceDatabase } from "./coordinator-space-audience-sqlite-test-fixture.js";
+import { fixtureOf } from "./coordinator-space-audience-sqlite-test-fixture.js";
 import {
 	type RosterEditor,
 	rosterEditorRun,
 } from "./coordinator-team-roster-commit-test-harness.js";
 import { join } from "./coordinator-team-roster-plan-test-harness.js";
 
+/** The whole store, because an event also reads the account links. */
+async function withStore(use: (db: AudienceFixture) => Promise<void>) {
+	const opened = setupStore("SQLite");
+	try {
+		await use(fixtureOf(opened));
+	} finally {
+		await opened.store.close();
+	}
+}
+
 describe("SQLite access after an event", () => {
-	registerEventGrantTests((use) => withAudienceDatabase((fixture) => use(fixture)));
+	registerEventGrantTests((use) => withStore(use));
 });
 
-const run = rosterEditorRun((use) => withAudienceDatabase((fixture) => use(fixture)), 285_000);
+const run = rosterEditorRun((use) => withStore(use), 285_000);
 type Device = RosterEditor["a"];
 
 /** The first value comes up in most runs, so that every other condition often holds. */
@@ -46,6 +60,7 @@ const shape = gen.record({
 	removedFromSecond: gen.constantFrom(false, false, true),
 	person: mostly("member", "other"),
 	record: mostly("current", "missing", "elsewhere"),
+	account: mostly("linked", "disconnected"),
 	state: mostly("on", "off", "unknownKey", "blocked", "removed", "denied"),
 	membership: mostly("none", "active", "revoked"),
 	ownEntry: gen.bool(),
@@ -91,7 +106,7 @@ async function seedTeams(editor: RosterEditor, { modes, others }: Shape) {
 
 async function seedDevice(editor: RosterEditor, { person, record }: Shape) {
 	const { identityId } = person === "member" ? editor.a : editor.b;
-	return editor.device("new", {
+	return linkedDevice(editor, "new", {
 		identityId,
 		omitBinding: record === "missing",
 		...(record === "elsewhere" ? { coordinatorId: "elsewhere" } : {}),
@@ -116,7 +131,7 @@ async function seedShape(editor: RosterEditor, device: Device, input: Shape) {
 
 // Every other device has current evidence here, so only this device or a Team can stop the preview.
 propTest(
-	"adds the device exactly when a preview of the Space's Teams would, and no Team lost its person",
+	"adds the device exactly when a preview of its Teams would, no Team lost its person, and they have an account",
 	{ maxRuns: 250, failureDir: ".tmp/tear-failures", timeout: 60_000 },
 	property(shape, (input) =>
 		run(async (editor) => {
@@ -124,6 +139,10 @@ propTest(
 			const device = await seedDevice(editor, input);
 			const gains = await nextGains(editor, await seedShape(editor, device, input));
 			const before = await members(editor);
+			const { coordinatorId } =
+				input.record === "elsewhere" ? { coordinatorId: "elsewhere" } : editor.scope;
+			if (input.account === "disconnected")
+				await disconnectAccount(editor.db.query, { coordinatorId, identityId: device.identityId });
 
 			await signIn(editor, device);
 
@@ -132,7 +151,11 @@ propTest(
 			const personRemoved =
 				input.person === "member" &&
 				(input.removedFromFirst || (input.namesSecond && input.removedFromSecond));
-			const added = Array.isArray(gains) && gains.includes(deviceId) && !personRemoved;
+			const added =
+				Array.isArray(gains) &&
+				gains.includes(deviceId) &&
+				!personRemoved &&
+				input.account === "linked";
 			const after = await members(editor);
 			expect(after.filter(({ device_id: id }) => id !== deviceId || !added)).toEqual(before);
 			expect(after).toHaveLength(before.length + (added ? 1 : 0));
