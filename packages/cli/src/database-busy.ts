@@ -1,4 +1,4 @@
-import { StoreUpgradeBlockedError } from "@codemem/core";
+import { SchemaMigrationFailedError, StoreUpgradeBlockedError } from "@codemem/core";
 
 export const DATABASE_BUSY_MESSAGE =
 	"The codemem database is busy: another codemem process is holding a write lock " +
@@ -17,6 +17,9 @@ type FatalProcess = Pick<NodeJS.Process, "on" | "exit"> & {
 function fatalErrorText(error: unknown): string {
 	if (isDatabaseBusyError(error)) return DATABASE_BUSY_MESSAGE;
 	if (error instanceof StoreUpgradeBlockedError) return error.message;
+	// The message says why the upgrade stopped. The stack only helps someone debugging codemem.
+	if (error instanceof SchemaMigrationFailedError && process.env.CODEMEM_DEBUG !== "1")
+		return error.message;
 	return error instanceof Error ? (error.stack ?? error.message) : String(error);
 }
 

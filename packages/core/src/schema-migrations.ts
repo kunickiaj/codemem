@@ -1664,6 +1664,14 @@ export function assertOnlyStoreConnection(db: Database): void {
 		throw new StoreUpgradeBlockedError();
 }
 
+/** An upgrade step stopped, or failed. Nothing of the upgrade is kept. */
+export class SchemaMigrationFailedError extends Error {
+	constructor(message: string, options: ErrorOptions) {
+		super(message, options);
+		this.name = "SchemaMigrationFailedError";
+	}
+}
+
 /** Runs one step and records it. A failure names the step, which a raw SQLite error does not. */
 function runStep(db: Database, migration: SchemaMigration): void {
 	try {
@@ -1678,7 +1686,7 @@ function runStep(db: Database, migration: SchemaMigration): void {
 		);
 	} catch (error) {
 		const reason = error instanceof Error ? error.message : String(error);
-		throw new Error(
+		throw new SchemaMigrationFailedError(
 			`schema_migration_failed: step ${migration.id} "${migration.name}": ${reason}`,
 			{ cause: error },
 		);
