@@ -150,52 +150,87 @@ const ENDS_ON_ARRIVAL: readonly UnappliedReason[] = [
  * change was written to. Call it last in the transaction that applied the change, so the entry
  * is back when that transaction fails. An entry from a request that named no Space stays, and so
  * does one marked as seen.
+ *
+ * Entries that other peers left when they passed on this very version end too. The list keeps no
+ * text, so that includes a peer that sent other text as this version. That text stays refused.
  */
-export function endArrivedMove(
+export function endArrivedMove(db: Database, arrival: Arrival, item: UnappliedItem): void {
+	endSettled(db, arrival, item, "=");
+}
+
+/**
+ * The same for a change that was allowed but skipped, because the memory is live in that Space at
+ * that version or a later one already, and for an allowed deletion, once no live copy is left
+ * there. A change that is refused or listed again must not get here.
+ */
+export function endAlreadyHere(db: Database, arrival: Arrival, item: UnappliedItem): void {
+	endSettled(db, arrival, item, ">=");
+}
+
+interface Arrival {
+	peerDeviceId: string | null;
+	scopeId: string | null;
+}
+
+function endSettled(
 	db: Database,
-	{ peerDeviceId, scopeId }: { peerDeviceId: string | null; scopeId: string | null },
+	{ peerDeviceId, scopeId }: Arrival,
 	item: UnappliedItem,
+	stored: "=" | ">=",
 ): void {
-	if (!peerDeviceId || !scopeId || item.op_type === "delete") return;
+	if (!peerDeviceId || !scopeId) return;
 	try {
-		if (!arrivedLive(db, scopeId, item)) return;
+		const deletion = item.op_type === "delete";
+		if (deletion ? hasLiveCopy(db, scopeId, item) : !isLive(db, scopeId, item, stored)) return;
 		const key = token("key", item.entity_id);
-		const settled = (noted: Listed) =>
-			noted.stream === scopeId && ARRIVES.includes(noted.kind) && sameOrOlder(noted, item);
+		const settled = (noted: Listed) => {
+			if (noted.stream !== scopeId || !ENDS_ON_ARRIVAL.includes(noted.reason)) return false;
+			if (deletion) return noted.kind === "deletion" && sameVersion(noted, item);
+			if (!ARRIVES.includes(noted.kind)) return false;
+			if (noted.peer === peerDeviceId) return sameOrOlder(noted, item);
+			return noted.reason === "author_not_checked" && sameVersion(noted, item);
+		};
 		const listed = db
-			.prepare(`SELECT id, stream, kind, version, changed_at AS changedAt, writer_token AS writer
-				FROM unapplied_changes WHERE peer_device_id = ? AND key_token = ?
-				AND reason IN (SELECT value FROM json_each(?)) AND dismissed_at IS NULL`)
-			.all(peerDeviceId, key, JSON.stringify(ENDS_ON_ARRIVAL)) as Array<Listed & { id: number }>;
+			.prepare(`SELECT id, peer_device_id AS peer, stream, kind, reason, version,
+				changed_at AS changedAt, writer_token AS writer
+				FROM unapplied_changes WHERE key_token = ? AND dismissed_at IS NULL`)
+			.all(key) as Array<Listed & { id: number }>;
 		const end = db.prepare("DELETE FROM unapplied_changes WHERE id = ?");
 		for (const entry of listed) if (settled(entry)) end.run(entry.id);
 		const frame = frames.get(db);
-		if (!frame) return;
-		frame.pending = frame.pending.filter(
-			(noted) =>
-				noted.peer !== peerDeviceId ||
-				noted.key !== key ||
-				!ENDS_ON_ARRIVAL.includes(noted.reason) ||
-				!settled(noted),
-		);
+		if (frame)
+			frame.pending = frame.pending.filter((noted) => noted.key !== key || !settled(noted));
 	} catch (error) {
 		warn(error);
 	}
 }
 
-type Listed = Pick<Observation, "stream" | "kind" | "version" | "changedAt" | "writer">;
+type Listed = Pick<
+	Observation,
+	"peer" | "stream" | "kind" | "reason" | "version" | "changedAt" | "writer"
+>;
 
-function arrivedLive(db: Database, scopeId: string, item: UnappliedItem): boolean {
+function isLive(db: Database, scopeId: string, item: UnappliedItem, stored: "=" | ">="): boolean {
 	const live = db.prepare(`SELECT 1 FROM memory_items WHERE import_key = ? AND scope_id = ?
-		AND rev = ? AND updated_at = ? AND active = 1 AND deleted_at IS NULL`);
+		AND (rev, updated_at) ${stored} (?, ?) AND active = 1 AND deleted_at IS NULL`);
 	return live.get(item.entity_id, scopeId, item.clock_rev, item.clock_updated_at) !== undefined;
 }
 
+const hasLiveCopy = (db: Database, scopeId: string, { entity_id }: UnappliedItem): boolean =>
+	db
+		.prepare(`SELECT 1 FROM memory_items WHERE import_key = ? AND scope_id = ? AND active = 1
+			AND deleted_at IS NULL`)
+		.get(entity_id, scopeId) !== undefined;
+
 /** Whether the noted change is this very version, or has an older revision. */
-function sameOrOlder({ version, changedAt, writer }: Listed, item: UnappliedItem): boolean {
-	if (version === null) return false;
-	if (version !== item.clock_rev) return version < item.clock_rev;
+function sameOrOlder(noted: Listed, item: UnappliedItem): boolean {
+	if (noted.version === null) return false;
+	return noted.version < item.clock_rev || sameVersion(noted, item);
+}
+
+function sameVersion({ version, changedAt, writer }: Listed, item: UnappliedItem): boolean {
 	return (
+		version === item.clock_rev &&
 		changedAt !== null &&
 		changedAt === fixedTime(item.clock_updated_at) &&
 		writer === token("writer", item.clock_device_id)
