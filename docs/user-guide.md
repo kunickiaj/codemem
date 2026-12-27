@@ -5,10 +5,28 @@
 The first upgrade needs exclusive access to the device database, and versions before 0.53 can't open the database afterwards.
 
 1. Quit any app that runs a codemem MCP server. Stop the local service with `codemem service stop` and close any standalone Viewer or sync process that uses the same database.
-2. Before opening the database with the new version, make a private backup using a SQLite backup tool. A memory export alone won't preserve your pairing or pending changes.
+2. Before opening the database with the new version, [copy it](#copy-the-database-before-053). A memory export alone won't preserve your pairing or pending changes.
 3. Update the CLI and your integrations. Start the updated service with `codemem service start` if you use it, then reopen your apps.
 
 If codemem reports that the database is in use, close the other clients and retry. If it asks for a new database file, [upgrade a separate copy](#if-codemem-asks-for-a-new-database-file).
+
+### Copy the database before 0.53
+
+These commands use the default database, `~/.codemem/mem.sqlite`. If you use `--db-path` or `CODEMEM_DB`, or your database is still at an [older default location](#upgrading-a-device-to-052), change the paths. Copy the database with the SQLite CLI:
+
+```fish
+sqlite3 "file:$HOME/.codemem/mem.sqlite?mode=rw" ".backup '$HOME/.codemem/mem.sqlite.before-0.53'"
+```
+
+Don't add `-readonly`. After codemem stops, `sqlite3 -readonly` can fail to open the database and leave an empty copy.
+
+Then check the copy:
+
+```fish
+sqlite3 "file:$HOME/.codemem/mem.sqlite.before-0.53?mode=rw" "PRAGMA quick_check" "SELECT count(*) FROM memory_items"
+```
+
+Upgrade only if this prints `ok` and then the number of stored memories, which is more than 0 unless you never saved one. Keep the copy until you've verified the upgrade.
 
 To go back to an older version, use the backup you made before upgrading. It won't include changes made since you took it.
 
@@ -1891,10 +1909,10 @@ This source workflow has not yet been validated end-to-end against a live coordi
 
 If an admin turned a device off and on again while the coordinator ran codemem 0.52.1 or earlier, your other devices can stop accepting changes to the group's member list. A device that checked the list while the other one was off refuses every later list for that group. It keeps syncing with the devices it already knew, and it doesn't accept the returned device or anyone who joins afterwards.
 
-To check, run this on the device that doesn't accept the others. It only reads the database.
+To check, run this on the device that doesn't accept the others. It works whether codemem is running or stopped, and it changes none of your data.
 
 ```fish
-sqlite3 -readonly ~/.codemem/mem.sqlite "SELECT group_id, last_success_at, last_error FROM scope_membership_cache_state"
+sqlite3 "file:$HOME/.codemem/mem.sqlite?mode=rw" "SELECT group_id, last_success_at, last_error FROM scope_membership_cache_state"
 ```
 
 The group has this problem when `last_error` is `Current scope snapshot cannot revive cached revoked membership at the same epoch.`
