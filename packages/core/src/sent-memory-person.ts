@@ -1,3 +1,4 @@
+import { currentIdentity } from "./current-identity.js";
 import type { Database } from "./db.js";
 import { sentPersonRecordPresentSql } from "./memory-author-schema.js";
 import { MEMORY_AUTHOR_CHECK_ENABLED } from "./memory-author-switch.js";
@@ -10,8 +11,9 @@ import { tableExists } from "./schema-lookups.js";
  * Four decisions still have to hold, refuse or leave out what they would for the memory as it was
  * sent: what goes out to a peer, what a deletion or a move may tell a peer, which old devices can be
  * claimed, and whether this device's first Identity is unused. Nothing else may read this
- * (sent-memory-person-readers.test.ts), except that an export marks a memory that has a row here. An
- * ID here is what a sender claimed. It is never shown, sent or exported, and it can only make one of
+ * (sent-memory-person-readers.test.ts), except that an export marks a memory that has a row here, and
+ * that this user loses what only a confirmation gave them once its device is somebody else's. An ID
+ * here is what a sender claimed. It is never shown, sent or exported, and it can only make one of
  * those decisions stricter.
  */
 
@@ -112,6 +114,36 @@ export function keptPerson(db: Database, memoryId: number, read: ReadVersion): K
 	if (!row?.present) return lost();
 	if (row.unknown) return "lost";
 	return row.kept ? { actorId: row.actorId, metadataActorId: row.metadataActorId } : null;
+}
+
+/**
+ * Takes a person off the memories of a device that this user just assigned to somebody else in
+ * Devices, where only the confirmation made here had named them. Without the check those memories
+ * name whom the sender named, and what a sender named as its person stays. So does a person when
+ * nothing says whom the sender named, as after an import. Never call it for an
+ * assignment that another system made: no other system may change whose memory this device says it is.
+ */
+export function takeBackConfirmedPerson(
+	db: Database,
+	{ deviceId, identityId }: { deviceId: string; identityId: string },
+): void {
+	if (!MEMORY_AUTHOR_CHECK_ENABLED || !tableExists(db, "sent_memory_persons")) return;
+	const confirmed = db
+		.prepare(`SELECT memory.id, memory.actor_id AS person FROM memory_items AS memory
+			JOIN memory_copy_identities AS copy ON copy.memory_id = memory.id
+			JOIN sent_memory_persons AS sent USING (copy_id)
+			WHERE memory.origin_device_id = ? AND memory.actor_id IS NOT NULL AND unknown = 0
+				AND COALESCE(NULLIF(TRIM(sent.actor_id), ''), NULLIF(TRIM(sent.metadata_actor_id), ''))
+					IS NOT memory.actor_id
+				AND NOT EXISTS (SELECT 1 FROM memory_copy_creations AS created
+					WHERE created.copy_id = copy.copy_id)`)
+		.all(deviceId) as Array<{ id: number; person: string }>;
+	const takeBack = db.prepare(
+		"UPDATE memory_items SET actor_id = NULL, actor_display_name = NULL WHERE id = ?",
+	);
+	const assigned = currentIdentity(db, identityId);
+	for (const { id, person } of confirmed)
+		if (currentIdentity(db, person) !== assigned) takeBack.run(id);
 }
 
 /**

@@ -28,7 +28,8 @@ function countByFile(pattern: RegExp): Record<string, number> {
 
 /*
  * The person that a memory named is only a sender's claim. Four decisions use it to hold or refuse,
- * and an export marks a memory that has one, without saying whom.
+ * and an export marks a memory that has one, without saying whom. After its device was assigned to
+ * somebody else, it also takes away what only a confirmation had given this user.
  * A new reader could show it or send it on, so it needs a review first. The lists may only shrink:
  * lower or delete an entry when you remove a read.
  */
@@ -53,12 +54,12 @@ it("has both of its IDs taken out of the table only by its own module", () => {
 	expect(countByFile(/\bmetadataActorId\b/g)).toEqual({ [own]: 8 });
 	expect(countByFile(/\bmetadata_actor_id\b/g)).toEqual({
 		"core/src/memory-author-schema.ts": 1,
-		[own]: 2,
+		[own]: 3,
 	});
 	// The other file reads the change that arrived, before it is stored.
 	expect(countByFile(/\bsent\.(actorId|actor_id)\b/g)).toEqual({
 		"core/src/coordinator-free-lane.ts": 1,
-		[own]: 8,
+		[own]: 9,
 	});
 	// What a decision gets is a result to refuse by, or a payload that it only compares.
 	expect(countByFile(/\b(SentPerson|KeptPerson)\b/g)).toEqual({
@@ -91,4 +92,12 @@ it("has its table named only by its own module, the schema and the advice about 
 		"core/src/schema-migrations.ts",
 		"core/src/sent-memory-person.ts",
 	]);
+});
+
+it("takes a person back only for an assignment made in Devices", () => {
+	expect(countByFile(/\btakeBackConfirmedPerson\(/g)).toEqual({
+		"core/src/device-identity-binding.ts": 1,
+		"core/src/sent-memory-person.ts": 1,
+	});
+	expect(countByFile(/\bwriteBinding\(/g)).toEqual({ "core/src/device-identity-binding.ts": 2 });
 });

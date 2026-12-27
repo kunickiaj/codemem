@@ -1302,6 +1302,8 @@ codemem asks you two things about paired devices, in **Devices → Confirm devic
 - **Is this device yours?** codemem asks once for each device that is assigned to you, on each of your devices. An assignment can come from the coordinator or from an older version, so it doesn't count as your answer. If the device isn't yours, don't confirm it, and change its Identity.
 - **Does the new key belong to the same device?** codemem asks when a paired device has another key than before. That happens after codemem was set up again on it, but also when another device took its place. Ask the person who uses it before you approve. Pairing it again doesn't approve the key.
 
+When you assign a device to somebody else in **Devices**, memories from it that named another person, or nobody, no longer count as yours on this device.
+
 ```fish
 codemem sync peers confirm
 codemem sync peers confirm <device>
