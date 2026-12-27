@@ -424,7 +424,7 @@ describe("a push naming a key stored here in a scope that never syncs", () => {
 	}
 
 	it.each(["local-notes", "local-default"])(
-		"leaves the %s row alone and keeps the peer's copy in the shared Space",
+		"leaves the %s row alone, and stores no copy for a peer that didn't create the memory",
 		async (scopeId) => {
 			holdLocalRow(scopeId, "local-key");
 			const before = localRow(scopeId);
@@ -433,11 +433,11 @@ describe("a push naming a key stored here in a scope that never syncs", () => {
 				body: { sync_capability: "scoped", ops: [memoryOp(SHARED_SCOPE, "local-key", 2)] },
 			});
 
-			// The reply looks like any accepted push, so it reveals nothing about the local row.
-			expect(response).toMatchObject({ status: 200, body: { applied: 1, rejected: 0 } });
+			// The reply says neither why nothing was applied nor where the local row is.
+			expect(response).toMatchObject({ status: 200, body: { applied: 0, rejected: 0 } });
 			expect(JSON.stringify(response.body)).not.toContain(scopeId);
 			expect(localRow(scopeId)).toEqual(before);
-			expect(localRow(SHARED_SCOPE)).toMatchObject({ body_text: "Peer content" });
+			expect(localRow(SHARED_SCOPE)).toBeUndefined();
 		},
 	);
 });

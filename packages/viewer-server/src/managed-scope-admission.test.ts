@@ -16,6 +16,7 @@ import {
 } from "@codemem/core";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { approveAuthorKey, earlierAuthorKeys } from "../../core/src/memory-author-keys.js";
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
 import { initTestSchema } from "../../core/src/test-utils.js";
 import { memoryRoutes } from "./routes/memory.js";
@@ -170,13 +171,19 @@ function contentState() {
 	};
 }
 
-function pinOtherKey() {
-	root.store.db
-		.prepare(
-			"UPDATE sync_peers SET public_key = ?, pinned_fingerprint = ? WHERE peer_device_id = ?",
-		)
-		.run(root.other.publicKey, fingerprintPublicKey(root.other.publicKey), root.peer.deviceId);
+/** Pins another key for the peer, which the person approves, so its memories stay its own. */
+function pinKey(publicKey: string) {
+	const { db } = root.store;
+	const { deviceId } = root.peer;
+	const shownFingerprint = fingerprintPublicKey(publicKey);
+	db.prepare(
+		"UPDATE sync_peers SET public_key = ?, pinned_fingerprint = ? WHERE peer_device_id = ?",
+	).run(publicKey, shownFingerprint, deviceId);
+	const shownEarlier = earlierAuthorKeys(db, deviceId);
+	approveAuthorKey(db, { deviceId, shownEarlier, shownFingerprint });
 }
+
+const pinOtherKey = () => pinKey(root.other.publicKey);
 
 /**
  * A scope of another group that both devices belong to, proven for the peer's
@@ -419,9 +426,7 @@ describe("managed authorization for the existing row behind another scope's oper
 			});
 			expect(contentState()).toEqual(before);
 			// Arrange: restore A and keep the control mutation inside C, not across scopes.
-			root.store.db
-				.prepare("UPDATE sync_peers SET public_key = ?, pinned_fingerprint = ?")
-				.run(root.peer.publicKey, fingerprintPublicKey(root.peer.publicKey));
+			pinKey(root.peer.publicKey);
 			const { scope_id: controlScope, ...controlFields } = existingMemoryMutation(
 				opType,
 				"managed-work",

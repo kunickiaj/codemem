@@ -75,9 +75,11 @@ it.each(["unsigned capture", "adopted capture", "enrolled device"])(
 			errors: [],
 			vectorWork: { upsertMemoryIds: [], deleteMemoryIds: imports.slice(0, 2) },
 		});
+		// Before it enrolled, nothing shows that this device wrote the two originals. The author check
+		// then takes their repeated cleanups out without counting them.
 		expect(replay).toMatchObject({
 			applied: 0,
-			skipped: 6,
+			skipped: creator === "unsigned capture" ? 4 : 6,
 			errors: [],
 			vectorWork: { upsertMemoryIds: [], deleteMemoryIds: [] },
 		});

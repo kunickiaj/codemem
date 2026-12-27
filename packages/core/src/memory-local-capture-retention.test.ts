@@ -399,7 +399,8 @@ it.each(["unsigned capture", "adopted capture", "enrolled device"])(
 			errors: [],
 			vectorWork: { deleteMemoryIds: [] },
 		});
-		expect(replay).toMatchObject({ applied: 0, skipped: 1, errors: [] });
+		// The author check takes a repeated change of another device's memory out without counting it.
+		expect(replay).toMatchObject({ applied: 0, skipped: 0, errors: [] });
 		expect(row(id)).toEqual(original);
 		expect(proofFacts()).toEqual(before);
 		expect(fixture.store.get(id)?.id).toBe(id);
@@ -438,9 +439,10 @@ it.each(["matching sender", "wrong sender", "wrong scope"])(
 		});
 		expect(result.vectorWork.deleteMemoryIds).toEqual(matches ? [id] : []);
 		expect(row(id)).toEqual(matches ? undefined : original);
+		// The author check takes a repeat out without counting it, unless the sender wrote the memory.
 		expect(replay).toMatchObject({
 			applied: 0,
-			skipped: 1,
+			skipped: mode === "wrong scope" ? 1 : 0,
 			errors: [],
 			vectorWork: { deleteMemoryIds: [] },
 		});

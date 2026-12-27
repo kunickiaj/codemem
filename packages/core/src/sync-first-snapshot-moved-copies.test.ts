@@ -4,6 +4,7 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toJson } from "./db.js";
+import { confirmedOwnSender, newId } from "./memory-author-test-fixtures.js";
 import { memoryWrittenHere } from "./memory-copy-provenance.js";
 import { recordOwnMemoryScopeMove } from "./project-scope-settings.js";
 import { confirmTestProjectSpaces } from "./project-space-test-fixtures.js";
@@ -20,12 +21,7 @@ import {
 	recordReplicationOp,
 	setSyncResetState,
 } from "./sync-replication.js";
-import {
-	initTestSchema,
-	insertTestPeer,
-	pairedSender,
-	pairedSnapshotSender,
-} from "./test-utils.js";
+import { initTestSchema, pairedSender, pairedSnapshotSender } from "./test-utils.js";
 import type { ReplicationOp, SyncResetRequired } from "./types.js";
 
 /*
@@ -46,7 +42,7 @@ const DEVICES = [AUTHOR, CARRIER, FRESH, OLD_ONLY];
 const OLD = "space-old";
 const NEW = "space-new";
 const PROJECT = "garden";
-const KEY = "memory:garden-note";
+const KEY = newId(AUTHOR);
 const WRITTEN = "2026-12-01T10:00:00.000Z";
 const MOVED = "2026-12-02T10:00:00.000Z";
 const BASELINE = "2026-12-01T00:00:00Z|baseline-op";
@@ -66,12 +62,14 @@ function useConfig(config: Record<string, unknown>) {
 	vi.stubEnv("CODEMEM_CONFIG", path);
 }
 
+/** One person has all the devices and confirmed each on the others, so the carrier may forward. */
 async function device(deviceId: string, members = MEMBERS): Promise<Db> {
 	const db = new Database(":memory:");
 	open.push(db);
 	initTestSchema(db);
 	recordTestLocalIdentity(db, deviceId);
-	for (const peer of DEVICES) if (peer !== deviceId) insertTestPeer(db, peer);
+	for (const peer of DEVICES)
+		if (peer !== deviceId) confirmedOwnSender({ db, actorId: "local:person" }, peer);
 	for (const scopeId of [OLD, NEW]) {
 		db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type, coordinator_id,
 			group_id, membership_epoch, status, created_at, updated_at)

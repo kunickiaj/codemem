@@ -571,12 +571,15 @@ function applyTestArrival(
 		metadataPrivate = false,
 		opId = `arrived:${rev}`,
 		validateScope = false,
+		replaces = true,
 	}: {
 		clock?: string;
 		origin?: string;
 		metadataPrivate?: boolean;
 		opId?: string;
 		validateScope?: boolean;
+		/** False when a refused item keeps a snapshot from replacing what is held. */
+		replaces?: boolean;
 	} = {},
 ) {
 	const item = {
@@ -603,7 +606,7 @@ function applyTestArrival(
 			reset_required: true,
 			reason: "generation_mismatch",
 		});
-		expect(result.ok).toBe(true);
+		expect(result.ok).toBe(replaces);
 		return result;
 	}
 	const result = applyReplicationOps(
@@ -647,7 +650,7 @@ it.each([
 			WHERE id = ?`)
 			.run(held);
 		if (path !== "ops") {
-			// Merge considers this newer same-key row too. A reset replaces both source rows.
+			// Merge considers this newer same-key row too.
 			const newer = memory({ id: "received-copy", scope: source, origin: "third-author" });
 			db().prepare("UPDATE memory_items SET rev = 4 WHERE id = ?").run(newer);
 		}
@@ -655,7 +658,8 @@ it.each([
 		const heldRow = db().prepare("SELECT * FROM memory_items WHERE id = ?");
 		const original = heldRow.get(held);
 		const receive = () => {
-			applyTestArrival(path, source, rev, now, { origin, validateScope: true });
+			const replaces = path !== "snapshot";
+			applyTestArrival(path, source, rev, now, { origin, validateScope: true, replaces });
 			return {
 				rows: receivedCopies(),
 				opRecorded:
@@ -669,10 +673,11 @@ it.each([
 		db().exec("ROLLBACK TO without_move; RELEASE without_move");
 		await announce();
 
-		if (path !== "snapshot") expect(ordinary.rows).toEqual(before);
+		// Nobody vouches for a change to copies that name no author or several.
+		expect(ordinary.rows).toEqual(before);
 		expect(ordinary.opRecorded).toBe(false);
 		expect(receive()).toEqual(ordinary);
-		if (path !== "snapshot") expect(heldRow.get(held)).toEqual(original);
+		expect(heldRow.get(held)).toEqual(original);
 	},
 );
 
@@ -948,17 +953,12 @@ for (const { path, scope, cases } of arrivals()) {
 		const row = db().prepare("SELECT * FROM memory_items WHERE id = ?");
 		const before = row.get(id);
 		applyTestArrival(path, scope, 3, now, { origin, metadataPrivate });
-		if (path === "ops" && hasUnattributedOrigin(origin)) {
-			// Ordinary incremental apply updates the lone copy and stamps the op's scope.
-			expect(receivedCopies()).toEqual([
-				{ scope_id: scope, origin_device_id: origin, body_text: "incoming" },
-			]);
-			return;
-		}
 		expect(row.get(id)).toEqual(before);
+		const incoming = { scope_id: scope, origin_device_id: origin, body_text: "incoming" };
 		expect(receivedCopies()).toEqual([
 			{ scope_id: otherScope, origin_device_id: origin, body_text: "Test body" },
-			{ scope_id: scope, origin_device_id: origin, body_text: "incoming" },
+			// A copy that names no author keeps a change by anybody out.
+			...(hasUnattributedOrigin(origin) ? [] : [incoming]),
 		]);
 	});
 
@@ -977,18 +977,23 @@ for (const { path, scope, cases } of arrivals()) {
 			]);
 		});
 
-	it.each([peer, "", "local"])(`${lane} replays origin %j in place`, async (origin) => {
+	it.each(["", "local"])(`${lane} refuses origin %j`, async (origin) => {
 		await announce();
-		expect(applyTestArrival(path, scope, 1, now, { origin }).applied).toBe(1);
-		const replayWrites = path === "snapshot" && hasUnattributedOrigin(origin) ? 1 : 0;
+		expect(applyTestArrival(path, scope, 1, now, { origin }).applied).toBe(0);
+		expect(receivedCopies()).toEqual([]);
+	});
+
+	it(`${lane} replays the sender's own memory in place`, async () => {
+		await announce();
+		expect(applyTestArrival(path, scope, 1, now).applied).toBe(1);
 		for (let repeat = 0; repeat < 2; repeat++)
-			expect(applyTestArrival(path, scope, 1, now, { origin }).applied).toBe(replayWrites);
+			expect(applyTestArrival(path, scope, 1, now).applied).toBe(0);
 		// The same op ID is acknowledged only once. A new ID with the same clock
 		// also has to find the copy already held in this scope.
 		if (path === "ops")
-			expect(applyTestArrival(path, scope, 1, now, { origin, opId: "same-clock" }).applied).toBe(0);
+			expect(applyTestArrival(path, scope, 1, now, { opId: "same-clock" }).applied).toBe(0);
 		expect(receivedCopies()).toEqual([
-			{ scope_id: scope, origin_device_id: origin, body_text: "incoming" },
+			{ scope_id: scope, origin_device_id: peer, body_text: "incoming" },
 		]);
 	});
 
@@ -1041,8 +1046,9 @@ for (const { path, scope, cases } of arrivals()) {
 				visibility: "shared",
 				body_text: "incoming",
 			};
-			if (path === "ops" && hasUnattributedOrigin(test.origin)) {
-				expect(rows()).toEqual([incoming]);
+			if (test.origin !== peer || test.conflictingProof) {
+				// The held copy or a stored proof says that the sender didn't write the memory.
+				expect(rows()).toEqual(before);
 				return;
 			}
 			if (test.matches) {
@@ -1119,7 +1125,7 @@ it("does not change the ordinary key-only op path before recording a move", asyn
 	expect(onlyCopyId()).toBe(id);
 });
 
-it("applies a boundary op without changing a same-key row in a local-only scope", async () => {
+it("refuses a boundary op for a memory that this device keeps in a local-only scope", async () => {
 	await announce();
 	const id = memory({ id: "received-copy", scope: "local-default", origin: self });
 	const row = db().prepare("SELECT * FROM memory_items WHERE id = ?");
@@ -1128,7 +1134,7 @@ it("applies a boundary op without changing a same-key row in a local-only scope"
 	expect(row.get(id)).toEqual(before);
 	expect(
 		db().prepare("SELECT scope_id, body_text FROM memory_items WHERE id <> ?").all(id),
-	).toEqual([{ scope_id: boundary, body_text: "incoming" }]);
+	).toEqual([]);
 });
 
 it.each([
@@ -1175,15 +1181,12 @@ it.each([
 	},
 );
 
-it("does not reconcile two originless copies of the same key", async () => {
+it("refuses another copy of a memory that names no author", async () => {
 	await announce();
 	const id = memory({ id: "received-copy", scope: source, origin: "" });
 	applyTestArrival("snapshot", boundary, 3, now, { origin: "" });
 	expect(scopeOf(id)).toBe(source);
-	expect(db().prepare("SELECT scope_id FROM memory_items ORDER BY id").pluck().all()).toEqual([
-		source,
-		boundary,
-	]);
+	expect(db().prepare("SELECT scope_id FROM memory_items").pluck().all()).toEqual([source]);
 });
 
 it("does not update a boundary copy from a source arrival after losing the boundary proof", async () => {
@@ -1391,11 +1394,13 @@ it.each(legacyCases)("preserves ordinary sync for $name ($path)", async (input) 
 	await announce({ listMoves: async () => ({ moves: [] }) });
 	seedHistoricalMoveCase(input);
 	db().exec("SAVEPOINT ordinary_arrival");
-	await deliverMoveCase(input.path, input.kind);
+	// A snapshot with a refused item replaces nothing.
+	const replaces = input.path !== "snapshot";
+	await deliverMoveCase(input.path, input.kind, { replaces });
 	const rows = receiveCaseRows();
 	db().exec("ROLLBACK TO ordinary_arrival; RELEASE ordinary_arrival");
 	await announce();
-	await deliverMoveCase(input.path, input.kind);
+	await deliverMoveCase(input.path, input.kind, { replaces });
 	expect(receiveCaseRows()).toEqual(rows);
 });
 
@@ -1522,7 +1527,11 @@ function callerSnapshot(kind: ArrivalKind): SyncMemorySnapshotItem {
 	};
 }
 
-async function deliverMoveCase(path: MatrixPath, kind: ArrivalKind): Promise<void> {
+async function deliverMoveCase(
+	path: MatrixPath,
+	kind: ArrivalKind,
+	{ replaces = true } = {},
+): Promise<void> {
 	const item = callerSnapshot(kind);
 	if (path === "ops") {
 		const opTypes = {
@@ -1553,7 +1562,7 @@ async function deliverMoveCase(path: MatrixPath, kind: ArrivalKind): Promise<voi
 		return;
 	}
 	const apply = path === "snapshot merge" ? mergeBootstrapSnapshot : applyBootstrapSnapshot;
-	expect(apply(db(), peer, [item], matrixReset(boundary)).ok).toBe(true);
+	expect(apply(db(), peer, [item], matrixReset(boundary)).ok).toBe(replaces);
 }
 
 const heldStates = ["live", "deleted", "retracted", "inactive", "retained deletion"] as const;

@@ -10,6 +10,7 @@ import { copyRemovedHere, recordCopyRemovedHere, storedCopyId } from "./memory-c
 import { storedPlacementId, storePlacementId } from "./memory-placement.js";
 import { writeMemoryRevision } from "./memory-revision-writes.js";
 import {
+	confirmAsOwnDevice,
 	deliver,
 	mergeSnapshot,
 	OTHER_SPACE,
@@ -74,13 +75,15 @@ function addSibling({ db }: MemoryStore, columns: Record<string, unknown>): numb
 	return Number(insert.run(sibling).lastInsertRowid);
 }
 
-/** A third device, which also received the author's memory. */
+/** A third device of the same person, which also received the author's memory. */
 let holder: MemoryStore;
 let heldId: number;
 
 function withHolder(): void {
 	beforeEach(async () => {
 		({ holder, id: heldId } = await openHolder(devices.author));
+		for (const { deviceId } of [devices.author, devices.second])
+			confirmAsOwnDevice(holder, deviceId);
 	});
 
 	afterEach(() => holder.close());

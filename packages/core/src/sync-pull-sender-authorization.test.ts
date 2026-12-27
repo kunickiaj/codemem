@@ -448,9 +448,9 @@ describe("a snapshot to a scoped boundary the peer names", () => {
 
 describe("a pin with a fingerprint and no stored key", () => {
 	it.each([
-		["the key the proof is for", fingerprintPublicKey(CANONICAL_PUBLIC_KEY), 1],
-		["another key", fingerprintPublicKey("ssh-ed25519 another-key"), 0],
-	] as const)("binds proofs through a fingerprint of %s", async (_case, fingerprint, rows) => {
+		["the key the proof is for", fingerprintPublicKey(CANONICAL_PUBLIC_KEY)],
+		["another key", fingerprintPublicKey("ssh-ed25519 another-key")],
+	])("takes no memories, also when it is the fingerprint of %s", async (_case, fingerprint) => {
 		db.prepare(
 			"UPDATE sync_peers SET public_key = NULL, pinned_fingerprint = ? WHERE peer_device_id = ?",
 		).run(fingerprint, PEER);
@@ -462,8 +462,8 @@ describe("a pin with a fingerprint and no stored key", () => {
 		);
 		await pull({ fingerprint, scopes: [SHARED], snapshotItems: [ownSnapshotItem] });
 
-		expect(memory("pinned-op-memory")).toHaveLength(rows);
-		expect(memory("snapshot-key")).toHaveLength(rows);
+		expect(memory("pinned-op-memory")).toEqual([]);
+		expect(memory("snapshot-key")).toEqual([]);
 	});
 });
 

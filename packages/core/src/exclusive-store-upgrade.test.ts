@@ -62,6 +62,14 @@ import { runTickOnce } from "./sync-daemon.js";
 import { applyReplicationOps } from "./sync-replication.js";
 import type { ReplicationOp } from "./types.js";
 
+/** An earlier release doesn't check who wrote an arriving memory. */
+const check = vi.hoisted(() => ({ on: true }));
+vi.mock("./memory-author-switch.js", () => ({
+	get MEMORY_AUTHOR_CHECK_ENABLED() {
+		return check.on;
+	},
+}));
+
 const coreSource = fileURLToPath(new URL(".", import.meta.url));
 
 let directory: string;
@@ -461,7 +469,9 @@ describe("the creator step, which runs in the same transaction", () => {
 				.get(changed) as ReplicationOp;
 			const sender = { op_id: "peer-op", device_id: "peer", clock_device_id: "peer" };
 			const update = { ...op, ...sender, clock_rev: op.clock_rev + 1 };
+			check.on = false;
 			const result = applyReplicationOps(store.db, [update], store.deviceId);
+			check.on = true;
 			expect(result).toMatchObject({ applied: 1, errors: [] });
 			store.close();
 		});

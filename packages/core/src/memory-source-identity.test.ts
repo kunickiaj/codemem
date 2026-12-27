@@ -8,7 +8,7 @@ import {
 	verifyAuthenticatedMemorySource,
 } from "./memory-source-identity.js";
 import { applyReplicationOps, recordReplicationOp } from "./sync-replication.js";
-import { initTestSchema } from "./test-utils.js";
+import { initTestSchema, pairedSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 let db: InstanceType<typeof Database>;
@@ -65,9 +65,11 @@ function overwriteOrigin(entityId: string): void {
 		clock_rev: 101,
 		payload_json: JSON.stringify(payload),
 	};
-	expect(applyReplicationOps(db, [forged], "receiver").applied).toBe(1);
+	const sender = pairedSender(db, "attacker");
+	const result = applyReplicationOps(db, [forged], "receiver", undefined, sender);
+	expect(result).toMatchObject({ applied: 0, refused: 1 });
 	const origin = db.prepare("SELECT origin_device_id FROM memory_items WHERE id = ?").pluck();
-	// Replication no longer relabels a stored creator...
+	// Such a change is refused...
 	expect(origin.get(memoryId)).toBe("source");
 	// ...but a store can still hold an origin overwritten before it stopped.
 	db.prepare("UPDATE memory_items SET origin_device_id = 'attacker' WHERE id = ?").run(memoryId);

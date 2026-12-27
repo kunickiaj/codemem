@@ -25,12 +25,14 @@ import {
 	refreshTestScopeRows,
 } from "./scope-membership-cache-test-fixtures.js";
 import { SecretScanner } from "./secret-scanner.js";
+import { personKeptByUpdate } from "./sent-memory-person.js";
 import * as syncAuth from "./sync-auth.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
 import * as syncIdentity from "./sync-identity.js";
 import { syncOnce } from "./sync-pass.js";
 import {
+	type ApplyResult,
 	applyPeerReplicationOps,
 	filterReplicationOpsForSyncWithStatus,
 	getReplicationCursor,
@@ -441,10 +443,6 @@ const ORDINARY_EDITS: Case[] = [
 const OTHER_UPDATES: Case[] = [
 	["another device recorded it", envelope({ device_id: THIRD })],
 	["another device's clock is on it", envelope({ clock_device_id: THIRD })],
-	[
-		"the author has no pinned key here",
-		run("UPDATE sync_peers SET public_key = NULL, pinned_fingerprint = ''"),
-	],
 	["the memory's key names no author", rename("memory:from-before-named-keys")],
 	[
 		"only a stored record of its creator names the author, not the memory's key",
@@ -453,8 +451,6 @@ const OTHER_UPDATES: Case[] = [
 			verifyCreator(PEER)(given);
 		},
 	],
-	["the memory's key names another author", rename(keyBy(THIRD))],
-	["this device verified another creator", verifyCreator(THIRD)],
 	["it names another origin", send({ origin_device_id: THIRD })],
 	["it names no origin", send({ origin_device_id: null })],
 	["the Space copy names another origin", set("inSpace", `origin_device_id = '${THIRD}'`)],
@@ -618,12 +614,16 @@ describe("an edit pushed by the author", () => {
 		const reviewCopy = stored(db, inReview);
 		const wasRemovedHere = copyRemovedHere(db, inReview);
 		const person = db.prepare("SELECT actor_id FROM memory_items WHERE id = ?").pluck();
-		const actor_id = given.payload.actor_id ?? person.get(inSpace);
+		const sentPerson = given.payload.actor_id ?? person.get(inSpace);
 
 		expect(push(given)).toMatchObject({ applied: 1, skipped: 0, conflicts: 0, errors: [] });
 
 		expect(spaceCopy(db)).toEqual({ id: inSpace, rev: 4, body_text: "edited text" });
-		expect(stored(db, inSpace).row).toMatchObject([{ active: 1, deleted_at: null, actor_id }]);
+		expect(stored(db, inSpace).row).toMatchObject([
+			{ active: 1, deleted_at: null, actor_id: null },
+		]);
+		// Nobody confirmed the author's device, so the person it names is kept as its claim only.
+		expect(personKeptByUpdate(db, inSpace)).toBe(sentPerson);
 		expect(progress(db, "edit")).toEqual({ recorded: 1, receipts: 1 });
 		expect(stored(db, inReview)).toEqual(reviewCopy);
 		expect(copyRemovedHere(db, inReview)).toBe(wasRemovedHere);
@@ -641,6 +641,31 @@ describe("an edit pushed by the author", () => {
 
 		expect([all(), stored(db, inSpace), stored(db, inReview)]).toEqual(before);
 		expect(result).toMatchObject({ applied: 0, skipped: 1, conflicts: 0, errors: [] });
+		expect(progress(db, "edit")).toEqual({ recorded: 0, receipts: 0 });
+	});
+
+	/** Changes that nothing shows the author sent. They are refused, where others are skipped. */
+	const NOT_FROM_AUTHOR: [...Case, Partial<ApplyResult>][] = [
+		[
+			"the author has no pinned key here",
+			run("UPDATE sync_peers SET public_key = NULL, pinned_fingerprint = ''"),
+			{ rejected: 1, errors: ["op edit: rejected — sender_not_member"] },
+		],
+		["the memory's key names another author", rename(keyBy(THIRD)), { refused: 1, errors: [] }],
+		["this device verified another creator", verifyCreator(THIRD), { refused: 1, errors: [] }],
+	];
+
+	it.each(NOT_FROM_AUTHOR)("is refused when %s", (_when, arrange, refusal) => {
+		const given = pushed();
+		arrange(given);
+		const { db, inSpace, inReview } = given;
+		const all = () => db.prepare("SELECT * FROM memory_items ORDER BY id").all();
+		const before = [all(), stored(db, inSpace), stored(db, inReview)];
+
+		const result = push(given);
+
+		expect([all(), stored(db, inSpace), stored(db, inReview)]).toEqual(before);
+		expect(result).toMatchObject({ applied: 0, skipped: 0, conflicts: 0, ...refusal });
 		expect(progress(db, "edit")).toEqual({ recorded: 0, receipts: 0 });
 	});
 

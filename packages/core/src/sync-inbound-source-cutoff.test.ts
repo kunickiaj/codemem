@@ -397,7 +397,14 @@ it("does not make a paired replica carrier the author, even with access to both 
 			VALUES (?, ?, 'member', 'active', 1, ?)`).run(scopeId, sender, time);
 	await refreshTestScopeRows(db);
 	const forwarded = moveWithReceipt(entityId, { sender, origin: sender });
-	expectSourceRefusal(() => applyAndAdvance([forwarded], receiptScope, { sender }));
+	const stored = db.prepare("SELECT * FROM memory_items");
+	const before = stored.all();
+	// Refused for its author, so it is listed and doesn't pause the Space.
+	expect(applyAndAdvance([forwarded], receiptScope, { sender })).toMatchObject({
+		applied: 0,
+		refused: 1,
+	});
+	expect(stored.all()).toEqual(before);
 });
 
 it("does not authorize a caller without peer validation or available current history", () => {

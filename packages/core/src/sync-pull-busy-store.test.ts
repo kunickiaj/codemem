@@ -93,7 +93,8 @@ afterEach(() => {
 });
 
 function peerOp(changes: Partial<ReplicationOp> = {}): ReplicationOp {
-	const payload = { kind: "discovery", title: "From peer", body_text: "body" };
+	const content = { kind: "discovery", title: "From peer", body_text: "body" };
+	const payload = { ...content, origin_device_id: PEER };
 	return {
 		op_id: "op-1",
 		entity_type: "memory_item",
@@ -239,9 +240,10 @@ it("keeps a memory whose Space access returned while cleanup waited for the writ
 	expect(titles()).toEqual(["Left behind"]);
 });
 
-it("applies changes without a named sender while another process writes", () => {
+it("applies pushed changes while another process writes", () => {
+	const sender = pairedSender(db, PEER);
 	writeFromAnotherProcess();
-	const result = applyReplicationOps(db, [peerOp()], LOCAL);
+	const result = applyReplicationOps(db, [peerOp()], LOCAL, undefined, sender);
 	beforeStatement = null;
 
 	expect(result).toMatchObject({ applied: 1, errors: [] });
@@ -272,6 +274,7 @@ function storeTwice() {
 		);
 }
 
+const recordedOps = () => db.prepare("SELECT op_id FROM replication_ops").pluck().all();
 const recordedPairings = () =>
 	db.prepare("SELECT pairing_instance FROM unapplied_changes").pluck().all();
 
@@ -296,14 +299,16 @@ it("drops the record at once, not waiting, when another process holds the databa
 });
 
 it.each(["scoped", "default"] as const)(
-	"keeps a change that a %s pull skips with the pairing the pull started under",
+	"applies and lists nothing of a %s pull when the device is paired again during it",
 	async (stream) => {
 		storeTwice();
 		const pairAs = db.prepare("UPDATE sync_peers SET pairing_instance_id = ?");
 		pairAs.run("first-pairing");
 		const serve = peer(stream, [peerOp()]);
 
-		await syncOnce(db, PEER, ["http://busy.example.test:47337"], {
+		const before = [titles(), recordedOps()];
+
+		const result = await syncOnce(db, PEER, ["http://busy.example.test:47337"], {
 			requestExecutor: async (method, url, options) => {
 				// The device is unpaired and paired again while this request is out.
 				const { pathname, searchParams } = new URL(url);
@@ -314,7 +319,10 @@ it.each(["scoped", "default"] as const)(
 			scanner: new SecretScanner(),
 		});
 
-		expect(recordedPairings()).toEqual(["first-pairing"]);
+		// Nobody can say anymore who sent the batch, so the next pull reads it again.
+		expect(result.ok).toBe(false);
+		expect([titles(), recordedOps()]).toEqual(before);
+		expect(recordedPairings()).toEqual([]);
 	},
 );
 

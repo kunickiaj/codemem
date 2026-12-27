@@ -1,6 +1,7 @@
 import { dirname, join } from "node:path";
 import { MemoryStore, syncOnce } from "@codemem/core";
 import { afterEach, expect, it, vi } from "vitest";
+import { confirmedOwnSender } from "../../core/src/memory-author-test-fixtures.js";
 import { createPeerHttpExecutor } from "../../core/src/peer-http-client.js";
 import { servePeerHttpConnection } from "../../core/src/peer-http-server.js";
 import { confirmTestProjectSpaces } from "../../core/src/project-space-test-fixtures.js";
@@ -74,6 +75,10 @@ async function devices() {
 			groupId: GROUP,
 			records: { Alpha: SCOPE, Beta: SCOPE },
 		});
+	// All three devices belong to one person, who confirmed the other two here, so the middle one may
+	// pass on what the author wrote.
+	const person = { db: downstream.store.db, actorId: "local:person" };
+	for (const { deviceId } of [author, middle]) confirmedOwnSender(person, deviceId);
 	return { author, middle, downstream };
 }
 

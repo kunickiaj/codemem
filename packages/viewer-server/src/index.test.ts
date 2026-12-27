@@ -2367,6 +2367,13 @@ describe("a project change through POST /api/memories/project", () => {
 	});
 });
 
+/** Memories that name another device as their origin, and that nobody checked, show no person. */
+function expectReceivedNameNobody(items: Array<{ origin_device_id: string }>): void {
+	const received = items.filter((item) => item.origin_device_id);
+	expect(received).toHaveLength(10);
+	for (const item of received) expect(item).not.toHaveProperty("resolved_actor_display_name");
+}
+
 describe("viewer-server", () => {
 	it("serves viewer shell and app bundle with cache-safe headers", async () => {
 		const tmpDir = mkdtempSync(join(tmpdir(), "codemem-viewer-static-cache-"));
@@ -6451,7 +6458,7 @@ describe("viewer-server", () => {
 			}
 		});
 
-		it("resolves trusted actor and device names across memory list routes", async () => {
+		it("resolves device names, and names no person for unchecked memories, across memory list routes", async () => {
 			const { app, ensureStore, cleanup } = createTestApp();
 			try {
 				const store = ensureStore();
@@ -6655,31 +6662,30 @@ describe("viewer-server", () => {
 					actor_id: "actor:direct",
 					actor_display_name: "Raw direct provenance",
 					origin_device_id: "device:direct",
-					resolved_actor_display_name: "Trusted Actor",
+					author_check: "unchecked",
 					resolved_device_display_name: "Trusted Device",
 				});
 				expect(peer).toMatchObject({
 					actor_id: "actor:missing",
 					actor_display_name: "Raw peer provenance",
 					origin_device_id: "device:peer",
-					resolved_actor_display_name: "Peer Actor",
+					author_check: "unchecked",
 					resolved_device_display_name: "Peer Device",
 				});
 				expect(legacy).toMatchObject({
 					actor_id: "actor:legacy",
 					actor_display_name: "Legacy teammate",
 					origin_device_id: "device:legacy",
-					resolved_actor_display_name: "Legacy teammate",
+					author_check: "unchecked",
 				});
 				expect(legacy).not.toHaveProperty("resolved_device_display_name");
 				expect(merged).toMatchObject({
 					actor_id: "actor:merged",
-					resolved_actor_display_name: "Merged Actor",
+					author_check: "unchecked",
 					resolved_device_display_name: "Merged Device",
 				});
-				expect(merged?.resolved_actor_display_name).not.toBe("Peer Actor");
-				expect(unpinned).not.toHaveProperty("resolved_actor_display_name");
 				expect(unpinned).not.toHaveProperty("resolved_device_display_name");
+				// A memory whose columns name no device counts as written here, so it keeps its name.
 				expect(metadataOnly).toMatchObject({
 					resolved_actor_display_name: "Trusted Actor",
 					resolved_device_display_name: "Trusted Device",
@@ -6693,17 +6699,18 @@ describe("viewer-server", () => {
 					resolved_device_display_name: "Trusted Device",
 				});
 				expect(memories.find((item) => item.title === "Direct identity")).toMatchObject({
-					resolved_actor_display_name: "Trusted Actor",
+					author_check: "unchecked",
 					resolved_device_display_name: "Trusted Device",
 				});
 				expect(memories.find((item) => item.title === "Peer identity")).toMatchObject({
-					resolved_actor_display_name: "Peer Actor",
+					author_check: "unchecked",
 					resolved_device_display_name: "Peer Device",
 				});
 				expect(memories.find((item) => item.title === "Legacy identity")).toMatchObject({
 					actor_display_name: "Legacy teammate",
-					resolved_actor_display_name: "Legacy teammate",
+					author_check: "unchecked",
 				});
+				expectReceivedNameNobody([...observations, ...summaries, ...memories]);
 			} finally {
 				cleanup();
 			}

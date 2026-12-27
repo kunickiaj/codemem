@@ -19,7 +19,11 @@ import { SecretScanner } from "./secret-scanner.js";
 import { MemoryStore } from "./store.js";
 import { mergeBootstrapSnapshot } from "./sync-bootstrap.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
-import { applyPeerReplicationOps, applyReplicationOps } from "./sync-replication.js";
+import {
+	type ApplyResult,
+	applyPeerReplicationOps,
+	applyReplicationOps,
+} from "./sync-replication.js";
 import { insertTestPeer, pairedSender, pairedSnapshotSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
@@ -377,6 +381,13 @@ function addUnnamedDeletion(id: number): void {
 }
 
 /** What leaves in doubt which copy a change means, who sent it, or whether it may be written. */
+/** The memory is another author's, by its key. */
+function renameToThird({ op }: Given): void {
+	store.db.prepare("UPDATE memory_items SET import_key = ?").run(keyBy(THIRD));
+	store.db.prepare("UPDATE replication_ops SET entity_id = ?").run(keyBy(THIRD));
+	op.entity_id = keyBy(THIRD);
+}
+
 const EITHER: Case[] = [
 	[
 		"the sender may not write to the Space",
@@ -387,14 +398,6 @@ const EITHER: Case[] = [
 	],
 	["another device's clock is on it", envelope({ clock_device_id: THIRD })],
 	["another device recorded it", envelope({ device_id: THIRD })],
-	[
-		"the memory's key names another author",
-		({ op }) => {
-			store.db.prepare("UPDATE memory_items SET import_key = ?").run(keyBy(THIRD));
-			store.db.prepare("UPDATE replication_ops SET entity_id = ?").run(keyBy(THIRD));
-			op.entity_id = keyBy(THIRD);
-		},
-	],
 	["the live copy names another origin", ({ live }) => set(live, `origin_device_id = '${THIRD}'`)],
 	[
 		"the forgotten copy names another origin",
@@ -513,14 +516,18 @@ const DELETIONS: Case[] = [
 	["it only repeats a hidden row in its Space", envelope({ op_id: "rescoped:backfill:delete" })],
 ];
 
-function expectNothingChanged(arranged: Given, opType: "upsert" | "delete") {
+function expectNothingChanged(
+	arranged: Given,
+	opType: "upsert" | "delete",
+	result: Partial<ApplyResult> = { skipped: 1 },
+) {
 	const before = [rows(), deletionClock(HOME), deletionClock(WORK)];
 
 	const { op, payload } = arranged;
-	const result = opType === "upsert" ? push(op, payload) : push({ ...op, op_type: "delete" });
+	const pushed = opType === "upsert" ? push(op, payload) : push({ ...op, op_type: "delete" });
 
 	expect([rows(), deletionClock(HOME), deletionClock(WORK)]).toEqual(before);
-	expect(result).toMatchObject({ applied: 0, skipped: 1, conflicts: 0, errors: [] });
+	expect(pushed).toMatchObject({ applied: 0, conflicts: 0, errors: [], ...result });
 	expect(recorded(op.op_id)).toBe(false);
 }
 
@@ -528,6 +535,18 @@ it.each([...EITHER, ...EDITS])("an edit changes nothing when %s", (_when, arrang
 	const arranged = given();
 	arrange(arranged);
 	expectNothingChanged(arranged, "upsert");
+});
+
+it("an edit is refused when the memory's key names another author", () => {
+	const arranged = given();
+	renameToThird(arranged);
+	expectNothingChanged(arranged, "upsert", { skipped: 0, refused: 1 });
+});
+
+it("a deletion changes nothing when the memory's key names another author", () => {
+	const arranged = given();
+	renameToThird(arranged);
+	expectNothingChanged(arranged, "delete");
 });
 
 it.each([...EITHER, ...DELETIONS])("a deletion changes nothing when %s", (_when, arrange) => {

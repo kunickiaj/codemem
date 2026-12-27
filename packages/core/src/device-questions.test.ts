@@ -229,11 +229,12 @@ it("changes only the answer when nothing was refused", () => {
 	changeKey("mia");
 	const before = contents();
 	answer(onlyQuestion("confirm_own_device", "laptop"));
-	expect(changedTables(before)).toEqual(["own_device_grants"]);
+	// The first row says that a person answered, so the next pass reads refused changes again.
+	expect(changedTables(before)).toEqual(["authorship_recovery", "own_device_grants"]);
 
 	const between = contents();
 	answer(onlyQuestion("approve_key", "mia"));
-	expect(changedTables(between)).toEqual(["memory_author_keys"]);
+	expect(changedTables(between)).toEqual(["authorship_recovery", "memory_author_keys"]);
 });
 
 it("reads the questions without changing anything", () => {

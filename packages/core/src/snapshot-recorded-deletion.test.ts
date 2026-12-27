@@ -139,7 +139,7 @@ const SNAPSHOTS = [
 /** Receives a snapshot of SPACE in one of the two ways it can be applied. */
 const receiverOf =
 	(apply: typeof mergeBootstrapSnapshot) =>
-	(items: SyncMemorySnapshotItem[], from = MEMBER) => {
+	(items: SyncMemorySnapshotItem[], from = CREATOR) => {
 		const result = apply(db, from, items, {
 			scope_id: SPACE,
 			generation: 1,
@@ -181,7 +181,7 @@ describe.each(SNAPSHOTS)("$kind after a recorded deletion", ({ apply }) => {
 			],
 			LOCAL,
 			undefined,
-			{ activityPeerDeviceId: CREATOR },
+			pairedSender(db, CREATOR),
 		);
 		expect(stored()).toEqual(kept);
 	});
@@ -214,7 +214,7 @@ describe.each(SNAPSHOTS)("$kind after a recorded deletion", ({ apply }) => {
 	it("ignores a deletion of the creator's memory that another member sent", () => {
 		receiveDeletion(4, { writer: MEMBER });
 
-		receiveSnapshot([version(3)], CREATOR);
+		receiveSnapshot([version(3)]);
 
 		expect(stored()).toEqual(["Revision 3"]);
 	});
@@ -225,7 +225,7 @@ describe.each(SNAPSHOTS)("$kind after a recorded deletion", ({ apply }) => {
 	])("ignores another member's deletion when the item names that member as $named", ({ item }) => {
 		receiveDeletion(4, { writer: MEMBER });
 
-		receiveSnapshot([version(3, item)], CREATOR);
+		receiveSnapshot([version(3, item)]);
 
 		expect(stored()).toEqual(["Revision 3"]);
 	});
@@ -260,7 +260,7 @@ describe.each(SNAPSHOTS)("$kind after a recorded deletion", ({ apply }) => {
 	it("ignores a stored record that names another device than the memory's creator", () => {
 		recordDeletion(MEMBER);
 
-		receiveSnapshot([version(3)], CREATOR);
+		receiveSnapshot([version(3)]);
 
 		expect(stored()).toEqual(["Revision 3"]);
 	});
@@ -279,7 +279,7 @@ describe.each(SNAPSHOTS)("$kind after a recorded deletion", ({ apply }) => {
 			receiveDeletion(4, { key: OLD_KEY });
 			db.prepare("DELETE FROM memory_items").run();
 
-			receiveSnapshot([version(3, { key: OLD_KEY, writer: MEMBER, origin: MEMBER })]);
+			receiveSnapshot([version(3, { key: OLD_KEY, writer: MEMBER, origin: MEMBER })], MEMBER);
 
 			expect(stored()).toEqual([]);
 		});
@@ -290,7 +290,7 @@ describe.each(SNAPSHOTS)("$kind after a recorded deletion", ({ apply }) => {
 		])("leaves out a version whose $named sent the deletion", ({ item }) => {
 			receiveDeletion(4, { key: OLD_KEY });
 
-			receiveSnapshot([version(3, { key: OLD_KEY, ...item })]);
+			receiveSnapshot([version(3, { key: OLD_KEY, ...item })], item.origin);
 
 			expect(stored()).toEqual([]);
 		});
@@ -298,7 +298,7 @@ describe.each(SNAPSHOTS)("$kind after a recorded deletion", ({ apply }) => {
 		it("ignores a deletion of a memory never held here by a device the item does not name", () => {
 			receiveDeletion(4, { key: OLD_KEY, writer: MEMBER });
 
-			receiveSnapshot([version(3, { key: OLD_KEY })], CREATOR);
+			receiveSnapshot([version(3, { key: OLD_KEY })]);
 
 			expect(stored()).toEqual(["Revision 3"]);
 		});

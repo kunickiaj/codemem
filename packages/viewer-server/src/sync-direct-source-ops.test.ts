@@ -23,6 +23,7 @@ import {
 	LEGACY_SOURCE_HISTORY_SCHEMA_SQL,
 } from "../../core/src/legacy-source-history-store.js";
 import { LEGACY_SOURCE_RECEIPT_FIELD } from "../../core/src/legacy-source-receipt.js";
+import { confirmedOwnSender } from "../../core/src/memory-author-test-fixtures.js";
 import { recordCopyCreatedHere } from "../../core/src/memory-copy-provenance.js";
 import {
 	ensureMemorySourceIdentitySchema,
@@ -978,6 +979,9 @@ it("filters committed cohorts without hiding a later outside copy or an unrelate
 	install(f.client, [attempt("committed", f.localDeviceId)]);
 	addOp(f, "a-held", SCOPE, f.localDeviceId);
 	const outside = addOp(f, "b-outside", SCOPE, "verified-nonparticipant", 2);
+	// The person confirmed both devices, so this one takes the outside copy from the serving one.
+	for (const device of [f.localDeviceId, "verified-nonparticipant"])
+		confirmedOwnSender({ db: f.client, actorId: "local:person" }, device);
 	const unrelated = addOp(f, "other", otherScope, f.localDeviceId, 3);
 	const request = signedRequest(f, { target: target(f, SCOPE, 1) });
 	const response = await f.app.request(request.url, { headers: request.headers });
@@ -1221,27 +1225,30 @@ it.each([
 it.each([
 	["a selected", true],
 	["an ordinary", false],
-])("keeps a change that %s POST skips with the pairing it arrived under", async (_kind, posts) => {
-	const f = await fixture({ posts });
-	const key = postOp(f, "posted-twice");
-	storeTwice(f.store.db, key, f.peerDeviceId);
-	f.store.db.prepare("UPDATE sync_peers SET pairing_instance_id = 'first-pairing'").run();
-	// The device is unpaired and paired again while the request is being authenticated.
-	f.store.db.exec(`CREATE TEMP TRIGGER pair_again AFTER INSERT ON sync_nonces
+])(
+	"rejects a change of %s POST when the device is paired again while it arrives",
+	async (_kind, posts) => {
+		const f = await fixture({ posts });
+		const key = postOp(f, "posted");
+		f.store.db.prepare("UPDATE sync_peers SET pairing_instance_id = 'first-pairing'").run();
+		// The device is unpaired and paired again while the request is being authenticated.
+		f.store.db.exec(`CREATE TEMP TRIGGER pair_again AFTER INSERT ON sync_nonces
 		BEGIN UPDATE sync_peers SET pairing_instance_id = 'second-pairing'; END`);
 
-	const response = await signedPost(f, {
-		ops: [outboundOp(f, "posted-twice")],
-		scope_id: SCOPE,
-		...(posts ? { [generationField]: 0 } : {}),
-		sync_capability: LOCAL_SYNC_CAPABILITY,
-	});
+		const response = await signedPost(f, {
+			ops: [outboundOp(f, "posted")],
+			scope_id: SCOPE,
+			...(posts ? { [generationField]: 0 } : {}),
+			sync_capability: LOCAL_SYNC_CAPABILITY,
+		});
 
-	expect(response.status).toBe(200);
-	expect(
-		f.store.db.prepare("SELECT pairing_instance FROM unapplied_changes").pluck().all(),
-	).toEqual(["first-pairing"]);
-});
+		// Nobody can say anymore who sent it, so the sender keeps it and tries again.
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({ applied: 0, rejected: 1 });
+		expect(titles(f.store.db, key)).toEqual([]);
+		expect(unapplied(f.store.db)).toEqual([]);
+	},
+);
 
 function breakRecord(db: Db): void {
 	failUnappliedRecording(db);
