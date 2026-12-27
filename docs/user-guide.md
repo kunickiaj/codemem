@@ -1320,6 +1320,8 @@ codemem asks you two things about paired devices, in **Devices → Confirm devic
 - **Is this device yours?** codemem asks once for each device that is assigned to you, on each of your devices. An assignment can come from the coordinator or from an older version, so it doesn't count as your answer. If the device isn't yours, don't confirm it, and change its Identity.
 - **Does the new key belong to the same device?** codemem asks when a paired device has another key than before. That happens after codemem was set up again on it, but also when another device took its place. Ask the person who uses it before you approve. Pairing it again doesn't approve the key.
 
+You can also confirm a paired device that has no assignment here, such as your second computer when you don't have the coordinator's admin secret. Devices lists these closed under **Other paired devices**, `codemem sync peers confirm` lists them apart, and `codemem status` doesn't count them. A teammate's device can be in that list too, because nothing on your device shows whose it is. Confirm only a device that you use yourself, after you compare its fingerprint, and answer on each of your devices. The answer assigns nothing and changes nobody's Project access. To take it back, unpair the device. A device whose pairing names somebody else isn't listed.
+
 When you assign a device to somebody else in **Devices**, memories from it that named another person, or nobody, no longer count as yours on this device.
 
 ```fish
@@ -1333,7 +1335,7 @@ Without a device, each command lists what is open. With one, it shows the finger
 
 In the Viewer, you can only answer on the machine it runs on. A Viewer that listens on the network refuses answers, also with `CODEMEM_VIEWER_ALLOW_NETWORK_ADMIN=1`.
 
-A confirmation ends when the device is unpaired, gets another key, or is assigned again. codemem then asks again.
+A confirmation ends when the device is unpaired, gets another key, or is assigned again. codemem then asks again, unless the device now belongs to somebody else.
 
 Changing a configured device's Identity is a separate rebind flow. It shows both the previous and target Identities and requires another reviewed confirmation. If device evidence changes after preview, refresh Devices and review the current information before retrying.
 

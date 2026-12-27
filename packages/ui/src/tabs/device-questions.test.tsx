@@ -12,6 +12,7 @@ const OWN: DeviceQuestion = {
 	name: "Travel laptop",
 	fingerprint: "key-now",
 	earlier_fingerprints: [],
+	assigned: true,
 	revision: "revision-a",
 };
 const CHANGED: DeviceQuestion = {
@@ -74,6 +75,26 @@ it("shows device, ID and key in the dialog, and sends what it showed", async () 
 	expect(status()).toBe("Confirmed Travel laptop.");
 	expect(document.activeElement).toBe(mount.querySelector('[role="status"]'));
 	expect(mount.querySelector("li")).toBeNull();
+});
+
+it("keeps a device that nothing assigns closed until it is opened", async () => {
+	const other: DeviceQuestion = { ...OWN, device_id: "device-c", name: "Mia", assigned: false };
+	const api = fakeApi([OWN, other]);
+
+	await show(api);
+
+	const details = [...mount.querySelectorAll("details")].find(
+		(one) => one.querySelector("summary")?.textContent === "Other paired devices",
+	);
+	expect(details?.open).toBe(false);
+	expect(details?.textContent).toContain("Paired with this device.");
+	expect(details?.textContent).not.toContain("Travel laptop");
+	await press("Confirm Mia is yours");
+	expect(api.answer).toHaveBeenCalledWith(other);
+	expect(status()).toBe("Confirmed Mia. Answer on your other devices too.");
+	expect(vi.mocked(api.confirm).mock.calls[0]?.[0].description).toContain(
+		"To take back a wrong answer, unpair the device.",
+	);
 });
 
 it("shows the earlier and the new key of a changed device", async () => {

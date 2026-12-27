@@ -32,7 +32,11 @@ afterEach(() => fixture.close());
 const open = () => listDeviceQuestions(store.db, store.actorId);
 const answer = (question: DeviceQuestion) =>
 	answerDeviceQuestion(store.db, question.revision, store.actorId);
-const brief = () => open().map(({ kind, deviceId }) => `${kind} ${deviceId}`);
+/** The questions that status counts. Mia's unassigned device can be confirmed too. */
+const brief = () =>
+	open()
+		.filter(({ assigned, kind }) => assigned || kind === "approve_key")
+		.map(({ kind, deviceId }) => `${kind} ${deviceId}`);
 
 /** Records the device's key as its first one, and then pairs it again with another. */
 function changeKey(device: string): void {
@@ -62,14 +66,16 @@ function changedTables(before: Map<string, string>): string[] {
 	return [...contents()].filter(([name, rows]) => before.get(name) !== rows).map(([name]) => name);
 }
 
-it("asks about each device assigned to this person, and not about another person's", () => {
+it("asks about each device assigned to this person, and only offers one that nothing assigns", () => {
 	expect(brief()).toEqual(["confirm_own_device laptop", "confirm_own_device phone"]);
+	expect(onlyQuestion("confirm_own_device", "mia").assigned).toBe(false);
 	expect(onlyQuestion("confirm_own_device", "laptop")).toEqual({
 		kind: "confirm_own_device",
 		deviceId: "laptop",
 		name: null,
 		fingerprint: fingerprintOf("laptop"),
 		earlierFingerprints: [],
+		assigned: true,
 		revision: expect.stringMatching(/^[0-9a-f]{64}$/),
 	});
 });
@@ -212,6 +218,7 @@ it("reads the name and the pairing of a question in one snapshot", () => {
 	expect(replaced).toBe(true);
 	expect(seen.map(({ name, deviceId }) => [deviceId, name])).toEqual([
 		["laptop", "Shown"],
+		["mia", null],
 		["phone", null],
 	]);
 	const [laptop] = seen;

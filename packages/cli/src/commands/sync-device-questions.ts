@@ -40,9 +40,15 @@ interface QuestionText {
 	description: string;
 	none: string;
 	heading: string;
+	/** Heads the devices that nothing here assigns. */
+	otherHeading?: string;
 	prompt: (label: string) => string;
 	done: (label: string) => string;
 }
+
+/** A paired device that nothing here assigns. Only the person knows whether it is theirs. */
+const listedApart = ({ kind, assigned }: DeviceQuestion) =>
+	kind === "confirm_own_device" && !assigned;
 
 const COMPARE =
 	"On that device, `codemem sync pair --payload-only` prints its fingerprint, so you can compare.";
@@ -50,9 +56,10 @@ const COMPARE =
 const TEXT: Record<DeviceQuestionKind, QuestionText> = {
 	confirm_own_device: {
 		command: "confirm",
-		description: "Confirm that a device assigned to you is yours",
-		none: "None of your devices waits for a confirmation.",
+		description: "Confirm that a paired device is yours",
+		none: "No paired device waits for a confirmation.",
 		heading: "These devices are assigned to you and not confirmed on this device:",
+		otherHeading: "Other paired devices. Confirm one only if you use it yourself:",
 		prompt: (label) => `Is ${label} your own device?`,
 		done: (label) => `Confirmed ${label} as your device.`,
 	},
@@ -77,12 +84,13 @@ function questionText(question: DeviceQuestion): string {
 }
 
 function questionJson(question: DeviceQuestion) {
-	const { deviceId, name, fingerprint, earlierFingerprints, revision } = question;
+	const { deviceId, name, fingerprint, earlierFingerprints, assigned, revision } = question;
 	return {
 		peer_device_id: deviceId,
 		name,
 		fingerprint,
 		earlier_fingerprints: earlierFingerprints,
+		assigned,
 		revision,
 	};
 }
@@ -96,12 +104,16 @@ function listOpen(questions: DeviceQuestion[], kind: DeviceQuestionKind, json?: 
 		console.log(JSON.stringify({ devices: questions.map(questionJson), count: questions.length }));
 		return;
 	}
-	const { command, heading, none } = TEXT[kind];
+	const { command, heading, otherHeading, none } = TEXT[kind];
 	if (questions.length === 0) {
 		p.log.success(none);
 		return;
 	}
-	p.log.info(`${heading}\n\n${questions.map(questionText).join("\n\n")}`);
+	for (const [title, listed] of [
+		[heading, questions.filter((question) => !listedApart(question))],
+		[otherHeading, questions.filter(listedApart)],
+	] as const)
+		if (listed.length > 0) p.log.info(`${title}\n\n${listed.map(questionText).join("\n\n")}`);
 	p.log.info(`${COMPARE}\nThen run \`codemem sync peers ${command} <device>\`.`);
 }
 
@@ -126,7 +138,10 @@ function questionAbout(questions: DeviceQuestion[], ref: string, none: string): 
 const canAsk = () => process.stdin.isTTY === true && process.stderr.isTTY === true;
 
 async function askPerson(question: DeviceQuestion): Promise<boolean> {
-	p.log.message(`${questionText(question)}\n${COMPARE}`, { output: process.stderr });
+	const takeBack = listedApart(question)
+		? `\nTo take back a wrong answer, run \`codemem sync peers remove ${printable(question.deviceId)}\`.`
+		: "";
+	p.log.message(`${questionText(question)}\n${COMPARE}${takeBack}`, { output: process.stderr });
 	const answer = await p.confirm({
 		message: TEXT[question.kind].prompt(labelOf(question)),
 		initialValue: false,
@@ -183,6 +198,7 @@ async function answerOne(
 	storeAnswer(store, question);
 	if (opts.json) console.log(JSON.stringify({ ok: true, ...questionJson(question) }));
 	else p.log.success(TEXT[question.kind].done(labelOf(question)));
+	if (!opts.json && listedApart(question)) p.log.info("Answer on your other devices too.");
 }
 
 function reportFailure(opts: DeviceQuestionOptions, error: unknown): void {

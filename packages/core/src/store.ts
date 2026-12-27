@@ -2156,6 +2156,12 @@ export class MemoryStore {
 
 	// updateMemoryVisibility
 
+	/** Asks what Forget and Move ask: a confirmation of a memory's device alone isn't enough. */
+	private assertUsersToChange(row: MemoryItem): void {
+		if (!this.memoryOwnedBySelf(row) || !this.mayChangeForOthers(row.id))
+			throw new Error("memory not owned by this device");
+	}
+
 	/** Read eligibility alone cannot authorize a user visibility change. */
 	updateMemoryVisibilityForUser(memoryId: number, visibility: string): MemoryItemResponse {
 		return this.db
@@ -2198,9 +2204,7 @@ export class MemoryStore {
 					throw new Error("memory not found");
 				}
 
-				if (!this.memoryOwnedBySelf(row)) {
-					throw new Error("memory not owned by this device");
-				}
+				this.assertUsersToChange(row);
 
 				const settled = this.settledMemoryVisibility(row, cleaned);
 				if (settled) return settled;

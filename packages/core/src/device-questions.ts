@@ -9,13 +9,17 @@ import {
 	earlierAuthorKeys,
 	pinnedKey,
 } from "./memory-author-keys.js";
-import { confirmOwnDevice, unconfirmedOwnDevice } from "./own-device-grants.js";
+import {
+	assignedTo,
+	confirmOwnDevice,
+	pairingPerson,
+	unconfirmedOwnDevice,
+} from "./own-device-grants.js";
 import { readAgainAfterAnswer } from "./read-again-after-answer.js";
 import { tableExists } from "./schema-lookups.js";
 
 /*
- * What only a person can answer about a paired device: whether a device assigned to them is really
- * theirs, and whether another key than the known one belongs to the same device. The answers are
+ * What only a person can answer about a paired device: whether it is really theirs, and whether another key than the known one belongs to the same device. The answers are
  * stored for the check of who wrote an arriving memory. Pairing, assignments and sync don't change.
  */
 
@@ -30,6 +34,11 @@ export interface DeviceQuestion {
 	/** Fingerprints that the device was known by before. Empty unless `kind` is `approve_key`. */
 	earlierFingerprints: string[];
 	/**
+	 * Whether the device is assigned to this person. A confirmation of another paired device is
+	 * listed apart and no warning counts it, because nothing here shows whose device it is.
+	 */
+	assigned: boolean;
+	/**
 	 * Names this question exactly as it is shown, and also the pairing, the assignment and the Identity
 	 * it is about. Pairing the device again with the same key, assigning it again or switching the
 	 * Identity here makes another question of it. An answer consists of this alone.
@@ -37,7 +46,7 @@ export interface DeviceQuestion {
 	revision: string;
 }
 
-type QuestionContent = Omit<DeviceQuestion, "revision">;
+type QuestionContent = Omit<DeviceQuestion, "revision" | "assigned">;
 
 function questionRevision(
 	db: Database,
@@ -59,7 +68,7 @@ function questionRevision(
 	// it can't confirm again.
 	const shownWith =
 		kind === "confirm_own_device"
-			? [...about, db.pragma("schema_version", { simple: true })]
+			? [...about, pairingPerson(db, deviceId), db.pragma("schema_version", { simple: true })]
 			: about;
 	return createHash("sha256").update(JSON.stringify(shownWith)).digest("hex");
 }
@@ -72,10 +81,12 @@ function questionsAbout(
 	const key = pinnedKey(db, deviceId);
 	if (!key) return [];
 	const { fingerprint, pairingInstanceId } = key;
+	const assigned = assignedTo(db, deviceId, localActorId);
 	const ask = (kind: DeviceQuestionKind, earlierFingerprints: string[]): DeviceQuestion => {
 		const shown = { kind, deviceId, name, fingerprint, earlierFingerprints };
 		return {
 			...shown,
+			assigned,
 			revision: questionRevision(db, shown, { pairingInstanceId, localActorId }),
 		};
 	};
@@ -148,6 +159,7 @@ export function countDeviceQuestions(db: Database): Record<DeviceQuestionKind, n
 	const open = { approve_key: new Set<string>(), confirm_own_device: new Set<string>() };
 	// The empty ID stands for no Identity, and still finds the changed keys.
 	for (const actorId of ["", ...actors])
-		for (const { kind, deviceId } of listDeviceQuestions(db, actorId)) open[kind].add(deviceId);
+		for (const { kind, deviceId, assigned } of listDeviceQuestions(db, actorId))
+			if (assigned || kind === "approve_key") open[kind].add(deviceId);
 	return { approve_key: open.approve_key.size, confirm_own_device: open.confirm_own_device.size };
 }

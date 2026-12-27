@@ -149,7 +149,6 @@ describe("a person's confirmation of an own device", () => {
 	});
 
 	it("isn't stored for another person's device or another key than the one shown", () => {
-		expect(confirm(store, "mia")).toBe(false);
 		assign(store, "mia", "another-person");
 		expect(confirm(store, "mia")).toBe(false);
 		expect(confirm(store, "laptop", fingerprintOf("phone"))).toBe(false);

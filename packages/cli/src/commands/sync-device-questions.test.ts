@@ -120,6 +120,23 @@ describe("sync peers confirm", () => {
 		expect(open()).toEqual(["confirm_own_device laptop"]);
 	});
 
+	it("lists a device that nothing assigns apart, and confirms it", async () => {
+		withStore((store) => pair(store, "tablet", NEW));
+
+		await run("confirm");
+
+		const [asked, other] = vi.mocked(p.log.info).mock.calls.map(([text]) => String(text));
+		expect(asked).toContain("laptop");
+		expect(asked).not.toContain("tablet");
+		expect(other).toContain("Confirm one only if you use it yourself:");
+		expect(other).toContain(fingerprintPublicKey(NEW));
+		terminal(true);
+		await run("confirm", "tablet");
+		expect(open()).toEqual(["confirm_own_device laptop"]);
+		expect(shown()).toContain("run `codemem sync peers remove tablet`");
+		expect(shown()).toContain("Answer on your other devices too.");
+	});
+
 	it("shows the key, asks, and stores the answer", async () => {
 		terminal(true);
 		await run("confirm", "laptop");
