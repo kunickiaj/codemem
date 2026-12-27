@@ -375,7 +375,7 @@ Exports include only memories readable under the device's current Sharing domain
 
 An export marks a memory with `person_unknown: true` when this device can't say whom the memory named when it arrived. It never contains the name or the ID. After an import, such a memory isn't sent on to other devices until its author sends a newer version. A file with at least one mark has version `1.1`, which 0.52.1 and older versions refuse. Every other file has version `1.0`, and this version imports both.
 
-The export also names nobody, with the same mark, when you have assigned the device that a memory came from to somebody else, or when that device came back with another key. Unpairing the device or removing its assignment keeps the person. If you assign the device back to the first person, its memories name that person again, except those you changed on this device, for example by choosing **Only me**.
+The export also names nobody, with the same mark, when you have assigned the device that a memory came from to somebody else, or when that device came back with another key. Unpairing the device or removing its assignment keeps the person. That includes a device that came back with another key: if you unpair it without having approved that key, its earlier memories name the person again. If you assign the device back to the first person, its memories name that person again, except those you changed on this device, for example by choosing **Only me**.
 
 codemem doesn't record every assignment that a Team setup makes. If a Team setup gave the device to somebody else and another one gave it back, a memory you changed on this device still names the first person.
 

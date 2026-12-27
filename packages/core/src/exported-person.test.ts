@@ -200,6 +200,22 @@ describe.each(PEOPLE)("a memory from a device that was confirmed as %s's", (pers
 		expect(exported()).toEqual(NOBODY);
 	});
 
+	it.each([
+		["", () => {}],
+		[" that was unpaired before", unpair],
+	])(
+		"has its person again when another key is unpaired without approval, on a device%s",
+		(_, first) => {
+			first();
+			pairAgain(NEW_KEY);
+			expect(exported()).toEqual(NOBODY);
+			unpair();
+			expect(exported()).toEqual(stands(person));
+			editHere();
+			expect(exported()).toEqual(stands(person));
+		},
+	);
+
 	it("has its person again when the device is assigned back, unless the text was changed here", () => {
 		assignInDevices(MIA, other(person));
 		assignInDevices(MIA, person);
