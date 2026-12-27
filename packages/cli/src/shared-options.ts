@@ -49,6 +49,25 @@ export function addJsonOption(cmd: Command): Command {
 }
 
 // ---------------------------------------------------------------------------
+// Options that a parent command and its subcommands both have
+// ---------------------------------------------------------------------------
+
+/**
+ * Gives a subcommand the options that its parent has too. Commander hands such an option to the
+ * parent, even when it is written after the subcommand, so the subcommand would use its default
+ * instead: another database than the one named. Runs before the subcommand reads its own options.
+ */
+export function passOptionsToSubcommands(parent: Command): Command {
+	return parent.hook("preSubcommand", (_parent, subcommand) => {
+		for (const option of subcommand.options) {
+			const name = option.attributeName();
+			if (parent.getOptionValueSource(name) !== "cli") continue;
+			subcommand.setOptionValueWithSource(name, parent.getOptionValue(name), "cli");
+		}
+	});
+}
+
+// ---------------------------------------------------------------------------
 // Host / port (viewer — the default service)
 // ---------------------------------------------------------------------------
 

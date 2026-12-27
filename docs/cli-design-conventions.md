@@ -129,6 +129,7 @@ Every standard flag has both a short form and a long form, defined consistently:
 ### Retired aliases
 
 - `--db` is a legacy alias for `--db-path`. Accept silently but do not show in `--help`.
+- When a command with its own action has subcommands that share options with it, call `passOptionsToSubcommands` on it. Otherwise Commander gives the option to the parent, and the subcommand uses the default database.
 - `--user` and `--system` are Python-era Typer leftovers. Accept silently, ignore, do not show.
 
 ### Host/port disambiguation
