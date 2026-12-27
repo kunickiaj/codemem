@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AuthLinkBackend, AuthLinkStatement } from "./coordinator-auth-link.js";
 import { deviceKey } from "./coordinator-auth-link-test-fixtures.js";
 import { withCoordinatorAuthSchema } from "./coordinator-auth-schema.js";
@@ -135,6 +135,32 @@ describe.each(["SQLite", "D1"] as const)("%s", (kind) => {
 			f.db.prepare("UPDATE enrolled_devices SET enabled = 1").run();
 			expect(await f.act()).toEqual(f.done);
 			expect(await addedByEvent(query, scopeId)).toEqual([]);
+		} finally {
+			await f.close();
+		}
+	});
+
+	it("doesn't look for access when a blocked device can't be turned on", async () => {
+		const f = await required(EVENTS.device_enabled)(kind);
+		try {
+			const query = queryOf(f.db);
+			await teamSpace(query, f.group);
+			await query(
+				`INSERT INTO coordinator_device_revocations
+				 (subject_kind, subject_value, revocation_id, evidence_group_id, evidence_device_id,
+				 evidence_public_key, evidence_fingerprint, created_at)
+				 VALUES ('device_id', ?, 'block-a', ?, ?, ?, ?, 'then')`,
+				...[f.deviceId, f.group.groupId, f.deviceId],
+				...[deviceKey.publicKey, deviceKey.fingerprint],
+			);
+			const prepare = vi.spyOn(f.db, "prepare");
+			expect(await f.act()).toBe(false);
+			const statements = prepare.mock.calls.map(([sql]) => sql);
+			prepare.mockRestore();
+			expect(statements.some((sql) => sql.includes("UPDATE enrolled_devices"))).toBe(true);
+			expect(statements.filter((sql) => sql.includes("g.state = 'adopted'"))).toEqual([]);
+			expect(await query("SELECT enabled FROM enrolled_devices")).toEqual([{ enabled: 0 }]);
+			expect(await query("SELECT * FROM coordinator_scope_memberships")).toEqual([]);
 		} finally {
 			await f.close();
 		}
