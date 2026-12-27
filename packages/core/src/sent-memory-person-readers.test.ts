@@ -38,6 +38,8 @@ it("is read only where a copy, a deletion or a move is held, a device is claimed
 		/\b(keptPerson|exportsPersonAsUnknown|withSentPerson|arrivedWithoutPersonSql|sentMemoryNames)\(/g;
 	expect(countByFile(reads)).toEqual({
 		"core/src/export-import.ts": 1,
+		// Leaves the person out of an export. It never says whom the memory named.
+		"core/src/exported-person.ts": 1,
 		"core/src/recipient-policy-onboarding.ts": 1,
 		"core/src/sent-memory-person.ts": 6,
 		"core/src/store.ts": 1,

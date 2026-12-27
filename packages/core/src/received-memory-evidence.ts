@@ -112,7 +112,10 @@ function recordCopyEvidence(db: Database, memoryId: number, evidence: AuthorEvid
 export interface ReceivedEvidence {
 	kind: AuthorEvidence["kind"];
 	creatorDeviceId: string | null;
+	/** Null when the creator is this device or isn't proven. */
+	creatorFingerprint: string | null;
 	voucherDeviceId: string;
+	voucherFingerprint: string;
 }
 
 /** The evidence for a stored copy while it still covers what is stored, or null. Reads only. */
@@ -120,7 +123,9 @@ export function receivedEvidence(db: Database, memoryId: number): ReceivedEviden
 	// One statement, so another process can't replace the copy between its evidence and its text.
 	const stored = db
 		.prepare(`SELECT evidence.kind, evidence.creator_device_id AS creatorDeviceId,
-			evidence.voucher_device_id AS voucherDeviceId, evidence.content_digest,
+			evidence.creator_fingerprint AS creatorFingerprint,
+			evidence.voucher_device_id AS voucherDeviceId,
+			evidence.voucher_fingerprint AS voucherFingerprint, evidence.content_digest,
 			${certifiedContentSql("memory")} AS content
 			FROM memory_items AS memory
 			JOIN memory_copy_identities AS copy ON copy.memory_id = memory.id
@@ -130,6 +135,6 @@ export function receivedEvidence(db: Database, memoryId: number): ReceivedEviden
 				AND ${evidenceTriggersPresentSql()}`)
 		.get(memoryId) as (ReceivedEvidence & { content_digest: string; content: string }) | undefined;
 	if (!stored || stored.content_digest !== digest(stored.content)) return null;
-	const { kind, creatorDeviceId, voucherDeviceId } = stored;
-	return { kind, creatorDeviceId, voucherDeviceId };
+	const { content_digest: _digest, content: _content, ...evidence } = stored;
+	return evidence;
 }
