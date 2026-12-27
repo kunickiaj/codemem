@@ -5,6 +5,7 @@
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import type { Database } from "./db.js";
 import { recordOpCopy } from "./memory-copy-provenance.js";
+import { readPairingInstanceId } from "./pairing-instance.js";
 import { bootstrapSchema } from "./schema-bootstrap.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
@@ -30,6 +31,39 @@ export function insertTestPeer(db: Database, peerDeviceId: string): void {
 		fingerprintPublicKey(CANONICAL_PUBLIC_KEY),
 		new Date().toISOString(),
 	);
+}
+
+/**
+ * What sync passes with changes that arrive from a paired peer: who sent them, the
+ * fingerprint of its pinned key and the pairing they came over. Inserts the pairing when
+ * the fixture has none, and leaves one that it has as it is.
+ */
+export function pairedSender(db: Database, peerDeviceId: string) {
+	insertTestPeer(db, peerDeviceId);
+	const publicKey = db
+		.prepare("SELECT public_key FROM sync_peers WHERE peer_device_id = ?")
+		.pluck()
+		.get(peerDeviceId) as string;
+	return {
+		activityPeerDeviceId: peerDeviceId,
+		admittedFingerprint: fingerprintPublicKey(publicKey),
+		admittedPairing: readPairingInstanceId(db, peerDeviceId),
+	};
+}
+
+/** The same for a snapshot, which names its sender in the author check's own option. */
+export function pairedSnapshotSender(db: Database, localDeviceId: string, peerDeviceId: string) {
+	const { admittedFingerprint, admittedPairing } = pairedSender(db, peerDeviceId);
+	return {
+		authorCheck: {
+			localDeviceId,
+			sender: {
+				deviceId: peerDeviceId,
+				fingerprint: admittedFingerprint,
+				pairingInstanceId: admittedPairing,
+			},
+		},
+	};
 }
 
 /** The full test schema plus a pairing for each peer the test writes sync progress for. */
