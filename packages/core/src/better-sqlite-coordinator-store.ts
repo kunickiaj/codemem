@@ -361,6 +361,7 @@ import {
 	assertScopeMembershipNotRevoked,
 	type CoordinatorMembershipEffectReceipt,
 	CoordinatorMembershipError,
+	ENDING_WITH_REASONS_SQL,
 	grantMembershipEffectRequestJson,
 	membershipFromEffectReceipt,
 	normalizeMembershipEffectId,
@@ -739,6 +740,30 @@ function insertMembershipEffectReceiptSync(
 		input.membership?.updated_at ?? null,
 		input.createdAt,
 	);
+}
+
+interface RevokeRecord {
+	readonly effectId: string;
+	readonly requestJson: string;
+	readonly actorType: string | null;
+	readonly actorId: string | null;
+	readonly createdAt: string;
+}
+
+function insertRevokeRecordsSync(
+	db: DatabaseType,
+	{ requestJson, actorType, actorId, ...effect }: RevokeRecord,
+	membership: { current: CoordinatorScopeMembership; previous: CoordinatorScopeMembership },
+): void {
+	const { current } = membership;
+	const action = "revoke";
+	insertMembershipAuditSync(db, { ...effect, ...membership, action, actorType, actorId });
+	insertMembershipEffectReceiptSync(db, {
+		...{ ...effect, action, requestJson, applied: true },
+		scopeId: current.scope_id,
+		deviceId: current.device_id,
+		membership: current,
+	});
 }
 
 function assertScopeMembershipDeviceEnrolled(
@@ -4285,10 +4310,14 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 				throw new CoordinatorMembershipError("scope_group_mismatch");
 			}
 			const existing = this.getScopeMembershipSync(scopeId, deviceId);
-			// A revocation is final, so there is nothing left to end or to record.
-			if (existing?.status === "revoked") return true;
-			const membershipEpoch = revokedMembershipEpoch(input, existing);
 			const now = nowISO();
+			const { actorType, actorId } = input;
+			const request = { effectId, requestJson, actorType, actorId, createdAt: now };
+			if (existing?.status === "revoked") {
+				this.recordLaterRevoke(request, existing);
+				return true;
+			}
+			const membershipEpoch = revokedMembershipEpoch(input, existing);
 			if (!existing) {
 				insertMembershipEffectReceiptSync(this.db, {
 					effectId,
@@ -4306,28 +4335,20 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 				return false;
 			const membership = this.getScopeMembershipSync(scopeId, deviceId);
 			if (!membership) throw new Error("scope membership revoke was not applied.");
-			insertMembershipAuditSync(this.db, {
-				effectId,
-				action: "revoke",
-				current: membership,
-				previous: existing,
-				actorType: input.actorType,
-				actorId: input.actorId,
-				createdAt: now,
-			});
-			insertMembershipEffectReceiptSync(this.db, {
-				effectId,
-				action: "revoke",
-				requestJson,
-				applied: true,
-				scopeId,
-				deviceId,
-				membership,
-				createdAt: now,
-			});
+			insertRevokeRecordsSync(this.db, request, { current: membership, previous: existing });
 			return true;
 		});
 		return revoke.immediate();
+	}
+
+	/**
+	 * A revocation is final, so there is nothing left to end. The request is still stored when the
+	 * ending has a reason. See `ENDING_WITH_REASONS_SQL`.
+	 */
+	private recordLaterRevoke(request: RevokeRecord, ended: CoordinatorScopeMembership): void {
+		const { scope_id: scopeId, device_id: deviceId } = ended;
+		if (!this.db.prepare(ENDING_WITH_REASONS_SQL).get(scopeId, deviceId)) return;
+		insertRevokeRecordsSync(this.db, request, { current: ended, previous: ended });
 	}
 
 	readManagedCurrentScope(input: ManagedCurrentScopeInput): Promise<ManagedCurrentScopeResult> {

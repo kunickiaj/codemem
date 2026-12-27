@@ -117,6 +117,17 @@ export function revokeMembershipEffectRequestJson(
 	});
 }
 
+/**
+ * Finds a record that says why this membership ended, by Space and device ID. A direct revoke that
+ * comes after such an ending has to be stored, because an admin may be able to undo the reason. An
+ * ending without a reason is permanent anyway. A record that can't be read counts as one.
+ */
+export const ENDING_WITH_REASONS_SQL = `SELECT 1 AS found
+ FROM coordinator_scope_membership_effect_receipts
+ WHERE scope_id = ? AND device_id = ? AND action = 'revoke'
+  AND CASE WHEN json_valid(request_json)
+   THEN json_type(request_json, '$.reasons') IS NOT NULL ELSE 1 END LIMIT 1`;
+
 export function assertMatchingMembershipEffectReceipt(
 	receipt: CoordinatorMembershipEffectReceipt,
 	action: CoordinatorMembershipEffectReceipt["action"],

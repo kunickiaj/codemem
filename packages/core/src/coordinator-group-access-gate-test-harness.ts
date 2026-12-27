@@ -50,6 +50,7 @@ type WithFixture = (use: (f: FenceFixture) => Promise<void>) => Promise<void>;
 /** The rules that both stores share. `prefix` keeps the IDs apart in a database shared by tests. */
 export function registerGroupAccessGateContract(withFixture: WithFixture, prefix: string) {
 	registerClosedGroupTests(withFixture, prefix);
+	registerLaterRevokes(withFixture, prefix);
 	registerUpdateRefusals(withFixture, prefix);
 	registerCreatedSpaceTests(withFixture, prefix);
 	registerRefusedSpaceTests(withFixture, prefix);
@@ -109,6 +110,127 @@ function registerClosedGroupTests(withFixture: WithFixture, prefix: string) {
 
 			expect(await f.store.grantScopeMembership(req.newGrant)).toMatchObject({ status: "active" });
 		}));
+}
+
+const RECEIPTS = "SELECT * FROM coordinator_scope_membership_effect_receipts WHERE effect_id = ?";
+const AUDIT = "SELECT * FROM coordinator_scope_membership_audit_log WHERE effect_id = ?";
+
+/** Revokes a membership that has already ended, twice, and returns what that stored. */
+export async function revokeAgain(f: FenceFixture, scopeId: string) {
+	const before = await membershipFenceSnapshot(f, scopeId);
+	const later = {
+		effectId: `${scopeId}-later`,
+		scopeId,
+		deviceId: "device",
+		groupId: `${scopeId}-group`,
+		membershipEpoch: 1,
+		manifestHash: "new",
+		actorType: "admin",
+		actorId: "admin-b",
+	};
+	for (const _attempt of ["first", "retry"])
+		expect(await f.store.revokeScopeMembership(later)).toBe(true);
+	const after = await membershipFenceSnapshot(f, scopeId);
+	expect(after.slice(0, 2)).toEqual(before.slice(0, 2));
+	const receipts = await f.rows(RECEIPTS, later.effectId);
+	const audit = await f.rows(AUDIT, later.effectId);
+	expect(after[2]).toHaveLength(before[2].length + receipts.length);
+	expect(after[3]).toHaveLength(before[3].length + audit.length);
+	const members = before[1] as { device_id: string }[];
+	const member = members.find(({ device_id }) => device_id === later.deviceId);
+	return { later, member, receipts, audit };
+}
+
+/** The records of one later revoke, with the values of the membership that had already ended. */
+export function expectStored({
+	later,
+	member,
+	receipts,
+	audit,
+}: Awaited<ReturnType<typeof revokeAgain>>) {
+	const { scope_id, device_id, role, membership_epoch, manifest_hash } = member as Record<
+		string,
+		unknown
+	>;
+	const current = { scope_id, device_id, role, status: "revoked", membership_epoch, manifest_hash };
+	expect(receipts).toEqual([
+		expect.objectContaining({ ...current, action: "revoke", outcome_applied: 1 }),
+	]);
+	const request = JSON.parse((receipts[0] as { request_json: string }).request_json);
+	expect(request).toMatchObject({ actorType: "admin", actorId: "admin-b", manifestHash: "new" });
+	expect(request).not.toHaveProperty("reasons");
+	const previous = { previous_status: "revoked", previous_membership_epoch: membership_epoch };
+	const actor = { actor_type: "admin", actor_id: "admin-b", effect_id: later.effectId };
+	expect(audit).toEqual([
+		expect.objectContaining({ ...current, ...previous, ...actor, action: "revoke" }),
+	]);
+}
+
+/** Makes the ending of `scopeId`'s first membership look like one that an edit stored. */
+export const endedByEdit = (f: FenceFixture, scopeId: string, reasons = "json('[]')") =>
+	f.exec(
+		`UPDATE coordinator_scope_membership_effect_receipts
+		 SET request_json = json_set(request_json, '$.reasons', ${reasons}) WHERE effect_id = ?`,
+		`${scopeId}-old-revoke`,
+	);
+
+function registerLaterRevokes(withFixture: WithFixture, prefix: string) {
+	it("stores a direct revoke once when the membership ended for a stored reason", () =>
+		withFixture(async (f) => {
+			const scopeId = `${prefix}-later-reason`;
+			await checkLegacyMembershipReplay(f, scopeId);
+			await endedByEdit(f, scopeId);
+			await closeGroup(f.exec, `${scopeId}-group`, "adopted");
+			const stored = await revokeAgain(f, scopeId);
+			expectStored(stored);
+
+			const { later } = stored;
+			await expect(
+				f.store.revokeScopeMembership({ ...later, actorId: "somebody-else" }),
+			).rejects.toThrow("scope_membership_effect_conflict");
+			await expect(
+				f.store.revokeScopeMembership({ ...later, effectId: `${scopeId}-x`, groupId: "other" }),
+			).rejects.toMatchObject({ code: "scope_group_mismatch" });
+			const { groupId: _, ...unnamed } = later;
+			const effectId = `${scopeId}-no-group`;
+			expect(await f.store.revokeScopeMembership({ ...unnamed, effectId })).toBe(true);
+			expect(await f.rows(RECEIPTS, effectId)).toHaveLength(1);
+		}));
+
+	it("stores a direct revoke when the record of the ending can't be read", () =>
+		withFixture(async (f) => {
+			const scopeId = `${prefix}-later-unreadable`;
+			await checkLegacyMembershipReplay(f, scopeId);
+			await f.exec(
+				"UPDATE coordinator_scope_membership_effect_receipts SET request_json = '{' WHERE effect_id = ?",
+				`${scopeId}-old-revoke`,
+			);
+			expectStored(await revokeAgain(f, scopeId));
+		}));
+
+	it.each(["open", "frozen", "adopted"] as const)(
+		"stores nothing for a revoke after an ending without a reason, in a group that is %s",
+		(state) =>
+			withFixture(async (f) => {
+				const scopeId = `${prefix}-later-${state}`;
+				await checkLegacyMembershipReplay(f, scopeId);
+				// The reasons of another device or Space don't count.
+				await checkLegacyMembershipReplay(f, `${scopeId}-other`);
+				await endedByEdit(f, `${scopeId}-other`);
+				await f.store.revokeScopeMembership({
+					effectId: `${scopeId}-active`,
+					scopeId,
+					deviceId: "active-device",
+				});
+				await f.exec(
+					`UPDATE coordinator_scope_membership_effect_receipts
+					 SET request_json = json_set(request_json, '$.reasons', json('[]')) WHERE effect_id = ?`,
+					`${scopeId}-active`,
+				);
+				if (state !== "open") await closeGroup(f.exec, `${scopeId}-group`, state);
+				expect(await revokeAgain(f, scopeId)).toMatchObject({ receipts: [], audit: [] });
+			}),
+	);
 }
 
 function registerUpdateRefusals(withFixture: WithFixture, prefix: string) {
@@ -268,11 +390,8 @@ function registerRefusedSpaceTests(withFixture: WithFixture, prefix: string) {
 }
 
 /** D1 reads before its batch, so the group can close in between. `racing` runs the change then. */
-export function registerGroupAccessRaces(
-	withFixture: WithFixture,
-	racing: (f: FenceFixture, beforeBatch: () => Promise<void>) => CoordinatorStore,
-	prefix: string,
-) {
+export function registerGroupAccessRaces(withFixture: WithFixture, racing: Racing, prefix: string) {
+	registerLaterRevokeRaces(withFixture, racing, prefix);
 	it.each(["frozen", "adopted"] as const)(
 		"writes nothing when the group becomes %s between the read and the batch",
 		(state) =>
@@ -317,5 +436,50 @@ export function registerGroupAccessRaces(
 				).toBe("scope_create_conflict");
 				expect(await spaceRows(f, `${base}-late-space`)).toEqual([[], [], [], []]);
 			}),
+	);
+}
+
+type Racing = (f: FenceFixture, beforeBatch: () => Promise<void>) => CoordinatorStore;
+
+function registerLaterRevokeRaces(withFixture: WithFixture, racing: Racing, prefix: string) {
+	it.each([
+		["the same request ends", "device", "late", 1],
+		["another request ends", "active-device", "first", 2],
+	])("stores a direct revoke once when %s the access before its batch", (_n, deviceId, first, n) =>
+		withFixture(async (f) => {
+			const scopeId = `${prefix}-race-${first}`;
+			const groupId = `${scopeId}-group`;
+			await checkLegacyMembershipReplay(f, scopeId);
+			await endedByEdit(f, scopeId);
+			await closeGroup(f.exec, groupId, "adopted");
+			const request = { scopeId, groupId, deviceId };
+			let calls = 0;
+			const store = racing(f, async () => {
+				calls++;
+				if (calls > 1) return;
+				const effectId = `${scopeId}-${first}`;
+				await f.store.revokeScopeMembership({ ...request, effectId });
+				if (first === "late") return;
+				await f.exec(
+					`UPDATE coordinator_scope_membership_effect_receipts
+					 SET request_json = json_set(request_json, '$.reasons', json('[]')) WHERE effect_id = ?`,
+					effectId,
+				);
+			});
+
+			const late = { ...request, effectId: `${scopeId}-late` };
+			expect(await store.revokeScopeMembership(late)).toBe(true);
+
+			for (const table of ["effect_receipts", "audit_log"]) {
+				const rows = await f.rows(
+					`SELECT status FROM coordinator_scope_membership_${table}
+					 WHERE scope_id = ? AND effect_id IN (?, ?)`,
+					scopeId,
+					`${scopeId}-${first}`,
+					late.effectId,
+				);
+				expect(rows).toEqual(Array(n).fill({ status: "revoked" }));
+			}
+		}),
 	);
 }
