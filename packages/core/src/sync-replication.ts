@@ -176,6 +176,7 @@ import type {
 	SyncMemorySnapshotItem,
 } from "./types.js";
 import {
+	endAlreadyHere,
 	endArrivedMove,
 	noteUnappliedOp,
 	noteUnappliedSnapshotItem,
@@ -6357,7 +6358,7 @@ function skipOwnRetiredOrAppliedOp(
 	db: Database,
 	op: ReplicationOp,
 	localDeviceId: string,
-	options: ApplyReplicationOpsOptions,
+	options: CheckedApplyOptions,
 	{ move, editedCopyId }: InboundTarget,
 ): boolean {
 	if (skipOwnOrRetiredMemoryOp(db, op, localDeviceId)) return true;
@@ -6365,6 +6366,7 @@ function skipOwnRetiredOrAppliedOp(
 	if (opInWithdrawnScope(db, op)) return true;
 	if (move?.action === "none" && move.copyId === null && !move.discardCopyIds?.length) {
 		if (move.unclear) noteUnapplied(db, op, options, "unclear_move");
+		else endSkippedEntry(db, op, options);
 		return true;
 	}
 	// Not recorded either: which copy the op would change is unclear until repaired.
@@ -6596,12 +6598,15 @@ function refuseOrKeepInboundMove(
 	d: ReturnType<typeof drizzle>,
 	op: ReplicationOp,
 	target: InboundTarget,
-	queueVectorDelete: (memoryId: number) => void,
+	{
+		options,
+		queueVectorDelete,
+	}: { options: CheckedApplyOptions; queueVectorDelete: (memoryId: number) => void },
 ): boolean {
-	return (
-		projectSpaceArrivalRefused(db, d, op, target) ||
-		keepInboundMove(db, d, op, target.move, queueVectorDelete)
-	);
+	if (projectSpaceArrivalRefused(db, d, op, target)) return true;
+	if (!keepInboundMove(db, d, op, target.move, queueVectorDelete)) return false;
+	endSkippedEntry(db, op, options);
+	return true;
 }
 
 function keepInboundMove(
@@ -6727,7 +6732,7 @@ function refuseReplicatedUpsert(
 	}: {
 		reassignment: ReassignScopePayload | null;
 		move: MoveArrivalPlan | null;
-		options: ApplyReplicationOpsOptions;
+		options: CheckedApplyOptions;
 	},
 ): "skipped" | "conflicts" | null {
 	const unplaced = reassignment !== null && !moveNamesCopySpace(reassignment, held);
@@ -6740,6 +6745,7 @@ function refuseReplicatedUpsert(
 	if (!unplaced && acceptsReplicatedUpsert(op, held, reassignment, move)) return null;
 	// Still record the op so we don't re-process it
 	insertReplicationOpRow(drizzle(db, { schema }), op);
+	endSkippedEntry(db, op, options);
 	return "conflicts";
 }
 
@@ -6944,12 +6950,19 @@ function writeTombstone(
 function recordAppliedOp(
 	db: Database,
 	op: ReplicationOp,
-	options: ApplyReplicationOpsOptions,
+	options: CheckedApplyOptions,
 	move: MoveArrivalPlan | null,
 ): void {
 	insertReplicationOpRow(drizzle(db, { schema }), op);
 	const scopeId = inboundWriteScope(move, op);
-	endArrivedMove(db, { peerDeviceId: inboundSender(options), scopeId }, op);
+	if (op.op_type === "delete") endSkippedEntry(db, op, options);
+	else endArrivedMove(db, { peerDeviceId: inboundSender(options), scopeId }, op);
+}
+
+/** Ends the entries of a change that the author check let through and that is here already. */
+function endSkippedEntry(db: Database, op: ReplicationOp, options: CheckedApplyOptions): void {
+	if (!options.authorCheck?.evidenceOf(op)) return;
+	endAlreadyHere(db, { peerDeviceId: inboundSender(options), scopeId: cleanText(op.scope_id) }, op);
 }
 
 function rollbackReplicationOp(
@@ -7756,7 +7769,7 @@ function applyReplicationOpsInternal(
 				const { move } = target;
 				if (
 					skipOwnRetiredOrAppliedOp(db, op, localDeviceId, options, target) ||
-					refuseOrKeepInboundMove(db, d, op, target, queueVectorDelete)
+					refuseOrKeepInboundMove(db, d, op, target, { options, queueVectorDelete })
 				) {
 					result.skipped++;
 					continue;
@@ -8058,7 +8071,7 @@ function applyReplicationOpsInternal(
 						// import_key not found: record the delete as a tombstone for
 						// future resolution, but it mutated nothing — count it as
 						// skipped rather than applied.
-						insertReplicationOpRow(d, op);
+						recordAppliedOp(db, op, options, move);
 						result.skipped++;
 						continue;
 					}

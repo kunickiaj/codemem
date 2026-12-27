@@ -124,6 +124,7 @@ import { storedSyncVisibilityAllowed, syncVisibilityAllowed } from "./sync-visib
 import { TransferPausedError } from "./transfer-paused.js";
 import type { SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 import {
+	endAlreadyHere,
 	endArrivedMove,
 	noteRefusedSnapshot,
 	noteUnappliedSnapshotItem,
@@ -1261,7 +1262,7 @@ function addSnapshotItem(
 	recordForeignMemoryRevision(target.db, item.entity_id, "bootstrap");
 	target.result.applied++;
 	recordSnapshotReceipt(target.db, target.peerDeviceId, item, target.scopeId);
-	endArrivedMove(target.db, { peerDeviceId: target.peerDeviceId, scopeId }, item);
+	endAddedEntry(target, item, scopeId);
 	// Last, because a later write to the copy ends the evidence.
 	if (evidence && item.op_type === "upsert" && inserted.memoryId)
 		recordReceivedEvidence(target.db, inserted.memoryId, evidence);
@@ -1273,6 +1274,23 @@ function addSnapshotItem(
 	return inserted.embeddable ? 1 : 0;
 }
 
+/** Ends the entries of an item that was just added to `scopeId`, or whose deletion was. */
+function endAddedEntry(
+	target: SnapshotTarget,
+	item: SyncMemorySnapshotItem,
+	scopeId: string | null,
+): void {
+	if (item.op_type === "delete") endSkippedEntry(target, item);
+	else endArrivedMove(target.db, { peerDeviceId: target.peerDeviceId, scopeId }, item);
+}
+
+/** Ends the entries of an item that the author check let through and that is here already. */
+function endSkippedEntry(target: SnapshotTarget, item: SyncMemorySnapshotItem): void {
+	if (!target.vouched.has(item) || target.refused.has(item)) return;
+	const { db, peerDeviceId, scopeId } = target;
+	endAlreadyHere(db, { peerDeviceId, scopeId }, item);
+}
+
 /** Merges one item that no boundary move takes. Returns 1 when a new row can be embedded. */
 function mergeOrdinarySnapshotItem(
 	target: SnapshotTarget,
@@ -1281,7 +1299,10 @@ function mergeOrdinarySnapshotItem(
 	ordinary: boolean,
 ): number {
 	const stored = ordinarySnapshotCopies(target, item, scope, ordinary);
-	if (!shouldReplaceExistingSnapshotRows(stored, item)) return 0;
+	if (!shouldReplaceExistingSnapshotRows(stored, item)) {
+		endSkippedEntry(target, item);
+		return 0;
+	}
 	// A recorded move between Spaces also decides about copies elsewhere.
 	const moves = legacyMovePlan(target, item)?.kind === "replace";
 	if (!moves && stored.length === 0 && echoesPrivateOriginal(target.db, item, target.scopeId))
@@ -1336,6 +1357,7 @@ function deactivateSnapshotCopy(
 	recordForeignCopyChange(db, id);
 	recordForeignMemoryRevision(db, item.entity_id, "bootstrap");
 	if (accepted.deletion) retainSnapshotMoveDelete(db, { ...accepted.deletion, peer: peerDeviceId });
+	endSkippedEntry(target, item);
 	target.deactivated.push({ id, updatedAt: item.clock_updated_at });
 	target.result.applied++;
 	recordSnapshotReceipt(db, peerDeviceId, item, scopeId);
@@ -1468,6 +1490,7 @@ function applyPlannedSnapshotMove(
 	target.result.deleted += discardSnapshotMoveCopies(target.db, plan.discardCopyIds ?? []);
 	if (plan.action === "none") {
 		if (plan.unclear) noteUnappliedSnapshotItem(target.db, snapshotSource(target), item);
+		else endSkippedEntry(target, item);
 		return 0;
 	}
 	if (plan.action === "move") {
