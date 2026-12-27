@@ -21,7 +21,7 @@ import {
 import { projectMovePairs } from "./project-move-arrival.js";
 import { retainPersonMoveDelete } from "./project-move-deletion-evidence.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
-import { echoesPrivateOriginal } from "./snapshot-private-echo.js";
+import { olderThanPrivateOrMovedCopy } from "./snapshot-own-change.js";
 import {
 	applyBootstrapSnapshot,
 	type BootstrapApplicationOptions,
@@ -824,9 +824,9 @@ describe("a committed move, merged beside a copy already in the boundary", () =>
 		expect(copies()).toEqual([expect.objectContaining({ scope_id: BOUNDARY, rev: 3, active: 0 })]);
 	});
 
-	it("replaces the older copy when the item echoes a private one that this device created", () => {
+	it("replaces the older copy also when the item is older than a private one", () => {
 		const echo = recordSharedVersionOfPrivateCopy();
-		expect(echoesPrivateOriginal(db, echo, BOUNDARY)).toBe(true);
+		expect(olderThanPrivateOrMovedCopy(db, echo)).toBe(true);
 
 		expect(merge(echo)).toMatchObject({ applied: 1, deleted: 1 });
 

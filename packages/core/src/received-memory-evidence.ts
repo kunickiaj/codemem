@@ -75,17 +75,18 @@ function isEvidenceForCopy(db: Database, memoryId: number, evidence: AuthorEvide
 /**
  * Records the evidence for a copy, in the transaction that stored it and after its text and its
  * placement ID are in place. The first text a device sends as the author also records the key it
- * uses, even if the text doesn't cover the whole copy.
+ * uses, even if the text doesn't cover the whole copy. A deletion sends no text.
  */
 export function recordReceivedEvidence(
 	db: Database,
 	memoryId: number,
 	evidence: AuthorEvidence,
-	{ coversCopy = true } = {},
+	{ coversCopy = true, deletion = false } = {},
 ): void {
 	if (!db.inTransaction) throw new Error("memory_author_transaction_required");
 	if (coversCopy) recordCopyEvidence(db, memoryId, evidence);
-	if (evidence.kind !== "own_device") recordFirstAuthorKey(db, evidence.voucherDeviceId);
+	if (evidence.kind !== "own_device" && !deletion)
+		recordFirstAuthorKey(db, evidence.voucherDeviceId);
 }
 
 function recordCopyEvidence(db: Database, memoryId: number, evidence: AuthorEvidence): void {

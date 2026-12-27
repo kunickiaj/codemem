@@ -12,25 +12,22 @@ import { writeMemoryRevision } from "./memory-revision-writes.js";
 import {
 	deliver,
 	mergeSnapshot,
+	OTHER_SPACE,
 	offeredToNewcomer,
 	openHolder,
 	openSamePersonDevices,
 	PERSONAL_SPACE,
-	returnCopy,
+	replaceSnapshot,
 	type SamePersonDevices,
 	SHARED_TEXT,
 } from "./memory-sharing-test-fixtures.js";
 import { runReplicationBackfillSlice } from "./replication-backfill.js";
 import { SecretScanner } from "./secret-scanner.js";
-import { echoesPrivateOriginal } from "./snapshot-private-echo.js";
 import type { MemoryStore } from "./store.js";
 import {
 	applyReplicationOps,
-	backfillReplicationOps,
-	filterReplicationOpsForSync,
 	hasUnsyncedSharedMemoryChanges,
 	loadReplicationOpsSince,
-	recordScopeReassignment,
 } from "./sync-replication.js";
 import type { SyncMemorySnapshotItem } from "./types.js";
 import { VECTOR_MODEL_MIGRATION_JOB } from "./vector-migration.js";
@@ -366,366 +363,200 @@ function retracted(item: SyncMemorySnapshotItem): SyncMemorySnapshotItem {
 }
 
 type ItemChange = (item: SyncMemorySnapshotItem) => SyncMemorySnapshotItem;
-/** Changes the item's content and leaves its clock as it was. */
-const withContent =
-	(content: Record<string, unknown>): ItemChange =>
-	(item) => ({
-		...item,
-		payload_json: JSON.stringify({ ...JSON.parse(item.payload_json ?? "{}"), ...content }),
-	});
-const onAuthor = (sql: string) => () => devices.author.db.prepare(sql).run();
-/** Changes the op for the version that the author shared. */
-const inHistory = (assignment: string) =>
-	onAuthor(`UPDATE replication_ops SET ${assignment} WHERE clock_rev = 1`);
-/** Makes the op for that version name another stored copy. */
-function nameCopyInHistory(copyId: string | null): void {
-	const { db } = devices.author;
-	const opId = db
-		.prepare(`SELECT op_id FROM replication_ops WHERE clock_rev = 1
-			AND entity_id = (SELECT import_key FROM memory_items WHERE id = ?)`)
-		.pluck()
-		.get(devices.authoredId);
-	db.prepare("DELETE FROM replication_op_copies WHERE op_id = ?").run(opId);
-	db.prepare("INSERT INTO replication_op_copies VALUES (?, ?)").run(opId, copyId);
-}
-const editPrivately = ({ author, authoredId: memoryId }: SamePersonDevices) =>
-	writeMemoryRevision(author.db, { memoryId, changes: { body_text: "Private words." } });
+/** The same item as another version. */
+const atClock =
+	(clock_rev: number, clock_updated_at: string, clock_device_id: string): ItemChange =>
+	(item) => ({ ...item, clock_rev, clock_updated_at, clock_device_id });
+const LATER = "2036-01-01T00:00:00.000Z";
+const NOTHING_CHANGED = { applied: 0, deleted: 0 };
+const historyOf = ({ db }: MemoryStore) => db.prepare("DELETE FROM replication_ops");
 
-/** The memory had these concepts, and the other device derived these tags from it. */
-const withConcepts = (concepts: unknown[], tags_text: string) => ({
-	happen: inHistory(
-		`payload_json = json_set(payload_json, '$.concepts', json('${JSON.stringify(concepts)}'))`,
-	),
-	change: withContent({ concepts, tags_text }),
-});
-
-describe("an echo of what the creator shared before Only me", () => {
-	const later: Record<string, { happen?(): unknown; change?: ItemChange }> = {
-		"right after Only me": {},
-		"after a private edit": { happen: () => editPrivately(devices) },
-		"after the creator deleted the private copy": {
-			happen: () => devices.author.forgetForUser(devices.authoredId),
+/*
+ * The second device only received the memory. An older version that a snapshot brings must not
+ * appear beside a copy that this device made private or moved, also once the history is gone.
+ */
+describe("an older version than the copy that this device changed", () => {
+	const changes: Record<string, (devices: SamePersonDevices) => unknown> = {
+		"made private": ({ second, copyId }) => second.updateMemoryVisibility(copyId, "private"),
+		"moved to another Space": ({ second, copyId }) =>
+			second.reassignMemoryScope(copyId, OTHER_SPACE),
+		"moved, then forgotten": ({ second, copyId }) => {
+			second.reassignMemoryScope(copyId, OTHER_SPACE);
+			second.forgetForUser(copyId);
 		},
-		"when the other device left the tags blank": { change: withContent({ tags_text: "" }) },
-		"with a concept that isn't text": withConcepts([{ toString: null }, "Sync"], "discovery sync"),
-		"with a number that an older release made a tag of": withConcepts(
-			[5, "Sync"],
-			"discovery 5 sync",
-		),
-		"when the op's content doesn't name its writer": {
-			happen: inHistory(
-				"payload_json = json_remove(payload_json, '$.metadata_json.clock_device_id')",
-			),
+		"made private, then forgotten": ({ second, copyId }) => {
+			second.updateMemoryVisibility(copyId, "private");
+			second.forgetForUser(copyId);
 		},
 	};
+	const snapshots = {
+		merged: (change?: ItemChange) => mergeSnapshot(devices.author, devices.second, change),
+		"read for the first time": (change?: ItemChange) =>
+			replaceSnapshot(devices.author, devices.second, change),
+	};
+	const cases = Object.entries(changes).flatMap(([name, change]) =>
+		Object.entries(snapshots).flatMap(([how, snapshot]) =>
+			[false, true].map((pruned) => ({ name, change, how, snapshot, pruned })),
+		),
+	);
 
-	it.each(Object.entries(later))("adds no second copy %s", (_name, { happen, change }) => {
-		const { author, authoredId, second } = devices;
-		author.updateMemoryVisibility(authoredId, "private");
-		happen?.();
-		const before = rows(author);
+	it.each(cases)(
+		"isn't added when it was $name and the snapshot is $how (history pruned: $pruned)",
+		({ change, snapshot, pruned }) => {
+			const { second } = devices;
+			change(devices);
+			if (pruned) historyOf(second).run();
+			const before = rows(second);
+			const received = receipts(second);
 
-		// The second device filled in the tags that the memory was saved without.
-		expect(storedTags(author)).toEqual([""]);
-		expect(storedTags(second)).toEqual(["discovery"]);
-		expect(mergeSnapshot(second, author, change)).toMatchObject({ applied: 0, deleted: 0 });
+			expect(snapshot()).toMatchObject(NOTHING_CHANGED);
 
-		expect(rows(author)).toEqual(before);
-		expect(receipts(author)).toBe(0);
+			expect(rows(second)).toEqual(before);
+			expect(receipts(second)).toBe(received);
+		},
+	);
+
+	it("isn't added either when another device wrote it", () => {
+		const { author, second, copyId } = devices;
+		second.updateMemoryVisibility(copyId, "private");
+		const before = rows(second);
+		expect(before).toMatchObject([{ rev: 2, writer: second.deviceId }]);
+
+		const theirs = atClock(1, LATER, "device-newcomer");
+		expect(mergeSnapshot(author, second, theirs)).toMatchObject(NOTHING_CHANGED);
+
+		expect(rows(second)).toEqual(before);
 	});
 
-	it("adds no second copy of an edited version with every kind of content", () => {
-		const { author, authoredId: memoryId, second } = devices;
-		const metadata = author.db.prepare("SELECT metadata_json FROM memory_items").pluck().get();
-		const changes = {
-			title: "Build steps",
-			subtitle: "Which tool",
-			narrative: "They switched tools.",
-			facts: JSON.stringify(["oldtool builds", "newtool doesn't"]),
-			concepts: JSON.stringify(["how-it-works"]),
-			files_read: JSON.stringify(["src/build.ts"]),
-			files_modified: "[]",
-			tags_text: "build tools",
-			confidence: 0.35,
-			metadata_json: JSON.stringify({ ...JSON.parse(String(metadata)), note: { list: [1, 2] } }),
-		};
-		writeMemoryRevision(author.db, { memoryId, changes });
-		deliver(author, second);
-		author.updateMemoryVisibility(memoryId, "private");
-		const before = rows(author);
-		expect(before).toMatchObject([{ rev: 3, visibility: "private" }]);
+	it("isn't added at the same revision unless its time or then its device is later", () => {
+		const { author, second, copyId } = devices;
+		second.updateMemoryVisibility(copyId, "private");
+		const [mine] = rows(second);
+		const at = String(mine?.updated_at);
+		for (const same of [
+			atClock(2, "2020-01-01T00:00:00.000Z", "zz-later-device"),
+			atClock(2, at, "a-device"),
+			atClock(2, at, second.deviceId),
+		])
+			expect(mergeSnapshot(author, second, same)).toMatchObject(NOTHING_CHANGED);
+		expect(rows(second)).toEqual([mine]);
 
-		expect(mergeSnapshot(second, author)).toMatchObject({ applied: 0, deleted: 0 });
-
-		expect(rows(author)).toEqual(before);
+		const winner = atClock(2, at, "zz-later-device");
+		expect(mergeSnapshot(author, second, winner)).toMatchObject({ applied: 1, deleted: 0 });
+		const later = atClock(2, LATER, "a-device");
+		expect(mergeSnapshot(author, second, later)).toMatchObject({ applied: 1, deleted: 1 });
 	});
 
-	it("lets the creator share it again", () => {
+	it("isn't added beside a private copy that another device of the user changed last", () => {
+		const { author, second, copyId } = devices;
+		second.updateMemoryVisibility(copyId, "private");
+		second.db
+			.prepare(
+				"UPDATE memory_items SET metadata_json = json_set(metadata_json, '$.clock_device_id', ?)",
+			)
+			.run("device-newcomer");
+		const before = rows(second);
+
+		expect(mergeSnapshot(author, second)).toMatchObject(NOTHING_CHANGED);
+
+		expect(rows(second)).toEqual(before);
+	});
+
+	it("isn't added beside the creator's private copy, who can share it again", () => {
 		const { author, authoredId, second } = devices;
 		author.updateMemoryVisibility(authoredId, "private");
+		historyOf(author).run();
+		const before = rows(author);
 
-		mergeSnapshot(second, author);
+		expect(mergeSnapshot(second, author)).toMatchObject(NOTHING_CHANGED);
 
+		expect(rows(author)).toEqual(before);
 		expect(author.updateMemoryVisibility(authoredId, "shared").visibility).toBe("shared");
 	});
 });
 
-describe("a snapshot item that isn't shown to be such an echo", () => {
-	const NEW_CLOCK = "2026-01-01T00:00:00.000Z";
-	const SECOND_WROTE =
-		"metadata_json = json_set(metadata_json, '$.clock_device_id', 'device-second')";
-	const onSecond = (assignments: string) => () =>
-		devices.second.db.prepare(`UPDATE memory_items SET ${assignments}`).run();
+describe("what a snapshot still adds beside a copy that this device changed", () => {
+	const added = { rev: 1, active: 1, visibility: "shared", body_text: SHARED_TEXT };
 
-	/** What differs from an echo, and what the copy that it adds then holds. */
-	const kept: Record<string, { happen?(): unknown; change?: ItemChange; adds?: object }> = {
-		"another device's edit that is older than the private one": {
-			happen: onSecond(
-				`rev = 2, body_text = 'Their words.', updated_at = '${NEW_CLOCK}', ${SECOND_WROTE}`,
-			),
-			adds: { rev: 2, body_text: "Their words.", writer: "device-second" },
-		},
-		"other text with the same clock": {
-			change: withContent({ body_text: "Other words." }),
-			adds: { body_text: "Other words." },
-		},
-		"other tags with the same clock": { change: withContent({ tags_text: "other" }) },
-		"other metadata with the same clock": {
-			change: withContent({ metadata_json: { note: "other" } }),
-		},
-		"a deletion with the same clock": {
-			change: (item) => ({ ...item, op_type: "delete" }),
-			adds: { active: 0 },
-		},
-		"another time": { happen: onSecond(`updated_at = '${NEW_CLOCK}'`) },
-		"another revision": { happen: onSecond("rev = 2"), adds: { rev: 2 } },
-		"another writer": { happen: onSecond(SECOND_WROTE), adds: { writer: "device-second" } },
-		"a version that another device wrote": {
-			happen: inHistory("clock_device_id = 'device-second'"),
-		},
-		"a version recorded as a deletion": { happen: inHistory("op_type = 'delete'") },
-		"a version whose op was pruned": { happen: onAuthor("DELETE FROM replication_ops") },
-		"a version shared in another Space": { happen: inHistory(`scope_id = '${PERSONAL_SPACE}'`) },
-		"a version shared in another Space, where the copy is now": {
-			happen: () => {
-				inHistory(`scope_id = '${PERSONAL_SPACE}'`)();
-				onAuthor(`UPDATE memory_items SET scope_id = '${PERSONAL_SPACE}'`)();
-			},
-		},
-		"a version that isn't known to be of this copy": {
-			happen: () => nameCopyInHistory("another-copy"),
-		},
-		"a version of a copy that isn't known to be created here": {
-			happen: onAuthor("DELETE FROM memory_copy_creations"),
-		},
-	};
+	it.each(["private", "moved"])("a later version than the %s copy", (state) => {
+		const { author, second, copyId } = devices;
+		if (state === "private") second.updateMemoryVisibility(copyId, "private");
+		else second.reassignMemoryScope(copyId, OTHER_SPACE);
+		const [mine] = rows(second);
 
-	it.each(Object.entries(kept))("is added: %s", (_name, { happen, change, adds }) => {
-		const { author, authoredId, second } = devices;
-		author.updateMemoryVisibility(authoredId, "private");
-		editPrivately(devices);
-		happen?.();
-		const [original] = rows(author);
-		expect(original).toMatchObject({ rev: 3, visibility: "private" });
+		const later = atClock(9, LATER, author.deviceId);
+		expect(mergeSnapshot(author, second, later)).toMatchObject({ applied: 1, deleted: 0 });
 
-		expect(mergeSnapshot(second, author, change)).toMatchObject({ applied: 1, deleted: 0 });
-
-		const added = { rev: 1, active: 1, visibility: "shared", body_text: SHARED_TEXT, ...adds };
-		expect(rows(author)).toEqual([original, expect.objectContaining(added)]);
-		expect(receipts(author)).toBe(1);
+		expect(rows(second)).toEqual([mine, expect.objectContaining({ ...added, rev: 9 })]);
 	});
 
-	it("is added when it is another device's edit that this copy took before Only me", () => {
-		const { author, authoredId, second } = devices;
-		returnCopy(devices);
-		// The op it came with is gone, and a backfill wrote one that names this copy.
-		author.db.prepare("DELETE FROM replication_ops").run();
-		backfillReplicationOps(author.db);
-		author.updateMemoryVisibility(authoredId, "private");
-		const [original] = rows(author);
+	it("a version for a shared copy that is already beside the private one", () => {
+		const { author, second, copyId } = devices;
+		second.updateMemoryVisibility(copyId, "private");
+		second.db.prepare("UPDATE memory_items SET rev = 5").run();
+		addSibling(second, { rev: 1, visibility: "shared" });
+		const [mine] = rows(second);
 
-		expect(mergeSnapshot(second, author)).toMatchObject({ applied: 1, deleted: 0 });
+		const between = atClock(3, LATER, author.deviceId);
+		expect(mergeSnapshot(author, second, between)).toMatchObject({ applied: 1, deleted: 1 });
 
-		expect(rows(author)).toEqual([original, expect.objectContaining({ rev: 3, active: 1 })]);
+		expect(rows(second)).toEqual([mine, expect.objectContaining({ ...added, rev: 3 })]);
 	});
 
-	it("records another device's deletion that is older than the private copy", () => {
+	it("a version that takes the place of the shared copy when the Space is replaced", () => {
+		const { author, second, copyId } = devices;
+		second.updateMemoryVisibility(copyId, "private");
+		second.db.prepare("UPDATE memory_items SET rev = 5").run();
+		addSibling(second, { rev: 1, visibility: "shared" });
+		const [mine] = rows(second);
+
+		const between = atClock(3, LATER, author.deviceId);
+		expect(replaceSnapshot(author, second, between)).toMatchObject({ applied: 1, deleted: 1 });
+
+		expect(rows(second)).toEqual([mine, expect.objectContaining({ ...added, rev: 3 })]);
+	});
+
+	it("another device's deletion that is older than the private copy", () => {
 		const { author, authoredId, second, copyId } = devices;
 		second.forget(copyId);
 		author.updateMemoryVisibility(authoredId, "private");
-		editPrivately(devices);
-		const [original] = rows(author);
+		writeMemoryRevision(author.db, { memoryId: authoredId, changes: { body_text: "Mine." } });
+		const [mine] = rows(author);
 		const [deleted] = rows(second);
 
 		expect(mergeSnapshot(second, author)).toMatchObject({ applied: 1, deleted: 0 });
 
-		expect(rows(author)).toEqual([
-			original,
-			expect.objectContaining({
-				active: 0,
-				rev: 2,
-				updated_at: deleted?.updated_at,
-				writer: second.deviceId,
-				body_text: "",
-			}),
-		]);
-		expect(receipts(author)).toBe(1);
+		const { updated_at } = deleted ?? {};
+		const deletion = { active: 0, rev: 2, updated_at, writer: second.deviceId, body_text: "" };
+		expect(rows(author)).toEqual([mine, expect.objectContaining(deletion)]);
 	});
 
-	it("is added to a Space the private copy isn't in", () => {
-		const { author, authoredId, second } = devices;
-		author.updateMemoryVisibility(authoredId, "private");
-		author.reassignMemoryScope(authoredId, PERSONAL_SPACE);
-		const [original] = rows(author);
-
-		expect(mergeSnapshot(second, author)).toMatchObject({ applied: 1, deleted: 0 });
-
-		expect(rows(author)).toEqual([original, expect.objectContaining({ visibility: "shared" })]);
-	});
-
-	it("is added on a device that only received the memory", () => {
+	/** The copy in another Space has a newer version, but no move by this device put it there. */
+	it.each<[string, string]>([
+		["was never moved", "json_remove(metadata_json, '$.last_scope_reassignment')"],
+		[
+			"was last changed by another device",
+			"json_set(metadata_json, '$.clock_device_id', 'device-newcomer')",
+		],
+	])("the version for this Space when the copy elsewhere %s", (_name, metadata) => {
 		const { author, second, copyId } = devices;
-		second.updateMemoryVisibility(copyId, "private");
-		const [received] = rows(second);
+		second.reassignMemoryScope(copyId, OTHER_SPACE);
+		second.db.prepare(`UPDATE memory_items SET metadata_json = ${metadata}`).run();
+		const [elsewhere] = rows(second);
 
 		expect(mergeSnapshot(author, second)).toMatchObject({ applied: 1, deleted: 0 });
 
-		expect(rows(second)).toEqual([
-			received,
-			expect.objectContaining({ rev: 1, visibility: "shared", body_text: SHARED_TEXT }),
-		]);
-	});
-});
-
-/** Moves the author's memory out of the Space and back, and sends the other device both moves. */
-function moveAwayAndBack({ author, authoredId: memoryId, second }: SamePersonDevices): void {
-	const { deviceId, db } = author;
-	const [home] = rows(author);
-	const space = String(home?.scope_id);
-	for (const [oldScopeId, newScopeId] of [
-		[space, PERSONAL_SPACE],
-		[PERSONAL_SPACE, space],
-	] as const) {
-		const operationId = `move-to-${newScopeId}`;
-		recordScopeReassignment(db, { operationId, memoryId, oldScopeId, newScopeId, deviceId });
-	}
-	const [stored] = loadReplicationOpsSince(db, null, 100, deviceId, space);
-	const options = { localDeviceId: deviceId, supportsReassignScope: true };
-	const [ops] = filterReplicationOpsForSync(db, stored, second.deviceId, options);
-	expect(ops.map(({ op_type }) => op_type)).toEqual(["reassign_scope", "reassign_scope"]);
-	const result = applyReplicationOps(second.db, ops, second.deviceId, second.scanner, {
-		inboundScopeValidation: { peerDeviceId: deviceId },
-	});
-	expect(result).toMatchObject({ applied: 2, errors: [] });
-}
-
-describe("an echo of a version that the creator shared by moving it to the Space", () => {
-	/** Changes the content of the op for the move to the Space. */
-	const inMove = (change: string) => () => {
-		const { author } = devices;
-		const [copy] = rows(author);
-		const update = author.db.prepare(`UPDATE replication_ops SET ${change}
-			WHERE op_type = 'reassign_scope' AND scope_id = ? AND clock_rev = 3`);
-		expect(update.run(copy?.scope_id).changes).toBe(1);
-	};
-	const inEnvelope = (assignments: string) =>
-		inMove(`payload_json = json_set(payload_json, ${assignments})`);
-
-	beforeEach(() => {
-		moveAwayAndBack(devices);
-		devices.author.updateMemoryVisibility(devices.authoredId, "private");
+		expect(rows(second)).toEqual([elsewhere, expect.objectContaining(added)]);
 	});
 
-	it.each([
-		["right after Only me", () => {}],
-		["after a private edit", () => editPrivately(devices)],
-	])("adds no second copy %s", (_name, happen) => {
-		const { author, second } = devices;
-		happen();
-		const before = rows(author);
-		expect(rows(second)).toMatchObject([{ rev: 3, writer: author.deviceId }]);
+	it("another memory", () => {
+		const { author, second, copyId } = devices;
+		second.updateMemoryVisibility(copyId, "private");
+		const [mine] = rows(second);
 
-		expect(mergeSnapshot(second, author)).toMatchObject({ applied: 0, deleted: 0 });
+		const another: ItemChange = (item) => ({ ...item, entity_id: `${item.entity_id}-other` });
+		expect(mergeSnapshot(author, second, another)).toMatchObject({ applied: 1, deleted: 0 });
 
-		expect(rows(author)).toEqual(before);
-		expect(receipts(author)).toBe(0);
-	});
-
-	const kept: Record<string, { happen?(): unknown; change?: ItemChange; body?: string }> = {
-		"other text": { change: withContent({ body_text: "Other words." }), body: "Other words." },
-		"an item that names a move itself": { change: withContent({ side: "new" }) },
-		"a move with a field nobody knows": { happen: inEnvelope("'$.note', 'other'") },
-		"a move of another memory": { happen: inEnvelope("'$.memory_id', 'another-key'") },
-		"a move at another revision": { happen: inEnvelope("'$.revision', 2") },
-		"a move to another Space": { happen: inEnvelope(`'$.new_scope_id', '${PERSONAL_SPACE}'`) },
-		"a move without its operation": {
-			happen: inMove("payload_json = json_remove(payload_json, '$.operation_id')"),
-		},
-		"the side of a move that left the Space": {
-			happen: inEnvelope(`'$.side', 'old', '$.old_scope_id', scope_id,
-				'$.new_scope_id', '${PERSONAL_SPACE}'`),
-		},
-		"an ordinary version that names a move": { happen: inMove("op_type = 'upsert'") },
-	};
-
-	it.each(Object.entries(kept))("is not assumed for %s", (_name, { happen, change, body }) => {
-		const { author, second } = devices;
-		happen?.();
-		const [original] = rows(author);
-
-		expect(mergeSnapshot(second, author, change)).toMatchObject({ applied: 1, deleted: 0 });
-
-		const added = { rev: 3, active: 1, visibility: "shared", body_text: body ?? SHARED_TEXT };
-		expect(rows(author)).toEqual([original, expect.objectContaining(added)]);
-	});
-});
-
-/* A merge finds a shared copy in the Space before it looks for an echo, so these ask directly. */
-describe("the copy that a snapshot item is checked against", () => {
-	/** The other device's item, from a merge that changes nothing. */
-	function itemFromSecond(): SyncMemorySnapshotItem {
-		const items: SyncMemorySnapshotItem[] = [];
-		const keep: ItemChange = (item) => {
-			items.push(item);
-			return item;
-		};
-		expect(mergeSnapshot(devices.second, devices.author, keep)).toMatchObject({ applied: 0 });
-		return items[0] as SyncMemorySnapshotItem;
-	}
-	const isEcho = (item: SyncMemorySnapshotItem) => {
-		const { scope_id } = JSON.parse(item.payload_json ?? "{}");
-		return echoesPrivateOriginal(devices.author.db, item, scope_id);
-	};
-
-	it.each([["shared"], [null]])("has to be private, and not %s", (visibility) => {
-		const { author, authoredId } = devices;
-		const item = itemFromSecond();
-		author.updateMemoryVisibility(authoredId, "private");
-		expect(isEcho(item)).toBe(true);
-
-		author.db.prepare("UPDATE memory_items SET visibility = ?").run(visibility);
-
-		expect(isEcho(item)).toBe(false);
-	});
-
-	it("has to be of the same memory", () => {
-		const { author, authoredId } = devices;
-		const item = itemFromSecond();
-		author.updateMemoryVisibility(authoredId, "private");
-		const session = author.startSession({ cwd: "/fixture", project: "fixture" });
-		const otherId = author.remember(session, "discovery", "Another", "Other words.", 0.8, [], {
-			visibility: "private",
-		});
-		expect(otherId).not.toBe(authoredId);
-		author.db
-			.prepare(
-				"UPDATE memory_items SET scope_id = (SELECT scope_id FROM memory_items WHERE id = ?)",
-			)
-			.run(authoredId);
-		expect(isEcho(item)).toBe(true);
-
-		nameCopyInHistory(storedCopyId(author.db, otherId));
-
-		expect(isEcho(item)).toBe(false);
+		expect(rows(second)).toEqual([mine, expect.objectContaining(added)]);
 	});
 });
