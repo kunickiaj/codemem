@@ -35,6 +35,7 @@ import {
 	recordSyncTransferObservation,
 } from "../../core/src/sync-transfer-activity.js";
 import type { SyncMemorySnapshotItem } from "../../core/src/types.js";
+import { takeLookupsWithoutKeysDir } from "./signing-key-watch-test-fixtures.js";
 import { createSyncChannelDispatcher } from "./sync-channel-dispatch.js";
 import { bytes, ORIGIN, SCOPE, signedRequest } from "./sync-channel-dispatch-test-fixtures.js";
 import {
@@ -42,6 +43,12 @@ import {
 	passFixture,
 	prepareStaleChannelPull,
 } from "./sync-channel-pass-test-fixtures.js";
+
+vi.mock("../../core/src/writer-statement.js", async (original) => {
+	const { watchSigningKeys } = await import("./signing-key-watch-test-fixtures.js");
+	return watchSigningKeys(await original());
+});
+afterEach(() => expect(takeLookupsWithoutKeysDir()).toBe(0));
 
 type Fixture = Awaited<ReturnType<typeof passFixture>>;
 const cleanups: (() => Promise<void>)[] = [];

@@ -533,11 +533,16 @@ function checkPushReply(payload: Record<string, unknown> | null, scopeId: string
 }
 
 /** The ops of a batch the peer may receive now, as they go out. */
-function sendableNow(context: Context, batch: ReplicationOp[]): ReplicationOp[] {
+function sendableNow(
+	context: Context,
+	batch: ReplicationOp[],
+	onProjectMoveHeld?: (op: ReplicationOp) => void,
+): ReplicationOp[] {
 	if (context.coordinatorFreeLane)
 		return coordinatorFreeSendableNow(context.db, batch, laneOf(context));
 	return opsStillSendableToPeer(context.db, batch, context.peerDeviceId, context.local.device_id, {
 		keysDir: context.keysDir,
+		onProjectMoveHeld,
 	});
 }
 
@@ -892,11 +897,7 @@ async function pushOutboundPage(
 	// what the peer already applied instead of resending the whole window next pass.
 	for (const batch of planBatches(scopeId, unsent)) {
 		await pushBatch(context, execute, batch, {
-			decide: (ctx, pending) =>
-				opsStillSendableToPeer(ctx.db, pending, ctx.peerDeviceId, ctx.local.device_id, {
-					keysDir: ctx.keysDir,
-					onProjectMoveHeld: fence.record,
-				}),
+			decide: (ctx, pending) => sendableNow(ctx, pending, fence.record),
 			acknowledge: (sent) => {
 				db.transaction(() => recordChannelSend(context, sent))();
 				for (const op of sent) scan.delivered.add(op.op_id);

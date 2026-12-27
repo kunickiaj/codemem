@@ -35,6 +35,7 @@ import { syncDirectPeerPush, syncScopedPeerPull } from "../../core/src/sync-pass
 import { ensureSyncTransferActivitySchema } from "../../core/src/sync-transfer-activity.js";
 import { failUnappliedRecording, insertTestSession } from "../../core/src/test-utils.js";
 import type { ReplicationOp } from "../../core/src/types.js";
+import { takeLookupsWithoutKeysDir } from "./signing-key-watch-test-fixtures.js";
 import { createSyncApp } from "./sync-app.js";
 import {
 	channelStore,
@@ -42,6 +43,12 @@ import {
 	SCOPE,
 	signedRequest,
 } from "./sync-channel-dispatch-test-fixtures.js";
+
+vi.mock("../../core/src/writer-statement.js", async (original) => {
+	const { watchSigningKeys } = await import("./signing-key-watch-test-fixtures.js");
+	return watchSigningKeys(await original());
+});
+afterEach(() => expect(takeLookupsWithoutKeysDir()).toBe(0));
 
 // These tests cover the plaintext sync protocol, so they run with direct Noise off.
 vi.mock("../../core/src/sync-transport-policy.js", async (original) => ({
