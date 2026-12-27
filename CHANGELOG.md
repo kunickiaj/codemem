@@ -2,11 +2,7 @@
 
 ## [Unreleased]
 
-### Upgrading to 0.53 from 0.51 or a 0.52 release candidate
-
-With a coordinator, devices on 0.51, or on a 0.52 release candidate up to rc.5, don't sync with updated devices until they are updated too. Their pairings stay and nothing needs repair. Changes made in the meantime arrive after the update. Pairings made without a coordinator have to be accepted again, as described under 0.53.0-rc.1.
-
-## [0.53.0-rc.1] - 2026-12-27
+## [0.53.0] - 2026-12-27
 
 Codemem 0.53 checks who wrote a memory that arrives from another device.
 
@@ -17,6 +13,10 @@ Codemem 0.53 checks who wrote a memory that arrives from another device.
 - **Fewer devices can deliver a memory.** A memory arrives from the device that wrote it, or from one you confirmed as yours if you wrote the memory.
 - **Without a coordinator, accept each pairing made before 0.53 again** on each of the two devices with `codemem sync pair --accept`. `codemem sync doctor` lists the ones waiting. No memories move between devices paired this way yet.
 - `@codemem/core` no longer exports `reassignProjectScopeInventoryProject` or `ReassignProjectScopeInventoryProjectResult`.
+
+### Upgrading from 0.51 or a 0.52 release candidate
+
+With a coordinator, devices on 0.51, or on a 0.52 release candidate up to rc.5, don't sync with updated devices until they are updated too. Their pairings stay and nothing needs repair. Changes made in the meantime arrive after the update.
 
 ### Upgrading from 0.52.1
 
@@ -1192,8 +1192,8 @@ Supersedes the beta.1 candidate, which was tagged but not published to npm.
 - Pi does not persist recalled memory pastes in its session file, so restarting Pi does not restore earlier injection decisions. First loads of Health and coordinator administration can still be slow on large stores.
 - Revoking a shared Space stops new delivery but cannot erase copies already received by another device.
 
-[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.53.0-rc.1...HEAD
-[0.53.0-rc.1]: https://github.com/kunickiaj/codemem/compare/v0.52.1...v0.53.0-rc.1
+[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.53.0...HEAD
+[0.53.0]: https://github.com/kunickiaj/codemem/compare/v0.52.1...v0.53.0
 [0.52.1]: https://github.com/kunickiaj/codemem/compare/v0.52.0...v0.52.1
 [0.52.0]: https://github.com/kunickiaj/codemem/compare/v0.51.0...v0.52.0
 [0.51.0]: https://github.com/kunickiaj/codemem/compare/v0.50.7...v0.51.0
