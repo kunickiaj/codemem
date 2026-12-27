@@ -2999,9 +2999,11 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		assertLegacyDeviceScope(_groupId, _deviceId);
 		if (typeof _enabled !== "boolean") throw new Error("invalid_input");
 		if (_enabled) {
+			const wasOn = (await this.getEnrollment(_groupId, _deviceId)) !== null;
 			const turnedOn = await this.turnDeviceOn(_groupId, _deviceId);
 			const event = { event: "device_enabled", deviceId: _deviceId, groupIds: [_groupId] } as const;
-			if (turnedOn) await grantAccessAfterEvent(createRawD1AuthLinkBackend(this.db), event);
+			if (turnedOn && !wasOn)
+				await grantAccessAfterEvent(createRawD1AuthLinkBackend(this.db), event);
 			return turnedOn;
 		}
 		return (

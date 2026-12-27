@@ -21,6 +21,8 @@ import {
  * Gives a device the memberships that a Team entry admits it to, after an event that can make
  * this true. It only adds. In an adopted group, a Space gets the device when all of this holds:
  * - a Team that the Space names admits the device, and no Team of the Space refuses it
+ * - the device's person wasn't removed from any Team of the Space. Another Team can still admit
+ *   them, but an admin decides that in an edit
  * - the device never had a membership there, not even one that was revoked
  * - an audience or roster edit has added a device in the group before. That edit had the admin's
  *   word that every admin device runs 0.53 or newer, which an event can't ask for
@@ -87,12 +89,24 @@ const onlyAbout = (deviceId: string, snapshot: AudienceSnapshot): AudienceSnapsh
 	};
 };
 
+/** Whether the device's person was removed from any Team that the Space names. */
+function personRemoved({ snapshot, entries }: SpaceEvidence, deviceId: string): boolean {
+	const person = snapshot.enrollments.find((row) => row.deviceId === deviceId)?.identityId;
+	return snapshot.teams.some(
+		({ teamId, removedIdentityIds }) =>
+			entries.some((entry) => entry.kind === "team" && entry.teamId === teamId) &&
+			removedIdentityIds.includes(person ?? ""),
+	);
+}
+
 /** What the Space's Teams give the device, by the rules of an edit, or null when it has to wait. */
 async function gainIn(
-	{ scopeId, snapshot, entries }: SpaceEvidence,
+	space: SpaceEvidence,
 	deviceId: string,
 	hasKey: KeyCheck,
 ): Promise<SpaceMembershipChanges | null> {
+	if (personRemoved(space, deviceId)) return null;
+	const { scopeId, snapshot, entries } = space;
 	const teams = entries.filter(({ kind }) => kind === "team");
 	const lists = await deriveSpaceMembers(onlyAbout(deviceId, snapshot), teams, hasKey);
 	if (lists.kind !== "complete" || !lists.gains.includes(deviceId)) return null;
@@ -117,6 +131,29 @@ async function gainsIn(reading: AudienceReading, deviceId: string) {
 	return gains;
 }
 
+/**
+ * The commit row says why the device has access. The second statement raises when a trigger
+ * skipped or changed the row, and nothing of the batch is then stored.
+ */
+function commitStatements(
+	row: readonly [id: string, group: string, device: string, event: string],
+) {
+	return [
+		{
+			sql: `INSERT INTO main.coordinator_access_commits
+			 (commit_id, group_id, kind, subject_id, event, created_at)
+			 VALUES (?, ?, 'event', ?, ?, ?)`,
+			values: [...row, new Date().toISOString()],
+		},
+		{
+			sql: `SELECT CASE WHEN EXISTS (SELECT 1 FROM main.coordinator_access_commits
+			  WHERE commit_id = ? AND group_id = ? AND kind = 'event' AND subject_id = ? AND event = ?)
+			 THEN 1 ELSE json_extract('{}', 'event_commit_incomplete') END AS complete`,
+			values: [...row],
+		},
+	];
+}
+
 async function grantInGroup(
 	backend: Backend,
 	groupId: string,
@@ -130,18 +167,12 @@ async function grantInGroup(
 		const gains = await gainsIn(reading, deviceId);
 		if (gains.length === 0) return;
 		const commitId = globalThis.crypto.randomUUID();
-		const now = new Date().toISOString();
 		const written = await writeGuarded(backend, reading.guards, [
-			{
-				sql: `INSERT INTO main.coordinator_access_commits
-				 (commit_id, group_id, kind, subject_id, event, created_at)
-				 VALUES (?, ?, 'event', ?, ?, ?)`,
-				values: [commitId, groupId, deviceId, event, now],
-			},
+			...commitStatements([commitId, groupId, deviceId, event]),
 			...membershipStatements({
 				commitId,
 				actor: { type: DEVICE_EVENT_ACTOR_TYPE, id: deviceId },
-				now,
+				now: new Date().toISOString(),
 				spaces: gains,
 			}),
 		]);

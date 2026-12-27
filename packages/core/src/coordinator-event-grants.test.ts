@@ -116,7 +116,7 @@ async function seedShape(editor: RosterEditor, device: Device, input: Shape) {
 
 // Every other device has current evidence here, so only this device or a Team can stop the preview.
 propTest(
-	"adds the device exactly when a preview of the Space's Teams would",
+	"adds the device exactly when a preview of the Space's Teams would, and no Team lost its person",
 	{ maxRuns: 250, failureDir: ".tmp/tear-failures", timeout: 60_000 },
 	property(shape, (input) =>
 		run(async (editor) => {
@@ -128,7 +128,11 @@ propTest(
 			await signIn(editor, device);
 
 			const { deviceId } = device;
-			const added = Array.isArray(gains) && gains.includes(deviceId);
+			// Both Teams have the same people, and the device can belong to somebody else.
+			const personRemoved =
+				input.person === "member" &&
+				(input.removedFromFirst || (input.namesSecond && input.removedFromSecond));
+			const added = Array.isArray(gains) && gains.includes(deviceId) && !personRemoved;
 			const after = await members(editor);
 			expect(after.filter(({ device_id: id }) => id !== deviceId || !added)).toEqual(before);
 			expect(after).toHaveLength(before.length + (added ? 1 : 0));

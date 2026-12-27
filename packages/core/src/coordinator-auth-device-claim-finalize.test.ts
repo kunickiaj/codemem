@@ -4,6 +4,7 @@ import {
 	deviceClaimEvidenceSql,
 	input,
 	NOW,
+	seedBindingSql,
 	seedClaimSql,
 	seedEnrollmentSql,
 	seedKeyRevocationSql,
@@ -94,25 +95,31 @@ async function confirmed(f: LinkFixture, signer = input.signer) {
 }
 for (const backend of ["SQLite", "D1"] as const) {
 	const test = backendTest(backend);
-	test(`${backend} adds the device to the Space of its Team`, async ({ fixture: f }) => {
+	test.for([
+		["gets its ownership record", { owned: false, person: null }, true],
+		["gets its person on an enrollment", { owned: true, person: null }, true],
+		["has both already", { owned: true, person: input.identityId }, false],
+	] as const)(`${backend} access of a device that %s`, async ([, before, adds], { fixture: f }) => {
 		const { publicKey, groupId, deviceId } = input.signer;
 		const signer = { ...input.signer, fingerprint: fingerprintPublicKey(publicKey) };
 		await confirmed(f, signer);
 		const { query } = fixtureOf(f);
 		await query(
-			"UPDATE enrolled_devices SET key_id = ? WHERE device_id = ?",
+			"UPDATE enrolled_devices SET key_id = ?, identity_id = ? WHERE device_id = ?",
 			EXPECTED_KEY_ID,
+			before.person,
 			deviceId,
 		);
+		if (before.owned) f.db.exec(seedBindingSql);
 		const { coordinatorId } = f.cfg;
 		const { identityId } = input;
 		const scopeId = await teamSpace(query, { groupId, coordinatorId, identityId });
 
 		expect(await f.store.finalizeAuthLinkAttempt(proof(signer), f.cfg)).toMatchObject(applied);
 
-		expect(await addedByEvent(query, scopeId)).toEqual([
-			{ deviceId, status: "active", event: "device_claimed" },
-		]);
+		expect(await addedByEvent(query, scopeId)).toEqual(
+			adds ? [{ deviceId, status: "active", event: "device_claimed" }] : [],
+		);
 	});
 	test(`${backend} commits coherent proof, link, audit and receipt`, async ({ fixture: f }) => {
 		// Arrange: browser metadata is trusted test input, never a Google network call.

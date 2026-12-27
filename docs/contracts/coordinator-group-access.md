@@ -260,13 +260,16 @@ access today.
 | Event | Stored as |
 |---|---|
 | A person enrolls a new device by signing in | `owner_enrolled` |
-| A device gets its first ownership record, with its first account link or during device setup | `device_claimed` |
+| A device gets its first ownership record, or its person on an enrollment, with its first account link or during device setup | `device_claimed` |
 | A device moves to another person | `device_rebound` |
 | A removed device rejoins | `device_rejoined` |
-| An admin turns a device on | `device_enabled` |
+| An admin turns on a device that was off | `device_enabled` |
 
 - A Space gets the device when a Team that it names admits it and no Team that it names refuses
   it. Each Space counts alone, so one event can add the device to one Space and not to another.
+- When the device's person was removed from any Team that the Space names, the device waits, also
+  when another Team of the Space still admits the person. An edit would add the device, because
+  there an admin confirms it.
 - **Only a Team adds access this way.** When the audience names the person or the device itself,
   the device waits until an admin edits that Space. The preview lists it under `gains`.
 - A Space that the device was ever a member of stays as it is. A revoked membership is never made

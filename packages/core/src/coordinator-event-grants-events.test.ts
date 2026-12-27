@@ -126,6 +126,41 @@ describe.each(["SQLite", "D1"] as const)("%s", (kind) => {
 		}
 	});
 
+	it("adds nothing when an admin turns on a device that is on already", async () => {
+		const f = await required(EVENTS.device_enabled)(kind);
+		try {
+			const query = queryOf(f.db);
+			const scopeId = await teamSpace(query, f.group);
+			f.db.prepare("UPDATE enrolled_devices SET enabled = 1").run();
+			expect(await f.act()).toEqual(f.done);
+			expect(await addedByEvent(query, scopeId)).toEqual([]);
+		} finally {
+			await f.close();
+		}
+	});
+
+	it("adds nothing when a trigger of the connection skips the event's row", async () => {
+		const f = await required(EVENTS.device_enabled)(kind);
+		try {
+			const query = queryOf(f.db);
+			const scopeId = await teamSpace(query, f.group);
+			f.db.exec(`CREATE TEMP TRIGGER quiet BEFORE INSERT ON main.coordinator_access_commits
+			 BEGIN SELECT RAISE(IGNORE); END`);
+			const written = () =>
+				[
+					"coordinator_access_commits",
+					"coordinator_scope_membership_effect_receipts",
+					"coordinator_scope_membership_audit_log",
+				].map((table) => f.db.prepare(`SELECT * FROM ${table}`).all());
+			const before = written();
+			expect(await f.act()).toEqual(f.done);
+			expect(await addedByEvent(query, scopeId)).toEqual([]);
+			expect(written()).toEqual(before);
+		} finally {
+			await f.close();
+		}
+	});
+
 	it.each(["open", "frozen"] as const)("adds nothing in a group that is %s", async (state) => {
 		const f = await required(EVENTS.device_rebound)(kind);
 		try {

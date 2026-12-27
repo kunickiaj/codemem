@@ -2446,9 +2446,10 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		assertLegacyDeviceScope(groupId, deviceId);
 		if (typeof enabled !== "boolean") throw new Error("invalid_input");
 		if (enabled) {
+			const wasOn = (await this.getEnrollment(groupId, deviceId)) !== null;
 			const turnedOn = this.turnDeviceOn(groupId, deviceId);
 			const event = { event: "device_enabled", deviceId, groupIds: [groupId] } as const;
-			if (turnedOn) await grantAccessAfterEvent(this.schemaBackend, event);
+			if (turnedOn && !wasOn) await grantAccessAfterEvent(this.schemaBackend, event);
 			return turnedOn;
 		}
 		return (

@@ -207,6 +207,11 @@ const STOPS: [string, Change][] = [
 		"another Team of the Space still has to review it",
 		(editor) => alsoNamed(editor, "reviewed_allowlist"),
 	],
+	[
+		"its person was removed from another Team of the Space",
+		async (editor, { identityId }) =>
+			removePerson(editor.db, editor.scope.groupId, await alsoNamed(editor), identityId),
+	],
 	["the Space denies it", (editor, d) => denySpace(editor, d)],
 	["the Space has a veto for it", (editor, d) => vetoSpace(editor, editor.teamId, d)],
 	["it is blocked by ID", ({ db }, d) => revoke(db, d, "device_id")],
@@ -305,6 +310,25 @@ function registerWaits(run: Run) {
 		}));
 }
 
+function registerRemovedPeople(run: Run) {
+	it("lets an edit decide about a person who was removed from one Team of the Space", () =>
+		run(async (editor) => {
+			const { db, scope, a, teamId } = editor;
+			const added = await newDevice(editor);
+			const other = await editor.team(a);
+			await removePerson(db, scope.groupId, other, a.identityId);
+			const both = await managedSpace(editor, "both", team(teamId), team(other));
+
+			await signIn(editor, added);
+
+			// The other Team counts only where a Space names it.
+			expect(await activeIn(editor)).toContain(added.deviceId);
+			expect(await activeIn(both)).toEqual([]);
+			const next = await nextGains({ db, scope: both.scope }, [team(teamId), team(other)]);
+			expect(next).toContain(added.deviceId);
+		}));
+}
+
 function registerOtherEvidence(run: Run) {
 	it("adds the device although the evidence about other devices is out of date", () =>
 		run(async (editor) => {
@@ -383,6 +407,21 @@ function registerRaces(run: Run) {
 }
 
 function registerFailures(run: Run) {
+	it("adds the device once when the reply to the write is lost", () =>
+		run(async (editor) => {
+			const added = await newDevice(editor);
+			let writes = 0;
+			const batch = async (statements: AuthLinkStatement[]) => {
+				await editor.backend.batch(statements);
+				writes += 1;
+				throw new Error("reply_lost");
+			};
+			await signIn({ backend: { ...editor.backend, batch } }, added);
+			expect(writes).toBe(1);
+			expect(await activeIn(editor)).toContain(added.deviceId);
+			await expectNoAccess(editor, added);
+		}));
+
 	it.each(["first", "readBatch", "batch"] as const)(
 		"leaves the device waiting for the next edit when %s fails",
 		(method) =>
@@ -408,6 +447,7 @@ export function registerEventGrantTests(
 	describe("each Space and group alone", () => registerPartialAdditions(run));
 	describe("refusals", () => registerStops(run));
 	describe("devices that wait", () => registerWaits(run));
+	describe("people removed from another Team", () => registerRemovedPeople(run));
 	describe("evidence about others", () => registerOtherEvidence(run));
 	describe("races", () => registerRaces(run));
 	describe("failures", () => registerFailures(run));
