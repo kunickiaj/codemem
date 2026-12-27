@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { writeFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { installPublishedRelease, OLDEST_UPGRADE_VERSION } from "./locked-published-cli.mjs";
+import { assertOwnPort, ownPort } from "./own-ports.mjs";
+
 const PEER_NAME = "Upgrade peer";
 const ALPHA = "upgrade-alpha";
 const BETA = "upgrade-beta";
@@ -62,12 +63,28 @@ function cliPath(installDir) {
 	return join(installDir, "node_modules/codemem/dist/index.js");
 }
 
-function deviceEnv(runtimeEnv, isolatedRoot, name) {
-	return {
+/**
+ * A device's environment. Its config gets a sync port of its own on loopback the first time,
+ * before any command runs, so that no pairing or listener uses the default port.
+ */
+async function deviceEnv(runtimeEnv, isolatedRoot, name) {
+	const env = {
 		...runtimeEnv(join(isolatedRoot, `upgrade-${name}`)),
 		CODEMEM_EMBEDDING_DISABLED: "1",
 		CODEMEM_SYNC_KEY_STORE: "file",
 	};
+	assertOwnPort(env.CODEMEM_VIEWER_PORT, `${name} Viewer`);
+	if (!existsSync(env.CODEMEM_CONFIG)) {
+		const config = { sync_host: "127.0.0.1", sync_port: await ownPort() };
+		writeFileSync(env.CODEMEM_CONFIG, JSON.stringify(config));
+	}
+	return env;
+}
+
+/** The one address a device can be reached on: loopback, at its own sync port. */
+function deviceAddress(env) {
+	const config = JSON.parse(readFileSync(env.CODEMEM_CONFIG, "utf8"));
+	return `127.0.0.1:${assertOwnPort(config.sync_port, "a device's sync_port")}`;
 }
 
 async function cli(installDir, env, args, label) {
@@ -113,8 +130,8 @@ async function seedPublishedStore(oldInstall, deviceA, deviceB, from) {
 	await cli(
 		oldInstall,
 		deviceA,
-		// A fixed address keeps the stored pairing independent of the host's interfaces.
-		["sync", "pair", "--accept", payload, "--name", PEER_NAME, "--include", ALPHA, "--address", "127.0.0.1:7337"],
+		// The peer's own address keeps the stored pairing independent of the host's interfaces.
+		["sync", "pair", "--accept", payload, "--name", PEER_NAME, "--include", ALPHA, "--address", deviceAddress(deviceB)],
 		`${from} accept pairing`,
 	);
 }
@@ -165,14 +182,19 @@ async function refuseUpgradeWhileOpen(candidateInstall, oldInstall, env, { from,
  */
 export async function smokeUpgradeFromPublished(candidateInstall, isolatedRoot, { runtimeEnv, from }) {
 	const oldInstall = await installPublishedRelease(isolatedRoot, from);
-	const deviceA = deviceEnv(runtimeEnv, isolatedRoot, `${from}-device-a`);
-	const deviceB = deviceEnv(runtimeEnv, isolatedRoot, `${from}-device-b`);
+	const deviceA = await deviceEnv(runtimeEnv, isolatedRoot, `${from}-device-a`);
+	const deviceB = await deviceEnv(runtimeEnv, isolatedRoot, `${from}-device-b`);
 	await seedPublishedStore(oldInstall, deviceA, deviceB, from);
 	const before = await fixture(oldInstall, deviceA, "snapshot", `${from} snapshot`);
 	assert.equal(before.memories.length, MEMORIES.length, `${from} did not store every fixture memory`);
 	assert.equal(before.mappings.length, MAPPINGS.length, `${from} did not store every Project mapping`);
 	assert.equal(before.peers.length, 1, `${from} did not store the pairing`);
 	assert.deepEqual(JSON.parse(before.peers[0].projects_include_json), [ALPHA]);
+	assert.deepEqual(
+		JSON.parse(before.peers[0].addresses_json),
+		[`http://${deviceAddress(deviceB)}`],
+		`${from} stored a pairing address other than the peer's own`,
+	);
 	assert.ok(before.memories.some((memory) => memory.visibility === "private"), `${from} private memory missing`);
 
 	if (from !== OLDEST_UPGRADE_VERSION) await refuseUpgradeWhileOpen(candidateInstall, oldInstall, deviceA, { from, before });
@@ -187,7 +209,7 @@ export async function smokeUpgradeFromPublished(candidateInstall, isolatedRoot, 
 	assert.equal(after.schemaVersion, after.candidateSchemaVersion, "candidate left the store below its schema");
 	assert.deepEqual(
 		after.upgradeSteps,
-		await newStoreUpgradeSteps(candidateInstall, deviceEnv(runtimeEnv, isolatedRoot, `${from}-new-store`)),
+		await newStoreUpgradeSteps(candidateInstall, await deviceEnv(runtimeEnv, isolatedRoot, `${from}-new-store`)),
 		`the upgraded ${from} store does not record the steps a new store does`,
 	);
 	assert.deepEqual(after.memories, before.memories, "memories changed across the upgrade");
@@ -215,7 +237,7 @@ export async function smokeUpgradeFromPublished(candidateInstall, isolatedRoot, 
  * why, and changes nothing. It would not know what this release records about received memories.
  */
 export async function smokeOlderReleaseRefusal(candidateInstall, oldInstall, isolatedRoot, { runtimeEnv, from }) {
-	const device = deviceEnv(runtimeEnv, isolatedRoot, `${from}-device-a`);
+	const device = await deviceEnv(runtimeEnv, isolatedRoot, `${from}-device-a`);
 	const before = await fixture(candidateInstall, device, "snapshot", "candidate snapshot before the older release");
 	for (const args of [
 		["memory", "list", "--all-projects", "--json"],
@@ -233,7 +255,7 @@ export async function smokeOlderReleaseRefusal(candidateInstall, oldInstall, iso
 	const marked = join(isolatedRoot, `${from}-marked-export.json`);
 	writeFileSync(marked, JSON.stringify({ version: "1.1", sessions: [], memory_items: [], session_summaries: [], user_prompts: [] }));
 	await assert.rejects(
-		cli(oldInstall, deviceEnv(runtimeEnv, isolatedRoot, `${from}-import`), ["memory", "import", marked], `${from} import`),
+		cli(oldInstall, await deviceEnv(runtimeEnv, isolatedRoot, `${from}-import`), ["memory", "import", marked], `${from} import`),
 		/Unsupported export version: 1\.1/,
 		`${from} did not refuse an export of version 1.1`,
 	);
@@ -244,20 +266,9 @@ const REMOVAL_GROUP = "older-peer-group";
 const REMOVAL_SCOPE = "older-peer-domain";
 const ADMIN_SECRET = "older-peer-admin-secret";
 
-function freePort() {
-	return new Promise((resolvePromise, reject) => {
-		const server = createServer();
-		server.once("error", reject);
-		server.listen(0, "127.0.0.1", () => {
-			const { port } = server.address();
-			server.close(() => resolvePromise(port));
-		});
-	});
-}
-
 /** The candidate coordinator, serving one SQLite database on loopback until stopped. */
 async function startCandidateCoordinator(candidateInstall, env, dbPath) {
-	const port = await freePort();
+	const port = await ownPort();
 	const url = `http://127.0.0.1:${port}`;
 	const child = spawn(
 		process.execPath,
@@ -317,10 +328,10 @@ async function adminPost(url, path, body) {
  * because the candidate coordinator stops listing it.
  */
 export async function smokeOlderPeerAfterRemoval(candidateInstall, oldInstall, isolatedRoot, { runtimeEnv }) {
-	const olderPeer = deviceEnv(runtimeEnv, isolatedRoot, "removal-older-peer");
-	const removed = deviceEnv(runtimeEnv, isolatedRoot, "removal-removed-device");
+	const olderPeer = await deviceEnv(runtimeEnv, isolatedRoot, "removal-older-peer");
+	const removed = await deviceEnv(runtimeEnv, isolatedRoot, "removal-removed-device");
 	const coordinatorEnv = {
-		...deviceEnv(runtimeEnv, isolatedRoot, "removal-coordinator"),
+		...(await deviceEnv(runtimeEnv, isolatedRoot, "removal-coordinator")),
 		CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET: ADMIN_SECRET,
 	};
 	const coordinatorDb = join(isolatedRoot, "upgrade-removal-coordinator", "coordinator.sqlite");
