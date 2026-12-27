@@ -1,6 +1,5 @@
 import type Database from "better-sqlite3";
 import { describe, expect, it, vi } from "vitest";
-import { CONNECTION_BIRTH_COLUMNS } from "./coordinator-account-connection-storage.js";
 import type { AuthLinkBackend, AuthLinkStatement } from "./coordinator-auth-link.js";
 import { deviceKey } from "./coordinator-auth-link-test-fixtures.js";
 import { withCoordinatorAuthSchema } from "./coordinator-auth-schema.js";
@@ -9,6 +8,7 @@ import { completeDeviceClaimBinding } from "./coordinator-device-claim-binding.j
 import { commitDeviceRebind } from "./coordinator-device-rebind-commit.js";
 import { COORDINATOR, rebindFixture, TARGET } from "./coordinator-device-rebind-test-fixtures.js";
 import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
+import { addEarlierLinks, beforeGrant } from "./coordinator-event-grants-sqlite-test-fixture.js";
 import {
 	addedByEvent,
 	disconnectAccount,
@@ -120,42 +120,10 @@ const EVENTS: Record<string, (kind: Backend) => Promise<Arranged>> = {
 	},
 };
 
-/** Runs `change` once the event is stored, right before anything looks for access to add. */
-function beforeGrant(
-	db: Database.Database,
-	change: (prepare: Database.Database["prepare"]) => void,
-) {
-	const prepare = db.prepare.bind(db);
-	const spy = vi.spyOn(db, "prepare").mockImplementation((sql: string) => {
-		if (sql.includes("g.state = 'adopted'") && sql.includes("e.enabled = 1")) {
-			spy.mockRestore();
-			change(prepare);
-		}
-		return prepare(sql);
-	});
-}
-
 const HISTORY = "coordinator_auth_account_connection_history";
 const endLinks = (prepare: Database.Database["prepare"]) => {
 	prepare("DELETE FROM coordinator_auth_account_links").run();
 };
-/** Stores that each person had a link before the one they have now. `subject` is its account. */
-const addEarlierLinks = (subject: string) => (prepare: Database.Database["prepare"]) => {
-	// The triggers take only a link that is stored now. They are put back, as events check them.
-	const triggers = prepare(
-		"SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?",
-	).all(HISTORY) as { name: string; sql: string }[];
-	for (const { name } of triggers) prepare(`DROP TRIGGER ${name}`).run();
-	const same = CONNECTION_BIRTH_COLUMNS.filter((name) => !["link_id", "subject"].includes(name));
-	prepare(
-		`INSERT INTO ${HISTORY} (${same.join(", ")}, link_id, subject, original_rowid, ended_at_ms,
-		  end_attempt_id, successor_link_id, signin_floor)
-		 SELECT ${same.join(", ")}, link_id || '-earlier', ${subject}, rowid + 100, created_at_ms,
-		  link_id || '-end', link_id, signin_floor FROM coordinator_auth_account_links`,
-	).run();
-	for (const { sql } of triggers) prepare(sql).run();
-};
-
 // `device_rejoined` has its tests in coordinator-device-rejoin-finalize-test-harness.ts.
 describe.each(["SQLite", "D1"] as const)("%s", (kind) => {
 	it.each(Object.keys(EVENTS))("%s adds the device to the Space of its Team", async (event) => {

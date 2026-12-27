@@ -48,7 +48,10 @@ export interface AudienceEvidence
 	> {
 	/** Leaves out a Space whose evidence is missing or malformed. */
 	readonly spaces: ReadonlyMap<string, AudienceSnapshot>;
-	/** The group's people who have been linked to more than one account. It refuses nobody. */
+	/**
+	 * The people of the group's enrollments and ownership records who have been linked to more than
+	 * one account. It refuses nobody, so an ID that is malformed can stay in.
+	 */
 	readonly changedAccountIdentityIds: readonly string[];
 	/** Who the Team refuses, whether or not it has a roster. Null when that could not be read. */
 	refusalsOf(teamId: string): TeamRefusals | null;
@@ -104,16 +107,20 @@ const UNENROLLED_OWNERS = `SELECT DISTINCT b.device_id AS deviceId, b.identity_i
 const IDENTITIES = `SELECT DISTINCT identity_id AS identityId
  FROM main.coordinator_device_ownership_bindings WHERE coordinator_id = ?`;
 
-/** Whether the coordinator keeps the account links that have ended. */
-export const ACCOUNT_HISTORY_PRESENT_SQL = `EXISTS (SELECT 1 FROM main.sqlite_schema
- WHERE type = 'table' AND name = 'coordinator_auth_account_connection_history')`;
+/** 1 when the coordinator keeps the account links that have ended. */
+export const ACCOUNT_HISTORY_PRESENT_SQL = `(SELECT COUNT(*) = 2 FROM main.sqlite_schema
+ WHERE type = 'table' AND name IN ('coordinator_auth_account_links',
+  'coordinator_auth_account_connection_history'))`;
 
 // UNION drops duplicates, so linking the same account again doesn't count.
 const CHANGED_ACCOUNTS = `SELECT identity_id AS identityId FROM (
   SELECT identity_id, issuer, subject FROM main.coordinator_auth_account_links WHERE coordinator_id = ?
   UNION SELECT identity_id, issuer, subject FROM main.coordinator_auth_account_connection_history
    WHERE coordinator_id = ?)
- WHERE identity_id IN (SELECT identity_id FROM main.enrolled_devices WHERE group_id = ?)
+ WHERE identity_id IN (SELECT identity_id FROM main.enrolled_devices WHERE group_id = ?
+  UNION SELECT b.identity_id FROM main.enrolled_devices e
+   JOIN main.coordinator_device_ownership_bindings b ON b.device_id = e.device_id
+   WHERE e.group_id = ?)
  GROUP BY identity_id HAVING COUNT(*) > 1`;
 const NO_IDENTITIES = "SELECT NULL AS identityId WHERE 0";
 
@@ -337,7 +344,9 @@ function decodeEvidence(results: readonly unknown[], boundary: Boundary): Audien
 		const space = decodeSpace(found, membersOf.get(scopeId) ?? [], boundary);
 		if (space) spaces.set(scopeId, { ...shared, ...space });
 	}
-	const changedAccountIdentityIds = ids(rows<{ identityId: string }>(changed), "identityId");
+	const changedAccountIdentityIds = rows<{ identityId: string }>(changed).map(
+		({ identityId }) => identityId,
+	);
 	return { ...shared, spaces, refusalsOf, changedAccountIdentityIds };
 }
 
@@ -357,7 +366,7 @@ export function planAudienceEvidence(target: EvidenceTarget): AudienceEvidencePl
 		selectIn(MEMBER_FIELDS, MEMBERS, spaces),
 		selectIn(["deviceId", "identityId"], UNENROLLED_OWNERS, spaces, groupId),
 		accountHistory
-			? select(["identityId"], CHANGED_ACCOUNTS, coordinatorId, coordinatorId, groupId)
+			? select(["identityId"], CHANGED_ACCOUNTS, coordinatorId, coordinatorId, groupId, groupId)
 			: select(["identityId"], NO_IDENTITIES),
 	];
 	if (teams)

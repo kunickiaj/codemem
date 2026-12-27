@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
 	type AudienceFixture,
 	identity,
+	setEnrollment,
 	team,
 } from "./coordinator-audience-derivation-test-harness.js";
+import type { AuthLinkStatement } from "./coordinator-auth-link.js";
 import { disconnectAccount, relinkAccount } from "./coordinator-event-grants-test-fixture.js";
 import {
 	confirmFirst,
@@ -16,13 +18,14 @@ import { commitSpaceAudience } from "./coordinator-space-audience-commit.js";
 import { reviewed } from "./coordinator-space-audience-commit-test-harness.js";
 import { planSpaceAudience } from "./coordinator-space-audience-plan.js";
 import { activeIn } from "./coordinator-team-member-removal-access-test-harness.js";
+import { commitTeamRoster } from "./coordinator-team-roster-commit.js";
 import {
 	type RosterEditor,
 	reviewedRoster,
 	rosterEditorRun,
 } from "./coordinator-team-roster-commit-test-harness.js";
 import { planTeamRoster } from "./coordinator-team-roster-plan.js";
-import { roster } from "./coordinator-team-roster-plan-test-harness.js";
+import { choice, roster } from "./coordinator-team-roster-plan-test-harness.js";
 
 type Device = RosterEditor["a"];
 type Run = ReturnType<typeof rosterEditorRun>;
@@ -122,6 +125,79 @@ function registerAudienceEdits(run: Run) {
 		}));
 }
 
+/** The first look at the schema finds no account history, because it's added right after that. */
+const beforeUpgrade = ({ backend }: RosterEditor) => ({
+	...backend,
+	first: async <T>(statement: AuthLinkStatement) => {
+		const row = await backend.first<T>(statement);
+		return row && "accountHistory" in (row as object) ? { ...row, accountHistory: 0 } : row;
+	},
+});
+
+function registerUpgrades(run: Run) {
+	it("adds nothing when the account history is added while the evidence is read", () =>
+		run(async (editor) => {
+			const added = await newDevice(editor);
+			const request = await reviewed(editor, [team(editor.teamId)]);
+			const contents = await reviewedRoster(editor, roster([editor.a]));
+			await relink(editor, added, "second");
+			const backend = beforeUpgrade(editor);
+
+			await signIn({ backend }, added);
+			expect(await activeIn(editor)).not.toContain(added.deviceId);
+
+			const unavailable = { kind: "refused", reason: "audience_unavailable" };
+			expect(await commitSpaceAudience(backend, request)).toEqual(unavailable);
+			expect(await commitTeamRoster(backend, contents)).toEqual(unavailable);
+		}));
+}
+
+function registerUnusualRecords(run: Run) {
+	/** Somebody else in the group, whose stored ID no edit would accept. */
+	const malformed = async (editor: RosterEditor) => {
+		await confirmFirst(editor);
+		const identityId = ` ${editor.b.identityId} `;
+		const other = await linkedDevice(editor, "other", { identityId, omitBinding: true });
+		await relink(editor, other, "second");
+	};
+
+	it("lets an audience edit end access although somebody else's ID is malformed", () =>
+		run(async (editor) => {
+			await malformed(editor);
+			const request = await reviewed(editor, []);
+			expect(await commitSpaceAudience(editor.backend, request)).toMatchObject({
+				kind: "committed",
+				loses: [editor.a.deviceId],
+			});
+		}));
+
+	it("lets a roster edit end access although somebody else's ID is malformed", () =>
+		run(async (editor) => {
+			const { a } = editor;
+			await malformed(editor);
+			const contents = roster([a], { deviceChoices: [choice(a, "excluded")] });
+			expect(await editor.edit(contents)).toMatchObject({
+				kind: "committed",
+				spaces: [{ loses: [a.deviceId] }],
+			});
+		}));
+
+	it.each([
+		["nobody", "identity_id = NULL"],
+		["somebody else", "identity_id = 'somebody-else'"],
+	])("names a device by its ownership record when its enrollment names %s", (_name, assignment) =>
+		run(async (editor) => {
+			const added = await newDevice(editor);
+			await relink(editor, added, "second");
+			await setEnrollment(editor.db, added.deviceId, assignment);
+			expect(await previewSpace(editor, [added.entry])).toMatchObject({
+				gains: [added.deviceId],
+				accountChanged: [named(added)],
+			});
+		}),
+	);
+}
+
 function registerRosterEdits(run: Run) {
 	it("names the device in the preview of a roster edit, which can add it", () =>
 		run(async (editor) => {
@@ -155,4 +231,6 @@ export function registerChangedAccountTests(
 	describe("a changed account and an event", () => registerEvents(run));
 	describe("a changed account and an audience edit", () => registerAudienceEdits(run));
 	describe("a changed account and a roster edit", () => registerRosterEdits(run));
+	describe("a changed account and an upgrade", () => registerUpgrades(run));
+	describe("a changed account and unusual records", () => registerUnusualRecords(run));
 }

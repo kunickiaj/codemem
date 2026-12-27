@@ -24,6 +24,7 @@ import {
 } from "./coordinator-auth-link-test-fixtures.js";
 import { EXPECTED_KEY_ID } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { changeEnrollmentKeySql } from "./coordinator-enrollment-test-fixtures.js";
+import { addEarlierLinks, beforeGrant } from "./coordinator-event-grants-sqlite-test-fixture.js";
 import { addedByEvent, teamSpace } from "./coordinator-event-grants-test-fixture.js";
 import { fixtureOf } from "./coordinator-space-audience-sqlite-test-fixture.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
@@ -126,6 +127,32 @@ for (const backend of ["SQLite", "D1"] as const) {
 			adds ? [{ deviceId, status: "active", event: "device_claimed" }] : [],
 		);
 	});
+	test.for([
+		["another account", "subject || '-other'", false],
+		["the same account", "subject", true],
+	] as const)(
+		`${backend} access when the person had %s before`,
+		async ([, subject, adds], { fixture: f }) => {
+			const { publicKey, groupId, deviceId } = input.signer;
+			const signer = { ...input.signer, fingerprint: fingerprintPublicKey(publicKey) };
+			await confirmed(f, signer);
+			const { query } = fixtureOf(f);
+			await query("UPDATE enrolled_devices SET key_id = ?", EXPECTED_KEY_ID);
+			const { coordinatorId } = f.cfg;
+			const { identityId } = input;
+			const scopeId = await teamSpace(query, { groupId, coordinatorId, identityId });
+			beforeGrant(f.db, addEarlierLinks(subject));
+
+			expect(await f.store.finalizeAuthLinkAttempt(proof(signer), f.cfg)).toMatchObject(applied);
+
+			expect(await query("SELECT * FROM coordinator_auth_account_connection_history")).toHaveLength(
+				1,
+			);
+			expect(await addedByEvent(query, scopeId)).toEqual(
+				adds ? [{ deviceId, status: "active", event: "device_claimed" }] : [],
+			);
+		},
+	);
 	test(`${backend} commits coherent proof, link, audit and receipt`, async ({ fixture: f }) => {
 		// Arrange: browser metadata is trusted test input, never a Google network call.
 		await confirmed(f);

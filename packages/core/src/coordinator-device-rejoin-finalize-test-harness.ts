@@ -202,7 +202,14 @@ function registerFinalizeAccess(
 			expect(await addedByEvent(query, "ended")).toMatchObject([{ status: "revoked" }]);
 		}));
 
-	it("adds nothing when the person links another account right after the rejoin", () =>
+	it.each([
+		["nothing when the person links another account", "second", []],
+		[
+			"the device when the person links the same account",
+			"first",
+			[{ deviceId: "removed", status: "active", event: "device_rejoined" }],
+		],
+	])("adds %s again right after the rejoin", (_name, account, added) =>
 		withFixture(async (db) => {
 			const input = await signedFinalize(db);
 			const { readBatch: read, query, group, scopeId } = await rejoinTeam(db);
@@ -210,7 +217,8 @@ function registerFinalizeAccess(
 			const readBatch = async <T>(statements: AuthLinkStatement[]) => {
 				if (relinked === 0) {
 					relinked += 1;
-					await relinkAccount(query, group, { account: "second", link: "second" });
+					await query("UPDATE coordinator_auth_account_links SET subject = 'identity-a-first'");
+					await relinkAccount(query, group, { account, link: "next" });
 				}
 				return read<T>(statements);
 			};
@@ -218,9 +226,13 @@ function registerFinalizeAccess(
 			const result = await finalizeDeviceRejoin({ ...backend(db), readBatch }, scope, input);
 
 			expect(result).toMatchObject({ kind: "finalized" });
-			expect(relinked).toBe(1);
-			expect(await addedByEvent(query, scopeId)).toEqual([]);
-		}));
+			const subjects = (table: string) =>
+				query(`SELECT subject FROM coordinator_auth_account_${table}`);
+			expect(await subjects("links")).toEqual([{ subject: `identity-a-${account}` }]);
+			expect(await subjects("connection_history")).toHaveLength(1);
+			expect(await addedByEvent(query, scopeId)).toEqual(added);
+		}),
+	);
 }
 
 function registerFinalizeSkippedGroup(

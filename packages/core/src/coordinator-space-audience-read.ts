@@ -59,7 +59,7 @@ interface SpaceHeader {
 	readonly active: number;
 }
 type Rows = {
-	storage: { audiences: number; markers: number }[];
+	storage: { audiences: number; markers: number; accountHistory: number }[];
 	access: { state: string; coordinatorId: string }[];
 	headers: SpaceHeader[];
 	entries: (StoredEntry & { scopeId: string })[];
@@ -78,7 +78,8 @@ const groupReads = (groupId: string, options: StorageLayoutOptions) => ({
 	storage: {
 		sql: `SELECT json_object(
 		  'audiences', (${options.checkTemp ? SQLITE_SPACE_AUDIENCE_PRESENT_SQL : SPACE_AUDIENCE_PRESENT_SQL}),
-		  'markers', (${options.checkTemp ? SQLITE_MANAGED_SCOPE_STORAGE_PRESENT_SQL : MANAGED_SCOPE_STORAGE_PRESENT_SQL})
+		  'markers', (${options.checkTemp ? SQLITE_MANAGED_SCOPE_STORAGE_PRESENT_SQL : MANAGED_SCOPE_STORAGE_PRESENT_SQL}),
+		  'accountHistory', ${ACCOUNT_HISTORY_PRESENT_SQL}
 		 ) AS row`,
 		values: [],
 	},
@@ -205,7 +206,10 @@ export interface ChangedAccount {
 	readonly identityId: string;
 }
 
-/** Those of the devices that an event leaves to an admin's edit, because of their person's account. */
+/**
+ * Those of the devices that an event leaves to an admin's edit, because of their person's account.
+ * An enrollment can name nobody, or somebody else than the ownership record does. Either counts.
+ */
 export function changedAccounts(
 	{ evidence }: Pick<AudienceReading, "evidence">,
 	deviceIds: readonly string[],
@@ -213,10 +217,11 @@ export function changedAccounts(
 	const listed = new Set(deviceIds);
 	const changed = new Set(evidence.changedAccountIdentityIds);
 	return evidence.enrollments
-		.flatMap(({ deviceId, identityId }) =>
-			listed.has(deviceId) && identityId !== null && changed.has(identityId)
-				? [{ deviceId, identityId }]
-				: [],
+		.filter(({ deviceId }) => listed.has(deviceId))
+		.flatMap(({ deviceId, identityId, ownerIdentityId }) =>
+			[...new Set([ownerIdentityId, identityId])]
+				.filter((person) => person !== null && changed.has(person))
+				.map((person) => ({ deviceId, identityId: person as string })),
 		)
 		.sort((a, b) => compareCodepoints(a.deviceId, b.deviceId));
 }
@@ -323,6 +328,8 @@ export async function readAudiences(
 	const batchMs = Date.now() - started;
 	const [storage] = rows.storage;
 	if (storage?.audiences !== 1 || storage.markers !== 1) return "audience_unavailable";
+	// An upgrade can add the table after the first look. The write checks this row again too.
+	if ((storage.accountHistory === 1) !== accountHistory) return "audience_unavailable";
 	const decoded = evidence.decode(evidenceReads.map(([name]) => rows[name]));
 	if (!decoded || groupCoordinator(rows) !== coordinatorId) return "audience_unavailable";
 	if (decoded.enrollments.length > AUDIENCE_LIMITS.devices) return "audience_too_large";
