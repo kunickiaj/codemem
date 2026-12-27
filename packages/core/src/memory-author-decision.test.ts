@@ -205,6 +205,23 @@ describe("a creator's key that replaced another one", () => {
 		expect(outcome(store, direct)).toBe("creator");
 		expect(outcome(store, passedOn)).toBe("own_device");
 	});
+
+	it("isn't approved by confirming the device, for what it passes on either", () => {
+		recordKey("phone");
+		pair(store, "phone", REPLACED);
+		confirm(store, "laptop");
+		expect(confirm(store, "phone", fingerprintPublicKey(REPLACED))).toBe(true);
+		const passedOn = ["laptop", "desktop"].map((creator) => ({
+			id: newId(creator),
+			from: "phone",
+			key: REPLACED,
+		}));
+		expect(passedOn.map((text) => outcome(store, text))).toEqual(
+			passedOn.map(() => "key_not_approved"),
+		);
+		expect(approve("phone")).toBe(true);
+		expect(passedOn.map((text) => outcome(store, text))).toEqual(passedOn.map(() => "own_device"));
+	});
 });
 
 describe("the sender's connection", () => {

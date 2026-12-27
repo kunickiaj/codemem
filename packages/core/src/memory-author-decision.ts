@@ -1,5 +1,5 @@
 import type { Database } from "./db.js";
-import { authorKeyState, pinnedKey } from "./memory-author-keys.js";
+import { authorKeyState, type PinnedKey, pinnedKey } from "./memory-author-keys.js";
 import { blankPlaceholderSql } from "./memory-author-schema.js";
 import { localAuthorSourceIds } from "./memory-copy-provenance.js";
 import { verifiedMemoryCreator } from "./memory-creation-provenance.js";
@@ -112,14 +112,25 @@ export function decideMemoryAuthor(
 	const { actorId } = local;
 	if (!actorId || !confirmedOwnDevice(db, sender.deviceId, actorId))
 		return refused("not_from_creator");
+	// Confirming a device as one's own doesn't approve a key that replaced another one, neither
+	// the sender's nor the creator's.
+	if (senderKeyChanged) return refused("key_not_approved");
 	if (localAuthorSourceIds(db, local.deviceId).includes(creator))
-		return unlessKeyChanged(evidence("own_device", local.deviceId, null));
-	const creatorKey = confirmedOwnDevice(db, creator, actorId);
-	if (!creatorKey) return refused("creator_not_confirmed");
-	// Confirming a device as one's own doesn't approve a key that replaced another one.
-	if (authorKeyState(db, creator, creatorKey.fingerprint) === "changed")
-		return refused("key_not_approved");
-	return unlessKeyChanged(evidence("own_device", creator, creatorKey.fingerprint));
+		return evidence("own_device", local.deviceId, null);
+	const creatorKey = otherOwnCreatorKey(db, creator, actorId);
+	if (typeof creatorKey === "string") return refused(creatorKey);
+	return evidence("own_device", creator, creatorKey.fingerprint);
+}
+
+/** The key of another device of this person that wrote a passed-on memory, or why it can't count. */
+function otherOwnCreatorKey(
+	db: Database,
+	creator: string,
+	actorId: string,
+): PinnedKey | "creator_not_confirmed" | "key_not_approved" {
+	const key = confirmedOwnDevice(db, creator, actorId);
+	if (!key) return "creator_not_confirmed";
+	return authorKeyState(db, creator, key.fingerprint) === "changed" ? "key_not_approved" : key;
 }
 
 /**
