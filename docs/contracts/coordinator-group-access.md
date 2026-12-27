@@ -110,6 +110,13 @@ A preview and a commit return these lists of device IDs:
   the receipt's request, in the form that a Team member removal uses. The list is empty when no
   entry names the device any more. The coordinator works the reasons out from what it has stored,
   and the write checks that all of that still holds. A caller can't send them.
+- The same record has `audienceRevision`, the Space's audience revision after the edit. An
+  audience edit stores the revision it writes. A Team edit stores the current one of each Space,
+  not the Team's. While the Space's revision is still the same, nobody has edited its audience
+  since the ending. A changed Team roster doesn't show there. A Team member removal, a block, a
+  direct revoke and the removal of a device don't store it, and an edit from before it was
+  stored doesn't have it either. Without it, nobody can tell whether the audience was edited
+  since, so treat the ending as permanent.
 - Whoever reads a stored ending later has to follow these rules:
   - No `reasons` means that the reason is unknown. That goes for a direct revoke, the removal of a
     device, and every edit from before reasons were stored. Never treat it as something an admin

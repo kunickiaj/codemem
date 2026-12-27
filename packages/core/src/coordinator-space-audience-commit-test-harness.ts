@@ -202,7 +202,7 @@ function registerEndings(run: Run) {
 			const { lost, result } = await editThree(editor);
 			const { commitId } = result;
 			expect(await storedEndings(editor)).toEqual([
-				{ deviceId: lost.deviceId, commitId, reasons: [] },
+				{ deviceId: lost.deviceId, commitId, reasons: [], audienceRevision: 4 },
 			]);
 			expect(
 				await editor.db.query(
@@ -211,6 +211,38 @@ function registerEndings(run: Run) {
 					editor.scope.scopeId,
 				),
 			).toEqual([{ request_json: JSON.stringify({ commitId }) }]);
+		}));
+
+	it("keeps the audience revision of each ending through later edits", () =>
+		run(async (editor) => {
+			const { device, edit } = editor;
+			const first = await device("first", { membership: true });
+			const second = await device("second", { membership: true });
+			const other = await device("other");
+			await edit([second.entry]);
+			await edit([second.entry, other.entry]);
+			await edit([other.entry]);
+			expect(await storedEndings(editor)).toMatchObject([
+				{ deviceId: first.deviceId, audienceRevision: 4 },
+				{ deviceId: second.deviceId, audienceRevision: 6 },
+			]);
+		}));
+
+	it("ends no access in a Space that has no audience revision", () =>
+		run(async (editor) => {
+			const { db, scope, device } = editor;
+			const a = await device("a", { membership: true });
+			const second = await addSpace(editor, "second");
+			await db.query(
+				"UPDATE coordinator_scope_memberships SET scope_id = ? WHERE scope_id = ?",
+				second,
+				scope.scopeId,
+			);
+			const before = await snapshot(db);
+			await expect(
+				writeMemberships(editor, ["none", [[second, [], [a.deviceId], []]]]),
+			).rejects.toThrow("space_audience_commit_incomplete");
+			expect(await snapshot(db)).toEqual(before);
 		}));
 }
 
@@ -284,6 +316,12 @@ function registerSeveralSpaces(run: Run) {
 			const { db, scope, device } = editor;
 			const [a, b] = [await device("a", { membership: true }), await device("b")];
 			const second = await addSpace(editor, "second");
+			await db.query(
+				"INSERT INTO coordinator_managed_scopes VALUES (?, ?, ?, 1)",
+				second,
+				scope.coordinatorId,
+				scope.groupId,
+			);
 			const write = (...args: Parameters<typeof writeMemberships>[1]) =>
 				writeMemberships(editor, args);
 			const stored = async () =>

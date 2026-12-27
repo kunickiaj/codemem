@@ -220,7 +220,9 @@ function registerReasons(run: Run) {
 			// The record says the same, for good.
 			const { commitId } = result as { commitId: string };
 			const reasons = [["team", other, "device_excluded"]];
-			expect(await storedEndings(editor)).toEqual([{ deviceId, commitId, reasons }]);
+			expect(await storedEndings(editor)).toEqual([
+				{ deviceId, commitId, reasons, audienceRevision: 4 },
+			]);
 		}));
 
 	it("stores the reasons of each device, with every entry that names a denied one", () =>
@@ -236,7 +238,7 @@ function registerReasons(run: Run) {
 				["team", teamId],
 				["team", other],
 			].map((entry) => [...entry, "device_refused"]);
-			expect(await storedEndings(editor)).toEqual([
+			expect(await storedEndings(editor)).toMatchObject([
 				{ deviceId: teammate.deviceId, commitId, reasons: [["team", other, "device_excluded"]] },
 				{ deviceId: member.deviceId, commitId, reasons: denied },
 			]);
