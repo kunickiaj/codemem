@@ -286,8 +286,17 @@ async function refreshPresenceAndMemberships(
 	// First, because presence and peer lookups throw when any one group rejects this device.
 	const revocations = await removeCoordinatorRevokedPeers({ db, dbPath }, config, { keysDir });
 	warnOnRevocationCheckChange(revocations.status);
-	await registerCoordinatorPresence({ db, dbPath }, config, { keysDir });
-	await refreshConfiguredScopeMembershipCache(db, config, { keysDir, dbPath });
+	const refreshMemberships = () =>
+		refreshConfiguredScopeMembershipCache(db, config, { keysDir, dbPath });
+	try {
+		await registerCoordinatorPresence({ db, dbPath }, config, { keysDir });
+	} catch (error) {
+		// One group's refusal fails presence for all. Each group still says what this device may
+		// read, and the presence error is the one that is reported.
+		await refreshMemberships().catch(() => undefined);
+		throw error;
+	}
+	await refreshMemberships();
 }
 
 let lastRevocationCheck: string | null = null;

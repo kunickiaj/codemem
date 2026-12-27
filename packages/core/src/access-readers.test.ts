@@ -4,7 +4,9 @@ import { expect, it } from "vitest";
 
 const packages = join(import.meta.dirname, "../..");
 const isTest = (path: string) =>
-	/(\.test\.|test-(harness|fixtures?|setup|utils)|test-schema|fixtures?\.|harness)/.test(path);
+	/(\.test\.|test-(harness|fixtures?|helper|setup|utils)|test-schema|fixtures?\.|harness)/.test(
+		path,
+	);
 
 /** The modules that own the access tables and answer from them. Schema files only define them. */
 const OWNERS = new Set([
@@ -115,6 +117,23 @@ it("lists every read of the membership, proof and Project record tables", () => 
 		"viewer-server/src/routes/stats.ts": 7,
 		"viewer-server/src/routes/sync.ts": 6,
 		"viewer-server/src/routes/team-setup.ts": 3,
+	});
+});
+
+it("lists every write to the tables that say who may have a Space", () => {
+	// A stored refusal is lifted by what these tables hold, so a new writer has to check
+	// `scope_membership_removal_state` as `scope-membership-cache.ts` does, or grant nothing.
+	const tables = "replication_scopes|scope_memberships|scope_membership_[a-z_]+|space_read_denials";
+	const builderTables = "replicationScopes|scopeMemberships";
+	const writes = new RegExp(
+		`\\b(?:INTO|UPDATE|DELETE\\s+FROM)\\s+(?:main\\.)?["\`]?(?:${tables})\\b` +
+			`|\\.(?:insert|update|delete)\\(\\s*(?:schema\\.)?(?:${builderTables})\\b`,
+		"g",
+	);
+	expect(countByFile(writes)).toEqual({
+		// Creates the local Spaces, which no coordinator grants.
+		"core/src/legacy-memory-scope.ts": 1,
+		"core/src/space-read-denials.ts": 2,
 	});
 });
 

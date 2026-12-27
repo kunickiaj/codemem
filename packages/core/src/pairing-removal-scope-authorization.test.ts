@@ -29,7 +29,9 @@ let db: InstanceType<typeof Database>;
 /** One coordinator answer: the members each scope's group currently grants. */
 type Grants = Partial<Record<string, string[]>>;
 
-function refreshGroup(scope: CoordinatorScope, members: string[], gate?: Promise<void>) {
+/** Each request gets the next answer of `answers`, and the last one again after that. */
+function refreshGroup(scope: CoordinatorScope, answers: string[][], gate?: Promise<void>) {
+	let asked = 0;
 	return refreshScopeMembershipCache(db, {
 		coordinatorId: COORDINATOR,
 		groupIds: [scope.group_id ?? ""],
@@ -39,6 +41,7 @@ function refreshGroup(scope: CoordinatorScope, members: string[], gate?: Promise
 				return { version: 1, items: [scope] };
 			},
 			async getScopeSnapshot() {
+				const members = answers[Math.min(asked++, answers.length - 1)] ?? [];
 				await gate;
 				return cacheWireSnapshot(
 					scope,
@@ -53,7 +56,7 @@ async function refresh(grants: Grants) {
 	for (const scope of SCOPES) {
 		const members = grants[scope.scope_id];
 		if (!members) continue;
-		const result = await refreshGroup(scope, members);
+		const result = await refreshGroup(scope, [members]);
 		expect(result.status).toBe("refreshed");
 	}
 }
@@ -137,23 +140,27 @@ describe("removing a device ends its cached scope authorization", () => {
 		const gate = new Promise<void>((resolve) => {
 			release = resolve;
 		});
-		const inFlight = refreshGroup(SCOPE_A, [LOCAL, REMOVED, KEEP], gate);
+		const inFlight = refreshGroup(
+			SCOPE_A,
+			[
+				[LOCAL, REMOVED, KEEP],
+				[LOCAL, KEEP],
+			],
+			gate,
+		);
 
 		// Act
 		removePairingState(db, { localDeviceId: LOCAL, reason: "removed", deviceIds: [REMOVED] });
 		release();
 		const result = await inFlight;
 
-		// Assert: the stale answer writes nothing, and a fresh one still works.
-		expect(result.status).toBe("stale");
-		expect(access(REMOVED)).toEqual(NOWHERE);
-		expect(access(KEEP)).toEqual(EVERYWHERE);
-		await refresh({ "scope-a": [LOCAL, KEEP] });
+		// Assert: the older answer writes nothing. The group is asked again, and that answer counts.
+		expect(result.status).toBe("refreshed");
 		expect(access(REMOVED)).toEqual(NOWHERE);
 		expect(access(KEEP)).toEqual(EVERYWHERE);
 	});
 
-	it("a group's first refresh that was in flight during the removal commits nothing", async () => {
+	it("a group's first refresh that was in flight during the removal grants the device nothing", async () => {
 		// Arrange: no refresh has ever stored state for group C.
 		const scopeC = cacheScope({ scope_id: "scope-c", group_id: "group-c" });
 		const groupRows = (table: string) =>
@@ -162,7 +169,7 @@ describe("removing a device ends its cached scope authorization", () => {
 		const gate = new Promise<void>((resolve) => {
 			release = resolve;
 		});
-		const inFlight = refreshGroup(scopeC, [LOCAL, REMOVED], gate);
+		const inFlight = refreshGroup(scopeC, [[LOCAL, REMOVED], [LOCAL]], gate);
 		expect(groupRows("scope_membership_cache_state")).toBe(0);
 
 		// Act
@@ -171,10 +178,10 @@ describe("removing a device ends its cached scope authorization", () => {
 		const result = await inFlight;
 
 		// Assert
-		expect(result.status).toBe("stale");
-		expect(groupRows("scope_membership_authorization_evidence")).toBe(0);
+		expect(result.status).toBe("refreshed");
+		expect(groupRows("scope_membership_authorization_evidence")).toBe(1);
 		expect(authorized(REMOVED, "scope-c")).toBe(false);
-		expect(authorized(LOCAL, "scope-c")).toBe(false);
+		expect(authorized(LOCAL, "scope-c")).toBe(true);
 	});
 
 	it("a failed removal leaves the cached authorization and refresh state unchanged", () => {

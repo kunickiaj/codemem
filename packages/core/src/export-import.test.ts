@@ -870,6 +870,22 @@ describe("export filters", () => {
 	});
 });
 
+it("ignores the title key that files from earlier releases contain", () => {
+	const [sourcePath, destPath] = [createDbPath("source"), createDbPath("dest")];
+	seedSourceDb(sourcePath);
+	const db = new Database(destPath);
+	initTestSchema(db);
+	const payload = exportMemories({ dbPath: sourcePath, allProjects: true });
+	for (const memory of payload.memory_items) memory.dedup_key = "key-from-the-file";
+
+	expect(importMemories(payload, { dbPath: destPath }).memory_items).toBe(1);
+
+	expect(db.prepare("SELECT title, dedup_key FROM memory_items").all()).toEqual([
+		{ title: "Added export", dedup_key: null },
+	]);
+	db.close();
+});
+
 describe("export/import", () => {
 	it("exports parsed JSON fields and prompt import key links", () => {
 		const dbPath = createDbPath("source");

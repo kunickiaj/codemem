@@ -35,7 +35,11 @@ import {
 	parseViewerPidRecord,
 	type ViewerRuntimeObservation,
 } from "../viewer-runtime.js";
-import { refusedGroupLines, withheldSessionLines } from "./sync-doctor-hidden.js";
+import {
+	refusedGroupLines,
+	restoredGroupLines,
+	withheldSessionLines,
+} from "./sync-doctor-hidden.js";
 
 export type DatabaseState = "ready" | "missing" | "unavailable" | "unknown";
 export type SyncState = "healthy" | "incomplete" | "degraded" | "disabled" | "error" | "unknown";
@@ -76,6 +80,7 @@ export interface OperationalStatusReport {
 		unapplied?: Omit<UnappliedReport, "entries">;
 		/** Coordinator groups that refuse this device. Missing without one. */
 		refused_groups?: RefusedGroup[];
+		restored_groups?: string[];
 	};
 	maintenance: { state: MaintenanceState };
 	semantic_index: { state: SemanticIndexState };
@@ -324,11 +329,16 @@ function projectSyncReport(
 	attention: StatusAttention[],
 ): OperationalStatusReport["sync"] {
 	const sync = projectSyncState(enabled, snapshot, checkedAt, attention);
-	const groups = snapshot?.sync.refused_groups ?? [];
-	if (groups.length === 0) return sync;
-	for (const message of refusedGroupLines(groups))
+	const { refused_groups, restored_groups } = snapshot?.sync ?? {};
+	for (const message of refusedGroupLines(refused_groups ?? []))
 		attention.push({ code: "group_refuses_device", severity: "warning", message });
-	return { ...sync, refused_groups: groups };
+	for (const message of restoredGroupLines(restored_groups ?? []))
+		attention.push({ code: "group_access_restored", severity: "warning", message });
+	return {
+		...sync,
+		...(refused_groups && { refused_groups }),
+		...(restored_groups && { restored_groups }),
+	};
 }
 
 /** A sync that otherwise works is incomplete while changes from a paired device are missing. */

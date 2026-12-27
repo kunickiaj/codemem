@@ -491,7 +491,7 @@ codemem status --db-path ./codemem.sqlite --config ./codemem.json
 - Capture failure messages identify the known processing stage. `no_processable_input` means input preparation stopped before observer inference. Structural repair failures mean incomplete output could not be repaired, while output validation and filtering failures mean returned output produced no storable content. Technical details in Health diagnostics distinguish these stages and empty responses without including captured content. Unknown stages remain unspecified. These descriptions do not change retry or completion rules.
 - Observer batches in `failed` or `error` with a provider error code updated in the last 24 hours produce `observer.state: degraded` and an `observer_recent_failures` warning that gives their number and the age of the most recent one. Older rows remain in capture history without adding this warning. A batch that later succeeds on retry no longer counts. This count does not predict whether a batch will retry.
 - While sync is on, `own_device_unconfirmed` and `device_key_changed` warnings count the paired devices that wait for your answer. See [Confirm your devices and changed keys](#confirm-your-devices-and-changed-keys). They don't change the sync state.
-- A `group_refuses_device` warning names each coordinator group that disabled, removed or blocked this device. It appears also while sync is off. See [When a group refuses this device](#when-a-group-refuses-this-device).
+- A `group_refuses_device` warning names each coordinator group that disabled, removed or blocked this device. It appears also while sync is off. A `group_access_restored` warning names a group that accepts this device again, until this device has synced. See [When a group refuses this device](#when-a-group-refuses-this-device).
 - Under `Raw events`, status counts the sessions that wait before extraction because a memory was used in them that this device can't read now, by Space, with the reason.
 - Sync reports `error` while the sync daemon's last pass failed and no peer has synced since, or when sync needs attention. When peers have synced after the daemon's error, for example after a failed coordinator maintenance step, sync reports `degraded` with a `sync_daemon_warning` that gives both ages. Peers whose last sync attempt failed, such as offline devices, add a `sync_degraded` warning with their count.
 - Status no longer labels database failures as observer `backoff`. It only probes viewer health, so it cannot confirm an active retry pause. The viewer's `/api/observer-status` reports the running worker's authentication-backoff timer. An `idle` CLI observer state means there are no recent recorded failures to report. An active runtime pause may still exist.
@@ -1391,7 +1391,15 @@ Devices linked to the same coordinator Identity can also see rejoin events they 
 - New memories that would go to one of the group's Spaces are saved in Local only. If another group records the same Project, they don't go to that group's Space either. They don't move by themselves when the group accepts this device again. A later change of the Project's Space can move them there.
 - A session in which a hidden memory was used waits before extraction, so its text isn't sent to the observer model. `codemem status` counts those sessions for each Space.
 
-To get access back, ask the person who manages the group. If you take the group out of this device's settings instead, its memories stay hidden, and new memories can go to the Space that another group records for the same Project.
+To get access back, ask the person who manages the group. When the group accepts this device again, the device notices it the next time it refreshes its access, and shows the memories once the coordinator has confirmed all of them in one answer. That refresh runs with each pass of the sync daemon. `codemem status` then says so until this device has synced with a paired device, because changes and deletions that others made meanwhile can be missing until then.
+
+The memories stay hidden, and `codemem status` says that the group answers again, while the coordinator can't give that one answer. This happens when the coordinator runs an older version, or when this device shares more than 500 devices or Spaces in the group.
+
+A device can only notice a refusal while it reaches the coordinator, at an address that starts with `https://`. Until then it keeps showing the group's memories. `codemem sync doctor` reports an address without `https://`.
+
+A refusal only covers memories that this device recorded under the coordinator address in its settings. If you change that address and the group refuses this device before a refresh has worked with the new one, memories received under the old address stay visible until a refresh works. `codemem status` and `codemem sync doctor` list their Spaces as still shown.
+
+If you take the group out of this device's settings instead, its memories stay hidden, and new memories can go to the Space that another group records for the same Project.
 
 ## Advanced operator and compatibility guidance
 

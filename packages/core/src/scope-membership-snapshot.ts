@@ -138,3 +138,78 @@ export function normalizeScopeSnapshot(
 		evidence: { authorization_version: 1, scope: capturedScope, items: members },
 	};
 }
+
+/** A Space in a group view: its epoch, and the epoch of each member. */
+export interface GroupViewSpace {
+	membershipEpoch: number;
+	memberEpochs: ReadonlyMap<string, number>;
+}
+
+interface GroupViewItem {
+	scope: CoordinatorScope;
+	members: Array<{ device_id: string }>;
+}
+
+/**
+ * The Spaces in an answer of `GET /v1/group-view`, by their ID. Every row is checked by the rules
+ * for the Space list and the member lists, so an answer that those would reject throws here too.
+ */
+export function normalizeGroupView(
+	raw: unknown,
+	{ groupId, coordinatorId }: { groupId: string; coordinatorId: string },
+): ReadonlyMap<string, GroupViewSpace> {
+	const envelope = requireEnvelope(raw, "version");
+	if (!Array.isArray(envelope.devices)) throw new Error("Invalid group view.");
+	const items = envelope.items as GroupViewItem[];
+	const enrolled = envelope.devices as ScopeMembershipSnapshot["items"];
+	const devices = new Map(enrolled.map((device) => [device.enrollment.device_id, device]));
+	if (devices.size !== enrolled.length) throw new Error("Duplicate device in group view.");
+	const members = new Map(items.map((item) => [item.scope.scope_id, item.members]));
+	const scopes = normalizeScopeCatalog(
+		{ version: 1, items: items.map(({ scope }) => scope) },
+		groupId,
+	);
+	return new Map(
+		scopes.map((scope) => {
+			const wire = {
+				authorization_version: 1,
+				scope,
+				items: (members.get(scope.scope_id) ?? []).map((member) =>
+					expandViewMember(scope, member, devices.get(member.device_id)),
+				),
+			};
+			const { memberships } = normalizeScopeSnapshot(wire, scope, groupId, coordinatorId);
+			return [
+				scope.scope_id,
+				{
+					membershipEpoch: scope.membership_epoch,
+					memberEpochs: new Map(
+						memberships.map((member) => [member.device_id, member.membership_epoch]),
+					),
+				},
+			];
+		}),
+	);
+}
+
+/** Adds what a view leaves out of a member, because a current membership takes it from its Space. */
+function expandViewMember(
+	scope: CoordinatorScope,
+	member: { device_id: string },
+	device: ScopeMembershipSnapshot["items"][number] | undefined,
+) {
+	return {
+		membership: {
+			scope_id: scope.scope_id,
+			status: "active",
+			coordinator_id: scope.coordinator_id,
+			group_id: scope.group_id,
+			manifest_issuer_device_id: scope.manifest_issuer_device_id,
+			manifest_hash: scope.manifest_hash,
+			signed_manifest_json: null,
+			...member,
+		},
+		enrollment: device?.enrollment,
+		key_id: device?.key_id,
+	};
+}

@@ -502,6 +502,7 @@ describe("the creator step, which runs in the same transaction", () => {
 			expect.objectContaining({ id: 44 }),
 			expect.objectContaining({ id: 45 }),
 			expect.objectContaining({ id: 46 }),
+			expect.objectContaining({ id: 47, blocks_older_releases: 1 }),
 		]);
 		const store = open();
 		cleanups.push(() => store.close());
@@ -510,6 +511,44 @@ describe("the creator step, which runs in the same transaction", () => {
 		expect(() => store.updateMemoryVisibility(changed, "shared")).toThrow(
 			MemorySharingUnavailableError,
 		);
+	});
+});
+
+describe.each([
+	// It stops at the first of the two steps that it lacks and that keep it out.
+	["0.52.1", 37, "schema step 46, sent_memory_persons"],
+	["the last build before the step", 46, "schema step 47, group_access_state"],
+])("a store of %s, for the step that lets refusals hide memories", (_name, knownSteps, missing) => {
+	const recorded = () => (contents().schema_migrations as unknown[]).length;
+
+	beforeEach(() => {
+		connectAsEarlierRelease(path, knownSteps).close();
+		asEarlierRelease(() => new MemoryStore(path).close(), knownSteps);
+		expect(recorded()).toBe(knownSteps);
+	});
+
+	it("isn't upgraded while a process of that release has it open", () => {
+		const client = connectAsEarlierRelease(path, knownSteps);
+		cleanups.push(() => client.close());
+		const before = contents();
+		skipLockWait();
+
+		expect(() => new MemoryStore(path)).toThrow(StoreUpgradeBlockedError);
+
+		expect(contents()).toEqual(before);
+		client.exec("UPDATE memory_items SET title = 'Saved by that release'");
+	});
+
+	it("keeps its rows and keeps that release out", () => {
+		const { schema: _schema, schema_migrations: _ledger, ...before } = contents();
+
+		new MemoryStore(path).close();
+
+		expect(contents()).toMatchObject(before);
+		asEarlierRelease(() => {
+			for (const open of [connect, connectReadOnly, connectForWrite])
+				expect(() => open(path)).toThrow(missing);
+		}, knownSteps);
 	});
 });
 

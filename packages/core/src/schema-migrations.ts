@@ -10,6 +10,7 @@
  */
 
 import type { Database } from "better-sqlite3";
+import { addAccessStateColumns } from "./access-state-schema.js";
 import { assertNoPreparedServingGroups } from "./device-storage-format.js";
 import { LEARNING_RESTART_CURSOR } from "./learning-checkpoint-restart.js";
 import { installLearningConfirmationSchema } from "./learning-confirmation-store.js";
@@ -1300,6 +1301,15 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 		blocksOlderReleases: true,
 		needsExclusiveStore: true,
 		up: (db) => addSentPersonSchema(db),
+	},
+	{
+		id: 47,
+		name: "group_access_state",
+		// Earlier releases delete old records of which memories a session used. Those records keep a
+		// session with a hidden memory from being sent to the observer model.
+		blocksOlderReleases: true,
+		needsExclusiveStore: true,
+		up: (db) => addAccessStateColumns(db),
 	},
 ];
 

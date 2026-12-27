@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { addAccessStateColumns } from "./access-state-schema.js";
 import { markCoordinatorManaged } from "./coordinator-free-attestation.js";
 import { ensureCoordinatorHistorySchema } from "./coordinator-history.js";
 import { PROJECT_MOVES_PATH } from "./coordinator-project-moves.js";
@@ -10,6 +11,13 @@ import {
 	readCoordinatorSyncConfig,
 } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
+import {
+	confirmAccess,
+	DeviceRefusedError,
+	type GroupRequest,
+	getMemberships,
+	keepRefusal,
+} from "./group-refusal.js";
 import {
 	type LegacySourceHistoryRequest,
 	parseRequestBoundLegacySourceHistory,
@@ -28,6 +36,7 @@ import {
 	type ScopeMembershipCacheAuthority,
 } from "./scope-membership-cache-read.js";
 import {
+	readAccessRevision,
 	readScopeAuthorizationRemovalGeneration,
 	reconcileScopeAuthorizationEvidence,
 } from "./scope-membership-evidence.js";
@@ -37,9 +46,12 @@ import {
 	type ScopeMembershipCatalog,
 	type ScopeMembershipSnapshot,
 } from "./scope-membership-snapshot.js";
-import { buildAuthHeaders } from "./sync-auth.js";
-import { buildBaseUrl, requestJson } from "./sync-http-client.js";
-import { ensureDeviceIdentity } from "./sync-identity.js";
+import {
+	authorityId,
+	type ScopeMembershipRequest,
+	signedCoordinatorGet,
+} from "./signed-coordinator-get.js";
+import { buildBaseUrl } from "./sync-http-client.js";
 
 export {
 	type CachedDeviceScopeMemberships,
@@ -59,14 +71,11 @@ export {
 	type ScopeMembershipCacheState,
 	scopeAuthorityAllowsPeers,
 } from "./scope-membership-cache-read.js";
-
-/**
- * The nonce a fetcher signs into its coordinator request. A current coordinator
- * echoes it as `request_nonce`, so a response can be matched to this request.
- */
-export interface ScopeMembershipRequest {
-	nonce: string;
-}
+export {
+	authorityId,
+	type ScopeMembershipRequest,
+	signedCoordinatorGet,
+} from "./signed-coordinator-get.js";
 
 export interface ScopeMembershipCacheFetchers {
 	listScopes(groupId: string, request: ScopeMembershipRequest): Promise<ScopeMembershipCatalog>;
@@ -123,16 +132,6 @@ function groupIds(input: string[]): string[] {
 	return [...new Set(input.map((item) => item.trim()).filter(Boolean))].toSorted();
 }
 
-export function authorityId(remoteUrl: string | null | undefined): string {
-	const remote = clean(remoteUrl);
-	if (!remote) return "local";
-	try {
-		return buildBaseUrl(remote);
-	} catch {
-		return remote;
-	}
-}
-
 function errorMessage(error: unknown): string {
 	if (error instanceof Error) return error.message;
 	return String(error ?? "unknown");
@@ -140,7 +139,7 @@ function errorMessage(error: unknown): string {
 
 export function ensureScopeMembershipCacheStateTable(db: Database): void {
 	if (
-		columnExists(db, "scope_membership_cache_state", "refresh_revision") &&
+		columnExists(db, "scope_membership_cache_state", "access_restored_at") &&
 		schemaObjectExists(db, "trigger", "coordinator_history_membership_cache_insert") &&
 		!schemaObjectExists(db, "trigger", "invalidate_scope_refresh_generation")
 	)
@@ -163,6 +162,7 @@ export function ensureScopeMembershipCacheStateTable(db: Database): void {
 			db.exec(
 				"ALTER TABLE scope_membership_cache_state ADD COLUMN refresh_revision INTEGER NOT NULL DEFAULT 0",
 			);
+		addAccessStateColumns(db);
 		// A table created here also needs its coordinator history trigger.
 		ensureCoordinatorHistorySchema(db);
 		db.exec("DROP TRIGGER IF EXISTS invalidate_scope_refresh_generation");
@@ -202,38 +202,6 @@ function coordinatorUrl(opts: RefreshScopeMembershipCacheOptions): string {
 	const remote = clean(opts.remoteUrl);
 	if (!remote) throw new Error("Coordinator URL required.");
 	return buildBaseUrl(remote);
-}
-
-export function signedCoordinatorGet(
-	db: Database,
-	url: string,
-	request: ScopeMembershipRequest,
-	keysDir?: string | null,
-	dbPath?: string,
-	options?: { allowUnavailable?: boolean; signal?: AbortSignal },
-): Promise<Record<string, unknown> | null> {
-	const [deviceId] = ensureDeviceIdentity(db, { keysDir: keysDir ?? undefined });
-	const bodyBytes = Buffer.alloc(0);
-	const headers = buildAuthHeaders({
-		deviceId,
-		method: "GET",
-		url,
-		bodyBytes,
-		keysDir: keysDir ?? undefined,
-		dbPath,
-		nonce: request.nonce,
-	});
-	return requestJson("GET", url, {
-		headers: { ...headers, "Cache-Control": "no-cache" },
-		redirect: "error",
-		signal: options?.signal,
-	}).then(([status, payload]) => {
-		if (options?.allowUnavailable && [404, 405, 501, 503].includes(status)) return null;
-		if (status < 200 || status >= 300) {
-			throw new Error(`Coordinator membership snapshot failed (${status})`);
-		}
-		return payload;
-	});
 }
 
 export interface FetchedLegacySourceHistory {
@@ -287,23 +255,27 @@ function signedCoordinatorSourceHistoryGet(
 	);
 }
 
+const signingOptions = ({ keysDir, dbPath, signal }: RefreshScopeMembershipCacheOptions) => ({
+	keysDir,
+	dbPath,
+	signal,
+});
+
 function authenticatedFetchers(
 	db: Database,
 	opts: RefreshScopeMembershipCacheOptions,
 ): ScopeMembershipCacheFetchers {
 	const baseUrl = coordinatorUrl(opts);
-	const get = (url: string, request: ScopeMembershipRequest) =>
-		signedCoordinatorGet(db, url, request, opts.keysDir, opts.dbPath, { signal: opts.signal });
+	const get = (path: string, groupId: string, request: ScopeMembershipRequest) =>
+		getMemberships(db, path, request, { ...signingOptions(opts), baseUrl, groupId });
 	return {
 		readSourceHistory: (request) => signedCoordinatorSourceHistoryGet(db, baseUrl, request, opts),
 		listScopes: async (groupId, request) =>
-			(await get(
-				`${baseUrl}/v1/scopes?group_id=${encodeURIComponent(groupId)}`,
-				request,
-			)) as unknown as ScopeMembershipCatalog,
+			(await get("/v1/scopes", groupId, request)) as unknown as ScopeMembershipCatalog,
 		getScopeSnapshot: async (groupId, scopeId, request) =>
 			(await get(
-				`${baseUrl}/v1/scopes/${encodeURIComponent(scopeId)}/members?group_id=${encodeURIComponent(groupId)}`,
+				`/v1/scopes/${encodeURIComponent(scopeId)}/members`,
+				groupId,
 				request,
 			)) as unknown as ScopeMembershipSnapshot,
 	};
@@ -537,14 +509,16 @@ function recordRefreshState(
 	const result = db
 		.prepare(
 			`INSERT INTO scope_membership_cache_state(
-			coordinator_id, group_id, last_refresh_at, last_success_at, last_error, updated_at, refresh_revision
-		) VALUES (?, ?, ?, ?, ?, ?, 1)
+			coordinator_id, group_id, last_refresh_at, last_success_at, last_error, updated_at,
+			refresh_revision, access_revision
+		) VALUES (?, ?, ?, ?, ?, ?, 1, ?)
 		ON CONFLICT(coordinator_id, group_id) DO UPDATE SET
 			last_refresh_at = excluded.last_refresh_at,
 			last_success_at = COALESCE(excluded.last_success_at, scope_membership_cache_state.last_success_at),
 			last_error = excluded.last_error,
 			updated_at = excluded.updated_at,
-			refresh_revision = scope_membership_cache_state.refresh_revision + 1
+			refresh_revision = scope_membership_cache_state.refresh_revision + 1,
+			access_revision = scope_membership_cache_state.access_revision + excluded.access_revision
 		WHERE scope_membership_cache_state.refresh_revision < 9007199254740991`,
 		)
 		.run(
@@ -554,6 +528,7 @@ function recordRefreshState(
 			input.ok ? input.now : null,
 			input.ok ? null : (input.error ?? "unknown"),
 			input.now,
+			Number(input.ok),
 		);
 	if (result.changes !== 1) throw new Error("Scope membership cache revision unavailable.");
 }
@@ -602,65 +577,103 @@ export async function refreshScopeMembershipCache(
 	return { status, coordinatorId, groups: results };
 }
 
+interface GroupRefreshInput {
+	opts: RefreshScopeMembershipCacheOptions;
+	fetchers: ScopeMembershipCacheFetchers;
+	timestamp: string;
+}
+
+/**
+ * Refreshes one group. When access changed in this store meanwhile, the answer is dropped and the
+ * group is asked once more at once, because the dropped answer can be the one that ends access.
+ */
 async function refreshScopeGroup(
 	db: Database,
 	authority: ScopeMembershipCacheAuthority,
-	{
-		opts,
-		fetchers,
-		timestamp,
-	}: {
-		opts: RefreshScopeMembershipCacheOptions;
-		fetchers: ScopeMembershipCacheFetchers;
-		timestamp: string;
-	},
+	input: GroupRefreshInput,
 ): Promise<RefreshScopeMembershipCacheGroupResult> {
+	const first = await refreshGroupOnce(db, authority, input);
+	const again = first.accessChanged && !input.opts.signal?.aborted;
+	const { accessChanged: _, ...result } = again
+		? await refreshGroupOnce(db, authority, input)
+		: first;
+	return result;
+}
+
+interface RefreshStart {
+	revision: number;
+	accessRevision: number;
+	removalGeneration: number;
+}
+
+/** Reads the counters that decide later whether the answer may still be stored. */
+function beginRefresh(
+	db: Database,
+	authority: ScopeMembershipCacheAuthority,
+	legacySources: ReadonlySet<string>,
+	timestamp: string,
+): RefreshStart {
+	const begin = () => {
+		ensureScopeMembershipCacheStateTable(db);
+		if (legacySources.size) {
+			stageLegacySourceHistoryRefresh(db, authority.groupId, legacySources);
+			// Older responses cannot release the holds this refresh just placed.
+			reserveRefreshRevision(db, authority, timestamp);
+		}
+		return {
+			revision: readRefreshRevision(db, authority),
+			accessRevision: readAccessRevision(db, authority),
+			removalGeneration: readScopeAuthorizationRemovalGeneration(db),
+		};
+	};
+	// Keep the hold and its refresh revision in the same transaction.
+	return legacySources.size ? db.transaction(begin).immediate() : begin();
+}
+
+async function refreshGroupOnce(
+	db: Database,
+	authority: ScopeMembershipCacheAuthority,
+	{ opts, fetchers, timestamp }: GroupRefreshInput,
+): Promise<RefreshScopeMembershipCacheGroupResult & { accessChanged: boolean }> {
 	const { groupId } = authority;
-	let expectedRevision: number | undefined;
+	const group = refusableGroup(authority, opts);
+	let start: RefreshStart | undefined;
 	try {
 		const legacySources = new Set(opts.legacySourcesByGroup?.get(groupId));
-		const begin = () => {
-			ensureScopeMembershipCacheStateTable(db);
-			if (legacySources.size) {
-				stageLegacySourceHistoryRefresh(db, groupId, legacySources);
-				// Older responses cannot release the holds this refresh just placed.
-				reserveRefreshRevision(db, authority, timestamp);
-			}
-			expectedRevision = readRefreshRevision(db, authority);
-			return {
-				revision: expectedRevision,
-				removalGeneration: readScopeAuthorizationRemovalGeneration(db),
-			};
-		};
 		if (!legacySources.size) opts.signal?.throwIfAborted();
-		// Keep the hold and its refresh revision in the same transaction.
-		const expected = legacySources.size ? db.transaction(begin).immediate() : begin();
+		start = beginRefresh(db, authority, legacySources, timestamp);
 		opts.signal?.throwIfAborted();
 		const snapshot = await gatherCurrentSnapshots(fetchers, authority, {
 			signal: opts.signal,
 			legacySources,
 		});
 		opts.signal?.throwIfAborted();
-		const error = persistCurrentSnapshots(db, snapshot, authority, timestamp, expected);
-		const membershipCount = snapshot.batches.reduce(
-			(count, batch) => count + batch.memberships.length,
-			0,
-		);
-		return {
-			groupId,
-			status: error ? "stale" : "refreshed",
-			scopeCount: error ? 0 : snapshot.batches.length,
-			membershipCount: error ? 0 : membershipCount,
-			error,
-		};
-	} catch (error) {
-		const message = recordRefreshFailure(
-			db,
-			{ ...authority, error: errorMessage(error), now: timestamp },
-			expectedRevision,
-		);
-		return { groupId, status: "stale", scopeCount: 0, membershipCount: 0, error: message };
+		const stored = persistCurrentSnapshots(db, snapshot, authority, timestamp, start);
+		if (stored.error)
+			return { groupId, status: "stale", scopeCount: 0, membershipCount: 0, ...stored };
+		// The refresh is stored. If the view of the group fails, only the refusal stays.
+		if (group) await confirmAccess(db, group).catch(() => undefined);
+		const { batches } = snapshot;
+		const membershipCount = batches.reduce((count, batch) => count + batch.memberships.length, 0);
+		return { groupId, status: "refreshed", scopeCount: batches.length, membershipCount, ...stored };
+	} catch (cause) {
+		const failure = { ...authority, error: errorMessage(cause), now: timestamp };
+		const error = recordRefreshFailure(db, failure, start?.revision);
+		// A refusal that can't be stored is asked for again by the next refresh.
+		if (group && start && cause instanceof DeviceRefusedError)
+			await keepRefusal(db, group, cause, start.accessRevision).catch(() => undefined);
+		const counts = { scopeCount: 0, membershipCount: 0 };
+		return { groupId, status: "stale", ...counts, error, accessChanged: false };
 	}
+}
+
+/** The group as a refusal and its lift ask for it, or null when no signed request reaches it. */
+function refusableGroup(
+	authority: ScopeMembershipCacheAuthority,
+	opts: RefreshScopeMembershipCacheOptions,
+): GroupRequest | null {
+	if (opts.fetchers || !clean(opts.remoteUrl)) return null;
+	return { ...signingOptions(opts), baseUrl: coordinatorUrl(opts), authority, newRequest };
 }
 
 type CurrentScopeBatch = ReturnType<typeof normalizeScopeSnapshot>;
@@ -807,14 +820,19 @@ function persistCurrentSnapshots(
 	authority: ScopeMembershipCacheAuthority,
 	timestamp: string,
 	expected: { revision: number; removalGeneration: number },
-): string | null {
+): { error: string | null; accessChanged: boolean } {
 	return db
 		.transaction(() => {
+			// A device removal or a refusal after this refresh began may postdate the answer.
+			const accessChanged =
+				readScopeAuthorizationRemovalGeneration(db) !== expected.removalGeneration;
+			if (accessChanged)
+				return { error: "Current scope snapshot superseded by an access change.", accessChanged };
 			if (readRefreshRevision(db, authority) !== expected.revision)
-				return "Current scope snapshot superseded by a newer cache refresh.";
-			// A device removal after this refresh began may postdate the coordinator's answer.
-			if (readScopeAuthorizationRemovalGeneration(db) !== expected.removalGeneration)
-				return "Current scope snapshot superseded by a device removal.";
+				return {
+					error: "Current scope snapshot superseded by a newer cache refresh.",
+					accessChanged,
+				};
 			// Validate every batch before writes, even when an earlier batch cannot revive a row.
 			const conflicts = batches.map((batch) => requireUnsupersededSnapshot(db, batch));
 			const error = conflicts.some(Boolean)
@@ -844,7 +862,7 @@ function persistCurrentSnapshots(
 			}
 			if (!error) installRefreshedHistories(db, histories);
 			recordRefreshState(db, { ...authority, ok: error === null, error, now: timestamp });
-			return error;
+			return { error, accessChanged };
 		})
 		.immediate();
 }

@@ -9,7 +9,12 @@ import {
 	missingMemoryAuthorTriggers,
 	SENT_PERSON_TRIGGER,
 } from "./memory-author-schema.js";
-import { type RefusedGroup, refusedGroups } from "./refused-groups.js";
+import { inOneSnapshot } from "./memory-reads.js";
+import {
+	groupsNotSyncedSinceRestored,
+	type RefusedGroup,
+	refusedGroups,
+} from "./refused-groups.js";
 import { resolveVisibleScopeIds } from "./scope-visibility.js";
 import { hasSpaceReadDenials } from "./space-read-denials.js";
 import { loadRuntimeSigningPublicKey } from "./sync-identity.js";
@@ -51,6 +56,8 @@ export interface OperationalStatusSnapshot {
 		device_questions?: Record<DeviceQuestionKind, number>;
 		/** Coordinator groups that refuse this device. Missing without one. */
 		refused_groups?: RefusedGroup[];
+		/** Groups that accept this device again, when it hasn't synced since. */
+		restored_groups?: string[];
 		/** Set when the store lacks a trigger, so what depends on it doesn't count. */
 		database_trigger_missing?: true;
 		/** What is missing includes the accepted keys, which the repair command can't restore. */
@@ -165,7 +172,11 @@ function collectSync(
 	const unapplied = collectUnapplied(db);
 	return {
 		...(unapplied ? { unapplied } : {}),
-		...collectRefusedGroups(db, config),
+		// One snapshot, so that a lift meanwhile can't make a group both refuse and accept this device.
+		...inOneSnapshot(db, () => ({
+			...collectRefusedGroups(db, config),
+			...collectRestoredGroups(db),
+		})),
 		...authorTriggerState(db),
 		available: daemonTablePresent && peersTablePresent,
 		daemon_error: daemonError,
@@ -232,6 +243,16 @@ function collectRefusedGroups(db: Database, config: CoordinatorSyncConfig) {
 		if (!hasSpaceReadDenials(db, deviceId)) return {};
 		const groups = refusedGroups(db, { deviceId, publicKey: loadPublicKey() }, config);
 		return groups.length > 0 ? { refused_groups: groups } : {};
+	} catch {
+		return {};
+	}
+}
+
+/** A store that isn't upgraded yet lacks the column that this reads. */
+function collectRestoredGroups(db: Database) {
+	try {
+		const groups = groupsNotSyncedSinceRestored(db);
+		return groups.length > 0 ? { restored_groups: groups } : {};
 	} catch {
 		return {};
 	}
