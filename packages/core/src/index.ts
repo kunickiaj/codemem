@@ -1028,9 +1028,9 @@ export {
 } from "./memory-duplicate-copies.js";
 export * from "./memory-filter-schema.js";
 export {
+	ForgetDeviceNotYoursError,
 	ForgetHistoryUncertainError,
 	ForgetMemoryMovedError,
-	ForgetReassignedDeviceError,
 } from "./memory-forget-history.js";
 export * from "./memory-kinds.js";
 export { assertLocalCaptureAdoptionActors } from "./memory-local-capture.js";
@@ -1728,7 +1728,7 @@ export {
 	search,
 	timeline,
 } from "./search.js";
-export { arrivedWithoutPersonSql } from "./sent-memory-person.js";
+export { arrivedWithoutPersonSql, endSentPerson } from "./sent-memory-person.js";
 export {
 	hasPendingSessionContextBackfill,
 	runSessionContextBackfillPass,

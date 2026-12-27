@@ -1,7 +1,7 @@
 import {
+	ForgetDeviceNotYoursError,
 	ForgetHistoryUncertainError,
 	ForgetMemoryMovedError,
-	ForgetReassignedDeviceError,
 } from "./memory-forget-history.js";
 
 /**
@@ -35,11 +35,11 @@ export function saveForget<T>(transaction: { immediate: () => T }): T {
 /** Refusals of this one memory, whose message already says why. */
 function isMemoryRefusal(
 	error: unknown,
-): error is ForgetHistoryUncertainError | ForgetMemoryMovedError | ForgetReassignedDeviceError {
+): error is ForgetHistoryUncertainError | ForgetMemoryMovedError | ForgetDeviceNotYoursError {
 	return (
 		error instanceof ForgetHistoryUncertainError ||
 		error instanceof ForgetMemoryMovedError ||
-		error instanceof ForgetReassignedDeviceError
+		error instanceof ForgetDeviceNotYoursError
 	);
 }
 
@@ -55,7 +55,7 @@ export interface ForgetRefusal {
 		| "forget_not_saved"
 		| "forget_memory_moved"
 		| "forget_history_uncertain"
-		| "forget_device_reassigned"
+		| "forget_device_not_yours"
 		| "sync_rebootstrap_in_progress";
 	/** Safe to show: it never holds memory text, table names or another device. */
 	message: string;

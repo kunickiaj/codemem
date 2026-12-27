@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { initTestSchema, MemoryStore } from "@codemem/core";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { recordSentPerson } from "../../../core/src/sent-memory-person.js";
 import { createApp } from "../index.js";
 
 const check = vi.hoisted(() => ({ on: false }));
@@ -131,6 +132,33 @@ it.each([
 		.run(sent);
 	expect(await outcomes()).toEqual(without);
 });
+
+it.each(["legacy-sync:device-of-mia", ""])(
+	"lets the user forget a memory that named %j once it is claimed, as without the check",
+	async (sent) => {
+		check.on = true;
+		const memory_id = store.db.prepare("SELECT id FROM memory_items").pluck().get() as number;
+		store.db
+			.transaction(() =>
+				recordSentPerson(store.db, memory_id, { actorId: sent, metadata: { actor_id: "mia" } }),
+			)
+			.immediate();
+		const forget = async () => {
+			const response = await createApp({ storeFactory: () => store }).request(
+				"/api/memories/forget",
+				{
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ memory_id }),
+				},
+			);
+			return response.status;
+		};
+		expect(await forget()).toBe(403);
+		expect((await claim()).status).toBe(200);
+		expect(await forget()).toBe(200);
+	},
+);
 
 it("offers and claims nothing once it can't say whom the memories named", async () => {
 	check.on = true;

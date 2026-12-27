@@ -109,6 +109,7 @@ import {
 	diagnoseStalePeerReceivedRows,
 	directSyncRefusalCode,
 	EXACT_PROJECT_SHARES_PAUSED,
+	endSentPerson,
 	ensureDeviceIdentity,
 	entriesWithinLimit,
 	executeShareProvisioning,
@@ -4146,7 +4147,10 @@ function claimLegacyDeviceAsSelf(store: MemoryStore, originDeviceId: string): nu
 				LEGACY_SYNC_ACTOR_DISPLAY_NAME,
 				LEGACY_SHARED_WORKSPACE_ID,
 			) as Array<Parameters<typeof removeNamesFromMetadata>[1]>;
-			for (const memory of claimed) removeNamesFromMetadata(store.db, memory);
+			for (const memory of claimed) {
+				removeNamesFromMetadata(store.db, memory);
+				endSentPerson(store.db, memory.id);
+			}
 			return claimed.length;
 		})
 		.immediate();
