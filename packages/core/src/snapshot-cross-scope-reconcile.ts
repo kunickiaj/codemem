@@ -36,8 +36,6 @@ export type CrossScopeDecision =
 	| { kind: "replace"; memoryIds: number[]; originDeviceId: string | null };
 
 export interface CrossScopeSnapshotContext {
-	/** False when this device holds no migration record, so no item is ever held back. */
-	readonly hasRecords: boolean;
 	decide(item: SyncMemorySnapshotItem, itemScopeId: string): CrossScopeDecision;
 	omittedOrigin(item: SyncMemorySnapshotItem, itemScopeId: string): SnapshotMoveOrigin;
 }
@@ -62,7 +60,6 @@ interface Party {
 const APPLY: CrossScopeDecision = { kind: "apply" };
 const UNKNOWN_ORIGIN: SnapshotMoveOrigin = { kind: "apply", origin: null };
 const NO_RECORDS: CrossScopeSnapshotContext = {
-	hasRecords: false,
 	decide: () => APPLY,
 	omittedOrigin: () => UNKNOWN_ORIGIN,
 };
@@ -104,7 +101,6 @@ function servingParty(db: Database, peerDeviceId: string): Party {
 }
 
 class RecordedMoves implements CrossScopeSnapshotContext {
-	readonly hasRecords = true;
 	private readonly proven = new Map<string, boolean>();
 	private readonly local: Party | null;
 	private readonly serving: Party;

@@ -32,6 +32,9 @@ const MEMBERS = [AUTHOR, SECOND, NEWCOMER];
 export const PERSONAL_SPACE = `personal:local:${AUTHOR}`;
 const personalScope = cacheScope({ scope_id: PERSONAL_SPACE, kind: "personal" });
 const GRANTEE = "device-grantee";
+/** Another Space with the same members. */
+export const OTHER_SPACE = "other-space";
+const otherScope = cacheScope({ scope_id: OTHER_SPACE });
 
 export const SHARED_TEXT = "Use oldtool.";
 export const SHARING_REFUSAL =
@@ -86,9 +89,9 @@ async function openMember(deviceId: string): Promise<MemoryStore> {
 		groupIds: ["group-a"],
 		now: new Date(),
 		fetchers: {
-			listScopes: async () => ({ version: 1, items: [scope, personalScope] }),
+			listScopes: async () => ({ version: 1, items: [scope, otherScope, personalScope] }),
 			getScopeSnapshot: async (_group, id) => {
-				const space = id === PERSONAL_SPACE ? personalScope : scope;
+				const space = [otherScope, personalScope].find(({ scope_id }) => scope_id === id) ?? scope;
 				const members = id === PERSONAL_SPACE ? [AUTHOR, GRANTEE] : MEMBERS;
 				return cacheWireSnapshot(
 					space,
@@ -145,21 +148,28 @@ export function returnCopy({ author, second, copyId }: SamePersonDevices): void 
 	deliver(second, author);
 }
 
-/** Replaces what the author's Space shares with the second device's snapshot, or an empty one. */
+/**
+ * Replaces what the author's Space shares with the second device's snapshot, or an empty one. The
+ * item is a later version than a private copy of the author, so it is stored beside that.
+ */
 export function replaceFromSecond(
 	{ author, second }: SamePersonDevices,
 	holds: "copy" | "nothing",
 ) {
-	const { items, boundary } = snapshotPage(second, AUTHOR, scope.scope_id);
-	const result = applyBootstrapSnapshot(author.db, SECOND, holds === "copy" ? items : [], {
-		...boundary,
-		scope_id: scope.scope_id,
-		reset_required: true,
-		reason: "initial_bootstrap",
-	});
-	if (!result.ok || items.length !== 1)
-		throw new Error(`Fixture snapshot: ${JSON.stringify(result)}`);
+	if (holds === "copy")
+		return replaceSnapshot(second, author, (item) => ({ ...item, clock_rev: 3 }));
+	const { boundary } = snapshotPage(second, AUTHOR, scope.scope_id);
+	const result = applyBootstrapSnapshot(author.db, SECOND, [], replacing(boundary));
+	if (!result.ok) throw new Error(`Fixture snapshot: ${JSON.stringify(result)}`);
+	return result;
 }
+
+const replacing = (boundary: ReturnType<typeof getSyncResetState>) => ({
+	...boundary,
+	scope_id: scope.scope_id,
+	reset_required: true as const,
+	reason: "initial_bootstrap" as const,
+});
 
 /** The member who had not synced, once it received the author's memory over ordinary replication. */
 export async function openHolder(
@@ -189,6 +199,20 @@ export function mergeSnapshot(
 	const [cursor] = getReplicationCursor(to.db, from.deviceId, scope.scope_id);
 	if (!result.ok || cursor !== baseline_cursor)
 		throw new Error(`Fixture merge: ${JSON.stringify({ result, cursor })}`);
+	return result;
+}
+
+/** The same snapshot as the first that the other store reads of the shared Space. */
+export function replaceSnapshot(
+	from: MemoryStore,
+	to: MemoryStore,
+	change: (item: SyncMemorySnapshotItem) => SyncMemorySnapshotItem = (item) => item,
+) {
+	const { items, boundary } = snapshotPage(from, to.deviceId, scope.scope_id);
+	const checked = items.map(change);
+	const result = applyBootstrapSnapshot(to.db, from.deviceId, checked, replacing(boundary));
+	if (!result.ok || items.length !== 1)
+		throw new Error(`Fixture snapshot: ${JSON.stringify(result)}`);
 	return result;
 }
 

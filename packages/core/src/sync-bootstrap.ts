@@ -85,7 +85,7 @@ import {
 	type SnapshotMoveOrigin,
 } from "./snapshot-cross-scope-reconcile.js";
 import { readSnapshotItemClock } from "./snapshot-item-clock.js";
-import { echoesPrivateOriginal } from "./snapshot-private-echo.js";
+import { olderThanPrivateOrMovedCopy } from "./snapshot-own-change.js";
 import { deletedBeforeSnapshotItem } from "./snapshot-recorded-deletion.js";
 import { recordRefusedUpdates } from "./snapshot-refused-updates.js";
 import { storedAuthor } from "./stored-memory-author.js";
@@ -1173,8 +1173,8 @@ function settleSnapshotPlacement(
 }
 
 /**
- * The memories a scope holds before a first pull clears it. Read only when this
- * device has a migration record, the one case in which an item can be held back.
+ * The memories that a Space shares before a replacement clears it. An item for one of them takes its
+ * place, so it isn't an addition that can be left out.
  */
 function hasSnapshotMoves(target: SnapshotTarget): boolean {
 	return target.moves.some(
@@ -1182,8 +1182,8 @@ function hasSnapshotMoves(target: SnapshotTarget): boolean {
 	);
 }
 
-function legacyHeldKeys(target: SnapshotTarget): Set<string> {
-	if (!target.scopeId || !target.legacyMoves.hasRecords) return new Set();
+function heldKeys(target: SnapshotTarget): Set<string> {
+	if (!target.scopeId) return new Set();
 	return new Set(
 		target.db
 			.prepare(`SELECT DISTINCT import_key FROM memory_items
@@ -1209,6 +1209,14 @@ function applyLegacySnapshotItem(
 	if (deletedBeforeSnapshotItem(target.db, item, target.scopeId)) return 0;
 	const plan = legacyMovePlan(target, item);
 	if (plan?.kind === "keep_existing" && !hadCopy) return 0;
+	// A recorded move between Spaces also decides about copies elsewhere.
+	if (
+		plan?.kind !== "replace" &&
+		!hadCopy &&
+		existingIds.length === 0 &&
+		olderThanPrivateOrMovedCopy(target.db, item)
+	)
+		return 0;
 	const replaced = plan?.kind === "replace" ? plan.memoryIds : [];
 	const deletions = [...replaced, ...existingIds];
 	requireSnapshotCopyWrites(target, deletions);
@@ -1264,8 +1272,10 @@ function addSnapshotItem(
 	recordSnapshotReceipt(target.db, target.peerDeviceId, item, target.scopeId);
 	endAddedEntry(target, item, scopeId);
 	// Last, because a later write to the copy ends the evidence.
-	if (evidence && item.op_type === "upsert" && inserted.memoryId)
-		recordReceivedEvidence(target.db, inserted.memoryId, evidence);
+	if (evidence && inserted.memoryId)
+		recordReceivedEvidence(target.db, inserted.memoryId, evidence, {
+			deletion: item.op_type !== "upsert",
+		});
 	if (item.op_type === "upsert" && inserted.memoryId)
 		keepWriterStatement(target.db, inserted.memoryId, item, {
 			senderDeviceId: target.peerDeviceId,
@@ -1303,10 +1313,7 @@ function mergeOrdinarySnapshotItem(
 		endSkippedEntry(target, item);
 		return 0;
 	}
-	// A recorded move between Spaces also decides about copies elsewhere.
 	const moves = legacyMovePlan(target, item)?.kind === "replace";
-	if (!moves && stored.length === 0 && echoesPrivateOriginal(target.db, item, target.scopeId))
-		return 0;
 	const [only, ...others] = stored;
 	if (!moves && only && others.length === 0 && deletesCopyInPlace(target, item)) {
 		deactivateSnapshotCopy(target, item, only);
@@ -1738,7 +1745,7 @@ export function applyBootstrapSnapshot(
 		if (!checked) return;
 		const { allowed, eligible, receiptKeys } = checked;
 		if (refusesUnclearPlacement(target, resetInfo, eligible, repeatedKeys(eligible))) return;
-		const held = legacyHeldKeys(target);
+		const held = heldKeys(target);
 		if (bootstrapScopeId) {
 			// The move planner needs the existing destination clock even when the pair
 			// comes from an item receipt rather than a recorded move.

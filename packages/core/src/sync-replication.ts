@@ -6264,7 +6264,7 @@ function editsLiveCopy(
 }
 
 /** Where a memory's metadata keeps its last move to another Space, for each way it can move. */
-const MOVE_RECORDS = [
+export const MOVE_RECORDS = [
 	"last_project_space_refile",
 	"last_project_scope_mapping",
 	"last_scope_reassignment",
