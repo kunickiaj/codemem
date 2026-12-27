@@ -20,6 +20,7 @@ import { buildAdapterNormalizers } from "../../../scripts/build-adapter-normaliz
 import { installLockedPackedCli } from "./locked-packed-cli.mjs";
 import { smokeCaptureInspection } from "./packed-capture-inspection-smoke.mjs";
 import { smokeTeamRecovery } from "./packed-team-recovery-smoke.mjs";
+import { assertOwnPort, dropCoordinatorVariables, ownPort } from "./own-ports.mjs";
 import {
 	LATEST_STABLE_UPGRADE_VERSION,
 	OLDEST_UPGRADE_VERSION,
@@ -34,6 +35,9 @@ const packageRoot = resolve(import.meta.dirname, "..");
 const workspaceRoot = resolve(packageRoot, "..", "..");
 const packageJson = JSON.parse(readFileSync(resolve(packageRoot, "package.json"), "utf8"));
 const packageVersion = String(packageJson.version);
+dropCoordinatorVariables();
+// Commands that look for a Viewer ask this port, where nothing listens.
+const viewerPort = assertOwnPort(await ownPort(), "the smoke run's Viewer");
 
 function fail(message, result) {
 	if (result) {
@@ -131,6 +135,7 @@ function runtimeEnv(home) {
 		XDG_STATE_HOME: join(home, "state"),
 		CODEMEM_DB: join(home, ".codemem", "mem.sqlite"),
 		CODEMEM_CONFIG: join(home, "codemem.json"),
+		CODEMEM_VIEWER_PORT: String(viewerPort),
 		CODEMEM_RUNTIME_ROOT: join(home, "runtime"),
 		CODEMEM_KEYS_DIR: join(home, "keys"),
 		CODEMEM_CODEX_RAW_EVENT_SPOOL_DIR: join(home, "raw-event-spool"),
@@ -520,7 +525,7 @@ async function runCodexSpoolHook(wrapperPath, payload, { isolatedRoot, env, stat
 import assert from "node:assert/strict";
 import { appendFileSync } from "node:fs";
 globalThis.fetch = async (url, options) => {
-	assert.equal(url, "http://127.0.0.1:38888/api/raw-events");
+	assert.equal(url, "http://127.0.0.1:${viewerPort}/api/raw-events");
 	assert.equal(options.method, "POST");
 	assert.equal(options.redirect, "manual");
 	options.signal.throwIfAborted();
@@ -582,7 +587,6 @@ export async function smokeCodexSpoolIsolation(isolatedRoot) {
 		CODEMEM_CODEX_RAW_EVENT_SPOOL_DIR: normalizedSpool,
 		CODEMEM_CODEX_HOOK_SPOOL_DIR: legacySpool,
 		CODEMEM_VIEWER_HOST: "127.0.0.1",
-		CODEMEM_VIEWER_PORT: "38888",
 	};
 	const failedDelivery = await runCodexSpoolHook(wrapperPath, nativePayload, {
 		isolatedRoot,
@@ -892,7 +896,7 @@ try {
 				"serve",
 				"restart",
 				"--port",
-				"38889",
+				String(await ownPort()),
 				"--db-path",
 				join(tempDir, "missing-native.sqlite"),
 			],

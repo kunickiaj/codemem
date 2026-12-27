@@ -133,7 +133,6 @@ export function smokeCaptureInspection(installDir, isolatedRoot, { runtimeEnv })
 	const requests = join(home, "native-recovery-requests");
 	env.CODEMEM_EMBEDDING_DISABLED = env.CODEMEM_EMBEDDING_OFFLINE = "1";
 	env.CODEMEM_VIEWER_HOST = "127.0.0.1";
-	env.CODEMEM_VIEWER_PORT = "38888";
 	writeFileSync(recoveryPreload, `
 import ${JSON.stringify(pathToFileURL(preload).href)};
 import assert from "node:assert/strict";
@@ -142,7 +141,7 @@ import { buildViewerIdentityTarget } from ${JSON.stringify(pathToFileURL(join(in
 const forbidden = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
   const url = new URL(String(input));
-  if (url.origin !== "http://127.0.0.1:38888") return forbidden();
+  if (url.origin !== "http://127.0.0.1:${env.CODEMEM_VIEWER_PORT}") return forbidden();
   appendFileSync(${JSON.stringify(requests)}, url.pathname + "\\n");
   assert.equal(init.redirect, "error");
   assert(init.signal instanceof AbortSignal);
