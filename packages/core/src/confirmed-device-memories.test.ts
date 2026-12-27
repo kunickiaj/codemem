@@ -1,16 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-	answerDeviceQuestion,
-	type DeviceQuestionKind,
-	listDeviceQuestions,
-} from "./device-questions.js";
+import type { DeviceQuestionKind } from "./device-questions.js";
 import {
 	change,
 	type Db,
 	evidenceFor,
 	FINGERPRINT,
 	idFrom,
-	openCheckedStore,
 	pairingOf,
 	receive,
 	SELF,
@@ -19,12 +14,14 @@ import {
 } from "./memory-author-check-test-fixtures.js";
 import { removePeerFromThisDevice } from "./peer-removal.js";
 import {
+	answerAsAda,
 	assignInDevices,
 	endAssignment,
 	LAPTOP,
 	NAMED,
 	OUTSIDE_MOVES,
 	openFromMemory,
+	openUnconfirmedStore,
 	PHONE,
 } from "./reassigned-device-test-fixtures.js";
 import { shownAuthors } from "./shown-memory-author.js";
@@ -103,36 +100,11 @@ const asSnapshot: Delivery = (db) => {
 	expect(db.prepare("SELECT COUNT(*) FROM memory_items").pluck().get()).toBe(NAMED.length);
 };
 
-/** Ada answers a question about the laptop with yes, as the Viewer and the CLI do. */
-function answer(db: Db, asked: DeviceQuestionKind): boolean {
-	const question = listDeviceQuestions(db, "ada").find(
-		({ kind, deviceId }) => kind === asked && deviceId === LAPTOP,
-	);
-	if (!question) throw new Error(`no question to ${asked}`);
-	return answerDeviceQuestion(db, question.revision, "ada");
-}
+const answer = (db: Db, asked: DeviceQuestionKind) => answerAsAda(db, LAPTOP, asked);
 const confirmLaptop = (db: Db) => answer(db, "confirm_own_device");
 
-/** Ada's store, with the laptop assigned to her by a coordinator and not confirmed. */
-async function assignedStore(): Promise<Db> {
-	const db = await openCheckedStore();
-	const add = db.prepare(`INSERT INTO actors(actor_id, display_name, is_local, status, created_at,
-		updated_at) VALUES (?, ?, ?, 'active', '2026-01-01', '2026-01-01')`);
-	for (const person of ["ada", "mia", "someone"]) add.run(person, person, Number(person === "ada"));
-	// Devices doesn't take two devices with one key for one person's.
-	const phoneKey = "ssh-ed25519 key-of-the-phone";
-	db.prepare(
-		"UPDATE sync_peers SET public_key = ?, pinned_fingerprint = ? WHERE peer_device_id = ?",
-	).run(phoneKey, fingerprintPublicKey(phoneKey), PHONE);
-	expect(assignInDevices(db, LAPTOP, "ada")).toMatchObject({ status: "applied" });
-	// As a coordinator's answer leaves it. An assignment made in Devices counts without a person.
-	db.exec("UPDATE identity_devices SET provenance = 'coordinator_enrollment'");
-	db.exec("DELETE FROM own_device_grants");
-	return db;
-}
-
 async function open(steps: Delivery[]): Promise<MemoryStore> {
-	const db = await assignedStore();
+	const db = await openUnconfirmedStore();
 	for (const step of steps) step(db);
 	const fixture = openFromMemory(db);
 	opened.push(fixture);

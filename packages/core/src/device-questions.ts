@@ -10,6 +10,7 @@ import {
 	pinnedKey,
 } from "./memory-author-keys.js";
 import { confirmOwnDevice, unconfirmedOwnDevice } from "./own-device-grants.js";
+import { readAgainAfterAnswer } from "./read-again-after-answer.js";
 import { tableExists } from "./schema-lookups.js";
 
 /*
@@ -132,8 +133,10 @@ function storeAnswer(db: Database, question: DeviceQuestion, localActorId: strin
 					shownEarlier: earlierFingerprints,
 					shownFingerprint: fingerprint,
 				});
-	if (stored) nameEarlierMemories(db, deviceId);
-	return stored;
+	if (!stored) return false;
+	nameEarlierMemories(db, deviceId);
+	readAgainAfterAnswer(db, question, localActorId);
+	return true;
 }
 
 /** How many questions of each kind are open, for whichever Identity is active on this device. */

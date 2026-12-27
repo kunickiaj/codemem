@@ -29,7 +29,7 @@ export interface Refusal<Change extends RefusedChange = RefusedChange> {
 const MAX_VERSIONS = 200;
 const KEPT_MS = 30 * 86_400_000;
 const MAX_FIELD_LENGTH = 512;
-const UNKNOWN_SPACE = "";
+export const UNKNOWN_SPACE = "";
 
 /**
  * Records refused changes in the transaction that took them out. Each version has one row, and
@@ -61,8 +61,25 @@ export function recordRefusedChanges(
 	return added;
 }
 
-/** The key of the one row per peer and Space that counts all refusals. */
+/**
+ * The key of the one row per peer and Space that counts all refusals. It names a reason only once the
+ * Space is to be read again, until something is refused there after that.
+ */
 const TOTAL = { id: "", rev: 0, updatedAt: "", writer: "", reason: "" };
+const READ_AGAIN = "read_again";
+
+/**
+ * The Spaces in which something from the peer was refused since this was last called for it. The
+ * counts and the refused versions stay, because reading them again may refuse them again.
+ */
+export function takeSpacesRefusedSinceReadAgain(db: Database, peerDeviceId: string): string[] {
+	const spaces = db
+		.prepare(`UPDATE refused_memory_text SET reason = '${READ_AGAIN}'
+			WHERE peer_device_id = ? AND entity_id = '' AND reason = '' RETURNING scope_id`)
+		.pluck()
+		.all(peerDeviceId) as string[];
+	return spaces.sort();
+}
 
 /**
  * The Space a change names, if this device knows it. A peer could otherwise get past the limits

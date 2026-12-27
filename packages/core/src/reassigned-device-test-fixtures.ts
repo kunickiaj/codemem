@@ -10,6 +10,11 @@ import {
 	reactivateEndedBindingInTransaction,
 } from "./device-identity-binding.js";
 import type { DeviceIdentityInventoryInput } from "./device-identity-inventory.js";
+import {
+	answerDeviceQuestion,
+	type DeviceQuestionKind,
+	listDeviceQuestions,
+} from "./device-questions.js";
 import { assignIdentityDeviceInTransaction } from "./identity-device-assignment.js";
 import {
 	change,
@@ -72,26 +77,54 @@ function confirmAsAdas(db: Db, deviceId: string): boolean {
 	return confirmOwnDevice(db, { deviceId, localActorId: "ada", shownFingerprint });
 }
 
-/** Opens the store with everything received. Half of the memories were changed here afterwards. */
-export async function openAdasStore(): Promise<{ store: MemoryStore; close(): void }> {
+/** Ada answers a question about a device with yes, as the Viewer and the CLI do. */
+export function answerAsAda(db: Db, deviceId: string, asked: DeviceQuestionKind): boolean {
+	const question = listDeviceQuestions(db, "ada").find(
+		(open) => open.kind === asked && open.deviceId === deviceId,
+	);
+	if (!question) throw new Error(`no question to ${asked}`);
+	return answerDeviceQuestion(db, question.revision, "ada");
+}
+
+/** Ada's store, with these devices assigned to her by a coordinator and not confirmed. */
+export async function openUnconfirmedStore(devices: string[] = [LAPTOP]): Promise<Db> {
 	const db = await openCheckedStore();
+	addPeople(db);
+	givePhone(db, PHONE_KEY);
+	for (const device of devices) {
+		const { status } = assignInDevices(db, device, "ada");
+		if (status !== "applied") throw new Error(`assignment ${status}`);
+	}
+	// As a coordinator's answer leaves it. An assignment made in Devices counts without a person.
+	db.exec("UPDATE identity_devices SET provenance = 'coordinator_enrollment'");
+	db.exec("DELETE FROM own_device_grants");
+	return db;
+}
+
+function addPeople(db: Db): void {
 	const add = db.prepare(`INSERT INTO actors(actor_id, display_name, is_local, status, created_at,
 		updated_at) VALUES (?, ?, ?, 'active', '2026-01-01', '2026-01-01')`);
 	for (const person of ["ada", "mia", "someone"]) add.run(person, person, Number(person === "ada"));
-	const givePhone = (key: string) =>
-		db
-			.prepare(
-				"UPDATE sync_peers SET public_key = ?, pinned_fingerprint = ? WHERE peer_device_id = ?",
-			)
-			.run(key, fingerprintPublicKey(key), PHONE);
-	// The fixture gives both one key, and Devices doesn't take such devices for one person's.
-	givePhone(PHONE_KEY);
+}
+
+/** The fixture gives both devices one key, and Devices doesn't take such devices for one person's. */
+export function givePhone(db: Db, key: string): void {
+	db.prepare(
+		"UPDATE sync_peers SET public_key = ?, pinned_fingerprint = ? WHERE peer_device_id = ?",
+	).run(key, fingerprintPublicKey(key), PHONE);
+}
+
+/** Opens the store with everything received. Half of the memories were changed here afterwards. */
+export async function openAdasStore(): Promise<{ store: MemoryStore; close(): void }> {
+	const db = await openCheckedStore();
+	addPeople(db);
+	givePhone(db, PHONE_KEY);
 	for (const device of [LAPTOP, PHONE]) {
 		const { status } = assignInDevices(db, device, "ada");
 		if (status !== "applied") throw new Error(`assignment ${status}`);
 	}
 	// The memberships of this fixture were signed for the other key.
-	givePhone(CANONICAL_PUBLIC_KEY);
+	givePhone(db, CANONICAL_PUBLIC_KEY);
 	for (const device of [LAPTOP, PHONE]) {
 		if (!confirmAsAdas(db, device)) throw new Error("not confirmed");
 		const ops = [...NAMED, ...NAMED].map((named, index) =>
@@ -102,7 +135,7 @@ export async function openAdasStore(): Promise<{ store: MemoryStore; close(): vo
 		const { applied } = receive(db, device, ops);
 		if (applied !== ops.length) throw new Error(`stored ${applied} of ${ops.length}`);
 	}
-	givePhone(PHONE_KEY);
+	givePhone(db, PHONE_KEY);
 	confirmAsAdas(db, PHONE);
 	db.prepare(
 		"UPDATE memory_items SET title = 'Changed here' WHERE CAST(substr(import_key, -2) AS INTEGER) >= ?",

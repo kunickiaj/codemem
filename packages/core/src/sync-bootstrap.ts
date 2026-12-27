@@ -16,6 +16,7 @@ import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { ApiSyncMemorySnapshotPageResponse } from "./api-types.js";
 import type { Database } from "./db.js";
 import { fromJson, toJson } from "./db.js";
+import type { DeviceAnswers } from "./device-answers.js";
 import {
 	type LegacySourceAdmission,
 	requireLegacySourceAdmission,
@@ -181,6 +182,8 @@ export interface BootstrapApplicationOptions {
 	 * a peer that changed since, isn't applied.
 	 */
 	authorCheck?: AuthorCheckContext;
+	/** The answers about devices that the pass started with. The position moves only with these. */
+	deviceAnswers?: DeviceAnswers;
 	/** Checked inside the write transaction. Returns why the snapshot can no longer be applied. */
 	refusal?: () => string | null;
 	/** Commit the authenticated channel's completion with snapshot content and cursors. */
@@ -1678,6 +1681,7 @@ function advanceReplacedSnapshotBoundary(
 	db: Database,
 	peerDeviceId: string,
 	resetInfo: SyncResetRequired,
+	deviceAnswers?: DeviceAnswers,
 ): void {
 	const { scope_id: scopeId, baseline_cursor: baseline } = resetInfo;
 	if (!baseline && !scopeId) return;
@@ -1689,6 +1693,7 @@ function advanceReplacedSnapshotBoundary(
 		{
 			lastApplied: baseline,
 			lastAcked: baseline ? undefined : SCOPED_NULL_BASELINE_BOOTSTRAP_CURSOR_MARKER,
+			deviceAnswers,
 		},
 		scopeId,
 	);
@@ -1773,7 +1778,7 @@ export function applyBootstrapSnapshot(
 		recordRefusedUpdates(db, target, target.refused);
 
 		// 3. Update replication cursor to baseline_cursor.
-		advanceReplacedSnapshotBoundary(db, peerDeviceId, resetInfo);
+		advanceReplacedSnapshotBoundary(db, peerDeviceId, resetInfo, options?.deviceAnswers);
 
 		// 4. Bump local generation + snapshot_id to match the peer.
 		setSyncResetState(
@@ -1846,6 +1851,7 @@ function advanceMergedSnapshotBoundary(
 				lastAcked: resetInfo.baseline_cursor
 					? undefined
 					: SCOPED_NULL_BASELINE_BOOTSTRAP_CURSOR_MARKER,
+				deviceAnswers: options?.deviceAnswers,
 			},
 			resetInfo.scope_id,
 		);

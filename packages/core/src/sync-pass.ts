@@ -12,6 +12,7 @@ import { MAX_PEER_ADDRESSES, mergeAddresses } from "./address-utils.js";
 import type { Database } from "./db.js";
 import { ensureAdditiveSchemaCompatibility, ensureSyncAttemptTransportColumn } from "./db.js";
 import { type DeliveryDenial, refusals, spaceDecision } from "./delivery-decision.js";
+import { type DeviceAnswers, readDeviceAnswers } from "./device-answers.js";
 import type { HeldPullWaits, PullStream } from "./held-pull-waits.js";
 import {
 	captureLegacySourceAdmission,
@@ -1063,6 +1064,7 @@ interface ScopedSnapshotAccess {
 	pinnedFingerprint?: string;
 	/** The pairing instance the exchange started under. */
 	pairingInstanceId?: string | null;
+	deviceAnswers?: DeviceAnswers;
 	legacySourceScopeIds?: ReadonlySet<string>;
 }
 
@@ -1101,6 +1103,7 @@ function scopedSnapshotAccess(options: ScopedPeerPullOptions): ScopedSnapshotAcc
 		localDeviceId: options.deviceId,
 		pinnedFingerprint: options.pinnedFingerprint,
 		pairingInstanceId: options.pairingInstanceId,
+		deviceAnswers: options.deviceAnswers,
 		legacySourceScopeIds: legacySourceReadScopeIds(options),
 	};
 }
@@ -1129,6 +1132,7 @@ function scopedSnapshotApplication(
 					},
 				}
 			: undefined,
+		deviceAnswers: access.deviceAnswers,
 		refusal: () => scopedSnapshotAccessFailure(db, access),
 	};
 }
@@ -1248,7 +1252,7 @@ async function mergeScopeSnapshotPages(
 			return { ok: true, applied };
 		}
 		token = page.nextPageToken;
-		saveSnapshotResume(db, peer, resetInfo, token);
+		saveSnapshotResume(db, peer, resetInfo, token, access.deviceAnswers);
 	}
 }
 
@@ -1344,6 +1348,8 @@ interface ScopedPeerPullOptions extends LegacySourceReadSelection {
 	pinnedFingerprint: string;
 	/** The pairing instance the exchange started under. Progress is saved only into it. */
 	pairingInstanceId?: string | null;
+	/** Set by the pull itself: the answers about devices it started with. */
+	deviceAnswers?: DeviceAnswers;
 	sourceDeviceId?: string;
 	validateCurrentAuthorization?: () => void;
 	heldPulls?: HeldPullWaits;
@@ -1546,7 +1552,11 @@ function saveInboundScopeCursor(
 	setReplicationCursor(
 		db,
 		options.peerDeviceId,
-		{ lastApplied: cursor, pairingInstanceId: options.pairingInstanceId },
+		{
+			lastApplied: cursor,
+			pairingInstanceId: options.pairingInstanceId,
+			deviceAnswers: options.deviceAnswers,
+		},
 		options.scope.scope_id,
 	);
 }
@@ -1555,6 +1565,7 @@ function syncOneScope(db: Database, options: ScopedPeerPullOptions): Promise<Syn
 	const durable = legacySourceTransportScopes(db);
 	options = {
 		...options,
+		deviceAnswers: readDeviceAnswers(db),
 		sourceDeviceId: durable?.has(options.scope.scope_id)
 			? options.peerDeviceId
 			: options.sourceDeviceId,
@@ -2064,6 +2075,7 @@ async function receiveOptedScopedSnapshot(
 					...window,
 					verifiedSender: { deviceId: peerDeviceId, pinnedFingerprint: options.pinnedFingerprint },
 				},
+				deviceAnswers: options.deviceAnswers,
 				refusal: () => {
 					checkAccess();
 					return !merge && hasLocalRowsInScope(db, scopeId) ? MEMORIES_APPEARED_ERROR : null;
