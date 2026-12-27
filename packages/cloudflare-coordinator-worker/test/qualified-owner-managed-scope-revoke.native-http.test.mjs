@@ -395,7 +395,8 @@ async function syncManagedAToB({ f, source, recipient }) {
 	assert.equal(synced.ok, true, JSON.stringify(synced));
 	const imported = bStore.db.prepare("SELECT * FROM memory_items WHERE import_key=?").get(portable.import_key);
 	assert.ok(imported);
-	assert.equal(imported.actor_id, portable.actor_id);
+	// B has no record yet that A is this person's device, so it stores no person for the memory.
+	assert.equal(imported.actor_id, null);
 	assert.equal(imported.origin_device_id, portable.origin_device_id);
 	assert.equal(imported.scope_id, scopeId);
 	assert.ok(!JSON.stringify(bServer.wires).includes(workspace), "Absolute source workspace leaked over sync");
@@ -522,7 +523,9 @@ async function continueManagedBToC({ f, recipient }, third) {
 	const continued = bStore.db.prepare("SELECT * FROM memory_items WHERE id=?").get(continuedId);
 	const continuedSync = await f.h.syncOnce(bStore.db, c.deviceId, [cServer.url], { keysDir: b.keysDir, dbPath: b.dbPath, scanner: bStore.scanner });
 	assert.equal(continuedSync.ok, true, JSON.stringify(continuedSync));
-	assert.equal(cStore.db.prepare("SELECT actor_id FROM memory_items WHERE import_key=?").get(continued.import_key).actor_id, continued.actor_id);
+	const atC = cStore.db.prepare("SELECT actor_id, origin_device_id FROM memory_items WHERE import_key=?").get(continued.import_key);
+	// C has no such record about B either.
+	assert.deepEqual(atC, { actor_id: null, origin_device_id: continued.origin_device_id });
 }
 
 function verifyRetainedOfflineEvidence({ source, recipient }, deniedCacheA) {

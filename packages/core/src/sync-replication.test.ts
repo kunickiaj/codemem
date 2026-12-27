@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toJson } from "./db.js";
 import { backfillMemoryDedupKeys } from "./maintenance/dedup-keys.js";
+import { newId } from "./memory-author-test-fixtures.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { SecretScanner } from "./secret-scanner.js";
 import {
@@ -44,7 +45,7 @@ import {
 	pairedSender,
 	pairedSnapshotSender,
 } from "./test-utils.js";
-import type { ReplicationOp } from "./types.js";
+import type { ReplicationOp, SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 
 /** Grants a coordinator scope to the devices with retained proofs, as a trusted refresh would. */
 async function grantProvenScope(
@@ -402,8 +403,9 @@ function expectIncrementalDestinationFields(applied: Record<string, unknown>): v
 	expect(applied.confidence).toBe(0.95);
 	expect(applied.tags_text).toBe("ts port");
 	// Provenance fields survive
-	expect(applied.actor_id).toBe("actor-1");
-	expect(applied.actor_display_name).toBe("Adam");
+	// Nobody confirmed whose device sent it, so it names no person here.
+	expect(applied.actor_id).toBeNull();
+	expect(applied.actor_display_name).toBeNull();
 	expect(applied.visibility).toBe("shared");
 	expect(applied.workspace_id).toBe("shared:team");
 	expect(applied.workspace_kind).toBe("shared");
@@ -556,8 +558,8 @@ describe("recordReplicationOp", () => {
 		const db2 = new Database(":memory:");
 		initTestSchema(db2);
 		try {
-			const result = applyReplicationOps(db2, [op], "dev-local");
-			expect(result.applied).toBe(1);
+			const sender = pairedSender(db2, "device-origin");
+			expect(applyReplicationOps(db2, [op], "dev-local", undefined, sender).applied).toBe(1);
 
 			const applied = db2
 				.prepare(
@@ -2795,20 +2797,20 @@ describe("applyReplicationOps", () => {
 		// recorded so it is acknowledged exactly once instead of being re-parsed
 		// (and re-errored) on every subsequent sync pass. Without recording, the
 		// inbound cursor could never safely advance past it.
+		const entityId = newId("dev-remote");
 		const op = makeReplicationOp({
 			op_id: "bad-payload",
+			entity_id: entityId,
 			payload_json: JSON.stringify("not-an-object"),
 		});
-		const r1 = applyReplicationOps(db, [op], "dev-local");
+		const r1 = applyFromSender(db, [op], "dev-local");
 		expect(r1.errors.length).toBe(1);
-		expect(memoryExists("key:test-1")).toBe(false);
+		expect(memoryExists(entityId)).toBe(false);
 
 		// Second pass: the op is already recorded, so it is idempotently skipped
 		// with no repeated error.
-		const r2 = applyReplicationOps(db, [op], "dev-local");
-		expect(r2.skipped).toBe(1);
-		expect(r2.applied).toBe(0);
-		expect(r2.errors.length).toBe(0);
+		const r2 = applyFromSender(db, [op], "dev-local");
+		expect(r2).toMatchObject({ skipped: 1, applied: 0, errors: [] });
 	});
 
 	it("does not count a delete for an unknown memory as applied", () => {
@@ -3746,7 +3748,7 @@ describe("applyReplicationOps", () => {
 		expect(mem.body_text).toContain("[REDACTED:internal_acme_token]");
 	});
 
-	it("redacts peer-controlled actor_display_name and origin_source", () => {
+	it("redacts a peer-controlled origin_source and stores no actor_display_name", () => {
 		const pat = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
 		const op = makeReplicationOp({
 			payload_json: toJson({
@@ -3757,14 +3759,14 @@ describe("applyReplicationOps", () => {
 				origin_source: `tool ${pat}`,
 			}),
 		});
-		const result = applyReplicationOps(db, [op], "dev-local");
+		const result = applyFromSender(db, [op], "dev-local");
 		expect(result.applied).toBe(1);
 		const mem = db
 			.prepare("SELECT actor_display_name, origin_source FROM memory_items WHERE import_key = ?")
 			.get("key:test-1") as { actor_display_name: string | null; origin_source: string | null };
-		expect(mem.actor_display_name ?? "").not.toContain(pat);
-		expect(mem.actor_display_name ?? "").toContain("[REDACTED:github_pat_classic]");
+		expect(mem.actor_display_name).toBeNull();
 		expect(mem.origin_source ?? "").not.toContain(pat);
+		expect(mem.origin_source ?? "").toContain("[REDACTED:github_pat_classic]");
 	});
 
 	it("redacts secrets in inbound peer payloads on update of existing row", () => {
@@ -4358,8 +4360,8 @@ function expectBootstrapDestinationFields(applied: Record<string, unknown>): voi
 	expect(applied.subtitle).toBe("BSub");
 	expect(applied.body_text).toBe("Bootstrap body");
 	expect(applied.confidence).toBe(0.9);
-	expect(applied.actor_id).toBe("actor-bs");
-	expect(applied.actor_display_name).toBe("Bootstrap Actor");
+	expect(applied.actor_id).toBeNull();
+	expect(applied.actor_display_name).toBeNull();
 	expect(applied.visibility).toBe("shared");
 	expect(applied.workspace_id).toBe("ws-bs");
 	expect(applied.workspace_kind).toBe("shared");
@@ -4376,6 +4378,18 @@ function expectBootstrapDestinationFields(applied: Record<string, unknown>): voi
 	expect(JSON.parse(applied.files_read as string)).toEqual(["bs-file-r"]);
 	expect(JSON.parse(applied.files_modified as string)).toEqual(["bs-file-w"]);
 	expect(applied.scope_id).toBe("bootstrap-work");
+}
+
+/** Applies a snapshot as the device that wrote its memories sends it. */
+async function applyOriginSnapshot(
+	db: InstanceType<typeof Database>,
+	items: SyncMemorySnapshotItem[],
+	reset: SyncResetRequired,
+) {
+	const { applyBootstrapSnapshot } = await import("./sync-bootstrap.js");
+	const origin = "device-bs-origin";
+	const sender = pairedSnapshotSender(db, "dev-local", origin);
+	return applyBootstrapSnapshot(db, origin, items, reset, undefined, sender);
 }
 
 describe("bootstrap snapshot round-trip parity", () => {
@@ -4421,8 +4435,6 @@ describe("bootstrap snapshot round-trip parity", () => {
 		`).run(sessionId, now, now);
 
 		// Build a snapshot page from the source DB (simulates the serving side)
-		const { applyBootstrapSnapshot } = await import("./sync-bootstrap.js");
-
 		const page = loadMemorySnapshotPageForPeer(db, {
 			scopeId: "bootstrap-work",
 			generation: 1,
@@ -4449,7 +4461,7 @@ describe("bootstrap snapshot round-trip parity", () => {
 			reason: "initial_bootstrap" as const,
 		};
 
-		const result = applyBootstrapSnapshot(db, "target-peer", page.items, resetInfo);
+		const result = await applyOriginSnapshot(db, page.items, resetInfo);
 		expect(result.ok).toBe(true);
 		expect(result.applied).toBeGreaterThanOrEqual(1);
 

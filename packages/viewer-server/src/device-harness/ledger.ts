@@ -384,6 +384,14 @@ const ALWAYS: Record<string, Check> = {
 				.filter((device) => liveCopies(seen, device, title).length > 1)
 				.map((device) => `${device} stores ${title} twice`),
 		),
+	"lists-nothing-it-holds": (_ledger, seen) =>
+		Object.entries(seen.devices).flatMap(([device, { memories, extraCopies }]) =>
+			Object.entries(memories).flatMap(([title, first]) =>
+				[first, ...(extraCopies[title] ?? [])]
+					.filter(({ listed }) => listed)
+					.map(({ revision }) => `${device} holds ${title} at revision ${revision} and lists it`),
+			),
+		),
 	"unclear-change-alters-no-copy": (ledger, seen) =>
 		memoriesOf(ledger).flatMap(([title, { twiceOn }]) =>
 			Object.entries(twiceOn)

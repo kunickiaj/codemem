@@ -9,6 +9,7 @@ import {
 	LEGACY_SOURCE_HISTORY_SCHEMA_SQL,
 } from "./legacy-source-history-store.js";
 import { LEGACY_SOURCE_RECEIPT_FIELD } from "./legacy-source-receipt.js";
+import { confirmedOwnSender } from "./memory-author-test-fixtures.js";
 import { recordCopyCreatedHere } from "./memory-copy-provenance.js";
 import {
 	ensureMemorySourceIdentitySchema,
@@ -208,6 +209,16 @@ function verifyCreator(deviceId: string) {
 		`INSERT INTO memory_source_bindings(entity_id, source_device_id, evidence, created_at)
 		 VALUES (?, ?, 'authenticated_namespace', ?)`,
 	).run(KEY, deviceId, NOW);
+}
+
+/**
+ * The creator and the device that serves its memory both belong to the person, who confirmed them,
+ * so that device may pass the memory on.
+ */
+function letForward(servingPeer: string, creator = AUTHOR) {
+	verifyCreator(creator);
+	for (const device of new Set([creator, servingPeer]))
+		confirmedOwnSender({ db, actorId: "local:person" }, device);
 }
 
 function copies(importKey = KEY) {
@@ -525,6 +536,8 @@ describe.each(SNAPSHOT_PATHS)("scoped snapshot receipts ($path)", ({ apply }) =>
 	);
 
 	it("denies a replica carrier and never creates a missing author's immutable binding", () => {
+		for (const device of [AUTHOR, CARRIER])
+			confirmedOwnSender({ db, actorId: "local:person" }, device);
 		seedReceiptCopy({ withBinding: false });
 		installSnapshotReceiptHistory();
 		expectSnapshotReceiptRefusal(() => receive());
@@ -702,6 +715,7 @@ describe.each(SNAPSHOT_PATHS)(
 		it("replaces the older copy when another device from the older setup serves the moved one", () => {
 			holdCopy({ scopeId: SOURCE });
 
+			letForward(CARRIER);
 			pull(CARRIER);
 
 			expect(copies()).toEqual([movedCopy]);
@@ -710,6 +724,7 @@ describe.each(SNAPSHOT_PATHS)(
 		it("replaces a copy held under a second older setup the record names", () => {
 			holdCopy({ scopeId: SECOND_SOURCE });
 
+			letForward(CARRIER);
 			pull(CARRIER);
 
 			expect(copies()).toEqual([movedCopy]);
@@ -729,6 +744,7 @@ describe.each(SNAPSHOT_PATHS)(
 			await leave(SOURCE, LOCAL);
 			holdCopy({ scopeId: SOURCE });
 
+			letForward(LATE);
 			pull(LATE);
 
 			expect(copies()).toEqual([movedCopy, olderCopy]);
@@ -740,6 +756,7 @@ describe.each(SNAPSHOT_PATHS)(
 				await lose();
 				holdCopy({ scopeId: SOURCE });
 
+				letForward(LATE);
 				apply(db, LATE, [snapshotItem(BOUNDARY, 3, "delete")], resetInfo(BOUNDARY));
 
 				expect(copies()).toHaveLength(2);
@@ -751,6 +768,7 @@ describe.each(SNAPSHOT_PATHS)(
 			await leave(SOURCE, LOCAL);
 			holdCopy({ scopeId: SOURCE });
 
+			letForward(CARRIER);
 			pull(CARRIER);
 
 			expect(copies()).toEqual([movedCopy]);
@@ -759,6 +777,7 @@ describe.each(SNAPSHOT_PATHS)(
 		it("keeps the device that created the memory when the snapshot does not name it", () => {
 			holdCopy({ scopeId: SOURCE, origin: "device-retired-author" });
 
+			letForward(CARRIER, "device-retired-author");
 			pull(CARRIER, BOUNDARY, 3, null);
 
 			expect(copies()).toEqual([{ ...movedCopy, origin_device_id: "device-retired-author" }]);
@@ -800,6 +819,7 @@ it.each([
 ] as const)(
 	"handles a deletion from %s during an ordinary merge",
 	(_case, servingPeer, title, body, deleted) => {
+		letForward(servingPeer);
 		holdCopy({ scopeId: BOUNDARY });
 		const deletion = {
 			...snapshotItem(BOUNDARY, 3, "delete"),
@@ -837,13 +857,15 @@ describe("a committed move, merged beside a copy already in the boundary", () =>
 
 	it("replaces the older copy also when the item is older than a private one", () => {
 		const echo = recordSharedVersionOfPrivateCopy();
+		confirmedOwnSender({ db, actorId: "local:person" }, AUTHOR);
 		const { entity_id: key, clock_rev, clock_updated_at, clock_device_id } = echo;
 		const clock = [clock_rev, clock_updated_at, clock_device_id] as const;
 		expect(olderThanPrivateOrMovedCopy(db, { key, clock })).toBe(true);
 
 		expect(merge(echo)).toMatchObject({ applied: 1, deleted: 1 });
 
-		expect(copies()).toEqual([expect.objectContaining({ rev: 4 }), movedCopy]);
+		const ownCopy = { ...movedCopy, origin_device_id: LOCAL };
+		expect(copies()).toEqual([expect.objectContaining({ rev: 4 }), ownCopy]);
 	});
 });
 
@@ -963,6 +985,7 @@ describe.each(SNAPSHOT_PATHS)(
 		it("delivers the live copy past a tombstone when a device added later serves it", () => {
 			holdCopy({ scopeId: SOURCE, active: false });
 
+			letForward(LATE);
 			pull(LATE);
 
 			expect(copies()).toContainEqual(movedCopy);
@@ -972,6 +995,7 @@ describe.each(SNAPSHOT_PATHS)(
 			holdCopy({ scopeId: SOURCE });
 			holdCopy({ scopeId: BOUNDARY, rev: 2 });
 
+			letForward(LATE);
 			pull(LATE);
 
 			expect(copies()).toEqual([movedCopy, olderCopy]);

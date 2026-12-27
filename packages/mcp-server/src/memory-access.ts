@@ -1,13 +1,26 @@
 import { randomUUID } from "node:crypto";
 import {
 	type CreatedMemory,
+	inOneSnapshot,
 	type MemoryFilters,
 	type MemoryItemResponse,
 	type MemoryStore,
 	PROJECT_NAME_SOURCE_METADATA_KEY,
 	toJson,
+	withAuthorChecks,
 } from "@codemem/core";
 import { resolveWriteProject } from "./project-scope.js";
+
+/**
+ * Memories as an answer may show them: a name from another device only where the check confirmed
+ * it. Read and checked together, so that both are about the same text.
+ */
+export function readForAnswer<T extends Parameters<typeof withAuthorChecks>[2][number]>(
+	store: MemoryStore,
+	read: () => T[],
+) {
+	return inOneSnapshot(store.db, () => withAuthorChecks(store.db, store.deviceId, read()));
+}
 
 export function getMemoryForMcp(
 	store: MemoryStore,

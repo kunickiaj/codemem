@@ -53,7 +53,10 @@ export function pair(store: MemoryStore, device: string, key = keyOf(device)): v
 	});
 }
 
-export function assign(store: MemoryStore, device: string, actorId = store.actorId): void {
+/** What the confirmation helpers need of a store, so a test that only has a database can use them. */
+type PersonStore = Pick<MemoryStore, "db" | "actorId">;
+
+export function assign(store: PersonStore, device: string, actorId = store.actorId): void {
 	store.db
 		.prepare(`INSERT INTO identity_devices(device_id, identity_id, display_name, status, provenance,
 				revision, migration_state, idempotency_key, created_at, updated_at)
@@ -76,7 +79,7 @@ export function recordBinding(db: MemoryStore["db"], device: string): void {
 			device_id, '2026-01-01' FROM identity_devices WHERE device_id = ?`).run(commit, device);
 }
 
-export function confirm(store: MemoryStore, device: string, shownFingerprint?: string): boolean {
+export function confirm(store: PersonStore, device: string, shownFingerprint?: string): boolean {
 	return confirmOwnDevice(store.db, {
 		deviceId: device,
 		localActorId: store.actorId,
@@ -88,7 +91,7 @@ export function confirm(store: MemoryStore, device: string, shownFingerprint?: s
  * What sync passes with changes from a paired device that the person confirmed as their own. For a
  * store that `openAuthorStore` didn't open.
  */
-export function confirmedOwnSender(store: MemoryStore, device: string) {
+export function confirmedOwnSender(store: PersonStore, device: string) {
 	const sender = pairedSender(store.db, device);
 	store.db
 		.prepare(`INSERT OR IGNORE INTO actors(actor_id, display_name, is_local, status, created_at, updated_at)

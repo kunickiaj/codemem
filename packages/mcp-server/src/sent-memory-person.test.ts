@@ -73,3 +73,33 @@ it("isn't in the answer of any tool that reads", async () => {
 	expect(Object.values(answers).filter((text) => text.includes(TITLE)).length).toBeGreaterThan(5);
 	expect(Object.keys(answers).filter((name) => answers[name]?.includes(SECRET))).toEqual([]);
 });
+
+it("gets no unconfirmed name from a memory's own fields, and is told so", async () => {
+	const id = receiveNamed(store);
+	const claimed = JSON.stringify({ actor_id: SECRET, actor_display_name: SECRET });
+	store.db
+		.prepare(`UPDATE memory_items SET actor_id = ?, actor_display_name = ?,
+			workspace_id = 'personal:' || ?, metadata_json = ?`)
+		.run(SECRET, SECRET, SECRET, claimed);
+	const all = { project: "atlas" };
+	const calls: [string, Record<string, unknown>][] = [
+		["memory_get", { memory_id: id }],
+		["memory_get_observations", { ids: [id] }],
+		["memory_expand", { ids: [id], include_observations: true, ...all }],
+		["memory_timeline", { memory_id: id, ...all }],
+		["memory_recent", all],
+		["memory_search", { query: "sentinel", ...all }],
+		["memory_pack", { context: "sentinel", ...all }],
+	];
+	for (const [name, args] of calls) {
+		const answer = JSON.stringify(await callCodememToolLocally(store, name, args));
+		expect(answer, name).toContain('"author_check":"unchecked"');
+		expect(answer, name).not.toContain(SECRET);
+	}
+	for (const name of ["memory_search_index", "memory_explain", "memory_distill_candidates"]) {
+		const args = { query: "sentinel", ids: [id], ...all };
+		expect(JSON.stringify(await callCodememToolLocally(store, name, args)), name).not.toContain(
+			SECRET,
+		);
+	}
+});

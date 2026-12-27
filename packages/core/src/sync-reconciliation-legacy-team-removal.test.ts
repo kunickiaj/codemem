@@ -491,15 +491,15 @@ describe("keeping a copy after a Team removal", () => {
 	});
 
 	it.each(["absent", "revoked"])(
-		"applies an internal delete without inbound validation when membership is %s",
+		"refuses a delete that names no sender when membership is %s",
 		(membership) => {
 			receivePair(REVIEW);
 			removeFromTeam();
 			if (membership === "revoked") addMembership(REVIEW, LOCAL, membership);
 			cleanUp(NARROWED);
 
-			expect(applyReplicationOps(db, [op("delete", {})], LOCAL)).toMatchObject({ applied: 1 });
-			expect(labels()).toEqual(["unrelated"]);
+			expect(applyReplicationOps(db, [op("delete", {})], LOCAL)).toMatchObject({ rejected: 1 });
+			expect(labels()).toEqual(["team", "unrelated"]);
 		},
 	);
 

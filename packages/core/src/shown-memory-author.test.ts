@@ -14,7 +14,7 @@ import {
 	text,
 } from "./memory-author-check-test-fixtures.js";
 import { assign, confirm, recordBinding } from "./memory-author-test-fixtures.js";
-import { shownAuthors, uncheckedAuthorCondition } from "./shown-memory-author.js";
+import { shownAuthors, uncheckedAuthorCondition, withAuthorChecks } from "./shown-memory-author.js";
 import type { MemoryStore } from "./store.js";
 
 /* What a reader is told about who wrote a memory. Ada uses this device. */
@@ -28,8 +28,8 @@ vi.mock("./memory-author-switch.js", () => ({
 
 const MIAS = idFrom(MIA);
 const CLAIMS = { actor_id: "ada", actor_display_name: "Ada" };
-const UNCHECKED = { check: "unchecked", name: null, self: false };
-const UNCONFIRMED = { check: "unconfirmed", name: null, self: false };
+const UNCHECKED = { check: "unchecked", name: null, actorId: null, self: false };
+const UNCONFIRMED = { check: "unconfirmed", name: null, actorId: null, self: false };
 
 let db: Db;
 
@@ -80,7 +80,7 @@ describe("a memory that was checked when it arrived", () => {
 	it("gets the name when somebody confirms the device later", () => {
 		deliver();
 		assignToMia();
-		expect(shown()).toEqual({ check: "confirmed", name: "Mia", self: false });
+		expect(shown()).toEqual({ check: "confirmed", name: "Mia", actorId: "mia", self: false });
 	});
 
 	it("loses the name when the assignment ends", () => {
@@ -94,7 +94,7 @@ describe("a memory that was checked when it arrived", () => {
 		assign(ada(), MIA);
 		confirm(ada(), MIA, FINGERPRINT);
 		deliver();
-		expect(shown()).toEqual({ check: "confirmed", name: "Ada", self: true });
+		expect(shown()).toEqual({ check: "confirmed", name: "Ada", actorId: "ada", self: true });
 	});
 
 	it("names the person that the device was given to later", () => {
@@ -104,7 +104,7 @@ describe("a memory that was checked when it arrived", () => {
 		expect(db.prepare("SELECT actor_id FROM memory_items").pluck().get()).toBe("ada");
 		db.exec("DELETE FROM identity_devices");
 		assignToMia();
-		expect(shown()).toEqual({ check: "confirmed", name: "Mia", self: false });
+		expect(shown()).toEqual({ check: "confirmed", name: "Mia", actorId: "mia", self: false });
 	});
 
 	it("counts as unchecked once the stored copy changes", () => {
@@ -140,4 +140,56 @@ it("says nothing while the check is off", () => {
 	hold(db, MIAS, { ...CLAIMS, origin_device_id: TOM });
 	expect(shown()).toBeUndefined();
 	expect(countUnchecked()).toBeNull();
+});
+
+describe("an answer that carries a memory, outside the Feed", () => {
+	const claimed = { actor_id: "tom", actor_display_name: "Tom", workspace_id: "personal:tom" };
+	const answer = () => {
+		const id = db.prepare("SELECT id FROM memory_items").pluck().get() as number;
+		const import_metadata = JSON.stringify({
+			...claimed,
+			workspace_id: ` ${claimed.workspace_id} `,
+		});
+		const metadata_json = { ...claimed, origin_device_id: MIAS, note: "kept", import_metadata };
+		return { id, ...claimed, metadata_json, metadata: { ...metadata_json } };
+	};
+	const given = () => withAuthorChecks(db, SELF, [answer()])[0];
+	// An earlier import's metadata loses the same fields, also when it is JSON in text.
+	const rest = { origin_device_id: MIAS, note: "kept", import_metadata: {} };
+	const nobody = { actor_id: null, actor_display_name: null, workspace_id: null };
+
+	it.each(["unchecked", "unconfirmed"])("holds no person while the author is %s", (state) => {
+		if (state === "unchecked") hold(db, MIAS, { origin_device_id: MIA });
+		else deliver();
+		expect(given()).toStrictEqual({
+			id: expect.any(Number),
+			...nobody,
+			metadata_json: rest,
+			metadata: rest,
+			author_check: state,
+		});
+	});
+
+	it("holds only the person that the check confirmed", () => {
+		assignToMia();
+		deliver();
+		const mia = { actor_id: "mia", actor_display_name: "Mia" };
+		expect(given()).toStrictEqual({
+			id: expect.any(Number),
+			...mia,
+			workspace_id: null,
+			metadata_json: rest,
+			metadata: { ...rest, ...mia },
+			author_check: "confirmed",
+		});
+	});
+
+	it("is left as it is for a memory made here, and while the check is off", () => {
+		hold(db, idFrom(SELF), { origin_device_id: SELF, metadata_json: "{}" });
+		expect(given()).toStrictEqual(answer());
+		db.exec("DELETE FROM memory_items");
+		check.on = false;
+		deliver();
+		expect(given()).toStrictEqual(answer());
+	});
 });

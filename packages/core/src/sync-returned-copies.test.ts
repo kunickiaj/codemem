@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { applyCoordinatorFreeOps } from "./coordinator-free-lane.js";
 import { type ExportPayload, importMemories } from "./export-import.js";
+import { confirmedOwnSender } from "./memory-author-test-fixtures.js";
 import { storePlacementId } from "./memory-placement.js";
 import { writeMemoryRevision } from "./memory-revision-writes.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
@@ -41,7 +42,6 @@ import {
 import {
 	failUnappliedRecording,
 	initTestSchema,
-	insertTestPeer,
 	pairedSender,
 	pairedSnapshotSender,
 } from "./test-utils.js";
@@ -79,9 +79,11 @@ let recordedSpace: string | null;
 let memoryId: number;
 let key: string;
 
+/** One person has all the devices and confirmed each on the others, so each may send any memory. */
 async function prepare(db: Db, id: string) {
 	recordTestLocalIdentity(db, id);
-	for (const peer of DEVICES) if (peer !== id) insertTestPeer(db, peer);
+	for (const peer of DEVICES)
+		if (peer !== id) confirmedOwnSender({ db, actorId: `local:${id}` }, peer);
 	for (const scopeId of [OLD, NEW]) {
 		db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type, coordinator_id,
 			group_id, membership_epoch, status, created_at, updated_at)

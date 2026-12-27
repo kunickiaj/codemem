@@ -16,6 +16,7 @@ import {
 } from "@codemem/core";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { newId } from "../../core/src/memory-author-test-fixtures.js";
 import { confirmTestProjectSpaces } from "../../core/src/project-space-test-fixtures.js";
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
 import { syncProtocolRoutes } from "./routes/sync.js";
@@ -417,14 +418,14 @@ function holdLocalRow(scopeId: string, importKey: string) {
 }
 
 describe("a push naming a key stored here in a scope that never syncs", () => {
-	function localRow(scopeId: string) {
+	function localRow(scopeId: string, key = "local-key") {
 		return store.db
-			.prepare("SELECT * FROM memory_items WHERE import_key = 'local-key' AND scope_id = ?")
-			.get(scopeId);
+			.prepare("SELECT * FROM memory_items WHERE import_key = ? AND scope_id = ?")
+			.get(key, scopeId);
 	}
 
 	it.each(["local-notes", "local-default"])(
-		"leaves the %s row alone and keeps the peer's copy in the shared Space",
+		"leaves the %s row alone, and stores no copy for a peer that didn't create the memory",
 		async (scopeId) => {
 			holdLocalRow(scopeId, "local-key");
 			const before = localRow(scopeId);
@@ -433,11 +434,30 @@ describe("a push naming a key stored here in a scope that never syncs", () => {
 				body: { sync_capability: "scoped", ops: [memoryOp(SHARED_SCOPE, "local-key", 2)] },
 			});
 
+			// The reply says neither why nothing was applied nor where the local row is.
+			expect(response).toMatchObject({ status: 200, body: { applied: 0, rejected: 0 } });
+			expect(JSON.stringify(response.body)).not.toContain(scopeId);
+			expect(localRow(scopeId)).toEqual(before);
+			expect(localRow(SHARED_SCOPE)).toBeUndefined();
+		},
+	);
+
+	it.each(["local-notes", "local-default"])(
+		"leaves the %s row alone and keeps the creator's copy in the shared Space",
+		async (scopeId) => {
+			const key = newId(peer.deviceId);
+			holdLocalRow(scopeId, key);
+			const before = localRow(scopeId, key);
+
+			const response = await request("/v1/ops", {
+				body: { sync_capability: "scoped", ops: [memoryOp(SHARED_SCOPE, key, 2)] },
+			});
+
 			// The reply looks like any accepted push, so it reveals nothing about the local row.
 			expect(response).toMatchObject({ status: 200, body: { applied: 1, rejected: 0 } });
 			expect(JSON.stringify(response.body)).not.toContain(scopeId);
-			expect(localRow(scopeId)).toEqual(before);
-			expect(localRow(SHARED_SCOPE)).toMatchObject({ body_text: "Peer content" });
+			expect(localRow(scopeId, key)).toEqual(before);
+			expect(localRow(SHARED_SCOPE, key)).toMatchObject({ body_text: "Peer content" });
 		},
 	);
 });

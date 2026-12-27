@@ -203,7 +203,8 @@ describe("removing the copy", () => {
 			await post(app, { memory_id: id, revision: await shownRevision(app, id) }),
 		);
 		const { confirmation } = prepared.body as { confirmation: string };
-		// Assert: preparing changes no memory and returns only what a person can read.
+		// Assert: preparing changes no memory and returns only what a person can read. Nothing says who
+		// wrote this copy, so it names nobody.
 		expect(prepared).toEqual({
 			status: 200,
 			body: {
@@ -215,7 +216,6 @@ describe("removing the copy", () => {
 					title: "Shared copy",
 					project: "api",
 					created_at: NOW,
-					resolved_actor_display_name: "Ada Author",
 				},
 			},
 		});

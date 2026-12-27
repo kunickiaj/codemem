@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
+import { confirmedOwnSender, newId } from "./memory-author-test-fixtures.js";
 import { recordCopyRemovedHere } from "./memory-copy-provenance.js";
 import {
 	recordTestLocalIdentity,
@@ -65,7 +66,7 @@ const BOUNDARY = {
 	baseline_cursor: BASELINE,
 	retained_floor_cursor: null,
 };
-const MOVED = "memory:moved";
+const MOVED = newId(AUTHOR);
 const OTHER = "memory:other";
 
 let local: Db;
@@ -422,9 +423,11 @@ describe("a move older than a version that another device wrote", () => {
 			created_at: at,
 			payload_json: JSON.stringify({ ...payload, title: "edited", metadata_json: metadata }),
 		};
-		const result = applyReplicationOps(local, [edit], LOCAL, undefined, {
-			...pairedSender(local, writer),
-		});
+		// The person confirmed both devices as their own, so one may change what the other wrote.
+		const person = { db: local, actorId: "local:person" };
+		confirmedOwnSender(person, AUTHOR);
+		const sender = confirmedOwnSender(person, writer);
+		const result = applyReplicationOps(local, [edit], LOCAL, undefined, sender);
 		expect(result).toMatchObject({ applied: 1, errors: [] });
 	}
 

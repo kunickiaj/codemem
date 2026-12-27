@@ -44,6 +44,7 @@ it.each([false, true])(
 	"rejects ambiguous history-scoped operations without writes (membership validation %s)",
 	(validate) => {
 		const original = queued();
+		const sender = pairedSender(db, "source");
 		db.transaction(() => retire())();
 		db.prepare("DELETE FROM replication_ops").run();
 		const payload = JSON.parse(original.payload_json ?? "{}");
@@ -69,14 +70,11 @@ it.each([false, true])(
 						clock_rev: 99999,
 						payload_json: JSON.stringify(test.payload),
 					};
-					const before = db.serialize();
-					const result = applyReplicationOps(
-						db,
-						[op],
-						"receiver",
-						undefined,
-						validate ? { inboundScopeValidation: { enabled: true, peerDeviceId: "source" } } : {},
-					);
+					const before = stored();
+					const result = applyReplicationOps(db, [op], "receiver", undefined, {
+						...sender,
+						inboundScopeValidation: { enabled: validate, peerDeviceId: "source" },
+					});
 					expect(result).toMatchObject({
 						applied: 0,
 						skipped: 1,
@@ -84,7 +82,7 @@ it.each([false, true])(
 						conflicts: 0,
 						errors: [],
 					});
-					expect(db.serialize().equals(before)).toBe(true);
+					expect(stored()).toEqual(before);
 					const filtered = filterReplicationOpsForSyncWithStatus(db, [op], "peer", {
 						applyScopeFilter: false,
 						supportsReassignScope: true,
@@ -94,7 +92,7 @@ it.each([false, true])(
 				}
 			}
 			for (const scope of [null, ""]) {
-				const before = db.serialize();
+				const before = stored();
 				const result = applyReplicationOps(
 					db,
 					[
@@ -108,9 +106,11 @@ it.each([false, true])(
 						},
 					],
 					"receiver",
+					undefined,
+					sender,
 				);
 				expect(result.skipped).toBe(1);
-				expect(db.serialize().equals(before)).toBe(true);
+				expect(stored()).toEqual(before);
 			}
 		}
 	},
@@ -208,10 +208,11 @@ it("checks reassignment sides and cleanup targets without denying a valid destin
 			payload_json: JSON.stringify({ cleanup_scope_id: "different" }),
 		},
 	];
+	const sender = pairedSender(db, "source");
 	for (const op of invalid) {
-		const before = db.serialize();
-		expect(applyReplicationOps(db, [op], "receiver").skipped).toBe(1);
-		expect(db.serialize().equals(before)).toBe(true);
+		const before = stored();
+		expect(applyReplicationOps(db, [op], "receiver", undefined, sender).skipped).toBe(1);
+		expect(stored()).toEqual(before);
 		expect(
 			filterReplicationOpsForSyncWithStatus(db, [op], "receiver", {
 				applyScopeFilter: false,
@@ -226,6 +227,19 @@ it("checks reassignment sides and cleanup targets without denying a valid destin
 		}).applied,
 	).toBe(1);
 });
+
+/** Every table except the ones that count what each device sent. */
+function stored(): Record<string, unknown[]> {
+	const tables = db
+		.prepare(
+			"SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sync_transfer_%'",
+		)
+		.pluck()
+		.all() as string[];
+	return Object.fromEntries(
+		tables.map((name) => [name, db.prepare(`SELECT * FROM "${name}"`).all()]),
+	);
+}
 
 function retire(input = retirement, sender = "source") {
 	recordMemoryScopeRetirement(db, input, { authenticatedSourceDeviceId: sender, now });
@@ -310,9 +324,11 @@ it("rejects the original peer-overwritten-origin attack on an unverified histori
 		clock_rev: 101,
 		payload_json: JSON.stringify(payload),
 	};
-	expect(applyReplicationOps(db, [forged], "receiver").applied).toBe(1);
+	const sender = pairedSender(db, "attacker");
+	const result = applyReplicationOps(db, [forged], "receiver", undefined, sender);
+	expect(result).toMatchObject({ applied: 0, refused: 1 });
 	const origin = db.prepare("SELECT origin_device_id FROM memory_items").pluck();
-	// Replication no longer relabels a stored creator, but older stores can hold one it relabeled.
+	// Such a change is refused, but older stores can hold an origin that one relabeled.
 	expect(origin.get()).toBe("source");
 	db.prepare("UPDATE memory_items SET origin_device_id = 'attacker'").run();
 	expect(origin.get()).toBe("attacker");
@@ -475,7 +491,7 @@ it("replays a completed move without writes after its destination is retired by 
 			{ authenticatedSourceDeviceId: "source", now },
 		);
 	})();
-	const before = db.serialize();
+	const before = stored();
 	const changes = db.prepare("SELECT total_changes()").pluck().get();
 	expect(recordScopeReassignment(db, request)).toEqual(completed);
 	expect(() => recordScopeReassignment(db, { ...request, newScopeId: "different" })).toThrow(
@@ -492,7 +508,7 @@ it("replays a completed move without writes after its destination is retired by 
 		"final",
 	);
 	expect(db.prepare("SELECT total_changes()").pluck().get()).toBe(changes);
-	expect(db.serialize().equals(before)).toBe(true);
+	expect(stored()).toEqual(before);
 });
 
 it.each(["missing", "revision mismatch"])(
@@ -527,9 +543,9 @@ it.each(["missing", "revision mismatch"])(
 				completed.newOpId,
 			);
 		}
-		const before = db.serialize();
+		const before = stored();
 		expect(() => recordScopeReassignment(db, request)).toThrow("reassign_replay_conflict");
-		expect(db.serialize().equals(before)).toBe(true);
+		expect(stored()).toEqual(before);
 	},
 );
 

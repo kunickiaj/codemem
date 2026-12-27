@@ -360,6 +360,7 @@ describe("on a device that shares", () => {
 		const { offers } = await report({ id: "author", link: "space" }, [CAPTURE]);
 		const restored = { id: "author", link: "space", directory: "restored" } as const;
 		const before = await report(restored, [
+			{ do: "confirm own", device: "C" },
 			{ do: "replace", from: "C", items: offers.C?.snapshot ?? [] },
 		]);
 		expect(before.held.quartz).toMatchObject({ writtenHere: false, sessionLabel: "Alpha" });

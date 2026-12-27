@@ -14,6 +14,7 @@ import {
 } from "./coordinator-free-lane.js";
 import { seedEarlierProjectMove } from "./earlier-project-move-test-fixtures.js";
 import { type ExportPayload, exportMemories, importMemories } from "./export-import.js";
+import { confirmedOwnSender } from "./memory-author-test-fixtures.js";
 import { memoryWrittenHere } from "./memory-copy-provenance.js";
 import { writeMemoryRevision } from "./memory-revision-writes.js";
 import { recordPairAcceptance } from "./pair-acceptance.js";
@@ -127,6 +128,8 @@ export type Step =
 	| ({ do: "roster" } & Roster)
 	/** Applies the sender's next ops, as an ordinary pass does. */
 	| { do: "pull"; from: DeviceId; ops: ReplicationOp[] }
+	/** The person confirms in Devices that this device is theirs too. */
+	| { do: "confirm own"; device: DeviceId }
 	/** Merges a snapshot, as a pass does to recover a populated Space or to read a paired peer. */
 	| { do: "merge"; from: DeviceId; items: SyncMemorySnapshotItem[] }
 	/** Deletes the Space's copies and takes the snapshot's. A pass does this to an empty Space only. */
@@ -257,6 +260,9 @@ async function runStep(device: Device, step: Exclude<Step, { do: "report" }>): P
 		}
 		case "roster":
 			return refreshRoster(store.db, keysDir, step);
+		case "confirm own":
+			confirmedOwnSender(store, step.device);
+			return;
 		case "pull":
 			return receiveOps(device, step.from, step.ops);
 		case "merge":

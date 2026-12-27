@@ -200,8 +200,9 @@ export function DeviceQuestions({
 			<h3 id="devices-questions-heading">Confirm devices</h3>
 			{asked.length > 0 ? (
 				<p>
-					codemem will use your answers to check who wrote the memories this device receives. Sync
-					doesn't change yet. If a device isn't yours, change its Identity below.
+					codemem uses your answers to check who wrote the memories this device receives. Until you
+					answer, some changes from these devices aren't applied. If a device isn't yours, change
+					its Identity below.
 				</p>
 			) : null}
 			<p

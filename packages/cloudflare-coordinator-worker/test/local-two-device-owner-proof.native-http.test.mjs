@@ -900,13 +900,15 @@ async function scopedCaptureAcceptance(f) {
 	assert.equal(pushed[0].headers.get("X-Opencode-Device"), f.a.deviceId);
 	assert.ok(pushed[0].headers.get("X-Opencode-Signature"));
 	const received = f.b.store.db.prepare("SELECT * FROM memory_items WHERE import_key=?").get(memory.import_key);
-	for (const field of ["kind", "title", "body_text", "confidence", "tags_text", "actor_id", "actor_display_name", "origin_device_id", "visibility", "workspace_id", "workspace_kind", "scope_id", "trust_state", "origin_source", "project", "import_key", "created_at", "updated_at", "rev"]) {
+	for (const field of ["kind", "title", "body_text", "confidence", "tags_text", "origin_device_id", "visibility", "workspace_id", "workspace_kind", "scope_id", "trust_state", "origin_source", "project", "import_key", "created_at", "updated_at", "rev"]) {
 		assert.equal(received[field], memory[field], `Portable field ${field}`);
 	}
 	assert.ok(memory.dedup_key, "A has a local deduplication key");
 	assert.equal(received.dedup_key, null, "A's session-local deduplication key is not replicated");
 	assert.equal(received.origin_device_id, f.a.deviceId);
-	assert.equal(received.actor_id, f.link.identityId);
+	// B has no record yet that A is this person's device, so it stores no person for the memory.
+	assert.equal(memory.actor_id, f.link.identityId);
+	assert.deepEqual([received.actor_id, received.actor_display_name], [null, null]);
 	const session = f.b.store.db.prepare("SELECT * FROM sessions WHERE id=?").get(received.session_id);
 	assert.equal(session.cwd, null, "direct replication creates no copy of A's local directory");
 	assert.equal(session.project, "synthetic-project");

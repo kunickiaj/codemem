@@ -5,22 +5,33 @@ import Database from "better-sqlite3";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { asEarlierRelease, stepsForOpenStore } from "./exclusive-store-upgrade-test-fixtures.js";
 import { rewindCopyWrites } from "./learning-capture-fixtures.js";
+import { confirmedOwnSender } from "./memory-author-test-fixtures.js";
 import { now, reset, useLocalCaptureFixture } from "./memory-local-capture-test-fixtures.js";
 import { SHARING_REFUSAL } from "./memory-sharing-test-fixtures.js";
 import { recordProjectBoundaryMigration } from "./project-boundary-migration-records.js";
 import { keepMoveCopy } from "./project-move-arrival.js";
 import { applySchemaMigrations } from "./schema-migrations.js";
+import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { MemoryStore } from "./store.js";
 import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
 import { applyReplicationOps, backfillReplicationOps } from "./sync-replication.js";
+import { pairedSender, pairedSnapshotSender } from "./test-utils.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 
+/** An earlier release doesn't check who wrote an arriving memory. */
+const check = vi.hoisted(() => ({ on: true }));
+vi.mock("./memory-author-switch.js", () => ({
+	get MEMORY_AUTHOR_CHECK_ENABLED() {
+		return check.on;
+	},
+}));
+
 const { fixture, remember, captureOp, row, enroll, factRows } = useLocalCaptureFixture();
+const DEVICE = "capture-device";
 const PEER = "peer";
-/** Spaces this device can read without a coordinator, so their memories can be shared again. */
+/** Spaces that this device and the peer are proven members of. */
 const SPACE = "local-space";
 const OTHER_SPACE = "other-local-space";
-const spaceReset = { ...reset, scope_id: SPACE };
 const marks = () =>
 	(factRows("memory_copy_foreign_writes") as { op_id: string | null }[]).filter(
 		({ op_id }) => op_id !== null,
@@ -29,13 +40,51 @@ const marks = () =>
 beforeEach(() => {
 	const { db } = fixture.store;
 	const space = db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type,
-		membership_epoch, status, created_at, updated_at)
-		VALUES (?, 'Local Space', 'user', 'local', 0, 'active', ?, ?)`);
-	for (const id of [SPACE, OTHER_SPACE]) space.run(id, now, now);
+		coordinator_id, group_id, membership_epoch, status, created_at, updated_at)
+		VALUES (?, 'Space', 'team', 'coordinator', 'coordinator', 'group', 1, 'active', ?, ?)`);
+	const member = db.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status,
+		membership_epoch, updated_at) VALUES (?, ?, 'member', 'active', 1, ?)`);
+	for (const id of [SPACE, OTHER_SPACE]) {
+		space.run(id, now, now);
+		for (const device of [DEVICE, PEER]) member.run(id, device, now);
+	}
 	db.prepare(`INSERT INTO project_scope_mappings(workspace_identity, project_pattern, scope_id,
 		priority, source, created_at, updated_at)
 		VALUES ('/tmp/test', '/tmp/test', ?, 100, 'user', ?, ?)`).run(SPACE, now, now);
 });
+
+/** Enrolls this device, which makes the Spaces readable, and confirms the peer as the person's own. */
+async function enrollWithPeer(): Promise<void> {
+	const publicKey = enroll(DEVICE);
+	const { store, keysDir } = fixture;
+	confirmedOwnSender(store, PEER);
+	await refreshTestScopeRows(store.db, { [DEVICE]: publicKey }, { keysDir });
+}
+
+/** Applies ops as the peer sent them. */
+const receive = (ops: ReplicationOp[]) =>
+	applyReplicationOps(
+		fixture.store.db,
+		ops,
+		fixture.store.deviceId,
+		undefined,
+		pairedSender(fixture.store.db, PEER),
+	);
+
+/** Applies a snapshot as the peer sent it. */
+const receiveSnapshot = (
+	write: typeof applyBootstrapSnapshot,
+	items: SyncMemorySnapshotItem[],
+	scope_id: string,
+) =>
+	write(
+		fixture.store.db,
+		PEER,
+		items,
+		{ ...reset, scope_id },
+		undefined,
+		pairedSnapshotSender(fixture.store.db, fixture.store.deviceId, PEER),
+	);
 
 function peerOp(id: number, change: Partial<ReplicationOp> = {}): ReplicationOp {
 	const op = captureOp(id);
@@ -72,7 +121,7 @@ function snapshotItem(op: ReplicationOp): SyncMemorySnapshotItem {
 }
 
 function apply(op: ReplicationOp): void {
-	const result = applyReplicationOps(fixture.store.db, [op], fixture.store.deviceId);
+	const result = receive([op]);
 	expect(result).toMatchObject({ applied: 1, errors: [] });
 }
 
@@ -82,8 +131,8 @@ function visitBySeparateCopy(id: number): void {
 	const item = snapshotItem(peerOp(id));
 	const held = store.db.prepare("SELECT id FROM memory_items").pluck().all() as number[];
 	for (const each of held) store.updateMemoryVisibility(each, "private");
-	expect(applyBootstrapSnapshot(store.db, PEER, [item], spaceReset)).toMatchObject({ applied: 1 });
-	expect(applyBootstrapSnapshot(store.db, PEER, [], spaceReset)).toMatchObject({ deleted: 1 });
+	expect(receiveSnapshot(applyBootstrapSnapshot, [item], SPACE)).toMatchObject({ applied: 1 });
+	expect(receiveSnapshot(applyBootstrapSnapshot, [], SPACE)).toMatchObject({ deleted: 1 });
 }
 
 /** Whether Only me then Share works, on a copy an earlier delete may have hidden. */
@@ -127,8 +176,8 @@ const matrix = Object.entries(changesInPlace).flatMap(([name, change]) =>
 
 it.each(matrix)(
 	"marks a copy that $name changes, with the clock of $clock",
-	({ change, clock }) => {
-		enroll();
+	async ({ change, clock }) => {
+		await enrollWithPeer();
 		const [id, other] = [remember(), remember("Another capture")];
 		visitBySeparateCopy(id);
 		expect(marks()).toEqual([]);
@@ -147,8 +196,8 @@ it.each(matrix)(
 	},
 );
 
-it("marks a summary that a delete changes", () => {
-	enroll();
+it("marks a summary that a delete changes", async () => {
+	await enrollWithPeer();
 	const { store, sessionId } = fixture;
 	const id = store.remember(sessionId, "session_summary", "Summary", "Summary body", 0.8);
 
@@ -159,9 +208,11 @@ it("marks a summary that a delete changes", () => {
 	expect(canShare(id)).toBe(false);
 });
 
-it("records nothing for a copy received from another device", () => {
-	enroll();
-	const op = { ...peerOp(remember()), entity_id: "received" };
+it("records nothing for a copy received from another device", async () => {
+	await enrollWithPeer();
+	const sent = peerOp(remember(), { entity_id: "received" });
+	const payload = { ...JSON.parse(sent.payload_json ?? "{}"), origin_device_id: PEER };
+	const op = { ...sent, payload_json: JSON.stringify(payload) };
 	apply({ ...op, op_id: "received" });
 	const { db } = fixture.store;
 	const received = db.prepare("SELECT id FROM memory_items WHERE import_key = 'received'");
@@ -172,18 +223,18 @@ it("records nothing for a copy received from another device", () => {
 	expect(factRows("memory_copy_foreign_writes")).toEqual([]);
 });
 
-it("leaves the copy unmarked when the update is stale or fails", () => {
-	enroll();
+it("leaves the copy unmarked when the update is stale or fails", async () => {
+	await enrollWithPeer();
 	const id = remember();
-	const { db, deviceId } = fixture.store;
+	const { db } = fixture.store;
 	const stale = peerOp(id, { clock_rev: 0 });
-	expect(applyReplicationOps(db, [stale], deviceId)).toMatchObject({ applied: 0, conflicts: 1 });
+	expect(receive([stale])).toMatchObject({ applied: 0, conflicts: 1 });
 	// An echo of this device's own revision.
 	const echo = { ...captureOp(id), op_id: "echo", device_id: PEER };
-	expect(applyReplicationOps(db, [echo], deviceId)).toMatchObject({ applied: 0, conflicts: 1 });
+	expect(receive([echo])).toMatchObject({ applied: 0, conflicts: 1 });
 	db.exec(`CREATE TRIGGER fail_apply BEFORE INSERT ON replication_ops WHEN NEW.device_id = 'peer'
 		BEGIN SELECT RAISE(ABORT, 'apply_failed'); END`);
-	const failed = applyReplicationOps(db, [{ ...peerOp(id), op_id: "failed" }], deviceId);
+	const failed = receive([{ ...peerOp(id), op_id: "failed" }]);
 	expect(failed).toMatchObject({ applied: 0, errors: [expect.stringContaining("apply_failed")] });
 	db.exec("DROP TRIGGER fail_apply");
 
@@ -191,8 +242,8 @@ it("leaves the copy unmarked when the update is stale or fails", () => {
 	expect(canShare(id)).toBe(true);
 });
 
-it("doesn't take another op for a revision that has no recorded op", () => {
-	enroll();
+it("doesn't take another op for a revision that has no recorded op", async () => {
+	await enrollWithPeer();
 	const [id, other] = [remember(), remember("Another capture")];
 	const { store } = fixture;
 	store.updateMemoryVisibility(id, "private");
@@ -204,7 +255,7 @@ it("doesn't take another op for a revision that has no recorded op", () => {
 		{ ...late, ...revision, op_id: "older-revision", clock_rev: 4 },
 		{ ...late, ...revision, op_id: "older-time", clock_updated_at: "2020-01-01T00:00:00.000Z" },
 	];
-	expect(applyReplicationOps(store.db, stale, store.deviceId)).toMatchObject({ conflicts: 2 });
+	expect(receive(stale)).toMatchObject({ conflicts: 2 });
 	// Another memory, at the same revision and time.
 	apply({ ...otherOp, ...revision });
 
@@ -216,8 +267,8 @@ it("doesn't take another op for a revision that has no recorded op", () => {
 it.each([
 	["its op", "replication_ops"],
 	["the copy its op names", "replication_op_copies"],
-])("keeps a copy shareable when Only me can't record %s", (_name, table) => {
-	enroll();
+])("keeps a copy shareable when Only me can't record %s", async (_name, table) => {
+	await enrollWithPeer();
 	const [id, changed, other] = [remember(), remember("Changed"), remember("Other")];
 	const { store } = fixture;
 	const late = { ...peerOp(id), op_id: "late", clock_device_id: "another-device" };
@@ -237,7 +288,7 @@ it.each([
 	// At the same revision and time, from a device whose ID sorts first, so the edit stands.
 	const { rev, updated_at } = row(id) as { rev: number; updated_at: string };
 	const tied = { ...late, clock_rev: rev, clock_updated_at: updated_at };
-	expect(applyReplicationOps(store.db, [tied], store.deviceId)).toMatchObject({ conflicts: 1 });
+	expect(receive([tied])).toMatchObject({ conflicts: 1 });
 
 	expect(row(id).visibility).toBe("private");
 	expect(factRows("memory_copy_foreign_writes")).toEqual(before);
@@ -245,22 +296,22 @@ it.each([
 	expect(canShare(changed)).toBe(false);
 });
 
-it("doesn't take an echo of its own revision for a change once its ops are pruned", () => {
-	enroll();
+it("doesn't take an echo of its own revision for a change once its ops are pruned", async () => {
+	await enrollWithPeer();
 	const id = remember();
 	const { store } = fixture;
 	store.updateMemoryVisibility(id, "private");
 	const echo = { ...captureOp(id), op_id: "echo", device_id: PEER };
 	store.db.exec("DELETE FROM replication_ops");
 
-	expect(applyReplicationOps(store.db, [echo], store.deviceId)).toMatchObject({ conflicts: 1 });
+	expect(receive([echo])).toMatchObject({ conflicts: 1 });
 
 	expect(marks()).toEqual([]);
 	expect(canShare(id)).toBe(true);
 });
 
-it("keeps the mark when this device records the pruned op again under the same ID", () => {
-	enroll();
+it("keeps the mark when this device records the pruned op again under the same ID", async () => {
+	await enrollWithPeer();
 	const id = remember();
 	const { store } = fixture;
 	const op = peerOp(id);
@@ -277,11 +328,13 @@ it("keeps the mark when this device records the pruned op again under the same I
 	expect(canShare(id)).toBe(false);
 });
 
-it("doesn't mark an edit made here while the store runs under another device ID", () => {
-	enroll();
+it("doesn't mark an edit made here while the store runs under another device ID", async () => {
+	await enrollWithPeer();
 	const id = remember();
 	const { store } = fixture;
 	const { deviceId } = store;
+	// A Space of this store only stays readable under the other ID.
+	store.db.exec("UPDATE replication_scopes SET authority_type = 'local'");
 	store.deviceId = "configured-later";
 	store.updateMemoryVisibility(id, "private");
 	store.deviceId = deviceId;
@@ -296,9 +349,9 @@ describe("a Project move that another device's older revision brings", () => {
 	const snapshot =
 		(write: typeof applyBootstrapSnapshot): Arrive =>
 		(op) =>
-			write(fixture.store.db, PEER, [snapshotItem(op)], { ...reset, scope_id: op.scope_id ?? "" });
+			receiveSnapshot(write, [snapshotItem(op)], op.scope_id ?? "");
 	const paths: [string, Arrive][] = [
-		["an op", (op) => applyReplicationOps(fixture.store.db, [op], fixture.store.deviceId)],
+		["an op", (op) => receive([op])],
 		["a snapshot", snapshot(applyBootstrapSnapshot)],
 		["a merged snapshot", snapshot(mergeBootstrapSnapshot)],
 	];
@@ -318,8 +371,8 @@ describe("a Project move that another device's older revision brings", () => {
 		return { rev, body_text, updated_at, user_prompt_id };
 	};
 
-	beforeEach(() => {
-		enroll();
+	beforeEach(async () => {
+		await enrollWithPeer();
 		recordProjectBoundaryMigration(fixture.store.db, {
 			sourceScopeId: SPACE,
 			boundaryScopeId: OTHER_SPACE,
@@ -347,7 +400,7 @@ describe("a Project move that another device's older revision brings", () => {
 		const op = olderRevision(id, OTHER_SPACE);
 		leaveUnrecorded(id, { clock_rev: 9, clock_updated_at: now });
 
-		applyReplicationOps(fixture.store.db, [op], fixture.store.deviceId);
+		receive([op]);
 
 		expect(row(id)).toMatchObject({ scope_id: OTHER_SPACE, rev: 9 });
 		expect(marks()).toHaveLength(1);
@@ -360,7 +413,7 @@ describe("a Project move that another device's older revision brings", () => {
 		const send = (scope_id: string, change: Partial<ReplicationOp>) => {
 			const payload = { ...JSON.parse(payload_json ?? "{}"), scope_id, origin_device_id: PEER };
 			const sent = { ...op, scope_id, payload_json: JSON.stringify(payload), ...change };
-			expect(applyReplicationOps(store.db, [sent], store.deviceId).errors).toEqual([]);
+			expect(receive([sent]).errors).toEqual([]);
 		};
 		send(SPACE, { op_id: "received" });
 		const received = store.db.prepare("SELECT id FROM memory_items WHERE import_key = 'received'");
@@ -419,17 +472,19 @@ function rewind(): void {
 }
 
 describe("upgrading a store", () => {
-	it("keeps clean copies shareable and earlier uncertain ones as they are", () => {
-		enroll();
+	it("keeps clean copies shareable and earlier uncertain ones as they are", async () => {
+		await enrollWithPeer();
 		const [clean, visited, changed] = ["Clean", "Visited", "Changed"].map((title) =>
 			remember(title),
 		) as [number, number, number];
 		rewind();
 		// The earlier release recorded both of these the same way.
+		check.on = false;
 		asEarlierRelease(() => {
 			visitBySeparateCopy(visited);
 			apply(peerOp(changed));
 		});
+		check.on = true;
 		const before = [clean, visited, changed].map(row);
 
 		expect(applySchemaMigrations(fixture.store.db, stepsForOpenStore)).toEqual([
@@ -440,12 +495,13 @@ describe("upgrading a store", () => {
 		expect(marks()).toHaveLength(2);
 		expect([clean, visited, changed].map(row)).toEqual(before);
 		expect(canShare(clean)).toBe(true);
+		confirmedOwnSender(fixture.store, PEER);
 		visitBySeparateCopy(clean);
 		expect([clean, visited, changed].map(canShare)).toEqual([true, false, false]);
 	});
 
-	it("trusts no existing copy when the earlier history is missing", () => {
-		enroll();
+	it("trusts no existing copy when the earlier history is missing", async () => {
+		await enrollWithPeer();
 		const id = remember();
 		rewind();
 		fixture.store.db.exec("DROP TABLE memory_foreign_revisions");
@@ -500,31 +556,36 @@ describe("a process of an earlier release that has the store open", () => {
 		const earlier = openEarlier();
 		try {
 			applySchemaMigrations(fixture.store.db, stepsForOpenStore);
+			// The rewind took the person's answer about the peer away too.
+			confirmedOwnSender(fixture.store, PEER);
 			work(earlier);
 		} finally {
 			earlier.db.close();
 		}
 	}
 
-	it.each(["its sender", "this device"])("marks an applied update with the clock of %s", (name) => {
-		enroll();
-		const [changed, rolledBack] = [remember("Changed"), remember("Rolled back")];
-		const clock = name === "its sender" ? PEER : fixture.store.deviceId;
-		withEarlier(({ db, write }) => {
-			// Already recorded for the memory, so the earlier release records nothing more.
-			visitBySeparateCopy(changed);
-			write(changed, { by: PEER, clock });
-			db.exec("BEGIN IMMEDIATE");
-			write(rolledBack, { by: PEER, clock });
-			db.exec("ROLLBACK");
-		});
+	it.each(["its sender", "this device"])(
+		"marks an applied update with the clock of %s",
+		async (name) => {
+			await enrollWithPeer();
+			const [changed, rolledBack] = [remember("Changed"), remember("Rolled back")];
+			const clock = name === "its sender" ? PEER : fixture.store.deviceId;
+			withEarlier(({ db, write }) => {
+				// Already recorded for the memory, so the earlier release records nothing more.
+				visitBySeparateCopy(changed);
+				write(changed, { by: PEER, clock });
+				db.exec("BEGIN IMMEDIATE");
+				write(rolledBack, { by: PEER, clock });
+				db.exec("ROLLBACK");
+			});
 
-		expect(marks()).toHaveLength(1);
-		expect([changed, rolledBack].map(canShare)).toEqual([false, true]);
-	});
+			expect(marks()).toHaveLength(1);
+			expect([changed, rolledBack].map(canShare)).toEqual([false, true]);
+		},
+	);
 
-	it("marks a copy its import links to a prompt, though it records its own op", () => {
-		enroll();
+	it("marks a copy its import links to a prompt, though it records its own op", async () => {
+		await enrollWithPeer();
 		const id = remember();
 		const by = fixture.store.deviceId;
 		withEarlier(({ write }) => {
@@ -551,15 +612,14 @@ describe("a process of an earlier release that has the store open", () => {
 	});
 });
 
-it("doesn't mark the creator's copy for one merged into another Space", () => {
-	enroll();
+it("doesn't mark the creator's copy for one merged into another Space", async () => {
+	await enrollWithPeer();
 	const id = remember();
 	const op = snapshotItem(peerOp(id, { scope_id: OTHER_SPACE }));
 	const payload = { ...JSON.parse(op.payload_json), scope_id: OTHER_SPACE };
 	const item = { ...op, payload_json: JSON.stringify(payload) };
-	const elsewhere = { ...reset, scope_id: OTHER_SPACE };
 
-	expect(mergeBootstrapSnapshot(fixture.store.db, PEER, [item], elsewhere).applied).toBe(1);
+	expect(receiveSnapshot(mergeBootstrapSnapshot, [item], OTHER_SPACE).applied).toBe(1);
 
 	expect(factRows("memory_foreign_revisions")).toHaveLength(1);
 	expect(marks()).toEqual([]);

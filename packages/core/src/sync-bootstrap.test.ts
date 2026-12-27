@@ -46,6 +46,9 @@ vi.mock("./sync-transport-policy.js", async (original) => ({
 	DIRECT_NOISE_ACTIVE: false,
 }));
 
+/** An ID that names the device `new-peer` as the memory's creator. */
+const NEW_PEER_KEY = `memory-source-v1:${Buffer.from("new-peer").toString("base64url")}:11111111-1111-4111-8111-111111111111`;
+
 function makeResetInfo(overrides?: Partial<SyncResetRequired>): SyncResetRequired {
 	return {
 		reset_required: true,
@@ -191,11 +194,11 @@ describe("applyBootstrapSnapshot", () => {
 		},
 		{
 			name: "a different origin identity",
-			memoryImportKey: "stable-key",
-			exposureImportKey: "stable-key",
+			memoryImportKey: NEW_PEER_KEY,
+			exposureImportKey: NEW_PEER_KEY,
 			memoryOriginDeviceId: "old-peer",
 			exposureOriginDeviceId: "old-peer",
-			snapshotImportKey: "stable-key",
+			snapshotImportKey: NEW_PEER_KEY,
 			snapshotOriginDeviceId: "new-peer",
 			retainsMemoryId: false,
 		},

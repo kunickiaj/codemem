@@ -85,6 +85,36 @@ async function forgetVisibleMemory(extraArgs: string[]) {
 	}
 }
 
+describe("memory show --json", () => {
+	it("leaves out the name that a memory from another device only claims", async () => {
+		const tmpDir = mkdtempSync(join(tmpdir(), "codemem-memory-command-show-"));
+		const dbPath = join(tmpDir, "test.sqlite");
+		initDatabase(dbPath);
+		const store = new MemoryStore(dbPath);
+		const sessionId = store.startSession({ cwd: process.cwd(), project: "codemem" });
+		const memoryId = store.remember(sessionId, "discovery", "Received memory", "Body");
+		await store.flushPendingVectorWrites();
+		store.db
+			.prepare(`UPDATE memory_items SET origin_device_id = 'device-of-mia', actor_id = 'claimed-id',
+				actor_display_name = 'Claimed Name', metadata_json = '{"actor_id":"claimed-id"}' WHERE id = ?`)
+			.run(memoryId);
+		store.close();
+
+		const log = vi.spyOn(console, "log").mockImplementation(() => {});
+		try {
+			await showMemoryCommand.parseAsync([String(memoryId), "--db-path", dbPath, "--json"], {
+				from: "user",
+			});
+			const printed = String(log.mock.calls[0]?.[0]);
+			expect(JSON.parse(printed)).toMatchObject({ author_check: "unchecked", actor_id: null });
+			expect(printed).not.toMatch(/claimed/i);
+		} finally {
+			log.mockRestore();
+			rmSync(tmpDir, { recursive: true, force: true });
+		}
+	});
+});
+
 describe("memory command aliases", () => {
 	it("keeps memory subcommands available under the memory group", () => {
 		// Arrange

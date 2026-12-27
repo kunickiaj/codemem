@@ -201,7 +201,7 @@ describe("a stale copy in a Space the sender isn't in (codemem-8omrt)", () => {
 		]);
 	});
 
-	it("skips an op beside another device's memory, even when its copy claims the sender wrote it", async () => {
+	it("refuses an op beside another device's memory, even when its copy claims the sender wrote it", async () => {
 		// Arrange
 		const author = await device(AUTHOR);
 		const receiver = await device(RECEIVER);
@@ -215,13 +215,12 @@ describe("a stale copy in a Space the sender isn't in (codemem-8omrt)", () => {
 		const result = receive(receiver, batch);
 
 		// Assert
-		expect(result).toMatchObject({ applied: 1, skipped: 1, rejected: 0 });
+		expect(result).toMatchObject({ applied: 1, skipped: 0, rejected: 0, refused: 1 });
 		expect(copies(receiver, OTHERS_KEY)).toEqual([
 			{ scope_id: OLD, title: "other's note", active: 1 },
 		]);
-		expect(refusals(receiver)).toEqual([
-			{ entity_id: OTHERS_KEY, scope_id: OLD, reason: "sender_not_member" },
-		]);
+		// The author is checked first, so the Space of the stale copy isn't what refuses it.
+		expect(refusals(receiver)).toEqual([]);
 	});
 
 	it("skips only the op for a memory whose key doesn't name its author", async () => {

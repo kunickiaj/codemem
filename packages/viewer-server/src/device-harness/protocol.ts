@@ -67,6 +67,8 @@ export interface StoredCopy {
 	space: string;
 	/** Another device wrote it. */
 	received: boolean;
+	/** The device lists this very version, or its deletion, as a change it did not apply. */
+	listed: boolean;
 }
 export interface SyncAttempt {
 	/** Null when it worked. */

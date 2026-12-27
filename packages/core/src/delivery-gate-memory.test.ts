@@ -239,14 +239,15 @@ interface StateAnswers {
 	outgoing: typeof SENT;
 	/** The refusal of an arrival, by which device is in the state. */
 	received: { peer: string; local: string };
-	bootstrapped: string;
+	/** The same for an item of a snapshot. */
+	bootstrapped: { peer: string; local: string };
 }
 
 const both = (reason: string) => ({ peer: reason, local: reason });
 const ALLOWED: StateAnswers = {
 	outgoing: SENT,
 	received: both("applied"),
-	bootstrapped: "applied",
+	bootstrapped: both("applied"),
 };
 /** Arrivals need the sender's proof. Sends need none, and neither does this device receiving. */
 const UNPROVEN: StateAnswers = {
@@ -256,7 +257,7 @@ const UNPROVEN: StateAnswers = {
 const refused = (received: StateAnswers["received"]): StateAnswers => ({
 	outgoing: ONLY_PAGED,
 	received,
-	bootstrapped: "applied",
+	bootstrapped: both("applied"),
 });
 const NOT_MEMBER = { peer: "sender_not_member", local: "receiver_not_member" };
 
@@ -265,7 +266,11 @@ const STATE_ANSWERS: Record<GateStateName, StateAnswers> = {
 	"a member whose proof is missing": UNPROVEN,
 	"a member whose cached membership changed since the proof": UNPROVEN,
 	"a member signing with a key the proof does not name": UNPROVEN,
-	"a member with no key": UNPROVEN,
+	// Without a key nobody can say that the peer sent the snapshot, so it is refused as a whole.
+	"a member with no key": {
+		...UNPROVEN,
+		bootstrapped: { peer: "missing_scope", local: "applied" },
+	},
 	"a member whose last refresh failed": ALLOWED,
 	"a device with no membership": refused(NOT_MEMBER),
 	"a revoked member": refused(both("stale_epoch")),
@@ -286,7 +291,7 @@ const STATE_ANSWERS: Record<GateStateName, StateAnswers> = {
 	"a member of a Space this device left locally": {
 		outgoing: NOT_SENT,
 		received: both("skipped"),
-		bootstrapped: "project_withdrawn",
+		bootstrapped: both("project_withdrawn"),
 	},
 };
 
@@ -320,7 +325,7 @@ describe.each([
 		expect(await ask(open(state), filters)).toEqual({
 			...expectedOutgoing(state, deviceId, "upsert"),
 			received: arrival[side],
-			bootstrapped: item,
+			bootstrapped: item[side],
 		});
 	});
 

@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import {
 	applyReplicationOps,
@@ -13,6 +13,14 @@ import { initTestSchema, initTestSchemaWithPeers, pairedSender } from "./test-ut
 import type { ReplicationOp } from "./types.js";
 
 const now = "2026-07-20T14:00:00.000Z";
+
+/** An earlier release doesn't check who wrote an arriving memory. */
+const check = vi.hoisted(() => ({ on: true }));
+vi.mock("./memory-author-switch.js", () => ({
+	get MEMORY_AUTHOR_CHECK_ENABLED() {
+		return check.on;
+	},
+}));
 
 function insertMemory(
 	db: InstanceType<typeof Database>,
@@ -313,48 +321,53 @@ describe("reassign_scope replication", () => {
 	});
 });
 
+const ORIGIN_MISMATCH = { errors: [expect.stringMatching(/: reassign_origin_mismatch$/)] };
+
 it.each([
-	["no stored creator", null, "owner", "owner"],
-	["a different stored creator", "another-fixture", "owner", "owner"],
-	["a different operation writer", "owner", "another-fixture", "owner"],
-	["no clock writer", "owner", "owner", ""],
-] as const)("refuses a default-Space retraction with %s", (_case, origin, device, clockDevice) => {
-	const sender = new Database(":memory:");
-	const receiver = new Database(":memory:");
-	try {
-		initTestSchema(sender);
-		const sourceId = insertMemory(sender, DEFAULT_SYNC_SCOPE_ID, "owner");
-		recordScopeReassignment(sender, {
-			operationId: "share_default",
-			memoryId: sourceId,
-			oldScopeId: DEFAULT_SYNC_SCOPE_ID,
-			newScopeId: "managed",
-			deviceId: "owner",
-			createdAt: now,
-		});
-		const old = ops(sender).find((op) => parseReassignScopePayload(op).side === "old");
-		if (!old) throw new Error("missing fixture move");
-		const op = { ...old, device_id: device, clock_device_id: clockDevice };
-		initTestSchema(receiver);
-		insertMemory(receiver, null, origin);
+	// The sender may not change a copy outside every Space unless it wrote it, so its op is skipped.
+	["no stored creator", null, "owner", "owner", { skipped: 1, errors: [] }],
+	["a different stored creator", "another-fixture", "owner", "owner", { skipped: 1, errors: [] }],
+	["a different operation writer", "owner", "another-fixture", "owner", ORIGIN_MISMATCH],
+	["no clock writer", "owner", "owner", "", ORIGIN_MISMATCH],
+] as const)(
+	"refuses a default-Space retraction with %s",
+	(_case, origin, device, clockDevice, refusal) => {
+		const sender = new Database(":memory:");
+		const receiver = new Database(":memory:");
+		try {
+			initTestSchema(sender);
+			const sourceId = insertMemory(sender, DEFAULT_SYNC_SCOPE_ID, "owner");
+			recordScopeReassignment(sender, {
+				operationId: "share_default",
+				memoryId: sourceId,
+				oldScopeId: DEFAULT_SYNC_SCOPE_ID,
+				newScopeId: "managed",
+				deviceId: "owner",
+				createdAt: now,
+			});
+			const old = ops(sender).find((op) => parseReassignScopePayload(op).side === "old");
+			if (!old) throw new Error("missing fixture move");
+			const op = { ...old, device_id: device, clock_device_id: clockDevice };
+			initTestSchema(receiver);
+			insertMemory(receiver, null, origin);
 
-		const result = applyReplicationOps(receiver, [op], "receiver");
+			const result = receiveFromOwner(receiver, [op], "receiver");
 
-		expect(result).toMatchObject({
-			applied: 0,
-			errors: [`op ${op.op_id}: reassign_origin_mismatch`],
-		});
-		expect(receiver.prepare("SELECT active, scope_id, rev FROM memory_items").get()).toEqual({
-			active: 1,
-			scope_id: null,
-			rev: 2,
-		});
-		expect(receiver.prepare("SELECT op_id FROM replication_ops").all()).toEqual([]);
-	} finally {
-		sender.close();
-		receiver.close();
-	}
-});
+			expect(result).toMatchObject({ applied: 0, ...refusal });
+			expect(receiver.prepare("SELECT active, scope_id, rev FROM memory_items").get()).toEqual({
+				active: 1,
+				scope_id: null,
+				rev: 2,
+			});
+			// Only a skipped op is recorded as handled.
+			const handled = receiver.prepare("SELECT op_id FROM replication_ops").all();
+			expect(handled).toHaveLength("skipped" in refusal ? 1 : 0);
+		} finally {
+			sender.close();
+			receiver.close();
+		}
+	},
+);
 
 /** A shared memory written before sync setup, so its origin is "local". */
 function insertPreSyncMemory(
@@ -558,15 +571,17 @@ describe("a recipient applying a share of pre-sync memories", () => {
 		});
 	});
 
-	it("rejects the cleanup when a local origin is shared unclaimed", () => {
+	it("refuses a memory that is shared while its origin still says local", () => {
 		// Arrange
 		reassignFromLocalDefault(owner, insertPreSyncMemory(owner));
 
 		// Act
-		const { cleanup } = applyBothSides();
+		const { received, cleanup } = applyBothSides();
 
-		// Assert
-		expect(cleanup.rejections.map((rejection) => rejection.reason)).toEqual(["sender_not_member"]);
+		// Assert: nothing says who wrote it, so nothing is stored and the cleanup finds no copy.
+		expect(received).toMatchObject({ applied: 0, refused: 1 });
+		expect(cleanup.rejections).toEqual([]);
+		expect(receiver.prepare("SELECT 1 FROM memory_items").all()).toEqual([]);
 	});
 });
 
@@ -675,14 +690,16 @@ describe("an owner sending cleanups recipients can't accept", () => {
 	});
 
 	it("lets a recipient stuck on that cleanup pull again without a rejection", async () => {
-		// Arrange: the recipient already holds the memory and refuses its cleanup.
+		// Arrange: the recipient holds the memory from an earlier release and refuses its cleanup.
 		reassignFromLocalDefault(owner, insertPreSyncMemory(owner));
 		const receiver = await recipientStore();
 		const validation = {
 			...pairedSender(receiver, "owner"),
 			inboundScopeValidation: { peerDeviceId: "owner" },
 		};
+		check.on = false;
 		applyReplicationOps(receiver, sideOps(owner, "new"), "recipient", undefined, validation);
+		check.on = true;
 		const stuck = applyReplicationOps(receiver, ops(owner), "recipient", undefined, validation);
 		const sentIds = new Set(outbound().allowed);
 

@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type ExportPayload, importMemories } from "./export-import.js";
 import { claimLocalOrigin } from "./local-origin-claim.js";
 import { applyReplicationOps, recordReplicationOp } from "./sync-replication.js";
@@ -75,6 +75,13 @@ function importIntoLocalSession(dbPath: string): { nativeId: number; importedId:
 	after.close();
 	return { nativeId, importedId };
 }
+
+const check = vi.hoisted(() => ({ on: true }));
+vi.mock("./memory-author-switch.js", () => ({
+	get MEMORY_AUTHOR_CHECK_ENABLED() {
+		return check.on;
+	},
+}));
 
 describe("claimLocalOrigin", () => {
 	let dbPath: string;
@@ -161,7 +168,10 @@ describe("claimLocalOrigin", () => {
 		db = new Database(dbPath);
 
 		// Act
+		// An earlier release took this update. Today one that names no origin is refused.
+		check.on = false;
 		const applied = applyReplicationOps(db, update, "owner");
+		check.on = true;
 		const memory = db
 			.prepare(`SELECT id, title, origin_device_id FROM memory_items
 				WHERE import_key = 'memory-other-device'`)

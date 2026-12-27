@@ -8,6 +8,7 @@ import {
 	forgetMemoryForMcp,
 	getManyForMcp,
 	getMemoryForMcp,
+	readForAnswer,
 	rememberMemoryForMcp,
 } from "../memory-access.js";
 import { buildFilters } from "../project-scope.js";
@@ -65,7 +66,10 @@ function registerGetTool(server: McpServer, context: ToolRegistrationContext): v
 					invocationIdentity: extra?.mcpReq.signal,
 				},
 				(filters) => {
-					const item = getMemoryForMcp(context.store, args.memory_id, filters);
+					const [item] = readForAnswer(context.store, () => {
+						const found = getMemoryForMcp(context.store, args.memory_id, filters);
+						return found ? [found] : [];
+					});
 					return item
 						? { value: item, memoryIds: [item.id], filters }
 						: { value: null, memoryIds: [], error: "not_found", filters };
@@ -98,7 +102,9 @@ function registerGetObservationsTool(server: McpServer, context: ToolRegistratio
 					invocationIdentity: extra?.mcpReq.signal,
 				},
 				(filters) => {
-					const items = getManyForMcp(context.store, args.ids, filters);
+					const items = readForAnswer(context.store, () =>
+						getManyForMcp(context.store, args.ids, filters),
+					);
 					const value = {
 						items: args.compact
 							? items.map(({ id, kind, title, body_text, project }) => ({
