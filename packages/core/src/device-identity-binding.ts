@@ -17,6 +17,7 @@ import {
 	canonicalRepositoryProjectIdentity,
 	repositoryIdentitiesByWorkspace,
 } from "./repository-mapping-aliases.js";
+import { takeBackConfirmedPerson } from "./sent-memory-person.js";
 
 export const DEVICE_IDENTITY_BINDING_VERSION = 1 as const;
 const BINDING_LIMIT = 100;
@@ -550,6 +551,7 @@ function writeBinding(
 		context.localDeviceId,
 		now,
 	);
+	takeBackConfirmedPerson(db, { deviceId: outcome.deviceId, identityId: outcome.targetIdentityId });
 }
 
 export function wakeRecipientPoliciesForIdentities(

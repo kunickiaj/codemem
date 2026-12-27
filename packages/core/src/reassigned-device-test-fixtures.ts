@@ -1,0 +1,181 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import { vi } from "vitest";
+import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
+import {
+	commitDeviceIdentityBindings,
+	previewDeviceIdentityBindings,
+	reactivateEndedBindingInTransaction,
+} from "./device-identity-binding.js";
+import type { DeviceIdentityInventoryInput } from "./device-identity-inventory.js";
+import { assignIdentityDeviceInTransaction } from "./identity-device-assignment.js";
+import {
+	change,
+	type Db,
+	idFrom,
+	MIA,
+	openCheckedStore,
+	receive,
+	SELF,
+	TOM,
+	text,
+} from "./memory-author-check-test-fixtures.js";
+import { confirmOwnDevice } from "./own-device-grants.js";
+import { MemoryStore } from "./store.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
+
+/*
+ * Ada's store. She has two more devices, LAPTOP and PHONE, and confirmed both as her own. The laptop
+ * then goes to Mia. Each of the two sent one memory for every person a sender can name.
+ */
+
+export const LAPTOP = MIA;
+export const PHONE = TOM;
+const PHONE_KEY = "ssh-ed25519 key-of-the-phone";
+
+/** Whom the senders named. Metadata alone counts too, as long as the memory's own field is empty. */
+export const NAMED: Array<Record<string, unknown>> = [
+	{ actor_id: "ada" },
+	{ actor_id: "ada", metadata_json: { actor_id: "ada" } },
+	{ actor_id: "ada", metadata_json: { actor_id: "mia" } },
+	{ actor_id: null, metadata_json: { actor_id: "ada" } },
+	{ actor_id: "mia" },
+	{ actor_id: "someone" },
+	{ actor_id: null },
+];
+
+/** Which of NAMED count as Ada's on the laptop once it is Mia's. */
+export const NAMED_ADA = [true, true, true, true, false, false, false];
+
+/** Assigns the device as a person does in Devices, and answers "Is this device yours?" for Ada. */
+export function assignInDevices(db: Db, deviceId: string, person: string) {
+	const chosen = { deviceId, targetIdentityId: person, confirmed: true, allowRebind: true };
+	const request = { bindings: [chosen] };
+	const input: DeviceIdentityInventoryInput = {
+		localDeviceId: SELF,
+		coordinator: { availability: "available", safeErrorCode: null, enrollments: [] },
+	};
+	const { reviewedInventoryDigest } = previewDeviceIdentityBindings(db, input, request);
+	const context = { localActorId: "ada", localDeviceId: SELF };
+	const commit = { ...request, reviewedInventoryDigest };
+	const outcome = commitDeviceIdentityBindings(db, context, input, commit);
+	if (person === "ada") confirmAsAdas(db, deviceId);
+	return outcome;
+}
+
+function confirmAsAdas(db: Db, deviceId: string): boolean {
+	const key = db.prepare("SELECT pinned_fingerprint FROM sync_peers WHERE peer_device_id = ?");
+	const shownFingerprint = String(key.pluck().get(deviceId));
+	return confirmOwnDevice(db, { deviceId, localActorId: "ada", shownFingerprint });
+}
+
+/** Opens the store with everything received. Half of the memories were changed here afterwards. */
+export async function openAdasStore(): Promise<{ store: MemoryStore; close(): void }> {
+	const db = await openCheckedStore();
+	const add = db.prepare(`INSERT INTO actors(actor_id, display_name, is_local, status, created_at,
+		updated_at) VALUES (?, ?, ?, 'active', '2026-01-01', '2026-01-01')`);
+	for (const person of ["ada", "mia", "someone"]) add.run(person, person, Number(person === "ada"));
+	const givePhone = (key: string) =>
+		db
+			.prepare(
+				"UPDATE sync_peers SET public_key = ?, pinned_fingerprint = ? WHERE peer_device_id = ?",
+			)
+			.run(key, fingerprintPublicKey(key), PHONE);
+	// The fixture gives both one key, and Devices doesn't take such devices for one person's.
+	givePhone(PHONE_KEY);
+	for (const device of [LAPTOP, PHONE]) {
+		const { status } = assignInDevices(db, device, "ada");
+		if (status !== "applied") throw new Error(`assignment ${status}`);
+	}
+	// The memberships of this fixture were signed for the other key.
+	givePhone(CANONICAL_PUBLIC_KEY);
+	for (const device of [LAPTOP, PHONE]) {
+		if (!confirmAsAdas(db, device)) throw new Error("not confirmed");
+		const ops = [...NAMED, ...NAMED].map((named, index) =>
+			change(device, `${idFrom(device).slice(0, -2)}${index + 10}`, {
+				payload: text(device, { project: "shop", metadata_json: {}, ...named }),
+			}),
+		);
+		const { applied } = receive(db, device, ops);
+		if (applied !== ops.length) throw new Error(`stored ${applied} of ${ops.length}`);
+	}
+	givePhone(PHONE_KEY);
+	confirmAsAdas(db, PHONE);
+	db.prepare(
+		"UPDATE memory_items SET title = 'Changed here' WHERE CAST(substr(import_key, -2) AS INTEGER) >= ?",
+	).run(10 + NAMED.length);
+	// A Space of a coordinator could be read only with this device's key.
+	db.exec(`UPDATE replication_scopes SET authority_type = 'local', coordinator_id = NULL, group_id = NULL;
+		UPDATE scope_memberships SET coordinator_id = NULL, group_id = NULL`);
+	return openFromMemory(db);
+}
+
+function openFromMemory(db: Db): { store: MemoryStore; close(): void } {
+	const directory = mkdtempSync(join(tmpdir(), "reassigned-device-"));
+	const path = join(directory, "mem.sqlite");
+	db.pragma("journal_mode = DELETE");
+	writeFileSync(path, db.serialize());
+	db.close();
+	const file = new Database(path);
+	file.pragma("journal_mode = WAL");
+	file.close();
+	writeFileSync(join(directory, "config.json"), "{}");
+	vi.stubEnv("CODEMEM_CONFIG", join(directory, "config.json"));
+	vi.stubEnv("CODEMEM_KEYS_DIR", join(directory, "keys"));
+	vi.stubEnv("CODEMEM_ACTOR_ID", "ada");
+	vi.stubEnv("CODEMEM_DEVICE_ID", SELF);
+	const store = new MemoryStore(path);
+	return {
+		store,
+		close() {
+			store.close();
+			vi.unstubAllEnvs();
+			rmSync(directory, { recursive: true, force: true });
+		},
+	};
+}
+
+const now = "2026-12-20T00:00:00.000Z";
+
+/** Gives the laptop to Mia with the write that the coordinator's answer and a Team setup use. */
+function moveOutside(store: MemoryStore, provenance?: string): void {
+	const { db } = store;
+	const version = db
+		.prepare("SELECT assignment_version FROM identity_devices WHERE device_id = ?")
+		.pluck()
+		.get(LAPTOP) as number;
+	const expectation = { kind: "existing", identityId: "ada", assignmentVersion: version } as const;
+	db.transaction(() => {
+		const input = { deviceId: LAPTOP, targetIdentityId: "mia", expectation, now };
+		assignIdentityDeviceInTransaction(db, input);
+		if (provenance)
+			db.prepare("UPDATE identity_devices SET provenance = ? WHERE device_id = ?").run(
+				provenance,
+				LAPTOP,
+			);
+	})();
+}
+
+export const endAssignment = (store: MemoryStore) =>
+	store.db
+		.prepare("UPDATE identity_devices SET status = 'removed' WHERE device_id = ?")
+		.run(LAPTOP);
+
+function acceptInvitation(store: MemoryStore): void {
+	endAssignment(store);
+	const binding = {
+		...{ deviceId: LAPTOP, targetIdentityId: "mia", displayName: "Laptop", now },
+		...{ provenance: "recipient_invite", revision: "2", migrationState: "none" },
+		...{ sourceFingerprint: null, idempotencyKey: "invitation-1" },
+	};
+	store.db.transaction(() => reactivateEndedBindingInTransaction(store.db, binding))();
+}
+
+/** Each way in which something other than this user's Devices page gives the laptop to Mia. */
+export const OUTSIDE_MOVES = {
+	"a coordinator's answer": (store: MemoryStore) => moveOutside(store, "coordinator_enrollment"),
+	"an accepted invitation": acceptInvitation,
+	"a Team setup": (store: MemoryStore) => moveOutside(store),
+};

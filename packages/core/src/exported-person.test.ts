@@ -216,7 +216,9 @@ describe.each(PEOPLE)("a memory from a device that was confirmed as %s's", (pers
 		},
 	);
 
-	it("has its person again when the device is assigned back, unless the text was changed here", () => {
+	it("has a person that its sender named again when the device is assigned back, unless the text was changed here", () => {
+		db.prepare("DELETE FROM memory_items").run();
+		arrive({ actor_id: person });
 		assignInDevices(MIA, other(person));
 		assignInDevices(MIA, person);
 		expect(exported()).toEqual(stands(person));
@@ -232,8 +234,8 @@ describe.each(PEOPLE)("a memory from a device that was confirmed as %s's", (pers
 	});
 
 	it("is exported as it is stored while the check is off", () => {
-		assignInDevices(MIA, other(person));
 		check.on = false;
+		assignInDevices(MIA, other(person));
 		expect(exported()).toEqual(stands(person));
 	});
 });
