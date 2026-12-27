@@ -1188,7 +1188,8 @@ Supersedes the beta.1 candidate, which was tagged but not published to npm.
 - Pi does not persist recalled memory pastes in its session file, so restarting Pi does not restore earlier injection decisions. First loads of Health and coordinator administration can still be slow on large stores.
 - Revoking a shared Space stops new delivery but cannot erase copies already received by another device.
 
-[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.52.1...HEAD
+[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.53.0-rc.1...HEAD
+[0.53.0-rc.1]: https://github.com/kunickiaj/codemem/compare/v0.52.1...v0.53.0-rc.1
 [0.52.1]: https://github.com/kunickiaj/codemem/compare/v0.52.0...v0.52.1
 [0.52.0]: https://github.com/kunickiaj/codemem/compare/v0.51.0...v0.52.0
 [0.51.0]: https://github.com/kunickiaj/codemem/compare/v0.50.7...v0.51.0
