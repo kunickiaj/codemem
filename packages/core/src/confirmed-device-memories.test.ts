@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { answerDeviceQuestion, listDeviceQuestions } from "./device-questions.js";
+import {
+	answerDeviceQuestion,
+	type DeviceQuestionKind,
+	listDeviceQuestions,
+} from "./device-questions.js";
 import {
 	change,
 	type Db,
@@ -88,14 +92,15 @@ const asSnapshot: Delivery = (db) => {
 	expect(db.prepare("SELECT COUNT(*) FROM memory_items").pluck().get()).toBe(NAMED.length);
 };
 
-/** Ada answers "Is this device yours?" for the laptop, as the Viewer and the CLI do. */
-function confirmLaptop(db: Db): boolean {
+/** Ada answers a question about the laptop with yes, as the Viewer and the CLI do. */
+function answer(db: Db, asked: DeviceQuestionKind): boolean {
 	const question = listDeviceQuestions(db, "ada").find(
-		({ kind, deviceId }) => kind === "confirm_own_device" && deviceId === LAPTOP,
+		({ kind, deviceId }) => kind === asked && deviceId === LAPTOP,
 	);
-	if (!question) throw new Error("nothing to confirm");
+	if (!question) throw new Error(`no question to ${asked}`);
 	return answerDeviceQuestion(db, question.revision, "ada");
 }
+const confirmLaptop = (db: Db) => answer(db, "confirm_own_device");
 
 /** Ada's store, with the laptop assigned to her by a coordinator and not confirmed. */
 async function assignedStore(): Promise<Db> {
@@ -306,4 +311,23 @@ it("fills a memory that names an Identity which was merged into Ada's", async ()
 	const store = await open([asChanges, merge, confirm]);
 	const named = NAMED.findIndex(({ actor_id }) => actor_id === "mia");
 	expect(rowsOf(store)[named]?.actor_id).toBe("ada");
+});
+
+describe("a laptop back with a key that needs a new approval", () => {
+	const anotherKeyApproved: Delivery = (db) =>
+		void db.exec("UPDATE memory_author_keys SET fingerprint = 'other', public_key = 'other'");
+
+	it.each<[DeviceQuestionKind, DeviceQuestionKind]>([
+		["confirm_own_device", "approve_key"],
+		["approve_key", "confirm_own_device"],
+	])("gives Ada its earlier memories only after both answers: %s, then %s", async (one, two) => {
+		const store = await open([asChanges, anotherKeyApproved]);
+		const before = rowsOf(store);
+		expect(answer(store.db as Db, one)).toBe(true);
+		expect(rowsOf(store)).toEqual(before);
+		expect(before.some(({ id }) => store.mayChangeForOthers(id))).toBe(false);
+		expect(answer(store.db as Db, two)).toBe(true);
+		const expected = hersLater(state(await open([confirm, asChanges])));
+		expect(hersLater(state(store))).toEqual(expected);
+	});
 });

@@ -123,18 +123,17 @@ export function answerDeviceQuestion(
 }
 
 function storeAnswer(db: Database, question: DeviceQuestion, localActorId: string): boolean {
-	const { deviceId, fingerprint, earlierFingerprints } = question;
-	if (question.kind === "confirm_own_device") {
-		if (!confirmOwnDevice(db, { deviceId, localActorId, shownFingerprint: fingerprint }))
-			return false;
-		nameEarlierMemories(db, deviceId);
-		return true;
-	}
-	return approveAuthorKey(db, {
-		deviceId,
-		shownEarlier: earlierFingerprints,
-		shownFingerprint: fingerprint,
-	});
+	const { kind, deviceId, fingerprint, earlierFingerprints } = question;
+	const stored =
+		kind === "confirm_own_device"
+			? confirmOwnDevice(db, { deviceId, localActorId, shownFingerprint: fingerprint })
+			: approveAuthorKey(db, {
+					deviceId,
+					shownEarlier: earlierFingerprints,
+					shownFingerprint: fingerprint,
+				});
+	if (stored) nameEarlierMemories(db, deviceId);
+	return stored;
 }
 
 /** How many questions of each kind are open, for whichever Identity is active on this device. */
