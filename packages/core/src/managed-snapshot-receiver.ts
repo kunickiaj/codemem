@@ -63,8 +63,10 @@ function sharedSnapshotOp(value: unknown, context: ManagedTransferContext): Repl
 		replicationOpRequiresPersonalScopeAuthorization({ scope_id: scopeId }, payload)
 	)
 		return null;
+	// The statement says nothing about which version this is, so it stays out of the op's ID.
+	const { author_statement, ...version } = item;
 	const digest = createHash("sha256")
-		.update(JSON.stringify([scopeId, item]))
+		.update(JSON.stringify([scopeId, version]))
 		.digest("hex");
 	return {
 		op_id: `managed-snapshot:${digest}`,
@@ -78,6 +80,7 @@ function sharedSnapshotOp(value: unknown, context: ManagedTransferContext): Repl
 		device_id: sender.deviceId,
 		created_at: item.clock_updated_at,
 		scope_id: scopeId,
+		author_statement,
 	};
 }
 

@@ -1732,6 +1732,7 @@ function asBatchEntry(item: SyncMemorySnapshotItem): ReplicationOp {
 		device_id: "",
 		created_at: item.clock_updated_at,
 		scope_id: DEFAULT_SYNC_SCOPE_ID,
+		author_statement: item.author_statement,
 	};
 }
 
