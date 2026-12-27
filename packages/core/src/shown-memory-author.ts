@@ -85,8 +85,8 @@ interface MemoryAnswer {
 
 /** A personal Space's ID holds a person's ID, so only the confirmed person's own stays. */
 function namesAnother(workspaceId: unknown, author: ShownAuthor): boolean {
-	if (typeof workspaceId !== "string" || !workspaceId.startsWith("personal:")) return false;
-	return workspaceId !== `personal:${author.actorId}`;
+	const id = typeof workspaceId === "string" ? workspaceId.trim() : "";
+	return id.startsWith("personal:") && id !== `personal:${author.actorId}`;
 }
 
 /** Takes other people's personal Spaces out of the metadata and of every earlier import's. */

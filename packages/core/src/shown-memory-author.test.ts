@@ -146,7 +146,10 @@ describe("an answer that carries a memory, outside the Feed", () => {
 	const claimed = { actor_id: "tom", actor_display_name: "Tom", workspace_id: "personal:tom" };
 	const answer = () => {
 		const id = db.prepare("SELECT id FROM memory_items").pluck().get() as number;
-		const import_metadata = JSON.stringify(claimed);
+		const import_metadata = JSON.stringify({
+			...claimed,
+			workspace_id: ` ${claimed.workspace_id} `,
+		});
 		const metadata_json = { ...claimed, origin_device_id: MIAS, note: "kept", import_metadata };
 		return { id, ...claimed, metadata_json, metadata: { ...metadata_json } };
 	};
