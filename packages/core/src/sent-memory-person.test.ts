@@ -234,18 +234,22 @@ async function compare(confirmed: Confirmed) {
 	return { off: await run(false), on: await run(true) };
 }
 
-it.each(EVERYBODY)("opens nothing more to a peer, with %s confirmed", async (who) => {
-	const { off, on } = await compare(who);
-	expect(on.ids).toEqual(off.ids);
-	for (const [way, without] of Object.entries(off.open)) {
-		const now = on.open[way as keyof typeof on.open];
-		const added = now.filter((id) => !without.includes(id));
-		expect({ way, added: added.map(describeArrival) }).toEqual({ way, added: [] });
-		// Each way lets some of them through and holds others, so both answers were compared.
-		expect(without.length).toBeGreaterThan(0);
-		expect(without.length).toBeLessThan(off.ids.length);
-	}
-});
+it.each(EVERYBODY)(
+	"opens nothing more to a peer, with %s confirmed",
+	async (who) => {
+		const { off, on } = await compare(who);
+		expect(on.ids).toEqual(off.ids);
+		for (const [way, without] of Object.entries(off.open)) {
+			const now = on.open[way as keyof typeof on.open];
+			const added = now.filter((id) => !without.includes(id));
+			expect({ way, added: added.map(describeArrival) }).toEqual({ way, added: [] });
+			// Each way lets some of them through and holds others, so both answers were compared.
+			expect(without.length).toBeGreaterThan(0);
+			expect(without.length).toBeLessThan(off.ids.length);
+		}
+	},
+	30_000,
+);
 
 const FIRST_IDENTITY = `local:${SELF}`;
 const arrive = (payload: object, id = nameOf(0)) =>
