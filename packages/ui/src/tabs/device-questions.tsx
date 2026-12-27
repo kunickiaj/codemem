@@ -32,6 +32,9 @@ function detailsOf(question: DeviceQuestion): string[] {
 	];
 }
 
+const TAKE_BACK =
+	"To take back a wrong answer, unpair the device. That doesn't undo what it already changed.";
+
 const COMPARE =
 	"On that device, codemem sync pair --payload-only prints its fingerprint. Compare all of it with the one below.";
 
@@ -46,7 +49,7 @@ function dialogFor(question: DeviceQuestion) {
 		return {
 			...shared,
 			title: `Is ${name} your device?`,
-			description: `Confirm only a device that you use yourself. ${COMPARE}`,
+			description: `Confirm only a device that you use yourself. ${question.assigned ? "" : TAKE_BACK} ${COMPARE}`,
 			confirmLabel: "Yes, it's my device",
 		};
 	return {
@@ -91,7 +94,8 @@ function useAnswer(api: DeviceQuestionsApi, reload: () => void) {
 		try {
 			await api.answer(question);
 			const done = question.kind === "approve_key" ? "Approved the new key of" : "Confirmed";
-			setMessage(`${done} ${nameOf(question)}.`);
+			const also = listedApart(question) ? " Answer on your other devices too." : "";
+			setMessage(`${done} ${nameOf(question)}.${also}`);
 		} catch (error) {
 			setMessage(error instanceof Error ? error.message : "The answer wasn't stored. Try again.");
 		} finally {
@@ -102,6 +106,15 @@ function useAnswer(api: DeviceQuestionsApi, reload: () => void) {
 		}
 	}
 	return { answer, busy, message, statusRef };
+}
+
+/** A paired device that nothing here assigns. Only the person knows whether it is theirs. */
+const listedApart = ({ kind, assigned }: DeviceQuestion) =>
+	kind === "confirm_own_device" && !assigned;
+
+function statusOf(question: DeviceQuestion): string {
+	if (question.kind === "approve_key") return "This device has another key than before.";
+	return question.assigned ? "Assigned to you." : "Paired with this device.";
 }
 
 function QuestionRow({
@@ -119,9 +132,7 @@ function QuestionRow({
 		<li className="devices-join-request">
 			<div className="devices-join-request-identity">
 				<strong>{name}</strong>
-				<span className="small">
-					{keyChanged ? "This device has another key than before." : "Assigned to you."}
-				</span>
+				<span className="small">{statusOf(question)}</span>
 				<details className="device-sync-details">
 					<summary>Device details</summary>
 					{detailsOf(question).map((detail) => (
@@ -146,6 +157,30 @@ function QuestionRow({
 	);
 }
 
+function QuestionList({
+	busy,
+	onAnswer,
+	questions,
+}: {
+	busy: boolean;
+	onAnswer: (question: DeviceQuestion) => void;
+	questions: DeviceQuestion[];
+}) {
+	if (questions.length === 0) return null;
+	return (
+		<ul className="devices-join-requests-list">
+			{questions.map((question) => (
+				<QuestionRow
+					busy={busy}
+					key={`${question.kind}:${question.device_id}`}
+					onAnswer={onAnswer}
+					question={question}
+				/>
+			))}
+		</ul>
+	);
+}
+
 /** Asks what only a person can answer about paired devices. Shows nothing when nothing is open. */
 export function DeviceQuestions({
 	api = defaultApi,
@@ -157,13 +192,18 @@ export function DeviceQuestions({
 	const { questions, failed, reload } = useQuestions(api, revision);
 	const { answer, busy, message, statusRef } = useAnswer(api, reload);
 	if (questions.length === 0 && !message && !failed) return null;
+	const onAnswer = (asked: DeviceQuestion) => void answer(asked);
+	const asked = questions.filter((question) => !listedApart(question));
+	const others = questions.filter(listedApart);
 	return (
 		<section aria-labelledby="devices-questions-heading" className="devices-join-requests">
 			<h3 id="devices-questions-heading">Confirm devices</h3>
-			<p>
-				codemem will use your answers to check who wrote the memories this device receives. Sync
-				doesn't change yet. If a device isn't yours, change its Identity below.
-			</p>
+			{asked.length > 0 ? (
+				<p>
+					codemem will use your answers to check who wrote the memories this device receives. Sync
+					doesn't change yet. If a device isn't yours, change its Identity below.
+				</p>
+			) : null}
 			<p
 				aria-live="polite"
 				className="devices-join-requests-status"
@@ -181,17 +221,16 @@ export function DeviceQuestions({
 					</button>
 				</p>
 			) : null}
-			{questions.length > 0 ? (
-				<ul className="devices-join-requests-list">
-					{questions.map((question) => (
-						<QuestionRow
-							busy={busy}
-							key={`${question.kind}:${question.device_id}`}
-							onAnswer={(asked) => void answer(asked)}
-							question={question}
-						/>
-					))}
-				</ul>
+			<QuestionList busy={busy} onAnswer={onAnswer} questions={asked} />
+			{others.length > 0 ? (
+				<details className="device-sync-details">
+					<summary>Other paired devices</summary>
+					<p className="small">
+						Is one of these yours? Confirm only a device that you use yourself, and answer on each
+						of your devices.
+					</p>
+					<QuestionList busy={busy} onAnswer={onAnswer} questions={others} />
+				</details>
 			) : null}
 		</section>
 	);

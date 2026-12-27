@@ -97,28 +97,29 @@ export function decideMemoryAuthor(
 		pairingInstanceId: sender.pairingInstanceId,
 	});
 	const senderKeyChanged = authorKeyState(db, sender.deviceId, sender.fingerprint) === "changed";
+	/** A new key that nobody approved can be another device's, so nothing is taken from it. */
+	const unlessKeyChanged = (decision: AuthorDecision) =>
+		senderKeyChanged ? refused("key_not_approved") : decision;
 
 	const creator = verifiedMemoryCreator(db, item.entityId);
 	if (creator === null) {
 		const reason = provisionalRefusal(db, item);
 		if (reason) return refused(reason);
-		return senderKeyChanged ? refused("key_not_approved") : evidence("provisional", null, null);
+		return unlessKeyChanged(evidence("provisional", null, null));
 	}
 	if (creator === sender.deviceId)
-		return senderKeyChanged
-			? refused("key_not_approved")
-			: evidence("creator", creator, sender.fingerprint);
+		return unlessKeyChanged(evidence("creator", creator, sender.fingerprint));
 	const { actorId } = local;
 	if (!actorId || !confirmedOwnDevice(db, sender.deviceId, actorId))
 		return refused("not_from_creator");
 	if (localAuthorSourceIds(db, local.deviceId).includes(creator))
-		return evidence("own_device", local.deviceId, null);
+		return unlessKeyChanged(evidence("own_device", local.deviceId, null));
 	const creatorKey = confirmedOwnDevice(db, creator, actorId);
 	if (!creatorKey) return refused("creator_not_confirmed");
 	// Confirming a device as one's own doesn't approve a key that replaced another one.
 	if (authorKeyState(db, creator, creatorKey.fingerprint) === "changed")
 		return refused("key_not_approved");
-	return evidence("own_device", creator, creatorKey.fingerprint);
+	return unlessKeyChanged(evidence("own_device", creator, creatorKey.fingerprint));
 }
 
 /**

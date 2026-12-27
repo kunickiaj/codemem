@@ -9,6 +9,8 @@ export interface DeviceQuestion {
 	name: string | null;
 	fingerprint: string;
 	earlier_fingerprints: string[];
+	/** Whether the device is assigned to the person who is asked. */
+	assigned: boolean;
 	/** Names the question exactly as it was shown. The answer sends it back. */
 	revision: string;
 }

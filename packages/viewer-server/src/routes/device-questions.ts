@@ -28,6 +28,7 @@ export function deviceQuestionRoutes(
 				name: question.name,
 				fingerprint: question.fingerprint,
 				earlier_fingerprints: question.earlierFingerprints,
+				assigned: question.assigned,
 				revision: question.revision,
 			}));
 			return c.json({ items });

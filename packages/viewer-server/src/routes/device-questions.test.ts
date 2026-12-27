@@ -56,10 +56,12 @@ const waiting = () =>
 it("lists the open questions and stores the answer to one", async () => {
 	expect(await items()).toEqual([
 		expect.objectContaining({ kind: "confirm_own_device", device_id: "laptop", name: null }),
-		expect.objectContaining({ kind: "confirm_own_device", device_id: "phone" }),
+		// Paired, and nothing assigns it.
+		expect.objectContaining({ device_id: "mia", assigned: false }),
+		expect.objectContaining({ device_id: "phone", assigned: true }),
 	]);
 	expect((await send(await laptop())).status).toBe(200);
-	expect(waiting()).toEqual(["phone"]);
+	expect(waiting()).toEqual(["mia", "phone"]);
 });
 
 it("refuses an answer for a key that changed since", async () => {
@@ -68,7 +70,7 @@ it("refuses an answer for a key that changed since", async () => {
 	const response = await send(answer);
 	expect(response.status).toBe(409);
 	expect(await response.json()).toEqual({ error: "device_changed" });
-	expect(waiting()).toEqual(["laptop", "phone"]);
+	expect(waiting()).toEqual(["laptop", "mia", "phone"]);
 });
 
 it("refuses incomplete answers and answers from another site", async () => {
@@ -77,7 +79,7 @@ it("refuses incomplete answers and answers from another site", async () => {
 	expect((await send({ ...answer, all: true })).status).toBe(400);
 	expect((await send(null)).status).toBe(400);
 	expect((await send(answer, { Origin: "https://example.com" })).status).toBe(403);
-	expect(waiting()).toEqual(["laptop", "phone"]);
+	expect(waiting()).toEqual(["laptop", "mia", "phone"]);
 });
 
 it("refuses an answer to the pairing from before, although the key is the same", async () => {
@@ -85,7 +87,7 @@ it("refuses an answer to the pairing from before, although the key is the same",
 	fixture.store.db.prepare("DELETE FROM sync_peers WHERE peer_device_id = 'laptop'").run();
 	pair(fixture.store, "laptop");
 	expect((await send(answer)).status).toBe(409);
-	expect(waiting()).toEqual(["laptop", "phone"]);
+	expect(waiting()).toEqual(["laptop", "mia", "phone"]);
 	expect((await send(await laptop())).status).toBe(200);
 });
 
@@ -99,7 +101,7 @@ it.each([
 	const response = await send(answer, {}, `192.0.2.1:${PORT}`);
 	expect(response.status).toBe(403);
 	expect(await response.json()).toMatchObject({ error });
-	expect(waiting()).toEqual(["laptop", "phone"]);
+	expect(waiting()).toEqual(["laptop", "mia", "phone"]);
 });
 
 it("refuses answers when it doesn't know its listener", async () => {
@@ -107,7 +109,7 @@ it("refuses answers when it doesn't know its listener", async () => {
 	app = createApp({ storeFactory: () => fixture.store });
 	const response = await send(answer);
 	expect(await response.json()).toEqual({ error: "local_viewer_required" });
-	expect(waiting()).toEqual(["laptop", "phone"]);
+	expect(waiting()).toEqual(["laptop", "mia", "phone"]);
 });
 
 it("answers about a device with an ID of any length, and refuses an oversized answer", async () => {
@@ -117,7 +119,7 @@ it("answers about a device with an ID of any length, and refuses an oversized an
 	const question = (await items()).find((item) => item.device_id === long);
 	expect((await send({ revision: "x".repeat(2_000) })).status).toBe(413);
 	expect((await send({ revision: question?.revision })).status).toBe(200);
-	expect(waiting()).toEqual(["laptop", "phone"]);
+	expect(waiting()).toEqual(["laptop", "mia", "phone"]);
 });
 
 it("doesn't let another site show the page in a frame", async () => {
