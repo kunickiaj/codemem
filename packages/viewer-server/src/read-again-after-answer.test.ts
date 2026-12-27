@@ -1,5 +1,6 @@
 import { MemoryStore } from "@codemem/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { recordProjectBoundaryMigration } from "../../core/src/project-boundary-migration-records.js";
 import { syncScopedChannelOnce } from "../../core/src/sync-channel-pass.js";
 import { getSyncChannelProgress } from "../../core/src/sync-channel-progress.js";
 import {
@@ -70,6 +71,16 @@ function assignToSelf({ client, remote }: Fixture): void {
 		.run(remote.localDeviceId, client.actorId);
 }
 
+function recordMoveToSpace({ client }: Fixture): void {
+	recordProjectBoundaryMigration(client.db, {
+		sourceScopeId: "space-before",
+		boundaryScopeId: SCOPE,
+		state: "committed",
+		generation: 1,
+		additionalSourceScopeIds: [],
+	});
+}
+
 /** A person approves the key in Devices. */
 async function approveKey({ client }: Fixture): Promise<void> {
 	const listener = { host: "127.0.0.1", port: 38888, address: "127.0.0.1" };
@@ -119,11 +130,15 @@ describe.each([false, true])("over the relay, with history pruned: %s", (pruned)
 		expect(live(f.client)).toEqual(["early", "late 1", "late 2"]);
 	});
 
-	it("leaves every memory as it is here now", async () => {
+	it.each([
+		["", false],
+		[" in a Project that moved to the Space", true],
+	])("leaves every memory as it is here now%s", async (_where, moved) => {
 		const f = await fixture();
+		if (moved) recordMoveToSpace(f);
 		const { client, remote } = f;
 		assignToSelf(f);
-		const ops = ["newer", "forgotten", "changed", "untouched"].map((title) =>
+		const ops = ["newer", "forgotten", "private", "changed", "untouched"].map((title) =>
 			f.seed("remote", title),
 		);
 		await sync(f);
@@ -136,6 +151,7 @@ describe.each([false, true])("over the relay, with history pruned: %s", (pruned)
 		vi.stubEnv("CODEMEM_KEYS_DIR", f.options.keysDir);
 		const app = new MemoryStore(f.options.dbPath);
 		app.forget(idOf("forgotten"));
+		app.updateMemoryVisibility(idOf("private"), "private");
 		app.close();
 		// Maintenance changes another device's memory like this, without a new version.
 		client.db.exec("UPDATE memory_items SET body_text = 'Changed here' WHERE title = 'changed'");
