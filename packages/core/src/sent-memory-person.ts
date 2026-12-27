@@ -155,6 +155,7 @@ export interface OwnedCopy extends ReadVersion {
 /**
  * Whether a memory that counts as this user's also does by what its sender named, as it would
  * without the check. A confirmation made here isn't enough to change the memory on other devices.
+ * The device is the stored one, whatever the sender had put there (received-device-field.test.ts).
  */
 export function ownedAsItArrived(
 	db: Database,
