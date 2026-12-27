@@ -37,6 +37,7 @@ import {
 	resolveDbPath,
 	runSyncPass,
 	schema,
+	staleGroups,
 	syncPassPreflight,
 	type UnappliedReport,
 	unappliedLines,
@@ -60,6 +61,7 @@ import { pairedDeliveryLossLines } from "./coordinator-join-preview.js";
 import { buildSyncBootstrapCommand } from "./sync-bootstrap.js";
 import { buildDeviceQuestionCommands } from "./sync-device-questions.js";
 import { printWithheldText, readWithheldText, withheldTextJson } from "./sync-doctor-hidden.js";
+import { staleGroupLines, staleGroupsJson } from "./sync-doctor-stale-groups.js";
 import { directSyncPeerIssues } from "./sync-doctor-transport.js";
 import { buildSyncDuplicatesCommand, printable } from "./sync-duplicates.js";
 import {
@@ -468,7 +470,7 @@ function printDoctorVerdict(report: {
 	}
 }
 
-/** What sync is holding back: pairings nobody accepted, and changes that weren't applied. */
+/** What sync is holding back: pairings, changes, hidden text and groups that kept an old list. */
 function readDoctorWaiting(
 	store: MemoryStore,
 	config: ReturnType<typeof readCliConfig>,
@@ -481,6 +483,10 @@ function readDoctorWaiting(
 	const lost = missingMemoryAuthorTriggers(store.db);
 	const triggerMissing = lost.length > 0;
 	if (triggerMissing) issues.push("database trigger missing");
+	const withheld = readWithheldText(store, config);
+	// A group that refuses this device is already named there.
+	const stale = staleGroups(store.db, readCoordinatorSyncConfig(config), withheld.groups);
+	if (stale.length > 0) issues.push("group member list not refreshed");
 	return {
 		triggerAdvice: triggerMissing ? authorTriggerWarning(lost, store.db.name) : null,
 		awaiting: pairingsAwaitingAcceptance(store.db, {
@@ -488,6 +494,8 @@ function readDoctorWaiting(
 			keysDir: process.env.CODEMEM_KEYS_DIR?.trim() || undefined,
 		}),
 		unapplied,
+		withheld,
+		stale,
 	};
 }
 
@@ -496,6 +504,28 @@ function printWaiting(waiting: ReturnType<typeof readDoctorWaiting>) {
 	if (waiting.triggerAdvice) console.log(`- ${waiting.triggerAdvice}`);
 	printAwaitingPairings(waiting.awaiting);
 	printUnappliedChanges(waiting.unapplied);
+	printWithheldText(waiting.withheld);
+	printStaleGroups(waiting.stale, waiting.unapplied);
+}
+
+function waitingJson({
+	awaiting,
+	unapplied,
+	withheld,
+	stale,
+}: ReturnType<typeof readDoctorWaiting>) {
+	return {
+		pairings_awaiting_acceptance: awaiting.map((peer) => peer.peer_device_id),
+		unapplied_changes: { ...unapplied, entries: undefined },
+		...withheldTextJson(withheld),
+		stale_groups: staleGroupsJson(stale),
+	};
+}
+
+function printStaleGroups(groups: ReturnType<typeof staleGroups>, unapplied: UnappliedReport) {
+	// The unapplied changes say it first when there are any.
+	if (groups.length > 0 && !isIncomplete(unapplied)) console.log("- Sync is incomplete.");
+	for (const line of staleGroupLines(groups)) console.log(`- ${line}`);
 }
 
 function printUnappliedChanges(report: UnappliedReport) {
@@ -586,7 +616,6 @@ doctorCmd.action(
 			if (!config.sync_enabled) issues.push("sync is disabled");
 			const coordinator = checkCoordinatorTransport(config, issues);
 			const waiting = readDoctorWaiting(store, config, issues);
-			const withheldText = readWithheldText(store, config);
 
 			const peerDetails = await checkDoctorPeers(peers, issues);
 
@@ -606,9 +635,7 @@ doctorCmd.action(
 						daemon_error: daemonState?.last_error ?? null,
 						peers: peerDetails,
 						coordinator_transport: coordinator.transport,
-						pairings_awaiting_acceptance: waiting.awaiting.map((peer) => peer.peer_device_id),
-						unapplied_changes: { ...waiting.unapplied, entries: undefined },
-						...withheldTextJson(withheldText),
+						...waitingJson(waiting),
 						issues: [...new Set(issues)],
 						ok: issues.length === 0,
 					}),
@@ -643,7 +670,6 @@ doctorCmd.action(
 			}
 
 			printWaiting(waiting);
-			printWithheldText(withheldText);
 			printDoctorVerdict({ transportIssues, coordinator, issues });
 		} catch (error) {
 			const code = error instanceof DeviceIdentityError ? error.code : "doctor_failed";
