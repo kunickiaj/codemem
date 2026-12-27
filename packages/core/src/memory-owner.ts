@@ -21,7 +21,7 @@ export function ownerFieldSql(field: OwnerField): string {
 	const metadata = "memory_items.metadata_json";
 	return `CASE WHEN typeof(${column}) IN ('null', 'text') THEN COALESCE(
 	NULLIF(TRIM(${column}), ''),
-	CASE WHEN json_valid(${metadata}) THEN
+	CASE WHEN typeof(${metadata}) = 'text' AND json_valid(${metadata}) THEN
 		CASE WHEN json_type(${metadata}, '$.${field}') = 'text'
 		THEN TRIM(json_extract(${metadata}, '$.${field}')) END
 	END,

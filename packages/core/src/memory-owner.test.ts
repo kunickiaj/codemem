@@ -28,7 +28,7 @@ type Field = "actor_id" | "origin_device_id";
 interface Row {
 	column: string | Buffer | null;
 	/** The metadata as text, or what it has in this field. */
-	metadata?: string | { value: unknown };
+	metadata?: string | Buffer | { value: unknown };
 }
 
 const reader = { actorId: OWN, deviceId: OWN, sameActorPeerIds: () => [] as string[] };
@@ -36,7 +36,7 @@ const reader = { actorId: OWN, deviceId: OWN, sameActorPeerIds: () => [] as stri
 /** What each rule says about a row that holds this in one field and names somebody else in the other. */
 function answers(field: Field, { column, metadata }: Row, by = reader) {
 	const text =
-		typeof metadata === "string"
+		typeof metadata === "string" || Buffer.isBuffer(metadata)
 			? metadata
 			: JSON.stringify(metadata ? { [field]: metadata.value } : {});
 	const names = { actor_id: OTHER, origin_device_id: OTHER, [field]: column };
@@ -102,6 +102,14 @@ const ROWS: Array<[string, boolean, Row]> = [
 		"bytes over the ID in the metadata",
 		false,
 		{ column: Buffer.from("x"), metadata: { value: OWN } },
+	],
+	[
+		"metadata stored as bytes",
+		false,
+		{
+			column: null,
+			metadata: Buffer.from(JSON.stringify({ actor_id: OWN, origin_device_id: OWN })),
+		},
 	],
 	["metadata that isn't JSON", false, { column: null, metadata: `{"actor_id":"${OWN}"` }],
 	["metadata that is a list", false, { column: null, metadata: `["${OWN}"]` }],
