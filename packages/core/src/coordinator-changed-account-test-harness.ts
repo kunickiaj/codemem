@@ -6,7 +6,11 @@ import {
 	team,
 } from "./coordinator-audience-derivation-test-harness.js";
 import type { AuthLinkStatement } from "./coordinator-auth-link.js";
-import { disconnectAccount, relinkAccount } from "./coordinator-event-grants-test-fixture.js";
+import {
+	disconnectAccount,
+	linkAccount,
+	relinkAccount,
+} from "./coordinator-event-grants-test-fixture.js";
 import {
 	confirmFirst,
 	linkedDevice,
@@ -125,6 +129,30 @@ function registerAudienceEdits(run: Run) {
 		}));
 }
 
+function registerOtherCoordinators(run: Run) {
+	// The same Identity ID, in this coordinator's records and in another one's.
+	it.each([
+		["the coordinator that has its ownership record", "elsewhere", true],
+		["another coordinator only", "here", false],
+	])("counts an account that changed on %s", (_name, changed, listed) =>
+		run(async (editor) => {
+			const { db } = editor;
+			await confirmFirst(editor);
+			const options = { coordinatorId: "elsewhere" };
+			const added = await linkedDevice(editor, "new", options);
+			await setEnrollment(db, added.deviceId, "identity_id = NULL");
+			const here = personOf(editor, added);
+			await linkAccount(db.query, here);
+			const person = changed === "here" ? here : { ...here, ...options };
+			await relinkAccount(db.query, person, { account: "second", link: "second" });
+			expect(await previewSpace(editor, [added.entry])).toMatchObject({
+				gains: [added.deviceId],
+				accountChanged: listed ? [named(added)] : [],
+			});
+		}),
+	);
+}
+
 /** The first look at the schema finds no account history, because it's added right after that. */
 const beforeUpgrade = ({ backend }: RosterEditor) => ({
 	...backend,
@@ -232,5 +260,6 @@ export function registerChangedAccountTests(
 	describe("a changed account and an audience edit", () => registerAudienceEdits(run));
 	describe("a changed account and a roster edit", () => registerRosterEdits(run));
 	describe("a changed account and an upgrade", () => registerUpgrades(run));
+	describe("a changed account and another coordinator", () => registerOtherCoordinators(run));
 	describe("a changed account and unusual records", () => registerUnusualRecords(run));
 }

@@ -8,13 +8,12 @@ import {
 	deriveSpaceMembers,
 	type MissingReview,
 } from "./coordinator-audience-derivation.js";
-import { type IdSource, idList } from "./coordinator-audience-evidence.js";
+import { type ChangedAccount, type IdSource, idList } from "./coordinator-audience-evidence.js";
 import type { AuthLinkStatement } from "./coordinator-auth-link.js";
 import {
 	AUDIENCE_LIMITS,
 	type AudienceReadBackend,
 	type AudienceReading,
-	type ChangedAccount,
 	changedAccounts,
 	entryKey,
 	entryRow,

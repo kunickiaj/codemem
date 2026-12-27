@@ -6,6 +6,7 @@ import { isAudienceId } from "./coordinator-audience-derivation.js";
 import {
 	ACCOUNT_HISTORY_PRESENT_SQL,
 	type AudienceEvidence,
+	type ChangedAccount,
 	type IdSource,
 	planAudienceEvidence,
 } from "./coordinator-audience-evidence.js";
@@ -200,29 +201,17 @@ export interface AudienceReadTarget {
 	readonly extras?: readonly AuthRead[];
 }
 
-/** A device whose person has been linked to more than one account. */
-export interface ChangedAccount {
-	readonly deviceId: string;
-	readonly identityId: string;
-}
-
 /**
  * Those of the devices that an event leaves to an admin's edit, because of their person's account.
- * An enrollment can name nobody, or somebody else than the ownership record does. Either counts.
+ * A device is listed for its enrollment and for its ownership record, which can name two people.
  */
 export function changedAccounts(
 	{ evidence }: Pick<AudienceReading, "evidence">,
 	deviceIds: readonly string[],
 ): ChangedAccount[] {
 	const listed = new Set(deviceIds);
-	const changed = new Set(evidence.changedAccountIdentityIds);
-	return evidence.enrollments
+	return evidence.changedAccounts
 		.filter(({ deviceId }) => listed.has(deviceId))
-		.flatMap(({ deviceId, identityId, ownerIdentityId }) =>
-			[...new Set([ownerIdentityId, identityId])]
-				.filter((person) => person !== null && changed.has(person))
-				.map((person) => ({ deviceId, identityId: person as string })),
-		)
 		.sort((a, b) => compareCodepoints(a.deviceId, b.deviceId));
 }
 

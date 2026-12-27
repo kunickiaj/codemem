@@ -1,7 +1,7 @@
 import type { Context } from "hono";
 import type { AccessLoss, MissingReview } from "./coordinator-audience-derivation.js";
+import type { ChangedAccount } from "./coordinator-audience-evidence.js";
 import { type CoordinatorSignedRouteDeps, signedCaller } from "./coordinator-signed-route.js";
-import type { ChangedAccount } from "./coordinator-space-audience-read.js";
 import type { CoordinatorEnrollment, CoordinatorStore } from "./coordinator-store-contract.js";
 
 /** Room for the largest edit that is allowed, with IDs of ordinary length. */

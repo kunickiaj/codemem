@@ -10,14 +10,13 @@ import {
 	type MissingReview,
 	type NewReviews,
 } from "./coordinator-audience-derivation.js";
-import type { IdSource } from "./coordinator-audience-evidence.js";
+import type { ChangedAccount, IdSource } from "./coordinator-audience-evidence.js";
 import type { AuthLinkStatement } from "./coordinator-auth-link.js";
 import type { AuthRead } from "./coordinator-auth-read-set.js";
 import {
 	AUDIENCE_LIMITS,
 	type AudienceReadBackend,
 	type AudienceReading,
-	type ChangedAccount,
 	changedAccounts,
 	isStorableId,
 	readAudiences,
