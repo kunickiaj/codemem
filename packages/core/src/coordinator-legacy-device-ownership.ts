@@ -327,18 +327,16 @@ AND (e.identity_id IS NULL OR e.identity_id = b.identity_id)))`,
 	};
 }
 
-export function legacyEnableWriteStatement(input: LegacyEnableInput): LegacyEnrollmentStatement {
+/** The one enrollment that may be turned on: this group, device and key, with nothing against it. */
+function enableableEnrollment(input: LegacyEnableInput): LegacyEnrollmentStatement {
 	const { groupId, deviceId, publicKey, keyId, storeKeyId } = input;
-	const storedKey = enrollmentKeyIdSql(storeKeyId);
 	const removal = storeKeyId ? activeEnrollmentRemoval(input) : null;
 	const ownership = conflictingOwnership(input);
 	return {
-		sql: `UPDATE enrolled_devices SET enabled = 1${storedKey.assignment}
-WHERE group_id = ? AND device_id = ? AND public_key = ?
+		sql: `group_id = ? AND device_id = ? AND public_key = ?
 AND NOT ${DEVICE_REVOCATION_SUBJECT_EXISTS_SQL}
 AND NOT ${ownership.sql}${removal ? ` AND NOT ${removal.sql}` : ""}`,
 		values: [
-			...(storeKeyId ? [enrollmentKeyIdColumn(keyId)] : []),
 			groupId,
 			deviceId,
 			publicKey,
@@ -347,6 +345,46 @@ AND NOT ${ownership.sql}${removal ? ` AND NOT ${removal.sql}` : ""}`,
 			...ownership.values,
 			...(removal?.values ?? []),
 		],
+	};
+}
+
+export function legacyEnableWriteStatement(input: LegacyEnableInput): LegacyEnrollmentStatement {
+	const storedKey = enrollmentKeyIdSql(input.storeKeyId);
+	const target = enableableEnrollment(input);
+	return {
+		sql: `UPDATE enrolled_devices SET enabled = 1${storedKey.assignment}
+WHERE ${target.sql}`,
+		values: [...(input.storeKeyId ? [enrollmentKeyIdColumn(input.keyId)] : []), ...target.values],
+	};
+}
+
+/** The highest membership epoch that clients accept. They reject a Space's member list above it. */
+export const MAX_SCOPE_EPOCH = Number.MAX_SAFE_INTEGER;
+
+/**
+ * Advances the epoch of the device's active memberships in the group's Spaces by one. Goes
+ * before the write that turns the device on, and writes nothing unless that write turns on a
+ * device that is off.
+ *
+ * A client that refreshed while the device was off saved its membership as revoked at the
+ * current epoch. It accepts the device again only at a later epoch, and until then it rejects
+ * the whole member list of every Space the device is in.
+ *
+ * A membership behind its Space's epoch gives no access, so it keeps its epoch.
+ */
+export function enableMembershipEpochStatement(
+	input: LegacyEnableInput,
+	now: string,
+): LegacyEnrollmentStatement {
+	const target = enableableEnrollment(input);
+	return {
+		sql: `UPDATE coordinator_scope_memberships AS m
+SET membership_epoch = m.membership_epoch + 1, updated_at = ?
+WHERE m.device_id = ? AND m.status = 'active' AND m.membership_epoch < ${MAX_SCOPE_EPOCH}
+AND EXISTS (SELECT 1 FROM coordinator_scopes s WHERE s.scope_id = m.scope_id
+  AND s.group_id = ? AND m.membership_epoch >= s.membership_epoch)
+AND EXISTS (SELECT 1 FROM enrolled_devices WHERE enabled <> 1 AND ${target.sql})`,
+		values: [now, input.deviceId, input.groupId, ...target.values],
 	};
 }
 

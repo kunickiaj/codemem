@@ -303,6 +303,7 @@ import {
 	captureLegacyEnrollmentPublicKey,
 	captureLegacyProjectInviteInput,
 	DEVICE_OWNERSHIP_SUBJECT_EXISTS_SQL,
+	enableMembershipEpochStatement,
 	legacyDeviceAuthorizationFailure,
 	legacyDeviceDenial,
 	legacyDeviceWriteChanges,
@@ -2466,6 +2467,8 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 								this.db,
 								groupsRestoringDevice({ groupIds: [groupId], deviceId, publicKey }),
 							);
+							const raise = enableMembershipEpochStatement(input, nowISO());
+							this.db.prepare(raise.sql).run(...raise.values);
 							const write = legacyEnableWriteStatement(input);
 							const result = this.db.prepare(write.sql).run(...write.values);
 							if (legacyDeviceWriteChanges({ meta: result }) === 1) return true;

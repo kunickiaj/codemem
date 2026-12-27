@@ -125,7 +125,13 @@ function verifyAck(withBackend: WithBackend) {
 }
 
 function verifyChanges(withBackend: WithBackend) {
-	it.each(["source join", "destination join", "device key rotation", "presence expiry"] as const)(
+	it.each([
+		"source join",
+		"destination join",
+		"device key rotation",
+		"presence expiry",
+		"a sender turned off and on",
+	] as const)(
 		"refuses commit after %s without changing the attempt or writing a receipt",
 		(change) =>
 			withBackend(async (backend) => {
@@ -154,6 +160,13 @@ function verifyChanges(withBackend: WithBackend) {
 						await f.exec(
 							"UPDATE presence_records SET expires_at = '2000-01-01T00:00:00.000Z' WHERE group_id = ?",
 							f.key.groupId,
+						);
+						break;
+					case "a sender turned off and on":
+						await f.exec(
+							`UPDATE coordinator_scope_memberships SET membership_epoch = membership_epoch + 1
+							WHERE scope_id = ? AND device_id = 'sender'`,
+							f.key.sourceScopeId,
 						);
 						break;
 				}

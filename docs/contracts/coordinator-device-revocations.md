@@ -160,13 +160,28 @@ read is refused too. HTTP answers are `403`.
   rejoin does not bring it back there.
 - The admin action turns on a device that has an ownership binding when the binding
   has the same device ID and canonical key as the enrollment, and the enrollment
-  names no person or the person in the binding. It changes no key, person, binding
-  or Space membership. Any other binding for the device ID or key refuses it with
+  names no person or the person in the binding. It changes no key, person or
+  binding. Any other binding for the device ID or key refuses it with
   `device_ownership_requires_verified_identity`, also when the binding is added
   after the first read. Don't remove such an enrollment just to bring the device
   back. "Lifting a removal by owner sign-in" needs a binding for the same device ID
   and key, and a removal that names the device ID with another key also stops the
   device that has the binding from signing in again.
+- Turning on a device that is off also raises `membership_epoch` by one on each of
+  its active memberships in the group's Spaces, in the same transaction or batch,
+  including Spaces that are archived. The member list leaves out a device that is
+  off, so a client that refreshed in the meantime stored the membership as revoked,
+  and it accepts the device again only at a later epoch. Until then the client
+  refuses the whole list of the group.
+  - A repeated enable raises nothing, and neither does an enable that is refused.
+  - An ended membership is never touched.
+  - A membership below its Space's epoch gives no access and is left alone. So is
+    one at `2^53 - 1`, the highest epoch that clients accept.
+  - It writes no receipt and no audit row, because nobody's access was decided.
+  - Requests that depend on the earlier epoch have to be made again. A revoke that
+    names an epoch must name a later one, and a revoke without an epoch always works.
+    An approved source attachment that includes the device is refused with
+    `stale_approval` and needs a new approval.
 - An owner enrollment inserts only new devices and refuses any enrolled device ID
   or key.
 

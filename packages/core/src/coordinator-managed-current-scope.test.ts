@@ -124,6 +124,28 @@ it.each([
 	expect(await read()).toEqual(unavailable);
 });
 
+it("returns unavailable for a device that was turned off and on, which raises its own epoch", async () => {
+	expect(await read()).toMatchObject({ kind: "current" });
+	const { deviceId } = peers.sender.pin;
+	await store.setDeviceEnabled("g", deviceId, false);
+	expect(await store.setDeviceEnabled("g", deviceId, true)).toBe(true);
+	expect(await read()).toEqual(unavailable);
+});
+
+it("returns unavailable for a device that an admin granted above the Space's epoch before it was managed", async () => {
+	const { coordinatorId, groupId, scopeId } = currentScopeInput;
+	await fixture.run("DELETE FROM coordinator_managed_scopes WHERE scope_id = 'space'");
+	const { deviceId } = peers.sender.pin;
+	const granted = { scopeId, groupId, coordinatorId, deviceId, membershipEpoch: 5 };
+	expect(await store.grantScopeMembership({ ...granted, effectId: "grant" })).toMatchObject({
+		status: "active",
+		membership_epoch: 5,
+	});
+	const manage = "INSERT INTO coordinator_managed_scopes VALUES ('space', ?, 'g', 7)";
+	await fixture.run(manage, coordinatorId);
+	expect(await read()).toEqual(unavailable);
+});
+
 it.each([
 	["space_inactive", "UPDATE coordinator_scopes SET status = 'removed'"],
 	["group_archived", "UPDATE groups SET archived_at = '2026-12-14'"],

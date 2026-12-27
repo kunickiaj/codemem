@@ -196,6 +196,7 @@ import {
 	captureLegacyEnrollmentPublicKey,
 	captureLegacyProjectInviteInput,
 	DEVICE_OWNERSHIP_SUBJECT_EXISTS_SQL,
+	enableMembershipEpochStatement,
 	type LegacyEnrollmentStatement,
 	legacyDeviceAuthorizationFailure,
 	legacyDeviceDenial,
@@ -3015,11 +3016,12 @@ export class D1CoordinatorStore implements CoordinatorStore {
 					storeKeyId: await this.hasRemovalSchema(),
 				};
 				if (publicKey !== null) {
+					const raise = enableMembershipEpochStatement(input, nowISO());
 					const write = legacyEnableWriteStatement(input);
-					const [result] = await writeUnlessRestoring(
+					const [, result] = await writeUnlessRestoring(
 						this.db,
 						groupsRestoringDevice({ groupIds: [_groupId], deviceId: _deviceId, publicKey }),
-						[this.db.prepare(write.sql).bind(...write.values)],
+						[raise, write].map(({ sql, values }) => this.db.prepare(sql).bind(...values)),
 					);
 					if (legacyDeviceWriteChanges(result) === 1) return true;
 				} else if (!input.storeKeyId) return false;
