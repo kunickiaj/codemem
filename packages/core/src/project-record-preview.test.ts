@@ -17,6 +17,7 @@ import {
 	receive,
 	SELF,
 	SELF_KEY,
+	TOM,
 	text,
 } from "./memory-author-check-test-fixtures.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
@@ -27,6 +28,7 @@ import {
 } from "./project-record-preview.js";
 import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
+import { getSyncResetState, loadMemorySnapshotPageForPeer } from "./sync-replication.js";
 import { initTestSchema } from "./test-utils.js";
 
 const NOW = "2026-12-19T12:00:00.000Z";
@@ -858,7 +860,7 @@ async function receivePrivateCopy(): Promise<void> {
 	db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type, coordinator_id,
 		group_id, membership_epoch, status, created_at, updated_at) VALUES ('personal:ada', 'Personal',
 		'personal', 'coordinator', 'coordinator-1', 'group-1', 1, 'active', ?, ?)`).run(NOW, NOW);
-	for (const deviceId of [SELF, MIA])
+	for (const deviceId of [SELF, MIA, TOM])
 		db.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status, membership_epoch,
 			updated_at) VALUES ('personal:ada', ?, 'member', 'active', 1, ?)`).run(deviceId, NOW);
 	await refreshTestScopeRows(db, { [SELF]: SELF_KEY });
@@ -871,6 +873,19 @@ async function receivePrivateCopy(): Promise<void> {
 	});
 	const op = change(MIA, idFrom(MIA), { scope_id: "personal:ada", payload });
 	expect(receive(db, MIA, [op], { unappliedStream: "personal:ada" }).applied).toBe(1);
+}
+
+/** What this device sends of the personal Space to another device that is in it. */
+function sentToTom(): string[] {
+	const boundary = getSyncResetState(db, "personal:ada");
+	return loadMemorySnapshotPageForPeer(db, {
+		scopeId: "personal:ada",
+		peerDeviceId: TOM,
+		localDeviceId: SELF,
+		generation: boundary.generation,
+		snapshotId: boundary.snapshot_id,
+		baselineCursor: boundary.baseline_cursor,
+	}).items.map((item) => item.entity_id);
 }
 
 describe("a private copy whose person field isn't text", () => {
@@ -892,11 +907,22 @@ describe("a private copy whose person field isn't text", () => {
 				localDeviceId: SELF,
 				records: [],
 				scopes: [scope("personal:ada"), scope("space-b")],
-				memberships: [SELF, "phone", MIA].map((id) => member("personal:ada", id)),
+				memberships: [
+					...[SELF, "phone", MIA].map((id) => member("personal:ada", id)),
+					...[SELF, "studio"].map((id) => member("space-b", id)),
+				],
 			}),
 		);
 
 		const losers = preview.devices.filter((d) => d.access === "loses" && d.memories === 1);
 		expect(losers.map((d) => d.device_id)).toEqual(lose);
+		// Sync sends the copy to nobody, before or after the move, so no device gains it.
+		expect(preview.devices.filter((d) => d.access === "gains" && d.memories)).toEqual([]);
+		expect(sentToTom()).toEqual([]);
+		// Without the kept claim the same page holds the copy, so the claim is what holds it back.
+		if (state === "on") {
+			db.exec("DELETE FROM sent_memory_persons");
+			expect(sentToTom()).toEqual([idFrom(MIA)]);
+		}
 	});
 });
