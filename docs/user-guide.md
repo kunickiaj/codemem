@@ -1346,7 +1346,7 @@ When a change with a memory's text arrives, codemem checks that the sending devi
 - A memory from a codemem version before 0.46 doesn't name the device that created it. It is accepted only from the device already recorded for it.
 - No text is accepted from a device whose changed key you haven't approved.
 
-A change that fails the check isn't applied. `codemem sync unapplied` lists it.
+A change that fails the check isn't applied. `codemem sync unapplied` lists it. When you confirm a device or approve its key, the next sync reads refused changes from it again and applies the ones that now pass.
 
 For a memory from another device, the Feed shows what this device knows about its author:
 
