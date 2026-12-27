@@ -5,7 +5,7 @@ import {
 	parseReassignScopePayload,
 	recordScopeReassignment,
 } from "./sync-replication.js";
-import { initTestSchema } from "./test-utils.js";
+import { initTestSchema, pairedSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 /*
@@ -109,7 +109,7 @@ describe("a second move on a receiver that kept the first move's retired Space c
 	afterEach(() => db.close());
 
 	function receive(op: ReplicationOp) {
-		return applyReplicationOps(db, [op], RECEIVER, undefined, { activityPeerDeviceId: AUTHOR });
+		return applyReplicationOps(db, [op], RECEIVER, undefined, pairedSender(db, AUTHOR));
 	}
 
 	function rows() {

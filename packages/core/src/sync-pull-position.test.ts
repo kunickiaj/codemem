@@ -5,6 +5,7 @@ import { HeldPullWaits } from "./held-pull-waits.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { SecretScanner } from "./secret-scanner.js";
 import * as syncAuth from "./sync-auth.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
 import * as http from "./sync-http-client.js";
 import * as identity from "./sync-identity.js";
@@ -18,7 +19,7 @@ import type { ReplicationOp } from "./types.js";
 
 const LOCAL = "position-local";
 const PEER = "position-peer";
-const FINGERPRINT = "position-fingerprint";
+const FINGERPRINT = fingerprintPublicKey(CANONICAL_PUBLIC_KEY);
 const SHARED = "position-shared";
 const T = "2026-01-01T00:00:00Z";
 const BASELINE = `${T}|baseline`;
@@ -87,6 +88,7 @@ function peerOp(n: number, key: string, content = {}): ReplicationOp {
 			body_text: "Peer content",
 			visibility: "shared",
 			scope_id: SHARED,
+			origin_device_id: PEER,
 			...content,
 		}),
 		clock_rev: 5,

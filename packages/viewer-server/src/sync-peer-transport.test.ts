@@ -3,7 +3,6 @@ import { createServer as createHttpServer } from "node:http";
 import { type AddressInfo, connect as connectSocket } from "node:net";
 import { dirname, join } from "node:path";
 import {
-	applyReplicationOps,
 	buildDirectPeerAuthHeaders,
 	fingerprintPublicKey,
 	generateKeypair,
@@ -29,6 +28,7 @@ import {
 	nonceCount,
 	SCOPE,
 } from "./sync-channel-dispatch-test-fixtures.js";
+import { applyFromAuthor } from "./sync-channel-pass-test-fixtures.js";
 import { createGuardedSyncServer, type SyncListenerLimits } from "./sync-listener-guard.js";
 import type { DirectNoiseGateLimits } from "./sync-noise-gate.js";
 import { observePageReplies, withdrawBeforeWrite } from "./sync-withdrawal-test-fixtures.js";
@@ -127,8 +127,12 @@ function seedServerMemory(p: Awaited<ReturnType<typeof pair>>, title: string) {
 	const op = { ...memoryOp(p), op_id: "server-op", device_id: p.localDeviceId };
 	op.clock_device_id = p.localDeviceId;
 	op.entity_id = `memory-source-v1:${Buffer.from(p.localDeviceId).toString("base64url")}:server-memory`;
-	op.payload_json = JSON.stringify({ ...JSON.parse(op.payload_json), title });
-	expect(applyReplicationOps(p.store.db, [op], p.peerDeviceId, p.store.scanner).applied).toBe(1);
+	op.payload_json = JSON.stringify({
+		...JSON.parse(op.payload_json),
+		title,
+		origin_device_id: p.localDeviceId,
+	});
+	expect(applyFromAuthor(p, p.store, op, p.peerDeviceId).applied).toBe(1);
 }
 
 it("syncs two stores over Noise with no plaintext sync request, and promotes the peer", async () => {

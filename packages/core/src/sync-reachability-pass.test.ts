@@ -14,6 +14,7 @@ import {
 	saveSyncChannelCompletedBoundary,
 	saveSyncChannelOutboundAck,
 } from "./sync-channel-progress.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
 import * as syncIdentity from "./sync-identity.js";
 import { runSyncPass } from "./sync-orchestration.js";
@@ -28,6 +29,8 @@ import {
 import { readPeerSyncActivity, recordSyncTransferObservation } from "./sync-transfer-activity.js";
 import { initTestSchema } from "./test-utils.js";
 
+/** The fingerprint of the key each peer row holds, as after a real pairing. */
+const PINNED = fingerprintPublicKey("current-public-key");
 const addresses = ["http://127.0.0.1:19001", "http://127.0.0.1:19002"];
 const boundary = {
 	generation: 1,
@@ -36,7 +39,7 @@ const boundary = {
 	retained_floor_cursor: null,
 };
 const status = {
-	fingerprint: "pinned",
+	fingerprint: PINNED,
 	protocol_version: "2",
 	sync_capability: "enforcing",
 	sync_reset: boundary,
@@ -136,9 +139,9 @@ function database() {
 	for (const peer of ["peer", "other-peer"])
 		value
 			.prepare(
-				"INSERT INTO sync_peers(peer_device_id, pinned_fingerprint, public_key, created_at) VALUES (?, 'pinned', 'current-public-key', '2026-01-01')",
+				"INSERT INTO sync_peers(peer_device_id, pinned_fingerprint, public_key, created_at) VALUES (?, ?, 'current-public-key', '2026-01-01')",
 			)
-			.run(peer);
+			.run(peer, PINNED);
 	for (const peer of ["peer", "other-peer"])
 		value
 			.prepare(

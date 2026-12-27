@@ -580,6 +580,24 @@ function setSessionProject(store: MemoryStore, sessionId: number, project: strin
 		.run(project, sessionId);
 }
 
+/** Names the device as the memory's creator, also for a delete, which has no payload. */
+function memoryIdCreatedBy(deviceId: string): string {
+	const device = Buffer.from(deviceId).toString("base64url");
+	return `memory-source-v1:${device}:11111111-1111-4111-8111-111111111111`;
+}
+
+/** A stored shared memory of the peer's, which its refused delete leaves active. */
+function insertSharedDeleteTarget(store: MemoryStore, sessionId: number, peerDeviceId: string) {
+	const id = insertTestMemory(store, {
+		sessionId,
+		kind: "discovery",
+		title: "shared tombstone target",
+	});
+	store.db
+		.prepare("UPDATE memory_items SET import_key = ?, origin_device_id = ?, rev = 1 WHERE id = ?")
+		.run("shared-delete-key", peerDeviceId, id);
+}
+
 function insertTestMemory(
 	store: MemoryStore,
 	options: {
@@ -11543,6 +11561,7 @@ describe("viewer-server", () => {
 							entity_id: "legacy-push-key",
 							op_type: "upsert",
 							payload_json: JSON.stringify({
+								origin_device_id: peer.peerDeviceId,
 								body_text: "Legacy push body",
 								created_at: now,
 								kind: "discovery",
@@ -11608,6 +11627,7 @@ describe("viewer-server", () => {
 							entity_id: "unsupported-scoped-push-key",
 							op_type: "upsert",
 							payload_json: JSON.stringify({
+								origin_device_id: peer.peerDeviceId,
 								body_text: "Unsupported scoped push body",
 								created_at: now,
 								kind: "discovery",
@@ -11677,6 +11697,7 @@ describe("viewer-server", () => {
 					entity_id: `${opId}-key`,
 					op_type: "upsert",
 					payload_json: JSON.stringify({
+						origin_device_id: peer.peerDeviceId,
 						body_text: `${project} body`,
 						created_at: now,
 						kind: "discovery",
@@ -11864,14 +11885,7 @@ describe("viewer-server", () => {
 						)
 						.run("personal:actor-1", localDevice.device_id, new Date().toISOString());
 					const sessionId = insertTestSession(store.db);
-					const sharedMemoryId = insertTestMemory(store, {
-						sessionId,
-						kind: "discovery",
-						title: "shared tombstone target",
-					});
-					store.db
-						.prepare("UPDATE memory_items SET import_key = ?, rev = 1 WHERE id = ?")
-						.run("shared-delete-key", sharedMemoryId);
+					insertSharedDeleteTarget(store, sessionId, peerDeviceId);
 
 					const url = "http://localhost/v1/ops";
 					const now = "2026-01-01T00:00:00Z";
@@ -11881,7 +11895,7 @@ describe("viewer-server", () => {
 							{
 								op_id: "private-op-1",
 								entity_type: "memory_item",
-								entity_id: "private-key-1",
+								entity_id: memoryIdCreatedBy(peerDeviceId),
 								op_type: "upsert",
 								payload_json: JSON.stringify({
 									actor_id: "actor-1",
@@ -11904,7 +11918,7 @@ describe("viewer-server", () => {
 							{
 								op_id: "private-delete-1",
 								entity_type: "memory_item",
-								entity_id: "private-key-1",
+								entity_id: memoryIdCreatedBy(peerDeviceId),
 								op_type: "delete",
 								payload_json: null,
 								clock_rev: 2,

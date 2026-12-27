@@ -1,6 +1,5 @@
 import { createPrivateKey, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
-import { applyReplicationOps } from "@codemem/core";
 // Named here so the inferred fixture type can appear in this file's emitted declarations.
 import type BetterSqlite3 from "better-sqlite3";
 import { vi } from "vitest";
@@ -20,7 +19,7 @@ import type { SecretScanner } from "../../core/src/secret-scanner.js";
 import { loadPrivateKey } from "../../core/src/sync-identity.js";
 import { createSyncChannelDispatcher } from "./sync-channel-dispatch.js";
 import { ORIGIN, SCOPE } from "./sync-channel-dispatch-test-fixtures.js";
-import { passFixture } from "./sync-channel-pass-test-fixtures.js";
+import { applyFromAuthor, passFixture } from "./sync-channel-pass-test-fixtures.js";
 
 /** Disposers for fixtures built in the current test. Callers drain it in afterEach. */
 export const relaySyncCleanups: (() => Promise<unknown>)[] = [];
@@ -112,7 +111,7 @@ export function seedOtherSpace(f: RelaySyncFixture, authored: ReturnType<typeof 
 			title: "other-space-item",
 		}),
 	};
-	const result = applyReplicationOps(f.client.db, [op], f.remote.localDeviceId, f.client.scanner);
+	const result = applyFromAuthor(f.remote, f.client, op, f.remote.localDeviceId);
 	if (result.applied !== 1 || result.errors.length) throw new Error(JSON.stringify(result));
 }
 

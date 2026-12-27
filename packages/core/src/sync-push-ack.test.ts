@@ -7,6 +7,7 @@ import {
 } from "./scope-membership-cache-test-fixtures.js";
 import { SecretScanner } from "./secret-scanner.js";
 import * as syncAuth from "./sync-auth.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
 import * as http from "./sync-http-client.js";
 import * as identity from "./sync-identity.js";
@@ -21,7 +22,7 @@ import {
 	recordSyncTransferObservation,
 	recordSyncTransferReceipts,
 } from "./sync-transfer-activity.js";
-import { initTestSchema, insertTestMemoryForOp } from "./test-utils.js";
+import { initTestSchema, insertTestMemoryForOp, pairedSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 const localId = "ack-source";
@@ -31,6 +32,7 @@ const unrelatedScopeId = "ack-other-scope";
 const timestamp = "2026-01-01T00:00:00Z";
 const baseline = `${timestamp}|baseline`;
 const baseUrl = "http://ack.example.test:47337";
+const FINGERPRINT = fingerprintPublicKey(CANONICAL_PUBLIC_KEY);
 const scanner = new SecretScanner();
 const boundary = {
 	generation: 1,
@@ -75,7 +77,7 @@ beforeEach(async () => {
 		.prepare(
 			"INSERT INTO sync_peers(peer_device_id, public_key, pinned_fingerprint, created_at) VALUES (?, ?, ?, ?)",
 		)
-		.run(peerId, CANONICAL_PUBLIC_KEY, "ack-fingerprint", timestamp);
+		.run(peerId, CANONICAL_PUBLIC_KEY, FINGERPRINT, timestamp);
 	for (const id of [scopeId, unrelatedScopeId]) {
 		source
 			.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type,
@@ -117,6 +119,7 @@ function seedOps(count: number, visibility = "shared"): ReplicationOp[] {
 				title: "Fixture memory",
 				body_text: "private fixture content",
 				visibility,
+				origin_device_id: localId,
 				scope_id: scopeId,
 			}),
 			clock_rev: 1,
@@ -132,9 +135,15 @@ function seedOps(count: number, visibility = "shared"): ReplicationOp[] {
 			VALUES (@op_id, @entity_type, @entity_id, @op_type, @payload_json, @clock_rev,
 			@clock_updated_at, @clock_device_id, @device_id, @created_at, @scope_id)`)
 			.run(op);
-		insertTestMemoryForOp(source, op);
+		storeOwnCopy(op);
 		return op;
 	});
+}
+
+/** The copy an outbound op was recorded from, which this device created. */
+function storeOwnCopy(op: ReplicationOp): void {
+	const id = insertTestMemoryForOp(source, op);
+	source.prepare("UPDATE memory_items SET origin_device_id = ? WHERE id = ?").run(localId, id);
 }
 
 function cursorOf(op: ReplicationOp): string {
@@ -155,7 +164,7 @@ function failReceiverOp(op: ReplicationOp): void {
 
 function receiverPayload(ops: ReplicationOp[]) {
 	return {
-		...applyReplicationOps(receiver, ops, peerId, scanner),
+		...applyReplicationOps(receiver, ops, peerId, scanner, pairedSender(receiver, localId)),
 		skipped_detail: null,
 		sync_capability: "scoped",
 		scope_id: null,
@@ -173,7 +182,7 @@ function executorFor(
 				200,
 				{
 					...features,
-					fingerprint: "ack-fingerprint",
+					fingerprint: FINGERPRINT,
 					protocol_version: "2",
 					sync_capability: options.scoped ? "scoped" : "enforcing",
 					sync_reset: { ...boundary, scope_id: scopeId },
@@ -342,6 +351,7 @@ it.each([
 					title: "Fixture",
 					visibility: "shared",
 					scope_id: scope,
+					origin_device_id: peerId,
 				}),
 			};
 		});
@@ -461,10 +471,15 @@ it("does not count filtered outbound operations as acknowledged transfers", asyn
 
 it("records a positive receive and a signed empty send when there is no outbound data", async () => {
 	// Arrange: the peer owns the only operation in this exchange.
+	const [seeded] = seedOps(1);
 	const incoming = {
-		...opAt(seedOps(1), 0),
+		...(seeded as ReplicationOp),
 		device_id: peerId,
 		clock_device_id: peerId,
+		payload_json: JSON.stringify({
+			...JSON.parse(seeded?.payload_json ?? "{}"),
+			origin_device_id: peerId,
+		}),
 	};
 	source.prepare("DELETE FROM replication_ops").run();
 	source.prepare("DELETE FROM memory_items").run();
@@ -926,6 +941,7 @@ it.each(
 				title: "Peer content",
 				visibility: "shared",
 				scope_id: unrelatedScopeId,
+				origin_device_id: peerId,
 			}),
 		};
 		source.prepare("DELETE FROM replication_ops").run();
@@ -1090,6 +1106,7 @@ it("sends other Projects' ops beyond a full page that starts with a held op, onc
 				body_text: "private fixture content",
 				visibility: "shared",
 				scope_id: scope,
+				origin_device_id: localId,
 			}),
 			clock_rev: 1,
 			clock_updated_at: time,
@@ -1104,7 +1121,7 @@ it("sends other Projects' ops beyond a full page that starts with a held op, onc
 			VALUES (@op_id, @entity_type, @entity_id, @op_type, @payload_json, @clock_rev,
 			@clock_updated_at, @clock_device_id, @device_id, @created_at, @scope_id)`)
 			.run(op);
-		insertTestMemoryForOp(source, op);
+		storeOwnCopy(op);
 		return op;
 	};
 	const paused = scopedOp(1, scopeId);
@@ -1161,6 +1178,7 @@ it("holds a paused Project's ops across repeated pauses while another Project ca
 				body_text: "private fixture content",
 				visibility: "shared",
 				scope_id: scope,
+				origin_device_id: localId,
 			}),
 			clock_rev: 1,
 			clock_updated_at: time,
@@ -1175,7 +1193,7 @@ it("holds a paused Project's ops across repeated pauses while another Project ca
 			VALUES (@op_id, @entity_type, @entity_id, @op_type, @payload_json, @clock_rev,
 			@clock_updated_at, @clock_device_id, @device_id, @created_at, @scope_id)`)
 			.run(op);
-		insertTestMemoryForOp(source, op);
+		storeOwnCopy(op);
 		return op;
 	};
 	const paused = scopedOp(1, scopeId);

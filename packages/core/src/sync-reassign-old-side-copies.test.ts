@@ -9,7 +9,12 @@ import {
 	recordScopeReassignment,
 	setSyncResetState,
 } from "./sync-replication.js";
-import { initTestSchema, initTestSchemaWithPeers } from "./test-utils.js";
+import {
+	initTestSchema,
+	initTestSchemaWithPeers,
+	pairedSender,
+	pairedSnapshotSender,
+} from "./test-utils.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 
 /*
@@ -92,8 +97,23 @@ function stored(db: Db, op: ReplicationOp): boolean {
 	return db.prepare("SELECT 1 FROM replication_ops WHERE op_id = ?").get(op.op_id) !== undefined;
 }
 
+/** A first snapshot of the Project, as the author sends it. */
+function mergeProjectSnapshot(db: Db, item: SyncMemorySnapshotItem) {
+	const reset = {
+		reset_required: true,
+		reason: "missing_scope",
+		generation: 1,
+		snapshot_id: "project-snapshot",
+		baseline_cursor: null,
+		retained_floor_cursor: null,
+		scope_id: PROJECT,
+	} as const;
+	const sender = pairedSnapshotSender(db, RECEIVER, AUTHOR);
+	return mergeBootstrapSnapshot(db, AUTHOR, [item], reset, undefined, sender);
+}
+
 function receive(db: Db, op: ReplicationOp) {
-	return applyReplicationOps(db, [op], RECEIVER, undefined, { activityPeerDeviceId: AUTHOR });
+	return applyReplicationOps(db, [op], RECEIVER, undefined, pairedSender(db, AUTHOR));
 }
 
 describe("an old-side move on a receiver holding another copy of the memory", () => {
@@ -186,7 +206,7 @@ describe("copies an old-side move leaves alone", () => {
 		};
 
 		const result = applyReplicationOps(db, [forged], RECEIVER, undefined, {
-			activityPeerDeviceId: "device-other",
+			...pairedSender(db, "device-other"),
 		});
 
 		expect(result).toMatchObject({ applied: 0, skipped: 1, errors: [] });
@@ -256,15 +276,7 @@ describe("copies an old-side move leaves alone", () => {
 			clock_updated_at: sides.newSide.clock_updated_at,
 			clock_device_id: AUTHOR,
 		};
-		const merged = mergeBootstrapSnapshot(db, AUTHOR, [item], {
-			reset_required: true,
-			reason: "missing_scope",
-			generation: 1,
-			snapshot_id: "project-snapshot",
-			baseline_cursor: null,
-			retained_floor_cursor: null,
-			scope_id: PROJECT,
-		});
+		const merged = mergeProjectSnapshot(db, item);
 		expect(merged.error ?? null).toBeNull();
 		expect(copies(db).filter(({ active }) => active === 1)).toHaveLength(2);
 
@@ -487,7 +499,10 @@ describe("the two-copy state with the scope check on", () => {
 	it("applies the old side from an author in the Project", async () => {
 		db = await validatingReceiver({ authorInProject: true });
 
-		const result = applyReplicationOps(db, [sides.oldSide], RECEIVER, undefined, validation);
+		const result = applyReplicationOps(db, [sides.oldSide], RECEIVER, undefined, {
+			...validation,
+			...pairedSender(db, AUTHOR),
+		});
 
 		expect(result).toMatchObject({ applied: 1, rejected: 0, errors: [] });
 		expect(copies(db).map(({ scope_id, active }) => [scope_id, active])).toEqual([

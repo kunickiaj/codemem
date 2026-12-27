@@ -20,7 +20,7 @@ import {
 	DEFAULT_SYNC_SCOPE_ID,
 	setReplicationCursor,
 } from "./sync-replication.js";
-import { initTestSchema } from "./test-utils.js";
+import { initTestSchema, pairedSender } from "./test-utils.js";
 import { TransferPausedError } from "./transfer-paused.js";
 import type { ReplicationOp } from "./types.js";
 
@@ -33,7 +33,7 @@ import type { ReplicationOp } from "./types.js";
 
 const LOCAL = "pull-local";
 const PEER = "pull-peer";
-const FINGERPRINT = "pull-fingerprint";
+const FINGERPRINT = fingerprintPublicKey(CANONICAL_PUBLIC_KEY);
 /** Both devices are proven members. */
 const SHARED = "pull-shared";
 /** Only this device is a member. */
@@ -103,6 +103,7 @@ function peerOp(id: string, scopeId: string, entityId = `${id}-memory`): Replica
 			body_text: "Peer content",
 			visibility: "shared",
 			scope_id: scopeId,
+			origin_device_id: PEER,
 		}),
 		clock_rev: 5,
 		clock_updated_at: "2026-01-02T00:00:00Z",
@@ -221,6 +222,14 @@ const snapshotItem = {
 	clock_updated_at: T,
 	clock_device_id: PEER,
 };
+/** The same item as its creator sends it, which names that device. */
+const ownSnapshotItem = {
+	...snapshotItem,
+	payload_json: JSON.stringify({
+		...JSON.parse(snapshotItem.payload_json),
+		origin_device_id: PEER,
+	}),
+};
 
 it.each(["{", "[]"])("preserves the current copy for an unreadable payload %j", (payload) => {
 	const op = { ...peerOp("unreadable", SHARED), payload_json: payload };
@@ -228,7 +237,7 @@ it.each(["{", "[]"])("preserves the current copy for an unreadable payload %j", 
 	const copy = db.prepare("SELECT * FROM memory_items WHERE import_key = ?");
 	const before = copy.get(op.entity_id);
 
-	const result = applyReplicationOps(db, [op], LOCAL);
+	const result = applyReplicationOps(db, [op], LOCAL, undefined, pairedSender(db, PEER));
 
 	expect(result).toMatchObject({ applied: 0, skipped: 1 });
 	expect(result.errors).toEqual([expect.stringContaining("payload_json is not a valid object")]);
@@ -245,7 +254,10 @@ describe("applying operations with an exact write Space", () => {
 			...peerOp("spaced-scope", SHARED),
 			scope_id: ` ${SHARED} `,
 		};
-		const result = applyReplicationOps(db, [op], LOCAL, undefined, admitted);
+		const result = applyReplicationOps(db, [op], LOCAL, undefined, {
+			...admitted,
+			...pairedSender(db, PEER),
+		});
 
 		expect(result).toMatchObject({ applied: 0, errors: [expectedPause(op)] });
 		expect(memory(op.entity_id)).toEqual([]);
@@ -275,6 +287,7 @@ describe("applying operations with an exact write Space", () => {
 
 		const result = applyReplicationOps(db, [op], LOCAL, undefined, {
 			requiredInboundWriteScope: source,
+			...pairedSender(db, PEER),
 		});
 
 		expect(result).toMatchObject({ applied: 0, errors: [expectedPause(op, source)] });
@@ -283,7 +296,10 @@ describe("applying operations with an exact write Space", () => {
 			undefined,
 		);
 
-		expect(applyReplicationOps(db, [op], LOCAL)).toMatchObject({ applied: 1, errors: [] });
+		expect(applyReplicationOps(db, [op], LOCAL, undefined, pairedSender(db, PEER))).toMatchObject({
+			applied: 1,
+			errors: [],
+		});
 		expect(memory(op.entity_id)).toEqual([{ title: "Peer redirected", scope_id: SHARED }]);
 	});
 });
@@ -356,7 +372,7 @@ describe("a removed device that recreated its pairing", () => {
 	});
 
 	it.each([
-		["snapshot", { scopes: [SHARED], snapshotItems: [snapshotItem] }, "snapshot-key"],
+		["snapshot", { scopes: [SHARED], snapshotItems: [ownSnapshotItem] }, "snapshot-key"],
 		["operations", { defaultOps: [peerOp("removed-op", SHARED)] }, "removed-op-memory"],
 	] as const)(
 		"fills no scope from its %s until a refresh proves it again",
@@ -389,7 +405,7 @@ describe("a removed device that recreated its pairing", () => {
 			VALUES ('snapshot-key', ?, 'authenticated_namespace', ?)`).run(PEER, T);
 		insertHeldRow("snapshot-key", "pull-source");
 
-		const result = await pull({ scopes: [SHARED], snapshotItems: [snapshotItem] });
+		const result = await pull({ scopes: [SHARED], snapshotItems: [ownSnapshotItem] });
 
 		expect(result.ok).toBe(false);
 		expect(memory("snapshot-key")).toEqual([{ title: "Held", scope_id: "pull-source" }]);
@@ -420,7 +436,7 @@ describe("a snapshot to a scoped boundary the peer names", () => {
 
 			const result = await pull({
 				statusResetScope: SHARED,
-				snapshotItems: [snapshotItem],
+				snapshotItems: [ownSnapshotItem],
 				duringSnapshot: lose,
 			});
 
@@ -444,7 +460,7 @@ describe("a pin with a fingerprint and no stored key", () => {
 			PEER,
 			SHARED,
 		);
-		await pull({ fingerprint, scopes: [SHARED], snapshotItems: [snapshotItem] });
+		await pull({ fingerprint, scopes: [SHARED], snapshotItems: [ownSnapshotItem] });
 
 		expect(memory("pinned-op-memory")).toHaveLength(rows);
 		expect(memory("snapshot-key")).toHaveLength(rows);

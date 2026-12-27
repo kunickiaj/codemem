@@ -60,6 +60,7 @@ function seed(
 		scope?: string | null;
 		actor?: string;
 		active?: number;
+		origin?: string;
 	} = {},
 ) {
 	const metadata = input.metadata ?? { facts: ["Visible key point"], narrative: hiddenContext };
@@ -70,7 +71,7 @@ function seed(
 			.prepare(`INSERT INTO memory_items
 		(session_id, kind, title, body_text, created_at, updated_at, metadata_json,
 		 scope_id, actor_id, origin_device_id, active, project, tags_text, facts, narrative)
-		VALUES (?, ?, 'Useful feed observation', ?, ?, ?, ?, ?, ?, 'replica-device', ?, 'test-project', 'feed', ?, ?)`)
+		VALUES (?, ?, 'Useful feed observation', ?, ?, ?, ?, ?, ?, ?, ?, 'test-project', 'feed', ?, ?)`)
 			.run(
 				sessionId,
 				input.kind ?? "discovery",
@@ -80,6 +81,7 @@ function seed(
 				typeof metadata === "string" ? metadata : JSON.stringify(metadata),
 				input.scope ?? null,
 				input.actor ?? "other-author",
+				input.origin ?? "replica-device",
 				input.active ?? 1,
 				JSON.stringify(structured.facts ?? []),
 				structured.narrative ?? null,
@@ -117,7 +119,10 @@ it.each(["observations", "summaries"])(
 				VALUES (?, 'Synthetic Author', 1, ?, ?)
 				ON CONFLICT(actor_id) DO UPDATE SET display_name = excluded.display_name`)
 			.run(store.actorId, now, now);
-		const ids = Array.from({ length: 4 }, () => seed({ kind, actor: store.actorId }));
+		const ids = Array.from({ length: 4 }, () =>
+			// Written here, so the name it shows needs nothing to vouch for it.
+			seed({ kind, actor: store.actorId, origin: store.deviceId }),
+		);
 		seed({ kind, active: 0 });
 		seed({ kind, scope: "unreadable-scope" });
 		// Act
@@ -157,7 +162,7 @@ it.each(["observations", "summaries"])(
 
 it("omits hidden and arbitrary metadata regardless of their size", async () => {
 	// Arrange
-	const id = seed();
+	const id = seed({ origin: store.deviceId });
 	const first = await page();
 	store.db
 		.prepare("UPDATE memory_items SET body_text = ?, metadata_json = ?, narrative = ? WHERE id = ?")

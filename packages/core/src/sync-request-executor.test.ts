@@ -9,6 +9,7 @@ import {
 import * as syncAuth from "./sync-auth.js";
 import { fetchAllSnapshotPages, fetchSnapshotPage } from "./sync-bootstrap.js";
 import { SYNC_CAPABILITY_HEADER } from "./sync-capability.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
 import * as http from "./sync-http-client.js";
 import * as identity from "./sync-identity.js";
@@ -25,6 +26,7 @@ vi.mock("./sync-transport-policy.js", async (original) => ({
 	DIRECT_NOISE_ACTIVE: false,
 }));
 
+const FINGERPRINT = fingerprintPublicKey(CANONICAL_PUBLIC_KEY);
 const localId = "executor-local";
 const peerId = "executor-peer";
 const scopeId = "executor-scope";
@@ -46,7 +48,7 @@ const reset: SyncResetRequired = {
 
 function statusPayload(scoped = false) {
 	return {
-		fingerprint: "executor-fingerprint",
+		fingerprint: FINGERPRINT,
 		protocol_version: "2",
 		sync_capability: scoped ? "scoped" : "enforcing",
 		sync_reset: { ...boundary, scope_id: scopeId },
@@ -112,7 +114,7 @@ beforeEach(async () => {
 	);
 	db.prepare(
 		"INSERT INTO sync_peers(peer_device_id, public_key, pinned_fingerprint, created_at) VALUES (?, ?, ?, ?)",
-	).run(peerId, CANONICAL_PUBLIC_KEY, "executor-fingerprint", timestamp);
+	).run(peerId, CANONICAL_PUBLIC_KEY, FINGERPRINT, timestamp);
 	db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type,
 			coordinator_id, group_id, membership_epoch, status, created_at, updated_at)
 			VALUES (?, 'Executor scope', 'team', 'coordinator', 'coordinator-1', 'group-1', 1, 'active', ?, ?)`).run(
