@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import type { CoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import type { Database } from "./db.js";
+import { exportMemories } from "./export-import.js";
+import { backfillMemoryDedupKeys } from "./maintenance.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import { refreshProjectSpaceCache } from "./project-space-cache.js";
 import {
@@ -17,6 +19,7 @@ import {
 } from "./project-space-filing.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
+import { refuseDevice } from "./space-denial-test-fixtures.js";
 import { MemoryStore } from "./store.js";
 
 const COORDINATOR = "https://coordinator.example.test";
@@ -109,6 +112,7 @@ const file = (evidence: SessionProjectEvidence, config = CONFIG) =>
 	fileByProjectRecord(db, {
 		session: evidence,
 		canWrite: (scopeId) => store.isScopeWritable(scopeId),
+		isRefused: () => false,
 		config,
 	});
 
@@ -321,5 +325,143 @@ describe("remember", () => {
 			.get(id) as { scope_id: string; metadata_json: string };
 		expect(row.scope_id).toBe("space-workshop");
 		expect(JSON.parse(row.metadata_json)[PROJECT_NAME_SOURCE_METADATA_KEY]).toBe("remote");
+	});
+});
+
+describe("filing while a group refuses this device", () => {
+	const OTHER_GROUP = "group-b";
+	const WAYS = ["remember", "rememberForUser"] as const;
+
+	/** `group-a` records the Project in one Space and `group-b` in another. This device is in both. */
+	beforeEach(async () => {
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", COORDINATOR);
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_GROUPS", GROUP);
+		db.prepare(`INSERT INTO replication_scopes
+			(scope_id,label,kind,authority_type,coordinator_id,group_id,membership_epoch,status,created_at,updated_at)
+			VALUES ('space-other', 'Other', 'team', 'coordinator', ?, ?, 1, 'active', ?, ?)`).run(
+			COORDINATOR,
+			OTHER_GROUP,
+			STAMP,
+			STAMP,
+		);
+		await seed(["space-workshop", "space-other"], { "garden-api": "space-workshop" });
+		await recordInGroup(OTHER_GROUP, { "garden-api": "space-other" });
+	});
+
+	const start = () =>
+		store.startSession({
+			cwd: "/work/garden-api",
+			project: "garden-api",
+			gitRemote: `https://${APPROVED}.git`,
+		});
+
+	/** The Space that a new memory of the Project is filed in. */
+	function capture(way: (typeof WAYS)[number], sessionId = start()) {
+		const id = store[way](sessionId, "decision", "Watering", "Twice a week in summer.");
+		return db.prepare("SELECT scope_id FROM memory_items WHERE id = ?").pluck().get(id);
+	}
+	const refuse = () => refuseDevice(store, { coordinatorId: COORDINATOR, groupId: GROUP });
+
+	it.each(WAYS)("%s keeps the memory in Local only until the refusal ends", (way) => {
+		expect(capture(way)).toBe("space-workshop");
+		refuse();
+		expect(capture(way)).toBe(LOCAL_DEFAULT_SCOPE_ID);
+		db.exec("DELETE FROM space_read_denials");
+		expect(capture(way)).toBe("space-workshop");
+	});
+
+	it.each(WAYS)("%s doesn't use the Space that another group records instead", (way) => {
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_GROUPS", `${GROUP},${OTHER_GROUP}`);
+		refuse();
+		expect(capture(way)).toBe(LOCAL_DEFAULT_SCOPE_ID);
+	});
+
+	it("follows the other group once the refusing one isn't in the settings any more", () => {
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_GROUPS", OTHER_GROUP);
+		refuse();
+		expect(capture("rememberForUser")).toBe("space-other");
+	});
+
+	it("doesn't count the record of a Space that this device wasn't in before the refusal", () => {
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_GROUPS", `${GROUP},${OTHER_GROUP}`);
+		db.exec("UPDATE scope_memberships SET status = 'revoked' WHERE scope_id = 'space-workshop'");
+		refuse();
+		expect(capture("rememberForUser")).toBe("space-other");
+	});
+
+	it.each(WAYS)("%s saves the same title again in the same session, now in Local only", (way) => {
+		const sessionId = start();
+		const rows = () =>
+			db.prepare("SELECT * FROM memory_items WHERE scope_id = 'space-workshop'").all();
+		expect(capture(way, sessionId)).toBe("space-workshop");
+		const before = rows();
+		refuse();
+		expect(capture(way, sessionId)).toBe(LOCAL_DEFAULT_SCOPE_ID);
+		expect(capture(way, sessionId)).toBe(LOCAL_DEFAULT_SCOPE_ID);
+		expect(rows()).toEqual(before);
+		// Only one memory of a session can hold the title's key.
+		const hasKey = db.prepare("SELECT dedup_key IS NOT NULL FROM memory_items ORDER BY id");
+		expect(hasKey.pluck().all()).toEqual([1, 0]);
+	});
+
+	/** Saves a title before and after the refusal, and returns the memory in Local only. */
+	function captureTwice() {
+		const sessionId = start();
+		capture("rememberForUser", sessionId);
+		refuse();
+		capture("rememberForUser", sessionId);
+		return Number(db.prepare("SELECT MAX(id) FROM memory_items").pluck().get());
+	}
+
+	it("still knows after the title key was filled in that such a memory was forgotten", () => {
+		const id = captureTwice();
+		vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 1000 });
+		expect(store.forgetForUser(id)).toBe(true);
+		vi.setSystemTime(Date.now() + 1000);
+		expect(backfillMemoryDedupKeys(db).updated).toBe(1);
+		vi.useRealTimers();
+		const written = () => db.prepare("SELECT total_changes()").pluck().get();
+		const before = written();
+		expect(store.forgetForUser(id)).toBe(true);
+		expect(written()).toBe(before);
+	});
+
+	it("returns no title key, which would tell of the memory in the refused Space", () => {
+		const id = captureTwice();
+		const { memory_items } = exportMemories({ dbPath: join(dir, "mem.sqlite"), allProjects: true });
+		const read = { one: [store.get(id)], recent: store.recent(5), memory_items };
+		const around = store.timeline(null, id, 5, 5);
+		for (const rows of [...Object.values(read), around]) {
+			expect(rows).toContainEqual(expect.objectContaining({ id }));
+			expect(JSON.stringify(rows)).not.toContain("dedup_key");
+		}
+	});
+
+	it.each([
+		["remember", "is in the settings"],
+		["rememberForUser", "is in the settings"],
+		["rememberForUser", "is left in the settings after the first check"],
+	] as const)("%s saves nothing in the refused Space when no coordinator %s", (way, when) => {
+		db.prepare(`INSERT INTO project_scope_mappings(workspace_identity, project_pattern, scope_id,
+			priority, source, created_at, updated_at)
+			VALUES ('/work/garden-api', '/work/garden-api', 'space-workshop', 100, 'user', ?, ?)`).run(
+			STAMP,
+			STAMP,
+		);
+		const removeCoordinator = () => {
+			vi.stubEnv("CODEMEM_SYNC_COORDINATOR_URL", "");
+			vi.stubEnv("CODEMEM_SYNC_COORDINATOR_GROUPS", "");
+		};
+		if (when === "is in the settings") removeCoordinator();
+		expect(capture(way)).toBe("space-workshop");
+		refuse();
+		const internals = store as unknown as { assertSessionScopeWritable(...args: unknown[]): void };
+		const check = internals.assertSessionScopeWritable.bind(store);
+		vi.spyOn(internals, "assertSessionScopeWritable").mockImplementation((...args) => {
+			check(...args);
+			removeCoordinator();
+		});
+		expect(() => capture(way)).toThrow("unauthorized_scope");
+		expect(db.prepare("SELECT COUNT(*) FROM memory_items").pluck().get()).toBe(1);
 	});
 });

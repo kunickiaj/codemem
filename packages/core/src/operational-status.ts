@@ -1,7 +1,13 @@
+import {
+	type CoordinatorSyncConfig,
+	readCoordinatorSyncConfig,
+} from "./coordinator-sync-config.js";
 import { columnExists, type Database, tableExists } from "./db.js";
 import { countDeviceQuestions, type DeviceQuestionKind } from "./device-questions.js";
 import { missingMemoryAuthorTriggers } from "./memory-author-schema.js";
+import { type RefusedGroup, refusedGroups } from "./refused-groups.js";
 import { resolveVisibleScopeIds } from "./scope-visibility.js";
+import { hasSpaceReadDenials } from "./space-read-denials.js";
 import { loadRuntimeSigningPublicKey } from "./sync-identity.js";
 import {
 	isIncomplete,
@@ -39,6 +45,8 @@ export interface OperationalStatusSnapshot {
 		unapplied?: UnappliedReport;
 		/** Open questions about paired devices that a person has to answer. */
 		device_questions?: Record<DeviceQuestionKind, number>;
+		/** Coordinator groups that refuse this device. Missing without one. */
+		refused_groups?: RefusedGroup[];
 		/** Set when the store lacks a trigger, so what depends on it doesn't count. */
 		database_trigger_missing?: true;
 		/** What is missing includes the accepted keys, which the repair command can't restore. */
@@ -99,7 +107,10 @@ function aggregateCount(
 	}
 }
 
-function collectSync(db: Database): OperationalStatusSnapshot["sync"] {
+function collectSync(
+	db: Database,
+	config: CoordinatorSyncConfig,
+): OperationalStatusSnapshot["sync"] {
 	const daemonTablePresent = tableExists(db, "sync_daemon_state");
 	const peersTablePresent = tableExists(db, "sync_peers");
 	let daemonError = false;
@@ -136,6 +147,7 @@ function collectSync(db: Database): OperationalStatusSnapshot["sync"] {
 	const unapplied = collectUnapplied(db);
 	return {
 		...(unapplied ? { unapplied } : {}),
+		...collectRefusedGroups(db, config),
 		...authorTriggerState(db),
 		available: daemonTablePresent && peersTablePresent,
 		daemon_error: daemonError,
@@ -176,17 +188,35 @@ function latestTimestamp(db: Database, sql: string, params: unknown[] = []): str
 	}
 }
 
-/** The Spaces this device may see now, resolved without opening the store. */
-function visibleSpaces(db: Database): string[] {
+/** This device's ID and signing key, resolved without opening the store. */
+function thisDevice(db: Database) {
 	const enrolled = tableExists(db, "sync_device")
 		? (db.prepare("SELECT device_id FROM sync_device LIMIT 1").pluck().get() as string)
 		: undefined;
 	const deviceId = process.env.CODEMEM_DEVICE_ID?.trim() || enrolled || "local";
 	const keysDir = process.env.CODEMEM_KEYS_DIR?.trim() || undefined;
+	const loadPublicKey = () => loadRuntimeSigningPublicKey(db, { deviceId, keysDir });
+	return { deviceId, loadPublicKey };
+}
+
+/** The Spaces this device may see now. */
+function visibleSpaces(db: Database): string[] {
+	const { deviceId, loadPublicKey } = thisDevice(db);
 	return resolveVisibleScopeIds(db, deviceId, {
-		loadExpectedPublicKey: () =>
-			loadRuntimeSigningPublicKey(db, { deviceId, keysDir }) ?? undefined,
+		loadExpectedPublicKey: () => loadPublicKey() ?? undefined,
 	});
+}
+
+/** The groups that refuse this device. Without a stored refusal the key isn't loaded. */
+function collectRefusedGroups(db: Database, config: CoordinatorSyncConfig) {
+	try {
+		const { deviceId, loadPublicKey } = thisDevice(db);
+		if (!hasSpaceReadDenials(db, deviceId)) return {};
+		const groups = refusedGroups(db, { deviceId, publicKey: loadPublicKey() }, config);
+		return groups.length > 0 ? { refused_groups: groups } : {};
+	} catch {
+		return {};
+	}
 }
 
 /** Reads the record as this device reads memories. Undefined when there is nothing to say. */
@@ -369,10 +399,15 @@ function collectObserver(
 /** Collect bounded operational aggregates from an already-open database without writing schema. */
 export function collectOperationalStatus(
 	db: Database,
-	options: { embeddingDisabled?: boolean; recentFailureCutoff?: string } = {},
+	options: {
+		embeddingDisabled?: boolean;
+		recentFailureCutoff?: string;
+		/** Tells which refused groups the settings still name. Read from the settings by default. */
+		coordinator?: CoordinatorSyncConfig;
+	} = {},
 ): OperationalStatusSnapshot {
 	return {
-		sync: collectSync(db),
+		sync: collectSync(db, options.coordinator ?? readCoordinatorSyncConfig()),
 		maintenance: collectMaintenance(db),
 		semantic_index: collectSemanticIndex(db, options.embeddingDisabled === true),
 		raw_events: collectRawEvents(db, options.recentFailureCutoff),

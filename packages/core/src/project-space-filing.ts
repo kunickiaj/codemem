@@ -161,11 +161,12 @@ export function memoryFilingCheck(
 
 /**
  * The Spaces the configured groups record for this Project, among those this device is in. A
- * reserved Space is kept, so that a record naming one leaves no single place to file the memory.
+ * reserved Space is kept, so that a record naming one leaves no single place to file the memory. So
+ * is one whose coordinator refuses this device now, or the memory would go to another group's Space.
  */
 function memberRecordScopes(
 	db: Database,
-	input: { project: string; canWrite: (scopeId: string) => boolean; config: CoordinatorSyncConfig },
+	input: SpaceAccess & { project: string; config: CoordinatorSyncConfig },
 ): CachedProjectSpace[] {
 	const coordinatorId = authorityId(input.config.syncCoordinatorUrl);
 	const found: CachedProjectSpace[] = [];
@@ -174,9 +175,21 @@ function memberRecordScopes(
 		const authority = { coordinatorId, groupId };
 		const record = readCachedProjectSpaces(db, authority).get(input.project);
 		if (!record) continue;
-		if (isReservedSpaceId(record.scopeId) || input.canWrite(record.scopeId)) found.push(record);
+		const { scopeId } = record;
+		if (isReservedSpaceId(scopeId) || input.canWrite(scopeId) || input.isRefused(scopeId))
+			found.push(record);
 	}
 	return found;
+}
+
+export interface SpaceAccess {
+	/**
+	 * Whether this device may write to a Space now, including the check that its signing key
+	 * still matches its enrollment, so capture never files where later edits would be refused.
+	 */
+	canWrite: (scopeId: string) => boolean;
+	/** Whether a coordinator's refusal is all that keeps this device out of the Space. */
+	isRefused: (scopeId: string) => boolean;
 }
 
 /**
@@ -185,15 +198,7 @@ function memberRecordScopes(
  */
 export function fileByProjectRecord(
 	db: Database,
-	input: {
-		session: SessionProjectEvidence;
-		/**
-		 * Whether this device may write to a Space now, including the check that its signing key
-		 * still matches its enrollment, so capture never files where later edits would be refused.
-		 */
-		canWrite: (scopeId: string) => boolean;
-		config: CoordinatorSyncConfig;
-	},
+	input: SpaceAccess & { session: SessionProjectEvidence; config: CoordinatorSyncConfig },
 ): ProjectFiling | null {
 	if (!coordinatorEnabled(input.config)) return null;
 	const nameSource = sessionProjectNameSource(input.session);
@@ -203,12 +208,13 @@ export function fileByProjectRecord(
 	const records = memberRecordScopes(db, {
 		project,
 		canWrite: input.canWrite,
+		isRefused: input.isRefused,
 		config: input.config,
 	});
 	// Two groups that put one Project in different Spaces leave no single place to file it.
 	if (new Set(records.map((record) => record.scopeId)).size !== 1) return held;
 	const [record] = records;
-	if (!record || isReservedSpaceId(record.scopeId)) return held;
+	if (!record || isReservedSpaceId(record.scopeId) || !input.canWrite(record.scopeId)) return held;
 	if (!passesFilingCheck(record, input.session, nameSource)) return held;
 	return { scopeId: record.scopeId, nameSource };
 }

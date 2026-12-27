@@ -1,0 +1,48 @@
+/* Forget over MCP while a coordinator group refuses this device. */
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+	openSamePersonDevices,
+	returnCopy,
+	type SamePersonDevices,
+	storedState,
+} from "../../core/src/memory-sharing-test-fixtures.js";
+import { refuseDevice } from "../../core/src/space-denial-test-fixtures.js";
+import { forgetMemoryForMcp } from "./memory-access.js";
+
+const GROUP = { coordinatorId: "server-a", groupId: "group-a" };
+let devices: SamePersonDevices;
+
+beforeEach(async () => {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
+	devices = await openSamePersonDevices();
+	vi.setSystemTime(Date.now() + 1000);
+});
+
+afterEach(() => {
+	devices.close();
+	vi.restoreAllMocks();
+	vi.useRealTimers();
+	vi.unstubAllEnvs();
+});
+
+it("forgets a memory that was created here and is still shown", () => {
+	const { author, authoredId } = devices;
+	refuseDevice(author, GROUP);
+	expect(forgetMemoryForMcp(author, authoredId, { kind: "decision" })).toBe(false);
+	expect(forgetMemoryForMcp(author, authoredId, { kind: "discovery" })).toBe(true);
+});
+
+it("doesn't forget one that a refusal hides right before the change", () => {
+	const { author, authoredId } = devices;
+	returnCopy(devices);
+	const forget = author.forgetForUser.bind(author);
+	let written: unknown;
+	vi.spyOn(author, "forgetForUser").mockImplementation((...args) => {
+		refuseDevice(author, GROUP);
+		written = storedState(author).written;
+		return forget(...args);
+	});
+	expect(forgetMemoryForMcp(author, authoredId)).toBe(false);
+	expect(storedState(author).written).toBe(written);
+});

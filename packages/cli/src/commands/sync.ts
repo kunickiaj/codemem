@@ -586,7 +586,7 @@ doctorCmd.action(
 			if (!config.sync_enabled) issues.push("sync is disabled");
 			const coordinator = checkCoordinatorTransport(config, issues);
 			const waiting = readDoctorWaiting(store, config, issues);
-			const withheldText = readWithheldText(store);
+			const withheldText = readWithheldText(store, config);
 
 			const peerDetails = await checkDoctorPeers(peers, issues);
 

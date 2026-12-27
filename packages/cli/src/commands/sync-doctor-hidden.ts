@@ -2,6 +2,9 @@ import {
 	type HiddenMemoryReport,
 	hiddenMemoryReport,
 	type MemoryStore,
+	type RefusedGroup,
+	readCoordinatorSyncConfig,
+	refusedGroups,
 	type WithheldSessions,
 	withheldSessionReport,
 } from "@codemem/core";
@@ -17,6 +20,22 @@ function why(reason: string): string {
 	return REASONS[reason] ?? "this device has no confirmed access to the Space";
 }
 
+const REFUSALS: Record<string, string> = {
+	device_disabled: "disabled this device in",
+	device_removed: "removed this device from",
+	device_revoked: "blocked this device in",
+};
+
+/** One line per group that refuses this device: what happened, and what it means here. */
+export function refusedGroupLines(groups: readonly RefusedGroup[]): string[] {
+	return groups.map(({ group_id, reason, in_settings }) => {
+		const refusal = `The coordinator ${REFUSALS[reason] ?? "refuses this device in"} group ${group_id}.`;
+		const hidden = "Memories received from other devices in its Spaces are hidden here";
+		if (!in_settings) return `${refusal} ${hidden}.`;
+		return `${refusal} ${hidden}. New memories that would go to one of the group's Spaces are saved in Local only.`;
+	});
+}
+
 /** One line per Space: how many sessions extraction doesn't send, and why. It names no session. */
 export function withheldSessionLines(withheld: readonly WithheldSessions[]): string[] {
 	return withheld.map(({ space_id, sessions, reason }) => {
@@ -29,22 +48,37 @@ export function withheldSessionLines(withheld: readonly WithheldSessions[]): str
 
 interface WithheldText extends HiddenMemoryReport {
 	sessions: WithheldSessions[];
+	groups: RefusedGroup[];
 }
 
 /** What this device doesn't show, and what extraction doesn't send. */
-export function readWithheldText(store: MemoryStore): WithheldText {
-	return { ...hiddenMemoryReport(store), sessions: withheldSessionReport(store) };
+export function readWithheldText(
+	store: MemoryStore,
+	config: Record<string, unknown>,
+): WithheldText {
+	return {
+		...hiddenMemoryReport(store),
+		sessions: withheldSessionReport(store),
+		groups: refusedGroups(store.db, store.localReader(), readCoordinatorSyncConfig(config)),
+	};
 }
 
 export function withheldTextJson({
 	hidden,
 	unclear,
 	sessions,
+	groups,
 }: WithheldText): Record<string, unknown> {
-	return { hidden_memories: hidden, unclear_memories: unclear, withheld_sessions: sessions };
+	return {
+		refused_groups: groups,
+		hidden_memories: hidden,
+		unclear_memories: unclear,
+		withheld_sessions: sessions,
+	};
 }
 
 export function printWithheldText(report: WithheldText): void {
+	for (const line of refusedGroupLines(report.groups)) console.log(`- ${line}`);
 	printHiddenMemories(report);
 	for (const line of withheldSessionLines(report.sessions)) console.log(`- Not extracted: ${line}`);
 }

@@ -20,6 +20,7 @@ import {
 	summaryLikeSqlPredicate,
 	uncheckedAuthorCondition,
 	unreadableMemoriesSql,
+	withoutDedupKey,
 } from "@codemem/core";
 import {
 	type FeedContextResponse,
@@ -313,7 +314,7 @@ function serializeMemoryRow(
 	// fallback) before we overwrite metadata_json with the parsed object.
 	const owned_by_self = ownedBySelf(row);
 	return {
-		...row,
+		...withoutDedupKey(row),
 		kind: canonicalMemoryKind((row.kind as string | null | undefined) ?? null, row.metadata_json),
 		metadata_json: metadata,
 		owned_by_self,
@@ -1263,11 +1264,9 @@ function forgetSafetyFilters(body: Record<string, unknown>): MemoryFilters {
 }
 
 function forgetTargetExists(store: MemoryStore, memoryId: number, filters: MemoryFilters): boolean {
-	if (!store.canMutateMemory(memoryId)) return false;
-	if (Object.keys(filters).length > 0) {
-		return store.timeline(null, memoryId, 0, 0, filters).some((row) => row.id === memoryId);
-	}
-	return store.get(memoryId) != null;
+	if (!store.canForgetMemory(memoryId)) return false;
+	if (Object.keys(filters).length === 0) return true;
+	return store.timeline(null, memoryId, 0, 0, filters).some((row) => row.id === memoryId);
 }
 
 /**

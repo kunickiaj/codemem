@@ -5304,40 +5304,48 @@ function projectForgetConfirmationToken(
 	return Buffer.from(payload, "utf8").toString("base64url");
 }
 
+/** The Project's memories as this device shows them now, and the token that names them. */
+function projectForgetInventory(store: MemoryStore, workspaceIdentity: string) {
+	const rows = projectInventoryRowsForWorkspace(store, workspaceIdentity);
+	if (rows.length === 0) throw new Error("project identity not found");
+	const ownedBySelf = store.buildOwnershipPredicate();
+	const localRows = rows.filter((row) => ownedBySelf(row as unknown as Record<string, unknown>));
+	const preview = {
+		confirmation_token: projectForgetConfirmationToken(store, rows),
+		local_owned_memory_count: localRows.length,
+		peer_owned_memory_count: rows.length - localRows.length,
+		workspace_identity: workspaceIdentity,
+	};
+	return { localRows, preview };
+}
+
 function forgetProjectInventoryLocalMemories(
 	store: MemoryStore,
 	input: { confirmationToken?: string | null; confirmed: boolean; workspaceIdentity: string },
 ): Record<string, unknown> {
-	if (!input.workspaceIdentity.trim()) {
+	const { workspaceIdentity } = input;
+	if (!workspaceIdentity.trim()) {
 		throw new Error("workspace_identity must be a non-empty string");
 	}
-	const rows = inOneSnapshot(store.db, () =>
-		projectInventoryRowsForWorkspace(store, input.workspaceIdentity),
-	);
-	if (rows.length === 0) throw new Error("project identity not found");
-	const ownedBySelf = store.buildOwnershipPredicate();
-	const localRows = rows.filter((row) => ownedBySelf(row as unknown as Record<string, unknown>));
-	const confirmationToken = projectForgetConfirmationToken(store, rows);
-	const preview = {
-		confirmation_token: confirmationToken,
-		local_owned_memory_count: localRows.length,
-		peer_owned_memory_count: rows.length - localRows.length,
-		workspace_identity: input.workspaceIdentity,
-	};
 	if (!input.confirmed) {
+		const { preview } = inOneSnapshot(store.db, () =>
+			projectForgetInventory(store, workspaceIdentity),
+		);
 		return { confirmed: false, ...preview };
 	}
-	if (input.confirmationToken !== confirmationToken) {
-		throw new Error("project memories changed before cleanup; refresh and try again");
-	}
-	store.db
+	// Read under the write lock, so nothing can hide a memory between this check and the deletion.
+	return store.db
 		.transaction(() => {
+			const { localRows, preview } = projectForgetInventory(store, workspaceIdentity);
+			if (input.confirmationToken !== preview.confirmation_token) {
+				throw new Error("project memories changed before cleanup; refresh and try again");
+			}
 			for (const row of localRows) {
 				if (!store.forgetForUser(row.id)) throw new Error("unauthorized_scope");
 			}
+			return { confirmed: true, forgotten_memory_count: localRows.length, ...preview };
 		})
 		.immediate();
-	return { confirmed: true, forgotten_memory_count: localRows.length, ...preview };
 }
 
 /** One memory that can't be saved, or a failed commit, rolls back the whole Project's Forget. */

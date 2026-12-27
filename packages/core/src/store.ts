@@ -41,6 +41,7 @@ import { buildFilterBranchesWithContext, type CheckedReadContext } from "./filte
 import { saveForget } from "./forget-not-saved.js";
 import type { HeldPack } from "./held-pack.js";
 import { SourcesUnavailableError } from "./held-sources.js";
+import { spaceClassifier } from "./hidden-memories.js";
 import { LatePackRecords } from "./late-pack-records.js";
 import {
 	accountCaptureWrite,
@@ -52,14 +53,14 @@ import {
 } from "./learning-capture.js";
 import { assertLocalIdentityCurrent } from "./local-identity-generation.js";
 import type { LocalReader } from "./local-read-context.js";
-import { forgetUnrecordedRevision } from "./memory-copy-provenance.js";
+import { forgetUnrecordedRevision, memoryWrittenHere } from "./memory-copy-provenance.js";
 import { type MemoryCorrection, memoryCorrection } from "./memory-correction.js";
 import {
 	recordForeignMemoryRevision,
 	recordLocalCreationSnapshot,
 } from "./memory-creation-provenance.js";
 import { buildMemoryDedupKey, normalizeMemoryDedupTitle } from "./memory-dedup.js";
-import { isDeletedCopy } from "./memory-forget-history.js";
+import { copiesOfMemory, isDeletedCopy } from "./memory-forget-history.js";
 import { validateMemoryKind } from "./memory-kinds.js";
 import {
 	adoptLocalCapture,
@@ -156,6 +157,7 @@ import {
 import { summarySessionId } from "./semantic/semantic-worker-ranking.js";
 import { shownSessionSql } from "./session-reads.js";
 import { sourceTokens, stillReadable } from "./source-tokens.js";
+import { hasSpaceReadDenials } from "./space-read-denials.js";
 import { loadRuntimeSigningPublicKey } from "./sync-identity.js";
 import {
 	recordForgottenMemoryTombstone,
@@ -1000,7 +1002,8 @@ export class MemoryStore {
 	/**
 	 * Resolves a new memory's scope while the caller holds the write lock, so no Project mapping
 	 * changes before the insert, and finds an existing duplicate in that scope. Without one, it
-	 * refuses a shared write while sync requires attention.
+	 * refuses a shared write while sync requires attention. It never answers with a Space whose
+	 * coordinator refuses this device: the settings can change after the caller's own check.
 	 */
 	private lockedWriteScope(
 		sessionId: number,
@@ -1012,8 +1015,9 @@ export class MemoryStore {
 			now: string;
 			metadata: Record<string, unknown>;
 		},
-	): { scopeId: string; existingHit: DedupHit | null } {
+	): { scopeId: string; dedupKey: string | null; existingHit: DedupHit | null } {
 		const { scopeId, nameSource } = this.fileSession(sessionId, provenance.workspace_id);
+		if (this.isRefusedSpace(scopeId)) throw new ScopeWriteAuthorityError();
 		if (nameSource) memory.metadata[PROJECT_NAME_SOURCE_METADATA_KEY] = nameSource;
 		const existingHit = this.findExistingDuplicateMemory(
 			sessionId,
@@ -1025,7 +1029,25 @@ export class MemoryStore {
 			memory.now,
 		);
 		if (!existingHit) this.assertSharedMutationAllowed(provenance.visibility);
-		return { scopeId, existingHit };
+		const isKeyHeld = this.isDedupKeyHeldElsewhere(sessionId, provenance, { ...memory, scopeId });
+		return { scopeId, dedupKey: isKeyHeld ? null : memory.dedupKey, existingHit };
+	}
+
+	/**
+	 * Whether a memory of this session in another Space holds the title's dedup key, which only one
+	 * active memory may do. The new one is then stored without a key, as after a change of
+	 * visibility: the Space it goes to can change within a session, and that must not lose it.
+	 */
+	private isDedupKeyHeldElsewhere(
+		sessionId: number,
+		{ visibility, workspace_id }: ReturnType<MemoryStore["resolveProvenance"]>,
+		{ kind, dedupKey, scopeId }: { kind: string; dedupKey: string | null; scopeId: string },
+	): boolean {
+		if (!dedupKey) return false;
+		return !!this.db
+			.prepare(`SELECT 1 FROM memory_items WHERE active = 1 AND session_id = ? AND kind = ?
+				AND visibility = ? AND workspace_id = ? AND dedup_key = ? AND scope_id <> ?`)
+			.get(sessionId, kind, visibility, workspace_id, dedupKey, scopeId);
 	}
 
 	/**
@@ -1041,6 +1063,7 @@ export class MemoryStore {
 		const filed = fileByProjectRecord(this.db, {
 			session,
 			canWrite: (scopeId) => this.isScopeWritable(scopeId),
+			isRefused: (scopeId) => this.isRefusedSpace(scopeId),
 			config: readCoordinatorSyncConfig(),
 		});
 		if (filed) return filed;
@@ -1164,10 +1187,32 @@ export class MemoryStore {
 		return this.visibleScopeIds().includes(scopeId ?? "");
 	}
 
+	/** Whether a coordinator's refusal is all that keeps this device out of the Space. */
+	private isRefusedSpace(scopeId: string): boolean {
+		if (!hasSpaceReadDenials(this.db, this.deviceId)) return false;
+		// Also keeps a Space without a coordinator independent of the signing key.
+		if (this.isScopeWritable(scopeId)) return false;
+		const { expectedPublicKey, loadExpectedPublicKey } = this.scopeResolutionDeviceContext();
+		const publicKey = expectedPublicKey ?? loadExpectedPublicKey?.();
+		return !!publicKey && spaceClassifier(this, publicKey)(scopeId).reason !== null;
+	}
+
 	/** Current scope authority for user-facing mutations, not authored-history read access. */
 	canMutateMemory(memoryId: number): boolean {
 		const scopeId = resolveMemoryScopeId(this.db, memoryId);
 		return scopeId != null && this.isScopeWritable(scopeId);
+	}
+
+	/**
+	 * Whether a person may forget this copy. That needs the access an edit needs, with one exception:
+	 * while a coordinator refuses this device, a copy that was created here can still be forgotten,
+	 * even when another device changed its text and it isn't shown any more.
+	 */
+	canForgetMemory(memoryId: number): boolean {
+		if (this.getForMutation(memoryId)) return true;
+		const scopeId = resolveMemoryScopeId(this.db, memoryId);
+		if (scopeId == null || !this.isRefusedSpace(scopeId)) return false;
+		return memoryWrittenHere(this.db, memoryId, this.deviceId);
 	}
 
 	/** Keep read eligibility and current write authority separate at mutation entrypoints. */
@@ -1538,7 +1583,7 @@ export class MemoryStore {
 					user_prompt_id: userPromptId,
 					deleted_at: null,
 					rev: 1,
-					dedup_key: dedupKey,
+					dedup_key: locked.dedupKey,
 					import_key: importKey,
 					scope_id: scopeId,
 					project: sessionProject,
@@ -1796,11 +1841,14 @@ export class MemoryStore {
 	 * what another device did to the memory since the first. It doesn't restore a missing op.
 	 * Throws, also without a write, ForgetMemoryMovedError when a move to another Space left this
 	 * copy behind, and ForgetHistoryUncertainError when nothing here shows what hid it.
+	 *
+	 * `onlyIf` is asked under the lock too. A caller that found the memory by what this device shows
+	 * needs it: a refusal can hide the memory in between, and this would still forget it.
 	 */
-	forgetForUser(memoryId: number): boolean {
+	forgetForUser(memoryId: number, { onlyIf }: { onlyIf?: () => boolean } = {}): boolean {
 		return saveForget(
 			this.db.transaction(() => {
-				if (!this.getForMutation(memoryId)) return false;
+				if (!this.canForgetMemory(memoryId) || onlyIf?.() === false) return false;
 				const row = this.d
 					.select()
 					.from(schema.memoryItems)
@@ -1809,7 +1857,9 @@ export class MemoryStore {
 				if (!row || !this.memoryOwnedBySelf(row)) return false;
 				// While sync pauses Forget, say nothing about this copy's history either.
 				this.assertSharedMutationAllowed(row.visibility);
-				if (isDeletedCopy(this.db, row, this.deviceId)) return true;
+				// While the Space is refused, hidden copies in other Spaces don't change the answer.
+				const among = this.canMutateMemory(memoryId) ? undefined : copiesOfMemory(this.db, row);
+				if (isDeletedCopy(this.db, row, this.deviceId, among)) return true;
 				this.forget(memoryId);
 				return true;
 			}),

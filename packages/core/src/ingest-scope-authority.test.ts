@@ -14,6 +14,7 @@ import {
 	cacheWireSnapshot,
 } from "./scope-membership-cache-test-fixtures.js";
 import { ScopeWriteAuthorityError } from "./scope-write-authority-error.js";
+import { refuseDevice } from "./space-denial-test-fixtures.js";
 import { MemoryStore } from "./store.js";
 
 vi.mock("./project.js", async (importOriginal) => ({
@@ -132,41 +133,45 @@ describe("automatic ingest current scope authority", () => {
 		},
 	);
 
-	it.each(["managed", "local", "manual"])(
-		"persists %s captures with source metadata",
-		async (mode) => {
-			// Arrange
-			if (mode !== "local") await mapScope(store);
-			if (mode === "manual") {
-				store.db.prepare("UPDATE replication_scopes SET authority_type = 'manual'").run();
-				store.db.prepare("DELETE FROM scope_membership_authorization_evidence").run();
-				vi.spyOn(store, "scopeResolutionDeviceContext").mockReturnValue({
-					loadExpectedPublicKey: () => {
-						throw new Error("Signing key unavailable");
-					},
-				});
-			}
-			// Act
-			await ingest(input, store, options);
-			// Assert
-			const rows = store.db
-				.prepare("SELECT scope_id, files_read, metadata_json FROM memory_items")
-				.all() as Array<{ scope_id: string; files_read: string; metadata_json: string }>;
-			expect(rows).toHaveLength(2);
-			for (const row of rows) {
-				expect(row.scope_id).toBe(mode === "local" ? "local-default" : "scope-a");
-				expect(JSON.parse(row.files_read)).toEqual(["parser.ts"]);
-				expect(JSON.parse(row.metadata_json)).toMatchObject({
-					observer_provider: "test",
-					source: "observer",
-					prompt_number: 1,
-				});
-			}
-			expect(store.db.prepare("SELECT ended_at FROM sessions").get()).toMatchObject({
-				ended_at: expect.any(String),
+	it.each([
+		["managed", ""],
+		["local", ""],
+		["manual", ""],
+		["local", " while another group refuses this device"],
+		["manual", " while another group refuses this device"],
+	])("persists %s captures with source metadata%s", async (mode, refusal) => {
+		// Arrange
+		if (refusal) refuseDevice(store, { coordinatorId: "other", groupId: "other" });
+		if (mode !== "local") await mapScope(store);
+		if (mode === "manual") {
+			store.db.prepare("UPDATE replication_scopes SET authority_type = 'manual'").run();
+			store.db.prepare("DELETE FROM scope_membership_authorization_evidence").run();
+			vi.spyOn(store, "scopeResolutionDeviceContext").mockReturnValue({
+				loadExpectedPublicKey: () => {
+					throw new Error("Signing key unavailable");
+				},
 			});
-		},
-	);
+		}
+		// Act
+		await ingest(input, store, options);
+		// Assert
+		const rows = store.db
+			.prepare("SELECT scope_id, files_read, metadata_json FROM memory_items")
+			.all() as Array<{ scope_id: string; files_read: string; metadata_json: string }>;
+		expect(rows).toHaveLength(2);
+		for (const row of rows) {
+			expect(row.scope_id).toBe(mode === "local" ? "local-default" : "scope-a");
+			expect(JSON.parse(row.files_read)).toEqual(["parser.ts"]);
+			expect(JSON.parse(row.metadata_json)).toMatchObject({
+				observer_provider: "test",
+				source: "observer",
+				prompt_number: 1,
+			});
+		}
+		expect(store.db.prepare("SELECT ended_at FROM sessions").get()).toMatchObject({
+			ended_at: expect.any(String),
+		});
+	});
 
 	it("rolls back earlier planned writes and replication when authority disappears mid-plan", async () => {
 		// Arrange: the second write must check authority even after the first succeeded.

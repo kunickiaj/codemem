@@ -2418,6 +2418,7 @@ describe("Project records for a shared Project with nothing to send yet", () => 
 				const filing = fileByProjectRecord(db, {
 					session: { project: "api", gitRemote: remote, metadataJson: sessionIdentity(remote) },
 					canWrite: (scopeId) => scopeId === boundaryId,
+					isRefused: () => false,
 					config: {
 						syncCoordinatorUrl: coordinatorUrl,
 						syncCoordinatorGroups: ["team"],
