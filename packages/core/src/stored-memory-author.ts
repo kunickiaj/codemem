@@ -1,4 +1,5 @@
-import { type Database, toJson } from "./db.js";
+import { type Database, fromJson, toJson } from "./db.js";
+import { normalizeImportMetadata } from "./import-metadata.js";
 import { localActorId } from "./memory-author-check.js";
 import type { AuthorEvidence } from "./memory-author-decision.js";
 import { verifiedMemoryCreator } from "./memory-creation-provenance.js";
@@ -50,18 +51,35 @@ export function storedAuthor(
 	};
 }
 
-/** Metadata without the names that readers fall back to when a column is empty. */
-export function withoutNames(sent: Record<string, unknown>): Record<string, unknown> {
-	const own = dropNames(sent);
-	const imported = own.import_metadata;
-	// The Feed reads an imported memory's earlier metadata as if it were the memory's own.
-	if (!imported || typeof imported !== "object" || Array.isArray(imported)) return own;
-	return { ...own, import_metadata: dropNames(imported as Record<string, unknown>) };
+/** Every import puts a memory's earlier metadata one level down. What is deeper than this is dropped. */
+const IMPORT_LEVELS = 100;
+
+/**
+ * Metadata without the names that readers fall back to when a column is empty, or that they return
+ * with the rest of it. That goes for the metadata from every earlier import too, also where it is
+ * JSON in text. An `import_metadata` that isn't an object is dropped, because it could hold a name.
+ */
+export function withoutNames(
+	sent: Record<string, unknown>,
+	levels = IMPORT_LEVELS,
+): Record<string, unknown> {
+	const { actor_id, actor_display_name, origin_device_id, ...own } = sent;
+	if (!("import_metadata" in own)) return own;
+	const imported = levels > 0 ? normalizeImportMetadata(own.import_metadata) : null;
+	if (imported) own.import_metadata = withoutNames(imported, levels - 1);
+	else delete own.import_metadata;
+	return own;
 }
 
-function dropNames(metadata: Record<string, unknown>): Record<string, unknown> {
-	const { actor_id, actor_display_name, origin_device_id, ...rest } = metadata;
-	return rest;
+/** Takes the names out of a stored memory's metadata, once somebody here said whose memory it is. */
+export function removeNamesFromMetadata(
+	db: Database,
+	{ id, metadata_json }: { id: number; metadata_json: string | null },
+): void {
+	const metadata = fromJson(metadata_json);
+	const cleaned = toJson(withoutNames(metadata));
+	if (cleaned === toJson(metadata)) return;
+	db.prepare("UPDATE memory_items SET metadata_json = ? WHERE id = ?").run(cleaned, id);
 }
 
 interface Person {

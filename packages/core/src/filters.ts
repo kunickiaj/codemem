@@ -9,6 +9,7 @@ import { compiledRead } from "./compiled-read.js";
 import type { Database } from "./db.js";
 import { matchingLocalCreationClause } from "./memory-creation-provenance.js";
 import { localCreationSourceIds } from "./memory-local-capture.js";
+import { ownerFieldSql } from "./memory-owner.js";
 import { projectColumnClause, repositoryIdentitySql } from "./project.js";
 import { tableExists } from "./schema-lookups.js";
 import {
@@ -138,23 +139,8 @@ function cleanUniqueStrings(value: string[] | undefined): string[] {
 	return [...new Set((value ?? []).map((item) => item.trim()).filter(Boolean))];
 }
 
-// Mirror MemoryStore.buildOwnershipPredicate(): prefer the top-level column,
-// then fall back to the metadata_json copy, and finally normalize a missing
-// owner to '' (never NULL) so the `theirs` (NOT ...) comparison stays null-safe.
-function ownershipColumnSql(column: string, jsonPath: string): string {
-	return `COALESCE(
-	NULLIF(TRIM(memory_items.${column}), ''),
-	NULLIF(TRIM(CASE
-		WHEN json_valid(COALESCE(memory_items.metadata_json, ''))
-		THEN COALESCE(json_extract(memory_items.metadata_json, '${jsonPath}'), '')
-		ELSE ''
-	END), ''),
-	''
-)`;
-}
-
-const OWNERSHIP_ACTOR_SQL = ownershipColumnSql("actor_id", "$.actor_id");
-const OWNERSHIP_ORIGIN_DEVICE_SQL = ownershipColumnSql("origin_device_id", "$.origin_device_id");
+const OWNERSHIP_ACTOR_SQL = ownerFieldSql("actor_id");
+const OWNERSHIP_ORIGIN_DEVICE_SQL = ownerFieldSql("origin_device_id");
 
 function ownershipPredicateSql(context: OwnershipFilterContext): {
 	clause: string;

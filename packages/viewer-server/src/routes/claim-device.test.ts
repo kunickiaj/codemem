@@ -57,6 +57,44 @@ it("offers and claims a device that is only known from old memories", async () =
 	expect(person()).toBe(store.actorId);
 });
 
+const MIA = { actor_id: "mia", actor_display_name: "Mia", origin_device_id: DEVICE };
+const setMetadata = (metadata: string) =>
+	store.db.prepare("UPDATE memory_items SET metadata_json = ?").run(metadata);
+const storedMetadata = () =>
+	store.db.prepare("SELECT metadata_json FROM memory_items").pluck().get() as string;
+
+it("takes the names that the memory came with out of its metadata", async () => {
+	const imported = { ...MIA, source: "import", import_metadata: { ...MIA, note: "older" } };
+	setMetadata(JSON.stringify({ ...MIA, note: "kept", import_metadata: imported }));
+	expect((await claim()).status).toBe(200);
+	expect(JSON.parse(storedMetadata())).toEqual({
+		note: "kept",
+		import_metadata: { source: "import", import_metadata: { note: "older" } },
+	});
+	const [memory] = store.recent(1);
+	expect(memory).toMatchObject({ actor_id: store.actorId, origin_device_id: DEVICE });
+	expect(JSON.stringify(memory)).not.toMatch(/"mia"|"Mia"/);
+});
+
+it.each(['{ "note": "without names" }', "not JSON", "[1]"])(
+	"leaves the metadata %s as it is",
+	async (metadata) => {
+		setMetadata(metadata);
+		expect((await claim()).status).toBe(200);
+		expect(storedMetadata()).toBe(metadata);
+	},
+);
+
+it("claims nothing when the names can't be taken out", async () => {
+	const metadata = JSON.stringify({ ...MIA, note: "kept" });
+	setMetadata(metadata);
+	store.db.exec(`CREATE TRIGGER fail BEFORE UPDATE OF metadata_json ON memory_items
+		BEGIN SELECT RAISE(ABORT, 'no space left'); END`);
+	expect((await claim()).status).toBe(500);
+	expect(person()).toBeNull();
+	expect(storedMetadata()).toBe(metadata);
+});
+
 it("doesn't offer or claim a device that sent memories under its own key", async () => {
 	store.db
 		.prepare(`INSERT INTO memory_author_keys(device_id, public_key, fingerprint, source, accepted_at)

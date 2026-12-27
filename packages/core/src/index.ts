@@ -1795,6 +1795,7 @@ export {
 } from "./shown-repository-identities.js";
 export { type StaleGroup, staleGroups } from "./stale-groups.js";
 export { type CreatedMemory, MemoryStore, type MemoryStoreOptions } from "./store.js";
+export { removeNamesFromMetadata } from "./stored-memory-author.js";
 export {
 	hasPendingSummaryDedupBackfill,
 	runSummaryDedupBackfillPass,

@@ -469,6 +469,12 @@ const EXEMPT_WRITERS: Array<{ file: string; snippet: string; reason: string }> =
 			"Changes copies another device wrote, which take no revision here, and only narrows who may read them.",
 	},
 	{
+		file: "core/src/stored-memory-author.ts",
+		snippet: "SET metadata_json = ?",
+		reason:
+			"Takes names out of copies another device wrote, for a claim of that device; they take no revision here.",
+	},
+	{
 		file: "core/src/maintenance/relink.ts",
 		snippet: "set({ session_id: options.survivingSessionId })",
 		reason:

@@ -24,7 +24,7 @@ import {
 	text,
 } from "./memory-author-check-test-fixtures.js";
 import { missingMemoryAuthorTriggers } from "./memory-author-schema.js";
-import { assign, recordBinding } from "./memory-author-test-fixtures.js";
+import { assign, confirm, recordBinding } from "./memory-author-test-fixtures.js";
 import { recordCopyCreatedHere, recordForeignCopyChange } from "./memory-copy-provenance.js";
 import { snapshotOwnershipPredicate } from "./memory-reads.js";
 import { collectOperationalStatus } from "./operational-status.js";
@@ -66,13 +66,17 @@ const LANE = "local-default";
 const RESET = { generation: 1, snapshot_id: "snapshot-1", baseline_cursor: null };
 const PERSONAL = ["mia", "other", FIRST].map((person) => `personal:${person}`);
 
+/** Whom somebody confirmed here for Mia's device: Ada, whose device this is, confirms it as her own. */
+type Confirmed = "nobody" | "mia" | "ada";
+const EVERYBODY = ["nobody", "mia", "ada"] as const;
+
 let db: Db;
 beforeEach(() => {
 	check.on = true;
 });
 afterEach(() => db.close());
 
-async function open({ on, confirmed }: { on: boolean; confirmed: "nobody" | "mia" }) {
+async function open({ on, confirmed }: { on: boolean; confirmed: Confirmed }) {
 	check.on = on;
 	db = await openCheckedStore();
 	for (const scope of PERSONAL) {
@@ -96,8 +100,10 @@ async function open({ on, confirmed }: { on: boolean; confirmed: "nobody" | "mia
 		db.prepare(`INSERT INTO actors(actor_id, display_name, is_local, status, created_at, updated_at)
 			VALUES (?, ?, ?, 'active', ?, ?)`).run(person, person, local, START, START);
 	if (confirmed === "nobody") return;
-	assign({ db, actorId: "ada" } as unknown as MemoryStore, MIA, confirmed);
-	recordBinding(db, MIA);
+	const store = { db, actorId: "ada" } as unknown as MemoryStore;
+	assign(store, MIA, confirmed);
+	if (confirmed === "ada") confirm(store, MIA, FINGERPRINT);
+	else recordBinding(db, MIA);
 }
 
 interface Sent {
@@ -218,7 +224,7 @@ function openToTom(ids: string[]) {
 	};
 }
 
-async function compare(confirmed: "nobody" | "mia") {
+async function compare(confirmed: Confirmed) {
 	const run = async (on: boolean) => {
 		const ids = await openWithArrivals({ on, confirmed });
 		const result = { ids, open: openToTom(ids) };
@@ -228,21 +234,18 @@ async function compare(confirmed: "nobody" | "mia") {
 	return { off: await run(false), on: await run(true) };
 }
 
-it.each(["nobody", "mia"] as const)(
-	"opens nothing more to a peer, with %s confirmed",
-	async (who) => {
-		const { off, on } = await compare(who);
-		expect(on.ids).toEqual(off.ids);
-		for (const [way, without] of Object.entries(off.open)) {
-			const now = on.open[way as keyof typeof on.open];
-			const added = now.filter((id) => !without.includes(id));
-			expect({ way, added: added.map(describeArrival) }).toEqual({ way, added: [] });
-			// Each way lets some of them through and holds others, so both answers were compared.
-			expect(without.length).toBeGreaterThan(0);
-			expect(without.length).toBeLessThan(off.ids.length);
-		}
-	},
-);
+it.each(EVERYBODY)("opens nothing more to a peer, with %s confirmed", async (who) => {
+	const { off, on } = await compare(who);
+	expect(on.ids).toEqual(off.ids);
+	for (const [way, without] of Object.entries(off.open)) {
+		const now = on.open[way as keyof typeof on.open];
+		const added = now.filter((id) => !without.includes(id));
+		expect({ way, added: added.map(describeArrival) }).toEqual({ way, added: [] });
+		// Each way lets some of them through and holds others, so both answers were compared.
+		expect(without.length).toBeGreaterThan(0);
+		expect(without.length).toBeLessThan(off.ids.length);
+	}
+});
 
 const FIRST_IDENTITY = `local:${SELF}`;
 const arrive = (payload: object, id = nameOf(0)) =>
@@ -288,7 +291,7 @@ it("keeps the row through an edit and a deletion, and drops it with the copy", a
 });
 
 /** Which deletions Tom gets when each received memory is forgotten here. */
-async function forgottenForTom(on: boolean, confirmed: "nobody" | "mia") {
+async function forgottenForTom(on: boolean, confirmed: Confirmed) {
 	const ids = await openWithArrivals({ on, confirmed });
 	const store = Object.assign(Object.create(MemoryStore.prototype) as MemoryStore, {
 		...{ db, deviceId: SELF },
@@ -301,15 +304,17 @@ async function forgottenForTom(on: boolean, confirmed: "nobody" | "mia") {
 	return { recorded: deletions.length, sent: sent.map((op) => op.entity_id), rows: kept().length };
 }
 
-it.each(["nobody", "mia"] as const)(
-	"sends the deletions that Forget records to the same devices, with %s confirmed",
+it.each(EVERYBODY)(
+	"sends the deletions that Forget records to no other devices, with %s confirmed",
 	async (who) => {
 		const off = await forgottenForTom(false, who);
 		db.close();
 		const on = await forgottenForTom(true, who);
 		expect(on.recorded).toBe(off.recorded);
 		expect(on.rows).toBeGreaterThan(0);
-		expect(on.sent).toEqual(off.sent);
+		// Mia's personal Space doesn't fit Ada, so what is private in it stays held.
+		if (who === "ada") expect(off.sent).toEqual(expect.arrayContaining(on.sent));
+		else expect(on.sent).toEqual(off.sent);
 		expect(off.sent.length).toBeGreaterThan(0);
 		expect(off.sent.length).toBeLessThan(off.recorded);
 		db.prepare("DELETE FROM memory_items").run();
@@ -482,7 +487,7 @@ interface ExportedFrom {
 }
 
 /** What Tom gets of all arrivals after an export from one store and an import into another. */
-async function openAfterImport(confirmed: "nobody" | "mia", from: ExportedFrom, on: boolean) {
+async function openAfterImport(confirmed: Confirmed, from: ExportedFrom, on: boolean) {
 	const ids = await openWithArrivals({ on: from.on, confirmed });
 	if (from.loss) db.exec(from.loss);
 	const { cleanUp } = await moveToNewStore({ on, marks: from.marks });
@@ -513,7 +518,7 @@ const FILES: Array<[string, ExportedFrom]> = [
 // name nobody are still held.
 const UNMARKED: [string, ExportedFrom] = ["a file without its marks", { on: true, marks: false }];
 
-describe.each(["nobody", "mia"] as const)("an export and an import, with %s confirmed", (who) => {
+describe.each(EVERYBODY)("an export and an import, with %s confirmed", (who) => {
 	let off: Awaited<ReturnType<typeof openAfterImport>>;
 	beforeAll(async () => {
 		off = await openAfterImport(who, { on: false }, false);
@@ -530,6 +535,58 @@ describe.each(["nobody", "mia"] as const)("an export and an import, with %s conf
 		},
 	);
 });
+
+type Fields = Record<string, unknown>;
+
+/** The exported memories by ID, without what two stores of the same memories can't share. */
+async function exportedFields(on: boolean, confirmed: Confirmed) {
+	await openWithArrivals({ on, confirmed });
+	const names = { actor_id: "other", actor_display_name: "Other", origin_device_id: MIA };
+	const metadata_json = { ...names, note: "kept", import_metadata: { ...names, note: "kept" } };
+	arrive({ actor_id: "other", metadata_json }, nameOf(ARRIVALS.length));
+	const memories = readExport(db, { allProjects: true }).memory_items as Fields[];
+	if (!on) db.close();
+	return new Map(memories.map((memory) => [String(memory.import_key), memory]));
+}
+
+const NAME_FIELDS = ["actor_id", "actor_display_name", "origin_device_id"];
+
+/** Whether `less` is `more` without names, on every level of an earlier import. */
+function onlyLosesNames(less: Fields, more: Fields): boolean {
+	return Object.entries(more).every(([key, value]) => {
+		if (key === "import_metadata") return onlyLosesNames(less[key] as Fields, value as Fields);
+		return NAME_FIELDS.includes(key) ? !(key in less) : less[key] === value;
+	});
+}
+
+/*
+ * An export carries the person confirmed here, not the one that the sender named. Without a confirmed
+ * person it has less than without the check, never something else.
+ */
+it.each(EVERYBODY)(
+	"exports the person confirmed here and no other field changed, with %s confirmed",
+	{ timeout: 30_000 },
+	async (confirmed) => {
+		const off = await exportedFields(false, confirmed);
+		const on = await exportedFields(true, confirmed);
+		expect([...on.keys()]).toEqual([...off.keys()]);
+		expect(on.size).toBe(131);
+		const person = confirmed === "nobody" ? null : confirmed;
+		const marks = [...on].map(([id, now]) => {
+			const { person_unknown = false, metadata_json, ...fields } = now;
+			const { metadata_json: before, ...sent } = off.get(id) as Fields;
+			// The people here have their ID as their name.
+			expect(fields).toEqual({ ...sent, actor_id: person, actor_display_name: person });
+			expect(onlyLosesNames(metadata_json as Fields, before as Fields)).toBe(true);
+			// It's marked unless the sender named exactly this person, and only in the memory's own field.
+			const inMetadata = typeof (before as Fields).actor_id === "string";
+			const same = (sent.actor_id ?? null) === person && !inMetadata;
+			expect({ id, person_unknown }).toEqual({ id, person_unknown: !same });
+			return person_unknown;
+		});
+		expect(marks).toContain(true);
+	},
+);
 
 // How much less a peer gets. Every memory here is received, and nobody confirmed whose device sent it.
 it.each([

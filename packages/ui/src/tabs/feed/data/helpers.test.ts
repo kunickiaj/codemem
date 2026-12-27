@@ -5,6 +5,7 @@ import {
 	authorChipVariant,
 	authorLabel,
 	deviceLabel,
+	isOwnedBySelf,
 	itemTags,
 	originSourceLabel,
 	uncheckedAuthorsText,
@@ -28,11 +29,17 @@ describe("itemTags", () => {
 });
 
 describe("Feed identity labels", () => {
-	it("uses the shared viewer identity without a Health stats load", () => {
+	it("takes whose memory it is from the server alone", () => {
 		state.viewerActorId = "actor-local";
+		const item = { actor_id: "actor-local", origin_device_id: "device-local" };
 
-		expect(authorLabel({ actor_id: "actor-local" })).toBe("You");
-		expect(deviceLabel({ actor_id: "actor-local", origin_device_id: "device-local" })).toBe("");
+		for (const owned_by_self of [undefined, false]) {
+			expect(isOwnedBySelf({ ...item, owned_by_self })).toBe(false);
+			expect(authorLabel({ ...item, owned_by_self })).toBe("Teammate");
+		}
+		expect(isOwnedBySelf({ ...item, owned_by_self: true })).toBe(true);
+		expect(authorLabel({ ...item, owned_by_self: true })).toBe("You");
+		expect(deviceLabel({ ...item, owned_by_self: true })).toBe("");
 	});
 
 	it("prefers resolved actor and device labels", () => {

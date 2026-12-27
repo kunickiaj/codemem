@@ -1151,3 +1151,21 @@ describe("export/import", () => {
 		expect(readFileSync(file, "utf8")).toContain(`"${version}"`);
 	});
 });
+
+it("stores a metadata key once that the file has twice", () => {
+	const payload = minimalPayload("local-default");
+	const [memory] = payload.memory_items as Array<Record<string, unknown>>;
+	if (memory) memory.metadata_json = { first: "1", note: "2" };
+	const directory = mkdtempSync(join(tmpdir(), "codemem-export-file-"));
+	const file = join(directory, "export.json");
+	writeFileSync(file, JSON.stringify(payload).replace('"first"', '"note"'));
+	const dbPath = join(directory, "mem.sqlite");
+	const empty = new Database(dbPath);
+	initTestSchema(empty);
+	empty.close();
+	importMemories(readImportPayload(file), { dbPath });
+	const db = new Database(dbPath, { readonly: true });
+	const metadata = db.prepare("SELECT metadata_json FROM memory_items").pluck().get();
+	db.close();
+	expect(String(metadata).match(/"note":"."/g)).toEqual(['"note":"2"']);
+});
