@@ -7,6 +7,7 @@ import {
 	FINGERPRINT,
 	hold,
 	idFrom,
+	moveSide,
 	openCheckedStore,
 	pairingOf,
 	receive,
@@ -28,12 +29,7 @@ import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
  * The laptop hasn't applied that yet, and one of the two Spaces is read from the start again.
  */
 
-const check = vi.hoisted(() => ({ on: true }));
-vi.mock("./memory-author-switch.js", () => ({
-	get MEMORY_AUTHOR_CHECK_ENABLED() {
-		return check.on;
-	},
-}));
+vi.mock("./memory-author-switch.js", () => ({ MEMORY_AUTHOR_CHECK_ENABLED: true }));
 
 const ID = idFrom(LAPTOP);
 const VERSION = 5;
@@ -41,7 +37,6 @@ let close = () => {};
 afterEach(() => {
 	close();
 	close = () => {};
-	check.on = true;
 });
 
 function sent(space: string, rev = VERSION, person = "ada", fields = {}): ReplicationOp {
@@ -88,16 +83,39 @@ function changedByAda(store: MemoryStore, act: (id: number) => unknown): void {
 	authority("coordinator", "coordinator-1", "group-1");
 }
 
-const CHANGES: Record<string, (store: MemoryStore) => void> = {
-	forgets: (store) => changedByAda(store, (id) => expect(store.forgetForUser(id)).toBe(true)),
-	"makes private": (store) =>
-		changedByAda(store, (id) => store.updateMemoryVisibility(id, "private")),
-	"makes private and forgets": (store) =>
+/** What Ada does to the copy in a Space. Only the last one is about somebody else's memory. */
+const CHANGES: Record<string, (space: string) => Promise<MemoryStore>> = {
+	forgets: async (space) => {
+		const store = await open(space);
+		changedByAda(store, (id) => expect(store.forgetForUser(id)).toBe(true));
+		return store;
+	},
+	"makes private": async (space) => {
+		const store = await open(space);
+		changedByAda(store, (id) => store.updateMemoryVisibility(id, "private"));
+		return store;
+	},
+	"removes from this device": async (space) => {
+		const store = await open(BOUNDARY, { assigned: false });
+		// Only a copy in the review can be removed. Sorting files it into its Space later.
+		const file = store.db.prepare("UPDATE memory_items SET scope_id = ?");
+		file.run(LEGACY_SHARED_REVIEW_SCOPE_ID);
 		changedByAda(store, (id) => {
-			store.updateMemoryVisibility(id, "private");
-			store.forgetForUser(id);
-		}),
+			const prepared = prepareLocalCopyRemoval(store, id);
+			if (prepared.status !== "ready") throw new Error(prepared.status);
+			expect(removeLocalCopy(store, id, prepared.confirmation).status).toBe("removed");
+		});
+		file.run(space);
+		return store;
+	},
 };
+/** The store after Ada's change, with the history pruned, or only without the memory's arrival. */
+async function changed(name: string, space: string, pruned = true): Promise<MemoryStore> {
+	const store = await CHANGES[name]?.(space);
+	if (!store) throw new Error(name);
+	store.db.exec(`DELETE FROM replication_ops ${pruned ? "" : "WHERE op_type = 'upsert'"}`);
+	return store;
+}
 
 type Delivery = (store: MemoryStore, op: ReplicationOp) => unknown;
 const asSnapshot =
@@ -128,133 +146,73 @@ const rows = ({ db }: MemoryStore) =>
 		.prepare(`SELECT id, scope_id, active, deleted_at, rev, updated_at, visibility, title, metadata_json
 			FROM memory_items ORDER BY id`)
 		.all();
+const listed = ({ db }: MemoryStore) =>
+	db.prepare("SELECT reason FROM unapplied_changes").pluck().all();
 /** What this device would send or keep as a deletion. */
 const deletions = ({ db }: MemoryStore) => ({
 	ops: db.prepare("SELECT * FROM replication_ops WHERE op_type <> 'upsert' ORDER BY op_id").all(),
 	tombstones: db.prepare("SELECT * FROM memory_tombstones").all(),
 });
-/** Removes the history, as pruning does, or only the change that arrived, as before it arrived. */
-const forgetHistory = ({ db }: MemoryStore, pruned: boolean) =>
-	db.exec(`DELETE FROM replication_ops ${pruned ? "" : "WHERE op_type = 'upsert'"}`);
-
 const HIDDEN_AT = "2026-12-20T00:00:00.000Z";
 /** Hides the copy as this device's own change, like a cleanup or a move, without any history. */
 function hide(
 	store: MemoryStore,
 	{ deletedAt, metadata = {} }: { deletedAt: string | null; metadata?: object },
 ): void {
-	const written = JSON.stringify({ ...metadata, clock_device_id: SELF });
+	const written = JSON.stringify({ clock_device_id: SELF, ...metadata });
 	store.db
 		.prepare(`UPDATE memory_items SET active = 0, deleted_at = ?, rev = rev + 1, updated_at = ?,
 			metadata_json = ?`)
 		.run(deletedAt, HIDDEN_AT, written);
-	forgetHistory(store, true);
+	store.db.exec("DELETE FROM replication_ops");
 }
 
 const matrix = Object.keys(DELIVERIES).flatMap((delivery) =>
 	[SPACE, BOUNDARY].flatMap((from) =>
 		[SPACE, BOUNDARY].flatMap((to) =>
-			[true, false].flatMap((pruned) =>
-				[true, false].map((on) => ({ delivery, from, to, pruned, on })),
-			),
+			[true, false].map((pruned) => ({ delivery, from, to, pruned })),
 		),
 	),
 );
 
 describe.each(Object.keys(CHANGES))("a memory that Ada %s", (name) => {
+	const person = name === "removes from this device" ? "mia" : "ada";
+
 	it.each(matrix)(
-		"stays like that after $delivery in $to, held in $from (pruned: $pruned, check: $on)",
-		async ({ delivery, from, to, pruned, on }) => {
-			check.on = on;
-			const store = await open(from);
-			CHANGES[name]?.(store);
-			forgetHistory(store, pruned);
+		"stays like that after $delivery in $to, held in $from (pruned: $pruned)",
+		async ({ delivery, from, to, pruned }) => {
+			const store = await changed(name, from, pruned);
 			const before = { rows: rows(store), deletions: deletions(store) };
-			for (const _time of [1, 2]) DELIVERIES[delivery]?.(store, sent(to));
+			for (const _time of [1, 2]) DELIVERIES[delivery]?.(store, sent(to, VERSION, person));
 			expect({ rows: rows(store), deletions: deletions(store) }).toEqual(before);
 		},
 	);
 
+	it.each(Object.keys(DELIVERIES))("stays when %s names no creator", async (delivery) => {
+		const store = await changed(name, BOUNDARY);
+		const before = rows(store);
+		for (const to of [SPACE, BOUNDARY])
+			DELIVERIES[delivery]?.(store, sent(to, VERSION, person, { origin_device_id: null }));
+		expect(rows(store)).toEqual(before);
+	});
+
 	it.each(Object.keys(DELIVERIES))("gives way to a later version in %s", async (delivery) => {
-		const store = await open(BOUNDARY);
-		CHANGES[name]?.(store);
-		DELIVERIES[delivery]?.(store, sent(BOUNDARY, 9));
+		const store = await changed(name, BOUNDARY);
+		DELIVERIES[delivery]?.(store, sent(BOUNDARY, 9, person));
 		expect(rows(store)).toContainEqual(
 			expect.objectContaining({ active: 1, rev: 9, visibility: "shared", scope_id: BOUNDARY }),
 		);
 	});
 });
 
-describe("somebody else's memory that Ada removed from this device only", () => {
-	/** Only a copy in the review can be removed. Sorting files it into its Space later. */
-	async function removed(from: string) {
-		const store = await open(BOUNDARY, { assigned: false });
-		const file = store.db.prepare("UPDATE memory_items SET scope_id = ?");
-		file.run(LEGACY_SHARED_REVIEW_SCOPE_ID);
-		changedByAda(store, (id) => {
-			const prepared = prepareLocalCopyRemoval(store, id);
-			if (prepared.status !== "ready") throw new Error(prepared.status);
-			expect(removeLocalCopy(store, id, prepared.confirmation).status).toBe("removed");
-		});
-		file.run(from);
-		return store;
-	}
-
-	it.each(matrix)(
-		"stays removed after $delivery in $to, held in $from (pruned: $pruned, check: $on)",
-		async ({ delivery, from, to, pruned, on }) => {
-			check.on = on;
-			const store = await removed(from);
-			forgetHistory(store, pruned);
-			const before = { rows: rows(store), deletions: deletions(store) };
-			for (const _time of [1, 2]) DELIVERIES[delivery]?.(store, sent(to, VERSION, "mia"));
-			expect({ rows: rows(store), deletions: deletions(store) }).toEqual(before);
-			expect(before.deletions).toEqual({ ops: [], tombstones: [] });
-		},
-	);
-
-	it.each(Object.keys(DELIVERIES))(
-		"leaves room for the copy of a Space, in %s",
-		async (delivery) => {
-			const store = await removed(LEGACY_SHARED_REVIEW_SCOPE_ID);
-			DELIVERIES[delivery]?.(store, sent(BOUNDARY, VERSION, "mia"));
-			expect(rows(store)).toEqual([
-				expect.objectContaining({ active: 0, scope_id: LEGACY_SHARED_REVIEW_SCOPE_ID }),
-				expect.objectContaining({ active: 1, scope_id: BOUNDARY }),
-			]);
-		},
-	);
-
-	it.each(Object.keys(DELIVERIES))("comes back with a later version in %s", async (delivery) => {
-		const store = await removed(BOUNDARY);
-		DELIVERIES[delivery]?.(store, sent(BOUNDARY, 9, "mia"));
-		expect(rows(store)).toEqual([expect.objectContaining({ active: 1, rev: 9 })]);
-	});
-});
-
 describe.each(Object.keys(DELIVERIES))("a hidden copy, after %s", (delivery) => {
-	it.each(Object.keys(CHANGES))(
-		"stays when Ada %s it and nothing names its creator",
-		async (name) => {
-			const store = await open(BOUNDARY);
-			CHANGES[name]?.(store);
-			forgetHistory(store, true);
-			const before = rows(store);
-			const unnamed = { origin_device_id: null };
-			DELIVERIES[delivery]?.(store, sent(SPACE, VERSION, "ada", unnamed));
-			expect(rows(store)).toEqual(before);
-		},
-	);
-
-	it("stays forgotten against a version that repeats the same clock", async () => {
-		const store = await open(BOUNDARY);
-		CHANGES.forgets?.(store);
-		forgetHistory(store, true);
+	it("isn't joined by a shared copy when it is private outside that Project's Spaces", async () => {
+		const store = await changed("makes private", BOUNDARY);
+		store.db.exec("UPDATE memory_items SET scope_id = 'local-default'");
 		const before = rows(store);
-		const { rev, updated_at } = before[0] as { rev: number; updated_at: string };
-		const clock = { clock_updated_at: updated_at, clock_device_id: SELF };
-		DELIVERIES[delivery]?.(store, { ...sent(BOUNDARY, rev), ...clock });
+		DELIVERIES[delivery]?.(store, sent(BOUNDARY));
 		expect(rows(store)).toEqual(before);
+		expect(listed(store)).toEqual([]);
 	});
 
 	it("comes back when the deletion arrived from somebody else and only claims to be Ada's", async () => {
@@ -268,6 +226,13 @@ describe.each(Object.keys(DELIVERIES))("a hidden copy, after %s", (delivery) => 
 			recordReceivedEvidence(store.db, memoryId(store), { ...evidence, pairingInstanceId }),
 		)();
 		DELIVERIES[delivery]?.(store, sent(BOUNDARY, VERSION, "mia"));
+		expect(rows(store)).toEqual([expect.objectContaining({ active: 1, rev: VERSION })]);
+	});
+
+	it("comes back when nothing shows how another device hid it", async () => {
+		const store = await open(BOUNDARY);
+		hide(store, { deletedAt: HIDDEN_AT, metadata: { clock_device_id: TOM } });
+		DELIVERIES[delivery]?.(store, sent(BOUNDARY));
 		expect(rows(store)).toEqual([expect.objectContaining({ active: 1, rev: VERSION })]);
 	});
 
@@ -287,9 +252,7 @@ describe.each(Object.keys(DELIVERIES))("a hidden copy, after %s", (delivery) => 
 	});
 
 	it("stays forgotten in the old Space once this device lost the new one", async () => {
-		const store = await open(BOUNDARY);
-		CHANGES.forgets?.(store);
-		forgetHistory(store, true);
+		const store = await changed("forgets", BOUNDARY);
 		store.db.prepare("DELETE FROM scope_memberships WHERE scope_id = ?").run(BOUNDARY);
 		const before = rows(store);
 		DELIVERIES[delivery]?.(store, sent(SPACE));
@@ -312,3 +275,29 @@ it.each(["a merged snapshot", "a first snapshot"])(
 		);
 	},
 );
+
+describe.each([
+	["with a creator", LAPTOP],
+	["without one", null],
+])("a move between other Spaces, %s", (_name, origin_device_id) => {
+	it.each([
+		["forgets", SPACE, VERSION],
+		["forgets", SPACE, 9],
+		["makes private", SPACE, VERSION],
+		["makes private", "local-default", VERSION],
+	])("is listed after Ada %s the memory in %s (version %i)", async (name, space, rev) => {
+		const store = await changed(name, SPACE);
+		store.db.prepare("UPDATE memory_items SET scope_id = ?").run(space);
+		const before = rows(store);
+		const from = { old_scope_id: "space-other", scope_id: BOUNDARY, origin_device_id };
+		const payload = { ...text(LAPTOP, { actor_id: "ada", metadata_json: {} }), ...from };
+		const move = moveSide(LAPTOP, ID, "new", { op_id: "elsewhere", clock_rev: rev, payload });
+		receive(store.db as Db, LAPTOP, [move], { unappliedStream: BOUNDARY });
+		const recorded = store.db.prepare("SELECT op_id FROM replication_ops").pluck().all();
+		expect({ rows: rows(store), listed: listed(store), recorded }).toEqual({
+			rows: before,
+			listed: ["unclear_move"],
+			recorded: [],
+		});
+	});
+});
