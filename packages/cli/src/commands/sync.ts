@@ -54,6 +54,7 @@ import {
 	addViewerHostOptions,
 	emitDeprecationWarning,
 	emitJsonError,
+	passOptionsToSubcommands,
 	resolveDbOpt,
 } from "../shared-options.js";
 import { buildCoordinatorCommand } from "./coordinator.js";
@@ -874,6 +875,7 @@ const peersCommand = new Command("peers")
 	.description("Show peer health and sync progress");
 addDbOption(peersCommand);
 addJsonOption(peersCommand);
+passOptionsToSubcommands(peersCommand);
 peersCommand.action((opts: { db?: string; dbPath?: string; json?: boolean }) => {
 	const store = new MemoryStore(resolveDbPath(resolveDbOpt(opts)));
 	try {
