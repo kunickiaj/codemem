@@ -572,6 +572,7 @@ function applyTestArrival(
 		opId = `arrived:${rev}`,
 		validateScope = false,
 		replaces = true,
+		key = "received-copy",
 	}: {
 		clock?: string;
 		origin?: string;
@@ -580,10 +581,11 @@ function applyTestArrival(
 		validateScope?: boolean;
 		/** False when a refused item keeps a snapshot from replacing what is held. */
 		replaces?: boolean;
+		key?: string;
 	} = {},
 ) {
 	const item = {
-		entity_id: "received-copy",
+		entity_id: key,
 		op_type: "upsert" as const,
 		clock_rev: rev,
 		clock_updated_at: time,
@@ -1135,6 +1137,18 @@ it("refuses a boundary op for a memory that this device keeps in a local-only sc
 	expect(
 		db().prepare("SELECT scope_id, body_text FROM memory_items WHERE id <> ?").all(id),
 	).toEqual([]);
+});
+
+it("applies the creator's boundary op beside a same-key row in a local-only scope", async () => {
+	await announce();
+	const id = memory({ id: identifiedMoveKey, scope: "local-default", origin: self });
+	const row = db().prepare("SELECT * FROM memory_items WHERE id = ?");
+	const before = row.get(id);
+	applyTestArrival("ops", boundary, 3, now, { key: identifiedMoveKey });
+	expect(row.get(id)).toEqual(before);
+	expect(
+		db().prepare("SELECT scope_id, body_text FROM memory_items WHERE id <> ?").all(id),
+	).toEqual([{ scope_id: boundary, body_text: "incoming" }]);
 });
 
 it.each([
