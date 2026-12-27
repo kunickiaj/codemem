@@ -237,6 +237,21 @@ describe.each(Object.keys(DELIVERIES))("a hidden copy, after %s", (delivery) => 
 		expect(rows(store)).toEqual(before);
 	});
 
+	it.each([SPACE, BOUNDARY])(
+		"stays forgotten when this device wrote it and nothing names that, sent to %s",
+		async (to) => {
+			const store = await open(BOUNDARY);
+			store.db.exec("DELETE FROM memory_items");
+			const mine = idFrom(SELF);
+			hold(store.db as Db, mine, { scope_id: BOUNDARY, actor_id: "ada", origin_device_id: SELF });
+			changedByAda(store, (id) => expect(store.forgetForUser(id)).toBe(true));
+			const before = rows(store);
+			const op = sent(to, 1, "ada", { origin_device_id: null });
+			DELIVERIES[delivery]?.(store, { ...op, entity_id: mine });
+			expect(rows(store)).toEqual(before);
+		},
+	);
+
 	it("comes back when nothing shows how another device hid it", async () => {
 		const store = await open(BOUNDARY);
 		hide(store, { deletedAt: HIDDEN_AT, metadata: { clock_device_id: TOM } });

@@ -15,7 +15,7 @@ export interface MoveVersion {
 export interface HeldMoveVersion extends MoveVersion {
 	id: number;
 	deleteAuthorized?: boolean;
-	/** The user removed or forgot this copy on this device (own-copy-change.ts). */
+	/** The user removed or forgot this copy here (own-copy-change.ts), with a stored deletion or not. */
 	hiddenByUser?: boolean;
 }
 
@@ -143,10 +143,10 @@ function incomingWins(incoming: MoveFacts["incoming"], held: HeldMoveVersion): b
 	if (incoming.state === "retracted") return false;
 	const order = compareMoveClock(incoming.clock, held.clock);
 	if (incoming.state === "live" && held.state !== "live") {
+		if (held.state === "deleted") return order >= 0;
 		// A copy that was only removed here has the version that is offered again. The check for
 		// unclear moves decides about a move between other Spaces.
-		if (held.hiddenByUser && !movesElsewhere(incoming, held)) return order > 0;
-		return held.state !== "deleted" || order >= 0;
+		return !held.hiddenByUser || movesElsewhere(incoming, held) || order > 0;
 	}
 	if (held.state === "live" && incoming.state !== "live")
 		return incoming.state === "deleted" && order > 0;
@@ -165,7 +165,8 @@ function outcomeForCopy(facts: MoveFacts, copy: HeldMoveVersion, boundary: strin
 		return { action: scopeId === copy.scopeId ? "apply" : "both", scopeId, copy };
 	}
 	// It stays where it is, so that no other Space learns of it.
-	if (copy.hiddenByUser) return { action: "none", scopeId: copy.scopeId, copy };
+	if (copy.hiddenByUser && copy.state === "inactive")
+		return { action: "none", scopeId: copy.scopeId, copy };
 	const scopeId = facts.authorizeDelete && copy.state !== "live" ? copy.scopeId : boundary;
 	return { action: copy.scopeId === scopeId ? "none" : "move", scopeId, copy };
 }
