@@ -14,7 +14,8 @@ import {
 	turnOff,
 } from "./coordinator-audience-derivation-test-harness.js";
 import { setupStore } from "./coordinator-auth-store-test-fixtures.js";
-import { disconnectAccount } from "./coordinator-event-grants-test-fixture.js";
+import { registerChangedAccountTests } from "./coordinator-changed-account-test-harness.js";
+import { disconnectAccount, relinkAccount } from "./coordinator-event-grants-test-fixture.js";
 import {
 	confirmFirst,
 	linkedDevice,
@@ -42,6 +43,7 @@ async function withStore(use: (db: AudienceFixture) => Promise<void>) {
 
 describe("SQLite access after an event", () => {
 	registerEventGrantTests((use) => withStore(use));
+	registerChangedAccountTests((use) => withStore(use));
 });
 
 const run = rosterEditorRun((use) => withStore(use), 285_000);
@@ -60,7 +62,7 @@ const shape = gen.record({
 	removedFromSecond: gen.constantFrom(false, false, true),
 	person: mostly("member", "other"),
 	record: mostly("current", "missing", "elsewhere"),
-	account: mostly("linked", "disconnected"),
+	account: mostly("linked", "linkedAgain", "disconnected", "changed"),
 	state: mostly("on", "off", "unknownKey", "blocked", "removed", "denied"),
 	membership: mostly("none", "active", "revoked"),
 	ownEntry: gen.bool(),
@@ -74,6 +76,12 @@ const STATES: Record<string, (editor: RosterEditor, device: Device) => Promise<u
 	blocked: ({ db }, device) => revoke(db, device, "device_id"),
 	removed: ({ db }, device) => recordRemoval(db, device),
 	denied: (editor, device) => denySpace(editor, device),
+};
+
+const ACCOUNTS: Record<string, typeof disconnectAccount> = {
+	linkedAgain: (query, person) => relinkAccount(query, person, { account: "first", link: "again" }),
+	disconnected: disconnectAccount,
+	changed: (query, person) => relinkAccount(query, person, { account: "second", link: "second" }),
 };
 
 async function decide({ db, scope }: RosterEditor, teamId: string, device: Device, how: string) {
@@ -131,7 +139,7 @@ async function seedShape(editor: RosterEditor, device: Device, input: Shape) {
 
 // Every other device has current evidence here, so only this device or a Team can stop the preview.
 propTest(
-	"adds the device exactly when a preview of its Teams would, no Team lost its person, and they have an account",
+	"adds the device exactly when a preview of its Teams would, no Team lost its person, and they have an account and had no other",
 	{ maxRuns: 250, failureDir: ".tmp/tear-failures", timeout: 60_000 },
 	property(shape, (input) =>
 		run(async (editor) => {
@@ -141,8 +149,10 @@ propTest(
 			const before = await members(editor);
 			const { coordinatorId } =
 				input.record === "elsewhere" ? { coordinatorId: "elsewhere" } : editor.scope;
-			if (input.account === "disconnected")
-				await disconnectAccount(editor.db.query, { coordinatorId, identityId: device.identityId });
+			await ACCOUNTS[input.account]?.(editor.db.query, {
+				coordinatorId,
+				identityId: device.identityId,
+			});
 
 			await signIn(editor, device);
 
@@ -155,7 +165,7 @@ propTest(
 				Array.isArray(gains) &&
 				gains.includes(deviceId) &&
 				!personRemoved &&
-				input.account === "linked";
+				["linked", "linkedAgain"].includes(input.account);
 			const after = await members(editor);
 			expect(after.filter(({ device_id: id }) => id !== deviceId || !added)).toEqual(before);
 			expect(after).toHaveLength(before.length + (added ? 1 : 0));

@@ -2,6 +2,7 @@ import type { Context, Hono } from "hono";
 import {
 	type AccessCall,
 	accessWarnings,
+	accountChangedJson,
 	type Fields,
 	hasOnly,
 	isFields,
@@ -122,6 +123,7 @@ const planJson = (plan: Omit<TeamRosterPlan, "kind">) => ({
 		unchanged: space.unchanged,
 		stays_removed: space.staysRemoved,
 		needs_review: needsReviewJson(space.needsReview),
+		account_changed: accountChangedJson(space.accountChanged),
 	})),
 	archived_scope_ids: plan.archivedScopeIds,
 	digest: plan.digest,
@@ -148,7 +150,7 @@ async function preview({ operations, target, body }: Call): Promise<Answer> {
 	if (result.kind === "refused") return result;
 	const { batchMs: batch_ms, needsUpgradeConfirmation: needs_upgrade_confirmation } = result;
 	const warnings = [
-		...accessWarnings(result.spaces.some(({ loses }) => loses.length > 0)),
+		...accessWarnings(result.spaces),
 		...(result.addedIdentityIds.length > 0 ? [PEOPLE_STAY] : []),
 	];
 	return {

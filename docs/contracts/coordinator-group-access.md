@@ -89,6 +89,7 @@ A preview and a commit return these lists of device IDs:
 | `unchanged` | Keeps its membership |
 | `stays_removed` | The audience admits it, but its membership was revoked. A revoked membership is never made active again |
 | `without_access` | Has its own entry, but is removed, blocked, denied for this Space, refused by a Team that the Space names, or turned off |
+| `account_changed` | A device in `gains` whose person has been linked to more than one account. See below |
 | `denied_for_good` | Will never be admitted to this Space again, because the edit takes out a Team that has a denial for it. Nothing lifts this |
 
 - A device that is turned off keeps a membership that the audience still allows. It never gets
@@ -143,8 +144,13 @@ A preview and a commit return these lists of device IDs:
     change. So read every receipt of a revoke at the membership's current epoch. When any of them
     has no `reasons`, the ending is permanent. An ending without `reasons` is permanent already, so
     a later revoke stores nothing then.
+- `account_changed` lists the `device_id` and the `identity_id`. The edit adds these devices like
+  any other, but [an event doesn't](#give-a-device-access-after-an-event). A person counts as soon
+  as their links, past and present, name more than one account. Linking the same account again
+  doesn't count.
 - A preview also has `warnings`, a list of `code` and `message`. A client shows each message before
-  the admin commits. `access_lost_for_good` comes with every edit that ends a membership.
+  the admin commits. `access_lost_for_good` comes with every edit that ends a membership, and
+  `account_changed` with every edit that lists a device there.
 - A device that the Team includes keeps what other entries give it after its person is removed
   from the Team.
 - An edit that takes a Team out of a Space stores a Space denial for each device with a denial for
@@ -195,9 +201,9 @@ and an edit of revision 0 gives it one. The roster has three fields:
   and ownership record. A stored choice can be sent again as it is.
 
 A preview and a commit return `scopes`, with `scope_id`, `gains`, `loses`, `lost_access`,
-`unchanged`, `stays_removed` and `needs_review` for each Space that names the Team. They also return
-`added_identity_ids`, the people that the edit adds. A preview has the same `warnings` as an
-audience edit's.
+`unchanged`, `stays_removed`, `needs_review` and `account_changed` for each Space that names the
+Team. They also return `added_identity_ids`, the people that the edit adds. A preview has the same
+`warnings` as an audience edit's.
 
 - A device that another entry of the audience still admits keeps its membership, unless the new
   roster refuses it. An exclusion, or a change to `reviewed_allowlist` without a choice for the
@@ -280,6 +286,9 @@ access today.
 - **The device's person needs a linked account at that moment.** The ownership record stays when
   the account is disconnected or revoked, but an event then adds nothing. An edit can still add
   the device.
+- **After a person's linked account has changed, their devices wait for an admin's edit.** The
+  preview names each such device in `account_changed`. This goes for every later device of that
+  person too. Linking the same account again changes nothing.
 - An event never ends a membership. When it makes a Team refuse the device, the next edit does,
   and until then `needs_review` lists the device.
 - An invitation, a join request and an enrollment by an admin add nothing. They refuse a device or

@@ -4,6 +4,7 @@ import type {
 } from "./coordinator-audience-derivation.js";
 import { isAudienceId } from "./coordinator-audience-derivation.js";
 import {
+	ACCOUNT_HISTORY_PRESENT_SQL,
 	type AudienceEvidence,
 	type IdSource,
 	planAudienceEvidence,
@@ -198,6 +199,28 @@ export interface AudienceReadTarget {
 	readonly extras?: readonly AuthRead[];
 }
 
+/** A device whose person has been linked to more than one account. */
+export interface ChangedAccount {
+	readonly deviceId: string;
+	readonly identityId: string;
+}
+
+/** Those of the devices that an event leaves to an admin's edit, because of their person's account. */
+export function changedAccounts(
+	{ evidence }: Pick<AudienceReading, "evidence">,
+	deviceIds: readonly string[],
+): ChangedAccount[] {
+	const listed = new Set(deviceIds);
+	const changed = new Set(evidence.changedAccountIdentityIds);
+	return evidence.enrollments
+		.flatMap(({ deviceId, identityId }) =>
+			listed.has(deviceId) && identityId !== null && changed.has(identityId)
+				? [{ deviceId, identityId }]
+				: [],
+		)
+		.sort((a, b) => compareCodepoints(a.deviceId, b.deviceId));
+}
+
 /** The coordinator of an adopted group. */
 function groupCoordinator({ access }: Pick<Rows, "access">): string | null {
 	const [group] = access;
@@ -275,14 +298,18 @@ export async function readAudiences(
 		? SQLITE_MANAGED_SCOPE_STORAGE_PRESENT_SQL
 		: MANAGED_SCOPE_STORAGE_PRESENT_SQL;
 	const layout = await backend.first<{ storage: string }>(groupAccessStorage(options));
-	const marked = await backend.first<{ present: number }>({ sql: markers, values: [] });
+	const marked = await backend.first<{ present: number; accountHistory: number }>({
+		sql: `SELECT (${markers}) AS present, ${ACCOUNT_HISTORY_PRESENT_SQL} AS accountHistory`,
+		values: [],
+	});
 	if (layout?.storage !== "present" || marked?.present !== 1) return "audience_unavailable";
 
 	const first = await readSnapshot<Pick<Rows, "access">>(backend, { access: accessRead(groupId) });
 	const coordinatorId = groupCoordinator(first.rows);
 	if (coordinatorId === null) return "group_not_adopted";
 
-	const evidence = planAudienceEvidence({ groupId, coordinatorId, spaces, teams });
+	const accountHistory = marked.accountHistory === 1;
+	const evidence = planAudienceEvidence({ groupId, coordinatorId, spaces, teams, accountHistory });
 	const evidenceReads = named("evidence", evidence.reads);
 	const extraReads = named("extra", extras);
 	const reads = {

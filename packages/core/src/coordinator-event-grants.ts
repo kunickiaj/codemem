@@ -10,6 +10,7 @@ import { authLinkLiveGenerationSql } from "./coordinator-auth-link-liveness.js";
 import { requireReadBatch, writeGuarded } from "./coordinator-auth-read-set.js";
 import {
 	type AudienceReading,
+	changedAccounts,
 	readAudiences,
 	type SpaceEvidence,
 } from "./coordinator-space-audience-read.js";
@@ -27,6 +28,7 @@ import {
  * - the device never had a membership there, not even one that was revoked
  * - the device's person has an account linked now. An ownership record stays when the account is
  *   disconnected, and turning a device on asks for no sign-in
+ * - that person has never been linked to another account. An admin decides that in an edit too
  * - an audience or roster edit has added a device in the group before. That edit had the admin's
  *   word that every admin device runs 0.53 or newer, which an event can't ask for
  *
@@ -134,6 +136,7 @@ async function gainIn(
 }
 
 async function gainsIn(reading: AudienceReading, deviceId: string) {
+	if (changedAccounts(reading, [deviceId]).length > 0) return [];
 	const hasKey = keyCheck();
 	const gains: SpaceMembershipChanges[] = [];
 	for (const header of reading.headers) {

@@ -7,6 +7,7 @@ import {
 	NOW,
 	signedHeaders,
 } from "./coordinator-device-headless-link-test-fixtures.js";
+import { linkAccount, type Query, relinkAccount } from "./coordinator-event-grants-test-fixture.js";
 import { closeGroup } from "./coordinator-group-access-gate-test-harness.js";
 import { verifySignature } from "./sync-auth.js";
 
@@ -18,7 +19,24 @@ export const LOST_FOR_GOOD = {
 	message:
 		"A device that loses access to a Space loses it for good. The same device ID doesn't get it back, even if an exclusion is undone or the device is reviewed later.",
 };
+/** What a preview says about an edit that adds a device of a person with another account. */
+export const ACCOUNT_CHANGED = {
+	code: "account_changed",
+	message:
+		"This edit adds a device of a person whose linked account has changed. An event, such as signing in, doesn't give this device access, so an admin decides.",
+};
 export const SPACE = "space-1";
+
+/** The person links an account, disconnects it and links another one. */
+export async function changeAccount({ db }: RouteFixture, identityId: string) {
+	const person = { coordinatorId: "coordinator", identityId };
+	const query = async (sql: string, ...values: Parameters<Query>[1][]) => {
+		const statement = db.prepare(sql);
+		return statement.reader ? statement.all(...values) : [statement.run(...values)];
+	};
+	await linkAccount(query, person);
+	await relinkAccount(query, person, { account: "second", link: "second" });
+}
 
 export interface RouteRequest {
 	key?: DeviceKey;

@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { describe, expect, it, vi } from "vitest";
+import { CONNECTION_BIRTH_COLUMNS } from "./coordinator-account-connection-storage.js";
 import type { AuthLinkBackend, AuthLinkStatement } from "./coordinator-auth-link.js";
 import { deviceKey } from "./coordinator-auth-link-test-fixtures.js";
 import { withCoordinatorAuthSchema } from "./coordinator-auth-schema.js";
@@ -119,17 +120,41 @@ const EVENTS: Record<string, (kind: Backend) => Promise<Arranged>> = {
 	},
 };
 
-/** Ends the account link once the event is stored, right before anything looks for access to add. */
-function endLinkBeforeGrant(db: Database.Database) {
+/** Runs `change` once the event is stored, right before anything looks for access to add. */
+function beforeGrant(
+	db: Database.Database,
+	change: (prepare: Database.Database["prepare"]) => void,
+) {
 	const prepare = db.prepare.bind(db);
 	const spy = vi.spyOn(db, "prepare").mockImplementation((sql: string) => {
 		if (sql.includes("g.state = 'adopted'") && sql.includes("e.enabled = 1")) {
 			spy.mockRestore();
-			prepare("DELETE FROM coordinator_auth_account_links").run();
+			change(prepare);
 		}
 		return prepare(sql);
 	});
 }
+
+const HISTORY = "coordinator_auth_account_connection_history";
+const endLinks = (prepare: Database.Database["prepare"]) => {
+	prepare("DELETE FROM coordinator_auth_account_links").run();
+};
+/** Stores that each person had a link before the one they have now. `subject` is its account. */
+const addEarlierLinks = (subject: string) => (prepare: Database.Database["prepare"]) => {
+	// The triggers take only a link that is stored now. They are put back, as events check them.
+	const triggers = prepare(
+		"SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?",
+	).all(HISTORY) as { name: string; sql: string }[];
+	for (const { name } of triggers) prepare(`DROP TRIGGER ${name}`).run();
+	const same = CONNECTION_BIRTH_COLUMNS.filter((name) => !["link_id", "subject"].includes(name));
+	prepare(
+		`INSERT INTO ${HISTORY} (${same.join(", ")}, link_id, subject, original_rowid, ended_at_ms,
+		  end_attempt_id, successor_link_id, signin_floor)
+		 SELECT ${same.join(", ")}, link_id || '-earlier', ${subject}, rowid + 100, created_at_ms,
+		  link_id || '-end', link_id, signin_floor FROM coordinator_auth_account_links`,
+	).run();
+	for (const { sql } of triggers) prepare(sql).run();
+};
 
 // `device_rejoined` has its tests in coordinator-device-rejoin-finalize-test-harness.ts.
 describe.each(["SQLite", "D1"] as const)("%s", (kind) => {
@@ -276,7 +301,7 @@ describe.each(["SQLite", "D1"] as const)("a disconnected account on %s", (kind) 
 			try {
 				const query = queryOf(f.db);
 				const scopeId = await teamSpace(query, f.group);
-				endLinkBeforeGrant(f.db);
+				beforeGrant(f.db, endLinks);
 				expect(await f.act()).toEqual(f.done);
 				expect(await query("SELECT * FROM coordinator_auth_account_links")).toEqual([]);
 				expect(await addedByEvent(query, scopeId)).toEqual([]);
@@ -320,6 +345,36 @@ describe.each(["SQLite", "D1"] as const)("a disconnected account on %s", (kind) 
 	});
 });
 
+describe.each(["SQLite", "D1"] as const)("an earlier account on %s", (kind) => {
+	it.each(Object.keys(EVENTS))("%s adds nothing when it was another one", async (event) => {
+		const f = await required(EVENTS[event])(kind);
+		try {
+			const query = queryOf(f.db);
+			const scopeId = await teamSpace(query, f.group);
+			beforeGrant(f.db, addEarlierLinks("subject || '-other'"));
+			expect(await f.act()).toEqual(f.done);
+			expect(await query(`SELECT * FROM ${HISTORY}`)).not.toEqual([]);
+			expect(await addedByEvent(query, scopeId)).toEqual([]);
+		} finally {
+			await f.close();
+		}
+	});
+
+	it.each(Object.keys(EVENTS))("%s adds the device when it was the same one", async (event) => {
+		const f = await required(EVENTS[event])(kind);
+		try {
+			const query = queryOf(f.db);
+			const scopeId = await teamSpace(query, f.group);
+			beforeGrant(f.db, addEarlierLinks("subject"));
+			expect(await f.act()).toEqual(f.done);
+			expect(await query(`SELECT * FROM ${HISTORY}`)).not.toEqual([]);
+			expect(await addedByEvent(query, scopeId)).toMatchObject([{ deviceId: f.deviceId, event }]);
+		} finally {
+			await f.close();
+		}
+	});
+});
+
 it("adds nothing on D1 when somebody else turns the device on right before the write", async () => {
 	const f = await required(EVENTS.device_enabled)("SQLite");
 	try {
@@ -345,7 +400,6 @@ it("adds nothing on D1 when somebody else turns the device on right before the w
 });
 
 describe("a coordinator whose account history can't be read as stored", () => {
-	const HISTORY = "coordinator_auth_account_connection_history";
 	it.each([
 		["a temporary table hides", `CREATE TEMP TABLE ${HISTORY} AS SELECT * FROM ${HISTORY} WHERE 0`],
 		["there is no", `DROP TABLE ${HISTORY}`],

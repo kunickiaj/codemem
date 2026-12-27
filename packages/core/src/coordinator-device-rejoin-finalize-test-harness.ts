@@ -17,7 +17,12 @@ import {
 import { finalizeDeviceRejoin } from "./coordinator-device-rejoin-finalize.js";
 import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
 import { captureEnrollmentBatch } from "./coordinator-enrollment-receipt-test-fixtures.js";
-import { addedByEvent, type Query, teamSpace } from "./coordinator-event-grants-test-fixture.js";
+import {
+	addedByEvent,
+	type Query,
+	relinkAccount,
+	teamSpace,
+} from "./coordinator-event-grants-test-fixture.js";
 import { closeGroup } from "./coordinator-group-access-gate-test-harness.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
@@ -148,24 +153,29 @@ function registerFinalizeSuccess(
 		}));
 }
 
+/** A Space in an adopted group. It names a Team that admits the device that rejoins. */
+async function rejoinTeam(db: Fixture) {
+	const readBatch = async <T>(statements: AuthLinkStatement[]) =>
+		((await db.batch(statements)) as (T[] | { results: T[] })[]).map((result) =>
+			Array.isArray(result) ? result : result.results,
+		);
+	const query: Query = async (sql, ...values) => {
+		if (/^\s*SELECT/u.test(sql)) return (await readBatch([{ sql, values }]))[0] ?? [];
+		await db.run(sql, ...values);
+		return [];
+	};
+	const { coordinatorId } = scope;
+	const group = { groupId: "group-a", coordinatorId, identityId: "identity-a" };
+	return { readBatch, query, group, scopeId: await teamSpace(query, group) };
+}
+
 function registerFinalizeAccess(
 	withFixture: (use: (db: Fixture) => Promise<void>) => Promise<void>,
 ) {
 	it("adds the device to a Space of its Team, unless its access there has ended", () =>
 		withFixture(async (db) => {
 			const input = await signedFinalize(db);
-			const readBatch = async <T>(statements: AuthLinkStatement[]) =>
-				((await db.batch(statements)) as (T[] | { results: T[] })[]).map((result) =>
-					Array.isArray(result) ? result : result.results,
-				);
-			const query: Query = async (sql, ...values) => {
-				if (/^\s*SELECT/u.test(sql)) return (await readBatch([{ sql, values }]))[0] ?? [];
-				await db.run(sql, ...values);
-				return [];
-			};
-			const { coordinatorId } = scope;
-			const group = { groupId: "group-a", coordinatorId, identityId: "identity-a" };
-			const scopeId = await teamSpace(query, group);
+			const { readBatch, query, group, scopeId } = await rejoinTeam(db);
 			await query(
 				`INSERT INTO coordinator_scopes (scope_id, label, kind, group_id, coordinator_id,
 				 membership_epoch, created_at, updated_at)
@@ -175,7 +185,7 @@ function registerFinalizeAccess(
 			);
 			await query(
 				"INSERT INTO coordinator_managed_scopes VALUES ('ended', ?, 'group-a', 1)",
-				coordinatorId,
+				group.coordinatorId,
 			);
 			await query(`INSERT INTO coordinator_space_audience_entries
 			 SELECT 'ended', kind, subject_id, NULL, NULL FROM coordinator_space_audience_entries`);
@@ -190,6 +200,26 @@ function registerFinalizeAccess(
 				{ deviceId: "removed", status: "active", event: "device_rejoined" },
 			]);
 			expect(await addedByEvent(query, "ended")).toMatchObject([{ status: "revoked" }]);
+		}));
+
+	it("adds nothing when the person links another account right after the rejoin", () =>
+		withFixture(async (db) => {
+			const input = await signedFinalize(db);
+			const { readBatch: read, query, group, scopeId } = await rejoinTeam(db);
+			let relinked = 0;
+			const readBatch = async <T>(statements: AuthLinkStatement[]) => {
+				if (relinked === 0) {
+					relinked += 1;
+					await relinkAccount(query, group, { account: "second", link: "second" });
+				}
+				return read<T>(statements);
+			};
+
+			const result = await finalizeDeviceRejoin({ ...backend(db), readBatch }, scope, input);
+
+			expect(result).toMatchObject({ kind: "finalized" });
+			expect(relinked).toBe(1);
+			expect(await addedByEvent(query, scopeId)).toEqual([]);
 		}));
 }
 

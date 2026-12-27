@@ -288,6 +288,7 @@ function registerPlans(adopted: Run) {
 				staysRemoved: [revoked.deviceId],
 				withoutAccess: [off.deviceId],
 				deniedForGood: [],
+				accountChanged: [],
 				needsUpgradeConfirmation: true,
 				batchMs: expect.any(Number),
 				digest: expect.stringMatching(/^[a-f0-9]{64}$/u),
