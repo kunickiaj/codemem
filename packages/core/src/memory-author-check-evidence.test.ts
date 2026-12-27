@@ -32,8 +32,15 @@ vi.mock("./memory-author-switch.js", () => ({
 
 const MIAS = idFrom(MIA);
 const OLD_ID = "memory-without-a-creator";
-const FROM_MIA = { kind: "creator", creatorDeviceId: MIA, voucherDeviceId: MIA };
-const CLAIMED = { kind: "provisional", creatorDeviceId: null, voucherDeviceId: MIA };
+const BY_MIA = { voucherDeviceId: MIA, voucherFingerprint: FINGERPRINT };
+const FROM_MIA = {
+	...{ kind: "creator", creatorDeviceId: MIA, creatorFingerprint: FINGERPRINT },
+	...BY_MIA,
+};
+const CLAIMED = {
+	...{ kind: "provisional", creatorDeviceId: null, creatorFingerprint: null },
+	...BY_MIA,
+};
 
 let db: Db;
 
@@ -89,7 +96,8 @@ describe("text for a new copy", () => {
 		expect(evidenceFor(db, id)).toEqual({
 			kind: "own_device",
 			creatorDeviceId: SELF,
-			voucherDeviceId: MIA,
+			creatorFingerprint: null,
+			...BY_MIA,
 		});
 		expect(knownKeys()).toEqual([]);
 	});
@@ -238,7 +246,9 @@ describe("text for a copy with evidence", () => {
 		expect(evidenceFor(db, MIAS)).toEqual({
 			kind: "own_device",
 			creatorDeviceId: MIA,
+			creatorFingerprint: FINGERPRINT,
 			voucherDeviceId: TOM,
+			voucherFingerprint: FINGERPRINT,
 		});
 	});
 });

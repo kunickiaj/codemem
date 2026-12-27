@@ -5,6 +5,7 @@ import { addMemoryAuthorSchema } from "./memory-author-schema.js";
 import {
 	type AuthorFixture,
 	decide,
+	fingerprintOf,
 	newId,
 	OLD_ID,
 	openAuthorStore,
@@ -51,7 +52,9 @@ it("counts for the copy it was recorded for, and records the author's key", () =
 	expect(receivedEvidence(store.db, memoryId)).toEqual({
 		kind: "creator",
 		creatorDeviceId: "mia",
+		creatorFingerprint: fingerprintOf("mia"),
 		voucherDeviceId: "mia",
+		voucherFingerprint: fingerprintOf("mia"),
 	});
 	expect(store.db.prepare("SELECT device_id FROM memory_author_keys").pluck().all()).toEqual([
 		"mia",
@@ -66,7 +69,9 @@ it("names no creator when it is provisional", () => {
 	expect(receivedEvidence(store.db, id)).toEqual({
 		kind: "provisional",
 		creatorDeviceId: null,
+		creatorFingerprint: null,
 		voucherDeviceId: "mia",
+		voucherFingerprint: fingerprintOf("mia"),
 	});
 });
 

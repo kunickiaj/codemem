@@ -11,6 +11,7 @@ import {
 	toJson,
 	toJsonNullable,
 } from "./db.js";
+import { type StoredPersonOf, storedPersonStands } from "./exported-person.js";
 import {
 	buildFilterClausesWithContext,
 	type CheckedReadContext,
@@ -29,16 +30,13 @@ import { cleanProjectIdentity } from "./project-identity.js";
 import * as schema from "./schema.js";
 import { LOCAL_DEFAULT_SCOPE_ID } from "./scope-resolution.js";
 import { resolveSessionScopeId } from "./scope-stamping.js";
-import {
-	exportsPersonAsUnknown,
-	type ReadVersion,
-	recordImportedPerson,
-} from "./sent-memory-person.js";
+import { exportsPersonAsUnknown, recordImportedPerson } from "./sent-memory-person.js";
 import {
 	exportedSessionKey,
 	isCanonicalSessionKey,
 	remappedSessionKey,
 } from "./session-export-identity.js";
+import { withoutNames } from "./stored-memory-author.js";
 import { queueVectorBackfill } from "./vector-backfill-queue.js";
 
 type JsonObject = Record<string, unknown>;
@@ -371,9 +369,13 @@ function parseMemoryExportRow(row: JsonObject): JsonObject {
 
 function exportedMemory(db: Database, row: JsonObject): JsonObject {
 	const memory = parseMemoryExportRow(row);
+	const stored = row as unknown as StoredPersonOf;
+	if (!storedPersonStands(db, stored)) {
+		const nobody = { actor_id: null, actor_display_name: null, person_unknown: true };
+		return { ...memory, ...nobody, metadata_json: withoutNames(fromJson(stored.metadata_json)) };
+	}
 	// Says only that the stored person isn't the whole answer, never whom the memory names.
-	const version = row as unknown as ReadVersion;
-	if (exportsPersonAsUnknown(db, Number(row.id), version)) memory.person_unknown = true;
+	if (exportsPersonAsUnknown(db, stored.id, stored)) memory.person_unknown = true;
 	return memory;
 }
 
