@@ -6,7 +6,7 @@ import {
 	DEFAULT_SYNC_SCOPE_ID,
 	filterReplicationOpsForSyncWithStatus,
 } from "./sync-replication.js";
-import { initTestSchema } from "./test-utils.js";
+import { initTestSchema, pairedSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 const NOW = "2026-11-26T12:00:00.000Z";
@@ -232,6 +232,7 @@ describe("a memory's move out of the local default scope", () => {
 
 			// Act: the receiver applies it as an authenticated push from this device.
 			const result = applyReplicationOps(receiver, [notice], "peer-outside", undefined, {
+				...pairedSender(receiver, "local-device"),
 				peerDeviceId: "local-device",
 			});
 
@@ -244,6 +245,7 @@ describe("a memory's move out of the local default scope", () => {
 
 			// A move that reaches it later, after it joined the Space, finds no copy and no error.
 			const later = applyReplicationOps(receiver, [move], "peer-outside", undefined, {
+				...pairedSender(receiver, "local-device"),
 				peerDeviceId: "local-device",
 			});
 			expect(later).toMatchObject({ errors: [], rejected: 0 });

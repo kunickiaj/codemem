@@ -4,6 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { exportMemories } from "./export-import.js";
 import { buildFilterClausesWithContext } from "./filters.js";
 import { refreshManagedScopeFixture } from "./managed-scope-test-fixtures.js";
+import { confirmedOwnSender, newId } from "./memory-author-test-fixtures.js";
 import { reset, scopeId, useLocalCaptureFixture } from "./memory-local-capture-test-fixtures.js";
 import { getVerifiedMemorySource } from "./memory-source-identity.js";
 import { buildMemoryPackWithTrace } from "./pack.js";
@@ -11,6 +12,7 @@ import { MemoryStore } from "./store.js";
 import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
 import * as syncIdentity from "./sync-identity.js";
 import { applyReplicationOps } from "./sync-replication.js";
+import { pairedSnapshotSender } from "./test-utils.js";
 import type { MemoryResult, ReplicationOp } from "./types.js";
 
 const {
@@ -63,6 +65,17 @@ function exportKeys() {
 		allProjects: true,
 	}).memory_items.map((item) => item.import_key);
 }
+/** Applies an op as "peer" sent it, which the person confirmed as their own device. */
+function receive(op: ReplicationOp) {
+	const { db, deviceId } = fixture.store;
+	return applyReplicationOps(
+		db,
+		[op],
+		deviceId,
+		undefined,
+		confirmedOwnSender(fixture.store, "peer"),
+	);
+}
 function foreignRevision(
 	id: number,
 	options: { preserveContent?: boolean } = {},
@@ -109,15 +122,21 @@ it.each(["replication", "snapshot replace", "snapshot merge"])(
 		const originalBinding = binding(id);
 		const incoming = foreignRevision(id);
 		// Act: apply a new revision through the real transport boundary.
-		if (transport === "replication")
-			expect(
-				applyReplicationOps(fixture.store.db, [incoming], fixture.store.deviceId).applied,
-			).toBe(1);
+		if (transport === "replication") expect(receive(incoming).applied).toBe(1);
 		else {
 			const apply =
 				transport === "snapshot replace" ? applyBootstrapSnapshot : mergeBootstrapSnapshot;
+			confirmedOwnSender(fixture.store, "peer");
+			const sender = pairedSnapshotSender(fixture.store.db, fixture.store.deviceId, "peer");
 			expect(
-				apply(fixture.store.db, "peer", [{ ...incoming, op_type: "upsert" }], reset),
+				apply(
+					fixture.store.db,
+					"peer",
+					[{ ...incoming, op_type: "upsert" }],
+					reset,
+					undefined,
+					sender,
+				),
 			).toMatchObject({
 				ok: true,
 				applied: 1,
@@ -291,7 +310,7 @@ it.each(["local", null, "capture-device"])(
 		const forged = {
 			...op,
 			op_id: "copied-op",
-			entity_id: "copied-replica",
+			entity_id: newId("peer"),
 			device_id: "peer",
 			clock_device_id: "peer",
 			clock_rev: 10,
@@ -304,7 +323,7 @@ it.each(["local", null, "capture-device"])(
 		};
 		const facts = ledger();
 		// Act
-		const applied = applyReplicationOps(fixture.store.db, [forged], fixture.store.deviceId);
+		const applied = receive(forged);
 		const copiedId = fixture.store.db
 			.prepare("SELECT id FROM memory_items WHERE import_key = ?")
 			.pluck()
@@ -440,7 +459,7 @@ it("unchanged content in an applied foreign revision loses historical authority"
 	const body = row(id).body_text;
 	const incoming = foreignRevision(id, { preserveContent: true });
 	// Act
-	const result = applyReplicationOps(fixture.store.db, [incoming], fixture.store.deviceId);
+	const result = receive(incoming);
 	fixture.store.db
 		.prepare("UPDATE scope_memberships SET status = 'revoked' WHERE scope_id = ?")
 		.run(scopeId);

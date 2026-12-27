@@ -5,7 +5,11 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { runReplicationBackfillSlice } from "./replication-backfill.js";
-import { cacheTime, recordTestLocalIdentity } from "./scope-membership-cache-test-fixtures.js";
+import {
+	cacheTime,
+	recordTestLocalIdentity,
+	shareTestProject,
+} from "./scope-membership-cache-test-fixtures.js";
 import { MemoryStore } from "./store.js";
 import { setSyncDaemonPhase } from "./sync-daemon.js";
 import {
@@ -13,6 +17,7 @@ import {
 	backfillReplicationOps,
 	loadReplicationOpsSince,
 } from "./sync-replication.js";
+import { insertTestPeer, pairedSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 const DEVICE = "device-author";
@@ -41,13 +46,17 @@ function restart(): void {
 	vi.setSystemTime(Date.now() + 1000);
 }
 
-beforeEach(() => {
+beforeEach(async () => {
 	vi.useFakeTimers({ toFake: ["Date"], now: new Date(cacheTime) });
 	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
 	vi.stubEnv("CODEMEM_DEVICE_ID", DEVICE);
 	directory = mkdtempSync(join(tmpdir(), "codemem-forget-sync-record-"));
 	store = openStore();
 	recordTestLocalIdentity(store.db, DEVICE);
+	insertTestPeer(store.db, PEER);
+	await shareTestProject(store.db, "/fixture", [DEVICE, PEER], {
+		keysDir: join(directory, "keys"),
+	});
 	const session = store.startSession({ cwd: "/fixture", project: "fixture" });
 	memoryId = store.remember(session, "discovery", "Build", "Use oldtool.");
 	vi.setSystemTime(Date.now() + 1000);
@@ -170,7 +179,7 @@ function receiveCompetingDelete() {
 		created_at: cacheTime,
 		scope_id,
 	};
-	return applyReplicationOps(store.db, [op], DEVICE, store.scanner);
+	return applyReplicationOps(store.db, [op], DEVICE, store.scanner, pairedSender(store.db, PEER));
 }
 
 const BACKFILLS = {

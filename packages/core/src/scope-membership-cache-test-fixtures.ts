@@ -187,3 +187,29 @@ export async function refreshTestScopeRows(
 			throw new Error(`Test refresh failed: ${JSON.stringify(result)}`);
 	}
 }
+
+/** Maps a Project to a Space of which the devices are proven members. Pair a peer first. */
+export async function shareTestProject(
+	db: Database,
+	project: string,
+	deviceIds: string[],
+	{ keysDir, publicKeys = {} }: { keysDir: string; publicKeys?: Record<string, string> },
+): Promise<void> {
+	const scope = cacheScope({ membership_epoch: 1 });
+	db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type, coordinator_id,
+			group_id, membership_epoch, status, created_at, updated_at)
+		VALUES (@scope_id, @label, @kind, @authority_type, @coordinator_id, @group_id, @membership_epoch,
+			@status, @created_at, @updated_at)`).run(scope);
+	const addMember = db.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status,
+			membership_epoch, updated_at) VALUES (?, ?, 'member', 'active', 1, ?)`);
+	for (const deviceId of deviceIds) addMember.run(scope.scope_id, deviceId, cacheTime);
+	db.prepare(`INSERT INTO project_scope_mappings(workspace_identity, project_pattern, scope_id,
+			priority, source, created_at, updated_at) VALUES (?, ?, ?, 100, 'user', ?, ?)`).run(
+		project,
+		project,
+		scope.scope_id,
+		cacheTime,
+		cacheTime,
+	);
+	await refreshTestScopeRows(db, publicKeys, { keysDir });
+}

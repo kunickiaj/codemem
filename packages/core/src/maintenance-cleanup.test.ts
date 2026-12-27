@@ -4,14 +4,16 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { connect } from "./db.js";
 import { importMemories } from "./export-import.js";
 import { type DedupNearDuplicatesResult, dedupNearDuplicateMemories } from "./maintenance/dedup.js";
 import { deactivateLowSignalMemories } from "./maintenance/low-signal.js";
-import { cacheTime, recordTestLocalIdentity } from "./scope-membership-cache-test-fixtures.js";
+import { enrollFixtureSigningKey } from "./managed-scope-test-fixtures.js";
+import { confirmedOwnSender } from "./memory-author-test-fixtures.js";
+import { cacheTime, shareTestProject } from "./scope-membership-cache-test-fixtures.js";
 import { MemoryStore } from "./store.js";
 import { applyReplicationOps } from "./sync-replication.js";
+import { insertTestPeer } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 const DEVICE = "device-author";
@@ -22,16 +24,19 @@ let directory: string;
 let dbPath: string;
 let store: MemoryStore;
 
-beforeEach(() => {
+beforeEach(async () => {
 	vi.useFakeTimers({ toFake: ["Date"], now: new Date(cacheTime) });
 	vi.stubEnv("CODEMEM_EMBEDDING_DISABLED", "1");
 	vi.stubEnv("CODEMEM_DEVICE_ID", DEVICE);
 	directory = mkdtempSync(join(tmpdir(), "codemem-maintenance-cleanup-"));
 	dbPath = join(directory, "test.sqlite");
-	store = new MemoryStore(dbPath, {
-		runtimeSigningKey: { deviceId: DEVICE, publicKey: CANONICAL_PUBLIC_KEY },
-	});
-	recordTestLocalIdentity(store.db, DEVICE);
+	const keysDir = join(directory, "keys");
+	vi.stubEnv("CODEMEM_KEYS_DIR", keysDir);
+	vi.stubEnv("CODEMEM_SYNC_KEY_STORE", "file");
+	store = new MemoryStore(dbPath, { keysDir });
+	const publicKeys = { [DEVICE]: enrollFixtureSigningKey(store.db, keysDir, DEVICE) };
+	insertTestPeer(store.db, PEER);
+	await shareTestProject(store.db, "/fixture", [DEVICE, PEER], { keysDir, publicKeys });
 });
 
 afterEach(() => {
@@ -154,6 +159,10 @@ it("hides and counts a duplicate once when it is worse than two others", () => {
 	expect([best, middle, worst].map((id) => row(Number(id)).rev)).toEqual([1, 2, 2]);
 });
 
+/** Applies an op that this person's other device sent. */
+const receiveFromOwnDevice = (op: ReplicationOp) =>
+	applyReplicationOps(store.db, [op], DEVICE, undefined, confirmedOwnSender(store, PEER));
+
 /** Another device's delete at the memory's own revision. It is newer, so it applies. */
 function receiveDeletion(id: number): void {
 	const { import_key, scope_id, rev } = row(id);
@@ -171,7 +180,7 @@ function receiveDeletion(id: number): void {
 		created_at: now,
 		scope_id: String(scope_id),
 	};
-	expect(applyReplicationOps(store.db, [deletion], DEVICE)).toMatchObject({ applied: 1 });
+	expect(receiveFromOwnDevice(deletion)).toMatchObject({ applied: 1 });
 	expect(row(id)).toMatchObject({ active: 0, rev, deleted_at: now, updated_at: now });
 }
 
@@ -188,7 +197,7 @@ const receiveEdit = (updatedAt: "newer" | "equal") => (id: number) => {
 		clock_device_id: PEER,
 		device_id: PEER,
 	};
-	expect(applyReplicationOps(store.db, [edit], DEVICE)).toMatchObject({ applied: 1 });
+	expect(receiveFromOwnDevice(edit)).toMatchObject({ applied: 1 });
 	const updated_at = edit.clock_updated_at;
 	expect(row(id)).toMatchObject({ active: 1, rev: 1, confidence: 0.7, updated_at });
 };

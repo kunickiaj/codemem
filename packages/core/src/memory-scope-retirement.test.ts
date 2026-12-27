@@ -11,7 +11,12 @@ import {
 	recordReplicationOp,
 	recordScopeReassignment,
 } from "./sync-replication.js";
-import { initTestSchema, insertTestMemoryForOp, insertTestPeer } from "./test-utils.js";
+import {
+	initTestSchema,
+	insertTestMemoryForOp,
+	insertTestPeer,
+	pairedSender,
+} from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 let db: InstanceType<typeof Database>;
@@ -124,7 +129,9 @@ it("preserves unrelated unscoped legacy apply and valid destination mutations", 
 		clock_rev: 99999,
 		payload_json: JSON.stringify({ ...payload, import_key: "legacy-unrelated", scope_id: null }),
 	};
-	expect(applyReplicationOps(db, [legacy], "receiver").applied).toBe(1);
+	expect(
+		applyReplicationOps(db, [legacy], "receiver", undefined, pairedSender(db, "source")).applied,
+	).toBe(1);
 	grantScope("new", ["source", "receiver"]);
 	await pairSourceWithProvenScopes();
 	const destination = {
@@ -140,6 +147,7 @@ it("preserves unrelated unscoped legacy apply and valid destination mutations", 
 	};
 	expect(
 		applyReplicationOps(db, [destination], "receiver", undefined, {
+			...pairedSender(db, "source"),
 			inboundScopeValidation: { enabled: true, peerDeviceId: "source" },
 		}).applied,
 	).toBe(1);
@@ -213,6 +221,7 @@ it("checks reassignment sides and cleanup targets without denying a valid destin
 	}
 	expect(
 		applyReplicationOps(db, [destination], "receiver", undefined, {
+			...pairedSender(db, "source"),
 			inboundScopeValidation: { enabled: true, peerDeviceId: "source" },
 		}).applied,
 	).toBe(1);
@@ -407,6 +416,7 @@ it("filters retired content at the peer operation loader without adding destinat
 
 it("rejects retired-scope replay before clocks and prevents resurrection after row deletion", () => {
 	const old = queued();
+	const sender = pairedSender(db, "source");
 	db.transaction(() => retire())();
 	db.prepare("DELETE FROM replication_ops").run();
 	for (const opType of ["upsert", "delete", "reassign_scope"]) {
@@ -423,6 +433,8 @@ it("rejects retired-scope replay before clocks and prevents resurrection after r
 					},
 				],
 				"receiver",
+				undefined,
+				sender,
 			).skipped,
 		).toBe(1);
 	}
@@ -431,7 +443,9 @@ it("rejects retired-scope replay before clocks and prevents resurrection after r
 		active: 1,
 	});
 	db.prepare("DELETE FROM memory_items").run();
-	expect(applyReplicationOps(db, [{ ...old, clock_rev: 99999 }], "receiver").skipped).toBe(1);
+	expect(
+		applyReplicationOps(db, [{ ...old, clock_rev: 99999 }], "receiver", undefined, sender).skipped,
+	).toBe(1);
 	expect(db.prepare("SELECT COUNT(*) FROM memory_items").pluck().get()).toBe(0);
 });
 

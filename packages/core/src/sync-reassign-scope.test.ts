@@ -9,7 +9,7 @@ import {
 	recordReplicationOp,
 	recordScopeReassignment,
 } from "./sync-replication.js";
-import { initTestSchema, initTestSchemaWithPeers } from "./test-utils.js";
+import { initTestSchema, initTestSchemaWithPeers, pairedSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 const now = "2026-07-20T14:00:00.000Z";
@@ -31,6 +31,13 @@ function insertMemory(
 			.run(Number(session.lastInsertRowid), now, now, scopeId, originDeviceId).lastInsertRowid,
 	);
 }
+
+/** Applies ops as the paired owner sent them. */
+const receiveFromOwner = (
+	receiver: InstanceType<typeof Database>,
+	sent: ReplicationOp[],
+	localDeviceId: string,
+) => applyReplicationOps(receiver, sent, localDeviceId, undefined, pairedSender(receiver, "owner"));
 
 function ops(db: InstanceType<typeof Database>): ReplicationOp[] {
 	return db
@@ -113,7 +120,7 @@ describe("reassign_scope replication", () => {
 	});
 
 	it("applies either authorized side without needing or exposing the other side payload", () => {
-		const sourceId = insertMemory(db);
+		const sourceId = insertMemory(db, "source", "owner");
 		recordScopeReassignment(db, {
 			operationId: "share_operation",
 			memoryId: sourceId,
@@ -127,8 +134,8 @@ describe("reassign_scope replication", () => {
 
 		const oldReceiver = new Database(":memory:");
 		initTestSchema(oldReceiver);
-		insertMemory(oldReceiver, "source");
-		const oldResult = applyReplicationOps(oldReceiver, [oldSide], "old-receiver");
+		insertMemory(oldReceiver, "source", "owner");
+		const oldResult = receiveFromOwner(oldReceiver, [oldSide], "old-receiver");
 		expect(oldResult.errors).toEqual([]);
 		expect(oldReceiver.prepare("SELECT active, scope_id FROM memory_items").get()).toEqual({
 			active: 0,
@@ -137,7 +144,7 @@ describe("reassign_scope replication", () => {
 
 		const newReceiver = new Database(":memory:");
 		initTestSchema(newReceiver);
-		const newResult = applyReplicationOps(newReceiver, [newSide], "new-receiver");
+		const newResult = receiveFromOwner(newReceiver, [newSide], "new-receiver");
 		expect(newResult.errors).toEqual([]);
 		expect(newReceiver.prepare("SELECT active, scope_id, title FROM memory_items").get()).toEqual({
 			active: 1,
@@ -165,7 +172,7 @@ describe("reassign_scope replication", () => {
 			.prepare("UPDATE memory_items SET origin_device_id = 'owner' WHERE import_key = 'memory:key'")
 			.run();
 
-		const result = applyReplicationOps(receiver, ops(db), "receiver");
+		const result = receiveFromOwner(receiver, ops(db), "receiver");
 
 		expect(result.errors).toEqual([]);
 		expect(receiver.prepare("SELECT active, scope_id, rev FROM memory_items").get()).toEqual({
@@ -177,7 +184,7 @@ describe("reassign_scope replication", () => {
 	});
 
 	it("converges under either side ordering and rejects malformed payloads without mutation", () => {
-		const sourceId = insertMemory(db);
+		const sourceId = insertMemory(db, "source", "owner");
 		recordScopeReassignment(db, {
 			operationId: "share_operation",
 			memoryId: sourceId,
@@ -190,8 +197,8 @@ describe("reassign_scope replication", () => {
 		for (const ordered of [wireOps, [...wireOps].reverse()]) {
 			const receiver = new Database(":memory:");
 			initTestSchema(receiver);
-			insertMemory(receiver, "source");
-			const result = applyReplicationOps(receiver, ordered, "receiver");
+			insertMemory(receiver, "source", "owner");
+			const result = receiveFromOwner(receiver, ordered, "receiver");
 			expect(result.errors).toEqual([]);
 			expect(receiver.prepare("SELECT active, scope_id, rev FROM memory_items").get()).toEqual({
 				active: 1,
@@ -203,9 +210,9 @@ describe("reassign_scope replication", () => {
 
 		const receiver = new Database(":memory:");
 		initTestSchema(receiver);
-		insertMemory(receiver, "source");
+		insertMemory(receiver, "source", "owner");
 		const malformed = { ...wireOps[0], payload_json: "{}" } as ReplicationOp;
-		const result = applyReplicationOps(receiver, [malformed], "receiver");
+		const result = receiveFromOwner(receiver, [malformed], "receiver");
 		expect(result.errors[0]).toContain("reassign_payload_invalid");
 		expect(receiver.prepare("SELECT active, scope_id, rev FROM memory_items").get()).toEqual({
 			active: 1,
@@ -512,7 +519,10 @@ describe("a recipient applying a share of pre-sync memories", () => {
 
 	/** The new side arrives first, through the Project's own pull, then the old side. */
 	function applyBothSides() {
-		const validation = { inboundScopeValidation: { peerDeviceId: "owner" } };
+		const validation = {
+			...pairedSender(receiver, "owner"),
+			inboundScopeValidation: { peerDeviceId: "owner" },
+		};
 		const received = applyReplicationOps(
 			receiver,
 			sideOps(owner, "new"),
@@ -668,7 +678,10 @@ describe("an owner sending cleanups recipients can't accept", () => {
 		// Arrange: the recipient already holds the memory and refuses its cleanup.
 		reassignFromLocalDefault(owner, insertPreSyncMemory(owner));
 		const receiver = await recipientStore();
-		const validation = { inboundScopeValidation: { peerDeviceId: "owner" } };
+		const validation = {
+			...pairedSender(receiver, "owner"),
+			inboundScopeValidation: { peerDeviceId: "owner" },
+		};
 		applyReplicationOps(receiver, sideOps(owner, "new"), "recipient", undefined, validation);
 		const stuck = applyReplicationOps(receiver, ops(owner), "recipient", undefined, validation);
 		const sentIds = new Set(outbound().allowed);
