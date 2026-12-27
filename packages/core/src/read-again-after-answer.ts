@@ -15,8 +15,8 @@ import { clearReplicationCursorLastApplied, DEFAULT_SYNC_SCOPE_ID } from "./sync
  * Space in which something from that device was refused since its last reading from the start. Call it
  * in the transaction that stores the answer.
  *
- * An own device also passes on what the others wrote, so confirming one reads all of them again. What
- * is read again goes through every check that an arriving memory goes through.
+ * An own device also passes on what the others wrote, so an answer about one reads all of them again.
+ * What is read again goes through every check that an arriving memory goes through.
  */
 export function readAgainAfterAnswer(
 	db: Database,
@@ -26,7 +26,8 @@ export function readAgainAfterAnswer(
 	if (!MEMORY_AUTHOR_CHECK_ENABLED) return;
 	if (!db.inTransaction) throw new Error("memory_author_transaction_required");
 	countDeviceAnswer(db, kind);
-	const devices = kind === "approve_key" ? [deviceId] : ownDevices(db, localActorId);
+	const own = ownDevices(db, localActorId);
+	const devices = own.includes(deviceId) ? own : [deviceId];
 	for (const device of devices)
 		for (const space of takeSpacesRefusedSinceReadAgain(db, device))
 			forgetReadPosition(db, device, space);

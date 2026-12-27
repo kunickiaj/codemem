@@ -117,6 +117,16 @@ describe("an answer about a device makes the next sync read again", () => {
 		expect(cleared(before)).toEqual(allOf(LAPTOP, SPACE));
 	});
 
+	it("those of every own device, after the key of one of them was approved", () => {
+		for (const device of [LAPTOP, PHONE]) confirm(device);
+		giveOtherKey(LAPTOP);
+		refuse(LAPTOP);
+		refuse(PHONE, BOUNDARY);
+		const before = positions();
+		expect(answerAsAda(db, LAPTOP, "approve_key")).toBe(true);
+		expect(cleared(before)).toEqual([...allOf(LAPTOP, SPACE), ...allOf(PHONE, BOUNDARY)].sort());
+	});
+
 	it("the same Spaces of every own device, after one more was confirmed", () => {
 		confirm(PHONE);
 		refuse(LAPTOP);
