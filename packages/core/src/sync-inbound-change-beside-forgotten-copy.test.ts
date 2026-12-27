@@ -20,7 +20,7 @@ import { MemoryStore } from "./store.js";
 import { mergeBootstrapSnapshot } from "./sync-bootstrap.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { applyPeerReplicationOps, applyReplicationOps } from "./sync-replication.js";
-import { insertTestPeer } from "./test-utils.js";
+import { insertTestPeer, pairedSender, pairedSnapshotSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 const NOW = "2026-01-01T00:00:00.000Z";
@@ -142,15 +142,22 @@ function hideBySnapshot(scopeId: string, metadata?: Record<string, unknown>): vo
 		clock_updated_at: FORGOTTEN,
 		clock_device_id: PEER,
 	};
-	const merged = mergeBootstrapSnapshot(store.db, PEER, [item], {
-		reset_required: true,
-		reason: "missing_scope",
-		generation: 1,
-		snapshot_id: "snapshot",
-		baseline_cursor: null,
-		retained_floor_cursor: null,
-		scope_id: scopeId,
-	});
+	const merged = mergeBootstrapSnapshot(
+		store.db,
+		PEER,
+		[item],
+		{
+			reset_required: true,
+			reason: "missing_scope",
+			generation: 1,
+			snapshot_id: "snapshot",
+			baseline_cursor: null,
+			retained_floor_cursor: null,
+			scope_id: scopeId,
+		},
+		undefined,
+		pairedSnapshotSender(store.db, LOCAL, PEER),
+	);
 	expect(merged.error ?? null).toBeNull();
 }
 
@@ -223,6 +230,7 @@ function push(op: ReplicationOp, payload?: Record<string, unknown>) {
 	const sent = { ...op, payload_json: payload ? JSON.stringify(payload) : op.payload_json };
 	return applyPeerReplicationOps({ db: store.db, scanner: new SecretScanner() }, [sent], LOCAL, {
 		peerDeviceId: PEER,
+		...pairedSender(store.db, PEER),
 	});
 }
 
@@ -284,7 +292,7 @@ it("applies the change in a pulled batch that checks its sender", () => {
 	const sent = { ...op, payload_json: JSON.stringify(payload) };
 
 	const result = applyReplicationOps(store.db, [sent], LOCAL, undefined, {
-		activityPeerDeviceId: PEER,
+		...pairedSender(store.db, PEER),
 		inboundScopeValidation: {
 			peerDeviceId: PEER,
 			pinnedFingerprint: fingerprintPublicKey(CANONICAL_PUBLIC_KEY),

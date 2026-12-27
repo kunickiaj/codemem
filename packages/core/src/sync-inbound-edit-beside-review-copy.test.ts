@@ -43,7 +43,7 @@ import {
 } from "./sync-replication.js";
 import { applyTeamMemberRemovals } from "./team-member-removal-policy.js";
 import { linkTeamToCoordinatorGroup } from "./team-member-removal-test-fixtures.js";
-import { initTestSchemaWithPeers } from "./test-utils.js";
+import { initTestSchemaWithPeers, pairedSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 type Db = InstanceType<typeof Database>;
@@ -345,7 +345,10 @@ function pushed(): Pushed {
 function push({ db, op, payload }: Pushed, ops = [op]) {
 	const sent = ops.map((each) => ({ ...each, payload_json: JSON.stringify(payload) }));
 	const store = { db, scanner: new SecretScanner() };
-	return applyPeerReplicationOps(store, sent, LOCAL, { peerDeviceId: PEER });
+	// A peer with no pinned key here can't be authenticated, so it has nothing to name.
+	const pinned = db.prepare("SELECT 1 FROM sync_peers WHERE public_key IS NOT NULL").get();
+	const sender = pinned ? pairedSender(db, PEER) : {};
+	return applyPeerReplicationOps(store, sent, LOCAL, { peerDeviceId: PEER, ...sender });
 }
 
 const set = (id: "inSpace" | "inReview", assignment: string) => (given: Pushed) => {
@@ -594,7 +597,7 @@ describe.each([
 		const [authorAgain, receiverAgain] = [openStore(files.author), openStore(files.receiver)];
 		expect(await sync(receiverAgain, authorAgain)).toEqual([]);
 		const store = { db: receiverAgain, scanner: new SecretScanner() };
-		const delivery = { peerDeviceId: PEER };
+		const delivery = { peerDeviceId: PEER, ...pairedSender(receiverAgain, PEER) };
 		expect(applyPeerReplicationOps(store, [op], LOCAL, delivery)).toMatchObject({ skipped: 1 });
 		expect(stored(receiverAgain, id)).toEqual(after);
 		expect(progress(receiverAgain, op.op_id)).toEqual({ recorded: 1, receipts: 1 });

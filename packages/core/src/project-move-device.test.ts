@@ -31,8 +31,8 @@ import {
 } from "./scope-membership-cache-test-fixtures.js";
 import { MemoryStore } from "./store.js";
 import {
-	applyBootstrapSnapshot,
-	mergeBootstrapSnapshot,
+	applyBootstrapSnapshot as applySnapshot,
+	mergeBootstrapSnapshot as mergeSnapshot,
 	SnapshotRecordsOutdatedError,
 } from "./sync-bootstrap.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
@@ -42,8 +42,19 @@ import {
 	loadMemorySnapshotPageForPeer,
 	recordScopeReassignment,
 } from "./sync-replication.js";
-import { failUnappliedRecording } from "./test-utils.js";
+import { failUnappliedRecording, pairedSender, pairedSnapshotSender } from "./test-utils.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
+
+/** Each snapshot names the paired peer that sends it, as a sync pass does. */
+const fromPairedPeer =
+	(apply: typeof applySnapshot): typeof applySnapshot =>
+	(target, sender, items, info, scanner, options) =>
+		apply(target, sender, items, info, scanner, {
+			...pairedSnapshotSender(target, self, sender),
+			...options,
+		});
+const applyBootstrapSnapshot = fromPairedPeer(applySnapshot);
+const mergeBootstrapSnapshot = fromPairedPeer(mergeSnapshot);
 
 vi.mock("node:fs", async (original) => {
 	const fs = await original<typeof import("node:fs")>();
@@ -100,6 +111,9 @@ afterEach(({ task }) => {
 	vi.mocked(fsyncSync).mockClear();
 	vi.unstubAllEnvs();
 });
+
+/** The options that name the paired peer as the sender of changes. */
+const asPeer = () => pairedSender(db(), peer);
 
 function memory(
 	input: {
@@ -607,7 +621,7 @@ function applyTestArrival(
 		self,
 		undefined,
 		{
-			activityPeerDeviceId: peer,
+			...asPeer(),
 			inboundScopeValidation: validateScope ? { peerDeviceId: peer } : undefined,
 		},
 	);
@@ -718,7 +732,7 @@ it.each([false, true])(
 		const row = db().prepare("SELECT scope_id, active, deleted_at FROM memory_items WHERE id = ?");
 		for (const op of oldFirst ? [oldSide, newSide] : [newSide, oldSide]) {
 			const result = applyReplicationOps(db(), [op], self, undefined, {
-				activityPeerDeviceId: peer,
+				...asPeer(),
 				inboundScopeValidation: { peerDeviceId: peer },
 			});
 			expect(result.errors).toEqual([]);
@@ -757,7 +771,7 @@ describe("a move beside a Project move, from a Space that the held copy is not i
 		const before = row.all();
 
 		const result = applyReplicationOps(db(), [throughOtherSpace], self, undefined, {
-			activityPeerDeviceId: peer,
+			...asPeer(),
 			inboundScopeValidation: { peerDeviceId: peer },
 		});
 		expect(result.errors).toEqual([]);
@@ -774,7 +788,7 @@ it.each(["merge", "replace"] as const)(
 		const id = memory({ id: "received-copy", origin: peer });
 		const { oldSide } = peerReassignment(id);
 		db().exec("SAVEPOINT serving_copy");
-		expect(applyReplicationOps(db(), [oldSide], self).applied).toBe(1);
+		expect(applyReplicationOps(db(), [oldSide], self, undefined, asPeer()).applied).toBe(1);
 		db()
 			.prepare(`UPDATE memory_items SET metadata_json = json_set(metadata_json,
 			'$.last_scope_reassignment.private_probe', 'not for the snapshot') WHERE id = ?`)
@@ -836,7 +850,7 @@ for (const path of ["ops", "snapshot"] as const) {
 			if (path === "ops") {
 				expect(
 					applyReplicationOps(db(), [newSide], self, undefined, {
-						activityPeerDeviceId: peer,
+						...asPeer(),
 						inboundScopeValidation: { peerDeviceId: peer },
 					}),
 				).toMatchObject({ errors: [], rejections: [] });
@@ -892,7 +906,7 @@ it.each([
 			scope_id: sent,
 		};
 		const result = applyReplicationOps(db(), [op], self, undefined, {
-			activityPeerDeviceId: peer,
+			...asPeer(),
 			inboundScopeValidation: { peerDeviceId: peer },
 		});
 		expect(result.errors).toEqual([]);
@@ -1256,7 +1270,7 @@ function receiveAuthorDelete(key: string, scopeId: string, rev: number) {
 		],
 		self,
 		undefined,
-		{ inboundScopeValidation: { peerDeviceId: peer } },
+		{ ...asPeer(), inboundScopeValidation: { peerDeviceId: peer } },
 	);
 	expect(result).toMatchObject({ rejected: 0, errors: [] });
 }
@@ -1533,7 +1547,7 @@ async function deliverMoveCase(path: MatrixPath, kind: ArrivalKind): Promise<voi
 			],
 			self,
 			undefined,
-			{ inboundScopeValidation: { peerDeviceId: peer } },
+			{ ...asPeer(), inboundScopeValidation: { peerDeviceId: peer } },
 		);
 		expect(result).toMatchObject({ errors: [], rejections: [] });
 		return;
@@ -1844,7 +1858,7 @@ describe("a retained move plan with Project records", () => {
 				origin_device_id: peer,
 			}),
 		};
-		applyReplicationOps(db(), [op], self, undefined, { activityPeerDeviceId: peer });
+		applyReplicationOps(db(), [op], self, undefined, asPeer());
 
 		expect(scopeOf(id)).toBe(source);
 		expect(

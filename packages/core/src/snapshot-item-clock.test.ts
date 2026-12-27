@@ -1,15 +1,29 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { storeTombstone } from "./memory-tombstones.js";
-import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
+import {
+	applyBootstrapSnapshot as applySnapshot,
+	mergeBootstrapSnapshot as mergeSnapshot,
+} from "./sync-bootstrap.js";
 import {
 	getReplicationCursor,
 	listInboundScopeRejections,
 	setSyncResetState,
 } from "./sync-replication.js";
 import { ensureSyncTransferActivitySchema } from "./sync-transfer-activity.js";
-import { initTestSchemaWithPeers, insertTestSession } from "./test-utils.js";
+import { initTestSchemaWithPeers, insertTestSession, pairedSnapshotSender } from "./test-utils.js";
 import type { SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
+
+/** Each snapshot names the paired peer that sends it, as a sync pass does. */
+const fromPairedPeer =
+	(apply: typeof applySnapshot): typeof applySnapshot =>
+	(target, sender, items, info, scanner, options) =>
+		apply(target, sender, items, info, scanner, {
+			...pairedSnapshotSender(target, "local", sender),
+			...options,
+		});
+const applyBootstrapSnapshot = fromPairedPeer(applySnapshot);
+const mergeBootstrapSnapshot = fromPairedPeer(mergeSnapshot);
 
 const PEER = "peer-1";
 const SPACE = "acme-work";

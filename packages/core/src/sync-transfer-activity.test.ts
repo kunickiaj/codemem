@@ -3,7 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ensureAdditiveSchemaCompatibility } from "./db.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { SecretScanner } from "./secret-scanner.js";
-import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
+import {
+	applyBootstrapSnapshot as applySnapshot,
+	mergeBootstrapSnapshot as mergeSnapshot,
+} from "./sync-bootstrap.js";
 import { applyPeerReplicationOps, applyReplicationOps } from "./sync-replication.js";
 import {
 	readPeerSyncActivity,
@@ -11,8 +14,24 @@ import {
 	recordSyncTransferReceipts,
 	type SyncTransferObservationSource,
 } from "./sync-transfer-activity.js";
-import { initTestSchema, insertTestPeer } from "./test-utils.js";
+import {
+	initTestSchema,
+	insertTestPeer,
+	pairedSender,
+	pairedSnapshotSender,
+} from "./test-utils.js";
 import type { ReplicationOp, SyncResetRequired } from "./types.js";
+
+/** Each snapshot names the paired peer that sends it, as a sync pass does. */
+const fromPairedPeer =
+	(apply: typeof applySnapshot): typeof applySnapshot =>
+	(target, sender, items, info, scanner, options) =>
+		apply(target, sender, items, info, scanner, {
+			...pairedSnapshotSender(target, local, sender),
+			...options,
+		});
+const applyBootstrapSnapshot = fromPairedPeer(applySnapshot);
+const mergeBootstrapSnapshot = fromPairedPeer(mergeSnapshot);
 
 let db: InstanceType<typeof Database>;
 const scanner = new SecretScanner();
@@ -38,6 +57,7 @@ function op(id: string): ReplicationOp {
 			title: "Fixture",
 			body_text: "Synthetic content",
 			visibility: "shared",
+			origin_device_id: peer,
 		}),
 		clock_rev: 1,
 		clock_updated_at: "2026-01-01T00:00:00Z",
@@ -49,11 +69,14 @@ function op(id: string): ReplicationOp {
 }
 
 function push(ops: ReplicationOp[]) {
-	return applyPeerReplicationOps({ db, scanner }, ops, local, { peerDeviceId: peer });
+	return applyPeerReplicationOps({ db, scanner }, ops, local, {
+		peerDeviceId: peer,
+		...pairedSender(db, peer),
+	});
 }
 
 function pull(ops: ReplicationOp[]) {
-	return applyReplicationOps(db, ops, local, scanner, { activityPeerDeviceId: peer });
+	return applyReplicationOps(db, ops, local, scanner, { ...pairedSender(db, peer) });
 }
 
 function activity() {
@@ -73,11 +96,12 @@ function applyObservedFlow(source: SyncTransferObservationSource, ops: Replicati
 	if (source === "inbound") {
 		return applyPeerReplicationOps({ db, scanner }, ops, local, {
 			peerDeviceId: peer,
+			...pairedSender(db, peer),
 			inboundScopeValidation,
 		});
 	}
 	return applyReplicationOps(db, ops, local, scanner, {
-		activityPeerDeviceId: peer,
+		...pairedSender(db, peer),
 		inboundScopeValidation,
 	});
 }
@@ -291,7 +315,9 @@ it("keeps receipt and content atomic when the enclosing transaction rolls back",
 });
 
 it("reports historical upgraded data as unknown and preserves data on repeated migration", () => {
-	applyReplicationOps(db, [op("historical")], local, scanner);
+	applyReplicationOps(db, [op("historical")], local, scanner, { ...pairedSender(db, peer) });
+	// Releases that stored this data recorded no transfer activity.
+	db.prepare("DELETE FROM sync_transfer_observations").run();
 	ensureAdditiveSchemaCompatibility(db);
 	ensureAdditiveSchemaCompatibility(db);
 	expect(activity().receive.operations24h).toBeNull();
@@ -312,6 +338,7 @@ it("records rejected inbound scopes without counting mutations", () => {
 	const rejected = { ...op("rejected"), scope_id: "missing-scope" };
 	const result = applyPeerReplicationOps({ db, scanner }, [rejected], local, {
 		peerDeviceId: peer,
+		...pairedSender(db, peer),
 		inboundScopeValidation: { peerDeviceId: peer },
 	});
 	expect(result.rejected).toBe(1);
@@ -495,7 +522,11 @@ describe("snapshot activity", () => {
 		const items = [
 			{
 				...incoming,
-				payload_json: JSON.stringify({ title: "Snapshot", scope_id: "fixture-scope" }),
+				payload_json: JSON.stringify({
+					title: "Snapshot",
+					scope_id: "fixture-scope",
+					origin_device_id: peer,
+				}),
 			},
 		];
 		applyBootstrapSnapshot(db, peer, items, reset, scanner);

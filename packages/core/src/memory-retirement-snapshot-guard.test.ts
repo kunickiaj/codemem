@@ -1,10 +1,24 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { recordMemoryScopeRetirement } from "./memory-scope-retirement.js";
-import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
+import {
+	applyBootstrapSnapshot as applySnapshot,
+	mergeBootstrapSnapshot as mergeSnapshot,
+} from "./sync-bootstrap.js";
 import { getSyncResetState, loadMemorySnapshotPageForPeer } from "./sync-replication.js";
-import { initTestSchema } from "./test-utils.js";
+import { initTestSchema, pairedSnapshotSender } from "./test-utils.js";
 import type { SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
+
+/** Each snapshot names the paired peer that sends it, as a sync pass does. */
+const fromPairedPeer =
+	(apply: typeof applySnapshot): typeof applySnapshot =>
+	(target, sender, items, info, scanner, options) =>
+		apply(target, sender, items, info, scanner, {
+			...pairedSnapshotSender(target, "local", sender),
+			...options,
+		});
+const applyBootstrapSnapshot = fromPairedPeer(applySnapshot);
+const mergeBootstrapSnapshot = fromPairedPeer(mergeSnapshot);
 
 const now = "2026-09-21T12:00:00.000Z";
 const imports = [

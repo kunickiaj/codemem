@@ -9,7 +9,7 @@ import {
 	refreshTestScopeRows,
 } from "./scope-membership-cache-test-fixtures.js";
 import { applyReplicationOps, recordReplicationOp } from "./sync-replication.js";
-import { initTestSchema, insertTestPeer } from "./test-utils.js";
+import { initTestSchema, insertTestPeer, pairedSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 /** Every Space whose authorization the sync code checked, in order. */
@@ -146,7 +146,7 @@ function authorOp(
 
 function receive(receiver: Db, ops: ReplicationOp[]) {
 	return applyReplicationOps(receiver, ops, RECEIVER, undefined, {
-		activityPeerDeviceId: AUTHOR,
+		...pairedSender(receiver, AUTHOR),
 		inboundScopeValidation: { peerDeviceId: AUTHOR, enabled: true },
 	});
 }
@@ -292,7 +292,10 @@ describe("a stale copy in a Space the sender isn't in (codemem-8omrt)", () => {
 		// Arrange
 		const author = await device(AUTHOR);
 		const receiver = await device(RECEIVER);
-		const options = { inboundScopeValidation: { peerDeviceId: AUTHOR, enabled: true } };
+		const options = {
+			...pairedSender(receiver, AUTHOR),
+			inboundScopeValidation: { peerDeviceId: AUTHOR, enabled: true },
+		};
 		const [first, second] = [
 			"0f6b1c1e-5d1a-4c3b-9a51-2f0d8e3b7b01",
 			"0f6b1c1e-5d1a-4c3b-9a51-2f0d8e3b7b02",

@@ -10,6 +10,7 @@ import { verifyManagedSnapshotSignature } from "./managed-snapshot-page.js";
 import { applyManagedSnapshotWithPermit } from "./managed-snapshot-receiver.js";
 import type { ManagedTransferPageBoundary } from "./managed-transfer-boundary.js";
 import { sendManagedTransferPermitCommand } from "./managed-transfer-permission.js";
+import { readPairingInstanceId } from "./pairing-instance.js";
 import {
 	recordTestLocalIdentity,
 	refreshTestScopeRows,
@@ -160,6 +161,8 @@ const receive = (bytes: Uint8Array) =>
 		{ bytes, timestamp: stamp, signature: "fixture" },
 		boundary,
 		scanner,
+		null,
+		readPairingInstanceId(db, senderId),
 	);
 
 const receivedCopies = () =>
@@ -278,6 +281,7 @@ function receiveOperations(ops: ReplicationOp[], afterOpId: string | null = null
 			},
 			localDeviceId: receiverId,
 			peerDeviceId: senderId,
+			pairingInstanceId: readPairingInstanceId(db, senderId),
 			scanner,
 		},
 		{

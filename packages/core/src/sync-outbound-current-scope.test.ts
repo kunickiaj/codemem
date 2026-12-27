@@ -21,7 +21,7 @@ import {
 	recordScopeReassignment,
 } from "./sync-replication.js";
 import { GROUP_ID, insertScope } from "./team-recovery-test-fixtures.js";
-import { initTestSchema, insertTestPeer } from "./test-utils.js";
+import { initTestSchema, insertTestPeer, pairedSnapshotSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 const NOW = "2026-11-27T12:00:00.000Z";
@@ -667,12 +667,19 @@ describe("a first snapshot of a forgotten memory", () => {
 		const receiver = new Database(":memory:");
 		initTestSchema(receiver);
 		insertTestPeer(receiver, SOURCE);
-		applyBootstrapSnapshot(receiver, SOURCE, page.items, {
-			...boundary,
-			reset_required: true,
-			reason: "generation_mismatch",
-			scope_id: "scope-old",
-		});
+		applyBootstrapSnapshot(
+			receiver,
+			SOURCE,
+			page.items,
+			{
+				...boundary,
+				reset_required: true,
+				reason: "generation_mismatch",
+				scope_id: "scope-old",
+			},
+			undefined,
+			pairedSnapshotSender(receiver, "local", SOURCE),
+		);
 		expect(
 			receiver
 				.prepare(

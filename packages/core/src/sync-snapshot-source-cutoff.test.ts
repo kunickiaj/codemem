@@ -23,7 +23,7 @@ import {
 	setReplicationCursor,
 	setSyncResetState,
 } from "./sync-replication.js";
-import { initTestSchemaWithPeers, insertTestSession } from "./test-utils.js";
+import { initTestSchemaWithPeers, insertTestSession, pairedSnapshotSender } from "./test-utils.js";
 import type { SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 
 const source = "legacy-source";
@@ -171,7 +171,8 @@ describe.each([
 		options?: BootstrapApplicationOptions,
 		scope = source,
 	) {
-		return apply(db, peer, items, reset(scope), undefined, options);
+		const sender = pairedSnapshotSender(db, "local", peer);
+		return apply(db, peer, items, reset(scope), undefined, { ...options, ...sender });
 	}
 
 	it("requires a current admission before touching content, receipts, cursor, or reset state", () => {
@@ -248,7 +249,12 @@ describe.each([
 		expect(getReplicationCursor(db, peer, source)).toEqual([oldCursor, null]);
 		expect(getReplicationCursor(db, peer, unrelated)).toEqual([nextCursor, null]);
 		const before = digest();
-		expect(apply(db, peer, [], reset(), undefined, opts())).toMatchObject({
+		expect(
+			apply(db, peer, [], reset(), undefined, {
+				...opts(),
+				...pairedSnapshotSender(db, "local", peer),
+			}),
+		).toMatchObject({
 			ok: false,
 			error: "transfer_paused",
 		});

@@ -23,9 +23,9 @@ import { projectMovePairs } from "./project-move-arrival.js";
 import { retainPersonMoveDelete } from "./project-move-deletion-evidence.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import {
-	applyBootstrapSnapshot,
+	applyBootstrapSnapshot as applySnapshot,
 	type BootstrapApplicationOptions,
-	mergeBootstrapSnapshot,
+	mergeBootstrapSnapshot as mergeSnapshot,
 } from "./sync-bootstrap.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import {
@@ -33,8 +33,19 @@ import {
 	recordReplicationOp,
 	setSyncResetState,
 } from "./sync-replication.js";
-import { initTestSchema, insertTestSession } from "./test-utils.js";
+import { initTestSchema, insertTestSession, pairedSnapshotSender } from "./test-utils.js";
 import type { SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
+
+/** Each snapshot names the paired peer that sends it, as a sync pass does. */
+const fromPairedPeer =
+	(apply: typeof applySnapshot): typeof applySnapshot =>
+	(target, sender, items, info, scanner, options) =>
+		apply(target, sender, items, info, scanner, {
+			...pairedSnapshotSender(target, LOCAL, sender),
+			...options,
+		});
+const applyBootstrapSnapshot = fromPairedPeer(applySnapshot);
+const mergeBootstrapSnapshot = fromPairedPeer(mergeSnapshot);
 
 const NOW = "2026-11-18T00:00:00.000Z";
 const LOCAL = "device-local";
@@ -131,7 +142,7 @@ function snapshotItem(
 	scopeId: string,
 	rev = 3,
 	opType: SyncMemorySnapshotItem["op_type"] = "upsert",
-	origin?: string,
+	origin: string | null = AUTHOR,
 ): SyncMemorySnapshotItem {
 	return {
 		entity_id: KEY,
@@ -145,7 +156,7 @@ function snapshotItem(
 			workspace_id: "shared:default",
 			created_at: NOW,
 			metadata_json: { clock_device_id: AUTHOR },
-			origin_device_id: origin,
+			origin_device_id: origin ?? undefined,
 			scope_id: scopeId,
 		}),
 		clock_rev: rev,
@@ -674,8 +685,8 @@ describe.each(SNAPSHOT_PATHS)(
 describe.each(SNAPSHOT_PATHS)(
 	"a committed move: the older copy is replaced ($path)",
 	({ apply }) => {
-		function pull(from: string, scopeId = BOUNDARY, rev = 3) {
-			return apply(db, from, [snapshotItem(scopeId, rev)], resetInfo(scopeId));
+		function pull(from: string, scopeId = BOUNDARY, rev = 3, origin?: null) {
+			return apply(db, from, [snapshotItem(scopeId, rev, "upsert", origin)], resetInfo(scopeId));
 		}
 
 		beforeEach(() => record("committed"));
@@ -748,7 +759,7 @@ describe.each(SNAPSHOT_PATHS)(
 		it("keeps the device that created the memory when the snapshot does not name it", () => {
 			holdCopy({ scopeId: SOURCE, origin: "device-retired-author" });
 
-			pull(CARRIER);
+			pull(CARRIER, BOUNDARY, 3, null);
 
 			expect(copies()).toEqual([{ ...movedCopy, origin_device_id: "device-retired-author" }]);
 		});

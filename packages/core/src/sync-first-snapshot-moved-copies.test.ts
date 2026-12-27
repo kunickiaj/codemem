@@ -20,7 +20,12 @@ import {
 	recordReplicationOp,
 	setSyncResetState,
 } from "./sync-replication.js";
-import { initTestSchema, insertTestPeer } from "./test-utils.js";
+import {
+	initTestSchema,
+	insertTestPeer,
+	pairedSender,
+	pairedSnapshotSender,
+} from "./test-utils.js";
 import type { ReplicationOp, SyncResetRequired } from "./types.js";
 
 /*
@@ -159,7 +164,7 @@ function sendTo(sender: Db, ops: ReplicationOp[], senderId: string, receiverId: 
 
 function receive(receiver: Db, ops: ReplicationOp[], receiverId: string, senderId: string) {
 	return applyReplicationOps(receiver, ops, receiverId, undefined, {
-		activityPeerDeviceId: senderId,
+		...pairedSender(receiver, senderId),
 		inboundScopeValidation: { peerDeviceId: senderId, enabled: true },
 	});
 }
@@ -193,7 +198,8 @@ function bootstrapFrom(
 		baselineCursor: BASELINE,
 		limit: 100,
 	});
-	applyBootstrapSnapshot(receiver, serverId, page.items, resetInfo(scopeId));
+	const sender = pairedSnapshotSender(receiver, receiverId, serverId);
+	applyBootstrapSnapshot(receiver, serverId, page.items, resetInfo(scopeId), undefined, sender);
 	return page.items;
 }
 

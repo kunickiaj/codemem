@@ -11,9 +11,9 @@ import {
 	startMaintenanceJob,
 	updateMaintenanceJob,
 } from "./maintenance-jobs.js";
-import { applyBootstrapSnapshot } from "./sync-bootstrap.js";
+import { applyBootstrapSnapshot as applySnapshot } from "./sync-bootstrap.js";
 import { setSyncResetState } from "./sync-replication.js";
-import { initTestSchema, insertTestSession } from "./test-utils.js";
+import { initTestSchema, insertTestSession, pairedSnapshotSender } from "./test-utils.js";
 import {
 	queueVectorBackfillForIncrementalSync,
 	runVectorMigrationPass,
@@ -76,6 +76,19 @@ function mutateAndRestoreMemoryTitle(db: Database): void {
 	db.exec(
 		"UPDATE memory_items SET title = 'Changed One' WHERE id = 1; UPDATE memory_items SET title = 'One' WHERE id = 1",
 	);
+}
+
+/** A snapshot as the paired peer sends it, naming itself as each memory's creator. */
+function applyBootstrapSnapshot(...[db, peer, items, reset]: Parameters<typeof applySnapshot>) {
+	const created = items.map((item) => ({
+		...item,
+		payload_json: JSON.stringify({
+			origin_device_id: peer,
+			...JSON.parse(item.payload_json ?? ""),
+		}),
+	}));
+	const sender = pairedSnapshotSender(db, "local", peer);
+	return applySnapshot(db, peer, created, reset, undefined, sender);
 }
 
 describe("vector migration", () => {

@@ -1,10 +1,24 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
+import {
+	applyBootstrapSnapshot as applySnapshot,
+	mergeBootstrapSnapshot as mergeSnapshot,
+} from "./sync-bootstrap.js";
 import { setReplicationCursor, setSyncResetState } from "./sync-replication.js";
 import { ensureSyncTransferActivitySchema } from "./sync-transfer-activity.js";
-import { initTestSchemaWithPeers, insertTestSession } from "./test-utils.js";
+import { initTestSchemaWithPeers, insertTestSession, pairedSnapshotSender } from "./test-utils.js";
 import type { SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
+
+/** Each snapshot names the paired peer that sends it, as a sync pass does. */
+const fromPairedPeer =
+	(apply: typeof applySnapshot): typeof applySnapshot =>
+	(target, sender, items, info, scanner, options) =>
+		apply(target, sender, items, info, scanner, {
+			...pairedSnapshotSender(target, "local", sender),
+			...options,
+		});
+const applyBootstrapSnapshot = fromPairedPeer(applySnapshot);
+const mergeBootstrapSnapshot = fromPairedPeer(mergeSnapshot);
 
 const PEER = "peer-1";
 const SPACE = "acme-work";
@@ -28,12 +42,13 @@ beforeEach(() => {
 	setSyncResetState(db, { generation: 1, snapshot_id: "snap-1", baseline_cursor: null }, SPACE);
 	setReplicationCursor(db, PEER, { lastApplied: `${T}|before` }, SPACE);
 	db.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at,
-		import_key, rev, visibility, scope_id, metadata_json)
-		VALUES (?, 'discovery', 'Stored', 'body', ?, ?, 'stored', 1, 'shared', ?, '{}')`).run(
+		import_key, rev, visibility, scope_id, origin_device_id, metadata_json)
+		VALUES (?, 'discovery', 'Stored', 'body', ?, ?, 'stored', 1, 'shared', ?, ?, '{}')`).run(
 		insertTestSession(db),
 		T,
 		T,
 		SPACE,
+		PEER,
 	);
 });
 

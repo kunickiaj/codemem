@@ -6,16 +6,28 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyCoordinatorFreeOps, applyCoordinatorFreeSnapshot } from "./coordinator-free-lane.js";
 import { storePlacementId } from "./memory-placement.js";
 import { type MoveFacts, planProjectMove } from "./project-move-arrival-plan.js";
-import { applyBootstrapSnapshot } from "./sync-bootstrap.js";
+import { applyBootstrapSnapshot as applySnapshot } from "./sync-bootstrap.js";
 import { applyReplicationOps } from "./sync-replication.js";
 import {
 	failUnappliedRecording,
 	initTestSchema,
 	insertTestPeer,
 	insertTestSession,
+	pairedSender,
+	pairedSnapshotSender,
 } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 import { noteRefusedBatch, noteUnappliedOp, recordingUnapplied } from "./unapplied-changes.js";
+
+/** Each snapshot names the paired peer that sends it, as a sync pass does. */
+const fromPairedPeer =
+	(apply: typeof applySnapshot): typeof applySnapshot =>
+	(target, sender, items, info, scanner, options) =>
+		apply(target, sender, items, info, scanner, {
+			...pairedSnapshotSender(target, "local", sender),
+			...options,
+		});
+const applyBootstrapSnapshot = fromPairedPeer(applySnapshot);
 
 const NOW = "2026-11-27T12:00:00.000Z";
 const KEY = "key:duplicated";
@@ -80,6 +92,7 @@ function change(opId: string, overrides: Partial<ReplicationOp> = {}): Replicati
 			visibility: "shared",
 			scope_id: "scope-a",
 			project: "secret-project",
+			origin_device_id: PEER,
 		}),
 		clock_rev: 3,
 		clock_updated_at: "2026-11-27T12:03:00Z",
@@ -94,7 +107,7 @@ function change(opId: string, overrides: Partial<ReplicationOp> = {}): Replicati
 const deletion = (opId: string) => change(opId, { op_type: "delete", payload_json: null });
 
 function pull(ops: ReplicationOp[], target = db) {
-	return applyReplicationOps(target, ops, "local", undefined, { activityPeerDeviceId: PEER });
+	return applyReplicationOps(target, ops, "local", undefined, { ...pairedSender(target, PEER) });
 }
 
 interface Row {
@@ -163,7 +176,7 @@ describe("an incremental change to a memory this device stores twice", () => {
 		twoCopies();
 
 		applyReplicationOps(db, [deletion("delete-op")], "local", undefined, {
-			activityPeerDeviceId: PEER,
+			...pairedSender(db, PEER),
 			activitySource: "inbound",
 			unappliedStream: "scope-a",
 		});
@@ -196,7 +209,7 @@ describe("an incremental change to a memory this device stores twice", () => {
 		arrange();
 
 		applyReplicationOps(db, [change("content-op")], "local", undefined, {
-			activityPeerDeviceId: PEER,
+			...pairedSender(db, PEER),
 			...options,
 		});
 

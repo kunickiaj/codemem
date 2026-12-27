@@ -6,9 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toJson } from "./db.js";
 import { getMaintenanceJob } from "./maintenance-jobs.js";
 import {
-	applyBootstrapSnapshot,
+	applyBootstrapSnapshot as applySnapshot,
 	fetchAllSnapshotPages,
-	mergeBootstrapSnapshot,
+	mergeBootstrapSnapshot as mergeSnapshot,
 } from "./sync-bootstrap.js";
 import { SYNC_CAPABILITY_HEADER, SYNC_FEATURES_HEADER } from "./sync-capability.js";
 import { ensureDeviceIdentity } from "./sync-identity.js";
@@ -19,9 +19,25 @@ import {
 	setReplicationCursor,
 	setSyncResetState,
 } from "./sync-replication.js";
-import { initTestSchema, initTestSchemaWithPeers, insertTestSession } from "./test-utils.js";
+import {
+	initTestSchema,
+	initTestSchemaWithPeers,
+	insertTestSession,
+	pairedSnapshotSender,
+} from "./test-utils.js";
 import type { SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 import { VECTOR_MODEL_MIGRATION_JOB } from "./vector-migration.js";
+
+/** Each snapshot names the paired peer that sends it, as a sync pass does. */
+const fromPairedPeer =
+	(apply: typeof applySnapshot): typeof applySnapshot =>
+	(target, sender, items, info, scanner, options) =>
+		apply(target, sender, items, info, scanner, {
+			...pairedSnapshotSender(target, "local", sender),
+			...options,
+		});
+const applyBootstrapSnapshot = fromPairedPeer(applySnapshot);
+const mergeBootstrapSnapshot = fromPairedPeer(mergeSnapshot);
 
 // These tests cover the plaintext sync protocol, so they run with direct Noise
 // off, as every build did before activation. Noise behavior has its own tests.
@@ -61,6 +77,7 @@ function makeSnapshotItem(
 			created_at: "2026-01-01T00:00:01Z",
 			metadata_json: { clock_device_id: "peer-dev" },
 			scope_id: "acme-work",
+			origin_device_id: "peer-1",
 			...payload,
 		}),
 		clock_rev: overrides?.clock_rev ?? 1,
@@ -209,7 +226,7 @@ describe("applyBootstrapSnapshot", () => {
 
 		const result = applyBootstrapSnapshot(
 			db,
-			"peer-1",
+			fixture.snapshotOriginDeviceId,
 			[
 				makeSnapshotItem(fixture.snapshotImportKey, {
 					clock_device_id: fixture.snapshotOriginDeviceId,
@@ -246,8 +263,8 @@ describe("applyBootstrapSnapshot", () => {
 
 		const result = applyBootstrapSnapshot(
 			db,
-			"peer-1",
-			[makeSnapshotItem("stable-key")],
+			"peer-dev",
+			[makeSnapshotItem("stable-key", { payload: { origin_device_id: "peer-dev" } })],
 			makeResetInfo(),
 		);
 
@@ -399,8 +416,8 @@ describe("applyBootstrapSnapshot", () => {
 		const tied = "2026-01-01T00:00:02Z";
 		const seedRow = (importKey: string, title: string, deviceId: string) => {
 			db.prepare(
-				`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at, import_key, rev, visibility, scope_id, metadata_json)
-				 VALUES (?, 'discovery', ?, 'body', ?, ?, ?, 1, 'shared', 'acme-work', ?)`,
+				`INSERT INTO memory_items(session_id, kind, title, body_text, created_at, updated_at, import_key, rev, visibility, scope_id, origin_device_id, metadata_json)
+				 VALUES (?, 'discovery', ?, 'body', ?, ?, ?, 1, 'shared', 'acme-work', 'peer-1', ?)`,
 			).run(sessionId, title, tied, tied, importKey, toJson({ clock_device_id: deviceId }));
 		};
 		// Existing local clock device id sorts lower than the snapshot's, so on an

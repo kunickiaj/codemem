@@ -34,7 +34,7 @@ import {
 	setReplicationCursor,
 } from "./sync-replication.js";
 import { GROUP_ID, insertScope } from "./team-recovery-test-fixtures.js";
-import { initTestSchemaWithPeers, insertTestPeer } from "./test-utils.js";
+import { initTestSchemaWithPeers, insertTestPeer, pairedSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 const source = "scope-source";
@@ -156,7 +156,7 @@ function applyAndAdvance(
 	return database
 		.transaction(() => {
 			const applied = applyReplicationOps(database, ops, local, undefined, {
-				activityPeerDeviceId: sender,
+				...pairedSender(database, sender),
 				inboundScopeValidation: { peerDeviceId: sender, enabled: true },
 				legacySourceInbound,
 			});
@@ -201,7 +201,10 @@ it("requires the exact generation before writing memory, a receipt, or scoped cu
 it("checks the current source generation before skipping an already applied op", () => {
 	const op = upsert("replayed-source-op", source);
 	install(db, attempt(1, "cancelled"));
-	expect(applyReplicationOps(db, [op], local)).toMatchObject({ applied: 1, errors: [] });
+	expect(applyReplicationOps(db, [op], local, undefined, pairedSender(db, peer))).toMatchObject({
+		applied: 1,
+		errors: [],
+	});
 	install(db, attempt(1, "cancelled"), attempt(2, "cancelled"));
 	expectSourceRefusal(() => applyAndAdvance([op], window(1)));
 });
@@ -219,7 +222,13 @@ function seedAuthoredCopy({ withBinding = true } = {}) {
 			verifyAuthenticatedMemorySource(db, { entityId, verifiedPeerDeviceId: peer }),
 		)();
 	expect(
-		applyReplicationOps(db, [upsert("authored-copy", source, { entityId })], local),
+		applyReplicationOps(
+			db,
+			[upsert("authored-copy", source, { entityId })],
+			local,
+			undefined,
+			pairedSender(db, peer),
+		),
 	).toMatchObject({ applied: 1, errors: [] });
 	return entityId;
 }
@@ -322,7 +331,10 @@ it("checks a destination delete against the copy moved earlier in the same windo
 it("rolls back a receipt-backed move when a later delete still touches the legacy source", () => {
 	const entityId = seedAuthoredCopy();
 	const other = upsert("still-in-source", source);
-	expect(applyReplicationOps(db, [other], local)).toMatchObject({ applied: 1, errors: [] });
+	expect(applyReplicationOps(db, [other], local, undefined, pairedSender(db, peer))).toMatchObject({
+		applied: 1,
+		errors: [],
+	});
 	install(db, receiptAttempt(), attempt(2, "cancelled"));
 	const move = moveWithReceipt(entityId);
 	const deletion: ReplicationOp = {
@@ -400,7 +412,7 @@ it("does not authorize a caller without peer validation or available current his
 	install(db, first, attempt(2, "cancelled"));
 	expectSourceRefusal(() =>
 		applyReplicationOps(db, [move], local, undefined, {
-			activityPeerDeviceId: peer,
+			...pairedSender(db, peer),
 			legacySourceInbound: receiptScope,
 		}),
 	);
@@ -484,7 +496,9 @@ it("processes an unrelated scope and preserves the ordinary v1 path without opt-
 it("refuses to authorize a cross-source write with a source-only admission", () => {
 	install(db, attempt(1, "cancelled"));
 	const existing = upsert("original", source);
-	expect(applyReplicationOps(db, [existing], local)).toMatchObject({ applied: 1, errors: [] });
+	expect(
+		applyReplicationOps(db, [existing], local, undefined, pairedSender(db, peer)),
+	).toMatchObject({ applied: 1, errors: [] });
 	const moved = upsert("wrong-destination", unrelated, {
 		entityId: existing.entity_id,
 		revision: 2,
@@ -499,7 +513,9 @@ it("does not treat a v1 retirement record as a v2 cross-source receipt", () => {
 	ensureMemoryScopeRetirementSchema(db);
 	const entityId = `memory-source-v1:${Buffer.from(peer).toString("base64url")}:00000000-0000-4000-8000-000000000001`;
 	const existing = upsert("retired-copy", source, { entityId });
-	expect(applyReplicationOps(db, [existing], local)).toMatchObject({ applied: 1, errors: [] });
+	expect(
+		applyReplicationOps(db, [existing], local, undefined, pairedSender(db, peer)),
+	).toMatchObject({ applied: 1, errors: [] });
 	db.transaction(() =>
 		recordMemoryScopeRetirement(
 			db,
