@@ -26,6 +26,7 @@ import {
 import { missingMemoryAuthorTriggers } from "./memory-author-schema.js";
 import { assign, recordBinding } from "./memory-author-test-fixtures.js";
 import { recordCopyCreatedHere, recordForeignCopyChange } from "./memory-copy-provenance.js";
+import { snapshotOwnershipPredicate } from "./memory-reads.js";
 import { collectOperationalStatus } from "./operational-status.js";
 import { assertAddDeviceIdentityAdoptionAllowed } from "./recipient-policy-onboarding.js";
 import { applySchemaMigrations, SCHEMA_MIGRATIONS } from "./schema-migrations.js";
@@ -771,4 +772,30 @@ it("is added to a store that already ran the earlier steps", async () => {
 	expect(applySchemaMigrations(db)).toEqual([46]);
 	expect(kept()).toEqual([]);
 	expect(missingMemoryAuthorTriggers(db)).toEqual([]);
+});
+
+it("still counts a memory stored before the upgrade by the person it names, and none that arrives later", async () => {
+	await open({ on: false, confirmed: "nobody" });
+	const [before, after] = [nameOf(1), nameOf(2)];
+	const bringsAdas = (id: string) =>
+		receive(db, MIA, [change(MIA, id, { payload: text(MIA, { actor_id: "ada" }) })]);
+	bringsAdas(before);
+	db.exec(LOSSES.table);
+	db.exec("DELETE FROM schema_migrations WHERE id = 46");
+	expect(applySchemaMigrations(db)).toEqual([46]);
+
+	check.on = true;
+	bringsAdas(after);
+
+	const isMine = snapshotOwnershipPredicate({
+		...{ db, actorId: "ada", deviceId: SELF },
+		sameActorPeerIds: () => [],
+	});
+	const rows = db.prepare("SELECT * FROM memory_items").all() as Array<
+		Parameters<typeof isMine>[0] & { import_key: string }
+	>;
+	expect(Object.fromEntries(rows.map((row) => [row.import_key, isMine(row)]))).toEqual({
+		[before]: true,
+		[after]: false,
+	});
 });
