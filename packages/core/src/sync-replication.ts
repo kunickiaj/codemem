@@ -15,6 +15,7 @@ import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { Database } from "./db.js";
 import { fromJson, fromJsonStrict, toJson, toJsonNullable } from "./db.js";
 import { refusals, spaceDecision } from "./delivery-decision.js";
+import { type DeviceAnswers, sameDeviceAnswers } from "./device-answers.js";
 import { importedOrRecoveredCopy } from "./imported-copy.js";
 import { accountCaptureWrite } from "./learning-capture.js";
 import { belongsInLegacyReview, type LegacyReviewRow } from "./legacy-memory-scope.js";
@@ -910,6 +911,8 @@ interface ReplicationCursorWrite {
 	 * late write cannot reach a pairing that was deleted and created again.
 	 */
 	pairingInstanceId?: string | null;
+	/** The answers about devices that a reading pass started with. When set, the write requires them. */
+	deviceAnswers?: DeviceAnswers;
 }
 
 function mirrorDefaultReplicationCursorToLegacy(
@@ -990,12 +993,13 @@ export function setReplicationCursor(
 		seedDefaultReplicationCursorFromLegacy(db);
 	}
 	const pairing = pairingStillExists(peerDeviceId, options.pairingInstanceId);
-	// One statement: no gap between the pairing check and the write, and no race
+	const answers = sameDeviceAnswers(options.deviceAnswers);
+	// One statement: no gap between the checks and the write, and no race
 	// between concurrent sync workers. COALESCE keeps the cursor a caller left unset.
 	db.prepare(
 		`INSERT INTO replication_cursors_v2
 			(peer_device_id, scope_id, last_applied_cursor, last_acked_cursor, updated_at)
-		 SELECT ?, ?, ?, ?, ? WHERE ${pairing.sql}
+		 SELECT ?, ?, ?, ?, ? WHERE ${pairing.sql} AND ${answers.sql}
 		 ON CONFLICT(peer_device_id, scope_id) DO UPDATE SET
 			last_applied_cursor = COALESCE(excluded.last_applied_cursor, last_applied_cursor),
 			last_acked_cursor = COALESCE(excluded.last_acked_cursor, last_acked_cursor),
@@ -1007,6 +1011,7 @@ export function setReplicationCursor(
 		options.lastAcked ?? null,
 		now,
 		...pairing.params,
+		...answers.params,
 	);
 	if (effectiveScopeId === DEFAULT_SYNC_SCOPE_ID) {
 		mirrorDefaultReplicationCursorToLegacy(db, peerDeviceId, options, now);

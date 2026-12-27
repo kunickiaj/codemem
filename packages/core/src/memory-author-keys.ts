@@ -1,4 +1,3 @@
-import { requestAuthorRecovery } from "./author-recovery.js";
 import type { Database } from "./db.js";
 import { type PinnedPeer, validPin } from "./memory-retirement-trust.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
@@ -127,7 +126,6 @@ export function approveAuthorKey(
 				key.fingerprint,
 				new Date().toISOString(),
 			);
-			requestAuthorRecovery(db, { ...key, deviceId }, "key_approved");
 			return true;
 		})
 		.immediate();

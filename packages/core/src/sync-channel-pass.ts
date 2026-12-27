@@ -19,6 +19,7 @@ import {
 	withAcceptedPairing,
 } from "./coordinator-free-lane.js";
 import type { Database } from "./db.js";
+import { deviceAnswersChanged, readDeviceAnswers } from "./device-answers.js";
 import {
 	captureLegacySourceAdmission,
 	type LegacySourceAdmission,
@@ -184,6 +185,8 @@ function captureContext(input: ChannelInput) {
 		peer: currentPeer(options.db, options.peerDeviceId),
 		// Progress is saved only into this pairing, even if it is deleted and created again.
 		pairingInstanceId: readPairingInstanceId(options.db, options.peerDeviceId),
+		// How far it read is saved only while nobody has answered a question about a device since.
+		deviceAnswers: readDeviceAnswers(options.db),
 		open: options.factory.open.bind(options.factory),
 	};
 }
@@ -1074,6 +1077,7 @@ function completeChannelPull(context: Context, boundary: SyncChannelBoundary): v
 		scopeId: context.scopeId,
 		boundary,
 		pairingInstanceId: context.pairingInstanceId,
+		deviceAnswers: context.deviceAnswers,
 	});
 }
 
@@ -1125,6 +1129,7 @@ function pullChannelScope(context: Context, scope: Scope, execute: RequestJsonEx
 		completedNullBaseline: hasCompletedSyncChannelBoundary(progress, scope.sync_reset),
 		pinnedFingerprint: context.peer.pinned_fingerprint,
 		pairingInstanceId,
+		deviceAnswers: context.deviceAnswers,
 		sourceDeviceId: peerDeviceId,
 		validateCurrentAuthorization: () => checkAuthorization(context),
 		invalidateCompletedBoundary: () =>
@@ -1164,6 +1169,8 @@ export async function syncScopedChannelOnce(
 		// Selected reads cannot fall back to an unpaired v1 write.
 		if (selectedRead && !postScopes?.has(context.scopeId)) return result;
 		if (!selectedRead) completeChannelPull(context, status.scope.sync_reset);
+		// Sending needs the completion that an answer has just cleared, so the next pass sends.
+		if (deviceAnswersChanged(context.db, context.deviceAnswers)) return result;
 		sending = true;
 		if (postScopes) {
 			const pushed = await pushFencedOutbound(
@@ -1283,7 +1290,7 @@ async function pullLane(
 			setReplicationCursor(
 				context.db,
 				context.peerDeviceId,
-				{ lastApplied: cursor },
+				{ lastApplied: cursor, deviceAnswers: context.deviceAnswers },
 				COORDINATOR_FREE_CURSOR_SCOPE,
 			);
 		return applied.applied;
@@ -1534,7 +1541,9 @@ async function pullSnapshot(
 			resume_cursor: first ? resume : state.resume_cursor,
 			completed_at: next ? null : new Date().toISOString(),
 		};
-		counts.applied += applySnapshotPage(context, items, state);
+		const page = applySnapshotPage(context, items, state);
+		counts.applied += page.applied;
+		if (!page.saved) return false;
 		if (!next) return true;
 	}
 	return false;
@@ -1544,7 +1553,7 @@ function applySnapshotPage(
 	context: Context,
 	items: SyncMemorySnapshotItem[],
 	state: SnapshotState,
-): number {
+): { applied: number; saved: boolean } {
 	return inAcceptedPairing(context, () => {
 		const result = applyCoordinatorFreeSnapshot(context.db, items, {
 			localDeviceId: context.local.device_id,
@@ -1555,6 +1564,9 @@ function applySnapshotPage(
 			scanner: context.scanner,
 		});
 		if (result.rejections.length > 0) throw new Error("channel snapshot rejected");
+		const { applied } = result;
+		// An answer since the pass started may have cleared the position, so the next pass starts over.
+		if (deviceAnswersChanged(context.db, context.deviceAnswers)) return { applied, saved: false };
 		saveCoordinatorFreeSnapshot(context.db, context.peerDeviceId, "pull", state);
 		if (state.completed_at && state.resume_cursor)
 			setReplicationCursor(
@@ -1563,7 +1575,7 @@ function applySnapshotPage(
 				{ lastApplied: state.resume_cursor },
 				COORDINATOR_FREE_CURSOR_SCOPE,
 			);
-		return result.applied;
+		return { applied, saved: true };
 	});
 }
 

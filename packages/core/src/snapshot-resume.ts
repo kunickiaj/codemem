@@ -1,4 +1,6 @@
 import type { Database } from "./db.js";
+import { type DeviceAnswers, sameDeviceAnswers } from "./device-answers.js";
+import { tableExists } from "./schema-lookups.js";
 import type { SyncResetRequired } from "./types.js";
 
 const TABLE = "sync_snapshot_resume";
@@ -60,12 +62,14 @@ export function saveSnapshotResume(
 	peerDeviceId: string,
 	snapshot: SyncResetRequired,
 	pageToken: string,
+	deviceAnswers?: DeviceAnswers,
 ): void {
 	ensureTable(db);
+	const answers = sameDeviceAnswers(deviceAnswers);
 	db.prepare(
 		`INSERT INTO ${TABLE}(peer_device_id, scope_id, generation, snapshot_id, baseline_cursor,
 			page_token, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${answers.sql}
 		ON CONFLICT(peer_device_id, scope_id) DO UPDATE SET generation = excluded.generation,
 			snapshot_id = excluded.snapshot_id, baseline_cursor = excluded.baseline_cursor,
 			page_token = excluded.page_token, updated_at = excluded.updated_at`,
@@ -77,11 +81,12 @@ export function saveSnapshotResume(
 		snapshot.baseline_cursor ?? null,
 		pageToken,
 		new Date().toISOString(),
+		...answers.params,
 	);
 }
 
 export function clearSnapshotResume(db: Database, peerDeviceId: string, scopeId: string): void {
-	ensureTable(db);
+	if (!tableExists(db, TABLE)) return;
 	db.prepare(`DELETE FROM ${TABLE} WHERE peer_device_id = ? AND scope_id = ?`).run(
 		peerDeviceId,
 		scopeId,

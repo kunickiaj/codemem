@@ -17,6 +17,16 @@ vi.mock("@clack/prompts", async (original) => ({
 	log: { success: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), message: vi.fn() },
 }));
 
+const authorCheck = vi.hoisted(() => ({ on: undefined as boolean | undefined }));
+vi.mock("../../../core/src/memory-author-switch.js", async (original) => {
+	const actual = await original<typeof import("../../../core/src/memory-author-switch.js")>();
+	return {
+		get MEMORY_AUTHOR_CHECK_ENABLED() {
+			return authorCheck.on ?? actual.MEMORY_AUTHOR_CHECK_ENABLED;
+		},
+	};
+});
+
 const OLD = testSigner(3).publicKey;
 const NEW = testSigner(4).publicKey;
 const NAME = "Desk\u001b[2J laptop";
@@ -95,6 +105,7 @@ beforeEach(() => {
 afterEach(() => {
 	vi.restoreAllMocks();
 	vi.unstubAllEnvs();
+	authorCheck.on = undefined;
 	terminal(false);
 	process.exitCode = undefined;
 	rmSync(dir, { recursive: true, force: true });
@@ -272,5 +283,51 @@ describe("status", () => {
 		const codes = await attention();
 		expect(codes).not.toContain("own_device_unconfirmed");
 		expect(codes).not.toContain("device_key_changed");
+	});
+});
+
+describe("an answer makes sync read again what the laptop was refused", () => {
+	const position = () =>
+		withStore(({ db }) =>
+			db.prepare("SELECT last_applied_cursor FROM replication_cursors_v2").pluck().all(),
+		);
+	/** The laptop's memories were read up to here, and one of them was refused. */
+	function refused(store: MemoryStore) {
+		store.db.exec(`INSERT INTO replication_cursors_v2(peer_device_id, scope_id, last_applied_cursor,
+				updated_at) VALUES ('laptop', 'space', '2026|op', '2026-01-01');
+			INSERT INTO refused_memory_text(peer_device_id, scope_id, entity_id, clock_rev, clock_updated_at,
+				clock_device_id, reason, refused_at) VALUES ('laptop', 'space', '', 0, '', '', '', '2026-01-01')`);
+	}
+	const KINDS = [
+		["confirm", OLD],
+		["approve-key", NEW],
+	] as const;
+
+	it.each(KINDS)("given to %s in the terminal", async (command, key) => {
+		authorCheck.on = true;
+		withStore((store) => {
+			if (key === NEW) changeLaptopKey(store);
+			refused(store);
+		});
+		terminal(true);
+		await run(command, "laptop");
+		expect(position()).toEqual([null]);
+	});
+
+	it.each(KINDS)("given to %s with --json", async (command, key) => {
+		authorCheck.on = true;
+		withStore((store) => {
+			if (key === NEW) changeLaptopKey(store);
+			refused(store);
+		});
+		const agreed = [
+			"--key",
+			fingerprintPublicKey(key),
+			"--revision",
+			await listedRevision(command),
+		];
+		expect(position()).toEqual(["2026|op"]);
+		await run(command, "laptop", ...agreed, "--json");
+		expect(position()).toEqual([null]);
 	});
 });

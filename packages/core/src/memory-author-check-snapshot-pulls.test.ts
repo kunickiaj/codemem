@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { answerDeviceQuestion, listDeviceQuestions } from "./device-questions.js";
 import { LEGACY_SOURCE_GENERATION_PARAM } from "./legacy-source-generation-wire.js";
 import {
 	type Db,
@@ -21,7 +22,11 @@ import * as syncAuth from "./sync-auth.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
 import * as identity from "./sync-identity.js";
 import { syncOnce, syncScopedPeerPull } from "./sync-pass.js";
-import { setReplicationCursor, setSyncResetState } from "./sync-replication.js";
+import {
+	getReplicationCursor,
+	setReplicationCursor,
+	setSyncResetState,
+} from "./sync-replication.js";
 import type { SyncMemorySnapshotItem } from "./types.js";
 
 /* Each way into a snapshot hands over the sender that its exchange started with. */
@@ -186,6 +191,20 @@ describe("a snapshot in a sync pass", () => {
 
 		expect(titles()).toEqual([onlyMias]);
 		expect(refusals(db)).toEqual([refusedToms]);
+	});
+
+	it("doesn't count as read when her key is approved during a first contact that names a Space", async () => {
+		db.prepare(`INSERT INTO memory_author_keys(device_id, public_key, fingerprint, source,
+			accepted_at) VALUES (?, 'other', 'other', 'paired', '2026-01-01')`).run(MIA);
+		const device = mia({ items: BOTH, listed: false, named: SPACE });
+		await sync(async (method, url, ...rest) => {
+			if (url.includes("/v1/snapshot")) {
+				const [question] = listDeviceQuestions(db, "ada");
+				expect(answerDeviceQuestion(db, question?.revision ?? "", "ada")).toBe(true);
+			}
+			return device(method, url, ...rest);
+		});
+		expect(getReplicationCursor(db, MIA, SPACE)).toEqual([null, null]);
 	});
 
 	it("is applied when the first contact names no Space and holds nothing", async () => {

@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	answerDeviceQuestion,
 	buildDirectPeerAuthHeaders,
 	COORDINATOR_FREE_SNAPSHOT,
 	connect,
@@ -10,6 +11,7 @@ import {
 	getSyncResetState,
 	initTestSchema,
 	LOCAL_SYNC_CAPABILITY,
+	listDeviceQuestions,
 	loadPublicKey,
 	MemoryStore,
 	recordPairAcceptance,
@@ -18,11 +20,13 @@ import {
 	syncOnce,
 } from "@codemem/core";
 import { serve } from "@hono/node-server";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { saveCoordinatorFreeSnapshot } from "../../core/src/coordinator-free-snapshot-state.js";
 import type { OwnedPeerHttpConnection } from "../../core/src/peer-http-client.js";
 import { servePeerHttpConnection } from "../../core/src/peer-http-server.js";
 import { syncCoordinatorFreeChannelOnce } from "../../core/src/sync-channel-pass.js";
 import { updatePeerAddresses } from "../../core/src/sync-peer-addresses.js";
+import { getReplicationCursor, pruneReplicationOps } from "../../core/src/sync-replication.js";
 import { createSyncApp } from "./index.js";
 import { takeLookupsWithoutKeysDir } from "./signing-key-watch-test-fixtures.js";
 import {
@@ -54,6 +58,16 @@ vi.mock("../../core/src/coordinator-free-lane.js", async (importOriginal) => {
 	return { ...actual, withAcceptedPairing };
 });
 
+const authorCheck = vi.hoisted(() => ({ on: undefined as boolean | undefined }));
+vi.mock("../../core/src/memory-author-switch.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../../core/src/memory-author-switch.js")>();
+	return {
+		get MEMORY_AUTHOR_CHECK_ENABLED() {
+			return authorCheck.on ?? actual.MEMORY_AUTHOR_CHECK_ENABLED;
+		},
+	};
+});
+
 const ORIGIN = "https://peer.invalid";
 const _CURSOR_SCOPE = "coordinator-free-lane";
 
@@ -68,6 +82,7 @@ beforeEach(() => {
 
 afterEach(async () => {
 	lane.beforeTransaction = null;
+	authorCheck.on = undefined;
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 	vi.unstubAllEnvs();
 	rmSync(directory, { recursive: true, force: true });
@@ -147,7 +162,7 @@ function channelTo(server: Device, client: Device, intercept?: Intercept) {
 	};
 }
 
-function exchange(server: Device, client: Device, intercept?: Intercept) {
+function exchange(server: Device, client: Device, intercept?: Intercept, limit?: number) {
 	return syncCoordinatorFreeChannelOnce({
 		db: client.store.db,
 		peerDeviceId: server.deviceId,
@@ -156,6 +171,7 @@ function exchange(server: Device, client: Device, intercept?: Intercept) {
 		keysDir: client.keysDir,
 		dbPath: client.dbPath,
 		scanner: client.store.scanner,
+		limit,
 	});
 }
 
@@ -799,3 +815,94 @@ it("refuses a request whose pairing is made again while it is authenticated", as
 
 	expect(reply).toEqual({ status: 403, body: { error: "coordinator_free_not_allowed" } });
 });
+
+describe("after a person approved the other device's changed key", () => {
+	/** The client knew the server by another key, so it refuses what the server sends. */
+	async function refusing() {
+		authorCheck.on = true;
+		const [server, client] = [device("server"), device("client")];
+		pair(server, client);
+		remember(server, "early", "shared");
+		await exchange(server, client);
+		client.store.db.exec(
+			"UPDATE memory_author_keys SET fingerprint = 'other', public_key = 'other'",
+		);
+		remember(server, "late", "shared");
+		remember(client, "mine", "shared");
+		expect(await exchange(server, client)).toMatchObject({ ok: true, opsIn: 0 });
+		expect(titles(client)).toEqual(["early", "mine"]);
+		return { server, client };
+	}
+	function approveKey({ store }: Device) {
+		const [question] = listDeviceQuestions(store.db, store.actorId);
+		expect(question?.kind).toBe("approve_key");
+		expect(answerDeviceQuestion(store.db, question?.revision ?? "", store.actorId)).toBe(true);
+	}
+	const position = ({ store }: Device, other: Device) =>
+		getReplicationCursor(store.db, other.deviceId, _CURSOR_SCOPE);
+
+	it.each([false, true])("reads its memories again, with history pruned: %s", async (pruned) => {
+		const { server, client } = await refusing();
+		if (pruned) pruneAll(server);
+		const [, sent] = position(client, server);
+		approveKey(client);
+		expect(position(client, server)).toEqual([null, sent]);
+
+		expect(await exchange(server, client)).toMatchObject({ ok: true, opsOut: 0 });
+		expect(titles(client)).toEqual(["early", "late", "mine"]);
+	});
+
+	it("reads them again when the answer comes while it reads", async () => {
+		const { server, client } = await refusing();
+		remember(server, "later", "shared");
+		changeBeforeTransaction(client, () => approveKey(client));
+		expect(await exchange(server, client)).toMatchObject({ ok: true });
+		expect(position(client, server)[0]).toBeNull();
+		expect(titles(client)).not.toContain("late");
+
+		expect(await exchange(server, client)).toMatchObject({ ok: true });
+		expect(titles(client)).toEqual(["early", "late", "later", "mine"]);
+	});
+
+	it.each([
+		[1, false],
+		[2, false],
+		[2, true],
+	])(
+		"starts over when the answer comes with page %s of a snapshot, with history pruned: %s",
+		async (page, pruned) => {
+			const { server, client } = await refusing();
+			if (pruned) pruneAll(server);
+			forgetSnapshot(client, server);
+			let pages = 0;
+			const answering: Intercept = ({ method, url }) => {
+				if (new URL(url).pathname === "/v1/snapshot" && method === "GET" && ++pages === page)
+					approveKey(client);
+				return null;
+			};
+			expect(await exchange(server, client, answering, 1)).toMatchObject({ ok: true });
+			expect(pages).toBeGreaterThanOrEqual(page);
+			expect(position(client, server)[0]).toBeNull();
+
+			expect(await exchange(server, client)).toMatchObject({ ok: true });
+			expect(titles(client)).toEqual(["early", "late", "mine"]);
+		},
+	);
+});
+
+/** Removes the whole history of a device's memories, as a daily prune does once it is old enough. */
+function pruneAll({ store }: Device) {
+	const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2036-01-01T00:00:00Z"));
+	expect(pruneReplicationOps(store.db, { maxAgeDays: 1 }).deleted).toBeGreaterThan(0);
+	clock.mockRestore();
+}
+
+/** As after the other device's boundary changed: its snapshot is read from the first page. */
+function forgetSnapshot({ store }: Device, other: Device) {
+	saveCoordinatorFreeSnapshot(store.db, other.deviceId, "pull", null);
+	store.db
+		.prepare(
+			"UPDATE replication_cursors_v2 SET last_applied_cursor = NULL WHERE peer_device_id = ?",
+		)
+		.run(other.deviceId);
+}

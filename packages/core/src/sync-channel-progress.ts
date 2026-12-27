@@ -1,4 +1,5 @@
 import type { Database } from "./db.js";
+import { type DeviceAnswers, sameDeviceAnswers } from "./device-answers.js";
 import { pairingStillExists } from "./pairing-instance.js";
 
 export interface SyncChannelBoundary {
@@ -17,6 +18,8 @@ interface ProgressTarget {
 	boundary: SyncChannelBoundary;
 	/** The pairing instance the pass started under. A write for any other pairing is skipped. */
 	pairingInstanceId?: string | null;
+	/** The answers about devices that the pass started with. Completion is saved only with these. */
+	deviceAnswers?: DeviceAnswers;
 }
 
 // Installed only by the opt-in channel pass, after explicit scope authorization.
@@ -126,9 +129,10 @@ export function saveSyncChannelCompletedBoundary(db: Database, target: ProgressT
 	ensureSyncChannelProgress(db);
 	const { peerDeviceId, scopeId, boundary } = target;
 	const pairing = pairingStillExists(peerDeviceId, target.pairingInstanceId);
+	const answers = sameDeviceAnswers(target.deviceAnswers);
 	db.prepare(`INSERT INTO sync_channel_progress
 		(peer_device_id, scope_id, generation, snapshot_id, baseline_cursor, last_acked_cursor)
-		SELECT ?, ?, ?, ?, ?, NULL WHERE ${pairing.sql}
+		SELECT ?, ?, ?, ?, ?, NULL WHERE ${pairing.sql} AND ${answers.sql}
 		ON CONFLICT (peer_device_id, scope_id) DO UPDATE SET
 		last_acked_cursor = CASE WHEN generation = excluded.generation
 			AND snapshot_id = excluded.snapshot_id AND baseline_cursor IS excluded.baseline_cursor
@@ -141,6 +145,7 @@ export function saveSyncChannelCompletedBoundary(db: Database, target: ProgressT
 		boundary.snapshot_id,
 		boundary.baseline_cursor,
 		...pairing.params,
+		...answers.params,
 	);
 }
 
