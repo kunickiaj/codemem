@@ -13,6 +13,7 @@ import {
 	disconnectAccount,
 	linkAccount,
 	type Query,
+	revokeEarlierAccount,
 	teamSpace,
 } from "./coordinator-event-grants-test-fixture.js";
 import { commitOwnerEnrollment } from "./coordinator-owner-enrollment-commit.js";
@@ -341,6 +342,30 @@ it("adds nothing on D1 when somebody else turns the device on right before the w
 	} finally {
 		await f.close();
 	}
+});
+
+describe("a coordinator whose account history can't be read as stored", () => {
+	const HISTORY = "coordinator_auth_account_connection_history";
+	it.each([
+		["a temporary table hides", `CREATE TEMP TABLE ${HISTORY} AS SELECT * FROM ${HISTORY} WHERE 0`],
+		["there is no", `DROP TABLE ${HISTORY}`],
+	])("turns the device on and adds nothing when %s the history", async (_name, sql) => {
+		const f = await required(EVENTS.device_enabled)("SQLite");
+		try {
+			const query = queryOf(f.db);
+			const scopeId = await teamSpace(query, f.group);
+			await revokeEarlierAccount(query, f.group);
+			f.db.exec(sql);
+			expect(await f.act()).toEqual(f.done);
+			expect(await query("SELECT enabled FROM enrolled_devices")).toEqual([{ enabled: 1 }]);
+			expect(await addedByEvent(query, scopeId)).toEqual([]);
+			expect(await query("SELECT * FROM coordinator_access_commits WHERE kind = 'event'")).toEqual(
+				[],
+			);
+		} finally {
+			await f.close();
+		}
+	});
 });
 
 describe("a SQLite connection with a temporary trigger on the audience tables", () => {

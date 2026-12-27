@@ -67,7 +67,7 @@ const ACCOUNT_LINKED_SQL = `EXISTS (SELECT 1 FROM main.coordinator_device_owners
 	  ON l.coordinator_id = b.coordinator_id AND l.identity_id = b.identity_id
 	 WHERE b.device_id = e.device_id AND b.key_id = e.key_id AND b.identity_id = e.identity_id
 	  AND b.provenance = 'owner_enrollment'
-	  AND ${authLinkLiveGenerationSql({ link: "l", connections: true })})`;
+	  AND ${authLinkLiveGenerationSql({ link: "l", connections: true, storedTables: true })})`;
 
 /** Active Spaces of the group that name a Team of the device's person, and never had the device. */
 const spacesToCheck = (groupId: string, deviceId: string): IdSource => ({
