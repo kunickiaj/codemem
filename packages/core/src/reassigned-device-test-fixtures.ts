@@ -113,7 +113,8 @@ export async function openAdasStore(): Promise<{ store: MemoryStore; close(): vo
 	return openFromMemory(db);
 }
 
-function openFromMemory(db: Db): { store: MemoryStore; close(): void } {
+/** Opens a store of `openCheckedStore` as Ada's, from a file. */
+export function openFromMemory(db: Db): { store: MemoryStore; close(): void } {
 	const directory = mkdtempSync(join(tmpdir(), "reassigned-device-"));
 	const path = join(directory, "mem.sqlite");
 	db.pragma("journal_mode = DELETE");

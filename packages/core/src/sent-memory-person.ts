@@ -12,10 +12,10 @@ import { tableExists } from "./schema-lookups.js";
  * Four decisions still have to hold, refuse or leave out what they would for the memory as it was
  * sent: what goes out to a peer, what a deletion or a move may tell a peer, which old devices can be
  * claimed, and whether this device's first Identity is unused. Nothing else may read this
- * (sent-memory-person-readers.test.ts), except that an export marks a memory that has a row here, and
- * that this user loses what only a confirmation gave them once its device is somebody else's. An ID
- * here is what a sender claimed. It is never shown, sent or exported, and it can only make one of
- * those decisions stricter.
+ * (sent-memory-person-readers.test.ts), except that an export marks a memory that has a row here, that
+ * this user loses what only a confirmation gave them once its device is somebody else's, and that a
+ * confirmation leaves out the earlier memories that named somebody else. An ID here is what a sender
+ * claimed. It is never shown, sent or exported, and it can only make one of those decisions stricter.
  */
 
 export interface SentPerson {
@@ -145,6 +145,38 @@ export function takeBackConfirmedPerson(
 	const assigned = currentIdentity(db, identityId);
 	for (const { id, person } of confirmed)
 		if (currentIdentity(db, person) !== assigned) takeBack.run(id);
+}
+
+/**
+ * Stores a person with received memories that have none, once this user confirmed that their device is
+ * theirs, and keeps whom the senders named as an arrival does. Returns the ones it changed. It leaves
+ * a memory when its sender named somebody else, or when nothing says whom.
+ */
+export function givePersonToUnnamed(
+	db: Database,
+	memoryIds: readonly number[],
+	person: { actorId: string; name: string },
+): number[] {
+	const sent = db
+		.prepare(`SELECT memory_id AS id, actor_id AS actorId, metadata_actor_id AS metadataActorId
+			FROM json_each(?) JOIN memory_copy_identities ON memory_id = value
+			LEFT JOIN sent_memory_persons USING (copy_id)
+			WHERE COALESCE(unknown, 0) = 0 AND ${sentPersonRecordPresentSql()}`)
+		.all(JSON.stringify(memoryIds)) as Array<SentPerson & { id: number }>;
+	const changed = sent.filter(({ actorId, metadataActorId }) => {
+		const named = ownerOf({ actor_id: actorId, metadata: { actor_id: metadataActorId } }).actorId;
+		return named === null || currentIdentity(db, named) === person.actorId;
+	});
+	const ids = JSON.stringify(changed.map(({ id }) => id));
+	db.prepare(`UPDATE memory_items SET actor_id = ?, actor_display_name = ?
+		WHERE id IN (SELECT value FROM json_each(?))`).run(person.actorId, person.name, ids);
+	// As `recordSentPerson`: a row for each copy, unless its sender named exactly whom it has now.
+	const copies = `SELECT copy_id FROM memory_copy_identities
+		WHERE memory_id IN (SELECT value FROM json_each(?))`;
+	db.prepare(`INSERT OR IGNORE INTO sent_memory_persons(copy_id) ${copies}`).run(ids);
+	db.prepare(`DELETE FROM sent_memory_persons WHERE copy_id IN (${copies})
+		AND actor_id = ? AND metadata_actor_id IS NULL`).run(ids, person.actorId);
+	return changed.map(({ id }) => id);
 }
 
 /** A memory as it is stored. */

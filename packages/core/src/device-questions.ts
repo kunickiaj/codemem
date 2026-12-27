@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { nameEarlierMemories } from "./confirmed-device-memories.js";
 import type { Database } from "./db.js";
 import { readLocalIdentityGenerationMarker } from "./local-identity-generation.js";
 import {
@@ -123,8 +124,12 @@ export function answerDeviceQuestion(
 
 function storeAnswer(db: Database, question: DeviceQuestion, localActorId: string): boolean {
 	const { deviceId, fingerprint, earlierFingerprints } = question;
-	if (question.kind === "confirm_own_device")
-		return confirmOwnDevice(db, { deviceId, localActorId, shownFingerprint: fingerprint });
+	if (question.kind === "confirm_own_device") {
+		if (!confirmOwnDevice(db, { deviceId, localActorId, shownFingerprint: fingerprint }))
+			return false;
+		nameEarlierMemories(db, deviceId);
+		return true;
+	}
 	return approveAuthorKey(db, {
 		deviceId,
 		shownEarlier: earlierFingerprints,

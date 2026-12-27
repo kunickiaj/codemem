@@ -109,6 +109,55 @@ function recordCopyEvidence(db: Database, memoryId: number, evidence: AuthorEvid
 	);
 }
 
+interface EvidenceRow {
+	memoryId: number;
+	copy_id: string;
+	content_digest: string;
+	content: string;
+}
+
+/**
+ * Has `change` store a person with the memories that have none and that this device and key vouched
+ * for, and records the same evidence for the ones it returns, because the change ends it. It gets
+ * only memories that the evidence still covers.
+ *
+ * Reads and writes with a few statements for all of them, because there can be tens of thousands.
+ */
+export function changeUnnamedWithEvidence(
+	db: Database,
+	voucher: { deviceId: string; fingerprint: string },
+	change: (memoryIds: number[]) => number[],
+): void {
+	if (!db.inTransaction) throw new Error("memory_author_transaction_required");
+	const vouched = db.prepare(`SELECT evidence.*, memory.id AS memoryId,
+			${certifiedContentSql("memory")} AS content
+		FROM received_memory_evidence AS evidence
+		JOIN memory_copy_identities AS copy USING (copy_id)
+		JOIN memory_items AS memory ON memory.id = copy.memory_id
+		LEFT JOIN memory_copy_placements AS placement USING (copy_id)
+		WHERE voucher_device_id = ? AND voucher_fingerprint = ?
+			AND COALESCE(TRIM(memory.actor_id), '') = ''
+			AND evidence.placement_id IS placement.placement_id AND ${evidenceTriggersPresentSql()}`);
+	const covered = new Map<number, Omit<EvidenceRow, "content" | "memoryId">>();
+	for (const row of vouched.iterate(voucher.deviceId, voucher.fingerprint)) {
+		const { memoryId, content, ...evidence } = row as EvidenceRow;
+		if (evidence.content_digest === digest(content)) covered.set(memoryId, evidence);
+	}
+	const read = db
+		.prepare(`SELECT ${certifiedContentSql("memory")} FROM memory_items AS memory WHERE id = ?`)
+		.pluck();
+	let insert: ReturnType<Database["prepare"]> | undefined;
+	for (const memoryId of change([...covered.keys()])) {
+		const evidence = covered.get(memoryId);
+		if (!evidence) throw new Error("memory_author_copy_missing");
+		const row = { ...evidence, content_digest: digest(read.get(memoryId) as string) };
+		const names = Object.keys(row);
+		insert ??= db.prepare(`INSERT OR REPLACE INTO received_memory_evidence(${names})
+			VALUES (${names.map((name) => `@${name}`)})`);
+		insert.run(row);
+	}
+}
+
 export interface ReceivedEvidence {
 	kind: AuthorEvidence["kind"];
 	creatorDeviceId: string | null;
