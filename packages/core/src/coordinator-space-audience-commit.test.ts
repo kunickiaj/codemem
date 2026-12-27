@@ -95,6 +95,11 @@ it.each([
 it.each([
 	["leaves the reasons out", "json_remove(request_json, '$.reasons')"],
 	["stores another reason", "json_set(request_json, '$.reasons', json('[1]'))"],
+	["leaves the revision out", "json_remove(request_json, '$.audienceRevision')"],
+	["stores a later revision", "json_set(request_json, '$.audienceRevision', 5)"],
+	["stores the revision as text", "json_set(request_json, '$.audienceRevision', '4')"],
+	["stores the revision as a fraction", "json_set(request_json, '$.audienceRevision', 4.0)"],
+	["adds a second revision", `rtrim(request_json, '}') || ',"audienceRevision":9}'`],
 ])("writes nothing when a trigger %s", (_name, request) =>
 	run(async ({ db, device, edit }) => {
 		await device("a", { membership: true });
