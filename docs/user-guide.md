@@ -1652,6 +1652,7 @@ After a coordinator removes this device from sharing, sync no longer contacts th
 - `codemem sync attempts` shows recent sync attempt history per peer.
 - `codemem sync doctor` shows detailed sync configuration and reachability diagnostics.
   It names each coordinator group that refuses this device.
+  It also names each configured group whose member list couldn't be refreshed, with the time it last worked and what to do. Until a refresh works, this device keeps the old list and doesn't learn of new members.
   It also counts the stored memories that this device doesn't show, by Space, with the reason.
   The lines that start with `Not extracted` count the sessions that wait for access to a Space.
   It also says which changes from paired devices weren't applied on this device.
