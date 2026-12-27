@@ -7366,7 +7366,7 @@ function authorCheckRules(
 		movesCopy: (op) => projectMoveOpPlan(db, op, inboundMoveSender(options))?.action === "move",
 		onlyOwnMemories: options.refusedPath !== undefined,
 		list(op, reason) {
-			if (reason !== "unreadable" && onlyVersionDiffers(db, op)) return;
+			if (reason !== "unreadable" && repeatsHeldMemory(db, op)) return;
 			const listed = reason === "unreadable" ? reason : "author_not_checked";
 			const space = knownSpace(db, op.scope_id);
 			const { refusedPath: path } = options;
@@ -7399,32 +7399,65 @@ function arrivingEffect(op: ReplicationOp): ArrivingEffect {
 	}
 }
 
+/** What identifies a refused change, with the fields as they arrived. */
+type RefusedVersion = Pick<ReplicationOp, "op_type" | "entity_id" | "scope_id" | "payload_json"> & {
+	clock_rev: unknown;
+	clock_updated_at: unknown;
+	clock_device_id: unknown;
+};
+
 /**
- * Whether an upsert says just what the one stored copy says already, under another version. False
- * when a field of it can't be read.
+ * Whether a refused change only repeats the one copy that is stored in its Space, so that nothing
+ * is missing here. It decides what is listed, never what is applied. An upsert repeats the copy when
+ * it says the same under any version. For the version that is held, it may also lack what devices
+ * fill in or leave out themselves, and a deletion repeats a deleted copy. False when a field that
+ * is compared can't be read.
  */
-export function onlyVersionDiffers(
-	db: Database,
-	op: Pick<ReplicationOp, "op_type" | "entity_id" | "scope_id" | "payload_json">,
-): boolean {
-	if (op.op_type !== "upsert") return false;
+export function repeatsHeldMemory(db: Database, op: RefusedVersion): boolean {
+	if (op.op_type !== "upsert" && op.op_type !== "delete") return false;
 	const [held, second] = db
 		.prepare("SELECT * FROM memory_items WHERE import_key = ? LIMIT 2")
 		.all(op.entity_id) as MemoryItemRow[];
 	if (!held || second || cleanText(op.scope_id) !== cleanText(held.scope_id)) return false;
+	// Accepting it would give the copy this placement. A change that names none is still a repeat,
+	// because only the creator's own version names one.
+	const placement = namedPlacementId(parsePayload(op.payload_json));
+	if (placement && placement !== storedPlacementId(db, held.id)) return false;
+	const here = buildPayloadFromMemoryRow(held);
+	const sameVersion =
+		op.clock_rev === here.rev &&
+		op.clock_updated_at === here.updated_at &&
+		op.clock_device_id === snapshotClockDeviceId(here, held);
+	if (op.op_type === "delete") return sameVersion && sentAsDeletion(held);
 	// Names that were stored without a check can be wrong, so a change that corrects them differs.
 	const said = receivedEvidence(db, held.id) ? withoutNamesOrVersion : withoutVersion;
-	const here = said(buildPayloadFromMemoryRow(held));
 	try {
-		// Accepting it would give the copy this placement. A change that names none is still a repeat,
-		// because only the creator's own version names one.
-		const placement = namedPlacementId(parsePayload(op.payload_json));
-		if (placement && placement !== storedPlacementId(db, held.id)) return false;
 		const sent = parseMemoryPayload({ ...op, op_id: "" }, []);
-		return sent !== null && isDeepStrictEqual(said(sent), here);
+		if (!sent) return false;
+		if (isDeepStrictEqual(said(sent), said(here))) return true;
+		if (!sameVersion) return false;
+		return isDeepStrictEqual(said(withTags(sent)), said(withTags(withNamesOf(here, sent))));
 	} catch {
 		return false;
 	}
+}
+
+/** With the tags that a device derives when a memory comes without any. */
+const withTags = (payload: MemoryPayload): MemoryPayload => ({
+	...payload,
+	tags_text: receivedTagsText(payload),
+});
+
+/** The held memory without the names that the arriving one doesn't carry. */
+function withNamesOf(held: MemoryPayload, arriving: MemoryPayload): MemoryPayload {
+	const metadata = arriving.metadata_json;
+	const carriesNames = !isDeepStrictEqual(withoutNames(metadata), metadata);
+	return {
+		...held,
+		actor_id: arriving.actor_id === null ? null : held.actor_id,
+		actor_display_name: arriving.actor_display_name === null ? null : held.actor_display_name,
+		metadata_json: carriesNames ? held.metadata_json : withoutNames(held.metadata_json),
+	};
 }
 
 /** Leaves out the version, and what each device keeps for itself. */

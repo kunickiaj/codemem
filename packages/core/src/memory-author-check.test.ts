@@ -242,6 +242,131 @@ it("lets no device count as this person's own while their Identity here is uncle
 	expect(receive(db, MIA, [forwarded(2)])).toMatchObject({ applied: 0, refused: 1 });
 });
 
+describe("a version that is here already, passed on by another device", () => {
+	const TOMS_NAMES = { actor_id: "person:tom", actor_display_name: "Tom" };
+	const NO_NAMES = { actor_id: null, actor_display_name: null };
+	const NAMED = { clock_device_id: TOM, ...TOMS_NAMES, import_metadata: TOMS_NAMES };
+	const UNNAMED = { clock_device_id: TOM, import_metadata: {} };
+	/** The version of the held copy. */
+	const HELD = {
+		clock_rev: 3,
+		clock_updated_at: "2026-12-03T00:00:00.000Z",
+		clock_device_id: TOM,
+	};
+	const OTHER_VERSIONS: Array<[string, Partial<ReplicationOp>]> = [
+		["later", { clock_rev: 4 }],
+		["earlier", { clock_rev: 2 }],
+		["written at another time", { clock_updated_at: "2026-12-03T00:00:01.000Z" }],
+		["written by another device", { clock_device_id: MIA }],
+	];
+
+	/** What Mia's device sends when it holds the same version with these other fields. */
+	function passedOn(sent: Record<string, unknown>, version: Partial<ReplicationOp> = {}) {
+		const held = db.prepare("SELECT * FROM memory_items").get() as Record<string, unknown>;
+		const metadata_json = JSON.parse(String(held.metadata_json));
+		return change(MIA, TOMS, {
+			...{ ...HELD, ...version },
+			payload: { ...held, metadata_json, ...sent },
+		});
+	}
+
+	/** Refused and counted either way. Only the list tells them apart. */
+	function expectListed(op: ReplicationOp, entries: number): void {
+		expect(receive(db, MIA, [op])).toMatchObject({ applied: 0, refused: 1, errors: [] });
+		expect(totalRefused()).toBe(1);
+		expect(listed()).toHaveLength(entries);
+	}
+
+	const REPEATS: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
+		["lacks tags that this device derived", { tags_text: "discovery" }, { tags_text: "" }],
+		["has tags that its sender derived", { tags_text: "" }, { tags_text: "discovery" }],
+		["lacks the names", TOMS_NAMES, NO_NAMES],
+		["lacks one of the names", TOMS_NAMES, { actor_id: null }],
+		[
+			"lacks the names in the metadata",
+			{ metadata_json: JSON.stringify(NAMED) },
+			{ metadata_json: UNNAMED },
+		],
+		[
+			"lacks all of these",
+			{ ...TOMS_NAMES, tags_text: "discovery", metadata_json: JSON.stringify(NAMED) },
+			{ ...NO_NAMES, tags_text: "", metadata_json: UNNAMED },
+		],
+	];
+
+	it.each(REPEATS)("isn't listed when it %s", (_, held, sent) => {
+		hold(db, TOMS, held);
+		expectListed(passedOn(sent), 0);
+	});
+
+	it.each(
+		REPEATS.flatMap(([what, ...row]) => OTHER_VERSIONS.map((v) => [what, ...v, ...row] as const)),
+	)("is listed when it %s and is %s", (_, __, version, held, sent) => {
+		hold(db, TOMS, held);
+		expectListed(passedOn(sent, version), 1);
+	});
+
+	it.each<[string, Record<string, unknown>, Record<string, unknown>]>([
+		["lacks tags that somebody set", { tags_text: "relay" }, { tags_text: "" }],
+		["has tags that somebody set", { tags_text: "" }, { tags_text: "relay" }],
+		["has other tags", { tags_text: "discovery" }, { tags_text: "discovery relay" }],
+		["names another person", TOMS_NAMES, { ...TOMS_NAMES, actor_id: "person:mia" }],
+		["has another name", TOMS_NAMES, { actor_id: null, actor_display_name: "Mia" }],
+		["has a name where none is held", NO_NAMES, TOMS_NAMES],
+		[
+			"has another name in the metadata",
+			{ metadata_json: JSON.stringify(NAMED) },
+			{ metadata_json: { ...UNNAMED, actor_display_name: "Mia" } },
+		],
+		["has other text without the names", TOMS_NAMES, { ...NO_NAMES, body_text: "Other" }],
+		["has other text without the tags", { tags_text: "discovery" }, { tags_text: "", title: "x" }],
+		["names another device", {}, { origin_device_id: MIA }],
+		[
+			"has a list that gives no tags",
+			{ tags_text: "discovery" },
+			{ tags_text: "", concepts: [{ toString: null }] },
+		],
+	])("is listed when it %s", (_, held, sent) => {
+		hold(db, TOMS, held);
+		expectListed(passedOn(sent), 1);
+	});
+
+	it("is listed when it is in another Space", () => {
+		hold(db, TOMS, { ...TOMS_NAMES, scope_id: BOUNDARY });
+		expectListed(passedOn({ ...NO_NAMES, scope_id: SPACE }), 1);
+	});
+
+	it("is listed when two copies are here", () => {
+		hold(db, TOMS, TOMS_NAMES);
+		hold(db, TOMS, { ...TOMS_NAMES, visibility: "private" });
+		expectListed(passedOn(NO_NAMES), 1);
+	});
+
+	it("isn't listed when a new device sends what it got from the author", async () => {
+		const sent = [
+			change(TOM, TOMS, { payload: text(TOM, { ...TOMS_NAMES, metadata_json: NAMED }) }),
+			change(TOM, idFrom(TOM, 2), { payload: text(TOM, { ...TOMS_NAMES, concepts: ["Sync"] }) }),
+		];
+		check.on = false;
+		expect(receive(db, TOM, sent)).toMatchObject({ applied: 2 });
+		check.on = true;
+		const other = await openCheckedStore();
+		expect(receive(other, TOM, sent)).toMatchObject({ applied: 2 });
+		const rows = other.prepare("SELECT * FROM memory_items").all() as Record<string, unknown>[];
+		other.close();
+		const again = rows.map((row) => {
+			const metadata_json = JSON.parse(String(row.metadata_json));
+			return change(MIA, String(row.import_key), {
+				...{ clock_rev: Number(row.rev), clock_updated_at: String(row.updated_at) },
+				...{ clock_device_id: metadata_json.clock_device_id },
+				payload: { ...row, metadata_json, concepts: JSON.parse(String(row.concepts)) },
+			});
+		});
+		expect(receive(db, MIA, again)).toMatchObject({ applied: 0, refused: 2 });
+		expect(listed()).toEqual([]);
+	});
+});
+
 describe("a change with evidence", () => {
 	it.each([
 		["new text", () => [change(TOM, TOMS, { payload: text(TOM) })]],
