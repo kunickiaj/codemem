@@ -229,7 +229,7 @@ it("changes only the answer when nothing was refused", () => {
 	changeKey("mia");
 	const before = contents();
 	answer(onlyQuestion("confirm_own_device", "laptop"));
-	// The first row says that a person answered, so the next pass reads refused changes again.
+	// authorship_recovery counts the answers, so a pass that already runs saves no position after one.
 	expect(changedTables(before)).toEqual(["authorship_recovery", "own_device_grants"]);
 
 	const between = contents();
