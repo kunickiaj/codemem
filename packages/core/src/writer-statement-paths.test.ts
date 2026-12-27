@@ -13,11 +13,13 @@ import {
 	coordinatorFreeOutboundOps,
 	coordinatorFreeSendableNow,
 } from "./coordinator-free-lane.js";
+import { exportMemories, importMemories } from "./export-import.js";
+import { backfillNarrativeFromBody } from "./maintenance/backfill-narrative.js";
 import { recordPairAcceptance } from "./pair-acceptance.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { MemoryStore } from "./store.js";
-import { applyBootstrapSnapshot } from "./sync-bootstrap.js";
+import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
 import { ensureDeviceIdentity, loadPublicKey } from "./sync-identity.js";
@@ -615,6 +617,109 @@ describe("no statement goes out", () => {
 		writer.store.db.prepare("UPDATE memory_items SET updated_at = 'later' WHERE id = ?").run(id);
 
 		expect(sendNow(window).map(statementOf)).toEqual([undefined]);
+	});
+});
+
+/** The writer's memory as another device could send it back: newer, and naming the writer. */
+function fromElsewhere<T extends { clock_rev: number; payload_json: string | null }>(entry: T) {
+	const payload = JSON.parse(entry.payload_json ?? "{}");
+	return asWrittenBy(writer.id)({
+		...unsigned(entry),
+		clock_rev: entry.clock_rev + 1,
+		clock_updated_at: new Date(Date.now() + 60_000).toISOString(),
+		payload_json: JSON.stringify({ ...payload, title: "Changed elsewhere" }),
+	} as T & { clock_device_id: string });
+}
+
+/** The writer takes another device's version of its own memory from a snapshot. */
+function takeSnapshotFromElsewhere(apply: typeof applyBootstrapSnapshot) {
+	const { items, boundary } = snapshotFrom(writer, receiver);
+	expect(items.map(statementOf)).not.toContain(undefined);
+	const sent = items.map(fromElsewhere);
+	apply(
+		writer.store.db,
+		third.id,
+		sent,
+		{ reset_required: true, reason: "initial_bootstrap", scope_id: SPACE, ...boundary },
+		writer.store.scanner,
+	);
+	return sent;
+}
+
+function takeOpFromElsewhere() {
+	const [op] = windowOps();
+	const sent = { ...fromElsewhere(op as ReplicationOp), op_id: "from-third", device_id: third.id };
+	applyReplicationOps(writer.store.db, [sent], writer.id, writer.store.scanner);
+}
+
+const heldByWriter = () =>
+	writer.store.db
+		.prepare(`SELECT title, rev, updated_at, narrative,
+			json_extract(metadata_json, '$.clock_device_id') AS clock
+			FROM memory_items WHERE active = 1`)
+		.all() as Array<Record<string, unknown>>;
+
+const sentByWriter = () => snapshotFrom(writer, receiver).items.map(statementOf);
+
+describe("no statement goes out for another device's version that names this device", () => {
+	inOneSpace();
+
+	it.each([
+		["a first read or a re-read", applyBootstrapSnapshot],
+		["a merged snapshot", mergeBootstrapSnapshot],
+	])("when %s brings it for a memory created here", (_label, apply) => {
+		write();
+
+		const [sent] = takeSnapshotFromElsewhere(apply);
+
+		expect(heldByWriter()).toEqual([
+			expect.objectContaining({
+				title: "Changed elsewhere",
+				rev: sent?.clock_rev,
+				updated_at: sent?.clock_updated_at,
+				clock: writer.id,
+			}),
+		]);
+		expect(sentByWriter()).toEqual([undefined]);
+	});
+
+	it("when an import brings it", () => {
+		const { id } = write();
+		const dbPath = writer.store.db.name;
+		const file = exportMemories({ dbPath, allProjects: true, keysDir: writer.keysDir });
+		for (const memory of file.memory_items) memory.title = "Changed elsewhere";
+
+		// An import writes nothing over a memory that is here.
+		importMemories(file, { dbPath });
+		expect(heldByWriter()).toEqual([expect.objectContaining({ title: "A title" })]);
+		writer.store.db.prepare("DELETE FROM memory_items WHERE id = ?").run(id);
+		importMemories(file, { dbPath });
+
+		expect(heldByWriter()).toEqual([expect.objectContaining({ title: "Changed elsewhere" })]);
+		expect(sentByWriter()).toEqual([undefined]);
+		// The imported row names no writer. It goes unsigned also once it names this device.
+		writer.store.db
+			.prepare("UPDATE memory_items SET metadata_json = json_set(metadata_json, ?, ?)")
+			.run("$.clock_device_id", writer.id);
+
+		expect(heldByWriter()).toEqual([expect.objectContaining({ clock: writer.id })]);
+		expect(sentByWriter()).toEqual([undefined]);
+	});
+
+	it.each([
+		["a snapshot", () => takeSnapshotFromElsewhere(applyBootstrapSnapshot)],
+		["an op", takeOpFromElsewhere],
+	])("after the narrative backfill rewrites what %s brought", (_label, take) => {
+		const body = "## Completed\nShipped the parser\n\n## Learned\nQuotes need escaping";
+		write({ kind: "session_summary", body, metadata: { is_summary: true } });
+		take();
+
+		expect(backfillNarrativeFromBody(writer.store.db)).toMatchObject({ updated: 1 });
+
+		expect(heldByWriter()).toEqual([
+			expect.objectContaining({ title: "Changed elsewhere", narrative: expect.any(String) }),
+		]);
+		expect(sentByWriter()).toEqual([undefined]);
 	});
 });
 
