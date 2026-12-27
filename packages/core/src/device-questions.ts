@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { nameEarlierMemories } from "./confirmed-device-memories.js";
 import type { Database } from "./db.js";
 import { readLocalIdentityGenerationMarker } from "./local-identity-generation.js";
 import {
@@ -122,14 +123,17 @@ export function answerDeviceQuestion(
 }
 
 function storeAnswer(db: Database, question: DeviceQuestion, localActorId: string): boolean {
-	const { deviceId, fingerprint, earlierFingerprints } = question;
-	if (question.kind === "confirm_own_device")
-		return confirmOwnDevice(db, { deviceId, localActorId, shownFingerprint: fingerprint });
-	return approveAuthorKey(db, {
-		deviceId,
-		shownEarlier: earlierFingerprints,
-		shownFingerprint: fingerprint,
-	});
+	const { kind, deviceId, fingerprint, earlierFingerprints } = question;
+	const stored =
+		kind === "confirm_own_device"
+			? confirmOwnDevice(db, { deviceId, localActorId, shownFingerprint: fingerprint })
+			: approveAuthorKey(db, {
+					deviceId,
+					shownEarlier: earlierFingerprints,
+					shownFingerprint: fingerprint,
+				});
+	if (stored) nameEarlierMemories(db, deviceId);
+	return stored;
 }
 
 /** How many questions of each kind are open, for whichever Identity is active on this device. */

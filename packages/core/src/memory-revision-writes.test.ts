@@ -481,6 +481,12 @@ const EXEMPT_WRITERS: Array<{ file: string; snippet: string; reason: string }> =
 			"Takes back a person that only this device had confirmed for another device's copies, which take no revision here.",
 	},
 	{
+		file: "core/src/sent-memory-person.ts",
+		snippet: "SET actor_id = ?, actor_display_name = ?",
+		reason:
+			"Names this user on another device's copies once they confirm that device as theirs; the copies take no revision here.",
+	},
+	{
 		file: "core/src/maintenance/relink.ts",
 		snippet: "set({ session_id: options.survivingSessionId })",
 		reason:
