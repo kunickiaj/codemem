@@ -5,6 +5,7 @@ import { recordFirstAuthorKey } from "./memory-author-keys.js";
 import { certifiedContentSql, evidenceTriggersPresentSql } from "./memory-author-schema.js";
 import { memoryCopyId } from "./memory-copy-provenance.js";
 import { storedPlacementId } from "./memory-placement.js";
+import { type ReceivedTagSource, receivedTagsText } from "./tags.js";
 
 /*
  * What this device checked itself about who wrote a stored copy. It covers the copy as it was
@@ -27,11 +28,13 @@ const KEPT_FIELDS = [
 ] as const;
 
 type KeptField = (typeof KEPT_FIELDS)[number];
-type SentFields = { [Field in KeptField]?: string | null };
+type SentFields = { [Field in KeptField]?: string | null } & Omit<ReceivedTagSource, KeptField>;
 
 /**
  * Whether the evidence for an update holds for the whole copy that results from it. It doesn't when
- * the update keeps a field that came without that same evidence. Ask before the update is written.
+ * the update keeps a field that came without that same evidence. Tags are an exception when they are
+ * exactly what this device derives from the update itself, as it does for a new copy that comes
+ * without any. Ask before the update is written, with the payload as it will be stored.
  */
 export function updateCoversCopy(
 	db: Database,
@@ -42,10 +45,12 @@ export function updateCoversCopy(
 	if (receivedEvidence(db, memoryId) && isEvidenceForCopy(db, memoryId, evidence)) return true;
 	const held = db
 		.prepare(`SELECT ${KEPT_FIELDS} FROM memory_items WHERE id = ?`)
-		.get(memoryId) as Record<keyof SentFields, string | null>;
+		.get(memoryId) as Record<KeptField, string | null>;
 	const keeps = (field: KeptField) =>
 		field === "tags_text" ? !sent.tags_text?.trim() : sent[field] == null;
-	return KEPT_FIELDS.every((field) => !held[field] || !keeps(field));
+	const derives = (field: KeptField) =>
+		field === "tags_text" && held.tags_text === receivedTagsText(sent);
+	return KEPT_FIELDS.every((field) => !held[field] || !keeps(field) || derives(field));
 }
 
 /** Whether the recorded evidence, current or not, is the given one in every part. */

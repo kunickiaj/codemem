@@ -56,13 +56,24 @@ const keyOf = (index: number) => `${idFrom(LAPTOP).slice(0, -2)}${index + 10}`;
 
 type Delivery = (db: Db) => void;
 
-const asChanges: Delivery = (db) => {
-	const ops = NAMED.map((named, index) =>
-		change(LAPTOP, keyOf(index), {
-			payload: text(LAPTOP, { project: "shop", metadata_json: {}, ...named }),
-		}),
-	);
-	expect(receive(db, LAPTOP, ops).applied).toBe(NAMED.length);
+const changesAt =
+	(clock_rev: number): Delivery =>
+	(db) => {
+		const ops = NAMED.map((named, index) =>
+			change(LAPTOP, keyOf(index), {
+				payload: text(LAPTOP, { project: "shop", metadata_json: {}, ...named }),
+				clock_rev,
+			}),
+		);
+		expect(receive(db, LAPTOP, ops).applied).toBe(NAMED.length);
+	};
+const asChanges = changesAt(5);
+
+/** The versions before those, from when this device had no check. */
+const beforeTheCheck: Delivery = (db) => {
+	check.on = false;
+	changesAt(4)(db);
+	check.on = true;
 };
 
 const asSnapshot: Delivery = (db) => {
@@ -207,6 +218,14 @@ describe.each([
 		});
 		expect(others(after).map(kept)).toEqual(others(before).map(kept));
 	});
+});
+
+it("names memories without tags whose next version arrived before the confirmation", async () => {
+	const first = state(await open([beforeTheCheck, confirm, asChanges]));
+	const later = state(await open([beforeTheCheck, asChanges, confirm]));
+	expect(later.map(({ evidence }) => evidence)).not.toContain(null);
+	expect(later.map(({ owned }) => owned)).toEqual(HERS_LATER);
+	expect(hersLater(later)).toEqual(hersLater(first));
 });
 
 describe("what a confirmation leaves alone", () => {

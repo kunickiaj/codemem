@@ -17,6 +17,7 @@ import {
 	TOM,
 	text,
 } from "./memory-author-check-test-fixtures.js";
+import { certifiedContentSql } from "./memory-author-schema.js";
 import { assign, confirm } from "./memory-author-test-fixtures.js";
 import type { MemoryStore } from "./store.js";
 import type { ReplicationOp } from "./types.js";
@@ -201,6 +202,101 @@ describe("text for a copy that nobody vouched for yet", () => {
 		expect(receive(db, MIA, [older])).toMatchObject({ applied: 0, conflicts: 1 });
 		expect(evidenceFor(db, MIAS)).toBeNull();
 		expect(knownKeys()).toEqual([]);
+	});
+});
+
+describe("text without tags for a copy that arrived before the check", () => {
+	/** Receives a version with the check off. Without tags, this device derives some itself. */
+	function arrivedBefore(fields = {}, id = MIAS): void {
+		check.on = false;
+		expect(receive(db, MIA, [upsert(id, fields, { clock_rev: 4 })])).toMatchObject({ applied: 1 });
+		check.on = true;
+		expect(evidenceFor(db, id)).toBeNull();
+	}
+	const tagsOf = (id = MIAS) =>
+		db.prepare("SELECT tags_text FROM memory_items WHERE import_key = ?").pluck().get(id);
+	const covered = (of: Db, id = MIAS) =>
+		of
+			.prepare(`SELECT ${certifiedContentSql("memory")} FROM memory_items AS memory
+				WHERE import_key = ?`)
+			.pluck()
+			.get(id);
+	const LISTS = {
+		concepts: ["Sync"],
+		files_read: ["packages/core/a.ts"],
+		files_modified: ["docs/b.md"],
+	};
+
+	it.each([
+		["nothing but its kind", {}, "discovery"],
+		["its lists", LISTS, "discovery sync a-ts core packages b-md docs"],
+		["its title", { kind: "the", title: "Relay limits" }, "relay limits"],
+	])("covers tags that come from %s", async (_, fields, derived) => {
+		arrivedBefore(fields);
+		expect(tagsOf()).toBe(derived);
+		receive(db, MIA, [upsert(MIAS, { ...fields, body_text: "Newer" })]);
+		expect(evidenceFor(db, MIAS)).toEqual(FROM_MIA);
+		// The copy is the one that a device has which gets this version first.
+		const fresh = await openCheckedStore();
+		receive(fresh, MIA, [upsert(MIAS, { ...fields, body_text: "Newer" })]);
+		expect(evidenceFor(fresh, MIAS)).toEqual(FROM_MIA);
+		expect(covered(db)).toBe(covered(fresh));
+		fresh.close();
+	});
+
+	it("covers them when an own device sends its next version", () => {
+		confirmAsOwn(MIA);
+		arrivedBefore();
+		receive(db, MIA, [upsert(MIAS, { body_text: "Newer" })]);
+		expect(evidenceFor(db, MIAS)).toEqual(FROM_MIA);
+		expect(db.prepare("SELECT actor_id FROM memory_items").pluck().get()).toBe("ada");
+	});
+
+	it("covers them when an own device passes the version on", () => {
+		confirmAsOwn(MIA, TOM);
+		arrivedBefore();
+		receive(db, TOM, [change(TOM, MIAS, { payload: text(MIA, { body_text: "Newer" }) })]);
+		expect(evidenceFor(db, MIAS)).toMatchObject({
+			...{ kind: "own_device", creatorDeviceId: MIA, voucherDeviceId: TOM },
+		});
+	});
+
+	it("proves no creator when the ID names none", () => {
+		arrivedBefore({}, OLD_ID);
+		receive(db, MIA, [upsert(OLD_ID, { body_text: "Newer" })]);
+		expect(evidenceFor(db, OLD_ID)).toEqual(CLAIMED);
+	});
+
+	it("covers tags that the version brings, whatever was held", () => {
+		arrivedBefore({ tags_text: "held" });
+		receive(db, MIA, [upsert(MIAS, { tags_text: "sent" })]);
+		expect(tagsOf()).toBe("sent");
+		expect(evidenceFor(db, MIAS)).toEqual(FROM_MIA);
+	});
+
+	it.each([
+		["set", { tags_text: "relay" }, {}],
+		["set beside the kind", { tags_text: "discovery relay" }, {}],
+		["set in another case", { tags_text: "Discovery" }, {}],
+		["set in another order", { tags_text: "sync discovery" }, { concepts: ["Sync"] }],
+		["derived from concepts it no longer has", { concepts: ["Relay"] }, {}],
+		["derived from a file it no longer has", { files_read: ["relay.ts"] }, {}],
+		["derived before it had these concepts", {}, { concepts: ["Relay"] }],
+		["derived from another kind", { kind: "decision" }, {}],
+		["derived from a kind it leaves out", {}, { kind: null }],
+	])("doesn't cover tags that were %s", (_, earlier, later) => {
+		arrivedBefore(earlier);
+		const held = tagsOf();
+		expect(receive(db, MIA, [upsert(MIAS, later)])).toMatchObject({ applied: 1 });
+		expect(tagsOf()).toBe(held);
+		expect(evidenceFor(db, MIAS)).toBeNull();
+	});
+
+	it("doesn't cover another field that the version leaves out", () => {
+		arrivedBefore({ trust_state: "trusted" });
+		receive(db, MIA, [upsert(MIAS)]);
+		expect(tagsOf()).toBe("discovery");
+		expect(evidenceFor(db, MIAS)).toBeNull();
 	});
 });
 

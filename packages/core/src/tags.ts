@@ -181,7 +181,8 @@ export interface ReceivedTagSource {
 /**
  * The tags a received memory is stored with: the ones it carries, else ones derived from its
  * content. It reads nothing but these fields. A writer statement covers this value, so changing the
- * result for the same content changes the statement format.
+ * result for the same content changes the statement format. received-memory-evidence.ts compares
+ * stored tags with it too.
  */
 export function receivedTagsText(content: ReceivedTagSource): string {
 	const incoming = ((content.tags_text as string | null | undefined) ?? "").trim();
