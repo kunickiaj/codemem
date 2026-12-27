@@ -4,11 +4,13 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import { enrollFixtureSigningKey } from "./managed-scope-test-fixtures.js";
+import { confirmAsOwnDevice } from "./memory-sharing-test-fixtures.js";
 import { getVerifiedMemorySource } from "./memory-source-identity.js";
+import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { MemoryStore } from "./store.js";
 import { ensureDeviceIdentity } from "./sync-identity.js";
 import { recordReplicationOp } from "./sync-replication.js";
-import { initTestSchema, insertTestSession } from "./test-utils.js";
+import { initTestSchema, insertTestSession, pairedSender } from "./test-utils.js";
 import type { ReplicationOp, SyncResetRequired } from "./types.js";
 
 export const now = "2026-09-21T12:00:00.000Z";
@@ -160,4 +162,18 @@ function ledger() {
 		adoption: factRows("memory_local_capture_adoption"),
 		bindings: factRows("memory_source_bindings"),
 	};
+}
+
+/**
+ * Pairs a device that the person confirmed as theirs and enrolls it in the capture scope, so
+ * that this device takes what it passes on.
+ */
+export async function pairOwnDevice(store: MemoryStore, deviceId: string): Promise<void> {
+	pairedSender(store.db, deviceId);
+	confirmAsOwnDevice(store, deviceId);
+	store.db
+		.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status, membership_epoch,
+			updated_at) VALUES (?, ?, 'member', 'active', 1, ?)`)
+		.run(scopeId, deviceId, now);
+	await refreshTestScopeRows(store.db);
 }

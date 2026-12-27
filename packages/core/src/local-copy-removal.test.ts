@@ -36,8 +36,8 @@ import {
 	reconcileStalePeerReceivedRows,
 } from "./sync-replication.js";
 import { GROUP_ID, insertScope } from "./team-recovery-test-fixtures.js";
-import { insertTestPeer } from "./test-utils.js";
-import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
+import { insertTestPeer, pairedSender, pairedSnapshotSender } from "./test-utils.js";
+import type { ReplicationOp, SyncMemorySnapshotItem, SyncResetRequired } from "./types.js";
 
 /*
  * Someone else's memory from before Spaces can be removed from this device only. Nothing about
@@ -567,7 +567,7 @@ describe.each(BACKFILLS)("after a removal, $pass", ({ prepare }) => {
 		const id = receive("by its author", REVIEW);
 		remove(id);
 		const deletion = authorOp({ entity_id: "by its author", op_type: "delete", clock_rev: 2 });
-		expect(applyReplicationOps(store.db, [deletion], LOCAL)).toMatchObject({ applied: 1 });
+		expect(send(deletion, {})).toMatchObject({ applied: 1 });
 		pruneOps();
 
 		prepare();
@@ -1015,8 +1015,14 @@ const accessCleanup = (): ReplicationOp => ({
 
 const FROM_AUTHOR = { inboundScopeValidation: { peerDeviceId: AUTHOR } };
 
-const send = (op: ReplicationOp, options: object = FROM_AUTHOR) =>
-	applyReplicationOps(store.db, [op], LOCAL, undefined, options);
+/** The options of a change that arrives from the author over its pairing. */
+const paired = (options: object = FROM_AUTHOR) => ({
+	...pairedSender(store.db, AUTHOR),
+	...options,
+});
+
+const send = (op: ReplicationOp, options?: object) =>
+	applyReplicationOps(store.db, [op], LOCAL, undefined, paired(options));
 
 /** Sends an op that has to change the copy. */
 const deliver = (op: ReplicationOp, options?: object) =>
@@ -1034,7 +1040,7 @@ function takeSnapshot(
 	scopeId: string | null,
 	{ op_id: _, ...op }: ReplicationOp,
 ) {
-	return apply(store.db, AUTHOR, [op as unknown as SyncMemorySnapshotItem], {
+	const reset: SyncResetRequired = {
 		reset_required: true,
 		reason: "generation_mismatch",
 		generation: 2,
@@ -1042,7 +1048,10 @@ function takeSnapshot(
 		baseline_cursor: null,
 		retained_floor_cursor: null,
 		scope_id: scopeId,
-	});
+	};
+	const items = [op as unknown as SyncMemorySnapshotItem];
+	const sender = pairedSnapshotSender(store.db, LOCAL, AUTHOR);
+	return apply(store.db, AUTHOR, items, reset, undefined, sender);
 }
 
 describe("a delivery that arrives after the removal", () => {
@@ -1057,13 +1066,7 @@ describe("a delivery that arrives after the removal", () => {
 		(scopeId) => {
 			const before = rowOf(id);
 
-			applyReplicationOps(
-				store.db,
-				[authorOp({ scope_id: scopeId })],
-				LOCAL,
-				undefined,
-				FROM_AUTHOR,
-			);
+			applyReplicationOps(store.db, [authorOp({ scope_id: scopeId })], LOCAL, undefined, paired());
 			// As an older device's apply, which checks no sender, would take it.
 			applyReplicationOps(store.db, [authorOp({ scope_id: scopeId })], LOCAL);
 
@@ -1122,7 +1125,7 @@ describe("a delivery that arrives after the removal", () => {
 		for (const field of omitted) delete content[field];
 		const newer = { ...op, payload_json: JSON.stringify(content) };
 
-		const result = applyReplicationOps(store.db, [newer], LOCAL, undefined, FROM_AUTHOR);
+		const result = applyReplicationOps(store.db, [newer], LOCAL, undefined, paired());
 
 		expect(result).toMatchObject({ applied: 1 });
 		expect(rowOf(id)).toMatchObject({ scope_id: SPACE, rev: 2, active: 1, deleted_at: null });
@@ -1134,7 +1137,7 @@ describe("a delivery that arrives after the removal", () => {
 
 	it("counts as an unsynced change again once its author made it active at the same revision", () => {
 		const newer = authorOp({ clock_updated_at: LATER });
-		applyReplicationOps(store.db, [newer], LOCAL, undefined, FROM_AUTHOR);
+		applyReplicationOps(store.db, [newer], LOCAL, undefined, paired());
 		expect(isActive(id)).toBe(true);
 		store.db.exec("DELETE FROM replication_ops");
 

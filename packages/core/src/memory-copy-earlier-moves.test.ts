@@ -7,6 +7,7 @@ import { stepsForOpenStore } from "./exclusive-store-upgrade-test-fixtures.js";
 import { rewindCopyWrites } from "./learning-capture-fixtures.js";
 import { now, useLocalCaptureFixture } from "./memory-local-capture-test-fixtures.js";
 import {
+	confirmAsOwnDevice,
 	offeredToNewcomer,
 	openSamePersonDevices,
 	SHARING_REFUSAL,
@@ -16,6 +17,7 @@ import { resumeProjectScopeSync } from "./project-scope-resume.js";
 import { recordOwnMemoryScopeMove } from "./project-scope-settings.js";
 import { recordProjectScopeWithdrawal } from "./project-scope-withdrawal.js";
 import { applySchemaMigrations } from "./schema-migrations.js";
+import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import type { MemoryStore } from "./store.js";
 import {
 	applyReplicationOps,
@@ -23,6 +25,7 @@ import {
 	pruneReplicationOps,
 	recordScopeReassignment,
 } from "./sync-replication.js";
+import { pairedSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 const { fixture, remember, row, enroll } = useLocalCaptureFixture();
@@ -36,13 +39,34 @@ type Step = (id: number) => void;
 /** What happened, the Space it was saved in, what happened next, and metadata it was saved with. */
 type History = [string, string, Step[], Record<string, unknown>?];
 
-beforeEach(() => {
+beforeEach(async () => {
 	const space = fixture.store.db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind,
 		authority_type, membership_epoch, status, created_at, updated_at)
 		VALUES (?, 'Local Space', 'user', 'local', 0, 'active', ?, ?)`);
 	for (const id of [HOME, OLDER, PROJECT]) space.run(id, now, now);
-	enroll();
+	const key = enroll();
+	await allowPeerInSpaces(key);
 });
+
+/** Only Spaces that a coordinator manages take changes from another device. */
+async function allowPeerInSpaces(localKey: string): Promise<void> {
+	const { db, deviceId } = fixture.store;
+	db.prepare(`UPDATE replication_scopes SET authority_type = 'coordinator',
+		coordinator_id = 'coordinator', group_id = 'group' WHERE scope_id IN (?, ?, ?)`).run(
+		HOME,
+		OLDER,
+		PROJECT,
+	);
+	for (const scopeId of [HOME, OLDER, PROJECT])
+		for (const member of ["peer", deviceId])
+			db.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status,
+				membership_epoch, updated_at) VALUES (?, ?, 'member', 'active', 0, ?)`).run(
+				scopeId,
+				member,
+				now,
+			);
+	await refreshTestScopeRows(db, { [deviceId]: localKey });
+}
 
 function recordProjectMove(): void {
 	recordProjectBoundaryMigration(fixture.store.db, {
@@ -86,7 +110,9 @@ const arrive: Step = (id) => {
 		scope_id: PROJECT,
 		payload_json: JSON.stringify(payload),
 	};
-	expect(applyReplicationOps(db, [older], deviceId).errors).toEqual([]);
+	const sender = pairedSender(db, "peer");
+	confirmAsOwnDevice(fixture.store, "peer");
+	expect(applyReplicationOps(db, [older], deviceId, undefined, sender).errors).toEqual([]);
 };
 const arriveInProject: Step = (id) => {
 	const before = row(id) as unknown as Row;

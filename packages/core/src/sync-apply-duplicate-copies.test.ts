@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { applyReplicationOps } from "./sync-replication.js";
-import { initTestSchema, insertTestSession } from "./test-utils.js";
+import { initTestSchema, insertTestSession, pairedSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 const NOW = "2026-11-27T12:00:00.000Z";
@@ -53,7 +53,7 @@ it("applies to none of a memory's copies when this device stores more than one",
 	};
 
 	// Act
-	const result = applyReplicationOps(db, [op], "local");
+	const result = applyReplicationOps(db, [op], "local", undefined, pairedSender(db, "peer-a"));
 
 	// Assert: both copies stay as they were, and the op is not recorded as applied.
 	expect(result).toMatchObject({ applied: 0, skipped: 1 });

@@ -29,6 +29,7 @@ import {
 	hasUnsyncedSharedMemoryChanges,
 	loadReplicationOpsSince,
 } from "./sync-replication.js";
+import { pairedSender } from "./test-utils.js";
 import type { SyncMemorySnapshotItem } from "./types.js";
 import { VECTOR_MODEL_MIGRATION_JOB } from "./vector-migration.js";
 
@@ -127,7 +128,8 @@ describe("a deletion in a merged snapshot", () => {
 			loadReplicationOpsSince(db, null, 100, devices.second.deviceId)[0];
 		expect(opsIn(holder)).toEqual([]);
 		const sent = opsIn(devices.second);
-		expect(applyReplicationOps(holder.db, sent, holder.deviceId)).toMatchObject({
+		const sender = pairedSender(holder.db, devices.second.deviceId);
+		expect(applyReplicationOps(holder.db, sent, holder.deviceId, undefined, sender)).toMatchObject({
 			applied: 0,
 			conflicts: 1,
 		});

@@ -12,6 +12,7 @@ import { groupsNotSyncedSinceRestored } from "./refused-groups.js";
 import { refreshConfiguredScopeMembershipCache } from "./scope-membership-cache.js";
 import { MemoryStore } from "./store.js";
 import { applyReplicationOps } from "./sync-replication.js";
+import { pairedSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 const VIEW = "/v1/group-view";
@@ -519,7 +520,15 @@ describe("what a lift changes", () => {
 				scope_id: spaceOf("team-a"),
 			};
 			const arrive = () =>
-				expect(applyReplicationOps(db, [deletion], deviceId)).toMatchObject({ applied: 1 });
+				expect(
+					applyReplicationOps(
+						db,
+						[deletion],
+						deviceId,
+						undefined,
+						pairedSender(db, "another-device"),
+					),
+				).toMatchObject({ applied: 1 });
 			if (when === "while the group refuses") arrive();
 			await f.setEnabled("team-a", true);
 			await f.refresh(ONE_GROUP);

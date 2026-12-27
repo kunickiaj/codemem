@@ -5,7 +5,7 @@ import {
 	DEFAULT_SYNC_SCOPE_ID,
 	recordReplicationOp,
 } from "./sync-replication.js";
-import { initTestSchema } from "./test-utils.js";
+import { initTestSchema, pairedSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 const NOW = "2026-11-26T12:00:00.000Z";
@@ -81,6 +81,10 @@ function cleanupFrom(
 	};
 }
 
+/** Applies an op as the paired device that sent it. */
+const receive = (op: ReplicationOp) =>
+	applyReplicationOps(db, [op], "receiver", undefined, pairedSender(db, op.device_id));
+
 const origin = (memoryId: number) =>
 	db.prepare("SELECT origin_device_id FROM memory_items WHERE id = ?").pluck().get(memoryId);
 const replicaCount = () => db.prepare("SELECT COUNT(*) FROM memory_items").pluck().get();
@@ -89,10 +93,10 @@ describe("inbound cleanup of a replica", () => {
 	it("keeps the creator when a member's update names itself, so the member cannot retract the replica", () => {
 		// Arrange: a member with write access relabels another creator's replica.
 		const memoryId = insertReplica(LEGACY, "creator");
-		applyReplicationOps(db, [updateFrom(memoryId, "member", "member")], "receiver");
+		receive(updateFrom(memoryId, "member", "member"));
 
 		// Act: the member later sends a cleanup for the scope.
-		applyReplicationOps(db, [cleanupFrom(LEGACY, "member")], "receiver");
+		receive(cleanupFrom(LEGACY, "member"));
 
 		// Assert
 		expect(origin(memoryId)).toBe("creator");
@@ -104,9 +108,9 @@ describe("inbound cleanup of a replica", () => {
 		insertReplica(QUALIFIED, "member");
 
 		// Act and assert: the stored origin's device is refused, the creator is not.
-		applyReplicationOps(db, [cleanupFrom(QUALIFIED, "member")], "receiver");
+		receive(cleanupFrom(QUALIFIED, "member"));
 		expect(replicaCount()).toBe(1);
-		applyReplicationOps(db, [cleanupFrom(QUALIFIED, "creator")], "receiver");
+		receive(cleanupFrom(QUALIFIED, "creator"));
 		expect(replicaCount()).toBe(0);
 	});
 
@@ -114,7 +118,7 @@ describe("inbound cleanup of a replica", () => {
 		insertReplica(QUALIFIED, "creator");
 		const notice = cleanupFrom(QUALIFIED, "creator", { target_peer_device_id: "receiver" });
 
-		expect(applyReplicationOps(db, [notice], "receiver")).toMatchObject({ applied: 1, errors: [] });
+		expect(receive(notice)).toMatchObject({ applied: 1, errors: [] });
 		expect(replicaCount()).toBe(0);
 	});
 
@@ -122,7 +126,7 @@ describe("inbound cleanup of a replica", () => {
 		insertReplica(QUALIFIED, "creator");
 		const forOther = cleanupFrom(QUALIFIED, "creator", { target_peer_device_id: "other-device" });
 
-		expect(applyReplicationOps(db, [forOther], "receiver")).toMatchObject({
+		expect(receive(forOther)).toMatchObject({
 			applied: 0,
 			skipped: 1,
 			errors: [],
@@ -133,14 +137,14 @@ describe("inbound cleanup of a replica", () => {
 			...cleanupFrom(QUALIFIED, "creator", { target_peer_device_id: "receiver" }),
 			op_id: "cleanup-for-receiver",
 		};
-		expect(applyReplicationOps(db, [own], "receiver")).toMatchObject({ applied: 1, errors: [] });
+		expect(receive(own)).toMatchObject({ applied: 1, errors: [] });
 		expect(replicaCount()).toBe(0);
 	});
 
 	it("still lets the creator retract a historical replica by its stored origin", () => {
 		insertReplica(LEGACY, "creator");
 
-		applyReplicationOps(db, [cleanupFrom(LEGACY, "creator")], "receiver");
+		receive(cleanupFrom(LEGACY, "creator"));
 
 		expect(replicaCount()).toBe(0);
 	});
@@ -150,21 +154,21 @@ describe("inbound cleanup of a replica", () => {
 		db.prepare("UPDATE memory_items SET scope_id = NULL WHERE id = ?").run(id);
 		const notice = { ...cleanupFrom(LEGACY, "creator"), payload_json: "{}" };
 
-		const applied = applyReplicationOps(db, [notice], "receiver");
+		const applied = receive(notice);
 
 		expect(applied).toMatchObject({ applied: 0, skipped: 1, errors: [] });
 		expect(replicaCount()).toBe(1);
 	});
 
 	it("records a cleanup for an already absent replica and skips its replay", () => {
-		const notice = cleanupFrom(LEGACY, "creator");
+		const notice = cleanupFrom(QUALIFIED, "creator");
 
-		expect(applyReplicationOps(db, [notice], "receiver")).toMatchObject({
+		expect(receive(notice)).toMatchObject({
 			applied: 1,
 			skipped: 0,
 			errors: [],
 		});
-		expect(applyReplicationOps(db, [notice], "receiver")).toMatchObject({
+		expect(receive(notice)).toMatchObject({
 			applied: 0,
 			skipped: 1,
 			errors: [],
@@ -175,16 +179,16 @@ describe("inbound cleanup of a replica", () => {
 	it("preserves a replica whose stored origin is only the local label", () => {
 		insertReplica(LEGACY, "local");
 
-		const applied = applyReplicationOps(db, [cleanupFrom(LEGACY, "local")], "receiver");
+		const applied = receive(cleanupFrom(LEGACY, "local"));
 
 		expect(applied).toMatchObject({ applied: 0, skipped: 1, errors: [] });
 		expect(replicaCount()).toBe(1);
 	});
 
 	it("lets an update fill in a missing or local origin, as a claimed origin arrives", () => {
-		const local = insertReplica(LEGACY, "local");
+		const local = insertReplica(QUALIFIED, "local");
 
-		applyReplicationOps(db, [updateFrom(local, "creator", "creator")], "receiver");
+		receive(updateFrom(local, "creator", "creator"));
 
 		expect(origin(local)).toBe("creator");
 	});

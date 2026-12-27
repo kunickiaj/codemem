@@ -10,10 +10,12 @@ import { hasMatchingLocalCreation } from "./memory-creation-provenance.js";
 import { localCreationSourceIds } from "./memory-local-capture.js";
 import {
 	now,
+	pairOwnDevice,
 	reset,
 	scopeId,
 	useLocalCaptureFixture,
 } from "./memory-local-capture-test-fixtures.js";
+import { confirmAsOwnDevice } from "./memory-sharing-test-fixtures.js";
 import { upsertCachedScopeMemberships } from "./scope-membership-cache.js";
 import { MemoryStore } from "./store.js";
 import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
@@ -27,7 +29,7 @@ import {
 	pruneReplicationOps,
 	reconcileStalePeerReceivedRows,
 } from "./sync-replication.js";
-import { initTestSchema } from "./test-utils.js";
+import { initTestSchema, pairedSender, pairedSnapshotSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 // Freeze both Date constructors and Date.now before the fixture writes timestamps.
@@ -241,7 +243,7 @@ it.each(
 
 it.each(["content edit", "scope edit", "foreign revision"])(
 	"preserves %s as ambiguous rather than matching creation",
-	(change) => {
+	async (change) => {
 		// Arrange: the immutable original is real, while the current row no longer matches.
 		const id = createScoped("adopted capture");
 		const op = captureOp(id);
@@ -255,6 +257,7 @@ it.each(["content edit", "scope edit", "foreign revision"])(
 				.prepare("UPDATE memory_items SET scope_id = 'other-scope' WHERE id = ?")
 				.run(id);
 		if (change === "foreign revision") {
+			await pairOwnDevice(fixture.store, "peer");
 			const result = applyReplicationOps(
 				fixture.store.db,
 				[
@@ -267,6 +270,8 @@ it.each(["content edit", "scope edit", "foreign revision"])(
 					},
 				],
 				fixture.store.deviceId,
+				undefined,
+				pairedSender(fixture.store.db, "peer"),
 			);
 			expect(result).toMatchObject({ applied: 1, errors: [] });
 		}
@@ -313,11 +318,15 @@ it.each([
 		// Act: maintained bootstrap writes permanent negative provenance only if applied.
 		const bootstrap = replace ? applyBootstrapSnapshot : mergeBootstrapSnapshot;
 		if (op.payload_json === null) throw new Error("capture upsert requires a JSON payload");
+		pairedSender(fixture.store.db, "peer");
+		confirmAsOwnDevice(fixture.store, "peer");
 		const applied = bootstrap(
 			fixture.store.db,
 			"peer",
 			[{ ...op, op_type: "upsert", payload_json: op.payload_json }],
 			reset,
+			undefined,
+			pairedSnapshotSender(fixture.store.db, fixture.store.deviceId, "peer"),
 		);
 		const restoredId = fixture.store.db
 			.prepare("SELECT id FROM memory_items WHERE import_key = ?")
@@ -363,6 +372,12 @@ it.each([
 	},
 );
 
+/** Applies a change as the paired device that it names sends it. */
+function applyFromPeer(op: ReplicationOp) {
+	const { db, deviceId } = fixture.store;
+	return applyReplicationOps(db, [op], deviceId, undefined, pairedSender(db, op.device_id));
+}
+
 it.each(["unsigned capture", "adopted capture", "enrolled device"])(
 	"inbound cleanup cannot delete recorded %s even when mutable origin names its sender",
 	(creator) => {
@@ -375,8 +390,8 @@ it.each(["unsigned capture", "adopted capture", "enrolled device"])(
 		const before = proofFacts();
 		const op = cleanupOp(id);
 		// Act
-		const result = applyReplicationOps(fixture.store.db, [op], fixture.store.deviceId);
-		const replay = applyReplicationOps(fixture.store.db, [op], fixture.store.deviceId);
+		const result = applyFromPeer(op);
+		const replay = applyFromPeer(op);
 		// Assert: neither physical deletion nor vector deletion escapes the skip.
 		expect(result).toMatchObject({
 			applied: 0,
@@ -412,8 +427,8 @@ it.each(["matching sender", "wrong sender", "wrong scope"])(
 		if (mode === "wrong scope")
 			op.payload_json = JSON.stringify({ cleanup_scope_id: "other-scope" });
 		// Act
-		const result = applyReplicationOps(fixture.store.db, [op], fixture.store.deviceId);
-		const replay = applyReplicationOps(fixture.store.db, [op], fixture.store.deviceId);
+		const result = applyFromPeer(op);
+		const replay = applyFromPeer(op);
 		// Assert: only a matching foreign sender/scope deletes; replay never repeats vector work.
 		const matches = mode === "matching sender";
 		expect(result).toMatchObject({

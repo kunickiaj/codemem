@@ -33,6 +33,7 @@ import {
 import { MemoryStore } from "./store.js";
 import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
 import { applyReplicationOps } from "./sync-replication.js";
+import { pairedSender, pairedSnapshotSender } from "./test-utils.js";
 import type { SyncMemorySnapshotItem } from "./types.js";
 
 const { fixture, remember, row, enroll } = useLocalCaptureFixture();
@@ -82,7 +83,14 @@ function receive(title: string) {
 		created_at: now,
 		scope_id: scopeId,
 	};
-	return applyReplicationOps(fixture.store.db, [op], fixture.store.deviceId);
+	const { db, deviceId } = fixture.store;
+	return applyReplicationOps(db, [op], deviceId, undefined, pairedSender(db, "peer"));
+}
+
+function receiveSnapshot(apply: typeof applyBootstrapSnapshot, title: string) {
+	const { db, deviceId } = fixture.store;
+	const sender = pairedSnapshotSender(db, deviceId, "peer");
+	return apply(db, "peer", [received(title)], reset, undefined, sender);
 }
 
 /** Every supported way a memory gets a number. */
@@ -108,10 +116,8 @@ const writers: Record<string, (title: string) => unknown> = {
 		});
 	},
 	sync: receive,
-	"a replacing snapshot": (title) =>
-		applyBootstrapSnapshot(fixture.store.db, "peer", [received(title)], reset),
-	"a merged snapshot": (title) =>
-		mergeBootstrapSnapshot(fixture.store.db, "peer", [received(title)], reset),
+	"a replacing snapshot": (title) => receiveSnapshot(applyBootstrapSnapshot, title),
+	"a merged snapshot": (title) => receiveSnapshot(mergeBootstrapSnapshot, title),
 };
 
 function numbersFrom(writer: (title: string) => unknown, title: string): number[] {

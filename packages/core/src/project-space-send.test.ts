@@ -49,6 +49,7 @@ import {
 	SnapshotRecordsOutdatedError,
 } from "./sync-bootstrap.js";
 import { releaseSpaceMovePauses } from "./sync-daemon.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import {
 	applyReplicationOps,
 	backfillReplicationOps,
@@ -61,7 +62,7 @@ import {
 	recordScopeReassignment,
 	setSyncResetState,
 } from "./sync-replication.js";
-import { initTestSchema } from "./test-utils.js";
+import { initTestSchema, pairedSender, pairedSnapshotSender } from "./test-utils.js";
 import { TransferPausedError } from "./transfer-paused.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 
@@ -179,6 +180,10 @@ function upsertOp(key: string, project: string, device: string, scopeId = SPACE_
 	};
 }
 
+const applyFromPeer = (ops: ReplicationOp[]) =>
+	applyReplicationOps(db, ops, LOCAL, undefined, pairedSender(db, PEER));
+const snapshotSender = () => pairedSnapshotSender(db, LOCAL, PEER);
+
 beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "codemem-project-space-send-"));
 	db = new Database(":memory:");
@@ -204,8 +209,9 @@ beforeEach(async () => {
 		);
 	}
 	db.prepare(
-		"INSERT INTO sync_peers(peer_device_id, public_key, claimed_local_actor, created_at) VALUES (?, ?, 0, ?)",
-	).run(PEER, CANONICAL_PUBLIC_KEY, STAMP);
+		`INSERT INTO sync_peers(peer_device_id, public_key, pinned_fingerprint, claimed_local_actor,
+			created_at) VALUES (?, ?, ?, 0, ?)`,
+	).run(PEER, CANONICAL_PUBLIC_KEY, fingerprintPublicKey(CANONICAL_PUBLIC_KEY), STAMP);
 	await refreshTestScopeRows(db, {}, { keysDir: join(dir, "keys") });
 	withCoordinator();
 });
@@ -626,12 +632,12 @@ describe("the receiver's check of arrivals in a coordinator Space", () => {
 			upsertOp("key:no-record", "orchard", PEER),
 			upsertOp("key:meadow-in-b", "meadow", PEER, SPACE_B),
 		];
-		const held = applyReplicationOps(db, ops, LOCAL);
+		const held = applyFromPeer(ops);
 		expect(held).toMatchObject({ applied: 2, errors: [recheck(ops[1]), recheck(ops[2])] });
 		// Records confirmed after the refusal still disagree, so the refusal is final.
 		laterConfirmation();
 		await recordProjects(RECORDS);
-		expect(applyReplicationOps(db, ops, LOCAL)).toMatchObject({
+		expect(applyFromPeer(ops)).toMatchObject({
 			applied: 0,
 			skipped: 4,
 			errors: [],
@@ -646,7 +652,7 @@ describe("the receiver's check of arrivals in a coordinator Space", () => {
 	it("fails arrivals while its records are unconfirmed, so the cursor waits", async () => {
 		await recordProjects(RECORDS);
 		await failRefresh();
-		const result = applyReplicationOps(db, [upsertOp("key:in-a", "garden", PEER)], LOCAL);
+		const result = applyFromPeer([upsertOp("key:in-a", "garden", PEER)]);
 		expect(result.applied).toBe(0);
 		expect(result.errors).toEqual(["op op-key:in-a: project_space_records_unconfirmed"]);
 	});
@@ -657,14 +663,19 @@ describe("the receiver's check of arrivals in a coordinator Space", () => {
 			await recordProjects(RECORDS);
 			const items = [snapshotItem("key:in-a", "garden"), snapshotItem("key:new", "orchard")];
 			// The sender's records are newer: orchard entered the Space after this device last read them.
-			expect(() => apply(db, PEER, items, secondSnapshot)).toThrow(SnapshotRecordsOutdatedError);
+			expect(() => apply(db, PEER, items, secondSnapshot, undefined, snapshotSender())).toThrow(
+				SnapshotRecordsOutdatedError,
+			);
 			expect(storedKeys()).toEqual([]);
 			expect(getReplicationCursor(db, PEER, SPACE_A)).toEqual([null, null]);
 			expect(getSyncResetState(db, SPACE_A).snapshot_id).toBe("snap-1");
 
 			await recordProjects({ ...RECORDS, orchard: SPACE_A });
 			const records = { recordsReadSinceArrival: () => true };
-			const result = apply(db, PEER, items, secondSnapshot, undefined, records);
+			const result = apply(db, PEER, items, secondSnapshot, undefined, {
+				...records,
+				...snapshotSender(),
+			});
 			expect(result).toMatchObject({ ok: true, applied: 2 });
 			expect(storedKeys()).toEqual(["key:in-a", "key:new"]);
 			expect(getReplicationCursor(db, PEER, SPACE_A)[0]).toBe(BASELINE);
@@ -681,7 +692,10 @@ describe("the receiver's check of arrivals in a coordinator Space", () => {
 				snapshotItem("key:no-record", "orchard"),
 			];
 			const records = { recordsReadSinceArrival: () => true };
-			const result = apply(db, PEER, items, secondSnapshot, undefined, records);
+			const result = apply(db, PEER, items, secondSnapshot, undefined, {
+				...records,
+				...snapshotSender(),
+			});
 			expect(result).toMatchObject({ ok: true, applied: 1 });
 			expect(storedKeys()).toEqual(["key:in-a"]);
 			expect(getReplicationCursor(db, PEER, SPACE_A)[0]).toBe(BASELINE);
@@ -694,13 +708,16 @@ describe("the receiver's check of arrivals in a coordinator Space", () => {
 		const items = [snapshotItem("key:in-a", "garden")];
 		const records = { recordsReadSinceArrival: () => true };
 		expect(() =>
-			applyBootstrapSnapshot(db, PEER, items, secondSnapshot, undefined, records),
+			applyBootstrapSnapshot(db, PEER, items, secondSnapshot, undefined, {
+				...records,
+				...snapshotSender(),
+			}),
 		).toThrow(TransferPausedError);
 	});
 
 	it("pauses an unconfirmed snapshot that holds nothing to check, keeping its copies", async () => {
 		await recordProjects(RECORDS);
-		applyReplicationOps(db, [upsertOp("key:in-a", "garden", PEER)], LOCAL);
+		applyFromPeer([upsertOp("key:in-a", "garden", PEER)]);
 		await failRefresh();
 		const reset = {
 			reset_required: true as const,
@@ -711,7 +728,9 @@ describe("the receiver's check of arrivals in a coordinator Space", () => {
 			retained_floor_cursor: null,
 			scope_id: SPACE_A,
 		};
-		expect(() => applyBootstrapSnapshot(db, PEER, [], reset)).toThrow(TransferPausedError);
+		expect(() => applyBootstrapSnapshot(db, PEER, [], reset, undefined, snapshotSender())).toThrow(
+			TransferPausedError,
+		);
 		const stored = db.prepare("SELECT import_key FROM memory_items WHERE active = 1").pluck();
 		expect(stored.all()).toEqual(["key:in-a"]);
 	});
@@ -929,7 +948,7 @@ describe("how long a records confirmation decides sends", () => {
 	it("holds arrivals on a stale confirmation, so the cursor waits for a refresh", async () => {
 		await recordProjects(RECORDS);
 		confirmedMinutesAgo(7);
-		const result = applyReplicationOps(db, [upsertOp("key:late", "garden", PEER)], LOCAL);
+		const result = applyFromPeer([upsertOp("key:late", "garden", PEER)]);
 		expect(result.applied).toBe(0);
 		expect(result.errors).toEqual(["op op-key:late: project_space_records_unconfirmed"]);
 	});
@@ -981,10 +1000,10 @@ describe("an arrival refused under records older than its sender's", () => {
 	it("is held until this device's records catch up, then applies", async () => {
 		await recordProjects(RECORDS);
 		// The sender already holds orchard's new record in Space A. This device does not yet.
-		expect(applyReplicationOps(db, [orchard()], LOCAL).errors).toEqual([recheck(orchard())]);
+		expect(applyFromPeer([orchard()]).errors).toEqual([recheck(orchard())]);
 		laterConfirmation();
 		await recordProjects({ ...RECORDS, orchard: SPACE_A });
-		expect(applyReplicationOps(db, [orchard()], LOCAL)).toMatchObject({ applied: 1, errors: [] });
+		expect(applyFromPeer([orchard()])).toMatchObject({ applied: 1, errors: [] });
 		expect(stored()).toEqual(["key:orchard"]);
 	});
 
@@ -998,28 +1017,26 @@ describe("an arrival refused under records older than its sender's", () => {
 			// The op arrives while this read is in flight, so the reply may predate the sender's.
 			beforeReply: () => {
 				laterConfirmation();
-				expect(applyReplicationOps(db, [orchard()], LOCAL).errors).toEqual([recheck(orchard())]);
+				expect(applyFromPeer([orchard()]).errors).toEqual([recheck(orchard())]);
 			},
 		});
-		expect(applyReplicationOps(db, [orchard()], LOCAL).errors).toEqual([recheck(orchard())]);
+		expect(applyFromPeer([orchard()]).errors).toEqual([recheck(orchard())]);
 		expect(stored()).toEqual([]);
 	});
 
 	it("keeps a settled refusal final while a newer one in the same batch waits", async () => {
 		const pasture = () => upsertOp("key:pasture", "pasture", PEER);
 		await recordProjects(RECORDS);
-		expect(applyReplicationOps(db, [orchard()], LOCAL).errors).toEqual([recheck(orchard())]);
+		expect(applyFromPeer([orchard()]).errors).toEqual([recheck(orchard())]);
 		laterConfirmation();
 		await recordProjects(RECORDS);
 		// Orchard's refusal is final now. Pasture is first refused after that read, so it waits.
 		vi.setSystemTime(Date.now() + 1);
 		for (let pass = 0; pass < 2; pass += 1)
-			expect(applyReplicationOps(db, [orchard(), pasture()], LOCAL).errors).toEqual([
-				recheck(pasture()),
-			]);
+			expect(applyFromPeer([orchard(), pasture()]).errors).toEqual([recheck(pasture())]);
 		laterConfirmation();
 		await recordProjects(RECORDS);
-		expect(applyReplicationOps(db, [orchard(), pasture()], LOCAL)).toMatchObject({
+		expect(applyFromPeer([orchard(), pasture()])).toMatchObject({
 			skipped: 2,
 			errors: [],
 		});
@@ -1030,7 +1047,7 @@ describe("an arrival refused under records older than its sender's", () => {
 		const options = { keysDir: join(dir, "keys") };
 		await refreshRequestedProjectSpaces(db, options);
 		expect(projectSpaceCacheConfirmedAt(db, AUTHORITY)).not.toBeNull();
-		applyReplicationOps(db, [orchard()], LOCAL);
+		applyFromPeer([orchard()]);
 		await refreshRequestedProjectSpaces(db, options);
 		// The coordinator is unreachable here, so the refresh it asked for is recorded as failed.
 		expect(projectSpaceCacheConfirmedAt(db, AUTHORITY)).toBeNull();
@@ -1051,13 +1068,13 @@ describe("a held arrival after a failed refresh", () => {
 		const op = upsertOp("key:orchard", "orchard", PEER);
 		await recordProjects({ pasture: SPACE_A });
 		const options = { keysDir: join(dir, "keys") };
-		applyReplicationOps(db, [op], LOCAL);
+		applyFromPeer([op]);
 		await refreshRequestedProjectSpaces(db, options);
 		expect(projectSpaceCacheConfirmedAt(db, AUTHORITY)).toBeNull();
 		const failedAt = lastAttempt();
 
 		vi.setSystemTime(Date.now() + 60_000);
-		expect(applyReplicationOps(db, [op], LOCAL).errors).toHaveLength(1);
+		expect(applyFromPeer([op]).errors).toHaveLength(1);
 		await refreshRequestedProjectSpaces(db, options);
 		expect(lastAttempt()).not.toBe(failedAt);
 	});
@@ -1097,7 +1114,7 @@ describe("a Project a 0.51 Space move committed, with its record in the old Spac
 
 	it("files an arrival in the record's Space, not the move's destination", () => {
 		const op = upsertOp("key:arrival", "garden", PEER);
-		expect(applyReplicationOps(db, [op], LOCAL)).toMatchObject({ applied: 1, errors: [] });
+		expect(applyFromPeer([op])).toMatchObject({ applied: 1, errors: [] });
 		const scopes = db.prepare("SELECT scope_id FROM memory_items WHERE import_key = ?").pluck();
 		expect(scopes.all("key:arrival")).toEqual([SPACE_A]);
 		expect(scopes.all("key:arrival")).not.toContain(destination);
@@ -1105,7 +1122,7 @@ describe("a Project a 0.51 Space move committed, with its record in the old Spac
 
 	it("holds an arrival of a Project with no record, by the record rule", () => {
 		const op = upsertOp("key:no-record", "orchard", PEER);
-		expect(applyReplicationOps(db, [op], LOCAL)).toMatchObject({
+		expect(applyFromPeer([op])).toMatchObject({
 			applied: 0,
 			errors: [recheck(op)],
 		});
@@ -1148,7 +1165,7 @@ describe("a Space a 0.51 move paused while it waited for confirmations", () => {
 		expect(snapshotKeys().sort()).toEqual(["key:own-chosen", "key:received"]);
 		const arrival = upsertOp("key:arrival", "garden", PEER);
 		const unrecorded = upsertOp("key:no-record", "orchard", PEER);
-		expect(applyReplicationOps(db, [arrival, unrecorded], LOCAL)).toMatchObject({
+		expect(applyFromPeer([arrival, unrecorded])).toMatchObject({
 			applied: 1,
 			errors: [recheck(unrecorded)],
 		});

@@ -18,6 +18,7 @@ import { resumeProjectScopeSync } from "./project-scope-resume.js";
 import { putRecipientPolicyDenyOverlay } from "./recipient-policy-reconciliation.js";
 import { getCachedScopeAuthorization } from "./scope-membership-cache.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import {
 	applyReplicationOps,
 	DEFAULT_SYNC_SCOPE_ID,
@@ -30,7 +31,7 @@ import {
 	setReplicationCursor,
 	setSyncResetState,
 } from "./sync-replication.js";
-import { initTestSchema, insertTestSession } from "./test-utils.js";
+import { initTestSchema, insertTestSession, pairedSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 // Counts admission checks without changing their answers.
@@ -219,12 +220,36 @@ async function setupMixedFixture(): Promise<MixedFixture> {
 	return { db, sessions, ops };
 }
 
+/** A new memory that the device created and sends itself. */
+const inbound = (deviceId: string, scopeId: string, opId: string): ReplicationOp => ({
+	...makeOp({
+		opId,
+		entityId: `key:${opId}`,
+		scopeId,
+		createdAt: "2026-05-03T00:00:06Z",
+		payload: {
+			project: opId,
+			visibility: "shared",
+			scope_id: scopeId,
+			origin_device_id: deviceId,
+		},
+	}),
+	clock_device_id: deviceId,
+	device_id: deviceId,
+});
+
+/** What sync passes with ops from this peer. */
+const fromPeer = (db: InstanceType<typeof Database>, peerDeviceId: string) => ({
+	...pairedSender(db, peerDeviceId),
+	inboundScopeValidation: { peerDeviceId },
+});
+
 /** The coordinator scopes' retained proofs, as a trusted refresh writes them. */
 async function proveCoordinatorScopes(db: InstanceType<typeof Database>): Promise<void> {
 	// The pins name the key the proofs are for.
-	db.prepare("UPDATE sync_peers SET public_key = ? WHERE public_key IS NULL").run(
-		CANONICAL_PUBLIC_KEY,
-	);
+	db.prepare(
+		"UPDATE sync_peers SET public_key = ?, pinned_fingerprint = ? WHERE public_key IS NULL",
+	).run(CANONICAL_PUBLIC_KEY, fingerprintPublicKey(CANONICAL_PUBLIC_KEY));
 	db.prepare(
 		`UPDATE replication_scopes SET coordinator_id = 'coordinator-1', group_id = 'group-1'
 		 WHERE authority_type = 'coordinator'`,
@@ -517,24 +542,12 @@ describe("mixed personal/work/OSS sync — boundary enforcement", () => {
 			reasonCode: "pending_revoke",
 			now: "2026-05-03T00:00:05Z",
 		});
-		const inbound = (deviceId: string, scopeId: string, opId: string): ReplicationOp => ({
-			...makeOp({
-				opId,
-				entityId: `key:${opId}`,
-				scopeId,
-				createdAt: "2026-05-03T00:00:06Z",
-				payload: { project: opId, visibility: "shared", scope_id: scopeId },
-			}),
-			clock_device_id: deviceId,
-			device_id: deviceId,
-		});
-
 		const denied = applyReplicationOps(
 			fixture.db,
 			[inbound(PEER_ACME, ACME_SCOPE, "inbound-acme")],
 			LOCAL_DEVICE,
 			undefined,
-			{ inboundScopeValidation: { peerDeviceId: PEER_ACME } },
+			fromPeer(fixture.db, PEER_ACME),
 		);
 		expect(denied.rejections).toEqual([
 			expect.objectContaining({ reason: "sender_not_member", scope_id: ACME_SCOPE }),
@@ -545,7 +558,7 @@ describe("mixed personal/work/OSS sync — boundary enforcement", () => {
 			[inbound(PEER_OSS, OSS_SCOPE, "inbound-oss")],
 			LOCAL_DEVICE,
 			undefined,
-			{ inboundScopeValidation: { peerDeviceId: PEER_OSS } },
+			fromPeer(fixture.db, PEER_OSS),
 		);
 		expect(allowed.rejected).toBe(0);
 		expect(allowed.applied).toBe(1);
@@ -688,7 +701,12 @@ describe("a Project this device withdrew from", () => {
 						entityId: "key:inbound-after-undo",
 						scopeId: ACME_SCOPE,
 						createdAt: "2026-05-03T00:00:08Z",
-						payload: { project: "acme/internal", visibility: "shared", scope_id: ACME_SCOPE },
+						payload: {
+							project: "acme/internal",
+							visibility: "shared",
+							scope_id: ACME_SCOPE,
+							origin_device_id: PEER_ACME,
+						},
 					}),
 					clock_device_id: PEER_ACME,
 					device_id: PEER_ACME,
@@ -696,7 +714,7 @@ describe("a Project this device withdrew from", () => {
 			],
 			LOCAL_DEVICE,
 			undefined,
-			{ inboundScopeValidation: { peerDeviceId: PEER_ACME } },
+			fromPeer(fixture.db, PEER_ACME),
 		);
 
 		// Assert
@@ -706,31 +724,19 @@ describe("a Project this device withdrew from", () => {
 	});
 
 	it("skips incoming ops without rejecting them, so the peer keeps syncing", () => {
-		const inbound = (deviceId: string, scopeId: string, opId: string): ReplicationOp => ({
-			...makeOp({
-				opId,
-				entityId: `key:${opId}`,
-				scopeId,
-				createdAt: "2026-05-03T00:00:06Z",
-				payload: { project: opId, visibility: "shared", scope_id: scopeId },
-			}),
-			clock_device_id: deviceId,
-			device_id: deviceId,
-		});
-
 		const withdrawn = applyReplicationOps(
 			fixture.db,
 			[inbound(PEER_ACME, ACME_SCOPE, "inbound-acme")],
 			LOCAL_DEVICE,
 			undefined,
-			{ inboundScopeValidation: { peerDeviceId: PEER_ACME } },
+			fromPeer(fixture.db, PEER_ACME),
 		);
 		const other = applyReplicationOps(
 			fixture.db,
 			[inbound(PEER_OSS, OSS_SCOPE, "inbound-oss")],
 			LOCAL_DEVICE,
 			undefined,
-			{ inboundScopeValidation: { peerDeviceId: PEER_OSS } },
+			fromPeer(fixture.db, PEER_OSS),
 		);
 
 		expect(withdrawn).toMatchObject({ applied: 0, rejected: 0, skipped: 1, rejections: [] });
@@ -844,7 +850,12 @@ describe("inbound scope checks for a large batch", () => {
 					entityId: `key:inbound-acme-${index}`,
 					scopeId: ACME_SCOPE,
 					createdAt: "2026-05-03T00:00:06Z",
-					payload: { project: "acme", visibility: "shared", scope_id: ACME_SCOPE },
+					payload: {
+						project: "acme",
+						visibility: "shared",
+						scope_id: ACME_SCOPE,
+						origin_device_id: PEER_ACME,
+					},
 				}),
 				clock_device_id: PEER_ACME,
 				device_id: PEER_ACME,
@@ -852,9 +863,13 @@ describe("inbound scope checks for a large batch", () => {
 		);
 		admissionChecks.count = 0;
 
-		const denied = applyReplicationOps(fixture.db, batch, LOCAL_DEVICE, undefined, {
-			inboundScopeValidation: { peerDeviceId: PEER_ACME },
-		});
+		const denied = applyReplicationOps(
+			fixture.db,
+			batch,
+			LOCAL_DEVICE,
+			undefined,
+			fromPeer(fixture.db, PEER_ACME),
+		);
 
 		expect(denied.rejections).toHaveLength(25);
 		expect(admissionChecks.count).toBeLessThanOrEqual(2);
@@ -869,7 +884,12 @@ describe("inbound scope checks for a large batch", () => {
 					entityId: `key:inbound-oss-${index}`,
 					scopeId: OSS_SCOPE,
 					createdAt: "2026-05-03T00:00:06Z",
-					payload: { project: "oss", visibility: "shared", scope_id: OSS_SCOPE },
+					payload: {
+						project: "oss",
+						visibility: "shared",
+						scope_id: OSS_SCOPE,
+						origin_device_id: PEER_OSS,
+					},
 				}),
 				clock_device_id: PEER_OSS,
 				device_id: PEER_OSS,
@@ -877,9 +897,13 @@ describe("inbound scope checks for a large batch", () => {
 		);
 		admissionChecks.count = 0;
 
-		const allowed = applyReplicationOps(fixture.db, batch, LOCAL_DEVICE, undefined, {
-			inboundScopeValidation: { peerDeviceId: PEER_OSS },
-		});
+		const allowed = applyReplicationOps(
+			fixture.db,
+			batch,
+			LOCAL_DEVICE,
+			undefined,
+			fromPeer(fixture.db, PEER_OSS),
+		);
 
 		expect(allowed.applied).toBe(25);
 		// The scope validation and the sender pass each check once, not once per op.

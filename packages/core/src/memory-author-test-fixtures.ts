@@ -7,6 +7,7 @@ import { confirmOwnDevice } from "./own-device-grants.js";
 import { MemoryStore } from "./store.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { updatePeerAddresses } from "./sync-peer-addresses.js";
+import { pairedSender } from "./test-utils.js";
 
 /** A store of one person, with pairings to `laptop` and `phone` of the same person and to `mia`. */
 export interface AuthorFixture {
@@ -81,6 +82,22 @@ export function confirm(store: MemoryStore, device: string, shownFingerprint?: s
 		localActorId: store.actorId,
 		shownFingerprint: shownFingerprint ?? fingerprintOf(device),
 	});
+}
+
+/**
+ * What sync passes with changes from a paired device that the person confirmed as their own. For a
+ * store that `openAuthorStore` didn't open.
+ */
+export function confirmedOwnSender(store: MemoryStore, device: string) {
+	const sender = pairedSender(store.db, device);
+	store.db
+		.prepare(`INSERT OR IGNORE INTO actors(actor_id, display_name, is_local, status, created_at, updated_at)
+			VALUES (?, 'Local', 1, 'active', '2026-01-01', '2026-01-01')`)
+		.run(store.actorId);
+	assign(store, device);
+	if (!confirm(store, device, sender.admittedFingerprint))
+		throw new Error("Fixture confirmation failed");
+	return sender;
 }
 
 /** An ID that names the device that created the memory. */

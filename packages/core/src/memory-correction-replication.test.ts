@@ -18,6 +18,7 @@ import {
 	loadReplicationOpsSince,
 	reconcileStalePeerReceivedRows,
 } from "./sync-replication.js";
+import { insertTestPeer, pairedSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 vi.mock("./project.js", async (importOriginal) => ({
@@ -39,10 +40,7 @@ async function memberStore(deviceId: string, peer: string) {
 		runtimeSigningKey: { deviceId, publicKey: CANONICAL_PUBLIC_KEY },
 	});
 	recordTestLocalIdentity(store.db, deviceId);
-	store.db
-		.prepare(`INSERT INTO sync_peers(peer_device_id,public_key,claimed_local_actor,created_at)
-			VALUES (?,?,0,?)`)
-		.run(peer, CANONICAL_PUBLIC_KEY, cacheTime);
+	insertTestPeer(store.db, peer);
 	await refreshMembers(store);
 	store.db
 		.prepare(`INSERT INTO project_scope_mappings(workspace_identity,project_pattern,scope_id,
@@ -132,6 +130,7 @@ function packet(since: string | null = null) {
 
 function deliver(op: ReplicationOp) {
 	return applyReplicationOps(replica.db, [op], reader, replica.scanner, {
+		...pairedSender(replica.db, author),
 		inboundScopeValidation: { peerDeviceId: author },
 	});
 }

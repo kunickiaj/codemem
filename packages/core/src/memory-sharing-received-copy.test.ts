@@ -25,7 +25,7 @@ vi.mock("./vectors.js", () => ({ storeVectors: vi.fn(async () => {}) }));
 let devices: SamePersonDevices;
 
 beforeEach(async () => {
-	devices = await openSamePersonDevices();
+	devices = await openSamePersonDevices({ oneActorId: true });
 });
 
 afterEach(() => {

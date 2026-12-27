@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { confirmedOwnSender } from "./memory-author-test-fixtures.js";
 import { hasMatchingLocalCreation } from "./memory-creation-provenance.js";
 import { localCreationSourceIds } from "./memory-local-capture.js";
 import { now, scopeId, useLocalCaptureFixture } from "./memory-local-capture-test-fixtures.js";
@@ -48,7 +49,7 @@ it.each(["unsigned capture", "adopted capture", "enrolled device"])(
 		const imports = [0, 1, 2, 3].map((index) =>
 			rememberScoped(`Imported ${index}`, {
 				origin_device_id: "peer",
-				import_key: `foreign-${index}`,
+				import_key: `memory-source-v1:cGVlcg:00000000-0000-4000-8000-00000000000${index}`,
 			}),
 		);
 		const ops = [
@@ -63,13 +64,10 @@ it.each(["unsigned capture", "adopted capture", "enrolled device"])(
 		const before = retainedIds.map(row);
 		const facts = ledger();
 		const loadKey = vi.spyOn(syncIdentity, "loadRuntimeSigningPublicKey");
+		const options = { ...confirmedOwnSender(fixture.store, "peer"), keysDir: fixture.keysDir };
 		// Act: exercise existing rows in one writer transaction, then replay its acknowledgements.
-		const result = applyReplicationOps(db, ops, fixture.store.deviceId, undefined, {
-			keysDir: fixture.keysDir,
-		});
-		const replay = applyReplicationOps(db, ops, fixture.store.deviceId, undefined, {
-			keysDir: fixture.keysDir,
-		});
+		const result = applyReplicationOps(db, ops, fixture.store.deviceId, undefined, options);
+		const replay = applyReplicationOps(db, ops, fixture.store.deviceId, undefined, options);
 		// Assert: key I/O is unnecessary for either retention or foreign sender/scope checks.
 		expect(result).toMatchObject({
 			applied: 2,

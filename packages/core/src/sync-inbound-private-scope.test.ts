@@ -5,7 +5,7 @@ import { toJson } from "./db.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
 import { applyReplicationOps, setSyncResetState } from "./sync-replication.js";
-import { initTestSchemaWithPeers } from "./test-utils.js";
+import { initTestSchemaWithPeers, pairedSender, pairedSnapshotSender } from "./test-utils.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 
 const MANAGED = "managed-project:only-me";
@@ -47,6 +47,7 @@ function memoryPayload(scopeId: string, fields: Record<string, unknown>) {
 		created_at: NOW,
 		updated_at: NOW,
 		scope_id: scopeId,
+		origin_device_id: "dev-remote",
 		...fields,
 	};
 }
@@ -66,6 +67,8 @@ function privateOp(scopeId: string, fields: Record<string, unknown>): Replicatio
 		scope_id: scopeId,
 	};
 }
+
+const snapshotSender = () => pairedSnapshotSender(db, "dev-local", "dev-remote");
 
 const stored = (importKey: string) =>
 	db.prepare("SELECT COUNT(*) FROM memory_items WHERE import_key = ?").pluck().get(importKey);
@@ -89,6 +92,7 @@ describe("a peer's op carrying a private memory", () => {
 		const op = privateOp(MANAGED, fields);
 
 		const result = applyReplicationOps(db, [op], "dev-local", undefined, {
+			...pairedSender(db, "dev-remote"),
 			inboundScopeValidation: { peerDeviceId: "dev-remote" },
 		});
 
@@ -100,6 +104,7 @@ describe("a peer's op carrying a private memory", () => {
 		const op = privateOp(MANAGED, { visibility: "private" });
 
 		const result = applyReplicationOps(db, [op], "dev-local", undefined, {
+			...pairedSender(db, "dev-remote"),
 			inboundScopeValidation: { peerDeviceId: "dev-remote", enabled: false },
 		});
 
@@ -111,6 +116,7 @@ describe("a peer's op carrying a private memory", () => {
 		const op = privateOp(PERSONAL, { visibility: "private", actor_id: "actor-1" });
 
 		const result = applyReplicationOps(db, [op], "dev-local", undefined, {
+			...pairedSender(db, "dev-remote"),
 			inboundScopeValidation: { peerDeviceId: "dev-remote" },
 		});
 
@@ -171,7 +177,14 @@ describe("a bootstrap snapshot holding a private memory", () => {
 			}),
 		];
 
-		const result = applyBootstrapSnapshot(db, "dev-remote", items, reset(PERSONAL));
+		const result = applyBootstrapSnapshot(
+			db,
+			"dev-remote",
+			items,
+			reset(PERSONAL),
+			undefined,
+			snapshotSender(),
+		);
 
 		expect(result.ok).toBe(true);
 		expect(
@@ -225,6 +238,7 @@ describe("a private memory whose fields name another person's personal Space", (
 		const op = privateOp(ALICE, fields);
 
 		const result = applyReplicationOps(db, [op], "dev-local", undefined, {
+			...pairedSender(db, "dev-remote"),
 			inboundScopeValidation: validation,
 		});
 
@@ -256,7 +270,9 @@ describe("a private memory whose fields name another person's personal Space", (
 				scope_id: ALICE,
 			};
 
-			expect(() => bootstrap(db, "dev-remote", [item], reset)).toThrow("scope_mismatch");
+			expect(() => bootstrap(db, "dev-remote", [item], reset, undefined, snapshotSender())).toThrow(
+				"scope_mismatch",
+			);
 			expect(stored("blank-actor-key")).toBe(0);
 		},
 	);
@@ -277,6 +293,7 @@ describe("a private memory whose fields name another person's personal Space", (
 			const op = privateOp(ALICE, PLACEHOLDER_METADATA);
 
 			const result = applyReplicationOps(db, [op], "dev-local", undefined, {
+				...pairedSender(db, "dev-remote"),
 				inboundScopeValidation: validation,
 			});
 
@@ -290,6 +307,7 @@ describe("a private memory whose fields name another person's personal Space", (
 		const op = privateOp(MANAGED, PLACEHOLDER_METADATA);
 
 		const result = applyReplicationOps(db, [op], "dev-local", undefined, {
+			...pairedSender(db, "dev-remote"),
 			inboundScopeValidation: scoped,
 		});
 
@@ -305,6 +323,7 @@ describe("a private memory whose fields name another person's personal Space", (
 		});
 
 		const result = applyReplicationOps(db, [op], "dev-local", undefined, {
+			...pairedSender(db, "dev-remote"),
 			inboundScopeValidation: scoped,
 		});
 

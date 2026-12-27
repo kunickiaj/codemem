@@ -2,6 +2,7 @@
  * device holds the first one's memory as it arrived over ordinary replication. */
 import { vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
+import { confirmOwnDevice } from "./own-device-grants.js";
 import { refreshScopeMembershipCache } from "./scope-membership-cache.js";
 import {
 	cacheMember,
@@ -12,6 +13,7 @@ import {
 } from "./scope-membership-cache-test-fixtures.js";
 import { MemoryStore } from "./store.js";
 import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import {
 	applyReplicationOps,
 	filterReplicationOpsForSync,
@@ -21,6 +23,7 @@ import {
 	loadReplicationOpsSince,
 	recordReplicationOp,
 } from "./sync-replication.js";
+import { pairedSender, pairedSnapshotSender } from "./test-utils.js";
 import type { SyncMemorySnapshotItem } from "./types.js";
 
 const scope = cacheScope();
@@ -57,12 +60,18 @@ export interface SamePersonDevices {
 	close(): void;
 }
 
-export async function openSamePersonDevices(): Promise<SamePersonDevices> {
-	vi.stubEnv("CODEMEM_ACTOR_ID", "");
+export async function openSamePersonDevices({
+	oneActorId = false,
+}: {
+	/** As after an add-device invitation: both devices run as one actor, and the second confirmed the author. */
+	oneActorId?: boolean;
+} = {}): Promise<SamePersonDevices> {
+	vi.stubEnv("CODEMEM_ACTOR_ID", oneActorId ? `local:${AUTHOR}` : "");
 	const author = await openMember(AUTHOR);
 	const second = await openMember(SECOND);
 	vi.stubEnv("CODEMEM_DEVICE_ID", "");
-	assignToSamePerson(second, AUTHOR);
+	if (oneActorId) confirmAsOwnDevice(second, AUTHOR);
+	else assignToSamePerson(second, AUTHOR);
 	const session = author.startSession({ cwd: "/fixture", project: "fixture" });
 	const authoredId = author.remember(session, "discovery", "Build", SHARED_TEXT, 0.8, [], {
 		visibility: "shared",
@@ -81,9 +90,10 @@ async function openMember(deviceId: string): Promise<MemoryStore> {
 	});
 	recordTestLocalIdentity(store.db, deviceId);
 	const addPeer = store.db.prepare(`INSERT INTO sync_peers
-		(peer_device_id, public_key, claimed_local_actor, created_at) VALUES (?, ?, 0, ?)`);
+		(peer_device_id, public_key, pinned_fingerprint, claimed_local_actor, created_at)
+		VALUES (?, ?, ?, 0, ?)`);
 	for (const peer of [...MEMBERS, GRANTEE].filter((member) => member !== deviceId))
-		addPeer.run(peer, CANONICAL_PUBLIC_KEY, cacheTime);
+		addPeer.run(peer, CANONICAL_PUBLIC_KEY, fingerprintPublicKey(CANONICAL_PUBLIC_KEY), cacheTime);
 	const result = await refreshScopeMembershipCache(store.db, {
 		coordinatorId: "server-a",
 		groupIds: ["group-a"],
@@ -121,6 +131,27 @@ function assignToSamePerson(store: MemoryStore, deviceId: string): void {
 		.run(deviceId, store.actorId, cacheTime, cacheTime);
 }
 
+/** What a person does in Devices, so that this device takes what that one passes on as theirs. */
+export function confirmAsOwnDevice(store: MemoryStore, deviceId: string): void {
+	store.db
+		.prepare(`INSERT OR IGNORE INTO actors(actor_id, display_name, is_local, status, created_at,
+			updated_at) VALUES (?, ?, 1, 'active', ?, ?)`)
+		.run(store.actorId, store.actorDisplayName, cacheTime, cacheTime);
+	store.db
+		.prepare(`INSERT OR IGNORE INTO identity_devices(device_id, identity_id, display_name, status,
+			provenance, revision, migration_state, idempotency_key, created_at, updated_at) VALUES
+			(?, ?, 'Other', 'active', 'user_confirmed_identity_setup', 'one', 'user_managed', ?, ?, ?)`)
+		.run(deviceId, store.actorId, `own-${deviceId}`, cacheTime, cacheTime);
+	const shownFingerprint = fingerprintPublicKey(CANONICAL_PUBLIC_KEY);
+	const input = { deviceId, localActorId: store.actorId, shownFingerprint };
+	if (!confirmOwnDevice(store.db, input)) throw new Error("Fixture confirmation failed");
+}
+
+/** The person has confirmed their second device where they created the memory. */
+function confirmSecondOnAuthor(from: MemoryStore, to: MemoryStore): void {
+	if (from.deviceId === SECOND && to.deviceId === AUTHOR) confirmAsOwnDevice(to, SECOND);
+}
+
 function receive(store: MemoryStore, from: MemoryStore): number {
 	deliver(from, store);
 	return store.db.prepare("SELECT id FROM memory_items").pluck().get() as number;
@@ -131,7 +162,9 @@ export function deliver(from: MemoryStore, to: MemoryStore): void {
 	const localDeviceId = from.deviceId;
 	const [stored] = loadReplicationOpsSince(from.db, null, 100, localDeviceId, scope.scope_id);
 	const [ops] = filterReplicationOpsForSync(from.db, stored, to.deviceId, { localDeviceId });
+	confirmSecondOnAuthor(from, to);
 	const result = applyReplicationOps(to.db, ops, to.deviceId, to.scanner, {
+		...pairedSender(to.db, localDeviceId),
 		inboundScopeValidation: { peerDeviceId: localDeviceId },
 	});
 	if (ops.length !== 1 || result.applied !== 1)
@@ -159,7 +192,10 @@ export function replaceFromSecond(
 	if (holds === "copy")
 		return replaceSnapshot(second, author, (item) => ({ ...item, clock_rev: 3 }));
 	const { boundary } = snapshotPage(second, AUTHOR, scope.scope_id);
-	const result = applyBootstrapSnapshot(author.db, SECOND, [], replacing(boundary));
+	confirmSecondOnAuthor(second, author);
+	const sender = pairedSnapshotSender(author.db, author.deviceId, SECOND);
+	const reset = replacing(boundary);
+	const result = applyBootstrapSnapshot(author.db, SECOND, [], reset, undefined, sender);
 	if (!result.ok) throw new Error(`Fixture snapshot: ${JSON.stringify(result)}`);
 	return result;
 }
@@ -177,7 +213,10 @@ export async function openHolder(
 ): Promise<{ holder: MemoryStore; id: number }> {
 	const holder = await openMember(NEWCOMER);
 	vi.stubEnv("CODEMEM_DEVICE_ID", "");
-	return { holder, id: receive(holder, author) };
+	const id = receive(holder, author);
+	// Tests count the receipts of what arrives after this.
+	holder.db.exec("DELETE FROM sync_transfer_receipts");
+	return { holder, id };
 }
 
 /** Merges one store's snapshot of the shared Space into another that already holds rows there. */
@@ -189,13 +228,21 @@ export function mergeSnapshot(
 	const { items, boundary } = snapshotPage(from, to.deviceId, scope.scope_id);
 	if (items.length !== 1) throw new Error(`Fixture snapshot: ${JSON.stringify(items)}`);
 	const baseline_cursor = "2026-01-02T00:00:00.000Z|baseline-op";
-	const result = mergeBootstrapSnapshot(to.db, from.deviceId, items.map(change), {
-		...boundary,
-		baseline_cursor,
-		scope_id: scope.scope_id,
-		reset_required: true,
-		reason: "initial_bootstrap",
-	});
+	confirmSecondOnAuthor(from, to);
+	const result = mergeBootstrapSnapshot(
+		to.db,
+		from.deviceId,
+		items.map(change),
+		{
+			...boundary,
+			baseline_cursor,
+			scope_id: scope.scope_id,
+			reset_required: true,
+			reason: "initial_bootstrap",
+		},
+		undefined,
+		pairedSnapshotSender(to.db, to.deviceId, from.deviceId),
+	);
 	const [cursor] = getReplicationCursor(to.db, from.deviceId, scope.scope_id);
 	if (!result.ok || cursor !== baseline_cursor)
 		throw new Error(`Fixture merge: ${JSON.stringify({ result, cursor })}`);
@@ -210,7 +257,10 @@ export function replaceSnapshot(
 ) {
 	const { items, boundary } = snapshotPage(from, to.deviceId, scope.scope_id);
 	const checked = items.map(change);
-	const result = applyBootstrapSnapshot(to.db, from.deviceId, checked, replacing(boundary));
+	confirmSecondOnAuthor(from, to);
+	const sender = pairedSnapshotSender(to.db, to.deviceId, from.deviceId);
+	const reset = replacing(boundary);
+	const result = applyBootstrapSnapshot(to.db, from.deviceId, checked, reset, undefined, sender);
 	if (!result.ok || items.length !== 1)
 		throw new Error(`Fixture snapshot: ${JSON.stringify(result)}`);
 	return result;

@@ -36,6 +36,7 @@ import {
 	opsStillSendableToPeer,
 	setSyncResetState,
 } from "./sync-replication.js";
+import { pairedSender, pairedSnapshotSender } from "./test-utils.js";
 import { TransferPausedError } from "./transfer-paused.js";
 import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 
@@ -152,6 +153,7 @@ function received(db: Database, opType: OpType): string {
 	if (opType === "delete") insertGateMemory(db, { key, deviceId: GATE_PEER });
 	const op = memoryOp(key, opType);
 	const result = applyReplicationOps(db, [op], GATE_LOCAL, undefined, {
+		...pairedSender(db, GATE_PEER),
 		inboundScopeValidation: { peerDeviceId: GATE_PEER },
 	});
 	if (holdsActive(db, key) === (opType === "upsert")) return "applied";
@@ -182,6 +184,7 @@ const applySnapshotItem = (db: Database, { recordsReread }: { recordsReread: boo
 			scope_id: GATE_SPACE,
 		};
 		const result = applyBootstrapSnapshot(db, GATE_PEER, [item], reset, undefined, {
+			...pairedSnapshotSender(db, GATE_LOCAL, GATE_PEER),
 			recordsReadSinceArrival: () => recordsReread,
 		});
 		if (result.error) return result.error;

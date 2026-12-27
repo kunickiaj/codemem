@@ -14,7 +14,7 @@ import {
 	type ReconcileStalePeerReceivedRowsOptions,
 	reconcileStalePeerReceivedRows,
 } from "./sync-replication.js";
-import { initTestSchemaWithPeers, insertTestSession } from "./test-utils.js";
+import { initTestSchemaWithPeers, insertTestSession, pairedSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 /*
@@ -341,6 +341,9 @@ describe("a kept copy", () => {
 		};
 	}
 
+	const receiveFrom = (sender: string, opType: "delete" | "access_cleanup") =>
+		applyReplicationOps(db, [removal(opType, sender)], LOCAL, undefined, pairedSender(db, sender));
+
 	beforeEach(() => {
 		ensureScopeBackfillScopes(db, NOW);
 		receive("filed", REVIEW);
@@ -349,13 +352,13 @@ describe("a kept copy", () => {
 	});
 
 	it.each(["delete", "access_cleanup"] as const)("goes when its author sends a %s", (opType) => {
-		expect(applyReplicationOps(db, [removal(opType, PEER)], LOCAL)).toMatchObject({ applied: 1 });
+		expect(receiveFrom(PEER, opType)).toMatchObject({ applied: 1 });
 
 		expect(db.prepare("SELECT title FROM memory_items WHERE active = 1").all()).toEqual([]);
 	});
 
 	it("stays when another device sends an access cleanup for it", () => {
-		applyReplicationOps(db, [removal("access_cleanup", OTHER_PEER)], LOCAL);
+		receiveFrom(OTHER_PEER, "access_cleanup");
 
 		expect(labels()).toEqual(["filed"]);
 	});

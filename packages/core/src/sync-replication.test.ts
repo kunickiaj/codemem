@@ -41,6 +41,8 @@ import {
 	initTestSchemaWithPeers,
 	insertTestMemoryForOp,
 	insertTestSession,
+	pairedSender,
+	pairedSnapshotSender,
 } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
@@ -88,6 +90,48 @@ function makeOp(id: string, payloadSize = 10): ReplicationOp {
 // ---------------------------------------------------------------------------
 // chunkOpsBySize
 // ---------------------------------------------------------------------------
+
+/** Applies ops as the paired device that sent the first of them, which created their memories. */
+function applyFromSender(
+	db: InstanceType<typeof Database>,
+	ops: ReplicationOp[],
+	localDeviceId: string,
+	scanner?: SecretScanner,
+) {
+	const sender = ops[0]?.device_id ?? "";
+	// A held copy came from that device, which may change no other rows.
+	const held = db.prepare(`UPDATE memory_items SET origin_device_id = ?
+		WHERE import_key = ? AND origin_device_id IS NULL`);
+	for (const op of ops) held.run(sender, op.entity_id);
+	const sent = ops.map((op) => namingOrigin(op, sender));
+	return applyReplicationOps(db, sent, localDeviceId, scanner, pairedSender(db, sender));
+}
+
+/** An ID from before IDs named their creator needs the origin that a sender's payload names. */
+function namingOrigin(op: ReplicationOp, deviceId: string): ReplicationOp {
+	if (!op.payload_json?.startsWith("{")) return op;
+	const payload = JSON.parse(op.payload_json);
+	const origin_device_id = payload.origin_device_id || deviceId;
+	return { ...op, payload_json: toJson({ ...payload, origin_device_id }) };
+}
+
+/** Applies an op from the paired peer with inbound scope validation turned off. */
+function applyUnvalidated(db: InstanceType<typeof Database>, op: ReplicationOp) {
+	return applyReplicationOps(db, [namingOrigin(op, "dev-remote")], "dev-local", undefined, {
+		...pairedSender(db, "dev-remote"),
+		inboundScopeValidation: { peerDeviceId: "dev-remote", enabled: false },
+	});
+}
+
+/** Applies an empty snapshot as the paired target peer sends it. The tests import `apply` late. */
+function applyEmptySnapshot(
+	apply: typeof import("./sync-bootstrap.js").applyBootstrapSnapshot,
+	db: InstanceType<typeof Database>,
+	resetInfo: Parameters<typeof import("./sync-bootstrap.js").applyBootstrapSnapshot>[3],
+) {
+	const sender = pairedSnapshotSender(db, "dev-local", "target-peer");
+	return apply(db, "target-peer", [], resetInfo, undefined, sender);
+}
 
 describe("chunkOpsBySize", () => {
 	it("returns a single batch when all ops fit", () => {
@@ -2660,7 +2704,9 @@ describe("applyReplicationOps", () => {
 	}
 
 	function applyWithScopeValidation(op: ReplicationOp) {
-		return applyReplicationOps(db, [op], "dev-local", undefined, {
+		const sent = namingOrigin(op, "dev-remote");
+		return applyReplicationOps(db, [sent], "dev-local", undefined, {
+			...pairedSender(db, "dev-remote"),
 			inboundScopeValidation: { peerDeviceId: "dev-remote" },
 		});
 	}
@@ -2702,7 +2748,7 @@ describe("applyReplicationOps", () => {
 
 	it("skips ops from the local device", () => {
 		const op = makeReplicationOp({ device_id: "dev-local" });
-		const result = applyReplicationOps(db, [op], "dev-local");
+		const result = applyFromSender(db, [op], "dev-local");
 		expect(result.skipped).toBe(1);
 		expect(result.applied).toBe(0);
 	});
@@ -2718,7 +2764,7 @@ describe("applyReplicationOps", () => {
 			}),
 		});
 
-		const result = applyReplicationOps(db, [op], "dev-local");
+		const result = applyFromSender(db, [op], "dev-local");
 		expect(result.applied).toBe(1);
 
 		const row = db
@@ -2736,10 +2782,10 @@ describe("applyReplicationOps", () => {
 
 	it("skips duplicate op_ids (idempotent)", () => {
 		const op = makeReplicationOp({ op_id: "fixed-op-id" });
-		const r1 = applyReplicationOps(db, [op], "dev-local");
+		const r1 = applyFromSender(db, [op], "dev-local");
 		expect(r1.applied).toBe(1);
 
-		const r2 = applyReplicationOps(db, [op], "dev-local");
+		const r2 = applyFromSender(db, [op], "dev-local");
 		expect(r2.skipped).toBe(1);
 		expect(r2.applied).toBe(0);
 	});
@@ -2772,14 +2818,14 @@ describe("applyReplicationOps", () => {
 			entity_id: "key:missing",
 			payload_json: toJson({}),
 		});
-		const result = applyReplicationOps(db, [deleteOp], "dev-local");
+		const result = applyFromSender(db, [deleteOp], "dev-local");
 		expect(result.applied).toBe(0);
 		expect(result.skipped).toBe(1);
 	});
 
 	it("inserts a new memory item on upsert", () => {
 		const op = makeReplicationOp();
-		const result = applyReplicationOps(db, [op], "dev-local");
+		const result = applyFromSender(db, [op], "dev-local");
 		expect(result.applied).toBe(1);
 
 		const mem = db
@@ -2795,7 +2841,7 @@ describe("applyReplicationOps", () => {
 	it("preserves authoritative inbound scope_id on inserted memories and recorded ops", () => {
 		const op = makeReplicationOp({ scope_id: "acme-work" });
 
-		const result = applyReplicationOps(db, [op], "dev-local");
+		const result = applyFromSender(db, [op], "dev-local");
 
 		expect(result.applied).toBe(1);
 		const mem = db
@@ -2837,7 +2883,7 @@ describe("applyReplicationOps", () => {
 			clock_updated_at: "2026-01-01T00:00:01Z",
 		});
 
-		const updateResult = applyReplicationOps(db, [updateOp], "dev-local");
+		const updateResult = applyFromSender(db, [updateOp], "dev-local");
 		// Assert the upsert before deletion can overwrite its scope.
 		expect(updateResult.applied).toBe(1);
 		expect(
@@ -2848,7 +2894,7 @@ describe("applyReplicationOps", () => {
 		expect(
 			db.prepare("SELECT scope_id FROM replication_ops WHERE op_id = ?").get(updateOp.op_id),
 		).toEqual({ scope_id: "acme-work" });
-		const deleteResult = applyReplicationOps(db, [deleteOp], "dev-local");
+		const deleteResult = applyFromSender(db, [deleteOp], "dev-local");
 
 		expect(deleteResult.applied).toBe(1);
 		const mem = db
@@ -2906,9 +2952,7 @@ describe("applyReplicationOps", () => {
 		grantScope("local-notes", ["dev-remote", "dev-local"], { authorityType: "local" });
 		const op = makeReplicationOp({ scope_id: "local-notes" });
 
-		const result = applyReplicationOps(db, [op], "dev-local", undefined, {
-			inboundScopeValidation: { peerDeviceId: "dev-remote", enabled: false },
-		});
+		const result = applyUnvalidated(db, op);
 
 		expect(result.applied).toBe(0);
 		expect(result.rejected).toBe(1);
@@ -2919,9 +2963,7 @@ describe("applyReplicationOps", () => {
 	it("rejects unknown non-default scopes when strict scope validation is disabled", () => {
 		const op = makeReplicationOp({ scope_id: "peer-local-unknown" });
 
-		const result = applyReplicationOps(db, [op], "dev-local", undefined, {
-			inboundScopeValidation: { peerDeviceId: "dev-remote", enabled: false },
-		});
+		const result = applyUnvalidated(db, op);
 
 		expect(result.applied).toBe(0);
 		expect(result.rejected).toBe(1);
@@ -2946,9 +2988,7 @@ describe("applyReplicationOps", () => {
 				}),
 			});
 
-			const result = applyReplicationOps(db, [op], "dev-local", undefined, {
-				inboundScopeValidation: { peerDeviceId: "dev-remote", enabled: false },
-			});
+			const result = applyUnvalidated(db, op);
 
 			expect(result.applied).toBe(0);
 			expect(result.rejected).toBe(1);
@@ -2992,9 +3032,7 @@ describe("applyReplicationOps", () => {
 		});
 		const op = makeOldSideReassignment(importKey);
 
-		const result = applyReplicationOps(db, [op], "dev-local", undefined, {
-			inboundScopeValidation: { peerDeviceId: "dev-remote", enabled: false },
-		});
+		const result = applyUnvalidated(db, op);
 
 		expect(result).toMatchObject({ applied: 1, rejected: 0 });
 		expect(
@@ -3006,9 +3044,7 @@ describe("applyReplicationOps", () => {
 		const importKey = "key:unsupported-absent-row";
 		const op = makeOldSideReassignment(importKey);
 
-		const result = applyReplicationOps(db, [op], "dev-local", undefined, {
-			inboundScopeValidation: { peerDeviceId: "dev-remote", enabled: false },
-		});
+		const result = applyUnvalidated(db, op);
 
 		expect(result).toMatchObject({ applied: 0, rejected: 0, skipped: 1, errors: [] });
 		expect(memoryExists(importKey)).toBe(false);
@@ -3342,7 +3378,7 @@ describe("applyReplicationOps", () => {
 			scope_id: DEFAULT_SYNC_SCOPE_ID,
 		});
 
-		const result = applyReplicationOps(db, [op], "dev-local");
+		const result = applyFromSender(db, [op], "dev-local");
 
 		expect(result.applied).toBe(1);
 		expect(db.prepare("SELECT 1 FROM memory_items WHERE id = ?").get(memoryId)).toBeUndefined();
@@ -3385,7 +3421,7 @@ describe("applyReplicationOps", () => {
 			scope_id: DEFAULT_SYNC_SCOPE_ID,
 		});
 
-		const result = applyReplicationOps(db, [cleanupLocal, cleanupOtherScope], "dev-local");
+		const result = applyFromSender(db, [cleanupLocal, cleanupOtherScope], "dev-local");
 
 		expect(result.applied).toBe(0);
 		expect(result.skipped).toBe(2);
@@ -3663,7 +3699,7 @@ describe("applyReplicationOps", () => {
 				metadata_json: { password: "supersecretvalue123", note: "harmless" },
 			}),
 		});
-		const result = applyReplicationOps(db, [op], "dev-local");
+		const result = applyFromSender(db, [op], "dev-local");
 		expect(result.applied).toBe(1);
 		const mem = db
 			.prepare(
@@ -3700,7 +3736,7 @@ describe("applyReplicationOps", () => {
 		const customScanner = new SecretScanner({
 			rules: [{ kind: "internal_acme_token", pattern: /\bACME-[A-Z0-9]{5}\b/g }],
 		});
-		const result = applyReplicationOps(db, [op], "dev-local", customScanner);
+		const result = applyFromSender(db, [op], "dev-local", customScanner);
 		expect(result.applied).toBe(1);
 		const mem = db
 			.prepare("SELECT title, body_text FROM memory_items WHERE import_key = ?")
@@ -3734,7 +3770,7 @@ describe("applyReplicationOps", () => {
 	it("redacts secrets in inbound peer payloads on update of existing row", () => {
 		// Insert a baseline row
 		const baselineOp = makeReplicationOp({ op_id: "op-baseline" });
-		applyReplicationOps(db, [baselineOp], "dev-local");
+		applyFromSender(db, [baselineOp], "dev-local");
 
 		// Replicate an update that contains a secret
 		const pat = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
@@ -3749,7 +3785,7 @@ describe("applyReplicationOps", () => {
 				updated_at: "2026-01-02T00:00:00Z",
 			}),
 		});
-		const result = applyReplicationOps(db, [updateOp], "dev-local");
+		const result = applyFromSender(db, [updateOp], "dev-local");
 		expect(result.applied).toBe(1);
 		const mem = db
 			.prepare("SELECT title, body_text FROM memory_items WHERE import_key = ?")
@@ -3785,7 +3821,7 @@ describe("applyReplicationOps", () => {
 			clock_rev: 2,
 		});
 
-		const result = applyReplicationOps(db, [op], "dev-local");
+		const result = applyFromSender(db, [op], "dev-local");
 
 		expect(result.applied).toBe(1);
 		const mem = db
@@ -3840,8 +3876,8 @@ describe("applyReplicationOps", () => {
 			}),
 		});
 
-		const deleteResult = applyReplicationOps(db, [deleteOp], "dev-local");
-		const tieResult = applyReplicationOps(db, [staleTieUpsert], "dev-local");
+		const deleteResult = applyFromSender(db, [deleteOp], "dev-local");
+		const tieResult = applyFromSender(db, [staleTieUpsert], "dev-local");
 
 		expect(deleteResult.applied).toBe(1);
 		expect(tieResult.conflicts).toBe(1);
@@ -3864,7 +3900,7 @@ describe("applyReplicationOps", () => {
 				concepts: ["Auth", " security "],
 			}),
 		});
-		const result = applyReplicationOps(db, [op], "dev-local");
+		const result = applyFromSender(db, [op], "dev-local");
 		expect(result.applied).toBe(1);
 
 		const mem = db
@@ -3915,7 +3951,7 @@ describe("applyReplicationOps", () => {
 				concepts: ["old-concept"],
 			}),
 		});
-		applyReplicationOps(db, [insertOp], "dev-local");
+		applyFromSender(db, [insertOp], "dev-local");
 
 		const mem = db
 			.prepare("SELECT id FROM memory_items WHERE import_key = ?")
@@ -3943,7 +3979,7 @@ describe("applyReplicationOps", () => {
 				concepts: ["new-concept"],
 			}),
 		});
-		applyReplicationOps(db, [updateOp], "dev-local");
+		applyFromSender(db, [updateOp], "dev-local");
 
 		// Old refs should be gone, new refs should be present
 		fileRefs = db
@@ -3992,7 +4028,7 @@ describe("applyReplicationOps", () => {
 			}),
 		});
 
-		const result = applyReplicationOps(db, [op], "dev-local");
+		const result = applyFromSender(db, [op], "dev-local");
 		expect(result.applied).toBe(1);
 
 		const mem = db
@@ -4022,7 +4058,7 @@ describe("applyReplicationOps", () => {
 		);
 
 		const op = makeReplicationOp({ clock_rev: 1 });
-		const result = applyReplicationOps(db, [op], "dev-local");
+		const result = applyFromSender(db, [op], "dev-local");
 		expect(result.conflicts).toBe(1);
 		expect(result.applied).toBe(0);
 
@@ -4046,7 +4082,7 @@ describe("applyReplicationOps", () => {
 			op_type: "delete",
 		});
 
-		const result = applyReplicationOps(db, [op], "dev-local");
+		const result = applyFromSender(db, [op], "dev-local");
 		expect(result.applied).toBe(1);
 
 		const mem = db
@@ -4067,7 +4103,7 @@ describe("applyReplicationOps", () => {
 
 	it("records applied ops in replication_ops table", () => {
 		const op = makeReplicationOp({ op_id: "track-me" });
-		applyReplicationOps(db, [op], "dev-local");
+		applyFromSender(db, [op], "dev-local");
 
 		const row = db.prepare("SELECT op_id FROM replication_ops WHERE op_id = ?").get("track-me");
 		expect(row).toBeDefined();
@@ -4089,7 +4125,7 @@ describe("applyReplicationOps", () => {
 			}),
 		});
 
-		const result = applyReplicationOps(db, [op], "dev-local");
+		const result = applyFromSender(db, [op], "dev-local");
 		expect(result.applied).toBe(1);
 
 		const mem = db
@@ -4114,7 +4150,7 @@ describe("applyReplicationOps", () => {
 			}),
 		});
 
-		const result = applyReplicationOps(db, [op], "dev-local");
+		const result = applyFromSender(db, [op], "dev-local");
 		expect(result.applied).toBe(1);
 
 		const mem = db
@@ -4156,7 +4192,7 @@ describe("applyReplicationOps", () => {
 			}),
 		});
 
-		const result = applyReplicationOps(db, [op], "dev-local");
+		const result = applyFromSender(db, [op], "dev-local");
 		expect(result.applied).toBe(1);
 
 		const mem = db
@@ -4197,7 +4233,7 @@ describe("applyReplicationOps", () => {
 			}),
 		});
 
-		const result = applyReplicationOps(db, [op], "dev-local");
+		const result = applyFromSender(db, [op], "dev-local");
 		expect(result.applied).toBe(1);
 		expect(result.vectorWork.upsertMemoryIds).toEqual([]);
 		expect(result.vectorWork.deleteMemoryIds).toEqual([]);
@@ -4245,7 +4281,7 @@ describe("applyReplicationOps", () => {
 			}),
 		});
 
-		const result = applyReplicationOps(db, [op], "dev-local");
+		const result = applyFromSender(db, [op], "dev-local");
 		expect(result.applied).toBe(1);
 		expect(result.vectorWork.upsertMemoryIds).toEqual([memoryId]);
 		expect(result.vectorWork.deleteMemoryIds).toEqual([]);
@@ -4293,7 +4329,7 @@ describe("applyReplicationOps", () => {
 			}),
 		});
 
-		const result = applyReplicationOps(db, [op], "dev-local");
+		const result = applyFromSender(db, [op], "dev-local");
 		expect(result.applied).toBe(1);
 
 		const mem = db
@@ -4439,7 +4475,7 @@ describe("bootstrap snapshot round-trip parity", () => {
 			reason: "initial_bootstrap" as const,
 		};
 
-		const result = applyBootstrapSnapshot(db, "target-peer", [], resetInfo);
+		const result = applyEmptySnapshot(applyBootstrapSnapshot, db, resetInfo);
 
 		expect(result.ok).toBe(true);
 		expect(result.applied).toBe(0);
@@ -4476,7 +4512,7 @@ describe("bootstrap snapshot round-trip parity", () => {
 			reason: "initial_bootstrap" as const,
 		};
 
-		const result = applyBootstrapSnapshot(db, "target-peer", [], resetInfo);
+		const result = applyEmptySnapshot(applyBootstrapSnapshot, db, resetInfo);
 
 		expect(result.ok).toBe(true);
 		const row = db
@@ -4669,8 +4705,8 @@ describe("inbound op types this version does not know", () => {
 			});
 
 			// Act
-			const skipped = applyReplicationOps(db, [op("future_op_type")], "dev-local");
-			const supported = applyReplicationOps(db, [op("upsert")], "dev-local");
+			const skipped = applyFromSender(db, [op("future_op_type")], "dev-local");
+			const supported = applyFromSender(db, [op("upsert")], "dev-local");
 
 			// Assert: the unknown op wrote nothing and left no record marking the id applied.
 			expect(skipped).toMatchObject({ applied: 0, skipped: 1 });
@@ -4733,9 +4769,9 @@ describe("sessions for received memories", () => {
 			.get(`key:${key}`);
 
 	it("files memories from one session on the authoring device under one local session", () => {
-		applyReplicationOps(db, [received("a"), received("b")], "dev-local");
+		applyFromSender(db, [received("a"), received("b")], "dev-local");
 		// A later pass brings another memory from the same session.
-		applyReplicationOps(db, [received("c")], "dev-local");
+		applyFromSender(db, [received("c")], "dev-local");
 
 		expect(sessionOf("b")).toBe(sessionOf("a"));
 		expect(sessionOf("c")).toBe(sessionOf("a"));
@@ -4743,7 +4779,7 @@ describe("sessions for received memories", () => {
 	});
 
 	it("keeps memories from different sessions, devices or Projects apart", () => {
-		applyReplicationOps(
+		applyFromSender(
 			db,
 			[
 				received("a"),
@@ -4776,7 +4812,7 @@ describe("sessions for received memories", () => {
 				}),
 			};
 		};
-		applyReplicationOps(
+		applyFromSender(
 			db,
 			[sameTitle("a", 1, {}), sameTitle("b", 1, { active: 0, deleted_at: "2026-01-01T00:00:00Z" })],
 			"dev-local",
@@ -4784,7 +4820,7 @@ describe("sessions for received memories", () => {
 		// The dedup job keys both rows, the inactive one without a conflict check.
 		backfillMemoryDedupKeys(db);
 
-		const revived = applyReplicationOps(
+		const revived = applyFromSender(
 			db,
 			[sameTitle("b", 2, { active: 1, deleted_at: null })],
 			"dev-local",
@@ -4797,16 +4833,16 @@ describe("sessions for received memories", () => {
 	});
 
 	it("stops filing into a session that was moved to another Project", () => {
-		applyReplicationOps(db, [received("a")], "dev-local");
+		applyFromSender(db, [received("a")], "dev-local");
 		db.prepare("UPDATE sessions SET project = 'web'").run();
 
-		applyReplicationOps(db, [received("b")], "dev-local");
+		applyFromSender(db, [received("b")], "dev-local");
 
 		expect(sessionOf("b")).not.toBe(sessionOf("a"));
 	});
 
 	it("gives each memory its own session when the op names no session", () => {
-		applyReplicationOps(
+		applyFromSender(
 			db,
 			[received("a", { sessionId: null }), received("b", { sessionId: null })],
 			"dev-local",

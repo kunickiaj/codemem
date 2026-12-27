@@ -22,7 +22,7 @@ import {
 } from "./sync-replication.js";
 import { applyTeamMemberRemovals } from "./team-member-removal-policy.js";
 import { linkTeamToCoordinatorGroup } from "./team-member-removal-test-fixtures.js";
-import { initTestSchemaWithPeers } from "./test-utils.js";
+import { initTestSchemaWithPeers, pairedSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 
 /*
@@ -406,9 +406,12 @@ describe("the row limit after a Team removal", () => {
 
 function applyChecked(ops: ReplicationOp[]) {
 	return applyReplicationOps(db, ops, LOCAL, undefined, {
+		...pairedSender(db, PEER),
 		inboundScopeValidation: { peerDeviceId: PEER, enabled: true },
 	});
 }
+
+const fromPeer = { active: 1, origin_device_id: PEER, ...times };
 
 describe("keeping a copy after a Team removal", () => {
 	function op(opType: string, fields: Partial<ReplicationOp>): ReplicationOp {
@@ -434,7 +437,7 @@ describe("keeping a copy after a Team removal", () => {
 			entity_id: label,
 			scope_id: scopeId,
 			payload_json: JSON.stringify({
-				...{ kind: "discovery", title: label, body_text: "Body", active: 1, ...times },
+				...{ kind: "discovery", title: label, body_text: "Body", ...fromPeer },
 				...{ visibility: "shared", scope_id: scopeId, project, import_key: label },
 			}),
 		});
