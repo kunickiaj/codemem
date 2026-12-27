@@ -5,6 +5,7 @@ import {
 	change,
 	type Db,
 	FINGERPRINT,
+	hold,
 	idFrom,
 	openCheckedStore,
 	pairingOf,
@@ -16,6 +17,7 @@ import {
 	text,
 } from "./memory-author-check-test-fixtures.js";
 import { assignInDevices, LAPTOP, openFromMemory } from "./reassigned-device-test-fixtures.js";
+import { recordReceivedEvidence } from "./received-memory-evidence.js";
 import { LEGACY_SHARED_REVIEW_SCOPE_ID } from "./reserved-space-ids.js";
 import type { MemoryStore } from "./store.js";
 import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
@@ -42,12 +44,13 @@ afterEach(() => {
 	check.on = true;
 });
 
-function sent(space: string, rev = VERSION, person = "ada"): ReplicationOp {
+function sent(space: string, rev = VERSION, person = "ada", fields = {}): ReplicationOp {
 	const payload = text(LAPTOP, {
 		created_at: "2026-12-01",
 		metadata_json: {},
 		scope_id: space,
 		actor_id: person,
+		...fields,
 	});
 	return change(LAPTOP, ID, { scope_id: space, clock_rev: rev, payload });
 }
@@ -230,6 +233,44 @@ describe("somebody else's memory that Ada removed from this device only", () => 
 });
 
 describe.each(Object.keys(DELIVERIES))("a hidden copy, after %s", (delivery) => {
+	it.each(Object.keys(CHANGES))(
+		"stays when Ada %s it and nothing names its creator",
+		async (name) => {
+			const store = await open(BOUNDARY);
+			CHANGES[name]?.(store);
+			forgetHistory(store, true);
+			const before = rows(store);
+			const unnamed = { origin_device_id: null };
+			DELIVERIES[delivery]?.(store, sent(SPACE, VERSION, "ada", unnamed));
+			expect(rows(store)).toEqual(before);
+		},
+	);
+
+	it("stays forgotten against a version that repeats the same clock", async () => {
+		const store = await open(BOUNDARY);
+		CHANGES.forgets?.(store);
+		forgetHistory(store, true);
+		const before = rows(store);
+		const { rev, updated_at } = before[0] as { rev: number; updated_at: string };
+		const clock = { clock_updated_at: updated_at, clock_device_id: SELF };
+		DELIVERIES[delivery]?.(store, { ...sent(BOUNDARY, rev), ...clock });
+		expect(rows(store)).toEqual(before);
+	});
+
+	it("comes back when the deletion arrived from somebody else and only claims to be Ada's", async () => {
+		const store = await open(BOUNDARY, { assigned: false });
+		hide(store, { deletedAt: HIDDEN_AT });
+		const pairingInstanceId = String(pairingOf(store.db as Db, LAPTOP));
+		const creator = { creatorDeviceId: LAPTOP, creatorFingerprint: FINGERPRINT };
+		const voucher = { voucherDeviceId: LAPTOP, voucherFingerprint: FINGERPRINT };
+		const evidence = { accepted: true, kind: "creator", ...creator, ...voucher } as const;
+		store.db.transaction(() =>
+			recordReceivedEvidence(store.db, memoryId(store), { ...evidence, pairingInstanceId }),
+		)();
+		DELIVERIES[delivery]?.(store, sent(BOUNDARY, VERSION, "mia"));
+		expect(rows(store)).toEqual([expect.objectContaining({ active: 1, rev: VERSION })]);
+	});
+
 	it("comes back when a cleanup hid it", async () => {
 		const store = await open(BOUNDARY);
 		hide(store, { deletedAt: null });
@@ -255,3 +296,19 @@ describe.each(Object.keys(DELIVERIES))("a hidden copy, after %s", (delivery) => 
 		expect(rows(store)).toEqual(before);
 	});
 });
+
+// A change can't tell the two copies apart, and is listed instead.
+it.each(["a merged snapshot", "a first snapshot"])(
+	"still updates a shared copy beside a later private one when nothing names the creator, in %s",
+	async (delivery) => {
+		const store = await open(SPACE);
+		store.db.exec("UPDATE memory_items SET origin_device_id = NULL");
+		const metadata_json = JSON.stringify({ clock_device_id: SELF });
+		const own = { scope_id: BOUNDARY, visibility: "private", rev: 12, metadata_json };
+		hold(store.db as Db, ID, { ...own, origin_device_id: null });
+		DELIVERIES[delivery]?.(store, sent(SPACE, 9, "ada", { origin_device_id: null }));
+		expect(rows(store)).toContainEqual(
+			expect.objectContaining({ scope_id: SPACE, active: 1, rev: 9 }),
+		);
+	},
+);

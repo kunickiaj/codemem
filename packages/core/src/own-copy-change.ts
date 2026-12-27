@@ -55,19 +55,17 @@ export function olderThanPrivateOrMovedCopy(
 }
 
 /**
- * How the user hid a stored copy that isn't live, or null when something else did or nothing tells.
- *
- * - "removed": taken off this device only. The copy keeps the version that it had.
- * - "forgotten": deleted here, as a new version. A cleanup clears the deletion time, and the caller
- *   already ruled out a copy that a move left behind.
+ * Whether the user hid a stored copy that isn't live: they removed it from this device, or forgot it
+ * here. Forget sets a deletion time and a cleanup clears it. The caller already ruled out a copy
+ * that a move left behind.
  */
 export function hiddenByUser(
 	db: Database,
 	copy: { id: number; deleted_at: string | null; writer: string },
-): "removed" | "forgotten" | null {
-	if (copyRemovedHere(db, copy.id)) return "removed";
-	const deletedHere = copy.deleted_at !== null && copy.writer === localDeviceId(db);
-	return deletedHere && copy.writer ? "forgotten" : null;
+): boolean {
+	if (copyRemovedHere(db, copy.id)) return true;
+	if (copy.deleted_at === null || !copy.writer || copy.writer !== localDeviceId(db)) return false;
+	return !arrivedFromSomebodyElse(db, copy.id);
 }
 
 function localDeviceId(db: Database): string {

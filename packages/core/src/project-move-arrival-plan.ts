@@ -15,8 +15,8 @@ export interface MoveVersion {
 export interface HeldMoveVersion extends MoveVersion {
 	id: number;
 	deleteAuthorized?: boolean;
-	/** How this user hid a copy that isn't live (own-copy-change.ts). */
-	hiddenByUser?: "removed" | "forgotten" | null;
+	/** The user removed or forgot this copy on this device (own-copy-change.ts). */
+	hiddenByUser?: boolean;
 }
 
 export interface MoveFacts {
@@ -141,9 +141,9 @@ function incomingWins(incoming: MoveFacts["incoming"], held: HeldMoveVersion): b
 	if (incoming.state === "retracted") return false;
 	const order = compareMoveClock(incoming.clock, held.clock);
 	if (incoming.state === "live" && held.state !== "live") {
-		// A copy that was only removed here keeps the version that is offered again.
-		if (held.hiddenByUser === "removed") return order > 0;
-		return (held.state !== "deleted" && !held.hiddenByUser) || order >= 0;
+		// A copy that was only removed here has the version that is offered again.
+		if (held.hiddenByUser) return order > 0;
+		return held.state !== "deleted" || order >= 0;
 	}
 	if (held.state === "live" && incoming.state !== "live")
 		return incoming.state === "deleted" && order > 0;
@@ -205,7 +205,9 @@ export function planProjectMove(facts: MoveFacts): MoveOutcome {
 		hasUnattributedOrigin(incoming.origin) ||
 		held.some((copy) => hasUnattributedOrigin(copy.origin))
 	)
-		return { action: "ordinary", reason: "unattributed" };
+		return addsUnattributedVersion(facts)
+			? { action: "none", scopeId: incoming.scopeId }
+			: { action: "ordinary", reason: "unattributed" };
 	if (!incoming.shared) return independentOutcome(facts);
 	if (facts.authorizeDelete) return planOwnedDelete(facts);
 	return planContentArrival(facts);
@@ -239,6 +241,12 @@ function undoesOwnChange(facts: MoveFacts): boolean {
 	return (
 		olderThanOwnCopy || held.some((copy) => copy.hiddenByUser && !incomingWins(incoming, copy))
 	);
+}
+
+/** The same when nothing names the creator. The usual rules decide about a copy in the same Space. */
+function addsUnattributedVersion(facts: MoveFacts): boolean {
+	const { incoming, held } = facts;
+	return !held.some(({ scopeId }) => scopeId === incoming.scopeId) && undoesOwnChange(facts);
 }
 
 function planOwnedDelete(facts: MoveFacts): MoveOutcome {

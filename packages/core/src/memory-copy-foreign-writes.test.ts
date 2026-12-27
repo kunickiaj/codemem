@@ -386,19 +386,22 @@ describe("a Project move that another device's older revision brings", () => {
 		expect(canShare(id)).toBe(true);
 	});
 
-	it.each(paths)("doesn't mark a private copy that %s files another beside", (_name, arrive) => {
-		const id = remember();
-		const op = olderRevision(id, OTHER_SPACE);
-		fixture.store.updateMemoryVisibility(id, "private");
-		const before = row(id);
+	it.each(paths)(
+		"doesn't mark a private copy when %s arrives, and files none beside it",
+		(_name, arrive) => {
+			const id = remember();
+			const op = olderRevision(id, OTHER_SPACE);
+			fixture.store.updateMemoryVisibility(id, "private");
+			const before = row(id);
 
-		expect(arrive(op)).not.toMatchObject({ ok: false });
+			expect(arrive(op)).not.toMatchObject({ ok: false });
 
-		expect(stored()).toHaveLength(2);
-		expect(row(id)).toEqual(before);
-		expect(marks()).toEqual([]);
-		expect(canShare(id)).toBe(true);
-	});
+			expect(stored()).toHaveLength(1);
+			expect(row(id)).toEqual(before);
+			expect(marks()).toEqual([]);
+			expect(canShare(id)).toBe(true);
+		},
+	);
 
 	it("doesn't mark a copy that a plan leaves where it is", () => {
 		const id = remember();

@@ -294,7 +294,7 @@ function storedMoveVersion(db: Database, key: string, row: Copy): HeldMoveVersio
 		shared: storedSyncVisibilityAllowed(row),
 		state,
 		clock,
-		hiddenByUser: state === "inactive" ? hiddenByUser(db, { ...row, writer: device }) : null,
+		hiddenByUser: state === "inactive" && hiddenByUser(db, { ...row, writer: device }),
 	};
 }
 
