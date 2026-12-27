@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
 	FORGETTABLE,
 	forgettableAtEachPoint,
-	REASSIGNED_REFUSAL,
+	NOT_YOURS_REFUSAL,
 } from "../../core/src/reassigned-device-test-fixtures.js";
 import { callCodememToolLocally } from "./local-call.js";
 
@@ -31,7 +31,7 @@ it.each([false, true])(
 		expect(answers).toEqual(FORGETTABLE);
 		if (!on) return;
 		expect(refusals.size).toBe(1);
-		expect([...refusals][0]).toContain(REASSIGNED_REFUSAL.message);
-		expect([...refusals][0]).toContain(REASSIGNED_REFUSAL.code);
+		expect([...refusals][0]).toContain(NOT_YOURS_REFUSAL.message);
+		expect([...refusals][0]).toContain(NOT_YOURS_REFUSAL.code);
 	},
 );

@@ -28,14 +28,14 @@ export class ForgetMemoryMovedError extends Error {
 	}
 }
 
-/** A memory that this user may not forget for others, because its device is somebody else's now. */
-export class ForgetReassignedDeviceError extends Error {
-	readonly code = "forget_device_reassigned";
+/** A memory that this user may not forget for others: only its device made it theirs, and it no longer is. */
+export class ForgetDeviceNotYoursError extends Error {
+	readonly code = "forget_device_not_yours";
 	constructor() {
 		super(
-			"You can't forget this memory. It came from a device that now belongs to someone else. Nothing changed.",
+			"You can't forget this memory. It came from a device that isn't assigned to you. Nothing changed.",
 		);
-		this.name = "ForgetReassignedDeviceError";
+		this.name = "ForgetDeviceNotYoursError";
 	}
 }
 

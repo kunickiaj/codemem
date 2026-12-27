@@ -147,33 +147,38 @@ export function takeBackConfirmedPerson(
 		if (currentIdentity(db, person) !== assigned) takeBack.run(id);
 }
 
-/** A memory as it is stored, and whose it is by a given rule. */
+/** A memory as it is stored. */
 export interface OwnedCopy extends ReadVersion {
 	id: number;
 }
 
 /**
- * Whether a memory that counts as this user's also did when it arrived, asked only while its device
- * is assigned to somebody else. The confirmation of an earlier assignment isn't enough then to change
- * the memory on other devices.
+ * Whether a memory that counts as this user's also does by what its sender named, as it would
+ * without the check. A confirmation made here isn't enough to change the memory on other devices.
  */
 export function ownedAsItArrived(
 	db: Database,
 	copy: OwnedCopy,
-	{ actorId, isOwned }: { actorId: string; isOwned: (row: Record<string, unknown>) => boolean },
+	isOwned: (row: Record<string, unknown>) => boolean,
 ): boolean {
 	if (!MEMORY_AUTHOR_CHECK_ENABLED) return true;
-	const row = { ...copy };
-	const holder = db
-		.prepare("SELECT identity_id FROM identity_devices WHERE device_id = ? AND status = 'active'")
-		.pluck()
-		.get(ownerOf(row).deviceId) as string | undefined;
-	if (holder === undefined || currentIdentity(db, holder) === actorId) return true;
 	const kept = keptPerson(db, copy.id, copy);
 	if (kept === null) return true;
-	if (kept === "lost") return false;
-	const arrived = withSentPerson({ ...row, metadata_json: fromJson(copy.metadata_json) }, kept);
+	// Only the device can answer then.
+	if (kept === "lost") return isOwned({ origin_device_id: ownerOf({ ...copy }).deviceId });
+	const arrived = withSentPerson({ ...copy, metadata_json: fromJson(copy.metadata_json) }, kept);
 	return isOwned({ ...arrived, metadata: arrived.metadata_json });
+}
+
+/**
+ * Forgets whom a memory named when this user claims it with its device. The claim stores them as its
+ * person also without the check, so from then on what is stored is the whole answer.
+ */
+export function endSentPerson(db: Database, memoryId: number): void {
+	if (!db.inTransaction) throw new Error("memory_author_transaction_required");
+	if (!tableExists(db, "sent_memory_persons")) return;
+	db.prepare(`DELETE FROM sent_memory_persons WHERE copy_id =
+		(SELECT copy_id FROM memory_copy_identities WHERE memory_id = ?)`).run(memoryId);
 }
 
 /**

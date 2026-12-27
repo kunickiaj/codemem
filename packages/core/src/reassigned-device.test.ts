@@ -6,8 +6,8 @@ import {
 } from "./local-copy-removal.js";
 import { BOUNDARY, type Db, SELF } from "./memory-author-check-test-fixtures.js";
 import { recordCopyCreatedHere } from "./memory-copy-provenance.js";
-import { removePeerFromThisDevice } from "./peer-removal.js";
 import {
+	ASSIGNED_TO_NOBODY,
 	assignInDevices,
 	endAssignment,
 	LAPTOP,
@@ -16,6 +16,7 @@ import {
 	OUTSIDE_MOVES,
 	openAdasStore,
 	PHONE,
+	unpairLaptop,
 } from "./reassigned-device-test-fixtures.js";
 import { LEGACY_SHARED_REVIEW_SCOPE_ID } from "./reserved-space-ids.js";
 import { takeBackConfirmedPerson } from "./sent-memory-person.js";
@@ -78,7 +79,7 @@ function canForget(store: MemoryStore, id: number): boolean {
 	try {
 		return store.forgetForUser(id);
 	} catch (error) {
-		expect(error).toMatchObject({ code: "forget_device_reassigned" });
+		expect(error).toMatchObject({ code: "forget_device_not_yours" });
 		return false;
 	}
 }
@@ -99,9 +100,6 @@ async function compare<T>(steps: (store: MemoryStore) => T): Promise<{ off: T; o
 
 const assign = (store: MemoryStore, person: string, device = LAPTOP) =>
 	expect(assignInDevices(store.db as Db, device, person)).toMatchObject({ status: "applied" });
-
-const unpairLaptop = ({ db }: MemoryStore) =>
-	void removePeerFromThisDevice(db, { localDeviceId: SELF, peerDeviceId: LAPTOP });
 
 const COUNT = NAMED.length * 4;
 /** Every memory of the laptop, each once as it arrived and once changed here, then the phone's. */
@@ -245,39 +243,51 @@ describe.each(Object.entries(OUTSIDE_MOVES))("%s that gives the laptop to Mia", 
 		expect(on.map(({ may }) => may)).toEqual(laptopsThenPhones(NAMED_ADA));
 	});
 
-	it("stops counting once that assignment ends", async () => {
-		const store = await open(true);
-		move(store);
-		endAssignment(store);
-		expect(changeAll(store).every(({ may, forgotten }) => may && forgotten)).toBe(true);
+	it("still counts once that assignment ends, as without the check", async () => {
+		const { off, on } = await compare((store) => {
+			move(store);
+			endAssignment(store);
+			return changeAll(store);
+		});
+		expect(on).toEqual(off);
+		expect(on.map(({ may }) => may)).toEqual(laptopsThenPhones(NAMED_ADA));
 	});
 });
 
-it("removes the same copies from this device alone as without the check, and sends nothing", async () => {
-	const { off, on } = await compare((store) => {
-		OUTSIDE_MOVES["a Team setup"](store);
-		store.db
-			.prepare("UPDATE memory_items SET scope_id = ?, workspace_id = 'shared:default'")
-			.run(LEGACY_SHARED_REVIEW_SCOPE_ID);
-		return rowsOf(store).map(({ id }) => {
-			const offered = canRemoveLocalCopy(store, id);
-			const prepared = prepareLocalCopyRemoval(store, id);
-			const confirmation = prepared.status === "ready" ? prepared.confirmation : "none";
-			const { status } = removeLocalCopy(store, id, confirmation);
-			return { offered, prepared: prepared.status, removed: status === "removed" };
+it.each([
+	["is Mia's", OUTSIDE_MOVES["a Team setup"]],
+	["is nobody's", ASSIGNED_TO_NOBODY["no assignment and no pairing"]],
+])(
+	"removes the same copies from this device alone as without the check while the laptop %s, and sends nothing",
+	async (_, end) => {
+		const { off, on } = await compare((store) => {
+			end(store);
+			store.db
+				.prepare("UPDATE memory_items SET scope_id = ?, workspace_id = 'shared:default'")
+				.run(LEGACY_SHARED_REVIEW_SCOPE_ID);
+			return rowsOf(store).map(({ id }) => {
+				const offered = canRemoveLocalCopy(store, id);
+				const prepared = prepareLocalCopyRemoval(store, id);
+				const confirmation = prepared.status === "ready" ? prepared.confirmation : "none";
+				const { status } = removeLocalCopy(store, id, confirmation);
+				return { offered, prepared: prepared.status, removed: status === "removed" };
+			});
 		});
-	});
-	expect(on).toEqual(off);
-	expect(on).toEqual(
-		laptopsThenPhones(NAMED_ADA).map((own) => ({
-			...{ offered: !own, prepared: own ? "not_eligible" : "ready", removed: !own },
-		})),
-	);
-	const sent = opened.map(({ store }) =>
-		store.db.prepare("SELECT COUNT(*) FROM replication_ops WHERE device_id = ?").pluck().get(SELF),
-	);
-	expect(sent).toEqual([0, 0]);
-});
+		expect(on).toEqual(off);
+		expect(on).toEqual(
+			laptopsThenPhones(NAMED_ADA).map((own) => ({
+				...{ offered: !own, prepared: own ? "not_eligible" : "ready", removed: !own },
+			})),
+		);
+		const sent = opened.map(({ store }) =>
+			store.db
+				.prepare("SELECT COUNT(*) FROM replication_ops WHERE device_id = ?")
+				.pluck()
+				.get(SELF),
+		);
+		expect(sent).toEqual([0, 0]);
+	},
+);
 
 it("refuses a change when nothing says whom the sender named", async () => {
 	const store = await open(true);
@@ -298,15 +308,33 @@ it("refuses a change when nothing says whom the sender named", async () => {
 	);
 });
 
-/** Unpaired or without an assignment, the laptop is nobody else's, so its memories stay Ada's. */
-it.each([
-	["is unpaired", unpairLaptop],
-	["has no assignment", (store: MemoryStore) => void endAssignment(store)],
-])("lets Ada keep and change everything while the laptop %s", async (_, end) => {
-	const store = await open(true);
-	end(store);
-	expect(adas(store)).toEqual(Array(COUNT).fill(true));
-	expect(changeAll(store).every(({ may, forgotten }) => may && forgotten)).toBe(true);
+describe.each(Object.entries(ASSIGNED_TO_NOBODY))("a laptop with %s", (_, end) => {
+	it("leaves Ada its memories here, and the changes she could make without the check", async () => {
+		const { off, on } = await compare((store) => {
+			end(store);
+			return { mine: adas(store), changes: changeAll(store) };
+		});
+		expect(on.changes).toEqual(off.changes);
+		expect(on.changes.map(({ forgotten }) => forgotten)).toEqual(laptopsThenPhones(NAMED_ADA));
+		expect(on.mine).toEqual(Array(COUNT).fill(true));
+	});
+
+	it("refuses a change when nothing says whom the sender named", async () => {
+		const store = await open(true);
+		end(store);
+		store.db.exec("UPDATE sent_memory_persons SET unknown = 1, actor_id = NULL");
+		const onlyExact = [true, ...Array<boolean>(NAMED.length - 1).fill(false)];
+		expect(changeAll(store).map(({ may }) => may)).toEqual(laptopsThenPhones(onlyExact));
+	});
+});
+
+it("lets Ada change everything while the laptop is unpaired and still hers, as without the check", async () => {
+	const { off, on } = await compare((store) => {
+		unpairLaptop(store);
+		return { mine: adas(store), changes: changeAll(store) };
+	});
+	expect(on).toEqual(off);
+	expect(on.changes.every(({ may, forgotten }) => may && forgotten)).toBe(true);
 });
 
 it("answers as without the check when the laptop comes back with another key", async () => {

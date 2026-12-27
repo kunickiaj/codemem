@@ -8,9 +8,9 @@ import {
 	buildFilterBranchesWithContext,
 	buildFilterClausesWithContext,
 	canonicalMemoryKind,
+	ForgetDeviceNotYoursError,
 	ForgetHistoryUncertainError,
 	ForgetMemoryMovedError,
-	ForgetReassignedDeviceError,
 	fromJson,
 	normalizeHumanPresentationName,
 	parsePositiveMemoryId,
@@ -1238,7 +1238,7 @@ function forgetFailure(
 	if (err instanceof ForgetHistoryUncertainError || err instanceof ForgetMemoryMovedError) {
 		return [{ error: err.message, code: err.code }, 409];
 	}
-	if (err instanceof ForgetReassignedDeviceError) {
+	if (err instanceof ForgetDeviceNotYoursError) {
 		return [{ error: err.message, code: err.code }, 403];
 	}
 	const msg = err instanceof Error ? err.message : String(err);

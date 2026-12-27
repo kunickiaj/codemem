@@ -62,7 +62,7 @@ import {
 import { buildMemoryDedupKey, normalizeMemoryDedupTitle } from "./memory-dedup.js";
 import {
 	copiesOfMemory,
-	ForgetReassignedDeviceError,
+	ForgetDeviceNotYoursError,
 	isDeletedCopy,
 } from "./memory-forget-history.js";
 import { validateMemoryKind } from "./memory-kinds.js";
@@ -1844,13 +1844,13 @@ export class MemoryStore {
 		return (memoryId) => {
 			const row = stored.get(memoryId) as MemoryItem | undefined;
 			if (!row || !isOwned(row)) return false;
-			return ownedAsItArrived(this.db, row, { actorId: this.actorId, isOwned });
+			return ownedAsItArrived(this.db, row, isOwned);
 		};
 	}
 
 	/**
 	 * Whether this user may make a change to the memory that other devices receive, such as Forget. It
-	 * has to be theirs, and more than that when its device is somebody else's now.
+	 * has to be theirs, and not only because they once confirmed its device.
 	 */
 	mayChangeForOthers(memoryId: number): boolean {
 		return this.buildChangeForOthersPredicate()(memoryId);
@@ -1865,7 +1865,7 @@ export class MemoryStore {
 	 * what another device did to the memory since the first. It doesn't restore a missing op.
 	 * Throws, also without a write, ForgetMemoryMovedError when a move to another Space left this
 	 * copy behind, ForgetHistoryUncertainError when nothing here shows what hid it, and
-	 * ForgetReassignedDeviceError when `mayChangeForOthers` is the only thing against it.
+	 * ForgetDeviceNotYoursError when `mayChangeForOthers` is the only thing against it.
 	 *
 	 * `onlyIf` is asked under the lock too. A caller that found the memory by what this device shows
 	 * needs it: a refusal can hide the memory in between, and this would still forget it.
@@ -1880,7 +1880,7 @@ export class MemoryStore {
 					.where(eq(schema.memoryItems.id, memoryId))
 					.get();
 				if (!row || !this.memoryOwnedBySelf(row)) return false;
-				if (!this.mayChangeForOthers(memoryId)) throw new ForgetReassignedDeviceError();
+				if (!this.mayChangeForOthers(memoryId)) throw new ForgetDeviceNotYoursError();
 				// While sync pauses Forget, say nothing about this copy's history either.
 				this.assertSharedMutationAllowed(row.visibility);
 				// While the Space is refused, hidden copies in other Spaces don't change the answer.

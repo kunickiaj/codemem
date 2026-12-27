@@ -78,6 +78,13 @@ it("is written only where a received memory is stored", () => {
 	});
 });
 
+it("is ended for a memory that stays only by a claim of its device", () => {
+	expect(countByFile(/\bendSentPerson\(/g)).toEqual({
+		"core/src/sent-memory-person.ts": 1,
+		"viewer-server/src/routes/sync.ts": 1,
+	});
+});
+
 it("is written as unknown only by an import", () => {
 	expect(countByFile(/\brecordImportedPerson\(/g)).toEqual({
 		"core/src/export-import.ts": 1,

@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
 	FORGETTABLE,
 	forgettableAtEachPoint,
-	REASSIGNED_REFUSAL,
+	NOT_YOURS_REFUSAL,
 } from "../../../core/src/reassigned-device-test-fixtures.js";
 import { forgetMemoryCommand } from "./memory.js";
 
@@ -36,7 +36,7 @@ it.each([false, true])(
 			return status === "forgotten";
 		});
 		expect(answers).toEqual(FORGETTABLE);
-		const { code, message } = REASSIGNED_REFUSAL;
+		const { code, message } = NOT_YOURS_REFUSAL;
 		if (on) expect([...refusals]).toEqual([JSON.stringify({ error: code, message })]);
 	},
 );

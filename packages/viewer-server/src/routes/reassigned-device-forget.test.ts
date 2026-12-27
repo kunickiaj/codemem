@@ -1,11 +1,13 @@
+import type { MemoryStore } from "@codemem/core";
 import { afterEach, expect, it, vi } from "vitest";
 import {
+	ASSIGNED_TO_NOBODY,
 	FORGETTABLE,
 	forgettableAtEachPoint,
 	LAPTOP,
 	NAMED,
+	NOT_YOURS_REFUSAL,
 	openAdasStore,
-	REASSIGNED_REFUSAL,
 } from "../../../core/src/reassigned-device-test-fixtures.js";
 import { createApp } from "../index.js";
 
@@ -20,13 +22,18 @@ const PROJECT = "https://git.example.invalid/ada/shop.git";
 let close = () => {};
 afterEach(() => close());
 
-/** Ada's store after another system gave her laptop to Mia. */
-async function open(on: boolean) {
+const givenToMia = ({ db }: MemoryStore) =>
+	void db
+		.prepare("UPDATE identity_devices SET identity_id = 'mia' WHERE device_id = ?")
+		.run(LAPTOP);
+
+/** Ada's store after another system gave her laptop to Mia, or after the given change. */
+async function open(on: boolean, change = givenToMia) {
 	check.on = on;
 	const fixture = await openAdasStore();
 	close = fixture.close;
 	const { db } = fixture.store;
-	db.prepare("UPDATE identity_devices SET identity_id = 'mia' WHERE device_id = ?").run(LAPTOP);
+	change(fixture.store);
 	db.prepare("UPDATE sessions SET git_remote = ?, project = 'shop'").run(PROJECT);
 	const app = createApp({ storeFactory: () => fixture.store });
 	const post = async (url: string, body: object) => {
@@ -57,7 +64,7 @@ it("refuses to forget a memory of the laptop that only a confirmation made Ada's
 	const [namedAda, namedNobody] = [memories[0], memories.at(-1)];
 	expect(await opened.post("/api/memories/forget", { memory_id: namedNobody })).toEqual({
 		status: 403,
-		body: { error: REASSIGNED_REFUSAL.message, code: REASSIGNED_REFUSAL.code },
+		body: { error: NOT_YOURS_REFUSAL.message, code: NOT_YOURS_REFUSAL.code },
 	});
 	expect([forgotten(opened), sentDeletions(opened)]).toEqual([[], 0]);
 	expect((await opened.post("/api/memories/forget", { memory_id: namedAda })).status).toBe(200);
@@ -65,8 +72,8 @@ it("refuses to forget a memory of the laptop that only a confirmation made Ada's
 });
 
 /** What Forget of the whole Project counts, deletes and sends. */
-async function forgetProject(on: boolean) {
-	const opened = await open(on);
+async function forgetProject(on: boolean, change: typeof givenToMia) {
+	const opened = await open(on, change);
 	const route = "/api/sync/projects/forget";
 	const { body } = await opened.post(route, { workspace_identity: PROJECT });
 	const { confirmation_token, ...preview } = body.preview as Record<string, unknown>;
@@ -78,16 +85,23 @@ async function forgetProject(on: boolean) {
 	return result;
 }
 
-it("forgets the same memories of a Project as without the check", { timeout: 20_000 }, async () => {
-	const off = await forgetProject(false);
-	expect(await forgetProject(true)).toEqual(off);
-	const count = NAMED.length * 4;
-	expect(off).toMatchObject({ status: 200, sent: count - 6 });
-	expect(off.preview).toMatchObject({
-		local_owned_memory_count: count - 6,
-		peer_owned_memory_count: 6,
-	});
-});
+it.each([
+	["is Mia's", givenToMia],
+	["is nobody's", ASSIGNED_TO_NOBODY["no assignment"]],
+])(
+	"forgets the same memories of a Project as without the check while the laptop %s",
+	{ timeout: 20_000 },
+	async (_, change) => {
+		const off = await forgetProject(false, change);
+		expect(await forgetProject(true, change)).toEqual(off);
+		const count = NAMED.length * 4;
+		expect(off).toMatchObject({ status: 200, sent: count - 6 });
+		expect(off.preview).toMatchObject({
+			local_owned_memory_count: count - 6,
+			peer_owned_memory_count: 6,
+		});
+	},
+);
 
 it.each([false, true])(
 	"forgets the same memories at every point, with the check %s",
