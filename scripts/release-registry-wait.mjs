@@ -17,7 +17,7 @@ const REQUEST_TIMEOUT_MS = 30_000;
 /** Returns why `name@version` can't be installed yet, or null when it can. */
 export async function installProblem(name, version, { fetch = globalThis.fetch } = {}) {
 	try {
-		const metadata = await fetch(`${REGISTRY}/${name.replace("/", "%2f")}`, {
+		const metadata = await fetch(`${REGISTRY}/${name.replaceAll("/", "%2f")}`, {
 			headers: { accept: "application/vnd.npm.install-v1+json" },
 			signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
 		});
