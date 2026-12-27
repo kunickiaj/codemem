@@ -27,7 +27,8 @@ works as it did before migration `0067`.
   - for the group: one of its Spaces has an active membership
 - That covers every way to enroll a device: by an admin, by an approved join request, by
   any kind of invitation, by owner sign-in and by a rejoin. A new device without such a
-  membership can still enroll. It receives no Space.
+  membership can still enroll. In an adopted group, a Team can then give it access. See
+  [Give a device access after an event](#give-a-device-access-after-an-event).
 - The membership isn't revoked instead, because a revoked membership can't be granted
   again. An admin can revoke it directly. This rule then no longer refuses the change.
 - While a group is frozen, a device that is off and still has a membership can't be
@@ -250,6 +251,51 @@ audience edit's.
 it, and `coordinator-team-roster-route.ts` serves both. `coordinator-access-edit-route.ts` holds
 the checks that both kinds of route share.
 
+## Give a device access after an event
+
+In an adopted group, some events can make a Team admit a device. The coordinator then adds the
+device to the Spaces of that Team, without an admin. No group is adopted yet, so no event adds
+access today.
+
+| Event | Stored as |
+|---|---|
+| A person enrolls a new device by signing in | `owner_enrolled` |
+| A device gets its first ownership record, or its person on an enrollment, with its first account link or during device setup | `device_claimed` |
+| A device moves to another person | `device_rebound` |
+| A removed device rejoins | `device_rejoined` |
+| An admin turns on a device that was off | `device_enabled` |
+
+- A Space gets the device when a Team that it names admits it and no Team that it names refuses
+  it. Each Space counts alone, so one event can add the device to one Space and not to another.
+- When the device's person was removed from any Team that the Space names, the device waits, also
+  when another Team of the Space still admits the person. An edit would add the device, because
+  there an admin confirms it.
+- **Only a Team adds access this way.** When the audience names the person or the device itself,
+  the device waits until an admin edits that Space. The preview lists it under `gains`.
+- A Space that the device was ever a member of stays as it is. A revoked membership is never made
+  active again.
+- **An event never adds the first device in a group.** The first edit that adds one needs
+  `admin_devices_upgraded: true`, and an event can't ask for it. Until such an edit, every device
+  waits.
+- **The device's person needs a linked account at that moment.** The ownership record stays when
+  the account is disconnected or revoked, but an event then adds nothing. An edit can still add
+  the device.
+- An event never ends a membership. When it makes a Team refuse the device, the next edit does,
+  and until then `needs_review` lists the device.
+- An invitation, a join request and an enrollment by an admin add nothing. They refuse a device or
+  a key that has an ownership record, and a Team admits no device without one.
+- The memberships are added in their own transaction or D1 batch, after the event is stored. It
+  uses only what is stored by then. When something refuses the device in between, nothing is
+  added.
+- **When adding access fails, the event is still successful.** The device has no access then, and
+  the next preview lists it under `gains`. Neither the device nor its owner is told.
+- Evidence that is out of date about this device makes it wait, and so does a Team without a
+  roster. Evidence about another device doesn't matter here, although it stops an edit.
+- Each added membership has a receipt and an audit row, whose actor type is `device_event`. The
+  row in `coordinator_access_commits` has the kind `event`, the event and the device.
+
+`coordinator-event-grants.ts` holds these rules.
+
 ## Remove a person from a Team
 
 `POST /v1/admin/team-member-removals` records that a person was removed from a Team. In an open
@@ -326,6 +372,6 @@ device enrolled in that group with the blocked key.
 
 `coordinator-group-access-gate.ts` holds the check, and `coordinator-restored-access.ts`
 the one for changes that restore access. `coordinator-membership-writers.test.ts` lists
-every statement that writes a Space membership or can take a Team out of a Space, and
-`coordinator-enrollment-writers.test.ts` every statement that can leave a device enrolled
-and on.
+every statement that writes a Space membership or can take a Team out of a Space, and every call
+that adds access after an event. `coordinator-enrollment-writers.test.ts` lists every statement
+that can leave a device enrolled and on.

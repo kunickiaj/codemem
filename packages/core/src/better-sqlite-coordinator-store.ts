@@ -246,6 +246,7 @@ import {
 	ENROLLMENT_OWNERSHIP_COLUMNS,
 	withEnrollmentOwnership,
 } from "./coordinator-enrollment-ownership.js";
+import { grantAccessAfterEvent } from "./coordinator-event-grants.js";
 import {
 	type CoordinatorIdentityGroupGrant,
 	type CoordinatorIdentityGroupGrantIssueInput,
@@ -1520,6 +1521,7 @@ function rawSqliteAuthBackend(db: DatabaseType): AuthLinkBackend {
 	const changes = (statement: AuthLinkStatement) =>
 		db.prepare(statement.sql).run(...statement.values).changes;
 	return {
+		checkTemp: true,
 		all: async <T>(statement: AuthLinkStatement) =>
 			db.prepare(statement.sql).all(...statement.values) as T[],
 		first: async <T>(statement: AuthLinkStatement) =>
@@ -2445,48 +2447,57 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		assertLegacyDeviceScope(groupId, deviceId);
 		if (typeof enabled !== "boolean") throw new Error("invalid_input");
 		if (enabled) {
-			try {
-				return this.db
-					.transaction(() => {
-						const publicKey = captureLegacyEnrollmentPublicKey(
-							this.db
-								.prepare(
-									"SELECT public_key FROM enrolled_devices WHERE group_id = ? AND device_id = ?",
-								)
-								.get(groupId, deviceId) ?? null,
-						);
-						const input = {
-							groupId,
-							deviceId,
-							publicKey,
-							keyId: publicKey === null ? null : enrollmentRevocationKeyId(publicKey),
-							storeKeyId: this.hasRemovalSchema(),
-						};
-						if (publicKey !== null) {
-							assertRestoresNoAccess(
-								this.db,
-								groupsRestoringDevice({ groupIds: [groupId], deviceId, publicKey }),
-							);
-							const raise = enableMembershipEpochStatement(input, nowISO());
-							this.db.prepare(raise.sql).run(...raise.values);
-							const write = legacyEnableWriteStatement(input);
-							const result = this.db.prepare(write.sql).run(...write.values);
-							if (legacyDeviceWriteChanges({ meta: result }) === 1) return true;
-						} else if (!input.storeKeyId) return false;
-						const denial = legacyEnableDenialStatement(input);
-						return legacyEnableDenied(this.db.prepare(denial.sql).get(...denial.values));
-					})
-					.immediate();
-			} catch (error) {
-				legacyDeviceAuthorizationFailure(error);
-			}
+			const { on, wasOff } = this.turnDeviceOn(groupId, deviceId);
+			const event = { event: "device_enabled", deviceId, groupIds: [groupId] } as const;
+			if (on && wasOff) await grantAccessAfterEvent(this.schemaBackend, event);
+			return on;
 		}
 		return (
 			this.db
 				.prepare(`UPDATE enrolled_devices SET enabled = ?
 				 WHERE group_id = ? AND device_id = ?`)
-				.run(enabled ? 1 : 0, groupId, deviceId).changes > 0
+				.run(0, groupId, deviceId).changes > 0
 		);
+	}
+
+	/** Also says whether the device was off, because turning it on again changes nothing. */
+	private turnDeviceOn(groupId: string, deviceId: string): { on: boolean; wasOff: boolean } {
+		try {
+			return this.db
+				.transaction(() => {
+					const row = this.db
+						.prepare(
+							"SELECT public_key, enabled FROM enrolled_devices WHERE group_id = ? AND device_id = ?",
+						)
+						.get(groupId, deviceId) as { enabled: number } | undefined;
+					const wasOff = row?.enabled === 0;
+					const publicKey = captureLegacyEnrollmentPublicKey(row ?? null);
+					const input = {
+						groupId,
+						deviceId,
+						publicKey,
+						keyId: publicKey === null ? null : enrollmentRevocationKeyId(publicKey),
+						storeKeyId: this.hasRemovalSchema(),
+					};
+					if (publicKey !== null) {
+						assertRestoresNoAccess(
+							this.db,
+							groupsRestoringDevice({ groupIds: [groupId], deviceId, publicKey }),
+						);
+						const raise = enableMembershipEpochStatement(input, nowISO());
+						this.db.prepare(raise.sql).run(...raise.values);
+						const write = legacyEnableWriteStatement(input);
+						const result = this.db.prepare(write.sql).run(...write.values);
+						if (legacyDeviceWriteChanges({ meta: result }) === 1) return { on: true, wasOff };
+					} else if (!input.storeKeyId) return { on: false, wasOff };
+					const denial = legacyEnableDenialStatement(input);
+					const on = legacyEnableDenied(this.db.prepare(denial.sql).get(...denial.values));
+					return { on, wasOff };
+				})
+				.immediate();
+		} catch (error) {
+			legacyDeviceAuthorizationFailure(error);
+		}
 	}
 
 	/**

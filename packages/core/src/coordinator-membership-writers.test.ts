@@ -106,6 +106,9 @@ it("lists every statement that can take a Team out of a Space", () => {
 /**
  * A Team that takes reviewed devices only starts to refuse a device when the device gets a person
  * on its roster. No edit runs then, so a removal of that person has to expect the membership.
+ *
+ * A Team can also start to admit the device. So whoever writes an ownership record calls
+ * `grantAccessAfterEvent` once it is stored. A person on the enrollment alone admits nothing.
  */
 it("lists every statement that gives an enrolled device a person", () => {
 	const owns = /\b(INSERT\s+INTO)\s+(?:main\.)?coordinator_device_ownership_bindings\b/gi;
@@ -124,6 +127,21 @@ it("lists every statement that gives an enrolled device a person", () => {
 		"core/src/coordinator-device-rebind-commit.ts": ["UPDATE"],
 		"core/src/coordinator-legacy-device-ownership.ts": ["UPDATE", "UPDATE"],
 		"core/src/d1-coordinator-store.ts": ["UPDATE", "UPDATE", "UPDATE", "UPDATE"],
+	});
+});
+
+/** An event that can make a Team admit a device. It adds nothing in the event's own write. */
+it("lists every call that adds access after an event", () => {
+	expect(matches(/\b(await grantAccessAfterEvent)\(/g)).toEqual({
+		// Turning a device on.
+		"core/src/better-sqlite-coordinator-store.ts": ["await grantAccessAfterEvent"],
+		"core/src/d1-coordinator-store.ts": ["await grantAccessAfterEvent"],
+		// The first ownership record, with the first account link or during device setup.
+		"core/src/coordinator-auth-link.ts": ["await grantAccessAfterEvent"],
+		"core/src/coordinator-device-claim-binding.ts": ["await grantAccessAfterEvent"],
+		"core/src/coordinator-device-rebind-commit.ts": ["await grantAccessAfterEvent"],
+		"core/src/coordinator-device-rejoin-finalize.ts": ["await grantAccessAfterEvent"],
+		"core/src/coordinator-owner-enrollment-commit.ts": ["await grantAccessAfterEvent"],
 	});
 });
 

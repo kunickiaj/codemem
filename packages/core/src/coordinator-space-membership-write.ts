@@ -1,7 +1,10 @@
 import type { AccessLoss } from "./coordinator-audience-derivation.js";
 import type { AuthLinkStatement } from "./coordinator-auth-link.js";
 
-/** The actor type of a membership change that an audience or Team edit made. */
+/**
+ * The actor type of a membership change that an audience or Team edit made. A grant that has it
+ * shows that an admin confirmed that every admin device runs 0.53 or newer.
+ */
 export const AUDIENCE_ACTOR_TYPE = "space_audience";
 
 /** What a commit changes in one Space. */
@@ -17,7 +20,8 @@ export interface SpaceMembershipChanges {
 export interface MembershipWrite {
 	/** Names the commit row that this write belongs to. */
 	readonly commitId: string;
-	readonly signedBy: string;
+	/** Who or what the audit rows name. */
+	readonly actor: { readonly type: string; readonly id: string };
 	readonly now: string;
 	readonly spaces: readonly SpaceMembershipChanges[];
 }
@@ -85,7 +89,7 @@ const endingRequestSql = (row: "m" | "r") => `json_object('commitId', ?,
  * no conflict clause, so it can't bring back a membership that was revoked.
  */
 function changeStatements(write: MembershipWrite, changes: string): AuthLinkStatement[] {
-	const { commitId, signedBy, now } = write;
+	const { commitId, actor, now } = write;
 	const receiptValues = [effectPrefix(commitId), commitId, now, now, changes];
 	const receipts = (sql: string) => `INSERT INTO main.coordinator_scope_membership_effect_receipts(
 	 effect_id, action, request_json, outcome_applied, scope_id, device_id, role, status,
@@ -112,10 +116,7 @@ function changeStatements(write: MembershipWrite, changes: string): AuthLinkStat
 			 WHERE json_extract(c.value, '$[2]') = 'revoke'`),
 			values: receiptValues,
 		},
-		...revocationStatements(
-			{ sql: OWN_RECEIPTS, values: ownReceipts(commitId) },
-			{ type: AUDIENCE_ACTOR_TYPE, id: signedBy },
-		),
+		...revocationStatements({ sql: OWN_RECEIPTS, values: ownReceipts(commitId) }, actor),
 		{
 			sql: `INSERT INTO main.coordinator_scope_memberships(
 			 scope_id, device_id, role, status, membership_epoch, coordinator_id, group_id,

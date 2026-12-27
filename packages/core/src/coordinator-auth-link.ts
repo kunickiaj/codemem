@@ -84,6 +84,7 @@ import {
 	readFirstLinkDeviceClaimOwnershipComplete,
 } from "./coordinator-device-claim-binding.js";
 import { ed25519KeyIdForRevocation } from "./coordinator-ed25519-key-id-compat.js";
+import { grantAccessAfterEvent } from "./coordinator-event-grants.js";
 import { readNegativeOwnerConsistency } from "./coordinator-owner-negative-read-set.js";
 
 export * from "./coordinator-auth-link-contract.js";
@@ -92,6 +93,8 @@ export interface AuthLinkStatement {
 	values: (string | number | null)[];
 }
 export interface AuthLinkBackend {
+	/** Set on SQLite, where the connection can have temporary triggers. D1 has none. */
+	readonly checkTemp?: true;
 	/** Internal predicate preparation only; consumers must use checked SQL for output/writes. */
 	prepareAuthLinkSource?: (
 		attemptId: string,
@@ -1479,7 +1482,7 @@ export class AuthLinkOperations implements CoordinatorAuthLinkStore {
 				promoteAuthLinkProfile(c.coordinatorId, i.attemptId, linkId),
 				...(await initialConnectionFloor(this.backend, c.coordinatorId, linkId)),
 				...provenanceStatements(i, c, linkId),
-				...binding,
+				...binding.statements,
 			]);
 		} catch (error) {
 			if (
@@ -1490,9 +1493,17 @@ export class AuthLinkOperations implements CoordinatorAuthLinkStore {
 			if (isDeviceClaimBindingConflict(error)) return rejected("attempt_unavailable");
 			throw authPersistenceError(error, "auth_link_persistence_error");
 		}
-		return this.deviceReceipt(i, c, now, linkId, await this.finalizeSource(i, c, now), {
-			requireCompleteBinding: true,
-		});
+		const receipt = await this.deviceReceipt(
+			i,
+			c,
+			now,
+			linkId,
+			await this.finalizeSource(i, c, now),
+			{ requireCompleteBinding: true },
+		);
+		if (receipt.kind === "applied" && binding.changesOwner)
+			await grantAccessAfterEvent(this.backend, { event: "device_claimed", deviceId: i.deviceId });
+		return receipt;
 	}
 	private async prepareFirstClaimBinding(
 		i: FinalizeRequest,
@@ -1501,8 +1512,8 @@ export class AuthLinkOperations implements CoordinatorAuthLinkStore {
 		linkId: string,
 		row: Attempt,
 		connections: boolean,
-	): Promise<AuthLinkStatement[] | null> {
-		if (row.prior_link_id) return [];
+	): Promise<{ statements: AuthLinkStatement[]; changesOwner: boolean } | null> {
+		if (row.prior_link_id) return { statements: [], changesOwner: false };
 		const plan = await prepareFirstLinkDeviceClaimBinding(
 			this.backend,
 			{ signer: i.signer, currentIdentityId: i.identityId },
@@ -1510,7 +1521,7 @@ export class AuthLinkOperations implements CoordinatorAuthLinkStore {
 			now,
 		);
 		if (!plan) return null;
-		return deviceClaimBindingStatements(
+		const statements = deviceClaimBindingStatements(
 			plan,
 			globalThis.crypto.randomUUID(),
 			globalThis.crypto.randomUUID(),
@@ -1522,6 +1533,8 @@ export class AuthLinkOperations implements CoordinatorAuthLinkStore {
 				},
 			},
 		);
+		// The device can have an ownership record already, on every enrollment. Nothing changes then.
+		return { statements, changesOwner: !plan.existingBinding || plan.nullCount > 0 };
 	}
 	private async finalizeSource(
 		i: FinalizeRequest,

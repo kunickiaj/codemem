@@ -4,6 +4,7 @@ import {
 	deviceClaimEvidenceSql,
 	input,
 	NOW,
+	seedBindingSql,
 	seedClaimSql,
 	seedEnrollmentSql,
 	seedKeyRevocationSql,
@@ -23,14 +24,17 @@ import {
 } from "./coordinator-auth-link-test-fixtures.js";
 import { EXPECTED_KEY_ID } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { changeEnrollmentKeySql } from "./coordinator-enrollment-test-fixtures.js";
+import { addedByEvent, teamSpace } from "./coordinator-event-grants-test-fixture.js";
+import { fixtureOf } from "./coordinator-space-audience-sqlite-test-fixture.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
-const request = () =>
+const request = (signer = input.signer) =>
 	attempt({
 		authority: { kind: "device_claim", identityId: input.identityId },
-		signer: input.signer,
+		signer,
 		browserStartHash: "e".repeat(64),
 	});
-const proof = () => finalize({ signer: input.signer, fingerprint: input.signer.fingerprint });
+const proof = (signer = input.signer) => finalize({ signer, fingerprint: signer.fingerprint });
 const applied = { kind: "applied" };
 const rejected = { kind: "rejected" };
 const device = { kind: "device" as const, signer: input.signer };
@@ -54,9 +58,14 @@ function snapshot(f: LinkFixture, options: { unchangedOnly?: boolean } = {}) {
 		)
 		.map(({ name }) => [name, f.db.prepare(`SELECT * FROM "${name}"`).all()]);
 }
-async function confirmed(f: LinkFixture) {
+async function confirmed(f: LinkFixture, signer = input.signer) {
 	f.db.exec(seedEnrollmentSql);
-	expect(await f.store.createAuthLinkAttempt(request(), f.cfg)).toMatchObject({ kind: "created" });
+	f.db
+		.prepare("UPDATE enrolled_devices SET fingerprint = ? WHERE device_id = ?")
+		.run(signer.fingerprint, signer.deviceId);
+	expect(await f.store.createAuthLinkAttempt(request(signer), f.cfg)).toMatchObject({
+		kind: "created",
+	});
 	const start = {
 		...materials(),
 		purpose: "link" as const,
@@ -86,6 +95,37 @@ async function confirmed(f: LinkFixture) {
 }
 for (const backend of ["SQLite", "D1"] as const) {
 	const test = backendTest(backend);
+	test.for([
+		["gets its ownership record", { owned: null, person: null }, true],
+		["gets its person on an enrollment", { owned: "owner_enrollment", person: null }, true],
+		[
+			"gets its person, with an ownership record that no sign-in made",
+			{ owned: "reviewed_legacy_migration", person: null },
+			false,
+		],
+		["has both already", { owned: "owner_enrollment", person: input.identityId }, false],
+	] as const)(`${backend} access of a device that %s`, async ([, before, adds], { fixture: f }) => {
+		const { publicKey, groupId, deviceId } = input.signer;
+		const signer = { ...input.signer, fingerprint: fingerprintPublicKey(publicKey) };
+		await confirmed(f, signer);
+		const { query } = fixtureOf(f);
+		await query(
+			"UPDATE enrolled_devices SET key_id = ?, identity_id = ? WHERE device_id = ?",
+			EXPECTED_KEY_ID,
+			before.person,
+			deviceId,
+		);
+		if (before.owned) f.db.exec(seedBindingSql.replace("reviewed_legacy_migration", before.owned));
+		const { coordinatorId } = f.cfg;
+		const { identityId } = input;
+		const scopeId = await teamSpace(query, { groupId, coordinatorId, identityId });
+
+		expect(await f.store.finalizeAuthLinkAttempt(proof(signer), f.cfg)).toMatchObject(applied);
+
+		expect(await addedByEvent(query, scopeId)).toEqual(
+			adds ? [{ deviceId, status: "active", event: "device_claimed" }] : [],
+		);
+	});
 	test(`${backend} commits coherent proof, link, audit and receipt`, async ({ fixture: f }) => {
 		// Arrange: browser metadata is trusted test input, never a Google network call.
 		await confirmed(f);

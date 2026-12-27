@@ -36,21 +36,22 @@ const acceptedCallback = {
 	account: { issuer: pin.issuer, subject: "private-subject" },
 };
 
-export async function prepareConfirmation(
-	db: Fixture,
-	options: {
-		generation?: number;
-		key?: { publicKey: string; keyId: string };
-		alias?: true;
-		/** Adds a removal from group-b, where the same key is turned off under another device ID. */
-		turnedOffGroup?: true;
-		leaveBrowserClaimed?: true;
-		browserStartHash?: string;
-		scope?: DeviceRejoinConfirmationScope;
-	} = {},
-) {
+interface ConfirmationOptions {
+	generation?: number;
+	key?: { publicKey: string; keyId: string; fingerprint?: string };
+	alias?: true;
+	/** Adds a removal from group-b, where the same key is turned off under another device ID. */
+	turnedOffGroup?: true;
+	leaveBrowserClaimed?: true;
+	browserStartHash?: string;
+	scope?: DeviceRejoinConfirmationScope;
+}
+
+export async function prepareConfirmation(db: Fixture, options: ConfirmationOptions = {}) {
 	const pin = options.scope ?? confirmationScope;
 	const key = options.key ?? { publicKey: "fixture-key", keyId };
+	const { fingerprint = "fingerprint" } = options.key ?? {};
+	const removed = [key.publicKey, fingerprint, key.keyId];
 	await seedGenesis(db);
 	await db.run(
 		`INSERT INTO coordinator_device_ownership_bindings
@@ -63,35 +64,34 @@ export async function prepareConfirmation(
 	await db.run(
 		`INSERT INTO coordinator_device_removals
 	(removal_seq,removal_id,group_id,device_id,public_key,fingerprint,key_id,identity_id,removed_at)
-	VALUES (1,'removal','group-a','removed',?,'fingerprint',?,'identity-a','then')`,
-		key.publicKey,
-		key.keyId,
+	VALUES (1,'removal','group-a','removed',?,?,?,'identity-a','then')`,
+		...removed,
 	);
 	if (options.alias)
 		await db.run(
 			`INSERT INTO coordinator_device_removals
 		(removal_seq,removal_id,group_id,device_id,public_key,fingerprint,key_id,identity_id,removed_at)
-		VALUES (2,'alias-removal','group-a','alias',?,'fingerprint',?,'identity-a','then')`,
-			key.publicKey,
-			key.keyId,
+		VALUES (2,'alias-removal','group-a','alias',?,?,?,'identity-a','then')`,
+			...removed,
 		);
 	await db.run(
 		`INSERT INTO coordinator_device_rejoin_attempts
 	(coordinator_id,attempt_id,origin,device_id,public_key,key_id,fingerprint,identity_id,binding_id,
 	issuer,auth_config_revision,removal_digest,own_tombstones_json,alias_removal_seqs_json,
 	browser_start_hash,loopback_redirect,created_at_ms,expires_at_ms)
-	VALUES (?,?,?,'removed',?,?,'fingerprint','identity-a','binding',?,?,'digest',
+	VALUES (?,?,?,'removed',?,?,?,'identity-a','binding',?,?,'digest',
 	?,?,?,'http://127.0.0.1:1234/codemem/auth/complete',?,?)`,
 		pin.coordinatorId,
 		pin.attemptId,
 		pin.origin,
 		key.publicKey,
 		key.keyId,
+		fingerprint,
 		pin.issuer,
 		pin.authConfigRevision,
 		JSON.stringify([
-			[1, "group-a", key.publicKey, "fingerprint"],
-			...(options.turnedOffGroup ? [[3, "group-b", key.publicKey, "fingerprint"]] : []),
+			[1, "group-a", key.publicKey, fingerprint],
+			...(options.turnedOffGroup ? [[3, "group-b", key.publicKey, fingerprint]] : []),
 		]),
 		options.alias ? "[2]" : "[]",
 		options.browserStartHash ?? "e".repeat(64),
@@ -113,20 +113,25 @@ export async function prepareConfirmation(
 }
 
 /** The enrollment comes first, because a removed key can't be enrolled again. */
-async function seedTurnedOffGroup(db: Fixture, key: { publicKey: string; keyId: string }) {
+async function seedTurnedOffGroup(
+	db: Fixture,
+	{ fingerprint = "fingerprint", ...key }: NonNullable<ConfirmationOptions["key"]>,
+) {
 	await db.run("INSERT INTO groups (group_id,created_at) VALUES ('group-b','then')");
 	await db.run(
 		`INSERT INTO enrolled_devices
 	(group_id,device_id,public_key,fingerprint,enabled,created_at,key_id)
-	VALUES ('group-b','twin',?,'fingerprint',0,'then',?)`,
+	VALUES ('group-b','twin',?,?,0,'then',?)`,
 		key.publicKey,
+		fingerprint,
 		key.keyId,
 	);
 	await db.run(
 		`INSERT INTO coordinator_device_removals
 	(removal_seq,removal_id,group_id,device_id,public_key,fingerprint,key_id,identity_id,removed_at)
-	VALUES (3,'removal-b','group-b','removed',?,'fingerprint',?,'identity-a','then')`,
+	VALUES (3,'removal-b','group-b','removed',?,?,?,'identity-a','then')`,
 		key.publicKey,
+		fingerprint,
 		key.keyId,
 	);
 }

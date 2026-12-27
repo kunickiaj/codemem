@@ -18,6 +18,7 @@ import {
 	ed25519KeyIdForRevocation,
 	parseSshEd25519PublicKeyForRevocation,
 } from "./coordinator-ed25519-key-id-compat.js";
+import { grantAccessAfterEvent } from "./coordinator-event-grants.js";
 
 /** Finalized rebinds allowed per target Identity in any 24 hours (ADR 0005 Section 8). */
 export const DEVICE_REBIND_DAILY_LIMIT = 3;
@@ -478,9 +479,9 @@ export async function commitDeviceRebind(
 	const receipt = await readDeviceRebindReceipt(backend, row.coordinator_id, row.attempt_id);
 	if (!receipt) return { kind: "refused" };
 	// A concurrent exact retry may have won; this call then wrote nothing itself.
-	return receipt.bindingId === bindingId
-		? { kind: "committed", receipt }
-		: { kind: "prior_commit", receipt };
+	if (receipt.bindingId !== bindingId) return { kind: "prior_commit", receipt };
+	await grantAccessAfterEvent(backend, { event: "device_rebound", deviceId: receipt.deviceId });
+	return { kind: "committed", receipt };
 }
 
 /** An exact retry carries the same completion secret and the same signature. */

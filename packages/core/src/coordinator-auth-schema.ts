@@ -57,6 +57,7 @@ export function withCoordinatorAuthSchema(
 	options: { connections?: boolean } = {},
 ): AuthLinkBackend {
 	return {
+		...(backend.checkTemp && { checkTemp: backend.checkTemp }),
 		prepareAuthLinkSource: (...args) => captureAuthLinkSource(backend, ...args),
 		prepareAuthLinkBrowserSource: (...args) => captureAuthLinkBrowserSource(backend, ...args),
 		readAuthSchemaState: () => readConnectionSchemaState(backend),

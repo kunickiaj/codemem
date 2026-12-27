@@ -11,7 +11,7 @@ import {
 	type SpaceTarget,
 } from "./coordinator-space-audience-plan.js";
 import { entryRow } from "./coordinator-space-audience-read.js";
-import { membershipStatements } from "./coordinator-space-membership-write.js";
+import { AUDIENCE_ACTOR_TYPE, membershipStatements } from "./coordinator-space-membership-write.js";
 import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
 import { matchesEnrollmentKeyEvidence } from "./coordinator-team-roster-choice-evidence.js";
 
@@ -121,6 +121,12 @@ function audienceStatements(write: Write): AuthLinkStatement[] {
 	];
 }
 
+/** What the audit rows of an audience or roster edit name. */
+export const editor = ({ signedBy }: { readonly signedBy: string }) => ({
+	type: AUDIENCE_ACTOR_TYPE,
+	id: signedBy,
+});
+
 type Backend = Required<Pick<AuthLinkBackend, "first" | "readBatch" | "batch">>;
 
 /**
@@ -149,7 +155,7 @@ export async function commitSpaceAudience(
 	};
 	const written = await writeGuarded(backend, guards, [
 		...audienceStatements(write),
-		...membershipStatements({ ...write, spaces: [plan] }),
+		...membershipStatements({ ...write, actor: editor(write), spaces: [plan] }),
 	]);
 	if (written !== "committed") return refuse("audience_plan_changed");
 	return { ...plan, kind: "committed", commitId };
