@@ -35,6 +35,7 @@ const copy = (change: Partial<StoredCopy> = {}): StoredCopy => ({
 	revision: 1,
 	space: "red",
 	received: false,
+	listed: false,
 	...change,
 });
 
@@ -107,6 +108,11 @@ describe("the ledger's properties", () => {
 			breaks: "withheld-after-revocation",
 			actions: [revoke, settle, write],
 			copies: { ada: copy(), bix: copy() },
+		},
+		{
+			breaks: "lists-nothing-it-holds",
+			actions: [write, settle],
+			copies: { ...EVERYONE, cal: copy({ listed: true }) },
 		},
 	])("$breaks fails when it should ($actions.length actions)", ({ breaks, actions, copies }) => {
 		const ledger = after(...actions);

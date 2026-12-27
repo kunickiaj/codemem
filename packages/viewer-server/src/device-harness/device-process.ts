@@ -6,6 +6,7 @@
  * Started by `harness.ts`, which passes a DeviceSpec as the only argument. Stopping the process and
  * starting it again on the same directory is a restart.
  */
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import {
 	buildPairingPayload,
@@ -34,6 +35,7 @@ import {
 	type DeviceReport,
 	type DeviceSpec,
 	repositoryOf,
+	type StoredCopy,
 } from "./protocol.js";
 
 const spec = JSON.parse(process.argv[2] ?? "") as DeviceSpec;
@@ -171,6 +173,18 @@ function removeDuplicate({ title, space }: Extract<DeviceCommand, { do: "removeD
 	store.db.prepare("DELETE FROM memory_items WHERE id = ?").run(id);
 }
 
+/** The stand-in for a memory's key in the list, as `token` in core's unapplied-changes.ts makes it. */
+const keyToken = (key: string) =>
+	createHash("sha256").update(`codemem:unapplied:key\0${key}`).digest("hex");
+
+/** Whether the list has a change to this version in this Space: its text, or the deletion of it. */
+function isListed({ key, revision, space, live }: Omit<StoredCopy, "listed">): boolean {
+	const kinds = live ? "'content', 'move_new'" : "'deletion'";
+	const entry = store.db.prepare(`SELECT 1 FROM unapplied_changes WHERE key_token = ?
+		AND version = ? AND stream = ? AND dismissed_at IS NULL AND kind IN (${kinds})`);
+	return entry.get(keyToken(key), revision, space) !== undefined;
+}
+
 function copies(): Pick<DeviceReport, "memories" | "extraCopies"> {
 	const rows = store.db
 		.prepare(`SELECT id, import_key AS key, title, active, body_text AS text, rev AS revision, scope_id AS space
@@ -189,7 +203,8 @@ function copies(): Pick<DeviceReport, "memories" | "extraCopies"> {
 	for (const { id, title, active, ...row } of rows) {
 		const received = !memoryWrittenHere(store.db, id, store.deviceId);
 		const readable = active === 1 && store.get(id) !== null;
-		const copy = { ...row, live: active === 1, readable, received };
+		const stored = { ...row, live: active === 1, readable, received };
+		const copy = { ...stored, listed: isListed(stored) };
 		if (memories[title]) extraCopies[title] = [...(extraCopies[title] ?? []), copy];
 		else memories[title] = copy;
 	}
