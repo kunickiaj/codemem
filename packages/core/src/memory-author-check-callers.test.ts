@@ -182,6 +182,16 @@ describe("managed changes", () => {
 		expect(position()).toBe(cursorOf(next));
 	});
 
+	it.each([true, false])("take a memory with a concept that isn't text (check: %s)", async (on) => {
+		check.on = on;
+		const concepts = [{ toString: null }, "Sync"];
+		const ops = [7, 8, 9].map((n) =>
+			change(MIA, idFrom(MIA, n), { payload: text(MIA, n === 8 ? { concepts } : {}) }),
+		);
+		expect((await receive(ops, { finalizeCursor: true })).result).toMatchObject({ applied: 3 });
+		expect(position()).toBe(cursorOf(ops[2] as ReplicationOp));
+	});
+
 	it("go on when every change was refused", async () => {
 		const refused = change(MIA, TOMS, { payload: text(TOM) });
 		expect((await receive([refused], { finalizeCursor: true })).result).toMatchObject({

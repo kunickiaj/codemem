@@ -292,14 +292,14 @@ describe("text without tags for a copy that arrived before the check", () => {
 		expect(evidenceFor(db, MIAS)).toBeNull();
 	});
 
-	it("takes a version whose lists give no tags, without covering the held ones", () => {
-		arrivedBefore();
-		const concepts = [{ toString: null }];
+	it("goes by the entries that are text when the version has others", () => {
+		arrivedBefore({ concepts: ["Sync"] });
+		const concepts = [{ toString: null }, "Sync"];
 		const version = upsert(MIAS, { body_text: "Newer", concepts });
 		expect(receive(db, MIA, [version])).toMatchObject({ applied: 1 });
 		expect(db.prepare("SELECT body_text FROM memory_items").pluck().get()).toBe("Newer");
-		expect(tagsOf()).toBe("discovery");
-		expect(evidenceFor(db, MIAS)).toBeNull();
+		expect(tagsOf()).toBe("discovery sync");
+		expect(evidenceFor(db, MIAS)).toEqual(FROM_MIA);
 	});
 
 	it("doesn't cover another field that the version leaves out", () => {

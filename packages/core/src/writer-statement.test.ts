@@ -187,6 +187,40 @@ describe("writerContentDigest", () => {
 	});
 });
 
+describe("tags for lists with entries that aren't text", () => {
+	const nested = JSON.parse(`${"[".repeat(50_000)}"deep"${"]".repeat(50_000)}`);
+
+	it.each<[string, unknown]>([
+		["an object that can't be turned into text", { toString: null }],
+		["another object", { name: "Relay" }],
+		["a list", ["Relay"]],
+		["a list nested too deep to turn into text", nested],
+		["null", null],
+		["a number", 5],
+	])("derives tags from the other entries beside %s", (_label, entry) => {
+		const lists = {
+			concepts: ["Sync", entry, "Relay"],
+			files_read: [entry, "src/a.ts"],
+			files_modified: [entry],
+		};
+
+		expect(receivedTagsText({ kind: "decision", ...lists })).toBe("decision sync relay a-ts src");
+		expect(receivedTagsText({ title: "Relay limits", concepts: [entry] })).toBe("relay limits");
+		expect(receivedTagsText({ tags_text: " set ", ...lists })).toBe("set");
+	});
+
+	it("covers a list entry that no tag comes from", () => {
+		const entry = { toString: null, note: "x" };
+		const bare = { ...CONTENT, tags_text: "", concepts: [entry] };
+		const without = { ...bare, concepts: [] };
+
+		expect(receivedTagsText(bare)).toBe(receivedTagsText(without));
+		expect(digest(bare)).not.toBeNull();
+		expect(digest(bare)).not.toBe(digest(without));
+		expect(digest(bare)).not.toBe(digest({ ...bare, concepts: [{ ...entry, note: "y" }] }));
+	});
+});
+
 describe("writer statements", () => {
 	it("verifies under the writer's key for the same version and content", () => {
 		const created = statement();

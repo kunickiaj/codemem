@@ -74,7 +74,7 @@ afterEach(() => {
 });
 
 /** The nth op of the peer's stream, an upsert of the memory `key`. */
-function peerOp(n: number, key: string): ReplicationOp {
+function peerOp(n: number, key: string, content = {}): ReplicationOp {
 	const createdAt = `2026-01-02T00:00:0${n}Z`;
 	return {
 		op_id: `op-${n}`,
@@ -87,6 +87,7 @@ function peerOp(n: number, key: string): ReplicationOp {
 			body_text: "Peer content",
 			visibility: "shared",
 			scope_id: SHARED,
+			...content,
 		}),
 		clock_rev: 5,
 		clock_updated_at: createdAt,
@@ -135,10 +136,11 @@ function peer(path: Path, stream: ReplicationOp[]): RequestJsonExecutor {
 	};
 }
 
-function pull(path: Path, stream: ReplicationOp[]) {
+function pull(path: Path, stream: ReplicationOp[], limit?: number) {
 	return syncOnce(db, PEER, ["http://position.example.test:47337"], {
 		requestExecutor: peer(path, stream),
 		scanner: new SecretScanner(),
+		limit,
 	});
 }
 
@@ -175,6 +177,33 @@ describe.each<Path>(["scoped", "default"])("a malformed op on the %s path", (pat
 		expect(position(path)).toBe(cursorOf(stream[1] as ReplicationOp));
 	});
 });
+
+describe.each<Path>(["scoped", "default"])(
+	"a list entry that isn't text on the %s path",
+	(path) => {
+		it("holds back neither its memory nor the pages after it", async () => {
+			const lists = { concepts: [{ toString: null }, "Sync"], files_read: [{ toString: 1 }] };
+			const stream = [
+				...[peerOp(1, "a"), peerOp(2, "b", lists), peerOp(3, "c")],
+				...[peerOp(4, "d"), peerOp(5, "e")],
+			];
+
+			expect(await pull(path, stream, 3)).toMatchObject({ ok: true });
+			expect(liveTitles()).toEqual(["Peer a", "Peer b", "Peer c"]);
+			expect(position(path)).toBe(cursorOf(stream[2] as ReplicationOp));
+			expect(await pull(path, stream, 3)).toMatchObject({ ok: true });
+			expect(liveTitles()).toHaveLength(5);
+
+			const stored = db.prepare(
+				"SELECT tags_text, concepts FROM memory_items WHERE import_key = 'b'",
+			);
+			expect(stored.get()).toEqual({
+				tags_text: "discovery sync",
+				concepts: JSON.stringify(lists.concepts),
+			});
+		});
+	},
+);
 
 describe.each<Path>(["scoped", "default"])("an op that always throws on the %s path", (path) => {
 	const HELD = "inbound apply incomplete: 1 op(s) failed; cursor held for retry";
