@@ -3,6 +3,7 @@ import type { Database } from "./db.js";
 import { authorKeyState, pinnedKey } from "./memory-author-keys.js";
 import { MEMORY_AUTHOR_CHECK_ENABLED } from "./memory-author-switch.js";
 import { memoryWrittenHere } from "./memory-copy-provenance.js";
+import { ownerOf } from "./memory-owner.js";
 import { receivedEvidence } from "./received-memory-evidence.js";
 import { keptPerson, type ReadVersion } from "./sent-memory-person.js";
 
@@ -22,14 +23,14 @@ export interface StoredPersonOf extends ReadVersion {
 
 /** Reads only. Always true without the check, which is what confirms a person. */
 export function storedPersonStands(db: Database, memory: StoredPersonOf): boolean {
-	const person = memory.actor_id?.trim();
-	if (!MEMORY_AUTHOR_CHECK_ENABLED || !person) return true;
+	if (!MEMORY_AUTHOR_CHECK_ENABLED) return true;
+	const { actorId: person, deviceId: device } = ownerOf({ ...memory });
+	if (!person) return true;
 	const localDevice = db.prepare("SELECT device_id FROM sync_device").pluck().get();
 	if (memoryWrittenHere(db, memory.id, String(localDevice ?? ""))) return true;
 	const known = currentIdentity(db, person);
 	const evidence = receivedEvidence(db, memory.id);
 	if (!evidence) {
-		const device = memory.origin_device_id?.trim();
 		if (!device || device === "local" || device === localDevice) return true;
 		return !mayHaveEnded(db, { device, person: known, memory });
 	}

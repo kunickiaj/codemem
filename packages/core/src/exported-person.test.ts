@@ -302,3 +302,24 @@ it("keeps the person of this device's own memories when its Identity changes", (
 	assign({ db } as MemoryStore, SELF, "zoe");
 	expect(exported()).toMatchObject({ actor_id: "ada", person_unknown: false });
 });
+
+it.each([
+	[true, "actor_id"],
+	[true, "origin_device_id"],
+	[false, "actor_id"],
+	[false, "origin_device_id"],
+])("exports a memory as it is stored, with the check %s and bytes as its %s", (on, column) => {
+	arrive();
+	const row = db.prepare("SELECT * FROM memory_items").get() as Record<string, unknown>;
+	const { id: _id, import_key: _key, ...copy } = row;
+	const bytes = Buffer.from("ada");
+	const stored = { ...copy, title: "From long ago", actor_id: "ada", [column]: bytes };
+	const names = Object.keys(stored);
+	db.prepare(
+		`INSERT INTO memory_items(${names.join()}) VALUES (${names.map(() => "?").join()})`,
+	).run(...Object.values(stored));
+	check.on = on;
+	const memories = readExport(db, { allProjects: true }).memory_items as Record<string, unknown>[];
+	const memory = memories.find(({ title }) => title === "From long ago");
+	expect(memory).toMatchObject({ [column]: bytes });
+});
