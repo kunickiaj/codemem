@@ -48,6 +48,10 @@ command exits with status 1. With `--json`, the `error` field tells you why:
 The MCP `memory_forget` tool and the Pi extension report the same codes. Pi
 reports `forget_unconfirmed` when it can't tell whether the Forget was saved.
 
+For a memory from another device, `memory show` adds `author_check` and gives a
+person's name and ID only when the value is `confirmed`. See
+[Who wrote a received memory](user-guide.md#who-wrote-a-received-memory).
+
 `memory distill`, `maintenance embeddings`, extraction benchmarks,
 and other observer-backed operations can consume configured model usage or incur
 model costs.

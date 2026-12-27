@@ -10,7 +10,7 @@ import {
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { withMcpRetrieval } from "../mcp-retrieval-ledger.js";
-import { getManyForMcp } from "../memory-access.js";
+import { getManyForMcp, readForAnswer } from "../memory-access.js";
 import { buildFilters } from "../project-scope.js";
 import { filterSchema } from "../schemas.js";
 import type { ToolRegistrationContext } from "../tool-context.js";
@@ -34,6 +34,15 @@ const expandInputSchema = {
 	include_observations: z.boolean().default(false).describe("Include full observation details"),
 	...filterSchema,
 };
+
+function timelineItems(
+	store: MemoryStore,
+	args: z.infer<z.ZodObject<typeof timelineInputSchema>>,
+	filters: MemoryFilters | undefined,
+) {
+	const { query, memory_id, depth_before, depth_after } = args;
+	return store.timeline(query ?? null, memory_id ?? null, depth_before, depth_after, filters);
+}
 
 type ExpandArguments = z.infer<z.ZodObject<typeof expandInputSchema>>;
 
@@ -63,13 +72,7 @@ export function registerTimelineTools(server: McpServer, context: ToolRegistrati
 					invocationIdentity: extra?.mcpReq.signal,
 				},
 				(filters) => {
-					const items = store.timeline(
-						args.query ?? null,
-						args.memory_id ?? null,
-						args.depth_before,
-						args.depth_after,
-						filters,
-					);
+					const items = readForAnswer(store, () => timelineItems(store, args, filters));
 					return { value: { items }, memoryIds: items.map((item) => item.id), filters };
 				},
 			);
@@ -174,10 +177,11 @@ function expandMemories(
 				filters,
 			)
 		: [];
+	const checked = <T extends MemoryItemResponse>(items: T[]) => readForAnswer(store, () => items);
 	const value = {
-		anchors,
-		timeline,
-		observations,
+		anchors: checked(anchors),
+		timeline: checked(timeline),
+		observations: checked(observations),
 		missing_ids: requestedIds.filter((id) => failed.get(id)),
 		errors: expandErrors({
 			INVALID_ARGUMENT: invalid,

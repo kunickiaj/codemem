@@ -1315,7 +1315,7 @@ Setting up or changing a device's Identity needs a device with a coordinator and
 
 #### Confirm your devices and changed keys
 
-codemem asks you two things about paired devices, in **Devices → Confirm devices**, in `codemem status`, and on the command line. It will use the answers to check who wrote the memories that this device receives. Sync doesn't use them yet.
+codemem asks you two things about paired devices, in **Devices → Confirm devices**, in `codemem status`, and on the command line. It uses the answers to check who wrote the memories that this device receives. See [Who wrote a received memory](#who-wrote-a-received-memory).
 
 - **Is this device yours?** codemem asks once for each device that is assigned to you, on each of your devices. An assignment can come from the coordinator or from an older version, so it doesn't count as your answer. If the device isn't yours, don't confirm it, and change its Identity.
 - **Does the new key belong to the same device?** codemem asks when a paired device has another key than before. That happens after codemem was set up again on it, but also when another device took its place. Ask the person who uses it before you approve. Pairing it again doesn't approve the key.
@@ -1336,6 +1336,27 @@ Without a device, each command lists what is open. With one, it shows the finger
 In the Viewer, you can only answer on the machine it runs on. A Viewer that listens on the network refuses answers, also with `CODEMEM_VIEWER_ALLOW_NETWORK_ADMIN=1`.
 
 A confirmation ends when the device is unpaired, gets another key, or is assigned again. codemem then asks again, unless the device now belongs to somebody else.
+
+#### Who wrote a received memory
+
+When a change with a memory's text arrives, codemem checks that the sending device may bring it:
+
+- The device that created a memory can send it.
+- A device that you confirmed as yours can also send memories that you wrote on this device or on your other confirmed devices.
+- A memory from a codemem version before 0.46 doesn't name the device that created it. It is accepted only from the device already recorded for it.
+- No text is accepted from a device whose changed key you haven't approved.
+
+A change that fails the check isn't applied. `codemem sync unapplied` lists it.
+
+For a memory from another device, the Feed shows what this device knows about its author:
+
+| Feed | `author_check` | Meaning |
+| --- | --- | --- |
+| The person's name, or **You** | `confirmed` | The check passed, and you confirmed whose device it is. |
+| **From device Laptop, not verified** | `unconfirmed` | The check passed, but nobody here confirmed whose device it is. |
+| **Author not checked** | `unchecked` | The memory arrived before this check, or changed on this device since. |
+
+MCP answers that carry memories and `codemem memory show <id>` add the same `author_check` value. They give a person's name and ID only when it is `confirmed`. A teammate's memories show their name once you assign their device to them in **Devices**. That needs the coordinator's admin secret.
 
 Changing a configured device's Identity is a separate rebind flow. It shows both the previous and target Identities and requires another reviewed confirmation. If device evidence changes after preview, refresh Devices and review the current information before retrying.
 
@@ -1689,7 +1710,9 @@ After a coordinator removes this device from sharing, sync no longer contacts th
 - `codemem sync unapplied` lists those changes. A change isn't applied when this device can't tell
   which stored copy it's for, for example because it has two copies of the same memory, or
   because its copy is in a Space that a move doesn't name. These changes will not arrive by
-  themselves, and this version cannot fix that yet. A skipped move usually leaves the list when the
+  themselves, and this version cannot fix that yet. A change also isn't applied when this device
+  can't check [who wrote the memory](#who-wrote-a-received-memory). The device that wrote it can
+  still send it. A skipped move usually leaves the list when the
   memory arrives in that Space with a later change. If it stays, you can mark it as seen. To see the
   copies, run `codemem sync duplicates --all-spaces`.
   - `codemem status`, `sync doctor`, `sync peers` and the Viewer's device list say how many there

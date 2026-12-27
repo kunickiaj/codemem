@@ -1,6 +1,6 @@
 /* ADR 0009 Decision 2: the preview an admin sees before a Project's record changes. */
 import Database from "better-sqlite3";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PROJECT_SPACE_RECORDS_FEATURE } from "./coordinator-project-space-store.js";
 import type {
 	CoordinatorEnrollment,
@@ -9,6 +9,16 @@ import type {
 } from "./coordinator-store-contract.js";
 import { toJson } from "./db.js";
 import { localReadContext } from "./local-read-context.js";
+import {
+	change,
+	idFrom,
+	MIA,
+	openCheckedStore,
+	receive,
+	SELF,
+	SELF_KEY,
+	text,
+} from "./memory-author-check-test-fixtures.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import {
 	FILING_EVIDENCE_MISSING,
@@ -16,6 +26,7 @@ import {
 	previewProjectRecordChange,
 } from "./project-record-preview.js";
 import { PROJECT_NAME_SOURCE_METADATA_KEY } from "./project-space-filing.js";
+import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { initTestSchema } from "./test-utils.js";
 
 const NOW = "2026-12-19T12:00:00.000Z";
@@ -25,7 +36,15 @@ const ADMIN = "admin";
 
 let db: InstanceType<typeof Database>;
 
+const check = vi.hoisted(() => ({ on: true }));
+vi.mock("./memory-author-switch.js", () => ({
+	get MEMORY_AUTHOR_CHECK_ENABLED() {
+		return check.on;
+	},
+}));
+
 beforeEach(() => {
+	check.on = true;
 	db = new Database(":memory:");
 	initTestSchema(db);
 });
@@ -831,4 +850,53 @@ describe("whether the evidence says who receives the Project", () => {
 		const memberships = evidence().memberships.filter((item) => item.scope_id !== "space-a");
 		return evidence({ records: [], memberships, unreadableScopeIds: ["space-a"] });
 	}
+});
+
+/** A private copy from Mia's device in the personal Space, whose person field isn't text. */
+async function receivePrivateCopy(): Promise<void> {
+	db = await openCheckedStore();
+	db.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type, coordinator_id,
+		group_id, membership_epoch, status, created_at, updated_at) VALUES ('personal:ada', 'Personal',
+		'personal', 'coordinator', 'coordinator-1', 'group-1', 1, 'active', ?, ?)`).run(NOW, NOW);
+	for (const deviceId of [SELF, MIA])
+		db.prepare(`INSERT INTO scope_memberships(scope_id, device_id, role, status, membership_epoch,
+			updated_at) VALUES ('personal:ada', ?, 'member', 'active', 1, ?)`).run(deviceId, NOW);
+	await refreshTestScopeRows(db, { [SELF]: SELF_KEY });
+	const payload = text(MIA, {
+		scope_id: "personal:ada",
+		visibility: "private",
+		workspace_id: "personal:ada",
+		actor_id: 42,
+		project: "garden",
+	});
+	const op = change(MIA, idFrom(MIA), { scope_id: "personal:ada", payload });
+	expect(receive(db, MIA, [op], { unappliedStream: "personal:ada" }).applied).toBe(1);
+}
+
+describe("a private copy whose person field isn't text", () => {
+	// Sync holds the copy by the claim, which names another person than the Space. With the check on
+	// that claim is kept beside the memory, where the preview doesn't read: it counts one too many.
+	it.each([
+		{ state: "on", stored: null, kept: "42", lose: ["device-self", "phone"] },
+		{ state: "off", stored: "42", kept: undefined, lose: [] },
+	])("counts with the check $state", async ({ state, stored, kept, lose }) => {
+		check.on = state === "on";
+		await receivePrivateCopy();
+		expect(db.prepare("SELECT actor_id FROM memory_items").pluck().get()).toBe(stored);
+		expect(db.prepare("SELECT actor_id FROM sent_memory_persons").pluck().get()).toBe(kept);
+
+		const preview = previewProjectRecordChange(
+			db,
+			move,
+			evidence({
+				localDeviceId: SELF,
+				records: [],
+				scopes: [scope("personal:ada"), scope("space-b")],
+				memberships: [SELF, "phone", MIA].map((id) => member("personal:ada", id)),
+			}),
+		);
+
+		const losers = preview.devices.filter((d) => d.access === "loses" && d.memories === 1);
+		expect(losers.map((d) => d.device_id)).toEqual(lose);
+	});
 });

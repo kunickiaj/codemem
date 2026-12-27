@@ -1,4 +1,4 @@
-import type { MemoryFilters, MemoryResult, MemoryStore, PackRenderOptions } from "@codemem/core";
+import type { MemoryFilters, MemoryStore, PackRenderOptions } from "@codemem/core";
 import {
 	projectSearchIndex,
 	SEARCH_INDEX_DEFAULT_LIMIT,
@@ -8,6 +8,7 @@ import {
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { withMcpRetrieval } from "../mcp-retrieval-ledger.js";
+import { readForAnswer } from "../memory-access.js";
 import { buildFilters } from "../project-scope.js";
 import { filterSchema } from "../schemas.js";
 import type { ToolRegistrationContext } from "../tool-context.js";
@@ -107,11 +108,30 @@ async function buildHeldPack(
 	);
 	signal?.throwIfAborted();
 	// Renderer spans and fingerprints belong to automatic recall, not model context.
-	const { rendered_items: _renderedItems, ...value } = result;
+	const { rendered_items: _renderedItems, ...pack } = result;
+	const value = { ...pack, items: readForAnswer(store, () => pack.items) };
 	return {
 		output: { value, memoryIds: result.item_ids, filters },
 		isReadable: () => store.stillReadable(sources).size === new Set(sources).size,
 	};
+}
+
+function searchItems(
+	store: MemoryStore,
+	{ query, limit }: { query: string; limit?: number },
+	filters: MemoryFilters | undefined,
+) {
+	return readForAnswer(store, () => store.search(query, limit, filters)).map((m) => ({
+		id: m.id,
+		title: m.title,
+		kind: m.kind,
+		body: m.body_text,
+		confidence: m.confidence,
+		score: m.score,
+		session_id: m.session_id,
+		metadata: m.metadata,
+		author_check: m.author_check,
+	}));
 }
 
 export function registerSearchTools(server: McpServer, context: ToolRegistrationContext): void {
@@ -141,23 +161,8 @@ export function registerSearchTools(server: McpServer, context: ToolRegistration
 					invocationIdentity: extra?.mcpReq.signal,
 				},
 				(filters) => {
-					const items = store.search(args.query, args.limit, filters);
-					return {
-						value: {
-							items: items.map((m: MemoryResult) => ({
-								id: m.id,
-								title: m.title,
-								kind: m.kind,
-								body: m.body_text,
-								confidence: m.confidence,
-								score: m.score,
-								session_id: m.session_id,
-								metadata: m.metadata,
-							})),
-						},
-						memoryIds: items.map((item) => item.id),
-						filters,
-					};
+					const items = searchItems(store, args, filters);
+					return { value: { items }, memoryIds: items.map((item) => item.id), filters };
 				},
 			);
 		},
@@ -262,7 +267,7 @@ export function registerSearchTools(server: McpServer, context: ToolRegistration
 					invocationIdentity: extra?.mcpReq.signal,
 				},
 				(filters) => {
-					const items = store.recent(args.limit, filters);
+					const items = readForAnswer(store, () => store.recent(args.limit, filters));
 					return { value: { items }, memoryIds: items.map((item) => item.id), filters };
 				},
 			);

@@ -230,6 +230,23 @@ describe("a copy another person shared before Spaces", () => {
 		expect(everything()).toEqual(before);
 	});
 
+	// Stored with no person, so only its claim says it's theirs, and that doesn't count here.
+	it("can be removed when it only claimed to be this person's as it arrived", () => {
+		const claim = withContent(authorOp({ scope_id: REVIEW }), { actor_id: "person-local" });
+		expect(takeSnapshot(mergeBootstrapSnapshot, REVIEW, claim).applied).toBe(1);
+		const id = idOf("alpha");
+		expect(rowOf(id).actor_id).toBeNull();
+		expect(canRemoveLocalCopy(store, id)).toBe(true);
+		const before = ops();
+
+		remove(id);
+
+		// No deletion is written for anybody else.
+		expect(isActive(id)).toBe(false);
+		expect(ops()).toEqual(before);
+		expect(store.db.prepare("SELECT * FROM memory_tombstones").all()).toEqual([]);
+	});
+
 	it("is refused when a linked device of this person wrote it", () => {
 		const id = receive("alpha", REVIEW);
 		store.db

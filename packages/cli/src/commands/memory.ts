@@ -27,6 +27,7 @@ import {
 	getRawEventRelinkReport,
 	getSessionExtractionEval,
 	getSessionExtractionEvalScenario,
+	inOneSnapshot,
 	loadObserverConfig,
 	MemoryStore,
 	ObserverClient,
@@ -44,6 +45,7 @@ import {
 	StoreNeedsNewerCodememError,
 	StoreUpgradeBlockedError,
 	scoreExtractionBenchmarkOutput,
+	withAuthorChecks,
 } from "@codemem/core";
 import { Command } from "commander";
 import { DATABASE_BUSY_MESSAGE, isDatabaseBusyError } from "../database-busy.js";
@@ -120,7 +122,10 @@ function showMemoryAction(idStr: string, opts: DbOpts & JsonOpts): void {
 	}
 	const store = new MemoryStore(resolveDbPath(resolveDbOpt(opts)));
 	try {
-		const item = store.get(memoryId);
+		const [item] = inOneSnapshot(store.db, () => {
+			const found = store.get(memoryId);
+			return found ? withAuthorChecks(store.db, store.deviceId, [found]) : [];
+		});
 		if (!item) {
 			if (opts.json) {
 				emitJsonError("not_found", `Memory ${memoryId} not found`);

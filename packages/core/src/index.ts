@@ -1790,7 +1790,11 @@ export {
 	planShareProvisioning,
 	projectIdentityLocal,
 } from "./share-provisioning.js";
-export { shownAuthors, uncheckedAuthorCondition } from "./shown-memory-author.js";
+export {
+	shownAuthors,
+	uncheckedAuthorCondition,
+	withAuthorChecks,
+} from "./shown-memory-author.js";
 export {
 	type RepositoryIdentitySnapshots,
 	readSavedProjectNames,
