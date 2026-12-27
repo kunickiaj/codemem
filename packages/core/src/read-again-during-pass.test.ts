@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { readDeviceAnswers } from "./device-answers.js";
 import type { DeviceQuestionKind } from "./device-questions.js";
 import {
 	change,
@@ -67,7 +68,13 @@ function changesPage(ops: ReplicationOp[], params: URLSearchParams) {
  */
 function laptop(
 	ops: ReplicationOp[],
-	{ pruned = false, answerAt = 0, failAt = 0, asked = "approve_key" as DeviceQuestionKind } = {},
+	{
+		pruned = false,
+		answerAt = 0,
+		failAt = 0,
+		asked = "approve_key" as DeviceQuestionKind,
+		afterAnswer = () => {},
+	} = {},
 ) {
 	const last = ops.at(-1);
 	const boundary = {
@@ -77,7 +84,10 @@ function laptop(
 	setSyncResetState(db, boundary, SPACE);
 	let requests = 0;
 	const execute: RequestJsonExecutor = async (_method, url) => {
-		if (++requests === answerAt) expect(answerAsAda(db, LAPTOP, asked)).toBe(true);
+		if (++requests === answerAt) {
+			expect(answerAsAda(db, LAPTOP, asked)).toBe(true);
+			afterAnswer();
+		}
 		if (requests === failAt) throw new Error("connection lost");
 		const { pathname, searchParams } = new URL(url);
 		const page =
@@ -86,7 +96,7 @@ function laptop(
 				: changesPage(pruned ? [] : ops, searchParams);
 		return [200, { ...boundary, scope_id: SPACE, skipped: 0, ...page }];
 	};
-	const pass = () =>
+	const pass = (relay: Partial<Parameters<typeof syncScopedPeerPull>[1]> = {}) =>
 		syncScopedPeerPull(db, {
 			...{ peerDeviceId: LAPTOP, deviceId: SELF, baseUrl: "http://laptop.example.test:47337" },
 			scope: {
@@ -95,6 +105,7 @@ function laptop(
 			},
 			...{ requestExecutor: execute, scanner: new SecretScanner(), limit: 200 },
 			...{ pinnedFingerprint: FINGERPRINT, pairingInstanceId: pairingOf(db, LAPTOP) },
+			...relay,
 		});
 	const position = () => ({
 		read: getReplicationCursor(db, LAPTOP, SPACE),
@@ -166,6 +177,23 @@ it("doesn't go on from a later page when the pass stops after the answer", async
 it("starts over as well when the laptop was confirmed as an own device", async () => {
 	const { pass, position } = laptop(three, { answerAt: 5, asked: "confirm_own_device" });
 	for (const _pass of [1, 2, 3]) expect(await pass()).toMatchObject({ ok: true });
+	expect(position()).toEqual(NOTHING_READ);
+});
+
+it("starts over as well when the confirmation has ended again before the pass does", async () => {
+	const { pass, position } = laptop(three, {
+		...{ answerAt: 5, asked: "confirm_own_device" },
+		afterAnswer: () => db.exec("DELETE FROM own_device_grants"),
+	});
+	for (const _pass of [1, 2, 3]) expect(await pass()).toMatchObject({ ok: true });
+	expect(position()).toEqual(NOTHING_READ);
+});
+
+it("saves nothing for a relay pass that started before the answer", async () => {
+	const { pass, position } = laptop(three);
+	const deviceAnswers = readDeviceAnswers(db);
+	expect(answerAsAda(db, LAPTOP, "approve_key")).toBe(true);
+	expect(await pass({ deviceAnswers, completedNullBaseline: true })).toMatchObject({ ok: true });
 	expect(position()).toEqual(NOTHING_READ);
 });
 

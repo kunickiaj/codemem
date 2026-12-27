@@ -1348,7 +1348,7 @@ interface ScopedPeerPullOptions extends LegacySourceReadSelection {
 	pinnedFingerprint: string;
 	/** The pairing instance the exchange started under. Progress is saved only into it. */
 	pairingInstanceId?: string | null;
-	/** Set by the pull itself: the answers about devices it started with. */
+	/** Set by a caller that read progress before the pull. Otherwise the pull reads it at its start. */
 	deviceAnswers?: DeviceAnswers;
 	sourceDeviceId?: string;
 	validateCurrentAuthorization?: () => void;
@@ -1565,7 +1565,7 @@ function syncOneScope(db: Database, options: ScopedPeerPullOptions): Promise<Syn
 	const durable = legacySourceTransportScopes(db);
 	options = {
 		...options,
-		deviceAnswers: readDeviceAnswers(db),
+		deviceAnswers: options.deviceAnswers ?? readDeviceAnswers(db),
 		sourceDeviceId: durable?.has(options.scope.scope_id)
 			? options.peerDeviceId
 			: options.sourceDeviceId,
@@ -2231,6 +2231,8 @@ interface SyncExchangeContext {
 	pinnedFingerprint: string;
 	/** The pairing instance this exchange started under. Progress is saved only into it. */
 	pairingInstanceId: string | null;
+	/** How many answers about devices there were then. A named Space's progress requires as many. */
+	deviceAnswers: DeviceAnswers;
 	pendingBootstrapGrantId: string | undefined;
 	limit: number;
 	keysDir: string | undefined;
@@ -2349,6 +2351,7 @@ function directSnapshotAccess(context: SyncExchangeContext, scopeId: string): Sc
 		localDeviceId: context.deviceId,
 		pinnedFingerprint: context.pinnedFingerprint,
 		pairingInstanceId: context.pairingInstanceId,
+		deviceAnswers: context.deviceAnswers,
 		legacySourceScopeIds: legacySourceTransportScopes(context.db),
 	};
 }
@@ -3537,6 +3540,7 @@ function prepareSyncExchange(
 			deviceId,
 			pinnedFingerprint,
 			pairingInstanceId: readPairingInstanceId(db, peerDeviceId),
+			deviceAnswers: readDeviceAnswers(db),
 			pendingBootstrapGrantId,
 			limit: options?.limit ?? DEFAULT_LIMIT,
 			keysDir: options?.keysDir,

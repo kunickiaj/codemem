@@ -1,6 +1,7 @@
 import { COORDINATOR_FREE_CURSOR_SCOPE } from "./coordinator-free-lane.js";
 import { saveCoordinatorFreeSnapshot } from "./coordinator-free-snapshot-state.js";
 import type { Database } from "./db.js";
+import { countDeviceAnswer } from "./device-answers.js";
 import type { DeviceQuestion } from "./device-questions.js";
 import { MEMORY_AUTHOR_CHECK_ENABLED } from "./memory-author-switch.js";
 import { confirmedOwnDevice } from "./own-device-grants.js";
@@ -24,6 +25,7 @@ export function readAgainAfterAnswer(
 ): void {
 	if (!MEMORY_AUTHOR_CHECK_ENABLED) return;
 	if (!db.inTransaction) throw new Error("memory_author_transaction_required");
+	countDeviceAnswer(db, kind);
 	const devices = kind === "approve_key" ? [deviceId] : ownDevices(db, localActorId);
 	for (const device of devices)
 		for (const space of takeSpacesRefusedSinceReadAgain(db, device))
@@ -52,12 +54,15 @@ function forgetReadPosition(db: Database, deviceId: string, space: string): void
 }
 
 function readSpaces(db: Database, deviceId: string): string[] {
+	// A snapshot that is half read has a position before the Space has one.
+	const tables = ["replication_cursors_v2", "sync_snapshot_resume", "sync_channel_progress"];
+	const spaces = tables
+		.filter((table) => tableExists(db, table))
+		.map((table) => `SELECT scope_id FROM ${table} WHERE peer_device_id = @deviceId`);
 	return db
-		.prepare(
-			`SELECT scope_id FROM replication_cursors_v2 WHERE peer_device_id = ? AND scope_id <> ?`,
-		)
+		.prepare(`SELECT scope_id FROM (${spaces.join(" UNION ")}) WHERE scope_id <> @without`)
 		.pluck()
-		.all(deviceId, COORDINATOR_FREE_CURSOR_SCOPE) as string[];
+		.all({ deviceId, without: COORDINATOR_FREE_CURSOR_SCOPE }) as string[];
 }
 
 /** Without a coordinator, the same rows also hold what this device has sent. That stays. */

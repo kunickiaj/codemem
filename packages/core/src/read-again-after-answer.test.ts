@@ -162,6 +162,20 @@ describe("an answer about a device makes the next sync read again", () => {
 		expect(cleared(before)).toEqual([...every, ...withoutCoordinator(LAPTOP)].sort());
 	});
 
+	it.each([
+		["sync_snapshot_resume", "a half-read snapshot"],
+		["sync_channel_progress", "progress over the relay"],
+	])("a Space that has a row only in %s, when the refused change named no known Space", (table) => {
+		refuse(LAPTOP, "never-heard-of");
+		for (const other of POSITION_TABLES.slice(0, 3))
+			if (other !== table) db.exec(`DELETE FROM ${other}`);
+		const before = positions();
+		confirm(LAPTOP);
+		expect(cleared(before)).toEqual(
+			expect.arrayContaining([SPACE, BOUNDARY].map((space) => `${LAPTOP} ${space} ${table}`)),
+		);
+	});
+
 	it("once, until something is refused again, and keeps what was refused", () => {
 		refuse(LAPTOP);
 		const listed = refusalRows();

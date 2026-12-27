@@ -1129,6 +1129,7 @@ function pullChannelScope(context: Context, scope: Scope, execute: RequestJsonEx
 		completedNullBaseline: hasCompletedSyncChannelBoundary(progress, scope.sync_reset),
 		pinnedFingerprint: context.peer.pinned_fingerprint,
 		pairingInstanceId,
+		deviceAnswers: context.deviceAnswers,
 		sourceDeviceId: peerDeviceId,
 		validateCurrentAuthorization: () => checkAuthorization(context),
 		invalidateCompletedBoundary: () =>
