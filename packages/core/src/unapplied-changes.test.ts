@@ -693,11 +693,12 @@ describe("the planner says a change was left out as unclear", () => {
 it("is read only by status output", () => {
 	const packages = join(dirname(fileURLToPath(import.meta.url)), "../..");
 	// Only each package's sources are listed. Walking whole packages reads their node_modules too.
+	// The device model reads the list to check it. It is test code, like the files named as such.
 	const sources = readdirSync(packages).flatMap((name) => {
 		const src = join(packages, name, "src");
 		if (!existsSync(src)) return [];
 		return readdirSync(src, { recursive: true, encoding: "utf8" })
-			.filter((file) => /\.tsx?$/.test(file) && !/test|fixtures/.test(file))
+			.filter((file) => /\.tsx?$/.test(file) && !/test|fixtures|device-harness/.test(file))
 			.map((file) => join(src, file));
 	});
 	const using = (pattern: RegExp) =>
