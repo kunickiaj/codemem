@@ -9,6 +9,7 @@ import {
 import { SecretScanner } from "./secret-scanner.js";
 import * as syncAuth from "./sync-auth.js";
 import { applyBootstrapSnapshot, mergeBootstrapSnapshot } from "./sync-bootstrap.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
 import * as identity from "./sync-identity.js";
 import { syncOnce } from "./sync-pass.js";
@@ -23,7 +24,13 @@ import {
 	setReplicationCursor,
 	setSyncResetState,
 } from "./sync-replication.js";
-import { initTestSchema, insertTestPeer, insertTestSession } from "./test-utils.js";
+import {
+	initTestSchema,
+	insertTestPeer,
+	insertTestSession,
+	pairedSender,
+	pairedSnapshotSender,
+} from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 import { endArrivedMove, recordingUnapplied } from "./unapplied-changes.js";
 import { readUnappliedChanges } from "./unapplied-changes-status.js";
@@ -38,7 +45,7 @@ type Db = InstanceType<typeof Database>;
 
 const LOCAL = "through-local";
 const AUTHOR = "through-author";
-const FINGERPRINT = "through-fingerprint";
+const FINGERPRINT = fingerprintPublicKey(CANONICAL_PUBLIC_KEY);
 const FIRST = "space-first";
 const MIDDLE = "space-middle";
 const LAST = "space-last";
@@ -142,6 +149,11 @@ function sentHere(): ReplicationOp[] {
 }
 
 const sentInLast = () => sentHere().filter((op) => op.scope_id === LAST);
+
+const applyFromAuthor = (ops: ReplicationOp[]) =>
+	applyReplicationOps(local, ops, LOCAL, undefined, pairedSender(local, AUTHOR));
+
+const fromAuthorSnapshot = () => pairedSnapshotSender(local, LOCAL, AUTHOR);
 
 const position = (op: ReplicationOp) => `${op.created_at}|${op.op_id}`;
 
@@ -281,7 +293,7 @@ describe("a memory that comes back through a Space this device is not in", () =>
 		await moveThroughMiddle();
 		// That version applied what came after the move, and kept its position.
 		const [, ...later] = sentInLast();
-		expect(applyReplicationOps(local, later, LOCAL).errors).toEqual([]);
+		expect(applyFromAuthor(later).errors).toEqual([]);
 		write("memory:waiting", LAST);
 		const before = row(MOVED);
 
@@ -297,7 +309,7 @@ describe("a memory that comes back through a Space this device is not in", () =>
 		const memoryId = await moveThroughMiddle();
 		sentEarlier = sentInLast().slice(0, 1);
 		move(memoryId, LAST, AWAY);
-		expect(applyReplicationOps(local, sentInLast(), LOCAL).errors).toEqual([]);
+		expect(applyFromAuthor(sentInLast()).errors).toEqual([]);
 		const before = row(MOVED);
 
 		expect(await pull()).toMatchObject({ ok: true });
@@ -411,7 +423,7 @@ describe("a move older than a version that another device wrote", () => {
 			payload_json: JSON.stringify({ ...payload, title: "edited", metadata_json: metadata }),
 		};
 		const result = applyReplicationOps(local, [edit], LOCAL, undefined, {
-			activityPeerDeviceId: writer,
+			...pairedSender(local, writer),
 		});
 		expect(result).toMatchObject({ applied: 1, errors: [] });
 	}
@@ -480,7 +492,7 @@ describe("a snapshot of the last Space", () => {
 			await moveThroughMiddle();
 			await pull();
 			expect(listed()).toEqual(MOVE_LISTED);
-			applySnapshot(local, AUTHOR, snapshotOfLast(), LAST_RESET);
+			applySnapshot(local, AUTHOR, snapshotOfLast(), LAST_RESET, undefined, fromAuthorSnapshot());
 			expect(copies(MOVED)).toContainEqual({ scope_id: LAST, active: 1 });
 			expect(listed()).toEqual([]);
 			expect(copies(OTHER)).toEqual([{ scope_id: LAST, active: 1 }]);
@@ -568,7 +580,7 @@ describe("a move read while this device still has the memory live in its first S
 		await readLastFirst();
 		backfillReplicationOps(author);
 		const inLast = sentInLast().filter((op) => op.entity_id === MOVED);
-		for (const op of inLast) applyReplicationOps(local, [op], LOCAL, undefined, FROM_AUTHOR);
+		for (const op of inLast) applyReplicationOps(local, [op], LOCAL, undefined, fromAuthor());
 		expect(copies(MOVED)).toEqual([{ scope_id: LAST, active: 1 }]);
 		expect(listed()).toEqual([]);
 
@@ -605,7 +617,7 @@ describe("a move read while this device still has the memory live in its first S
 
 const entries = () =>
 	local.prepare("SELECT COUNT(*) FROM unapplied_changes").pluck().get() as number;
-const FROM_AUTHOR = { activityPeerDeviceId: AUTHOR, unappliedStream: LAST };
+const fromAuthor = () => ({ ...pairedSender(local, AUTHOR), unappliedStream: LAST });
 const [MOVE, COPY] = ["reassign_scope", "upsert"];
 const sent = (opType: string) =>
 	sentHere().filter(
@@ -706,7 +718,14 @@ describe("what doesn't count as the memory arriving", () => {
 				SELECT session_id, kind, title, body_text, created_at, ?, import_key, 4, 1, 'private', ?,
 				origin_device_id, metadata_json FROM memory_items WHERE import_key = ?`)
 			.run(now, LAST, MOVED);
-		applyBootstrapSnapshot(local, AUTHOR, snapshotOfLast(), LAST_RESET);
+		applyBootstrapSnapshot(
+			local,
+			AUTHOR,
+			snapshotOfLast(),
+			LAST_RESET,
+			undefined,
+			fromAuthorSnapshot(),
+		);
 		expect(copies(MOVED)).toContainEqual({ scope_id: LAST, active: 1 });
 		expect(copies(MOVED)).toContainEqual({ scope_id: LAST, active: 0 });
 		expect(entries()).toBe(1);
@@ -740,9 +759,9 @@ describe("what doesn't count as the memory arriving", () => {
 		await moveThroughMiddle();
 		backfillReplicationOps(author);
 		recordingUnapplied(local, () => {
-			applyReplicationOps(local, sent(MOVE), LOCAL, undefined, FROM_AUTHOR);
+			applyReplicationOps(local, sent(MOVE), LOCAL, undefined, fromAuthor());
 			const failing = local.transaction(() => {
-				const { applied } = applyReplicationOps(local, sent(COPY), LOCAL, undefined, FROM_AUTHOR);
+				const { applied } = applyReplicationOps(local, sent(COPY), LOCAL, undefined, fromAuthor());
 				expect(applied).toBe(1);
 				throw new Error("rolled back");
 			});

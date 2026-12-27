@@ -23,7 +23,6 @@ import {
 	saveSyncChannelCompletedBoundary,
 } from "../../core/src/sync-channel-progress.js";
 import {
-	applyReplicationOps,
 	getReplicationCursor,
 	getSyncResetState,
 	SCOPED_NULL_BASELINE_BOOTSTRAP_CURSOR_MARKER,
@@ -40,6 +39,7 @@ import { createSyncChannelDispatcher } from "./sync-channel-dispatch.js";
 import { bytes, ORIGIN, SCOPE, signedRequest } from "./sync-channel-dispatch-test-fixtures.js";
 import {
 	addPassPeer,
+	applyFromAuthor,
 	passFixture,
 	prepareStaleChannelPull,
 } from "./sync-channel-pass-test-fixtures.js";
@@ -546,20 +546,19 @@ function seedUnrelatedPost(f: Fixture, withReceipt: boolean) {
 	const remote = f.remote.store.db;
 	const payload = JSON.parse(op.payload_json ?? "{}");
 	expect(
-		applyReplicationOps(
-			remote,
-			[
-				{
-					...op,
-					op_id: `${op.op_id}-old`,
+		applyFromAuthor(
+			f.remote,
+			f.remote.store,
+			{
+				...op,
+				op_id: `${op.op_id}-old`,
+				scope_id: moveSource,
+				payload_json: JSON.stringify({
+					...payload,
 					scope_id: moveSource,
-					payload_json: JSON.stringify({
-						...payload,
-						scope_id: moveSource,
-						body_text: "Retained source copy",
-					}),
-				},
-			],
+					body_text: "Retained source copy",
+				}),
+			},
 			f.remote.localDeviceId,
 		),
 	).toMatchObject({ applied: 1 });
@@ -707,20 +706,19 @@ function seedSnapshotMove(f: Fixture, { large = false, freshReceiver = false } =
 function seedOldSnapshotCopy(f: Fixture, moved: ReturnType<Fixture["seed"]>, key: string) {
 	const payload = JSON.parse(moved.payload_json ?? "{}");
 	expect(
-		applyReplicationOps(
-			f.client.db,
-			[
-				{
-					...moved,
-					entity_id: key,
+		applyFromAuthor(
+			f.remote,
+			f.client,
+			{
+				...moved,
+				entity_id: key,
+				scope_id: moveSource,
+				payload_json: JSON.stringify({
+					...payload,
 					scope_id: moveSource,
-					payload_json: JSON.stringify({
-						...payload,
-						scope_id: moveSource,
-						body_text: "Old source copy",
-					}),
-				},
-			],
+					body_text: "Old source copy",
+				}),
+			},
 			f.remote.peerDeviceId,
 		),
 	).toMatchObject({ applied: 1 });
@@ -765,17 +763,16 @@ it("refreshes an authored receipt across real signed snapshot pages and applies 
 	const replica = f.seed("client", "not-the-sender");
 	const forwardedPayload = JSON.parse(replica.payload_json ?? "{}");
 	expect(
-		applyReplicationOps(
-			f.remote.store.db,
-			[
-				{
-					...replica,
-					payload_json: JSON.stringify({
-						...forwardedPayload,
-						metadata_json: { [LEGACY_SOURCE_RECEIPT_FIELD]: oldMoveReceipt },
-					}),
-				},
-			],
+		applyFromAuthor(
+			f.remote,
+			f.remote.store,
+			{
+				...replica,
+				payload_json: JSON.stringify({
+					...forwardedPayload,
+					metadata_json: { [LEGACY_SOURCE_RECEIPT_FIELD]: oldMoveReceipt },
+				}),
+			},
 			f.remote.localDeviceId,
 		),
 	).toMatchObject({ applied: 1 });
@@ -1024,9 +1021,9 @@ it.each(["relay", "noise-direct"] as const)(
 		f.seed("remote", "snapshot-remote-one");
 		f.seed("remote", "snapshot-remote-two");
 		const replica = f.seed("client", "local-original");
-		expect(applyReplicationOps(f.remote.store.db, [replica], f.remote.localDeviceId)).toMatchObject(
-			{ applied: 1 },
-		);
+		expect(
+			applyFromAuthor(f.remote, f.remote.store, replica, f.remote.localDeviceId),
+		).toMatchObject({ applied: 1 });
 		const states: unknown[][] = [];
 		const replies: Record<string, unknown>[] = [];
 		f.control.afterDispatch = (request, response) => {

@@ -1,4 +1,3 @@
-import { applyReplicationOps } from "@codemem/core";
 import { afterEach, expect, it, vi } from "vitest";
 import { recordOpCopy } from "../../core/src/memory-copy-provenance.js";
 import { syncScopedChannelOnce } from "../../core/src/sync-channel-pass.js";
@@ -12,7 +11,7 @@ import {
 	SCOPE,
 	signedRequest,
 } from "./sync-channel-dispatch-test-fixtures.js";
-import { passFixture } from "./sync-channel-pass-test-fixtures.js";
+import { applyFromAuthor, passFixture } from "./sync-channel-pass-test-fixtures.js";
 
 // A small limit stands in for the channel's real ceiling, so no test builds a 16 MiB memory.
 const LIMIT = 4096;
@@ -82,8 +81,12 @@ it("names the op in a channel's 409", async () => {
 	// An op the server device authored, which the peer is allowed to pull.
 	const op = { ...memoryOp(f), op_id: "big-op", device_id: f.localDeviceId };
 	op.clock_device_id = f.localDeviceId;
-	op.payload_json = JSON.stringify({ ...JSON.parse(op.payload_json), body_text: OVERSIZED });
-	const applied = applyReplicationOps(f.store.db, [op], f.peerDeviceId, f.store.scanner);
+	op.payload_json = JSON.stringify({
+		...JSON.parse(op.payload_json),
+		body_text: OVERSIZED,
+		origin_device_id: f.localDeviceId,
+	});
+	const applied = applyFromAuthor(f, f.store, op, f.peerDeviceId);
 	expect(applied.applied).toBe(1);
 	// Bind the op to its stored copy, as recording an op on this device does.
 	const memoryId = f.store.db
@@ -151,7 +154,7 @@ function trimOnRemote(f: Awaited<ReturnType<typeof pass>>, op: ReturnType<typeof
 		payload_json: JSON.stringify({ ...JSON.parse(op.payload_json ?? "{}"), body_text: "Trimmed" }),
 	};
 	const db = f.remote.store.db;
-	const result = applyReplicationOps(db, [trimmed], f.remote.peerDeviceId, f.remote.store.scanner);
+	const result = applyFromAuthor(f.remote, f.remote.store, trimmed, f.remote.peerDeviceId);
 	expect(result).toMatchObject({ applied: 1 });
 	const memoryId = db
 		.prepare("SELECT id FROM memory_items WHERE import_key = ?")

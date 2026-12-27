@@ -26,6 +26,7 @@ import {
 	cacheScope,
 	refreshFixtureScopeMembershipCache,
 } from "../../../core/src/scope-membership-cache-test-fixtures.js";
+import { pairedSender } from "../../../core/src/test-utils.js";
 import { memoryRoutes } from "./memory.js";
 
 /** One device's store and the memory's id in it. */
@@ -165,6 +166,7 @@ function sync({ store: from }: Held, { store: to }: Held, scopeId = "scope-a"): 
 		supportsReassignScope: true,
 	});
 	const { applied, errors } = applyReplicationOps(to.db, ops, to.deviceId, to.scanner, {
+		...pairedSender(to.db, localDeviceId),
 		inboundScopeValidation: { peerDeviceId: localDeviceId },
 	});
 	expect(errors).toEqual([]);

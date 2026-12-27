@@ -23,6 +23,8 @@ import {
 	getSyncResetState,
 	pruneReplicationOps,
 } from "../../core/src/sync-replication.js";
+import { pairedSender } from "../../core/src/test-utils.js";
+import type { ReplicationOp } from "../../core/src/types.js";
 import {
 	createSyncChannelDispatcher,
 	type SyncChannelRequest,
@@ -209,6 +211,34 @@ function channelFactory(remote: Remote, dispatcherOptions: DispatcherOptions = {
 	};
 }
 
+/**
+ * Applies a change as its author would send it over a pairing with that author's real key. A store
+ * that had no such pairing, as for its own device, doesn't keep it.
+ */
+export function applyFromAuthor(
+	remote: Remote,
+	store: MemoryStore,
+	op: ReplicationOp,
+	receiverDeviceId: string,
+) {
+	const author = op.device_id;
+	const publicKey = author === remote.localDeviceId ? remote.localPublicKey : remote.peerPublicKey;
+	const added = store.db
+		.prepare(
+			"INSERT OR IGNORE INTO sync_peers(peer_device_id, public_key, pinned_fingerprint, created_at) VALUES (?, ?, ?, ?)",
+		)
+		.run(author, publicKey, fingerprintPublicKey(publicKey), "2026-01-01T00:00:00Z").changes;
+	const result = applyReplicationOps(
+		store.db,
+		[op],
+		receiverDeviceId,
+		store.scanner,
+		pairedSender(store.db, author),
+	);
+	if (added) store.db.prepare("DELETE FROM sync_peers WHERE peer_device_id = ?").run(author);
+	return result;
+}
+
 function seed(
 	remote: Remote,
 	client: MemoryStore,
@@ -231,7 +261,7 @@ function seed(
 	});
 	// Seed an authored row through the receive path without its own-device skip.
 	const receiver = side === "remote" ? remote.peerDeviceId : remote.localDeviceId;
-	const result = applyReplicationOps(store.db, [op], receiver, store.scanner);
+	const result = applyFromAuthor(remote, store, op, receiver);
 	if (result.applied !== 1 || result.errors.length || result.rejected)
 		throw new Error(JSON.stringify(result));
 	// As this device's own op, it names the copy it was recorded from.
@@ -370,12 +400,7 @@ export async function prepareStaleChannelPull(f: Awaited<ReturnType<typeof passF
 			updated_at: updatedAt,
 		}),
 	};
-	const applied = applyReplicationOps(
-		f.remote.store.db,
-		[update],
-		f.remote.peerDeviceId,
-		f.remote.store.scanner,
-	);
+	const applied = applyFromAuthor(f.remote, f.remote.store, update, f.remote.peerDeviceId);
 	if (applied.applied !== 1)
 		throw new Error("Stale-cursor fixture did not update the remote memory");
 	// Fix the pruning clock, without changing the pass or Noise monotonic clocks.

@@ -7,6 +7,7 @@ import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { SecretScanner } from "./secret-scanner.js";
 import * as syncAuth from "./sync-auth.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
 import * as identity from "./sync-identity.js";
 import { syncOnce } from "./sync-pass.js";
@@ -16,7 +17,7 @@ import {
 	reconcileStalePeerReceivedRows,
 	setReplicationCursor,
 } from "./sync-replication.js";
-import { initTestSchema, insertTestSession } from "./test-utils.js";
+import { initTestSchema, insertTestSession, pairedSender } from "./test-utils.js";
 import type { ReplicationOp } from "./types.js";
 import { recordingUnapplied } from "./unapplied-changes.js";
 
@@ -28,7 +29,7 @@ import { recordingUnapplied } from "./unapplied-changes.js";
 
 const LOCAL = "busy-local";
 const PEER = "busy-peer";
-const FINGERPRINT = "busy-fingerprint";
+const FINGERPRINT = fingerprintPublicKey(CANONICAL_PUBLIC_KEY);
 const SHARED = "busy-shared";
 const T = "2026-01-01T00:00:00Z";
 const BASELINE = `${T}|baseline`;
@@ -279,10 +280,10 @@ it("drops the record at once, not waiting, when another process holds the databa
 	db.pragma("busy_timeout = 5000");
 	const started = performance.now();
 
+	const sender = pairedSender(db, PEER);
+
 	const result = recordingUnapplied(db, () => {
-		const applied = applyReplicationOps(db, [peerOp()], LOCAL, undefined, {
-			activityPeerDeviceId: PEER,
-		});
+		const applied = applyReplicationOps(db, [peerOp()], LOCAL, undefined, sender);
 		other.exec("BEGIN IMMEDIATE");
 		return applied;
 	});

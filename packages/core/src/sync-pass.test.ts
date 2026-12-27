@@ -62,6 +62,8 @@ beforeEach(() => {
 });
 
 // Keep the idle POST distinct from the next scoped GET in sequential fixtures.
+const FINGERPRINT = fingerprintPublicKey(CANONICAL_PUBLIC_KEY);
+
 const acknowledgeEmptyPush: RequestJsonExecutor = async (method, url, request) => {
 	expect(method).toBe("POST");
 	expect(new URL(url).pathname).toBe("/v1/ops");
@@ -114,6 +116,7 @@ function multiSpaceSnapshots(scopes: readonly string[], itemsPerScope: number) {
 				updated_at: "2026-01-01T00:00:00Z",
 				scope_id,
 				visibility: "shared",
+				origin_device_id: "peer-multi",
 			}),
 			clock_rev: 1,
 			clock_updated_at: "2026-01-01T00:00:00Z",
@@ -129,6 +132,10 @@ function multiSpaceSnapshots(scopes: readonly string[], itemsPerScope: number) {
 // ---------------------------------------------------------------------------
 
 function addSyncTables(db: InstanceType<typeof Database>): void {
+	// A pin names the peer's key, as after a real pairing.
+	db.exec(`CREATE TRIGGER pin_test_key AFTER INSERT ON sync_peers WHEN NEW.public_key IS NULL
+		BEGIN UPDATE sync_peers SET public_key = '${CANONICAL_PUBLIC_KEY}'
+		WHERE peer_device_id = NEW.peer_device_id; END`);
 	db.exec(`
 			CREATE TABLE IF NOT EXISTS sync_peers (
 			peer_device_id TEXT PRIMARY KEY,
@@ -279,7 +286,7 @@ describe("sync protocol check", () => {
 		try {
 			db.prepare(
 				"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-			).run("peer-protocol-mismatch", "abc123", new Date().toISOString());
+			).run("peer-protocol-mismatch", FINGERPRINT, new Date().toISOString());
 			vi.spyOn(syncIdentity, "ensureDeviceIdentity").mockReturnValue([
 				"local-device-id",
 				"ed25519 AAAA",
@@ -291,7 +298,7 @@ describe("sync protocol check", () => {
 			vi.spyOn(syncHttpClient, "requestJson").mockResolvedValueOnce([
 				200,
 				{
-					fingerprint: "abc123",
+					fingerprint: FINGERPRINT,
 					protocol_version: "1",
 					sync_capability: "scoped",
 					sync_reset: {
@@ -319,7 +326,7 @@ describe("sync protocol check", () => {
 async function arrangeScopedMerge(db: InstanceType<typeof Database>) {
 	db.prepare(
 		"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-	).run("peer-scoped-merge", "fp-scoped-merge", new Date().toISOString());
+	).run("peer-scoped-merge", FINGERPRINT, new Date().toISOString());
 	syncReplication.setReplicationCursor(db, "peer-scoped-merge", {
 		lastApplied: "2025-12-31T00:00:00Z|default",
 	});
@@ -383,7 +390,7 @@ async function arrangeScopedMerge(db: InstanceType<typeof Database>) {
 	await grantProvenScopeForSyncPass(db, "acme-work", ["peer-scoped-merge", "local-device-id"]);
 
 	const statusResponse = {
-		fingerprint: "fp-scoped-merge",
+		fingerprint: FINGERPRINT,
 		protocol_version: "2",
 		sync_capability: "scoped",
 		sync_reset: {
@@ -437,6 +444,7 @@ function scopedMergeItems(): SyncMemorySnapshotItem[] {
 				scope_id: "acme-work",
 				visibility: "shared",
 				project: "codemem",
+				origin_device_id: "peer-scoped-merge",
 			}),
 			clock_rev: 1,
 			clock_updated_at: "2026-01-01T00:00:00Z",
@@ -454,6 +462,7 @@ function scopedMergeItems(): SyncMemorySnapshotItem[] {
 				scope_id: "acme-work",
 				visibility: "shared",
 				project: "codemem",
+				origin_device_id: "peer-scoped-merge",
 			}),
 			clock_rev: 1,
 			clock_updated_at: "2026-01-02T00:00:00Z",
@@ -471,6 +480,7 @@ function scopedMergeItems(): SyncMemorySnapshotItem[] {
 				scope_id: "acme-work",
 				visibility: "shared",
 				project: "codemem",
+				origin_device_id: "peer-scoped-merge",
 			}),
 			clock_rev: 2,
 			clock_updated_at: "2026-01-03T00:00:00Z",
@@ -494,6 +504,12 @@ const GRANT_STATUS = {
 		retained_floor_cursor: null,
 	},
 };
+
+function pinPeer(db: InstanceType<typeof Database>, peerDeviceId: string): void {
+	db.prepare(
+		"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
+	).run(peerDeviceId, FINGERPRINT, new Date().toISOString());
+}
 
 describe("syncOnce", () => {
 	let db: InstanceType<typeof Database>;
@@ -528,7 +544,7 @@ describe("syncOnce", () => {
 	it("returns error with no dialable addresses", async () => {
 		db.prepare(
 			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-		).run("peer-1", "abc123", new Date().toISOString());
+		).run("peer-1", FINGERPRINT, new Date().toISOString());
 		// ensureDeviceIdentity will fail in test (no ssh-keygen setup),
 		// but we test the "no addresses" path by passing empty array
 		// The device identity error will happen first — that's fine, it proves
@@ -540,9 +556,7 @@ describe("syncOnce", () => {
 	});
 
 	it("records a failed attempt when device identity fails before status", async () => {
-		db.prepare(
-			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-		).run("peer-identity-fail", "abc123", new Date().toISOString());
+		pinPeer(db, "peer-identity-fail");
 		vi.spyOn(syncIdentity, "ensureDeviceIdentity").mockImplementation(() => {
 			throw new Error("private key missing");
 		});
@@ -557,7 +571,7 @@ describe("syncOnce", () => {
 	it("uses and clears a pending bootstrap grant after the peer accepts status authentication", async () => {
 		db.prepare(`INSERT INTO sync_peers(
 			peer_device_id, pinned_fingerprint, pending_bootstrap_grant_id, created_at
-		) VALUES (?, ?, ?, ?)`).run("peer-bootstrap", "abc123", "grant-1", new Date().toISOString());
+		) VALUES (?, ?, ?, ?)`).run("peer-bootstrap", FINGERPRINT, "grant-1", new Date().toISOString());
 		vi.spyOn(syncIdentity, "ensureDeviceIdentity").mockReturnValue([
 			"local-device-id",
 			"ed25519 AAAA",
@@ -570,7 +584,7 @@ describe("syncOnce", () => {
 			.mockResolvedValueOnce([
 				200,
 				{
-					fingerprint: "abc123",
+					fingerprint: FINGERPRINT,
 					protocol_version: "2",
 					sync_capability: "legacy",
 					sync_reset: {
@@ -630,9 +644,7 @@ describe("syncOnce", () => {
 	});
 
 	it("preserves recipient-bound headers when an ops push splits recursively", async () => {
-		db.prepare(
-			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-		).run("peer-push", "fp-push", new Date().toISOString());
+		pinPeer(db, "peer-push");
 		syncReplication.setReplicationCursor(db, "peer-push", {
 			lastApplied: "2025-12-31T00:00:00Z|remote-baseline",
 		});
@@ -650,7 +662,7 @@ describe("syncOnce", () => {
 			.mockResolvedValueOnce([
 				200,
 				{
-					fingerprint: "fp-push",
+					fingerprint: FINGERPRINT,
 					protocol_version: "2",
 					sync_capability: "enforcing",
 					sync_reset: {
@@ -699,9 +711,7 @@ describe("syncOnce", () => {
 	});
 
 	it("persists a stable runtime version only for the requested peer identity", async () => {
-		db.prepare(
-			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-		).run("peer-version", "abc123", new Date().toISOString());
+		pinPeer(db, "peer-version");
 		db.prepare(
 			"INSERT INTO replication_cursors (peer_device_id, last_applied_cursor, updated_at) VALUES (?, ?, ?)",
 		).run("peer-version", "2025-12-31T00:00:00Z|local-op-0", new Date().toISOString());
@@ -715,7 +725,7 @@ describe("syncOnce", () => {
 				200,
 				{
 					device_id: "peer-version",
-					fingerprint: "abc123",
+					fingerprint: FINGERPRINT,
 					protocol_version: "2",
 					runtime_version: "0.40.2",
 					sync_capability: "legacy",
@@ -759,7 +769,7 @@ describe("syncOnce", () => {
 			) VALUES (?, ?, ?, ?, ?)`,
 			).run(
 				"peer-version",
-				"abc123",
+				FINGERPRINT,
 				"0.40.1",
 				"2026-08-01T00:00:00.000Z",
 				new Date().toISOString(),
@@ -777,7 +787,7 @@ describe("syncOnce", () => {
 					200,
 					{
 						device_id: "peer-version",
-						fingerprint: "abc123",
+						fingerprint: FINGERPRINT,
 						protocol_version: "2",
 						...(value === undefined ? {} : { runtime_version: value }),
 						sync_capability: "legacy",
@@ -856,7 +866,7 @@ describe("syncOnce", () => {
 				) VALUES (?, ?, ?, ?, ?)`,
 			).run(
 				"peer-version",
-				"abc123",
+				FINGERPRINT,
 				"0.40.1",
 				"2026-08-01T00:00:00.000Z",
 				new Date().toISOString(),
@@ -874,7 +884,7 @@ describe("syncOnce", () => {
 					200,
 					{
 						...(statusDeviceId === undefined ? {} : { device_id: statusDeviceId }),
-						fingerprint: "abc123",
+						fingerprint: FINGERPRINT,
 						protocol_version: "2",
 						runtime_version: "0.40.2",
 						sync_capability: "legacy",
@@ -904,7 +914,7 @@ describe("syncOnce", () => {
 	it("queues durable vector catch-up after applying incremental inbound ops", async () => {
 		db.prepare(
 			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-		).run("peer-1", "abc123", new Date().toISOString());
+		).run("peer-1", FINGERPRINT, new Date().toISOString());
 		db.prepare(
 			"INSERT INTO replication_cursors (peer_device_id, last_applied_cursor, last_acked_cursor, updated_at) VALUES (?, ?, ?, ?)",
 		).run("peer-1", "2025-12-31T00:00:00Z|local-op-0", null, new Date().toISOString());
@@ -919,7 +929,7 @@ describe("syncOnce", () => {
 			.mockResolvedValueOnce([
 				200,
 				{
-					fingerprint: "abc123",
+					fingerprint: FINGERPRINT,
 					protocol_version: "2",
 					sync_capability: "enforcing",
 					sync_reset: {
@@ -952,6 +962,7 @@ describe("syncOnce", () => {
 								created_at: "2026-01-01T00:00:00Z",
 								scope_id: "acme-work",
 								updated_at: "2026-01-01T00:00:00Z",
+								origin_device_id: "peer-1",
 							}),
 							clock_rev: 1,
 							clock_updated_at: "2026-01-01T00:00:00Z",
@@ -995,9 +1006,7 @@ describe("syncOnce", () => {
 	});
 
 	it("does not advance the inbound cursor when an op fails to apply", async () => {
-		db.prepare(
-			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-		).run("peer-err", "abc123", new Date().toISOString());
+		pinPeer(db, "peer-err");
 		db.prepare(
 			"INSERT INTO replication_cursors (peer_device_id, last_applied_cursor, last_acked_cursor, updated_at) VALUES (?, ?, ?, ?)",
 		).run("peer-err", "2025-12-31T00:00:00Z|local-op-0", null, new Date().toISOString());
@@ -1012,7 +1021,7 @@ describe("syncOnce", () => {
 			.mockResolvedValueOnce([
 				200,
 				{
-					fingerprint: "abc123",
+					fingerprint: FINGERPRINT,
 					protocol_version: "2",
 					sync_capability: "enforcing",
 					sync_reset: {
@@ -1035,7 +1044,8 @@ describe("syncOnce", () => {
 						{
 							op_id: "remote-bad-op",
 							entity_type: "memory_item",
-							entity_id: "key:sync-bad-1",
+							// Its ID names the peer as its creator, as a real sender's does.
+							entity_id: `memory-source-v1:${Buffer.from("peer-err").toString("base64url")}:11111111-1111-4111-8111-111111111111`,
 							op_type: "upsert",
 							// Structurally-invalid payload: errors during apply but is
 							// not a scope rejection, so it lands in `errors` (not
@@ -1069,9 +1079,7 @@ describe("syncOnce", () => {
 	});
 
 	it("bootstraps every authorized scope advertised by a scoped peer", async () => {
-		db.prepare(
-			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-		).run("peer-scoped", "fp-scoped", new Date().toISOString());
+		pinPeer(db, "peer-scoped");
 		// Seed an existing replication cursor so the auto-bootstrap branch is
 		// skipped and syncOnce reaches the per-scope iteration via the
 		// incremental path. The fresh-peer auto-bootstrap variant is exercised
@@ -1087,7 +1095,7 @@ describe("syncOnce", () => {
 		await grantProvenScopeForSyncPass(db, "acme-work", ["peer-scoped", "local-device-id"]);
 
 		const statusResponse = {
-			fingerprint: "fp-scoped",
+			fingerprint: FINGERPRINT,
 			protocol_version: "2",
 			sync_capability: "scoped",
 			sync_reset: {
@@ -1142,6 +1150,7 @@ describe("syncOnce", () => {
 						updated_at: "2026-01-01T00:00:00Z",
 						scope_id: "acme-work",
 						visibility: "shared",
+						origin_device_id: "peer-scoped",
 					}),
 					clock_rev: 1,
 					clock_updated_at: "2026-01-01T00:00:00Z",
@@ -1240,9 +1249,7 @@ describe("syncOnce", () => {
 	});
 
 	it("does not fetch scoped snapshots for local-only advertised scopes", async () => {
-		db.prepare(
-			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-		).run("peer-local-scope", "fp-local-scope", new Date().toISOString());
+		pinPeer(db, "peer-local-scope");
 		syncReplication.setReplicationCursor(db, "peer-local-scope", {
 			lastApplied: "2025-12-31T00:00:00Z|default",
 		});
@@ -1260,7 +1267,7 @@ describe("syncOnce", () => {
 			.mockResolvedValueOnce([
 				200,
 				{
-					fingerprint: "fp-local-scope",
+					fingerprint: FINGERPRINT,
 					protocol_version: "2",
 					sync_capability: "scoped",
 					sync_reset: {
@@ -1315,9 +1322,7 @@ describe("syncOnce", () => {
 	});
 
 	it("reports per-scope failure without rolling back default-scope sync", async () => {
-		db.prepare(
-			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-		).run("peer-mixed", "fp-mixed", new Date().toISOString());
+		pinPeer(db, "peer-mixed");
 		// Pre-existing cursor → skip auto-bootstrap, exercise the incremental
 		// success → per-scope failure path.
 		db.prepare(
@@ -1331,7 +1336,7 @@ describe("syncOnce", () => {
 		await grantProvenScopeForSyncPass(db, "broken-scope", ["peer-mixed", "local-device-id"]);
 
 		const statusResponse = {
-			fingerprint: "fp-mixed",
+			fingerprint: FINGERPRINT,
 			protocol_version: "2",
 			sync_capability: "scoped",
 			sync_reset: {
@@ -1393,9 +1398,7 @@ describe("syncOnce", () => {
 	});
 
 	it("classifies peer trust failures structurally", async () => {
-		db.prepare(
-			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-		).run("peer-trust", "fp-trust", new Date().toISOString());
+		pinPeer(db, "peer-trust");
 		vi.spyOn(syncIdentity, "ensureDeviceIdentity").mockReturnValue([
 			"local-device-id",
 			"ed25519 AAAA",
@@ -1411,9 +1414,7 @@ describe("syncOnce", () => {
 	});
 
 	it("classifies scoped transport failures structurally", async () => {
-		db.prepare(
-			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-		).run("peer-connectivity", "fp-connectivity", new Date().toISOString());
+		pinPeer(db, "peer-connectivity");
 		db.prepare(
 			"INSERT INTO replication_cursors (peer_device_id, last_applied_cursor, last_acked_cursor, updated_at) VALUES (?, ?, ?, ?)",
 		).run("peer-connectivity", "2025-12-31T00:00:00Z|local-op-0", null, new Date().toISOString());
@@ -1427,7 +1428,7 @@ describe("syncOnce", () => {
 			.mockResolvedValueOnce([
 				200,
 				{
-					fingerprint: "fp-connectivity",
+					fingerprint: FINGERPRINT,
 					protocol_version: "2",
 					sync_capability: "scoped",
 					sync_reset: {
@@ -1488,9 +1489,7 @@ describe("syncOnce", () => {
 		// version of the dogfood validation in the bead — manual verification
 		// against a 10k+ row corpus is documented in
 		// docs/plans/2026-05-25-scoped-sync-protocol.md.
-		db.prepare(
-			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-		).run("peer-multi", "fp-multi", new Date().toISOString());
+		pinPeer(db, "peer-multi");
 		// Seed cursor so we exercise the incremental + scoped branch rather
 		// than the auto-bootstrap branch (which is covered by the earlier
 		// scoped-bootstrap test).
@@ -1509,7 +1508,7 @@ describe("syncOnce", () => {
 		const itemsPerScope = 3;
 
 		const statusResponse = {
-			fingerprint: "fp-multi",
+			fingerprint: FINGERPRINT,
 			protocol_version: "2",
 			sync_capability: "scoped",
 			sync_reset: {
@@ -1606,9 +1605,7 @@ describe("syncOnce", () => {
 		// would have caught it. This test enforces that floor at a small
 		// scale so any future protocol drift that silently filters out a
 		// whole class of rows trips here, not in dogfood.
-		db.prepare(
-			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-		).run("peer-canary", "fp-canary", new Date().toISOString());
+		pinPeer(db, "peer-canary");
 		db.prepare(
 			"INSERT INTO replication_cursors (peer_device_id, last_applied_cursor, last_acked_cursor, updated_at) VALUES (?, ?, ?, ?)",
 		).run("peer-canary", "2025-12-31T00:00:00Z|local-op-0", null, new Date().toISOString());
@@ -1626,7 +1623,7 @@ describe("syncOnce", () => {
 		const expectedTotal = scopes.length * itemsPerScope;
 
 		const statusResponse = {
-			fingerprint: "fp-canary",
+			fingerprint: FINGERPRINT,
 			protocol_version: "2",
 			sync_capability: "scoped",
 			sync_reset: {
@@ -1681,6 +1678,7 @@ describe("syncOnce", () => {
 						updated_at: "2026-01-01T00:00:00Z",
 						scope_id,
 						visibility: "shared",
+						origin_device_id: "peer-canary",
 					}),
 					clock_rev: 1,
 					clock_updated_at: "2026-01-01T00:00:00Z",
@@ -1732,9 +1730,7 @@ describe("syncOnce", () => {
 		// advanced via `replication_cursors_v2(peer, scope_id)` while the
 		// default-scope cursor row stays untouched. Locks in the ruu6.4
 		// per-scope cursor isolation guarantee end-to-end.
-		db.prepare(
-			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-		).run("peer-cursor", "fp-cursor", new Date().toISOString());
+		pinPeer(db, "peer-cursor");
 		// Seed both default-scope and acme-work scope cursors so the function
 		// has something to compare against.
 		syncReplication.setReplicationCursor(db, "peer-cursor", {
@@ -1757,7 +1753,7 @@ describe("syncOnce", () => {
 		await grantProvenScopeForSyncPass(db, "acme-work", ["peer-cursor", "local-device-id"]);
 
 		const statusResponse = {
-			fingerprint: "fp-cursor",
+			fingerprint: FINGERPRINT,
 			protocol_version: "2",
 			sync_capability: "scoped",
 			sync_reset: {
@@ -1812,6 +1808,7 @@ describe("syncOnce", () => {
 						updated_at: "2026-02-01T00:00:00Z",
 						scope_id: "acme-work",
 						visibility: "shared",
+						origin_device_id: "peer-cursor",
 					}),
 					clock_rev: 1,
 					clock_updated_at: "2026-02-01T00:00:00Z",
@@ -1851,9 +1848,7 @@ describe("syncOnce", () => {
 	});
 
 	it("clears a stale per-scope cursor after scoped reset_required", async () => {
-		db.prepare(
-			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-		).run("peer-reset", "fp-reset", new Date().toISOString());
+		pinPeer(db, "peer-reset");
 		syncReplication.setReplicationCursor(db, "peer-reset", {
 			lastApplied: "2025-12-31T00:00:00Z|default-baseline",
 		});
@@ -1874,7 +1869,7 @@ describe("syncOnce", () => {
 			.mockResolvedValueOnce([
 				200,
 				{
-					fingerprint: "fp-reset",
+					fingerprint: FINGERPRINT,
 					protocol_version: "2",
 					sync_capability: "scoped",
 					sync_reset: {
@@ -1948,7 +1943,7 @@ describe("syncOnce", () => {
 		async (reason) => {
 			db.prepare(
 				"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-			).run(`peer-${reason}`, `fp-${reason}`, new Date().toISOString());
+			).run(`peer-${reason}`, FINGERPRINT, new Date().toISOString());
 			syncReplication.setReplicationCursor(db, `peer-${reason}`, {
 				lastApplied: "2025-12-31T00:00:00Z|default-baseline",
 			});
@@ -1969,7 +1964,7 @@ describe("syncOnce", () => {
 				.mockResolvedValueOnce([
 					200,
 					{
-						fingerprint: `fp-${reason}`,
+						fingerprint: FINGERPRINT,
 						protocol_version: "2",
 						sync_capability: "scoped",
 						sync_reset: {
@@ -2036,9 +2031,7 @@ describe("syncOnce", () => {
 	);
 
 	it("keeps unsupported-scope reset_required failures categorized as protocol drift", async () => {
-		db.prepare(
-			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-		).run("peer-unsupported-scope", "fp-unsupported-scope", new Date().toISOString());
+		pinPeer(db, "peer-unsupported-scope");
 		syncReplication.setReplicationCursor(db, "peer-unsupported-scope", {
 			lastApplied: "2025-12-31T00:00:00Z|default-baseline",
 		});
@@ -2059,7 +2052,7 @@ describe("syncOnce", () => {
 			.mockResolvedValueOnce([
 				200,
 				{
-					fingerprint: "fp-unsupported-scope",
+					fingerprint: FINGERPRINT,
 					protocol_version: "2",
 					sync_capability: "scoped",
 					sync_reset: {
@@ -2125,9 +2118,7 @@ describe("syncOnce", () => {
 	});
 
 	it("does not re-bootstrap null-baseline scoped bootstraps that already have a marker", async () => {
-		db.prepare(
-			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-		).run("peer-empty-scope", "fp-empty-scope", new Date().toISOString());
+		pinPeer(db, "peer-empty-scope");
 		syncReplication.setReplicationCursor(db, "peer-empty-scope", {
 			lastApplied: "2025-12-31T00:00:00Z|default",
 		});
@@ -2149,7 +2140,7 @@ describe("syncOnce", () => {
 			.mockResolvedValueOnce([
 				200,
 				{
-					fingerprint: "fp-empty-scope",
+					fingerprint: FINGERPRINT,
 					protocol_version: "2",
 					sync_capability: "scoped",
 					sync_reset: {
@@ -2221,9 +2212,7 @@ describe("syncOnce", () => {
 	});
 
 	it("re-bootstraps marked empty scopes when the peer advertises a baseline", async () => {
-		db.prepare(
-			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-		).run("peer-empty-baseline", "fp-empty-baseline", new Date().toISOString());
+		pinPeer(db, "peer-empty-baseline");
 		syncReplication.setReplicationCursor(db, "peer-empty-baseline", {
 			lastApplied: "2025-12-31T00:00:00Z|default",
 		});
@@ -2244,7 +2233,7 @@ describe("syncOnce", () => {
 			.mockResolvedValueOnce([
 				200,
 				{
-					fingerprint: "fp-empty-baseline",
+					fingerprint: FINGERPRINT,
 					protocol_version: "2",
 					sync_capability: "scoped",
 					sync_reset: {
@@ -2317,9 +2306,7 @@ describe("syncOnce", () => {
 	});
 
 	it("classifies inbound membership rejections as scope failures", async () => {
-		db.prepare(
-			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-		).run("peer-rejected-scope", "fp-rejected-scope", new Date().toISOString());
+		pinPeer(db, "peer-rejected-scope");
 		db.prepare(
 			"INSERT INTO replication_cursors (peer_device_id, last_applied_cursor, last_acked_cursor, updated_at) VALUES (?, ?, ?, ?)",
 		).run("peer-rejected-scope", "2025-12-31T00:00:00Z|local-op-0", null, new Date().toISOString());
@@ -2333,7 +2320,7 @@ describe("syncOnce", () => {
 			.mockResolvedValueOnce([
 				200,
 				{
-					fingerprint: "fp-rejected-scope",
+					fingerprint: FINGERPRINT,
 					protocol_version: "2",
 					sync_capability: "scoped",
 					sync_reset: {
@@ -2367,6 +2354,7 @@ describe("syncOnce", () => {
 								created_at: "2026-01-01T00:00:00Z",
 								updated_at: "2026-01-01T00:00:00Z",
 								scope_id: "ungranted-scope",
+								origin_device_id: "peer-rejected-scope",
 							}),
 							clock_rev: 1,
 							clock_updated_at: "2026-01-01T00:00:00Z",
@@ -2394,7 +2382,7 @@ describe("syncOnce", () => {
 	it("rejects pulled ops that spoof the local device without advancing cursor", async () => {
 		db.prepare(
 			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-		).run("peer-1", "abc123", new Date().toISOString());
+		).run("peer-1", FINGERPRINT, new Date().toISOString());
 		db.prepare(
 			"INSERT INTO replication_cursors (peer_device_id, last_applied_cursor, last_acked_cursor, updated_at) VALUES (?, ?, ?, ?)",
 		).run("peer-1", "2025-12-31T00:00:00Z|local-op-0", null, new Date().toISOString());
@@ -2409,7 +2397,7 @@ describe("syncOnce", () => {
 			.mockResolvedValueOnce([
 				200,
 				{
-					fingerprint: "abc123",
+					fingerprint: FINGERPRINT,
 					protocol_version: "2",
 					sync_capability: "enforcing",
 					sync_reset: {
@@ -2469,9 +2457,7 @@ describe("syncOnce", () => {
 	});
 
 	it("rejects spoofed local-device ops from unsupported peers without advancing cursor", async () => {
-		db.prepare(
-			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-		).run("peer-legacy", "legacy-fp", new Date().toISOString());
+		pinPeer(db, "peer-legacy");
 		db.prepare(
 			"INSERT INTO replication_cursors (peer_device_id, last_applied_cursor, last_acked_cursor, updated_at) VALUES (?, ?, ?, ?)",
 		).run("peer-legacy", "2025-12-31T00:00:00Z|local-op-0", null, new Date().toISOString());
@@ -2484,7 +2470,7 @@ describe("syncOnce", () => {
 			.mockResolvedValueOnce([
 				200,
 				{
-					fingerprint: "legacy-fp",
+					fingerprint: FINGERPRINT,
 					protocol_version: "2",
 					sync_reset: {
 						generation: 1,
@@ -2541,9 +2527,7 @@ describe("syncOnce", () => {
 	});
 
 	it("validates and applies a scoped operation from a peer that sends no capability", async () => {
-		db.prepare(
-			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-		).run("peer-legacy", "legacy-fp", new Date().toISOString());
+		pinPeer(db, "peer-legacy");
 		db.prepare(
 			"INSERT INTO replication_cursors (peer_device_id, last_applied_cursor, last_acked_cursor, updated_at) VALUES (?, ?, ?, ?)",
 		).run("peer-legacy", "2025-12-31T00:00:00Z|local-op-0", null, new Date().toISOString());
@@ -2557,7 +2541,7 @@ describe("syncOnce", () => {
 			.mockResolvedValueOnce([
 				200,
 				{
-					fingerprint: "legacy-fp",
+					fingerprint: FINGERPRINT,
 					protocol_version: "2",
 					sync_reset: {
 						generation: 1,
@@ -2590,6 +2574,7 @@ describe("syncOnce", () => {
 								title: "Legacy title",
 								updated_at: "2026-01-01T00:00:00Z",
 								visibility: "shared",
+								origin_device_id: "peer-legacy",
 							}),
 							clock_rev: 1,
 							clock_updated_at: "2026-01-01T00:00:00Z",
@@ -2625,7 +2610,7 @@ describe("syncOnce", () => {
 	it("falls back to immediate vector maintenance when durable queueing throws", async () => {
 		db.prepare(
 			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-		).run("peer-1", "abc123", new Date().toISOString());
+		).run("peer-1", FINGERPRINT, new Date().toISOString());
 		db.prepare(
 			"INSERT INTO replication_cursors (peer_device_id, last_applied_cursor, last_acked_cursor, updated_at) VALUES (?, ?, ?, ?)",
 		).run("peer-1", "2025-12-31T00:00:00Z|local-op-0", null, new Date().toISOString());
@@ -2646,7 +2631,7 @@ describe("syncOnce", () => {
 			.mockResolvedValueOnce([
 				200,
 				{
-					fingerprint: "abc123",
+					fingerprint: FINGERPRINT,
 					protocol_version: "2",
 					sync_reset: {
 						generation: 1,
@@ -2678,6 +2663,7 @@ describe("syncOnce", () => {
 								created_at: "2026-01-01T00:00:00Z",
 								scope_id: "acme-work",
 								updated_at: "2026-01-01T00:00:00Z",
+								origin_device_id: "peer-1",
 							}),
 							clock_rev: 1,
 							clock_updated_at: "2026-01-01T00:00:00Z",
@@ -2710,7 +2696,7 @@ describe("syncOnce", () => {
 			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, addresses_json, created_at) VALUES (?, ?, ?, ?)",
 		).run(
 			"peer-1",
-			"abc123",
+			FINGERPRINT,
 			JSON.stringify(["http://10.0.0.9:9090", "http://100.64.0.5:9090"]),
 			new Date().toISOString(),
 		);
@@ -2728,7 +2714,7 @@ describe("syncOnce", () => {
 			.mockResolvedValueOnce([
 				200,
 				{
-					fingerprint: "abc123",
+					fingerprint: FINGERPRINT,
 					protocol_version: "2",
 					sync_reset: {
 						generation: 1,
@@ -3011,7 +2997,7 @@ describe("syncOnce auto-bootstrap", () => {
 	let db: InstanceType<typeof Database>;
 	const peerDeviceId = "peer-bootstrap-1";
 	const address = "http://127.0.0.1:9999";
-	const fingerprint = "test-fingerprint-abc";
+	const fingerprint = FINGERPRINT;
 
 	function seedPeer(opts?: { withCursor?: boolean; withSharedMemory?: boolean }) {
 		db.prepare(
@@ -3326,7 +3312,7 @@ function pinFailureCategoryPeer(
 	const now = new Date().toISOString();
 	db.prepare(
 		"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-	).run(peerDeviceId, `fp-${peerDeviceId}`, now);
+	).run(peerDeviceId, FINGERPRINT, now);
 	db.prepare(
 		"INSERT INTO replication_cursors (peer_device_id, last_applied_cursor, last_acked_cursor, updated_at) VALUES (?, ?, ?, ?)",
 	).run(peerDeviceId, "2025-12-31T00:00:00Z|local-op-0", null, now);
@@ -3350,9 +3336,9 @@ async function pinProvenFailureCategoryPeer(
 	await proveScopesForSyncPass(db);
 }
 
-function scopedStatusPayload(peerDeviceId: string, scopeIds: string[]): Record<string, unknown> {
+function scopedStatusPayload(scopeIds: string[]): Record<string, unknown> {
 	return {
-		fingerprint: `fp-${peerDeviceId}`,
+		fingerprint: FINGERPRINT,
 		protocol_version: "2",
 		sync_capability: "scoped",
 		sync_reset: {
@@ -3415,7 +3401,7 @@ describe("sync_attempts.failure_category", () => {
 		await pinProvenFailureCategoryPeer(db, "peer-scoped", scopeIds);
 		const request = vi
 			.spyOn(syncHttpClient, "requestJson")
-			.mockResolvedValueOnce([200, scopedStatusPayload("peer-scoped", scopeIds)])
+			.mockResolvedValueOnce([200, scopedStatusPayload(scopeIds)])
 			.mockResolvedValueOnce([200, EMPTY_DEFAULT_OPS])
 			.mockImplementationOnce(acknowledgeEmptyPush);
 		for (const response of scopeResponses) {
@@ -3461,7 +3447,7 @@ describe("sync_attempts.failure_category", () => {
 	it("leaves failure_category empty on successful attempts", async () => {
 		pinFailureCategoryPeer(db, "peer-ok");
 		vi.spyOn(syncHttpClient, "requestJson")
-			.mockResolvedValueOnce([200, scopedStatusPayload("peer-ok", [])])
+			.mockResolvedValueOnce([200, scopedStatusPayload([])])
 			.mockResolvedValue([200, EMPTY_DEFAULT_OPS]);
 
 		const result = await syncOnce(db, "peer-ok", ["http://127.0.0.1:9090"]);
@@ -3481,7 +3467,7 @@ describe("syncOnce when a memory changes during a push", () => {
 		addSyncTables(db);
 		db.prepare(
 			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-		).run(PEER, "fp-scoped", new Date().toISOString());
+		).run(PEER, FINGERPRINT, new Date().toISOString());
 		vi.spyOn(syncIdentity, "ensureDeviceIdentity").mockReturnValue([LOCAL, "ed25519 AAAA"]);
 		vi.spyOn(syncAuth, "buildAuthHeaders").mockReturnValue({});
 		vi.spyOn(syncAuth, "buildDirectPeerAuthHeaders").mockReturnValue({});
@@ -3630,7 +3616,7 @@ const WITHDRAWN = (() => {
 	const LOCAL = "local-device-id";
 	const reset = { generation: 1, baseline_cursor: null, retained_floor_cursor: null };
 	const statusResponse = {
-		fingerprint: "fp-scoped",
+		fingerprint: FINGERPRINT,
 		protocol_version: "2",
 		sync_capability: "scoped",
 		sync_reset: { ...reset, snapshot_id: "snap-default" },
@@ -3670,6 +3656,7 @@ const WITHDRAWN = (() => {
 					updated_at: "2026-01-01T00:00:00Z",
 					scope_id: SCOPE,
 					visibility: "shared",
+					origin_device_id: PEER,
 				}),
 				clock_rev: 1,
 				clock_updated_at: "2026-01-01T00:00:00Z",
@@ -3725,7 +3712,7 @@ describe("syncOnce with a Project this device withdrew from", () => {
 		addSyncTables(db);
 		db.prepare(
 			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-		).run(PEER, "fp-scoped", new Date().toISOString());
+		).run(PEER, FINGERPRINT, new Date().toISOString());
 		vi.spyOn(syncIdentity, "ensureDeviceIdentity").mockReturnValue([LOCAL, "ed25519 AAAA"]);
 		vi.spyOn(syncAuth, "buildAuthHeaders").mockReturnValue({});
 		vi.spyOn(syncAuth, "buildDirectPeerAuthHeaders").mockReturnValue({});
@@ -3852,7 +3839,7 @@ describe("syncOnce when the peer or this device loses access during a push", () 
 		addSyncTables(db);
 		db.prepare(
 			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-		).run(PEER, "fp-scoped", new Date().toISOString());
+		).run(PEER, FINGERPRINT, new Date().toISOString());
 		vi.spyOn(syncIdentity, "ensureDeviceIdentity").mockReturnValue([LOCAL, "ed25519 AAAA"]);
 		vi.spyOn(syncAuth, "buildAuthHeaders").mockReturnValue({});
 		vi.spyOn(syncAuth, "buildDirectPeerAuthHeaders").mockReturnValue({});
@@ -3958,7 +3945,7 @@ describe("syncOnce when the pairing is deleted and created again during an excha
 		addSyncTables(db);
 		db.prepare(
 			"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-		).run(PEER, "fp-scoped", new Date().toISOString());
+		).run(PEER, FINGERPRINT, new Date().toISOString());
 		vi.spyOn(syncIdentity, "ensureDeviceIdentity").mockReturnValue([LOCAL, "ed25519 AAAA"]);
 		vi.spyOn(syncAuth, "buildAuthHeaders").mockReturnValue({});
 		vi.spyOn(syncAuth, "buildDirectPeerAuthHeaders").mockReturnValue({});
@@ -3984,7 +3971,7 @@ describe("syncOnce when the pairing is deleted and created again during an excha
 				removePeerFromThisDevice(db, { localDeviceId: LOCAL, peerDeviceId: PEER });
 				db.prepare(
 					"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-				).run(PEER, "fp-scoped", new Date().toISOString());
+				).run(PEER, FINGERPRINT, new Date().toISOString());
 				return [200, {}];
 			})
 			.mockResolvedValue([200, {}]);
@@ -4018,7 +4005,7 @@ describe("syncOnce when the pairing is deleted and created again during an excha
 				removePeerFromThisDevice(db, { localDeviceId: LOCAL, peerDeviceId: PEER });
 				db.prepare(
 					"INSERT INTO sync_peers (peer_device_id, pinned_fingerprint, created_at) VALUES (?, ?, ?)",
-				).run(PEER, "fp-scoped", new Date().toISOString());
+				).run(PEER, FINGERPRINT, new Date().toISOString());
 				syncReplication.setReplicationCursor(
 					db,
 					PEER,
@@ -4172,6 +4159,7 @@ it.each(["stale receipt", "authorization loss"] as const)(
 					title: id,
 					body_text: "body",
 					visibility: "shared",
+					origin_device_id: peer,
 				}),
 			});
 			let fresh = false;
@@ -4189,7 +4177,7 @@ it.each(["stale receipt", "authorization loss"] as const)(
 				.mockImplementation(async (method, target) => {
 					const url = new URL(target);
 					const scope = url.searchParams.get("scope_id") ?? "";
-					const status = scopedStatusPayload(peer, advertisedScopes());
+					const status = scopedStatusPayload(advertisedScopes());
 					if (url.pathname === "/v1/status") return [200, status];
 					if (method === "POST") return [200, { applied: 1 }];
 					if (url.pathname !== "/v1/ops") throw new Error("unexpected fallback");

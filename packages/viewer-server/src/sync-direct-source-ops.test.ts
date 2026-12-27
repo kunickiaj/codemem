@@ -28,6 +28,7 @@ import {
 	ensureMemorySourceIdentitySchema,
 	verifyAuthenticatedMemorySource,
 } from "../../core/src/memory-source-identity.js";
+import { readPairingInstanceId } from "../../core/src/pairing-instance.js";
 import { recordProjectBoundaryMigration } from "../../core/src/project-boundary-migration-records.js";
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
 import { SecretScanner } from "../../core/src/secret-scanner.js";
@@ -833,6 +834,7 @@ function pull(f: Fixture, scopeId = SCOPE, overrides: Partial<PullOptions> = {})
 		deviceId: f.peerDeviceId,
 		peerDeviceId: f.localDeviceId,
 		pinnedFingerprint: f.pinnedFingerprint,
+		pairingInstanceId: readPairingInstanceId(f.client, f.localDeviceId),
 		limit: 100,
 		keysDir: f.peerKeysDir,
 		dbPath: f.peerDbPath,

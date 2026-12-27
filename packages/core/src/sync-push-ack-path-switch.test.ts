@@ -11,6 +11,7 @@ import {
 	saveSyncChannelCompletedBoundary,
 	saveSyncChannelOutboundAck,
 } from "./sync-channel-progress.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
 import * as http from "./sync-http-client.js";
 import * as identity from "./sync-identity.js";
@@ -23,6 +24,7 @@ import type { ReplicationOp } from "./types.js";
 // relay channel acknowledges per scope. These tests cover a switch from relay back
 // to direct: ops the peer already holds must not be sent again.
 
+const FINGERPRINT = fingerprintPublicKey(CANONICAL_PUBLIC_KEY);
 const localId = "switch-source";
 const peerId = "switch-receiver";
 const scopeId = "switch-scope";
@@ -56,7 +58,7 @@ beforeEach(async () => {
 		.prepare(
 			"INSERT INTO sync_peers(peer_device_id, public_key, pinned_fingerprint, created_at) VALUES (?, ?, ?, ?)",
 		)
-		.run(peerId, CANONICAL_PUBLIC_KEY, "switch-fingerprint", timestamp);
+		.run(peerId, CANONICAL_PUBLIC_KEY, FINGERPRINT, timestamp);
 	source
 		.prepare(`INSERT INTO replication_scopes(scope_id, label, kind, authority_type,
 		coordinator_id, group_id, membership_epoch, status, created_at, updated_at)
@@ -94,6 +96,7 @@ function seedOps(count: number): ReplicationOp[] {
 				body_text: "fixture content",
 				visibility: "shared",
 				scope_id: scopeId,
+				origin_device_id: localId,
 			}),
 			clock_rev: 1,
 			clock_updated_at: time,
@@ -126,7 +129,7 @@ function run(options: { appliedCursor?: string | null } = {}) {
 			return [
 				200,
 				{
-					fingerprint: "switch-fingerprint",
+					fingerprint: FINGERPRINT,
 					protocol_version: "2",
 					sync_capability: "scoped",
 					sync_reset: { ...boundary, retained_floor_cursor: null, scope_id: scopeId },

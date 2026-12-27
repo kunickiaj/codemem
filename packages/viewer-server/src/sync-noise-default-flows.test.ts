@@ -4,7 +4,6 @@ import { type AddressInfo, createServer as createNetServer } from "node:net";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import {
-	applyReplicationOps,
 	DEFAULT_SYNC_SCOPE_ID,
 	readPeerTransportPolicy,
 	recordAccessCleanupOp,
@@ -26,7 +25,7 @@ import { CLOSED_LOOPBACK_URL } from "./relay-reachability-test-fixtures.js";
 import { takeLookupsWithoutKeysDir } from "./signing-key-watch-test-fixtures.js";
 import { createSyncApp } from "./sync-app.js";
 import { SCOPE } from "./sync-channel-dispatch-test-fixtures.js";
-import { passFixture } from "./sync-channel-pass-test-fixtures.js";
+import { applyFromAuthor, passFixture } from "./sync-channel-pass-test-fixtures.js";
 import { createGuardedSyncServer } from "./sync-listener-guard.js";
 
 /**
@@ -282,7 +281,7 @@ async function pruneBehindClient(f: Fixture) {
 			updated_at: updatedAt,
 		}),
 	};
-	applyReplicationOps(f.remote.store.db, [update], f.remote.peerDeviceId, f.remote.store.scanner);
+	applyFromAuthor(f.remote, f.remote.store, update, f.remote.peerDeviceId);
 	const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-01-04T00:00:00Z"));
 	try {
 		expect(

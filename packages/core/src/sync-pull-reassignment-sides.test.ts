@@ -4,6 +4,7 @@ import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { SecretScanner } from "./secret-scanner.js";
 import * as syncAuth from "./sync-auth.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import type { RequestJsonExecutor } from "./sync-http-client.js";
 import * as http from "./sync-http-client.js";
 import * as identity from "./sync-identity.js";
@@ -20,7 +21,7 @@ import type { ReplicationOp } from "./types.js";
 
 const LOCAL = "move-local";
 const PEER = "move-peer";
-const FINGERPRINT = "move-fingerprint";
+const FINGERPRINT = fingerprintPublicKey(CANONICAL_PUBLIC_KEY);
 const DESTINATION = "move-destination";
 const KEY = "moved-memory";
 const T = "2026-01-01T00:00:00Z";
@@ -84,6 +85,7 @@ function newSide(oldScopeId: string): ReplicationOp {
 			body_text: "Moved body",
 			visibility: "shared",
 			scope_id: DESTINATION,
+			origin_device_id: PEER,
 		}),
 		clock_rev: 5,
 		clock_updated_at: "2026-01-02T00:00:00Z",

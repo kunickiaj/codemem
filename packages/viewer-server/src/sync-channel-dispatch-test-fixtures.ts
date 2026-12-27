@@ -154,6 +154,7 @@ export function memoryOp(f: Awaited<ReturnType<typeof channelStore>>) {
 			project: "fixture",
 			scope_id: SCOPE,
 			title: "Channel memory",
+			origin_device_id: f.peerDeviceId,
 			updated_at: now,
 			visibility: "shared",
 		}),
