@@ -140,6 +140,33 @@ describe.each(["SQLite", "D1"] as const)("%s", (kind) => {
 		}
 	});
 
+	it("adds nothing when a device can't be turned on because it kept access", async () => {
+		const f = await required(EVENTS.device_enabled)(kind);
+		try {
+			const query = queryOf(f.db);
+			const { groupId, coordinatorId } = f.group;
+			await query(
+				`INSERT INTO coordinator_scopes (scope_id, label, kind, group_id, coordinator_id,
+				 membership_epoch, created_at, updated_at)
+				 VALUES ('kept', 'Space', 'team', ?, ?, 4, 'then', 'then')`,
+				...[groupId, coordinatorId],
+			);
+			await query(
+				`INSERT INTO coordinator_scope_memberships (scope_id, device_id, role, status,
+				 membership_epoch, coordinator_id, group_id, updated_at)
+				 VALUES ('kept', ?, 'member', 'active', 4, ?, ?, 'then')`,
+				...[f.deviceId, coordinatorId, groupId],
+			);
+			await teamSpace(query, f.group);
+			await expect(f.act()).rejects.toThrow("scope_membership_managed");
+			expect(
+				await query("SELECT scope_id, membership_epoch FROM coordinator_scope_memberships"),
+			).toEqual([{ scope_id: "kept", membership_epoch: 4 }]);
+		} finally {
+			await f.close();
+		}
+	});
+
 	it("doesn't look for access when a blocked device can't be turned on", async () => {
 		const f = await required(EVENTS.device_enabled)(kind);
 		try {

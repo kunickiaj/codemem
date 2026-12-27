@@ -3042,7 +3042,9 @@ export class D1CoordinatorStore implements CoordinatorStore {
 				const before = this.db
 					.prepare("SELECT enabled FROM enrolled_devices WHERE group_id = ? AND device_id = ?")
 					.bind(groupId, deviceId);
-				const writes = [raise, write].map(({ sql, values }) => this.db.prepare(sql).bind(...values));
+				const writes = [raise, write].map(({ sql, values }) =>
+					this.db.prepare(sql).bind(...values),
+				);
 				const [read, , result] = await writeUnlessRestoring(
 					this.db,
 					groupsRestoringDevice({ groupIds: [groupId], deviceId, publicKey }),
