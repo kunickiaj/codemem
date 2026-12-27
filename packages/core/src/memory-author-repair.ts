@@ -20,11 +20,13 @@ import {
 	authorRepairAdvice,
 	createMissingAuthorTables,
 	exportToNewStoreAdvice,
+	irreplaceableTables,
 	missingMemoryAuthorTriggers,
 	rebuildAuthorRecordFamily,
+	restoreSentPersonTrigger,
 } from "./memory-author-schema.js";
 import { tableExists } from "./schema-lookups.js";
-import { knownRecordedSteps } from "./schema-migrations.js";
+import { hasPendingExclusiveMigration, knownRecordedSteps } from "./schema-migrations.js";
 
 /*
  * The way back for a store that lost one of the triggers that end a confirmation or a piece of
@@ -48,6 +50,8 @@ export interface AuthorTriggerRepair {
 	evidence: AuthorRecordRepair;
 	/** Other tables of the same step that were gone and are created empty. */
 	otherTablesCreated: string[];
+	/** Triggers that come back without ending any record. */
+	otherTriggers: string[];
 	/** Set when the triggers were repaired and the schema upgrade after that failed. */
 	upgradeError?: string;
 }
@@ -98,8 +102,8 @@ function assertRepairable(db: Database): void {
 		throw new Error(
 			`The repair can't restore the missing table ${gone.join(", ")}. ${exportToNewStoreAdvice(db.name)}`,
 		);
-	if (!tableExists(db, "memory_author_keys"))
-		throw new Error(authorRepairAdvice(["memory_author_keys"], db.name));
+	const irreplaceable = irreplaceableTables(missingMemoryAuthorTriggers(db));
+	if (irreplaceable.length > 0) throw new Error(authorRepairAdvice(irreplaceable, db.name));
 }
 
 function inspect(db: Database): AuthorTriggerRepair {
@@ -109,6 +113,7 @@ function inspect(db: Database): AuthorTriggerRepair {
 		inspectFamily(db, family, missing),
 	) as [AuthorRecordRepair, AuthorRecordRepair];
 	const familyTables: string[] = AUTHOR_RECORD_FAMILIES.map(({ table }) => table);
+	const ofFamilies = [confirmations, evidence].flatMap((family) => family.missingTriggers);
 	return {
 		path: db.name,
 		nothingToRepair: missing.length === 0,
@@ -117,6 +122,7 @@ function inspect(db: Database): AuthorTriggerRepair {
 		otherTablesCreated: missing.filter(
 			(name) => !name.includes(".") && !familyTables.includes(name),
 		),
+		otherTriggers: missing.filter((name) => name.includes(".") && !ofFamilies.includes(name)),
 	};
 }
 
@@ -144,6 +150,7 @@ function rebuild(db: Database): AuthorTriggerRepair {
 			const report = inspect(db);
 			if (report.nothingToRepair) return report;
 			createMissingAuthorTables(db);
+			restoreSentPersonTrigger(db, report.otherTriggers);
 			for (const family of AUTHOR_RECORD_FAMILIES) {
 				if (!report[family.name].rebuilt) continue;
 				rebuildAuthorRecordFamily(db, family);
@@ -162,7 +169,8 @@ function rebuild(db: Database): AuthorTriggerRepair {
 function upgrade(db: Database, repaired: DatabaseFileIdentity | null): string | undefined {
 	let failure: string | undefined;
 	try {
-		upgradeOpenStore(db);
+		// A step that must run alone waits for the next command that opens the store.
+		if (!hasPendingExclusiveMigration(db)) upgradeOpenStore(db);
 	} catch (error) {
 		failure = error instanceof Error ? error.message : String(error);
 	}

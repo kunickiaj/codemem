@@ -46,6 +46,7 @@ import {
 	ACCESS_CLEANUP_OP_TYPE,
 	addSyncScopeToBoundary,
 	applyPeerReplicationOps,
+	arrivedWithoutPersonSql,
 	buildAuthHeaders,
 	buildBaseUrl,
 	buildDirectPeerAuthHeaders,
@@ -4115,6 +4116,7 @@ function claimLegacyDeviceAsSelf(store: MemoryStore, originDeviceId: string): nu
 			         SELECT peer_device_id FROM sync_peers WHERE peer_device_id IS NOT NULL
 			   )
 			   AND origin_device_id NOT IN (SELECT device_id FROM memory_author_keys)
+			   AND ${arrivedWithoutPersonSql(store.db)}
 			   AND (
 			         (
 			             actor_id IS NULL

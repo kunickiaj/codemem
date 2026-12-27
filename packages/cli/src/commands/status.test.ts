@@ -349,10 +349,27 @@ describe("status sync projection", () => {
 		);
 	});
 
-	it("names export and import when the accepted keys are what is missing", async () => {
+	it("says that received memories wait when only the trigger on who they named is missing", async () => {
 		const snapshot = structuredClone(healthySnapshot);
 		snapshot.sync.database_trigger_missing = true;
-		snapshot.sync.database_accepted_keys_missing = true;
+		snapshot.sync.database_only_sent_person_trigger_missing = true;
+		const { command, stdout } = harness({ snapshot });
+
+		await command.parseAsync(["--json"], { from: "user" });
+
+		const report = JSON.parse(stdout[0] ?? "{}") as OperationalStatusReport;
+		expect(report.attention[0]?.message).toContain("received memories aren't sent on");
+		expect(report.attention[0]?.message).toContain("repair-triggers");
+		expect(report.attention[0]?.message).not.toContain("count");
+	});
+
+	it.each([
+		["the accepted keys are", "database_accepted_keys_missing"],
+		["the record of who memories named is", "database_sent_persons_missing"],
+	] as const)("names export and import when %s what is missing", async (_, flag) => {
+		const snapshot = structuredClone(healthySnapshot);
+		snapshot.sync.database_trigger_missing = true;
+		snapshot.sync[flag] = true;
 		const { command, stdout } = harness({ snapshot });
 
 		await command.parseAsync(["--json"], { from: "user" });

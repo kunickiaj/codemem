@@ -77,6 +77,7 @@ import { type RefusalReason, recordRefusedChanges } from "./refused-memory-text.
 import { requestReplicationBackfillFrom } from "./replication-backfill-state.js";
 import * as schema from "./schema.js";
 import { redactMemoryFields, SecretScanner } from "./secret-scanner.js";
+import { recordSentPerson } from "./sent-memory-person.js";
 import { snapshotSessionExportKeysForMemoryIds } from "./session-export-identity-mutation.js";
 import {
 	type CrossScopeSnapshotContext,
@@ -667,6 +668,8 @@ interface SnapshotInsertResult {
 	applied: boolean;
 	embeddable: boolean;
 	memoryId?: number;
+	/** The person IDs that the item names. */
+	named?: Parameters<typeof recordSentPerson>[2];
 	deletion?: Omit<Parameters<typeof retainSnapshotMoveDelete>[1], "peer">;
 }
 
@@ -699,7 +702,7 @@ function insertSnapshotItem(
 		typeof payload.project === "string" && payload.project.trim() ? payload.project.trim() : null;
 
 	const isDeleted = item.op_type === "delete";
-	const { metadata, deletion } = acceptedSnapshotEvidence(db, item, scopeId, payload);
+	const { metadata, deletion, named } = acceptedSnapshotEvidence(db, item, scopeId, payload);
 
 	const { lastInsertRowid } = d
 		.insert(schema.memoryItems)
@@ -746,7 +749,7 @@ function insertSnapshotItem(
 		.run();
 
 	const embeddable = !isDeleted && isEmbeddableSnapshotPayload(payload);
-	return { applied: true, embeddable, memoryId: Number(lastInsertRowid), deletion };
+	return { applied: true, embeddable, memoryId: Number(lastInsertRowid), deletion, named };
 }
 
 interface SnapshotTarget {
@@ -1239,6 +1242,8 @@ function addSnapshotItem(
 		evidence,
 	);
 	if (!inserted.applied) return 0;
+	if (evidence && inserted.memoryId && inserted.named)
+		recordSentPerson(target.db, inserted.memoryId, inserted.named);
 	if (scopeId && inserted.deletion) {
 		const origin = replacedOriginDeviceId
 			? parseSnapshotPayload(item)?.origin_device_id
@@ -1367,7 +1372,8 @@ function acceptedSnapshotEvidence(
 	delete metadata.project_move_delete_clock;
 	delete metadata.project_move_retraction_clock;
 	metadata.clock_device_id = item.clock_device_id;
-	if (item.op_type !== "delete") return { metadata };
+	const named = { actorId: payload.actor_id, metadata };
+	if (item.op_type !== "delete") return { metadata, named };
 	const evidence = snapshotDeletionEvidence(db, item, scopeId, payload);
 	if (evidence.kind === "retracted")
 		markProjectMoveRetraction(metadata, [
@@ -1375,12 +1381,12 @@ function acceptedSnapshotEvidence(
 			item.clock_updated_at,
 			item.clock_device_id,
 		]);
-	if (evidence.kind !== "deleted") return { metadata };
+	if (evidence.kind !== "deleted") return { metadata, named };
 	markProjectMoveDeletion(metadata, evidence.clock);
 	const deletion = scopeId
 		? { key: item.entity_id, scopeId, origin: payload.origin_device_id, clock: evidence.clock }
 		: undefined;
-	return { metadata, deletion };
+	return { metadata, deletion, named };
 }
 
 function snapshotMoveOrigin(

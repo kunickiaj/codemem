@@ -4,6 +4,10 @@ import { join } from "node:path";
 import * as p from "@clack/prompts";
 import { MemoryStore } from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+	addLaterStep,
+	removeLaterSteps,
+} from "../../../core/src/exclusive-store-upgrade-test-fixtures.js";
 
 vi.mock("@clack/prompts", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@clack/prompts")>();
@@ -36,6 +40,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	removeLaterSteps();
 	process.exitCode = exitCode;
 	vi.restoreAllMocks();
 	store.close();
@@ -112,9 +117,9 @@ it("says that the repair failed and changed nothing", async () => {
 
 it("says that the upgrade failed after the repair", async () => {
 	loseTrigger();
-	store.db.exec("DELETE FROM schema_migrations WHERE id >= 45");
-	store.db.exec(`CREATE TRIGGER block_step BEFORE INSERT ON schema_migrations
-		BEGIN SELECT RAISE(ABORT, 'blocked'); END`);
+	addLaterStep(() => {
+		throw new Error("blocked");
+	});
 
 	await run();
 
@@ -126,9 +131,9 @@ it("says that the upgrade failed after the repair", async () => {
 
 it("reports a failed upgrade as JSON with an error code, and keeps the counts", async () => {
 	loseTrigger();
-	store.db.exec("DELETE FROM schema_migrations WHERE id >= 45");
-	store.db.exec(`CREATE TRIGGER block_step BEFORE INSERT ON schema_migrations
-		BEGIN SELECT RAISE(ABORT, 'blocked'); END`);
+	addLaterStep(() => {
+		throw new Error("blocked");
+	});
 	const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
 	await run("--json");

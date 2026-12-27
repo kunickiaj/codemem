@@ -16,6 +16,7 @@ import { installLearningConfirmationSchema } from "./learning-confirmation-store
 import { installLearningRetrySchema } from "./learning-retry-schema.js";
 import {
 	addMemoryAuthorSchema,
+	addSentPersonSchema,
 	assertMemoryAuthorTriggers,
 	replaceEvidenceContentTrigger,
 } from "./memory-author-schema.js";
@@ -1289,6 +1290,16 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 		id: 45,
 		name: "memory_author_original_request",
 		up: (db) => replaceEvidenceContentTrigger(db),
+	},
+	{
+		id: 46,
+		name: "sent_memory_persons",
+		// Copies stored earlier have the person they arrived with, so none needs a row. Earlier
+		// releases don't know the table. They would send a copy that it holds back, and an update
+		// that they store would leave an old row beside it.
+		blocksOlderReleases: true,
+		needsExclusiveStore: true,
+		up: (db) => addSentPersonSchema(db),
 	},
 ];
 

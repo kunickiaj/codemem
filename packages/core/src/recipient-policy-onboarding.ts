@@ -24,6 +24,7 @@ import {
 	canonicalRepositoryProjectIdentity,
 	repositoryIdentitiesByWorkspace,
 } from "./repository-mapping-aliases.js";
+import { sentMemoryNames } from "./sent-memory-person.js";
 import {
 	readShownProjectFacts,
 	type ShownProjectFact,
@@ -1436,7 +1437,7 @@ function isPristineBootstrapIdentity(
 				.get(identityId),
 		),
 	];
-	return references.every((count) => count === 0);
+	return references.every((count) => count === 0) && !sentMemoryNames(db, identityId);
 }
 
 export function assertAddDeviceIdentityAdoptionAllowed(

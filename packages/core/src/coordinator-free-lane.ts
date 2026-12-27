@@ -16,6 +16,7 @@ import { pairAccepted } from "./pair-acceptance.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { recordReceivedEvidence } from "./received-memory-evidence.js";
 import { redactMemoryFields, SecretScanner } from "./secret-scanner.js";
+import { recordSentPerson } from "./sent-memory-person.js";
 import { type AuthorColumns, checkedAuthor } from "./stored-memory-author.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import {
@@ -791,8 +792,11 @@ function applyOne(db: Database, op: ReplicationOp, context: ApplyContext, totals
 			sender: laneSender(context),
 		});
 		const author = checkedAuthor(db, op.entity_id, evidence);
-		replaceRetainedFields(db, id, op, { author, scanner: context.scanner });
-		if (evidence) recordReceivedEvidence(db, id, evidence);
+		const sent = replaceRetainedFields(db, id, op, { author, scanner: context.scanner });
+		if (evidence) {
+			recordSentPerson(db, id, sent);
+			recordReceivedEvidence(db, id, evidence);
+		}
 	}
 	totals.written.push(id);
 }
@@ -810,7 +814,7 @@ function replaceRetainedFields(
 		author,
 		scanner = new SecretScanner(),
 	}: { author: Partial<AuthorColumns>; scanner?: SecretScanner },
-): void {
+): { actorId: unknown; metadata: unknown } {
 	const sent = redactMemoryFields({ ...(parsePayload(op) ?? {}) }, scanner).target as Record<
 		string,
 		unknown
@@ -833,6 +837,7 @@ function replaceRetainedFields(
 		text(sent.project)?.trim() || null,
 		memoryId,
 	);
+	return { actorId: sent.actor_id, metadata: sent.metadata_json };
 }
 
 /** Rolls the batch back; the caller holds its cursor. */

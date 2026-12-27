@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -124,6 +126,39 @@ async function newStoreUpgradeSteps(candidateInstall, env) {
 }
 
 /**
+ * While an idle process of the published release has the store open, as its MCP server or Viewer
+ * would, the candidate refuses to upgrade it, says what to stop, and leaves it as it was.
+ */
+async function refuseUpgradeWhileOpen(candidateInstall, oldInstall, env, { from, before }) {
+	const holder = spawn(
+		process.execPath,
+		[fileURLToPath(import.meta.url), "--installed-fixture", oldInstall, "hold"],
+		{ cwd: oldInstall, env, stdio: ["pipe", "pipe", "inherit"] },
+	);
+	const ended = once(holder, "exit");
+	try {
+		await Promise.race([
+			once(holder.stdout, "data"),
+			ended.then(() => assert.fail(`${from} did not keep the store open`)),
+		]);
+		await assert.rejects(
+			cli(candidateInstall, env, ["memory", "list", "--all-projects", "--json"], "candidate beside an open older release"),
+			/another process still has it open.*Quit the apps/s,
+			`the candidate upgraded a store that ${from} has open`,
+		);
+	} finally {
+		holder.stdin.end();
+		await ended;
+	}
+	assert.deepEqual(
+		await fixture(oldInstall, env, "snapshot", `${from} snapshot after the refused upgrade`),
+		before,
+		"a refused upgrade changed the store",
+	);
+	process.stdout.write(`Packed upgrade from ${from}: refused while ${from} has the store open, and nothing changed\n`);
+}
+
+/**
  * Upgrade a store written by a published release and check that its memories, mappings and
  * pairing survive, with the same upgrade steps recorded as in a new store.
  * Returns the published install, which smokeOlderPeerAfterRemoval reuses.
@@ -139,6 +174,8 @@ export async function smokeUpgradeFromPublished(candidateInstall, isolatedRoot, 
 	assert.equal(before.peers.length, 1, `${from} did not store the pairing`);
 	assert.deepEqual(JSON.parse(before.peers[0].projects_include_json), [ALPHA]);
 	assert.ok(before.memories.some((memory) => memory.visibility === "private"), `${from} private memory missing`);
+
+	if (from !== OLDEST_UPGRADE_VERSION) await refuseUpgradeWhileOpen(candidateInstall, oldInstall, deviceA, { from, before });
 
 	// The first command the upgraded CLI runs migrates the store.
 	const listed = JSON.parse(
@@ -171,6 +208,36 @@ export async function smokeUpgradeFromPublished(candidateInstall, isolatedRoot, 
 		`Packed upgrade from ${from}: schema ${before.schemaVersion} -> ${after.schemaVersion}, upgrade steps ${before.upgradeSteps.length} -> ${after.upgradeSteps.length}, memories, Project mappings and pairing retained\n`,
 	);
 	return oldInstall;
+}
+
+/**
+ * The published release refuses the store of `smokeUpgradeFromPublished` after its upgrade, says
+ * why, and changes nothing. It would not know what this release records about received memories.
+ */
+export async function smokeOlderReleaseRefusal(candidateInstall, oldInstall, isolatedRoot, { runtimeEnv, from }) {
+	const device = deviceEnv(runtimeEnv, isolatedRoot, `${from}-device-a`);
+	const before = await fixture(candidateInstall, device, "snapshot", "candidate snapshot before the older release");
+	for (const args of [
+		["memory", "list", "--all-projects", "--json"],
+		["memory", "remember", "-k", "decision", "-t", "from an older release", "-b", "body", "--project", ALPHA],
+	]) {
+		await assert.rejects(
+			cli(oldInstall, device, args, `${from} after the upgrade`),
+			/newer codemem/i,
+			`${from} did not refuse "${args.slice(0, 2).join(" ")}" on an upgraded store`,
+		);
+	}
+	const after = await fixture(candidateInstall, device, "snapshot", "candidate snapshot after the older release");
+	assert.deepEqual(after, before, `${from} changed an upgraded store`);
+	// It ignores marks that it doesn't know, so an export that contains some has a version it refuses.
+	const marked = join(isolatedRoot, `${from}-marked-export.json`);
+	writeFileSync(marked, JSON.stringify({ version: "1.1", sessions: [], memory_items: [], session_summaries: [], user_prompts: [] }));
+	await assert.rejects(
+		cli(oldInstall, deviceEnv(runtimeEnv, isolatedRoot, `${from}-import`), ["memory", "import", marked], `${from} import`),
+		/Unsupported export version: 1\.1/,
+		`${from} did not refuse an export of version 1.1`,
+	);
+	process.stdout.write(`Packed upgrade from ${from}: ${from} refuses the upgraded store and a marked export, and changes nothing\n`);
 }
 
 const REMOVAL_GROUP = "older-peer-group";
@@ -423,6 +490,12 @@ async function installedFixture(installDir, step, extraArgs) {
 			}
 			seedMappings(core, store.db, extraArgs[0]);
 			process.stdout.write("{}");
+			return;
+		}
+		if (step === "hold") {
+			process.stdout.write("open");
+			process.stdin.resume();
+			await once(process.stdin, "end");
 			return;
 		}
 		assert.equal(step, "snapshot");

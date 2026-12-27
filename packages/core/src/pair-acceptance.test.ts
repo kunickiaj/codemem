@@ -10,6 +10,7 @@ import {
 	withAcceptedPairing,
 } from "./coordinator-free-lane.js";
 import { recordDeviceCoordinatorHistory } from "./coordinator-history.js";
+import { stepsForOpenStore } from "./exclusive-store-upgrade-test-fixtures.js";
 import { pairAccepted, recordPairAcceptance } from "./pair-acceptance.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
 import { applySchemaMigrations } from "./schema-migrations.js";
@@ -120,7 +121,7 @@ describe("a saved pairing", () => {
 			ALTER TABLE sync_peers DROP COLUMN pair_accepted_instance_id;
 			DELETE FROM schema_migrations WHERE id >= 41;`);
 
-		expect(applySchemaMigrations(store.db)).toEqual([41, 42, 43, 44, 45]);
+		expect(applySchemaMigrations(store.db, stepsForOpenStore)).toEqual([41, 42, 43, 44, 45, 46]);
 
 		expect(eligibility()).toEqual({ eligible: false, reason: "peer_not_accepted" });
 	});

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { stepsForOpenStore } from "./exclusive-store-upgrade-test-fixtures.js";
 import type { AuthorEvidence } from "./memory-author-decision.js";
 import { addMemoryAuthorSchema } from "./memory-author-schema.js";
 import {
@@ -211,7 +212,7 @@ function asStepFortyFourLeftIt(): string {
 	const current = contentTrigger();
 	store.db.exec("DROP TRIGGER received_memory_evidence_end");
 	store.db.exec(current.replaceAll("'request_original', ", ""));
-	store.db.exec("DELETE FROM schema_migrations WHERE id = 45");
+	store.db.exec("DELETE FROM schema_migrations WHERE id >= 45");
 	return current;
 }
 
@@ -224,7 +225,7 @@ const contentTrigger = () =>
 it("gives a store that ran step 44 the trigger of a new one", () => {
 	const current = asStepFortyFourLeftIt();
 	expect(contentTrigger()).not.toBe(current);
-	expect(applySchemaMigrations(store.db)).toEqual([45]);
+	expect(applySchemaMigrations(store.db, stepsForOpenStore)).toEqual([45, 46]);
 	expect(contentTrigger()).toBe(current);
 	store.db
 		.prepare(`UPDATE memory_items SET metadata_json = '{"request_original":"Other"}' WHERE id = ?`)
@@ -234,8 +235,10 @@ it("gives a store that ran step 44 the trigger of a new one", () => {
 
 it("doesn't put a lost trigger back with that step", () => {
 	store.db.exec("DROP TRIGGER received_memory_evidence_end");
-	store.db.exec("DELETE FROM schema_migrations WHERE id = 45");
-	expect(() => applySchemaMigrations(store.db)).toThrow("received_memory_evidence_end");
+	store.db.exec("DELETE FROM schema_migrations WHERE id >= 45");
+	expect(() => applySchemaMigrations(store.db, stepsForOpenStore)).toThrow(
+		"received_memory_evidence_end",
+	);
 	expect(contentTrigger()).toBeUndefined();
 });
 
@@ -243,7 +246,7 @@ it("replaces its own trigger beside a temporary one of the same name", () => {
 	const current = asStepFortyFourLeftIt();
 	store.db.exec(`CREATE TEMP TRIGGER received_memory_evidence_end
 		AFTER DELETE ON main.memory_items BEGIN SELECT 1; END`);
-	expect(applySchemaMigrations(store.db)).toEqual([45]);
+	expect(applySchemaMigrations(store.db, stepsForOpenStore)).toEqual([45, 46]);
 	expect(contentTrigger()).toBe(current);
 });
 
@@ -251,8 +254,10 @@ it("doesn't replace a trigger of that name on another table", () => {
 	store.db.exec("DROP TRIGGER received_memory_evidence_end");
 	store.db.exec(`CREATE TRIGGER received_memory_evidence_end
 		AFTER DELETE ON sync_peers BEGIN SELECT 1; END`);
-	store.db.exec("DELETE FROM schema_migrations WHERE id = 45");
-	expect(() => applySchemaMigrations(store.db)).toThrow("received_memory_evidence_end");
+	store.db.exec("DELETE FROM schema_migrations WHERE id >= 45");
+	expect(() => applySchemaMigrations(store.db, stepsForOpenStore)).toThrow(
+		"received_memory_evidence_end",
+	);
 	expect(store.db.prepare("SELECT 1 FROM schema_migrations WHERE id = 45").get()).toBeUndefined();
 });
 
@@ -261,15 +266,15 @@ it("leaves step 44 with the trigger it had", () => {
 	store.db.exec("DROP TRIGGER received_memory_evidence_end");
 	addMemoryAuthorSchema(store.db);
 	expect(contentTrigger()).not.toContain("request_original");
-	store.db.exec("DELETE FROM schema_migrations WHERE id = 45");
-	applySchemaMigrations(store.db);
+	store.db.exec("DELETE FROM schema_migrations WHERE id >= 45");
+	applySchemaMigrations(store.db, stepsForOpenStore);
 	expect(contentTrigger()).toBe(current);
 });
 
 it("replaces its trigger beside a temporary table named like the watched one", () => {
 	const current = asStepFortyFourLeftIt();
 	store.db.exec("CREATE TEMP TABLE memory_items AS SELECT * FROM main.memory_items WHERE 0");
-	expect(applySchemaMigrations(store.db)).toEqual([45]);
+	expect(applySchemaMigrations(store.db, stepsForOpenStore)).toEqual([45, 46]);
 	expect(contentTrigger()).toBe(current);
 });
 

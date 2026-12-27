@@ -1,0 +1,92 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative } from "node:path";
+import { expect, it } from "vitest";
+
+const packages = join(import.meta.dirname, "../..");
+const isTest = (path: string) =>
+	/(\.test\.|test-(harness|fixtures?|setup|utils)|fixtures?\.)/.test(path);
+
+/** Source files of every package that name what the pattern matches, with how often each does. */
+function countByFile(pattern: RegExp): Record<string, number> {
+	const files = readdirSync(packages).flatMap((name) => {
+		const src = join(packages, name, "src");
+		try {
+			const found = readdirSync(src, { recursive: true, encoding: "utf8" });
+			return found
+				.filter((file) => /\.[jt]sx?$/.test(file) && !isTest(file))
+				.map((f) => join(src, f));
+		} catch {
+			return [];
+		}
+	});
+	const counts = files.map((path) => {
+		const text = readFileSync(path, "utf8").replaceAll(/import (type )?\{[^}]*\}/g, "");
+		return [relative(packages, path), [...text.matchAll(pattern)].length] as const;
+	});
+	return Object.fromEntries(counts.filter(([, count]) => count > 0));
+}
+
+/*
+ * The person that a memory named is only a sender's claim. Four decisions use it to hold or refuse,
+ * and an export marks a memory that has one, without saying whom.
+ * A new reader could show it or send it on, so it needs a review first. The lists may only shrink:
+ * lower or delete an entry when you remove a read.
+ */
+
+it("is read only where a copy, a deletion or a move is held, a device is claimed or an Identity is adopted", () => {
+	const reads =
+		/\b(keptPerson|exportsPersonAsUnknown|withSentPerson|arrivedWithoutPersonSql|sentMemoryNames)\(/g;
+	expect(countByFile(reads)).toEqual({
+		"core/src/export-import.ts": 1,
+		"core/src/recipient-policy-onboarding.ts": 1,
+		"core/src/sent-memory-person.ts": 6,
+		"core/src/store.ts": 1,
+		"core/src/sync-replication.ts": 3,
+		"viewer-server/src/routes/sync.ts": 1,
+	});
+});
+
+it("has both of its IDs taken out of the table only by its own module", () => {
+	const own = "core/src/sent-memory-person.ts";
+	expect(countByFile(/\bmetadataActorId\b/g)).toEqual({ [own]: 8 });
+	expect(countByFile(/\bmetadata_actor_id\b/g)).toEqual({
+		"core/src/memory-author-schema.ts": 1,
+		[own]: 2,
+	});
+	// The other file reads the change that arrived, before it is stored.
+	expect(countByFile(/\bsent\.(actorId|actor_id)\b/g)).toEqual({
+		"core/src/coordinator-free-lane.ts": 1,
+		[own]: 8,
+	});
+	// What a decision gets is a result to refuse by, or a payload that it only compares.
+	expect(countByFile(/\b(SentPerson|KeptPerson)\b/g)).toEqual({
+		"core/src/sync-replication.ts": 2,
+		[own]: 6,
+	});
+});
+
+it("is written only where a received memory is stored", () => {
+	expect(countByFile(/\b(recordSentPerson|personKeptByUpdate)\(/g)).toEqual({
+		"core/src/coordinator-free-lane.ts": 1,
+		"core/src/sent-memory-person.ts": 3,
+		"core/src/sync-bootstrap.ts": 1,
+		"core/src/sync-replication.ts": 2,
+	});
+});
+
+it("is written as unknown only by an import", () => {
+	expect(countByFile(/\brecordImportedPerson\(/g)).toEqual({
+		"core/src/export-import.ts": 1,
+		"core/src/sent-memory-person.ts": 1,
+	});
+});
+
+it("has its table named only by its own module, the schema and the advice about losing it", () => {
+	expect(Object.keys(countByFile(/sent_memory_persons/g)).sort()).toEqual([
+		"cli/src/commands/status.ts",
+		"core/src/memory-author-schema.ts",
+		"core/src/operational-status.ts",
+		"core/src/schema-migrations.ts",
+		"core/src/sent-memory-person.ts",
+	]);
+});

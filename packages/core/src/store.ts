@@ -155,6 +155,7 @@ import {
 	hasReadySemanticCatalog,
 } from "./semantic/semantic-worker-executor.js";
 import { summarySessionId } from "./semantic/semantic-worker-ranking.js";
+import { arrivedWithoutPersonSql } from "./sent-memory-person.js";
 import { shownSessionSql } from "./session-reads.js";
 import { sourceTokens, stillReadable } from "./source-tokens.js";
 import { hasSpaceReadDenials } from "./space-read-denials.js";
@@ -3882,6 +3883,7 @@ export class MemoryStore {
 					)`,
 					// Such a device sent memories under its own key, so it isn't one from before sync.
 					sql`${schema.memoryItems.origin_device_id} NOT IN (SELECT device_id FROM memory_author_keys)`,
+					sql.raw(arrivedWithoutPersonSql(this.db)),
 				),
 			)
 			.groupBy(schema.memoryItems.origin_device_id)

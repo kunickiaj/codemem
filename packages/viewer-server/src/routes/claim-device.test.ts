@@ -6,6 +6,13 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createApp } from "../index.js";
 
+const check = vi.hoisted(() => ({ on: false }));
+vi.mock("../../../core/src/memory-author-switch.js", () => ({
+	get MEMORY_AUTHOR_CHECK_ENABLED() {
+		return check.on;
+	},
+}));
+
 const TIME = "2026-12-01T00:00:00.000Z";
 const DEVICE = "device-of-mia";
 
@@ -30,6 +37,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	check.on = false;
 	store.close();
 	vi.unstubAllEnvs();
 	rmSync(dir, { recursive: true, force: true });
@@ -54,6 +62,45 @@ it("doesn't offer or claim a device that sent memories under its own key", async
 		.prepare(`INSERT INTO memory_author_keys(device_id, public_key, fingerprint, source, accepted_at)
 			VALUES (?, 'key', 'fingerprint', 'paired', ?)`)
 		.run(DEVICE, TIME);
+	expect(store.claimableLegacyDeviceIds()).toEqual([]);
+	expect((await claim()).status).toBe(404);
+	expect(person()).toBeNull();
+});
+
+it.each([
+	["mia", 404],
+	["legacy-sync:device-of-mia", 200],
+	["", 200],
+])("answers for a memory that named %j as it does without the check", async (sent, status) => {
+	const memory = store.db.prepare("SELECT id FROM memory_items").pluck().get();
+	const outcomes = async () => ({
+		offered: store.claimableLegacyDeviceIds().length,
+		status: (await claim()).status,
+	});
+	store.db.prepare("UPDATE memory_items SET actor_id = ?").run(sent);
+	const without = await outcomes();
+	expect(without).toEqual({ offered: status === 200 ? 1 : 0, status });
+
+	check.on = true;
+	store.db.prepare("UPDATE memory_items SET actor_id = NULL").run();
+	store.db
+		.prepare(`INSERT OR IGNORE INTO memory_copy_identities(memory_id, copy_id, created_at)
+			VALUES (?, 'copy-1', ?)`)
+		.run(memory, TIME);
+	store.db
+		.prepare(`INSERT INTO sent_memory_persons(copy_id, actor_id)
+			SELECT copy_id, ? FROM memory_copy_identities`)
+		.run(sent);
+	expect(await outcomes()).toEqual(without);
+});
+
+it("offers and claims nothing once it can't say whom the memories named", async () => {
+	check.on = true;
+	expect(store.claimableLegacyDeviceIds()).toHaveLength(1);
+	store.db.exec("DROP TRIGGER sent_memory_persons_forget");
+	expect(store.claimableLegacyDeviceIds()).toEqual([]);
+	expect((await claim()).status).toBe(404);
+	store.db.exec("DROP TABLE sent_memory_persons");
 	expect(store.claimableLegacyDeviceIds()).toEqual([]);
 	expect((await claim()).status).toBe(404);
 	expect(person()).toBeNull();

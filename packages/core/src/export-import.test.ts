@@ -1114,12 +1114,12 @@ describe("export/import", () => {
 		expect(second.memory_items).toBe(0);
 	});
 
-	it("reads import payload from file", () => {
+	it.each(["1.0", "1.1"])("reads import payload %s from file", (version) => {
 		const file = join(mkdtempSync(join(tmpdir(), "codemem-export-file-")), "export.json");
 		writeFileSync(
 			file,
 			JSON.stringify({
-				version: "1.0",
+				version,
 				exported_at: "2026-03-01T00:00:00Z",
 				export_metadata: {},
 				sessions: [],
@@ -1131,7 +1131,7 @@ describe("export/import", () => {
 		);
 
 		const payload = readImportPayload(file);
-		expect(payload.version).toBe("1.0");
-		expect(readFileSync(file, "utf8")).toContain('"1.0"');
+		expect(payload.version).toBe(version);
+		expect(readFileSync(file, "utf8")).toContain(`"${version}"`);
 	});
 });

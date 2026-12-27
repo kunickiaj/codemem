@@ -8,6 +8,7 @@ import {
 	type DeviceQuestion,
 	listDeviceQuestions,
 } from "./device-questions.js";
+import { addLaterStep, removeLaterSteps } from "./exclusive-store-upgrade-test-fixtures.js";
 import { exportMemories } from "./export-import.js";
 import { readLocalIdentityGenerationMarker } from "./local-identity-generation.js";
 import { planAuthorTriggerRepair, repairAuthorTriggers } from "./memory-author-repair.js";
@@ -16,6 +17,7 @@ import {
 	authorRepairCommand,
 	authorTriggerWarning,
 	missingMemoryAuthorTriggers,
+	SENT_PERSON_TRIGGER,
 } from "./memory-author-schema.js";
 import {
 	type AuthorFixture,
@@ -96,7 +98,11 @@ beforeEach(() => {
 	addEvidence("copy-2");
 });
 
-afterEach(() => fixture.close());
+afterEach(() => {
+	removeLaterSteps();
+	if (store.db.open) store.close();
+	fixture.close();
+});
 
 function addEvidence(copyId: string): void {
 	store.db
@@ -199,20 +205,15 @@ describe("a lost trigger", () => {
 });
 
 describe("a store that a later step can't upgrade", () => {
-	/** As step 44 left it, with a trigger lost before step 45 could run. */
-	function beforeStep45(name: string): void {
-		store.db.exec("DELETE FROM schema_migrations WHERE id >= 45");
-		drop(name);
-	}
-
 	it.each(["own_device_grants_end_unpaired", "received_memory_evidence_end"])(
 		"is upgraded by the same command, without %s",
 		(name) => {
-			beforeStep45(name);
+			addLaterStep(() => {});
+			drop(name);
 			expect(() => new MemoryStore(store.dbPath)).toThrow(
 				"codemem maintenance database repair-triggers",
 			);
-			expect(stepRecorded(45)).toBe(false);
+			expect(stepRecorded(SCHEMA_MIGRATIONS.length)).toBe(false);
 
 			const report = repair();
 
@@ -223,16 +224,32 @@ describe("a store that a later step can't upgrade", () => {
 	);
 
 	it("keeps the repair when the upgrade fails, and says so", () => {
-		beforeStep45("own_device_grants_end_unpaired");
-		store.db.exec(`CREATE TRIGGER block_step BEFORE INSERT ON schema_migrations
-			BEGIN SELECT RAISE(ABORT, 'blocked'); END`);
+		addLaterStep(() => {
+			throw new Error("blocked");
+		});
+		drop("own_device_grants_end_unpaired");
 
 		const report = repair();
 
 		expect(report.upgradeError).toContain("blocked");
 		expect(missing()).toEqual([]);
 		expect(grants()).toBe(0);
-		expect(stepRecorded(45)).toBe(false);
+		expect(stepRecorded(SCHEMA_MIGRATIONS.length)).toBe(false);
+	});
+
+	it("is left for the next open to upgrade when a step has to run alone", () => {
+		store.db.exec("DELETE FROM schema_migrations WHERE id >= 45");
+		drop("own_device_grants_end_unpaired");
+		store.close();
+		expect(() => new MemoryStore(store.dbPath)).toThrow(
+			"codemem maintenance database repair-triggers",
+		);
+
+		expect(repair().upgradeError).toBeUndefined();
+
+		store = new MemoryStore(store.dbPath);
+		expect(stepRecorded(SCHEMA_MIGRATIONS.length)).toBe(true);
+		expect(missing()).toEqual([]);
 	});
 });
 
@@ -265,6 +282,43 @@ describe("tables", () => {
 			expect(missing()).toEqual([]);
 		},
 	);
+});
+
+describe("the trigger that removes what a deleted memory named", () => {
+	const named = () =>
+		store.db.prepare("SELECT copy_id FROM sent_memory_persons ORDER BY copy_id").pluck().all();
+
+	it("comes back, and only what a deleted memory named goes", () => {
+		store.db.exec(`INSERT INTO memory_copy_identities(memory_id, copy_id, created_at)
+			VALUES (1, 'held', 'now'), (2, 'deleted-meanwhile', 'now')`);
+		store.db.exec(`INSERT INTO sent_memory_persons(copy_id, actor_id)
+			VALUES ('held', 'mia'), ('deleted-meanwhile', 'mia')`);
+		drop("sent_memory_persons_forget");
+		store.db.exec("DELETE FROM memory_copy_identities WHERE memory_id = 2");
+
+		const report = repair();
+
+		expect(report.otherTriggers).toEqual(["memory_copy_identities.sent_memory_persons_forget"]);
+		expect(report).toMatchObject({
+			nothingToRepair: false,
+			confirmations: { rebuilt: false, after: 1 },
+			evidence: { rebuilt: false, after: 2 },
+		});
+		expect([grants(), evidence()]).toEqual([1, 2]);
+		expect(named()).toEqual(["held"]);
+		expect(missing()).toEqual([]);
+		store.db.exec("DELETE FROM memory_copy_identities WHERE memory_id = 1");
+		expect(named()).toEqual([]);
+	});
+
+	it("keeps those rows when only another trigger was lost", () => {
+		store.db.exec("INSERT INTO sent_memory_persons(copy_id, actor_id) VALUES ('held', 'mia')");
+		drop(...EVIDENCE);
+
+		expect(repair().otherTriggers).toEqual([]);
+
+		expect(named()).toEqual(["held"]);
+	});
 });
 
 describe("nothing missing", () => {
@@ -310,7 +364,8 @@ describe("a store the repair refuses", () => {
 			"ledger_mismatch",
 		],
 		["no watched table", "DROP TABLE memory_copy_placements", "memory_copy_placements"],
-		["no record of accepted keys", "DROP TABLE memory_author_keys", "export"],
+		["no record of accepted keys", "DROP TABLE memory_author_keys", "accepted device keys is gone"],
+		["no record of who memories named", "DROP TABLE sent_memory_persons", "memories named is gone"],
 		["a newer schema version", "PRAGMA user_version = 9999", "newer codemem"],
 		[
 			"a newer compatibility version",
@@ -471,6 +526,16 @@ describe("the command in a message", () => {
 		expect(trigger).toContain("received memories don");
 	});
 
+	it("says what losing the trigger on who memories named does, alone or with others", () => {
+		const alone = authorTriggerWarning([SENT_PERSON_TRIGGER], "/tmp/a.sqlite");
+		const both = authorTriggerWarning(["own_device_grants", SENT_PERSON_TRIGGER], "/tmp/a.sqlite");
+
+		expect(alone).toContain("so received memories aren't sent on to other devices. Run");
+		expect(alone).not.toMatch(/count|removes/);
+		expect(both).toContain("don't count, and received memories aren't sent on to other devices");
+		expect(both).toContain("It removes any device confirmations");
+	});
+
 	it("exports from the damaged store and imports into another one", () => {
 		const advice = authorRepairAdvice(["memory_author_keys"], "/tmp/old.sqlite");
 
@@ -545,7 +610,7 @@ describe("the error when a step removes a trigger", () => {
 	});
 
 	it("names export and import when the record of accepted keys is gone", () => {
-		store.db.exec("DELETE FROM schema_migrations WHERE id >= 45");
+		addLaterStep(() => {});
 		store.db.exec("DROP TABLE memory_author_keys");
 
 		expect(() => new MemoryStore(store.dbPath)).toThrow("codemem memory import");
@@ -561,5 +626,25 @@ describe("the error when a step removes a trigger", () => {
 
 		expect(sync.database_trigger_missing).toBe(true);
 		expect(sync.database_accepted_keys_missing).toBeUndefined();
+		expect(sync.database_sent_persons_missing).toBeUndefined();
+		expect(sync.database_only_sent_person_trigger_missing).toBeUndefined();
+	});
+
+	it("says in the status when only the trigger on who memories named is gone", () => {
+		drop("sent_memory_persons_forget");
+
+		expect(collectOperationalStatus(store.db).sync).toMatchObject({
+			database_trigger_missing: true,
+			database_only_sent_person_trigger_missing: true,
+		});
+	});
+
+	it("says in the status that the record of who memories named is gone", () => {
+		store.db.exec("DROP TABLE sent_memory_persons");
+
+		expect(collectOperationalStatus(store.db).sync).toMatchObject({
+			database_trigger_missing: true,
+			database_sent_persons_missing: true,
+		});
 	});
 });

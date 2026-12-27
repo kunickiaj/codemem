@@ -75,6 +75,7 @@ function printReport(report: AuthorTriggerRepair, { dryRun }: { dryRun: boolean 
 	const lost = [
 		...[confirmations, evidence].flatMap((records) => records.missingTriggers),
 		...report.otherTablesCreated,
+		...report.otherTriggers,
 	];
 	if (lost.length > 0) p.log.warn(`Missing: ${lost.join(", ")}`);
 	const counts = ({ before, after, tableMissing }: AuthorTriggerRepair["evidence"]) => {
