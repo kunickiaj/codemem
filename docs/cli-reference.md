@@ -323,7 +323,9 @@ enrollment in the local coordinator database named by `--db-path`. The command
 never contacts a remote coordinator, even when the saved configuration names
 one. It refuses a removed device, which needs a new invitation, and a
 permanently blocked device, and it leaves their records unchanged. On a remote
-coordinator, use **Advanced → Coordinator Administration** in the viewer.
+coordinator, use **Advanced → Coordinator Administration** in the viewer. If other
+devices don't accept a device that was turned on again, see
+[A new device in the group isn't accepted](user-guide.md#a-new-device-in-the-group-isnt-accepted).
 
 Only that admin action turns a device on. While a device is off, `device enroll`,
 `request approve` and `invitation accept` refuse it, and refuse its key under

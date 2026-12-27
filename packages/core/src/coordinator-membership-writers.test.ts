@@ -41,6 +41,8 @@ it("lists every statement that writes a Space membership", () => {
 	expect(matches(writes)).toEqual({
 		"core/src/better-sqlite-coordinator-store.ts": ["UPDATE"],
 		"core/src/coordinator-device-removal-dependents.ts": ["UPDATE"],
+		// Raises the epoch of active memberships, and changes nobody's access.
+		"core/src/coordinator-legacy-device-ownership.ts": ["UPDATE"],
 		"core/src/coordinator-membership-enrollment.ts": ["INSERT INTO"],
 		"core/src/coordinator-project-move-commit.ts": ["INSERT INTO"],
 		"core/src/coordinator-space-membership-write.ts": ["UPDATE", "INSERT INTO"],

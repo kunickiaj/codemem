@@ -1878,6 +1878,28 @@ This source workflow has not yet been validated end-to-end against a live coordi
 - Check `~/.codemem/plugin.log` for plugin errors.
 - Sync errors: `codemem sync peers` shows the last error per peer.
 
+### A new device in the group isn't accepted
+
+If an admin turned a device off and on again while the coordinator ran codemem 0.52.1 or earlier, your other devices can stop accepting changes to the group's member list. A device that checked the list while the other one was off refuses every later list for that group. It keeps syncing with the devices it already knew, and it doesn't accept the returned device or anyone who joins afterwards.
+
+To check, run this on the device that doesn't accept the others. It only reads the database.
+
+```fish
+sqlite3 -readonly ~/.codemem/mem.sqlite "SELECT group_id, last_success_at, last_error FROM scope_membership_cache_state"
+```
+
+The group has this problem when `last_error` is `Current scope snapshot cannot revive cached revoked membership at the same epoch.`
+
+To repair the group:
+
+1. Update the coordinator to 0.53 or later.
+2. Disable the device that was off earlier, then enable it again. Use **Advanced → Coordinator Administration**, or `codemem coordinator device disable` and `codemem coordinator device enable` on the machine that runs the coordinator. If you aren't sure which device it was, do this for each device that was ever off.
+3. Give the other devices a few minutes to sync, then run the check again. `last_error` is empty once a device has accepted the list.
+
+You don't need to update the devices. With a 0.53 coordinator, turning a device off and on no longer causes this.
+
+Known limit: an admin device that was turned off and on can fail to set up sharing for a Project whose Space it is already a member of. This happens when another admin device added it to that Space. Setting up a group's default Space can fail for the same reason. The Project then says that sharing needs attention, and the memories of that Project on this device don't reach the others. Nobody gains access because of this.
+
 ### Repair a lost database trigger
 
 codemem keeps triggers in the database that remove a device confirmation, or a record about who wrote a received memory, when what it was based on changes. If one of these triggers is gone, `codemem status` and `codemem sync doctor` say so, the affected records stop counting, and a later upgrade fails with `memory_author_triggers_missing`.
