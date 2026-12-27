@@ -1343,7 +1343,7 @@ When a change with a memory's text arrives, codemem checks that the sending devi
 
 - The device that created a memory can send it.
 - A device that you confirmed as yours can also send memories that you wrote on this device or on your other confirmed devices.
-- A memory from a codemem version before 0.46 doesn't name the device that created it. It is accepted only from the device already recorded for it.
+- A memory from a codemem version before 0.46 doesn't name the device that created it. Once it is stored here, a change to its text is accepted only from the device recorded for it, and not at all if none is recorded.
 - No text is accepted from a device whose changed key you haven't approved.
 
 A change that fails the check isn't applied. `codemem sync unapplied` lists it. When you confirm a device or approve its key, the next sync reads refused changes from it again and applies the ones that now pass.
@@ -1356,7 +1356,7 @@ For a memory from another device, the Feed shows what this device knows about it
 | **From device Laptop, not verified** | `unconfirmed` | The check passed, but nobody here confirmed whose device it is. |
 | **Author not checked** | `unchecked` | The memory arrived before this check, or changed on this device since. |
 
-MCP answers that carry memories and `codemem memory show <id>` add the same `author_check` value. They give a person's name and ID only when it is `confirmed`. A teammate's memories show their name once you assign their device to them in **Devices**. That needs the coordinator's admin secret.
+MCP answers that return a memory's fields and `codemem memory show <id> --json` add the same `author_check` value. They give a person's name and ID only when it is `confirmed`. Compact and index answers carry neither. A teammate's memories show their name once you assign their device to them in **Devices**. That needs the coordinator's admin secret.
 
 Changing a configured device's Identity is a separate rebind flow. It shows both the previous and target Identities and requires another reviewed confirmation. If device evidence changes after preview, refresh Devices and review the current information before retrying.
 
@@ -1714,8 +1714,8 @@ After a coordinator removes this device from sharing, sync no longer contacts th
   memory arrives in that Space with a later change. If it stays, you can mark it as seen. To see the
   copies, run `codemem sync duplicates --all-spaces`.
   - A change also isn't applied when this device can't check
-    [who wrote the memory](#who-wrote-a-received-memory). The device that wrote it can still send
-    it.
+    [who wrote the memory](#who-wrote-a-received-memory). The device that wrote it can usually still
+    send it.
   - `codemem status`, `sync doctor`, `sync peers` and the Viewer's device list say how many there
     are for each device and Space, and since when. Such a device is shown as incomplete.
   - `codemem sync unapplied --dismiss <id>` marks a change as seen. `--dismiss-unlisted <device>`

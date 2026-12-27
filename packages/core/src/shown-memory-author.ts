@@ -89,12 +89,21 @@ function namesAnother(workspaceId: unknown, author: ShownAuthor): boolean {
 	return workspaceId !== `personal:${author.actorId}`;
 }
 
+/** Takes other people's personal Spaces out of the metadata and of every earlier import's. */
+function removeOtherSpaces(metadata: Record<string, unknown>, author: ShownAuthor): void {
+	if (namesAnother(metadata.workspace_id, author)) delete metadata.workspace_id;
+	const imported = metadata.import_metadata;
+	if (imported && typeof imported === "object")
+		removeOtherSpaces(imported as Record<string, unknown>, author);
+}
+
 /** Metadata without the names and person IDs that the check didn't confirm. */
 function withoutPerson(metadata: unknown, author: ShownAuthor): Record<string, unknown> {
 	const sent = metadata as Record<string, unknown>;
 	const { origin_device_id } = sent;
 	const own = withoutNames(sent);
-	if (namesAnother(own.workspace_id, author)) delete own.workspace_id;
+	// `withoutNames` copied every level, so this changes nothing that was read.
+	removeOtherSpaces(own, author);
 	// The device ID names no person.
 	return origin_device_id === undefined ? own : { ...own, origin_device_id };
 }

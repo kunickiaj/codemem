@@ -146,11 +146,13 @@ describe("an answer that carries a memory, outside the Feed", () => {
 	const claimed = { actor_id: "tom", actor_display_name: "Tom", workspace_id: "personal:tom" };
 	const answer = () => {
 		const id = db.prepare("SELECT id FROM memory_items").pluck().get() as number;
-		const metadata_json = { ...claimed, origin_device_id: MIAS, note: "kept" };
+		const import_metadata = JSON.stringify(claimed);
+		const metadata_json = { ...claimed, origin_device_id: MIAS, note: "kept", import_metadata };
 		return { id, ...claimed, metadata_json, metadata: { ...metadata_json } };
 	};
 	const given = () => withAuthorChecks(db, SELF, [answer()])[0];
-	const rest = { origin_device_id: MIAS, note: "kept" };
+	// An earlier import's metadata loses the same fields, also when it is JSON in text.
+	const rest = { origin_device_id: MIAS, note: "kept", import_metadata: {} };
 	const nobody = { actor_id: null, actor_display_name: null, workspace_id: null };
 
 	it.each(["unchecked", "unconfirmed"])("holds no person while the author is %s", (state) => {
