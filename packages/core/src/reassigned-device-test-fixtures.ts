@@ -140,16 +140,23 @@ function openFromMemory(db: Db): { store: MemoryStore; close(): void } {
 
 const now = "2026-12-20T00:00:00.000Z";
 
-/** Gives the laptop to Mia with the write that the coordinator's answer and a Team setup use. */
-function moveOutside(store: MemoryStore, provenance?: string): void {
+/** Gives the laptop to somebody with the write that the coordinator's answer and a Team setup use. */
+function moveOutside(
+	store: MemoryStore,
+	{
+		from = "ada",
+		to = "mia",
+		provenance,
+	}: { from?: string; to?: string; provenance?: string } = {},
+): void {
 	const { db } = store;
 	const version = db
 		.prepare("SELECT assignment_version FROM identity_devices WHERE device_id = ?")
 		.pluck()
 		.get(LAPTOP) as number;
-	const expectation = { kind: "existing", identityId: "ada", assignmentVersion: version } as const;
+	const expectation = { kind: "existing", identityId: from, assignmentVersion: version } as const;
 	db.transaction(() => {
-		const input = { deviceId: LAPTOP, targetIdentityId: "mia", expectation, now };
+		const input = { deviceId: LAPTOP, targetIdentityId: to, expectation, now };
 		assignIdentityDeviceInTransaction(db, input);
 		if (provenance)
 			db.prepare("UPDATE identity_devices SET provenance = ? WHERE device_id = ?").run(
@@ -176,7 +183,8 @@ function acceptInvitation(store: MemoryStore): void {
 
 /** Each way in which something other than this user's Devices page gives the laptop to Mia. */
 export const OUTSIDE_MOVES = {
-	"a coordinator's answer": (store: MemoryStore) => moveOutside(store, "coordinator_enrollment"),
+	"a coordinator's answer": (store: MemoryStore) =>
+		moveOutside(store, { provenance: "coordinator_enrollment" }),
 	"an accepted invitation": acceptInvitation,
 	"a Team setup": (store: MemoryStore) => moveOutside(store),
 };
@@ -184,8 +192,8 @@ export const OUTSIDE_MOVES = {
 export const unpairLaptop = ({ db }: MemoryStore) =>
 	void removePeerFromThisDevice(db, { localDeviceId: SELF, peerDeviceId: LAPTOP });
 
-/** Nobody has the laptop: its assignment ended, whoever had it last and whether or not it is paired. */
-export const ASSIGNED_TO_NOBODY = {
+/** The laptop doesn't count as Ada's, and isn't somebody else's either. */
+export const NOT_COUNTED_AS_HERS = {
 	"no assignment": (store: MemoryStore) => void endAssignment(store),
 	"no assignment and no pairing": (store: MemoryStore) => {
 		endAssignment(store);
@@ -195,12 +203,17 @@ export const ASSIGNED_TO_NOBODY = {
 		OUTSIDE_MOVES["a coordinator's answer"](store);
 		endAssignment(store);
 	},
+	// Devices shows it as hers, but a coordinator's answer alone never makes a device count.
+	"only a coordinator's answer that it is hers": (store: MemoryStore) => {
+		OUTSIDE_MOVES["a coordinator's answer"](store);
+		moveOutside(store, { from: "mia", to: "ada", provenance: "coordinator_enrollment" });
+	},
 };
 
 /**
  * Which of the laptop's memories Ada can forget with the given command, one for each of NAMED: while
- * the laptop is hers, paired or not, after each move to Mia, once it is hers again, and while it is
- * nobody's. Every point has its own store.
+ * the laptop is hers, paired or not, after each move to Mia, once it is hers again, and while it
+ * doesn't count as anybody's. Every point has its own store.
  */
 export async function forgettableAtEachPoint(
 	forget: (store: MemoryStore, id: number) => Promise<boolean>,
@@ -208,7 +221,7 @@ export async function forgettableAtEachPoint(
 	const points: Record<string, (store: MemoryStore) => void> = {
 		hers: () => {},
 		"hers and unpaired": unpairLaptop,
-		...ASSIGNED_TO_NOBODY,
+		...NOT_COUNTED_AS_HERS,
 	};
 	for (const [name, move] of Object.entries(OUTSIDE_MOVES)) {
 		points[name] = move;
@@ -246,7 +259,7 @@ export async function forgettableAtEachPoint(
 export const FORGETTABLE = Object.fromEntries([
 	["hers", NAMED.map(() => true)],
 	["hers and unpaired", NAMED.map(() => true)],
-	...Object.keys(ASSIGNED_TO_NOBODY).map((name) => [name, NAMED_ADA]),
+	...Object.keys(NOT_COUNTED_AS_HERS).map((name) => [name, NAMED_ADA]),
 	...Object.keys(OUTSIDE_MOVES).flatMap((name) => [
 		[name, NAMED_ADA],
 		[`${name}, then hers again`, NAMED.map(() => true)],
@@ -257,5 +270,5 @@ export const FORGETTABLE = Object.fromEntries([
 export const NOT_YOURS_REFUSAL = {
 	code: "forget_device_not_yours",
 	message:
-		"You can't forget this memory. It came from a device that isn't assigned to you. Nothing changed.",
+		"You can't forget this memory. It came from a device that codemem can't confirm is yours. Nothing changed.",
 };

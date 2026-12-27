@@ -33,7 +33,7 @@ export class ForgetDeviceNotYoursError extends Error {
 	readonly code = "forget_device_not_yours";
 	constructor() {
 		super(
-			"You can't forget this memory. It came from a device that isn't assigned to you. Nothing changed.",
+			"You can't forget this memory. It came from a device that codemem can't confirm is yours. Nothing changed.",
 		);
 		this.name = "ForgetDeviceNotYoursError";
 	}

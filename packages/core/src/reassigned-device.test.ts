@@ -7,12 +7,12 @@ import {
 import { BOUNDARY, type Db, SELF } from "./memory-author-check-test-fixtures.js";
 import { recordCopyCreatedHere } from "./memory-copy-provenance.js";
 import {
-	ASSIGNED_TO_NOBODY,
 	assignInDevices,
 	endAssignment,
 	LAPTOP,
 	NAMED,
 	NAMED_ADA,
+	NOT_COUNTED_AS_HERS,
 	OUTSIDE_MOVES,
 	openAdasStore,
 	PHONE,
@@ -256,7 +256,7 @@ describe.each(Object.entries(OUTSIDE_MOVES))("%s that gives the laptop to Mia", 
 
 it.each([
 	["is Mia's", OUTSIDE_MOVES["a Team setup"]],
-	["is nobody's", ASSIGNED_TO_NOBODY["no assignment and no pairing"]],
+	["is nobody's", NOT_COUNTED_AS_HERS["no assignment and no pairing"]],
 ])(
 	"removes the same copies from this device alone as without the check while the laptop %s, and sends nothing",
 	async (_, end) => {
@@ -308,7 +308,7 @@ it("refuses a change when nothing says whom the sender named", async () => {
 	);
 });
 
-describe.each(Object.entries(ASSIGNED_TO_NOBODY))("a laptop with %s", (_, end) => {
+describe.each(Object.entries(NOT_COUNTED_AS_HERS))("a laptop with %s", (_, end) => {
 	it("leaves Ada its memories here, and the changes she could make without the check", async () => {
 		const { off, on } = await compare((store) => {
 			end(store);

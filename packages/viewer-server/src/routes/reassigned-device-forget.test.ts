@@ -1,11 +1,11 @@
 import type { MemoryStore } from "@codemem/core";
 import { afterEach, expect, it, vi } from "vitest";
 import {
-	ASSIGNED_TO_NOBODY,
 	FORGETTABLE,
 	forgettableAtEachPoint,
 	LAPTOP,
 	NAMED,
+	NOT_COUNTED_AS_HERS,
 	NOT_YOURS_REFUSAL,
 	openAdasStore,
 } from "../../../core/src/reassigned-device-test-fixtures.js";
@@ -87,7 +87,7 @@ async function forgetProject(on: boolean, change: typeof givenToMia) {
 
 it.each([
 	["is Mia's", givenToMia],
-	["is nobody's", ASSIGNED_TO_NOBODY["no assignment"]],
+	["is nobody's", NOT_COUNTED_AS_HERS["no assignment"]],
 ])(
 	"forgets the same memories of a Project as without the check while the laptop %s",
 	{ timeout: 20_000 },
