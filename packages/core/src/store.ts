@@ -1190,6 +1190,8 @@ export class MemoryStore {
 	/** Whether a coordinator's refusal is all that keeps this device out of the Space. */
 	private isRefusedSpace(scopeId: string): boolean {
 		if (!hasSpaceReadDenials(this.db, this.deviceId)) return false;
+		// Also keeps a Space without a coordinator independent of the signing key.
+		if (this.isScopeWritable(scopeId)) return false;
 		const { expectedPublicKey, loadExpectedPublicKey } = this.scopeResolutionDeviceContext();
 		const publicKey = expectedPublicKey ?? loadExpectedPublicKey?.();
 		return !!publicKey && spaceClassifier(this, publicKey)(scopeId).reason !== null;
