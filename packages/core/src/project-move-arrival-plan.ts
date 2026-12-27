@@ -15,7 +15,11 @@ export interface MoveVersion {
 export interface HeldMoveVersion extends MoveVersion {
 	id: number;
 	deleteAuthorized?: boolean;
+	/** The user removed or forgot this copy here (own-copy-change.ts), with a stored deletion or not. */
+	hiddenByUser?: boolean;
 }
+
+type Incoming = MoveFacts["incoming"];
 
 export interface MoveFacts {
 	incoming: MoveVersion & {
@@ -28,6 +32,8 @@ export interface MoveFacts {
 	/** Key-level creation evidence can veto a cross-scope match. */
 	verifiedOrigin?: string | null;
 	durableDeletion?: { clock: MoveClock; scopes: readonly string[] } | null;
+	/** The user made the memory private here, or moved it, and the arrival isn't newer than that. */
+	olderThanOwnCopy?: boolean;
 	/** Incremental deletes use the authenticated writer's ownership instead of its origin. */
 	authorizeDelete?: boolean;
 }
@@ -136,8 +142,12 @@ function multiCopyDeleteOutcome(
 function incomingWins(incoming: MoveFacts["incoming"], held: HeldMoveVersion): boolean {
 	if (incoming.state === "retracted") return false;
 	const order = compareMoveClock(incoming.clock, held.clock);
-	if (incoming.state === "live" && held.state !== "live")
-		return held.state !== "deleted" || order >= 0;
+	if (incoming.state === "live" && held.state !== "live") {
+		if (held.state === "deleted") return order >= 0;
+		// A copy that was only removed here has the version that is offered again. The check for
+		// unclear moves decides about a move between other Spaces.
+		return !held.hiddenByUser || movesElsewhere(incoming, held) || order > 0;
+	}
 	if (held.state === "live" && incoming.state !== "live")
 		return incoming.state === "deleted" && order > 0;
 	return (
@@ -154,6 +164,9 @@ function outcomeForCopy(facts: MoveFacts, copy: HeldMoveVersion, boundary: strin
 		const scopeId = facts.authorizeDelete ? copy.scopeId : boundary;
 		return { action: scopeId === copy.scopeId ? "apply" : "both", scopeId, copy };
 	}
+	// It stays where it is, so that no other Space learns of it.
+	if (copy.hiddenByUser && copy.state === "inactive")
+		return { action: "none", scopeId: copy.scopeId, copy };
 	const scopeId = facts.authorizeDelete && copy.state !== "live" ? copy.scopeId : boundary;
 	return { action: copy.scopeId === scopeId ? "none" : "move", scopeId, copy };
 }
@@ -196,7 +209,9 @@ export function planProjectMove(facts: MoveFacts): MoveOutcome {
 		hasUnattributedOrigin(incoming.origin) ||
 		held.some((copy) => hasUnattributedOrigin(copy.origin))
 	)
-		return { action: "ordinary", reason: "unattributed" };
+		return addsUnattributedVersion(facts)
+			? leaveOut(facts)
+			: { action: "ordinary", reason: "unattributed" };
 	if (!incoming.shared) return independentOutcome(facts);
 	if (facts.authorizeDelete) return planOwnedDelete(facts);
 	return planContentArrival(facts);
@@ -219,7 +234,35 @@ function planContentArrival(facts: MoveFacts): MoveOutcome {
 		return incoming.state === "live"
 			? { action: "ordinary", reason: "ambiguous" }
 			: noCopyOutcome(scopeId, newerThanAll(incoming, inScope));
-	return copy ? outcomeForCopy(facts, copy, scopeId) : independentOutcome(facts);
+	if (copy) return outcomeForCopy(facts, copy, scopeId);
+	return undoesOwnChange(facts) ? leaveOut(facts) : independentOutcome(facts);
+}
+
+/** Whether storing the arrival would undo what the user did to a copy: made it private, moved or hid it. */
+function undoesOwnChange({ incoming, held, olderThanOwnCopy }: MoveFacts): boolean {
+	if (incoming.state !== "live") return false;
+	if (olderThanOwnCopy) return true;
+	return held.some(
+		(copy) => copy.hiddenByUser && compareMoveClock(incoming.clock, copy.clock) <= 0,
+	);
+}
+
+/** Nothing is stored. A move that names no copy's Space shows nothing about them, so it's listed. */
+function leaveOut({ incoming, held }: MoveFacts): MoveOutcome {
+	const unclear =
+		incoming.kind === "reassignment" && held.every((copy) => movesElsewhere(incoming, copy));
+	return noCopyOutcome(incoming.scopeId, unclear);
+}
+
+/** Whether the arrival moves the memory between Spaces and doesn't name the copy's. */
+function movesElsewhere({ kind, reassignmentSource, scopeId }: Incoming, held: HeldMoveVersion) {
+	return kind === "reassignment" && reassignmentSource !== held.scopeId && scopeId !== held.scopeId;
+}
+
+/** The same when nothing names the creator. The usual rules decide about a live copy in that Space. */
+function addsUnattributedVersion(facts: MoveFacts): boolean {
+	const live = facts.held.filter((copy) => copy.state === "live");
+	return !live.some((copy) => copy.scopeId === facts.incoming.scopeId) && undoesOwnChange(facts);
 }
 
 function planOwnedDelete(facts: MoveFacts): MoveOutcome {

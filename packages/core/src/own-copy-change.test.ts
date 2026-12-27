@@ -14,9 +14,9 @@ import {
 	TOM,
 	text,
 } from "./memory-author-check-test-fixtures.js";
+import { olderThanPrivateOrMovedCopy } from "./own-copy-change.js";
 import { assignInDevices, LAPTOP } from "./reassigned-device-test-fixtures.js";
 import { recordReceivedEvidence } from "./received-memory-evidence.js";
-import { olderThanPrivateOrMovedCopy } from "./snapshot-own-change.js";
 import { mergeBootstrapSnapshot } from "./sync-bootstrap.js";
 import type { SyncMemorySnapshotItem } from "./types.js";
 
@@ -99,7 +99,7 @@ it("counts a private copy that arrived only when it came from a confirmed own de
 	// Devices doesn't take two devices with one key for one person's.
 	db.prepare("DELETE FROM sync_peers WHERE peer_device_id = ?").run(TOM);
 	const id = hold(db, HERS, { rev: 5, visibility: "private" });
-	const older = item(3, LAPTOP, text(LAPTOP));
+	const older = { key: HERS, clock: [3, "2026-12-03T00:00:00.000Z", LAPTOP] } as const;
 	expect(olderThanPrivateOrMovedCopy(db, older)).toBe(true);
 
 	const device = { creatorDeviceId: LAPTOP, creatorFingerprint: FINGERPRINT };

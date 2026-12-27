@@ -50,6 +50,7 @@ import {
 } from "./memory-placement.js";
 import { retirementAllowsSnapshot } from "./memory-retirement-snapshot-guard.js";
 import { memorySourceNamespace } from "./memory-source-identity.js";
+import { olderThanPrivateOrMovedCopy } from "./own-copy-change.js";
 import {
 	decideProjectMoveArrival,
 	deleteMoveCopy,
@@ -85,7 +86,6 @@ import {
 	type SnapshotMoveOrigin,
 } from "./snapshot-cross-scope-reconcile.js";
 import { readSnapshotItemClock } from "./snapshot-item-clock.js";
-import { olderThanPrivateOrMovedCopy } from "./snapshot-own-change.js";
 import { deletedBeforeSnapshotItem } from "./snapshot-recorded-deletion.js";
 import { recordRefusedUpdates } from "./snapshot-refused-updates.js";
 import { storedAuthor } from "./stored-memory-author.js";
@@ -1199,6 +1199,12 @@ function legacyMovePlan(target: SnapshotTarget, item: SyncMemorySnapshotItem) {
 		: null;
 }
 
+/** Whether adding the item would undo what the user did to the copy that is here. */
+function olderThanOwnCopy(db: Database, item: SyncMemorySnapshotItem): boolean {
+	const clock = item.op_type === "upsert" ? readSnapshotItemClock(item) : null;
+	return clock !== null && olderThanPrivateOrMovedCopy(db, { key: item.entity_id, clock });
+}
+
 function applyLegacySnapshotItem(
 	target: SnapshotTarget,
 	item: SyncMemorySnapshotItem,
@@ -1214,9 +1220,11 @@ function applyLegacySnapshotItem(
 		plan?.kind !== "replace" &&
 		!hadCopy &&
 		existingIds.length === 0 &&
-		olderThanPrivateOrMovedCopy(target.db, item)
-	)
+		olderThanOwnCopy(target.db, item)
+	) {
+		endSkippedEntry(target, item);
 		return 0;
+	}
 	const replaced = plan?.kind === "replace" ? plan.memoryIds : [];
 	const deletions = [...replaced, ...existingIds];
 	requireSnapshotCopyWrites(target, deletions);
