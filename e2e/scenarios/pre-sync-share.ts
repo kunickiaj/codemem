@@ -189,14 +189,12 @@ export async function runPreSyncShareScenario(ctx: ScenarioContext): Promise<voi
 	await syncOnce(ctx, "peer-a", peerBIdentity.device_id, "29-peer-a-push");
 
 	// Act + Assert: peer-a withholds that cleanup, so peer-b keeps pulling
-	// without a rejection. peer-b's copy stays as it was received.
+	// without a rejection. peer-b stored no copy from the push before it, because
+	// nothing says who wrote the memory.
 	await syncOnce(ctx, "peer-b", ownerId, "30-peer-b-pull-after-legacy-move");
 	const after = peerState(ctx, "peer-b", "31-peer-b-after-legacy-move");
 	assert(after.rejections.length === 0, `peer-b recorded inbound rejections: ${JSON.stringify(after.rejections)}`);
-	assert(
-		after.imported.length === 1 && after.imported[0]?.origin === "local",
-		`peer-b imported copy: ${JSON.stringify(after.imported)}`,
-	);
+	assert(after.imported.length === 0, `peer-b imported copy: ${JSON.stringify(after.imported)}`);
 	const ownerAfter = peerState(ctx, "peer-a", "31-peer-a-after-legacy-move");
 	assert(ownerAfter.imported[0]?.origin === "local", `peer-a imported memory: ${JSON.stringify(ownerAfter.imported)}`);
 
