@@ -470,6 +470,70 @@ describe("the list of refused items", () => {
 		expect(listed()).toEqual([]);
 	});
 
+	it("leaves out an item for the held version that lacks what was filled in here", () => {
+		const payload = { active: 1, confidence: 0.5, trust_state: "trusted" };
+		holdCopy(BOUNDARY);
+		deliver(mergeBootstrapSnapshot, AUTHOR, [item({ payload: { ...payload, tags_text: "" } })]);
+		db.prepare("UPDATE memory_items SET tags_text = 'decision', actor_id = 'claimed'").run();
+
+		const again = item({ payload: { ...payload, tags_text: "" } });
+		const other = item({ payload: { ...payload, tags_text: "", title: "Other" } });
+
+		expect(deliver(mergeBootstrapSnapshot, CARRIER, [again])).toMatchObject({ authorRefusals: 1 });
+		expect(listed()).toEqual([]);
+		deliver(mergeBootstrapSnapshot, CARRIER, [other]);
+		expect(listed()).toMatchObject([{ version: 3 }]);
+	});
+
+	/** What a snapshot says of a deleted memory. It carries none of its text. */
+	const removal = (changes: Partial<SyncMemorySnapshotItem> = {}) => ({
+		...item({ opType: "delete" }),
+		payload_json: JSON.stringify({
+			...{ scope_id: BOUNDARY, origin_device_id: AUTHOR },
+			...{ active: 0, deleted_at: LATER, has_deleted_at: true },
+		}),
+		...changes,
+	});
+	const DELETED = { rev: 3, updated_at: LATER, active: 0, deleted_at: LATER };
+	const holdWith = (changes: Record<string, unknown>, scopeId = BOUNDARY) => {
+		const id = holdCopy(scopeId);
+		for (const [column, value] of Object.entries(changes))
+			db.prepare(`UPDATE memory_items SET ${column} = ? WHERE id = ?`).run(value, id);
+	};
+	const listedAfter = (sent: SyncMemorySnapshotItem) => {
+		const result = deliver(mergeBootstrapSnapshot, CARRIER, [sent]);
+		expect(result).toMatchObject({ applied: 0, authorRefusals: 1 });
+		return listed();
+	};
+
+	it.each([
+		["deleted", {}],
+		["inactive", { deleted_at: null }],
+	])("leaves out the deletion of a memory that is %s here at that version", (_, changes) => {
+		holdWith({ ...DELETED, ...changes });
+		expect(listedAfter(removal())).toEqual([]);
+	});
+
+	it.each<[string, Partial<SyncMemorySnapshotItem>]>([
+		["a later", { clock_rev: 4 }],
+		["an earlier", { clock_rev: 2 }],
+		["another time's", { clock_updated_at: NOW }],
+		["another device's", { clock_device_id: CARRIER }],
+	])("has %s deletion of a memory that is deleted here", (_, version) => {
+		holdWith(DELETED);
+		expect(listedAfter(removal(version))).toHaveLength(1);
+	});
+
+	it("has a deletion of a memory that is live here", () => {
+		holdWith({ rev: 3, updated_at: LATER });
+		expect(listedAfter(removal())).toHaveLength(1);
+	});
+
+	it("has a deletion of a memory that is only deleted in another Space", () => {
+		holdWith(DELETED, SOURCE);
+		expect(listedAfter(removal())).toHaveLength(1);
+	});
+
 	it("has an item that only names another placement than the held copy", () => {
 		const complete = { active: 1, confidence: 0.5, tags_text: "", trust_state: "trusted" };
 		const [held, other] = ["1", "2"].map((n) => `${n.repeat(8)}-0000-4000-8000-000000000000`);

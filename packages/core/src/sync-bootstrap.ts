@@ -107,8 +107,8 @@ import {
 	isNewerClock,
 	keepWriterStatement,
 	type LegacySourceInboundWindow,
-	onlyVersionDiffers,
 	privatePayloadOutsidePersonalScope,
+	repeatsHeldMemory,
 	requireLegacyReceiptScopeAuthorization,
 	SCOPED_NULL_BASELINE_BOOTSTRAP_CURSOR_MARKER,
 	setReplicationCursor,
@@ -1018,7 +1018,7 @@ function refuseSnapshotItems(target: SnapshotTarget, refused: RefusedSnapshotIte
 		...traced.map(({ item, reason }) => ({ change: { ...item, scope_id: scopeId }, reason })),
 	);
 	for (const { item } of traced) {
-		if (onlyVersionDiffers(db, { ...item, scope_id: scopeId })) continue;
+		if (repeatsHeldMemory(db, { ...item, scope_id: scopeId })) continue;
 		// The list reads these as text, and a peer can send a value that can't be read as one.
 		const listable = {
 			...item,
