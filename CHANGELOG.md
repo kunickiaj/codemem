@@ -2,6 +2,81 @@
 
 ## [Unreleased]
 
+## [0.53.0-rc.1] - 2026-12-27
+
+Codemem 0.53 checks who wrote a memory that arrives from another device. Before, it believed whatever name came with the memory.
+
+### BREAKING changes
+
+- **Copy your database before you upgrade.** Codemem makes no backup by itself, and once 0.53 has upgraded a database, 0.52.1 and earlier versions can't open it.
+- **Confirm your devices once.** Until you confirm your other device, its memories don't count as yours here, so you can't forget them or make them **Only me**.
+- **Fewer devices can deliver a memory.** A memory arrives from the device that wrote it, or from one you confirmed as yours if you wrote the memory.
+- **Without a coordinator, accept each pairing made before 0.53 again** on each of the two devices with `codemem sync pair --accept`. `codemem sync doctor` lists the ones waiting. No memories move between devices paired this way yet.
+- `@codemem/core` no longer exports `reassignProjectScopeInventoryProject` or `ReassignProjectScopeInventoryProjectResult`.
+
+### Upgrading from 0.52.1
+
+1. Quit apps running a codemem MCP server. Run `codemem service stop` if you use the service, and close other Viewers and sync processes that use the same database. The upgrade needs the database to itself.
+2. Copy the database. These commands work in fish, bash and zsh. Change the paths if you use `--db-path` or `CODEMEM_DB`.
+
+   ```fish
+   sqlite3 "file:$HOME/.codemem/mem.sqlite?mode=rw" ".backup '$HOME/.codemem/mem.sqlite.before-0.53'"
+   sqlite3 "file:$HOME/.codemem/mem.sqlite.before-0.53?mode=rw" "PRAGMA quick_check" "SELECT count(*) FROM memory_items"
+   ```
+
+   Upgrade only if the second command prints `ok` and then the number of stored memories. Don't add `-readonly`: it can leave an empty copy that passes the check.
+3. **Upgrade the coordinator first** if you run one. For Cloudflare deployments, apply D1 migration `0067` and update the Worker. A self-hosted coordinator adds its new tables when it starts.
+4. Update the CLI and integrations on every device, start the service again and reopen your apps. Reload any Viewer page that was open.
+5. Confirm your devices, on each of them, in **Devices → Confirm devices** or with `codemem sync peers confirm`. Compare the fingerprint first. A confirmed device can change your shared memories, and other members get those changes as yours. Unpairing it stops further changes and doesn't undo the ones it made.
+
+**Going back to 0.52.1:** stop codemem, move the upgraded database aside together with its `-wal` and `-shm` files, and put your copy in its place. What was captured or changed since the copy is lost, pairings and filters included. To take memories captured since then with you, first run `codemem memory export --all-projects` on 0.53 and import the file on 0.52.1. That works only if none of your memories came from another device that nobody confirmed. Otherwise 0.52.1 imports nothing and shows `Unsupported export version: 1.1`.
+
+### What the author check changes
+
+- The Feed shows a person's name only when it's confirmed. Memories you already have say **Author not checked** until their next version arrives. New ones from a device nobody confirmed say **From device …, not verified**.
+- MCP answers that return a memory's fields, and `codemem memory show --json`, add `author_check` for a memory from another device, and give a person's name and ID only when it is `confirmed`.
+- A teammate's memories show their name once you assign their device to them in **Devices**, which needs the coordinator's admin secret. Searching by person misses memories without a confirmed name.
+- A change that fails the check isn't applied. `codemem sync unapplied` lists it, and the device that sent it shows as **Incomplete**. Confirming a device or approving its new key makes the next sync read refused changes again. A memory arrives only if the sending device still has it.
+- You can also confirm a paired device that has no assignment here, under **Other paired devices**.
+- You can forget, move or make **Only me** a memory that your own device wrote when its device field is missing or wrong. Forgetting can't be undone.
+- If you assign one of your devices to somebody else in **Devices**, memories from it that named another person no longer count as yours. An assignment made by the coordinator, an invitation or a Team setup doesn't end that until you assign it in **Devices**.
+
+### Added
+
+- When a group's coordinator disables, removes or blocks a device, that device hides the memories it received in the group's Spaces once it notices at a refresh. Nothing is deleted, and they come back after the group accepts the device again. This needs a 0.53 coordinator with an `https://` address.
+- `codemem sync unapplied` lists changes that couldn't be applied. The list starts at the upgrade and isn't complete, and marking an entry as seen doesn't apply it.
+- `codemem status` and `codemem sync doctor` report a database that is missing one of codemem's triggers, and `codemem maintenance database repair-triggers` repairs it. The affected devices ask to be confirmed again.
+- The OpenCode and Pi plugins check the memories they added to a conversation again before every model request, and take out a block when one of them was edited, forgotten or can't be read any more. The model provider then reads the conversation after that point again at full price. A turn takes longer without a running Viewer.
+- `codemem pack`, the MCP tools and the Viewer's pack request give out nothing when a memory changes while the answer is built. Ask again.
+
+### Changed
+
+- Only an admin can turn a disabled device back on. Accepting an invitation, approving a join request or enrolling the device again no longer does it.
+- On a device that was removed from sharing, **Sync now** and `codemem sync once` no longer contact peers that the coordinator provided. Devices you paired directly still sync.
+- A snapshot update whose version can't be read is left out, and the rest applies.
+- `codemem memory import` refuses a whole file, before writing anything, when a memory has a time that isn't a date and time.
+- After an import, a memory from a device nobody confirmed stays on the importing device until its author changes it.
+- Semantic search runs on Transformers.js 4.3.2 and ONNX Runtime 1.30.0, with the patched `sharp` library. Existing embeddings are reused with the default model. With a custom model, some non-English text can be tokenized differently. An install that locks `sharp` 0.35.4 needs its lockfile updated.
+
+### Fixed
+
+- A memory you forgot, removed from this device or made private no longer comes back from an older version on another device.
+- Sync no longer stops at a memory whose concepts or file list has an entry that isn't text.
+- After a memory moves between Spaces twice, a device keeps receiving later changes.
+- `codemem sync peers remove <device> --db-path <file>` now uses the named database. Earlier versions ignored the path and used the default one.
+- A group no longer gets stuck after an admin turns a device off and on. On a group that is already stuck, do it once more with a 0.53 coordinator.
+
+### Known limits
+
+- Applying a full copy of a Space is slower with the check on. One test with 2,001 items took 2.3 seconds instead of 1.4.
+- `codemem sync unapplied` can keep an entry for a memory that is already here, when another device offers a copy that only adds a name, or an older version. The sending device shows **Incomplete** until you dismiss the entry.
+- A teammate's memory can't arrive through a third device. The teammate's own device has to be reachable.
+- Shared memories from before 0.46 don't reach a new device. Devices that have them keep them.
+- An older edit from somebody else is dropped if it arrives after you made the memory private or moved it. Ask them to change it again.
+- When a memory moves between Spaces twice, it can stay missing on a device until its author edits it, or sync can pause for that Space until the old copy is gone.
+- If you change the coordinator's address and a group then refuses this device, memories received under the old address stay visible until a refresh with the new address works. In a group with more than 500 shared devices or Spaces, they stay hidden after the device is accepted again.
+- Codemem doesn't say how quickly a removed device stops exchanging with other devices.
+
 ## [0.52.1] - 2026-12-25
 
 Upgrade for two fixes: a sync reset no longer removes memories that no other device has received, and duplicate cleanup no longer hides a readable memory behind a copy marked deleted.
