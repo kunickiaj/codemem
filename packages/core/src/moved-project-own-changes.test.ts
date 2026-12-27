@@ -229,6 +229,14 @@ describe.each(Object.keys(DELIVERIES))("a hidden copy, after %s", (delivery) => 
 		expect(rows(store)).toEqual([expect.objectContaining({ active: 1, rev: VERSION })]);
 	});
 
+	it("stays forgotten when the device that sent it isn't confirmed as Ada's", async () => {
+		const store = await changed("forgets", BOUNDARY);
+		store.db.exec("DELETE FROM own_device_grants");
+		const before = rows(store);
+		DELIVERIES[delivery]?.(store, sent(BOUNDARY));
+		expect(rows(store)).toEqual(before);
+	});
+
 	it("comes back when nothing shows how another device hid it", async () => {
 		const store = await open(BOUNDARY);
 		hide(store, { deletedAt: HIDDEN_AT, metadata: { clock_device_id: TOM } });

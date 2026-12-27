@@ -65,7 +65,20 @@ export function hiddenByUser(
 ): boolean {
 	if (copyRemovedHere(db, copy.id)) return true;
 	if (copy.deleted_at === null || !copy.writer || copy.writer !== localDeviceId(db)) return false;
-	return !arrivedFromSomebodyElse(db, copy.id);
+	return !isArrivedVersion(db, copy.id) || !arrivedFromSomebodyElse(db, copy.id);
+}
+
+/**
+ * Whether the copy still has the version that the evidence of its arrival was recorded for. A Forget
+ * writes a new version, but keeps the evidence, because the text stays the same.
+ */
+function isArrivedVersion(db: Database, memoryId: number): boolean {
+	const same = db.prepare(`SELECT 1 FROM received_memory_evidence AS arrival
+		JOIN memory_copy_identities AS copy USING (copy_id)
+		JOIN memory_items AS memory ON memory.id = copy.memory_id
+		WHERE memory.id = ? AND arrival.rev = COALESCE(memory.rev, 0)
+			AND arrival.updated_at = memory.updated_at`);
+	return same.get(memoryId) !== undefined;
 }
 
 function localDeviceId(db: Database): string {
@@ -75,9 +88,9 @@ function localDeviceId(db: Database): string {
 
 /**
  * Whether this version of the copy came from a device that isn't confirmed as the user's own. What it
- * says about its writer, a move or its visibility is then no decision of the user. A change made
- * here ends the evidence of an arrival. A copy that arrived without the author check has none, so
- * it counts by what it says.
+ * says about its writer, a move or its visibility is then no decision of the user. Making the copy
+ * private or moving it here ends the evidence of an arrival. A copy that arrived without the author
+ * check has none, so it counts by what it says.
  */
 function arrivedFromSomebodyElse(db: Database, memoryId: number): boolean {
 	const arrival = receivedEvidence(db, memoryId);
