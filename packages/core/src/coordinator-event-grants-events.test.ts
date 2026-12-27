@@ -8,6 +8,7 @@ import { completeDeviceClaimBinding } from "./coordinator-device-claim-binding.j
 import { commitDeviceRebind } from "./coordinator-device-rebind-commit.js";
 import { COORDINATOR, rebindFixture, TARGET } from "./coordinator-device-rebind-test-fixtures.js";
 import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
+import { addEarlierLinks, beforeGrant } from "./coordinator-event-grants-sqlite-test-fixture.js";
 import {
 	addedByEvent,
 	disconnectAccount,
@@ -119,18 +120,10 @@ const EVENTS: Record<string, (kind: Backend) => Promise<Arranged>> = {
 	},
 };
 
-/** Ends the account link once the event is stored, right before anything looks for access to add. */
-function endLinkBeforeGrant(db: Database.Database) {
-	const prepare = db.prepare.bind(db);
-	const spy = vi.spyOn(db, "prepare").mockImplementation((sql: string) => {
-		if (sql.includes("g.state = 'adopted'") && sql.includes("e.enabled = 1")) {
-			spy.mockRestore();
-			prepare("DELETE FROM coordinator_auth_account_links").run();
-		}
-		return prepare(sql);
-	});
-}
-
+const HISTORY = "coordinator_auth_account_connection_history";
+const endLinks = (prepare: Database.Database["prepare"]) => {
+	prepare("DELETE FROM coordinator_auth_account_links").run();
+};
 // `device_rejoined` has its tests in coordinator-device-rejoin-finalize-test-harness.ts.
 describe.each(["SQLite", "D1"] as const)("%s", (kind) => {
 	it.each(Object.keys(EVENTS))("%s adds the device to the Space of its Team", async (event) => {
@@ -276,7 +269,7 @@ describe.each(["SQLite", "D1"] as const)("a disconnected account on %s", (kind) 
 			try {
 				const query = queryOf(f.db);
 				const scopeId = await teamSpace(query, f.group);
-				endLinkBeforeGrant(f.db);
+				beforeGrant(f.db, endLinks);
 				expect(await f.act()).toEqual(f.done);
 				expect(await query("SELECT * FROM coordinator_auth_account_links")).toEqual([]);
 				expect(await addedByEvent(query, scopeId)).toEqual([]);
@@ -320,6 +313,36 @@ describe.each(["SQLite", "D1"] as const)("a disconnected account on %s", (kind) 
 	});
 });
 
+describe.each(["SQLite", "D1"] as const)("an earlier account on %s", (kind) => {
+	it.each(Object.keys(EVENTS))("%s adds nothing when it was another one", async (event) => {
+		const f = await required(EVENTS[event])(kind);
+		try {
+			const query = queryOf(f.db);
+			const scopeId = await teamSpace(query, f.group);
+			beforeGrant(f.db, addEarlierLinks("subject || '-other'"));
+			expect(await f.act()).toEqual(f.done);
+			expect(await query(`SELECT * FROM ${HISTORY}`)).not.toEqual([]);
+			expect(await addedByEvent(query, scopeId)).toEqual([]);
+		} finally {
+			await f.close();
+		}
+	});
+
+	it.each(Object.keys(EVENTS))("%s adds the device when it was the same one", async (event) => {
+		const f = await required(EVENTS[event])(kind);
+		try {
+			const query = queryOf(f.db);
+			const scopeId = await teamSpace(query, f.group);
+			beforeGrant(f.db, addEarlierLinks("subject"));
+			expect(await f.act()).toEqual(f.done);
+			expect(await query(`SELECT * FROM ${HISTORY}`)).not.toEqual([]);
+			expect(await addedByEvent(query, scopeId)).toMatchObject([{ deviceId: f.deviceId, event }]);
+		} finally {
+			await f.close();
+		}
+	});
+});
+
 it("adds nothing on D1 when somebody else turns the device on right before the write", async () => {
 	const f = await required(EVENTS.device_enabled)("SQLite");
 	try {
@@ -345,7 +368,6 @@ it("adds nothing on D1 when somebody else turns the device on right before the w
 });
 
 describe("a coordinator whose account history can't be read as stored", () => {
-	const HISTORY = "coordinator_auth_account_connection_history";
 	it.each([
 		["a temporary table hides", `CREATE TEMP TABLE ${HISTORY} AS SELECT * FROM ${HISTORY} WHERE 0`],
 		["there is no", `DROP TABLE ${HISTORY}`],

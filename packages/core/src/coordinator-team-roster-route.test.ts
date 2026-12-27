@@ -1,5 +1,7 @@
 import { expect } from "vitest";
 import {
+	ACCOUNT_CHANGED,
+	changeAccount,
 	commitOf,
 	GROUP,
 	LOST_FOR_GOOD,
@@ -99,6 +101,7 @@ stores("reads, previews and commits an edit", async (fixture) => {
 				unchanged: [],
 				stays_removed: [],
 				needs_review: [],
+				account_changed: [],
 			},
 		],
 		archived_scope_ids: [],
@@ -140,6 +143,16 @@ stores("reads, previews and commits an edit", async (fixture) => {
 		status: 409,
 		body: { error: "roster_revision_conflict" },
 	});
+});
+
+stores("names an added device whose person's account has changed", async (fixture) => {
+	const { candidate, send } = fixture;
+	await nameTeam(fixture);
+	await changeAccount(fixture, "person-c");
+	const preview = await send("POST", editOf(fixture), PREVIEW);
+	const account_changed = [{ device_id: candidate.deviceId, identity_id: "person-c" }];
+	expect(preview.body.scopes).toMatchObject([{ gains: [candidate.deviceId], account_changed }]);
+	expect(preview.body.warnings).toContainEqual(ACCOUNT_CHANGED);
 });
 
 stores("says before an exclusion is committed that it ends access for good", async (fixture) => {

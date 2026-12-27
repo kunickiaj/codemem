@@ -1,5 +1,7 @@
 import { expect } from "vitest";
 import {
+	ACCOUNT_CHANGED,
+	changeAccount,
 	commitOf,
 	GROUP,
 	LOST_FOR_GOOD,
@@ -58,6 +60,7 @@ stores("reads, previews and commits an edit", async (fixture) => {
 		stays_removed: [],
 		without_access: [],
 		denied_for_good: [],
+		account_changed: [],
 	};
 	const preview = await send("POST", edit, PREVIEW);
 	expect(preview).toMatchObject({
@@ -126,6 +129,21 @@ stores("lists the devices that a Team still has to review, to an admin only", as
 			needs_review_problem: { problem: "identity_unknown", subject_id: "unknown" },
 		},
 	});
+});
+
+stores("names an added device whose person's account has changed", async (fixture) => {
+	const { candidate, member, adopt, send, db } = fixture;
+	await adopt();
+	db.prepare("UPDATE enrolled_devices SET identity_id = 'person-c' WHERE device_id = ?").run(
+		candidate.deviceId,
+	);
+	await changeAccount(fixture, "person-c");
+	const edit = { revision: 1, entries: [entry(candidate), entry(member)] };
+	const account_changed = [{ device_id: candidate.deviceId, identity_id: "person-c" }];
+	const preview = await send("POST", edit, PREVIEW);
+	expect(preview.body).toMatchObject({ account_changed, warnings: [ACCOUNT_CHANGED] });
+	const commit = await send("POST", commitOf(edit, preview.body.digest));
+	expect(commit).toMatchObject({ status: 200, body: { account_changed } });
 });
 
 stores("answers each refusal with its status, and changes no membership", async (fixture) => {

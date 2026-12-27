@@ -10,10 +10,12 @@ import {
 	turnOff,
 } from "./coordinator-audience-derivation-test-harness.js";
 import { setupStore } from "./coordinator-auth-store-test-fixtures.js";
+import { commitSpaceAudience } from "./coordinator-space-audience-commit.js";
 import {
 	type Editor,
 	editorRun,
 	registerSpaceAudienceCommitTests,
+	reviewed,
 	writeMemberships,
 } from "./coordinator-space-audience-commit-test-harness.js";
 import { denySpace } from "./coordinator-space-audience-plan-test-harness.js";
@@ -48,6 +50,25 @@ describe("SQLite Space audience commit", () => {
 		}),
 	);
 });
+
+it("writes nothing when the account history is added right before the write", () =>
+	run(async (editor) => {
+		const { db, backend, device } = editor;
+		const a = await device("a");
+		const request = await reviewed(editor, [a.entry]);
+		const tables = [
+			"coordinator_auth_account_links",
+			"coordinator_auth_account_connection_history",
+		];
+		const batch = async (statements: Parameters<typeof backend.batch>[0]) => {
+			for (const table of tables) await db.query(`CREATE TABLE IF NOT EXISTS ${table} (id TEXT)`);
+			return backend.batch(statements);
+		};
+		const result = await commitSpaceAudience({ ...backend, batch }, request);
+		expect(result).toMatchObject({ kind: "refused", reason: "audience_plan_changed" });
+		const written = ["coordinator_scope_memberships", "coordinator_access_commits"];
+		for (const table of written) expect(await db.query(`SELECT * FROM ${table}`)).toEqual([]);
+	}));
 
 it.each([
 	["role = 'owner'"],

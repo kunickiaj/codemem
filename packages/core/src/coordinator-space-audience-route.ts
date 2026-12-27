@@ -1,6 +1,7 @@
 import type { Context, Hono } from "hono";
 import {
 	accessWarnings,
+	accountChangedJson,
 	type Fields,
 	hasOnly,
 	isFields,
@@ -118,6 +119,7 @@ const planJson = (plan: Omit<AudiencePlan, "kind">) => ({
 	stays_removed: plan.staysRemoved,
 	without_access: plan.withoutAccess,
 	denied_for_good: plan.deniedForGood,
+	account_changed: accountChangedJson(plan.accountChanged),
 	digest: plan.digest,
 });
 
@@ -148,7 +150,7 @@ async function preview({ operations, target, body }: Call): Promise<Answer> {
 		kind: "answer",
 		json: {
 			...planJson(result),
-			warnings: accessWarnings(result.loses.length > 0),
+			warnings: accessWarnings([result]),
 			needs_upgrade_confirmation,
 			batch_ms,
 		},

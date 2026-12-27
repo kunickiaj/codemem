@@ -109,6 +109,7 @@ function registerBothOrders(run: Run) {
 					unchanged: [editor.a.deviceId, deviceId].sort(),
 					staysRemoved: [],
 					needsReview: waits(other),
+					accountChanged: [],
 				},
 			]);
 			expect(await readReviews(editor)).toMatchObject({ needsReview: waits(other) });

@@ -4,7 +4,9 @@ import type {
 } from "./coordinator-audience-derivation.js";
 import { isAudienceId } from "./coordinator-audience-derivation.js";
 import {
+	ACCOUNT_HISTORY_PRESENT_SQL,
 	type AudienceEvidence,
+	type ChangedAccount,
 	type IdSource,
 	planAudienceEvidence,
 } from "./coordinator-audience-evidence.js";
@@ -58,7 +60,7 @@ interface SpaceHeader {
 	readonly active: number;
 }
 type Rows = {
-	storage: { audiences: number; markers: number }[];
+	storage: { audiences: number; markers: number; accountHistory: number }[];
 	access: { state: string; coordinatorId: string }[];
 	headers: SpaceHeader[];
 	entries: (StoredEntry & { scopeId: string })[];
@@ -77,7 +79,8 @@ const groupReads = (groupId: string, options: StorageLayoutOptions) => ({
 	storage: {
 		sql: `SELECT json_object(
 		  'audiences', (${options.checkTemp ? SQLITE_SPACE_AUDIENCE_PRESENT_SQL : SPACE_AUDIENCE_PRESENT_SQL}),
-		  'markers', (${options.checkTemp ? SQLITE_MANAGED_SCOPE_STORAGE_PRESENT_SQL : MANAGED_SCOPE_STORAGE_PRESENT_SQL})
+		  'markers', (${options.checkTemp ? SQLITE_MANAGED_SCOPE_STORAGE_PRESENT_SQL : MANAGED_SCOPE_STORAGE_PRESENT_SQL}),
+		  'accountHistory', ${ACCOUNT_HISTORY_PRESENT_SQL}
 		 ) AS row`,
 		values: [],
 	},
@@ -198,6 +201,23 @@ export interface AudienceReadTarget {
 	readonly extras?: readonly AuthRead[];
 }
 
+/**
+ * Those of the devices that an event leaves to an admin's edit, because of their person's account.
+ * A device is listed for its enrollment and for its ownership record, which can name two people.
+ */
+export function changedAccounts(
+	{ evidence }: Pick<AudienceReading, "evidence">,
+	deviceIds: readonly string[],
+): ChangedAccount[] {
+	const listed = new Set(deviceIds);
+	return evidence.changedAccounts
+		.filter(({ deviceId }) => listed.has(deviceId))
+		.sort(
+			(a, b) =>
+				compareCodepoints(a.deviceId, b.deviceId) || compareCodepoints(a.identityId, b.identityId),
+		);
+}
+
 /** The coordinator of an adopted group. */
 function groupCoordinator({ access }: Pick<Rows, "access">): string | null {
 	const [group] = access;
@@ -275,14 +295,18 @@ export async function readAudiences(
 		? SQLITE_MANAGED_SCOPE_STORAGE_PRESENT_SQL
 		: MANAGED_SCOPE_STORAGE_PRESENT_SQL;
 	const layout = await backend.first<{ storage: string }>(groupAccessStorage(options));
-	const marked = await backend.first<{ present: number }>({ sql: markers, values: [] });
+	const marked = await backend.first<{ present: number; accountHistory: number }>({
+		sql: `SELECT (${markers}) AS present, ${ACCOUNT_HISTORY_PRESENT_SQL} AS accountHistory`,
+		values: [],
+	});
 	if (layout?.storage !== "present" || marked?.present !== 1) return "audience_unavailable";
 
 	const first = await readSnapshot<Pick<Rows, "access">>(backend, { access: accessRead(groupId) });
 	const coordinatorId = groupCoordinator(first.rows);
 	if (coordinatorId === null) return "group_not_adopted";
 
-	const evidence = planAudienceEvidence({ groupId, coordinatorId, spaces, teams });
+	const accountHistory = marked.accountHistory === 1;
+	const evidence = planAudienceEvidence({ groupId, coordinatorId, spaces, teams, accountHistory });
 	const evidenceReads = named("evidence", evidence.reads);
 	const extraReads = named("extra", extras);
 	const reads = {
@@ -296,6 +320,8 @@ export async function readAudiences(
 	const batchMs = Date.now() - started;
 	const [storage] = rows.storage;
 	if (storage?.audiences !== 1 || storage.markers !== 1) return "audience_unavailable";
+	// An upgrade can add the table after the first look. The write checks this row again too.
+	if ((storage.accountHistory === 1) !== accountHistory) return "audience_unavailable";
 	const decoded = evidence.decode(evidenceReads.map(([name]) => rows[name]));
 	if (!decoded || groupCoordinator(rows) !== coordinatorId) return "audience_unavailable";
 	if (decoded.enrollments.length > AUDIENCE_LIMITS.devices) return "audience_too_large";

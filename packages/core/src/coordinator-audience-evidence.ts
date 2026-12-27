@@ -35,9 +35,17 @@ interface EvidenceTarget {
 	readonly spaces: IdSource;
 	/** Null reads no Team. */
 	readonly teams: IdSource | null;
+	/** Set when `ACCOUNT_HISTORY_PRESENT_SQL` holds. Nobody can change their account without it. */
+	readonly accountHistory?: boolean;
 }
 
 type TeamRefusals = Pick<AudienceTeam, "removedIdentityIds" | "deniedDeviceIds">;
+
+/** A device, and the person who has been linked to more than one account. */
+export interface ChangedAccount {
+	readonly deviceId: string;
+	readonly identityId: string;
+}
 
 export interface AudienceEvidence
 	extends Pick<
@@ -46,6 +54,11 @@ export interface AudienceEvidence
 	> {
 	/** Leaves out a Space whose evidence is missing or malformed. */
 	readonly spaces: ReadonlyMap<string, AudienceSnapshot>;
+	/**
+	 * The group's devices whose person has been linked to more than one account. It refuses nobody,
+	 * so an ID that is malformed can stay in.
+	 */
+	readonly changedAccounts: readonly ChangedAccount[];
 	/** Who the Team refuses, whether or not it has a roster. Null when that could not be read. */
 	refusalsOf(teamId: string): TeamRefusals | null;
 }
@@ -99,6 +112,26 @@ const UNENROLLED_OWNERS = `SELECT DISTINCT b.device_id AS deviceId, b.identity_i
 
 const IDENTITIES = `SELECT DISTINCT identity_id AS identityId
  FROM main.coordinator_device_ownership_bindings WHERE coordinator_id = ?`;
+
+/** 1 when the coordinator keeps the account links that have ended. */
+export const ACCOUNT_HISTORY_PRESENT_SQL = `(SELECT COUNT(*) = 2 FROM main.sqlite_schema
+ WHERE type = 'table' AND name IN ('coordinator_auth_account_links',
+  'coordinator_auth_account_connection_history'))`;
+
+// UNION drops duplicates, so linking the same account again doesn't count. An enrollment names a
+// person of the group's coordinator. An ownership record names its own.
+const CHANGED_ACCOUNTS = `SELECT p.device_id AS deviceId, p.identity_id AS identityId
+ FROM (SELECT device_id, ? AS coordinator_id, identity_id FROM main.enrolled_devices WHERE group_id = ?
+  UNION SELECT e.device_id, b.coordinator_id, b.identity_id FROM main.enrolled_devices e
+   JOIN main.coordinator_device_ownership_bindings b ON b.device_id = e.device_id
+   WHERE e.group_id = ?) p
+ JOIN (SELECT coordinator_id, identity_id FROM (
+   SELECT coordinator_id, identity_id, issuer, subject FROM main.coordinator_auth_account_links
+   UNION SELECT coordinator_id, identity_id, issuer, subject
+    FROM main.coordinator_auth_account_connection_history)
+  GROUP BY coordinator_id, identity_id HAVING COUNT(*) > 1) c
+  ON c.coordinator_id = p.coordinator_id AND c.identity_id = p.identity_id`;
+const NO_DEVICES = "SELECT NULL AS deviceId, NULL AS identityId WHERE 0";
 
 const ROSTER_SOURCE = `FROM main.coordinator_teams t
  JOIN main.coordinator_team_group_bindings b ON b.team_id = t.team_id AND b.group_id = ?`;
@@ -305,7 +338,7 @@ function decodeSpace(
 }
 
 function decodeEvidence(results: readonly unknown[], boundary: Boundary): AudienceEvidence {
-	const [scopes, enrollments, identities, refused, members, owners, ...teams] = results;
+	const [scopes, enrollments, identities, refused, members, owners, changed, ...teams] = results;
 	const { teams: rosters, refusalsOf } = decodeTeams(teams, boundary.groupId);
 	const shared = {
 		enrollments: rows<AudienceEnrollment>(enrollments),
@@ -320,7 +353,7 @@ function decodeEvidence(results: readonly unknown[], boundary: Boundary): Audien
 		const space = decodeSpace(found, membersOf.get(scopeId) ?? [], boundary);
 		if (space) spaces.set(scopeId, { ...shared, ...space });
 	}
-	return { ...shared, spaces, refusalsOf };
+	return { ...shared, spaces, refusalsOf, changedAccounts: rows<ChangedAccount>(changed) };
 }
 
 /**
@@ -329,7 +362,7 @@ function decodeEvidence(results: readonly unknown[], boundary: Boundary): Audien
  * `refusedDeviceIds`.
  */
 export function planAudienceEvidence(target: EvidenceTarget): AudienceEvidencePlan {
-	const { groupId, coordinatorId, spaces, teams } = target;
+	const { groupId, coordinatorId, spaces, teams, accountHistory } = target;
 	if (![groupId, coordinatorId].every(isAudienceId)) throw new Error("audience_boundary_invalid");
 	const reads = [
 		selectIn(SCOPE_FIELDS, SPACES, spaces, groupId, coordinatorId),
@@ -338,6 +371,9 @@ export function planAudienceEvidence(target: EvidenceTarget): AudienceEvidencePl
 		select(["deviceId"], REFUSED, groupId),
 		selectIn(MEMBER_FIELDS, MEMBERS, spaces),
 		selectIn(["deviceId", "identityId"], UNENROLLED_OWNERS, spaces, groupId),
+		accountHistory
+			? select(["deviceId", "identityId"], CHANGED_ACCOUNTS, coordinatorId, groupId, groupId)
+			: select(["deviceId", "identityId"], NO_DEVICES),
 	];
 	if (teams)
 		reads.push(

@@ -1,5 +1,6 @@
 import type { Context } from "hono";
 import type { AccessLoss, MissingReview } from "./coordinator-audience-derivation.js";
+import type { ChangedAccount } from "./coordinator-audience-evidence.js";
 import { type CoordinatorSignedRouteDeps, signedCaller } from "./coordinator-signed-route.js";
 import type { CoordinatorEnrollment, CoordinatorStore } from "./coordinator-store-contract.js";
 
@@ -36,14 +37,32 @@ export const lostAccessJson = (losses: readonly AccessLoss[]) =>
 export const needsReviewJson = (reviews: readonly MissingReview[]) =>
 	reviews.map(({ deviceId, teamId }) => ({ device_id: deviceId, team_id: teamId }));
 
+/** Devices that an edit adds, and whose person's account has changed. */
+export const accountChangedJson = (accounts: readonly ChangedAccount[]) =>
+	accounts.map(({ deviceId, identityId }) => ({ device_id: deviceId, identity_id: identityId }));
+
 const LOST_FOR_GOOD = {
 	code: "access_lost_for_good",
 	message:
 		"A device that loses access to a Space loses it for good. The same device ID doesn't get it back, even if an exclusion is undone or the device is reviewed later.",
 };
 
-/** What an admin has to know before committing an edit that ends access. */
-export const accessWarnings = (endsAccess: boolean) => (endsAccess ? [LOST_FOR_GOOD] : []);
+const ACCOUNT_CHANGED = {
+	code: "account_changed",
+	message:
+		"This edit adds a device of a person whose linked account has changed. An event, such as signing in, doesn't give this device access, so an admin decides.",
+};
+
+/** What an admin has to know before committing the changes to these Spaces. */
+export const accessWarnings = (
+	spaces: readonly {
+		readonly loses: readonly string[];
+		readonly accountChanged: readonly ChangedAccount[];
+	}[],
+) => [
+	...(spaces.some(({ loses }) => loses.length > 0) ? [LOST_FOR_GOOD] : []),
+	...(spaces.some(({ accountChanged }) => accountChanged.length > 0) ? [ACCOUNT_CHANGED] : []),
+];
 
 interface AccessRoute {
 	invalid(): Response;

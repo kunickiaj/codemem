@@ -189,6 +189,7 @@ function registerPlans(run: Run) {
 			const none = {
 				...{ gains: [], loses: [], lostAccess: [], unchanged: [], staysRemoved: [] },
 				needsReview: [],
+				accountChanged: [],
 			};
 			expect(result).toEqual({
 				kind: "plan",

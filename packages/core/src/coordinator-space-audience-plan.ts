@@ -8,12 +8,13 @@ import {
 	deriveSpaceMembers,
 	type MissingReview,
 } from "./coordinator-audience-derivation.js";
-import { type IdSource, idList } from "./coordinator-audience-evidence.js";
+import { type ChangedAccount, type IdSource, idList } from "./coordinator-audience-evidence.js";
 import type { AuthLinkStatement } from "./coordinator-auth-link.js";
 import {
 	AUDIENCE_LIMITS,
 	type AudienceReadBackend,
 	type AudienceReading,
+	changedAccounts,
 	entryKey,
 	entryRow,
 	isStorableId,
@@ -86,6 +87,8 @@ export interface AudiencePlan extends SpaceTarget, Omit<DerivedMembers, "kind" |
 	 * denial for them. Nothing lifts a Space denial, whatever the audience says later.
 	 */
 	readonly deniedForGood: readonly string[];
+	/** Of the gains, those whose person's account has changed. No event would add them. */
+	readonly accountChanged: readonly ChangedAccount[];
 	/**
 	 * This would be the first edit in the group to add a device. An admin device older than 0.53
 	 * could revoke the addition, and a revoked membership can't be granted again.
@@ -213,11 +216,13 @@ async function planDigest(plan: Omit<AudiencePlan, "digest" | "batchMs">): Promi
 	const { groupId, scopeId, coordinatorId, revision, entries } = plan;
 	const { gains, loses, unchanged, staysRemoved, withoutAccess, deniedForGood } = plan;
 	const lostAccess = plan.lostAccess.map((loss) => Object.values(loss));
+	const accountChanged = plan.accountChanged.map((row) => [row.deviceId, row.identityId]);
 	const text = JSON.stringify([
 		"space-audience-plan-v1",
 		[groupId, scopeId, coordinatorId, revision],
 		entries.map((entry) => Object.values(entryRow(entry))),
 		[gains, loses, unchanged, staysRemoved, withoutAccess, deniedForGood, lostAccess],
+		accountChanged,
 	]);
 	const hash = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
 	return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -316,6 +321,7 @@ export async function planSpaceAudience(
 			entry.kind === "device" && !listed.has(entry.deviceId) ? [entry.deviceId] : [],
 		),
 		deniedForGood,
+		accountChanged: changedAccounts(space, gains),
 		needsUpgradeConfirmation: gains.length > 0 && !space.hasAdded,
 	};
 	return {

@@ -17,6 +17,7 @@ import { grantAccessAfterEvent } from "./coordinator-event-grants.js";
 import {
 	disconnectAccount,
 	linkAccount,
+	relinkAccount,
 	revokeAccount,
 	revokeEarlierAccount,
 } from "./coordinator-event-grants-test-fixture.js";
@@ -45,7 +46,7 @@ const EVENT = "device_claimed" as const;
 export const confirmFirst = (editor: RosterEditor) =>
 	recordEdit(editor, { id: `${editor.scope.scopeId}-first`, action: "grant" });
 
-const personOf = ({ scope }: Pick<RosterEditor, "scope">, { identityId }: Device) => ({
+export const personOf = ({ scope }: Pick<RosterEditor, "scope">, { identityId }: Device) => ({
 	coordinatorId: scope.coordinatorId,
 	identityId,
 });
@@ -68,7 +69,7 @@ export const signIn = (
 ) => grantAccessAfterEvent(backend, { event: EVENT, deviceId, groupIds });
 
 /** A second device of the person on the Team, which the Team admits and which has no access yet. */
-async function newDevice(editor: RosterEditor) {
+export async function newDevice(editor: RosterEditor) {
 	await confirmFirst(editor);
 	return linkedDevice(editor, "new", { identityId: editor.a.identityId });
 }
@@ -251,6 +252,11 @@ const STOPS: [string, Change][] = [
 	[
 		"an earlier account of its person was revoked",
 		(editor, d) => revokeEarlierAccount(editor.db.query, personOf(editor, d)),
+	],
+	[
+		"its person has linked another account",
+		(editor, d) =>
+			relinkAccount(editor.db.query, personOf(editor, d), { account: "second", link: "second" }),
 	],
 	["its access there has ended", (editor, d) => join(editor, d, "revoked")],
 	["the Space is archived", (editor) => scopeRow(editor, "status = 'archived'")],

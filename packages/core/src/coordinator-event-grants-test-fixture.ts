@@ -9,24 +9,25 @@ interface Person {
 	identityId: string;
 }
 
-/** Links an account to the person, unless they have one. */
+/** Links an account to the person, unless they have one. Every link has its own ID. */
 export const linkAccount = (
 	query: Query,
 	{ coordinatorId, identityId }: Person,
-	account = "first",
+	{ account = "first", link = account }: { account?: string; link?: string } = {},
 ) =>
 	query(
 		`INSERT INTO coordinator_auth_account_links (coordinator_id, link_id, issuer, subject,
 		 identity_id, attempt_id, auth_config_revision, created_at_ms, authority_kind, device_claim_id)
-		 SELECT p.c, p.i || '-link-' || p.a, 'https://accounts.example.test', p.i || '-' || p.a, p.i,
-		  p.i || '-attempt-' || p.a, ?, 1, 'device_claim', p.c || p.i || '-claim-' || p.a
-		 FROM (SELECT ? AS c, ? AS i, ? AS a) p WHERE NOT EXISTS (
+		 SELECT p.c, p.i || '-link-' || p.n, 'https://accounts.example.test', p.i || '-' || p.a, p.i,
+		  p.i || '-attempt-' || p.n, ?, 1, 'device_claim', p.c || p.i || '-claim-' || p.n
+		 FROM (SELECT ? AS c, ? AS i, ? AS a, ? AS n) p WHERE NOT EXISTS (
 		  SELECT 1 FROM coordinator_auth_account_links l
 		  WHERE l.coordinator_id = p.c AND l.identity_id = p.i)`,
 		"a".repeat(64),
 		coordinatorId,
 		identityId,
 		account,
+		link,
 	);
 
 /** Moves the person's link to the history, in the steps of `AccountChangeOperations.unlink`. */
@@ -67,6 +68,24 @@ export async function disconnectAccount(query: Query, { coordinatorId, identityI
 		 completed_at_ms = created_at_ms WHERE coordinator_id = ? AND attempt_id = ?`,
 		coordinatorId,
 		end,
+	);
+}
+
+/** The person disconnects their account and links this one. `link` names the new link. */
+export async function relinkAccount(
+	query: Query,
+	person: Person,
+	next: { account: string; link: string },
+) {
+	const { coordinatorId, identityId } = person;
+	await disconnectAccount(query, person);
+	await linkAccount(query, person, next);
+	await query(
+		`UPDATE coordinator_auth_account_connection_history SET successor_link_id = ?
+		 WHERE coordinator_id = ? AND identity_id = ? AND successor_link_id IS NULL`,
+		`${identityId}-link-${next.link}`,
+		coordinatorId,
+		identityId,
 	);
 }
 
@@ -157,7 +176,7 @@ export const addedByEvent = (query: Query, scopeId: string) =>
 /** The person links another account, and an operator then ends the one they had before for good. */
 export async function revokeEarlierAccount(query: Query, person: Person) {
 	await disconnectAccount(query, person);
-	await linkAccount(query, person, "second");
+	await linkAccount(query, person, { account: "second" });
 	await query(
 		`UPDATE coordinator_auth_account_connection_history SET revoked_at_ms = 2
 		 WHERE coordinator_id = ? AND identity_id = ?`,
