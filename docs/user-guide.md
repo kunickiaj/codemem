@@ -10,6 +10,8 @@ The first upgrade needs exclusive access to the device database, and versions be
 
 If codemem reports that the database is in use, close the other clients and retry. If it asks for a new database file, [upgrade a separate copy](#if-codemem-asks-for-a-new-database-file).
 
+With a coordinator, devices on 0.51, or on a 0.52 release candidate up to rc.5, don't sync with updated devices until you update them too. Their pairings stay and nothing needs repair. Changes made in the meantime arrive after the update. For devices paired without a coordinator, see [Sync without a coordinator](#sync-without-a-coordinator).
+
 ### Copy the database before 0.53
 
 These commands use the default database, `~/.codemem/mem.sqlite`. If you use `--db-path` or `CODEMEM_DB`, or your database is still at an [older default location](#upgrading-a-device-to-052), change the paths. Copy the database with the SQLite CLI:

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Upgrading to 0.53 from 0.51 or a 0.52 release candidate
+
+With a coordinator, devices on 0.51, or on a 0.52 release candidate up to rc.5, don't sync with updated devices until they are updated too. Their pairings stay and nothing needs repair. Changes made in the meantime arrive after the update. Pairings made without a coordinator have to be accepted again, as described under 0.53.0-rc.1.
+
 ## [0.53.0-rc.1] - 2026-12-27
 
 Codemem 0.53 checks who wrote a memory that arrives from another device.

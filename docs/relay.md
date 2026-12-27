@@ -71,7 +71,8 @@ When a relayed pass fails, `codemem sync attempts` shows an error ending in a re
 | `relay_admission_failed` | The coordinator didn't approve this device for relay, or couldn't be reached. | Check that the device is still enrolled in the group. Right after an operator turns relay on, approvals fail for about six minutes while relay health warms up. |
 | `relay_expired` | The relayed sync ran out of time. | Retry. If it keeps happening, tell the operator. |
 | `relay_aborted` | The other device or the relay ended an exchange without reporting its original cause. | Check diagnostics on the receiving device and ask the coordinator operator to check the same time window. |
-| `relay_frame_invalid`, `relay_handshake_failed`, `relay_record_invalid` | Something changed the traffic between the devices and the relay. | Report it to the coordinator operator. |
+| `relay_handshake_failed` | The other device runs an older release, or something changed the traffic between the devices and the relay. | Run `codemem --version` on the other device first. If it shows 0.51 or a 0.52 release candidate up to rc.5, update it. Otherwise, report it to the coordinator operator. |
+| `relay_frame_invalid`, `relay_record_invalid` | Something changed the traffic between the devices and the relay. | Report it to the coordinator operator. |
 | `relay_peer_revoked` | The other device's key changed since the pass started. | Pair the device again if the change is expected. |
 
 A pass makes several exchanges in order: status, then pull, then push in batches. A failed exchange never moves a cursor or marks memories as delivered, so the next pass sends whatever it didn't. Exchanges that finished earlier in the same pass keep their progress. For example, a pass that pulled successfully and then failed while pushing keeps the memories it pulled. The [relay runtime reference](relay-runtime.md#relay-failure-reasons) lists every code.
