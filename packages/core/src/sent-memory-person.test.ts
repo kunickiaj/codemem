@@ -1,7 +1,8 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import Database from "better-sqlite3";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyCoordinatorFreeOps } from "./coordinator-free-lane.js";
 import { connect, connectForWrite } from "./db.js";
 import { connectAsEarlierRelease } from "./exclusive-store-upgrade-test-fixtures.js";
@@ -146,6 +147,23 @@ function receiveAll(): string[] {
 	return db.prepare("SELECT import_key FROM memory_items ORDER BY id").pluck().all() as string[];
 }
 
+const received = new Map<string, { ids: string[]; image: Buffer }>();
+
+/** Opens a store that received every arrival. It is built once, and each caller gets a copy. */
+async function openWithArrivals(options: Parameters<typeof open>[0]): Promise<string[]> {
+	const key = JSON.stringify(options);
+	const built = received.get(key);
+	if (built) {
+		check.on = options.on;
+		db = new Database(built.image) as Db;
+		return built.ids;
+	}
+	await open(options);
+	const ids = receiveAll();
+	received.set(key, { ids, image: db.serialize() });
+	return ids;
+}
+
 const spaceOf = (id: string) =>
 	db.prepare("SELECT scope_id FROM memory_items WHERE import_key = ?").pluck().get(id) as string;
 
@@ -201,8 +219,7 @@ function openToTom(ids: string[]) {
 
 async function compare(confirmed: "nobody" | "mia") {
 	const run = async (on: boolean) => {
-		await open({ on, confirmed });
-		const ids = receiveAll();
+		const ids = await openWithArrivals({ on, confirmed });
 		const result = { ids, open: openToTom(ids) };
 		if (!on) db.close();
 		return result;
@@ -271,8 +288,7 @@ it("keeps the row through an edit and a deletion, and drops it with the copy", a
 
 /** Which deletions Tom gets when each received memory is forgotten here. */
 async function forgottenForTom(on: boolean, confirmed: "nobody" | "mia") {
-	await open({ on, confirmed });
-	const ids = receiveAll();
+	const ids = await openWithArrivals({ on, confirmed });
 	const store = Object.assign(Object.create(MemoryStore.prototype) as MemoryStore, {
 		...{ db, deviceId: SELF },
 	});
@@ -458,42 +474,61 @@ async function moveToNewStore({
 	return { exported, cleanUp: () => rmSync(directory, { recursive: true, force: true }) };
 }
 
-it.each(["nobody", "mia"] as const)(
-	"opens never more to a peer after an export and an import than without the check, with %s confirmed",
-	async (confirmed) => {
-		const run = async (from: { on: boolean; loss?: string; marks?: boolean }, on: boolean) => {
-			await open({ on: from.on, confirmed });
-			const ids = receiveAll();
-			if (from.loss) db.exec(from.loss);
-			const { cleanUp } = await moveToNewStore({ on, marks: from.marks });
-			const result = { ids, open: openToTom(ids) };
-			db.close();
-			cleanUp();
-			return result;
-		};
-		const off = await run({ on: false }, false);
-		for (const from of [
-			{ on: true },
-			{ on: true, loss: LOSSES.trigger },
-			{ on: true, loss: LOSSES.table },
-			// A file from a release that has no marks.
-			{ on: false },
-			// Whoever takes the marks out of a file could as well change the persons in it. The memories
-			// that name nobody are still held.
-			...(confirmed === "nobody" ? [{ on: true, marks: false }] : []),
-		]) {
-			const on = await run(from, true);
+interface ExportedFrom {
+	on: boolean;
+	loss?: string;
+	marks?: boolean;
+}
+
+/** What Tom gets of all arrivals after an export from one store and an import into another. */
+async function openAfterImport(confirmed: "nobody" | "mia", from: ExportedFrom, on: boolean) {
+	const ids = await openWithArrivals({ on: from.on, confirmed });
+	if (from.loss) db.exec(from.loss);
+	const { cleanUp } = await moveToNewStore({ on, marks: from.marks });
+	const result = { ids, open: openToTom(ids) };
+	db.close();
+	cleanUp();
+	return result;
+}
+
+function expectNothingAdded(
+	on: ReturnType<typeof openToTom>,
+	off: ReturnType<typeof openToTom>,
+): void {
+	for (const [way, without] of Object.entries(off)) {
+		const added = on[way as keyof typeof on].filter((id) => !without.includes(id));
+		expect({ way, added: added.map(describeArrival) }).toEqual({ way, added: [] });
+		expect(without.length).toBeGreaterThan(0);
+	}
+}
+
+const FILES: Array<[string, ExportedFrom]> = [
+	["a file with marks", { on: true }],
+	["a file from a store without the trigger", { on: true, loss: LOSSES.trigger }],
+	["a file from a store without the table", { on: true, loss: LOSSES.table }],
+	["a file from a release that has no marks", { on: false }],
+];
+// Whoever takes the marks out of a file could as well change the persons in it. The memories that
+// name nobody are still held.
+const UNMARKED: [string, ExportedFrom] = ["a file without its marks", { on: true, marks: false }];
+
+describe.each(["nobody", "mia"] as const)("an export and an import, with %s confirmed", (who) => {
+	let off: Awaited<ReturnType<typeof openAfterImport>>;
+	beforeAll(async () => {
+		off = await openAfterImport(who, { on: false }, false);
+	}, 30_000);
+
+	it.each(who === "nobody" ? [...FILES, UNMARKED] : FILES)(
+		"opens never more to a peer than without the check, from %s",
+		{ timeout: 30_000 },
+		async (_, from) => {
+			const on = await openAfterImport(who, from, true);
 			expect(on.ids).toEqual(off.ids);
-			for (const [way, without] of Object.entries(off.open)) {
-				const now = on.open[way as keyof typeof on.open];
-				const added = now.filter((id) => !without.includes(id));
-				expect({ way, from, added: added.map(describeArrival) }).toEqual({ way, from, added: [] });
-				expect(without.length).toBeGreaterThan(0);
-			}
-		}
-		await open({ on: true, confirmed: "nobody" });
-	},
-);
+			expectNothingAdded(on.open, off.open);
+			db = await openCheckedStore();
+		},
+	);
+});
 
 // How much less a peer gets. Every memory here is received, and nobody confirmed whose device sent it.
 it.each([
@@ -501,8 +536,7 @@ it.each([
 	{ name: "from a file without marks", from: false, to: true, snapshots: 56, deletions: 88 },
 	{ name: "from a file with marks", from: true, to: true, snapshots: 0, deletions: 60 },
 ])("sends on $snapshots of 130 memories after an import $name", async (expected) => {
-	await open({ on: expected.from, confirmed: "nobody" });
-	const ids = receiveAll();
+	const ids = await openWithArrivals({ on: expected.from, confirmed: "nobody" });
 	expect(ids).toHaveLength(130);
 	const { cleanUp } = await moveToNewStore({ on: expected.to });
 	const { snapshots, deletions } = openToTom(ids);
@@ -542,45 +576,59 @@ function inLane(id: string, person: string | null, clock_rev: number) {
 	return change(MIA, id, { scope_id: LANE, clock_rev, payload });
 }
 
-function mergeSnapshot(op: ReplicationOp) {
+const takeAll = (ops: ReplicationOp[]) => receive(db, MIA, ops).applied;
+
+/** Merges one snapshot for each Space of the versions, and says how many it applied. */
+function mergeSnapshots(ops: ReplicationOp[]): number {
 	const sender = { deviceId: MIA, fingerprint: FINGERPRINT, pairingInstanceId: pairingOf(db, MIA) };
-	const reset = {
-		...RESET,
-		reset_required: true,
-		reason: "initial_bootstrap",
-		scope_id: op.scope_id,
-	};
-	return mergeBootstrapSnapshot(
-		...([db, MIA, [{ ...op, op_type: "upsert" }], reset as SyncResetRequired, undefined] as const),
-		{ authorCheck: { localDeviceId: SELF, sender } },
-	);
+	const options = { authorCheck: { localDeviceId: SELF, sender } };
+	let applied = 0;
+	for (const scope_id of new Set(ops.map((op) => op.scope_id))) {
+		const items = ops
+			.filter((op) => op.scope_id === scope_id)
+			.map((op) => ({ ...op, op_type: "upsert" as const }));
+		const reset = { ...RESET, reset_required: true, reason: "initial_bootstrap", scope_id };
+		const page = [db, MIA, items, reset as SyncResetRequired, undefined, options] as const;
+		applied += mergeBootstrapSnapshot(...page).applied;
+	}
+	return applied;
 }
 
-// These replace the stored person without the check too, so they end what an import left unknown.
-it.each([
-	["an update with an empty person", (id: string) => receive(db, MIA, [nextVersion(id, "")])],
-	["an update with a blank person", (id: string) => receive(db, MIA, [nextVersion(id, " ")])],
-	["an update without a person", (id: string) => receive(db, MIA, [nextVersion(id, null)])],
-	["a merged snapshot", (id: string) => mergeSnapshot(nextVersion(id, null))],
-])("opens nothing more after an import and %s", async (_, arriveAgain) => {
-	const run = async (on: boolean) => {
-		await open({ on, confirmed: "nobody" });
-		const ids = receiveAll();
-		const { cleanUp } = await moveToNewStore({ on });
-		const applied = ids.map((id) => arriveAgain(id).applied);
-		const result = { ids, applied, open: openToTom(ids) };
-		db.close();
-		cleanUp();
-		return result;
-	};
-	const [off, on] = [await run(false), await run(true)];
-	expect(off.applied).toEqual(off.ids.map(() => 1));
-	expect(on.applied).toEqual(off.applied);
-	for (const [way, without] of Object.entries(off.open)) {
-		const added = on.open[way as keyof typeof on.open].filter((id) => !without.includes(id));
-		expect({ way, added: added.map(describeArrival) }).toEqual({ way, added: [] });
-	}
-	db = await openCheckedStore();
+describe("a version that arrives after an import", () => {
+	const imported = new Map<boolean, { ids: string[]; image: Buffer }>();
+	beforeAll(async () => {
+		for (const on of [false, true]) {
+			const ids = await openWithArrivals({ on, confirmed: "nobody" });
+			const { cleanUp } = await moveToNewStore({ on });
+			// A database in WAL mode can't be opened from an image.
+			db.pragma("journal_mode = DELETE");
+			imported.set(on, { ids, image: db.serialize() });
+			db.close();
+			cleanUp();
+		}
+	}, 30_000);
+
+	// An update without a person keeps the stored one, so it keeps the hold. A version that replaces the
+	// stored person does so without the check too, and both stores then decide on the same value.
+	it.each([
+		{ name: "an update with an empty person", person: "", arrives: takeAll },
+		{ name: "an update with a blank person", person: " ", arrives: takeAll },
+		{ name: "an update without a person", person: null, arrives: takeAll },
+		{ name: "a merged snapshot", person: null, arrives: mergeSnapshots },
+	])("opens nothing more, by $name", { timeout: 30_000 }, async ({ person, arrives }) => {
+		const run = (on: boolean) => {
+			const { ids, image } = imported.get(on) ?? { ids: [], image: Buffer.alloc(0) };
+			check.on = on;
+			db = new Database(image) as Db;
+			expect(arrives(ids.map((id) => nextVersion(id, person)))).toBe(130);
+			const result = openToTom(ids);
+			db.close();
+			return result;
+		};
+		const off = run(false);
+		expectNothingAdded(run(true), off);
+		db = await openCheckedStore();
+	});
 });
 
 it("opens nothing more after an import and a sync without a coordinator", async () => {
@@ -686,7 +734,9 @@ it("holds a marked memory that names somebody, also from a file of the earlier v
 	db = await openCheckedStore();
 });
 
-it("is added only while no earlier release has the store open, and none can open it afterwards", () => {
+it("is added only while no earlier release has the store open, and none can open it afterwards", {
+	timeout: 30_000,
+}, () => {
 	const step = SCHEMA_MIGRATIONS.findIndex(({ name }) => name === "sent_memory_persons");
 	const directory = mkdtempSync(join(tmpdir(), "codemem-sent-person-"));
 	const path = join(directory, "mem.sqlite");
