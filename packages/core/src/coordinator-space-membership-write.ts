@@ -69,6 +69,13 @@ export function revocationStatements(
 }
 
 /**
+ * The Space's audience revision. An audience edit has already stored its new one in this batch,
+ * and a Team edit doesn't change it, so both get the revision that is left after the commit.
+ */
+const audienceRevisionSql = (row: "m" | "r") =>
+	`(SELECT g.revision FROM main.coordinator_managed_scopes g WHERE g.scope_id = ${row}.scope_id)`;
+
+/**
  * A grant copies the Space's values and a revocation keeps the membership's own. The insert has
  * no conflict clause, so it can't bring back a membership that was revoked.
  */
@@ -91,7 +98,8 @@ function changeStatements(write: MembershipWrite, changes: string): AuthLinkStat
 		},
 		{
 			sql: receipts(`SELECT ? || c.key, 'revoke', json_object('commitId', ?,
-			  'reasons', json(json_extract(c.value, '$[3]'))), 1, m.scope_id,
+			  'reasons', json(json_extract(c.value, '$[3]')),
+			  'audienceRevision', ${audienceRevisionSql("m")}), 1, m.scope_id,
 			 m.device_id, m.role, 'revoked', min(m.membership_epoch + 1, ${MAX_EPOCH}),
 			 m.coordinator_id, m.group_id, m.manifest_issuer_device_id, m.manifest_hash,
 			 m.signed_manifest_json, ?, ?
@@ -161,6 +169,8 @@ function completeStatement(
 		  AND r.action = json_extract(c.value, '$[2]')
 		  AND r.status = CASE r.action WHEN 'grant' THEN 'active' ELSE 'revoked' END
 		  AND json_extract(r.request_json, '$.reasons') IS json_extract(c.value, '$[3]')
+		  AND (r.action = 'grant'
+		   OR json_extract(r.request_json, '$.audienceRevision') = ${audienceRevisionSql("r")})
 		 JOIN main.coordinator_scope_membership_audit_log a ON a.effect_id = r.effect_id
 		  AND a.scope_id = r.scope_id AND a.device_id = r.device_id AND a.action = r.action
 		 JOIN main.coordinator_scope_memberships m ON m.scope_id = r.scope_id

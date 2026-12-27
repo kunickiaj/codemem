@@ -23,6 +23,7 @@ import {
 	SIGNERS,
 	storedEndings,
 } from "./coordinator-space-audience-commit-test-harness.js";
+import { readSpaceAudience } from "./coordinator-space-audience-plan.js";
 import {
 	audienceBackend,
 	manyRows,
@@ -230,11 +231,25 @@ function registerExclusions(run: Run) {
 			expect(result).toMatchObject({ spaces: [{ loses: [a.deviceId], lostAccess: [loss] }] });
 			const { commitId } = result as { commitId: string };
 			const reasons = [["team", teamId, "device_excluded"]];
-			expect(await storedEndings(editor)).toEqual([{ deviceId: a.deviceId, commitId, reasons }]);
+			expect(await storedEndings(editor)).toEqual([
+				{ deviceId: a.deviceId, commitId, reasons, audienceRevision: 3 },
+			]);
 			expect(await edit(roster([a]))).toMatchObject({
 				spaces: [{ gains: [], staysRemoved: [a.deviceId] }],
 			});
 			expect(await members(editor)).toEqual([`${a.deviceId} revoked 3`]);
+		}));
+
+	it("stores each Space's own audience revision, and not the Team's", () =>
+		run(async (editor) => {
+			const { db, a, teamId, edit } = editor;
+			const second = await managedSpace(editor, "second", team(teamId));
+			await join(second, a);
+			await db.query("UPDATE coordinator_teams SET revision = 8 WHERE team_id = ?", teamId);
+			const excluded = roster([a], { deviceChoices: [choice(a, "excluded")] });
+			expect(await edit(excluded)).toMatchObject({ kind: "committed", revision: 9 });
+			expect(await storedEndings(editor)).toMatchObject([{ audienceRevision: 3 }]);
+			expect(await storedEndings(second)).toMatchObject([{ audienceRevision: 1 }]);
 		}));
 }
 
@@ -440,6 +455,48 @@ function registerRaces(run: Run) {
 	);
 }
 
+/** Which revision an ending stores tells whether the audience was edited after it. */
+function registerRacedEndings(run: Run) {
+	const excluding = (editor: RosterEditor) =>
+		reviewedRoster(editor, roster([editor.a], { deviceChoices: [choice(editor.a, "excluded")] }));
+	const audience = (editor: RosterEditor) =>
+		reviewed(editor, [team(editor.teamId), editor.a.entry]);
+	const revision = async ({ db, scope }: RosterEditor) => {
+		const stored = await readSpaceAudience(audienceBackend(db), scope);
+		return stored.kind === "audience" ? stored.revision : null;
+	};
+
+	it("stores the later revision when an audience edit gets in before a Team edit's ending", () =>
+		run(async (editor) => {
+			const { backend } = editor;
+			const [ending, edit] = [await excluding(editor), await audience(editor)];
+			const raced = racing(editor, async () => {
+				expect(await commitSpaceAudience(backend, edit)).toMatchObject({ loses: [] });
+			});
+			expect(await commitTeamRoster(raced, ending)).toEqual(refused("audience_plan_changed"));
+			expect(await storedEndings(editor)).toEqual([]);
+
+			await commitTeamRoster(backend, await excluding(editor));
+			expect(await storedEndings(editor)).toMatchObject([{ audienceRevision: 4 }]);
+			expect(await revision(editor)).toBe(4);
+		}));
+
+	it("keeps the earlier revision when an audience edit comes after a Team edit's ending", () =>
+		run(async (editor) => {
+			const { backend } = editor;
+			const [ending, edit] = [await excluding(editor), await audience(editor)];
+			const raced = racing(editor, async () => {
+				expect(await commitTeamRoster(backend, ending)).toMatchObject({ kind: "committed" });
+			});
+			expect(await commitSpaceAudience(raced, edit)).toEqual(refused("audience_plan_changed"));
+
+			const retried = await commitSpaceAudience(backend, await audience(editor));
+			expect(retried).toMatchObject({ kind: "committed", revision: 4 });
+			expect(await storedEndings(editor)).toMatchObject([{ audienceRevision: 3 }]);
+			expect(await revision(editor)).toBe(4);
+		}));
+}
+
 function registerLaterReviews(run: Run) {
 	it("writes nothing when an audience starts to name the Team", () =>
 		run(async (editor) => {
@@ -567,6 +624,7 @@ export function registerTeamRosterCommitTests(
 	});
 	describe("races", () => {
 		registerRaces(run);
+		registerRacedEndings(run);
 		registerLaterReviews(run);
 	});
 	describe("requests", () => registerRequests(run));
