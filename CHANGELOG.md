@@ -4,7 +4,7 @@
 
 ## [0.53.0-rc.1] - 2026-12-27
 
-Codemem 0.53 checks who wrote a memory that arrives from another device. Before, it believed whatever name came with the memory.
+Codemem 0.53 checks who wrote a memory that arrives from another device.
 
 ### BREAKING changes
 
