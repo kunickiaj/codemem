@@ -41,7 +41,7 @@ export async function channelStore(options: { passiveOnly?: boolean } = {}) {
 	const localPublicKey = loadPublicKey(keysDir);
 	const peerPublicKey = loadPublicKey(peerKeysDir);
 	if (!localPublicKey || !peerPublicKey) throw new Error("Disposable fixture key missing");
-	const store = new MemoryStore(dbPath);
+	const store = new MemoryStore(dbPath, { keysDir });
 	store.db
 		.prepare(
 			`INSERT INTO sync_peers(peer_device_id, pinned_fingerprint, public_key, created_at) VALUES (?, ?, ?, ?)`,

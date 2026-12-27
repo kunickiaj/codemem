@@ -39,9 +39,44 @@ export class SyncEntryTooLargeError extends Error {
 	}
 }
 
-/** Serialized size of one page entry, as the page JSON carries it. */
+/** The entry as it would be without a writer's statement. */
+export function withoutStatement<T>(entry: T): T {
+	if (!entry || typeof entry !== "object" || !("author_statement" in entry)) return entry;
+	const { author_statement: _statement, ...rest } = entry;
+	return rest as T;
+}
+
+export const hasStatement = (entries: readonly unknown[]) =>
+	entries.some((entry) => withoutStatement(entry) !== entry);
+
+const serializedBytes = (entry: unknown) => Buffer.byteLength(JSON.stringify(entry)) + 1;
+
+/**
+ * Serialized size of one page entry. A writer's statement is left out, so it never changes where a
+ * page ends or which entry is refused.
+ */
 export function syncEntryBytes(entry: unknown): number {
-	return Buffer.byteLength(JSON.stringify(entry)) + 1;
+	return serializedBytes(withoutStatement(entry));
+}
+
+/** Bytes of entries that one request or page can carry around the rest of its body. */
+const STATEMENT_ROOM_BYTES = 1_048_576 - 4096;
+
+/**
+ * The entries as they go out: each keeps its statement only while the entry stays within the
+ * transport's limit and all the entries stay within one request or page.
+ */
+export function statementsThatFit<T>(entries: readonly T[], maxEntryBytes = Infinity): T[] {
+	let total = entries.reduce((sum, entry) => sum + syncEntryBytes(entry), 0);
+	return entries.map((entry) => {
+		const bare = withoutStatement(entry);
+		if (bare === entry) return entry;
+		const signed = serializedBytes(entry);
+		const added = signed - serializedBytes(bare);
+		if (signed > maxEntryBytes || total + added > STATEMENT_ROOM_BYTES) return bare;
+		total += added;
+		return entry;
+	});
 }
 
 /** Returns the entries unchanged, or throws for the first one over the limit. */

@@ -23,6 +23,7 @@ import {
 	LEGACY_SOURCE_HISTORY_SCHEMA_SQL,
 } from "../../core/src/legacy-source-history-store.js";
 import { LEGACY_SOURCE_RECEIPT_FIELD } from "../../core/src/legacy-source-receipt.js";
+import { recordCopyCreatedHere } from "../../core/src/memory-copy-provenance.js";
 import {
 	ensureMemorySourceIdentitySchema,
 	verifyAuthenticatedMemorySource,
@@ -398,6 +399,7 @@ function addOp(
 	author = f.localDeviceId,
 	namespaceId = 1,
 	db = f.store.db,
+	body = "Fixture body",
 ) {
 	const deviceId = db === f.client ? f.peerDeviceId : f.localDeviceId;
 	const key = `memory-source-v1:${Buffer.from(author).toString("base64url")}:00000000-0000-4000-8000-${String(namespaceId).padStart(12, "0")}`;
@@ -408,9 +410,9 @@ function addOp(
 		const { lastInsertRowid } = db
 			.prepare(
 				`INSERT INTO memory_items(session_id,kind,title,body_text,created_at,updated_at,scope_id,import_key,origin_device_id,visibility,rev)
-			 VALUES (?,'discovery','Fixture title','Fixture body',?,?,?,?,?,'shared',1)`,
+			 VALUES (?,'discovery','Fixture title',?,?,?,?,?,?,'shared',1)`,
 			)
-			.run(session, time, time, scopeId, key, author);
+			.run(session, body, time, time, scopeId, key, author);
 		recordReplicationOp(db, {
 			memoryId: Number(lastInsertRowid),
 			deviceId,
@@ -434,6 +436,49 @@ function outboundOp(f: Fixture, id: string): ReplicationOp {
 function postOp(f: Fixture, id: string, scopeId = SCOPE, namespaceId = 1) {
 	return addOp(f, id, scopeId, f.peerDeviceId, namespaceId, f.client);
 }
+
+/** A selected op whose memory this device created, so it is sent with a statement. */
+function writtenPostOp(f: Fixture, id: string, body?: string) {
+	addOp(f, id, SCOPE, f.peerDeviceId, 1, f.client, body);
+	const copy = f.client.prepare("SELECT MAX(id) FROM memory_items").pluck().get() as number;
+	f.client.transaction(() => {
+		recordCopyCreatedHere(f.client, copy);
+		f.client
+			.prepare("UPDATE memory_items SET metadata_json = ? WHERE id = ?")
+			.run(JSON.stringify({ clock_device_id: f.peerDeviceId }), copy);
+	})();
+}
+
+/** The statement on each pushed request, with the first request refused when asked. */
+async function pushedStatements(f: Fixture, refuseFirst: boolean) {
+	const sent: unknown[] = [];
+	const execute = executeViewerPost(f);
+	await pushDirect(f, {
+		requestExecutor: async (method, url, options) => {
+			if (method !== "POST") return execute(method, url, options);
+			const body = options?.body as { ops: { author_statement?: unknown }[] } | undefined;
+			sent.push(body?.ops[0]?.author_statement);
+			if (refuseFirst && sent.length === 1) return [413, { error: "payload_too_large" }];
+			return execute(method, url, options);
+		},
+	});
+	return sent;
+}
+
+it("leaves the statement out of a push that has no room for it", async () => {
+	const f = await fixture({ posts: true });
+	writtenPostOp(f, "large-post", "x".repeat(1_048_576 - 5_000));
+
+	expect(await pushedStatements(f, false)).toEqual([undefined]);
+});
+
+it("pushes one op again without its statement once the peer finds it too large", async () => {
+	const f = await fixture({ posts: true });
+	writtenPostOp(f, "refused-once");
+
+	expect(await pushedStatements(f, true)).toEqual([expect.any(Object), undefined]);
+	expect(sendReceipts(f)).toEqual(["refused-once"]);
+});
 
 function viewerCopies(f: Fixture, key: string) {
 	return f.store.db

@@ -107,17 +107,17 @@ async function snapshotPosts(pair: string, bodyLength: number): Promise<number[]
 }
 
 it(
-	"counts each item's statement when it splits a snapshot into requests",
+	"leaves statements out of a snapshot request that they would overfill",
 	async () => {
 		const [small = 0] = await snapshotPosts("-a", 1_000);
-		// The two items still share a page, and their request is just over the limit.
+		// With both statements the request would be just over the limit.
 		const sizes = await snapshotPosts(
 			"-b",
 			1_000 + Math.ceil((MAX_REQUEST_BYTES + 30 - small) / 2),
 		);
 
-		expect(sizes).toHaveLength(2);
-		expect(Math.max(...sizes)).toBeLessThanOrEqual(MAX_REQUEST_BYTES);
+		expect(sizes).toHaveLength(1);
+		expect(sizes[0]).toBeLessThanOrEqual(MAX_REQUEST_BYTES);
 	},
 	MANY_REQUESTS_MS,
 );

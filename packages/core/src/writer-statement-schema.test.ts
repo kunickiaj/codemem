@@ -41,6 +41,24 @@ describe("memory_writer_statements", () => {
 		expect(stored(db)).toEqual([]);
 	});
 
+	it.each([
+		["moves to another Space", "scope_id = 'other'"],
+		["names another writer in its clock", `metadata_json = '{"clock_device_id":"other"}'`],
+	])("drops the statement when its row %s at the same revision", (_label, change) => {
+		const db = store();
+		db.prepare("INSERT INTO sessions(id, started_at) VALUES (1, 'now')").run();
+		db.prepare(`INSERT INTO memory_items(id, session_id, kind, title, body_text, scope_id,
+			metadata_json, created_at, updated_at) VALUES (1, 1, 'discovery', 't', 'b', 'space',
+			'{"clock_device_id":"writer"}', 'now', 'now')`).run();
+		storeWriterStatement(db, "copy", { payload: "p", signature: "s" });
+
+		db.prepare("UPDATE memory_items SET metadata_json = metadata_json, title = 'T'").run();
+		expect(stored(db)).toHaveLength(1);
+		db.prepare(`UPDATE memory_items SET ${change}`).run();
+
+		expect(stored(db)).toEqual([]);
+	});
+
 	it("doesn't stop an earlier release from opening the store", () => {
 		const step = SCHEMA_MIGRATIONS.find((entry) => entry.name === "memory_writer_statements");
 

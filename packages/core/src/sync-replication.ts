@@ -149,13 +149,14 @@ import {
 	type ReadVersion,
 	recordSentPerson,
 	withSentPerson,
+	writtenOnlyHere,
 } from "./sent-memory-person.js";
 import { snapshotSessionExportKeysForMemoryIds } from "./session-export-identity-mutation.js";
 import { copiesMovedOutOfScope } from "./snapshot-moved-copy-guard.js";
 import { openSnapshotReceiptWindow } from "./snapshot-receipt-continuation.js";
 import { clearScopeSnapshotResume, clearSnapshotResume } from "./snapshot-resume.js";
 import { storedAuthor, withoutNames } from "./stored-memory-author.js";
-import { SyncEntryTooLargeError, syncEntryBytes } from "./sync-entry-size.js";
+import { SyncEntryTooLargeError, syncEntryBytes, withoutStatement } from "./sync-entry-size.js";
 import { loadRuntimeSigningPublicKey } from "./sync-identity.js";
 import {
 	ensureSyncTransferActivitySchema,
@@ -836,7 +837,7 @@ export function chunkOpsBySize(ops: ReplicationOp[], maxBytes: number): Replicat
 	let currentBytes = WRAPPER_OVERHEAD;
 
 	for (const op of ops) {
-		const opBytes = encoder.encode(JSON.stringify(op)).byteLength;
+		const opBytes = encoder.encode(JSON.stringify(withoutStatement(op))).byteLength;
 		const addedBytes = current.length === 0 ? opBytes : opBytes + COMMA_OVERHEAD;
 
 		if (currentBytes + addedBytes <= maxBytes) {
@@ -3654,7 +3655,8 @@ function outboundDecision(
 
 /**
  * The entry with this device's statement about it, when the entry is the version that the device
- * wrote and its row still holds: the same revision, time and writer.
+ * wrote and its row still holds: the same revision, time and writer. The writer an entry names can
+ * come from another device, so only a copy created here and changed by no other device is signed.
  */
 function signedEntry<T extends SyncMemorySnapshotItem>(
 	db: Database,
@@ -3668,7 +3670,7 @@ function signedEntry<T extends SyncMemorySnapshotItem>(
 		row.updated_at === entry.clock_updated_at &&
 		clockDeviceIdFromMetadataJson(row.metadata_json) === entry.clock_device_id;
 	const content = parsePayload(entry.payload_json);
-	if (!held || !scopeId || !content) return entry;
+	if (!held || !scopeId || !content || !writtenOnlyHere(db, row.id)) return entry;
 	const version = {
 		entityId: entry.entity_id,
 		rev: entry.clock_rev,

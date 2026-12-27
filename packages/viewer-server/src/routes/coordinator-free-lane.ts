@@ -22,6 +22,7 @@ import {
 	SnapshotItemError,
 	SyncEntryTooLargeError,
 	snapshotResumeCursor,
+	statementsThatFit,
 	withAcceptedPairing,
 } from "@codemem/core";
 import type { Context } from "hono";
@@ -127,7 +128,7 @@ function pull(c: Context, input: CoordinatorFreeRequest): Response {
 		generation: result.boundary.generation,
 		snapshot_id: result.boundary.snapshot_id,
 		baseline_cursor: result.boundary.baseline_cursor,
-		ops,
+		ops: statementsThatFit(ops, input.maxEntryBytes),
 		next_cursor: result.nextCursor ?? nextCursor,
 	});
 }
@@ -201,7 +202,7 @@ function snapshot(c: Context, input: CoordinatorFreeRequest): Response {
 			scope_id: DEFAULT_SYNC_SCOPE_ID,
 			generation: boundary.generation,
 			snapshot_id: boundary.snapshot_id,
-			items: read.page.items,
+			items: statementsThatFit(read.page.items, input.maxEntryBytes),
 			next_page_token: read.page.nextPageToken,
 			resume_cursor: read.resume,
 		});

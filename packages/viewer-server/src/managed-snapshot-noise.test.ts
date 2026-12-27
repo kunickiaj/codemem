@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { BetterSqliteCoordinatorStore } from "../../core/src/better-sqlite-coordinator-store.js";
 import { createCoordinatorApp } from "../../core/src/coordinator-api.js";
 import { ed25519KeyId } from "../../core/src/coordinator-ed25519-key-id.js";
@@ -197,10 +197,16 @@ const hideDefaultKeys = (senderKeys: string) =>
 const keptStatements = (db: Peers["client"]["db"]) =>
 	db.prepare("SELECT COUNT(*) FROM memory_writer_statements").pluck().get();
 
+/** A body for the seeded memories other than the usual one. */
+let seededBody: string | undefined;
+afterEach(() => {
+	seededBody = undefined;
+});
+
 function seedSnapshotMemories(f: Peers, sender: Awaited<ReturnType<typeof pin>>) {
 	const db = f.remote.store.db;
 	return [1, 2].map((number) => {
-		const op = f.seed("remote", `managed-page-${number}`);
+		const op = f.seed("remote", `managed-page-${number}`, seededBody);
 		const id = `memory-source-v1:${Buffer.from(sender.deviceId).toString("base64url")}:00000000-0000-4000-8000-00000000000${number}`;
 		db.transaction(() => {
 			db.prepare(
@@ -562,56 +568,70 @@ it.each(["SQLite", "native D1"] as const)(
 const pageEntries = (bytes: Uint8Array, field: "items" | "ops") =>
 	JSON.parse(new TextDecoder().decode(bytes))[field] as { author_statement?: unknown }[];
 
-it("signs a managed snapshot page with the keys that its permit names", () =>
-	withCoordinatorFixture("SQLite", async (f, fixture) => {
-		const { first, plans, senderKeys } = await buildPlans(f, fixture, "complete");
-		const sender = plans[0]?.("sender");
-		if (!sender) throw new Error("Missing fixture plan");
-		const requestBytes = managedSnapshotRequestBytes(managedSnapshotTarget(first));
-		const sent: unknown[] = [];
-		hideDefaultKeys(senderKeys);
+/** A statement goes out unless the page has no room for it. */
+const PAGE_BODIES = [
+	["with room", undefined, expect.any(Object)],
+	["without room", "x".repeat(1_048_576 - 5_000), undefined],
+] as const;
 
-		await publishManagedSnapshot(
-			f.remote.store.db,
-			{ ...sender, requestBytes, requestNonce: "a".repeat(32) },
-			async (page) => {
-				sent.push(...pageEntries(page.bytes, "items").map((item) => item.author_statement));
-			},
-			sender.snapshotPage,
-		);
+it.each(PAGE_BODIES)(
+	"signs a managed snapshot page with the keys that its permit names (%s)",
+	(_label, body, statement) =>
+		withCoordinatorFixture("SQLite", async (f, fixture) => {
+			seededBody = body;
+			const { first, plans, senderKeys } = await buildPlans(f, fixture, "complete");
+			const sender = plans[0]?.("sender");
+			if (!sender) throw new Error("Missing fixture plan");
+			const requestBytes = managedSnapshotRequestBytes(managedSnapshotTarget(first));
+			const sent: unknown[] = [];
+			hideDefaultKeys(senderKeys);
 
-		expect(sent).toEqual([expect.any(Object)]);
-	}));
+			await publishManagedSnapshot(
+				f.remote.store.db,
+				{ ...sender, requestBytes, requestNonce: "a".repeat(32) },
+				async (page) => {
+					sent.push(...pageEntries(page.bytes, "items").map((item) => item.author_statement));
+				},
+				sender.snapshotPage,
+			);
 
-it("signs a managed operations page with the keys that its permit names", () =>
-	withCoordinatorFixture("SQLite", async (f, fixture) => {
-		const initial = await prepareOperations(f, fixture);
-		const { sender, senderKeys, context } = initial;
-		const senderDone = Promise.withResolvers<void>();
-		const permission = operationPermission(
-			f,
-			fixture,
-			initial,
-			() => ({ context, senderDone }),
-			[],
-		);
-		const requestBytes = managedPeerRequestBytes(managedOperationTarget(context));
-		const baseline = getSyncResetState(f.remote.store.db, SCOPE).baseline_cursor;
-		const sent: unknown[] = [];
-		hideDefaultKeys(senderKeys);
+			expect(sent).toEqual([statement]);
+		}),
+);
 
-		await publishManagedOperations(
-			f.remote.store.db,
-			{ ...operationRead(sender.deviceId, context.window.afterCursor, baseline), generation: 2 },
-			{ ...permission("sender"), requestBytes, requestNonce: "a".repeat(32) },
-			async (result) => {
-				if (result.reset_required) throw new Error("Expected a page");
-				sent.push(...pageEntries(result.page.bytes, "ops").map((op) => op.author_statement));
-			},
-		);
+it.each(PAGE_BODIES)(
+	"signs a managed operations page with the keys that its permit names (%s)",
+	(_label, body, statement) =>
+		withCoordinatorFixture("SQLite", async (f, fixture) => {
+			seededBody = body;
+			const initial = await prepareOperations(f, fixture);
+			const { sender, senderKeys, context } = initial;
+			const senderDone = Promise.withResolvers<void>();
+			const permission = operationPermission(
+				f,
+				fixture,
+				initial,
+				() => ({ context, senderDone }),
+				[],
+			);
+			const requestBytes = managedPeerRequestBytes(managedOperationTarget(context));
+			const baseline = getSyncResetState(f.remote.store.db, SCOPE).baseline_cursor;
+			const sent: unknown[] = [];
+			hideDefaultKeys(senderKeys);
 
-		expect(sent).toEqual([expect.any(Object)]);
-	}));
+			await publishManagedOperations(
+				f.remote.store.db,
+				{ ...operationRead(sender.deviceId, context.window.afterCursor, baseline), generation: 2 },
+				{ ...permission("sender"), requestBytes, requestNonce: "a".repeat(32) },
+				async (result) => {
+					if (result.reset_required) throw new Error("Expected a page");
+					sent.push(...pageEntries(result.page.bytes, "ops").map((op) => op.author_statement));
+				},
+			);
+
+			expect(sent).toEqual([statement]);
+		}),
+);
 
 type OperationsScenario =
 	| "complete"
@@ -677,7 +697,7 @@ async function prepareOperations(
 	const data = await planPages(f, fixture);
 	const baseline = options.filteredBaseline ? seedFilteredBaseline(f, data) : null;
 	const db = f.remote.store.db;
-	const op = f.seed("remote", "managed-operations-fixture");
+	const op = f.seed("remote", "managed-operations-fixture", seededBody);
 	db.prepare(`UPDATE replication_ops SET scope_id=?,payload_json=json_set(payload_json,'$.scope_id',?)
 		WHERE op_id=?`).run(SCOPE, SCOPE, op.op_id);
 	db.prepare("UPDATE memory_items SET scope_id=? WHERE import_key=?").run(SCOPE, op.entity_id);

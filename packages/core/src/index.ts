@@ -1899,6 +1899,7 @@ export {
 	CHANNEL_MAX_ENTRY_BYTES,
 	entriesWithinLimit,
 	SyncEntryTooLargeError,
+	statementsThatFit,
 } from "./sync-entry-size.js";
 export {
 	classifyRecordedSyncFailure,

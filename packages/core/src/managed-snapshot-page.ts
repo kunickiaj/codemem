@@ -12,6 +12,7 @@ import {
 } from "./managed-transfer-permission-contract.js";
 import { getVerifiedMemorySource, memorySourceNamespace } from "./memory-source-identity.js";
 import { buildAuthHeaders, verifySignature } from "./sync-auth.js";
+import { statementsThatFit } from "./sync-entry-size.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import {
 	getSyncResetState,
@@ -117,7 +118,8 @@ function signSnapshotPage(
 ): SignedManagedTransferPage {
 	const { keysDir } = boundary.permission;
 	const page = db.transaction(() => readSnapshotPage(db, context, { ...plan, keysDir })).deferred();
-	const bytes = Buffer.from(JSON.stringify(page));
+	const sent = { ...page, items: statementsThatFit(page.items) };
+	const bytes = Buffer.from(JSON.stringify(sent));
 	const { requestNonce, permission } = boundary;
 	if (!validEnvelope(context, bytes, requestNonce)) throw new TransferPausedError(context.scopeId);
 	const headers = (permission.sign ?? buildAuthHeaders)(

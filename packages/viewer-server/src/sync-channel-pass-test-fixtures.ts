@@ -5,7 +5,7 @@ import type { Duplex } from "node:stream";
 import { finished } from "node:stream/promises";
 import { applyReplicationOps, fingerprintPublicKey, MemoryStore } from "@codemem/core";
 import { vi } from "vitest";
-import { recordOpCopy } from "../../core/src/memory-copy-provenance.js";
+import { recordCopyCreatedHere, recordOpCopy } from "../../core/src/memory-copy-provenance.js";
 import type { OwnedPeerHttpConnection } from "../../core/src/peer-http-client.js";
 import { servePeerHttpConnection } from "../../core/src/peer-http-server.js";
 import {
@@ -56,7 +56,9 @@ function serverKeys(remote: Remote) {
 
 async function clientStore(remote: Remote) {
 	const directory = dirname(remote.peerKeysDir);
-	const client = new MemoryStore(join(directory, "peer.sqlite"));
+	const client = new MemoryStore(join(directory, "peer.sqlite"), {
+		keysDir: remote.peerKeysDir,
+	});
 	client.db
 		.prepare(
 			"INSERT INTO sync_peers(peer_device_id, pinned_fingerprint, public_key, created_at) VALUES (?, ?, ?, ?)",
@@ -238,6 +240,8 @@ function seed(
 		.pluck()
 		.get(op.entity_id) as number;
 	recordOpCopy(store.db, op.op_id, memoryId);
+	// The receive path records no creation, and without one a device doesn't sign the copy.
+	store.db.transaction(() => recordCopyCreatedHere(store.db, memoryId))();
 	return op;
 }
 

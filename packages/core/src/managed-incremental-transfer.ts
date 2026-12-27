@@ -9,6 +9,7 @@ import {
 } from "./managed-transfer-boundary.js";
 import type { ManagedTransferContext } from "./managed-transfer-permission-contract.js";
 import { readPairingInstanceId } from "./pairing-instance.js";
+import { statementsThatFit } from "./sync-entry-size.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import {
 	applyReplicationOps,
@@ -76,7 +77,7 @@ function prepareManagedRelease(
 			reset_required: false as const,
 			page: signManagedOperationPage(
 				context,
-				{ ops: allowed, next_cursor: window.throughCursor },
+				{ ops: statementsThatFit(allowed), next_cursor: window.throughCursor },
 				pageBoundary,
 			),
 		};

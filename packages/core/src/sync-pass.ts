@@ -65,10 +65,13 @@ import {
 import { recordPeerSuccess } from "./sync-discovery.js";
 import {
 	entryTooLargeOf,
+	hasStatement,
 	parseSyncEntryTooLarge,
 	type SyncEntryTooLargeRefusal,
 	SyncEntryTooLargeReply,
+	statementsThatFit,
 	syncEntryTooLargeMessage,
+	withoutStatement,
 } from "./sync-entry-size.js";
 import {
 	categorizeSyncFailure,
@@ -587,10 +590,13 @@ interface PushRequest {
 	dbPath?: string;
 	selected?: LegacySourceCutoffSelection;
 	holdOp?: (op: ReplicationOp) => void;
+	/** Set after the peer found a request with statements too large. */
+	withoutStatements?: boolean;
 }
 
 async function pushOps(push: PushRequest, batch: ReplicationOp[], depth = 0): Promise<void> {
-	const ops = push.stillSendable(batch);
+	const current = push.stillSendable(batch);
+	const ops = push.withoutStatements ? current.map(withoutStatement) : statementsThatFit(current);
 	// An empty batch is still sent to verify the signed path, but not one emptied here.
 	if (ops.length === 0 && batch.length > 0) return;
 	const admission = selectedPushAdmission(push, ops[0]);
@@ -602,6 +608,9 @@ async function pushOps(push: PushRequest, batch: ReplicationOp[], depth = 0): Pr
 		for (const half of [ops.slice(0, mid), ops.slice(mid)]) await pushOps(push, half, depth + 1);
 		return;
 	}
+	// The peer's limit can be below this device's. What can't split goes again without statements.
+	if (status === 413 && hasStatement(ops))
+		return pushOps({ ...push, withoutStatements: true }, batch, depth);
 	const paused = pausedPushScope(status, detail, payload);
 	if (paused) throw new TransferPausedError(paused);
 	if (push.holdOp && status === TRANSFER_PAUSED_STATUS && detail === TRANSFER_PAUSED_ERROR)

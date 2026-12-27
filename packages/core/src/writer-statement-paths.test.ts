@@ -27,6 +27,7 @@ import {
 	applyReplicationOps,
 	filterReplicationOpsForSyncWithStatus,
 	getSyncResetState,
+	keepWriterStatement,
 	loadCoordinatorFreeSnapshotPage,
 	loadMemorySnapshotPageForPeer,
 	loadReplicationOpsSince,
@@ -66,7 +67,7 @@ function device(name: string): Device {
 	initTestSchema(db);
 	const [id] = ensureDeviceIdentity(db, { keysDir });
 	db.close();
-	const store = new MemoryStore(path);
+	const store = new MemoryStore(path, { keysDir });
 	return { store, id, keysDir, publicKey: loadPublicKey(keysDir) ?? "" };
 }
 
@@ -157,6 +158,21 @@ function write(input: Written = {}): { id: number; key: string } {
 	}
 	const key = store.db.prepare("SELECT import_key FROM memory_items WHERE id = ?").pluck().get(id);
 	return { id, key: String(key) };
+}
+
+/** A memory as releases before IDs named their creator stored it: no record of its creation. */
+function writeWithOldId(): number {
+	const { store } = writer;
+	const session = store.startSession({ cwd: directory, project: "alpha" });
+	const metadata = JSON.stringify({ clock_device_id: writer.id });
+	const { lastInsertRowid } = store.db
+		.prepare(`INSERT INTO memory_items(session_id, kind, title, body_text, import_key, scope_id,
+			visibility, origin_device_id, metadata_json, rev, created_at, updated_at)
+			VALUES (?, 'discovery', 'Old', 'A body', 'old-id', ?, 'shared', ?, ?, 1, ?, ?)`)
+		.run(session, SPACE, writer.id, metadata, NOW, NOW);
+	const id = Number(lastInsertRowid);
+	recordReplicationOp(store.db, { memoryId: id, opType: "upsert", deviceId: writer.id });
+	return id;
 }
 
 /** Another version of the writer's memory, made the way a local edit makes one. */
@@ -259,6 +275,18 @@ const kept = (at = receiver) =>
 		.all() as Kept[];
 
 const keptKeys = () => kept().map((row) => row.import_key);
+/** The entry as it would be if its clock, or anyone who sent it, named this writer. */
+const asWrittenBy =
+	(writerId: string) =>
+	<T extends { clock_device_id: string; payload_json: string | null }>(entry: T): T => {
+		const payload = JSON.parse(entry.payload_json ?? "{}");
+		const metadata = { ...payload.metadata_json, clock_device_id: writerId };
+		return {
+			...entry,
+			clock_device_id: writerId,
+			payload_json: JSON.stringify({ ...payload, metadata_json: metadata }),
+		};
+	};
 const unsigned = <T extends object>({ author_statement: _, ...entry }: T & Signed) => entry as T;
 const statementOf = (entry: { author_statement?: unknown } | undefined) =>
 	entry?.author_statement as { payload: string; signature: string } | undefined;
@@ -488,6 +516,51 @@ describe("no statement goes out", () => {
 		expect(snapshotFrom(receiver, third).items.map(statementOf)).toEqual([undefined]);
 	});
 
+	it("for a received memory whose clock names this device as its writer", () => {
+		write();
+		const { items, boundary } = snapshotFrom(writer, receiver);
+		bootstrap(items.map(asWrittenBy(receiver.id)), boundary);
+
+		const [passedOn] = snapshotFrom(receiver, third).items;
+
+		expect(passedOn?.clock_device_id).toBe(receiver.id);
+		expect(statementOf(passedOn)).toBeUndefined();
+	});
+
+	it("for a memory whose ID names no creator, also after its writer edits it", () => {
+		const id = writeWithOldId();
+
+		expect(windowOps().map(statementOf)).toEqual([undefined]);
+		rewrite(id, "title = 'Edited'");
+
+		expect(snapshotFrom(writer, receiver).items.map(statementOf)).toEqual([undefined]);
+	});
+
+	it("for a memory created here once another device has changed it", () => {
+		write();
+		const [op] = windowOps().map(unsigned);
+		const changed = asWrittenBy(writer.id)({ ...(op as ReplicationOp), clock_rev: 2 });
+		const payload = JSON.parse(changed.payload_json as string);
+		applyReplicationOps(
+			writer.store.db,
+			[
+				{
+					...changed,
+					op_id: "from-third",
+					device_id: third.id,
+					payload_json: JSON.stringify({ ...payload, title: "Changed elsewhere" }),
+				},
+			],
+			writer.id,
+			writer.store.scanner,
+		);
+
+		const [sentOn] = snapshotFrom(writer, receiver).items;
+
+		expect(JSON.parse(sentOn?.payload_json as string).title).toBe("Changed elsewhere");
+		expect(statementOf(sentOn)).toBeUndefined();
+	});
+
 	it("for a row changed without a new revision's own clock", () => {
 		const { id } = write();
 		writer.store.db
@@ -518,12 +591,6 @@ describe("no statement goes out", () => {
 		expect(ops).toHaveLength(1);
 		expect(statementOf(ops[0])).toBeUndefined();
 		expect(snapshotFrom(writer, receiver).items.map(statementOf)).toEqual([undefined]);
-	});
-
-	it("that would push an entry past what a request can carry", () => {
-		write({ body: "x ".repeat(524_000) });
-
-		expect(windowOps().map(statementOf)).toEqual([undefined]);
 	});
 
 	it("on the second pass once the row no longer holds the version it was signed for", () => {
@@ -597,13 +664,14 @@ describe("no statement is kept", () => {
 	});
 
 	it("for a copy filed in another Space than the statement names", () => {
-		const ops = sent();
-		receive(ops);
+		const [op] = sent();
+		receive([op as ReplicationOp]);
 		receiver.store.db.prepare("DELETE FROM memory_writer_statements").run();
 		receiver.store.db.prepare("UPDATE memory_items SET scope_id = 'elsewhere'").run();
-		const [again] = ops;
+		const id = receiver.store.db.prepare("SELECT id FROM memory_items").pluck().get() as number;
+		const from = { senderDeviceId: writer.id, scopeId: SPACE };
 
-		receive([{ ...(again as ReplicationOp), op_id: "again" }]);
+		keepWriterStatement(receiver.store.db, id, op as ReplicationOp, from);
 
 		expect(kept()).toEqual([]);
 	});

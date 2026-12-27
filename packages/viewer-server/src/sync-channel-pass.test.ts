@@ -2268,6 +2268,51 @@ it("splits only after a completed authenticated 413 and uses fresh nonces for th
 	assertSignedScope(f);
 });
 
+it("sends one memory again without its statement once the peer finds the request too large", async () => {
+	const f = await fixture();
+	incremental(f);
+	f.seed("client", "only");
+	let refused = false;
+	f.control.beforeDispatch = (request) => {
+		if (request.method === "POST" && !refused)
+			f.remote.store.db.exec("SAVEPOINT controlled_refusal");
+	};
+	f.control.afterDispatch = (request, response) => {
+		if (request.method !== "POST" || refused) return response;
+		refused = true;
+		f.remote.store.db.exec("ROLLBACK TO controlled_refusal; RELEASE controlled_refusal");
+		return { status: 413, bodyBytes: bytes({ error: "payload_too_large" }) };
+	};
+
+	expect(await syncScopedChannelOnce(f.options)).toMatchObject({ ok: true, opsOut: 1 });
+
+	expect(
+		posts(f).map(
+			(request) =>
+				"author_statement" in JSON.parse(Buffer.from(request.bodyBytes).toString()).ops[0],
+		),
+	).toEqual([true, false]);
+});
+
+/** The sizes of the requests that push two memories with bodies of this length as ops. */
+async function opPushSizes(length: number): Promise<number[]> {
+	const f = await fixture();
+	incremental(f);
+	f.seed("client", "first", "x".repeat(length));
+	f.seed("client", "other", "x".repeat(length));
+	await syncScopedChannelOnce(f.options);
+	return posts(f).map((request) => request.bodyBytes.byteLength);
+}
+
+it("splits an op push into requests as if the ops had no statements", async () => {
+	const [small = 0] = await opPushSizes(1_000);
+
+	// With both statements the one request would be just over the limit.
+	const sizes = await opPushSizes(1_000 + Math.ceil((1_048_576 + 30 - small) / 2));
+
+	expect(sizes).toHaveLength(1);
+});
+
 it("leaves out of a split retry a memory that moved while the first request was in flight", async () => {
 	// Arrange: the first push is refused as too large, and one memory moves meanwhile.
 	const f = await fixture();

@@ -271,8 +271,6 @@ export function verifyWriterStatement(
 	return signatureHolds(statement, expected.publicKey) ? statement : null;
 }
 
-/** Largest entry that still takes a statement, so that one never stops an entry that fits now. */
-const MAX_ENTRY_WITH_STATEMENT_BYTES = 1_048_576 - 4096;
 const FAILED_KEY_RETRY_MS = 60_000;
 
 /**
@@ -324,13 +322,10 @@ export function ownWriterStatement(
 	return createWriterStatement(version, content, { publicKey: identity.publicKey, privateKey });
 }
 
-/** The entry with its statement, or as it is when the two together would be too large to send. */
+/** The entry with its statement. Senders drop one that there is no room for. */
 export function withStatement<T extends object>(
 	entry: T,
 	statement: WriterStatement | null,
 ): T & { author_statement?: unknown } {
-	if (!statement) return entry;
-	const signed = { ...entry, [AUTHOR_STATEMENT_FIELD]: statement };
-	const bytes = Buffer.byteLength(JSON.stringify(signed));
-	return bytes > MAX_ENTRY_WITH_STATEMENT_BYTES ? entry : signed;
+	return statement ? { ...entry, [AUTHOR_STATEMENT_FIELD]: statement } : entry;
 }

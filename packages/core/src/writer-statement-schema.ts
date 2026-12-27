@@ -6,6 +6,11 @@
 import type { Database } from "./db.js";
 import type { WriterStatement } from "./writer-statement.js";
 
+/** The writer in a row's clock. Metadata that isn't JSON names none, and must not fail the write. */
+const clockWriter = (row: "NEW" | "OLD") =>
+	`CASE WHEN json_valid(${row}.metadata_json)
+		THEN json_extract(${row}.metadata_json, '$.clock_device_id') END`;
+
 const SCHEMA = `
 	CREATE TABLE IF NOT EXISTS memory_writer_statements (
 		copy_id TEXT PRIMARY KEY NOT NULL,
@@ -19,8 +24,10 @@ const SCHEMA = `
 		DELETE FROM memory_writer_statements WHERE copy_id = OLD.copy_id;
 	END;
 	CREATE TRIGGER IF NOT EXISTS memory_writer_statements_version_changed
-	AFTER UPDATE OF rev, updated_at ON memory_items
+	AFTER UPDATE OF rev, updated_at, scope_id, metadata_json ON memory_items
 	WHEN NEW.rev IS NOT OLD.rev OR NEW.updated_at IS NOT OLD.updated_at
+		OR NEW.scope_id IS NOT OLD.scope_id
+		OR ${clockWriter("NEW")} IS NOT ${clockWriter("OLD")}
 	BEGIN
 		DELETE FROM memory_writer_statements WHERE copy_id IN
 			(SELECT copy_id FROM memory_copy_identities WHERE memory_id = NEW.id);
