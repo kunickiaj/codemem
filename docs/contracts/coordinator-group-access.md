@@ -147,7 +147,8 @@ A preview and a commit return these lists of device IDs:
 - `account_changed` lists the `device_id` and the `identity_id`. The edit adds these devices like
   any other, but [an event doesn't](#give-a-device-access-after-an-event). A person counts as soon
   as their links, past and present, name more than one account. Linking the same account again
-  doesn't count.
+  doesn't count. The list can include a device whose ownership record names another key than its
+  enrollment does, while an event adds a device only when the two keys match.
 - A preview also has `warnings`, a list of `code` and `message`. A client shows each message before
   the admin commits. `access_lost_for_good` comes with every edit that ends a membership, and
   `account_changed` with every edit that lists a device there.
