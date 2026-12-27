@@ -224,6 +224,18 @@ jobs:
         with:
           node-version: 24
 
+      # A publish can succeed minutes before the version can be installed.
+      - name: Wait for the packages to be installable from npm
+        env:
+          RELEASE_TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          if test -f scripts/release-registry-wait.mjs; then
+            node scripts/release-registry-wait.mjs \
+              @codemem/embeddings @codemem/core @codemem/mcp @codemem/server codemem @codemem/opencode-plugin @codemem/pi-extension
+          else
+            echo "This tag predates the registry wait; skipping it."
+          fi
+
       - name: Create GitHub Release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
