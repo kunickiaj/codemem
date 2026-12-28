@@ -734,3 +734,69 @@ describe("an access save that gets no answer", () => {
 		expect((await start()).setup).toMatchObject({ name: `${PROJECT} (2)` });
 	});
 });
+
+describe("a record write that got no answer, then a request for other remotes", () => {
+	const sent = ["example.com/team/garden"];
+	const other = ["example.com/team/orchard"];
+	const earlier = { result: "recorded_earlier", approved_remotes: sent };
+
+	/** Access is saved, and the write of `sent` reaches nothing but `deliver` decides. */
+	async function lostWrite() {
+		const lost = losingAnswers("/reviewed-access");
+		const remote = await coordinator("adopted", lost.wire);
+		const started = await start();
+		const { path } = await saveAccess(started, [remote.laptop.deviceId, remote.selfId]);
+		const review = async (approved_remotes: string[]) => {
+			const answer = await post(`${path}/record/preview`, { approved_remotes });
+			return { answer, digest: answer.preview?.review_digest ?? "none" };
+		};
+		const confirm = (approved_remotes: string[], review_digest: string) =>
+			post(`${path}/record`, { approved_remotes, review_digest });
+		return { lost, remote, review, confirm };
+	}
+
+	it("says that the earlier remotes were saved, at preview and at confirm", async () => {
+		const { lost, remote, review, confirm } = await lostWrite();
+		lost.deliver = remote.deliver;
+		const { digest } = await review(sent);
+		lost.next = true;
+		expect((await confirm(sent, digest)).error).toBe("space_access_record_unconfirmed");
+		const written = await remote.records();
+
+		expect((await review(other)).answer).toEqual(earlier);
+		expect(await confirm(other, digest)).toEqual(earlier);
+		expect((await review(sent)).answer).toEqual({ result: "recorded" });
+		expect(await confirm(sent, digest)).toEqual({ result: "recorded" });
+		expect(await remote.records()).toEqual(written);
+	});
+
+	it("says so when the earlier write lands while the new one is sent", async () => {
+		const { lost, remote, review, confirm } = await lostWrite();
+		let arrive = async () => {};
+		let held: (() => Promise<unknown>) | undefined;
+		// The first write is held back instead of reaching the coordinator.
+		lost.deliver = async (url, init) => {
+			held = () => remote.deliver(url, init);
+			return new Response();
+		};
+		const first = await review(sent);
+		lost.next = true;
+		expect((await confirm(sent, first.digest)).error).toBe("space_access_record_unconfirmed");
+		const second = await review(other);
+		arrive = async () => {
+			await held?.();
+		};
+		const plain = globalThis.fetch;
+		vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+			if (init?.method === "POST" && url.endsWith("/reviewed-access")) {
+				const late = arrive;
+				arrive = async () => {};
+				await late();
+			}
+			return plain(url, init);
+		});
+
+		expect(await confirm(other, second.digest)).toEqual(earlier);
+		expect((await remote.records()).map((record) => record.approved_remotes)).toEqual([sent]);
+	});
+});
