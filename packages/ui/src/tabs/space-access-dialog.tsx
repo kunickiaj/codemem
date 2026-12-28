@@ -191,7 +191,7 @@ function Names({ title, devices }: { title: string; devices: readonly DeviceLabe
 }
 
 /** What can't be seen in a name, or looks like a plain space. */
-const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|(?! )\p{Zs}/gu;
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]|(?! )\p{Zs}/gu;
 
 const escaped = (character: string) =>
 	Array.from(

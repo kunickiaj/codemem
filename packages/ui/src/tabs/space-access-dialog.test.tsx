@@ -268,6 +268,17 @@ describe("the Projects filed in a Space, before saving its access", () => {
 		]);
 	});
 
+	it("shows a character that renders as nothing, so that two names differ", async () => {
+		answerWith(["garden", "garden\u034f", "garden\ufe0f", "garden\u3164"]);
+		await choosePhoneInsteadOfLaptop();
+		expect(projectLines()).toEqual([
+			'"garden"',
+			'"garden\\u034f"',
+			'"garden\\ufe0f"',
+			'"garden\\u3164"',
+		]);
+	});
+
 	it("says when no Projects are filed", async () => {
 		answerWith([]);
 		await choosePhoneInsteadOfLaptop();
