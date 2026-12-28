@@ -129,7 +129,18 @@ it("does not turn a device on by approving its join request, and says how to", a
 		token: String(invite.token),
 	});
 
-	expect(await run("request", "approve", request.request_id)).toMatchObject({
+	// Request IDs are random base64url text, so some start with a dash. Commander reads
+	// those as options unless they follow "--".
+	const requestId = "-dash-leading-request";
+	store.db
+		.prepare("UPDATE coordinator_join_requests SET request_id = ? WHERE request_id = ?")
+		.run(requestId, request.request_id);
+
+	await buildCoordinatorCommand().parseAsync(
+		["request", "approve", "--db-path", path, "--json", "--", requestId],
+		{ from: "user" },
+	);
+	expect(JSON.parse(String(vi.mocked(console.log).mock.lastCall?.[0]))).toMatchObject({
 		error: "review_failed",
 		message: expect.stringContaining("Turn it on first"),
 	});
