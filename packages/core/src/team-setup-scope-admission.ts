@@ -5,7 +5,9 @@ import {
 } from "./legacy-team-project-policy.js";
 import { deriveRecipientPolicyEffectiveDevicesFromDatabase } from "./recipient-policy-reconciliation.js";
 import { projectsHeldInScope } from "./scope-project-mappings.js";
+import { hasRefusal, type ScopeRefusal, type ScopeRefusalReason } from "./scope-refusal.js";
 import { readTeamDeviceEligibility } from "./team-device-eligibility-read.js";
+import { outrightRefusalReason } from "./team-device-outright-refusal.js";
 import { isTeamRecoveryExcluded } from "./team-recovery-exclusions.js";
 import { isTeamRecoveryHeld } from "./team-recovery-holds.js";
 import { teamRecoverySkippedProjectIdentities } from "./team-recovery-skipped-projects.js";
@@ -75,6 +77,14 @@ const TEAM_DEVICE_SQL = `SELECT 1 WHERE EXISTS (
 
 const INCLUDED_SQL = `SELECT 1 FROM policy_team_device_decisions
 	WHERE team_id = ? AND device_id = ? AND decision = 'included'`;
+
+/** The device has another person since its inclusion, and that person is a member too. */
+const INCLUDED_BEFORE_REASSIGNMENT_SQL = `SELECT 1 FROM policy_team_device_decisions AS choice
+	JOIN identity_devices AS device ON device.device_id = choice.device_id
+	 AND device.status = 'active' AND device.assignment_version <> choice.assignment_version
+	JOIN policy_team_memberships AS member ON member.identity_id = device.identity_id
+	 AND member.team_id = choice.team_id AND member.status IN ('active', 'reviewed_active')
+	WHERE choice.team_id = ? AND choice.device_id = ? AND choice.decision = 'included'`;
 
 // The Team's Projects, from its setup and its recipients, each as the identity
 // recipient policy knows it by and one identity its memories may carry. A
@@ -207,18 +217,20 @@ function unsharedProjectIdentities(db: Database, teamId: string): Set<string> {
 }
 
 /**
- * Whether an active Team refuses the scope to one of its devices. The cheap
+ * Why an active Team refuses the scope to one of its devices, or null. The cheap
  * rows are read first: most devices are eligible, on a Team that shares every
  * one of its Projects, and never reach the Projects.
  */
-function activeTeamRefuses(
+function activeTeamRefusal(
 	db: Database,
 	team: SetupTeam,
 	input: { scopeId: string; deviceId: string; leftOut: boolean },
-): boolean {
+): ScopeRefusalReason | null {
 	const { scopeId, deviceId } = input;
-	if (input.leftOut || !hasRow(db, INCLUDED_SQL, team.team_id, deviceId))
-		return scopeHoldsTeamProject(db, team, scopeId);
+	if (input.leftOut || !hasRow(db, INCLUDED_SQL, team.team_id, deviceId)) {
+		if (!scopeHoldsTeamProject(db, team, scopeId)) return null;
+		return outrightRefusalReason(db, { teamId: team.team_id, deviceId });
+	}
 	const eligibility = readTeamDeviceEligibility(db, team.team_id);
 	const eligible =
 		eligibility?.status === "eligible" && eligibility.eligibleDeviceIds.includes(deviceId);
@@ -226,12 +238,15 @@ function activeTeamRefuses(
 	// A device that is included, but whose person or binding no longer makes it a
 	// Team device, needs one to every Team Project.
 	const unshared = eligible ? unsharedProjectIdentities(db, team.team_id) : null;
-	if (unshared?.size === 0) return false;
+	if (unshared?.size === 0) return null;
 	const held = projectsHeldInScope(db, scopeId);
-	return teamProjects(db, team)
+	const lacksAccess = teamProjects(db, team)
 		.filter((project) => !unshared || unshared.has(project.identity))
 		.filter((project) => scopeHoldsProject(db, team, scopeId, project, held))
 		.some((project) => !policyAuthorizes(db, project.identity, deviceId));
+	if (!lacksAccess) return null;
+	const outdated = hasRow(db, INCLUDED_BEFORE_REASSIGNMENT_SQL, team.team_id, deviceId);
+	return outdated ? "not_reviewed" : "no_other_access";
 }
 
 // Answers are reused until any connection commits or this one writes, so a sync
@@ -252,7 +267,7 @@ export function teamSetupRefusesScope(
 	db: Database,
 	input: { scopeId: string; deviceId: string },
 ): boolean {
-	if (db.inTransaction) return decideTeamSetupRefusal(db, input);
+	if (db.inTransaction) return hasRefusal(teamSetupRefusals(db, input));
 	const version = storeVersion(db);
 	let cached = answerCache.get(db);
 	if (!cached || cached.version !== version) {
@@ -262,31 +277,45 @@ export function teamSetupRefusesScope(
 	const key = `${input.scopeId}\u0000${input.deviceId}`;
 	const known = cached.answers.get(key);
 	if (known !== undefined) return known;
-	const answer = decideTeamSetupRefusal(db, input);
+	const answer = hasRefusal(teamSetupRefusals(db, input));
 	cached.answers.set(key, answer);
 	return answer;
 }
 
-function decideTeamSetupRefusal(
-	db: Database,
-	input: { scopeId: string; deviceId: string },
-): boolean {
-	let teams: SetupTeam[];
+function setupTeams(db: Database): SetupTeam[] {
 	try {
-		teams = db.prepare(SETUP_TEAMS_SQL).all() as SetupTeam[];
+		return db.prepare(SETUP_TEAMS_SQL).all() as SetupTeam[];
 	} catch (error) {
 		// A store without recipient policy tables has no Teams to enforce.
-		if (error instanceof Error && /no such table/u.test(error.message)) return false;
+		if (error instanceof Error && /no such table/u.test(error.message)) return [];
 		throw error;
 	}
-	if (teams.length === 0 || input.deviceId === localDeviceId(db)) return false;
-	return teams.some((team) => {
-		// A device a recovery left out stays tied to the Team whoever it is bound to now.
-		const leftOut = isTeamRecoveryExcluded(db, team.team_id, input.deviceId);
-		if (!leftOut && !isTeamDevice(db, team, input.deviceId)) return false;
-		// A Team whose recovery is not verified yet serves its devices nothing, as if quarantined.
-		if (team.status !== "active" || isTeamRecoveryHeld(db, team.team_id))
-			return scopeHoldsTeamProject(db, team, input.scopeId);
-		return activeTeamRefuses(db, team, { ...input, leftOut });
-	});
+}
+
+/** Why the Team refuses the device the scope, or null when it doesn't. */
+function setupTeamRefusal(
+	db: Database,
+	team: SetupTeam,
+	input: { scopeId: string; deviceId: string },
+): ScopeRefusalReason | null {
+	// A device a recovery left out stays tied to the Team whoever it is bound to now.
+	const leftOut = isTeamRecoveryExcluded(db, team.team_id, input.deviceId);
+	if (!leftOut && !isTeamDevice(db, team, input.deviceId)) return null;
+	// A Team whose recovery is not verified yet serves its devices nothing, as if quarantined.
+	if (team.status !== "active" || isTeamRecoveryHeld(db, team.team_id))
+		return scopeHoldsTeamProject(db, team, input.scopeId) ? "team_held" : null;
+	return activeTeamRefusal(db, team, { ...input, leftOut });
+}
+
+/** Each reviewed setup Team that refuses the device the scope now, with the reason. */
+export function* teamSetupRefusals(
+	db: Database,
+	input: { scopeId: string; deviceId: string },
+): Generator<ScopeRefusal> {
+	const teams = setupTeams(db);
+	if (teams.length === 0 || input.deviceId === localDeviceId(db)) return;
+	for (const team of teams) {
+		const reason = setupTeamRefusal(db, team, input);
+		if (reason) yield { reason, teamId: team.team_id };
+	}
 }
