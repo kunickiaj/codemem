@@ -1,8 +1,15 @@
 import type { Database } from "./db.js";
 import { getAnyRecipientPolicyDenyOverlayForScopeDevice } from "./recipient-policy-deny-overlay.js";
-import { teamGroupConflictRefusesScope } from "./team-group-conflict-admission.js";
-import { teamMemberRemovalRefusesScope } from "./team-member-removal-admission.js";
-import { teamSetupRefusesScope } from "./team-setup-scope-admission.js";
+import type { ScopeRefusal } from "./scope-refusal.js";
+import {
+	teamGroupConflictRefusals,
+	teamGroupConflictRefusesScope,
+} from "./team-group-conflict-admission.js";
+import {
+	teamMemberRemovalRefusals,
+	teamMemberRemovalRefusesScope,
+} from "./team-member-removal-admission.js";
+import { teamSetupRefusals, teamSetupRefusesScope } from "./team-setup-scope-admission.js";
 
 /**
  * Whether a device is refused a scope regardless of its cached membership: a
@@ -10,7 +17,7 @@ import { teamSetupRefusesScope } from "./team-setup-scope-admission.js";
  * state refuses it, the device's person was removed from a Team whose
  * Projects the scope holds, or the device's person is a member of such a Team
  * whose coordinator group is a conflict. Every check that admits a device to a scope asks
- * this. Add new current-state rules here or in the function below, not beside them.
+ * this. Add new current-state rules here or in the functions below, not beside them.
  */
 export function isScopeDeviceAdmissionRefused(
 	db: Database,
@@ -33,4 +40,19 @@ export function isRefusedApartFromTeamRemoval(
 		teamSetupRefusesScope(db, input) ||
 		teamGroupConflictRefusesScope(db, input)
 	);
+}
+
+/**
+ * Every reason that refuses the device the scope, by rule and Team. There is one exactly when
+ * `isScopeDeviceAdmissionRefused` is true: each rule there asks whether its list here has an entry.
+ */
+export function* scopeDeviceRefusals(
+	db: Database,
+	input: { scopeId: string; deviceId: string },
+): Generator<ScopeRefusal> {
+	if (getAnyRecipientPolicyDenyOverlayForScopeDevice(db, input))
+		yield { reason: "ending_unfinished", teamId: null };
+	yield* teamSetupRefusals(db, input);
+	yield* teamGroupConflictRefusals(db, input);
+	yield* teamMemberRemovalRefusals(db, input);
 }

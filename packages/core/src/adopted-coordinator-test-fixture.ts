@@ -1,0 +1,122 @@
+import { join } from "node:path";
+import { type Mock, vi } from "vitest";
+import { createCoordinatorApp } from "./coordinator-api.js";
+import { setupStore } from "./coordinator-auth-store-test-fixtures.js";
+import { deviceKey } from "./coordinator-device-headless-link-test-fixtures.js";
+import { closeGroup } from "./coordinator-group-access-gate-test-harness.js";
+import type { AccessAdminTarget } from "./coordinator-signed-admin-request.js";
+import { connect, type Database } from "./db.js";
+import { verifySignature } from "./sync-auth.js";
+import { ensureDeviceIdentity } from "./sync-identity.js";
+import { initTestSchema } from "./test-utils.js";
+
+const SECRET = "fixture-admin";
+const COORDINATOR = "coordinator";
+
+interface AdoptedGroup {
+	readonly directory: string;
+	readonly groupId: string;
+	readonly deviceIds: readonly string[];
+	/** The devices with access to each Space, which also have their own entry in it. */
+	readonly spaces: Readonly<Record<string, readonly string[]>>;
+}
+
+export interface AdoptedCoordinator {
+	readonly target: AccessAdminTarget;
+	readonly db: Database;
+	readonly fetch: Mock<(url: string, init: RequestInit) => Promise<Response>>;
+	/** The devices with access to the Space. */
+	readonly membersOf: (scopeId: string) => string[];
+}
+
+type Fixture = ReturnType<typeof setupStore>;
+type Run = (sql: string, ...values: unknown[]) => Promise<unknown>;
+
+/** Makes `fetch` ask the coordinator. */
+function answerFetch({ store }: Fixture) {
+	vi.spyOn(store, "close").mockResolvedValue();
+	const app = createCoordinatorApp({
+		storeFactory: () => store,
+		runtime: { adminSecret: () => SECRET, now: () => new Date().toISOString() },
+		requestVerifier: async (input) =>
+			verifySignature({ ...input, bodyBytes: Buffer.from(input.bodyBytes) }),
+	});
+	const fetch = vi.fn(async (url: string, init: RequestInit) => app.request(url, init));
+	vi.stubGlobal("fetch", fetch);
+	return fetch;
+}
+
+function createAdminDevice(directory: string) {
+	const paths = { dbPath: join(directory, "admin.sqlite"), keysDir: join(directory, "keys") };
+	const db = connect(paths.dbPath);
+	try {
+		initTestSchema(db);
+		const [deviceId, fingerprint] = ensureDeviceIdentity(db, { keysDir: paths.keysDir });
+		const publicKey = db.prepare("SELECT public_key FROM sync_device").pluck().get() as string;
+		return { device: { deviceId, ...paths }, enrollment: { deviceId, publicKey, fingerprint } };
+	} finally {
+		db.close();
+	}
+}
+
+async function grantAccess({ store }: Fixture, { groupId, spaces }: AdoptedGroup) {
+	for (const [scopeId, members] of Object.entries(spaces)) {
+		await store.createScope({ scopeId, label: scopeId, groupId, coordinatorId: COORDINATOR });
+		for (const deviceId of members)
+			await store.grantScopeMembership({ scopeId, deviceId, effectId: `${scopeId}-${deviceId}` });
+	}
+}
+
+async function storeAudiences(
+	run: Run,
+	{ groupId, spaces }: AdoptedGroup,
+	fingerprints: ReadonlyMap<string, string>,
+) {
+	for (const [scopeId, members] of Object.entries(spaces)) {
+		await run(
+			"INSERT INTO coordinator_managed_scopes VALUES (?, ?, ?, 1)",
+			scopeId,
+			COORDINATOR,
+			groupId,
+		);
+		for (const deviceId of members)
+			await run(
+				"INSERT INTO coordinator_space_audience_entries VALUES (?, 'device', ?, ?, NULL)",
+				scopeId,
+				deviceId,
+				fingerprints.get(deviceId),
+			);
+	}
+}
+
+/**
+ * A coordinator with an adopted group, which answers `fetch`, and an admin device that signs. Set
+ * `CODEMEM_SYNC_KEY_STORE` to `file` first, and undo the stubs of globals and mocks afterwards.
+ */
+export async function adoptedCoordinator(group: AdoptedGroup): Promise<AdoptedCoordinator> {
+	const fixture = setupStore("SQLite");
+	const { db } = fixture;
+	const fetch = answerFetch(fixture);
+	const { device, enrollment } = createAdminDevice(group.directory);
+	await fixture.store.createGroup(group.groupId);
+	const keys = group.deviceIds.map((deviceId) => deviceKey(deviceId));
+	for (const key of [enrollment, ...keys]) await fixture.store.enrollDevice(group.groupId, key);
+	await grantAccess(fixture, group);
+	const run: Run = async (sql, ...values) => db.prepare(sql).run(...values);
+	await closeGroup(run, group.groupId, "adopted");
+	const fingerprints = new Map(keys.map((key) => [key.deviceId, key.fingerprint]));
+	await storeAudiences(run, group, fingerprints);
+	return {
+		target: { remoteUrl: "https://coordinator.invalid", adminSecret: SECRET, device },
+		db,
+		fetch,
+		membersOf: (scopeId: string) =>
+			db
+				.prepare(
+					`SELECT device_id FROM coordinator_scope_memberships
+					 WHERE scope_id = ? AND status = 'active' ORDER BY device_id`,
+				)
+				.pluck()
+				.all(scopeId) as string[],
+	};
+}

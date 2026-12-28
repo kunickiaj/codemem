@@ -213,7 +213,7 @@ function rows<T>(result: unknown): T[] {
 	return result as T[];
 }
 
-function groupBy<T>(list: readonly T[], keyOf: (item: T) => string): Map<string, T[]> {
+export function groupBy<T>(list: readonly T[], keyOf: (item: T) => string): Map<string, T[]> {
 	const groups = new Map<string, T[]>();
 	for (const item of list) {
 		const group = groups.get(keyOf(item));

@@ -395,6 +395,7 @@ import {
 	type TeamRosterEditOperations,
 	teamRosterEditOperations,
 } from "./coordinator-team-roster-commit.js";
+import { adoptedTurnOnGuards } from "./coordinator-turn-on.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
 interface D1RunResultLike {
@@ -965,6 +966,31 @@ async function writeUnlessRestoring(
 		return (await enrollmentWriteBatch(db, [guard, ...statements])).slice(1);
 	} catch (error) {
 		await access.explain(error);
+		throw error;
+	}
+}
+
+/**
+ * The write that turns a device on. An adopted group checks every Space first, and the batch
+ * fails when anything it checked has changed. Otherwise the usual rule for restored access.
+ */
+async function writeTurnOn(
+	db: D1DatabaseLike,
+	{ groupId, deviceId, publicKey }: { groupId: string; deviceId: string; publicKey: string },
+	statements: D1PreparedStatementLike[],
+) {
+	const backend = requireReadBatch(createRawD1AuthLinkBackend(db));
+	const checked = await adoptedTurnOnGuards(backend, { groupId, deviceId });
+	if (!checked) {
+		const restored = groupsRestoringDevice({ groupIds: [groupId], deviceId, publicKey });
+		return writeUnlessRestoring(db, restored, statements);
+	}
+	const guards = checked.map(({ sql, values }) => db.prepare(sql).bind(...values));
+	try {
+		const results = await enrollmentWriteBatch(db, [...guards, ...statements]);
+		return results.slice(guards.length);
+	} catch (error) {
+		if (isSnapshotChanged(error)) throw new CoordinatorMembershipError("scope_membership_changed");
 		throw error;
 	}
 }
@@ -3060,11 +3086,10 @@ export class D1CoordinatorStore implements CoordinatorStore {
 				const writes = [raise, write].map(({ sql, values }) =>
 					this.db.prepare(sql).bind(...values),
 				);
-				const [read, , result] = await writeUnlessRestoring(
-					this.db,
-					groupsRestoringDevice({ groupIds: [groupId], deviceId, publicKey }),
-					[before, ...writes],
-				);
+				const [read, , result] = await writeTurnOn(this.db, { groupId, deviceId, publicKey }, [
+					before,
+					...writes,
+				]);
 				wasOff = (read as { results?: { enabled: number }[] }).results?.[0]?.enabled === 0;
 				if (legacyDeviceWriteChanges(result) === 1) return { on: true, wasOff };
 			} else if (!input.storeKeyId) return { on: false, wasOff };

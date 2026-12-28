@@ -15,7 +15,8 @@ works as it did before migration `0067`.
 | Preview, prepare or commit a source attachment | Allowed | Refused | Refused |
 | Create a Space | Allowed | Allowed | Allowed, with an empty audience |
 | Edit who a Space admits | Refused | Refused | Allowed |
-| Enroll a device, turn it on or change its key, turn an inactive Space active, or unarchive the group | Allowed | Refused if it restores access | Refused if it restores access |
+| Turn a device on | Allowed | Refused if it restores access | Allowed if every Space where its access would return still admits it |
+| Enroll a device or change its key, turn an inactive Space active, or unarchive the group | Allowed | Refused if it restores access | Refused if it restores access |
 | Turn a device off, make a Space inactive, or archive the group | Allowed | Allowed | Allowed |
 
 - In an adopted group, removing a Team member also ends memberships. See
@@ -30,6 +31,8 @@ works as it did before migration `0067`.
   any kind of invitation, by owner sign-in and by a rejoin. A new device without such a
   membership can still enroll. In an adopted group, a Team can then give it access. See
   [Give a device access after an event](#give-a-device-access-after-an-event).
+- Turning the same device and key on is the one of these that an adopted group can allow.
+  See [Turn a device on in an adopted group](#turn-a-device-on-in-an-adopted-group).
 - The membership isn't revoked instead, because a revoked membership can't be granted
   again. An admin can revoke it directly. This rule then no longer refuses the change.
 - While a group is frozen, a device that is off and still has a membership can't be
@@ -201,6 +204,22 @@ A preview and a commit return these lists of device IDs:
   the edit can change 2,000 memberships. A larger one answers `413 audience_too_large`.
   Revoking, removing and blocking have no such limit.
 - After `503 audience_unavailable`, a commit may have been applied. Read the audience again.
+
+### What the admin's own device checks
+
+The coordinator can't see which devices an admin device refuses in its own sharing records. So the
+admin device checks its own records before it saves an edit:
+
+- It checks each device that gets a new or changed entry, and each device in `gains`. When it
+  refuses one of them, it saves nothing in any Space of the change. No option skips this.
+- It checks once for the review and again before each Space is saved.
+- An admin device without sharing records can't refuse anybody. The review says so.
+- A change to several Spaces is saved one Space at a time and stops at the first Space that isn't
+  saved. The result says which Spaces are saved, not saved, or not started.
+- When the coordinator doesn't answer, the device reads the audience again. If that doesn't show
+  whether the edit was saved, the result is `unknown`.
+
+`space-access-edit.ts` does this for the CLI and the Viewer.
 
 `coordinator-space-audience-plan.ts` works out an edit, `coordinator-space-audience-commit.ts`
 writes it, and `coordinator-space-audience-route.ts` serves both.
@@ -405,6 +424,30 @@ batch also ends the person's memberships in every active Space that names the Te
   `503 scope_membership_authority_unavailable`. Repeat the request after repairing the tables.
 
 `coordinator-team-member-removal-access.ts` holds these rules.
+
+## Turn a device on in an adopted group
+
+Turning a device off keeps its memberships, and turning it on makes them count again. In an
+adopted group, the coordinator allows that only when every active Space where the device holds
+a membership at or above the Space's epoch still admits it. Each Space is worked out by the
+rules of [Edit who a Space admits](#edit-who-a-space-admits), for this device only, as if it
+were on. Records about other devices don't stop it.
+
+- When every such Space admits the device, it is turned on. Its memberships move up one epoch
+  as for any turn-on, and a Team can then give it access to more Spaces.
+- When a Space refuses the device, or can't be worked out, the whole turn-on is refused.
+  Nothing changes and no access ends. An admin changes who that Space admits, then turns the
+  device on.
+- A membership below its Space's epoch gives no access, so its Space isn't asked. An inactive
+  Space isn't asked either. Making it active again is still refused while it has a membership.
+- The refusal is `409 scope_membership_managed` with `refused_spaces`, a list of
+  `{scope_id, label, reason}`. `reason` is one that an audience edit reports for a device it
+  doesn't admit, or why the Space can't be worked out. The list is empty when the group is too
+  large to check.
+- The write first checks that nothing read for this has changed, including that the group is
+  still adopted. When something has, the answer is `409 scope_membership_changed`. Try again.
+- A Team that hasn't reviewed a device refuses its turn-on, although a device that stayed on
+  keeps its access until someone edits the Space or the Team.
 
 ## Block a device
 

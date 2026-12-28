@@ -167,6 +167,9 @@ read is refused too. HTTP answers are `403`.
   back. "Lifting a removal by owner sign-in" needs a binding for the same device ID
   and key, and a removal that names the device ID with another key also stops the
   device that has the binding from signing in again.
+- A frozen group refuses the admin action while the device has a membership there. An
+  adopted group checks every Space first. See
+  [Turn a device on in an adopted group](coordinator-group-access.md#turn-a-device-on-in-an-adopted-group).
 - Turning on a device that is off also raises `membership_epoch` by one on each of
   its active memberships in the group's Spaces, in the same transaction or batch,
   including Spaces that are archived. The member list leaves out a device that is

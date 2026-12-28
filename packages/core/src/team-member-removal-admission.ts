@@ -1,6 +1,7 @@
 import type { Database } from "./db.js";
 import { deriveRecipientPolicyEffectiveDevicesFromDatabase } from "./recipient-policy-reconciliation.js";
 import { projectsHeldInScope } from "./scope-project-mappings.js";
+import { hasRefusal, type ScopeRefusal } from "./scope-refusal.js";
 import { teamMemberRemovalsForDevice } from "./team-member-removal-lookup.js";
 
 /*
@@ -50,10 +51,21 @@ export function teamMemberRemovalRefusesScope(
 	db: Database,
 	input: { scopeId: string; deviceId: string },
 ): boolean {
+	return hasRefusal(teamMemberRemovalRefusals(db, input));
+}
+
+/** Each Team whose removal of the device's person refuses the device the scope. */
+export function* teamMemberRemovalRefusals(
+	db: Database,
+	input: { scopeId: string; deviceId: string },
+): Generator<ScopeRefusal> {
 	const removals = teamMemberRemovalsForDevice(db, input.deviceId);
-	if (removals.length === 0) return false;
+	if (removals.length === 0) return;
 	const heldProjects = teamProjectsHeldInScope(db, input.scopeId);
-	return removals.some(({ teamId }) =>
-		heldProjects(teamId).some((projectId) => !policyAuthorizes(db, projectId, input.deviceId)),
-	);
+	for (const { teamId } of removals) {
+		const refuses = heldProjects(teamId).some(
+			(projectId) => !policyAuthorizes(db, projectId, input.deviceId),
+		);
+		if (refuses) yield { reason: "person_removed", teamId };
+	}
 }

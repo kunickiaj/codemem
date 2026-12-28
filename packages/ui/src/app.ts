@@ -24,6 +24,7 @@ import {
 import { mountOperationStatusHost } from "./components/operation-status";
 import { mountToastHost } from "./components/primitives/toast";
 import { PROJECT_FILTER_CHANGE, renderProjectFilter } from "./components/project-filter";
+import { installAdoptedGroupNotice } from "./lib/adopted-group";
 import * as api from "./lib/api";
 import type { ProjectScopeInventoryProject } from "./lib/api/sync";
 import { coordinatorAccessFromStatus } from "./lib/coordinator-access";
@@ -1106,6 +1107,7 @@ initializeViewerIcons();
 
 // Theme
 initThemeToggle($button("themeToggle"));
+installAdoptedGroupNotice();
 setTheme(getTheme());
 
 // Tabs

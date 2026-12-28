@@ -178,6 +178,40 @@ describe("a share route while Project shares are paused", () => {
 	});
 });
 
+describe("the adopted groups that the page reads", () => {
+	const read = async () => (await app().request("/api/sync/adopted-groups")).json();
+
+	it("lists the adopted groups, and says whether that is all of them", async () => {
+		coordinator("adopted");
+		expect(await read()).toEqual({ groups: ["group-a"], all: true });
+		coordinator("open");
+		configure({ ...ADMIN, sync_coordinator_groups: ["group-b"] });
+		expect(await read()).toEqual({ groups: [], all: false });
+	});
+
+	it("uses what it has seen on a device without the admin secret", async () => {
+		configure({
+			...ADMIN,
+			sync_coordinator_admin_secret: "",
+			sync_coordinator_groups: ["group-a", "group-b"],
+		});
+		rememberAdoptedCoordinatorGroup(store.db, { coordinatorUrl: URL, groupId: "group-a" });
+		expect(await read()).toEqual({ groups: ["group-a"], all: false });
+	});
+
+	it("answers about a group that this device isn't configured for", async () => {
+		configure({ ...ADMIN, sync_coordinator_groups: [] });
+		coordinator("adopted");
+		const answer = await app().request("/api/sync/adopted-groups?group_id=group-z");
+		expect(await answer.json()).toEqual({ groups: ["group-z"], all: true });
+	});
+
+	it("lists nothing without a coordinator", async () => {
+		configure({});
+		expect(await read()).toEqual({ groups: [], all: false });
+	});
+});
+
 describe("a route that is turned off", () => {
 	it.each(gated("off"))("%s refuses in an adopted group, with the reason", async (key) => {
 		coordinator("adopted");

@@ -24,6 +24,15 @@ export {
 	peerAddressPath,
 	peerAddressPathMessage,
 } from "./address-utils.js";
+export {
+	countSharingRecords,
+	type ExportedRefusal,
+	type ExportedTeam,
+	type RefusalExport,
+	type RefusalExportInput,
+	readRefusalExport,
+	type SharingRecordCounts,
+} from "./adoption-refusal-export.js";
 export * as Api from "./api-types.js";
 export { extractApplyPatchPaths, MUTATING_TOOL_NAMES } from "./apply-patch.js";
 export * from "./attribution-assessment.js";
@@ -534,6 +543,7 @@ export { coordinatorReadTeamGroupBindingsAction } from "./coordinator-team-group
 export { coordinatorListTeamMemberRemovalsAction } from "./coordinator-team-member-removal-client.js";
 export type { CoordinatorTeamMemberRemoval } from "./coordinator-team-member-removals.js";
 export type { TeamRosterContents } from "./coordinator-team-roster.js";
+export { CoordinatorTurnOnRefusedError } from "./coordinator-turn-on.js";
 export {
 	assertCoordinatorUrlAccepted,
 	type CoordinatorUrlRefusal,
@@ -1854,6 +1864,18 @@ export {
 	readShownRepositoryIdentitySnapshot,
 	savedProjectNames,
 } from "./shown-repository-identities.js";
+export {
+	type AccessReview,
+	type RefusedHere,
+	reviewSpaceAccess,
+	type SpaceAccessChange,
+	SpaceAccessChangeError,
+	type SpaceAccessContext,
+	type SpaceAccessProblem,
+	type SpaceAccessReview,
+	type SpaceSaveOutcome,
+	saveSpaceAccess,
+} from "./space-access-edit.js";
 export { type StaleGroup, staleGroups } from "./stale-groups.js";
 export { type CreatedMemory, MemoryStore, type MemoryStoreOptions } from "./store.js";
 export { removeNamesFromMetadata } from "./stored-memory-author.js";

@@ -512,6 +512,7 @@ import {
 	TEAM_ROSTER_SCHEMA_SQL,
 	TEAM_ROSTER_STORAGE_PRESENT_SQL,
 } from "./coordinator-team-roster-schema.js";
+import { adoptedTurnOnGuards } from "./coordinator-turn-on.js";
 import { readCodememConfigFile } from "./observer-config.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
@@ -670,6 +671,24 @@ function assertRestoresNoAccess(db: DatabaseType, restored: AuthLinkStatement): 
 	assertGroupAccessOpen(
 		readAccessStateSync(db, (layout, options) => restoredAccessVerdict(layout, restored, options)),
 	);
+}
+
+/** An adopted group's check of every Space, run again in the write, or the usual rule. */
+function assertMayTurnOn(
+	db: DatabaseType,
+	checked: readonly AuthLinkStatement[] | null,
+	restored: AuthLinkStatement,
+): void {
+	if (!checked) {
+		assertRestoresNoAccess(db, restored);
+		return;
+	}
+	try {
+		for (const { sql, values } of checked) db.prepare(sql).all(...values);
+	} catch (error) {
+		if (isSnapshotChanged(error)) throw new CoordinatorMembershipError("scope_membership_changed");
+		throw error;
+	}
 }
 
 function readAccessStateSync(
@@ -2473,7 +2492,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		assertLegacyDeviceScope(groupId, deviceId);
 		if (typeof enabled !== "boolean") throw new Error("invalid_input");
 		if (enabled) {
-			const { on, wasOff } = this.turnDeviceOn(groupId, deviceId);
+			const { on, wasOff } = await this.turnDeviceOn(groupId, deviceId);
 			const event = { event: "device_enabled", deviceId, groupIds: [groupId] } as const;
 			if (on && wasOff) await grantAccessAfterEvent(this.schemaBackend, event);
 			return on;
@@ -2487,8 +2506,13 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	}
 
 	/** Also says whether the device was off, because turning it on again changes nothing. */
-	private turnDeviceOn(groupId: string, deviceId: string): { on: boolean; wasOff: boolean } {
+	private async turnDeviceOn(
+		groupId: string,
+		deviceId: string,
+	): Promise<{ on: boolean; wasOff: boolean }> {
 		try {
+			const backend = requireReadBatch(this.schemaBackend);
+			const checked = await adoptedTurnOnGuards(backend, { groupId, deviceId });
 			return this.db
 				.transaction(() => {
 					const row = this.db
@@ -2506,8 +2530,9 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 						storeKeyId: this.hasRemovalSchema(),
 					};
 					if (publicKey !== null) {
-						assertRestoresNoAccess(
+						assertMayTurnOn(
 							this.db,
+							checked,
 							groupsRestoringDevice({ groupIds: [groupId], deviceId, publicKey }),
 						);
 						const raise = enableMembershipEpochStatement(input, nowISO());

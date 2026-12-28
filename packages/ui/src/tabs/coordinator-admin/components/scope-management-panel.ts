@@ -1,7 +1,9 @@
 import * as Collapsible from "@radix-ui/react-collapsible";
+import type { ComponentChildren } from "preact";
 import { Fragment, h } from "preact";
 import { RadixSwitch } from "../../../components/primitives/radix-switch";
 import { TextInput } from "../../../components/primitives/text-input";
+import { ADOPTED_GRANT, loadAdoptedGroups } from "../../../lib/adopted-group";
 import * as api from "../../../lib/api";
 import { showGlobalNotice } from "../../../lib/notice";
 import type { CachedCoordinatorAdminDevice } from "../../../lib/state";
@@ -140,6 +142,14 @@ async function mapWithConcurrency<T, R>(
 	return results;
 }
 
+function loadScopeSnapshot(groupId: string, includeInactive: boolean) {
+	return Promise.all([
+		api.loadCoordinatorAdminScopes(groupId, includeInactive),
+		api.loadCoordinatorAdminDevices(groupId, true),
+		loadAdoptedGroups({ groupId }),
+	]);
+}
+
 async function loadGroupScopeManagement(
 	groupId: string,
 	renderShell: () => void,
@@ -159,10 +169,10 @@ async function loadGroupScopeManagement(
 		coordinatorAdminState.groupScopeManagementDrafts.get(groupId)?.loadGeneration === generation;
 	renderShell();
 	try {
-		const [scopesPayload, devicesPayload] = await Promise.all([
-			api.loadCoordinatorAdminScopes(groupId, includeInactive),
-			api.loadCoordinatorAdminDevices(groupId, true),
-		]);
+		const [scopesPayload, devicesPayload, adopted] = await loadScopeSnapshot(
+			groupId,
+			includeInactive,
+		);
 		if (!isCurrent()) return;
 		const scopes = payloadItems<CoordinatorAdminScopeView>(scopesPayload);
 		const devices = payloadItems<CachedCoordinatorAdminDevice>(devicesPayload);
@@ -187,7 +197,7 @@ async function loadGroupScopeManagement(
 			}
 		});
 		if (!isCurrent()) return;
-		const latest = draftFor(groupId);
+		const latest = { ...draftFor(groupId), adopted: adopted.groups.includes(groupId) };
 		const allMemberEntries: Array<{
 			scopeId: string;
 			attempted: boolean;
@@ -545,6 +555,11 @@ async function revokeMember(
 	}
 }
 
+function memberList(draft: GroupScopeManagementDraft, rows: ComponentChildren) {
+	const note = draft.adopted ? h("div", { class: "peer-submeta" }, ADOPTED_GRANT) : null;
+	return h("div", { class: "coordinator-admin-scope-member-list" }, note, rows);
+}
+
 function renderMembershipRows(
 	groupId: string,
 	scope: CoordinatorAdminScopeView,
@@ -576,13 +591,12 @@ function renderMembershipRows(
 			"No devices are enrolled in this coordinator group yet. Enroll a device before granting this Space.",
 		);
 	}
-	return h(
-		"div",
-		{ class: "coordinator-admin-scope-member-list" },
+	return memberList(
+		draft,
 		rows.map((row) => {
 			const pendingKey = `${draft.actionPendingKind}:${scopeId}:${row.deviceId}`;
 			const pending = draft.actionPendingKey === pendingKey;
-			const canGrant = row.enabled && row.status !== "active";
+			const canGrant = !draft.adopted && row.enabled && row.status !== "active";
 			const canRevoke = row.status === "active";
 			const copy = spaceAccessDeviceCopy(row);
 			return h(

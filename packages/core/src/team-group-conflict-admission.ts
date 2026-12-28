@@ -1,4 +1,5 @@
 import type { Database } from "./db.js";
+import { hasRefusal, type ScopeRefusal } from "./scope-refusal.js";
 import { teamProjectsHeldInScope } from "./team-member-removal-admission.js";
 import { teamCoordinatorLinkConflicts } from "./team-member-removal-lookup.js";
 
@@ -45,17 +46,26 @@ export function teamGroupConflictRefusesScope(
 	db: Database,
 	input: { scopeId: string; deviceId: string },
 ): boolean {
+	return hasRefusal(teamGroupConflictRefusals(db, input));
+}
+
+/** Each Team with a conflicting coordinator group that refuses the device the scope. */
+export function* teamGroupConflictRefusals(
+	db: Database,
+	input: { scopeId: string; deviceId: string },
+): Generator<ScopeRefusal> {
 	const teams = conflictedTeams(db);
-	if (teams.length === 0) return false;
+	if (teams.length === 0) return;
 	const local = db.prepare(LOCAL_DEVICE_SQL).pluck().get();
 	if (typeof local === "string") {
-		if (input.deviceId === local) return false;
-		if (db.prepare(SAME_PERSON_SQL).get(input.deviceId, local)) return false;
+		if (input.deviceId === local) return;
+		if (db.prepare(SAME_PERSON_SQL).get(input.deviceId, local)) return;
 	}
 	const members = teams.filter((teamId) =>
 		Boolean(db.prepare(TEAM_MEMBER_DEVICE_SQL).get(input.deviceId, teamId)),
 	);
-	if (members.length === 0) return false;
+	if (members.length === 0) return;
 	const heldProjects = teamProjectsHeldInScope(db, input.scopeId);
-	return members.some((teamId) => heldProjects(teamId).length > 0);
+	for (const teamId of members)
+		if (heldProjects(teamId).length > 0) yield { reason: "team_in_conflict", teamId };
 }

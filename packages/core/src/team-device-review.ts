@@ -3,6 +3,7 @@ import type { Database } from "./db.js";
 import { wakeRecipientPoliciesForProjectIdentities } from "./device-identity-binding.js";
 import { TEAM_DEVICE_REVIEW_PROVENANCE } from "./recipient-policy-identifiers.js";
 import { readTeamDeviceEligibility } from "./team-device-eligibility-read.js";
+import { isLeftOutBySetup } from "./team-device-outright-refusal.js";
 import { isTeamMemberRemoved, teamCoordinatorLinkConflicts } from "./team-member-removal-lookup.js";
 import { isTeamRecoveryExcluded } from "./team-recovery-exclusions.js";
 import { isTeamRecoveryHeld } from "./team-recovery-holds.js";
@@ -140,25 +141,6 @@ export function listTeamReviewDevices(db: Database, teamId: string): TeamDeviceR
 	return { state: "listed", teamId, devices: reviewDevices(db, teamId) };
 }
 
-/**
- * Whether the Team's latest completed setup reviewed the device and did not include it.
- * Team recovery checks devices against that setup's manifest and refuses a device the
- * setup left out that is included now, so including it here would block recovery.
- */
-function setupLeftOut(db: Database, teamId: string, deviceId: string): boolean {
-	const decision = db
-		.prepare(
-			`SELECT reviewed.decision FROM legacy_team_setup_draft_devices AS reviewed
-			 WHERE reviewed.device_id = ? AND reviewed.attempt_id = (
-			   SELECT draft.attempt_id FROM legacy_team_setup_drafts AS draft
-			   WHERE draft.completed_team_id = ? AND draft.state = 'completed'
-			   ORDER BY draft.updated_at DESC, draft.attempt_id DESC LIMIT 1)`,
-		)
-		.pluck()
-		.get(deviceId, teamId);
-	return typeof decision === "string" && decision !== "included";
-}
-
 function teamProjectIdentities(db: Database, teamId: string): string[] {
 	return db
 		.prepare(
@@ -233,7 +215,7 @@ export function commitTeamDeviceDecision(
 				return { state: "rejected", error: "device_assignment_changed" };
 			if (isTeamRecoveryExcluded(db, input.teamId, input.deviceId))
 				return { state: "rejected", error: "device_left_out_by_recovery" };
-			if (input.decision === "included" && setupLeftOut(db, input.teamId, input.deviceId))
+			if (input.decision === "included" && isLeftOutBySetup(db, input.teamId, input.deviceId))
 				return { state: "rejected", error: "device_excluded_by_setup" };
 			const changed = decisionFor(db, input.teamId, row) !== input.decision;
 			if (changed) {
