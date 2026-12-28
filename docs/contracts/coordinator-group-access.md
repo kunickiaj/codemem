@@ -91,6 +91,10 @@ The job also asks for the group's state before each Project. In a group that is 
 the device has seen as adopted before, it sends nothing, creates no Space, and adds no local
 refusal. Changes that it had not sent yet stay unsent.
 
+A pass that is already running when the group is adopted can finish the one request that it was
+about to send, such as creating an empty Space. Once the device has seen the adoption, that pass
+adds or lifts no local refusal and moves no memory.
+
 ## Preview an adoption
 
 `POST /v1/admin/groups/:group_id/adoption/preview` returns what would change if the coordinator
