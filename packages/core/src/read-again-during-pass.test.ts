@@ -11,6 +11,8 @@ import {
 	SPACE,
 	text,
 } from "./memory-author-check-test-fixtures.js";
+import { resumeProjectScopeSync } from "./project-scope-resume.js";
+import { recordProjectScopeWithdrawal } from "./project-scope-withdrawal.js";
 import { answerAsAda, LAPTOP, openUnconfirmedStore } from "./reassigned-device-test-fixtures.js";
 import { SecretScanner } from "./secret-scanner.js";
 import { readSnapshotResume } from "./snapshot-resume.js";
@@ -22,7 +24,8 @@ import type { ReplicationOp, SyncMemorySnapshotItem } from "./types.js";
 
 /*
  * The laptop's changed key is approved from another process while a pass runs that has refused its
- * memories before. What that pass has read may not count as read.
+ * memories before. What that pass has read may not count as read. The same goes for a stopped
+ * Project that resumes, because a pass skips its changes until then.
  */
 
 vi.mock("./memory-author-switch.js", () => ({ MEMORY_AUTHOR_CHECK_ENABLED: true }));
@@ -63,8 +66,8 @@ function changesPage(ops: ReplicationOp[], params: URLSearchParams) {
 
 /**
  * The laptop with these memories in its history. One request brings one memory. `pruned` leaves only
- * its snapshot. `answerAt` answers the question while the request with this number is on its way, and
- * the one with the number `failAt` fails.
+ * its snapshot. `answerAt` answers the question, or runs `answer`, while the request with this number is
+ * on its way, and the one with the number `failAt` fails.
  */
 function laptop(
 	ops: ReplicationOp[],
@@ -73,6 +76,7 @@ function laptop(
 		answerAt = 0,
 		failAt = 0,
 		asked = "approve_key" as DeviceQuestionKind,
+		answer = () => expect(answerAsAda(db, LAPTOP, asked)).toBe(true),
 		afterAnswer = () => {},
 	} = {},
 ) {
@@ -85,7 +89,7 @@ function laptop(
 	let requests = 0;
 	const execute: RequestJsonExecutor = async (_method, url) => {
 		if (++requests === answerAt) {
-			expect(answerAsAda(db, LAPTOP, asked)).toBe(true);
+			answer();
 			afterAnswer();
 		}
 		if (requests === failAt) throw new Error("connection lost");
@@ -203,4 +207,26 @@ it("saves its position when it records the first key of a device", async () => {
 	expect(await pass()).toMatchObject({ ok: true, opsIn: 3 });
 	expect(db.prepare("SELECT source FROM memory_author_keys").all()).toHaveLength(1);
 	expect(position().read[0]).toBe(cursorOf(three[2] as ReplicationOp));
+});
+
+it("reads a stopped Project from the start when it resumes while a pass waits for changes", async () => {
+	db.exec("DELETE FROM memory_author_keys");
+	const now = "2026-12-10T00:00:00.000Z";
+	const project = { scopeId: SPACE, canonicalProjectIdentity: "project", groupId: "group-1", now };
+	const resume = () => resumeProjectScopeSync(db, { scopeId: SPACE, deviceId: SELF, now });
+	const ops = three.slice(0, 1);
+	const { pass, position } = laptop(ops, {
+		answerAt: 4,
+		answer: () => expect(resume()).toMatchObject({ resumed: true }),
+	});
+	for (const _pass of [1, 2]) await pass();
+	ops.push(...three.slice(1));
+	recordProjectScopeWithdrawal(db, project);
+	await pass();
+	expect(held()).toEqual(["memory 1"]);
+	expect(position().read[0]).toBe(cursorOf(three[1] as ReplicationOp));
+	expect(await pass()).toMatchObject({ ok: true });
+	expect(position()).toEqual(NOTHING_READ);
+	for (const _pass of [1, 2, 3]) expect(await pass()).toMatchObject({ ok: true });
+	expect(held()).toEqual(allThree);
 });
