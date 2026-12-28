@@ -146,7 +146,7 @@ function loadScopeSnapshot(groupId: string, includeInactive: boolean) {
 	return Promise.all([
 		api.loadCoordinatorAdminScopes(groupId, includeInactive),
 		api.loadCoordinatorAdminDevices(groupId, true),
-		loadAdoptedGroups(),
+		loadAdoptedGroups({ groupId }),
 	]);
 }
 

@@ -10,17 +10,18 @@ export const ADOPTED_GRANT =
 	"The coordinator manages this group's Spaces, so a device can't be added to a Space here.";
 
 export interface AdoptedGroups {
-	/** The configured groups that are adopted, as far as this device can tell. */
+	/** The groups asked about that are adopted, as far as this device can tell. */
 	groups: string[];
-	/** Whether every configured group is one of them. */
+	/** Whether every group asked about is one of them. */
 	all: boolean;
 }
 
 /** A failed read turns nothing off. The server refuses the change all the same. */
-export async function loadAdoptedGroups(options: { signal?: AbortSignal } = {}) {
+export async function loadAdoptedGroups(options: { groupId?: string; signal?: AbortSignal } = {}) {
 	const none: AdoptedGroups = { groups: [], all: false };
 	try {
-		const response = await fetch("/api/sync/adopted-groups", { signal: options.signal });
+		const query = options.groupId ? `?group_id=${encodeURIComponent(options.groupId)}` : "";
+		const response = await fetch(`/api/sync/adopted-groups${query}`, { signal: options.signal });
 		if (!response.ok) return none;
 		const body = (await response.json()) as Partial<AdoptedGroups> | null;
 		if (!Array.isArray(body?.groups)) return none;

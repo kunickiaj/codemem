@@ -30,10 +30,8 @@ describe("granting a device in a group whose Spaces the coordinator manages", ()
 		["group-a", false],
 		["group-b", true],
 	])("with %s adopted, offers the grant for group-a: %s", async (adopted, offered) => {
-		vi.stubGlobal(
-			"fetch",
-			vi.fn(async () => Response.json({ groups: [adopted], all: false })),
-		);
+		const fetch = vi.fn(async (_path: string) => Response.json({ groups: [adopted], all: false }));
+		vi.stubGlobal("fetch", fetch);
 		completeSurfaceRefresh(coordinatorAdminState.recovery, "status");
 		completeSurfaceRefresh(coordinatorAdminState.recovery, "groups");
 		const mount = document.createElement("div");
@@ -46,6 +44,8 @@ describe("granting a device in a group whose Spaces the coordinator manages", ()
 		openGroupScopeManagement("group-a", renderShell);
 
 		await vi.waitFor(() => expect(mount.textContent).toContain("Laptop"));
+		// The panel's own group, which needn't be one that this device is configured for.
+		expect(fetch.mock.calls[0]?.[0]).toBe("/api/sync/adopted-groups?group_id=group-a");
 		expect(mount.textContent?.includes("Grant access")).toBe(offered);
 		expect(mount.textContent?.includes(ADOPTED_GRANT)).toBe(!offered);
 	});

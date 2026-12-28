@@ -2135,4 +2135,24 @@ describe("Team setup in a group whose Spaces the coordinator manages", () => {
 		expect(document.body.textContent?.includes("Legacy Team")).toBe(offered);
 		expect(document.body.textContent?.includes(ADOPTED_TEAM_SETUP)).toBe(!offered);
 	});
+
+	it("offers setup again after a refresh finds a group that isn't adopted", async () => {
+		let all = true;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => Response.json({ groups: ["group-a"], all })),
+		);
+		const refreshed = async () => {
+			mount(intent(), { teamSetupSummary: { version: 1, candidates: [...candidates] } });
+			await act(async () => {
+				await new Promise((done) => setTimeout(done, 0));
+			});
+		};
+		await refreshed();
+		expect(document.body.textContent).toContain(ADOPTED_TEAM_SETUP);
+		all = false;
+		await refreshed();
+		expect(document.body.textContent).toContain("Legacy Team");
+		expect(document.body.textContent).not.toContain(ADOPTED_TEAM_SETUP);
+	});
 });

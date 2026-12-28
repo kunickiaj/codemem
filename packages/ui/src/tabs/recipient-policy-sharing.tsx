@@ -1013,7 +1013,7 @@ function TeamSetupStatus({ options }: { options: TeamSetupOptions }) {
 			if (!read.signal.aborted) setOff(adopted.all);
 		});
 		return () => read.abort();
-	}, [offersSetup]);
+	}, [offersSetup, options.teamSetupSummary]);
 	if (off && offersSetup) {
 		return <p className="small recipient-policy-sharing-empty">{ADOPTED_TEAM_SETUP}</p>;
 	}

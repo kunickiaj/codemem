@@ -199,6 +199,13 @@ describe("the adopted groups that the page reads", () => {
 		expect(await read()).toEqual({ groups: ["group-a"], all: false });
 	});
 
+	it("answers about a group that this device isn't configured for", async () => {
+		configure({ ...ADMIN, sync_coordinator_groups: [] });
+		coordinator("adopted");
+		const answer = await app().request("/api/sync/adopted-groups?group_id=group-z");
+		expect(await answer.json()).toEqual({ groups: ["group-z"], all: true });
+	});
+
 	it("lists nothing without a coordinator", async () => {
 		configure({});
 		expect(await read()).toEqual({ groups: [], all: false });
