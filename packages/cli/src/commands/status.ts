@@ -8,11 +8,14 @@ import {
 	isIncomplete,
 	type OperationalStatusSnapshot,
 	outdatedPeerMessage,
+	type RefusedAccessReport,
 	type RefusedGroup,
 	readCodememConfigFile,
 	readCodememConfigFileAtPath,
 	readCoordinatorSyncConfig,
+	readRefusedAccessReport,
 	readViewerPidFile,
+	refusedAccessSummary,
 	resolveDbPath,
 	SENT_PERSON_TRIGGER,
 	type UnappliedReport,
@@ -81,6 +84,8 @@ export interface OperationalStatusReport {
 		unapplied?: Omit<UnappliedReport, "entries">;
 		/** Coordinator groups that refuse this device. Missing without one. */
 		refused_groups?: RefusedGroup[];
+		/** Places where a device that this one refuses still has access. Missing without one. */
+		refused_access?: number;
 		restored_groups?: string[];
 	};
 	maintenance: { state: MaintenanceState };
@@ -105,6 +110,7 @@ export interface StatusDependencies {
 	resolveDbPath: (path?: string) => string;
 	connectReadOnly: typeof connectReadOnly;
 	collectDatabase: typeof collectOperationalStatus;
+	readRefusedAccess: typeof readRefusedAccessReport;
 	embeddingDisabled: () => boolean;
 	fetch: typeof fetch;
 	isProcessRunning: (pid: number) => boolean | null;
@@ -142,6 +148,7 @@ const defaultDependencies: StatusDependencies = {
 	resolveDbPath,
 	connectReadOnly,
 	collectDatabase: collectOperationalStatus,
+	readRefusedAccess: readRefusedAccessReport,
 	embeddingDisabled: isEmbeddingDisabled,
 	fetch,
 	isProcessRunning: (pid) => {
@@ -553,6 +560,67 @@ function recentFailureCutoff(checkedAt: Date): string {
 	return new Date(checkedAt.getTime() - RECENT_FAILURE_WINDOW_MS).toISOString();
 }
 
+/** Says what an admin has to end by hand, and returns the count for the report. */
+function addRefusedAccessAttention(
+	report: RefusedAccessReport | null,
+	now: Date,
+	attention: StatusAttention[],
+): { refused_access?: number } {
+	const summary = report && refusedAccessSummary(report, now);
+	if (!report || !summary) return {};
+	attention.push({
+		code: "refused_access_in_adopted_group",
+		severity: "warning",
+		message: `${summary} Run \`codemem sync doctor\` to check now.`,
+	});
+	if (report.state !== "checked" || report.entries.length === 0) return {};
+	return { refused_access: report.entries.length };
+}
+
+interface StatusDatabaseRead {
+	databaseState: DatabaseState;
+	snapshot: OperationalStatusSnapshot | null;
+	refusedAccess: RefusedAccessReport | null;
+}
+
+/** It reads what was last found and asks the coordinator nothing. Null when it can't be read. */
+function lastRefusedAccess(
+	deps: StatusDependencies,
+	source: Parameters<typeof readRefusedAccessReport>[0],
+): RefusedAccessReport | null {
+	try {
+		return deps.readRefusedAccess(source);
+	} catch {
+		return null;
+	}
+}
+
+function readStatusDatabase(
+	deps: StatusDependencies,
+	input: { dbPath: string; config: Record<string, unknown>; checkedAt: Date; json: boolean },
+): StatusDatabaseRead {
+	const { dbPath, config, checkedAt } = input;
+	const unread = { snapshot: null, refusedAccess: null };
+	if (!deps.exists(dbPath)) return { databaseState: "missing", ...unread };
+	let db: ReturnType<typeof connectReadOnly>;
+	try {
+		db = deps.connectReadOnly(dbPath, { warn: input.json ? () => {} : deps.writeStderr });
+	} catch {
+		return { databaseState: "unavailable", ...unread };
+	}
+	try {
+		const snapshot = deps.collectDatabase(db, {
+			embeddingDisabled: deps.embeddingDisabled(),
+			recentFailureCutoff: recentFailureCutoff(checkedAt),
+			coordinator: readCoordinatorSyncConfig(config),
+		});
+		const refusedAccess = lastRefusedAccess(deps, { db, dbPath, config, now: checkedAt });
+		return { databaseState: "ready", snapshot, refusedAccess };
+	} finally {
+		db.close();
+	}
+}
+
 export async function collectStatusReport(
 	opts: StatusOptions,
 	deps: StatusDependencies = defaultDependencies,
@@ -560,30 +628,8 @@ export async function collectStatusReport(
 	const checkedAt = deps.now();
 	const config = deps.readConfig(opts.config);
 	const dbPath = deps.resolveDbPath(resolveDbOpt(opts));
-	let databaseState: DatabaseState = "missing";
-	let snapshot: OperationalStatusSnapshot | null = null;
-	if (deps.exists(dbPath)) {
-		let db: ReturnType<typeof connectReadOnly> | null = null;
-		try {
-			db = deps.connectReadOnly(dbPath, {
-				warn: opts.json ? () => {} : deps.writeStderr,
-			});
-		} catch {
-			databaseState = "unavailable";
-		}
-		if (db) {
-			try {
-				snapshot = deps.collectDatabase(db, {
-					embeddingDisabled: deps.embeddingDisabled(),
-					recentFailureCutoff: recentFailureCutoff(checkedAt),
-					coordinator: readCoordinatorSyncConfig(config),
-				});
-				databaseState = "ready";
-			} finally {
-				db.close();
-			}
-		}
-	}
+	const read = readStatusDatabase(deps, { dbPath, config, checkedAt, json: Boolean(opts.json) });
+	const { databaseState, snapshot, refusedAccess } = read;
 
 	// The current location, then where a Viewer from an earlier release wrote it.
 	const parsedPid = parseViewerPidRecord(
@@ -608,6 +654,7 @@ export async function collectStatusReport(
 		checkedAt,
 		attention,
 	);
+	const refused = addRefusedAccessAttention(refusedAccess, checkedAt, attention);
 	const ok = !attention.some((item) => item.severity === "error");
 	return {
 		checked_at: checkedAt.toISOString(),
@@ -615,7 +662,7 @@ export async function collectStatusReport(
 		version: VERSION,
 		database: { state: databaseState },
 		runtime: runtime.pid ? { viewer: runtime.state, pid: runtime.pid } : { viewer: runtime.state },
-		sync,
+		sync: { ...sync, ...refused },
 		...subsystems,
 		attention: boundAttention(attention),
 	};

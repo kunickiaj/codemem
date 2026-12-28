@@ -1,0 +1,623 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { connect, ensureDeviceIdentity, MemoryStore, verifySignature } from "@codemem/core";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createCoordinatorApp } from "../../../core/src/coordinator-api.js";
+import { setupStore } from "../../../core/src/coordinator-auth-store-test-fixtures.js";
+import { deviceKey } from "../../../core/src/coordinator-device-headless-link-test-fixtures.js";
+import { closeGroup } from "../../../core/src/coordinator-group-access-gate-test-harness.js";
+import { initTestSchema } from "../../../core/src/test-utils.js";
+import { createApp } from "../index.js";
+
+const URL = "https://coordinator.invalid";
+const SECRET = "fixture-admin";
+const GROUP = "group-a";
+const SPACE = "space-1";
+const BASE = "/api/sync/space-access";
+const ONE = `${BASE}/${GROUP}/${SPACE}`;
+
+let directory: string;
+let store: MemoryStore;
+
+const configure = (value: Record<string, unknown> = {}) =>
+	writeFileSync(
+		join(directory, "config.json"),
+		JSON.stringify({
+			sync_coordinator_url: URL,
+			sync_coordinator_groups: [GROUP],
+			sync_coordinator_admin_secret: SECRET,
+			...value,
+		}),
+	);
+
+beforeEach(() => {
+	directory = mkdtempSync(join(tmpdir(), "space-access-"));
+	vi.stubEnv("CODEMEM_CONFIG", join(directory, "config.json"));
+	vi.stubEnv("CODEMEM_KEYS_DIR", join(directory, "keys"));
+	vi.stubEnv("CODEMEM_SYNC_KEY_STORE", "file");
+	for (const name of ["URL", "GROUP", "GROUPS", "ADMIN_SECRET"])
+		vi.stubEnv(`CODEMEM_SYNC_COORDINATOR_${name}`, undefined);
+	configure();
+	const dbPath = join(directory, "db.sqlite");
+	const db = connect(dbPath);
+	initTestSchema(db);
+	db.close();
+	store = new MemoryStore(dbPath);
+});
+
+afterEach(() => {
+	store.close();
+	vi.unstubAllEnvs();
+	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
+	rmSync(directory, { recursive: true, force: true });
+});
+
+/**
+ * A real coordinator with an adopted group of this device, which has no access, and `laptop`,
+ * which has access to the Space and an entry for it. `phone` has neither.
+ */
+async function coordinator(state: "adopted" | "open" = "adopted") {
+	const remote = setupStore("SQLite");
+	vi.spyOn(remote.store, "close").mockResolvedValue();
+	const app = createCoordinatorApp({
+		storeFactory: () => remote.store,
+		runtime: { adminSecret: () => SECRET, now: () => new Date().toISOString() },
+		requestVerifier: async (input) =>
+			verifySignature({ ...input, bodyBytes: Buffer.from(input.bodyBytes) }),
+	});
+	const [deviceId, fingerprint] = ensureDeviceIdentity(store.db, {
+		keysDir: join(directory, "keys"),
+	});
+	const publicKey = store.db.prepare("SELECT public_key FROM sync_device").pluck().get() as string;
+	const laptop = deviceKey("laptop");
+	const phone = deviceKey("phone");
+	await remote.store.createGroup(GROUP);
+	await remote.store.enrollDevice(GROUP, {
+		deviceId,
+		publicKey,
+		fingerprint,
+		displayName: "Admin Mac",
+	});
+	await remote.store.enrollDevice(GROUP, { ...laptop, displayName: "Laptop" });
+	await remote.store.enrollDevice(GROUP, { ...phone, displayName: "Phone" });
+	await remote.store.createScope({
+		scopeId: SPACE,
+		label: "Team code",
+		groupId: GROUP,
+		coordinatorId: "coordinator",
+	});
+	await remote.store.grantScopeMembership({
+		scopeId: SPACE,
+		deviceId: laptop.deviceId,
+		effectId: "grant",
+	});
+	const run = async (sql: string, ...values: string[]) => remote.db.prepare(sql).run(...values);
+	if (state === "adopted") {
+		await closeGroup(run, GROUP, "adopted");
+		await run(
+			"INSERT INTO coordinator_managed_scopes VALUES (?, 'coordinator', ?, 1)",
+			SPACE,
+			GROUP,
+		);
+		await run(
+			"INSERT INTO coordinator_space_audience_entries VALUES (?, 'device', ?, ?, NULL)",
+			SPACE,
+			laptop.deviceId,
+			laptop.fingerprint,
+		);
+	}
+	vi.stubGlobal("fetch", (url: string, init?: RequestInit) => app.request(url, init));
+	const access = () =>
+		remote.db
+			.prepare(
+				"SELECT device_id FROM coordinator_scope_memberships WHERE status = 'active' ORDER BY device_id",
+			)
+			.pluck()
+			.all();
+	const rekey = async (target: string) => {
+		const next = deviceKey(`${target}-new`);
+		await remote.store.enrollDevice(GROUP, { ...next, deviceId: target });
+	};
+	/** Files a Project into the Space, as another admin's change would. */
+	const file = (name: string, revision = 1) =>
+		run(
+			`INSERT OR REPLACE INTO coordinator_project_spaces
+			 VALUES ('${GROUP}', ?, '${SPACE}', '[]', ${revision}, 'then')`,
+			name,
+		);
+	return { selfId: deviceId, laptop, phone, access, rekey, file, remote, app };
+}
+
+type Answer = Record<string, unknown> & {
+	devices?: unknown[];
+	revision?: number;
+	gains?: unknown[];
+	staysRemoved?: unknown[];
+	inventory?: string;
+	digest?: string;
+	projects?: string[] | null;
+	projectsDigest?: string;
+	detail?: string;
+	needsUpgradeConfirmation?: boolean;
+};
+
+async function call(path: string, body?: Record<string, unknown>) {
+	const app = createApp({ storeFactory: () => store });
+	const response = await app.request(path, {
+		method: body ? "POST" : "GET",
+		headers: { "Content-Type": "application/json" },
+		body: body && JSON.stringify(body),
+	});
+	return { status: response.status, body: (await response.json()) as Answer };
+}
+
+const errorOf = async (path: string, body?: Record<string, unknown>) => {
+	const answer = await call(path, body);
+	return [answer.status, answer.body.error];
+};
+
+async function review(deviceIds: string[]) {
+	const { body: space } = await call(ONE);
+	const edit = { revision: space.revision, inventory: space.inventory, deviceIds };
+	const { body: preview } = await call(`${ONE}/preview`, edit);
+	return { edit, preview };
+}
+
+describe("Space access in an adopted group", () => {
+	it("lists the group's Spaces, this device being in none of them", async () => {
+		await coordinator();
+		expect((await call(BASE)).body).toEqual({
+			spaces: [{ groupId: GROUP, spaceId: SPACE, name: "Team code" }],
+		});
+	});
+
+	it("says which devices are chosen and have access, by name", async () => {
+		const { laptop, phone, selfId } = await coordinator();
+		const { body } = await call(ONE);
+		expect(body).toMatchObject({ revision: 1, personAndTeamEntries: 0 });
+		expect(body.devices).toEqual([
+			expect.objectContaining({ deviceId: selfId, name: "Admin Mac", thisDevice: true }),
+			expect.objectContaining({ deviceId: laptop.deviceId, selected: true, hasAccess: true }),
+			expect.objectContaining({ deviceId: phone.deviceId, selected: false, hasAccess: false }),
+		]);
+		expect(JSON.stringify(body)).not.toContain(laptop.fingerprint);
+	});
+
+	it("previews who gains and loses access, then saves that", async () => {
+		const { laptop, phone, access } = await coordinator();
+		const { edit, preview } = await review([phone.deviceId]);
+		expect(preview).toMatchObject({ gains: [{ name: "Phone" }], loses: [{ name: "Laptop" }] });
+		expect(access()).toEqual([laptop.deviceId]);
+
+		const saved = await call(`${ONE}/commit`, {
+			...edit,
+			digest: preview.digest,
+			projectsDigest: preview.projectsDigest,
+			adminDevicesUpgraded: preview.needsUpgradeConfirmation,
+		});
+
+		expect(saved).toEqual({ status: 200, body: { revision: 2 } });
+		expect(access()).toEqual([phone.deviceId]);
+	});
+
+	it("gives no access to a device that this device refuses", async () => {
+		const { phone, laptop, access } = await coordinator();
+		const { edit, preview } = await review([laptop.deviceId, phone.deviceId]);
+		store.db
+			.prepare(
+				`INSERT INTO recipient_policy_deny_overlays(canonical_project_identity, scope_id,
+				 device_id, generation, reason_code, created_at, updated_at)
+				 VALUES ('project', ?, ?, 1, 'removed', 'then', 'then')`,
+			)
+			.run(SPACE, phone.deviceId);
+
+		const refused = await call(`${ONE}/preview`, edit);
+		expect(refused.body).toMatchObject({ refusedHere: [{ name: "Phone" }] });
+		const body = {
+			...edit,
+			digest: preview.digest,
+			projectsDigest: preview.projectsDigest,
+			adminDevicesUpgraded: true,
+		};
+		expect(await errorOf(`${ONE}/commit`, body)).toEqual([409, "space_access_device_refused_here"]);
+		expect(access()).toEqual([laptop.deviceId]);
+	});
+
+	it("saves nothing when the Space changed after the preview", async () => {
+		const { laptop, phone, access } = await coordinator();
+		const { edit, preview } = await review([laptop.deviceId, phone.deviceId]);
+		const body = {
+			...edit,
+			digest: preview.digest,
+			projectsDigest: preview.projectsDigest,
+			adminDevicesUpgraded: true,
+		};
+		await call(`${ONE}/commit`, body);
+
+		expect(await errorOf(`${ONE}/commit`, body)).toEqual([409, "space_access_changed"]);
+		expect(await errorOf(`${ONE}/preview`, edit)).toEqual([409, "space_access_changed"]);
+		expect(access()).toHaveLength(2);
+	});
+
+	it("saves nothing for a digest that wasn't previewed", async () => {
+		const { laptop, access } = await coordinator();
+		const { body: space } = await call(ONE);
+		const body = {
+			revision: 1,
+			inventory: space.inventory,
+			deviceIds: [],
+			digest: "0".repeat(64),
+			projectsDigest: "0".repeat(64),
+			adminDevicesUpgraded: true,
+		};
+		expect(await errorOf(`${ONE}/commit`, body)).toEqual([409, "space_access_changed"]);
+		expect(access()).toEqual([laptop.deviceId]);
+	});
+});
+
+describe("what the person saw of a change to Space access", () => {
+	it("saves nothing for a key that replaced the one the person chose", async () => {
+		const { phone, rekey, access, laptop } = await coordinator();
+		const { body: space } = await call(ONE);
+		await rekey(phone.deviceId);
+		const edit = { revision: 1, inventory: space.inventory, deviceIds: [phone.deviceId] };
+		expect(await errorOf(`${ONE}/preview`, edit)).toEqual([409, "space_access_changed"]);
+		expect(access()).toEqual([laptop.deviceId]);
+	});
+
+	it("leaves a device unchosen when its key changed since it got access", async () => {
+		const { laptop, remote } = await coordinator();
+		// The entry was written for a key that the device has since replaced.
+		remote.db
+			.prepare("UPDATE coordinator_space_audience_entries SET key_fingerprint = ?")
+			.run("a".repeat(64));
+		const { body } = await call(ONE);
+		expect(body.devices).toContainEqual(
+			expect.objectContaining({ deviceId: laptop.deviceId, selected: false, keyChanged: true }),
+		);
+	});
+});
+
+describe("how Space access shows devices and their keys", () => {
+	it("shows enough of two IDs that start alike", async () => {
+		const { remote } = await coordinator();
+		for (const suffix of ["one", "two"])
+			await remote.store.enrollDevice(GROUP, {
+				...deviceKey(`same-start-${suffix}`),
+				deviceId: `shared-prefix-${suffix}`,
+				displayName: "Laptop",
+			});
+		const { body } = await call(ONE);
+		const shown = (body.devices as Array<{ deviceId: string; shortId: string }>).filter((device) =>
+			device.deviceId.startsWith("shared-prefix-"),
+		);
+		expect(shown.map((device) => device.shortId).sort()).toEqual([
+			"shared-prefix-o",
+			"shared-prefix-t",
+		]);
+	});
+
+	it("drops the old entry of a changed key only when the person says so", async () => {
+		const { laptop, phone, remote } = await coordinator();
+		const stale = "a".repeat(64);
+		const entries = () =>
+			remote.db
+				.prepare("SELECT key_fingerprint FROM coordinator_space_audience_entries")
+				.pluck()
+				.all();
+		remote.db
+			.prepare("UPDATE coordinator_space_audience_entries SET key_fingerprint = ?")
+			.run(stale);
+		const { body: space } = await call(ONE);
+		const edit = {
+			revision: space.revision,
+			inventory: space.inventory,
+			deviceIds: [phone.deviceId],
+		};
+
+		expect(await errorOf(`${ONE}/preview`, edit)).toEqual([409, "space_access_key_choice_needed"]);
+		expect(entries()).toEqual([stale]);
+
+		const chosen = { ...edit, removeOldEntries: [laptop.deviceId] };
+		const { body: preview } = await call(`${ONE}/preview`, chosen);
+		const body = {
+			...chosen,
+			digest: preview.digest,
+			projectsDigest: preview.projectsDigest,
+			adminDevicesUpgraded: true,
+		};
+		expect((await call(`${ONE}/commit`, body)).status).toBe(200);
+		expect(entries()).toEqual([phone.fingerprint]);
+	});
+
+	it("tells apart two devices with one name", async () => {
+		const { phone, remote } = await coordinator();
+		remote.db
+			.prepare("UPDATE enrolled_devices SET display_name = 'Laptop' WHERE device_id = ?")
+			.run(phone.deviceId);
+		const { preview } = await review([phone.deviceId]);
+		const [gained] = preview.gains as Array<{ name: string; shortId: string }>;
+		expect(gained).toEqual({ name: "Laptop", shortId: expect.any(String) });
+		expect(phone.deviceId.startsWith(gained?.shortId ?? "none")).toBe(true);
+	});
+});
+
+describe("what Space access refuses and can't confirm", () => {
+	it("names a chosen device that was removed earlier and stays without access", async () => {
+		const { laptop, phone } = await coordinator();
+		const first = await review([phone.deviceId]);
+		const body = {
+			...first.edit,
+			digest: first.preview.digest,
+			projectsDigest: first.preview.projectsDigest,
+			adminDevicesUpgraded: true,
+		};
+		expect((await call(`${ONE}/commit`, body)).status).toBe(200);
+		const again = await review([phone.deviceId, laptop.deviceId]);
+		expect(again.preview.staysRemoved).toMatchObject([{ name: "Laptop" }]);
+	});
+
+	it("doesn't say that nothing was saved when the answer to a save is an error", async () => {
+		const { phone, app } = await coordinator();
+		const { edit, preview } = await review([phone.deviceId]);
+		vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+			init?.method === "POST" && url.endsWith("/audience/reviewed-projects")
+				? Promise.resolve(Response.json({ error: "audience_unavailable" }, { status: 503 }))
+				: app.request(url, init),
+		);
+		const body = {
+			...edit,
+			digest: preview.digest,
+			projectsDigest: preview.projectsDigest,
+			adminDevicesUpgraded: true,
+		};
+		expect(await errorOf(`${ONE}/commit`, body)).toEqual([502, "space_access_unconfirmed"]);
+	});
+
+	it.each([
+		["no revision", { deviceIds: [] }],
+		["a device list that isn't one", { revision: 1, deviceIds: "all" }],
+		["a device ID that isn't text", { revision: 1, deviceIds: [1] }],
+	])("refuses a change with %s", async (_name, body) => {
+		await coordinator();
+		expect(await errorOf(`${ONE}/preview`, body)).toEqual([400, "space_access_invalid_input"]);
+	});
+
+	it("refuses a device that isn't in the group, and a Space of another group", async () => {
+		await coordinator();
+		const { body: space } = await call(ONE);
+		const unknown = { revision: 1, inventory: space.inventory, deviceIds: ["nobody"] };
+		expect(await errorOf(`${ONE}/preview`, unknown)).toEqual([409, "space_access_device_unknown"]);
+		expect(await errorOf(`${BASE}/group-b/${SPACE}`)).toEqual([
+			404,
+			"space_access_space_not_found",
+		]);
+	});
+
+	it("does nothing for a group that isn't adopted", async () => {
+		const { laptop, access } = await coordinator("open");
+		expect((await call(BASE)).body).toEqual({ spaces: [] });
+		const body = { revision: 0, inventory: "i", deviceIds: [], digest: "d" };
+		expect(await errorOf(`${ONE}/commit`, body)).toEqual([409, "space_access_group_not_adopted"]);
+		expect(access()).toEqual([laptop.deviceId]);
+	});
+
+	it("sends nothing from a device without the admin secret", async () => {
+		await coordinator();
+		configure({ sync_coordinator_admin_secret: "" });
+		const sent = vi.fn();
+		vi.stubGlobal("fetch", sent);
+		expect((await call(BASE)).body).toEqual({ spaces: [] });
+		expect(await errorOf(ONE)).toEqual([403, "space_access_needs_admin_device"]);
+		expect(sent).not.toHaveBeenCalled();
+	});
+
+	it("says when the coordinator can't be reached", async () => {
+		await coordinator();
+		vi.stubGlobal("fetch", () => Promise.reject(new TypeError("fetch failed")));
+		expect(await errorOf(ONE)).toEqual([503, "space_access_unavailable"]);
+	});
+});
+
+const confirmed = ({ edit, preview }: Awaited<ReturnType<typeof review>>) => ({
+	...edit,
+	digest: preview.digest,
+	projectsDigest: preview.projectsDigest,
+	adminDevicesUpgraded: true,
+});
+
+/** Sends each request for a coordinator's audience route to `answer` first. */
+function intercept(
+	app: { request: (url: string, init?: RequestInit) => Response | Promise<Response> },
+	answer: (url: string, init?: RequestInit) => Promise<Response | null>,
+) {
+	vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+		return (await answer(url, init)) ?? app.request(url, init);
+	});
+}
+
+describe("the Projects filed in a Space", () => {
+	it("are in the preview, by name, and the save takes them as reviewed", async () => {
+		const { phone, file, access } = await coordinator();
+		await file("orchard");
+		await file("garden");
+		const reviewed = await review([phone.deviceId]);
+
+		expect(reviewed.preview.projects).toEqual(["garden", "orchard"]);
+		expect((await call(`${ONE}/commit`, confirmed(reviewed))).status).toBe(200);
+		expect(access()).toEqual([phone.deviceId]);
+	});
+
+	it("are an empty list when none are filed", async () => {
+		const { phone } = await coordinator();
+		expect((await review([phone.deviceId])).preview.projects).toEqual([]);
+	});
+
+	it.each([
+		["a Project was filed", "orchard", 1],
+		["a filed Project's record changed", "garden", 2],
+	])("stop the save when %s after the preview", async (_name, project, revision) => {
+		const { laptop, phone, file, access } = await coordinator();
+		await file("garden");
+		const reviewed = await review([phone.deviceId]);
+		await file(project, revision);
+
+		const answer = await call(`${ONE}/commit`, confirmed(reviewed));
+		expect([answer.status, answer.body.error]).toEqual([409, "space_access_projects_changed"]);
+		expect(answer.body.detail).toContain("Review");
+		expect(access()).toEqual([laptop.deviceId]);
+	});
+
+	it("stop a save that doesn't say which list was reviewed", async () => {
+		const { laptop, phone, access } = await coordinator();
+		const { projectsDigest: _, ...body } = confirmed(await review([phone.deviceId]));
+		expect(await errorOf(`${ONE}/commit`, body)).toEqual([400, "space_access_invalid_input"]);
+		expect(access()).toEqual([laptop.deviceId]);
+	});
+});
+
+describe("Projects in a save that the coordinator refuses or can't check", () => {
+	it.each([
+		["audience_projects_changed", "space_access_projects_changed", "Review it again."],
+		["codemem_update_required", "space_access_update_required", "Update codemem"],
+	])("says what to do when the coordinator answers %s to the save", async (code, error, words) => {
+		const { phone, app } = await coordinator();
+		const reviewed = await review([phone.deviceId]);
+		intercept(app, async (url) =>
+			url.endsWith("/reviewed-projects") ? Response.json({ error: code }, { status: 409 }) : null,
+		);
+		const answer = await call(`${ONE}/commit`, confirmed(reviewed));
+		expect([answer.status, answer.body.error]).toEqual([409, error]);
+		expect(answer.body.detail).toContain(words);
+	});
+
+	it("are null from an older coordinator, which gets the earlier save", async () => {
+		const { phone, app } = await coordinator();
+		let planned: Record<string, unknown> = {};
+		const saves: string[] = [];
+		intercept(app, async (url, init) => {
+			if (init?.method !== "POST") return null;
+			if (url.endsWith("/audience")) {
+				saves.push(url);
+				const nonce = new Headers(init.headers).get("X-Opencode-Nonce");
+				const revision = Number(planned.revision) + 1;
+				return Response.json({ ...planned, revision, commit_id: "older", request_nonce: nonce });
+			}
+			if (!url.endsWith("/preview")) return null;
+			const answered = await app.request(url, init);
+			const { projects: _, ...body } = (await answered.json()) as Record<string, unknown>;
+			planned = body;
+			return Response.json(body);
+		});
+
+		const reviewed = await review([phone.deviceId]);
+		expect(reviewed.preview.projects).toBeNull();
+		expect((await call(`${ONE}/commit`, confirmed(reviewed))).status).toBe(200);
+		expect(saves).toHaveLength(1);
+	});
+});
+
+type Remote = Awaited<ReturnType<typeof coordinator>>["remote"];
+
+const pinOf = (remote: Remote, deviceId: string) =>
+	remote.db
+		.prepare(
+			"SELECT ownership_binding_id FROM coordinator_space_audience_entries WHERE subject_id = ?",
+		)
+		.pluck()
+		.all(deviceId);
+
+/** As when the laptop's entry was written under an ownership record that it no longer has. */
+async function staleOwnership() {
+	const group = await coordinator();
+	group.remote.db
+		.prepare("UPDATE coordinator_space_audience_entries SET ownership_binding_id = 'earlier'")
+		.run();
+	const { body: space } = await call(ONE);
+	const edit = {
+		revision: space.revision,
+		inventory: space.inventory,
+		deviceIds: [group.phone.deviceId],
+	};
+	return { ...group, space, edit };
+}
+
+async function save(edit: Record<string, unknown>) {
+	const { body: preview } = await call(`${ONE}/preview`, edit);
+	return call(`${ONE}/commit`, confirmed({ edit: edit as never, preview }));
+}
+
+/** Answers the first `reads` reads of the Space with `deviceId` under another ownership record. */
+function boundInReads(
+	app: Awaited<ReturnType<typeof coordinator>>["app"],
+	deviceId: string,
+	reads: number,
+) {
+	let seen = 0;
+	intercept(app, async (url, init) => {
+		if ((init?.method ?? "GET") !== "GET" || !url.endsWith("/audience") || seen++ >= reads)
+			return null;
+		const answered = await app.request(url, init);
+		const body = (await answered.json()) as { devices: Array<Record<string, unknown>> };
+		const devices = body.devices.map((row) =>
+			row.device_id === deviceId ? { ...row, ownership_binding_id: "seen" } : row,
+		);
+		return Response.json({ ...body, devices });
+	});
+}
+
+describe("an entry whose device has another ownership record now", () => {
+	it("is shown, and isn't chosen for the person", async () => {
+		const { laptop, space } = await staleOwnership();
+		expect(space.devices).toContainEqual(
+			expect.objectContaining({
+				deviceId: laptop.deviceId,
+				selected: false,
+				keyChanged: false,
+				ownershipChanged: true,
+			}),
+		);
+	});
+
+	it("isn't replaced or removed by a change to another device", async () => {
+		const { laptop, remote, edit } = await staleOwnership();
+		expect(await errorOf(`${ONE}/preview`, edit)).toEqual([409, "space_access_key_choice_needed"]);
+		expect(pinOf(remote, laptop.deviceId)).toEqual(["earlier"]);
+	});
+
+	it("is replaced when the person selects the device", async () => {
+		const { laptop, phone, remote, edit } = await staleOwnership();
+		const both = { ...edit, deviceIds: [laptop.deviceId, phone.deviceId] };
+		expect((await save(both)).status).toBe(200);
+		expect(pinOf(remote, laptop.deviceId)).toEqual([null]);
+	});
+
+	it("is removed when the person says so", async () => {
+		const { laptop, remote, edit } = await staleOwnership();
+		expect((await save({ ...edit, removeOldEntries: [laptop.deviceId] })).status).toBe(200);
+		expect(pinOf(remote, laptop.deviceId)).toEqual([]);
+	});
+});
+
+describe("ownership records and the entries a change writes", () => {
+	it("leaves an entry without one as stored when the device has one now", async () => {
+		const { laptop, phone, remote, app } = await coordinator();
+		boundInReads(app, laptop.deviceId, Number.POSITIVE_INFINITY);
+		const { edit } = await review([laptop.deviceId, phone.deviceId]);
+
+		expect((await save(edit)).status).toBe(200);
+		expect(pinOf(remote, laptop.deviceId)).toEqual([null]);
+	});
+
+	it("writes none that replaced the one the person saw", async () => {
+		const { phone, app } = await coordinator();
+		// The page's read and the route's first one see it; the shared check's read doesn't.
+		boundInReads(app, phone.deviceId, 2);
+		const { body: space } = await call(ONE);
+		const edit = { revision: 1, inventory: space.inventory, deviceIds: [phone.deviceId] };
+
+		expect(await errorOf(`${ONE}/preview`, edit)).toEqual([409, "space_access_changed"]);
+	});
+});

@@ -195,6 +195,7 @@ function statusHarness(offline: boolean) {
 		resolveDbPath: vi.fn(() => "/test/mem.sqlite"),
 		connectReadOnly: vi.fn(() => ({ close }) as unknown as Database),
 		collectDatabase: vi.fn(() => healthySnapshot),
+		readRefusedAccess: () => ({ state: "no_adopted_group" }),
 		embeddingDisabled: () => false,
 		fetch: vi.fn<typeof fetch>().mockImplementation(async () => {
 			if (offline) throw new Error("offline");

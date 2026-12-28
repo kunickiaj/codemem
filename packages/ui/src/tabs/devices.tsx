@@ -64,6 +64,7 @@ import {
 } from "./device-removal-confirmation";
 import { RenameDevicePanel } from "./device-rename";
 import { SyncAllDevicesButton } from "./device-sync-all";
+import { RefusedAccess } from "./devices-refused-access";
 import type { CoordinatorAccess } from "./recipient-policy-team-create";
 import type { TeamSyncDiscoveredRow } from "./sync/team-sync/discovered-devices";
 import { directSyncRefusalView } from "./sync/view-model/peer-status";
@@ -2793,6 +2794,9 @@ function DevicesForReview({ options }: { options: DevicesRendererOptions }) {
 					api={options.deviceQuestionsApi}
 					revision={options.deviceQuestionsRevision}
 				/>
+			) : null}
+			{options.deviceQuestionsRevision !== undefined ? (
+				<RefusedAccess revision={options.deviceQuestionsRevision} />
 			) : null}
 			<DevicesToReview
 				api={options.discoveredApi ?? discoveredDevicesApi(() => void options.onCommitted?.())}

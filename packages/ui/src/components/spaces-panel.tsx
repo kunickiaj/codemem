@@ -1,4 +1,5 @@
 import { useId, useState } from "preact/hooks";
+import type { ManagedSpace } from "../lib/api/space-access";
 import { Chip } from "./primitives/chip";
 
 type ProjectLabel = { id: string; label: string };
@@ -23,7 +24,17 @@ export type SpacesPanelState =
 	| { status: "ready"; data: SpacesPanelData }
 	| { status: "unavailable" };
 
-type SpacesPanelProps = { state: SpacesPanelState; onRetry: () => void };
+type SpacesPanelProps = {
+	state: SpacesPanelState;
+	onRetry: () => void;
+	/** The Spaces whose access this device can change, and what opens one. */
+	access?: SpaceAccessActions;
+};
+
+export type SpaceAccessActions = {
+	spaces: readonly ManagedSpace[];
+	onChange: (space: ManagedSpace) => void;
+};
 
 const CHIP_LIMIT = 8;
 
@@ -76,8 +87,46 @@ function ProjectChips({ projects }: { projects: readonly SpaceProject[] }) {
 	);
 }
 
-function SpaceCard({ space }: { space: Space }) {
+function ChangeAccess({ space, access }: { space: ManagedSpace; access: SpaceAccessActions }) {
+	return (
+		<button
+			aria-label={`Change access to ${space.name}`}
+			className="settings-button"
+			onClick={() => access.onChange(space)}
+			type="button"
+		>
+			Change access
+		</button>
+	);
+}
+
+/** Spaces that this device isn't in have no card, and can still be managed from it. */
+function OtherSpaces({ shown, access }: { shown: readonly Space[]; access?: SpaceAccessActions }) {
 	const titleId = useId();
+	const listed = new Set(shown.map((space) => space.id));
+	const others = access?.spaces.filter((space) => !listed.has(space.spaceId)) ?? [];
+	if (!access || others.length === 0) return null;
+	return (
+		<article
+			aria-labelledby={titleId}
+			className="peer-card peer-card--padded recipient-policy-sharing-card"
+		>
+			<div className="peer-title recipient-policy-sharing-card-title">
+				<h3 id={titleId}>Spaces this device isn't in</h3>
+			</div>
+			{others.map((space) => (
+				<div className="peer-actions" key={`${space.groupId} ${space.spaceId}`}>
+					<strong>{space.name}</strong>
+					<ChangeAccess access={access} space={space} />
+				</div>
+			))}
+		</article>
+	);
+}
+
+function SpaceCard({ space, access }: { space: Space; access?: SpaceAccessActions }) {
+	const titleId = useId();
+	const managed = access?.spaces.find((other) => other.spaceId === space.id);
 	return (
 		<article
 			aria-labelledby={titleId}
@@ -103,6 +152,7 @@ function SpaceCard({ space }: { space: Space }) {
 					<ProjectChips projects={space.projects} />
 				</div>
 			</div>
+			{access && managed ? <ChangeAccess access={access} space={managed} /> : null}
 		</article>
 	);
 }
@@ -134,7 +184,7 @@ function LocalProjectsCard({
 	);
 }
 
-function SpacesContent({ state, onRetry }: SpacesPanelProps) {
+function SpacesContent({ state, onRetry, access }: SpacesPanelProps) {
 	if (state.status === "loading") {
 		return (
 			<p className="small" role="status">
@@ -160,8 +210,9 @@ function SpacesContent({ state, onRetry }: SpacesPanelProps) {
 			{spaces.length === 0 && <p className="small">This device is not in any Space yet.</p>}
 			<div className="recipient-policy-sharing-grid recipient-policy-sharing-responsive-grid">
 				{spaces.map((space) => (
-					<SpaceCard key={space.id} space={space} />
+					<SpaceCard access={access} key={space.id} space={space} />
 				))}
+				<OtherSpaces access={access} shown={spaces} />
 				<LocalProjectsCard label={localLabel} projects={localProjects} />
 			</div>
 		</>

@@ -5,7 +5,7 @@
  * and type definitions shared across the codemem TS backend.
  */
 
-export const VERSION = "0.54.0";
+export const VERSION = "0.55.0-rc.1";
 
 export {
 	type AccountOwnerAssociation,
@@ -24,6 +24,22 @@ export {
 	peerAddressPath,
 	peerAddressPathMessage,
 } from "./address-utils.js";
+export {
+	checkAdoptedRefusedAccess,
+	type RefusedAccess,
+	type RefusedAccessCheck,
+	type RefusedAccessReason,
+	refusedAccessLine,
+	refusedAccessReasonText,
+} from "./adopted-refused-access.js";
+export {
+	checkAndKeepRefusedAccess,
+	type RefusedAccessReport,
+	type RefusedAccessSource,
+	readRefusedAccessReport,
+	refreshRefusedAccess,
+	refusedAccessSummary,
+} from "./adopted-refused-access-report.js";
 export {
 	countSharingRecords,
 	type ExportedRefusal,

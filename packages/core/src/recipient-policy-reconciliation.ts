@@ -552,7 +552,8 @@ interface StoredProjectRecipientRow {
 	updated_at: string;
 }
 
-function canonicalProjectRecipientRows(
+/** One row per recipient of a Project, read across its identity aliases. */
+export function canonicalProjectRecipientRows(
 	db: Database,
 	canonicalProjectIdentity: string,
 ): StoredProjectRecipientRow[] {
