@@ -77,8 +77,8 @@ export interface CoordinatorSetProjectSpaceInput {
 	/**
 	 * The access revision of each affected Space as the admin's preview read it, or null for a
 	 * Space without managed access. When given, the change is refused unless each affected Space is
-	 * listed with the revision it has now. An entry that adds no device changes no member, and only
-	 * the revision shows it. Needs `reviewedAudience`.
+	 * listed with the revision it has now, so any access change saved since the preview refuses the
+	 * write. Needs `reviewedAudience`.
 	 */
 	reviewedAccessRevisions?: readonly ReviewedSpaceRevision[];
 }
