@@ -1,0 +1,251 @@
+import type { ComponentChildren } from "preact";
+import { useEffect, useId, useState } from "preact/hooks";
+import { DialogCloseButton } from "../components/primitives/dialog-close-button";
+import { RadixDialog } from "../components/primitives/radix-dialog";
+import {
+	commitSpaceAccess,
+	loadSpaceAccess,
+	type ManagedSpace,
+	previewSpaceAccess,
+	type SpaceAccess,
+	SpaceAccessError,
+	type SpaceAccessPreview,
+} from "../lib/api/space-access";
+
+type Step =
+	| { name: "loading" }
+	| { name: "choose"; space: SpaceAccess; selected: ReadonlySet<string> }
+	| {
+			name: "review";
+			space: SpaceAccess;
+			selected: ReadonlySet<string>;
+			preview: SpaceAccessPreview;
+	  }
+	| { name: "saved" }
+	| { name: "failed"; message: string };
+
+type Choose = Extract<Step, { name: "choose" }>;
+type Review = Extract<Step, { name: "review" }>;
+
+const messageFor = (error: unknown) =>
+	error instanceof SpaceAccessError ? error.message : "Something went wrong. Reload the page.";
+
+function useSpaceAccess(target: ManagedSpace, onSaved: () => void) {
+	const [step, setStep] = useState<Step>({ name: "loading" });
+	const [busy, setBusy] = useState(false);
+	const [attempt, setAttempt] = useState(0);
+	useEffect(() => {
+		const read = new AbortController();
+		setStep({ name: "loading" });
+		void loadSpaceAccess(target, read.signal).then(
+			(space) => {
+				if (read.signal.aborted) return;
+				const chosen = space.devices.filter((device) => device.selected);
+				const selected = new Set(chosen.map((device) => device.deviceId));
+				setStep({ name: "choose", space, selected });
+			},
+			(error) => {
+				if (!read.signal.aborted) setStep({ name: "failed", message: messageFor(error) });
+			},
+		);
+		return () => read.abort();
+	}, [target, attempt]);
+
+	const run = async (work: () => Promise<Step>) => {
+		setBusy(true);
+		try {
+			setStep(await work());
+		} catch (error) {
+			setStep({ name: "failed", message: messageFor(error) });
+		} finally {
+			setBusy(false);
+		}
+	};
+	const editOf = ({ space, selected }: Choose | Review) => ({
+		revision: space.revision,
+		deviceIds: [...selected],
+	});
+	return {
+		step,
+		setStep,
+		busy,
+		reload: () => setAttempt((previous) => previous + 1),
+		review: (choose: Choose) =>
+			run(async () => {
+				const preview = await previewSpaceAccess(target, editOf(choose));
+				return { ...choose, name: "review", preview };
+			}),
+		save: (review: Review, adminDevicesUpgraded: boolean) =>
+			run(async () => {
+				const { digest } = review.preview;
+				await commitSpaceAccess(target, { ...editOf(review), digest, adminDevicesUpgraded });
+				onSaved();
+				return { name: "saved" };
+			}),
+	};
+}
+
+type Flow = ReturnType<typeof useSpaceAccess>;
+
+function ChooseDevices({ step, flow }: { step: Choose; flow: Flow }) {
+	const toggle = (deviceId: string) => {
+		const selected = new Set(step.selected);
+		if (!selected.delete(deviceId)) selected.add(deviceId);
+		flow.setStep({ ...step, selected });
+	};
+	const kept = step.space.personAndTeamEntries;
+	return (
+		<>
+			<fieldset disabled={flow.busy}>
+				<legend>Devices with access</legend>
+				{step.space.devices.map((device) => (
+					<label className="space-access-device" key={device.deviceId}>
+						<input
+							checked={step.selected.has(device.deviceId)}
+							onChange={() => toggle(device.deviceId)}
+							type="checkbox"
+						/>
+						<span>{device.name}</span>
+						{device.thisDevice ? <span className="small">This device</span> : null}
+						{device.hasAccess ? <span className="small">Has access</span> : null}
+						{device.enabled ? null : <span className="small">Turned off</span>}
+					</label>
+				))}
+			</fieldset>
+			{kept > 0 ? (
+				<p className="small">Access given to people or Teams isn't changed here.</p>
+			) : null}
+			<button
+				className="settings-button"
+				disabled={flow.busy}
+				onClick={() => void flow.review(step)}
+				type="button"
+			>
+				{flow.busy ? "Reviewing…" : "Review changes"}
+			</button>
+		</>
+	);
+}
+
+function Names({ title, names }: { title: string; names: readonly string[] }) {
+	if (names.length === 0) return null;
+	return (
+		<div>
+			<strong>{title}</strong>
+			<ul>
+				{names.map((name, index) => (
+					// Two devices can have one name.
+					<li key={`${index} ${name}`}>{name}</li>
+				))}
+			</ul>
+		</div>
+	);
+}
+
+function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
+	const { preview } = step;
+	const [upgraded, setUpgraded] = useState(false);
+	const unchanged = preview.gains.length === 0 && preview.loses.length === 0;
+	const unconfirmed = preview.needsUpgradeConfirmation && !upgraded;
+	return (
+		<>
+			{unchanged ? <p>No device gains or loses access.</p> : null}
+			<Names names={preview.gains} title="Gains access" />
+			<Names names={preview.loses} title="Loses access" />
+			<Names names={preview.deniedForGood} title="Can't be given access to this Space again" />
+			<Names names={preview.withoutAccess} title="Still won't have access" />
+			{preview.warnings.map((warning) => (
+				<p className="small" key={warning}>
+					{warning}
+				</p>
+			))}
+			{preview.needsUpgradeConfirmation ? (
+				<label className="space-access-device">
+					<input checked={upgraded} onChange={() => setUpgraded(!upgraded)} type="checkbox" />
+					<span>Every admin device has been updated</span>
+				</label>
+			) : null}
+			<div className="peer-actions">
+				<button
+					className="settings-button"
+					disabled={flow.busy}
+					onClick={() => flow.setStep({ ...step, name: "choose" })}
+					type="button"
+				>
+					Back
+				</button>
+				<button
+					className="settings-button"
+					disabled={flow.busy || unconfirmed}
+					onClick={() => void flow.save(step, upgraded)}
+					type="button"
+				>
+					{flow.busy ? "Saving…" : "Save access"}
+				</button>
+			</div>
+		</>
+	);
+}
+
+function StepContent({ flow }: { flow: Flow }): ComponentChildren {
+	const { step } = flow;
+	switch (step.name) {
+		case "loading":
+			return <p role="status">Loading devices…</p>;
+		case "choose":
+			return <ChooseDevices flow={flow} step={step} />;
+		case "review":
+			return <ReviewChanges flow={flow} step={step} />;
+		case "saved":
+			return <p role="status">Access saved.</p>;
+		case "failed":
+			return (
+				<>
+					<p role="alert">{step.message}</p>
+					<button className="settings-button" onClick={flow.reload} type="button">
+						Start again
+					</button>
+				</>
+			);
+	}
+}
+
+export function SpaceAccessDialog({
+	target,
+	onClose,
+	onSaved,
+}: {
+	target: ManagedSpace;
+	onClose: () => void;
+	onSaved: () => void;
+}) {
+	const flow = useSpaceAccess(target, onSaved);
+	const titleId = useId();
+	const close = () => {
+		// A save in progress is waited for, so that its result is seen.
+		if (!flow.busy) onClose();
+	};
+	return (
+		<RadixDialog
+			ariaLabelledby={titleId}
+			contentClassName="modal"
+			contentId="spaceAccessDialog"
+			onOpenChange={(open) => {
+				if (!open) close();
+			}}
+			open
+			overlayClassName="modal-backdrop"
+			overlayId="spaceAccessDialogBackdrop"
+		>
+			<div className="modal-card sync-dialog-card">
+				<div className="modal-header">
+					<h2 id={titleId}>Access to {target.name}</h2>
+					<DialogCloseButton ariaLabel="Close" disabled={flow.busy} onClick={close} />
+				</div>
+				<div aria-busy={flow.busy} className="modal-body">
+					<StepContent flow={flow} />
+				</div>
+			</div>
+		</RadixDialog>
+	);
+}

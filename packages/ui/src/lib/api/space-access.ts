@@ -1,0 +1,117 @@
+/* Viewer calls for who has access to a Space in a group whose Spaces the coordinator manages.
+ * A refusal carries the server's own sentence, which the dialog shows as it is. */
+
+import { readJsonPayload } from "./internal";
+
+const PATH = "/api/sync/space-access";
+
+export interface ManagedSpace {
+	groupId: string;
+	spaceId: string;
+	name: string;
+}
+
+export interface SpaceAccessDevice {
+	deviceId: string;
+	name: string;
+	thisDevice: boolean;
+	enabled: boolean;
+	selected: boolean;
+	hasAccess: boolean;
+}
+
+export interface SpaceAccess {
+	revision: number;
+	devices: SpaceAccessDevice[];
+	/** Entries for a person or a Team, which a change keeps. */
+	personAndTeamEntries: number;
+}
+
+export interface SpaceAccessPreview {
+	revision: number;
+	digest: string;
+	gains: string[];
+	loses: string[];
+	deniedForGood: string[];
+	withoutAccess: string[];
+	warnings: string[];
+	needsUpgradeConfirmation: boolean;
+}
+
+export interface SpaceAccessEdit {
+	revision: number;
+	deviceIds: string[];
+}
+
+export class SpaceAccessError extends Error {}
+
+const isTexts = (value: unknown) =>
+	Array.isArray(value) && value.every((item) => typeof item === "string");
+
+function isPreview(value: Partial<SpaceAccessPreview>): value is SpaceAccessPreview {
+	return (
+		typeof value.digest === "string" &&
+		typeof value.revision === "number" &&
+		[value.gains, value.loses, value.deniedForGood, value.withoutAccess, value.warnings].every(
+			isTexts,
+		)
+	);
+}
+
+async function request<T>(url: string, failure: string, init?: RequestInit): Promise<T> {
+	let response: Response;
+	try {
+		response = await fetch(url, init);
+	} catch {
+		throw new SpaceAccessError(failure);
+	}
+	const { payload } = await readJsonPayload<T & { detail?: unknown }>(response);
+	if (response.ok) return payload;
+	throw new SpaceAccessError(typeof payload.detail === "string" ? payload.detail : failure);
+}
+
+const post = (body: object): RequestInit => ({
+	method: "POST",
+	headers: { "Content-Type": "application/json" },
+	body: JSON.stringify(body),
+});
+
+const spacePath = ({ groupId, spaceId }: ManagedSpace) =>
+	`${PATH}/${encodeURIComponent(groupId)}/${encodeURIComponent(spaceId)}`;
+
+/** Empty on a device that can't change access, and when the list can't be read. */
+export async function loadManagedSpaces(signal?: AbortSignal): Promise<ManagedSpace[]> {
+	try {
+		const body = await request<{ spaces?: unknown }>(PATH, "", { signal });
+		return Array.isArray(body.spaces) ? (body.spaces as ManagedSpace[]) : [];
+	} catch {
+		return [];
+	}
+}
+
+export async function loadSpaceAccess(space: ManagedSpace, signal?: AbortSignal) {
+	const failure = "Couldn't load who has access to this Space.";
+	const body = await request<Partial<SpaceAccess>>(spacePath(space), failure, { signal });
+	if (typeof body.revision !== "number" || !Array.isArray(body.devices))
+		throw new SpaceAccessError(failure);
+	return body as SpaceAccess;
+}
+
+export async function previewSpaceAccess(space: ManagedSpace, edit: SpaceAccessEdit) {
+	const failure = "Couldn't review the change. Nothing was saved.";
+	const body = await request<Partial<SpaceAccessPreview>>(
+		`${spacePath(space)}/preview`,
+		failure,
+		post(edit),
+	);
+	if (!isPreview(body)) throw new SpaceAccessError(failure);
+	return body;
+}
+
+export async function commitSpaceAccess(
+	space: ManagedSpace,
+	change: SpaceAccessEdit & { digest: string; adminDevicesUpgraded: boolean },
+) {
+	const failure = "Couldn't confirm the change. Reload the page to see who has access now.";
+	await request(`${spacePath(space)}/commit`, failure, post(change));
+}
