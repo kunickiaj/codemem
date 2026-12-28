@@ -67,11 +67,36 @@ const exclude = (deviceId: string) =>
 	db
 		.prepare("UPDATE policy_team_device_decisions SET decision = 'excluded' WHERE device_id = ?")
 		.run(deviceId);
-/** How many requests to save were sent. */
-const saves = () =>
-	coordinator.fetch.mock.calls.filter(
-		([url, init]) => init.method === "POST" && String(url).endsWith("/audience"),
-	).length;
+/** The requests to save that were sent, by the end of their path. */
+const savePaths = () =>
+	coordinator.fetch.mock.calls.flatMap(([url, init]) => {
+		const path = /\/audience(\/reviewed-projects)?$/u.exec(String(url));
+		return init.method === "POST" && path ? [path[0]] : [];
+	});
+const saves = () => savePaths().length;
+/** Files a Project into the Space, as another admin's change would. */
+const file = (name: string, scopeId = SPACE) =>
+	coordinator.db
+		.prepare("INSERT INTO coordinator_project_spaces VALUES (?, ?, ?, '[]', 3, 'then')")
+		.run(GROUP, name, scopeId);
+
+/** Answers as a coordinator that lists no Projects and takes the earlier save. */
+function olderCoordinator() {
+	const send = coordinator.fetch.getMockImplementation();
+	let planned: Record<string, unknown> = {};
+	coordinator.fetch.mockImplementation(async (url, init) => {
+		if (init.method === "POST" && url.endsWith("/audience")) {
+			const nonce = new Headers(init.headers).get("X-Opencode-Nonce");
+			const revision = Number(planned.revision) + 1;
+			return Response.json({ ...planned, revision, commit_id: "older", request_nonce: nonce });
+		}
+		const answer = (await send?.(url, init)) as Response;
+		if (!url.endsWith("/preview")) return answer;
+		const { projects: _, ...body } = (await answer.json()) as Record<string, unknown>;
+		planned = body;
+		return Response.json(body);
+	});
+}
 
 it("adds and removes devices in several Spaces, after a review that changes nothing", async () => {
 	const reviewed = await review(
@@ -94,6 +119,51 @@ it("adds and removes devices in several Spaces, after a review that changes noth
 	]);
 	expect(coordinator.membersOf(SPACE)).toEqual(["device-a", "device-b"]);
 	expect(coordinator.membersOf(OTHER)).toEqual(["device-d"]);
+});
+
+it("reviews the Projects filed in each Space, and saves only while they are the same", async () => {
+	file("garden");
+	file("orchard", OTHER);
+	const reviewed = await review(
+		change({ addDeviceIds: ["device-b"] }),
+		change({ scopeId: OTHER, addDeviceIds: ["device-d"] }),
+	);
+	expect(reviewed.spaces.map(({ projects }) => projects)).toEqual([
+		[{ projectName: "garden", revision: 3 }],
+		[{ projectName: "orchard", revision: 3 }],
+	]);
+
+	expect(await saveSpaceAccess(context, reviewed, CONFIRMED)).toEqual([
+		{ scopeId: SPACE, state: "saved" },
+		{ scopeId: OTHER, state: "saved" },
+	]);
+	expect(savePaths()).toEqual(Array(2).fill("/audience/reviewed-projects"));
+});
+
+it("doesn't save a Space whose filed Projects changed, nor the Spaces after it", async () => {
+	const reviewed = await review(
+		change({ addDeviceIds: ["device-b"] }),
+		change({ scopeId: OTHER, addDeviceIds: ["device-d"] }),
+	);
+	file("garden");
+
+	expect(await saveSpaceAccess(context, reviewed, CONFIRMED)).toMatchObject([
+		{ scopeId: SPACE, state: "not_saved", error: { code: "audience_projects_changed" } },
+		{ scopeId: OTHER, state: "not_started" },
+	]);
+	expect(coordinator.membersOf(SPACE)).toEqual(["device-a"]);
+	expect(coordinator.membersOf(OTHER)).toEqual(["device-a"]);
+});
+
+it("uses the earlier save for a coordinator that lists no Projects", async () => {
+	olderCoordinator();
+	const reviewed = await review(change({ addDeviceIds: ["device-b"] }));
+	expect(reviewed.spaces[0]?.projects).toBeNull();
+
+	expect(await saveSpaceAccess(context, reviewed, CONFIRMED)).toEqual([
+		{ scopeId: SPACE, state: "saved" },
+	]);
+	expect(savePaths()).toEqual(["/audience"]);
 });
 
 it("saves nothing in any Space while this device refuses one of the devices", async () => {

@@ -2,6 +2,7 @@ import { countSharingRecords } from "./adoption-refusal-export.js";
 import {
 	type AccessDevice,
 	coordinatorCommitSpaceAudienceAction,
+	coordinatorCommitSpaceAudienceWithProjectsAction,
 	coordinatorPreviewSpaceAudienceAction,
 	coordinatorReadSpaceAudienceAction,
 	type SpaceAccessTarget,
@@ -10,6 +11,7 @@ import {
 	type SpaceAudienceView,
 } from "./coordinator-access-edit-client.js";
 import type { CoordinatorAudienceEntry } from "./coordinator-audience-derivation.js";
+import type { FiledProject } from "./coordinator-filed-projects.js";
 import {
 	type AccessAdminTarget,
 	CoordinatorAccessEditError,
@@ -44,6 +46,11 @@ export interface RefusedHere {
 export interface SpaceAccessReview {
 	readonly edit: SpaceAudienceEditInput;
 	readonly preview: SpaceAudiencePreview;
+	/**
+	 * The Project records filed in the Space, which the save checks. Null from a coordinator that
+	 * doesn't list them: the save then checks no Projects.
+	 */
+	readonly projects: readonly FiledProject[] | null;
 	/** The devices that this device's rule looks at: each new entry, and all who gain access. */
 	readonly checkedDeviceIds: readonly string[];
 	/** Nothing is saved while this names a device. */
@@ -156,7 +163,13 @@ async function reviewSpace(
 	const preview = await coordinatorPreviewSpaceAudienceAction(target, edit);
 	const named = added.map(({ deviceId }) => deviceId);
 	const checkedDeviceIds = [...new Set([...named, ...preview.gains])].sort();
-	return { edit, preview, checkedDeviceIds, refusedHere: refusedHere(db, edit, checkedDeviceIds) };
+	return {
+		edit,
+		preview,
+		projects: preview.projects,
+		checkedDeviceIds,
+		refusedHere: refusedHere(db, edit, checkedDeviceIds),
+	};
 }
 
 /** Works out what the changes would do, and which devices this device refuses. Saves nothing. */
@@ -228,20 +241,28 @@ async function outcomeWithoutAnswer(
 	}
 }
 
+/** Sends the save that checks the reviewed Projects, when the coordinator listed them. */
+function commitReviewed(
+	target: AccessAdminTarget,
+	{ edit, preview, projects }: SpaceAccessReview,
+	confirmation: { readonly adminDevicesUpgraded: boolean },
+) {
+	const input = { ...edit, ...confirmation, digest: preview.digest };
+	// An older coordinator has only the save without the check.
+	if (projects === null) return coordinatorCommitSpaceAudienceAction(target, input);
+	const reviewed = { ...input, reviewedProjects: projects };
+	return coordinatorCommitSpaceAudienceWithProjectsAction(target, reviewed);
+}
+
 async function saveSpace(
 	{ target, db }: SpaceAccessContext,
 	review: SpaceAccessReview,
 	confirmation: { readonly adminDevicesUpgraded: boolean },
 ): Promise<SpaceSaveOutcome> {
-	const { edit, preview } = review;
-	const { scopeId } = edit;
+	const { scopeId } = review.edit;
 	try {
 		requireAdmitted(db, review);
-		await coordinatorCommitSpaceAudienceAction(target, {
-			...edit,
-			...confirmation,
-			digest: preview.digest,
-		});
+		await commitReviewed(target, review, confirmation);
 		return { scopeId, state: "saved" };
 	} catch (cause) {
 		const error = cause instanceof Error ? cause : new Error("save_failed");

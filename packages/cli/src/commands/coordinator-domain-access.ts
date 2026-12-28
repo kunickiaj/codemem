@@ -29,7 +29,12 @@ import {
 	ExportError,
 	type Options as ExportOptions,
 } from "./coordinator-export-refusals.js";
-import { LOCAL_CHECK, spaceAccessText, spaceReviewText } from "./space-access-text.js";
+import {
+	LOCAL_CHECK,
+	PROJECTS_UNCHECKED,
+	spaceAccessText,
+	spaceReviewText,
+} from "./space-access-text.js";
 
 interface Options extends ExportOptions {
 	addDevice?: string[];
@@ -49,6 +54,9 @@ const COORDINATOR_ERRORS: Record<string, string> = {
 	audience_plan_changed: `Something changed since the preview. ${PREVIEW_AGAIN}`,
 	audience_too_large: "The change is too large for the coordinator. Nothing was saved.",
 	audience_unavailable: "The coordinator can't read this Space. Check its migrations.",
+	audience_projects_changed: `The Projects filed in this Space changed since the preview. ${PREVIEW_AGAIN}`,
+	codemem_update_required:
+		"Nothing was saved. Update codemem on this device, then run the command again.",
 	upgrade_confirmation_required: `The coordinator needs a confirmation that every admin device is updated. ${PREVIEW_AGAIN}`,
 	unknown_device: "This device isn't enrolled in the group, so it can't sign the request.",
 	device_disabled: "This device is turned off in the group, so it can't sign the request.",
@@ -125,7 +133,7 @@ function viewJson(view: SpaceAudienceView) {
 }
 
 function reviewJson(
-	{ edit, preview, refusedHere }: SpaceAccessReview,
+	{ edit, preview, projects, refusedHere }: SpaceAccessReview,
 	{ localCheck }: AccessReview,
 ) {
 	return {
@@ -137,6 +145,9 @@ function reviewJson(
 		stays_removed: preview.staysRemoved,
 		without_access: preview.withoutAccess,
 		denied_for_good: preview.deniedForGood,
+		projects:
+			projects?.map(({ projectName, revision }) => ({ project_name: projectName, revision })) ??
+			null,
 		refused_here: refusedHere.map(({ deviceId, refusals }) => ({
 			device_id: deviceId,
 			refusals: refusals.map(({ reason, teamId }) => ({ reason, team_id: teamId })),
@@ -193,6 +204,7 @@ function showReview(review: SpaceAccessReview, { localCheck }: AccessReview, nam
 	console.log(spaceReviewText(review, names));
 	for (const { message } of review.preview.warnings)
 		p.log.warn(plain(message), { output: process.stderr });
+	if (review.projects === null) p.log.warn(PROJECTS_UNCHECKED, { output: process.stderr });
 	const unchecked = LOCAL_CHECK[localCheck];
 	if (unchecked) p.log.warn(unchecked, { output: process.stderr });
 }

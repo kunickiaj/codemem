@@ -339,7 +339,10 @@ Run it on an enrolled device that has the admin secret.
 - `--add-device <device>` gives a device access and `--remove-device <device>`
   takes it out. Repeat either one for several devices. A device that loses access
   to a Space loses it for good.
-- The command shows who gets and who loses access, then asks before it saves.
+- The command shows who gets and who loses access, and the Projects filed in the
+  Space, then asks before it saves. It saves only while the same Projects are
+  filed there. An older coordinator doesn't list them, and the command says that
+  they weren't checked.
 - It saves nothing while this device's own sharing records refuse a device that
   would get access. No option skips that.
 - With `--json`, or without a terminal, it only shows the preview.

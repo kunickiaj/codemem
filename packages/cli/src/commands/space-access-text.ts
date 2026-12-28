@@ -54,6 +54,16 @@ function losesLines({ preview }: SpaceAccessReview, names: AccessNames): string[
 	});
 }
 
+export const PROJECTS_UNCHECKED =
+	"This coordinator is older, so the Projects filed in this Space weren't checked. Update it to add that check.";
+
+/** The Projects that a device with access receives, or nothing when they weren't listed. */
+function projectLines({ projects }: SpaceAccessReview): string[] {
+	if (projects === null) return [];
+	const names = projects.map(({ projectName }) => plain(projectName));
+	return section("Projects filed in this Space:", names.length > 0 ? names : ["none"]);
+}
+
 /** What a change to one Space does. */
 export function spaceReviewText(review: SpaceAccessReview, names: AccessNames): string {
 	const { preview, refusedHere } = review;
@@ -72,7 +82,8 @@ export function spaceReviewText(review: SpaceAccessReview, names: AccessNames): 
 		...section("Can never get access again:", devices(preview.deniedForGood)),
 		...section("This device refuses:", refusedHereLines(refusedHere, names)),
 	];
-	return lines.length > 0 ? lines.join("\n") : "Nobody gets or loses access.";
+	const changes = lines.length > 0 ? lines : ["Nobody gets or loses access."];
+	return [...changes, ...projectLines(review)].join("\n");
 }
 
 export const LOCAL_CHECK: Record<AccessReview["localCheck"], string | null> = {

@@ -97,7 +97,7 @@ Adopted groups don't exist yet, so these routes answer `409 group_not_adopted` f
 |---|---|
 | `GET /v1/admin/groups/:group_id/scopes/:scope_id/audience` | Returns the audience, its revision, the Space's memberships, and the group's devices |
 | `POST …/audience/preview` with `revision` and `entries` | Returns what the edit would change, and a `digest`. Changes nothing but the record of used nonces |
-| `POST …/audience` with the same fields, `digest` and `admin_devices_upgraded` | Writes the edit |
+| `POST …/audience` with the same fields, `digest` and `admin_devices_upgraded` | Writes nothing and answers `409 codemem_update_required`, because it names no Projects |
 | `POST …/audience/reviewed-projects` with the same fields and `reviewed_projects` | Writes the edit only while the Project records naming the Space are the reviewed ones |
 
 Each request needs the admin secret and the signature of a device that is enrolled in the
@@ -247,7 +247,7 @@ of the other**. The check runs in the same transaction or D1 batch as the write.
 | Project record write on `reviewed-access` | Yes: each affected Space's members and access revision |
 | Audience save on `reviewed-projects` | Yes: the records that name the Space |
 | Give-back of a Space, Team roster edit | Not yet. Both will use the same check |
-| Audience save on `POST …/audience` | No. It takes no list |
+| Audience save on `POST …/audience` | It writes nothing: `409 codemem_update_required` |
 | Sign-in, join and enrollment grants, turning a device on, and the adoption commit | No, and they can't. That is accepted because each applies access that an admin has already reviewed |
 
 `coordinator-filed-projects.ts` holds the check on the records.

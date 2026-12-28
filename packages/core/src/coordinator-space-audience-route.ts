@@ -26,6 +26,10 @@ const PATH = "/v1/admin/groups/:group_id/scopes/:scope_id/audience";
 
 type Operations = NonNullable<CoordinatorStore["spaceAudiences"]>;
 
+/** An audience save has to name the reviewed Projects. */
+const UPDATE_REQUIRED = { kind: "refused", reason: "codemem_update_required" } as const;
+type Refusal = AudienceCommitRefusal | typeof UPDATE_REQUIRED;
+
 const REFUSAL_STATUS = {
 	audience_invalid: 400,
 	audience_unavailable: 503,
@@ -36,9 +40,10 @@ const REFUSAL_STATUS = {
 	audience_evidence_incomplete: 409,
 	audience_plan_changed: 409,
 	audience_projects_changed: 409,
+	codemem_update_required: 409,
 	upgrade_confirmation_required: 409,
 	signer_not_current: 403,
-} as const satisfies Record<AudienceCommitRefusal["reason"], number>;
+} as const satisfies Record<Refusal["reason"], number>;
 
 /** Checks the form only. The store decides whether the values make sense. */
 function entryFrom(value: unknown): CoordinatorAudienceEntry | null {
@@ -145,7 +150,7 @@ const planJson = (plan: Omit<AudiencePlan, "kind">) => ({
 	digest: plan.digest,
 });
 
-type Answer = AudienceCommitRefusal | { kind: "answer"; json: Fields };
+type Answer = Refusal | { kind: "answer"; json: Fields };
 interface Call {
 	readonly operations: Operations;
 	readonly target: SpaceTarget;
@@ -190,29 +195,21 @@ function commitFrom(fields: Fields, target: SpaceTarget) {
 	return { ...edit, digest, adminDevicesUpgraded };
 }
 
-async function save(
-	{ operations, caller }: Call,
-	request: NonNullable<ReturnType<typeof commitFrom>> & { reviewedProjects?: FiledProject[] },
-): Promise<Answer> {
-	const signedBy = { deviceId: caller.device_id, publicKey: caller.public_key };
-	const result = await operations.commit({ ...request, signedBy });
-	if (result.kind === "refused") return result;
-	return { kind: "answer", json: { ...planJson(result), commit_id: result.commitId } };
+/** The earlier save, which names no Projects. It writes nothing. */
+async function commit({ body, target }: Call): Promise<Answer> {
+	const wellFormed = hasOnly(body, COMMIT_FIELDS) && commitFrom(body, target);
+	return wellFormed ? UPDATE_REQUIRED : INVALID;
 }
 
-async function commit(call: Call): Promise<Answer> {
-	const { body, target } = call;
-	const request = hasOnly(body, COMMIT_FIELDS) ? commitFrom(body, target) : null;
-	return request ? save(call, request) : INVALID;
-}
-
-/** A commit that is written only while the Space's Project records are the reviewed ones. */
-async function commitWithProjects(call: Call): Promise<Answer> {
-	const { body, target } = call;
+/** Writes only while the Space's Project records are the reviewed ones. */
+async function commitWithProjects({ operations, target, body, caller }: Call): Promise<Answer> {
 	const request = hasOnly(body, PROJECT_COMMIT_FIELDS) ? commitFrom(body, target) : null;
 	const reviewedProjects = projectsFrom(body.reviewed_projects);
 	if (!request || !reviewedProjects) return INVALID;
-	return save(call, { ...request, reviewedProjects });
+	const signedBy = { deviceId: caller.device_id, publicKey: caller.public_key };
+	const result = await operations.commit({ ...request, reviewedProjects, signedBy });
+	if (result.kind === "refused") return result;
+	return { kind: "answer", json: { ...planJson(result), commit_id: result.commitId } };
 }
 
 function respond(c: Context, answer: Answer): Response {

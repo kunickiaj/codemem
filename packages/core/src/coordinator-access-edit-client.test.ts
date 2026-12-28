@@ -147,12 +147,20 @@ describe("against a coordinator", () => {
 		expect(preview).toMatchObject({ revision: 1, unchanged: [member.deviceId], loses: [] });
 
 		const reviewed = { ...edit, digest: preview.digest, adminDevicesUpgraded: true };
-		const commit = await coordinatorCommitSpaceAudienceAction(target, reviewed);
+		await expect(coordinatorCommitSpaceAudienceAction(target, reviewed)).rejects.toMatchObject({
+			status: 409,
+			code: "codemem_update_required",
+			mayHaveApplied: false,
+		});
+		const listed = { ...reviewed, reviewedProjects: [] };
+		const commit = await coordinatorCommitSpaceAudienceWithProjectsAction(target, listed);
 		expect(commit).toMatchObject({ revision: 2, entries: edit.entries });
 		expect(commit.commitId).toBeTruthy();
 		expect(members()).toEqual(["member active"]);
 
-		await expect(coordinatorCommitSpaceAudienceAction(target, reviewed)).rejects.toMatchObject({
+		await expect(
+			coordinatorCommitSpaceAudienceWithProjectsAction(target, listed),
+		).rejects.toMatchObject({
 			status: 409,
 			code: "audience_revision_conflict",
 			mayHaveApplied: false,
