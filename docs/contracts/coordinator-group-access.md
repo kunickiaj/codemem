@@ -204,6 +204,22 @@ A preview and a commit return these lists of device IDs:
   Revoking, removing and blocking have no such limit.
 - After `503 audience_unavailable`, a commit may have been applied. Read the audience again.
 
+### What the admin's own device checks
+
+The coordinator can't see which devices an admin device refuses in its own sharing records. So the
+admin device checks its own records before it saves an edit:
+
+- It checks each device that gets a new or changed entry, and each device in `gains`. When it
+  refuses one of them, it saves nothing in any Space of the change. No option skips this.
+- It checks once for the review and again before each Space is saved.
+- An admin device without sharing records can't refuse anybody. The review says so.
+- A change to several Spaces is saved one Space at a time and stops at the first Space that isn't
+  saved. The result says which Spaces are saved, not saved, or not started.
+- When the coordinator doesn't answer, the device reads the audience again. If that doesn't show
+  whether the edit was saved, the result is `unknown`.
+
+`space-access-edit.ts` does this for the CLI and the Viewer.
+
 `coordinator-space-audience-plan.ts` works out an edit, `coordinator-space-audience-commit.ts`
 writes it, and `coordinator-space-audience-route.ts` serves both.
 
