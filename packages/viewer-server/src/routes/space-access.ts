@@ -111,10 +111,13 @@ const REFUSALS = {
 export type Refusal = keyof typeof REFUSALS;
 
 export class Refused extends Error {
-	/** `detail` says more than the refusal's own sentence, such as which Project is meant. */
+	/**
+	 * `detail` replaces the refusal's own sentence. `projects` names the Projects that it is about,
+	 * for the page to show.
+	 */
 	constructor(
 		readonly refusal: Refusal,
-		readonly detail?: string,
+		readonly about: { detail?: string; projects?: readonly string[] } = {},
 	) {
 		super(refusal);
 	}
@@ -158,8 +161,8 @@ export async function answer(c: Context, run: () => Promise<object>): Promise<Re
 	} catch (error) {
 		const refusal = refusalFor(error);
 		const [status, standard] = REFUSALS[refusal];
-		const detail = (error instanceof Refused && error.detail) || standard;
-		return c.json({ error: `space_access_${refusal}`, detail }, status);
+		const about = error instanceof Refused ? error.about : {};
+		return c.json({ error: `space_access_${refusal}`, detail: standard, ...about }, status);
 	}
 }
 
@@ -423,16 +426,20 @@ export async function commit(
 	opened: OpenSpace,
 	edit: Edit,
 	body: Record<string, unknown>,
-	options: { answerRequired?: boolean; beforeSave?: () => Promise<void> } = {},
+	options: {
+		answerRequired?: boolean;
+		/** Throws to stop the save for what the reviewed Project list says. */
+		requireProjects?: (names: readonly string[] | null) => void;
+	} = {},
 ) {
 	const { digest, projectsDigest, adminDevicesUpgraded } = body;
 	if (typeof digest !== "string" || !digest) throw new Refused("invalid_input");
 	if (typeof projectsDigest !== "string") throw new Refused("invalid_input");
 	const { access, space } = await reviewEdit(opened, edit);
+	options.requireProjects?.(space.projects?.map((project) => project.projectName) ?? null);
 	if (space.preview.digest !== digest) throw new Refused("changed");
 	if (projectsDigestOf(space) !== projectsDigest) throw new Refused("projects_changed");
 	const confirmation = { adminDevicesUpgraded: adminDevicesUpgraded === true };
-	await options.beforeSave?.();
 	const [outcome] = await saveSpaceAccess(opened.context, access, confirmation, options);
 	if (outcome?.state === "saved") {
 		const keys = new Map(opened.view.devices.map((d) => [d.deviceId, d.keyFingerprint]));
