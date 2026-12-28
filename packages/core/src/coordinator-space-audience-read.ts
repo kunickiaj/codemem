@@ -219,6 +219,24 @@ export function changedAccounts(
 		);
 }
 
+/**
+ * Whom each of the devices belongs to. A digest covers it for the devices that lose access, so that
+ * the admin takes them from the people that the preview showed.
+ */
+export function ownersOf(
+	{ evidence }: Pick<AudienceReading, "evidence">,
+	deviceIds: readonly string[],
+): (string | null)[][] {
+	const enrolled = new Map(evidence.enrollments.map((row) => [row.deviceId, row]));
+	const others = new Map(evidence.unenrolledOwners.map((row) => [row.deviceId, row.identityId]));
+	return deviceIds.map((deviceId) => {
+		const row = enrolled.get(deviceId);
+		return row
+			? [deviceId, row.identityId, row.ownerIdentityId, row.ownershipBindingId]
+			: [deviceId, null, others.get(deviceId) ?? null, null];
+	});
+}
+
 /** The coordinator of an adopted group. */
 function groupCoordinator({ access }: Pick<Rows, "access">): string | null {
 	const [group] = access;

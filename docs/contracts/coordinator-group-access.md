@@ -267,7 +267,8 @@ A preview and a commit return these lists of device IDs:
 - The commit works the plan out again. It writes only if the plan has the reviewed `digest` and
   nothing it was based on has changed. The check and the writes run in one transaction or D1
   batch. Otherwise it answers `409 audience_plan_changed` or `409 audience_revision_conflict`,
-  and the admin previews the edit again.
+  and the admin previews the edit again. The digest also covers whom each device that loses access
+  belongs to, here and in a roster edit.
 - The first edit in a group that adds a device needs `admin_devices_upgraded: true`, which says
   that every admin device runs 0.53 or newer. An older admin device could revoke the new
   membership. The preview says when this is needed, in `needs_upgrade_confirmation`.

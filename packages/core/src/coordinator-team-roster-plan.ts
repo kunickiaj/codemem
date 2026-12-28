@@ -19,6 +19,7 @@ import {
 	type AudienceReading,
 	changedAccounts,
 	isStorableId,
+	ownersOf,
 	readAudiences,
 	type SpaceEvidence,
 	withinLimits,
@@ -378,10 +379,11 @@ async function changesIn(
 
 async function planDigest(
 	plan: Omit<TeamRosterPlan, "digest" | "batchMs" | "needsUpgradeConfirmation">,
+	reading: TeamReading,
 ): Promise<string> {
 	const { groupId, teamId, coordinatorId, revision, contents, spaces, archivedScopeIds } = plan;
 	const text = JSON.stringify([
-		"team-roster-plan-v1",
+		"team-roster-plan-v2",
 		[groupId, teamId, coordinatorId, revision],
 		[contents.deviceMode, contents.memberIdentityIds],
 		contents.deviceChoices.map((choice) => Object.values(choice)),
@@ -390,6 +392,7 @@ async function planDigest(
 			space.lostAccess.map((loss) => Object.values(loss)),
 			space.needsReview.map(({ deviceId, teamId: waiting }) => [deviceId, waiting]),
 			space.accountChanged.map(({ deviceId, identityId }) => [deviceId, identityId]),
+			ownersOf(reading, loses),
 		]),
 		archivedScopeIds,
 	]);
@@ -470,7 +473,7 @@ export async function planTeamRoster(
 			...plan,
 			needsUpgradeConfirmation: !reading.hasAdded && spaces.some(({ gains }) => gains.length > 0),
 			batchMs: reading.batchMs,
-			digest: await planDigest(plan),
+			digest: await planDigest(plan, reading),
 		},
 		enrollments: reading.evidence.enrollments,
 		refusedInGroup: reading.evidence.refusedDeviceIds,

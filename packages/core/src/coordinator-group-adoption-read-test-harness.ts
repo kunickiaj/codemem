@@ -5,6 +5,7 @@ import {
 	type AudienceRun,
 	addSpace,
 	bindTeam,
+	claimDevice,
 	deny,
 	recordRemoval,
 	removePerson,
@@ -278,7 +279,7 @@ export const GROUP_CHANGES: readonly [
 		(group) => setSpace(group, "status = 'archived'", `${group.scope.scopeId}-other`),
 	],
 	["a new device", ({ device }) => device("new")],
-	["an ownership record", (group) => claim(group, group.without)],
+	["an ownership record", (group) => claimDevice(group, group.without)],
 	["a block of a device ID", ({ db, a }) => revoke(db, a, "device_id")],
 	["a block of a key", ({ db, b }) => revoke(db, b, "ed25519_key")],
 	["a removal", ({ db, c }) => recordRemoval(db, c)],
@@ -306,21 +307,6 @@ function registerDigest(run: AudienceRun) {
 			}
 		}));
 }
-
-const claim = (
-	{ db, scope }: Context,
-	{ deviceId, keyId, identityId }: Awaited<ReturnType<Context["device"]>>,
-) =>
-	db.query(
-		`INSERT INTO coordinator_device_ownership_bindings
-		 (device_id, key_id, identity_id, coordinator_id, binding_id, provenance, source_ref, bound_at)
-		 VALUES (?, ?, ?, ?, ?, 'owner_enrollment', 'later-source', 'then')`,
-		deviceId,
-		keyId,
-		identityId,
-		scope.coordinatorId,
-		`${deviceId}-later`,
-	);
 
 async function damageRoster({ db, team, device }: Context, assignment: string) {
 	const teamId = await team(await device("a"));

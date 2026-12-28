@@ -5,6 +5,7 @@ import {
 	type AudienceRun,
 	addSpace,
 	audienceRun,
+	claimDevice,
 	identity,
 	revoke,
 	setEnrollment,
@@ -431,6 +432,18 @@ function registerStale(run: Run) {
 			]);
 		}));
 
+	it.each(OWNER_CHANGES)("refuses a plan when a device that loses access %s", (_name, change) =>
+		run(async (editor) => {
+			const { db, scope, device, backend } = editor;
+			const lost = await device("lost", { membership: true, omitBinding: true });
+			const request = await reviewed(editor, []);
+			await change({ db, scope }, lost);
+			await expectNothingWritten(editor, "audience_plan_changed", () =>
+				commitSpaceAudience(backend, request),
+			);
+		}),
+	);
+
 	it("refuses a plan that is no longer the one reviewed", () =>
 		run(async (editor) => {
 			const { db, device, backend } = editor;
@@ -441,6 +454,21 @@ function registerStale(run: Run) {
 			await expectNothingWritten(editor, changed, () => commitSpaceAudience(backend, request));
 		}));
 }
+
+/** Each changes whom a device without an ownership record belongs to. */
+export const OWNER_CHANGES: [
+	string,
+	(
+		editor: Pick<Editor, "db" | "scope">,
+		device: Awaited<ReturnType<Editor["device"]>>,
+	) => Promise<unknown>,
+][] = [
+	["gets an ownership record", claimDevice],
+	[
+		"is enrolled for another person",
+		({ db }, { deviceId }) => setEnrollment(db, deviceId, "identity_id = 'another-person'"),
+	],
+];
 
 /** Each makes the admin device one that may not sign an edit. */
 export const SIGNERS: [
