@@ -4,6 +4,7 @@ import { LoadingCardList } from "../components/LoadingCardList";
 import { Chip } from "../components/primitives/chip";
 import { TextInput } from "../components/primitives/text-input";
 import { RelativeTime } from "../components/RelativeTime";
+import { ADOPTED_TEAM_SETUP, loadAdoptedGroups } from "../lib/adopted-group";
 import type { AccountView } from "../lib/api/account";
 import type {
 	DeviceIdentityInventoryV1,
@@ -1001,12 +1002,24 @@ function ReceivedView({
 }
 
 function TeamSetupStatus({ options }: { options: TeamSetupOptions }) {
+	const [off, setOff] = useState(false);
+	const candidates = options.teamSetupSummary?.candidates ?? [];
+	const offersSetup = candidates.length > 0;
+	useEffect(() => {
+		// Without a Team to set up there is nothing to turn off.
+		if (!offersSetup) return;
+		const read = new AbortController();
+		void loadAdoptedGroups({ signal: read.signal }).then((adopted) => {
+			if (!read.signal.aborted) setOff(adopted.all);
+		});
+		return () => read.abort();
+	}, [offersSetup, options.teamSetupSummary]);
+	if (off && offersSetup) {
+		return <p className="small recipient-policy-sharing-empty">{ADOPTED_TEAM_SETUP}</p>;
+	}
 	return (
 		<>
-			<TeamSetupOverview
-				candidates={options.teamSetupSummary?.candidates ?? []}
-				onOpenTeamSetup={options.onOpenTeamSetup}
-			/>
+			<TeamSetupOverview candidates={candidates} onOpenTeamSetup={options.onOpenTeamSetup} />
 			{options.teamSetupLoading && !options.teamSetupSummary ? (
 				<p aria-live="polite" className="small recipient-policy-sharing-empty" role="status">
 					Team setup status is loading.

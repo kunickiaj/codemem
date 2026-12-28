@@ -55,6 +55,8 @@ export interface GroupScopeManagementDraft {
 	recoveryAnnouncement: string;
 	recoveryFocusPending: boolean;
 	recoveryRetryRequested: boolean;
+	/** The coordinator manages this group's Spaces, so no device is added to one here. */
+	adopted?: boolean;
 }
 
 export interface TeamSetupGuideState {
