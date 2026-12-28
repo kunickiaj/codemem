@@ -180,6 +180,7 @@ import type {
 import {
 	endAlreadyHere,
 	endArrivedMove,
+	fixedTime,
 	noteUnappliedOp,
 	noteUnappliedSnapshotItem,
 	recordingUnapplied,
@@ -7378,7 +7379,7 @@ function authorCheckRules(
 		movesCopy: (op) => projectMoveOpPlan(db, op, inboundMoveSender(options))?.action === "move",
 		onlyOwnMemories: options.refusedPath !== undefined,
 		list(op, reason) {
-			if (reason !== "unreadable" && repeatsHeldMemory(db, op)) return;
+			if (reason !== "unreadable" && repeatsHeldMemory(db, op, localDeviceId)) return;
 			const listed = reason === "unreadable" ? reason : "author_not_checked";
 			const space = knownSpace(db, op.scope_id);
 			const { refusedPath: path } = options;
@@ -7421,11 +7422,16 @@ type RefusedVersion = Pick<ReplicationOp, "op_type" | "entity_id" | "scope_id" |
 /**
  * Whether a refused change only repeats the one copy that is stored in its Space, so that nothing
  * is missing here. It decides what is listed, never what is applied. An upsert repeats the copy when
- * it says the same under any version. For the version that is held, it may also lack what devices
- * fill in or leave out themselves, and a deletion repeats a deleted copy. False when a field that
- * is compared can't be read.
+ * it says the same under any version. For the version that is held, either may also lack what devices
+ * fill in or leave out themselves, and a deletion repeats a deleted copy. An earlier version by the
+ * same writer counts too, because sync would drop it whoever sent it. False when a field that is
+ * compared can't be read.
  */
-export function repeatsHeldMemory(db: Database, op: RefusedVersion): boolean {
+export function repeatsHeldMemory(
+	db: Database,
+	op: RefusedVersion,
+	localDeviceId: string | undefined,
+): boolean {
 	if (op.op_type !== "upsert" && op.op_type !== "delete") return false;
 	const [held, second] = db
 		.prepare("SELECT * FROM memory_items WHERE import_key = ? LIMIT 2")
@@ -7447,11 +7453,32 @@ export function repeatsHeldMemory(db: Database, op: RefusedVersion): boolean {
 		const sent = parseMemoryPayload({ ...op, op_id: "" }, []);
 		if (!sent) return false;
 		if (isDeepStrictEqual(said(sent), said(here))) return true;
-		if (!sameVersion) return false;
-		return isDeepStrictEqual(said(withTags(sent)), said(withTags(withNamesOf(here, sent))));
+		if (!sameVersion) return isEarlierThanHeld(db, op, { held, here, localDeviceId });
+		const [one, other] = [withNamesOf(sent, here), withNamesOf(here, sent)];
+		return isDeepStrictEqual(said(withTags(one)), said(withTags(other)));
 	} catch {
 		return false;
 	}
+}
+
+/**
+ * Whether a refused version is an earlier one of the live copy here, by the same writer. Something
+ * must vouch for that copy: evidence, or that this device created it and wrote this version.
+ */
+function isEarlierThanHeld(
+	db: Database,
+	op: RefusedVersion,
+	stored: { held: MemoryItemRow; here: MemoryPayload; localDeviceId: string | undefined },
+): boolean {
+	const { held, here, localDeviceId } = stored;
+	const writer = snapshotClockDeviceId(here, held);
+	if (held.active !== 1 || held.deleted_at !== null || op.clock_device_id !== writer) return false;
+	const { clock_rev: rev } = op;
+	if (typeof rev !== "number" || !Number.isSafeInteger(rev) || rev < 0) return false;
+	if (rev >= here.rev) return false;
+	if (typeof op.clock_updated_at !== "string" || !fixedTime(op.clock_updated_at)) return false;
+	if (receivedEvidence(db, held.id)) return true;
+	return writer === localDeviceId && memoryWrittenHere(db, held.id, localDeviceId);
 }
 
 /** With the tags that a device derives when a memory comes without any. */
@@ -7460,15 +7487,15 @@ const withTags = (payload: MemoryPayload): MemoryPayload => ({
 	tags_text: receivedTagsText(payload),
 });
 
-/** The held memory without the names that the arriving one doesn't carry. */
-function withNamesOf(held: MemoryPayload, arriving: MemoryPayload): MemoryPayload {
-	const metadata = arriving.metadata_json;
+/** A version without the names that the other one doesn't carry. */
+function withNamesOf(version: MemoryPayload, other: MemoryPayload): MemoryPayload {
+	const metadata = other.metadata_json;
 	const carriesNames = !isDeepStrictEqual(withoutNames(metadata), metadata);
 	return {
-		...held,
-		actor_id: arriving.actor_id === null ? null : held.actor_id,
-		actor_display_name: arriving.actor_display_name === null ? null : held.actor_display_name,
-		metadata_json: carriesNames ? held.metadata_json : withoutNames(held.metadata_json),
+		...version,
+		actor_id: other.actor_id === null ? null : version.actor_id,
+		actor_display_name: other.actor_display_name === null ? null : version.actor_display_name,
+		metadata_json: carriesNames ? version.metadata_json : withoutNames(version.metadata_json),
 	};
 }
 

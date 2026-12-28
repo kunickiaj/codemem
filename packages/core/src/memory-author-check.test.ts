@@ -282,6 +282,12 @@ describe("a version that is here already, passed on by another device", () => {
 		["has tags that its sender derived", { tags_text: "" }, { tags_text: "discovery" }],
 		["lacks the names", TOMS_NAMES, NO_NAMES],
 		["lacks one of the names", TOMS_NAMES, { actor_id: null }],
+		["has a name where none is held", NO_NAMES, TOMS_NAMES],
+		[
+			"has names in the metadata where none are held",
+			{ metadata_json: JSON.stringify(UNNAMED) },
+			{ metadata_json: NAMED },
+		],
 		[
 			"lacks the names in the metadata",
 			{ metadata_json: JSON.stringify(NAMED) },
@@ -312,7 +318,6 @@ describe("a version that is here already, passed on by another device", () => {
 		["has other tags", { tags_text: "discovery" }, { tags_text: "discovery relay" }],
 		["names another person", TOMS_NAMES, { ...TOMS_NAMES, actor_id: "person:mia" }],
 		["has another name", TOMS_NAMES, { actor_id: null, actor_display_name: "Mia" }],
-		["has a name where none is held", NO_NAMES, TOMS_NAMES],
 		[
 			"has another name in the metadata",
 			{ metadata_json: JSON.stringify(NAMED) },

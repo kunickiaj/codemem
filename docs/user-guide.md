@@ -1729,6 +1729,11 @@ After a coordinator removes this device from sharing, sync no longer contacts th
   - The list starts when you upgrade. A skipped move, a change that couldn't be read and one that
     failed the check leave the list once the same device brings the memory into that Space, at that
     version or a later one. Other changes stay listed even if a later one succeeds.
+  - A memory that failed the check has one open entry in a Space for each device that sent it and
+    each device that wrote a version of it, at the latest version. An entry also ends when another
+    device brings that version, or a later one by the same writer, into that Space. There can be more
+    than one entry when a version came with different times, when an earlier release listed it, or
+    when you marked an older entry as seen.
 - `codemem sync duplicates` lists the memories this device stores more than once in one scope,
   with the row ID of each copy. Sync sends, serves and applies none of their copies. Remove all
   but one copy, and sync uses the one that is left again.
