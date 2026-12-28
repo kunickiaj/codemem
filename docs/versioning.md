@@ -99,6 +99,8 @@ Cached remote-tracking refs do not authorize a missing remote branch. Feature br
 
 For a stable release, merge the release PR into `main`, verify that `HEAD` is the merged release commit, and then tag it. For a maintenance release, prepare aligned versions in a PR targeting the matching `release/X.Y` branch. After the PR passes CI and merges, update that branch locally, run preflight, and tag the merged commit.
 
+Before it creates the GitHub release, the workflow waits up to 20 minutes for every package's version and tarball to resolve on the npm registry. A version can take several minutes to appear after it is published. If the wait times out, the release job fails: check the registry, then re-run the failed job. It does not publish again.
+
 After a successful stable `vX.Y.0` publication, the workflow creates `release/X.Y` at the tagged commit when that branch is absent. It never moves an existing branch and does not create branches for patch or prerelease publications. This automation starts with the updated workflow. It does not apply retroactively to existing branches, including the separately created `release/0.47` branch.
 
 When a higher stable version is already tagged, an older maintenance release publishes under the npm tag `maintenance-X.Y` and is not marked Latest on GitHub. For example, after `v0.48.0` is tagged, `v0.47.4` publishes under `maintenance-0.47` so it does not move npm's `latest` backward. Install that maintenance version explicitly or use its series tag.

@@ -253,6 +253,33 @@ describe("GitHub release presentation", () => {
 	}
 });
 
+describe("registry wait workflow", () => {
+	const name = "Wait for the packages to be installable from npm";
+
+	it("waits for every published package before creating the GitHub Release", () => {
+		const releaseJob = releaseWorkflow.slice(releaseWorkflow.indexOf("\n  release:\n"));
+		const wait = releaseJob.indexOf(`      - name: ${name}\n`);
+		assert.ok(wait >= 0 && wait < releaseJob.indexOf("      - name: Create GitHub Release"));
+		const listed = workflowStepScript(name).match(/release-registry-wait\.mjs \\\n +(.+)\n/)?.[1];
+		assert.deepEqual(listed?.split(" "), publishedPackages.map(([packageName]) => packageName));
+	});
+
+	for (const [helper, status] of [[null, 0], ["process.exit(0);", 0], ["process.exit(1);", 1]]) {
+		it(`exits ${status} when the helper is ${helper ?? "absent"}`, () => {
+			const directory = mkdtempSync(join(tmpdir(), "codemem wait step "));
+			if (helper) {
+				mkdirSync(join(directory, "scripts"));
+				writeFileSync(join(directory, "scripts/release-registry-wait.mjs"), helper);
+			}
+			try {
+				assert.equal(runWorkflowScript(workflowStepScript(name), { directory }).status, status);
+			} finally {
+				rmSync(directory, { recursive: true, force: true });
+			}
+		});
+	}
+});
+
 describe("maintenance branch workflow", () => {
 	it("creates branches only in the release job after publishing and creating the GitHub Release", () => {
 		// Arrange
