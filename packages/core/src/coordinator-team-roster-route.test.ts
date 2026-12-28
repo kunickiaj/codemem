@@ -113,6 +113,7 @@ stores("reads, previews and commits an edit", async (fixture) => {
 		revision: 0,
 		...lists,
 		digest: expect.any(String),
+		projects: [{ scope_id: SPACE, projects: [] }],
 		warnings: [
 			LOST_FOR_GOOD,
 			{

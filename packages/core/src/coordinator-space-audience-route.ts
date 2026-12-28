@@ -8,10 +8,11 @@ import {
 	isText,
 	lostAccessJson,
 	needsReviewJson,
+	projectJson,
+	projectsFrom,
 	serveAccessRoute,
 } from "./coordinator-access-edit-route.js";
 import type { CoordinatorAudienceEntry } from "./coordinator-audience-derivation.js";
-import type { FiledProject } from "./coordinator-filed-projects.js";
 import type { CoordinatorSignedRouteDeps } from "./coordinator-signed-route.js";
 import type { AudienceCommitRefusal } from "./coordinator-space-audience-commit.js";
 import type {
@@ -69,25 +70,6 @@ function editFrom(fields: Fields, target: SpaceTarget): AudienceEdit | null {
 	const entries = list.map(entryFrom).filter((entry) => entry !== null);
 	return entries.length === list.length ? { ...target, revision, entries } : null;
 }
-
-/** Checks the form only, as for an entry. */
-function projectFrom(value: unknown): FiledProject | null {
-	if (!isFields(value) || !hasOnly(value, ["project_name", "revision"])) return null;
-	const { project_name: projectName, revision } = value;
-	if (!isText(projectName) || typeof revision !== "number") return null;
-	return { projectName, revision };
-}
-
-function projectsFrom(value: unknown): FiledProject[] | null {
-	if (!Array.isArray(value)) return null;
-	const projects = value.map(projectFrom).filter((project) => project !== null);
-	return projects.length === value.length ? projects : null;
-}
-
-const projectJson = ({ projectName, revision }: FiledProject) => ({
-	project_name: projectName,
-	revision,
-});
 
 const EDIT_FIELDS = ["revision", "entries"];
 const COMMIT_FIELDS = [...EDIT_FIELDS, "digest", "admin_devices_upgraded"];

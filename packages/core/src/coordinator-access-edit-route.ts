@@ -1,6 +1,7 @@
 import type { Context } from "hono";
 import type { AccessLoss, MissingReview } from "./coordinator-audience-derivation.js";
 import type { ChangedAccount } from "./coordinator-audience-evidence.js";
+import type { FiledProject } from "./coordinator-filed-projects.js";
 import { type CoordinatorSignedRouteDeps, signedCaller } from "./coordinator-signed-route.js";
 import type { CoordinatorEnrollment, CoordinatorStore } from "./coordinator-store-contract.js";
 
@@ -22,6 +23,25 @@ export interface AccessCall {
 	/** Empty for a GET. */
 	readonly body: Fields;
 }
+
+/** A record of a reviewed list. Checks the form only. */
+function projectFrom(value: unknown): FiledProject | null {
+	if (!isFields(value) || !hasOnly(value, ["project_name", "revision"])) return null;
+	const { project_name: projectName, revision } = value;
+	if (!isText(projectName) || typeof revision !== "number") return null;
+	return { projectName, revision };
+}
+
+export function projectsFrom(value: unknown): FiledProject[] | null {
+	if (!Array.isArray(value)) return null;
+	const projects = value.map(projectFrom).filter((project) => project !== null);
+	return projects.length === value.length ? projects : null;
+}
+
+export const projectJson = ({ projectName, revision }: FiledProject) => ({
+	project_name: projectName,
+	revision,
+});
 
 /** The entries of a preview's `lost_access`. A removal from a Team answers the same fields. */
 export const lostAccessJson = (losses: readonly AccessLoss[]) =>

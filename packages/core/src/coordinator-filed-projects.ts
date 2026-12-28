@@ -17,6 +17,12 @@ interface FiledSpace {
 	readonly scopeId: string;
 }
 
+/** The records naming one Space. A roster edit reviews several. */
+export interface SpaceFiledProjects {
+	readonly scopeId: string;
+	readonly projects: readonly FiledProject[];
+}
+
 /** The longest reviewed list that a write takes. */
 export const MAX_FILED_PROJECTS = 1_000;
 const MAX_PROJECT_NAME = 256;
