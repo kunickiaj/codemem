@@ -64,22 +64,37 @@ const CAPTURE_ONLY_RULES: SecretRule[] = [
 ];
 
 /**
- * Default rules whose search is unlimited. An event can be as large as the Viewer accepts
- * and hold text from anywhere, so here a key block ends at the next header and a JWT part
- * has a maximum length. Otherwise many starts without an end take quadratic time.
+ * Captured events use their own form of these default rules.
+ *
+ * An event can be as large as the Viewer accepts and hold text from anywhere. So a key block
+ * ends at the next header, and the parts of a JWT have a maximum length. Otherwise many starts
+ * without an end take quadratic time.
+ *
+ * An assigned value is replaced up to its delimiter. The default form stops at the first
+ * punctuation mark and would keep the rest of a password.
  */
 const CAPTURE_PATTERNS: Record<string, RegExp> = {
 	pem_private_key:
 		/-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----(?:[^-]|-(?!----BEGIN ))+?-----END (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----/g,
 	jwt: /\beyJ[A-Za-z0-9_-]{10,2048}\.eyJ[A-Za-z0-9_-]{10,16384}\.[A-Za-z0-9_-]{10,}/g,
+	generic_assigned_secret: new RegExp(
+		String.raw`\b(?:secret|token|password|passwd|pwd|auth|bearer|credential|api[_-]?key|access[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|id[_-]?token|bearer[_-]?token|api[_-]?token)\s*[:=]\s*["']?${LONG_VALUE}`,
+		"gi",
+	),
 };
 
+/** This rule knows only a length, so it could replace the first part of a longer value. */
+const LENGTH_ONLY_RULE = "aws_secret_access_key";
+
+const DEFAULT_CAPTURE_RULES: SecretRule[] = DEFAULT_RULES.map((rule) => ({
+	...rule,
+	pattern: CAPTURE_PATTERNS[rule.kind] ?? rule.pattern,
+}));
+
 const CAPTURE_RULES: SecretRule[] = [
-	...DEFAULT_RULES.map((rule) => ({
-		...rule,
-		pattern: CAPTURE_PATTERNS[rule.kind] ?? rule.pattern,
-	})),
+	...DEFAULT_CAPTURE_RULES.filter((rule) => rule.kind !== LENGTH_ONLY_RULE),
 	...CAPTURE_ONLY_RULES,
+	...DEFAULT_CAPTURE_RULES.filter((rule) => rule.kind === LENGTH_ONLY_RULE),
 ];
 
 /** Text that was already replaced, so that a second scan changes nothing. */

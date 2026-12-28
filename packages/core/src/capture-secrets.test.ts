@@ -84,6 +84,23 @@ describe("capture rules", () => {
 		expect(kinds).not.toContain("url_password");
 	});
 
+	// 40 characters is the length of an AWS secret key, which has a rule of its own.
+	const awsLength = `${VALUE}Yd6Gt1WqZ5Jf0Kva`;
+
+	it.each([
+		`token=${VALUE}!tail`,
+		`auth: "${VALUE}!tail"`,
+		`password=${awsLength}!tail`,
+		`DB_PASSWORD=${awsLength}!tail`,
+		`Authorization: Bearer ${awsLength}!tail`,
+		`postgres://app:${awsLength}!tail@db.example/x`,
+	])("replaces the whole value in %s", (text) => {
+		const { redacted } = scanner.scan(text);
+
+		expect(redacted).toContain("[REDACTED:");
+		expect(redacted).not.toContain("tail");
+	});
+
 	it("replaces the password in a URL whose user name contains it", () => {
 		expect(scanner.scan("postgres://user1234-alt:user1234@db.example/x").redacted).toBe(
 			"postgres://user1234-alt:[REDACTED:url_password]@db.example/x",
