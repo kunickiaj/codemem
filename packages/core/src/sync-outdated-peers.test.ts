@@ -1,0 +1,123 @@
+import { generateKeyPairSync } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
+import { createRelayPeerClient } from "./relay-peer-client.js";
+import { relayAudienceId, relayBodyDigest } from "./relay-service-proof.js";
+import * as channelPass from "./sync-channel-pass.js";
+import { fingerprintPublicKey } from "./sync-fingerprint.js";
+import { ensureDeviceIdentity } from "./sync-identity.js";
+import { runSyncPass } from "./sync-orchestration.js";
+import { outdatedPeers } from "./sync-outdated-peers.js";
+import { initTestSchema } from "./test-utils.js";
+
+let db: Database.Database;
+let listener: Server;
+let address: string;
+let keysDir: string;
+
+/** What codemem 0.51 and the first 0.52 candidates answer to the current upgrade. */
+async function earlierListener(): Promise<void> {
+	listener = createServer();
+	listener.on("upgrade", (_request, socket) => {
+		socket.end("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+	});
+	await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
+	address = `http://127.0.0.1:${(listener.address() as AddressInfo).port}`;
+}
+
+function relayClient() {
+	const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+	const raw = Buffer.from(publicKey.export({ format: "jwk" }).x ?? "", "base64url");
+	const wire = Buffer.concat([Buffer.from("0000000b7373682d6564323535313900000020", "hex"), raw]);
+	const pin = `ssh-ed25519 ${wire.toString("base64")}`;
+	return createRelayPeerClient({
+		enabled: false,
+		url: "wss://relay.invalid/v1/relay",
+		servicePublicKey: pin,
+		deviceId: "local",
+		localIdentity: { key: privateKey, expectedPin: pin },
+		authorityId: "authority",
+		groupId: "group",
+		relayAudienceId: relayAudienceId("wss://relay.invalid", relayBodyDigest(wire)),
+		externalPathname: "/v1/relay/admission-check",
+		coordinator: { check: vi.fn(async () => null) },
+		resolvePeerPin: () => pin,
+		validateLocal: () => true,
+		onInbound: vi.fn(async () => {}),
+	});
+}
+
+beforeEach(async () => {
+	db = new Database(":memory:");
+	initTestSchema(db);
+	await earlierListener();
+	keysDir = mkdtempSync(join(tmpdir(), "codemem-outdated-peer-"));
+	ensureDeviceIdentity(db, { keysDir });
+	db.prepare(
+		`INSERT INTO sync_peers(peer_device_id, name, pinned_fingerprint, public_key, addresses_json, created_at)
+		VALUES ('peer', 'Study laptop\u001b[31m', ?, ?, ?, '2026-01-01')`,
+	).run(
+		fingerprintPublicKey(CANONICAL_PUBLIC_KEY),
+		CANONICAL_PUBLIC_KEY,
+		JSON.stringify([address]),
+	);
+});
+
+afterEach(async () => {
+	vi.restoreAllMocks();
+	db.close();
+	await new Promise((resolve) => listener.close(resolve));
+	rmSync(keysDir, { recursive: true, force: true });
+});
+
+const NAMED = [{ peer_device_id: "peer", label: "Study laptop [31m" }];
+
+async function passWithRelay(relayOk: boolean) {
+	vi.spyOn(channelPass, "syncScopedChannelOnce").mockResolvedValue({
+		ok: relayOk,
+		scope_id: "space",
+		opsIn: 0,
+		opsOut: 0,
+		bootstrapped: false,
+		...(!relayOk && { error: "relay_handshake_failed" }),
+	});
+	return runSyncPass(db, "peer", {
+		keysDir,
+		reachability: { scopeId: "space", logicalOrigin: "https://peer.invalid", relay: relayClient() },
+	});
+}
+
+it("names a peer that answers as an earlier release, without a relay", async () => {
+	const result = await runSyncPass(db, "peer", { keysDir });
+
+	expect(result).toMatchObject({ ok: false, error: expect.stringContaining("status 400") });
+	expect(outdatedPeers(db)).toEqual(NAMED);
+});
+
+it("still names it when the relay handshake fails too", async () => {
+	const result = await passWithRelay(false);
+
+	expect(result.transport).toBe("relay");
+	expect(outdatedPeers(db)).toEqual(NAMED);
+});
+
+it("stops naming it once a sync gets through", async () => {
+	await passWithRelay(false);
+	await passWithRelay(true);
+
+	expect(outdatedPeers(db)).toEqual([]);
+});
+
+it("doesn't name a peer that is only unreachable", async () => {
+	await new Promise((resolve) => listener.close(resolve));
+
+	await runSyncPass(db, "peer", { keysDir });
+
+	expect(outdatedPeers(db)).toEqual([]);
+});

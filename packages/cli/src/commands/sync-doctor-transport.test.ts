@@ -67,3 +67,20 @@ it("still flags a peer without encrypted sync, and one at an https:// address, w
 
 	expect(directSyncPeerIssues(s.db)).toHaveLength(3);
 });
+
+it("says to update a peer whose latest attempt was refused as an earlier release", () => {
+	const s = store();
+	s.add("older", CANONICAL_PUBLIC_KEY, []);
+	promotePeerToNoiseRequired(s.db, "older", "authenticated_exchange");
+	s.db
+		.prepare(
+			"INSERT INTO sync_attempts(peer_device_id, started_at, ok, ops_in, ops_out, error) VALUES ('older', '2026-01-02', 0, 0, 0, ?)",
+		)
+		.run(
+			"all addresses failed | http://10.0.0.5:7337: noise_rejected: peer refused the encrypted connection (status 400); plaintext refused",
+		);
+
+	expect(directSyncPeerIssues(s.db)).toEqual([
+		"peer older runs a version of codemem that can't sync with this one. Update codemem on it.",
+	]);
+});

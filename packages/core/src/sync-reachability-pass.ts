@@ -10,6 +10,7 @@ import {
 	peerOperationMatches,
 	type RequestJsonExecutor,
 } from "./sync-http-client.js";
+import { isOutdatedPeerError } from "./sync-outdated-peers.js";
 import {
 	type SyncPassOptions,
 	type SyncResult,
@@ -400,7 +401,8 @@ function relayResult(scoped: SyncScopeResult, direct: SyncResult): SyncResult {
 		transport: "relay",
 		opsIn: scoped.opsIn,
 		opsOut: scoped.opsOut,
-		error: scoped.error,
+		// A relay handshake can't say why it failed. The direct answer can.
+		error: !scoped.ok && isOutdatedPeerError(direct.error) ? direct.error : scoped.error,
 		failureCategory: scoped.failureCategory,
 		resetRequired: scoped.resetRequired,
 		perScopeResults: [scoped],

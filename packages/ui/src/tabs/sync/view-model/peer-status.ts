@@ -87,6 +87,13 @@ const DIRECT_SYNC_REFUSAL_SUMMARIES: Record<DirectSyncRefusal, UiPeerTrustSummar
 			"The devices couldn't open an encrypted connection. Check that both devices run the latest codemem. If they do, check the saved address and network connection.",
 		isWarning: true,
 	},
+	peer_outdated: {
+		state: "needs-review",
+		badgeLabel: "Update needed",
+		description:
+			"This device runs a version of codemem that can't sync with this one. Update codemem on it, and sync resumes by itself.",
+		isWarning: true,
+	},
 	noise_required: {
 		state: "needs-review",
 		badgeLabel: "Encrypted sync failed",

@@ -36,11 +36,12 @@ export function isConnectivityPeerError(errorText: string): boolean {
 }
 
 /**
- * Codes the server reports in `direct_sync_refusal` when this device refused to
- * sync with a peer directly. Each is this device's own decision at the last
- * attempt, so it is current even when nothing has synced for a while.
+ * Codes the server reports in `direct_sync_refusal` when the last attempt says
+ * why a peer can't sync directly, so it is current even when nothing has synced
+ * for a while.
  */
 export const DIRECT_SYNC_REFUSALS = [
+	"peer_outdated",
 	"noise_required_https",
 	"https_not_allowed",
 	"address_has_path",

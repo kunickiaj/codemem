@@ -2,6 +2,8 @@ import {
 	type Database,
 	httpsAddressMessage,
 	noiseRequiredHttpsMessage,
+	outdatedPeerMessage,
+	outdatedPeers,
 	peerAddressPath,
 	peerAddressPathMessage,
 	peerTransportBlocker,
@@ -55,5 +57,6 @@ export function directSyncPeerIssues(db: Database): string[] {
 	const rows = db
 		.prepare("SELECT peer_device_id, name, addresses_json FROM sync_peers ORDER BY peer_device_id")
 		.all() as PeerRow[];
-	return rows.flatMap((row) => peerIssues(db, row));
+	const outdated = outdatedPeers(db).map((peer) => `peer ${outdatedPeerMessage(peer.label)}`);
+	return [...outdated, ...rows.flatMap((row) => peerIssues(db, row))];
 }

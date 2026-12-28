@@ -129,9 +129,11 @@ import {
 	inOneSnapshot,
 	inviteTokenDigest,
 	isCoordinatorAdminDevice,
+	isOutdatedPeerError,
 	isPeerTrustBindingCompatible,
 	isProjectScopeWithdrawn,
 	isProjectSyncEnablementError,
+	LATEST_PEER_ATTEMPT_ERROR_SQL,
 	LEGACY_SHARED_REVIEW_SCOPE_ID,
 	LOCAL_DEFAULT_SCOPE_ID,
 	LOCAL_SYNC_CAPABILITY,
@@ -4605,6 +4607,16 @@ function missingArchivedCoordinatorGroupResponse(
 	};
 }
 
+/** The refusal code names no address, so it is shown with diagnostics hidden. */
+function peerRefusalFields(row: Record<string, unknown>) {
+	if (isOutdatedPeerError(row.latest_attempt_error))
+		return { direct_sync_refusal: "peer_outdated", has_error: true };
+	return {
+		direct_sync_refusal: directSyncRefusalCode(row.last_error),
+		has_error: Boolean(row.last_error),
+	};
+}
+
 /**
  * Map a raw sync_peers DB row to the API response shape.
  * When showDiag is false, sensitive fields (fingerprint, last_error, addresses)
@@ -4639,11 +4651,9 @@ function mapPeerRow(
 		last_sync_at: row.last_sync_at,
 		pairing_saved_at: row.pairing_saved_at,
 		last_error: showDiag ? row.last_error : null,
-		// The refusal code only, which names no address, so it is shown with diagnostics hidden.
-		direct_sync_refusal: directSyncRefusalCode(row.last_error),
+		...peerRefusalFields(row),
 		runtime_version: row.runtime_version ?? null,
 		runtime_version_observed_at: row.runtime_version_observed_at ?? null,
-		has_error: Boolean(row.last_error),
 		claimed_local_actor: Boolean(row.claimed_local_actor),
 		claimed_local_actor_scope: claimedLocalActorScopeStatus(store, row),
 		actor_id: row.actor_id ?? null,
@@ -5489,6 +5499,7 @@ function readViewerBinding(dbPath: string): { host: string; port: number } | nul
 const PEERS_QUERY = `
 	SELECT p.peer_device_id, p.name, p.pinned_fingerprint, p.public_key, p.addresses_json,
 	       p.last_seen_at, p.last_sync_at, p.last_error,
+	       ${LATEST_PEER_ATTEMPT_ERROR_SQL} AS latest_attempt_error,
 	       CASE WHEN p.explicit_pairing_fingerprint = p.pinned_fingerprint
 	            THEN p.explicit_pairing_saved_at END AS pairing_saved_at,
 	       p.runtime_version, p.runtime_version_observed_at,
