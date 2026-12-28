@@ -1419,10 +1419,16 @@ function inviteCreateRefusal(error: unknown): { error: string; status: 409 | 503
  * revokes in an adopted group, so an admin device that isn't updated can't end access there. It
  * speaks for this instance now, so the route doesn't let the answer be cached.
  */
-async function spaceList(store: CoordinatorStore, groupId: string, includeInactive: boolean) {
+async function spaceList(
+	c: Context,
+	store: CoordinatorStore,
+	groupId: string,
+	includeInactive: boolean,
+) {
 	const items = await store.listScopes({ groupId, includeInactive });
 	const groupAccess = await store.readGroupAccessState(groupId).catch(() => undefined);
-	return { items, group_access: groupAccess, refuses_job_endings: true };
+	c.header("Cache-Control", "no-store");
+	return c.json({ items, group_access: groupAccess, refuses_job_endings: true });
 }
 
 function adminMembershipErrorResponse(c: Context, action: "grant" | "revoke", error: unknown) {
@@ -2192,8 +2198,7 @@ export function createCoordinatorApp(
 			const groupError = await requireActiveAdminGroup(store, groupId, c);
 			if (groupError) return groupError;
 			const includeInactive = queryFlag(c.req.query("include_inactive"));
-			c.header("Cache-Control", "no-store");
-			return c.json(await spaceList(store, groupId, includeInactive));
+			return await spaceList(c, store, groupId, includeInactive);
 		} finally {
 			await store.close();
 		}
