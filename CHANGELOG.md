@@ -2,6 +2,48 @@
 
 ## [Unreleased]
 
+## [0.54.0-rc.1] - 2026-12-27
+
+Codemem 0.54 replaces secrets in captured activity and says more clearly what happened when sync or Forget can't do something.
+
+### Upgrading
+
+- **From 0.53.0:** update the CLI and integrations on every device, run `codemem service restart` if you use the service, and reopen your apps. The database and the coordinator don't change. 0.54 syncs with 0.53.0 and 0.52.1.
+- **From 0.52.1:** 0.54 upgrades the database directly. **Copy your database first**, and follow [Upgrading from 0.52.1](#upgrading-from-0521) under 0.53.0, including the coordinator upgrade and confirming your devices.
+- **From 0.51 or a 0.52 release candidate:** follow [Upgrading from 0.51 or a 0.52 release candidate](#upgrading-from-051-or-a-052-release-candidate) under 0.53.0 as well.
+
+### BREAKING changes
+
+- `ingestRawEvents` and `validateRawEvents` in `@codemem/core` now require a scanner. `captureScannerFromConfig()` returns one.
+
+### Added
+
+- codemem looks for secrets in captured prompts, replies, commands and tool output. It replaces each one it finds with a marker such as `[REDACTED:github_pat_classic]`, before it stores the event and before the text goes to the observer model. `secret_scanner` in the config file applies too, for your own patterns or for text replaced by mistake. See [Secrets in captured activity](docs/user-guide.md#secrets-in-captured-activity).
+- When a paired device is too old to sync and answers directly, `codemem status`, `codemem sync doctor` and **Devices** in the Viewer name it and say to update codemem on it. A device that can only be reached through the relay still shows the relay error.
+
+### Changed
+
+- Pi memory tools answer like the MCP tools: a memory from another device has `author_check`, and a person's name and ID only when it is `confirmed`.
+- Text added to a conversation says `from another device, author not verified` where the Viewer says so. Memories from before author checks keep the label they had.
+- When Forget is refused because codemem can't confirm that the memory's device is yours, the message says to forget the memory on that device.
+- Forget's confirmation, CLI output and tool description say that the memory's text stays in the database.
+- Custom `secret_scanner` rules with `redactGroup` replace the matched position. Before, they could replace the same text earlier in the match.
+
+### Fixed
+
+- Resuming a stopped Project now brings the changes it skipped, also when a sync was running at the time.
+- `codemem sync unapplied` lists a refused memory once, and the entry ends when the memory arrives from its writer. Entries that 0.53.0 listed twice stay until they end or you mark them as seen.
+- Restarting the Viewer no longer gives a received memory a new update time although nobody edited it.
+- OpenCode no longer drops a usage record when the database is busy.
+- `codemem status` and `codemem sync doctor` report one more kind of missing database trigger, and `codemem maintenance database repair-triggers` restores it.
+- The user guide's repair steps say when `codemem memory import` refuses the file.
+
+### Known limits
+
+- **The secrets check doesn't find every secret.** Short values of unknown formats, passwords given as a separate argument, values that look like names in code, cut-off private key blocks, folder and Project names, and the IDs, times and field names of an event get through. So can the file that a hook or plugin keeps while the Viewer is unreachable. Events stored before the upgrade stay unchanged in the database. Rotate a secret that appeared in a session.
+- **Forget doesn't erase.** The memory's text stays in the database, on this device and on devices that receive the deletion, and codemem has no command that erases it. Earlier copies may still be readable on other devices.
+- **A teammate's memory still arrives only from the teammate's own device.** Letting other members pass it on needs the writer's signature on it, and that change is moved to a later release.
+
 ## [0.53.0] - 2026-12-27
 
 Codemem 0.53 checks who wrote a memory that arrives from another device.
@@ -1192,7 +1234,8 @@ Supersedes the beta.1 candidate, which was tagged but not published to npm.
 - Pi does not persist recalled memory pastes in its session file, so restarting Pi does not restore earlier injection decisions. First loads of Health and coordinator administration can still be slow on large stores.
 - Revoking a shared Space stops new delivery but cannot erase copies already received by another device.
 
-[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.53.0...HEAD
+[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.54.0-rc.1...HEAD
+[0.54.0-rc.1]: https://github.com/kunickiaj/codemem/compare/v0.53.0...v0.54.0-rc.1
 [0.53.0]: https://github.com/kunickiaj/codemem/compare/v0.52.1...v0.53.0
 [0.52.1]: https://github.com/kunickiaj/codemem/compare/v0.52.0...v0.52.1
 [0.52.0]: https://github.com/kunickiaj/codemem/compare/v0.51.0...v0.52.0
