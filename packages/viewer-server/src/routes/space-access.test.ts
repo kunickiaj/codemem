@@ -191,6 +191,24 @@ describe("Space access in an adopted group", () => {
 		expect(access()).toEqual([phone.deviceId]);
 	});
 
+	it("gives no access to a device that this device refuses", async () => {
+		const { phone, laptop, access } = await coordinator();
+		const { edit, preview } = await review([laptop.deviceId, phone.deviceId]);
+		store.db
+			.prepare(
+				`INSERT INTO recipient_policy_deny_overlays(canonical_project_identity, scope_id,
+				 device_id, generation, reason_code, created_at, updated_at)
+				 VALUES ('project', ?, ?, 1, 'removed', 'then', 'then')`,
+			)
+			.run(SPACE, phone.deviceId);
+
+		const refused = await call(`${ONE}/preview`, edit);
+		expect(refused.body).toMatchObject({ refusedHere: [{ name: "Phone" }] });
+		const body = { ...edit, digest: preview.digest, adminDevicesUpgraded: true };
+		expect(await errorOf(`${ONE}/commit`, body)).toEqual([409, "space_access_device_refused_here"]);
+		expect(access()).toEqual([laptop.deviceId]);
+	});
+
 	it("saves nothing when the Space changed after the preview", async () => {
 		const { laptop, phone, access } = await coordinator();
 		const { edit, preview } = await review([laptop.deviceId, phone.deviceId]);
@@ -311,7 +329,7 @@ describe("how Space access shows devices and their keys", () => {
 		const { phone, app } = await coordinator();
 		const { edit, preview } = await review([phone.deviceId]);
 		vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
-			init?.method === "POST"
+			init?.method === "POST" && url.endsWith("/audience")
 				? Promise.resolve(Response.json({ error: "audience_unavailable" }, { status: 503 }))
 				: app.request(url, init),
 		);

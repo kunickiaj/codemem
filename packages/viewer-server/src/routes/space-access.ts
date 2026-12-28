@@ -3,16 +3,20 @@ import {
 	buildBaseUrl,
 	CoordinatorAccessEditError,
 	type CoordinatorAudienceEntry,
-	coordinatorCommitSpaceAudienceAction,
 	coordinatorListDevicesAction,
 	coordinatorListScopesAction,
-	coordinatorPreviewSpaceAudienceAction,
 	coordinatorReadSpaceAudienceAction,
 	isCoordinatorAdminDevice,
 	type MemoryStore,
 	readCoordinatorGroupAccess,
 	readCoordinatorSyncConfig,
+	reviewSpaceAccess,
+	type SpaceAccessChange,
+	SpaceAccessChangeError,
+	type SpaceAccessProblem,
+	type SpaceAccessReview,
 	type SpaceAudienceView,
+	saveSpaceAccess,
 } from "@codemem/core";
 import { type Context, Hono } from "hono";
 import { parseViewerJsonBody, type StoreFactory } from "./sync.js";
@@ -53,6 +57,9 @@ const REFUSALS = {
 	changed: [409, "Access to this Space changed while you were reviewing it. Review it again."],
 	upgrade_unconfirmed: [409, "Confirm that every admin device is updated, then save again."],
 	refused: [409, "The coordinator refused this change."],
+	device_refused_here: [409, "This device refuses to give one of these devices access."],
+	nothing_to_change: [409, "No device gains or loses access."],
+	not_saved: [409, "The change wasn't saved. Review it again."],
 	unconfirmed: [
 		502,
 		"The coordinator didn't confirm the change. Reload the page to see who has access now.",
@@ -76,8 +83,19 @@ const COORDINATOR_REFUSALS: Record<string, Refusal> = {
 	upgrade_confirmation_required: "upgrade_unconfirmed",
 };
 
+/** What the shared check before a save refuses. */
+const CHANGE_REFUSALS: Record<SpaceAccessProblem, Refusal> = {
+	nothing_to_change: "nothing_to_change",
+	device_added_and_removed: "invalid_input",
+	device_not_enrolled: "device_unknown",
+	device_without_entry: "changed",
+	device_refused_here: "device_refused_here",
+	upgrade_confirmation_required: "upgrade_unconfirmed",
+};
+
 function refusalFor(error: unknown): Refusal {
 	if (error instanceof Refused) return error.refusal;
+	if (error instanceof SpaceAccessChangeError) return CHANGE_REFUSALS[error.code];
 	if (!(error instanceof CoordinatorAccessEditError)) return "unavailable";
 	// Whatever the code says, a write with an unknown outcome may have been saved.
 	if (error.mayHaveApplied) return "unconfirmed";
@@ -190,7 +208,8 @@ async function openSpace(coordinator: Coordinator | null, c: Context) {
 	]);
 	const known = [...view.devices.map((row) => row.deviceId), ...entryDevices(view.entries)];
 	const label = deviceLabels(enrolled, known);
-	return { target, space, view, label, selfId: identity.localDeviceId };
+	const context = { target, db: store.db };
+	return { context, space, view, label, selfId: identity.localDeviceId };
 }
 
 type OpenSpace = Awaited<ReturnType<typeof openSpace>>;
@@ -245,31 +264,6 @@ function describeSpace({ view, label, selfId }: OpenSpace) {
 	};
 }
 
-/**
- * The Space's new entries. A selected device keeps its entry unless its key changed, and then
- * gets one for the key it has now, which the preview shows as gaining access. The coordinator
- * takes no entry for an old key, so dropping one is the person's choice and is never implied.
- */
-function entriesFor(view: SpaceAudienceView, { deviceIds, removeOldEntries }: Edit) {
-	const undecided = [...keyChanged(view)].some(
-		(deviceId) => !deviceIds.has(deviceId) && !removeOldEntries.has(deviceId),
-	);
-	if (undecided) throw new Refused("key_choice_needed");
-	const current = new Map(
-		view.entries.flatMap((entry) => (entry.kind === "device" ? [[entry.deviceId, entry]] : [])),
-	);
-	const enrolled = new Map(view.devices.map((device) => [device.deviceId, device]));
-	const devices = [...deviceIds].map((deviceId): CoordinatorAudienceEntry => {
-		const entry = current.get(deviceId);
-		const device = enrolled.get(deviceId);
-		if (entry && (!device || device.keyFingerprint === entry.keyFingerprint)) return entry;
-		if (!device) throw new Refused("device_unknown");
-		const { keyFingerprint, ownershipBindingId } = device;
-		return { kind: "device", deviceId, keyFingerprint, ownershipBindingId };
-	});
-	return [...view.entries.filter((entry) => entry.kind !== "device"), ...devices];
-}
-
 interface Edit {
 	readonly revision: number;
 	readonly inventory: string;
@@ -304,18 +298,53 @@ function editFrom(body: Record<string, unknown> | null): Edit {
 	};
 }
 
-/** The edit as the coordinator takes it, on top of the revision that the person looked at. */
-function audienceEdit({ space, view }: OpenSpace, edit: Edit) {
+/**
+ * Which devices gain an entry and which lose theirs. A selected device keeps its entry unless its
+ * key changed, and then gets one for the key it has now. The coordinator takes no entry for an old
+ * key, so dropping one is the person's choice and is never implied. Entries for a person or a Team
+ * aren't touched.
+ */
+function changeFor({ space, view }: OpenSpace, edit: Edit): SpaceAccessChange {
 	if (view.revision !== edit.revision || inventoryOf(view) !== edit.inventory)
 		throw new Refused("changed");
-	return { ...space, revision: edit.revision, entries: entriesFor(view, edit) };
+	const { deviceIds, removeOldEntries } = edit;
+	const changed = keyChanged(view);
+	if ([...changed].some((id) => !deviceIds.has(id) && !removeOldEntries.has(id)))
+		throw new Refused("key_choice_needed");
+	const current = new Set(entryDevices(view.entries));
+	const enrolled = new Set(view.devices.map((device) => device.deviceId));
+	if ([...deviceIds].some((id) => !enrolled.has(id) && !current.has(id)))
+		throw new Refused("device_unknown");
+	return {
+		...space,
+		addDeviceIds: [...deviceIds].filter((id) => enrolled.has(id)),
+		removeDeviceIds: [...current].filter((id) => !deviceIds.has(id)),
+	};
+}
+
+/** The shared check reads the Space again. It may only name keys that the person chose among. */
+function sameKeys({ view }: OpenSpace, { edit }: SpaceAccessReview): boolean {
+	const keys = new Map(view.devices.map((device) => [device.deviceId, device.keyFingerprint]));
+	const stored = new Set(view.entries.map((entry) => JSON.stringify(entry)));
+	return edit.entries.every(
+		(entry) =>
+			entry.kind !== "device" ||
+			stored.has(JSON.stringify(entry)) ||
+			keys.get(entry.deviceId) === entry.keyFingerprint,
+	);
+}
+
+async function reviewEdit(opened: OpenSpace, edit: Edit) {
+	const access = await reviewSpaceAccess(opened.context, [changeFor(opened, edit)]);
+	const [space] = access.spaces;
+	if (!space || space.edit.revision !== edit.revision || !sameKeys(opened, space))
+		throw new Refused("changed");
+	return { access, space };
 }
 
 async function preview(opened: OpenSpace, edit: Edit) {
-	const change = await coordinatorPreviewSpaceAudienceAction(
-		opened.target,
-		audienceEdit(opened, edit),
-	);
+	const { access, space } = await reviewEdit(opened, edit);
+	const change = space.preview;
 	const names = (ids: readonly string[]) =>
 		ids.map(opened.label).sort((a, b) => a.name.localeCompare(b.name));
 	return {
@@ -326,6 +355,9 @@ async function preview(opened: OpenSpace, edit: Edit) {
 		deniedForGood: names(change.deniedForGood),
 		withoutAccess: names(change.withoutAccess),
 		staysRemoved: names(change.staysRemoved),
+		refusedHere: names(space.refusedHere.map((refused) => refused.deviceId)),
+		/** False when this device has no records, so it can't refuse anybody. */
+		checkedHere: access.localCheck === "checked",
 		warnings: change.warnings.map((warning) => warning.message),
 		needsUpgradeConfirmation: change.needsUpgradeConfirmation,
 	};
@@ -334,12 +366,16 @@ async function preview(opened: OpenSpace, edit: Edit) {
 async function commit(opened: OpenSpace, edit: Edit, body: Record<string, unknown>) {
 	const { digest, adminDevicesUpgraded } = body;
 	if (typeof digest !== "string" || !digest) throw new Refused("invalid_input");
-	const saved = await coordinatorCommitSpaceAudienceAction(opened.target, {
-		...audienceEdit(opened, edit),
-		digest,
-		adminDevicesUpgraded: adminDevicesUpgraded === true,
-	});
-	return { revision: saved.revision };
+	const { access, space } = await reviewEdit(opened, edit);
+	if (space.preview.digest !== digest) throw new Refused("changed");
+	const confirmation = { adminDevicesUpgraded: adminDevicesUpgraded === true };
+	const [outcome] = await saveSpaceAccess(opened.context, access, confirmation);
+	if (outcome?.state === "saved") return { revision: edit.revision + 1 };
+	if (outcome?.state !== "not_saved") throw new Refused("unconfirmed");
+	// The Space was read again and doesn't have the change, whatever the first answer left open.
+	if (outcome.error instanceof CoordinatorAccessEditError && outcome.error.mayHaveApplied)
+		throw new Refused("not_saved");
+	throw outcome.error;
 }
 
 export function spaceAccessRoutes(getStore: StoreFactory, options: SpaceAccessRouteOptions = {}) {
