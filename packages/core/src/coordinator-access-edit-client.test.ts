@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	coordinatorCommitSpaceAudienceAction,
+	coordinatorCommitSpaceAudienceWithProjectsAction,
 	coordinatorCommitTeamRosterAction,
 	coordinatorPreviewSpaceAudienceAction,
 	coordinatorPreviewTeamRosterAction,
@@ -158,6 +159,38 @@ describe("against a coordinator", () => {
 		});
 	});
 
+	it("saves a Space's audience only while its Project records are the reviewed ones", async () => {
+		const { target, member, members, db } = await coordinator();
+		const file = (name: string) =>
+			db
+				.prepare("INSERT INTO coordinator_project_spaces VALUES (?, ?, ?, '[]', 3, 'then')")
+				.run(GROUP, name, SPACE);
+		file("garden");
+		const edit = { ...space, revision: 1, entries: [memberEntry(member)] };
+		const preview = await coordinatorPreviewSpaceAudienceAction(target, edit);
+		expect(preview.projects).toEqual([{ projectName: "garden", revision: 3 }]);
+		const reviewed = {
+			...edit,
+			digest: preview.digest,
+			adminDevicesUpgraded: true,
+			reviewedProjects: preview.projects ?? [],
+		};
+
+		file("orchard");
+		await expect(
+			coordinatorCommitSpaceAudienceWithProjectsAction(target, reviewed),
+		).rejects.toMatchObject({
+			status: 409,
+			code: "audience_projects_changed",
+			mayHaveApplied: false,
+		});
+		db.prepare("DELETE FROM coordinator_project_spaces WHERE project_name = 'orchard'").run();
+
+		const saved = await coordinatorCommitSpaceAudienceWithProjectsAction(target, reviewed);
+		expect(saved).toMatchObject({ revision: 2, entries: edit.entries });
+		expect(members()).toEqual(["member active"]);
+	});
+
 	it("reads, previews and commits a Team's roster", async () => {
 		const { target, member, members, db } = await coordinator();
 		db.prepare("UPDATE enrolled_devices SET identity_id = 'person' WHERE device_id = ?").run(
@@ -283,6 +316,32 @@ describe("answers that can't be trusted", () => {
 			status,
 			mayHaveApplied: false,
 		});
+	});
+
+	it("takes a preview without a Project list as coming from an older coordinator", async () => {
+		const { target } = adminDevice();
+		const notes = { warnings: [], needs_upgrade_confirmation: false };
+		answer({ ...change, ...notes });
+		await expect(coordinatorPreviewSpaceAudienceAction(target, edit)).resolves.toMatchObject({
+			projects: null,
+		});
+		answer({ ...change, ...notes, projects: [{ project_name: "garden" }] });
+		await expect(coordinatorPreviewSpaceAudienceAction(target, edit)).rejects.toMatchObject({
+			code: "coordinator_response_invalid",
+		});
+	});
+
+	it("keeps the 404 of a coordinator without the Project check", async () => {
+		const { target } = adminDevice();
+		const fetch = vi.fn(async () => new Response("404 Not Found", { status: 404 }));
+		vi.stubGlobal("fetch", fetch);
+		await expect(
+			coordinatorCommitSpaceAudienceWithProjectsAction(target, {
+				...reviewed,
+				reviewedProjects: [],
+			}),
+		).rejects.toMatchObject({ status: 404, code: "coordinator_unavailable" });
+		expect(fetch).toHaveBeenCalledTimes(1);
 	});
 
 	it("reports the Space and subject that a refusal names", async () => {

@@ -566,6 +566,71 @@ function registerRequests(run: Run) {
 		}));
 }
 
+/** A Project record that names the Space. */
+const fileProject = ({ db, scope }: Editor, name: string, group = scope.groupId) =>
+	db.query(
+		"INSERT INTO coordinator_project_spaces VALUES (?, ?, ?, '[]', 3, 'then')",
+		group,
+		name,
+		scope.scopeId,
+	);
+
+function registerFiledProjects(run: Run) {
+	it("writes while the records naming the Space are the reviewed ones", () =>
+		run(async (editor) => {
+			const { device, edit, scope } = editor;
+			const a = await device("a");
+			const names = Array.from({ length: 150 }, (_, index) => `${scope.scopeId}-${index}`);
+			for (const name of names) await fileProject(editor, name);
+			await fileProject(editor, names[0] as string, `${scope.groupId}-elsewhere`);
+			const reviewedProjects = names.map((projectName) => ({ projectName, revision: 3 }));
+
+			expect(await edit([a.entry], { reviewedProjects })).toMatchObject({ kind: "committed" });
+		}));
+
+	it.each<[string, (editor: Editor) => Promise<unknown>]>([
+		["added", (editor) => fileProject(editor, `${editor.scope.scopeId}-added`)],
+		[
+			"removed",
+			({ db, scope }) =>
+				db.query("DELETE FROM coordinator_project_spaces WHERE scope_id = ?", scope.scopeId),
+		],
+		[
+			"saved again",
+			({ db, scope }) =>
+				db.query(
+					"UPDATE coordinator_project_spaces SET revision = 4 WHERE scope_id = ?",
+					scope.scopeId,
+				),
+		],
+	])("writes nothing when a record is %s between the plan and the batch", (_name, change) =>
+		run(async (editor) => {
+			const { db, device, backend } = editor;
+			const a = await device("a");
+			const projectName = `${editor.scope.scopeId}-garden`;
+			await fileProject(editor, projectName);
+			const request = await reviewed(editor, [a.entry]);
+			const before = await snapshot(db);
+			let raced = false;
+			const batch = async (statements: AuthLinkStatement[]) => {
+				raced = true;
+				await change(editor);
+				return backend.batch(statements);
+			};
+			const reviewedProjects = [{ projectName, revision: 3 }];
+
+			const result = await commitSpaceAudience(
+				{ ...backend, batch },
+				{ ...request, reviewedProjects },
+			);
+
+			expect(result).toEqual(refused("audience_projects_changed"));
+			expect(raced).toBe(true);
+			expect(await snapshot(db)).toEqual(before);
+		}),
+	);
+}
+
 /** Gives each test an adopted group with an admin device that is not in the Space. */
 export function editorRun(run: AudienceRun): Run {
 	return (test) =>
@@ -597,4 +662,5 @@ export function registerSpaceAudienceCommitTests(
 	describe("devices without access", () => registerRefusedDevices(run));
 	describe("stale plans", () => registerStale(run));
 	describe("requests", () => registerRequests(run));
+	describe("filed Projects", () => registerFiledProjects(run));
 }

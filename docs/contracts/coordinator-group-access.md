@@ -173,6 +173,7 @@ Adopted groups don't exist yet, so these routes answer `409 group_not_adopted` f
 | `GET /v1/admin/groups/:group_id/scopes/:scope_id/audience` | Returns the audience, its revision, the Space's memberships, and the group's devices |
 | `POST …/audience/preview` with `revision` and `entries` | Returns what the edit would change, and a `digest`. Changes nothing but the record of used nonces |
 | `POST …/audience` with the same fields, `digest` and `admin_devices_upgraded` | Writes the edit |
+| `POST …/audience/reviewed-projects` with the same fields and `reviewed_projects` | Writes the edit only while the Project records naming the Space are the reviewed ones |
 
 Each request needs the admin secret and the signature of a device that is enrolled in the
 group. `entries` is the whole new audience. An entry is one of these:
@@ -307,6 +308,34 @@ admin device checks its own records before it saves an edit:
 
 `coordinator-space-audience-plan.ts` works out an edit, `coordinator-space-audience-commit.ts`
 writes it, and `coordinator-space-audience-route.ts` serves both.
+
+## Access and filed Projects
+
+Who is in a Space and which Projects are filed in it are written separately. A device in a Space
+receives the Projects filed there, so **each of the two is written only against the reviewed state
+of the other**. The check runs in the same transaction or D1 batch as the write.
+
+- An audience preview lists the Project records that name the Space in `projects`, each with
+  `project_name` and the record's `revision`, sorted by name. The list is not part of the `digest`.
+- A save on `…/audience/reviewed-projects` sends that list back as `reviewed_projects`, or `[]` when
+  no record names the Space. When a record was added, removed, moved in or out, or written again
+  since, it answers `409 audience_projects_changed` and writes nothing. The admin previews again.
+  A list holds at most 1,000 records.
+- A coordinator without this check answers 404 on that path and writes nothing.
+- In an adopted group, only a Project record write that checks the access revision of each affected
+  Space can set a Space: `POST /v1/admin/groups/:group_id/project-spaces/reviewed-access`. The other
+  record writes answer `409 codemem_update_required`. Deleting a record is allowed on all of them.
+  Open groups take every record write.
+
+| Writer | Checks the other side |
+|---|---|
+| Project record write on `reviewed-access` | Yes: each affected Space's members and access revision |
+| Audience save on `reviewed-projects` | Yes: the records that name the Space |
+| Give-back of a Space, Team roster edit | Not yet. Both will use the same check |
+| Audience save on `POST …/audience` | No. It takes no list |
+| Sign-in, join and enrollment grants, turning a device on, and the adoption commit | No, and they can't. That is accepted because each applies access that an admin has already reviewed |
+
+`coordinator-filed-projects.ts` holds the check on the records.
 
 ## Edit a Team's roster
 
