@@ -360,9 +360,25 @@ async function refusal(rule: Gated, { c, store, config, groupIds }: Check): Prom
 	return (await adoptedOf(store(), config, groupIds)).length > 0 ? rule.why : null;
 }
 
+/** Which configured groups are adopted, so that the page can turn off what they refuse. */
+export const ADOPTED_GROUPS_PATH = "/api/sync/adopted-groups";
+
+function registerAdoptedGroupsRead(app: Hono, options: AdoptedGroupGateOptions): void {
+	const readConfig = options.readConfig ?? readCoordinatorSyncConfig;
+	app.get(ADOPTED_GROUPS_PATH, async (c) => {
+		const config = readConfig();
+		const configured = config.syncCoordinatorGroups;
+		if (!config.syncCoordinatorUrl.trim() || configured.length === 0)
+			return c.json({ groups: [], all: false });
+		const groups = await adoptedOf(options.storeFactory(), config, configured);
+		return c.json({ groups, all: groups.length === configured.length });
+	});
+}
+
 /** Registers the refusals. Call it before the routes that they cover are mounted. */
 export function installAdoptedGroupGate(app: Hono, options: AdoptedGroupGateOptions): void {
 	const readConfig = options.readConfig ?? readCoordinatorSyncConfig;
+	registerAdoptedGroupsRead(app, options);
 	for (const [key, rule] of Object.entries(ADOPTED_GROUP_ROUTES)) {
 		if (rule.kind !== "off" && rule.kind !== "off_for_fields" && rule.kind !== "off_while_access")
 			continue;

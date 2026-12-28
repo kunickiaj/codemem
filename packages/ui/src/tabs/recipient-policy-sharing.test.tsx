@@ -56,6 +56,7 @@ vi.mock("./recipient-policy-management", async (importOriginal) => {
 	return { ...original, openRecipientPolicyManagement: openManagement };
 });
 
+import { ADOPTED_TEAM_SETUP } from "../lib/adopted-group";
 import type {
 	DeviceIdentityInventoryV1,
 	LegacyTeamSetupSummaryResponseV1,
@@ -2099,5 +2100,39 @@ describe("Sharing Team member removal", () => {
 		);
 		mount(intent(), { teamGroupConflicts: [] });
 		expect(visiblePanel().textContent).not.toContain("coordinator group is unclear");
+	});
+});
+
+describe("Team setup in a group whose Spaces the coordinator manages", () => {
+	beforeEach(setupSharingMount);
+	afterEach(() => {
+		cleanupSharingMount();
+		vi.unstubAllGlobals();
+	});
+
+	const candidates = [
+		{
+			candidateRef: "candidate-one",
+			displayName: "Legacy Team",
+			status: "needs_setup" as const,
+			deviceCount: 2,
+			projectCount: 3,
+			unresolvedDeviceCount: 1,
+			unresolvedProjectCount: 0,
+		},
+	];
+
+	it.each([
+		[true, false],
+		[false, true],
+	])("with every group adopted %s, offers setup %s", async (all, offered) => {
+		const fetch = vi.fn(async () => Response.json({ groups: ["group-a"], all }));
+		vi.stubGlobal("fetch", fetch);
+		mount(intent(), { teamSetupSummary: { version: 1, candidates } });
+		await act(async () => {
+			await new Promise((done) => setTimeout(done, 0));
+		});
+		expect(document.body.textContent?.includes("Legacy Team")).toBe(offered);
+		expect(document.body.textContent?.includes(ADOPTED_TEAM_SETUP)).toBe(!offered);
 	});
 });
