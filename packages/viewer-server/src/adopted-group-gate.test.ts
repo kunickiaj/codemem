@@ -289,6 +289,36 @@ describe("a change of who a device belongs to", () => {
 		expect(answer.detail).toContain(UNCHECKED);
 	});
 
+	const deactivate = "POST /api/sync/actors/deactivate";
+	const remember = () =>
+		rememberAdoptedCoordinatorGroup(store.db, { coordinatorUrl: URL, groupId: "group-a" });
+
+	it("sends nothing to an address with a fragment, even after the adoption was seen", async () => {
+		configure({ ...ADMIN, sync_coordinator_url: `${URL}/#part` });
+		coordinator("adopted");
+		seed();
+		remember();
+		expect((await send(deactivate, { actor_id: "alex" })).detail).toContain(UNCHECKED);
+		expect(fetch).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["Spaces", { maintenance: true }, { items: [] }],
+		["members", { items: [{ scope_id: "space-1", label: "Team code" }] }, "<html></html>"],
+		["a member", { items: [{ scope_id: "space-1", label: "Team code" }] }, { items: [{}] }],
+	])("doesn't take an unreadable list of %s as no access", async (_name, spaces, members) => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (input: RequestInfo | URL) => {
+				const answer = String(input).endsWith("/members") ? members : spaces;
+				return typeof answer === "string" ? new Response(answer) : Response.json(answer);
+			}),
+		);
+		seed();
+		remember();
+		expect((await send(deactivate, { actor_id: "alex" })).detail).toContain(UNCHECKED);
+	});
+
 	it.each([
 		["POST /api/sync/actors/merge", { primary_actor_id: ["sam"], secondary_actor_id: ["alex"] }],
 		["POST /api/sync/actors/deactivate", { actor_id: ["alex"] }],

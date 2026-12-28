@@ -1031,9 +1031,23 @@ export async function coordinatorListLegacyTeamCompletionsAction(opts: {
 	}
 }
 
+/** The rows of a list answer. Without a list it is empty, unless the caller requires one. */
+function listedRows<Row>(
+	payload: Record<string, unknown> | null,
+	{ requireList = false }: { requireList?: boolean },
+): Row[] {
+	const items = payload?.items;
+	if (Array.isArray(items))
+		return items.filter((row) => Boolean(row) && typeof row === "object") as Row[];
+	if (requireList) throw new Error("coordinator_response_invalid");
+	return [];
+}
+
 export async function coordinatorListScopesAction(opts: {
 	groupId: string;
 	includeInactive?: boolean;
+	/** Throw when the answer has no list, instead of reading it as an empty one. */
+	requireList?: boolean;
 	dbPath?: string | null;
 	remoteUrl?: string | null;
 	adminSecret?: string | null;
@@ -1050,11 +1064,7 @@ export async function coordinatorListScopesAction(opts: {
 			`${stripTrailingSlashes(remote)}/v1/admin/groups/${encodeURIComponent(groupId)}/scopes${opts.includeInactive ? "?include_inactive=1" : ""}`,
 			adminSecret,
 		);
-		return Array.isArray(payload?.items)
-			? payload.items.filter(
-					(row): row is CoordinatorScope => Boolean(row) && typeof row === "object",
-				)
-			: [];
+		return listedRows<CoordinatorScope>(payload, opts);
 	}
 	const store = new BetterSqliteCoordinatorStore(opts.dbPath ?? DEFAULT_COORDINATOR_DB_PATH);
 	try {
@@ -1324,6 +1334,8 @@ export async function coordinatorListScopeMembershipsAction(opts: {
 	groupId: string;
 	scopeId: string;
 	includeRevoked?: boolean;
+	/** Throw when the answer has no list, instead of reading it as an empty one. */
+	requireList?: boolean;
 	dbPath?: string | null;
 	remoteUrl?: string | null;
 	adminSecret?: string | null;
@@ -1341,11 +1353,7 @@ export async function coordinatorListScopeMembershipsAction(opts: {
 			`${stripTrailingSlashes(remote)}/v1/admin/groups/${encodeURIComponent(groupId)}/scopes/${encodeURIComponent(scopeId)}/members${opts.includeRevoked ? "?include_revoked=1" : ""}`,
 			adminSecret,
 		);
-		return Array.isArray(payload?.items)
-			? payload.items.filter(
-					(row): row is CoordinatorScopeMembership => Boolean(row) && typeof row === "object",
-				)
-			: [];
+		return listedRows<CoordinatorScopeMembership>(payload, opts);
 	}
 	const store = new BetterSqliteCoordinatorStore(opts.dbPath ?? DEFAULT_COORDINATOR_DB_PATH);
 	try {

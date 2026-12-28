@@ -12,6 +12,7 @@ import {
 	EXACT_PROJECT_SHARES_PAUSED,
 	isAdoptedCoordinatorGroup,
 	type MemoryStore,
+	normalizedCoordinatorId,
 	readCoordinatorGroupAccess,
 	readCoordinatorSyncConfig,
 } from "@codemem/core";
@@ -257,11 +258,12 @@ async function accessOf(
 	devices: string[],
 	groupIds: string[],
 ): Promise<string[] | null> {
-	const target = {
-		remoteUrl: config.syncCoordinatorUrl.trim(),
-		adminSecret: config.syncCoordinatorAdminSecret.trim(),
-	};
-	if (!target.adminSecret) return null;
+	const url = config.syncCoordinatorUrl.trim();
+	const remoteUrl = normalizedCoordinatorId(url);
+	const adminSecret = config.syncCoordinatorAdminSecret.trim();
+	// A query or fragment would take in the route, and the secret would go to another path.
+	if (!adminSecret || !remoteUrl || /[?#]/.test(url)) return null;
+	const target = { remoteUrl, adminSecret, requireList: true };
 	const concerned = new Set(devices);
 	const inGroup = async (groupId: string) => {
 		const spaces = await coordinatorListScopesAction({ ...target, groupId });
@@ -273,6 +275,8 @@ async function accessOf(
 					groupId,
 					scopeId,
 				});
+				if (members.some((member) => typeof member.device_id !== "string"))
+					throw new Error("coordinator_response_invalid");
 				const has = members.some(
 					(member) => member.status !== "revoked" && concerned.has(member.device_id),
 				);
