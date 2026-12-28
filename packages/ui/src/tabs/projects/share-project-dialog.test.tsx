@@ -318,3 +318,48 @@ describe("a record that an earlier, unanswered save made with other remotes", ()
 		expect(text()).toContain("The remotes you just chose weren't saved.");
 	});
 });
+
+describe("the chosen remotes", () => {
+	const approved = "example.com/team/garden";
+	const typed = "git@example.com:team/orchard.git";
+
+	/** Approves a detected remote, types another, and previews the record. */
+	async function previewTwoRemotes() {
+		answers["/api/sync/project-records/v1/remotes?project=garden"] = () =>
+			Response.json({ remotes: [{ remote: approved, memories: 3 }] });
+		await share();
+		await giveLaptopAccess();
+		await settle();
+		await click("Approve");
+		const input = document.querySelector<HTMLInputElement>(".sync-dialog-input");
+		if (!input) throw new Error("remote input missing");
+		await act(async () => {
+			input.value = typed;
+			input.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+		await click("Preview change");
+	}
+
+	/** Previews again from the remotes step, and returns what was sent. */
+	async function previewAgain() {
+		await click("Preview change");
+		return sent.filter(([path]) => path === `${BASE}/s1/record/preview`).at(-1)?.[1];
+	}
+
+	it("are kept after Back", async () => {
+		await previewTwoRemotes();
+		await click("Back");
+
+		expect(text()).toContain(typed);
+		expect(await previewAgain()).toEqual({ approved_remotes: [approved, typed] });
+	});
+
+	it("are kept when adding the Project fails", async () => {
+		answers[`${BASE}/s1/record`] = refusal(409, "Access changed since the preview.");
+		await previewTwoRemotes();
+		await click("Add garden");
+
+		expect(text()).toContain("Access changed since the preview.");
+		expect(await previewAgain()).toEqual({ approved_remotes: [approved, typed] });
+	});
+});

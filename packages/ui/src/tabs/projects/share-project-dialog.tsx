@@ -104,8 +104,14 @@ const addedStep = (added: RecordAdded): RecordStep => ({
 	earlierRemotes: added.result === "recorded_earlier" ? added.approvedRemotes : undefined,
 });
 
-function useNewRecord(setupId: string) {
+function useNewRecord(setupId: string, projectName: string) {
 	const [step, setStep] = useState<RecordStep>({ name: "remotes" });
+	// Held here, so that the chosen remotes outlast Back and a failed save.
+	const [draft, setDraft] = useState<RecordDraft>({
+		projectName,
+		scopeId: null,
+		approvedRemotes: [],
+	});
 	const [busy, setBusy] = useState(false);
 	const run = async (work: () => Promise<RecordStep>) => {
 		setBusy(true);
@@ -123,6 +129,8 @@ function useNewRecord(setupId: string) {
 	return {
 		step,
 		busy,
+		draft,
+		setDraft,
 		back: () => setStep({ name: "remotes" }),
 		review: (remotes: string[]) =>
 			run(async () => {
@@ -137,11 +145,7 @@ function useNewRecord(setupId: string) {
 type RecordFlow = ReturnType<typeof useNewRecord>;
 
 function RemoteChoice({ projectName, flow }: { projectName: string; flow: RecordFlow }) {
-	const [draft, setDraft] = useState<RecordDraft>({
-		projectName,
-		scopeId: null,
-		approvedRemotes: [],
-	});
+	const { draft, setDraft } = flow;
 	const [detected, setDetected] = useState<DetectedRemote[]>([]);
 	const remote = useRemoteEntry(draft, setDraft);
 	useEffect(() => {
@@ -327,7 +331,7 @@ interface NewProjectProps {
 function NewProjectDialog({ projectName, started, onClose }: NewProjectProps) {
 	const { calls, setup } = useNewSpaceCalls(projectName, started);
 	const access = useSpaceAccess(calls, () => undefined);
-	const record = useNewRecord(setup().id);
+	const record = useNewRecord(setup().id, projectName);
 	const saved = access.step.name === "saved";
 	return (
 		<Frame busy={access.busy || record.busy} onClose={onClose} title={`Share ${projectName}`}>
