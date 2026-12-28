@@ -121,6 +121,7 @@ import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { buildBaseUrl, requestJson } from "./sync-http-client.js";
 import { ensureDeviceIdentity, loadPublicKey } from "./sync-identity.js";
 import { updatePeerAddresses } from "./sync-peer-addresses.js";
+import { normalizedCoordinatorId } from "./sync-url.js";
 
 const VALID_INVITE_POLICIES = new Set(["auto_admit", "approval_required"]);
 const INVITE_IMPORT_TIMEOUT_S = 10;
@@ -1074,14 +1075,18 @@ export async function readCoordinatorGroupAccess(
 ): Promise<GroupAccessState | null> {
 	const group = { coordinatorUrl: opts.coordinatorUrl, groupId: opts.groupId.trim() };
 	if (isAdoptedCoordinatorGroup(db, group)) return "adopted";
-	const path = `/v1/admin/groups/${encodeURIComponent(group.groupId)}/scopes`;
-	const url = `${buildBaseUrl(opts.coordinatorUrl)}${path}`;
+	// A query or fragment would take in the route, and the secret would go to another path.
+	const base = normalizedCoordinatorId(opts.coordinatorUrl);
+	if (!base || /[?#]/.test(opts.coordinatorUrl)) return null;
+	const url = `${base}/v1/admin/groups/${encodeURIComponent(group.groupId)}/scopes`;
 	const answer = await remoteRequest("GET", url, opts.adminSecret).then(
 		(payload) => payload?.group_access,
 		() => null,
 	);
 	if (answer === "adopted") rememberAdoptedCoordinatorGroup(db, group);
-	return answer === "open" || answer === "frozen" || answer === "adopted" ? answer : null;
+	// Another read can have recorded the adoption while this one waited.
+	if (isAdoptedCoordinatorGroup(db, group)) return "adopted";
+	return answer === "open" || answer === "frozen" ? answer : null;
 }
 
 export async function coordinatorCreateScopeAction(opts: {

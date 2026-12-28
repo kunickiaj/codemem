@@ -67,6 +67,61 @@ describe("readCoordinatorGroupAccess", () => {
 	});
 });
 
+describe("reads that overlap", () => {
+	it.each([
+		["an older open answer", { items: [], group_access: "open" }],
+		["no answer", null],
+	])("says adopted for a read that ends with %s after another saw it", async (_name, late) => {
+		let finish = () => {};
+		const waiting = new Promise<void>((resolve) => {
+			finish = resolve;
+		});
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => {
+				await waiting;
+				if (!late) throw new Error("unreachable");
+				return new Response(JSON.stringify(late));
+			}),
+		);
+		const slow = readCoordinatorGroupAccess(db, ask);
+		answers({ items: [], group_access: "adopted" });
+		expect(await readCoordinatorGroupAccess(db, ask)).toBe("adopted");
+
+		finish();
+
+		expect(await slow).toBe("adopted");
+	});
+});
+
+describe("the coordinator address", () => {
+	it.each([
+		`${url}?tenant=a`,
+		`${url}#part`,
+		`${url}/?`,
+		"ftp://coordinator.example",
+		"https://user:secret@coordinator.example",
+		"",
+	])("asks nothing and records nothing for %s", async (coordinatorUrl) => {
+		const fetch = answers({ items: [], group_access: "adopted" });
+
+		expect(await readCoordinatorGroupAccess(db, { ...ask, coordinatorUrl })).toBeNull();
+		expect(fetch).not.toHaveBeenCalled();
+		expect(db.prepare("SELECT COUNT(*) FROM adopted_coordinator_groups").pluck().get()).toBe(0);
+	});
+
+	it("keeps a path in front of the route", async () => {
+		const fetch = answers({ items: [], group_access: "open" });
+
+		await readCoordinatorGroupAccess(db, { ...ask, coordinatorUrl: `${url}/codemem/` });
+
+		expect(fetch).toHaveBeenCalledExactlyOnceWith(
+			`${url}/codemem/v1/admin/groups/group/scopes`,
+			expect.anything(),
+		);
+	});
+});
+
 describe("the record of adopted groups", () => {
 	it("is one per coordinator and group, however the address is written", () => {
 		rememberAdoptedCoordinatorGroup(db, group);
