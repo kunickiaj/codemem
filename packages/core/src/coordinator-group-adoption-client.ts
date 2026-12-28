@@ -72,6 +72,8 @@ const ERRORS = [
 	"adoption_too_large",
 	"group_already_adopted",
 	"group_partly_managed",
+	"group_archived",
+	"group_frozen_for_other_coordinator",
 	"space_unusable",
 ];
 

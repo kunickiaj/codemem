@@ -494,6 +494,23 @@ describe("the Teams' rosters", () => {
 		]);
 	});
 
+	it("keeps one refusal for a device that was refused with several keys", async () => {
+		const refusing = (key: string) =>
+			exportedTeam({
+				permanentRefusals: [
+					{ deviceId: "phone", keyFingerprint: key.repeat(64), reason: "left_out_by_recovery" },
+				],
+			});
+		const result = await plan({ teams: [team()] }, [
+			exported([], { teams: [refusing("2")] }),
+			exported([], { deviceId: "admin-2", teams: [refusing("1")] }),
+		]);
+
+		expect(onlyTeam(result)?.deniedForGood).toEqual([
+			{ deviceId: "phone", keyFingerprint: "1".repeat(64) },
+		]);
+	});
+
 	it.each<[why: string, teams: ExportedTeam[], bound: Partial<AdoptionSnapshot>]>([
 		["no_records", [], {}],
 		["not_active", [exportedTeam({ state: "inactive" })], {}],

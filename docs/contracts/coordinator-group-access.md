@@ -127,6 +127,8 @@ when an export ends that device's access.
 | `400 adoption_invalid` | An export has another form or version, is from another group, or two are from the same device |
 | `409 group_already_adopted` | The coordinator manages the group already |
 | `409 group_partly_managed` | The group isn't adopted, but one of its Spaces has an audience or one of its Teams a roster, even one that can't be read |
+| `409 group_archived` | The group is archived |
+| `409 group_frozen_for_other_coordinator` | An older version froze the group for another coordinator ID. Cancel the freeze first |
 | `409 space_unusable` | The record of the Space in `scope_id` is malformed, or its authority type isn't `coordinator` |
 | `413 body_too_large` | The request is larger than 4 MB |
 | `413 adoption_too_large` | One of the lists that the coordinator reads is larger than 1.5 MB, for example about 5,000 stored memberships |
@@ -135,6 +137,30 @@ when an export ends that device's access.
 A request can have 50 exports. `coordinator-group-adoption-plan.ts` works out the plan,
 `coordinator-group-adoption-read.ts` reads the group, and `coordinator-group-adoption-route.ts`
 serves the preview.
+
+## Adopt a group
+
+`commitGroupAdoption` stores what a preview showed. **No route or command calls it yet.**
+
+- It takes the preview's request, its `digest` and the device that signed. It reads the group and
+  works the plan out again. A changed digest answers `adoption_plan_changed`, and a plan with a stop
+  answers `adoption_stopped`. The signing device has to be enrolled, turned on and not blocked, with
+  the key that signed.
+- There is no separate freeze. One transaction or D1 batch first checks that everything the plan was
+  worked out from is unchanged, then freezes and adopts the group. If anything has changed, nothing is
+  written, and the admin previews again. A group that was left frozen is adopted the same way.
+- **It can't give anybody access.** Each device that keeps its access gets an entry of its own. The
+  others lose their membership for good.
+- Each Space starts at revision 1. So does each Team's roster.
+- The record of each ending has the actor type `group_adoption`, and its request has `commitId`,
+  `adoptionReason` and `teamIds`. It has no `reasons`, so nobody can take it for an ending that an
+  admin can undo.
+- `denied_for_good` is stored for the Space with the source `adoption`, and for the Team with the
+  plan's digest as its evidence.
+- The last statement compares what is stored with the plan, and undoes everything if they differ.
+
+`coordinator-group-adoption-commit.ts` decides, and `coordinator-group-adoption-write.ts` has the
+statements.
 
 ## Edit who a Space admits
 
@@ -242,7 +268,8 @@ A preview and a commit return these lists of device IDs:
 - The commit works the plan out again. It writes only if the plan has the reviewed `digest` and
   nothing it was based on has changed. The check and the writes run in one transaction or D1
   batch. Otherwise it answers `409 audience_plan_changed` or `409 audience_revision_conflict`,
-  and the admin previews the edit again.
+  and the admin previews the edit again. The digest also covers whom each device that loses access
+  belongs to, here and in a roster edit.
 - The first edit in a group that adds a device needs `admin_devices_upgraded: true`, which says
   that every admin device runs 0.53 or newer. An older admin device could revoke the new
   membership. The preview says when this is needed, in `needs_upgrade_confirmation`.

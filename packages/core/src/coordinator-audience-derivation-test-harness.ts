@@ -207,6 +207,21 @@ export const setEnrollment = (
 	assignment: string,
 	...values: string[]
 ) => db.query(`UPDATE enrolled_devices SET ${assignment} WHERE device_id = ?`, ...values, deviceId);
+/** Records an owner for a device that has none. */
+export const claimDevice = (
+	{ db, scope }: { db: Fixture; scope: { coordinatorId: string } },
+	{ deviceId, keyId, identityId }: Awaited<ReturnType<AudienceContext["device"]>>,
+) =>
+	db.query(
+		`INSERT INTO coordinator_device_ownership_bindings
+		 (device_id, key_id, identity_id, coordinator_id, binding_id, provenance, source_ref, bound_at)
+		 VALUES (?, ?, ?, ?, ?, 'owner_enrollment', 'later-source', 'then')`,
+		deviceId,
+		keyId,
+		identityId,
+		scope.coordinatorId,
+		`${deviceId}-later`,
+	);
 export const turnOff = (db: Fixture, { deviceId }: Device) =>
 	setEnrollment(db, deviceId, "enabled = 0");
 export const setMembership = (db: Fixture, { deviceId }: Device, assignment: string) =>

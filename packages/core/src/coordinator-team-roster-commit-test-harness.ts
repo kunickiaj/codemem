@@ -18,6 +18,7 @@ import {
 	AUDIT,
 	commitBackend,
 	expectNothingWritten,
+	OWNER_CHANGES,
 	refused,
 	reviewed,
 	SIGNERS,
@@ -524,6 +525,18 @@ function registerLaterReviews(run: Run) {
 				refused("roster_revision_conflict"),
 			]);
 		}));
+
+	it.each(OWNER_CHANGES)("refuses a plan when a device that loses access %s", (_name, change) =>
+		run(async (editor) => {
+			const { a, b, device, backend } = editor;
+			const lost = await device("lost", { membership: true, omitBinding: true });
+			const request = await reviewedRoster(editor, roster([a, b]));
+			await change(editor, lost);
+			await expectNothingWritten(editor, "audience_plan_changed", () =>
+				commitTeamRoster(backend, request),
+			);
+		}),
+	);
 
 	it("refuses a plan when the reason for a loss has changed", () =>
 		run(async (editor) => {
