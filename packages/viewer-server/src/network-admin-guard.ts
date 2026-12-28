@@ -52,6 +52,8 @@ const EVERY_REQUEST = [
 	"/api/sync/project-invites/*",
 	"/api/sync/bootstrap-grants",
 	"/api/sync/bootstrap-grants/*",
+	"/api/sync/space-access",
+	"/api/sync/space-access/*",
 	// Named one by one: a wildcard here also matches the read-only list at the base path.
 	"/api/sync/project-records/v1/remotes",
 	"/api/sync/project-records/v1/preview",
