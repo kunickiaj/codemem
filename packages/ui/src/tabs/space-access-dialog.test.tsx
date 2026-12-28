@@ -16,10 +16,12 @@ const device = (deviceId: string, name: string, selected: boolean) => ({
 	thisDevice: false,
 	enabled: true,
 	selected,
+	keyChanged: false,
 	hasAccess: selected,
 });
 const ACCESS = {
 	revision: 3,
+	inventory: "keys-1",
 	devices: [device("laptop", "Laptop", true), device("phone", "Phone", false)],
 	personAndTeamEntries: 0,
 };
@@ -30,6 +32,7 @@ const PREVIEW = {
 	loses: ["Laptop"],
 	deniedForGood: ["Laptop"],
 	withoutAccess: [],
+	staysRemoved: [],
 	warnings: [],
 	needsUpgradeConfirmation: false,
 };
@@ -130,14 +133,22 @@ describe("changing who has access to a Space", () => {
 		expect(mount.textContent).toContain("Gains accessPhone");
 		expect(mount.textContent).toContain("Loses accessLaptop");
 		expect(mount.textContent).toContain("Can't be given access to this Space againLaptop");
-		expect(sent).toEqual([[`${PATH}/preview`, { revision: 3, deviceIds: ["phone"] }]]);
+		expect(sent).toEqual([
+			[`${PATH}/preview`, { revision: 3, inventory: "keys-1", deviceIds: ["phone"] }],
+		]);
 		expect(mount.textContent).not.toContain("Access saved.");
 
 		await click("Save access");
 
 		expect(sent[1]).toEqual([
 			`${PATH}/commit`,
-			{ revision: 3, deviceIds: ["phone"], digest: "digest-1", adminDevicesUpgraded: false },
+			{
+				revision: 3,
+				inventory: "keys-1",
+				deviceIds: ["phone"],
+				digest: "digest-1",
+				adminDevicesUpgraded: false,
+			},
 		]);
 		expect(mount.textContent).toContain("Access saved.");
 	});
@@ -154,6 +165,28 @@ describe("changing who has access to a Space", () => {
 		});
 		await click("Save access");
 		expect(sent[1]?.[1]).toMatchObject({ adminDevicesUpgraded: true });
+	});
+
+	it.each([
+		["a page from a proxy", () => new Response("<html></html>", { status: 200 })],
+		["an empty success", () => new Response(null, { status: 204 })],
+		["another revision", () => Response.json({ revision: 9 })],
+	])("doesn't say it saved after %s", async (_name, answer) => {
+		answers[`${PATH}/commit`] = answer;
+		await choosePhoneInsteadOfLaptop();
+		await click("Save access");
+		expect(mount.textContent).toContain("Couldn't confirm the change.");
+		expect(mount.textContent).not.toContain("Access saved.");
+	});
+
+	it("names devices whose key changed, and those that stay removed", async () => {
+		const changed = { ...device("laptop", "Laptop", false), keyChanged: true };
+		answers[PATH] = () => Response.json({ ...ACCESS, devices: [changed] });
+		answers[`${PATH}/preview`] = () => Response.json({ ...PREVIEW, staysRemoved: ["Tablet"] });
+		await open();
+		expect(mount.textContent).toContain("Key changed.");
+		await click("Review changes");
+		expect(mount.textContent).toContain("Removed earlier, and still without accessTablet");
 	});
 
 	it.each([

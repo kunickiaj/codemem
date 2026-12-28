@@ -63,6 +63,7 @@ function useSpaceAccess(target: ManagedSpace, onSaved: () => void) {
 	};
 	const editOf = ({ space, selected }: Choose | Review) => ({
 		revision: space.revision,
+		inventory: space.inventory,
 		deviceIds: [...selected],
 	});
 	return {
@@ -108,6 +109,9 @@ function ChooseDevices({ step, flow }: { step: Choose; flow: Flow }) {
 						<span>{device.name}</span>
 						{device.thisDevice ? <span className="small">This device</span> : null}
 						{device.hasAccess ? <span className="small">Has access</span> : null}
+						{device.keyChanged ? (
+							<span className="small">Key changed. Select it to give the new key access.</span>
+						) : null}
 						{device.enabled ? null : <span className="small">Turned off</span>}
 					</label>
 				))}
@@ -154,6 +158,7 @@ function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 			<Names names={preview.loses} title="Loses access" />
 			<Names names={preview.deniedForGood} title="Can't be given access to this Space again" />
 			<Names names={preview.withoutAccess} title="Still won't have access" />
+			<Names names={preview.staysRemoved} title="Removed earlier, and still without access" />
 			{preview.warnings.map((warning) => (
 				<p className="small" key={warning}>
 					{warning}

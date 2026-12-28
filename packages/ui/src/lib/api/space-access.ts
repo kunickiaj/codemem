@@ -17,11 +17,15 @@ export interface SpaceAccessDevice {
 	thisDevice: boolean;
 	enabled: boolean;
 	selected: boolean;
+	/** It got access with a key that it has since replaced. */
+	keyChanged: boolean;
 	hasAccess: boolean;
 }
 
 export interface SpaceAccess {
 	revision: number;
+	/** What the devices' keys were when this was read, sent back with a change. */
+	inventory: string;
 	devices: SpaceAccessDevice[];
 	/** Entries for a person or a Team, which a change keeps. */
 	personAndTeamEntries: number;
@@ -34,12 +38,15 @@ export interface SpaceAccessPreview {
 	loses: string[];
 	deniedForGood: string[];
 	withoutAccess: string[];
+	/** Removed from the Space earlier, and without access whatever is chosen. */
+	staysRemoved: string[];
 	warnings: string[];
 	needsUpgradeConfirmation: boolean;
 }
 
 export interface SpaceAccessEdit {
 	revision: number;
+	inventory: string;
 	deviceIds: string[];
 }
 
@@ -52,9 +59,14 @@ function isPreview(value: Partial<SpaceAccessPreview>): value is SpaceAccessPrev
 	return (
 		typeof value.digest === "string" &&
 		typeof value.revision === "number" &&
-		[value.gains, value.loses, value.deniedForGood, value.withoutAccess, value.warnings].every(
-			isTexts,
-		)
+		[
+			value.gains,
+			value.loses,
+			value.deniedForGood,
+			value.withoutAccess,
+			value.staysRemoved,
+			value.warnings,
+		].every(isTexts)
 	);
 }
 
@@ -92,8 +104,8 @@ export async function loadManagedSpaces(signal?: AbortSignal): Promise<ManagedSp
 export async function loadSpaceAccess(space: ManagedSpace, signal?: AbortSignal) {
 	const failure = "Couldn't load who has access to this Space.";
 	const body = await request<Partial<SpaceAccess>>(spacePath(space), failure, { signal });
-	if (typeof body.revision !== "number" || !Array.isArray(body.devices))
-		throw new SpaceAccessError(failure);
+	const complete = typeof body.inventory === "string" && Array.isArray(body.devices);
+	if (typeof body.revision !== "number" || !complete) throw new SpaceAccessError(failure);
 	return body as SpaceAccess;
 }
 
@@ -113,5 +125,8 @@ export async function commitSpaceAccess(
 	change: SpaceAccessEdit & { digest: string; adminDevicesUpgraded: boolean },
 ) {
 	const failure = "Couldn't confirm the change. Reload the page to see who has access now.";
-	await request(`${spacePath(space)}/commit`, failure, post(change));
+	const url = `${spacePath(space)}/commit`;
+	const saved = await request<{ revision?: unknown }>(url, failure, post(change));
+	// A success that isn't the server's own, such as a proxy's page, says nothing about the save.
+	if (saved.revision !== change.revision + 1) throw new SpaceAccessError(failure);
 }
