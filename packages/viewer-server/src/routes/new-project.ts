@@ -303,6 +303,12 @@ function recordFailure(error: unknown): never {
 	throw error.status >= 400 && error.status < 500 ? new Refused("refused") : error;
 }
 
+/** The record is there from an earlier write, without the remotes that this request names. */
+const recordedEarlier = ({ savedRemotes }: { savedRemotes: string[] }) => ({
+	result: "recorded_earlier",
+	approved_remotes: savedRemotes,
+});
+
 async function previewRecord(routes: Routes, c: Context, store: StoreFactory): Promise<object> {
 	const request = await recordRequest(routes, c, store);
 	const { proposal, saved, sent, target } = request;
@@ -313,6 +319,7 @@ async function previewRecord(routes: Routes, c: Context, store: StoreFactory): P
 	}).catch(recordFailure);
 	if (result === "recorded") return { result };
 	if (typeof result === "string") throw new Refused(RECORD_REFUSALS[result]);
+	if ("savedRemotes" in result) return recordedEarlier(result);
 	return { preview: withUncountedEvidence(result, request.store) };
 }
 
@@ -327,6 +334,7 @@ async function writeNewRecord(routes: Routes, c: Context, store: StoreFactory): 
 		reviewDigest,
 	}).catch(recordFailure);
 	if (result === "recorded") return { result };
+	if (typeof result === "object") return recordedEarlier(result);
 	// Only a record that this setup wrote counts, so an unchanged one is somebody else's.
 	throw new Refused(RECORD_REFUSALS[result === "unchanged" ? "conflict" : result]);
 }
