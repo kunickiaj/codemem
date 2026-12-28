@@ -1,0 +1,222 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	connect,
+	initTestSchema,
+	MemoryStore,
+	PROJECT_SHARES_PAUSED_REFUSAL,
+	rememberAdoptedCoordinatorGroup,
+} from "@codemem/core";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ADOPTED_GROUP_ROUTES, type AdoptedGroupRule } from "./adopted-group-gate.js";
+import { createApp } from "./index.js";
+
+const URL = "http://127.0.0.1:9";
+const ADMIN = {
+	sync_coordinator_url: URL,
+	sync_coordinator_groups: ["group-a"],
+	sync_coordinator_admin_secret: "fixture-secret",
+};
+const NOW = "2026-12-27T12:00:00.000Z";
+
+let directory: string;
+let store: MemoryStore;
+
+const configure = (value: Record<string, unknown>) =>
+	writeFileSync(join(directory, "config.json"), JSON.stringify(value));
+
+beforeEach(() => {
+	directory = mkdtempSync(join(tmpdir(), "adopted-group-gate-"));
+	vi.stubEnv("CODEMEM_CONFIG", join(directory, "config.json"));
+	vi.stubEnv("CODEMEM_KEYS_DIR", join(directory, "keys"));
+	vi.stubEnv("CODEMEM_SYNC_KEY_STORE", "file");
+	for (const name of ["URL", "GROUP", "GROUPS", "ADMIN_SECRET"])
+		vi.stubEnv(`CODEMEM_SYNC_COORDINATOR_${name}`, undefined);
+	configure(ADMIN);
+	const dbPath = join(directory, "db.sqlite");
+	const db = connect(dbPath);
+	initTestSchema(db);
+	db.close();
+	store = new MemoryStore(dbPath);
+});
+
+afterEach(() => {
+	store.close();
+	vi.unstubAllEnvs();
+	vi.unstubAllGlobals();
+	rmSync(directory, { recursive: true, force: true });
+});
+
+/** The coordinator's answer about the group, for every request that leaves this device. */
+function coordinator(state: "open" | "adopted" | "unreachable") {
+	const fetch = vi.fn(async () => {
+		if (state === "unreachable") throw new TypeError("fetch failed");
+		return Response.json({ items: [], group_access: state });
+	});
+	vi.stubGlobal("fetch", fetch);
+}
+
+const writes = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+const app = () => createApp({ storeFactory: () => store });
+const gated = (kind: AdoptedGroupRule["kind"]) =>
+	Object.entries(ADOPTED_GROUP_ROUTES)
+		.filter(([, rule]) => rule.kind === kind)
+		.map(([key]) => key);
+
+async function send(key: string, body: Record<string, unknown> = {}, on = app()) {
+	const [method = "", path = ""] = key.split(" ");
+	const url = path.replace(":operationId", `share_${"0".repeat(40)}`).replace(/:\w+/gu, "group-a");
+	const response = await on.request(url, {
+		method,
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify(body),
+	});
+	const payload = (await response.json().catch(() => ({}))) as { error?: string; detail?: string };
+	return { status: response.status, ...payload };
+}
+
+const refused = async (key: string, body?: Record<string, unknown>) =>
+	(await send(key, body)).error === "group_adopted";
+
+describe("every write route has a rule for an adopted group", () => {
+	it("lists each route that the Viewer can mount, and no other", () => {
+		const everything = createApp({
+			storeFactory: () => store,
+			createDeviceRemovalRefreshHooks: (() => ({})) as never,
+			memoryToolCall: (async () => ({})) as never,
+			viewerAuthority: {} as never,
+			accountLink: { readContext: () => null, registry: {}, ownerRecovery: {} } as never,
+			checkoutShadow: { signal: new AbortController().signal } as never,
+		});
+		const mounted = everything.routes
+			.filter((route) => writes.has(route.method))
+			.map((route) => `${route.method} ${route.path}`);
+		expect([...new Set(mounted)].filter((key) => !(key in ADOPTED_GROUP_ROUTES))).toEqual([]);
+		// A refused route is mounted twice: the refusal and the route itself.
+		for (const [key, rule] of Object.entries(ADOPTED_GROUP_ROUTES)) {
+			const handlers = mounted.filter((route) => route === key).length;
+			const isRefusal = rule.kind.startsWith("off");
+			expect(handlers, key).toBeGreaterThanOrEqual(isRefusal ? 2 : 0);
+		}
+		const unmounted = Object.keys(ADOPTED_GROUP_ROUTES).filter((key) => !mounted.includes(key));
+		expect(unmounted).toEqual([]);
+	});
+});
+
+describe("a share route while Project shares are paused", () => {
+	it.each(gated("shares_paused"))("%s answers without asking about the group", async (key) => {
+		coordinator("adopted");
+		expect(await refused(key)).toBe(false);
+		expect(fetch).not.toHaveBeenCalled();
+	});
+
+	it("is refused as paused", async () => {
+		coordinator("adopted");
+		const answer = await send("POST /api/sync/project-invites");
+		expect(answer).toMatchObject({ status: 409, error: PROJECT_SHARES_PAUSED_REFUSAL.error });
+	});
+});
+
+describe("a route that is turned off", () => {
+	it.each(gated("off"))("%s refuses in an adopted group, with the reason", async (key) => {
+		coordinator("adopted");
+		const answer = await send(key);
+		expect(answer).toMatchObject({ status: 409, error: "group_adopted" });
+		expect(answer.detail).toMatch(/\. Reload the page to see current settings\.$/u);
+	});
+
+	it.each(gated("off"))("%s works as before in another group", async (key) => {
+		coordinator("open");
+		expect(await refused(key)).toBe(false);
+	});
+
+	const commit = "POST /api/sync/recipient-policy/v1/edges/commit";
+
+	it("stays refused when the coordinator can't be reached after an adoption was seen", async () => {
+		coordinator("adopted");
+		expect(await refused(commit)).toBe(true);
+		coordinator("unreachable");
+		expect(await refused(commit)).toBe(true);
+	});
+
+	it("works as before when nothing ever said that the group is adopted", async () => {
+		coordinator("unreachable");
+		expect(await refused(commit)).toBe(false);
+	});
+
+	it("is refused on a device without the admin secret that has seen the adoption", async () => {
+		configure({ ...ADMIN, sync_coordinator_admin_secret: "" });
+		coordinator("open");
+		const finish = "POST /api/sync/team-setup/v1/:candidateRef/finish";
+		expect(await refused(finish)).toBe(false);
+		rememberAdoptedCoordinatorGroup(store.db, { coordinatorUrl: URL, groupId: "group-a" });
+		expect(await refused(finish)).toBe(true);
+	});
+
+	const space = "PATCH /api/coordinator/admin/groups/:group_id/scopes/:scope_id";
+
+	it("refuses a change of a Space's technical fields, and takes a new name", async () => {
+		coordinator("adopted");
+		expect(await refused(space, { kind: "personal" })).toBe(true);
+		expect(await refused(space, { membership_epoch: 4 })).toBe(true);
+		vi.mocked(fetch).mockClear();
+		expect(await refused(space, { label: "New name" })).toBe(false);
+		expect(fetch).not.toHaveBeenCalledWith(expect.stringMatching(/\/scopes$/u), expect.anything());
+	});
+});
+
+/** Person `alex` with device `laptop`, which can have access to a Space. */
+function seed(access: "active" | "revoked") {
+	store.db
+		.prepare(
+			`INSERT INTO identity_devices(device_id, identity_id, display_name, status, provenance,
+			 revision, migration_state, idempotency_key, created_at, updated_at)
+			 VALUES ('laptop', 'alex', 'Laptop', 'active', 'test', '1', 'ready', 'laptop', ?, ?)`,
+		)
+		.run(NOW, NOW);
+	store.db
+		.prepare(
+			`INSERT INTO replication_scopes(scope_id, label, kind, authority_type, coordinator_id,
+			 group_id, membership_epoch, status, created_at, updated_at)
+			 VALUES ('space-1', 'Team code', 'team', 'coordinator', ?, 'group-a', 1, 'active', ?, ?)`,
+		)
+		.run(URL, NOW, NOW);
+	store.db
+		.prepare(
+			`INSERT INTO scope_memberships(scope_id, device_id, role, status, membership_epoch, updated_at)
+			 VALUES ('space-1', 'laptop', 'member', ?, 1, ?)`,
+		)
+		.run(access, NOW);
+}
+
+const CONCERNING: [string, Record<string, unknown>][] = [
+	["POST /api/sync/actors/merge", { primary_actor_id: "sam", secondary_actor_id: "alex" }],
+	["POST /api/sync/actors/deactivate", { actor_id: "alex" }],
+	["POST /api/sync/peers/identity", { peer_device_id: "laptop", actor_id: "sam" }],
+	["POST /api/sync/legacy-devices/claim", { origin_device_id: "laptop" }],
+	[
+		"POST /api/sync/recipient-policy/v1/device-bindings/commit",
+		{ bindings: [{ deviceId: "laptop", targetIdentityId: "sam" }], reviewedInventoryDigest: "d" },
+	],
+];
+
+describe("a change of who a device belongs to", () => {
+	it("covers every such route", () => {
+		expect(CONCERNING.map(([key]) => key).sort()).toEqual(gated("off_while_access").sort());
+	});
+
+	it.each(CONCERNING)("%s is refused while the device has access", async (key, body) => {
+		coordinator("adopted");
+		seed("active");
+		const answer = await send(key, body);
+		expect(answer).toMatchObject({ status: 409, error: "group_adopted" });
+		expect(answer.detail).toContain("still has access to Team code. Remove that access first.");
+	});
+
+	it.each(CONCERNING)("%s works once the access is gone", async (key, body) => {
+		coordinator("adopted");
+		seed("revoked");
+		expect(await refused(key, body)).toBe(false);
+	});
+});

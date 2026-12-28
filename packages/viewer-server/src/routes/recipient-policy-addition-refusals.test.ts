@@ -1,10 +1,11 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readCoordinatorSyncConfig } from "../../../core/src/coordinator-sync-config.js";
 import { previewRecipientPolicyEdges } from "../../../core/src/recipient-policy-edges.js";
 import { MemoryStore } from "../../../core/src/store.js";
+import { answeringGroupState } from "../adopted-group-gate-test-helpers.js";
 import { createApp } from "../index.js";
 
 const REMOTE = "https://git.example.invalid/acme/api.git";
@@ -20,7 +21,12 @@ const IMPORTED = "https://git.example.invalid/acme/imported.git";
 /** An SSH host alias without a dot, as `~/.ssh/config` allows. */
 const SSH_ALIAS = "github:org/repo";
 const cleanups: Array<() => void> = [];
+beforeEach(() => {
+	vi.stubGlobal("fetch", answeringGroupState(fetch));
+});
+
 afterEach(() => {
+	vi.unstubAllGlobals();
 	for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
 

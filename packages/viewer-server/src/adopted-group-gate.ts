@@ -1,0 +1,316 @@
+/**
+ * What the Viewer's write routes do in a group whose Spaces the coordinator manages (an adopted
+ * group). Every write route is listed here, and a test fails when one isn't.
+ *
+ * The server decides, so a page that was open before the adoption gets a refusal too. A group
+ * that isn't adopted, or that this device has no way to ask about and has never seen as adopted,
+ * works as before.
+ */
+import {
+	EXACT_PROJECT_SHARES_PAUSED,
+	isAdoptedCoordinatorGroup,
+	type MemoryStore,
+	readCoordinatorGroupAccess,
+	readCoordinatorSyncConfig,
+} from "@codemem/core";
+import type { Context, Hono } from "hono";
+
+type Body = Record<string, unknown>;
+
+export type AdoptedGroupRule =
+	/** Changes nothing about who is in a Space. */
+	| { readonly kind: "unrelated" }
+	/** Only ends access, directly on the coordinator. */
+	| { readonly kind: "ends_access" }
+	/** Goes to the coordinator, which refuses it when it would give access. */
+	| { readonly kind: "coordinator_checks" }
+	/** Refused for every group while Project shares are paused, without asking about the group. */
+	| { readonly kind: "shares_paused" }
+	/** Turned off. */
+	| { readonly kind: "off"; readonly why: string }
+	/** Turned off when the request has one of these fields. */
+	| { readonly kind: "off_for_fields"; readonly fields: readonly string[]; readonly why: string }
+	/** Turned off while one of the devices that the request concerns has access to a Space. */
+	| {
+			readonly kind: "off_while_access";
+			devices(store: MemoryStore, body: Body): string[];
+	  };
+
+const RECIPIENTS =
+	"The coordinator manages who has access to this group's Spaces, so Project recipients can't be changed here.";
+const TEAM_SETUP =
+	"Team setup and Team recovery don't apply to a group whose Spaces the coordinator manages.";
+const TEAM_DEVICES =
+	"Changing a Team's members and devices isn't available yet for a group whose Spaces the coordinator manages.";
+const GRANT =
+	"The coordinator manages this group's Spaces, so a device can't be added to a Space here.";
+const SPACE_FIELDS =
+	"A Space's technical fields can't be changed in a group whose Spaces the coordinator manages.";
+
+const unrelated: AdoptedGroupRule = { kind: "unrelated" };
+const endsAccess: AdoptedGroupRule = { kind: "ends_access" };
+const coordinatorChecks: AdoptedGroupRule = { kind: "coordinator_checks" };
+const off = (why: string): AdoptedGroupRule => ({ kind: "off", why });
+/** Turns into a refusal here by itself once Project shares are no longer paused. */
+const share: AdoptedGroupRule = EXACT_PROJECT_SHARES_PAUSED
+	? { kind: "shares_paused" }
+	: off(RECIPIENTS);
+const offWhileAccess = (
+	devices: (store: MemoryStore, body: Body) => string[],
+): AdoptedGroupRule => ({ kind: "off_while_access", devices });
+
+const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+
+/** The devices that the sharing records give this person. */
+function devicesOfPeople(store: MemoryStore, people: string[]): string[] {
+	const marks = people.map(() => "?").join(", ");
+	const devices = store.db
+		.prepare(
+			`SELECT device_id FROM identity_devices WHERE identity_id IN (${marks})
+			 UNION SELECT peer_device_id FROM sync_peers WHERE actor_id IN (${marks})`,
+		)
+		.pluck()
+		.all(...people, ...people) as string[];
+	return people.includes(store.actorId) ? [...devices, store.deviceId] : devices;
+}
+
+const boundDevices = (_store: MemoryStore, body: Body) =>
+	Array.isArray(body.bindings)
+		? body.bindings.map((binding) => text((binding as Body | null)?.deviceId)).filter(Boolean)
+		: [];
+
+const route = (path: string) => `POST ${path}`;
+const ADMIN = "/api/coordinator/admin";
+const POLICY = "/api/sync/recipient-policy/v1";
+const SETUP = "/api/sync/team-setup/v1/:candidateRef";
+
+/** Keyed by method and path, as the app registers them. */
+export const ADOPTED_GROUP_ROUTES: Readonly<Record<string, AdoptedGroupRule>> = {
+	// Capture, memory tools, settings and diagnostics.
+	[route("/api/account/learning")]: unrelated,
+	[route("/api/account/link-operations")]: unrelated,
+	[route("/api/account/link-operations/:id/:action")]: unrelated,
+	[route("/api/checkout-shadow")]: unrelated,
+	[route("/api/claude-hooks")]: unrelated,
+	[route("/api/codex-hooks")]: unrelated,
+	[route("/api/pi-hooks")]: unrelated,
+	[route("/api/raw-events")]: unrelated,
+	[route("/api/config")]: unrelated,
+	[route("/api/config/apply-observer")]: unrelated,
+	[route("/api/observer-model-check")]: unrelated,
+	[route("/api/file-context")]: unrelated,
+	[route("/api/pack")]: unrelated,
+	[route("/api/pack/check")]: unrelated,
+	[route("/api/pack/trace")]: unrelated,
+	[route("/api/prompt-pack-ledger")]: unrelated,
+	[route("/api/memory-tools/:name")]: unrelated,
+	[route("/api/memories/correction")]: unrelated,
+	[route("/api/memories/distill_candidates")]: unrelated,
+	[route("/api/memories/expand")]: unrelated,
+	[route("/api/memories/explain")]: unrelated,
+	[route("/api/memories/forget")]: unrelated,
+	[route("/api/memories/project")]: unrelated,
+	[route("/api/memories/remember")]: unrelated,
+	[route("/api/memories/remove-local-copy")]: unrelated,
+	[route("/api/memories/visibility")]: unrelated,
+
+	// Pairing and sync on this device.
+	"DELETE /api/sync/peers/:peer_device_id": unrelated,
+	[route("/api/sync/peers/accept-discovered")]: unrelated,
+	[route("/api/sync/peers/rename")]: unrelated,
+	[route("/api/sync/peers/scope")]: unrelated,
+	[route("/api/sync/invites/import")]: unrelated,
+	[route("/api/sync/invites/inspect")]: unrelated,
+	[route("/api/sync/run")]: unrelated,
+	[route("/api/sync/bootstrap-grants/revoke")]: endsAccess,
+
+	// Projects. Records organize Projects, and stopping one only takes this device's copies back.
+	[route("/api/sync/project-records/v1/apply")]: unrelated,
+	[route("/api/sync/project-records/v1/preview")]: unrelated,
+	[route("/api/sync/project-withdrawals/v1/resume")]: unrelated,
+	[route("/api/sync/project-withdrawals/v1/stop")]: unrelated,
+	[route("/api/sync/projects/forget")]: unrelated,
+	[route("/api/sync/project-invites")]: share,
+	[route("/api/sync/project-invites/preview")]: unrelated,
+	[route("/api/sync/project-invites/:operationId/provision")]: share,
+	[route("/api/sync/project-invites/:operationId/reconcile")]: share,
+	[route("/api/sync/share-operations/:operationId/advance")]: share,
+	[route(`${POLICY}/edges/preview`)]: unrelated,
+	[route(`${POLICY}/edges/commit`)]: off(RECIPIENTS),
+	[route(`${POLICY}/review/resolve`)]: off(RECIPIENTS),
+	[route(`${POLICY}/review/resolve-bulk`)]: off(RECIPIENTS),
+
+	// People and their devices.
+	[route("/api/sync/actors")]: unrelated,
+	[route("/api/sync/actors/rename")]: unrelated,
+	[route("/api/sync/actors/merge")]: offWhileAccess((store, body) =>
+		devicesOfPeople(store, [text(body.primary_actor_id), text(body.secondary_actor_id)]),
+	),
+	[route("/api/sync/actors/deactivate")]: offWhileAccess((store, body) =>
+		devicesOfPeople(store, [text(body.actor_id)]),
+	),
+	[route("/api/sync/peers/identity")]: offWhileAccess((_store, body) => [
+		text(body.peer_device_id),
+	]),
+	[route("/api/sync/legacy-devices/claim")]: offWhileAccess((_store, body) => [
+		text(body.origin_device_id),
+	]),
+	[route(`${POLICY}/device-bindings/preview`)]: unrelated,
+	[route(`${POLICY}/device-bindings/commit`)]: offWhileAccess(boundDevices),
+	[route(`${POLICY}/devices/:device_id/rename`)]: unrelated,
+	[route("/api/sync/devices/questions")]: unrelated,
+	[route("/api/sync/devices/:device_id/remove")]: endsAccess,
+	[route("/api/sync/devices/:device_id/remove/preview")]: unrelated,
+	[route("/api/sync/devices/:device_id/block")]: endsAccess,
+	[route("/api/sync/devices/:device_id/block/preview")]: unrelated,
+	[route("/api/sync/devices/:device_id/block-enrolled")]: endsAccess,
+	[route("/api/sync/devices/:device_id/block-enrolled/preview")]: unrelated,
+
+	// Teams.
+	[route(`${POLICY}/teams`)]: unrelated,
+	[`PATCH ${POLICY}/teams/:teamId`]: unrelated,
+	[route(`${POLICY}/invites`)]: coordinatorChecks,
+	[route(`${POLICY}/invites/preview`)]: unrelated,
+	[route(`${POLICY}/teams/:teamId/invitations/revoke`)]: endsAccess,
+	[route(`${POLICY}/teams/:teamId/devices/:deviceId/decision`)]: off(TEAM_DEVICES),
+	[route(`${POLICY}/teams/:teamId/member-removals/preview`)]: unrelated,
+	[route(`${POLICY}/teams/:teamId/member-removals/commit`)]: off(TEAM_DEVICES),
+	[route(`${POLICY}/teams/:teamId/recovery/preview`)]: unrelated,
+	[route(`${POLICY}/teams/:teamId/recovery/commit`)]: off(TEAM_SETUP),
+	[`PUT ${SETUP}/devices/:deviceRef/assignment`]: off(TEAM_SETUP),
+	[`PUT ${SETUP}/devices/:deviceRef/decision`]: off(TEAM_SETUP),
+	[`DELETE ${SETUP}/devices/:deviceRef/decision`]: off(TEAM_SETUP),
+	[`PUT ${SETUP}/projects/:projectRef/mapping`]: off(TEAM_SETUP),
+	[route(`${SETUP}/refresh`)]: off(TEAM_SETUP),
+	[route(`${SETUP}/finish`)]: off(TEAM_SETUP),
+
+	// The coordinator's groups, Spaces and devices.
+	[route(`${ADMIN}/groups`)]: unrelated,
+	[route(`${ADMIN}/groups/:group_id/rename`)]: unrelated,
+	[route(`${ADMIN}/groups/:group_id/archive`)]: endsAccess,
+	[route(`${ADMIN}/groups/:group_id/unarchive`)]: coordinatorChecks,
+	[route(`${ADMIN}/groups/:group_id/enroll-peer`)]: coordinatorChecks,
+	[`PUT ${ADMIN}/groups/:group_id/preferences`]: unrelated,
+	[route(`${ADMIN}/groups/:group_id/scopes`)]: coordinatorChecks,
+	[`PATCH ${ADMIN}/groups/:group_id/scopes/:scope_id`]: {
+		kind: "off_for_fields",
+		fields: [
+			"kind",
+			"authority_type",
+			"coordinator_id",
+			"manifest_issuer_device_id",
+			"membership_epoch",
+			"manifest_hash",
+		],
+		why: SPACE_FIELDS,
+	},
+	[route(`${ADMIN}/groups/:group_id/scopes/:scope_id/members`)]: off(GRANT),
+	[route(`${ADMIN}/groups/:group_id/scopes/:scope_id/members/:device_id/revoke`)]: endsAccess,
+	[route(`${ADMIN}/invites`)]: coordinatorChecks,
+	[route(`${ADMIN}/join-requests/:request_id/approve`)]: coordinatorChecks,
+	[route(`${ADMIN}/join-requests/:request_id/deny`)]: unrelated,
+	[route(`${ADMIN}/devices/:device_id/rename`)]: unrelated,
+	[route(`${ADMIN}/devices/:device_id/disable`)]: endsAccess,
+	[route(`${ADMIN}/devices/:device_id/enable`)]: coordinatorChecks,
+	[route(`${ADMIN}/devices/:device_id/remove`)]: endsAccess,
+};
+
+export interface AdoptedGroupGateOptions {
+	readonly storeFactory: () => MemoryStore;
+	readonly readConfig?: typeof readCoordinatorSyncConfig;
+}
+
+/** Of these groups, the ones that are adopted, as far as this device can tell. */
+async function adoptedOf(
+	store: MemoryStore,
+	config: ReturnType<typeof readCoordinatorSyncConfig>,
+	groupIds: string[],
+): Promise<string[]> {
+	const coordinatorUrl = config.syncCoordinatorUrl.trim();
+	const adminSecret = config.syncCoordinatorAdminSecret.trim();
+	const found = await Promise.all(
+		groupIds.map(async (groupId) => {
+			// Without the admin secret this device can't ask, and uses what it has seen.
+			const adopted = adminSecret
+				? (await readCoordinatorGroupAccess(store.db, { coordinatorUrl, adminSecret, groupId })) ===
+					"adopted"
+				: isAdoptedCoordinatorGroup(store.db, { coordinatorUrl, groupId });
+			return adopted ? groupId : null;
+		}),
+	);
+	return found.filter((groupId): groupId is string => groupId !== null);
+}
+
+/** The Spaces of these groups that one of the devices has access to. */
+function accessOf(store: MemoryStore, devices: string[], groupIds: string[]) {
+	if (devices.length === 0) return [];
+	const marks = (values: string[]) => values.map(() => "?").join(", ");
+	return store.db
+		.prepare(
+			`SELECT DISTINCT space.group_id AS groupId, space.label FROM scope_memberships AS member
+			 JOIN replication_scopes AS space ON space.scope_id = member.scope_id
+			 WHERE member.status = 'active' AND space.status = 'active'
+			   AND member.device_id IN (${marks(devices)}) AND space.group_id IN (${marks(groupIds)})
+			 ORDER BY space.label`,
+		)
+		.all(...devices, ...groupIds) as { groupId: string; label: string }[];
+}
+
+async function requestBody(c: Context): Promise<Body> {
+	const body: unknown = await c.req.json().catch(() => null);
+	return body !== null && typeof body === "object" ? (body as Body) : {};
+}
+
+type Gated = Extract<AdoptedGroupRule, { kind: "off" | "off_for_fields" | "off_while_access" }>;
+type Config = ReturnType<typeof readCoordinatorSyncConfig>;
+
+interface Check {
+	readonly c: Context;
+	readonly store: () => MemoryStore;
+	readonly config: Config;
+	readonly groupIds: string[];
+}
+
+/**
+ * Why the request is refused, or null to let it through. The coordinator is asked last, and
+ * only about a request that an adopted group would refuse.
+ */
+async function refusal(rule: Gated, { c, store, config, groupIds }: Check): Promise<string | null> {
+	if (rule.kind === "off_while_access") {
+		const devices = rule.devices(store(), await requestBody(c)).filter(Boolean);
+		const access = accessOf(store(), devices, groupIds);
+		const groups = [...new Set(access.map((space) => space.groupId))];
+		const adopted = await adoptedOf(store(), config, groups);
+		const names = access.filter((space) => adopted.includes(space.groupId)).map((s) => s.label);
+		if (names.length === 0) return null;
+		return `This device or person still has access to ${names.join(", ")}. Remove that access first.`;
+	}
+	if (rule.kind === "off_for_fields") {
+		const body = await requestBody(c);
+		if (rule.fields.every((field) => body[field] === undefined)) return null;
+	}
+	return (await adoptedOf(store(), config, groupIds)).length > 0 ? rule.why : null;
+}
+
+/** Registers the refusals. Call it before the routes that they cover are mounted. */
+export function installAdoptedGroupGate(app: Hono, options: AdoptedGroupGateOptions): void {
+	const readConfig = options.readConfig ?? readCoordinatorSyncConfig;
+	for (const [key, rule] of Object.entries(ADOPTED_GROUP_ROUTES)) {
+		if (rule.kind !== "off" && rule.kind !== "off_for_fields" && rule.kind !== "off_while_access")
+			continue;
+		const [method = "", path = ""] = key.split(" ");
+		app.on(method, path, async (c, next) => {
+			const config = readConfig();
+			const named = c.req.param("group_id");
+			const groupIds = named ? [named] : config.syncCoordinatorGroups;
+			// Without a coordinator and a group there is nothing to ask, so the store stays closed.
+			if (!config.syncCoordinatorUrl.trim() || groupIds.length === 0) return next();
+			const why = await refusal(rule, { c, store: options.storeFactory, config, groupIds });
+			if (why === null) return next();
+			return c.json(
+				{ error: "group_adopted", detail: `${why} Reload the page to see current settings.` },
+				409,
+			);
+		});
+	}
+}
