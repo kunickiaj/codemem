@@ -44,6 +44,7 @@ describe("coordinator resource discovery", () => {
 				"revoke",
 				"access",
 				"fill-coordinator-id",
+				"give-back",
 			],
 		},
 		{ group: "team", children: ["remove-person"] },

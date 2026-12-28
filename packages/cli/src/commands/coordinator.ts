@@ -57,6 +57,7 @@ import {
 import { buildCoordinatorD1BaselineCommand } from "./coordinator-d1-baseline.js";
 import { buildCoordinatorDiagnoseTeamSetupCommand } from "./coordinator-diagnose-team-setup.js";
 import { buildCoordinatorDomainAccessCommand } from "./coordinator-domain-access.js";
+import { buildCoordinatorDomainGiveBackCommand } from "./coordinator-domain-give-back.js";
 import { buildCoordinatorEnableDeviceCommand } from "./coordinator-enable-device.js";
 import { buildCoordinatorEnrollOwnerCommand } from "./coordinator-enroll-owner.js";
 import { buildCoordinatorExportRefusalsCommand } from "./coordinator-export-refusals.js";
@@ -324,9 +325,9 @@ function coordinatorResource(name: string, description: string): Command {
 }
 
 function buildDomainResource(): Command {
-	return coordinatorResource("domain", "Manage Sharing domains and device access").addCommand(
-		buildCoordinatorDomainAccessCommand(),
-	);
+	return coordinatorResource("domain", "Manage Sharing domains and device access")
+		.addCommand(buildCoordinatorDomainAccessCommand())
+		.addCommand(buildCoordinatorDomainGiveBackCommand());
 }
 
 function createCoordinatorResources() {

@@ -34,7 +34,7 @@ export interface SpaceAccessContext {
 
 export interface SpaceAccessChange extends SpaceAccessTarget {
 	readonly addDeviceIds: readonly string[];
-	/** Ending a device's access to a Space is permanent. */
+	/** Taking a device out of a Space is permanent. */
 	readonly removeDeviceIds: readonly string[];
 }
 
@@ -143,7 +143,8 @@ function editFrom(view: SpaceAudienceView, change: SpaceAccessChange) {
 	return { added, edit: { groupId, scopeId, revision, entries: [...kept, ...added] } };
 }
 
-function refusedHere(
+/** Which of these devices this device's own rule keeps out of the Space. */
+export function refusedHere(
 	db: Database,
 	{ scopeId }: SpaceAccessTarget,
 	deviceIds: readonly string[],
@@ -172,6 +173,11 @@ async function reviewSpace(
 	};
 }
 
+export function readLocalCheck(db: Database): AccessReview["localCheck"] {
+	const records = Object.values(countSharingRecords(db));
+	return records.some((count) => count > 0) ? "checked" : "no_records";
+}
+
 /** Works out what the changes would do, and which devices this device refuses. Saves nothing. */
 export async function reviewSpaceAccess(
 	context: SpaceAccessContext,
@@ -179,8 +185,7 @@ export async function reviewSpaceAccess(
 ): Promise<AccessReview> {
 	const spaces: SpaceAccessReview[] = [];
 	for (const change of changes) spaces.push(await reviewSpace(context, change));
-	const records = Object.values(countSharingRecords(context.db));
-	return { localCheck: records.some((count) => count > 0) ? "checked" : "no_records", spaces };
+	return { localCheck: readLocalCheck(context.db), spaces };
 }
 
 /** This device's records can have changed since the review, so the rule runs again. */
