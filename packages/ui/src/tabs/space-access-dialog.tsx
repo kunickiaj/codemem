@@ -16,7 +16,7 @@ import {
 interface Choices {
 	space: SpaceAccess;
 	selected: ReadonlySet<string>;
-	/** Devices whose key changed, whose old entry is to be removed. */
+	/** Devices with an outdated entry, which is to be removed. */
 	removed: ReadonlySet<string>;
 }
 
@@ -112,6 +112,9 @@ function Label({ device }: { device: DeviceLabel }) {
 	);
 }
 
+/** Its entry is for a key or an ownership record that it no longer has. */
+const isOutdated = ({ keyChanged, ownershipChanged }: Device) => keyChanged || ownershipChanged;
+
 function DeviceChoice({ step, flow, device }: { step: Choose; flow: Flow; device: Device }) {
 	const selected = step.selected.has(device.deviceId);
 	const { deviceId } = device;
@@ -131,7 +134,10 @@ function DeviceChoice({ step, flow, device }: { step: Choose; flow: Flow; device
 			{device.keyChanged ? (
 				<p className="small">Key changed. Select the device to give the new key access.</p>
 			) : null}
-			{device.keyChanged && !selected ? (
+			{device.ownershipChanged ? (
+				<p className="small">Ownership record changed. Select the device to renew its access.</p>
+			) : null}
+			{isOutdated(device) && !selected ? (
 				<label className="space-access-device">
 					<input
 						checked={step.removed.has(deviceId)}
@@ -148,8 +154,10 @@ function DeviceChoice({ step, flow, device }: { step: Choose; flow: Flow; device
 function ChooseDevices({ step, flow }: { step: Choose; flow: Flow }) {
 	const kept = step.space.personAndTeamEntries;
 	const undecided = step.space.devices.some(
-		({ deviceId, keyChanged }) =>
-			keyChanged && !step.selected.has(deviceId) && !step.removed.has(deviceId),
+		(device) =>
+			isOutdated(device) &&
+			!step.selected.has(device.deviceId) &&
+			!step.removed.has(device.deviceId),
 	);
 	return (
 		<>

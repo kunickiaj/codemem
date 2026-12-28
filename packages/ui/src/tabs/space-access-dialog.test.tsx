@@ -18,6 +18,7 @@ const device = (deviceId: string, name: string, selected: boolean) => ({
 	enabled: true,
 	selected,
 	keyChanged: false,
+	ownershipChanged: false,
 	hasAccess: selected,
 });
 const ACCESS = {
@@ -306,5 +307,72 @@ describe("the Projects filed in a Space, before saving its access", () => {
 			"Couldn't review the change.",
 		);
 		expect(mount.textContent).not.toContain("Save access");
+	});
+});
+
+const button = (label: string) =>
+	[...mount.querySelectorAll("button")].find((item) => item.textContent === label);
+const alertText = () => mount.querySelector('[role="alert"]')?.textContent;
+
+/** Clicks, then lets `ms` pass while nothing more arrives. */
+async function clickAndWait(label: string, ms: number) {
+	vi.useFakeTimers();
+	await act(async () => {
+		button(label)?.click();
+	});
+	await act(async () => {
+		await vi.advanceTimersByTimeAsync(ms);
+	});
+}
+
+const stalled = {
+	"no answer": () => new Promise<Response>(() => {}) as unknown as Response,
+	"an answer whose body never ends": () => new Response(new ReadableStream({ start() {} })),
+};
+
+describe("a request about Space access that stalls", () => {
+	afterEach(() => vi.useRealTimers());
+
+	it.each(Object.entries(stalled))("ends a save with %s as unconfirmed", async (_name, answer) => {
+		answers[`${PATH}/commit`] = answer;
+		await choosePhoneInsteadOfLaptop();
+		await clickAndWait("Save access", 90_000);
+		expect(alertText()).toContain("Couldn't confirm the change.");
+		expect(mount.textContent).not.toContain("Access saved.");
+		expect(mount.textContent).not.toContain("Nothing was saved");
+		expect(mount.querySelector<HTMLButtonElement>('[aria-label="Close"]')?.disabled).toBe(false);
+	});
+
+	it("waits for a save longer than the server waits for the coordinator", async () => {
+		answers[`${PATH}/commit`] = stalled["no answer"];
+		await choosePhoneInsteadOfLaptop();
+		await clickAndWait("Save access", 75_000);
+		expect(button("Saving…")).toBeDefined();
+	});
+
+	it.each(Object.entries(stalled))("ends a review with %s", async (_name, answer) => {
+		answers[`${PATH}/preview`] = answer;
+		await open();
+		await act(async () => {
+			checkbox("Phone").click();
+		});
+		await clickAndWait("Review changes", 45_000);
+		expect(alertText()).toContain("Couldn't review the change. Nothing was saved.");
+	});
+});
+
+describe("a device whose ownership record changed", () => {
+	it("is named, and needs a choice before the review", async () => {
+		const changed = { ...device("laptop", "Laptop", false), ownershipChanged: true };
+		answers[PATH] = () => Response.json({ ...ACCESS, devices: [changed] });
+		await open();
+		expect(mount.textContent).toContain("Ownership record changed.");
+		expect(mount.textContent).not.toContain("Key changed.");
+		expect(button("Review changes")?.disabled).toBe(true);
+		await act(async () => {
+			checkbox("Remove the old entry").click();
+		});
+		await click("Review changes");
+		expect(sent[0]?.[1]).toMatchObject({ deviceIds: [], removeOldEntries: ["laptop"] });
 	});
 });
