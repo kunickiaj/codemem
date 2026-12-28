@@ -3,10 +3,12 @@ import {
 	commitTeamMemberRemoval,
 	isCoordinatorAdminDevice,
 	isStrictRecipientPolicyId,
+	type OwnEntryDecision,
 	previewTeamMemberRemoval,
 	readCoordinatorSyncConfig,
 	revokePendingTeamInvitations,
 	type TeamMemberRemovalContext,
+	type TeamMemberRemovalRefusal,
 	type TeamMemberRemovalRejection,
 	teamCoordinatorLinkConflicts,
 } from "@codemem/core";
@@ -56,19 +58,39 @@ function previewBody(body: unknown): { identityId: string } | null {
 	return { identityId: data.identityId };
 }
 
-function commitBody(
-	body: unknown,
-): { identityId: string; expectedDigest: string; revokeInvitationIds: string[] } | null {
+const MAX_OWN_ENTRY_DECISIONS = 2000;
+
+/** One for each device in each Space of the preview's `ownEntries`. Core checks that they match. */
+function ownEntryDecisions(value: unknown): OwnEntryDecision[] | null {
+	if (!Array.isArray(value) || value.length > MAX_OWN_ENTRY_DECISIONS) return null;
+	const decisions = value.map((item: Body | null) => {
+		const { scopeId, deviceId, decision } = item ?? {};
+		if (typeof scopeId !== "string" || typeof deviceId !== "string") return null;
+		if (decision !== "take_out" && decision !== "keep") return null;
+		return { scopeId, deviceId, decision } satisfies OwnEntryDecision;
+	});
+	return decisions.includes(null) ? null : (decisions as OwnEntryDecision[]);
+}
+
+function commitBody(body: unknown): {
+	identityId: string;
+	expectedDigest: string;
+	revokeInvitationIds: string[];
+	ownEntryDecisions: OwnEntryDecision[];
+} | null {
 	const data = body as Body | null;
 	if (!data || typeof data !== "object" || Array.isArray(data)) return null;
-	const keys = Object.keys(data).toSorted();
+	const { ownEntryDecisions: decided = [], ...rest } = data;
+	const decisions = ownEntryDecisions(decided);
+	if (!decisions) return null;
+	const keys = Object.keys(rest).toSorted();
 	if (keys.join(",") !== "expectedDigest,identityId,revokeInvitationIds") return null;
 	const { identityId, expectedDigest, revokeInvitationIds } = data;
 	if (!isId(identityId) || typeof expectedDigest !== "string" || expectedDigest.length > 256)
 		return null;
 	if (!Array.isArray(revokeInvitationIds) || revokeInvitationIds.length > 200) return null;
 	if (!revokeInvitationIds.every(isId)) return null;
-	return { identityId, expectedDigest, revokeInvitationIds };
+	return { identityId, expectedDigest, revokeInvitationIds, ownEntryDecisions: decisions };
 }
 
 function revokeBody(body: unknown): string[] | null {
@@ -96,7 +118,8 @@ function removalContext(
 		},
 		localIdentityId: store.actorId ?? null,
 		localDeviceId: store.deviceId ?? null,
-		signer: { dbPath: store.dbPath },
+		// The daemon's signing key, which a configured CODEMEM_KEYS_DIR moves.
+		signer: { dbPath: store.dbPath, keysDir: process.env.CODEMEM_KEYS_DIR?.trim() || undefined },
 		actions: options.actions,
 	};
 }
@@ -119,8 +142,10 @@ export function teamMemberRemovalRoutes(
 		const result = (await run(teamId, await parseViewerJsonBody(c), ctx)) as
 			| { state: "rejected"; error: TeamMemberRemovalRejection }
 			| { state: string };
-		if (result.state === "rejected" && "error" in result)
-			return c.json({ error: result.error }, STATUS[result.error]);
+		if (result.state === "rejected" && "error" in result) {
+			const { error, accessChecked } = result as TeamMemberRemovalRefusal;
+			return c.json(accessChecked ? { error, accessChecked } : { error }, STATUS[error]);
+		}
 		return c.json(result);
 	};
 

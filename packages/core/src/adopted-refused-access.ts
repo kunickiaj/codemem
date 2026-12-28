@@ -1,0 +1,208 @@
+/**
+ * In an adopted group this device no longer ends access by itself. What its records refuse or
+ * removed on purpose, and the coordinator still allows, is listed here for an admin to end.
+ *
+ * It's worked out when asked and nothing is stored or changed. This device only keeps the members
+ * of Spaces it belongs to, so the member lists come from the coordinator.
+ */
+
+import { unsentRemovalTimes } from "./adopted-unsent-removals.js";
+import { coordinatorReadSpaceAudienceAction } from "./coordinator-access-edit-client.js";
+import {
+	coordinatorListDevicesAction,
+	coordinatorListScopeMembershipsAction,
+	coordinatorListScopesAction,
+} from "./coordinator-actions.js";
+import { adoptedCoordinatorGroupIds } from "./coordinator-adopted-groups.js";
+import type { CoordinatorSyncConfig } from "./coordinator-runtime.js";
+import { isCurrentScopeMember } from "./coordinator-scope-authorization.js";
+import type { CoordinatorScope, CoordinatorScopeMembership } from "./coordinator-store-contract.js";
+import type { Database } from "./db.js";
+import { scopeDeviceRefusals } from "./scope-device-admission.js";
+import type { ScopeRefusalReason } from "./scope-refusal.js";
+import { buildBaseUrl } from "./sync-http-client.js";
+
+/**
+ * The refusals and removals that an admin chose. The other refusals can pass by themselves or
+ * never gave access.
+ */
+const DELIBERATE = {
+	ending_unfinished:
+		"its access was taken away on this device and the coordinator never confirmed it",
+	excluded: "it's excluded in a Team's device review",
+	left_out_by_recovery: "a Team recovery left it out",
+	left_out_by_setup: "a Team's setup left it out",
+	person_removed: "its person was removed from a Team",
+	removed_from_project:
+		"it was taken off the Project on this device (check first that no admin gave it back since)",
+} satisfies Partial<Record<ScopeRefusalReason | "removed_from_project", string>>;
+
+export type RefusedAccessReason = keyof typeof DELIBERATE;
+
+export interface RefusedAccess {
+	readonly groupId: string;
+	readonly scopeId: string;
+	readonly spaceLabel: string;
+	readonly deviceId: string;
+	readonly deviceName: string;
+	readonly reason: RefusedAccessReason;
+	/** Ends the access that was listed. Null when no one command does, and `instead` says why. */
+	readonly command: string | null;
+	readonly instead: string | null;
+}
+
+export interface RefusedAccessCheck {
+	readonly entries: readonly RefusedAccess[];
+	/** Adopted groups that the coordinator couldn't be asked about. */
+	readonly uncheckedGroups: readonly string[];
+}
+
+export const refusedAccessReasonText = (reason: RefusedAccessReason): string => DELIBERATE[reason];
+
+/** Names come from other devices and reach a terminal. */
+const printable = (value: string) => value.replace(/[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/gu, " ");
+
+/** A value that every shell passes on as it is, and no command reads as an option. */
+const PLAIN = /^\w[\w.:@/+=-]*$/u;
+
+const NO_COMMAND =
+	"No command is shown, because one of its IDs holds characters that a shell could read differently.";
+const THROUGH_OTHERS =
+	"No single command ends this: the Space admits the device through a person or a Team.";
+const LIST_UNREAD = "No command is shown, because this device couldn't read who the Space lists.";
+
+interface Admin {
+	readonly remoteUrl: string;
+	readonly adminSecret: string;
+}
+
+function deliberateReason(
+	db: Database,
+	input: { scopeId: string; deviceId: string },
+): RefusedAccessReason | null {
+	for (const { reason } of scopeDeviceRefusals(db, input)) {
+		if (reason in DELIBERATE) return reason as RefusedAccessReason;
+	}
+	return null;
+}
+
+/** The coordinator's devices of a group that are on. A device that is off has no access. */
+async function devicesThatAreOn(admin: Admin, groupId: string) {
+	const enrolled = await coordinatorListDevicesAction({ ...admin, groupId, includeDisabled: true });
+	const on = enrolled.filter((device) => device.enabled === 1);
+	return new Map(on.map((device) => [device.device_id, device.display_name]));
+}
+
+async function refusedInSpace(
+	db: Database,
+	admin: Admin,
+	space: CoordinatorScope,
+	isOn: (deviceId: string) => boolean,
+) {
+	const { scope_id: scopeId, group_id: groupId } = space;
+	const members = await coordinatorListScopeMembershipsAction({
+		...admin,
+		groupId: String(groupId),
+		scopeId,
+	});
+	const removed = unsentRemovalTimes(db, scopeId);
+	// A membership given after the removal was saved is another admin's later choice.
+	const removedSince = (member: CoordinatorScopeMembership) =>
+		member.updated_at <= (removed.get(member.device_id) ?? "");
+	return members.flatMap((member) => {
+		if (member.scope_id !== scopeId) throw new Error("coordinator_member_list_malformed");
+		// Only a membership that the coordinator itself counts gives access.
+		if (!isCurrentScopeMember(space, member) || !isOn(member.device_id)) return [];
+		const reason =
+			deliberateReason(db, { scopeId, deviceId: member.device_id }) ??
+			(removedSince(member) ? ("removed_from_project" as const) : null);
+		return reason ? [{ deviceId: member.device_id, reason }] : [];
+	});
+}
+
+/** The devices with their own entry in the Space. Null when this device can't read the list. */
+async function ownEntries(
+	db: Database,
+	{ remoteUrl, adminSecret }: Admin,
+	space: { groupId: string; scopeId: string },
+): Promise<ReadonlySet<string> | null> {
+	try {
+		const deviceId = String(db.prepare("SELECT device_id FROM sync_device LIMIT 1").pluck().get());
+		const keysDir = process.env.CODEMEM_KEYS_DIR?.trim() || undefined;
+		const device = { deviceId, dbPath: db.name, ...(keysDir ? { keysDir } : {}) };
+		const target = { remoteUrl: buildBaseUrl(remoteUrl), adminSecret, device };
+		const { entries } = await coordinatorReadSpaceAudienceAction(target, space);
+		return new Set(entries.flatMap((entry) => (entry.kind === "device" ? [entry.deviceId] : [])));
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * `domain access --remove-device` shows who loses access and asks before it saves. It ends only a
+ * device's own entry, so no command is offered for access through a person or a Team.
+ */
+function howToEnd(
+	{ groupId, scopeId }: { groupId: string; scopeId: string },
+	deviceId: string,
+	own: ReadonlySet<string> | null,
+): Pick<RefusedAccess, "command" | "instead"> {
+	if (![groupId, scopeId, deviceId].every((value) => PLAIN.test(value)))
+		return { command: null, instead: NO_COMMAND };
+	const show = `codemem coordinator domain access ${groupId} ${scopeId}`;
+	if (own?.has(deviceId)) return { command: `${show} --remove-device ${deviceId}`, instead: null };
+	const why = own ? THROUGH_OTHERS : LIST_UNREAD;
+	return { command: null, instead: `${why} To see who has access: ${show}` };
+}
+
+async function checkGroup(db: Database, admin: Admin, groupId: string): Promise<RefusedAccess[]> {
+	const on = await devicesThatAreOn(admin, groupId);
+	const paired = db.prepare("SELECT name FROM sync_peers WHERE peer_device_id = ?").pluck();
+	const nameOf = (deviceId: string) =>
+		printable(String(paired.get(deviceId) || on.get(deviceId) || deviceId));
+	const found: RefusedAccess[] = [];
+	for (const space of await coordinatorListScopesAction({ ...admin, groupId })) {
+		const { scope_id: scopeId, label } = space;
+		const listed = await refusedInSpace(db, admin, space, (deviceId) => on.has(deviceId));
+		if (listed.length === 0) continue;
+		const where = { groupId, scopeId };
+		const own = await ownEntries(db, admin, where);
+		const spaceLabel = printable(label);
+		for (const { deviceId, reason } of listed) {
+			const deviceName = nameOf(deviceId);
+			const how = howToEnd(where, deviceId, own);
+			found.push({ ...where, spaceLabel, deviceId, deviceName, reason, ...how });
+		}
+	}
+	return found;
+}
+
+/**
+ * Lists the access that this device refuses on purpose in the groups it has seen as adopted. A
+ * device that can't end access, or has seen no adopted group, asks the coordinator nothing.
+ */
+export async function checkAdoptedRefusedAccess(
+	db: Database,
+	config: Pick<CoordinatorSyncConfig, "syncCoordinatorUrl" | "syncCoordinatorAdminSecret">,
+): Promise<RefusedAccessCheck> {
+	const remoteUrl = config.syncCoordinatorUrl?.trim();
+	const adminSecret = config.syncCoordinatorAdminSecret?.trim();
+	const entries: RefusedAccess[] = [];
+	const uncheckedGroups: string[] = [];
+	if (!remoteUrl || !adminSecret) return { entries, uncheckedGroups };
+	for (const groupId of adoptedCoordinatorGroupIds(db, remoteUrl)) {
+		try {
+			entries.push(...(await checkGroup(db, { remoteUrl, adminSecret }, groupId)));
+		} catch {
+			uncheckedGroups.push(groupId);
+		}
+	}
+	return { entries, uncheckedGroups };
+}
+
+/** One line that says who still has access where, why, and how to end it. */
+export function refusedAccessLine(entry: RefusedAccess): string {
+	const why = refusedAccessReasonText(entry.reason);
+	const how = entry.command ? `To end the access: ${entry.command}` : entry.instead;
+	return `${entry.deviceName} still has access to "${entry.spaceLabel}" although ${why}. ${how}`;
+}
