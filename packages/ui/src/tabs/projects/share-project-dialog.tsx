@@ -25,6 +25,7 @@ import { SpaceAccessError } from "../../lib/api/space-access";
 import {
 	type AccessCalls,
 	AccessSteps,
+	FiledProjects,
 	SpaceAccessDialog,
 	useSpaceAccess,
 } from "../space-access-dialog";
@@ -92,7 +93,7 @@ function Frame(props: {
 }
 
 type RecordStep =
-	| { name: "remotes"; error?: string }
+	| { name: "remotes"; error?: string; projects?: readonly string[] }
 	| { name: "review"; preview: ProjectRecordPreview }
 	| { name: "added" };
 
@@ -105,7 +106,8 @@ function useNewRecord(setupId: string) {
 		try {
 			next = await work();
 		} catch (error) {
-			next = { name: "remotes", error: messageFor(error) };
+			const projects = error instanceof SpaceAccessError ? error.projects : undefined;
+			next = { name: "remotes", error: messageFor(error), projects };
 		}
 		setStep(next);
 		setBusy(false);
@@ -243,6 +245,7 @@ function NewRecord({ projectName, setup, flow }: NewRecordProps) {
 	return (
 		<>
 			{step.error ? <p role="alert">{step.error}</p> : null}
+			{step.projects ? <FiledProjects projects={step.projects} /> : null}
 			{saved}
 			<RemoteChoice flow={flow} projectName={projectName} />
 		</>
@@ -305,10 +308,15 @@ function NewProjectDialog({ projectName, started, onClose }: NewProjectProps) {
 	);
 }
 
-const alsoShared = (projects: string[]) =>
-	projects.length === 0
-		? undefined
-		: `Also in this Space: ${projects.join(", ")}. A change in access applies to every Project in the Space.`;
+/** What the admin sees before changing the access of a Space that already has Projects. */
+const filedNote = (projects: string[]) => (
+	<>
+		<FiledProjects projects={projects} />
+		{projects.length > 1 ? (
+			<p className="small">A change in access applies to every Project in the Space.</p>
+		) : null}
+	</>
+);
 
 function ShareProjectDialog({
 	projectName,
@@ -324,10 +332,10 @@ function ShareProjectDialog({
 		);
 	}, [projectName]);
 	if (start && "existing" in start) {
-		const { space, otherProjects } = start.existing;
+		const { space, projects } = start.existing;
 		return (
 			<SpaceAccessDialog
-				note={alsoShared(otherProjects)}
+				note={filedNote(projects)}
 				onClose={onClose}
 				onSaved={() => undefined}
 				target={space}

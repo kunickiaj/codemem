@@ -180,12 +180,12 @@ describe("the Share button", () => {
 		expect(sent).toEqual([]);
 	});
 
-	it("opens the Space's access dialog for a Project with a Space, naming the others", async () => {
+	it("opens the Space's access dialog for a Project with a Space, listing its Projects", async () => {
 		answers[BASE] = () =>
 			Response.json({
 				existing: {
 					space: { groupId: "group-a", spaceId: "shared", name: "Docs" },
-					otherProjects: ["orchard"],
+					projects: ["garden", "orch\u200bard"],
 				},
 			});
 		answers[SPACE_PATH] = () => Response.json(ACCESS);
@@ -193,7 +193,10 @@ describe("the Share button", () => {
 		await settle();
 
 		expect(text()).toContain("Access to Docs");
-		expect(text()).toContain("Also in this Space: orchard.");
+		expect(text()).toContain("Projects filed in this Space");
+		// Quoted as the Change access dialog quotes them, so a hidden character shows.
+		expect(text()).toContain('"orch\\u200bard"');
+		expect(text()).toContain("A change in access applies to every Project in the Space.");
 		expect(text()).toContain("Devices with access");
 	});
 });
@@ -262,5 +265,23 @@ describe("sharing a Project that has no Space", () => {
 
 		expect(text()).toContain("Couldn't confirm whether the Project was added.");
 		expect(text()).not.toContain("added to");
+	});
+
+	it.each([
+		["the access preview", `${BASE}/s1/preview`, async () => {}],
+		["the record preview", `${BASE}/s1/record/preview`, () => click("Preview change")],
+	])("lists the Projects that %s was refused for", async (_name, path, further) => {
+		answers[path] = () =>
+			Response.json(
+				{ error: "space_access_space_taken", detail: "A Project was added.", projects: ["yard"] },
+				{ status: 409 },
+			);
+		await share();
+		await giveLaptopAccess().catch(() => {});
+		await further();
+
+		expect(text()).toContain("A Project was added.");
+		expect(text()).toContain("Projects filed in this Space");
+		expect(text()).toContain('"yard"');
 	});
 });

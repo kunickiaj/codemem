@@ -16,8 +16,8 @@ import {
 const PATH = "/api/sync/new-project";
 
 export type ShareStart =
-	/** The Project has a record: its Space, and the other Projects in it. */
-	| { existing: { space: ManagedSpace; otherProjects: string[] } }
+	/** The Project has a record: its Space, and the Projects filed in it. */
+	| { existing: { space: ManagedSpace; projects: string[] } }
 	/** A Space with no members, waiting for who gets access. */
 	| { setup: { id: string; name: string; reused: boolean }; access: SpaceAccess };
 

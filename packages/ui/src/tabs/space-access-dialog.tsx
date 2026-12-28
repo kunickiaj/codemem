@@ -27,7 +27,7 @@ type Step =
 	| ({ name: "choose" } & Choices)
 	| ({ name: "review"; preview: SpaceAccessPreview } & Choices)
 	| { name: "saved" }
-	| { name: "failed"; message: string };
+	| { name: "failed"; message: string; projects?: readonly string[] };
 
 type Device = SpaceAccess["devices"][number];
 type Choose = Extract<Step, { name: "choose" }>;
@@ -45,6 +45,12 @@ export interface AccessCalls {
 	commit(change: SpaceAccessCommit): Promise<void>;
 }
 
+const failed = (error: unknown): Step => ({
+	name: "failed",
+	message: messageFor(error),
+	projects: error instanceof SpaceAccessError ? error.projects : undefined,
+});
+
 export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 	const [step, setStep] = useState<Step>({ name: "loading" });
 	const [busy, setBusy] = useState(false);
@@ -60,7 +66,7 @@ export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 				setStep({ name: "choose", space, selected, removed: new Set() });
 			},
 			(error) => {
-				if (!read.signal.aborted) setStep({ name: "failed", message: messageFor(error) });
+				if (!read.signal.aborted) setStep(failed(error));
 			},
 		);
 		return () => read.abort();
@@ -71,7 +77,7 @@ export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 		try {
 			setStep(await work());
 		} catch (error) {
-			setStep({ name: "failed", message: messageFor(error) });
+			setStep(failed(error));
 		} finally {
 			setBusy(false);
 		}
@@ -211,7 +217,7 @@ const escaped = (character: string) =>
 /** A name in quotes, with escapes, so that two names never read alike for hidden characters. */
 const quoted = (name: string) => JSON.stringify(name).replace(UNSEEN, escaped);
 
-function FiledProjects({ projects }: { projects: readonly string[] | null }) {
+export function FiledProjects({ projects }: { projects: readonly string[] | null }) {
 	if (projects === null)
 		return (
 			<p className="small">
@@ -304,6 +310,7 @@ export function AccessSteps({ flow }: { flow: Flow }): ComponentChildren {
 			return (
 				<>
 					<p role="alert">{step.message}</p>
+					{step.projects ? <FiledProjects projects={step.projects} /> : null}
 					<button className="settings-button" onClick={flow.reload} type="button">
 						Start again
 					</button>
@@ -320,7 +327,7 @@ export function SpaceAccessDialog({
 }: {
 	target: ManagedSpace;
 	/** Shown above the devices. */
-	note?: string;
+	note?: ComponentChildren;
 	onClose: () => void;
 	onSaved: () => void;
 }) {
@@ -356,7 +363,7 @@ export function SpaceAccessDialog({
 					<DialogCloseButton ariaLabel="Close" disabled={flow.busy} onClick={close} />
 				</div>
 				<div aria-busy={flow.busy} className="modal-body">
-					{note ? <p>{note}</p> : null}
+					{note}
 					<AccessSteps flow={flow} />
 				</div>
 			</div>

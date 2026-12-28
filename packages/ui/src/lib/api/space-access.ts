@@ -72,7 +72,15 @@ export type SpaceAccessCommit = SpaceAccessEdit & {
 	adminDevicesUpgraded: boolean;
 };
 
-export class SpaceAccessError extends Error {}
+export class SpaceAccessError extends Error {
+	constructor(
+		message: string,
+		/** The filed Projects that a refusal is about. */
+		readonly projects?: readonly string[],
+	) {
+		super(message);
+	}
+}
 
 const isText = (value: unknown) => typeof value === "string";
 const isTexts = (value: unknown) => Array.isArray(value) && value.every(isText);
@@ -105,9 +113,13 @@ export async function request<T>(url: string, failure: string, init?: RequestIni
 	} catch {
 		throw new SpaceAccessError(failure);
 	}
-	const { payload } = await readJsonPayload<T & { detail?: unknown }>(response);
+	const { payload } = await readJsonPayload<T & { detail?: unknown; projects?: unknown }>(response);
 	if (response.ok) return payload;
-	throw new SpaceAccessError(typeof payload.detail === "string" ? payload.detail : failure);
+	const { detail, projects } = payload;
+	throw new SpaceAccessError(
+		typeof detail === "string" ? detail : failure,
+		isTexts(projects) ? (projects as string[]) : undefined,
+	);
 }
 
 export const post = (body: object): RequestInit => ({
