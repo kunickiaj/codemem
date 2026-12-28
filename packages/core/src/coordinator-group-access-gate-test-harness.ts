@@ -54,6 +54,16 @@ export function registerGroupAccessGateContract(withFixture: WithFixture, prefix
 	registerUpdateRefusals(withFixture, prefix);
 	registerCreatedSpaceTests(withFixture, prefix);
 	registerRefusedSpaceTests(withFixture, prefix);
+	it.each(["open", "frozen", "adopted"] as const)(
+		"reads the state of a group that is %s",
+		(state) =>
+			withFixture(async (f) => {
+				const groupId = `${prefix}-read-${state}`;
+				await f.store.createGroup(groupId);
+				if (state !== "open") await closeGroup(f.exec, groupId, state);
+				expect(await f.store.readGroupAccessState(groupId)).toBe(state);
+			}),
+	);
 }
 
 function registerClosedGroupTests(withFixture: WithFixture, prefix: string) {

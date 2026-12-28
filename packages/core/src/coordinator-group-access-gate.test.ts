@@ -184,3 +184,42 @@ it.each([
 		}
 	}),
 );
+
+describe("the state in the Space list", () => {
+	const list = async (f: LocalFixture) => {
+		const app = createCoordinatorApp({
+			storeFactory: () => f.store,
+			runtime: { adminSecret: () => "fixture", now: () => "2026-12-10T00:00:00.000Z" },
+			requestVerifier: async () => true,
+		});
+		const close = vi.spyOn(f.store, "close").mockResolvedValue();
+		const response = await app.request("/v1/admin/groups/route-group/scopes", {
+			headers: { "X-Codemem-Coordinator-Admin": "fixture" },
+		});
+		close.mockRestore();
+		return (await response.json()) as object;
+	};
+
+	it.each(["open", "frozen", "adopted"] as const)("is %s when the group is", (state) =>
+		fixtureOn("SQLite")(async (f) => {
+			await checkLegacyMembershipReplay(f, "route");
+			if (state !== "open") await closeGroup(f.exec, "route-group", state);
+
+			expect(await list(f)).toMatchObject({
+				group_access: state,
+				items: [{ scope_id: "route" }],
+			});
+		}),
+	);
+
+	it("is left out, with the Spaces still listed, when it can't be read", () =>
+		fixtureOn("SQLite")(async (f) => {
+			await checkLegacyMembershipReplay(f, "route");
+			await f.exec("DROP TRIGGER coordinator_group_access_only_adopts");
+
+			const listed = await list(f);
+
+			expect(listed).toMatchObject({ items: [{ scope_id: "route" }] });
+			expect(listed).not.toHaveProperty("group_access");
+		}));
+});

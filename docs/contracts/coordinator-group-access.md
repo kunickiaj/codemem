@@ -57,6 +57,15 @@ works as it did before migration `0067`.
   committed. An attempt that was prepared before the freeze can't commit. It
   expires after its normal deadline and can then be cancelled.
 
+## Reading a group's state
+
+`GET /v1/admin/groups/:group_id/scopes` returns the group's state as `group_access`: `open`,
+`frozen` or `adopted`. It leaves the field out when the state can't be read.
+
+A device keeps a record of each group that it has seen as adopted, in
+`adopted_coordinator_groups`. It treats such a group as adopted from then on, also when a later
+answer says otherwise. `readCoordinatorGroupAccess` asks and keeps that record.
+
 ## Edit who a Space admits
 
 In an adopted group, a Space has an audience: a list of devices, people and Teams. The

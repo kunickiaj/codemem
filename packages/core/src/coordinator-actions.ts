@@ -3,6 +3,10 @@ import {
 	DEFAULT_COORDINATOR_DB_PATH,
 } from "./better-sqlite-coordinator-store.js";
 import { normalizeCoordinatorAccountLinkOrigin } from "./coordinator-account-link-receiver.js";
+import {
+	isAdoptedCoordinatorGroup,
+	rememberAdoptedCoordinatorGroup,
+} from "./coordinator-adopted-groups.js";
 import { isAuthControllerId } from "./coordinator-auth-controller.js";
 import { CONTROLLER_REVIEW_MAX_RESPONSE_BYTES } from "./coordinator-auth-controller-history.js";
 import { capture, isHash } from "./coordinator-auth-link-input.js";
@@ -12,6 +16,7 @@ import {
 	parseDeviceRemovalListPage,
 } from "./coordinator-device-removal-list.js";
 import { keyHasManagedMark, markCoordinatorManaged } from "./coordinator-free-attestation.js";
+import type { GroupAccessState } from "./coordinator-group-access-gate.js";
 import { recordStoreCoordinatorHistory } from "./coordinator-history.js";
 import {
 	type CoordinatorIdentityGroupGrantActionResult,
@@ -116,6 +121,7 @@ import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { buildBaseUrl, requestJson } from "./sync-http-client.js";
 import { ensureDeviceIdentity, loadPublicKey } from "./sync-identity.js";
 import { updatePeerAddresses } from "./sync-peer-addresses.js";
+import { normalizedCoordinatorId } from "./sync-url.js";
 
 const VALID_INVITE_POLICIES = new Set(["auto_admit", "approval_required"]);
 const INVITE_IMPORT_TIMEOUT_S = 10;
@@ -1057,6 +1063,30 @@ export async function coordinatorListScopesAction(opts: {
 	} finally {
 		await store.close();
 	}
+}
+
+/**
+ * The group's state for this device: `adopted` when the coordinator says so now or ever did. Null
+ * when there is nothing to go by, because no answer came or it has no state.
+ */
+export async function readCoordinatorGroupAccess(
+	db: Database,
+	opts: { coordinatorUrl: string; adminSecret: string; groupId: string },
+): Promise<GroupAccessState | null> {
+	const group = { coordinatorUrl: opts.coordinatorUrl, groupId: opts.groupId.trim() };
+	if (isAdoptedCoordinatorGroup(db, group)) return "adopted";
+	// A query or fragment would take in the route, and the secret would go to another path.
+	const base = normalizedCoordinatorId(opts.coordinatorUrl);
+	if (!base || /[?#]/.test(opts.coordinatorUrl)) return null;
+	const url = `${base}/v1/admin/groups/${encodeURIComponent(group.groupId)}/scopes`;
+	const answer = await remoteRequest("GET", url, opts.adminSecret).then(
+		(payload) => payload?.group_access,
+		() => null,
+	);
+	if (answer === "adopted") rememberAdoptedCoordinatorGroup(db, group);
+	// Another read can have recorded the adoption while this one waited.
+	if (isAdoptedCoordinatorGroup(db, group)) return "adopted";
+	return answer === "open" || answer === "frozen" ? answer : null;
 }
 
 export async function coordinatorCreateScopeAction(opts: {

@@ -176,6 +176,7 @@ function createMockStore(
 ): CoordinatorStoreInterface {
 	const defaultStore: CoordinatorStoreInterface = {
 		close: vi.fn(async () => undefined),
+		readGroupAccessState: vi.fn(async () => "open" as const),
 		createGroup: vi.fn(async () => undefined),
 		getGroup: vi.fn(async (): Promise<CoordinatorGroup | null> => null),
 		listGroups: vi.fn(async (): Promise<CoordinatorGroup[]> => []),
@@ -2696,7 +2697,7 @@ describe("createCoordinatorApp dependency injection", () => {
 		});
 
 		expect(res.status).toBe(200);
-		expect(await res.json()).toEqual({ items: [scope] });
+		expect(await res.json()).toEqual({ items: [scope], group_access: "open" });
 		expect(store.listScopes).toHaveBeenCalledWith({ groupId: "g1", includeInactive: false });
 	});
 
