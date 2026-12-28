@@ -1021,8 +1021,9 @@ function refuseSnapshotItems(target: SnapshotTarget, refused: RefusedSnapshotIte
 	target.refusals.push(
 		...traced.map(({ item, reason }) => ({ change: { ...item, scope_id: scopeId }, reason })),
 	);
+	const localDeviceId = target.authorCheck?.localDeviceId;
 	for (const { item } of traced) {
-		if (repeatsHeldMemory(db, { ...item, scope_id: scopeId })) continue;
+		if (repeatsHeldMemory(db, { ...item, scope_id: scopeId }, localDeviceId)) continue;
 		// The list reads these as text, and a peer can send a value that can't be read as one.
 		const listable = {
 			...item,

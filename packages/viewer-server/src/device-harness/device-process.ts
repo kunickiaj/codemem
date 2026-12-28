@@ -173,21 +173,34 @@ function removeDuplicate({ title, space }: Extract<DeviceCommand, { do: "removeD
 	store.db.prepare("DELETE FROM memory_items WHERE id = ?").run(id);
 }
 
-/** The stand-in for a memory's key in the list, as `token` in core's unapplied-changes.ts makes it. */
-const keyToken = (key: string) =>
-	createHash("sha256").update(`codemem:unapplied:key\0${key}`).digest("hex");
+/** The stand-in for a value in the list, as `token` in core's unapplied-changes.ts makes it. */
+const listToken = (field: "key" | "writer", value: string) =>
+	createHash("sha256").update(`codemem:unapplied:${field}\0${value}`).digest("hex");
 
-/** Whether the list has a change to this version in this Space: its text, or the deletion of it. */
-function isListed({ key, revision, space, live }: Omit<StoredCopy, "listed">): boolean {
+/**
+ * Whether the list has a change to this version in this Space: its text, or the deletion of it. For
+ * a live copy, an earlier text by the same writer counts too when it was refused for its author.
+ */
+function isListed(
+	{ key, revision, space, live }: Omit<StoredCopy, "listed">,
+	writer: string,
+): boolean {
 	const kinds = live ? "'content', 'move_new'" : "'deletion'";
-	const entry = store.db.prepare(`SELECT 1 FROM unapplied_changes WHERE key_token = ?
-		AND version = ? AND stream = ? AND dismissed_at IS NULL AND kind IN (${kinds})`);
-	return entry.get(keyToken(key), revision, space) !== undefined;
+	const entry = store.db.prepare(`SELECT 1 FROM unapplied_changes WHERE key_token = @key
+		AND (version = @revision OR (@live AND version < @revision AND writer_token = @writer
+			AND reason = 'author_not_checked' AND changed_at IS NOT NULL
+			AND (SELECT COUNT(*) FROM memory_items WHERE import_key = @importKey) = 1))
+		AND stream = @space AND dismissed_at IS NULL AND kind IN (${kinds})`);
+	const tokens = { key: listToken("key", key), writer: listToken("writer", writer) };
+	return (
+		entry.get({ ...tokens, importKey: key, revision, space, live: Number(live) }) !== undefined
+	);
 }
 
 function copies(): Pick<DeviceReport, "memories" | "extraCopies"> {
 	const rows = store.db
-		.prepare(`SELECT id, import_key AS key, title, active, body_text AS text, rev AS revision, scope_id AS space
+		.prepare(`SELECT id, import_key AS key, title, active, body_text AS text, rev AS revision, scope_id AS space,
+				COALESCE(json_extract(metadata_json, '$.clock_device_id'), origin_device_id) AS writer
 			FROM memory_items ORDER BY title, active DESC, id`)
 		.all() as Array<{
 		id: number;
@@ -197,14 +210,15 @@ function copies(): Pick<DeviceReport, "memories" | "extraCopies"> {
 		text: string;
 		revision: number;
 		space: string;
+		writer: string;
 	}>;
 	const memories: DeviceReport["memories"] = {};
 	const extraCopies: DeviceReport["extraCopies"] = {};
-	for (const { id, title, active, ...row } of rows) {
+	for (const { id, title, active, writer, ...row } of rows) {
 		const received = !memoryWrittenHere(store.db, id, store.deviceId);
 		const readable = active === 1 && store.get(id) !== null;
 		const stored = { ...row, live: active === 1, readable, received };
-		const copy = { ...stored, listed: isListed(stored) };
+		const copy = { ...stored, listed: isListed(stored, writer) };
 		if (memories[title]) extraCopies[title] = [...(extraCopies[title] ?? []), copy];
 		else memories[title] = copy;
 	}

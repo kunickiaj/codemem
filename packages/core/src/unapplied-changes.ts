@@ -10,6 +10,7 @@
 
 import { createHash } from "node:crypto";
 import { type Database, withoutBusyWait } from "./db.js";
+import { receivedEvidence } from "./received-memory-evidence.js";
 
 export type UnappliedPath = "pull" | "push" | "snapshot" | "paired" | "paired_snapshot";
 export type UnappliedReason =
@@ -48,6 +49,8 @@ interface Observation {
 	stream: string;
 	path: UnappliedPath;
 	change: string;
+	/** What 0.53.0 stored for the same change instead. */
+	earlierChange?: string;
 	key: string | null;
 	writer: string | null;
 	kind: UnappliedKind;
@@ -118,7 +121,10 @@ export function noteUnappliedOp(
 	note(db, source, "pending", () => {
 		// A replay of a change that was applied before lost nothing.
 		if (db.prepare("SELECT 1 FROM replication_ops WHERE op_id = ?").get(op.op_id)) return null;
-		return { ...itemFields(db, op), change: token("change", op.op_id), reason };
+		const fields = { ...itemFields(db, op), reason };
+		const change = token("change", op.op_id);
+		if (reason !== "author_not_checked") return { ...fields, change };
+		return { ...fields, change: refusedVersion(op), earlierChange: change };
 	});
 }
 
@@ -131,7 +137,10 @@ export function noteUnappliedSnapshotItem(
 ): void {
 	note(db, source, "pending", () => ({
 		...itemFields(db, item),
-		change: token("change", JSON.stringify(changeParts(item))),
+		change:
+			reason === "author_not_checked"
+				? refusedVersion(item)
+				: token("change", JSON.stringify(changeParts(item))),
 		reason,
 	}));
 }
@@ -151,8 +160,9 @@ const ENDS_ON_ARRIVAL: readonly UnappliedReason[] = [
  * is back when that transaction fails. An entry from a request that named no Space stays, and so
  * does one marked as seen.
  *
- * Entries that other peers left when they passed on this very version end too. The list keeps no
- * text, so that includes a peer that sent other text as this version. That text stays refused.
+ * Entries that other peers left when they passed on this version, or an earlier one by the same
+ * writer, end too. An earlier one ends only when the stored copy is that writer's. The list keeps no
+ * text, so that includes a peer that sent other text as such a version. That text stays refused.
  */
 export function endArrivedMove(db: Database, arrival: Arrival, item: UnappliedItem): void {
 	endSettled(db, arrival, item, "=");
@@ -188,7 +198,8 @@ function endSettled(
 			if (deletion) return noted.kind === "deletion" && sameVersion(noted, item);
 			if (!ARRIVES.includes(noted.kind)) return false;
 			if (noted.peer === peerDeviceId) return sameOrOlder(noted, item);
-			return noted.reason === "author_not_checked" && sameVersion(noted, item);
+			if (noted.reason !== "author_not_checked") return false;
+			return sameVersion(noted, item) || (isEarlier(noted, item) && holdsWritersCopy(db, item));
 		};
 		const listed = db
 			.prepare(`SELECT id, peer_device_id AS peer, stream, kind, reason, version,
@@ -226,6 +237,23 @@ const hasLiveCopy = (db: Database, scopeId: string, { entity_id }: UnappliedItem
 function sameOrOlder(noted: Listed, item: UnappliedItem): boolean {
 	if (noted.version === null) return false;
 	return noted.version < item.clock_rev || sameVersion(noted, item);
+}
+
+/** Whether the noted change is an earlier revision by the same writer, with a time that can be read. */
+function isEarlier({ version, changedAt, writer }: Listed, item: UnappliedItem): boolean {
+	if (version === null || changedAt === null) return false;
+	return version < item.clock_rev && writer === token("writer", item.clock_device_id);
+}
+
+/** Whether the one copy stored here has evidence and is by the writer of this change. */
+function holdsWritersCopy(db: Database, item: UnappliedItem): boolean {
+	const [held, second] = db
+		.prepare(`SELECT id, COALESCE(NULLIF(TRIM(CASE WHEN json_valid(metadata_json)
+				THEN json_extract(metadata_json, '$.clock_device_id') END), ''), origin_device_id) AS writer
+			FROM memory_items WHERE import_key = ? LIMIT 2`)
+		.all(item.entity_id) as Array<{ id: number; writer: string | null }>;
+	if (!held || second || held.writer !== item.clock_device_id) return false;
+	return receivedEvidence(db, held.id) !== null;
 }
 
 function sameVersion({ version, changedAt, writer }: Listed, item: UnappliedItem): boolean {
@@ -346,6 +374,15 @@ const changeParts = (item: UnappliedItem) => [
 	item.clock_device_id,
 ];
 
+/** Identifies a refused version of a memory, the same for a change, a move in and a snapshot item. */
+function refusedVersion(item: UnappliedItem): string {
+	const kind = itemKind(item);
+	let { op_type } = item;
+	if (ARRIVES.includes(kind)) op_type = "upsert";
+	if (kind === "deletion") op_type = "delete";
+	return token("change", JSON.stringify(changeParts({ ...item, op_type })));
+}
+
 function itemKind({ op_type, payload_json }: UnappliedItem): UnappliedKind {
 	if (op_type === "delete") return "deletion";
 	const payload = storedPayload(payload_json);
@@ -368,7 +405,7 @@ function token(field: string, value: string): string {
 }
 
 /** The time in the one 24-character form, or null when it can't be written that way. */
-function fixedTime(value: string): string | null {
+export function fixedTime(value: string): string | null {
 	const time = Date.parse(value);
 	if (!Number.isFinite(time)) return null;
 	const text = new Date(time).toISOString();
@@ -419,9 +456,9 @@ function storeRow(db: Database, seen: Observation, now: string): void {
 	const identity = [seen.peer, seen.instance, seen.stream, seen.change];
 	const known = db
 		.prepare(`UPDATE unapplied_changes SET last_seen_at = ? WHERE peer_device_id = ?
-			AND pairing_instance = ? AND stream = ? AND change_token = ?`)
-		.run(now, ...identity);
-	if (known.changes > 0) return;
+			AND pairing_instance = ? AND stream = ? AND change_token IN (?, ?)`)
+		.run(now, ...identity, seen.earlierChange ?? seen.change);
+	if (known.changes > 0 || joinsListedRefusal(db, seen, now)) return;
 	const count = (sql: string, ...values: string[]) =>
 		db
 			.prepare(sql)
@@ -449,6 +486,55 @@ function storeRow(db: Database, seen: Observation, now: string): void {
 		now,
 		now,
 	);
+}
+
+/**
+ * Lists a refused memory once for each device that offers it and each writer, however it arrives. A
+ * later version takes the place of an open entry and gets an ID of its own. An entry marked as seen
+ * stays as it is, so a later version is news. False when the change needs an entry of its own, as
+ * one does that has the revision of a listed one and another time. The very same version never gets
+ * here.
+ */
+function joinsListedRefusal(db: Database, seen: Observation, now: string): boolean {
+	const { version, changedAt } = seen;
+	if (seen.reason !== "author_not_checked" || version === null || changedAt === null) return false;
+	const kinds = ARRIVES.includes(seen.kind) ? ARRIVES : [seen.kind];
+	const listed = db
+		.prepare(`SELECT id, version, dismissed_at AS dismissedAt
+			FROM unapplied_changes WHERE peer_device_id = ? AND pairing_instance = ? AND stream = ?
+				AND key_token = ? AND writer_token = ? AND reason = 'author_not_checked'
+				AND kind IN (SELECT value FROM json_each(?))
+				AND version IS NOT NULL AND changed_at IS NOT NULL
+			ORDER BY version DESC, id`)
+		.all(
+			seen.peer,
+			seen.instance,
+			seen.stream,
+			seen.key,
+			seen.writer,
+			JSON.stringify(kinds),
+		) as Array<{ id: number; version: number; dismissedAt: string | null }>;
+	const covering = listed[0];
+	if (covering && covering.version > version) {
+		db.prepare(`UPDATE unapplied_changes SET last_seen_at = ?
+			WHERE id = ? AND dismissed_at IS NULL`).run(now, covering.id);
+		return true;
+	}
+	if (listed.some((entry) => entry.version === version)) return false;
+	const open = listed.find((entry) => entry.dismissedAt === null);
+	if (!open) return false;
+	db.prepare(`UPDATE unapplied_changes SET change_token = ?, version = ?, changed_at = ?, kind = ?, path = ?,
+		copy_ids = ?, last_seen_at = ? WHERE id = ?`).run(
+		seen.change,
+		version,
+		changedAt,
+		seen.kind,
+		seen.path,
+		JSON.stringify(seen.copyIds),
+		now,
+		open.id,
+	);
+	return true;
 }
 
 /**
