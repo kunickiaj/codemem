@@ -154,7 +154,8 @@ function showMemoryAction(idStr: string, opts: DbOpts & JsonOpts): void {
 	}
 }
 
-const FORGET_NOTICE = "Earlier copies may still be readable on other devices.";
+const FORGET_NOTICE =
+	"Earlier copies may still be readable on other devices. Its text stays in this database.";
 
 function forgetMemoryAction(idStr: string, opts: DbOpts & JsonOpts): void {
 	const memoryId = parseStrictPositiveId(idStr);

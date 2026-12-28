@@ -154,7 +154,7 @@ it.each([false, true])(
 			autoFocusAction: "cancel",
 			title: "Forget this memory?",
 			description:
-				'"Diagnostic memory" will become inactive on this device. Earlier copies may still be readable on other devices.',
+				'"Diagnostic memory" will become inactive on this device. Earlier copies may still be readable on other devices. Its text stays in the database.',
 			confirmLabel: "Forget memory",
 			cancelLabel: "Keep memory",
 			tone: "danger",

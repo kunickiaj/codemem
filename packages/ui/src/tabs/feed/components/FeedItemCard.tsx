@@ -266,7 +266,7 @@ async function forgetMemory(input: ForgetMemoryInput): Promise<void> {
 	const confirmed = await openSyncConfirmDialog({
 		autoFocusAction: "cancel",
 		title: "Forget this memory?",
-		description: `"${shortTitle(input.title)}" will become inactive on this device. Earlier copies may still be readable on other devices.`,
+		description: `"${shortTitle(input.title)}" will become inactive on this device. Earlier copies may still be readable on other devices. Its text stays in the database.`,
 		confirmLabel: "Forget memory",
 		cancelLabel: "Keep memory",
 		tone: "danger",

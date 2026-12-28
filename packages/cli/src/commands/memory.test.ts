@@ -1085,7 +1085,9 @@ describe("memory forget device notice", () => {
 			const help = writeSpy.mock.calls.map(([chunk]) => String(chunk)).join("");
 
 			expect(help).toContain("\nMark a memory inactive on this device\n");
-			expect(help).toContain("\nEarlier copies may still be readable on other devices.\n");
+			expect(help).toContain(
+				"\nEarlier copies may still be readable on other devices. Its text stays in this database.\n",
+			);
 		} finally {
 			writeSpy.mockRestore();
 		}
@@ -1102,7 +1104,7 @@ describe("memory forget device notice", () => {
 		const { memoryId, printed, successes } = await forgetVisibleMemory([]);
 
 		expect(successes).toEqual([
-			`Memory ${memoryId} marked inactive on this device. Earlier copies may still be readable on other devices.`,
+			`Memory ${memoryId} marked inactive on this device. Earlier copies may still be readable on other devices. Its text stays in this database.`,
 		]);
 		expect(printed).toEqual([]);
 	});

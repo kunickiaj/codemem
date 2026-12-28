@@ -564,7 +564,7 @@ This updates your OpenCode config to install the plugin and register the MCP ser
 
 Pi registers the same memory tools natively by default and does not need MCP. See [Pi extension](docs/plugin-reference.md#pi-extension).
 
-`memory_forget` marks a memory inactive in the selected database. The record stays in the database, and earlier copies may still be readable on other devices.
+`memory_forget` marks a memory inactive in the selected database. The record and its text stay in the database, and earlier copies may still be readable on other devices.
 
 By default OpenCode starts one `codemem mcp` process for each project directory. OpenCode 2.2.6 and later can share one process across projects (`pool: true`) when the server runs as `codemem mcp --caller-context required` and every project loads the codemem plugin, which tells the server which project each call came from. This is opt-in: run `codemem setup --opencode-only --opencode-mcp pooled` to write the shared entry, and the same command with `--opencode-mcp stdio` (the default) to go back. See [Shared MCP server](docs/plugin-reference.md#shared-mcp-server-on-opencode-2-opt-in) for the entry and its limits.
 
