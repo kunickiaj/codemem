@@ -518,3 +518,106 @@ describe("Projects in a save that the coordinator refuses or can't check", () =>
 		expect(saves).toHaveLength(1);
 	});
 });
+
+type Remote = Awaited<ReturnType<typeof coordinator>>["remote"];
+
+const pinOf = (remote: Remote, deviceId: string) =>
+	remote.db
+		.prepare(
+			"SELECT ownership_binding_id FROM coordinator_space_audience_entries WHERE subject_id = ?",
+		)
+		.pluck()
+		.all(deviceId);
+
+/** As when the laptop's entry was written under an ownership record that it no longer has. */
+async function staleOwnership() {
+	const group = await coordinator();
+	group.remote.db
+		.prepare("UPDATE coordinator_space_audience_entries SET ownership_binding_id = 'earlier'")
+		.run();
+	const { body: space } = await call(ONE);
+	const edit = {
+		revision: space.revision,
+		inventory: space.inventory,
+		deviceIds: [group.phone.deviceId],
+	};
+	return { ...group, space, edit };
+}
+
+async function save(edit: Record<string, unknown>) {
+	const { body: preview } = await call(`${ONE}/preview`, edit);
+	return call(`${ONE}/commit`, confirmed({ edit: edit as never, preview }));
+}
+
+/** Answers the first `reads` reads of the Space with `deviceId` under another ownership record. */
+function boundInReads(
+	app: Awaited<ReturnType<typeof coordinator>>["app"],
+	deviceId: string,
+	reads: number,
+) {
+	let seen = 0;
+	intercept(app, async (url, init) => {
+		if ((init?.method ?? "GET") !== "GET" || !url.endsWith("/audience") || seen++ >= reads)
+			return null;
+		const answered = await app.request(url, init);
+		const body = (await answered.json()) as { devices: Array<Record<string, unknown>> };
+		const devices = body.devices.map((row) =>
+			row.device_id === deviceId ? { ...row, ownership_binding_id: "seen" } : row,
+		);
+		return Response.json({ ...body, devices });
+	});
+}
+
+describe("an entry whose device has another ownership record now", () => {
+	it("is shown, and isn't chosen for the person", async () => {
+		const { laptop, space } = await staleOwnership();
+		expect(space.devices).toContainEqual(
+			expect.objectContaining({
+				deviceId: laptop.deviceId,
+				selected: false,
+				keyChanged: false,
+				ownershipChanged: true,
+			}),
+		);
+	});
+
+	it("isn't replaced or removed by a change to another device", async () => {
+		const { laptop, remote, edit } = await staleOwnership();
+		expect(await errorOf(`${ONE}/preview`, edit)).toEqual([409, "space_access_key_choice_needed"]);
+		expect(pinOf(remote, laptop.deviceId)).toEqual(["earlier"]);
+	});
+
+	it("is replaced when the person selects the device", async () => {
+		const { laptop, phone, remote, edit } = await staleOwnership();
+		const both = { ...edit, deviceIds: [laptop.deviceId, phone.deviceId] };
+		expect((await save(both)).status).toBe(200);
+		expect(pinOf(remote, laptop.deviceId)).toEqual([null]);
+	});
+
+	it("is removed when the person says so", async () => {
+		const { laptop, remote, edit } = await staleOwnership();
+		expect((await save({ ...edit, removeOldEntries: [laptop.deviceId] })).status).toBe(200);
+		expect(pinOf(remote, laptop.deviceId)).toEqual([]);
+	});
+});
+
+describe("ownership records and the entries a change writes", () => {
+	it("leaves an entry without one as stored when the device has one now", async () => {
+		const { laptop, phone, remote, app } = await coordinator();
+		boundInReads(app, laptop.deviceId, Number.POSITIVE_INFINITY);
+		const { edit } = await review([laptop.deviceId, phone.deviceId]);
+
+		expect((await save(edit)).status).toBe(200);
+		expect(pinOf(remote, laptop.deviceId)).toEqual([null]);
+	});
+
+	it("writes none that replaced the one the person saw", async () => {
+		const { phone, app } = await coordinator();
+		// The page's read and the route's first one see it; the shared check's read doesn't.
+		boundInReads(app, phone.deviceId, 2);
+		const { body: space } = await call(ONE);
+		const edit = { revision: 1, inventory: space.inventory, deviceIds: [phone.deviceId] };
+
+		expect(await errorOf(`${ONE}/preview`, edit)).toEqual([409, "space_access_changed"]);
+	});
+});
