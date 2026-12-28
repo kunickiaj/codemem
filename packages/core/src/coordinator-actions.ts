@@ -1269,13 +1269,35 @@ function projectSpaceWriteUrl(
 	return opts.reviewedAccessRevisions ? `${url}/reviewed-access` : `${url}/reviewed`;
 }
 
+/** Whether the answer to a write names this very change, which a proxy's answer doesn't. */
+function acknowledges(
+	change: unknown,
+	sent: {
+		effectId: string;
+		projectName: string;
+		scopeId: string | null;
+		approvedRemotes: string[];
+	},
+): boolean {
+	const stored = change as Partial<Record<string, unknown>> | null | undefined;
+	const remotes = (value: unknown) =>
+		Array.isArray(value) ? JSON.stringify([...new Set(value)].sort()) : null;
+	return (
+		stored?.effect_id === sent.effectId &&
+		stored.project_name === sent.projectName &&
+		stored.to_scope_id === sent.scopeId &&
+		remotes(stored.approved_remotes) === remotes(sent.approvedRemotes)
+	);
+}
+
 /**
  * Records a Project's Space. Returns "unchanged" when deleting a record that doesn't exist, or
  * when an older coordinator refuses to write the record it already has; a replayed effect id with the same request returns its original change as "recorded". With an
  * `expectedRevision` (null: no record), returns "conflict" when the record is no longer at it. With
  * a `reviewedAudience`, the coordinator refuses unless the affected Spaces still have exactly those
  * members and the Project's last change is still `reviewedLastChange`. A coordinator that can't
- * check them answers 404 and writes nothing.
+ * check them answers 404 and writes nothing. A write that checks access revisions also throws
+ * unless the answer holds the change that it sent: the write may or may not have happened.
  */
 export async function coordinatorSetProjectSpaceAction(
 	opts: CoordinatorRemoteAdmin & {
@@ -1298,7 +1320,8 @@ export async function coordinatorSetProjectSpaceAction(
 ): Promise<"recorded" | "unchanged" | "conflict"> {
 	const url = projectSpacesUrl(opts, opts.groupId);
 	try {
-		await remoteRequest("POST", projectSpaceWriteUrl(url, opts), opts.adminSecret, {
+		const writeUrl = projectSpaceWriteUrl(url, opts);
+		const answer = await remoteRequest("POST", writeUrl, opts.adminSecret, {
 			project_name: opts.projectName,
 			scope_id: opts.scopeId,
 			approved_remotes: opts.approvedRemotes,
@@ -1315,6 +1338,8 @@ export async function coordinatorSetProjectSpaceAction(
 				? { reviewed_access_revisions: opts.reviewedAccessRevisions }
 				: {}),
 		});
+		if (opts.reviewedAccessRevisions && !acknowledges(answer?.change, opts))
+			throw new Error("project_space_write_unacknowledged");
 		return "recorded";
 	} catch (error) {
 		if (error instanceof RemoteCoordinatorRequestError && error.code === "project_space_unchanged")

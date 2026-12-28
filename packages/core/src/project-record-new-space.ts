@@ -3,7 +3,12 @@
  * written only while that Space is as their save left it: the same access revision and the same
  * members with the same keys. The coordinator checks both again in the statement that writes, so
  * a coordinator that can't check access revisions gets no write at all.
+ *
+ * A record that already exists counts as added only when the coordinator says that one of the
+ * writes sent here made it. Sending a write again with its effect ID answers that: it returns
+ * the change if it was made, and otherwise writes nothing over the record.
  */
+import { createHash } from "node:crypto";
 import { RemoteCoordinatorRequestError } from "./coordinator-actions.js";
 import type { Database } from "./db.js";
 import type { CheckedReadContext } from "./filters.js";
@@ -11,6 +16,7 @@ import {
 	type ProjectRecordAdminTarget,
 	type ProjectRecordReview,
 	type ProjectRecordWriteResult,
+	type RecordWrite,
 	type ReviewableProjectRecordPreview,
 	reviewProjectRecord,
 	writeRecord,
@@ -31,6 +37,10 @@ export interface NewSpaceRecordProposal extends ProjectRecordProposal {
 }
 
 type Unwritable = "coordinator_outdated" | "destination_changed";
+type Existing = "recorded" | "conflict" | "unconfirmed";
+
+/** The writes sent for one setup, by effect ID, each exactly as it was confirmed. */
+export type SentRecordWrites = Map<string, RecordWrite>;
 
 function asSaved(
 	{ members, accessRevisions }: ProjectRecordReview,
@@ -49,50 +59,84 @@ function asSaved(
 	return same ? null : "destination_changed";
 }
 
-/** "recorded" when the Project's record already names this Space, as after a lost answer. */
+/** A refusal in the 4xx range wrote nothing. Anything else may have. */
+const wroteNothing = (error: unknown) =>
+	error instanceof RemoteCoordinatorRequestError && error.status >= 400 && error.status < 500;
+
+async function send(target: ProjectRecordAdminTarget, effectId: string, write: RecordWrite) {
+	try {
+		return await writeRecord(target, write, effectId);
+	} catch (error) {
+		if (wroteNothing(error)) throw error;
+		return "unconfirmed";
+	}
+}
+
+const remotesKey = (remotes: readonly string[]) => JSON.stringify([...remotes].sort());
+
+/** What a Project's existing record means for this setup. Never changes the record. */
+async function existingRecord(
+	target: ProjectRecordAdminTarget,
+	current: NonNullable<ReviewableProjectRecordPreview["current"]>,
+	{ scopeId, sent }: { scopeId: string; sent: SentRecordWrites },
+): Promise<Existing> {
+	if (current.scope_id !== scopeId) return "conflict";
+	const remotes = remotesKey(current.approved_remotes);
+	for (const [effectId, write] of sent) {
+		if (remotesKey(write.approvedRemotes) !== remotes) continue;
+		// A refusal says that this write never happened, so the record is somebody else's.
+		const result = await send(target, effectId, write).catch(() => "conflict" as const);
+		if (result === "recorded" || result === "unconfirmed") return result;
+	}
+	return "conflict";
+}
+
 export async function previewNewSpaceRecord(
 	db: Database,
 	target: ProjectRecordAdminTarget,
 	proposal: NewSpaceRecordProposal,
-	{ saved, readContext }: { saved: SavedSpaceAccess; readContext: () => CheckedReadContext },
-): Promise<ReviewableProjectRecordPreview | Unwritable | "recorded"> {
+	{
+		saved,
+		sent,
+		readContext,
+	}: { saved: SavedSpaceAccess; sent: SentRecordWrites; readContext: () => CheckedReadContext },
+): Promise<ReviewableProjectRecordPreview | Unwritable | Existing> {
 	const review = await reviewProjectRecord(db, target, proposal, readContext);
-	if (review.preview.current?.scope_id === proposal.scopeId) return "recorded";
+	const { current } = review.preview;
+	if (current) return existingRecord(target, current, { scopeId: proposal.scopeId, sent });
 	return asSaved(review, proposal.scopeId, saved) ?? review.preview;
 }
-
-/** A refusal in the 4xx range wrote nothing. Anything else may have. */
-const wroteNothing = (error: unknown) =>
-	error instanceof RemoteCoordinatorRequestError && error.status >= 400 && error.status < 500;
 
 export async function applyNewSpaceRecord(
 	db: Database,
 	target: ProjectRecordAdminTarget,
 	proposal: NewSpaceRecordProposal,
-	{ saved, reviewDigest }: { saved: SavedSpaceAccess; reviewDigest: string },
+	{
+		saved,
+		sent,
+		reviewDigest,
+	}: { saved: SavedSpaceAccess; sent: SentRecordWrites; reviewDigest: string },
 ): Promise<ProjectRecordWriteResult | Unwritable | "unconfirmed"> {
 	const review = await reviewProjectRecord(db, target, proposal);
 	const { preview, members, lastChange, accessRevisions } = review;
-	if (preview.current) {
-		return preview.current.scope_id === proposal.scopeId ? "recorded" : "conflict";
-	}
+	if (preview.current)
+		return existingRecord(target, preview.current, { scopeId: proposal.scopeId, sent });
 	const refused = asSaved(review, proposal.scopeId, saved);
 	if (refused) return refused;
 	if (!preview.recipients_verified) return "recipients_unverified";
 	if (preview.review_digest !== reviewDigest) return "recipients_changed";
-	try {
-		return await writeRecord(target, {
-			projectName: preview.project_name,
-			scopeId: proposal.scopeId,
-			approvedRemotes: preview.proposed.approved_remotes,
-			expectedRevision: null,
-			sourceScopeIds: preview.source_scope_ids,
-			reviewedAudience: members,
-			reviewedLastChange: lastChange,
-			reviewedAccessRevisions: accessRevisions,
-		});
-	} catch (error) {
-		if (wroteNothing(error)) throw error;
-		return "unconfirmed";
-	}
+	const write: RecordWrite = {
+		projectName: preview.project_name,
+		scopeId: proposal.scopeId,
+		approvedRemotes: preview.proposed.approved_remotes,
+		expectedRevision: null,
+		sourceScopeIds: preview.source_scope_ids,
+		reviewedAudience: members,
+		reviewedLastChange: lastChange,
+		reviewedAccessRevisions: accessRevisions,
+	};
+	const request = createHash("sha256").update(JSON.stringify(write)).digest("hex");
+	const effectId = `project-record:${request}`;
+	sent.set(effectId, write);
+	return send(target, effectId, write);
 }
