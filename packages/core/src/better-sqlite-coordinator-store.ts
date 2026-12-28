@@ -11,11 +11,14 @@ import { DEVICE_DISABLED, disabledEnrollment } from "./coordinator-disabled-enro
 import {
 	adoptedCoordinator,
 	assertGroupAccessOpen,
+	assertJobMayEndAccess,
 	type GroupAccessState,
 	groupAccessState,
 	groupAccessStorage,
 	groupAccessUnavailable,
 	groupAccessVerdict,
+	isReconciliationRequest,
+	jobEndingGroups,
 	listedGroups,
 } from "./coordinator-group-access-gate.js";
 import {
@@ -640,10 +643,26 @@ function inLegacyMembershipTransaction<T>(
 }
 
 /** Call these inside the transaction that makes the change. */
-function groupAccessSync(db: DatabaseType, groupIds: (string | null)[]): GroupAccessState {
+function groupAccessSync(
+	db: DatabaseType,
+	groupIds: (string | null)[] | AuthLinkStatement,
+): GroupAccessState {
+	const selected = Array.isArray(groupIds) ? listedGroups(groupIds) : groupIds;
 	return readAccessStateSync(db, (layout, options) =>
-		groupAccessVerdict(layout, listedGroups(groupIds), options),
+		groupAccessVerdict(layout, selected, options),
 	);
+}
+
+/**
+ * Only the job waits for the group's state. Every other request ends access whatever it says.
+ * Call inside the transaction that ends the access.
+ */
+function assertEndingAllowed(
+	db: DatabaseType,
+	{ effectId, scopeId, deviceId }: { effectId: string; scopeId: string; deviceId: string },
+): void {
+	if (!isReconciliationRequest(effectId)) return;
+	assertJobMayEndAccess(groupAccessSync(db, jobEndingGroups(scopeId, deviceId)));
 }
 
 function assertRestoresNoAccess(db: DatabaseType, restored: AuthLinkStatement): void {
@@ -4330,6 +4349,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 				throw new CoordinatorMembershipError("scope_group_mismatch");
 			}
 			const existing = this.getScopeMembershipSync(scopeId, deviceId);
+			assertEndingAllowed(this.db, { effectId, scopeId, deviceId });
 			const now = nowISO();
 			const { actorType, actorId } = input;
 			const request = { effectId, requestJson, actorType, actorId, createdAt: now };

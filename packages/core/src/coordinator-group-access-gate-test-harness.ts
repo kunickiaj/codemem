@@ -54,6 +54,8 @@ export function registerGroupAccessGateContract(withFixture: WithFixture, prefix
 	registerUpdateRefusals(withFixture, prefix);
 	registerCreatedSpaceTests(withFixture, prefix);
 	registerRefusedSpaceTests(withFixture, prefix);
+	registerJobEndingTests(withFixture, prefix);
+	registerOtherJobCases(withFixture, prefix);
 	it.each(["open", "frozen", "adopted"] as const)(
 		"reads the state of a group that is %s",
 		(state) =>
@@ -402,6 +404,7 @@ function registerRefusedSpaceTests(withFixture: WithFixture, prefix: string) {
 /** D1 reads before its batch, so the group can close in between. `racing` runs the change then. */
 export function registerGroupAccessRaces(withFixture: WithFixture, racing: Racing, prefix: string) {
 	registerLaterRevokeRaces(withFixture, racing, prefix);
+	registerJobEndingRaces(withFixture, racing, prefix);
 	it.each(["frozen", "adopted"] as const)(
 		"writes nothing when the group becomes %s between the read and the batch",
 		(state) =>
@@ -491,5 +494,158 @@ function registerLaterRevokeRaces(withFixture: WithFixture, racing: Racing, pref
 				expect(rows).toEqual(Array(n).fill({ status: "revoked" }));
 			}
 		}),
+	);
+}
+
+/** Written out, because released versions send it. A changed prefix has to fail these tests. */
+export const jobEffectId = (name: string) => `recipient-policy-reconciliation-effect-v1:${name}`;
+
+/** The memberships that `checkLegacyMembershipReplay` leaves, and what a revoke of each answers. */
+const MEMBERSHIPS = [
+	{ membership: "an active membership", deviceId: "active-device", revoked: true },
+	{ membership: "an ended membership", deviceId: "device", revoked: true },
+	{ membership: "a membership ended by an edit", deviceId: "device", revoked: true, edit: true },
+	{ membership: "no membership", deviceId: "missing", revoked: false },
+];
+
+const EVERY_CELL = (["open", "frozen", "adopted"] as const).flatMap((state) =>
+	MEMBERSHIPS.map((cell, index) => ({ ...cell, state, index })),
+);
+
+function registerJobEndingTests(withFixture: WithFixture, prefix: string) {
+	it.each(EVERY_CELL)(
+		"for $membership in a group that is $state, refuses only the job, and only once adopted",
+		({ state, deviceId, revoked, edit, index }) =>
+			withFixture(async (f) => {
+				const scopeId = `${prefix}-job-${state}-${index}`;
+				const groupId = `${scopeId}-group`;
+				await checkLegacyMembershipReplay(f, scopeId);
+				if (edit) await endedByEdit(f, scopeId);
+				if (state !== "open") await closeGroup(f.exec, groupId, state);
+				const request = { scopeId, groupId, deviceId };
+				const before = await membershipFenceSnapshot(f, scopeId);
+
+				const job = f.store.revokeScopeMembership({
+					...request,
+					effectId: jobEffectId(scopeId),
+				});
+
+				if (state === "adopted") {
+					await expect(job).rejects.toMatchObject({ code: "scope_membership_managed" });
+					expect(await membershipFenceSnapshot(f, scopeId)).toEqual(before);
+				} else expect(await job).toBe(revoked);
+				expect(
+					await f.store.revokeScopeMembership({ ...request, effectId: `${scopeId}-direct` }),
+				).toBe(revoked);
+			}),
+	);
+}
+
+function registerOtherJobCases(withFixture: WithFixture, prefix: string) {
+	it("answers a repeat of a job request that committed before the adoption", () =>
+		withFixture(async (f) => {
+			const scopeId = `${prefix}-job-repeat`;
+			const groupId = `${scopeId}-group`;
+			await checkLegacyMembershipReplay(f, scopeId);
+			const request = {
+				scopeId,
+				groupId,
+				deviceId: "active-device",
+				effectId: jobEffectId(scopeId),
+			};
+			expect(await f.store.revokeScopeMembership(request)).toBe(true);
+			await closeGroup(f.exec, groupId, "adopted");
+			const before = await membershipFenceSnapshot(f, scopeId);
+
+			expect(await f.store.revokeScopeMembership(request)).toBe(true);
+			expect(await membershipFenceSnapshot(f, scopeId)).toEqual(before);
+		}));
+
+	it("refuses the job when only the membership's own group is adopted", () =>
+		withFixture(async (f) => {
+			const scopeId = `${prefix}-job-moved`;
+			const other = `${scopeId}-other-group`;
+			await checkLegacyMembershipReplay(f, scopeId);
+			await f.store.createGroup(other);
+			await f.exec(
+				"UPDATE coordinator_scope_memberships SET group_id = ? WHERE scope_id = ?",
+				other,
+				scopeId,
+			);
+			await closeGroup(f.exec, other, "adopted");
+
+			const job = f.store.revokeScopeMembership({
+				scopeId,
+				deviceId: "active-device",
+				effectId: jobEffectId(scopeId),
+			});
+
+			await expect(job).rejects.toMatchObject({ code: "scope_membership_managed" });
+		}));
+}
+
+function registerJobEndingRaces(withFixture: WithFixture, racing: Racing, prefix: string) {
+	registerMovedSpaceRaces(withFixture, racing, prefix);
+	const cells = (["frozen", "adopted"] as const).flatMap((state) =>
+		MEMBERSHIPS.map((cell, index) => ({ ...cell, state, index })),
+	);
+	it.each(cells)(
+		"rechecks the job for $membership when the group becomes $state before its write",
+		({ state, deviceId, revoked, edit, index }) =>
+			withFixture(async (f) => {
+				const scopeId = `${prefix}-job-race-${state}-${index}`;
+				const groupId = `${scopeId}-group`;
+				await checkLegacyMembershipReplay(f, scopeId);
+				if (edit) await endedByEdit(f, scopeId);
+				const before = await membershipFenceSnapshot(f, scopeId);
+				const store = racing(f, () => closeGroup(f.exec, groupId, state));
+
+				const job = store.revokeScopeMembership({
+					scopeId,
+					groupId,
+					deviceId,
+					effectId: jobEffectId(scopeId),
+				});
+
+				// An ending that nobody may undo is stored nowhere, so there is no write to race.
+				const writes = !(deviceId === "device" && !edit);
+				if (state === "frozen" || !writes) expect(await job).toBe(revoked);
+				else {
+					await expect(job).rejects.toMatchObject({ code: "scope_membership_managed" });
+					expect(await membershipFenceSnapshot(f, scopeId)).toEqual(before);
+				}
+			}),
+	);
+}
+
+function registerMovedSpaceRaces(withFixture: WithFixture, racing: Racing, prefix: string) {
+	it.each(["active-device", "device"])(
+		"rechecks the job for %s when the Space moves to a group that is then adopted",
+		(deviceId) =>
+			withFixture(async (f) => {
+				const scopeId = `${prefix}-job-rebound-${deviceId}`;
+				const other = `${scopeId}-other-group`;
+				await checkLegacyMembershipReplay(f, scopeId);
+				await endedByEdit(f, scopeId);
+				await f.store.createGroup(other);
+				const before = await membershipFenceSnapshot(f, scopeId);
+				const store = racing(f, async () => {
+					await f.exec(
+						"UPDATE coordinator_scopes SET group_id = ? WHERE scope_id = ?",
+						other,
+						scopeId,
+					);
+					await closeGroup(f.exec, other, "adopted");
+				});
+
+				const job = store.revokeScopeMembership({
+					scopeId,
+					deviceId,
+					effectId: jobEffectId(scopeId),
+				});
+
+				await expect(job).rejects.toMatchObject({ code: "scope_membership_managed" });
+				expect((await membershipFenceSnapshot(f, scopeId)).slice(1)).toEqual(before.slice(1));
+			}),
 	);
 }
