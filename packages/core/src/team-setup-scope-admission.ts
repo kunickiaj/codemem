@@ -78,6 +78,14 @@ const TEAM_DEVICE_SQL = `SELECT 1 WHERE EXISTS (
 const INCLUDED_SQL = `SELECT 1 FROM policy_team_device_decisions
 	WHERE team_id = ? AND device_id = ? AND decision = 'included'`;
 
+/** The device has another person since its inclusion, and that person is a member too. */
+const INCLUDED_BEFORE_REASSIGNMENT_SQL = `SELECT 1 FROM policy_team_device_decisions AS choice
+	JOIN identity_devices AS device ON device.device_id = choice.device_id
+	 AND device.status = 'active' AND device.assignment_version <> choice.assignment_version
+	JOIN policy_team_memberships AS member ON member.identity_id = device.identity_id
+	 AND member.team_id = choice.team_id AND member.status IN ('active', 'reviewed_active')
+	WHERE choice.team_id = ? AND choice.device_id = ? AND choice.decision = 'included'`;
+
 // The Team's Projects, from its setup and its recipients, each as the identity
 // recipient policy knows it by and one identity its memories may carry. A
 // recipient counts while active, or revoked by quarantine, which keeps the setup
@@ -236,7 +244,9 @@ function activeTeamRefusal(
 		.filter((project) => !unshared || unshared.has(project.identity))
 		.filter((project) => scopeHoldsProject(db, team, scopeId, project, held))
 		.some((project) => !policyAuthorizes(db, project.identity, deviceId));
-	return lacksAccess ? "no_other_access" : null;
+	if (!lacksAccess) return null;
+	const outdated = hasRow(db, INCLUDED_BEFORE_REASSIGNMENT_SQL, team.team_id, deviceId);
+	return outdated ? "not_reviewed" : "no_other_access";
 }
 
 // Answers are reused until any connection commits or this one writes, so a sync

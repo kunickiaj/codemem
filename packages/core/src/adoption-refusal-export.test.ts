@@ -168,6 +168,23 @@ describe("the reasons in a refusal export", () => {
 		expect(new Set(reasonsFor("device-b"))).toEqual(new Set(["person_removed"]));
 	});
 
+	it("asks for a review again when an included device has another person of the Team", () => {
+		inviteMember(db, manifest.team_id);
+		const reassign = (identityId: string) =>
+			run(
+				`UPDATE identity_devices SET identity_id = ?, assignment_version = assignment_version + 1
+				 WHERE device_id = 'device-b'`,
+				identityId,
+			);
+
+		reassign("identity-a");
+		expect(reasonsFor("device-b")).toEqual(["not_reviewed"]);
+
+		insertActor(db, "identity-outside");
+		reassign("identity-outside");
+		expect(reasonsFor("device-b")).toEqual(["no_other_access"]);
+	});
+
 	it("reports what can't be undone before a later exclusion of the same device", () => {
 		leaveOutLaptop();
 		decide("device-a", "excluded");

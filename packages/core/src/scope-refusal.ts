@@ -12,7 +12,8 @@ export type ScopeRefusalReason =
 	| "left_out_by_setup"
 	/** An admin excluded the device in the Team's device review. Including it lifts this. */
 	| "excluded"
-	/** Nobody has decided about the device in a Team that takes reviewed devices only. */
+	/** Nobody has decided about the device in a Team that takes reviewed devices only, or it has
+	 * another person since. */
 	| "not_reviewed"
 	/** The device's person was removed from the Team, and nothing else gives it the Project. */
 	| "person_removed"
