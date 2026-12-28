@@ -25,6 +25,12 @@ import {
 	TARGET,
 } from "./team-recovery-test-fixtures.js";
 
+const audience = vi.hoisted(() => vi.fn());
+vi.mock("./coordinator-access-edit-client.js", async (original) => ({
+	...(await original<object>()),
+	coordinatorReadSpaceAudienceAction: audience,
+}));
+
 const SPACE = "scope-engineering";
 const CONFIG = { syncCoordinatorUrl: COORDINATOR_ID, syncCoordinatorAdminSecret: "fixture" };
 
@@ -105,6 +111,10 @@ beforeEach(async () => {
 	members = [member("device-b"), member("device-new")];
 	off = [];
 	enrolledExtra = "";
+	// Each member has its own entry, as after an adoption.
+	audience.mockImplementation(async () => ({
+		entries: members.map(({ device_id }) => ({ kind: "device", deviceId: device_id })),
+	}));
 });
 
 afterEach(() => {
@@ -218,6 +228,25 @@ describe("access that this device refuses in an adopted group", () => {
 		off = turnedOff;
 
 		expect(await check()).toEqual({ entries: [], uncheckedGroups: [] });
+	});
+
+	it.each([
+		["the access is through a person or a Team", "through a person or a Team", [{ kind: "team" }]],
+		["the Space's list can't be read", "couldn't read who the Space lists", null],
+	])("offers no command to remove a device when %s", async (_name, said, entries) => {
+		coordinator();
+		removeUnsent();
+		audience.mockImplementation(async () => {
+			if (!entries) throw new Error("unreadable");
+			return { entries };
+		});
+
+		const [entry] = (await check()).entries;
+
+		expect(entry?.command).toBeNull();
+		expect(entry && refusedAccessLine(entry)).toContain(said);
+		expect(entry?.instead).toMatch(`codemem coordinator domain access ${GROUP_ID} ${SPACE}`);
+		expect(entry?.instead).not.toContain("--remove-device");
 	});
 
 	it("lists a device that the Team's setup left out", async () => {

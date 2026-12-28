@@ -184,13 +184,17 @@ check asks the coordinator for the members and changes nothing there:
 - `codemem status` shows the count from the last check, and the Viewer's Devices tab shows its
   list. Both say how old it is, or that nothing was checked yet. They ask the coordinator nothing.
 
-Each line names a `codemem coordinator domain access … --remove-device` command, which shows who
-loses access and asks before it saves. No command is shown when an ID holds anything but letters,
-digits and `_.:@/+=-`, or doesn't start with a letter or digit.
+When the device is listed for the Space on its own, its line names a
+`codemem coordinator domain access … --remove-device` command, which shows who loses access and asks
+before it saves. When the Space admits it through a person or a Team, no single command ends that,
+and the line names `codemem coordinator domain access <group> <scope-id>`, which shows who has
+access. No command is shown when an ID holds anything but letters, digits and `_.:@/+=-`, or
+doesn't start with a letter or digit.
 
 Only the coordinator admin secret can list the members of a Space that the device isn't in, so the
 check runs only where `sync_coordinator_admin_secret` is saved in the config file. It doesn't read
-the secret from the environment. On a device without it, `codemem sync doctor` says that nothing
+the secret from the environment. To read who a Space lists, the check also signs with this device's
+key. On a device without the secret, `codemem sync doctor` says that nothing
 was checked. The list covers only what this device's own records show, so another admin device can
 list something else.
 

@@ -1,6 +1,5 @@
 import {
 	type MemoryStore,
-	NO_COMMAND,
 	readCodememConfigFile,
 	readRefusedAccessReport,
 	refusedAccessReasonText,
@@ -28,7 +27,7 @@ export function adoptedRefusedAccessRoutes(
 				space: entry.spaceLabel,
 				why: refusedAccessReasonText(entry.reason),
 				command: entry.command,
-				instead: entry.command ? null : NO_COMMAND,
+				instead: entry.instead,
 			})),
 		});
 	});

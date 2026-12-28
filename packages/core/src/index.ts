@@ -26,7 +26,6 @@ export {
 } from "./address-utils.js";
 export {
 	checkAdoptedRefusedAccess,
-	NO_COMMAND,
 	type RefusedAccess,
 	type RefusedAccessCheck,
 	type RefusedAccessReason,

@@ -20,6 +20,7 @@ it("answers from the stored check and asks the coordinator nothing", async () =>
 		deviceName: "Desktop",
 		reason: "excluded" as const,
 		command: "codemem coordinator domain access group space --remove-device device-b",
+		instead: null,
 	};
 	vi.mocked(core.readRefusedAccessReport).mockReturnValue({
 		state: "checked",

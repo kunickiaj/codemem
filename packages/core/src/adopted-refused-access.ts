@@ -7,6 +7,7 @@
  */
 
 import { unsentRemovalTimes } from "./adopted-unsent-removals.js";
+import { coordinatorReadSpaceAudienceAction } from "./coordinator-access-edit-client.js";
 import {
 	coordinatorListDevicesAction,
 	coordinatorListScopeMembershipsAction,
@@ -19,6 +20,7 @@ import type { CoordinatorScope, CoordinatorScopeMembership } from "./coordinator
 import type { Database } from "./db.js";
 import { scopeDeviceRefusals } from "./scope-device-admission.js";
 import type { ScopeRefusalReason } from "./scope-refusal.js";
+import { buildBaseUrl } from "./sync-http-client.js";
 
 /**
  * The refusals and removals that an admin chose. The other refusals can pass by themselves or
@@ -44,8 +46,9 @@ export interface RefusedAccess {
 	readonly deviceId: string;
 	readonly deviceName: string;
 	readonly reason: RefusedAccessReason;
-	/** Ends the access that was listed. Null when an ID isn't plain enough to paste into a shell. */
+	/** Ends the access that was listed. Null when no one command does, and `instead` says why. */
 	readonly command: string | null;
+	readonly instead: string | null;
 }
 
 export interface RefusedAccessCheck {
@@ -62,11 +65,11 @@ const printable = (value: string) => value.replace(/[\p{Cc}\p{Cf}\p{Cs}\u2028\u2
 /** A value that every shell passes on as it is, and no command reads as an option. */
 const PLAIN = /^\w[\w.:@/+=-]*$/u;
 
-/** Shows who loses access and asks before it saves. Null when an ID isn't safe to paste. */
-function removeCommand(groupId: string, scopeId: string, deviceId: string): string | null {
-	if (![groupId, scopeId, deviceId].every((value) => PLAIN.test(value))) return null;
-	return `codemem coordinator domain access ${groupId} ${scopeId} --remove-device ${deviceId}`;
-}
+const NO_COMMAND =
+	"No command is shown, because one of its IDs holds characters that a shell could read differently.";
+const THROUGH_OTHERS =
+	"No single command ends this: the Space admits the device through a person or a Team.";
+const LIST_UNREAD = "No command is shown, because this device couldn't read who the Space lists.";
 
 interface Admin {
 	readonly remoteUrl: string;
@@ -117,6 +120,41 @@ async function refusedInSpace(
 	});
 }
 
+/** The devices with their own entry in the Space. Null when this device can't read the list. */
+async function ownEntries(
+	db: Database,
+	{ remoteUrl, adminSecret }: Admin,
+	space: { groupId: string; scopeId: string },
+): Promise<ReadonlySet<string> | null> {
+	try {
+		const deviceId = String(db.prepare("SELECT device_id FROM sync_device LIMIT 1").pluck().get());
+		const keysDir = process.env.CODEMEM_KEYS_DIR?.trim() || undefined;
+		const device = { deviceId, dbPath: db.name, ...(keysDir ? { keysDir } : {}) };
+		const target = { remoteUrl: buildBaseUrl(remoteUrl), adminSecret, device };
+		const { entries } = await coordinatorReadSpaceAudienceAction(target, space);
+		return new Set(entries.flatMap((entry) => (entry.kind === "device" ? [entry.deviceId] : [])));
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * `domain access --remove-device` shows who loses access and asks before it saves. It ends only a
+ * device's own entry, so no command is offered for access through a person or a Team.
+ */
+function howToEnd(
+	{ groupId, scopeId }: { groupId: string; scopeId: string },
+	deviceId: string,
+	own: ReadonlySet<string> | null,
+): Pick<RefusedAccess, "command" | "instead"> {
+	if (![groupId, scopeId, deviceId].every((value) => PLAIN.test(value)))
+		return { command: null, instead: NO_COMMAND };
+	const show = `codemem coordinator domain access ${groupId} ${scopeId}`;
+	if (own?.has(deviceId)) return { command: `${show} --remove-device ${deviceId}`, instead: null };
+	const why = own ? THROUGH_OTHERS : LIST_UNREAD;
+	return { command: null, instead: `${why} To see who has access: ${show}` };
+}
+
 async function checkGroup(db: Database, admin: Admin, groupId: string): Promise<RefusedAccess[]> {
 	const on = await devicesThatAreOn(admin, groupId);
 	const paired = db.prepare("SELECT name FROM sync_peers WHERE peer_device_id = ?").pluck();
@@ -126,11 +164,14 @@ async function checkGroup(db: Database, admin: Admin, groupId: string): Promise<
 	for (const space of await coordinatorListScopesAction({ ...admin, groupId })) {
 		const { scope_id: scopeId, label } = space;
 		const listed = await refusedInSpace(db, admin, space, (deviceId) => on.has(deviceId));
+		if (listed.length === 0) continue;
+		const where = { groupId, scopeId };
+		const own = await ownEntries(db, admin, where);
+		const spaceLabel = printable(label);
 		for (const { deviceId, reason } of listed) {
 			const deviceName = nameOf(deviceId);
-			const command = removeCommand(groupId, scopeId, deviceId);
-			const spaceLabel = printable(label);
-			found.push({ groupId, scopeId, spaceLabel, deviceId, deviceName, reason, command });
+			const how = howToEnd(where, deviceId, own);
+			found.push({ ...where, spaceLabel, deviceId, deviceName, reason, ...how });
 		}
 	}
 	return found;
@@ -159,13 +200,9 @@ export async function checkAdoptedRefusedAccess(
 	return { entries, uncheckedGroups };
 }
 
-/** What to do about an entry that has no command. */
-export const NO_COMMAND =
-	"No command is shown, because one of its IDs holds characters that a shell could read differently.";
-
 /** One line that says who still has access where, why, and how to end it. */
 export function refusedAccessLine(entry: RefusedAccess): string {
 	const why = refusedAccessReasonText(entry.reason);
-	const how = entry.command ? `To end the access: ${entry.command}` : NO_COMMAND;
+	const how = entry.command ? `To end the access: ${entry.command}` : entry.instead;
 	return `${entry.deviceName} still has access to "${entry.spaceLabel}" although ${why}. ${how}`;
 }
