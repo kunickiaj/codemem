@@ -87,6 +87,7 @@ codemem coordinator serve [OPTIONS]
 | `--db-path` | `~/.codemem/coordinator.sqlite` | Path to coordinator SQLite database    |
 | `--coordinator-host` | `127.0.0.1`   | Bind address (`0.0.0.0` for all interfaces) |
 | `--coordinator-port` | `7347`        | Listen port                            |
+| `--coordinator-id` | none | The coordinator's own ID: the exact `sync_coordinator_url` its devices use. New Sharing domains get it when they name no ID. |
 
 ### Team management (Advanced/operator)
 

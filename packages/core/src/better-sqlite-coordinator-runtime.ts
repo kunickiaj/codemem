@@ -27,6 +27,7 @@ export interface CreateBetterSqliteCoordinatorAppOptions {
 	runtime?: CoordinatorRuntimeDeps;
 	deviceRevocation?: CoordinatorDeviceRevocationContext;
 	relayAdmission?: CoordinatorRelayAdmissionRuntimeOptions;
+	spaceCoordinatorId?: CreateCoordinatorAppOptions["spaceCoordinatorId"];
 	sourceAttachmentAck?: boolean;
 	sourceAttachmentAdmin?: boolean;
 	testSourceAttachmentRecovery?: boolean;
@@ -59,6 +60,7 @@ export function createBetterSqliteCoordinatorApp(
 		sourceAttachmentAdmin: opts.sourceAttachmentAdmin,
 		testSourceAttachmentRecovery: opts.testSourceAttachmentRecovery,
 		managedTransfers: opts.managedTransfers,
+		spaceCoordinatorId: opts.spaceCoordinatorId,
 		relayHealth,
 		relayHealthProbes: healthGroups(opts.relayHealth)
 			.filter((group) => group.enabled)

@@ -319,6 +319,10 @@ import {
 	type SpaceAudienceOperations,
 	spaceAudienceOperations,
 } from "./coordinator-space-audience-commit.js";
+import {
+	type SpaceCoordinatorIdOperations,
+	spaceCoordinatorIdOperations,
+} from "./coordinator-space-coordinator-id.js";
 import type {
 	CoordinatorBootstrapGrant,
 	CoordinatorBootstrapGrantAuthorizationInput,
@@ -2138,6 +2142,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 	private readonly accountChangeBackend: AuthLinkBackend;
 	private readonly controllerBackend: AuthLinkBackend;
 	readonly spaceAudiences: SpaceAudienceOperations;
+	readonly spaceCoordinatorIds: SpaceCoordinatorIdOperations;
 	readonly teamRosters: TeamRosterEditOperations;
 	private readonly accountChangesCapability: AccountChangeOperations;
 	readonly db: D1DatabaseLike;
@@ -2176,6 +2181,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 	) {
 		this.db = db;
 		this.spaceAudiences = spaceAudienceOperations(createRawD1AuthLinkBackend(db));
+		this.spaceCoordinatorIds = spaceCoordinatorIdOperations(createRawD1AuthLinkBackend(db));
 		this.teamRosters = teamRosterEditOperations(createRawD1AuthLinkBackend(db));
 		const inviteTokenKeys = options.inviteTokenKeys;
 		this.inviteTokens = new InviteTokenStorage(

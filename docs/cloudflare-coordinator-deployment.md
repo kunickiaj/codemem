@@ -134,7 +134,9 @@ When this route is available, its non-secret configuration will be loaded from
 
 - `enabled` and `ownerEnrollmentEnabled` are booleans.
 - `coordinatorId` must retain the namespace used by existing coordinator authority and Team decisions. Inspect that
-  stored authority before choosing it; a new identifier must not bypass existing exclusions or revocations.
+  stored authority before choosing it; a new identifier must not bypass existing exclusions or revocations. A new
+  Sharing domain gets this ID when the request names none. For an older domain without one, see
+  [Fill in a missing coordinator ID](coordinator-discovery.md#fill-in-a-missing-coordinator-id).
 - `issuer` must be exactly `https://accounts.google.com`.
 - `redirectUri` must be an HTTPS authentication callback URL.
 - `revision` must contain 64 lowercase hexadecimal characters.

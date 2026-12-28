@@ -58,6 +58,7 @@ import { buildCoordinatorD1BaselineCommand } from "./coordinator-d1-baseline.js"
 import { buildCoordinatorDiagnoseTeamSetupCommand } from "./coordinator-diagnose-team-setup.js";
 import { buildCoordinatorEnableDeviceCommand } from "./coordinator-enable-device.js";
 import { buildCoordinatorEnrollOwnerCommand } from "./coordinator-enroll-owner.js";
+import { buildCoordinatorFillIdCommand } from "./coordinator-fill-id.js";
 import { buildCoordinatorGrantIdentityGroupCommand } from "./coordinator-grant-identity-group.js";
 import { buildCoordinatorInvitationCreateCommand } from "./coordinator-invitation-create.js";
 import { pairedDeliveryLossLines } from "./coordinator-join-preview.js";
@@ -374,9 +375,39 @@ function registerCoordinatorCompatibilityAliases(cmd: Command): void {
 }
 
 /** A served coordinator takes Space-to-Project moves only when CODEMEM_PROJECT_MOVES_ENABLED is "true". */
-function servedCoordinatorOptions(dbPath: string) {
+interface ServeOptions {
+	db?: string;
+	dbPath?: string;
+	coordinatorHost?: string;
+	coordinatorPort?: string;
+	coordinatorId?: string;
+	host?: string;
+	port?: string;
+}
+
+function addServeOptions(command: Command): void {
+	command
+		.option("--coordinator-host <host>", "bind host")
+		.option("--coordinator-port <port>", "bind port")
+		.option(
+			"--coordinator-id <id>",
+			"the URL devices use for this coordinator, written on Sharing domains created without an ID",
+		);
+}
+
+function serveErrorMessage(error: NodeJS.ErrnoException, port: number): string {
+	if (error.code === "EADDRINUSE") return `Port ${port} is already in use`;
+	return error instanceof Error ? error.message : String(error);
+}
+
+function servedCoordinatorOptions(dbPath: string, spaceCoordinatorId?: string) {
 	const projectMoves = process.env.CODEMEM_PROJECT_MOVES_ENABLED === "true";
-	return { dbPath, sourceAttachmentAck: projectMoves, sourceAttachmentAdmin: projectMoves };
+	return {
+		dbPath,
+		spaceCoordinatorId,
+		sourceAttachmentAck: projectMoves,
+		sourceAttachmentAdmin: projectMoves,
+	};
 }
 
 export function buildCoordinatorCommand(): Command {
@@ -743,6 +774,7 @@ export function buildCoordinatorCommand(): Command {
 		},
 	);
 	domain.addCommand(updateScopeCmd);
+	domain.addCommand(buildCoordinatorFillIdCommand());
 
 	// ---- list-scope-members ----
 
@@ -1121,65 +1153,51 @@ export function buildCoordinatorCommand(): Command {
 
 	const coordServeCmd = new Command("serve")
 		.configureHelp(helpStyle)
-		.description("Run the coordinator relay HTTP server")
-		.option("--coordinator-host <host>", "bind host")
-		.option("--coordinator-port <port>", "bind port");
+		.description("Run the coordinator relay HTTP server");
+	addServeOptions(coordServeCmd);
 	// Coordinator serve uses its own DB, not the main codemem DB
 	coordServeCmd.addOption(new Option("-d, --db-path <path>", "coordinator database path"));
 	coordServeCmd.addOption(new Option("--db <path>", "coordinator database path").hideHelp());
 	// Hidden host/port aliases for backwards compat
 	coordServeCmd.addOption(new Option("--host <host>", "bind host").hideHelp());
 	coordServeCmd.addOption(new Option("--port <port>", "bind port").hideHelp());
-	coordServeCmd.action(
-		async (opts: {
-			db?: string;
-			dbPath?: string;
-			coordinatorHost?: string;
-			coordinatorPort?: string;
-			host?: string;
-			port?: string;
-		}) => {
-			try {
-				// Prefer canonical flags; fall back to hidden aliases; then defaults.
-				// Defaults must NOT be set on the Option definitions, otherwise Commander
-				// populates them and ?? cannot distinguish "explicitly passed" from "default".
-				const host = String(opts.coordinatorHost ?? opts.host ?? "127.0.0.1").trim() || "127.0.0.1";
-				const port = Number.parseInt(String(opts.coordinatorPort ?? opts.port ?? "7347"), 10);
-				// Allow port 0 (ask the OS for a free ephemeral port; the listening
-				// callback reports the actual bound port). Reject negative/out-of-range.
-				if (!Number.isFinite(port) || port < 0 || port > 65535) {
-					p.log.error(`Invalid port: ${opts.coordinatorPort ?? opts.port}`);
-					process.exitCode = 1;
-					return;
-				}
-				const dbPath = resolveDbOpt(opts) ?? DEFAULT_COORDINATOR_DB_PATH;
-				const app = createBetterSqliteCoordinatorApp(servedCoordinatorOptions(dbPath));
-				p.intro("codemem coordinator serve");
-				const server = honoServe({ fetch: app.fetch, hostname: host, port }, (info) => {
-					// Announce success only after the socket is actually bound.
-					p.log.success(`Coordinator listening at http://${host}:${info.port}`);
-					p.log.info(`DB: ${dbPath}`);
-				});
-				// honoServe binds asynchronously; bind failures (EADDRINUSE/EACCES)
-				// surface on the server's "error" event, not as a throw the
-				// try/catch could catch. Handle them so the process reports a clean
-				// error instead of crashing with an unhandled exception.
-				server.on("error", (error: NodeJS.ErrnoException) => {
-					const message =
-						error.code === "EADDRINUSE"
-							? `Port ${port} is already in use`
-							: error instanceof Error
-								? error.message
-								: String(error);
-					p.log.error(message);
-					process.exitCode = 1;
-				});
-			} catch (error) {
-				p.log.error(error instanceof Error ? error.message : String(error));
+	coordServeCmd.action(async (opts: ServeOptions) => {
+		try {
+			// Prefer canonical flags; fall back to hidden aliases; then defaults.
+			// Defaults must NOT be set on the Option definitions, otherwise Commander
+			// populates them and ?? cannot distinguish "explicitly passed" from "default".
+			const host = String(opts.coordinatorHost ?? opts.host ?? "127.0.0.1").trim() || "127.0.0.1";
+			const port = Number.parseInt(String(opts.coordinatorPort ?? opts.port ?? "7347"), 10);
+			// Allow port 0 (ask the OS for a free ephemeral port; the listening
+			// callback reports the actual bound port). Reject negative/out-of-range.
+			if (!Number.isFinite(port) || port < 0 || port > 65535) {
+				p.log.error(`Invalid port: ${opts.coordinatorPort ?? opts.port}`);
 				process.exitCode = 1;
+				return;
 			}
-		},
-	);
+			const dbPath = resolveDbOpt(opts) ?? DEFAULT_COORDINATOR_DB_PATH;
+			const app = createBetterSqliteCoordinatorApp(
+				servedCoordinatorOptions(dbPath, opts.coordinatorId?.trim()),
+			);
+			p.intro("codemem coordinator serve");
+			const server = honoServe({ fetch: app.fetch, hostname: host, port }, (info) => {
+				// Announce success only after the socket is actually bound.
+				p.log.success(`Coordinator listening at http://${host}:${info.port}`);
+				p.log.info(`DB: ${dbPath}`);
+			});
+			// honoServe binds asynchronously; bind failures (EADDRINUSE/EACCES)
+			// surface on the server's "error" event, not as a throw the
+			// try/catch could catch. Handle them so the process reports a clean
+			// error instead of crashing with an unhandled exception.
+			server.on("error", (error: NodeJS.ErrnoException) => {
+				p.log.error(serveErrorMessage(error, port));
+				process.exitCode = 1;
+			});
+		} catch (error) {
+			p.log.error(error instanceof Error ? error.message : String(error));
+			process.exitCode = 1;
+		}
+	});
 	cmd.addCommand(coordServeCmd);
 
 	// ---- list-bootstrap-grants ----

@@ -32,6 +32,7 @@ import type {
 	SourceAttachmentRecoveryResult,
 } from "./coordinator-source-attachment-types.js";
 import type { SpaceAudienceOperations } from "./coordinator-space-audience-commit.js";
+import type { SpaceCoordinatorIdOperations } from "./coordinator-space-coordinator-id.js";
 import type { CoordinatorTeamGroupBindingStore } from "./coordinator-team-group-bindings.js";
 import type { CoordinatorTeamMemberRemovalStore } from "./coordinator-team-member-removals.js";
 import type { TeamRosterEditOperations } from "./coordinator-team-roster-commit.js";
@@ -595,6 +596,8 @@ export interface CoordinatorStore
 	): Promise<SourceAttachmentRecoveryResult>;
 	/** Reads and edits who a Space admits, in a group that manages its Spaces here. */
 	readonly spaceAudiences?: SpaceAudienceOperations;
+	/** Fills in the coordinator's own ID on a Space that was created without one. */
+	readonly spaceCoordinatorIds?: SpaceCoordinatorIdOperations;
 	/** Reads and edits a Team's roster, in a group that manages its Spaces here. */
 	readonly teamRosters?: TeamRosterEditOperations;
 	previewOrPrepareSourceAttachment?(
