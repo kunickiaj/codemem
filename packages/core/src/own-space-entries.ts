@@ -11,6 +11,7 @@ import { CoordinatorAccessEditError } from "./coordinator-signed-admin-request.j
 import type { CoordinatorEnrollment, CoordinatorScope } from "./coordinator-store-contract.js";
 import type { Database } from "./db.js";
 import {
+	isSameProjects,
 	reviewSpaceAccess,
 	SpaceAccessChangeError,
 	type SpaceAccessContext,
@@ -249,10 +250,6 @@ function hasOwnerChanged(
 	const reviewed = [identityId, ...otherOwners.map((owner) => owner.identityId)];
 	return !now.has(identityId) || !isWithin([...now], reviewed);
 }
-
-/** Both lists are sorted by name, as the coordinator answers them. */
-const isSameProjects = (now: readonly FiledProject[] | null, reviewed: typeof now) =>
-	JSON.stringify(now) === JSON.stringify(reviewed);
 
 /** Takes the devices out, unless that would now do more than the admin has reviewed. */
 async function takeOut(

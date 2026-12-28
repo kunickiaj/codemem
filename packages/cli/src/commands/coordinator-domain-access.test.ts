@@ -120,12 +120,21 @@ it("shows the Projects filed in the Space, without control characters", async ()
 	file("garden\u001b[2J");
 	messages.length = 0;
 	expect(await access("--add-device", "phone")).toContain(
-		'Projects filed in this Space:\n  "garden [2J"',
+		'Projects filed in this Space:\n  "garden\\u{1b}[2J"',
 	);
 	messages.length = 0;
 	expect(JSON.parse(await access("--add-device", "phone", "--json"))).toMatchObject({
 		projects: [{ project_name: "garden\u001b[2J", revision: 3 }],
 	});
+});
+
+it("prints names that differ only by an invisible character differently", async () => {
+	setTerminal(false);
+	file("garden");
+	file("garden\u034f");
+	expect(await access("--add-device", "phone")).toContain(
+		'Projects filed in this Space:\n  "garden"\n  "garden\\u{34f}"',
+	);
 });
 
 it.each<[string[], string]>([

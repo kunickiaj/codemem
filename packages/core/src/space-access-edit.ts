@@ -217,15 +217,35 @@ function hasReviewedAccess({ members }: SpaceAudienceView, preview: SpaceAudienc
 	);
 }
 
+/** Both lists are sorted by name, as the coordinator answers them. */
+export const isSameProjects = (now: readonly FiledProject[] | null, reviewed: typeof now) =>
+	JSON.stringify(now) === JSON.stringify(reviewed);
+
+/**
+ * Whether the reviewed Projects are still the ones filed in the Space. A coordinator refuses a
+ * save when they aren't, so a lost answer may have hidden that refusal.
+ */
+async function hasReviewedProjects(
+	target: AccessAdminTarget,
+	{ edit, projects }: SpaceAccessReview,
+	{ revision }: SpaceAudienceView,
+): Promise<boolean> {
+	if (projects === null) return true;
+	// Only a preview lists them. One for the entries that are stored now changes nothing.
+	const now = await coordinatorPreviewSpaceAudienceAction(target, { ...edit, revision });
+	return isSameProjects(now.projects, projects);
+}
+
 /**
  * Asks whether a save without an answer took effect. `saved` then means that the Space is as the
  * admin reviewed it. Another admin can have saved the same change.
  */
 async function outcomeWithoutAnswer(
 	target: AccessAdminTarget,
-	{ edit, preview }: SpaceAccessReview,
+	review: SpaceAccessReview,
 	error: Error,
 ): Promise<SpaceSaveOutcome> {
+	const { edit, preview } = review;
 	const { scopeId } = edit;
 	try {
 		const view = await coordinatorReadSpaceAudienceAction(target, edit);
@@ -235,6 +255,8 @@ async function outcomeWithoutAnswer(
 		if (entryKeys(view.entries) !== entryKeys(edit.entries))
 			return { scopeId, state: "not_saved", error };
 		if (!hasReviewedAccess(view, preview)) return { scopeId, state: "unknown", error };
+		if (!(await hasReviewedProjects(target, review, view)))
+			return { scopeId, state: "unknown", error };
 		return { scopeId, state: "saved" };
 	} catch {
 		return { scopeId, state: "unknown", error };

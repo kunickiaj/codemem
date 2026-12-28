@@ -308,6 +308,47 @@ it("finds out that a save without an answer took effect", async () => {
 	]);
 });
 
+it("finds out about a save without an answer when the same Projects are still filed", async () => {
+	file("garden");
+	const reviewed = await review(change({ addDeviceIds: ["device-b"] }));
+	loseAnswer({ arrives: true });
+	expect(await saveSpaceAccess(context, reviewed, CONFIRMED)).toEqual([
+		{ scopeId: SPACE, state: "saved" },
+	]);
+});
+
+it.each([
+	["another Project was filed", () => void file("orchard")],
+	[
+		"a filed Project was written again",
+		() => void coordinator.db.exec("UPDATE coordinator_project_spaces SET revision = 4"),
+	],
+	[
+		"a filed Project was deleted",
+		() => void coordinator.db.exec("DELETE FROM coordinator_project_spaces"),
+	],
+])("doesn't call a save without an answer saved when %s", async (_when, changeProjects) => {
+	file("garden");
+	const reviewed = await review(change({ addDeviceIds: ["device-b"] }));
+	loseAnswer({ arrives: true }, async () => changeProjects());
+	expect(await saveSpaceAccess(context, reviewed, CONFIRMED)).toMatchObject([{ state: "unknown" }]);
+});
+
+it("doesn't take another admin's same change for a save that was refused", async () => {
+	const wanted = change({ addDeviceIds: ["device-b"] });
+	const reviewed = await review(wanted);
+	const send = coordinator.fetch.getMockImplementation();
+	coordinator.fetch.mockImplementationOnce(async (url, init) => {
+		file("garden");
+		expect((await send?.(url, init))?.status).toBe(409);
+		await saveSpaceAccess(context, await review(wanted), CONFIRMED);
+		throw new TypeError("fetch failed");
+	});
+
+	expect(await saveSpaceAccess(context, reviewed, CONFIRMED)).toMatchObject([{ state: "unknown" }]);
+	expect(coordinator.membersOf(SPACE)).toEqual(["device-a", "device-b"]);
+});
+
 it("doesn't claim to know when a request may still be on its way", async () => {
 	const reviewed = await review(change({ addDeviceIds: ["device-b"] }));
 	loseAnswer({ arrives: false });
