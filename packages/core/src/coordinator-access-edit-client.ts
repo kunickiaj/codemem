@@ -350,7 +350,8 @@ function audienceChange(fields: Fields, target: SpaceAccessTarget): SpaceAudienc
 		entries: list(fields.entries, audienceEntry),
 		withoutAccess: texts(fields.without_access),
 		deniedForGood: texts(fields.denied_for_good),
-		becomesPermanent: list(fields.becomes_permanent, lostSpaceDevice),
+		// An older coordinator can't give a Space back, so there every loss is permanent already.
+		becomesPermanent: list(fields.becomes_permanent ?? [], lostSpaceDevice),
 		digest: text(fields.digest),
 	};
 }

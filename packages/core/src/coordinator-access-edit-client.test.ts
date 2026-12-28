@@ -375,19 +375,6 @@ describe("answers that can't be trusted", () => {
 		});
 	});
 
-	it("takes a preview without a Project list as coming from an older coordinator", async () => {
-		const { target } = adminDevice();
-		const notes = { warnings: [], needs_upgrade_confirmation: false };
-		answer({ ...change, ...notes });
-		await expect(coordinatorPreviewSpaceAudienceAction(target, edit)).resolves.toMatchObject({
-			projects: null,
-		});
-		answer({ ...change, ...notes, projects: [{ project_name: "garden" }] });
-		await expect(coordinatorPreviewSpaceAudienceAction(target, edit)).rejects.toMatchObject({
-			code: "coordinator_response_invalid",
-		});
-	});
-
 	it("keeps the 404 of a coordinator without the Project check", async () => {
 		const { target } = adminDevice();
 		const fetch = vi.fn(async () => new Response("404 Not Found", { status: 404 }));
@@ -518,6 +505,34 @@ describe("roster answers that can't be trusted", () => {
 			}),
 		).rejects.toMatchObject({ status: 404, code: "coordinator_unavailable" });
 		expect(fetch).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("previews from an older coordinator", () => {
+	it("takes a preview without permanent losses as coming from an older coordinator", async () => {
+		const { target } = adminDevice();
+		const notes = { warnings: [], needs_upgrade_confirmation: false };
+		answer({ ...change, ...notes, becomes_permanent: undefined });
+		await expect(coordinatorPreviewSpaceAudienceAction(target, edit)).resolves.toMatchObject({
+			becomesPermanent: [],
+		});
+		answer({ ...change, ...notes, becomes_permanent: "phone" });
+		await expect(coordinatorPreviewSpaceAudienceAction(target, edit)).rejects.toMatchObject({
+			code: "coordinator_response_invalid",
+		});
+	});
+
+	it("takes a preview without a Project list as coming from an older coordinator", async () => {
+		const { target } = adminDevice();
+		const notes = { warnings: [], needs_upgrade_confirmation: false };
+		answer({ ...change, ...notes });
+		await expect(coordinatorPreviewSpaceAudienceAction(target, edit)).resolves.toMatchObject({
+			projects: null,
+		});
+		answer({ ...change, ...notes, projects: [{ project_name: "garden" }] });
+		await expect(coordinatorPreviewSpaceAudienceAction(target, edit)).rejects.toMatchObject({
+			code: "coordinator_response_invalid",
+		});
 	});
 });
 
