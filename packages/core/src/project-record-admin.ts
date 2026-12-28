@@ -256,7 +256,7 @@ function writeRefusal(
 	return error.status === 404 ? "coordinator_outdated" : null;
 }
 
-type RecordWrite = Omit<
+export type RecordWrite = Omit<
 	Parameters<typeof coordinatorSetProjectSpaceAction>[0],
 	keyof ProjectRecordAdminTarget | "effectId"
 >;
@@ -264,8 +264,8 @@ type RecordWrite = Omit<
 export async function writeRecord(
 	target: ProjectRecordAdminTarget,
 	change: RecordWrite,
+	effectId = `project-record:${randomUUID()}`,
 ): Promise<ProjectRecordWriteResult> {
-	const effectId = `project-record:${randomUUID()}`;
 	try {
 		return await coordinatorSetProjectSpaceAction({ ...target, ...change, effectId });
 	} catch (error) {

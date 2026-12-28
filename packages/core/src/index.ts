@@ -1376,6 +1376,7 @@ export {
 	type NewSpaceRecordProposal,
 	previewNewSpaceRecord,
 	type SavedSpaceAccess,
+	type SentRecordWrites,
 } from "./project-record-new-space.js";
 export {
 	type ProjectRecordEvidence,

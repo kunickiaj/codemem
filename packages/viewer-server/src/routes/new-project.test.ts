@@ -125,7 +125,11 @@ async function coordinator(state: "adopted" | "open" = "adopted", wire: Wire = {
 			.all(scopeId) as string[];
 	const createSpace = (scopeId: string) =>
 		remote.store.createScope({ scopeId, label: PROJECT, groupId: GROUP });
-	return { remote, selfId, laptop, phone, recordWrites, records, scopeIds, members, createSpace };
+	/** Sends a request to the coordinator itself, past the wire's changes. */
+	const deliver = async (url: string | URL | Request, init?: RequestInit) =>
+		app.request(String(url), init);
+	const reads = { records, scopeIds, members, createSpace, deliver, recordWrites };
+	return { remote, selfId, laptop, phone, ...reads };
 }
 
 type Coordinator = Awaited<ReturnType<typeof coordinator>>;
@@ -148,6 +152,7 @@ interface Answer {
 	existing?: { space: { spaceId: string; name: string }; otherProjects: string[] };
 	preview?: { review_digest: string; devices: unknown[] };
 	digest?: string;
+	projectsDigest?: string;
 }
 
 async function post(path: string, body: Record<string, unknown> = {}): Promise<Answer> {
@@ -169,6 +174,7 @@ async function saveAccess(started: Answer, deviceIds: string[]) {
 	const saved = await post(`${path}/access`, {
 		...edit,
 		digest: preview.digest ?? "none",
+		projectsDigest: preview.projectsDigest ?? "none",
 		adminDevicesUpgraded: true,
 	});
 	return { path, preview, saved };
@@ -181,6 +187,20 @@ async function reviewed(remote: Coordinator) {
 	const { preview } = await post(`${path}/record/preview`);
 	const write = () => post(`${path}/record`, { review_digest: preview?.review_digest });
 	return { path, write, spaceId: (await remote.scopeIds()).at(-1) ?? "" };
+}
+
+/**
+ * Another admin's record. It is written directly, because an adopted group takes a record only
+ * from a write that checks what that admin reviewed.
+ */
+function fileProject(
+	{ remote }: Coordinator,
+	projectName: string,
+	{ scopeId = FIRST_SPACE, approvedRemotes = [] as string[] } = {},
+) {
+	remote.db
+		.prepare("INSERT INTO coordinator_project_spaces VALUES (?, ?, ?, ?, 1, 'then')")
+		.run(GROUP, projectName, scopeId, JSON.stringify(approvedRemotes));
 }
 
 /** An entry that adds no device, saved by another admin. Only the revision shows it. */
@@ -368,21 +388,11 @@ describe("the Space for a new Project", () => {
 					)
 					.run(FIRST_SPACE, remote.phone.deviceId),
 		],
-		[
-			"a record",
-			(remote: Coordinator) =>
-				remote.remote.store.setProjectSpace({
-					groupId: GROUP,
-					projectName: "orchard",
-					scopeId: FIRST_SPACE,
-					approvedRemotes: [],
-					effectId: "orchard",
-				}),
-		],
+		["a record", (remote: Coordinator) => fileProject(remote, "orchard")],
 	])("isn't used again when it has %s", async (_name, use) => {
 		const remote = await coordinator();
 		await remote.createSpace(FIRST_SPACE);
-		await use(remote);
+		use(remote);
 
 		expect((await start()).setup).toMatchObject({ name: `${PROJECT} (2)`, reused: false });
 		expect(await remote.scopeIds()).toEqual([FIRST_SPACE, `${FIRST_SPACE}-2`]);
@@ -408,13 +418,7 @@ describe("the Space for a new Project", () => {
 		const remote = await coordinator();
 		await remote.createSpace("shared");
 		for (const projectName of [PROJECT, "orchard"])
-			await remote.remote.store.setProjectSpace({
-				groupId: GROUP,
-				projectName,
-				scopeId: "shared",
-				approvedRemotes: [],
-				effectId: projectName,
-			});
+			fileProject(remote, projectName, { scopeId: "shared" });
 
 		expect((await start()).existing).toEqual({
 			space: { groupId: GROUP, spaceId: "shared", name: PROJECT },
@@ -442,30 +446,6 @@ describe("what a new Project reports", () => {
 		expect(await remote.records()).toEqual([]);
 	});
 
-	it("shows a write with a lost answer as unconfirmed, then as recorded", async () => {
-		let lose = false;
-		const remote = await coordinator("adopted", {
-			before: async (url) => {
-				if (lose && url.endsWith("/reviewed-access")) throw new TypeError("fetch failed");
-				return undefined;
-			},
-		});
-		const { path, write, spaceId } = await reviewed(remote);
-		lose = true;
-
-		expect((await write()).error).toBe("space_access_record_unconfirmed");
-
-		// The write did reach the coordinator: the next review reads that.
-		await remote.remote.store.setProjectSpace({
-			groupId: GROUP,
-			projectName: PROJECT,
-			scopeId: spaceId,
-			approvedRemotes: [],
-			effectId: "landed",
-		});
-		expect(await post(`${path}/record/preview`)).toEqual({ result: "recorded" });
-	});
-
 	it("writes no record before access is saved, or for an unknown setup", async () => {
 		const remote = await coordinator();
 		const { setup } = await start();
@@ -487,5 +467,191 @@ describe("what a new Project reports", () => {
 
 		expect((await start()).error).toBe(`space_access_${error}`);
 		expect(await remote.scopeIds()).toEqual([]);
+	});
+});
+
+describe("another Project filed into the Space during setup", () => {
+	const named = "This Space now holds the Project orchard.";
+
+	it("gets no access from the access preview or the save", async () => {
+		const remote = await coordinator();
+		const started = await start();
+		const path = `${BASE}/${started.setup?.id}`;
+		const { revision, inventory } = started.access ?? {};
+		const edit = { revision, inventory, deviceIds: [remote.laptop.deviceId] };
+		const { digest, projectsDigest } = await post(`${path}/preview`, edit);
+		fileProject(remote, "orchard");
+
+		const previewed = await post(`${path}/preview`, edit);
+		const saved = await post(`${path}/access`, {
+			...edit,
+			digest,
+			projectsDigest,
+			adminDevicesUpgraded: true,
+		});
+
+		expect(previewed.error).toBe("space_access_space_taken");
+		expect(saved.error).toBe("space_access_space_taken");
+		expect(saved.detail).toContain(named);
+		expect(remote.members(FIRST_SPACE)).toEqual([]);
+		expect((await start()).setup).toMatchObject({ name: `${PROJECT} (2)` });
+	});
+
+	it("is noticed when it is filed while the save is reviewed", async () => {
+		let file = false;
+		const remote = await coordinator("adopted", {
+			before: async (url) => {
+				if (!file || !url.endsWith("/audience/preview")) return undefined;
+				file = false;
+				fileProject(remote, "orchard");
+				return undefined;
+			},
+		});
+		const started = await start();
+		const path = `${BASE}/${started.setup?.id}`;
+		const { revision, inventory } = started.access ?? {};
+		const edit = { revision, inventory, deviceIds: [remote.laptop.deviceId] };
+		const { digest, projectsDigest } = await post(`${path}/preview`, edit);
+		file = true;
+
+		const saved = await post(`${path}/access`, {
+			...edit,
+			digest,
+			projectsDigest,
+			adminDevicesUpgraded: true,
+		});
+
+		expect(saved.error).toBe("space_access_projects_changed");
+		expect(remote.members(FIRST_SPACE)).toEqual([]);
+	});
+
+	it("stops the record preview and the write", async () => {
+		const remote = await coordinator();
+		const { path, write } = await reviewed(remote);
+		fileProject(remote, "orchard");
+
+		const previewed = await post(`${path}/record/preview`);
+		const written = await write();
+
+		expect(previewed.detail).toContain(named);
+		expect(written.error).toBe("space_access_space_taken");
+		expect(remote.recordWrites).toEqual([]);
+	});
+});
+
+describe("a setup after the Viewer is pointed somewhere else", () => {
+	it("is refused by every step on another coordinator with the same group ID", async () => {
+		const remote = await coordinator();
+		const { path, write } = await reviewed(remote);
+		const pending = await start();
+		configure({ sync_coordinator_url: "https://other.invalid" });
+
+		const answers = await Promise.all([
+			post(`${BASE}/${pending.setup?.id}/preview`, { revision: 1, inventory: "i", deviceIds: [] }),
+			post(`${BASE}/${pending.setup?.id}/access`, { revision: 1, inventory: "i", deviceIds: [] }),
+			post(`${path}/record/preview`),
+			write(),
+		]);
+
+		expect(answers.map((answer) => answer.error)).toEqual(
+			Array(4).fill("space_access_setup_expired"),
+		);
+		expect(remote.recordWrites).toEqual([]);
+	});
+});
+
+/** Lets the request reach the coordinator, then loses its answer. */
+function losingAnswers(suffix: string) {
+	const lost = { next: false };
+	const wire: Wire = {
+		before: async (url, init) => {
+			if (!lost.next || init?.method !== "POST" || !url.endsWith(suffix)) return undefined;
+			lost.next = false;
+			await lost.deliver?.(url, init);
+			throw new TypeError("fetch failed");
+		},
+	};
+	return Object.assign(lost as typeof lost & { deliver?: typeof fetch }, { wire });
+}
+
+describe("a record that already exists", () => {
+	it.each([
+		["the same remotes", []],
+		["other remotes", ["example.com/team/garden"]],
+	])("isn't this setup's when another admin wrote it with %s", async (_name, approvedRemotes) => {
+		const remote = await coordinator();
+		const { path, write, spaceId } = await reviewed(remote);
+		fileProject(remote, PROJECT, { scopeId: spaceId, approvedRemotes });
+		const before = await remote.records();
+
+		const previewed = await post(`${path}/record/preview`);
+		const written = await write();
+
+		expect(previewed.error).toBe("space_access_record_conflict");
+		expect(written.error).toBe("space_access_record_conflict");
+		expect(await remote.records()).toEqual(before);
+	});
+
+	it("is this setup's after its own write got no answer", async () => {
+		const lost = losingAnswers("/reviewed-access");
+		const remote = await coordinator("adopted", lost.wire);
+		lost.deliver = remote.deliver;
+		const { path, write } = await reviewed(remote);
+		lost.next = true;
+
+		expect((await write()).error).toBe("space_access_record_unconfirmed");
+		const written = await remote.records();
+
+		expect(await post(`${path}/record/preview`)).toEqual({ result: "recorded" });
+		expect(await write()).toEqual({ result: "recorded" });
+		expect(await remote.records()).toEqual(written);
+	});
+
+	it("isn't this setup's when another admin wrote it after its write was lost", async () => {
+		const lost = losingAnswers("/reviewed-access");
+		const remote = await coordinator("adopted", lost.wire);
+		const { path, write, spaceId } = await reviewed(remote);
+		// The request never arrives, so the record that follows is somebody else's.
+		lost.next = true;
+		expect((await write()).error).toBe("space_access_record_unconfirmed");
+		fileProject(remote, PROJECT, { scopeId: spaceId });
+
+		expect((await post(`${path}/record/preview`)).error).toBe("space_access_record_conflict");
+	});
+});
+
+describe("an answer that doesn't come from the coordinator", () => {
+	it.each([
+		["an empty 200", () => Response.json({})],
+		["a 204", () => new Response(null, { status: 204 })],
+		[
+			"another change",
+			() => Response.json({ ok: true, change: { effect_id: "x" } }, { status: 201 }),
+		],
+	])("isn't taken as a written record: %s", async (_name, answer) => {
+		const remote = await coordinator("adopted", {
+			before: async (url) => (url.endsWith("/reviewed-access") ? answer() : undefined),
+		});
+		const { write } = await reviewed(remote);
+
+		expect((await write()).error).toBe("space_access_record_unconfirmed");
+		expect(await remote.records()).toEqual([]);
+	});
+});
+
+describe("an access save that gets no answer", () => {
+	it("stays unconfirmed even though the Space reads as saved", async () => {
+		const lost = losingAnswers("/audience/reviewed-projects");
+		const remote = await coordinator("adopted", lost.wire);
+		lost.deliver = remote.deliver;
+		const started = await start();
+		lost.next = true;
+
+		const { path, saved } = await saveAccess(started, [remote.laptop.deviceId]);
+
+		expect(saved.error).toBe("space_access_access_unconfirmed");
+		expect(remote.members(FIRST_SPACE)).toEqual([remote.laptop.deviceId]);
+		expect((await post(`${path}/record/preview`)).error).toBe("space_access_access_not_saved");
+		expect((await start()).setup).toMatchObject({ name: `${PROJECT} (2)` });
 	});
 });

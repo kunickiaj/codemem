@@ -93,6 +93,11 @@ const REFUSALS = {
 		409,
 		"Access to the Space changed after you saved it. The Project wasn't added. Check who has access on the Sharing tab.",
 	],
+	access_unconfirmed: [
+		502,
+		"The coordinator didn't confirm the access change. Start again. The Sharing tab shows who has access now.",
+	],
+	space_taken: [409, "Another Project is now in this Space. Close this, then share again."],
 	record_conflict: [409, "This Project changed on the coordinator. Reload the page."],
 	recipients_changed: [409, "Access changed since the preview. Preview the change again."],
 	recipients_unverified: [409, "codemem can't confirm who would receive this Project."],
@@ -106,7 +111,11 @@ const REFUSALS = {
 export type Refusal = keyof typeof REFUSALS;
 
 export class Refused extends Error {
-	constructor(readonly refusal: Refusal) {
+	/** `detail` says more than the refusal's own sentence, such as which Project is meant. */
+	constructor(
+		readonly refusal: Refusal,
+		readonly detail?: string,
+	) {
 		super(refusal);
 	}
 }
@@ -148,7 +157,8 @@ export async function answer(c: Context, run: () => Promise<object>): Promise<Re
 		return c.json(await run());
 	} catch (error) {
 		const refusal = refusalFor(error);
-		const [status, detail] = REFUSALS[refusal];
+		const [status, standard] = REFUSALS[refusal];
+		const detail = (error instanceof Refused && error.detail) || standard;
 		return c.json({ error: `space_access_${refusal}`, detail }, status);
 	}
 }
@@ -427,7 +437,12 @@ export async function preview(opened: OpenSpace, edit: Edit) {
 	};
 }
 
-export async function commit(opened: OpenSpace, edit: Edit, body: Record<string, unknown>) {
+export async function commit(
+	opened: OpenSpace,
+	edit: Edit,
+	body: Record<string, unknown>,
+	options: { answerRequired?: boolean; beforeSave?: () => Promise<void> } = {},
+) {
 	const { digest, projectsDigest, adminDevicesUpgraded } = body;
 	if (typeof digest !== "string" || !digest) throw new Refused("invalid_input");
 	if (typeof projectsDigest !== "string") throw new Refused("invalid_input");
@@ -435,7 +450,8 @@ export async function commit(opened: OpenSpace, edit: Edit, body: Record<string,
 	if (space.preview.digest !== digest) throw new Refused("changed");
 	if (projectsDigestOf(space) !== projectsDigest) throw new Refused("projects_changed");
 	const confirmation = { adminDevicesUpgraded: adminDevicesUpgraded === true };
-	const [outcome] = await saveSpaceAccess(opened.context, access, confirmation);
+	await options.beforeSave?.();
+	const [outcome] = await saveSpaceAccess(opened.context, access, confirmation, options);
 	if (outcome?.state === "saved") {
 		const keys = new Map(opened.view.devices.map((d) => [d.deviceId, d.keyFingerprint]));
 		/** The devices that now get access, with the keys that the review showed. */

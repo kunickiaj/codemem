@@ -4,9 +4,11 @@ import {
 	coordinatorCreateScopeAction,
 	coordinatorListScopesAction,
 	coordinatorReadProjectSpaceAction,
+	normalizedCoordinatorId,
 	previewNewSpaceRecord,
 	RemoteCoordinatorRequestError,
 	type SavedSpaceAccess,
+	type SentRecordWrites,
 } from "@codemem/core";
 import { type Context, Hono } from "hono";
 import { parseRemotes, withUncountedEvidence } from "./project-records.js";
@@ -32,7 +34,8 @@ import { parseViewerJsonBody, type StoreFactory } from "./sync.js";
  *
  * The page holds only a setup ID. This server remembers which Space it made or found empty, the
  * revision it had then, and what the access save left there. A record goes to no other Space, and
- * to this one only while it is still as saved. A restart forgets the setups. The next try makes
+ * to this one only while it is still as saved and no other Project's record names it. A setup
+ * holds only for the coordinator and group it was made on. A restart forgets the setups. The next try makes
  * or finds an empty Space again.
  */
 
@@ -45,11 +48,14 @@ const MAX_SETUPS = 50;
 
 interface Setup {
 	readonly projectName: string;
+	readonly coordinatorId: string;
 	readonly groupId: string;
 	readonly scopeId: string;
 	/** The revision of the Space while it was empty. The access save has to start from it. */
 	readonly emptyRevision: number;
 	saved?: SavedSpaceAccess;
+	/** The record writes sent for this setup, to tell its own record from another. */
+	readonly sent: SentRecordWrites;
 }
 
 interface Routes {
@@ -177,17 +183,47 @@ async function start(routes: Routes, c: Context): Promise<object> {
 	if (!accessRevisions) throw new Refused("coordinator_outdated");
 	const { opened, scopeId, name, reused } = await emptySpace(group, records, projectName);
 	const access = describeSpace(opened);
-	const { groupId } = group.target;
-	const emptyRevision = access.revision;
-	const id = remember(routes, { projectName, groupId, scopeId, emptyRevision });
+	const id = remember(routes, {
+		projectName,
+		...configuredTarget(group),
+		scopeId,
+		emptyRevision: access.revision,
+		sent: new Map(),
+	});
 	return { setup: { id, name, reused }, access };
 }
 
-/** The setup that the request names, while its group is still the configured one. */
+const configuredTarget = ({ target }: Group) => ({
+	coordinatorId: normalizedCoordinatorId(target.remoteUrl) ?? target.remoteUrl,
+	groupId: target.groupId,
+});
+
+/**
+ * Refuses when another Project's record names the setup's Space: giving access there would give
+ * it to that Project too. A record can still be added between this read and the coordinator's
+ * own write.
+ */
+async function requireOnlyProject(group: Group, { projectName, scopeId }: Setup): Promise<void> {
+	const { records } = await readRecords(group, projectName);
+	const others = records
+		.filter((record) => record.scope_id === scopeId && record.project_name !== projectName)
+		.map((record) => record.project_name)
+		.sort();
+	if (others.length === 0) return;
+	const named = `${others.length === 1 ? "Project" : "Projects"} ${others.join(", ")}`;
+	throw new Refused(
+		"space_taken",
+		`This Space now holds the ${named}. Close this, then share ${projectName} again to use a different Space.`,
+	);
+}
+
+/** The setup that the request names, while the coordinator and group are still its own. */
 async function setupFor(routes: Routes, c: Context) {
 	const setup = routes.setups.get(c.req.param("setup") ?? "");
 	const group = await adoptedGroup(routes.coordinator());
-	if (!setup || setup.groupId !== group.target.groupId) throw new Refused("setup_expired");
+	const { coordinatorId, groupId } = configuredTarget(group);
+	if (!setup || setup.groupId !== groupId || setup.coordinatorId !== coordinatorId)
+		throw new Refused("setup_expired");
 	return { setup, group };
 }
 
@@ -197,13 +233,22 @@ async function accessEdit(routes: Routes, c: Context) {
 	const edit = editFrom(body);
 	const { setup, group } = await setupFor(routes, c);
 	if (setup.saved || edit.revision !== setup.emptyRevision) throw new Refused("changed");
+	await requireOnlyProject(group, setup);
 	const opened = await openIn(group, setup.scopeId);
-	return { setup, opened, edit, body: body ?? {} };
+	return { setup, group, opened, edit, body: body ?? {} };
 }
 
 async function saveAccess(routes: Routes, c: Context): Promise<object> {
-	const { setup, opened, edit, body } = await accessEdit(routes, c);
-	const { revision, gained } = await commit(opened, edit, body);
+	const { setup, group, opened, edit, body } = await accessEdit(routes, c);
+	const { revision, gained } = await commit(opened, edit, body, {
+		answerRequired: true,
+		// Read again as late as possible: the review above takes several requests.
+		beforeSave: () => requireOnlyProject(group, setup),
+	}).catch((error) => {
+		if (error instanceof Refused && error.refusal === "unconfirmed")
+			throw new Refused("access_unconfirmed");
+		throw error;
+	});
 	setup.saved = { revision, members: gained };
 	return { revision };
 }
@@ -213,10 +258,11 @@ async function recordRequest(routes: Routes, c: Context, store: StoreFactory) {
 	const approvedRemotes = parseRemotes(body?.approved_remotes ?? []);
 	if (!approvedRemotes) throw new Refused("invalid_remote");
 	const { setup, group } = await setupFor(routes, c);
-	const { projectName, scopeId, saved } = setup;
+	const { projectName, scopeId, saved, sent } = setup;
 	if (!saved) throw new Refused("access_not_saved");
+	await requireOnlyProject(group, setup);
 	const proposal = { projectName, scopeId, approvedRemotes };
-	return { body, proposal, saved, target: group.target, store: store() };
+	return { body, proposal, saved, sent, target: group.target, store: store() };
 }
 
 const RECORD_REFUSALS = {
@@ -226,6 +272,7 @@ const RECORD_REFUSALS = {
 	recipients_unverified: "recipients_unverified",
 	coordinator_outdated: "coordinator_outdated",
 	destination_changed: "destination_changed",
+	update_required: "update_required",
 	unconfirmed: "record_unconfirmed",
 } as const satisfies Record<string, Refusal>;
 
@@ -243,9 +290,10 @@ function recordFailure(error: unknown): never {
 
 async function previewRecord(routes: Routes, c: Context, store: StoreFactory): Promise<object> {
 	const request = await recordRequest(routes, c, store);
-	const { proposal, saved, target } = request;
+	const { proposal, saved, sent, target } = request;
 	const result = await previewNewSpaceRecord(request.store.db, target, proposal, {
 		saved,
+		sent,
 		readContext: () => request.store.ownershipFilterContext(),
 	}).catch(recordFailure);
 	if (result === "recorded") return { result };
@@ -255,15 +303,17 @@ async function previewRecord(routes: Routes, c: Context, store: StoreFactory): P
 
 async function writeNewRecord(routes: Routes, c: Context, store: StoreFactory): Promise<object> {
 	const request = await recordRequest(routes, c, store);
-	const { body, proposal, saved, target } = request;
+	const { body, proposal, saved, sent, target } = request;
 	const reviewDigest = body?.review_digest;
 	if (typeof reviewDigest !== "string" || !reviewDigest) throw new Refused("invalid_input");
 	const result = await applyNewSpaceRecord(request.store.db, target, proposal, {
 		saved,
+		sent,
 		reviewDigest,
 	}).catch(recordFailure);
-	if (result === "recorded" || result === "unchanged") return { result: "recorded" };
-	throw new Refused(RECORD_REFUSALS[result]);
+	if (result === "recorded") return { result };
+	// Only a record that this setup wrote counts, so an unchanged one is somebody else's.
+	throw new Refused(RECORD_REFUSALS[result === "unchanged" ? "conflict" : result]);
 }
 
 export function newProjectRoutes(getStore: StoreFactory, options: SpaceAccessRouteOptions = {}) {
