@@ -141,14 +141,14 @@ export type ReviewableProjectRecordPreview = ProjectRecordPreview & {
 	access_unchecked?: true;
 };
 
-interface ProjectRecordReview {
+export interface ProjectRecordReview {
 	preview: ReviewableProjectRecordPreview;
 	members: ReviewedSpaceMember[];
 	lastChange: number | null;
 	accessRevisions: ReviewedSpaceRevision[] | undefined;
 }
 
-async function reviewProjectRecord(
+export async function reviewProjectRecord(
 	db: Database,
 	target: ProjectRecordAdminTarget,
 	proposal: ProjectRecordProposal,
@@ -261,7 +261,7 @@ type RecordWrite = Omit<
 	keyof ProjectRecordAdminTarget | "effectId"
 >;
 
-async function writeRecord(
+export async function writeRecord(
 	target: ProjectRecordAdminTarget,
 	change: RecordWrite,
 ): Promise<ProjectRecordWriteResult> {
