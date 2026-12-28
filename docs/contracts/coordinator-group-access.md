@@ -8,6 +8,7 @@ works as it did before migration `0067`.
 |---|---|---|---|
 | Grant a device access to a Space, or repeat an earlier grant request | Allowed | Refused | Refused |
 | Revoke access, or remove a device or Team member | Allowed | Allowed | Allowed |
+| Revoke access, sent by the [background sharing job](#requests-from-the-background-sharing-job) | Allowed | Allowed | Refused |
 | Change a Space's label | Allowed | Allowed | Allowed |
 | Change its group, coordinator, manifest, epoch, kind or authority type | Allowed | Refused | Refused |
 | Move a Space into the group from another one | Allowed | Refused | Refused |
@@ -65,6 +66,23 @@ works as it did before migration `0067`.
 A device keeps a record of each group that it has seen as adopted, in
 `adopted_coordinator_groups`. It treats such a group as adopted from then on, also when a later
 answer says otherwise. `readCoordinatorGroupAccess` asks and keeps that record.
+
+## Requests from the background sharing job
+
+An admin device runs a job that compares a Space's members with its local sharing records, and
+grants or ends access. In an adopted group the coordinator decides who is in a Space, so it
+refuses both.
+
+- The ID of every request from the job starts with `recipient-policy-reconciliation-effect-v1:`.
+  Releases since 0.52 send it. It tells the coordinator what sent a request. It doesn't protect
+  against somebody who holds the admin secret.
+- An admin who sends an ID of their own, with the CLI or the API, must not start it that way.
+- A revoke with that ID answers `409 scope_membership_managed` in an adopted group, also when the
+  membership has already ended or never existed. It stores nothing. A frozen group accepts it.
+- The check covers the group of the Space and of the membership, as they are at the write.
+- When the group's state can't be read, the job's revoke answers
+  `503 scope_membership_authority_unavailable`. Every other revoke still ends access.
+- A repeat of a request that committed before the group was adopted still answers as committed.
 
 ## Edit who a Space admits
 

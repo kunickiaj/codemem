@@ -140,11 +140,14 @@ import { grantAccessAfterEvent } from "./coordinator-event-grants.js";
 import {
 	adoptedCoordinator,
 	assertGroupAccessOpen,
+	assertJobMayEndAccess,
 	type GroupAccessState,
 	groupAccessState,
 	groupAccessStorage,
 	groupAccessUnavailable,
 	groupAccessVerdict,
+	isReconciliationRequest,
+	jobEndingGroups,
 	listedGroups,
 } from "./coordinator-group-access-gate.js";
 import {
@@ -810,7 +813,10 @@ async function runLegacyMembershipBatch(
 }
 
 /** The state of these groups, and a guard that fails the batch if it changed since. */
-async function readGroupAccess(db: D1DatabaseLike, groupIds: (string | null)[]) {
+async function readGroupAccess(
+	db: D1DatabaseLike,
+	groupIds: (string | null)[] | AuthLinkStatement,
+) {
 	const read = async <T>({ sql, values }: AuthLinkStatement): Promise<T | null> => {
 		try {
 			return await db
@@ -822,7 +828,8 @@ async function readGroupAccess(db: D1DatabaseLike, groupIds: (string | null)[]) 
 		}
 	};
 	const layout = await read<{ storage: string }>(groupAccessStorage());
-	const verdict = groupAccessVerdict(layout?.storage, listedGroups(groupIds));
+	const selected = Array.isArray(groupIds) ? listedGroups(groupIds) : groupIds;
+	const verdict = groupAccessVerdict(layout?.storage, selected);
 	const state = groupAccessState((await read<{ verdict: string }>(verdict))?.verdict);
 	const guard = snapshotGuard({
 		sql: `(${verdict.sql}) = ?`,
@@ -4755,7 +4762,13 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		// Another request can change the membership between the read and the batch. Read it
 		// again, so that access never stays active because of that.
 		for (let attempt = 0; attempt < REVOKE_ATTEMPTS; attempt++) {
-			const outcome = await this.tryRevokeScopeMembership(request);
+			const outcome = await this.tryRevokeScopeMembership(request).catch(async (error: unknown) => {
+				// The group's state changed before the job's write. The next attempt reads it again.
+				if (isSnapshotChanged(error)) return "changed" as const;
+				// Says so when the state can no longer be read, which fails the write another way.
+				if (isReconciliationRequest(request.effectId)) await this.guardJobEnding(request);
+				throw error;
+			});
 			if (outcome !== "changed") return outcome;
 		}
 		throw new CoordinatorMembershipError("scope_membership_changed");
@@ -4764,8 +4777,8 @@ export class D1CoordinatorStore implements CoordinatorStore {
 	private async tryRevokeScopeMembership(request: MembershipRevokeRequest) {
 		const { scopeId, deviceId, groupId } = request.input;
 		// Ending access never depends on the managed marker, so a conflicting or damaged one
-		// can't block it. Read the receipt last, so an identical request that already committed
-		// answers this one.
+		// can't block it. Only the job's requests also wait for the group's state. Read the receipt
+		// last, so an identical request that already committed answers this one.
 		const existing = await this.getScopeMembership(scopeId, deviceId);
 		const priorOutcome = await this.readRevokeOutcome(request);
 		if (priorOutcome !== null) return priorOutcome;
@@ -4773,23 +4786,35 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		if (groupId && groupId !== scope?.group_id) {
 			throw new CoordinatorMembershipError("scope_group_mismatch");
 		}
+		const guards = isReconciliationRequest(request.effectId)
+			? [await this.guardJobEnding(request)]
+			: [];
 		if (existing?.status === "revoked") {
 			// A revocation is final, so there is nothing left to end. The request is still stored
 			// when the ending has a reason. See `ENDING_WITH_REASONS_SQL`.
 			const reasoned = this.db.prepare(ENDING_WITH_REASONS_SQL).bind(scopeId, deviceId);
 			if (!(await reasoned.first())) return true;
-			await membershipBatch(this.db)(laterRevokeStatements(this.db, request, existing));
+			const later = laterRevokeStatements(this.db, request, existing);
+			await membershipBatch(this.db)([...guards, ...later]);
 			return (await this.readRevokeOutcome(request)) ?? "changed";
 		}
 		const statements = membershipRevokeStatements(this.db, request, existing);
 		try {
-			await membershipBatch(this.db)(statements);
+			await membershipBatch(this.db)([...guards, ...statements]);
 		} catch (error) {
 			const current = await this.getScopeMembership(scopeId, deviceId);
 			if (existing && !isSameMembership(existing, current)) return "changed";
 			throw error;
 		}
 		return (await this.readRevokeOutcome(request)) ?? "changed";
+	}
+
+	/** Refuses the job's request in an adopted group. The statement rechecks that in the write. */
+	private async guardJobEnding({ input }: MembershipRevokeRequest) {
+		const { scopeId, deviceId } = input;
+		const { state, guard } = await readGroupAccess(this.db, jobEndingGroups(scopeId, deviceId));
+		assertJobMayEndAccess(state);
+		return this.db.prepare(guard.sql).bind(...guard.values);
 	}
 
 	async readGroupAccessState(groupId: string): Promise<GroupAccessState> {

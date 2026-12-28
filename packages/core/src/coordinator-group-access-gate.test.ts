@@ -2,10 +2,12 @@ import type { Database } from "better-sqlite3";
 import { describe, expect, it, vi } from "vitest";
 import { createCoordinatorApp } from "./coordinator-api.js";
 import { setupStore, sqliteD1 } from "./coordinator-auth-store-test-fixtures.js";
+import { isReconciliationRequest } from "./coordinator-group-access-gate.js";
 import {
 	closeGroup,
 	endedByEdit,
 	expectStored,
+	jobEffectId,
 	registerGroupAccessGateContract,
 	registerGroupAccessRaces,
 	revokeAgain,
@@ -18,6 +20,7 @@ import {
 } from "./coordinator-legacy-membership-fence-test-harness.js";
 import { SPACE_AUDIENCE_TABLES } from "./coordinator-space-audience-schema.js";
 import { D1CoordinatorStore } from "./d1-coordinator-store.js";
+import { deterministicRecipientPolicyReconciliationEffectId } from "./recipient-policy-reconciliation.js";
 
 type LocalFixture = FenceFixture & { db: Database };
 
@@ -223,3 +226,84 @@ describe("the state in the Space list", () => {
 			expect(listed).not.toHaveProperty("group_access");
 		}));
 });
+
+describe.each(["SQLite", "D1"] as const)(
+	"%s job request when the group's state can't be read",
+	(b) => {
+		it("waits, while a direct request still ends access", () =>
+			fixtureOn(b)(async (f) => {
+				const req = await checkLegacyMembershipReplay(f, "unreadable");
+				await f.exec("DROP TRIGGER coordinator_group_access_only_adopts");
+				const before = await membershipFenceSnapshot(f, "unreadable");
+
+				const job = f.store.revokeScopeMembership({
+					...req.newRevoke,
+					effectId: jobEffectId("unreadable"),
+				});
+
+				await expect(job).rejects.toMatchObject({
+					code: "scope_membership_authority_unavailable",
+				});
+				expect(await membershipFenceSnapshot(f, "unreadable")).toEqual(before);
+				expect(await f.store.revokeScopeMembership(req.newRevoke)).toBe(true);
+			}));
+	},
+);
+
+it("knows the request IDs that the sharing job makes", () => {
+	const id = deterministicRecipientPolicyReconciliationEffectId({
+		canonicalProjectIdentity: "project",
+		generation: 1,
+		stepKey: "revoke:state:device",
+		payloadDigest: "digest",
+	});
+
+	expect(id.startsWith(jobEffectId(""))).toBe(true);
+	expect(isReconciliationRequest(id)).toBe(true);
+	expect(isReconciliationRequest(`direct:${id}`)).toBe(false);
+});
+
+it.each([
+	["open", 200],
+	["frozen", 200],
+	["adopted", 409],
+] as const)("the revoke route of a group that is %s answers the job %i", (state, status) =>
+	fixtureOn("SQLite")(async (f) => {
+		await checkLegacyMembershipReplay(f, "route");
+		if (state !== "open") await closeGroup(f.exec, "route-group", state);
+		const close = vi.spyOn(f.store, "close").mockResolvedValue();
+		const app = createCoordinatorApp({
+			storeFactory: () => f.store,
+			runtime: { adminSecret: () => "fixture", now: () => "2026-12-10T00:00:00.000Z" },
+			requestVerifier: async () => true,
+		});
+
+		const path = "/v1/admin/groups/route-group/scopes/route/members/active-device/revoke";
+		const response = await app.request(path, {
+			method: "POST",
+			headers: { "Content-Type": "application/json", "X-Codemem-Coordinator-Admin": "fixture" },
+			body: JSON.stringify({ effect_id: jobEffectId("route") }),
+		});
+		close.mockRestore();
+
+		expect(response.status).toBe(status);
+		if (status === 409)
+			expect(await response.json()).toEqual({ error: "scope_membership_managed" });
+	}),
+);
+
+it("answers the job as unavailable when the state is lost before its write", () =>
+	fixtureOn("D1")(async (f) => {
+		const req = await checkLegacyMembershipReplay(f, "lost-job");
+		const before = await membershipFenceSnapshot(f, "lost-job");
+		const store = racingD1(f, () => f.exec("DROP TABLE coordinator_group_access"));
+
+		const job = store.revokeScopeMembership({
+			...req.newRevoke,
+			effectId: jobEffectId("lost-job"),
+		});
+
+		await expect(job).rejects.toMatchObject({ code: "scope_membership_authority_unavailable" });
+		expect(await membershipFenceSnapshot(f, "lost-job")).toEqual(before);
+		expect(await f.store.revokeScopeMembership(req.newRevoke)).toBe(true);
+	}));

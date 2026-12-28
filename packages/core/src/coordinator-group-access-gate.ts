@@ -16,7 +16,8 @@ import {
 /**
  * Whether a group's access can still be changed directly. A group without a row in
  * `coordinator_group_access` is open. In a frozen or adopted group, only an audience can admit
- * a device, so every direct change that could admit one asks this first. A revoke never does.
+ * a device, so every direct change that could admit one asks this first. A revoke doesn't, unless
+ * the background sharing job sent it.
  */
 export type GroupAccessState = "open" | "frozen" | "adopted";
 
@@ -113,3 +114,31 @@ export function assertGroupAccessOpen(state: GroupAccessState): void {
 	const refusal = groupAccessRefusal(state);
 	if (refusal) throw new CoordinatorMembershipError(refusal);
 }
+
+/**
+ * How the ID of every request from the background sharing job starts. Released versions and their
+ * stored steps carry it, so it must not change.
+ */
+export const RECONCILIATION_EFFECT_ID_PREFIX = "recipient-policy-reconciliation-effect-v1";
+
+export const isReconciliationRequest = (effectId: string): boolean =>
+	effectId.startsWith(`${RECONCILIATION_EFFECT_ID_PREFIX}:`);
+
+/**
+ * In an adopted group the coordinator decides who is in a Space, so the job can't end access there.
+ * A freeze doesn't stop it: adopting then finds its preview out of date.
+ */
+export function assertJobMayEndAccess(state: GroupAccessState): void {
+	if (state === "adopted") throw new CoordinatorMembershipError("scope_membership_managed");
+}
+
+/**
+ * The groups that decide for one of the job's requests: the Space's and the membership's. They are
+ * read where the state is, so that a Space that moved to another group can't answer for the old one.
+ */
+export const jobEndingGroups = (scopeId: string, deviceId: string): AuthLinkStatement => ({
+	sql: `SELECT group_id FROM coordinator_scopes WHERE scope_id = ?
+	 UNION ALL SELECT group_id FROM coordinator_scope_memberships
+	 WHERE scope_id = ? AND device_id = ?`,
+	values: [scopeId, scopeId, deviceId],
+});

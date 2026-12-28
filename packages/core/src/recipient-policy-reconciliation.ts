@@ -1,3 +1,4 @@
+import { RECONCILIATION_EFFECT_ID_PREFIX } from "./coordinator-group-access-gate.js";
 import { type Database, tableExists } from "./db.js";
 import {
 	derivePolicyTeamDeviceEligibility,
@@ -949,7 +950,7 @@ export function deterministicRecipientPolicyReconciliationEffectId(input: {
 	stepKey: string;
 	payloadDigest: string;
 }): string {
-	return digest("recipient-policy-reconciliation-effect-v1", {
+	return digest(RECONCILIATION_EFFECT_ID_PREFIX, {
 		canonicalProjectIdentity: input.canonicalProjectIdentity,
 		generation: input.generation,
 		stepKey: input.stepKey,
