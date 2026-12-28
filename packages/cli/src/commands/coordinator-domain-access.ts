@@ -36,10 +36,13 @@ import {
 	spaceReviewText,
 } from "./space-access-text.js";
 
-interface Options extends ExportOptions {
+interface SpaceOptions extends ExportOptions {
+	keysDir?: string;
+}
+
+interface Options extends SpaceOptions {
 	addDevice?: string[];
 	removeDevice?: string[];
-	keysDir?: string;
 }
 
 const PREVIEW_AGAIN = "Nothing was saved. Run the command again to see the current state.";
@@ -52,6 +55,7 @@ const COORDINATOR_ERRORS: Record<string, string> = {
 	space_not_found: "The group has no active Space with this ID.",
 	audience_revision_conflict: `Somebody else changed this Space. ${PREVIEW_AGAIN}`,
 	audience_plan_changed: `Something changed since the preview. ${PREVIEW_AGAIN}`,
+	device_not_returnable: `One of these devices can't have the Space back any more. ${PREVIEW_AGAIN}`,
 	audience_too_large: "The change is too large for the coordinator. Nothing was saved.",
 	audience_unavailable: "The coordinator can't read this Space. Check its migrations.",
 	audience_projects_changed: `The Projects filed in this Space changed since the preview. ${PREVIEW_AGAIN}`,
@@ -104,7 +108,7 @@ function accessError(error: unknown): ExportError {
 	);
 }
 
-function signingDevice(db: SpaceAccessContext["db"], options: Options) {
+function signingDevice(db: SpaceAccessContext["db"], options: SpaceOptions) {
 	const deviceId = db.prepare("SELECT device_id FROM sync_device LIMIT 1").pluck().get();
 	if (typeof deviceId !== "string") throw new Error("refusal_export_no_device");
 	const keysDir = options.keysDir ?? (process.env.CODEMEM_KEYS_DIR?.trim() || undefined);
@@ -148,6 +152,10 @@ function reviewJson(
 		projects:
 			projects?.map(({ projectName, revision }) => ({ project_name: projectName, revision })) ??
 			null,
+		becomes_permanent: preview.becomesPermanent.map(({ deviceId, reasons }) => ({
+			device_id: deviceId,
+			reasons: reasons.map(({ teamId, reason }) => ({ team_id: teamId, problem: reason })),
+		})),
 		refused_here: refusedHere.map(({ deviceId, refusals }) => ({
 			device_id: deviceId,
 			refusals: refusals.map(({ reason, teamId }) => ({ reason, team_id: teamId })),
@@ -158,9 +166,9 @@ function reviewJson(
 	};
 }
 
-const note = (message: string) => p.log.info(message, { output: process.stderr });
+export const note = (message: string) => p.log.info(message, { output: process.stderr });
 
-async function confirmed(message: string): Promise<boolean> {
+export async function confirmed(message: string): Promise<boolean> {
 	const answer = await p.confirm({ message, initialValue: false, output: process.stderr });
 	return !p.isCancel(answer) && answer === true;
 }
@@ -173,7 +181,7 @@ async function save(context: SpaceAccessContext, reviewed: AccessReview): Promis
 	const needsUpgrade = reviewed.spaces.some(({ preview }) => preview.needsUpgradeConfirmation);
 	if (
 		needsUpgrade &&
-		!(await confirmed("Does every device with the coordinator's admin secret run 0.53 or newer?"))
+		!(await confirmed("Does every device with the coordinator's admin secret run 0.55 or newer?"))
 	)
 		return note(
 			"Nothing was saved. Update those devices first, because an older one could undo it.",
@@ -209,19 +217,25 @@ function showReview(review: SpaceAccessReview, { localCheck }: AccessReview, nam
 	if (unchecked) p.log.warn(unchecked, { output: process.stderr });
 }
 
-interface Request {
+export interface SpaceRequest<Kind extends SpaceOptions = SpaceOptions> {
 	readonly groupId: string;
 	readonly scopeId: string;
-	readonly options: Options;
+	readonly options: Kind;
 }
 
-async function showAccess(context: SpaceAccessContext, request: Request): Promise<void> {
+async function showAccess(
+	context: SpaceAccessContext,
+	request: SpaceRequest<Options>,
+): Promise<void> {
 	const view = await coordinatorReadSpaceAudienceAction(context.target, request);
 	if (request.options.json) return console.log(JSON.stringify(viewJson(view), null, 2));
 	console.log(spaceAccessText(view, await readAccessNames(request.groupId, request.options)));
 }
 
-async function changeAccess(context: SpaceAccessContext, request: Request): Promise<void> {
+async function changeAccess(
+	context: SpaceAccessContext,
+	request: SpaceRequest<Options>,
+): Promise<void> {
 	const { groupId, scopeId, options } = request;
 	const { addDevice: addDeviceIds = [], removeDevice: removeDeviceIds = [] } = options;
 	const reviewed = await reviewSpaceAccess(context, [
@@ -238,27 +252,30 @@ async function changeAccess(context: SpaceAccessContext, request: Request): Prom
 	await save(context, reviewed);
 }
 
-async function domainAccess(group: string, space: string, options: Options): Promise<void> {
-	try {
-		const request = { groupId: group.trim(), scopeId: space.trim(), options };
-		if (!request.groupId || !request.scopeId)
-			throw new ExportError("usage_error", "Enter a group ID and a Space ID.", 2);
-		const target = coordinatorTarget(options);
-		const db = connectReadOnly(resolveDbPath(resolveDbOpt(options)));
+/** Runs a command about one Space as this device, and reports what went wrong. */
+export const runSpaceCommand =
+	<Kind extends SpaceOptions>(
+		run: (context: SpaceAccessContext, request: SpaceRequest<Kind>) => Promise<void>,
+	) =>
+	async (group: string, space: string, options: Kind): Promise<void> => {
 		try {
-			const context = { target: { ...target, device: signingDevice(db, options) }, db };
-			const isChange = (options.addDevice ?? options.removeDevice) !== undefined;
-			await (isChange ? changeAccess(context, request) : showAccess(context, request));
-		} finally {
-			db.close();
+			const request = { groupId: group.trim(), scopeId: space.trim(), options };
+			if (!request.groupId || !request.scopeId)
+				throw new ExportError("usage_error", "Enter a group ID and a Space ID.", 2);
+			const target = coordinatorTarget(options);
+			const db = connectReadOnly(resolveDbPath(resolveDbOpt(options)));
+			try {
+				await run({ target: { ...target, device: signingDevice(db, options) }, db }, request);
+			} finally {
+				db.close();
+			}
+		} catch (error) {
+			const { code, message, exitCode } = accessError(error);
+			if (options.json) return emitJsonError(code, message, exitCode);
+			p.log.error(message, { output: process.stderr });
+			process.exitCode = exitCode;
 		}
-	} catch (error) {
-		const { code, message, exitCode } = accessError(error);
-		if (options.json) return emitJsonError(code, message, exitCode);
-		p.log.error(message, { output: process.stderr });
-		process.exitCode = exitCode;
-	}
-}
+	};
 
 const collect = (value: string, previous: string[] = []) => [...previous, value];
 
@@ -274,5 +291,11 @@ export function buildCoordinatorDomainAccessCommand(): Command {
 	addDbOption(command);
 	addConfigOption(command);
 	addJsonOption(command);
-	return command.action(domainAccess);
+	return command.action(
+		runSpaceCommand<Options>((context, request) => {
+			const { addDevice, removeDevice } = request.options;
+			const isChange = (addDevice ?? removeDevice) !== undefined;
+			return isChange ? changeAccess(context, request) : showAccess(context, request);
+		}),
+	);
 }

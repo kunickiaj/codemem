@@ -95,6 +95,8 @@ export {
 	coordinatorPreviewTeamRosterAction,
 	coordinatorReadSpaceAudienceAction,
 	coordinatorReadTeamRosterAction,
+	type EndedByTeam,
+	type LostSpaceDevice,
 	type SpaceAccessTarget,
 	type SpaceAudienceChange,
 	type SpaceAudienceCommit,
@@ -503,6 +505,13 @@ export {
 	SpaceCoordinatorIdError,
 	type SpaceCoordinatorIdPreview,
 } from "./coordinator-space-coordinator-id-client.js";
+export {
+	coordinatorCommitSpaceGiveBackAction,
+	coordinatorPreviewSpaceGiveBackAction,
+	type ReturnableSpaceDevice,
+	type SpaceGiveBackInput,
+	type SpaceGiveBackPreview,
+} from "./coordinator-space-give-back-client.js";
 export type {
 	CoordinatorAuthorizedNonceResult,
 	CoordinatorBootstrapGrantAuthorizationError,
@@ -1918,6 +1927,11 @@ export {
 	type SpaceSaveOutcome,
 	saveSpaceAccess,
 } from "./space-access-edit.js";
+export {
+	reviewSpaceGiveBack,
+	type SpaceGiveBackReview,
+	saveSpaceGiveBack,
+} from "./space-give-back.js";
 export { type StaleGroup, staleGroups } from "./stale-groups.js";
 export { type CreatedMemory, MemoryStore, type MemoryStoreOptions } from "./store.js";
 export { removeNamesFromMetadata } from "./stored-memory-author.js";

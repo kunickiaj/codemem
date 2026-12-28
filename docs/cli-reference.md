@@ -337,8 +337,7 @@ group yet, so until then it answers that the coordinator doesn't manage the grou
 Run it on an enrolled device that has the admin secret.
 
 - `--add-device <device>` gives a device access and `--remove-device <device>`
-  takes it out. Repeat either one for several devices. A device that loses access
-  to a Space loses it for good.
+  takes it out for good. Repeat either one for several devices.
 - The command shows who gets and who loses access, and the Projects filed in the
   Space, then asks before it saves. It saves only while the same Projects are
   filed there. An older coordinator doesn't list them, and the command says that
@@ -346,6 +345,21 @@ Run it on an enrolled device that has the admin secret.
 - It saves nothing while this device's own sharing records refuse a device that
   would get access. No option skips that.
 - With `--json`, or without a terminal, it only shows the preview.
+- It names each device that lost the Space earlier and could still get it back,
+  because any change here makes that loss permanent.
+
+Use `codemem coordinator domain give-back <group> <scope-id>` when a device lost a
+Space because a Team left it out or hadn't reviewed it. First include the device by
+name in every Team of the Space. The command then shows which devices can get the
+Space back, why others can't, and the Projects filed in the Space. It asks about each
+device before it saves, and saves only while the same Projects are filed there.
+
+- It has to happen before anybody changes who has access to the Space. After that,
+  the loss is permanent.
+- The device gets the Space's memories again, including those written while it was
+  out. What it recorded in the meantime stays private.
+- It doesn't offer a device that this device's own sharing records refuse.
+- With `--json`, or outside a terminal, it only shows the preview.
 
 Use `codemem coordinator group preview-adoption <group>` to see what would change
 if the coordinator managed who is in the group's Spaces: who keeps access, who
