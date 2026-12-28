@@ -266,6 +266,17 @@ it("doesn't call a save without an answer saved when somebody else lost access",
 	expect(await saveSpaceAccess(context, reviewed, CONFIRMED)).toMatchObject([{ state: "unknown" }]);
 });
 
+it("doesn't call a save without an answer saved when a membership is out of date", async () => {
+	const reviewed = await review(change({ addDeviceIds: ["device-b"] }));
+	loseAnswer({ arrives: true }, async () =>
+		coordinator.db.exec(
+			`UPDATE coordinator_scopes SET membership_epoch = membership_epoch + 5
+			 WHERE scope_id = '${SPACE}'`,
+		),
+	);
+	expect(await saveSpaceAccess(context, reviewed, CONFIRMED)).toMatchObject([{ state: "unknown" }]);
+});
+
 it("doesn't call a save without an answer saved when the Space lists a device twice", async () => {
 	const reviewed = await review(change({ addDeviceIds: ["device-b"] }));
 	loseAnswer({ arrives: true }, async () => {
