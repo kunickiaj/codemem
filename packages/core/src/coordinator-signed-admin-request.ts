@@ -1,0 +1,160 @@
+/**
+ * A request to a coordinator route that needs both the admin secret and the signature of a
+ * device enrolled in the group. Only known error codes are passed on, so remote text never
+ * reaches diagnostics.
+ */
+
+import { RemoteCoordinatorRequestError } from "./coordinator-actions.js";
+import {
+	CoordinatorAdminRefusedError,
+	coordinatorAdminRefusedHere,
+} from "./coordinator-admin-context.js";
+import { assertCoordinatorUrlAccepted } from "./coordinator-url-policy.js";
+import { buildAuthHeaders } from "./sync-auth.js";
+import { buildBaseUrl, requestJson } from "./sync-http-client.js";
+
+export interface AccessAdminTarget {
+	readonly remoteUrl: string;
+	readonly adminSecret: string;
+	/** The device that signs. It has to be enrolled in the group that the request is about. */
+	readonly device: {
+		readonly deviceId: string;
+		readonly dbPath: string;
+		readonly keysDir?: string;
+	};
+	readonly timeoutS?: number;
+}
+
+const READ_TIMEOUT_S = 10;
+const WRITE_TIMEOUT_S = 30;
+/** A Team's preview lists each device once for each Space that names the Team. */
+const DEFAULT_MAX_RESPONSE_BYTES = 16_000_000;
+
+const SHARED_ERRORS = [
+	"admin_not_configured",
+	"missing_admin_header",
+	"invalid_admin_secret",
+	"rate_limited",
+	"body_too_large",
+	"group_not_found",
+	"group_archived",
+	"unknown_device",
+	"missing_headers",
+	"invalid_signature",
+	"signature_verification_error",
+	"signer_not_current",
+	"group_not_adopted",
+];
+
+export interface CoordinatorAccessEditErrorDetail {
+	readonly problem?: string;
+	readonly subjectId?: string;
+	readonly scopeId?: string;
+	readonly spaces?: number;
+	readonly changes?: number;
+}
+
+export class CoordinatorAccessEditError extends RemoteCoordinatorRequestError {
+	readonly problem?: string;
+	readonly subjectId?: string;
+	readonly scopeId?: string;
+	readonly spaces?: number;
+	readonly changes?: number;
+	/**
+	 * The request was a write, and nothing says that the coordinator refused it. It may have been
+	 * saved, so read the state again before saying that nothing changed.
+	 */
+	readonly mayHaveApplied: boolean;
+
+	/** `status` is 0 when there was no answer. */
+	constructor(
+		status: number,
+		code: string,
+		options: CoordinatorAccessEditErrorDetail & { mayHaveApplied: boolean },
+	) {
+		super(status, code);
+		this.name = "CoordinatorAccessEditError";
+		this.mayHaveApplied = options.mayHaveApplied;
+		this.problem = options.problem;
+		this.subjectId = options.subjectId;
+		this.scopeId = options.scopeId;
+		this.spaces = options.spaces;
+		this.changes = options.changes;
+	}
+}
+
+export interface SignedAdminRequestOptions {
+	/** The request saves something. It gets more time, and its failures say `mayHaveApplied`. */
+	readonly write?: boolean;
+	readonly maxResponseBytes?: number;
+	/** The route's own error codes, next to the ones that every such route has. */
+	readonly errorCodes?: readonly string[];
+}
+
+const optionalText = (value: unknown) => (typeof value === "string" ? value : undefined);
+const optionalCount = (value: unknown) => (typeof value === "number" ? value : undefined);
+
+function refusal(
+	status: number,
+	payload: Record<string, unknown> | null,
+	{ write = false, errorCodes = [] }: SignedAdminRequestOptions,
+): CoordinatorAccessEditError {
+	const sent = payload?.error;
+	const known =
+		typeof sent === "string" && (SHARED_ERRORS.includes(sent) || errorCodes.includes(sent));
+	const clearlyRefused = known && status >= 400 && status < 500;
+	return new CoordinatorAccessEditError(status, known ? sent : "coordinator_unavailable", {
+		mayHaveApplied: write && !clearlyRefused,
+		problem: optionalText(payload?.problem),
+		subjectId: optionalText(payload?.subject_id),
+		scopeId: optionalText(payload?.scope_id),
+		spaces: optionalCount(payload?.spaces),
+		changes: optionalCount(payload?.changes),
+	});
+}
+
+/** Throws before anything is sent when this device may not send the admin secret to that URL. */
+function assertMaySendAdminSecret(url: string, adminSecret: string): void {
+	if (!adminSecret) throw new Error("Admin secret required.");
+	if (coordinatorAdminRefusedHere()) throw new CoordinatorAdminRefusedError();
+	assertCoordinatorUrlAccepted(url);
+}
+
+/**
+ * Returns a successful answer that carries this request's nonce. Everything else throws
+ * `CoordinatorAccessEditError`, except a failure to sign or a URL that is refused here.
+ */
+export async function signedAdminRequest(
+	target: AccessAdminTarget,
+	method: "GET" | "POST",
+	path: string,
+	body: Record<string, unknown> | undefined,
+	options: SignedAdminRequestOptions = {},
+): Promise<{ status: number; payload: Record<string, unknown> }> {
+	const url = `${buildBaseUrl(target.remoteUrl)}${path}`;
+	assertMaySendAdminSecret(url, target.adminSecret);
+	const bodyBytes = Buffer.from(body ? JSON.stringify(body) : "");
+	const signed = buildAuthHeaders({ ...target.device, method, url, bodyBytes });
+	const write = options.write ?? false;
+	const timeoutS = target.timeoutS ?? (write ? WRITE_TIMEOUT_S : READ_TIMEOUT_S);
+
+	let status: number;
+	let payload: Record<string, unknown> | null;
+	try {
+		[status, payload] = await requestJson(method, url, {
+			headers: { ...signed, "X-Codemem-Coordinator-Admin": target.adminSecret },
+			bodyBytes: body ? bodyBytes : undefined,
+			timeoutS,
+			maxResponseBytes: options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES,
+		});
+	} catch {
+		throw new CoordinatorAccessEditError(0, "coordinator_unavailable", { mayHaveApplied: write });
+	}
+
+	if (status < 200 || status >= 300) throw refusal(status, payload, options);
+	if (payload?.request_nonce !== signed["X-Opencode-Nonce"])
+		throw new CoordinatorAccessEditError(status, "coordinator_response_invalid", {
+			mayHaveApplied: write,
+		});
+	return { status, payload };
+}
