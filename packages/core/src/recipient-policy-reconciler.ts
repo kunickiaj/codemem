@@ -36,6 +36,7 @@ import {
 	normalizeRepositoryWorkspaceIdentity,
 	repositoryIdentitiesByWorkspace,
 } from "./repository-mapping-aliases.js";
+import { loadCachedScope } from "./scope-membership-cache-read.js";
 import { SCOPE_MEMBERSHIP_REVOCATION_LIMITATION } from "./scope-membership-semantics.js";
 import { readEffectiveTeamDeviceDecisions } from "./team-recovery-exclusions.js";
 import { readEffectivePolicyTeams } from "./team-recovery-holds.js";
@@ -1990,13 +1991,7 @@ interface InitialReconciliationState {
  * refusal checks the record in the transaction that writes it.
  */
 function assertNotSeenAdopted(db: Database, scopeId: string): void {
-	const group = db
-		.prepare(
-			`SELECT coordinator_id AS coordinatorUrl, group_id AS groupId FROM replication_scopes
-			 WHERE scope_id = ?`,
-		)
-		.get(scopeId) as { coordinatorUrl: string | null; groupId: string | null } | undefined;
-	const { coordinatorUrl, groupId } = group ?? {};
+	const { coordinator_id: coordinatorUrl, group_id: groupId } = loadCachedScope(db, scopeId) ?? {};
 	if (coordinatorUrl && groupId && isAdoptedCoordinatorGroup(db, { coordinatorUrl, groupId })) {
 		throw new Error(RECIPIENT_POLICY_GROUP_ADOPTED_CODE);
 	}
