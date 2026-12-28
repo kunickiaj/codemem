@@ -34,6 +34,8 @@ export interface SecretRule {
 	 * should be preserved.
 	 */
 	redactGroup?: number;
+	/** Values this pattern matches are left as they are, such as names in code. */
+	ignore?: RegExp;
 }
 
 export interface ScanDetection {
@@ -139,9 +141,9 @@ function shannonEntropy(text: string): number {
 	return h;
 }
 
-function ensureGlobal(re: RegExp): RegExp {
-	if (re.flags.includes("g")) return re;
-	return new RegExp(re.source, `${re.flags}g`);
+function withFlags(re: RegExp, needed: string): RegExp {
+	const missing = [...needed].filter((flag) => !re.flags.includes(flag));
+	return new RegExp(re.source, re.flags + missing.join(""));
 }
 
 function isAllowlisted(match: string, allowlist: Array<string | RegExp>): boolean {
@@ -175,9 +177,35 @@ export class SecretScanner {
 	private readonly rules: SecretRule[];
 	private readonly allowlist: Array<string | RegExp>;
 
-	constructor(opts: ScannerOptions = {}) {
-		this.rules = [...DEFAULT_RULES, ...(opts.rules ?? [])];
+	constructor(opts: ScannerOptions = {}, builtInRules: SecretRule[] = DEFAULT_RULES) {
+		// Own copies, so that a caller's regex neither carries over a position nor changes.
+		this.rules = [...builtInRules, ...(opts.rules ?? [])].map((rule) => ({
+			...rule,
+			pattern: withFlags(rule.pattern, rule.redactGroup ? "gd" : "g"),
+		}));
 		this.allowlist = opts.allowlist ?? [];
+	}
+
+	/** Whether text that matched a rule is left as it is. */
+	private isKept(target: string, rule: SecretRule): boolean {
+		if (!target || isAllowlisted(target, this.allowlist) || rule.ignore?.test(target)) return true;
+		return rule.minEntropy != null && shannonEntropy(target) < rule.minEntropy;
+	}
+
+	/** Replace what one rule finds, by position: the same text can also occur in the prefix. */
+	private applyRule(text: string, rule: SecretRule): { text: string; count: number } {
+		const group = rule.redactGroup ?? 0;
+		const parts: string[] = [];
+		let copied = 0;
+		for (const match of text.matchAll(rule.pattern)) {
+			const target = match[group] ?? "";
+			if (this.isKept(target, rule)) continue;
+			const start = match.indices?.[group]?.[0] ?? match.index;
+			parts.push(text.slice(copied, start), `[REDACTED:${rule.kind}]`);
+			copied = start + target.length;
+		}
+		if (parts.length === 0) return { text, count: 0 };
+		return { text: parts.join("") + text.slice(copied), count: parts.length / 2 };
 	}
 
 	/** Scan a single string. Returns the redacted form and per-kind detection counts. */
@@ -186,22 +214,9 @@ export class SecretScanner {
 		let redacted = text;
 		const counts = new Map<string, number>();
 		for (const rule of this.rules) {
-			const re = ensureGlobal(rule.pattern);
-			redacted = redacted.replace(re, (...args) => {
-				// args = [match, ...groups, offset, fullString, groupsObj?]
-				const match = args[0] as string;
-				const target =
-					rule.redactGroup != null ? ((args[rule.redactGroup] as string | undefined) ?? "") : match;
-				if (!target) return match;
-				if (isAllowlisted(target, this.allowlist)) return match;
-				if (rule.minEntropy != null && shannonEntropy(target) < rule.minEntropy) return match;
-				counts.set(rule.kind, (counts.get(rule.kind) ?? 0) + 1);
-				const marker = `[REDACTED:${rule.kind}]`;
-				if (rule.redactGroup != null) {
-					return match.replace(target, marker);
-				}
-				return marker;
-			});
+			const { text: next, count } = this.applyRule(redacted, rule);
+			redacted = next;
+			if (count > 0) counts.set(rule.kind, (counts.get(rule.kind) ?? 0) + count);
 		}
 		const detections = Array.from(counts.entries()).map(([kind, count]) => ({ kind, count }));
 		return { redacted, detections };
@@ -259,14 +274,15 @@ export class SecretScanner {
 			}
 			seen.add(value);
 			const obj = value as Record<string, unknown>;
-			const out: Record<string, unknown> = {};
+			const entries: Array<[string, unknown]> = [];
 			const merged = new Map<string, number>();
 			for (const [k, v] of Object.entries(obj)) {
 				const r = this.redactValueInternal(v, k, seen);
-				out[k] = r.value;
+				entries.push([k, r.value]);
 				for (const d of r.detections) merged.set(d.kind, (merged.get(d.kind) ?? 0) + d.count);
 			}
-			return { value: out, detections: aggregateMap(merged) };
+			// Not by assignment: that would make a field named __proto__ the copy's prototype.
+			return { value: Object.fromEntries(entries), detections: aggregateMap(merged) };
 		}
 		return { value, detections: [] };
 	}

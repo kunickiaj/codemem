@@ -3,6 +3,7 @@ import {
 	isDelegatedBriefOnlyBatch,
 	partitionDelegatedBriefEvents,
 } from "./capture-context.js";
+import { captureScannerFromConfig } from "./capture-secrets.js";
 import { connect, type Database, resolveDbPath } from "./db.js";
 import {
 	assertSessionReadable,
@@ -533,12 +534,36 @@ interface ReplayedSession extends CapturedSession {
 	sessionId: number;
 }
 
+function briefsBefore(
+	db: Database,
+	batch: {
+		source: string;
+		stream_id: string;
+		opencode_session_id: string;
+		start_event_seq: number;
+		extractor_version: string;
+	},
+): string[] {
+	return resolveAdjacentDelegatedBriefs(db, {
+		source: batch.source,
+		streamId: batch.stream_id,
+		opencodeSessionId: batch.opencode_session_id,
+		startEventSeq: batch.start_event_seq,
+		extractorVersion: batch.extractor_version,
+		scanner: captureScannerFromConfig(),
+	});
+}
+
 function replayableEvents(
 	db: Database,
 	rows: RawEventContextRow[],
 	batch: { source: string; stream_id: string },
 ) {
-	const stream = { source: batch.source, streamId: batch.stream_id };
+	const stream = {
+		source: batch.source,
+		streamId: batch.stream_id,
+		scanner: captureScannerFromConfig(),
+	};
 	const captured = rows.map((row) => hydrateRawEvent(row, stream));
 	return withoutUntracedMemories(localSessionReader(db), captured);
 }
@@ -753,13 +778,7 @@ async function prepareReplayBatch(
 		}
 		const transcriptBudget =
 			opts.transcriptBudget ?? Math.max(1500, Math.min(5000, Math.floor(observerMaxChars * 0.4)));
-		const priorDelegatedBriefs = resolveAdjacentDelegatedBriefs(db, {
-			source: batch.source,
-			streamId: batch.stream_id,
-			opencodeSessionId: batch.opencode_session_id,
-			startEventSeq: batch.start_event_seq,
-			extractorVersion: batch.extractor_version,
-		});
+		const priorDelegatedBriefs = briefsBefore(db, batch);
 		const delegatedBriefs = boundedDelegatedBriefs([
 			...priorDelegatedBriefs,
 			...currentDelegatedBriefs,

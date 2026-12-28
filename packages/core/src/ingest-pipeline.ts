@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto";
 import { and, eq, isNull, lt } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { boundedDelegatedBriefs, partitionDelegatedBriefEvents } from "./capture-context.js";
+import { redactCapturedEvent } from "./capture-secrets.js";
 import { fromJson, toJson } from "./db.js";
 import {
 	buildTieredObserverSelection,
@@ -91,6 +92,7 @@ import {
 } from "./raw-event-flush-claim.js";
 import * as schema from "./schema.js";
 import { ScopeWriteAuthorityError } from "./scope-write-authority-error.js";
+import type { SecretScanner } from "./secret-scanner.js";
 import { classifySessionForInjection, shouldSuppressSummaryOnlyOutput } from "./session-policy.js";
 import type { CreatedMemory, MemoryStore } from "./store.js";
 import { recordReplicationOp } from "./sync-replication.js";
@@ -494,6 +496,7 @@ function resolvePriorDelegatedContext(
 		opencodeSessionId,
 		startEventSeq,
 		extractorVersion,
+		scanner: store.captureScanner,
 	});
 }
 
@@ -1864,6 +1867,26 @@ export function cleanOrphanSessions(store: MemoryStore, maxAgeHours = 24): numbe
 // CLI entry point
 // ---------------------------------------------------------------------------
 
+/** Events from stdin were never stored, so nothing has replaced their secrets yet. */
+function withoutSecrets(payload: IngestPayload, scanner: SecretScanner): IngestPayload {
+	const { events, sessionContext } = payload;
+	const firstPrompt = sessionContext?.firstPrompt;
+	return {
+		...payload,
+		...(Array.isArray(events)
+			? { events: events.map((event) => redactCapturedEvent(event, scanner)) }
+			: {}),
+		...(typeof firstPrompt === "string"
+			? {
+					sessionContext: {
+						...sessionContext,
+						firstPrompt: scanner.scan(stripPrivate(firstPrompt)).redacted,
+					},
+				}
+			: {}),
+	};
+}
+
 /**
  * Read a JSON payload from stdin and run the ingest pipeline.
  *
@@ -1885,7 +1908,7 @@ export async function main(store: MemoryStore, observer: ObserverClient): Promis
 		throw new Error(`codemem: invalid payload: ${err}`);
 	}
 
-	await ingest(payload, store, { observer });
+	await ingest(withoutSecrets(payload, store.captureScanner), store, { observer });
 }
 function observerTokenUsageMetadata(
 	usage: ObserverTokenUsage | null,

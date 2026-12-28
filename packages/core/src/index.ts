@@ -37,6 +37,7 @@ export {
 	buildBoundaryReadinessInventory,
 } from "./boundary-readiness-inventory.js";
 export { type CachedProjectRecord, listCachedProjectRecords } from "./cached-project-records.js";
+export { captureScannerFromConfig } from "./capture-secrets.js";
 export type {
 	ClaudeHookAdapterEvent,
 	ClaudeHookRawEventEnvelope,

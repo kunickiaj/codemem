@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import BetterSqlite3 from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { captureScannerFromConfig } from "./capture-secrets.js";
 import { loadDistillVectorFeatures } from "./distill.js";
 import { getSessionExtractionEval } from "./extraction-eval.js";
 import { replayBatchExtraction } from "./extraction-replay.js";
@@ -475,7 +476,10 @@ function addPiConversationElsewhere(): void {
 	});
 	if (!event) throw new Error("The event was not mapped");
 	const { session_stream_id, project } = event;
-	ingestRawEvents({ db: store.db }, { source: "pi", session_stream_id, project, events: [event] });
+	ingestRawEvents(
+		{ db: store.db, captureScanner: captureScannerFromConfig() },
+		{ source: "pi", session_stream_id, project, events: [event] },
+	);
 }
 
 it.each([
@@ -503,7 +507,10 @@ it.each([
 	});
 	if (!event) throw new Error("The event was not mapped");
 	const { session_stream_id, project } = event;
-	ingestRawEvents({ db: store.db }, { source: "pi", session_stream_id, project, events: [event] });
+	ingestRawEvents(
+		{ db: store.db, captureScanner: captureScannerFromConfig() },
+		{ source: "pi", session_stream_id, project, events: [event] },
+	);
 	link();
 	addPiConversationElsewhere();
 	const found = (project?: string) => {

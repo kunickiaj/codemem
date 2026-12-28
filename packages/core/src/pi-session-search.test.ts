@@ -1,3 +1,4 @@
+import { captureScannerFromConfig } from "./capture-secrets.js";
 /**
  * Tests for pi-session-search.ts — typed accessor over stored pi raw-event
  * envelopes (design D1) and the bounded lexical search (design D5/D6).
@@ -55,7 +56,7 @@ function seedPiMessage(db: Database, seed: SeedMessage): void {
 	});
 	if (!envelope) throw new Error("expected envelope for fixture");
 	ingestRawEvents(
-		{ db },
+		{ db, captureScanner: captureScannerFromConfig() },
 		{
 			source: "pi",
 			session_stream_id: envelope.session_stream_id,
@@ -88,7 +89,7 @@ function seedPiToolCall(db: Database, sessionId: string): void {
 	});
 	if (!envelope) throw new Error("expected tool_call envelope");
 	ingestRawEvents(
-		{ db },
+		{ db, captureScanner: captureScannerFromConfig() },
 		{
 			source: "pi",
 			session_stream_id: sessionId,

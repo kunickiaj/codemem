@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
 import { type DelegatedBriefContext, normalizeCaptureContext } from "./capture-context.js";
+import { redactCapturedContent } from "./capture-secrets.js";
 import { type Database, toJsonNullable } from "./db.js";
 import { stripPrivate, stripPrivateObj } from "./ingest-sanitize.js";
 import { accountRawEventWrite, rawEventTransaction } from "./learning-capture.js";
 import { sanitizeRawEventEnvelope } from "./private-text.js";
 import { cleanProjectIdentity } from "./project-identity.js";
 import { ensureRawEventCaptureContextSchema } from "./schema-bootstrap.js";
+import type { SecretScanner } from "./secret-scanner.js";
 
 const SESSION_ID_KEYS = [
 	"session_stream_id",
@@ -20,6 +22,8 @@ const MAX_EVENT_FIELD_LENGTH = 128;
 
 export interface RawEventIngestStore {
 	db: Database;
+	/** Replaces secrets in payloads. Without a store, use `captureScannerFromConfig()`. */
+	captureScanner: SecretScanner;
 }
 
 export interface RawEventIngestSession {
@@ -45,6 +49,8 @@ interface NormalizedEvent {
 	streamId: string;
 	eventId: string;
 	eventIdAliases: string[];
+	/** The payload differs from the one the event ID may have been made from. */
+	redacted: boolean;
 	eventType: string;
 	payload: Record<string, unknown>;
 	tsWallMs: number | null;
@@ -256,7 +262,7 @@ function eventHostGeneration(value: unknown, source: string): "v2" | null {
 function normalizeEvent(
 	item: Record<string, unknown>,
 	defaultStreamId: StreamIdResolution,
-	source: string,
+	{ source, scanner }: { source: string; scanner: SecretScanner },
 ): NormalizedEvent {
 	if (item.source != null && normalizeSource(item.source) !== source) {
 		validationError("event source conflicts with request source");
@@ -271,35 +277,44 @@ function normalizeEvent(
 	if (typeof rawPayload !== "object" || Array.isArray(rawPayload)) {
 		validationError("payload must be an object");
 	}
-	const payload = stripPrivateObj(rawPayload) as Record<string, unknown>;
+	const original = stripPrivateObj(rawPayload) as Record<string, unknown>;
 	// This is routing provenance, never user-supplied event content. A legacy
 	// payload must not impersonate a V2 host to change the account used by extraction.
-	delete payload.codemem_host_generation;
+	delete original.codemem_host_generation;
 	if (eventHostGeneration(item.host_generation, source)) {
 		// Keep provenance in the existing event JSON without changing source/stream identity.
-		payload.codemem_host_generation = "v2";
+		original.codemem_host_generation = "v2";
 	}
+	// Provenance is checked against the text as sent, before any of it is replaced.
+	const provenance = normalizeCaptureContext(item.capture_context, {
+		source,
+		streamId,
+		eventType,
+		payload: original,
+	});
+	const { payload, captureContext } = redactCapturedContent(
+		{ payload: original, captureContext: provenance },
+		scanner,
+	);
+	// An ID made from the content uses the content as sent. After redaction, two events that
+	// differ only in a secret would get the same ID.
 	const rawEventId = item.event_id;
 	const eventId =
 		rawEventId == null || rawEventId === ""
-			? generatedEventId(eventType, payload, eventSeq, tsWallMs, tsMonoMs)
+			? generatedEventId(eventType, original, eventSeq, tsWallMs, tsMonoMs)
 			: validateEventField(rawEventId, "event_id");
 	const eventIdAliases = [eventId];
 	if ((rawEventId == null || rawEventId === "") && typeof item.event_seq === "string") {
-		const legacyEventId = legacyStringSequenceEventId(eventType, payload, item.event_seq);
+		const legacyEventId = legacyStringSequenceEventId(eventType, original, item.event_seq);
 		if (legacyEventId !== eventId) eventIdAliases.push(legacyEventId);
 	}
 	return {
 		hostSessionId: streamId,
 		streamId,
-		captureContext: normalizeCaptureContext(item.capture_context, {
-			source,
-			streamId,
-			eventType,
-			payload,
-		}),
+		captureContext,
 		eventId,
 		eventIdAliases,
+		redacted: payload !== original,
 		eventType,
 		payload,
 		tsWallMs,
@@ -310,7 +325,10 @@ function normalizeEvent(
 	};
 }
 
-function normalizeRequest(request: Record<string, unknown>): NormalizedRequest {
+function normalizeRequest(
+	request: Record<string, unknown>,
+	scanner: SecretScanner,
+): NormalizedRequest {
 	const source = normalizeSource(request.source);
 	const defaultStreamId = resolveDefaultStreamId(request);
 	const rawEvents = request.events == null ? [request] : request.events;
@@ -320,7 +338,9 @@ function normalizeRequest(request: Record<string, unknown>): NormalizedRequest {
 		if (rawEvent == null || typeof rawEvent !== "object" || Array.isArray(rawEvent)) {
 			validationError("event must be an object");
 		}
-		events.push(normalizeEvent(rawEvent as Record<string, unknown>, defaultStreamId, source));
+		events.push(
+			normalizeEvent(rawEvent as Record<string, unknown>, defaultStreamId, { source, scanner }),
+		);
 	}
 	return {
 		source,
@@ -637,7 +657,7 @@ function recordIngestOutcome(
 }
 
 export function ingestRawEvents(store: RawEventIngestStore, request: object): RawEventIngestResult {
-	const normalized = normalizeRequest(request as Record<string, unknown>);
+	const normalized = normalizeRequest(request as Record<string, unknown>, store.captureScanner);
 	ensureRawEventCaptureContextSchema(store.db);
 	return rawEventTransaction(store.db, () => {
 		const byStream = new Map<string, NormalizedEvent[]>();
@@ -675,10 +695,35 @@ export function ingestRawEvents(store: RawEventIngestStore, request: object): Ra
 	});
 }
 
-export function validateRawEvents(request: object): RawEventValidationResult {
+/** A request's event with the payload and provenance that ingestion would keep. */
+function withKeptContent(
+	item: Record<string, unknown>,
+	{ eventId, payload, captureContext, redacted }: NormalizedEvent,
+): Record<string, unknown> {
+	const kept = { ...item };
+	if (redacted) kept.event_id = eventId;
+	if (item.payload != null) {
+		// The request says this beside the payload, and ingestion adds it again.
+		const { codemem_host_generation: _generation, ...content } = payload;
+		kept.payload = content;
+	}
+	// Unchecked provenance is dropped here. It could otherwise match the redacted text later.
+	if (item.capture_context != null) kept.capture_context = captureContext;
+	return kept;
+}
+
+export function validateRawEvents(
+	request: object,
+	scanner: SecretScanner,
+): RawEventValidationResult {
 	// Each event of a request is cleaned on its own, so one event cannot hide another's
 	// fields. Payloads also lose sensitive fields; routing fields are left as sent.
 	const sanitized = sanitizeRawEventEnvelope(request as Record<string, unknown>, stripPrivateObj);
-	const normalized = normalizeRequest(sanitized);
-	return { received: normalized.received, request: sanitized };
+	const { events, received } = normalizeRequest(sanitized, scanner);
+	const kept = (item: unknown, index: number) =>
+		withKeptContent(item as Record<string, unknown>, events[index] as NormalizedEvent);
+	if (!Array.isArray(sanitized.events)) return { received, request: kept(sanitized, 0) };
+	// Ingestion ignores these beside a list of events, so they are not kept unchecked.
+	const { payload: _payload, capture_context: _context, ...batch } = sanitized;
+	return { received, request: { ...batch, events: sanitized.events.map(kept) } };
 }

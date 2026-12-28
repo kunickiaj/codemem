@@ -18,6 +18,7 @@
 
 import type { Database as SqliteDatabase } from "better-sqlite3";
 import { partitionDelegatedBriefEvents } from "./capture-context.js";
+import { captureScannerFromConfig } from "./capture-secrets.js";
 import { connectForWrite, resolveDbPath } from "./db.js";
 import { normalizeEventsForSessionContext } from "./ingest-transcript.js";
 import type { SessionContext } from "./ingest-types.js";
@@ -140,7 +141,9 @@ function hydrateBackfillEvents(
 	identity: { sessionId: number; source: string; streamId: string },
 ): Record<string, unknown>[] | null {
 	try {
-		return rows.map((row) => hydrateRawEventStrict(row, identity));
+		const { source, streamId } = identity;
+		const reader = { source, streamId, scanner: captureScannerFromConfig() };
+		return rows.map((row) => hydrateRawEventStrict(row, reader));
 	} catch (error) {
 		console.warn(
 			`[codemem] Session-context backfill: skipping session ${identity.sessionId} (${identity.source}/${identity.streamId}) with invalid raw-event payload`,

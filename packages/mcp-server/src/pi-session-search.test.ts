@@ -1,3 +1,4 @@
+import { captureScannerFromConfig } from "@codemem/core";
 /**
  * MCP memory_session_search — the additive MCP surface for the shared Pi
  * session search (layer 2). Fixtures seed REAL ingest envelopes through
@@ -59,7 +60,7 @@ function seedPiEvent(
 	envelope: NonNullable<ReturnType<typeof buildRawEventEnvelopeFromPiEvent>>,
 ): void {
 	ingestRawEvents(
-		{ db: store.db },
+		{ db: store.db, captureScanner: captureScannerFromConfig() },
 		{
 			source: "pi",
 			session_stream_id: envelope.session_stream_id,

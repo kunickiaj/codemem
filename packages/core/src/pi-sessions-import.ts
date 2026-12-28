@@ -19,6 +19,7 @@
 import { createHash } from "node:crypto";
 import { type Dirent, readdirSync, readFileSync, type Stats, statSync } from "node:fs";
 import { join } from "node:path";
+import { captureScannerFromConfig } from "./capture-secrets.js";
 import { connectForWrite, type Database } from "./db.js";
 import { buildRawEventEnvelopeFromPiEvent, type PiHookRawEventEnvelope } from "./pi-hooks.js";
 import { resolvePiAgentDir } from "./pi-observer-config.js";
@@ -286,6 +287,7 @@ function ingestPiSessionFile(
 	}
 	if (!first) return { inserted: 0, skipped: 0, count: 0 };
 	const head = first;
+	const captureScanner = captureScannerFromConfig();
 	return db
 		.transaction(() => {
 			if (!canAppendPiSession(db, parsed.sessionId, envelopes)) {
@@ -294,7 +296,7 @@ function ingestPiSessionFile(
 				);
 			}
 			const result = ingestRawEvents(
-				{ db },
+				{ db, captureScanner },
 				{
 					source: "pi",
 					session_stream_id: parsed.sessionId,
