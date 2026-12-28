@@ -6,7 +6,9 @@ import {
 	type ManagedSpace,
 	post,
 	previewAccessAt,
+	REVIEW_DEADLINE_MS,
 	request,
+	SAVE_DEADLINE_MS,
 	type SpaceAccess,
 	type SpaceAccessCommit,
 	type SpaceAccessEdit,
@@ -29,6 +31,7 @@ export async function startProjectShare(projectName: string): Promise<ShareStart
 		PATH,
 		failure,
 		post({ project_name: projectName }),
+		SAVE_DEADLINE_MS,
 	);
 	if (!body.existing && !(body.setup && body.access)) throw new SpaceAccessError(failure);
 	return body as ShareStart;
@@ -71,6 +74,7 @@ export async function previewNewRecord(
 		`${setupPath(setupId)}/record/preview`,
 		failure,
 		post({ approved_remotes: approvedRemotes }),
+		REVIEW_DEADLINE_MS,
 	);
 	const added = addedFrom(body);
 	if (added) return added;
@@ -92,6 +96,7 @@ export async function addNewRecord(
 			approved_remotes: preview.proposed.approved_remotes,
 			review_digest: preview.review_digest,
 		}),
+		SAVE_DEADLINE_MS,
 	);
 	const added = addedFrom(body);
 	if (!added) throw new SpaceAccessError(failure);
