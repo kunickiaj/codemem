@@ -2,6 +2,48 @@
 
 ## [Unreleased]
 
+## [0.55.0-rc.1] - 2026-12-28
+
+Codemem 0.55 prepares for the coordinator to manage who has access to a group's Spaces. Today, admin devices decide this from their own sharing records. Moving a group to the coordinator is called adopting it.
+
+**This release candidate can't adopt a group yet.** It shows what adopting would change, and lets an admin settle what stands in the way.
+
+### Upgrading
+
+- **Coordinator:** upgrade it to use the adoption preview and to fill in a coordinator ID. For Cloudflare deployments, update the Worker. There is no new D1 migration after `0067`. For a self-hosted coordinator, update codemem and restart it.
+- **Devices on 0.54.0 or 0.53.0:** update the CLI and integrations, run `codemem service restart` if you use the service, and reopen your apps. The upgrade adds one table to the database (step 49). 0.54.0 still opens the upgraded database, so you can go back to it. 0.55 syncs with 0.54.0, 0.53.0 and 0.52.1, and works with a 0.54.0 coordinator.
+- **From 0.52.1:** 0.55 upgrades the database directly. **Copy your database first**, and follow [Upgrading from 0.52.1](#upgrading-from-0521) under 0.53.0, including the coordinator upgrade and confirming your devices.
+- **From 0.51 or a 0.52 release candidate:** follow [Upgrading from 0.51 or a 0.52 release candidate](#upgrading-from-051-or-a-052-release-candidate) under 0.53.0 as well.
+
+A 0.54.0 coordinator answers the new commands like this, and changes nothing:
+
+| Command | Answer |
+|---|---|
+| `coordinator group preview-adoption` | `This coordinator can't preview an adoption yet. Update it.` |
+| `coordinator domain fill-coordinator-id` | `Update the coordinator. This version can't fill in a coordinator ID.` |
+
+`codemem coordinator project set` and **Choose Space** in the Viewer still work with it. They say that the coordinator is older and doesn't check for other access changes when it saves.
+
+### Added
+
+- `codemem coordinator group preview-adoption <group>` shows what adopting a group would change: who keeps access to each Space, who would lose it for good and why, and what has to be settled first. It changes nothing. Every admin device keeps its own records, so run `codemem coordinator group export-refusals <group> <file>` on each of the others and add its file with `--export <file>`. See the [CLI reference](docs/cli-reference.md).
+- `codemem coordinator domain fill-coordinator-id <group> <space>` adds the missing coordinator ID to an older Space, which can't be adopted without one. Nobody gains or loses access. The command shows the members and asks before it writes, and `--undo` takes the ID out again. The coordinator has to have an ID in its configuration. A self-hosted one gets it with the new `codemem coordinator serve --coordinator-id <id>`. See [Fill in a missing coordinator ID](docs/coordinator-discovery.md#fill-in-a-missing-coordinator-id).
+- New Spaces get the coordinator's ID when it has one and the request names none.
+- `codemem coordinator team remove-person <team> <person>` removes a person from a Team, as **Remove member** in the Viewer does. It shows their devices and the Team's unused invitations, and asks first. The removal can't be undone.
+
+### Ready for adopted groups
+
+These have no effect until a group can be adopted:
+
+- `codemem coordinator domain access <group> <space>` shows who has access to a Space, gives a device access or takes one out. For any other group it answers that the coordinator doesn't manage it yet, and to use `domain grant` and `domain revoke`.
+- Giving access shows the Projects filed in the Space, and it saves only while the same Projects are filed there. `domain access` and `team remove-person` both check this.
+- An admin can turn a device back on when every Space where its access would return still admits it. Otherwise it stays off, and the answer names each Space and the reason.
+- `coordinator team remove-person` also ends the access that the person's devices have of their own.
+- The background sharing job on admin devices leaves access alone, and the coordinator refuses the job's requests from older devices.
+- The Viewer refuses sharing changes that would have no effect, and says why.
+- `coordinator project set` and **Choose Space** refuse to save when somebody changed the access of an affected Space after the review.
+- When an older codemem tries to change who has access to a Space, or which Space a Project is filed in, the coordinator saves nothing and answers `codemem_update_required`. Update codemem on that device.
+
 ## [0.54.0] - 2026-12-28
 
 Codemem 0.54 replaces secrets in captured activity and says more clearly what happened when sync or Forget can't do something.
@@ -1234,7 +1276,8 @@ Supersedes the beta.1 candidate, which was tagged but not published to npm.
 - Pi does not persist recalled memory pastes in its session file, so restarting Pi does not restore earlier injection decisions. First loads of Health and coordinator administration can still be slow on large stores.
 - Revoking a shared Space stops new delivery but cannot erase copies already received by another device.
 
-[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.54.0...HEAD
+[Unreleased]: https://github.com/kunickiaj/codemem/compare/v0.55.0-rc.1...HEAD
+[0.55.0-rc.1]: https://github.com/kunickiaj/codemem/compare/v0.54.0...v0.55.0-rc.1
 [0.54.0]: https://github.com/kunickiaj/codemem/compare/v0.53.0...v0.54.0
 [0.53.0]: https://github.com/kunickiaj/codemem/compare/v0.52.1...v0.53.0
 [0.52.1]: https://github.com/kunickiaj/codemem/compare/v0.52.0...v0.52.1
