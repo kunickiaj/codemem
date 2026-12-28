@@ -2235,7 +2235,7 @@ The wire error is intentionally generic. Check the peer serving the bootstrap sn
 3. **Does the grant's worker device match the bootstrapping device?** The `worker_device_id` on the grant must match the device ID of the worker attempting bootstrap. A mismatch (e.g., using a grant issued for a different worker) will be rejected.
 
 ## Retrieval scope
-- **Forget** removes the memory from normal search results on this device and keeps an inactive record. If you shared it before Spaces, codemem may not be able to tell which other devices received it. Earlier copies may still be readable there.
+- **Forget** removes the memory from normal search results on this device and keeps an inactive record, with its text. It doesn't erase anything: codemem has no command that does, and a device that receives the deletion keeps its copy of the text too. If you shared it before Spaces, codemem may not be able to tell which other devices received it. Earlier copies may still be readable there.
 - New memories are stamped with the Sharing domain resolved from their project mapping; unmapped projects stay in the device's own Space (**Paired devices** or **This device only**).
 - In the Feed, choose **Only me** to stop sharing this copy through its Project. Other devices may still have and share earlier copies. An earlier version that they send back isn't added beside a copy that you made private or moved to another Space on this device.
 - You can switch back to **Synced peers** only on a device that can verify it created this copy. You can't turn sharing back on for an imported or received copy, even if it appears under **Mine**. If you still have the original, try sharing it where you saved it.
