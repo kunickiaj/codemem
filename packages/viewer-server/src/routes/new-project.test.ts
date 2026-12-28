@@ -66,6 +66,8 @@ afterEach(() => {
 interface Wire {
 	/** A coordinator from before the access revision check. */
 	outdated?: boolean;
+	/** A coordinator that checks revisions but lists no Projects with an access preview. */
+	noProjectList?: boolean;
 	/** Runs before a request reaches the coordinator. It may answer in its place. */
 	before?: (url: string, init?: RequestInit) => Promise<Response | undefined>;
 }
@@ -108,6 +110,7 @@ async function coordinator(state: "adopted" | "open" = "adopted", wire: Wire = {
 			recordWrites.push(url.slice(url.indexOf("/project-spaces")));
 		const answered = await wire.before?.(url, init);
 		if (answered) return answered;
+		if (wire.noProjectList) return unlistedAnswer(() => app.request(url, init), url);
 		if (!wire.outdated) return app.request(url, init);
 		return outdatedAnswer(await app.request(url, init), url);
 	});
@@ -134,6 +137,18 @@ async function coordinator(state: "adopted" | "open" = "adopted", wire: Wire = {
 
 type Coordinator = Awaited<ReturnType<typeof coordinator>>;
 
+async function unlistedAnswer(
+	deliver: () => Response | Promise<Response>,
+	url: string,
+): Promise<Response> {
+	if (url.endsWith("/reviewed-projects"))
+		return Response.json({ error: "not_found" }, { status: 404 });
+	const response = await deliver();
+	if (!url.endsWith("/audience/preview")) return response;
+	const { projects: _, ...body } = (await response.json()) as Record<string, unknown>;
+	return Response.json(body, { status: response.status });
+}
+
 async function outdatedAnswer(response: Response, url: string): Promise<Response> {
 	if (url.endsWith("/reviewed-access"))
 		return Response.json({ error: "not_found" }, { status: 404 });
@@ -149,7 +164,9 @@ interface Answer {
 	revision?: number;
 	setup?: { id: string; name: string; reused: boolean };
 	access?: { revision: number; inventory: string; devices: unknown[] };
-	existing?: { space: { spaceId: string; name: string }; otherProjects: string[] };
+	existing?: { space: { spaceId: string; name: string }; projects: string[] };
+	/** The Projects that a refusal is about. */
+	projects?: string[];
 	preview?: { review_digest: string; devices: unknown[] };
 	digest?: string;
 	projectsDigest?: string;
@@ -252,19 +269,20 @@ const CHANGES = {
 type Group = "open" | "adopted";
 type Space = "new" | "reused" | "notEmpty";
 type Members = keyof typeof CHANGES;
-type Path = "with" | "without";
+/** "unlisted": the coordinator lists no Projects with an access preview. */
+type Path = "with" | "without" | "unlisted";
 
 const CELLS = (["open", "adopted"] as Group[]).flatMap((group) =>
 	(["new", "reused", "notEmpty"] as Space[]).flatMap((space) =>
 		(Object.keys(CHANGES) as Members[]).flatMap((members) =>
-			(["with", "without"] as Path[]).map((path) => ({ group, space, members, path })),
+			(["with", "without", "unlisted"] as Path[]).map((path) => ({ group, space, members, path })),
 		),
 	),
 );
 
 function expected({ group, members, path }: (typeof CELLS)[number]): string {
 	if (group === "open") return "space_access_group_not_adopted";
-	if (path === "without") return "space_access_coordinator_outdated";
+	if (path !== "with") return "space_access_coordinator_outdated";
 	return members === "equal" ? "recorded" : "space_access_destination_changed";
 }
 
@@ -280,9 +298,10 @@ async function leftBehind(remote: Coordinator, space: Space) {
 async function share(remote: Coordinator, members: Members) {
 	const started = await start();
 	if (!started.setup) return { outcome: started.error };
-	const { path } = await saveAccess(started, [remote.laptop.deviceId, remote.selfId]);
-	const { preview } = await post(`${path}/record/preview`);
+	const { path, saved } = await saveAccess(started, [remote.laptop.deviceId, remote.selfId]);
 	const spaceId = (await remote.scopeIds()).at(-1) ?? "";
+	if (saved.error) return { outcome: saved.error, spaceId };
+	const { preview } = await post(`${path}/record/preview`);
 	await CHANGES[members](remote, spaceId);
 	const written = await post(`${path}/record`, { review_digest: preview?.review_digest });
 	return { outcome: written.error ?? written.result, spaceId };
@@ -292,7 +311,10 @@ describe("every case of sharing a new Project", () => {
 	it.each(CELLS)(
 		"$group group, $space Space, members $members, $path the new path",
 		async (cell) => {
-			const remote = await coordinator(cell.group, { outdated: cell.path === "without" });
+			const remote = await coordinator(cell.group, {
+				outdated: cell.path === "without",
+				noProjectList: cell.path === "unlisted",
+			});
 			// An open group's Spaces have no audience, so there is nothing to leave behind.
 			if (cell.group === "adopted") await leftBehind(remote, cell.space);
 			const spacesBefore = await remote.scopeIds();
@@ -307,6 +329,8 @@ describe("every case of sharing a new Project", () => {
 				written ? [used] : [],
 			);
 			if (spaceId) expect(spaceId).toBe(used);
+			// An old coordinator is refused before anybody gets access.
+			if (spaceId && cell.path === "unlisted") expect(remote.members(spaceId)).toEqual([]);
 			// Nothing is created where the flow stops before its Space.
 			if (!spaceId) expect(await remote.scopeIds()).toEqual(spacesBefore);
 		},
@@ -422,7 +446,7 @@ describe("the Space for a new Project", () => {
 
 		expect((await start()).existing).toEqual({
 			space: { groupId: GROUP, spaceId: "shared", name: PROJECT },
-			otherProjects: ["orchard"],
+			projects: [PROJECT, "orchard"],
 		});
 		expect(await remote.scopeIds()).toEqual(["shared"]);
 	});
@@ -471,8 +495,6 @@ describe("what a new Project reports", () => {
 });
 
 describe("another Project filed into the Space during setup", () => {
-	const named = "This Space now holds the Project orchard.";
-
 	it("gets no access from the access preview or the save", async () => {
 		const remote = await coordinator();
 		const started = await start();
@@ -492,7 +514,7 @@ describe("another Project filed into the Space during setup", () => {
 
 		expect(previewed.error).toBe("space_access_space_taken");
 		expect(saved.error).toBe("space_access_space_taken");
-		expect(saved.detail).toContain(named);
+		expect(saved.projects).toEqual(["orchard"]);
 		expect(remote.members(FIRST_SPACE)).toEqual([]);
 		expect((await start()).setup).toMatchObject({ name: `${PROJECT} (2)` });
 	});
@@ -521,7 +543,7 @@ describe("another Project filed into the Space during setup", () => {
 			adminDevicesUpgraded: true,
 		});
 
-		expect(saved.error).toBe("space_access_projects_changed");
+		expect(saved.error).toBe("space_access_space_taken");
 		expect(remote.members(FIRST_SPACE)).toEqual([]);
 	});
 
@@ -533,9 +555,66 @@ describe("another Project filed into the Space during setup", () => {
 		const previewed = await post(`${path}/record/preview`);
 		const written = await write();
 
-		expect(previewed.detail).toContain(named);
+		expect(previewed.projects).toEqual(["orchard"]);
 		expect(written.error).toBe("space_access_space_taken");
 		expect(remote.recordWrites).toEqual([]);
+	});
+});
+
+describe("the Project list at the access save", () => {
+	const previewed = async (remote: Coordinator) => {
+		const started = await start();
+		const path = `${BASE}/${started.setup?.id}`;
+		const { revision, inventory } = started.access ?? {};
+		const edit = { revision, inventory, deviceIds: [remote.laptop.deviceId] };
+		const { digest, projectsDigest } = await post(`${path}/preview`, edit);
+		const reviewed = { ...edit, digest, projectsDigest, adminDevicesUpgraded: true };
+		return { path, edit, save: () => post(`${path}/access`, reviewed) };
+	};
+
+	it("has to be empty, also of this Project's own name", async () => {
+		const remote = await coordinator();
+		const { path, edit, save } = await previewed(remote);
+		fileProject(remote, PROJECT);
+
+		const again = await post(`${path}/preview`, edit);
+		const saved = await save();
+
+		expect(again).toMatchObject({ error: "space_access_space_taken", projects: [PROJECT] });
+		expect(saved).toMatchObject({ error: "space_access_space_taken", projects: [PROJECT] });
+		expect(remote.members(FIRST_SPACE)).toEqual([]);
+	});
+
+	it("is checked by the coordinator when a Project is filed while the save is sent", async () => {
+		let file = () => {};
+		const remote = await coordinator("adopted", {
+			before: async (url) => {
+				if (url.endsWith("/reviewed-projects")) file();
+				return undefined;
+			},
+		});
+		const { save } = await previewed(remote);
+		file = () => fileProject(remote, "orchard");
+
+		expect((await save()).error).toBe("space_access_projects_changed");
+		expect(remote.members(FIRST_SPACE)).toEqual([]);
+	});
+
+	it("never falls back to the save without the check", async () => {
+		const sent: string[] = [];
+		const remote = await coordinator("adopted", {
+			before: async (url, init) => {
+				if (init?.method === "POST" && url.includes("/audience")) sent.push(url);
+				return url.endsWith("/reviewed-projects")
+					? Response.json({ error: "not_found" }, { status: 404 })
+					: undefined;
+			},
+		});
+		const { save } = await previewed(remote);
+
+		expect((await save()).error).toBe("space_access_access_unconfirmed");
+		expect(sent.filter((url) => url.endsWith("/audience"))).toEqual([]);
+		expect(remote.members(FIRST_SPACE)).toEqual([]);
 	});
 });
 

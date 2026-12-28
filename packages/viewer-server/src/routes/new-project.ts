@@ -34,7 +34,8 @@ import { parseViewerJsonBody, type StoreFactory } from "./sync.js";
  *
  * The page holds only a setup ID. This server remembers which Space it made or found empty, the
  * revision it had then, and what the access save left there. A record goes to no other Space, and
- * to this one only while it is still as saved and no other Project's record names it. A setup
+ * to this one only while it is still as saved and no other Project's record names it. Access is
+ * saved only with an empty list of filed Projects, which the coordinator checks as it saves. A setup
  * holds only for the coordinator and group it was made on. A restart forgets the setups. The next try makes
  * or finds an empty Space again.
  */
@@ -92,16 +93,16 @@ type Records = Awaited<ReturnType<typeof readRecords>>["records"];
 const listSpaces = ({ target }: Group) =>
 	coordinatorListScopesAction({ ...target, includeInactive: true, requireList: true });
 
-/** The Space of the record, with the other Projects that are shared with it. */
-async function existingSpace(group: Group, records: Records, projectName: string, scopeId: string) {
+/** The Space of the record, with the Projects filed in it. */
+async function existingSpace(group: Group, records: Records, scopeId: string) {
 	const scope = (await listSpaces(group)).find((space) => space.scope_id === scopeId);
-	const otherProjects = records
-		.filter((record) => record.scope_id === scopeId && record.project_name !== projectName)
+	const projects = records
+		.filter((record) => record.scope_id === scopeId)
 		.map((record) => record.project_name)
 		.sort();
 	const name = scope?.label || "Unnamed Space";
 	const space = { groupId: group.target.groupId, spaceId: scopeId, name };
-	return { existing: { space, otherProjects } };
+	return { existing: { space, projects } };
 }
 
 /** The same Project always asks for the same Space IDs, so a retry finds what it made. */
@@ -179,7 +180,7 @@ async function start(routes: Routes, c: Context): Promise<object> {
 	const group = await adoptedGroup(routes.coordinator());
 	const { records, accessRevisions } = await readRecords(group, projectName);
 	const record = records.find((item) => item.project_name === projectName);
-	if (record) return existingSpace(group, records, projectName, record.scope_id);
+	if (record) return existingSpace(group, records, record.scope_id);
 	if (!accessRevisions) throw new Refused("coordinator_outdated");
 	const { opened, scopeId, name, reused } = await emptySpace(group, records, projectName);
 	const access = describeSpace(opened);
@@ -198,10 +199,24 @@ const configuredTarget = ({ target }: Group) => ({
 	groupId: target.groupId,
 });
 
+const spaceTaken = (projectName: string, projects: readonly string[]) =>
+	new Refused("space_taken", {
+		detail: `A Project was added to this Space. Close this, then share ${projectName} again.`,
+		projects,
+	});
+
 /**
- * Refuses when another Project's record names the setup's Space: giving access there would give
- * it to that Project too. A record can still be added between this read and the coordinator's
- * own write.
+ * Before access is saved, no record may name the Space, and a coordinator that doesn't list the
+ * records gets no save. The coordinator checks the empty list again when it saves.
+ */
+const requireUnfiled = (projectName: string) => (filed: readonly string[] | null) => {
+	if (!filed) throw new Refused("coordinator_outdated");
+	if (filed.length > 0) throw spaceTaken(projectName, filed);
+};
+
+/**
+ * Refuses when another Project's record names the setup's Space. The coordinator's record write
+ * doesn't check that, so a record can still be added between this read and the write.
  */
 async function requireOnlyProject(group: Group, { projectName, scopeId }: Setup): Promise<void> {
 	const { records } = await readRecords(group, projectName);
@@ -209,12 +224,7 @@ async function requireOnlyProject(group: Group, { projectName, scopeId }: Setup)
 		.filter((record) => record.scope_id === scopeId && record.project_name !== projectName)
 		.map((record) => record.project_name)
 		.sort();
-	if (others.length === 0) return;
-	const named = `${others.length === 1 ? "Project" : "Projects"} ${others.join(", ")}`;
-	throw new Refused(
-		"space_taken",
-		`This Space now holds the ${named}. Close this, then share ${projectName} again to use a different Space.`,
-	);
+	if (others.length > 0) throw spaceTaken(projectName, others);
 }
 
 /** The setup that the request names, while the coordinator and group are still its own. */
@@ -233,17 +243,22 @@ async function accessEdit(routes: Routes, c: Context) {
 	const edit = editFrom(body);
 	const { setup, group } = await setupFor(routes, c);
 	if (setup.saved || edit.revision !== setup.emptyRevision) throw new Refused("changed");
-	await requireOnlyProject(group, setup);
 	const opened = await openIn(group, setup.scopeId);
-	return { setup, group, opened, edit, body: body ?? {} };
+	return { setup, opened, edit, body: body ?? {} };
+}
+
+async function previewAccess(routes: Routes, c: Context): Promise<object> {
+	const { setup, opened, edit } = await accessEdit(routes, c);
+	const reviewed = await preview(opened, edit);
+	requireUnfiled(setup.projectName)(reviewed.projects);
+	return reviewed;
 }
 
 async function saveAccess(routes: Routes, c: Context): Promise<object> {
-	const { setup, group, opened, edit, body } = await accessEdit(routes, c);
+	const { setup, opened, edit, body } = await accessEdit(routes, c);
 	const { revision, gained } = await commit(opened, edit, body, {
 		answerRequired: true,
-		// Read again as late as possible: the review above takes several requests.
-		beforeSave: () => requireOnlyProject(group, setup),
+		requireProjects: requireUnfiled(setup.projectName),
 	}).catch((error) => {
 		if (error instanceof Refused && error.refusal === "unconfirmed")
 			throw new Refused("access_unconfirmed");
@@ -323,12 +338,7 @@ export function newProjectRoutes(getStore: StoreFactory, options: SpaceAccessRou
 		setups: new Map(),
 	};
 	app.post(NEW_PROJECT_PATH, (c) => answer(c, () => start(routes, c)));
-	app.post(`${SETUP}/preview`, (c) =>
-		answer(c, async () => {
-			const { opened, edit } = await accessEdit(routes, c);
-			return preview(opened, edit);
-		}),
-	);
+	app.post(`${SETUP}/preview`, (c) => answer(c, () => previewAccess(routes, c)));
 	app.post(`${SETUP}/access`, (c) => answer(c, () => saveAccess(routes, c)));
 	app.post(`${SETUP}/record/preview`, (c) => answer(c, () => previewRecord(routes, c, getStore)));
 	app.post(`${SETUP}/record`, (c) => answer(c, () => writeNewRecord(routes, c, getStore)));
