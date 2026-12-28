@@ -364,12 +364,21 @@ device before it saves, and saves only while the same Projects are filed there.
 Use `codemem coordinator group preview-adoption <group>` to see what would change
 if the coordinator managed who is in the group's Spaces: who keeps access, who
 loses it for good, and everything that has to be settled first. It changes
-nothing, and no command adopts a group yet. Run it on an enrolled device that has
+nothing. Run it on an enrolled device that has
 the admin secret. It reads that device's records itself. For every other device
 with the admin secret, run `export-refusals` there and add its file with
 `--export <file>`, once for each file. `--json` prints the coordinator's whole
 answer, described in
 [Preview an adoption](contracts/coordinator-group-access.md#preview-an-adoption).
+
+Use `codemem coordinator group adopt <group>` to let the coordinator manage who is
+in the group's Spaces. **This can't be undone.** It takes the same options as
+`preview-adoption` and shows the same preview. While something still has to be
+settled, it stops there. Otherwise it asks whether every device with the admin
+secret runs 0.55 or newer, and then whether to adopt the group. It adopts exactly
+what it showed: if anything has changed since, nothing is saved. Nobody gets
+access that they didn't have. Outside a terminal and with `--json` it only shows
+the preview.
 
 Use `codemem coordinator team remove-person <team> <person>` on an admin device to
 remove a person from a Team for good. It shows their devices and the Team's unused

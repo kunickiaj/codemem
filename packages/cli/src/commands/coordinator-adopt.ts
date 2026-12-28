@@ -1,0 +1,86 @@
+import * as p from "@clack/prompts";
+import { CoordinatorAccessEditError, coordinatorCommitGroupAdoptionAction } from "@codemem/core";
+import { Command } from "commander";
+import { ExportError } from "./coordinator-export-refusals.js";
+import {
+	type AdoptionOptions,
+	addAdoptionOptions,
+	adoptionError,
+	adoptionRequest,
+	printPreview,
+	reportAdoptionError,
+	requestPreview,
+} from "./coordinator-preview-adoption.js";
+
+const note = (message: string) => p.log.info(message, { output: process.stderr });
+
+async function confirmed(message: string): Promise<boolean> {
+	const answer = await p.confirm({ message, initialValue: false, output: process.stderr });
+	return !p.isCancel(answer) && answer === true;
+}
+
+/** After a request without a clear answer. */
+async function isAdoptedNow(group: string, options: AdoptionOptions): Promise<boolean> {
+	try {
+		await requestPreview(group, options);
+		return false;
+	} catch (error) {
+		return adoptionError(error).code === "group_already_adopted";
+	}
+}
+
+/**
+ * Reads this device's records and the files again, so that the coordinator refuses when one of
+ * them has changed since the preview.
+ */
+async function commit(group: string, options: AdoptionOptions, digest: string): Promise<void> {
+	const { groupId, target, exports } = await adoptionRequest(group, options);
+	try {
+		await coordinatorCommitGroupAdoptionAction(target, { groupId, exports, digest });
+	} catch (error) {
+		const lost = error instanceof CoordinatorAccessEditError && error.mayHaveApplied;
+		if (!lost || adoptionError(error).code === "coordinator_outdated") throw error;
+		if (await isAdoptedNow(group, options)) return;
+		throw new ExportError(
+			"outcome_unknown",
+			"The coordinator didn't answer, so the group may or may not be adopted. Run preview-adoption to see.",
+		);
+	}
+}
+
+async function adopt(group: string, options: AdoptionOptions): Promise<void> {
+	try {
+		const answered = await requestPreview(group, options);
+		const { answer, stops, digest } = answered.preview;
+		if (options.json) return console.log(JSON.stringify({ ...answer, adopted: false }, null, 2));
+		await printPreview(answered, options);
+		if (stops.length > 0)
+			throw new CoordinatorAccessEditError(409, "adoption_stopped", { mayHaveApplied: false });
+		if (!process.stdin.isTTY || !process.stderr.isTTY)
+			return note(
+				"This was a preview. Nothing was changed. Run it in a terminal to adopt the group.",
+			);
+		if (
+			!(await confirmed("Does every device with the coordinator's admin secret run 0.55 or newer?"))
+		)
+			return note(
+				"Nothing was changed. Update those devices first, because an older one could end access that you give later.",
+			);
+		if (!(await confirmed("Adopt this group? This can't be undone.")))
+			return note("Nothing was changed.");
+		await commit(group, options, digest);
+		p.log.success(
+			"The coordinator now manages who is in this group's Spaces. Devices get the change the next time they sync.",
+			{ output: process.stderr },
+		);
+	} catch (error) {
+		reportAdoptionError(error, options);
+	}
+}
+
+export function buildCoordinatorAdoptCommand(): Command {
+	const command = new Command("adopt").description(
+		"Let the coordinator manage who is in a group's Spaces, after a preview",
+	);
+	return addAdoptionOptions(command).action(adopt);
+}

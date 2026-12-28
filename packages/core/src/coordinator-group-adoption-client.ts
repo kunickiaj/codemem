@@ -75,6 +75,8 @@ const ERRORS = [
 	"group_archived",
 	"group_frozen_for_other_coordinator",
 	"space_unusable",
+	"adoption_plan_changed",
+	"adoption_stopped",
 ];
 
 const optional = <T>(value: unknown, read: (value: unknown) => T): T | undefined =>
@@ -152,5 +154,28 @@ export function coordinatorPreviewGroupAdoptionAction(
 			digest: text(answer.digest),
 			answer,
 		}),
+	});
+}
+
+/**
+ * Adopts the group exactly as the preview with this digest showed it. The coordinator refuses when
+ * anything has changed since, and then stores nothing. This can't be undone.
+ */
+export function coordinatorCommitGroupAdoptionAction(
+	target: AccessAdminTarget,
+	input: { groupId: string; exports: readonly RefusalExport[]; digest: string },
+): Promise<{ commitId: string }> {
+	const { groupId, exports, digest } = input;
+	return ask(target, {
+		method: "POST",
+		path: `${groupPath(groupId)}/adoption`,
+		body: { exports, digest },
+		write: true,
+		errorCodes: ERRORS,
+		read: (answer) => {
+			same(answer.group_id, groupId);
+			same(answer.digest, digest);
+			return { commitId: text(answer.commit_id) };
+		},
 	});
 }

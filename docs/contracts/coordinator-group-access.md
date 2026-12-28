@@ -99,7 +99,7 @@ adds or lifts no local refusal and moves no memory.
 
 `POST /v1/admin/groups/:group_id/adoption/preview` returns what would change if the coordinator
 started to manage who is in the group's Spaces. It works for an open or a frozen group, and
-changes nothing but the record of used nonces. No route adopts a group yet.
+changes nothing but the record of used nonces.
 
 The request needs the admin secret and the signature of a device that is enrolled in the group.
 Its body is `{"exports": [...]}`, with the files that
@@ -136,16 +136,18 @@ when an export ends that device's access.
 
 A request can have 50 exports. `coordinator-group-adoption-plan.ts` works out the plan,
 `coordinator-group-adoption-read.ts` reads the group, and `coordinator-group-adoption-route.ts`
-serves the preview.
+serves the preview and the adoption.
 
 ## Adopt a group
 
-`commitGroupAdoption` stores what a preview showed. **No route or command calls it yet.**
+`POST /v1/admin/groups/:group_id/adoption` stores what a preview showed. It needs the same secret
+and signature as the preview. Its body is `{"exports": [...], "digest": "..."}`, and it answers with
+`group_id`, `commit_id` and `digest`. **It can't be undone.**
 
-- It takes the preview's request, its `digest` and the device that signed. It reads the group and
-  works the plan out again. A changed digest answers `adoption_plan_changed`, and a plan with a stop
-  answers `adoption_stopped`. The signing device has to be enrolled, turned on and not blocked, with
-  the key that signed.
+- It reads the group and works the plan out again. The digest has to be the one of the preview.
+- An export's author can't be checked here either. The admin who signs vouches for the files.
+- An admin device older than 0.55 can end access that an admin gives later. The coordinator doesn't
+  know what each device runs, so `codemem coordinator group adopt` asks the admin.
 - There is no separate freeze. One transaction or D1 batch first checks that everything the plan was
   worked out from is unchanged, then freezes and adopts the group. If anything has changed, nothing is
   written, and the admin previews again. A group that was left frozen is adopted the same way.
@@ -159,7 +161,14 @@ serves the preview.
   plan's digest as its evidence.
 - The last statement compares what is stored with the plan, and undoes everything if they differ.
 
-`coordinator-group-adoption-commit.ts` decides, and `coordinator-group-adoption-write.ts` has the
+| Error | Meaning |
+|---|---|
+| `403 signer_not_current` | The signing device is turned off, removed or blocked, or has another key now |
+| `409 adoption_plan_changed` | Something has changed since the preview. Nothing was stored |
+| `409 adoption_stopped` | The plan still has a stop. A preview lists it |
+| `503 adoption_unavailable` | The coordinator can't say whether the adoption was stored. A new preview answers `group_already_adopted` if it was |
+
+The errors of the preview apply too. `coordinator-group-adoption-commit.ts` decides, and `coordinator-group-adoption-write.ts` has the
 statements.
 
 ## Access that a device refused or removed

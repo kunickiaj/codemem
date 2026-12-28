@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import * as p from "@clack/prompts";
 import {
-	type AdoptionPreviewAnswer,
 	CoordinatorAccessEditError,
 	type CoordinatorScope,
 	connectReadOnly,
@@ -30,7 +29,7 @@ import {
 	readRecords,
 } from "./coordinator-export-refusals.js";
 
-interface Options extends ExportOptions {
+export interface AdoptionOptions extends ExportOptions {
 	export?: string[];
 	keysDir?: string;
 }
@@ -43,13 +42,21 @@ const MESSAGES: Record<string, string> = {
 	body_too_large: "The admin devices' files are too large to send together.",
 	adoption_unavailable: "The coordinator can't read the group. Check its migrations.",
 	adoption_invalid: "The coordinator doesn't accept one of the files. Export it again.",
+	group_archived: "The group is archived.",
+	group_frozen_for_other_coordinator:
+		"An older version froze this group for another coordinator ID. Cancel that freeze first.",
+	adoption_plan_changed: "Something changed since the preview. Nothing was saved. Run it again.",
+	adoption_stopped: "Settle what stops the adoption first. Nothing was saved.",
+	signer_not_current:
+		"This device is turned off, blocked or enrolled with another key, so it can't adopt the group.",
+	device_disabled: "This device is turned off in the group, so it can't sign the request.",
 	unknown_device: "This device isn't enrolled in the group, so it can't sign the request.",
 	invalid_admin_secret: "The coordinator refused the admin secret.",
 	coordinator_response_invalid:
 		"The coordinator's answer can't be read. Update codemem on this device.",
 };
 
-function previewError(error: unknown): ExportError {
+export function adoptionError(error: unknown): ExportError {
 	if (!(error instanceof CoordinatorAccessEditError)) return asExportError(error);
 	const { code, status, scopeId } = error;
 	if (code === "space_unusable")
@@ -60,7 +67,7 @@ function previewError(error: unknown): ExportError {
 	if (status === 404 && code === "coordinator_unavailable")
 		return new ExportError(
 			"coordinator_outdated",
-			"This coordinator can't preview an adoption yet. Update it.",
+			"This coordinator can't adopt a group yet. Update it.",
 		);
 	return new ExportError(
 		code,
@@ -109,7 +116,7 @@ function allExports(own: RefusalExport, files: readonly string[]): RefusalExport
 }
 
 /** Names this device knows. Those on the coordinator come first. */
-function localNames(options: Options) {
+function localNames(options: AdoptionOptions) {
 	const db = connectReadOnly(resolveDbPath(resolveDbOpt(options)));
 	const read = (sql: string) => new Map(db.prepare(sql).raw().all() as [string, string][]);
 	try {
@@ -126,7 +133,7 @@ function localNames(options: Options) {
 async function readNames(
 	groupId: string,
 	spaces: readonly CoordinatorScope[],
-	options: Options,
+	options: AdoptionOptions,
 ): Promise<AdoptionNames> {
 	// The preview has already succeeded, so it is shown with IDs when the names can't be read.
 	const enrolled = await coordinatorListDevicesAction({
@@ -160,51 +167,77 @@ function sourceLines(exports: readonly RefusalExport[], { devices }: AdoptionNam
 	].join("\n");
 }
 
-function printPreview(
-	preview: AdoptionPreviewAnswer,
-	exports: readonly RefusalExport[],
-	names: AdoptionNames,
-): void {
-	p.log.info(sourceLines(exports, names), { output: process.stderr });
-	console.log(adoptionPreviewText(preview, names));
-	p.log.success("This was a preview. Nothing was changed.", { output: process.stderr });
+/** The request of a preview and of an adoption, with this device's records as they are now. */
+export async function adoptionRequest(group: string, options: AdoptionOptions) {
+	const groupId = group.trim();
+	if (!groupId) throw new ExportError("usage_error", "Enter a group ID.", 2);
+	const { exported, spaces } = await readRecords(groupId, options);
+	const exports = allExports(exported, options.export ?? []);
+	const keysDir = options.keysDir ?? (process.env.CODEMEM_KEYS_DIR?.trim() || undefined);
+	const device = {
+		deviceId: exported.deviceId,
+		dbPath: resolveDbPath(resolveDbOpt(options)),
+		...(keysDir ? { keysDir: expandUserPath(keysDir) } : {}),
+	};
+	const target = { ...coordinatorTarget(options), device };
+	return { groupId, target, spaces, exports };
 }
 
-async function previewAdoption(group: string, options: Options): Promise<void> {
+export async function requestPreview(group: string, options: AdoptionOptions) {
+	const request = await adoptionRequest(group, options);
+	const { groupId, exports, target } = request;
+	const preview = await coordinatorPreviewGroupAdoptionAction(target, { groupId, exports });
+	return { ...request, preview };
+}
+
+export async function printPreview(
+	{ groupId, spaces, exports, preview }: Awaited<ReturnType<typeof requestPreview>>,
+	options: AdoptionOptions,
+): Promise<void> {
+	const names = await readNames(groupId, spaces, options);
+	p.log.info(sourceLines(exports, names), { output: process.stderr });
+	console.log(adoptionPreviewText(preview, names));
+}
+
+export function reportAdoptionError(error: unknown, options: AdoptionOptions): void {
+	const { code, message, exitCode } = adoptionError(error);
+	if (options.json) {
+		emitJsonError(code, message, exitCode);
+		return;
+	}
+	p.log.error(message, { output: process.stderr });
+	process.exitCode = exitCode;
+}
+
+async function previewAdoption(group: string, options: AdoptionOptions): Promise<void> {
 	try {
-		const groupId = group.trim();
-		if (!groupId) throw new ExportError("usage_error", "Enter a group ID.", 2);
-		const { exported, spaces } = await readRecords(groupId, options);
-		const exports = allExports(exported, options.export ?? []);
-		const keysDir = options.keysDir ?? (process.env.CODEMEM_KEYS_DIR?.trim() || undefined);
-		const device = {
-			deviceId: exported.deviceId,
-			dbPath: resolveDbPath(resolveDbOpt(options)),
-			...(keysDir ? { keysDir: expandUserPath(keysDir) } : {}),
-		};
-		const target = { ...coordinatorTarget(options), device };
-		const preview = await coordinatorPreviewGroupAdoptionAction(target, { groupId, exports });
-		if (options.json) console.log(JSON.stringify(preview.answer, null, 2));
-		else printPreview(preview, exports, await readNames(groupId, spaces, options));
+		const answered = await requestPreview(group, options);
+		if (options.json) return console.log(JSON.stringify(answered.preview.answer, null, 2));
+		await printPreview(answered, options);
+		p.log.success("This was a preview. Nothing was changed.", { output: process.stderr });
 	} catch (error) {
-		const { code, message, exitCode } = previewError(error);
-		if (options.json) return emitJsonError(code, message, exitCode);
-		p.log.error(message, { output: process.stderr });
-		process.exitCode = exitCode;
+		reportAdoptionError(error, options);
 	}
 }
 
-const collect = (value: string, previous: string[] = []) => [...previous, value];
-
-export function buildCoordinatorPreviewAdoptionCommand(): Command {
-	const command = new Command("preview-adoption")
+/** The argument and options that a preview and an adoption share. */
+export function addAdoptionOptions(command: Command): Command {
+	command
 		.configureHelp(helpStyle)
-		.description("Show what changes if the coordinator manages who is in a group's Spaces")
 		.argument("<group>", "group ID")
 		.option("-e, --export <file>", "file from export-refusals on another device", collect)
 		.option("--keys-dir <path>", "signing-key directory");
 	addDbOption(command);
 	addConfigOption(command);
 	addJsonOption(command);
-	return command.action(previewAdoption);
+	return command;
+}
+
+const collect = (value: string, previous: string[] = []) => [...previous, value];
+
+export function buildCoordinatorPreviewAdoptionCommand(): Command {
+	const command = new Command("preview-adoption").description(
+		"Show what changes if the coordinator manages who is in a group's Spaces",
+	);
+	return addAdoptionOptions(command).action(previewAdoption);
 }
