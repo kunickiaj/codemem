@@ -1,0 +1,284 @@
+import * as p from "@clack/prompts";
+import {
+	commitTeamMemberRemoval,
+	expandUserPath,
+	MemoryStore,
+	type OwnEntryDecision,
+	previewTeamMemberRemoval,
+	readCodememConfigFile,
+	readCodememConfigFileAtPath,
+	readCoordinatorSyncConfig,
+	resolveDbPath,
+	type TeamMemberRemovalCommitResult,
+	type TeamMemberRemovalContext,
+	type TeamMemberRemovalPreview,
+	type TeamMemberRemovalRejection,
+} from "@codemem/core";
+import { Command } from "commander";
+import { helpStyle } from "../help-style.js";
+import {
+	addConfigOption,
+	addDbOption,
+	addJsonOption,
+	emitJsonError,
+	resolveDbOpt,
+} from "../shared-options.js";
+import { plain } from "./access-names.js";
+import {
+	asExportError,
+	coordinatorTarget,
+	ExportError,
+	type Options as ExportOptions,
+} from "./coordinator-export-refusals.js";
+import {
+	deviceNames,
+	disputedQuestion,
+	incompleteText,
+	keptText,
+	personName,
+	removalPreviewText,
+	spaceName,
+} from "./team-removal-text.js";
+
+interface Options extends ExportOptions {
+	keepSpace?: string[];
+	keysDir?: string;
+}
+
+interface Request {
+	readonly store: MemoryStore;
+	readonly person: { readonly teamId: string; readonly identityId: string };
+	readonly context: TeamMemberRemovalContext;
+	readonly options: Options;
+}
+
+const REFUSED: Record<TeamMemberRemovalRejection, string> = {
+	invalid_input: "The coordinator doesn't accept these IDs.",
+	team_not_found: "This device has no active Team with this ID.",
+	team_not_linked: "This Team isn't connected to a coordinator group.",
+	team_link_conflict: "This Team is connected to more than one coordinator group.",
+	team_coordinator_not_configured:
+		"This device's configuration doesn't name the Team's coordinator and group.",
+	member_not_found: "This person isn't in the Team.",
+	member_already_removed: "This person is already removed from the Team.",
+	cannot_remove_yourself: "You can't remove yourself.",
+	invitations_unavailable: "The coordinator couldn't list the Team's invitations.",
+	removal_preview_stale: "Something changed since the preview. Nothing was changed. Run it again.",
+	coordinator_unavailable:
+		"The coordinator couldn't be reached, or it couldn't answer. Run it again to see the current state.",
+};
+
+const refused = (error: TeamMemberRemovalRejection) =>
+	new ExportError(error, REFUSED[error], error === "invalid_input" ? 2 : 1);
+
+const say = { output: process.stderr };
+
+/** The admin stopped at a question. Every question comes before the first change. */
+class Cancelled extends Error {}
+
+async function confirmed(message: string, initialValue = false): Promise<boolean> {
+	const answer = await p.confirm({ message, initialValue, output: process.stderr });
+	if (p.isCancel(answer)) throw new Cancelled();
+	return answer;
+}
+
+function removalContext(store: MemoryStore, options: Options): TeamMemberRemovalContext {
+	const config = readCoordinatorSyncConfig(
+		options.config ? readCodememConfigFileAtPath(options.config) : readCodememConfigFile(),
+	);
+	const keysDir = options.keysDir ?? (process.env.CODEMEM_KEYS_DIR?.trim() || undefined);
+	return {
+		coordinator: { ...coordinatorTarget(options), groupIds: config.syncCoordinatorGroups },
+		localIdentityId: store.actorId,
+		localDeviceId: store.deviceId,
+		signer: {
+			dbPath: store.dbPath,
+			...(keysDir ? { keysDir: expandUserPath(keysDir) } : {}),
+		},
+	};
+}
+
+/**
+ * A Space with the Team's Projects is taken along. The admin is asked about every other one, and
+ * about each device that may be somebody else's.
+ */
+async function decide(
+	{ ownEntries, ...person }: TeamMemberRemovalPreview,
+	keepSpaces: readonly string[],
+): Promise<OwnEntryDecision[]> {
+	const decisions: OwnEntryDecision[] = [];
+	for (const space of ownEntries?.spaces ?? []) {
+		const { scopeId, devices, holdsTeamProjects } = space;
+		const isTaken =
+			!keepSpaces.includes(scopeId) &&
+			(holdsTeamProjects ||
+				(await confirmed(
+					`${spaceName(space)} has none of this Team's Projects. Take ${personName(person)}'s devices (${deviceNames(devices)}) out of it too?`,
+				)));
+		for (const device of devices) {
+			const question = isTaken ? disputedQuestion(device, space) : null;
+			const isOut = isTaken && (question === null || (await confirmed(question)));
+			const { deviceId } = device;
+			decisions.push({ scopeId, deviceId, decision: isOut ? "take_out" : "keep" });
+		}
+	}
+	return decisions;
+}
+
+function requireKnownSpaces({ ownEntries }: TeamMemberRemovalPreview, keep: readonly string[]) {
+	const known = new Set(ownEntries?.spaces.map(({ scopeId }) => scopeId));
+	const unknown = keep.find((scopeId) => !known.has(scopeId));
+	if (unknown)
+		throw new ExportError(
+			"usage_error",
+			`This person's devices have no entry in the Space ${plain(unknown)}. Check --keep-space.`,
+			2,
+		);
+}
+
+type Recorded = Exclude<TeamMemberRemovalCommitResult, { state: "rejected" }>;
+
+function report(result: Recorded, preview: TeamMemberRemovalPreview): void {
+	const labels = new Map(preview.ownEntries?.spaces.map((space) => [space.scopeId, space.label]));
+	const open = result.invitations.filter(({ result: state }) => state === "unknown");
+	if (open.length > 0)
+		p.log.warn(
+			`These invitations may still work: ${open.map(({ inviteId }) => plain(inviteId)).join(", ")}. Revoke them in the Viewer.`,
+			say,
+		);
+	const accepted = result.invitations.filter(({ result: state }) => state === "accepted");
+	if (accepted.length > 0)
+		p.log.warn("Somebody accepted an invitation meanwhile. Check the Team's members.", say);
+	if (!result.appliedHere)
+		p.log.warn("This device applies the removal the next time it syncs.", say);
+	const { ownEntries = null } = result;
+	if (ownEntries && ownEntries.kept.length > 0) p.log.info(keptText(ownEntries, labels), say);
+	if (result.state === "removed") {
+		p.log.success(`${personName(preview)} is removed.`, say);
+		return;
+	}
+	throw new ExportError(
+		"removal_incomplete",
+		`${personName(preview)} is removed from the Team, but ${incompleteText(ownEntries, labels)}\nRun this command again to finish.`,
+	);
+}
+
+async function remove(request: Request, preview: TeamMemberRemovalPreview): Promise<void> {
+	const { store, person, context, options } = request;
+	const ownEntryDecisions = await decide(preview, options.keepSpace ?? []);
+	const invitations = preview.pendingInvitations.map(({ inviteId }) => inviteId);
+	const isRevoking =
+		invitations.length > 0 && (await confirmed("Revoke the Team's unused invitations too?", true));
+	const count = ownEntryDecisions.filter(({ decision }) => decision === "take_out").length;
+	const ending = count > 0 ? " and end their devices' access to these Spaces for good" : "";
+	if (
+		!(await confirmed(
+			`Remove ${personName(preview)} from ${plain(preview.teamName)}${ending}? This can't be undone.`,
+		))
+	)
+		return p.log.info("Nothing was changed.", say);
+	const result = await commitTeamMemberRemoval(
+		store.db,
+		{
+			...person,
+			expectedDigest: preview.expectedDigest,
+			revokeInvitationIds: isRevoking ? invitations : [],
+			ownEntryDecisions,
+		},
+		context,
+	);
+	if (result.state === "rejected") throw refused(result.error);
+	report(result, preview);
+}
+
+function previewJson(preview: TeamMemberRemovalPreview) {
+	const { ownEntries } = preview;
+	return {
+		team_id: preview.teamId,
+		identity_id: preview.identityId,
+		removed: false,
+		already_removed: preview.alreadyRemoved ?? false,
+		device_ids: preview.devices.map(({ deviceId }) => deviceId),
+		pending_invitation_ids: preview.pendingInvitations.map(({ inviteId }) => inviteId),
+		own_entries: ownEntries
+			? {
+					spaces: ownEntries.spaces.map((space) => ({
+						scope_id: space.scopeId,
+						device_ids: space.devices.map(({ deviceId }) => deviceId),
+						holds_team_projects: space.holdsTeamProjects,
+						gains: space.gains,
+						loses: space.loses,
+						refused_here: space.refusedHere,
+						other_owners: space.devices.flatMap(({ deviceId, otherOwners }) =>
+							otherOwners.map(({ identityId }) => ({
+								device_id: deviceId,
+								identity_id: identityId,
+							})),
+						),
+					})),
+					without_owner: ownEntries.withoutOwner.map(({ deviceId, scopeIds }) => ({
+						device_id: deviceId,
+						scope_ids: scopeIds,
+					})),
+					archived_scope_ids: ownEntries.archivedSpaces.map(({ scopeId }) => scopeId),
+				}
+			: null,
+	};
+}
+
+async function reviewAndRemove(request: Request): Promise<void> {
+	const { store, person, context, options } = request;
+	const preview = await previewTeamMemberRemoval(store.db, person, context);
+	if (preview.state === "rejected" && preview.accessChecked && !options.json) {
+		const done =
+			"This person is already removed, and none of their known devices has its own access.";
+		return p.log.success(done, say);
+	}
+	if (preview.state === "rejected") throw refused(preview.error);
+	requireKnownSpaces(preview, options.keepSpace ?? []);
+	if (options.json) return console.log(JSON.stringify(previewJson(preview), null, 2));
+	console.log(removalPreviewText(preview));
+	if (!process.stdin.isTTY || !process.stderr.isTTY)
+		return p.log.info(
+			"This was a preview. Nothing was changed. Run it in a terminal to remove the person.",
+			say,
+		);
+	await remove(request, preview);
+}
+
+async function removePerson(team: string, person: string, options: Options): Promise<void> {
+	try {
+		const ids = { teamId: team.trim(), identityId: person.trim() };
+		if (!ids.teamId || !ids.identityId)
+			throw new ExportError("usage_error", "Enter a Team ID and a person ID.", 2);
+		const store = new MemoryStore(resolveDbPath(resolveDbOpt(options)));
+		try {
+			const context = removalContext(store, options);
+			await reviewAndRemove({ store, person: ids, context, options });
+		} finally {
+			store.close();
+		}
+	} catch (error) {
+		if (error instanceof Cancelled) return p.log.info("Nothing was changed.", say);
+		const { code, message, exitCode } = asExportError(error);
+		if (options.json) return emitJsonError(code, message, exitCode);
+		p.log.error(message, say);
+		process.exitCode = exitCode;
+	}
+}
+
+const collect = (value: string, previous: string[] = []) => [...previous, value];
+
+export function buildCoordinatorTeamRemovePersonCommand(): Command {
+	const command = new Command("remove-person")
+		.configureHelp(helpStyle)
+		.description("Remove a person from a Team, and their devices from its Spaces")
+		.argument("<team>", "Team ID")
+		.argument("<person>", "person ID")
+		.option("--keep-space <scope-id>", "leave their devices in this Space", collect)
+		.option("--keys-dir <path>", "signing-key directory");
+	addDbOption(command);
+	addConfigOption(command);
+	addJsonOption(command);
+	return command.action(removePerson);
+}
