@@ -2,7 +2,6 @@ import { readFileSync } from "node:fs";
 import * as p from "@clack/prompts";
 import {
 	CoordinatorAccessEditError,
-	type CoordinatorScope,
 	connectReadOnly,
 	coordinatorListDevicesAction,
 	coordinatorPreviewGroupAdoptionAction,
@@ -20,7 +19,7 @@ import {
 	emitJsonError,
 	resolveDbOpt,
 } from "../shared-options.js";
-import { type AdoptionNames, adoptionPreviewText } from "./adoption-preview-text.js";
+import { type AdoptionNames, adoptionPreviewText, plain } from "./adoption-preview-text.js";
 import {
 	asExportError,
 	coordinatorTarget,
@@ -131,15 +130,16 @@ function localNames(options: AdoptionOptions) {
 }
 
 async function readNames(
-	groupId: string,
-	spaces: readonly CoordinatorScope[],
+	{ groupId, spaces, target }: Awaited<ReturnType<typeof adoptionRequest>>,
 	options: AdoptionOptions,
 ): Promise<AdoptionNames> {
+	const { remoteUrl, adminSecret } = target;
 	// The preview has already succeeded, so it is shown with IDs when the names can't be read.
 	const enrolled = await coordinatorListDevicesAction({
 		groupId,
 		includeDisabled: true,
-		...coordinatorTarget(options),
+		remoteUrl,
+		adminSecret,
 	}).catch(() => []);
 	const { teams, people, devices } = localNames(options);
 	for (const { device_id, display_name } of enrolled)
@@ -159,7 +159,7 @@ function sourceLines(exports: readonly RefusalExport[], { devices }: AdoptionNam
 	const [, ...files] = exports;
 	const others = files.map(
 		({ deviceId, exportedAt }) =>
-			`${devices.get(deviceId) ?? deviceId} (${new Date(exportedAt).toLocaleString()})`,
+			`${plain(devices.get(deviceId) ?? deviceId)} (${new Date(exportedAt).toLocaleString()})`,
 	);
 	return [
 		`Checked the records of this device${others.length > 0 ? ` and the files of ${others.join(", ")}` : ""}.`,
@@ -191,12 +191,12 @@ export async function requestPreview(group: string, options: AdoptionOptions) {
 }
 
 export async function printPreview(
-	{ groupId, spaces, exports, preview }: Awaited<ReturnType<typeof requestPreview>>,
+	answered: Awaited<ReturnType<typeof requestPreview>>,
 	options: AdoptionOptions,
 ): Promise<void> {
-	const names = await readNames(groupId, spaces, options);
-	p.log.info(sourceLines(exports, names), { output: process.stderr });
-	console.log(adoptionPreviewText(preview, names));
+	const names = await readNames(answered, options);
+	p.log.info(sourceLines(answered.exports, names), { output: process.stderr });
+	console.log(adoptionPreviewText(answered.preview, names));
 }
 
 export function reportAdoptionError(error: unknown, options: AdoptionOptions): void {

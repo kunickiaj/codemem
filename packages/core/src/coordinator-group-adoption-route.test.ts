@@ -230,7 +230,10 @@ stores("adopts what the preview showed, once, and then serves the audience", asy
 	const after = stored(fixture);
 	expect(await answer.again()).toMatchObject({ status: 401, body: { error: "nonce_replay" } });
 	const repeated = await send("POST", { exports, digest }, { path: COMMIT });
-	expect(repeated).toMatchObject({ status: 409, body: { error: "group_already_adopted" } });
+	expect(repeated).toMatchObject({
+		status: 409,
+		body: { error: "group_already_adopted", plan_digest: digest },
+	});
 	expect(stored(fixture)).toEqual(after);
 });
 

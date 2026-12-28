@@ -25,7 +25,7 @@ works as it did before migration `0067`.
   only when they would do that. "Restores access" means:
   - for a device: it has an active membership in one of the group's Spaces, and it isn't
     already on with the same key
-  - for a Space: it has an active membership
+  - for a Space: it has an active membership, or it has no audience in an adopted group
   - for the group: one of its Spaces has an active membership
 - That covers every way to enroll a device: by an admin, by an approved join request, by
   any kind of invitation, by owner sign-in and by a rejoin. A new device without such a
@@ -113,7 +113,7 @@ when an export ends that device's access.
 | `stops` | Why the group can't be adopted yet. The other fields are worked out either way, so one preview lists every stop |
 | `spaces` | For each active Space: who keeps access (`entries`), who loses it for good and why (`endings`), who is refused for good (`denied_for_good`), and who a Team still has to review (`waiting_for_review`) |
 | `teams` | The roster that each Team would get, and the people and reviews that it can't store yet |
-| `archived_spaces` | How many Spaces aren't active. The adoption leaves them alone |
+| `archived_spaces` | How many Spaces aren't active. The adoption gives them no audience, so they can't become active afterwards |
 | `group_state` | `open` or `frozen` |
 | `digest` | Changes when anything that the preview was worked out from changes. The time of an export doesn't count |
 
@@ -125,7 +125,7 @@ when an export ends that device's access.
 | Error | Meaning |
 |---|---|
 | `400 adoption_invalid` | An export has another form or version, is from another group, or two are from the same device |
-| `409 group_already_adopted` | The coordinator manages the group already |
+| `409 group_already_adopted` | The coordinator manages the group already. `plan_digest` is the digest of the plan that was adopted |
 | `409 group_partly_managed` | The group isn't adopted, but one of its Spaces has an audience or one of its Teams a roster, even one that can't be read |
 | `409 group_archived` | The group is archived |
 | `409 group_frozen_for_other_coordinator` | An older version froze the group for another coordinator ID. Cancel the freeze first |
@@ -166,7 +166,7 @@ and signature as the preview. Its body is `{"exports": [...], "digest": "..."}`,
 | `403 signer_not_current` | The signing device is turned off, removed or blocked, or has another key now |
 | `409 adoption_plan_changed` | Something has changed since the preview. Nothing was stored |
 | `409 adoption_stopped` | The plan still has a stop. A preview lists it |
-| `503 adoption_unavailable` | The coordinator can't say whether the adoption was stored. A new preview answers `group_already_adopted` if it was |
+| `503 adoption_unavailable` | The coordinator can't say whether the adoption was stored. A new preview answers `group_already_adopted` with the same `plan_digest` if it was |
 
 The errors of the preview apply too. `coordinator-group-adoption-commit.ts` decides, and `coordinator-group-adoption-write.ts` has the
 statements.

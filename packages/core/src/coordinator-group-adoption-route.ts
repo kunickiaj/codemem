@@ -42,8 +42,9 @@ const STATUS = {
 
 function refuse(c: Context, refusal: Refusal): Response {
 	const { reason } = refusal;
-	const detail = "scopeId" in refusal ? { scope_id: refusal.scopeId } : {};
-	return c.json({ error: reason, ...detail }, STATUS[reason]);
+	const space = "scopeId" in refusal ? { scope_id: refusal.scopeId } : {};
+	const adopted = "planDigest" in refusal ? { plan_digest: refusal.planDigest } : {};
+	return c.json({ error: reason, ...space, ...adopted }, STATUS[reason]);
 }
 
 /** The exports, or null unless each one is from this group and from another device. */

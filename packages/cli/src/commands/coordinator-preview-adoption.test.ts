@@ -161,6 +161,17 @@ it("shows IDs when the coordinator can't list the devices' names", async () => {
 	expect(process.exitCode).toBeUndefined();
 });
 
+it("shows a device's name without control characters", async () => {
+	const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+	mocks.listDevices.mockResolvedValue([
+		{ device_id: "device-b", display_name: "Lap\u001b[2Jtop\u202e" },
+	]);
+
+	await run("--export", save("b.json", exported()));
+
+	expect(stderr.mock.calls.join("")).toContain("the files of Lap [2Jtop (");
+});
+
 it.each<[what: string, error: string, files: () => string[]]>([
 	["that doesn't exist", "file_not_read", () => [join(dir, "missing.json")]],
 	["that isn't JSON", "file_not_read", () => [save("b.json", "{")]],

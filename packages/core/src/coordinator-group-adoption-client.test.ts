@@ -128,7 +128,7 @@ it("reads the whole plan of a coordinator", async () => {
 			},
 			{ scopeId: "space-2", entries: [{ deviceId: "excluded" }, { deviceId: "kept" }] },
 		],
-		teams: [{ teamId: TEAM, memberIdentityIds: null, withoutRoster: "not_bound" }],
+		teams: [{ teamId: TEAM, contents: null, withoutRoster: "not_bound" }],
 		archivedSpaces: 0,
 		digest: preview.answer.digest,
 	});
@@ -160,6 +160,7 @@ it("adopts the group with the digest of the preview", async () => {
 	});
 	await expect(coordinatorPreviewGroupAdoptionAction(target, request)).rejects.toMatchObject({
 		code: "group_already_adopted",
+		planDigest: digest,
 	});
 });
 

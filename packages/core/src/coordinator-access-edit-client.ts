@@ -201,7 +201,7 @@ function entryBody(entry: CoordinatorAudienceEntry): Fields {
 	};
 }
 
-function rosterContents(fields: Fields): TeamRosterContents {
+export function rosterContents(fields: Fields): TeamRosterContents {
 	return {
 		deviceMode: oneOf(fields.device_mode, ["person_all_devices", "reviewed_allowlist"]),
 		memberIdentityIds: texts(fields.member_identity_ids),

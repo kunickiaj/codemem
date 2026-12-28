@@ -20,6 +20,12 @@ const NAMES: AdoptionNames = {
 	]),
 };
 
+const choice = (deviceId: string, decision: "included" | "excluded") => ({
+	deviceId,
+	decision,
+	keyFingerprint: "a".repeat(64),
+	ownershipBindingId: "binding",
+});
 const device = (deviceId: string, ownershipBindingId: string | null = "binding") => ({
 	kind: "device" as const,
 	deviceId,
@@ -71,7 +77,11 @@ it("shows who keeps and who loses each Space, and each Team's roster", () => {
 		teams: [
 			{
 				teamId: "t-1",
-				memberIdentityIds: ["p-1"],
+				contents: {
+					deviceMode: "reviewed_allowlist",
+					memberIdentityIds: ["p-1"],
+					deviceChoices: [choice("d-1", "included"), choice("d-3", "excluded")],
+				},
 				withoutRoster: null,
 				peopleLeftOff: [{ identityId: "p-2", reason: "no_ownership_record" }],
 				reviewsLeftOff: ["d-2"],
@@ -79,7 +89,7 @@ it("shows who keeps and who loses each Space, and each Team's roster", () => {
 			},
 			{
 				teamId: "t-2",
-				memberIdentityIds: null,
+				contents: null,
 				withoutRoster: "no_records",
 				peopleLeftOff: [],
 				reviewsLeftOff: [],
@@ -104,6 +114,9 @@ Space "Notes"
 
 Team "Home"
   On its roster: Ada
+  Its devices: only those that an admin includes
+  Included by an admin: Laptop
+  Left out by an admin: Tablet
   Not on its roster yet: p-2, the coordinator has no ownership record for them
   Reviews that can't be stored yet: Desktop. The coordinator can't tie these devices to a person
   Refuses for good: d-8
@@ -112,7 +125,7 @@ Team "t-2"
   Gets no roster: no admin device has records of it
 
 Without an ownership record on the coordinator: Desktop. They keep their access.
-Archived Spaces that stay as they are: 2`);
+Archived Spaces, which can't be restored after the adoption: 2`);
 });
 
 it.each<[stop: AdoptionPreviewAnswer["stops"][number], shown: string]>([
