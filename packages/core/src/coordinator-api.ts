@@ -259,8 +259,8 @@ function recipientInviteContext(
 	return coordinatorId === undefined ? { token } : { token, coordinatorId };
 }
 
-/** The ID a new Space gets: the one it names, or the coordinator's own. Null without either. */
-function spaceCoordinatorId(
+/** The coordinator's own ID, from its configuration, or the one that is named. Null without either. */
+export function spaceCoordinatorId(
 	opts: CreateCoordinatorAppOptions,
 	named: string | null = null,
 ): string | null {
