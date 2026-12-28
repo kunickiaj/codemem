@@ -27,6 +27,7 @@ import {
 	UNREACHABLE_MESSAGE,
 	UPDATE_REQUIRED_MESSAGE,
 	unchangedMessage,
+	unconfirmedMessage,
 	unknownRemoteRow,
 	unverifiedMessage,
 } from "./project-record-copy";
@@ -324,6 +325,7 @@ async function submitApply(
 			project_record_recipients_changed: accessChangedMessage(project),
 			project_record_recipients_unverified: unverifiedMessage(project),
 			coordinator_outdated: COORDINATOR_OUTDATED_MESSAGE,
+			project_record_unconfirmed: unconfirmedMessage(project),
 			codemem_update_required: UPDATE_REQUIRED_MESSAGE,
 			space_not_found: spaceGoneMessage(space),
 		};
