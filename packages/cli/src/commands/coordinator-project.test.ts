@@ -276,6 +276,49 @@ describe("codemem coordinator project", () => {
 	});
 });
 
+describe("a coordinator that gives no access revisions", () => {
+	beforeEach(() => {
+		const send = fetch;
+		vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+			const response = await send(input, init);
+			if (init?.method !== "GET" || !String(input).includes("project_name=")) return response;
+			const { space_access_revisions: _, ...body } = (await response.json()) as {
+				space_access_revisions?: unknown;
+			};
+			return Response.json(body);
+		});
+	});
+
+	it("says once that access changes aren't checked, and writes the record", async () => {
+		await run("set", "garden", "space-b", "--yes");
+
+		const warned = mocks.log.warn.mock.calls.filter(([text]) =>
+			String(text).includes("This coordinator is older"),
+		);
+		expect(warned).toHaveLength(1);
+		expect(await records()).toHaveLength(1);
+	});
+});
+
+describe("a group that now takes only a write that checks access", () => {
+	beforeEach(() => {
+		const send = fetch;
+		vi.stubGlobal("fetch", async (input: string, init?: RequestInit) =>
+			init?.method === "POST"
+				? Response.json({ error: "codemem_update_required" }, { status: 409 })
+				: send(input, init),
+		);
+	});
+
+	it("says to update codemem, and writes nothing", async () => {
+		await run("set", "garden", "space-b", "--yes");
+
+		expect(mocks.log.warn).toHaveBeenCalledWith(expect.stringContaining("Update codemem"));
+		expect(process.exitCode).toBe(1);
+		expect(await records()).toEqual([]);
+	});
+});
+
 describe("confirming who the preview said would receive the Project", () => {
 	/** Replaces studio with visitor in space-b, so the Space keeps the same number of members. */
 	async function swapStudioForVisitor(): Promise<void> {

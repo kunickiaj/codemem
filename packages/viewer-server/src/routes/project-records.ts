@@ -238,6 +238,7 @@ const APPLY_REFUSED = {
 	recipients_changed: "project_record_recipients_changed",
 	recipients_unverified: "project_record_recipients_unverified",
 	coordinator_outdated: "coordinator_outdated",
+	update_required: "codemem_update_required",
 } as const;
 
 async function applyChange(c: Context, store: MemoryStore, target: ProjectRecordAdminTarget) {

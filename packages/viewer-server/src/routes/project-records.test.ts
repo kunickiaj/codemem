@@ -707,12 +707,28 @@ describe("a reviewed Project change the server accepts or can't verify", () => {
 		expect(await coordinator.listProjectSpaces(GROUP)).toEqual([]);
 	});
 
+	it("passes on that codemem has to be updated to set a Space in this group", async () => {
+		const reviewed = await reviewedChange(garden("space-b"));
+		const send = globalThis.fetch;
+		vi.stubGlobal("fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) =>
+			/\/project-spaces\/reviewed(-access)?$/.test(String(input))
+				? Response.json({ error: "codemem_update_required" }, { status: 409 })
+				: send(input, init),
+		);
+
+		const response = await request("/apply", reviewed.body);
+
+		expect(response.status).toBe(409);
+		expect(await response.json()).toEqual({ error: "codemem_update_required" });
+		expect(await coordinator.listProjectSpaces(GROUP)).toEqual([]);
+	});
+
 	it("refuses a coordinator that cannot check the reviewed recipients when it writes", async () => {
 		const reviewed = await reviewedChange(garden("space-b"));
 		const send = globalThis.fetch;
 		// An older coordinator has no route for a reviewed write.
 		vi.stubGlobal("fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) =>
-			String(input).endsWith("/project-spaces/reviewed")
+			/\/project-spaces\/reviewed(-access)?$/.test(String(input))
 				? new Response("404 Not Found", { status: 404 })
 				: send(input, init),
 		);

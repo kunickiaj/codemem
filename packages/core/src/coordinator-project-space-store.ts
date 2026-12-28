@@ -74,6 +74,18 @@ export interface CoordinatorSetProjectSpaceInput {
 	 * before and after another admin files it and deletes the record, and only this tells them apart.
 	 */
 	reviewedLastChange?: number | null;
+	/**
+	 * The access revision of each affected Space as the admin's preview read it, or null for a
+	 * Space without managed access. When given, the change is refused unless each affected Space is
+	 * listed with the revision it has now, so any access change saved since the preview refuses the
+	 * write. Needs `reviewedAudience`.
+	 */
+	reviewedAccessRevisions?: readonly ReviewedSpaceRevision[];
+}
+
+export interface ReviewedSpaceRevision {
+	scope_id: string;
+	revision: number | null;
 }
 
 export interface CoordinatorListProjectSpaceChangesInput {
@@ -91,7 +103,9 @@ export type ProjectSpaceErrorCode =
 	| "project_space_unchanged"
 	| "project_space_revision_conflict"
 	| "project_space_audience_changed"
-	| "project_space_older_members";
+	| "project_space_older_members"
+	/** An adopted group takes a Space only from a write that checks access revisions. */
+	| "codemem_update_required";
 
 export class CoordinatorProjectSpaceError extends Error {
 	constructor(readonly code: ProjectSpaceErrorCode) {
@@ -132,6 +146,8 @@ interface NormalizedInput {
 	/** The reviewed members, or null for no check of them or of the reviewed last change. */
 	audienceJson: string | null;
 	lastChange: number | null;
+	/** The reviewed access revisions, or null for no check of them. */
+	revisionsJson: string | null;
 }
 
 const RECORDS = "coordinator_project_spaces";
@@ -140,6 +156,8 @@ const MAX_TEXT = 256;
 const MAX_EFFECT_ID = 128;
 const MAX_REMOTES = 64;
 const MAX_SOURCES = 64;
+/** The old Space, the new one and the sources. */
+const MAX_REVIEWED_SPACES = MAX_SOURCES + 2;
 const MAX_LIST = 1000;
 
 function cleanText(value: unknown, max: number): string | null {
@@ -177,21 +195,41 @@ function normalizeSources(
 const isRevision = (value: unknown): value is number =>
 	Number.isSafeInteger(value) && (value as number) >= 1;
 
-/** The reviewed members and last change the write checks, or nulls when the caller gives none. */
+/** The reviewed revisions as the statement reads them, or null when a Space is named twice. */
+function reviewedRevisionsJson(revisions: unknown): string | null {
+	if (!Array.isArray(revisions) || revisions.length > MAX_REVIEWED_SPACES) return null;
+	const spaces = new Map<string, number | null>();
+	for (const item of revisions as Array<Partial<ReviewedSpaceRevision> | null>) {
+		const { scope_id: scopeId, revision } = item ?? {};
+		if (typeof scopeId !== "string" || !scopeId || spaces.has(scopeId)) return null;
+		if (revision !== null && !isRevision(revision)) return null;
+		spaces.set(scopeId, revision);
+	}
+	return JSON.stringify([...spaces].map(([scope_id, revision]) => ({ scope_id, revision })));
+}
+
+/** What the reviewed write checks, or nulls for what the caller doesn't give. */
 async function normalizeReview(
 	input: CoordinatorSetProjectSpaceInput,
-): Promise<Pick<NormalizedInput, "audienceJson" | "lastChange">> {
-	const { reviewedAudience, reviewedLastChange: lastChange } = input;
-	if (reviewedAudience === undefined) return { audienceJson: null, lastChange: null };
+): Promise<Pick<NormalizedInput, "audienceJson" | "lastChange" | "revisionsJson">> {
+	const { reviewedAudience, reviewedLastChange: lastChange, reviewedAccessRevisions } = input;
+	const revisionsJson =
+		reviewedAccessRevisions === undefined ? null : reviewedRevisionsJson(reviewedAccessRevisions);
+	const badRevisions =
+		reviewedAccessRevisions !== undefined &&
+		(revisionsJson === null || reviewedAudience === undefined);
+	if (badRevisions) throw new CoordinatorProjectSpaceError("invalid_project_space_input");
+	if (reviewedAudience === undefined)
+		return { audienceJson: null, lastChange: null, revisionsJson };
 	const audienceJson = await reviewedAudienceJson(reviewedAudience);
 	if (audienceJson === null || (lastChange !== null && !isRevision(lastChange)))
 		throw new CoordinatorProjectSpaceError("invalid_project_space_input");
-	return { audienceJson, lastChange };
+	return { audienceJson, lastChange, revisionsJson };
 }
 
 function normalizeSetProjectSpaceInput(
 	input: CoordinatorSetProjectSpaceInput,
-): Omit<NormalizedInput, "audienceJson" | "lastChange"> {
+): Omit<NormalizedInput, "audienceJson" | "lastChange" | "revisionsJson"> {
 	const groupId = cleanText(input.groupId, MAX_TEXT);
 	const projectName = cleanText(input.projectName, MAX_TEXT);
 	const effectId = cleanText(input.effectId, MAX_EFFECT_ID);
@@ -307,6 +345,34 @@ const ACTIVE_SOURCES = `NOT EXISTS (
 	)
 )`;
 
+/**
+ * Each affected Space, old, new and source, is listed with the revision it has now, or the caller
+ * asked for no check.
+ */
+const ACCESS_AS_REVIEWED = `?13 IS NULL OR NOT EXISTS (
+	SELECT 1 FROM (
+		SELECT ?3 AS scope_id UNION SELECT ${CURRENT_SCOPE} UNION SELECT value FROM json_each(?10)
+	) affected
+	WHERE affected.scope_id IS NOT NULL AND NOT EXISTS (
+		SELECT 1 FROM json_each(?13) reviewed
+		WHERE json_extract(reviewed.value, '$.scope_id') = affected.scope_id
+			AND json_extract(reviewed.value, '$.revision') IS (
+				SELECT revision FROM coordinator_managed_scopes WHERE scope_id = affected.scope_id
+			)
+	)
+)`;
+
+/**
+ * An adopted group manages access itself, so there a write that sets a Space has to check access
+ * revisions. A deletion only withdraws access.
+ */
+const lacksAccessCheck = ({ scopeId, revisionsJson }: NormalizedInput) =>
+	scopeId !== null && revisionsJson === null;
+
+const GROUP_NOT_ADOPTED = `NOT EXISTS (
+	SELECT 1 FROM coordinator_group_access WHERE group_id = ?1 AND state = 'adopted'
+)`;
+
 /** The statements that record one change and apply it to the Project's record, in order. */
 function setProjectSpaceStatements(input: NormalizedInput, now: string): SqlStatement[] {
 	const values = [
@@ -322,6 +388,7 @@ function setProjectSpaceStatements(input: NormalizedInput, now: string): SqlStat
 		input.sourcesJson,
 		input.audienceJson,
 		input.lastChange,
+		input.revisionsJson,
 	];
 	return [
 		positional(
@@ -336,6 +403,8 @@ function setProjectSpaceStatements(input: NormalizedInput, now: string): SqlStat
 					AND (${EXPECTED_REVISION})
 					AND (${LAST_CHANGE_AS_REVIEWED})
 					AND (${AUDIENCE_AS_REVIEWED})
+					AND (${ACCESS_AS_REVIEWED})
+					AND (${lacksAccessCheck(input) ? GROUP_NOT_ADOPTED : "1"})
 					AND NOT (${UNCHANGED})
 					AND NOT EXISTS (${OLDER_MEMBER})`,
 			values,
@@ -389,8 +458,18 @@ function refusalStatements(input: NormalizedInput): Array<[ProjectSpaceErrorCode
 		input.sourcesJson,
 		input.audienceJson,
 		input.lastChange,
+		input.revisionsJson,
 	];
+	const update: Array<[ProjectSpaceErrorCode, SqlStatement]> = lacksAccessCheck(input)
+		? [
+				[
+					"codemem_update_required",
+					positional(`SELECT NOT (${GROUP_NOT_ADOPTED}) AS refused`, values),
+				],
+			]
+		: [];
 	return [
+		...update,
 		[
 			"project_space_scope_not_found",
 			positional(`SELECT NOT ((${ACTIVE_DESTINATION}) AND (${ACTIVE_SOURCES})) AS refused`, values),
@@ -405,7 +484,10 @@ function refusalStatements(input: NormalizedInput): Array<[ProjectSpaceErrorCode
 		],
 		[
 			"project_space_audience_changed",
-			positional(`SELECT NOT (${AUDIENCE_AS_REVIEWED}) AS refused`, values),
+			positional(
+				`SELECT NOT ((${AUDIENCE_AS_REVIEWED}) AND (${ACCESS_AS_REVIEWED})) AS refused`,
+				values,
+			),
 		],
 		[
 			"project_space_older_members",
@@ -539,6 +621,19 @@ export async function listProjectSpaces(
 }
 
 /** The revision of the Project's last change, a deletion included, or null when it has none. */
+export function listSpaceAccessRevisions(
+	sql: ProjectSpaceSql,
+	groupId: string,
+): Promise<Array<{ scope_id: string; revision: number }>> {
+	return sql.all(
+		positional(
+			`SELECT scope_id, revision FROM coordinator_managed_scopes
+				WHERE group_id = ?1 ORDER BY scope_id`,
+			[groupId],
+		),
+	);
+}
+
 export async function lastProjectSpaceChange(
 	sql: ProjectSpaceSql,
 	groupId: string,

@@ -9,6 +9,7 @@ import {
 	CoordinatorProjectSpaceError,
 	type CoordinatorSetProjectSpaceInput,
 	type ProjectSpaceErrorCode,
+	type ReviewedSpaceRevision,
 } from "./coordinator-project-space-store.js";
 import { isCurrentScopeMember } from "./coordinator-scope-authorization.js";
 import { type CoordinatorSignedRouteDeps, signedCaller } from "./coordinator-signed-route.js";
@@ -21,6 +22,8 @@ const ADMIN_PATH = "/v1/admin/groups/:group_id/project-spaces";
  * coordinator from before the check answers 404 instead of writing without it.
  */
 const REVIEWED_PATH = `${ADMIN_PATH}/reviewed`;
+/** Also checks each affected Space's access revision. Its own path, for the same reason. */
+const REVIEWED_ACCESS_PATH = `${ADMIN_PATH}/reviewed-access`;
 const MAX_BODY_BYTES = 16 * 1024;
 /** Room for the reviewed members, at a few hundred bytes each. */
 const MAX_REVIEWED_BODY_BYTES = 512 * 1024;
@@ -34,6 +37,7 @@ const ERROR_STATUS: Record<ProjectSpaceErrorCode, 400 | 404 | 409> = {
 	project_space_revision_conflict: 409,
 	project_space_audience_changed: 409,
 	project_space_older_members: 409,
+	codemem_update_required: 409,
 };
 
 type Deps = Pick<
@@ -105,6 +109,15 @@ function reviewedChangeFrom(data: Record<string, unknown>): ChangeBody | null {
 	return { ...change, reviewedAudience, reviewedLastChange };
 }
 
+/** A reviewed change that also names the access revision of each affected Space. */
+function reviewedAccessChangeFrom(data: Record<string, unknown>): ChangeBody | null {
+	const change = reviewedChangeFrom(data);
+	if (!change || !Array.isArray(data.reviewed_access_revisions)) return null;
+	// The store checks each revision.
+	const reviewedAccessRevisions = data.reviewed_access_revisions as ReviewedSpaceRevision[];
+	return { ...change, reviewedAccessRevisions };
+}
+
 async function setProjectSpace(
 	c: Context,
 	deps: Deps,
@@ -135,7 +148,10 @@ async function setProjectSpace(
 	}
 }
 
-/** The group's records and, for a `project_name`, that Project's last change. */
+/**
+ * The group's records and, for a `project_name`, that Project's last change and each Space's
+ * access revision.
+ */
 async function listForAdmin(c: Context, deps: Deps): Promise<Response> {
 	const denial = adminDenial(c, deps);
 	if (denial) return denial;
@@ -146,7 +162,12 @@ async function listForAdmin(c: Context, deps: Deps): Promise<Response> {
 		const records = await store.listProjectSpaces(groupId);
 		if (projectName === undefined) return c.json({ items: records });
 		const lastChange = await store.lastProjectSpaceChange(groupId, projectName);
-		return c.json({ items: records, last_change: lastChange });
+		const revisions = await store.listSpaceAccessRevisions(groupId);
+		return c.json({
+			items: records,
+			last_change: lastChange,
+			space_access_revisions: revisions,
+		});
 	} finally {
 		await store.close();
 	}
@@ -246,6 +267,12 @@ export function registerCoordinatorProjectSpaceRoutes(app: Hono, deps: Deps): vo
 	);
 	app.post(REVIEWED_PATH, (c) =>
 		setProjectSpace(c, deps, { maxBytes: MAX_REVIEWED_BODY_BYTES, read: reviewedChangeFrom }),
+	);
+	app.post(REVIEWED_ACCESS_PATH, (c) =>
+		setProjectSpace(c, deps, {
+			maxBytes: MAX_REVIEWED_BODY_BYTES,
+			read: reviewedAccessChangeFrom,
+		}),
 	);
 	app.get(ADMIN_PATH, (c) => listForAdmin(c, deps));
 	app.get(PROJECT_SPACES_PATH, (c) => readForMember(c, deps));

@@ -25,6 +25,7 @@ import {
 	spaceGoneMessage,
 	UNNAMED_OLDER_CLIENT_MESSAGE,
 	UNREACHABLE_MESSAGE,
+	UPDATE_REQUIRED_MESSAGE,
 	unchangedMessage,
 	unknownRemoteRow,
 	unverifiedMessage,
@@ -323,6 +324,7 @@ async function submitApply(
 			project_record_recipients_changed: accessChangedMessage(project),
 			project_record_recipients_unverified: unverifiedMessage(project),
 			coordinator_outdated: COORDINATOR_OUTDATED_MESSAGE,
+			codemem_update_required: UPDATE_REQUIRED_MESSAGE,
 			space_not_found: spaceGoneMessage(space),
 		};
 		showGlobalNotice(messages[code] ?? UNREACHABLE_MESSAGE, "warning");

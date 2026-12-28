@@ -62,6 +62,8 @@ export interface ProjectRecordEvidence {
 	records: CoordinatorProjectSpaceRecord[];
 	/** The revision of the Project's last change, a deletion included, or null when it has none. */
 	lastChange: number | null;
+	/** Each Space's access revision. Absent or null from a coordinator that gives none. */
+	accessRevisions?: ReadonlyMap<string, number> | null;
 	scopes: CoordinatorScope[];
 	/**
 	 * Memberships of the Spaces the change touches: the old and new Spaces, and the coordinator

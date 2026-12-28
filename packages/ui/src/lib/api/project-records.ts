@@ -57,6 +57,8 @@ export interface ProjectRecordPreview {
 	unknown: string[];
 	/** Whether the coordinator says who would receive the Project. When false it can't be applied. */
 	recipients_verified: boolean;
+	/** The coordinator is older: it won't check the Spaces' access revisions when it saves. */
+	access_unchecked?: boolean;
 	/** Names this change and its recipients. The server refuses it once either has changed. */
 	review_digest: string;
 }

@@ -5,6 +5,7 @@
  */
 import { createHmac, randomBytes } from "node:crypto";
 import type { ReviewedSpaceMember } from "./coordinator-project-space-audience.js";
+import type { ReviewedSpaceRevision } from "./coordinator-project-space-store.js";
 import {
 	currentMembers,
 	type ProjectRecordEvidence,
@@ -18,6 +19,28 @@ export interface ReviewedCoordinator {
 	groupId: string;
 }
 
+/** The old, new and source Spaces of the previewed change. */
+function affectedScopeIds(preview: ProjectRecordPreview): string[] {
+	const affected = [
+		preview.current?.scope_id,
+		preview.proposed.scope_id,
+		...preview.source_scope_ids,
+	];
+	return [...new Set(affected)].filter((scopeId): scopeId is string => !!scopeId).sort();
+}
+
+/** The access revision of each affected Space, or undefined when the coordinator gives none. */
+export function affectedAccessRevisions(
+	preview: ProjectRecordPreview,
+	{ accessRevisions }: ProjectRecordEvidence,
+): ReviewedSpaceRevision[] | undefined {
+	if (!accessRevisions) return undefined;
+	return affectedScopeIds(preview).map((scope_id) => ({
+		scope_id,
+		revision: accessRevisions.get(scope_id) ?? null,
+	}));
+}
+
 /**
  * Every current member of the old, new and source Spaces. A member the coordinator does not list
  * as a device is left out: the preview marks its recipients unverified, which refuses the change.
@@ -27,13 +50,7 @@ export function affectedMembers(
 	evidence: ProjectRecordEvidence,
 ): ReviewedSpaceMember[] {
 	const devices = new Map(evidence.devices.map((device) => [device.device_id, device]));
-	const affected = [
-		preview.current?.scope_id,
-		preview.proposed.scope_id,
-		...preview.source_scope_ids,
-	];
-	const scopeIds = [...new Set(affected)].filter((scopeId): scopeId is string => !!scopeId).sort();
-	return scopeIds.flatMap((scopeId) =>
+	return affectedScopeIds(preview).flatMap((scopeId) =>
 		[...currentMembers(evidence, scopeId)].sort().flatMap((deviceId) => {
 			const device = devices.get(deviceId);
 			if (!device) return [];
@@ -106,7 +123,15 @@ export function projectRecordDeletionDigest(
 export function projectRecordReviewDigest(
 	coordinator: ReviewedCoordinator,
 	preview: ProjectRecordPreview,
-	{ members, lastChange }: { members: readonly ReviewedSpaceMember[]; lastChange: number | null },
+	{
+		members,
+		lastChange,
+		accessRevisions,
+	}: {
+		members: readonly ReviewedSpaceMember[];
+		lastChange: number | null;
+		accessRevisions?: readonly ReviewedSpaceRevision[];
+	},
 ): string {
 	const { current, proposed } = preview;
 	if (proposed.scope_id === null)
@@ -121,5 +146,6 @@ export function projectRecordReviewDigest(
 		last_change: lastChange,
 		proposed: [proposed.scope_id, proposed.approved_remotes],
 		recipients: reviewedRecipients(preview, members),
+		access_revisions: accessRevisions ?? null,
 	});
 }

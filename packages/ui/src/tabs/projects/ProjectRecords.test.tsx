@@ -446,6 +446,11 @@ describe("the preview", () => {
 		],
 		[409, "coordinator_outdated", "Update the coordinator before changing a Project's Space."],
 		[404, "space_not_found", "Garden team no longer exists. Choose another Space."],
+		[
+			409,
+			"codemem_update_required",
+			"Update codemem before changing a Project's Space. This group's coordinator manages access.",
+		],
 		[503, "coordinator_unavailable", "Can't reach the coordinator. Try again."],
 	])("reports a %i %s from the coordinator", async (status, error, message) => {
 		routes[`POST ${PATH}/apply`] = { status, body: { error } };
@@ -521,6 +526,16 @@ it("can't confirm a change whose recipients the coordinator can't list", async (
 	).toEqual(["Can't confirm who would receive garden", "Unknown device: ghost"]);
 	expect(button("Move garden")).toBeUndefined();
 	expect(button("Change unavailable")?.disabled).toBe(true);
+});
+
+it("says once that an older coordinator doesn't check other access changes", async () => {
+	await openPreview(preview({ access_unchecked: true }));
+
+	const warnings = [...document.querySelectorAll(".project-record-warning")].filter((item) =>
+		item.textContent?.startsWith("This coordinator is older."),
+	);
+	expect(warnings).toHaveLength(1);
+	expect(button("Move garden")?.disabled).toBe(false);
 });
 
 it("says the coordinator is waiting when the preview can't name the older device", async () => {

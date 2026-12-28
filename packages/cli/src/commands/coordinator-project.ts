@@ -149,6 +149,9 @@ async function confirmChange(
 	return p.isCancel(approved) || approved !== true ? "not_confirmed" : null;
 }
 
+const ACCESS_UNCHECKED =
+	"This coordinator is older. It checks which devices have access when it writes the record, but not other access changes to these Spaces. Upgrade the coordinator to add that check.";
+
 const RESULT_TEXT: Record<ChangeResult, string> = {
 	recorded: "Recorded. Each device refiles its memories of this Project on its next sync.",
 	unchanged: "The record already says this. Nothing changed.",
@@ -162,6 +165,8 @@ const RESULT_TEXT: Record<ChangeResult, string> = {
 		"Can't confirm which devices would receive this Project. Nothing was written. Fix the evidence listed in the preview, then run the command again.",
 	coordinator_outdated:
 		"This coordinator can't check the reviewed devices when it writes the record. Nothing was written. Upgrade the coordinator, then run the command again.",
+	update_required:
+		"This group's coordinator manages access, and this version of codemem can't file a Project there. Nothing was written. Update codemem, then run the command again.",
 	not_confirmed: "Nothing changed. Rerun with --yes to apply this preview.",
 	needs_review:
 		"The evidence is incomplete. Review it and confirm in a terminal; --yes does not apply it. Nothing changed.",
@@ -174,6 +179,7 @@ const FAILED: ReadonlySet<ChangeResult> = new Set([
 	"recipients_changed",
 	"recipients_unverified",
 	"coordinator_outdated",
+	"update_required",
 ]);
 
 function report(options: Options, preview: ProjectRecordPreview, result: ChangeResult): void {
@@ -194,6 +200,7 @@ async function changeRecord(proposal: ProjectRecordProposal, options: Options): 
 			previewProjectRecord(store.db, target, proposal, () => store.ownershipFilterContext()),
 		);
 		if (!options.json) console.log(projectRecordPreviewLines(preview).join("\n"));
+		if (!options.json && preview.access_unchecked) p.log.warn(ACCESS_UNCHECKED);
 		if (preview.unchanged) return report(options, preview, "unchanged");
 		const held = await confirmChange(options, preview);
 		if (held) return report(options, preview, held);
