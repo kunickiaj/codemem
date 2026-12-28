@@ -1,3 +1,4 @@
+import { REFUSAL_EXPORT_VERSION } from "./adoption-refusal-export-format.js";
 import type { Database } from "./db.js";
 import { scopeDeviceRefusals } from "./scope-device-admission.js";
 import type { ScopeRefusal } from "./scope-refusal.js";
@@ -14,8 +15,6 @@ import { isTeamRecoveryHeld } from "./team-recovery-holds.js";
  * What this machine refuses in a coordinator group, and the Teams behind it. Only an admin device
  * knows this, so the preview of an adoption needs it from each of them. It holds no display names.
  */
-
-export const REFUSAL_EXPORT_VERSION = 1;
 
 export interface ExportedRefusal extends ScopeRefusal {
 	readonly deviceId: string;

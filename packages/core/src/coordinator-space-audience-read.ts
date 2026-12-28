@@ -70,20 +70,21 @@ type Rows = {
 	[evidence: `evidence${number}`]: unknown[];
 };
 
-const accessRead = (groupId: string): AuthRead => ({
+export const accessRead = (groupId: string): AuthRead => ({
 	sql: `SELECT json_object('state', state, 'coordinatorId', coordinator_id) AS row
 	 FROM main.coordinator_group_access WHERE group_id = ? ORDER BY row`,
 	values: [groupId],
 });
-const groupReads = (groupId: string, options: StorageLayoutOptions) => ({
-	storage: {
-		sql: `SELECT json_object(
+export const storageRead = (options: StorageLayoutOptions): AuthRead => ({
+	sql: `SELECT json_object(
 		  'audiences', (${options.checkTemp ? SQLITE_SPACE_AUDIENCE_PRESENT_SQL : SPACE_AUDIENCE_PRESENT_SQL}),
 		  'markers', (${options.checkTemp ? SQLITE_MANAGED_SCOPE_STORAGE_PRESENT_SQL : MANAGED_SCOPE_STORAGE_PRESENT_SQL}),
 		  'accountHistory', ${ACCOUNT_HISTORY_PRESENT_SQL}
 		 ) AS row`,
-		values: [],
-	},
+	values: [],
+});
+const groupReads = (groupId: string, options: StorageLayoutOptions) => ({
+	storage: storageRead(options),
 	access: accessRead(groupId),
 	additions: {
 		sql: `SELECT json_object('any', EXISTS (
@@ -97,7 +98,7 @@ const groupReads = (groupId: string, options: StorageLayoutOptions) => ({
 	},
 });
 
-const spaceReads = ({ sql: ids, values }: IdSource) => ({
+export const spaceReads = ({ sql: ids, values }: IdSource) => ({
 	headers: {
 		sql: `SELECT json_object('scopeId', m.scope_id, 'coordinatorId', m.coordinator_id,
 		  'groupId', m.group_id, 'revision', m.revision, 'active', EXISTS (
@@ -224,14 +225,14 @@ function groupCoordinator({ access }: Pick<Rows, "access">): string | null {
 	return group?.state === "adopted" ? group.coordinatorId : null;
 }
 
-const named = <Name extends "extra" | "evidence">(name: Name, reads: readonly AuthRead[]) =>
+export const named = <Name extends "extra" | "evidence">(name: Name, reads: readonly AuthRead[]) =>
 	reads.map((read, index) => [`${name}${index}` as const, read] as const);
 
 /**
  * Measures what each read would return, because D1 can't collect more than 2 MB into one value.
  * Reading a list that is larger fails without saying why.
  */
-async function fitsInValues(
+export async function fitsInValues(
 	backend: AudienceReadBackend,
 	reads: readonly AuthRead[],
 ): Promise<boolean> {

@@ -151,6 +151,10 @@ import {
 	listedGroups,
 } from "./coordinator-group-access-gate.js";
 import {
+	type GroupAdoptionOperations,
+	groupAdoptionOperations,
+} from "./coordinator-group-adoption-read.js";
+import {
 	type GroupViewRequester,
 	type GroupViewResult,
 	readGroupView,
@@ -2178,6 +2182,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 	private readonly controllerBackend: AuthLinkBackend;
 	readonly spaceAudiences: SpaceAudienceOperations;
 	readonly spaceCoordinatorIds: SpaceCoordinatorIdOperations;
+	readonly groupAdoption: GroupAdoptionOperations;
 	readonly teamRosters: TeamRosterEditOperations;
 	private readonly accountChangesCapability: AccountChangeOperations;
 	readonly db: D1DatabaseLike;
@@ -2217,6 +2222,7 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		this.db = db;
 		this.spaceAudiences = spaceAudienceOperations(createRawD1AuthLinkBackend(db));
 		this.spaceCoordinatorIds = spaceCoordinatorIdOperations(createRawD1AuthLinkBackend(db));
+		this.groupAdoption = groupAdoptionOperations(createRawD1AuthLinkBackend(db));
 		this.teamRosters = teamRosterEditOperations(createRawD1AuthLinkBackend(db));
 		const inviteTokenKeys = options.inviteTokenKeys;
 		this.inviteTokens = new InviteTokenStorage(
