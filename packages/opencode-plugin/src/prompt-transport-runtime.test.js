@@ -612,6 +612,43 @@ it.each(["disabled", "unavailable", "conflicting"])(
 	},
 );
 
+it("writes a usage record through the CLI when the database is busy, and keeps using the Viewer", async () => {
+	// Arrange
+	const runtime = await fixture();
+	const posts = [];
+	fetch.mockImplementation(async (_url, init) => {
+		if (init.method === "GET") return response(compatibleProfile());
+		const body = JSON.parse(init.body);
+		posts.push(body.action ?? "pack");
+		if (!body.action)
+			return response({ pack_text: "retrieved context", metrics: { total_items: 1 } });
+		return response(
+			{
+				ok: false,
+				errorCode: "retrieval_ledger_delivery_write_failed",
+				reason: "storage_unavailable",
+			},
+			503,
+		);
+	});
+	const turn = async (id) => {
+		const content = [{ type: "text", text: query }];
+		await transformV2Context(runtime, {
+			sessionID: "session-sentinel",
+			system: [],
+			messages: [{ id, role: "user", content }],
+		});
+		await drain();
+	};
+	// Act
+	await turn("first");
+	await turn("second");
+	// Assert: both prompts asked the Viewer, and the CLI wrote what it couldn't.
+	expect(posts.filter((post) => post === "pack")).toHaveLength(2);
+	expect(commands("pack")).toHaveLength(0);
+	expect(commands("prompt-pack-ledger").length).toBeGreaterThan(0);
+});
+
 it("counts successful viewer packs silently and does not invoke CLI fallback", async () => {
 	// Arrange
 	const runtime = await fixture();
