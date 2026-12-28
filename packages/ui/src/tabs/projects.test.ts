@@ -1180,7 +1180,10 @@ describe("Projects inventory Space column", () => {
 		await projectRecordsSettled();
 
 		// Each load reads the records list, then the Split Projects list.
-		expect(fetch.mock.calls.map(([url]) => url.replace(/^.*\/v1/u, ""))).toEqual([
+		const recordReads = fetch.mock.calls
+			.map(([url]) => url)
+			.filter((url) => url.includes("/project-records/"));
+		expect(recordReads.map((url) => url.replace(/^.*\/v1/u, ""))).toEqual([
 			"",
 			"/review",
 			"",

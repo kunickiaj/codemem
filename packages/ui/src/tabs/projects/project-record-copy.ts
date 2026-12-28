@@ -82,6 +82,9 @@ export const accessChangedMessage = (project: string) =>
 export const unverifiedMessage = (project: string) =>
 	`Can't confirm who would receive ${project}. Preview again for details.`;
 
+export const unconfirmedMessage = (project: string) =>
+	`Couldn't confirm whether the change to ${project} was saved. Check the Space column.`;
+
 export const COORDINATOR_OUTDATED_MESSAGE =
 	"Update the coordinator before changing a Project's Space.";
 

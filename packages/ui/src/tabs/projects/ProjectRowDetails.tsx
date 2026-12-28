@@ -16,6 +16,7 @@ import {
 	projectHeading,
 	relationshipLabel,
 } from "./project-view";
+import { openShareProject, useAdoptedSharing } from "./share-project-dialog";
 
 interface ProjectRowDetailsProps {
 	callbacks: ProjectInventoryCallbacks;
@@ -196,8 +197,36 @@ function ForgetConfirmation({
 	);
 }
 
+/** In an adopted group this device's admin shares through the coordinator. */
+function ShareAction({ callbacks, model, view }: DetailsContentProps) {
+	const { project } = model;
+	const adopted = useAdoptedSharing();
+	const name = project.project;
+	if (adopted && name)
+		return (
+			<button
+				className="settings-button"
+				onClick={(event) => openShareProject(name, event.currentTarget)}
+				type="button"
+			>
+				Share
+			</button>
+		);
+	return (
+		<button
+			className="settings-button"
+			disabled={!view.shareInventoryReady}
+			onClick={() => callbacks.shareProject(project.workspace_identity)}
+			title={view.shareInventoryReady ? undefined : "The complete project list is unavailable."}
+			type="button"
+		>
+			{EXACT_PROJECT_SHARES_PAUSED ? PROJECT_SHARES_PAUSED_ACTION : "Share"}
+		</button>
+	);
+}
+
 function ProjectDetailsActions(props: DetailsContentProps) {
-	const { callbacks, model, view } = props;
+	const { callbacks, model } = props;
 	const { project } = model;
 	const assignable = isAssignable(project);
 	const canShare =
@@ -207,17 +236,7 @@ function ProjectDetailsActions(props: DetailsContentProps) {
 		!project.guardrail_warnings.some((warning) => warning.requires_confirmation);
 	return (
 		<div className="project-inventory-actions">
-			{canShare ? (
-				<button
-					className="settings-button"
-					disabled={!view.shareInventoryReady}
-					onClick={() => callbacks.shareProject(project.workspace_identity)}
-					title={view.shareInventoryReady ? undefined : "The complete project list is unavailable."}
-					type="button"
-				>
-					{EXACT_PROJECT_SHARES_PAUSED ? PROJECT_SHARES_PAUSED_ACTION : "Share"}
-				</button>
-			) : null}
+			{canShare ? <ShareAction {...props} /> : null}
 			{assignable ? (
 				<>
 					<ProjectSecondaryActions callbacks={callbacks} model={model} />

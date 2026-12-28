@@ -5,9 +5,9 @@ import { createReadDeadline, waitForAbort } from "../read-request";
 import { readJsonPayload } from "./internal";
 
 const PATH = "/api/sync/space-access";
-const REVIEW_DEADLINE_MS = 45_000;
+export const REVIEW_DEADLINE_MS = 45_000;
 /** Longer than the server's own waits for the coordinator during a save, so that it can answer. */
-const SAVE_DEADLINE_MS = 90_000;
+export const SAVE_DEADLINE_MS = 90_000;
 
 export interface ManagedSpace {
 	groupId: string;
@@ -72,7 +72,21 @@ export interface SpaceAccessEdit {
 	removeOldEntries: string[];
 }
 
-export class SpaceAccessError extends Error {}
+export type SpaceAccessCommit = SpaceAccessEdit & {
+	digest: string;
+	projectsDigest: string;
+	adminDevicesUpgraded: boolean;
+};
+
+export class SpaceAccessError extends Error {
+	constructor(
+		message: string,
+		/** The filed Projects that a refusal is about. */
+		readonly projects?: readonly string[],
+	) {
+		super(message);
+	}
+}
 
 const isText = (value: unknown) => typeof value === "string";
 const isTexts = (value: unknown) => Array.isArray(value) && value.every(isText);
@@ -111,21 +125,26 @@ async function answerFrom<T>(url: string, init: RequestInit = {}, deadlineMs?: n
 	}
 }
 
-async function request<T>(
+export async function request<T>(
 	url: string,
 	failure: string,
 	init?: RequestInit,
 	deadlineMs?: number,
 ): Promise<T> {
-	const answer = await answerFrom<T & { detail?: unknown }>(url, init, deadlineMs).catch(() => {
+	type Answer = T & { detail?: unknown; projects?: unknown };
+	const answer = await answerFrom<Answer>(url, init, deadlineMs).catch(() => {
 		throw new SpaceAccessError(failure);
 	});
 	const { response, payload } = answer;
 	if (response.ok) return payload;
-	throw new SpaceAccessError(typeof payload.detail === "string" ? payload.detail : failure);
+	const { detail, projects } = payload;
+	throw new SpaceAccessError(
+		typeof detail === "string" ? detail : failure,
+		isTexts(projects) ? (projects as string[]) : undefined,
+	);
 }
 
-const post = (body: object): RequestInit => ({
+export const post = (body: object): RequestInit => ({
 	method: "POST",
 	headers: { "Content-Type": "application/json" },
 	body: JSON.stringify(body),
@@ -152,29 +171,24 @@ export async function loadSpaceAccess(space: ManagedSpace, signal?: AbortSignal)
 	return body as SpaceAccess;
 }
 
-export async function previewSpaceAccess(space: ManagedSpace, edit: SpaceAccessEdit) {
+/** Reviews a change at this address, which is a Space's or a new Project's. */
+export async function previewAccessAt(url: string, edit: SpaceAccessEdit) {
 	const failure = "Couldn't review the change. Nothing was saved.";
-	const body = await request<Partial<SpaceAccessPreview>>(
-		`${spacePath(space)}/preview`,
-		failure,
-		post(edit),
-		REVIEW_DEADLINE_MS,
-	);
+	type Answer = Partial<SpaceAccessPreview>;
+	const body = await request<Answer>(url, failure, post(edit), REVIEW_DEADLINE_MS);
 	if (!isPreview(body)) throw new SpaceAccessError(failure);
 	return body;
 }
 
-export async function commitSpaceAccess(
-	space: ManagedSpace,
-	change: SpaceAccessEdit & {
-		digest: string;
-		projectsDigest: string;
-		adminDevicesUpgraded: boolean;
-	},
-) {
+export async function commitAccessAt(url: string, change: SpaceAccessCommit) {
 	const failure = "Couldn't confirm the change. Reload the page to see who has access now.";
-	const url = `${spacePath(space)}/commit`;
 	const saved = await request<{ revision?: unknown }>(url, failure, post(change), SAVE_DEADLINE_MS);
 	// A success that isn't the server's own, such as a proxy's page, says nothing about the save.
 	if (saved.revision !== change.revision + 1) throw new SpaceAccessError(failure);
 }
+
+export const previewSpaceAccess = (space: ManagedSpace, edit: SpaceAccessEdit) =>
+	previewAccessAt(`${spacePath(space)}/preview`, edit);
+
+export const commitSpaceAccess = (space: ManagedSpace, change: SpaceAccessCommit) =>
+	commitAccessAt(`${spacePath(space)}/commit`, change);

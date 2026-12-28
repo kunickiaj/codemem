@@ -452,6 +452,11 @@ describe("the preview", () => {
 			"Update codemem before changing a Project's Space. This group's coordinator manages access.",
 		],
 		[503, "coordinator_unavailable", "Can't reach the coordinator. Try again."],
+		[
+			502,
+			"project_record_unconfirmed",
+			"Couldn't confirm whether the change to garden was saved. Check the Space column.",
+		],
 	])("reports a %i %s from the coordinator", async (status, error, message) => {
 		routes[`POST ${PATH}/apply`] = { status, body: { error } };
 		await openPreview(preview());

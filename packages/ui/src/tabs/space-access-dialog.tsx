@@ -1,5 +1,5 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useId, useState } from "preact/hooks";
+import { useEffect, useId, useMemo, useState } from "preact/hooks";
 import { DialogCloseButton } from "../components/primitives/dialog-close-button";
 import { RadixDialog } from "../components/primitives/radix-dialog";
 import {
@@ -9,6 +9,8 @@ import {
 	type ManagedSpace,
 	previewSpaceAccess,
 	type SpaceAccess,
+	type SpaceAccessCommit,
+	type SpaceAccessEdit,
 	SpaceAccessError,
 	type SpaceAccessPreview,
 } from "../lib/api/space-access";
@@ -25,7 +27,7 @@ type Step =
 	| ({ name: "choose" } & Choices)
 	| ({ name: "review"; preview: SpaceAccessPreview } & Choices)
 	| { name: "saved" }
-	| { name: "failed"; message: string };
+	| { name: "failed"; message: string; projects?: readonly string[] };
 
 type Device = SpaceAccess["devices"][number];
 type Choose = Extract<Step, { name: "choose" }>;
@@ -36,14 +38,27 @@ const messageFor = (error: unknown) =>
 		? error.message
 		: "Couldn't finish the request. Reload the page to see who has access now.";
 
-function useSpaceAccess(target: ManagedSpace, onSaved: () => void) {
+/** The calls behind the steps. It has to keep its identity, or the steps start again. */
+export interface AccessCalls {
+	load(signal: AbortSignal): Promise<SpaceAccess>;
+	preview(edit: SpaceAccessEdit): Promise<SpaceAccessPreview>;
+	commit(change: SpaceAccessCommit): Promise<void>;
+}
+
+const failed = (error: unknown): Step => ({
+	name: "failed",
+	message: messageFor(error),
+	projects: error instanceof SpaceAccessError ? error.projects : undefined,
+});
+
+export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 	const [step, setStep] = useState<Step>({ name: "loading" });
 	const [busy, setBusy] = useState(false);
 	const [attempt, setAttempt] = useState(0);
 	useEffect(() => {
 		const read = new AbortController();
 		setStep({ name: "loading" });
-		void loadSpaceAccess(target, read.signal).then(
+		void calls.load(read.signal).then(
 			(space) => {
 				if (read.signal.aborted) return;
 				const chosen = space.devices.filter((device) => device.selected);
@@ -51,18 +66,18 @@ function useSpaceAccess(target: ManagedSpace, onSaved: () => void) {
 				setStep({ name: "choose", space, selected, removed: new Set() });
 			},
 			(error) => {
-				if (!read.signal.aborted) setStep({ name: "failed", message: messageFor(error) });
+				if (!read.signal.aborted) setStep(failed(error));
 			},
 		);
 		return () => read.abort();
-	}, [target, attempt]);
+	}, [calls, attempt]);
 
 	const run = async (work: () => Promise<Step>) => {
 		setBusy(true);
 		try {
 			setStep(await work());
 		} catch (error) {
-			setStep({ name: "failed", message: messageFor(error) });
+			setStep(failed(error));
 		} finally {
 			setBusy(false);
 		}
@@ -80,14 +95,14 @@ function useSpaceAccess(target: ManagedSpace, onSaved: () => void) {
 		reload: () => setAttempt((previous) => previous + 1),
 		review: (choose: Choose) =>
 			run(async () => {
-				const preview = await previewSpaceAccess(target, editOf(choose));
+				const preview = await calls.preview(editOf(choose));
 				return { ...choose, name: "review", preview };
 			}),
 		save: (review: Review, adminDevicesUpgraded: boolean) =>
 			run(async () => {
 				const { digest, projectsDigest } = review.preview;
 				const reviewed = { digest, projectsDigest, adminDevicesUpgraded };
-				await commitSpaceAccess(target, { ...editOf(review), ...reviewed });
+				await calls.commit({ ...editOf(review), ...reviewed });
 				onSaved();
 				return { name: "saved" };
 			}),
@@ -210,7 +225,7 @@ const escaped = (character: string) =>
 /** A name in quotes, with escapes, so that two names never read alike for hidden characters. */
 const quoted = (name: string) => JSON.stringify(name).replace(UNSEEN, escaped);
 
-function FiledProjects({ projects }: { projects: readonly string[] | null }) {
+export function FiledProjects({ projects }: { projects: readonly string[] | null }) {
 	if (projects === null)
 		return (
 			<p className="small">
@@ -288,7 +303,7 @@ function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 	);
 }
 
-function StepContent({ flow }: { flow: Flow }): ComponentChildren {
+export function AccessSteps({ flow }: { flow: Flow }): ComponentChildren {
 	const { step } = flow;
 	switch (step.name) {
 		case "loading":
@@ -303,6 +318,7 @@ function StepContent({ flow }: { flow: Flow }): ComponentChildren {
 			return (
 				<>
 					<p role="alert">{step.message}</p>
+					{step.projects ? <FiledProjects projects={step.projects} /> : null}
 					<button className="settings-button" onClick={flow.reload} type="button">
 						Start again
 					</button>
@@ -313,14 +329,25 @@ function StepContent({ flow }: { flow: Flow }): ComponentChildren {
 
 export function SpaceAccessDialog({
 	target,
+	note,
 	onClose,
 	onSaved,
 }: {
 	target: ManagedSpace;
+	/** Shown above the devices. */
+	note?: ComponentChildren;
 	onClose: () => void;
 	onSaved: () => void;
 }) {
-	const flow = useSpaceAccess(target, onSaved);
+	const calls = useMemo<AccessCalls>(
+		() => ({
+			load: (signal) => loadSpaceAccess(target, signal),
+			preview: (edit) => previewSpaceAccess(target, edit),
+			commit: (change) => commitSpaceAccess(target, change),
+		}),
+		[target],
+	);
+	const flow = useSpaceAccess(calls, onSaved);
 	const titleId = useId();
 	const close = () => {
 		// A save in progress is waited for, so that its result is seen.
@@ -344,7 +371,8 @@ export function SpaceAccessDialog({
 					<DialogCloseButton ariaLabel="Close" disabled={flow.busy} onClick={close} />
 				</div>
 				<div aria-busy={flow.busy} className="modal-body">
-					<StepContent flow={flow} />
+					{note}
+					<AccessSteps flow={flow} />
 				</div>
 			</div>
 		</RadixDialog>
