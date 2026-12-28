@@ -126,6 +126,8 @@ async function coordinator(state: "adopted" | "open" = "adopted") {
 type Answer = Record<string, unknown> & {
 	devices?: unknown[];
 	revision?: number;
+	gains?: unknown[];
+	staysRemoved?: unknown[];
 	inventory?: string;
 	digest?: string;
 	needsUpgradeConfirmation?: boolean;
@@ -176,7 +178,7 @@ describe("Space access in an adopted group", () => {
 	it("previews who gains and loses access, then saves that", async () => {
 		const { laptop, phone, access } = await coordinator();
 		const { edit, preview } = await review([phone.deviceId]);
-		expect(preview).toMatchObject({ gains: ["Phone"], loses: ["Laptop"] });
+		expect(preview).toMatchObject({ gains: [{ name: "Phone" }], loses: [{ name: "Laptop" }] });
 		expect(access()).toEqual([laptop.deviceId]);
 
 		const saved = await call(`${ONE}/commit`, {
@@ -236,6 +238,54 @@ describe("what the person saw of a change to Space access", () => {
 			expect.objectContaining({ deviceId: laptop.deviceId, selected: false, keyChanged: true }),
 		);
 	});
+});
+
+describe("how Space access shows devices and their keys", () => {
+	it("shows enough of two IDs that start alike", async () => {
+		const { remote } = await coordinator();
+		for (const suffix of ["one", "two"])
+			await remote.store.enrollDevice(GROUP, {
+				...deviceKey(`same-start-${suffix}`),
+				deviceId: `shared-prefix-${suffix}`,
+				displayName: "Laptop",
+			});
+		const { body } = await call(ONE);
+		const shown = (body.devices as Array<{ deviceId: string; shortId: string }>).filter((device) =>
+			device.deviceId.startsWith("shared-prefix-"),
+		);
+		expect(shown.map((device) => device.shortId).sort()).toEqual([
+			"shared-prefix-o",
+			"shared-prefix-t",
+		]);
+	});
+
+	it("drops the old entry of a changed key only when the person says so", async () => {
+		const { laptop, phone, remote } = await coordinator();
+		const stale = "a".repeat(64);
+		const entries = () =>
+			remote.db
+				.prepare("SELECT key_fingerprint FROM coordinator_space_audience_entries")
+				.pluck()
+				.all();
+		remote.db
+			.prepare("UPDATE coordinator_space_audience_entries SET key_fingerprint = ?")
+			.run(stale);
+		const { body: space } = await call(ONE);
+		const edit = {
+			revision: space.revision,
+			inventory: space.inventory,
+			deviceIds: [phone.deviceId],
+		};
+
+		expect(await errorOf(`${ONE}/preview`, edit)).toEqual([409, "space_access_key_choice_needed"]);
+		expect(entries()).toEqual([stale]);
+
+		const chosen = { ...edit, removeOldEntries: [laptop.deviceId] };
+		const { body: preview } = await call(`${ONE}/preview`, chosen);
+		const body = { ...chosen, digest: preview.digest, adminDevicesUpgraded: true };
+		expect((await call(`${ONE}/commit`, body)).status).toBe(200);
+		expect(entries()).toEqual([phone.fingerprint]);
+	});
 
 	it("tells apart two devices with one name", async () => {
 		const { phone, remote } = await coordinator();
@@ -243,7 +293,9 @@ describe("what the person saw of a change to Space access", () => {
 			.prepare("UPDATE enrolled_devices SET display_name = 'Laptop' WHERE device_id = ?")
 			.run(phone.deviceId);
 		const { preview } = await review([phone.deviceId]);
-		expect(preview.gains).toEqual([`Laptop (${phone.deviceId.slice(0, 8)})`]);
+		const [gained] = preview.gains as Array<{ name: string; shortId: string }>;
+		expect(gained).toEqual({ name: "Laptop", shortId: expect.any(String) });
+		expect(phone.deviceId.startsWith(gained?.shortId ?? "none")).toBe(true);
 	});
 
 	it("names a chosen device that was removed earlier and stays without access", async () => {
@@ -252,7 +304,7 @@ describe("what the person saw of a change to Space access", () => {
 		const body = { ...first.edit, digest: first.preview.digest, adminDevicesUpgraded: true };
 		expect((await call(`${ONE}/commit`, body)).status).toBe(200);
 		const again = await review([phone.deviceId, laptop.deviceId]);
-		expect(again.preview.staysRemoved).toEqual(["Laptop"]);
+		expect(again.preview.staysRemoved).toMatchObject([{ name: "Laptop" }]);
 	});
 
 	it("doesn't say that nothing was saved when the answer to a save is an error", async () => {
