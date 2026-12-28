@@ -2,6 +2,7 @@ import type { CoordinatorAuthSchemaStore } from "./coordinator-auth-schema.js";
 import type { CoordinatorDeviceRemovalStore } from "./coordinator-device-removal.js";
 import type { CoordinatorDeviceRevocationStore } from "./coordinator-device-revocation.js";
 import type { GroupAccessState } from "./coordinator-group-access-gate.js";
+import type { GroupAdoptionOperations } from "./coordinator-group-adoption-read.js";
 import type { GroupViewRequester, GroupViewResult } from "./coordinator-group-view.js";
 import type { CoordinatorInviteRevocationStore } from "./coordinator-invite-revocation.js";
 import type { InviteTokenLookupFence } from "./coordinator-invite-token-fence.js";
@@ -597,6 +598,8 @@ export interface CoordinatorStore
 	): Promise<SourceAttachmentRecoveryResult>;
 	/** Reads and edits who a Space admits, in a group that manages its Spaces here. */
 	readonly spaceAudiences?: SpaceAudienceOperations;
+	/** Previews what the coordinator would change when it starts to manage a group's Spaces. */
+	readonly groupAdoption?: GroupAdoptionOperations;
 	/** Fills in the coordinator's own ID on a Space that was created without one. */
 	readonly spaceCoordinatorIds?: SpaceCoordinatorIdOperations;
 	/** Reads and edits a Team's roster, in a group that manages its Spaces here. */

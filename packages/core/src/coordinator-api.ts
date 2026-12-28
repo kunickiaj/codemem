@@ -71,6 +71,7 @@ import {
 	registerCoordinatorDeviceSetupRoutes,
 } from "./coordinator-device-setup-http.js";
 import { ed25519KeyIdForRevocation } from "./coordinator-ed25519-key-id-compat.js";
+import { registerCoordinatorGroupAdoptionRoutes } from "./coordinator-group-adoption-route.js";
 import { groupViewResponse } from "./coordinator-group-view-response.js";
 import { registerCoordinatorInviteRevocationRoute } from "./coordinator-invite-revocation.js";
 import {
@@ -419,6 +420,7 @@ function registerSpaceRoutes(
 	registerCoordinatorSpaceAudienceRoutes(app, signed);
 	const coordinatorId = spaceCoordinatorId(opts);
 	registerCoordinatorSpaceCoordinatorIdRoutes(app, { ...admin, coordinatorId });
+	registerCoordinatorGroupAdoptionRoutes(app, { ...signed, coordinatorId });
 	registerCoordinatorTeamRosterRoutes(app, signed);
 }
 

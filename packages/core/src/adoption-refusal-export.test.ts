@@ -5,6 +5,7 @@ import {
 	type RefusalExport,
 	readRefusalExport,
 } from "./adoption-refusal-export.js";
+import { isRefusalExport } from "./adoption-refusal-export-format.js";
 import type { CoordinatorLegacyTeamCompletionManifestV1 } from "./coordinator-legacy-team-completion.js";
 import { putRecipientPolicyDenyOverlay } from "./recipient-policy-reconciliation.js";
 import { isScopeDeviceAdmissionRefused } from "./scope-device-admission.js";
@@ -57,8 +58,12 @@ beforeEach(async () => {
 
 afterEach(() => db.close());
 
-const read = (target = TARGET): RefusalExport =>
-	readRefusalExport(db, { ...target, scopeIds: [SPACE, EMPTY_SPACE], now: NOW });
+/** Every export of this file also has to be one that the coordinator takes. */
+function read(target = TARGET): RefusalExport {
+	const exported = readRefusalExport(db, { ...target, scopeIds: [SPACE, EMPTY_SPACE], now: NOW });
+	expect(isRefusalExport(JSON.parse(JSON.stringify(exported)))).toBe(true);
+	return exported;
+}
 
 const refusalsIn = (scopeId: string, exported = read()) =>
 	exported.spaces.find((space) => space.scopeId === scopeId)?.refusals ?? [];

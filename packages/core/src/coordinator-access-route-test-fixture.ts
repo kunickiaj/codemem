@@ -75,6 +75,7 @@ async function setup(kind: "SQLite" | "D1", defaultPath: string): Promise<RouteF
 	vi.spyOn(store, "close").mockResolvedValue();
 	const app = createCoordinatorApp({
 		storeFactory: () => store,
+		spaceCoordinatorId: "coordinator",
 		runtime: { adminSecret: () => SECRET, now: () => new Date(NOW).toISOString() },
 		requestVerifier: async (input) =>
 			verifySignature({ ...input, bodyBytes: Buffer.from(input.bodyBytes) }),

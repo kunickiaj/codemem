@@ -65,6 +65,8 @@ export const accessWarnings = (
 ];
 
 interface AccessRoute {
+	/** Unless the route needs another limit, `MAX_BODY_BYTES`. */
+	readonly maxBodyBytes?: number;
 	invalid(): Response;
 	unavailable(): Response;
 	answer(call: AccessCall): Promise<Response>;
@@ -84,7 +86,7 @@ export async function serveAccessRoute(
 			c.json({ error: admin.error }, 401)
 		);
 	if (new URL(c.req.url).search) return route.invalid();
-	const raw = await deps.readRequestBytes(c, MAX_BODY_BYTES);
+	const raw = await deps.readRequestBytes(c, route.maxBodyBytes ?? MAX_BODY_BYTES);
 	if (!raw) return c.json({ error: "body_too_large" }, 413);
 	const body = c.req.method === "GET" ? {} : deps.parseJsonObject(raw);
 	if (!body) return route.invalid();

@@ -161,7 +161,7 @@ const TEAM_STORAGE = [
 ];
 
 /** One JSON object for each row, in a fixed order, so that equal rows always read the same. */
-function select(
+export function select(
 	columns: readonly string[],
 	sql: string,
 	...values: AuthLinkStatement["values"]
@@ -201,7 +201,7 @@ const CHOICE_COLUMNS = [
 ] as const;
 
 /** The same, for a query that ends where the list of IDs belongs. */
-const selectIn = (
+export const selectIn = (
 	columns: readonly string[],
 	sql: string,
 	{ sql: ids, values: idValues }: IdSource,
@@ -304,12 +304,18 @@ function decodeTeams(
 	return { teams, refusalsOf };
 }
 
-type MemberRow = Parameters<typeof isCurrentScopeMember>[1] & {
+export type MemberRow = Parameters<typeof isCurrentScopeMember>[1] & {
 	readonly scope_id: string;
 	readonly device_id: string;
 };
 
-function decodeMembers(scope: CoordinatorScope, members: readonly MemberRow[]): AudienceMember[] {
+/** Every stored membership of the Spaces, the revoked ones included. */
+export const memberRead = (spaces: IdSource) => selectIn(MEMBER_FIELDS, MEMBERS, spaces);
+
+export function decodeMembers(
+	scope: CoordinatorScope,
+	members: readonly MemberRow[],
+): AudienceMember[] {
 	return members.map((member) => {
 		requireScopeAuthorizationRecord(member, MEMBER_FIELDS);
 		const { device_id: deviceId, status } = member;
@@ -369,7 +375,7 @@ export function planAudienceEvidence(target: EvidenceTarget): AudienceEvidencePl
 		select(ENROLLMENT_COLUMNS, ENROLLMENTS, groupId),
 		select(["identityId"], IDENTITIES, coordinatorId),
 		select(["deviceId"], REFUSED, groupId),
-		selectIn(MEMBER_FIELDS, MEMBERS, spaces),
+		memberRead(spaces),
 		selectIn(["deviceId", "identityId"], UNENROLLED_OWNERS, spaces, groupId),
 		accountHistory
 			? select(["deviceId", "identityId"], CHANGED_ACCOUNTS, coordinatorId, groupId, groupId)
