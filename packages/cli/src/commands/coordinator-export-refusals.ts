@@ -2,6 +2,7 @@ import { writeFileSync } from "node:fs";
 import * as p from "@clack/prompts";
 import {
 	buildBaseUrl,
+	type CoordinatorScope,
 	connectReadOnly,
 	coordinatorListScopesAction,
 	countSharingRecords,
@@ -58,18 +59,15 @@ export function coordinatorTarget(options: Options) {
 }
 
 interface DeviceRecords {
+	/** The group's active Spaces on the coordinator. */
+	readonly spaces: readonly CoordinatorScope[];
 	readonly exported: RefusalExport;
 	readonly records: SharingRecordCounts;
 }
 
-async function readRecords(groupId: string, options: Options): Promise<DeviceRecords> {
+export async function readRecords(groupId: string, options: Options): Promise<DeviceRecords> {
 	const target = coordinatorTarget(options);
 	const spaces = await coordinatorListScopesAction({ groupId, ...target });
-	if (spaces.length === 0)
-		throw new ExportError(
-			"group_without_spaces",
-			`The coordinator lists no active Space for ${groupId}. Check the group ID.`,
-		);
 	const db = connectReadOnly(resolveDbPath(resolveDbOpt(options)));
 	try {
 		const exported = readRefusalExport(db, {
@@ -78,7 +76,7 @@ async function readRecords(groupId: string, options: Options): Promise<DeviceRec
 			scopeIds: spaces.map((space) => space.scope_id),
 			now: new Date().toISOString(),
 		});
-		return { exported, records: countSharingRecords(db) };
+		return { exported, spaces, records: countSharingRecords(db) };
 	} finally {
 		db.close();
 	}

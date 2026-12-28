@@ -344,6 +344,16 @@ Run it on an enrolled device that has the admin secret.
   would get access. No option skips that.
 - With `--json`, or without a terminal, it only shows the preview.
 
+Use `codemem coordinator group preview-adoption <group>` to see what would change
+if the coordinator managed who is in the group's Spaces: who keeps access, who
+loses it for good, and everything that has to be settled first. It changes
+nothing, and no command adopts a group yet. Run it on an enrolled device that has
+the admin secret. It reads that device's records itself. For every other device
+with the admin secret, run `export-refusals` there and add its file with
+`--export <file>`, once for each file. `--json` prints the coordinator's whole
+answer, described in
+[Preview an adoption](contracts/coordinator-group-access.md#preview-an-adoption).
+
 Use `codemem coordinator device list --removed` to list active removals in the
 local coordinator database. Add a group ID to filter the list. To read from a
 remote coordinator, pass `--config <path>` with its saved URL and admin secret.

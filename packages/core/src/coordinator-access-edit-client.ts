@@ -125,7 +125,7 @@ export type TeamRosterPreview = TeamRosterChange & PreviewNotes;
 export type SpaceAudienceCommit = SpaceAudienceChange & { readonly commitId: string };
 export type TeamRosterCommit = TeamRosterChange & { readonly commitId: string };
 
-type Fields = Record<string, unknown>;
+export type Fields = Record<string, unknown>;
 
 class InvalidAnswer extends Error {}
 
@@ -133,23 +133,23 @@ function invalid(): never {
 	throw new InvalidAnswer();
 }
 
-function object(value: unknown): Fields {
+export function object(value: unknown): Fields {
 	if (value === null || typeof value !== "object" || Array.isArray(value)) invalid();
 	return value as Fields;
 }
-const text = (value: unknown): string => (typeof value === "string" ? value : invalid());
-const textOrNull = (value: unknown) => (value === null ? null : text(value));
+export const text = (value: unknown): string => (typeof value === "string" ? value : invalid());
+export const textOrNull = (value: unknown) => (value === null ? null : text(value));
 const flag = (value: unknown): boolean => (typeof value === "boolean" ? value : invalid());
-const count = (value: unknown): number =>
+export const count = (value: unknown): number =>
 	Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : invalid();
-const list = <T>(value: unknown, item: (entry: unknown) => T): T[] =>
+export const list = <T>(value: unknown, item: (entry: unknown) => T): T[] =>
 	Array.isArray(value) ? value.map(item) : invalid();
-const texts = (value: unknown) => list(value, text);
+export const texts = (value: unknown) => list(value, text);
 function oneOf<const T extends string>(value: unknown, allowed: readonly T[]): T {
 	return allowed.includes(value as T) ? (value as T) : invalid();
 }
 
-function audienceEntry(value: unknown): CoordinatorAudienceEntry {
+export function audienceEntry(value: unknown): CoordinatorAudienceEntry {
 	const entry = object(value);
 	const kind = oneOf(entry.kind, ["device", "identity", "team"]);
 	if (kind === "identity") return { kind, identityId: text(entry.identity_id) };
@@ -248,7 +248,7 @@ const previewNotes = (fields: Fields): PreviewNotes => ({
 });
 
 /** Fails when the answer is about another group, Space or Team than the request. */
-function same(sent: unknown, asked: string): string {
+export function same(sent: unknown, asked: string): string {
 	return sent === asked ? asked : invalid();
 }
 
@@ -362,7 +362,7 @@ interface Call<T> {
 	read(fields: Fields): T;
 }
 
-async function ask<T>(target: AccessAdminTarget, call: Call<T>): Promise<T> {
+export async function ask<T>(target: AccessAdminTarget, call: Call<T>): Promise<T> {
 	const { method, path, body, write = false, errorCodes } = call;
 	const options = { write, errorCodes };
 	const { status, payload } = await signedAdminRequest(target, method, path, body, options);
@@ -376,7 +376,7 @@ async function ask<T>(target: AccessAdminTarget, call: Call<T>): Promise<T> {
 	}
 }
 
-const groupPath = (groupId: string) => `/v1/admin/groups/${encodeURIComponent(groupId)}`;
+export const groupPath = (groupId: string) => `/v1/admin/groups/${encodeURIComponent(groupId)}`;
 const audiencePath = ({ groupId, scopeId }: SpaceAccessTarget) =>
 	`${groupPath(groupId)}/scopes/${encodeURIComponent(scopeId)}/audience`;
 const rosterPath = ({ groupId, teamId }: TeamAccessTarget) =>
