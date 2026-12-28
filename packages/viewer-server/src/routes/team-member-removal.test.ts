@@ -68,8 +68,10 @@ function app(options: { adminSecret?: string } = {}) {
 				removed_by_device_id: "device-local",
 				removed_at: NOW,
 			},
+			groupAdopted: false,
 		})),
 		revokeInvitation: vi.fn(async () => "revoked" as const),
+		readGroupAccess: vi.fn(async () => "open" as const),
 	};
 	const store = {
 		db,
