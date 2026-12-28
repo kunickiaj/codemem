@@ -22,7 +22,7 @@ import {
 	emitJsonError,
 	resolveDbOpt,
 } from "../shared-options.js";
-import { type AccessNames, readAccessNames } from "./access-names.js";
+import { type AccessNames, plain, readAccessNames } from "./access-names.js";
 import {
 	asExportError,
 	coordinatorTarget,
@@ -72,14 +72,18 @@ const CHANGE_ERRORS: Record<SpaceAccessChangeError["code"], (device: string) => 
 function accessError(error: unknown): ExportError {
 	if (error instanceof SpaceAccessChangeError) {
 		const exitCode = error.code === "device_refused_here" ? 1 : 2;
-		return new ExportError(error.code, CHANGE_ERRORS[error.code](error.deviceId ?? ""), exitCode);
+		return new ExportError(
+			error.code,
+			CHANGE_ERRORS[error.code](plain(error.deviceId ?? "")),
+			exitCode,
+		);
 	}
 	if (!(error instanceof CoordinatorAccessEditError)) return asExportError(error);
 	const { code, status, problem, subjectId } = error;
 	if (code === "audience_evidence_incomplete")
 		return new ExportError(
 			code,
-			`The coordinator's records don't allow this change: ${problem ?? "incomplete"}${subjectId ? ` for ${subjectId}` : ""}. Nothing was saved.`,
+			`The coordinator's records don't allow this change: ${problem ?? "incomplete"}${subjectId ? ` for ${plain(subjectId)}` : ""}. Nothing was saved.`,
 		);
 	if (status === 404 && code === "coordinator_unavailable")
 		return new ExportError(
@@ -188,7 +192,7 @@ async function save(context: SpaceAccessContext, reviewed: AccessReview): Promis
 function showReview(review: SpaceAccessReview, { localCheck }: AccessReview, names: AccessNames) {
 	console.log(spaceReviewText(review, names));
 	for (const { message } of review.preview.warnings)
-		p.log.warn(message, { output: process.stderr });
+		p.log.warn(plain(message), { output: process.stderr });
 	const unchecked = LOCAL_CHECK[localCheck];
 	if (unchecked) p.log.warn(unchecked, { output: process.stderr });
 }

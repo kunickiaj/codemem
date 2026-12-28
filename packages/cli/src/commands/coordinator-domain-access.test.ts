@@ -142,6 +142,22 @@ it("prints who has access as JSON", async () => {
 	});
 });
 
+it("prints no control characters from the coordinator or from an ID", async () => {
+	const send = coordinator.fetch.getMockImplementation();
+	coordinator.fetch.mockImplementation(async (url, init) => {
+		const answer = (await send?.(url, init)) as Response;
+		if (!url.endsWith("/preview")) return answer;
+		const body = (await answer.json()) as Record<string, unknown>;
+		return Response.json({ ...body, warnings: [{ code: "x", message: "Look\u001b[2J here" }] });
+	});
+	const text = await access("--add-device", "phone");
+	expect(text).toContain("Look [2J here");
+	expect(text).not.toContain("\u001b");
+
+	messages.length = 0;
+	expect(await access("--add-device", "tab\u001b[2Jlet")).not.toContain("\u001b");
+});
+
 it("names a device that this device refuses, and doesn't offer to save", async () => {
 	const db = connect(coordinator.target.device.dbPath);
 	db.prepare(
