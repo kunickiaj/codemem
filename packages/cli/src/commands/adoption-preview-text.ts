@@ -91,7 +91,7 @@ const STOPS: Record<string, (stop: Stop, context: StopContext) => string> = {
 /** An ID as one word of a command. Shells differ in how they escape a quote, so one is left out. */
 function shellWord(id: string): string {
 	if (/^[\w./:@][\w./:@-]*$/u.test(id)) return id;
-	return /^-|['\\]/u.test(id) ? "<ID>" : `'${plain(id)}'`;
+	return /^-|['\\]/u.test(id) || plain(id) !== id ? "<ID>" : `'${id}'`;
 }
 
 const connectCommand = (teamId: string, groupId: string) =>

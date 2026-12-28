@@ -150,8 +150,7 @@ interface Checked {
 }
 
 /** Reads everything that decides whether the Team can be connected. Throws when it can't. */
-async function check(ids: Ids, options: Options): Promise<Checked> {
-	const target = coordinatorTarget(options);
+async function check(ids: Ids, target: Target, options: Options): Promise<Checked> {
 	const team = readLocalTeam(ids, target, options);
 	if (await isConnected(ids, target)) return { target, team, groupName: null };
 	requireNoOtherGroup(team);
@@ -183,18 +182,20 @@ async function askAndConnect(ids: Ids, reviewed: Checked, options: Options): Pro
 	});
 	if (answer !== true) return p.log.info("Nothing was changed.", say);
 	// The question can stay open for long, and the write is for good.
-	const { target, groupName } = await check(ids, options);
+	const target = coordinatorTarget(options);
+	// Before any request, because each one carries the admin secret.
 	if (target.remoteUrl !== reviewed.target.remoteUrl)
 		throw new ExportError(
 			"coordinator_changed",
 			"This device now uses another coordinator. Nothing was changed. Run it again.",
 		);
+	const { groupName } = await check(ids, target, options);
 	if (groupName !== null) await coordinatorBindTeamGroupAction({ ...target, ...ids });
 	p.log.success(`${plain(reviewed.team.displayName)} is connected to this group.`, say);
 }
 
 async function connectTeam(ids: Ids, options: Options): Promise<void> {
-	const checked = await check(ids, options);
+	const checked = await check(ids, coordinatorTarget(options), options);
 	const { team, groupName } = checked;
 	if (options.json) {
 		const answer = {

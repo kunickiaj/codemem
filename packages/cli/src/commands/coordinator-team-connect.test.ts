@@ -274,6 +274,8 @@ it.each<[string, () => void, string]>([
 	expect(await connectTeam()).toContain(message);
 	expect(process.exitCode).toBe(1);
 	expect(connections()).toEqual(stored);
+	const asked = coordinator.fetch.mock.calls.map(([url]) => new URL(url).origin);
+	expect(new Set(asked)).toEqual(new Set([coordinator.target.remoteUrl]));
 });
 
 it("lets the coordinator refuse a Team that was connected elsewhere right before the write", async () => {

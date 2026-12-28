@@ -229,6 +229,7 @@ it.each([
 	["space 1", "'space 1'"],
 	["space'; rm -rf ~; '", "<ID>"],
 	["--json", "<ID>"],
+	["space\u20281", "<ID>"],
 ])("suggests a command that is safe to paste for the ID %s", (scopeId, word) => {
 	const shown = text({ stops: [{ kind: "space_without_coordinator", scopeId }] });
 	expect(shown).toContain(`fill-coordinator-id group-a ${word}\n`);
