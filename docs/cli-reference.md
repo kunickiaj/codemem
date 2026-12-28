@@ -37,7 +37,8 @@ command exits with status 1. With `--json`, the `error` field tells you why:
 - `forget_history_uncertain`: This copy is inactive, but codemem can't verify
   that you forgot it. No new deletion was sent.
 - `forget_device_not_yours`: The memory came from a device that codemem can't
-  confirm is yours. Nothing changed.
+  confirm is yours. Confirming the device isn't enough for this. Nothing changed.
+  If the device is yours, forget the memory on it.
 - `forget_not_saved`: Nothing changed. Try again.
 - `sync_rebootstrap_in_progress`: Sync on this device needs attention, so
   shared memories can't be forgotten yet. Run `codemem sync attempts` to see why, then try
