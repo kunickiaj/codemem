@@ -24,6 +24,13 @@ export {
 	peerAddressPath,
 	peerAddressPathMessage,
 } from "./address-utils.js";
+export {
+	type ExportedRefusal,
+	type ExportedTeam,
+	type RefusalExport,
+	type RefusalExportInput,
+	readRefusalExport,
+} from "./adoption-refusal-export.js";
 export * as Api from "./api-types.js";
 export { extractApplyPatchPaths, MUTATING_TOOL_NAMES } from "./apply-patch.js";
 export * from "./attribution-assessment.js";

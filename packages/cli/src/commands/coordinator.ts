@@ -58,6 +58,7 @@ import { buildCoordinatorD1BaselineCommand } from "./coordinator-d1-baseline.js"
 import { buildCoordinatorDiagnoseTeamSetupCommand } from "./coordinator-diagnose-team-setup.js";
 import { buildCoordinatorEnableDeviceCommand } from "./coordinator-enable-device.js";
 import { buildCoordinatorEnrollOwnerCommand } from "./coordinator-enroll-owner.js";
+import { buildCoordinatorExportRefusalsCommand } from "./coordinator-export-refusals.js";
 import { buildCoordinatorFillIdCommand } from "./coordinator-fill-id.js";
 import { buildCoordinatorGrantIdentityGroupCommand } from "./coordinator-grant-identity-group.js";
 import { buildCoordinatorInvitationCreateCommand } from "./coordinator-invitation-create.js";
@@ -329,6 +330,7 @@ function createCoordinatorResources() {
 		.addCommand(buildCoordinatorQualifyOwnerCommand());
 	const group = coordinatorResource("group", "Manage coordinator groups and enrollment grants");
 	group.addCommand(buildCoordinatorGrantIdentityGroupCommand());
+	group.addCommand(buildCoordinatorExportRefusalsCommand());
 	const device = coordinatorResource("device", "Manage device enrollment and revocation")
 		.addCommand(buildCoordinatorRevokeDeviceCommand())
 		.addCommand(buildCoordinatorEnableDeviceCommand());
