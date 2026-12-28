@@ -13,6 +13,7 @@ import {
 	type AdoptionPlan,
 	type AdoptionSnapshot,
 	type AdoptionSpace,
+	NAMED_SPACES,
 	planGroupAdoption,
 } from "./coordinator-group-adoption-plan.js";
 import type { ScopeRefusalReason } from "./scope-refusal.js";
@@ -62,16 +63,25 @@ const entry = (deviceId: string) => {
 	return { kind: "device", deviceId, keyFingerprint, ownershipBindingId };
 };
 
+const SOURCE = {
+	groupId: GROUP,
+	coordinatorId: COORDINATOR,
+	manifestIssuerDeviceId: null,
+	manifestHash: null,
+};
+
 const member = (deviceId: string, changes: Partial<AudienceMember> = {}) => ({
 	deviceId,
 	status: "active" as const,
 	current: true,
 	membershipEpoch: 1,
+	source: SOURCE,
 	...changes,
 });
 
 const space = (changes: Partial<AdoptionSpace> = {}): AdoptionSpace => ({
 	scopeId: SPACE,
+	source: SOURCE,
 	coordinatorId: COORDINATOR,
 	membershipEpoch: 1,
 	deniedDeviceIds: [],
@@ -309,12 +319,35 @@ describe("what stops the adoption of a group", () => {
 		const result = await plan({ spaces }, [exported()]);
 
 		expect(result.stops).toEqual([
-			{ kind: "space_not_checked", scopeId: "space-b", exportedByDeviceId: "admin-1" },
+			{
+				kind: "spaces_not_checked",
+				exportedByDeviceId: "admin-1",
+				count: 2,
+				scopeIds: ["space-b", "space-c"],
+			},
 			{ kind: "space_without_coordinator", scopeId: "space-b" },
-			{ kind: "space_not_checked", scopeId: "space-c", exportedByDeviceId: "admin-1" },
 			{ kind: "space_of_other_coordinator", scopeId: "space-c" },
 		]);
 		expect(result.spaces.map(({ entries }) => entries.length)).toEqual([2, 2, 2]);
+	});
+
+	it("names only the first Spaces that an export lacks, so many exports can't multiply them", async () => {
+		const spaces = Array.from({ length: 2_400 }, (_, index) =>
+			space({ scopeId: `space-${String(index).padStart(200, "0")}`, members: [] }),
+		);
+		const exports = Array.from({ length: 50 }, (_, index) =>
+			exported([], { deviceId: `admin-${index}`, spaces: [] }),
+		);
+
+		const { stops } = await plan({ spaces }, exports);
+
+		expect(stops).toHaveLength(exports.length);
+		expect(stops[0]).toEqual({
+			kind: "spaces_not_checked",
+			exportedByDeviceId: "admin-0",
+			count: spaces.length,
+			scopeIds: spaces.slice(0, NAMED_SPACES).map(({ scopeId }) => scopeId),
+		});
 	});
 
 	it("stops without an export, and without the coordinator's own ID", async () => {

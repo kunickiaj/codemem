@@ -7,6 +7,7 @@ import {
 	type KeyCheck,
 	keyCheck,
 } from "./coordinator-audience-derivation.js";
+import { groupBy } from "./coordinator-audience-evidence.js";
 import { AUDIENCE_LIMITS } from "./coordinator-space-audience-read.js";
 import type { TeamRosterContents } from "./coordinator-team-roster.js";
 import { canonicalRecipientPolicyJson, compareCodepoints } from "./recipient-policy-identifiers.js";
@@ -22,14 +23,30 @@ import type { ScopeRefusal, ScopeRefusalReason } from "./scope-refusal.js";
 
 /** What one adoption may write. */
 export const ADOPTION_LIMITS = { memberships: 10_000, denials: 10_000 } as const;
+/** How many Spaces one stop names. It counts the others, so that the answer can't grow with them. */
+export const NAMED_SPACES = 20;
+
+/** What a Space and its memberships have to agree on. It decides whether a membership is current. */
+export interface AdoptionSource {
+	readonly groupId: string | null;
+	readonly coordinatorId: string | null;
+	readonly manifestIssuerDeviceId: string | null;
+	readonly manifestHash: string | null;
+}
+
+export interface AdoptionMember extends AudienceMember {
+	readonly membershipEpoch: number;
+	readonly source: AdoptionSource;
+}
 
 export interface AdoptionSpace {
 	readonly scopeId: string;
+	readonly source: AdoptionSource;
 	readonly coordinatorId: string | null;
 	readonly membershipEpoch: number;
 	/** The devices with a stored denial for this Space. */
 	readonly deniedDeviceIds: readonly string[];
-	readonly members: readonly (AudienceMember & { readonly membershipEpoch: number })[];
+	readonly members: readonly AdoptionMember[];
 }
 
 export interface AdoptionTeam {
@@ -124,11 +141,12 @@ export type AdoptionStop =
 			readonly exportedByDeviceId: string;
 			readonly coordinatorId: string;
 	  }
-	/** The admin device's export doesn't have the Space. */
+	/** The admin device's export doesn't have `count` Spaces, of which `scopeIds` names the first. */
 	| {
-			readonly kind: "space_not_checked";
-			readonly scopeId: string;
+			readonly kind: "spaces_not_checked";
 			readonly exportedByDeviceId: string;
+			readonly count: number;
+			readonly scopeIds: readonly string[];
 	  }
 	/** The device has access, and nobody has decided yet whether it keeps it. */
 	| {
@@ -198,37 +216,44 @@ function decisiveRefusal(refusals: readonly ScopeRefusal[]) {
 	return { reason, teamIds: sorted(teams) };
 }
 
-/** What the admin devices together refuse in a Space, by device. */
-function refusalsIn(exports: readonly RefusalExport[], scopeId: string) {
-	const found = new Map<string, ScopeRefusal[]>();
-	const spaces = exports.flatMap((exported) => exported.spaces);
-	for (const space of spaces.filter((candidate) => candidate.scopeId === scopeId))
-		for (const { deviceId, reason, teamId } of space.refusals) {
-			const known = found.get(deviceId);
-			if (known) known.push({ reason, teamId });
-			else found.set(deviceId, [{ reason, teamId }]);
-		}
-	return found;
-}
-
 interface Group {
 	readonly input: AdoptionInput;
 	readonly enrolled: ReadonlyMap<string, AudienceEnrollment>;
+	/** Removed from the group, or blocked. */
+	readonly refused: ReadonlySet<string>;
+	/** The people with an ownership record on this coordinator. */
+	readonly people: ReadonlySet<string>;
+	/** Each Space as the admin devices exported it. */
+	readonly checked: ReadonlyMap<string, readonly RefusalExport["spaces"][number][]>;
 	readonly hasKey: KeyCheck;
 }
 
-const isRefusedHere = ({ input, enrolled }: Group, space: AdoptionSpace, deviceId: string) =>
-	enrolled.get(deviceId)?.keyRefused === 1 ||
-	input.snapshot.refusedDeviceIds.includes(deviceId) ||
-	space.deniedDeviceIds.includes(deviceId);
+/** One Space, with what the coordinator and the admin devices refuse in it. */
+interface SpaceFacts {
+	readonly space: AdoptionSpace;
+	readonly denied: ReadonlySet<string>;
+	readonly refusals: ReadonlyMap<string, readonly ScopeRefusal[]>;
+}
+
+function factsOf({ checked }: Group, space: AdoptionSpace): SpaceFacts {
+	const refusals = (checked.get(space.scopeId) ?? []).flatMap((exported) => exported.refusals);
+	return {
+		space,
+		denied: new Set(space.deniedDeviceIds),
+		refusals: groupBy(refusals, ({ deviceId }) => deviceId),
+	};
+}
+
+const isRefusedHere = ({ enrolled, refused }: Group, { denied }: SpaceFacts, deviceId: string) =>
+	enrolled.get(deviceId)?.keyRefused === 1 || refused.has(deviceId) || denied.has(deviceId);
 
 /** Why the coordinator itself gives the member no access, now or after the next edit. */
 function coordinatorReason(
 	group: Group,
-	space: AdoptionSpace,
+	facts: SpaceFacts,
 	{ deviceId, current }: AudienceMember,
 ): AdoptionEndingReason | null {
-	if (isRefusedHere(group, space, deviceId)) return "refused_by_coordinator";
+	if (isRefusedHere(group, facts, deviceId)) return "refused_by_coordinator";
 	if (!group.enrolled.has(deviceId)) return "not_enrolled";
 	return current ? null : "membership_out_of_date";
 }
@@ -240,15 +265,14 @@ type MemberOutcome =
 
 async function memberOutcome(
 	group: Group,
-	space: AdoptionSpace,
+	facts: SpaceFacts,
 	member: AudienceMember,
-	refusals: readonly ScopeRefusal[],
 ): Promise<MemberOutcome> {
 	const { deviceId } = member;
-	const { scopeId } = space;
-	const own = coordinatorReason(group, space, member);
+	const { scopeId } = facts.space;
+	const own = coordinatorReason(group, facts, member);
 	if (own) return { ending: { deviceId, reason: own, teamIds: [] } };
-	const refusal = decisiveRefusal(refusals);
+	const refusal = decisiveRefusal(facts.refusals.get(deviceId) ?? []);
 	if (refusal) {
 		const { reason, teamIds } = refusal;
 		if (!isUndecided(reason)) return { ending: { deviceId, reason, teamIds } };
@@ -261,36 +285,29 @@ async function memberOutcome(
 	return { entry: { kind: "device", deviceId, keyFingerprint, ownershipBindingId } };
 }
 
-function spaceStops({ snapshot, exports }: AdoptionInput, space: AdoptionSpace): AdoptionStop[] {
+function spaceStops({ snapshot }: AdoptionInput, space: AdoptionSpace): AdoptionStop[] {
 	const { scopeId, coordinatorId } = space;
-	const stops: AdoptionStop[] = exports
-		.filter((exported) => !exported.spaces.some((checked) => checked.scopeId === scopeId))
-		.map(({ deviceId }) => ({ kind: "space_not_checked", scopeId, exportedByDeviceId: deviceId }));
-	if (coordinatorId === null) stops.push({ kind: "space_without_coordinator", scopeId });
-	else if (snapshot.coordinatorId !== null && coordinatorId !== snapshot.coordinatorId)
-		stops.push({ kind: "space_of_other_coordinator", scopeId });
-	return stops;
+	if (coordinatorId === null) return [{ kind: "space_without_coordinator", scopeId }];
+	if (snapshot.coordinatorId === null || coordinatorId === snapshot.coordinatorId) return [];
+	return [{ kind: "space_of_other_coordinator", scopeId }];
 }
 
 async function planSpace(
 	group: Group,
 	space: AdoptionSpace,
 ): Promise<{ plan: AdoptionSpacePlan; stops: AdoptionStop[] }> {
-	const refusals = refusalsIn(group.input.exports, space.scopeId);
+	const facts = factsOf(group, space);
+	const { refusals, denied } = facts;
 	const active = space.members.filter(({ status }) => status === "active");
 	const members = new Set(active.map(({ deviceId }) => deviceId));
-	const outcomes = await Promise.all(
-		active.map((member) =>
-			memberOutcome(group, space, member, refusals.get(member.deviceId) ?? []),
-		),
-	);
+	const outcomes = await Promise.all(active.map((member) => memberOutcome(group, facts, member)));
 	const decided = (matches: (reason: ScopeRefusalReason) => boolean) =>
 		sorted(refusals.keys()).filter((deviceId) => {
 			const refusal = decisiveRefusal(refusals.get(deviceId) ?? []);
 			return refusal !== null && matches(refusal.reason);
 		});
 	const canJoin = (deviceId: string) =>
-		group.enrolled.has(deviceId) && !isRefusedHere(group, space, deviceId);
+		group.enrolled.has(deviceId) && !isRefusedHere(group, facts, deviceId);
 	return {
 		stops: [
 			...spaceStops(group.input, space),
@@ -304,7 +321,7 @@ async function planSpace(
 			endings: outcomes
 				.flatMap((outcome) => ("ending" in outcome ? [outcome.ending] : []))
 				.sort(byDevice),
-			deniedForGood: decided(isPermanent).filter((id) => !space.deniedDeviceIds.includes(id)),
+			deniedForGood: decided(isPermanent).filter((id) => !denied.has(id)),
 			waitingForReview: decided((reason) => reason === "not_reviewed").filter(
 				(id) => !members.has(id) && canJoin(id),
 			),
@@ -323,14 +340,17 @@ interface KnownTeam {
 
 function knownTeams({ snapshot, exports }: AdoptionInput): KnownTeam[] {
 	const bindings = new Map(snapshot.teams.map((team) => [team.teamId, team]));
-	const exported = exports.flatMap(({ teams }) => teams);
+	const exported = groupBy(
+		exports.flatMap(({ teams }) => teams),
+		({ teamId }) => teamId,
+	);
 	const inGroup = snapshot.teams.filter(({ groupId }) => groupId === snapshot.groupId);
-	return sorted([...exported, ...inGroup].map(({ teamId }) => teamId)).map((teamId) => {
+	return sorted([...exported.keys(), ...inGroup.map(({ teamId }) => teamId)]).map((teamId) => {
 		const binding = bindings.get(teamId);
 		const isHere = binding?.groupId === snapshot.groupId;
 		return {
 			teamId,
-			exported: exported.filter((team) => team.teamId === teamId),
+			exported: exported.get(teamId) ?? [],
 			bound: binding && isHere ? binding : null,
 			boundElsewhere: binding !== undefined && !isHere,
 		};
@@ -360,8 +380,7 @@ const activeOnly = (exported: readonly ExportedTeam[]) =>
 	exported.filter(({ state }) => state === "active");
 
 /** Everyone a Team knew, and whom of them the coordinator can put on the roster. */
-function rosterPeople({ input }: Group, exported: readonly ExportedTeam[], bound: AdoptionTeam) {
-	const known = new Set(input.snapshot.ledgerIdentityIds);
+function rosterPeople(group: Group, exported: readonly ExportedTeam[], bound: AdoptionTeam) {
 	// A removed person's row gives no access. It keeps their unreviewed devices out.
 	const removed = new Set(bound.removedIdentityIds);
 	const removedLocally = new Set(exported.flatMap((team) => team.removedIdentityIds));
@@ -373,7 +392,7 @@ function rosterPeople({ input }: Group, exported: readonly ExportedTeam[], bound
 		// Without the removal on record, a row would give the person the Team's access.
 		if (removedLocally.has(identityId))
 			leftOff.push({ identityId, reason: "removal_not_recorded" });
-		else if (known.has(identityId)) listed.push(identityId);
+		else if (group.people.has(identityId)) listed.push(identityId);
 		else leftOff.push({ identityId, reason: "no_ownership_record" });
 	}
 	return { listed: sorted(listed), leftOff };
@@ -474,6 +493,22 @@ function coordinatorStops({ snapshot, exports }: AdoptionInput): AdoptionStop[] 
 	return stops;
 }
 
+/** The Spaces that are missing in an export. A Space that was added later is one of them. */
+function uncheckedStops({ snapshot, exports }: AdoptionInput): AdoptionStop[] {
+	const all = sorted(snapshot.spaces.map(({ scopeId }) => scopeId));
+	return exports.flatMap(({ deviceId, spaces }) => {
+		const checked = new Set(spaces.map(({ scopeId }) => scopeId));
+		const missing = all.filter((scopeId) => !checked.has(scopeId));
+		if (missing.length === 0) return [];
+		return {
+			kind: "spaces_not_checked",
+			exportedByDeviceId: deviceId,
+			count: missing.length,
+			scopeIds: missing.slice(0, NAMED_SPACES),
+		};
+	});
+}
+
 type SizeStop = Extract<AdoptionStop, { kind: "too_large" }>;
 
 function sizeStops(
@@ -501,8 +536,10 @@ function sizeStops(
 function inAnyOrder(value: unknown): unknown {
 	if (Array.isArray(value))
 		return value
-			.map((item) => canonicalRecipientPolicyJson(inAnyOrder(item)))
-			.sort(compareCodepoints);
+			.map(inAnyOrder)
+			.map((item) => ({ item, text: canonicalRecipientPolicyJson(item) }))
+			.sort((a, b) => compareCodepoints(a.text, b.text))
+			.map(({ item }) => item);
 	if (value === null || typeof value !== "object") return value;
 	return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, inAnyOrder(item)]));
 }
@@ -522,6 +559,12 @@ export async function planGroupAdoption(input: AdoptionInput): Promise<AdoptionP
 	const group: Group = {
 		input,
 		enrolled: new Map(snapshot.enrollments.map((row) => [row.deviceId, row])),
+		refused: new Set(snapshot.refusedDeviceIds),
+		people: new Set(snapshot.ledgerIdentityIds),
+		checked: groupBy(
+			input.exports.flatMap((exported) => exported.spaces),
+			({ scopeId }) => scopeId,
+		),
 		hasKey: keyCheck(),
 	};
 	const ordered = snapshot.spaces.toSorted((a, b) => compareCodepoints(a.scopeId, b.scopeId));
@@ -534,6 +577,7 @@ export async function planGroupAdoption(input: AdoptionInput): Promise<AdoptionP
 		coordinatorId: snapshot.coordinatorId,
 		stops: [
 			...coordinatorStops(input),
+			...uncheckedStops(input),
 			...planned.flatMap((space) => space.stops),
 			...known.flatMap(teamStops),
 			...sizeStops(input, { spaces, teams }),
