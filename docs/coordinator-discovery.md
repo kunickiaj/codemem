@@ -111,10 +111,15 @@ It changes nothing and names the reason when:
 - a member already has an ID, or for an undo a different one
 - the change would make a member current, or end that
 - the coordinator manages the domain's access, or is about to
-- the domain, its members, its group or the group's other domains changed after the preview
+- after the preview, the domain or its members changed, the group was archived, or its other domains'
+  coordinator IDs changed
 
 A device that is reading the domain's members at that moment can miss that one refresh, and with it the
 relay. It keeps its last answer, and its next sync pass works.
+
+Before an undo, let every device sync once on 0.47 or newer. Older versions stored the domain's ID as the
+coordinator sent it. If that wasn't the device's own coordinator URL, the device can't refresh after the undo.
+Fill the ID in again, let the device sync, then undo.
 
 Don't use `domain update --coordinator-id` for this. It ends the access of every member until you grant it
 again.
