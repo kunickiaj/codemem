@@ -532,6 +532,7 @@ export { coordinatorReadTeamGroupBindingsAction } from "./coordinator-team-group
 export { coordinatorListTeamMemberRemovalsAction } from "./coordinator-team-member-removal-client.js";
 export type { CoordinatorTeamMemberRemoval } from "./coordinator-team-member-removals.js";
 export type { TeamRosterContents } from "./coordinator-team-roster.js";
+export { CoordinatorTurnOnRefusedError } from "./coordinator-turn-on.js";
 export {
 	assertCoordinatorUrlAccepted,
 	type CoordinatorUrlRefusal,

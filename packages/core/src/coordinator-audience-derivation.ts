@@ -138,6 +138,20 @@ class AudienceUnavailable extends Error {
 	}
 }
 
+/** Evidence about another device can be out of date. That stops an edit, but not this device. */
+export const onlyAbout = (deviceId: string, snapshot: AudienceSnapshot): AudienceSnapshot => {
+	const ofDevice = (row: { readonly deviceId: string }) => row.deviceId === deviceId;
+	return {
+		...snapshot,
+		enrollments: snapshot.enrollments.filter(ofDevice),
+		members: snapshot.members.filter(ofDevice),
+		teams: snapshot.teams.map((team) => ({
+			...team,
+			deviceChoices: team.deviceChoices.filter(ofDevice),
+		})),
+	};
+};
+
 export function isAudienceId(value: unknown): value is string {
 	return isStrictRecipientPolicyId(value) && value.isWellFormed();
 }

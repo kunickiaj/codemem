@@ -171,7 +171,7 @@ describe.each(["SQLite", "D1"] as const)("%s", (kind) => {
 				...[f.deviceId, coordinatorId, groupId],
 			);
 			await teamSpace(query, f.group);
-			await expect(f.act()).rejects.toThrow("scope_membership_managed");
+			await expect(f.act()).rejects.toMatchObject({ code: "scope_membership_managed" });
 			expect(
 				await query("SELECT scope_id, membership_epoch FROM coordinator_scope_memberships"),
 			).toEqual([{ scope_id: "kept", membership_epoch: 4 }]);

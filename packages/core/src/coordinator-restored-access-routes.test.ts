@@ -98,7 +98,8 @@ it.each(
 			await closeGroup(exec, groupId, state);
 
 			// Act and assert
-			expect(await act(routes)).toEqual({ status: 409, body: { error } });
+			// A refused turn-on in an adopted group also names the Spaces.
+			expect(await act(routes)).toMatchObject({ status: 409, body: { error } });
 			await store.revokeScopeMembership({ effectId: "end", scopeId, deviceId });
 			expect(await act(routes)).toMatchObject({ status: 200, body: { ok: true } });
 		} finally {

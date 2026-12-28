@@ -125,6 +125,7 @@ import { CoordinatorReciprocalApprovalRequestChangedError } from "./coordinator-
 import { registerCoordinatorTeamGroupBindingRoutes } from "./coordinator-team-group-binding-routes.js";
 import { registerCoordinatorTeamMemberRemovalRoutes } from "./coordinator-team-member-removal-routes.js";
 import { registerCoordinatorTeamRosterRoutes } from "./coordinator-team-roster-route.js";
+import { CoordinatorTurnOnRefusedError } from "./coordinator-turn-on.js";
 import { PROJECT_INVITE_PENDING_STATUS } from "./project-invite-acceptance.js";
 import {
 	normalizeDeviceDisplayName,
@@ -1429,8 +1430,10 @@ function adminMembershipErrorResponse(c: Context, action: "grant" | "revoke", er
 /** The refusal of a frozen or adopted group, or null for any other error. */
 function groupAccessErrorResponse(c: Context, error: unknown): Response | null {
 	if (!(error instanceof CoordinatorMembershipError)) return null;
-	if (error.code === "group_access_frozen" || error.code === "scope_membership_managed")
-		return c.json({ error: error.code }, 409);
+	if (error instanceof CoordinatorTurnOnRefusedError)
+		return c.json({ error: error.code, refused_spaces: error.refusedSpaces() }, 409);
+	const conflicts = ["group_access_frozen", "scope_membership_managed", "scope_membership_changed"];
+	if (conflicts.includes(error.code)) return c.json({ error: error.code }, 409);
 	if (error.code === "scope_membership_authority_unavailable")
 		return c.json({ error: error.code }, 503);
 	return null;
