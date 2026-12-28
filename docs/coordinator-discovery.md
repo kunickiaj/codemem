@@ -106,10 +106,15 @@ It changes nothing and names the reason when:
 
 - the coordinator has no ID in its configuration. The Cloudflare coordinator uses `coordinatorId` from its
   browser authentication settings, and `codemem coordinator serve` takes `--coordinator-id`
-- the domain already has an ID, or another domain of the group has a different one
-- a member already has an ID, or the change would add or end a device's access
+- the domain already has an ID, or another domain of the group has a different one. An undo needs the
+  domain to have this coordinator's ID
+- a member already has an ID, or for an undo a different one
+- the change would make a member current, or end that
 - the coordinator manages the domain's access, or is about to
-- the domain, its members or its group changed after the preview
+- the domain, its members, its group or the group's other domains changed after the preview
+
+A device that is reading the domain's members at that moment can miss that one refresh, and with it the
+relay. It keeps its last answer, and its next sync pass works.
 
 Don't use `domain update --coordinator-id` for this. It ends the access of every member until you grant it
 again.

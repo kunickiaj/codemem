@@ -278,6 +278,9 @@ const CHANGES: Record<string, string> = {
 	"the Space's epoch": `UPDATE coordinator_scopes SET membership_epoch = 3 WHERE scope_id = '${SPACE}'`,
 	"the Space's ID": space("other"),
 	"the ID of another Space": space("other", "space-2"),
+	"the group's Spaces": `INSERT INTO coordinator_scopes SELECT 'space-3', label, kind, authority_type,
+	 '${OWN}', group_id, manifest_issuer_device_id, membership_epoch, manifest_hash, status, created_at,
+	 updated_at FROM coordinator_scopes WHERE scope_id = 'space-2'`,
 	"the group": "UPDATE groups SET archived_at = 'then'",
 	"the group's state": `INSERT INTO coordinator_group_access
 	 (group_id, state, coordinator_id, frozen_by_device_id, frozen_at)

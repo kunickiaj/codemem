@@ -5,8 +5,8 @@
  */
 import * as p from "@clack/prompts";
 import {
+	CoordinatorUrlRefusedError,
 	coordinatorSpaceCoordinatorIdAction,
-	normalizeCoordinatorAccountLinkOrigin,
 	readCodememConfigFile,
 	readCodememConfigFileAtPath,
 	SpaceCoordinatorIdError,
@@ -53,7 +53,7 @@ function target(options: Options) {
 	const config = options.config
 		? readCodememConfigFileAtPath(options.config)
 		: readCodememConfigFile();
-	const remoteUrl = normalizeCoordinatorAccountLinkOrigin(config.sync_coordinator_url);
+	const remoteUrl = String(config.sync_coordinator_url ?? "").trim();
 	const adminSecret = String(config.sync_coordinator_admin_secret ?? "").trim();
 	if (!remoteUrl || !adminSecret)
 		throw new SpaceCoordinatorIdError("configuration_unavailable", []);
@@ -73,14 +73,15 @@ function previewLines({ before, after, current_devices }: SpaceCoordinatorIdPrev
 			(member) =>
 				`  ${safe(member.device_id)}: ${safe(member.role)}, ${safe(member.status)}, epoch ${safe(member.membership_epoch)}`,
 		),
-		`Devices with access, before and after: ${current_devices.map(safe).join(", ") || "none"}`,
+		`Current members, before and after: ${current_devices.map(safe).join(", ") || "none"}`,
 	];
 }
 
 function fail(options: Options, error: unknown, writing: boolean): void {
 	const known = error instanceof SpaceCoordinatorIdError ? error : null;
-	const code = known?.code ?? "coordinator_id_change_unavailable";
-	const reason = MESSAGES[code];
+	const refusedUrl = error instanceof CoordinatorUrlRefusedError ? error : null;
+	const code = refusedUrl?.refusal ?? known?.code ?? "coordinator_id_change_unavailable";
+	const reason = refusedUrl?.message ?? MESSAGES[code];
 	const ids = known?.ids.length ? `: ${known.ids.map(safe).join(", ")}.` : "";
 	const unread = writing ? UNKNOWN : "Couldn't reach the coordinator, or it couldn't answer.";
 	const message = reason ? `${reason}${ids} Nothing was changed.` : unread;

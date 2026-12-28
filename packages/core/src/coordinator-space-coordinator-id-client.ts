@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from "./coordinator-actions.js";
 import { requestJson } from "./sync-http-client.js";
 
 export interface SpaceCoordinatorIdPreview {
@@ -40,7 +41,7 @@ export async function coordinatorSpaceCoordinatorIdAction(opts: {
 }): Promise<SpaceCoordinatorIdPreview> {
 	const { remoteUrl, adminSecret, groupId, scopeId, undo, digest } = opts;
 	const space = `${encodeURIComponent(groupId)}/scopes/${encodeURIComponent(scopeId)}`;
-	const url = `${remoteUrl}/v1/admin/groups/${space}/coordinator-id`;
+	const url = `${stripTrailingSlashes(remoteUrl)}/v1/admin/groups/${space}/coordinator-id`;
 	const [status, payload] = await requestJson(
 		"POST",
 		digest === undefined ? `${url}/preview` : url,

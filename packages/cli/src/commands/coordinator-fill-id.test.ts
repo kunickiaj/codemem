@@ -5,20 +5,23 @@ import { buildCoordinatorCommand } from "./coordinator.js";
 
 const ORIGIN = "https://coordinator.example.test";
 const SECRET = "fixture-admin";
+const url = vi.hoisted(() => ({ current: "" }));
 vi.mock("@codemem/core", async (original) => ({
 	...(await original<typeof import("@codemem/core")>()),
 	readCodememConfigFile: () => ({
-		sync_coordinator_url: ORIGIN,
+		sync_coordinator_url: url.current,
 		sync_coordinator_admin_secret: SECRET,
 	}),
 }));
 vi.mock("@clack/prompts", { spy: true });
 
+const ROWS = { scope: {}, members: [] };
 const initialExitCode = process.exitCode;
 let store: BetterSqliteCoordinatorStore;
 
 beforeEach(async () => {
 	process.exitCode = undefined;
+	url.current = ORIGIN;
 	store = new BetterSqliteCoordinatorStore(":memory:");
 	vi.spyOn(store, "close").mockResolvedValue();
 	vi.spyOn(console, "log").mockImplementation(() => {});
@@ -119,6 +122,23 @@ it("names what stops it, and exits with an error", async () => {
 	await run("--json");
 	expect(answer().message).toContain("Update the coordinator.");
 	expect(ids()).toEqual([null, null]);
+});
+
+it.each([
+	["http://localhost:7347", 1, undefined],
+	["https://coordinator.example.test/base/", 1, undefined],
+	["http://coordinator.example.test", 0, "coordinator_url_https_required"],
+	["", 0, "configuration_unavailable"],
+])("with the coordinator URL '%s', sends %i requests", async (configured, requests, error) => {
+	url.current = configured;
+	const fetched = vi.fn(async (_url: string) =>
+		Response.json({ before: ROWS, after: ROWS, current_devices: [], digest: "d" }),
+	);
+	vi.stubGlobal("fetch", fetched);
+	await run("--json");
+	expect(fetched).toHaveBeenCalledTimes(requests);
+	if (requests) expect(fetched.mock.lastCall?.[0]).toMatch(/[^/]\/v1\/admin\/groups\/team\//u);
+	expect(answer().error).toBe(error);
 });
 
 it("doesn't claim that nothing changed when the answer to a write is lost", async () => {

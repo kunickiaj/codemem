@@ -45,7 +45,7 @@ export interface SpaceCoordinatorIdPlan {
 	readonly after: SpaceRows;
 	/** The devices whose membership counts, before and after. */
 	readonly currentDevices: readonly string[];
-	/** Covers every row above. The write needs it back. */
+	/** Covers everything that was read, and the rows after. The write needs it back. */
 	readonly digest: string;
 }
 
@@ -166,8 +166,8 @@ function memberRefusal(before: SpaceRows, after: SpaceRows): SpaceCoordinatorIdR
 	);
 }
 
-async function digestOf(rows: readonly SpaceRows[]): Promise<string> {
-	const text = JSON.stringify(["space-coordinator-id-v1", rows]);
+async function digestOf(rows: Rows, after: SpaceRows): Promise<string> {
+	const text = JSON.stringify(["space-coordinator-id-v1", rows, after]);
 	const hash = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
 	return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
@@ -216,7 +216,7 @@ async function planChange(
 			before,
 			after,
 			currentDevices: currentDevices(after),
-			digest: await digestOf([before, after]),
+			digest: await digestOf(rows, after),
 		},
 		guards: Object.values(guards),
 	};
