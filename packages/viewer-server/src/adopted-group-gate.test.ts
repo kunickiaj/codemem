@@ -104,6 +104,8 @@ const ANY_METHOD_PATHS = [
 	"/api/sync/recipient-policy/v1/device-inventory",
 	"/api/sync/share-operations/:operationId",
 	"/api/sync/share-operations/:operationId/*",
+	"/api/sync/space-access",
+	"/api/sync/space-access/*",
 	"/api/sync/status",
 	"/api/sync/team-setup/v1",
 	"/api/sync/team-setup/v1/*",

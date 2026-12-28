@@ -27,6 +27,8 @@ export type AdoptedGroupRule =
 	| { readonly kind: "unrelated" }
 	/** Only ends access, directly on the coordinator. */
 	| { readonly kind: "ends_access" }
+	/** The adopted group's own way to change access. Its route refuses any other group. */
+	| { readonly kind: "edits_adopted_access" }
 	/** Goes to the coordinator, which refuses it when it would give access. */
 	| { readonly kind: "coordinator_checks" }
 	/** Refused for every group while Project shares are paused, without asking about the group. */
@@ -58,6 +60,7 @@ const SPACE_FIELDS =
 const unrelated: AdoptedGroupRule = { kind: "unrelated" };
 const endsAccess: AdoptedGroupRule = { kind: "ends_access" };
 const coordinatorChecks: AdoptedGroupRule = { kind: "coordinator_checks" };
+const adoptedEdit: AdoptedGroupRule = { kind: "edits_adopted_access" };
 const off = (why: string): AdoptedGroupRule => ({ kind: "off", why });
 /** Turns into a refusal here by itself once Project shares are no longer paused. */
 const share: AdoptedGroupRule = EXACT_PROJECT_SHARES_PAUSED
@@ -222,6 +225,9 @@ export const ADOPTED_GROUP_ROUTES: Readonly<Record<string, AdoptedGroupRule>> = 
 	[route(`${ADMIN}/devices/:device_id/disable`)]: endsAccess,
 	[route(`${ADMIN}/devices/:device_id/enable`)]: coordinatorChecks,
 	[route(`${ADMIN}/devices/:device_id/remove`)]: endsAccess,
+	// A preview saves nothing.
+	[route("/api/sync/space-access/:group_id/:space_id/preview")]: unrelated,
+	[route("/api/sync/space-access/:group_id/:space_id/commit")]: adoptedEdit,
 };
 
 export interface AdoptedGroupGateOptions {

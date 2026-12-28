@@ -65,6 +65,7 @@ import { type PackRelease, packTransportRoutes } from "./routes/pack.js";
 import { projectRecordRoutes } from "./routes/project-records.js";
 import { projectWithdrawalRoutes } from "./routes/project-withdrawal.js";
 import { rawEventsRoutes } from "./routes/raw-events.js";
+import { spaceAccessRoutes } from "./routes/space-access.js";
 import { SPACE_PLACEMENT_PATH, spacePlacementGetHandler } from "./routes/space-placement.js";
 import { statsRoutes } from "./routes/stats.js";
 import {
@@ -447,6 +448,7 @@ function registerTeamAdminRoutes(app: Hono, storeFactory: () => MemoryStore, opt
 	app.route("/", teamMemberRemovalRoutes(storeFactory, options));
 	app.route("/", teamDeviceReviewRoutes(storeFactory, options));
 	app.route("/", teamRecoveryRoutes(storeFactory, options));
+	app.route("/", spaceAccessRoutes(storeFactory, options));
 }
 
 function registerViewerDeviceRemoval(

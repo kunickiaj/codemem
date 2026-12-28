@@ -39,6 +39,7 @@ const NOT_ANSWERED: Record<string, readonly string[]> = {
 		"/api/sync/project-records/v1/remotes",
 		"/api/sync/recipient-policy/v1/teams/2/devices",
 		"/api/sync/share-operations/2",
+		"/api/sync/space-access/2/2",
 		"/api/sync/team-setup/v1/2",
 	],
 };
