@@ -63,9 +63,8 @@ function ordinaryClaims(read: Read, artifacts: PackArtifacts): Claims {
 		if (!memory) continue;
 		const selected = { id, rev: memory.rev };
 		// Linking a device can change the author label after rendering, so accept either form.
-		const expected = [memory, { ...memory, author_unverified: true as const }].map((item) =>
-			formatItem(item),
-		);
+		const marks = [undefined, true, "not_verified"] as const;
+		const expected = marks.map((mark) => formatItem({ ...memory, author_unverified: mark }));
 		if (!spans.some(({ start, end }) => expected.includes(pack.pack_text.slice(start, end))))
 			continue;
 		const statements = memoryStatements(memory).slice(0, MAX_TURN_CLAIMS - claims.length);

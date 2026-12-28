@@ -1,8 +1,10 @@
 import {
+	inOneSnapshot,
 	type MemoryFilters,
 	MemoryStore,
 	resolveDbPath,
 	resolveProjectRecallFilter,
+	withAuthorChecks,
 } from "@codemem/core";
 import { Command } from "commander";
 import { helpStyle } from "../help-style.js";
@@ -50,7 +52,9 @@ const recentAction = (
 				resolveProjectRecallFilter(process.cwd(), defaultProject ?? opts.project),
 			);
 		}
-		const items = store.recent(limit, filters);
+		const items = inOneSnapshot(store.db, () =>
+			withAuthorChecks(store.db, store.deviceId, store.recent(limit, filters)),
+		);
 		if (opts.json) {
 			console.log(JSON.stringify(items));
 		} else {

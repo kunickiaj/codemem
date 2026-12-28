@@ -176,12 +176,16 @@ function relatedSuffix(
 
 /** Without this, a teammate's "I prefer X" reads as the current user's own preference. */
 const UNVERIFIED_AUTHOR_LABEL = "[author not confirmed as the current user]";
+/** For a memory from another device whose author the check didn't verify. */
+const NOT_VERIFIED_AUTHOR_LABEL = "[from another device, author not verified]";
 
 /** The start of every rendered memory. Feedback matching rebuilds it to locate the memory. */
 export function memoryHeader(
 	item: Pick<MemoryResult, "id" | "kind" | "title" | "author_unverified">,
 ): string {
-	const label = item.author_unverified ? `${UNVERIFIED_AUTHOR_LABEL} ` : "";
+	let label = "";
+	if (item.author_unverified === "not_verified") label = `${NOT_VERIFIED_AUTHOR_LABEL} `;
+	else if (item.author_unverified) label = `${UNVERIFIED_AUTHOR_LABEL} `;
 	return `[${item.id}] (${item.kind}) ${label}${item.title}`;
 }
 
@@ -2142,7 +2146,10 @@ function labelAuthors(store: StoreHandle, sections: MemoryResult[][]): MemoryRes
 		sections.flat().map(({ id }) => id),
 	);
 	return sections.map((items) =>
-		items.map((item) => (unverified.has(item.id) ? { ...item, author_unverified: true } : item)),
+		items.map((item) => {
+			const mark = unverified.get(item.id);
+			return mark ? { ...item, author_unverified: mark } : item;
+		}),
 	);
 }
 

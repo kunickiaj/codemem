@@ -20,7 +20,7 @@ import {
 } from "./learning-shadow-pack.js";
 import { type LearningShadowSource, projectLearningShadowSpans } from "./learning-shadow-spans.js";
 import type { LearningEventLink } from "./learning-signals.js";
-import { unverifiedAuthorIds } from "./memory-reads.js";
+import { type AuthorMark, unverifiedAuthorIds } from "./memory-reads.js";
 import type { PackArtifacts } from "./pack.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 import { repositoryIdentitySql } from "./project.js";
@@ -433,7 +433,7 @@ function memoryMappings(
 	candidates: ReadonlySet<number>,
 	baselineIds: ReadonlySet<number>,
 	sectionOrder: Sections,
-	unverified: ReadonlySet<number>,
+	unverified: ReadonlyMap<number, AuthorMark>,
 ) {
 	const memories: LearningShadowPackSnapshot["memories"][number][] = [];
 	for (const memory of rows) {
@@ -456,7 +456,7 @@ function memoryMappings(
 					...memory,
 					metadata,
 					confidence: memory.confidence ?? 0,
-					...(unverified.has(id) && { author_unverified: true }),
+					...(unverified.has(id) && { author_unverified: unverified.get(id) }),
 				},
 			});
 			continue;

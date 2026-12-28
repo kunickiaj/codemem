@@ -23,6 +23,7 @@ import { resolveSameActorPeerIds } from "./same-actor-peers.js";
 import * as schema from "./schema.js";
 import { resolveVisibleScopeIds, type ScopeVisibilityOptions } from "./scope-visibility.js";
 import type { StoreHandle } from "./search.js";
+import { shownAuthors } from "./shown-memory-author.js";
 import { summaryContinuityFilter } from "./summary-memory.js";
 import type { MemoryFilters, MemoryItem, MemoryItemResponse, MemoryResult } from "./types.js";
 
@@ -289,20 +290,25 @@ function selectRowsStoredTwice(reader: FilteredQuerySource): MemoryItem[] {
 /** What {@link unverifiedAuthorIds} needs from a reader. */
 interface AuthorSource {
 	readonly db: Database;
+	readonly deviceId: string;
 	memoryOwnedBySelf(item: OwnedItem): boolean;
 	buildOwnershipPredicate?(): (item: OwnedItem) => boolean;
 }
 
+/** How pack text marks a memory: not this person's, or from another device with no verified author. */
+export type AuthorMark = true | "not_verified";
+
 /**
- * Which of `memoryIds` the reader and their linked devices are not known to have written.
- * A memory with no recorded device counts as the reader's unless it was imported or synced.
+ * The mark for each of `memoryIds` that the reader and their linked devices are not known to have
+ * written. For a memory from another device that the author check looked at, the check answers.
+ * Otherwise a memory with no recorded device counts as the reader's unless it was imported or synced.
  * The author columns are read again here because some pack rows carry no author.
  */
 export function unverifiedAuthorIds(
 	reader: AuthorSource,
 	memoryIds: readonly number[],
-): Set<number> {
-	if (memoryIds.length === 0) return new Set();
+): Map<number, AuthorMark> {
+	if (memoryIds.length === 0) return new Map();
 	const owned =
 		reader.buildOwnershipPredicate?.() ?? ((item: OwnedItem) => reader.memoryOwnedBySelf(item));
 	const rows = queries(reader.db).all<{
@@ -319,7 +325,18 @@ export function unverifiedAuthorIds(
 		hasUnattributedOrigin(row.origin_device_id)
 			? canClaimLocalOrigin(reader.db, row.id)
 			: owned(row);
-	return new Set(rows.filter((row) => !known(row)).map((row) => row.id));
+	const marks = new Map<number, AuthorMark>(
+		rows.filter((row) => !known(row)).map((row) => [row.id, true]),
+	);
+	for (const [id, author] of shownAuthors(reader.db, reader.deviceId, memoryIds)) {
+		// A memory from before author checks keeps the mark above, or every one of them from the
+		// reader's own other computer would read as unverified.
+		if (author.check === "unchecked") continue;
+		if (author.check === "unconfirmed") marks.set(id, "not_verified");
+		else if (!author.self) marks.set(id, true);
+		else marks.delete(id);
+	}
+	return marks;
 }
 
 export interface RecentMemoriesQuery {

@@ -15,6 +15,7 @@ import type {
 } from "@codemem/core";
 import {
 	clonePromptPackAttempt,
+	inOneSnapshot,
 	isAutomaticRecallMeasurement,
 	PROMPT_TRANSPORT_PROTOCOL_RANGE,
 	packCheckoutSchema,
@@ -26,6 +27,7 @@ import {
 	reportedDbPath,
 	resolveProjectRecallFilter,
 	tryUpdateRetrievalDelivery,
+	withAuthorChecks,
 	withShortPackWriteWait,
 } from "@codemem/core";
 import { type Context, Hono, type Next } from "hono";
@@ -941,7 +943,7 @@ export function packTransportRoutes(getStore: StoreFactory, defaults: PackOption
 			}
 			store.assertStillReadable(sources);
 			return c.json({
-				...artifacts.response,
+				...withCheckedItems(store, artifacts.response),
 				...ledgerFields(ledgerArtifactFingerprint, ledgerOutcome),
 				...sourceFields(c, artifacts.response, sources),
 			});
@@ -960,6 +962,14 @@ export function packTransportRoutes(getStore: StoreFactory, defaults: PackOption
 	return app;
 }
 
+/** A name from another device only where the check confirmed it, as the MCP pack answers. */
+function withCheckedItems(store: MemoryStore, pack: PackResponse): PackResponse {
+	const items = inOneSnapshot(store.db, () =>
+		withAuthorChecks(store.db, store.deviceId, pack.items),
+	);
+	return { ...pack, items };
+}
+
 async function handleUntracedPackRequest(
 	c: Context,
 	store: MemoryStore,
@@ -972,5 +982,5 @@ async function handleUntracedPackRequest(
 		}),
 	);
 	c.req.raw.signal.throwIfAborted();
-	return c.json({ ...pack, ...sourceFields(c, pack, sources) });
+	return c.json({ ...withCheckedItems(store, pack), ...sourceFields(c, pack, sources) });
 }

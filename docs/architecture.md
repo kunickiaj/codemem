@@ -303,7 +303,7 @@ Automatic non-browsing misses remain empty. Explicit recap uses the existing `qu
 
 For automatic non-task requests, assembly drops semantic-only batches when scoped keyword retrieval finds no eligible support; it uses no distance threshold and knowingly loses useful paraphrases. Supported hybrid batches can still contain semantic-only items, and direct file-reference retrieval remains independent. All automatic requests suppress timeline neighbor expansion; manual semantic and timeline retrieval remain supported.
 
-Recalled context labels a memory `[author not confirmed as the current user]` when its author columns name neither the reader nor one of their linked devices. Without the label, a teammate's "I prefer X" would read as the current user's own preference. Memories written on this device before sync was set up get no label. Imports from a store that never set up sync do, because their author columns name no particular device. The label doesn't change who can read, rank or rate the memory.
+Recalled context labels a memory `[author not confirmed as the current user]` when its author columns name neither the reader nor one of their linked devices. Without the label, a teammate's "I prefer X" would read as the current user's own preference. Memories written on this device before sync was set up get no label. Imports from a store that never set up sync do, because their author columns name no particular device. For a memory from another device that the author check looked at, the check decides instead: `[from another device, author not verified]` when it didn't verify the author, and the label above only when the verified author is somebody else. The label doesn't change who can read, rank or rate the memory.
 
 ### Limits
 
