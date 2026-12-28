@@ -77,6 +77,7 @@ import type {
 	CoordinatorScopeMembership,
 } from "./coordinator-store-contract.js";
 import { isCoordinatorAssignedIdentityId } from "./coordinator-store-contract.js";
+import { CoordinatorTurnOnRefusedError } from "./coordinator-turn-on.js";
 import { assertCoordinatorUrlAccepted } from "./coordinator-url-policy.js";
 import { connect, type Database, resolveDbPath } from "./db.js";
 import { localReadContext } from "./local-read-context.js";
@@ -277,6 +278,8 @@ export class RemoteCoordinatorRequestError extends Error {
 	constructor(
 		readonly status: number,
 		readonly code: string,
+		/** What a refused turn-on answers about each Space. Absent for every other refusal. */
+		readonly refusedSpaces?: unknown,
 	) {
 		super(`Remote coordinator request failed (${status}): ${code}`);
 		this.name = "RemoteCoordinatorRequestError";
@@ -331,7 +334,7 @@ async function remoteRequest(
 	});
 	if (status < 200 || status >= 300) {
 		const detail = typeof payload?.error === "string" ? payload.error : "unknown";
-		throw new RemoteCoordinatorRequestError(status, detail);
+		throw new RemoteCoordinatorRequestError(status, detail, payload?.refused_spaces);
 	}
 	if (payload?.error === "response_too_large") throw new Error("coordinator_response_too_large");
 	return payload;
@@ -2060,6 +2063,17 @@ export async function coordinatorDisableDeviceAction(opts: {
 	}
 }
 
+/**
+ * False for a device that the coordinator doesn't have. Otherwise throws, and a refusal that
+ * names Spaces is thrown as the error that says why in words.
+ */
+function remoteEnableFailure(error: unknown): false {
+	if (!(error instanceof Error)) throw error;
+	if (error.message.includes("(404)") && error.message.includes("device_not_found")) return false;
+	const answer = error instanceof RemoteCoordinatorRequestError ? error.refusedSpaces : null;
+	throw CoordinatorTurnOnRefusedError.fromAnswer(answer) ?? error;
+}
+
 export async function coordinatorEnableDeviceAction(opts: {
 	groupId: string;
 	deviceId: string;
@@ -2082,14 +2096,7 @@ export async function coordinatorEnableDeviceAction(opts: {
 				{ group_id: groupId, device_id: deviceId },
 			);
 		} catch (error) {
-			if (
-				error instanceof Error &&
-				error.message.includes("(404)") &&
-				error.message.includes("device_not_found")
-			) {
-				return false;
-			}
-			throw error;
+			return remoteEnableFailure(error);
 		}
 		return true;
 	}

@@ -1,8 +1,8 @@
 import {
-	type AudienceSnapshot,
 	deriveSpaceMembers,
 	type KeyCheck,
 	keyCheck,
+	onlyAbout,
 } from "./coordinator-audience-derivation.js";
 import type { IdSource } from "./coordinator-audience-evidence.js";
 import type { AuthLinkBackend } from "./coordinator-auth-link.js";
@@ -89,20 +89,6 @@ const teamsOf = ({ sql, values }: IdSource): IdSource => ({
 	 WHERE kind = 'team' AND scope_id IN (${sql})`,
 	values,
 });
-
-/** Evidence about another device can be out of date. That stops an edit, but not this device. */
-const onlyAbout = (deviceId: string, snapshot: AudienceSnapshot): AudienceSnapshot => {
-	const ofDevice = (row: { readonly deviceId: string }) => row.deviceId === deviceId;
-	return {
-		...snapshot,
-		enrollments: snapshot.enrollments.filter(ofDevice),
-		members: snapshot.members.filter(ofDevice),
-		teams: snapshot.teams.map((team) => ({
-			...team,
-			deviceChoices: team.deviceChoices.filter(ofDevice),
-		})),
-	};
-};
 
 /** Whether the device's person was removed from any Team that the Space names. */
 function personRemoved({ snapshot, entries }: SpaceEvidence, deviceId: string): boolean {

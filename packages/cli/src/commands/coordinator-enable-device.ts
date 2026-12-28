@@ -1,5 +1,5 @@
 import * as p from "@clack/prompts";
-import { coordinatorEnableDeviceAction } from "@codemem/core";
+import { CoordinatorTurnOnRefusedError, coordinatorEnableDeviceAction } from "@codemem/core";
 import { Command } from "commander";
 import { helpStyle } from "../help-style.js";
 import { addDbOption, addJsonOption, emitJsonError, resolveDbOpt } from "../shared-options.js";
@@ -41,6 +41,8 @@ async function enableDevice(group: string, device: string, options: Options) {
 		}
 		p.log.success("Device enabled.");
 	} catch (error) {
+		if (error instanceof CoordinatorTurnOnRefusedError)
+			return fail(options, error.code, error.message);
 		const code = error instanceof Error ? error.message : "";
 		if (code === "device_removed")
 			return fail(
