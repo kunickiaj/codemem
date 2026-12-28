@@ -45,12 +45,12 @@ export const projectJson = ({ projectName, revision }: FiledProject) => ({
 
 /** The entries of a preview's `lost_access`. A removal from a Team answers the same fields. */
 export const lostAccessJson = (losses: readonly AccessLoss[]) =>
-	losses.map(({ deviceId, entryKind, entryId, reason }) => ({
+	losses.map(({ deviceId, entryKind, entryId, reason, permanent }) => ({
 		device_id: deviceId,
 		entry_kind: entryKind,
 		entry_id: entryId,
 		problem: reason,
-		permanent: true,
+		permanent,
 	}));
 
 /** Devices with a membership that a Team of the Space still has to review. */
@@ -61,10 +61,15 @@ export const needsReviewJson = (reviews: readonly MissingReview[]) =>
 export const accountChangedJson = (accounts: readonly ChangedAccount[]) =>
 	accounts.map(({ deviceId, identityId }) => ({ device_id: deviceId, identity_id: identityId }));
 
-const LOST_FOR_GOOD = {
-	code: "access_lost_for_good",
+const ACCESS_LOST = {
+	code: "access_lost",
 	message:
-		"A device that loses access to a Space loses it for good. The same device ID doesn't get it back, even if an exclusion is undone or the device is reviewed later.",
+		"A device that loses access to a Space doesn't get it back when somebody adds it again. If a Team left it out or didn't review it, and the preview doesn't call the loss permanent, an admin can undo that and then give the Space back, but only until the Space's access is edited again. In every other case the loss is permanent.",
+};
+
+const BECOMES_PERMANENT = {
+	code: "becomes_permanent",
+	message: "After this change, a device that lost this Space earlier can't get it back.",
 };
 
 const ACCOUNT_CHANGED = {
@@ -78,9 +83,13 @@ export const accessWarnings = (
 	spaces: readonly {
 		readonly loses: readonly string[];
 		readonly accountChanged: readonly ChangedAccount[];
+		readonly becomesPermanent?: readonly unknown[];
 	}[],
 ) => [
-	...(spaces.some(({ loses }) => loses.length > 0) ? [LOST_FOR_GOOD] : []),
+	...(spaces.some(({ loses }) => loses.length > 0) ? [ACCESS_LOST] : []),
+	...(spaces.some(({ becomesPermanent = [] }) => becomesPermanent.length > 0)
+		? [BECOMES_PERMANENT]
+		: []),
 	...(spaces.some(({ accountChanged }) => accountChanged.length > 0) ? [ACCOUNT_CHANGED] : []),
 ];
 

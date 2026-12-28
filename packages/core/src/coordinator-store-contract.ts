@@ -33,7 +33,7 @@ import type {
 	SourceAttachmentRecoveryAction,
 	SourceAttachmentRecoveryResult,
 } from "./coordinator-source-attachment-types.js";
-import type { SpaceAudienceOperations } from "./coordinator-space-audience-commit.js";
+import type { SpaceAudienceOperations } from "./coordinator-space-audience-operations.js";
 import type { SpaceCoordinatorIdOperations } from "./coordinator-space-coordinator-id.js";
 import type { CoordinatorTeamGroupBindingStore } from "./coordinator-team-group-bindings.js";
 import type { CoordinatorTeamMemberRemovalStore } from "./coordinator-team-member-removals.js";

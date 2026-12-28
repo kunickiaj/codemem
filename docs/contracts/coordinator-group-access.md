@@ -230,13 +230,14 @@ A preview and a commit return these lists of device IDs:
 | List | Meaning |
 |---|---|
 | `gains` | Gets a membership |
-| `loses` | Its membership ends, for good for that device ID |
+| `loses` | Its membership ends. Only [giving the Space back](#give-a-space-back) can undo that |
 | `lost_access` | Why a device in `loses` has no access although an entry still names it. See below |
 | `unchanged` | Keeps its membership |
-| `stays_removed` | The audience admits it, but its membership was revoked. A revoked membership is never made active again |
+| `stays_removed` | The audience admits it, but its membership was revoked. An edit never makes a revoked membership active again |
 | `without_access` | Has its own entry, but is removed, blocked, denied for this Space, refused by a Team that the Space names, or turned off |
 | `account_changed` | A device in `gains` whose person has been linked to more than one account. See below |
 | `denied_for_good` | Will never be admitted to this Space again, because the edit takes out a Team that has a denial for it. Nothing lifts this |
+| `becomes_permanent` | Lost this Space earlier because of a Team, and can't get it back after this edit. Each has the `device_id` and its `reasons`, with `team_id` and `problem`. Only an audience edit returns this list |
 
 - A device that is turned off keeps a membership that the audience still allows. It never gets
   a new one.
@@ -246,10 +247,14 @@ A preview and a commit return these lists of device IDs:
   - a device that the Team's roster excludes, for as long as it does
   - with `reviewed_allowlist`, a device that the roster doesn't include, when its person is on the
     roster. Removed people stay on it. Including the device ends this
-- **So an edit can end the access of a device that another entry admits, and that is permanent.**
-  Undoing the exclusion or reviewing the device later doesn't give the membership back. The
-  preview and the commit list each such device in `lost_access`, with `device_id`, `entry_kind`,
-  `entry_id`, `permanent: true` and a `problem`:
+- **So an edit can end the access of a device that another entry admits.** Undoing the exclusion or
+  reviewing the device later doesn't give the membership back by itself. An admin then has to
+  [give the Space back](#give-a-space-back). The preview and the commit list each such device in
+  `lost_access`, with `device_id`, `entry_kind`, `entry_id`, `permanent` and a `problem`.
+  `permanent` is `true` when no give-back can undo the loss: always for `device_refused`, and
+  otherwise when the device or its key was removed from the group before, when its person was
+  removed from a Team that the Space names, or when its membership doesn't name the Space's exact
+  source:
   - `device_excluded` or `device_not_reviewed`: the entry is the Team that excludes the device, or
     hasn't reviewed it.
   - `device_refused`: the device is removed, blocked, or denied for the Space or a Team. Each entry
@@ -296,8 +301,8 @@ A preview and a commit return these lists of device IDs:
   doesn't count. The list can include a device whose ownership record names another key than its
   enrollment does, while an event adds a device only when the two keys match.
 - A preview also has `warnings`, a list of `code` and `message`. A client shows each message before
-  the admin commits. `access_lost_for_good` comes with every edit that ends a membership, and
-  `account_changed` with every edit that lists a device there.
+  the admin commits. `access_lost` comes with every edit that ends a membership,
+  `becomes_permanent` and `account_changed` with every edit that lists a device there.
 - A device that the Team includes keeps what other entries give it after its person is removed
   from the Team.
 - An edit that takes a Team out of a Space stores a Space denial for each device with a denial for
@@ -311,7 +316,7 @@ A preview and a commit return these lists of device IDs:
   and the admin previews the edit again. The digest also covers whom each device that loses access
   belongs to, here and in a roster edit.
 - The first edit in a group that adds a device needs `admin_devices_upgraded: true`, which says
-  that every admin device runs 0.53 or newer. An older admin device could revoke the new
+  that every admin device runs 0.55 or newer. An older admin device could revoke the new
   membership. The preview says when this is needed, in `needs_upgrade_confirmation`.
 - A client doesn't ask the admin for that confirmation when the coordinator reports
   `refuses_job_endings: true` in the Space list, because such a coordinator refuses the old
@@ -380,11 +385,61 @@ of the other**. The check runs in the same transaction or D1 batch as the write.
 | Audience save on `reviewed-projects` | Yes: the records that name the Space |
 | Team roster save on `reviewed-projects` | Yes: the records that name each Space the edit works out |
 | Team roster save on `POST …/roster` | It writes nothing: `409 codemem_update_required` |
-| Give-back of a Space | Not yet. It will use the same check |
+| Give-back of a Space | Yes: its `digest` covers the records that name the Space |
 | Audience save on `POST …/audience` | It writes nothing: `409 codemem_update_required` |
 | Sign-in, join and enrollment grants, turning a device on, and the adoption commit | No, and they can't. That is accepted because each applies access that an admin has already reviewed |
 
 `coordinator-filed-projects.ts` holds the check on the records.
+
+## Give a Space back
+
+An admin can give a Space back to a device that lost it only because a Team excluded it or hadn't
+reviewed it, once every Team of the Space includes the device by name. Nothing else makes a
+revoked membership active again.
+
+| Request | Does |
+|---|---|
+| `POST …/audience/give-back/preview` with an empty object | Returns which devices can get the Space back, and a `digest`. Changes nothing but the record of used nonces |
+| `POST …/audience/give-back` with the Space's `revision`, `device_ids`, `digest` and `admin_devices_upgraded` | Gives the Space back to these devices |
+
+The routes need the same admin secret and signature as an audience edit. A preview returns
+`devices`, each with `device_id`, `identity_id`, `key_fingerprint`, `ownership_binding_id` and the
+`reasons` for which it lost the Space. `projects` lists the Project records that name the Space, as
+in an audience preview. `not_returnable` lists the devices that the audience admits
+and that still can't have the Space back, with a `problem`. A device that a Team still excludes, or
+that is blocked, is in neither list, because the audience doesn't admit it.
+
+| Problem | Meaning |
+|---|---|
+| `not_included` | The Teams in `team_ids` don't include the device by name. The only problem that an admin can still solve |
+| `audience_changed` | The Space's audience was edited after the access ended |
+| `person_removed` | The device's person was removed from a Team of the Space |
+| `device_removed_before` | The device or its key was removed from the group before, also when it has rejoined |
+| `space_source_changed` | The ended membership doesn't name exactly the group, coordinator and manifest that the Space has now. A membership that never named them is refused too |
+| `ended_for_good` | The access ended for another reason, or its record can't be read |
+
+- **Any edit of the Space's audience makes earlier losses permanent,** also an edit about another
+  device or one that stores the same entries again. The preview of that edit lists them in
+  `becomes_permanent`. A Team edit doesn't do that.
+- An inclusion counts only for the device's current key and ownership record. "All devices of a
+  person" or a deleted exclusion isn't enough.
+- The new membership's epoch is one above the higher of the ended membership's and the Space's.
+  With the same epoch, other devices would refuse every new grant in the group.
+- The device gets the Space's memories again, including those written while it was out. Memories
+  that it wrote into the Space before it noticed the loss are shared with the others. Memories that
+  it recorded while it was out stay private.
+- Each request can name 100 devices, and every request needs `admin_devices_upgraded: true`.
+- The commit works the plan out again, and writes only what the reviewed `digest` covers. The
+  errors are those of an audience edit, and `409 device_not_returnable` when the preview doesn't
+  list one of the devices.
+- The `digest` covers `projects`. When a record was added, removed, moved in or out, or written
+  again since the preview, the commit answers `409 audience_plan_changed` and writes nothing.
+- A commit is stored as the event `access_given_back` with the admin's device. Each receipt names
+  the ending that it undoes and the digest. The audience and its revision don't change.
+- After `503 audience_unavailable`, the Space may have been given back. Read the audience again.
+
+`coordinator-space-endings.ts` decides which endings can be undone, `coordinator-space-give-back.ts`
+works out and writes the plan, and `coordinator-space-give-back-route.ts` serves both.
 
 ## Edit a Team's roster
 
