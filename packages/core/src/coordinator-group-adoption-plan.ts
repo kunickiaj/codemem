@@ -384,7 +384,9 @@ function rosterPeople(group: Group, exported: readonly ExportedTeam[], bound: Ad
 	// A removed person's row gives no access. It keeps their unreviewed devices out.
 	const removed = new Set(bound.removedIdentityIds);
 	const removedLocally = new Set(exported.flatMap((team) => team.removedIdentityIds));
-	const people = sorted(activeOnly(exported).flatMap((team) => team.memberIdentityIds));
+	const members = activeOnly(exported).flatMap((team) => team.memberIdentityIds);
+	// An export has a removed person only among the removed people.
+	const people = sorted([...members, ...removedLocally]);
 	const leftOff: AdoptionTeamPlan["peopleLeftOff"][number][] = [];
 	const listed = [...removed];
 	for (const identityId of people) {

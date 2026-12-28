@@ -413,7 +413,8 @@ describe("the Teams' rosters", () => {
 			exported([], {
 				teams: [
 					exportedTeam({
-						memberIdentityIds: ["person-laptop", "person-unknown", "person-phone", "person-gone"],
+						// An export lists a removed person only among the removed people.
+						memberIdentityIds: ["person-laptop", "person-unknown", "person-gone"],
 						removedIdentityIds: ["person-phone"],
 						choices: [
 							{ deviceId: "laptop", decision: "included" },
