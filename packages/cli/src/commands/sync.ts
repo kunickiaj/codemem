@@ -62,6 +62,11 @@ import { pairedDeliveryLossLines } from "./coordinator-join-preview.js";
 import { buildSyncBootstrapCommand } from "./sync-bootstrap.js";
 import { buildDeviceQuestionCommands } from "./sync-device-questions.js";
 import { printWithheldText, readWithheldText, withheldTextJson } from "./sync-doctor-hidden.js";
+import {
+	printRefusedAccess,
+	readRefusedAccess,
+	refusedAccessJson,
+} from "./sync-doctor-refused-access.js";
 import { staleGroupLines, staleGroupsJson } from "./sync-doctor-stale-groups.js";
 import { directSyncPeerIssues } from "./sync-doctor-transport.js";
 import { buildSyncDuplicatesCommand, printable } from "./sync-duplicates.js";
@@ -472,7 +477,7 @@ function printDoctorVerdict(report: {
 }
 
 /** What sync is holding back: pairings, changes, hidden text and groups that kept an old list. */
-function readDoctorWaiting(
+async function readDoctorWaiting(
 	store: MemoryStore,
 	config: ReturnType<typeof readCliConfig>,
 	issues: string[],
@@ -488,7 +493,9 @@ function readDoctorWaiting(
 	// A group that refuses this device is already named there.
 	const stale = staleGroups(store.db, readCoordinatorSyncConfig(config), withheld.groups);
 	if (stale.length > 0) issues.push("group member list not refreshed");
+	const refused = await readRefusedAccess({ db: store.db, dbPath: store.dbPath, config }, issues);
 	return {
+		refused,
 		triggerAdvice: triggerMissing ? authorTriggerWarning(lost, store.db.name) : null,
 		awaiting: pairingsAwaitingAcceptance(store.db, {
 			config: readCoordinatorSyncConfig(config),
@@ -500,13 +507,14 @@ function readDoctorWaiting(
 	};
 }
 
-function printWaiting(waiting: ReturnType<typeof readDoctorWaiting>) {
+function printWaiting(waiting: Awaited<ReturnType<typeof readDoctorWaiting>>) {
 	// The verdict after these lines lists only a few issues, so each is said here.
 	if (waiting.triggerAdvice) console.log(`- ${waiting.triggerAdvice}`);
 	printAwaitingPairings(waiting.awaiting);
 	printUnappliedChanges(waiting.unapplied);
 	printWithheldText(waiting.withheld);
 	printStaleGroups(waiting.stale, waiting.unapplied);
+	printRefusedAccess(waiting.refused);
 }
 
 function waitingJson({
@@ -514,12 +522,14 @@ function waitingJson({
 	unapplied,
 	withheld,
 	stale,
-}: ReturnType<typeof readDoctorWaiting>) {
+	refused,
+}: Awaited<ReturnType<typeof readDoctorWaiting>>) {
 	return {
 		pairings_awaiting_acceptance: awaiting.map((peer) => peer.peer_device_id),
 		unapplied_changes: { ...unapplied, entries: undefined },
 		...withheldTextJson(withheld),
 		stale_groups: staleGroupsJson(stale),
+		...refusedAccessJson(refused),
 	};
 }
 
@@ -616,7 +626,7 @@ doctorCmd.action(
 			issues.push(...transportIssues);
 			if (!config.sync_enabled) issues.push("sync is disabled");
 			const coordinator = checkCoordinatorTransport(config, issues);
-			const waiting = readDoctorWaiting(store, config, issues);
+			const waiting = await readDoctorWaiting(store, config, issues);
 
 			const peerDetails = await checkDoctorPeers(peers, issues);
 

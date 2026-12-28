@@ -3,6 +3,13 @@
  * known error codes reach the UI. */
 
 import { fetchJson, readJsonPayload } from "./internal";
+import {
+	isOwnEntries,
+	isOwnEntriesResult,
+	type OwnEntries,
+	type OwnEntriesResult,
+	type OwnEntryDecision,
+} from "./team-member-removal-own-entries";
 
 export const TEAM_MEMBER_REMOVAL_ERROR_CODES = [
 	"invalid_input",
@@ -28,6 +35,8 @@ export class TeamMemberRemovalApiError extends Error {
 	constructor(
 		readonly statusCode: number,
 		readonly errorCode: TeamMemberRemovalErrorCode,
+		/** With `member_already_removed`: every Space was read and none of their devices has access of its own. */
+		readonly accessChecked = false,
 	) {
 		super(errorCode);
 		this.name = "TeamMemberRemovalApiError";
@@ -41,6 +50,10 @@ export interface TeamMemberRemovalPreview {
 	devices: Array<{ deviceId: string; displayName: string }>;
 	pendingInvitations: Array<{ inviteId: string; createdAt: string; expiresAt: string }>;
 	expectedDigest: string;
+	/** The person is removed already, but their devices still have access of their own. */
+	alreadyRemoved?: boolean;
+	/** Only in a group whose Spaces the coordinator manages. */
+	ownEntries?: OwnEntries;
 }
 
 /** What happened to one invitation. `unknown`: the revoke failed and can be retried. */
@@ -65,6 +78,10 @@ export interface TeamMemberRemovalCommit {
 	invitations: Array<{ inviteId: string; result: TeamInvitationRevokeResult }>;
 	/** False when this device could not enforce the removal yet. */
 	appliedHere: boolean;
+	/** A device may still have access of its own to a Space. */
+	incomplete?: boolean;
+	/** Only in a group whose Spaces the coordinator manages. Null when nobody could check. */
+	ownEntries?: OwnEntriesResult | null;
 }
 
 const isText = (value: unknown): value is string => typeof value === "string" && value.length > 0;
@@ -92,6 +109,7 @@ async function post(path: string, body: unknown): Promise<unknown> {
 		throw new TeamMemberRemovalApiError(
 			response.status,
 			KNOWN_ERRORS.has(code) ? (code as TeamMemberRemovalErrorCode) : "team_member_removal_failed",
+			isObject(payload) && payload.accessChecked === true,
 		);
 	}
 	return payload;
@@ -99,6 +117,13 @@ async function post(path: string, body: unknown): Promise<unknown> {
 
 const teamPath = (teamId: string) =>
 	`/api/sync/recipient-policy/v1/teams/${encodeURIComponent(teamId)}`;
+
+/** A part of an answer that older answers and unadopted groups don't have. */
+function optional<T>(value: unknown, is: (item: unknown) => item is T): T | undefined {
+	if (value === undefined) return undefined;
+	if (!is(value)) failed(200);
+	return value;
+}
 
 function parseInvitationResults(value: unknown): TeamMemberRemovalCommit["invitations"] | null {
 	if (!Array.isArray(value)) return null;
@@ -144,7 +169,10 @@ export async function previewTeamMemberRemoval(input: {
 		pendingInvitations.length !== payload.pendingInvitations.length
 	)
 		failed(200);
+	const ownEntries = optional(payload.ownEntries, isOwnEntries);
 	return {
+		...(ownEntries ? { ownEntries } : {}),
+		...(payload.alreadyRemoved === true ? { alreadyRemoved: true } : {}),
 		teamName: payload.teamName,
 		identityId: input.identityId,
 		displayName: payload.displayName,
@@ -154,23 +182,37 @@ export async function previewTeamMemberRemoval(input: {
 	};
 }
 
+function parseCommit(payload: unknown): TeamMemberRemovalCommit {
+	if (!isObject(payload) || typeof payload.appliedHere !== "boolean") failed(200);
+	if (payload.state !== "removed" && payload.state !== "incomplete") failed(200);
+	const invitations = parseInvitationResults(payload.invitations);
+	if (!invitations) failed(200);
+	// Null says that nobody could check the devices' own access.
+	const ownEntries =
+		payload.ownEntries === null ? null : optional(payload.ownEntries, isOwnEntriesResult);
+	return {
+		invitations,
+		appliedHere: payload.appliedHere,
+		...(payload.state === "incomplete" ? { incomplete: true } : {}),
+		...(ownEntries === undefined ? {} : { ownEntries }),
+	};
+}
+
 /** Removes the person if the reviewed preview is unchanged, and revokes the chosen invitations. */
 export async function commitTeamMemberRemoval(input: {
 	teamId: string;
 	identityId: string;
 	expectedDigest: string;
 	revokeInvitationIds: string[];
+	ownEntryDecisions?: OwnEntryDecision[];
 }): Promise<TeamMemberRemovalCommit> {
 	const payload = await post(`${teamPath(input.teamId)}/member-removals/commit`, {
 		identityId: input.identityId,
 		expectedDigest: input.expectedDigest,
 		revokeInvitationIds: input.revokeInvitationIds,
+		...(input.ownEntryDecisions ? { ownEntryDecisions: input.ownEntryDecisions } : {}),
 	});
-	if (!isObject(payload) || payload.state !== "removed" || typeof payload.appliedHere !== "boolean")
-		failed(200);
-	const invitations = parseInvitationResults(payload.invitations);
-	if (!invitations) failed(200);
-	return { invitations, appliedHere: payload.appliedHere };
+	return parseCommit(payload);
 }
 
 /** Retries revoking invitations whose revoke failed. Only ones still pending are revoked. */

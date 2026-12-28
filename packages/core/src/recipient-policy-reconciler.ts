@@ -593,6 +593,12 @@ async function reconcileWithProvisionedBoundary(
 	return pass.result;
 }
 
+/** The Space that the sharing job manages for the Project, or null when it manages none. */
+export function recipientPolicyManagedScopeId(db: Database, projectId: string): string | null {
+	const checked = checkBoundary(db, readBoundaryInputs(db), projectId);
+	return "blocked" in checked ? null : checked.scopeId;
+}
+
 /**
  * Returns a function that reports why a Project has no managed boundary, or null when it has
  * one. It reads the mappings once, so a caller can check many Projects cheaply.

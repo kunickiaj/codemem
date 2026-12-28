@@ -20,6 +20,7 @@ import {
 	readCoordinatorSyncConfig,
 	readViewerWriterLockOwner,
 	recordConfiguredCoordinatorHistory,
+	refreshRefusedAccess,
 	releaseSpaceMovePauses,
 	requestedDbPath,
 	resolveCodememConfigPath,
@@ -807,6 +808,8 @@ function createServeCoordinatorMaintenanceDependencies(
 			}),
 		reconcileConfiguredCoordinatorEnrollment: server.reconcileConfiguredCoordinatorEnrollment,
 		convertLegacyPairingAssignments: server.convertLegacyPairingAssignmentsOperation,
+		refreshRefusedAccess: ({ db, dbPath }) =>
+			refreshRefusedAccess({ db, dbPath, config: readCodememConfigFile() }),
 		reconcileRecipientPolicyProjects: async (store, options) => {
 			return server.reconcileRecipientPolicyProjectsOperation(store, {
 				...options,
@@ -855,6 +858,8 @@ export async function runServeCoordinatorMaintenance(
 		convertLegacyPairingAssignments: (
 			store: MemoryStore,
 		) => Promise<{ status: string; waitingReason: string | null }>;
+		/** Keeps the check for refused devices that status and the Viewer read. */
+		refreshRefusedAccess?: (store: MemoryStore) => Promise<void>;
 	},
 	options: { signal?: AbortSignal } = {},
 ): Promise<ServeCoordinatorMaintenanceResult> {
@@ -867,6 +872,8 @@ export async function runServeCoordinatorMaintenance(
 		limit: 3,
 		signal: options.signal,
 	});
+	// Before the failures below, which end the turn.
+	await dependencies.refreshRefusedAccess?.(store);
 	if (projectShares.failed > 0) {
 		throw new Error(
 			`share operation maintenance failed for ${projectShares.failed} of ${projectShares.processed} operations`,

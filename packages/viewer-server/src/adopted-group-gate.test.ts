@@ -96,6 +96,7 @@ const ANY_METHOD_PATHS = [
 	"/api/sync/*",
 	"/api/sync/bootstrap-grants",
 	"/api/sync/bootstrap-grants/*",
+	"/api/sync/devices/refused-access",
 	"/api/sync/devices/removals",
 	"/api/sync/new-project",
 	"/api/sync/new-project/*",
@@ -179,6 +180,16 @@ describe("a share route while Project shares are paused", () => {
 		coordinator("adopted");
 		const answer = await send("POST /api/sync/project-invites");
 		expect(answer).toMatchObject({ status: 409, error: PROJECT_SHARES_PAUSED_REFUSAL.error });
+	});
+});
+
+describe("removing a person from a Team", () => {
+	const TEAM = "POST /api/sync/recipient-policy/v1/teams/:teamId";
+
+	it("reaches its route in an adopted group, while device decisions stay refused", async () => {
+		coordinator("adopted");
+		expect(await refused(`${TEAM}/member-removals/commit`)).toBe(false);
+		expect(await refused(`${TEAM}/devices/:deviceId/decision`)).toBe(true);
 	});
 });
 

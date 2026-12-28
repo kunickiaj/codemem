@@ -1,0 +1,372 @@
+import { type ComponentChildren, render } from "preact";
+import { act } from "preact/test-utils";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../components/primitives/radix-dialog", () => ({
+	RadixDialog: ({ children, open }: { children?: ComponentChildren; open: boolean }) =>
+		open ? <div role="dialog">{children}</div> : null,
+}));
+
+import * as api from "../lib/api/team-member-removal";
+import { RecipientPolicyTeamMemberRemoval } from "./recipient-policy-team-member-removal";
+
+const space = (label: string, holdsTeamProjects: boolean, owners: string[] = []) => ({
+	scopeId: `space-${label}`,
+	label,
+	holdsTeamProjects,
+	devices: [
+		{
+			deviceId: "device-casey",
+			displayName: "Casey's laptop",
+			otherOwners: owners.map((displayName) => ({ identityId: displayName, displayName })),
+		},
+	],
+	gains: [],
+	loses: ["device-casey", "device-bea"],
+	refusedHere: [],
+	projects: [] as unknown,
+});
+const PREVIEW = {
+	state: "ready",
+	teamName: "Product",
+	identityId: "identity-casey",
+	displayName: "Casey",
+	devices: [],
+	pendingInvitations: [],
+	expectedDigest: "digest-1",
+	ownEntries: {
+		spaces: [space("Team notes", true), space("Personal", false)],
+		withoutOwner: [{ deviceId: "device-old", displayName: "Old laptop", scopeIds: ["space-x"] }],
+		archivedSpaces: [{ scopeId: "space-gone", label: "Gone" }],
+	},
+};
+const COMMIT = {
+	state: "removed",
+	appliedHere: true,
+	invitations: [],
+	ownEntries: { checked: true, kept: [], remaining: [] },
+};
+
+let mount: HTMLElement;
+let answers: Record<string, Response[]>;
+let sent: Array<Record<string, unknown>>;
+
+beforeEach(() => {
+	mount = document.createElement("div");
+	document.body.append(mount);
+	answers = { preview: [], commit: [] };
+	sent = [];
+	vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+		sent.push(JSON.parse(String(init.body)));
+		const answer = answers[url.split("/").at(-1) ?? ""]?.shift();
+		if (!answer) throw new Error(`unexpected request: ${url}`);
+		return answer;
+	});
+});
+
+afterEach(() => {
+	act(() => render(null, mount));
+	mount.remove();
+	vi.unstubAllGlobals();
+});
+
+const button = (label: string) => {
+	const match = [...mount.querySelectorAll("button")].find((b) => b.textContent === label);
+	if (!match) throw new Error(`button missing: ${label}`);
+	return match;
+};
+/** Clicks, then waits for the answer to be read. */
+const press = async (label: string) => {
+	await act(async () => {
+		button(label).click();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+	});
+};
+/** The radio with this label in the Space. */
+const radio = (spaceName: string, label: string) => {
+	const fieldset = [...mount.querySelectorAll("fieldset")].find(
+		(f) => f.querySelector("legend")?.textContent === spaceName,
+	);
+	const match = [...(fieldset?.querySelectorAll("label") ?? [])].find(
+		(l) => l.textContent === label,
+	);
+	const input = match?.querySelector("input");
+	if (!input) throw new Error(`radio missing: ${spaceName} ${label}`);
+	return input;
+};
+
+async function reviewRemoval(preview: unknown = PREVIEW, onRemoved?: () => void) {
+	answers.preview?.push(Response.json(preview));
+	act(() =>
+		render(
+			<RecipientPolicyTeamMemberRemoval
+				disabled={false}
+				members={[{ identityId: "identity-casey", displayName: "Casey" }]}
+				onRemoved={onRemoved}
+				teamId="team-product"
+				teamName="Product"
+			/>,
+			mount,
+		),
+	);
+	act(() => button("Remove member").click());
+	act(() => mount.querySelector<HTMLInputElement>('input[type="radio"]')?.click());
+	await press("Review removal");
+}
+
+describe("removing a person in an adopted group", () => {
+	it("waits for a choice where the Space doesn't hold the Team's Projects", async () => {
+		await reviewRemoval();
+		expect(radio("Team notes", "Remove access").checked).toBe(true);
+		expect(radio("Personal", "Remove access").checked).toBe(false);
+		expect(radio("Personal", "Don't remove").checked).toBe(false);
+		expect(button("Remove Casey").disabled).toBe(true);
+		expect(mount.textContent).toContain("also removes it for: Unnamed device (device-b)");
+		expect(mount.textContent).toContain("Old laptop (device-o)");
+		expect(mount.textContent).toContain("reusing them: Gone");
+
+		act(() => radio("Personal", "Don't remove").click());
+		answers.commit?.push(Response.json(COMMIT));
+		await press("Remove Casey");
+
+		expect(sent.at(-1)?.ownEntryDecisions).toEqual([
+			{ scopeId: "space-Team notes", deviceId: "device-casey", decision: "take_out" },
+			{ scopeId: "space-Personal", deviceId: "device-casey", decision: "keep" },
+		]);
+		expect(mount.textContent).toContain("Casey was removed from the Team.");
+		expect(mount.textContent).not.toContain("isn't finished");
+	});
+
+	it("asks about a device that a record gives another owner", async () => {
+		const spaces = [space("Team notes", true, ["Bea"])];
+		await reviewRemoval({ ...PREVIEW, ownEntries: { ...PREVIEW.ownEntries, spaces } });
+
+		expect(mount.textContent).toContain("Also recorded as a device of Bea.");
+		expect(radio("Team notes", "Remove access").checked).toBe(false);
+		expect(button("Remove Casey").disabled).toBe(true);
+	});
+
+	it("lists what may still have access, and reviews again on request", async () => {
+		const spaces = [space("Team notes", true)];
+		await reviewRemoval({ ...PREVIEW, ownEntries: { ...PREVIEW.ownEntries, spaces } });
+		const remaining = [
+			{ scopeId: "space-Team notes", deviceId: "device-casey", problem: "outcome_unknown" },
+		];
+		answers.commit?.push(
+			Response.json({
+				...COMMIT,
+				state: "incomplete",
+				ownEntries: { checked: false, kept: [], remaining },
+			}),
+		);
+		await press("Remove Casey");
+
+		expect(mount.textContent).toContain("access to Spaces isn't finished");
+		expect(mount.textContent).toContain("couldn't be read again");
+		expect(mount.textContent).toContain(
+			"Casey's laptop (device-c) in Team notes: the coordinator didn't respond",
+		);
+		answers.preview?.push(Response.json({ ...PREVIEW, alreadyRemoved: true }));
+		await press("Check again");
+		expect(mount.textContent).toContain("was already removed from Product");
+		expect(button("Finish removal").disabled).toBe(true);
+	});
+
+	it("refreshes Sharing when a follow-up review of a recorded removal is closed", async () => {
+		const onRemoved = vi.fn();
+		await reviewRemoval({ ...PREVIEW, ownEntries: undefined }, onRemoved);
+		answers.commit?.push(Response.json({ ...COMMIT, state: "incomplete", ownEntries: null }));
+		await press("Remove Casey");
+		answers.preview?.push(Response.json({ ...PREVIEW, alreadyRemoved: true }));
+		await press("Check again");
+		expect(onRemoved).not.toHaveBeenCalled();
+
+		act(() => document.querySelector<HTMLButtonElement>('button[aria-label^="Close"]')?.click());
+		expect(onRemoved).toHaveBeenCalledOnce();
+	});
+
+	it("says when no access is left after an incomplete removal", async () => {
+		await reviewRemoval({ ...PREVIEW, ownEntries: undefined });
+		answers.commit?.push(Response.json({ ...COMMIT, state: "incomplete", ownEntries: null }));
+		await press("Remove Casey");
+		expect(mount.textContent).toContain("own access to Spaces wasn't checked");
+
+		const error = { error: "member_already_removed", accessChecked: true };
+		answers.preview?.push(Response.json(error, { status: 409 }));
+		await press("Check again");
+		expect(mount.textContent).toContain("none of their devices has its own access to a Space");
+	});
+});
+
+describe("what the removal review remembers and claims", () => {
+	const notesAndOther = [space("Team notes", true), space("Other notes", true)];
+	const twoSpaces = { ...PREVIEW, ownEntries: { ...PREVIEW.ownEntries, spaces: notesAndOther } };
+	const failedInOther = {
+		...COMMIT,
+		state: "incomplete",
+		ownEntries: {
+			checked: true,
+			kept: [{ scopeId: "space-Team notes", deviceId: "device-casey" }],
+			remaining: [{ scopeId: "space-Other notes", deviceId: "device-casey", problem: null }],
+		},
+	};
+
+	it("keeps the choice not to remove when the removal is reviewed again", async () => {
+		await reviewRemoval(twoSpaces);
+		act(() => radio("Team notes", "Don't remove").click());
+		answers.commit?.push(Response.json(failedInOther));
+		await press("Remove Casey");
+		answers.preview?.push(Response.json({ ...twoSpaces, alreadyRemoved: true }));
+		await press("Check again");
+
+		expect(radio("Team notes", "Don't remove").checked).toBe(true);
+		expect(radio("Other notes", "Remove access").checked).toBe(true);
+	});
+
+	it("asks again when a kept device's recorded owners changed", async () => {
+		await reviewRemoval(twoSpaces);
+		act(() => radio("Team notes", "Don't remove").click());
+		answers.commit?.push(Response.json(failedInOther));
+		await press("Remove Casey");
+		const spaces = [space("Team notes", true, ["Bea"]), space("Other notes", true)];
+		answers.preview?.push(
+			Response.json({ ...twoSpaces, ownEntries: { ...PREVIEW.ownEntries, spaces } }),
+		);
+		await press("Check again");
+
+		expect(radio("Team notes", "Don't remove").checked).toBe(false);
+		expect(radio("Team notes", "Remove access").checked).toBe(false);
+	});
+
+	it("doesn't say that a device not removed still has access", async () => {
+		await reviewRemoval(twoSpaces);
+		act(() => radio("Team notes", "Don't remove").click());
+		answers.commit?.push(Response.json(failedInOther));
+		await press("Remove Casey");
+
+		expect(mount.textContent).toContain("Not removed, as you chose:");
+		expect(mount.textContent).toContain("Removing someone from a Team can still end");
+		expect(mount.textContent).not.toContain("Access you kept");
+	});
+
+	it("tells Spaces with the same name apart by ID", async () => {
+		const spaces = [space("Notes", true), { ...space("Notes", true), scopeId: "space-second" }];
+		await reviewRemoval({ ...PREVIEW, ownEntries: { ...PREVIEW.ownEntries, spaces } });
+
+		expect([...mount.querySelectorAll("legend")].map((legend) => legend.textContent)).toEqual(
+			expect.arrayContaining(["Notes (space-Notes)", "Notes (space-second)"]),
+		);
+	});
+
+	it("rejects an answer whose Spaces it can't read", async () => {
+		answers.preview?.push(Response.json({ ...PREVIEW, ownEntries: { spaces: [{}] } }));
+		await expect(
+			api.previewTeamMemberRemoval({ teamId: "team-product", identityId: "identity-casey" }),
+		).rejects.toThrow("team_member_removal_failed");
+	});
+});
+
+const projectLines = () =>
+	[...mount.querySelectorAll(".team-removal-project")].map((item) => item.textContent);
+const UNCHECKED = "the Projects filed in these Spaces weren't checked.";
+
+/** A preview whose Spaces list these filed Projects. */
+const previewWith = (...lists: unknown[]) => ({
+	...PREVIEW,
+	ownEntries: {
+		...PREVIEW.ownEntries,
+		spaces: lists.map((names, at) => ({
+			...space(`Notes ${at}`, true),
+			projects: Array.isArray(names)
+				? names.map((projectName) => ({ projectName, revision: 1 }))
+				: names,
+		})),
+	},
+});
+
+describe("the Projects filed in each Space, before removing a person", () => {
+	it("lists each Project on its own line under its Space, in quotes", async () => {
+		await reviewRemoval(previewWith(["garden", "orchard"], ["pond"]));
+
+		const lists = [...mount.querySelectorAll("fieldset")]
+			.map((fieldset) => fieldset.querySelectorAll(".team-removal-project"))
+			.filter((items) => items.length > 0)
+			.map((items) => [...items].map((item) => item.textContent));
+		expect(lists).toEqual([['"garden"', '"orchard"'], ['"pond"']]);
+		expect(mount.textContent).toContain("Projects filed in this Space");
+		expect(mount.textContent).not.toContain(UNCHECKED);
+	});
+
+	it("writes out what could make a name read as another one, or as two", async () => {
+		await reviewRemoval(
+			previewWith([
+				'garden", "orchard',
+				"garden\norchard",
+				"\u202edrahcro",
+				"two\u00a0words",
+				"garden\u034f",
+				"a\u{e0041}",
+				"back\\slash",
+				"two words",
+			]),
+		);
+
+		expect(projectLines()).toEqual([
+			'"garden\\", \\"orchard"',
+			'"garden\\u{a}orchard"',
+			'"\\u{202e}drahcro"',
+			'"two\\u{a0}words"',
+			'"garden\\u{34f}"',
+			'"a\\u{e0041}"',
+			'"back\\\\slash"',
+			'"two words"',
+		]);
+	});
+
+	it("says when no Projects are filed", async () => {
+		await reviewRemoval(previewWith([]));
+
+		expect(mount.textContent).toContain("No Projects are filed in this Space.");
+		expect(mount.textContent).not.toContain(UNCHECKED);
+	});
+
+	it("says once that an older coordinator didn't check them", async () => {
+		await reviewRemoval(previewWith(null, null));
+
+		expect(mount.textContent?.split(UNCHECKED)).toHaveLength(2);
+		expect(mount.textContent).not.toContain("No Projects are filed");
+		expect(button("Remove Casey").disabled).toBe(false);
+	});
+
+	it.each([
+		["no Project list", undefined],
+		["a list of something else", [7]],
+	])("rejects a preview with %s", async (_name, projects) => {
+		const spaces = [{ ...space("Notes", true), projects }];
+		answers.preview?.push(
+			Response.json({ ...PREVIEW, ownEntries: { ...PREVIEW.ownEntries, spaces } }),
+		);
+		await expect(
+			api.previewTeamMemberRemoval({ teamId: "team-product", identityId: "identity-casey" }),
+		).rejects.toThrow("team_member_removal_failed");
+	});
+
+	it.each([
+		["audience_projects_changed", "the Projects filed in the Space changed. Check again to review"],
+		["codemem_update_required", "update codemem on this device, then check again"],
+	])("says %s in words", async (problem, words) => {
+		await reviewRemoval(previewWith(["garden"]));
+		const remaining = [{ scopeId: "space-Notes 0", deviceId: "device-casey", problem }];
+		answers.commit?.push(
+			Response.json({
+				...COMMIT,
+				state: "incomplete",
+				ownEntries: { checked: true, kept: [], remaining },
+			}),
+		);
+		await press("Remove Casey");
+
+		expect(mount.textContent).toContain(`in Notes 0: ${words}`);
+		expect(mount.textContent).not.toContain(problem);
+	});
+});

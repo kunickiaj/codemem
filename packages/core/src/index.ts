@@ -25,6 +25,22 @@ export {
 	peerAddressPathMessage,
 } from "./address-utils.js";
 export {
+	checkAdoptedRefusedAccess,
+	type RefusedAccess,
+	type RefusedAccessCheck,
+	type RefusedAccessReason,
+	refusedAccessLine,
+	refusedAccessReasonText,
+} from "./adopted-refused-access.js";
+export {
+	checkAndKeepRefusedAccess,
+	type RefusedAccessReport,
+	type RefusedAccessSource,
+	readRefusedAccessReport,
+	refreshRefusedAccess,
+	refusedAccessSummary,
+} from "./adopted-refused-access-report.js";
+export {
 	countSharingRecords,
 	type ExportedRefusal,
 	type ExportedTeam,
@@ -2190,6 +2206,7 @@ export {
 	type TeamMemberRemovalCommitResult,
 	type TeamMemberRemovalContext,
 	type TeamMemberRemovalPreview,
+	type TeamMemberRemovalRefusal,
 	type TeamMemberRemovalRejection,
 } from "./team-member-removal-review.js";
 export {
