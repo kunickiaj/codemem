@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { type Mock, vi } from "vitest";
 import {
-	coordinatorCommitTeamRosterAction,
+	coordinatorCommitTeamRosterWithProjectsAction,
 	coordinatorPreviewTeamRosterAction,
 	coordinatorReadTeamRosterAction,
 } from "./coordinator-access-edit-client.js";
@@ -181,6 +181,11 @@ export async function decideInTeam(
 		deviceChoices: decision ? choices.map((choice) => ({ ...choice, decision })) : [],
 	};
 	const edit = { groupId, teamId, revision: view.revision, contents };
-	const { digest } = await coordinatorPreviewTeamRosterAction(target, edit);
-	await coordinatorCommitTeamRosterAction(target, { ...edit, digest, adminDevicesUpgraded: true });
+	const { digest, projects } = await coordinatorPreviewTeamRosterAction(target, edit);
+	await coordinatorCommitTeamRosterWithProjectsAction(target, {
+		...edit,
+		digest,
+		adminDevicesUpgraded: true,
+		reviewedProjects: projects ?? [],
+	});
 }
