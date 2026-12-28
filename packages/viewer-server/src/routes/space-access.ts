@@ -1,0 +1,443 @@
+import { createHash } from "node:crypto";
+import {
+	buildBaseUrl,
+	CoordinatorAccessEditError,
+	type CoordinatorAudienceEntry,
+	coordinatorListDevicesAction,
+	coordinatorListScopesAction,
+	coordinatorReadSpaceAudienceAction,
+	isCoordinatorAdminDevice,
+	type MemoryStore,
+	readCoordinatorGroupAccess,
+	readCoordinatorSyncConfig,
+	reviewSpaceAccess,
+	type SpaceAccessChange,
+	SpaceAccessChangeError,
+	type SpaceAccessProblem,
+	type SpaceAccessReview,
+	type SpaceAudienceView,
+	saveSpaceAccess,
+} from "@codemem/core";
+import { type Context, Hono } from "hono";
+import { parseViewerJsonBody, type StoreFactory } from "./sync.js";
+import { daemonSigningIdentity } from "./team-setup.js";
+
+/*
+ * Who has access to a Space, in a group whose Spaces the coordinator manages (an adopted group).
+ * The page sends the devices that should have access. This server builds the Space's new list of
+ * entries from what the coordinator has now, so the page never handles device keys, and entries
+ * for a person or a Team are kept as they are. A change is previewed first, and saving it takes
+ * the preview's digest, which no longer matches once anything behind it changed. That digest
+ * doesn't cover the Projects filed in the Space, so the preview has a second one for their list.
+ */
+
+export const SPACE_ACCESS_PATH = "/api/sync/space-access";
+const SPACE = `${SPACE_ACCESS_PATH}/:group_id/:space_id`;
+const MAX_DEVICES = 500;
+
+export interface SpaceAccessRouteOptions {
+	readCoordinatorConfig?: typeof readCoordinatorSyncConfig;
+}
+
+type Status = 400 | 403 | 404 | 409 | 502 | 503;
+
+const REFUSALS = {
+	invalid_input: [400, "The request to change access is incomplete."],
+	needs_admin_device: [
+		403,
+		"Only a device with the coordinator admin secret can change who has access.",
+	],
+	no_device_key: [409, "This device has no sync key. Run codemem sync enable, then try again."],
+	group_not_adopted: [409, "The coordinator doesn't manage this group's Spaces."],
+	space_not_found: [404, "This Space is no longer in the group. Reload the page."],
+	device_unknown: [409, "A selected device is no longer in the group. Reload the page."],
+	key_choice_needed: [
+		409,
+		"A device's key or ownership record changed. For each one, select the device to renew its access, or remove the old entry.",
+	],
+	changed: [409, "Access to this Space changed while you were reviewing it. Review it again."],
+	upgrade_unconfirmed: [409, "Confirm that every admin device is updated, then save again."],
+	refused: [409, "The coordinator refused this change."],
+	device_refused_here: [409, "This device refuses to give one of these devices access."],
+	nothing_to_change: [409, "No device gains or loses access."],
+	projects_changed: [
+		409,
+		"The Projects filed in this Space changed while you were reviewing it. Review it again.",
+	],
+	update_required: [
+		409,
+		"The change wasn't saved. Update codemem on this device, then review the change again.",
+	],
+	not_saved: [409, "The change wasn't saved. Review it again."],
+	unconfirmed: [
+		502,
+		"The coordinator didn't confirm the change. Reload the page to see who has access now.",
+	],
+	unavailable: [503, "The coordinator couldn't be reached. Try again."],
+} as const satisfies Record<string, readonly [Status, string]>;
+
+type Refusal = keyof typeof REFUSALS;
+
+class Refused extends Error {
+	constructor(readonly refusal: Refusal) {
+		super(refusal);
+	}
+}
+
+/** The coordinator's error codes that the person can act on. */
+const COORDINATOR_REFUSALS: Record<string, Refusal> = {
+	space_not_found: "space_not_found",
+	audience_revision_conflict: "changed",
+	audience_plan_changed: "changed",
+	audience_projects_changed: "projects_changed",
+	codemem_update_required: "update_required",
+	upgrade_confirmation_required: "upgrade_unconfirmed",
+};
+
+/** What the shared check before a save refuses. */
+const CHANGE_REFUSALS: Record<SpaceAccessProblem, Refusal> = {
+	nothing_to_change: "nothing_to_change",
+	device_added_and_removed: "invalid_input",
+	device_not_enrolled: "device_unknown",
+	device_without_entry: "changed",
+	device_refused_here: "device_refused_here",
+	upgrade_confirmation_required: "upgrade_unconfirmed",
+};
+
+function refusalFor(error: unknown): Refusal {
+	if (error instanceof Refused) return error.refusal;
+	if (error instanceof SpaceAccessChangeError) return CHANGE_REFUSALS[error.code];
+	if (!(error instanceof CoordinatorAccessEditError)) return "unavailable";
+	// Whatever the code says, a write with an unknown outcome may have been saved.
+	if (error.mayHaveApplied) return "unconfirmed";
+	const known = COORDINATOR_REFUSALS[error.code];
+	if (known) return known;
+	return error.status >= 400 && error.status < 500 ? "refused" : "unavailable";
+}
+
+async function answer(c: Context, run: () => Promise<object>): Promise<Response> {
+	c.header("Cache-Control", "no-store");
+	try {
+		return c.json(await run());
+	} catch (error) {
+		const refusal = refusalFor(error);
+		const [status, detail] = REFUSALS[refusal];
+		return c.json({ error: `space_access_${refusal}`, detail }, status);
+	}
+}
+
+interface Coordinator {
+	readonly store: MemoryStore;
+	readonly remoteUrl: string;
+	readonly adminSecret: string;
+	readonly groups: readonly string[];
+}
+
+/** The configured coordinator, or null on a device without the admin secret. */
+function coordinatorFor(
+	getStore: StoreFactory,
+	options: SpaceAccessRouteOptions,
+): Coordinator | null {
+	const config = (options.readCoordinatorConfig ?? readCoordinatorSyncConfig)();
+	if (!isCoordinatorAdminDevice(config)) return null;
+	return {
+		store: getStore(),
+		remoteUrl: buildBaseUrl(config.syncCoordinatorUrl),
+		adminSecret: config.syncCoordinatorAdminSecret,
+		groups: config.syncCoordinatorGroups,
+	};
+}
+
+/** Null when nothing says what the group is, as when the coordinator can't be reached. */
+function groupState(coordinator: Coordinator, groupId: string) {
+	const { store, remoteUrl, adminSecret } = coordinator;
+	return readCoordinatorGroupAccess(store.db, { coordinatorUrl: remoteUrl, adminSecret, groupId });
+}
+
+/** The Spaces of the adopted groups. This device needn't be in a Space to manage it. */
+async function listSpaces(coordinator: Coordinator) {
+	const { remoteUrl, adminSecret } = coordinator;
+	const spaces = await Promise.all(
+		coordinator.groups.map(async (groupId) => {
+			if ((await groupState(coordinator, groupId)) !== "adopted") return [];
+			const target = { remoteUrl, adminSecret, groupId, requireList: true };
+			const scopes = await coordinatorListScopesAction(target);
+			return scopes.map((scope) => ({
+				groupId,
+				spaceId: scope.scope_id,
+				name: scope.label || "Unnamed Space",
+			}));
+		}),
+	);
+	return { spaces: spaces.flat() };
+}
+
+/**
+ * How the page shows a device: its name, which anyone who enrolled it chose, and apart from that
+ * the start of its ID, long enough that no other device's starts the same way.
+ */
+function deviceLabels(
+	enrolled: ReadonlyArray<{ device_id: string; display_name: string | null }>,
+	ids: readonly string[],
+) {
+	const names = new Map(enrolled.map((row) => [row.device_id, row.display_name?.trim()]));
+	const all = [...new Set([...names.keys(), ...ids])];
+	const shortId = (deviceId: string) => {
+		let length = 8;
+		const shared = () =>
+			all.some((other) => other !== deviceId && other.startsWith(deviceId.slice(0, length)));
+		while (length < deviceId.length && shared()) length += 1;
+		return deviceId.slice(0, length);
+	};
+	return (deviceId: string) => ({
+		name: names.get(deviceId) || "Unnamed device",
+		shortId: shortId(deviceId),
+	});
+}
+
+/** One Space on the coordinator, and the request-signing device that may ask about it. */
+async function openSpace(coordinator: Coordinator | null, c: Context) {
+	if (!coordinator) throw new Refused("needs_admin_device");
+	const groupId = c.req.param("group_id") ?? "";
+	const scopeId = c.req.param("space_id") ?? "";
+	if (!coordinator.groups.includes(groupId)) throw new Refused("space_not_found");
+	const state = await groupState(coordinator, groupId);
+	if (state !== "adopted") throw new Refused(state ? "group_not_adopted" : "unavailable");
+	const { store, remoteUrl, adminSecret } = coordinator;
+	const identity = daemonSigningIdentity(store);
+	if (!identity) throw new Refused("no_device_key");
+	const device = {
+		deviceId: identity.localDeviceId,
+		dbPath: store.dbPath,
+		keysDir: identity.keysDir,
+	};
+	const target = { remoteUrl, adminSecret, device };
+	const space = { groupId, scopeId };
+	const [view, enrolled] = await Promise.all([
+		coordinatorReadSpaceAudienceAction(target, space),
+		coordinatorListDevicesAction({ remoteUrl, adminSecret, groupId, includeDisabled: true }),
+	]);
+	const known = [...view.devices.map((row) => row.deviceId), ...entryDevices(view.entries)];
+	const label = deviceLabels(enrolled, known);
+	const context = { target, db: store.db };
+	return { context, space, view, label, selfId: identity.localDeviceId };
+}
+
+type OpenSpace = Awaited<ReturnType<typeof openSpace>>;
+
+const entryDevices = (entries: readonly CoordinatorAudienceEntry[]) =>
+	entries.flatMap((entry) => (entry.kind === "device" ? [entry.deviceId] : []));
+
+/**
+ * Stands for the keys and ownership records that the person chose among. A change built on other
+ * ones is refused, so that nothing they haven't seen gets access.
+ */
+function inventoryOf({ devices }: SpaceAudienceView): string {
+	const rows = devices.map((d) => [d.deviceId, d.keyFingerprint, d.ownershipBindingId]).sort();
+	return createHash("sha256").update(JSON.stringify(rows)).digest("hex");
+}
+
+/**
+ * Devices whose entry is for a key or an ownership record that they no longer have. Writing such
+ * an entry again, or removing it, is up to the person. An entry without an ownership record stays
+ * good when the device gets one, as the coordinator admits it.
+ */
+function changedDevices({ entries, devices }: SpaceAudienceView) {
+	const now = new Map(devices.map((device) => [device.deviceId, device]));
+	const key = new Set<string>();
+	const ownership = new Set<string>();
+	for (const entry of entries) {
+		if (entry.kind !== "device") continue;
+		const device = now.get(entry.deviceId);
+		if (!device) continue;
+		if (device.keyFingerprint !== entry.keyFingerprint) key.add(entry.deviceId);
+		else if (
+			entry.ownershipBindingId !== null &&
+			entry.ownershipBindingId !== device.ownershipBindingId
+		)
+			ownership.add(entry.deviceId);
+	}
+	return { key, ownership, all: new Set([...key, ...ownership]) };
+}
+
+function describeSpace({ view, label, selfId }: OpenSpace) {
+	const chosen = new Set(entryDevices(view.entries));
+	const changed = changedDevices(view);
+	const active = view.members.filter((member) => member.status === "active" && member.current);
+	const withAccess = new Set(active.map((member) => member.deviceId));
+	// A device with an entry is listed even when it left the group, so that it can be removed.
+	const ids = new Set([...view.devices.map((device) => device.deviceId), ...chosen]);
+	const enabled = new Map(view.devices.map((device) => [device.deviceId, device.enabled]));
+	const devices = [...ids].map((deviceId) => ({
+		deviceId,
+		...label(deviceId),
+		thisDevice: deviceId === selfId,
+		enabled: enabled.get(deviceId) ?? false,
+		selected: chosen.has(deviceId) && !changed.all.has(deviceId),
+		keyChanged: changed.key.has(deviceId),
+		ownershipChanged: changed.ownership.has(deviceId),
+		hasAccess: withAccess.has(deviceId),
+	}));
+	devices.sort((a, b) => a.name.localeCompare(b.name) || a.deviceId.localeCompare(b.deviceId));
+	return {
+		revision: view.revision,
+		inventory: inventoryOf(view),
+		devices,
+		personAndTeamEntries: view.entries.filter((entry) => entry.kind !== "device").length,
+	};
+}
+
+interface Edit {
+	readonly revision: number;
+	readonly inventory: string;
+	readonly deviceIds: ReadonlySet<string>;
+	/** Devices with an outdated entry, which the person chose to remove. */
+	readonly removeOldEntries: ReadonlySet<string>;
+}
+
+const isDeviceList = (ids: unknown): ids is string[] =>
+	Array.isArray(ids) &&
+	ids.length <= MAX_DEVICES &&
+	ids.every((id) => typeof id === "string" && id !== "");
+
+function editFrom(body: Record<string, unknown> | null): Edit {
+	const revision = body?.revision;
+	const ids = body?.deviceIds;
+	const inventory = body?.inventory;
+	const old = body?.removeOldEntries ?? [];
+	if (
+		typeof inventory !== "string" ||
+		!Number.isSafeInteger(revision) ||
+		(revision as number) < 0 ||
+		!isDeviceList(ids) ||
+		!isDeviceList(old)
+	)
+		throw new Refused("invalid_input");
+	return {
+		revision: revision as number,
+		inventory,
+		deviceIds: new Set(ids),
+		removeOldEntries: new Set(old),
+	};
+}
+
+/**
+ * Which devices get a new entry and which lose theirs. A selected device keeps its entry as stored
+ * unless its key or ownership record changed, and then gets one for what it has now. The
+ * coordinator takes no such outdated entry, so dropping one is the person's choice and is never
+ * implied. Entries for a person or a Team aren't touched.
+ */
+function changeFor({ space, view }: OpenSpace, edit: Edit): SpaceAccessChange {
+	if (view.revision !== edit.revision || inventoryOf(view) !== edit.inventory)
+		throw new Refused("changed");
+	const { deviceIds, removeOldEntries } = edit;
+	const changed = changedDevices(view).all;
+	if ([...changed].some((id) => !deviceIds.has(id) && !removeOldEntries.has(id)))
+		throw new Refused("key_choice_needed");
+	const current = new Set(entryDevices(view.entries));
+	const enrolled = new Set(view.devices.map((device) => device.deviceId));
+	if ([...deviceIds].some((id) => !enrolled.has(id) && !current.has(id)))
+		throw new Refused("device_unknown");
+	return {
+		...space,
+		// Naming a device writes its entry anew, so one with a good entry isn't named.
+		addDeviceIds: [...deviceIds].filter((id) => !current.has(id) || changed.has(id)),
+		removeDeviceIds: [...current].filter((id) => !deviceIds.has(id)),
+	};
+}
+
+/**
+ * The shared check reads the Space again. A new entry may only name the key and ownership record
+ * that the person chose among.
+ */
+function sameDevices({ view }: OpenSpace, { edit }: SpaceAccessReview): boolean {
+	const now = new Map(view.devices.map((device) => [device.deviceId, device]));
+	const stored = new Set(view.entries.map((entry) => JSON.stringify(entry)));
+	return edit.entries.every((entry) => {
+		if (entry.kind !== "device" || stored.has(JSON.stringify(entry))) return true;
+		const device = now.get(entry.deviceId);
+		return (
+			device?.keyFingerprint === entry.keyFingerprint &&
+			device.ownershipBindingId === entry.ownershipBindingId
+		);
+	});
+}
+
+async function reviewEdit(opened: OpenSpace, edit: Edit) {
+	const access = await reviewSpaceAccess(opened.context, [changeFor(opened, edit)]);
+	const [space] = access.spaces;
+	if (!space || space.edit.revision !== edit.revision || !sameDevices(opened, space))
+		throw new Refused("changed");
+	return { access, space };
+}
+
+/** Stands for the list of filed Projects that the person saw, or for not having seen one. */
+const projectsDigestOf = ({ projects }: SpaceAccessReview) =>
+	createHash("sha256").update(JSON.stringify(projects)).digest("hex");
+
+async function preview(opened: OpenSpace, edit: Edit) {
+	const { access, space } = await reviewEdit(opened, edit);
+	const change = space.preview;
+	const names = (ids: readonly string[]) =>
+		ids.map(opened.label).sort((a, b) => a.name.localeCompare(b.name));
+	return {
+		revision: change.revision,
+		digest: change.digest,
+		/** Null from a coordinator that doesn't list them. */
+		projects: space.projects?.map((project) => project.projectName) ?? null,
+		projectsDigest: projectsDigestOf(space),
+		gains: names(change.gains),
+		loses: names(change.loses),
+		deniedForGood: names(change.deniedForGood),
+		withoutAccess: names(change.withoutAccess),
+		staysRemoved: names(change.staysRemoved),
+		refusedHere: names(space.refusedHere.map((refused) => refused.deviceId)),
+		/** False when this device has no records, so it can't refuse anybody. */
+		checkedHere: access.localCheck === "checked",
+		warnings: change.warnings.map((warning) => warning.message),
+		needsUpgradeConfirmation: change.needsUpgradeConfirmation,
+	};
+}
+
+async function commit(opened: OpenSpace, edit: Edit, body: Record<string, unknown>) {
+	const { digest, projectsDigest, adminDevicesUpgraded } = body;
+	if (typeof digest !== "string" || !digest) throw new Refused("invalid_input");
+	if (typeof projectsDigest !== "string") throw new Refused("invalid_input");
+	const { access, space } = await reviewEdit(opened, edit);
+	if (space.preview.digest !== digest) throw new Refused("changed");
+	if (projectsDigestOf(space) !== projectsDigest) throw new Refused("projects_changed");
+	const confirmation = { adminDevicesUpgraded: adminDevicesUpgraded === true };
+	const [outcome] = await saveSpaceAccess(opened.context, access, confirmation);
+	if (outcome?.state === "saved") return { revision: edit.revision + 1 };
+	if (outcome?.state !== "not_saved") throw new Refused("unconfirmed");
+	// The Space was read again and doesn't have the change, whatever the first answer left open.
+	if (outcome.error instanceof CoordinatorAccessEditError && outcome.error.mayHaveApplied)
+		throw new Refused("not_saved");
+	throw outcome.error;
+}
+
+export function spaceAccessRoutes(getStore: StoreFactory, options: SpaceAccessRouteOptions = {}) {
+	const app = new Hono();
+	const coordinator = () => coordinatorFor(getStore, options);
+	app.get(SPACE_ACCESS_PATH, (c) =>
+		answer(c, async () => {
+			const configured = coordinator();
+			return configured ? listSpaces(configured) : { spaces: [] };
+		}),
+	);
+	app.get(SPACE, (c) => answer(c, async () => describeSpace(await openSpace(coordinator(), c))));
+	app.post(`${SPACE}/preview`, (c) =>
+		answer(c, async () => {
+			const edit = editFrom(await parseViewerJsonBody(c));
+			return preview(await openSpace(coordinator(), c), edit);
+		}),
+	);
+	app.post(`${SPACE}/commit`, (c) =>
+		answer(c, async () => {
+			const body = await parseViewerJsonBody(c);
+			const edit = editFrom(body);
+			return commit(await openSpace(coordinator(), c), edit, body ?? {});
+		}),
+	);
+	return app;
+}

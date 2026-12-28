@@ -162,6 +162,46 @@ serves the preview.
 `coordinator-group-adoption-commit.ts` decides, and `coordinator-group-adoption-write.ts` has the
 statements.
 
+## Access that a device refused or removed
+
+A device that knows a group is adopted leaves its memberships to the coordinator. So the
+coordinator can still give access that this device refuses, or removed, for one of these reasons:
+
+- The access was taken away on this device and the coordinator never confirmed it.
+- A Team's setup or a Team recovery left the device out.
+- The device is excluded in a Team's device review.
+- The device's person was removed from the Team.
+- A person or Team was taken off a Project on this device, and the coordinator never heard of it.
+
+A device doesn't sync a Space with a device that it refuses. A removal that the sharing job never
+acted on refuses nothing, so sharing goes on until an admin ends the access.
+
+On an admin device that has seen an adopted group, a check lists each such device and Space. The
+check asks the coordinator for the members and changes nothing there:
+
+- `codemem sync doctor` runs the check each time.
+- The background service runs it when the last one is more than 15 minutes old.
+- `codemem status` shows the count from the last check, and the Viewer's Devices tab shows its
+  list. Both say how old it is, or that nothing was checked yet. They ask the coordinator nothing.
+
+When the device is listed for the Space on its own, its line names a
+`codemem coordinator domain access … --remove-device` command, which shows who loses access and asks
+before it saves. When the Space admits it through a person or a Team, no single command ends that,
+and the line names `codemem coordinator domain access <group> <scope-id>`, which shows who has
+access. No command is shown when an ID holds anything but letters, digits and `_.:@/+=-`, or
+doesn't start with a letter or digit.
+
+Only the coordinator admin secret can list the members of a Space that the device isn't in, so the
+check runs only where `sync_coordinator_admin_secret` is saved in the config file. It doesn't read
+the secret from the environment. To read who a Space lists, the check also signs with this device's
+key. On a device without the secret, `codemem sync doctor` says that nothing
+was checked. The list covers only what this device's own records show, so another admin device can
+list something else.
+
+A device that is off, or that was given access after a removal was saved, isn't listed for that
+removal. The two times come from different clocks, so check before ending access. A Viewer that
+listens on the network refuses the list unless the person running it allows admin from the network.
+
 ## Edit who a Space admits
 
 In an adopted group, a Space has an audience: a list of devices, people and Teams. The
