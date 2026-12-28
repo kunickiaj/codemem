@@ -192,15 +192,11 @@ const entryKeys = (entries: readonly CoordinatorAudienceEntry[]) =>
 		.sort()
 		.join();
 
-/** Whether everybody has or lost access as the preview said. */
+/** Whether exactly the devices that the preview named have access. */
 function hasReviewedAccess({ members }: SpaceAudienceView, preview: SpaceAudiencePreview): boolean {
-	const active = new Set(
-		members.flatMap(({ deviceId, status }) => (status === "active" ? [deviceId] : [])),
-	);
-	return (
-		preview.gains.every((deviceId) => active.has(deviceId)) &&
-		!preview.loses.some((deviceId) => active.has(deviceId))
-	);
+	const active = members.filter(({ status }) => status === "active");
+	const reviewed = new Set([...preview.gains, ...preview.unchanged]);
+	return active.length === reviewed.size && active.every(({ deviceId }) => reviewed.has(deviceId));
 }
 
 /**

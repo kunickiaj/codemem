@@ -255,6 +255,17 @@ it("doesn't take the entries alone as proof of a save without an answer", async 
 	expect(await saveSpaceAccess(context, reviewed, CONFIRMED)).toMatchObject([{ state: "unknown" }]);
 });
 
+it("doesn't call a save without an answer saved when somebody else lost access", async () => {
+	const reviewed = await review(change({ addDeviceIds: ["device-b"] }));
+	expect(reviewed.spaces[0]?.preview.unchanged).toEqual(["device-a"]);
+	loseAnswer({ arrives: true }, async () =>
+		coordinator.db.exec(
+			"UPDATE coordinator_scope_memberships SET status = 'revoked' WHERE device_id = 'device-a'",
+		),
+	);
+	expect(await saveSpaceAccess(context, reviewed, CONFIRMED)).toMatchObject([{ state: "unknown" }]);
+});
+
 it("sees that another edit took the place of a save without an answer", async () => {
 	const reviewed = await review(change({ addDeviceIds: ["device-b"] }));
 	const other = await review(change({ addDeviceIds: ["device-d"] }));
