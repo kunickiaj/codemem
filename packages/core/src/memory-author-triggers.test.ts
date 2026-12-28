@@ -25,6 +25,10 @@ const EVIDENCE = [
 	"received_memory_evidence_forget",
 	"received_memory_evidence_end",
 ];
+const STATEMENTS = [
+	"memory_writer_statements_copy_gone",
+	"memory_writer_statements_version_changed",
+];
 
 let fixture: AuthorFixture;
 let store: MemoryStore;
@@ -56,6 +60,32 @@ it.each([...GRANT, ...EVIDENCE])("opens a store without %s and reports it", (nam
 	expect(reopen).not.toThrow();
 	expect(missing()).toEqual([name]);
 	expect(reported()).toBe(true);
+});
+
+it.each(STATEMENTS)("opens a store without %s and reports that only statements lack it", (name) => {
+	store.db.exec(`DROP TRIGGER ${name}`);
+	expect(reopen).not.toThrow();
+	expect(missing()).toEqual([name]);
+	expect(collectOperationalStatus(store.db).sync).toMatchObject({
+		database_trigger_missing: true,
+		database_statement_records_missing: true,
+		database_only_statement_records_missing: true,
+	});
+	expect(
+		collectOperationalStatus(store.db).sync.database_only_sent_person_trigger_missing,
+	).toBeUndefined();
+	store.db.exec("DROP TRIGGER own_device_grants_end_unpaired");
+	const both = collectOperationalStatus(store.db).sync;
+	expect(both.database_statement_records_missing).toBe(true);
+	expect(both.database_only_statement_records_missing).toBeUndefined();
+	expect(both.database_only_sent_person_trigger_missing).toBeUndefined();
+});
+
+it("reports no statement loss when only another trigger is gone", () => {
+	store.db.exec("DROP TRIGGER own_device_grants_end_unpaired");
+	expect(collectOperationalStatus(store.db).sync.database_statement_records_missing).toBe(
+		undefined,
+	);
 });
 
 it("counts a trigger that followed a renamed table as missing", () => {

@@ -375,8 +375,10 @@ function missingAuthorParts(sync: OperationalStatusSnapshot["sync"]): string[] {
 	if (sync.database_accepted_keys_missing) lost.push("memory_author_keys");
 	if (sync.database_sent_persons_missing) lost.push("sent_memory_persons");
 	if (lost.length > 0) return lost;
-	if (sync.database_only_sent_person_trigger_missing) return [SENT_PERSON_TRIGGER];
-	return ["own_device_grants"];
+	const statements = sync.database_statement_records_missing ? ["memory_writer_statements"] : [];
+	if (sync.database_only_statement_records_missing) return statements;
+	if (sync.database_only_sent_person_trigger_missing) return [...statements, SENT_PERSON_TRIGGER];
+	return [...statements, "own_device_grants"];
 }
 
 function addTriggerAttention(

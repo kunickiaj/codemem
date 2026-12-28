@@ -72,6 +72,7 @@ it("prints the counts before and after, and that devices ask to be confirmed aga
 
 	expect(said()).toContain("Device confirmations: 1 before, 0 after");
 	expect(said()).toContain("Records about received memories: 0 before, 0 after");
+	expect(said()).toContain("Writers' statements about received memories: 0 before, 0 after");
 	expect(said()).toContain(CONFIRM_AGAIN);
 	expect(grants()).toBe(0);
 	expect(process.exitCode).toBe(exitCode);

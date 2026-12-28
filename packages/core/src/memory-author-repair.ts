@@ -48,6 +48,7 @@ export interface AuthorTriggerRepair {
 	nothingToRepair: boolean;
 	confirmations: AuthorRecordRepair;
 	evidence: AuthorRecordRepair;
+	statements: AuthorRecordRepair;
 	/** Other tables of the same step that were gone and are created empty. */
 	otherTablesCreated: string[];
 	/** Triggers that come back without ending any record. */
@@ -109,16 +110,19 @@ function assertRepairable(db: Database): void {
 function inspect(db: Database): AuthorTriggerRepair {
 	assertRepairable(db);
 	const missing = missingMemoryAuthorTriggers(db);
-	const [confirmations, evidence] = AUTHOR_RECORD_FAMILIES.map((family) =>
+	const [confirmations, evidence, statements] = AUTHOR_RECORD_FAMILIES.map((family) =>
 		inspectFamily(db, family, missing),
-	) as [AuthorRecordRepair, AuthorRecordRepair];
+	) as [AuthorRecordRepair, AuthorRecordRepair, AuthorRecordRepair];
 	const familyTables: string[] = AUTHOR_RECORD_FAMILIES.map(({ table }) => table);
-	const ofFamilies = [confirmations, evidence].flatMap((family) => family.missingTriggers);
+	const ofFamilies = [confirmations, evidence, statements].flatMap(
+		(family) => family.missingTriggers,
+	);
 	return {
 		path: db.name,
 		nothingToRepair: missing.length === 0,
 		confirmations,
 		evidence,
+		statements,
 		otherTablesCreated: missing.filter(
 			(name) => !name.includes(".") && !familyTables.includes(name),
 		),
@@ -139,7 +143,8 @@ function inspectFamily(
 		(name) => name.includes(".") && new RegExp(` ${name.split(".")[1]}\\s`).test(family.sql),
 	);
 	const rebuilt = tableMissing || missingTriggers.length > 0;
-	const before = tableMissing ? 0 : countRecords(db, family);
+	// A store from before the step that added a family's table has none of its records.
+	const before = tableExists(db, family.table) ? countRecords(db, family) : 0;
 	return { rebuilt, tableMissing, missingTriggers, before, after: rebuilt ? 0 : before };
 }
 

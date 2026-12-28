@@ -284,6 +284,79 @@ describe("tables", () => {
 	);
 });
 
+describe("the statements of writers", () => {
+	const TRIGGERS = [
+		"memory_writer_statements_copy_gone",
+		"memory_writer_statements_version_changed",
+	];
+	beforeEach(() => {
+		store.db.exec(`INSERT INTO memory_writer_statements(copy_id, payload, signature, recorded_at)
+			VALUES ('copy-1', 'payload', 'signature', 'now')`);
+	});
+	const statements = () => count("memory_writer_statements");
+
+	it.each(TRIGGERS)("end when %s was lost, and it comes back", (name) => {
+		drop(name);
+
+		const report = repair();
+
+		expect(missing()).toEqual([]);
+		expect([grants(), evidence(), statements()]).toEqual([1, 2, 0]);
+		expect(report).toMatchObject({
+			confirmations: { rebuilt: false },
+			evidence: { rebuilt: false },
+			statements: { before: 1, after: 0, rebuilt: true, tableMissing: false },
+			otherTriggers: [],
+		});
+		expect(report.statements.missingTriggers).toEqual([expect.stringContaining(name)]);
+	});
+
+	it("come back with their table, which the triggers on other tables write to", () => {
+		store.db.exec("DROP TABLE memory_writer_statements");
+
+		const report = repair();
+
+		expect(missing()).toEqual([]);
+		expect(statements()).toBe(0);
+		expect(report).toMatchObject({
+			statements: { tableMissing: true, rebuilt: true, before: 0 },
+			otherTablesCreated: [],
+		});
+	});
+
+	it("stay when only another trigger was lost", () => {
+		drop("own_device_grants_end_unpaired");
+
+		repair();
+
+		expect(statements()).toBe(1);
+	});
+
+	it("aren't added to a store that still waits for the upgrade that adds them", () => {
+		store.db.exec("DROP TABLE memory_writer_statements");
+		for (const name of TRIGGERS) drop(name);
+		store.db.exec("DELETE FROM schema_migrations WHERE id >= 45");
+		drop("own_device_grants_end_unpaired");
+
+		repair();
+
+		expect(stepRecorded(48)).toBe(false);
+		expect(
+			store.db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'memory_writer_statements'").get(),
+		).toBeUndefined();
+	});
+
+	it("aren't looked for in a store from before their step", () => {
+		store.db.exec("DROP TABLE memory_writer_statements");
+		for (const name of TRIGGERS) drop(name);
+		store.db.exec("DELETE FROM schema_migrations WHERE id >= 48");
+
+		expect(missing()).toEqual([]);
+		drop("own_device_grants_end_unpaired");
+		expect(repair().statements).toMatchObject({ rebuilt: false, before: 0, after: 0 });
+	});
+});
+
 describe("the trigger that removes what a deleted memory named", () => {
 	const named = () =>
 		store.db.prepare("SELECT copy_id FROM sent_memory_persons ORDER BY copy_id").pluck().all();
@@ -534,6 +607,27 @@ describe("the command in a message", () => {
 		expect(alone).not.toMatch(/count|removes/);
 		expect(both).toContain("don't count, and received memories aren't sent on to other devices");
 		expect(both).toContain("It removes any device confirmations");
+	});
+
+	it("says what losing a trigger of the writers' statements does, alone or with others", () => {
+		const statement = "memory_items.memory_writer_statements_version_changed";
+		const grant = "sync_peers.own_device_grants_end_unpaired";
+
+		const alone = authorTriggerWarning([statement], "/data/mem.sqlite");
+
+		expect(alone).toContain("may be out of date");
+		expect(alone).toContain("It removes the kept statements of who wrote received memories.");
+		expect(alone).not.toContain("confirmations");
+		const both = authorTriggerWarning([statement, grant], "/data/mem.sqlite");
+		expect(both).toContain("may be out of date");
+		expect(both).toContain("don't count");
+		expect(both).toContain("received-memory records that stopped counting");
+		expect(both).toContain("kept statements of who wrote");
+		const sent = "memory_copy_identities.sent_memory_persons_forget";
+		const withSent = authorTriggerWarning([statement, sent], "/data/mem.sqlite");
+		expect(withSent).toContain("kept statements of who wrote");
+		expect(withSent).not.toContain("received-memory records");
+		expect(authorTriggerWarning([grant], "/data/mem.sqlite")).not.toContain("statements");
 	});
 
 	it("exports from the damaged store and imports into another one", () => {

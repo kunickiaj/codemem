@@ -1,5 +1,6 @@
 import type { Database } from "./db.js";
 import { tableExists } from "./schema-lookups.js";
+import { WRITER_STATEMENT_TABLE, WRITER_STATEMENT_TRIGGERS } from "./writer-statement-schema.js";
 
 /*
  * The tables that say who wrote a received memory. Only the check of arriving
@@ -315,6 +316,7 @@ export const AUTHOR_RECORD_FAMILIES = [
 		sql: `${EVIDENCE_COPY_TRIGGERS}
 ${contentTrigger("CREATE TRIGGER IF NOT EXISTS ", CERTIFIED_METADATA)}`,
 	},
+	{ name: "statements", table: "memory_writer_statements", sql: WRITER_STATEMENT_TRIGGERS },
 ] as const;
 
 export type AuthorRecordFamily = (typeof AUTHOR_RECORD_FAMILIES)[number];
@@ -324,9 +326,11 @@ export const AUTHOR_WATCHED_TABLES = [
 	...new Set(triggersIn(`${GRANT_TRIGGERS}${EVIDENCE_TRIGGERS}`).map((name) => name.split(".")[0])),
 ] as string[];
 
-/** Creates the tables of the step that are gone, empty. */
+/** Creates the tables of the record families that are gone, empty. */
 export function createMissingAuthorTables(db: Database): void {
 	db.exec(TABLES);
+	// Before step 48 the table is that step's to add, together with its triggers.
+	if (ranStep(db, 48)) db.exec(WRITER_STATEMENT_TABLE);
 }
 
 /** Ends every record of a family and puts all its triggers back. */
@@ -366,6 +370,13 @@ const IRREPLACEABLE: Record<string, string> = {
 		"The record of who received memories named is gone, which can't be repaired. Without it, received memories aren't sent on to other devices.",
 };
 
+const STATEMENT_PARTS = ["memory_writer_statements", ...triggersIn(WRITER_STATEMENT_TRIGGERS)];
+
+/** Whether a missing table or trigger is one of the stored writer statements. */
+export function isWriterStatementPart(name: string): boolean {
+	return STATEMENT_PARTS.includes(name);
+}
+
 /** The missing tables that a repair can't put back. */
 export function irreplaceableTables(missing: readonly string[]): string[] {
 	return missing.filter((name) => name in IRREPLACEABLE);
@@ -389,14 +400,25 @@ export function exportToNewStoreAdvice(storePath: string): string {
 	return `Export your memories with \`codemem memory export --all-projects <file> --db-path ${quotedPath(storePath)}\`, import them with \`codemem memory import <file> --db-path <new database file>\`, then point codemem at the new file with CODEMEM_DB.`;
 }
 
+/** What the repair deletes for these losses, as sentences of the advice. */
+function removedByRepair(missing: readonly string[]): string {
+	const records = missing.some(
+		(name) => name !== SENT_PERSON_TRIGGER && !isWriterStatementPart(name),
+	);
+	const statements = missing.some(isWriterStatementPart);
+	return [
+		records
+			? " It removes any device confirmations or received-memory records that stopped counting when the trigger was lost."
+			: "",
+		statements ? " It removes the kept statements of who wrote received memories." : "",
+	].join("");
+}
+
 /** What a person can do about a store that lost one of these triggers or tables. */
 export function authorRepairAdvice(missing: readonly string[], storePath: string): string {
 	const lost = irreplaceableTables(missing).map((table) => IRREPLACEABLE[table]);
 	if (lost.length > 0) return `${lost.join(" ")} ${exportToNewStoreAdvice(storePath)}`;
-	const removes = missing.every((name) => name === SENT_PERSON_TRIGGER)
-		? ""
-		: " It removes any device confirmations or received-memory records that stopped counting when the trigger was lost.";
-	return `Run \`${authorRepairCommand(storePath)}\`, then start codemem again.${removes} Memories and pairings are kept.`;
+	return `Run \`${authorRepairCommand(storePath)}\`, then start codemem again.${removedByRepair(missing)} Memories and pairings are kept.`;
 }
 
 /** What status and doctor say about a store that lost one of these triggers or tables. */
@@ -405,8 +427,11 @@ export function authorTriggerWarning(missing: readonly string[], storePath: stri
 	// The advice already says what such a loss means.
 	if (irreplaceableTables(missing).length > 0) return advice;
 	const effects = [
-		...(missing.some((name) => name !== SENT_PERSON_TRIGGER)
+		...(missing.some((name) => name !== SENT_PERSON_TRIGGER && !isWriterStatementPart(name))
 			? ["some device confirmations and records about received memories don't count"]
+			: []),
+		...(missing.some(isWriterStatementPart)
+			? ["writers' statements about received memories may be out of date"]
 			: []),
 		...(missing.includes(SENT_PERSON_TRIGGER)
 			? ["received memories aren't sent on to other devices"]
@@ -428,9 +453,16 @@ function ranStep(db: Database, id: number): boolean {
  */
 export function missingMemoryAuthorTriggers(db: Database): string[] {
 	if (!ranStep(db, 44)) return [];
-	const keepsSentPersons = ranStep(db, 46);
-	const tableSql = keepsSentPersons ? `${TABLES}${SENT_PERSON_TABLE}` : TABLES;
-	const triggerSql = `${GRANT_TRIGGERS}${EVIDENCE_TRIGGERS}${keepsSentPersons ? SENT_PERSON_TRIGGERS : ""}`;
+	let tableSql = TABLES;
+	let triggerSql = `${GRANT_TRIGGERS}${EVIDENCE_TRIGGERS}`;
+	if (ranStep(db, 46)) {
+		tableSql += SENT_PERSON_TABLE;
+		triggerSql += SENT_PERSON_TRIGGERS;
+	}
+	if (ranStep(db, 48)) {
+		tableSql += WRITER_STATEMENT_TABLE;
+		triggerSql += WRITER_STATEMENT_TRIGGERS;
+	}
 	const tables = [...tableSql.matchAll(/CREATE TABLE IF NOT EXISTS (\w+)/g)].map(
 		([, name]) => name,
 	);

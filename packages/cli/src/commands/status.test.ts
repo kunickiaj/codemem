@@ -425,6 +425,40 @@ describe("status sync projection", () => {
 	});
 });
 
+describe("status warning about writers' statements", () => {
+	it("says that writers' statements may be out of date when only those lost a trigger", async () => {
+		const snapshot = structuredClone(healthySnapshot);
+		snapshot.sync.database_trigger_missing = true;
+		snapshot.sync.database_statement_records_missing = true;
+		snapshot.sync.database_only_statement_records_missing = true;
+		const { command, stdout } = harness({ snapshot });
+
+		await command.parseAsync(["--json"], { from: "user" });
+
+		const report = JSON.parse(stdout[0] ?? "{}") as OperationalStatusReport;
+		expect(report.attention[0]?.message).toContain("may be out of date");
+		expect(report.attention[0]?.message).not.toContain("confirmations");
+	});
+
+	it.each([
+		["confirmations", false, "confirmations"],
+		["the trigger on who memories named", true, "sent on"],
+	] as const)("says both when statements and %s lost a trigger", async (_, onlySent, other) => {
+		const snapshot = structuredClone(healthySnapshot);
+		snapshot.sync.database_trigger_missing = true;
+		snapshot.sync.database_statement_records_missing = true;
+		if (onlySent) snapshot.sync.database_only_sent_person_trigger_missing = true;
+		const { command, stdout } = harness({ snapshot });
+
+		await command.parseAsync(["--json"], { from: "user" });
+
+		const report = JSON.parse(stdout[0] ?? "{}") as OperationalStatusReport;
+		expect(report.attention[0]?.message).toContain("may be out of date");
+		expect(report.attention[0]?.message).toContain("kept statements of who wrote");
+		expect(report.attention[0]?.message).toContain(other);
+	});
+});
+
 describe("status observer failure wording", () => {
 	it("says how many observer batches failed in the last 24 hours and how long ago", async () => {
 		const snapshot = structuredClone(healthySnapshot);

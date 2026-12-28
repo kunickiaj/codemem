@@ -2000,7 +2000,7 @@ You don't need to update the devices. With a 0.53 coordinator, turning a device 
 
 ### Repair a lost database trigger
 
-codemem keeps triggers in the database that remove a device confirmation, or a record about who wrote a received memory, when what it was based on changes. If one of these triggers is gone, `codemem status` and `codemem sync doctor` say so, the affected records stop counting, and a later upgrade fails with `memory_author_triggers_missing`.
+codemem keeps triggers in the database that remove a device confirmation, a record about who wrote a received memory, or a writer's statement about one, when what it was based on changes. If one of these triggers is gone, `codemem status` and `codemem sync doctor` say so, the affected records stop counting, and a later upgrade fails with `memory_author_triggers_missing`.
 
 Check what the repair would remove, then run it. Add `--db-path` if the database isn't in the default location.
 
