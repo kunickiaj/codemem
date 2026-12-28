@@ -12,6 +12,7 @@ import {
 	type NewSpaceStart,
 	previewNewAccess,
 	previewNewRecord,
+	type RecordAdded,
 	type ShareStart,
 	saveNewAccess,
 	startProjectShare,
@@ -95,7 +96,13 @@ function Frame(props: {
 type RecordStep =
 	| { name: "remotes"; error?: string; projects?: readonly string[] }
 	| { name: "review"; preview: ProjectRecordPreview }
-	| { name: "added" };
+	/** `earlierRemotes`: an earlier save added it, with these remotes and not the ones sent now. */
+	| { name: "added"; earlierRemotes?: readonly string[] };
+
+const addedStep = (added: RecordAdded): RecordStep => ({
+	name: "added",
+	earlierRemotes: added.result === "recorded_earlier" ? added.approvedRemotes : undefined,
+});
 
 function useNewRecord(setupId: string) {
 	const [step, setStep] = useState<RecordStep>({ name: "remotes" });
@@ -120,13 +127,10 @@ function useNewRecord(setupId: string) {
 		review: (remotes: string[]) =>
 			run(async () => {
 				const review = await previewNewRecord(setupId, remotes);
-				return "result" in review ? { name: "added" } : { name: "review", ...review };
+				return "result" in review ? addedStep(review) : { name: "review", ...review };
 			}),
 		add: (preview: ProjectRecordPreview) =>
-			run(async () => {
-				await addNewRecord(setupId, preview);
-				return { name: "added" };
-			}),
+			run(async () => addedStep(await addNewRecord(setupId, preview))),
 	};
 }
 
@@ -222,8 +226,45 @@ interface NewRecordProps {
 	flow: RecordFlow;
 }
 
+interface EarlierSaveProps {
+	projectName: string;
+	spaceName: string;
+	remotes: readonly string[];
+}
+
+function EarlierSave({ projectName, spaceName, remotes }: EarlierSaveProps) {
+	const added = `Your earlier save added ${projectName} to ${spaceName}`;
+	return (
+		<div role="status">
+			{remotes.length === 0 ? (
+				<p>{added} with no approved remotes.</p>
+			) : (
+				<>
+					<p>{added} with these approved remotes:</p>
+					<ul>
+						{remotes.map((remote) => (
+							<li key={remote}>
+								<code>{remote}</code>
+							</li>
+						))}
+					</ul>
+				</>
+			)}
+			<p>The remotes you just chose weren't saved.</p>
+			<p>
+				To change the approved remotes, close this, select {spaceName} in the Space column for{" "}
+				{projectName}, then edit Approved remotes.
+			</p>
+		</div>
+	);
+}
+
 function NewRecord({ projectName, setup, flow }: NewRecordProps) {
 	const { step } = flow;
+	if (step.name === "added" && step.earlierRemotes)
+		return (
+			<EarlierSave projectName={projectName} remotes={step.earlierRemotes} spaceName={setup.name} />
+		);
 	if (step.name === "added")
 		return (
 			<p role="status">

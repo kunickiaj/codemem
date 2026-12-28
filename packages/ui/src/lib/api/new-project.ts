@@ -42,28 +42,50 @@ export const previewNewAccess = (setupId: string, edit: SpaceAccessEdit) =>
 export const saveNewAccess = (setupId: string, change: SpaceAccessCommit) =>
 	commitAccessAt(`${setupPath(setupId)}/access`, change);
 
-export type RecordReview = { preview: ProjectRecordPreview } | { result: "recorded" };
+export type RecordAdded =
+	| { result: "recorded" }
+	/** An earlier save without an answer added it, with other remotes than the ones sent now. */
+	| { result: "recorded_earlier"; approvedRemotes: string[] };
+
+export type RecordReview = { preview: ProjectRecordPreview } | RecordAdded;
+
+interface RecordAnswer {
+	preview?: ProjectRecordPreview;
+	result?: unknown;
+	approved_remotes?: unknown;
+}
+
+/** The added record that the answer names, or null when it names none. */
+function addedFrom({ result, approved_remotes: remotes }: RecordAnswer): RecordAdded | null {
+	if (result === "recorded") return { result };
+	if (result !== "recorded_earlier" || !Array.isArray(remotes)) return null;
+	return { result, approvedRemotes: remotes.map(String) };
+}
 
 export async function previewNewRecord(
 	setupId: string,
 	approvedRemotes: string[],
 ): Promise<RecordReview> {
 	const failure = "Couldn't review the Project. Try again.";
-	const body = await request<{ preview?: ProjectRecordPreview; result?: unknown }>(
+	const body = await request<RecordAnswer>(
 		`${setupPath(setupId)}/record/preview`,
 		failure,
 		post({ approved_remotes: approvedRemotes }),
 	);
-	if (body.result === "recorded") return { result: "recorded" };
+	const added = addedFrom(body);
+	if (added) return added;
 	if (!body.preview?.review_digest || !Array.isArray(body.preview.devices))
 		throw new SpaceAccessError(failure);
 	return { preview: body.preview };
 }
 
-export async function addNewRecord(setupId: string, preview: ProjectRecordPreview) {
+export async function addNewRecord(
+	setupId: string,
+	preview: ProjectRecordPreview,
+): Promise<RecordAdded> {
 	const failure =
 		"Couldn't confirm whether the Project was added. Reload the page to check the Space column.";
-	const body = await request<{ result?: unknown }>(
+	const body = await request<RecordAnswer>(
 		`${setupPath(setupId)}/record`,
 		failure,
 		post({
@@ -71,5 +93,7 @@ export async function addNewRecord(setupId: string, preview: ProjectRecordPrevie
 			review_digest: preview.review_digest,
 		}),
 	);
-	if (body.result !== "recorded") throw new SpaceAccessError(failure);
+	const added = addedFrom(body);
+	if (!added) throw new SpaceAccessError(failure);
+	return added;
 }

@@ -285,3 +285,36 @@ describe("sharing a Project that has no Space", () => {
 		expect(text()).toContain('"yard"');
 	});
 });
+
+describe("a record that an earlier, unanswered save made with other remotes", () => {
+	const earlier = () =>
+		Response.json({ result: "recorded_earlier", approved_remotes: ["example.com/team/garden"] });
+
+	it.each([
+		["the preview", `${BASE}/s1/record/preview`, ["Preview change"]],
+		["the confirmation", `${BASE}/s1/record`, ["Preview change", "Add garden"]],
+	])("is reported with its own remotes at %s", async (_name, path, clicks) => {
+		answers[path] = earlier;
+		await share();
+		await giveLaptopAccess();
+		for (const label of clicks) await click(label);
+
+		expect(text()).toContain("Your earlier save added garden to garden");
+		expect(text()).toContain("example.com/team/garden");
+		expect(text()).toContain("The remotes you just chose weren't saved.");
+		expect(text()).toContain("select garden in the Space column for garden");
+		expect(text()).toContain("Approved remotes");
+		expect(button("Preview change")).toBeUndefined();
+	});
+
+	it("says so when the record has no approved remotes", async () => {
+		answers[`${BASE}/s1/record/preview`] = () =>
+			Response.json({ result: "recorded_earlier", approved_remotes: [] });
+		await share();
+		await giveLaptopAccess();
+		await click("Preview change");
+
+		expect(text()).toContain("with no approved remotes.");
+		expect(text()).toContain("The remotes you just chose weren't saved.");
+	});
+});
