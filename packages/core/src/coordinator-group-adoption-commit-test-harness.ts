@@ -230,11 +230,14 @@ function registerDenials(run: AdopterRun) {
 			const [lost, never] = [await device("lost", { membership: true }), await device("never")];
 			const teams = [
 				exportedTeam(teamId, {
-					permanentRefusals: [lost, never].map(({ deviceId, entry }) => ({
-						deviceId,
-						keyFingerprint: entry.keyFingerprint,
-						reason: "left_out_by_recovery",
-					})),
+					// Each device was also refused with a later key, which needs no record of its own.
+					permanentRefusals: [lost, never].flatMap(({ deviceId, entry }) =>
+						[entry.keyFingerprint, "f".repeat(64)].map((keyFingerprint) => ({
+							deviceId,
+							keyFingerprint,
+							reason: "left_out_by_recovery" as const,
+						})),
+					),
 				}),
 			];
 			const refusals = [lost, never].map(({ deviceId }) => ({
