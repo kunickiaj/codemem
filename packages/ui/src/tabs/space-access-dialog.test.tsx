@@ -39,6 +39,8 @@ const PREVIEW = {
 	checkedHere: true,
 	warnings: [],
 	needsUpgradeConfirmation: false,
+	projects: ["garden", "orchard"],
+	projectsDigest: "projects-1",
 };
 
 let mount: HTMLDivElement;
@@ -155,6 +157,7 @@ describe("changing who has access to a Space", () => {
 				deviceIds: ["phone"],
 				removeOldEntries: [],
 				digest: "digest-1",
+				projectsDigest: "projects-1",
 				adminDevicesUpgraded: false,
 			},
 		]);
@@ -228,5 +231,69 @@ describe("changing who has access to a Space", () => {
 		expect(mount.textContent).not.toContain("Access saved.");
 		await click("Start again");
 		expect(checkbox("Laptop").checked).toBe(true);
+	});
+});
+
+const projectLines = () =>
+	[...mount.querySelectorAll(".space-access-project")].map((item) => item.textContent);
+const UNCHECKED = "the Projects filed in this Space weren't checked.";
+
+describe("the Projects filed in a Space, before saving its access", () => {
+	const answerWith = (projects: unknown) => {
+		answers[`${PATH}/preview`] = () => Response.json({ ...PREVIEW, projects });
+	};
+
+	it("lists each Project on its own line, in quotes", async () => {
+		await choosePhoneInsteadOfLaptop();
+		expect(mount.textContent).toContain("Projects filed in this Space");
+		expect(projectLines()).toEqual(['"garden"', '"orchard"']);
+		expect(mount.textContent).not.toContain(UNCHECKED);
+	});
+
+	it("escapes what could make a name read as another one, or as two", async () => {
+		answerWith([
+			'garden", "orchard',
+			"garden\norchard",
+			"\u202edrahcro",
+			"two\u00a0words",
+			"a\u{e0041}",
+		]);
+		await choosePhoneInsteadOfLaptop();
+		expect(projectLines()).toEqual([
+			'"garden\\", \\"orchard"',
+			'"garden\\norchard"',
+			'"\\u202edrahcro"',
+			'"two\\u00a0words"',
+			'"a\\udb40\\udc41"',
+		]);
+	});
+
+	it("says when no Projects are filed", async () => {
+		answerWith([]);
+		await choosePhoneInsteadOfLaptop();
+		expect(mount.textContent).toContain("No Projects are filed in this Space.");
+		expect(mount.textContent).not.toContain(UNCHECKED);
+	});
+
+	it("says once that an older coordinator didn't check them", async () => {
+		answerWith(null);
+		await choosePhoneInsteadOfLaptop();
+		expect(mount.textContent?.split(UNCHECKED)).toHaveLength(2);
+		expect(mount.textContent).not.toContain("No Projects are filed");
+		await click("Save access");
+		expect(mount.textContent).toContain("Access saved.");
+	});
+
+	it.each([
+		["no Project list", { projects: undefined }],
+		["a list of something else", { projects: [{ name: "garden" }] }],
+		["no digest of the list", { projectsDigest: undefined }],
+	])("offers no save for a preview with %s", async (_name, fields) => {
+		answers[`${PATH}/preview`] = () => Response.json({ ...PREVIEW, ...fields });
+		await choosePhoneInsteadOfLaptop();
+		expect(mount.querySelector('[role="alert"]')?.textContent).toContain(
+			"Couldn't review the change.",
+		);
+		expect(mount.textContent).not.toContain("Save access");
 	});
 });

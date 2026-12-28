@@ -32,7 +32,9 @@ type Choose = Extract<Step, { name: "choose" }>;
 type Review = Extract<Step, { name: "review" }>;
 
 const messageFor = (error: unknown) =>
-	error instanceof SpaceAccessError ? error.message : "Something went wrong. Reload the page.";
+	error instanceof SpaceAccessError
+		? error.message
+		: "Couldn't finish the request. Reload the page to see who has access now.";
 
 function useSpaceAccess(target: ManagedSpace, onSaved: () => void) {
 	const [step, setStep] = useState<Step>({ name: "loading" });
@@ -83,8 +85,9 @@ function useSpaceAccess(target: ManagedSpace, onSaved: () => void) {
 			}),
 		save: (review: Review, adminDevicesUpgraded: boolean) =>
 			run(async () => {
-				const { digest } = review.preview;
-				await commitSpaceAccess(target, { ...editOf(review), digest, adminDevicesUpgraded });
+				const { digest, projectsDigest } = review.preview;
+				const reviewed = { digest, projectsDigest, adminDevicesUpgraded };
+				await commitSpaceAccess(target, { ...editOf(review), ...reviewed });
 				onSaved();
 				return { name: "saved" };
 			}),
@@ -187,6 +190,41 @@ function Names({ title, devices }: { title: string; devices: readonly DeviceLabe
 	);
 }
 
+/** What can't be seen in a name, or looks like a plain space. */
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|(?! )\p{Zs}/gu;
+
+const escaped = (character: string) =>
+	Array.from(
+		{ length: character.length },
+		(_, at) => `\\u${character.charCodeAt(at).toString(16).padStart(4, "0")}`,
+	).join("");
+
+/** A name in quotes, with escapes, so that two names never read alike for hidden characters. */
+const quoted = (name: string) => JSON.stringify(name).replace(UNSEEN, escaped);
+
+function FiledProjects({ projects }: { projects: readonly string[] | null }) {
+	if (projects === null)
+		return (
+			<p className="small">
+				This coordinator is older, so the Projects filed in this Space weren't checked. Update the
+				coordinator to check them.
+			</p>
+		);
+	if (projects.length === 0) return <p>No Projects are filed in this Space.</p>;
+	return (
+		<div>
+			<strong>Projects filed in this Space</strong>
+			<ul>
+				{projects.map((name) => (
+					<li key={name}>
+						<code className="space-access-project">{quoted(name)}</code>
+					</li>
+				))}
+			</ul>
+		</div>
+	);
+}
+
 function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 	const { preview } = step;
 	const [upgraded, setUpgraded] = useState(false);
@@ -203,6 +241,7 @@ function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 			<Names devices={preview.deniedForGood} title="Can't be given access to this Space again" />
 			<Names devices={preview.withoutAccess} title="Still won't have access" />
 			<Names devices={preview.staysRemoved} title="Removed earlier, and still without access" />
+			<FiledProjects projects={preview.projects} />
 			{preview.checkedHere ? null : (
 				<p className="small">
 					This device has no sharing records, so it can't check these devices against them.

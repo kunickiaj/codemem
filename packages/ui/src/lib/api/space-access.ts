@@ -52,6 +52,10 @@ export interface SpaceAccessPreview {
 	checkedHere: boolean;
 	warnings: string[];
 	needsUpgradeConfirmation: boolean;
+	/** The Projects filed in the Space. Null from a coordinator that doesn't list them. */
+	projects: string[] | null;
+	/** Stands for that list, sent back with a save. */
+	projectsDigest: string;
 }
 
 export interface SpaceAccessEdit {
@@ -74,6 +78,8 @@ function isPreview(value: Partial<SpaceAccessPreview>): value is SpaceAccessPrev
 	return (
 		typeof value.digest === "string" &&
 		typeof value.revision === "number" &&
+		typeof value.projectsDigest === "string" &&
+		(value.projects === null || isTexts(value.projects)) &&
 		isTexts(value.warnings) &&
 		[
 			value.gains,
@@ -138,7 +144,11 @@ export async function previewSpaceAccess(space: ManagedSpace, edit: SpaceAccessE
 
 export async function commitSpaceAccess(
 	space: ManagedSpace,
-	change: SpaceAccessEdit & { digest: string; adminDevicesUpgraded: boolean },
+	change: SpaceAccessEdit & {
+		digest: string;
+		projectsDigest: string;
+		adminDevicesUpgraded: boolean;
+	},
 ) {
 	const failure = "Couldn't confirm the change. Reload the page to see who has access now.";
 	const url = `${spacePath(space)}/commit`;
