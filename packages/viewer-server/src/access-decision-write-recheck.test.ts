@@ -11,6 +11,7 @@ import {
 } from "@codemem/core";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { answeringGroupState } from "./adopted-group-gate-test-helpers.js";
 import { createApp } from "./index.js";
 
 const teamQueue = vi.hoisted(() => ({ joined: (_teamId: string) => {} }));
@@ -71,11 +72,15 @@ function openStore(options: { withDeviceIdentity: boolean }) {
 	});
 }
 
-beforeEach(() => openStore({ withDeviceIdentity: true }));
+beforeEach(() => {
+	vi.stubGlobal("fetch", answeringGroupState(fetch));
+	openStore({ withDeviceIdentity: true });
+});
 
 afterEach(() => {
 	store.close();
 	vi.unstubAllEnvs();
+	vi.unstubAllGlobals();
 	rmSync(directory, { recursive: true, force: true });
 });
 

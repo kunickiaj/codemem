@@ -2129,6 +2129,7 @@ export {
 export {
 	type CoordinatorTeamGroupBindingReport,
 	teamCoordinatorLinkConflicts,
+	teamCoordinatorLinkState,
 	teamIdsForBindingRead,
 	teamInvitationGroup,
 } from "./team-member-removal-lookup.js";

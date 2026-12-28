@@ -10,10 +10,11 @@ import {
 	serializeRecipientPolicyPublicationMutation,
 } from "@codemem/core";
 import Database from "better-sqlite3";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { generateDeviceKey } from "../../cloudflare-coordinator-worker/test/device-rejoin-ceremony-fixture.js";
 import { readCoordinatorSyncConfig } from "../../core/src/coordinator-sync-config.js";
 import { verifySignature } from "../../core/src/sync-auth.js";
+import { answeringGroupState } from "./adopted-group-gate-test-helpers.js";
 import { settleBackgroundRefreshes } from "./application/background-refresh.js";
 import { createApp } from "./index.js";
 
@@ -59,6 +60,14 @@ function testStore(): { store: MemoryStore; cleanup: () => void } {
 		},
 	};
 }
+
+// The coordinators here are made up, and the Viewer asks one about its group before a change.
+beforeEach(() => {
+	vi.stubGlobal("fetch", answeringGroupState(fetch));
+});
+afterEach(() => {
+	vi.unstubAllGlobals();
+});
 
 it.each([
 	"exact key",

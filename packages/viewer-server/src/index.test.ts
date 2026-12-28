@@ -26,7 +26,7 @@ import {
 } from "@codemem/core";
 import { serve } from "@hono/node-server";
 import Database from "better-sqlite3";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { seedEarlierProjectMapping } from "../../core/src/earlier-project-mapping-test-fixtures.js";
 import {
 	refreshManagedScopeFixture,
@@ -38,6 +38,7 @@ import {
 } from "../../core/src/project-space-test-fixtures.js";
 import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
 import * as syncApi from "../../ui/src/lib/api/sync.js";
+import { answeringGroupState } from "./adopted-group-gate-test-helpers.js";
 import { settleBackgroundRefreshes } from "./application/background-refresh.js";
 import { type AppOptions, createApp, createSyncApp } from "./index.js";
 import { __usageCacheTestHooks } from "./routes/stats.js";
@@ -688,6 +689,14 @@ function setTestSessionRepository(
 		sessionId,
 	);
 }
+
+// The coordinators here are made up, and the Viewer asks one about its group before a change.
+beforeEach(() => {
+	vi.stubGlobal("fetch", answeringGroupState(globalThis.fetch));
+});
+afterEach(() => {
+	vi.unstubAllGlobals();
+});
 
 function createTestApp(opts?: {
 	seedDevice?: boolean;
@@ -17542,7 +17551,7 @@ describe("viewer-server", () => {
 				return new Response(JSON.stringify({ error: "unexpected" }), { status: 500 });
 			});
 			const prevFetch = globalThis.fetch;
-			globalThis.fetch = fetchMock as typeof fetch;
+			globalThis.fetch = answeringGroupState(fetchMock as typeof fetch);
 			process.env.CODEMEM_CONFIG = configPath;
 			writeFileSync(
 				configPath,
@@ -19793,7 +19802,7 @@ describe("viewer-server", () => {
 						sync_coordinator_admin_secret: "secret",
 					}),
 				);
-				globalThis.fetch = fetchMock as typeof fetch;
+				globalThis.fetch = answeringGroupState(fetchMock as typeof fetch);
 				const { app, cleanup } = createTestApp();
 				try {
 					const listed = await app.request(

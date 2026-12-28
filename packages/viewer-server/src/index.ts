@@ -29,6 +29,7 @@ import { Hono } from "hono";
 import { type AccountLinkOptions, createAccountGuard } from "./account/guard.js";
 import type { createAccountOwnerRecoveryService } from "./account/owner-recovery-service.js";
 import type { AccountStatusOptions } from "./account/status.js";
+import { installAdoptedGroupGate } from "./adopted-group-gate.js";
 import type { ViewerRegistrations } from "./checkout-registration.js";
 import { originGuard, preflightHandler } from "./middleware.js";
 import { registerNetworkAdminGuard } from "./network-admin-guard.js";
@@ -529,6 +530,7 @@ export function createApp(opts?: AppOptions) {
 	});
 	app.route("/", rawEventsRoutes(storeFactory, sweeper, opts?.rawEventInbox, opts?.rawEventTarget));
 	installRecipientAccessChangeGate(app, opts?.readCoordinatorConfig);
+	installAdoptedGroupGate(app, { storeFactory, readConfig: opts?.readCoordinatorConfig });
 	registerViewerSyncRoutes(app, storeFactory, opts, () => invalidateTeamSetupSummary());
 	app.get(SPACE_PLACEMENT_PATH, spacePlacementGetHandler(storeFactory));
 	registerViewerDeviceRemoval(app, storeFactory, opts);
