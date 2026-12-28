@@ -376,6 +376,15 @@ describe("answers that can't be trusted", () => {
 		).rejects.toMatchObject({ scopeId: SPACE, problem: "device_changed", subjectId: "device" });
 	});
 
+	it("reports the Space that an adoption can't use", async () => {
+		const { target } = adminDevice();
+		answer({ error: "space_unusable", scope_id: SPACE }, 409);
+		const options = { errorCodes: ["space_unusable"] };
+		await expect(
+			signedAdminRequest(target, "POST", "/v1/admin/x", {}, options),
+		).rejects.toMatchObject({ status: 409, code: "space_unusable", scopeId: SPACE });
+	});
+
 	it("says that a commit without an answer may be saved", async () => {
 		const { target } = adminDevice();
 		vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));

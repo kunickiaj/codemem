@@ -87,6 +87,47 @@ refuses both.
   `503 scope_membership_authority_unavailable`. Every other revoke still ends access.
 - A repeat of a request that committed before the group was adopted still answers as committed.
 
+## Preview an adoption
+
+`POST /v1/admin/groups/:group_id/adoption/preview` returns what would change if the coordinator
+started to manage who is in the group's Spaces. It works for an open or a frozen group, and
+changes nothing but the record of used nonces. No route adopts a group yet.
+
+The request needs the admin secret and the signature of a device that is enrolled in the group.
+Its body is `{"exports": [...]}`, with the files that
+`codemem coordinator group export-refusals` saved on the admin devices. The coordinator doesn't
+store them. **It can't check who wrote one.** An export can only end access, refuse a device or
+stop the adoption. It can't give a device access to a Space. A stop about a single device goes away
+when an export ends that device's access.
+
+| Field | Meaning |
+|---|---|
+| `stops` | Why the group can't be adopted yet. The other fields are worked out either way, so one preview lists every stop |
+| `spaces` | For each active Space: who keeps access (`entries`), who loses it for good and why (`endings`), who is refused for good (`denied_for_good`), and who a Team still has to review (`waiting_for_review`) |
+| `teams` | The roster that each Team would get, and the people and reviews that it can't store yet |
+| `archived_spaces` | How many Spaces aren't active. The adoption leaves them alone |
+| `group_state` | `open` or `frozen` |
+| `digest` | Changes when anything that the preview was worked out from changes. The time of an export doesn't count |
+
+- A Space without the coordinator's own ID, or with another one, is a stop. So is an export from a
+  device that reaches the coordinator at another URL than that ID.
+- `spaces_not_checked` counts the Spaces that an export lacks, and names the first 20.
+- All facts come from one transaction or D1 batch.
+
+| Error | Meaning |
+|---|---|
+| `400 adoption_invalid` | An export has another form or version, is from another group, or two are from the same device |
+| `409 group_already_adopted` | The coordinator manages the group already |
+| `409 group_partly_managed` | The group isn't adopted, but one of its Spaces has an audience or one of its Teams a roster, even one that can't be read |
+| `409 space_unusable` | The record of the Space in `scope_id` is malformed, or its authority type isn't `coordinator` |
+| `413 body_too_large` | The request is larger than 4 MB |
+| `413 adoption_too_large` | One of the lists that the coordinator reads is larger than 1.5 MB, for example about 5,000 stored memberships |
+| `503 adoption_unavailable` | The tables are missing or damaged, or a record can't be read |
+
+A request can have 50 exports. `coordinator-group-adoption-plan.ts` works out the plan,
+`coordinator-group-adoption-read.ts` reads the group, and `coordinator-group-adoption-route.ts`
+serves the preview.
+
 ## Edit who a Space admits
 
 In an adopted group, a Space has an audience: a list of devices, people and Teams. The

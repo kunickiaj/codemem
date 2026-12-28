@@ -22,6 +22,10 @@ import {
 	listedGroups,
 } from "./coordinator-group-access-gate.js";
 import {
+	type GroupAdoptionOperations,
+	groupAdoptionOperations,
+} from "./coordinator-group-adoption-read.js";
+import {
 	type GroupViewRequester,
 	type GroupViewResult,
 	readGroupView,
@@ -1604,6 +1608,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 	private readonly schemaBackend: AuthLinkBackend;
 	readonly spaceAudiences: SpaceAudienceOperations;
 	readonly spaceCoordinatorIds: SpaceCoordinatorIdOperations;
+	readonly groupAdoption: GroupAdoptionOperations;
 	readonly teamRosters: TeamRosterEditOperations;
 	private readonly accountChangeBackend: AuthLinkBackend;
 	private readonly accountChangesCapability: AccountChangeOperations;
@@ -1659,6 +1664,7 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		this.schemaBackend = rawAuthBackend;
 		this.spaceAudiences = spaceAudienceOperations(rawAuthBackend, { checkTemp: true });
 		this.spaceCoordinatorIds = spaceCoordinatorIdOperations(rawAuthBackend, { checkTemp: true });
+		this.groupAdoption = groupAdoptionOperations(rawAuthBackend, { checkTemp: true });
 		this.teamRosters = teamRosterEditOperations(rawAuthBackend, { checkTemp: true });
 		const inviteTokenKeys = options.inviteTokenKeys;
 		this.inviteTokens = new InviteTokenStorage(
