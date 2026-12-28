@@ -4,14 +4,19 @@
 const HIDDEN =
 	/[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]|(?! )\p{Zs}/u;
 
-function visible(character: string): string {
-	if (HIDDEN.test(character)) return `\\u{${character.codePointAt(0)?.toString(16)}}`;
+const NOT_PLAIN_ASCII = /[^ -~]/u;
+
+function visible(character: string, hidden: RegExp): string {
+	if (hidden.test(character)) return `\\u{${character.codePointAt(0)?.toString(16)}}`;
 	return character === '"' || character === "\\" ? `\\${character}` : character;
 }
 
 /**
  * A Project's name in quotes, so that it can't pass for a list or for the words around it. Hidden
- * characters are written out, so that two different names don't read the same.
+ * characters are written out, so that two different names don't read the same. A name that isn't
+ * in composed form looks like the one that is, so all but its plain characters are written out.
  */
-export const quotedProject = (projectName: string) =>
-	`"${Array.from(projectName, visible).join("")}"`;
+export function quotedProject(projectName: string): string {
+	const hidden = projectName === projectName.normalize("NFC") ? HIDDEN : NOT_PLAIN_ASCII;
+	return `"${Array.from(projectName, (character) => visible(character, hidden)).join("")}"`;
+}
