@@ -51,6 +51,8 @@ Pack and ledger HTTP failures emit `inject.transport` JSON in the existing local
 
 Reasons distinguish disabled transport, active backoff, malformed profiles, protocol/database/identity mismatches, unsupported contracts, request/policy/authorization rejection, unavailable endpoints, server failures, unexpected status, malformed success, and connection failure. `timeout` requires the plugin's own timeout signal to have fired; exception text alone is not proof of a local deadline. These observations do not change the existing failure classifier or retry decisions.
 
+The Viewer waits only briefly to write a usage record. When it answers that the database is busy, the plugin writes the record through the CLI and keeps using the Viewer for later prompts.
+
 Each runtime keeps only fixed operation/reason counters, capped at 1,000,000 each, and a suppressed-entry counter with the same cap. Successful HTTP calls increment counters without writing a log. Failure entries include cumulative counters and failures suppressed since the previous entry, with at most one write every 30 seconds and one write in flight; no timer or pending-log queue is created. Elapsed values are clamped to 0–86,400,000 milliseconds. A later failure reports accumulated counts; suppressed details are not replayed, and counters are not persisted across runtime instances. This diagnostic adds no database storage or remote telemetry and never includes query, prompt, payload, URL, raw error, path, identifier, or token content.
 
 ## Source Evidence
@@ -111,7 +113,7 @@ Limits: this is lexical intent handling, not a topic classifier. `Show pending t
 
 ## Local Measurements
 
-Health's collapsed **Automatic recall (advanced)** panel summarizes durable local fresh-evaluation measurements without copying sensitive content. Zero-item packs preserve the backend artifact fingerprint for evaluation identity even though their rendered headings are suppressed; unchanged-artifact retries count once, while changed artifacts count separately. Structured `automatic_recall_write_failed` responses are terminal ledger rejections, not transport failures: they do not trigger CLI fallback or Viewer backoff.
+Health's collapsed **Automatic recall (advanced)** panel summarizes durable local fresh-evaluation measurements without copying sensitive content. Zero-item packs preserve the backend artifact fingerprint for evaluation identity even though their rendered headings are suppressed; unchanged-artifact retries count once, while changed artifacts count separately. Structured `automatic_recall_write_failed` responses are terminal ledger rejections, not transport failures: they do not trigger CLI fallback or Viewer backoff. The exception is `storage_unavailable`, a busy database: the CLI writes the record, still without Viewer backoff.
 
 The `automatic_recall` field on `/api/stats` covers the previous 30 days, with explicit inclusive `periodStart` and `periodEnd` timestamps. It scans at most the newest 1,000 successful/no-result OpenCode automatic prompt-pack attempts before checking current visibility. It excludes cache-reuse records, failed retrievals, and policy skips; an opted-in ceiling can prevent evaluation entirely, so ceiling skips are not zero-result evaluations or savings. All projects are included regardless of the UI project selector. Attempts with any selected memory now unavailable (including revoked scopes, deletion, or incomplete exposure coverage) are omitted in full.
 

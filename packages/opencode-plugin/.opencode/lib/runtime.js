@@ -1010,6 +1010,22 @@ const diagnosticTimeoutReason = (signal, fallback) =>
 const diagnosticStatusClass = (status) =>
   Number.isInteger(status) ? `${Math.floor(status / 100)}xx` : "none";
 
+const isBusyDatabase = (body) => body.reason === "storage_unavailable";
+
+const ledgerFailureReason = (body) => (isBusyDatabase(body) ? "server_failure" : "request_rejected");
+
+/** The Viewer waits only briefly for the write lock. The CLI waits longer. */
+const classifyLedgerFailure = (operation, status, body) => {
+  if (!isBusyDatabase(body)) {
+    return viewerFailureClassification(`${operation} request rejected (${status})`, "terminal");
+  }
+  const busy = viewerFailureClassification(`${operation} database busy (${status})`, "fallback");
+  return { ...busy, viewerAnswers: true };
+};
+
+/** A busy database says nothing against the Viewer, so later prompts still use it. */
+const backsOffViewer = (classification) => classification.retryable && !classification.viewerAnswers;
+
 const viewerHttpDiagnosticReason = ({ operation, status, body, signal }) => {
   // A timeout is reported only when our own deadline fired, never from raw
   // exception text or merely observing that a CLI fallback was selected.
@@ -1018,7 +1034,7 @@ const viewerHttpDiagnosticReason = ({ operation, status, body, signal }) => {
   if (isViewerIdentityMismatchPayload(body)) return "identity_mismatch";
   if (isViewerContractUnsupportedPayload(body)) return "contract_unsupported";
   if (operation === "prompt-pack-ledger" && isValidLedgerFailureHttpPayload(body)) {
-    return "request_rejected";
+    return ledgerFailureReason(body);
   }
   if (status === 401 || status === 403) return "authorization_failure";
   if (isViewerPolicyOrAuthFailurePayload(body)) return "policy_failure";
@@ -1126,7 +1142,7 @@ const classifyViewerHttpFailure = ({
     );
   }
   if (operation === "prompt-pack-ledger" && isValidLedgerFailureHttpPayload(body)) {
-    return viewerFailureClassification(`${operation} request rejected (${status})`, "terminal");
+    return classifyLedgerFailure(operation, status, body);
   }
   if (status === 401 || status === 403 || isViewerPolicyOrAuthFailurePayload(body)) {
     return viewerFailureClassification(
@@ -3334,7 +3350,7 @@ export const createCodememRuntime = async ({ location, host, hostGeneration = nu
         body,
         compatibleProfile: true,
       });
-      if (classification.retryable) {
+      if (backsOffViewer(classification)) {
         promptPackTransportUnavailableUntil =
           Date.now() + Math.max(1000, rawEventsBackoffMs);
       }
