@@ -192,20 +192,36 @@ const entryKeys = (entries: readonly CoordinatorAudienceEntry[]) =>
 		.sort()
 		.join();
 
-/** Asks whether a save without an answer took effect. */
+/** Whether everybody has or lost access as the preview said. */
+function hasReviewedAccess({ members }: SpaceAudienceView, preview: SpaceAudiencePreview): boolean {
+	const active = new Set(
+		members.flatMap(({ deviceId, status }) => (status === "active" ? [deviceId] : [])),
+	);
+	return (
+		preview.gains.every((deviceId) => active.has(deviceId)) &&
+		!preview.loses.some((deviceId) => active.has(deviceId))
+	);
+}
+
+/**
+ * Asks whether a save without an answer took effect. `saved` then means that the Space is as the
+ * admin reviewed it. Another admin can have saved the same change.
+ */
 async function outcomeWithoutAnswer(
 	target: AccessAdminTarget,
-	edit: SpaceAudienceEditInput,
+	{ edit, preview }: SpaceAccessReview,
 	error: Error,
 ): Promise<SpaceSaveOutcome> {
 	const { scopeId } = edit;
 	try {
-		const { revision, entries } = await coordinatorReadSpaceAudienceAction(target, edit);
+		const view = await coordinatorReadSpaceAudienceAction(target, edit);
 		// At the old revision, the request can still be on its way. At a later one, it can have been
 		// saved before somebody else's edit.
-		if (revision !== edit.revision + 1) return { scopeId, state: "unknown", error };
-		if (entryKeys(entries) === entryKeys(edit.entries)) return { scopeId, state: "saved" };
-		return { scopeId, state: "not_saved", error };
+		if (view.revision !== edit.revision + 1) return { scopeId, state: "unknown", error };
+		if (entryKeys(view.entries) !== entryKeys(edit.entries))
+			return { scopeId, state: "not_saved", error };
+		if (!hasReviewedAccess(view, preview)) return { scopeId, state: "unknown", error };
+		return { scopeId, state: "saved" };
 	} catch {
 		return { scopeId, state: "unknown", error };
 	}
@@ -229,7 +245,7 @@ async function saveSpace(
 	} catch (cause) {
 		const error = cause instanceof Error ? cause : new Error("save_failed");
 		if (error instanceof CoordinatorAccessEditError && error.mayHaveApplied)
-			return outcomeWithoutAnswer(target, edit, error);
+			return outcomeWithoutAnswer(target, review, error);
 		return { scopeId, state: "not_saved", error };
 	}
 }

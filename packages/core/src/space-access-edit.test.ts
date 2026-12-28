@@ -244,6 +244,17 @@ it("doesn't claim to know when a request may still be on its way", async () => {
 	expect(await saveSpaceAccess(context, reviewed, CONFIRMED)).toMatchObject([{ state: "unknown" }]);
 });
 
+it("doesn't take the entries alone as proof of a save without an answer", async () => {
+	const reviewed = await review(change({ addDeviceIds: ["device-b"] }));
+	loseAnswer({ arrives: false }, async () =>
+		coordinator.db.exec(`UPDATE coordinator_managed_scopes SET revision = 2 WHERE scope_id = '${SPACE}';
+			INSERT INTO coordinator_space_audience_entries
+			SELECT '${SPACE}', 'device', device_id, fingerprint, NULL FROM enrolled_devices
+			WHERE device_id = 'device-b'`),
+	);
+	expect(await saveSpaceAccess(context, reviewed, CONFIRMED)).toMatchObject([{ state: "unknown" }]);
+});
+
 it("sees that another edit took the place of a save without an answer", async () => {
 	const reviewed = await review(change({ addDeviceIds: ["device-b"] }));
 	const other = await review(change({ addDeviceIds: ["device-d"] }));
