@@ -26,13 +26,13 @@ import {
 	resolveDbOpt,
 } from "../shared-options.js";
 
-interface Options extends DbOpts {
+export interface Options extends DbOpts {
 	config?: string;
 	json?: boolean;
 }
 
 /** An error whose message the admin can act on. */
-class ExportError extends Error {
+export class ExportError extends Error {
 	constructor(
 		readonly code: string,
 		message: string,
@@ -42,7 +42,7 @@ class ExportError extends Error {
 	}
 }
 
-function coordinatorTarget(options: Options) {
+export function coordinatorTarget(options: Options) {
 	const config = readCoordinatorSyncConfig(
 		options.config ? readCodememConfigFileAtPath(options.config) : readCodememConfigFile(),
 	);
@@ -95,7 +95,7 @@ function writePrivateFile(path: string, text: string): void {
 	}
 }
 
-function asExportError(error: unknown): ExportError {
+export function asExportError(error: unknown): ExportError {
 	if (error instanceof ExportError) return error;
 	if (error instanceof RemoteCoordinatorRequestError) {
 		if (error.status === 401 || error.status === 403)
