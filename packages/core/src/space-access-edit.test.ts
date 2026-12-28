@@ -266,6 +266,19 @@ it("doesn't call a save without an answer saved when somebody else lost access",
 	expect(await saveSpaceAccess(context, reviewed, CONFIRMED)).toMatchObject([{ state: "unknown" }]);
 });
 
+it("doesn't call a save without an answer saved when the Space lists a device twice", async () => {
+	const reviewed = await review(change({ addDeviceIds: ["device-b"] }));
+	loseAnswer({ arrives: true }, async () => {
+		const send = coordinator.fetch.getMockImplementation();
+		coordinator.fetch.mockImplementation(async (url, init) => {
+			const answer = (await send?.(url, init)) as Response;
+			const body = (await answer.json()) as { members: object[] };
+			return Response.json({ ...body, members: [body.members[0], body.members[0]] });
+		});
+	});
+	expect(await saveSpaceAccess(context, reviewed, CONFIRMED)).toMatchObject([{ state: "unknown" }]);
+});
+
 it("sees that another edit took the place of a save without an answer", async () => {
 	const reviewed = await review(change({ addDeviceIds: ["device-b"] }));
 	const other = await review(change({ addDeviceIds: ["device-d"] }));

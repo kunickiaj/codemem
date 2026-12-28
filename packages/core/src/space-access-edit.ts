@@ -194,9 +194,11 @@ const entryKeys = (entries: readonly CoordinatorAudienceEntry[]) =>
 
 /** Whether exactly the devices that the preview named have access. */
 function hasReviewedAccess({ members }: SpaceAudienceView, preview: SpaceAudiencePreview): boolean {
-	const active = members.filter(({ status }) => status === "active");
+	const active = new Set(
+		members.filter(({ status }) => status === "active").map(({ deviceId }) => deviceId),
+	);
 	const reviewed = new Set([...preview.gains, ...preview.unchanged]);
-	return active.length === reviewed.size && active.every(({ deviceId }) => reviewed.has(deviceId));
+	return active.size === reviewed.size && [...active].every((deviceId) => reviewed.has(deviceId));
 }
 
 /**
