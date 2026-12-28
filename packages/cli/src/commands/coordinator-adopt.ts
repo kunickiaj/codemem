@@ -1,5 +1,9 @@
 import * as p from "@clack/prompts";
-import { CoordinatorAccessEditError, coordinatorCommitGroupAdoptionAction } from "@codemem/core";
+import {
+	CoordinatorAccessEditError,
+	coordinatorCommitGroupAdoptionAction,
+	coordinatorPreviewGroupAdoptionAction,
+} from "@codemem/core";
 import { Command } from "commander";
 import { ExportError } from "./coordinator-export-refusals.js";
 import {
@@ -19,13 +23,15 @@ async function confirmed(message: string): Promise<boolean> {
 	return !p.isCancel(answer) && answer === true;
 }
 
-/** After a request without a clear answer. */
-async function isAdoptedNow(group: string, options: AdoptionOptions): Promise<boolean> {
+type Request = Awaited<ReturnType<typeof adoptionRequest>>;
+
+/** After a request without a clear answer. Another admin device can have adopted the group too. */
+async function isAdoptedAs(digest: string, { target, groupId, exports }: Request) {
 	try {
-		await requestPreview(group, options);
+		await coordinatorPreviewGroupAdoptionAction(target, { groupId, exports });
 		return false;
 	} catch (error) {
-		return adoptionError(error).code === "group_already_adopted";
+		return error instanceof CoordinatorAccessEditError && error.planDigest === digest;
 	}
 }
 
@@ -33,17 +39,27 @@ async function isAdoptedNow(group: string, options: AdoptionOptions): Promise<bo
  * Reads this device's records and the files again, so that the coordinator refuses when one of
  * them has changed since the preview.
  */
-async function commit(group: string, options: AdoptionOptions, digest: string): Promise<void> {
-	const { groupId, target, exports } = await adoptionRequest(group, options);
+async function commit(
+	group: string,
+	options: AdoptionOptions,
+	{ target: previewed, preview: { digest } }: Awaited<ReturnType<typeof requestPreview>>,
+): Promise<void> {
+	const request = await adoptionRequest(group, options);
+	const { groupId, target, exports } = request;
+	if (target.remoteUrl !== previewed.remoteUrl)
+		throw new ExportError(
+			"coordinator_changed",
+			"This device was set to another coordinator since the preview. Nothing was saved. Run it again.",
+		);
 	try {
 		await coordinatorCommitGroupAdoptionAction(target, { groupId, exports, digest });
 	} catch (error) {
 		const lost = error instanceof CoordinatorAccessEditError && error.mayHaveApplied;
 		if (!lost || adoptionError(error).code === "coordinator_outdated") throw error;
-		if (await isAdoptedNow(group, options)) return;
+		if (await isAdoptedAs(digest, request)) return;
 		throw new ExportError(
 			"outcome_unknown",
-			"The coordinator didn't answer, so the group may or may not be adopted. Run preview-adoption to see.",
+			"The coordinator didn't confirm that it saved this adoption. Run preview-adoption to see whether the group is adopted.",
 		);
 	}
 }
@@ -51,12 +67,13 @@ async function commit(group: string, options: AdoptionOptions, digest: string): 
 async function adopt(group: string, options: AdoptionOptions): Promise<void> {
 	try {
 		const answered = await requestPreview(group, options);
-		const { answer, stops, digest } = answered.preview;
+		const { answer, stops } = answered.preview;
 		if (options.json) return console.log(JSON.stringify({ ...answer, adopted: false }, null, 2));
 		await printPreview(answered, options);
 		if (stops.length > 0)
 			throw new CoordinatorAccessEditError(409, "adoption_stopped", { mayHaveApplied: false });
-		if (!process.stdin.isTTY || !process.stderr.isTTY)
+		// The preview goes to stdout. The admin has to see it to answer the questions.
+		if (![process.stdin, process.stdout, process.stderr].every(({ isTTY }) => isTTY))
 			return note(
 				"This was a preview. Nothing was changed. Run it in a terminal to adopt the group.",
 			);
@@ -68,7 +85,7 @@ async function adopt(group: string, options: AdoptionOptions): Promise<void> {
 			);
 		if (!(await confirmed("Adopt this group? This can't be undone.")))
 			return note("Nothing was changed.");
-		await commit(group, options, digest);
+		await commit(group, options, answered);
 		p.log.success(
 			"The coordinator now manages who is in this group's Spaces. Devices get the change the next time they sync.",
 			{ output: process.stderr },

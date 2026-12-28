@@ -97,8 +97,8 @@ const run = (...options: string[]) =>
 		{ from: "user" },
 	);
 
-async function runInTerminal() {
-	const terminals = [process.stdin, process.stderr];
+const STREAMS = [process.stdin, process.stdout, process.stderr];
+async function runInTerminal(terminals = STREAMS) {
 	const before = terminals.map((stream) => stream.isTTY);
 	for (const stream of terminals) stream.isTTY = true;
 	try {
@@ -110,8 +110,10 @@ async function runInTerminal() {
 	}
 }
 const notes = () => stderr.mock.calls.join("");
-const failure = (status: number, code: string, mayHaveApplied: boolean) =>
-	new CoordinatorAccessEditError(status, code, { mayHaveApplied });
+const failure = (status: number, code: string, mayHaveApplied: boolean, planDigest?: string) =>
+	new CoordinatorAccessEditError(status, code, { mayHaveApplied, planDigest });
+const adoptedAs = (digest: string) => failure(409, "group_already_adopted", false, digest);
+const withoutDigest = ({ digest: _digest, ...rest }: Record<string, unknown>) => rest;
 
 it("shows the preview, asks twice, and adopts what the preview showed", async () => {
 	await runInTerminal();
@@ -176,6 +178,30 @@ it("only previews outside a terminal and with --json", async () => {
 	expect(process.exitCode).toBeUndefined();
 });
 
+it.each(STREAMS.map((stream, index) => [["stdin", "stdout", "stderr"][index], stream] as const))(
+	"only previews while %s isn't a terminal",
+	async (_name, other) => {
+		await runInTerminal(STREAMS.filter((stream) => stream !== other));
+		expect(mocks.confirm).not.toHaveBeenCalled();
+		expect(mocks.commit).not.toHaveBeenCalled();
+		expect(notes()).toContain("Nothing was changed.");
+	},
+);
+
+it("saves nothing when the device was set to another coordinator after the preview", async () => {
+	mocks.confirm.mockImplementation(async () => {
+		mocks.readConfig.mockReturnValue({
+			sync_coordinator_url: "https://other.example.test",
+			sync_coordinator_admin_secret: "fixture-admin-secret",
+		});
+		return true;
+	});
+	await runInTerminal();
+	expect(mocks.commit).not.toHaveBeenCalled();
+	expect(notes()).toContain("another coordinator since the preview");
+	expect(process.exitCode).toBe(1);
+});
+
 it("doesn't ask while something stops the adoption", async () => {
 	mocks.preview.mockResolvedValue({ ...ANSWER, stops: [{ kind: "something_new" }] });
 	await runInTerminal();
@@ -196,16 +222,22 @@ it.each([
 });
 
 it.each([
-	["is adopted", failure(409, "group_already_adopted", false), undefined, "now manages"],
-	["can't be read", failure(0, "coordinator_unavailable", false), 1, "may or may not be adopted"],
-	["isn't adopted", null, 1, "may or may not be adopted"],
+	["is adopted", adoptedAs(ANSWER.digest), undefined, "now manages"],
+	["is adopted with another plan", adoptedAs("other"), 1, "didn't confirm"],
+	["can't be read", failure(0, "coordinator_unavailable", false), 1, "didn't confirm"],
+	["isn't adopted", null, 1, "didn't confirm"],
 ])(
 	"looks again after a lost answer, when the group %s",
 	async (_state, again, exitCode, message) => {
-		mocks.commit.mockRejectedValue(failure(0, "coordinator_unavailable", true));
+		mocks.commit.mockImplementation(async () => {
+			// The second look has to ask the coordinator that got the request.
+			mocks.readConfig.mockReturnValue({ sync_coordinator_url: "https://other.example.test" });
+			throw failure(0, "coordinator_unavailable", true);
+		});
 		mocks.preview.mockResolvedValueOnce(ANSWER);
 		if (again) mocks.preview.mockRejectedValueOnce(again);
 		await runInTerminal();
+		expect(mocks.preview.mock.lastCall).toEqual(mocks.commit.mock.lastCall?.map(withoutDigest));
 		expect(notes()).toContain(message);
 		expect(process.exitCode).toBe(exitCode);
 	},
