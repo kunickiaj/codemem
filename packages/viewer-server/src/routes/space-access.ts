@@ -27,7 +27,8 @@ import { daemonSigningIdentity } from "./team-setup.js";
  * The page sends the devices that should have access. This server builds the Space's new list of
  * entries from what the coordinator has now, so the page never handles device keys, and entries
  * for a person or a Team are kept as they are. A change is previewed first, and saving it takes
- * the preview's digest, which no longer matches once anything behind it changed.
+ * the preview's digest, which no longer matches once anything behind it changed. That digest
+ * doesn't cover the Projects filed in the Space, so the preview has a second one for their list.
  */
 
 export const SPACE_ACCESS_PATH = "/api/sync/space-access";
@@ -59,6 +60,14 @@ const REFUSALS = {
 	refused: [409, "The coordinator refused this change."],
 	device_refused_here: [409, "This device refuses to give one of these devices access."],
 	nothing_to_change: [409, "No device gains or loses access."],
+	projects_changed: [
+		409,
+		"The Projects filed in this Space changed while you were reviewing it. Review it again.",
+	],
+	update_required: [
+		409,
+		"The change wasn't saved. Update codemem on this device, then review the change again.",
+	],
 	not_saved: [409, "The change wasn't saved. Review it again."],
 	unconfirmed: [
 		502,
@@ -80,6 +89,8 @@ const COORDINATOR_REFUSALS: Record<string, Refusal> = {
 	space_not_found: "space_not_found",
 	audience_revision_conflict: "changed",
 	audience_plan_changed: "changed",
+	audience_projects_changed: "projects_changed",
+	codemem_update_required: "update_required",
 	upgrade_confirmation_required: "upgrade_unconfirmed",
 };
 
@@ -342,6 +353,10 @@ async function reviewEdit(opened: OpenSpace, edit: Edit) {
 	return { access, space };
 }
 
+/** Stands for the list of filed Projects that the person saw, or for not having seen one. */
+const projectsDigestOf = ({ projects }: SpaceAccessReview) =>
+	createHash("sha256").update(JSON.stringify(projects)).digest("hex");
+
 async function preview(opened: OpenSpace, edit: Edit) {
 	const { access, space } = await reviewEdit(opened, edit);
 	const change = space.preview;
@@ -350,6 +365,9 @@ async function preview(opened: OpenSpace, edit: Edit) {
 	return {
 		revision: change.revision,
 		digest: change.digest,
+		/** Null from a coordinator that doesn't list them. */
+		projects: space.projects?.map((project) => project.projectName) ?? null,
+		projectsDigest: projectsDigestOf(space),
 		gains: names(change.gains),
 		loses: names(change.loses),
 		deniedForGood: names(change.deniedForGood),
@@ -364,10 +382,12 @@ async function preview(opened: OpenSpace, edit: Edit) {
 }
 
 async function commit(opened: OpenSpace, edit: Edit, body: Record<string, unknown>) {
-	const { digest, adminDevicesUpgraded } = body;
+	const { digest, projectsDigest, adminDevicesUpgraded } = body;
 	if (typeof digest !== "string" || !digest) throw new Refused("invalid_input");
+	if (typeof projectsDigest !== "string") throw new Refused("invalid_input");
 	const { access, space } = await reviewEdit(opened, edit);
 	if (space.preview.digest !== digest) throw new Refused("changed");
+	if (projectsDigestOf(space) !== projectsDigest) throw new Refused("projects_changed");
 	const confirmation = { adminDevicesUpgraded: adminDevicesUpgraded === true };
 	const [outcome] = await saveSpaceAccess(opened.context, access, confirmation);
 	if (outcome?.state === "saved") return { revision: edit.revision + 1 };

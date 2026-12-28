@@ -120,7 +120,14 @@ async function coordinator(state: "adopted" | "open" = "adopted") {
 		const next = deviceKey(`${target}-new`);
 		await remote.store.enrollDevice(GROUP, { ...next, deviceId: target });
 	};
-	return { selfId: deviceId, laptop, phone, access, rekey, remote, app };
+	/** Files a Project into the Space, as another admin's change would. */
+	const file = (name: string, revision = 1) =>
+		run(
+			`INSERT OR REPLACE INTO coordinator_project_spaces
+			 VALUES ('${GROUP}', ?, '${SPACE}', '[]', ${revision}, 'then')`,
+			name,
+		);
+	return { selfId: deviceId, laptop, phone, access, rekey, file, remote, app };
 }
 
 type Answer = Record<string, unknown> & {
@@ -130,6 +137,9 @@ type Answer = Record<string, unknown> & {
 	staysRemoved?: unknown[];
 	inventory?: string;
 	digest?: string;
+	projects?: string[] | null;
+	projectsDigest?: string;
+	detail?: string;
 	needsUpgradeConfirmation?: boolean;
 };
 
@@ -184,6 +194,7 @@ describe("Space access in an adopted group", () => {
 		const saved = await call(`${ONE}/commit`, {
 			...edit,
 			digest: preview.digest,
+			projectsDigest: preview.projectsDigest,
 			adminDevicesUpgraded: preview.needsUpgradeConfirmation,
 		});
 
@@ -204,7 +215,12 @@ describe("Space access in an adopted group", () => {
 
 		const refused = await call(`${ONE}/preview`, edit);
 		expect(refused.body).toMatchObject({ refusedHere: [{ name: "Phone" }] });
-		const body = { ...edit, digest: preview.digest, adminDevicesUpgraded: true };
+		const body = {
+			...edit,
+			digest: preview.digest,
+			projectsDigest: preview.projectsDigest,
+			adminDevicesUpgraded: true,
+		};
 		expect(await errorOf(`${ONE}/commit`, body)).toEqual([409, "space_access_device_refused_here"]);
 		expect(access()).toEqual([laptop.deviceId]);
 	});
@@ -212,7 +228,12 @@ describe("Space access in an adopted group", () => {
 	it("saves nothing when the Space changed after the preview", async () => {
 		const { laptop, phone, access } = await coordinator();
 		const { edit, preview } = await review([laptop.deviceId, phone.deviceId]);
-		const body = { ...edit, digest: preview.digest, adminDevicesUpgraded: true };
+		const body = {
+			...edit,
+			digest: preview.digest,
+			projectsDigest: preview.projectsDigest,
+			adminDevicesUpgraded: true,
+		};
 		await call(`${ONE}/commit`, body);
 
 		expect(await errorOf(`${ONE}/commit`, body)).toEqual([409, "space_access_changed"]);
@@ -228,6 +249,7 @@ describe("Space access in an adopted group", () => {
 			inventory: space.inventory,
 			deviceIds: [],
 			digest: "0".repeat(64),
+			projectsDigest: "0".repeat(64),
 			adminDevicesUpgraded: true,
 		};
 		expect(await errorOf(`${ONE}/commit`, body)).toEqual([409, "space_access_changed"]);
@@ -300,7 +322,12 @@ describe("how Space access shows devices and their keys", () => {
 
 		const chosen = { ...edit, removeOldEntries: [laptop.deviceId] };
 		const { body: preview } = await call(`${ONE}/preview`, chosen);
-		const body = { ...chosen, digest: preview.digest, adminDevicesUpgraded: true };
+		const body = {
+			...chosen,
+			digest: preview.digest,
+			projectsDigest: preview.projectsDigest,
+			adminDevicesUpgraded: true,
+		};
 		expect((await call(`${ONE}/commit`, body)).status).toBe(200);
 		expect(entries()).toEqual([phone.fingerprint]);
 	});
@@ -315,11 +342,18 @@ describe("how Space access shows devices and their keys", () => {
 		expect(gained).toEqual({ name: "Laptop", shortId: expect.any(String) });
 		expect(phone.deviceId.startsWith(gained?.shortId ?? "none")).toBe(true);
 	});
+});
 
+describe("what Space access refuses and can't confirm", () => {
 	it("names a chosen device that was removed earlier and stays without access", async () => {
 		const { laptop, phone } = await coordinator();
 		const first = await review([phone.deviceId]);
-		const body = { ...first.edit, digest: first.preview.digest, adminDevicesUpgraded: true };
+		const body = {
+			...first.edit,
+			digest: first.preview.digest,
+			projectsDigest: first.preview.projectsDigest,
+			adminDevicesUpgraded: true,
+		};
 		expect((await call(`${ONE}/commit`, body)).status).toBe(200);
 		const again = await review([phone.deviceId, laptop.deviceId]);
 		expect(again.preview.staysRemoved).toMatchObject([{ name: "Laptop" }]);
@@ -329,11 +363,16 @@ describe("how Space access shows devices and their keys", () => {
 		const { phone, app } = await coordinator();
 		const { edit, preview } = await review([phone.deviceId]);
 		vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
-			init?.method === "POST" && url.endsWith("/audience")
+			init?.method === "POST" && url.endsWith("/audience/reviewed-projects")
 				? Promise.resolve(Response.json({ error: "audience_unavailable" }, { status: 503 }))
 				: app.request(url, init),
 		);
-		const body = { ...edit, digest: preview.digest, adminDevicesUpgraded: true };
+		const body = {
+			...edit,
+			digest: preview.digest,
+			projectsDigest: preview.projectsDigest,
+			adminDevicesUpgraded: true,
+		};
 		expect(await errorOf(`${ONE}/commit`, body)).toEqual([502, "space_access_unconfirmed"]);
 	});
 
@@ -379,5 +418,103 @@ describe("how Space access shows devices and their keys", () => {
 		await coordinator();
 		vi.stubGlobal("fetch", () => Promise.reject(new TypeError("fetch failed")));
 		expect(await errorOf(ONE)).toEqual([503, "space_access_unavailable"]);
+	});
+});
+
+const confirmed = ({ edit, preview }: Awaited<ReturnType<typeof review>>) => ({
+	...edit,
+	digest: preview.digest,
+	projectsDigest: preview.projectsDigest,
+	adminDevicesUpgraded: true,
+});
+
+/** Sends each request for a coordinator's audience route to `answer` first. */
+function intercept(
+	app: { request: (url: string, init?: RequestInit) => Response | Promise<Response> },
+	answer: (url: string, init?: RequestInit) => Promise<Response | null>,
+) {
+	vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+		return (await answer(url, init)) ?? app.request(url, init);
+	});
+}
+
+describe("the Projects filed in a Space", () => {
+	it("are in the preview, by name, and the save takes them as reviewed", async () => {
+		const { phone, file, access } = await coordinator();
+		await file("orchard");
+		await file("garden");
+		const reviewed = await review([phone.deviceId]);
+
+		expect(reviewed.preview.projects).toEqual(["garden", "orchard"]);
+		expect((await call(`${ONE}/commit`, confirmed(reviewed))).status).toBe(200);
+		expect(access()).toEqual([phone.deviceId]);
+	});
+
+	it("are an empty list when none are filed", async () => {
+		const { phone } = await coordinator();
+		expect((await review([phone.deviceId])).preview.projects).toEqual([]);
+	});
+
+	it.each([
+		["a Project was filed", "orchard", 1],
+		["a filed Project's record changed", "garden", 2],
+	])("stop the save when %s after the preview", async (_name, project, revision) => {
+		const { laptop, phone, file, access } = await coordinator();
+		await file("garden");
+		const reviewed = await review([phone.deviceId]);
+		await file(project, revision);
+
+		const answer = await call(`${ONE}/commit`, confirmed(reviewed));
+		expect([answer.status, answer.body.error]).toEqual([409, "space_access_projects_changed"]);
+		expect(answer.body.detail).toContain("Review");
+		expect(access()).toEqual([laptop.deviceId]);
+	});
+
+	it("stop a save that doesn't say which list was reviewed", async () => {
+		const { laptop, phone, access } = await coordinator();
+		const { projectsDigest: _, ...body } = confirmed(await review([phone.deviceId]));
+		expect(await errorOf(`${ONE}/commit`, body)).toEqual([400, "space_access_invalid_input"]);
+		expect(access()).toEqual([laptop.deviceId]);
+	});
+});
+
+describe("Projects in a save that the coordinator refuses or can't check", () => {
+	it.each([
+		["audience_projects_changed", "space_access_projects_changed", "Review it again."],
+		["codemem_update_required", "space_access_update_required", "Update codemem"],
+	])("says what to do when the coordinator answers %s to the save", async (code, error, words) => {
+		const { phone, app } = await coordinator();
+		const reviewed = await review([phone.deviceId]);
+		intercept(app, async (url) =>
+			url.endsWith("/reviewed-projects") ? Response.json({ error: code }, { status: 409 }) : null,
+		);
+		const answer = await call(`${ONE}/commit`, confirmed(reviewed));
+		expect([answer.status, answer.body.error]).toEqual([409, error]);
+		expect(answer.body.detail).toContain(words);
+	});
+
+	it("are null from an older coordinator, which gets the earlier save", async () => {
+		const { phone, app } = await coordinator();
+		let planned: Record<string, unknown> = {};
+		const saves: string[] = [];
+		intercept(app, async (url, init) => {
+			if (init?.method !== "POST") return null;
+			if (url.endsWith("/audience")) {
+				saves.push(url);
+				const nonce = new Headers(init.headers).get("X-Opencode-Nonce");
+				const revision = Number(planned.revision) + 1;
+				return Response.json({ ...planned, revision, commit_id: "older", request_nonce: nonce });
+			}
+			if (!url.endsWith("/preview")) return null;
+			const answered = await app.request(url, init);
+			const { projects: _, ...body } = (await answered.json()) as Record<string, unknown>;
+			planned = body;
+			return Response.json(body);
+		});
+
+		const reviewed = await review([phone.deviceId]);
+		expect(reviewed.preview.projects).toBeNull();
+		expect((await call(`${ONE}/commit`, confirmed(reviewed))).status).toBe(200);
+		expect(saves).toHaveLength(1);
 	});
 });
