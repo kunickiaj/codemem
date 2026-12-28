@@ -75,7 +75,7 @@ describe("what a source token covers", () => {
 		store.db.exec("UPDATE memory_items SET dedup_key = NULL, updated_at = '2026-04-01'");
 		const [pack, row] = [tokenOf(spaces.authorizedId, "pack"), tokenOf(spaces.authorizedId, "row")];
 		expect(backfillMemoryDedupKeys(store.db).updated).toBeGreaterThan(0);
-		expect(store.get(spaces.authorizedId)?.updated_at).not.toBe("2026-04-01");
+		expect(store.get(spaces.authorizedId)?.updated_at).toBe("2026-04-01");
 		expect(holds(pack)).toBe(true);
 		expect(holds(row)).toBe(false);
 	});

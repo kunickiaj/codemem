@@ -83,6 +83,54 @@ function buildDedupActiveScopeKey(row: DedupKeyCandidateRow, dedupKey: string): 
 	);
 }
 
+type ActiveDedupScope = Pick<
+	DedupKeyCandidateRow,
+	"session_id" | "kind" | "visibility" | "workspace_id"
+>;
+
+/** Whether another active memory of the session holds the key, which only one may. */
+function prepareActiveKeyHolder(db: Database) {
+	const holder = db.prepare(
+		`SELECT 1 AS ok
+		 FROM memory_items
+		 WHERE id != ?
+		   AND active = 1
+		   AND session_id = ?
+		   AND kind = ?
+		   AND visibility IS ?
+		   AND workspace_id IS ?
+		   AND dedup_key = ?
+		 LIMIT 1`,
+	);
+	return (id: number, row: ActiveDedupScope, dedupKey: string): boolean =>
+		holder.get(id, row.session_id, row.kind, row.visibility, row.workspace_id, dedupKey) !==
+		undefined;
+}
+
+/**
+ * Keys a memory that sync just stored, so that the dedup job has nothing to fill and a new title
+ * doesn't keep the old title's key. An active one gets no key while another active memory of its
+ * session holds it.
+ */
+export function keyReceivedMemory(db: Database, memoryId: number): void {
+	const memory = db
+		.prepare(`SELECT id, title, session_id, kind, visibility, workspace_id, active
+			FROM memory_items WHERE id = ?`)
+		.get(memoryId) as DedupKeyCandidateRow | undefined;
+	if (!memory) return;
+	let dedupKey = buildMemoryDedupKey(memory.title) ?? null;
+	const isHeld =
+		dedupKey !== null &&
+		memory.active === 1 &&
+		prepareActiveKeyHolder(db)(memory.id, memory, dedupKey);
+	if (isHeld) dedupKey = null;
+	db.prepare("UPDATE memory_items SET dedup_key = ? WHERE id = ? AND dedup_key IS NOT ?").run(
+		dedupKey,
+		memory.id,
+		dedupKey,
+	);
+}
+
 export function planMemoryDedupKeys(
 	db: Database,
 	options: BackfillDedupKeysPlanOptions = {},
@@ -98,18 +146,7 @@ export function planMemoryDedupKeys(
 	let backfillable = 0;
 	const updates: Array<{ id: number; dedupKey: string }> = [];
 	const seenActiveScopes = new Set<string>();
-	const hasActiveConflict = db.prepare(
-		`SELECT 1 AS ok
-		 FROM memory_items
-		 WHERE id != ?
-		   AND active = 1
-		   AND session_id = ?
-		   AND kind = ?
-		   AND visibility IS ?
-		   AND workspace_id IS ?
-		   AND dedup_key = ?
-		 LIMIT 1`,
-	);
+	const hasActiveConflict = prepareActiveKeyHolder(db);
 
 	for (const row of rows) {
 		checked++;
@@ -122,15 +159,7 @@ export function planMemoryDedupKeys(
 		const activeScopeKey = buildDedupActiveScopeKey(row, dedupKey);
 		if (
 			row.active === 1 &&
-			(seenActiveScopes.has(activeScopeKey) ||
-				hasActiveConflict.get(
-					row.id,
-					row.session_id,
-					row.kind,
-					row.visibility,
-					row.workspace_id,
-					dedupKey,
-				))
+			(seenActiveScopes.has(activeScopeKey) || hasActiveConflict(row.id, row, dedupKey))
 		) {
 			skipped++;
 			continue;
@@ -160,17 +189,10 @@ export function applyMemoryDedupKeyUpdates(
 	updates: Array<{ id: number; dedupKey: string }>,
 ): void {
 	if (updates.length <= 0) return;
-	const now = new Date().toISOString();
+	// Only the key. `updated_at` is part of the memory's clock, and nobody changed the memory.
 	const updateKey = db.prepare("UPDATE memory_items SET dedup_key = ? WHERE id = ?");
-	// A forgotten memory keeps its time: together with the revision it says which deletion hid it.
-	const updateTime = db.prepare(
-		"UPDATE memory_items SET updated_at = ? WHERE id = ? AND active = 1",
-	);
 	db.transaction(() => {
-		for (const update of updates) {
-			updateKey.run(update.dedupKey, update.id);
-			updateTime.run(now, update.id);
-		}
+		for (const update of updates) updateKey.run(update.dedupKey, update.id);
 	})();
 }
 

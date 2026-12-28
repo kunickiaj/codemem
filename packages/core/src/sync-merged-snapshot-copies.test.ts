@@ -68,7 +68,8 @@ const receipts = ({ db }: MemoryStore) =>
 /** A second row for a store's one memory, which differs from the first in these columns. */
 function addSibling({ db }: MemoryStore, columns: Record<string, unknown>): number {
 	const { id: _, ...row } = db.prepare("SELECT * FROM memory_items").get() as { id: number };
-	const sibling = { ...row, ...columns };
+	// Only one active memory of a session may hold a dedup key.
+	const sibling = { ...row, dedup_key: null, ...columns };
 	const names = Object.keys(sibling);
 	const insert = db.prepare(`INSERT INTO memory_items(id, ${names})
 		VALUES ((SELECT MAX(id) + 1 FROM memory_items), ${names.map((name) => `@${name}`)})`);

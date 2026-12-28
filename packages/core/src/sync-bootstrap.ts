@@ -31,6 +31,7 @@ import {
 	type LegacySourceReceiptPair,
 	requireLegacySourceReceipt,
 } from "./legacy-source-receipt.js";
+import { keyReceivedMemory } from "./maintenance/dedup-keys.js";
 import { authorDecisions } from "./memory-author-check.js";
 import type { AuthorDecision, AuthorEvidence } from "./memory-author-decision.js";
 import { MEMORY_AUTHOR_CHECK_ENABLED } from "./memory-author-switch.js";
@@ -1263,6 +1264,7 @@ function addSnapshotItem(
 		evidence,
 	);
 	if (!inserted.applied) return 0;
+	if (inserted.memoryId) keyReceivedMemory(target.db, inserted.memoryId);
 	if (evidence && inserted.memoryId && inserted.named)
 		recordSentPerson(target.db, inserted.memoryId, inserted.named);
 	if (scopeId && inserted.deletion) {
