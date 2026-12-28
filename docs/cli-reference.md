@@ -326,8 +326,10 @@ device keeps its own records, and the coordinator doesn't have them. The command
 asks the coordinator in the saved config (`--config <path>`) for the group's
 Spaces with the admin secret, reads this device's database, and changes neither.
 The file holds IDs of Spaces, devices, people and Teams, and only your user can
-read it. The command doesn't replace an existing file. `--json` prints `file`,
-`spaces`, `spaces_with_refusals`, `refused_devices` and `teams`.
+read it. The command doesn't replace an existing file. It also counts the
+device's sharing records for every group, and says so when there are none and a
+preview doesn't need the file. `--json` prints `file`, `spaces`,
+`spaces_with_refusals`, `refused_devices`, `teams` and `sharing_records`.
 
 Use `codemem coordinator device list --removed` to list active removals in the
 local coordinator database. Add a group ID to filter the list. To read from a

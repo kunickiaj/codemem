@@ -4,6 +4,7 @@ import {
 	buildBaseUrl,
 	connectReadOnly,
 	coordinatorListScopesAction,
+	countSharingRecords,
 	expandUserPath,
 	type RefusalExport,
 	RemoteCoordinatorRequestError,
@@ -12,6 +13,7 @@ import {
 	readCoordinatorSyncConfig,
 	readRefusalExport,
 	resolveDbPath,
+	type SharingRecordCounts,
 } from "@codemem/core";
 import { Command } from "commander";
 import { helpStyle } from "../help-style.js";
@@ -55,7 +57,12 @@ function coordinatorTarget(options: Options) {
 	return { remoteUrl, adminSecret: config.syncCoordinatorAdminSecret };
 }
 
-async function readExport(groupId: string, options: Options): Promise<RefusalExport> {
+interface DeviceRecords {
+	readonly exported: RefusalExport;
+	readonly records: SharingRecordCounts;
+}
+
+async function readRecords(groupId: string, options: Options): Promise<DeviceRecords> {
 	const target = coordinatorTarget(options);
 	const spaces = await coordinatorListScopesAction({ groupId, ...target });
 	if (spaces.length === 0)
@@ -65,12 +72,13 @@ async function readExport(groupId: string, options: Options): Promise<RefusalExp
 		);
 	const db = connectReadOnly(resolveDbPath(resolveDbOpt(options)));
 	try {
-		return readRefusalExport(db, {
+		const exported = readRefusalExport(db, {
 			coordinatorId: target.remoteUrl,
 			groupId,
 			scopeIds: spaces.map((space) => space.scope_id),
 			now: new Date().toISOString(),
 		});
+		return { exported, records: countSharingRecords(db) };
 	} finally {
 		db.close();
 	}
@@ -119,12 +127,22 @@ function summary(exported: RefusalExport) {
 	};
 }
 
+/** Answers whether a preview needs this device's file. */
+function recordsLine({ exported, records }: DeviceRecords): string {
+	const { teams, projectShares, unfinishedEndings } = records;
+	const inFile = exported.teams.length + summary(exported).devices;
+	if (teams + projectShares + unfinishedEndings + inFile === 0)
+		return "This device has no sharing records, so a preview doesn't need its file.";
+	return `This device's sharing records: ${count(teams, "Team")}, ${count(projectShares, "Project share")}, ${count(unfinishedEndings, "unfinished ending")}.`;
+}
+
 async function exportRefusals(group: string, file: string, options: Options): Promise<void> {
 	try {
 		const groupId = group.trim();
 		if (!groupId) throw new ExportError("usage_error", "Enter a group ID.", 2);
 		const path = expandUserPath(file);
-		const exported = await readExport(groupId, options);
+		const read = await readRecords(groupId, options);
+		const { exported, records } = read;
 		writePrivateFile(path, `${JSON.stringify(exported, null, 2)}\n`);
 		const totals = summary(exported);
 		if (options.json) {
@@ -135,12 +153,17 @@ async function exportRefusals(group: string, file: string, options: Options): Pr
 					spaces_with_refusals: totals.spacesWithRefusals,
 					refused_devices: totals.devices,
 					teams: totals.teams,
+					sharing_records: {
+						teams: records.teams,
+						project_shares: records.projectShares,
+						unfinished_endings: records.unfinishedEndings,
+					},
 				}),
 			);
 			return;
 		}
 		p.log.success(
-			`Checked ${count(totals.spaces, "Space")} and ${count(totals.teams, "Team")}. This device refuses ${count(totals.devices, "device")} in ${count(totals.spacesWithRefusals, "Space")}.\nSaved to ${path}. Only your user can read it.`,
+			`Checked ${count(totals.spaces, "Space")} and ${count(totals.teams, "Team")}. This device refuses ${count(totals.devices, "device")} in ${count(totals.spacesWithRefusals, "Space")}.\n${recordsLine(read)}\nSaved to ${path}. Only your user can read it.`,
 			{ output: process.stderr },
 		);
 	} catch (error) {

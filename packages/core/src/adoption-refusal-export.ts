@@ -166,6 +166,23 @@ function exportedTeams(db: Database, input: RefusalExportInput): ExportedTeam[] 
 	});
 }
 
+/** How many sharing records this device holds, for every group. */
+export interface SharingRecordCounts {
+	readonly teams: number;
+	readonly projectShares: number;
+	readonly unfinishedEndings: number;
+}
+
+export function countSharingRecords(db: Database): SharingRecordCounts {
+	const rows = (table: string) =>
+		db.prepare(`SELECT count(*) FROM ${table}`).pluck().get() as number;
+	return {
+		teams: rows("policy_teams"),
+		projectShares: rows("project_recipients"),
+		unfinishedEndings: rows("recipient_policy_deny_overlays"),
+	};
+}
+
 function localDeviceId(db: Database): string {
 	const deviceId = db.prepare("SELECT device_id FROM sync_device LIMIT 1").pluck().get();
 	if (typeof deviceId !== "string") throw new Error("refusal_export_no_device");

@@ -72,6 +72,7 @@ it("saves the refusals for every Space of the group in a file only this user can
 		spaces_with_refusals: 1,
 		refused_devices: 1,
 		teams: 0,
+		sharing_records: { teams: 0, project_shares: 0, unfinished_endings: 1 },
 	});
 	expect(process.exitCode).toBeUndefined();
 	expect(statSync(file).mode & 0o777).toBe(0o600);
@@ -90,6 +91,26 @@ it("saves the refusals for every Space of the group in a file only this user can
 		],
 		teams: [],
 	});
+});
+
+it.each([
+	["how many sharing records it has", false, "0 Teams, 0 Project shares, 1 unfinished ending."],
+	["that a preview doesn't need its file", true, "has no sharing records"],
+])("tells the admin %s", async (_what, empty, text) => {
+	if (empty) {
+		const store = new MemoryStore(join(dir, "mem.sqlite"));
+		store.db.prepare("DELETE FROM recipient_policy_deny_overlays").run();
+		store.close();
+	}
+	const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+
+	await buildCoordinatorCommand().parseAsync(
+		["group", "export-refusals", "group-a", file, "--db-path", join(dir, "mem.sqlite")],
+		{ from: "user" },
+	);
+
+	expect(stderr.mock.calls.join("")).toContain(text);
+	expect(existsSync(file)).toBe(true);
 });
 
 it("doesn't replace a file that exists", async () => {
