@@ -18,6 +18,7 @@ import {
 	entryKey,
 	entryRow,
 	isStorableId,
+	ownersOf,
 	readAudiences,
 	type SpaceEvidence,
 	sortedEntries,
@@ -212,17 +213,21 @@ function changedPin(space: SpaceEvidence, entries: readonly CoordinatorAudienceE
 	});
 }
 
-async function planDigest(plan: Omit<AudiencePlan, "digest" | "batchMs">): Promise<string> {
+async function planDigest(
+	plan: Omit<AudiencePlan, "digest" | "batchMs">,
+	space: Parameters<typeof ownersOf>[0],
+): Promise<string> {
 	const { groupId, scopeId, coordinatorId, revision, entries } = plan;
 	const { gains, loses, unchanged, staysRemoved, withoutAccess, deniedForGood } = plan;
 	const lostAccess = plan.lostAccess.map((loss) => Object.values(loss));
 	const accountChanged = plan.accountChanged.map((row) => [row.deviceId, row.identityId]);
 	const text = JSON.stringify([
-		"space-audience-plan-v1",
+		"space-audience-plan-v2",
 		[groupId, scopeId, coordinatorId, revision],
 		entries.map((entry) => Object.values(entryRow(entry))),
 		[gains, loses, unchanged, staysRemoved, withoutAccess, deniedForGood, lostAccess],
 		accountChanged,
+		ownersOf(space, loses),
 	]);
 	const hash = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
 	return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -325,7 +330,7 @@ export async function planSpaceAudience(
 		needsUpgradeConfirmation: gains.length > 0 && !space.hasAdded,
 	};
 	return {
-		plan: { ...plan, batchMs: space.batchMs, digest: await planDigest(plan) },
+		plan: { ...plan, batchMs: space.batchMs, digest: await planDigest(plan, space) },
 		enrollments: space.evidence.enrollments,
 		refusedInGroup: space.evidence.refusedDeviceIds,
 		guards: space.guards,

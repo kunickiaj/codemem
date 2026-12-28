@@ -58,6 +58,8 @@ it("lists every statement that writes a Space membership", () => {
  * - audience and roster edits, and the removal of a person from a Team: `reasons`, one for each
  *   entry that still names the device. The list is empty when none does
  * - a block: `reasons` too, which are all `device_refused`, and `blockedDeviceId`
+ * - an adoption: `adoptionReason` and the Teams that gave it. It has no `reasons`, so nothing takes it
+ *   for an ending that can be undone
  * - the removal of a device, and a direct revoke by an admin: the `actorType` of the request. A
  *   direct revoke of a membership that has already ended is stored too when that ending has `reasons`
  */
@@ -67,6 +69,7 @@ it("lists every statement that records why a membership ended", () => {
 		"core/src/better-sqlite-coordinator-store.ts": ["INSERT INTO"],
 		"core/src/coordinator-device-block-access.ts": ["INSERT INTO"],
 		"core/src/coordinator-device-removal-dependents.ts": ["INSERT INTO"],
+		"core/src/coordinator-group-adoption-write.ts": ["INSERT INTO"],
 		"core/src/coordinator-space-membership-write.ts": ["INSERT INTO"],
 		"core/src/coordinator-team-member-removal-access.ts": ["INSERT INTO"],
 		"core/src/d1-coordinator-store.ts": ["INSERT INTO", "INSERT INTO", "INSERT INTO"],
@@ -78,6 +81,7 @@ it("lists every statement that writes a Team roster", () => {
 	const writes =
 		/\b(INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s+(?:main\.)?["`]?coordinator_team(?:s|_members|_device_choices)\b/gi;
 	expect(matches(writes)).toEqual({
+		"core/src/coordinator-group-adoption-write.ts": ["INSERT INTO", "INSERT INTO", "INSERT INTO"],
 		"core/src/coordinator-team-roster-commit.ts": [
 			"INSERT INTO",
 			"DELETE FROM",
@@ -99,6 +103,7 @@ it("lists every statement that can take a Team out of a Space", () => {
 	expect(
 		matches(on("coordinator_space_audience_entries|coordinator_space_device_denials")),
 	).toEqual({
+		"core/src/coordinator-group-adoption-write.ts": ["INSERT INTO", "INSERT INTO"],
 		"core/src/coordinator-space-audience-commit.ts": ["INSERT INTO", "DELETE FROM", "INSERT INTO"],
 	});
 	const ended = "coordinator_teams|coordinator_team_group_bindings|coordinator_managed_scopes";

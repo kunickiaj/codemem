@@ -2,7 +2,7 @@ import type { CoordinatorAuthSchemaStore } from "./coordinator-auth-schema.js";
 import type { CoordinatorDeviceRemovalStore } from "./coordinator-device-removal.js";
 import type { CoordinatorDeviceRevocationStore } from "./coordinator-device-revocation.js";
 import type { GroupAccessState } from "./coordinator-group-access-gate.js";
-import type { GroupAdoptionOperations } from "./coordinator-group-adoption-read.js";
+import type { GroupAdoptionOperations } from "./coordinator-group-adoption-commit.js";
 import type { GroupViewRequester, GroupViewResult } from "./coordinator-group-view.js";
 import type { CoordinatorInviteRevocationStore } from "./coordinator-invite-revocation.js";
 import type { InviteTokenLookupFence } from "./coordinator-invite-token-fence.js";
