@@ -27,6 +27,8 @@ export type AdoptedGroupRule =
 	| { readonly kind: "unrelated" }
 	/** Only ends access, directly on the coordinator. */
 	| { readonly kind: "ends_access" }
+	/** Its route does what an adopted group needs, or refuses what it can't do there. */
+	| { readonly kind: "handled_by_route" }
 	/** Goes to the coordinator, which refuses it when it would give access. */
 	| { readonly kind: "coordinator_checks" }
 	/** Refused for every group while Project shares are paused, without asking about the group. */
@@ -58,6 +60,7 @@ const SPACE_FIELDS =
 const unrelated: AdoptedGroupRule = { kind: "unrelated" };
 const endsAccess: AdoptedGroupRule = { kind: "ends_access" };
 const coordinatorChecks: AdoptedGroupRule = { kind: "coordinator_checks" };
+const handledByRoute: AdoptedGroupRule = { kind: "handled_by_route" };
 const off = (why: string): AdoptedGroupRule => ({ kind: "off", why });
 /** Turns into a refusal here by itself once Project shares are no longer paused. */
 const share: AdoptedGroupRule = EXACT_PROJECT_SHARES_PAUSED
@@ -183,7 +186,7 @@ export const ADOPTED_GROUP_ROUTES: Readonly<Record<string, AdoptedGroupRule>> = 
 	[route(`${POLICY}/teams/:teamId/invitations/revoke`)]: endsAccess,
 	[route(`${POLICY}/teams/:teamId/devices/:deviceId/decision`)]: off(TEAM_DEVICES),
 	[route(`${POLICY}/teams/:teamId/member-removals/preview`)]: unrelated,
-	[route(`${POLICY}/teams/:teamId/member-removals/commit`)]: off(TEAM_DEVICES),
+	[route(`${POLICY}/teams/:teamId/member-removals/commit`)]: handledByRoute,
 	[route(`${POLICY}/teams/:teamId/recovery/preview`)]: unrelated,
 	[route(`${POLICY}/teams/:teamId/recovery/commit`)]: off(TEAM_SETUP),
 	[`PUT ${SETUP}/devices/:deviceRef/assignment`]: off(TEAM_SETUP),
