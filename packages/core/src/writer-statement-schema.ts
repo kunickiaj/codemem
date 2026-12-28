@@ -11,7 +11,7 @@ const clockWriter = (row: "NEW" | "OLD") =>
 	`CASE WHEN json_valid(${row}.metadata_json)
 		THEN json_extract(${row}.metadata_json, '$.clock_device_id') END`;
 
-const SCHEMA = `
+export const WRITER_STATEMENT_TABLE = `
 	CREATE TABLE IF NOT EXISTS memory_writer_statements (
 		copy_id TEXT PRIMARY KEY NOT NULL,
 		payload TEXT NOT NULL,
@@ -19,6 +19,9 @@ const SCHEMA = `
 		by_statement INTEGER NOT NULL DEFAULT 0 CHECK (by_statement IN (0, 1)),
 		recorded_at TEXT NOT NULL
 	) STRICT;
+`;
+
+export const WRITER_STATEMENT_TRIGGERS = `
 	CREATE TRIGGER IF NOT EXISTS memory_writer_statements_copy_gone
 	AFTER DELETE ON memory_copy_identities BEGIN
 		DELETE FROM memory_writer_statements WHERE copy_id = OLD.copy_id;
@@ -35,7 +38,8 @@ const SCHEMA = `
 `;
 
 export function addWriterStatementSchema(db: Database): void {
-	db.exec(SCHEMA);
+	db.exec(WRITER_STATEMENT_TABLE);
+	db.exec(WRITER_STATEMENT_TRIGGERS);
 }
 
 /** Keeps the statement for this copy, in place of an earlier one. */

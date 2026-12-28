@@ -71,9 +71,9 @@ function printReport(report: AuthorTriggerRepair, { dryRun }: { dryRun: boolean 
 		p.log.success("Nothing to repair.");
 		return;
 	}
-	const { confirmations, evidence } = report;
+	const { confirmations, evidence, statements } = report;
 	const lost = [
-		...[confirmations, evidence].flatMap((records) => records.missingTriggers),
+		...[confirmations, evidence, statements].flatMap((records) => records.missingTriggers),
 		...report.otherTablesCreated,
 		...report.otherTriggers,
 	];
@@ -85,6 +85,7 @@ function printReport(report: AuthorTriggerRepair, { dryRun }: { dryRun: boolean 
 	};
 	p.log.info(`Device confirmations: ${counts(confirmations)}`);
 	p.log.info(`Records about received memories: ${counts(evidence)}`);
+	p.log.info(`Writers' statements about received memories: ${counts(statements)}`);
 	if (confirmations.rebuilt)
 		p.log.info("Devices you had confirmed as yours will ask to be confirmed again.");
 	if (dryRun) p.log.info("Nothing was changed.");

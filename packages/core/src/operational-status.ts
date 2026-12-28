@@ -6,6 +6,7 @@ import { columnExists, type Database, tableExists } from "./db.js";
 import { countDeviceQuestions, type DeviceQuestionKind } from "./device-questions.js";
 import {
 	irreplaceableTables,
+	isWriterStatementPart,
 	missingMemoryAuthorTriggers,
 	SENT_PERSON_TRIGGER,
 } from "./memory-author-schema.js";
@@ -66,6 +67,10 @@ export interface OperationalStatusSnapshot {
 		database_sent_persons_missing?: true;
 		/** Only the trigger on that record is gone, so confirmations and other records still count. */
 		database_only_sent_person_trigger_missing?: true;
+		/** The stored writer statements lost their table or a trigger. */
+		database_statement_records_missing?: true;
+		/** Nothing else did. */
+		database_only_statement_records_missing?: true;
 	};
 	maintenance: {
 		state: OperationalMaintenanceState;
@@ -99,6 +104,7 @@ function authorTriggerState(db: Database) {
 	const missing = missingMemoryAuthorTriggers(db);
 	if (missing.length === 0) return {};
 	const lost = irreplaceableTables(missing);
+	const others = missing.filter((name) => !isWriterStatementPart(name));
 	return {
 		database_trigger_missing: true as const,
 		...(lost.includes("memory_author_keys")
@@ -107,7 +113,11 @@ function authorTriggerState(db: Database) {
 		...(lost.includes("sent_memory_persons")
 			? { database_sent_persons_missing: true as const }
 			: {}),
-		...(missing.every((name) => name === SENT_PERSON_TRIGGER)
+		...(others.length < missing.length
+			? { database_statement_records_missing: true as const }
+			: {}),
+		...(others.length === 0 ? { database_only_statement_records_missing: true as const } : {}),
+		...(others.length > 0 && others.every((name) => name === SENT_PERSON_TRIGGER)
 			? { database_only_sent_person_trigger_missing: true as const }
 			: {}),
 	};
