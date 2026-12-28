@@ -96,6 +96,7 @@ const ANY_METHOD_PATHS = [
 	"/api/sync/*",
 	"/api/sync/bootstrap-grants",
 	"/api/sync/bootstrap-grants/*",
+	"/api/sync/devices/refused-access",
 	"/api/sync/devices/removals",
 	"/api/sync/project-invites/*",
 	"/api/sync/project-records/v1/apply",

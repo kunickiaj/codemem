@@ -1,7 +1,12 @@
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Database, type OperationalStatusSnapshot, VERSION } from "@codemem/core";
+import {
+	type Database,
+	type OperationalStatusSnapshot,
+	readRefusedAccessReport,
+	VERSION,
+} from "@codemem/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	boundAttention,
@@ -47,6 +52,7 @@ function harness(
 		resolveDbPath: () => "/safe/test.sqlite",
 		connectReadOnly: () => fakeDb,
 		collectDatabase: () => snapshot,
+		readRefusedAccess: () => ({ state: "no_adopted_group" }),
 		embeddingDisabled: () => false,
 		fetch: fetchMock,
 		isProcessRunning: () => true,
@@ -562,5 +568,64 @@ describe("status semantic index projection", () => {
 		expect(report.attention.map((item) => item.code)).not.toEqual(
 			expect.arrayContaining([expect.stringMatching(/^semantic_index_/)]),
 		);
+	});
+
+	it.each([
+		["a refused device with access", 1, [], 1, "had access in 1 place"],
+		["a group that couldn't be checked", 0, ["group"], undefined, "couldn't be asked"],
+	])("says there was %s", async (_name, count, uncheckedGroups, field, said) => {
+		const entries = Array.from({ length: count }, () => ({}) as never);
+		const checkedAt = "2026-01-01T00:00:00.000Z";
+		const { command, stdout } = harness({
+			readRefusedAccess: () => ({ state: "checked", checkedAt, entries, uncheckedGroups }),
+		});
+
+		await command.parseAsync(["--json"], { from: "user" });
+
+		const report = JSON.parse(stdout[0] ?? "{}") as OperationalStatusReport;
+		expect(report.sync.refused_access).toBe(field);
+		expect(report.attention).toEqual([
+			{
+				code: "refused_access_in_adopted_group",
+				severity: "warning",
+				message: expect.stringContaining(said),
+			},
+		]);
+		expect(report.ok).toBe(true);
+	});
+
+	it("asks the coordinator nothing, and says when refused devices weren't checked yet", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "status-refused-"));
+		const asked = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("not allowed"));
+		// The stored adopted group is the only row that this database answers with.
+		const db = {
+			prepare: () => ({
+				get: () => 1,
+				pluck: () => ({ all: () => ["group"] }),
+			}),
+			close: () => {},
+		} as unknown as Database;
+		const { command, stdout, fetchMock } = harness({
+			resolveDbPath: () => join(directory, "mem.sqlite"),
+			connectReadOnly: () => db,
+			readConfig: () => ({
+				sync_enabled: true,
+				sync_coordinator_url: "https://coordinator.invalid",
+				sync_coordinator_admin_secret: "fixture",
+			}),
+			readRefusedAccess: readRefusedAccessReport,
+		});
+
+		await command.parseAsync(["--json"], { from: "user" });
+		asked.mockRestore();
+		rmSync(directory, { recursive: true, force: true });
+
+		const report = JSON.parse(stdout[0] ?? "{}") as OperationalStatusReport;
+		expect(report.attention.map((item) => item.message)).toContainEqual(
+			expect.stringContaining("hasn't been checked yet"),
+		);
+		expect(asked).not.toHaveBeenCalled();
+		for (const [url] of fetchMock.mock.calls)
+			expect(String(url)).not.toContain("coordinator.invalid");
 	});
 });

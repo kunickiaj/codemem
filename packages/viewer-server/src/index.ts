@@ -38,6 +38,7 @@ import { accountLearningRoutes } from "./routes/account-learning.js";
 import { accountOperationRoutes } from "./routes/account-operations.js";
 import { accountOwnerRecoveryRoutes } from "./routes/account-owner-recovery.js";
 import { accountStatusRoutes } from "./routes/account-status.js";
+import { adoptedRefusedAccessRoutes } from "./routes/adopted-refused-access.js";
 import type { CheckoutSnapshot } from "./routes/checkout-attempts.js";
 import { type CheckoutShadowOptions, checkoutShadowRoutes } from "./routes/checkout-shadow.js";
 import { type ConfigRouteOptions, configRoutes } from "./routes/config.js";
@@ -440,6 +441,7 @@ function registerViewerSyncRoutes(
 		}),
 	);
 	app.route("/", deviceQuestionRoutes(storeFactory, opts?.viewerAuthority));
+	app.route("/", adoptedRefusedAccessRoutes(storeFactory));
 }
 
 /** Routes only an admin device may use on a Team: removing a member, and recovering a disabled Team. */

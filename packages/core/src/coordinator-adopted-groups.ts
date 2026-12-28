@@ -22,6 +22,16 @@ export function isAdoptedCoordinatorGroup(db: Database, group: CoordinatorGroupA
 	return db.prepare(sql).get(...key(group)) !== undefined;
 }
 
+/** The groups of this coordinator seen as adopted. Empty in a store that isn't upgraded yet. */
+export function adoptedCoordinatorGroupIds(db: Database, coordinatorUrl: string): string[] {
+	const stored = "SELECT 1 FROM sqlite_schema WHERE name = 'adopted_coordinator_groups'";
+	if (!db.prepare(stored).get()) return [];
+	const [coordinatorId] = key({ coordinatorUrl, groupId: "" });
+	const sql =
+		"SELECT group_id FROM adopted_coordinator_groups WHERE coordinator_id = ? ORDER BY group_id";
+	return db.prepare(sql).pluck().all(coordinatorId) as string[];
+}
+
 export function rememberAdoptedCoordinatorGroup(
 	db: Database,
 	group: CoordinatorGroupAddress,
