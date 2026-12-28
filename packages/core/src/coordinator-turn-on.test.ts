@@ -3,16 +3,16 @@ import { coordinatorEnableDeviceAction } from "./coordinator-actions.js";
 import { createCoordinatorApp } from "./coordinator-api.js";
 import type { AudienceFixture } from "./coordinator-audience-derivation-test-harness.js";
 import { setupStore, sqliteD1 } from "./coordinator-auth-store-test-fixtures.js";
-import { fixtureOf } from "./coordinator-space-audience-sqlite-test-fixture.js";
-import type { CoordinatorStore } from "./coordinator-store-contract.js";
-import { CoordinatorTurnOnRefusedError } from "./coordinator-turn-on.js";
 import {
 	forgetEntries,
 	type Racing,
 	registerTurnOnTests,
 	turnOff,
 	turnOnRun,
-} from "./coordinator-turn-on-test-harness.js";
+} from "./coordinator-restored-access-test-harness.js";
+import { fixtureOf } from "./coordinator-space-audience-sqlite-test-fixture.js";
+import type { CoordinatorStore } from "./coordinator-store-contract.js";
+import { CoordinatorTurnOnRefusedError } from "./coordinator-turn-on.js";
 import { D1CoordinatorStore } from "./d1-coordinator-store.js";
 
 type Opened = ReturnType<typeof setupStore>;
