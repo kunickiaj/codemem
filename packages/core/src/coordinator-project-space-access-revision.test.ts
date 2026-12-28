@@ -223,8 +223,12 @@ describe.each(stores)("%s reviewed access revision", (_name, open) => {
 		const opened = open();
 		const { adminEntry } = await adopted(opened);
 		await edit(opened.store, "old", [adminEntry]);
+		// An adopted group takes a Space only from a write that checks access.
 		await opened.store.setProjectSpace(
-			change(undefined, { scopeId: "old", reviewedAudience: undefined }),
+			change([{ scope_id: "old", revision: 2 }], {
+				scopeId: "old",
+				reviewedAudience: [{ ...MEMBER, scope_id: "old" }],
+			}),
 		);
 		const moved = (revisions: ReviewedSpaceRevision[], extra = {}) =>
 			change(revisions, {

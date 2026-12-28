@@ -37,6 +37,7 @@ const ERROR_STATUS: Record<ProjectSpaceErrorCode, 400 | 404 | 409> = {
 	project_space_revision_conflict: 409,
 	project_space_audience_changed: 409,
 	project_space_older_members: 409,
+	codemem_update_required: 409,
 };
 
 type Deps = Pick<

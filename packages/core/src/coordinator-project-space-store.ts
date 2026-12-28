@@ -103,7 +103,9 @@ export type ProjectSpaceErrorCode =
 	| "project_space_unchanged"
 	| "project_space_revision_conflict"
 	| "project_space_audience_changed"
-	| "project_space_older_members";
+	| "project_space_older_members"
+	/** An adopted group takes a Space only from a write that checks access revisions. */
+	| "codemem_update_required";
 
 export class CoordinatorProjectSpaceError extends Error {
 	constructor(readonly code: ProjectSpaceErrorCode) {
@@ -360,6 +362,17 @@ const ACCESS_AS_REVIEWED = `?13 IS NULL OR NOT EXISTS (
 	)
 )`;
 
+/**
+ * An adopted group manages access itself, so there a write that sets a Space has to check access
+ * revisions. A deletion only withdraws access.
+ */
+const lacksAccessCheck = ({ scopeId, revisionsJson }: NormalizedInput) =>
+	scopeId !== null && revisionsJson === null;
+
+const GROUP_NOT_ADOPTED = `NOT EXISTS (
+	SELECT 1 FROM coordinator_group_access WHERE group_id = ?1 AND state = 'adopted'
+)`;
+
 /** The statements that record one change and apply it to the Project's record, in order. */
 function setProjectSpaceStatements(input: NormalizedInput, now: string): SqlStatement[] {
 	const values = [
@@ -391,6 +404,7 @@ function setProjectSpaceStatements(input: NormalizedInput, now: string): SqlStat
 					AND (${LAST_CHANGE_AS_REVIEWED})
 					AND (${AUDIENCE_AS_REVIEWED})
 					AND (${ACCESS_AS_REVIEWED})
+					AND (${lacksAccessCheck(input) ? GROUP_NOT_ADOPTED : "1"})
 					AND NOT (${UNCHANGED})
 					AND NOT EXISTS (${OLDER_MEMBER})`,
 			values,
@@ -446,7 +460,16 @@ function refusalStatements(input: NormalizedInput): Array<[ProjectSpaceErrorCode
 		input.lastChange,
 		input.revisionsJson,
 	];
+	const update: Array<[ProjectSpaceErrorCode, SqlStatement]> = lacksAccessCheck(input)
+		? [
+				[
+					"codemem_update_required",
+					positional(`SELECT NOT (${GROUP_NOT_ADOPTED}) AS refused`, values),
+				],
+			]
+		: [];
 	return [
+		...update,
 		[
 			"project_space_scope_not_found",
 			positional(`SELECT NOT ((${ACTIVE_DESTINATION}) AND (${ACTIVE_SOURCES})) AS refused`, values),

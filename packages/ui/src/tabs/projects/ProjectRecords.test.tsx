@@ -446,6 +446,11 @@ describe("the preview", () => {
 		],
 		[409, "coordinator_outdated", "Update the coordinator before changing a Project's Space."],
 		[404, "space_not_found", "Garden team no longer exists. Choose another Space."],
+		[
+			409,
+			"codemem_update_required",
+			"Update codemem before changing a Project's Space. This group's coordinator manages access.",
+		],
 		[503, "coordinator_unavailable", "Can't reach the coordinator. Try again."],
 	])("reports a %i %s from the coordinator", async (status, error, message) => {
 		routes[`POST ${PATH}/apply`] = { status, body: { error } };

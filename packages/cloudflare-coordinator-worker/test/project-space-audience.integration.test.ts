@@ -1,6 +1,7 @@
 /* What an admin reviewed of a Project record change, checked by D1 itself in the write. */
 import { env } from "cloudflare:workers";
 import { expect, it } from "vitest";
+import { closeGroup } from "../../core/src/coordinator-group-access-gate-test-harness.js";
 import { PROJECT_SPACE_RECORDS_FEATURE } from "../../core/src/coordinator-project-space-store.js";
 import { D1CoordinatorStore } from "../../core/src/d1-coordinator-store.js";
 
@@ -75,4 +76,31 @@ it("writes a reviewed change only while the Space has the reviewed members", asy
 		revision: 3,
 		to_scope_id: SPACE,
 	});
+});
+
+it("takes a Space in an adopted group only from a write that checks access", async () => {
+	const store = new D1CoordinatorStore(env.COORDINATOR_DB);
+	const groupId = "project-adopted";
+	const scopeId = "project-adopted-space";
+	await store.createGroup(groupId);
+	await store.createScope({ scopeId, label: scopeId, groupId, membershipEpoch: 1 });
+	const exec = (sql: string, ...values: string[]) =>
+		env.COORDINATOR_DB.prepare(sql)
+			.bind(...values)
+			.run();
+	await closeGroup(exec, groupId, "adopted");
+	const change = { groupId, projectName: "garden", scopeId, approvedRemotes: [] };
+
+	await expect(store.setProjectSpace({ ...change, effectId: "adopted-old" })).rejects.toMatchObject(
+		{ code: "codemem_update_required" },
+	);
+	await expect(
+		store.setProjectSpace({
+			...change,
+			effectId: "adopted-new",
+			reviewedAudience: [],
+			reviewedLastChange: null,
+			reviewedAccessRevisions: [{ scope_id: scopeId, revision: null }],
+		}),
+	).resolves.toMatchObject({ to_scope_id: scopeId });
 });

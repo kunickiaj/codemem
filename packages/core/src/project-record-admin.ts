@@ -56,7 +56,9 @@ export type ProjectRecordWriteResult =
 	/** The coordinator's evidence does not say who receives the Project. */
 	| "recipients_unverified"
 	/** The coordinator can't check the reviewed recipients when it writes. */
-	| "coordinator_outdated";
+	| "coordinator_outdated"
+	/** The group manages access, and this write doesn't check it. A newer codemem does. */
+	| "update_required";
 
 /**
  * Memberships of the Spaces this device's memories of the Project sit in beyond the old and new
@@ -247,6 +249,7 @@ function writeRefusal(
 	if (!(error instanceof RemoteCoordinatorRequestError)) return null;
 	if (error.code === "project_space_older_members") return "older_clients";
 	if (error.code === "project_space_audience_changed") return "recipients_changed";
+	if (error.code === "codemem_update_required") return "update_required";
 	// A deletion names no new Space, so the missing one is a source Space that closed since.
 	if (error.code === "project_space_scope_not_found") return deletes ? "conflict" : null;
 	// Only a coordinator without this route answers 404 for anything but a missing Space.
