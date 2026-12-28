@@ -35,6 +35,7 @@ import {
 	disputedQuestion,
 	incompleteText,
 	keptText,
+	PROJECTS_UNCHECKED,
 	personName,
 	removalPreviewText,
 	spaceName,
@@ -209,6 +210,11 @@ function previewJson(preview: TeamMemberRemovalPreview) {
 						gains: space.gains,
 						loses: space.loses,
 						refused_here: space.refusedHere,
+						projects:
+							space.projects?.map(({ projectName, revision }) => ({
+								project_name: projectName,
+								revision,
+							})) ?? null,
 						other_owners: space.devices.flatMap(({ deviceId, otherOwners }) =>
 							otherOwners.map(({ identityId }) => ({
 								device_id: deviceId,
@@ -238,6 +244,8 @@ async function reviewAndRemove(request: Request): Promise<void> {
 	requireKnownSpaces(preview, options.keepSpace ?? []);
 	if (options.json) return console.log(JSON.stringify(previewJson(preview), null, 2));
 	console.log(removalPreviewText(preview));
+	if (preview.ownEntries?.spaces.some(({ projects }) => projects === null))
+		p.log.warn(PROJECTS_UNCHECKED, say);
 	if (!process.stdin.isTTY || !process.stderr.isTTY)
 		return p.log.info(
 			"This was a preview. Nothing was changed. Run it in a terminal to remove the person.",

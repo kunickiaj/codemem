@@ -107,7 +107,12 @@ function intercept(
 	return () => coordinator.fetch.mockImplementation(send);
 }
 const savesOf = (scopeId: string) => (url: string, init: RequestInit) =>
-	init.method === "POST" && url.endsWith(`/scopes/${scopeId}/audience`);
+	init.method === "POST" && url.endsWith(`/scopes/${scopeId}/audience/reviewed-projects`);
+/** Files a Project into a Space, as another admin's change would. */
+const file = (name: string, scopeId = "work") =>
+	coordinator.db
+		.prepare("INSERT INTO coordinator_project_spaces VALUES (?, ?, ?, '[]', 3, 'then')")
+		.run(GROUP, name, scopeId);
 const fail = async (): Promise<Response> => {
 	throw new TypeError("fetch failed");
 };
@@ -125,6 +130,7 @@ it("lists the person's entries in every Space, and the devices without a known o
 				gains: [],
 				loses: ["laptop"],
 				refusedHere: [],
+				projects: [],
 			},
 			{
 				scopeId: "work",
@@ -137,6 +143,7 @@ it("lists the person's entries in every Space, and the devices without a known o
 				gains: [],
 				loses: ["laptop", "phone"],
 				refusedHere: [],
+				projects: [],
 			},
 		],
 		withoutOwner: [{ deviceId: "unknown", displayName: "unknown", scopeIds: ["work"] }],
@@ -466,4 +473,55 @@ it("names archived Spaces, which it can't check", async () => {
 	const { ownEntries } = await ready();
 	expect(ownEntries?.archivedSpaces).toEqual([{ scopeId: "family", label: "family" }]);
 	expect(ownEntries?.spaces.map(({ scopeId }) => scopeId)).toEqual(["work"]);
+});
+
+const workEntries = (problem: string) =>
+	["laptop", "phone"].map((deviceId) => ({ scopeId: "work", deviceId, problem }));
+
+it("lists the Projects filed in each Space, and refuses a commit after they changed", async () => {
+	file("garden");
+	const preview = await ready();
+	expect(preview.ownEntries?.spaces.map(({ projects }) => projects)).toEqual([
+		[],
+		[{ projectName: "garden", revision: 3 }],
+	]);
+	file("orchard");
+
+	expect(await commit(preview, decide(preview))).toEqual({
+		state: "rejected",
+		error: "removal_preview_stale",
+	});
+	expect(isTeamMemberRemoved(db, team, "ada")).toBe(false);
+});
+
+it("doesn't save a Space where a Project was filed after the commit started", async () => {
+	const preview = await ready();
+	intercept(
+		(url) => url.endsWith("/v1/admin/team-member-removals"),
+		async (send) => {
+			file("garden");
+			return send();
+		},
+	);
+
+	expect(await commit(preview, decide(preview))).toMatchObject({
+		state: "incomplete",
+		ownEntries: { remaining: workEntries("audience_projects_changed") },
+	});
+	expect(coordinator.membersOf("work")).toContain("laptop");
+	expect(coordinator.membersOf("family")).toEqual(["other"]);
+});
+
+it("has the coordinator check the Projects in the save itself", async () => {
+	const preview = await ready();
+	intercept(savesOf("work"), async (send) => {
+		file("garden");
+		return send();
+	});
+
+	expect(await commit(preview, decide(preview))).toMatchObject({
+		state: "incomplete",
+		ownEntries: { remaining: workEntries("audience_projects_changed") },
+	});
+	expect(coordinator.membersOf("work")).toContain("laptop");
 });

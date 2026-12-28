@@ -22,6 +22,12 @@ const entry = (key: DeviceKey) => ({
 });
 
 const PREVIEW = { path: `${pathOf()}/preview` };
+const SAVE = { path: `${pathOf()}/reviewed-projects` };
+/** A save of the edit, with no Project record naming the Space. */
+const saveOf = (edit: object, digest: string) => ({
+	...commitOf(edit, digest),
+	reviewed_projects: [],
+});
 const stores = routeTest(pathOf());
 
 stores("reads, previews and commits an edit", async (fixture) => {
@@ -76,7 +82,7 @@ stores("reads, previews and commits an edit", async (fixture) => {
 	});
 	expect(members()).toEqual(["member active"]);
 
-	const commit = await send("POST", commitOf(edit, preview.body.digest));
+	const commit = await send("POST", saveOf(edit, preview.body.digest), SAVE);
 	expect(commit).toMatchObject({
 		status: 200,
 		body: { revision: 2, ...lists, digest: preview.body.digest, request_nonce: commit.nonce },
@@ -84,7 +90,7 @@ stores("reads, previews and commits an edit", async (fixture) => {
 	expect(commit.body.commit_id).toMatch(/^[0-9a-f-]{36}$/u);
 	expect(members()).toEqual(["candidate active", "member revoked"]);
 
-	expect(await send("POST", commitOf(edit, preview.body.digest))).toMatchObject({
+	expect(await send("POST", saveOf(edit, preview.body.digest), SAVE)).toMatchObject({
 		status: 409,
 		body: { error: "audience_revision_conflict" },
 	});
@@ -142,7 +148,7 @@ stores("names an added device whose person's account has changed", async (fixtur
 	const account_changed = [{ device_id: candidate.deviceId, identity_id: "person-c" }];
 	const preview = await send("POST", edit, PREVIEW);
 	expect(preview.body).toMatchObject({ account_changed, warnings: [ACCOUNT_CHANGED] });
-	const commit = await send("POST", commitOf(edit, preview.body.digest));
+	const commit = await send("POST", saveOf(edit, preview.body.digest), SAVE);
 	expect(commit).toMatchObject({ status: 200, body: { account_changed } });
 });
 
@@ -152,17 +158,17 @@ stores("answers each refusal with its status, and changes no membership", async 
 	for (const answer of [
 		await send("GET"),
 		await send("POST", edit, PREVIEW),
-		await send("POST", commitOf(edit, "a".repeat(64))),
+		await send("POST", saveOf(edit, "a".repeat(64)), SAVE),
 	])
 		expect(answer).toMatchObject({ status: 409, body: { error: "group_not_adopted" } });
 	await adopt();
 	const { digest } = (await send("POST", edit, PREVIEW)).body;
-	const commit = commitOf(edit, digest);
+	const commit = saveOf(edit, digest);
 
 	const cases: [number, string, object, object?][] = [
 		[404, "space_not_found", edit, { path: `${pathOf(GROUP, "missing")}/preview` }],
-		[409, "audience_plan_changed", { ...commit, digest: "a".repeat(64) }],
-		[409, "upgrade_confirmation_required", { ...commit, admin_devices_upgraded: false }],
+		[409, "audience_plan_changed", { ...commit, digest: "a".repeat(64) }, SAVE],
+		[409, "upgrade_confirmation_required", { ...commit, admin_devices_upgraded: false }, SAVE],
 		[413, "audience_too_large", { ...edit, entries: Array(1_001).fill(entry(candidate)) }, PREVIEW],
 	];
 	for (const [status, error, body, request] of cases) {
@@ -181,6 +187,19 @@ stores("answers each refusal with its status, and changes no membership", async 
 		},
 	});
 	expect(members()).toEqual(["member active"]);
+});
+
+stores("refuses a save that names no reviewed Projects", async (fixture) => {
+	const { candidate, adopt, send, members, db } = fixture;
+	await adopt();
+	const edit = { revision: 1, entries: [entry(candidate)] };
+	const { digest } = (await send("POST", edit, PREVIEW)).body;
+
+	const answer = await send("POST", commitOf(edit, digest));
+
+	expect(answer).toMatchObject({ status: 409, body: { error: "codemem_update_required" } });
+	expect(members()).toEqual(["member active"]);
+	expect(db.prepare("SELECT * FROM coordinator_access_commits").all()).toEqual([]);
 });
 
 stores("refuses a request of another form", async (fixture) => {
@@ -211,7 +230,11 @@ stores("refuses a request of another form", async (fixture) => {
 	];
 	const invalid = { status: 400, body: { error: "audience_invalid" } };
 	for (const body of previews) expect(await send("POST", body, PREVIEW)).toMatchObject(invalid);
-	for (const body of commits) expect(await send("POST", body)).toMatchObject(invalid);
+	for (const body of commits) {
+		expect(await send("POST", body)).toMatchObject(invalid);
+		const listed = { ...body, reviewed_projects: [] };
+		expect(await send("POST", listed, SAVE)).toMatchObject(invalid);
+	}
 	expect(await send("GET", undefined, { path: `${pathOf()}?revision=1` })).toMatchObject(invalid);
 	const large = { ...edit, padding: "x".repeat(600_000) };
 	expect(await send("POST", large, PREVIEW)).toMatchObject({
@@ -226,9 +249,12 @@ stores("needs the admin secret, a signature from the group, and a new nonce", as
 	await adopt();
 	const edit = { revision: 1, entries: [entry(candidate)] };
 	const { digest } = (await send("POST", edit, PREVIEW)).body;
-	const commit = commitOf(edit, digest);
+	const commit = saveOf(edit, digest);
 	const denied = async (error: string, request: RouteRequest, status = 401) =>
-		expect(await send("POST", commit, request)).toMatchObject({ status, body: { error } });
+		expect(await send("POST", commit, { ...SAVE, ...request })).toMatchObject({
+			status,
+			body: { error },
+		});
 
 	await denied("invalid_admin_secret", { secret: "wrong" });
 	await denied("missing_admin_header", { secret: "" });
@@ -239,10 +265,14 @@ stores("needs the admin secret, a signature from the group, and a new nonce", as
 	const outsider = deviceKey("outsider");
 	await store.enrollDevice("group-b", outsider);
 	await denied("unknown_device", { key: outsider });
-	await denied("group_not_adopted", { key: outsider, path: pathOf("group-b") }, 409);
+	await denied(
+		"group_not_adopted",
+		{ key: outsider, path: `${pathOf("group-b")}/reviewed-projects` },
+		409,
+	);
 	expect(members()).toEqual(["member active"]);
 
-	const committed = await send("POST", commit);
+	const committed = await send("POST", commit, SAVE);
 	expect(committed.status).toBe(200);
 	expect(await committed.again()).toMatchObject({ status: 401, body: { error: "nonce_replay" } });
 });

@@ -73,8 +73,12 @@ stores("lists the records that name the Space, by name, outside the digest", asy
 	file(fixture, "gamma");
 	const later = await fixture.send("POST", { revision: 1, entries: preview.body.entries }, PREVIEW);
 	expect(later.body.digest).toBe(preview.body.digest);
-	// The earlier path, which takes no list, is as before.
-	expect((await fixture.send("POST", commit)).status).toBe(200);
+	// The earlier path, which takes no list, saves nothing.
+	expect(await fixture.send("POST", commit)).toMatchObject({
+		status: 409,
+		body: { error: "codemem_update_required" },
+	});
+	expect(fixture.members()).toEqual(BEFORE);
 });
 
 type Change = (fixture: RouteFixture) => unknown;

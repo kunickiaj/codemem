@@ -351,6 +351,7 @@ const SPACE_ERRORS = [
 	"audience_evidence_incomplete",
 	"audience_plan_changed",
 	"upgrade_confirmation_required",
+	"codemem_update_required",
 ];
 const TEAM_ERRORS = [
 	"roster_invalid",

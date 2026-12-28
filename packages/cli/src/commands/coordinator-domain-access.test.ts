@@ -78,6 +78,22 @@ async function access(...options: string[]) {
 }
 
 const members = () => coordinator.membersOf("space-a");
+/** Files a Project into the Space, as another admin's change would. */
+const file = (name: string) =>
+	coordinator.db
+		.prepare(
+			"INSERT INTO coordinator_project_spaces VALUES ('group-a', ?, 'space-a', '[]', 3, 'then')",
+		)
+		.run(name);
+/** Changes the coordinator's answer to every request whose path ends with `end`. */
+function answerWith(end: string, answer: (real: Response, init: RequestInit) => Promise<Response>) {
+	const send = coordinator.fetch.getMockImplementation();
+	coordinator.fetch.mockImplementation(async (url, init) => {
+		const real = (await send?.(url, init)) as Response;
+		return url.endsWith(end) ? answer(real, init) : real;
+	});
+}
+const occurrences = (text: string, part: string) => text.split(part).length - 1;
 
 it("shows who has access", async () => {
 	expect(await access()).toBe("Has access:\n  laptop");
@@ -96,6 +112,88 @@ it("shows what a change does, asks, and saves it", async () => {
 		"Save this change?",
 	]);
 	expect(members()).toEqual(["phone"]);
+});
+
+it("shows the Projects filed in the Space, without control characters", async () => {
+	setTerminal(false);
+	expect(await access("--add-device", "phone")).toContain("No Projects are filed in this Space.");
+	file("garden\u001b[2J");
+	messages.length = 0;
+	expect(await access("--add-device", "phone")).toContain(
+		'Projects filed in this Space:\n  "garden\\u{1b}[2J"',
+	);
+	messages.length = 0;
+	expect(JSON.parse(await access("--add-device", "phone", "--json"))).toMatchObject({
+		projects: [{ project_name: "garden\u001b[2J", revision: 3 }],
+	});
+});
+
+it("prints names that differ only by an invisible character differently", async () => {
+	setTerminal(false);
+	file("garden");
+	file("garden\u034f");
+	expect(await access("--add-device", "phone")).toContain(
+		'Projects filed in this Space:\n  "garden"\n  "garden\\u{34f}"',
+	);
+});
+
+it.each<[string[], string]>([
+	[["none"], 'Projects filed in this Space:\n  "none"'],
+	[["alpha, beta"], 'Projects filed in this Space:\n  "alpha, beta"'],
+	[["alpha", "beta"], 'Projects filed in this Space:\n  "alpha"\n  "beta"'],
+])("shows %j so that it can't be read as another list", async (projects, shown) => {
+	setTerminal(false);
+	for (const project of projects) file(project);
+
+	expect(await access("--add-device", "phone")).toContain(shown);
+});
+
+it("says to review again when the filed Projects changed", async () => {
+	mocks.confirm.mockImplementation(async ({ message }) => {
+		if (message === "Save this change?") file("garden");
+		return true;
+	});
+	expect(await access("--add-device", "phone")).toContain(
+		"The Projects filed in this Space changed since the preview. Nothing was saved.",
+	);
+	expect(process.exitCode).toBe(1);
+	expect(members()).toEqual(["laptop"]);
+});
+
+it("says to update codemem when the coordinator asks for it", async () => {
+	answerWith("/reviewed-projects", async (_real, init) =>
+		Response.json(
+			{
+				error: "codemem_update_required",
+				request_nonce: new Headers(init.headers).get("X-Opencode-Nonce"),
+			},
+			{ status: 409 },
+		),
+	);
+	expect(await access("--add-device", "phone")).toContain("Update codemem on this device");
+	expect(process.exitCode).toBe(1);
+});
+
+it("says once that an older coordinator doesn't check Projects, and saves", async () => {
+	let planned: Record<string, unknown> = {};
+	answerWith("/preview", async (real) => {
+		const { projects: _, ...body } = (await real.json()) as Record<string, unknown>;
+		planned = body;
+		return Response.json(body);
+	});
+	const listing = coordinator.fetch.getMockImplementation();
+	coordinator.fetch.mockImplementation(async (url, init) => {
+		if (init.method !== "POST" || !url.endsWith("/audience"))
+			return (await listing?.(url, init)) as Response;
+		const nonce = new Headers(init.headers).get("X-Opencode-Nonce");
+		const revision = Number(planned.revision) + 1;
+		return Response.json({ ...planned, revision, commit_id: "older", request_nonce: nonce });
+	});
+	const text = await access("--add-device", "phone");
+
+	expect(occurrences(text, "weren't checked")).toBe(1);
+	expect(text).not.toContain("Projects filed in this Space:");
+	expect(text).toContain("Saved.");
 });
 
 it.each([
