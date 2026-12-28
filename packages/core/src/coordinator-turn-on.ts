@@ -41,10 +41,13 @@ const REASONS: Partial<Record<string, string>> = {
 	device_key_unverified: "its key can't be checked",
 };
 
+/** Labels and reasons come from stored rows or a remote answer, and reach a terminal. */
+const printable = (value: string) => value.replace(/[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/gu, " ");
+
 function refusalMessage(spaces: readonly TurnOnRefusedSpace[]): string {
 	const named = spaces.map(({ label, reason }) => {
-		const why = REASONS[reason] ?? `the Space can't be checked: ${reason}`;
-		return `"${label}" (${why})`;
+		const why = REASONS[reason] ?? `the Space can't be checked: ${printable(reason)}`;
+		return `"${printable(label)}" (${why})`;
 	});
 	return `The device stays off. These Spaces don't give it access: ${named.join("; ")}. Change who each Space admits, then turn the device on.`;
 }

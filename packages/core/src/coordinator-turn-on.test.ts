@@ -5,6 +5,7 @@ import type { AudienceFixture } from "./coordinator-audience-derivation-test-har
 import { setupStore, sqliteD1 } from "./coordinator-auth-store-test-fixtures.js";
 import { fixtureOf } from "./coordinator-space-audience-sqlite-test-fixture.js";
 import type { CoordinatorStore } from "./coordinator-store-contract.js";
+import { CoordinatorTurnOnRefusedError } from "./coordinator-turn-on.js";
 import {
 	forgetEntries,
 	type Racing,
@@ -15,6 +16,15 @@ import {
 import { D1CoordinatorStore } from "./d1-coordinator-store.js";
 
 type Opened = ReturnType<typeof setupStore>;
+
+it("says why without printing a control character from a label or a reason", () => {
+	const refused = new CoordinatorTurnOnRefusedError([
+		{ scopeId: "s", label: "a\u001b[2J\nb\u202e", reason: "other\r" },
+	]);
+
+	expect(refused.message).toContain(`"a [2J b " (the Space can't be checked: other )`);
+	expect(refused.message).not.toMatch(/[\p{Cc}\p{Cf}]/u);
+});
 
 describe.each(["SQLite", "D1"] as const)("%s turning a device on in a managed group", (backend) => {
 	let opened: Opened;
