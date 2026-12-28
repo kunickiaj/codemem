@@ -32,7 +32,7 @@ Codemem 0.54 replaces secrets in captured activity and says more clearly what ha
 ### Fixed
 
 - Resuming a stopped Project now brings the changes it skipped, also when a sync was running at the time.
-- `codemem sync unapplied` lists a refused memory once, and the entry ends when the memory arrives from its writer. Entries that 0.53.0 listed twice stay until they end or you mark them as seen.
+- `codemem sync unapplied` lists a memory that failed the author check once for each device that sent it, and the entry ends when the memory arrives from its writer. Entries that 0.53.0 listed twice stay until they end or you mark them as seen.
 - Restarting the Viewer no longer gives a received memory a new update time although nobody edited it.
 - OpenCode no longer drops a usage record when the database is busy.
 - `codemem status` and `codemem sync doctor` report one more kind of missing database trigger, and `codemem maintenance database repair-triggers` restores it.
