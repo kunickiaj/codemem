@@ -66,6 +66,12 @@ export interface SpaceAccessEdit {
 	removeOldEntries: string[];
 }
 
+export type SpaceAccessCommit = SpaceAccessEdit & {
+	digest: string;
+	projectsDigest: string;
+	adminDevicesUpgraded: boolean;
+};
+
 export class SpaceAccessError extends Error {}
 
 const isText = (value: unknown) => typeof value === "string";
@@ -92,7 +98,7 @@ function isPreview(value: Partial<SpaceAccessPreview>): value is SpaceAccessPrev
 	);
 }
 
-async function request<T>(url: string, failure: string, init?: RequestInit): Promise<T> {
+export async function request<T>(url: string, failure: string, init?: RequestInit): Promise<T> {
 	let response: Response;
 	try {
 		response = await fetch(url, init);
@@ -104,7 +110,7 @@ async function request<T>(url: string, failure: string, init?: RequestInit): Pro
 	throw new SpaceAccessError(typeof payload.detail === "string" ? payload.detail : failure);
 }
 
-const post = (body: object): RequestInit => ({
+export const post = (body: object): RequestInit => ({
 	method: "POST",
 	headers: { "Content-Type": "application/json" },
 	body: JSON.stringify(body),
@@ -131,28 +137,23 @@ export async function loadSpaceAccess(space: ManagedSpace, signal?: AbortSignal)
 	return body as SpaceAccess;
 }
 
-export async function previewSpaceAccess(space: ManagedSpace, edit: SpaceAccessEdit) {
+/** Reviews a change at this address, which is a Space's or a new Project's. */
+export async function previewAccessAt(url: string, edit: SpaceAccessEdit) {
 	const failure = "Couldn't review the change. Nothing was saved.";
-	const body = await request<Partial<SpaceAccessPreview>>(
-		`${spacePath(space)}/preview`,
-		failure,
-		post(edit),
-	);
+	const body = await request<Partial<SpaceAccessPreview>>(url, failure, post(edit));
 	if (!isPreview(body)) throw new SpaceAccessError(failure);
 	return body;
 }
 
-export async function commitSpaceAccess(
-	space: ManagedSpace,
-	change: SpaceAccessEdit & {
-		digest: string;
-		projectsDigest: string;
-		adminDevicesUpgraded: boolean;
-	},
-) {
+export async function commitAccessAt(url: string, change: SpaceAccessCommit) {
 	const failure = "Couldn't confirm the change. Reload the page to see who has access now.";
-	const url = `${spacePath(space)}/commit`;
 	const saved = await request<{ revision?: unknown }>(url, failure, post(change));
 	// A success that isn't the server's own, such as a proxy's page, says nothing about the save.
 	if (saved.revision !== change.revision + 1) throw new SpaceAccessError(failure);
 }
+
+export const previewSpaceAccess = (space: ManagedSpace, edit: SpaceAccessEdit) =>
+	previewAccessAt(`${spacePath(space)}/preview`, edit);
+
+export const commitSpaceAccess = (space: ManagedSpace, change: SpaceAccessCommit) =>
+	commitAccessAt(`${spacePath(space)}/commit`, change);

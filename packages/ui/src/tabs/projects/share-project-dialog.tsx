@@ -1,0 +1,360 @@
+/**
+ * Sharing a Project in an adopted group. A Project that has a Space opens that Space's access
+ * dialog. One that doesn't gets a Space with no members, then who has access, then its record.
+ */
+import { type ComponentChildren, render } from "preact";
+import { useEffect, useId, useMemo, useRef, useState } from "preact/hooks";
+import { DialogCloseButton } from "../../components/primitives/dialog-close-button";
+import { RadixDialog } from "../../components/primitives/radix-dialog";
+import { loadAdoptedGroups } from "../../lib/adopted-group";
+import {
+	addNewRecord,
+	type NewSpaceStart,
+	previewNewAccess,
+	previewNewRecord,
+	type ShareStart,
+	saveNewAccess,
+	startProjectShare,
+} from "../../lib/api/new-project";
+import {
+	type DetectedRemote,
+	loadDetectedRemotes,
+	type ProjectRecordPreview,
+} from "../../lib/api/project-records";
+import { SpaceAccessError } from "../../lib/api/space-access";
+import {
+	type AccessCalls,
+	AccessSteps,
+	SpaceAccessDialog,
+	useSpaceAccess,
+} from "../space-access-dialog";
+import { heldLabel, RemoteInput, RemoteList, useRemoteEntry } from "./ProjectRecordDialogs";
+import { previewSections, previewWarnings } from "./project-record-copy";
+import {
+	type RecordDraft,
+	refreshProjectRecords,
+	spaceLabel,
+	spacesEditable,
+} from "./project-record-state";
+
+/** Whether this device shares Projects through the coordinator: an admin of an adopted group. */
+export function useAdoptedSharing(): boolean {
+	const admin = spacesEditable();
+	const [adopted, setAdopted] = useState(false);
+	useEffect(() => {
+		if (!admin) return;
+		const read = new AbortController();
+		void loadAdoptedGroups({ signal: read.signal }).then(({ all }) => {
+			if (!read.signal.aborted) setAdopted(all);
+		});
+		return () => read.abort();
+	}, [admin]);
+	return admin && adopted;
+}
+
+const messageFor = (error: unknown) =>
+	error instanceof SpaceAccessError ? error.message : "Something went wrong. Reload the page.";
+
+function Frame(props: {
+	title: string;
+	busy: boolean;
+	onClose: () => void;
+	children: ComponentChildren;
+}) {
+	const titleId = useId();
+	// A save in progress is waited for, so that its result is seen.
+	const close = () => {
+		if (!props.busy) props.onClose();
+	};
+	return (
+		<RadixDialog
+			ariaLabelledby={titleId}
+			contentClassName="modal"
+			contentId="shareProjectDialog"
+			onOpenChange={(open) => {
+				if (!open) close();
+			}}
+			open
+			overlayClassName="modal-backdrop"
+			overlayId="shareProjectBackdrop"
+		>
+			<div className="modal-card sync-dialog-card">
+				<div className="modal-header">
+					<h2 id={titleId}>{props.title}</h2>
+					<DialogCloseButton ariaLabel="Close" disabled={props.busy} onClick={close} />
+				</div>
+				<div aria-busy={props.busy} className="modal-body">
+					{props.children}
+				</div>
+			</div>
+		</RadixDialog>
+	);
+}
+
+type RecordStep =
+	| { name: "remotes"; error?: string }
+	| { name: "review"; preview: ProjectRecordPreview }
+	| { name: "added" };
+
+function useNewRecord(setupId: string) {
+	const [step, setStep] = useState<RecordStep>({ name: "remotes" });
+	const [busy, setBusy] = useState(false);
+	const run = async (work: () => Promise<RecordStep>) => {
+		setBusy(true);
+		let next: RecordStep;
+		try {
+			next = await work();
+		} catch (error) {
+			next = { name: "remotes", error: messageFor(error) };
+		}
+		setStep(next);
+		setBusy(false);
+		if (next.name === "added") void refreshProjectRecords();
+	};
+	return {
+		step,
+		busy,
+		back: () => setStep({ name: "remotes" }),
+		review: (remotes: string[]) =>
+			run(async () => {
+				const review = await previewNewRecord(setupId, remotes);
+				return "result" in review ? { name: "added" } : { name: "review", ...review };
+			}),
+		add: (preview: ProjectRecordPreview) =>
+			run(async () => {
+				await addNewRecord(setupId, preview);
+				return { name: "added" };
+			}),
+	};
+}
+
+type RecordFlow = ReturnType<typeof useNewRecord>;
+
+function RemoteChoice({ projectName, flow }: { projectName: string; flow: RecordFlow }) {
+	const [draft, setDraft] = useState<RecordDraft>({
+		projectName,
+		scopeId: null,
+		approvedRemotes: [],
+	});
+	const [detected, setDetected] = useState<DetectedRemote[]>([]);
+	const remote = useRemoteEntry(draft, setDraft);
+	useEffect(() => {
+		loadDetectedRemotes(projectName).then(setDetected, () => setDetected([]));
+	}, [projectName]);
+	const review = () => {
+		// A remote typed but not yet added with Enter is part of the change too.
+		const committed = remote.commit();
+		if (committed) void flow.review(committed.approvedRemotes);
+	};
+	return (
+		<>
+			<section aria-labelledby="projectRecordRemotesHeading">
+				<h3 id="projectRecordRemotesHeading">Approved remotes</h3>
+				<RemoteList
+					approved={draft.approvedRemotes}
+					detected={detected}
+					onChange={(approvedRemotes) => setDraft({ ...draft, approvedRemotes })}
+					unknownRemoteMemories={0}
+				/>
+				<RemoteInput
+					error={remote.error}
+					onAdd={remote.add}
+					onInput={remote.setValue}
+					value={remote.value}
+				/>
+			</section>
+			<button className="settings-button" disabled={flow.busy} onClick={review} type="button">
+				{flow.busy ? "Previewing…" : "Preview change"}
+			</button>
+		</>
+	);
+}
+
+interface RecordReviewProps {
+	preview: ProjectRecordPreview;
+	spaceName: string;
+	flow: RecordFlow;
+}
+
+function RecordReview({ preview, spaceName, flow }: RecordReviewProps) {
+	const label = (scopeId: string | null) =>
+		scopeId === preview.proposed.scope_id ? spaceName : spaceLabel(scopeId, {});
+	const held = heldLabel(preview);
+	return (
+		<>
+			{previewSections(preview).map((section) => (
+				<section key={section.heading}>
+					<h3>{section.heading}</h3>
+					<ul>
+						{section.rows.map((row) => (
+							<li key={row}>{row}</li>
+						))}
+					</ul>
+				</section>
+			))}
+			{previewWarnings(preview, label).map((warning) => (
+				<p className="project-record-warning" key={warning} role="status">
+					{warning}
+				</p>
+			))}
+			<div className="peer-actions">
+				<button className="settings-button" disabled={flow.busy} onClick={flow.back} type="button">
+					Back
+				</button>
+				<button
+					className="settings-button"
+					disabled={flow.busy || held !== null}
+					onClick={() => void flow.add(preview)}
+					type="button"
+				>
+					{held ?? (flow.busy ? "Adding…" : `Add ${preview.project_name}`)}
+				</button>
+			</div>
+		</>
+	);
+}
+
+interface NewRecordProps {
+	projectName: string;
+	setup: NewSpaceStart["setup"];
+	flow: RecordFlow;
+}
+
+function NewRecord({ projectName, setup, flow }: NewRecordProps) {
+	const { step } = flow;
+	if (step.name === "added")
+		return (
+			<p role="status">
+				{projectName} added to {setup.name}. Each device moves its memories on its next sync.
+			</p>
+		);
+	const saved = (
+		<p className="small">
+			Saved on the coordinator: the Space {setup.name} and who has access to it.
+		</p>
+	);
+	if (step.name === "review")
+		return (
+			<>
+				{saved}
+				<RecordReview flow={flow} preview={step.preview} spaceName={setup.name} />
+			</>
+		);
+	return (
+		<>
+			{step.error ? <p role="alert">{step.error}</p> : null}
+			{saved}
+			<RemoteChoice flow={flow} projectName={projectName} />
+		</>
+	);
+}
+
+/** The access steps for the new Space. Starting again asks the server for a Space again. */
+function useNewSpaceCalls(projectName: string, started: NewSpaceStart) {
+	const current = useRef<{ start: NewSpaceStart; used: boolean }>({ start: started, used: false });
+	const calls = useMemo<AccessCalls>(
+		() => ({
+			async load() {
+				if (current.current.used) {
+					const next = await startProjectShare(projectName);
+					if (!("setup" in next))
+						throw new SpaceAccessError(
+							"This Project has a Space now. Close this, then share it again.",
+						);
+					current.current.start = next;
+				}
+				current.current.used = true;
+				return current.current.start.access;
+			},
+			preview: (edit) => previewNewAccess(current.current.start.setup.id, edit),
+			commit: (change) => saveNewAccess(current.current.start.setup.id, change),
+		}),
+		[projectName],
+	);
+	return { calls, setup: () => current.current.start.setup };
+}
+
+interface NewProjectProps {
+	projectName: string;
+	started: NewSpaceStart;
+	onClose: () => void;
+}
+
+function NewProjectDialog({ projectName, started, onClose }: NewProjectProps) {
+	const { calls, setup } = useNewSpaceCalls(projectName, started);
+	const access = useSpaceAccess(calls, () => undefined);
+	const record = useNewRecord(setup().id);
+	const saved = access.step.name === "saved";
+	return (
+		<Frame busy={access.busy || record.busy} onClose={onClose} title={`Share ${projectName}`}>
+			<p>
+				The Space is recorded for the Project name {projectName}. Every Project with this name uses
+				it.
+			</p>
+			{saved ? (
+				<NewRecord flow={record} projectName={projectName} setup={setup()} />
+			) : (
+				<>
+					<AccessSteps flow={access} />
+					{access.step.name === "failed" ? (
+						<p className="small">Saved on the coordinator: the Space {setup().name}.</p>
+					) : null}
+				</>
+			)}
+		</Frame>
+	);
+}
+
+const alsoShared = (projects: string[]) =>
+	projects.length === 0
+		? undefined
+		: `Also in this Space: ${projects.join(", ")}. A change in access applies to every Project in the Space.`;
+
+function ShareProjectDialog({
+	projectName,
+	onClose,
+}: {
+	projectName: string;
+	onClose: () => void;
+}) {
+	const [start, setStart] = useState<ShareStart | { error: string } | null>(null);
+	useEffect(() => {
+		void startProjectShare(projectName).then(setStart, (error) =>
+			setStart({ error: messageFor(error) }),
+		);
+	}, [projectName]);
+	if (start && "existing" in start) {
+		const { space, otherProjects } = start.existing;
+		return (
+			<SpaceAccessDialog
+				note={alsoShared(otherProjects)}
+				onClose={onClose}
+				onSaved={() => undefined}
+				target={space}
+			/>
+		);
+	}
+	if (start && "setup" in start)
+		return <NewProjectDialog onClose={onClose} projectName={projectName} started={start} />;
+	return (
+		<Frame busy={!start} onClose={onClose} title={`Share ${projectName}`}>
+			{start && "error" in start ? (
+				<p role="alert">{start.error}</p>
+			) : (
+				<p role="status">Loading the Space…</p>
+			)}
+		</Frame>
+	);
+}
+
+/** Its own mount, so that the inventory rendering again doesn't close it. */
+export function openShareProject(projectName: string, trigger: HTMLElement): void {
+	const mount = document.createElement("div");
+	document.body.append(mount);
+	const close = () => {
+		render(null, mount);
+		mount.remove();
+		trigger.focus();
+	};
+	render(<ShareProjectDialog onClose={close} projectName={projectName} />, mount);
+}

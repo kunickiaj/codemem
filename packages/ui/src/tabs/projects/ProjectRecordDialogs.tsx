@@ -87,7 +87,7 @@ function RecordDialogFrame(props: {
 }
 
 /** The approved remotes, then the detected ones the record does not approve yet. */
-function RemoteList(props: {
+export function RemoteList(props: {
 	approved: string[];
 	detected: DetectedRemote[];
 	unknownRemoteMemories: number;
@@ -130,7 +130,7 @@ function RemoteList(props: {
 	);
 }
 
-function RemoteInput(props: {
+export function RemoteInput(props: {
 	error: string | null;
 	value: string;
 	onInput: (value: string) => void;
@@ -187,7 +187,7 @@ async function submitPreview(
  * The remote typed in the field. `commit` adds it to the draft and returns the draft with it, the
  * draft as it is when the field is empty, or null when the text is not a Git remote URL.
  */
-function useRemoteEntry(draft: RecordDraft, setDraft: (draft: RecordDraft) => void) {
+export function useRemoteEntry(draft: RecordDraft, setDraft: (draft: RecordDraft) => void) {
 	const [value, setValue] = useState("");
 	const [error, setError] = useState<string | null>(null);
 	const commit = (): RecordDraft | null => {
@@ -334,7 +334,7 @@ async function submitApply(
 }
 
 /** Why the change can't be confirmed yet, as the button's label, or null when it can be. */
-function heldLabel(preview: ProjectRecordPreview): string | null {
+export function heldLabel(preview: ProjectRecordPreview): string | null {
 	if (preview.older_clients.length > 0) return "Waiting for updates";
 	return preview.recipients_verified ? null : "Change unavailable";
 }
