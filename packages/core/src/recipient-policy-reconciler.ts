@@ -1005,7 +1005,7 @@ function stageEnrollmentRevocationOverlays(
 				now: input.effects.now(),
 			});
 		}
-	})();
+	}).immediate();
 }
 
 async function refreshAfterRevocations(
@@ -2021,25 +2021,27 @@ function stagePolicyRevocations(
 ): void {
 	run.activeGeneration = Math.max(run.activeGeneration, 1);
 	if (revokeDeviceIds.length === 0) return;
-	run.db.transaction(() => {
-		assertMayChangeRefusals(run.db, {
-			projectId: run.projectId,
-			scopeId,
-			leaseOwner: run.leaseOwner,
-			now: run.effects.now(),
-		});
-		resetParity(run.db, run.projectId, run.effects.now());
-		for (const deviceId of revokeDeviceIds) {
-			putRecipientPolicyDenyOverlay(run.db, {
-				canonicalProjectIdentity: run.projectId,
+	run.db
+		.transaction(() => {
+			assertMayChangeRefusals(run.db, {
+				projectId: run.projectId,
 				scopeId,
-				deviceId,
-				generation: run.activeGeneration,
-				reasonCode: "pending_revoke",
+				leaseOwner: run.leaseOwner,
 				now: run.effects.now(),
 			});
-		}
-	})();
+			resetParity(run.db, run.projectId, run.effects.now());
+			for (const deviceId of revokeDeviceIds) {
+				putRecipientPolicyDenyOverlay(run.db, {
+					canonicalProjectIdentity: run.projectId,
+					scopeId,
+					deviceId,
+					generation: run.activeGeneration,
+					reasonCode: "pending_revoke",
+					now: run.effects.now(),
+				});
+			}
+		})
+		.immediate();
 }
 
 /**
