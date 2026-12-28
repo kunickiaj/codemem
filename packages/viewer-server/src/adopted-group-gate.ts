@@ -267,6 +267,8 @@ async function accessOf(
 	const concerned = new Set(devices);
 	const inGroup = async (groupId: string) => {
 		const spaces = await coordinatorListScopesAction({ ...target, groupId });
+		if (spaces.some((space) => !text(space.scope_id) || !text(space.label)))
+			throw new Error("coordinator_response_invalid");
 		return Promise.all(
 			spaces.map(async (space) => {
 				const scopeId = space.scope_id;

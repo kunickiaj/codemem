@@ -306,6 +306,9 @@ describe("a change of who a device belongs to", () => {
 		["Spaces", { maintenance: true }, { items: [] }],
 		["members", { items: [{ scope_id: "space-1", label: "Team code" }] }, "<html></html>"],
 		["a member", { items: [{ scope_id: "space-1", label: "Team code" }] }, { items: [{}] }],
+		["Spaces with an empty row", { items: [null] }, { items: [] }],
+		["a Space without a label", { items: [{ scope_id: "space-1" }] }, { items: [] }],
+		["a Space without an ID", { items: [{ label: "Team code" }] }, { items: [] }],
 	])("doesn't take an unreadable list of %s as no access", async (_name, spaces, members) => {
 		vi.stubGlobal(
 			"fetch",

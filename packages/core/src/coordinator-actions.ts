@@ -1031,16 +1031,21 @@ export async function coordinatorListLegacyTeamCompletionsAction(opts: {
 	}
 }
 
-/** The rows of a list answer. Without a list it is empty, unless the caller requires one. */
+/**
+ * The rows of a list answer, without the ones that aren't objects. A caller that requires a list
+ * gets an error for a missing list or such a row, instead of a shorter one.
+ */
 function listedRows<Row>(
 	payload: Record<string, unknown> | null,
 	{ requireList = false }: { requireList?: boolean },
 ): Row[] {
 	const items = payload?.items;
-	if (Array.isArray(items))
-		return items.filter((row) => Boolean(row) && typeof row === "object") as Row[];
-	if (requireList) throw new Error("coordinator_response_invalid");
-	return [];
+	const rows = Array.isArray(items)
+		? items.filter((row) => Boolean(row) && typeof row === "object")
+		: [];
+	if (requireList && (!Array.isArray(items) || rows.length !== items.length))
+		throw new Error("coordinator_response_invalid");
+	return rows as Row[];
 }
 
 export async function coordinatorListScopesAction(opts: {
