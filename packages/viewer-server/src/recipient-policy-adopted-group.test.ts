@@ -68,6 +68,8 @@ describe("the sharing job's check for an adopted group", () => {
 	it.each([
 		["a coordinator address", { syncCoordinatorUrl: "" }],
 		["the admin secret", { syncCoordinatorAdminSecret: "" }],
+		["the Space's own coordinator", { syncCoordinatorUrl: "https://other.example.test" }],
+		["the Space's group", { syncCoordinatorGroups: ["another"] }],
 	])("asks nothing without %s", async (_name, missing) => {
 		const fetch = coordinatorAnswers("adopted");
 

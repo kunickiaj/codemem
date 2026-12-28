@@ -2716,16 +2716,7 @@ export function createRecipientPolicyReconcilerEffects(
 		const remoteUrl = config.syncCoordinatorUrl?.trim();
 		const adminSecret = config.syncCoordinatorAdminSecret?.trim();
 		if (!remoteUrl || !adminSecret) throw new Error("recipient_policy_effect_failed");
-		if (!config.syncCoordinatorGroups.includes(boundary.groupId)) {
-			throw new Error("recipient_policy_effect_failed");
-		}
-		try {
-			if (buildBaseUrl(boundary.coordinatorId) !== buildBaseUrl(remoteUrl)) {
-				throw new Error("recipient_policy_effect_failed");
-			}
-		} catch {
-			throw new Error("recipient_policy_effect_failed");
-		}
+		if (!isConfiguredBoundary(config, boundary)) throw new Error("recipient_policy_effect_failed");
 		return {
 			...boundary,
 			remoteUrl,
@@ -2910,6 +2901,21 @@ export function createRecipientPolicyReconcilerEffects(
 	});
 }
 
+/** Whether a Space's group is one of this device's groups on its configured coordinator. */
+function isConfiguredBoundary(
+	config: ReturnType<typeof readCoordinatorSyncConfig>,
+	boundary: { groupId: string; coordinatorId: string },
+): boolean {
+	if (!config.syncCoordinatorGroups.includes(boundary.groupId)) return false;
+	try {
+		return (
+			buildBaseUrl(boundary.coordinatorId) === buildBaseUrl(config.syncCoordinatorUrl?.trim() ?? "")
+		);
+	} catch {
+		return false;
+	}
+}
+
 /**
  * The job's question before each Project: has the coordinator adopted its group? Without a
  * coordinator address and the admin secret there is nothing to ask, and the pass fails at its
@@ -2923,9 +2929,10 @@ function groupAdoptionCheck(
 		const coordinatorUrl = config.syncCoordinatorUrl?.trim();
 		const adminSecret = config.syncCoordinatorAdminSecret?.trim();
 		if (!coordinatorUrl || !adminSecret) return false;
-		const groupId = scopeId
-			? recipientPolicyCoordinatorBoundary(store, scopeId).groupId
-			: projectInviteStatus(config).groupId;
+		const boundary = scopeId ? recipientPolicyCoordinatorBoundary(store, scopeId) : null;
+		// A Space from another coordinator or group fails at the pass's first request instead.
+		if (boundary && !isConfiguredBoundary(config, boundary)) return false;
+		const groupId = boundary?.groupId ?? projectInviteStatus(config).groupId;
 		const request = { coordinatorUrl, adminSecret, groupId };
 		return (await readCoordinatorGroupAccess(store.db, request)) === "adopted";
 	};
