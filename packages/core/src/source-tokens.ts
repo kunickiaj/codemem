@@ -19,8 +19,8 @@ export type TokenCoverage = "row" | "pack";
 
 /**
  * The columns that no pack shows and that don't decide who may read a memory. The dedup job writes
- * both on every received memory at the next start of the Viewer. A new column belongs to the token
- * unless it is named here.
+ * `dedup_key` long after a memory was stored without one. A new column belongs to the token unless
+ * it is named here.
  */
 export const NOT_IN_PACKS: ReadonlySet<string> = new Set(["dedup_key", "updated_at"]);
 

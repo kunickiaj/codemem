@@ -37,6 +37,7 @@ import {
 	resolveOutboundLegacySourceReceipt,
 } from "./legacy-source-receipt.js";
 import { claimLocalOrigin, keepImportMarker } from "./local-origin-claim.js";
+import { keyReceivedMemory } from "./maintenance/dedup-keys.js";
 import {
 	type ArrivingBatch,
 	type ArrivingEffect,
@@ -7065,6 +7066,7 @@ function settleInboundCopy(
 ): void {
 	const { memoryId, payload, options, update } = stored;
 	if (update) clearMemoryRefs(db, memoryId);
+	keyReceivedMemory(db, memoryId);
 	settleInboundPlacement(db, op, memoryId, stored);
 	populateMemoryRefs(
 		db,
