@@ -1413,11 +1413,15 @@ function inviteCreateRefusal(error: unknown): { error: string; status: 409 | 503
 	return status ? { error: code, status } : null;
 }
 
-/** A group's Spaces and its state. An unreadable state is left out, so that the list still answers. */
+/**
+ * A group's Spaces and its state. An unreadable state is left out, so that the list still answers.
+ * `refuses_job_endings` tells a client that this coordinator refuses the background sharing job's
+ * revokes in an adopted group, so an admin device that isn't updated can't end access there.
+ */
 async function spaceList(store: CoordinatorStore, groupId: string, includeInactive: boolean) {
 	const items = await store.listScopes({ groupId, includeInactive });
 	const groupAccess = await store.readGroupAccessState(groupId).catch(() => undefined);
-	return { items, group_access: groupAccess };
+	return { items, group_access: groupAccess, refuses_job_endings: true };
 }
 
 function adminMembershipErrorResponse(c: Context, action: "grant" | "revoke", error: unknown) {
