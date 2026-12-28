@@ -48,14 +48,64 @@ afterEach(() => {
 	rmSync(directory, { recursive: true, force: true });
 });
 
-/** The coordinator's answer about the group, for every request that leaves this device. */
-function coordinator(state: "open" | "adopted" | "unreachable") {
-	const fetch = vi.fn(async () => {
+/**
+ * The coordinator: the group's state, its one Space, and the devices with access to it. Every
+ * request that leaves this device gets one of these answers.
+ */
+function coordinator(state: "open" | "adopted" | "unreachable", members: string[] = []) {
+	const fetch = vi.fn(async (input: RequestInfo | URL) => {
 		if (state === "unreachable") throw new TypeError("fetch failed");
-		return Response.json({ items: [], group_access: state });
+		if (String(input).endsWith("/members"))
+			return Response.json({
+				items: members.map((device_id) => ({ device_id, status: "active" })),
+			});
+		const space = { scope_id: "space-1", label: "Team code", status: "active" };
+		return Response.json({ items: [space], group_access: state });
 	});
 	vi.stubGlobal("fetch", fetch);
 }
+
+/**
+ * Paths registered for every method: middleware, and the account routes that dispatch by hand,
+ * none of which changes sharing. A new one has to be looked at, then listed here.
+ */
+const ANY_METHOD_PATHS = [
+	"/*",
+	"/api/account/link-operations",
+	"/api/account/link-operations/*",
+	"/api/account/owner-recovery",
+	"/api/account/owner-recovery/*",
+	"/api/config",
+	"/api/config/*",
+	"/api/coordinator/admin",
+	"/api/coordinator/admin/*",
+	"/api/memories/*",
+	"/api/memories/correction",
+	"/api/memories/forget",
+	"/api/memories/ownership/*",
+	"/api/memories/project",
+	"/api/memories/visibility",
+	"/api/memory",
+	"/api/memory-tools/:name",
+	"/api/memory/:id/context",
+	"/api/observer-model-check",
+	"/api/pi/sessions/search",
+	"/api/runtime",
+	"/api/sync/*",
+	"/api/sync/bootstrap-grants",
+	"/api/sync/bootstrap-grants/*",
+	"/api/sync/devices/removals",
+	"/api/sync/project-invites/*",
+	"/api/sync/project-records/v1/apply",
+	"/api/sync/project-records/v1/preview",
+	"/api/sync/project-records/v1/remotes",
+	"/api/sync/recipient-policy/v1/device-inventory",
+	"/api/sync/share-operations/:operationId",
+	"/api/sync/share-operations/:operationId/*",
+	"/api/sync/status",
+	"/api/sync/team-setup/v1",
+	"/api/sync/team-setup/v1/*",
+];
 
 const writes = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const app = () => createApp({ storeFactory: () => store });
@@ -93,6 +143,12 @@ describe("every write route has a rule for an adopted group", () => {
 			.filter((route) => writes.has(route.method))
 			.map((route) => `${route.method} ${route.path}`);
 		expect([...new Set(mounted)].filter((key) => !(key in ADOPTED_GROUP_ROUTES))).toEqual([]);
+		const dispatchers = everything.routes.filter(
+			(route) => route.method === "ALL" && !route.path.startsWith("/assets"),
+		);
+		expect([...new Set(dispatchers.map((route) => route.path))].sort()).toEqual(
+			[...ANY_METHOD_PATHS].sort(),
+		);
 		// A refused route is mounted twice: the refusal and the route itself.
 		for (const [key, rule] of Object.entries(ADOPTED_GROUP_ROUTES)) {
 			const handlers = mounted.filter((route) => route === key).length;
@@ -166,8 +222,8 @@ describe("a route that is turned off", () => {
 	});
 });
 
-/** Person `alex` with device `laptop`, which can have access to a Space. */
-function seed(access: "active" | "revoked") {
+/** Person `alex` with device `laptop`, and what this device's own copy says about its access. */
+function seed(copy?: "active") {
 	store.db
 		.prepare(
 			`INSERT INTO identity_devices(device_id, identity_id, display_name, status, provenance,
@@ -175,6 +231,7 @@ function seed(access: "active" | "revoked") {
 			 VALUES ('laptop', 'alex', 'Laptop', 'active', 'test', '1', 'ready', 'laptop', ?, ?)`,
 		)
 		.run(NOW, NOW);
+	if (!copy) return;
 	store.db
 		.prepare(
 			`INSERT INTO replication_scopes(scope_id, label, kind, authority_type, coordinator_id,
@@ -187,7 +244,7 @@ function seed(access: "active" | "revoked") {
 			`INSERT INTO scope_memberships(scope_id, device_id, role, status, membership_epoch, updated_at)
 			 VALUES ('space-1', 'laptop', 'member', ?, 1, ?)`,
 		)
-		.run(access, NOW);
+		.run(copy, NOW);
 }
 
 const CONCERNING: [string, Record<string, unknown>][] = [
@@ -206,17 +263,40 @@ describe("a change of who a device belongs to", () => {
 		expect(CONCERNING.map(([key]) => key).sort()).toEqual(gated("off_while_access").sort());
 	});
 
-	it.each(CONCERNING)("%s is refused while the device has access", async (key, body) => {
-		coordinator("adopted");
-		seed("active");
+	const STILL = "still has access to Team code. Remove that access first.";
+	const UNCHECKED = "couldn't check with the coordinator";
+
+	it.each(CONCERNING)("%s is refused while the coordinator lists the device", async (key, body) => {
+		coordinator("adopted", ["laptop"]);
+		seed();
 		const answer = await send(key, body);
 		expect(answer).toMatchObject({ status: 409, error: "group_adopted" });
-		expect(answer.detail).toContain("still has access to Team code. Remove that access first.");
+		expect(answer.detail).toContain(STILL);
 	});
 
-	it.each(CONCERNING)("%s works once the access is gone", async (key, body) => {
+	it.each(CONCERNING)("%s works once the coordinator lists no access", async (key, body) => {
 		coordinator("adopted");
-		seed("revoked");
+		seed("active");
 		expect(await refused(key, body)).toBe(false);
+	});
+
+	it.each(CONCERNING)("%s is refused when access can't be checked", async (key, body) => {
+		coordinator("unreachable");
+		seed();
+		rememberAdoptedCoordinatorGroup(store.db, { coordinatorUrl: URL, groupId: "group-a" });
+		const answer = await send(key, body);
+		expect(answer).toMatchObject({ status: 409, error: "group_adopted" });
+		expect(answer.detail).toContain(UNCHECKED);
+	});
+
+	it.each([
+		["POST /api/sync/actors/merge", { primary_actor_id: ["sam"], secondary_actor_id: ["alex"] }],
+		["POST /api/sync/actors/deactivate", { actor_id: ["alex"] }],
+		["POST /api/sync/peers/identity", { peer_device_id: ["laptop"], actor_id: "sam" }],
+		["POST /api/sync/legacy-devices/claim", { origin_device_id: ["laptop"] }],
+	])("%s reads an ID sent as a list the way the route does", async (key, body) => {
+		coordinator("adopted", ["laptop"]);
+		seed();
+		expect((await send(key, body)).detail).toContain(STILL);
 	});
 });

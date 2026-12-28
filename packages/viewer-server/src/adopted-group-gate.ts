@@ -7,6 +7,8 @@
  * works as before.
  */
 import {
+	coordinatorListScopeMembershipsAction,
+	coordinatorListScopesAction,
 	EXACT_PROJECT_SHARES_PAUSED,
 	isAdoptedCoordinatorGroup,
 	type MemoryStore,
@@ -30,7 +32,10 @@ export type AdoptedGroupRule =
 	| { readonly kind: "off"; readonly why: string }
 	/** Turned off when the request has one of these fields. */
 	| { readonly kind: "off_for_fields"; readonly fields: readonly string[]; readonly why: string }
-	/** Turned off while one of the devices that the request concerns has access to a Space. */
+	/**
+	 * Turned off while one of the devices that the request concerns has access to a Space, and
+	 * when the coordinator can't be asked about that.
+	 */
 	| {
 			readonly kind: "off_while_access";
 			devices(store: MemoryStore, body: Body): string[];
@@ -59,7 +64,8 @@ const offWhileAccess = (
 	devices: (store: MemoryStore, body: Body) => string[],
 ): AdoptedGroupRule => ({ kind: "off_while_access", devices });
 
-const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+/** An ID as the routes read it, so that the gate and the route agree on which one it is. */
+const text = (value: unknown) => String(value ?? "").trim();
 
 /** The devices that the sharing records give this person. */
 function devicesOfPeople(store: MemoryStore, people: string[]): string[] {
@@ -241,19 +247,45 @@ async function adoptedOf(
 	return found.filter((groupId): groupId is string => groupId !== null);
 }
 
-/** The Spaces of these groups that one of the devices has access to. */
-function accessOf(store: MemoryStore, devices: string[], groupIds: string[]) {
-	if (devices.length === 0) return [];
-	const marks = (values: string[]) => values.map(() => "?").join(", ");
-	return store.db
-		.prepare(
-			`SELECT DISTINCT space.group_id AS groupId, space.label FROM scope_memberships AS member
-			 JOIN replication_scopes AS space ON space.scope_id = member.scope_id
-			 WHERE member.status = 'active' AND space.status = 'active'
-			   AND member.device_id IN (${marks(devices)}) AND space.group_id IN (${marks(groupIds)})
-			 ORDER BY space.label`,
-		)
-		.all(...devices, ...groupIds) as { groupId: string; label: string }[];
+/**
+ * The Spaces of these groups that one of the devices has access to, by name, as the coordinator
+ * says. This device's copy of the memberships can't answer that: it has only the Spaces that
+ * this device is in. Null when the coordinator can't be asked.
+ */
+async function accessOf(
+	config: Config,
+	devices: string[],
+	groupIds: string[],
+): Promise<string[] | null> {
+	const target = {
+		remoteUrl: config.syncCoordinatorUrl.trim(),
+		adminSecret: config.syncCoordinatorAdminSecret.trim(),
+	};
+	if (!target.adminSecret) return null;
+	const concerned = new Set(devices);
+	const inGroup = async (groupId: string) => {
+		const spaces = await coordinatorListScopesAction({ ...target, groupId });
+		return Promise.all(
+			spaces.map(async (space) => {
+				const scopeId = space.scope_id;
+				const members = await coordinatorListScopeMembershipsAction({
+					...target,
+					groupId,
+					scopeId,
+				});
+				const has = members.some(
+					(member) => member.status !== "revoked" && concerned.has(member.device_id),
+				);
+				return has ? space.label : null;
+			}),
+		);
+	};
+	try {
+		const names = (await Promise.all(groupIds.map(inGroup))).flat();
+		return names.filter((name): name is string => name !== null).sort();
+	} catch {
+		return null;
+	}
 }
 
 async function requestBody(c: Context): Promise<Body> {
@@ -272,16 +304,18 @@ interface Check {
 }
 
 /**
- * Why the request is refused, or null to let it through. The coordinator is asked last, and
- * only about a request that an adopted group would refuse.
+ * Why the request is refused, or null to let it through. A request that no group would refuse,
+ * such as a Space edit without a technical field, asks the coordinator nothing.
  */
 async function refusal(rule: Gated, { c, store, config, groupIds }: Check): Promise<string | null> {
 	if (rule.kind === "off_while_access") {
 		const devices = rule.devices(store(), await requestBody(c)).filter(Boolean);
-		const access = accessOf(store(), devices, groupIds);
-		const groups = [...new Set(access.map((space) => space.groupId))];
-		const adopted = await adoptedOf(store(), config, groups);
-		const names = access.filter((space) => adopted.includes(space.groupId)).map((s) => s.label);
+		if (devices.length === 0) return null;
+		const adopted = await adoptedOf(store(), config, groupIds);
+		if (adopted.length === 0) return null;
+		const names = await accessOf(config, devices, adopted);
+		if (names === null)
+			return "This device couldn't check with the coordinator whether this device or person still has access to a Space. Try again from a device that holds the coordinator admin secret, while the coordinator is reachable.";
 		if (names.length === 0) return null;
 		return `This device or person still has access to ${names.join(", ")}. Remove that access first.`;
 	}
