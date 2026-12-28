@@ -2011,7 +2011,12 @@ codemem maintenance database repair-triggers
 
 The repair removes the records that stopped counting, puts the triggers back, and runs any pending upgrade. An upgrade that needs every other codemem process closed waits for the next command that opens the database. Your memories and pairings are kept. If it removes device confirmations, those devices ask to be confirmed again. Removed records can't be restored.
 
-The repair refuses when the database has lost the record of accepted device keys, or the record of who received memories named. In either case, export your memories with `codemem memory export --all-projects <file>` and import them into a new database with `codemem memory import <file>`. The new database starts without pairings or sync state.
+The repair refuses when the database has lost the record of accepted device keys, or the record of who received memories named. In either case, export your memories with `codemem memory export --all-projects <file>` and import them into a new database with `codemem memory import <file>`. The new database starts without pairings or sync state. Keep the old database.
+
+An import is all or nothing. It stops with `unauthorized_scope` and adds nothing when a memory in the file that the database doesn't already have is in a Space that this device isn't in. A new database isn't in any Space, so importing into it right away works only if none of your memories are in one. `memory export` can't leave Spaces out.
+
+- The error names the Spaces. For a Space that your team uses, set up sync on the new database first, have the new device added to that Space, let it sync, and then import.
+- If the error names `legacy-shared-review`, the file has shared copies from before Spaces. A new database can't be added to that Space, so the file can't be imported into it. The memories are still in the old database.
 
 ### Inspect retained rejected events
 
