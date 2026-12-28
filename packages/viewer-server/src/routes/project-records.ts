@@ -18,6 +18,7 @@ import {
 	type MemoryStore,
 	type ProjectRecordAdminTarget,
 	type ProjectRecordProposal,
+	ProjectRecordUnconfirmedError,
 	previewProjectRecord,
 	projectRecordRemoteForm,
 	RemoteCoordinatorRequestError,
@@ -48,6 +49,8 @@ const adminRequired = (c: Context) => c.json({ error: "coordinator_admin_require
 
 /** Maps a failed coordinator call to the errors the Projects tab knows. */
 function coordinatorFailure(c: Context, error: unknown) {
+	if (error instanceof ProjectRecordUnconfirmedError)
+		return c.json({ error: "project_record_unconfirmed" }, 502);
 	const code =
 		error instanceof RemoteCoordinatorRequestError ? error.code : (error as Error)?.message;
 	if (code === "project_space_scope_not_found") return c.json({ error: "space_not_found" }, 404);
