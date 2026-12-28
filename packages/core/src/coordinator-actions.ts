@@ -1087,6 +1087,37 @@ export async function coordinatorListScopesAction(opts: {
 	}
 }
 
+/** The coordinator's Space list for a group, or null when there is no usable answer. */
+async function askForSpaceList(opts: {
+	coordinatorUrl: string;
+	adminSecret: string;
+	groupId: string;
+}) {
+	// A query or fragment would take in the route, and the secret would go to another path.
+	const base = normalizedCoordinatorId(opts.coordinatorUrl);
+	if (!base || /[?#]/.test(opts.coordinatorUrl)) return null;
+	const url = `${base}/v1/admin/groups/${encodeURIComponent(opts.groupId.trim())}/scopes`;
+	return remoteRequest("GET", url, opts.adminSecret).catch(() => null);
+}
+
+/** What an admin reads where a confirmation that every admin device is updated isn't needed. */
+export const OLD_ADMIN_DEVICE_NOTICE =
+	"An admin device that isn't updated may report a failed sharing change and stop syncing with a device it didn't expect. The coordinator doesn't let it remove that device's access. Updating it doesn't restart syncing that it already stopped.";
+
+/**
+ * Whether the coordinator says that it refuses the background sharing job's endings in adopted
+ * groups. When it does, show the notice above and send `admin_devices_upgraded` without asking
+ * the admin. No answer, or anything but `true`, means that the admin has to confirm. Ask again
+ * right before the write, and don't keep an earlier answer.
+ */
+export async function readCoordinatorRefusesJobEndings(opts: {
+	coordinatorUrl: string;
+	adminSecret: string;
+	groupId: string;
+}): Promise<boolean> {
+	return (await askForSpaceList(opts))?.refuses_job_endings === true;
+}
+
 /**
  * The group's state for this device: `adopted` when the coordinator says so now or ever did. Null
  * when there is nothing to go by, because no answer came or it has no state.
@@ -1097,14 +1128,7 @@ export async function readCoordinatorGroupAccess(
 ): Promise<GroupAccessState | null> {
 	const group = { coordinatorUrl: opts.coordinatorUrl, groupId: opts.groupId.trim() };
 	if (isAdoptedCoordinatorGroup(db, group)) return "adopted";
-	// A query or fragment would take in the route, and the secret would go to another path.
-	const base = normalizedCoordinatorId(opts.coordinatorUrl);
-	if (!base || /[?#]/.test(opts.coordinatorUrl)) return null;
-	const url = `${base}/v1/admin/groups/${encodeURIComponent(group.groupId)}/scopes`;
-	const answer = await remoteRequest("GET", url, opts.adminSecret).then(
-		(payload) => payload?.group_access,
-		() => null,
-	);
+	const answer = (await askForSpaceList(opts))?.group_access;
 	if (answer === "adopted") rememberAdoptedCoordinatorGroup(db, group);
 	// Another read can have recorded the adoption while this one waited.
 	if (isAdoptedCoordinatorGroup(db, group)) return "adopted";

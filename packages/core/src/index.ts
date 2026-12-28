@@ -184,8 +184,10 @@ export {
 	coordinatorUnarchiveGroupAction,
 	coordinatorUpdateScopeAction,
 	isPeerTrustBindingCompatible,
+	OLD_ADMIN_DEVICE_NOTICE,
 	RemoteCoordinatorRequestError,
 	readCoordinatorGroupAccess,
+	readCoordinatorRefusesJobEndings,
 } from "./coordinator-actions.js";
 export {
 	CoordinatorAdminRefusedError,

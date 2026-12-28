@@ -77,7 +77,7 @@ grants or ends access. In an adopted group the coordinator decides who is in a S
 refuses both.
 
 - The ID of every request from the job starts with `recipient-policy-reconciliation-effect-v1:`.
-  Releases since 0.52 send it. It tells the coordinator what sent a request. It doesn't protect
+  Every release that has the job sends it. It tells the coordinator what sent a request. It doesn't protect
   against somebody who holds the admin secret.
 - An admin who sends an ID of their own, with the CLI or the API, must not start it that way.
 - A revoke with that ID answers `409 scope_membership_managed` in an adopted group, also when the
@@ -245,6 +245,15 @@ A preview and a commit return these lists of device IDs:
 - The first edit in a group that adds a device needs `admin_devices_upgraded: true`, which says
   that every admin device runs 0.53 or newer. An older admin device could revoke the new
   membership. The preview says when this is needed, in `needs_upgrade_confirmation`.
+- A client doesn't ask the admin for that confirmation when the coordinator reports
+  `refuses_job_endings: true` in the Space list, because such a coordinator refuses the old
+  device's revoke. It shows a notice that says what the old device still does, and sends
+  `admin_devices_upgraded: true`. `readCoordinatorRefusesJobEndings` asks, and the notice is
+  `OLD_ADMIN_DEVICE_NOTICE`.
+- A client asks again right before it writes, and doesn't keep an earlier answer. The response
+  has `Cache-Control: no-store`.
+- The answer speaks for the instance that gave it. Every instance that uses the same database has
+  to run a version that reports `refuses_job_endings`, also after a rollback.
 - Missing or contradictory evidence answers `409 audience_evidence_incomplete` with the
   `problem` and the `subject_id` it is about. It is never read as no access. For example, a
   person can't be admitted while one of their enabled devices has no ownership record.
