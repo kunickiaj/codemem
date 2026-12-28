@@ -93,9 +93,36 @@ export async function coordinatorReadTeamGroupBindingsAction(
 }
 
 /**
+ * Whether the group has ever invited anybody to the Team. The coordinator can report such a Team as
+ * unbound, when an older version of it wrote the invitation during an upgrade.
+ */
+export async function coordinatorHasTeamInvitationsAction(opts: {
+	remoteUrl: string;
+	adminSecret: string;
+	teamId: string;
+	groupId: string;
+	timeoutS?: number;
+}): Promise<boolean> {
+	if (!opts.adminSecret) throw new Error("Admin secret required.");
+	const [status, payload] = await requestJson(
+		"GET",
+		`${buildBaseUrl(opts.remoteUrl)}/v1/admin/invites?group_id=${encodeURIComponent(opts.groupId)}`,
+		{
+			headers: { "X-Codemem-Coordinator-Admin": opts.adminSecret },
+			timeoutS: opts.timeoutS ?? 5,
+		},
+	);
+	if (status !== 200) throw requestError(status, payload?.error);
+	if (!Array.isArray(payload?.items)) invalid();
+	const invitations = payload.items as Array<Record<string, unknown> | null>;
+	if (invitations.some((invitation) => invitation?.group_id !== opts.groupId)) invalid();
+	return invitations.some((invitation) => invitation?.policy_team_id === opts.teamId);
+}
+
+/**
  * Connects a Team to its group for good. The coordinator refuses a Team that is connected to
- * another group. The caller first rules out a Team that the coordinator reports as a conflict,
- * because connecting that one makes devices accept its invitations again.
+ * another group. The caller first rules out a Team with invitations, because devices hold them
+ * back until the Team is connected.
  */
 export async function coordinatorBindTeamGroupAction(opts: {
 	remoteUrl: string;

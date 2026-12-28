@@ -64,6 +64,9 @@ const bind = (groupId: string) =>
 		.prepare("INSERT INTO coordinator_team_group_bindings VALUES (?, ?, 'then', 'admin')")
 		.run(TEAM, groupId);
 
+const archive = (groupId: string) =>
+	coordinator.db.prepare("UPDATE groups SET archived_at = 'then' WHERE group_id = ?").run(groupId);
+
 const connections = () =>
 	coordinator.db.prepare("SELECT team_id, group_id FROM coordinator_team_group_bindings").all();
 
@@ -82,6 +85,7 @@ beforeEach(async () => {
 	for (const [groupId, archivedAt] of [
 		["group-b", null],
 		["group-old", "then"],
+		["group-odd", ""],
 	])
 		coordinator.db
 			.prepare(
@@ -130,12 +134,19 @@ async function connectTeam(team = TEAM, group = GROUP, ...options: string[]) {
 it("shows the Team and the group, asks, and connects them", async () => {
 	const text = await connectTeam();
 
-	expect(text).toContain(`Team:  Core (${TEAM})\nGroup: ${GROUP}\n`);
+	expect(text).toContain(
+		`Team:        Core (${TEAM})\nGroup:       ${GROUP}\nCoordinator: https://coordinator.invalid\n`,
+	);
 	expect(text).toContain("the Team has 0 people and refuses 0 devices for good");
 	expect(
 		mocks.confirm.mock.calls.map(([{ message, initialValue }]) => [message, initialValue]),
-	).toEqual([[`Connect Core to ${GROUP}? This can't be undone.`, false]]);
-	expect(text).toContain(`Core is connected to ${GROUP}.`);
+	).toEqual([
+		[
+			`Connect the Team ${TEAM} to the group ${GROUP} on https://coordinator.invalid? This can't be undone.`,
+			false,
+		],
+	]);
+	expect(text).toContain("Core is connected to this group.");
 	expect(connections()).toEqual([{ team_id: TEAM, group_id: GROUP }]);
 	expect(coordinator.membersOf("work")).toEqual(["laptop"]);
 
@@ -146,7 +157,7 @@ it("shows the Team and the group, asks, and connects them", async () => {
 
 it("connects a Team that this device already has in the group", async () => {
 	recordGroup(GROUP);
-	expect(await connectTeam()).toContain(`Core is connected to ${GROUP}.`);
+	expect(await connectTeam()).toContain("Core is connected to this group.");
 });
 
 it.each([false, Symbol.for("clack:cancel")])(
@@ -163,6 +174,7 @@ it("only shows the preview with --json or without a terminal", async () => {
 	expect(JSON.parse(await connectTeam(TEAM, GROUP, "--json"))).toEqual({
 		team_id: TEAM,
 		group_id: GROUP,
+		coordinator: "https://coordinator.invalid",
 		connected: false,
 		people: 0,
 		refused_for_good: [],
@@ -183,7 +195,12 @@ const REFUSALS: [string, { before?: () => void; team?: string; group?: string },
 				invite("group-b");
 			},
 		},
-		"Connecting it could give them access",
+		"More than one group has invited people to this Team. Connecting it could give them access",
+	],
+	[
+		"an unconnected Team that the group invited people to",
+		{ before: () => invite(GROUP) },
+		"This group has already invited people to this Team. Connecting it could give them access",
 	],
 	[
 		"a Team that this device has in another group",
@@ -207,6 +224,7 @@ const REFUSALS: [string, { before?: () => void; team?: string; group?: string },
 	],
 	["an unknown group", { group: "group-x" }, "The coordinator doesn't have this group."],
 	["an archived group", { group: "group-old" }, "This group is archived."],
+	["a group archived at an empty time", { group: "group-odd" }, "This group is archived."],
 ];
 
 it.each(REFUSALS)("refuses %s without asking", async (_case, { before, team, group }, message) => {
@@ -232,13 +250,39 @@ it("says that an older coordinator has to be updated", async () => {
 	expect(process.exitCode).toBe(1);
 });
 
-it("refuses when another group connected the Team after the question", async () => {
+it.each<[string, () => void, string]>([
+	["another group connected the Team", () => bind("group-b"), "connected to the group group-b."],
+	["the group was archived", () => archive(GROUP), "This group is archived."],
+	["the group invited somebody", () => invite(GROUP), "already invited people to this Team"],
+	["this device has it elsewhere", () => recordGroup("group-b"), "in another group."],
+	[
+		"this device changed its coordinator",
+		() =>
+			mocks.readConfig.mockReturnValue({
+				sync_coordinator_url: "https://other.invalid",
+				sync_coordinator_admin_secret: coordinator.target.adminSecret,
+			}),
+		"This device now uses another coordinator.",
+	],
+])("connects nothing when, after the question, %s", async (_case, change, message) => {
+	let stored: unknown;
 	mocks.confirm.mockImplementation(async () => {
-		bind("group-b");
+		change();
+		stored = connections();
 		return true;
 	});
-	expect(await connectTeam()).toContain("This Team is connected to another group.");
+	expect(await connectTeam()).toContain(message);
 	expect(process.exitCode).toBe(1);
+	expect(connections()).toEqual(stored);
+});
+
+it("lets the coordinator refuse a Team that was connected elsewhere right before the write", async () => {
+	const send = coordinator.fetch.getMockImplementation();
+	coordinator.fetch.mockImplementation(async (url, init) => {
+		if (init.method === "POST") bind("group-b");
+		return (await send?.(url, init)) ?? new Response();
+	});
+	expect(await connectTeam()).toContain("This Team is connected to another group.");
 	expect(connections()).toEqual([{ team_id: TEAM, group_id: "group-b" }]);
 });
 

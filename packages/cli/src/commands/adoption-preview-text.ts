@@ -90,12 +90,19 @@ const STOPS: Record<string, (stop: Stop, context: StopContext) => string> = {
 
 /** An ID as one word of a command. Shells differ in how they escape a quote, so one is left out. */
 function shellWord(id: string): string {
-	if (/^[\w./:@-]+$/u.test(id)) return id;
-	return /['\\]/u.test(id) ? "<ID>" : `'${plain(id)}'`;
+	if (/^[\w./:@][\w./:@-]*$/u.test(id)) return id;
+	return /^-|['\\]/u.test(id) ? "<ID>" : `'${plain(id)}'`;
 }
 
 const connectCommand = (teamId: string, groupId: string) =>
 	`codemem coordinator team connect ${shellWord(teamId)} ${shellWord(groupId)}`;
+
+/** How a Team gets a roster. A Team with a stop has to be settled first. */
+function connectHint({ teamId, withoutRoster }: Team, preview: AdoptionPreviewAnswer): string[] {
+	if (withoutRoster !== "not_bound" || preview.stops.some((stop) => stop.teamId === teamId))
+		return [];
+	return [`  To connect it first, run: ${connectCommand(teamId, preview.groupId)}`];
+}
 
 const stopText = (stop: Stop, context: StopContext) =>
 	(Object.hasOwn(STOPS, stop.kind) ? STOPS[stop.kind]?.(stop, context) : undefined) ??
@@ -170,15 +177,13 @@ const LEFT_OFF: Record<string, string> = {
 	removal_not_recorded: "removed on an admin device, but not on the coordinator",
 };
 
-function teamLines(team: Team, { names, preview }: StopContext): string[] {
+function teamLines(team: Team, names: AdoptionNames): string[] {
 	const lines = [`Team ${quoted(names.teams, team.teamId)}`];
 	if (team.memberIdentityIds)
 		lines.push(`  On its roster: ${listed(names.people, team.memberIdentityIds) || "nobody"}`);
 	else {
 		const why = team.withoutRoster ?? "";
 		lines.push(`  Gets no roster: ${WITHOUT_ROSTER[why] ?? plain(why)}`);
-		if (why === "not_bound")
-			lines.push(`  To connect it first, run: ${connectCommand(team.teamId, preview.groupId)}`);
 	}
 	for (const { identityId, reason } of team.peopleLeftOff)
 		lines.push(
@@ -222,7 +227,7 @@ export function adoptionPreviewText(preview: AdoptionPreviewAnswer, names: Adopt
 	return [
 		stopLines(context),
 		...preview.spaces.map((space) => spaceLines(space, names)),
-		...preview.teams.map((team) => teamLines(team, { names, preview })),
+		...preview.teams.map((team) => [...teamLines(team, names), ...connectHint(team, preview)]),
 		notes,
 	]
 		.filter((lines) => lines.length > 0)

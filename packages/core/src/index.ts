@@ -577,6 +577,7 @@ export {
 } from "./coordinator-sync-config.js";
 export {
 	coordinatorBindTeamGroupAction,
+	coordinatorHasTeamInvitationsAction,
 	coordinatorReadTeamGroupBindingsAction,
 } from "./coordinator-team-group-binding-client.js";
 export { coordinatorListTeamMemberRemovalsAction } from "./coordinator-team-member-removal-client.js";

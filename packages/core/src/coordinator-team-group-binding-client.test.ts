@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	coordinatorBindTeamGroupAction,
+	coordinatorHasTeamInvitationsAction,
 	coordinatorReadTeamGroupBindingsAction,
 } from "./coordinator-team-group-binding-client.js";
 
@@ -75,6 +76,34 @@ describe("reading Team group bindings", () => {
 			coordinatorReadTeamGroupBindingsAction({ ...OPTIONS, teamIds: ["team-a"] }),
 		).rejects.toMatchObject({ code: "coordinator_unavailable" });
 	});
+});
+
+describe("looking for a Team's invitations", () => {
+	const ask = () =>
+		coordinatorHasTeamInvitationsAction({ ...OPTIONS, teamId: "team-a", groupId: "group a" });
+	const invitation = (teamId: string | null, groupId = "group a") => ({
+		group_id: groupId,
+		policy_team_id: teamId,
+	});
+
+	it("counts only this Team's", async () => {
+		const fetchMock = respond(
+			[200, { items: [invitation(null), invitation("team-b")] }],
+			[200, { items: [invitation("team-b"), invitation("team-a")] }],
+		);
+		expect(await ask()).toBe(false);
+		expect(await ask()).toBe(true);
+		const [url] = fetchMock.mock.calls[0] as unknown as [string];
+		expect(url).toBe("https://coord.example.test/v1/admin/invites?group_id=group%20a");
+	});
+
+	it.each([{}, { items: "none" }, { items: [null] }, { items: [invitation("team-b", "group-b")] }])(
+		"refuses the answer %o",
+		async (body) => {
+			respond([200, body]);
+			await expect(ask()).rejects.toThrow("team_group_binding_response_invalid");
+		},
+	);
 });
 
 describe("connecting a Team to its group", () => {

@@ -395,13 +395,13 @@ first invitation, so only a Team that never sent one needs the command.
 `preview-adoption` names the command when a Team stops an adoption for this reason,
 or would get no roster.
 
-- It shows the Team and the group, then asks. **The connection can't be undone or
-  changed.**
+- It shows the Team, the group and the coordinator, then asks. **The connection can't
+  be undone or changed.** Use the same `--config` and `--db-path` as for the preview.
 - Connecting a Team gives nobody access. An adoption that comes later stores the
   Team's roster and the devices that the Team refuses for good.
-- It refuses a Team that is connected to another group, that this device has in
-  another group, or that more than one group has invited people to. Connecting the
-  last kind could give those people access.
+- It refuses a Team that is connected to another group, or that this device has in
+  another group. It also refuses an unconnected Team with invitations from this group
+  or from several groups, because connecting it could give those people access.
 - With `--json`, or without a terminal, it only shows the preview.
 
 Use `codemem coordinator device list --removed` to list active removals in the
