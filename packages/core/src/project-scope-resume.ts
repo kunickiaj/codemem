@@ -3,9 +3,11 @@
  * the Project's ops in both directions without recording them, so peers' ops it
  * skipped and its own ops it held back both have to flow again:
  *
- * - Its pull cursor for the boundary is reset with every peer, so the next pass
- *   catches up through the normal membership checks. That is what keeps an undo
- *   from delivering anything this device is no longer entitled to.
+ * - How far it has read the boundary is forgotten for every peer: its pull cursor, a
+ *   half-read snapshot and a finished relay pull. The next pass catches up through
+ *   the normal membership checks. That is what keeps an undo from delivering
+ *   anything this device is no longer entitled to. A pass that is already running,
+ *   here or in another process, then saves none of these.
  * - Every memory in the boundary whose stored revision this device wrote gets a
  *   fresh op, whoever created the memory. A push while withdrawn moved the
  *   default outbound position past held-back ops, including ones recorded just
@@ -15,10 +17,12 @@
  */
 
 import type { Database } from "./db.js";
+import { countProjectResume } from "./device-answers.js";
 import { readCommittedAttachmentKeys } from "./legacy-source-history-store.js";
 import { clockDeviceIdFromMetadataJson } from "./memory-clock.js";
 import { resumeProjectScope } from "./project-scope-withdrawal.js";
-import { clearReplicationCursorLastApplied, recordReplicationOp } from "./sync-replication.js";
+import { devicesReadInSpace, forgetSpacePosition } from "./read-again-after-answer.js";
+import { recordReplicationOp } from "./sync-replication.js";
 
 export interface ResumeProjectScopeSyncResult {
 	resumed: boolean;
@@ -72,13 +76,9 @@ export function resumeProjectScopeSync(
 		.transaction((): ResumeProjectScopeSyncResult => {
 			if (!resumeProjectScope(db, { scopeId: input.scopeId, now: input.now }))
 				return { resumed: false, resentMemoryCount: 0 };
-			for (const scopeId of [input.scopeId, ...movedFromSpaces(db, input.scopeId)]) {
-				const peers = db
-					.prepare("SELECT DISTINCT peer_device_id FROM replication_cursors_v2 WHERE scope_id = ?")
-					.pluck()
-					.all(scopeId) as string[];
-				for (const peer of peers) clearReplicationCursorLastApplied(db, peer, scopeId);
-			}
+			countProjectResume(db);
+			for (const scopeId of [input.scopeId, ...movedFromSpaces(db, input.scopeId)])
+				for (const peer of devicesReadInSpace(db, scopeId)) forgetSpacePosition(db, peer, scopeId);
 			const memories = memoriesLastChangedHere(db, input.scopeId, input.deviceId);
 			for (const memory of memories) {
 				recordReplicationOp(db, {

@@ -8,6 +8,7 @@ import { MEMORY_AUTHOR_CHECK_ENABLED } from "./memory-author-switch.js";
  * pass refused memories before the answer, and its position would skip them for good. So a pass
  * remembers how many answers there were when it started, and saves a position only while there are
  * no more. The answers themselves can't tell, because a confirmation can end before the pass does.
+ * Resuming a stopped Project counts as an answer, because a pass skipped its changes until then.
  */
 
 // One row of authorship_recovery, which nothing else uses, counts the answers in its next_page.
@@ -26,13 +27,19 @@ export function readDeviceAnswers(db: Database): DeviceAnswers {
 
 /** Call it in the transaction that stores the answer. */
 export function countDeviceAnswer(db: Database, kind: DeviceQuestionKind): void {
+	countAnswer(db, kind === "approve_key" ? "key_approved" : "device_confirmed");
+}
+
+/** Call it in the transaction that resumes the Project. The table has no cause for it, and none is read. */
+export function countProjectResume(db: Database): void {
+	countAnswer(db, "device_confirmed");
+}
+
+function countAnswer(db: Database, cause: "key_approved" | "device_confirmed"): void {
 	db.prepare(`INSERT INTO authorship_recovery(peer_device_id, pairing_instance_id, scope_id, cause,
 			next_page, requested_at) VALUES ('', '', '', ?, '1', ?)
 		ON CONFLICT DO UPDATE SET cause = excluded.cause, requested_at = excluded.requested_at,
-			next_page = CAST(${ANSWERS_SQL} + 1 AS TEXT)`).run(
-		kind === "approve_key" ? "key_approved" : "device_confirmed",
-		new Date().toISOString(),
-	);
+			next_page = CAST(${ANSWERS_SQL} + 1 AS TEXT)`).run(cause, new Date().toISOString());
 }
 
 /** SQL for "nobody has answered since", with its parameters. Without answers it's always true. */

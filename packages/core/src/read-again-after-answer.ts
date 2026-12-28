@@ -46,20 +46,37 @@ function forgetReadPosition(db: Database, deviceId: string, space: string): void
 	const spaces = space === UNKNOWN_SPACE ? readSpaces(db, deviceId) : [space];
 	for (const scopeId of spaces) {
 		if (scopeId === DEFAULT_SYNC_SCOPE_ID) continue;
-		clearReplicationCursorLastApplied(db, deviceId, scopeId);
-		// Creating a missing table would make every other question that a person still sees outdated.
-		if (tableExists(db, "sync_channel_progress")) clearSyncChannelProgress(db, deviceId, scopeId);
+		forgetSpacePosition(db, deviceId, scopeId);
 	}
 	if (space === UNKNOWN_SPACE || space === DEFAULT_SYNC_SCOPE_ID)
 		forgetCoordinatorFreePosition(db, deviceId);
 }
 
+/** Lets the next pass read this Space from the start, in a direct pull and through the relay. */
+export function forgetSpacePosition(db: Database, deviceId: string, scopeId: string): void {
+	clearReplicationCursorLastApplied(db, deviceId, scopeId);
+	// Creating a missing table would make every other question that a person still sees outdated.
+	if (tableExists(db, "sync_channel_progress")) clearSyncChannelProgress(db, deviceId, scopeId);
+}
+
+/** The devices from which this device has read any of this Space. */
+export function devicesReadInSpace(db: Database, scopeId: string): string[] {
+	const devices = positionTables(db).map(
+		(table) => `SELECT peer_device_id FROM ${table} WHERE scope_id = @scopeId`,
+	);
+	return db.prepare(devices.join(" UNION ")).pluck().all({ scopeId }) as string[];
+}
+
+/** A snapshot that is half read has a position before the Space has one. */
+const positionTables = (db: Database): string[] =>
+	["replication_cursors_v2", "sync_snapshot_resume", "sync_channel_progress"].filter((table) =>
+		tableExists(db, table),
+	);
+
 function readSpaces(db: Database, deviceId: string): string[] {
-	// A snapshot that is half read has a position before the Space has one.
-	const tables = ["replication_cursors_v2", "sync_snapshot_resume", "sync_channel_progress"];
-	const spaces = tables
-		.filter((table) => tableExists(db, table))
-		.map((table) => `SELECT scope_id FROM ${table} WHERE peer_device_id = @deviceId`);
+	const spaces = positionTables(db).map(
+		(table) => `SELECT scope_id FROM ${table} WHERE peer_device_id = @deviceId`,
+	);
 	return db
 		.prepare(`SELECT scope_id FROM (${spaces.join(" UNION ")}) WHERE scope_id <> @without`)
 		.pluck()

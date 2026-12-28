@@ -2,6 +2,11 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { resumeProjectScopeSync } from "./project-scope-resume.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
+import { readSnapshotResume, saveSnapshotResume } from "./snapshot-resume.js";
+import {
+	getSyncChannelProgress,
+	saveSyncChannelCompletedBoundary,
+} from "./sync-channel-progress.js";
 import { getReplicationCursor, setReplicationCursor } from "./sync-replication.js";
 import { initTestSchema, insertTestSession } from "./test-utils.js";
 
@@ -125,6 +130,23 @@ describe("undoing a local withdrawal", () => {
 			"2026-11-18T09:00:00Z|op-2",
 			"2026-11-18T09:00:00Z|op-2",
 		]);
+	});
+
+	it("forgets a half-read snapshot and a finished relay pull, also without a read position", () => {
+		const boundary = { generation: 1, snapshot_id: "s", baseline_cursor: null };
+		const at = { ...boundary, retained_floor_cursor: null, reset_required: true as const };
+		const snapshotOf = (scope_id: string) => ({ ...at, reason: "stale_cursor" as const, scope_id });
+		for (const scopeId of [SCOPE, OTHER_SCOPE]) {
+			saveSnapshotResume(db, PEER, snapshotOf(scopeId), "page-2");
+			saveSyncChannelCompletedBoundary(db, { peerDeviceId: PEER, scopeId, boundary });
+		}
+
+		resumeProjectScopeSync(db, { scopeId: SCOPE, deviceId: LOCAL, now: WITHDRAWN_AT });
+
+		expect(readSnapshotResume(db, PEER, snapshotOf(SCOPE))).toBeNull();
+		expect(getSyncChannelProgress(db, PEER, SCOPE)).toBeNull();
+		expect(readSnapshotResume(db, PEER, snapshotOf(OTHER_SCOPE))).not.toBeNull();
+		expect(getSyncChannelProgress(db, PEER, OTHER_SCOPE)).not.toBeNull();
 	});
 
 	it("re-sends every memory this device wrote in the Project, including changes from just before it withdrew", () => {
