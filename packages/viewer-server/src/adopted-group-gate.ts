@@ -27,6 +27,8 @@ export type AdoptedGroupRule =
 	| { readonly kind: "unrelated" }
 	/** Only ends access, directly on the coordinator. */
 	| { readonly kind: "ends_access" }
+	/** Its route does what an adopted group needs, or refuses what it can't do there. */
+	| { readonly kind: "handled_by_route" }
 	/** The adopted group's own way to change access. Its route refuses any other group. */
 	| { readonly kind: "edits_adopted_access" }
 	/** Goes to the coordinator, which refuses it when it would give access. */
@@ -51,7 +53,7 @@ const RECIPIENTS =
 const TEAM_SETUP =
 	"Team setup and Team recovery don't apply to a group whose Spaces the coordinator manages.";
 const TEAM_DEVICES =
-	"Changing a Team's members and devices isn't available yet for a group whose Spaces the coordinator manages.";
+	"Changing a Team's devices isn't available yet for a group whose Spaces the coordinator manages.";
 const GRANT =
 	"The coordinator manages this group's Spaces, so a device can't be added to a Space here.";
 const SPACE_FIELDS =
@@ -60,6 +62,7 @@ const SPACE_FIELDS =
 const unrelated: AdoptedGroupRule = { kind: "unrelated" };
 const endsAccess: AdoptedGroupRule = { kind: "ends_access" };
 const coordinatorChecks: AdoptedGroupRule = { kind: "coordinator_checks" };
+const handledByRoute: AdoptedGroupRule = { kind: "handled_by_route" };
 const adoptedEdit: AdoptedGroupRule = { kind: "edits_adopted_access" };
 const off = (why: string): AdoptedGroupRule => ({ kind: "off", why });
 /** Turns into a refusal here by itself once Project shares are no longer paused. */
@@ -186,7 +189,7 @@ export const ADOPTED_GROUP_ROUTES: Readonly<Record<string, AdoptedGroupRule>> = 
 	[route(`${POLICY}/teams/:teamId/invitations/revoke`)]: endsAccess,
 	[route(`${POLICY}/teams/:teamId/devices/:deviceId/decision`)]: off(TEAM_DEVICES),
 	[route(`${POLICY}/teams/:teamId/member-removals/preview`)]: unrelated,
-	[route(`${POLICY}/teams/:teamId/member-removals/commit`)]: off(TEAM_DEVICES),
+	[route(`${POLICY}/teams/:teamId/member-removals/commit`)]: handledByRoute,
 	[route(`${POLICY}/teams/:teamId/recovery/preview`)]: unrelated,
 	[route(`${POLICY}/teams/:teamId/recovery/commit`)]: off(TEAM_SETUP),
 	[`PUT ${SETUP}/devices/:deviceRef/assignment`]: off(TEAM_SETUP),

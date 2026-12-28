@@ -2197,6 +2197,7 @@ export {
 	type TeamMemberRemovalCommitResult,
 	type TeamMemberRemovalContext,
 	type TeamMemberRemovalPreview,
+	type TeamMemberRemovalRefusal,
 	type TeamMemberRemovalRejection,
 } from "./team-member-removal-review.js";
 export {

@@ -181,6 +181,16 @@ describe("a share route while Project shares are paused", () => {
 	});
 });
 
+describe("removing a person from a Team", () => {
+	const TEAM = "POST /api/sync/recipient-policy/v1/teams/:teamId";
+
+	it("reaches its route in an adopted group, while device decisions stay refused", async () => {
+		coordinator("adopted");
+		expect(await refused(`${TEAM}/member-removals/commit`)).toBe(false);
+		expect(await refused(`${TEAM}/devices/:deviceId/decision`)).toBe(true);
+	});
+});
+
 describe("the adopted groups that the page reads", () => {
 	const read = async () => (await app().request("/api/sync/adopted-groups")).json();
 
