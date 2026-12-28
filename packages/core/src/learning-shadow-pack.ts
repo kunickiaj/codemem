@@ -139,7 +139,7 @@ function freezeRow(
 		metadata: isSummaryLikeMemory(content) ? { is_summary: true } : {},
 		score: 0,
 		session_id: 0,
-		...(content.author_unverified && { author_unverified: true }),
+		...(content.author_unverified && { author_unverified: content.author_unverified }),
 	};
 }
 

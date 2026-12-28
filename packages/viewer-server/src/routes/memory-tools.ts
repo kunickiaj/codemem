@@ -39,6 +39,7 @@ import {
 	searchPiSessions,
 	shownProjects,
 	toJson,
+	withAuthorChecks,
 	withReadableCandidates,
 } from "@codemem/core";
 import {
@@ -329,6 +330,39 @@ function buildDistillFilters(
 	return buildFilters(args, args.all_projects ? null : defaultProject);
 }
 
+/** A name from another device only where the check confirmed it, as the MCP tools answer. */
+function checked(store: MemoryStore, items: MemoryItemResponse[]) {
+	return withAuthorChecks(store.db, store.deviceId, items);
+}
+
+function checkedTimeline(
+	store: MemoryStore,
+	args: {
+		query: string | null;
+		memoryId: number | null;
+		depthBefore: number;
+		depthAfter: number;
+		filters?: MemoryFilters;
+	},
+) {
+	const { query, memoryId, depthBefore, depthAfter, filters } = args;
+	return inOneSnapshot(store.db, () =>
+		checked(store, store.timeline(query, memoryId, depthBefore, depthAfter, filters)),
+	);
+}
+
+function checkedExpansion(store: MemoryStore, request: Parameters<typeof expandMemories>[1]) {
+	return inOneSnapshot(store.db, () => {
+		const expanded = expandMemories(store, request);
+		return {
+			...expanded,
+			anchors: checked(store, expanded.anchors),
+			timeline: checked(store, expanded.timeline),
+			observations: checked(store, expanded.observations),
+		};
+	});
+}
+
 function expandMemories(
 	store: MemoryStore,
 	args: {
@@ -555,13 +589,13 @@ export function memoryToolRoutes(getStore: StoreFactory) {
 		const parsedFilters = parseGetFilters((name) => c.req.query(name));
 		if (!parsedFilters.ok) return c.json({ error: parsedFilters.error }, 400);
 
-		const items = store.timeline(
-			query ?? null,
+		const items = checkedTimeline(store, {
+			query: query ?? null,
 			memoryId,
 			depthBefore,
 			depthAfter,
-			parsedFilters.filters,
-		);
+			filters: parsedFilters.filters,
+		});
 		return c.json({ items });
 	});
 
@@ -602,7 +636,7 @@ export function memoryToolRoutes(getStore: StoreFactory) {
 			filters: parsedFilters.filters,
 		};
 		// One snapshot, so that access that ends now hides a memory's Project and text alike.
-		return c.json(inOneSnapshot(store.db, () => expandMemories(store, request)));
+		return c.json(checkedExpansion(store, request));
 	});
 
 	// GET /api/memories/schema — twin of memory_schema

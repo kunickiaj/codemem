@@ -11,6 +11,7 @@ import type {
 } from "@codemem/core";
 import {
 	clonePromptPackAttempt,
+	inOneSnapshot,
 	isAutomaticRecallMeasurement,
 	MemoryStore,
 	packSources,
@@ -20,6 +21,7 @@ import {
 	recordPromptPackTerminal,
 	resolveDbPath,
 	tryUpdateRetrievalDelivery,
+	withAuthorChecks,
 } from "@codemem/core";
 import { Command, Option } from "commander";
 import { helpStyle } from "../help-style.js";
@@ -431,7 +433,10 @@ async function packAction(
 			return;
 		}
 		result = await store.buildMemoryPackAsync(context, limit, budget, filters, renderOptions);
-		emitPackResult(context, opts, result, output);
+		const items = inOneSnapshot(store.db, () =>
+			withAuthorChecks(store.db, store.deviceId, result.items),
+		);
+		emitPackResult(context, opts, { ...result, items }, output);
 	});
 }
 

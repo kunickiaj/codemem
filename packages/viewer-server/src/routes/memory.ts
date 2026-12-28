@@ -21,6 +21,7 @@ import {
 	summaryLikeSqlPredicate,
 	uncheckedAuthorCondition,
 	unreadableMemoriesSql,
+	withAuthorChecks,
 	withoutDedupKey,
 } from "@codemem/core";
 import {
@@ -898,7 +899,11 @@ function readRecentItems(store: MemoryStore, limit: number, filters: MemoryFilte
 		const items = store.recent(limit, filters) as unknown as Record<string, unknown>[];
 		attachSessionFields(store, items);
 		attachAuthorChecks(store, items);
-		return items;
+		return withAuthorChecks(
+			store.db,
+			store.deviceId,
+			items as Array<Record<string, unknown> & { id: number }>,
+		) as Record<string, unknown>[];
 	})();
 }
 

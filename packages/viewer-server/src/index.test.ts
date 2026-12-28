@@ -6706,8 +6706,9 @@ describe("viewer-server", () => {
 					author_check: "unchecked",
 					resolved_device_display_name: "Peer Device",
 				});
+				// Pi reads this list, so it names nobody the check didn't verify.
 				expect(memories.find((item) => item.title === "Legacy identity")).toMatchObject({
-					actor_display_name: "Legacy teammate",
+					actor_display_name: null,
 					author_check: "unchecked",
 				});
 				expectReceivedNameNobody([...observations, ...summaries, ...memories]);

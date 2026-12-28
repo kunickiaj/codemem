@@ -19,7 +19,7 @@ import {
 	type LearningShadowPackSnapshot,
 } from "./learning-shadow-pack.js";
 import type { RetainedBaseline } from "./learning-shadow-replay.js";
-import { unverifiedAuthorIds } from "./memory-reads.js";
+import { type AuthorMark, unverifiedAuthorIds } from "./memory-reads.js";
 import type { PackArtifacts } from "./pack.js";
 import type { PackDeliveryStore } from "./pack-worker/pack-delivery-proof.js";
 
@@ -34,7 +34,7 @@ function mapping(
 	row: RenderRow,
 	sections: Mapping["sections"],
 	role: "successor" | "retained",
-	unverified: ReadonlySet<number> = new Set(),
+	unverified: ReadonlyMap<number, AuthorMark> = new Map(),
 ): Mapping {
 	const current =
 		role === "successor"
@@ -57,7 +57,7 @@ function mapping(
 					facts: row.facts,
 					created_at: row.created_at,
 					metadata: {},
-					...(unverified.has(row.id) && { author_unverified: true as const }),
+					...(unverified.has(row.id) && { author_unverified: unverified.get(row.id) }),
 				};
 	return {
 		type: "ordinary",
@@ -133,7 +133,7 @@ function render(
 	seed: Memory,
 	next: Memory,
 	action: Action,
-	unverified: ReadonlySet<number>,
+	unverified: ReadonlyMap<number, AuthorMark>,
 ) {
 	const { sections } = baseline.trace.assembly;
 	const mixed = action !== "supplement" && (seed.narrative || seed.facts);

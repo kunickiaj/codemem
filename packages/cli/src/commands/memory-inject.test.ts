@@ -11,6 +11,9 @@ vi.mock("@codemem/core", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@codemem/core")>();
 	return {
 		...actual,
+		// The mock store has no database to check authors in.
+		inOneSnapshot: (_db: unknown, read: () => unknown) => read(),
+		withAuthorChecks: (_db: unknown, _deviceId: string, items: unknown) => items,
 		MemoryStore: class {
 			constructor(dbPath?: string) {
 				storePaths.push(dbPath);

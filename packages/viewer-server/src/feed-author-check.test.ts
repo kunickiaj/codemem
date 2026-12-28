@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { recordBinding } from "../../core/src/memory-author-test-fixtures.js";
 import { recordReceivedEvidence } from "../../core/src/received-memory-evidence.js";
 import { memoryRoutes } from "./routes/memory.js";
+import { memoryToolRoutes } from "./routes/memory-tools.js";
 
 /* What the Feed is told about who wrote memories from another device. */
 
@@ -150,4 +151,64 @@ it("shows names as before while the check is off", async () => {
 	expect(result.items).toMatchObject([{ resolved_actor_display_name: "Mia" }]);
 	expect(result.items[0]).not.toHaveProperty("author_check");
 	expect(result).not.toHaveProperty("unchecked_authors");
+});
+
+it("gives the tools Pi reads no name for a memory without a verified author", async () => {
+	const id = hold();
+	const tools = memoryToolRoutes(() => store);
+	const answers = [
+		(await page("/api/memory")).items[0],
+		(await (await tools.request(`/api/memories/timeline?memory_id=${id}`)).json()).items[0],
+		(
+			await (
+				await tools.request("/api/memories/expand", {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ ids: [id], include_observations: true }),
+				})
+			).json()
+		).observations[0],
+	];
+
+	for (const answer of answers) {
+		expect(answer).toMatchObject({ author_check: "unchecked", actor_display_name: null });
+		expect(JSON.stringify(answer)).not.toContain("Mia");
+	}
+});
+
+it("says not verified in pack text exactly where the Feed does", async () => {
+	const hands = (id: number, device: string) =>
+		store.db.transaction(() =>
+			recordReceivedEvidence(store.db, id, {
+				accepted: true,
+				kind: "creator",
+				creatorDeviceId: device,
+				creatorFingerprint: "fingerprint",
+				voucherDeviceId: device,
+				voucherFingerprint: "fingerprint",
+				pairingInstanceId: "pairing",
+			}),
+		)();
+	const titled = (title: string, device: string) => {
+		const id = hold({ device });
+		store.db.prepare("UPDATE memory_items SET title = ? WHERE id = ?").run(title, id);
+		return id;
+	};
+	const failed = titled("Quasar failed", "device-of-leo");
+	hands(failed, "device-of-leo");
+	const passed = titled("Quasar passed", MIA);
+	hands(passed, MIA);
+	assignToMia();
+	const never = titled("Quasar never checked", "device-of-kim");
+	const ids = [failed, passed, never];
+
+	const { items } = await page();
+	const feed = new Map(items.map((item) => [item.id, item.author_check]));
+	const pack = store.buildMemoryPack("quasar");
+	const marked = ids.map((id) => pack.pack_text.match(new RegExp(`\\[${id}\\] .*`))?.[0]);
+
+	expect(ids.map((id) => feed.get(id))).toEqual(["unconfirmed", "confirmed", "unchecked"]);
+	expect(marked.map((line) => line?.includes("author not verified"))).toEqual(
+		ids.map((id) => feed.get(id) === "unconfirmed"),
+	);
 });

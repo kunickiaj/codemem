@@ -1,9 +1,11 @@
 import * as p from "@clack/prompts";
 import {
+	inOneSnapshot,
 	type MemoryFilters,
 	MemoryStore,
 	resolveDbPath,
 	resolveProjectRecallFilter,
+	withAuthorChecks,
 } from "@codemem/core";
 import { Command } from "commander";
 import { helpStyle } from "../help-style.js";
@@ -53,7 +55,9 @@ const searchAction = (
 				resolveProjectRecallFilter(process.cwd(), defaultProject ?? opts.project),
 			);
 		}
-		const results = store.search(query, limit, filters);
+		const results = inOneSnapshot(store.db, () =>
+			withAuthorChecks(store.db, store.deviceId, store.search(query, limit, filters)),
+		);
 
 		if (opts.json) {
 			console.log(JSON.stringify(results, null, 2));
