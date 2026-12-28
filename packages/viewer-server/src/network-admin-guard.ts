@@ -46,12 +46,16 @@ const EVERY_REQUEST = [
 	"/api/coordinator/admin",
 	"/api/coordinator/admin/*",
 	"/api/sync/devices/removals",
+	// What an admin check found about other people's devices.
+	"/api/sync/devices/refused-access",
 	"/api/sync/recipient-policy/v1/device-inventory",
 	"/api/sync/share-operations/:operationId",
 	"/api/sync/share-operations/:operationId/*",
 	"/api/sync/project-invites/*",
 	"/api/sync/bootstrap-grants",
 	"/api/sync/bootstrap-grants/*",
+	"/api/sync/space-access",
+	"/api/sync/space-access/*",
 	// Named one by one: a wildcard here also matches the read-only list at the base path.
 	"/api/sync/project-records/v1/remotes",
 	"/api/sync/project-records/v1/preview",

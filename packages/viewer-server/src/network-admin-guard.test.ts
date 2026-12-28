@@ -56,6 +56,7 @@ const SECRET_READS = [
 	["GET", "/api/sync/bootstrap-grants"],
 	["GET", "/api/sync/bootstrap-grants?group_id=group-a"],
 	["GET", "/api/sync/devices/removals"],
+	["GET", "/api/sync/devices/refused-access"],
 	["GET", "/api/sync/recipient-policy/v1/device-inventory"],
 ] as const;
 const ADMIN = [
@@ -228,6 +229,7 @@ describe("the viewer app", () => {
 		["GET", `/api/sync/project-invites/share_${"a".repeat(40)}`],
 		["GET", "/api/sync/bootstrap-grants"],
 		["GET", "/api/sync/devices/removals"],
+		["GET", "/api/sync/devices/refused-access"],
 		["GET", "/api/sync/recipient-policy/v1/device-inventory"],
 		["POST", "/api/memories/visibility"],
 		["POST", "/api/memories/correction"],

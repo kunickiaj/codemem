@@ -1,0 +1,53 @@
+import type { MemoryStore } from "@codemem/core";
+import * as core from "@codemem/core";
+import { afterEach, expect, it, vi } from "vitest";
+import { adoptedRefusedAccessRoutes } from "./adopted-refused-access.js";
+
+vi.mock("@codemem/core", async (original) => ({
+	...(await original<typeof core>()),
+	readRefusedAccessReport: vi.fn(),
+}));
+
+afterEach(() => vi.restoreAllMocks());
+
+it("answers from the stored check and asks the coordinator nothing", async () => {
+	const asked = vi.spyOn(globalThis, "fetch");
+	const entry = {
+		groupId: "group",
+		scopeId: "space",
+		spaceLabel: "Engineering",
+		deviceId: "device-b",
+		deviceName: "Desktop",
+		reason: "excluded" as const,
+		command: "codemem coordinator domain access group space --remove-device device-b",
+		instead: null,
+	};
+	vi.mocked(core.readRefusedAccessReport).mockReturnValue({
+		state: "checked",
+		checkedAt: new Date().toISOString(),
+		entries: [entry],
+		uncheckedGroups: [],
+	});
+	const routes = adoptedRefusedAccessRoutes(
+		() => ({ db: {}, dbPath: "mem.sqlite" }) as MemoryStore,
+		() => ({}),
+	);
+
+	const response = await routes.request("/api/sync/devices/refused-access");
+
+	expect(await response.json()).toEqual({
+		summary:
+			"Devices that this device refuses had access in 1 place in an adopted group when checked just now.",
+		items: [
+			{
+				device: "Desktop",
+				space: "Engineering",
+				why: "it's excluded in a Team's device review",
+				command: entry.command,
+				instead: null,
+			},
+		],
+	});
+	expect(response.headers.get("Cache-Control")).toBe("no-store");
+	expect(asked).not.toHaveBeenCalled();
+});

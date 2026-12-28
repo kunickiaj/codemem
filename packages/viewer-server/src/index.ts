@@ -38,6 +38,7 @@ import { accountLearningRoutes } from "./routes/account-learning.js";
 import { accountOperationRoutes } from "./routes/account-operations.js";
 import { accountOwnerRecoveryRoutes } from "./routes/account-owner-recovery.js";
 import { accountStatusRoutes } from "./routes/account-status.js";
+import { adoptedRefusedAccessRoutes } from "./routes/adopted-refused-access.js";
 import type { CheckoutSnapshot } from "./routes/checkout-attempts.js";
 import { type CheckoutShadowOptions, checkoutShadowRoutes } from "./routes/checkout-shadow.js";
 import { type ConfigRouteOptions, configRoutes } from "./routes/config.js";
@@ -65,6 +66,7 @@ import { type PackRelease, packTransportRoutes } from "./routes/pack.js";
 import { projectRecordRoutes } from "./routes/project-records.js";
 import { projectWithdrawalRoutes } from "./routes/project-withdrawal.js";
 import { rawEventsRoutes } from "./routes/raw-events.js";
+import { spaceAccessRoutes } from "./routes/space-access.js";
 import { SPACE_PLACEMENT_PATH, spacePlacementGetHandler } from "./routes/space-placement.js";
 import { statsRoutes } from "./routes/stats.js";
 import {
@@ -439,6 +441,7 @@ function registerViewerSyncRoutes(
 		}),
 	);
 	app.route("/", deviceQuestionRoutes(storeFactory, opts?.viewerAuthority));
+	app.route("/", adoptedRefusedAccessRoutes(storeFactory));
 }
 
 /** Routes only an admin device may use on a Team: removing a member, and recovering a disabled Team. */
@@ -447,6 +450,7 @@ function registerTeamAdminRoutes(app: Hono, storeFactory: () => MemoryStore, opt
 	app.route("/", teamMemberRemovalRoutes(storeFactory, options));
 	app.route("/", teamDeviceReviewRoutes(storeFactory, options));
 	app.route("/", teamRecoveryRoutes(storeFactory, options));
+	app.route("/", spaceAccessRoutes(storeFactory, options));
 }
 
 function registerViewerDeviceRemoval(

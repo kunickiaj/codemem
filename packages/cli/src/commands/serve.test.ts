@@ -60,6 +60,27 @@ function runCoordinatorMaintenance(
 	});
 }
 
+describe("the check for refused devices in service maintenance", () => {
+	it("is kept up even when the turn ends in a failure", async () => {
+		const refreshRefusedAccess = vi.fn(async () => {});
+		const store = {} as MemoryStore;
+
+		await expect(
+			runCoordinatorMaintenance(store, {
+				advancePendingProjectShares: async () => ({ processed: 1, failed: 1 }),
+				reconcileConfiguredCoordinatorEnrollment: async () => ({
+					groupsProcessed: 0,
+					failedGroups: 0,
+				}),
+				reconcileRecipientPolicyProjects: async () => ({ processed: 0, failed: 0 }),
+				refreshRefusedAccess,
+			}),
+		).rejects.toThrow("share operation maintenance failed");
+
+		expect(refreshRefusedAccess).toHaveBeenCalledWith(store);
+	});
+});
+
 describe("serve command option resolution", () => {
 	afterEach(() => {
 		vi.restoreAllMocks();
