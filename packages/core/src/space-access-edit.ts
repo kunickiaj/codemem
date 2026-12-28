@@ -279,7 +279,13 @@ function commitReviewed(
 async function saveSpace(
 	{ target, db }: SpaceAccessContext,
 	review: SpaceAccessReview,
-	confirmation: { readonly adminDevicesUpgraded: boolean },
+	{
+		confirmation,
+		answerRequired,
+	}: {
+		confirmation: { readonly adminDevicesUpgraded: boolean };
+		answerRequired: boolean;
+	},
 ): Promise<SpaceSaveOutcome> {
 	const { scopeId } = review.edit;
 	try {
@@ -288,8 +294,10 @@ async function saveSpace(
 		return { scopeId, state: "saved" };
 	} catch (cause) {
 		const error = cause instanceof Error ? cause : new Error("save_failed");
-		if (error instanceof CoordinatorAccessEditError && error.mayHaveApplied)
+		if (error instanceof CoordinatorAccessEditError && error.mayHaveApplied) {
+			if (answerRequired) return { scopeId, state: "unknown", error };
 			return outcomeWithoutAnswer(target, review, error);
+		}
 		return { scopeId, state: "not_saved", error };
 	}
 }
@@ -297,12 +305,14 @@ async function saveSpace(
 /**
  * Saves what the admin reviewed, one Space after another, and stops at the first one that isn't
  * saved. It throws before it saves anything when this device refuses a device in any of the
- * Spaces, or when a confirmation is missing.
+ * Spaces, or when a confirmation is missing. With `answerRequired`, a save that got no answer
+ * stays `unknown`: reading the Space can't tell this save from another admin's identical one.
  */
 export async function saveSpaceAccess(
 	context: SpaceAccessContext,
 	{ spaces }: AccessReview,
 	confirmation: { readonly adminDevicesUpgraded: boolean },
+	{ answerRequired = false }: { readonly answerRequired?: boolean } = {},
 ): Promise<readonly SpaceSaveOutcome[]> {
 	for (const review of spaces) {
 		requireAdmitted(context.db, review);
@@ -316,7 +326,7 @@ export async function saveSpaceAccess(
 		outcomes.push(
 			isStopped
 				? { scopeId, state: "not_started" }
-				: await saveSpace(context, review, confirmation),
+				: await saveSpace(context, review, { confirmation, answerRequired }),
 		);
 	}
 	return outcomes;

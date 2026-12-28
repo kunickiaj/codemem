@@ -141,14 +141,14 @@ export type ReviewableProjectRecordPreview = ProjectRecordPreview & {
 	access_unchecked?: true;
 };
 
-interface ProjectRecordReview {
+export interface ProjectRecordReview {
 	preview: ReviewableProjectRecordPreview;
 	members: ReviewedSpaceMember[];
 	lastChange: number | null;
 	accessRevisions: ReviewedSpaceRevision[] | undefined;
 }
 
-async function reviewProjectRecord(
+export async function reviewProjectRecord(
 	db: Database,
 	target: ProjectRecordAdminTarget,
 	proposal: ProjectRecordProposal,
@@ -256,22 +256,39 @@ function writeRefusal(
 	return error.status === 404 ? "coordinator_outdated" : null;
 }
 
-type RecordWrite = Omit<
+export type RecordWrite = Omit<
 	Parameters<typeof coordinatorSetProjectSpaceAction>[0],
 	keyof ProjectRecordAdminTarget | "effectId"
 >;
 
-async function writeRecord(
+/**
+ * A write that the coordinator didn't answer for, so it may or may not have been made. Its message
+ * is the failure's own.
+ */
+export class ProjectRecordUnconfirmedError extends Error {
+	constructor(cause: unknown) {
+		const answered = cause instanceof RemoteCoordinatorRequestError ? cause.code : null;
+		super(answered ?? (cause instanceof Error ? cause.message : String(cause)), { cause });
+		this.name = "ProjectRecordUnconfirmedError";
+	}
+}
+
+/** A refusal in the 4xx range wrote nothing. */
+const isRefusal = (error: unknown) =>
+	error instanceof RemoteCoordinatorRequestError && error.status >= 400 && error.status < 500;
+
+export async function writeRecord(
 	target: ProjectRecordAdminTarget,
 	change: RecordWrite,
+	effectId = `project-record:${randomUUID()}`,
 ): Promise<ProjectRecordWriteResult> {
-	const effectId = `project-record:${randomUUID()}`;
 	try {
 		return await coordinatorSetProjectSpaceAction({ ...target, ...change, effectId });
 	} catch (error) {
 		const refusal = writeRefusal(error, { deletes: change.scopeId === null });
 		if (refusal) return refusal;
-		throw error;
+		if (isRefusal(error)) throw error;
+		throw new ProjectRecordUnconfirmedError(error);
 	}
 }
 

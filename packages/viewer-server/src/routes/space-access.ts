@@ -74,12 +74,51 @@ const REFUSALS = {
 		"The coordinator didn't confirm the change. Reload the page to see who has access now.",
 	],
 	unavailable: [503, "The coordinator couldn't be reached. Try again."],
+	// Sharing a new Project.
+	needs_one_group: [409, "Sharing a new Project needs exactly one coordinator group."],
+	coordinator_outdated: [409, "Update the coordinator before sharing a new Project."],
+	create_unconfirmed: [
+		502,
+		"The coordinator didn't confirm whether the Space was created. Try again.",
+	],
+	created_unread: [
+		503,
+		"The Space was created, but codemem couldn't read who has access. Try again.",
+	],
+	no_free_space: [409, "Every Space made for this Project is in use. Check the Sharing tab."],
+	setup_expired: [409, "This setup expired. Close this, then share the Project again."],
+	access_not_saved: [409, "Save who has access first."],
+	invalid_remote: [400, "Not a Git remote URL."],
+	destination_changed: [
+		409,
+		"Access to the Space changed after you saved it. The Project wasn't added. Check who has access on the Sharing tab.",
+	],
+	access_unconfirmed: [
+		502,
+		"The coordinator didn't confirm the access change. Start again. The Sharing tab shows who has access now.",
+	],
+	space_taken: [409, "Another Project is now in this Space. Close this, then share again."],
+	record_conflict: [409, "This Project changed on the coordinator. Reload the page."],
+	recipients_changed: [409, "Access changed since the preview. Preview the change again."],
+	recipients_unverified: [409, "codemem can't confirm who would receive this Project."],
+	older_clients: [409, "A device has to update before the Project can be added."],
+	record_unconfirmed: [
+		502,
+		"The coordinator didn't confirm whether the Project was added. Reload the page to check.",
+	],
 } as const satisfies Record<string, readonly [Status, string]>;
 
-type Refusal = keyof typeof REFUSALS;
+export type Refusal = keyof typeof REFUSALS;
 
-class Refused extends Error {
-	constructor(readonly refusal: Refusal) {
+export class Refused extends Error {
+	/**
+	 * `detail` replaces the refusal's own sentence. `projects` names the Projects that it is about,
+	 * for the page to show.
+	 */
+	constructor(
+		readonly refusal: Refusal,
+		readonly about: { detail?: string; projects?: readonly string[] } = {},
+	) {
 		super(refusal);
 	}
 }
@@ -115,18 +154,19 @@ function refusalFor(error: unknown): Refusal {
 	return error.status >= 400 && error.status < 500 ? "refused" : "unavailable";
 }
 
-async function answer(c: Context, run: () => Promise<object>): Promise<Response> {
+export async function answer(c: Context, run: () => Promise<object>): Promise<Response> {
 	c.header("Cache-Control", "no-store");
 	try {
 		return c.json(await run());
 	} catch (error) {
 		const refusal = refusalFor(error);
-		const [status, detail] = REFUSALS[refusal];
-		return c.json({ error: `space_access_${refusal}`, detail }, status);
+		const [status, standard] = REFUSALS[refusal];
+		const about = error instanceof Refused ? error.about : {};
+		return c.json({ error: `space_access_${refusal}`, detail: standard, ...about }, status);
 	}
 }
 
-interface Coordinator {
+export interface Coordinator {
 	readonly store: MemoryStore;
 	readonly remoteUrl: string;
 	readonly adminSecret: string;
@@ -134,7 +174,7 @@ interface Coordinator {
 }
 
 /** The configured coordinator, or null on a device without the admin secret. */
-function coordinatorFor(
+export function coordinatorFor(
 	getStore: StoreFactory,
 	options: SpaceAccessRouteOptions,
 ): Coordinator | null {
@@ -149,7 +189,7 @@ function coordinatorFor(
 }
 
 /** Null when nothing says what the group is, as when the coordinator can't be reached. */
-function groupState(coordinator: Coordinator, groupId: string) {
+export function groupState(coordinator: Coordinator, groupId: string) {
 	const { store, remoteUrl, adminSecret } = coordinator;
 	return readCoordinatorGroupAccess(store.db, { coordinatorUrl: remoteUrl, adminSecret, groupId });
 }
@@ -196,10 +236,11 @@ function deviceLabels(
 }
 
 /** One Space on the coordinator, and the request-signing device that may ask about it. */
-async function openSpace(coordinator: Coordinator | null, c: Context) {
+export async function openSpace(
+	coordinator: Coordinator | null,
+	{ groupId, scopeId }: { groupId: string; scopeId: string },
+) {
 	if (!coordinator) throw new Refused("needs_admin_device");
-	const groupId = c.req.param("group_id") ?? "";
-	const scopeId = c.req.param("space_id") ?? "";
 	if (!coordinator.groups.includes(groupId)) throw new Refused("space_not_found");
 	const state = await groupState(coordinator, groupId);
 	if (state !== "adopted") throw new Refused(state ? "group_not_adopted" : "unavailable");
@@ -219,7 +260,7 @@ async function openSpace(coordinator: Coordinator | null, c: Context) {
 	]);
 	const known = [...view.devices.map((row) => row.deviceId), ...entryDevices(view.entries)];
 	const label = deviceLabels(enrolled, known);
-	const context = { target, db: store.db };
+	const context: { target: typeof target; db: MemoryStore["db"] } = { target, db: store.db };
 	return { context, space, view, label, selfId: identity.localDeviceId };
 }
 
@@ -260,7 +301,7 @@ function changedDevices({ entries, devices }: SpaceAudienceView) {
 	return { key, ownership, all: new Set([...key, ...ownership]) };
 }
 
-function describeSpace({ view, label, selfId }: OpenSpace) {
+export function describeSpace({ view, label, selfId }: OpenSpace) {
 	const chosen = new Set(entryDevices(view.entries));
 	const changed = changedDevices(view);
 	const active = view.members.filter((member) => member.status === "active" && member.current);
@@ -300,7 +341,7 @@ const isDeviceList = (ids: unknown): ids is string[] =>
 	ids.length <= MAX_DEVICES &&
 	ids.every((id) => typeof id === "string" && id !== "");
 
-function editFrom(body: Record<string, unknown> | null): Edit {
+export function editFrom(body: Record<string, unknown> | null): Edit {
 	const revision = body?.revision;
 	const ids = body?.deviceIds;
 	const inventory = body?.inventory;
@@ -375,7 +416,7 @@ async function reviewEdit(opened: OpenSpace, edit: Edit) {
 const projectsDigestOf = ({ projects }: SpaceAccessReview) =>
 	createHash("sha256").update(JSON.stringify(projects)).digest("hex");
 
-async function preview(opened: OpenSpace, edit: Edit) {
+export async function preview(opened: OpenSpace, edit: Edit) {
 	const { access, space } = await reviewEdit(opened, edit);
 	const change = space.preview;
 	const names = (ids: readonly string[]) =>
@@ -399,22 +440,42 @@ async function preview(opened: OpenSpace, edit: Edit) {
 	};
 }
 
-async function commit(opened: OpenSpace, edit: Edit, body: Record<string, unknown>) {
+export async function commit(
+	opened: OpenSpace,
+	edit: Edit,
+	body: Record<string, unknown>,
+	options: {
+		answerRequired?: boolean;
+		/** Throws to stop the save for what the reviewed Project list says. */
+		requireProjects?: (names: readonly string[] | null) => void;
+	} = {},
+) {
 	const { digest, projectsDigest, adminDevicesUpgraded } = body;
 	if (typeof digest !== "string" || !digest) throw new Refused("invalid_input");
 	if (typeof projectsDigest !== "string") throw new Refused("invalid_input");
 	const { access, space } = await reviewEdit(opened, edit);
+	options.requireProjects?.(space.projects?.map((project) => project.projectName) ?? null);
 	if (space.preview.digest !== digest) throw new Refused("changed");
 	if (projectsDigestOf(space) !== projectsDigest) throw new Refused("projects_changed");
 	const confirmation = { adminDevicesUpgraded: adminDevicesUpgraded === true };
-	const [outcome] = await saveSpaceAccess(opened.context, access, confirmation);
-	if (outcome?.state === "saved") return { revision: edit.revision + 1 };
+	const [outcome] = await saveSpaceAccess(opened.context, access, confirmation, options);
+	if (outcome?.state === "saved") {
+		const keys = new Map(opened.view.devices.map((d) => [d.deviceId, d.keyFingerprint]));
+		/** The devices that now get access, with the keys that the review showed. */
+		const gained = new Map(space.preview.gains.map((id) => [id, keys.get(id) ?? ""]));
+		return { revision: edit.revision + 1, gained };
+	}
 	if (outcome?.state !== "not_saved") throw new Refused("unconfirmed");
 	// The Space was read again and doesn't have the change, whatever the first answer left open.
 	if (outcome.error instanceof CoordinatorAccessEditError && outcome.error.mayHaveApplied)
 		throw new Refused("not_saved");
 	throw outcome.error;
 }
+
+const spaceOf = (c: Context) => ({
+	groupId: c.req.param("group_id") ?? "",
+	scopeId: c.req.param("space_id") ?? "",
+});
 
 export function spaceAccessRoutes(getStore: StoreFactory, options: SpaceAccessRouteOptions = {}) {
 	const app = new Hono();
@@ -425,18 +486,22 @@ export function spaceAccessRoutes(getStore: StoreFactory, options: SpaceAccessRo
 			return configured ? listSpaces(configured) : { spaces: [] };
 		}),
 	);
-	app.get(SPACE, (c) => answer(c, async () => describeSpace(await openSpace(coordinator(), c))));
+	app.get(SPACE, (c) =>
+		answer(c, async () => describeSpace(await openSpace(coordinator(), spaceOf(c)))),
+	);
 	app.post(`${SPACE}/preview`, (c) =>
 		answer(c, async () => {
 			const edit = editFrom(await parseViewerJsonBody(c));
-			return preview(await openSpace(coordinator(), c), edit);
+			return preview(await openSpace(coordinator(), spaceOf(c)), edit);
 		}),
 	);
 	app.post(`${SPACE}/commit`, (c) =>
 		answer(c, async () => {
 			const body = await parseViewerJsonBody(c);
 			const edit = editFrom(body);
-			return commit(await openSpace(coordinator(), c), edit, body ?? {});
+			const opened = await openSpace(coordinator(), spaceOf(c));
+			const { revision } = await commit(opened, edit, body ?? {});
+			return { revision };
 		}),
 	);
 	return app;

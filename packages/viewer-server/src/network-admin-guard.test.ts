@@ -339,6 +339,11 @@ describe("Project records on a viewer app that listens on the network", () => {
 		["GET", "/api/sync/project-records/v1/remotes?project=garden"],
 		["POST", "/api/sync/project-records/v1/preview"],
 		["POST", "/api/sync/project-records/v1/apply"],
+		["POST", "/api/sync/new-project"],
+		["POST", "/api/sync/new-project/setup/preview"],
+		["POST", "/api/sync/new-project/setup/access"],
+		["POST", "/api/sync/new-project/setup/record/preview"],
+		["POST", "/api/sync/new-project/setup/record"],
 	])("refuses %s %s", async (method, path) => {
 		const response = await viewer()(method, path);
 

@@ -963,3 +963,45 @@ describe("the split review list", () => {
 		expect(await response.json()).toEqual({ items: [], unreadable: 0 });
 	});
 });
+
+describe("a record write whose answer says nothing", () => {
+	/** Answers the write in the coordinator's place, or loses its answer. */
+	function answerWrites(answer: () => Response) {
+		const app = globalThis.fetch;
+		vi.stubGlobal("fetch", (input: Parameters<typeof fetch>[0], init?: RequestInit) =>
+			init?.method === "POST" && String(input).includes("/project-spaces")
+				? Promise.resolve().then(answer)
+				: app(input, init),
+		);
+	}
+
+	it.each([
+		["an empty 200", () => Response.json({})],
+		["a 204", () => new Response(null, { status: 204 })],
+		["a 503", () => Response.json({ error: "unavailable" }, { status: 503 })],
+		[
+			"no answer",
+			(): Response => {
+				throw new TypeError("fetch failed");
+			},
+		],
+	])("is shown as unconfirmed: %s", async (_name, answer) => {
+		const reviewed = await reviewedChange(garden("space-b"));
+		answerWrites(answer);
+
+		const response = await request("/apply", reviewed.body);
+
+		expect(response.status).toBe(502);
+		expect(await response.json()).toEqual({ error: "project_record_unconfirmed" });
+	});
+
+	it("is unconfirmed for a deletion too", async () => {
+		await confirmChange(garden("space-a"));
+		const reviewed = await reviewedChange(garden(null));
+		answerWrites(() => Response.json({ error: "unavailable" }, { status: 503 }));
+
+		const response = await request("/apply", reviewed.body);
+
+		expect(await response.json()).toEqual({ error: "project_record_unconfirmed" });
+	});
+});

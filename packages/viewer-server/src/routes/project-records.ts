@@ -18,6 +18,7 @@ import {
 	type MemoryStore,
 	type ProjectRecordAdminTarget,
 	type ProjectRecordProposal,
+	ProjectRecordUnconfirmedError,
 	previewProjectRecord,
 	projectRecordRemoteForm,
 	RemoteCoordinatorRequestError,
@@ -48,6 +49,8 @@ const adminRequired = (c: Context) => c.json({ error: "coordinator_admin_require
 
 /** Maps a failed coordinator call to the errors the Projects tab knows. */
 function coordinatorFailure(c: Context, error: unknown) {
+	if (error instanceof ProjectRecordUnconfirmedError)
+		return c.json({ error: "project_record_unconfirmed" }, 502);
 	const code =
 		error instanceof RemoteCoordinatorRequestError ? error.code : (error as Error)?.message;
 	if (code === "project_space_scope_not_found") return c.json({ error: "space_not_found" }, 404);
@@ -152,7 +155,7 @@ function remoteForm(remote: unknown): string | null {
 	return typeof remote === "string" ? projectRecordRemoteForm(remote) : null;
 }
 
-function parseRemotes(value: unknown): string[] | null {
+export function parseRemotes(value: unknown): string[] | null {
 	if (!Array.isArray(value) || value.length > 50) return null;
 	const forms = value.map(remoteForm);
 	return forms.every((form): form is string => form !== null) ? [...new Set(forms)].sort() : null;
@@ -200,7 +203,7 @@ function thisDevice(store: MemoryStore) {
  * Adds the devices the preview could not see to its Not counted list, so incomplete evidence
  * always shows: members missing from the device listing, and this device when it has no sync id.
  */
-function withUncountedEvidence(
+export function withUncountedEvidence(
 	preview: ReviewableProjectRecordPreview,
 	store: MemoryStore,
 ): ReviewableProjectRecordPreview {

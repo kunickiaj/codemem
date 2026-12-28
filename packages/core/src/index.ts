@@ -190,6 +190,7 @@ export {
 	coordinatorListScopeMembershipsAction,
 	coordinatorListScopesAction,
 	coordinatorQualifyOwnerAction,
+	coordinatorReadProjectSpaceAction,
 	coordinatorRemoteTarget,
 	coordinatorRemoveDeviceAction,
 	coordinatorRenameDeviceAction,
@@ -1380,12 +1381,20 @@ export {
 	type ConfirmedProjectRecordChange,
 	deleteConfirmedProjectRecord,
 	type ProjectRecordAdminTarget,
+	ProjectRecordUnconfirmedError,
 	type ProjectRecordWriteResult,
 	previewProjectRecord,
 	projectRecordRemoteForm,
 	type ReviewableProjectRecordPreview,
 	readProjectRecordEvidence,
 } from "./project-record-admin.js";
+export {
+	applyNewSpaceRecord,
+	type NewSpaceRecordProposal,
+	previewNewSpaceRecord,
+	type SavedSpaceAccess,
+	type SentRecordWrites,
+} from "./project-record-new-space.js";
 export {
 	type ProjectRecordEvidence,
 	type ProjectRecordPreview,

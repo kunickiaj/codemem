@@ -61,6 +61,7 @@ import {
 	memoryToolCallRoutes,
 } from "./routes/memory-tool-call.js";
 import { memoryToolRoutes } from "./routes/memory-tools.js";
+import { newProjectRoutes } from "./routes/new-project.js";
 import { observerStatusRoutes } from "./routes/observer-status.js";
 import { type PackRelease, packTransportRoutes } from "./routes/pack.js";
 import { projectRecordRoutes } from "./routes/project-records.js";
@@ -451,6 +452,7 @@ function registerTeamAdminRoutes(app: Hono, storeFactory: () => MemoryStore, opt
 	app.route("/", teamDeviceReviewRoutes(storeFactory, options));
 	app.route("/", teamRecoveryRoutes(storeFactory, options));
 	app.route("/", spaceAccessRoutes(storeFactory, options));
+	app.route("/", newProjectRoutes(storeFactory, options));
 }
 
 function registerViewerDeviceRemoval(

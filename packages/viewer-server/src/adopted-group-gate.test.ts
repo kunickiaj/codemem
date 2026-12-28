@@ -98,6 +98,8 @@ const ANY_METHOD_PATHS = [
 	"/api/sync/bootstrap-grants/*",
 	"/api/sync/devices/refused-access",
 	"/api/sync/devices/removals",
+	"/api/sync/new-project",
+	"/api/sync/new-project/*",
 	"/api/sync/project-invites/*",
 	"/api/sync/project-records/v1/apply",
 	"/api/sync/project-records/v1/preview",
