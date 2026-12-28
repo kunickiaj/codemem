@@ -91,6 +91,8 @@ it("reads managed scope evidence in one native D1 batch, without follow-up queri
 	expect(await read()).toEqual({ kind: "unavailable" });
 	await fixture.run("UPDATE coordinator_managed_scopes SET group_id = 'g' WHERE scope_id = 'space'");
 	await fixture.run("UPDATE coordinator_scope_memberships SET membership_epoch = 5 WHERE scope_id = 'space'");
+	expect(await read()).toMatchObject({ kind: "current", membershipEpoch: 4 });
+	await fixture.run("UPDATE coordinator_scope_memberships SET membership_epoch = 3 WHERE scope_id = 'space'");
 	expect(await read()).toEqual({ kind: "unavailable" });
 	await fixture.run("UPDATE coordinator_scope_memberships SET membership_epoch = 4 WHERE scope_id = 'space'");
 

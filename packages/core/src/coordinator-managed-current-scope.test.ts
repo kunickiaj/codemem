@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BetterSqliteCoordinatorStore } from "./better-sqlite-coordinator-store.js";
 import type { AuthLinkStatement } from "./coordinator-auth-link.js";
+import { closeGroup } from "./coordinator-group-access-gate-test-harness.js";
 import { readManagedCurrentScope } from "./coordinator-managed-current-scope.js";
 import {
 	addHistory,
@@ -106,7 +107,6 @@ it.each([
 	["malformed status", "UPDATE coordinator_scopes SET status = 'typo'"],
 	["missing membership", "DELETE FROM coordinator_scope_memberships WHERE device_id = 'sender'"],
 	["older membership", "UPDATE coordinator_scope_memberships SET membership_epoch = 3"],
-	["newer active membership", "UPDATE coordinator_scope_memberships SET membership_epoch = 5"],
 	["foreign membership group", "UPDATE coordinator_scope_memberships SET group_id = 'other-g'"],
 	["legacy unbound membership", "UPDATE coordinator_scope_memberships SET coordinator_id = NULL"],
 	["foreign enrollment", "UPDATE enrolled_devices SET group_id = 'other-g'"],
@@ -124,15 +124,45 @@ it.each([
 	expect(await read()).toEqual(unavailable);
 });
 
-it("returns unavailable for a device that was turned off and on, which raises its own epoch", async () => {
-	expect(await read()).toMatchObject({ kind: "current" });
-	const { deviceId } = peers.sender.pin;
-	await store.setDeviceEnabled("g", deviceId, false);
-	expect(await store.setDeviceEnabled("g", deviceId, true)).toBe(true);
-	expect(await read()).toEqual(unavailable);
+// The Space and the receiver are at epoch 4. A cell starts with the sender's membership at `number`.
+const CURRENT = { kind: "current" };
+const ENDED = { kind: "denied", reason: "membership_revoked" };
+const CELLS = [
+	["below", 3, "active", unavailable],
+	["below", 3, "ended", ENDED],
+	["below", 3, "turned off and on", unavailable],
+	["equal", 4, "active", CURRENT],
+	["equal", 4, "ended", ENDED],
+	["equal", 4, "turned off and on", CURRENT],
+	["above", 5, "active", CURRENT],
+	["above", 5, "ended", ENDED],
+	["above", 5, "turned off and on", CURRENT],
+] as const;
+
+describe.each(["open", "adopted"] as const)("in an %s group", (group) => {
+	it.each(CELLS)("reads a membership %s the Space's epoch (%i), %s", async (...cell) => {
+		const [, number, state, expected] = cell;
+		const { deviceId } = peers.sender.pin;
+		const epoch = "UPDATE coordinator_scope_memberships SET membership_epoch = ?";
+		await fixture.run(`${epoch} WHERE device_id = ?`, number, deviceId);
+		if (state === "ended") {
+			const end = "UPDATE coordinator_scope_memberships SET status = 'revoked'";
+			await fixture.run(`${end} WHERE device_id = ?`, deviceId);
+		}
+		// Turned on while the group is open, which is the only way it can be on again today.
+		if (state === "turned off and on") {
+			await store.setDeviceEnabled("g", deviceId, false);
+			expect(await store.setDeviceEnabled("g", deviceId, true)).toBe(true);
+		}
+		if (group === "adopted") {
+			await closeGroup(fixture.run, "g", "adopted", currentScopeInput.coordinatorId);
+		}
+
+		expect(await read()).toMatchObject(expected);
+	});
 });
 
-it("returns unavailable for a device that an admin granted above the Space's epoch before it was managed", async () => {
+it("reads a device that an admin granted above the Space's epoch before it was managed", async () => {
 	const { coordinatorId, groupId, scopeId } = currentScopeInput;
 	await fixture.run("DELETE FROM coordinator_managed_scopes WHERE scope_id = 'space'");
 	const { deviceId } = peers.sender.pin;
@@ -143,7 +173,8 @@ it("returns unavailable for a device that an admin granted above the Space's epo
 	});
 	const manage = "INSERT INTO coordinator_managed_scopes VALUES ('space', ?, 'g', 7)";
 	await fixture.run(manage, coordinatorId);
-	expect(await read()).toEqual(unavailable);
+
+	expect(await read()).toMatchObject({ kind: "current", membershipEpoch: 4 });
 });
 
 it.each([

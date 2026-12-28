@@ -121,9 +121,8 @@ function validateMembership(row: Row | undefined, scope: CoordinatorScope): bool
 	);
 	// Revocations can advance the individual member's epoch without granting at that epoch.
 	if (member.status === "revoked") return false;
-	requireEvidence(
-		member.membership_epoch === scope.membership_epoch && isCurrentScopeMember(scope, member),
-	);
+	// At the Space's epoch or above it. Turning a device off and on raises its own.
+	requireEvidence(isCurrentScopeMember(scope, member));
 	return true;
 }
 
