@@ -11,6 +11,7 @@ import {
 	buildRawEventEnvelopeFromCodexHook,
 	buildRawEventEnvelopeFromHook,
 	buildRawEventEnvelopeFromPiEvent,
+	captureScannerFromConfig,
 	ingestRawEvents,
 	RawEventIngestValidationError,
 	schema,
@@ -182,7 +183,7 @@ async function enqueueRawEventRequest(options: {
 		requirePairedTargets: true,
 	});
 	if (!target.ok) return options.c.json(target.body, target.status);
-	const validation = validateRawEvents(options.request);
+	const validation = validateRawEvents(options.request, captureScannerFromConfig());
 	try {
 		await options.inbox.enqueue(
 			validation.request,

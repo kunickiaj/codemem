@@ -1,7 +1,13 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { connect, ingestRawEvents, MemoryStore, type ViewerIdentityTarget } from "@codemem/core";
+import {
+	captureScannerFromConfig,
+	connect,
+	ingestRawEvents,
+	MemoryStore,
+	type ViewerIdentityTarget,
+} from "@codemem/core";
 import { expect, it, vi } from "vitest";
 import { initTestSchema } from "../../../core/src/test-utils.js";
 import type { RawEventInbox } from "../../../viewer-server/src/raw-event-inbox.js";
@@ -61,7 +67,7 @@ function persistedSnapshot(request: object) {
 	const db = connect(":memory:");
 	try {
 		initTestSchema(db);
-		ingestRawEvents({ db }, request);
+		ingestRawEvents({ db, captureScanner: captureScannerFromConfig() }, request);
 		const rows = (table: "raw_events" | "raw_event_sessions") =>
 			db
 				.prepare(`SELECT * FROM ${table}`)

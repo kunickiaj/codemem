@@ -16,6 +16,7 @@ import { join } from "node:path";
 import {
 	buildPiFlushSignalFromEvent,
 	buildRawEventEnvelopeFromPiEvent,
+	captureScannerFromConfig,
 	connectForWrite,
 	DEFAULT_RAW_EVENT_FLUSH_MAX_EVENTS,
 	flushRawEvents,
@@ -181,7 +182,7 @@ export function directEnqueuePiHook(
 		} catch {
 			// sqlite-vec is not required for raw-event enqueue.
 		}
-		const result = ingestRawEvents({ db }, envelope);
+		const result = ingestRawEvents({ db, captureScanner: captureScannerFromConfig() }, envelope);
 		return { inserted: result.inserted, skipped: result.skipped };
 	} finally {
 		db.close();

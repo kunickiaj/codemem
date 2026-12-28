@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { captureScannerFromConfig } from "./capture-secrets.js";
 import { connect } from "./db.js";
 import { buildTranscript, normalizeAdapterEvents } from "./ingest-transcript.js";
 import { buildRawEventEnvelopeFromPiEvent } from "./pi-hooks.js";
@@ -51,7 +52,10 @@ function setup(): Fixture {
 function ingest(fx: Fixture, payload: Record<string, unknown>, label: string): void {
 	const built = buildRawEventEnvelopeFromPiEvent(payload);
 	if (built === null) throw new Error(`expected ${label} envelope`);
-	const seeded = ingestRawEvents({ db: fx.store.db }, built);
+	const seeded = ingestRawEvents(
+		{ db: fx.store.db, captureScanner: captureScannerFromConfig() },
+		built,
+	);
 	if (seeded.inserted !== 1) throw new Error(`${label} seed failed`);
 }
 

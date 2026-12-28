@@ -1,3 +1,4 @@
+import { captureScannerFromConfig } from "./capture-secrets.js";
 /**
  * Tests for pi-sessions-import.ts — parsing, deterministic id derivation,
  * and live-capture dedup (design D2).
@@ -192,7 +193,10 @@ describe("pi session import event ids", () => {
 				cwd: "/tmp/repo",
 			});
 			expect(envelope?.event_id).toBe(liveExtensionEventId(role, text, ts));
-			const seeded = ingestRawEvents({ db }, requireEnvelope(envelope));
+			const seeded = ingestRawEvents(
+				{ db, captureScanner: captureScannerFromConfig() },
+				requireEnvelope(envelope),
+			);
 			expect(seeded.inserted).toBe(1);
 		}
 		db.close();
@@ -354,7 +358,10 @@ describe("timestamp-less message discriminators", () => {
 			ts: "2026-09-15T10:00:01.000Z",
 			cwd: "/tmp/repo",
 		});
-		const seeded = ingestRawEvents({ db }, requireEnvelope(envelope));
+		const seeded = ingestRawEvents(
+			{ db, captureScanner: captureScannerFromConfig() },
+			requireEnvelope(envelope),
+		);
 		expect(seeded.inserted).toBe(1);
 		db.close();
 

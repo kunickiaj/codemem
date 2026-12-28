@@ -124,11 +124,7 @@ function hasPrivateMarker(text) {
 function stripPrivateValues(value) {
 	if (typeof value === "string") return stripPrivate(value);
 	if (Array.isArray(value)) return value.map(stripPrivateValues);
-	if (value != null && typeof value === "object") {
-		const result = {};
-		for (const [key, item] of Object.entries(value)) if (!hasPrivateMarker(key)) result[key] = stripPrivateValues(item);
-		return result;
-	}
+	if (value != null && typeof value === "object") return Object.fromEntries(Object.entries(value).filter(([key]) => !hasPrivateMarker(key)).map(([key, item]) => [key, stripPrivateValues(item)]));
 	return value;
 }
 /** True when any string or key inside the value carries a private marker. */

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it } from "vitest";
+import { captureScannerFromConfig, createCaptureScanner } from "./capture-secrets.js";
 import { connect } from "./db.js";
 import {
 	ingestRawEvents,
@@ -171,14 +172,14 @@ describe("ingestRawEvents schema compatibility", () => {
 				payload: { prompt_text: "synthetic" },
 				host_generation: "v2",
 			};
-			ingestRawEvents({ db }, event);
+			ingestRawEvents({ db, captureScanner: captureScannerFromConfig() }, event);
 			const stored = db
 				.prepare("SELECT source, payload_json FROM raw_events WHERE event_id = ?")
 				.get("v2-event") as { source: string; payload_json: string };
 			expect(stored.source).toBe("opencode");
 			expect(JSON.parse(stored.payload_json).codemem_host_generation).toBe("v2");
 			ingestRawEvents(
-				{ db },
+				{ db, captureScanner: captureScannerFromConfig() },
 				{
 					...event,
 					event_id: "spoofed-v1-event",
@@ -191,7 +192,7 @@ describe("ingestRawEvents schema compatibility", () => {
 				.get("spoofed-v1-event") as { payload_json: string };
 			expect(JSON.parse(legacy.payload_json)).not.toHaveProperty("codemem_host_generation");
 			ingestRawEvents(
-				{ db },
+				{ db, captureScanner: captureScannerFromConfig() },
 				{
 					...event,
 					event_id: "top-level-wins",
@@ -203,7 +204,10 @@ describe("ingestRawEvents schema compatibility", () => {
 				.get("top-level-wins") as { payload_json: string };
 			expect(JSON.parse(marked.payload_json).codemem_host_generation).toBe("v2");
 			expect(() =>
-				ingestRawEvents({ db }, { ...event, event_id: "bad", host_generation: "v1" }),
+				ingestRawEvents(
+					{ db, captureScanner: captureScannerFromConfig() },
+					{ ...event, event_id: "bad", host_generation: "v1" },
+				),
 			).toThrow("host_generation must be v2 on an opencode event");
 		} finally {
 			db.close();
@@ -219,7 +223,7 @@ describe("ingestRawEvents schema compatibility", () => {
 
 			expect(
 				ingestRawEvents(
-					{ db },
+					{ db, captureScanner: captureScannerFromConfig() },
 					{
 						source: "opencode",
 						session_id: "session-legacy-sidecar",
@@ -232,7 +236,7 @@ describe("ingestRawEvents schema compatibility", () => {
 
 			const brief = "delegated task";
 			ingestRawEvents(
-				{ db },
+				{ db, captureScanner: captureScannerFromConfig() },
 				{
 					source: "opencode",
 					session_id: "session-legacy-sidecar",
@@ -1029,23 +1033,26 @@ describe("per-event stream resolution", () => {
 			error: "session id required",
 		},
 	])("rejects $name", ({ request, error }) => {
-		expect(() => validateRawEvents(request)).toThrow(error);
+		expect(() => validateRawEvents(request, createCaptureScanner())).toThrow(error);
 	});
 });
 
 describe("validateRawEvents", () => {
 	it("returns a sanitized request for durable pre-ingest storage", () => {
-		const result = validateRawEvents({
-			source: "claude",
-			session_id: "session-private-queue",
-			event_id: "event-private-queue",
-			event_type: "assistant",
-			payload: {
-				text: "public <private>do not queue</private> visible",
-				api_key: "queue-secret",
-				nested: { password: "nested-secret" },
+		const result = validateRawEvents(
+			{
+				source: "claude",
+				session_id: "session-private-queue",
+				event_id: "event-private-queue",
+				event_type: "assistant",
+				payload: {
+					text: "public <private>do not queue</private> visible",
+					api_key: "queue-secret",
+					nested: { password: "nested-secret" },
+				},
 			},
-		});
+			createCaptureScanner(),
+		);
 
 		expect(result.request).toMatchObject({
 			payload: {

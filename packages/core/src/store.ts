@@ -15,6 +15,11 @@ import { resolve } from "node:path";
 import { and, desc, eq, gt, inArray, isNotNull, lt, lte, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { normalizeCaptureContext } from "./capture-context.js";
+import {
+	type CapturedContent,
+	createCaptureScanner,
+	redactCapturedContent,
+} from "./capture-secrets.js";
 import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import {
 	type DatabaseFileIdentity,
@@ -498,6 +503,8 @@ export class MemoryStore {
 	 * follow-on issues (codemem-ben8, codemem-jasn) can swap it.
 	 */
 	scanner: SecretScanner;
+	/** The scanner for captured events, which has more rules than the one for memories. */
+	captureScanner: SecretScanner;
 	private readonly pendingVectorWrites = new Set<Promise<void>>();
 	private readonly vectorWriteAbort = new AbortController();
 	private semanticExecutor: PackSemanticExecutor | undefined;
@@ -544,7 +551,9 @@ export class MemoryStore {
 		// rule overrides. Workspace-scoped rules and allowlist live under the
 		// `secret_scanner` block (see loadScannerOptionsFromConfig).
 		const config = readCodememConfigFile();
-		this.scanner = new SecretScanner(loadScannerOptionsFromConfig(config));
+		const scannerOptions = loadScannerOptionsFromConfig(config);
+		this.scanner = new SecretScanner(scannerOptions);
+		this.captureScanner = createCaptureScanner(scannerOptions);
 
 		// Resolve device ID: env var → sync_device table → stable "local" fallback.
 		// Python uses exactly this order and fallback.
@@ -3023,7 +3032,9 @@ export class MemoryStore {
 
 		const rows = limit != null && limit > 0 ? baseQuery.limit(limit).all() : baseQuery.all();
 
-		return rows.map((row) => hydrateRawEvent(row, { source: s, streamId: sid }));
+		return rows.map((row) =>
+			hydrateRawEvent(row, { source: s, streamId: sid, scanner: this.captureScanner }),
+		);
 	}
 
 	/** Read at most four earlier provenance-bearing events from the exact raw stream. */
@@ -3033,7 +3044,12 @@ export class MemoryStore {
 		beforeEventSeq: number,
 	): Record<string, unknown>[] {
 		const [s, sid] = this.normalizeStreamIdentity(source, opencodeSessionId);
-		return loadPriorDelegatedBriefEvents(this.db, { source: s, streamId: sid, beforeEventSeq });
+		return loadPriorDelegatedBriefEvents(this.db, {
+			source: s,
+			streamId: sid,
+			beforeEventSeq,
+			scanner: this.captureScanner,
+		});
 	}
 
 	/** Get or create a flush batch record, preserving the existing idempotency boundary. */
@@ -3374,6 +3390,12 @@ export class MemoryStore {
 			opts.opencodeSessionId,
 		);
 
+		const kept = this.keptCapturedContent(opts.payload, opts.captureContext, {
+			source,
+			streamId,
+			eventType: opts.eventType,
+		});
+
 		const record = () => {
 			const now = nowIso();
 
@@ -3408,15 +3430,8 @@ export class MemoryStore {
 					event_type: opts.eventType,
 					ts_wall_ms: opts.tsWallMs ?? null,
 					ts_mono_ms: opts.tsMonoMs ?? null,
-					payload_json: toJson(opts.payload),
-					capture_context_json: toJsonNullable(
-						normalizeCaptureContext(opts.captureContext, {
-							source,
-							streamId,
-							eventType: opts.eventType,
-							payload: opts.payload,
-						}),
-					),
+					payload_json: toJson(kept.payload),
+					capture_context_json: toJsonNullable(kept.captureContext),
 					created_at: now,
 				})
 				.run();
@@ -3425,6 +3440,18 @@ export class MemoryStore {
 			return true;
 		};
 		return rawEventTransaction(this.db, record, "deferred");
+	}
+
+	/** Checks an event's provenance as sent, then replaces the secrets in its payload. */
+	private keptCapturedContent(
+		content: Record<string, unknown>,
+		captureContext: unknown,
+		event: { source: string; streamId: string; eventType: string },
+	): CapturedContent {
+		// Objects such as URLs hold their text only once they are serialized.
+		const payload = JSON.parse(toJson(content)) as Record<string, unknown>;
+		const provenance = normalizeCaptureContext(captureContext, { ...event, payload });
+		return redactCapturedContent({ payload, captureContext: provenance }, this.captureScanner);
 	}
 
 	private ensureRawEventSession(source: string, streamId: string, updatedAt: string): void {
@@ -3545,26 +3572,27 @@ export class MemoryStore {
 		startSeq: number,
 		createdAt: string,
 	): number {
-		const rows = events.map((event, offset) => ({
-			source,
-			stream_id: streamId,
-			opencode_session_id: streamId,
-			event_id: event.eventId,
-			event_seq: startSeq + offset,
-			event_type: event.eventType,
-			ts_wall_ms: typeof event.tsWallMs === "number" ? event.tsWallMs : null,
-			ts_mono_ms: typeof event.tsMonoMs === "number" ? event.tsMonoMs : null,
-			payload_json: toJson(event.payload),
-			capture_context_json: toJsonNullable(
-				normalizeCaptureContext(event.captureContext, {
-					source,
-					streamId,
-					eventType: event.eventType,
-					payload: event.payload,
-				}),
-			),
-			created_at: createdAt,
-		}));
+		const rows = events.map((event, offset) => {
+			const { eventType } = event;
+			const kept = this.keptCapturedContent(event.payload, event.captureContext, {
+				source,
+				streamId,
+				eventType,
+			});
+			return {
+				source,
+				stream_id: streamId,
+				opencode_session_id: streamId,
+				event_id: event.eventId,
+				event_seq: startSeq + offset,
+				event_type: eventType,
+				ts_wall_ms: typeof event.tsWallMs === "number" ? event.tsWallMs : null,
+				ts_mono_ms: typeof event.tsMonoMs === "number" ? event.tsMonoMs : null,
+				payload_json: toJson(kept.payload),
+				capture_context_json: toJsonNullable(kept.captureContext),
+				created_at: createdAt,
+			};
+		});
 		const result = this.d.insert(schema.rawEvents).values(rows).onConflictDoNothing().run();
 		accountRawEventWrite(this.db, result.changes);
 		return Number(result.changes ?? 0);

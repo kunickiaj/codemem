@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import BetterSqlite3 from "better-sqlite3";
 import { vi } from "vitest";
+import { captureScannerFromConfig } from "./capture-secrets.js";
 import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
 import { buildRawEventEnvelopeFromPiEvent } from "./pi-hooks.js";
 import { ingestRawEvents } from "./raw-event-ingest.js";
@@ -181,7 +182,10 @@ export function addPiConversation(
 	});
 	if (!event) throw new Error("The event was not mapped");
 	const { session_stream_id, project } = event;
-	ingestRawEvents({ db: store.db }, { source: "pi", session_stream_id, project, events: [event] });
+	ingestRawEvents(
+		{ db: store.db, captureScanner: captureScannerFromConfig() },
+		{ source: "pi", session_stream_id, project, events: [event] },
+	);
 	store.db
 		.prepare(`INSERT INTO opencode_sessions(source, stream_id, opencode_session_id, session_id,
 			created_at) VALUES ('pi', 'conversation', 'conversation', ?, '2026-04-01')`)

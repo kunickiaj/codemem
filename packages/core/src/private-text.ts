@@ -157,11 +157,12 @@ export function stripPrivateValues(value: unknown): unknown {
 	if (typeof value === "string") return stripPrivate(value);
 	if (Array.isArray(value)) return value.map(stripPrivateValues);
 	if (value != null && typeof value === "object") {
-		const result: Record<string, unknown> = {};
-		for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-			if (!hasPrivateMarker(key)) result[key] = stripPrivateValues(item);
-		}
-		return result;
+		// Not by assignment: that would make a field named __proto__ the copy's prototype.
+		return Object.fromEntries(
+			Object.entries(value as Record<string, unknown>)
+				.filter(([key]) => !hasPrivateMarker(key))
+				.map(([key, item]) => [key, stripPrivateValues(item)]),
+		);
 	}
 	return value;
 }

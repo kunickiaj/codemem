@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
+import { createCaptureScanner } from "./capture-secrets.js";
 import { connect } from "./db.js";
 import { ingestRawEvents } from "./raw-event-ingest.js";
 import { initTestSchema } from "./test-utils.js";
@@ -11,7 +12,7 @@ const stores: ReturnType<typeof fixture>[] = [];
 function fixture() {
 	const db = connect(":memory:");
 	initTestSchema(db);
-	const store = { db };
+	const store = { db, captureScanner: createCaptureScanner() };
 	const ingest = (request: object) => ingestRawEvents(store, request);
 	const session = (source = "opencode", streamId = "stream") =>
 		db

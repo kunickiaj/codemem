@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createCaptureScanner } from "./capture-secrets.js";
 import { eventToToolEvent } from "./ingest-events.js";
 import { ingest } from "./ingest-pipeline.js";
 import { buildObserverPrompt, buildObserverRepairPrompt } from "./ingest-prompts.js";
@@ -238,7 +239,7 @@ describe("durable writes", () => {
 			],
 		};
 
-		const validated = validateRawEvents(request);
+		const validated = validateRawEvents(request, createCaptureScanner());
 		ingestRawEvents(store, validated.request);
 
 		expect(validated.received).toBe(2);

@@ -40,6 +40,8 @@ const BOOKKEEPING_FIELDS = new Set([
 ]);
 const BRIEF_FIELDS = new Set([...BOOKKEEPING_FIELDS, "prompt_text", "prompt_number", "_adapter"]);
 
+const MAX_BRIEF_CHARS = 64_000;
+
 function briefPayloadText(payload: Record<string, unknown>, streamId: string): string | null {
 	if (Object.keys(payload).some((key) => !BRIEF_FIELDS.has(key))) return null;
 	if (payload._raw_session_id != null && payload._raw_session_id !== streamId) return null;
@@ -47,7 +49,7 @@ function briefPayloadText(payload: Record<string, unknown>, streamId: string): s
 	if (
 		typeof text !== "string" ||
 		!text ||
-		text.length > 64_000 ||
+		text.length > MAX_BRIEF_CHARS ||
 		(payload.type != null && payload.type !== "user_prompt")
 	)
 		return null;
@@ -112,6 +114,34 @@ export function normalizeCaptureContext(
 	};
 }
 
+/** A marker can be longer than the text it replaces, so the end of a full brief is cut. */
+function withinBriefLimit(payload: Record<string, unknown>): Record<string, unknown> {
+	const text = payload.prompt_text;
+	if (typeof text !== "string" || text.length <= MAX_BRIEF_CHARS) return payload;
+	const prompt_text = text.slice(0, MAX_BRIEF_CHARS);
+	const adapter = record(payload._adapter);
+	if (!adapter) return { ...payload, prompt_text };
+	const content = { ...record(adapter.payload), text: prompt_text };
+	return { ...payload, prompt_text, _adapter: { ...adapter, payload: content } };
+}
+
+/**
+ * A payload whose secrets were replaced, with its checked provenance. The digest then covers
+ * the text that is kept, because every reader checks it again. Provenance that was not valid
+ * for the original text is null here and stays null.
+ */
+export function withRedactedBrief(
+	redactedPayload: Record<string, unknown>,
+	context: DelegatedBriefContext | null,
+): { payload: Record<string, unknown>; captureContext: DelegatedBriefContext | null } {
+	if (!context) return { payload: redactedPayload, captureContext: null };
+	const payload = withinBriefLimit(redactedPayload);
+	const text = briefPayloadText(payload, context.child_session_id);
+	if (!text) return { payload, captureContext: null };
+	const brief_sha256 = createHash("sha256").update(text).digest("hex");
+	return { payload, captureContext: { ...context, brief_sha256 } };
+}
+
 export function readCaptureContext(
 	json: string | null,
 	identity: Parameters<typeof normalizeCaptureContext>[1],
@@ -157,18 +187,23 @@ export function promptContextText(event: Record<string, unknown>, text: string):
 	return isDelegatedBrief(event) ? `${DELEGATED_BRIEF_LABEL}: ${text}` : text;
 }
 
-export function isDelegatedBrief(event: Record<string, unknown>): boolean {
+/** The checked provenance of an event that carries it beside its payload fields. */
+export function readFlatCaptureContext(
+	event: Record<string, unknown>,
+): DelegatedBriefContext | null {
 	const { capture_context, ...payload } = event;
 	const context = record(capture_context);
-	if (event.type !== "user_prompt" || typeof context?.child_session_id !== "string") return false;
-	return (
-		normalizeCaptureContext(context, {
-			source: "opencode",
-			streamId: context.child_session_id,
-			eventType: "user_prompt",
-			payload,
-		}) !== null
-	);
+	if (event.type !== "user_prompt" || typeof context?.child_session_id !== "string") return null;
+	return normalizeCaptureContext(context, {
+		source: "opencode",
+		streamId: context.child_session_id,
+		eventType: "user_prompt",
+		payload,
+	});
+}
+
+export function isDelegatedBrief(event: Record<string, unknown>): boolean {
+	return readFlatCaptureContext(event) !== null;
 }
 
 export function partitionDelegatedBriefEvents(events: Record<string, unknown>[]): {

@@ -694,6 +694,42 @@ The tags do not cover:
 - numbers and true/false values inside a tool's structured input or output, which are not text;
 - identifiers that route an event, such as session, event, turn and tool-call IDs and the event type, and transcript file paths, which are stored as sent.
 
+## Secrets in captured activity
+
+codemem looks for secrets in captured prompts, replies, commands and tool output. It replaces each one it finds with a marker such as `[REDACTED:github_pat_classic]` before it stores the event, and before the text goes to the observer model. The rest of the event is kept. codemem keeps no copy of the original text, so a wrong replacement can't be undone.
+
+It recognizes:
+
+- keys with a known format from AWS, GitHub, Google, Slack, Stripe, OpenAI and Anthropic, JSON Web Tokens, and private key blocks;
+- values of 20 or more characters after a name that ends in a word such as `token`, `secret`, `password` or `api_key`, as in `MY_API_TOKEN=...` or `"password": "..."`;
+- values of 20 or more characters in `Authorization: Bearer ...` and `Authorization: Basic ...` headers;
+- passwords of 8 to 256 characters in URLs, as in `postgres://app:...@host`.
+
+These still get through, so rotate a secret that appeared in a session:
+
+- shorter values, unless their format is known;
+- values that repeat only a few characters, because they look like placeholders;
+- passwords given as a separate argument, as in `--password ...`;
+- values made only of letters, with dots or hyphens between them, because they look like names in code. They are still replaced after a plain name such as `token=`;
+- a private key block that was cut off before its last line, and JSON Web Tokens with a header longer than about 2,000 or a payload longer than about 16,000 characters;
+- folder and Project names, the IDs and times of an event, and the names of fields in its data;
+- events stored before you upgraded to a version with this check. They stay unchanged in the database. The check runs on the text that goes to the observer model.
+
+When the Viewer can't be reached, hooks and plugins keep an event in a file on this device until they can deliver it. The check runs on delivery, so that file can contain the original text.
+
+To keep text that is replaced by mistake, or to add your own patterns, use `secret_scanner` in the codemem config file. It applies to captured activity and to memories. Restart the Viewer after changing it.
+
+```json
+{
+  "secret_scanner": {
+    "allowlist": ["example-token-for-the-docs", "/^test-fixture-/"],
+    "rules": [{ "kind": "internal_token", "pattern": "ACME-[A-Z0-9]{10}" }]
+  }
+}
+```
+
+An `allowlist` entry is the exact text to keep, or a regular expression between slashes. `kind` is the name shown in the marker.
+
 ## Memory persistence
 - A session is created per ingest payload.
 - Observations and summaries persist when the observer emits meaningful content.

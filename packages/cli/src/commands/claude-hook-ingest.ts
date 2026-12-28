@@ -14,6 +14,7 @@
 import { readFileSync } from "node:fs";
 import {
 	buildRawEventEnvelopeFromHook,
+	captureScannerFromConfig,
 	connectForWrite,
 	DEFAULT_RAW_EVENT_FLUSH_MAX_EVENTS,
 	flushRawEvents,
@@ -244,7 +245,7 @@ export function directEnqueue(
 		} catch {
 			// sqlite-vec not available — non-fatal for raw event enqueue
 		}
-		const result = ingestRawEvents({ db }, envelope);
+		const result = ingestRawEvents({ db, captureScanner: captureScannerFromConfig() }, envelope);
 		return { inserted: result.inserted, skipped: result.skipped };
 	} finally {
 		db.close();

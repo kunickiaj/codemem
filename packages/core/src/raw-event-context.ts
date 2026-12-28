@@ -5,7 +5,9 @@ import {
 	isDelegatedBriefOnlyBatch,
 	readCaptureContext,
 } from "./capture-context.js";
+import { redactCapturedContent } from "./capture-secrets.js";
 import { columnExists, type Database, fromJson, fromJsonStrict } from "./db.js";
+import type { SecretScanner } from "./secret-scanner.js";
 
 export interface RawEventContextRow {
 	event_seq: number;
@@ -28,6 +30,7 @@ interface AdjacentDelegatedContextOptions {
 	opencodeSessionId: string;
 	startEventSeq: number;
 	extractorVersion: string;
+	scanner: SecretScanner;
 }
 
 interface AdjacentDelegatedContext {
@@ -37,10 +40,17 @@ interface AdjacentDelegatedContext {
 
 const MAX_CONTEXT_ONLY_BATCH_EVENTS = 16;
 
+interface RawEventReader {
+	source: string;
+	streamId: string;
+	/** Replaces secrets in the returned copy. The stored row is not changed. */
+	scanner: SecretScanner;
+}
+
 /** Rebuild an event without trusting similarly named fields inside its payload. */
 export function hydrateRawEvent(
 	row: RawEventContextRow,
-	identity: { source: string; streamId: string },
+	identity: RawEventReader,
 ): Record<string, unknown> {
 	const payload = fromJson(row.payload_json) as Record<string, unknown>;
 	return hydrateRawEventPayload(row, identity, payload);
@@ -49,7 +59,7 @@ export function hydrateRawEvent(
 /** Reject invalid payloads before a maintenance path can persist derived data. */
 export function hydrateRawEventStrict(
 	row: RawEventContextRow,
-	identity: { source: string; streamId: string },
+	identity: RawEventReader,
 ): Record<string, unknown> {
 	if (row.payload_json.length === 0) {
 		throw new Error(`hydrateRawEventStrict: empty payload_json for event_seq ${row.event_seq}`);
@@ -59,7 +69,7 @@ export function hydrateRawEventStrict(
 
 function hydrateRawEventPayload(
 	row: RawEventContextRow,
-	identity: { source: string; streamId: string },
+	{ scanner, ...identity }: RawEventReader,
 	payload: Record<string, unknown>,
 ): Record<string, unknown> {
 	payload.type = payload.type || row.event_type;
@@ -68,13 +78,15 @@ function hydrateRawEventPayload(
 	payload.event_seq = row.event_seq;
 	payload.event_id = row.event_id;
 	delete payload.capture_context;
-	const context = readCaptureContext(row.capture_context_json ?? null, {
+	const provenance = readCaptureContext(row.capture_context_json ?? null, {
 		...identity,
 		eventType: row.event_type,
 		payload,
 	});
-	if (context) payload.capture_context = context;
-	return payload;
+	// Rows stored before captured events were checked may still hold secrets.
+	const kept = redactCapturedContent({ payload, captureContext: provenance }, scanner);
+	if (!kept.captureContext) return kept.payload;
+	return { ...kept.payload, capture_context: kept.captureContext };
 }
 
 /** Legacy readers stay read-only: absent sidecar columns mean unknown provenance. */
@@ -86,11 +98,7 @@ export function rawEventCaptureContextProjection(db: Database): string {
 
 export function loadPriorDelegatedBriefEvents(
 	db: Database,
-	{
-		source,
-		streamId,
-		beforeEventSeq,
-	}: { source: string; streamId: string; beforeEventSeq: number },
+	{ source, streamId, beforeEventSeq, scanner }: RawEventReader & { beforeEventSeq: number },
 ): Record<string, unknown>[] {
 	if (source !== "opencode" || !columnExists(db, "raw_events", "capture_context_json")) return [];
 	const rows = db
@@ -99,7 +107,7 @@ export function loadPriorDelegatedBriefEvents(
 		WHERE source = ? AND stream_id = ? AND event_seq < ? AND capture_context_json IS NOT NULL
 		ORDER BY event_seq DESC LIMIT 4`)
 		.all(source, streamId, beforeEventSeq) as RawEventContextRow[];
-	return rows.reverse().map((row) => hydrateRawEvent(row, { source, streamId }));
+	return rows.reverse().map((row) => hydrateRawEvent(row, { source, streamId, scanner }));
 }
 
 function completedBatchEndingAt(
@@ -128,7 +136,7 @@ function completedBatchEndingAt(
 
 function loadBatchEvents(
 	db: Database,
-	identity: { source: string; streamId: string },
+	identity: RawEventReader,
 	batch: FlushBatchRange,
 	maxEventCount: number,
 ): Record<string, unknown>[] {
@@ -161,6 +169,7 @@ export function resolveAdjacentDelegatedContext(
 		opencodeSessionId,
 		startEventSeq,
 		extractorVersion,
+		scanner,
 	}: AdjacentDelegatedContextOptions,
 ): AdjacentDelegatedContext {
 	if (
@@ -180,7 +189,7 @@ export function resolveAdjacentDelegatedContext(
 	while (remainingEventCount > 0) {
 		const batch = completedBatchEndingAt(db, identity, precedingEventSeq, extractorVersion);
 		if (!batch) return { briefs: [], hasDelegatedTask: false };
-		const events = loadBatchEvents(db, { source, streamId }, batch, remainingEventCount);
+		const events = loadBatchEvents(db, { source, streamId, scanner }, batch, remainingEventCount);
 		if (events.length === 0) return { briefs: [], hasDelegatedTask: false };
 		if (isDelegatedBriefOnlyBatch(events)) {
 			const delegatedEvents = events.filter(isDelegatedBrief);
