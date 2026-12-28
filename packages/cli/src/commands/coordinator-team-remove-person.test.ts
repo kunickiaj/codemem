@@ -248,7 +248,9 @@ it("shows the Projects filed in each Space, without control characters", async (
 
 	const text = await removePerson();
 
-	expect(text).toContain("Projects filed in these Spaces:\n  family: none\n  work: garden [2J");
+	expect(text).toContain(
+		'Projects filed in these Spaces:\n  family: no Projects\n  work:\n    "garden [2J"',
+	);
 	expect(text).not.toContain("weren't checked");
 });
 

@@ -42,3 +42,7 @@ export async function readAccessNames(groupId: string, options: Options): Promis
 		db.close();
 	}
 }
+
+/** A Project's name in quotes, so that it can't pass for a list or for the words around it. */
+export const quotedProject = ({ projectName }: { readonly projectName: string }) =>
+	JSON.stringify(plain(projectName));

@@ -1,6 +1,6 @@
 /** The words for removing a person from a Team. */
 import type { OwnEntriesResult, SpaceDevice, TeamMemberRemovalPreview } from "@codemem/core";
-import { plain } from "./access-names.js";
+import { plain, quotedProject } from "./access-names.js";
 
 type Names = ReadonlyMap<string, string>;
 type OwnSpace = NonNullable<TeamMemberRemovalPreview["ownEntries"]>["spaces"][number];
@@ -35,12 +35,11 @@ export const PROJECTS_UNCHECKED =
 	"This coordinator is older, so the Projects filed in these Spaces weren't checked. Update it to add that check.";
 
 /** What the devices receive in a Space, or nothing when its Projects weren't listed. */
-const projectLine = ({ projects, ...space }: OwnSpace) =>
-	projects === null
-		? []
-		: [
-				`${spaceName(space)}: ${projects.map(({ projectName }) => plain(projectName)).join(", ") || "none"}`,
-			];
+function projectLines({ projects, ...space }: OwnSpace): string[] {
+	if (projects === null) return [];
+	if (projects.length === 0) return [`${spaceName(space)}: no Projects`];
+	return [`${spaceName(space)}:`, ...projects.map((project) => `  ${quotedProject(project)}`)];
+}
 
 /** Others who get or lose access when the person's devices are taken out. */
 function othersLines({ label, scopeId, devices, gains, loses, refusedHere }: OwnSpace): string[] {
@@ -80,7 +79,7 @@ export function removalPreviewText(preview: TeamMemberRemovalPreview): string {
 				.filter((space) => !space.holdsTeamProjects)
 				.map((space) => `${spaceName(space)}: ${deviceNames(space.devices)}`),
 		),
-		...block("Projects filed in these Spaces:", spaces.flatMap(projectLine)),
+		...block("Projects filed in these Spaces:", spaces.flatMap(projectLines)),
 		...block("Also changes:", spaces.flatMap(othersLines)),
 		...block(
 			"Nobody knows who owns these devices. If one is theirs, take it out with domain access:",

@@ -116,16 +116,27 @@ it("shows what a change does, asks, and saves it", async () => {
 
 it("shows the Projects filed in the Space, without control characters", async () => {
 	setTerminal(false);
-	expect(await access("--add-device", "phone")).toContain("Projects filed in this Space:\n  none");
+	expect(await access("--add-device", "phone")).toContain("No Projects are filed in this Space.");
 	file("garden\u001b[2J");
 	messages.length = 0;
 	expect(await access("--add-device", "phone")).toContain(
-		"Projects filed in this Space:\n  garden [2J",
+		'Projects filed in this Space:\n  "garden [2J"',
 	);
 	messages.length = 0;
 	expect(JSON.parse(await access("--add-device", "phone", "--json"))).toMatchObject({
 		projects: [{ project_name: "garden\u001b[2J", revision: 3 }],
 	});
+});
+
+it.each<[string[], string]>([
+	[["none"], 'Projects filed in this Space:\n  "none"'],
+	[["alpha, beta"], 'Projects filed in this Space:\n  "alpha, beta"'],
+	[["alpha", "beta"], 'Projects filed in this Space:\n  "alpha"\n  "beta"'],
+])("shows %j so that it can't be read as another list", async (projects, shown) => {
+	setTerminal(false);
+	for (const project of projects) file(project);
+
+	expect(await access("--add-device", "phone")).toContain(shown);
 });
 
 it("says to review again when the filed Projects changed", async () => {

@@ -5,7 +5,7 @@ import type {
 	SpaceAccessReview,
 	SpaceAudienceView,
 } from "@codemem/core";
-import { type AccessNames, nameWithId, plain } from "./access-names.js";
+import { type AccessNames, nameWithId, plain, quotedProject } from "./access-names.js";
 
 type Refusal = RefusedHere["refusals"][number];
 type Loss = SpaceAccessReview["preview"]["lostAccess"][number];
@@ -60,8 +60,8 @@ export const PROJECTS_UNCHECKED =
 /** The Projects that a device with access receives, or nothing when they weren't listed. */
 function projectLines({ projects }: SpaceAccessReview): string[] {
 	if (projects === null) return [];
-	const names = projects.map(({ projectName }) => plain(projectName));
-	return section("Projects filed in this Space:", names.length > 0 ? names : ["none"]);
+	if (projects.length === 0) return ["No Projects are filed in this Space."];
+	return section("Projects filed in this Space:", projects.map(quotedProject));
 }
 
 /** What a change to one Space does. */
