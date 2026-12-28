@@ -117,13 +117,13 @@ describe("removing a person in an adopted group", () => {
 		await reviewRemoval();
 		expect(radio("Team notes", "Remove access").checked).toBe(true);
 		expect(radio("Personal", "Remove access").checked).toBe(false);
-		expect(radio("Personal", "Keep access").checked).toBe(false);
+		expect(radio("Personal", "Don't remove").checked).toBe(false);
 		expect(button("Remove Casey").disabled).toBe(true);
 		expect(mount.textContent).toContain("also removes it for: Unnamed device (device-b)");
 		expect(mount.textContent).toContain("Old laptop (device-o)");
 		expect(mount.textContent).toContain("reusing them: Gone");
 
-		act(() => radio("Personal", "Keep access").click());
+		act(() => radio("Personal", "Don't remove").click());
 		answers.commit?.push(Response.json(COMMIT));
 		await press("Remove Casey");
 
@@ -180,6 +180,67 @@ describe("removing a person in an adopted group", () => {
 		answers.preview?.push(Response.json(error, { status: 409 }));
 		await press("Check again");
 		expect(mount.textContent).toContain("none of their devices has its own access to a Space");
+	});
+});
+
+describe("what the removal review remembers and claims", () => {
+	const notesAndOther = [space("Team notes", true), space("Other notes", true)];
+	const twoSpaces = { ...PREVIEW, ownEntries: { ...PREVIEW.ownEntries, spaces: notesAndOther } };
+	const failedInOther = {
+		...COMMIT,
+		state: "incomplete",
+		ownEntries: {
+			checked: true,
+			kept: [{ scopeId: "space-Team notes", deviceId: "device-casey" }],
+			remaining: [{ scopeId: "space-Other notes", deviceId: "device-casey", problem: null }],
+		},
+	};
+
+	it("keeps the choice not to remove when the removal is reviewed again", async () => {
+		await reviewRemoval(twoSpaces);
+		act(() => radio("Team notes", "Don't remove").click());
+		answers.commit?.push(Response.json(failedInOther));
+		await press("Remove Casey");
+		answers.preview?.push(Response.json({ ...twoSpaces, alreadyRemoved: true }));
+		await press("Check again");
+
+		expect(radio("Team notes", "Don't remove").checked).toBe(true);
+		expect(radio("Other notes", "Remove access").checked).toBe(true);
+	});
+
+	it("asks again when a kept device's recorded owners changed", async () => {
+		await reviewRemoval(twoSpaces);
+		act(() => radio("Team notes", "Don't remove").click());
+		answers.commit?.push(Response.json(failedInOther));
+		await press("Remove Casey");
+		const spaces = [space("Team notes", true, ["Bea"]), space("Other notes", true)];
+		answers.preview?.push(
+			Response.json({ ...twoSpaces, ownEntries: { ...PREVIEW.ownEntries, spaces } }),
+		);
+		await press("Check again");
+
+		expect(radio("Team notes", "Don't remove").checked).toBe(false);
+		expect(radio("Team notes", "Remove access").checked).toBe(false);
+	});
+
+	it("doesn't say that a device not removed still has access", async () => {
+		await reviewRemoval(twoSpaces);
+		act(() => radio("Team notes", "Don't remove").click());
+		answers.commit?.push(Response.json(failedInOther));
+		await press("Remove Casey");
+
+		expect(mount.textContent).toContain("Not removed, as you chose:");
+		expect(mount.textContent).toContain("Removing someone from a Team can still end");
+		expect(mount.textContent).not.toContain("Access you kept");
+	});
+
+	it("tells Spaces with the same name apart by ID", async () => {
+		const spaces = [space("Notes", true), { ...space("Notes", true), scopeId: "space-second" }];
+		await reviewRemoval({ ...PREVIEW, ownEntries: { ...PREVIEW.ownEntries, spaces } });
+
+		expect([...mount.querySelectorAll("legend")].map((legend) => legend.textContent)).toEqual(
+			expect.arrayContaining(["Notes (space-Notes)", "Notes (space-second)"]),
+		);
 	});
 
 	it("rejects an answer whose Spaces it can't read", async () => {

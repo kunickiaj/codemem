@@ -43,6 +43,42 @@ export function decisionsFor(
 	return decided.length === all.length ? decided : null;
 }
 
+/**
+ * The choices for a new review of the same removal. A choice not to remove stays while the device's
+ * recorded owners are the ones shown when it was made. When they changed, it has no preset.
+ */
+export function carriedChoices(
+	before: { entries: OwnEntries | undefined; choices: Choices },
+	entries: OwnEntries | undefined,
+): Choices {
+	const next = new Map(presetChoices(entries));
+	const owners = (of: OwnEntries | undefined) =>
+		new Map(
+			(of ? entriesOf(of) : []).map((entry) => [
+				choiceKey(entry),
+				JSON.stringify(entry.device.otherOwners.map((owner) => owner.identityId)),
+			]),
+		);
+	const reviewed = owners(before.entries);
+	for (const [key, shown] of owners(entries)) {
+		if (before.choices.get(key) !== "keep") continue;
+		if (reviewed.get(key) === shown) next.set(key, "keep");
+		else next.delete(key);
+	}
+	return next;
+}
+
+/** A Space's name, with its ID when another listed Space has the same name. */
+function spaceNames({ spaces }: OwnEntries): (scopeId: string) => string {
+	const labels = new Map(spaces.map((space) => [space.scopeId, space.label]));
+	const all = [...labels.values()];
+	return (scopeId) => {
+		const label = labels.get(scopeId);
+		if (!label) return scopeId;
+		return all.indexOf(label) === all.lastIndexOf(label) ? label : `${label} (${scopeId})`;
+	};
+}
+
 /** The first characters of an ID, as many as tell it apart from the others shown. */
 function shortId(deviceId: string, shown: readonly string[]): string {
 	let length = 8;
@@ -77,6 +113,7 @@ interface ReviewProps {
 export function OwnEntriesReview(props: ReviewProps) {
 	const { entries, personName } = props;
 	const label = deviceLabels(entries);
+	const spaceName = spaceNames(entries);
 	const teamSpaces = entries.spaces.filter((space) => space.holdsTeamProjects);
 	const otherSpaces = entries.spaces.filter((space) => !space.holdsTeamProjects);
 	const group = (title: string, spaces: OwnEntriesInSpace[]) =>
@@ -84,7 +121,13 @@ export function OwnEntriesReview(props: ReviewProps) {
 			<>
 				<h3>{title}</h3>
 				{spaces.map((space) => (
-					<SpaceChoices {...props} key={space.scopeId} label={label} space={space} />
+					<SpaceChoices
+						{...props}
+						key={space.scopeId}
+						label={label}
+						space={space}
+						spaceName={spaceName(space.scopeId)}
+					/>
 				))}
 			</>
 		);
@@ -116,15 +159,19 @@ export function OwnEntriesReview(props: ReviewProps) {
 	);
 }
 
-type SpaceProps = ReviewProps & { label: (deviceId: string) => string; space: OwnEntriesInSpace };
+type SpaceProps = ReviewProps & {
+	label: (deviceId: string) => string;
+	space: OwnEntriesInSpace;
+	spaceName: string;
+};
 
 function SpaceChoices(props: SpaceProps) {
-	const { label, space } = props;
+	const { label, space, spaceName } = props;
 	const theirs = new Set(space.devices.map((device) => device.deviceId));
 	const alsoLoses = space.loses.filter((deviceId) => !theirs.has(deviceId));
 	return (
 		<fieldset>
-			<legend>{space.label || space.scopeId}</legend>
+			<legend>{spaceName}</legend>
 			{space.devices.map((device) => (
 				<DeviceChoice {...props} device={device} key={device.deviceId} />
 			))}
@@ -174,7 +221,7 @@ function DeviceChoice(props: SpaceProps & { device: OwnEntryDevice }) {
 				</p>
 			) : null}
 			{radio("take_out", "Remove access")}
-			{radio("keep", "Keep access")}
+			{radio("keep", "Don't remove")}
 		</div>
 	);
 }
@@ -205,9 +252,9 @@ export function OwnEntriesOutcome({
 	reviewed: OwnEntries;
 }) {
 	const label = deviceLabels(reviewed);
-	const spaces = new Map(reviewed.spaces.map((space) => [space.scopeId, space.label]));
+	const spaceName = spaceNames(reviewed);
 	const where = ({ deviceId, scopeId }: SpaceDevice) =>
-		`${label(deviceId)} in ${spaces.get(scopeId) || scopeId}`;
+		`${label(deviceId)} in ${spaceName(scopeId)}`;
 	return (
 		<>
 			{result.checked ? null : (
@@ -230,12 +277,16 @@ export function OwnEntriesOutcome({
 			) : null}
 			{result.kept.length > 0 ? (
 				<>
-					<p className="small">Access you kept:</p>
+					<p className="small">Not removed, as you chose:</p>
 					<ul>
 						{result.kept.map((entry) => (
 							<li key={choiceKey(entry)}>{where(entry)}</li>
 						))}
 					</ul>
+					<p className="small">
+						Removing someone from a Team can still end a device's access. Review each Space's access
+						to confirm who has it.
+					</p>
 				</>
 			) : null}
 		</>

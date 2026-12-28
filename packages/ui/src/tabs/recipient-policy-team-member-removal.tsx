@@ -6,6 +6,7 @@ import type { TeamInvitationRevokeResult } from "../lib/api/team-member-removal"
 import type { OwnEntryDecision, SpaceDevice } from "../lib/api/team-member-removal-own-entries";
 import {
 	type Choices,
+	carriedChoices,
 	choose,
 	decisionsFor,
 	OwnEntriesOutcome,
@@ -89,6 +90,7 @@ type Step =
 			result: api.TeamMemberRemovalCommit;
 			/** The review, to name what the result lists. */
 			reviewed: api.TeamMemberRemovalPreview;
+			choices: Choices;
 	  };
 
 export interface RemovableMember {
@@ -150,7 +152,7 @@ function useTeamMemberRemoval(input: {
 				committing: true,
 			}),
 		onCheckAgain: (current: DoneState) =>
-			run(async () => setStep(await review(actions, teamId, current.reviewed.identityId))),
+			run(async () => setStep(await reviewAgain(actions, teamId, current))),
 		onDecide: (current: ReviewState, entry: SpaceDevice, decision: OwnEntryDecision["decision"]) =>
 			setStep({ ...current, choices: choose(current.choices, entry, decision) }),
 		onRetry: (current: DoneState) =>
@@ -162,6 +164,17 @@ function useTeamMemberRemoval(input: {
 
 type ReviewState = Extract<Step, { kind: "review" }>;
 type DoneState = Extract<Step, { kind: "done" }>;
+
+/** Reviews an unfinished removal again, without forgetting what the person chose not to remove. */
+async function reviewAgain(
+	actions: TeamMemberRemovalActions,
+	teamId: string,
+	{ reviewed, choices }: DoneState,
+): Promise<ReviewState> {
+	const next = await review(actions, teamId, reviewed.identityId);
+	const before = { entries: reviewed.ownEntries, choices };
+	return { ...next, choices: carriedChoices(before, next.preview.ownEntries) };
+}
 
 async function review(
 	actions: TeamMemberRemovalActions,
@@ -189,7 +202,8 @@ async function commitReviewed(
 				}
 			: {}),
 	});
-	return { kind: "done", name: current.preview.displayName, result, reviewed: current.preview };
+	const { preview, choices } = current;
+	return { kind: "done", name: preview.displayName, result, reviewed: preview, choices };
 }
 
 async function retryFailedRevokes(
@@ -433,7 +447,7 @@ function ReviewStep({
 				/>
 				{undecided ? (
 					<p className="small">
-						To continue, choose Remove access or Keep access for every device.
+						To continue, choose Remove access or Don't remove for every device.
 					</p>
 				) : null}
 				<Status busy={busy} busyText={`Removing ${preview.displayName}…`} error={error} />
