@@ -253,7 +253,8 @@ function updateInviteConfig(opts: {
 	};
 }
 
-function coordinatorRemoteTarget(config = readCodememConfigFile()): {
+/** The admin secret in the environment comes before the one in the config. */
+export function coordinatorRemoteTarget(config = readCodememConfigFile()): {
 	remoteUrl: string | null;
 	adminSecret: string | null;
 } {

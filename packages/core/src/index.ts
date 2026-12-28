@@ -163,6 +163,7 @@ export {
 	coordinatorListScopeMembershipsAction,
 	coordinatorListScopesAction,
 	coordinatorQualifyOwnerAction,
+	coordinatorRemoteTarget,
 	coordinatorRemoveDeviceAction,
 	coordinatorRenameDeviceAction,
 	coordinatorRenameGroupAction,

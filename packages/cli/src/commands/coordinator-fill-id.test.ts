@@ -6,11 +6,12 @@ import { buildCoordinatorCommand } from "./coordinator.js";
 const ORIGIN = "https://coordinator.example.test";
 const SECRET = "fixture-admin";
 const url = vi.hoisted(() => ({ current: "" }));
+const configured = vi.hoisted(() => ({ secret: "" }));
 vi.mock("@codemem/core", async (original) => ({
 	...(await original<typeof import("@codemem/core")>()),
 	readCodememConfigFile: () => ({
 		sync_coordinator_url: url.current,
-		sync_coordinator_admin_secret: SECRET,
+		sync_coordinator_admin_secret: configured.secret,
 	}),
 }));
 vi.mock("@clack/prompts", { spy: true });
@@ -22,6 +23,8 @@ let store: BetterSqliteCoordinatorStore;
 beforeEach(async () => {
 	process.exitCode = undefined;
 	url.current = ORIGIN;
+	configured.secret = SECRET;
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET", undefined);
 	store = new BetterSqliteCoordinatorStore(":memory:");
 	vi.spyOn(store, "close").mockResolvedValue();
 	vi.spyOn(console, "log").mockImplementation(() => {});
@@ -37,6 +40,7 @@ afterEach(() => {
 	store.db.close();
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
+	vi.unstubAllEnvs();
 });
 
 function serveWith(options: { spaceCoordinatorId?: string }) {
@@ -140,6 +144,19 @@ it.each([
 	if (requests) expect(fetched.mock.lastCall?.[0]).toMatch(/[^/]\/v1\/admin\/groups\/team\//u);
 	expect(answer().error).toBe(error);
 });
+
+it.each(["", "stale-secret"])(
+	"takes the admin secret from the environment before the config's '%s'",
+	async (inConfig) => {
+		configured.secret = inConfig;
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET", SECRET);
+		await run("--json");
+		expect(answer()).toMatchObject({
+			applied: false,
+			after: { scope: { coordinator_id: ORIGIN } },
+		});
+	},
+);
 
 it("doesn't claim that nothing changed when the answer to a write is lost", async () => {
 	vi.stubGlobal("fetch", () => Promise.reject(new Error("connection lost")));

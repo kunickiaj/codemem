@@ -6,6 +6,7 @@
 import * as p from "@clack/prompts";
 import {
 	CoordinatorUrlRefusedError,
+	coordinatorRemoteTarget,
 	coordinatorSpaceCoordinatorIdAction,
 	readCodememConfigFile,
 	readCodememConfigFileAtPath,
@@ -24,7 +25,8 @@ interface Options {
 }
 
 const MESSAGES: Record<string, string> = {
-	configuration_unavailable: "Select a coordinator config with a URL and an admin secret.",
+	configuration_unavailable:
+		"Set the coordinator URL and the admin secret in the codemem config. CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET also sets the secret.",
 	coordinator_id_not_configured:
 		"This coordinator has no ID in its configuration. Set one, restart it, then try again.",
 	group_not_found: "The coordinator has no such group.",
@@ -53,8 +55,7 @@ function target(options: Options) {
 	const config = options.config
 		? readCodememConfigFileAtPath(options.config)
 		: readCodememConfigFile();
-	const remoteUrl = String(config.sync_coordinator_url ?? "").trim();
-	const adminSecret = String(config.sync_coordinator_admin_secret ?? "").trim();
+	const { remoteUrl, adminSecret } = coordinatorRemoteTarget(config);
 	if (!remoteUrl || !adminSecret)
 		throw new SpaceCoordinatorIdError("configuration_unavailable", []);
 	return { remoteUrl, adminSecret };

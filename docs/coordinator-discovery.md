@@ -97,10 +97,11 @@ its members. Roles, statuses and epochs don't change, and no device gains or los
 codemem coordinator domain fill-coordinator-id team-alpha acme-work
 ```
 
-The command talks to a running coordinator, with the URL and admin secret from the codemem config. It shows
-the members and asks before it writes. With `--json`, or outside a terminal, it only prints the preview. Run
-it again with `--digest <digest>` to write exactly that preview. `--undo` takes the ID out of the domain and
-all its members again, also those who joined later.
+The command talks to a running coordinator, with the URL and admin secret from the codemem config, or the
+secret from `CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET`. It shows the members and asks before it writes. With
+`--json`, or outside a terminal, it only prints the preview. Run it again with `--digest <digest>` to
+write exactly that preview. `--undo` takes the ID out of the domain and all its members again, also those
+who joined later.
 
 It changes nothing and names the reason when:
 
