@@ -1,0 +1,344 @@
+import {
+	coordinatorReadSpaceAudienceAction,
+	type SpaceAudienceView,
+} from "./coordinator-access-edit-client.js";
+import {
+	coordinatorListDevicesAction,
+	coordinatorListScopesAction,
+} from "./coordinator-actions.js";
+import { CoordinatorAccessEditError } from "./coordinator-signed-admin-request.js";
+import type { CoordinatorEnrollment, CoordinatorScope } from "./coordinator-store-contract.js";
+import type { Database } from "./db.js";
+import {
+	reviewSpaceAccess,
+	SpaceAccessChangeError,
+	type SpaceAccessContext,
+	type SpaceSaveOutcome,
+	saveSpaceAccess,
+} from "./space-access-edit.js";
+import { teamProjectsHeldInScope } from "./team-member-removal-admission.js";
+
+/*
+ * The entries that devices have of their own in the Spaces of an adopted group. Removing a person
+ * from a Team, or leaving a device out of it, ends only access that comes from the Team. An
+ * adoption gives each device its own entry, so these have to be taken out as well.
+ */
+
+export interface SpaceDevice {
+	readonly scopeId: string;
+	readonly deviceId: string;
+}
+
+export interface OwnEntriesInSpace {
+	readonly scopeId: string;
+	readonly label: string;
+	readonly devices: readonly {
+		readonly deviceId: string;
+		readonly displayName: string;
+		/** Other people whom a record names as the owner. Then it may not be this person's device. */
+		readonly otherOwners: readonly { readonly identityId: string; readonly displayName: string }[];
+	}[];
+	/** This device's records put one of the Team's Projects in the Space. */
+	readonly holdsTeamProjects: boolean;
+	/** Who gets and who loses access when all of these devices are taken out. */
+	readonly gains: readonly string[];
+	readonly loses: readonly string[];
+	/** Devices that would get access and that this device refuses. The Space can't be saved then. */
+	readonly refusedHere: readonly string[];
+}
+
+export interface OwnEntries {
+	readonly spaces: readonly OwnEntriesInSpace[];
+	/** Devices with their own entry that neither this device nor the coordinator ties to a person. */
+	readonly withoutOwner: readonly {
+		readonly deviceId: string;
+		readonly displayName: string;
+		readonly scopeIds: readonly string[];
+	}[];
+	/** Nobody can read or change who is in an archived Space. */
+	readonly archivedSpaces: readonly { readonly scopeId: string; readonly label: string }[];
+}
+
+/** What the admin wants for one device in one Space. */
+export interface OwnEntryDecision extends SpaceDevice {
+	readonly decision: "take_out" | "keep";
+}
+
+export interface OwnEntriesResult {
+	/** Every entry is gone, except the ones that the admin kept. Never true without `checked`. */
+	readonly complete: boolean;
+	/** The Spaces could be read again after the last change. */
+	readonly checked: boolean;
+	readonly kept: readonly SpaceDevice[];
+	/** Entries that are still there, or that may be. `problem` is a code. */
+	readonly remaining: readonly (SpaceDevice & { readonly problem: string | null })[];
+}
+
+const OWNERS_HERE_SQL = `SELECT device_id, identity_id FROM identity_devices
+	UNION SELECT peer_device_id, actor_id FROM sync_peers WHERE actor_id IS NOT NULL`;
+
+type Owners = ReadonlyMap<string, ReadonlySet<string>>;
+
+/**
+ * Everybody whom a record names as the owner of a device: this device's records, the enrollments
+ * and the ownership records. They can disagree, and then the admin has to decide.
+ */
+function ownersOf(db: Database, enrolled: readonly CoordinatorEnrollment[]): Owners {
+	const owners = new Map<string, Set<string>>();
+	const add = (deviceId: string, identityId: string | null | undefined) => {
+		if (identityId) owners.set(deviceId, (owners.get(deviceId) ?? new Set()).add(identityId));
+	};
+	for (const [deviceId, identityId] of db.prepare(OWNERS_HERE_SQL).raw().all() as string[][])
+		add(deviceId ?? "", identityId);
+	for (const row of enrolled) {
+		add(row.device_id, row.identity_id);
+		add(row.device_id, row.ownership_identity_id);
+	}
+	return owners;
+}
+
+const ownEntries = ({ entries }: SpaceAudienceView) =>
+	entries.flatMap((entry) => (entry.kind === "device" ? [entry.deviceId] : []));
+
+interface ReadSpace {
+	readonly space: CoordinatorScope;
+	readonly deviceIds: readonly string[];
+}
+
+/** Every active Space of the group with the devices that have their own entry in it. */
+async function readActiveSpaces(
+	{ target }: SpaceAccessContext,
+	groupId: string,
+	spaces: readonly CoordinatorScope[],
+): Promise<ReadSpace[]> {
+	const read: ReadSpace[] = [];
+	for (const space of spaces.filter(({ status }) => status === "active")) {
+		const view = await coordinatorReadSpaceAudienceAction(target, {
+			groupId,
+			scopeId: space.scope_id,
+		});
+		read.push({ space, deviceIds: ownEntries(view) });
+	}
+	return read;
+}
+
+const listEnrolled = ({ target }: SpaceAccessContext, groupId: string) =>
+	coordinatorListDevicesAction({
+		groupId,
+		includeDisabled: true,
+		remoteUrl: target.remoteUrl,
+		adminSecret: target.adminSecret,
+	});
+
+async function listSpaces({ target }: SpaceAccessContext, groupId: string) {
+	const spaces = await coordinatorListScopesAction({
+		groupId,
+		remoteUrl: target.remoteUrl,
+		adminSecret: target.adminSecret,
+		includeInactive: true,
+		requireList: true,
+	});
+	// A Space without a status would be left out as if it were archived.
+	if (spaces.some(({ scope_id, status }) => !scope_id || !status))
+		throw new Error("coordinator_response_invalid");
+	return spaces;
+}
+
+export interface OwnEntriesInput {
+	readonly groupId: string;
+	readonly teamId: string;
+	/** The person whose devices are looked for. */
+	readonly identityId: string;
+}
+
+/** Finds the entries of the person's devices, and what taking them out would do. Saves nothing. */
+export async function readOwnEntries(
+	context: SpaceAccessContext,
+	{ groupId, teamId, identityId }: OwnEntriesInput,
+): Promise<OwnEntries> {
+	const { db } = context;
+	const enrolled = await listEnrolled(context, groupId);
+	const all = await listSpaces(context, groupId);
+	const read = await readActiveSpaces(context, groupId, all);
+	const names = new Map(enrolled.map((row) => [row.device_id, row.display_name]));
+	const named = (deviceId: string) => ({ deviceId, displayName: names.get(deviceId) ?? deviceId });
+
+	const owners = ownersOf(db, enrolled);
+	const personName = db.prepare("SELECT display_name FROM actors WHERE actor_id = ?").pluck();
+	const withOwners = (deviceId: string) => ({
+		...named(deviceId),
+		otherOwners: [...(owners.get(deviceId) ?? [])]
+			.filter((owner) => owner !== identityId)
+			.sort()
+			.map((owner) => ({
+				identityId: owner,
+				displayName: (personName.get(owner) as string | undefined) ?? owner,
+			})),
+	});
+	const spaces: OwnEntriesInSpace[] = [];
+	for (const { space, deviceIds } of read) {
+		const removeDeviceIds = deviceIds.filter((id) => owners.get(id)?.has(identityId));
+		if (removeDeviceIds.length === 0) continue;
+		const scopeId = space.scope_id;
+		const change = { groupId, scopeId, addDeviceIds: [], removeDeviceIds };
+		const [review] = (await reviewSpaceAccess(context, [change])).spaces;
+		spaces.push({
+			scopeId,
+			label: space.label,
+			devices: removeDeviceIds.map(withOwners),
+			holdsTeamProjects: teamProjectsHeldInScope(db, scopeId)(teamId).length > 0,
+			gains: review?.preview.gains ?? [],
+			loses: review?.preview.loses ?? [],
+			refusedHere: review?.refusedHere.map(({ deviceId }) => deviceId) ?? [],
+		});
+	}
+
+	const unowned = new Set(
+		read.flatMap(({ deviceIds }) => deviceIds).filter((id) => !owners.has(id)),
+	);
+	return {
+		spaces,
+		withoutOwner: [...unowned].sort().map((deviceId) => ({
+			...named(deviceId),
+			scopeIds: read
+				.filter(({ deviceIds }) => deviceIds.includes(deviceId))
+				.map(({ space }) => space.scope_id),
+		})),
+		archivedSpaces: all
+			.filter(({ status }) => status !== "active")
+			.map(({ scope_id, label }) => ({ scopeId: scope_id, label })),
+	};
+}
+
+const isSame = (a: SpaceDevice) => (b: SpaceDevice) =>
+	a.scopeId === b.scopeId && a.deviceId === b.deviceId;
+
+/** The admin decides about each entry that the review named, once, and about nothing else. */
+export function decisionsMatch(
+	{ spaces }: Pick<OwnEntries, "spaces">,
+	decisions: readonly OwnEntryDecision[],
+): boolean {
+	const found = spaces.flatMap(({ scopeId, devices }) =>
+		devices.map(({ deviceId }) => ({ scopeId, deviceId })),
+	);
+	return (
+		found.length === decisions.length &&
+		found.every((entry) => decisions.filter(isSame(entry)).length === 1)
+	);
+}
+
+const problemOf = (error: unknown): string =>
+	error instanceof CoordinatorAccessEditError || error instanceof SpaceAccessChangeError
+		? error.code
+		: "save_failed";
+
+const isWithin = (now: readonly string[], reviewed: readonly string[]) =>
+	now.every((deviceId) => reviewed.includes(deviceId));
+
+/** Whether a device is no longer the person's, or is now also recorded as somebody new's. */
+function hasOwnerChanged(
+	owners: Owners,
+	identityId: string,
+	{ deviceId, otherOwners }: OwnEntriesInSpace["devices"][number],
+): boolean {
+	const now = owners.get(deviceId) ?? new Set();
+	const reviewed = [identityId, ...otherOwners.map((owner) => owner.identityId)];
+	return !now.has(identityId) || !isWithin([...now], reviewed);
+}
+
+/** Takes the devices out, unless that would now do more than the admin has reviewed. */
+async function takeOut(
+	context: SpaceAccessContext,
+	{ groupId, identityId }: OwnEntriesInput,
+	reviewed: OwnEntriesInSpace,
+	removeDeviceIds: readonly string[],
+): Promise<string | null> {
+	const { scopeId } = reviewed;
+	try {
+		const change = { groupId, scopeId, addDeviceIds: [], removeDeviceIds };
+		const review = await reviewSpaceAccess(context, [change]);
+		const [space] = review.spaces;
+		if (
+			!space ||
+			!isWithin(space.preview.gains, reviewed.gains) ||
+			!isWithin(space.preview.loses, reviewed.loses)
+		)
+			return "audience_plan_changed";
+		const owners = ownersOf(context.db, await listEnrolled(context, groupId));
+		const leaving = reviewed.devices.filter(({ deviceId }) => removeDeviceIds.includes(deviceId));
+		if (leaving.some((device) => hasOwnerChanged(owners, identityId, device)))
+			return "device_owner_changed";
+		const [outcome] = await saveSpaceAccess(context, review, { adminDevicesUpgraded: false });
+		return outcome ? problemOfOutcome(outcome) : "save_failed";
+	} catch (error) {
+		return problemOf(error);
+	}
+}
+
+function problemOfOutcome(outcome: SpaceSaveOutcome): string | null {
+	if (outcome.state === "saved") return null;
+	if (outcome.state === "unknown") return "outcome_unknown";
+	return outcome.state === "not_saved" ? problemOf(outcome.error) : "save_failed";
+}
+
+/**
+ * Takes out what the admin decided, and goes on after a Space that can't be saved. Then it reads
+ * the Spaces again, because only the coordinator can say that no entry is left.
+ */
+export async function takeOutOwnEntries(
+	context: SpaceAccessContext,
+	input: OwnEntriesInput & {
+		readonly reviewed: OwnEntries;
+		readonly decisions: readonly OwnEntryDecision[];
+	},
+): Promise<OwnEntriesResult> {
+	const { reviewed, decisions } = input;
+	const problems = new Map<string, string | null>();
+	const pick = (wanted: OwnEntryDecision["decision"]): SpaceDevice[] =>
+		decisions
+			.filter(({ decision }) => decision === wanted)
+			.map(({ scopeId, deviceId }) => ({ scopeId, deviceId }));
+	const chosen = pick("take_out");
+	const kept = pick("keep");
+	for (const space of reviewed.spaces) {
+		const deviceIds = chosen.filter((entry) => entry.scopeId === space.scopeId);
+		if (deviceIds.length === 0) continue;
+		const ids = deviceIds.map(({ deviceId }) => deviceId);
+		problems.set(space.scopeId, await takeOut(context, input, space, ids));
+	}
+	const after = await readAgain(context, input, chosen);
+	// A save that didn't work counts as left when nobody can read its Space any more.
+	const unread = chosen.filter(
+		({ scopeId }) => problems.get(scopeId) !== null && !after?.scopeIds.has(scopeId),
+	);
+	const remaining = [...(after?.entries ?? []), ...unread]
+		.filter((entry) => !kept.some(isSame(entry)))
+		.map((entry) => ({ ...entry, problem: problems.get(entry.scopeId) ?? null }));
+	const checked = after !== null;
+	return { complete: checked && remaining.length === 0, checked, kept, remaining };
+}
+
+/**
+ * The entries of the person and the chosen ones that are there now, and which Spaces were read.
+ * Null when one couldn't be read.
+ */
+async function readAgain(
+	context: SpaceAccessContext,
+	{ groupId, identityId }: OwnEntriesInput,
+	chosen: readonly SpaceDevice[],
+): Promise<{ entries: SpaceDevice[]; scopeIds: ReadonlySet<string> } | null> {
+	try {
+		const owners = ownersOf(context.db, await listEnrolled(context, groupId));
+		const read = await readActiveSpaces(context, groupId, await listSpaces(context, groupId));
+		const entries = read.flatMap(({ space, deviceIds }) =>
+			deviceIds
+				.map((deviceId) => ({ scopeId: space.scope_id, deviceId }))
+				.filter(
+					(entry) => owners.get(entry.deviceId)?.has(identityId) || chosen.some(isSame(entry)),
+				),
+		);
+		return { entries, scopeIds: new Set(read.map(({ space }) => space.scope_id)) };
+	} catch {
+		return null;
+	}
+}

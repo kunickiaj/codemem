@@ -1214,6 +1214,14 @@ export type { V2ProviderError } from "./opencode-v2-generation.js";
 export { generateWithOpenCodeV2, listOpenCodeV2Models } from "./opencode-v2-generation.js";
 export * from "./operational-status.js";
 export * from "./outcome-evidence.js";
+export type {
+	OwnEntries,
+	OwnEntriesInput,
+	OwnEntriesInSpace,
+	OwnEntriesResult,
+	OwnEntryDecision,
+	SpaceDevice,
+} from "./own-space-entries.js";
 export type { PackArtifacts } from "./pack.js";
 export {
 	buildMemoryPack,
@@ -2165,7 +2173,9 @@ export {
 	commitTeamMemberRemoval,
 	previewTeamMemberRemoval,
 	revokePendingTeamInvitations,
+	type TeamMemberRemovalCommitResult,
 	type TeamMemberRemovalContext,
+	type TeamMemberRemovalPreview,
 	type TeamMemberRemovalRejection,
 } from "./team-member-removal-review.js";
 export {

@@ -437,6 +437,33 @@ batch also ends the person's memberships in every active Space that names the Te
 
 `coordinator-team-member-removal-access.ts` holds these rules.
 
+### Take out the person's own entries
+
+An adoption gives each device its own entry, and a removal doesn't change audiences. So the admin
+device that removes a person also takes their devices' own entries out of the Spaces:
+
+- The preview lists each active Space where one of the person's devices has its own entry. It
+  finds the devices in the admin device's records, the enrollments and the ownership records.
+  When these disagree, it also names the other people, because it may not be this person's device.
+- The admin decides about each device in each Space: take it out or keep it. A commit without a
+  decision for every one of them is refused.
+- The coordinator records the removal first. Then each Space is saved like any other audience
+  edit, on its own: one that can't be saved doesn't keep the others from being saved. A Space where
+  the edit would now change more than the admin has seen isn't saved. Neither is one where a device
+  that the admin device refuses would get access. The preview names such a device. A Space also
+  isn't saved when one of the devices to take out may have a new owner since the preview.
+- The Spaces are read again at the end. The result is `removed` only when no entry is left that
+  the admin didn't keep. Otherwise it is `incomplete` and names what is left. It is also
+  `incomplete` when the Spaces can't be read again, even if every Space was saved.
+- The Spaces are read one after another. Access that another admin gives while they are read can be
+  missed, like access that is given after the removal.
+- An incomplete removal can be run again, although the person is already removed. If no entry is
+  left by then, the answer is `member_already_removed` with `accessChecked: true`.
+- The preview also lists devices with their own entry whose owner nobody knows, and archived
+  Spaces, whose audience can't be read.
+
+`own-space-entries.ts` does this, and `team-member-removal-review.ts` calls it.
+
 ## Turn a device on in an adopted group
 
 Turning a device off keeps its memberships, and turning it on makes them count again. In an

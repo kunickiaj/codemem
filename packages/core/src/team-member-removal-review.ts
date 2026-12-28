@@ -1,3 +1,6 @@
+import { readCoordinatorGroupAccess } from "./coordinator-actions.js";
+import { rememberAdoptedCoordinatorGroup } from "./coordinator-adopted-groups.js";
+import type { AccessAdminTarget } from "./coordinator-signed-admin-request.js";
 import {
 	type CoordinatorAdminTarget,
 	coordinatorListPendingTeamInvitationsAction,
@@ -8,7 +11,16 @@ import {
 } from "./coordinator-team-member-removal-admin-client.js";
 import type { CoordinatorTeamMemberRemoval } from "./coordinator-team-member-removals.js";
 import type { Database } from "./db.js";
+import {
+	decisionsMatch,
+	type OwnEntries,
+	type OwnEntriesResult,
+	type OwnEntryDecision,
+	readOwnEntries,
+	takeOutOwnEntries,
+} from "./own-space-entries.js";
 import { recipientPolicyDigest } from "./recipient-policy-identifiers.js";
+import type { SpaceAccessContext } from "./space-access-edit.js";
 import {
 	isTeamMemberRemoved,
 	teamCoordinatorLinkState,
@@ -24,6 +36,12 @@ import { applyTeamMemberRemovals } from "./team-member-removal-policy.js";
  * invitations the admin chose, and applies the removal on this machine. A
  * removal is permanent for that identity, so the person can come back only
  * through a new Team invitation, under a new identity.
+ *
+ * In a group whose Spaces the coordinator manages, the person's devices can
+ * have their own entries. The preview lists them, the admin decides about each
+ * one, and the commit takes them out after it has recorded the removal. It
+ * says `removed` only when none is left that the admin didn't keep. A removal
+ * that stopped halfway can be run again.
  */
 
 const PREVIEW_DIGEST_DOMAIN = "team-member-removal-preview-v1";
@@ -49,6 +67,10 @@ export interface TeamMemberRemovalPreview {
 	displayName: string;
 	devices: Array<{ deviceId: string; displayName: string }>;
 	pendingInvitations: PendingTeamInvitation[];
+	/** The person is removed already, but their devices still have entries of their own. */
+	alreadyRemoved?: true;
+	/** Only in a group whose Spaces the coordinator manages. */
+	ownEntries?: OwnEntries;
 	expectedDigest: string;
 }
 
@@ -57,35 +79,56 @@ export interface TeamMemberRemovalContext {
 	coordinator: CoordinatorAdminTarget & { groupIds: readonly string[] };
 	localIdentityId: string | null;
 	localDeviceId: string | null;
+	/** Signs the requests that change a Space. Needed in a group whose Spaces the coordinator manages. */
+	signer?: Omit<AccessAdminTarget["device"], "deviceId">;
 	now?: () => string;
 	actions?: {
 		listPendingInvitations?: typeof coordinatorListPendingTeamInvitationsAction;
 		recordRemoval?: typeof coordinatorRecordTeamMemberRemovalAction;
 		revokeInvitation?: typeof coordinatorRevokeTeamInvitationAction;
+		readGroupAccess?: typeof readCoordinatorGroupAccess;
 	};
 }
 
-export type TeamMemberRemovalPreviewResult =
-	| TeamMemberRemovalPreview
-	| { state: "rejected"; error: TeamMemberRemovalRejection };
+export type TeamMemberRemovalPreviewResult = TeamMemberRemovalPreview | TeamMemberRemovalRefusal;
+
+export interface TeamMemberRemovalRefusal {
+	state: "rejected";
+	error: TeamMemberRemovalRejection;
+	/**
+	 * Only with `member_already_removed`: every active Space was read, and no device of the person
+	 * has its own entry. An incomplete removal is finished then.
+	 */
+	accessChecked?: true;
+}
 
 export type TeamMemberRemovalCommitResult =
-	| { state: "rejected"; error: TeamMemberRemovalRejection }
+	| TeamMemberRemovalRefusal
 	| {
-			state: "removed";
+			/** `incomplete`: a device may still have its own entry in a Space. Run the removal again. */
+			state: "removed" | "incomplete";
 			removal: CoordinatorTeamMemberRemoval;
 			invitations: Array<{ inviteId: string; result: TeamInvitationRevocation | "unknown" }>;
 			/** False when this machine could not apply it yet; the next enrollment check does. */
 			appliedHere: boolean;
+			/** Only in a group whose Spaces the coordinator manages. Null when nobody could check. */
+			ownEntries?: OwnEntriesResult | null;
 	  };
 
+const NOTHING_LEFT = "nothing_left";
+type NoPreview = TeamMemberRemovalRejection | typeof NOTHING_LEFT;
+
 const reject = (error: TeamMemberRemovalRejection) => ({ state: "rejected" as const, error });
+
+const rejectPreview = (why: NoPreview): TeamMemberRemovalRefusal =>
+	why === NOTHING_LEFT ? { ...reject("member_already_removed"), accessChecked: true } : reject(why);
 
 interface Subject {
 	teamName: string;
 	link: { coordinatorId: string; groupId: string };
 	displayName: string;
 	devices: Array<{ deviceId: string; displayName: string }>;
+	alreadyRemoved: boolean;
 }
 
 /**
@@ -125,15 +168,18 @@ function readSubject(
 	if (typeof target === "string") return target;
 	const { link } = target;
 	if (input.identityId === context.localIdentityId) return "cannot_remove_yourself";
-	if (isTeamMemberRemoved(db, input.teamId, input.identityId)) return "member_already_removed";
+	const alreadyRemoved = isTeamMemberRemoved(db, input.teamId, input.identityId);
 	const member = db
 		.prepare(
 			`SELECT actor.display_name FROM policy_team_memberships AS membership
 			 JOIN actors AS actor ON actor.actor_id = membership.identity_id
-			 WHERE membership.team_id = ? AND membership.identity_id = ?
-			   AND membership.status IN ('active', 'reviewed_active')`,
+			 WHERE membership.team_id = @teamId AND membership.identity_id = @identityId
+			   AND (@alreadyRemoved = 1 OR membership.status IN ('active', 'reviewed_active'))`,
 		)
-		.get(input.teamId, input.identityId) as { display_name: string } | undefined;
+		.get({ ...input, alreadyRemoved: alreadyRemoved ? 1 : 0 }) as
+		| { display_name: string }
+		| undefined;
+	if (!member && alreadyRemoved) return "member_already_removed";
 	if (!member) return "member_not_found";
 	const devices = db
 		.prepare(
@@ -141,13 +187,15 @@ function readSubject(
 			 WHERE identity_id = ? AND status = 'active' ORDER BY device_id`,
 		)
 		.all(input.identityId) as Subject["devices"];
-	return { teamName: target.displayName, link, displayName: member.display_name, devices };
+	const { displayName: teamName } = target;
+	return { teamName, link, displayName: member.display_name, devices, alreadyRemoved };
 }
 
 function previewDigest(
 	input: { teamId: string; identityId: string },
 	subject: Subject,
 	pending: readonly PendingTeamInvitation[],
+	ownEntries: OwnEntries | null,
 ): string {
 	return recipientPolicyDigest(PREVIEW_DIGEST_DOMAIN, {
 		groupId: subject.link.groupId,
@@ -155,16 +203,65 @@ function previewDigest(
 		identityId: input.identityId,
 		devices: subject.devices.map((device) => device.deviceId),
 		invitations: pending.map((invitation) => invitation.inviteId),
+		...(ownEntries ? { ownEntries } : {}),
 	});
+}
+
+/** The group's Spaces as this device can change them, or null when it can't sign requests. */
+function spaceAccess(db: Database, context: TeamMemberRemovalContext): SpaceAccessContext | null {
+	const { coordinator, localDeviceId: deviceId, signer } = context;
+	if (!deviceId || !signer) return null;
+	const { remoteUrl, adminSecret } = coordinator;
+	return { db, target: { remoteUrl, adminSecret, device: { deviceId, ...signer } } };
+}
+
+/** Null in a group that isn't adopted, as far as this device can tell. */
+async function findOwnEntries(
+	db: Database,
+	input: { teamId: string; identityId: string },
+	{ link, alreadyRemoved }: Subject,
+	context: TeamMemberRemovalContext,
+): Promise<OwnEntries | null | NoPreview> {
+	const { remoteUrl: coordinatorUrl, adminSecret } = context.coordinator;
+	const { groupId } = link;
+	const read = context.actions?.readGroupAccess ?? readCoordinatorGroupAccess;
+	const isAdopted = (await read(db, { coordinatorUrl, adminSecret, groupId })) === "adopted";
+	if (!isAdopted) return alreadyRemoved ? "member_already_removed" : null;
+	const access = spaceAccess(db, context);
+	if (!access) return "coordinator_unavailable";
+	try {
+		const entries = await readOwnEntries(access, { groupId, ...input });
+		return alreadyRemoved && entries.spaces.length === 0 ? NOTHING_LEFT : entries;
+	} catch {
+		return "coordinator_unavailable";
+	}
+}
+
+/** Reads the Team, its group and the person again after the coordinator's answers. */
+function readSubjectAgain(
+	db: Database,
+	input: { teamId: string; identityId: string },
+	before: Subject,
+	context: TeamMemberRemovalContext,
+): Subject | TeamMemberRemovalRejection {
+	const now = readSubject(db, input, context);
+	if (typeof now === "string") return now;
+	return now.link.groupId === before.link.groupId ? now : "removal_preview_stale";
 }
 
 async function buildPreview(
 	db: Database,
 	input: { teamId: string; identityId: string },
 	context: TeamMemberRemovalContext,
-): Promise<{ preview: TeamMemberRemovalPreview; subject: Subject } | TeamMemberRemovalRejection> {
+): Promise<{ preview: TeamMemberRemovalPreview; subject: Subject } | NoPreview> {
 	const before = readSubject(db, input, context);
 	if (typeof before === "string") return before;
+	const ownEntries = await findOwnEntries(db, input, before, context);
+	if (ownEntries === NOTHING_LEFT) {
+		const now = readSubjectAgain(db, input, before, context);
+		return typeof now === "string" ? now : NOTHING_LEFT;
+	}
+	if (typeof ownEntries === "string") return ownEntries;
 	const list =
 		context.actions?.listPendingInvitations ?? coordinatorListPendingTeamInvitationsAction;
 	let pending: PendingTeamInvitation[];
@@ -179,9 +276,8 @@ async function buildPreview(
 	}
 	// Read again after the coordinator call: a device, membership or Team link
 	// that changed meanwhile must change the digest or refuse the removal.
-	const subject = readSubject(db, input, context);
+	const subject = readSubjectAgain(db, input, before, context);
 	if (typeof subject === "string") return subject;
-	if (subject.link.groupId !== before.link.groupId) return "removal_preview_stale";
 	return {
 		subject,
 		preview: {
@@ -192,7 +288,9 @@ async function buildPreview(
 			displayName: subject.displayName,
 			devices: subject.devices,
 			pendingInvitations: pending,
-			expectedDigest: previewDigest(input, subject, pending),
+			...(subject.alreadyRemoved ? { alreadyRemoved: true } : {}),
+			...(ownEntries ? { ownEntries } : {}),
+			expectedDigest: previewDigest(input, subject, pending, ownEntries),
 		},
 	};
 }
@@ -203,7 +301,7 @@ export async function previewTeamMemberRemoval(
 	context: TeamMemberRemovalContext,
 ): Promise<TeamMemberRemovalPreviewResult> {
 	const built = await buildPreview(db, input, context);
-	return typeof built === "string" ? reject(built) : built.preview;
+	return typeof built === "string" ? rejectPreview(built) : built.preview;
 }
 
 async function revokeChosen(
@@ -294,10 +392,34 @@ export async function revokePendingTeamInvitations(
 	};
 }
 
+/** Undefined in a group that isn't adopted, and null when the entries were never read. */
+async function endOwnEntries(
+	db: Database,
+	input: { teamId: string; identityId: string; ownEntryDecisions?: readonly OwnEntryDecision[] },
+	recorded: { preview: TeamMemberRemovalPreview; subject: Subject; groupAdopted: boolean },
+	context: TeamMemberRemovalContext,
+): Promise<OwnEntriesResult | null | undefined> {
+	const { ownEntries: reviewed } = recorded.preview;
+	const { groupId } = recorded.subject.link;
+	const access = spaceAccess(db, context);
+	if (reviewed && access) {
+		const { teamId, identityId, ownEntryDecisions: decisions = [] } = input;
+		return takeOutOwnEntries(access, { groupId, teamId, identityId, reviewed, decisions });
+	}
+	if (!recorded.groupAdopted) return undefined;
+	// The preview couldn't tell that the group is adopted. The next one has to.
+	rememberAdoptedCoordinatorGroup(db, {
+		coordinatorUrl: context.coordinator.remoteUrl,
+		groupId,
+	});
+	return null;
+}
+
 /**
  * Removes the person if the preview is unchanged. The coordinator records the
  * removal first, so every admin device learns of it even if a later step fails,
- * then enforces it here, then revokes the chosen invitations. A revoke that
+ * then enforces it here, then takes the person's devices out of the Spaces, then
+ * revokes the chosen invitations. A revoke that
  * fails is reported as `unknown` and can be retried on its own.
  */
 export async function commitTeamMemberRemoval(
@@ -307,20 +429,26 @@ export async function commitTeamMemberRemoval(
 		identityId: string;
 		expectedDigest: string;
 		revokeInvitationIds: readonly string[];
+		/** One for each device in each Space of the preview's `ownEntries`. */
+		ownEntryDecisions?: readonly OwnEntryDecision[];
 	},
 	context: TeamMemberRemovalContext,
 ): Promise<TeamMemberRemovalCommitResult> {
 	const built = await buildPreview(db, input, context);
-	if (typeof built === "string") return reject(built);
+	if (typeof built === "string") return rejectPreview(built);
 	const { preview, subject } = built;
 	if (preview.expectedDigest !== input.expectedDigest) return reject("removal_preview_stale");
 	const pendingIds = new Set(preview.pendingInvitations.map((invitation) => invitation.inviteId));
 	const chosen = [...new Set(input.revokeInvitationIds)];
 	if (chosen.some((inviteId) => !pendingIds.has(inviteId))) return reject("invalid_input");
+	const decisions = input.ownEntryDecisions ?? [];
+	if (!decisionsMatch(preview.ownEntries ?? { spaces: [] }, decisions))
+		return reject("invalid_input");
 	const record = context.actions?.recordRemoval ?? coordinatorRecordTeamMemberRemovalAction;
 	let removal: CoordinatorTeamMemberRemoval;
+	let groupAdopted: boolean;
 	try {
-		({ removal } = await record(context.coordinator, {
+		({ removal, groupAdopted } = await record(context.coordinator, {
 			groupId: subject.link.groupId,
 			teamId: input.teamId,
 			identityId: input.identityId,
@@ -331,6 +459,9 @@ export async function commitTeamMemberRemoval(
 	}
 	// Enforce here before the slower invitation calls, so a stalled revoke cannot delay it.
 	const appliedHere = applyHere(db, subject.link, removal, context);
+	const ownEntries = await endOwnEntries(db, input, { preview, subject, groupAdopted }, context);
 	const invitations = await revokeChosen(context, subject.link.groupId, chosen);
-	return { state: "removed", removal, invitations, appliedHere };
+	const state = ownEntries === undefined || ownEntries?.complete ? "removed" : "incomplete";
+	const result = { state, removal, invitations, appliedHere } as const;
+	return ownEntries === undefined ? result : { ...result, ownEntries };
 }
