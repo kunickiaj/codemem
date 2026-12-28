@@ -57,6 +57,7 @@ const UNCHECKED: Record<string, readonly string[]> = {
 		"core/src/memory-sharing.ts",
 		"core/src/memory-tombstones.ts",
 		"core/src/project-move-arrival.ts",
+		"core/src/project-move-deletion-evidence.ts",
 		"core/src/project-scope-resume.ts",
 		"core/src/project-space-refile.ts",
 		"core/src/project-space-send.ts",
