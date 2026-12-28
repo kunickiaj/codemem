@@ -61,6 +61,8 @@ export interface RequestJsonOptions {
 	maxResponseBytes?: number;
 	redirect?: "error";
 	signal?: AbortSignal;
+	/** Called once the status is known, so that a caller keeps it when the body then fails. */
+	onStatus?: (status: number) => void;
 }
 
 export type RequestJsonExecutor = typeof requestJson;
@@ -167,6 +169,7 @@ export async function requestJson(
 		redirect: requestRedirectPolicy(requestHeaders, options.redirect),
 		signal: requestSignal(timeoutS, options.signal),
 	});
+	options.onStatus?.(response.status);
 
 	let raw: string;
 	if (options.maxResponseBytes != null && response.body) {

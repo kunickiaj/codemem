@@ -14,7 +14,7 @@ import { createCoordinatorApp } from "./coordinator-api.js";
 import { setupStore } from "./coordinator-auth-store-test-fixtures.js";
 import { deviceKey } from "./coordinator-device-headless-link-test-fixtures.js";
 import { closeGroup } from "./coordinator-group-access-gate-test-harness.js";
-import type { AccessAdminTarget } from "./coordinator-signed-admin-request.js";
+import { type AccessAdminTarget, signedAdminRequest } from "./coordinator-signed-admin-request.js";
 import { connect } from "./db.js";
 import { verifySignature } from "./sync-auth.js";
 import { ensureDeviceIdentity } from "./sync-identity.js";
@@ -209,37 +209,37 @@ describe("against a coordinator", () => {
 	});
 });
 
+const edit = { ...space, revision: 1, entries: [] };
+const reviewed = { ...edit, digest: "digest", adminDevicesUpgraded: false };
+
+const change = {
+	group_id: GROUP,
+	scope_id: SPACE,
+	revision: 2,
+	entries: [],
+	gains: [],
+	loses: [],
+	lost_access: [],
+	unchanged: [],
+	stays_removed: [],
+	without_access: [],
+	denied_for_good: [],
+	account_changed: [],
+	digest: "digest",
+	commit_id: "commit",
+};
+
+/** Answers every request with this, echoing the nonce unless the answer names one. */
+function answer(body: object, status = 200) {
+	const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+		const nonce = new Headers(init.headers).get("X-Opencode-Nonce");
+		return Response.json({ request_nonce: nonce, ...body }, { status });
+	});
+	vi.stubGlobal("fetch", fetch);
+	return fetch;
+}
+
 describe("answers that can't be trusted", () => {
-	const edit = { ...space, revision: 1, entries: [] };
-	const reviewed = { ...edit, digest: "digest", adminDevicesUpgraded: false };
-
-	const change = {
-		group_id: GROUP,
-		scope_id: SPACE,
-		revision: 2,
-		entries: [],
-		gains: [],
-		loses: [],
-		lost_access: [],
-		unchanged: [],
-		stays_removed: [],
-		without_access: [],
-		denied_for_good: [],
-		account_changed: [],
-		digest: "digest",
-		commit_id: "commit",
-	};
-
-	/** Answers every request with this, echoing the nonce unless the answer names one. */
-	function answer(body: object, status = 200) {
-		const fetch = vi.fn(async (_url: string, init: RequestInit) => {
-			const nonce = new Headers(init.headers).get("X-Opencode-Nonce");
-			return Response.json({ request_nonce: nonce, ...body }, { status });
-		});
-		vi.stubGlobal("fetch", fetch);
-		return fetch;
-	}
-
 	it("accepts the answer that the other cases change", async () => {
 		const { target } = adminDevice();
 		answer(change);
@@ -332,4 +332,68 @@ describe("answers that can't be trusted", () => {
 		).rejects.not.toHaveProperty("mayHaveApplied");
 		expect(fetch).not.toHaveBeenCalled();
 	});
+});
+
+describe("requests and refusals", () => {
+	it.each(["v1/admin/groups", ".evil.invalid/x", "@evil.invalid/x", "//evil.invalid/x"])(
+		"sends nothing for the path %s",
+		async (path) => {
+			const { target } = adminDevice();
+			const fetch = answer({});
+			await expect(signedAdminRequest(target, "GET", path, undefined)).rejects.toThrow(
+				"Coordinator route path required.",
+			);
+			expect(fetch).not.toHaveBeenCalled();
+		},
+	);
+
+	it("keeps the status when the answer breaks off after it", async () => {
+		const { target } = adminDevice();
+		const broken = new ReadableStream({
+			start: (controller) => controller.error(new Error("connection reset")),
+		});
+		vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(broken, { status: 200 })));
+		await expect(coordinatorCommitSpaceAudienceAction(target, reviewed)).rejects.toMatchObject({
+			status: 200,
+			mayHaveApplied: true,
+		});
+	});
+
+	it("doesn't take a refusal of another request as proof that nothing was saved", async () => {
+		const { target } = adminDevice();
+		answer({ error: "audience_plan_changed", request_nonce: "other" }, 409);
+		await expect(coordinatorCommitSpaceAudienceAction(target, reviewed)).rejects.toMatchObject({
+			status: 409,
+			code: "coordinator_response_invalid",
+			mayHaveApplied: true,
+		});
+	});
+
+	it.each([
+		["an unknown error", "something_else", "device_changed", "device"],
+		["remote text", "audience_evidence_incomplete", "Bearer secret value", "a\nb"],
+		["overlong text", "audience_evidence_incomplete", "x".repeat(65), "x".repeat(257)],
+	])("keeps the details of %s out of the error", async (_name, error, problem, subject) => {
+		const { target } = adminDevice();
+		answer({ error, problem, subject_id: subject, scope_id: subject }, 409);
+		const failure = await coordinatorPreviewSpaceAudienceAction(target, edit).catch((e) => e);
+		expect(failure.problem).toBeUndefined();
+		if (error === "something_else" || subject !== "device") {
+			expect(failure.subjectId).toBeUndefined();
+			expect(failure.scopeId).toBeUndefined();
+		}
+	});
+
+	it.each(["device_disabled", "device_removed", "device_revoked"])(
+		"reports the refused signer %s",
+		async (error) => {
+			const { target } = adminDevice();
+			answer({ error, request_nonce: undefined }, 403);
+			await expect(coordinatorCommitSpaceAudienceAction(target, reviewed)).rejects.toMatchObject({
+				status: 403,
+				code: error,
+				mayHaveApplied: false,
+			});
+		},
+	);
 });

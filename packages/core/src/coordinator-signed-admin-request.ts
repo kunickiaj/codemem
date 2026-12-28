@@ -27,8 +27,11 @@ export interface AccessAdminTarget {
 
 const READ_TIMEOUT_S = 10;
 const WRITE_TIMEOUT_S = 30;
-/** A Team's preview lists each device once for each Space that names the Team. */
-const DEFAULT_MAX_RESPONSE_BYTES = 16_000_000;
+/**
+ * A Team's preview lists each device once for each Space that names the Team, and again for each
+ * other Team that has to review it. The coordinator doesn't limit the size of an answer.
+ */
+const DEFAULT_MAX_RESPONSE_BYTES = 64_000_000;
 
 const SHARED_ERRORS = [
 	"admin_not_configured",
@@ -43,6 +46,9 @@ const SHARED_ERRORS = [
 	"invalid_signature",
 	"signature_verification_error",
 	"signer_not_current",
+	"device_disabled",
+	"device_removed",
+	"device_revoked",
 	"group_not_adopted",
 ];
 
@@ -91,7 +97,11 @@ export interface SignedAdminRequestOptions {
 	readonly errorCodes?: readonly string[];
 }
 
-const optionalText = (value: unknown) => (typeof value === "string" ? value : undefined);
+/** A reason code such as `device_changed`, and nothing that reads like other remote text. */
+const optionalReason = (value: unknown) =>
+	typeof value === "string" && /^[a-z][a-z_]{0,63}$/u.test(value) ? value : undefined;
+const optionalId = (value: unknown) =>
+	typeof value === "string" && /^[^\p{Cc}\p{Cf}]{1,256}$/u.test(value) ? value : undefined;
 const optionalCount = (value: unknown) => (typeof value === "number" ? value : undefined);
 
 function refusal(
@@ -103,11 +113,15 @@ function refusal(
 	const known =
 		typeof sent === "string" && (SHARED_ERRORS.includes(sent) || errorCodes.includes(sent));
 	const clearlyRefused = known && status >= 400 && status < 500;
-	return new CoordinatorAccessEditError(status, known ? sent : "coordinator_unavailable", {
+	if (!known)
+		return new CoordinatorAccessEditError(status, "coordinator_unavailable", {
+			mayHaveApplied: write,
+		});
+	return new CoordinatorAccessEditError(status, sent, {
 		mayHaveApplied: write && !clearlyRefused,
-		problem: optionalText(payload?.problem),
-		subjectId: optionalText(payload?.subject_id),
-		scopeId: optionalText(payload?.scope_id),
+		problem: optionalReason(payload?.problem),
+		subjectId: optionalId(payload?.subject_id),
+		scopeId: optionalId(payload?.scope_id),
 		spaces: optionalCount(payload?.spaces),
 		changes: optionalCount(payload?.changes),
 	});
@@ -118,6 +132,15 @@ function assertMaySendAdminSecret(url: string, adminSecret: string): void {
 	if (!adminSecret) throw new Error("Admin secret required.");
 	if (coordinatorAdminRefusedHere()) throw new CoordinatorAdminRefusedError();
 	assertCoordinatorUrlAccepted(url);
+}
+
+/** The configured coordinator's URL with the path, which can't move the request to another host. */
+function routeUrl(remoteUrl: string, path: string): string {
+	const base = buildBaseUrl(remoteUrl);
+	const url = `${base}${path}`;
+	if (!/^\/(?!\/)/u.test(path) || new URL(url).origin !== new URL(base).origin)
+		throw new Error("Coordinator route path required.");
+	return url;
 }
 
 /**
@@ -131,30 +154,38 @@ export async function signedAdminRequest(
 	body: Record<string, unknown> | undefined,
 	options: SignedAdminRequestOptions = {},
 ): Promise<{ status: number; payload: Record<string, unknown> }> {
-	const url = `${buildBaseUrl(target.remoteUrl)}${path}`;
+	const url = routeUrl(target.remoteUrl, path);
 	assertMaySendAdminSecret(url, target.adminSecret);
 	const bodyBytes = Buffer.from(body ? JSON.stringify(body) : "");
 	const signed = buildAuthHeaders({ ...target.device, method, url, bodyBytes });
 	const write = options.write ?? false;
 	const timeoutS = target.timeoutS ?? (write ? WRITE_TIMEOUT_S : READ_TIMEOUT_S);
 
-	let status: number;
+	let status = 0;
 	let payload: Record<string, unknown> | null;
 	try {
-		[status, payload] = await requestJson(method, url, {
+		[, payload] = await requestJson(method, url, {
+			onStatus: (received) => {
+				status = received;
+			},
 			headers: { ...signed, "X-Codemem-Coordinator-Admin": target.adminSecret },
 			bodyBytes: body ? bodyBytes : undefined,
 			timeoutS,
 			maxResponseBytes: options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES,
 		});
 	} catch {
-		throw new CoordinatorAccessEditError(0, "coordinator_unavailable", { mayHaveApplied: write });
+		throw new CoordinatorAccessEditError(status, "coordinator_unavailable", {
+			mayHaveApplied: write,
+		});
 	}
 
-	if (status < 200 || status >= 300) throw refusal(status, payload, options);
-	if (payload?.request_nonce !== signed["X-Opencode-Nonce"])
+	// A success has to carry this request's nonce. A refusal needs none, but not another one.
+	const succeeded = status >= 200 && status < 300;
+	const nonce = payload?.request_nonce;
+	if (nonce !== signed["X-Opencode-Nonce"] && (succeeded || nonce !== undefined))
 		throw new CoordinatorAccessEditError(status, "coordinator_response_invalid", {
 			mayHaveApplied: write,
 		});
+	if (!succeeded || !payload) throw refusal(status, payload, options);
 	return { status, payload };
 }
