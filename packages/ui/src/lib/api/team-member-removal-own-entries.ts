@@ -28,6 +28,8 @@ export interface OwnEntriesInSpace {
 	gains: string[];
 	loses: string[];
 	refusedHere: string[];
+	/** The Projects filed in the Space. Null from a coordinator that doesn't list them. */
+	projects: Array<{ projectName: string }> | null;
 }
 
 export interface OwnEntries {
@@ -59,9 +61,13 @@ const isOwner = (value: unknown): value is OwnEntryDevice["otherOwners"][number]
 const isDevice = (value: unknown): value is OwnEntryDevice =>
 	isNamed(value) && listOf((value as Partial<OwnEntryDevice>).otherOwners, isOwner);
 
+const isProject = (value: unknown): value is { projectName: string } =>
+	isObject(value) && isText(value.projectName);
+
 function isSpace(value: unknown): value is OwnEntriesInSpace {
 	if (!isObject(value) || !isText(value.scopeId) || typeof value.label !== "string") return false;
 	if (typeof value.holdsTeamProjects !== "boolean") return false;
+	if (value.projects !== null && !listOf(value.projects, isProject)) return false;
 	const named = [value.gains, value.loses, value.refusedHere].every((ids) => listOf(ids, isText));
 	return named && listOf(value.devices, isDevice);
 }

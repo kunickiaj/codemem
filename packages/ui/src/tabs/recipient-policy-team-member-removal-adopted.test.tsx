@@ -24,6 +24,7 @@ const space = (label: string, holdsTeamProjects: boolean, owners: string[] = [])
 	gains: [],
 	loses: ["device-casey", "device-bea"],
 	refusedHere: [],
+	projects: [] as unknown,
 });
 const PREVIEW = {
 	state: "ready",
@@ -248,5 +249,110 @@ describe("what the removal review remembers and claims", () => {
 		await expect(
 			api.previewTeamMemberRemoval({ teamId: "team-product", identityId: "identity-casey" }),
 		).rejects.toThrow("team_member_removal_failed");
+	});
+});
+
+const projectLines = () =>
+	[...mount.querySelectorAll(".team-removal-project")].map((item) => item.textContent);
+const UNCHECKED = "the Projects filed in these Spaces weren't checked.";
+
+/** A preview whose Spaces list these filed Projects. */
+const previewWith = (...lists: unknown[]) => ({
+	...PREVIEW,
+	ownEntries: {
+		...PREVIEW.ownEntries,
+		spaces: lists.map((names, at) => ({
+			...space(`Notes ${at}`, true),
+			projects: Array.isArray(names)
+				? names.map((projectName) => ({ projectName, revision: 1 }))
+				: names,
+		})),
+	},
+});
+
+describe("the Projects filed in each Space, before removing a person", () => {
+	it("lists each Project on its own line under its Space, in quotes", async () => {
+		await reviewRemoval(previewWith(["garden", "orchard"], ["pond"]));
+
+		const lists = [...mount.querySelectorAll("fieldset")]
+			.map((fieldset) => fieldset.querySelectorAll(".team-removal-project"))
+			.filter((items) => items.length > 0)
+			.map((items) => [...items].map((item) => item.textContent));
+		expect(lists).toEqual([['"garden"', '"orchard"'], ['"pond"']]);
+		expect(mount.textContent).toContain("Projects filed in this Space");
+		expect(mount.textContent).not.toContain(UNCHECKED);
+	});
+
+	it("writes out what could make a name read as another one, or as two", async () => {
+		await reviewRemoval(
+			previewWith([
+				'garden", "orchard',
+				"garden\norchard",
+				"\u202edrahcro",
+				"two\u00a0words",
+				"garden\u034f",
+				"a\u{e0041}",
+				"back\\slash",
+				"two words",
+			]),
+		);
+
+		expect(projectLines()).toEqual([
+			'"garden\\", \\"orchard"',
+			'"garden\\u{a}orchard"',
+			'"\\u{202e}drahcro"',
+			'"two\\u{a0}words"',
+			'"garden\\u{34f}"',
+			'"a\\u{e0041}"',
+			'"back\\\\slash"',
+			'"two words"',
+		]);
+	});
+
+	it("says when no Projects are filed", async () => {
+		await reviewRemoval(previewWith([]));
+
+		expect(mount.textContent).toContain("No Projects are filed in this Space.");
+		expect(mount.textContent).not.toContain(UNCHECKED);
+	});
+
+	it("says once that an older coordinator didn't check them", async () => {
+		await reviewRemoval(previewWith(null, null));
+
+		expect(mount.textContent?.split(UNCHECKED)).toHaveLength(2);
+		expect(mount.textContent).not.toContain("No Projects are filed");
+		expect(button("Remove Casey").disabled).toBe(false);
+	});
+
+	it.each([
+		["no Project list", undefined],
+		["a list of something else", [7]],
+	])("rejects a preview with %s", async (_name, projects) => {
+		const spaces = [{ ...space("Notes", true), projects }];
+		answers.preview?.push(
+			Response.json({ ...PREVIEW, ownEntries: { ...PREVIEW.ownEntries, spaces } }),
+		);
+		await expect(
+			api.previewTeamMemberRemoval({ teamId: "team-product", identityId: "identity-casey" }),
+		).rejects.toThrow("team_member_removal_failed");
+	});
+
+	it.each([
+		["audience_projects_changed", "the Projects filed in the Space changed. Check again to review"],
+		["codemem_update_required", "update codemem on this device, then check again"],
+	])("says %s in words", async (problem, words) => {
+		await reviewRemoval(previewWith(["garden"]));
+		const remaining = [{ scopeId: "space-Notes 0", deviceId: "device-casey", problem }];
+		answers.commit?.push(
+			Response.json({
+				...COMMIT,
+				state: "incomplete",
+				ownEntries: { checked: true, kept: [], remaining },
+			}),
+		);
+		await press("Remove Casey");
+
+		expect(mount.textContent).toContain(`in Notes 0: ${words}`);
+		expect(mount.textContent).not.toContain(problem);
 	});
 });

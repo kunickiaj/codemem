@@ -7,6 +7,7 @@ import type {
 	OwnEntryDevice,
 	SpaceDevice,
 } from "../lib/api/team-member-removal-own-entries";
+import { quotedProject } from "../lib/project-names";
 
 export type Choices = ReadonlyMap<string, OwnEntryDecision["decision"]>;
 
@@ -133,6 +134,12 @@ export function OwnEntriesReview(props: ReviewProps) {
 		);
 	return (
 		<>
+			{entries.spaces.some((space) => space.projects === null) ? (
+				<p className="small">
+					This coordinator is older, so the Projects filed in these Spaces weren't checked. Update
+					the coordinator to check them.
+				</p>
+			) : null}
 			{group("Spaces with this Team's Projects", teamSpaces)}
 			{group("Other Spaces", otherSpaces)}
 			{entries.withoutOwner.length > 0 ? (
@@ -172,6 +179,7 @@ function SpaceChoices(props: SpaceProps) {
 	return (
 		<fieldset>
 			<legend>{spaceName}</legend>
+			<FiledProjects projects={space.projects} />
 			{space.devices.map((device) => (
 				<DeviceChoice {...props} device={device} key={device.deviceId} />
 			))}
@@ -192,6 +200,23 @@ function SpaceChoices(props: SpaceProps) {
 				</p>
 			) : null}
 		</fieldset>
+	);
+}
+
+function FiledProjects({ projects }: { projects: OwnEntriesInSpace["projects"] }) {
+	if (projects === null) return null;
+	if (projects.length === 0) return <p className="small">No Projects are filed in this Space.</p>;
+	return (
+		<>
+			<p className="small">Projects filed in this Space:</p>
+			<ul>
+				{projects.map(({ projectName }) => (
+					<li key={projectName}>
+						<code className="team-removal-project">{quotedProject(projectName)}</code>
+					</li>
+				))}
+			</ul>
+		</>
 	);
 }
 
@@ -237,6 +262,8 @@ export function choose(
 const PROBLEMS: Record<string, string> = {
 	audience_plan_changed: "the change would now affect more devices than you reviewed",
 	audience_revision_conflict: "someone else changed the Space",
+	audience_projects_changed: "the Projects filed in the Space changed. Check again to review them",
+	codemem_update_required: "update codemem on this device, then check again",
 	coordinator_unavailable: "the coordinator didn't respond",
 	outcome_unknown: "the coordinator didn't respond",
 	device_owner_changed: "the device may have a new owner",
