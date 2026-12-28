@@ -21,6 +21,7 @@ import type { Database } from "./db.js";
 import { canClaimLocalOrigin, hasUnattributedOrigin } from "./local-origin-claim.js";
 import { memoryWrittenHere } from "./memory-copy-provenance.js";
 import { deleteMoveCopy } from "./project-move-arrival.js";
+import { recordDeletionBeforeRemoval } from "./project-move-deletion-evidence.js";
 import {
 	type CachedProjectSpace,
 	type ProjectSpaceAuthority,
@@ -389,7 +390,10 @@ export function applyProjectSpaceRemovals(
 					rules.recordFor(removal.projectName)?.scopeId === removal.scopeId;
 				const ids = kept ? [] : othersCopies(removal.scopeId, removal.projectName);
 				// The same local removal a superseded move copy takes: refs and export keys first.
-				for (const id of ids) deleteMoveCopy(db, id);
+				for (const id of ids) {
+					recordDeletionBeforeRemoval(db, id);
+					deleteMoveCopy(db, id);
+				}
 				deleted.push(...ids);
 				markApplied.run(
 					new Date().toISOString(),

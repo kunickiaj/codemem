@@ -114,6 +114,19 @@ describe("inbound cleanup of a replica", () => {
 		expect(replicaCount()).toBe(0);
 	});
 
+	it("records the deletion that only the removed replica held", () => {
+		const memoryId = insertReplica(QUALIFIED, "creator");
+		db.prepare(`UPDATE memory_items SET active = 0, deleted_at = ?,
+			metadata_json = '{"clock_device_id":"member"}' WHERE id = ?`).run(NOW, memoryId);
+
+		receive(cleanupFrom(QUALIFIED, "creator"));
+
+		expect(replicaCount()).toBe(0);
+		expect(
+			db.prepare("SELECT author_device_id, scope_id, verified FROM memory_tombstones").all(),
+		).toEqual([{ author_device_id: "removed-row:member", scope_id: SCOPE, verified: 0 }]);
+	});
+
 	it("applies a cleanup that names this device", () => {
 		insertReplica(QUALIFIED, "creator");
 		const notice = cleanupFrom(QUALIFIED, "creator", { target_peer_device_id: "receiver" });

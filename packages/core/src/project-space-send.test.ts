@@ -11,7 +11,7 @@ import {
 	legacySourceTransportScopes,
 	readLegacySourceHistoryState,
 } from "./legacy-source-history-store.js";
-import { recordOpCopy } from "./memory-copy-provenance.js";
+import { recordCopyRemovedHere, recordOpCopy } from "./memory-copy-provenance.js";
 import { readCommittedSpaceAttachments } from "./opaque-project-assignment.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "./project.js";
 import {
@@ -43,6 +43,7 @@ import {
 	recordTestLocalIdentity,
 	refreshTestScopeRows,
 } from "./scope-membership-cache-test-fixtures.js";
+import { deletedBeforeSnapshotItem } from "./snapshot-recorded-deletion.js";
 import {
 	applyBootstrapSnapshot,
 	mergeBootstrapSnapshot,
@@ -815,6 +816,110 @@ describe("removal notices for a Project that left a Space", () => {
 		expect(applyProjectSpaceRemovals(db)).toEqual([]);
 		expect(db.prepare("SELECT COUNT(*) FROM memory_items").pluck().get()).toBe(5);
 		expect(readPendingProjectSpaceRemovals(db, AUTHORITY)).toEqual([]);
+	});
+});
+
+describe("the deletion of a copy that a removal notice takes off this device", () => {
+	const KEY = "key:received";
+	const DELETED_AT = "2026-12-20T00:00:00.000Z";
+
+	/** The peer's memory, held here as its deletion left it. */
+	function deletedCopy(change = "") {
+		memory(KEY, { project: "garden", origin: PEER });
+		db.prepare("UPDATE memory_items SET active = 0, deleted_at = ?, updated_at = ?, rev = 2").run(
+			DELETED_AT,
+			DELETED_AT,
+		);
+		if (change) db.exec(`UPDATE memory_items SET ${change}`);
+	}
+
+	async function leaveSpace() {
+		await recordProjects({ garden: SPACE_B }, [
+			{ revision: 2, project_name: "garden", left_scope_id: SPACE_A },
+		]);
+		expect(applyProjectSpaceRemovals(db)).toHaveLength(1);
+	}
+
+	const deletions = () =>
+		db
+			.prepare(`SELECT import_key, scope_id, author_device_id, clock_rev, verified
+				FROM memory_tombstones`)
+			.all();
+	const recorded = (rev: number) => ({
+		import_key: KEY,
+		scope_id: SPACE_A,
+		author_device_id: `removed-row:${PEER}`,
+		clock_rev: rev,
+		verified: 0,
+	});
+
+	it("is recorded where no read by device finds it, so it refuses nothing by itself", async () => {
+		deletedCopy();
+		await leaveSpace();
+		expect(deletions()).toEqual([recorded(2)]);
+		await recordProjects({ garden: SPACE_A });
+		const again = {
+			...upsertOp(KEY, "garden", PEER),
+			op_id: "again",
+			clock_updated_at: DELETED_AT,
+		};
+		const item: SyncMemorySnapshotItem = {
+			entity_id: KEY,
+			op_type: "upsert",
+			payload_json: again.payload_json ?? "{}",
+			clock_rev: 1,
+			clock_updated_at: DELETED_AT,
+			clock_device_id: PEER,
+		};
+
+		expect(deletedBeforeSnapshotItem(db, item, SPACE_A)).toBe(false);
+		applyFromPeer([again]);
+		expect(db.prepare("SELECT rev, active FROM memory_items").all()).toEqual([
+			{ rev: 1, active: 1 },
+		]);
+	});
+
+	it.each([
+		[1, 2],
+		[5, 5],
+	])("keeps the newer clock when revision %i was recorded before", async (before, after) => {
+		deletedCopy();
+		db.prepare(`INSERT INTO memory_tombstones(import_key, scope_id, author_device_id, clock_rev,
+			clock_updated_at, clock_device_id) VALUES (?, ?, ?, ?, ?, ?)`).run(
+			KEY,
+			SPACE_A,
+			`removed-row:${PEER}`,
+			before,
+			DELETED_AT,
+			PEER,
+		);
+		await leaveSpace();
+		expect(deletions()).toEqual([recorded(after)]);
+	});
+
+	it.each([
+		["isn't deleted", "active = 1, deleted_at = NULL"],
+		["is active with an old deletion time", "active = 1"],
+		["was only hidden here", "deleted_at = NULL"],
+		[
+			"was left behind by a move",
+			`metadata_json = json_set(metadata_json, '$.project_move_retraction_clock',
+				json_array(2, updated_at, '${PEER}'))`,
+		],
+		["names no clock device", "metadata_json = '{}'"],
+		["has no import key", "import_key = NULL"],
+	])("isn't recorded when the copy %s", async (_case, change) => {
+		deletedCopy(change);
+		await leaveSpace();
+		expect(deletions()).toEqual([]);
+	});
+
+	it("isn't recorded when the copy was removed from this device only", async () => {
+		deletedCopy();
+		const id = Number(db.prepare("SELECT id FROM memory_items").pluck().get());
+		db.transaction(() => recordCopyRemovedHere(db, id))();
+		await leaveSpace();
+		expect(deletions()).toEqual([]);
 	});
 });
 

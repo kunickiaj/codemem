@@ -1,5 +1,6 @@
-import type { Database } from "./db.js";
+import { type Database, fromJson } from "./db.js";
 import { hasUnattributedOrigin } from "./local-origin-claim.js";
+import { copyRemovedHere } from "./memory-copy-provenance.js";
 import { getVerifiedMemorySource } from "./memory-source-identity.js";
 import { storeTombstone } from "./memory-tombstones.js";
 import { compareMoveClock, type MoveClock } from "./project-move-arrival-plan.js";
@@ -123,6 +124,60 @@ function deletionFromHistory(
 	const proof =
 		storedClock && (!opClock || compareMoveClock(storedClock, opClock) > 0) ? storedClock : opClock;
 	return proof ? { kind: "deleted", clock: proof } : { kind: "inactive" };
+}
+
+interface RemovedRow {
+	import_key: string | null;
+	scope_id: string | null;
+	rev: number | null;
+	updated_at: string;
+	active: number | null;
+	deleted_at: string | null;
+	metadata_json: string | null;
+}
+
+/** Filed before the device named in a removed row's clock, so that no read by device finds it. */
+export const REMOVED_ROW_AUTHOR = "removed-row:";
+
+/**
+ * Call before removing another writer's row: keeps the deletion that only the row may hold. The
+ * record is for a reader of every deletion of a memory. It is not filed as the device's own,
+ * because a row's clock can name a device that never sent the deletion, so by itself it refuses
+ * nothing. A copy removed from this device only, or left behind by a move, is no deletion.
+ * Neither is one that was hidden here and has no deletion time.
+ */
+export function recordDeletionBeforeRemoval(db: Database, memoryId: number): void {
+	if (!tableExists(db, "memory_tombstones")) return;
+	const row = db
+		.prepare(`SELECT import_key, scope_id, rev, updated_at, active, deleted_at, metadata_json
+			FROM memory_items WHERE id = ?`)
+		.get(memoryId) as RemovedRow | undefined;
+	if (!row?.import_key || !row.scope_id) return;
+	if (row.active !== 0 || !row.deleted_at) return;
+	if (copyRemovedHere(db, memoryId)) return;
+	const metadata = fromJson(row.metadata_json);
+	const author = metadata.clock_device_id;
+	if (typeof author !== "string" || !author) return;
+	const key = row.import_key;
+	const scopeId = row.scope_id;
+	const clock: MoveClock = [Number(row.rev ?? 0), row.updated_at, author];
+	const request = { source: "row", key, scopeId, origin: author, clock, metadata } as const;
+	if (projectMoveDeletionEvidence(db, request).kind === "retracted") return;
+	const filedAs = `${REMOVED_ROW_AUTHOR}${author}`;
+	const held = retainedTombstone(db, key, scopeId, filedAs);
+	storeTombstone(
+		db,
+		{
+			import_key: key,
+			scope_id: scopeId,
+			author_device_id: filedAs,
+			clock_rev: clock[0],
+			clock_updated_at: clock[1],
+			clock_device_id: clock[2],
+			verified: false,
+		},
+		{ replaceClock: !held || compareMoveClock(clock, held.clock) > 0 },
+	);
 }
 
 /** Accept a deletion clock only after the caller authenticates the writer and accepts the write. */

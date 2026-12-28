@@ -104,6 +104,7 @@ import {
 } from "./project-move-arrival.js";
 import {
 	projectMoveDeletionEvidence,
+	recordDeletionBeforeRemoval,
 	retainPersonMoveDelete,
 } from "./project-move-deletion-evidence.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
@@ -7198,6 +7199,7 @@ function applyAccessCleanupForLocalDevice(
 	// Local-looking labels preserve ambiguous data, never prove authorship.
 	if (creatorDeviceId === context.localDeviceId || creatorDeviceId === "local") return false;
 	if (cleanText(existing.scope_id) !== cleanup.cleanup_scope_id) return false;
+	recordDeletionBeforeRemoval(db, Number(existing.id));
 	clearRefsBeforeMemoryDeletion(db, Number(existing.id));
 	d.delete(schema.memoryItems).where(eq(schema.memoryItems.id, existing.id)).run();
 	context.queueVectorDelete(Number(existing.id));
