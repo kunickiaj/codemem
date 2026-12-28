@@ -115,8 +115,9 @@ function useTeamMemberRemoval(input: {
 	const [chosen, setChosen] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
-	// Set when a commit's outcome is unknown: closing then refreshes Sharing.
-	const [maybeRemoved, setMaybeRemoved] = useState(false);
+	// Set once a removal was recorded, or may have been: closing then refreshes Sharing. The dialog
+	// may have gone back to a review by then.
+	const [needsRefresh, setNeedsRefresh] = useState(false);
 
 	const run = async (work: () => Promise<void>, options: { committing?: boolean } = {}) => {
 		if (busy) return;
@@ -126,7 +127,7 @@ function useTeamMemberRemoval(input: {
 			await work();
 		} catch (cause) {
 			const unknown = options.committing === true && commitOutcomeUnknown(cause);
-			if (unknown) setMaybeRemoved(true);
+			if (unknown) setNeedsRefresh(true);
 			setError(unknown ? COMMIT_OUTCOME_UNKNOWN : errorMessage(cause));
 		} finally {
 			setBusy(false);
@@ -134,13 +135,12 @@ function useTeamMemberRemoval(input: {
 	};
 	const close = () => {
 		if (busy) return;
-		const refresh = step.kind === "done" || maybeRemoved;
 		setOpen(false);
 		setStep({ kind: "choose" });
 		setChosen("");
 		setError("");
-		setMaybeRemoved(false);
-		if (refresh) void onRemoved?.();
+		setNeedsRefresh(false);
+		if (needsRefresh) void onRemoved?.();
 	};
 	const handlers = {
 		onBack: () => setStep({ kind: "choose" }),
@@ -148,9 +148,13 @@ function useTeamMemberRemoval(input: {
 		onClose: close,
 		onReview: () => run(async () => setStep(await review(actions, teamId, chosen))),
 		onRemove: (current: ReviewState) =>
-			run(async () => setStep(await commitReviewed(actions, teamId, current)), {
-				committing: true,
-			}),
+			run(
+				async () => {
+					setStep(await commitReviewed(actions, teamId, current));
+					setNeedsRefresh(true);
+				},
+				{ committing: true },
+			),
 		onCheckAgain: (current: DoneState) =>
 			run(async () => setStep(await reviewAgain(actions, teamId, current))),
 		onDecide: (current: ReviewState, entry: SpaceDevice, decision: OwnEntryDecision["decision"]) =>

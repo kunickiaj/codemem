@@ -95,13 +95,14 @@ const radio = (spaceName: string, label: string) => {
 	return input;
 };
 
-async function reviewRemoval(preview: unknown = PREVIEW) {
+async function reviewRemoval(preview: unknown = PREVIEW, onRemoved?: () => void) {
 	answers.preview?.push(Response.json(preview));
 	act(() =>
 		render(
 			<RecipientPolicyTeamMemberRemoval
 				disabled={false}
 				members={[{ identityId: "identity-casey", displayName: "Casey" }]}
+				onRemoved={onRemoved}
 				teamId="team-product"
 				teamName="Product"
 			/>,
@@ -169,6 +170,19 @@ describe("removing a person in an adopted group", () => {
 		await press("Check again");
 		expect(mount.textContent).toContain("was already removed from Product");
 		expect(button("Finish removal").disabled).toBe(true);
+	});
+
+	it("refreshes Sharing when a follow-up review of a recorded removal is closed", async () => {
+		const onRemoved = vi.fn();
+		await reviewRemoval({ ...PREVIEW, ownEntries: undefined }, onRemoved);
+		answers.commit?.push(Response.json({ ...COMMIT, state: "incomplete", ownEntries: null }));
+		await press("Remove Casey");
+		answers.preview?.push(Response.json({ ...PREVIEW, alreadyRemoved: true }));
+		await press("Check again");
+		expect(onRemoved).not.toHaveBeenCalled();
+
+		act(() => document.querySelector<HTMLButtonElement>('button[aria-label^="Close"]')?.click());
+		expect(onRemoved).toHaveBeenCalledOnce();
 	});
 
 	it("says when no access is left after an incomplete removal", async () => {
