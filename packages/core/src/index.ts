@@ -1365,6 +1365,7 @@ export {
 	type ConfirmedProjectRecordChange,
 	deleteConfirmedProjectRecord,
 	type ProjectRecordAdminTarget,
+	ProjectRecordUnconfirmedError,
 	type ProjectRecordWriteResult,
 	previewProjectRecord,
 	projectRecordRemoteForm,

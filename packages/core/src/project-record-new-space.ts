@@ -9,12 +9,12 @@
  * the change if it was made, and otherwise writes nothing over the record.
  */
 import { createHash } from "node:crypto";
-import { RemoteCoordinatorRequestError } from "./coordinator-actions.js";
 import type { Database } from "./db.js";
 import type { CheckedReadContext } from "./filters.js";
 import {
 	type ProjectRecordAdminTarget,
 	type ProjectRecordReview,
+	ProjectRecordUnconfirmedError,
 	type ProjectRecordWriteResult,
 	type RecordWrite,
 	type ReviewableProjectRecordPreview,
@@ -59,16 +59,12 @@ function asSaved(
 	return same ? null : "destination_changed";
 }
 
-/** A refusal in the 4xx range wrote nothing. Anything else may have. */
-const wroteNothing = (error: unknown) =>
-	error instanceof RemoteCoordinatorRequestError && error.status >= 400 && error.status < 500;
-
 async function send(target: ProjectRecordAdminTarget, effectId: string, write: RecordWrite) {
 	try {
 		return await writeRecord(target, write, effectId);
 	} catch (error) {
-		if (wroteNothing(error)) throw error;
-		return "unconfirmed";
+		if (error instanceof ProjectRecordUnconfirmedError) return "unconfirmed";
+		throw error;
 	}
 }
 
