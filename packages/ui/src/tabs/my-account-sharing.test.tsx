@@ -105,9 +105,10 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-// Sharing loads the Spaces list on its own. The account card makes no other request.
+// Sharing loads the Spaces lists on its own. The account card makes no other request.
+const SPACE_READS = ["/api/sync/space-placement", "/api/sync/space-access"];
 const onlySpacesRead = () =>
-	vi.mocked(fetch).mock.calls.every(([path]) => path === "/api/sync/space-placement");
+	vi.mocked(fetch).mock.calls.every(([path]) => SPACE_READS.includes(String(path)));
 
 describe("My Account inside Sharing", () => {
 	it("places a uniquely labelled independent card before the unchanged recipient views", async () => {
