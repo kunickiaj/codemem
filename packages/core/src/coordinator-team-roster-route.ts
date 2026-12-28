@@ -9,8 +9,11 @@ import {
 	isText,
 	lostAccessJson,
 	needsReviewJson,
+	projectJson,
+	projectsFrom,
 	serveAccessRoute,
 } from "./coordinator-access-edit-route.js";
+import type { SpaceFiledProjects } from "./coordinator-filed-projects.js";
 import type { CoordinatorSignedRouteDeps } from "./coordinator-signed-route.js";
 import type { TeamRosterContents } from "./coordinator-team-roster.js";
 import type {
@@ -28,6 +31,10 @@ const PATH = "/v1/admin/groups/:group_id/teams/:team_id/roster";
 
 type Choice = TeamRosterContents["deviceChoices"][number];
 
+/** A roster save has to name the reviewed Projects. */
+const UPDATE_REQUIRED = { kind: "refused", reason: "codemem_update_required" } as const;
+type Refusal = TeamRosterCommitRefusal | typeof UPDATE_REQUIRED;
+
 const REFUSAL_STATUS = {
 	roster_invalid: 400,
 	audience_unavailable: 503,
@@ -39,9 +46,11 @@ const REFUSAL_STATUS = {
 	audience_too_large: 413,
 	audience_evidence_incomplete: 409,
 	audience_plan_changed: 409,
+	audience_projects_changed: 409,
+	codemem_update_required: 409,
 	upgrade_confirmation_required: 409,
 	signer_not_current: 403,
-} as const satisfies Record<TeamRosterCommitRefusal["reason"], number>;
+} as const satisfies Record<Refusal["reason"], number>;
 
 /** Checks the form only. The store decides whether the values make sense. */
 function choiceFrom(value: unknown): Choice | null {
@@ -68,6 +77,23 @@ function editFrom(fields: Fields, target: TeamTarget): TeamRosterEdit | null {
 	};
 }
 
+function spaceProjectsFrom(value: unknown): SpaceFiledProjects | null {
+	if (!isFields(value) || !hasOnly(value, ["scope_id", "projects"])) return null;
+	const projects = projectsFrom(value.projects);
+	return isText(value.scope_id) && projects ? { scopeId: value.scope_id, projects } : null;
+}
+
+function reviewedProjectsFrom(value: unknown): SpaceFiledProjects[] | null {
+	if (!Array.isArray(value)) return null;
+	const spaces = value.map(spaceProjectsFrom).filter((space) => space !== null);
+	return spaces.length === value.length ? spaces : null;
+}
+
+const spaceProjectsJson = ({ scopeId, projects }: SpaceFiledProjects) => ({
+	scope_id: scopeId,
+	projects: projects.map(projectJson),
+});
+
 const PEOPLE_STAY = {
 	code: "people_leave_only_by_removal",
 	message:
@@ -76,6 +102,7 @@ const PEOPLE_STAY = {
 
 const EDIT_FIELDS = ["revision", "device_mode", "member_identity_ids", "device_choices"];
 const COMMIT_FIELDS = [...EDIT_FIELDS, "digest", "admin_devices_upgraded"];
+const PROJECT_COMMIT_FIELDS = [...COMMIT_FIELDS, "reviewed_projects"];
 
 const contentsJson = (contents: TeamRosterContents) => ({
 	device_mode: contents.deviceMode,
@@ -129,7 +156,7 @@ const planJson = (plan: Omit<TeamRosterPlan, "kind">) => ({
 	digest: plan.digest,
 });
 
-type Answer = TeamRosterCommitRefusal | { kind: "answer"; json: Fields };
+type Answer = Refusal | { kind: "answer"; json: Fields };
 interface Call extends Pick<AccessCall, "caller" | "body"> {
 	readonly operations: TeamRosterEditOperations;
 	readonly target: TeamTarget;
@@ -153,23 +180,49 @@ async function preview({ operations, target, body }: Call): Promise<Answer> {
 		...accessWarnings(result.spaces),
 		...(result.addedIdentityIds.length > 0 ? [PEOPLE_STAY] : []),
 	];
+	const projects = await operations.filedProjects(
+		target.groupId,
+		result.spaces.map(({ scopeId }) => scopeId),
+	);
 	return {
 		kind: "answer",
-		json: { ...planJson(result), warnings, needs_upgrade_confirmation, batch_ms },
+		json: {
+			...planJson(result),
+			// Outside the digest: a save checks these lists by themselves.
+			projects: projects.map(spaceProjectsJson),
+			warnings,
+			needs_upgrade_confirmation,
+			batch_ms,
+		},
 	};
 }
 
-async function commit({ operations, target, body, caller }: Call): Promise<Answer> {
-	const edit = hasOnly(body, COMMIT_FIELDS) ? editFrom(body, target) : null;
-	const { digest, admin_devices_upgraded: adminDevicesUpgraded } = body;
-	if (!edit || !isText(digest) || typeof adminDevicesUpgraded !== "boolean") return INVALID;
+/** The edit and what the admin reviewed of it, or null when a field has another form. */
+function commitFrom(fields: Fields, target: TeamTarget) {
+	const edit = editFrom(fields, target);
+	const { digest, admin_devices_upgraded: adminDevicesUpgraded } = fields;
+	if (!edit || !isText(digest) || typeof adminDevicesUpgraded !== "boolean") return null;
+	return { ...edit, digest, adminDevicesUpgraded };
+}
+
+/** The earlier save, which names no Projects. It writes nothing. */
+async function commit({ body, target }: Call): Promise<Answer> {
+	const wellFormed = hasOnly(body, COMMIT_FIELDS) && commitFrom(body, target);
+	return wellFormed ? UPDATE_REQUIRED : INVALID;
+}
+
+/** Writes only while each Space's Project records are the reviewed ones. */
+async function commitWithProjects({ operations, target, body, caller }: Call): Promise<Answer> {
+	const request = hasOnly(body, PROJECT_COMMIT_FIELDS) ? commitFrom(body, target) : null;
+	const reviewedProjects = reviewedProjectsFrom(body.reviewed_projects);
+	if (!request || !reviewedProjects) return INVALID;
 	const signedBy = { deviceId: caller.device_id, publicKey: caller.public_key };
-	const result = await operations.commit({ ...edit, digest, adminDevicesUpgraded, signedBy });
+	const result = await operations.commit({ ...request, reviewedProjects, signedBy });
 	if (result.kind === "refused") return result;
 	return { kind: "answer", json: { ...planJson(result), commit_id: result.commitId } };
 }
 
-function refusalJson(refusal: TeamRosterCommitRefusal) {
+function refusalJson(refusal: Refusal) {
 	const { reason, scopeId, problem, subjectId, spaces, changes } = {
 		scopeId: undefined,
 		problem: undefined,
@@ -212,4 +265,6 @@ export function registerCoordinatorTeamRosterRoutes(
 	app.get(PATH, (c) => serve(c, deps, read));
 	app.post(`${PATH}/preview`, (c) => serve(c, deps, preview));
 	app.post(PATH, (c) => serve(c, deps, commit));
+	// Its own path, so a coordinator without the check answers 404 instead of writing without it.
+	app.post(`${PATH}/reviewed-projects`, (c) => serve(c, deps, commitWithProjects));
 }

@@ -560,6 +560,55 @@ function registerLaterReviews(run: Run) {
 		}));
 }
 
+/** A Project record that names a Space. */
+const fileProject = ({ db, scope }: AudienceContext, name: string) =>
+	db.query(
+		"INSERT INTO coordinator_project_spaces VALUES (?, ?, ?, '[]', 3, 'then')",
+		scope.groupId,
+		name,
+		scope.scopeId,
+	);
+
+function registerFiledProjects(run: Run) {
+	it.each<[string, (editor: RosterEditor, second: AudienceContext) => Promise<unknown>]>([
+		["added", (_editor, second) => fileProject(second, `${second.scope.scopeId}-added`)],
+		[
+			"removed",
+			({ db }, { scope }) =>
+				db.query("DELETE FROM coordinator_project_spaces WHERE scope_id = ?", scope.scopeId),
+		],
+		[
+			"written again",
+			({ db }, { scope }) =>
+				db.query(
+					"UPDATE coordinator_project_spaces SET revision = 4 WHERE scope_id = ?",
+					scope.scopeId,
+				),
+		],
+	])("writes nothing when a record is %s between the plan and the batch", (_name, change) =>
+		run(async (editor) => {
+			const { a, b, teamId } = editor;
+			const second = await managedSpace(editor, "second", team(teamId));
+			const projectName = `${second.scope.scopeId}-garden`;
+			await fileProject(second, projectName);
+			const request = await reviewedRoster(editor, roster([a, b]));
+			const reviewedProjects = [
+				{ scopeId: editor.scope.scopeId, projects: [] },
+				{ scopeId: second.scope.scopeId, projects: [{ projectName, revision: 3 }] },
+			];
+			const backend = racing(editor, () => change(editor, second));
+
+			const result = await commitTeamRoster(backend, { ...request, reviewedProjects });
+
+			expect(result).toEqual({
+				kind: "refused",
+				reason: "audience_projects_changed",
+				scopeId: second.scope.scopeId,
+			});
+		}),
+	);
+}
+
 function registerRequests(run: Run) {
 	it.each(SIGNERS)("refuses a request signed by a device that %s", (_name, change) =>
 		run(async (editor) => {
@@ -641,4 +690,5 @@ export function registerTeamRosterCommitTests(
 		registerLaterReviews(run);
 	});
 	describe("requests", () => registerRequests(run));
+	describe("filed Projects", () => registerFiledProjects(run));
 }

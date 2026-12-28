@@ -16,7 +16,14 @@ const TEAM = "team b/1";
 const pathOf = (group = GROUP, team = TEAM) =>
 	`/v1/admin/groups/${encodeURIComponent(group)}/teams/${encodeURIComponent(team)}/roster`;
 const PREVIEW = { path: `${pathOf()}/preview` };
+const SAVE = { path: `${pathOf()}/reviewed-projects` };
 const stores = routeTest(pathOf());
+
+/** A commit with what the preview listed for the Space. */
+const saveOf = (edit: object, digest: string) => ({
+	...commitOf(edit, digest),
+	reviewed_projects: [{ scope_id: SPACE, projects: [] as unknown[] }],
+});
 
 /** Records who owns a device, as an owner enrollment does. */
 function own({ db }: RouteFixture, deviceId: string, identityId: string) {
@@ -113,6 +120,7 @@ stores("reads, previews and commits an edit", async (fixture) => {
 		revision: 0,
 		...lists,
 		digest: expect.any(String),
+		projects: [{ scope_id: SPACE, projects: [] }],
 		warnings: [
 			LOST_FOR_GOOD,
 			{
@@ -127,7 +135,7 @@ stores("reads, previews and commits an edit", async (fixture) => {
 	});
 	expect(members()).toEqual(["member active"]);
 
-	const commit = await send("POST", commitOf(edit, preview.body.digest));
+	const commit = await send("POST", saveOf(edit, preview.body.digest), SAVE);
 	expect(commit.body).toEqual({
 		group_id: GROUP,
 		team_id: TEAM,
@@ -139,7 +147,7 @@ stores("reads, previews and commits an edit", async (fixture) => {
 	});
 	expect(members()).toEqual(["candidate active", "member revoked"]);
 	expect((await send("GET")).body).toMatchObject({ revision: 1, ...contents });
-	expect(await send("POST", commitOf(edit, preview.body.digest))).toMatchObject({
+	expect(await send("POST", saveOf(edit, preview.body.digest), SAVE)).toMatchObject({
 		status: 409,
 		body: { error: "roster_revision_conflict" },
 	});
@@ -159,7 +167,7 @@ stores("says before an exclusion is committed that it ends access for good", asy
 	const { candidate, send, members } = fixture;
 	await nameTeam(fixture);
 	const first = editOf(fixture);
-	await send("POST", commitOf(first, (await send("POST", first, PREVIEW)).body.digest));
+	await send("POST", saveOf(first, (await send("POST", first, PREVIEW)).body.digest), SAVE);
 	const [included] = first.device_choices;
 	const excluding = {
 		...first,
@@ -186,7 +194,7 @@ stores("says before an exclusion is committed that it ends access for good", asy
 		warnings: [LOST_FOR_GOOD],
 	});
 	expect(members()).toContain("candidate active");
-	await send("POST", commitOf(excluding, preview.body.digest));
+	await send("POST", saveOf(excluding, preview.body.digest), SAVE);
 
 	const again = await send("POST", { ...first, revision: 2 }, PREVIEW);
 	expect(again.body).toMatchObject({
@@ -207,11 +215,11 @@ stores("answers each refusal with its status and details, and changes nothing", 
 	for (const answer of [
 		await send("GET"),
 		await send("POST", edit, PREVIEW),
-		await send("POST", commitOf(edit, "a".repeat(64))),
+		await send("POST", saveOf(edit, "a".repeat(64)), SAVE),
 	])
 		expect(answer).toMatchObject({ status: 409, body: { error: "group_not_adopted" } });
 	await nameTeam(fixture);
-	const commit = commitOf(edit, (await send("POST", edit, PREVIEW)).body.digest);
+	const commit = saveOf(edit, (await send("POST", edit, PREVIEW)).body.digest);
 	db.prepare(
 		`INSERT INTO coordinator_team_member_removals (group_id, team_id, identity_id, removed_at)
 		 VALUES (?, ?, 'person-m', 'then')`,
@@ -221,8 +229,13 @@ stores("answers each refusal with its status and details, and changes nothing", 
 	const adding = (...people: string[]) => ({ ...edit, member_identity_ids: people });
 	const cases: [number, object, object, object?][] = [
 		[404, { error: "team_not_found" }, edit, { path: `${pathOf(GROUP, "other")}/preview` }],
-		[409, { error: "audience_plan_changed" }, { ...commit, digest: "a".repeat(64) }],
-		[409, { error: "upgrade_confirmation_required" }, { ...commit, admin_devices_upgraded: false }],
+		[409, { error: "audience_plan_changed" }, { ...commit, digest: "a".repeat(64) }, SAVE],
+		[
+			409,
+			{ error: "upgrade_confirmation_required" },
+			{ ...commit, admin_devices_upgraded: false },
+			SAVE,
+		],
 		[413, { error: "audience_too_large" }, adding(...Array(501).fill("a")), PREVIEW],
 		[409, { error: "member_removed", subject_id: "person-m" }, adding("person-m"), PREVIEW],
 		[
@@ -340,9 +353,12 @@ stores("needs the admin secret, a signature from the group, and a new nonce", as
 	const { admin, send, members, store } = fixture;
 	await nameTeam(fixture);
 	const edit = editOf(fixture);
-	const commit = commitOf(edit, (await send("POST", edit, PREVIEW)).body.digest);
+	const commit = saveOf(edit, (await send("POST", edit, PREVIEW)).body.digest);
 	const denied = async (error: string, request: RouteRequest, status = 401) =>
-		expect(await send("POST", commit, request)).toMatchObject({ status, body: { error } });
+		expect(await send("POST", commit, { ...SAVE, ...request })).toMatchObject({
+			status,
+			body: { error },
+		});
 
 	await denied("invalid_admin_secret", { secret: "wrong" });
 	await denied("missing_admin_header", { secret: "" });
@@ -353,10 +369,11 @@ stores("needs the admin secret, a signature from the group, and a new nonce", as
 	const outsider = deviceKey("outsider");
 	await store.enrollDevice("group-b", outsider);
 	await denied("unknown_device", { key: outsider });
-	await denied("group_not_adopted", { key: outsider, path: pathOf("group-b") }, 409);
+	const elsewhere = { key: outsider, path: `${pathOf("group-b")}/reviewed-projects` };
+	await denied("group_not_adopted", elsewhere, 409);
 	expect(members()).toEqual(["member active"]);
 
-	const committed = await send("POST", commit);
+	const committed = await send("POST", commit, SAVE);
 	expect(committed.status).toBe(200);
 	expect(await committed.again()).toMatchObject({ status: 401, body: { error: "nonce_replay" } });
 });

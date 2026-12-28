@@ -10,7 +10,7 @@ import type {
 	MissingReview,
 } from "./coordinator-audience-derivation.js";
 import type { ChangedAccount } from "./coordinator-audience-evidence.js";
-import type { FiledProject } from "./coordinator-filed-projects.js";
+import type { FiledProject, SpaceFiledProjects } from "./coordinator-filed-projects.js";
 import {
 	type AccessAdminTarget,
 	CoordinatorAccessEditError,
@@ -128,7 +128,14 @@ export type SpaceAudiencePreview = SpaceAudienceChange &
 		 */
 		readonly projects: readonly FiledProject[] | null;
 	};
-export type TeamRosterPreview = TeamRosterChange & PreviewNotes;
+export type TeamRosterPreview = TeamRosterChange &
+	PreviewNotes & {
+		/**
+		 * The Project records that name each Space in `scopes`. Null from a coordinator that
+		 * doesn't list them, which also can't save with them checked.
+		 */
+		readonly projects: readonly SpaceFiledProjects[] | null;
+	};
 /** `revision` is the new one, which the next edit is based on. */
 export type SpaceAudienceCommit = SpaceAudienceChange & { readonly commitId: string };
 export type TeamRosterCommit = TeamRosterChange & { readonly commitId: string };
@@ -252,6 +259,18 @@ const filedProject = (value: unknown): FiledProject => {
 	return { projectName: text(project.project_name), revision: count(project.revision) };
 };
 
+/** One list for each Space of the change, and no other. */
+function rosterProjects(value: unknown, { scopes }: TeamRosterChange): SpaceFiledProjects[] {
+	const spaces = list(value, (item) => {
+		const space = object(item);
+		return { scopeId: text(space.scope_id), projects: list(space.projects, filedProject) };
+	});
+	const listed = new Set(spaces.map(({ scopeId }) => scopeId));
+	const complete = spaces.length === scopes.length && listed.size === scopes.length;
+	if (!complete || !scopes.every(({ scopeId }) => listed.has(scopeId))) invalid();
+	return spaces;
+}
+
 const previewNotes = (fields: Fields): PreviewNotes => ({
 	warnings: list(fields.warnings, (value) => {
 		const warning = object(value);
@@ -364,6 +383,7 @@ const TEAM_ERRORS = [
 	"audience_evidence_incomplete",
 	"audience_plan_changed",
 	"upgrade_confirmation_required",
+	"codemem_update_required",
 ];
 
 interface Call<T> {
@@ -403,6 +423,10 @@ const audienceEditBody = ({ revision, entries }: SpaceAudienceEditInput): Fields
 const rosterEditBody = ({ revision, contents }: TeamRosterEditInput): Fields => ({
 	revision,
 	...contentsBody(contents),
+});
+const projectBody = ({ projectName, revision }: FiledProject) => ({
+	project_name: projectName,
+	revision,
 });
 const reviewedBody = ({ digest, adminDevicesUpgraded }: ReviewedInput): Fields => ({
 	digest,
@@ -474,10 +498,7 @@ export function coordinatorCommitSpaceAudienceWithProjectsAction(
 			readonly reviewedProjects: readonly FiledProject[];
 		},
 ): Promise<SpaceAudienceCommit> {
-	const reviewed_projects = input.reviewedProjects.map(({ projectName, revision }) => ({
-		project_name: projectName,
-		revision,
-	}));
+	const reviewed_projects = input.reviewedProjects.map(projectBody);
 	return ask(target, {
 		method: "POST",
 		path: `${audiencePath(input)}/reviewed-projects`,
@@ -509,7 +530,12 @@ export function coordinatorPreviewTeamRosterAction(
 		path: `${rosterPath(input)}/preview`,
 		body: rosterEditBody(input),
 		errorCodes: TEAM_ERRORS,
-		read: (fields) => ({ ...rosterChange(fields, input), ...previewNotes(fields) }),
+		read: (fields) => {
+			const change = rosterChange(fields, input);
+			const projects =
+				fields.projects === undefined ? null : rosterProjects(fields.projects, change);
+			return { ...change, ...previewNotes(fields), projects };
+		},
 	});
 }
 
@@ -523,6 +549,32 @@ export function coordinatorCommitTeamRosterAction(
 		body: { ...rosterEditBody(input), ...reviewedBody(input) },
 		write: true,
 		errorCodes: TEAM_ERRORS,
+		read: (fields) => committed(rosterChange(fields, input), input, fields),
+	});
+}
+
+/**
+ * Saves only while the Project records naming each Space are the reviewed ones. A coordinator
+ * without this check answers 404 and writes nothing.
+ */
+export function coordinatorCommitTeamRosterWithProjectsAction(
+	target: AccessAdminTarget,
+	input: TeamRosterEditInput &
+		ReviewedInput & {
+			/** The preview's `projects`. */
+			readonly reviewedProjects: readonly SpaceFiledProjects[];
+		},
+): Promise<TeamRosterCommit> {
+	const reviewed_projects = input.reviewedProjects.map(({ scopeId, projects }) => ({
+		scope_id: scopeId,
+		projects: projects.map(projectBody),
+	}));
+	return ask(target, {
+		method: "POST",
+		path: `${rosterPath(input)}/reviewed-projects`,
+		body: { ...rosterEditBody(input), ...reviewedBody(input), reviewed_projects },
+		write: true,
+		errorCodes: [...TEAM_ERRORS, "audience_projects_changed"],
 		read: (fields) => committed(rosterChange(fields, input), input, fields),
 	});
 }

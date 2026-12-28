@@ -362,6 +362,13 @@ of the other**. The check runs in the same transaction or D1 batch as the write.
   since, it answers `409 audience_projects_changed` and writes nothing. The admin previews again.
   A list holds at most 1,000 records.
 - A coordinator without this check answers 404 on that path and writes nothing.
+- A roster preview lists the records in `projects`, with one `{"scope_id", "projects"}` for each
+  Space in `scopes`. The list is not part of the `digest`. A save on `…/roster/reviewed-projects`
+  sends it back as `reviewed_projects`, with `[]` for a Space that no record names. When the records
+  of one of these Spaces have changed, it answers `409 audience_projects_changed` with the
+  `scope_id` and writes nothing. A list that leaves a Space out or adds one answers
+  `400 roster_invalid`. Each Space's list holds at most 1,000 records, and the whole request at most
+  512 KiB.
 - In an adopted group, only a Project record write that checks the access revision of each affected
   Space can set a Space: `POST /v1/admin/groups/:group_id/project-spaces/reviewed-access`. The other
   record writes answer `409 codemem_update_required`. Deleting a record is allowed on all of them.
@@ -371,7 +378,9 @@ of the other**. The check runs in the same transaction or D1 batch as the write.
 |---|---|
 | Project record write on `reviewed-access` | Yes: each affected Space's members and access revision |
 | Audience save on `reviewed-projects` | Yes: the records that name the Space |
-| Give-back of a Space, Team roster edit | Not yet. Both will use the same check |
+| Team roster save on `reviewed-projects` | Yes: the records that name each Space the edit works out |
+| Team roster save on `POST …/roster` | It writes nothing: `409 codemem_update_required` |
+| Give-back of a Space | Not yet. It will use the same check |
 | Audience save on `POST …/audience` | It writes nothing: `409 codemem_update_required` |
 | Sign-in, join and enrollment grants, turning a device on, and the adoption commit | No, and they can't. That is accepted because each applies access that an admin has already reviewed |
 
@@ -387,7 +396,7 @@ transaction or D1 batch. These routes also answer `409 group_not_adopted` for ev
 |---|---|
 | `GET /v1/admin/groups/:group_id/teams/:team_id/roster` | Returns the roster, its revision, the Spaces that name the Team, the people removed from it, and the group's devices |
 | `POST …/roster/preview` with the whole new roster and its `revision` | Returns what the edit would change in each Space, and a `digest`. Changes nothing but the record of used nonces |
-| `POST …/roster` with the same fields, `digest` and `admin_devices_upgraded` | Writes the edit |
+| `POST …/roster/reviewed-projects` with the same fields, `digest`, `admin_devices_upgraded` and `reviewed_projects` | Writes the edit only while the Project records naming each Space in `scopes` are the reviewed ones |
 
 The routes need the same admin secret and signature as an audience edit. The Team must be bound
 to the group, or they answer `404 team_not_found`. A Team without a roster reads as revision 0,

@@ -1,6 +1,13 @@
 import type { AuthLinkBackend, AuthLinkStatement } from "./coordinator-auth-link.js";
 import { requireReadBatch, writeGuarded } from "./coordinator-auth-read-set.js";
 import {
+	filedProjectsAsReviewed,
+	filedProjectsGuard,
+	filedProjectsProblem,
+	readFiledProjects,
+	type SpaceFiledProjects,
+} from "./coordinator-filed-projects.js";
+import {
 	type CommitRefusal,
 	editor,
 	type ReviewedEdit,
@@ -18,9 +25,22 @@ import {
 	type TeamTarget,
 } from "./coordinator-team-roster-plan.js";
 
-export interface TeamRosterCommit extends TeamRosterEdit, ReviewedEdit {}
+export interface TeamRosterCommit extends TeamRosterEdit, ReviewedEdit {
+	/**
+	 * The Project records naming each Space of the plan, as the admin reviewed them. When given,
+	 * the edit is written only while they are the same.
+	 */
+	readonly reviewedProjects?: readonly SpaceFiledProjects[];
+}
 
-export type TeamRosterCommitRefusal = TeamRosterRefusal | CommitRefusal;
+export interface TeamProjectsRefusal {
+	readonly kind: "refused";
+	readonly reason: "audience_projects_changed";
+	/** A Space whose records changed. */
+	readonly scopeId?: string;
+}
+
+export type TeamRosterCommitRefusal = TeamRosterRefusal | CommitRefusal | TeamProjectsRefusal;
 
 export interface CommittedTeamRoster extends Omit<TeamRosterPlan, "kind"> {
 	readonly kind: "committed";
@@ -108,6 +128,36 @@ function storedRosterStatement(roster: {
 
 type Backend = Required<Pick<AuthLinkBackend, "first" | "readBatch" | "batch">>;
 
+/** Why the reviewed lists of Projects can't be checked, if they can't. */
+function projectsFormRefusal({
+	reviewedProjects = [],
+}: TeamRosterCommit): TeamRosterRefusal | null {
+	const problems = reviewedProjects.map(({ projects }) => filedProjectsProblem(projects));
+	if (problems.includes("too_large")) return { kind: "refused", reason: "audience_too_large" };
+	const spaces = new Set(reviewedProjects.map(({ scopeId }) => scopeId));
+	const valid = spaces.size === reviewedProjects.length && problems.every((found) => !found);
+	return valid ? null : { kind: "refused", reason: "roster_invalid" };
+}
+
+/** Whether there is a reviewed list for each Space of the plan, and for no other. */
+function coversPlan({ spaces }: TeamRosterPlan, reviewed: readonly SpaceFiledProjects[]) {
+	const listed = new Set(reviewed.map(({ scopeId }) => scopeId));
+	return listed.size === spaces.length && spaces.every(({ scopeId }) => listed.has(scopeId));
+}
+
+/** Which of the batch's guards a refused write is reported as. */
+async function writeRefusal(
+	backend: Backend,
+	{ groupId, reviewedProjects = [] }: TeamRosterCommit,
+): Promise<CommitRefusal | TeamProjectsRefusal> {
+	for (const { scopeId, projects } of reviewedProjects) {
+		const { sql, values } = filedProjectsAsReviewed({ groupId, scopeId }, projects);
+		const row = await backend.first<{ held: number }>({ sql: `SELECT (${sql}) AS held`, values });
+		if (row?.held !== 1) return { kind: "refused", reason: "audience_projects_changed", scopeId };
+	}
+	return { kind: "refused", reason: "audience_plan_changed" };
+}
+
 /**
  * Replaces a Team's roster and brings the memberships of every Space that names the Team in line,
  * in one transaction or batch. It works the plan out again, and writes only the plan the admin
@@ -118,10 +168,15 @@ export async function commitTeamRoster(
 	input: TeamRosterCommit,
 	options: StorageLayoutOptions = {},
 ): Promise<CommittedTeamRoster | TeamRosterCommitRefusal> {
+	const malformed = projectsFormRefusal(input);
+	if (malformed) return malformed;
 	const planned = await planTeamRoster(backend, input, options);
 	if ("kind" in planned) return planned;
 	const refusal = await reviewRefusal(planned, input);
 	if (refusal) return refusal;
+	const { groupId, reviewedProjects } = input;
+	if (reviewedProjects && !coversPlan(planned.plan, reviewedProjects))
+		return { kind: "refused", reason: "roster_invalid" };
 
 	const plan = { ...planned.plan, revision: planned.plan.revision + 1 };
 	const write: Write = {
@@ -130,11 +185,18 @@ export async function commitTeamRoster(
 		signedBy: input.signedBy.deviceId,
 		now: new Date().toISOString(),
 	};
-	const written = await writeGuarded(backend, planned.guards, [
-		...rosterStatements(write),
-		...membershipStatements({ ...write, actor: editor(write), spaces: plan.spaces }),
-	]);
-	if (written !== "committed") return { kind: "refused", reason: "audience_plan_changed" };
+	const filed = (reviewedProjects ?? []).map(({ scopeId, projects }) =>
+		filedProjectsGuard({ groupId, scopeId }, projects),
+	);
+	const written = await writeGuarded(
+		backend,
+		[...planned.guards, ...filed],
+		[
+			...rosterStatements(write),
+			...membershipStatements({ ...write, actor: editor(write), spaces: plan.spaces }),
+		],
+	);
+	if (written !== "committed") return writeRefusal(backend, input);
 	return { ...plan, kind: "committed", commitId: write.commitId };
 }
 
@@ -143,6 +205,8 @@ export interface TeamRosterEditOperations {
 	read(target: TeamTarget): Promise<TeamRosterView | TeamRosterRefusal>;
 	/** Writes nothing. */
 	preview(edit: TeamRosterEdit): Promise<TeamRosterPlan | TeamRosterRefusal>;
+	/** The Project records that name each of these Spaces of a group. */
+	filedProjects(groupId: string, scopeIds: readonly string[]): Promise<SpaceFiledProjects[]>;
 	commit(request: TeamRosterCommit): Promise<CommittedTeamRoster | TeamRosterCommitRefusal>;
 }
 
@@ -157,6 +221,13 @@ export function teamRosterEditOperations(
 			const planned = await planTeamRoster(atomic, edit, options);
 			return "plan" in planned ? planned.plan : planned;
 		},
+		filedProjects: (groupId, scopeIds) =>
+			Promise.all(
+				scopeIds.map(async (scopeId) => ({
+					scopeId,
+					projects: await readFiledProjects(atomic, { groupId, scopeId }),
+				})),
+			),
 		commit: (request) => commitTeamRoster(atomic, request, options),
 	};
 }
