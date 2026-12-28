@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { coordinatorReadTeamGroupBindingsAction } from "./coordinator-team-group-binding-client.js";
+import {
+	coordinatorBindTeamGroupAction,
+	coordinatorReadTeamGroupBindingsAction,
+} from "./coordinator-team-group-binding-client.js";
 
 const OPTIONS = { remoteUrl: "https://coord.example.test/", adminSecret: "synthetic-admin" };
 
@@ -71,5 +74,45 @@ describe("reading Team group bindings", () => {
 		await expect(
 			coordinatorReadTeamGroupBindingsAction({ ...OPTIONS, teamIds: ["team-a"] }),
 		).rejects.toMatchObject({ code: "coordinator_unavailable" });
+	});
+});
+
+describe("connecting a Team to its group", () => {
+	const connect = () =>
+		coordinatorBindTeamGroupAction({ ...OPTIONS, teamId: "team-a", groupId: "group-a" });
+	const answer = (changes: object = {}) => ({
+		version: 1,
+		status: "created",
+		binding: { team_id: "team-a", group_id: "group-a" },
+		...changes,
+	});
+
+	it("says whether the Team was connected now or before", async () => {
+		const fetchMock = respond([201, answer()], [200, answer({ status: "existing" })]);
+		expect(await connect()).toBe("created");
+		expect(await connect()).toBe("existing");
+		const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+		expect(url).toBe("https://coord.example.test/v1/admin/team-group-bindings");
+		expect(init.method).toBe("POST");
+		expect(new Headers(init.headers).get("X-Codemem-Coordinator-Admin")).toBe("synthetic-admin");
+	});
+
+	it.each([
+		{ version: 2 },
+		{ status: "maybe" },
+		{ binding: null },
+		{ binding: { team_id: "team-a", group_id: "group-b" } },
+		{ binding: { team_id: "team-b", group_id: "group-a" } },
+	])("refuses an answer with %o", async (changes) => {
+		respond([200, answer(changes)]);
+		await expect(connect()).rejects.toThrow("team_group_binding_response_invalid");
+	});
+
+	it("passes on the refusal of a Team in another group", async () => {
+		respond([409, { error: "team_bound_to_other_group" }]);
+		await expect(connect()).rejects.toMatchObject({
+			status: 409,
+			code: "team_bound_to_other_group",
+		});
 	});
 });

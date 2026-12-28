@@ -94,7 +94,7 @@ function teamState(db: Database, team: TeamRow): ExportedTeam["state"] {
 function teamGroup(
 	db: Database,
 	teamId: string,
-	input: RefusalExportInput,
+	input: Pick<RefusalExportInput, "coordinatorId" | "groupId">,
 ): ExportedTeam["group"] | "other_group" {
 	const link = teamCoordinatorLinkState(db, teamId);
 	if (link.state !== "linked") return link.state;
@@ -133,19 +133,27 @@ const CHOICES_SQL = `SELECT choice.device_id AS deviceId, choice.decision
 const MEMBERS_SQL = `SELECT identity_id FROM policy_team_memberships
 	WHERE team_id = ? AND status IN ('active', 'reviewed_active') ORDER BY identity_id`;
 
+function currentMembers(
+	db: Database,
+	teamId: string,
+	removed = removedTeamMemberIdentityIds(db, teamId),
+): string[] {
+	const members = db.prepare(MEMBERS_SQL).pluck().all(teamId) as string[];
+	return members.filter((identityId) => !removed.has(identityId));
+}
+
 function exportedTeam(db: Database, team: TeamRow, group: ExportedTeam["group"]): ExportedTeam {
 	const teamId = team.team_id;
 	const removed = removedTeamMemberIdentityIds(db, teamId);
 	const refusals = permanentRefusals(db, teamId);
 	const refused = new Set(refusals.map(({ deviceId }) => deviceId));
 	const choices = db.prepare(CHOICES_SQL).all(teamId) as Array<ExportedTeam["choices"][number]>;
-	const members = db.prepare(MEMBERS_SQL).pluck().all(teamId) as string[];
 	return {
 		teamId,
 		state: teamState(db, team),
 		group,
 		deviceMode: team.device_eligibility_mode,
-		memberIdentityIds: members.filter((identityId) => !removed.has(identityId)),
+		memberIdentityIds: currentMembers(db, teamId, removed),
 		removedIdentityIds: [...removed].sort(),
 		choices: choices.filter(({ deviceId }) => !refused.has(deviceId)),
 		permanentRefusals: refusals,
@@ -163,6 +171,35 @@ function exportedTeams(db: Database, input: RefusalExportInput): ExportedTeam[] 
 		const group = teamGroup(db, team.team_id, input);
 		return group === "other_group" ? [] : [exportedTeam(db, team, group)];
 	});
+}
+
+export interface TeamRecords {
+	readonly displayName: string;
+	/** The group that this device has the Team in, compared with the one asked about. */
+	readonly group: ReturnType<typeof teamGroup>;
+	readonly people: number;
+	readonly refusedForGood: readonly string[];
+}
+
+/** What this device has recorded about one Team, or null when it doesn't have the Team. */
+export function readTeamRecords(
+	db: Database,
+	input: Pick<RefusalExportInput, "coordinatorId" | "groupId"> & { readonly teamId: string },
+): TeamRecords | null {
+	const { teamId } = input;
+	return db.transaction((): TeamRecords | null => {
+		const displayName = db
+			.prepare("SELECT display_name FROM policy_teams WHERE team_id = ?")
+			.pluck()
+			.get(teamId);
+		if (typeof displayName !== "string") return null;
+		return {
+			displayName,
+			group: teamGroup(db, teamId, input),
+			people: currentMembers(db, teamId).length,
+			refusedForGood: permanentRefusals(db, teamId).map(({ deviceId }) => deviceId),
+		};
+	})();
 }
 
 /** How many sharing records this device holds, for every group. */

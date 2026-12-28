@@ -47,7 +47,9 @@ export {
 	type RefusalExport,
 	type RefusalExportInput,
 	readRefusalExport,
+	readTeamRecords,
 	type SharingRecordCounts,
+	type TeamRecords,
 } from "./adoption-refusal-export.js";
 export { isRefusalExport } from "./adoption-refusal-export-format.js";
 export * as Api from "./api-types.js";
@@ -573,7 +575,10 @@ export {
 	coordinatorAdminReadiness,
 	isCoordinatorAdminDevice,
 } from "./coordinator-sync-config.js";
-export { coordinatorReadTeamGroupBindingsAction } from "./coordinator-team-group-binding-client.js";
+export {
+	coordinatorBindTeamGroupAction,
+	coordinatorReadTeamGroupBindingsAction,
+} from "./coordinator-team-group-binding-client.js";
 export { coordinatorListTeamMemberRemovalsAction } from "./coordinator-team-member-removal-client.js";
 export type { CoordinatorTeamMemberRemoval } from "./coordinator-team-member-removals.js";
 export type { TeamRosterContents } from "./coordinator-team-roster.js";

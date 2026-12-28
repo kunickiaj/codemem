@@ -23,6 +23,7 @@ import {
 } from "./coordinator-group-adoption-read-test-harness.js";
 import { commitBackend } from "./coordinator-space-audience-commit-test-harness.js";
 import { planSpaceAudience, readSpaceAudience } from "./coordinator-space-audience-plan.js";
+import { TeamGroupBindingOperations } from "./coordinator-team-group-bindings.js";
 import { readTeamRoster } from "./coordinator-team-roster-plan.js";
 
 type Device = Awaited<ReturnType<AudienceContext["device"]>>;
@@ -216,6 +217,49 @@ function registerAfterwards(run: AdopterRun) {
 					kind: "audience",
 					revision: 1,
 				});
+		}));
+}
+
+function registerTeamConnection(run: AdopterRun) {
+	it("adopts a group once its Team is connected, and stores what the Team refuses for good", () =>
+		run(async (adopter) => {
+			const { db, scope, backend, review, device, access } = adopter;
+			const kept = await device("a-kept", { membership: true });
+			const never = await device("never");
+			const teamId = `${db.prefix}-team`;
+			const records = exportedTeam(teamId, {
+				group: "none",
+				memberIdentityIds: [kept.identityId],
+				permanentRefusals: [
+					{
+						deviceId: never.deviceId,
+						keyFingerprint: never.entry.keyFingerprint,
+						reason: "left_out_by_recovery",
+					},
+				],
+			});
+			const exports = [exportFor(adopter, [], [records])];
+			await expectNothingWritten(adopter, await review(exports), "adoption_stopped");
+			const before = await access();
+
+			const all = async (statement: AuthLinkStatement) => (await db.batch([statement]))[0];
+			const teams = new TeamGroupBindingOperations({ all, batch: db.batch.bind(db) });
+			const { groupId } = scope;
+			expect(await teams.bindTeamGroup({ teamId, groupId })).toMatchObject({ status: "created" });
+
+			expect(await access()).toEqual(before);
+			committed(await commitGroupAdoption(backend, await review(exports)));
+			expect(await access()).toEqual(before);
+			expect(await readTeamRoster(backend, { groupId, teamId })).toMatchObject({
+				revision: 1,
+				contents: { memberIdentityIds: [kept.identityId] },
+			});
+			expect(
+				await db.query(
+					"SELECT device_id FROM coordinator_team_recovery_denials WHERE team_id = ?",
+					teamId,
+				),
+			).toEqual([{ device_id: never.deviceId }]);
 		}));
 }
 
@@ -421,6 +465,7 @@ export function registerGroupAdoptionCommitTests(run: AdopterRun) {
 	registerWholeAdoption(run);
 	registerRecord(run);
 	registerAfterwards(run);
+	registerTeamConnection(run);
 	registerDenials(run);
 	registerRefusedDevices(run);
 	registerConflicts(run);

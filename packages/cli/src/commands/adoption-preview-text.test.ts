@@ -173,7 +173,10 @@ it.each<[stop: AdoptionPreviewAnswer["stops"][number], shown: string]>([
 	[{ kind: "team_held", teamId: "t-1" }, 'Team "Home" is on hold until its recovery is verified.'],
 	[{ kind: "team_quarantined", teamId: "t-1" }, 'Team "Home" has to be set up again.'],
 	[{ kind: "team_in_conflict", teamId: "t-1" }, "is connected to more than one group."],
-	[{ kind: "team_not_bound", teamId: "t-1" }, "the coordinator doesn't have it in this group."],
+	[
+		{ kind: "team_not_bound", teamId: "t-1" },
+		"the coordinator doesn't have it in this group. Run: codemem coordinator team connect t-1 group-a\n",
+	],
 	[
 		{ kind: "too_large", what: "devices", count: 501, limit: 500 },
 		"The group has 501 devices. An adoption can handle 500.",

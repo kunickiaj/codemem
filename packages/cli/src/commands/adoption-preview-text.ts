@@ -82,8 +82,8 @@ const STOPS: Record<string, (stop: Stop, context: StopContext) => string> = {
 		`Team ${quoted(names.teams, teamId)} has to be set up again.`,
 	team_in_conflict: ({ teamId }, { names }) =>
 		`Team ${quoted(names.teams, teamId)} is connected to more than one group.`,
-	team_not_bound: ({ teamId }, { names }) =>
-		`Team ${quoted(names.teams, teamId)} refuses devices for good, but the coordinator doesn't have it in this group.`,
+	team_not_bound: ({ teamId = "" }, { names, preview }) =>
+		`Team ${quoted(names.teams, teamId)} refuses devices for good, but the coordinator doesn't have it in this group. Run: ${connectCommand(teamId, preview.groupId)}`,
 	too_large: (stop) =>
 		`The group has ${stop.count ?? "too many"} ${plain(stop.what ?? "records")}. An adoption can handle ${stop.limit ?? "fewer"}.`,
 };
@@ -93,6 +93,9 @@ function shellWord(id: string): string {
 	if (/^[\w./:@-]+$/u.test(id)) return id;
 	return /['\\]/u.test(id) ? "<ID>" : `'${plain(id)}'`;
 }
+
+const connectCommand = (teamId: string, groupId: string) =>
+	`codemem coordinator team connect ${shellWord(teamId)} ${shellWord(groupId)}`;
 
 const stopText = (stop: Stop, context: StopContext) =>
 	(Object.hasOwn(STOPS, stop.kind) ? STOPS[stop.kind]?.(stop, context) : undefined) ??
@@ -167,13 +170,15 @@ const LEFT_OFF: Record<string, string> = {
 	removal_not_recorded: "removed on an admin device, but not on the coordinator",
 };
 
-function teamLines(team: Team, names: AdoptionNames): string[] {
+function teamLines(team: Team, { names, preview }: StopContext): string[] {
 	const lines = [`Team ${quoted(names.teams, team.teamId)}`];
 	if (team.memberIdentityIds)
 		lines.push(`  On its roster: ${listed(names.people, team.memberIdentityIds) || "nobody"}`);
 	else {
 		const why = team.withoutRoster ?? "";
 		lines.push(`  Gets no roster: ${WITHOUT_ROSTER[why] ?? plain(why)}`);
+		if (why === "not_bound")
+			lines.push(`  To connect it first, run: ${connectCommand(team.teamId, preview.groupId)}`);
 	}
 	for (const { identityId, reason } of team.peopleLeftOff)
 		lines.push(
@@ -217,7 +222,7 @@ export function adoptionPreviewText(preview: AdoptionPreviewAnswer, names: Adopt
 	return [
 		stopLines(context),
 		...preview.spaces.map((space) => spaceLines(space, names)),
-		...preview.teams.map((team) => teamLines(team, names)),
+		...preview.teams.map((team) => teamLines(team, { names, preview })),
 		notes,
 	]
 		.filter((lines) => lines.length > 0)

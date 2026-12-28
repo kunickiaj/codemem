@@ -119,6 +119,10 @@ when an export ends that device's access.
 
 - A Space without the coordinator's own ID, or with another one, is a stop. So is an export from a
   device that reaches the coordinator at another URL than that ID.
+- `team_not_bound` means that an admin device's Team refuses devices for good, but the coordinator
+  has no group for the Team, so it couldn't store them. `codemem coordinator team connect` connects
+  the Team through `POST /v1/admin/team-group-bindings`. That gives and ends no access on the
+  coordinator.
 - `spaces_not_checked` counts the Spaces that an export lacks, and names the first 20.
 - All facts come from one transaction or D1 batch.
 
