@@ -435,18 +435,22 @@ function whyNoRoster({ exported, bound }: KnownTeam): AdoptionTeamPlan["withoutR
 	return exported.some(({ state }) => state === "active") ? null : "not_active";
 }
 
+/**
+ * One for each device, because a denial refuses the device with any key. When a device was refused
+ * with several keys, the lowest one is stored, whatever the order of the exports.
+ */
 function teamDenials({ exported, bound }: KnownTeam): AdoptionTeamPlan["deniedForGood"] {
 	const stored = new Set(bound?.deniedDeviceIds);
-	const denials = new Map(
-		exported
-			.flatMap((team) => team.permanentRefusals)
-			.filter(({ deviceId }) => !stored.has(deviceId))
-			.map(({ deviceId, keyFingerprint }) => [
-				JSON.stringify([deviceId, keyFingerprint]),
-				{ deviceId, keyFingerprint },
-			]),
+	const keys = groupBy(
+		exported.flatMap((team) => team.permanentRefusals),
+		({ deviceId }) => deviceId,
 	);
-	return sorted(denials.keys()).flatMap((key) => denials.get(key) ?? []);
+	return sorted(keys.keys())
+		.filter((deviceId) => !stored.has(deviceId))
+		.flatMap((deviceId) => {
+			const [keyFingerprint] = sorted((keys.get(deviceId) ?? []).map((row) => row.keyFingerprint));
+			return keyFingerprint ? [{ deviceId, keyFingerprint }] : [];
+		});
 }
 
 async function planTeam(group: Group, team: KnownTeam): Promise<AdoptionTeamPlan> {

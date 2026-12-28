@@ -52,8 +52,8 @@ interface PlannedEdit {
  * A block by key is matched through the stored key ID, so a device without a correct one is
  * refused.
  */
-async function signerIsCurrent(
-	{ enrollments, refusedInGroup }: PlannedEdit,
+export async function signerIsCurrent(
+	{ enrollments, refusedInGroup }: Pick<PlannedEdit, "enrollments" | "refusedInGroup">,
 	{ deviceId, publicKey }: ReviewedEdit["signedBy"],
 ): Promise<boolean> {
 	const row = enrollments.find((candidate) => candidate.deviceId === deviceId);

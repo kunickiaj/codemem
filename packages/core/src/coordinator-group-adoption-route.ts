@@ -29,6 +29,8 @@ const STATUS = {
 	adoption_too_large: 413,
 	group_already_adopted: 409,
 	group_partly_managed: 409,
+	group_archived: 409,
+	group_frozen_for_other_coordinator: 409,
 	space_unusable: 409,
 } as const satisfies Record<Refusal["reason"], number>;
 

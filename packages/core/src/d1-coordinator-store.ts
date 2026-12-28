@@ -153,7 +153,7 @@ import {
 import {
 	type GroupAdoptionOperations,
 	groupAdoptionOperations,
-} from "./coordinator-group-adoption-read.js";
+} from "./coordinator-group-adoption-commit.js";
 import {
 	type GroupViewRequester,
 	type GroupViewResult,

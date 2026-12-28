@@ -258,7 +258,8 @@ export function withinLimits(
 	);
 }
 
-function canBind(values: AuthLinkStatement["values"]): boolean {
+/** Whether D1 can bind each of these values. */
+export function canBind(values: AuthLinkStatement["values"]): boolean {
 	const encoder = new TextEncoder();
 	return values.every(
 		(value) => encoder.encode(String(value)).length <= AUDIENCE_LIMITS.valueBytes,
