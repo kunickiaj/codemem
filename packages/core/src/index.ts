@@ -1861,6 +1861,18 @@ export {
 	readShownRepositoryIdentitySnapshot,
 	savedProjectNames,
 } from "./shown-repository-identities.js";
+export {
+	type AccessReview,
+	type RefusedHere,
+	reviewSpaceAccess,
+	type SpaceAccessChange,
+	SpaceAccessChangeError,
+	type SpaceAccessContext,
+	type SpaceAccessProblem,
+	type SpaceAccessReview,
+	type SpaceSaveOutcome,
+	saveSpaceAccess,
+} from "./space-access-edit.js";
 export { type StaleGroup, staleGroups } from "./stale-groups.js";
 export { type CreatedMemory, MemoryStore, type MemoryStoreOptions } from "./store.js";
 export { removeNamesFromMetadata } from "./stored-memory-author.js";
