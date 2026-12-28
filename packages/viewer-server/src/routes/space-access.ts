@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
 	buildBaseUrl,
 	CoordinatorAccessEditError,
@@ -69,15 +70,15 @@ const COORDINATOR_REFUSALS: Record<string, Refusal> = {
 	audience_revision_conflict: "changed",
 	audience_plan_changed: "changed",
 	upgrade_confirmation_required: "upgrade_unconfirmed",
-	audience_unavailable: "group_not_adopted",
 };
 
 function refusalFor(error: unknown): Refusal {
 	if (error instanceof Refused) return error.refusal;
 	if (!(error instanceof CoordinatorAccessEditError)) return "unavailable";
+	// Whatever the code says, a write with an unknown outcome may have been saved.
+	if (error.mayHaveApplied) return "unconfirmed";
 	const known = COORDINATOR_REFUSALS[error.code];
 	if (known) return known;
-	if (error.mayHaveApplied) return "unconfirmed";
 	return error.status >= 400 && error.status < 500 ? "refused" : "unavailable";
 }
 
@@ -138,6 +139,19 @@ async function listSpaces(coordinator: Coordinator) {
 	return { spaces: spaces.flat() };
 }
 
+/** A name that two devices share says which one is meant. */
+function deviceNames(enrolled: ReadonlyArray<{ device_id: string; display_name: string | null }>) {
+	const names = new Map(enrolled.map((row) => [row.device_id, row.display_name?.trim()]));
+	const uses = new Map<string, number>();
+	for (const name of names.values()) if (name) uses.set(name, (uses.get(name) ?? 0) + 1);
+	return (deviceId: string) => {
+		const short = deviceId.slice(0, 8);
+		const name = names.get(deviceId);
+		if (!name) return `Device ${short}`;
+		return (uses.get(name) ?? 0) > 1 ? `${name} (${short})` : name;
+	};
+}
+
 /** One Space on the coordinator, and the request-signing device that may ask about it. */
 async function openSpace(coordinator: Coordinator | null, c: Context) {
 	if (!coordinator) throw new Refused("needs_admin_device");
@@ -160,8 +174,7 @@ async function openSpace(coordinator: Coordinator | null, c: Context) {
 		coordinatorReadSpaceAudienceAction(target, space),
 		coordinatorListDevicesAction({ remoteUrl, adminSecret, groupId, includeDisabled: true }),
 	]);
-	const names = new Map(enrolled.map((row) => [row.device_id, row.display_name?.trim()]));
-	const name = (deviceId: string) => names.get(deviceId) || `Device ${deviceId.slice(0, 8)}`;
+	const name = deviceNames(enrolled);
 	return { target, space, view, name, selfId: identity.localDeviceId };
 }
 
@@ -170,8 +183,30 @@ type OpenSpace = Awaited<ReturnType<typeof openSpace>>;
 const entryDevices = (entries: readonly CoordinatorAudienceEntry[]) =>
 	entries.flatMap((entry) => (entry.kind === "device" ? [entry.deviceId] : []));
 
+/**
+ * Stands for the keys and ownership records that the person chose among. A change built on other
+ * ones is refused, so that nothing they haven't seen gets access.
+ */
+function inventoryOf({ devices }: SpaceAudienceView): string {
+	const rows = devices.map((d) => [d.deviceId, d.keyFingerprint, d.ownershipBindingId]).sort();
+	return createHash("sha256").update(JSON.stringify(rows)).digest("hex");
+}
+
+/** Devices whose entry is for a key they no longer have. Choosing one again is up to the person. */
+function keyChanged({ entries, devices }: SpaceAudienceView): Set<string> {
+	const keys = new Map(devices.map((device) => [device.deviceId, device.keyFingerprint]));
+	return new Set(
+		entries.flatMap((entry) => {
+			if (entry.kind !== "device") return [];
+			const key = keys.get(entry.deviceId);
+			return key && key !== entry.keyFingerprint ? [entry.deviceId] : [];
+		}),
+	);
+}
+
 function describeSpace({ view, name, selfId }: OpenSpace) {
 	const chosen = new Set(entryDevices(view.entries));
+	const changed = keyChanged(view);
 	const active = view.members.filter((member) => member.status === "active" && member.current);
 	const withAccess = new Set(active.map((member) => member.deviceId));
 	// A device with an entry is listed even when it left the group, so that it can be removed.
@@ -182,12 +217,14 @@ function describeSpace({ view, name, selfId }: OpenSpace) {
 		name: name(deviceId),
 		thisDevice: deviceId === selfId,
 		enabled: enabled.get(deviceId) ?? false,
-		selected: chosen.has(deviceId),
+		selected: chosen.has(deviceId) && !changed.has(deviceId),
+		keyChanged: changed.has(deviceId),
 		hasAccess: withAccess.has(deviceId),
 	}));
 	devices.sort((a, b) => a.name.localeCompare(b.name) || a.deviceId.localeCompare(b.deviceId));
 	return {
 		revision: view.revision,
+		inventory: inventoryOf(view),
 		devices,
 		personAndTeamEntries: view.entries.filter((entry) => entry.kind !== "device").length,
 	};
@@ -215,13 +252,16 @@ function entriesFor(view: SpaceAudienceView, selected: ReadonlySet<string>) {
 
 interface Edit {
 	readonly revision: number;
+	readonly inventory: string;
 	readonly deviceIds: ReadonlySet<string>;
 }
 
 function editFrom(body: Record<string, unknown> | null): Edit {
 	const revision = body?.revision;
 	const ids = body?.deviceIds;
+	const inventory = body?.inventory;
 	if (
+		typeof inventory !== "string" ||
 		!Number.isSafeInteger(revision) ||
 		(revision as number) < 0 ||
 		!Array.isArray(ids) ||
@@ -229,12 +269,13 @@ function editFrom(body: Record<string, unknown> | null): Edit {
 		!ids.every((id) => typeof id === "string" && id !== "")
 	)
 		throw new Refused("invalid_input");
-	return { revision: revision as number, deviceIds: new Set(ids as string[]) };
+	return { revision: revision as number, inventory, deviceIds: new Set(ids as string[]) };
 }
 
 /** The edit as the coordinator takes it, on top of the revision that the person looked at. */
 function audienceEdit({ space, view }: OpenSpace, edit: Edit) {
-	if (view.revision !== edit.revision) throw new Refused("changed");
+	if (view.revision !== edit.revision || inventoryOf(view) !== edit.inventory)
+		throw new Refused("changed");
 	return { ...space, revision: edit.revision, entries: entriesFor(view, edit.deviceIds) };
 }
 
@@ -251,6 +292,7 @@ async function preview(opened: OpenSpace, edit: Edit) {
 		loses: names(change.loses),
 		deniedForGood: names(change.deniedForGood),
 		withoutAccess: names(change.withoutAccess),
+		staysRemoved: names(change.staysRemoved),
 		warnings: change.warnings.map((warning) => warning.message),
 		needsUpgradeConfirmation: change.needsUpgradeConfirmation,
 	};

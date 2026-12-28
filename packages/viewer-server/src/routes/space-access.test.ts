@@ -116,12 +116,17 @@ async function coordinator(state: "adopted" | "open" = "adopted") {
 			)
 			.pluck()
 			.all();
-	return { selfId: deviceId, laptop, phone, access };
+	const rekey = async (target: string) => {
+		const next = deviceKey(`${target}-new`);
+		await remote.store.enrollDevice(GROUP, { ...next, deviceId: target });
+	};
+	return { selfId: deviceId, laptop, phone, access, rekey, remote, app };
 }
 
 type Answer = Record<string, unknown> & {
 	devices?: unknown[];
 	revision?: number;
+	inventory?: string;
 	digest?: string;
 	needsUpgradeConfirmation?: boolean;
 };
@@ -143,7 +148,7 @@ const errorOf = async (path: string, body?: Record<string, unknown>) => {
 
 async function review(deviceIds: string[]) {
 	const { body: space } = await call(ONE);
-	const edit = { revision: space.revision, deviceIds };
+	const edit = { revision: space.revision, inventory: space.inventory, deviceIds };
 	const { body: preview } = await call(`${ONE}/preview`, edit);
 	return { edit, preview };
 }
@@ -197,9 +202,69 @@ describe("Space access in an adopted group", () => {
 
 	it("saves nothing for a digest that wasn't previewed", async () => {
 		const { laptop, access } = await coordinator();
-		const body = { revision: 1, deviceIds: [], digest: "0".repeat(64), adminDevicesUpgraded: true };
+		const { body: space } = await call(ONE);
+		const body = {
+			revision: 1,
+			inventory: space.inventory,
+			deviceIds: [],
+			digest: "0".repeat(64),
+			adminDevicesUpgraded: true,
+		};
 		expect(await errorOf(`${ONE}/commit`, body)).toEqual([409, "space_access_changed"]);
 		expect(access()).toEqual([laptop.deviceId]);
+	});
+});
+
+describe("what the person saw of a change to Space access", () => {
+	it("saves nothing for a key that replaced the one the person chose", async () => {
+		const { phone, rekey, access, laptop } = await coordinator();
+		const { body: space } = await call(ONE);
+		await rekey(phone.deviceId);
+		const edit = { revision: 1, inventory: space.inventory, deviceIds: [phone.deviceId] };
+		expect(await errorOf(`${ONE}/preview`, edit)).toEqual([409, "space_access_changed"]);
+		expect(access()).toEqual([laptop.deviceId]);
+	});
+
+	it("leaves a device unchosen when its key changed since it got access", async () => {
+		const { laptop, remote } = await coordinator();
+		// The entry was written for a key that the device has since replaced.
+		remote.db
+			.prepare("UPDATE coordinator_space_audience_entries SET key_fingerprint = ?")
+			.run("a".repeat(64));
+		const { body } = await call(ONE);
+		expect(body.devices).toContainEqual(
+			expect.objectContaining({ deviceId: laptop.deviceId, selected: false, keyChanged: true }),
+		);
+	});
+
+	it("tells apart two devices with one name", async () => {
+		const { phone, remote } = await coordinator();
+		remote.db
+			.prepare("UPDATE enrolled_devices SET display_name = 'Laptop' WHERE device_id = ?")
+			.run(phone.deviceId);
+		const { preview } = await review([phone.deviceId]);
+		expect(preview.gains).toEqual([`Laptop (${phone.deviceId.slice(0, 8)})`]);
+	});
+
+	it("names a chosen device that was removed earlier and stays without access", async () => {
+		const { laptop, phone } = await coordinator();
+		const first = await review([phone.deviceId]);
+		const body = { ...first.edit, digest: first.preview.digest, adminDevicesUpgraded: true };
+		expect((await call(`${ONE}/commit`, body)).status).toBe(200);
+		const again = await review([phone.deviceId, laptop.deviceId]);
+		expect(again.preview.staysRemoved).toEqual(["Laptop"]);
+	});
+
+	it("doesn't say that nothing was saved when the answer to a save is an error", async () => {
+		const { phone, app } = await coordinator();
+		const { edit, preview } = await review([phone.deviceId]);
+		vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+			init?.method === "POST"
+				? Promise.resolve(Response.json({ error: "audience_unavailable" }, { status: 503 }))
+				: app.request(url, init),
+		);
+		const body = { ...edit, digest: preview.digest, adminDevicesUpgraded: true };
+		expect(await errorOf(`${ONE}/commit`, body)).toEqual([502, "space_access_unconfirmed"]);
 	});
 
 	it.each([
@@ -213,7 +278,8 @@ describe("Space access in an adopted group", () => {
 
 	it("refuses a device that isn't in the group, and a Space of another group", async () => {
 		await coordinator();
-		const unknown = { revision: 1, deviceIds: ["nobody"] };
+		const { body: space } = await call(ONE);
+		const unknown = { revision: 1, inventory: space.inventory, deviceIds: ["nobody"] };
 		expect(await errorOf(`${ONE}/preview`, unknown)).toEqual([409, "space_access_device_unknown"]);
 		expect(await errorOf(`${BASE}/group-b/${SPACE}`)).toEqual([
 			404,
@@ -224,7 +290,7 @@ describe("Space access in an adopted group", () => {
 	it("does nothing for a group that isn't adopted", async () => {
 		const { laptop, access } = await coordinator("open");
 		expect((await call(BASE)).body).toEqual({ spaces: [] });
-		const body = { revision: 0, deviceIds: [], digest: "d" };
+		const body = { revision: 0, inventory: "i", deviceIds: [], digest: "d" };
 		expect(await errorOf(`${ONE}/commit`, body)).toEqual([409, "space_access_group_not_adopted"]);
 		expect(access()).toEqual([laptop.deviceId]);
 	});
