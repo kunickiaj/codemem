@@ -201,7 +201,7 @@ const CHOICE_COLUMNS = [
 ] as const;
 
 /** The same, for a query that ends where the list of IDs belongs. */
-const selectIn = (
+export const selectIn = (
 	columns: readonly string[],
 	sql: string,
 	{ sql: ids, values: idValues }: IdSource,

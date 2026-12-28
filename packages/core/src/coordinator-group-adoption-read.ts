@@ -1,18 +1,21 @@
 import type { RefusalExport } from "./adoption-refusal-export.js";
 import {
 	decodeMembers,
+	groupBy,
 	type IdSource,
 	idList,
 	type MemberRow,
 	memberRead,
 	planAudienceEvidence,
 	select,
+	selectIn,
 } from "./coordinator-audience-evidence.js";
 import type { AuthLinkBackend } from "./coordinator-auth-link.js";
 import { readSnapshot, requireReadBatch } from "./coordinator-auth-read-set.js";
 import {
 	type AdoptionPlan,
 	type AdoptionSnapshot,
+	type AdoptionSource,
 	type AdoptionSpace,
 	type AdoptionTeam,
 	planGroupAdoption,
@@ -77,6 +80,7 @@ type Rows = {
 	scopes: CoordinatorScope[];
 	members: MemberRow[];
 	archived: { spaces: number }[];
+	rosters: { stored: number }[];
 	bindings: Pick<AdoptionTeam, "teamId" | "groupId">[];
 	headers: unknown[];
 	denials: { scopeId: string; deviceId: string }[];
@@ -114,6 +118,12 @@ const groupReads = (groupId: string, exports: AdoptionRequest["exports"]) => ({
 		 WHERE group_id = ? AND status <> 'active'`,
 		groupId,
 	),
+	// Counts a roster that no other read returns, because it is damaged or was never finished.
+	rosters: selectIn(
+		["stored"],
+		"SELECT count(*) AS stored FROM main.coordinator_teams WHERE team_id",
+		teamsOf(groupId),
+	),
 	// An exported Team can belong to another group here.
 	bindings: select(
 		["teamId", "groupId"],
@@ -124,21 +134,37 @@ const groupReads = (groupId: string, exports: AdoptionRequest["exports"]) => ({
 	),
 });
 
-function decodeSpace(scope: CoordinatorScope, rows: Rows): AdoptionSpace | null {
-	const ofSpace = rows.members.filter(({ scope_id }) => scope_id === scope.scope_id);
-	const denials = rows.denials.filter(({ scopeId }) => scopeId === scope.scope_id);
+const sourceOf = (
+	row: Pick<
+		CoordinatorScope,
+		"group_id" | "coordinator_id" | "manifest_issuer_device_id" | "manifest_hash"
+	>,
+): AdoptionSource => ({
+	groupId: row.group_id,
+	coordinatorId: row.coordinator_id,
+	manifestIssuerDeviceId: row.manifest_issuer_device_id,
+	manifestHash: row.manifest_hash,
+});
+
+function decodeSpace(
+	scope: CoordinatorScope,
+	members: readonly MemberRow[],
+	denials: Rows["denials"],
+): AdoptionSpace | null {
 	try {
 		requireScopeAuthorizationRecord(scope, SCOPE_FIELDS);
 		if (scope.authority_type !== "coordinator") return null;
 		return {
 			scopeId: scope.scope_id,
+			source: sourceOf(scope),
 			coordinatorId: scope.coordinator_id,
 			membershipEpoch: scope.membership_epoch,
 			deniedDeviceIds: denials.map(({ deviceId }) => deviceId),
-			members: ofSpace.flatMap((row) =>
+			members: members.flatMap((row) =>
 				decodeMembers(scope, [row]).map((member) => ({
 					...member,
 					membershipEpoch: row.membership_epoch,
+					source: sourceOf(row),
 				})),
 			),
 		};
@@ -149,9 +175,12 @@ function decodeSpace(scope: CoordinatorScope, rows: Rows): AdoptionSpace | null 
 
 function decodeSpaces(rows: Rows): readonly AdoptionSpace[] | AdoptionRefusal {
 	const spaces: AdoptionSpace[] = [];
+	const members = groupBy(rows.members, ({ scope_id }) => scope_id);
+	const denials = groupBy(rows.denials, ({ scopeId }) => scopeId);
 	for (const scope of rows.scopes) {
-		const space = decodeSpace(scope, rows);
-		if (!space) return { kind: "refused", reason: "space_unusable", scopeId: scope.scope_id };
+		const { scope_id: scopeId } = scope;
+		const space = decodeSpace(scope, members.get(scopeId) ?? [], denials.get(scopeId) ?? []);
+		if (!space) return { kind: "refused", reason: "space_unusable", scopeId };
 		spaces.push(space);
 	}
 	return spaces;
@@ -189,7 +218,8 @@ async function readGroup(
 		return refused("adoption_unavailable");
 	const state = rows.access[0]?.state;
 	if (state === "adopted") return refused("group_already_adopted");
-	if (rows.headers.length > 0 || decoded.teams.length > 0) return refused("group_partly_managed");
+	if (rows.headers.length > 0 || rows.rosters[0]?.stored !== 0)
+		return refused("group_partly_managed");
 	const spaces = decodeSpaces(rows);
 	if ("kind" in spaces) return spaces;
 

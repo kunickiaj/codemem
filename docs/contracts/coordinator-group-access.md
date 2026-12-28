@@ -97,7 +97,8 @@ The request needs the admin secret and the signature of a device that is enrolle
 Its body is `{"exports": [...]}`, with the files that
 `codemem coordinator group export-refusals` saved on the admin devices. The coordinator doesn't
 store them. **It can't check who wrote one.** An export can only end access, refuse a device or
-stop the adoption. It can't give a device access to a Space.
+stop the adoption. It can't give a device access to a Space. A stop about a single device goes away
+when an export ends that device's access.
 
 | Field | Meaning |
 |---|---|
@@ -110,13 +111,14 @@ stop the adoption. It can't give a device access to a Space.
 
 - A Space without the coordinator's own ID, or with another one, is a stop. So is an export from a
   device that reaches the coordinator at another URL than that ID.
+- `spaces_not_checked` counts the Spaces that an export lacks, and names the first 20.
 - All facts come from one transaction or D1 batch.
 
 | Error | Meaning |
 |---|---|
 | `400 adoption_invalid` | An export has another form or version, is from another group, or two are from the same device |
 | `409 group_already_adopted` | The coordinator manages the group already |
-| `409 group_partly_managed` | The group isn't adopted, but one of its Spaces has an audience or one of its Teams a roster |
+| `409 group_partly_managed` | The group isn't adopted, but one of its Spaces has an audience or one of its Teams a roster, even one that can't be read |
 | `409 space_unusable` | The record of the Space in `scope_id` is malformed, or its authority type isn't `coordinator` |
 | `413 body_too_large` | The request is larger than 4 MB |
 | `413 adoption_too_large` | One of the lists that the coordinator reads is larger than 1.5 MB, for example about 5,000 stored memberships |

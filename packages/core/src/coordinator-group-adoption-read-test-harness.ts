@@ -182,9 +182,13 @@ function registerPlans(run: AudienceRun) {
 			expect(plan.spaces.map(({ scopeId }) => scopeId)).toEqual([scope.scopeId, other, without]);
 			expect(plan.archivedSpaces).toBe(1);
 			expect(plan.stops).toEqual([
-				{ kind: "space_not_checked", scopeId: other, exportedByDeviceId },
+				{
+					kind: "spaces_not_checked",
+					exportedByDeviceId,
+					count: 2,
+					scopeIds: [other, without],
+				},
 				{ kind: "space_of_other_coordinator", scopeId: other },
-				{ kind: "space_not_checked", scopeId: without, exportedByDeviceId },
 				{ kind: "space_without_coordinator", scopeId: without },
 			]);
 		}));
@@ -238,6 +242,11 @@ function registerDigest(run: AudienceRun) {
 					() => setEnrollment(db, a.deviceId, "identity_id = 'x'"),
 				],
 				["a membership's epoch", () => setMembership(db, a, "membership_epoch = 3")],
+				["the hash of a Space's manifest", () => setSpace("manifest_hash = 'hash'")],
+				[
+					"the hash of a membership's manifest",
+					() => setMembership(db, b, "manifest_hash = 'hash'"),
+				],
 				["a membership ends", () => setMembership(db, a, "status = 'revoked'")],
 				["a Space's epoch", () => setSpace("membership_epoch = 3")],
 				["a Space's coordinator", () => setSpace("coordinator_id = NULL")],
@@ -281,6 +290,11 @@ const claim = (
 		`${deviceId}-later`,
 	);
 
+async function damageRoster({ db, team, device }: Context, assignment: string) {
+	const teamId = await team(await device("a"));
+	await db.query(`UPDATE coordinator_teams SET ${assignment} WHERE team_id = ?`, teamId);
+}
+
 function registerRefusals(run: AudienceRun) {
 	it.each<[what: string, reason: string, change: (context: Context) => Promise<unknown>]>([
 		[
@@ -300,6 +314,16 @@ function registerRefusals(run: AudienceRun) {
 			async ({ team, device }) => team(await device("a")),
 		],
 		[
+			"a Team whose roster can't be read",
+			"group_partly_managed",
+			(context) => damageRoster(context, "adopted_at = 'unreadable'"),
+		],
+		[
+			"a Team whose roster was never finished",
+			"group_partly_managed",
+			(context) => damageRoster(context, "revision = 0"),
+		],
+		[
 			"more memberships than one value can hold",
 			"adoption_too_large",
 			({ db, scope }) =>
@@ -316,7 +340,9 @@ function registerRefusals(run: AudienceRun) {
 			expect(await preview(context)).toEqual(refused(reason));
 		}),
 	);
+}
 
+function registerUnusableSpaces(run: AudienceRun) {
 	it.each([
 		["gets its members from somewhere else", "authority_type = 'local'"],
 		["has a malformed record", "membership_epoch = -1"],
@@ -337,4 +363,5 @@ export function registerGroupAdoptionReadTests(run: AudienceRun) {
 	registerPlans(run);
 	registerDigest(run);
 	registerRefusals(run);
+	registerUnusableSpaces(run);
 }
