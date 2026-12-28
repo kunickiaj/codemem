@@ -197,7 +197,11 @@ it("gives an admin one Project's last change, which outlives its record", async 
 		);
 		return response.json();
 	};
-	expect(await read("?project_name=garden-api")).toEqual({ items: [], last_change: null });
+	expect(await read("?project_name=garden-api")).toEqual({
+		items: [],
+		last_change: null,
+		space_access_revisions: [],
+	});
 	await setSpace(garden("space-personal", "effect-1"));
 	await setSpace(garden(null, "effect-2"));
 	await setSpace({ ...garden("space-personal", "effect-3"), project_name: "orchard" });
@@ -336,4 +340,41 @@ describe("a change that names the Spaces the Project's memories sit in", () => {
 			}),
 		).toEqual({ status: 404, body: { error: "project_space_scope_not_found" } });
 	});
+});
+
+it("checks access revisions only on the path that asks for them", async () => {
+	store.db
+		.prepare("INSERT INTO coordinator_managed_scopes VALUES ('space-personal', 'c', ?, 4)")
+		.run(GROUP);
+	const reviewed = {
+		...garden("space-personal", "effect-1"),
+		expected_revision: null,
+		reviewed_last_change: null,
+		reviewed_audience: [
+			{
+				scope_id: "space-personal",
+				device_id: "laptop",
+				public_key: "laptop-public-key",
+				identity_id: null,
+				receives: true,
+			},
+		],
+	};
+	const at = (revision: number) => ({
+		...reviewed,
+		reviewed_access_revisions: [{ scope_id: "space-personal", revision }],
+	});
+	const write = (body: Record<string, unknown>, path: string) => setSpace(body, SECRET, path);
+
+	expect((await write(reviewed, "project-spaces/reviewed-access")).status).toBe(400);
+	expect(await write(at(3), "project-spaces/reviewed-access")).toEqual({
+		status: 409,
+		body: { error: "project_space_audience_changed" },
+	});
+	expect((await write(at(4), "project-spaces/reviewed-access")).status).toBe(201);
+	// The earlier path, which older clients use, takes no revisions and ignores one.
+	const earlier = { ...at(3), effect_id: "effect-2", expected_revision: 1 };
+	expect(
+		(await write({ ...earlier, reviewed_last_change: 1 }, "project-spaces/reviewed")).status,
+	).toBe(201);
 });

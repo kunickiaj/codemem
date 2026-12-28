@@ -160,9 +160,13 @@ export function previewWarnings(
 	return [
 		...older,
 		...unverifiedWarnings(preview),
+		...(preview.access_unchecked ? [ACCESS_UNCHECKED] : []),
 		...preview.unknown.flatMap((reason) => incompleteWarning(preview, reason, label)),
 	];
 }
+
+const ACCESS_UNCHECKED =
+	"This coordinator is older. It checks which devices have access when it saves, but not other access changes to these Spaces. Update the coordinator to add that check.";
 
 /** Why the change can't be applied when the coordinator does not say who would receive it. */
 function unverifiedWarnings(preview: ProjectRecordPreview): string[] {

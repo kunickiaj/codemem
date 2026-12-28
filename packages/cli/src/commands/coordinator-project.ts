@@ -149,6 +149,9 @@ async function confirmChange(
 	return p.isCancel(approved) || approved !== true ? "not_confirmed" : null;
 }
 
+const ACCESS_UNCHECKED =
+	"This coordinator is older. It checks which devices have access when it writes the record, but not other access changes to these Spaces. Upgrade the coordinator to add that check.";
+
 const RESULT_TEXT: Record<ChangeResult, string> = {
 	recorded: "Recorded. Each device refiles its memories of this Project on its next sync.",
 	unchanged: "The record already says this. Nothing changed.",
@@ -194,6 +197,7 @@ async function changeRecord(proposal: ProjectRecordProposal, options: Options): 
 			previewProjectRecord(store.db, target, proposal, () => store.ownershipFilterContext()),
 		);
 		if (!options.json) console.log(projectRecordPreviewLines(preview).join("\n"));
+		if (!options.json && preview.access_unchecked) p.log.warn(ACCESS_UNCHECKED);
 		if (preview.unchanged) return report(options, preview, "unchanged");
 		const held = await confirmChange(options, preview);
 		if (held) return report(options, preview, held);

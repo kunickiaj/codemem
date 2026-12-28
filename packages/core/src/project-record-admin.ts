@@ -12,6 +12,7 @@ import {
 	RemoteCoordinatorRequestError,
 } from "./coordinator-actions.js";
 import type { ReviewedSpaceMember } from "./coordinator-project-space-audience.js";
+import type { ReviewedSpaceRevision } from "./coordinator-project-space-store.js";
 import type { CoordinatorScopeMembership } from "./coordinator-store-contract.js";
 import type { Database } from "./db.js";
 import type { CheckedReadContext } from "./filters.js";
@@ -24,6 +25,7 @@ import {
 	projectMemorySpaces,
 } from "./project-record-preview.js";
 import {
+	affectedAccessRevisions,
 	affectedMembers,
 	projectRecordDeletionDigest,
 	projectRecordReviewDigest,
@@ -81,7 +83,8 @@ export async function readProjectRecordEvidence(
 	proposal: ProjectRecordProposal,
 ): Promise<ProjectRecordEvidence> {
 	const { projectName } = proposal;
-	const { records, lastChange } = await coordinatorReadProjectSpaceAction({
+	// Read before the members, so a later change of access shows as another revision.
+	const { records, lastChange, accessRevisions } = await coordinatorReadProjectSpaceAction({
 		...target,
 		projectName,
 	});
@@ -120,6 +123,7 @@ export async function readProjectRecordEvidence(
 		localDeviceId,
 		records,
 		lastChange,
+		accessRevisions,
 		scopes,
 		memberships: [...memberships, ...sources.memberships],
 		unreadableScopeIds: sources.unreadableScopeIds,
@@ -129,12 +133,17 @@ export async function readProjectRecordEvidence(
 }
 
 /** A preview an admin can confirm. The digest names the change and the recipients it showed. */
-export type ReviewableProjectRecordPreview = ProjectRecordPreview & { review_digest: string };
+export type ReviewableProjectRecordPreview = ProjectRecordPreview & {
+	review_digest: string;
+	/** The coordinator is older: writing this record won't check the Spaces' access revisions. */
+	access_unchecked?: true;
+};
 
 interface ProjectRecordReview {
 	preview: ReviewableProjectRecordPreview;
 	members: ReviewedSpaceMember[];
 	lastChange: number | null;
+	accessRevisions: ReviewedSpaceRevision[] | undefined;
 }
 
 async function reviewProjectRecord(
@@ -149,8 +158,13 @@ async function reviewProjectRecord(
 	);
 	const members = affectedMembers(preview, evidence);
 	const { lastChange } = evidence;
-	const review_digest = projectRecordReviewDigest(target, preview, { members, lastChange });
-	return { preview: { ...preview, review_digest }, members, lastChange };
+	const accessRevisions = affectedAccessRevisions(preview, evidence);
+	const reviewed = { members, lastChange, accessRevisions };
+	const review_digest = projectRecordReviewDigest(target, preview, reviewed);
+	// A deletion only withdraws access, so it checks no revision on any coordinator.
+	const unchecked = proposal.scopeId !== null && !accessRevisions;
+	const access = unchecked ? { access_unchecked: true as const } : {};
+	return { preview: { ...preview, review_digest, ...access }, ...reviewed };
 }
 
 /** `readContext` says what this device may read. It is asked once the coordinator has answered. */
@@ -187,7 +201,11 @@ export async function applyConfirmedProjectRecord(
 	change: ConfirmedProjectRecordChange,
 ): Promise<ProjectRecordWriteResult> {
 	if (change.proposal.scopeId === null) return deleteConfirmedProjectRecord(target, change);
-	const { preview, members, lastChange } = await reviewProjectRecord(db, target, change.proposal);
+	const { preview, members, lastChange, accessRevisions } = await reviewProjectRecord(
+		db,
+		target,
+		change.proposal,
+	);
 	if ((preview.current?.revision ?? null) !== change.expectedRevision) return "conflict";
 	if (!preview.recipients_verified) return "recipients_unverified";
 	if (preview.review_digest !== change.reviewDigest) return "recipients_changed";
@@ -199,6 +217,8 @@ export async function applyConfirmedProjectRecord(
 		sourceScopeIds: preview.source_scope_ids,
 		reviewedAudience: members,
 		reviewedLastChange: lastChange,
+		// An older coordinator gives no revisions, and checks only the members.
+		reviewedAccessRevisions: accessRevisions,
 	});
 }
 

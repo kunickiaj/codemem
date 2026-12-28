@@ -284,6 +284,7 @@ import {
 	lastProjectSpaceChange,
 	listProjectSpaceChanges,
 	listProjectSpaces,
+	listSpaceAccessRevisions,
 	type ProjectSpaceSql,
 	setProjectSpace,
 } from "./coordinator-project-space-store.js";
@@ -4930,6 +4931,12 @@ export class D1CoordinatorStore implements CoordinatorStore {
 		scopeIds?: readonly string[],
 	): Promise<CoordinatorProjectSpaceRecord[]> {
 		return listProjectSpaces(this.projectSpaceSql(), groupId, scopeIds);
+	}
+
+	listSpaceAccessRevisions(
+		groupId: string,
+	): Promise<Array<{ scope_id: string; revision: number }>> {
+		return listSpaceAccessRevisions(this.projectSpaceSql(), groupId);
 	}
 
 	lastProjectSpaceChange(groupId: string, projectName: string): Promise<number | null> {

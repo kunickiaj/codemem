@@ -725,6 +725,8 @@ export interface CoordinatorStore
 	): Promise<CoordinatorProjectSpaceRecord[]>;
 	/** The revision of a Project's last change, a deletion included, or null when it has none. */
 	lastProjectSpaceChange(groupId: string, projectName: string): Promise<number | null>;
+	/** The access revision of each Space of the group that has managed access. */
+	listSpaceAccessRevisions(groupId: string): Promise<Array<{ scope_id: string; revision: number }>>;
 	/** Changes that moved a Project into or out of the listed Spaces, oldest first. */
 	listProjectSpaceChanges(
 		input: CoordinatorListProjectSpaceChangesInput,

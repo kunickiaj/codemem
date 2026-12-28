@@ -712,7 +712,7 @@ describe("a reviewed Project change the server accepts or can't verify", () => {
 		const send = globalThis.fetch;
 		// An older coordinator has no route for a reviewed write.
 		vi.stubGlobal("fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) =>
-			String(input).endsWith("/project-spaces/reviewed")
+			/\/project-spaces\/reviewed(-access)?$/.test(String(input))
 				? new Response("404 Not Found", { status: 404 })
 				: send(input, init),
 		);

@@ -62,7 +62,10 @@ import {
 } from "./coordinator-owner-resolution-review-client.js";
 import { selectDeviceListingCapabilities } from "./coordinator-presence-capabilities.js";
 import type { ReviewedSpaceMember } from "./coordinator-project-space-audience.js";
-import type { CoordinatorProjectSpaceRecord } from "./coordinator-project-space-store.js";
+import type {
+	CoordinatorProjectSpaceRecord,
+	ReviewedSpaceRevision,
+} from "./coordinator-project-space-store.js";
 import { isRejoinTimestamp } from "./coordinator-rejoin-timestamp.js";
 import type {
 	CoordinatorBootstrapGrant,
@@ -1203,7 +1206,12 @@ export async function coordinatorListProjectSpacesAction(
  */
 export async function coordinatorReadProjectSpaceAction(
 	opts: CoordinatorRemoteAdmin & { groupId: string; projectName: string },
-): Promise<{ records: CoordinatorProjectSpaceRecord[]; lastChange: number | null }> {
+): Promise<{
+	records: CoordinatorProjectSpaceRecord[];
+	lastChange: number | null;
+	/** Null from a coordinator that can't check access revisions when it writes. */
+	accessRevisions: ReadonlyMap<string, number> | null;
+}> {
 	const query = new URLSearchParams({ project_name: opts.projectName });
 	const url = `${projectSpacesUrl(opts, opts.groupId)}?${query}`;
 	const payload = await remoteRequest("GET", url, opts.adminSecret);
@@ -1211,7 +1219,27 @@ export async function coordinatorReadProjectSpaceAction(
 	return {
 		records: payload.items as CoordinatorProjectSpaceRecord[],
 		lastChange: typeof payload.last_change === "number" ? payload.last_change : null,
+		accessRevisions: accessRevisionsFrom(payload.space_access_revisions),
 	};
+}
+
+function accessRevisionsFrom(value: unknown): ReadonlyMap<string, number> | null {
+	if (value === undefined) return null;
+	const items = Array.isArray(value) ? (value as Array<Record<string, unknown> | null>) : null;
+	const valid = items?.every(
+		(item) => typeof item?.scope_id === "string" && Number.isSafeInteger(item.revision),
+	);
+	if (!items || !valid) throw new Error("Remote coordinator did not return access revisions.");
+	return new Map(items.map((item) => [String(item?.scope_id), Number(item?.revision)]));
+}
+
+/** Each check has its own path, so a coordinator without it answers 404 instead of writing. */
+function projectSpaceWriteUrl(
+	url: string,
+	opts: { reviewedAudience?: unknown; reviewedAccessRevisions?: unknown },
+): string {
+	if (!opts.reviewedAudience) return url;
+	return opts.reviewedAccessRevisions ? `${url}/reviewed-access` : `${url}/reviewed`;
 }
 
 /**
@@ -1235,13 +1263,15 @@ export async function coordinatorSetProjectSpaceAction(
 		sourceScopeIds?: readonly string[];
 		/** Every current member of the old, new and source Spaces, as the admin reviewed them. */
 		reviewedAudience?: readonly ReviewedSpaceMember[];
+		/** Given only with `reviewedAudience`, for a coordinator that can check them. */
+		reviewedAccessRevisions?: readonly ReviewedSpaceRevision[];
 		/** The Project's last change when it was reviewed, or null for none. */
 		reviewedLastChange?: number | null;
 	},
 ): Promise<"recorded" | "unchanged" | "conflict"> {
 	const url = projectSpacesUrl(opts, opts.groupId);
 	try {
-		await remoteRequest("POST", opts.reviewedAudience ? `${url}/reviewed` : url, opts.adminSecret, {
+		await remoteRequest("POST", projectSpaceWriteUrl(url, opts), opts.adminSecret, {
 			project_name: opts.projectName,
 			scope_id: opts.scopeId,
 			approved_remotes: opts.approvedRemotes,
@@ -1253,6 +1283,9 @@ export async function coordinatorSetProjectSpaceAction(
 						reviewed_audience: opts.reviewedAudience,
 						reviewed_last_change: opts.reviewedLastChange,
 					}
+				: {}),
+			...(opts.reviewedAccessRevisions
+				? { reviewed_access_revisions: opts.reviewedAccessRevisions }
 				: {}),
 		});
 		return "recorded";

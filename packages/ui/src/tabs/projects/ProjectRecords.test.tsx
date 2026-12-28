@@ -523,6 +523,16 @@ it("can't confirm a change whose recipients the coordinator can't list", async (
 	expect(button("Change unavailable")?.disabled).toBe(true);
 });
 
+it("says once that an older coordinator doesn't check other access changes", async () => {
+	await openPreview(preview({ access_unchecked: true }));
+
+	const warnings = [...document.querySelectorAll(".project-record-warning")].filter((item) =>
+		item.textContent?.startsWith("This coordinator is older."),
+	);
+	expect(warnings).toHaveLength(1);
+	expect(button("Move garden")?.disabled).toBe(false);
+});
+
 it("says the coordinator is waiting when the preview can't name the older device", async () => {
 	routes[`POST ${PATH}/apply`] = { status: 409, body: { error: "older_clients" } };
 	await openPreview(
