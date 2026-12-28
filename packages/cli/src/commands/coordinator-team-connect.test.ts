@@ -27,7 +27,8 @@ let directory: string;
 let coordinator: AdoptedCoordinator;
 let messages: string[];
 
-function setTerminal(isTTY: boolean) {
+function setTerminal(isTTY: boolean, stdout = isTTY) {
+	Object.defineProperty(process.stdout, "isTTY", { value: stdout, configurable: true });
 	vi.spyOn(process, "stdin", "get").mockReturnValue({ isTTY } as typeof process.stdin);
 	Object.defineProperty(process.stderr, "isTTY", { value: isTTY, configurable: true });
 }
@@ -116,6 +117,7 @@ beforeEach(async () => {
 afterEach(() => {
 	process.exitCode = initialExitCode;
 	Reflect.deleteProperty(process.stderr, "isTTY");
+	Reflect.deleteProperty(process.stdout, "isTTY");
 	vi.unstubAllGlobals();
 	vi.unstubAllEnvs();
 	vi.restoreAllMocks();
@@ -180,6 +182,8 @@ it("only shows the preview with --json or without a terminal", async () => {
 		refused_for_good: [],
 	});
 	setTerminal(false);
+	expect(await connectTeam()).toContain("This was a preview. Nothing was changed.");
+	setTerminal(true, false);
 	expect(await connectTeam()).toContain("This was a preview. Nothing was changed.");
 	expect(mocks.confirm).not.toHaveBeenCalled();
 	expect(connections()).toEqual([]);

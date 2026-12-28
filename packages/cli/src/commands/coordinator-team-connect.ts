@@ -211,7 +211,8 @@ async function connectTeam(ids: Ids, options: Options): Promise<void> {
 	if (groupName === null)
 		return p.log.success(`${plain(team.displayName)} is already connected to this group.`, say);
 	console.log(reviewText(ids, checked, groupName));
-	if (!process.stdin.isTTY || !process.stderr.isTTY)
+	// The review goes to stdout. The admin has to see it to answer the question.
+	if (![process.stdin, process.stdout, process.stderr].every(({ isTTY }) => isTTY))
 		return p.log.info(
 			"This was a preview. Nothing was changed. Run it in a terminal to connect the Team.",
 			say,
