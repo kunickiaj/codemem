@@ -46,6 +46,7 @@ describe("coordinator resource discovery", () => {
 				"fill-coordinator-id",
 			],
 		},
+		{ group: "team", children: ["remove-person"] },
 		{ group: "grant", children: ["list", "revoke"] },
 		{ group: "invitation", children: ["create", "accept", "record-floor"] },
 		{ group: "request", children: ["list", "approve", "deny"] },
