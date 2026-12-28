@@ -87,6 +87,10 @@ refuses both.
   `503 scope_membership_authority_unavailable`. Every other revoke still ends access.
 - A repeat of a request that committed before the group was adopted still answers as committed.
 
+The job also asks for the group's state before each Project. In a group that is adopted, or that
+the device has seen as adopted before, it sends nothing, creates no Space, and adds no local
+refusal. Changes that it had not sent yet stay unsent.
+
 ## Preview an adoption
 
 `POST /v1/admin/groups/:group_id/adoption/preview` returns what would change if the coordinator

@@ -3921,3 +3921,97 @@ function insertDirectRecipient(
 		 ) VALUES (?, 'identity', ?, 'active', 'test', '1', 'native', ?, ?, ?)`,
 	).run(PROJECT, identityId, `recipient:${identityId}`, now, now);
 }
+
+describe("a Project whose group the coordinator has adopted", () => {
+	const reconcile = (
+		db: InstanceType<typeof Database>,
+		effects: RecipientPolicyReconcilerEffects,
+	) =>
+		reconcileRecipientPolicyProject(
+			db,
+			{ canonicalProjectIdentity: PROJECT, leaseOwner: "worker-adopted" },
+			effects,
+		);
+
+	it("gets no request and no local refusal, and stays active", async () => {
+		const db = new Database(":memory:");
+		try {
+			initTestSchema(db);
+			insertPolicyGraph(db);
+			insertActiveAuthority(db);
+			// One member that the records don't expect, and one device that is missing.
+			const { calls, effects } = harness(["device-keep", "device-old"]);
+			effects.groupAdopted = vi.fn(async () => true);
+
+			const outcome = await reconcile(db, effects);
+
+			expect(outcome).toMatchObject({
+				status: "waiting",
+				safeErrorCode: "recipient_policy_group_adopted",
+				grantedDeviceIds: [],
+				revokedDeviceIds: [],
+			});
+			expect(calls).toEqual([]);
+			expect(effects.listBoundaryEnrollments).not.toHaveBeenCalled();
+			expect(effects.groupAdopted).toHaveBeenCalledExactlyOnceWith({
+				canonicalProjectIdentity: PROJECT,
+				scopeId: SCOPE,
+			});
+			expect(db.prepare("SELECT COUNT(*) FROM recipient_policy_deny_overlays").pluck().get()).toBe(
+				0,
+			);
+			expect(
+				db
+					.prepare(
+						"SELECT authority_state, last_attempt_at IS NOT NULL AS tried FROM recipient_policy_authority_states",
+					)
+					.get(),
+			).toEqual({ authority_state: "active", tried: 1 });
+		} finally {
+			db.close();
+		}
+	});
+
+	it("changes members as before while the group isn't adopted", async () => {
+		const db = new Database(":memory:");
+		try {
+			initTestSchema(db);
+			insertPolicyGraph(db);
+			insertActiveAuthority(db);
+			const { calls, effects } = harness(["device-keep", "device-old"]);
+			effects.groupAdopted = async () => false;
+
+			await reconcile(db, effects);
+
+			expect(calls).toContain("revoke:device-old");
+			expect(calls).toContain("grant:device-new");
+		} finally {
+			db.close();
+		}
+	});
+
+	it("gets no new Space", async () => {
+		const db = new Database(":memory:");
+		try {
+			initTestSchema(db);
+			insertPolicyGraph(db);
+			db.prepare("DELETE FROM project_scope_mappings").run();
+			db.prepare("UPDATE project_recipients SET provenance = 'user'").run();
+			const { calls, effects } = harness([]);
+			effects.groupAdopted = vi.fn(async () => true);
+			effects.provisionBoundary = vi.fn(async () => {});
+
+			const outcome = await reconcile(db, effects);
+
+			expect(outcome.safeErrorCode).toBe("recipient_policy_group_adopted");
+			expect(effects.provisionBoundary).not.toHaveBeenCalled();
+			expect(effects.groupAdopted).toHaveBeenCalledExactlyOnceWith({
+				canonicalProjectIdentity: PROJECT,
+				scopeId: null,
+			});
+			expect(calls).toEqual([]);
+		} finally {
+			db.close();
+		}
+	});
+});

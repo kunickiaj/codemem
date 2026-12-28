@@ -100,6 +100,14 @@ export interface RecipientPolicyReconcilerEffects {
 	}): Promise<RecipientPolicyCoordinatorEffectReceipt>;
 	refresh(input: { canonicalProjectIdentity: string; scopeId: string }): Promise<void>;
 	/**
+	 * Whether the coordinator has adopted the group that decides for this Project, now or before.
+	 * `scopeId` is null for a Project that has no managed Space yet.
+	 */
+	groupAdopted?(input: {
+		canonicalProjectIdentity: string;
+		scopeId: string | null;
+	}): Promise<boolean>;
+	/**
 	 * Gives a Project that a user gave recipients its managed boundary, recording each step
 	 * with `runStep`. Only the admin device's effects provide it.
 	 */
@@ -148,16 +156,20 @@ interface Lease {
 }
 
 const DEFAULT_LEASE_DURATION_MS = 60_000;
+/** The coordinator decides who is in this Project's Space, so the job changes nothing there. */
+export const RECIPIENT_POLICY_GROUP_ADOPTED_CODE = "recipient_policy_group_adopted";
 const DELIVERED_COPY_WARNING = true as const;
 const CONTROL_CHARACTER = /\p{Cc}/u;
 const RETRYABLE_ACTIVE_AUTHORITY_ERRORS = new Set([
 	PROJECT_MOVE_RECIPIENTS_PENDING,
+	RECIPIENT_POLICY_GROUP_ADOPTED_CODE,
 	"recipient_policy_capability_undetermined",
 	"recipient_policy_parity_incomplete",
 	"recipient_policy_snapshot_not_fresh",
 ]);
 const SAFE_RECONCILIATION_ERRORS = new Set([
 	PROJECT_MOVE_RECIPIENTS_PENDING,
+	RECIPIENT_POLICY_GROUP_ADOPTED_CODE,
 	"recipient_policy_active_managed_scope_required",
 	"recipient_policy_boundary_assigned_elsewhere",
 	"recipient_policy_shared_scope_boundary",
@@ -2538,13 +2550,25 @@ async function reconcileMembership(
 	});
 }
 
+/** Asked before anything else, so an adopted group gets no request and no new local refusal. */
+async function assertGroupNotAdopted(
+	run: RecipientPolicyReconciliationRun,
+	scopeId: string | null,
+): Promise<void> {
+	const input = { canonicalProjectIdentity: run.projectId, scopeId };
+	if (await run.effects.groupAdopted?.(input)) throw new Error(RECIPIENT_POLICY_GROUP_ADOPTED_CODE);
+}
+
 async function executeRecipientPolicyReconciliation(
 	run: RecipientPolicyReconciliationRun,
 	startedAt: string,
 ): Promise<RecipientPolicyReconcileResult> {
 	try {
 		const checked = checkBoundary(run.db, readBoundaryInputs(run.db), run.projectId);
-		if (!("blocked" in checked)) return await reconcileMembership(run, startedAt, checked);
+		if (!("blocked" in checked)) {
+			await assertGroupNotAdopted(run, checked.scopeId);
+			return await reconcileMembership(run, startedAt, checked);
+		}
 		const provision = run.effects.provisionBoundary;
 		if (
 			checked.blocked !== "recipient_policy_exact_mapping_required" ||
@@ -2553,6 +2577,7 @@ async function executeRecipientPolicyReconciliation(
 		) {
 			throw new Error(checked.blocked);
 		}
+		await assertGroupNotAdopted(run, null);
 		return await reconcileWithProvisionedBoundary(run, startedAt, provision);
 	} catch (error) {
 		const safeErrorCode = safeError(error, "recipient_policy_reconciliation_failed");
@@ -2560,6 +2585,7 @@ async function executeRecipientPolicyReconciliation(
 		const waiting =
 			safeErrorCode === "recipient_policy_snapshot_not_fresh" ||
 			safeErrorCode === RECIPIENT_POLICY_SHARED_SCOPE_CODE ||
+			safeErrorCode === RECIPIENT_POLICY_GROUP_ADOPTED_CODE ||
 			safeErrorCode === PROJECT_MOVE_RECIPIENTS_PENDING;
 		return result(
 			run.projectId,
