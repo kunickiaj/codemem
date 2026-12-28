@@ -140,6 +140,7 @@ import { grantAccessAfterEvent } from "./coordinator-event-grants.js";
 import {
 	adoptedCoordinator,
 	assertGroupAccessOpen,
+	type GroupAccessState,
 	groupAccessState,
 	groupAccessStorage,
 	groupAccessUnavailable,
@@ -4789,6 +4790,10 @@ export class D1CoordinatorStore implements CoordinatorStore {
 			throw error;
 		}
 		return (await this.readRevokeOutcome(request)) ?? "changed";
+	}
+
+	async readGroupAccessState(groupId: string): Promise<GroupAccessState> {
+		return (await readGroupAccess(this.db, [groupId])).state;
 	}
 
 	/** The saved outcome of this revoke, or null when none is saved. */

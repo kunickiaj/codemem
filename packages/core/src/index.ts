@@ -152,12 +152,18 @@ export {
 	coordinatorUpdateScopeAction,
 	isPeerTrustBindingCompatible,
 	RemoteCoordinatorRequestError,
+	readCoordinatorGroupAccess,
 } from "./coordinator-actions.js";
 export {
 	CoordinatorAdminRefusedError,
 	coordinatorAdminRefusedHere,
 	runWithoutCoordinatorAdmin,
 } from "./coordinator-admin-context.js";
+export {
+	type CoordinatorGroupAddress,
+	isAdoptedCoordinatorGroup,
+	rememberAdoptedCoordinatorGroup,
+} from "./coordinator-adopted-groups.js";
 export type {
 	CoordinatorRequestVerifier,
 	CoordinatorRuntimeDeps,
@@ -279,6 +285,7 @@ export {
 	snapshotResumeCursor,
 	withAcceptedPairing,
 } from "./coordinator-free-lane.js";
+export type { GroupAccessState } from "./coordinator-group-access-gate.js";
 export type {
 	CoordinatorGroupPreference,
 	UpsertCoordinatorGroupPreferenceInput,

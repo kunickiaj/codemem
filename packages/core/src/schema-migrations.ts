@@ -1317,6 +1317,22 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
 		name: "memory_writer_statements",
 		up: (db) => addWriterStatementSchema(db),
 	},
+	{
+		id: 49,
+		name: "adopted_coordinator_groups",
+		up(db) {
+			// Groups seen as adopted (coordinator-adopted-groups.ts). Earlier releases ignore the
+			// table. The coordinator refuses what they would change in such a group.
+			db.exec(`
+				CREATE TABLE IF NOT EXISTS adopted_coordinator_groups (
+					coordinator_id TEXT NOT NULL,
+					group_id TEXT NOT NULL,
+					seen_at TEXT NOT NULL,
+					PRIMARY KEY (coordinator_id, group_id)
+				) STRICT, WITHOUT ROWID;
+			`);
+		},
+	},
 ];
 
 /** The metadata keys under which releases before step 35 noted a move made on this device. */

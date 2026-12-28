@@ -4355,6 +4355,10 @@ export class BetterSqliteCoordinatorStore implements CoordinatorStore {
 		return revoke.immediate();
 	}
 
+	async readGroupAccessState(groupId: string): Promise<GroupAccessState> {
+		return this.db.transaction(() => groupAccessSync(this.db, [groupId]))();
+	}
+
 	/**
 	 * A revocation is final, so there is nothing left to end. The request is still stored when the
 	 * ending has a reason. See `ENDING_WITH_REASONS_SQL`.

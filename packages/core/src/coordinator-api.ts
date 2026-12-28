@@ -1382,6 +1382,13 @@ function inviteCreateRefusal(error: unknown): { error: string; status: 409 | 503
 	return status ? { error: code, status } : null;
 }
 
+/** A group's Spaces and its state. An unreadable state is left out, so that the list still answers. */
+async function spaceList(store: CoordinatorStore, groupId: string, includeInactive: boolean) {
+	const items = await store.listScopes({ groupId, includeInactive });
+	const groupAccess = await store.readGroupAccessState(groupId).catch(() => undefined);
+	return { items, group_access: groupAccess };
+}
+
 function adminMembershipErrorResponse(c: Context, action: "grant" | "revoke", error: unknown) {
 	if (error instanceof CoordinatorMembershipError) {
 		const response = adminMembershipErrorDetails(action, error.code);
@@ -2147,9 +2154,7 @@ export function createCoordinatorApp(
 			const groupError = await requireActiveAdminGroup(store, groupId, c);
 			if (groupError) return groupError;
 			const includeInactive = queryFlag(c.req.query("include_inactive"));
-			return c.json({
-				items: await store.listScopes({ groupId, includeInactive }),
-			});
+			return c.json(await spaceList(store, groupId, includeInactive));
 		} finally {
 			await store.close();
 		}

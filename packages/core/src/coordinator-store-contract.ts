@@ -1,6 +1,7 @@
 import type { CoordinatorAuthSchemaStore } from "./coordinator-auth-schema.js";
 import type { CoordinatorDeviceRemovalStore } from "./coordinator-device-removal.js";
 import type { CoordinatorDeviceRevocationStore } from "./coordinator-device-revocation.js";
+import type { GroupAccessState } from "./coordinator-group-access-gate.js";
 import type { GroupViewRequester, GroupViewResult } from "./coordinator-group-view.js";
 import type { CoordinatorInviteRevocationStore } from "./coordinator-invite-revocation.js";
 import type { InviteTokenLookupFence } from "./coordinator-invite-token-fence.js";
@@ -693,6 +694,8 @@ export interface CoordinatorStore
 		opts: CoordinatorGrantScopeMembershipInput,
 	): Promise<CoordinatorScopeMembership>;
 	revokeScopeMembership(opts: CoordinatorRevokeScopeMembershipInput): Promise<boolean>;
+	/** Throws when the group's state can't be read. */
+	readGroupAccessState(groupId: string): Promise<GroupAccessState>;
 	listScopeMemberships(
 		scopeId: string,
 		includeRevoked?: boolean,

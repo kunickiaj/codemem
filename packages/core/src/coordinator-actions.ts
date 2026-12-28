@@ -3,6 +3,10 @@ import {
 	DEFAULT_COORDINATOR_DB_PATH,
 } from "./better-sqlite-coordinator-store.js";
 import { normalizeCoordinatorAccountLinkOrigin } from "./coordinator-account-link-receiver.js";
+import {
+	isAdoptedCoordinatorGroup,
+	rememberAdoptedCoordinatorGroup,
+} from "./coordinator-adopted-groups.js";
 import { isAuthControllerId } from "./coordinator-auth-controller.js";
 import { CONTROLLER_REVIEW_MAX_RESPONSE_BYTES } from "./coordinator-auth-controller-history.js";
 import { capture, isHash } from "./coordinator-auth-link-input.js";
@@ -12,6 +16,7 @@ import {
 	parseDeviceRemovalListPage,
 } from "./coordinator-device-removal-list.js";
 import { keyHasManagedMark, markCoordinatorManaged } from "./coordinator-free-attestation.js";
+import type { GroupAccessState } from "./coordinator-group-access-gate.js";
 import { recordStoreCoordinatorHistory } from "./coordinator-history.js";
 import {
 	type CoordinatorIdentityGroupGrantActionResult,
@@ -1057,6 +1062,26 @@ export async function coordinatorListScopesAction(opts: {
 	} finally {
 		await store.close();
 	}
+}
+
+/**
+ * The group's state for this device: `adopted` when the coordinator says so now or ever did. Null
+ * when there is nothing to go by, because no answer came or it has no state.
+ */
+export async function readCoordinatorGroupAccess(
+	db: Database,
+	opts: { coordinatorUrl: string; adminSecret: string; groupId: string },
+): Promise<GroupAccessState | null> {
+	const group = { coordinatorUrl: opts.coordinatorUrl, groupId: opts.groupId.trim() };
+	if (isAdoptedCoordinatorGroup(db, group)) return "adopted";
+	const path = `/v1/admin/groups/${encodeURIComponent(group.groupId)}/scopes`;
+	const url = `${buildBaseUrl(opts.coordinatorUrl)}${path}`;
+	const answer = await remoteRequest("GET", url, opts.adminSecret).then(
+		(payload) => payload?.group_access,
+		() => null,
+	);
+	if (answer === "adopted") rememberAdoptedCoordinatorGroup(db, group);
+	return answer === "open" || answer === "frozen" || answer === "adopted" ? answer : null;
 }
 
 export async function coordinatorCreateScopeAction(opts: {
