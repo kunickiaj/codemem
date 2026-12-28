@@ -115,6 +115,16 @@ stores("lists the records of each Space that names the Team, by name", async (fi
 	expect(later.body.digest).toBe(preview.body.digest);
 });
 
+stores("saves nothing on the earlier path, which takes no list", async (fixture) => {
+	const { commit } = await previewed(fixture, filed);
+
+	expect(await fixture.send("POST", commit)).toMatchObject({
+		status: 409,
+		body: { error: "codemem_update_required" },
+	});
+	expect(teams(fixture)).toEqual([]);
+});
+
 type Change = (fixture: RouteFixture) => unknown;
 
 const SAVED: [string, (fixture: RouteFixture) => void, Change][] = [

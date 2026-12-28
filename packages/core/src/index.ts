@@ -74,6 +74,7 @@ export {
 	coordinatorCommitSpaceAudienceAction,
 	coordinatorCommitSpaceAudienceWithProjectsAction,
 	coordinatorCommitTeamRosterAction,
+	coordinatorCommitTeamRosterWithProjectsAction,
 	coordinatorPreviewSpaceAudienceAction,
 	coordinatorPreviewTeamRosterAction,
 	coordinatorReadSpaceAudienceAction,
@@ -290,7 +291,7 @@ export type {
 	CoordinatorEnrollmentReconciliationIssueSummary,
 } from "./coordinator-enrollment-reconciliation-issues.js";
 export { getCoordinatorEnrollmentReconciliationIssueSummary } from "./coordinator-enrollment-reconciliation-issues.js";
-export type { FiledProject } from "./coordinator-filed-projects.js";
+export type { FiledProject, SpaceFiledProjects } from "./coordinator-filed-projects.js";
 export {
 	type AttestationOptions,
 	attestCoordinatorFree,

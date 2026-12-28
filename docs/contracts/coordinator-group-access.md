@@ -339,7 +339,7 @@ of the other**. The check runs in the same transaction or D1 batch as the write.
 | Project record write on `reviewed-access` | Yes: each affected Space's members and access revision |
 | Audience save on `reviewed-projects` | Yes: the records that name the Space |
 | Team roster save on `reviewed-projects` | Yes: the records that name each Space the edit works out |
-| Team roster save on `POST …/roster` | No. It takes no list |
+| Team roster save on `POST …/roster` | It writes nothing: `409 codemem_update_required` |
 | Give-back of a Space | Not yet. It will use the same check |
 | Audience save on `POST …/audience` | It writes nothing: `409 codemem_update_required` |
 | Sign-in, join and enrollment grants, turning a device on, and the adoption commit | No, and they can't. That is accepted because each applies access that an admin has already reviewed |
@@ -356,8 +356,7 @@ transaction or D1 batch. These routes also answer `409 group_not_adopted` for ev
 |---|---|
 | `GET /v1/admin/groups/:group_id/teams/:team_id/roster` | Returns the roster, its revision, the Spaces that name the Team, the people removed from it, and the group's devices |
 | `POST …/roster/preview` with the whole new roster and its `revision` | Returns what the edit would change in each Space, and a `digest`. Changes nothing but the record of used nonces |
-| `POST …/roster` with the same fields, `digest` and `admin_devices_upgraded` | Writes the edit |
-| `POST …/roster/reviewed-projects` with the same fields and `reviewed_projects` | Writes the edit only while the Project records naming each Space in `scopes` are the reviewed ones |
+| `POST …/roster/reviewed-projects` with the same fields, `digest`, `admin_devices_upgraded` and `reviewed_projects` | Writes the edit only while the Project records naming each Space in `scopes` are the reviewed ones |
 
 The routes need the same admin secret and signature as an audience edit. The Team must be bound
 to the group, or they answer `404 team_not_found`. A Team without a roster reads as revision 0,

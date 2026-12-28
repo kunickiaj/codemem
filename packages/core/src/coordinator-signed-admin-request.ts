@@ -117,6 +117,7 @@ const DETAILS: Record<string, readonly (keyof CoordinatorAccessEditErrorDetail)[
 	audience_evidence_incomplete: ["problem", "subjectId", "scopeId"],
 	audience_too_large: ["spaces", "changes"],
 	audience_unavailable: ["scopeId"],
+	audience_projects_changed: ["scopeId"],
 	member_removed: ["subjectId"],
 	member_not_removed: ["subjectId"],
 	space_unusable: ["scopeId"],

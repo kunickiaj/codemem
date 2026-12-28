@@ -6,6 +6,7 @@ import {
 	coordinatorCommitSpaceAudienceAction,
 	coordinatorCommitSpaceAudienceWithProjectsAction,
 	coordinatorCommitTeamRosterAction,
+	coordinatorCommitTeamRosterWithProjectsAction,
 	coordinatorPreviewSpaceAudienceAction,
 	coordinatorPreviewTeamRosterAction,
 	coordinatorReadSpaceAudienceAction,
@@ -240,13 +241,60 @@ describe("against a coordinator", () => {
 		});
 		expect(preview.warnings.map(({ code }) => code)).toContain("people_leave_only_by_removal");
 
-		const commit = await coordinatorCommitTeamRosterAction(target, {
-			...edit,
-			digest: preview.digest,
-			adminDevicesUpgraded: true,
+		expect(preview.projects).toEqual([{ scopeId: SPACE, projects: [] }]);
+		const reviewed = { ...edit, digest: preview.digest, adminDevicesUpgraded: true };
+		await expect(coordinatorCommitTeamRosterAction(target, reviewed)).rejects.toMatchObject({
+			status: 409,
+			code: "codemem_update_required",
+			mayHaveApplied: false,
+		});
+		const commit = await coordinatorCommitTeamRosterWithProjectsAction(target, {
+			...reviewed,
+			reviewedProjects: preview.projects ?? [],
 		});
 		expect(commit).toMatchObject({ revision: 1, contents });
 		expect(members()).toEqual(["member active"]);
+	});
+});
+
+describe("a roster save against a coordinator", () => {
+	it("saves a Team's roster only while the Spaces' Project records are the reviewed ones", async () => {
+		const { target, db } = await coordinator();
+		const file = (name: string) =>
+			db
+				.prepare("INSERT INTO coordinator_project_spaces VALUES (?, ?, ?, '[]', 3, 'then')")
+				.run(GROUP, name, SPACE);
+		file("garden");
+		const contents = {
+			deviceMode: "person_all_devices" as const,
+			memberIdentityIds: [],
+			deviceChoices: [],
+		};
+		const edit = { ...team, revision: 0, contents };
+		const preview = await coordinatorPreviewTeamRosterAction(target, edit);
+		expect(preview.projects).toEqual([
+			{ scopeId: SPACE, projects: [{ projectName: "garden", revision: 3 }] },
+		]);
+		const reviewed = {
+			...edit,
+			digest: preview.digest,
+			adminDevicesUpgraded: true,
+			reviewedProjects: preview.projects ?? [],
+		};
+
+		file("orchard");
+		await expect(
+			coordinatorCommitTeamRosterWithProjectsAction(target, reviewed),
+		).rejects.toMatchObject({
+			status: 409,
+			code: "audience_projects_changed",
+			scopeId: SPACE,
+			mayHaveApplied: false,
+		});
+		db.prepare("DELETE FROM coordinator_project_spaces WHERE project_name = 'orchard'").run();
+
+		const saved = await coordinatorCommitTeamRosterWithProjectsAction(target, reviewed);
+		expect(saved).toMatchObject({ revision: 1, contents });
 	});
 });
 
@@ -407,6 +455,68 @@ describe("answers that can't be trusted", () => {
 			coordinatorCommitSpaceAudienceAction({ ...target, remoteUrl }, reviewed),
 		).rejects.not.toHaveProperty("mayHaveApplied");
 		expect(fetch).not.toHaveBeenCalled();
+	});
+});
+
+describe("roster answers that can't be trusted", () => {
+	const rosterEdit = {
+		...team,
+		revision: 0,
+		contents: {
+			deviceMode: "person_all_devices" as const,
+			memberIdentityIds: [],
+			deviceChoices: [],
+		},
+	};
+	const rosterChange = {
+		group_id: GROUP,
+		team_id: TEAM,
+		revision: 0,
+		device_mode: "person_all_devices",
+		member_identity_ids: [],
+		device_choices: [],
+		added_identity_ids: [],
+		scopes: [{ ...change, scope_id: SPACE, needs_review: [] }],
+		archived_scope_ids: [],
+		digest: "digest",
+		warnings: [],
+		needs_upgrade_confirmation: false,
+	};
+
+	it("takes a roster preview without Project lists as coming from an older coordinator", async () => {
+		const { target } = adminDevice();
+		answer(rosterChange);
+		await expect(coordinatorPreviewTeamRosterAction(target, rosterEdit)).resolves.toMatchObject({
+			projects: null,
+		});
+	});
+
+	it.each([
+		["leave a Space out", []],
+		["name another Space", [{ scope_id: "other", projects: [] }]],
+		["name a Space twice", [0, 1].map(() => ({ scope_id: SPACE, projects: [] }))],
+		["hold a record without a revision", [{ scope_id: SPACE, projects: [{ project_name: "a" }] }]],
+	])("rejects a roster preview whose Project lists %s", async (_name, projects) => {
+		const { target } = adminDevice();
+		answer({ ...rosterChange, projects });
+		await expect(coordinatorPreviewTeamRosterAction(target, rosterEdit)).rejects.toMatchObject({
+			code: "coordinator_response_invalid",
+		});
+	});
+
+	it("keeps the 404 of a coordinator without the Project check on a roster save", async () => {
+		const { target } = adminDevice();
+		const fetch = vi.fn(async () => new Response("404 Not Found", { status: 404 }));
+		vi.stubGlobal("fetch", fetch);
+		await expect(
+			coordinatorCommitTeamRosterWithProjectsAction(target, {
+				...rosterEdit,
+				digest: "digest",
+				adminDevicesUpgraded: false,
+				reviewedProjects: [],
+			}),
+		).rejects.toMatchObject({ status: 404, code: "coordinator_unavailable" });
+		expect(fetch).toHaveBeenCalledTimes(1);
 	});
 });
 
