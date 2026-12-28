@@ -138,3 +138,49 @@ it("says that no access is left when a finished removal is reviewed again", asyn
 		body: { error: "member_already_removed", accessChecked: true },
 	});
 });
+
+/** Files a Project into a Space, as another admin's change would. */
+const file = (projectName: string) =>
+	coordinator.db
+		.prepare("INSERT INTO coordinator_project_spaces VALUES (?, ?, 'work', '[]', 3, 'then')")
+		.run(GROUP, projectName);
+
+it("lists the Projects filed in each Space, and refuses a commit after a list changed", async () => {
+	file("garden");
+	const preview = (await post("preview", {})).body as unknown as {
+		ownEntries: { spaces: { scopeId: string; projects: unknown }[] };
+	};
+	expect(preview.ownEntries.spaces.map(({ scopeId, projects }) => [scopeId, projects])).toEqual([
+		["family", []],
+		["work", [{ projectName: "garden", revision: 3 }]],
+	]);
+	const commit = await reviewed();
+	const before = entries();
+	file("orchard");
+
+	expect(await post("commit", commit)).toEqual({
+		status: 409,
+		body: { error: "removal_preview_stale" },
+	});
+	expect(entries()).toEqual(before);
+});
+
+it("names a Space whose Projects changed while the removal was saving", async () => {
+	const commit = await reviewed();
+	const send = coordinator.fetch.getMockImplementation();
+	if (!send) throw new Error("The coordinator doesn't answer.");
+	coordinator.fetch.mockImplementation(async (url, init) => {
+		if (url.endsWith("/scopes/work/audience/reviewed-projects")) file("garden");
+		return send(url, init);
+	});
+
+	expect(await post("commit", commit)).toMatchObject({
+		status: 200,
+		body: {
+			state: "incomplete",
+			ownEntries: {
+				remaining: [{ scopeId: "work", deviceId: "laptop", problem: "audience_projects_changed" }],
+			},
+		},
+	});
+});
