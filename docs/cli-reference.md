@@ -332,8 +332,8 @@ preview doesn't need the file. `--json` prints `file`, `spaces`,
 `spaces_with_refusals`, `refused_devices`, `teams` and `sharing_records`.
 
 Use `codemem coordinator domain access <group> <scope-id>` to see who has access
-to a Space in a group whose Spaces the coordinator manages. No command adopts a
-group yet, so until then it answers that the coordinator doesn't manage the group.
+to a Space in a group whose Spaces the coordinator manages. In any other group it
+answers that the coordinator doesn't manage the group.
 Run it on an enrolled device that has the admin secret.
 
 - `--add-device <device>` gives a device access and `--remove-device <device>`
