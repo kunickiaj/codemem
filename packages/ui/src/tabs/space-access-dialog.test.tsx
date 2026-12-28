@@ -35,6 +35,8 @@ const PREVIEW = {
 	deniedForGood: [label("Laptop")],
 	withoutAccess: [],
 	staysRemoved: [],
+	refusedHere: [],
+	checkedHere: true,
 	warnings: [],
 	needsUpgradeConfirmation: false,
 };
@@ -183,6 +185,16 @@ describe("changing who has access to a Space", () => {
 		await click("Save access");
 		expect(mount.textContent).toContain("Couldn't confirm the change.");
 		expect(mount.textContent).not.toContain("Access saved.");
+	});
+
+	it("offers no save while this device refuses one of the devices", async () => {
+		answers[`${PATH}/preview`] = () =>
+			Response.json({ ...PREVIEW, refusedHere: [label("Phone")], checkedHere: false });
+		await choosePhoneInsteadOfLaptop();
+		const save = [...mount.querySelectorAll("button")].find((b) => b.textContent === "Save access");
+		expect(save?.disabled).toBe(true);
+		expect(mount.textContent).toContain("This device refuses to give access toPhoneid-phone");
+		expect(mount.textContent).toContain("has no sharing records");
 	});
 
 	it("names devices whose key changed, and those that stay removed", async () => {

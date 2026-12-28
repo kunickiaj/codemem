@@ -192,14 +192,22 @@ function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 	const [upgraded, setUpgraded] = useState(false);
 	const unchanged = preview.gains.length === 0 && preview.loses.length === 0;
 	const unconfirmed = preview.needsUpgradeConfirmation && !upgraded;
+	const refused = preview.refusedHere.length > 0;
 	return (
 		<>
 			{unchanged ? <p>No device gains or loses access.</p> : null}
+			<Names devices={preview.refusedHere} title="This device refuses to give access to" />
+			{refused ? <p className="small">Go back and clear those devices to save.</p> : null}
 			<Names devices={preview.gains} title="Gains access" />
 			<Names devices={preview.loses} title="Loses access" />
 			<Names devices={preview.deniedForGood} title="Can't be given access to this Space again" />
 			<Names devices={preview.withoutAccess} title="Still won't have access" />
 			<Names devices={preview.staysRemoved} title="Removed earlier, and still without access" />
+			{preview.checkedHere ? null : (
+				<p className="small">
+					This device has no sharing records, so it can't check these devices against them.
+				</p>
+			)}
 			{preview.warnings.map((warning) => (
 				<p className="small" key={warning}>
 					{warning}
@@ -222,7 +230,7 @@ function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 				</button>
 				<button
 					className="settings-button"
-					disabled={flow.busy || unconfirmed}
+					disabled={flow.busy || unconfirmed || refused}
 					onClick={() => void flow.save(step, upgraded)}
 					type="button"
 				>

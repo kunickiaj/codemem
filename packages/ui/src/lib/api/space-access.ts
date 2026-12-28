@@ -46,6 +46,10 @@ export interface SpaceAccessPreview {
 	withoutAccess: DeviceLabel[];
 	/** Removed from the Space earlier, and without access whatever is chosen. */
 	staysRemoved: DeviceLabel[];
+	/** This device refuses to give these access, so nothing can be saved with them. */
+	refusedHere: DeviceLabel[];
+	/** False when this device has no sharing records, so it can't refuse anybody. */
+	checkedHere: boolean;
 	warnings: string[];
 	needsUpgradeConfirmation: boolean;
 }
@@ -71,9 +75,14 @@ function isPreview(value: Partial<SpaceAccessPreview>): value is SpaceAccessPrev
 		typeof value.digest === "string" &&
 		typeof value.revision === "number" &&
 		isTexts(value.warnings) &&
-		[value.gains, value.loses, value.deniedForGood, value.withoutAccess, value.staysRemoved].every(
-			isLabels,
-		)
+		[
+			value.gains,
+			value.loses,
+			value.deniedForGood,
+			value.withoutAccess,
+			value.staysRemoved,
+			value.refusedHere,
+		].every(isLabels)
 	);
 }
 
