@@ -33,6 +33,7 @@ export {
 	readRefusalExport,
 	type SharingRecordCounts,
 } from "./adoption-refusal-export.js";
+export { isRefusalExport } from "./adoption-refusal-export-format.js";
 export * as Api from "./api-types.js";
 export { extractApplyPatchPaths, MUTATING_TOOL_NAMES } from "./apply-patch.js";
 export * from "./attribution-assessment.js";
@@ -325,6 +326,10 @@ export {
 	withAcceptedPairing,
 } from "./coordinator-free-lane.js";
 export type { GroupAccessState } from "./coordinator-group-access-gate.js";
+export {
+	type AdoptionPreviewAnswer,
+	coordinatorPreviewGroupAdoptionAction,
+} from "./coordinator-group-adoption-client.js";
 export type {
 	CoordinatorGroupPreference,
 	UpsertCoordinatorGroupPreferenceInput,

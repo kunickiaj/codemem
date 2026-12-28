@@ -66,6 +66,7 @@ import { buildCoordinatorInvitationCreateCommand } from "./coordinator-invitatio
 import { pairedDeliveryLossLines } from "./coordinator-join-preview.js";
 import { buildCoordinatorLinkAccountCommand } from "./coordinator-link-account.js";
 import { buildCoordinatorDeviceListCommand } from "./coordinator-list-removed.js";
+import { buildCoordinatorPreviewAdoptionCommand } from "./coordinator-preview-adoption.js";
 import { buildCoordinatorProjectCommand } from "./coordinator-project.js";
 import { buildCoordinatorQualifyOwnerCommand } from "./coordinator-qualify-owner.js";
 import { buildCoordinatorRecordTokenFloorCommand } from "./coordinator-record-token-floor.js";
@@ -332,6 +333,7 @@ function createCoordinatorResources() {
 	const group = coordinatorResource("group", "Manage coordinator groups and enrollment grants");
 	group.addCommand(buildCoordinatorGrantIdentityGroupCommand());
 	group.addCommand(buildCoordinatorExportRefusalsCommand());
+	group.addCommand(buildCoordinatorPreviewAdoptionCommand());
 	const device = coordinatorResource("device", "Manage device enrollment and revocation")
 		.addCommand(buildCoordinatorRevokeDeviceCommand())
 		.addCommand(buildCoordinatorEnableDeviceCommand());
