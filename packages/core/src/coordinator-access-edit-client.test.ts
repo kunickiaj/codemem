@@ -313,6 +313,7 @@ const change = {
 	stays_removed: [],
 	without_access: [],
 	denied_for_good: [],
+	becomes_permanent: [],
 	account_changed: [],
 	digest: "digest",
 	commit_id: "commit",

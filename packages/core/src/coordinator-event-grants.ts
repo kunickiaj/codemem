@@ -30,7 +30,7 @@ import {
  *   disconnected, and turning a device on asks for no sign-in
  * - that person has never been linked to another account. An admin decides that in an edit too
  * - an audience or roster edit has added a device in the group before. That edit had the admin's
- *   word that every admin device runs 0.53 or newer, which an event can't ask for
+ *   word that every admin device runs 0.55 or newer, which an event can't ask for
  *
  * A person entry or the device's own entry doesn't count. The device then waits for the next edit,
  * and so it does whenever something here fails.

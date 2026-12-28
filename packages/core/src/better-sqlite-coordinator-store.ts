@@ -61,7 +61,7 @@ import {
 import {
 	type SpaceAudienceOperations,
 	spaceAudienceOperations,
-} from "./coordinator-space-audience-commit.js";
+} from "./coordinator-space-audience-operations.js";
 import {
 	type SpaceCoordinatorIdOperations,
 	spaceCoordinatorIdOperations,

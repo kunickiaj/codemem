@@ -21,15 +21,17 @@ import type {
 	SpaceAudience,
 	SpaceTarget,
 } from "./coordinator-space-audience-plan.js";
+import type { EndingReason } from "./coordinator-space-endings.js";
+import type { GiveBackRefusal } from "./coordinator-space-give-back.js";
 import type { CoordinatorEnrollment, CoordinatorStore } from "./coordinator-store-contract.js";
 
-const PATH = "/v1/admin/groups/:group_id/scopes/:scope_id/audience";
+export const SPACE_AUDIENCE_PATH = "/v1/admin/groups/:group_id/scopes/:scope_id/audience";
 
 type Operations = NonNullable<CoordinatorStore["spaceAudiences"]>;
 
 /** An audience save has to name the reviewed Projects. */
 const UPDATE_REQUIRED = { kind: "refused", reason: "codemem_update_required" } as const;
-type Refusal = AudienceCommitRefusal | typeof UPDATE_REQUIRED;
+type Refusal = AudienceCommitRefusal | GiveBackRefusal | typeof UPDATE_REQUIRED;
 
 const REFUSAL_STATUS = {
 	audience_invalid: 400,
@@ -44,6 +46,7 @@ const REFUSAL_STATUS = {
 	codemem_update_required: 409,
 	upgrade_confirmation_required: 409,
 	signer_not_current: 403,
+	device_not_returnable: 409,
 } as const satisfies Record<Refusal["reason"], number>;
 
 /** Checks the form only. The store decides whether the values make sense. */
@@ -119,6 +122,10 @@ const audienceJson = (audience: SpaceAudience) => ({
 	},
 });
 
+/** What a Team decided when it ended a device's access. */
+export const endingReasonsJson = (reasons: readonly EndingReason[]) =>
+	reasons.map(({ teamId, reason }) => ({ team_id: teamId, problem: reason }));
+
 const planJson = (plan: Omit<AudiencePlan, "kind">) => ({
 	...headerJson(plan),
 	gains: plan.gains,
@@ -128,28 +135,32 @@ const planJson = (plan: Omit<AudiencePlan, "kind">) => ({
 	stays_removed: plan.staysRemoved,
 	without_access: plan.withoutAccess,
 	denied_for_good: plan.deniedForGood,
+	becomes_permanent: plan.becomesPermanent.map(({ deviceId, reasons }) => ({
+		device_id: deviceId,
+		reasons: endingReasonsJson(reasons),
+	})),
 	account_changed: accountChangedJson(plan.accountChanged),
 	digest: plan.digest,
 });
 
-type Answer = Refusal | { kind: "answer"; json: Fields };
-interface Call {
+export type SpaceAnswer = Refusal | { kind: "answer"; json: Fields };
+export interface SpaceCall {
 	readonly operations: Operations;
 	readonly target: SpaceTarget;
 	readonly caller: CoordinatorEnrollment;
 	readonly body: Fields;
 }
 
-const INVALID = { kind: "refused", reason: "audience_invalid" } as const;
+export const INVALID = { kind: "refused", reason: "audience_invalid" } as const;
 const UNAVAILABLE = { kind: "refused", reason: "audience_unavailable" } as const;
 
-async function read({ operations, target }: Call): Promise<Answer> {
+async function read({ operations, target }: SpaceCall): Promise<SpaceAnswer> {
 	const audience = await operations.read(target);
 	if (audience.kind === "refused") return audience;
 	return { kind: "answer", json: audienceJson(audience) };
 }
 
-async function preview({ operations, target, body }: Call): Promise<Answer> {
+async function preview({ operations, target, body }: SpaceCall): Promise<SpaceAnswer> {
 	const edit = hasOnly(body, EDIT_FIELDS) ? editFrom(body, target) : null;
 	if (!edit) return INVALID;
 	const result = await operations.preview(edit);
@@ -178,13 +189,18 @@ function commitFrom(fields: Fields, target: SpaceTarget) {
 }
 
 /** The earlier save, which names no Projects. It writes nothing. */
-async function commit({ body, target }: Call): Promise<Answer> {
+async function commit({ body, target }: SpaceCall): Promise<SpaceAnswer> {
 	const wellFormed = hasOnly(body, COMMIT_FIELDS) && commitFrom(body, target);
 	return wellFormed ? UPDATE_REQUIRED : INVALID;
 }
 
 /** Writes only while the Space's Project records are the reviewed ones. */
-async function commitWithProjects({ operations, target, body, caller }: Call): Promise<Answer> {
+async function commitWithProjects({
+	operations,
+	target,
+	body,
+	caller,
+}: SpaceCall): Promise<SpaceAnswer> {
 	const request = hasOnly(body, PROJECT_COMMIT_FIELDS) ? commitFrom(body, target) : null;
 	const reviewedProjects = projectsFrom(body.reviewed_projects);
 	if (!request || !reviewedProjects) return INVALID;
@@ -194,7 +210,7 @@ async function commitWithProjects({ operations, target, body, caller }: Call): P
 	return { kind: "answer", json: { ...planJson(result), commit_id: result.commitId } };
 }
 
-function respond(c: Context, answer: Answer): Response {
+function respond(c: Context, answer: SpaceAnswer): Response {
 	if (answer.kind === "answer")
 		return c.json({ ...answer.json, request_nonce: c.req.header("X-Opencode-Nonce") });
 	const { reason } = answer;
@@ -203,10 +219,10 @@ function respond(c: Context, answer: Answer): Response {
 	return c.json({ error: reason, ...detail }, REFUSAL_STATUS[reason]);
 }
 
-const serve = (
+export const serveSpaceRoute = (
 	c: Context,
 	deps: CoordinatorSignedRouteDeps,
-	answer: (call: Call) => Promise<Answer>,
+	answer: (call: SpaceCall) => Promise<SpaceAnswer>,
 ) =>
 	serveAccessRoute(c, deps, {
 		invalid: () => respond(c, INVALID),
@@ -224,9 +240,11 @@ export function registerCoordinatorSpaceAudienceRoutes(
 	app: Hono,
 	deps: CoordinatorSignedRouteDeps,
 ): void {
-	app.get(PATH, (c) => serve(c, deps, read));
-	app.post(`${PATH}/preview`, (c) => serve(c, deps, preview));
-	app.post(PATH, (c) => serve(c, deps, commit));
+	app.get(SPACE_AUDIENCE_PATH, (c) => serveSpaceRoute(c, deps, read));
+	app.post(`${SPACE_AUDIENCE_PATH}/preview`, (c) => serveSpaceRoute(c, deps, preview));
+	app.post(SPACE_AUDIENCE_PATH, (c) => serveSpaceRoute(c, deps, commit));
 	// Its own path, so a coordinator without the check answers 404 instead of writing without it.
-	app.post(`${PATH}/reviewed-projects`, (c) => serve(c, deps, commitWithProjects));
+	app.post(`${SPACE_AUDIENCE_PATH}/reviewed-projects`, (c) =>
+		serveSpaceRoute(c, deps, commitWithProjects),
+	);
 }

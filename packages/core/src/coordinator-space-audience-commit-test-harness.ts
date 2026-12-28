@@ -566,8 +566,12 @@ function registerRequests(run: Run) {
 		}));
 }
 
-/** A Project record that names the Space. */
-const fileProject = ({ db, scope }: Editor, name: string, group = scope.groupId) =>
+/** Stores a Project record that names the Space. */
+export const fileProject = (
+	{ db, scope }: Pick<Editor, "db" | "scope">,
+	name: string,
+	group = scope.groupId,
+) =>
 	db.query(
 		"INSERT INTO coordinator_project_spaces VALUES (?, ?, ?, '[]', 3, 'then')",
 		group,
