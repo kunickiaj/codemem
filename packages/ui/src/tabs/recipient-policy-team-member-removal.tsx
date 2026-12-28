@@ -3,6 +3,15 @@ import { DialogCloseButton } from "../components/primitives/dialog-close-button"
 import { RadixDialog } from "../components/primitives/radix-dialog";
 import * as api from "../lib/api";
 import type { TeamInvitationRevokeResult } from "../lib/api/team-member-removal";
+import type { OwnEntryDecision, SpaceDevice } from "../lib/api/team-member-removal-own-entries";
+import {
+	type Choices,
+	choose,
+	decisionsFor,
+	OwnEntriesOutcome,
+	OwnEntriesReview,
+	presetChoices,
+} from "./team-removal-own-entries";
 
 export interface TeamMemberRemovalActions {
 	preview: typeof api.previewTeamMemberRemoval;
@@ -47,6 +56,8 @@ function errorCode(cause: unknown): string {
 }
 
 function errorMessage(cause: unknown): string {
+	if (cause instanceof api.TeamMemberRemovalApiError && cause.accessChecked)
+		return "This person was already removed, and none of their devices has its own access to a Space.";
 	return (
 		ERRORS[errorCode(cause)] ?? "The removal couldn't be completed. Nothing changed. Try again."
 	);
@@ -66,13 +77,18 @@ const STILL_OPEN: ReadonlySet<TeamInvitationRevokeResult> = new Set(["unknown"])
 
 type Step =
 	| { kind: "choose" }
-	| { kind: "review"; preview: api.TeamMemberRemovalPreview; revoke: Set<string> }
+	| {
+			kind: "review";
+			preview: api.TeamMemberRemovalPreview;
+			revoke: Set<string>;
+			choices: Choices;
+	  }
 	| {
 			kind: "done";
 			name: string;
 			result: api.TeamMemberRemovalCommit;
-			/** The invitations the review listed, to name them in the result. */
-			reviewed: api.TeamMemberRemovalPreview["pendingInvitations"];
+			/** The review, to name what the result lists. */
+			reviewed: api.TeamMemberRemovalPreview;
 	  };
 
 export interface RemovableMember {
@@ -128,16 +144,15 @@ function useTeamMemberRemoval(input: {
 		onBack: () => setStep({ kind: "choose" }),
 		onChoose: setChosen,
 		onClose: close,
-		onReview: () =>
-			run(async () => {
-				const preview = await actions.preview({ teamId, identityId: chosen });
-				const revoke = new Set(preview.pendingInvitations.map((invite) => invite.inviteId));
-				setStep({ kind: "review", preview, revoke });
-			}),
+		onReview: () => run(async () => setStep(await review(actions, teamId, chosen))),
 		onRemove: (current: ReviewState) =>
 			run(async () => setStep(await commitReviewed(actions, teamId, current)), {
 				committing: true,
 			}),
+		onCheckAgain: (current: DoneState) =>
+			run(async () => setStep(await review(actions, teamId, current.reviewed.identityId))),
+		onDecide: (current: ReviewState, entry: SpaceDevice, decision: OwnEntryDecision["decision"]) =>
+			setStep({ ...current, choices: choose(current.choices, entry, decision) }),
 		onRetry: (current: DoneState) =>
 			run(async () => setStep(await retryFailedRevokes(actions, teamId, current))),
 		onToggle: (current: ReviewState, inviteId: string) => setStep(toggled(current, inviteId)),
@@ -147,6 +162,16 @@ function useTeamMemberRemoval(input: {
 
 type ReviewState = Extract<Step, { kind: "review" }>;
 type DoneState = Extract<Step, { kind: "done" }>;
+
+async function review(
+	actions: TeamMemberRemovalActions,
+	teamId: string,
+	identityId: string,
+): Promise<ReviewState> {
+	const preview = await actions.preview({ teamId, identityId });
+	const revoke = new Set(preview.pendingInvitations.map((invite) => invite.inviteId));
+	return { kind: "review", preview, revoke, choices: presetChoices(preview.ownEntries) };
+}
 
 async function commitReviewed(
 	actions: TeamMemberRemovalActions,
@@ -158,13 +183,13 @@ async function commitReviewed(
 		identityId: current.preview.identityId,
 		expectedDigest: current.preview.expectedDigest,
 		revokeInvitationIds: [...current.revoke],
+		...(current.preview.ownEntries
+			? {
+					ownEntryDecisions: decisionsFor(current.preview.ownEntries, current.choices) ?? [],
+				}
+			: {}),
 	});
-	return {
-		kind: "done",
-		name: current.preview.displayName,
-		result,
-		reviewed: current.preview.pendingInvitations,
-	};
+	return { kind: "done", name: current.preview.displayName, result, reviewed: current.preview };
 }
 
 async function retryFailedRevokes(
@@ -293,6 +318,8 @@ interface StepProps {
 	error: string;
 	members: RemovableMember[];
 	onBack: () => void;
+	onCheckAgain: (step: DoneState) => void;
+	onDecide: (step: ReviewState, entry: SpaceDevice, decision: OwnEntryDecision["decision"]) => void;
 	onChoose: (identityId: string) => void;
 	onClose: () => void;
 	onRemove: (step: ReviewState) => void;
@@ -373,25 +400,42 @@ function ReviewStep({
 	busy,
 	error,
 	onBack,
+	onDecide,
 	onRemove,
 	onToggle,
 	step,
 	teamName,
 }: StepProps & { step: Extract<Step, { kind: "review" }> }) {
 	const { preview } = step;
+	const undecided = !decisionsFor(preview.ownEntries, step.choices);
 	return (
 		<>
 			<div className="modal-body">
 				<p id="recipient-policy-team-member-removal-description">
-					{preview.displayName} stops receiving {teamName}'s Projects. This can't be undone: they
-					can rejoin only through a new Team invitation, as a new person.
+					{preview.alreadyRemoved
+						? `${preview.displayName} was already removed from ${teamName}, but their devices still have access to Spaces.`
+						: `${preview.displayName} stops receiving ${teamName}'s Projects. This can't be undone: they can rejoin only through a new Team invitation, as a new person.`}
 				</p>
 				<DeviceList devices={preview.devices} />
+				{preview.ownEntries ? (
+					<OwnEntriesReview
+						busy={busy}
+						choices={step.choices}
+						entries={preview.ownEntries}
+						onChoose={(entry, decision) => onDecide(step, entry, decision)}
+						personName={preview.displayName}
+					/>
+				) : null}
 				<InvitationChoices
 					busy={busy}
 					onToggle={(inviteId) => onToggle(step, inviteId)}
 					step={step}
 				/>
+				{undecided ? (
+					<p className="small">
+						To continue, choose Remove access or Keep access for every device.
+					</p>
+				) : null}
 				<Status busy={busy} busyText={`Removing ${preview.displayName}…`} error={error} />
 			</div>
 			<div className="modal-footer">
@@ -400,11 +444,11 @@ function ReviewStep({
 				</button>
 				<button
 					className="settings-button sync-dialog-confirm"
-					disabled={busy}
+					disabled={busy || undecided}
 					onClick={() => onRemove(step)}
 					type="button"
 				>
-					Remove {preview.displayName}
+					{preview.alreadyRemoved ? "Finish removal" : `Remove ${preview.displayName}`}
 				</button>
 			</div>
 		</>
@@ -481,7 +525,9 @@ function AcceptedInvitations({ step }: { step: DoneState }) {
 		.filter((row) => row.result === "accepted")
 		.map((row) => ({
 			inviteId: row.inviteId,
-			text: acceptedText(step.reviewed.find((invite) => invite.inviteId === row.inviteId)),
+			text: acceptedText(
+				step.reviewed.pendingInvitations.find((invite) => invite.inviteId === row.inviteId),
+			),
 		}));
 	if (accepted.length === 0) return null;
 	return (
@@ -493,28 +539,64 @@ function AcceptedInvitations({ step }: { step: DoneState }) {
 	);
 }
 
-function DoneStep({ busy, error, onClose, onRetry, step }: StepProps & { step: DoneState }) {
+function DoneStep({
+	busy,
+	error,
+	onCheckAgain,
+	onClose,
+	onRetry,
+	step,
+}: StepProps & { step: DoneState }) {
+	const { ownEntries: left, incomplete } = step.result;
 	const failed = step.result.invitations.filter((row) => STILL_OPEN.has(row.result)).length;
 	return (
 		<>
 			<div className="modal-body">
 				<p aria-live="polite" id="recipient-policy-team-member-removal-description" role="status">
 					{step.name} was removed from the Team.
+					{incomplete ? " Removing their devices' access to Spaces isn't finished." : null}
 				</p>
+				{left === null ? (
+					<p className="small" role="alert">
+						Their devices' own access to Spaces wasn't checked.
+					</p>
+				) : null}
+				{left && step.reviewed.ownEntries ? (
+					<OwnEntriesOutcome result={left} reviewed={step.reviewed.ownEntries} />
+				) : null}
 				{step.result.appliedHere ? null : (
 					<p className="small">
 						This device couldn't apply the removal yet. It applies it at its next coordinator check.
 					</p>
 				)}
 				<AcceptedInvitations step={step} />
+				{incomplete ? (
+					<p className="small">
+						To finish after closing this dialog, run codemem coordinator team remove-person.
+					</p>
+				) : null}
 				{failed > 0 ? (
 					<p className="small" role="alert">
 						{failedRevokeText(failed)}
 					</p>
 				) : null}
-				<Status busy={busy} busyText="Revoking invitations…" error={error} />
+				<Status
+					busy={busy}
+					busyText={incomplete ? "Working…" : "Revoking invitations…"}
+					error={error}
+				/>
 			</div>
 			<div className="modal-footer">
+				{incomplete ? (
+					<button
+						className="settings-button"
+						disabled={busy}
+						onClick={() => onCheckAgain(step)}
+						type="button"
+					>
+						Check again
+					</button>
+				) : null}
 				{failed > 0 ? (
 					<button
 						className="settings-button"

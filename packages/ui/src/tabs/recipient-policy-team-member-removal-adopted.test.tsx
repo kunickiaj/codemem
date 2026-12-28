@@ -1,0 +1,191 @@
+import { type ComponentChildren, render } from "preact";
+import { act } from "preact/test-utils";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../components/primitives/radix-dialog", () => ({
+	RadixDialog: ({ children, open }: { children?: ComponentChildren; open: boolean }) =>
+		open ? <div role="dialog">{children}</div> : null,
+}));
+
+import * as api from "../lib/api/team-member-removal";
+import { RecipientPolicyTeamMemberRemoval } from "./recipient-policy-team-member-removal";
+
+const space = (label: string, holdsTeamProjects: boolean, owners: string[] = []) => ({
+	scopeId: `space-${label}`,
+	label,
+	holdsTeamProjects,
+	devices: [
+		{
+			deviceId: "device-casey",
+			displayName: "Casey's laptop",
+			otherOwners: owners.map((displayName) => ({ identityId: displayName, displayName })),
+		},
+	],
+	gains: [],
+	loses: ["device-casey", "device-bea"],
+	refusedHere: [],
+});
+const PREVIEW = {
+	state: "ready",
+	teamName: "Product",
+	identityId: "identity-casey",
+	displayName: "Casey",
+	devices: [],
+	pendingInvitations: [],
+	expectedDigest: "digest-1",
+	ownEntries: {
+		spaces: [space("Team notes", true), space("Personal", false)],
+		withoutOwner: [{ deviceId: "device-old", displayName: "Old laptop", scopeIds: ["space-x"] }],
+		archivedSpaces: [{ scopeId: "space-gone", label: "Gone" }],
+	},
+};
+const COMMIT = {
+	state: "removed",
+	appliedHere: true,
+	invitations: [],
+	ownEntries: { checked: true, kept: [], remaining: [] },
+};
+
+let mount: HTMLElement;
+let answers: Record<string, Response[]>;
+let sent: Array<Record<string, unknown>>;
+
+beforeEach(() => {
+	mount = document.createElement("div");
+	document.body.append(mount);
+	answers = { preview: [], commit: [] };
+	sent = [];
+	vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+		sent.push(JSON.parse(String(init.body)));
+		const answer = answers[url.split("/").at(-1) ?? ""]?.shift();
+		if (!answer) throw new Error(`unexpected request: ${url}`);
+		return answer;
+	});
+});
+
+afterEach(() => {
+	act(() => render(null, mount));
+	mount.remove();
+	vi.unstubAllGlobals();
+});
+
+const button = (label: string) => {
+	const match = [...mount.querySelectorAll("button")].find((b) => b.textContent === label);
+	if (!match) throw new Error(`button missing: ${label}`);
+	return match;
+};
+/** Clicks, then waits for the answer to be read. */
+const press = async (label: string) => {
+	await act(async () => {
+		button(label).click();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+	});
+};
+/** The radio with this label in the Space. */
+const radio = (spaceName: string, label: string) => {
+	const fieldset = [...mount.querySelectorAll("fieldset")].find(
+		(f) => f.querySelector("legend")?.textContent === spaceName,
+	);
+	const match = [...(fieldset?.querySelectorAll("label") ?? [])].find(
+		(l) => l.textContent === label,
+	);
+	const input = match?.querySelector("input");
+	if (!input) throw new Error(`radio missing: ${spaceName} ${label}`);
+	return input;
+};
+
+async function reviewRemoval(preview: unknown = PREVIEW) {
+	answers.preview?.push(Response.json(preview));
+	act(() =>
+		render(
+			<RecipientPolicyTeamMemberRemoval
+				disabled={false}
+				members={[{ identityId: "identity-casey", displayName: "Casey" }]}
+				teamId="team-product"
+				teamName="Product"
+			/>,
+			mount,
+		),
+	);
+	act(() => button("Remove member").click());
+	act(() => mount.querySelector<HTMLInputElement>('input[type="radio"]')?.click());
+	await press("Review removal");
+}
+
+describe("removing a person in an adopted group", () => {
+	it("waits for a choice where the Space doesn't hold the Team's Projects", async () => {
+		await reviewRemoval();
+		expect(radio("Team notes", "Remove access").checked).toBe(true);
+		expect(radio("Personal", "Remove access").checked).toBe(false);
+		expect(radio("Personal", "Keep access").checked).toBe(false);
+		expect(button("Remove Casey").disabled).toBe(true);
+		expect(mount.textContent).toContain("also removes it for: Unnamed device (device-b)");
+		expect(mount.textContent).toContain("Old laptop (device-o)");
+		expect(mount.textContent).toContain("reusing them: Gone");
+
+		act(() => radio("Personal", "Keep access").click());
+		answers.commit?.push(Response.json(COMMIT));
+		await press("Remove Casey");
+
+		expect(sent.at(-1)?.ownEntryDecisions).toEqual([
+			{ scopeId: "space-Team notes", deviceId: "device-casey", decision: "take_out" },
+			{ scopeId: "space-Personal", deviceId: "device-casey", decision: "keep" },
+		]);
+		expect(mount.textContent).toContain("Casey was removed from the Team.");
+		expect(mount.textContent).not.toContain("isn't finished");
+	});
+
+	it("asks about a device that a record gives another owner", async () => {
+		const spaces = [space("Team notes", true, ["Bea"])];
+		await reviewRemoval({ ...PREVIEW, ownEntries: { ...PREVIEW.ownEntries, spaces } });
+
+		expect(mount.textContent).toContain("Also recorded as a device of Bea.");
+		expect(radio("Team notes", "Remove access").checked).toBe(false);
+		expect(button("Remove Casey").disabled).toBe(true);
+	});
+
+	it("lists what may still have access, and reviews again on request", async () => {
+		const spaces = [space("Team notes", true)];
+		await reviewRemoval({ ...PREVIEW, ownEntries: { ...PREVIEW.ownEntries, spaces } });
+		const remaining = [
+			{ scopeId: "space-Team notes", deviceId: "device-casey", problem: "outcome_unknown" },
+		];
+		answers.commit?.push(
+			Response.json({
+				...COMMIT,
+				state: "incomplete",
+				ownEntries: { checked: false, kept: [], remaining },
+			}),
+		);
+		await press("Remove Casey");
+
+		expect(mount.textContent).toContain("access to Spaces isn't finished");
+		expect(mount.textContent).toContain("couldn't be read again");
+		expect(mount.textContent).toContain(
+			"Casey's laptop (device-c) in Team notes: the coordinator didn't respond",
+		);
+		answers.preview?.push(Response.json({ ...PREVIEW, alreadyRemoved: true }));
+		await press("Check again");
+		expect(mount.textContent).toContain("was already removed from Product");
+		expect(button("Finish removal").disabled).toBe(true);
+	});
+
+	it("says when no access is left after an incomplete removal", async () => {
+		await reviewRemoval({ ...PREVIEW, ownEntries: undefined });
+		answers.commit?.push(Response.json({ ...COMMIT, state: "incomplete", ownEntries: null }));
+		await press("Remove Casey");
+		expect(mount.textContent).toContain("own access to Spaces wasn't checked");
+
+		const error = { error: "member_already_removed", accessChecked: true };
+		answers.preview?.push(Response.json(error, { status: 409 }));
+		await press("Check again");
+		expect(mount.textContent).toContain("none of their devices has its own access to a Space");
+	});
+
+	it("rejects an answer whose Spaces it can't read", async () => {
+		answers.preview?.push(Response.json({ ...PREVIEW, ownEntries: { spaces: [{}] } }));
+		await expect(
+			api.previewTeamMemberRemoval({ teamId: "team-product", identityId: "identity-casey" }),
+		).rejects.toThrow("team_member_removal_failed");
+	});
+});
