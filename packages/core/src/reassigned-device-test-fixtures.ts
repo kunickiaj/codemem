@@ -304,5 +304,5 @@ export const FORGETTABLE = Object.fromEntries([
 export const NOT_YOURS_REFUSAL = {
 	code: "forget_device_not_yours",
 	message:
-		"You can't forget this memory. It came from a device that codemem can't confirm is yours. Nothing changed.",
+		"You can't forget this memory here, because codemem can't confirm that the device it came from is yours. Confirming the device isn't enough for this. Nothing changed. If the device is yours, forget the memory on it.",
 };
