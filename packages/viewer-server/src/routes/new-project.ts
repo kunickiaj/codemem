@@ -1,0 +1,286 @@
+import { createHash, randomUUID } from "node:crypto";
+import {
+	applyNewSpaceRecord,
+	coordinatorCreateScopeAction,
+	coordinatorListScopesAction,
+	coordinatorReadProjectSpaceAction,
+	previewNewSpaceRecord,
+	RemoteCoordinatorRequestError,
+	type SavedSpaceAccess,
+} from "@codemem/core";
+import { type Context, Hono } from "hono";
+import { parseRemotes, withUncountedEvidence } from "./project-records.js";
+import {
+	answer,
+	type Coordinator,
+	commit,
+	coordinatorFor,
+	describeSpace,
+	editFrom,
+	groupState,
+	openSpace,
+	preview,
+	type Refusal,
+	Refused,
+	type SpaceAccessRouteOptions,
+} from "./space-access.js";
+import { parseViewerJsonBody, type StoreFactory } from "./sync.js";
+
+/*
+ * Sharing a Project that has no record, in an adopted group. Its Space is created with no
+ * members, the admin saves who has access, and only then is the Project recorded in the Space.
+ *
+ * The page holds only a setup ID. This server remembers which Space it made or found empty, the
+ * revision it had then, and what the access save left there. A record goes to no other Space, and
+ * to this one only while it is still as saved. A restart forgets the setups. The next try makes
+ * or finds an empty Space again.
+ */
+
+export const NEW_PROJECT_PATH = "/api/sync/new-project";
+const SETUP = `${NEW_PROJECT_PATH}/:setup`;
+const MAX_NAME = 256;
+/** Spaces made for one Project that are no longer empty, before this gives up. */
+const MAX_SPACES = 20;
+const MAX_SETUPS = 50;
+
+interface Setup {
+	readonly projectName: string;
+	readonly groupId: string;
+	readonly scopeId: string;
+	/** The revision of the Space while it was empty. The access save has to start from it. */
+	readonly emptyRevision: number;
+	saved?: SavedSpaceAccess;
+}
+
+interface Routes {
+	readonly coordinator: () => Coordinator | null;
+	readonly setups: Map<string, Setup>;
+}
+
+/** The one adopted group, as the record calls take it. */
+async function adoptedGroup(coordinator: Coordinator | null) {
+	if (!coordinator) throw new Refused("needs_admin_device");
+	const [groupId, ...others] = coordinator.groups;
+	if (!groupId || others.length > 0) throw new Refused("needs_one_group");
+	const state = await groupState(coordinator, groupId);
+	if (state !== "adopted") throw new Refused(state ? "group_not_adopted" : "unavailable");
+	const { remoteUrl, adminSecret } = coordinator;
+	return { coordinator, target: { remoteUrl, adminSecret, groupId } };
+}
+
+type Group = Awaited<ReturnType<typeof adoptedGroup>>;
+
+async function readRecords({ target }: Group, projectName: string) {
+	try {
+		return await coordinatorReadProjectSpaceAction({ ...target, projectName });
+	} catch (error) {
+		// Only a coordinator without Project records answers 404 here.
+		if (error instanceof RemoteCoordinatorRequestError && error.status === 404)
+			throw new Refused("coordinator_outdated");
+		throw error;
+	}
+}
+
+type Records = Awaited<ReturnType<typeof readRecords>>["records"];
+
+const listSpaces = ({ target }: Group) =>
+	coordinatorListScopesAction({ ...target, includeInactive: true, requireList: true });
+
+/** The Space of the record, with the other Projects that are shared with it. */
+async function existingSpace(group: Group, records: Records, projectName: string, scopeId: string) {
+	const scope = (await listSpaces(group)).find((space) => space.scope_id === scopeId);
+	const otherProjects = records
+		.filter((record) => record.scope_id === scopeId && record.project_name !== projectName)
+		.map((record) => record.project_name)
+		.sort();
+	const name = scope?.label || "Unnamed Space";
+	const space = { groupId: group.target.groupId, spaceId: scopeId, name };
+	return { existing: { space, otherProjects } };
+}
+
+/** The same Project always asks for the same Space IDs, so a retry finds what it made. */
+function spaceId(groupId: string, projectName: string, attempt: number): string {
+	const digest = createHash("sha256")
+		.update(JSON.stringify([groupId, projectName]))
+		.digest("hex");
+	const base = `project-${digest.slice(0, 24)}`;
+	return attempt === 1 ? base : `${base}-${attempt}`;
+}
+
+async function createSpace({ target }: Group, scopeId: string, label: string): Promise<void> {
+	const { groupId, remoteUrl, adminSecret } = target;
+	try {
+		await coordinatorCreateScopeAction({
+			groupId,
+			scopeId,
+			label,
+			kind: "user",
+			authorityType: "coordinator",
+			status: "active",
+			remoteUrl,
+			adminSecret,
+		});
+	} catch (error) {
+		const refused =
+			error instanceof RemoteCoordinatorRequestError && error.status >= 400 && error.status < 500;
+		throw new Refused(refused ? "refused" : "create_unconfirmed");
+	}
+}
+
+const openIn = ({ coordinator, target }: Group, scopeId: string) =>
+	openSpace(coordinator, { groupId: target.groupId, scopeId });
+
+const isEmpty = ({ view }: Awaited<ReturnType<typeof openIn>>) =>
+	view.entries.length === 0 && view.members.length === 0;
+
+async function newSpace(group: Group, scopeId: string, name: string) {
+	await createSpace(group, scopeId, name);
+	const opened = await openIn(group, scopeId).catch(() => {
+		throw new Refused("created_unread");
+	});
+	if (!isEmpty(opened)) throw new Refused("changed");
+	return { opened, scopeId, name, reused: false };
+}
+
+/** An empty Space made for this Project earlier, else a new one. */
+async function emptySpace(group: Group, records: Records, projectName: string) {
+	const spaces = await listSpaces(group);
+	for (let attempt = 1; attempt <= MAX_SPACES; attempt += 1) {
+		const scopeId = spaceId(group.target.groupId, projectName, attempt);
+		const name = attempt === 1 ? projectName : `${projectName} (${attempt})`;
+		const space = spaces.find((scope) => scope.scope_id === scopeId);
+		if (!space) return newSpace(group, scopeId, name);
+		if (space.status !== "active" || records.some((record) => record.scope_id === scopeId))
+			continue;
+		const opened = await openIn(group, scopeId);
+		if (isEmpty(opened)) return { opened, scopeId, name: space.label, reused: true };
+	}
+	throw new Refused("no_free_space");
+}
+
+function remember({ setups }: Routes, setup: Setup): string {
+	const id = randomUUID();
+	setups.set(id, setup);
+	const oldest = setups.keys().next().value;
+	if (setups.size > MAX_SETUPS && oldest) setups.delete(oldest);
+	return id;
+}
+
+async function start(routes: Routes, c: Context): Promise<object> {
+	const body = await parseViewerJsonBody(c);
+	const projectName = typeof body?.project_name === "string" ? body.project_name.trim() : "";
+	if (!projectName || projectName.length > MAX_NAME) throw new Refused("invalid_input");
+	const group = await adoptedGroup(routes.coordinator());
+	const { records, accessRevisions } = await readRecords(group, projectName);
+	const record = records.find((item) => item.project_name === projectName);
+	if (record) return existingSpace(group, records, projectName, record.scope_id);
+	if (!accessRevisions) throw new Refused("coordinator_outdated");
+	const { opened, scopeId, name, reused } = await emptySpace(group, records, projectName);
+	const access = describeSpace(opened);
+	const { groupId } = group.target;
+	const emptyRevision = access.revision;
+	const id = remember(routes, { projectName, groupId, scopeId, emptyRevision });
+	return { setup: { id, name, reused }, access };
+}
+
+/** The setup that the request names, while its group is still the configured one. */
+async function setupFor(routes: Routes, c: Context) {
+	const setup = routes.setups.get(c.req.param("setup") ?? "");
+	const group = await adoptedGroup(routes.coordinator());
+	if (!setup || setup.groupId !== group.target.groupId) throw new Refused("setup_expired");
+	return { setup, group };
+}
+
+/** The Space of a setup that has no saved access yet, and the edit, which starts from empty. */
+async function accessEdit(routes: Routes, c: Context) {
+	const body = await parseViewerJsonBody(c);
+	const edit = editFrom(body);
+	const { setup, group } = await setupFor(routes, c);
+	if (setup.saved || edit.revision !== setup.emptyRevision) throw new Refused("changed");
+	const opened = await openIn(group, setup.scopeId);
+	return { setup, opened, edit, body: body ?? {} };
+}
+
+async function saveAccess(routes: Routes, c: Context): Promise<object> {
+	const { setup, opened, edit, body } = await accessEdit(routes, c);
+	const { revision, gained } = await commit(opened, edit, body);
+	setup.saved = { revision, members: gained };
+	return { revision };
+}
+
+async function recordRequest(routes: Routes, c: Context, store: StoreFactory) {
+	const body = await parseViewerJsonBody(c);
+	const approvedRemotes = parseRemotes(body?.approved_remotes ?? []);
+	if (!approvedRemotes) throw new Refused("invalid_remote");
+	const { setup, group } = await setupFor(routes, c);
+	const { projectName, scopeId, saved } = setup;
+	if (!saved) throw new Refused("access_not_saved");
+	const proposal = { projectName, scopeId, approvedRemotes };
+	return { body, proposal, saved, target: group.target, store: store() };
+}
+
+const RECORD_REFUSALS = {
+	conflict: "record_conflict",
+	older_clients: "older_clients",
+	recipients_changed: "recipients_changed",
+	recipients_unverified: "recipients_unverified",
+	coordinator_outdated: "coordinator_outdated",
+	destination_changed: "destination_changed",
+	unconfirmed: "record_unconfirmed",
+} as const satisfies Record<string, Refusal>;
+
+/**
+ * The record calls fail with the coordinator's own errors. A Space that is gone and another
+ * refusal wrote nothing, and say so. Anything else is left to `answer`.
+ */
+function recordFailure(error: unknown): never {
+	if ((error as Error | null)?.message === "project_space_scope_not_found")
+		throw new Refused("space_not_found");
+	if (!(error instanceof RemoteCoordinatorRequestError)) throw error;
+	if (error.code === "project_space_scope_not_found") throw new Refused("space_not_found");
+	throw error.status >= 400 && error.status < 500 ? new Refused("refused") : error;
+}
+
+async function previewRecord(routes: Routes, c: Context, store: StoreFactory): Promise<object> {
+	const request = await recordRequest(routes, c, store);
+	const { proposal, saved, target } = request;
+	const result = await previewNewSpaceRecord(request.store.db, target, proposal, {
+		saved,
+		readContext: () => request.store.ownershipFilterContext(),
+	}).catch(recordFailure);
+	if (result === "recorded") return { result };
+	if (typeof result === "string") throw new Refused(RECORD_REFUSALS[result]);
+	return { preview: withUncountedEvidence(result, request.store) };
+}
+
+async function writeNewRecord(routes: Routes, c: Context, store: StoreFactory): Promise<object> {
+	const request = await recordRequest(routes, c, store);
+	const { body, proposal, saved, target } = request;
+	const reviewDigest = body?.review_digest;
+	if (typeof reviewDigest !== "string" || !reviewDigest) throw new Refused("invalid_input");
+	const result = await applyNewSpaceRecord(request.store.db, target, proposal, {
+		saved,
+		reviewDigest,
+	}).catch(recordFailure);
+	if (result === "recorded" || result === "unchanged") return { result: "recorded" };
+	throw new Refused(RECORD_REFUSALS[result]);
+}
+
+export function newProjectRoutes(getStore: StoreFactory, options: SpaceAccessRouteOptions = {}) {
+	const app = new Hono();
+	const routes: Routes = {
+		coordinator: () => coordinatorFor(getStore, options),
+		setups: new Map(),
+	};
+	app.post(NEW_PROJECT_PATH, (c) => answer(c, () => start(routes, c)));
+	app.post(`${SETUP}/preview`, (c) =>
+		answer(c, async () => {
+			const { opened, edit } = await accessEdit(routes, c);
+			return preview(opened, edit);
+		}),
+	);
+	app.post(`${SETUP}/access`, (c) => answer(c, () => saveAccess(routes, c)));
+	app.post(`${SETUP}/record/preview`, (c) => answer(c, () => previewRecord(routes, c, getStore)));
+	app.post(`${SETUP}/record`, (c) => answer(c, () => writeNewRecord(routes, c, getStore)));
+	return app;
+}

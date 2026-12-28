@@ -174,6 +174,7 @@ export {
 	coordinatorListScopeMembershipsAction,
 	coordinatorListScopesAction,
 	coordinatorQualifyOwnerAction,
+	coordinatorReadProjectSpaceAction,
 	coordinatorRemoteTarget,
 	coordinatorRemoveDeviceAction,
 	coordinatorRenameDeviceAction,
@@ -1370,6 +1371,12 @@ export {
 	type ReviewableProjectRecordPreview,
 	readProjectRecordEvidence,
 } from "./project-record-admin.js";
+export {
+	applyNewSpaceRecord,
+	type NewSpaceRecordProposal,
+	previewNewSpaceRecord,
+	type SavedSpaceAccess,
+} from "./project-record-new-space.js";
 export {
 	type ProjectRecordEvidence,
 	type ProjectRecordPreview,
