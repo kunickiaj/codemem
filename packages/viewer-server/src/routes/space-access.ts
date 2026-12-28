@@ -53,7 +53,7 @@ const REFUSALS = {
 	device_unknown: [409, "A selected device is no longer in the group. Reload the page."],
 	key_choice_needed: [
 		409,
-		"A device's key changed. For each one, give the new key access or remove the old entry.",
+		"A device's key or ownership record changed. For each one, select the device to renew its access, or remove the old entry.",
 	],
 	changed: [409, "Access to this Space changed while you were reviewing it. Review it again."],
 	upgrade_unconfirmed: [409, "Confirm that every admin device is updated, then save again."],
@@ -237,21 +237,32 @@ function inventoryOf({ devices }: SpaceAudienceView): string {
 	return createHash("sha256").update(JSON.stringify(rows)).digest("hex");
 }
 
-/** Devices whose entry is for a key they no longer have. Choosing one again is up to the person. */
-function keyChanged({ entries, devices }: SpaceAudienceView): Set<string> {
-	const keys = new Map(devices.map((device) => [device.deviceId, device.keyFingerprint]));
-	return new Set(
-		entries.flatMap((entry) => {
-			if (entry.kind !== "device") return [];
-			const key = keys.get(entry.deviceId);
-			return key && key !== entry.keyFingerprint ? [entry.deviceId] : [];
-		}),
-	);
+/**
+ * Devices whose entry is for a key or an ownership record that they no longer have. Writing such
+ * an entry again, or removing it, is up to the person. An entry without an ownership record stays
+ * good when the device gets one, as the coordinator admits it.
+ */
+function changedDevices({ entries, devices }: SpaceAudienceView) {
+	const now = new Map(devices.map((device) => [device.deviceId, device]));
+	const key = new Set<string>();
+	const ownership = new Set<string>();
+	for (const entry of entries) {
+		if (entry.kind !== "device") continue;
+		const device = now.get(entry.deviceId);
+		if (!device) continue;
+		if (device.keyFingerprint !== entry.keyFingerprint) key.add(entry.deviceId);
+		else if (
+			entry.ownershipBindingId !== null &&
+			entry.ownershipBindingId !== device.ownershipBindingId
+		)
+			ownership.add(entry.deviceId);
+	}
+	return { key, ownership, all: new Set([...key, ...ownership]) };
 }
 
 function describeSpace({ view, label, selfId }: OpenSpace) {
 	const chosen = new Set(entryDevices(view.entries));
-	const changed = keyChanged(view);
+	const changed = changedDevices(view);
 	const active = view.members.filter((member) => member.status === "active" && member.current);
 	const withAccess = new Set(active.map((member) => member.deviceId));
 	// A device with an entry is listed even when it left the group, so that it can be removed.
@@ -262,8 +273,9 @@ function describeSpace({ view, label, selfId }: OpenSpace) {
 		...label(deviceId),
 		thisDevice: deviceId === selfId,
 		enabled: enabled.get(deviceId) ?? false,
-		selected: chosen.has(deviceId) && !changed.has(deviceId),
-		keyChanged: changed.has(deviceId),
+		selected: chosen.has(deviceId) && !changed.all.has(deviceId),
+		keyChanged: changed.key.has(deviceId),
+		ownershipChanged: changed.ownership.has(deviceId),
 		hasAccess: withAccess.has(deviceId),
 	}));
 	devices.sort((a, b) => a.name.localeCompare(b.name) || a.deviceId.localeCompare(b.deviceId));
@@ -279,7 +291,7 @@ interface Edit {
 	readonly revision: number;
 	readonly inventory: string;
 	readonly deviceIds: ReadonlySet<string>;
-	/** Devices whose key changed, whose old entry the person chose to remove. */
+	/** Devices with an outdated entry, which the person chose to remove. */
 	readonly removeOldEntries: ReadonlySet<string>;
 }
 
@@ -310,16 +322,16 @@ function editFrom(body: Record<string, unknown> | null): Edit {
 }
 
 /**
- * Which devices gain an entry and which lose theirs. A selected device keeps its entry unless its
- * key changed, and then gets one for the key it has now. The coordinator takes no entry for an old
- * key, so dropping one is the person's choice and is never implied. Entries for a person or a Team
- * aren't touched.
+ * Which devices get a new entry and which lose theirs. A selected device keeps its entry as stored
+ * unless its key or ownership record changed, and then gets one for what it has now. The
+ * coordinator takes no such outdated entry, so dropping one is the person's choice and is never
+ * implied. Entries for a person or a Team aren't touched.
  */
 function changeFor({ space, view }: OpenSpace, edit: Edit): SpaceAccessChange {
 	if (view.revision !== edit.revision || inventoryOf(view) !== edit.inventory)
 		throw new Refused("changed");
 	const { deviceIds, removeOldEntries } = edit;
-	const changed = keyChanged(view);
+	const changed = changedDevices(view).all;
 	if ([...changed].some((id) => !deviceIds.has(id) && !removeOldEntries.has(id)))
 		throw new Refused("key_choice_needed");
 	const current = new Set(entryDevices(view.entries));
@@ -328,27 +340,33 @@ function changeFor({ space, view }: OpenSpace, edit: Edit): SpaceAccessChange {
 		throw new Refused("device_unknown");
 	return {
 		...space,
-		addDeviceIds: [...deviceIds].filter((id) => enrolled.has(id)),
+		// Naming a device writes its entry anew, so one with a good entry isn't named.
+		addDeviceIds: [...deviceIds].filter((id) => !current.has(id) || changed.has(id)),
 		removeDeviceIds: [...current].filter((id) => !deviceIds.has(id)),
 	};
 }
 
-/** The shared check reads the Space again. It may only name keys that the person chose among. */
-function sameKeys({ view }: OpenSpace, { edit }: SpaceAccessReview): boolean {
-	const keys = new Map(view.devices.map((device) => [device.deviceId, device.keyFingerprint]));
+/**
+ * The shared check reads the Space again. A new entry may only name the key and ownership record
+ * that the person chose among.
+ */
+function sameDevices({ view }: OpenSpace, { edit }: SpaceAccessReview): boolean {
+	const now = new Map(view.devices.map((device) => [device.deviceId, device]));
 	const stored = new Set(view.entries.map((entry) => JSON.stringify(entry)));
-	return edit.entries.every(
-		(entry) =>
-			entry.kind !== "device" ||
-			stored.has(JSON.stringify(entry)) ||
-			keys.get(entry.deviceId) === entry.keyFingerprint,
-	);
+	return edit.entries.every((entry) => {
+		if (entry.kind !== "device" || stored.has(JSON.stringify(entry))) return true;
+		const device = now.get(entry.deviceId);
+		return (
+			device?.keyFingerprint === entry.keyFingerprint &&
+			device.ownershipBindingId === entry.ownershipBindingId
+		);
+	});
 }
 
 async function reviewEdit(opened: OpenSpace, edit: Edit) {
 	const access = await reviewSpaceAccess(opened.context, [changeFor(opened, edit)]);
 	const [space] = access.spaces;
-	if (!space || space.edit.revision !== edit.revision || !sameKeys(opened, space))
+	if (!space || space.edit.revision !== edit.revision || !sameDevices(opened, space))
 		throw new Refused("changed");
 	return { access, space };
 }
