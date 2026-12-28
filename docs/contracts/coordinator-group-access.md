@@ -146,8 +146,10 @@ and signature as the preview. Its body is `{"exports": [...], "digest": "..."}`,
 
 - It reads the group and works the plan out again. The digest has to be the one of the preview.
 - An export's author can't be checked here either. The admin who signs vouches for the files.
-- An admin device older than 0.55 can end access that an admin gives later. The coordinator doesn't
-  know what each device runs, so `codemem coordinator group adopt` asks the admin.
+- An admin device older than 0.55 tries to end access that an admin gives later. When the coordinator
+  reports `refuses_job_endings: true`, it refuses that, and `codemem coordinator group adopt` shows a
+  notice. It asks the coordinator again right before the write. Without that report, it asks the
+  admin whether every admin device is updated.
 - There is no separate freeze. One transaction or D1 batch first checks that everything the plan was
   worked out from is unchanged, then freezes and adopts the group. If anything has changed, nothing is
   written, and the admin previews again. A group that was left frozen is adopted the same way.

@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
 	listSpaces: vi.fn(),
 	listDevices: vi.fn(),
 	preview: vi.fn(),
+	refusesOldDevices: vi.fn(),
 	commit: vi.fn(),
 	confirm: vi.fn(),
 }));
@@ -19,6 +20,7 @@ vi.mock("@codemem/core", async (original) => ({
 	coordinatorListScopesAction: mocks.listSpaces,
 	coordinatorListDevicesAction: mocks.listDevices,
 	coordinatorPreviewGroupAdoptionAction: mocks.preview,
+	readCoordinatorRefusesJobEndings: mocks.refusesOldDevices,
 	coordinatorCommitGroupAdoptionAction: mocks.commit,
 }));
 vi.mock("@clack/prompts", async (original) => ({
@@ -78,6 +80,7 @@ beforeEach(() => {
 	mocks.listSpaces.mockResolvedValue([{ scope_id: "space-a", label: "Work", coordinator_id: URL }]);
 	mocks.listDevices.mockResolvedValue([{ device_id: DEVICE, display_name: "Desktop" }]);
 	mocks.preview.mockReset().mockResolvedValue(ANSWER);
+	mocks.refusesOldDevices.mockReset().mockResolvedValue(false);
 	mocks.commit.mockReset().mockResolvedValue({ commitId: "commit" });
 	mocks.confirm.mockReset().mockResolvedValue(true);
 	stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
@@ -138,6 +141,25 @@ it("shows the preview, asks twice, and adopts what the preview showed", async ()
 	]);
 	expect(notes()).toContain("The coordinator now manages");
 	expect(process.exitCode).toBeUndefined();
+});
+
+it("doesn't ask about admin devices when the coordinator stops those that aren't updated", async () => {
+	mocks.refusesOldDevices.mockResolvedValue(true);
+	await runInTerminal();
+	expect(mocks.confirm.mock.calls.map(([{ message }]) => message)).toEqual([
+		expect.stringContaining("This can't be undone."),
+	]);
+	expect(notes()).toContain("An admin device that isn't updated may");
+	expect(mocks.commit).toHaveBeenCalledTimes(1);
+});
+
+it("saves nothing when the coordinator doesn't say so any more right before the write", async () => {
+	mocks.refusesOldDevices.mockResolvedValueOnce(true);
+	await runInTerminal();
+	expect(mocks.refusesOldDevices).toHaveBeenCalledTimes(2);
+	expect(mocks.commit).not.toHaveBeenCalled();
+	expect(notes()).toContain("The coordinator no longer says");
+	expect(process.exitCode).toBe(1);
 });
 
 it("sends this device's records as they are after the questions", async () => {

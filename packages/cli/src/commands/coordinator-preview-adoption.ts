@@ -7,7 +7,9 @@ import {
 	coordinatorPreviewGroupAdoptionAction,
 	expandUserPath,
 	isRefusalExport,
+	OLD_ADMIN_DEVICE_NOTICE,
 	type RefusalExport,
+	readCoordinatorRefusesJobEndings,
 	resolveDbPath,
 } from "@codemem/core";
 import { Command } from "commander";
@@ -183,6 +185,17 @@ export async function adoptionRequest(group: string, options: AdoptionOptions) {
 	return { groupId, target, spaces, exports };
 }
 
+/**
+ * Whether an admin device that isn't updated can't end access in an adopted group. Ask again right
+ * before a write, because the coordinator can have been rolled back.
+ */
+export function oldAdminDevicesAreRefused({
+	groupId,
+	target: { remoteUrl, adminSecret },
+}: Awaited<ReturnType<typeof adoptionRequest>>): Promise<boolean> {
+	return readCoordinatorRefusesJobEndings({ coordinatorUrl: remoteUrl, adminSecret, groupId });
+}
+
 export async function requestPreview(group: string, options: AdoptionOptions) {
 	const request = await adoptionRequest(group, options);
 	const { groupId, exports, target } = request;
@@ -214,6 +227,10 @@ async function previewAdoption(group: string, options: AdoptionOptions): Promise
 		const answered = await requestPreview(group, options);
 		if (options.json) return console.log(JSON.stringify(answered.preview.answer, null, 2));
 		await printPreview(answered, options);
+		const adminDevices = (await oldAdminDevicesAreRefused(answered))
+			? OLD_ADMIN_DEVICE_NOTICE
+			: "Before you adopt the group, update every device with the coordinator's admin secret to 0.55 or newer.";
+		p.log.info(adminDevices, { output: process.stderr });
 		p.log.success("This was a preview. Nothing was changed.", { output: process.stderr });
 	} catch (error) {
 		reportAdoptionError(error, options);

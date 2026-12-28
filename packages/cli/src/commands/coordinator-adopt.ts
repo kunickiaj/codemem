@@ -3,6 +3,7 @@ import {
 	CoordinatorAccessEditError,
 	coordinatorCommitGroupAdoptionAction,
 	coordinatorPreviewGroupAdoptionAction,
+	OLD_ADMIN_DEVICE_NOTICE,
 } from "@codemem/core";
 import { Command } from "commander";
 import { ExportError } from "./coordinator-export-refusals.js";
@@ -11,6 +12,7 @@ import {
 	addAdoptionOptions,
 	adoptionError,
 	adoptionRequest,
+	oldAdminDevicesAreRefused,
 	printPreview,
 	reportAdoptionError,
 	requestPreview,
@@ -35,6 +37,20 @@ async function isAdoptedAs(digest: string, { target, groupId, exports }: Request
 	}
 }
 
+/** Why an admin device that isn't updated is no reason to stop. Null when it still is one. */
+type AdminDevices = "coordinator_refuses_old" | "admin_confirmed_updated" | null;
+
+async function settleAdminDevices(request: Request): Promise<AdminDevices> {
+	if (await oldAdminDevicesAreRefused(request)) {
+		note(OLD_ADMIN_DEVICE_NOTICE);
+		return "coordinator_refuses_old";
+	}
+	const updated = await confirmed(
+		"Does every device with the coordinator's admin secret run 0.55 or newer?",
+	);
+	return updated ? "admin_confirmed_updated" : null;
+}
+
 /**
  * Reads this device's records and the files again, so that the coordinator refuses when one of
  * them has changed since the preview.
@@ -42,7 +58,11 @@ async function isAdoptedAs(digest: string, { target, groupId, exports }: Request
 async function commit(
 	group: string,
 	options: AdoptionOptions,
-	{ target: previewed, preview: { digest } }: Awaited<ReturnType<typeof requestPreview>>,
+	{
+		target: previewed,
+		preview: { digest },
+		adminDevices,
+	}: Awaited<ReturnType<typeof requestPreview>> & { adminDevices: AdminDevices },
 ): Promise<void> {
 	const request = await adoptionRequest(group, options);
 	const { groupId, target, exports } = request;
@@ -50,6 +70,11 @@ async function commit(
 		throw new ExportError(
 			"coordinator_changed",
 			"This device was set to another coordinator since the preview. Nothing was saved. Run it again.",
+		);
+	if (adminDevices === "coordinator_refuses_old" && !(await oldAdminDevicesAreRefused(request)))
+		throw new ExportError(
+			"admin_devices_not_confirmed",
+			"The coordinator no longer says that it stops admin devices that aren't updated. Nothing was saved. Run it again.",
 		);
 	try {
 		await coordinatorCommitGroupAdoptionAction(target, { groupId, exports, digest });
@@ -77,15 +102,14 @@ async function adopt(group: string, options: AdoptionOptions): Promise<void> {
 			return note(
 				"This was a preview. Nothing was changed. Run it in a terminal to adopt the group.",
 			);
-		if (
-			!(await confirmed("Does every device with the coordinator's admin secret run 0.55 or newer?"))
-		)
+		const adminDevices = await settleAdminDevices(answered);
+		if (!adminDevices)
 			return note(
 				"Nothing was changed. Update those devices first, because an older one could end access that you give later.",
 			);
 		if (!(await confirmed("Adopt this group? This can't be undone.")))
 			return note("Nothing was changed.");
-		await commit(group, options, answered);
+		await commit(group, options, { ...answered, adminDevices });
 		p.log.success(
 			"The coordinator now manages who is in this group's Spaces. Devices get the change the next time they sync.",
 			{ output: process.stderr },
