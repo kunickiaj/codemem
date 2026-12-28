@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as p from "@clack/prompts";
@@ -38,6 +38,7 @@ beforeEach(async () => {
 	for (const name of Object.keys(process.env).filter((key) => key.startsWith("CODEMEM_SYNC_")))
 		vi.stubEnv(name, undefined);
 	vi.stubEnv("CODEMEM_SYNC_KEY_STORE", "file");
+	vi.stubEnv("CODEMEM_CONFIG", undefined);
 	coordinator = await adoptedCoordinator({
 		directory,
 		groupId: GROUP,
@@ -222,5 +223,14 @@ it("prints the preview as JSON", async () => {
 it("refuses a Space to keep that the person's devices aren't in", async () => {
 	expect(await removePerson("--keep-space", "wrok")).toContain("Check --keep-space.");
 	expect(process.exitCode).toBe(2);
+	expect(access()).toEqual(UNCHANGED);
+});
+
+it("doesn't let the person of the config given with --config remove themselves", async () => {
+	const config = join(directory, "other-config.json");
+	writeFileSync(config, JSON.stringify({ ...mocks.readConfig(), actor_id: "ada" }));
+	expect(await removePerson("--config", config)).not.toContain("is removed.");
+	expect(mocks.confirm).not.toHaveBeenCalled();
+	expect(process.exitCode).toBe(1);
 	expect(access()).toEqual(UNCHANGED);
 });

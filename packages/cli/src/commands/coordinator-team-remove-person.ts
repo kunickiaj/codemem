@@ -251,6 +251,8 @@ async function removePerson(team: string, person: string, options: Options): Pro
 		const ids = { teamId: team.trim(), identityId: person.trim() };
 		if (!ids.teamId || !ids.identityId)
 			throw new ExportError("usage_error", "Enter a Team ID and a person ID.", 2);
+		// The store reads who this device's owner is from the config.
+		if (options.config) process.env.CODEMEM_CONFIG = options.config;
 		const store = new MemoryStore(resolveDbPath(resolveDbOpt(options)));
 		try {
 			const context = removalContext(store, options);
