@@ -128,11 +128,12 @@ async function readNames(
 	spaces: readonly CoordinatorScope[],
 	options: Options,
 ): Promise<AdoptionNames> {
+	// The preview has already succeeded, so it is shown with IDs when the names can't be read.
 	const enrolled = await coordinatorListDevicesAction({
 		groupId,
 		includeDisabled: true,
 		...coordinatorTarget(options),
-	});
+	}).catch(() => []);
 	const { teams, people, devices } = localNames(options);
 	for (const { device_id, display_name } of enrolled)
 		if (display_name) devices.set(device_id, display_name);

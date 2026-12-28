@@ -68,11 +68,6 @@ interface DeviceRecords {
 export async function readRecords(groupId: string, options: Options): Promise<DeviceRecords> {
 	const target = coordinatorTarget(options);
 	const spaces = await coordinatorListScopesAction({ groupId, ...target });
-	if (spaces.length === 0)
-		throw new ExportError(
-			"group_without_spaces",
-			`The coordinator lists no active Space for ${groupId}. Check the group ID.`,
-		);
 	const db = connectReadOnly(resolveDbPath(resolveDbOpt(options)));
 	try {
 		const exported = readRefusalExport(db, {

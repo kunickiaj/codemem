@@ -146,6 +146,21 @@ it("shows names, whose records were checked, and that nothing was changed", asyn
 	expect(notes).toContain("Nothing was changed.");
 });
 
+it("shows the preview of a group whose Spaces are all archived", async () => {
+	mocks.listSpaces.mockResolvedValue([]);
+	mocks.preview.mockResolvedValue({ ...ANSWER, spaces: [], archivedSpaces: 2 });
+	await run();
+	expect(printed()).toContain("Nothing stops the adoption.");
+	expect(process.exitCode).toBeUndefined();
+});
+
+it("shows IDs when the coordinator can't list the devices' names", async () => {
+	mocks.listDevices.mockRejectedValue(new Error("coordinator_response_too_large"));
+	await run();
+	expect(printed()).toContain(`Keeps access: ${DEVICE}`);
+	expect(process.exitCode).toBeUndefined();
+});
+
 it.each<[what: string, error: string, files: () => string[]]>([
 	["that doesn't exist", "file_not_read", () => [join(dir, "missing.json")]],
 	["that isn't JSON", "file_not_read", () => [save("b.json", "{")]],
