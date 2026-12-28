@@ -1102,12 +1102,13 @@ async function askForSpaceList(opts: {
 
 /** What an admin reads where a confirmation that every admin device is updated isn't needed. */
 export const OLD_ADMIN_DEVICE_NOTICE =
-	"An admin device that isn't updated may still try to change who has access. The coordinator doesn't let it end access. It may report a failed sharing change, and stop syncing with a device it didn't expect, until it is updated.";
+	"An admin device that isn't updated may report a failed sharing change and stop syncing with a device it didn't expect. The coordinator doesn't let it remove that device's access. Updating it doesn't restart syncing that it already stopped.";
 
 /**
  * Whether the coordinator says that it refuses the background sharing job's endings in adopted
  * groups. When it does, show the notice above and send `admin_devices_upgraded` without asking
- * the admin. No answer, or anything but `true`, means that the admin has to confirm.
+ * the admin. No answer, or anything but `true`, means that the admin has to confirm. Ask again
+ * right before the write, and don't keep an earlier answer.
  */
 export async function readCoordinatorRefusesJobEndings(opts: {
 	coordinatorUrl: string;

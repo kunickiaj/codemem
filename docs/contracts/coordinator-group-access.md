@@ -250,6 +250,10 @@ A preview and a commit return these lists of device IDs:
   device's revoke. It shows a notice that says what the old device still does, and sends
   `admin_devices_upgraded: true`. `readCoordinatorRefusesJobEndings` asks, and the notice is
   `OLD_ADMIN_DEVICE_NOTICE`.
+- A client asks again right before it writes, and doesn't keep an earlier answer. The response
+  has `Cache-Control: no-store`.
+- The answer speaks for the instance that gave it. Every instance that uses the same database has
+  to run a version that reports `refuses_job_endings`, also after a rollback.
 - Missing or contradictory evidence answers `409 audience_evidence_incomplete` with the
   `problem` and the `subject_id` it is about. It is never read as no access. For example, a
   person can't be admitted while one of their enabled devices has no ownership record.
