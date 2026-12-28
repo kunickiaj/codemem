@@ -11,9 +11,15 @@ export interface ManagedSpace {
 	name: string;
 }
 
-export interface SpaceAccessDevice {
-	deviceId: string;
+/** A device as it is shown. The name is what it was enrolled with, and two can share it. */
+export interface DeviceLabel {
 	name: string;
+	/** The start of its ID, which no other device's starts with. */
+	shortId: string;
+}
+
+export interface SpaceAccessDevice extends DeviceLabel {
+	deviceId: string;
 	thisDevice: boolean;
 	enabled: boolean;
 	selected: boolean;
@@ -34,12 +40,12 @@ export interface SpaceAccess {
 export interface SpaceAccessPreview {
 	revision: number;
 	digest: string;
-	gains: string[];
-	loses: string[];
-	deniedForGood: string[];
-	withoutAccess: string[];
+	gains: DeviceLabel[];
+	loses: DeviceLabel[];
+	deniedForGood: DeviceLabel[];
+	withoutAccess: DeviceLabel[];
 	/** Removed from the Space earlier, and without access whatever is chosen. */
-	staysRemoved: string[];
+	staysRemoved: DeviceLabel[];
 	warnings: string[];
 	needsUpgradeConfirmation: boolean;
 }
@@ -48,25 +54,26 @@ export interface SpaceAccessEdit {
 	revision: number;
 	inventory: string;
 	deviceIds: string[];
+	/** Devices whose key changed, whose old entry is to be removed. */
+	removeOldEntries: string[];
 }
 
 export class SpaceAccessError extends Error {}
 
-const isTexts = (value: unknown) =>
-	Array.isArray(value) && value.every((item) => typeof item === "string");
+const isText = (value: unknown) => typeof value === "string";
+const isTexts = (value: unknown) => Array.isArray(value) && value.every(isText);
+const isLabels = (value: unknown) =>
+	Array.isArray(value) &&
+	value.every((item: DeviceLabel | null) => isText(item?.name) && isText(item?.shortId));
 
 function isPreview(value: Partial<SpaceAccessPreview>): value is SpaceAccessPreview {
 	return (
 		typeof value.digest === "string" &&
 		typeof value.revision === "number" &&
-		[
-			value.gains,
-			value.loses,
-			value.deniedForGood,
-			value.withoutAccess,
-			value.staysRemoved,
-			value.warnings,
-		].every(isTexts)
+		isTexts(value.warnings) &&
+		[value.gains, value.loses, value.deniedForGood, value.withoutAccess, value.staysRemoved].every(
+			isLabels,
+		)
 	);
 }
 

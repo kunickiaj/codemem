@@ -4,6 +4,7 @@ import { DialogCloseButton } from "../components/primitives/dialog-close-button"
 import { RadixDialog } from "../components/primitives/radix-dialog";
 import {
 	commitSpaceAccess,
+	type DeviceLabel,
 	loadSpaceAccess,
 	type ManagedSpace,
 	previewSpaceAccess,
@@ -12,18 +13,21 @@ import {
 	type SpaceAccessPreview,
 } from "../lib/api/space-access";
 
+interface Choices {
+	space: SpaceAccess;
+	selected: ReadonlySet<string>;
+	/** Devices whose key changed, whose old entry is to be removed. */
+	removed: ReadonlySet<string>;
+}
+
 type Step =
 	| { name: "loading" }
-	| { name: "choose"; space: SpaceAccess; selected: ReadonlySet<string> }
-	| {
-			name: "review";
-			space: SpaceAccess;
-			selected: ReadonlySet<string>;
-			preview: SpaceAccessPreview;
-	  }
+	| ({ name: "choose" } & Choices)
+	| ({ name: "review"; preview: SpaceAccessPreview } & Choices)
 	| { name: "saved" }
 	| { name: "failed"; message: string };
 
+type Device = SpaceAccess["devices"][number];
 type Choose = Extract<Step, { name: "choose" }>;
 type Review = Extract<Step, { name: "review" }>;
 
@@ -42,7 +46,7 @@ function useSpaceAccess(target: ManagedSpace, onSaved: () => void) {
 				if (read.signal.aborted) return;
 				const chosen = space.devices.filter((device) => device.selected);
 				const selected = new Set(chosen.map((device) => device.deviceId));
-				setStep({ name: "choose", space, selected });
+				setStep({ name: "choose", space, selected, removed: new Set() });
 			},
 			(error) => {
 				if (!read.signal.aborted) setStep({ name: "failed", message: messageFor(error) });
@@ -61,10 +65,11 @@ function useSpaceAccess(target: ManagedSpace, onSaved: () => void) {
 			setBusy(false);
 		}
 	};
-	const editOf = ({ space, selected }: Choose | Review) => ({
+	const editOf = ({ space, selected, removed }: Choose | Review) => ({
 		revision: space.revision,
 		inventory: space.inventory,
 		deviceIds: [...selected],
+		removeOldEntries: [...removed].filter((deviceId) => !selected.has(deviceId)),
 	});
 	return {
 		step,
@@ -88,32 +93,67 @@ function useSpaceAccess(target: ManagedSpace, onSaved: () => void) {
 
 type Flow = ReturnType<typeof useSpaceAccess>;
 
+function toggled(ids: ReadonlySet<string>, id: string): Set<string> {
+	const next = new Set(ids);
+	if (!next.delete(id)) next.add(id);
+	return next;
+}
+
+function Label({ device }: { device: DeviceLabel }) {
+	// The ID is an element of its own, which a name can't imitate.
+	return (
+		<>
+			<span>{device.name}</span>
+			<code className="small">{device.shortId}</code>
+		</>
+	);
+}
+
+function DeviceChoice({ step, flow, device }: { step: Choose; flow: Flow; device: Device }) {
+	const selected = step.selected.has(device.deviceId);
+	const { deviceId } = device;
+	return (
+		<div>
+			<label className="space-access-device">
+				<input
+					checked={selected}
+					onChange={() => flow.setStep({ ...step, selected: toggled(step.selected, deviceId) })}
+					type="checkbox"
+				/>
+				<Label device={device} />
+				{device.thisDevice ? <span className="small">This device</span> : null}
+				{device.hasAccess ? <span className="small">Has access</span> : null}
+				{device.enabled ? null : <span className="small">Turned off</span>}
+			</label>
+			{device.keyChanged ? (
+				<p className="small">Key changed. Select the device to give the new key access.</p>
+			) : null}
+			{device.keyChanged && !selected ? (
+				<label className="space-access-device">
+					<input
+						checked={step.removed.has(deviceId)}
+						onChange={() => flow.setStep({ ...step, removed: toggled(step.removed, deviceId) })}
+						type="checkbox"
+					/>
+					<span>Remove the old entry</span>
+				</label>
+			) : null}
+		</div>
+	);
+}
+
 function ChooseDevices({ step, flow }: { step: Choose; flow: Flow }) {
-	const toggle = (deviceId: string) => {
-		const selected = new Set(step.selected);
-		if (!selected.delete(deviceId)) selected.add(deviceId);
-		flow.setStep({ ...step, selected });
-	};
 	const kept = step.space.personAndTeamEntries;
+	const undecided = step.space.devices.some(
+		({ deviceId, keyChanged }) =>
+			keyChanged && !step.selected.has(deviceId) && !step.removed.has(deviceId),
+	);
 	return (
 		<>
 			<fieldset disabled={flow.busy}>
 				<legend>Devices with access</legend>
 				{step.space.devices.map((device) => (
-					<label className="space-access-device" key={device.deviceId}>
-						<input
-							checked={step.selected.has(device.deviceId)}
-							onChange={() => toggle(device.deviceId)}
-							type="checkbox"
-						/>
-						<span>{device.name}</span>
-						{device.thisDevice ? <span className="small">This device</span> : null}
-						{device.hasAccess ? <span className="small">Has access</span> : null}
-						{device.keyChanged ? (
-							<span className="small">Key changed. Select it to give the new key access.</span>
-						) : null}
-						{device.enabled ? null : <span className="small">Turned off</span>}
-					</label>
+					<DeviceChoice device={device} flow={flow} key={device.deviceId} step={step} />
 				))}
 			</fieldset>
 			{kept > 0 ? (
@@ -121,7 +161,7 @@ function ChooseDevices({ step, flow }: { step: Choose; flow: Flow }) {
 			) : null}
 			<button
 				className="settings-button"
-				disabled={flow.busy}
+				disabled={flow.busy || undecided}
 				onClick={() => void flow.review(step)}
 				type="button"
 			>
@@ -131,15 +171,16 @@ function ChooseDevices({ step, flow }: { step: Choose; flow: Flow }) {
 	);
 }
 
-function Names({ title, names }: { title: string; names: readonly string[] }) {
-	if (names.length === 0) return null;
+function Names({ title, devices }: { title: string; devices: readonly DeviceLabel[] }) {
+	if (devices.length === 0) return null;
 	return (
 		<div>
 			<strong>{title}</strong>
 			<ul>
-				{names.map((name, index) => (
-					// Two devices can have one name.
-					<li key={`${index} ${name}`}>{name}</li>
+				{devices.map((device) => (
+					<li className="space-access-device" key={device.shortId}>
+						<Label device={device} />
+					</li>
 				))}
 			</ul>
 		</div>
@@ -154,11 +195,11 @@ function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 	return (
 		<>
 			{unchanged ? <p>No device gains or loses access.</p> : null}
-			<Names names={preview.gains} title="Gains access" />
-			<Names names={preview.loses} title="Loses access" />
-			<Names names={preview.deniedForGood} title="Can't be given access to this Space again" />
-			<Names names={preview.withoutAccess} title="Still won't have access" />
-			<Names names={preview.staysRemoved} title="Removed earlier, and still without access" />
+			<Names devices={preview.gains} title="Gains access" />
+			<Names devices={preview.loses} title="Loses access" />
+			<Names devices={preview.deniedForGood} title="Can't be given access to this Space again" />
+			<Names devices={preview.withoutAccess} title="Still won't have access" />
+			<Names devices={preview.staysRemoved} title="Removed earlier, and still without access" />
 			{preview.warnings.map((warning) => (
 				<p className="small" key={warning}>
 					{warning}

@@ -13,6 +13,7 @@ const PATH = "/api/sync/space-access/group%20a/space-1";
 const device = (deviceId: string, name: string, selected: boolean) => ({
 	deviceId,
 	name,
+	shortId: `id-${deviceId}`,
 	thisDevice: false,
 	enabled: true,
 	selected,
@@ -25,12 +26,13 @@ const ACCESS = {
 	devices: [device("laptop", "Laptop", true), device("phone", "Phone", false)],
 	personAndTeamEntries: 0,
 };
+const label = (name: string) => ({ name, shortId: `id-${name.toLowerCase()}` });
 const PREVIEW = {
 	revision: 3,
 	digest: "digest-1",
-	gains: ["Phone"],
-	loses: ["Laptop"],
-	deniedForGood: ["Laptop"],
+	gains: [label("Phone")],
+	loses: [label("Laptop")],
+	deniedForGood: [label("Laptop")],
 	withoutAccess: [],
 	staysRemoved: [],
 	warnings: [],
@@ -130,11 +132,14 @@ describe("changing who has access to a Space", () => {
 
 	it("reviews the chosen devices, says what is permanent, and saves the reviewed change", async () => {
 		await choosePhoneInsteadOfLaptop();
-		expect(mount.textContent).toContain("Gains accessPhone");
-		expect(mount.textContent).toContain("Loses accessLaptop");
-		expect(mount.textContent).toContain("Can't be given access to this Space againLaptop");
+		expect(mount.textContent).toContain("Gains accessPhoneid-phone");
+		expect(mount.textContent).toContain("Loses accessLaptopid-laptop");
+		expect(mount.textContent).toContain("Can't be given access to this Space againLaptopid-laptop");
 		expect(sent).toEqual([
-			[`${PATH}/preview`, { revision: 3, inventory: "keys-1", deviceIds: ["phone"] }],
+			[
+				`${PATH}/preview`,
+				{ revision: 3, inventory: "keys-1", deviceIds: ["phone"], removeOldEntries: [] },
+			],
 		]);
 		expect(mount.textContent).not.toContain("Access saved.");
 
@@ -146,6 +151,7 @@ describe("changing who has access to a Space", () => {
 				revision: 3,
 				inventory: "keys-1",
 				deviceIds: ["phone"],
+				removeOldEntries: [],
 				digest: "digest-1",
 				adminDevicesUpgraded: false,
 			},
@@ -182,11 +188,20 @@ describe("changing who has access to a Space", () => {
 	it("names devices whose key changed, and those that stay removed", async () => {
 		const changed = { ...device("laptop", "Laptop", false), keyChanged: true };
 		answers[PATH] = () => Response.json({ ...ACCESS, devices: [changed] });
-		answers[`${PATH}/preview`] = () => Response.json({ ...PREVIEW, staysRemoved: ["Tablet"] });
+		answers[`${PATH}/preview`] = () =>
+			Response.json({ ...PREVIEW, staysRemoved: [label("Tablet")] });
 		await open();
 		expect(mount.textContent).toContain("Key changed.");
+		const reviewButton = [...mount.querySelectorAll("button")].find(
+			(item) => item.textContent === "Review changes",
+		);
+		expect(reviewButton?.disabled).toBe(true);
+		await act(async () => {
+			checkbox("Remove the old entry").click();
+		});
 		await click("Review changes");
-		expect(mount.textContent).toContain("Removed earlier, and still without accessTablet");
+		expect(sent[0]?.[1]).toMatchObject({ deviceIds: [], removeOldEntries: ["laptop"] });
+		expect(mount.textContent).toContain("Removed earlier, and still without accessTabletid-tablet");
 	});
 
 	it.each([
