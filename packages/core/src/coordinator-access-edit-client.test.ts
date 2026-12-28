@@ -1,0 +1,415 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	coordinatorCommitSpaceAudienceAction,
+	coordinatorCommitTeamRosterAction,
+	coordinatorPreviewSpaceAudienceAction,
+	coordinatorPreviewTeamRosterAction,
+	coordinatorReadSpaceAudienceAction,
+	coordinatorReadTeamRosterAction,
+} from "./coordinator-access-edit-client.js";
+import { createCoordinatorApp } from "./coordinator-api.js";
+import { setupStore } from "./coordinator-auth-store-test-fixtures.js";
+import { deviceKey } from "./coordinator-device-headless-link-test-fixtures.js";
+import { closeGroup } from "./coordinator-group-access-gate-test-harness.js";
+import { type AccessAdminTarget, signedAdminRequest } from "./coordinator-signed-admin-request.js";
+import { connect } from "./db.js";
+import { verifySignature } from "./sync-auth.js";
+import { ensureDeviceIdentity } from "./sync-identity.js";
+import { initTestSchema } from "./test-utils.js";
+
+const SECRET = "fixture-admin";
+const GROUP = "group a/1";
+const TEAM = "team b/1";
+const SPACE = "space-1";
+const space = { groupId: GROUP, scopeId: SPACE };
+const team = { groupId: GROUP, teamId: TEAM };
+
+let directory: string;
+
+beforeEach(() => {
+	directory = mkdtempSync(join(tmpdir(), "codemem-access-client-"));
+	vi.stubEnv("CODEMEM_SYNC_KEY_STORE", "file");
+});
+
+afterEach(() => {
+	vi.unstubAllGlobals();
+	vi.unstubAllEnvs();
+	vi.restoreAllMocks();
+	rmSync(directory, { recursive: true, force: true });
+});
+
+/** An admin device's target, with a key and store of its own. */
+function adminDevice(): { target: AccessAdminTarget; publicKey: string; fingerprint: string } {
+	const dbPath = join(directory, "device.sqlite");
+	const keysDir = join(directory, "keys");
+	const db = connect(dbPath);
+	try {
+		initTestSchema(db);
+		const [deviceId, fingerprint] = ensureDeviceIdentity(db, { keysDir });
+		const publicKey = db.prepare("SELECT public_key FROM sync_device").pluck().get() as string;
+		return {
+			target: {
+				remoteUrl: "https://coordinator.invalid",
+				adminSecret: SECRET,
+				device: { deviceId, dbPath, keysDir },
+			},
+			publicKey,
+			fingerprint,
+		};
+	} finally {
+		db.close();
+	}
+}
+
+/**
+ * A coordinator with an adopted group. The Space's audience names a Team without a roster, and the
+ * `member` device has access from before.
+ */
+async function coordinator() {
+	const { store, db } = setupStore("SQLite");
+	vi.spyOn(store, "close").mockResolvedValue();
+	const app = createCoordinatorApp({
+		storeFactory: () => store,
+		runtime: { adminSecret: () => SECRET, now: () => new Date().toISOString() },
+		requestVerifier: async (input) =>
+			verifySignature({ ...input, bodyBytes: Buffer.from(input.bodyBytes) }),
+	});
+	const admin = adminDevice();
+	const member = deviceKey("member");
+	await store.createGroup(GROUP);
+	await store.enrollDevice(GROUP, {
+		deviceId: admin.target.device.deviceId,
+		publicKey: admin.publicKey,
+		fingerprint: admin.fingerprint,
+	});
+	await store.enrollDevice(GROUP, member);
+	await store.createScope({
+		scopeId: SPACE,
+		label: "Space",
+		groupId: GROUP,
+		coordinatorId: "coordinator",
+	});
+	await store.grantScopeMembership({
+		scopeId: SPACE,
+		deviceId: member.deviceId,
+		effectId: "grant",
+	});
+	const run = async (sql: string, ...values: string[]) => db.prepare(sql).run(...values);
+	await closeGroup(run, GROUP, "adopted");
+	await run("INSERT INTO coordinator_managed_scopes VALUES (?, 'coordinator', ?, 1)", SPACE, GROUP);
+	await run(
+		`INSERT INTO coordinator_team_group_bindings (team_id, group_id, bound_at, source)
+		 VALUES (?, ?, 'then', 'admin')`,
+		TEAM,
+		GROUP,
+	);
+	await run(
+		"INSERT INTO coordinator_space_audience_entries VALUES (?, 'team', ?, NULL, NULL)",
+		SPACE,
+		TEAM,
+	);
+	vi.stubGlobal("fetch", (url: string, init: RequestInit) => app.request(url, init));
+	const members = () =>
+		db
+			.prepare(
+				"SELECT device_id || ' ' || status FROM coordinator_scope_memberships ORDER BY device_id",
+			)
+			.pluck()
+			.all();
+	return { ...admin, member, members, db };
+}
+
+const memberEntry = (member: ReturnType<typeof deviceKey>) => ({
+	kind: "device" as const,
+	deviceId: member.deviceId,
+	keyFingerprint: member.fingerprint,
+	ownershipBindingId: null,
+});
+
+describe("against a coordinator", () => {
+	it("reads, previews and commits a Space's audience", async () => {
+		const { target, member, members } = await coordinator();
+		const read = await coordinatorReadSpaceAudienceAction(target, space);
+		expect(read).toMatchObject({
+			...space,
+			coordinatorId: "coordinator",
+			revision: 1,
+			entries: [{ kind: "team", teamId: TEAM }],
+			members: [{ deviceId: member.deviceId, status: "active", current: true }],
+		});
+
+		const edit = { ...space, revision: read.revision, entries: [memberEntry(member)] };
+		const preview = await coordinatorPreviewSpaceAudienceAction(target, edit);
+		expect(preview).toMatchObject({ revision: 1, unchanged: [member.deviceId], loses: [] });
+
+		const reviewed = { ...edit, digest: preview.digest, adminDevicesUpgraded: true };
+		const commit = await coordinatorCommitSpaceAudienceAction(target, reviewed);
+		expect(commit).toMatchObject({ revision: 2, entries: edit.entries });
+		expect(commit.commitId).toBeTruthy();
+		expect(members()).toEqual(["member active"]);
+
+		await expect(coordinatorCommitSpaceAudienceAction(target, reviewed)).rejects.toMatchObject({
+			status: 409,
+			code: "audience_revision_conflict",
+			mayHaveApplied: false,
+		});
+	});
+
+	it("reads, previews and commits a Team's roster", async () => {
+		const { target, member, members, db } = await coordinator();
+		db.prepare("UPDATE enrolled_devices SET identity_id = 'person' WHERE device_id = ?").run(
+			member.deviceId,
+		);
+		db.prepare(
+			`INSERT INTO coordinator_device_ownership_bindings
+			 (device_id, key_id, identity_id, coordinator_id, binding_id, provenance, source_ref, bound_at)
+			 SELECT device_id, key_id, 'person', 'coordinator', 'binding', 'owner_enrollment',
+			  'source', 'then' FROM enrolled_devices WHERE device_id = ?`,
+		).run(member.deviceId);
+		const read = await coordinatorReadTeamRosterAction(target, team);
+		expect(read).toMatchObject({ ...team, revision: 0, contents: null, scopeIds: [SPACE] });
+		expect(read.devices).toContainEqual({
+			deviceId: member.deviceId,
+			identityId: "person",
+			enabled: true,
+			keyFingerprint: member.fingerprint,
+			ownershipBindingId: "binding",
+		});
+
+		const contents = {
+			deviceMode: "person_all_devices" as const,
+			memberIdentityIds: ["person"],
+			deviceChoices: [
+				{
+					deviceId: member.deviceId,
+					ownershipBindingId: "binding",
+					keyFingerprint: member.fingerprint,
+					decision: "included" as const,
+				},
+			],
+		};
+		const edit = { ...team, revision: 0, contents };
+		const preview = await coordinatorPreviewTeamRosterAction(target, edit);
+		expect(preview).toMatchObject({
+			addedIdentityIds: ["person"],
+			scopes: [{ scopeId: SPACE, unchanged: [member.deviceId] }],
+		});
+		expect(preview.warnings.map(({ code }) => code)).toContain("people_leave_only_by_removal");
+
+		const commit = await coordinatorCommitTeamRosterAction(target, {
+			...edit,
+			digest: preview.digest,
+			adminDevicesUpgraded: true,
+		});
+		expect(commit).toMatchObject({ revision: 1, contents });
+		expect(members()).toEqual(["member active"]);
+	});
+});
+
+const edit = { ...space, revision: 1, entries: [] };
+const reviewed = { ...edit, digest: "digest", adminDevicesUpgraded: false };
+
+const change = {
+	group_id: GROUP,
+	scope_id: SPACE,
+	revision: 2,
+	entries: [],
+	gains: [],
+	loses: [],
+	lost_access: [],
+	unchanged: [],
+	stays_removed: [],
+	without_access: [],
+	denied_for_good: [],
+	account_changed: [],
+	digest: "digest",
+	commit_id: "commit",
+};
+
+/** Answers every request with this, echoing the nonce unless the answer names one. */
+function answer(body: object, status = 200) {
+	const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+		const nonce = new Headers(init.headers).get("X-Opencode-Nonce");
+		return Response.json({ request_nonce: nonce, ...body }, { status });
+	});
+	vi.stubGlobal("fetch", fetch);
+	return fetch;
+}
+
+describe("answers that can't be trusted", () => {
+	it("accepts the answer that the other cases change", async () => {
+		const { target } = adminDevice();
+		answer(change);
+		await expect(coordinatorCommitSpaceAudienceAction(target, reviewed)).resolves.toMatchObject({
+			revision: 2,
+			commitId: "commit",
+		});
+	});
+
+	it.each([
+		["another request's nonce", { request_nonce: "other" }],
+		["another group", { group_id: "other" }],
+		["another Space", { scope_id: "other" }],
+		["another plan", { digest: "other" }],
+		["a revision that isn't the next one", { revision: 1 }],
+		["a missing list", { loses: undefined }],
+	])("rejects %s and says the commit may be saved", async (_name, difference) => {
+		const { target } = adminDevice();
+		answer({ ...change, ...difference });
+		await expect(coordinatorCommitSpaceAudienceAction(target, reviewed)).rejects.toMatchObject({
+			status: 200,
+			code: "coordinator_response_invalid",
+			mayHaveApplied: true,
+		});
+	});
+
+	it.each([
+		["a server error", 503, { error: "audience_unavailable" }, "audience_unavailable", true],
+		["an unknown error", 500, { error: "secret text" }, "coordinator_unavailable", true],
+		["a refusal", 409, { error: "audience_plan_changed" }, "audience_plan_changed", false],
+		["an older coordinator", 404, { error: "Not found" }, "coordinator_unavailable", true],
+	])("keeps the status of %s", async (_name, status, body, code, mayHaveApplied) => {
+		const { target } = adminDevice();
+		answer(body, status);
+		await expect(coordinatorCommitSpaceAudienceAction(target, reviewed)).rejects.toMatchObject({
+			status,
+			code,
+			mayHaveApplied,
+		});
+		await expect(coordinatorPreviewSpaceAudienceAction(target, edit)).rejects.toMatchObject({
+			status,
+			mayHaveApplied: false,
+		});
+	});
+
+	it("reports the Space and subject that a refusal names", async () => {
+		const { target } = adminDevice();
+		answer(
+			{
+				error: "audience_evidence_incomplete",
+				scope_id: SPACE,
+				problem: "device_changed",
+				subject_id: "device",
+			},
+			409,
+		);
+		await expect(
+			coordinatorPreviewTeamRosterAction(target, {
+				...team,
+				revision: 0,
+				contents: {
+					deviceMode: "person_all_devices",
+					memberIdentityIds: [],
+					deviceChoices: [],
+				},
+			}),
+		).rejects.toMatchObject({ scopeId: SPACE, problem: "device_changed", subjectId: "device" });
+	});
+
+	it("says that a commit without an answer may be saved", async () => {
+		const { target } = adminDevice();
+		vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
+		await expect(coordinatorCommitSpaceAudienceAction(target, reviewed)).rejects.toMatchObject({
+			status: 0,
+			code: "coordinator_unavailable",
+			mayHaveApplied: true,
+		});
+		await expect(coordinatorReadSpaceAudienceAction(target, space)).rejects.toMatchObject({
+			status: 0,
+			mayHaveApplied: false,
+		});
+	});
+
+	it("sends nothing to a URL that may not have the admin secret", async () => {
+		const { target } = adminDevice();
+		const fetch = answer(change);
+		const remoteUrl = "http://coordinator.invalid";
+		await expect(
+			coordinatorCommitSpaceAudienceAction({ ...target, remoteUrl }, reviewed),
+		).rejects.not.toHaveProperty("mayHaveApplied");
+		expect(fetch).not.toHaveBeenCalled();
+	});
+});
+
+describe("requests and refusals", () => {
+	it.each(["v1/admin/groups", ".evil.invalid/x", "@evil.invalid/x", "//evil.invalid/x"])(
+		"sends nothing for the path %s",
+		async (path) => {
+			const { target } = adminDevice();
+			const fetch = answer({});
+			await expect(signedAdminRequest(target, "GET", path, undefined)).rejects.toThrow(
+				"Coordinator route path required.",
+			);
+			expect(fetch).not.toHaveBeenCalled();
+		},
+	);
+
+	it("keeps the status when the answer breaks off after it", async () => {
+		const { target } = adminDevice();
+		const broken = new ReadableStream({
+			start: (controller) => controller.error(new Error("connection reset")),
+		});
+		vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(broken, { status: 200 })));
+		await expect(coordinatorCommitSpaceAudienceAction(target, reviewed)).rejects.toMatchObject({
+			status: 200,
+			mayHaveApplied: true,
+		});
+	});
+
+	it("doesn't take a refusal of another request as proof that nothing was saved", async () => {
+		const { target } = adminDevice();
+		answer({ error: "audience_plan_changed", request_nonce: "other" }, 409);
+		await expect(coordinatorCommitSpaceAudienceAction(target, reviewed)).rejects.toMatchObject({
+			status: 409,
+			code: "coordinator_response_invalid",
+			mayHaveApplied: true,
+		});
+	});
+
+	it.each([
+		["an unknown error", "something_else", "device_changed", "device"],
+		["remote text", "audience_evidence_incomplete", "Bearer secret value", "a\nb"],
+		["overlong text", "audience_evidence_incomplete", "x".repeat(65), "x".repeat(257)],
+	])("keeps the details of %s out of the error", async (_name, error, problem, subject) => {
+		const { target } = adminDevice();
+		answer({ error, problem, subject_id: subject, scope_id: subject }, 409);
+		const failure = await coordinatorPreviewSpaceAudienceAction(target, edit).catch((e) => e);
+		expect(failure.problem).toBeUndefined();
+		if (error === "something_else" || subject !== "device") {
+			expect(failure.subjectId).toBeUndefined();
+			expect(failure.scopeId).toBeUndefined();
+		}
+	});
+
+	it.each([
+		["a refusal that names no details", "audience_plan_changed", "device_changed"],
+		["a problem that isn't one of the coordinator's", "audience_evidence_incomplete", "hunter_two"],
+	])("keeps no unlisted text from %s", async (_name, error, problem) => {
+		const { target } = adminDevice();
+		const unlisted = error === "audience_plan_changed" ? "printable-secret" : undefined;
+		answer({ error, problem, subject_id: unlisted, scope_id: unlisted }, 409);
+		const failure = await coordinatorPreviewSpaceAudienceAction(target, edit).catch((e) => e);
+		expect(failure.code).toBe(error);
+		expect([failure.problem, failure.subjectId, failure.scopeId]).toEqual([
+			undefined,
+			undefined,
+			undefined,
+		]);
+	});
+
+	it.each(["device_disabled", "device_removed", "device_revoked"])(
+		"reports the refused signer %s",
+		async (error) => {
+			const { target } = adminDevice();
+			answer({ error, request_nonce: undefined }, 403);
+			await expect(coordinatorCommitSpaceAudienceAction(target, reviewed)).rejects.toMatchObject({
+				status: 403,
+				code: error,
+				mayHaveApplied: false,
+			});
+		},
+	);
+});

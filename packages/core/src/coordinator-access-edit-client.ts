@@ -1,0 +1,484 @@
+/**
+ * Reads, previews and commits who a Space admits and who is on a Team's roster, in a group that
+ * manages its Spaces on the coordinator. Every answer is checked against what was asked.
+ */
+
+import type {
+	AccessLoss,
+	AudienceMember,
+	CoordinatorAudienceEntry,
+	MissingReview,
+} from "./coordinator-audience-derivation.js";
+import type { ChangedAccount } from "./coordinator-audience-evidence.js";
+import {
+	type AccessAdminTarget,
+	CoordinatorAccessEditError,
+	signedAdminRequest,
+} from "./coordinator-signed-admin-request.js";
+import type { TeamRosterContents } from "./coordinator-team-roster.js";
+
+export interface SpaceAccessTarget {
+	readonly groupId: string;
+	readonly scopeId: string;
+}
+
+export interface TeamAccessTarget {
+	readonly groupId: string;
+	readonly teamId: string;
+}
+
+export interface SpaceAudienceEditInput extends SpaceAccessTarget {
+	/** The revision that the edit is based on. */
+	readonly revision: number;
+	/** The whole new audience. */
+	readonly entries: readonly CoordinatorAudienceEntry[];
+}
+
+export interface TeamRosterEditInput extends TeamAccessTarget {
+	/** The revision that the edit is based on. 0 gives a roster to a Team that has none. */
+	readonly revision: number;
+	/** The whole new roster. */
+	readonly contents: TeamRosterContents;
+}
+
+interface ReviewedInput {
+	/** The digest of the preview that the admin confirmed. */
+	readonly digest: string;
+	/** The admin confirmed that every admin device is updated. Needed for the first added device. */
+	readonly adminDevicesUpgraded: boolean;
+}
+
+export interface AccessDevice {
+	readonly deviceId: string;
+	readonly enabled: boolean;
+	readonly keyFingerprint: string;
+	readonly ownershipBindingId: string | null;
+}
+
+export interface SpaceAudienceView extends SpaceAccessTarget {
+	readonly coordinatorId: string;
+	readonly revision: number;
+	readonly entries: readonly CoordinatorAudienceEntry[];
+	readonly members: readonly AudienceMember[];
+	readonly devices: readonly AccessDevice[];
+	/** Null when the stored audience can't be worked out. `needsReviewProblem` then says why. */
+	readonly needsReview: readonly MissingReview[] | null;
+	readonly needsReviewProblem: {
+		readonly problem: string;
+		readonly subjectId: string | null;
+	} | null;
+}
+
+export interface TeamRosterAccessView extends TeamAccessTarget {
+	readonly coordinatorId: string;
+	/** 0 for a Team that has no roster yet. */
+	readonly revision: number;
+	readonly contents: TeamRosterContents | null;
+	readonly removedIdentityIds: readonly string[];
+	readonly scopeIds: readonly string[];
+	readonly devices: readonly (AccessDevice & { readonly identityId: string | null })[];
+}
+
+export interface AccessWarning {
+	readonly code: string;
+	readonly message: string;
+}
+
+interface AccessChanges {
+	readonly gains: readonly string[];
+	readonly loses: readonly string[];
+	readonly lostAccess: readonly AccessLoss[];
+	readonly unchanged: readonly string[];
+	readonly staysRemoved: readonly string[];
+	readonly accountChanged: readonly ChangedAccount[];
+}
+
+export interface SpaceAudienceChange extends SpaceAccessTarget, AccessChanges {
+	readonly revision: number;
+	readonly entries: readonly CoordinatorAudienceEntry[];
+	readonly withoutAccess: readonly string[];
+	readonly deniedForGood: readonly string[];
+	readonly digest: string;
+}
+
+export interface TeamRosterChange extends TeamAccessTarget {
+	readonly revision: number;
+	readonly contents: TeamRosterContents;
+	readonly addedIdentityIds: readonly string[];
+	readonly scopes: readonly (AccessChanges & {
+		readonly scopeId: string;
+		readonly needsReview: readonly MissingReview[];
+	})[];
+	readonly archivedScopeIds: readonly string[];
+	readonly digest: string;
+}
+
+interface PreviewNotes {
+	/** Show each message before the admin commits. */
+	readonly warnings: readonly AccessWarning[];
+	readonly needsUpgradeConfirmation: boolean;
+}
+
+export type SpaceAudiencePreview = SpaceAudienceChange & PreviewNotes;
+export type TeamRosterPreview = TeamRosterChange & PreviewNotes;
+/** `revision` is the new one, which the next edit is based on. */
+export type SpaceAudienceCommit = SpaceAudienceChange & { readonly commitId: string };
+export type TeamRosterCommit = TeamRosterChange & { readonly commitId: string };
+
+type Fields = Record<string, unknown>;
+
+class InvalidAnswer extends Error {}
+
+function invalid(): never {
+	throw new InvalidAnswer();
+}
+
+function object(value: unknown): Fields {
+	if (value === null || typeof value !== "object" || Array.isArray(value)) invalid();
+	return value as Fields;
+}
+const text = (value: unknown): string => (typeof value === "string" ? value : invalid());
+const textOrNull = (value: unknown) => (value === null ? null : text(value));
+const flag = (value: unknown): boolean => (typeof value === "boolean" ? value : invalid());
+const count = (value: unknown): number =>
+	Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : invalid();
+const list = <T>(value: unknown, item: (entry: unknown) => T): T[] =>
+	Array.isArray(value) ? value.map(item) : invalid();
+const texts = (value: unknown) => list(value, text);
+function oneOf<const T extends string>(value: unknown, allowed: readonly T[]): T {
+	return allowed.includes(value as T) ? (value as T) : invalid();
+}
+
+function audienceEntry(value: unknown): CoordinatorAudienceEntry {
+	const entry = object(value);
+	const kind = oneOf(entry.kind, ["device", "identity", "team"]);
+	if (kind === "identity") return { kind, identityId: text(entry.identity_id) };
+	if (kind === "team") return { kind, teamId: text(entry.team_id) };
+	return {
+		kind,
+		deviceId: text(entry.device_id),
+		keyFingerprint: text(entry.key_fingerprint),
+		ownershipBindingId: textOrNull(entry.ownership_binding_id),
+	};
+}
+
+function entryBody(entry: CoordinatorAudienceEntry): Fields {
+	if (entry.kind === "identity") return { kind: entry.kind, identity_id: entry.identityId };
+	if (entry.kind === "team") return { kind: entry.kind, team_id: entry.teamId };
+	return {
+		kind: entry.kind,
+		device_id: entry.deviceId,
+		key_fingerprint: entry.keyFingerprint,
+		ownership_binding_id: entry.ownershipBindingId,
+	};
+}
+
+function rosterContents(fields: Fields): TeamRosterContents {
+	return {
+		deviceMode: oneOf(fields.device_mode, ["person_all_devices", "reviewed_allowlist"]),
+		memberIdentityIds: texts(fields.member_identity_ids),
+		deviceChoices: list(fields.device_choices, (value) => {
+			const choice = object(value);
+			return {
+				deviceId: text(choice.device_id),
+				ownershipBindingId: text(choice.ownership_binding_id),
+				keyFingerprint: text(choice.key_fingerprint),
+				decision: oneOf(choice.decision, ["included", "excluded"]),
+			};
+		}),
+	};
+}
+
+const contentsBody = (contents: TeamRosterContents): Fields => ({
+	device_mode: contents.deviceMode,
+	member_identity_ids: contents.memberIdentityIds,
+	device_choices: contents.deviceChoices.map((choice) => ({
+		device_id: choice.deviceId,
+		ownership_binding_id: choice.ownershipBindingId,
+		key_fingerprint: choice.keyFingerprint,
+		decision: choice.decision,
+	})),
+});
+
+function device(value: unknown): AccessDevice {
+	const fields = object(value);
+	return {
+		deviceId: text(fields.device_id),
+		enabled: flag(fields.enabled),
+		keyFingerprint: text(fields.key_fingerprint),
+		ownershipBindingId: textOrNull(fields.ownership_binding_id),
+	};
+}
+
+const missingReview = (value: unknown): MissingReview => {
+	const review = object(value);
+	return { deviceId: text(review.device_id), teamId: text(review.team_id) };
+};
+
+const accessLoss = (value: unknown): AccessLoss => {
+	const loss = object(value);
+	return {
+		deviceId: text(loss.device_id),
+		entryKind: oneOf(loss.entry_kind, ["device", "identity", "team"]),
+		entryId: text(loss.entry_id),
+		reason: oneOf(loss.problem, ["device_refused", "device_excluded", "device_not_reviewed"]),
+	};
+};
+
+const changedAccount = (value: unknown): ChangedAccount => {
+	const account = object(value);
+	return { deviceId: text(account.device_id), identityId: text(account.identity_id) };
+};
+
+const accessChanges = (fields: Fields): AccessChanges => ({
+	gains: texts(fields.gains),
+	loses: texts(fields.loses),
+	lostAccess: list(fields.lost_access, accessLoss),
+	unchanged: texts(fields.unchanged),
+	staysRemoved: texts(fields.stays_removed),
+	accountChanged: list(fields.account_changed, changedAccount),
+});
+
+const previewNotes = (fields: Fields): PreviewNotes => ({
+	warnings: list(fields.warnings, (value) => {
+		const warning = object(value);
+		return { code: text(warning.code), message: text(warning.message) };
+	}),
+	needsUpgradeConfirmation: flag(fields.needs_upgrade_confirmation),
+});
+
+/** Fails when the answer is about another group, Space or Team than the request. */
+function same(sent: unknown, asked: string): string {
+	return sent === asked ? asked : invalid();
+}
+
+function audienceView(fields: Fields, target: SpaceAccessTarget): SpaceAudienceView {
+	const problem = fields.needs_review_problem;
+	return {
+		groupId: same(fields.group_id, target.groupId),
+		scopeId: same(fields.scope_id, target.scopeId),
+		coordinatorId: text(fields.coordinator_id),
+		revision: count(fields.revision),
+		entries: list(fields.entries, audienceEntry),
+		members: list(fields.members, (value) => {
+			const member = object(value);
+			return {
+				deviceId: text(member.device_id),
+				status: oneOf(member.status, ["active", "revoked"]),
+				current: flag(member.current),
+			};
+		}),
+		devices: list(fields.devices, device),
+		needsReview: fields.needs_review === null ? null : list(fields.needs_review, missingReview),
+		needsReviewProblem:
+			problem === null
+				? null
+				: {
+						problem: text(object(problem).problem),
+						subjectId: textOrNull(object(problem).subject_id),
+					},
+	};
+}
+
+function audienceChange(fields: Fields, target: SpaceAccessTarget): SpaceAudienceChange {
+	return {
+		...accessChanges(fields),
+		groupId: same(fields.group_id, target.groupId),
+		scopeId: same(fields.scope_id, target.scopeId),
+		revision: count(fields.revision),
+		entries: list(fields.entries, audienceEntry),
+		withoutAccess: texts(fields.without_access),
+		deniedForGood: texts(fields.denied_for_good),
+		digest: text(fields.digest),
+	};
+}
+
+function rosterView(fields: Fields, target: TeamAccessTarget): TeamRosterAccessView {
+	return {
+		groupId: same(fields.group_id, target.groupId),
+		teamId: same(fields.team_id, target.teamId),
+		coordinatorId: text(fields.coordinator_id),
+		revision: count(fields.revision),
+		contents: fields.device_mode === null ? null : rosterContents(fields),
+		removedIdentityIds: texts(fields.removed_identity_ids),
+		scopeIds: texts(fields.scope_ids),
+		devices: list(fields.devices, (value) => ({
+			...device(value),
+			identityId: textOrNull(object(value).identity_id),
+		})),
+	};
+}
+
+function rosterChange(fields: Fields, target: TeamAccessTarget): TeamRosterChange {
+	return {
+		groupId: same(fields.group_id, target.groupId),
+		teamId: same(fields.team_id, target.teamId),
+		revision: count(fields.revision),
+		contents: rosterContents(fields),
+		addedIdentityIds: texts(fields.added_identity_ids),
+		scopes: list(fields.scopes, (value) => {
+			const space = object(value);
+			return {
+				...accessChanges(space),
+				scopeId: text(space.scope_id),
+				needsReview: list(space.needs_review, missingReview),
+			};
+		}),
+		archivedScopeIds: texts(fields.archived_scope_ids),
+		digest: text(fields.digest),
+	};
+}
+
+const SPACE_ERRORS = [
+	"audience_invalid",
+	"audience_unavailable",
+	"space_not_found",
+	"audience_revision_conflict",
+	"audience_too_large",
+	"audience_evidence_incomplete",
+	"audience_plan_changed",
+	"upgrade_confirmation_required",
+];
+const TEAM_ERRORS = [
+	"roster_invalid",
+	"audience_unavailable",
+	"team_not_found",
+	"roster_revision_conflict",
+	"member_removed",
+	"member_not_removed",
+	"audience_too_large",
+	"audience_evidence_incomplete",
+	"audience_plan_changed",
+	"upgrade_confirmation_required",
+];
+
+interface Call<T> {
+	readonly method: "GET" | "POST";
+	readonly path: string;
+	readonly body?: Fields;
+	readonly write?: boolean;
+	readonly errorCodes: readonly string[];
+	/** Reads the answer, and fails on one that doesn't fit the request. */
+	read(fields: Fields): T;
+}
+
+async function ask<T>(target: AccessAdminTarget, call: Call<T>): Promise<T> {
+	const { method, path, body, write = false, errorCodes } = call;
+	const options = { write, errorCodes };
+	const { status, payload } = await signedAdminRequest(target, method, path, body, options);
+	try {
+		return call.read(payload);
+	} catch (error) {
+		if (!(error instanceof InvalidAnswer)) throw error;
+		throw new CoordinatorAccessEditError(status, "coordinator_response_invalid", {
+			mayHaveApplied: write,
+		});
+	}
+}
+
+const groupPath = (groupId: string) => `/v1/admin/groups/${encodeURIComponent(groupId)}`;
+const audiencePath = ({ groupId, scopeId }: SpaceAccessTarget) =>
+	`${groupPath(groupId)}/scopes/${encodeURIComponent(scopeId)}/audience`;
+const rosterPath = ({ groupId, teamId }: TeamAccessTarget) =>
+	`${groupPath(groupId)}/teams/${encodeURIComponent(teamId)}/roster`;
+
+const audienceEditBody = ({ revision, entries }: SpaceAudienceEditInput): Fields => ({
+	revision,
+	entries: entries.map(entryBody),
+});
+const rosterEditBody = ({ revision, contents }: TeamRosterEditInput): Fields => ({
+	revision,
+	...contentsBody(contents),
+});
+const reviewedBody = ({ digest, adminDevicesUpgraded }: ReviewedInput): Fields => ({
+	digest,
+	admin_devices_upgraded: adminDevicesUpgraded,
+});
+
+/** A commit's answer has to be the reviewed plan, at the revision after the one that was edited. */
+function committed<T extends { revision: number; digest: string }>(
+	change: T,
+	input: { revision: number; digest: string },
+	fields: Fields,
+): T & { commitId: string } {
+	if (change.digest !== input.digest || change.revision !== input.revision + 1) invalid();
+	return { ...change, commitId: text(fields.commit_id) };
+}
+
+export function coordinatorReadSpaceAudienceAction(
+	target: AccessAdminTarget,
+	space: SpaceAccessTarget,
+): Promise<SpaceAudienceView> {
+	return ask(target, {
+		method: "GET",
+		path: audiencePath(space),
+		errorCodes: SPACE_ERRORS,
+		read: (fields) => audienceView(fields, space),
+	});
+}
+
+export function coordinatorPreviewSpaceAudienceAction(
+	target: AccessAdminTarget,
+	input: SpaceAudienceEditInput,
+): Promise<SpaceAudiencePreview> {
+	return ask(target, {
+		method: "POST",
+		path: `${audiencePath(input)}/preview`,
+		body: audienceEditBody(input),
+		errorCodes: SPACE_ERRORS,
+		read: (fields) => ({ ...audienceChange(fields, input), ...previewNotes(fields) }),
+	});
+}
+
+export function coordinatorCommitSpaceAudienceAction(
+	target: AccessAdminTarget,
+	input: SpaceAudienceEditInput & ReviewedInput,
+): Promise<SpaceAudienceCommit> {
+	return ask(target, {
+		method: "POST",
+		path: audiencePath(input),
+		body: { ...audienceEditBody(input), ...reviewedBody(input) },
+		write: true,
+		errorCodes: SPACE_ERRORS,
+		read: (fields) => committed(audienceChange(fields, input), input, fields),
+	});
+}
+
+export function coordinatorReadTeamRosterAction(
+	target: AccessAdminTarget,
+	team: TeamAccessTarget,
+): Promise<TeamRosterAccessView> {
+	return ask(target, {
+		method: "GET",
+		path: rosterPath(team),
+		errorCodes: TEAM_ERRORS,
+		read: (fields) => rosterView(fields, team),
+	});
+}
+
+export function coordinatorPreviewTeamRosterAction(
+	target: AccessAdminTarget,
+	input: TeamRosterEditInput,
+): Promise<TeamRosterPreview> {
+	return ask(target, {
+		method: "POST",
+		path: `${rosterPath(input)}/preview`,
+		body: rosterEditBody(input),
+		errorCodes: TEAM_ERRORS,
+		read: (fields) => ({ ...rosterChange(fields, input), ...previewNotes(fields) }),
+	});
+}
+
+export function coordinatorCommitTeamRosterAction(
+	target: AccessAdminTarget,
+	input: TeamRosterEditInput & ReviewedInput,
+): Promise<TeamRosterCommit> {
+	return ask(target, {
+		method: "POST",
+		path: rosterPath(input),
+		body: { ...rosterEditBody(input), ...reviewedBody(input) },
+		write: true,
+		errorCodes: TEAM_ERRORS,
+		read: (fields) => committed(rosterChange(fields, input), input, fields),
+	});
+}

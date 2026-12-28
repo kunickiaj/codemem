@@ -59,6 +59,28 @@ export {
 	mapCodexHookPayload,
 } from "./codex-hooks.js";
 export {
+	type AccessDevice,
+	type AccessWarning,
+	coordinatorCommitSpaceAudienceAction,
+	coordinatorCommitTeamRosterAction,
+	coordinatorPreviewSpaceAudienceAction,
+	coordinatorPreviewTeamRosterAction,
+	coordinatorReadSpaceAudienceAction,
+	coordinatorReadTeamRosterAction,
+	type SpaceAccessTarget,
+	type SpaceAudienceChange,
+	type SpaceAudienceCommit,
+	type SpaceAudienceEditInput,
+	type SpaceAudiencePreview,
+	type SpaceAudienceView,
+	type TeamAccessTarget,
+	type TeamRosterAccessView,
+	type TeamRosterChange,
+	type TeamRosterCommit,
+	type TeamRosterEditInput,
+	type TeamRosterPreview,
+} from "./coordinator-access-edit-client.js";
+export {
 	ACCOUNT_CONNECTION_MIGRATION_STATEMENTS,
 	ACCOUNT_UNLINK_MIGRATION_STATEMENTS,
 } from "./coordinator-account-connection-schema.js";
@@ -165,6 +187,13 @@ export type {
 	CreateCoordinatorAppOptions,
 } from "./coordinator-api.js";
 export { createCoordinatorApp } from "./coordinator-api.js";
+export type {
+	AccessLoss,
+	AudienceMember,
+	CoordinatorAudienceEntry,
+	MissingReview,
+} from "./coordinator-audience-derivation.js";
+export type { ChangedAccount } from "./coordinator-audience-evidence.js";
 export { parseControllerHistoryEvidence } from "./coordinator-auth-controller-history.js";
 export type { CoordinatorAuthControllerOwnerSnapshot } from "./coordinator-auth-controller-owner.js";
 export type { CoordinatorControllerOwnerAdvisory } from "./coordinator-auth-controller-owner-review.js";
@@ -418,6 +447,13 @@ export {
 	registerCoordinatorPresence,
 	trustCoordinatorPeersWithSharedManagedScopes,
 } from "./coordinator-runtime.js";
+export {
+	type AccessAdminTarget,
+	CoordinatorAccessEditError,
+	type CoordinatorAccessEditErrorDetail,
+	type SignedAdminRequestOptions,
+	signedAdminRequest,
+} from "./coordinator-signed-admin-request.js";
 export type {
 	CoordinatorAuthorizedNonceResult,
 	CoordinatorBootstrapGrantAuthorizationError,
@@ -482,6 +518,7 @@ export {
 export { coordinatorReadTeamGroupBindingsAction } from "./coordinator-team-group-binding-client.js";
 export { coordinatorListTeamMemberRemovalsAction } from "./coordinator-team-member-removal-client.js";
 export type { CoordinatorTeamMemberRemoval } from "./coordinator-team-member-removals.js";
+export type { TeamRosterContents } from "./coordinator-team-roster.js";
 export {
 	assertCoordinatorUrlAccepted,
 	type CoordinatorUrlRefusal,
