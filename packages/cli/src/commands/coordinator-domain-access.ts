@@ -168,10 +168,13 @@ function reviewJson(
 
 export const note = (message: string) => p.log.info(message, { output: process.stderr });
 
-export async function confirmed(message: string): Promise<boolean> {
+/** The answer to a question, or null when the admin cancelled it. */
+export async function askYesNo(message: string): Promise<boolean | null> {
 	const answer = await p.confirm({ message, initialValue: false, output: process.stderr });
-	return !p.isCancel(answer) && answer === true;
+	return p.isCancel(answer) ? null : answer === true;
 }
+
+export const confirmed = async (message: string) => (await askYesNo(message)) === true;
 
 /** The Space was read again after such an error, and it holds somebody else's change. */
 const isNoAnswer = (error: Error) =>

@@ -130,24 +130,25 @@ interface TeamDevice {
 	readonly groupId: string;
 	readonly teamId: string;
 	readonly deviceId: string;
+	/** Other devices of the same person, with the same decision. */
+	readonly moreDeviceIds?: readonly string[];
 	/** Spaces whose audience also names the Team. */
 	readonly scopeIds: readonly string[];
 }
 
 /** Gives the device a person and an ownership record, and the Spaces a Team without a roster. */
 export function addTeam({ db }: AdoptedCoordinator, { groupId, teamId, ...rest }: TeamDevice) {
-	const { deviceId, scopeIds } = rest;
+	const { deviceId, moreDeviceIds = [], scopeIds } = rest;
 	const person = `${deviceId}-person`;
-	db.prepare("UPDATE enrolled_devices SET identity_id = ? WHERE device_id = ?").run(
-		person,
-		deviceId,
-	);
-	db.prepare(
-		`INSERT INTO coordinator_device_ownership_bindings (device_id, key_id, identity_id,
-		  coordinator_id, binding_id, provenance, source_ref, bound_at)
-		 SELECT device_id, key_id, identity_id, ?, device_id || '-record', 'owner_enrollment', 's', 'then'
-		 FROM enrolled_devices WHERE device_id = ?`,
-	).run(COORDINATOR, deviceId);
+	for (const id of [deviceId, ...moreDeviceIds]) {
+		db.prepare("UPDATE enrolled_devices SET identity_id = ? WHERE device_id = ?").run(person, id);
+		db.prepare(
+			`INSERT INTO coordinator_device_ownership_bindings (device_id, key_id, identity_id,
+			  coordinator_id, binding_id, provenance, source_ref, bound_at)
+			 SELECT device_id, key_id, identity_id, ?, device_id || '-record', 'owner_enrollment', 's', 'then'
+			 FROM enrolled_devices WHERE device_id = ?`,
+		).run(COORDINATOR, id);
+	}
 	db.prepare("INSERT INTO coordinator_team_group_bindings VALUES (?, ?, 'then', 'admin')").run(
 		teamId,
 		groupId,
@@ -161,18 +162,23 @@ export function addTeam({ db }: AdoptedCoordinator, { groupId, teamId, ...rest }
 /** Stores what the Team says about the device. */
 export async function decideInTeam(
 	{ target }: AdoptedCoordinator,
-	{ groupId, teamId, deviceId }: Omit<TeamDevice, "scopeIds">,
+	{ groupId, teamId, deviceId, moreDeviceIds = [] }: Omit<TeamDevice, "scopeIds">,
 	decision?: "included" | "excluded",
 ) {
 	const view = await coordinatorReadTeamRosterAction(target, { groupId, teamId });
-	const device = view.devices.find((row) => row.deviceId === deviceId);
-	if (!device?.identityId || !device.ownershipBindingId) throw new Error("device without a person");
-	const { identityId, keyFingerprint, ownershipBindingId } = device;
-	const choice = { deviceId, keyFingerprint, ownershipBindingId };
+	const people = new Set<string>();
+	const choices = [deviceId, ...moreDeviceIds].map((id) => {
+		const device = view.devices.find((row) => row.deviceId === id);
+		if (!device?.identityId || !device.ownershipBindingId)
+			throw new Error("device without a person");
+		const { identityId, keyFingerprint, ownershipBindingId } = device;
+		people.add(identityId);
+		return { deviceId: id, keyFingerprint, ownershipBindingId };
+	});
 	const contents = {
 		deviceMode: "person_all_devices" as const,
-		memberIdentityIds: [identityId],
-		deviceChoices: decision ? [{ ...choice, decision }] : [],
+		memberIdentityIds: [...people],
+		deviceChoices: decision ? choices.map((choice) => ({ ...choice, decision })) : [],
 	};
 	const edit = { groupId, teamId, revision: view.revision, contents };
 	const { digest } = await coordinatorPreviewTeamRosterAction(target, edit);

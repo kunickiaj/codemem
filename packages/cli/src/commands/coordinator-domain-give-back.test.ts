@@ -120,6 +120,32 @@ it.each([
 	expect(members()).toEqual(["laptop"]);
 });
 
+it.each([
+	["cancels a later question", Symbol.for("clack:cancel"), ["laptop"]],
+	["declines a later device", false, ["laptop", "phone"]],
+])("saves only finished answers when the admin %s", async (_what, answer, expected) => {
+	const both = { ...inTeam, moreDeviceIds: ["tablet"] };
+	coordinator = await adoptedCoordinator({
+		directory: mkdtempSync(join(directory, "two-devices-")),
+		groupId: "group-a",
+		deviceIds: ["laptop", "phone", "tablet"],
+		spaces: { "space-a": ["laptop", "phone", "tablet"] },
+	});
+	addTeam(coordinator, { ...both, scopeIds: ["space-a"] });
+	await decideInTeam(coordinator, both, "excluded");
+	await decideInTeam(coordinator, both, "included");
+	expect(members()).toEqual(["laptop"]);
+	vi.spyOn(p, "isCancel").mockImplementation((value) => typeof value === "symbol");
+	mocks.confirm.mockImplementation(async ({ message }) =>
+		message.startsWith("Give the Space back to tablet") ? answer : true,
+	);
+
+	await giveBack();
+
+	expect(mocks.confirm).toHaveBeenCalledTimes(3);
+	expect(members()).toEqual(expected);
+});
+
 it("only shows the preview without a terminal", async () => {
 	await include();
 	setTerminal(false);

@@ -10,6 +10,7 @@ import { helpStyle } from "../help-style.js";
 import { addConfigOption, addDbOption, addJsonOption } from "../shared-options.js";
 import { type AccessNames, nameWithId, plain, readAccessNames } from "./access-names.js";
 import {
+	askYesNo,
 	confirmed,
 	note,
 	runSpaceCommand,
@@ -49,12 +50,14 @@ function reviewJson({ preview, localCheck, refusedHere }: SpaceGiveBackReview) {
 	};
 }
 
-/** Asks about each device by itself. The others keep waiting. */
+/** Asks about each device by itself. Cancelling one question gives back nothing at all. */
 async function confirmDevices(deviceIds: readonly string[], names: AccessNames) {
 	const chosen: string[] = [];
 	for (const deviceId of deviceIds) {
 		const name = nameWithId(names.devices, deviceId);
-		if (await confirmed(`Give the Space back to ${name}?`)) chosen.push(deviceId);
+		const answer = await askYesNo(`Give the Space back to ${name}?`);
+		if (answer === null) return [];
+		if (answer) chosen.push(deviceId);
 	}
 	return chosen;
 }
