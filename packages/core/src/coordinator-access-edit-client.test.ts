@@ -384,6 +384,22 @@ describe("requests and refusals", () => {
 		}
 	});
 
+	it.each([
+		["a refusal that names no details", "audience_plan_changed", "device_changed"],
+		["a problem that isn't one of the coordinator's", "audience_evidence_incomplete", "hunter_two"],
+	])("keeps no unlisted text from %s", async (_name, error, problem) => {
+		const { target } = adminDevice();
+		const unlisted = error === "audience_plan_changed" ? "printable-secret" : undefined;
+		answer({ error, problem, subject_id: unlisted, scope_id: unlisted }, 409);
+		const failure = await coordinatorPreviewSpaceAudienceAction(target, edit).catch((e) => e);
+		expect(failure.code).toBe(error);
+		expect([failure.problem, failure.subjectId, failure.scopeId]).toEqual([
+			undefined,
+			undefined,
+			undefined,
+		]);
+	});
+
 	it.each(["device_disabled", "device_removed", "device_revoked"])(
 		"reports the refused signer %s",
 		async (error) => {

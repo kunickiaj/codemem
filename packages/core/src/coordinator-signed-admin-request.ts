@@ -9,6 +9,7 @@ import {
 	CoordinatorAdminRefusedError,
 	coordinatorAdminRefusedHere,
 } from "./coordinator-admin-context.js";
+import type { AudienceProblem } from "./coordinator-audience-derivation.js";
 import { assertCoordinatorUrlAccepted } from "./coordinator-url-policy.js";
 import { buildAuthHeaders } from "./sync-auth.js";
 import { buildBaseUrl, requestJson } from "./sync-http-client.js";
@@ -97,12 +98,49 @@ export interface SignedAdminRequestOptions {
 	readonly errorCodes?: readonly string[];
 }
 
-/** A reason code such as `device_changed`, and nothing that reads like other remote text. */
-const optionalReason = (value: unknown) =>
-	typeof value === "string" && /^[a-z][a-z_]{0,63}$/u.test(value) ? value : undefined;
+const PROBLEMS: Record<AudienceProblem, true> = {
+	evidence_incomplete: true,
+	entry_invalid: true,
+	device_not_enrolled: true,
+	device_changed: true,
+	device_key_unverified: true,
+	ownership_unverified: true,
+	identity_unknown: true,
+	team_unavailable: true,
+	team_choice_changed: true,
+	member_not_enrolled: true,
+	membership_out_of_date: true,
+};
+
+/** The details that each refusal defines. Any other field of an answer is left out. */
+const DETAILS: Record<string, readonly (keyof CoordinatorAccessEditErrorDetail)[]> = {
+	audience_evidence_incomplete: ["problem", "subjectId", "scopeId"],
+	audience_too_large: ["spaces", "changes"],
+	audience_unavailable: ["scopeId"],
+	member_removed: ["subjectId"],
+	member_not_removed: ["subjectId"],
+};
+
+const optionalProblem = (value: unknown) =>
+	typeof value === "string" && Object.hasOwn(PROBLEMS, value) ? value : undefined;
 const optionalId = (value: unknown) =>
 	typeof value === "string" && /^[^\p{Cc}\p{Cf}]{1,256}$/u.test(value) ? value : undefined;
 const optionalCount = (value: unknown) => (typeof value === "number" ? value : undefined);
+
+function refusalDetail(
+	code: string,
+	payload: Record<string, unknown> | null,
+): CoordinatorAccessEditErrorDetail {
+	const named = DETAILS[code] ?? [];
+	const all = {
+		problem: optionalProblem(payload?.problem),
+		subjectId: optionalId(payload?.subject_id),
+		scopeId: optionalId(payload?.scope_id),
+		spaces: optionalCount(payload?.spaces),
+		changes: optionalCount(payload?.changes),
+	};
+	return Object.fromEntries(named.map((name) => [name, all[name]]));
+}
 
 function refusal(
 	status: number,
@@ -112,18 +150,14 @@ function refusal(
 	const sent = payload?.error;
 	const known =
 		typeof sent === "string" && (SHARED_ERRORS.includes(sent) || errorCodes.includes(sent));
-	const clearlyRefused = known && status >= 400 && status < 500;
 	if (!known)
 		return new CoordinatorAccessEditError(status, "coordinator_unavailable", {
 			mayHaveApplied: write,
 		});
+	const clearlyRefused = status >= 400 && status < 500;
 	return new CoordinatorAccessEditError(status, sent, {
+		...refusalDetail(sent, payload),
 		mayHaveApplied: write && !clearlyRefused,
-		problem: optionalReason(payload?.problem),
-		subjectId: optionalId(payload?.subject_id),
-		scopeId: optionalId(payload?.scope_id),
-		spaces: optionalCount(payload?.spaces),
-		changes: optionalCount(payload?.changes),
 	});
 }
 
