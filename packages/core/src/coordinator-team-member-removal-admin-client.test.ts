@@ -40,7 +40,7 @@ describe("recording a Team member removal on the coordinator", () => {
 
 		const result = await coordinatorRecordTeamMemberRemovalAction(TARGET, RECORD);
 
-		expect(result).toEqual({ status: "created", removal: removal() });
+		expect(result).toEqual({ status: "created", removal: removal(), groupAdopted: false });
 		const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
 		expect(url).toBe("https://coord.example.test/v1/admin/team-member-removals");
 		expect(new Headers(init.headers).get("X-Codemem-Coordinator-Admin")).toBe("synthetic-admin");

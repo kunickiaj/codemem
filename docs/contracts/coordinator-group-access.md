@@ -77,7 +77,7 @@ grants or ends access. In an adopted group the coordinator decides who is in a S
 refuses both.
 
 - The ID of every request from the job starts with `recipient-policy-reconciliation-effect-v1:`.
-  Releases since 0.52 send it. It tells the coordinator what sent a request. It doesn't protect
+  Every release that has the job sends it. It tells the coordinator what sent a request. It doesn't protect
   against somebody who holds the admin secret.
 - An admin who sends an ID of their own, with the CLI or the API, must not start it that way.
 - A revoke with that ID answers `409 scope_membership_managed` in an adopted group, also when the
@@ -86,6 +86,14 @@ refuses both.
 - When the group's state can't be read, the job's revoke answers
   `503 scope_membership_authority_unavailable`. Every other revoke still ends access.
 - A repeat of a request that committed before the group was adopted still answers as committed.
+
+The job also asks for the group's state before each Project. In a group that is adopted, or that
+the device has seen as adopted before, it sends nothing, creates no Space, and adds no local
+refusal. Changes that it had not sent yet stay unsent.
+
+A pass that is already running when the group is adopted can finish the one request that it was
+about to send, such as creating an empty Space. Once the device has seen the adoption, that pass
+adds or lifts no local refusal and moves no memory.
 
 ## Preview an adoption
 
@@ -238,6 +246,15 @@ A preview and a commit return these lists of device IDs:
 - The first edit in a group that adds a device needs `admin_devices_upgraded: true`, which says
   that every admin device runs 0.53 or newer. An older admin device could revoke the new
   membership. The preview says when this is needed, in `needs_upgrade_confirmation`.
+- A client doesn't ask the admin for that confirmation when the coordinator reports
+  `refuses_job_endings: true` in the Space list, because such a coordinator refuses the old
+  device's revoke. It shows a notice that says what the old device still does, and sends
+  `admin_devices_upgraded: true`. `readCoordinatorRefusesJobEndings` asks, and the notice is
+  `OLD_ADMIN_DEVICE_NOTICE`.
+- A client asks again right before it writes, and doesn't keep an earlier answer. The response
+  has `Cache-Control: no-store`.
+- The answer speaks for the instance that gave it. Every instance that uses the same database has
+  to run a version that reports `refuses_job_endings`, also after a rollback.
 - Missing or contradictory evidence answers `409 audience_evidence_incomplete` with the
   `problem` and the `subject_id` it is about. It is never read as no access. For example, a
   person can't be admitted while one of their enabled devices has no ownership record.
@@ -465,6 +482,33 @@ batch also ends the person's memberships in every active Space that names the Te
   `503 scope_membership_authority_unavailable`. Repeat the request after repairing the tables.
 
 `coordinator-team-member-removal-access.ts` holds these rules.
+
+### Take out the person's own entries
+
+An adoption gives each device its own entry, and a removal doesn't change audiences. So the admin
+device that removes a person also takes their devices' own entries out of the Spaces:
+
+- The preview lists each active Space where one of the person's devices has its own entry. It
+  finds the devices in the admin device's records, the enrollments and the ownership records.
+  When these disagree, it also names the other people, because it may not be this person's device.
+- The admin decides about each device in each Space: take it out or keep it. A commit without a
+  decision for every one of them is refused.
+- The coordinator records the removal first. Then each Space is saved like any other audience
+  edit, on its own: one that can't be saved doesn't keep the others from being saved. A Space where
+  the edit would now change more than the admin has seen isn't saved. Neither is one where a device
+  that the admin device refuses would get access. The preview names such a device. A Space also
+  isn't saved when one of the devices to take out may have a new owner since the preview.
+- The Spaces are read again at the end. The result is `removed` only when no entry is left that
+  the admin didn't keep. Otherwise it is `incomplete` and names what is left. It is also
+  `incomplete` when the Spaces can't be read again, even if every Space was saved.
+- The Spaces are read one after another. Access that another admin gives while they are read can be
+  missed, like access that is given after the removal.
+- An incomplete removal can be run again, although the person is already removed. If no entry is
+  left by then, the answer is `member_already_removed` with `accessChecked: true`.
+- The preview also lists devices with their own entry whose owner nobody knows, and archived
+  Spaces, whose audience can't be read.
+
+`own-space-entries.ts` does this, and `team-member-removal-review.ts` calls it.
 
 ## Turn a device on in an adopted group
 

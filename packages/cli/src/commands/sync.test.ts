@@ -91,6 +91,7 @@ const COORDINATOR_GROUPS = [
 	"invitation",
 	"request",
 	"project",
+	"team",
 ];
 
 describe("coordinator command parity", () => {

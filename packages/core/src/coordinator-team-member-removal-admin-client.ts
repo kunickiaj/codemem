@@ -59,12 +59,17 @@ function invalid(): never {
 /**
  * Records that the person was removed from the Team. Recording the same removal
  * again answers with the first one. Returns the removal as the coordinator
- * stores it.
+ * stores it, and whether the group is adopted: only then the answer says which
+ * access has ended.
  */
 export async function coordinatorRecordTeamMemberRemovalAction(
 	target: CoordinatorAdminTarget,
 	input: { groupId: string; teamId: string; identityId: string; removedByDeviceId: string | null },
-): Promise<{ status: "created" | "existing"; removal: CoordinatorTeamMemberRemoval }> {
+): Promise<{
+	status: "created" | "existing";
+	removal: CoordinatorTeamMemberRemoval;
+	groupAdopted: boolean;
+}> {
 	const { status, payload } = await adminRequest(target, "POST", "/v1/admin/team-member-removals", {
 		group_id: input.groupId,
 		team_id: input.teamId,
@@ -102,6 +107,7 @@ export async function coordinatorRecordTeamMemberRemovalAction(
 	return {
 		status: reply.status,
 		removal: removal as unknown as CoordinatorTeamMemberRemoval,
+		groupAdopted: payload?.access !== undefined,
 	};
 }
 

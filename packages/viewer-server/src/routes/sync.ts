@@ -186,6 +186,7 @@ import {
 	provisionRecipientPolicyBoundary,
 	RECIPIENT_POLICY_BOUNDARY_ASSIGNED_ELSEWHERE,
 	RECIPIENT_POLICY_GRANT_REVOKED_CODE,
+	RECIPIENT_POLICY_GROUP_ADOPTED_CODE,
 	RECIPIENT_POLICY_GROUP_SELECTION_REQUIRED,
 	RECIPIENT_POLICY_PROJECT_IDENTITY_LOCAL,
 	RECIPIENT_POLICY_PROJECT_MAPPING_CONFLICT,
@@ -194,6 +195,7 @@ import {
 	RecipientPolicyTeamRenameError,
 	RemoteCoordinatorRequestError,
 	readCodememConfigFile,
+	readCoordinatorGroupAccess,
 	readCoordinatorSyncConfig,
 	readPairingInstanceId,
 	readSavedProjectNames,
@@ -2504,6 +2506,7 @@ export async function reconcileConfiguredCoordinatorEnrollment(
 
 const RECIPIENT_POLICY_WAITING_ERRORS = new Set([
 	"recipient_policy_capability_undetermined",
+	RECIPIENT_POLICY_GROUP_ADOPTED_CODE,
 	"recipient_policy_parity_incomplete",
 	"recipient_policy_snapshot_not_fresh",
 ]);
@@ -2713,16 +2716,7 @@ export function createRecipientPolicyReconcilerEffects(
 		const remoteUrl = config.syncCoordinatorUrl?.trim();
 		const adminSecret = config.syncCoordinatorAdminSecret?.trim();
 		if (!remoteUrl || !adminSecret) throw new Error("recipient_policy_effect_failed");
-		if (!config.syncCoordinatorGroups.includes(boundary.groupId)) {
-			throw new Error("recipient_policy_effect_failed");
-		}
-		try {
-			if (buildBaseUrl(boundary.coordinatorId) !== buildBaseUrl(remoteUrl)) {
-				throw new Error("recipient_policy_effect_failed");
-			}
-		} catch {
-			throw new Error("recipient_policy_effect_failed");
-		}
+		if (!isConfiguredBoundary(config, boundary)) throw new Error("recipient_policy_effect_failed");
 		return {
 			...boundary,
 			remoteUrl,
@@ -2907,7 +2901,44 @@ export function createRecipientPolicyReconcilerEffects(
 	});
 }
 
-/** Adds boundary provisioning, which only the device holding the admin secret can run. */
+/** Whether a Space's group is one of this device's groups on its configured coordinator. */
+function isConfiguredBoundary(
+	config: ReturnType<typeof readCoordinatorSyncConfig>,
+	boundary: { groupId: string; coordinatorId: string },
+): boolean {
+	if (!config.syncCoordinatorGroups.includes(boundary.groupId)) return false;
+	try {
+		return (
+			buildBaseUrl(boundary.coordinatorId) === buildBaseUrl(config.syncCoordinatorUrl?.trim() ?? "")
+		);
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * The job's question before each Project: has the coordinator adopted its group? Without a
+ * coordinator address and the admin secret there is nothing to ask, and the pass fails at its
+ * first request.
+ */
+function groupAdoptionCheck(
+	store: MemoryStore,
+	config: ReturnType<typeof readCoordinatorSyncConfig>,
+): RecipientPolicyReconcilerEffects["groupAdopted"] {
+	return async ({ scopeId }) => {
+		const coordinatorUrl = config.syncCoordinatorUrl?.trim();
+		const adminSecret = config.syncCoordinatorAdminSecret?.trim();
+		if (!coordinatorUrl || !adminSecret) return false;
+		const boundary = scopeId ? recipientPolicyCoordinatorBoundary(store, scopeId) : null;
+		// A Space from another coordinator or group fails at the pass's first request instead.
+		if (boundary && !isConfiguredBoundary(config, boundary)) return false;
+		const groupId = boundary?.groupId ?? projectInviteStatus(config).groupId;
+		const request = { coordinatorUrl, adminSecret, groupId };
+		return (await readCoordinatorGroupAccess(store.db, request)) === "adopted";
+	};
+}
+
+/** Adds what only the device holding the admin secret does: the group check and provisioning. */
 function withBoundaryProvisioner(
 	store: MemoryStore,
 	config: ReturnType<typeof readCoordinatorSyncConfig>,
@@ -2926,7 +2957,8 @@ function withBoundaryProvisioner(
 			managedBoundaryCoordinatorDependencies(store, config, groupId, runRefreshDirectly),
 		);
 	};
-	return { ...effects, provisionBoundary };
+	const groupAdopted = groupAdoptionCheck(store, config);
+	return { ...effects, groupAdopted, provisionBoundary };
 }
 
 export async function reconcileRecipientPolicyProjects(
@@ -2989,10 +3021,20 @@ function recipientPolicyReadState(
 	return "pending";
 }
 
-function recipientPolicyReadCopy(state: RecipientPolicyReconciliationReadState): {
+function recipientPolicyReadCopy(
+	state: RecipientPolicyReconciliationReadState,
+	safeErrorCode: string | null = null,
+): {
 	label: string;
 	explanation: string;
 } {
+	if (safeErrorCode === RECIPIENT_POLICY_GROUP_ADOPTED_CODE) {
+		return {
+			label: "Managed on the coordinator",
+			explanation:
+				"The coordinator decides who has this Project's Space. This device doesn't change that access.",
+		};
+	}
 	if (state === "active") {
 		return {
 			label: "Recipient policy active",
@@ -3073,14 +3115,13 @@ export function listRecipientPolicyReconciliationStatus(
 		version: 1,
 		items: canonicalProjectIds.flatMap((projectId) => {
 			const saved = aliasesByProject.get(projectId) ?? [];
-			const state = recipientPolicyReadState(
-				recipientPolicyAuthorityForAliases(store, projectId, saved),
-			);
+			const authority = recipientPolicyAuthorityForAliases(store, projectId, saved);
+			const state = recipientPolicyReadState(authority);
 			const named = saved.includes(projectId) ? projectId : (saved[0] ?? projectId);
 			return shownAs(named).map((canonicalProjectIdentity) => ({
 				canonicalProjectIdentity,
 				state,
-				...recipientPolicyReadCopy(state),
+				...recipientPolicyReadCopy(state, authority?.safeErrorCode),
 				deliveredCopiesMayRemain: true,
 				revocationWarning: SCOPE_MEMBERSHIP_REVOCATION_LIMITATION,
 			}));

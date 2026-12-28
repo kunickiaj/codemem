@@ -33,6 +33,7 @@ export {
 	readRefusalExport,
 	type SharingRecordCounts,
 } from "./adoption-refusal-export.js";
+export { isRefusalExport } from "./adoption-refusal-export-format.js";
 export * as Api from "./api-types.js";
 export { extractApplyPatchPaths, MUTATING_TOOL_NAMES } from "./apply-patch.js";
 export * from "./attribution-assessment.js";
@@ -184,8 +185,10 @@ export {
 	coordinatorUnarchiveGroupAction,
 	coordinatorUpdateScopeAction,
 	isPeerTrustBindingCompatible,
+	OLD_ADMIN_DEVICE_NOTICE,
 	RemoteCoordinatorRequestError,
 	readCoordinatorGroupAccess,
+	readCoordinatorRefusesJobEndings,
 } from "./coordinator-actions.js";
 export {
 	CoordinatorAdminRefusedError,
@@ -327,6 +330,10 @@ export {
 	withAcceptedPairing,
 } from "./coordinator-free-lane.js";
 export type { GroupAccessState } from "./coordinator-group-access-gate.js";
+export {
+	type AdoptionPreviewAnswer,
+	coordinatorPreviewGroupAdoptionAction,
+} from "./coordinator-group-adoption-client.js";
 export type {
 	CoordinatorGroupPreference,
 	UpsertCoordinatorGroupPreferenceInput,
@@ -1211,6 +1218,14 @@ export type { V2ProviderError } from "./opencode-v2-generation.js";
 export { generateWithOpenCodeV2, listOpenCodeV2Models } from "./opencode-v2-generation.js";
 export * from "./operational-status.js";
 export * from "./outcome-evidence.js";
+export type {
+	OwnEntries,
+	OwnEntriesInput,
+	OwnEntriesInSpace,
+	OwnEntriesResult,
+	OwnEntryDecision,
+	SpaceDevice,
+} from "./own-space-entries.js";
 export type { PackArtifacts } from "./pack.js";
 export {
 	buildMemoryPack,
@@ -1554,6 +1569,7 @@ export {
 	assertLegacyShareGrantAllowed,
 	createRecipientPolicyBoundaryInspector,
 	RECIPIENT_POLICY_GRANT_REVOKED_CODE,
+	RECIPIENT_POLICY_GROUP_ADOPTED_CODE,
 	RECIPIENT_POLICY_SHARED_SCOPE_CODE,
 	reconcileRecipientPolicyProject,
 } from "./recipient-policy-reconciler.js";
@@ -2162,7 +2178,9 @@ export {
 	commitTeamMemberRemoval,
 	previewTeamMemberRemoval,
 	revokePendingTeamInvitations,
+	type TeamMemberRemovalCommitResult,
 	type TeamMemberRemovalContext,
+	type TeamMemberRemovalPreview,
 	type TeamMemberRemovalRejection,
 } from "./team-member-removal-review.js";
 export {

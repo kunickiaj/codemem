@@ -71,8 +71,10 @@ function context(overrides: Partial<TeamMemberRemovalContext> = {}) {
 		recordRemoval: vi.fn(async () => ({
 			status: "created" as const,
 			removal: { ...REMOVAL, team_id: team },
+			groupAdopted: false,
 		})),
 		revokeInvitation: vi.fn(async () => "revoked" as const),
+		readGroupAccess: vi.fn(async () => "open" as const),
 	};
 	const ctx: TeamMemberRemovalContext = {
 		coordinator: { remoteUrl: `${COORDINATOR}/`, adminSecret: "synthetic", groupIds: ["group-a"] },

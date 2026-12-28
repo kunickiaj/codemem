@@ -1,6 +1,9 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readCoordinatorGroupAccess } from "./coordinator-actions.js";
+import {
+	readCoordinatorGroupAccess,
+	readCoordinatorRefusesJobEndings,
+} from "./coordinator-actions.js";
 import {
 	isAdoptedCoordinatorGroup,
 	rememberAdoptedCoordinatorGroup,
@@ -135,5 +138,37 @@ describe("the record of adopted groups", () => {
 		expect(
 			isAdoptedCoordinatorGroup(db, { ...group, coordinatorUrl: "https://other.example" }),
 		).toBe(false);
+	});
+});
+
+describe("whether a coordinator refuses the job's endings", () => {
+	const read = (coordinatorUrl = group.coordinatorUrl) =>
+		readCoordinatorRefusesJobEndings({
+			coordinatorUrl,
+			adminSecret: "secret",
+			groupId: group.groupId,
+		});
+
+	it("says yes for a coordinator that reports it", async () => {
+		answers({ items: [], group_access: "open", refuses_job_endings: true });
+
+		expect(await read()).toBe(true);
+	});
+
+	it.each([
+		["a coordinator that doesn't report it", () => answers({ items: [], group_access: "open" })],
+		["a value of another type", () => answers({ items: [], refuses_job_endings: "true" })],
+		["a refused request", () => answers({ error: "no", refuses_job_endings: true }, 401)],
+	])("says no for %s", async (_name, respond) => {
+		respond();
+
+		expect(await read()).toBe(false);
+	});
+
+	it("sends nothing to an address with a query", async () => {
+		const fetch = answers({ items: [], refuses_job_endings: true });
+
+		expect(await read(`${group.coordinatorUrl}?a=1`)).toBe(false);
+		expect(fetch).not.toHaveBeenCalled();
 	});
 });

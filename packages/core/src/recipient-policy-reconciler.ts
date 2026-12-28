@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isAdoptedCoordinatorGroup } from "./coordinator-adopted-groups.js";
 import type { Database } from "./db.js";
 import {
 	derivePolicyTeamDeviceEligibility,
@@ -35,6 +36,7 @@ import {
 	normalizeRepositoryWorkspaceIdentity,
 	repositoryIdentitiesByWorkspace,
 } from "./repository-mapping-aliases.js";
+import { loadCachedScope } from "./scope-membership-cache-read.js";
 import { SCOPE_MEMBERSHIP_REVOCATION_LIMITATION } from "./scope-membership-semantics.js";
 import { readEffectiveTeamDeviceDecisions } from "./team-recovery-exclusions.js";
 import { readEffectivePolicyTeams } from "./team-recovery-holds.js";
@@ -100,6 +102,14 @@ export interface RecipientPolicyReconcilerEffects {
 	}): Promise<RecipientPolicyCoordinatorEffectReceipt>;
 	refresh(input: { canonicalProjectIdentity: string; scopeId: string }): Promise<void>;
 	/**
+	 * Whether the coordinator has adopted the group that decides for this Project, now or before.
+	 * `scopeId` is null for a Project that has no managed Space yet.
+	 */
+	groupAdopted?(input: {
+		canonicalProjectIdentity: string;
+		scopeId: string | null;
+	}): Promise<boolean>;
+	/**
 	 * Gives a Project that a user gave recipients its managed boundary, recording each step
 	 * with `runStep`. Only the admin device's effects provide it.
 	 */
@@ -148,16 +158,20 @@ interface Lease {
 }
 
 const DEFAULT_LEASE_DURATION_MS = 60_000;
+/** The coordinator decides who is in this Project's Space, so the job changes nothing there. */
+export const RECIPIENT_POLICY_GROUP_ADOPTED_CODE = "recipient_policy_group_adopted";
 const DELIVERED_COPY_WARNING = true as const;
 const CONTROL_CHARACTER = /\p{Cc}/u;
 const RETRYABLE_ACTIVE_AUTHORITY_ERRORS = new Set([
 	PROJECT_MOVE_RECIPIENTS_PENDING,
+	RECIPIENT_POLICY_GROUP_ADOPTED_CODE,
 	"recipient_policy_capability_undetermined",
 	"recipient_policy_parity_incomplete",
 	"recipient_policy_snapshot_not_fresh",
 ]);
 const SAFE_RECONCILIATION_ERRORS = new Set([
 	PROJECT_MOVE_RECIPIENTS_PENDING,
+	RECIPIENT_POLICY_GROUP_ADOPTED_CODE,
 	"recipient_policy_active_managed_scope_required",
 	"recipient_policy_boundary_assigned_elsewhere",
 	"recipient_policy_shared_scope_boundary",
@@ -533,6 +547,8 @@ async function reconcileWithProvisionedBoundary(
 						now: run.effects.now,
 					},
 					async () => {
+						// The group can be adopted while this runs, so each step asks again.
+						await assertGroupNotAdopted(run, null);
 						await work();
 					},
 				);
@@ -544,7 +560,13 @@ async function reconcileWithProvisionedBoundary(
 				if (status !== "active" && status !== "parity_pending") {
 					throw new Error(BOUNDARY_MEMBERSHIP_PENDING);
 				}
-				return { assertCurrent: () => assertDesiredUnchanged(run, verified.desiredDevicesDigest) };
+				return {
+					// Runs inside each transaction that moves memories.
+					assertCurrent: () => {
+						assertNotSeenAdopted(run.db, scopeId);
+						assertDesiredUnchanged(run, verified.desiredDevicesDigest);
+					},
+				};
 			},
 		});
 	} catch (error) {
@@ -966,21 +988,25 @@ function stageEnrollmentRevocationOverlays(
 		generation: number;
 		scopeId: string;
 		revocations: EnrollmentRevocation[];
+		leaseOwner: string;
 		effects: RecipientPolicyReconcilerEffects;
 	},
 ): void {
 	if (input.revocations.length === 0) return;
-	resetParity(db, input.projectId, input.effects.now());
-	for (const { deviceId, reasonCode } of input.revocations) {
-		putRecipientPolicyDenyOverlay(db, {
-			canonicalProjectIdentity: input.projectId,
-			scopeId: input.scopeId,
-			deviceId,
-			generation: input.generation,
-			reasonCode,
-			now: input.effects.now(),
-		});
-	}
+	db.transaction(() => {
+		assertMayChangeRefusals(db, { ...input, now: input.effects.now() });
+		resetParity(db, input.projectId, input.effects.now());
+		for (const { deviceId, reasonCode } of input.revocations) {
+			putRecipientPolicyDenyOverlay(db, {
+				canonicalProjectIdentity: input.projectId,
+				scopeId: input.scopeId,
+				deviceId,
+				generation: input.generation,
+				reasonCode,
+				now: input.effects.now(),
+			});
+		}
+	}).immediate();
 }
 
 async function refreshAfterRevocations(
@@ -1838,19 +1864,29 @@ async function verifyMembershipParity(
 	});
 	const verifiedDeviceIds = activeSnapshotDevices(snapshot, input.scopeId, verificationRequestedAt);
 	const verifiedSet = new Set(verifiedDeviceIds);
-	for (const overlay of listRecipientPolicyDenyOverlays(run.db, run.projectId)) {
-		const revokeVerified = !verifiedSet.has(overlay.deviceId);
-		const desiredActiveVerified =
-			input.grantEligibleSet.has(overlay.deviceId) && verifiedSet.has(overlay.deviceId);
-		if (overlay.scopeId === input.scopeId && (revokeVerified || desiredActiveVerified)) {
-			clearRecipientPolicyDenyOverlay(run.db, {
-				canonicalProjectIdentity: run.projectId,
-				scopeId: overlay.scopeId,
-				deviceId: overlay.deviceId,
-				verifiedGeneration: run.activeGeneration,
+	run.db
+		.transaction(() => {
+			assertMayChangeRefusals(run.db, {
+				projectId: run.projectId,
+				scopeId: input.scopeId,
+				leaseOwner: run.leaseOwner,
+				now: run.effects.now(),
 			});
-		}
-	}
+			for (const overlay of listRecipientPolicyDenyOverlays(run.db, run.projectId)) {
+				const revokeVerified = !verifiedSet.has(overlay.deviceId);
+				const desiredActiveVerified =
+					input.grantEligibleSet.has(overlay.deviceId) && verifiedSet.has(overlay.deviceId);
+				if (overlay.scopeId === input.scopeId && (revokeVerified || desiredActiveVerified)) {
+					clearRecipientPolicyDenyOverlay(run.db, {
+						canonicalProjectIdentity: run.projectId,
+						scopeId: overlay.scopeId,
+						deviceId: overlay.deviceId,
+						verifiedGeneration: run.activeGeneration,
+					});
+				}
+			}
+		})
+		.immediate();
 	const deniedDeviceIds = new Set(
 		listRecipientPolicyDenyOverlays(run.db, run.projectId)
 			.filter((overlay) => overlay.scopeId === input.scopeId)
@@ -1950,23 +1986,57 @@ interface InitialReconciliationState {
 	revocationRefreshError: unknown;
 }
 
+/**
+ * A pass that is already running can learn that another one saw the adoption, so each new local
+ * refusal checks the record in the transaction that writes it.
+ */
+function assertNotSeenAdopted(db: Database, scopeId: string): void {
+	const { coordinator_id: coordinatorUrl, group_id: groupId } = loadCachedScope(db, scopeId) ?? {};
+	if (coordinatorUrl && groupId && isAdoptedCoordinatorGroup(db, { coordinatorUrl, groupId })) {
+		throw new Error(RECIPIENT_POLICY_GROUP_ADOPTED_CODE);
+	}
+}
+
+/**
+ * Before a pass adds or lifts a local refusal: it still holds its lease, and this device hasn't
+ * seen an adoption. Call it inside the transaction that writes.
+ */
+function assertMayChangeRefusals(
+	db: Database,
+	input: { projectId: string; scopeId: string; leaseOwner: string; now: string },
+): void {
+	assertLease(db, input.projectId, input.leaseOwner, input.now);
+	assertNotSeenAdopted(db, input.scopeId);
+}
+
 function stagePolicyRevocations(
 	run: RecipientPolicyReconciliationRun,
 	scopeId: string,
 	revokeDeviceIds: string[],
 ): void {
 	run.activeGeneration = Math.max(run.activeGeneration, 1);
-	if (revokeDeviceIds.length > 0) resetParity(run.db, run.projectId, run.effects.now());
-	for (const deviceId of revokeDeviceIds) {
-		putRecipientPolicyDenyOverlay(run.db, {
-			canonicalProjectIdentity: run.projectId,
-			scopeId,
-			deviceId,
-			generation: run.activeGeneration,
-			reasonCode: "pending_revoke",
-			now: run.effects.now(),
-		});
-	}
+	if (revokeDeviceIds.length === 0) return;
+	run.db
+		.transaction(() => {
+			assertMayChangeRefusals(run.db, {
+				projectId: run.projectId,
+				scopeId,
+				leaseOwner: run.leaseOwner,
+				now: run.effects.now(),
+			});
+			resetParity(run.db, run.projectId, run.effects.now());
+			for (const deviceId of revokeDeviceIds) {
+				putRecipientPolicyDenyOverlay(run.db, {
+					canonicalProjectIdentity: run.projectId,
+					scopeId,
+					deviceId,
+					generation: run.activeGeneration,
+					reasonCode: "pending_revoke",
+					now: run.effects.now(),
+				});
+			}
+		})
+		.immediate();
 }
 
 /**
@@ -2314,27 +2384,24 @@ async function reconcileEnrollmentState(
 			return reasonCode ? [{ deviceId, reasonCode }] : [];
 		},
 	);
-	if (initial.revocationRefreshError) {
-		stageEnrollmentRevocationOverlays(run.db, {
-			projectId: run.projectId,
-			generation: run.activeGeneration,
-			scopeId: initial.managedBoundary.scopeId,
-			revocations: enrollmentRevocations,
-			effects: run.effects,
-		});
-		throw initial.revocationRefreshError;
-	}
-	await applyEnrollmentRevocations(run.db, {
+	const staged = {
 		projectId: run.projectId,
 		generation: run.activeGeneration,
 		scopeId: initial.managedBoundary.scopeId,
+		revocations: enrollmentRevocations,
+		leaseOwner: run.leaseOwner,
+		effects: run.effects,
+	};
+	if (initial.revocationRefreshError) {
+		stageEnrollmentRevocationOverlays(run.db, staged);
+		throw initial.revocationRefreshError;
+	}
+	await applyEnrollmentRevocations(run.db, {
+		...staged,
 		snapshotStateKey: initial.snapshotStateKey,
 		phase: "steady_state",
-		revocations: enrollmentRevocations,
 		changedDeviceIds: run.revokedDeviceIds,
-		leaseOwner: run.leaseOwner,
 		lease: run.lease,
-		effects: run.effects,
 	});
 	const enrollmentRevokedDeviceIds = new Set(enrollmentRevocations.map(({ deviceId }) => deviceId));
 	return {
@@ -2470,7 +2537,12 @@ function fenceGrantPreparation(
 	// a replacement worker must not lose its steps or race a stale overlay release.
 	run.db
 		.transaction(() => {
-			assertLease(run.db, run.projectId, run.leaseOwner, run.effects.now());
+			assertMayChangeRefusals(run.db, {
+				projectId: run.projectId,
+				scopeId: input.scopeId,
+				leaseOwner: run.leaseOwner,
+				now: run.effects.now(),
+			});
 			run.activeGeneration = generation(run.db, run.projectId, input.expectedDigest);
 			pruneSupersededRecipientPolicyCapabilitySteps(run.db, {
 				canonicalProjectIdentity: run.projectId,
@@ -2538,13 +2610,29 @@ async function reconcileMembership(
 	});
 }
 
+/** Asked before anything else, so an adopted group gets no request and no new local refusal. */
+async function assertGroupNotAdopted(
+	run: RecipientPolicyReconciliationRun,
+	scopeId: string | null,
+): Promise<void> {
+	if (!run.effects.groupAdopted) return;
+	const input = { canonicalProjectIdentity: run.projectId, scopeId };
+	const adopted = await run.effects.groupAdopted(input);
+	// The read takes time. A pass that lost its lease meanwhile writes no local refusal.
+	assertLease(run.db, run.projectId, run.leaseOwner, run.effects.now());
+	if (adopted) throw new Error(RECIPIENT_POLICY_GROUP_ADOPTED_CODE);
+}
+
 async function executeRecipientPolicyReconciliation(
 	run: RecipientPolicyReconciliationRun,
 	startedAt: string,
 ): Promise<RecipientPolicyReconcileResult> {
 	try {
 		const checked = checkBoundary(run.db, readBoundaryInputs(run.db), run.projectId);
-		if (!("blocked" in checked)) return await reconcileMembership(run, startedAt, checked);
+		if (!("blocked" in checked)) {
+			await assertGroupNotAdopted(run, checked.scopeId);
+			return await reconcileMembership(run, startedAt, checked);
+		}
 		const provision = run.effects.provisionBoundary;
 		if (
 			checked.blocked !== "recipient_policy_exact_mapping_required" ||
@@ -2553,6 +2641,7 @@ async function executeRecipientPolicyReconciliation(
 		) {
 			throw new Error(checked.blocked);
 		}
+		await assertGroupNotAdopted(run, null);
 		return await reconcileWithProvisionedBoundary(run, startedAt, provision);
 	} catch (error) {
 		const safeErrorCode = safeError(error, "recipient_policy_reconciliation_failed");
@@ -2560,6 +2649,7 @@ async function executeRecipientPolicyReconciliation(
 		const waiting =
 			safeErrorCode === "recipient_policy_snapshot_not_fresh" ||
 			safeErrorCode === RECIPIENT_POLICY_SHARED_SCOPE_CODE ||
+			safeErrorCode === RECIPIENT_POLICY_GROUP_ADOPTED_CODE ||
 			safeErrorCode === PROJECT_MOVE_RECIPIENTS_PENDING;
 		return result(
 			run.projectId,
