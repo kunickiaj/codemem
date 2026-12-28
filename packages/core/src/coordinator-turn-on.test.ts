@@ -26,6 +26,18 @@ it("says why without printing a control character from a label or a reason", () 
 	expect(refused.message).not.toMatch(/[\p{Cc}\p{Cf}]/u);
 });
 
+it.each([
+	["an empty list", [], "too large to check"],
+	["a named Space", [{ scope_id: "s", label: "Docs", reason: "device_refused" }], '"Docs"'],
+	["no list", undefined, null],
+	["a list that names nothing readable", [{ label: "Docs" }], null],
+])("reads a refusal back from an answer with %s", (_name, rows, said) => {
+	const read = CoordinatorTurnOnRefusedError.fromAnswer(rows);
+
+	if (said === null) expect(read).toBeNull();
+	else expect(read?.message).toContain(said);
+});
+
 describe.each(["SQLite", "D1"] as const)("%s turning a device on in a managed group", (backend) => {
 	let opened: Opened;
 	const withStore = async (use: (db: AudienceFixture, store: Opened["store"]) => Promise<void>) => {

@@ -66,7 +66,10 @@ export class CoordinatorTurnOnRefusedError extends CoordinatorMembershipError {
 		return this.spaces.map(({ scopeId, label, reason }) => ({ scope_id: scopeId, label, reason }));
 	}
 
-	/** Reads `refusedSpaces` back from an answer, or null when the answer names no Space. */
+	/**
+	 * Reads `refusedSpaces` back from an answer. An empty list means the group was too large to
+	 * check. Null for an answer that isn't a list, or that names no Space it can be read from.
+	 */
 	static fromAnswer(rows: unknown): CoordinatorTurnOnRefusedError | null {
 		if (!Array.isArray(rows)) return null;
 		const spaces = rows.flatMap((row) => {
@@ -75,7 +78,8 @@ export class CoordinatorTurnOnRefusedError extends CoordinatorMembershipError {
 				? [{ scopeId, label, reason }]
 				: [];
 		});
-		return spaces.length > 0 ? new CoordinatorTurnOnRefusedError(spaces) : null;
+		if (rows.length > 0 && spaces.length === 0) return null;
+		return new CoordinatorTurnOnRefusedError(spaces);
 	}
 }
 
