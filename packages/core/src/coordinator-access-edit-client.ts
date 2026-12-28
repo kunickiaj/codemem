@@ -10,6 +10,7 @@ import type {
 	MissingReview,
 } from "./coordinator-audience-derivation.js";
 import type { ChangedAccount } from "./coordinator-audience-evidence.js";
+import type { FiledProject } from "./coordinator-filed-projects.js";
 import {
 	type AccessAdminTarget,
 	CoordinatorAccessEditError,
@@ -119,7 +120,14 @@ interface PreviewNotes {
 	readonly needsUpgradeConfirmation: boolean;
 }
 
-export type SpaceAudiencePreview = SpaceAudienceChange & PreviewNotes;
+export type SpaceAudiencePreview = SpaceAudienceChange &
+	PreviewNotes & {
+		/**
+		 * The Project records that name the Space, by Project name. Null from a coordinator that
+		 * doesn't list them, which also can't save with them checked.
+		 */
+		readonly projects: readonly FiledProject[] | null;
+	};
 export type TeamRosterPreview = TeamRosterChange & PreviewNotes;
 /** `revision` is the new one, which the next edit is based on. */
 export type SpaceAudienceCommit = SpaceAudienceChange & { readonly commitId: string };
@@ -238,6 +246,11 @@ const accessChanges = (fields: Fields): AccessChanges => ({
 	staysRemoved: texts(fields.stays_removed),
 	accountChanged: list(fields.account_changed, changedAccount),
 });
+
+const filedProject = (value: unknown): FiledProject => {
+	const project = object(value);
+	return { projectName: text(project.project_name), revision: count(project.revision) };
+};
 
 const previewNotes = (fields: Fields): PreviewNotes => ({
 	warnings: list(fields.warnings, (value) => {
@@ -426,7 +439,11 @@ export function coordinatorPreviewSpaceAudienceAction(
 		path: `${audiencePath(input)}/preview`,
 		body: audienceEditBody(input),
 		errorCodes: SPACE_ERRORS,
-		read: (fields) => ({ ...audienceChange(fields, input), ...previewNotes(fields) }),
+		read: (fields) => ({
+			...audienceChange(fields, input),
+			...previewNotes(fields),
+			projects: fields.projects === undefined ? null : list(fields.projects, filedProject),
+		}),
 	});
 }
 
@@ -440,6 +457,32 @@ export function coordinatorCommitSpaceAudienceAction(
 		body: { ...audienceEditBody(input), ...reviewedBody(input) },
 		write: true,
 		errorCodes: SPACE_ERRORS,
+		read: (fields) => committed(audienceChange(fields, input), input, fields),
+	});
+}
+
+/**
+ * Saves only while the Project records naming the Space are the reviewed ones. A coordinator
+ * without this check answers 404 and writes nothing.
+ */
+export function coordinatorCommitSpaceAudienceWithProjectsAction(
+	target: AccessAdminTarget,
+	input: SpaceAudienceEditInput &
+		ReviewedInput & {
+			/** The preview's `projects`. Empty when no record names the Space. */
+			readonly reviewedProjects: readonly FiledProject[];
+		},
+): Promise<SpaceAudienceCommit> {
+	const reviewed_projects = input.reviewedProjects.map(({ projectName, revision }) => ({
+		project_name: projectName,
+		revision,
+	}));
+	return ask(target, {
+		method: "POST",
+		path: `${audiencePath(input)}/reviewed-projects`,
+		body: { ...audienceEditBody(input), ...reviewedBody(input), reviewed_projects },
+		write: true,
+		errorCodes: [...SPACE_ERRORS, "audience_projects_changed"],
 		read: (fields) => committed(audienceChange(fields, input), input, fields),
 	});
 }

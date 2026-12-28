@@ -2,6 +2,13 @@ import type { AudienceEnrollment } from "./coordinator-audience-derivation.js";
 import type { AuthLinkBackend, AuthLinkStatement } from "./coordinator-auth-link.js";
 import { requireReadBatch, writeGuarded } from "./coordinator-auth-read-set.js";
 import {
+	type FiledProject,
+	filedProjectsAsReviewed,
+	filedProjectsGuard,
+	filedProjectsProblem,
+	readFiledProjects,
+} from "./coordinator-filed-projects.js";
+import {
 	type AudienceEdit,
 	type AudiencePlan,
 	type AudienceRefusal,
@@ -25,14 +32,25 @@ export interface ReviewedEdit {
 	readonly signedBy: { readonly deviceId: string; readonly publicKey: string };
 }
 
-export interface AudienceCommit extends AudienceEdit, ReviewedEdit {}
+export interface AudienceCommit extends AudienceEdit, ReviewedEdit {
+	/**
+	 * The Project records naming the Space, as the admin reviewed them. When given, the edit is
+	 * written only while they are the same.
+	 */
+	readonly reviewedProjects?: readonly FiledProject[];
+}
 
 export interface CommitRefusal {
 	readonly kind: "refused";
 	readonly reason: "audience_plan_changed" | "upgrade_confirmation_required" | "signer_not_current";
 }
 
-export type AudienceCommitRefusal = AudienceRefusal | CommitRefusal;
+export interface ProjectsRefusal {
+	readonly kind: "refused";
+	readonly reason: "audience_projects_changed";
+}
+
+export type AudienceCommitRefusal = AudienceRefusal | CommitRefusal | ProjectsRefusal;
 
 export interface CommittedAudience extends Omit<AudiencePlan, "kind"> {
 	readonly kind: "committed";
@@ -129,6 +147,26 @@ export const editor = ({ signedBy }: { readonly signedBy: string }) => ({
 
 type Backend = Required<Pick<AuthLinkBackend, "first" | "readBatch" | "batch">>;
 
+/** Why the reviewed list of Projects can't be checked, if it can't. */
+function projectsFormRefusal({ reviewedProjects }: AudienceCommit): AudienceRefusal | null {
+	const problem = reviewedProjects && filedProjectsProblem(reviewedProjects);
+	if (!problem) return null;
+	const reason = problem === "too_large" ? "audience_too_large" : "audience_invalid";
+	return { kind: "refused", reason };
+}
+
+/** Which of the batch's guards a refused write is reported as. */
+async function writeRefusal(
+	backend: Backend,
+	{ reviewedProjects, ...space }: AudienceCommit,
+): Promise<CommitRefusal | ProjectsRefusal> {
+	if (!reviewedProjects) return refuse("audience_plan_changed");
+	const { sql, values } = filedProjectsAsReviewed(space, reviewedProjects);
+	const row = await backend.first<{ held: number }>({ sql: `SELECT (${sql}) AS held`, values });
+	if (row?.held === 1) return refuse("audience_plan_changed");
+	return { kind: "refused", reason: "audience_projects_changed" };
+}
+
 /**
  * Replaces a Space's audience and brings its memberships in line, in one transaction or batch.
  * It works the plan out again, and writes only the plan the admin reviewed.
@@ -138,6 +176,8 @@ export async function commitSpaceAudience(
 	input: AudienceCommit,
 	options: StorageLayoutOptions = {},
 ): Promise<CommittedAudience | AudienceCommitRefusal> {
+	const malformed = projectsFormRefusal(input);
+	if (malformed) return malformed;
 	const planned = await planSpaceAudience(backend, input, options);
 	if ("kind" in planned) return planned;
 	const { plan: reviewed, guards } = planned;
@@ -153,11 +193,16 @@ export async function commitSpaceAudience(
 		now: new Date().toISOString(),
 		entries: JSON.stringify(plan.entries.map((entry) => Object.values(entryRow(entry)))),
 	};
-	const written = await writeGuarded(backend, guards, [
-		...audienceStatements(write),
-		...membershipStatements({ ...write, actor: editor(write), spaces: [plan] }),
-	]);
-	if (written !== "committed") return refuse("audience_plan_changed");
+	const filed = input.reviewedProjects ? [filedProjectsGuard(input, input.reviewedProjects)] : [];
+	const written = await writeGuarded(
+		backend,
+		[...guards, ...filed],
+		[
+			...audienceStatements(write),
+			...membershipStatements({ ...write, actor: editor(write), spaces: [plan] }),
+		],
+	);
+	if (written !== "committed") return writeRefusal(backend, input);
 	return { ...plan, kind: "committed", commitId };
 }
 
@@ -166,6 +211,8 @@ export interface SpaceAudienceOperations {
 	read(target: SpaceTarget): Promise<SpaceAudience | AudienceRefusal>;
 	/** Writes nothing. */
 	preview(edit: AudienceEdit): Promise<AudiencePlan | AudienceRefusal>;
+	/** The Project records that name the Space. */
+	filedProjects(target: SpaceTarget): Promise<FiledProject[]>;
 	commit(request: AudienceCommit): Promise<CommittedAudience | AudienceCommitRefusal>;
 }
 
@@ -180,6 +227,7 @@ export function spaceAudienceOperations(
 			const planned = await planSpaceAudience(atomic, edit, options);
 			return "plan" in planned ? planned.plan : planned;
 		},
+		filedProjects: (target) => readFiledProjects(atomic, target),
 		commit: (request) => commitSpaceAudience(atomic, request, options),
 	};
 }

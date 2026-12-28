@@ -11,6 +11,7 @@ import {
 	serveAccessRoute,
 } from "./coordinator-access-edit-route.js";
 import type { CoordinatorAudienceEntry } from "./coordinator-audience-derivation.js";
+import type { FiledProject } from "./coordinator-filed-projects.js";
 import type { CoordinatorSignedRouteDeps } from "./coordinator-signed-route.js";
 import type { AudienceCommitRefusal } from "./coordinator-space-audience-commit.js";
 import type {
@@ -34,6 +35,7 @@ const REFUSAL_STATUS = {
 	audience_too_large: 413,
 	audience_evidence_incomplete: 409,
 	audience_plan_changed: 409,
+	audience_projects_changed: 409,
 	upgrade_confirmation_required: 409,
 	signer_not_current: 403,
 } as const satisfies Record<AudienceCommitRefusal["reason"], number>;
@@ -63,8 +65,28 @@ function editFrom(fields: Fields, target: SpaceTarget): AudienceEdit | null {
 	return entries.length === list.length ? { ...target, revision, entries } : null;
 }
 
+/** Checks the form only, as for an entry. */
+function projectFrom(value: unknown): FiledProject | null {
+	if (!isFields(value) || !hasOnly(value, ["project_name", "revision"])) return null;
+	const { project_name: projectName, revision } = value;
+	if (!isText(projectName) || typeof revision !== "number") return null;
+	return { projectName, revision };
+}
+
+function projectsFrom(value: unknown): FiledProject[] | null {
+	if (!Array.isArray(value)) return null;
+	const projects = value.map(projectFrom).filter((project) => project !== null);
+	return projects.length === value.length ? projects : null;
+}
+
+const projectJson = ({ projectName, revision }: FiledProject) => ({
+	project_name: projectName,
+	revision,
+});
+
 const EDIT_FIELDS = ["revision", "entries"];
 const COMMIT_FIELDS = [...EDIT_FIELDS, "digest", "admin_devices_upgraded"];
+const PROJECT_COMMIT_FIELDS = [...COMMIT_FIELDS, "reviewed_projects"];
 
 function entryJson(entry: CoordinatorAudienceEntry) {
 	switch (entry.kind) {
@@ -146,10 +168,13 @@ async function preview({ operations, target, body }: Call): Promise<Answer> {
 	const result = await operations.preview(edit);
 	if (result.kind === "refused") return result;
 	const { batchMs: batch_ms, needsUpgradeConfirmation: needs_upgrade_confirmation } = result;
+	const projects = await operations.filedProjects(target);
 	return {
 		kind: "answer",
 		json: {
 			...planJson(result),
+			// Outside the digest: a save checks this list by itself.
+			projects: projects.map(projectJson),
 			warnings: accessWarnings([result]),
 			needs_upgrade_confirmation,
 			batch_ms,
@@ -157,14 +182,37 @@ async function preview({ operations, target, body }: Call): Promise<Answer> {
 	};
 }
 
-async function commit({ operations, target, body, caller }: Call): Promise<Answer> {
-	const edit = hasOnly(body, COMMIT_FIELDS) ? editFrom(body, target) : null;
-	const { digest, admin_devices_upgraded: adminDevicesUpgraded } = body;
-	if (!edit || !isText(digest) || typeof adminDevicesUpgraded !== "boolean") return INVALID;
+/** The edit and what the admin reviewed of it, or null when a field has another form. */
+function commitFrom(fields: Fields, target: SpaceTarget) {
+	const edit = editFrom(fields, target);
+	const { digest, admin_devices_upgraded: adminDevicesUpgraded } = fields;
+	if (!edit || !isText(digest) || typeof adminDevicesUpgraded !== "boolean") return null;
+	return { ...edit, digest, adminDevicesUpgraded };
+}
+
+async function save(
+	{ operations, caller }: Call,
+	request: NonNullable<ReturnType<typeof commitFrom>> & { reviewedProjects?: FiledProject[] },
+): Promise<Answer> {
 	const signedBy = { deviceId: caller.device_id, publicKey: caller.public_key };
-	const result = await operations.commit({ ...edit, digest, adminDevicesUpgraded, signedBy });
+	const result = await operations.commit({ ...request, signedBy });
 	if (result.kind === "refused") return result;
 	return { kind: "answer", json: { ...planJson(result), commit_id: result.commitId } };
+}
+
+async function commit(call: Call): Promise<Answer> {
+	const { body, target } = call;
+	const request = hasOnly(body, COMMIT_FIELDS) ? commitFrom(body, target) : null;
+	return request ? save(call, request) : INVALID;
+}
+
+/** A commit that is written only while the Space's Project records are the reviewed ones. */
+async function commitWithProjects(call: Call): Promise<Answer> {
+	const { body, target } = call;
+	const request = hasOnly(body, PROJECT_COMMIT_FIELDS) ? commitFrom(body, target) : null;
+	const reviewedProjects = projectsFrom(body.reviewed_projects);
+	if (!request || !reviewedProjects) return INVALID;
+	return save(call, { ...request, reviewedProjects });
 }
 
 function respond(c: Context, answer: Answer): Response {
@@ -200,4 +248,6 @@ export function registerCoordinatorSpaceAudienceRoutes(
 	app.get(PATH, (c) => serve(c, deps, read));
 	app.post(`${PATH}/preview`, (c) => serve(c, deps, preview));
 	app.post(PATH, (c) => serve(c, deps, commit));
+	// Its own path, so a coordinator without the check answers 404 instead of writing without it.
+	app.post(`${PATH}/reviewed-projects`, (c) => serve(c, deps, commitWithProjects));
 }

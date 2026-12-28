@@ -62,6 +62,7 @@ export {
 	type AccessDevice,
 	type AccessWarning,
 	coordinatorCommitSpaceAudienceAction,
+	coordinatorCommitSpaceAudienceWithProjectsAction,
 	coordinatorCommitTeamRosterAction,
 	coordinatorPreviewSpaceAudienceAction,
 	coordinatorPreviewTeamRosterAction,
@@ -277,6 +278,7 @@ export type {
 	CoordinatorEnrollmentReconciliationIssueSummary,
 } from "./coordinator-enrollment-reconciliation-issues.js";
 export { getCoordinatorEnrollmentReconciliationIssueSummary } from "./coordinator-enrollment-reconciliation-issues.js";
+export type { FiledProject } from "./coordinator-filed-projects.js";
 export {
 	type AttestationOptions,
 	attestCoordinatorFree,
