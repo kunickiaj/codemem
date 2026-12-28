@@ -154,7 +154,12 @@ function duplicate({ title, space }: Extract<DeviceCommand, { do: "duplicate" }>
 	if (copiesIn(title, space).length > 0) throw new Error(`${title} is already in ${space}`);
 	const names = store.db.prepare("SELECT name FROM pragma_table_info('memory_items')").pluck();
 	const columns = (names.all() as string[]).filter((name) => name !== "id");
-	const values = columns.map((name) => (name === "scope_id" ? "?" : name));
+	// Only one active copy in a session may hold a dedup key, and sync stores a second without one.
+	const planted = new Map([
+		["scope_id", "?"],
+		["dedup_key", "NULL"],
+	]);
+	const values = columns.map((name) => planted.get(name) ?? name);
 	store.db
 		.prepare(
 			`INSERT INTO memory_items (${columns}) SELECT ${values} FROM memory_items WHERE id = ?`,

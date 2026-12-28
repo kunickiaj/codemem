@@ -904,7 +904,8 @@ async function scopedCaptureAcceptance(f) {
 		assert.equal(received[field], memory[field], `Portable field ${field}`);
 	}
 	assert.ok(memory.dedup_key, "A has a local deduplication key");
-	assert.equal(received.dedup_key, null, "A's session-local deduplication key is not replicated");
+	assert.doesNotMatch(pushed[0].body, /dedup_key/, "the key is not sent");
+	assert.equal(received.dedup_key, memory.dedup_key, "B keys its own copy from the title");
 	assert.equal(received.origin_device_id, f.a.deviceId);
 	// B has no record yet that A is this person's device, so it stores no person for the memory.
 	assert.equal(memory.actor_id, f.link.identityId);
