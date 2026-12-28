@@ -218,6 +218,8 @@ export interface SyncScopeResult {
 	opsIn: number;
 	opsOut: number;
 	error?: string;
+	/** Set on a failed channel pass that got the peer's status first, so the error is from later. */
+	peerAnswered?: true;
 	/** First local relay route failure for a relay channel pass. Never sent to peers. */
 	relayFailureReason?: RelayFailureReason;
 	resetRequired?: SyncResetRequired;

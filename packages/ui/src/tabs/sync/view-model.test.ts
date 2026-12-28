@@ -843,6 +843,7 @@ describe("peers this device won't sync with directly", () => {
 			"Needs re-pairing",
 			"Pair again using a pairing code from the other device.",
 		],
+		["peer_outdated", "needs-review", "Update needed", "Update codemem on it"],
 		[
 			"legacy_not_allowed",
 			"needs-review",

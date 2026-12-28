@@ -177,6 +177,24 @@ it("names no refusal for a peer that couldn't be reached", async () => {
 	expect(await f.status()).toMatchObject({ has_error: true, direct_sync_refusal: null });
 });
 
+it("names a peer that needs an update from its latest attempt, with no error on its row", async () => {
+	const f = fixture();
+	f.store.db
+		.prepare(
+			"INSERT INTO sync_attempts(peer_device_id, started_at, ok, ops_in, ops_out, error) VALUES (?, ?, 0, 0, 0, ?)",
+		)
+		.run(
+			peerId,
+			new Date().toISOString(),
+			"all addresses failed | http://10.0.0.5:7337: noise_rejected: peer refused the encrypted connection (status 400); plaintext refused",
+		);
+
+	expect(await f.status()).toMatchObject({
+		has_error: true,
+		direct_sync_refusal: "peer_outdated",
+	});
+});
+
 it("never records an acceptance for a pairing saved in the Viewer", async () => {
 	const f = fixture();
 	expect((await f.pair()).status).toBe(200);

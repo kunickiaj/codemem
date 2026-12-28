@@ -150,6 +150,29 @@ describe("status subsystem projection", () => {
 		expect(exitCodes).toEqual([0]);
 	});
 
+	it("names each paired device that needs an update, unless sync is off", async () => {
+		const snapshot = structuredClone(healthySnapshot);
+		snapshot.sync.outdated_peers = ["Study laptop"];
+		const report = async (enabled: boolean) => {
+			const { command, stdout } = harness({
+				snapshot,
+				readConfig: () => ({ sync_enabled: enabled }),
+			});
+			await command.parseAsync(["--json"], { from: "user" });
+			return JSON.parse(stdout[0] ?? "{}") as OperationalStatusReport;
+		};
+
+		expect((await report(true)).attention).toContainEqual({
+			code: "peer_outdated",
+			severity: "warning",
+			message:
+				"Study laptop runs a version of codemem that can't sync with this one. Update codemem on it.",
+		});
+		expect((await report(false)).attention).not.toContainEqual(
+			expect.objectContaining({ code: "peer_outdated" }),
+		);
+	});
+
 	it("keeps an unready viewer running and reports its readiness warning", async () => {
 		const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
 			new Response(

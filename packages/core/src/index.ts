@@ -1928,6 +1928,12 @@ export {
 	validateExistingKeypair,
 } from "./sync-identity.js";
 export { runSyncPass } from "./sync-orchestration.js";
+export {
+	isOutdatedPeerError,
+	LATEST_PEER_ATTEMPT_ERROR_SQL,
+	outdatedPeerMessage,
+	outdatedPeers,
+} from "./sync-outdated-peers.js";
 export type {
 	SyncAttemptFailureCategory,
 	SyncFailureCategory,

@@ -18,6 +18,7 @@ import {
 import { resolveVisibleScopeIds } from "./scope-visibility.js";
 import { hasSpaceReadDenials } from "./space-read-denials.js";
 import { loadRuntimeSigningPublicKey } from "./sync-identity.js";
+import { outdatedPeers } from "./sync-outdated-peers.js";
 import {
 	isIncomplete,
 	readUnappliedChanges,
@@ -46,6 +47,8 @@ export interface OperationalStatusSnapshot {
 		daemon_error: boolean;
 		needs_attention: boolean;
 		peer_errors: number;
+		/** Names of paired devices that need a newer codemem. Missing when none does. */
+		outdated_peers?: string[];
 		/** When the daemon recorded the error behind `daemon_error`. */
 		daemon_error_at?: string | null;
 		/** The most recent successful sync with any peer. */
@@ -132,6 +135,16 @@ function aggregateCount(
 	}
 }
 
+function collectOutdatedPeers(db: Database): { outdated_peers?: string[] } {
+	try {
+		const labels = outdatedPeers(db).map((peer) => peer.label);
+		return labels.length > 0 ? { outdated_peers: labels } : {};
+	} catch {
+		// An older table shape: the failing peer is still counted.
+		return {};
+	}
+}
+
 function collectSync(
 	db: Database,
 	config: CoordinatorSyncConfig,
@@ -187,6 +200,7 @@ function collectSync(
 				"sync_peers",
 				"SELECT COUNT(*) AS count FROM sync_peers WHERE last_error IS NOT NULL AND TRIM(last_error) != ''",
 			) ?? 0,
+		...collectOutdatedPeers(db),
 		daemon_error_at: daemonErrorAt,
 		latest_peer_sync_at: peersTablePresent
 			? latestTimestamp(db, "SELECT MAX(last_sync_at) AS at FROM sync_peers")

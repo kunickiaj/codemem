@@ -7,6 +7,7 @@ import {
 	isEmbeddingDisabled,
 	isIncomplete,
 	type OperationalStatusSnapshot,
+	outdatedPeerMessage,
 	type RefusedGroup,
 	readCodememConfigFile,
 	readCodememConfigFileAtPath,
@@ -330,6 +331,13 @@ function projectSyncReport(
 ): OperationalStatusReport["sync"] {
 	const sync = projectSyncState(enabled, snapshot, checkedAt, attention);
 	const { refused_groups, restored_groups } = snapshot?.sync ?? {};
+	const outdated = enabled ? (snapshot?.sync.outdated_peers ?? []) : [];
+	for (const label of outdated)
+		attention.push({
+			code: "peer_outdated",
+			severity: "warning",
+			message: outdatedPeerMessage(label),
+		});
 	for (const message of refusedGroupLines(refused_groups ?? []))
 		attention.push({ code: "group_refuses_device", severity: "warning", message });
 	for (const message of restoredGroupLines(restored_groups ?? []))
