@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { rememberAdoptedCoordinatorGroup } from "./coordinator-adopted-groups.js";
@@ -4096,7 +4099,54 @@ describe("a pass that is running when its group is adopted", () => {
 	});
 });
 
+/** Whether another connection could write now. */
+function canWrite(db: InstanceType<typeof Database>): boolean {
+	try {
+		db.exec("BEGIN IMMEDIATE; ROLLBACK");
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 describe("a running pass after adoption is seen", () => {
+	it("holds the write lock while it reads the adoption record to stage a refusal", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "codemem-reconciler-lock-"));
+		const path = join(directory, "device.sqlite");
+		const writable: boolean[] = [];
+		const db: InstanceType<typeof Database> = new Database(path, {
+			verbose: (sql) => {
+				if (db.inTransaction && String(sql).includes("adopted_coordinator_groups"))
+					writable.push(canWrite(other));
+			},
+		});
+		const other = new Database(path, { timeout: 0 });
+		try {
+			initTestSchema(db);
+			insertPolicyGraph(db);
+			insertActiveAuthority(db);
+			// One member is withdrawn by policy and one by a disabled enrollment.
+			const { effects } = harness(["device-keep", "device-old", "device-new"]);
+			const enrolled = await effects.listBoundaryEnrollments({
+				canonicalProjectIdentity: PROJECT,
+				scopeId: SCOPE,
+			});
+			vi.mocked(effects.listBoundaryEnrollments).mockResolvedValue(
+				enrolled.map((device) => ({ ...device, enabled: device.deviceId !== "device-new" })),
+			);
+			effects.groupAdopted = async () => false;
+
+			await reconcileAdopted(db, effects);
+
+			expect(writable.length).toBeGreaterThan(1);
+			expect(writable).not.toContain(true);
+		} finally {
+			other.close();
+			db.close();
+			rmSync(directory, { recursive: true, force: true });
+		}
+	});
+
 	it.each([
 		["device-keep", "a member that is expected", 1],
 		["device-gone", "a device that isn't a member", 2],
