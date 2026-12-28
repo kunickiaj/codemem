@@ -11,10 +11,12 @@ import {
 	coordinatorListScopesAction,
 	EXACT_PROJECT_SHARES_PAUSED,
 	isAdoptedCoordinatorGroup,
+	legacyTeamCandidateId,
 	type MemoryStore,
 	normalizedCoordinatorId,
 	readCoordinatorGroupAccess,
 	readCoordinatorSyncConfig,
+	teamCoordinatorLinkState,
 } from "@codemem/core";
 import type { Context, Hono } from "hono";
 
@@ -310,6 +312,32 @@ interface Check {
 }
 
 /**
+ * The configured groups that the request is about: the one its path names, or its Team's. A
+ * Team whose group isn't known, and a route about no Team, take all of them.
+ */
+function groupsFor(c: Context, store: () => MemoryStore, config: Config): string[] {
+	const named = c.req.param("group_id");
+	if (named) return [named];
+	const all = config.syncCoordinatorGroups;
+	const coordinatorId = normalizedCoordinatorId(config.syncCoordinatorUrl.trim());
+	const teamId = c.req.param("teamId");
+	const candidateRef = c.req.param("candidateRef");
+	if (!coordinatorId || (!teamId && !candidateRef) || all.length === 0) return all;
+	if (candidateRef) {
+		const match = all.find(
+			(groupId) => legacyTeamCandidateId(coordinatorId, groupId) === candidateRef,
+		);
+		return match ? [match] : all;
+	}
+	const link = teamCoordinatorLinkState(store().db, teamId ?? "");
+	const known =
+		link.state === "linked" &&
+		normalizedCoordinatorId(link.coordinatorId) === coordinatorId &&
+		all.includes(link.groupId);
+	return known ? [link.groupId] : all;
+}
+
+/**
  * Why the request is refused, or null to let it through. A request that no group would refuse,
  * such as a Space edit without a technical field, asks the coordinator nothing.
  */
@@ -341,10 +369,10 @@ export function installAdoptedGroupGate(app: Hono, options: AdoptedGroupGateOpti
 		const [method = "", path = ""] = key.split(" ");
 		app.on(method, path, async (c, next) => {
 			const config = readConfig();
-			const named = c.req.param("group_id");
-			const groupIds = named ? [named] : config.syncCoordinatorGroups;
-			// Without a coordinator and a group there is nothing to ask, so the store stays closed.
-			if (!config.syncCoordinatorUrl.trim() || groupIds.length === 0) return next();
+			// Without a coordinator there is nothing to ask, so the store stays closed.
+			if (!config.syncCoordinatorUrl.trim()) return next();
+			const groupIds = groupsFor(c, options.storeFactory, config);
+			if (groupIds.length === 0) return next();
 			const why = await refusal(rule, { c, store: options.storeFactory, config, groupIds });
 			if (why === null) return next();
 			return c.json(

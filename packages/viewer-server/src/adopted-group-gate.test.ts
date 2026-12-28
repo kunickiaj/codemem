@@ -9,6 +9,8 @@ import {
 	rememberAdoptedCoordinatorGroup,
 } from "@codemem/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { legacyTeamCandidateId } from "../../core/src/recipient-policy-identifiers.js";
+import { recordTeamCoordinatorLink } from "../../core/src/team-member-removal-lookup.js";
 import { ADOPTED_GROUP_ROUTES, type AdoptedGroupRule } from "./adopted-group-gate.js";
 import { createApp } from "./index.js";
 
@@ -116,7 +118,9 @@ const gated = (kind: AdoptedGroupRule["kind"]) =>
 
 async function send(key: string, body: Record<string, unknown> = {}, on = app()) {
 	const [method = "", path = ""] = key.split(" ");
-	const url = path.replace(":operationId", `share_${"0".repeat(40)}`).replace(/:\w+/gu, "group-a");
+	const url = path
+		.replace(":operationId", `share_${"0".repeat(40)}`)
+		.replace(/(?<=\/):\w+/gu, "group-a");
 	const response = await on.request(url, {
 		method,
 		headers: { "Content-Type": "application/json" },
@@ -219,6 +223,47 @@ describe("a route that is turned off", () => {
 		vi.mocked(fetch).mockClear();
 		expect(await refused(space, { label: "New name" })).toBe(false);
 		expect(fetch).not.toHaveBeenCalledWith(expect.stringMatching(/\/scopes$/u), expect.anything());
+	});
+});
+
+describe("a Team route on a device with an adopted group and an open one", () => {
+	const teamRoutes = gated("off").filter((key) => /:teamId|:candidateRef/u.test(key));
+
+	/** `group-a` is adopted and `group-b` isn't. Team `team-a` and `team-b` are theirs. */
+	function twoGroups() {
+		configure({ ...ADMIN, sync_coordinator_groups: ["group-a", "group-b"] });
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (input: RequestInfo | URL) =>
+				Response.json({
+					items: [],
+					group_access: String(input).includes("/group-a/") ? "adopted" : "open",
+				}),
+			),
+		);
+		for (const group of ["a", "b"])
+			recordTeamCoordinatorLink(store.db, {
+				teamId: `team-${group}`,
+				coordinatorId: URL,
+				groupId: `group-${group}`,
+				now: NOW,
+			});
+	}
+
+	const of = (key: string, group: "a" | "b") =>
+		key
+			.replace(":teamId", `team-${group}`)
+			.replace(":candidateRef", legacyTeamCandidateId(URL, `group-${group}`));
+
+	it.each(teamRoutes)("%s follows the Team's own group", async (key) => {
+		twoGroups();
+		expect(await refused(of(key, "a"))).toBe(true);
+		expect(await refused(of(key, "b"))).toBe(false);
+	});
+
+	it.each(teamRoutes)("%s is refused for a Team whose group isn't known", async (key) => {
+		twoGroups();
+		expect(await refused(key)).toBe(true);
 	});
 });
 
