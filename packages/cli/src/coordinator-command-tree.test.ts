@@ -21,7 +21,10 @@ describe("coordinator resource discovery", () => {
 	it.each([
 		{ group: "account", children: ["link"] },
 		{ group: "owner", children: ["enroll", "review", "qualify"] },
-		{ group: "group", children: ["create", "list", "grant-identity", "export-refusals"] },
+		{
+			group: "group",
+			children: ["create", "list", "grant-identity", "export-refusals", "preview-adoption"],
+		},
 		{
 			group: "device",
 			children: ["enroll", "list", "rename", "disable", "enable", "remove", "revoke"],
@@ -43,6 +46,7 @@ describe("coordinator resource discovery", () => {
 				"fill-coordinator-id",
 			],
 		},
+		{ group: "team", children: ["remove-person"] },
 		{ group: "grant", children: ["list", "revoke"] },
 		{ group: "invitation", children: ["create", "accept", "record-floor"] },
 		{ group: "request", children: ["list", "approve", "deny"] },

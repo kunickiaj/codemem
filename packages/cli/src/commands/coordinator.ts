@@ -66,11 +66,13 @@ import { buildCoordinatorInvitationCreateCommand } from "./coordinator-invitatio
 import { pairedDeliveryLossLines } from "./coordinator-join-preview.js";
 import { buildCoordinatorLinkAccountCommand } from "./coordinator-link-account.js";
 import { buildCoordinatorDeviceListCommand } from "./coordinator-list-removed.js";
+import { buildCoordinatorPreviewAdoptionCommand } from "./coordinator-preview-adoption.js";
 import { buildCoordinatorProjectCommand } from "./coordinator-project.js";
 import { buildCoordinatorQualifyOwnerCommand } from "./coordinator-qualify-owner.js";
 import { buildCoordinatorRecordTokenFloorCommand } from "./coordinator-record-token-floor.js";
 import { buildCoordinatorReviewDeviceOwnerCommand } from "./coordinator-review-device-owner.js";
 import { buildCoordinatorRevokeDeviceCommand } from "./coordinator-revoke-device.js";
+import { buildCoordinatorTeamRemovePersonCommand } from "./coordinator-team-remove-person.js";
 
 function readCoordinatorPublicKey(opts: { publicKey?: string; publicKeyFile?: string }): string {
 	const inline = String(opts.publicKey ?? "").trim();
@@ -321,6 +323,12 @@ function coordinatorResource(name: string, description: string): Command {
 	return new Command(name).configureHelp(helpStyle).description(description);
 }
 
+function buildDomainResource(): Command {
+	return coordinatorResource("domain", "Manage Sharing domains and device access").addCommand(
+		buildCoordinatorDomainAccessCommand(),
+	);
+}
+
 function createCoordinatorResources() {
 	const cmd = coordinatorResource("coordinator", "Manage coordinator accounts and access");
 	const account = coordinatorResource("account", "Link accounts to existing Identities");
@@ -332,13 +340,14 @@ function createCoordinatorResources() {
 	const group = coordinatorResource("group", "Manage coordinator groups and enrollment grants");
 	group.addCommand(buildCoordinatorGrantIdentityGroupCommand());
 	group.addCommand(buildCoordinatorExportRefusalsCommand());
+	group.addCommand(buildCoordinatorPreviewAdoptionCommand());
 	const device = coordinatorResource("device", "Manage device enrollment and revocation")
 		.addCommand(buildCoordinatorRevokeDeviceCommand())
 		.addCommand(buildCoordinatorEnableDeviceCommand());
-	const domain = coordinatorResource(
-		"domain",
-		"Manage Sharing domains and device access",
-	).addCommand(buildCoordinatorDomainAccessCommand());
+	const domain = buildDomainResource();
+	const team = coordinatorResource("team", "Manage the people in a Team").addCommand(
+		buildCoordinatorTeamRemovePersonCommand(),
+	);
 	const invitation = coordinatorResource(
 		"invitation",
 		"Create, review, and accept coordinator invitations",
@@ -362,6 +371,7 @@ function createCoordinatorResources() {
 	cmd.addCommand(group);
 	cmd.addCommand(device);
 	cmd.addCommand(domain);
+	cmd.addCommand(team);
 	cmd.addCommand(invitation);
 	cmd.addCommand(request);
 	cmd.addCommand(grant);

@@ -147,11 +147,6 @@ it.each([
 			mocks.listSpaces.mockRejectedValue(new RemoteCoordinatorRequestError(404, "group_not_found")),
 	],
 	[
-		"for a group without Spaces",
-		"group_without_spaces",
-		() => mocks.listSpaces.mockResolvedValue([]),
-	],
-	[
 		"when the coordinator can't be reached",
 		"refusal_export_failed",
 		() => mocks.listSpaces.mockRejectedValue(new Error("fetch failed: secret detail")),
@@ -165,6 +160,13 @@ it.each([
 	expect(output().message).not.toContain("secret detail");
 	expect(process.exitCode).toBe(1);
 	expect(existsSync(file)).toBe(false);
+});
+
+it("writes the file for a group whose Spaces are all archived", async () => {
+	mocks.listSpaces.mockResolvedValue([]);
+	await run();
+	expect(process.exitCode).toBeUndefined();
+	expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ spaces: [] });
 });
 
 it("says so when the database has no sync device", async () => {

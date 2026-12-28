@@ -500,6 +500,11 @@ async function assertProjectInviteLinkVisibility() {
 	expect(store.listInvites).not.toHaveBeenCalled();
 }
 
+async function expectOpenSpaceList(res: Response, items: unknown[]) {
+	expect(res.headers.get("Cache-Control")).toBe("no-store");
+	expect(await res.json()).toEqual({ items, group_access: "open", refuses_job_endings: true });
+}
+
 describe("createCoordinatorApp dependency injection", () => {
 	it("uses injected admin secret and store factory for admin routes", async () => {
 		const store = createMockStore({
@@ -2697,7 +2702,7 @@ describe("createCoordinatorApp dependency injection", () => {
 		});
 
 		expect(res.status).toBe(200);
-		expect(await res.json()).toEqual({ items: [scope], group_access: "open" });
+		await expectOpenSpaceList(res, [scope]);
 		expect(store.listScopes).toHaveBeenCalledWith({ groupId: "g1", includeInactive: false });
 	});
 

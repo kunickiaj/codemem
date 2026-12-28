@@ -1,5 +1,9 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { rememberAdoptedCoordinatorGroup } from "./coordinator-adopted-groups.js";
 import { reconcileCoordinatorEnrollmentSnapshot } from "./coordinator-enrollment-reconciler.js";
 import {
 	commitDeviceIdentityBindings,
@@ -3921,3 +3925,313 @@ function insertDirectRecipient(
 		 ) VALUES (?, 'identity', ?, 'active', 'test', '1', 'native', ?, ?, ?)`,
 	).run(PROJECT, identityId, `recipient:${identityId}`, now, now);
 }
+
+const reconcileAdopted = (
+	db: InstanceType<typeof Database>,
+	effects: RecipientPolicyReconcilerEffects,
+) =>
+	reconcileRecipientPolicyProject(
+		db,
+		{ canonicalProjectIdentity: PROJECT, leaseOwner: "worker-adopted" },
+		effects,
+	);
+
+describe("a Project whose group the coordinator has adopted", () => {
+	it("gets no request and no local refusal, and stays active", async () => {
+		const db = new Database(":memory:");
+		try {
+			initTestSchema(db);
+			insertPolicyGraph(db);
+			insertActiveAuthority(db);
+			// One member that the records don't expect, and one device that is missing.
+			const { calls, effects } = harness(["device-keep", "device-old"]);
+			effects.groupAdopted = vi.fn(async () => true);
+
+			const outcome = await reconcileAdopted(db, effects);
+
+			expect(outcome).toMatchObject({
+				status: "waiting",
+				safeErrorCode: "recipient_policy_group_adopted",
+				grantedDeviceIds: [],
+				revokedDeviceIds: [],
+			});
+			expect(calls).toEqual([]);
+			expect(effects.listBoundaryEnrollments).not.toHaveBeenCalled();
+			expect(effects.groupAdopted).toHaveBeenCalledExactlyOnceWith({
+				canonicalProjectIdentity: PROJECT,
+				scopeId: SCOPE,
+			});
+			expect(db.prepare("SELECT COUNT(*) FROM recipient_policy_deny_overlays").pluck().get()).toBe(
+				0,
+			);
+			expect(
+				db
+					.prepare(
+						"SELECT authority_state, last_attempt_at IS NOT NULL AS tried FROM recipient_policy_authority_states",
+					)
+					.get(),
+			).toEqual({ authority_state: "active", tried: 1 });
+		} finally {
+			db.close();
+		}
+	});
+
+	it("changes members as before while the group isn't adopted", async () => {
+		const db = new Database(":memory:");
+		try {
+			initTestSchema(db);
+			insertPolicyGraph(db);
+			insertActiveAuthority(db);
+			const { calls, effects } = harness(["device-keep", "device-old"]);
+			effects.groupAdopted = async () => false;
+
+			await reconcileAdopted(db, effects);
+
+			expect(calls).toContain("revoke:device-old");
+			expect(calls).toContain("grant:device-new");
+		} finally {
+			db.close();
+		}
+	});
+
+	it("gets no new Space", async () => {
+		const db = new Database(":memory:");
+		try {
+			initTestSchema(db);
+			insertPolicyGraph(db);
+			db.prepare("DELETE FROM project_scope_mappings").run();
+			db.prepare("UPDATE project_recipients SET provenance = 'user'").run();
+			const { calls, effects } = harness([]);
+			effects.groupAdopted = vi.fn(async () => true);
+			effects.provisionBoundary = vi.fn(async () => {});
+
+			const outcome = await reconcileAdopted(db, effects);
+
+			expect(outcome.safeErrorCode).toBe("recipient_policy_group_adopted");
+			expect(effects.provisionBoundary).not.toHaveBeenCalled();
+			expect(effects.groupAdopted).toHaveBeenCalledExactlyOnceWith({
+				canonicalProjectIdentity: PROJECT,
+				scopeId: null,
+			});
+			expect(calls).toEqual([]);
+		} finally {
+			db.close();
+		}
+	});
+});
+
+const seeAdoption = (db: InstanceType<typeof Database>) =>
+	rememberAdoptedCoordinatorGroup(db, { coordinatorUrl: "coord", groupId: "group" });
+
+describe("a pass that is running when its group is adopted", () => {
+	it.each([
+		["the member list", "snapshot", ["device-keep", "device-old"]],
+		["the device list", "listBoundaryEnrollments", ["device-keep", "device-new"]],
+	] as const)(
+		"refuses nothing once another pass saw it while %s loaded",
+		async (_n, read, active) => {
+			const db = new Database(":memory:");
+			try {
+				initTestSchema(db);
+				insertPolicyGraph(db);
+				insertActiveAuthority(db);
+				const { calls, effects } = harness([...active]);
+				// One enrolled device is disabled, which the job would also refuse locally.
+				const enrolled = await effects.listBoundaryEnrollments({
+					canonicalProjectIdentity: PROJECT,
+					scopeId: SCOPE,
+				});
+				const disabled = enrolled.map((device) => ({
+					...device,
+					enabled: device.deviceId !== "device-new",
+				}));
+				vi.mocked(effects.listBoundaryEnrollments).mockResolvedValue(disabled);
+				const load = vi.mocked(effects[read]).getMockImplementation() as never as (
+					input: unknown,
+				) => Promise<never>;
+				vi.mocked(effects[read]).mockImplementation((async (input: unknown) => {
+					seeAdoption(db);
+					return await load(input);
+				}) as never);
+				effects.groupAdopted = async () => false;
+
+				const outcome = await reconcileAdopted(db, effects);
+
+				expect(outcome.safeErrorCode).toBe("recipient_policy_group_adopted");
+				expect(listRecipientPolicyDenyOverlays(db, PROJECT)).toEqual([]);
+				expect(calls.filter((call) => /^(revoke|grant):/u.test(call))).toEqual([]);
+			} finally {
+				db.close();
+			}
+		},
+	);
+
+	it.each([
+		["the adoption read", "groupAdopted"],
+		["the member list load", "snapshot"],
+		["the device list load", "listBoundaryEnrollments"],
+	] as const)("writes no refusal after losing its lease during %s", async (_name, read) => {
+		const db = new Database(":memory:");
+		try {
+			initTestSchema(db);
+			insertPolicyGraph(db);
+			insertActiveAuthority(db);
+			const { calls, effects } = harness(["device-keep", "device-old"]);
+			effects.groupAdopted = vi.fn(async () => false);
+			const slow = effects[read] as ReturnType<typeof vi.fn>;
+			const load = slow.getMockImplementation() as (input: unknown) => Promise<unknown>;
+			slow.mockImplementation(async (input: unknown) => {
+				const answer = await load(input);
+				effects.now = () => new Date(BASE_TIME + 86_400_000).toISOString();
+				return answer;
+			});
+
+			const outcome = await reconcileAdopted(db, effects);
+
+			expect(outcome.safeErrorCode).toBe("recipient_policy_lease_lost");
+			if (read !== "listBoundaryEnrollments") {
+				expect(listRecipientPolicyDenyOverlays(db, PROJECT)).toEqual([]);
+				expect(calls.filter((call) => /^(revoke|grant):/u.test(call))).toEqual([]);
+			}
+		} finally {
+			db.close();
+		}
+	});
+});
+
+/** Whether another connection could write now. */
+function canWrite(db: InstanceType<typeof Database>): boolean {
+	try {
+		db.exec("BEGIN IMMEDIATE; ROLLBACK");
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+describe("a running pass after adoption is seen", () => {
+	it("holds the write lock while it reads the adoption record to stage a refusal", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "codemem-reconciler-lock-"));
+		const path = join(directory, "device.sqlite");
+		const writable: boolean[] = [];
+		const db: InstanceType<typeof Database> = new Database(path, {
+			verbose: (sql) => {
+				if (db.inTransaction && String(sql).includes("adopted_coordinator_groups"))
+					writable.push(canWrite(other));
+			},
+		});
+		const other = new Database(path, { timeout: 0 });
+		try {
+			initTestSchema(db);
+			insertPolicyGraph(db);
+			insertActiveAuthority(db);
+			// One member is withdrawn by policy and one by a disabled enrollment.
+			const { effects } = harness(["device-keep", "device-old", "device-new"]);
+			const enrolled = await effects.listBoundaryEnrollments({
+				canonicalProjectIdentity: PROJECT,
+				scopeId: SCOPE,
+			});
+			vi.mocked(effects.listBoundaryEnrollments).mockResolvedValue(
+				enrolled.map((device) => ({ ...device, enabled: device.deviceId !== "device-new" })),
+			);
+			effects.groupAdopted = async () => false;
+
+			await reconcileAdopted(db, effects);
+
+			expect(writable.length).toBeGreaterThan(1);
+			expect(writable).not.toContain(true);
+		} finally {
+			other.close();
+			db.close();
+			rmSync(directory, { recursive: true, force: true });
+		}
+	});
+
+	it.each([
+		["device-keep", "a member that is expected", 1],
+		["device-gone", "a device that isn't a member", 2],
+	])("lifts no refusal of %s, %s, once adoption was seen", async (deviceId, _name, seenAtRead) => {
+		const db = new Database(":memory:");
+		try {
+			initTestSchema(db);
+			insertPolicyGraph(db);
+			insertActiveAuthority(db);
+			putRecipientPolicyDenyOverlay(db, {
+				canonicalProjectIdentity: PROJECT,
+				scopeId: SCOPE,
+				deviceId,
+				generation: 1,
+				reasonCode: "pending_revoke",
+				now: new Date(BASE_TIME).toISOString(),
+			});
+			const { effects } = harness(["device-keep", "device-new"]);
+			const slow = effects.snapshot as ReturnType<typeof vi.fn>;
+			const load = slow.getMockImplementation() as (input: unknown) => Promise<unknown>;
+			let reads = 0;
+			slow.mockImplementation(async (input: unknown) => {
+				reads += 1;
+				if (reads === seenAtRead) seeAdoption(db);
+				return await load(input);
+			});
+			effects.groupAdopted = async () => false;
+
+			const outcome = await reconcileAdopted(db, effects);
+
+			expect(outcome.safeErrorCode).toBe("recipient_policy_group_adopted");
+			expect(listRecipientPolicyDenyOverlays(db, PROJECT)).toEqual([
+				expect.objectContaining({ deviceId }),
+			]);
+		} finally {
+			db.close();
+		}
+	});
+
+	it("moves no memory into a new Space once adoption was seen", async () => {
+		const db = new Database(":memory:");
+		try {
+			initTestSchema(db);
+			insertPolicyGraph(db);
+			db.prepare("DELETE FROM project_scope_mappings").run();
+			db.prepare("UPDATE project_recipients SET provenance = 'user'").run();
+			const { effects } = harness([]);
+			effects.groupAdopted = async () => false;
+			const moved = vi.fn();
+			effects.provisionBoundary = async (input) => {
+				const members = await input.reconcileMembers(SCOPE);
+				seeAdoption(db);
+				members.assertCurrent();
+				moved();
+			};
+
+			const outcome = await reconcileAdopted(db, effects);
+
+			expect(outcome.safeErrorCode).toBe("recipient_policy_group_adopted");
+			expect(moved).not.toHaveBeenCalled();
+		} finally {
+			db.close();
+		}
+	});
+
+	it("runs no step of a new Space when the group is adopted meanwhile", async () => {
+		const db = new Database(":memory:");
+		try {
+			initTestSchema(db);
+			insertPolicyGraph(db);
+			db.prepare("DELETE FROM project_scope_mappings").run();
+			db.prepare("UPDATE project_recipients SET provenance = 'user'").run();
+			const { effects } = harness([]);
+			const create = vi.fn(async () => {});
+			effects.groupAdopted = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+			effects.provisionBoundary = async (input) => {
+				await input.runStep("managed_boundary:project", "scope-new", create);
+			};
+
+			const outcome = await reconcileAdopted(db, effects);
+
+			expect(outcome.safeErrorCode).toBe("recipient_policy_group_adopted");
+			expect(create).not.toHaveBeenCalled();
+		} finally {
+			db.close();
+		}
+	});
+});

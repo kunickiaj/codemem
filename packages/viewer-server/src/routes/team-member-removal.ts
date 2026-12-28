@@ -96,6 +96,7 @@ function removalContext(
 		},
 		localIdentityId: store.actorId ?? null,
 		localDeviceId: store.deviceId ?? null,
+		signer: { dbPath: store.dbPath },
 		actions: options.actions,
 	};
 }

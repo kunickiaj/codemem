@@ -15,7 +15,7 @@ The visible roots are `memory`, `session`, `service`, `status`, `sync`,
 | `service` | `start`, `stop`, `restart`, `status` | Run and inspect the local viewer, sync, ingestion, and maintenance service. |
 | `status` | — | Alias for `service status`. |
 | `sync` | `enable`, `disable`, `peers`, `peers remove`, `peers confirm`, `peers approve-key`, `pair`, `once`, `attempts`, `doctor`, `relay-keys`, `approve-relay-key`, `bootstrap`, `connect`, `rejoin` | Configure and diagnose peer-to-peer sync. |
-| `coordinator` | `account link`; `owner enroll`, `review`, `qualify`; `group grant-identity`, `create`, `list`; `device revoke`, `enroll`, `list`, `rename`, `disable`, `enable`, `remove`; `domain list`, `create`, `update`, `members`, `grant`, `revoke`, `access`; `grant list`, `revoke`; `invitation create`, `accept`; `request list`, `approve`, `deny`; `schema diagnose-team`, `upgrade-auth`, `upgrade-account`, `baseline-d1`; `serve` | Administer a self-hosted coordinator. |
+| `coordinator` | `account link`; `owner enroll`, `review`, `qualify`; `group grant-identity`, `create`, `list`; `device revoke`, `enroll`, `list`, `rename`, `disable`, `enable`, `remove`; `domain list`, `create`, `update`, `members`, `grant`, `revoke`, `access`; `team remove-person`; `grant list`, `revoke`; `invitation create`, `accept`; `request list`, `approve`, `deny`; `schema diagnose-team`, `upgrade-auth`, `upgrade-account`, `baseline-d1`; `serve` | Administer a self-hosted coordinator. |
 | `maintenance` | `database init`, `vacuum`, `stats`, `prune-events`, `prune-history`, `prune-retrieval-ledger`; `memory prune`, `deduplicate`, `redact-secrets`; `project rename <old> <new>`, `normalize`, `relabel`; `embeddings`; `backfill tags`, `dedup-keys`, `narrative`, `structured`; `status` | Run storage, memory, embedding, project, and backfill maintenance. |
 | `diagnostics` | `memory roles`, `compare`, `artifacts`, `relink`, `relink-plan`; `extraction report`, `replay`, `benchmark`; `capture status`, `retry`, `check`, `list-rejected`, `show-rejected`, `recover-rejected` | Inspect retrieval, extraction, and capture state. |
 | `config` | `workspace`, `where` | Update workspace configuration or show the configuration file path. |
@@ -346,6 +346,30 @@ Run it on an enrolled device that has the admin secret.
 - It saves nothing while this device's own sharing records refuse a device that
   would get access. No option skips that.
 - With `--json`, or without a terminal, it only shows the preview.
+
+Use `codemem coordinator group preview-adoption <group>` to see what would change
+if the coordinator managed who is in the group's Spaces: who keeps access, who
+loses it for good, and everything that has to be settled first. It changes
+nothing, and no command adopts a group yet. Run it on an enrolled device that has
+the admin secret. It reads that device's records itself. For every other device
+with the admin secret, run `export-refusals` there and add its file with
+`--export <file>`, once for each file. `--json` prints the coordinator's whole
+answer, described in
+[Preview an adoption](contracts/coordinator-group-access.md#preview-an-adoption).
+
+Use `codemem coordinator team remove-person <team> <person>` on an admin device to
+remove a person from a Team for good. It shows their devices and the Team's unused
+invitations, then asks before it changes anything. The removal is the same as
+**Remove member** in the Viewer.
+
+In a group whose Spaces the coordinator manages, it also ends the access that the
+person's devices have of their own. Spaces with the Team's Projects are included,
+and it asks about each other Space, and about each device that is also recorded as
+somebody else's. Use `--keep-space <scope-id>` not to take their devices out of a
+Space. Removing the person from the Team can still end a device's access there, so
+check it with `coordinator domain access`. If a Space can't be saved or checked, the
+command names the devices that may still have access and exits with 1. Run it again
+to finish. With `--json`, or without a terminal, it only shows the preview.
 
 Use `codemem coordinator device list --removed` to list active removals in the
 local coordinator database. Add a group ID to filter the list. To read from a
