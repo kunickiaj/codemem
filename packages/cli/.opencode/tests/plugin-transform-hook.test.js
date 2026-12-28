@@ -3150,15 +3150,17 @@ describe("OpenCode transform-time injection", () => {
 
 	test.each([
 		["write 404", 404, "retrieval_ledger_write_failed", "attempt_not_found"],
-		["delivery 503", 503, "retrieval_ledger_delivery_write_failed", "storage_unavailable"],
 		["recall 422", 422, "automatic_recall_write_failed", "attempt_not_found"],
 		["recall 409", 409, "automatic_recall_write_failed", "idempotency_conflict"],
-	])("treats a structured ledger %s as terminal without arming pack backoff", async (
+		["delivery 503", 503, "retrieval_ledger_delivery_write_failed", "storage_unavailable"],
+	])("handles a structured ledger %s without arming pack backoff", async (
 		_label,
 		status,
 		errorCode,
 		reason,
 	) => {
+		// A busy database is no refusal, so the CLI writes that one record.
+		const busy = reason === "storage_unavailable";
 		// Arrange
 		process.env.CODEMEM_VIEWER = "1";
 		process.env.CODEMEM_VIEWER_AUTO = "0";
@@ -3196,7 +3198,7 @@ describe("OpenCode transform-time injection", () => {
 
 		// Assert
 		expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/api/pack"))).toHaveLength(2);
-		expect(spawnMock.mock.calls.filter(isPackOrLedgerSpawn)).toEqual([]);
+		expect(spawnMock.mock.calls.filter(isPackOrLedgerSpawn)).toHaveLength(busy ? 1 : 0);
 	});
 
 	test.each([
