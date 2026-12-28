@@ -45,6 +45,8 @@ it("lists every statement that writes a Space membership", () => {
 		"core/src/coordinator-legacy-device-ownership.ts": ["UPDATE"],
 		"core/src/coordinator-membership-enrollment.ts": ["INSERT INTO"],
 		"core/src/coordinator-project-move-commit.ts": ["INSERT INTO"],
+		// Sets only the coordinator ID. It refuses a managed or frozen group, and a member who would become current.
+		"core/src/coordinator-space-coordinator-id.ts": ["UPDATE"],
 		"core/src/coordinator-space-membership-write.ts": ["UPDATE", "INSERT INTO"],
 		"core/src/d1-coordinator-store.ts": ["UPDATE"],
 	});

@@ -108,6 +108,7 @@ import { type CoordinatorRelayInfo, relayInfoByGroup } from "./coordinator-relay
 import { isCurrentScopeMember } from "./coordinator-scope-authorization.js";
 import { scopeAuthorizationResponse } from "./coordinator-scope-authorization-response.js";
 import { registerCoordinatorSpaceAudienceRoutes } from "./coordinator-space-audience-route.js";
+import { registerCoordinatorSpaceCoordinatorIdRoutes } from "./coordinator-space-coordinator-id-route.js";
 import type {
 	CoordinatorBootstrapGrantAuthorizationError,
 	CoordinatorBootstrapGrantAuthorizationInput,
@@ -182,6 +183,11 @@ export interface CreateCoordinatorAppOptions {
 	browserAuth?: CoordinatorAppBrowserAuthOptions;
 	/** Server-owned recipient namespace only; does not enable authentication or grant authority. */
 	recipientInviteCoordinatorId?: string;
+	/**
+	 * The coordinator's own ID, when no account settings name it. New Spaces get it, and it can be
+	 * filled in on older ones. It has no other use.
+	 */
+	spaceCoordinatorId?: string;
 	accountChanges?: CoordinatorDeviceAccountChangeOptions;
 	deviceRevocation?: CoordinatorDeviceRevocationContext;
 	relayAdmission?: CoordinatorRelayAdmissionOptions;
@@ -227,10 +233,8 @@ function authenticationUnavailableResponse(): Response {
 	});
 }
 
-function recipientInviteContext(
-	opts: CreateCoordinatorAppOptions,
-	token: string,
-): { token: string; coordinatorId?: string } {
+/** Throws when the configuration names no valid ID, or two different ones. */
+function configuredCoordinatorId(opts: CreateCoordinatorAppOptions): string | undefined {
 	const ready = opts.browserAuth?.kind === "ready" ? opts.browserAuth : undefined;
 	const config = ready?.auth.storeConfig ?? opts.authLink?.config;
 	const coordinatorId = opts.recipientInviteCoordinatorId;
@@ -242,9 +246,31 @@ function recipientInviteContext(
 			)
 		)
 			throw new Error("device_ownership_authorization_unavailable");
-		return { token, coordinatorId };
+		return coordinatorId;
 	}
-	return config ? { token, coordinatorId: config.coordinatorId } : { token };
+	return config?.coordinatorId;
+}
+
+function recipientInviteContext(
+	opts: CreateCoordinatorAppOptions,
+	token: string,
+): { token: string; coordinatorId?: string } {
+	const coordinatorId = configuredCoordinatorId(opts);
+	return coordinatorId === undefined ? { token } : { token, coordinatorId };
+}
+
+/** The coordinator's own ID, from its configuration, or the one that is named. Null without either. */
+export function spaceCoordinatorId(
+	opts: CreateCoordinatorAppOptions,
+	named: string | null = null,
+): string | null {
+	if (named !== null) return named;
+	try {
+		const id = configuredCoordinatorId(opts) ?? opts.spaceCoordinatorId;
+		return isAuthControllerId(id) ? id : null;
+	} catch {
+		return null;
+	}
 }
 
 function accountChangeOptions(
@@ -377,7 +403,7 @@ function presenceCapabilities(value: unknown): Record<string, unknown> | undefin
 	return value as Record<string, unknown>;
 }
 
-/** ADR 0009 Project-to-Space records: admin writes and Space members' signed reads. */
+/** The admin's changes to Spaces, and Space members' signed reads of Project records (ADR 0009). */
 function registerSpaceRoutes(
 	app: Hono,
 	opts: CreateCoordinatorAppOptions,
@@ -390,6 +416,8 @@ function registerSpaceRoutes(
 	};
 	registerCoordinatorProjectSpaceRoutes(app, signed);
 	registerCoordinatorSpaceAudienceRoutes(app, signed);
+	const coordinatorId = spaceCoordinatorId(opts);
+	registerCoordinatorSpaceCoordinatorIdRoutes(app, { ...admin, coordinatorId });
 	registerCoordinatorTeamRosterRoutes(app, signed);
 }
 
@@ -2191,7 +2219,7 @@ export function createCoordinatorApp(
 				label,
 				kind: optionalString(data, "kind"),
 				authorityType: optionalString(data, "authority_type"),
-				coordinatorId: optionalString(data, "coordinator_id"),
+				coordinatorId: spaceCoordinatorId(opts, optionalString(data, "coordinator_id")),
 				groupId,
 				manifestIssuerDeviceId: optionalString(data, "manifest_issuer_device_id"),
 				membershipEpoch,

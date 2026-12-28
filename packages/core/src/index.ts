@@ -163,6 +163,7 @@ export {
 	coordinatorListScopeMembershipsAction,
 	coordinatorListScopesAction,
 	coordinatorQualifyOwnerAction,
+	coordinatorRemoteTarget,
 	coordinatorRemoveDeviceAction,
 	coordinatorRenameDeviceAction,
 	coordinatorRenameGroupAction,
@@ -461,6 +462,11 @@ export {
 	type SignedAdminRequestOptions,
 	signedAdminRequest,
 } from "./coordinator-signed-admin-request.js";
+export {
+	coordinatorSpaceCoordinatorIdAction,
+	SpaceCoordinatorIdError,
+	type SpaceCoordinatorIdPreview,
+} from "./coordinator-space-coordinator-id-client.js";
 export type {
 	CoordinatorAuthorizedNonceResult,
 	CoordinatorBootstrapGrantAuthorizationError,

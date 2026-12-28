@@ -87,6 +87,44 @@ Teams, verified identities, linking a device to a person and choosing a person a
 recipient require a coordinator. A managed install does not become a basic peer
 install when its coordinator goes offline.
 
+### Fill in a missing coordinator ID
+
+A Sharing domain created without a coordinator ID still syncs, but a coordinator can only manage the
+access of domains that name it. `fill-coordinator-id` writes the coordinator's own ID on the domain and on
+its members. Roles, statuses and epochs don't change, and no device gains or loses access.
+
+```fish
+codemem coordinator domain fill-coordinator-id team-alpha acme-work
+```
+
+The command talks to a running coordinator, with the URL and admin secret from the codemem config, or the
+secret from `CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET`. It shows the members and asks before it writes. With
+`--json`, or outside a terminal, it only prints the preview. Run it again with `--digest <digest>` to
+write exactly that preview. `--undo` takes the ID out of the domain and all its members again, also those
+who joined later.
+
+It changes nothing and names the reason when:
+
+- the coordinator has no ID in its configuration. The Cloudflare coordinator uses `coordinatorId` from its
+  browser authentication settings, and `codemem coordinator serve` takes `--coordinator-id`
+- the domain already has an ID, or another domain of the group has a different one. An undo needs the
+  domain to have this coordinator's ID
+- a member already has an ID, or for an undo a different one
+- the change would make a member current, or end that
+- the coordinator manages the domain's access, or is about to
+- after the preview, the domain or its members changed, the group was archived, or its other domains'
+  coordinator IDs changed
+
+A device that is reading the domain's members at that moment can miss that one refresh, and with it the
+relay. It keeps its last answer, and its next sync pass works.
+
+Before an undo, let every device sync once on 0.47 or newer. Older versions stored the domain's ID as the
+coordinator sent it. If that wasn't the device's own coordinator URL, the device can't refresh after the undo.
+Fill the ID in again, let the device sync, then undo.
+
+Don't use `domain update --coordinator-id` for this. It ends the access of every member until you grant it
+again.
+
 ## Built-in coordinator service
 
 The preferred self-hosted deployment path is the first-party TypeScript coordinator service shipped in the main
@@ -105,6 +143,7 @@ codemem coordinator device list team-alpha --db-path ~/.codemem/coordinator.sqli
 codemem coordinator domain list team-alpha --db-path ~/.codemem/coordinator.sqlite
 codemem coordinator domain create team-alpha acme-work --label "Acme Work" --db-path ~/.codemem/coordinator.sqlite
 codemem coordinator domain update team-alpha acme-work --label "Acme Work" --db-path ~/.codemem/coordinator.sqlite
+codemem coordinator domain fill-coordinator-id team-alpha acme-work
 codemem coordinator domain members team-alpha acme-work --db-path ~/.codemem/coordinator.sqlite
 codemem coordinator domain grant team-alpha acme-work <device-id> --effect-id <effect-id> --db-path ~/.codemem/coordinator.sqlite
 codemem coordinator domain revoke team-alpha acme-work <device-id> --effect-id <effect-id> --db-path ~/.codemem/coordinator.sqlite

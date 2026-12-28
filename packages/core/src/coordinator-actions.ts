@@ -131,7 +131,7 @@ const PROJECT_INVITE_SYNC_DEFAULTS = {
 	port: 7337,
 } as const;
 
-function stripTrailingSlashes(value: string): string {
+export function stripTrailingSlashes(value: string): string {
 	let end = value.length;
 	while (end > 0 && value.charCodeAt(end - 1) === 47) end--;
 	return end === value.length ? value : value.slice(0, end);
@@ -259,7 +259,8 @@ function updateInviteConfig(opts: {
 	};
 }
 
-function coordinatorRemoteTarget(config = readCodememConfigFile()): {
+/** The admin secret in the environment comes before the one in the config. */
+export function coordinatorRemoteTarget(config = readCodememConfigFile()): {
 	remoteUrl: string | null;
 	adminSecret: string | null;
 } {
