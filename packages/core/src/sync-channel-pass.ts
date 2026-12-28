@@ -1063,7 +1063,7 @@ function failedPullResult(
 	// Only guidance composed here from a checked refusal is kept. Peer text never is.
 	const guidance = result.entryTooLarge ? syncEntryTooLargeMessage(result.entryTooLarge) : null;
 	const error = guidance ? `channel pull failed: ${guidance}` : "channel pull failed";
-	return failedResult(result, options.factory, error);
+	return failedResult({ ...result, peerAnswered: true }, options.factory, error);
 }
 
 function completeChannelPull(context: Context, boundary: SyncChannelBoundary): void {
@@ -1089,6 +1089,7 @@ function failedChannelExchange(
 ): SyncScopeResult {
 	if (error instanceof TransferPausedError && channelPostScopeEnabled(options))
 		return pausedChannelPost(result);
+	if (phase.established) result = { ...result, peerAnswered: true };
 	if (phase.established)
 		recordSyncTransferObservation(
 			options.db,

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
+import * as httpClient from "./peer-http-client.js";
 import { createRelayPeerClient } from "./relay-peer-client.js";
 import { relayAudienceId, relayBodyDigest } from "./relay-service-proof.js";
 import * as channelPass from "./sync-channel-pass.js";
@@ -14,6 +15,8 @@ import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { ensureDeviceIdentity } from "./sync-identity.js";
 import { runSyncPass } from "./sync-orchestration.js";
 import { outdatedPeers } from "./sync-outdated-peers.js";
+import * as syncPass from "./sync-pass.js";
+import * as spaceRequest from "./sync-scope-protocol.js";
 import { initTestSchema } from "./test-utils.js";
 
 let db: Database.Database;
@@ -78,14 +81,14 @@ afterEach(async () => {
 
 const NAMED = [{ peer_device_id: "peer", label: "Study laptop [31m" }];
 
-async function passWithRelay(relayOk: boolean) {
+async function passWithRelay(relayOk: boolean, failure: { peerAnswered?: true } = {}) {
 	vi.spyOn(channelPass, "syncScopedChannelOnce").mockResolvedValue({
 		ok: relayOk,
 		scope_id: "space",
 		opsIn: 0,
 		opsOut: 0,
 		bootstrapped: false,
-		...(!relayOk && { error: "relay_handshake_failed" }),
+		...(!relayOk && { error: "relay_handshake_failed", ...failure }),
 	});
 	return runSyncPass(db, "peer", {
 		keysDir,
@@ -105,6 +108,62 @@ it("still names it when the relay handshake fails too", async () => {
 
 	expect(result.transport).toBe("relay");
 	expect(outdatedPeers(db)).toEqual(NAMED);
+});
+
+it("keeps the relay's error once the peer has answered over the relay", async () => {
+	const result = await passWithRelay(false, { peerAnswered: true });
+
+	expect(result.error).toBe("relay_handshake_failed");
+	expect(outdatedPeers(db)).toEqual([]);
+});
+
+/** A relay pass whose requests after the status check get `afterStatus`. */
+async function channelPassAnswering(afterStatus: () => [number, Record<string, unknown>]) {
+	const boundary = {
+		scope_id: "space",
+		generation: 1,
+		snapshot_id: "snapshot",
+		baseline_cursor: null,
+		retained_floor_cursor: null,
+	};
+	vi.spyOn(httpClient, "createPeerHttpExecutor").mockReturnValue(async (_method, url) => {
+		if (!url.includes("/v1/status")) return afterStatus();
+		return [
+			200,
+			{
+				device_id: "peer",
+				fingerprint: fingerprintPublicKey(CANONICAL_PUBLIC_KEY),
+				protocol_version: "2",
+				sync_capability: "scoped",
+				authorized_scopes: [{ scope_id: "space", sync_reset: boundary }],
+				sync_reset: boundary,
+			},
+		];
+	});
+	// Space membership has its own tests. This one is about where the pass failed.
+	vi.spyOn(spaceRequest, "parseSyncScopeRequest").mockReturnValue({ ok: true } as never);
+	return channelPass.syncScopedChannelOnce({
+		db,
+		peerDeviceId: "peer",
+		scopeId: "space",
+		logicalOrigin: "https://peer.invalid",
+		factory: { open: vi.fn() },
+		keysDir,
+	});
+}
+
+it("marks a refused pull after the status check as answered", async () => {
+	const result = await channelPassAnswering(() => [500, {}]);
+
+	expect(result).toMatchObject({ ok: false, peerAnswered: true });
+});
+
+it("marks an error thrown after the status check as answered", async () => {
+	vi.spyOn(syncPass, "syncScopedPeerPull").mockRejectedValue(new Error("dropped"));
+
+	const result = await channelPassAnswering(() => [500, {}]);
+
+	expect(result).toMatchObject({ ok: false, peerAnswered: true });
 });
 
 it("stops naming it once a sync gets through", async () => {
