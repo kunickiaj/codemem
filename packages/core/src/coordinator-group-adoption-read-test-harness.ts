@@ -14,10 +14,7 @@ import {
 	snapshot,
 	turnOff,
 } from "./coordinator-audience-derivation-test-harness.js";
-import {
-	type AdoptionRequest,
-	groupAdoptionOperations,
-} from "./coordinator-group-adoption-read.js";
+import { type AdoptionRequest, previewGroupAdoption } from "./coordinator-group-adoption-read.js";
 import { audienceBackend, denySpace } from "./coordinator-space-audience-plan-test-harness.js";
 
 type Context = AudienceContext;
@@ -36,7 +33,10 @@ export const exportFor = (
 	teams,
 });
 
-const exportedTeam = (teamId: string, changes: Partial<ExportedTeam> = {}): ExportedTeam => ({
+export const exportedTeam = (
+	teamId: string,
+	changes: Partial<ExportedTeam> = {},
+): ExportedTeam => ({
 	teamId,
 	state: "active",
 	group: "this_group",
@@ -53,7 +53,7 @@ async function preview(context: Context, change: Partial<AdoptionRequest> = {}) 
 	const { groupId, coordinatorId } = context.scope;
 	const before = await snapshot(context.db);
 	const exports = [exportFor(context)];
-	const result = await groupAdoptionOperations(audienceBackend(context.db)).preview({
+	const result = await previewGroupAdoption(audienceBackend(context.db), {
 		groupId,
 		coordinatorId,
 		exports,
@@ -72,7 +72,7 @@ async function planned(context: Context, change: Partial<AdoptionRequest> = {}) 
 const refused = (reason: string, detail: object = {}) => ({ kind: "refused", reason, ...detail });
 
 /** Six devices with a membership, of which the coordinator itself refuses all but two. */
-async function seedMembers(context: Context) {
+export async function seedMembers(context: Context) {
 	const { db, scope, device } = context;
 	const kept = await device("a-kept", { membership: true });
 	const excluded = await device("b-excluded", { membership: true });
@@ -94,7 +94,7 @@ async function seedMembers(context: Context) {
 }
 
 /** A Team with a removed person and a denial on the coordinator, and an admin device's records. */
-async function seedTeam(context: Context, members: Awaited<ReturnType<typeof seedMembers>>) {
+export async function seedTeam(context: Context, members: Awaited<ReturnType<typeof seedMembers>>) {
 	const { db, scope } = context;
 	const { kept, excluded, denied } = members;
 	const teamId = `${db.prefix}-team`;
@@ -212,62 +212,94 @@ function registerPlans(run: AudienceRun) {
 		}));
 }
 
-const archive = ({ db, scope }: Context, name: string) =>
-	db.query(
-		"UPDATE coordinator_scopes SET status = 'archived' WHERE scope_id = ?",
-		`${scope.scopeId}-${name}`,
-	);
+type Device = Awaited<ReturnType<Context["device"]>>;
 
-const setEpoch = ({ db, scope }: Context, name: string) =>
-	db.query(
-		"UPDATE coordinator_scopes SET membership_epoch = 40 WHERE scope_id = ?",
-		`${scope.scopeId}-${name}`,
-	);
+export interface ChangeableGroup extends Context {
+	readonly a: Device;
+	readonly b: Device;
+	readonly c: Device;
+	/** Has no ownership record. */
+	readonly without: Device;
+	readonly teamId: string;
+}
+
+/** A group in which each of `GROUP_CHANGES` can happen. */
+export async function changeableGroup(context: Context): Promise<ChangeableGroup> {
+	const { db, scope, device } = context;
+	const a = await device("a", { membership: true });
+	const b = await device("b", { membership: true });
+	const c = await device("c", { membership: true });
+	const without = await device("without", { omitBinding: true });
+	const teamId = `${db.prefix}-team`;
+	await bindTeam(db, scope.groupId, teamId);
+	await addSpace(context, "other");
+	return { ...context, a, b, c, without, teamId };
+}
+
+const setSpace = ({ db, scope }: Context, assignment: string, scopeId = scope.scopeId) =>
+	db.query(`UPDATE coordinator_scopes SET ${assignment} WHERE scope_id = ?`, scopeId);
+
+/** Everything that an adoption is worked out from. Each one has to change the digest. */
+export const GROUP_CHANGES: readonly [
+	change: string,
+	apply: (group: ChangeableGroup) => Promise<unknown>,
+][] = [
+	["a device is turned off", ({ db, a }) => turnOff(db, a)],
+	[
+		"an enrollment names another person",
+		({ db, a }) => setEnrollment(db, a.deviceId, "identity_id = 'x'"),
+	],
+	["a membership's epoch", ({ db, a }) => setMembership(db, a, "membership_epoch = 3")],
+	["the hash of a Space's manifest", (group) => setSpace(group, "manifest_hash = 'hash'")],
+	[
+		"the hash of a membership's manifest",
+		({ db, b }) => setMembership(db, b, "manifest_hash = 'hash'"),
+	],
+	["a membership ends", ({ db, a }) => setMembership(db, a, "status = 'revoked'")],
+	[
+		"a new membership",
+		({ db, scope, without }) =>
+			db.query(
+				`INSERT INTO coordinator_scope_memberships (scope_id, device_id, membership_epoch, updated_at)
+				 VALUES (?, ?, 2, 'then')`,
+				scope.scopeId,
+				without.deviceId,
+			),
+	],
+	["a Space's epoch", (group) => setSpace(group, "membership_epoch = 3")],
+	["a Space's coordinator", (group) => setSpace(group, "coordinator_id = NULL")],
+	["a new Space", (group) => addSpace(group, "new")],
+	[
+		"the epoch of a Space without members",
+		(group) => setSpace(group, "membership_epoch = 40", `${group.scope.scopeId}-other`),
+	],
+	[
+		"a Space is archived",
+		(group) => setSpace(group, "status = 'archived'", `${group.scope.scopeId}-other`),
+	],
+	["a new device", ({ device }) => device("new")],
+	["an ownership record", (group) => claim(group, group.without)],
+	["a block of a device ID", ({ db, a }) => revoke(db, a, "device_id")],
+	["a block of a key", ({ db, b }) => revoke(db, b, "ed25519_key")],
+	["a removal", ({ db, c }) => recordRemoval(db, c)],
+	["a denial for the Space", (group) => denySpace(group, group.c)],
+	["a Team's group", ({ db, scope, teamId }) => bindTeam(db, scope.groupId, `${teamId}-new`)],
+	[
+		"a person's removal",
+		({ db, scope, teamId, a }) => removePerson(db, scope.groupId, teamId, a.identityId),
+	],
+	["a denial for the Team", ({ db, scope, teamId, c }) => deny(db, scope, teamId, c)],
+];
 
 function registerDigest(run: AudienceRun) {
 	it("gives another digest after each change to what it read", () =>
 		run(async (context) => {
-			const { db, scope, device } = context;
-			const a = await device("a", { membership: true });
-			const b = await device("b", { membership: true });
-			const c = await device("c", { membership: true });
-			const without = await device("without", { omitBinding: true });
-			const teamId = `${db.prefix}-team`;
-			const setSpace = (assignment: string) =>
-				db.query(`UPDATE coordinator_scopes SET ${assignment} WHERE scope_id = ?`, scope.scopeId);
-			const changes: [change: string, apply: () => Promise<unknown>][] = [
-				["a device is turned off", () => turnOff(db, a)],
-				[
-					"an enrollment names another person",
-					() => setEnrollment(db, a.deviceId, "identity_id = 'x'"),
-				],
-				["a membership's epoch", () => setMembership(db, a, "membership_epoch = 3")],
-				["the hash of a Space's manifest", () => setSpace("manifest_hash = 'hash'")],
-				[
-					"the hash of a membership's manifest",
-					() => setMembership(db, b, "manifest_hash = 'hash'"),
-				],
-				["a membership ends", () => setMembership(db, a, "status = 'revoked'")],
-				["a Space's epoch", () => setSpace("membership_epoch = 3")],
-				["a Space's coordinator", () => setSpace("coordinator_id = NULL")],
-				["a new Space", () => addSpace(context, "new")],
-				["the epoch of a Space without members", () => setEpoch(context, "new")],
-				["a Space is archived", () => archive(context, "new")],
-				["a new device", () => device("new")],
-				["an ownership record", () => claim(context, without)],
-				["a block of a device ID", () => revoke(db, a, "device_id")],
-				["a block of a key", () => revoke(db, b, "ed25519_key")],
-				["a removal", () => recordRemoval(db, c)],
-				["a denial for the Space", () => denySpace(context, c)],
-				["a Team's group", () => bindTeam(db, scope.groupId, teamId)],
-				["a person's removal", () => removePerson(db, scope.groupId, teamId, a.identityId)],
-				["a denial for the Team", () => deny(db, scope, teamId, c)],
-			];
+			const group = await changeableGroup(context);
 			const digest = async () => (await planned(context)).plan.digest;
 			const seen = new Set([await digest()]);
 			expect(seen).toContain(await digest());
-			for (const [change, apply] of changes) {
-				await apply();
+			for (const [change, apply] of GROUP_CHANGES) {
+				await apply(group);
 				const next = await digest();
 				expect(seen, change).not.toContain(next);
 				seen.add(next);

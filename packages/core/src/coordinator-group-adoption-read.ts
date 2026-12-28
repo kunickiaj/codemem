@@ -10,8 +10,8 @@ import {
 	select,
 	selectIn,
 } from "./coordinator-audience-evidence.js";
-import type { AuthLinkBackend } from "./coordinator-auth-link.js";
-import { readSnapshot, requireReadBatch } from "./coordinator-auth-read-set.js";
+import type { AuthLinkStatement } from "./coordinator-auth-link.js";
+import { readSnapshot } from "./coordinator-auth-read-set.js";
 import {
 	type AdoptionPlan,
 	type AdoptionSnapshot,
@@ -49,7 +49,10 @@ export type AdoptionRefusal =
 				| "adoption_too_large"
 				| "group_already_adopted"
 				/** The group isn't adopted, but one of its Spaces or Teams is already managed here. */
-				| "group_partly_managed";
+				| "group_partly_managed"
+				| "group_archived"
+				/** Freezing named another coordinator ID, and that can't be changed. */
+				| "group_frozen_for_other_coordinator";
 	  }
 	/** The Space's record is malformed, or the Space gets its members from somewhere else. */
 	| { readonly kind: "refused"; readonly reason: "space_unusable"; readonly scopeId: string };
@@ -69,14 +72,10 @@ export interface AdoptionPreview {
 	readonly plan: AdoptionPlan;
 }
 
-export interface GroupAdoptionOperations {
-	/** Works out what adopting the group would change. Writes nothing. */
-	preview(request: AdoptionRequest): Promise<AdoptionPreview | AdoptionRefusal>;
-}
-
 type Rows = {
 	storage: { audiences: number; markers: number }[];
-	access: { state: string }[];
+	group: { archived: number }[];
+	access: { state: string; coordinatorId: string }[];
 	scopes: CoordinatorScope[];
 	members: MemberRow[];
 	archived: { spaces: number }[];
@@ -87,9 +86,11 @@ type Rows = {
 	[evidence: `evidence${number}`]: unknown[];
 };
 
-interface AdoptionReading {
+export interface AdoptionReading {
 	readonly snapshot: AdoptionSnapshot;
 	readonly groupState: AdoptionPreview["groupState"];
+	/** A write runs these first in its own batch, so that all of the above still holds. */
+	readonly guards: readonly AuthLinkStatement[];
 }
 
 const refused = (reason: Exclude<AdoptionRefusal["reason"], "space_unusable">) =>
@@ -105,6 +106,11 @@ const teamsOf = (groupId: string): IdSource => ({
 });
 
 const groupReads = (groupId: string, exports: AdoptionRequest["exports"]) => ({
+	group: select(
+		["archived"],
+		"SELECT archived_at IS NOT NULL AS archived FROM main.groups WHERE group_id = ?",
+		groupId,
+	),
 	access: accessRead(groupId),
 	scopes: select(
 		SCOPE_FIELDS,
@@ -186,8 +192,22 @@ function decodeSpaces(rows: Rows): readonly AdoptionSpace[] | AdoptionRefusal {
 	return spaces;
 }
 
+/** Why the group can't be adopted, whatever its Spaces and Teams are like. */
+function groupRefusal(rows: Rows, coordinatorId: string | null): AdoptionRefusal | null {
+	const [group] = rows.group;
+	if (!group) return refused("adoption_unavailable");
+	if (group.archived === 1) return refused("group_archived");
+	const [access] = rows.access;
+	if (access?.state === "adopted") return refused("group_already_adopted");
+	if (access && coordinatorId !== null && access.coordinatorId !== coordinatorId)
+		return refused("group_frozen_for_other_coordinator");
+	if (rows.headers.length > 0 || rows.rosters[0]?.stored !== 0)
+		return refused("group_partly_managed");
+	return null;
+}
+
 /** Reads everything the plan is worked out from in one batch, after a look at the sizes. */
-async function readGroup(
+export async function readGroup(
 	backend: AudienceReadBackend,
 	{ groupId, coordinatorId, exports }: AdoptionRequest,
 	options: StorageLayoutOptions,
@@ -210,16 +230,14 @@ async function readGroup(
 		...Object.fromEntries(evidenceReads),
 	};
 	if (!(await fitsInValues(backend, Object.values(reads)))) return refused("adoption_too_large");
-	const { rows } = await readSnapshot<Rows>(backend, reads);
+	const { rows, guards } = await readSnapshot<Rows>(backend, reads);
 
 	const [storage] = rows.storage;
 	const decoded = evidence.decode(evidenceReads.map(([name]) => rows[name]));
 	if (storage?.audiences !== 1 || storage.markers !== 1 || !decoded)
 		return refused("adoption_unavailable");
-	const state = rows.access[0]?.state;
-	if (state === "adopted") return refused("group_already_adopted");
-	if (rows.headers.length > 0 || rows.rosters[0]?.stored !== 0)
-		return refused("group_partly_managed");
+	const refusal = groupRefusal(rows, coordinatorId);
+	if (refusal) return refusal;
 	const spaces = decodeSpaces(rows);
 	if ("kind" in spaces) return spaces;
 
@@ -230,7 +248,8 @@ async function readGroup(
 		teams.push({ ...binding, ...refusals });
 	}
 	return {
-		groupState: state === "frozen" ? "frozen" : "open",
+		groupState: rows.access.length > 0 ? "frozen" : "open",
+		guards: Object.values(guards),
 		snapshot: {
 			groupId,
 			coordinatorId,
@@ -244,19 +263,15 @@ async function readGroup(
 	};
 }
 
-/** The backend it takes can only read. */
-export function groupAdoptionOperations(
-	backend: Pick<AuthLinkBackend, "first" | "readBatch">,
+/** Works out what adopting the group would change. Writes nothing. */
+export async function previewGroupAdoption(
+	backend: AudienceReadBackend,
+	request: AdoptionRequest,
 	options: StorageLayoutOptions = {},
-): GroupAdoptionOperations {
-	const atomic = requireReadBatch(backend);
-	return {
-		async preview(request) {
-			const reading = await readGroup(atomic, request, options);
-			if ("kind" in reading) return reading;
-			const { snapshot, groupState } = reading;
-			const plan = await planGroupAdoption({ snapshot, exports: request.exports });
-			return { kind: "preview", groupState, plan };
-		},
-	};
+): Promise<AdoptionPreview | AdoptionRefusal> {
+	const reading = await readGroup(backend, request, options);
+	if ("kind" in reading) return reading;
+	const { snapshot, groupState } = reading;
+	const plan = await planGroupAdoption({ snapshot, exports: request.exports });
+	return { kind: "preview", groupState, plan };
 }

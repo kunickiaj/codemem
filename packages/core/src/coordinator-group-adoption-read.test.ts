@@ -6,7 +6,7 @@ import {
 	recordRemoval,
 	removePerson,
 } from "./coordinator-audience-derivation-test-harness.js";
-import { groupAdoptionOperations } from "./coordinator-group-adoption-read.js";
+import { previewGroupAdoption } from "./coordinator-group-adoption-read.js";
 import {
 	exportFor,
 	registerGroupAdoptionReadTests,
@@ -45,7 +45,7 @@ describe("SQLite group adoption preview", () => {
 					exports: [exportFor(context)],
 				};
 				const backend = audienceBackend(db);
-				const preview = () => groupAdoptionOperations(backend).preview(request);
+				const preview = () => previewGroupAdoption(backend, request);
 				const expected = await preview();
 				expect(expected).toMatchObject({ kind: "preview" });
 				for (const table of EVIDENCE_TABLES) {
