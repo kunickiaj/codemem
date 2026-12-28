@@ -1,0 +1,191 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as p from "@clack/prompts";
+import { connect } from "@codemem/core";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+	type AdoptedCoordinator,
+	adoptedCoordinator,
+} from "../../../core/src/adopted-coordinator-test-fixture.js";
+import { buildCoordinatorCommand } from "./coordinator.js";
+
+const mocks = vi.hoisted(() => ({ readConfig: vi.fn(), confirm: vi.fn() }));
+vi.mock("@codemem/core", async (original) => ({
+	...(await original<typeof import("@codemem/core")>()),
+	readCodememConfigFile: mocks.readConfig,
+}));
+vi.mock("@clack/prompts", async (original) => ({
+	...(await original<typeof import("@clack/prompts")>()),
+	confirm: mocks.confirm,
+}));
+
+const initialExitCode = process.exitCode;
+let directory: string;
+let coordinator: AdoptedCoordinator;
+let messages: string[];
+
+function setTerminal(isTTY: boolean) {
+	vi.spyOn(process, "stdin", "get").mockReturnValue({ isTTY } as typeof process.stdin);
+	Object.defineProperty(process.stderr, "isTTY", { value: isTTY, configurable: true });
+}
+
+beforeEach(async () => {
+	directory = mkdtempSync(join(tmpdir(), "codemem-domain-access-"));
+	for (const name of Object.keys(process.env).filter((key) => key.startsWith("CODEMEM_SYNC_")))
+		vi.stubEnv(name, undefined);
+	vi.stubEnv("CODEMEM_SYNC_KEY_STORE", "file");
+	coordinator = await adoptedCoordinator({
+		directory,
+		groupId: "group-a",
+		deviceIds: ["laptop", "phone"],
+		spaces: { "space-a": ["laptop"] },
+	});
+	coordinator.db
+		.prepare("UPDATE enrolled_devices SET display_name = 'Work phone' WHERE device_id = 'phone'")
+		.run();
+	const { remoteUrl, adminSecret } = coordinator.target;
+	mocks.readConfig.mockReturnValue({
+		sync_coordinator_url: remoteUrl,
+		sync_coordinator_admin_secret: adminSecret,
+	});
+	mocks.confirm.mockReset().mockResolvedValue(true);
+	setTerminal(true);
+	process.exitCode = undefined;
+	messages = [];
+	vi.spyOn(console, "log").mockImplementation((line) => void messages.push(String(line)));
+	for (const level of ["info", "warn", "error", "success"] as const)
+		vi.spyOn(p.log, level).mockImplementation((line) => void messages.push(String(line)));
+});
+
+afterEach(() => {
+	process.exitCode = initialExitCode;
+	Reflect.deleteProperty(process.stderr, "isTTY");
+	vi.unstubAllGlobals();
+	vi.unstubAllEnvs();
+	vi.restoreAllMocks();
+	rmSync(directory, { recursive: true, force: true });
+});
+
+async function access(...options: string[]) {
+	const { dbPath, keysDir = "" } = coordinator.target.device;
+	const paths = ["--db-path", dbPath, "--keys-dir", keysDir];
+	await buildCoordinatorCommand().parseAsync(
+		["domain", "access", "group-a", "space-a", ...paths, ...options],
+		{ from: "user" },
+	);
+	return messages.join("\n");
+}
+
+const members = () => coordinator.membersOf("space-a");
+
+it("shows who has access", async () => {
+	expect(await access()).toBe("Has access:\n  laptop");
+	expect(mocks.confirm).not.toHaveBeenCalled();
+});
+
+it("shows what a change does, asks, and saves it", async () => {
+	const text = await access("--add-device", "phone", "--remove-device", "laptop");
+
+	expect(text).toContain("Gets access:\n  Work phone (phone)\nLoses access for good:\n  laptop");
+	expect(text).toContain("loses it for good");
+	expect(text).toContain("couldn't check whether a device was left out before");
+	expect(text).toContain("Saved.");
+	expect(mocks.confirm.mock.calls.map(([{ message }]) => message)).toEqual([
+		"Does every device with the coordinator's admin secret run 0.53 or newer?",
+		"Save this change?",
+	]);
+	expect(members()).toEqual(["phone"]);
+});
+
+it.each([
+	["the admin devices aren't updated", [false]],
+	["the admin says no", [true, false]],
+])("saves nothing when %s", async (_when, answers) => {
+	for (const answer of answers) mocks.confirm.mockResolvedValueOnce(answer);
+	expect(await access("--add-device", "phone")).toContain("Nothing was saved.");
+	expect(members()).toEqual(["laptop"]);
+	expect(process.exitCode).toBeUndefined();
+});
+
+it("only shows the preview without a terminal", async () => {
+	setTerminal(false);
+	expect(await access("--add-device", "phone")).toContain("This was a preview.");
+	expect(mocks.confirm).not.toHaveBeenCalled();
+	expect(members()).toEqual(["laptop"]);
+});
+
+it("prints the preview as JSON and saves nothing", async () => {
+	expect(JSON.parse(await access("--add-device", "phone", "--json"))).toMatchObject({
+		group_id: "group-a",
+		scope_id: "space-a",
+		saved: false,
+		gains: ["phone"],
+		loses: [],
+		refused_here: [],
+		local_check: "no_records",
+		needs_upgrade_confirmation: true,
+	});
+	expect(members()).toEqual(["laptop"]);
+});
+
+it("prints who has access as JSON", async () => {
+	expect(JSON.parse(await access("--json"))).toEqual({
+		group_id: "group-a",
+		scope_id: "space-a",
+		revision: 1,
+		devices_with_access: ["laptop"],
+		device_ids: ["laptop"],
+		identity_ids: [],
+		team_ids: [],
+		needs_review: [],
+	});
+});
+
+it("names a device that this device refuses, and doesn't offer to save", async () => {
+	const db = connect(coordinator.target.device.dbPath);
+	db.prepare(
+		`INSERT INTO recipient_policy_deny_overlays(canonical_project_identity, scope_id, device_id,
+		 generation, reason_code, created_at, updated_at)
+		 VALUES ('https://git.example.test/acme/api.git', 'space-a', 'phone', 1, 'pending_revoke', 'then', 'then')`,
+	).run();
+	db.close();
+
+	const text = await access("--add-device", "phone");
+
+	expect(text).toContain("This device refuses:\n  Work phone (phone): its access was taken away");
+	expect(text).toContain("This device's own sharing records refuse phone. Nothing was saved.");
+	expect(process.exitCode).toBe(1);
+	expect(mocks.confirm).not.toHaveBeenCalled();
+	expect(members()).toEqual(["laptop"]);
+});
+
+it("says that it doesn't know when the coordinator stops answering", async () => {
+	mocks.confirm.mockImplementation(async ({ message }) => {
+		if (message === "Save this change?")
+			coordinator.fetch.mockRejectedValue(new TypeError("fetch failed"));
+		return true;
+	});
+	expect(await access("--add-device", "phone")).toContain("may or may not be saved");
+	expect(process.exitCode).toBe(1);
+});
+
+it("points to the older commands in a group that isn't adopted", async () => {
+	coordinator.fetch.mockResolvedValue(
+		Response.json({ error: "group_not_adopted" }, { status: 409 }),
+	);
+	expect(JSON.parse(await access("--json"))).toMatchObject({
+		error: "group_not_adopted",
+		message: expect.stringContaining("domain grant"),
+	});
+	expect(process.exitCode).toBe(1);
+});
+
+it.each([
+	["nothing changes", ["--add-device", "laptop"], "changes nothing"],
+	["a device isn't enrolled", ["--add-device", "tablet"], "tablet isn't enrolled"],
+	["a device isn't listed", ["--remove-device", "phone"], "phone isn't listed"],
+])("exits with 2 when %s", async (_when, options, message) => {
+	expect(await access(...options)).toContain(message);
+	expect(process.exitCode).toBe(2);
+});

@@ -32,7 +32,16 @@ describe("coordinator resource discovery", () => {
 		},
 		{
 			group: "domain",
-			children: ["list", "create", "update", "members", "grant", "revoke", "fill-coordinator-id"],
+			children: [
+				"list",
+				"create",
+				"update",
+				"members",
+				"grant",
+				"revoke",
+				"access",
+				"fill-coordinator-id",
+			],
 		},
 		{ group: "grant", children: ["list", "revoke"] },
 		{ group: "invitation", children: ["create", "accept", "record-floor"] },

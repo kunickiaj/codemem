@@ -56,6 +56,7 @@ import {
 } from "./coordinator-auth-schema.js";
 import { buildCoordinatorD1BaselineCommand } from "./coordinator-d1-baseline.js";
 import { buildCoordinatorDiagnoseTeamSetupCommand } from "./coordinator-diagnose-team-setup.js";
+import { buildCoordinatorDomainAccessCommand } from "./coordinator-domain-access.js";
 import { buildCoordinatorEnableDeviceCommand } from "./coordinator-enable-device.js";
 import { buildCoordinatorEnrollOwnerCommand } from "./coordinator-enroll-owner.js";
 import { buildCoordinatorExportRefusalsCommand } from "./coordinator-export-refusals.js";
@@ -334,7 +335,10 @@ function createCoordinatorResources() {
 	const device = coordinatorResource("device", "Manage device enrollment and revocation")
 		.addCommand(buildCoordinatorRevokeDeviceCommand())
 		.addCommand(buildCoordinatorEnableDeviceCommand());
-	const domain = coordinatorResource("domain", "Manage Sharing domains and device access");
+	const domain = coordinatorResource(
+		"domain",
+		"Manage Sharing domains and device access",
+	).addCommand(buildCoordinatorDomainAccessCommand());
 	const invitation = coordinatorResource(
 		"invitation",
 		"Create, review, and accept coordinator invitations",
