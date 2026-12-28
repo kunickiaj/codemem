@@ -31,6 +31,17 @@ export function disputedQuestion(
 	return `${deviceNames([device])} is also recorded as a device of ${ownerNames(device)}. Take it out of ${spaceName(space)} anyway?`;
 }
 
+export const PROJECTS_UNCHECKED =
+	"This coordinator is older, so the Projects filed in these Spaces weren't checked. Update it to add that check.";
+
+/** What the devices receive in a Space, or nothing when its Projects weren't listed. */
+const projectLine = ({ projects, ...space }: OwnSpace) =>
+	projects === null
+		? []
+		: [
+				`${spaceName(space)}: ${projects.map(({ projectName }) => plain(projectName)).join(", ") || "none"}`,
+			];
+
 /** Others who get or lose access when the person's devices are taken out. */
 function othersLines({ label, scopeId, devices, gains, loses, refusedHere }: OwnSpace): string[] {
 	const theirs = new Set(devices.map(({ deviceId }) => deviceId));
@@ -69,6 +80,7 @@ export function removalPreviewText(preview: TeamMemberRemovalPreview): string {
 				.filter((space) => !space.holdsTeamProjects)
 				.map((space) => `${spaceName(space)}: ${deviceNames(space.devices)}`),
 		),
+		...block("Projects filed in these Spaces:", spaces.flatMap(projectLine)),
 		...block("Also changes:", spaces.flatMap(othersLines)),
 		...block(
 			"Nobody knows who owns these devices. If one is theirs, take it out with domain access:",
@@ -91,6 +103,8 @@ export function removalPreviewText(preview: TeamMemberRemovalPreview): string {
 const PROBLEMS: Record<string, string> = {
 	audience_plan_changed: "the change would now do more than you were shown",
 	audience_revision_conflict: "somebody else changed the Space",
+	audience_projects_changed: "the Projects filed in the Space changed. Review them again",
+	codemem_update_required: "update codemem on this device",
 	coordinator_unavailable: "the coordinator didn't answer",
 	outcome_unknown: "the coordinator didn't answer",
 	device_owner_changed:

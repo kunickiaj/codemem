@@ -84,6 +84,11 @@ async function removePerson(...options: string[]) {
 }
 const questions = () => mocks.confirm.mock.calls.map(([{ message }]) => message as string);
 const access = () => [coordinator.membersOf("work"), coordinator.membersOf("family")];
+/** Files a Project into a Space, as another admin's change would. */
+const file = (name: string) =>
+	coordinator.db
+		.prepare("INSERT INTO coordinator_project_spaces VALUES (?, ?, 'work', '[]', 3, 'then')")
+		.run(GROUP, name);
 const UNCHANGED = [["laptop", "other"], ["laptop"]];
 
 it("shows the Spaces, asks about those without the Team's Projects, and removes the person", async () => {
@@ -124,7 +129,7 @@ it("changes nothing when the admin stops at a question or says no", async () => 
 it("names the devices that may still have access, exits with 1, and finishes in a second run", async () => {
 	const send = coordinator.fetch.getMockImplementation();
 	coordinator.fetch.mockImplementation(async (url, init) => {
-		if (init.method === "POST" && url.endsWith("/scopes/work/audience"))
+		if (init.method === "POST" && url.endsWith("/scopes/work/audience/reviewed-projects"))
 			throw new TypeError("fetch failed");
 		return (await send?.(url, init)) as Response;
 	});
@@ -201,6 +206,7 @@ it("prints the preview as JSON", async () => {
 					gains: [],
 					loses: ["laptop"],
 					refused_here: [],
+					projects: [],
 					other_owners: [],
 				},
 				{
@@ -210,6 +216,7 @@ it("prints the preview as JSON", async () => {
 					gains: [],
 					loses: ["laptop"],
 					refused_here: [],
+					projects: [],
 					other_owners: [],
 				},
 			],
@@ -233,4 +240,78 @@ it("doesn't let the person of the config given with --config remove themselves",
 	expect(mocks.confirm).not.toHaveBeenCalled();
 	expect(process.exitCode).toBe(1);
 	expect(access()).toEqual(UNCHANGED);
+});
+
+it("shows the Projects filed in each Space, without control characters", async () => {
+	setTerminal(false);
+	file("garden\u001b[2J");
+
+	const text = await removePerson();
+
+	expect(text).toContain("Projects filed in these Spaces:\n  family: none\n  work: garden [2J");
+	expect(text).not.toContain("weren't checked");
+});
+
+it("says to review again when a Project was filed during the removal", async () => {
+	mocks.confirm.mockImplementation(async ({ message }) => {
+		if (message.startsWith("Remove Ada")) {
+			const send = coordinator.fetch.getMockImplementation();
+			coordinator.fetch.mockImplementation(async (url, init) => {
+				if (url.endsWith("/v1/admin/team-member-removals")) file("garden");
+				return (await send?.(url, init)) as Response;
+			});
+		}
+		return true;
+	});
+
+	const text = await removePerson();
+
+	expect(text).toContain("laptop in work: the Projects filed in the Space changed");
+	expect(process.exitCode).toBe(1);
+	expect(coordinator.membersOf("work")).toContain("laptop");
+});
+
+it("says to update codemem when a save asks for it", async () => {
+	const send = coordinator.fetch.getMockImplementation();
+	coordinator.fetch.mockImplementation(async (url, init) => {
+		if (!url.endsWith("/scopes/work/audience/reviewed-projects"))
+			return (await send?.(url, init)) as Response;
+		const nonce = new Headers(init.headers).get("X-Opencode-Nonce");
+		const body = { error: "codemem_update_required", request_nonce: nonce };
+		return Response.json(body, { status: 409 });
+	});
+
+	expect(await removePerson()).toContain("laptop in work: update codemem on this device");
+	expect(process.exitCode).toBe(1);
+});
+
+it("says once that an older coordinator doesn't check Projects, and removes the person", async () => {
+	const send = coordinator.fetch.getMockImplementation();
+	const planned = new Map<string, Record<string, unknown>>();
+	coordinator.fetch.mockImplementation(async (url, init) => {
+		const [space = ""] = url.split("/audience");
+		if (init.method === "POST" && url.endsWith("/audience")) {
+			// The older save. It takes the devices' entries out and checks no Projects.
+			coordinator.db
+				.prepare(
+					"DELETE FROM coordinator_space_audience_entries WHERE scope_id = ? AND subject_id = 'laptop'",
+				)
+				.run(space.split("/").at(-1));
+			const nonce = new Headers(init.headers).get("X-Opencode-Nonce");
+			const body = planned.get(space) ?? {};
+			const revision = Number(body.revision) + 1;
+			return Response.json({ ...body, revision, commit_id: "older", request_nonce: nonce });
+		}
+		const real = (await send?.(url, init)) as Response;
+		if (!url.endsWith("/audience/preview")) return real;
+		const { projects: _, ...body } = (await real.json()) as Record<string, unknown>;
+		planned.set(space, body);
+		return Response.json(body);
+	});
+
+	const text = await removePerson();
+
+	expect(text.split("weren't checked")).toHaveLength(2);
+	expect(text).not.toContain("Projects filed in these Spaces:");
+	expect(text).toContain("Ada is removed.");
 });

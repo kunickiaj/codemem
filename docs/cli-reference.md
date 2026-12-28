@@ -367,7 +367,10 @@ person's devices have of their own. Spaces with the Team's Projects are included
 and it asks about each other Space, and about each device that is also recorded as
 somebody else's. Use `--keep-space <scope-id>` not to take their devices out of a
 Space. Removing the person from the Team can still end a device's access there, so
-check it with `coordinator domain access`. If a Space can't be saved or checked, the
+check it with `coordinator domain access`. The preview lists the Projects filed in
+each Space, and a Space is saved only while the same Projects are filed there. An
+older coordinator doesn't list them, and the command says that they weren't
+checked. If a Space can't be saved or checked, the
 command names the devices that may still have access and exits with 1. Run it again
 to finish. With `--json`, or without a terminal, it only shows the preview.
 

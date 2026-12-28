@@ -6,6 +6,7 @@ import {
 	coordinatorListDevicesAction,
 	coordinatorListScopesAction,
 } from "./coordinator-actions.js";
+import type { FiledProject } from "./coordinator-filed-projects.js";
 import { CoordinatorAccessEditError } from "./coordinator-signed-admin-request.js";
 import type { CoordinatorEnrollment, CoordinatorScope } from "./coordinator-store-contract.js";
 import type { Database } from "./db.js";
@@ -45,6 +46,8 @@ export interface OwnEntriesInSpace {
 	readonly loses: readonly string[];
 	/** Devices that would get access and that this device refuses. The Space can't be saved then. */
 	readonly refusedHere: readonly string[];
+	/** The Project records filed in the Space. Null from a coordinator that doesn't list them. */
+	readonly projects: readonly FiledProject[] | null;
 }
 
 export interface OwnEntries {
@@ -190,6 +193,7 @@ export async function readOwnEntries(
 			gains: review?.preview.gains ?? [],
 			loses: review?.preview.loses ?? [],
 			refusedHere: review?.refusedHere.map(({ deviceId }) => deviceId) ?? [],
+			projects: review?.projects ?? null,
 		});
 	}
 
@@ -246,6 +250,10 @@ function hasOwnerChanged(
 	return !now.has(identityId) || !isWithin([...now], reviewed);
 }
 
+/** Both lists are sorted by name, as the coordinator answers them. */
+const isSameProjects = (now: readonly FiledProject[] | null, reviewed: typeof now) =>
+	JSON.stringify(now) === JSON.stringify(reviewed);
+
 /** Takes the devices out, unless that would now do more than the admin has reviewed. */
 async function takeOut(
 	context: SpaceAccessContext,
@@ -264,6 +272,8 @@ async function takeOut(
 			!isWithin(space.preview.loses, reviewed.loses)
 		)
 			return "audience_plan_changed";
+		// The save checks the list that was read just now, so it has to be the one the admin saw.
+		if (!isSameProjects(space.projects, reviewed.projects)) return "audience_projects_changed";
 		const owners = ownersOf(context.db, await listEnrolled(context, groupId));
 		const leaving = reviewed.devices.filter(({ deviceId }) => removeDeviceIds.includes(deviceId));
 		if (leaving.some((device) => hasOwnerChanged(owners, identityId, device)))
