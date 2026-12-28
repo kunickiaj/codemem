@@ -21,7 +21,10 @@ import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
  */
 
 export interface RestoringChange extends AuthLinkStatement {
-	/** Replaces the query where the tables for audiences exist. */
+	/**
+	 * Replaces the query where the tables for audiences exist. The change needs to know those
+	 * tables, so it is refused while they are damaged, whether or not it restores access.
+	 */
 	readonly withAudiences?: AuthLinkStatement;
 }
 
@@ -70,18 +73,20 @@ export function groupsRestoringGroup(groupId: string): AuthLinkStatement {
 
 /**
  * The state that decides about the change: `open` when it restores nothing. Damaged access
- * tables therefore stop only a change that would restore access.
+ * tables therefore stop only a change that would restore access, or that needs an audience.
  */
 export function restoredAccessVerdict(
 	layout: unknown,
 	change: RestoringChange,
 	options: StorageLayoutOptions = {},
 ): AuthLinkStatement {
-	const restored = (layout === "present" && change.withAudiences) || change;
+	const { withAudiences } = change;
+	const restored = (layout === "present" && withAudiences) || change;
 	const state =
 		layout === "invalid"
-			? { sql: "SELECT 'invalid'", values: [] }
+			? { sql: "SELECT 'invalid' AS verdict", values: [] }
 			: groupAccessVerdict(layout, restored, options);
+	if (withAudiences) return state;
 	return {
 		sql: `SELECT CASE WHEN NOT EXISTS (${restored.sql}) THEN 'open' ELSE (${state.sql}) END AS verdict`,
 		values: [...restored.values, ...state.values],

@@ -47,7 +47,7 @@ works as it did before migration `0067`.
 - When the tables from migration `0067` don't match their definitions, these
   changes answer `503 scope_membership_authority_unavailable`. Source attachments
   answer `503 source_approval_unavailable`. Revokes still work, and so does enrolling a
-  device, turning a Space active or unarchiving a group when it restores no access.
+  device or unarchiving a group when it restores no access. A Space can't be turned active.
 - The check runs in the same transaction or D1 batch as the write, so a group that
   is frozen after the first read is respected. A new Space whose group changed in
   between answers `scope_create_conflict` and can be created again. Rows written to the
