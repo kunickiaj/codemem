@@ -122,7 +122,7 @@ export interface AdoptionTeamPlan {
 		readonly identityId: string;
 		readonly reason: "no_ownership_record" | "removal_not_recorded";
 	}[];
-	/** Devices whose review can't be stored, because the coordinator can't tie them to a person. */
+	/** Devices that a Team includes and that the coordinator can't tie to a person. */
 	readonly reviewsLeftOff: readonly string[];
 	/** The Team never admits these again. */
 	readonly deniedForGood: readonly { readonly deviceId: string; readonly keyFingerprint: string }[];
@@ -164,7 +164,7 @@ export type AdoptionStop =
 	  }
 	| {
 			readonly kind: "too_large";
-			readonly what: "devices" | "memberships" | "denials" | "people";
+			readonly what: "devices" | "memberships" | "denials" | "people" | "reviews";
 			readonly count: number;
 			readonly limit: number;
 	  };
@@ -400,7 +400,19 @@ function rosterPeople(group: Group, exported: readonly ExportedTeam[], bound: Ad
 	return { listed: sorted(listed), leftOff };
 }
 
-/** The reviews by an admin. An exclusion on any admin device counts. */
+/**
+ * What an exclusion says when the coordinator can't tie the device to a person. An exclusion holds
+ * for the device ID, whatever these two fields say.
+ */
+const WITHOUT_OWNER = {
+	ownershipBindingId: "no-ownership-record",
+	keyFingerprint: "0".repeat(64),
+} as const;
+
+/**
+ * The reviews by an admin. An exclusion on any admin device counts, and none is left off: a device
+ * without an ownership record would get the Team's access once its owner is recorded.
+ */
 async function rosterChoices(
 	{ input, enrolled, hasKey }: Group,
 	exported: readonly ExportedTeam[],
@@ -417,14 +429,12 @@ async function rosterChoices(
 	for (const deviceId of sorted([...excluded, ...reviewed.map((choice) => choice.deviceId)])) {
 		const row = enrolled.get(deviceId);
 		const owned = row && isOwnedDevice(row, input.snapshot.coordinatorId ?? "");
-		if (!owned || !row.ownershipBindingId || !(await hasKey(row))) leftOff.push(deviceId);
-		else
-			stored.push({
-				deviceId,
-				ownershipBindingId: row.ownershipBindingId,
-				keyFingerprint: row.keyFingerprint,
-				decision: excluded.has(deviceId) ? "excluded" : "included",
-			});
+		const decision = excluded.has(deviceId) ? "excluded" : "included";
+		if (owned && row.ownershipBindingId && (await hasKey(row))) {
+			const { ownershipBindingId, keyFingerprint } = row;
+			stored.push({ deviceId, ownershipBindingId, keyFingerprint, decision });
+		} else if (decision === "excluded") stored.push({ deviceId, ...WITHOUT_OWNER, decision });
+		else leftOff.push(deviceId);
 	}
 	return { stored, leftOff };
 }
@@ -527,11 +537,13 @@ function sizeStops(
 	);
 	const denials = [...spaces, ...teams].map((plan) => plan.deniedForGood.length);
 	const people = teams.map(({ contents }) => contents?.memberIdentityIds.length ?? 0);
+	const reviews = teams.map(({ contents }) => contents?.deviceChoices.length ?? 0);
 	const sizes: readonly (readonly [SizeStop["what"], count: number, limit: number])[] = [
 		["devices", snapshot.enrollments.length, AUDIENCE_LIMITS.devices],
 		["memberships", total(members), ADOPTION_LIMITS.memberships],
 		["denials", total(denials), ADOPTION_LIMITS.denials],
 		["people", Math.max(0, ...people), AUDIENCE_LIMITS.people],
+		["reviews", Math.max(0, ...reviews), AUDIENCE_LIMITS.choices],
 	];
 	return sizes.flatMap(([what, count, limit]) =>
 		count > limit ? [{ kind: "too_large", what, count, limit }] : [],
@@ -558,7 +570,7 @@ async function inputDigest({ snapshot, exports }: AdoptionInput): Promise<string
 	// An export made again from the same records is the same export.
 	const facts = exports.map(({ exportedAt: _time, ...exported }) => exported);
 	const text = canonicalRecipientPolicyJson(
-		inAnyOrder({ plan: "group-adoption-v1", snapshot, exports: facts }),
+		inAnyOrder({ plan: "group-adoption-v2", snapshot, exports: facts }),
 	);
 	const hash = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
 	return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");

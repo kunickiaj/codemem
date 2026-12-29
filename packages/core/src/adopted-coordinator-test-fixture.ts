@@ -156,7 +156,12 @@ interface TeamDevice {
 }
 
 /** Gives the device a person and an ownership record. No access changes. */
-export function giveOwner({ db }: Pick<Seeded, "db">, deviceId: string, identityId: string) {
+export function giveOwner(
+	{ db }: Pick<Seeded, "db">,
+	deviceId: string,
+	identityId: string,
+	coordinatorId = COORDINATOR,
+) {
 	db.prepare("UPDATE enrolled_devices SET identity_id = ? WHERE device_id = ?").run(
 		identityId,
 		deviceId,
@@ -166,7 +171,7 @@ export function giveOwner({ db }: Pick<Seeded, "db">, deviceId: string, identity
 		  coordinator_id, binding_id, provenance, source_ref, bound_at)
 		 SELECT device_id, key_id, identity_id, ?, device_id || '-record', 'owner_enrollment', 's', 'then'
 		 FROM enrolled_devices WHERE device_id = ?`,
-	).run(COORDINATOR, deviceId);
+	).run(coordinatorId, deviceId);
 }
 
 /** Gives the device a person and an ownership record, and the Spaces a Team without a roster. */
