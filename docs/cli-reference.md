@@ -376,7 +376,11 @@ in the group's Spaces. **This can't be undone.** It takes the same options as
 `preview-adoption` and shows the same preview. While something still has to be
 settled, it stops there. Otherwise it asks whether to adopt the group. If the
 coordinator can't stop an older admin device from ending access later, it first asks
-whether every device with the admin secret runs 0.55 or newer. It adopts exactly
+whether every device with the admin secret runs 0.55 or newer. When an admin device
+has a person as removed from a Team and the coordinator doesn't, it asks to record
+the removal first, and then shows the preview again. Without that record, nothing is
+adopted, because the Team could later let in a device of that person that nobody
+reviewed. It adopts exactly
 what it showed: if anything has changed since, nothing is saved. Nobody gets
 access that they didn't have. Outside a terminal and with `--json` it only shows
 the preview.

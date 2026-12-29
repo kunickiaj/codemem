@@ -5,6 +5,8 @@ import {
 	type AudienceFixture,
 	addSpace,
 	audienceRun,
+	bindTeam,
+	removePerson,
 	revoke,
 	snapshot,
 	turnOff,
@@ -263,6 +265,39 @@ function registerTeamConnection(run: AdopterRun) {
 		}));
 }
 
+function registerRemovedPerson(run: AdopterRun) {
+	it.each([
+		["on record before the adoption", true],
+		["known only to an admin device", false],
+	])(
+		"with a removal %s, the Team keeps out the person's unreviewed device: %s",
+		(_when, onRecord) =>
+			run(async (adopter) => {
+				const { db, scope, backend, review, device } = adopter;
+				const { groupId, scopeId } = scope;
+				const member = await device("a-member", { membership: true });
+				const left = await device("b-left", { membership: true });
+				const teamId = `${db.prefix}-team`;
+				await bindTeam(db, groupId, teamId);
+				if (onRecord) await removePerson(db, groupId, teamId, left.identityId);
+				const records = exportedTeam(teamId, {
+					memberIdentityIds: [member.identityId],
+					removedIdentityIds: [left.identityId],
+					choices: [{ deviceId: member.deviceId, decision: "included" }],
+				});
+				committed(
+					await commitGroupAdoption(backend, await review([exportFor(adopter, [], [records])])),
+				);
+
+				const entries = [member.entry, left.entry, { kind: "team", teamId }] as const;
+				const edit = { groupId, scopeId, revision: 1, entries };
+				expect(await planSpaceAudience(backend, edit)).toMatchObject({
+					plan: { gains: [], loses: onRecord ? [left.deviceId] : [] },
+				});
+			}),
+	);
+}
+
 function registerDenials(run: AdopterRun) {
 	it("stores what an admin device refuses for good, for the Space and for the Team", () =>
 		run(async (adopter) => {
@@ -503,6 +538,7 @@ export function registerGroupAdoptionCommitTests(run: AdopterRun) {
 	registerRecord(run);
 	registerAfterwards(run);
 	registerTeamConnection(run);
+	registerRemovedPerson(run);
 	registerDenials(run);
 	registerRepeatedDenial(run);
 	registerRefusedDevices(run);
