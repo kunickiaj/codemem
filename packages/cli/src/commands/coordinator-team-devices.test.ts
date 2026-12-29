@@ -129,7 +129,7 @@ it.each([
 });
 
 it("says why a choice is refused", async () => {
-	expect(await run("include")).toContain("This changes nothing.");
+	expect(await run("include")).toContain("No changes.");
 	expect(process.exitCode).toBe(2);
 });
 
@@ -146,7 +146,9 @@ it("excludes a device whose key changed, then takes its own entry out on the nex
 	);
 
 	const first = await run("exclude");
-	expect(first).toContain("The device is excluded from the Team. phone may still have access");
+	expect(first).toContain(
+		"The device is excluded from the Team. phone may still have direct access",
+	);
 	expect(first).toContain("run: codemem coordinator team exclude team-a phone --db-path ");
 	expect(process.exitCode).toBe(1);
 	const ownEntries = () =>
@@ -203,7 +205,7 @@ it("says which review blocks the preview when another Team's inclusion is outdat
 
 	const output = await run("exclude");
 
-	expect(output).toContain("Nothing was saved. A Team that a Space names includes phone");
+	expect(output).toContain("Nothing was saved. A Team that a Space is shared with includes phone");
 	expect(process.exitCode).toBe(1);
 });
 

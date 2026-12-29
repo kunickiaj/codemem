@@ -55,7 +55,9 @@ export function useAdoptedSharing(): boolean {
 }
 
 const messageFor = (error: unknown) =>
-	error instanceof SpaceAccessError ? error.message : "Something went wrong. Reload the page.";
+	error instanceof SpaceAccessError
+		? error.message
+		: "Couldn't finish the request. Reload the page.";
 
 function Frame(props: {
 	title: string;

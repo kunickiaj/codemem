@@ -55,12 +55,13 @@ const PROBLEMS: Record<TeamChoiceProblem, string> = {
 	device_chosen_twice: "The request to change this Team is incomplete.",
 	device_not_in_team: "This device no longer belongs to a person in the Team. Reload the page.",
 	device_refused_here: "This device refuses to give one of these devices access.",
-	upgrade_confirmation_required: "Confirm that every admin device is updated, then save again.",
+	upgrade_confirmation_required:
+		"Confirm that every admin device runs codemem 0.55 or newer, then save again.",
 	person_removed: "This person was removed from the Team and can't be added again.",
 };
 
 const OUTDATED_INCLUSION =
-	"Nothing was saved. A Team that a Space names includes a device for another key or owner than it has now. Include or exclude that device in its Team first.";
+	"Nothing was saved. A Team that a Space is shared with includes a device under an old key or owner. Include or exclude that device in the Team first.";
 
 const PERSON_UNKNOWN =
 	"The coordinator doesn't know this person yet. Their device has to sign in first.";

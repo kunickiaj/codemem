@@ -119,9 +119,9 @@ describe("Devices of a Team that the coordinator manages", () => {
 		const calls = await open();
 
 		expect(mount.textContent).toContain("Loses access for good: Laptop (device-l)");
-		expect(mount.textContent).toContain("Also remove Laptop (device-l)'s own entry in Docs");
+		expect(mount.textContent).toContain("Also remove Laptop (device-l)'s direct access to Docs");
 		expect(mount.textContent).toContain("Removing it also gives access to Phone (device-p).");
-		expect(mount.textContent).toContain("it keeps access through a person or a Team");
+		expect(mount.textContent).toContain("this device keeps access through a person or Team");
 		expect(calls.commit).not.toHaveBeenCalled();
 	});
 
@@ -137,7 +137,7 @@ describe("Devices of a Team that the coordinator manages", () => {
 	it("saves the previewed change with the own entries that are selected", async () => {
 		const calls = await open();
 
-		act(() => button("Save and remove entries")?.click());
+		act(() => button("Save and remove direct access")?.click());
 		await flush();
 
 		expect(calls.commit).toHaveBeenCalledWith("team-a", {
@@ -157,8 +157,8 @@ describe("Devices of a Team that the coordinator manages", () => {
 				.mockResolvedValue(preview({ missingReviews: [{ ...missing, space: "Engineering" }] })),
 		});
 
-		expect(button("Save and remove entries")?.disabled).toBe(true);
-		act(() => button("Include these too and review again")?.click());
+		expect(button("Save and remove direct access")?.disabled).toBe(true);
+		act(() => button("Include these devices and review again")?.click());
 		await flush();
 
 		expect(calls.preview).toHaveBeenLastCalledWith(
@@ -176,7 +176,7 @@ describe("Devices of a Team that the coordinator manages", () => {
 			preview: vi.fn().mockResolvedValue(preview({ needsUpgradeConfirmation: true })),
 		});
 
-		expect(button("Save and remove entries")?.disabled).toBe(true);
+		expect(button("Save and remove direct access")?.disabled).toBe(true);
 	});
 
 	it("shows the server's reason and asks for a new review after a refused save", async () => {
@@ -184,11 +184,11 @@ describe("Devices of a Team that the coordinator manages", () => {
 			commit: vi.fn().mockRejectedValue(new SpaceAccessError("This Team changed.")),
 		});
 
-		act(() => button("Save and remove entries")?.click());
+		act(() => button("Save and remove direct access")?.click());
 		await flush();
 
 		expect(document.querySelector('[role="alert"]')?.textContent).toBe("This Team changed.");
-		expect(button("Save and remove entries")).toBeUndefined();
+		expect(button("Save and remove direct access")).toBeUndefined();
 	});
 });
 
@@ -236,7 +236,7 @@ describe("Adding a person", () => {
 		await openPicker();
 
 		expect(mount.textContent).toContain("Grace");
-		expect(mount.textContent).toContain("A removed person can't be added again.");
+		expect(mount.textContent).toContain("You can't add them again.");
 		expect(button("Add Alan")).toBeUndefined();
 		expect(mount.textContent).toContain("You can add them once they sign in");
 		expect(button("Add Mary")).toBeUndefined();
@@ -248,7 +248,7 @@ describe("Adding a person", () => {
 
 		expect(calls.preview).toHaveBeenCalledWith("team-a", [], "grace");
 		expect(mount.textContent).toContain("Add Grace to the Team");
-		expect(mount.textContent).toContain("only through a recorded removal");
+		expect(mount.textContent).toContain("from this Team is permanent");
 		expect(mount.textContent).toContain("Loses access for good:");
 		expect(calls.commit).not.toHaveBeenCalled();
 	});
@@ -334,7 +334,7 @@ describe("A device that is excluded already", () => {
 			return <ManagedTeamBody state={state} team={out} />;
 		}
 		act(() => render(<Harness />, mount));
-		act(() => button("Check own entries Laptop (device-l)")?.click());
+		act(() => button("Review direct access Laptop (device-l)")?.click());
 		await flush();
 
 		expect(calls.preview).toHaveBeenCalledWith(
@@ -342,7 +342,7 @@ describe("A device that is excluded already", () => {
 			[{ deviceId: "device-l", decision: "excluded" }],
 			undefined,
 		);
-		expect(button("Save and remove entries")?.disabled).toBe(false);
+		expect(button("Save and remove direct access")?.disabled).toBe(false);
 	});
 });
 

@@ -233,7 +233,7 @@ describe("changing who has access to a Space", () => {
 		);
 		expect(reviewButton?.disabled).toBe(true);
 		await act(async () => {
-			checkbox("Remove the old entry").click();
+			checkbox("Remove outdated access").click();
 		});
 		await click("Review changes");
 		expect(sent[0]?.[1]).toMatchObject({ deviceIds: [], removeOldEntries: ["laptop"] });
@@ -390,7 +390,7 @@ describe("a device whose ownership record changed", () => {
 		expect(mount.textContent).not.toContain("Key changed.");
 		expect(button("Review changes")?.disabled).toBe(true);
 		await act(async () => {
-			checkbox("Remove the old entry").click();
+			checkbox("Remove outdated access").click();
 		});
 		await click("Review changes");
 		expect(sent[0]?.[1]).toMatchObject({ deviceIds: [], removeOldEntries: ["laptop"] });
@@ -416,17 +416,17 @@ describe("sharing a Space with a Team or a person", () => {
 			});
 		await open();
 		expect([checkbox("Core").checked, checkbox("Ada").checked]).toEqual([true, false]);
-		expect(mount.textContent).toContain("clears the devices it covers that were selected before.");
+		expect(mount.textContent).toContain("removes direct access from the devices it covers.");
 		for (const name of ["Core", "Ada"]) await act(async () => checkbox(name).click());
 		await click("Review changes");
 
 		expect(sent[0]?.[1]).toMatchObject({ teamIds: [], identityIds: ["ada"] });
 		expect(mount.textContent).toContain(
-			"People in the TeamCoreid-coreA new device of these people gets access once",
+			"People in the TeamCoreid-coreNew devices of these people get access once",
 		);
-		expect(mount.textContent).toContain("People in the TeamCoresecondA new device");
+		expect(mount.textContent).toContain("People in the TeamCoresecondNew devices");
 		expect(mount.textContent).toContain("comes from the Team or person.Laptop");
-		expect(mount.textContent).toContain("They keep their own access.Tablet");
+		expect(mount.textContent).toContain("They keep their direct access.Tablet");
 		await click("Save access");
 		expect(sent[1]?.[1]).toMatchObject({ teamIds: [], identityIds: ["ada"] });
 	});
@@ -449,8 +449,8 @@ describe("sharing a Space with a Team or a person", () => {
 		const waiting = { ...device("laptop", "Laptop", false), hasAccess: true, needsReview: true };
 		answers[PATH] = () => Response.json({ ...ACCESS, devices: [waiting] });
 		await open();
-		expect(mount.textContent).toContain("Nobody has reviewed this device in its Team.");
-		await act(async () => checkbox("Take this device out").click());
+		expect(mount.textContent).toContain("Not reviewed in its Team.");
+		await act(async () => checkbox("Remove from this Space").click());
 		await click("Review changes");
 		expect(sent[0]?.[1]).toMatchObject({ deviceIds: [], removeOldEntries: ["laptop"] });
 	});
@@ -470,11 +470,11 @@ describe("a device that a newly added Team hasn't reviewed", () => {
 	});
 	async function reviewWithTeam() {
 		await open();
-		expect(mount.textContent).not.toContain("Take this device out");
+		expect(mount.textContent).not.toContain("Remove from this Space");
 		await act(async () => checkbox("Core").click());
 		await click("Review changes");
 		await click("Back");
-		await act(async () => checkbox("Take this device out").click());
+		await act(async () => checkbox("Remove from this Space").click());
 	}
 
 	it("can be taken out after the review names it, also after going back again", async () => {
@@ -483,13 +483,13 @@ describe("a device that a newly added Team hasn't reviewed", () => {
 		expect(sent.at(-1)?.[1]).toMatchObject({ teamIds: ["team-a"], removeOldEntries: ["laptop"] });
 		expect(button("Save access")?.disabled).toBe(false);
 		await click("Back");
-		expect(checkbox("Take this device out").checked).toBe(true);
+		expect(checkbox("Remove from this Space").checked).toBe(true);
 	});
 
 	it("stays when the Team isn't added after all", async () => {
 		await reviewWithTeam();
 		await act(async () => checkbox("Core").click());
-		expect(mount.textContent).not.toContain("Take this device out");
+		expect(mount.textContent).not.toContain("Remove from this Space");
 		await click("Review changes");
 		expect(sent.at(-1)?.[1]).toMatchObject({ teamIds: [], removeOldEntries: [] });
 	});

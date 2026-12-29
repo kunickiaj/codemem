@@ -62,7 +62,7 @@ const CHOICE_ERRORS: Record<TeamChoiceError["code"], (device: string) => string>
 	person_removed: () => "This person was removed from the Team and can't be added again.",
 	missing_review: (device) =>
 		`Nothing was saved. ${device} would lose access only because the Team hasn't reviewed it. Include it in the same command (add-person takes --include), or first remove it from the Space with: codemem coordinator domain access --remove-device`,
-	decisions_mismatch: () => "The choices don't match what you were shown. Nothing was taken out.",
+	decisions_mismatch: () => "The choices don't match what you were shown. Nothing was removed.",
 	device_changed: (device) =>
 		`${device} has a new owner or key since the preview. Run the command again.`,
 	device_chosen_twice: (device) => `You named ${device} twice.`,
@@ -75,7 +75,7 @@ const CHOICE_ERRORS: Record<TeamChoiceError["code"], (device: string) => string>
 
 /** A Team's outdated inclusion stops the coordinator from previewing its Spaces. */
 const outdatedInclusion = (device: string) =>
-	`Nothing was saved. A Team that a Space names includes ${device} for another key or owner than it has now. Review it first with: codemem coordinator team include or exclude`;
+	`Nothing was saved. A Team that a Space is shared with includes ${device} under an old key or owner. Review it first with: codemem coordinator team include or exclude`;
 
 function choiceError(error: unknown): ExportError {
 	if (error instanceof TeamChoiceError) {
@@ -153,7 +153,7 @@ const stillOpenMessage = (open: ReturnType<typeof stillOpen>) =>
 	open
 		.map(({ device_id, command }) => {
 			const next = command ? `run: ${command}` : "run the same team exclude command again.";
-			return `${plain(device_id)} may still have access through its own entries in Spaces until they are taken out. To take them out, ${next}`;
+			return `${plain(device_id)} may still have direct access to Spaces. To remove it, ${next}`;
 		})
 		.join("\n");
 
@@ -218,7 +218,7 @@ async function decide(
 			!keepSpaces.includes(scopeId) &&
 			(holdsTeamProjects ||
 				(await confirmed(
-					`${spaceName(space)} has none of this Team's Projects. Take ${deviceNames(devices)} out of it too?`,
+					`${spaceName(space)} has none of this Team's Projects. Remove direct access to it for ${deviceNames(devices)} too?`,
 				)));
 		for (const device of devices) {
 			const question = isTaken ? disputedQuestion(device, space) : null;
@@ -237,7 +237,7 @@ function reportOwnEntries(result: OwnEntriesResult | null, review: TeamChoiceRev
 		const kept = result.kept.map(
 			({ deviceId, scopeId }) => `${plain(deviceId)} in ${plain(scopeId)}`,
 		);
-		p.log.info(`Kept access through its own entry, as you chose: ${kept.join(", ")}`, say);
+		p.log.info(`Kept direct access, as you chose: ${kept.join(", ")}`, say);
 	}
 	if (!result.complete)
 		throw new ExportError(
@@ -261,7 +261,7 @@ async function save(
 		);
 	const takingOut = decisions.some(({ decision }) => decision === "take_out");
 	const question = takingOut
-		? "Save this change and take the devices out of those Spaces? Access taken out this way is gone for good."
+		? "Save this change and remove the devices' direct access to those Spaces? Removing direct access is permanent."
 		: "Save this change?";
 	if (!(await confirmed(question))) return note("Nothing was saved.");
 	const outcome = await saveTeamDeviceChoices(context, review, {
@@ -299,7 +299,7 @@ function requireKnownSpaces(review: TeamChoiceReview, keep: readonly string[]): 
 	if (unknown)
 		throw new ExportError(
 			"usage_error",
-			`These devices have no entry of their own in the Space ${plain(unknown)}. Check --keep-space.`,
+			`These devices have no direct access to Space ${plain(unknown)}. Check --keep-space.`,
 			2,
 		);
 }
@@ -352,11 +352,7 @@ async function choose(
 		return console.log(JSON.stringify(reviewJson(review, request.options), null, 2));
 	}
 	if (hasNothingToSave(review))
-		throw new ExportError(
-			"nothing_to_change",
-			"This changes nothing. The Team is already as you asked.",
-			2,
-		);
+		throw new ExportError("nothing_to_change", "No changes. The Team is already as you asked.", 2);
 	await change(context, review, request);
 }
 
@@ -452,7 +448,7 @@ export const buildCoordinatorTeamDeviceCommands = (): Command[] => [
 		),
 	teamCommand("exclude", "Exclude a device from a Team")
 		.argument("<device>", "device ID")
-		.option("--keep-space <scope-id>", "leave the device's own entry in this Space", collect)
+		.option("--keep-space <scope-id>", "keep the device's direct access to this Space", collect)
 		.action((team: string, deviceId: string, options: Options) =>
 			chooseDevices(team, options, { deviceIds: [deviceId], decision: "excluded" }),
 		),

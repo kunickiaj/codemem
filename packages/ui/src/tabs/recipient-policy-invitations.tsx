@@ -65,13 +65,13 @@ type Reader = "admin_managed" | "sender" | "invited";
 const NEXT_STEPS: Record<CreateKind, Partial<Record<Reader, string>>> = {
 	team_member: {
 		admin_managed:
-			"Accepting this invitation gives no access by itself. After they accept, they sign in on their device, and then you add them on the Team.",
+			"Accepting this invitation gives no access by itself. After they accept, they sign in on their device, and then you add them to the Team.",
 		invited:
-			"Accepting may not give you access right away. If an admin manages access in this group, sign in on this device after you accept, and then the admin adds you on the Team.",
+			"Accepting may not give you access right away. If an admin manages access in this group, sign in on this device after you accept, and then the admin adds you to the Team.",
 	},
 	add_device: {
 		admin_managed:
-			"Accepting gives the new device no access by itself. Sign in on it next. An admin may also need to include it on a Team or share a Space again.",
+			"Accepting gives the new device no access by itself. Sign in on it next. An admin may also need to include it in a Team or share a Space again.",
 		invited:
 			"Accepting may not give this device access right away. If an admin manages access in this group, sign in on this device after you accept. The admin may also need to include it.",
 	},
@@ -500,7 +500,7 @@ const ACCEPTANCE_TITLES: Record<RecipientAcceptance["kind"], string> = {
 
 const ACCEPTED_NEXT_STEPS: Record<CreateKind, string> = {
 	team_member:
-		"If an admin manages access in this group, sign in on this device next, under My Account in Sharing. Then the admin adds you on the Team.",
+		"If an admin manages access in this group, sign in on this device next, under My Account in Sharing. Then the admin adds you to the Team.",
 	add_device:
 		"If an admin manages access in this group, sign in on this device next, under My Account in Sharing. The admin may also need to include it.",
 };

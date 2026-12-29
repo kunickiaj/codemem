@@ -61,15 +61,18 @@ const REFUSALS = {
 	device_unknown: [409, "A selected device is no longer in the group. Reload the page."],
 	key_choice_needed: [
 		409,
-		"A device's key or ownership record changed. For each one, select the device to renew its access, or remove the old entry.",
+		"A device's key or ownership record changed. For each one, select the device to renew its access, or remove its outdated access.",
 	],
 	changed: [409, "Access to this Space changed while you were reviewing it. Review it again."],
-	upgrade_unconfirmed: [409, "Confirm that every admin device is updated, then save again."],
+	upgrade_unconfirmed: [
+		409,
+		"Confirm that every admin device runs codemem 0.55 or newer, then save again.",
+	],
 	refused: [409, "The coordinator refused this change."],
 	device_refused_here: [409, "This device refuses to give one of these devices access."],
 	device_needs_review: [
 		409,
-		"This change would end a device's access only because nobody has reviewed it in its Team. Include it in the Team or take it out of the Space first.",
+		"This change would end a device's access only because nobody has reviewed it in its Team. Include it in the Team or remove it from the Space first.",
 	],
 	team_needs_newer_coordinator: [
 		409,

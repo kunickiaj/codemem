@@ -53,8 +53,8 @@ const names = (devices: readonly DeviceLabel[]) =>
 
 const unfinished = ({ ownEntriesNeedReview }: TeamAccessSaved) =>
 	ownEntriesNeedReview
-		? "An entry stayed, because removing it would cut off a device that its Team hasn't reviewed. Include that device in its Team, then use Check own entries."
-		: "Some entries couldn't be confirmed as removed. Use Check own entries on the device to finish.";
+		? "Some direct access wasn't removed, because a device that its Team hasn't reviewed would lose access. Include that device in its Team, then choose Review direct access."
+		: "Couldn't confirm that all direct access was removed. Choose Review direct access on the device to finish.";
 
 function savedMessage(saved: TeamAccessSaved): string {
 	const { ownEntriesDone, ownEntriesUnread, unrecorded, unrecordedPerson } = saved;
@@ -64,7 +64,7 @@ function savedMessage(saved: TeamAccessSaved): string {
 	if (!ownEntriesDone) open.push(unfinished(saved));
 	if (ownEntriesUnread.length > 0)
 		open.push(
-			`${names(ownEntriesUnread)} may still have access through its own entries. Use Check own entries to remove them.`,
+			`${names(ownEntriesUnread)} may still have direct access. Choose Review direct access to remove it.`,
 		);
 	if (unrecorded.length > 0)
 		open.push(
@@ -186,7 +186,7 @@ const actionsFor = ({ state, recordedHere }: ManagedDevice): TeamChoice["decisio
 
 function actionLabel({ state }: ManagedDevice, decision: TeamChoice["decision"]) {
 	if (state !== decision) return ACTION_LABEL[decision];
-	return decision === "included" ? "Record on this device" : "Check own entries";
+	return decision === "included" ? "Record on this device" : "Review direct access";
 }
 
 function DeviceRow({ device, state }: { device: ManagedDevice; state: ManagedTeamState }) {
@@ -237,7 +237,7 @@ function SpaceChange({ space }: { space: TeamSpaceChange }) {
 	return (
 		<section>
 			<h4>{space.name}</h4>
-			{changes ? null : <p>Nobody gets or loses access.</p>}
+			{changes ? null : <p>No access changes.</p>}
 			<Devices devices={space.gains} label="Gets access:" />
 			<Devices devices={space.loses} label="Loses access for good:" />
 			<Devices devices={space.losesForNow} label="Loses access. An admin can give it back:" />
@@ -257,10 +257,11 @@ interface ReviewProps {
 
 /** Removing an own entry doesn't always end access: a person or a Team can still give it. */
 const ACCESS_WITHOUT = {
-	loses: "Without this entry, it loses access.",
-	keeps: "Without this entry, it keeps access through a person or a Team that the Space names.",
+	loses: "If removed, this device loses access.",
+	keeps:
+		"If removed, this device keeps access through a person or Team that the Space is shared with.",
 	depends:
-		"Without this entry, it keeps access only if a person or another Team that the Space names includes it.",
+		"If removed, this device keeps access only if a person or another Team that the Space is shared with includes it.",
 } as const;
 
 function OwnEntry({ entry, review, state }: ReviewProps & { entry: TeamOwnEntry }) {
@@ -276,13 +277,13 @@ function OwnEntry({ entry, review, state }: ReviewProps & { entry: TeamOwnEntry 
 			<label className="space-access-device">
 				<input checked={review.takeOut.has(key)} onChange={toggle} type="checkbox" />
 				<span>
-					Also remove {names([entry.device])}'s own entry in {entry.spaceName}
+					Also remove {names([entry.device])}'s direct access to {entry.spaceName}
 					{projects ? ` (${projects})` : ""}
 				</span>
 			</label>
 			<p className="small">{ACCESS_WITHOUT[entry.access]}</p>
 			{entry.otherOwners.length > 0 ? (
-				<p className="small">A record also names {entry.otherOwners.join(", ")} as its owner.</p>
+				<p className="small">Also recorded as a device of {entry.otherOwners.join(", ")}.</p>
 			) : null}
 			{review.takeOut.has(key) && entry.alsoGains.length > 0 ? (
 				<p>
@@ -296,7 +297,7 @@ function OwnEntry({ entry, review, state }: ReviewProps & { entry: TeamOwnEntry 
 			) : null}
 			{review.takeOut.has(key) && entry.endsForGood.length > 0 ? (
 				<p className="small">
-					This also ends for good what an admin could give back to {names(entry.endsForGood)}.
+					An admin can no longer give back access that {names(entry.endsForGood)} lost.
 				</p>
 			) : null}
 		</div>
@@ -309,11 +310,8 @@ function OwnEntries({ review, state }: ReviewProps) {
 		<>
 			{ownEntries.length > 0 ? (
 				<fieldset>
-					<legend>Access through its own entry</legend>
-					<p className="small">
-						A device keeps access to a Space that lists it on its own. Access removed this way is
-						gone for good.
-					</p>
+					<legend>Direct access</legend>
+					<p className="small">Direct access doesn't depend on a Team. Removing it is permanent.</p>
 					{ownEntries.map((entry) => (
 						<OwnEntry entry={entry} key={entryKey(entry)} review={review} state={state} />
 					))}
@@ -321,8 +319,8 @@ function OwnEntries({ review, state }: ReviewProps) {
 			) : null}
 			{ownEntriesUnread.length > 0 ? (
 				<p role="note">
-					codemem can't yet check the own entries of {names(ownEntriesUnread)}. Save, then exclude
-					it again to remove them.
+					Can't check direct access for {names(ownEntriesUnread)} yet. Save, then exclude the device
+					again to remove its direct access.
 				</p>
 			) : null}
 		</>
@@ -359,7 +357,7 @@ function Blocked({ review, state }: ReviewProps) {
 					onClick={includeToo}
 					type="button"
 				>
-					Include these too and review again
+					Include these devices and review again
 				</button>
 			) : null}
 			{refusedHere.length > 0 ? (
@@ -382,7 +380,7 @@ function choiceSummary({ choices, preview }: Review, team: ManagedTeam): string 
 
 function saveLabel(review: Review): string {
 	if (review.preview.person) return "Add to Team";
-	return review.takeOut.size > 0 ? "Save and remove entries" : "Save";
+	return review.takeOut.size > 0 ? "Save and remove direct access" : "Save";
 }
 
 function ReviewPanel({ review, state, team }: ReviewProps & { team: ManagedTeam }) {
@@ -395,7 +393,7 @@ function ReviewPanel({ review, state, team }: ReviewProps & { team: ManagedTeam 
 	return (
 		<div className="team-access-review">
 			<h3>{choiceSummary(review, team)}</h3>
-			{preview.nothingToSave ? <p>This changes nothing.</p> : null}
+			{preview.nothingToSave ? <p>No changes.</p> : null}
 			{preview.person ? (
 				<JoiningPerson
 					addIdentityId={review.addIdentityId ?? ""}
@@ -408,9 +406,7 @@ function ReviewPanel({ review, state, team }: ReviewProps & { team: ManagedTeam 
 			{preview.spaces.map((space) => (
 				<SpaceChange key={space.spaceId} space={space} />
 			))}
-			{preview.spaces.length === 0 && !preview.nothingToSave ? (
-				<p>No Space changes who has access.</p>
-			) : null}
+			{preview.spaces.length === 0 && !preview.nothingToSave ? <p>No access changes.</p> : null}
 			{preview.onThisDevice.map(({ device, space, now }) => (
 				<p key={`${device.shortId} ${space}`}>
 					This device {now === "shared" ? "starts" : "stops"} sharing {space} with {names([device])}
@@ -418,7 +414,9 @@ function ReviewPanel({ review, state, team }: ReviewProps & { team: ManagedTeam 
 				</p>
 			))}
 			<OwnEntries review={review} state={state} />
-			{preview.checkedHere ? null : <p>This device has no records to check the change against.</p>}
+			{preview.checkedHere ? null : (
+				<p>This device has no sharing records to check this change against.</p>
+			)}
 			{preview.warnings.map((warning) => (
 				<p key={warning}>{warning}</p>
 			))}
@@ -430,7 +428,7 @@ function ReviewPanel({ review, state, team }: ReviewProps & { team: ManagedTeam 
 						onChange={() => state.setReview({ ...review, upgraded: !upgraded })}
 						type="checkbox"
 					/>
-					<span>Every device with the coordinator admin secret runs 0.55 or newer.</span>
+					<span>Every admin device runs codemem 0.55 or newer.</span>
 				</label>
 			) : null}
 			<div className="recipient-policy-team-device-confirm">
@@ -475,10 +473,7 @@ function DeviceList({ team, state }: { team: ManagedTeam; state: ManagedTeamStat
 					<DeviceRow device={device} key={device.deviceId} state={state} />
 				))}
 			</ul>
-			<Devices
-				devices={team.withoutOwner}
-				label="No Team can include these until their owners sign in on them:"
-			/>
+			<Devices devices={team.withoutOwner} label="Sign-in required before a Team can include:" />
 		</>
 	);
 }
@@ -494,8 +489,8 @@ export function ManagedTeamBody({ state, team }: { state: ManagedTeamState; team
 		<div className="modal-body">
 			<p className="small" id="recipient-policy-team-devices-description">
 				{team.takesReviewedOnly
-					? "This Team gives its Spaces only to the devices that you include."
-					: "This Team gives its Spaces to every device of its people, unless you exclude one."}
+					? "Only included devices get this Team's access."
+					: "Every member device gets this Team's access unless you exclude it."}
 			</p>
 			{state.error ? (
 				<p className="recipient-policy-team-devices-message" role="alert">

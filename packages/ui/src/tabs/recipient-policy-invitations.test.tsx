@@ -1411,6 +1411,6 @@ it("doesn't promise the invited person access on acceptance", async () => {
 	act(() => button("Accept invitation", dialog).click());
 
 	await vi.waitFor(() =>
-		expect(dialog.textContent).toContain("Then the admin adds you on the Team."),
+		expect(dialog.textContent).toContain("Then the admin adds you to the Team."),
 	);
 });

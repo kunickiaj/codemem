@@ -337,12 +337,12 @@ answers that the coordinator doesn't manage the group.
 Run it on an enrolled device that has the admin secret.
 
 - `--add-device <device>` gives a device access and `--remove-device <device>`
-  takes it out for good. Repeat either one for several devices.
+  removes it permanently. Repeat either one for several devices.
 - `--add-team <team>` and `--add-person <person>` share the Space with a Team or a
-  person. Devices that they cover are then no longer listed on their own, so removing
-  the person from the Team ends their access. To keep a device listed on its own as
+  person. The devices that they cover then lose their direct access, so removing
+  the person from the Team ends their access. To keep a device's direct access as
   well, name it with `--add-device`. A device without an ownership record isn't
-  covered, and keeps its own access. Adding a Team needs a coordinator on 0.55 that
+  covered, and keeps its direct access. Adding a Team needs a coordinator on 0.55 that
   checks the Team again while it saves. With an older one, the command saves nothing
   and asks you to update the coordinator.
 - `--remove-team <team>` and `--remove-person <person>` stop sharing. Devices that had
@@ -355,7 +355,7 @@ Run it on an enrolled device that has the admin secret.
   or person again to give waiting devices access.
 - It saves nothing while a device would lose access only because nobody has reviewed it
   in its Team. That happens when a device that is listed on its own gets its ownership
-  record later. Include the device in the Team, or take it out with `--remove-device`.
+  record later. Include the device in the Team, or remove it with `--remove-device`.
 - The command shows who gets and who loses access, and the Projects filed in the
   Space, then asks before it saves. It saves only while the same Projects are
   filed there. An older coordinator doesn't list them, and the command says that
@@ -408,15 +408,15 @@ remove a person from a Team for good. It shows their devices and the Team's unus
 invitations, then asks before it changes anything. The removal is the same as
 **Remove member** in the Viewer.
 
-In a group whose Spaces the coordinator manages, it also ends the access that the
-person's devices have of their own. Spaces with the Team's Projects are included,
+In a group whose Spaces the coordinator manages, it also ends the direct access that
+the person's devices have. Spaces with the Team's Projects are included,
 and it asks about each other Space, and about each device that is also recorded as
-somebody else's. Use `--keep-space <scope-id>` not to take their devices out of a
-Space.
+somebody else's. Use `--keep-space <scope-id>` to keep their devices' direct access to
+a Space.
 
 When a Space is shared with the Team, the coordinator ends the access that the Team
 gave as part of the removal. The preview names those devices, and those that lose
-access even if you keep them, with the reason. Fix the reason before you remove the
+access even if you keep their direct access, with the reason. Fix the reason before you remove the
 person, because the loss is permanent. The preview also names Spaces that are shared
 with the person directly. The removal doesn't change that. End it with
 `coordinator domain access <group> <scope-id> --remove-person <person>`.
@@ -436,16 +436,16 @@ gets and who loses access, and ask before they save.
 
 - Excluding a device ends the access it had through the Team. Including it again
   doesn't bring that access back. Use `coordinator domain give-back` for that.
-- A device can also have an entry of its own in a Space, as after an adoption.
-  `exclude` takes those entries out too: from Spaces with the Team's Projects
+- A device can also have direct access to a Space, as after an adoption.
+  `exclude` removes that too: from Spaces with the Team's Projects
   without asking, from others after a question. `--keep-space <scope-id>` keeps one.
 - The choice is also recorded in this device's own review of the Team, which
   decides what this device refuses.
 - A change that would end a device's access only because the Team hasn't reviewed
   it isn't saved. Include that device in the same `include`.
 - When a device's key or owner changed since it was included, `exclude` can't
-  preview its own entries. It saves the exclusion, exits with 1, and names the
-  command to run again to take the entries out.
+  preview its direct access. It saves the exclusion, exits with 1, and names the
+  command to run again to remove it.
 - A device without an ownership record can't be included. Its owner has to sign in
   on it first.
 - With `--json`, or without a terminal, the commands only show the preview.

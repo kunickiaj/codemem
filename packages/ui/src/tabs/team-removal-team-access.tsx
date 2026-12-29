@@ -14,7 +14,7 @@ const PROBLEMS: Record<string, string> = {
 };
 
 const why = (problems: readonly string[]) =>
-	problems.map((problem) => PROBLEMS[problem] ?? "its entry is out of date").join(", ");
+	problems.map((problem) => PROBLEMS[problem] ?? "its access is out of date").join(", ");
 
 const nameOf = ({ displayName, deviceId }: { displayName: string; deviceId: string }) =>
 	displayName || `Unnamed device (${deviceId.slice(0, 8)})`;
@@ -60,14 +60,14 @@ export function TeamAccessReview({
 			/>
 			<Listed
 				items={lost.map((loss) => `${nameOf(loss)} in ${spaceOf(loss)}: ${why(loss.problems)}`)}
-				title="These devices lose access for good, even if you choose Don't remove. To keep one, fix this before you remove the person:"
+				title="These devices lose access for good, even if you choose Keep direct access. To keep one, fix this before you remove the person:"
 			/>
 			<Listed
 				items={inSpace("throughOthers")}
 				title={
 					access.otherTeamsKeep
 						? "These devices keep access, because another Team gives it:"
-						: "These devices may keep access, because another Team is in the Space:"
+						: "These devices may keep access, because the Space is shared with another Team:"
 				}
 			/>
 			{more > 0 ? (
@@ -117,7 +117,7 @@ export function TeamAccessOutcome({
 					const space = named ? spaceOf(named) : loss.scopeId;
 					return `${device} in ${space}: ${why(loss.problems)}`;
 				})}
-				title="These devices lost access although you chose Don't remove:"
+				title="These devices lost access although you chose Keep direct access:"
 			/>
 		</>
 	);

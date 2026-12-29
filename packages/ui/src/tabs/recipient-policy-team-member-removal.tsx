@@ -35,7 +35,7 @@ const ERRORS: Partial<Record<string, string>> = {
 	team_not_linked:
 		"This Team isn't connected to a coordinator group yet, so nobody can be removed from it here.",
 	team_link_conflict:
-		"This Team's coordinator group is unclear, so removals are paused. Bind the Team to one group on the coordinator, then try again.",
+		"This Team's coordinator group is unclear, so removals are paused. Connect the Team to one group on the coordinator, then try again.",
 	team_coordinator_not_configured:
 		"This Team belongs to a coordinator or group this device isn't set up for. Use a device configured for it.",
 	member_not_found: "This person is no longer a member. Refresh Sharing.",
@@ -378,7 +378,7 @@ function ChooseStep({ busy, chosen, error, members, onChoose, onClose, onReview 
 		<>
 			<div className="modal-body">
 				<p className="small" id="recipient-policy-team-member-removal-description">
-					Choose who to remove. You'll review what changes before anything happens.
+					Choose a person. You review the changes before anything is removed.
 				</p>
 				<fieldset className="recipient-policy-team-member-removal-members">
 					<legend>Members</legend>
@@ -432,8 +432,8 @@ function ReviewStep({
 			<div className="modal-body">
 				<p id="recipient-policy-team-member-removal-description">
 					{preview.alreadyRemoved
-						? `${preview.displayName} was already removed from ${teamName}, but Spaces still name them or their devices.`
-						: `${preview.displayName} stops receiving ${teamName}'s Projects. This can't be undone: they can rejoin only through a new Team invitation, as a new person.`}
+						? `${preview.displayName} was already removed from ${teamName}, but some Spaces are still shared with them or their devices.`
+						: `Removing ${preview.displayName} is permanent. They stop receiving ${teamName}'s Projects, and can rejoin only as a new person, through a new Team invitation.`}
 				</p>
 				<DeviceList devices={preview.devices} />
 				{preview.teamAccess ? (
@@ -455,7 +455,7 @@ function ReviewStep({
 				/>
 				{undecided ? (
 					<p className="small">
-						To continue, choose Remove access or Don't remove for every device.
+						To continue, choose Remove direct access or Keep direct access for every device.
 					</p>
 				) : null}
 				<Status busy={busy} busyText={`Removing ${preview.displayName}…`} error={error} />
@@ -580,7 +580,7 @@ function DoneStep({
 				</p>
 				{left === null ? (
 					<p className="small" role="alert">
-						Their devices' own access to Spaces wasn't checked.
+						Their devices' direct access to Spaces wasn't checked.
 					</p>
 				) : null}
 				{left && step.reviewed.ownEntries ? (
@@ -595,7 +595,7 @@ function DoneStep({
 				) : null}
 				{step.result.appliedHere ? null : (
 					<p className="small">
-						This device couldn't apply the removal yet. It applies it at its next coordinator check.
+						This device hasn't applied the removal yet. It will at its next coordinator check.
 					</p>
 				)}
 				<AcceptedInvitations step={step} />

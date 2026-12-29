@@ -185,12 +185,13 @@ function SpaceChoices(props: SpaceProps) {
 			))}
 			{alsoLoses.length > 0 ? (
 				<p className="small">
-					Removing all of the access above also removes it for: {alsoLoses.map(label).join(", ")}
+					Removing all the direct access above also ends access for:{" "}
+					{alsoLoses.map(label).join(", ")}
 				</p>
 			) : null}
 			{space.gains.length > 0 ? (
 				<p className="small">
-					Removing all of the access above gives access to: {space.gains.map(label).join(", ")}
+					Removing all the direct access above gives access to: {space.gains.map(label).join(", ")}
 				</p>
 			) : null}
 			{space.refusedHere.length > 0 ? (
@@ -237,7 +238,7 @@ function DeviceChoice(props: SpaceProps & { device: OwnEntryDevice }) {
 		</label>
 	);
 	return (
-		<div aria-label={`Access for ${name}`} role="radiogroup">
+		<div aria-label={`Direct access for ${name}`} role="radiogroup">
 			<p>{name}</p>
 			{device.otherOwners.length > 0 ? (
 				<p className="small">
@@ -245,8 +246,8 @@ function DeviceChoice(props: SpaceProps & { device: OwnEntryDevice }) {
 					{device.otherOwners.map((owner) => owner.displayName || owner.identityId).join(", ")}.
 				</p>
 			) : null}
-			{radio("take_out", "Remove access")}
-			{radio("keep", "Don't remove")}
+			{radio("take_out", "Remove direct access")}
+			{radio("keep", "Keep direct access")}
 		</div>
 	);
 }
@@ -306,7 +307,7 @@ export function OwnEntriesOutcome({
 			) : null}
 			{result.kept.length > 0 ? (
 				<>
-					<p className="small">Not removed, as you chose:</p>
+					<p className="small">Direct access kept, as you chose:</p>
 					<ul>
 						{result.kept.map((entry) => (
 							<li key={choiceKey(entry)}>{where(entry)}</li>

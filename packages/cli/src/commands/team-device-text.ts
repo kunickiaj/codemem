@@ -13,7 +13,7 @@ import { deviceNames, othersLines, projectLines, spaceName } from "./team-remova
 const STATE: Record<TeamDevice["state"], string> = {
 	included: "included",
 	excluded: "excluded",
-	not_reviewed: "not reviewed, so the Team gives it nothing",
+	not_reviewed: "not reviewed, no access through this Team",
 };
 
 const section = (title: string, lines: readonly string[]) =>
@@ -30,7 +30,7 @@ export function teamDevicesText(
 	return [
 		...(lines.length > 0 ? lines : ["The Team's people have no enrolled devices."]),
 		...section(
-			"No ownership record, so no Team can include these. Their owners have to sign in on them:",
+			"Sign-in required before a Team can include:",
 			withoutOwner.map((id) => nameWithId(names.devices, id)),
 		),
 	].join("\n");
@@ -78,7 +78,7 @@ function spaceLines(
 	];
 	return [
 		`Space ${space.scopeId}`,
-		...(changes.length > 0 ? changes : ["Nobody gets or loses access."]),
+		...(changes.length > 0 ? changes : ["No access changes."]),
 		...section("Projects filed in this Space:", (projects ?? []).map(quotedProject)),
 	];
 }
@@ -99,7 +99,7 @@ function rosterLines(review: TeamChoiceReview, names: AccessNames): string[] {
 	return [
 		...choiceLines(review.roster, names),
 		...(scopes.length === 0
-			? ["No Space names this Team, so the choice itself gives and ends no access."]
+			? ["No access changes, because no Space is shared with this Team."]
 			: scopes.flatMap((space) => spaceLines(review, space, names))),
 	];
 }
@@ -108,7 +108,7 @@ function permanentLines({ entries }: ExcludedOwnEntries, { roster }: TeamChoiceR
 	return entries.spaces.flatMap((space) => {
 		const ids = endsForGood(space, roster);
 		if (ids.length === 0) return [];
-		return `Taking them out of ${spaceName(space)} also ends for good what an admin could give back to ${ids.map(plain).join(", ")}`;
+		return `After removing direct access to ${spaceName(space)}, an admin can no longer give back access that ${ids.map(plain).join(", ")} lost`;
 	});
 }
 
@@ -124,11 +124,11 @@ function personLines(review: TeamChoiceReview, names: AccessNames): string[] {
 	return [
 		...(addedIdentityId
 			? [
-					`Add ${nameWithId(names.people, addedIdentityId)} to the Team. They can leave it only through a recorded removal, and a removed person can't be added again.`,
+					`Add ${nameWithId(names.people, addedIdentityId)} to the Team. Removing them from the Team later is permanent. You can't add them again.`,
 				]
 			: []),
 		...section(
-			"Waiting, and given nothing by the Team until you include them:",
+			"No access through this Team until you include them:",
 			waitingDeviceIds.map(devices),
 		),
 	];
@@ -150,7 +150,7 @@ export function teamReviewText(review: TeamChoiceReview, names: AccessNames): st
 		...rosterLines(review, names),
 		...stopLines(review, names),
 		...section(
-			"Their own entries couldn't be previewed. Saving leaves them in place, so these keep that access until you run the same command again:",
+			"Couldn't preview direct access. Saving doesn't remove it, so these devices keep it until you run the same command again:",
 			review.ownEntriesUnread.map((deviceId) => nameWithId(names.devices, deviceId)),
 		),
 		...section(
@@ -160,7 +160,7 @@ export function teamReviewText(review: TeamChoiceReview, names: AccessNames): st
 			),
 		),
 		...section(
-			"Keeps access through an entry of its own, unless you take it out:",
+			"Keeps direct access, unless you remove it:",
 			review.ownEntries.flatMap((own) => [...ownLines(own), ...permanentLines(own, review)]),
 		),
 		...section(

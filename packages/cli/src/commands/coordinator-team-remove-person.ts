@@ -115,7 +115,7 @@ async function decide(
 			!keepSpaces.includes(scopeId) &&
 			(holdsTeamProjects ||
 				(await confirmed(
-					`${spaceName(space)} has none of this Team's Projects. Take ${personName(person)}'s devices (${deviceNames(devices)}) out of it too?`,
+					`${spaceName(space)} has none of this Team's Projects. Remove direct access to it for ${personName(person)}'s devices (${deviceNames(devices)}) too?`,
 				)));
 		for (const device of devices) {
 			const question = isTaken ? disputedQuestion(device, space) : null;
@@ -133,7 +133,7 @@ function requireKnownSpaces({ ownEntries }: TeamMemberRemovalPreview, keep: read
 	if (unknown)
 		throw new ExportError(
 			"usage_error",
-			`This person's devices have no entry in the Space ${plain(unknown)}. Check --keep-space.`,
+			`This person's devices have no direct access to Space ${plain(unknown)}. Check --keep-space.`,
 			2,
 		);
 }
@@ -310,7 +310,7 @@ export function buildCoordinatorTeamRemovePersonCommand(): Command {
 		.description("Remove a person from a Team, and their devices from its Spaces")
 		.argument("<team>", "Team ID")
 		.argument("<person>", "person ID")
-		.option("--keep-space <scope-id>", "leave their devices in this Space", collect)
+		.option("--keep-space <scope-id>", "keep their devices' direct access to this Space", collect)
 		.option("--keys-dir <path>", "signing-key directory");
 	addDbOption(command);
 	addConfigOption(command);

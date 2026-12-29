@@ -323,10 +323,10 @@ it("shares the Space with a Team, and says whom it covers now and later", async 
 	const text = await access("--add-team", "team-a", "--add-device", "phone");
 
 	expect(text).toContain("Gets access:\n  Work phone (phone)");
-	expect(text).toContain("instead of being listed on its own:\n  laptop");
-	expect(text).toContain("Work phone (phone): no Team or person can cover it until its owner");
-	expect(text).toContain(`People in Team team-a:\n  ${ADA}\n  A new device of these people gets`);
-	expect(text).toContain("once an admin includes it");
+	expect(text).toContain("covers the device:\n  laptop");
+	expect(text).toContain("Work phone (phone): sign-in required for Team or person access");
+	expect(text).toContain(`People in Team team-a:\n  ${ADA}\n  New devices of these people get`);
+	expect(text).toContain("once an admin includes them");
 	expect(text).toContain("Saved.");
 	expect(members()).toEqual(["laptop", "phone"]);
 
@@ -355,7 +355,7 @@ it("refuses to add a Team on a coordinator that can't check it in the save", asy
 it("shares the Space with a person, and stops sharing", async () => {
 	giveOwner(coordinator, "laptop", ADA);
 	const text = await access("--add-person", ADA);
-	expect(text).toContain("Nobody gets or loses access.");
+	expect(text).toContain("No access changes.");
 	expect(text).toContain("only when an admin shares the Space with the person again");
 	messages.length = 0;
 	expect(await access()).toBe(`Has access:\n  laptop\nShared with people:\n  ${ADA}`);
@@ -375,7 +375,7 @@ it("doesn't offer to save while a Team still has to review a device, and says wh
 	const text = await access("--add-device", "laptop");
 
 	expect(text).toContain("so nothing can be saved:\n  Work phone (phone) (Team team-a)");
-	expect(text).toContain("Include it in the Team, or take it out with --remove-device phone.");
+	expect(text).toContain("Include it in the Team, or remove it with --remove-device phone.");
 	expect(text).not.toContain("An admin can undo that");
 	expect(mocks.confirm).not.toHaveBeenCalled();
 	expect(process.exitCode).toBe(1);
@@ -401,11 +401,23 @@ it("names the device whose owner has to sign in before a person can be added", a
 });
 
 it.each([
-	["a Team isn't listed", ["--remove-team", "team-x"], "isn't shared with Team team-x"],
-	["a person isn't listed", ["--remove-person", "eve"], "isn't shared with eve directly"],
-	["nothing changes", ["--add-device", "laptop"], "changes nothing"],
+	[
+		"a Team has no direct access listed",
+		["--remove-team", "team-x"],
+		"isn't shared with Team team-x",
+	],
+	[
+		"a person has no direct access listed",
+		["--remove-person", "eve"],
+		"isn't shared with eve directly",
+	],
+	["nothing changes", ["--add-device", "laptop"], "No changes."],
 	["a device isn't enrolled", ["--add-device", "tablet"], "tablet isn't enrolled"],
-	["a device isn't listed", ["--remove-device", "phone"], "phone isn't listed"],
+	[
+		"a device has no direct access listed",
+		["--remove-device", "phone"],
+		"phone has no direct access listed",
+	],
 ])("exits with 2 when %s", async (_when, options, message) => {
 	expect(await access(...options)).toContain(message);
 	expect(process.exitCode).toBe(2);
