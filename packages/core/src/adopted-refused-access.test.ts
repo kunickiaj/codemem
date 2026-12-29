@@ -234,7 +234,7 @@ describe("access that this device refuses in an adopted group", () => {
 
 	it.each([
 		["the access is through a person or a Team", "through a person or a Team", [{ kind: "team" }]],
-		["the Space's list can't be read", "couldn't read who the Space lists", null],
+		["the Space's list can't be read", "couldn't read who has access to the Space", null],
 	])("offers no command to remove a device when %s", async (_name, said, entries) => {
 		coordinator();
 		removeUnsent();
@@ -410,7 +410,7 @@ describe("the kept check", () => {
 
 		expect(report).toMatchObject({ state: "checked", checkedAt: LATER });
 		expect(refusedAccessSummary(report, at("2026-12-28T15:00:00.000Z"))).toBe(
-			"Devices still had access in 1 place in an adopted group after a removal or exclusion, when checked 3 hours ago.",
+			"Devices still had access in 1 place in a group whose access the coordinator manages, after a removal or exclusion, when checked 3 hours ago.",
 		);
 		expect(asked).not.toHaveBeenCalled();
 	});

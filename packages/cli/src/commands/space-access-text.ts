@@ -141,7 +141,7 @@ export function spaceReviewText(review: SpaceAccessReview, names: AccessNames): 
 			"Lost access before, and can't get this Space back after this change:",
 			devices(preview.becomesPermanent.map(({ deviceId }) => deviceId)),
 		),
-		...section("This device refuses:", refusedHereLines(refusedHere, names)),
+		...section("This device refuses to give access to:", refusedHereLines(refusedHere, names)),
 	];
 	const needsReview = section(
 		"Would lose access only because nobody has reviewed it in its Team, so nothing can be saved:",
@@ -197,7 +197,10 @@ export function giveBackText(review: SpaceGiveBackReview, names: AccessNames): s
 	const lines = [
 		...section("Can get this Space back:", returning),
 		...section("Can't get this Space back:", notReturnableLines(review, names)),
-		...section("This device refuses:", refusedHereLines(review.refusedHere, names)),
+		...section(
+			"This device refuses to give access to:",
+			refusedHereLines(review.refusedHere, names),
+		),
 	];
 	if (lines.length === 0) return "No device can get this Space back.";
 	return [...lines, ...(devices.length > 0 ? projectLines(review.preview) : [])].join("\n");

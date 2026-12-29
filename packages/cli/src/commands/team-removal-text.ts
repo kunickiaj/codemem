@@ -64,7 +64,9 @@ export function othersLines({
 		...(others.length > 0 ? [`${others.map(plain).join(", ")} also loses access to ${space}`] : []),
 		...(gains.length > 0 ? [`${gains.map(plain).join(", ")} gets access to ${space}`] : []),
 		...(refusedHere.length > 0
-			? [`This device refuses ${refusedHere.map(plain).join(", ")}, so ${space} can't be saved`]
+			? [
+					`This device refuses to give ${refusedHere.map(plain).join(", ")} access, so ${space} can't be saved`,
+				]
 			: []),
 	];
 }

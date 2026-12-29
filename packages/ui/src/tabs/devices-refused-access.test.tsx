@@ -18,7 +18,7 @@ const load = vi.fn<NonNullable<Parameters<typeof RefusedAccess>[0]["load"]>>();
 it("names each device, Space and the command that ends the access", async () => {
 	await show({
 		summary:
-			"Devices still had access in 1 place in an adopted group after a removal or exclusion.",
+			"Devices still had access in 1 place in a group whose access the coordinator manages, after a removal or exclusion.",
 		items: [
 			{
 				device: "Desktop",

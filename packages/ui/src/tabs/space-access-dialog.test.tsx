@@ -148,7 +148,7 @@ describe("changing who has access to a Space", () => {
 
 	it("reviews the chosen devices, says what is permanent, and saves the reviewed change", async () => {
 		await choosePhoneInsteadOfLaptop();
-		expect(mount.textContent).toContain("Gains accessPhoneid-phone");
+		expect(mount.textContent).toContain("Gets accessPhoneid-phone");
 		expect(mount.textContent).toContain(
 			"Loses access permanentlySelecting a device again won't restore its access.Laptopid-laptop",
 		);

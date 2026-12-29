@@ -440,7 +440,7 @@ command names the devices that may still have access and exits with 1. Run it ag
 to finish. With `--json`, or without a terminal, it only shows the preview.
 
 Use `codemem coordinator team devices <team>` to see which devices a Team includes
-in an adopted group, and whose each one is. `team include <team> <device...>` and
+in a group whose access the coordinator manages, and whose each one is. `team include <team> <device...>` and
 `team exclude <team> <device>` change that. Both show for each Space of the Team who
 gets and who loses access, and ask before they save.
 
