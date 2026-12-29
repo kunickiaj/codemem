@@ -118,6 +118,22 @@ const ownLines = ({ entries }: ExcludedOwnEntries) => [
 	...entries.spaces.flatMap(othersLines),
 ];
 
+function personLines(review: TeamChoiceReview, names: AccessNames): string[] {
+	const { addedIdentityId, waitingDeviceIds } = review;
+	const devices = (id: string) => nameWithId(names.devices, id);
+	return [
+		...(addedIdentityId
+			? [
+					`Add ${nameWithId(names.people, addedIdentityId)} to the Team. They can leave it only through a recorded removal, and a removed person can't be added again.`,
+				]
+			: []),
+		...section(
+			"Waiting, and given nothing by the Team until you include them:",
+			waitingDeviceIds.map(devices),
+		),
+	];
+}
+
 function stopLines({ missingReviews }: TeamChoiceReview, names: AccessNames): string[] {
 	return section(
 		"Would lose access only because the Team hasn't reviewed them, so nothing can be saved:",
@@ -130,6 +146,7 @@ function stopLines({ missingReviews }: TeamChoiceReview, names: AccessNames): st
 
 export function teamReviewText(review: TeamChoiceReview, names: AccessNames): string {
 	return [
+		...personLines(review, names),
 		...rosterLines(review, names),
 		...stopLines(review, names),
 		...section(
