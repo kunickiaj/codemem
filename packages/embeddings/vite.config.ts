@@ -11,6 +11,7 @@ export default defineConfig({
 	test: {
 		name: "embeddings",
 		include: ["src/**/*.test.ts"],
+		globalSetup: ["../core/src/test-temp-root.ts"],
 		setupFiles: ["../core/src/test-environment-isolation.ts"],
 	},
 });

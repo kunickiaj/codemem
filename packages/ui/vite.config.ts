@@ -176,6 +176,7 @@ export default defineConfig(({ command, mode }) => {
 			// testWorkerExecArgv: see ../core/test-worker-v8-flags.ts.
 			execArgv: ["--no-experimental-webstorage", ...testWorkerExecArgv()],
 			name: "ui",
+			globalSetup: ["../core/src/test-temp-root.ts"],
 			setupFiles: ["../core/src/test-environment-isolation.ts", "./src/preact-frame-test-setup.ts"],
 			alias: unitTestAliases,
 			server: unitTestServer,
