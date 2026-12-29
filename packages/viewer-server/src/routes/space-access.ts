@@ -234,7 +234,7 @@ async function listSpaces(coordinator: Coordinator) {
 }
 
 /** How the page shows a device: its name, which anyone who enrolled it chose, and part of its ID. */
-const deviceLabels = (
+export const deviceLabels = (
 	enrolled: ReadonlyArray<{ device_id: string; display_name: string | null }>,
 	ids: readonly string[],
 ) =>

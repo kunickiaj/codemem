@@ -231,6 +231,9 @@ export const ADOPTED_GROUP_ROUTES: Readonly<Record<string, AdoptedGroupRule>> = 
 	// A preview saves nothing.
 	[route("/api/sync/space-access/:group_id/:space_id/preview")]: unrelated,
 	[route("/api/sync/space-access/:group_id/:space_id/commit")]: adoptedEdit,
+	// A Team's devices in an adopted group. Their routes refuse any other group.
+	[route("/api/sync/team-access/:team_id/preview")]: unrelated,
+	[route("/api/sync/team-access/:team_id/commit")]: adoptedEdit,
 	// Sharing a new Project: its Space, who has access to it, then its record.
 	[route("/api/sync/new-project")]: adoptedEdit,
 	[route("/api/sync/new-project/:setup/preview")]: unrelated,

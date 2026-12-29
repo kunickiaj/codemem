@@ -76,6 +76,7 @@ import {
 	syncRoutes,
 } from "./routes/sync.js";
 import { type ViewerTargetStore, viewerTargetQueryGuard } from "./routes/target-validation.js";
+import { teamAccessRoutes } from "./routes/team-access.js";
 import { teamCreateRoutes } from "./routes/team-create.js";
 import { teamDeviceReviewRoutes } from "./routes/team-device-review.js";
 import { teamMemberRemovalRoutes } from "./routes/team-member-removal.js";
@@ -452,6 +453,7 @@ function registerTeamAdminRoutes(app: Hono, storeFactory: () => MemoryStore, opt
 	app.route("/", teamDeviceReviewRoutes(storeFactory, options));
 	app.route("/", teamRecoveryRoutes(storeFactory, options));
 	app.route("/", spaceAccessRoutes(storeFactory, options));
+	app.route("/", teamAccessRoutes(storeFactory, options));
 	app.route("/", newProjectRoutes(storeFactory, options));
 }
 

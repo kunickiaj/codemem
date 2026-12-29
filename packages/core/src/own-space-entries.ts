@@ -11,6 +11,7 @@ import { CoordinatorAccessEditError } from "./coordinator-signed-admin-request.j
 import type { CoordinatorEnrollment, CoordinatorScope } from "./coordinator-store-contract.js";
 import type { Database } from "./db.js";
 import {
+	type AccessReview,
 	isSameProjects,
 	reviewSpaceAccess,
 	type SpaceAccessContext,
@@ -52,6 +53,8 @@ export interface OwnEntriesInSpace {
 	readonly refusedHere: readonly string[];
 	/** The Project records filed in the Space. Null from a coordinator that doesn't list them. */
 	readonly projects: readonly FiledProject[] | null;
+	/** The coordinator's digest of this removal's preview, which also covers who owns a device. */
+	readonly digest: string | null;
 }
 
 export interface OwnEntries {
@@ -184,6 +187,16 @@ export interface PersonAccess {
 	readonly enrolled: readonly CoordinatorEnrollment[];
 }
 
+/** What the preview of the removal says about one Space. */
+const previewed = (review: AccessReview["spaces"][number] | undefined) => ({
+	gains: review?.preview.gains ?? [],
+	loses: review?.preview.loses ?? [],
+	becomesPermanent: review?.preview.becomesPermanent.map(({ deviceId }) => deviceId) ?? [],
+	refusedHere: review?.refusedHere.map(({ deviceId }) => deviceId) ?? [],
+	projects: review?.projects ?? null,
+	digest: review?.preview.digest ?? null,
+});
+
 /** Finds the entries of the person's devices, and what taking them out would do. Saves nothing. */
 export async function readPersonAccess(
 	context: SpaceAccessContext,
@@ -223,11 +236,7 @@ export async function readPersonAccess(
 			label: space.label,
 			devices: removeDeviceIds.map(withOwners),
 			holdsTeamProjects: teamProjectsHeldInScope(db, scopeId)(teamId).length > 0,
-			gains: review?.preview.gains ?? [],
-			loses: review?.preview.loses ?? [],
-			becomesPermanent: review?.preview.becomesPermanent.map(({ deviceId }) => deviceId) ?? [],
-			refusedHere: review?.refusedHere.map(({ deviceId }) => deviceId) ?? [],
-			projects: review?.projects ?? null,
+			...previewed(review),
 		});
 	}
 
