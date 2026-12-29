@@ -400,7 +400,7 @@ command names the devices that may still have access and exits with 1. Run it ag
 to finish. With `--json`, or without a terminal, it only shows the preview.
 
 Use `codemem coordinator team devices <team>` to see which devices a Team includes
-in an adopted group, and whose each one is. `team include <team> <device>` and
+in an adopted group, and whose each one is. `team include <team> <device...>` and
 `team exclude <team> <device>` change that. Both show for each Space of the Team who
 gets and who loses access, and ask before they save.
 
@@ -411,6 +411,11 @@ gets and who loses access, and ask before they save.
   without asking, from others after a question. `--keep-space <scope-id>` keeps one.
 - The choice is also recorded in this device's own review of the Team, which
   decides what this device refuses.
+- A change that would end a device's access only because the Team hasn't reviewed
+  it isn't saved. Include that device in the same `include`.
+- When a device's key or owner changed since it was included, `exclude` can't
+  preview its own entries. It saves the exclusion, exits with 1, and names the
+  command to run again to take the entries out.
 - A device without an ownership record can't be included. Its owner has to sign in
   on it first.
 - With `--json`, or without a terminal, the commands only show the preview.

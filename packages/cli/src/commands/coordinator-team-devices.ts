@@ -55,6 +55,8 @@ const COORDINATOR_ERRORS: Record<string, string> = {
 const CHOICE_ERRORS: Record<TeamChoiceError["code"], (device: string) => string> = {
 	team_without_roster: () =>
 		"The coordinator has no list of people for this Team. Connect the Team with: codemem coordinator team connect",
+	missing_review: (device) =>
+		`Nothing was saved. ${device} would lose access only because the Team hasn't reviewed it. Include it in the same command as the others, or first remove it from the Space with: codemem coordinator domain access --remove-device`,
 	decisions_mismatch: () => "The choices don't match what you were shown. Nothing was taken out.",
 	device_changed: (device) =>
 		`${device} has a new owner or key since the preview. Run the command again.`,
@@ -110,7 +112,41 @@ const spacesJson = ({ roster }: TeamChoiceReview) =>
 				?.projects.map((project) => project.projectName) ?? null,
 	}));
 
-const reviewJson = (review: TeamChoiceReview) => ({
+const shellWord = (value: string) =>
+	/^[\w./:@=-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+
+/** The command that takes out a left-out device's own entries, with the same files. */
+function nextCommand(teamId: string, deviceId: string, options: Options): string {
+	const files = [
+		["--db-path", resolveDbOpt(options)],
+		["--config", options.config],
+		["--keys-dir", options.keysDir],
+	].flatMap(([flag, value]) => (value ? [flag as string, shellWord(value)] : []));
+	const command = ["codemem coordinator team exclude", shellWord(teamId), shellWord(deviceId)];
+	return [...command, ...files].join(" ");
+}
+
+/** What still has to happen for devices whose own entries weren't previewed. */
+const stillOpen = ({ team, ownEntriesUnread }: TeamChoiceReview, options: Options) =>
+	ownEntriesUnread.map((deviceId) => ({
+		device_id: deviceId,
+		command: nextCommand(team.teamId, deviceId, options),
+	}));
+
+const stillOpenMessage = (open: ReturnType<typeof stillOpen>) =>
+	open
+		.map(
+			({ device_id, command }) =>
+				`${plain(device_id)} may still have access through its own entries in Spaces until they are taken out. To take them out, run: ${command}`,
+		)
+		.join("\n");
+
+const reviewJson = (review: TeamChoiceReview, options: Options) => ({
+	own_entries_unread: stillOpen(review, options),
+	missing_reviews: review.missingReviews.map(({ deviceId, scopeId }) => ({
+		device_id: deviceId,
+		scope_id: scopeId,
+	})),
 	group_id: review.team.groupId,
 	team_id: review.team.teamId,
 	saved: false,
@@ -195,7 +231,7 @@ function reportOwnEntries(result: OwnEntriesResult | null, review: TeamChoiceRev
 async function save(
 	context: TeamChoiceContext,
 	review: TeamChoiceReview,
-	decisions: readonly OwnEntryDecision[],
+	{ decisions, options }: { decisions: readonly OwnEntryDecision[]; options: Options },
 ): Promise<void> {
 	const needsUpgrade = review.roster?.preview.needsUpgradeConfirmation ?? false;
 	if (
@@ -223,6 +259,12 @@ async function save(
 		throw new ExportError(
 			"review_not_recorded",
 			`The coordinator has the change, but this device couldn't record it in its own review for ${outcome.unrecorded.map(plain).join(", ")}. Run the command again.`,
+		);
+	const open = stillOpen(review, options);
+	if (open.length > 0)
+		throw new ExportError(
+			"own_entries_remain",
+			`The device is left out of the Team. ${stillOpenMessage(open)}`,
 		);
 	p.log.success("Saved. Devices get the change the next time they sync.", say);
 }
@@ -259,12 +301,16 @@ async function change(
 	for (const { message } of review.roster?.preview.warnings ?? []) p.log.warn(plain(message), say);
 	const unchecked = LOCAL_CHECK[review.localCheck];
 	if (unchecked) p.log.warn(unchecked, say);
+	const [missing] = review.missingReviews;
+	if (missing) throw new TeamChoiceError("missing_review", missing.deviceId);
 	const [refused] = review.refusedHere;
 	if (refused) throw new TeamChoiceError("device_refused_here", refused.deviceId);
 	requireKnownSpaces(review, options.keepSpace ?? []);
+	if (review.ownEntriesUnread.length > 0) process.exitCode = 1;
 	if (!isInTerminal())
 		return note("This was a preview. Nothing was saved. Run it in a terminal to save the change.");
-	await save(context, review, await decide(review, options.keepSpace ?? []));
+	const decisions = await decide(review, options.keepSpace ?? []);
+	await save(context, review, { decisions, options });
 }
 
 async function show(context: TeamChoiceContext, { team, options, names }: Request) {
@@ -273,9 +319,16 @@ async function show(context: TeamChoiceContext, { team, options, names }: Reques
 	console.log(teamDevicesText(listed, await names()));
 }
 
-async function choose(context: TeamChoiceContext, request: Request, choice: TeamDeviceChoice) {
-	const review = await reviewTeamDeviceChoices(context, request.team, [choice]);
-	if (request.options.json) return console.log(JSON.stringify(reviewJson(review), null, 2));
+async function choose(
+	context: TeamChoiceContext,
+	request: Request,
+	choices: readonly TeamDeviceChoice[],
+) {
+	const review = await reviewTeamDeviceChoices(context, request.team, choices);
+	if (request.options.json) {
+		if (review.ownEntriesUnread.length > 0) process.exitCode = 1;
+		return console.log(JSON.stringify(reviewJson(review, request.options), null, 2));
+	}
 	if (hasNothingToSave(review))
 		throw new ExportError(
 			"nothing_to_change",
@@ -341,24 +394,29 @@ function teamCommand(name: string, description: string): Command {
 	return command;
 }
 
-const decideCommand = (name: "include" | "exclude", description: string) =>
-	teamCommand(name, description)
-		.argument("<device>", "device ID")
-		.action((team: string, deviceId: string, options: Options) =>
-			run(team, options, (context, request) => {
-				const decision = name === "include" ? "included" : "excluded";
-				return choose(context, request, { deviceId: deviceId.trim(), decision });
-			}),
-		);
+const chooseDevices = (
+	team: string,
+	options: Options,
+	{ deviceIds, decision }: { deviceIds: string[]; decision: TeamDeviceChoice["decision"] },
+) =>
+	run(team, options, (context, request) => {
+		const choices = deviceIds.map((deviceId) => ({ deviceId: deviceId.trim(), decision }));
+		return choose(context, request, choices);
+	});
 
 export const buildCoordinatorTeamDeviceCommands = (): Command[] => [
 	teamCommand("devices", "Show which devices a Team includes, in an adopted group").action(
 		(team: string, options: Options) => run(team, options, show),
 	),
-	decideCommand("include", "Include a device in a Team"),
-	decideCommand("exclude", "Leave a device out of a Team").option(
-		"--keep-space <scope-id>",
-		"leave the device's own entry in this Space",
-		collect,
-	),
+	teamCommand("include", "Include devices in a Team")
+		.argument("<device...>", "device IDs")
+		.action((team: string, deviceIds: string[], options: Options) =>
+			chooseDevices(team, options, { deviceIds, decision: "included" }),
+		),
+	teamCommand("exclude", "Leave a device out of a Team")
+		.argument("<device>", "device ID")
+		.option("--keep-space <scope-id>", "leave the device's own entry in this Space", collect)
+		.action((team: string, deviceId: string, options: Options) =>
+			chooseDevices(team, options, { deviceIds: [deviceId], decision: "excluded" }),
+		),
 ];

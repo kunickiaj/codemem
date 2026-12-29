@@ -118,9 +118,24 @@ const ownLines = ({ entries }: ExcludedOwnEntries) => [
 	...entries.spaces.flatMap(othersLines),
 ];
 
+function stopLines({ missingReviews }: TeamChoiceReview, names: AccessNames): string[] {
+	return section(
+		"Would lose access only because the Team hasn't reviewed them, so nothing can be saved:",
+		missingReviews.map(
+			({ deviceId, scopeId }) =>
+				`${nameWithId(names.devices, deviceId)} in Space ${plain(scopeId)}`,
+		),
+	);
+}
+
 export function teamReviewText(review: TeamChoiceReview, names: AccessNames): string {
 	return [
 		...rosterLines(review, names),
+		...stopLines(review, names),
+		...section(
+			"Their own entries couldn't be previewed. Saving leaves them in place, so these keep that access until you run the same command again:",
+			review.ownEntriesUnread.map((deviceId) => nameWithId(names.devices, deviceId)),
+		),
 		...section(
 			"This device records in its own review of the Team:",
 			review.localReviews.map(

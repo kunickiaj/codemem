@@ -9,6 +9,7 @@ import {
 	adoptedCoordinator,
 	decideInTeam,
 } from "./adopted-coordinator-test-fixture.js";
+import { coordinatorReadTeamRosterAction } from "./coordinator-access-edit-client.js";
 import {
 	endsForGood,
 	readTeamDevices,
@@ -262,4 +263,35 @@ it("counts what the roster change takes reversibly as ending for good after an o
 		"laptop",
 		"spare",
 	]);
+});
+
+it("doesn't end an unreviewed device's own access by including another one", async () => {
+	coordinator = await adoptedCoordinator({
+		directory: mkdtempSync(join(directory, "waiting-")),
+		groupId: GROUP,
+		deviceIds: ["laptop", "phone"],
+		spaces: { [SPACE]: ["laptop", "phone"] },
+	});
+	addTeam(coordinator, { ...inTeam, scopeIds: [SPACE] });
+	await decideInTeam(coordinator, inTeam);
+	// Neither device is reviewed yet, and the Team now takes reviewed devices only.
+	const view = await coordinatorReadTeamRosterAction(coordinator.target, TEAM);
+	const contents = {
+		deviceMode: "reviewed_allowlist" as const,
+		memberIdentityIds: ["phone-person"],
+		deviceChoices: [],
+	};
+	coordinator.db.exec("UPDATE coordinator_teams SET device_mode = 'reviewed_allowlist'");
+	context = { target: coordinator.target, db };
+	expect(view.contents?.memberIdentityIds).toEqual(contents.memberIdentityIds);
+
+	const one = await review(include("phone"));
+	expect(one.missingReviews).toEqual([{ scopeId: SPACE, deviceId: "laptop" }]);
+	await expect(saveTeamDeviceChoices(context, one, CONFIRMED)).rejects.toMatchObject({
+		code: "missing_review",
+	});
+	expect(coordinator.membersOf(SPACE)).toEqual(["laptop", "phone"]);
+
+	await save(include("phone"), include("laptop"));
+	expect(coordinator.membersOf(SPACE)).toEqual(["laptop", "phone"]);
 });

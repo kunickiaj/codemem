@@ -114,6 +114,13 @@ export interface TeamChoiceReview {
 	readonly localReviews: readonly LocalTeamReview[];
 	/** Where this device starts or stops sharing with a chosen device because of its own record. */
 	readonly localChanges: readonly LocalSharingChange[];
+	/**
+	 * Devices being left out whose own entries couldn't be previewed against the saved roster.
+	 * The save leaves the entries. Reviewing the same choice after it finds them.
+	 */
+	readonly ownEntriesUnread: readonly string[];
+	/** Devices that would lose access only because the Team hasn't reviewed them. Nothing is saved. */
+	readonly missingReviews: readonly { readonly scopeId: string; readonly deviceId: string }[];
 	/** Nothing is saved while this names a device. */
 	readonly refusedHere: readonly (RefusedHere & { readonly scopeId: string })[];
 	readonly localCheck: AccessReview["localCheck"];
@@ -124,6 +131,7 @@ export interface TeamChoiceReview {
 export type TeamChoiceProblem =
 	| "team_without_roster"
 	| "device_changed"
+	| "missing_review"
 	| "decisions_mismatch"
 	| "device_chosen_twice"
 	| "device_not_in_team"
@@ -367,6 +375,39 @@ async function excludedEntries(
 }
 
 /**
+ * The own entries of the excluded devices. A Team with an outdated inclusion can't be previewed
+ * until the exclusion that replaces it is saved, and the entries are then read the next time.
+ */
+async function ownEntriesOf(
+	context: TeamChoiceContext,
+	team: TeamAccessTarget,
+	excluded: readonly TeamDevice[],
+	isRosterChanging: boolean,
+): Promise<Pick<TeamChoiceReview, "ownEntries" | "ownEntriesUnread">> {
+	try {
+		return {
+			ownEntries: await excludedEntries(context, team, excluded),
+			ownEntriesUnread: [],
+		};
+	} catch (error) {
+		const isUnpreviewable =
+			isRosterChanging &&
+			error instanceof CoordinatorAccessEditError &&
+			error.problem === "team_choice_changed";
+		if (!isUnpreviewable) throw error;
+		return { ownEntries: [], ownEntriesUnread: excluded.map(({ deviceId }) => deviceId) };
+	}
+}
+
+/** Losses that an include would avoid. An edit that only a missing review causes isn't saved. */
+const lossesForMissingReview = (roster: TeamChoiceReview["roster"]) =>
+	(roster?.preview.scopes ?? []).flatMap(({ scopeId, lostAccess }) =>
+		lostAccess
+			.filter(({ reason }) => reason === "device_not_reviewed")
+			.map(({ deviceId }) => ({ scopeId, deviceId })),
+	);
+
+/**
  * Works out what the choices would do, and which devices this device refuses. Saves nothing.
  * There is nothing to save when `roster` is null and `localReviews` and `ownEntries` are empty.
  */
@@ -392,11 +433,13 @@ export async function reviewTeamDeviceChoices(
 			? asReviewed(db, teamId, localReviews, () => refusalsIn(db, roster.checked, team))
 			: [],
 		localCheck: readLocalCheck(db),
-		ownEntries: await excludedEntries(
+		missingReviews: lossesForMissingReview(roster),
+		...(await ownEntriesOf(
 			context,
 			team,
 			excluded.map(({ listed }) => listed),
-		),
+			roster !== null,
+		)),
 	};
 }
 
@@ -513,6 +556,8 @@ export async function saveTeamDeviceChoices(
 	const { team, roster, localReviews } = review;
 	if (roster?.preview.needsUpgradeConfirmation && !adminDevicesUpgraded)
 		throw new TeamChoiceError("upgrade_confirmation_required");
+	const [missing] = review.missingReviews;
+	if (missing) throw new TeamChoiceError("missing_review", missing.deviceId);
 	if (roster) {
 		// This device's records can have changed since the review.
 		const [refused] = asReviewed(db, team.teamId, localReviews, () =>

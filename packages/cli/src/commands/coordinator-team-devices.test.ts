@@ -132,3 +132,52 @@ it("says why a choice is refused", async () => {
 	expect(await run("include")).toContain("This changes nothing.");
 	expect(process.exitCode).toBe(2);
 });
+
+it("leaves out a device whose key changed, then takes its own entry out on the next run", async () => {
+	// The device also has its own entry, and the Team's inclusion is for another key.
+	await decideInTeam(coordinator, inTeam, "included");
+	coordinator.db.exec(
+		`INSERT INTO coordinator_space_audience_entries
+		 SELECT 'space-a', 'device', device_id, key_fingerprint, NULL
+		 FROM coordinator_team_device_choices`,
+	);
+	coordinator.db.exec(
+		`UPDATE coordinator_team_device_choices SET key_fingerprint = '${"0".repeat(64)}'`,
+	);
+
+	const first = await run("exclude");
+	expect(first).toContain("The device is left out of the Team. phone may still have access");
+	expect(first).toContain("run: codemem coordinator team exclude team-a phone --db-path ");
+	expect(process.exitCode).toBe(1);
+	const ownEntries = () =>
+		coordinator.db
+			.prepare("SELECT subject_id FROM coordinator_space_audience_entries WHERE kind = 'device'")
+			.pluck()
+			.all();
+	// The exclusion itself ends access to a Space that names the Team. The entry is still there.
+	expect(ownEntries()).toEqual(["phone"]);
+
+	process.exitCode = undefined;
+	await run("exclude");
+	expect(process.exitCode).toBeUndefined();
+	expect(ownEntries()).toEqual([]);
+});
+
+it("says in JSON that the own entries are still open", async () => {
+	await decideInTeam(coordinator, inTeam, "included");
+	coordinator.db.exec(
+		`INSERT INTO coordinator_space_audience_entries
+		 SELECT 'space-a', 'device', device_id, key_fingerprint, NULL
+		 FROM coordinator_team_device_choices`,
+	);
+	coordinator.db.exec(
+		`UPDATE coordinator_team_device_choices SET key_fingerprint = '${"0".repeat(64)}'`,
+	);
+
+	const json = JSON.parse(await run("exclude", "--json"));
+
+	expect(json.own_entries_unread).toMatchObject([
+		{ device_id: "phone", command: expect.stringContaining("team exclude team-a phone") },
+	]);
+	expect(process.exitCode).toBe(1);
+});
