@@ -2,13 +2,32 @@
 
 ## [Unreleased]
 
+## [0.55.0-rc.4] - 2026-12-29
+
+This release candidate lets you sign in with Google on a device that Team setup already recorded, and keeps devices that you excluded from a Team excluded when you run `codemem coordinator group adopt`.
+
+### Upgrading
+
+- **From 0.55.0-rc.1, rc.2 or rc.3:** the database doesn't change.
+- **Coordinator:** update it before you run `group adopt`, because the coordinator keeps the exclusions. For Cloudflare deployments, deploy the Worker. There is no new D1 migration after `0067`. For a self-hosted coordinator, update codemem and restart it. If you made a `group preview-adoption` before the update, run it again.
+- **If you already ran `group adopt`:** the update doesn't restore exclusions that the adoption left out. After people have signed in, check each Team with `codemem coordinator team devices <team>` and exclude any device that shouldn't be in it.
+
 ### Fixed
 
+- **My Account** offers **Sign in with Google** on a device under review, for example one that Team setup already recorded. Before, it offered only **Review account ownership**, which needs operator access. The coordinator still decides after you sign in.
+- A sign-in that the coordinator declines twice with "retry" now says that the device's Identity didn't change. When other users can write codemem's state directory, the message now shows the `chmod` command that fixes it.
+- `codemem coordinator group adopt` now keeps every exclusion of a device from a Team, also when the coordinator doesn't know yet whose the device is. Before, such a device could get the Team's Projects after it signed in. An admin can include it after it has signed in. The preview now stops at a Team with more than 500 device choices.
 - After a person is removed from a Team that was made with the Team setup, an admin device now follows the coordinator's member list in every Space where the coordinator manages access. Before, it did so only in the Spaces of the Team's own group.
+
+### Changed
+
+- The Viewer, the CLI and the guides say "when the coordinator manages access" where they described a kind of group. `coordinator team add-person` and `team devices` now name `group adopt` as the next step when the coordinator doesn't manage access yet.
 
 ### Known limits
 
+- Before the coordinator manages access, a Project that is shared with a Team that excludes a device, and also directly with the person, can reach that device after they sign in.
 - In one rare case, an admin device still refuses a removed person's device while your other admin devices sync with it: it had started to end the access and hadn't finished when it learned that the coordinator manages access. `codemem sync doctor` shows direct access that the person's device still has and how to end it. The second case listed under 0.55.0-rc.3 is fixed.
+- The other limits listed under 0.55.0-rc.3 still apply.
 
 ## [0.55.0-rc.3] - 2026-12-29
 
