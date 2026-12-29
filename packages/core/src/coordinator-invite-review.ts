@@ -1,5 +1,6 @@
 import { hostname } from "node:os";
 import type Sqlite from "better-sqlite3";
+import { assertInviteKeepsSecretVariable } from "./coordinator-address-config.js";
 import {
 	decodeInvitePayload,
 	extractInvitePayload,
@@ -335,6 +336,7 @@ export async function coordinatorReviewInviteAction(
 	const config = opts.configPath
 		? readCodememConfigFileAtPath(opts.configPath)
 		: readCodememConfigFile();
+	assertInviteKeepsSecretVariable(config);
 	const existingCoordinator = stripInviteTrailingSlashes(
 		String(config.sync_coordinator_url ?? "").trim(),
 	);

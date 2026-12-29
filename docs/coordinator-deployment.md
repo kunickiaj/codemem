@@ -252,6 +252,19 @@ Once the coordinator is reachable, teammates configure their codemem client:
 
 The admin secret lets you create invites and review join requests from the viewer UI or API. Only the admin needs this.
 
+Set the coordinator address first, then add the admin secret. Codemem removes the saved secret when
+the address changes to another coordinator or is cleared, and tells you when it does. This applies to
+`codemem sync connect`, `codemem config workspace --coordinator-url`, accepting an invitation and
+enrolling an owner. Another spelling that leads to the same place, such as a slash at the end, keeps
+the secret.
+
+Codemem can't remove a secret that you set with `CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET`. While the
+variable is set and no usable coordinator address is saved, an invitation is refused before anything is
+sent. If the saved address is removed while the invitation is being accepted, the new one isn't saved.
+Unset the variable first. `codemem sync connect` and `codemem config workspace` warn you when the
+address changes while the variable is set. Both checks see only the variable of the process that runs
+them, so also unset it for the service before you change coordinators.
+
 **Teammate devices:**
 
 ```json

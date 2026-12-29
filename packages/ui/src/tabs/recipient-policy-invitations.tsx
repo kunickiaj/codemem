@@ -53,6 +53,7 @@ type RecipientAcceptance = {
 	detail: string;
 	deliveryPending: boolean;
 	approvalPending?: boolean;
+	adminSecretRemoved: boolean;
 };
 
 /**
@@ -105,6 +106,9 @@ const NEXT_STEPS: Record<CreateKind, Partial<Record<Reader, NextSteps>>> = {
 	},
 };
 
+const ADMIN_SECRET_REMOVED =
+	"The saved admin secret was removed because the coordinator address changed. To manage a coordinator from this device, add its admin secret to the config as sync_coordinator_admin_secret.";
+
 const CONNECTION_ONLY_NOTE =
 	"This older code only connects this device to a coordinator group. It shares no Projects and adds you to no Team. Accept it only if you trust who sent it.";
 
@@ -144,12 +148,16 @@ function normalizeProjectShareAcceptance(result: ImportInviteResult): ProjectSha
 	};
 }
 
+const SECRET_VARIABLE_SET =
+	"CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET is set for codemem, but this device has no saved coordinator address. Unset the variable, restart codemem, then review the invitation again.";
+
 const DEVICE_OFF =
 	"A coordinator admin turned this device off. Ask them to turn it on, then accept the invitation again.";
 
 /** What to tell the person for each refusal of an invitation they create or review. */
 const RECIPIENT_INVITE_GUIDANCE: Record<string, string> = {
 	device_disabled: DEVICE_OFF,
+	invite_admin_secret_variable_set: SECRET_VARIABLE_SET,
 	reviewed_onboarding_stale: "Invitation details changed. Review them again before creating it.",
 	recipient_invite_review_unavailable:
 		"The invitation review is unavailable. Ask the owner to create a new invitation.",
@@ -171,6 +179,7 @@ function errorMessage(cause: unknown, fallback: string): string {
 	if (cause instanceof api.ProjectInviteAcceptanceError) {
 		const guidance: Record<string, string> = {
 			device_disabled: DEVICE_OFF,
+			invite_admin_secret_variable_set: SECRET_VARIABLE_SET,
 			device_display_name_invalid:
 				"Enter a human-readable device name instead of an internal identifier.",
 			device_display_name_required: "Enter a device display name.",
@@ -500,6 +509,7 @@ function ProjectShareResult({ result }: { result: ProjectShareAcceptance }) {
 	return (
 		<div className="sync-dialog-stack" id="project-share-invitation-result" tabIndex={-1}>
 			<ProjectShareResultMessage pending={pending} restartRequired={restartRequired} />
+			{result.admin_secret_removed === true ? <p>{ADMIN_SECRET_REMOVED}</p> : null}
 		</div>
 	);
 }
@@ -561,6 +571,7 @@ function RecipientAcceptanceResult({ result }: { result: RecipientAcceptance }) 
 			showDetail ? "recipient-invitation-result-detail" : null,
 			nextSteps ? "recipient-invitation-result-next" : null,
 			result.deliveryPending ? "recipient-invitation-result-delivery" : null,
+			result.adminSecretRemoved ? "recipient-invitation-result-secret" : null,
 		]
 			.filter(Boolean)
 			.join(" ") || undefined;
@@ -583,6 +594,9 @@ function RecipientAcceptanceResult({ result }: { result: RecipientAcceptance }) 
 						Existing shared Projects do not sync to this device until the Project owner’s device
 						completes access setup for it.
 					</p>
+				) : null}
+				{result.adminSecretRemoved ? (
+					<p id="recipient-invitation-result-secret">{ADMIN_SECRET_REMOVED}</p>
 				) : null}
 			</div>
 		</section>
@@ -889,6 +903,7 @@ function connectionAcceptanceFor(result: ImportInviteResult): RecipientAcceptanc
 			? "An admin of that coordinator group must approve this device. Nothing was shared, and you were not added to a Team."
 			: "This device is connected to the coordinator group. Nothing was shared, and you were not added to a Team.",
 		deliveryPending: false,
+		adminSecretRemoved: result.admin_secret_removed === true,
 	};
 }
 
@@ -907,6 +922,7 @@ function recipientAcceptanceFor(
 				: "Restart codemem to finish adding this device.",
 		deliveryPending:
 			inspected.kind === "add_device" && (inspected.onboarding?.projects?.length ?? 0) > 0,
+		adminSecretRemoved: result.admin_secret_removed === true,
 	};
 }
 

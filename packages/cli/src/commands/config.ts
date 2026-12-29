@@ -1,10 +1,14 @@
 import {
+	ADMIN_SECRET_REMOVED_MESSAGE,
+	ADMIN_SECRET_VARIABLE_MESSAGE,
 	assertCoordinatorUrlAccepted,
 	type ConfigResolutionResult,
 	getCodememConfigPath,
 	getWorkspaceCodememConfigPath,
 	mutateCodememConfigFile,
 	resolveCodememConfigPath,
+	secretVariableGetsNewAddress,
+	withCoordinatorAddress,
 } from "@codemem/core";
 import { Command, Option } from "commander";
 import { helpStyle } from "../help-style.js";
@@ -30,6 +34,10 @@ type WorkspaceConfigResult = {
 	config_path: string;
 	updated_keys: string[];
 	config: Record<string, unknown>;
+	/** Present when the coordinator address changed and the config held an admin secret. */
+	admin_secret_removed?: true;
+	/** Present when the address changed and the admin secret variable is set here. */
+	admin_secret_variable_set?: true;
 };
 
 function parseIntegerOption(value: string | undefined, flagName: string): number | undefined {
@@ -92,8 +100,17 @@ function runWorkspaceConfigCommand(
 	if (Object.keys(patch).length === 0) {
 		throw new Error("Provide at least one config field to update");
 	}
+	let adminSecretRemoved = false;
+	let secretVariableMoved = false;
 	const result = mutateCodememConfigFile(
-		(existingConfig) => mergeWorkspaceConfig(existingConfig, patch),
+		(existingConfig) => {
+			const address = patch.sync_coordinator_url;
+			if (typeof address !== "string") return mergeWorkspaceConfig(existingConfig, patch);
+			const addressed = withCoordinatorAddress(existingConfig, address);
+			adminSecretRemoved = addressed.adminSecretRemoved;
+			secretVariableMoved = secretVariableGetsNewAddress(existingConfig, address);
+			return mergeWorkspaceConfig(addressed.config, patch);
+		},
 		configPath,
 		{ fallbackReadPath: getCodememConfigPath() },
 	);
@@ -104,6 +121,8 @@ function runWorkspaceConfigCommand(
 		config_path: savedPath,
 		updated_keys: Object.keys(patch).sort(),
 		config: nextConfig,
+		...(adminSecretRemoved ? { admin_secret_removed: true } : {}),
+		...(secretVariableMoved ? { admin_secret_variable_set: true } : {}),
 	};
 }
 
@@ -153,6 +172,8 @@ workspaceCmd.action(
 
 			console.log(`Updated workspace config: ${result.config_path}`);
 			console.log(`Updated keys: ${result.updated_keys.join(", ")}`);
+			if (result.admin_secret_removed) console.log(ADMIN_SECRET_REMOVED_MESSAGE);
+			if (result.admin_secret_variable_set) console.log(ADMIN_SECRET_VARIABLE_MESSAGE);
 		} catch (err) {
 			if (opts.json) {
 				console.log(

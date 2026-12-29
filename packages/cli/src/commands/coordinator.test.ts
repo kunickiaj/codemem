@@ -190,6 +190,7 @@ describe("coordinator import-invite", () => {
 		["recipient_identity_in_use", "--add-device"],
 		["device_disabled", "codemem coordinator device enable"],
 		["invite_coordinator_url_refused", "https:// coordinator"],
+		["invite_admin_secret_variable_set", "Unset the variable"],
 		["device_display_name_invalid", "--device-name"],
 		["device_display_name_required", "--device-name"],
 		["device_display_name_too_long", "--device-name"],
@@ -268,3 +269,31 @@ describe("coordinator import-invite", () => {
 		expect(process.exitCode).toBe(1);
 	});
 });
+
+it.each([{ removed: true }, { removed: false }])(
+	"says that accepting removed the saved admin secret: $removed",
+	async ({ removed }) => {
+		// Arrange
+		mocks.coordinatorImportInviteAction.mockResolvedValueOnce({
+			group_id: "team-a",
+			coordinator_url: "https://coordinator.example.test",
+			status: "enrolled",
+			...(removed ? { admin_secret_removed: true } : {}),
+		});
+		const written: string[] = [];
+		vi.spyOn(process.stdout, "write").mockImplementation((text) => {
+			written.push(String(text));
+			return true;
+		});
+
+		// Act
+		await buildCoordinatorCommand().parseAsync(["invitation", "accept", "invite-value"], {
+			from: "user",
+		});
+
+		// Assert
+		expect(written.join("")).toContain("Invitation accepted");
+		expect(written.join("").includes("admin secret was removed")).toBe(removed);
+		vi.restoreAllMocks();
+	},
+);

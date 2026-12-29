@@ -1767,6 +1767,13 @@ function confirmedJoin(body: Record<string, unknown>): string {
 	return JSON.stringify({ ...body, confirm_coordinator_join: true });
 }
 
+/** The recipient's device has its own files and no admin secret. */
+function switchToRecipientProfile(configPath: string, keysDir: string) {
+	process.env.CODEMEM_CONFIG = configPath;
+	process.env.CODEMEM_KEYS_DIR = keysDir;
+	delete process.env.CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET;
+}
+
 describe("GET /api/sync/projects origin devices", () => {
 	it(
 		"resolves safe names and rejects raw IDs from identity and peer records",
@@ -16982,8 +16989,7 @@ describe("viewer-server", () => {
 					const created = (await createResponse.json()) as { invite: { encoded: string } };
 					const payload = core.decodeInvitePayload(created.invite.encoded);
 
-					process.env.CODEMEM_CONFIG = recipientConfigPath;
-					process.env.CODEMEM_KEYS_DIR = recipientKeysDir;
+					switchToRecipientProfile(recipientConfigPath, recipientKeysDir);
 					writeFileSync(
 						recipientConfigPath,
 						JSON.stringify(

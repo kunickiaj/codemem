@@ -47,7 +47,9 @@ describe("POST /api/sync/invites/inspect", () => {
 		});
 	}
 
-	async function inspect(value: string) {
+	const inspect = (value: string) => send("inspect", { invite: value });
+
+	async function send(action: "inspect" | "import", body: Record<string, unknown>) {
 		const dbPath = join(dir, "mem.sqlite");
 		const raw = new Database(dbPath);
 		initTestSchema(raw);
@@ -57,11 +59,11 @@ describe("POST /api/sync/invites/inspect", () => {
 		vi.stubGlobal("fetch", fetch);
 		try {
 			const response = await createApp({ storeFactory: () => store }).request(
-				"/api/sync/invites/inspect",
+				`/api/sync/invites/${action}`,
 				{
 					method: "POST",
 					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({ invite: value }),
+					body: JSON.stringify(body),
 				},
 			);
 			return { status: response.status, body: await response.json(), fetch };
@@ -80,6 +82,50 @@ describe("POST /api/sync/invites/inspect", () => {
 			expect(result.fetch).not.toHaveBeenCalled();
 		},
 	);
+
+	it.each(["coordinator_team_invite", "team_member"])(
+		"refuses a %s invitation while the admin secret variable is set without a saved address",
+		async (kind) => {
+			vi.stubEnv("CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET", "test-admin-secret");
+
+			const result = await inspect(invite(kind, "https://coordinator.example.test"));
+
+			expect(result.status).toBe(400);
+			expect(result.body).toEqual({ error: "invite_admin_secret_variable_set" });
+			expect(result.fetch).not.toHaveBeenCalled();
+		},
+	);
+
+	it.each([
+		["isn't text", ["https://coordinator.example.test"]],
+		["has no https://", "coordinator.example.test"],
+		["codemem doesn't use", "http://coordinator.example.test"],
+	])("refuses it with the variable set and a saved address that %s", async (_name, saved) => {
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET", "test-admin-secret");
+		writeFileSync(join(dir, "config.json"), JSON.stringify({ sync_coordinator_url: saved }));
+
+		const result = await inspect(invite("team_member", "https://coordinator.example.test"));
+
+		expect(result.body).toEqual({ error: "invite_admin_secret_variable_set" });
+		expect(result.fetch).not.toHaveBeenCalled();
+	});
+
+	it("says what to do when a Project invitation is accepted with the variable set", async () => {
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET", "test-admin-secret");
+
+		const result = await send("import", {
+			invite: invite("coordinator_team_invite", "https://coordinator.example.test"),
+			recipient_name: "Ada",
+			device_name: "Laptop",
+			confirm_coordinator_join: true,
+		});
+
+		expect(result.body).toEqual({
+			error: "invite_admin_secret_variable_set",
+			detail: expect.stringContaining("Unset the variable"),
+		});
+		expect(result.fetch).not.toHaveBeenCalled();
+	});
 
 	it("asks an https coordinator about the invitation", async () => {
 		const result = await inspect(

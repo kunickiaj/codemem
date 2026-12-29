@@ -211,6 +211,23 @@ it.each([
 		expect(fixture.db.prepare("SELECT * FROM actors").all()).toEqual(actors);
 	},
 );
+it("reports that adoption removed the admin secret saved without an address", async () => {
+	// Arrange
+	const config = JSON.parse(readFileSync(fixture.options.configPath, "utf8"));
+	delete config.sync_coordinator_url;
+	config.sync_coordinator_admin_secret = "test-admin-secret";
+	writeFileSync(fixture.options.configPath, JSON.stringify(config));
+	await prepared();
+	// Act: adopt, then resume the adopted profile.
+	const result = await enrollOwnerProfile(fixture.options);
+	const resumed = await enrollOwnerProfile(fixture.options);
+	// Assert
+	const adopted = JSON.parse(readFileSync(fixture.options.configPath, "utf8"));
+	expect(result).toMatchObject({ kind: "adopted", adminSecretRemoved: true });
+	expect(resumed).not.toHaveProperty("adminSecretRemoved");
+	expect(adopted.sync_coordinator_url).toBe(pin.origin);
+	expect(adopted).not.toHaveProperty("sync_coordinator_admin_secret");
+});
 it.each([
 	{ plural: [" group ", ""], singular: "group" },
 	{ plural: " , group , ", singular: "group" },

@@ -2826,26 +2826,23 @@ describe("coordinator local admin actions", () => {
 			actor_id: bootstrapIdentityId,
 			actor_display_name: "Ada",
 			sync_coordinator_groups: ["existing-group"],
+			sync_coordinator_admin_secret: "test-admin-secret",
 		};
 		writeCodememConfigFile(originalConfig, configPath);
 		vi.stubGlobal(
 			"fetch",
-			vi.fn(
-				async () =>
-					new Response(
-						JSON.stringify({
-							ok: true,
-							status: "accepted",
-							kind: "add_device",
-							group_id: "coordinator-a",
-							identity_id: targetIdentityId,
-							policy_team_id: null,
-							target_identity_id: targetIdentityId,
-							reviewed_preview_digest: reviewedDigest,
-							reviewed_intent: reviewedIntent,
-						}),
-						{ status: 200 },
-					),
+			vi.fn(async () =>
+				Response.json({
+					ok: true,
+					status: "accepted",
+					kind: "add_device",
+					group_id: "coordinator-a",
+					identity_id: targetIdentityId,
+					policy_team_id: null,
+					target_identity_id: targetIdentityId,
+					reviewed_preview_digest: reviewedDigest,
+					reviewed_intent: reviewedIntent,
+				}),
 			),
 		);
 		const invite = encodeInvitePayload({
@@ -2908,7 +2905,9 @@ describe("coordinator local admin actions", () => {
 				reviewedOnboardingDigest,
 			}),
 		).resolves.toMatchObject({ status: "accepted", identity_id: targetIdentityId });
-		expect(readCodememConfigFileAtPath(configPath)).toMatchObject({ actor_id: targetIdentityId });
+		const saved = readCodememConfigFileAtPath(configPath);
+		expect(saved).toMatchObject({ actor_id: targetIdentityId });
+		expect(saved).not.toHaveProperty("sync_coordinator_admin_secret");
 		const retried = connect(actionDbPath);
 		try {
 			expect(retried.prepare("SELECT identity_id FROM identity_devices").pluck().get()).toBe(

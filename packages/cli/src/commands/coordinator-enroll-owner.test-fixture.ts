@@ -39,9 +39,14 @@ const mocks: EnrollmentMocks = vi.hoisted(() => ({
 export { mocks };
 
 vi.mock("@codemem/core", async (importOriginal) => {
-	const { OwnerProfileEnrollmentError, expandUserPath } =
+	const { ADMIN_SECRET_REMOVED_MESSAGE, OwnerProfileEnrollmentError, expandUserPath } =
 		await importOriginal<typeof import("@codemem/core")>();
-	return { ...mocks, OwnerProfileEnrollmentError, expandUserPath };
+	return {
+		...mocks,
+		ADMIN_SECRET_REMOVED_MESSAGE,
+		OwnerProfileEnrollmentError,
+		expandUserPath,
+	};
 });
 vi.mock("@clack/prompts", () => ({ log: mocks.log }));
 vi.mock("node:child_process", () => ({ execFile: mocks.execFile }));

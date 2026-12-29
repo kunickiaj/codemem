@@ -71,7 +71,13 @@ export type OwnerProfileClientOptions = OwnerProfilePaths & {
 };
 export type OwnerProfileClientResult =
 	| { kind: "prepared"; review: OwnerProfileReview; reviewDigest: string; requestFile: string }
-	| { kind: "adopted"; identityId: string; bindingId: string; groups: string[] };
+	| {
+			kind: "adopted";
+			identityId: string;
+			bindingId: string;
+			groups: string[];
+			adminSecretRemoved?: true;
+	  };
 export type OwnerProfileEnrollmentErrorCode =
 	| "unsupported_platform"
 	| "review_required"
@@ -662,30 +668,33 @@ function commit(
 	};
 	if (!db.transaction(() => hasCommittedOwnerProfile(adoption))()) adoptOwnerProfile(adoption);
 	// Prevent a competing writer between checking committed metadata and config CAS.
-	db.transaction(() => {
-		if (!hasCommittedOwnerProfile(adoption)) ownerProfileConflict();
-		applyOwnerProfileConfig({
-			paths: prepared.paths,
-			snapshot: config,
-			identityId: result.identityId,
-			coordinatorOrigin: prepared.pins.origin,
-			groupId: options.groupId,
-			assertRuntime,
-			lockAuthentication: {
-				privateKey,
-				reviewDigest: prepared.reviewDigest,
-				databaseFile: prepared.databaseFile,
-				keyId: prepared.keyId,
-				deviceId: prepared.review.deviceId,
-				bindingId: result.bindingId,
-			},
-		});
-	}).immediate();
+	const applied = db
+		.transaction(() => {
+			if (!hasCommittedOwnerProfile(adoption)) ownerProfileConflict();
+			return applyOwnerProfileConfig({
+				paths: prepared.paths,
+				snapshot: config,
+				identityId: result.identityId,
+				coordinatorOrigin: prepared.pins.origin,
+				groupId: options.groupId,
+				assertRuntime,
+				lockAuthentication: {
+					privateKey,
+					reviewDigest: prepared.reviewDigest,
+					databaseFile: prepared.databaseFile,
+					keyId: prepared.keyId,
+					deviceId: prepared.review.deviceId,
+					bindingId: result.bindingId,
+				},
+			});
+		})
+		.immediate();
 	return {
 		kind: "adopted",
 		identityId: result.identityId,
 		bindingId: result.bindingId,
 		groups: result.groups,
+		...(applied.adminSecretRemoved ? { adminSecretRemoved: true } : {}),
 	};
 }
 /** Normal existing-profile enrollment; never creates schema, devices or signing keys. */
