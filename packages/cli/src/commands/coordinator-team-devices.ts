@@ -282,7 +282,7 @@ async function save(
 	if (open.length > 0)
 		throw new ExportError(
 			"own_entries_remain",
-			`The device is left out of the Team. ${stillOpenMessage(open)}`,
+			`The device is excluded from the Team. ${stillOpenMessage(open)}`,
 		);
 	p.log.success("Saved. Devices get the change the next time they sync.", say);
 }
@@ -450,7 +450,7 @@ export const buildCoordinatorTeamDeviceCommands = (): Command[] => [
 		.action((team: string, deviceIds: string[], options: Options) =>
 			chooseDevices(team, options, { deviceIds, decision: "included" }),
 		),
-	teamCommand("exclude", "Leave a device out of a Team")
+	teamCommand("exclude", "Exclude a device from a Team")
 		.argument("<device>", "device ID")
 		.option("--keep-space <scope-id>", "leave the device's own entry in this Space", collect)
 		.action((team: string, deviceId: string, options: Options) =>

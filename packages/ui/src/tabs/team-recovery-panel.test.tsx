@@ -140,7 +140,7 @@ describe("Team recovery panel", () => {
 		expect(review).toContain("Devices that receive the Team's Projects againDesktop");
 		expect(review).toContain("Projects shared with the Team againapi");
 		expect(review).toContain("People left outPerson C (removed from the Team)");
-		expect(review).toContain("Devices left outLaptop (removed from the coordinator group)");
+		expect(review).toContain("Devices excludedLaptop (removed from the coordinator group)");
 		expect(review).toContain(
 			"Projects not shared againproject-2 (its sharing was changed after the Team was turned off)",
 		);

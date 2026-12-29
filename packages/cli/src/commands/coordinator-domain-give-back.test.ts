@@ -97,10 +97,10 @@ it("shows who can return and why, asks about each device, and saves it", async (
 
 	expect(text).toContain('Projects filed in this Space:\n  "garden"');
 	expect(text).toContain(
-		"Can get this Space back:\n  Work phone (phone), phone-person: left out in team-a, included now, key ",
+		"Can get this Space back:\n  Work phone (phone), phone-person: excluded in team-a, included now, key ",
 	);
 	expect(text).toContain("including those written while it was out");
-	expect(text).toContain("couldn't check whether a device was left out before");
+	expect(text).toContain("couldn't check whether a device was excluded before");
 	expect(text).toContain("Saved.");
 	expect(mocks.confirm.mock.calls.map(([{ message }]) => message)).toEqual([
 		"Does every device with the coordinator's admin secret run 0.55 or newer?",

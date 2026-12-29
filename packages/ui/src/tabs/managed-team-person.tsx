@@ -114,7 +114,7 @@ const DEVICE_NOTE: Record<JoiningDevice["state"], string> = {
 	included: "Included",
 	chosen: "Included",
 	waiting: "Gets nothing through this Team",
-	left_out: "Left out of this Team",
+	left_out: "Excluded from this Team",
 	no_owner: "Gets nothing until its owner signs in on it",
 };
 

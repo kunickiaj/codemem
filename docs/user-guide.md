@@ -1359,14 +1359,14 @@ A Team's setup is saved on the coordinator and cannot be changed there. When a d
 On a device that holds the coordinator admin secret and is configured for the Team's coordinator group, **View recovery details** shows **Recover this Team**:
 
 1. Select **Review recovery**. Codemem reads the group's devices, its device removal records, the Team's saved setup, its member removals and its group from the coordinator, and changes nothing.
-2. Check the review. It lists the people who become members again, the devices that receive the Team's Projects again and the Projects shared with the Team again. It also lists what is left out and why: devices removed from the coordinator group, people removed from the Team or no longer active, and Projects whose sharing or mapping was changed after the Team was turned off.
+2. Check the review. It lists the people who become members again, the devices that receive the Team's Projects again and the Projects shared with the Team again. It also lists what it excludes and why: devices removed from the coordinator group, people removed from the Team or no longer active, and Projects whose sharing or mapping was changed after the Team was turned off.
 3. Select **Recover Team**.
 
-Recovery never brings back a removed device or person, and it does not add anyone the original setup excluded. A device it leaves out stays out of this Team, even if it is enrolled in the group again later.
+Recovery never brings back a removed device or person, and it does not add anyone the original setup excluded. A device it excludes stays excluded from this Team, even if it is enrolled in the group again later.
 
 Recovery stops and changes nothing when it cannot be sure. That includes a coordinator read that fails or takes longer than 30 seconds, a device that is missing from the group with no removal on record, a device whose key changed since the setup, a device the coordinator blocks or has disabled, and a Team bound to another group. The dialog says which one applies. A read that failed can be tried again as it is.
 
-After it saves a recovery, Codemem reads the coordinator once more before the Team shares anything. If that read fails or shows that something changed, the Team is turned off again, and what the recovery left out stays left out. If that read takes too long to act on, the Team stays on hold and shares nothing. In either case the Team shows **Needs recovery**, and **View recovery details** offers **Review recovery** again.
+After it saves a recovery, Codemem reads the coordinator once more before the Team shares anything. If that read fails or shows that something changed, the Team is turned off again, and what the recovery excluded stays excluded. If that read takes too long to act on, the Team stays on hold and shares nothing. In either case the Team shows **Needs recovery**, and **View recovery details** offers **Review recovery** again.
 
 Every device that finishes or recovers setup must use a coordinator that supports cross-device Team completion. The device must also list the Team's coordinator group in `sync_coordinator_groups`; scope-backed discovery can show a Team for review but cannot complete its setup. With an older coordinator, Codemem keeps the setup unfinished rather than creating a local-only result; update the coordinator, then retry. A device upgraded after a prior local completion makes that result available when it reconnects, after which other upgraded devices recover it automatically.
 

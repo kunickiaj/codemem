@@ -167,18 +167,18 @@ export type ManagedTeamState = ReturnType<typeof useManagedTeam>;
 
 const STATE_LABEL: Record<ManagedDevice["state"], string> = {
 	included: "Included",
-	excluded: "Left out",
+	excluded: "Excluded",
 	not_reviewed: "Not reviewed",
 };
 
 const ACTIONS: Record<ManagedDevice["state"], TeamChoice["decision"][]> = {
 	included: ["excluded"],
-	// Leaving it out again finds the entries of its own that it still has.
+	// Excluding it again finds the entries of its own that it still has.
 	excluded: ["included", "excluded"],
 	not_reviewed: ["included", "excluded"],
 };
 
-const ACTION_LABEL = { included: "Include", excluded: "Leave out" } as const;
+const ACTION_LABEL = { included: "Include", excluded: "Exclude" } as const;
 
 /** An inclusion that this device didn't record can be saved again, which keeps the access. */
 const actionsFor = ({ state, recordedHere }: ManagedDevice): TeamChoice["decision"][] =>
@@ -321,8 +321,8 @@ function OwnEntries({ review, state }: ReviewProps) {
 			) : null}
 			{ownEntriesUnread.length > 0 ? (
 				<p role="note">
-					codemem can't yet check the own entries of {names(ownEntriesUnread)}. Save, then leave it
-					out again to remove them.
+					codemem can't yet check the own entries of {names(ownEntriesUnread)}. Save, then exclude
+					it again to remove them.
 				</p>
 			) : null}
 		</>
@@ -495,7 +495,7 @@ export function ManagedTeamBody({ state, team }: { state: ManagedTeamState; team
 			<p className="small" id="recipient-policy-team-devices-description">
 				{team.takesReviewedOnly
 					? "This Team gives its Spaces only to the devices that you include."
-					: "This Team gives its Spaces to every device of its people, unless you leave one out."}
+					: "This Team gives its Spaces to every device of its people, unless you exclude one."}
 			</p>
 			{state.error ? (
 				<p className="recipient-policy-team-devices-message" role="alert">

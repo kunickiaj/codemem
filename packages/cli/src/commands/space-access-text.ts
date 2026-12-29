@@ -17,9 +17,9 @@ const REFUSED_HERE: Record<Refusal["reason"], string> = {
 		"its access was taken away here, and the coordinator hasn't confirmed that yet. Let this device sync, then try again",
 	team_held: "its Team is on hold. Finish the Team's recovery or setup first",
 	team_in_conflict: "its Team is connected to more than one group",
-	left_out_by_recovery: "it was left out when its Team was recovered",
-	left_out_by_setup: "it was left out when its Team was set up",
-	excluded: "it is left out in its Team's device review",
+	left_out_by_recovery: "it was excluded when its Team was recovered",
+	left_out_by_setup: "it was excluded when its Team was set up",
+	excluded: "it is excluded in its Team's device review",
 	not_reviewed: "nobody has reviewed it in its Team",
 	person_removed: "its person was removed from its Team",
 	no_other_access: "its Team doesn't give it this Space",
@@ -161,7 +161,7 @@ export function spaceReviewText(review: SpaceAccessReview, names: AccessNames): 
 export const LOCAL_CHECK: Record<AccessReview["localCheck"], string | null> = {
 	checked: null,
 	no_records:
-		"This device has no sharing records, so it couldn't check whether a device was left out before.",
+		"This device has no sharing records, so it couldn't check whether a device was excluded before.",
 };
 
 /** Every problem that only a newer coordinator knows gets the last text. */
@@ -191,7 +191,7 @@ export function giveBackText(review: SpaceGiveBackReview, names: AccessNames): s
 		const person = identityId ? `, ${nameWithId(names.people, identityId)}` : "";
 		const teams = reasons.map(
 			({ teamId, reason }) =>
-				`${reason === "device_excluded" ? "left out" : "not reviewed"} in ${nameWithId(names.teams, teamId)}, included now`,
+				`${reason === "device_excluded" ? "excluded" : "not reviewed"} in ${nameWithId(names.teams, teamId)}, included now`,
 		);
 		const about = [...teams, `key ${plain(keyFingerprint)}`].join(", ");
 		return `${nameWithId(names.devices, deviceId)}${person}: ${about}`;

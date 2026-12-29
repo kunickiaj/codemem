@@ -64,7 +64,7 @@ export const accountChangedJson = (accounts: readonly ChangedAccount[]) =>
 const ACCESS_LOST = {
 	code: "access_lost",
 	message:
-		"A device that loses access to a Space doesn't get it back when somebody adds it again. If a Team left it out or didn't review it, and the preview doesn't call the loss permanent, an admin can undo that and then give the Space back, but only until the Space's access is edited again. In every other case the loss is permanent.",
+		"A device that loses access to a Space doesn't get it back when somebody adds it again. If a Team excluded it or didn't review it, and the preview doesn't call the loss permanent, an admin can undo that and then give the Space back, but only until the Space's access is edited again. In every other case the loss is permanent.",
 };
 
 const BECOMES_PERMANENT = {

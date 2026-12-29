@@ -107,7 +107,7 @@ it("saves nothing without a yes", async () => {
 it("shows the person and the key that the choice is for", async () => {
 	mocks.confirm.mockResolvedValue(false);
 	expect(await run("exclude")).toMatch(
-		/Choices to save on the coordinator:\n {2}Work phone.*phone-person.*: left out\n {4}key [a-f0-9]{64}, ownership record phone-record/,
+		/Choices to save on the coordinator:\n {2}Work phone.*phone-person.*: excluded\n {4}key [a-f0-9]{64}, ownership record phone-record/,
 	);
 });
 
@@ -133,7 +133,7 @@ it("says why a choice is refused", async () => {
 	expect(process.exitCode).toBe(2);
 });
 
-it("leaves out a device whose key changed, then takes its own entry out on the next run", async () => {
+it("excludes a device whose key changed, then takes its own entry out on the next run", async () => {
 	// The device also has its own entry, and the Team's inclusion is for another key.
 	await decideInTeam(coordinator, inTeam, "included");
 	coordinator.db.exec(
@@ -146,7 +146,7 @@ it("leaves out a device whose key changed, then takes its own entry out on the n
 	);
 
 	const first = await run("exclude");
-	expect(first).toContain("The device is left out of the Team. phone may still have access");
+	expect(first).toContain("The device is excluded from the Team. phone may still have access");
 	expect(first).toContain("run: codemem coordinator team exclude team-a phone --db-path ");
 	expect(process.exitCode).toBe(1);
 	const ownEntries = () =>

@@ -109,7 +109,7 @@ async function open(changes: Partial<ManagedTeamCalls> = {}) {
 		return <ManagedTeamBody state={state} team={state.team ?? team} />;
 	}
 	act(() => render(<Harness />, mount));
-	act(() => button("Leave out Laptop (device-l)")?.click());
+	act(() => button("Exclude Laptop (device-l)")?.click());
 	await flush();
 	return calls;
 }
@@ -318,7 +318,7 @@ describe("An inclusion that this device didn't record", () => {
 	});
 });
 
-describe("A device that is left out already", () => {
+describe("A device that is excluded already", () => {
 	it("can have its remaining own entries previewed", async () => {
 		const out: ManagedTeam = {
 			...team,

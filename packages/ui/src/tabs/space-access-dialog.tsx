@@ -465,7 +465,7 @@ function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 			/>
 			<Names
 				devices={losesForNow}
-				note="A Team left these out or hasn't reviewed them. Adding one again won't give it access back. An admin can change that in the Team and then run codemem coordinator domain give-back, until this Space's access is edited again."
+				note="A Team excluded these or hasn't reviewed them. Adding one again won't give it access back. An admin can change that in the Team and then run codemem coordinator domain give-back, until this Space's access is edited again."
 				title="Loses access because of a Team"
 			/>
 			<Names

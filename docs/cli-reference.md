@@ -367,7 +367,7 @@ Run it on an enrolled device that has the admin secret.
   because any change here makes that loss permanent.
 
 Use `codemem coordinator domain give-back <group> <scope-id>` when a device lost a
-Space because a Team left it out or hadn't reviewed it. First include the device by
+Space because a Team excluded it or hadn't reviewed it. First include the device by
 name in every Team of the Space. The command then shows which devices can get the
 Space back, why others can't, and the Projects filed in the Space. It asks about each
 device before it saves, and saves only while the same Projects are filed there.
@@ -434,7 +434,7 @@ in an adopted group, and whose each one is. `team include <team> <device...>` an
 `team exclude <team> <device>` change that. Both show for each Space of the Team who
 gets and who loses access, and ask before they save.
 
-- Leaving a device out ends the access it had through the Team. Including it again
+- Excluding a device ends the access it had through the Team. Including it again
   doesn't bring that access back. Use `coordinator domain give-back` for that.
 - A device can also have an entry of its own in a Space, as after an adoption.
   `exclude` takes those entries out too: from Spaces with the Team's Projects

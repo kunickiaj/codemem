@@ -30,8 +30,8 @@ const DELIBERATE = {
 	ending_unfinished:
 		"its access was taken away on this device and the coordinator never confirmed it",
 	excluded: "it's excluded in a Team's device review",
-	left_out_by_recovery: "a Team recovery left it out",
-	left_out_by_setup: "a Team's setup left it out",
+	left_out_by_recovery: "a Team recovery excluded it",
+	left_out_by_setup: "a Team's setup excluded it",
 	person_removed: "its person was removed from a Team",
 	removed_from_project:
 		"it was taken off the Project on this device (check first that no admin gave it back since)",

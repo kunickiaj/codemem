@@ -80,9 +80,9 @@ const ERRORS: Partial<Record<string, string>> = {
 
 const UNSETTLED: Record<string, string> = {
 	evidence_changed:
-		"The coordinator changed while the recovery ran, so the Team was turned off again. What the recovery left out stays out. Review the recovery again.",
+		"The coordinator changed while the recovery ran, so the Team was turned off again. What the recovery excluded stays excluded. Review the recovery again.",
 	evidence_unavailable:
-		"The coordinator couldn't be read to confirm the recovery, so the Team was turned off again. What the recovery left out stays out. Review the recovery again.",
+		"The coordinator couldn't be read to confirm the recovery, so the Team was turned off again. What the recovery excluded stays excluded. Review the recovery again.",
 	disabled_before_verification:
 		"The Team was turned off again before the recovery could be confirmed. Review the recovery again.",
 	evidence_stale:
@@ -113,7 +113,7 @@ const PERSON_REASONS: Record<string, string> = {
 const DEVICE_REASONS: Record<string, string> = {
 	removed_from_group: "removed from the coordinator group",
 	blocked_by_coordinator: "blocked on the coordinator",
-	left_out_by_recovery: "left out by an earlier recovery",
+	left_out_by_recovery: "excluded by an earlier recovery",
 	excluded_in_review: "excluded when the Team was set up",
 	not_included: "not included in the Team",
 	person_left_out: "its person is left out",
@@ -193,7 +193,7 @@ function RecoveryReview({ preview }: { preview: TeamRecoveryPreviewV1 }) {
 			/>
 			<ReviewList
 				rows={devices.filter((device) => device.outcome === "stays_out").map(deviceRow)}
-				title="Devices left out"
+				title="Devices excluded"
 			/>
 			<ReviewList
 				rows={projects.filter((project) => project.outcome === "skipped").map(projectRow)}
@@ -205,7 +205,7 @@ function RecoveryReview({ preview }: { preview: TeamRecoveryPreviewV1 }) {
 }
 
 const TURNED_OFF_INTRO =
-	"This Team was turned off because its saved setup no longer matched the coordinator. Recovery turns it back on with the people, devices and Projects of that setup, and leaves out every device that was removed from the coordinator group since.";
+	"This Team was turned off because its saved setup no longer matched the coordinator. Recovery turns it back on with the people, devices and Projects of that setup, and excludes every device that was removed from the coordinator group since.";
 const UNCONFIRMED_INTRO =
 	"A recovery of this Team was saved but could not be confirmed, so the Team shares nothing yet. Review the recovery again to finish it.";
 
