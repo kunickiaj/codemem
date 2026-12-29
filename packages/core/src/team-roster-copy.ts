@@ -3,8 +3,9 @@
  * device choices, and the Spaces that name the Team. The coordinator decides all of them. Every
  * read goes through here, so the copy and this device's own Team records follow without an admin.
  *
- * The copy is a file beside the database. This device's records take the people and the choices of
- * the roster. They never lose a row here: a removal has its own record.
+ * The copy is a file beside the database, for the screens. This device's records take the people
+ * and the choices from the answers themselves, and the database says which answer is the newest.
+ * The records never lose a row here: a removal has its own record.
  */
 import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -66,18 +67,28 @@ const coordinatorOf = (url: string) => normalizedCoordinatorId(url) ?? url;
 const localDeviceId = (db: Database) =>
 	db.prepare("SELECT device_id FROM sync_device LIMIT 1").pluck().get();
 
+const isListOf = (
+	list: unknown,
+	isEntry: (entry: { readonly deviceId?: unknown } | null) => boolean,
+) => Array.isArray(list) && list.every(isEntry);
+
 function isCopy(value: unknown): value is TeamRosterCopy {
 	const { view, readAt } = (value ?? {}) as Partial<TeamRosterCopy>;
 	if (typeof readAt !== "string" || !Number.isFinite(Date.parse(readAt))) return false;
 	const { contents } = view ?? {};
-	const lists = [view?.removedIdentityIds, view?.scopeIds, view?.devices];
-	if (contents) lists.push(contents.memberIdentityIds, contents.deviceChoices as never);
+	const names = [view?.removedIdentityIds, view?.scopeIds];
+	const devices: unknown[] = [view?.devices];
+	if (contents) {
+		names.push(contents.memberIdentityIds);
+		devices.push(contents.deviceChoices);
+	}
 	return (
 		contents !== undefined &&
 		typeof view?.teamId === "string" &&
 		typeof view.groupId === "string" &&
 		Number.isSafeInteger(view.revision) &&
-		lists.every(Array.isArray)
+		names.every((list) => isListOf(list, (name) => typeof name === "string")) &&
+		devices.every((list) => isListOf(list, (row) => typeof row?.deviceId === "string"))
 	);
 }
 
@@ -141,33 +152,40 @@ function isOfAnotherGroup(db: Database, coordinatorUrl: string, team: TeamAccess
 	return here !== teamMemberRemovalLinkKey(coordinatorUrl, team.groupId);
 }
 
-const RECORDED_SINCE_SQL = `SELECT device_id FROM policy_team_device_decisions
-	WHERE team_id = ? AND updated_at > ? AND updated_at <= ?`;
+const FROM_ROSTER = "roster:";
+
+/** The newest roster whose choices this device recorded. Null when it has none. */
+const RECORDED_REVISION_SQL = `SELECT MAX(CAST(substr(revision, ${FROM_ROSTER.length + 1}) AS INTEGER))
+	FROM policy_team_device_decisions WHERE team_id = ? AND revision GLOB '${FROM_ROSTER}[0-9]*'`;
+
+/** Also marks a choice that didn't change, because the newer roster confirmed it. */
+const MARK_RECORDED_SQL = `UPDATE policy_team_device_decisions SET revision = @revision
+	WHERE team_id = @teamId AND revision <> @revision`;
 
 /**
  * Brings this device's Team records up to the roster. It adds each person whom this device knows
  * and hasn't recorded as removed, and takes over the device choices. A Team that this device
- * doesn't have, or that a recovery holds, is left as it is. A choice that was recorded after the
- * coordinator was asked stays, because the answer can be older.
+ * doesn't have, or that a recovery holds, is left as it is. A roster older than the recorded one
+ * changes nothing.
  */
-function recordRoster(db: Database, { view, readAt }: TeamRosterCopy): void {
-	const { contents, teamId } = view;
+function recordRoster(db: Database, view: TeamRosterAccessView): void {
+	const { contents, teamId, revision } = view;
 	if (!contents) return;
+	const recorded = db.prepare(RECORDED_REVISION_SQL).pluck().get(teamId) as number | null;
+	if (recorded !== null && revision < recorded) return;
 	const removed = new Set(view.removedIdentityIds);
 	for (const identityId of contents.memberIdentityIds)
 		if (!removed.has(identityId)) recordTeamMember(db, teamId, identityId);
 	const listing = listTeamReviewDevices(db, teamId);
 	if (listing.state !== "listed") return;
 	const { devices } = teamDevices(view, contents);
-	const now = new Date().toISOString();
-	const since = new Set(db.prepare(RECORDED_SINCE_SQL).pluck().all(teamId, readAt, now));
 	for (const device of listing.devices) {
-		if (since.has(device.deviceId)) continue;
 		const decision = choiceFor(device, contents, devices);
 		if (!decision || decision === device.decision) continue;
 		const { deviceId, assignmentVersion } = device;
 		commitTeamDeviceDecision(db, { teamId, deviceId, decision, assignmentVersion });
 	}
+	db.prepare(MARK_RECORDED_SQL).run({ teamId, revision: `${FROM_ROSTER}${revision}` });
 }
 
 /** The answer with the removals that were read before, which can't be undone. */
@@ -177,32 +195,35 @@ function withKeptRemovals(answer: TeamRosterCopy, kept: TeamRosterCopy | undefin
 	return { ...answer, view: { ...answer.view, removedIdentityIds: [...new Set(removed)].sort() } };
 }
 
-/**
- * Keeps an answer about a Team. When a newer one is kept already, only its removals count. The
- * transaction also keeps another process from replacing the file in between.
- */
-export function keepTeamRoster({ db, target }: TeamRosterContext, answer: TeamRosterCopy): void {
-	const keep = db.transaction(() => {
-		const copies = readTeamRosterCopies(db, target.remoteUrl);
-		const isThis = isSameTeam(answer.view);
-		const kept = copies.find(isThis);
-		const isOld = kept !== undefined && isOutdated(answer, kept, new Date().toISOString());
-		const copy = isOld ? withKeptRemovals(kept, answer) : withKeptRemovals(answer, kept);
-		if (!isOfAnotherGroup(db, target.remoteUrl, answer.view)) recordRoster(db, copy);
-		const path = storedPath(db);
-		if (!path) return;
-		const stored = {
-			coordinator: coordinatorOf(target.remoteUrl),
-			deviceId: target.device.deviceId,
-			teams: [...copies.filter((each) => !isThis(each)), copy],
-		};
-		try {
-			writeCopies(path, stored);
-		} catch {
-			// The records above don't depend on the file. The next read writes it again.
-		}
+/** Keeps an answer for the screens. When a newer one is kept already, only its removals count. */
+function keepCopy({ db, target }: TeamRosterContext, answer: TeamRosterCopy): void {
+	const path = storedPath(db);
+	if (!path) return;
+	const copies = readTeamRosterCopies(db, target.remoteUrl);
+	const isThis = isSameTeam(answer.view);
+	const kept = copies.find(isThis);
+	const isOld = kept !== undefined && isOutdated(answer, kept, new Date().toISOString());
+	const copy = isOld ? withKeptRemovals(kept, answer) : withKeptRemovals(answer, kept);
+	writeCopies(path, {
+		coordinator: coordinatorOf(target.remoteUrl),
+		deviceId: target.device.deviceId,
+		teams: [...copies.filter((each) => !isThis(each)), copy],
 	});
-	keep.immediate();
+}
+
+/**
+ * Records an answer about a Team, and then keeps it for the screens. The records don't depend on
+ * the file. The second transaction keeps another process from replacing the file in between.
+ */
+export function keepTeamRoster(context: TeamRosterContext, answer: TeamRosterCopy): void {
+	const { db, target } = context;
+	const kept = readTeamRosterCopy(db, target.remoteUrl, answer.view) ?? undefined;
+	const { view } = withKeptRemovals(answer, kept);
+	const record = db.transaction(() => {
+		if (!isOfAnotherGroup(db, target.remoteUrl, view)) recordRoster(db, view);
+	});
+	record.immediate();
+	db.transaction(() => keepCopy(context, answer)).immediate();
 }
 
 /** Asks the coordinator for the Team's roster and keeps the answer. Throws when it can't ask. */
@@ -245,7 +266,10 @@ function teamsOfGroup(db: Database, coordinatorUrl: string, groupId: string): st
 const stopsTurn = (error: unknown) =>
 	!(error instanceof CoordinatorAccessEditError) || error.status === 0 || error.status === 429;
 
-/** The Teams of the adopted groups whose copy is missing or old. */
+/** When this process last asked about a Team, so that a slow one doesn't hold up the same others. */
+const lastAsked = new Map<string, number>();
+
+/** The Teams of the adopted groups whose copy is missing or old, the longest waiting first. */
 function dueTeams(
 	{ db, target }: TeamRosterContext,
 	groupIds: readonly string[],
@@ -262,7 +286,8 @@ function dueTeams(
 		.flatMap((groupId) =>
 			teamsOfGroup(db, coordinatorUrl, groupId).map((teamId) => ({ groupId, teamId })),
 		)
-		.filter(isDue);
+		.filter(isDue)
+		.toSorted((a, b) => (lastAsked.get(a.teamId) ?? 0) - (lastAsked.get(b.teamId) ?? 0));
 }
 
 /** The service's turn: asks again about each Team of the adopted groups. It never throws. */
@@ -275,6 +300,7 @@ export async function refreshDueTeamRosters(
 	try {
 		for (const team of dueTeams(context, groupIds, now)) {
 			if (Date.now() > deadline) return;
+			lastAsked.set(team.teamId, Date.now());
 			await readTeamRoster(context, team).catch((error: unknown) => {
 				if (stopsTurn(error)) throw error;
 			});

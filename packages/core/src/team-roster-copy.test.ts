@@ -9,6 +9,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gen, property } from "@anomaly/tear/pbt";
+import { propTest } from "@anomaly/tear/pbt/vitest";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
 	type AdoptedCoordinator,
@@ -219,18 +221,6 @@ it("replaces a copy whose time is ahead of the clock", async () => {
 	expect(copyOf(first)?.scopeIds).toEqual([]);
 });
 
-it("replaces a choice that was recorded ahead of the clock", async () => {
-	await addAda(first);
-	await turn(second);
-	second.exec(
-		"UPDATE policy_team_device_decisions SET decision = 'excluded', updated_at = '2999-01-01'",
-	);
-
-	await turn(second, LATER());
-
-	expect(choices(second)).toEqual([["tablet", "included"]]);
-});
-
 it("keeps a removal that it read once, and doesn't record the person again", async () => {
 	remove("ada");
 	const view = await readTeamRoster(on(first), team);
@@ -270,17 +260,80 @@ it("takes over an exclusion, and no inclusion for a device of another person her
 	expect(choices(second)).toEqual([["tablet", "excluded"]]);
 });
 
-it("doesn't undo a choice that was recorded after it asked, also without the file", async () => {
+/** The roster as Ada's tablet goes in, out, in and out again. Each step is a new revision. */
+const HISTORY = ["included", "excluded", "included", "excluded"] as const;
+
+async function readHistory() {
 	await addAda(first);
-	await turn(second);
-	const asked = new Date(Date.now() - 1000).toISOString();
+	const views = [await readTeamRoster(on(first), team)];
+	for (const decision of HISTORY.slice(1)) {
+		await decide(first, decision);
+		views.push(await readTeamRoster(on(first), team));
+	}
+	return views;
+}
+
+let history: ReturnType<typeof readHistory> | undefined;
+// The fixed seed makes every run the same. PBT_SEED and PBT_MAX_RUNS search further.
+propTest(
+	"has the choice of the newest answer, whatever the order and whenever the file is lost",
+	{ seed: 60712, maxRuns: 60, failureDir: ".tmp/tear-failures", slowCaseMs: null },
+	property(
+		gen.record({
+			before: gen.constantFrom("included", "excluded"),
+			steps: gen.array(gen.constantFrom(0, 1, 2, 3, "lose the file" as const), { maxLength: 6 }),
+		}),
+		async ({ before, steps }) => {
+			history ??= readHistory();
+			const views = await history;
+			const readAt = new Date().toISOString();
+			second.exec("DELETE FROM policy_team_device_decisions");
+			keepTeamRoster(on(second), { view: views[0] as (typeof views)[0], readAt });
+			second.exec(
+				`UPDATE policy_team_device_decisions SET decision = '${before}', revision = 'by hand'`,
+			);
+			rmSync(fileOf(second));
+			let newest = -1;
+			for (const step of steps) {
+				if (step === "lose the file") {
+					rmSync(fileOf(second), { force: true });
+					continue;
+				}
+				keepTeamRoster(on(second), { view: views[step] as (typeof views)[0], readAt });
+				newest = Math.max(newest, step);
+				expect(choices(second)).toEqual([["tablet", HISTORY[newest]]]);
+			}
+		},
+	),
+);
+
+it("records only what the answer says, and not what the copy has", async () => {
 	const older = await readTeamRoster(on(second), team);
-	await decide(second, "excluded");
-	rmSync(fileOf(second));
+	await addAda(first);
+	second.exec("DELETE FROM identity_devices");
+	second.exec("DELETE FROM actors WHERE actor_id = 'ada'");
+	await readTeamRoster(on(second), team);
+	insertActor(second, "ada");
+	bindDevice(second, "tablet", "ada");
 
-	keepTeamRoster(on(second), { view: older, readAt: asked });
+	keepTeamRoster(on(second), { view: older, readAt: new Date().toISOString() });
 
-	expect(choices(second)).toEqual([["tablet", "excluded"]]);
+	expect(copyOf(second)?.contents?.memberIdentityIds).toContain("ada");
+	expect(members(second)).toEqual([]);
+	expect(choices(second)).toEqual([]);
+});
+
+it("has no copy of a roster that couldn't be recorded", async () => {
+	await addAda(first);
+	// The transaction fails only when it is committed.
+	second.exec(`CREATE TABLE late (id TEXT REFERENCES actors(actor_id) DEFERRABLE INITIALLY DEFERRED);
+		CREATE TRIGGER fails_late AFTER INSERT ON policy_team_device_decisions
+		BEGIN INSERT INTO late VALUES ('nobody'); END`);
+
+	await turn(second);
+
+	expect(choices(second)).toEqual([]);
+	expect(existsSync(fileOf(second))).toBe(false);
 });
 
 it("records the roster when the file can't be written", async () => {
@@ -337,6 +390,12 @@ it("keeps the file for this user only", async () => {
 it.each([
 	["another coordinator", (file: string) => file.replace("coordinator.invalid", "other.invalid")],
 	["another device", (file: string) => file.replace(/"deviceId":"[^"]+"/, '"deviceId":"other"')],
+	["a broken device", (file: string) => file.replace(/"devices":\[/, '"devices":[null,')],
+	[
+		"a broken choice",
+		(file: string) => file.replace(/"deviceChoices":\[\]/, '"deviceChoices":[{}]'),
+	],
+	["a broken name", (file: string) => file.replace(/"scopeIds":\[\]/, '"scopeIds":[7]')],
 	["a view without its lists", (file: string) => file.replace('"removedIdentityIds"', '"gone"')],
 	["a broken file", () => "{"],
 ])("has no copy with %s", async (_, change) => {
@@ -391,6 +450,25 @@ it("leaves the other Teams for the next turn when the coordinator is slow", asyn
 	await turn(first);
 
 	expect(coordinator.fetch).toHaveBeenCalledTimes(1);
+});
+
+it("asks about each Team in the end when only one fits into a turn", async () => {
+	knowAnotherTeam(first);
+	let now = Date.now();
+	vi.spyOn(Date, "now").mockImplementation(() => now);
+	const asked: string[] = [];
+	coordinator.fetch.mockReset().mockImplementation(async (url) => {
+		now += 60_000;
+		asked.push(decodeURIComponent(url));
+		return new Response("{}", { status: 503 });
+	});
+
+	await turn(first);
+	await turn(first);
+
+	const teams = first.prepare("SELECT team_id FROM policy_teams").pluck().all() as string[];
+	expect(asked).toHaveLength(2);
+	expect(teams.filter((id) => !asked.some((url) => url.includes(id)))).toEqual([]);
 });
 
 it("keeps the copy when the coordinator doesn't answer, and stops asking in that turn", async () => {
