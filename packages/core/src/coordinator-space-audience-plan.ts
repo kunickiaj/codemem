@@ -19,6 +19,7 @@ import {
 	entryKey,
 	entryRow,
 	isStorableId,
+	keysAndOwnersOf,
 	ownersOf,
 	readAudiences,
 	type SpaceEvidence,
@@ -280,6 +281,7 @@ async function planDigest(
 		[gains, loses, unchanged, staysRemoved, withoutAccess, deniedForGood, lostAccess],
 		accountChanged,
 		ownersOf(space, loses),
+		keysAndOwnersOf(space, gains),
 		plan.becomesPermanent.map(({ deviceId, effectId, reasons }) => [
 			deviceId,
 			effectId,

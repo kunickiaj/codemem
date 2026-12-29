@@ -5,8 +5,10 @@ import {
 	addSpace,
 	audienceRun,
 	identity,
+	setEnrollment,
 	setMembership,
 	snapshot,
+	team,
 	turnOff,
 } from "./coordinator-audience-derivation-test-harness.js";
 import { setupStore } from "./coordinator-auth-store-test-fixtures.js";
@@ -14,6 +16,7 @@ import { commitSpaceAudience } from "./coordinator-space-audience-commit.js";
 import {
 	type Editor,
 	editorRun,
+	expectNothingWritten,
 	registerSpaceAudienceCommitTests,
 	reviewed,
 	writeMemberships,
@@ -50,6 +53,71 @@ describe("SQLite Space audience commit", () => {
 		}),
 	);
 });
+
+/**
+ * An ownership record never changes, so no release brings these about. The digest covers them all
+ * the same. `other` belongs to somebody else on the Team.
+ */
+const GAIN_CHANGES: [
+	string,
+	(
+		editor: Pick<Editor, "db" | "device">,
+		devices: { readonly gained: Device; readonly other: Device },
+	) => Promise<unknown>,
+][] = [
+	[
+		"has another key",
+		async ({ db, device }, { gained }) => {
+			const spare = await device("spare", { otherGroup: true, omitBinding: true });
+			const { publicKey, keyId, entry } = spare;
+			const keys = [publicKey, entry.keyFingerprint, keyId];
+			const columns = "public_key = ?, fingerprint = ?, key_id = ?";
+			await setEnrollment(db, gained.deviceId, columns, ...keys);
+			await setOwnership(db, gained, "key_id = ?", keyId);
+		},
+	],
+	[
+		"belongs to another person",
+		async ({ db }, { gained, other }) => {
+			await setEnrollment(db, gained.deviceId, "identity_id = ?", other.identityId);
+			await setOwnership(db, gained, "identity_id = ?", other.identityId);
+		},
+	],
+	[
+		"has another ownership record",
+		({ db }, { gained }) => setOwnership(db, gained, "binding_id = ?", "another-record"),
+	],
+];
+
+const setOwnership = (db: Editor["db"], { deviceId }: Device, assignment: string, value: string) =>
+	db.query(
+		`UPDATE coordinator_device_ownership_bindings SET ${assignment} WHERE device_id = ?`,
+		value,
+		deviceId,
+	);
+
+it.each(GAIN_CHANGES)(
+	"writes nothing when a device that gets access through a Team %s",
+	(_name, change) =>
+		run(async (editor) => {
+			const { db, backend, device } = editor;
+			const [gained, other] = [await device("gained"), await device("other")];
+			const teamId = await editor.team(gained);
+			await db.query(
+				"INSERT INTO coordinator_team_members VALUES (?, ?)",
+				teamId,
+				other.identityId,
+			);
+			const gains = [gained.deviceId, other.deviceId];
+			await db.query("DROP TRIGGER coordinator_device_ownership_immutable_update");
+			const request = await reviewed(editor, [team(teamId)]);
+			await change(editor, { gained, other });
+			await expectNothingWritten(editor, "audience_plan_changed", () =>
+				commitSpaceAudience(backend, request),
+			);
+			expect(await editor.edit([team(teamId)])).toMatchObject({ kind: "committed", gains });
+		}),
+);
 
 it("writes nothing when the account history is added right before the write", () =>
 	run(async (editor) => {

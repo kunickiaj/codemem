@@ -329,7 +329,8 @@ A preview and a commit return these lists of device IDs:
   nothing it was based on has changed. The check and the writes run in one transaction or D1
   batch. Otherwise it answers `409 audience_plan_changed` or `409 audience_revision_conflict`,
   and the admin previews the edit again. The digest also covers whom each device that loses access
-  belongs to, here and in a roster edit.
+  belongs to, and the key, owner and ownership record of each device that gets access, here and in
+  a roster edit.
 - **The digest covers every Team that the new or the stored audience names,** because a Team can
   give access later without another edit of the Space. The preview lists them in `teams`, each with
   its `team_id` and `roster`: `device_mode`, `member_identity_ids`, `device_choices`, and

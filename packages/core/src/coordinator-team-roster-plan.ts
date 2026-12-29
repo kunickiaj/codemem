@@ -19,6 +19,7 @@ import {
 	type AudienceReading,
 	changedAccounts,
 	isStorableId,
+	keysAndOwnersOf,
 	ownersOf,
 	readAudiences,
 	type SpaceEvidence,
@@ -383,7 +384,7 @@ async function planDigest(
 ): Promise<string> {
 	const { groupId, teamId, coordinatorId, revision, contents, spaces, archivedScopeIds } = plan;
 	const text = JSON.stringify([
-		"team-roster-plan-v2",
+		"team-roster-plan-v3",
 		[groupId, teamId, coordinatorId, revision],
 		[contents.deviceMode, contents.memberIdentityIds],
 		contents.deviceChoices.map((choice) => Object.values(choice)),
@@ -393,6 +394,7 @@ async function planDigest(
 			space.needsReview.map(({ deviceId, teamId: waiting }) => [deviceId, waiting]),
 			space.accountChanged.map(({ deviceId, identityId }) => [deviceId, identityId]),
 			ownersOf(reading, loses),
+			keysAndOwnersOf(reading, gains),
 		]),
 		archivedScopeIds,
 	]);

@@ -494,6 +494,23 @@ async function reviewedTeam(editor: Editor, name: string) {
 	return { teamId, member };
 }
 
+function registerGains(run: Run) {
+	it.each(OWNER_CHANGES)("writes nothing when a device with its own entry %s", (_name, change) =>
+		run(async (editor) => {
+			const gained = await editor.device("gained", { omitBinding: true });
+			const entry = { ...gained.entry, ownershipBindingId: null };
+			// The edit repeats an entry that is stored and hasn't given access yet.
+			await storeEntry(editor, entry);
+			const request = await reviewed(editor, [entry]);
+			await change(editor, gained);
+			await expectNothingWritten(editor, "audience_plan_changed", () =>
+				commitSpaceAudience(editor.backend, request),
+			);
+			expect(await editor.edit([entry])).toMatchObject({ gains: [gained.deviceId] });
+		}),
+	);
+}
+
 function registerRosterEdits(run: Run) {
 	const named = [
 		["the edit adds", false],
@@ -775,6 +792,7 @@ export function registerSpaceAudienceCommitTests(
 	describe("devices without access", () => registerSeveralSpaces(run));
 	describe("devices without access", () => registerRefusedDevices(run));
 	describe("stale plans", () => registerStale(run));
+	describe("devices that get access", () => registerGains(run));
 	describe("roster edits", () => {
 		registerRosterEdits(run);
 		registerOtherRosterEdits(run);

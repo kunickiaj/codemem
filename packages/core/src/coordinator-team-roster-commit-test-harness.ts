@@ -525,7 +525,9 @@ function registerLaterReviews(run: Run) {
 				refused("roster_revision_conflict"),
 			]);
 		}));
+}
 
+function registerChangedPlans(run: Run) {
 	it.each(OWNER_CHANGES)("refuses a plan when a device that loses access %s", (_name, change) =>
 		run(async (editor) => {
 			const { a, b, device, backend } = editor;
@@ -535,6 +537,23 @@ function registerLaterReviews(run: Run) {
 			await expectNothingWritten(editor, "audience_plan_changed", () =>
 				commitTeamRoster(backend, request),
 			);
+		}),
+	);
+
+	it.each(OWNER_CHANGES)("refuses a plan when a device that gets access %s", (_name, change) =>
+		run(async (editor) => {
+			const { a, b, device, backend, edit } = editor;
+			const gained = await device("gained", { omitBinding: true });
+			await storeEntry(editor, { ...gained.entry, ownershipBindingId: null });
+			const request = await reviewedRoster(editor, roster([a, b]));
+			await change(editor, gained);
+			await expectNothingWritten(editor, "audience_plan_changed", () =>
+				commitTeamRoster(backend, request),
+			);
+			expect(await edit(roster([a, b]))).toMatchObject({
+				kind: "committed",
+				spaces: [{ gains: expect.arrayContaining([gained.deviceId]) }],
+			});
 		}),
 	);
 
@@ -688,6 +707,7 @@ export function registerTeamRosterCommitTests(
 		registerRaces(run);
 		registerRacedEndings(run);
 		registerLaterReviews(run);
+		registerChangedPlans(run);
 	});
 	describe("requests", () => registerRequests(run));
 	describe("filed Projects", () => registerFiledProjects(run));
