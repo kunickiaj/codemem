@@ -2217,6 +2217,7 @@ export {
 	saveTeamDeviceChoices,
 	type TeamChoiceContext,
 	TeamChoiceError,
+	type TeamChoiceOptions,
 	type TeamChoiceOutcome,
 	type TeamChoiceProblem,
 	type TeamChoiceReview,
