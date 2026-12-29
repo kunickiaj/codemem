@@ -29,7 +29,11 @@ import {
 	readLocalCheck,
 	refusedHere,
 } from "./space-access-edit.js";
-import { commitTeamDeviceDecision, listTeamReviewDevices } from "./team-device-review.js";
+import {
+	commitTeamDeviceDecision,
+	listTeamReviewDevices,
+	type TeamReviewDevice,
+} from "./team-device-review.js";
 
 /*
  * Which of a Team's devices are included, in an adopted group. Two records say so. The
@@ -73,6 +77,8 @@ export interface TeamDevices {
 /** A record of this device's own review of the Team that the save writes. */
 export interface LocalTeamReview extends TeamDeviceChoice {
 	readonly assignmentVersion: number;
+	/** What this device recorded when the admin reviewed. */
+	readonly before: TeamReviewDevice["decision"];
 }
 
 export interface LocalSharingChange {
@@ -253,7 +259,8 @@ function missingReviews(
 	return choices.flatMap(({ deviceId, decision }) => {
 		const device = listing.devices.find((row) => row.deviceId === deviceId);
 		if (!device || device.leftOutByRecovery || device.decision === decision) return [];
-		return [{ deviceId, decision, assignmentVersion: device.assignmentVersion }];
+		const { assignmentVersion, decision: before } = device;
+		return [{ deviceId, decision, assignmentVersion, before }];
 	});
 }
 
@@ -415,26 +422,76 @@ async function commitRoster(
 	}
 }
 
-/** With no roster change, the record rests on what the coordinator says now. */
-async function requireSameChoices(
+/** The reviews that the coordinator's roster still agrees with. */
+async function confirmedReviews(
 	target: AccessAdminTarget,
 	team: TeamAccessTarget,
 	reviews: readonly LocalTeamReview[],
-): Promise<void> {
+): Promise<LocalTeamReview[]> {
 	const { devices } = teamDevices(await coordinatorReadTeamRosterAction(target, team));
-	const changed = reviews.find(
+	return reviews.filter(
 		({ deviceId, decision }) =>
-			devices.find((device) => device.deviceId === deviceId)?.state !== decision,
+			devices.find((device) => device.deviceId === deviceId)?.state === decision,
 	);
-	if (changed) throw new TeamChoiceError("device_changed", changed.deviceId);
 }
 
-function record(db: Database, teamId: string, reviews: readonly LocalTeamReview[]): string[] {
-	try {
+class Unreviewed extends Error {}
+
+/** The changes that the preview showed, and those of the Spaces that the roster change names. */
+function shownChanges({ localChanges, roster }: TeamChoiceReview): ReadonlySet<string> {
+	const scopes = roster?.preview.scopes ?? [];
+	return new Set(
+		[
+			...localChanges,
+			...scopes.flatMap(({ scopeId, gains, loses }) => [
+				...gains.map((deviceId) => ({ deviceId, scopeId, now: "shared" })),
+				...loses.map((deviceId) => ({ deviceId, scopeId, now: "refused" })),
+			]),
+		].map(({ deviceId, scopeId, now }) => JSON.stringify([deviceId, scopeId, now])),
+	);
+}
+
+/**
+ * Writes the reviews in one transaction, unless this device's record has changed since the admin
+ * reviewed, or sharing would now change somewhere that the preview didn't show.
+ */
+function writeShownReviews(
+	db: Database,
+	review: TeamChoiceReview,
+	reviews: readonly LocalTeamReview[],
+): string[] {
+	const { teamId } = review.team;
+	const write = db.transaction(() => {
+		const listing = listTeamReviewDevices(db, teamId);
+		const recorded = listing.state === "listed" ? listing.devices : [];
+		const isUnchanged = ({ deviceId, before }: LocalTeamReview) =>
+			recorded.find((device) => device.deviceId === deviceId)?.decision === before;
+		if (!reviews.every(isUnchanged)) throw new Unreviewed();
+		const shown = shownChanges(review);
+		const changes = localSharingChanges(db, teamId, reviews);
+		const isShown = ({ deviceId, scopeId, now }: LocalSharingChange) =>
+			shown.has(JSON.stringify([deviceId, scopeId, now]));
+		if (!changes.every(isShown)) throw new Unreviewed();
 		return writeReviews(db, teamId, reviews);
+	});
+	return write.immediate();
+}
+
+/**
+ * Records the saved choices here and returns the devices whose choice it couldn't record. It
+ * reads the roster first, because another save can have replaced a choice meanwhile.
+ */
+async function record(context: TeamChoiceContext, review: TeamChoiceReview): Promise<string[]> {
+	const { team, localReviews } = review;
+	if (localReviews.length === 0) return [];
+	const all = localReviews.map(({ deviceId }) => deviceId);
+	try {
+		const confirmed = await confirmedReviews(context.target, team, localReviews);
+		const replaced = all.filter((id) => !confirmed.some(({ deviceId }) => deviceId === id));
+		return [...replaced, ...writeShownReviews(context.db, review, confirmed)];
 	} catch {
 		// The coordinator already has the choice, so this is reported and not thrown.
-		return reviews.map(({ deviceId }) => deviceId);
+		return all;
 	}
 }
 
@@ -443,10 +500,12 @@ function record(db: Database, teamId: string, reviews: readonly LocalTeamReview[
  * this device refuses a device, a confirmation is missing, or the coordinator says so.
  */
 export async function saveTeamDeviceChoices(
-	{ target, db }: TeamChoiceContext,
-	{ team, roster, localReviews }: TeamChoiceReview,
+	context: TeamChoiceContext,
+	review: TeamChoiceReview,
 	{ adminDevicesUpgraded }: { readonly adminDevicesUpgraded: boolean },
 ): Promise<TeamChoiceOutcome> {
+	const { target, db } = context;
+	const { team, roster, localReviews } = review;
 	if (roster?.preview.needsUpgradeConfirmation && !adminDevicesUpgraded)
 		throw new TeamChoiceError("upgrade_confirmation_required");
 	if (roster) {
@@ -457,8 +516,13 @@ export async function saveTeamDeviceChoices(
 		if (refused) throw new TeamChoiceError("device_refused_here", refused.deviceId);
 		const outcome = await commitRoster(target, roster, adminDevicesUpgraded);
 		if (outcome.state === "unknown") return outcome;
-	} else await requireSameChoices(target, team, localReviews);
-	return { state: "saved", unrecorded: record(db, team.teamId, localReviews) };
+	} else {
+		// With no roster change, the record rests on what the coordinator says now.
+		const confirmed = await confirmedReviews(target, team, localReviews);
+		const changed = localReviews.find((each) => !confirmed.includes(each));
+		if (changed) throw new TeamChoiceError("device_changed", changed.deviceId);
+	}
+	return { state: "saved", unrecorded: await record(context, review) };
 }
 
 /**
@@ -494,7 +558,11 @@ export async function takeOutExcludedEntries(
 		const spaces = entries.spaces.map((space) => ({
 			...space,
 			loses: [...new Set([...space.loses, ...space.devices.map(({ deviceId }) => deviceId)])],
-			becomesPermanent: endsForGood(space, roster),
+			// The admin also approved it for the devices that are taken out.
+			becomesPermanent: [
+				...endsForGood(space, roster),
+				...space.devices.map(({ deviceId }) => deviceId),
+			],
 		}));
 		const result = await takeOutOwnEntries(context, {
 			...team,

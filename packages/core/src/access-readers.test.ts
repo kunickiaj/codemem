@@ -110,6 +110,8 @@ it("lists every read of the membership, proof and Project record tables", () => 
 		"core/src/store.ts": 1,
 		"core/src/sync-replication.ts": 5,
 		"core/src/sync-scope-protocol.ts": 1,
+		// Which Spaces a Team review on this device would change. Grants nothing.
+		"core/src/team-device-choices.ts": 1,
 		"core/src/team-recovery-devices.ts": 1,
 		"core/src/team-recovery-projects.ts": 1,
 		"core/src/unapplied-changes-status.ts": 1,
