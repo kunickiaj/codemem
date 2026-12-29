@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { installProblem, waitForRegistry } from "./release-registry-wait.mjs";
+import { installProblem, isListed, waitForRegistry } from "./release-registry-wait.mjs";
 
 const TARBALL = "https://registry.npmjs.org/pkg/-/pkg-1.2.3.tgz";
 
@@ -13,7 +13,7 @@ function registry(packages) {
 		const tarballName = url.match(/\/([^/]+)\.tgz$/)?.[1];
 		if (tarballName) {
 			const ready = clock.ms >= packages[tarballName].tarballAt;
-			return { ok: ready, status: ready ? 200 : 404 };
+			return { ok: ready, status: ready ? 200 : 404, arrayBuffer: async () => new ArrayBuffer(1) };
 		}
 		const name = url.split("/").at(-1);
 		const listed = clock.ms >= packages[name].listedAt;
@@ -34,19 +34,26 @@ function registry(packages) {
 }
 
 describe("installProblem", () => {
+	const download = { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(1) };
 	const metadata = { ok: true, json: async () => ({ versions: { "1.2.3": { dist: { tarball: TARBALL } } } }) };
 
-	it("asks for the install metadata of a scoped package and downloads nothing", async () => {
+	it("asks for the install metadata of a scoped package and downloads the tarball", async () => {
 		const requests = [];
 		const fetch = async (url, init) => {
 			requests.push([url, init.method ?? "GET", init.headers?.accept]);
-			return metadata;
+			return url === TARBALL ? download : metadata;
 		};
 		assert.equal(await installProblem("@codemem/core", "1.2.3", { fetch }), null);
 		assert.deepEqual(requests, [
 			["https://registry.npmjs.org/@codemem%2fcore", "GET", "application/vnd.npm.install-v1+json"],
-			[TARBALL, "HEAD", undefined],
+			[TARBALL, "GET", undefined],
 		]);
+	});
+
+	it("reports a problem when the download breaks off", async () => {
+		const broken = { ok: true, status: 200, arrayBuffer: async () => Promise.reject(new Error("terminated")) };
+		const fetch = async (url) => (url === TARBALL ? broken : metadata);
+		assert.equal(await installProblem("pkg", "1.2.3", { fetch }), "terminated");
 	});
 
 	for (const [label, fetch, problem] of [
@@ -59,6 +66,24 @@ describe("installProblem", () => {
 			assert.equal(await installProblem("pkg", "1.2.3", { fetch }), problem);
 		});
 	}
+});
+
+describe("isListed", () => {
+	const answer = (status, versions = {}) => async () => ({
+		ok: status === 200,
+		status,
+		json: async () => ({ versions }),
+	});
+
+	it("tells a listed version from a missing one", async () => {
+		assert.equal(await isListed("pkg", "1.2.3", { fetch: answer(200, { "1.2.3": {} }) }), true);
+		assert.equal(await isListed("pkg", "1.2.3", { fetch: answer(200) }), false);
+		assert.equal(await isListed("pkg", "1.2.3", { fetch: answer(404) }), false);
+	});
+
+	it("throws when the registry doesn't say", async () => {
+		await assert.rejects(isListed("pkg", "1.2.3", { fetch: answer(503) }), /answered 503/);
+	});
 });
 
 describe("waitForRegistry", () => {
@@ -81,6 +106,7 @@ describe("waitForRegistry", () => {
 			await assert.rejects(waitForRegistry(["fast", "slow"], "1.2.3", options), (error) => {
 				assert.match(error.message, /^Not installable after 1 minutes: slow@1\.2\.3 \(/);
 				assert.doesNotMatch(error.message, /fast@/);
+				assert.match(error.message, /status on npmjs\.com, then rerun the failed job/);
 				return true;
 			});
 			assert.equal(clock.ms, 60_000);

@@ -91,6 +91,8 @@ jobs:
       needs.preflight-tag.result == 'success' &&
       (github.event_name != 'push' || needs.ci.result == 'success')
     runs-on: ubuntu-latest
+    # The publish step can wait two hours for npm.
+    timeout-minutes: 150
     environment: release
     permissions:
       contents: read
@@ -151,42 +153,23 @@ jobs:
           fi
           printf '%s\n' "$TAG_OUTPUT" >> "$GITHUB_OUTPUT"
 
+      # Publishes only what npm doesn't have, and waits for each group to be
+      # installable before the next one, so a rerun of this job finishes a release.
       - name: Publish packages
         env:
           NODE_AUTH_TOKEN: ""
           DIST_TAG: ${{ steps.dist-tag.outputs.tag }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: |
           set -euo pipefail
-          # Idempotent publish: skip any package whose exact version is already on
-          # the npm registry. Lets us safely re-run after a partial failure
-          # (e.g. transient OIDC fluke) without choking on duplicate versions.
-          publish_if_missing() {
-            local filter="$1"
-            local pkg_dir="$2"
-            local name version view
-            name="$(jq -r .name "${pkg_dir}/package.json")"
-            version="$(jq -r .version "${pkg_dir}/package.json")"
-            view="$(npm view "${name}@${version}" version 2>/dev/null || true)"
-            if [[ -z "${view}" ]]; then
-              sleep 2
-              view="$(npm view "${name}@${version}" version 2>/dev/null || true)"
-            fi
-            if [[ "${view}" == "${version}" ]]; then
-              echo "skip: ${name}@${version} already published on npm (dist-tag=${DIST_TAG})"
-              return 0
-            fi
-            echo "publish: ${name}@${version} (dist-tag=${DIST_TAG})"
-            pnpm --filter "${filter}" publish --tag "${DIST_TAG}" --provenance --access public --no-git-checks
-          }
-          # pnpm publish resolves workspace:^ to actual version ranges.
-          # Publish embeddings before packages that consume or launch its pinned version.
-          publish_if_missing "@codemem/embeddings" "packages/embeddings"
-          publish_if_missing "@codemem/core" "packages/core"
-          publish_if_missing "@codemem/mcp" "packages/mcp-server"
-          publish_if_missing "@codemem/server" "packages/viewer-server"
-          publish_if_missing "codemem" "packages/cli"
-          publish_if_missing "@codemem/opencode-plugin" "packages/opencode-plugin"
-          publish_if_missing "@codemem/pi-extension" "packages/pi-extension"
+          # The scripts come from the workflow's own commit, so that a dispatched
+          # run can finish a tag that doesn't have them. They read the tag's packages.
+          tools="${RUNNER_TEMP}/release-tools"
+          mkdir -p "$tools"
+          for file in release-publish.mjs release-registry-wait.mjs; do
+            git show "${WORKFLOW_SHA}:scripts/${file}" > "${tools}/${file}"
+          done
+          node "${tools}/release-publish.mjs"
 
       - name: Verify latest dist-tag is absent or stable
         # npm assigns `latest` to a package's first-ever version regardless of
@@ -211,6 +194,8 @@ jobs:
     # succeeded, not just direct ones.
     if: always() && needs.publish-npm.result == 'success'
     runs-on: ubuntu-latest
+    # The wait for npm can take two hours.
+    timeout-minutes: 150
     permissions:
       contents: write
 
@@ -218,6 +203,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ env.RELEASE_REF }}
+          fetch-depth: 0
 
       - name: Set up Node
         uses: actions/setup-node@v6
@@ -228,13 +214,14 @@ jobs:
       - name: Wait for the packages to be installable from npm
         env:
           RELEASE_TAG: ${{ env.RELEASE_TAG }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: |
-          if test -f scripts/release-registry-wait.mjs; then
-            node scripts/release-registry-wait.mjs \
-              @codemem/embeddings @codemem/core @codemem/mcp @codemem/server codemem @codemem/opencode-plugin @codemem/pi-extension
-          else
-            echo "This tag predates the registry wait; skipping it."
-          fi
+          set -euo pipefail
+          tools="${RUNNER_TEMP}/release-tools"
+          mkdir -p "$tools"
+          git show "${WORKFLOW_SHA}:scripts/release-registry-wait.mjs" > "${tools}/release-registry-wait.mjs"
+          node "${tools}/release-registry-wait.mjs" \
+            @codemem/embeddings @codemem/core @codemem/mcp @codemem/server codemem @codemem/opencode-plugin @codemem/pi-extension
 
       - name: Create GitHub Release
         env:
