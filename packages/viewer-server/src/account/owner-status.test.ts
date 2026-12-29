@@ -1088,9 +1088,11 @@ describe("unsafe state directory", () => {
 			remote: {
 				kind: "unavailable",
 				code: "account_owner_association_invalid",
-				message: `${state} is writable by other users. Run \`chmod go-w ${state}\`, then try again.`,
+				message:
+					"~/.codemem is writable by other users. Run `chmod go-w ~/.codemem`, then try again.",
 			},
 		});
+		expect(JSON.stringify(view)).not.toContain(home);
 	});
 });
 

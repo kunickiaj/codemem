@@ -62,7 +62,8 @@ device evidence and disagreement with the running Identity stop the read.
 
 The exported `AccountLinkViewV1` describes local context, coordinator origin,
 remote status, link eligibility and the check time. It contains no local paths
-or credentials.
+or credentials. When a state directory is unsafe to use, `remote.message` names it
+from the home directory, as in `~/.codemem`, with the command that fixes it.
 
 The context ID binds the database file identity, selected paths, coordinator,
 group, device key fingerprint and Identity. Normal memory capture does not change

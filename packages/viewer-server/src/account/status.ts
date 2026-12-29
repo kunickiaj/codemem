@@ -1,3 +1,5 @@
+import { homedir } from "node:os";
+import { relative } from "node:path";
 import {
 	AccountOwnerAssociationDirectoryError,
 	type CoordinatorAccountChangeCapabilitiesRead,
@@ -453,7 +455,8 @@ function associationUnreadable(view: AccountLinkViewV1, error: unknown): Account
 		remote: {
 			kind: "unavailable",
 			code: "account_owner_association_invalid",
-			message: error.message,
+			// Browser responses carry no local paths, so name the directory from the home directory.
+			message: error.message.replaceAll(error.path, `~/${relative(homedir(), error.path)}`),
 		},
 	};
 }
