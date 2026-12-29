@@ -237,8 +237,8 @@ const groupState = (groupId: string) =>
 const isAdopted = (result: unknown) =>
 	resultRows<{ state: string }>(result)[0]?.state === "adopted";
 
-/** How many effects one bound value holds, so that it stays below D1's 2 MB. */
-const EFFECTS_IN_VALUE = 1000;
+/** D1 refuses a bound value above 2 MB. */
+const MAX_VALUE_BYTES = 1_900_000;
 const CHANGED = "team_member_removal_changed";
 
 /** Every membership that ends with each of its reasons, or once with null when it has none. */
@@ -275,6 +275,24 @@ export async function previewRemovalAccess(
 	return { access: decodeAccess(lists), digest };
 }
 
+/** The effects as JSON lists, each small enough to bind. */
+function effectLists(effects: readonly string[]): string[] {
+	const encoder = new TextEncoder();
+	const lists: string[][] = [];
+	let size = Number.POSITIVE_INFINITY;
+	for (const effect of effects) {
+		const text = JSON.stringify(effect);
+		const bytes = encoder.encode(text).length + 1;
+		if (size + bytes > MAX_VALUE_BYTES) {
+			lists.push([]);
+			size = 1;
+		}
+		lists.at(-1)?.push(text);
+		size += bytes;
+	}
+	return lists.map((texts) => `[${texts.join(",")}]`);
+}
+
 /**
  * Checks that the removal still ends what the admin reviewed. Put the statement that this returns
  * before the writes in their transaction or batch: it raises when that has changed by then. No two
@@ -288,9 +306,7 @@ export async function reviewedEffectsGuard(
 	const values = lostValues(member, unverified);
 	const effects = decodeEffects(await backend.all(read(EFFECTS_SQL, values)));
 	if ((await effectsDigest(member, effects)) !== digest) throw new Error(CHANGED);
-	const known = Array.from({ length: Math.ceil(effects.length / EFFECTS_IN_VALUE) }, (_, index) =>
-		JSON.stringify(effects.slice(index * EFFECTS_IN_VALUE, (index + 1) * EFFECTS_IN_VALUE)),
-	);
+	const known = effectLists(effects);
 	const unknown = ["1", ...known.map(() => "effect NOT IN (SELECT value FROM json_each(?))")];
 	return read(
 		`SELECT CASE WHEN count(*) = ? AND count(*) FILTER (WHERE ${unknown.join(" AND ")}) = 0

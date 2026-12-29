@@ -727,9 +727,9 @@ function registerScope(run: Run) {
 const numbers = (count: number) =>
 	`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${count})`;
 
-/** Adds this many Spaces that name the Team. SQL that joins `n` can use their IDs. */
+/** Adds this many Spaces with long IDs that name the Team. SQL that joins `n` can use their IDs. */
 async function manySpaces({ editor: { db, scope }, teamId }: Seat, count: number) {
-	const id = `'${db.prefix}-many-' || i`;
+	const id = `'${db.prefix}-many-${"字".repeat(200)}' || i`;
 	await db.query(
 		`INSERT INTO coordinator_scopes (scope_id, label, kind, authority_type, coordinator_id,
 		  group_id, membership_epoch, status, created_at, updated_at) ${numbers(count)}
@@ -767,42 +767,61 @@ async function joinMany({ db }: Editor, id: string, count: number, { deviceId }:
 }
 
 function registerLarge(run: Run) {
-	it("ends more memberships in one request than an edit can change", () =>
-		run(async (editor) => {
-			const { db } = editor;
-			const seated = await seat(editor);
-			const { identityId } = seated.target;
-			const id = await manySpaces(seated, 500);
-			await joinMany(editor, id, 500, seated.target);
-			for (const name of ["b", "c", "d"])
-				await joinMany(editor, id, 500, await editor.device(name, { identityId }));
-			const last = await editor.device("e", { identityId });
-			await joinMany(editor, id, 500, last);
+	it(
+		"ends more memberships in one request than an edit can change",
+		() =>
+			run(async (editor) => {
+				const { db } = editor;
+				const seated = await seat(editor);
+				const { identityId } = seated.target;
+				const id = await manySpaces(seated, 500);
+				await joinMany(editor, id, 500, seated.target);
+				// Long IDs, so that what the write compares needs more than one of D1's largest values.
+				const quotes = '"'.repeat(220);
+				for (const name of ["b", "c", "d"])
+					await joinMany(editor, id, 500, await editor.device(name + quotes, { identityId }));
+				const last = await editor.device(`e${quotes}`, { identityId });
+				await joinMany(editor, id, 500, last);
 
-			const { access: previewed, digest } = await reviewedRemoval(seated);
+				const { access: previewed, digest } = await reviewedRemoval(seated);
 
-			expect(previewed).toMatchObject({ ended: 2_501, truncated: true });
-			expect(previewed.lost_access).toHaveLength(1_000);
-			// Changes one reason that is past those that the preview lists.
-			await db.query(
-				`DELETE FROM coordinator_space_audience_entries WHERE kind = 'device' AND subject_id = ?
+				expect(previewed).toMatchObject({ ended: 2_501, truncated: true });
+				expect(previewed.lost_access).toHaveLength(1_000);
+				// Changes one reason that is past those that the preview lists.
+				await db.query(
+					`DELETE FROM coordinator_space_audience_entries WHERE kind = 'device' AND subject_id = ?
 				 AND scope_id = (SELECT max(scope_id) FROM coordinator_space_audience_entries
 				  WHERE subject_id = ?)`,
-				last.deviceId,
-				last.deviceId,
-			);
-			await expect(recordReviewed(seated, digest)).rejects.toThrow("team_member_removal_changed");
-			const again = await reviewedRemoval(seated);
-			expect(again.access).toEqual(previewed);
-			expect(await recordReviewed(seated, again.digest)).toMatchObject({ access: previewed });
-			expect(
-				await db.query(
-					`SELECT count(*) AS active FROM coordinator_scope_memberships
+					last.deviceId,
+					last.deviceId,
+				);
+				await expect(recordReviewed(seated, digest)).rejects.toThrow("team_member_removal_changed");
+				const again = await reviewedRemoval(seated);
+				expect(again.access).toEqual(previewed);
+				const sizes: number[] = [];
+				const operations = removalOperations({
+					batch: (statements) => {
+						for (const value of statements.flatMap(({ values }) => values))
+							if (typeof value === "string") sizes.push(new TextEncoder().encode(value).length);
+						return db.batch(statements);
+					},
+				});
+				const reviewed = { ...removalOf(seated), digest: again.digest };
+				expect(await operations.recordTeamMemberRemoval(reviewed)).toMatchObject({
+					access: previewed,
+				});
+				expect(Math.max(...sizes)).toBeLessThanOrEqual(2_000_000);
+				expect(sizes.filter((size) => size > 100_000).length).toBeGreaterThan(1);
+				expect(
+					await db.query(
+						`SELECT count(*) AS active FROM coordinator_scope_memberships
 					 WHERE status = 'active' AND scope_id LIKE ? || '%'`,
-					db.prefix,
-				),
-			).toEqual([{ active: 0 }]);
-		}));
+						db.prefix,
+					),
+				).toEqual([{ active: 0 }]);
+			}),
+		20_000,
+	);
 }
 
 /** A device that the Team would admit, in a Space that doesn't name the Team yet. */
@@ -1181,9 +1200,13 @@ function registerOtherGroups(withFixture: WithFixture) {
 		}),
 	);
 
-	it("previews nothing for an unknown group", () =>
+	it("previews and records nothing for an unknown group", () =>
 		run(async ({ db }) => {
 			const input = { groupId: "nowhere", teamId: "team", identityId: "person" };
+			const reviewed = { ...input, digest: "f".repeat(64) };
+			await expect(removalOperations(db).recordTeamMemberRemoval(reviewed)).rejects.toThrow(
+				"group_not_found",
+			);
 			await expect(removalOperations(db).previewTeamMemberRemoval(input)).rejects.toThrow(
 				"group_not_found",
 			);

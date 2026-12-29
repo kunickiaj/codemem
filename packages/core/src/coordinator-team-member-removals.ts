@@ -361,6 +361,13 @@ export class TeamMemberRemovalOperations implements CoordinatorTeamMemberRemoval
 		return spaceManagement(first, layout, { ...this.storage, groupId });
 	}
 
+	private async requireGroup(groupId: string): Promise<void> {
+		const [group] = resultRows<{ present: number }>(
+			await this.backend.all({ sql: GROUP_EXISTS_SQL, values: [groupId], read: true }),
+		);
+		if (group?.present !== 1) throw new Error("group_not_found");
+	}
+
 	/** Records the removal, and ends the access that goes with it, in one batch. */
 	private async recordAndEndAccess(
 		input: ReturnType<typeof captureRecord>,
@@ -412,6 +419,8 @@ export class TeamMemberRemovalOperations implements CoordinatorTeamMemberRemoval
 		return this.withStorage(async () => {
 			const now = new Date(this.clock()).toISOString();
 			const record = recordStatements(input, now);
+			// Without a digest, the write itself finds out.
+			if (input.digest !== null) await this.requireGroup(input.groupId);
 			const layout = await this.audienceLayout();
 			try {
 				return await this.recordAndEndAccess(input, record, now, layout);
@@ -430,10 +439,7 @@ export class TeamMemberRemovalOperations implements CoordinatorTeamMemberRemoval
 	): Promise<RemovalPreview | null> {
 		const input = captureRecord(raw);
 		return this.withStorage(async () => {
-			const [group] = resultRows<{ present: number }>(
-				await this.backend.all({ sql: GROUP_EXISTS_SQL, values: [input.groupId], read: true }),
-			);
-			if (group?.present !== 1) throw new Error("group_not_found");
+			await this.requireGroup(input.groupId);
 			const layout = await this.audienceLayout();
 			const { managesSpaces } = await this.groupAccess(input.groupId, layout);
 			return managesSpaces ? previewRemovalAccess(this.backend, input) : null;
