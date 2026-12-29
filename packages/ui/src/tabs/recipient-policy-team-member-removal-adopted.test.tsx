@@ -267,7 +267,7 @@ describe("what the removal review remembers and claims", () => {
 		answers.commit?.push(
 			Response.json({
 				...failedInOther,
-				teamAccess: { ended: 2, lost: [loss], isTruncated: false },
+				teamAccess: { ended: 2, lost: [loss], isTruncated: true },
 			}),
 		);
 		await press("Remove Casey");
@@ -276,6 +276,7 @@ describe("what the removal review remembers and claims", () => {
 			"you chose Don't remove:Casey's laptop in Team notes: a Team hasn't reviewed it",
 		);
 
+		expect(mount.textContent).toContain("There may be more. Check each Space's access.");
 		expect(mount.textContent).toContain("Not removed, as you chose:");
 		expect(mount.textContent).not.toContain("Access you kept");
 	});
