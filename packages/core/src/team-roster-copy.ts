@@ -279,14 +279,16 @@ function keepCopy({ db, target }: TeamRosterContext, answer: TeamRosterCopy): vo
 }
 
 /**
- * Records an answer about a Team, and then keeps it for the screens. The records don't depend on
- * the file. The second transaction keeps another process from replacing the file in between.
+ * Records an answer about a Team, and then keeps it for the screens. The records work without the
+ * file. It only adds the order when no recorded choice is left to say which roster was the newest.
+ * The second transaction keeps another process from replacing the file in between.
  */
 export function keepTeamRoster(context: TeamRosterContext, answer: TeamRosterCopy): void {
 	const { db, target } = context;
-	const kept = readTeamRosterCopy(db, target.remoteUrl, answer.view) ?? undefined;
-	const { view } = withKeptRemovals(answer, kept);
 	const record = db.transaction(() => {
+		const kept = readTeamRosterCopy(db, target.remoteUrl, answer.view) ?? undefined;
+		if (kept && answer.view.revision < kept.view.revision) return;
+		const { view } = withKeptRemovals(answer, kept);
 		if (!isOfAnotherGroup(db, target.remoteUrl, view)) recordRoster(db, view);
 	});
 	record.immediate();

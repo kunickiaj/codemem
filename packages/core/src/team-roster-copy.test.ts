@@ -287,27 +287,38 @@ propTest(
 	property(
 		gen.record({
 			before: gen.constantFrom("included", "excluded"),
+			takesAll: gen.constantFrom(false, true),
 			steps: gen.array(gen.constantFrom(0, 1, 2, 3, "lose the file" as const), { maxLength: 6 }),
 		}),
-		async ({ before, steps }) => {
+		async ({ before, takesAll, steps }) => {
 			history ??= readHistory();
 			const views = await history;
 			const readAt = new Date().toISOString();
 			second.exec("DELETE FROM policy_team_device_decisions");
+			second.exec("UPDATE policy_teams SET device_eligibility_mode = 'reviewed_allowlist'");
+			rmSync(fileOf(second), { force: true });
 			keepTeamRoster(on(second), { view: views[0] as (typeof views)[0], readAt });
 			second.exec(
 				`UPDATE policy_team_device_decisions SET decision = '${before}', revision = 'by hand'`,
 			);
 			rmSync(fileOf(second));
+			// It records only exclusions, so without one the file says which answer is the newest.
+			if (takesAll) {
+				second.exec("DELETE FROM policy_team_device_decisions WHERE decision = 'included'");
+				second.exec("UPDATE policy_teams SET device_eligibility_mode = 'person_all_devices'");
+			}
 			let newest = -1;
 			for (const step of steps) {
 				if (step === "lose the file") {
+					if (takesAll) continue;
 					rmSync(fileOf(second), { force: true });
 					continue;
 				}
 				keepTeamRoster(on(second), { view: views[step] as (typeof views)[0], readAt });
 				newest = Math.max(newest, step);
-				expect(choices(second)).toEqual([["tablet", HISTORY[newest]]]);
+				const decision = HISTORY[newest];
+				const hasRow = !takesAll || decision === "excluded";
+				expect(choices(second)).toEqual(hasRow ? [["tablet", decision]] : []);
 			}
 		},
 	),
