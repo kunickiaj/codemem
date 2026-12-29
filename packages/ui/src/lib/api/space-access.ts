@@ -32,6 +32,26 @@ export interface SpaceAccessDevice extends DeviceLabel {
 	/** It got access under an ownership record that has since changed. */
 	ownershipChanged: boolean;
 	hasAccess: boolean;
+	/** The next change would end its access, because nobody has reviewed it in its Team. */
+	needsReview: boolean;
+}
+
+/** A Team or a person that the Space can be shared with. */
+export interface TeamChoice extends DeviceLabel {
+	teamId: string;
+	selected: boolean;
+}
+
+export interface PersonChoice extends DeviceLabel {
+	identityId: string;
+	selected: boolean;
+}
+
+/** A Team that a change adds. */
+export interface AddedTeam extends DeviceLabel {
+	people: DeviceLabel[];
+	/** A new device of these people waits until an admin includes it in the Team. */
+	takesReviewedOnly: boolean;
 }
 
 export interface SpaceAccess {
@@ -39,8 +59,8 @@ export interface SpaceAccess {
 	/** What the devices' keys were when this was read, sent back with a change. */
 	inventory: string;
 	devices: SpaceAccessDevice[];
-	/** Entries for a person or a Team, which a change keeps. */
-	personAndTeamEntries: number;
+	teams: TeamChoice[];
+	people: PersonChoice[];
 }
 
 export interface SpaceAccessPreview {
@@ -59,6 +79,15 @@ export interface SpaceAccessPreview {
 	staysRemoved: DeviceLabel[];
 	/** This device refuses to give these access, so nothing can be saved with them. */
 	refusedHere: DeviceLabel[];
+	/** No longer listed on their own, because a new Team or person covers them. */
+	coveredNow: DeviceLabel[];
+	/** Listed on their own next to a new Team or person. */
+	stillOnTheirOwn: DeviceLabel[];
+	/** The same, and no Team or person can cover them yet. */
+	withoutOwnershipRecord: DeviceLabel[];
+	addedTeams: AddedTeam[];
+	/** Would lose access only for a missing review in this Team, so nothing can be saved. */
+	needsReview: Array<DeviceLabel & { deviceId: string; team: DeviceLabel }>;
 	/** False when this device has no sharing records, so it can't refuse anybody. */
 	checkedHere: boolean;
 	warnings: string[];
@@ -73,8 +102,10 @@ export interface SpaceAccessEdit {
 	revision: number;
 	inventory: string;
 	deviceIds: string[];
-	/** Devices with an outdated entry, which is to be removed. */
+	/** Devices to take out that have an outdated entry, or none and need a review in their Team. */
 	removeOldEntries: string[];
+	teamIds: string[];
+	identityIds: string[];
 }
 
 export type SpaceAccessCommit = SpaceAccessEdit & {
@@ -99,6 +130,17 @@ const isLabels = (value: unknown) =>
 	Array.isArray(value) &&
 	value.every((item: DeviceLabel | null) => isText(item?.name) && isText(item?.shortId));
 
+const isAddedTeams = (value: unknown) =>
+	isLabels(value) &&
+	(value as AddedTeam[]).every(
+		(team) => isLabels(team.people) && typeof team.takesReviewedOnly === "boolean",
+	);
+const isMissingReviews = (value: unknown) =>
+	isLabels(value) &&
+	(value as SpaceAccessPreview["needsReview"]).every(
+		({ deviceId, team }) => isText(deviceId) && isLabels([team]),
+	);
+
 function isPreview(value: Partial<SpaceAccessPreview>): value is SpaceAccessPreview {
 	return (
 		typeof value.digest === "string" &&
@@ -106,6 +148,8 @@ function isPreview(value: Partial<SpaceAccessPreview>): value is SpaceAccessPrev
 		typeof value.projectsDigest === "string" &&
 		(value.projects === null || isTexts(value.projects)) &&
 		isTexts(value.warnings) &&
+		isAddedTeams(value.addedTeams) &&
+		isMissingReviews(value.needsReview) &&
 		[
 			value.gains,
 			value.loses,
@@ -115,6 +159,9 @@ function isPreview(value: Partial<SpaceAccessPreview>): value is SpaceAccessPrev
 			value.withoutAccess,
 			value.staysRemoved,
 			value.refusedHere,
+			value.coveredNow,
+			value.stillOnTheirOwn,
+			value.withoutOwnershipRecord,
 		].every(isLabels)
 	);
 }
@@ -173,7 +220,8 @@ export async function loadManagedSpaces(signal?: AbortSignal): Promise<ManagedSp
 export async function loadSpaceAccess(space: ManagedSpace, signal?: AbortSignal) {
 	const failure = "Couldn't load who has access to this Space.";
 	const body = await request<Partial<SpaceAccess>>(spacePath(space), failure, { signal });
-	const complete = typeof body.inventory === "string" && Array.isArray(body.devices);
+	const lists = [body.devices, body.teams, body.people];
+	const complete = typeof body.inventory === "string" && lists.every(Array.isArray);
 	if (typeof body.revision !== "number" || !complete) throw new SpaceAccessError(failure);
 	return body as SpaceAccess;
 }

@@ -26,9 +26,11 @@ const ACCESS = {
 			selected: false,
 			keyChanged: false,
 			hasAccess: false,
+			needsReview: false,
 		},
 	],
-	personAndTeamEntries: 0,
+	teams: [{ teamId: "team-a", name: "Core", shortId: "team-a", selected: false }],
+	people: [],
 };
 const ACCESS_PREVIEW = {
 	revision: 1,
@@ -41,6 +43,11 @@ const ACCESS_PREVIEW = {
 	withoutAccess: [],
 	staysRemoved: [],
 	refusedHere: [],
+	coveredNow: [],
+	stillOnTheirOwn: [],
+	withoutOwnershipRecord: [],
+	addedTeams: [],
+	needsReview: [],
 	checkedHere: true,
 	warnings: [],
 	needsUpgradeConfirmation: false,
@@ -199,7 +206,7 @@ describe("the Share button", () => {
 		// Quoted as the Change access dialog quotes them, so a hidden character shows.
 		expect(text()).toContain('"orch\\u200bard"');
 		expect(text()).toContain("A change in access applies to every Project in the Space.");
-		expect(text()).toContain("Devices with access");
+		expect(text()).toContain("TeamsCore");
 	});
 });
 
