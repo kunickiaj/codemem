@@ -2,6 +2,45 @@
 
 ## [Unreleased]
 
+## [0.55.0-rc.3] - 2026-12-29
+
+This release candidate finishes day-to-day management of an adopted group, a group whose access the coordinator manages. An admin can share a Space with a whole Team or person, add people to a Team, and choose which of their devices the Team includes, in the Viewer or the CLI. Groups that aren't adopted work as before.
+
+### Upgrading
+
+- **If you adopted a group with 0.55.0-rc.2 and have since removed someone from a Team:** before you update the admin devices, run `codemem sync doctor` on each of them and end the access that it lists. Until the update, an admin device can refuse a removed person's device that the coordinator still allows. Afterwards it syncs with that device. Run `codemem sync doctor` again after updating, because it can list more. See the [deployment guide](docs/cloudflare-coordinator-deployment.md).
+- **Coordinator:** update it too. For Cloudflare deployments, deploy the Worker. There is no new D1 migration after `0067`. For a self-hosted coordinator, update codemem and restart it. Sharing a Space with a Team needs this coordinator version, and the client says so when it's older. After adopting a group, don't go back to an older coordinator.
+- **Devices on 0.55.0-rc.2 or rc.1:** update the CLI and integrations, run `codemem service restart` if you use the service, and reopen your apps. The database doesn't change.
+- **From 0.54.0 or earlier:** follow [the steps under 0.55.0-rc.1](#0550-rc1---2026-12-28).
+
+### Added
+
+- **Share a Space with a Team or a person** in an adopted group, with **Change access** under **Sharing** or with `--add-team` and `--add-person` on `codemem coordinator domain access`. The preview shows who gains and loses access and which devices still need a review.
+- **Add a person to a Team** with **Add person** in the Team's **People and devices** dialog, or `codemem coordinator team add-person <team> <person>`.
+- **Choose which devices a Team includes** in the same dialog, or with `codemem coordinator team devices`, `team include` and `team exclude`.
+- Admin devices keep a copy of each adopted group's Teams, so a change made on one admin device reaches the others without repeating it. The Viewer shows this copy while it asks the coordinator, and keeps showing it, without changes, when the coordinator can't be reached.
+- `codemem coordinator group adopt` names the devices of people who were removed from a Team and would have access after the adoption, and asks about them separately. It also records removals that only an admin device knew about, after asking.
+- The user guide explains how to use **Sign in with Google** on a device with no browser, through SSH.
+
+### Changed
+
+- In an adopted group, accepting a Team invitation doesn't make the person a member. They sign in on their device, and an admin adds them to the Team. The invitation screens and the CLI say so.
+- In an adopted group, the coordinator's member list decides about the devices of a removed person. `codemem sync doctor`, `codemem status` and **Devices** list the direct access that they still have, on every admin device.
+- Removing a person from a Team now shows everything the removal ends before you confirm: access through the Team, direct access, and access that stays through another Team.
+- The coordinator refuses a save when something in the preview has changed since you reviewed it.
+- A Viewer that listens on the network shows a Team's people and devices only when `CODEMEM_VIEWER_ALLOW_NETWORK_ADMIN` is set, as it already does for Spaces.
+- The sharing screens use plainer words. A Team's button is now **People and devices**, **Leave out** is **Exclude**, and "own entry" is **direct access**.
+
+### Fixed
+
+- After **Sign in with Google** switches a device to your account's Identity, My Account says that sign-in worked.
+- An admin device that made a Team through the Team setup now follows the coordinator's member list for a removed person, as other admin devices do.
+
+### Known limits
+
+- A command that changes many Spaces at once can reach the coordinator's request limit. Before anything is saved, it says that the coordinator couldn't be reached or couldn't answer. During a removal, it names the devices that may still have access. Wait a minute and run it again. A removal of a person who has direct access in more than about 30 Spaces can't finish yet.
+- In an adopted group, an admin device can still refuse a removed person's device that the coordinator allows, in two cases: a removal that this device started and didn't finish, and a Space in a different adopted group than the Team.
+
 ## [0.55.0-rc.2] - 2026-12-28
 
 This release candidate can adopt a group: the coordinator then manages who has access to the group's Spaces. Nothing changes for a group until an admin adopts it.
