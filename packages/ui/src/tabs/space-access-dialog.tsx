@@ -201,8 +201,8 @@ function DeviceChoice({ step, flow, device }: { step: Choose; flow: Flow; device
 				) : null}
 				{unreviewed ? (
 					<p className="small">
-						Nobody has reviewed this device in its Team. Before you change this Space, include the
-						device in the Team or take it out here.
+						Not reviewed in its Team. Before you change this Space, include the device in the Team
+						or remove it here.
 					</p>
 				) : null}
 				{!selected && (isOutdated(device) || canTakeOut) ? (
@@ -212,7 +212,7 @@ function DeviceChoice({ step, flow, device }: { step: Choose; flow: Flow; device
 							onChange={() => flow.setStep({ ...step, removed: toggled(step.removed, deviceId) })}
 							type="checkbox"
 						/>
-						<span>{isOutdated(device) ? "Remove the old entry" : "Take this device out"}</span>
+						<span>{isOutdated(device) ? "Remove outdated access" : "Remove from this Space"}</span>
 					</label>
 				) : null}
 			</div>
@@ -271,7 +271,7 @@ function ChooseDevices({ step, flow }: { step: Choose; flow: Flow }) {
 				busy={flow.busy}
 				chosen={step.identityIds}
 				legend="People"
-				note="A person's new device waits until you review and save this Space again."
+				note="A person's new device gets no access until you review and save this Space again."
 				onToggle={(id) =>
 					flow.setStep(withSubjects(step, { identityIds: toggled(step.identityIds, id) }))
 				}
@@ -281,10 +281,10 @@ function ChooseDevices({ step, flow }: { step: Choose; flow: Flow }) {
 				<legend>Devices</legend>
 				{teams.length + people.length > 0 ? (
 					<p className="small">
-						A selected device keeps access when its owner leaves a Team. A device with access only
-						through a Team or a person isn't selected. Saving a new Team or person clears the
-						devices it covers that were selected before. To keep one selected, select it again
-						afterward.
+						Selected devices have direct access, which they keep when their owner leaves a Team.
+						Devices with access only through a Team or person aren't selected. Saving a new Team or
+						person removes direct access from the devices it covers. To keep a device's direct
+						access, select it again after you save.
 					</p>
 				) : null}
 				{step.space.devices.map((device) => (
@@ -376,8 +376,8 @@ function TeamPeople({ team }: { team: AddedTeam }) {
 			devices={team.people}
 			note={
 				team.takesReviewedOnly
-					? "A new device of these people gets access once an admin includes it in the Team."
-					: "A new device of these people gets access when its owner signs in on it."
+					? "New devices of these people get access once an admin includes them in the Team."
+					: "New devices of these people get access when they sign in on them."
 			}
 			subject={team}
 			title="People in the Team"
@@ -394,18 +394,18 @@ function SharingChanges({ preview }: { preview: SpaceAccessPreview }) {
 			))}
 			<Names
 				devices={preview.coveredNow}
-				note="These are no longer listed on their own. Their access now comes from the Team or person."
+				note="Their direct access is removed. Their access now comes from the Team or person."
 				title="Covered by the new Team or person"
 			/>
 			<Names
 				devices={preview.stillOnTheirOwn}
 				note="These keep access when their owner leaves a Team."
-				title="Still listed on their own"
+				title="Keep direct access"
 			/>
 			<Names
 				devices={preview.withoutOwnershipRecord}
-				note="No Team or person can cover these until their owner signs in on them. They keep their own access."
-				title="Devices without an ownership record"
+				note="They keep their direct access."
+				title="Sign-in required for Team or person access"
 			/>
 		</>
 	);
@@ -419,7 +419,7 @@ function MissingReviews({ devices }: { devices: SpaceAccessPreview["needsReview"
 			<strong>Not reviewed in their Team</strong>
 			<p className="small">
 				These would lose access only because nobody has reviewed them. To save, include each one in
-				the Team, or go back and take it out.
+				the Team, or go back and remove it.
 			</p>
 			<ul>
 				{devices.map((device) => (
@@ -453,7 +453,7 @@ function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 	const blocked = refused || needsReview.length > 0;
 	return (
 		<>
-			{unchanged ? <p>No device gains or loses access.</p> : null}
+			{unchanged ? <p>No access changes.</p> : null}
 			<Names devices={preview.refusedHere} title="This device refuses to give access to" />
 			{refused ? <p className="small">Go back and clear those devices to save.</p> : null}
 			<MissingReviews devices={needsReview} />
@@ -491,7 +491,7 @@ function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 			{preview.needsUpgradeConfirmation ? (
 				<label className="space-access-device">
 					<input checked={upgraded} onChange={() => setUpgraded(!upgraded)} type="checkbox" />
-					<span>Every admin device has been updated</span>
+					<span>Every admin device runs codemem 0.55 or newer.</span>
 				</label>
 			) : null}
 			<div className="peer-actions">

@@ -77,19 +77,19 @@ const COORDINATOR_ERRORS: Record<string, string> = {
 };
 
 const CHANGE_ERRORS: Record<SpaceAccessChangeError["code"], (subject: string) => string> = {
-	nothing_to_change: () => "This changes nothing. The Space is already as you asked.",
+	nothing_to_change: () => "No changes. The Space is already as you asked.",
 	added_and_removed: (subject) => `You asked to both add and remove ${subject}.`,
 	team_not_listed: (team) => `This Space isn't shared with Team ${team}.`,
 	person_not_listed: (person) =>
-		`This Space isn't shared with ${person} directly. If their devices have access, that comes from a Team or from an entry of their own.`,
+		`This Space isn't shared with ${person} directly. If their devices have access, that comes from a Team or from direct access.`,
 	device_not_enrolled: (device) =>
 		`${device} isn't enrolled in this group. Check the ID with: codemem coordinator device list`,
 	device_without_entry: (device) =>
-		`${device} isn't listed for this Space on its own. If it has access, that comes from a person or a Team.`,
+		`${device} has no direct access listed for this Space. If it has access, that comes from a person or a Team.`,
 	device_refused_here: (device) =>
 		`This device's own sharing records refuse ${device}. Nothing was saved.`,
 	device_needs_review: (device) =>
-		`${device} would lose access only because nobody has reviewed it in its Team. Nothing was saved. Include it in the Team, or take it out with --remove-device ${device}.`,
+		`${device} would lose access only because nobody has reviewed it in its Team. Nothing was saved. Include it in the Team, or remove it with --remove-device ${device}.`,
 	coordinator_outdated: (team) =>
 		`This coordinator can't check yet that Team ${team} stays as you reviewed it until the change is saved. Nothing was saved. Update the coordinator, then run the command again.`,
 	team_changed: (team) => `Somebody changed Team ${team} since the preview. ${PREVIEW_AGAIN}`,
@@ -369,7 +369,7 @@ export function buildCoordinatorDomainAccessCommand(): Command {
 		.argument("<group>", "group ID")
 		.argument("<scope-id>", "Sharing domain ID")
 		.option("--add-device <device>", "device ID to give access, can be repeated", collect)
-		.option("--remove-device <device>", "device ID to take out for good", collect)
+		.option("--remove-device <device>", "device ID to remove permanently", collect)
 		.option("--add-team <team>", "Team ID to share the Space with", collect)
 		.option("--remove-team <team>", "Team ID to stop sharing with", collect)
 		.option("--add-person <person>", "person ID to share the Space with", collect)

@@ -79,9 +79,9 @@ function projectLines({ projects }: Pick<SpaceAccessReview, "projects">): string
 }
 
 const LATER_DEVICES: Record<SharedTeam["deviceMode"], string> = {
-	person_all_devices: "A new device of these people gets access when its owner signs in on it.",
+	person_all_devices: "New devices of these people get access when they sign in on them.",
 	reviewed_allowlist:
-		"A new device of these people gets access once an admin includes it in the Team.",
+		"New devices of these people get access once an admin includes them in the Team.",
 };
 
 export const NEW_DEVICE_OF_PERSON =
@@ -104,16 +104,14 @@ function ownEntryLines(review: SpaceAccessReview, names: AccessNames): string[] 
 	const { replacedDeviceIds, keptOwnEntries } = review;
 	return [
 		...section(
-			"Is covered by the new Team or person now, instead of being listed on its own:",
+			"Direct access is removed, because the new Team or person covers the device:",
 			replacedDeviceIds.map((id) => nameWithId(names.devices, id)),
 		),
 		...section(
-			"Stays listed on its own, so removing somebody from a Team doesn't end its access:",
+			"Keeps direct access, so removing a person from a Team doesn't end its access:",
 			keptOwnEntries.map(({ deviceId, hasOwnershipRecord }) => {
 				const name = nameWithId(names.devices, deviceId);
-				return hasOwnershipRecord
-					? name
-					: `${name}: no Team or person can cover it until its owner signs in on it`;
+				return hasOwnershipRecord ? name : `${name}: sign-in required for Team or person access`;
 			}),
 		),
 	];
@@ -151,7 +149,7 @@ export function spaceReviewText(review: SpaceAccessReview, names: AccessNames): 
 	);
 	const changes = [...lines, ...needsReview];
 	return [
-		...(changes.length > 0 ? changes : ["Nobody gets or loses access."]),
+		...(changes.length > 0 ? changes : ["No access changes."]),
 		...ownEntryLines(review, names),
 		...teamLines(review, names),
 		...projectLines(review),
@@ -225,7 +223,7 @@ export function spaceAccessText(view: SpaceAudienceView, names: AccessNames): st
 		...section("Shared with people:", people),
 		...section("Shared with Teams:", teams),
 		...section(
-			"Has to be reviewed in its Team, or taken out, before this Space can be changed:",
+			"Has to be reviewed in its Team, or removed, before this Space can be changed:",
 			reviewLines(view.needsReview ?? [], names),
 		),
 		...(view.needsReviewProblem

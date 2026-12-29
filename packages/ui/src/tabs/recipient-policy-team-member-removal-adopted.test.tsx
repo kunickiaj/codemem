@@ -117,15 +117,15 @@ async function reviewRemoval(preview: unknown = PREVIEW, onRemoved?: () => void)
 describe("removing a person in an adopted group", () => {
 	it("waits for a choice where the Space doesn't hold the Team's Projects", async () => {
 		await reviewRemoval();
-		expect(radio("Team notes", "Remove access").checked).toBe(true);
-		expect(radio("Personal", "Remove access").checked).toBe(false);
-		expect(radio("Personal", "Don't remove").checked).toBe(false);
+		expect(radio("Team notes", "Remove direct access").checked).toBe(true);
+		expect(radio("Personal", "Remove direct access").checked).toBe(false);
+		expect(radio("Personal", "Keep direct access").checked).toBe(false);
 		expect(button("Remove Casey").disabled).toBe(true);
-		expect(mount.textContent).toContain("also removes it for: Unnamed device (device-b)");
+		expect(mount.textContent).toContain("also ends access for: Unnamed device (device-b)");
 		expect(mount.textContent).toContain("Old laptop (device-o)");
 		expect(mount.textContent).toContain("reusing them: Gone");
 
-		act(() => radio("Personal", "Don't remove").click());
+		act(() => radio("Personal", "Keep direct access").click());
 		answers.commit?.push(Response.json(COMMIT));
 		await press("Remove Casey");
 
@@ -142,7 +142,7 @@ describe("removing a person in an adopted group", () => {
 		await reviewRemoval({ ...PREVIEW, ownEntries: { ...PREVIEW.ownEntries, spaces } });
 
 		expect(mount.textContent).toContain("Also recorded as a device of Bea.");
-		expect(radio("Team notes", "Remove access").checked).toBe(false);
+		expect(radio("Team notes", "Remove direct access").checked).toBe(false);
 		expect(button("Remove Casey").disabled).toBe(true);
 	});
 
@@ -189,7 +189,7 @@ describe("removing a person in an adopted group", () => {
 		await reviewRemoval({ ...PREVIEW, ownEntries: undefined });
 		answers.commit?.push(Response.json({ ...COMMIT, state: "incomplete", ownEntries: null }));
 		await press("Remove Casey");
-		expect(mount.textContent).toContain("own access to Spaces wasn't checked");
+		expect(mount.textContent).toContain("direct access to Spaces wasn't checked");
 
 		const error = { error: "member_already_removed", accessChecked: true };
 		answers.preview?.push(Response.json(error, { status: 409 }));
@@ -213,19 +213,19 @@ describe("what the removal review remembers and claims", () => {
 
 	it("keeps the choice not to remove when the removal is reviewed again", async () => {
 		await reviewRemoval(twoSpaces);
-		act(() => radio("Team notes", "Don't remove").click());
+		act(() => radio("Team notes", "Keep direct access").click());
 		answers.commit?.push(Response.json(failedInOther));
 		await press("Remove Casey");
 		answers.preview?.push(Response.json({ ...twoSpaces, alreadyRemoved: true }));
 		await press("Check again");
 
-		expect(radio("Team notes", "Don't remove").checked).toBe(true);
-		expect(radio("Other notes", "Remove access").checked).toBe(true);
+		expect(radio("Team notes", "Keep direct access").checked).toBe(true);
+		expect(radio("Other notes", "Remove direct access").checked).toBe(true);
 	});
 
 	it("asks again when a kept device's recorded owners changed", async () => {
 		await reviewRemoval(twoSpaces);
-		act(() => radio("Team notes", "Don't remove").click());
+		act(() => radio("Team notes", "Keep direct access").click());
 		answers.commit?.push(Response.json(failedInOther));
 		await press("Remove Casey");
 		const spaces = [space("Team notes", true, ["Bea"]), space("Other notes", true)];
@@ -234,8 +234,8 @@ describe("what the removal review remembers and claims", () => {
 		);
 		await press("Check again");
 
-		expect(radio("Team notes", "Don't remove").checked).toBe(false);
-		expect(radio("Team notes", "Remove access").checked).toBe(false);
+		expect(radio("Team notes", "Keep direct access").checked).toBe(false);
+		expect(radio("Team notes", "Remove direct access").checked).toBe(false);
 	});
 
 	it("shows what ends through the Team, also for a device that isn't removed", async () => {
@@ -263,7 +263,7 @@ describe("what the removal review remembers and claims", () => {
 		expect(mount.textContent).toContain("only the Team gives it:Shared: Casey's laptop");
 		expect(mount.textContent).toContain("another Team gives it:Two Teams: Casey's laptop");
 		expect(mount.textContent).toContain("Casey directly. This removal doesn't change that:Family");
-		act(() => radio("Team notes", "Don't remove").click());
+		act(() => radio("Team notes", "Keep direct access").click());
 		answers.commit?.push(
 			Response.json({
 				...failedInOther,
@@ -273,11 +273,11 @@ describe("what the removal review remembers and claims", () => {
 		await press("Remove Casey");
 
 		expect(mount.textContent).toContain(
-			"you chose Don't remove:Casey's laptop in Team notes: a Team hasn't reviewed it",
+			"you chose Keep direct access:Casey's laptop in Team notes: a Team hasn't reviewed it",
 		);
 
 		expect(mount.textContent).toContain("There may be more. Check each Space's access.");
-		expect(mount.textContent).toContain("Not removed, as you chose:");
+		expect(mount.textContent).toContain("Direct access kept, as you chose:");
 		expect(mount.textContent).not.toContain("Access you kept");
 	});
 

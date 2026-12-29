@@ -101,9 +101,9 @@ it("shows the Spaces, asks about those without the Team's Projects, and removes 
 	expect(text).toContain("Remove Ada from Core");
 	expect(text).toContain("Has access to Spaces with this Team's Projects:\n  work: laptop");
 	expect(text).toContain("Has access to other Spaces:\n  family: laptop");
-	expect(text).toContain("Nobody knows who owns these devices.");
+	expect(text).toContain("Devices with no known owner.");
 	expect(questions()).toEqual([
-		"family has none of this Team's Projects. Take Ada's devices (laptop) out of it too?",
+		"family has none of this Team's Projects. Remove direct access to it for Ada's devices (laptop) too?",
 		"Remove Ada from Core and end their devices' access to these Spaces for good? This can't be undone.",
 	]);
 	expect(text).toContain("Ada is removed.");
@@ -114,7 +114,7 @@ it("shows the Spaces, asks about those without the Team's Projects, and removes 
 it("leaves the devices in a Space that the admin keeps, and says so", async () => {
 	const text = await removePerson("--keep-space", "family");
 	expect(questions()).toHaveLength(1);
-	expect(text).toContain("Not taken out, as you chose:\n  laptop in family");
+	expect(text).toContain("Direct access kept, as you chose:\n  laptop in family");
 	expect(text).toContain("Access that ended through the Team: 0");
 	expect(text).not.toContain("Kept access");
 	expect(access()).toEqual([["other"], ["laptop"]]);
@@ -148,7 +148,7 @@ it("names the devices that may still have access, exits with 1, and finishes in 
 	process.exitCode = undefined;
 	const again = await removePerson();
 	expect(again).toContain(
-		"Ada is already removed from Core, but Spaces still name them or their devices.",
+		"Ada is already removed from Core, but some Spaces are still shared with them or their devices.",
 	);
 	expect(again).toContain("Ada is removed.");
 	expect(process.exitCode).toBeUndefined();
@@ -175,7 +175,7 @@ it("asks about a device that is also recorded as somebody else's", async () => {
 
 	expect(text).toContain("work: laptop, other");
 	expect(questions()).toContain(
-		"other is also recorded as a device of bob. Take it out of work anyway?",
+		"other is also recorded as a device of bob. Remove its direct access to work anyway?",
 	);
 	expect(access()).toEqual([["other"], []]);
 });
@@ -228,7 +228,7 @@ it("says what the removal itself ends, also where the admin keeps the device", a
 	expect(text).toContain("fix this first:\n  laptop in family: a Team hasn't reviewed it");
 	expect(text).toContain("Access that ended through the Team: 3");
 	expect(text).toContain(
-		"although you kept it in the Space:\n  laptop in family: a Team hasn't reviewed it",
+		"although you kept its direct access:\n  laptop in family: a Team hasn't reviewed it",
 	);
 	expect(access()).toEqual([[], []]);
 });

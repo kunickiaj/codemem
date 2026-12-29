@@ -19,10 +19,10 @@ const sharedNames = (people: readonly PersonToAdd[]) =>
 const CANT_ADD = {
 	removed: {
 		chip: "Removed",
-		why: "Removed from this Team. A removed person can't be added again.",
+		why: "Removed from this Team. You can't add them again.",
 	},
 	not_signed_in: {
-		chip: "Not yet",
+		chip: "Sign-in required",
 		why: "You can add them once they sign in on one of their devices.",
 	},
 } as const;
@@ -83,7 +83,7 @@ export function PeoplePicker({
 		<div className="team-access-review">
 			<h3>Add person</h3>
 			{people.length === 0 ? (
-				<p>Everyone this device knows is already in the Team.</p>
+				<p>Everyone known to this device is already in the Team.</p>
 			) : (
 				<ul className="recipient-policy-team-devices">
 					{people.map((person) => (
@@ -113,9 +113,9 @@ export function PeoplePicker({
 const DEVICE_NOTE: Record<JoiningDevice["state"], string> = {
 	included: "Included",
 	chosen: "Included",
-	waiting: "Gets nothing through this Team",
+	waiting: "No access through this Team",
 	left_out: "Excluded from this Team",
-	no_owner: "Gets nothing until its owner signs in on it",
+	no_owner: "No access until its owner signs in on it",
 };
 
 interface JoiningProps {
@@ -161,21 +161,18 @@ export function JoiningPerson({ person, takesReviewedOnly, ...rest }: JoiningPro
 	const waits = person.devices.some((device) => device.state === "waiting");
 	return (
 		<section>
-			<p>
-				{person.name} can leave this Team only through a recorded removal, and can't be added again
-				after one.
-			</p>
+			<p>Removing {person.name} from this Team is permanent. You can't add them again.</p>
 			<h4>{person.name}'s devices</h4>
 			{person.devices.length === 0 ? <p>No enrolled devices.</p> : null}
 			{person.devices.map((device) => (
 				<JoiningDeviceRow device={device} key={device.deviceId} {...rest} />
 			))}
 			{waits ? (
-				<p className="small">A device that you don't include gets nothing through this Team.</p>
+				<p className="small">Devices you don't include get no access through this Team.</p>
 			) : null}
 			<p className="small">
 				{takesReviewedOnly
-					? "Devices that they add later wait until you include them."
+					? "Devices they add later get no access until you include them."
 					: "Devices that they add later get this Team's access too."}
 			</p>
 		</section>

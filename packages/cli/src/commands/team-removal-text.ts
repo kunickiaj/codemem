@@ -35,7 +35,7 @@ export function disputedQuestion(
 	space: OwnSpace,
 ): string | null {
 	if (device.otherOwners.length === 0) return null;
-	return `${deviceNames([device])} is also recorded as a device of ${ownerNames(device)}. Take it out of ${spaceName(space)} anyway?`;
+	return `${deviceNames([device])} is also recorded as a device of ${ownerNames(device)}. Remove its direct access to ${spaceName(space)} anyway?`;
 }
 
 export const PROJECTS_UNCHECKED =
@@ -95,13 +95,13 @@ function teamAccessBlocks({ spaces, lost, ended, ...access }: TeamAccess): strin
 	return [
 		...block("Loses access for good, because only the Team gives it:", inSpaces("ends")),
 		...block(
-			"Loses access for good, even if you keep it in the Space. To keep one, fix this first:",
+			"Loses access for good, even if you keep its direct access. To keep one, fix this first:",
 			lost.map((loss) => `${deviceNames([loss])} in ${spaceName(loss)}: ${whyLost(loss.problems)}`),
 		),
 		...block(
 			access.otherTeamsKeep
 				? "Keeps access, because another Team gives it:"
-				: "May keep access, because another Team is in the Space:",
+				: "May keep access, because the Space is shared with another Team:",
 			inSpaces("throughOthers"),
 		),
 		...(more > 0
@@ -122,7 +122,7 @@ export function removalPreviewText(preview: TeamMemberRemovalPreview): string {
 	const person = plain(preview.displayName);
 	return [
 		preview.alreadyRemoved
-			? `${person} is already removed from ${plain(preview.teamName)}, but Spaces still name them or their devices.`
+			? `${person} is already removed from ${plain(preview.teamName)}, but some Spaces are still shared with them or their devices.`
 			: `Remove ${person} from ${plain(preview.teamName)}`,
 		...block(
 			"Their devices:",
@@ -144,7 +144,7 @@ export function removalPreviewText(preview: TeamMemberRemovalPreview): string {
 		...block("Projects filed in these Spaces:", spaces.flatMap(projectLines)),
 		...block("Also changes:", spaces.flatMap(othersLines)),
 		...block(
-			"Nobody knows who owns these devices. If one is theirs, take it out with domain access:",
+			"Devices with no known owner. If one is theirs, remove it with domain access:",
 			(ownEntries?.withoutOwner ?? []).map(
 				({ displayName, deviceId, scopeIds }) =>
 					`${withId(displayName, deviceId)} in ${scopeIds.map(plain).join(", ")}`,
@@ -179,7 +179,9 @@ const entryLine = ({ scopeId, deviceId }: SpaceDevice, spaces: Names) =>
 	`  ${plain(deviceId)} in ${withId(spaces.get(scopeId) ?? scopeId, scopeId)}`;
 
 export const keptText = ({ kept }: OwnEntriesResult, spaces: Names) =>
-	["Not taken out, as you chose:", ...kept.map((entry) => entryLine(entry, spaces))].join("\n");
+	["Direct access kept, as you chose:", ...kept.map((entry) => entryLine(entry, spaces))].join(
+		"\n",
+	);
 
 const CHECK_ACCESS = "Check each Space with: codemem coordinator domain access";
 
@@ -195,7 +197,7 @@ export function teamAccessText(
 	);
 	return [
 		`Access that ended through the Team: ${ended.ended}`,
-		...(lost.length > 0 ? ["Lost access, although you kept it in the Space:"] : []),
+		...(lost.length > 0 ? ["Lost access, although you kept its direct access:"] : []),
 		...lost.map((loss) => `${entryLine(loss, spaces)}: ${whyLost(loss.problems)}`),
 		...(ended.isTruncated ? [`There may be more. ${CHECK_ACCESS}`] : []),
 	].join("\n");
