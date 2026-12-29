@@ -316,11 +316,11 @@ function rejectConflictingInviteReviewOptions(opts: {
 const ACCEPTED_NEXT_STEPS = new Map<unknown, string>([
 	[
 		"team_member",
-		"If an admin manages access in this group, sign in on this device next (codemem coordinator account link <group>). Then the admin adds you to the Team.",
+		"If an admin manages access, sign in on this device next (codemem coordinator account link <group>). Then the admin adds you to the Team.",
 	],
 	[
 		"add_device",
-		"If an admin manages access in this group, sign in on this device next (codemem coordinator account link <group>). The admin may also need to include it.",
+		"If an admin manages access, sign in on this device next (codemem coordinator account link <group>). The admin may also need to include it.",
 	],
 ]);
 

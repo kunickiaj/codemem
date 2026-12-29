@@ -41,13 +41,9 @@ function groupsToCheck(next: NextScope, old: CoordinatorScope) {
 export function spaceForAdoptedGroup(scope: NewScope, coordinatorId: unknown): NewScope {
 	if (typeof coordinatorId !== "string") throw new Error("scope_create_conflict");
 	if ((scope.coordinatorId ?? coordinatorId) !== coordinatorId)
-		throw new Error(
-			"coordinatorId must be the coordinator of a group whose access the coordinator manages.",
-		);
+		throw new Error("coordinatorId must match the coordinator that manages access.");
 	if (scope.authorityType !== "coordinator")
-		throw new Error(
-			"authorityType must be coordinator in a group whose access the coordinator manages.",
-		);
+		throw new Error("authorityType must be coordinator when the coordinator manages access.");
 	return { ...scope, coordinatorId };
 }
 

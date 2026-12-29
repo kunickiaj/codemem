@@ -581,7 +581,7 @@ describe("somebody removed while the adoption is saved", () => {
 
 	it("names access that nobody was asked about, when somebody was removed meanwhile", async () => {
 		await runInTerminal();
-		expect(notes()).toContain("The coordinator now manages who is in this group's Spaces.");
+		expect(notes()).toContain("The coordinator now manages access.");
 		expect(notes()).not.toContain("while the group was adopted");
 		expect(process.exitCode).toBeUndefined();
 
@@ -609,7 +609,7 @@ describe("somebody removed while the adoption is saved", () => {
 		});
 		await runInTerminal();
 		expect(success).not.toHaveBeenCalled();
-		expect(notes()).toContain("The coordinator now manages who is in this group's Spaces.");
+		expect(notes()).toContain("The coordinator now manages access.");
 		expect(notes()).toContain("Couldn't check whether somebody was removed from a Team");
 		expect(notes()).toContain("`codemem sync doctor` with the same --db-path and --config options");
 		expect(process.exitCode).toBe(1);

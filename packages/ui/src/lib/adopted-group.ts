@@ -5,9 +5,9 @@
 import { showGlobalNotice } from "./notice";
 
 export const ADOPTED_TEAM_SETUP =
-	"Team setup and Team recovery don't apply to a group whose Spaces the coordinator manages.";
+	"Team setup and Team recovery don't apply when the coordinator manages access.";
 export const ADOPTED_GRANT =
-	"The coordinator manages this group's Spaces, so a device can't be added to a Space here.";
+	"The coordinator manages access, so you can't add a device to a Space here.";
 
 export interface AdoptedGroups {
 	/** The groups asked about that are adopted, as far as this device can tell. */

@@ -56,9 +56,15 @@ const REFUSALS = {
 		"Only a device with the coordinator admin secret can change who has access.",
 	],
 	no_device_key: [409, "This device has no sync key. Run codemem sync enable, then try again."],
-	group_not_adopted: [409, "The coordinator doesn't manage this group's Spaces."],
-	space_not_found: [404, "This Space is no longer in the group. Reload the page."],
-	device_unknown: [409, "A selected device is no longer in the group. Reload the page."],
+	group_not_adopted: [
+		409,
+		"The coordinator doesn't manage access yet. On an admin device, run codemem coordinator group adopt <group>.",
+	],
+	space_not_found: [404, "This Space is no longer available. Reload the page."],
+	device_unknown: [
+		409,
+		"A selected device is no longer registered with the coordinator. Reload the page.",
+	],
 	key_choice_needed: [
 		409,
 		"A device's key or sign-in changed. For each one, select the device to renew its access, or remove its outdated access.",

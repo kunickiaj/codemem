@@ -8,6 +8,7 @@ import {
 	addTeam,
 	adoptedCoordinator,
 	decideInTeam,
+	openCoordinator,
 } from "../../../core/src/adopted-coordinator-test-fixture.js";
 import { buildCoordinatorCommand } from "./coordinator.js";
 
@@ -88,6 +89,20 @@ it("lists the Team's devices by name", async () => {
 	expect(await run("devices")).toContain("Work phone");
 	expect(messages.join("\n")).toContain(": included");
 	expect(mocks.confirm).not.toHaveBeenCalled();
+});
+
+it("names the next step when the coordinator doesn't manage access yet", async () => {
+	coordinator = await openCoordinator({
+		directory: mkdtempSync(join(directory, "open-")),
+		groupId: "group-a",
+		deviceIds: ["phone"],
+		spaces: { "space-a": ["phone"] },
+	});
+	addTeam(coordinator, { ...inTeam, scopeIds: [] });
+
+	expect(await run("devices")).toContain(
+		"The coordinator doesn't manage access yet. To change that, run: codemem coordinator group adopt <group>",
+	);
 });
 
 it("shows who loses access, asks, then saves", async () => {

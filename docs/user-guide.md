@@ -1286,7 +1286,7 @@ Host/Origin, or CSRF protections with ad hoc console or SSH instructions.
 The normal flow is **Projects → Sharing → Devices → Health**, not manual pairing. Inside **Sharing**, open **Teams** when you want to manage ongoing Team membership and inherited Project access:
 
 - **Team onboarding** — create or join a Team when people will collaborate over time.
-  - Accepting the Team invitation links the recipient's Identity and device. Team members get every current and future Project assigned to that Team, unless an admin manages access in the group (see [When an admin manages access](#when-an-admin-manages-access)).
+  - Accepting the Team invitation links the recipient's Identity and device. Team members get every current and future Project assigned to that Team, unless an admin manages access (see [When an admin manages access](#when-an-admin-manages-access)).
   - The invitation does not create Project-to-Team assignments. Manage those separately, and review the Team's Projects before sending or accepting the invitation.
   - Team invitation previews group matching Project display names into one row, combine their memory counts, and show how many distinct Project identities the row covers. This summary does not merge Project identities or change access; matching names alone do not prove that repositories are the same.
 - **Direct Project sharing** — **Share exact Projects** invites one Identity to exact Projects without adding the recipient to the Team. These invitations are [paused in 0.52](#share-exact-projects).
@@ -1296,7 +1296,7 @@ Team membership organizes people and devices, but it is not permission to every 
 
 #### When an admin manages access
 
-In a group whose Spaces the coordinator manages, accepting an invitation gives no
+When the coordinator manages access, accepting an invitation gives no
 access by itself. To bring a new person into a Team:
 
 1. The admin creates a Team invitation and sends it.
@@ -1322,7 +1322,7 @@ To rename an active Team, open **Sharing → Teams**, choose **Team settings**, 
 
 To remove a person from one Team, open **Sharing → Teams** and choose **Remove member** on the Team's card. On the command line, use `codemem coordinator team remove-person <team> <person>`. Only a device that holds the coordinator admin secret shows it, and you can't remove yourself. Choose the person and select **Review removal**. The review lists the devices that stop receiving the Team's Projects and the Team's pending invitations. The coordinator can't tell whose invitation is whose, so all of them start selected for revoking. Clear any you want to keep, then confirm with the button that names the person. The removal is recorded on the coordinator first, so every admin device honors it, and it can't be undone: the person can rejoin only through a new Team invitation, as a new person. Access they have through a direct share or another Team stays. If an invitation couldn't be revoked, the dialog says so and offers **Retry revoking**. If someone accepted an invitation before it could be revoked, the dialog names it and asks you to check the Team's members, because that person joined under a new identity that the removal doesn't cover. If codemem can't confirm whether the removal was recorded, it says so; close the dialog to refresh Sharing and check the Team before trying again.
 
-When the coordinator manages your group's Spaces, open **Sharing**, find the Space and choose **Change access** to pick the Teams, people and devices that get it. The review names who gains and who loses access before you save, and losing access is permanent. Devices that a new Team or person covers are no longer listed on their own, so their access ends when their owner is removed from the Team. A device without an ownership record keeps its own access until its owner signs in with Google on it. For a Team, the review says whether a member's new device gets access by itself or once an admin includes it in the Team. A new device of a person you shared with directly waits until you review and save the Space again. Nothing is saved while a device would lose access only because nobody has reviewed it in its Team: include it in the Team, or take it out of the Space. The same choices appear when you share a new Project.
+When the coordinator manages access, open **Sharing**, find the Space and choose **Change access** to pick the Teams, people and devices that get it. The review names who gains and who loses access before you save, and losing access is permanent. Devices that a new Team or person covers are no longer listed on their own, so their access ends when their owner is removed from the Team. A device without an ownership record keeps its own access until its owner signs in with Google on it. For a Team, the review says whether a member's new device gets access by itself or once an admin includes it in the Team. A new device of a person you shared with directly waits until you review and save the Space again. Nothing is saved while a device would lose access only because nobody has reviewed it in its Team: include it in the Team, or take it out of the Space. The same choices appear when you share a new Project.
 
 A Team card warns when the Team's coordinator group is unclear: the group the Team was set up or created for disagrees with the group the coordinator bound it to, or several groups invited people to it. Until an admin binds the Team to one group on the coordinator, its members don't receive its Projects, its invitations grant nothing and removals are paused. Removals already applied stay applied.
 
@@ -1441,7 +1441,7 @@ Open **Sharing → Invitations → Review an invite** and paste any code you rec
 - **Team and add-device invitations** show the Projects the invitation concerns before you accept. Accepting may not give you access right away. See [When an admin manages access](#when-an-admin-manages-access).
 - **An invitation to specific Projects** can't be accepted in 0.52. Sharing says so and changes nothing. See [Share exact Projects](#share-exact-projects).
 - **A device pairing code** belongs in **Devices**. Choose **Review in Devices**. Devices opens its pairing form with the code already filled in, so you can check the other device before trusting it.
-- **An older connection-only code** connects this device to a coordinator group. It shares no Projects and adds you to no Team. If the group needs an admin's approval, Sharing says the join request was sent. codemem 0.50 no longer creates these codes, and 0.51 stops accepting them. If someone sends you one after you upgrade to 0.51, ask them for a Team invitation instead.
+- **An older connection-only code** connects this device to a coordinator. It shares no Projects and adds you to no Team. If an admin has to approve the device, Sharing says the join request was sent. codemem 0.50 no longer creates these codes, and 0.51 stops accepting them. If someone sends you one after you upgrade to 0.51, ask them for a Team invitation instead.
 
 ### Stop receiving a Project on this device
 

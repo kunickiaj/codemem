@@ -251,7 +251,7 @@ it.each<[what: string, error: string, files: () => string[]]>([
 it.each<[status: number, sent: string, error: string, message: string, detail?: object]>([
 	[404, "coordinator_unavailable", "coordinator_outdated", "Update it."],
 	[0, "coordinator_unavailable", "coordinator_unavailable", "couldn't be reached"],
-	[409, "group_already_adopted", "group_already_adopted", "already manages this group's Spaces"],
+	[409, "group_already_adopted", "group_already_adopted", "already manages access"],
 	[409, "space_unusable", "space_unusable", "the Space space-a", { scopeId: "space-a" }],
 	[401, "unknown_device", "unknown_device", "isn't enrolled in the group"],
 ])("explains the answer %s %s", async (status, sent, error, message, detail = {}) => {

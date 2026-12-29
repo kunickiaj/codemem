@@ -410,7 +410,7 @@ describe("the kept check", () => {
 
 		expect(report).toMatchObject({ state: "checked", checkedAt: LATER });
 		expect(refusedAccessSummary(report, at("2026-12-28T15:00:00.000Z"))).toBe(
-			"Devices still had access in 1 place in a group whose access the coordinator manages, after a removal or exclusion, when checked 3 hours ago.",
+			"Devices still had access in 1 place after a removal or exclusion, when checked 3 hours ago.",
 		);
 		expect(asked).not.toHaveBeenCalled();
 	});

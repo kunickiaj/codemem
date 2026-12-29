@@ -48,16 +48,13 @@ export type AdoptedGroupRule =
 			devices(store: MemoryStore, body: Body): string[];
 	  };
 
-const RECIPIENTS =
-	"The coordinator manages who has access to this group's Spaces, so Project recipients can't be changed here.";
-const TEAM_SETUP =
-	"Team setup and Team recovery don't apply to a group whose Spaces the coordinator manages.";
+const RECIPIENTS = "The coordinator manages access, so you can't change Project recipients here.";
+const TEAM_SETUP = "Team setup and Team recovery don't apply when the coordinator manages access.";
 const TEAM_DEVICES =
-	"The coordinator manages this group's Spaces. Change this Team's devices with People and devices on the Sharing tab.";
-const GRANT =
-	"The coordinator manages this group's Spaces, so a device can't be added to a Space here.";
+	"The coordinator manages access. Change this Team's devices with People and devices on the Sharing tab.";
+const GRANT = "The coordinator manages access, so you can't add a device to a Space here.";
 const SPACE_FIELDS =
-	"A Space's technical fields can't be changed in a group whose Spaces the coordinator manages.";
+	"You can't change a Space's technical fields when the coordinator manages access.";
 
 const unrelated: AdoptedGroupRule = { kind: "unrelated" };
 const endsAccess: AdoptedGroupRule = { kind: "ends_access" };

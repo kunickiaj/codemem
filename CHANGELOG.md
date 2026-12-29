@@ -4,15 +4,15 @@
 
 ### Fixed
 
-- After a person is removed from a Team that was made with the Team setup, an admin device now follows the coordinator's member list in the Spaces of every group whose access the coordinator manages. Before, it did so only in the Spaces of the Team's own group.
+- After a person is removed from a Team that was made with the Team setup, an admin device now follows the coordinator's member list in every Space where the coordinator manages access. Before, it did so only in the Spaces of the Team's own group.
 
 ### Known limits
 
-- In one rare case, an admin device still refuses a removed person's device while your other admin devices sync with it: it had started to end the access and hadn't finished when it learned that the group was adopted. `codemem sync doctor` shows direct access that the person's device still has and how to end it. The second case listed under 0.55.0-rc.3 is fixed.
+- In one rare case, an admin device still refuses a removed person's device while your other admin devices sync with it: it had started to end the access and hadn't finished when it learned that the coordinator manages access. `codemem sync doctor` shows direct access that the person's device still has and how to end it. The second case listed under 0.55.0-rc.3 is fixed.
 
 ## [0.55.0-rc.3] - 2026-12-29
 
-This release candidate finishes day-to-day management of a group whose access the coordinator manages, after you've adopted it. An admin can share a Space with a whole Team or person, add people to a Team, and choose which of their devices the Team includes, in the Viewer or the CLI. Groups that aren't adopted work as before.
+With this release candidate you can manage access day to day once the coordinator manages it. An admin can share a Space with a whole Team or person, add people to a Team, and choose which of their devices the Team includes, in the Viewer or the CLI. Nothing changes until an admin runs `codemem coordinator group adopt`.
 
 ### Upgrading
 
@@ -24,7 +24,7 @@ This release candidate finishes day-to-day management of a group whose access th
 
 ### Added
 
-- **Share a Space with a Team or a person** in a group whose access the coordinator manages, with **Change access** under **Sharing** or with `--add-team` and `--add-person` on `codemem coordinator domain access`. The preview shows who gains and loses access and which devices still need a review.
+- **Share a Space with a Team or a person** when the coordinator manages access, with **Change access** under **Sharing** or with `--add-team` and `--add-person` on `codemem coordinator domain access`. The preview shows who gains and loses access and which devices still need a review.
 - **Add a person to a Team** with **Add person** in the Team's **People and devices** dialog, or `codemem coordinator team add-person <team> <person>`.
 - **Choose which devices a Team includes** in the same dialog, or with `codemem coordinator team devices`, `team include` and `team exclude`.
 - Admin devices take over new people and device choices of a Team from the coordinator, about every two minutes while the sync service runs, so you make a change once. When the coordinator can't be reached, **People and devices** shows what this device last read, and when. You can't change the Team until the coordinator answers.
@@ -35,8 +35,8 @@ This release candidate finishes day-to-day management of a group whose access th
 
 - When the saved coordinator address changes to another coordinator, codemem removes the saved admin secret and tells you. This goes for `codemem sync connect`, `codemem config workspace --coordinator-url`, accepting an invitation and enrolling an owner. Clearing the address with `codemem sync connect ""` removes the secret too. Set the address first, then add the secret of that coordinator.
 - While `CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET` is set and no usable coordinator address is saved, codemem refuses to review or accept an invitation. Unset the variable first. `codemem sync connect` and `codemem config workspace` warn you when the address changes while the variable is set. If the service has the variable too, unset it there as well before you change coordinators.
-- In a group whose access the coordinator manages, accepting a Team invitation doesn't make the person a member. They sign in on their device, and an admin adds them to the Team. The invitation screens and the CLI say so.
-- In a group whose access the coordinator manages, the coordinator's member list now decides whether a removed person's device still has access to a Space. Before, each admin device decided from its own records, so one could sync with the device while another refused it. Devices that you excluded or haven't reviewed are still refused.
+- When the coordinator manages access, accepting a Team invitation doesn't make the person a member. They sign in on their device, and an admin adds them to the Team. The invitation screens and the CLI say so.
+- When the coordinator manages access, its member list now decides whether a removed person's device still has access to a Space. Before, each admin device decided from its own records, so one could sync with the device while another refused it. Devices that you excluded or haven't reviewed are still refused.
 - A removal ends the access that comes with the Team. Direct access that you gave a person's device can stay. Every admin device now lists it in `codemem sync doctor` and under **Devices** in the Viewer, with the command that ends it where there is one. `codemem status` shows how many the last check found. A check that couldn't read everything says so.
 - Removing a person from a Team now shows everything the removal ends before you confirm: access through the Team, direct access, and access that stays through another Team.
 - The coordinator refuses a save when something in the preview has changed since you reviewed it.
@@ -82,9 +82,9 @@ Devices on 0.55.0-rc.1 and 0.54.0 keep syncing after their group is adopted.
 - `codemem coordinator group adopt <group>` adopts exactly what its preview showed. If anything has changed since, it saves nothing. Nobody gets access that they didn't have. See the [CLI reference](docs/cli-reference.md).
 - `codemem coordinator team connect <team> <group>` tells the coordinator which group a Team belongs to. Only a Team that never sent an invitation needs it, and `preview-adoption` names the command when it does. It gives nobody access. The connection can't be undone or changed.
 - `codemem coordinator domain give-back <group> <space>` gives a Space back to a device that lost it only because a Team left it out or hadn't reviewed it. It works until somebody changes who has access to the Space.
-- On an admin device, `codemem sync doctor` lists devices that this device refuses and that an adopted group still gives access, with the command that ends it where there is one. `codemem status` shows how many the last check found, and **Devices** in the Viewer lists them.
+- On an admin device, `codemem sync doctor` lists devices that this device refuses and that the coordinator still gives access, with the command that ends it where there is one. `codemem status` shows how many the last check found, and **Devices** in the Viewer lists them.
 
-In an adopted group, the Viewer on an admin device can now:
+When the coordinator manages access, the Viewer on an admin device can now:
 
 - change which devices have access to a Space, with **Change access** under **Sharing**. It names the devices that lose access for good before you save.
 - share a new Project with **Share** in the Project's details. This creates a Space for the Project, and you choose the devices.
@@ -98,7 +98,7 @@ In an adopted group, the Viewer on an admin device can now:
 
 ### Not in this version
 
-In an adopted group, no command or screen shares a Space with a whole Team or person, or changes a Team's devices. Give access to each device instead. Until a Space can be shared with a Team, `domain give-back` finds nothing to give back.
+When the coordinator manages access, no command or screen shares a Space with a whole Team or person, or changes a Team's devices. Give access to each device instead. Until a Space can be shared with a Team, `domain give-back` finds nothing to give back.
 
 ## [0.55.0-rc.1] - 2026-12-28
 
@@ -129,7 +129,7 @@ A 0.54.0 coordinator answers the new commands like this, and changes nothing:
 - New Spaces get the coordinator's ID when it has one and the request names none.
 - `codemem coordinator team remove-person <team> <person>` removes a person from a Team, as **Remove member** in the Viewer does. It shows their devices and the Team's unused invitations, and asks first. The removal can't be undone.
 
-### Ready for adopted groups
+### Ready for coordinator-managed access
 
 These have no effect until a group can be adopted:
 
