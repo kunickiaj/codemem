@@ -293,7 +293,7 @@ function OwnEntry({ entry, review, state }: ReviewProps & { entry: TeamOwnEntry 
 			) : null}
 			{review.takeOut.has(key) && entry.endsForGood.length > 0 ? (
 				<p className="small">
-					An admin can no longer give back access that {names(entry.endsForGood)} lost.
+					If removed, an admin can no longer give back access that {names(entry.endsForGood)} lost.
 				</p>
 			) : null}
 		</div>
