@@ -76,11 +76,18 @@ async function openDevices(props: Partial<Parameters<typeof RecipientPolicyTeamD
 	const saveDecision =
 		props.saveDecision ??
 		vi.fn().mockResolvedValue(device({ decision: "included", eligible: true }));
+	// Most of these Teams aren't ones that the coordinator manages.
+	const managedCalls = props.managedCalls ?? {
+		load: vi.fn().mockResolvedValue(null),
+		preview: vi.fn(),
+		commit: vi.fn(),
+	};
 	act(() => {
 		render(
 			<RecipientPolicyTeamDevices
 				disabled={false}
 				displayName="SRE"
+				managedCalls={managedCalls}
 				loadDevices={loadDevices}
 				onChanged={onChanged}
 				saveDecision={saveDecision}
@@ -179,6 +186,7 @@ describe("Team devices", () => {
 		await openDevices({ loadDevices });
 		act(() => button("Close Devices")?.click());
 		act(() => button("Devices for SRE")?.click());
+		await flush();
 
 		await act(async () => resolvers[1]?.([device({ displayName: "current list" })]));
 		await act(async () => resolvers[0]?.([device({ displayName: "stale list" })]));

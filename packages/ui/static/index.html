@@ -2103,6 +2103,17 @@
       }
       .recipient-policy-team-device-confirm p { flex-basis: 100%; margin: 0; }
       .recipient-policy-team-devices-message { margin: var(--sp-3) 0 0; }
+      .team-access-actions { display: flex; gap: var(--sp-2); }
+      @media (max-width: 520px) {
+        .recipient-policy-team-device-summary:has(.team-access-actions) { grid-template-columns: auto minmax(0, 1fr); }
+        .recipient-policy-team-device-summary:has(.team-access-actions) .recipient-policy-team-device-name { grid-column: 1 / -1; }
+        .team-access-actions { justify-content: flex-end; }
+      }
+      .team-access-review { display: grid; gap: var(--sp-3); margin-top: var(--sp-3); overflow-wrap: anywhere; }
+      .team-access-review :is(h3, h4, p, fieldset) { margin: 0; }
+      .team-access-review section { display: grid; gap: var(--sp-1); }
+      .team-access-review fieldset { display: grid; gap: var(--sp-2); min-width: 0; padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--radius-md); }
+      .team-access-review [role="alert"] { display: grid; gap: var(--sp-2); justify-items: start; }
       .recipient-policy-sharing-stats {
         display: grid;
         grid-template-columns: repeat(3, minmax(0, 1fr));

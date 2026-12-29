@@ -1,0 +1,259 @@
+import { render } from "preact";
+import { act } from "preact/test-utils";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SpaceAccessError } from "../lib/api/space-access";
+import type { ManagedTeam, TeamAccessPreview } from "../lib/api/team-access";
+import { ManagedTeamBody, type ManagedTeamCalls, useManagedTeam } from "./managed-team-devices";
+import { RecipientPolicyTeamDevices } from "./recipient-policy-team-devices";
+
+const laptop = { name: "Laptop", shortId: "device-l" };
+const team: ManagedTeam = {
+	takesReviewedOnly: true,
+	devices: [
+		{
+			deviceId: "device-l",
+			...laptop,
+			person: "Ada",
+			enabled: true,
+			state: "included",
+			recordedHere: true,
+		},
+	],
+	withoutOwner: [],
+};
+
+const preview = (changes: Partial<TeamAccessPreview> = {}): TeamAccessPreview => ({
+	digest: "digest-1",
+	nothingToSave: false,
+	changesTeam: true,
+	spaces: [
+		{
+			spaceId: "space-a",
+			name: "Engineering",
+			gains: [],
+			loses: [laptop],
+			losesForNow: [],
+			staysRemoved: [],
+			refusedHere: [],
+			projects: ["codemem"],
+		},
+	],
+	onThisDevice: [],
+	ownEntries: [
+		{
+			spaceId: "space-b",
+			spaceName: "Docs",
+			deviceId: "device-l",
+			device: laptop,
+			otherOwners: [],
+			suggested: true,
+			endsForGood: [],
+			access: "keeps",
+			alsoGains: [{ name: "Phone", shortId: "device-p" }],
+			alsoLoses: [],
+			projects: null,
+		},
+	],
+	ownEntriesUnread: [],
+	missingReviews: [],
+	refusedHere: [],
+	checkedHere: true,
+	warnings: [],
+	needsUpgradeConfirmation: false,
+	...changes,
+});
+
+let mount: HTMLElement;
+
+beforeEach(() => {
+	mount = document.createElement("div");
+	document.body.append(mount);
+});
+
+afterEach(() => {
+	render(null, mount);
+	mount.remove();
+});
+
+const flush = () =>
+	act(async () => {
+		for (let turn = 0; turn < 8; turn += 1) await Promise.resolve();
+	});
+
+const button = (label: string) =>
+	[...document.querySelectorAll("button")].find(
+		(candidate) =>
+			candidate.textContent === label || candidate.getAttribute("aria-label") === label,
+	) as HTMLButtonElement | undefined;
+
+async function open(changes: Partial<ManagedTeamCalls> = {}) {
+	const calls: ManagedTeamCalls = {
+		load: vi.fn().mockResolvedValue(team),
+		preview: vi.fn().mockResolvedValue(preview()),
+		commit: vi
+			.fn()
+			.mockResolvedValue({ ownEntriesDone: true, ownEntriesUnread: [], unrecorded: [] }),
+		...changes,
+	};
+	function Harness() {
+		const state = useManagedTeam("team-a", calls);
+		return <ManagedTeamBody state={state} team={state.team ?? team} />;
+	}
+	act(() => render(<Harness />, mount));
+	act(() => button("Leave out Laptop (device-l)")?.click());
+	await flush();
+	return calls;
+}
+
+describe("Devices of a Team that the coordinator manages", () => {
+	it("shows who loses access before anything is saved", async () => {
+		const calls = await open();
+
+		expect(mount.textContent).toContain("Loses access for good: Laptop (device-l)");
+		expect(mount.textContent).toContain("Also remove Laptop (device-l)'s own entry in Docs");
+		expect(mount.textContent).toContain("Removing it also gives access to Phone (device-p).");
+		expect(mount.textContent).toContain("it keeps access through a person or a Team");
+		expect(calls.commit).not.toHaveBeenCalled();
+	});
+
+	it("saves a Team change that no Space shows, with its own entry kept", async () => {
+		await open({ preview: vi.fn().mockResolvedValue(preview({ spaces: [] })) });
+
+		act(() => mount.querySelector<HTMLInputElement>('input[type="checkbox"]')?.click());
+		await flush();
+
+		expect(button("Save")?.disabled).toBe(false);
+	});
+
+	it("saves the previewed change with the own entries that are selected", async () => {
+		const calls = await open();
+
+		act(() => button("Save and remove entries")?.click());
+		await flush();
+
+		expect(calls.commit).toHaveBeenCalledWith("team-a", {
+			choices: [{ deviceId: "device-l", decision: "excluded" }],
+			digest: "digest-1",
+			takeOut: [{ spaceId: "space-b", deviceId: "device-l" }],
+			adminDevicesUpgraded: false,
+		});
+		expect(mount.textContent).toContain("Saved.");
+	});
+
+	it("can't save while a device would lose access for want of a review", async () => {
+		const missing = { deviceId: "device-p", device: { name: "Phone", shortId: "device-p" } };
+		const calls = await open({
+			preview: vi
+				.fn()
+				.mockResolvedValue(preview({ missingReviews: [{ ...missing, space: "Engineering" }] })),
+		});
+
+		expect(button("Save and remove entries")?.disabled).toBe(true);
+		act(() => button("Include these too and review again")?.click());
+		await flush();
+
+		expect(calls.preview).toHaveBeenLastCalledWith("team-a", [
+			{ deviceId: "device-l", decision: "excluded" },
+			{ deviceId: "device-p", decision: "included" },
+		]);
+	});
+
+	it("can't save before the other admin devices are confirmed as updated", async () => {
+		await open({
+			preview: vi.fn().mockResolvedValue(preview({ needsUpgradeConfirmation: true })),
+		});
+
+		expect(button("Save and remove entries")?.disabled).toBe(true);
+	});
+
+	it("shows the server's reason and asks for a new review after a refused save", async () => {
+		await open({
+			commit: vi.fn().mockRejectedValue(new SpaceAccessError("This Team changed.")),
+		});
+
+		act(() => button("Save and remove entries")?.click());
+		await flush();
+
+		expect(document.querySelector('[role="alert"]')?.textContent).toBe("This Team changed.");
+		expect(button("Save and remove entries")).toBeUndefined();
+	});
+});
+
+describe("An inclusion that this device didn't record", () => {
+	it("can be recorded without leaving the device out", async () => {
+		const unrecorded: ManagedTeam = {
+			...team,
+			devices: team.devices.map((device) => ({ ...device, recordedHere: false })),
+		};
+		const calls: ManagedTeamCalls = {
+			load: vi.fn(),
+			preview: vi.fn().mockResolvedValue(preview({ spaces: [] })),
+			commit: vi.fn(),
+		};
+		function Harness() {
+			const state = useManagedTeam("team-a", calls);
+			return <ManagedTeamBody state={state} team={unrecorded} />;
+		}
+		act(() => render(<Harness />, mount));
+		act(() => button("Record on this device Laptop (device-l)")?.click());
+		await flush();
+
+		expect(calls.preview).toHaveBeenCalledWith("team-a", [
+			{ deviceId: "device-l", decision: "included" },
+		]);
+	});
+});
+
+describe("A device that is left out already", () => {
+	it("can have its remaining own entries previewed", async () => {
+		const out: ManagedTeam = {
+			...team,
+			devices: team.devices.map((device) => ({ ...device, state: "excluded" })),
+		};
+		const calls: ManagedTeamCalls = {
+			load: vi.fn(),
+			preview: vi.fn().mockResolvedValue(preview({ spaces: [], changesTeam: false })),
+			commit: vi.fn(),
+		};
+		function Harness() {
+			const state = useManagedTeam("team-a", calls);
+			return <ManagedTeamBody state={state} team={out} />;
+		}
+		act(() => render(<Harness />, mount));
+		act(() => button("Check own entries Laptop (device-l)")?.click());
+		await flush();
+
+		expect(calls.preview).toHaveBeenCalledWith("team-a", [
+			{ deviceId: "device-l", decision: "excluded" },
+		]);
+		expect(button("Save and remove entries")?.disabled).toBe(false);
+	});
+});
+
+describe("Devices dialog of a Team", () => {
+	it("says why a managed Team can't be loaded, and doesn't show this device's own review", async () => {
+		const loadDevices = vi.fn();
+		const managedCalls: ManagedTeamCalls = {
+			load: vi.fn().mockRejectedValue(new SpaceAccessError("The coordinator couldn't be reached.")),
+			preview: vi.fn(),
+			commit: vi.fn(),
+		};
+		act(() =>
+			render(
+				<RecipientPolicyTeamDevices
+					disabled={false}
+					displayName="SRE"
+					loadDevices={loadDevices}
+					managedCalls={managedCalls}
+					teamId="team-a"
+				/>,
+				mount,
+			),
+		);
+		act(() => button("Devices for SRE")?.click());
+		await flush();
+
+		expect(document.body.textContent).toContain("The coordinator couldn't be reached.");
+		expect(loadDevices).not.toHaveBeenCalled();
+	});
+});
