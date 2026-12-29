@@ -572,7 +572,7 @@ describe("status semantic index projection", () => {
 
 	it.each([
 		["a refused device with access", 1, [], 1, "had access in 1 place"],
-		["a group that couldn't be checked", 0, ["group"], undefined, "couldn't be asked"],
+		["a group that couldn't be checked", 0, ["group"], undefined, "Couldn't fully check"],
 	])("says there was %s", async (_name, count, uncheckedGroups, field, said) => {
 		const entries = Array.from({ length: count }, () => ({}) as never);
 		const checkedAt = "2026-01-01T00:00:00.000Z";

@@ -310,7 +310,7 @@ the affected Project access, and keeps every Team setup and Team invitation from
 again. From the moment the removal is recorded, the device's sync admission refuses the person's devices every
 scope that holds one of the Team's Projects, through a mapping of any kind or through memories already stored
 there. A scope that holds only Projects the person still has another way, such as a direct share or another
-Team, stays open to them. A removal applies only in the Team's own coordinator group. A Team's group comes from
+Team, stays open to them. A group that the device has seen as adopted is the exception, described below. A removal applies only in the Team's own coordinator group. A Team's group comes from
 its completed setup, from the group an admin device created it for in the Viewer, and from the group the
 coordinator bound it to, which each enrollment check reads with `GET /v1/admin/team-group-bindings`. An accepted
 invitation is never evidence of a Team's group, and it grants its Team only when the Team's group is the
@@ -356,9 +356,17 @@ whose name ends in `.team-rosters.json`. Only the owner of the database can read
 next read writes it again. While the coordinator can't be reached, the Viewer shows the copy with its time, and
 nothing can be changed.
 
-An admin device can still refuse the devices of a person who is in the Team, for example because the person was
-removed from another Team. The device lets them through only for Projects that it already records as shared with
-the Team. An adoption keeps those records, and no admin device adds new ones after it.
+In an adopted group, the coordinator's member list decides about the devices of a removed person, and no admin device
+refuses them a Space only because of the removal. An admin removes the direct access that they still have.
+`codemem sync doctor` and **Devices** in the Viewer
+[list it](contracts/coordinator-group-access.md#access-that-a-device-refused-or-removed). A device that recorded
+removals and hasn't seen the group as adopted keeps refusing. It learns of the adoption with the admin secret, so
+a device that no longer has the secret needs it in its config file again until its next sync.
+
+**If the group was adopted with 0.55.0-rc.2, end this access before you update the admin devices.** Until the
+update, an admin device can refuse a removed person's device that the coordinator still allows. Afterwards it syncs
+with that device. On each admin device, run `codemem sync doctor` and end the access that it lists. Then update.
+Run it again afterwards, because it can now list devices that the earlier version didn't know about.
 
 Removals take effect only on admin devices that run a version that reads them. Admin devices on 0.50.0-beta.2 or
 earlier ignore the list: they can still add a removed person back from an accepted invitation, and they keep

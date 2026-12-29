@@ -507,14 +507,17 @@ async function readDoctorWaiting(
 	};
 }
 
-function printWaiting(waiting: Awaited<ReturnType<typeof readDoctorWaiting>>) {
+function printWaiting(
+	waiting: Awaited<ReturnType<typeof readDoctorWaiting>>,
+	opts: Parameters<typeof printRefusedAccess>[1],
+) {
 	// The verdict after these lines lists only a few issues, so each is said here.
 	if (waiting.triggerAdvice) console.log(`- ${waiting.triggerAdvice}`);
 	printAwaitingPairings(waiting.awaiting);
 	printUnappliedChanges(waiting.unapplied);
 	printWithheldText(waiting.withheld);
 	printStaleGroups(waiting.stale, waiting.unapplied);
-	printRefusedAccess(waiting.refused);
+	printRefusedAccess(waiting.refused, opts);
 }
 
 function waitingJson({
@@ -680,7 +683,7 @@ doctorCmd.action(
 				}
 			}
 
-			printWaiting(waiting);
+			printWaiting(waiting, opts);
 			printDoctorVerdict({ transportIssues, coordinator, issues });
 		} catch (error) {
 			const code = error instanceof DeviceIdentityError ? error.code : "doctor_failed";
