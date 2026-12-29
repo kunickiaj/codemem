@@ -1,3 +1,4 @@
+import { isSpaceOfAdoptedGroup } from "./coordinator-adopted-groups.js";
 import type { Database } from "./db.js";
 import {
 	isFilesystemRootProjectIdentity,
@@ -8,6 +9,7 @@ import { projectsHeldInScope } from "./scope-project-mappings.js";
 import { hasRefusal, type ScopeRefusal, type ScopeRefusalReason } from "./scope-refusal.js";
 import { readTeamDeviceEligibility } from "./team-device-eligibility-read.js";
 import { outrightRefusalReason } from "./team-device-outright-refusal.js";
+import { isTeamMemberRemoved } from "./team-member-removal-lookup.js";
 import { isTeamRecoveryExcluded } from "./team-recovery-exclusions.js";
 import { isTeamRecoveryHeld } from "./team-recovery-holds.js";
 import { teamRecoverySkippedProjectIdentities } from "./team-recovery-skipped-projects.js";
@@ -37,6 +39,10 @@ import { teamRecoverySkippedProjectIdentities } from "./team-recovery-skipped-pr
  * and its binding must be active at the decided version. A device that fails
  * that is refused unless current policy gives it every Team Project the scope
  * holds some other way, such as a direct share.
+ *
+ * In a Space of an adopted group, the coordinator's member list decides about
+ * the devices of a person removed from the Team. An `included` device that only
+ * the recorded removal makes ineligible is treated there as an eligible one.
  *
  * An eligible device has the Team's Projects through the Team, so it is
  * checked only for a Project the Team no longer shares: one whose Team
@@ -84,6 +90,14 @@ const INCLUDED_BEFORE_REASSIGNMENT_SQL = `SELECT 1 FROM policy_team_device_decis
 	 AND device.status = 'active' AND device.assignment_version <> choice.assignment_version
 	JOIN policy_team_memberships AS member ON member.identity_id = device.identity_id
 	 AND member.team_id = choice.team_id AND member.status IN ('active', 'reviewed_active')
+	WHERE choice.team_id = ? AND choice.device_id = ? AND choice.decision = 'included'`;
+
+/** The person an included device is for, while its binding is the one that was included. */
+const INCLUDED_PERSON_SQL = `SELECT device.identity_id FROM policy_team_device_decisions AS choice
+	JOIN identity_devices AS device ON device.device_id = choice.device_id
+	 AND device.status = 'active' AND device.assignment_version = choice.assignment_version
+	JOIN actors AS person ON person.actor_id = device.identity_id
+	 AND person.status = 'active' AND person.merged_into_actor_id IS NULL
 	WHERE choice.team_id = ? AND choice.device_id = ? AND choice.decision = 'included'`;
 
 // The Team's Projects, from its setup and its recipients, each as the identity
@@ -217,6 +231,19 @@ function unsharedProjectIdentities(db: Database, teamId: string): Set<string> {
 }
 
 /**
+ * Whether only a recorded removal from this Team ends the included device's eligibility, in a
+ * Space where the coordinator's member list decides about that.
+ */
+function isLeftToCoordinator(
+	db: Database,
+	{ teamId, scopeId, deviceId }: { teamId: string; scopeId: string; deviceId: string },
+): boolean {
+	const identityId = db.prepare(INCLUDED_PERSON_SQL).pluck().get(teamId, deviceId);
+	if (typeof identityId !== "string" || !isTeamMemberRemoved(db, teamId, identityId)) return false;
+	return isSpaceOfAdoptedGroup(db, scopeId);
+}
+
+/**
  * Why an active Team refuses the scope to one of its devices, or null. The cheap
  * rows are read first: most devices are eligible, on a Team that shares every
  * one of its Projects, and never reach the Projects.
@@ -233,7 +260,9 @@ function activeTeamRefusal(
 	}
 	const eligibility = readTeamDeviceEligibility(db, team.team_id);
 	const eligible =
-		eligibility?.status === "eligible" && eligibility.eligibleDeviceIds.includes(deviceId);
+		eligibility?.status === "eligible" &&
+		(eligibility.eligibleDeviceIds.includes(deviceId) ||
+			isLeftToCoordinator(db, { teamId: team.team_id, scopeId, deviceId }));
 	// An eligible device needs another path only to a Project the Team no longer shares.
 	// A device that is included, but whose person or binding no longer makes it a
 	// Team device, needs one to every Team Project.
