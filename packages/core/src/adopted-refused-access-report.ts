@@ -14,6 +14,7 @@ import {
 	type RefusedAccess,
 	type RefusedAccessCheck,
 } from "./adopted-refused-access.js";
+import { configuredCoordinatorGroups } from "./coordinator-actions.js";
 import { adoptedCoordinatorGroupIds } from "./coordinator-adopted-groups.js";
 import { coordinatorUrlRefusal } from "./coordinator-url-policy.js";
 import type { Database } from "./db.js";
@@ -46,6 +47,7 @@ function target(config: Record<string, unknown>) {
 	return {
 		syncCoordinatorUrl: url && !coordinatorUrlRefusal(url) ? url : "",
 		syncCoordinatorAdminSecret: text(config.sync_coordinator_admin_secret),
+		syncCoordinatorGroups: configuredCoordinatorGroups(config),
 	};
 }
 
@@ -87,9 +89,12 @@ function store(dbPath: string, stored: Stored): void {
 /** What the last check found. It asks nobody. */
 export function readRefusedAccessReport(source: RefusedAccessSource): RefusedAccessReport {
 	const { syncCoordinatorUrl: url, syncCoordinatorAdminSecret: secret } = target(source.config);
-	if (!url || adoptedCoordinatorGroupIds(source.db, url).length === 0)
-		return { state: "no_adopted_group" };
+	if (!url) return { state: "no_adopted_group" };
 	const stored = readStored(source.dbPath, url);
+	// A group whose state couldn't be read may be adopted, so the check says that it's incomplete.
+	const mayBeAdopted = secret !== "" && stored !== null && stored.uncheckedGroups.length > 0;
+	if (!mayBeAdopted && adoptedCoordinatorGroupIds(source.db, url).length === 0)
+		return { state: "no_adopted_group" };
 	if (stored) {
 		const { checkedAt, entries, uncheckedGroups } = stored;
 		return { state: "checked", checkedAt, entries, uncheckedGroups };
@@ -101,22 +106,27 @@ export function readRefusedAccessReport(source: RefusedAccessSource): RefusedAcc
 export async function checkAndKeepRefusedAccess(
 	source: RefusedAccessSource,
 ): Promise<RefusedAccessReport> {
-	const known = readRefusedAccessReport(source);
-	if (known.state === "no_adopted_group") return known;
 	const asked = target(source.config);
-	if (!asked.syncCoordinatorAdminSecret) return { state: "no_admin_secret" };
+	const { syncCoordinatorUrl: url, syncCoordinatorAdminSecret: secret } = asked;
+	const isAdopted = () => adoptedCoordinatorGroupIds(source.db, url).length > 0;
+	if (!url || (!secret && !isAdopted())) return { state: "no_adopted_group" };
+	if (!secret) return { state: "no_admin_secret" };
 	// The time the question was asked, not the time the answer came.
 	const checkedAt = (source.now ?? new Date()).toISOString();
 	const check = await checkAdoptedRefusedAccess(source.db, asked);
 	try {
-		store(source.dbPath, { coordinatorUrl: asked.syncCoordinatorUrl, checkedAt, ...check });
+		store(source.dbPath, { coordinatorUrl: url, checkedAt, ...check });
 	} catch {
 		// The answer is still good when it can't be kept.
 	}
+	if (check.uncheckedGroups.length === 0 && !isAdopted()) return { state: "no_adopted_group" };
 	return { state: "checked", checkedAt, ...check };
 }
 
-/** The service's turn: asks only when the stored check is missing or old. It never throws. */
+/**
+ * The service's turn: asks when the stored check is missing or old, and on every turn after it
+ * read that no group is adopted, so that an adoption is seen soon. It never throws.
+ */
 export async function refreshRefusedAccess(source: RefusedAccessSource): Promise<void> {
 	try {
 		const known = readRefusedAccessReport(source);

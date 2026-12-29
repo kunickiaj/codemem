@@ -10,7 +10,11 @@ import {
 	giveOwner,
 } from "./adopted-coordinator-test-fixture.js";
 import { checkAdoptedRefusedAccess, refusedAccessLine } from "./adopted-refused-access.js";
-import { rememberAdoptedCoordinatorGroup } from "./coordinator-adopted-groups.js";
+import { readRefusedAccessReport, refreshRefusedAccess } from "./adopted-refused-access-report.js";
+import {
+	isAdoptedCoordinatorGroup,
+	rememberAdoptedCoordinatorGroup,
+} from "./coordinator-adopted-groups.js";
 import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures.js";
 import { connect, type Database } from "./db.js";
 import { scopeDeviceRefusals } from "./scope-device-admission.js";
@@ -196,6 +200,33 @@ describe("after a person was removed from a Team", () => {
 		expect(entry && refusedAccessLine(entry)).toBe(
 			`laptop still has access to "${HELD}" after its person was removed from a Team. To end the access: codemem coordinator domain access ${GROUP} ${HELD} --remove-device laptop`,
 		);
+	});
+
+	it("lists the same on an admin device that has no Team and never saw the adoption", async () => {
+		const bare = connect(coordinator.target.device.dbPath);
+		admins.push(bare);
+		expect(bare.prepare("SELECT * FROM policy_teams").all()).toEqual([]);
+		await removeAda();
+		const source = {
+			db: bare,
+			dbPath: join(directory, "bare.sqlite"),
+			config: {
+				sync_coordinator_url: URL,
+				sync_coordinator_admin_secret: coordinator.target.adminSecret,
+				sync_coordinator_group: GROUP,
+			},
+		};
+
+		await refreshRefusedAccess(source);
+
+		expect(isAdoptedCoordinatorGroup(bare, { coordinatorUrl: URL, groupId: GROUP })).toBe(true);
+		const { entries } = await check(admins[0] as Database);
+		expect(entries).toHaveLength(2);
+		expect(readRefusedAccessReport(source)).toMatchObject({
+			state: "checked",
+			entries,
+			uncheckedGroups: [],
+		});
 	});
 
 	it("also lists a device that only this device's records give to the person", async () => {

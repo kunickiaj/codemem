@@ -159,7 +159,8 @@ function enableInviteSync(config: Record<string, unknown>): Record<string, unkno
 	};
 }
 
-function configuredCoordinatorGroups(config: Record<string, unknown>): string[] {
+/** The groups that the config file names. */
+export function configuredCoordinatorGroups(config: Record<string, unknown>): string[] {
 	const plural = config.sync_coordinator_groups;
 	if (Array.isArray(plural)) return plural.map((group) => String(group).trim()).filter(Boolean);
 	if (typeof plural === "string") {

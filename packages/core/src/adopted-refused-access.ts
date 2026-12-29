@@ -14,6 +14,7 @@ import {
 	coordinatorListDevicesAction,
 	coordinatorListScopeMembershipsAction,
 	coordinatorListScopesAction,
+	readGroupAccessForInvitations,
 } from "./coordinator-actions.js";
 import { adoptedCoordinatorGroupIds } from "./coordinator-adopted-groups.js";
 import type { CoordinatorSyncConfig } from "./coordinator-runtime.js";
@@ -57,7 +58,7 @@ export interface RefusedAccess {
 
 export interface RefusedAccessCheck {
 	readonly entries: readonly RefusedAccess[];
-	/** Adopted groups that the coordinator couldn't be asked about, or not about everything. */
+	/** Groups that the coordinator couldn't be asked about, or not about everything. */
 	readonly uncheckedGroups: readonly string[];
 }
 
@@ -209,21 +210,42 @@ async function checkGroup(db: Database, admin: Admin, groupId: string): Promise<
 }
 
 /**
- * Lists the access that was left after a removal or exclusion in the groups seen as adopted. A
- * device that can't end access, or has seen no adopted group, asks the coordinator nothing.
+ * Asks about each configured group that this device doesn't know as adopted, and remembers an
+ * adoption. A device without Teams or shared Projects learns of it only here. Returns the groups
+ * whose state couldn't be read.
+ */
+async function learnAdoptions(
+	db: Database,
+	{ remoteUrl: coordinatorUrl, adminSecret }: Admin,
+	groupIds: readonly string[],
+): Promise<string[]> {
+	const unread: string[] = [];
+	for (const groupId of new Set(groupIds)) {
+		const group = { coordinatorUrl, adminSecret, groupId };
+		const state = await readGroupAccessForInvitations(db, group).catch(() => null);
+		if (!state) unread.push(groupId);
+	}
+	return unread;
+}
+
+/**
+ * Lists the access that was left after a removal or exclusion in the adopted groups. A device
+ * without the admin secret can't end access, and asks the coordinator nothing.
  */
 export async function checkAdoptedRefusedAccess(
 	db: Database,
-	config: Pick<CoordinatorSyncConfig, "syncCoordinatorUrl" | "syncCoordinatorAdminSecret">,
+	config: Pick<CoordinatorSyncConfig, "syncCoordinatorUrl" | "syncCoordinatorAdminSecret"> &
+		Partial<Pick<CoordinatorSyncConfig, "syncCoordinatorGroups">>,
 ): Promise<RefusedAccessCheck> {
 	const remoteUrl = config.syncCoordinatorUrl?.trim();
 	const adminSecret = config.syncCoordinatorAdminSecret?.trim();
 	const entries: RefusedAccess[] = [];
-	const uncheckedGroups: string[] = [];
-	if (!remoteUrl || !adminSecret) return { entries, uncheckedGroups };
+	if (!remoteUrl || !adminSecret) return { entries, uncheckedGroups: [] };
+	const admin = { remoteUrl, adminSecret };
+	const uncheckedGroups = await learnAdoptions(db, admin, config.syncCoordinatorGroups ?? []);
 	for (const groupId of adoptedCoordinatorGroupIds(db, remoteUrl)) {
 		try {
-			const found = await checkGroup(db, { remoteUrl, adminSecret }, groupId);
+			const found = await checkGroup(db, admin, groupId);
 			entries.push(...found.entries);
 			if (!found.isCertain) uncheckedGroups.push(groupId);
 		} catch {

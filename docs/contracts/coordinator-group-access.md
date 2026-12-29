@@ -210,13 +210,18 @@ listed too, and can stay. When this device can't read who a Space lists, it show
 removed person with access there and also says that it couldn't check the group. A device is missing when neither the coordinator nor this device knows
 whose it is.
 
-On an admin device that has seen an adopted group, a check lists each such device and Space. The
+On an admin device of an adopted group, a check lists each such device and Space. The
 check asks the coordinator for the members and changes nothing there:
 
 - `codemem sync doctor` runs the check each time.
 - The background service runs it when the last one is more than 15 minutes old.
 - `codemem status` shows the count from the last check, and the Viewer's Devices tab shows its
   list. Both say how old it is, or that nothing was checked yet. They ask the coordinator nothing.
+
+For each group in the config that this device doesn't know as adopted, the check first asks the
+coordinator for the group's state and remembers an adoption. So an admin device without Teams or
+shared Projects also gets the list. While no group is adopted, the service asks on every turn. When
+a state can't be read, the check is shown as incomplete, and the service asks again after 15 minutes.
 
 When the device is listed for the Space on its own, its line names a
 `codemem coordinator domain access … --remove-device` command, which shows who loses access and asks
