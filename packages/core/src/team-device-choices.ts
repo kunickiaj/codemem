@@ -586,6 +586,15 @@ export async function reviewTeamDeviceChoices(
 	};
 }
 
+/** The coordinator already has all of it, and the save only brings this device up to date. */
+export const writesOnlyHere = ({
+	roster,
+	ownEntries,
+	localReviews,
+	recordsMember,
+}: TeamChoiceReview): boolean =>
+	roster === null && ownEntries.length === 0 && (localReviews.length > 0 || recordsMember);
+
 export type TeamChoiceOutcome =
 	/** `unrecorded`: the coordinator has these devices' choices and this device couldn't record them. */
 	| { readonly state: "saved"; readonly unrecorded: readonly string[] }

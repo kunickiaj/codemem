@@ -75,6 +75,8 @@ export interface TeamOwnEntry {
 }
 
 export interface TeamAccessPreview {
+	/** Saving writes to this device only: the coordinator already has the choice. */
+	onlyThisDevice?: boolean;
 	digest: string;
 	nothingToSave: boolean;
 	changesTeam: boolean;
@@ -99,6 +101,8 @@ export interface TeamAccessCommit {
 }
 
 export interface TeamAccessSaved {
+	/** The save wrote nothing to the coordinator. */
+	onlyThisDevice?: boolean;
 	ownEntriesDone: boolean;
 	ownEntriesNeedReview: boolean;
 	ownEntriesUnread: DeviceLabel[];

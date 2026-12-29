@@ -15,6 +15,7 @@ import {
 	type TeamDeviceChoice,
 	type TeamDevices,
 	takeOutExcludedEntries,
+	writesOnlyHere,
 } from "@codemem/core";
 import { Command } from "commander";
 import { helpStyle } from "../help-style.js";
@@ -276,7 +277,7 @@ async function save(
 	if (outcome.unrecorded.length > 0)
 		throw new ExportError(
 			"review_not_recorded",
-			`The coordinator has the change, but this device couldn't record it in its own review for ${outcome.unrecorded.map(plain).join(", ")}. Run the command again.`,
+			`The coordinator has the change, but couldn't update this device's Team list for ${outcome.unrecorded.map(plain).join(", ")}. Run the command again.`,
 		);
 	const open = stillOpen(review, options);
 	if (open.length > 0)
@@ -284,7 +285,12 @@ async function save(
 			"own_entries_remain",
 			`The device is excluded from the Team. ${stillOpenMessage(open)}`,
 		);
-	p.log.success("Saved. Devices get the change the next time they sync.", say);
+	p.log.success(
+		writesOnlyHere(review)
+			? "Updated this device's Team list."
+			: "Saved. Devices get the change the next time they sync.",
+		say,
+	);
 }
 
 interface Request {

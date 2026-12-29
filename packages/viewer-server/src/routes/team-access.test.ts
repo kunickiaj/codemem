@@ -107,6 +107,15 @@ it("says when this device hasn't recorded an inclusion that the coordinator has"
 	await expect(response.json()).resolves.toMatchObject({
 		devices: [{ deviceId: "phone", recordedHere: false }],
 	});
+	const actual = await vi.importActual<typeof import("@codemem/core")>("@codemem/core");
+	const pending = { deviceId: "phone", decision: "included" as const, assignmentVersion: 0 };
+	vi.mocked(reviewTeamDeviceChoices).mockImplementation(async (...args) => ({
+		...(await actual.reviewTeamDeviceChoices(...args)),
+		localReviews: [{ ...pending, before: null }],
+	}));
+	const include = { choices: [{ deviceId: "phone", decision: "included" }] };
+	const preview = await post("preview", include);
+	expect(preview.body).toMatchObject({ onlyThisDevice: true, spaces: [] });
 });
 
 it("says a Team that the coordinator doesn't connect isn't managed", async () => {
@@ -117,6 +126,7 @@ it("says a Team that the coordinator doesn't connect isn't managed", async () =>
 it("previews who loses access, then saves with the preview's digest", async () => {
 	const preview = await post("preview", exclude);
 	expect(preview.body).toMatchObject({
+		onlyThisDevice: false,
 		spaces: [{ spaceId: "space-a", loses: [], losesForNow: [{ shortId: "phone" }] }],
 	});
 	expect(coordinator.membersOf("space-a")).toEqual(["phone"]);
@@ -431,7 +441,8 @@ it("doesn't claim that the person is in the Team when this device's record faile
 	const saved = await post("commit", { ...request, digest: preview.body.digest });
 
 	expect(saved.body).toMatchObject({
-		detail: "This device couldn't record Person ada. Reload the page to see who is in the Team.",
+		detail:
+			"Couldn't update this device's Team list for Person ada. Reload the page to see who is in the Team.",
 	});
 });
 

@@ -20,6 +20,7 @@ import {
 	type TeamChoiceReview,
 	type TeamDeviceChoice,
 	takeOutExcludedEntries,
+	writesOnlyHere,
 } from "@codemem/core";
 import { Hono } from "hono";
 import {
@@ -417,6 +418,7 @@ async function preview(opened: OpenTeam, change: Change) {
 		digest: digestOf(review),
 		nothingToSave: !changesTeam && review.ownEntries.length === 0,
 		changesTeam,
+		onlyThisDevice: writesOnlyHere(review),
 		person: person && {
 			name: person.name,
 			devices: joiningDevices(opened, review, change.choices),
@@ -510,12 +512,13 @@ async function commit(opened: OpenTeam, body: Record<string, unknown> | null) {
 		// Only this device's record was to change. Another admin may have removed them since.
 		if (person && review.recordsMember)
 			throw new Refused("refused", {
-				detail: `This device couldn't record ${person.name}. Reload the page to see who is in the Team.`,
+				detail: `Couldn't update this device's Team list for ${person.name}. Reload the page to see who is in the Team.`,
 			});
 		throw new Refused(whyNothingSaved(decisions, own));
 	}
 	return {
 		saved: true,
+		onlyThisDevice: writesOnlyHere(review),
 		/** False when an entry that the admin chose to take out is, or may be, still there. */
 		ownEntriesDone: !hasOwn || own?.complete === true,
 		/** A Space kept an entry because saving it would cut off a device that no Team reviewed. */

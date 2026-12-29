@@ -154,7 +154,7 @@ export function teamReviewText(review: TeamChoiceReview, names: AccessNames): st
 			review.ownEntriesUnread.map((deviceId) => nameWithId(names.devices, deviceId)),
 		),
 		...section(
-			"This device records in its own review of the Team:",
+			"Updates this device's Team list:",
 			review.localReviews.map(
 				({ deviceId, decision }) => `${nameWithId(names.devices, deviceId)}: ${STATE[decision]}`,
 			),

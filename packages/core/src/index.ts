@@ -2227,6 +2227,7 @@ export {
 	type TeamDeviceDecision,
 	type TeamDevices,
 	takeOutExcludedEntries,
+	writesOnlyHere,
 } from "./team-device-choices.js";
 export {
 	commitTeamDeviceDecision,

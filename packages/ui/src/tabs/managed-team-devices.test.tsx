@@ -287,27 +287,34 @@ describe("Adding a person", () => {
 		act(() => button("Add to Team")?.click());
 		await flush();
 
-		expect(mount.textContent).toContain("This device couldn't record Grace in the Team.");
+		expect(mount.textContent).toContain("Couldn't update this device's Team list for Grace.");
 	});
 });
 
-describe("An inclusion that this device didn't record", () => {
-	it("can be recorded without leaving the device out", async () => {
+describe("An inclusion that this device doesn't have yet", () => {
+	it("updates this device only, and says so without promising access", async () => {
 		const unrecorded: ManagedTeam = {
 			...team,
 			devices: team.devices.map((device) => ({ ...device, recordedHere: false })),
 		};
 		const calls: ManagedTeamCalls = {
 			load: vi.fn(),
-			preview: vi.fn().mockResolvedValue(preview({ spaces: [] })),
-			commit: vi.fn(),
+			preview: vi.fn().mockResolvedValue(preview({ spaces: [], onlyThisDevice: true })),
+			commit: vi.fn().mockResolvedValue({
+				onlyThisDevice: true,
+				ownEntriesDone: true,
+				ownEntriesUnread: [],
+				unrecorded: [],
+				unrecordedPerson: null,
+			}),
 		};
 		function Harness() {
 			const state = useManagedTeam("team-a", calls);
 			return <ManagedTeamBody state={state} team={unrecorded} />;
 		}
 		act(() => render(<Harness />, mount));
-		act(() => button("Record on this device Laptop (device-l)")?.click());
+		expect(mount.textContent).toContain("Out of date on this device");
+		act(() => button("Update this device Laptop (device-l)")?.click());
 		await flush();
 
 		expect(calls.preview).toHaveBeenCalledWith(
@@ -315,6 +322,12 @@ describe("An inclusion that this device didn't record", () => {
 			[{ deviceId: "device-l", decision: "included" }],
 			undefined,
 		);
+		expect(mount.textContent).toContain("Nothing changes on the coordinator or on other devices.");
+		act(() => button("Update this device")?.click());
+		await flush();
+
+		expect(mount.textContent).toContain("Updated this device's Team list.");
+		expect(mount.textContent).not.toContain("the next time they sync");
 	});
 });
 

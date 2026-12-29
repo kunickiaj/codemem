@@ -349,7 +349,7 @@ seen the group as adopted.
 
 Another admin device doesn't learn that a person was added. If it refuses the devices of a person who is in the
 Team, for example because the person was removed from another Team, run the same `add-person` command on it, or
-choose **Record on this device** in its Viewer. In a Team that takes reviewed devices only, include the person's
+choose **Update this device** in its Viewer. In a Team that takes reviewed devices only, include the person's
 devices there too. This helps only with Projects that the admin device already records as shared with the Team. An
 adoption keeps those records, and no admin device adds new ones after it, so for other Projects that device keeps
 refusing.

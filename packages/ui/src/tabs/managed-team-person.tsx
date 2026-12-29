@@ -37,7 +37,7 @@ function PersonRow({
 	state: ManagedTeamState;
 }) {
 	const { identityId, name } = person;
-	const action = person.state === "not_recorded" ? "Record on this device" : "Add";
+	const action = person.state === "not_recorded" ? "Update this device" : "Add";
 	const cant =
 		person.state === "removed" || person.state === "not_signed_in" ? CANT_ADD[person.state] : null;
 	return (
@@ -48,7 +48,7 @@ function PersonRow({
 					{showId ? <code className="small">{identityId}</code> : null}
 					{cant ? <span className="small">{cant.why}</span> : null}
 					{person.state === "not_recorded" ? (
-						<span className="small">In the Team, but not recorded on this device.</span>
+						<span className="small">Out of date on this device</span>
 					) : null}
 				</div>
 				{cant ? (
@@ -120,6 +120,8 @@ const DEVICE_NOTE: Record<JoiningDevice["state"], string> = {
 
 interface JoiningProps {
 	addIdentityId: string;
+	/** The person is in the Team already, so nothing here adds them. */
+	isJoined?: boolean;
 	choices: readonly TeamChoice[];
 	person: NonNullable<TeamAccessPreview["person"]>;
 	state: ManagedTeamState;
@@ -157,11 +159,13 @@ function JoiningDeviceRow({
 	);
 }
 
-export function JoiningPerson({ person, takesReviewedOnly, ...rest }: JoiningProps) {
+export function JoiningPerson({ person, takesReviewedOnly, isJoined, ...rest }: JoiningProps) {
 	const waits = person.devices.some((device) => device.state === "waiting");
 	return (
 		<section>
-			<p>Removing {person.name} from this Team is permanent. You can't add them again.</p>
+			{isJoined ? null : (
+				<p>Removing {person.name} from this Team is permanent. You can't add them again.</p>
+			)}
 			<h4>{person.name}'s devices</h4>
 			{person.devices.length === 0 ? <p>No enrolled devices.</p> : null}
 			{person.devices.map((device) => (

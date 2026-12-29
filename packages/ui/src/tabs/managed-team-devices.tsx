@@ -60,7 +60,9 @@ function savedMessage(saved: TeamAccessSaved): string {
 	const { ownEntriesDone, ownEntriesUnread, unrecorded, unrecordedPerson } = saved;
 	const open: string[] = [];
 	if (unrecordedPerson)
-		open.push(`This device couldn't record ${unrecordedPerson} in the Team. Use Add person again.`);
+		open.push(
+			`Couldn't update this device's Team list for ${unrecordedPerson}. Open Add person and choose Update this device.`,
+		);
 	if (!ownEntriesDone) open.push(unfinished(saved));
 	if (ownEntriesUnread.length > 0)
 		open.push(
@@ -68,9 +70,12 @@ function savedMessage(saved: TeamAccessSaved): string {
 		);
 	if (unrecorded.length > 0)
 		open.push(
-			`This device couldn't record the choice for ${names(unrecorded)}. Make the same change again.`,
+			`Couldn't update this device's Team list for ${names(unrecorded)}. Make the same change again.`,
 		);
-	return ["Saved. Devices get the change the next time they sync.", ...open].join(" ");
+	const done = saved.onlyThisDevice
+		? "Updated this device's Team list."
+		: "Saved. Devices get the change the next time they sync.";
+	return [done, ...open].join(" ");
 }
 
 /** One request at a time. A slow answer for a dialog that has since closed is dropped. */
@@ -180,13 +185,13 @@ const ACTIONS: Record<ManagedDevice["state"], TeamChoice["decision"][]> = {
 
 const ACTION_LABEL = { included: "Include", excluded: "Exclude" } as const;
 
-/** An inclusion that this device didn't record can be saved again, which keeps the access. */
+/** An inclusion that this device doesn't have yet can be saved again, which keeps the access. */
 const actionsFor = ({ state, recordedHere }: ManagedDevice): TeamChoice["decision"][] =>
 	state === "included" && !recordedHere ? ["included", ...ACTIONS[state]] : ACTIONS[state];
 
 function actionLabel({ state }: ManagedDevice, decision: TeamChoice["decision"]) {
 	if (state !== decision) return ACTION_LABEL[decision];
-	return decision === "included" ? "Record on this device" : "Review direct access";
+	return decision === "included" ? "Update this device" : "Review direct access";
 }
 
 function DeviceRow({ device, state }: { device: ManagedDevice; state: ManagedTeamState }) {
@@ -200,6 +205,9 @@ function DeviceRow({ device, state }: { device: ManagedDevice; state: ManagedTea
 						{person} · <code>{shortId}</code>
 						{enabled ? "" : " · turned off"}
 					</span>
+					{device.state === "included" && !device.recordedHere ? (
+						<span className="small">Out of date on this device</span>
+					) : null}
 				</div>
 				<Chip tone={device.state === "included" ? "badge-online" : "badge-offline"} variant="badge">
 					{STATE_LABEL[device.state]}
@@ -368,6 +376,7 @@ function Blocked({ review, state }: ReviewProps) {
 }
 
 function choiceSummary({ choices, preview }: Review, team: ManagedTeam): string {
+	if (preview.onlyThisDevice) return "Update this device";
 	if (preview.person) return `Add ${preview.person.name} to the Team`;
 	return choices
 		.map(({ deviceId, decision }) => {
@@ -379,9 +388,36 @@ function choiceSummary({ choices, preview }: Review, team: ManagedTeam): string 
 }
 
 function saveLabel(review: Review): string {
+	if (review.preview.onlyThisDevice) return "Update this device";
 	if (review.preview.person) return "Add to Team";
 	return review.takeOut.size > 0 ? "Save and remove direct access" : "Save";
 }
+
+/** Says what an update of this device copies. */
+function UpdateNote({ review, team }: { review: Review; team: ManagedTeam }) {
+	const { onlyThisDevice, person } = review.preview;
+	if (!onlyThisDevice) return null;
+	const deviceIds = review.choices.map((choice) => choice.deviceId);
+	const devices = names(team.devices.filter((device) => deviceIds.includes(device.deviceId)));
+	const what = person
+		? `${person.name}'s membership in this Team`
+		: `this Team's choice for ${devices}`;
+	return (
+		<p>
+			This copies {what} from the coordinator to this device. Nothing changes on the coordinator or
+			on other devices.
+		</p>
+	);
+}
+
+/** An update that starts or stops sharing here says so itself. */
+const showsNoChange = ({
+	spaces,
+	nothingToSave,
+	onlyThisDevice,
+	onThisDevice,
+}: TeamAccessPreview) =>
+	spaces.length === 0 && !nothingToSave && !(onlyThisDevice && onThisDevice.length > 0);
 
 function ReviewPanel({ review, state, team }: ReviewProps & { team: ManagedTeam }) {
 	const { preview, upgraded } = review;
@@ -394,11 +430,13 @@ function ReviewPanel({ review, state, team }: ReviewProps & { team: ManagedTeam 
 		<div className="team-access-review">
 			<h3>{choiceSummary(review, team)}</h3>
 			{preview.nothingToSave ? <p>No changes.</p> : null}
+			<UpdateNote review={review} team={team} />
 			{preview.person ? (
 				<JoiningPerson
 					addIdentityId={review.addIdentityId ?? ""}
 					choices={review.choices}
 					person={preview.person}
+					isJoined={preview.onlyThisDevice}
 					state={state}
 					takesReviewedOnly={team.takesReviewedOnly}
 				/>
@@ -406,7 +444,7 @@ function ReviewPanel({ review, state, team }: ReviewProps & { team: ManagedTeam 
 			{preview.spaces.map((space) => (
 				<SpaceChange key={space.spaceId} space={space} />
 			))}
-			{preview.spaces.length === 0 && !preview.nothingToSave ? <p>No access changes.</p> : null}
+			{showsNoChange(preview) ? <p>No access changes.</p> : null}
 			{preview.onThisDevice.map(({ device, space, now }) => (
 				<p key={`${device.shortId} ${space}`}>
 					This device {now === "shared" ? "starts" : "stops"} sharing {space} with {names([device])}
