@@ -19,6 +19,7 @@ import {
 	type OwnEntriesResult,
 	type OwnEntryDecision,
 	readPersonAccess,
+	readSpaceMemberships,
 	takeOutOwnEntries,
 } from "./own-space-entries.js";
 import { scopeDeviceRefusals } from "./scope-device-admission.js";
@@ -35,6 +36,7 @@ import {
 	type TeamReviewDevice,
 } from "./team-device-review.js";
 import { lacksTeamMember, recordTeamMember } from "./team-member-record.js";
+import { isTeamMemberRemoved } from "./team-member-removal-lookup.js";
 
 /*
  * Which of a Team's devices are included, in an adopted group. Two records say so. The
@@ -114,6 +116,8 @@ export interface TeamChoiceReview {
 	} | null;
 	readonly localReviews: readonly LocalTeamReview[];
 	/** Where this device starts or stops sharing with a chosen device because of its own record. */
+	/** The coordinator's memberships that `localChanges` was worked out with. */
+	readonly memberships: ReadonlyArray<{ deviceId: string; scopeId: string }>;
 	readonly localChanges: readonly LocalSharingChange[];
 	/** The person that the save adds to the Team, and records here. */
 	readonly addedIdentityId: string | null;
@@ -344,23 +348,29 @@ function asReviewed<T>(db: Database, teamId: string, local: LocalWrite, read: ()
 const SPACES_OF_SQL = `SELECT scope_id FROM scope_memberships
 	WHERE device_id = ? AND status = 'active' ORDER BY scope_id`;
 
-/** The reviewed devices' Spaces on this device where its own answer would change. */
+type Membership = Awaited<ReturnType<typeof readSpaceMemberships>>[number];
+
+/**
+ * The reviewed devices' Spaces where this device's own answer would change. `memberships` adds
+ * what the coordinator has and this device's cache may not have yet.
+ */
 function localSharingChanges(
 	db: Database,
 	teamId: string,
 	local: LocalWrite,
+	memberships: readonly Membership[],
 ): LocalSharingChange[] {
 	const ofMember = db
 		.prepare("SELECT device_id FROM identity_devices WHERE identity_id = ?")
 		.pluck()
 		.all(local.member) as string[];
 	const deviceIds = new Set([...local.reviews.map(({ deviceId }) => deviceId), ...ofMember]);
-	const spaces = [...deviceIds].flatMap((deviceId) =>
-		(db.prepare(SPACES_OF_SQL).pluck().all(deviceId) as string[]).map((scopeId) => ({
-			deviceId,
-			scopeId,
-		})),
-	);
+	const spaces = [...deviceIds].flatMap((deviceId) => {
+		const cached = db.prepare(SPACES_OF_SQL).pluck().all(deviceId) as string[];
+		const current = memberships.filter((each) => each.deviceId === deviceId);
+		const scopeIds = new Set([...cached, ...current.map(({ scopeId }) => scopeId)]);
+		return [...scopeIds].sort().map((scopeId) => ({ deviceId, scopeId }));
+	});
 	const refused = () => spaces.map((space) => hasRefusal(scopeDeviceRefusals(db, space)));
 	const before = refused();
 	const after = asReviewed(db, teamId, local, refused);
@@ -513,14 +523,19 @@ export async function reviewTeamDeviceChoices(
 	const team = { groupId, teamId };
 	const view = await coordinatorReadTeamRosterAction(target, team);
 	const added = addIdentityId ?? null;
-	if (added !== null && view.removedIdentityIds.includes(added))
+	if (
+		added !== null &&
+		(view.removedIdentityIds.includes(added) || isTeamMemberRemoved(db, teamId, added))
+	)
 		throw new TeamChoiceError("person_removed");
 	const chosen = chosenDevices(view, choices, added);
 	const changed = rosterEdit(view, chosen, added);
 	const roster = changed && (await previewRoster(target, changed));
 	const local = missingLocal(db, teamId, added, choices);
 	const excluded = chosen.filter(({ decision }) => decision === "excluded");
-	const localChanges = localSharingChanges(db, teamId, local);
+	const isRecording = local.member !== null || local.reviews.length > 0;
+	const memberships = isRecording ? await readSpaceMemberships(context, groupId) : [];
+	const localChanges = localSharingChanges(db, teamId, local, memberships);
 	return {
 		team,
 		roster,
@@ -530,6 +545,7 @@ export async function reviewTeamDeviceChoices(
 		waitingDeviceIds: waitingDevices(view, added, choices),
 		missingReviews: lossesForMissingReview(roster, localChanges, choices),
 		localChanges,
+		memberships,
 		refusedHere: roster
 			? asReviewed(db, teamId, local, () => refusalsIn(db, roster.checked, team))
 			: [],
@@ -630,7 +646,7 @@ function writeShownReviews(db: Database, review: TeamChoiceReview, local: LocalW
 			devices.find((device) => device.deviceId === deviceId)?.decision === before;
 		if (!local.reviews.every(isUnchanged)) throw new Unreviewed();
 		const shown = shownChanges(review);
-		const changes = localSharingChanges(db, teamId, local);
+		const changes = localSharingChanges(db, teamId, local, review.memberships);
 		const isShown = ({ deviceId, scopeId, now }: LocalSharingChange) =>
 			shown.has(JSON.stringify([deviceId, scopeId, now]));
 		if (!changes.every(isShown)) throw new Unreviewed();
@@ -659,6 +675,22 @@ async function record(context: TeamChoiceContext, review: TeamChoiceReview): Pro
 	}
 }
 
+/** Throws when this device's records, which can have changed since the review, stop the save. */
+function requireAllowedHere(
+	db: Database,
+	{ team, addedIdentityId, memberships, localReviews }: TeamChoiceReview,
+	local: LocalWrite,
+	{ checked }: NonNullable<TeamChoiceReview["roster"]>,
+): void {
+	if (addedIdentityId !== null && isTeamMemberRemoved(db, team.teamId, addedIdentityId))
+		throw new TeamChoiceError("person_removed");
+	const changes = localSharingChanges(db, team.teamId, local, memberships);
+	const [cutOff] = lossesForMissingReview(null, changes, localReviews);
+	if (cutOff) throw new TeamChoiceError("missing_review", cutOff.deviceId);
+	const [refused] = asReviewed(db, team.teamId, local, () => refusalsIn(db, checked, team));
+	if (refused) throw new TeamChoiceError("device_refused_here", refused.deviceId);
+}
+
 /**
  * Saves what the admin reviewed, without the own entries. It throws when nothing was saved:
  * this device refuses a device, a confirmation is missing, or the coordinator says so.
@@ -676,15 +708,7 @@ export async function saveTeamDeviceChoices(
 	const [missing] = review.missingReviews;
 	if (missing) throw new TeamChoiceError("missing_review", missing.deviceId);
 	if (roster) {
-		// This device's records can have changed since the review.
-		const [cutOff] = lossesForMissingReview(null, localSharingChanges(db, team.teamId, local), [
-			...localReviews,
-		]);
-		if (cutOff) throw new TeamChoiceError("missing_review", cutOff.deviceId);
-		const [refused] = asReviewed(db, team.teamId, local, () =>
-			refusalsIn(db, roster.checked, team),
-		);
-		if (refused) throw new TeamChoiceError("device_refused_here", refused.deviceId);
+		requireAllowedHere(db, review, local, roster);
 		const outcome = await commitRoster(target, roster, adminDevicesUpgraded);
 		if (outcome.state === "unknown") return outcome;
 	} else {

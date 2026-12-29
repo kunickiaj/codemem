@@ -188,14 +188,17 @@ it("only writes the record when the roster already has the choice", async () => 
 	expect(recorded()).toBe("included");
 });
 
-it("doesn't add a person whose device this device would then stop sharing with", async () => {
+it.each([
+	["this device's cache has", true],
+	["only the coordinator has", false],
+])("doesn't add a person whose device would lose a Space that %s", async (_, isCached) => {
 	insertActor(db, "identity-c");
 	bindDevice(db, "device-d", "identity-c");
 	coordinator = await adoptedCoordinator({
 		directory,
 		groupId: GROUP_ID,
 		deviceIds: ["device-c", "device-d"],
-		spaces: { "scope-engineering": [] },
+		spaces: { "scope-engineering": isCached ? [] : ["device-d"] },
 	});
 	const named = { ...team, deviceId: "device-c" };
 	addTeam(coordinator, { ...named, scopeIds: [] });
@@ -203,9 +206,10 @@ it("doesn't add a person whose device this device would then stop sharing with",
 	giveOwner(coordinator, "device-d", "identity-c");
 	context = { target: coordinator.target, db };
 	// It has this Space from somewhere else, and the Space holds the Team's Project.
-	db.prepare(
-		`INSERT INTO scope_memberships(scope_id, device_id, updated_at) VALUES (?, ?, 'then')`,
-	).run("scope-engineering", "device-d");
+	if (isCached)
+		db.prepare(
+			`INSERT INTO scope_memberships(scope_id, device_id, updated_at) VALUES (?, ?, 'then')`,
+		).run("scope-engineering", "device-d");
 
 	const reviewed = await reviewTeamDeviceChoices(context, team, [], {
 		addIdentityId: "identity-c",

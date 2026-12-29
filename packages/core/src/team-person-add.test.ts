@@ -145,3 +145,20 @@ it("doesn't write a member that this device doesn't know", async () => {
 	});
 	expect(localMembers()).toEqual([]);
 });
+
+it("can't add a person whose removal only this device has", async () => {
+	await setUp("person_all_devices", []);
+	const reviewed = await add();
+	db.prepare(
+		`INSERT INTO policy_team_member_removal_enforcements(team_id, identity_id, enforced_at)
+		 VALUES (?, ?, 'then')`,
+	).run(TEAM.teamId, NEW);
+
+	await expect(add()).rejects.toMatchObject({ code: "person_removed" });
+	// The removal can also arrive between the review and the save.
+	await expect(saveTeamDeviceChoices(context, reviewed, CONFIRMED)).rejects.toMatchObject({
+		code: "person_removed",
+	});
+	expect(coordinator.membersOf(SPACE)).toEqual(["phone"]);
+	expect(localMembers()).toEqual([]);
+});

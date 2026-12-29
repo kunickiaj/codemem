@@ -1,6 +1,7 @@
 import type { Database } from "./db.js";
 import { wakeRecipientPoliciesForProjectIdentities } from "./device-identity-binding.js";
 import { recipientPolicyDigest } from "./recipient-policy-identifiers.js";
+import { isTeamMemberRemoved } from "./team-member-removal-lookup.js";
 
 /*
  * This device's record that a person is in a Team. It is written once the coordinator has the
@@ -33,11 +34,12 @@ const PERSON_SQL = `SELECT 1 FROM actors
 
 /**
  * Records the person as a member. Call it inside a transaction. Returns false, and writes
- * nothing, for a person this device doesn't know: a member without a record of their own stops
- * the Team for everybody on this device.
+ * nothing, for a person this device doesn't know or has recorded as removed from the Team: a
+ * member without a record of their own stops the Team for everybody on this device.
  */
 export function recordTeamMember(db: Database, teamId: string, identityId: string): boolean {
 	if (!lacksTeamMember(db, teamId, identityId)) return true;
+	if (isTeamMemberRemoved(db, teamId, identityId)) return false;
 	if (!db.prepare(PERSON_SQL).get(identityId)) return false;
 	const { mode } = db.prepare(TEAM_SQL).get(teamId) as { mode: string };
 	const isReviewed = mode === "reviewed_allowlist";
