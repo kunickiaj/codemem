@@ -25,8 +25,8 @@ This release candidate finishes day-to-day management of a group whose access th
 
 ### Changed
 
-- Changing or clearing the coordinator address now also removes the saved admin secret, and codemem tells you when it does. Set the address first, then the secret.
-- If `CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET` is set and no coordinator address is saved, codemem refuses invitations. Unset the variable first.
+- When the saved coordinator address changes to another coordinator, codemem removes the saved admin secret and tells you. This goes for `codemem sync connect`, `codemem config workspace --coordinator-url`, accepting an invitation and enrolling an owner. Clearing the address with `codemem sync connect ""` removes the secret too. Set the address first, then add the secret of that coordinator.
+- While `CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET` is set and no usable coordinator address is saved, codemem refuses to review or accept an invitation. Unset the variable first. `codemem sync connect` and `codemem config workspace` warn you when the address changes while the variable is set. If the service has the variable too, unset it there as well before you change coordinators.
 - In a group whose access the coordinator manages, accepting a Team invitation doesn't make the person a member. They sign in on their device, and an admin adds them to the Team. The invitation screens and the CLI say so.
 - In a group whose access the coordinator manages, the coordinator's member list now decides whether a removed person's device still has access to a Space. Before, each admin device decided from its own records, so one could sync with the device while another refused it. Devices that you excluded or haven't reviewed are still refused.
 - A removal ends the access that comes with the Team. Direct access that you gave a person's device can stay. Every admin device now lists it in `codemem sync doctor` and under **Devices** in the Viewer, with the command that ends it where there is one. `codemem status` shows how many the last check found. A check that couldn't read everything says so.
