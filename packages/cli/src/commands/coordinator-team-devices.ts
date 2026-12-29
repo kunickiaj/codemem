@@ -55,6 +55,7 @@ const COORDINATOR_ERRORS: Record<string, string> = {
 const CHOICE_ERRORS: Record<TeamChoiceError["code"], (device: string) => string> = {
 	team_without_roster: () =>
 		"The coordinator has no list of people for this Team. Connect the Team with: codemem coordinator team connect",
+	decisions_mismatch: () => "The choices don't match what you were shown. Nothing was taken out.",
 	device_changed: (device) =>
 		`${device} has a new owner or key since the preview. Run the command again.`,
 	device_chosen_twice: (device) => `You named ${device} twice.`,
@@ -117,6 +118,7 @@ const reviewJson = (review: TeamChoiceReview) => ({
 		device_id: row.deviceId,
 		identity_id: row.identityId,
 		key_fingerprint: row.keyFingerprint,
+		ownership_record_id: row.ownershipBindingId,
 		decision: row.decision,
 	})),
 	spaces: spacesJson(review),
@@ -134,6 +136,11 @@ const reviewJson = (review: TeamChoiceReview) => ({
 		device_id: deviceId,
 		scope_id: scopeId,
 		refusals: refusals.map(({ reason, teamId }) => ({ reason, team_id: teamId })),
+	})),
+	local_changes: review.localChanges.map(({ deviceId, scopeId, now }) => ({
+		device_id: deviceId,
+		scope_id: scopeId,
+		now,
 	})),
 	local_check: review.localCheck,
 	warnings: review.roster?.preview.warnings ?? [],
@@ -212,6 +219,11 @@ async function save(
 			"The coordinator didn't answer, so this may or may not be saved. Run the same command again.",
 		);
 	reportOwnEntries(await takeOutExcludedEntries(context, review, decisions), review);
+	if (outcome.unrecorded.length > 0)
+		throw new ExportError(
+			"review_not_recorded",
+			`The coordinator has the change, but this device couldn't record it in its own review for ${outcome.unrecorded.map(plain).join(", ")}. Run the command again.`,
+		);
 	p.log.success("Saved. Devices get the change the next time they sync.", say);
 }
 

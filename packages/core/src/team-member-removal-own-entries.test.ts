@@ -130,6 +130,7 @@ it("lists the person's entries in every Space, and the devices without a known o
 				gains: [],
 				loses: ["laptop"],
 				refusedHere: [],
+				becomesPermanent: [],
 				projects: [],
 			},
 			{
@@ -143,6 +144,7 @@ it("lists the person's entries in every Space, and the devices without a known o
 				gains: [],
 				loses: ["laptop", "phone"],
 				refusedHere: [],
+				becomesPermanent: [],
 				projects: [],
 			},
 		],

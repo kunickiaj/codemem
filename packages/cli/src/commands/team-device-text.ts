@@ -1,6 +1,12 @@
 /** The words for which devices a Team includes, and for what a change to that does. */
-import type { ExcludedOwnEntries, TeamChoiceReview, TeamDevice, TeamDevices } from "@codemem/core";
-import { type AccessNames, nameWithId, quotedProject } from "./access-names.js";
+import {
+	type ExcludedOwnEntries,
+	endsForGood,
+	type TeamChoiceReview,
+	type TeamDevice,
+	type TeamDevices,
+} from "@codemem/core";
+import { type AccessNames, nameWithId, plain, quotedProject } from "./access-names.js";
 import { refusedHereLines } from "./space-access-text.js";
 import { deviceNames, othersLines, projectLines, spaceName } from "./team-removal-text.js";
 
@@ -82,8 +88,8 @@ const choiceLines = ({ changes }: Roster, names: AccessNames) =>
 	section(
 		"Choices to save on the coordinator:",
 		changes.map(
-			({ deviceId, identityId, keyFingerprint, decision }) =>
-				`${nameWithId(names.devices, deviceId)}, of ${nameWithId(names.people, identityId)}, key ${keyFingerprint.slice(0, 16)}: ${STATE[decision]}`,
+			({ deviceId, identityId, keyFingerprint, ownershipBindingId, decision }) =>
+				`${nameWithId(names.devices, deviceId)}, of ${nameWithId(names.people, identityId)}: ${STATE[decision]}\n    key ${keyFingerprint}, ownership record ${plain(ownershipBindingId)}`,
 		),
 	);
 
@@ -96,6 +102,14 @@ function rosterLines(review: TeamChoiceReview, names: AccessNames): string[] {
 			? ["No Space names this Team, so the choice itself gives and ends no access."]
 			: scopes.flatMap((space) => spaceLines(review, space, names))),
 	];
+}
+
+function permanentLines({ entries }: ExcludedOwnEntries, { roster }: TeamChoiceReview) {
+	return entries.spaces.flatMap((space) => {
+		const ids = endsForGood(space, roster);
+		if (ids.length === 0) return [];
+		return `Taking them out of ${spaceName(space)} also ends for good what an admin could give back to ${ids.map(plain).join(", ")}`;
+	});
 }
 
 const ownLines = ({ entries }: ExcludedOwnEntries) => [
@@ -115,7 +129,14 @@ export function teamReviewText(review: TeamChoiceReview, names: AccessNames): st
 		),
 		...section(
 			"Keeps access through an entry of its own, unless you take it out:",
-			review.ownEntries.flatMap(ownLines),
+			review.ownEntries.flatMap((own) => [...ownLines(own), ...permanentLines(own, review)]),
+		),
+		...section(
+			"On this device:",
+			review.localChanges.map(
+				({ deviceId, scopeId, now }) =>
+					`${now === "shared" ? "Starts" : "Stops"} sharing Space ${plain(scopeId)} with ${nameWithId(names.devices, deviceId)}`,
+			),
 		),
 	].join("\n");
 }

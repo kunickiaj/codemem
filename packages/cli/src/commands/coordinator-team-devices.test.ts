@@ -107,7 +107,7 @@ it("saves nothing without a yes", async () => {
 it("shows the person and the key that the choice is for", async () => {
 	mocks.confirm.mockResolvedValue(false);
 	expect(await run("exclude")).toMatch(
-		/Choices to save on the coordinator:\n {2}Work phone.*phone-person.*key [a-f0-9]{16}: left out/,
+		/Choices to save on the coordinator:\n {2}Work phone.*phone-person.*: left out\n {4}key [a-f0-9]{64}, ownership record phone-record/,
 	);
 });
 
