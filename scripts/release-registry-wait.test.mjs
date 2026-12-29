@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { installProblem, waitForRegistry } from "./release-registry-wait.mjs";
+import { installProblem, isListed, waitForRegistry } from "./release-registry-wait.mjs";
 
 const TARBALL = "https://registry.npmjs.org/pkg/-/pkg-1.2.3.tgz";
 
@@ -61,6 +61,24 @@ describe("installProblem", () => {
 	}
 });
 
+describe("isListed", () => {
+	const answer = (status, versions = {}) => async () => ({
+		ok: status === 200,
+		status,
+		json: async () => ({ versions }),
+	});
+
+	it("tells a listed version from a missing one", async () => {
+		assert.equal(await isListed("pkg", "1.2.3", { fetch: answer(200, { "1.2.3": {} }) }), true);
+		assert.equal(await isListed("pkg", "1.2.3", { fetch: answer(200) }), false);
+		assert.equal(await isListed("pkg", "1.2.3", { fetch: answer(404) }), false);
+	});
+
+	it("throws when the registry doesn't say", async () => {
+		await assert.rejects(isListed("pkg", "1.2.3", { fetch: answer(503) }), /answered 503/);
+	});
+});
+
 describe("waitForRegistry", () => {
 	it("returns once every version and tarball resolve, rechecking only the missing ones", async () => {
 		const { clock, requests, options } = registry({
@@ -81,6 +99,7 @@ describe("waitForRegistry", () => {
 			await assert.rejects(waitForRegistry(["fast", "slow"], "1.2.3", options), (error) => {
 				assert.match(error.message, /^Not installable after 1 minutes: slow@1\.2\.3 \(/);
 				assert.doesNotMatch(error.message, /fast@/);
+				assert.match(error.message, /status on npmjs\.com, then rerun the failed job/);
 				return true;
 			});
 			assert.equal(clock.ms, 60_000);

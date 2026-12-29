@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { npmDistTagForReleaseTag, supportsGitStableTags } from "./release-dist-tag.mjs";
+import { PUBLISH_GROUPS } from "./release-publish.mjs";
 
 const releaseWorkflow = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
 const changelog = readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8");
@@ -58,10 +59,8 @@ describe("release npm dist-tag routing", () => {
 		assert.match(releaseWorkflow, /TAG_OUTPUT="\$\(node scripts\/release-dist-tag\.mjs "\$RELEASE_TAG" --from-git\)"/);
 		assert.ok(releaseWorkflow.includes("^tag=(alpha|beta|rc|latest|maintenance-[0-9]+\\.[0-9]+)$"));
 		assert.match(releaseWorkflow, /printf '%s\\n' "\$TAG_OUTPUT" >> "\$GITHUB_OUTPUT"/);
-		assert.match(releaseWorkflow, /publish --tag "\$\{DIST_TAG\}"/);
-		for (const [packageName, packageDirectory] of publishedPackages) {
-			assert.match(releaseWorkflow, new RegExp(`publish_if_missing "${packageName.replaceAll("/", "\\/")}" "${packageDirectory.replaceAll("/", "\\/")}"`));
-		}
+		assert.match(workflowStepScript("Publish packages"), /node scripts\/release-publish\.mjs/);
+		assert.deepEqual(PUBLISH_GROUPS.flat(), publishedPackages);
 		assert.doesNotMatch(releaseWorkflow, /npm dist-tag (?:add|rm)/);
 	});
 
@@ -273,6 +272,29 @@ describe("registry wait workflow", () => {
 			}
 			try {
 				assert.equal(runWorkflowScript(workflowStepScript(name), { directory }).status, status);
+			} finally {
+				rmSync(directory, { recursive: true, force: true });
+			}
+		});
+	}
+});
+
+describe("publish step", () => {
+	it("gives the publish and release jobs longer than the wait for npm", () => {
+		assert.equal(releaseWorkflow.match(/^ {4}timeout-minutes: 150$/gm)?.length, 2);
+	});
+
+	for (const [helper, status] of [[null, 1], ["process.exit(0);", 0], ["process.exit(1);", 1]]) {
+		it(`exits ${status} when the helper is ${helper ?? "absent"}`, () => {
+			const directory = mkdtempSync(join(tmpdir(), "codemem publish step "));
+			if (helper) {
+				mkdirSync(join(directory, "scripts"));
+				writeFileSync(join(directory, "scripts/release-publish.mjs"), helper);
+			}
+			try {
+				const result = runWorkflowScript(workflowStepScript("Publish packages"), { directory });
+				assert.equal(result.status, status);
+				if (!helper) assert.match(result.stderr, /Rerun the failed job of the tag's own run/);
 			} finally {
 				rmSync(directory, { recursive: true, force: true });
 			}
