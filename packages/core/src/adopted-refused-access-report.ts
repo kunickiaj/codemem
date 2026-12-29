@@ -158,7 +158,7 @@ export function refusedAccessSummary(
 	}
 	if (uncheckedGroups.length > 0)
 		said.push(
-			`The coordinator couldn't be asked ${ago} whether devices still have access after a removal or exclusion.`,
+			`Couldn't fully check ${ago} whether devices still have access after a removal or exclusion.`,
 		);
 	return said.length > 0 ? said.join(" ") : null;
 }

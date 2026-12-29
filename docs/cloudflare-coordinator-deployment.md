@@ -357,7 +357,7 @@ next read writes it again. While the coordinator can't be reached, the Viewer sh
 nothing can be changed.
 
 In an adopted group, the coordinator's member list decides about the devices of a removed person, and no admin device
-refuses them a Space because of the removal. An admin ends the access that they still have on their own.
+refuses them a Space only because of the removal. An admin removes the direct access that they still have.
 `codemem sync doctor` and **Devices** in the Viewer
 [list it](contracts/coordinator-group-access.md#access-that-a-device-refused-or-removed). A device that recorded
 removals and hasn't seen the group as adopted keeps refusing. It learns of the adoption with the admin secret, so

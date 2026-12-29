@@ -1,7 +1,7 @@
 /**
  * In an adopted group this device no longer ends access by itself. What its records refuse or
  * removed on purpose, and the coordinator still allows, is listed here for an admin to end. So is
- * the access of their own that the devices of removed people still have. That part comes from the
+ * the direct access that the devices of removed people still have. That part comes from the
  * coordinator, so every admin device lists the same.
  *
  * It's worked out when asked and nothing is stored or changed. This device only keeps the members
@@ -57,7 +57,7 @@ export interface RefusedAccess {
 
 export interface RefusedAccessCheck {
 	readonly entries: readonly RefusedAccess[];
-	/** Adopted groups that the coordinator couldn't be asked about. */
+	/** Adopted groups that the coordinator couldn't be asked about, or not about everything. */
 	readonly uncheckedGroups: readonly string[];
 }
 
@@ -115,6 +115,7 @@ async function refusedInSpace(
 	const { scope_id: scopeId, group_id: groupId } = space;
 	const members = await coordinatorListScopeMembershipsAction({
 		...admin,
+		requireList: true,
 		groupId: String(groupId),
 		scopeId,
 	});
@@ -170,29 +171,38 @@ function howToEnd(
 	return { command: null, instead: `${why} To see who has access: ${show}` };
 }
 
-async function checkGroup(db: Database, admin: Admin, groupId: string): Promise<RefusedAccess[]> {
+interface GroupCheck {
+	readonly entries: readonly RefusedAccess[];
+	/** False when an entry may be access through a person or a Team, which isn't left over. */
+	readonly isCertain: boolean;
+}
+
+async function checkGroup(db: Database, admin: Admin, groupId: string): Promise<GroupCheck> {
 	const devices = await readDevices(db, admin, groupId);
 	const paired = db.prepare("SELECT name FROM sync_peers WHERE peer_device_id = ?").pluck();
 	const nameOf = (deviceId: string) =>
 		printable(String(paired.get(deviceId) || devices.on.get(deviceId) || deviceId));
-	const found: RefusedAccess[] = [];
-	for (const space of await coordinatorListScopesAction({ ...admin, groupId })) {
+	const entries: RefusedAccess[] = [];
+	let isCertain = true;
+	for (const space of await coordinatorListScopesAction({ ...admin, groupId, requireList: true })) {
 		const { scope_id: scopeId, label } = space;
 		const listed = await refusedInSpace(db, admin, space, devices);
 		if (listed.length === 0) continue;
 		const where = { groupId, scopeId };
 		const own = await ownEntries(db, admin, where);
+		// Access through a person or a Team isn't left over. An unread list can't rule it out.
+		const isOwn = (deviceId: string) => own?.has(deviceId) ?? true;
+		if (!own && listed.some(({ isLeft }) => isLeft)) isCertain = false;
 		const spaceLabel = printable(label);
 		for (const { deviceId, isLeft, reason: refused } of listed) {
-			// Access through a person or a Team isn't left over. An unread list can't rule it out.
-			const reason = isLeft && (own?.has(deviceId) ?? true) ? "person_removed" : refused;
+			const reason = isLeft && isOwn(deviceId) ? "person_removed" : refused;
 			if (!reason) continue;
 			const deviceName = nameOf(deviceId);
 			const how = howToEnd(where, deviceId, own);
-			found.push({ ...where, spaceLabel, deviceId, deviceName, reason, ...how });
+			entries.push({ ...where, spaceLabel, deviceId, deviceName, reason, ...how });
 		}
 	}
-	return found;
+	return { entries, isCertain };
 }
 
 /**
@@ -210,7 +220,9 @@ export async function checkAdoptedRefusedAccess(
 	if (!remoteUrl || !adminSecret) return { entries, uncheckedGroups };
 	for (const groupId of adoptedCoordinatorGroupIds(db, remoteUrl)) {
 		try {
-			entries.push(...(await checkGroup(db, { remoteUrl, adminSecret }, groupId)));
+			const found = await checkGroup(db, { remoteUrl, adminSecret }, groupId);
+			entries.push(...found.entries);
+			if (!found.isCertain) uncheckedGroups.push(groupId);
 		} catch {
 			uncheckedGroups.push(groupId);
 		}

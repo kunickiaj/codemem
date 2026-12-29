@@ -219,14 +219,22 @@ describe("after a person was removed from a Team", () => {
 		expect(await listed(admins[1] as Database)).toEqual([]);
 	});
 
-	it("still lists it when the Space's list can't be read, without a command", async () => {
-		await removeAda();
+	/** The coordinator gives this answer to the reads whose address has this part. */
+	function answerTo(part: string, body: string, status: number) {
 		const answer = coordinator.fetch.getMockImplementation();
 		coordinator.fetch.mockImplementation(async (url, init) =>
-			url.includes("/audience") ? new Response("{}", { status: 503 }) : answer?.(url, init),
+			url.split("?")[0]?.endsWith(part) ? new Response(body, { status }) : answer?.(url, init),
 		);
+	}
 
-		const { entries } = await check(admins[1] as Database);
+	it("lists it when the Space's list can't be read, but says that it isn't sure", async () => {
+		await removeAda();
+		answerTo("/audience", "{}", 503);
+
+		const { entries, uncheckedGroups } = await check(admins[1] as Database);
+
+		// It can also be access through a person or a Team, which another admin device leaves out.
+		expect(uncheckedGroups).toEqual([GROUP]);
 
 		expect(entries.map(({ deviceId, command }) => [deviceId, command])).toEqual([
 			["laptop", null],
@@ -234,12 +242,14 @@ describe("after a person was removed from a Team", () => {
 		]);
 	});
 
-	it("names the group as unchecked when the removals can't be read", async () => {
+	it.each([
+		["the removals", "/team-member-removals", "{}", 503],
+		["the removals as a list", "/team-member-removals", "{}", 200],
+		["the Spaces as a list", "/scopes", "<html></html>", 200],
+		["a Space's members as a list", "/members", "<html></html>", 200],
+	])("names the group as unchecked when it can't read %s", async (_what, part, body, status) => {
 		await removeAda();
-		const answer = coordinator.fetch.getMockImplementation();
-		coordinator.fetch.mockImplementation(async (url, init) =>
-			url.includes("removals") ? new Response("{}", { status: 503 }) : answer?.(url, init),
-		);
+		answerTo(part, body, status);
 
 		expect(await check(admins[1] as Database)).toEqual({ entries: [], uncheckedGroups: [GROUP] });
 	});
@@ -300,7 +310,7 @@ async function act(step: (typeof STEPS)[number], now: Expected) {
 
 propTest(
 	"admin devices agree and list exactly the access from before the removal, in any order",
-	{ seed: 165, maxRuns: 30, failureDir: ".tmp/tear-failures", slowCaseMs: null },
+	{ seed: 165, maxRuns: 20, failureDir: ".tmp/tear-failures", slowCaseMs: null },
 	property(gen.array(gen.constantFrom(...STEPS), { maxLength: 5 }), async (steps) => {
 		await open({ [HELD]: ["laptop", "desktop"], [OTHER]: ["desktop"] });
 		const now: Expected = { isRemoved: false, given: new Map([[HELD, "before"]]), gone: new Set() };

@@ -196,8 +196,9 @@ A device doesn't sync a Space with a device that it refuses. Two of these reason
 so sharing goes on until an admin ends the access:
 
 - A removal from a Project that the sharing job never acted on.
-- **The removal of a person from a Team**, in a Space of a group that this device has seen as
-  adopted. The coordinator's member list decides there. Admin devices record different Projects, so
+- **The removal of a person from a Team by itself**, in a Space of a group that this device has seen
+  as adopted. A Team's setup or device review can still refuse the person's devices. Otherwise the
+  coordinator's member list decides there. Admin devices record different Projects, so
   a check of their own would let one of them share with the person's device while another refuses it.
   In every other Space, the removal still refuses the person's devices.
 
@@ -205,7 +206,8 @@ For the removed people, the list takes their devices from the coordinator's remo
 records. It has each of these devices that the Space lists on its own, unless access was given again
 after the person's last removal. So every admin device shows the same ones. An admin device adds
 those that only its own records give to a removed person. Access that an admin chose to keep is
-listed too, and can stay. A device is missing when neither the coordinator nor this device knows
+listed too, and can stay. When this device can't read who a Space lists, it shows every device of a
+removed person with access there and also says that it couldn't check the group. A device is missing when neither the coordinator nor this device knows
 whose it is.
 
 On an admin device that has seen an adopted group, a check lists each such device and Space. The

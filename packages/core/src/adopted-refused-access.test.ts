@@ -416,7 +416,7 @@ describe("the kept check", () => {
 		const report = await checkAndKeepRefusedAccess(source());
 
 		expect(refusedAccessSummary(report, at(LATER))).toBe(
-			"The coordinator couldn't be asked just now whether devices still have access after a removal or exclusion.",
+			"Couldn't fully check just now whether devices still have access after a removal or exclusion.",
 		);
 	});
 
