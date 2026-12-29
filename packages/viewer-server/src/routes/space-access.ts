@@ -61,7 +61,7 @@ const REFUSALS = {
 	device_unknown: [409, "A selected device is no longer in the group. Reload the page."],
 	key_choice_needed: [
 		409,
-		"A device's key or ownership record changed. For each one, select the device to renew its access, or remove its outdated access.",
+		"A device's key or sign-in changed. For each one, select the device to renew its access, or remove its outdated access.",
 	],
 	changed: [409, "Access to this Space changed while you were reviewing it. Review it again."],
 	upgrade_unconfirmed: [
