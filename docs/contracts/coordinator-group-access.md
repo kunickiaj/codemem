@@ -343,7 +343,7 @@ A preview and a commit return these lists of device IDs:
   `removed_identity_ids` for the people on it whose removal is on record. `roster` is `null` for a
   Team without one, or when it can't be read. When one of these has changed since the preview, the
   save is refused, also when nobody would gain or lose access. A preview without `teams` comes from
-  an older coordinator, which doesn't check this.
+  an older coordinator, which doesn't check this. The CLI and the Viewer then refuse to add a Team.
 - The first edit in a group that adds a device needs `admin_devices_upgraded: true`, which says
   that every admin device runs 0.55 or newer. An older admin device could revoke the new
   membership. The preview says when this is needed, in `needs_upgrade_confirmation`.

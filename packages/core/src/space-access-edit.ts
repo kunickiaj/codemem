@@ -175,6 +175,17 @@ const missingReviews = (
 		})
 		.map(({ deviceId, entryId }) => ({ deviceId, teamId: entryId }));
 
+/** A Team that the Space doesn't list yet, and that the coordinator wouldn't check in the save. */
+function uncheckedTeam(
+	{ entries }: SpaceAudienceView,
+	{ checkedTeamIds }: SpaceAudiencePreview,
+	{ addTeamIds = [] }: SpaceAccessChange,
+): string | undefined {
+	const known = new Set(checkedTeamIds);
+	for (const entry of entries) if (entry.kind === "team") known.add(entry.teamId);
+	return addTeamIds.find((teamId) => !known.has(teamId));
+}
+
 async function reviewSpace(
 	{ target, db }: SpaceAccessContext,
 	change: SpaceAccessChange,
@@ -191,6 +202,9 @@ async function reviewSpace(
 	const nothing = new SpaceAccessChangeError("nothing_to_change", change.scopeId);
 	if (isUnchanged && !addsPeople && change.removeDeviceIds.length === 0) throw nothing;
 	const preview = await coordinatorPreviewSpaceAudienceAction(target, edit);
+	const unchecked = uncheckedTeam(view, preview, change);
+	if (unchecked)
+		throw new SpaceAccessChangeError("coordinator_outdated", change.scopeId, unchecked);
 	const kept = namedWithoutEntry(view, change).find((id) => !preview.loses.includes(id));
 	if (kept) throw new SpaceAccessChangeError("device_without_entry", change.scopeId, kept);
 	if (isUnchanged && preview.gains.length === 0 && preview.loses.length === 0) throw nothing;
@@ -231,8 +245,8 @@ function requireAdmitted(db: Database, { edit, checkedDeviceIds }: SpaceAccessRe
 }
 
 /**
- * Another admin can have changed an added Team since the review without changing who has access
- * now, only who can get it later. The coordinator's digest doesn't cover that.
+ * Another admin can have changed an added Team since the review. The coordinator refuses the save
+ * then too, because its digest covers the rosters. This check can say which Team changed.
  */
 async function requireSameTeams(
 	target: AccessAdminTarget,

@@ -520,26 +520,26 @@ async function share(chosen: {
 	return { status, edit, preview };
 }
 
+const team = { groupId: GROUP, teamId: "team-a" };
+
+async function withTeam(deviceMode: "person_all_devices" | "reviewed_allowlist") {
+	const real = await coordinator();
+	const { laptop, phone, selfId, remote } = real;
+	const device = { deviceId: selfId, dbPath: store.dbPath, keysDir: join(directory, "keys") };
+	const adopted = { db: remote.db, target: { remoteUrl: URL, adminSecret: SECRET, device } };
+	addTeam(adopted, { ...team, deviceId: laptop.deviceId, scopeIds: [] });
+	await storeRoster(adopted, team, {
+		deviceMode,
+		people: ["laptop-person"],
+		choices: { [laptop.deviceId]: "included" },
+	});
+	nameHere();
+	const saveNow = async (reviewed: Awaited<ReturnType<typeof share>>) =>
+		(await call(`${ONE}/commit`, confirmed(reviewed))).status;
+	return { ...real, adopted, laptop, phone, saveNow };
+}
+
 describe("sharing a Space with a Team or a person", () => {
-	const team = { groupId: GROUP, teamId: "team-a" };
-
-	async function withTeam(deviceMode: "person_all_devices" | "reviewed_allowlist") {
-		const real = await coordinator();
-		const { laptop, phone, selfId, remote } = real;
-		const device = { deviceId: selfId, dbPath: store.dbPath, keysDir: join(directory, "keys") };
-		const adopted = { db: remote.db, target: { remoteUrl: URL, adminSecret: SECRET, device } };
-		addTeam(adopted, { ...team, deviceId: laptop.deviceId, scopeIds: [] });
-		await storeRoster(adopted, team, {
-			deviceMode,
-			people: ["laptop-person"],
-			choices: { [laptop.deviceId]: "included" },
-		});
-		nameHere();
-		const saveNow = async (reviewed: Awaited<ReturnType<typeof share>>) =>
-			(await call(`${ONE}/commit`, confirmed(reviewed))).status;
-		return { ...real, adopted, laptop, phone, saveNow };
-	}
-
 	it("offers the connected Team and the person, and replaces the device's own entry", async () => {
 		const { laptop, access, saveNow } = await withTeam("reviewed_allowlist");
 		expect((await call(ONE)).body).toMatchObject({
@@ -638,12 +638,32 @@ describe("sharing a Space with a Team or a person", () => {
 	});
 });
 
+describe("an older coordinator", () => {
+	it("doesn't add a Team on a coordinator that can't check it in the save", async () => {
+		const { app, laptop, access } = await withTeam("person_all_devices");
+		intercept(app, async (url, init) => {
+			if (!url.endsWith("/audience/preview")) return null;
+			const { teams: _, ...body } = (await (await app.request(url, init)).json()) as Record<
+				string,
+				unknown
+			>;
+			return Response.json(body);
+		});
+		const { status, edit, preview } = await share({ teamIds: ["team-a"] });
+		expect([status, preview.error]).toEqual([409, "space_access_team_needs_newer_coordinator"]);
+		expect(preview.detail).toContain("Nothing was saved. Update the coordinator");
+		const digests = { digest: "digest", projectsDigest: "projects", adminDevicesUpgraded: true };
+		expect((await call(`${ONE}/commit`, { ...edit, ...digests })).status).toBe(409);
+		expect(access()).toEqual([laptop.deviceId]);
+		expect((await share({ identityIds: ["laptop-person"] })).status).toBe(200);
+	});
+});
+
 describe("a device that its Team hasn't reviewed", () => {
 	it("stops a save about another device, and can be taken out by the person", async () => {
 		const { laptop, phone, selfId, remote, access } = await coordinator();
 		const device = { deviceId: selfId, dbPath: store.dbPath, keysDir: join(directory, "keys") };
 		const adopted = { db: remote.db, target: { remoteUrl: URL, adminSecret: SECRET, device } };
-		const team = { groupId: GROUP, teamId: "team-a" };
 		addTeam(adopted, { ...team, deviceId: phone.deviceId, scopeIds: [] });
 		await storeRoster(adopted, team, {
 			deviceMode: "reviewed_allowlist",

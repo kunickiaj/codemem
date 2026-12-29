@@ -140,6 +140,11 @@ export type SpaceAudiencePreview = SpaceAudienceChange &
 		 * doesn't list them, which also can't save with them checked.
 		 */
 		readonly projects: readonly FiledProject[] | null;
+		/**
+		 * The Teams that the new or the stored entries name. The digest covers their rosters, so a
+		 * save is refused when one changed. Null from an older coordinator, which doesn't check them.
+		 */
+		readonly checkedTeamIds: readonly string[] | null;
 	};
 export type TeamRosterPreview = TeamRosterChange &
 	PreviewNotes & {
@@ -284,6 +289,8 @@ export const filedProject = (value: unknown): FiledProject => {
 	const project = object(value);
 	return { projectName: text(project.project_name), revision: count(project.revision) };
 };
+
+const teamIdOf = (value: unknown) => text(object(value).team_id);
 
 /** One list for each Space of the change, and no other. */
 function rosterProjects(value: unknown, { scopes }: TeamRosterChange): SpaceFiledProjects[] {
@@ -499,6 +506,7 @@ export function coordinatorPreviewSpaceAudienceAction(
 			...audienceChange(fields, input),
 			...previewNotes(fields),
 			projects: fields.projects === undefined ? null : list(fields.projects, filedProject),
+			checkedTeamIds: fields.teams === undefined ? null : list(fields.teams, teamIdOf),
 		}),
 	});
 }

@@ -522,6 +522,18 @@ describe("previews from an older coordinator", () => {
 		});
 	});
 
+	it("takes a preview without Teams as coming from an older coordinator", async () => {
+		const { target } = adminDevice();
+		const notes = { warnings: [], needs_upgrade_confirmation: false };
+		const preview = () => coordinatorPreviewSpaceAudienceAction(target, edit);
+		answer({ ...change, ...notes });
+		await expect(preview()).resolves.toMatchObject({ checkedTeamIds: null });
+		answer({ ...change, ...notes, teams: [{ team_id: "team-a", roster: null }] });
+		await expect(preview()).resolves.toMatchObject({ checkedTeamIds: ["team-a"] });
+		answer({ ...change, ...notes, teams: [{ roster: null }] });
+		await expect(preview()).rejects.toMatchObject({ code: "coordinator_response_invalid" });
+	});
+
 	it("takes a preview without a Project list as coming from an older coordinator", async () => {
 		const { target } = adminDevice();
 		const notes = { warnings: [], needs_upgrade_confirmation: false };
