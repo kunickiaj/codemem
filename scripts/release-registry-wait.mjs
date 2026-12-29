@@ -40,11 +40,10 @@ export async function installProblem(name, version, { fetch = globalThis.fetch }
 		if (!metadata.ok) return `package metadata answered ${metadata.status}`;
 		const tarball = (await metadata.json()).versions?.[version]?.dist?.tarball;
 		if (!tarball) return "version is not listed";
-		const download = await fetch(tarball, {
-			method: "HEAD",
-			signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-		});
+		// npm install needs the whole file, which a HEAD request doesn't show.
+		const download = await fetch(tarball, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
 		if (!download.ok) return `tarball answered ${download.status}`;
+		await download.arrayBuffer();
 		return null;
 	} catch (error) {
 		return error instanceof Error ? error.message : String(error);

@@ -23,13 +23,16 @@ const staged = (name, version = VERSION) =>
 	].join("\n");
 
 /** A registry and a pnpm where npm lists each version some time after accepting it. */
-function release({ listedAfter = () => 0, held = {}, failures = {} } = {}) {
+function release({ listedAfter = () => 0, held = {}, failures = {}, broken = "none" } = {}) {
 	const clock = { ms: 0 };
 	const published = [];
 	const logs = [];
 	const listedAt = new Map(Object.entries(held));
 	const fetch = async (url) => {
-		if (url.endsWith(".tgz")) return { ok: true, status: 200 };
+		if (url.endsWith(".tgz")) {
+			const status = url.includes(broken) ? 503 : 200;
+			return { ok: status === 200, status, arrayBuffer: async () => new ArrayBuffer(1) };
+		}
 		const name = url.slice("https://registry.npmjs.org/".length).replace("%2f", "/");
 		const listed = clock.ms >= (listedAt.get(name) ?? Infinity);
 		const versions = listed ? { [VERSION]: { dist: { tarball: `${url}/x.tgz` } } } : {};
@@ -115,7 +118,14 @@ describe("publishRelease", () => {
 		assert.ok(!published.some(({ name }) => name === "codemem"));
 	});
 
+	it("doesn't publish codemem while a dependency's tarball doesn't download", async () => {
+		const { published, options } = release({ broken: "@codemem%2fcore" });
+		await assert.rejects(publishRelease(options), /@codemem\/core@.*tarball answered 503/);
+		assert.ok(!published.some(({ name }) => name === "codemem"));
+	});
+
 	for (const [label, output] of [
+		["its own 409 beside another package's staged one", `${staged("@codemem/core").replace("previously staged", "existing")}\n${staged("@codemem/mcp")}`],
 		["another conflict", staged("@codemem/core").replace("previously staged", "existing")],
 		["the 409 of another package", staged("@codemem/mcp")],
 		["the 409 of another version", staged("@codemem/core", "1.2.2")],
@@ -159,7 +169,7 @@ describe("release-publish.mjs", () => {
 				const versions = published.includes(name)
 					? { "${VERSION}": { dist: { tarball: "https://registry.npmjs.org/x.tgz" } } }
 					: {};
-				return { ok: true, status: 200, json: async () => ({ versions }) };
+				return { ok: true, status: 200, json: async () => ({ versions }), arrayBuffer: async () => new ArrayBuffer(1) };
 			};`,
 		);
 		try {

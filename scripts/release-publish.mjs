@@ -37,9 +37,10 @@ export const PUBLISH_GROUPS = [
  */
 export function isAlreadyStaged(output, name, version) {
 	const text = output.replace(/\u001b\[[0-9;]*m|[\s│]/g, "");
-	return (
-		text.includes(`Failedtopublishpackage${name}@${version}(status409Conflict):`) &&
-		text.includes(`Cannotpublishoverpreviouslystagedversion\\"${version}\\"`)
+	// One string, so that the reason belongs to this package's error.
+	return text.includes(
+		`Failedtopublishpackage${name}@${version}(status409Conflict):` +
+			`{"success":false,"error":"Cannotpublishoverpreviouslystagedversion\\"${version}\\"."}`,
 	);
 }
 

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -59,7 +59,7 @@ describe("release npm dist-tag routing", () => {
 		assert.match(releaseWorkflow, /TAG_OUTPUT="\$\(node scripts\/release-dist-tag\.mjs "\$RELEASE_TAG" --from-git\)"/);
 		assert.ok(releaseWorkflow.includes("^tag=(alpha|beta|rc|latest|maintenance-[0-9]+\\.[0-9]+)$"));
 		assert.match(releaseWorkflow, /printf '%s\\n' "\$TAG_OUTPUT" >> "\$GITHUB_OUTPUT"/);
-		assert.match(workflowStepScript("Publish packages"), /node scripts\/release-publish\.mjs/);
+		assert.match(workflowStepScript("Publish packages"), /node "\$\{tools\}\/release-publish\.mjs"/);
 		assert.deepEqual(PUBLISH_GROUPS.flat(), publishedPackages);
 		assert.doesNotMatch(releaseWorkflow, /npm dist-tag (?:add|rm)/);
 	});
@@ -259,47 +259,52 @@ describe("registry wait workflow", () => {
 		const releaseJob = releaseWorkflow.slice(releaseWorkflow.indexOf("\n  release:\n"));
 		const wait = releaseJob.indexOf(`      - name: ${name}\n`);
 		assert.ok(wait >= 0 && wait < releaseJob.indexOf("      - name: Create GitHub Release"));
-		const listed = workflowStepScript(name).match(/release-registry-wait\.mjs \\\n +(.+)\n/)?.[1];
+		const listed = workflowStepScript(name).match(/release-registry-wait\.mjs" \\\n +(.+)\n/)?.[1];
 		assert.deepEqual(listed?.split(" "), publishedPackages.map(([packageName]) => packageName));
 	});
-
-	for (const [helper, status] of [[null, 0], ["process.exit(0);", 0], ["process.exit(1);", 1]]) {
-		it(`exits ${status} when the helper is ${helper ?? "absent"}`, () => {
-			const directory = mkdtempSync(join(tmpdir(), "codemem wait step "));
-			if (helper) {
-				mkdirSync(join(directory, "scripts"));
-				writeFileSync(join(directory, "scripts/release-registry-wait.mjs"), helper);
-			}
-			try {
-				assert.equal(runWorkflowScript(workflowStepScript(name), { directory }).status, status);
-			} finally {
-				rmSync(directory, { recursive: true, force: true });
-			}
-		});
-	}
 });
 
 describe("publish step", () => {
 	it("gives the publish and release jobs longer than the wait for npm", () => {
 		assert.equal(releaseWorkflow.match(/^ {4}timeout-minutes: 150$/gm)?.length, 2);
 	});
+});
 
-	for (const [helper, status] of [[null, 1], ["process.exit(0);", 0], ["process.exit(1);", 1]]) {
-		it(`exits ${status} when the helper is ${helper ?? "absent"}`, () => {
-			const directory = mkdtempSync(join(tmpdir(), "codemem publish step "));
-			if (helper) {
-				mkdirSync(join(directory, "scripts"));
-				writeFileSync(join(directory, "scripts/release-publish.mjs"), helper);
-			}
-			try {
-				const result = runWorkflowScript(workflowStepScript("Publish packages"), { directory });
-				assert.equal(result.status, status);
-				if (!helper) assert.match(result.stderr, /Rerun the failed job of the tag's own run/);
-			} finally {
-				rmSync(directory, { recursive: true, force: true });
-			}
-		});
+describe("release tools", () => {
+	/** A git that holds, for one commit, scripts that say where they came from. */
+	const git = `git() { case "$2" in
+		workflow-sha:scripts/release-publish.mjs) echo 'console.log("publish", process.cwd());' ;;
+		workflow-sha:scripts/release-registry-wait.mjs) echo 'console.log("wait", process.cwd());' ;;
+		*) return 1 ;;
+	esac; }\n`;
+
+	for (const [step, said] of [
+		["Publish packages", "publish"],
+		["Wait for the packages to be installable from npm", "wait"],
+	]) {
+		for (const [sha, status] of [["workflow-sha", 0], ["unknown-sha", 1]]) {
+			it(`runs ${said} from the workflow's commit ${sha} in a tag without the script`, () => {
+				const directory = realpathSync(mkdtempSync(join(tmpdir(), "codemem old tag ")));
+				try {
+					const result = spawnSync("bash", ["-c", git + workflowStepScript(step)], {
+						cwd: directory,
+						encoding: "utf8",
+						env: { PATH: process.env.PATH, WORKFLOW_SHA: sha, RUNNER_TEMP: join(directory, "temp") },
+					});
+					assert.equal(result.status, status, result.stderr);
+					assert.equal(result.stdout, status === 0 ? `${said} ${directory}\n` : "");
+				} finally {
+					rmSync(directory, { recursive: true, force: true });
+				}
+			});
+		}
 	}
+
+	it("gives both steps the workflow's commit, with its history fetched", () => {
+		assert.equal(releaseWorkflow.match(/WORKFLOW_SHA: \$\{\{ github\.workflow_sha \}\}/g)?.length, 2);
+		const releaseJob = releaseWorkflow.slice(releaseWorkflow.indexOf("\n  release:\n"));
+		assert.match(releaseJob, /ref: \$\{\{ env\.RELEASE_REF \}\}\n          fetch-depth: 0/);
+	});
 });
 
 describe("maintenance branch workflow", () => {
