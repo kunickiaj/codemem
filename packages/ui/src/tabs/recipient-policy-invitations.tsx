@@ -55,6 +55,28 @@ type RecipientAcceptance = {
 	approvalPending?: boolean;
 };
 
+/**
+ * Who reads the details of an invitation. The invited person's device can't tell whether an
+ * admin manages access in the group, so what they read has to be true either way.
+ */
+type Reader = "admin_managed" | "sender" | "invited";
+
+/** What happens after acceptance, where acceptance alone doesn't give access. */
+const NEXT_STEPS: Record<CreateKind, Partial<Record<Reader, string>>> = {
+	team_member: {
+		admin_managed:
+			"Accepting this invitation gives no access by itself. After they accept, they sign in on their device, and then you add them on the Team.",
+		invited:
+			"Accepting may not give you access right away. If an admin manages access in this group, sign in on this device after you accept, and then the admin adds you on the Team.",
+	},
+	add_device: {
+		admin_managed:
+			"Accepting gives the new device no access by itself. Sign in on it next. An admin may also need to include it on a Team or share a Space again.",
+		invited:
+			"Accepting may not give this device access right away. If an admin manages access in this group, sign in on this device after you accept. The admin may also need to include it.",
+	},
+};
+
 const CONNECTION_ONLY_NOTE =
 	"This older code only connects this device to a coordinator group. It shares no Projects and adds you to no Team. Accept it only if you trust who sent it.";
 
@@ -188,14 +210,21 @@ function ProjectList({ preview }: { preview: RecipientOnboardingPreviewV1 }) {
 	);
 }
 
-function TeamConfirmation({ preview }: { preview: RecipientOnboardingPreviewV1 }) {
+interface ConfirmationProps {
+	preview: RecipientOnboardingPreviewV1;
+	reader: Reader;
+}
+
+function TeamConfirmation({ preview, reader }: ConfirmationProps) {
+	const nextSteps = NEXT_STEPS.team_member[reader];
 	return (
 		<div className="sync-dialog-stack">
 			<p>
-				<strong>Current Projects for {preview.team?.displayName ?? "this Team"}</strong>
+				<strong>Projects shared with {preview.team?.displayName ?? "this Team"}</strong>
 			</p>
 			<ProjectList preview={preview} />
-			<p>Future Projects shared with this Team will also be inherited by this member.</p>
+			<p>Team members also get Projects that are shared with the Team later.</p>
+			{nextSteps ? <p role="note">{nextSteps}</p> : null}
 			<p>
 				<strong>No other Projects will be shared through this invitation.</strong>
 			</p>
@@ -203,7 +232,8 @@ function TeamConfirmation({ preview }: { preview: RecipientOnboardingPreviewV1 }
 	);
 }
 
-function AddDeviceConfirmation({ preview }: { preview: RecipientOnboardingPreviewV1 }) {
+function AddDeviceConfirmation({ preview, reader }: ConfirmationProps) {
+	const nextSteps = NEXT_STEPS.add_device[reader];
 	const direct = preview.projects.filter((project) =>
 		project.sources.some((source) => source.kind === "direct"),
 	);
@@ -263,6 +293,7 @@ function AddDeviceConfirmation({ preview }: { preview: RecipientOnboardingPrevie
 				)}
 				<p className="small">This device will not receive the Projects listed here.</p>
 			</section>
+			{nextSteps ? <p role="note">{nextSteps}</p> : null}
 			{preview.projects.length > 0 ? (
 				<p className="small" role="note">
 					The lists above describe access, not delivery: Project data does not sync to the invited
@@ -274,11 +305,23 @@ function AddDeviceConfirmation({ preview }: { preview: RecipientOnboardingPrevie
 	);
 }
 
-function Confirmation({ preview }: { preview: RecipientOnboardingPreviewV1 }) {
-	return preview.journey === "team" ? (
-		<TeamConfirmation preview={preview} />
+function Confirmation(props: ConfirmationProps) {
+	return props.preview.journey === "team" ? (
+		<TeamConfirmation {...props} />
 	) : (
-		<AddDeviceConfirmation preview={preview} />
+		<AddDeviceConfirmation {...props} />
+	);
+}
+
+function SenderConfirmation({
+	state,
+	preview,
+}: {
+	state: { adminAddsAccess: boolean };
+	preview: RecipientOnboardingPreviewV1;
+}) {
+	return (
+		<Confirmation preview={preview} reader={state.adminAddsAccess ? "admin_managed" : "sender"} />
 	);
 }
 
@@ -293,7 +336,7 @@ function RecipientNameConfirmation({
 }) {
 	return (
 		<section aria-labelledby="recipient-onboarding-name-title">
-			<h3 id="recipient-onboarding-name-title">Who will receive access</h3>
+			<h3 id="recipient-onboarding-name-title">Who is accepting</h3>
 			<label className="field" htmlFor="recipient-onboarding-name">
 				<span>Identity display name</span>
 				<input
@@ -455,6 +498,13 @@ const ACCEPTANCE_TITLES: Record<RecipientAcceptance["kind"], string> = {
 	connection: "Device connected",
 };
 
+const ACCEPTED_NEXT_STEPS: Record<CreateKind, string> = {
+	team_member:
+		"If an admin manages access in this group, sign in on this device next, under My Account in Sharing. Then the admin adds you on the Team.",
+	add_device:
+		"If an admin manages access in this group, sign in on this device next, under My Account in Sharing. The admin may also need to include it.",
+};
+
 function acceptanceTitle(result: RecipientAcceptance): string {
 	if (result.approvalPending) return "Join request sent";
 	return ACCEPTANCE_TITLES[result.kind];
@@ -463,9 +513,11 @@ function acceptanceTitle(result: RecipientAcceptance): string {
 function RecipientAcceptanceResult({ result }: { result: RecipientAcceptance }) {
 	const title = acceptanceTitle(result);
 	const showDetail = result.restartRequired || result.kind === "connection";
+	const nextSteps = result.kind === "connection" ? null : ACCEPTED_NEXT_STEPS[result.kind];
 	const describedBy =
 		[
 			showDetail ? "recipient-invitation-result-detail" : null,
+			nextSteps ? "recipient-invitation-result-next" : null,
 			result.deliveryPending ? "recipient-invitation-result-delivery" : null,
 		]
 			.filter(Boolean)
@@ -484,6 +536,7 @@ function RecipientAcceptanceResult({ result }: { result: RecipientAcceptance }) 
 			<div className="recipient-policy-invitation-result-copy">
 				<h3 id="recipient-invitation-result-title">{title}</h3>
 				{showDetail ? <p id="recipient-invitation-result-detail">{result.detail}</p> : null}
+				{nextSteps ? <p id="recipient-invitation-result-next">{nextSteps}</p> : null}
 				{result.deliveryPending ? (
 					<p className="small" id="recipient-invitation-result-delivery">
 						Existing shared Projects do not sync to this device until the Project owner’s device
@@ -537,6 +590,7 @@ function useInvitationDialogState(teams: RecipientPolicyIntentGraphV1["teams"]) 
 
 function useInvitationReviewState() {
 	const [preview, setPreview] = useState<RecipientOnboardingPreviewV1 | null>(null);
+	const [adminAddsAccess, setAdminAddsAccess] = useState(false);
 	const [inspected, setInspected] = useState<InspectInviteResult | null>(null);
 	const [projectAcceptance, setProjectAcceptance] = useState<ProjectShareAcceptance | null>(null);
 	const [recipientAcceptance, setRecipientAcceptance] = useState<RecipientAcceptance | null>(null);
@@ -546,6 +600,8 @@ function useInvitationReviewState() {
 	return {
 		preview,
 		setPreview,
+		adminAddsAccess,
+		setAdminAddsAccess,
 		inspected,
 		setInspected,
 		projectAcceptance,
@@ -645,6 +701,7 @@ async function reviewCreateInvitation(state: InvitationState): Promise<void> {
 	try {
 		const result = await api.previewRecipientInvite(request(state.kind, state.targetId));
 		state.setPreview(result.preview);
+		state.setAdminAddsAccess(result.admin_adds_access === true);
 		state.setStatus("Review ready. Confirm the invitation details.");
 	} catch (cause) {
 		state.setError(errorMessage(cause, "Unable to review this invitation."));
@@ -812,7 +869,7 @@ function recipientAcceptanceFor(
 		restartRequired,
 		detail:
 			inspected.kind === "team_member"
-				? "Restart codemem to finish joining this Team."
+				? "Restart codemem to finish accepting this invitation."
 				: "Restart codemem to finish adding this device.",
 		deliveryPending:
 			inspected.kind === "add_device" && (inspected.onboarding?.projects?.length ?? 0) > 0,
@@ -1024,9 +1081,9 @@ function InvitationDialogReview({ state }: { state: InvitationState }) {
 		: "";
 	return (
 		<>
-			{state.preview ? <Confirmation preview={state.preview} /> : null}
+			{state.preview ? <SenderConfirmation state={state} preview={state.preview} /> : null}
 			{recipientPreview && !state.recipientAcceptance ? (
-				<Confirmation preview={recipientPreview} />
+				<Confirmation preview={recipientPreview} reader="invited" />
 			) : null}
 			{state.inspected?.kind === "team_member" && !state.recipientAcceptance ? (
 				<RecipientNameConfirmation
@@ -1063,6 +1120,26 @@ function InvitationDialogReview({ state }: { state: InvitationState }) {
 	);
 }
 
+function CreatedInvitation({
+	state,
+	actions,
+}: {
+	state: InvitationState;
+	actions: InvitationActions;
+}) {
+	return (
+		<div>
+			<p>Share the invitation with the recipient.</p>
+			{state.adminAddsAccess && state.kind === "team_member" ? (
+				<p>After they accept and sign in, open Devices on the Team and choose Add person.</p>
+			) : null}
+			<button className="settings-button" onClick={() => void actions.copy()} type="button">
+				Copy invitation
+			</button>
+		</div>
+	);
+}
+
 function InvitationDialogMessages({
 	state,
 	actions,
@@ -1072,14 +1149,7 @@ function InvitationDialogMessages({
 }) {
 	return (
 		<>
-			{state.created ? (
-				<div>
-					<p>Share the invitation with the recipient.</p>
-					<button className="settings-button" onClick={() => void actions.copy()} type="button">
-						Copy invitation
-					</button>
-				</div>
-			) : null}
+			{state.created ? <CreatedInvitation actions={actions} state={state} /> : null}
 			{state.inspected?.kind === "legacy_team_invite" && !state.recipientAcceptance ? (
 				<p>{CONNECTION_ONLY_NOTE}</p>
 			) : null}

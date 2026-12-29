@@ -233,7 +233,7 @@ it("previews and creates a Team-member invitation with the exact reviewed reques
 		expect(dialog.textContent).toContain("41 existing memories and future activity"),
 	);
 	expect(dialog.textContent).toContain(
-		"Future Projects shared with this Team will also be inherited",
+		"Team members also get Projects that are shared with the Team later",
 	);
 	expect(dialog.textContent).toContain("No other Projects will be shared through this invitation");
 	expect(dialog.textContent).toContain(escapedName);
@@ -264,7 +264,7 @@ it("groups worktree names and memory counts when creating a Team invitation", as
 	const dialog = document.querySelector('[role="dialog"]');
 	if (!dialog) throw new Error("dialog missing");
 	act(() => button("Review invitation", dialog).click());
-	await vi.waitFor(() => expect(dialog.textContent).toContain("Current Projects for"));
+	await vi.waitFor(() => expect(dialog.textContent).toContain("Projects shared with"));
 	expectGroupedProjectList(dialog);
 	act(() => button("Create invitation", dialog).click());
 	await vi.waitFor(() => expect(api.createRecipientInvite).toHaveBeenCalledOnce());
@@ -294,7 +294,7 @@ it("groups worktree names and memory counts when reviewing a Team invitation", a
 		textarea.dispatchEvent(new Event("input", { bubbles: true }));
 	});
 	act(() => button("Review invitation", dialog).click());
-	await vi.waitFor(() => expect(dialog.textContent).toContain("Current Projects for"));
+	await vi.waitFor(() => expect(dialog.textContent).toContain("Projects shared with"));
 	expectGroupedProjectList(dialog);
 	act(() => button("Accept invitation", dialog).click());
 	await vi.waitFor(() => expect(api.importCoordinatorInvite).toHaveBeenCalledOnce());
@@ -426,7 +426,7 @@ it("persists a Team completion, prevents repeat acceptance, and resets after clo
 		textarea.dispatchEvent(new Event("input", { bubbles: true }));
 	});
 	act(() => button("Review invitation", dialog).click());
-	await vi.waitFor(() => expect(dialog.textContent).toContain("Current Projects for"));
+	await vi.waitFor(() => expect(dialog.textContent).toContain("Projects shared with"));
 	expect(dialog.querySelector('[role="status"]')?.textContent).toBe(
 		"Review ready. Confirm before accepting.",
 	);
@@ -487,7 +487,7 @@ it("requires a human Identity name before accepting a Team invitation", async ()
 		textarea.dispatchEvent(new Event("input", { bubbles: true }));
 	});
 	act(() => button("Review invitation", dialog).click());
-	await vi.waitFor(() => expect(dialog.textContent).toContain("Current Projects for"));
+	await vi.waitFor(() => expect(dialog.textContent).toContain("Projects shared with"));
 
 	const recipientName = dialog.querySelector<HTMLInputElement>("#recipient-onboarding-name");
 	if (!recipientName) throw new Error("recipient Identity name field missing");
@@ -537,18 +537,20 @@ it("surfaces restart guidance when Team acceptance enables sync", async () => {
 		textarea.dispatchEvent(new Event("input", { bubbles: true }));
 	});
 	act(() => button("Review invitation", dialog).click());
-	await vi.waitFor(() => expect(dialog.textContent).toContain("Current Projects for"));
+	await vi.waitFor(() => expect(dialog.textContent).toContain("Projects shared with"));
 	act(() => button("Accept invitation", dialog).click());
 
 	await vi.waitFor(() =>
-		expect(dialog.textContent).toContain("Restart codemem to finish joining this Team."),
+		expect(dialog.textContent).toContain("Restart codemem to finish accepting this invitation."),
 	);
 	expect(dialog.outerHTML).not.toContain("/Users/private-user/secret-project");
 	const result = dialog.querySelector<HTMLElement>("#recipient-invitation-result");
 	if (!result) throw new Error("Team restart completion missing");
 	expect(result.classList.contains("recipient-policy-invitation-result")).toBe(true);
 	expect(result.getAttribute("aria-labelledby")).toBe("recipient-invitation-result-title");
-	expect(result.getAttribute("aria-describedby")).toBe("recipient-invitation-result-detail");
+	expect(result.getAttribute("aria-describedby")).toBe(
+		"recipient-invitation-result-detail recipient-invitation-result-next",
+	);
 	expect(
 		result.querySelector(".recipient-policy-invitation-result-mark")?.getAttribute("aria-hidden"),
 	).toBe("true");
@@ -585,7 +587,7 @@ it("keeps unknown recipient-import errors generic", async () => {
 		textarea.dispatchEvent(new Event("input", { bubbles: true }));
 	});
 	act(() => button("Review invitation", dialog).click());
-	await vi.waitFor(() => expect(dialog.textContent).toContain("Current Projects for"));
+	await vi.waitFor(() => expect(dialog.textContent).toContain("Projects shared with"));
 	act(() => button("Accept invitation", dialog).click());
 
 	await vi.waitFor(() =>
@@ -1361,4 +1363,54 @@ it("stays on the landing when there is no Team to invite to", () => {
 	act(() => requestInvitationCreate("team_member"));
 
 	expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it.each([true, false])(
+	"tells the sender what follows acceptance when an admin adds access: %s",
+	async (adminAddsAccess) => {
+		vi.mocked(api.previewRecipientInvite).mockResolvedValue({
+			kind: "team_member",
+			preview: teamPreview,
+			admin_adds_access: adminAddsAccess,
+		});
+		mount();
+		act(() => button("Invite Team member").click());
+		const dialog = document.querySelector('[role="dialog"]');
+		if (!dialog) throw new Error("dialog missing");
+		act(() => button("Review invitation", dialog).click());
+
+		await vi.waitFor(() => expect(dialog.textContent).toContain("Team members also get"));
+
+		expect(dialog.textContent?.includes("gives no access by itself")).toBe(adminAddsAccess);
+		expect(dialog.textContent).not.toContain("If an admin manages access");
+	},
+);
+
+it("doesn't promise the invited person access on acceptance", async () => {
+	vi.mocked(api.inspectCoordinatorInvite).mockResolvedValue({
+		kind: "team_member",
+		recipient_name: "Local Identity",
+		device_name: "Work Laptop",
+		onboarding: teamPreview,
+	});
+	vi.mocked(api.importCoordinatorInvite).mockResolvedValue({ status: "accepted" });
+	mount();
+	act(() => button("Review invitation").click());
+	const textarea = document.querySelector<HTMLTextAreaElement>("textarea");
+	const dialog = document.querySelector('[role="dialog"]');
+	if (!textarea || !dialog) throw new Error("dialog missing");
+	act(() => {
+		textarea.value = "team-member-invite";
+		textarea.dispatchEvent(new Event("input", { bubbles: true }));
+	});
+	act(() => button("Review invitation", dialog).click());
+	await vi.waitFor(() =>
+		expect(dialog.textContent).toContain("Accepting may not give you access right away"),
+	);
+
+	act(() => button("Accept invitation", dialog).click());
+
+	await vi.waitFor(() =>
+		expect(dialog.textContent).toContain("Then the admin adds you on the Team."),
+	);
 });

@@ -1286,13 +1286,27 @@ Host/Origin, or CSRF protections with ad hoc console or SSH instructions.
 The normal flow is **Projects → Sharing → Devices → Health**, not manual pairing. Inside **Sharing**, open **Teams** when you want to manage ongoing Team membership and inherited Project access:
 
 - **Team onboarding** — create or join a Team when people will collaborate over time.
-  - Accepting the Team invitation links the recipient's Identity and device and inherits every current and future Project assigned to that Team.
+  - Accepting the Team invitation links the recipient's Identity and device. Team members get every current and future Project assigned to that Team, unless an admin manages access in the group (see [When an admin manages access](#when-an-admin-manages-access)).
   - The invitation does not create Project-to-Team assignments. Manage those separately, and review the Team's Projects before sending or accepting the invitation.
   - Team invitation previews group matching Project display names into one row, combine their memory counts, and show how many distinct Project identities the row covers. This summary does not merge Project identities or change access; matching names alone do not prove that repositories are the same.
 - **Direct Project sharing** — **Share exact Projects** invites one Identity to exact Projects without adding the recipient to the Team. These invitations are [paused in 0.52](#share-exact-projects).
 - **Add device** — invite another device for an existing Identity and review the Projects it will inherit from that Identity's direct and Team access.
 
 Team membership organizes people and devices, but it is not permission to every Project—only Projects explicitly assigned to that Team. Project access remains explicit and uses canonical Project identity.
+
+#### When an admin manages access
+
+In a group whose Spaces the coordinator manages, accepting an invitation gives no
+access by itself. To bring a new person into a Team:
+
+1. The admin creates a Team invitation and sends it.
+2. The new person accepts it on their device.
+3. The new person [signs in with Google](#sign-in-with-google-on-a-device) on that
+   device.
+4. The admin opens **Devices** on the Team, chooses **Add person**, and adds them.
+   In a Team that takes reviewed devices only, the admin also includes the device.
+
+Their device gets the Team's Spaces after step 4.
 
 Local Identity suggestions are optional: no action is needed to preserve your current setup. They collect under one line above the Projects table, such as **2 optional sharing suggestions**, which opens to list them. The **Sharing review** card above **Projects** lists only the items that need a decision, and it's hidden when there are none. **Review this suggestion** shows the recorded evidence. **Apply** records the selected review decision only; it does not grant or revoke access, assign an Identity, or change project mappings. Recording a local preference does not remove existing recipients. Use **Update sharing** in the project list to change recipients explicitly, or **Devices** for Identity and device setup; these actions are not review responses. If the suggested action requires input elsewhere, choose a review response before applying anything. Select items with their checkboxes, or every ready item with **Select all ready decisions**, then choose **Apply selected**.
 
@@ -1424,7 +1438,7 @@ When you remove someone from a Project, their devices receive nothing more from 
 
 Open **Sharing → Invitations → Review an invite** and paste any code you received. Sharing reviews it and shows what accepting it does:
 
-- **Team and add-device invitations** show the Projects you will receive before you accept.
+- **Team and add-device invitations** show the Projects the invitation concerns before you accept. Accepting may not give you access right away. See [When an admin manages access](#when-an-admin-manages-access).
 - **An invitation to specific Projects** can't be accepted in 0.52. Sharing says so and changes nothing. See [Share exact Projects](#share-exact-projects).
 - **A device pairing code** belongs in **Devices**. Choose **Review in Devices**. Devices opens its pairing form with the code already filled in, so you can check the other device before trusting it.
 - **An older connection-only code** connects this device to a coordinator group. It shares no Projects and adds you to no Team. If the group needs an admin's approval, Sharing says the join request was sent. codemem 0.50 no longer creates these codes, and 0.51 stops accepting them. If someone sends you one after you upgrade to 0.51, ask them for a Team invitation instead.

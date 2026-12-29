@@ -310,6 +310,7 @@ export type {
 import { and, desc, eq, ne } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { type Context, Hono } from "hono";
+import { adoptedOf } from "../adopted-group-gate.js";
 import { queryBool, queryInt, safeJsonList } from "../helpers.js";
 import { networkAdminRefused } from "../network-admin-guard.js";
 import type { InMemoryRequestRateLimiter } from "../request-rate-limit.js";
@@ -7766,6 +7767,36 @@ export function previewRecipientInvitation(
 }
 
 /**
+ * Whether an admin gives access after the invitation is accepted, because the
+ * invitation's group has its Spaces managed by the coordinator (an adopted group).
+ * False when the group can't be resolved: creating the invitation reports why.
+ */
+async function invitationNeedsAdminAccess(store: MemoryStore, body: Record<string, unknown>) {
+	try {
+		const config = readCoordinatorSyncConfig();
+		const kind = recipientInviteKind(body.kind ?? body.invite_kind);
+		const groupId = recipientInvitationGroup(store, {
+			body,
+			kind,
+			targetId: recipientInvitationTarget(store, body, kind),
+			config,
+			status: coordinatorAdminStatusPayload(config),
+		});
+		return groupId ? (await adoptedOf(store, config, [groupId])).length > 0 : false;
+	} catch {
+		return false;
+	}
+}
+
+/** The Viewer's preview, which also says what follows acceptance. */
+async function previewWithNextSteps(store: MemoryStore, body: Record<string, unknown>) {
+	const outcome = previewRecipientInvitation(store, body);
+	if (outcome.httpStatus !== 200) return outcome;
+	const adminAddsAccess = await invitationNeedsAdminAccess(store, body);
+	return { ...outcome, body: { ...outcome.body, admin_adds_access: adminAddsAccess } };
+}
+
+/**
  * The group a recipient invitation goes through. A Team's first invitation
  * binds it on the coordinator, so a Team whose group is known goes only through
  * that group; anything else uses the requested or configured group.
@@ -8416,7 +8447,7 @@ export function syncRoutes(
 	app.post("/api/sync/recipient-policy/v1/invites/preview", async (c) => {
 		const body = await parseViewerJsonBody(c);
 		if (!body) return c.json({ error: "request_invalid" }, 400);
-		const outcome = previewRecipientInvitation(getStore(), body);
+		const outcome = await previewWithNextSteps(getStore(), body);
 		return c.json(outcome.body, outcome.httpStatus);
 	});
 
@@ -9372,7 +9403,7 @@ export function syncRoutes(
 						restart_required: true,
 						detail: projectInvite
 							? "The invitation was accepted and sync was enabled. Restart codemem to start the sync service; Project setup remains pending until the first sync finishes."
-							: "The invitation was accepted and sync was enabled. Restart codemem to start the sync service and receive the reviewed Projects.",
+							: "The invitation was accepted and sync was enabled. Restart codemem to start the sync service.",
 					},
 					200,
 				);
