@@ -211,6 +211,7 @@ export {
 	RemoteCoordinatorRequestError,
 	readCoordinatorGroupAccess,
 	readCoordinatorRefusesJobEndings,
+	readGroupAccessForInvitations,
 } from "./coordinator-actions.js";
 export {
 	CoordinatorAdminRefusedError,

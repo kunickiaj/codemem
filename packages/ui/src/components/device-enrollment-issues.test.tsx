@@ -356,6 +356,11 @@ describe("DeviceEnrollmentIssues guidance", () => {
 			"Team membership conflict",
 			"Review the existing Team membership before accepting the invitation.",
 		],
+		[
+			"team_group_state_unknown",
+			"Invitation on hold",
+			"This device can't add the person to the Team yet. It tries again at the next check.",
+		],
 	])("explains %s with a reason and next action", async (code, reason, guidance) => {
 		// Arrange
 		respond(payload([issue({ code })]));

@@ -1126,13 +1126,36 @@ export async function readCoordinatorGroupAccess(
 	db: Database,
 	opts: { coordinatorUrl: string; adminSecret: string; groupId: string },
 ): Promise<GroupAccessState | null> {
+	const state = await askForGroupAccess(db, opts);
+	return state === "not_reported" ? null : state;
+}
+
+/**
+ * The group's state for what an accepted Team invitation may do. A coordinator that answers
+ * without a state doesn't have adoption yet, so its group is `open`, unless this device has
+ * recorded the group as adopted. Null when no usable answer came.
+ */
+export async function readGroupAccessForInvitations(
+	db: Database,
+	opts: { coordinatorUrl: string; adminSecret: string; groupId: string },
+): Promise<GroupAccessState | null> {
+	const state = await askForGroupAccess(db, opts);
+	return state === "not_reported" ? "open" : state;
+}
+
+async function askForGroupAccess(
+	db: Database,
+	opts: { coordinatorUrl: string; adminSecret: string; groupId: string },
+): Promise<GroupAccessState | "not_reported" | null> {
 	const group = { coordinatorUrl: opts.coordinatorUrl, groupId: opts.groupId.trim() };
 	if (isAdoptedCoordinatorGroup(db, group)) return "adopted";
-	const answer = (await askForSpaceList(opts))?.group_access;
+	const list = await askForSpaceList(opts);
+	const answer = list?.group_access;
 	if (answer === "adopted") rememberAdoptedCoordinatorGroup(db, group);
 	// Another read can have recorded the adoption while this one waited.
 	if (isAdoptedCoordinatorGroup(db, group)) return "adopted";
-	return answer === "open" || answer === "frozen" ? answer : null;
+	if (answer === "open" || answer === "frozen") return answer;
+	return answer === undefined && Array.isArray(list?.items) ? "not_reported" : null;
 }
 
 export async function coordinatorCreateScopeAction(opts: {

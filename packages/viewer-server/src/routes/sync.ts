@@ -197,6 +197,7 @@ import {
 	readCodememConfigFile,
 	readCoordinatorGroupAccess,
 	readCoordinatorSyncConfig,
+	readGroupAccessForInvitations,
 	readPairingInstanceId,
 	readSavedProjectNames,
 	readShownRepositoryIdentitySnapshot,
@@ -2127,6 +2128,7 @@ interface ConfiguredCoordinatorEnrollmentOptions {
 		adminSecret: string;
 	}) => Promise<CoordinatorTeamMemberRemoval[]>;
 	readTeamGroupBindings?: typeof coordinatorReadTeamGroupBindingsAction;
+	readGroupAccess?: typeof readGroupAccessForInvitations;
 	reconcileSnapshot?: (
 		input: Parameters<typeof reconcileCoordinatorEnrollmentSnapshot>[1],
 	) => CoordinatorEnrollmentReconcileResult | Promise<CoordinatorEnrollmentReconcileResult>;
@@ -2234,10 +2236,10 @@ async function completeCoordinatorEnrollment(
 }
 
 /**
- * The group's Team member removals and the coordinator's binding of each Team
- * this check handles, each undefined when its read fails. Read after the
- * invitations: a removal recorded between the reads is still applied, so no
- * invitation in this snapshot restores that member. A failed read still
+ * The group's Team member removals, the coordinator's binding of each Team
+ * this check handles, and whether the group is adopted, each empty when its
+ * read fails. Read after the invitations: a removal recorded between the reads
+ * is still applied, so no invitation in this snapshot restores that member. A failed read still
  * reconciles devices, but grants no Team access from an invitation, and
  * reconciliation reports each invitation it held back. Each Team's group comes
  * from its coordinator, never from its invitations.
@@ -2268,7 +2270,12 @@ async function readTeamEvidence(
 		teamIds.length === 0
 			? []
 			: await readBindings({ remoteUrl, adminSecret, teamIds }).catch(() => undefined);
-	return { teamMemberRemovals, teamGroupBindings };
+	const readAccess = options.readGroupAccess ?? readGroupAccessForInvitations;
+	const groupAccess =
+		input.invites.length === 0
+			? null
+			: await readAccess(store.db, { coordinatorUrl: remoteUrl, adminSecret, groupId });
+	return { teamMemberRemovals, teamGroupBindings, groupAccess };
 }
 
 async function reconcileConfiguredCoordinatorGroup(
@@ -2310,7 +2317,7 @@ async function reconcileConfiguredCoordinatorGroup(
 		);
 		stage = "list_consumed_team_invites";
 		const invites = await listInvites({ groupId, remoteUrl, adminSecret });
-		const { teamMemberRemovals, teamGroupBindings } = await readTeamEvidence(store, options, {
+		const teamEvidence = await readTeamEvidence(store, options, {
 			groupId,
 			remoteUrl,
 			adminSecret,
@@ -2325,8 +2332,7 @@ async function reconcileConfiguredCoordinatorGroup(
 				groupId,
 				enrollments,
 				consumedTeamInvites: invites,
-				teamMemberRemovals,
-				teamGroupBindings,
+				...teamEvidence,
 				localDeviceId: store.deviceId,
 			}),
 		};

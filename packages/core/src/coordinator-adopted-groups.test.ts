@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	readCoordinatorGroupAccess,
 	readCoordinatorRefusesJobEndings,
+	readGroupAccessForInvitations,
 } from "./coordinator-actions.js";
 import {
 	isAdoptedCoordinatorGroup,
@@ -67,6 +68,31 @@ describe("readCoordinatorGroupAccess", () => {
 		later();
 
 		expect(await readCoordinatorGroupAccess(db, ask)).toBe("adopted");
+	});
+});
+
+describe("readGroupAccessForInvitations", () => {
+	it.each([
+		["open", { items: [], group_access: "open" }, 200, "open"],
+		["frozen", { items: [], group_access: "frozen" }, 200, "frozen"],
+		["adopted", { items: [], group_access: "adopted" }, 200, "adopted"],
+		["an older coordinator, without a state", { items: [] }, 200, "open"],
+		["a state it doesn't know", { items: [], group_access: "closed" }, 200, null],
+		["an empty state", { items: [], group_access: null }, 200, null],
+		["an answer without the list", {}, 200, null],
+		["an error", { items: [] }, 500, null],
+	] as const)("reads %s", async (_name, body, status, state) => {
+		answers(body, status);
+
+		expect(await readGroupAccessForInvitations(db, ask)).toBe(state);
+		expect(isAdoptedCoordinatorGroup(db, group)).toBe(state === "adopted");
+	});
+
+	it("stays adopted when an older coordinator answers later", async () => {
+		rememberAdoptedCoordinatorGroup(db, group);
+		answers({ items: [] });
+
+		expect(await readGroupAccessForInvitations(db, ask)).toBe("adopted");
 	});
 });
 

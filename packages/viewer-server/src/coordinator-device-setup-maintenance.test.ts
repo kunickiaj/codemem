@@ -9,6 +9,7 @@ import {
 	MemoryStore,
 	readAccountLinkDevice,
 	readCoordinatorSyncConfig,
+	rememberAdoptedCoordinatorGroup,
 	resolveKeyPaths,
 } from "@codemem/core";
 import Database from "better-sqlite3";
@@ -88,6 +89,7 @@ beforeEach(() => {
 			calls.push("removals");
 			return [];
 		}),
+		readGroupAccess: async () => "open",
 		reconcileSnapshot: vi.fn(() => {
 			calls.push("reconcile");
 			return { devicesAdded: 0, membershipsAdded: 0, identitiesAdded: 0, unchanged: 1, issues: [] };
@@ -656,6 +658,70 @@ it.each([
 		const granted = body === "this-group" ? 1 : 0;
 		expect(bindings, label).toHaveBeenCalledOnce();
 		expect(result, label).toMatchObject({ failedGroups: 0, membershipsAdded: granted });
+	},
+);
+
+it.each([
+	["not adopted", 200, { items: [], group_access: "open" }, false, "active"],
+	["an older coordinator, which has no state", 200, { items: [] }, false, "active"],
+	["adopted", 200, { items: [], group_access: "adopted" }, false, "revoked"],
+	["an older coordinator, after this device saw the adoption", 200, { items: [] }, true, "revoked"],
+	["being adopted", 200, { items: [], group_access: "frozen" }, false, undefined],
+	["a failed read", 503, { error: "unavailable" }, false, undefined],
+] as const)(
+	"asks for the group's state after the invitations, and lets it decide what they do: %s",
+	async (label, status, body, seenAdopted, membership) => {
+		// Arrange: an accepted invitation for a Team of this group.
+		const group = { coordinatorUrl: "https://coord.example.test", groupId: "group-a" };
+		if (seenAdopted) rememberAdoptedCoordinatorGroup(store.db, group);
+		store.db
+			.prepare(`INSERT INTO policy_teams(team_id, display_name, status, provenance, revision,
+		 migration_state, idempotency_key, created_at, updated_at)
+		 VALUES ('team-invited', 'Team', 'active', 'test', 'r1', 'user_managed', 'team', ?, ?)`)
+			.run(now, now);
+		options.completeDeviceSetup = vi.fn(async () => ({ kind: "complete" }));
+		options.listConsumedTeamInvites = vi.fn(async () => {
+			calls.push("invites");
+			return [
+				{
+					invite_id: "invite-team",
+					group_id: "group-a",
+					policy_team_id: "team-invited",
+					assigned_identity_id: "identity-invited",
+					recipient_actor_id: "identity-invited",
+					bound_device_id: "device-invited",
+					consumed_at: now,
+				},
+			];
+		});
+		options.readTeamGroupBindings = async () => [
+			{ team_id: "team-invited", state: "bound", group_id: "group-a" },
+		];
+		options.readGroupAccess = undefined;
+		options.reconcileSnapshot = undefined;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (url: string | URL) => {
+				if (!String(url).endsWith("/v1/admin/groups/group-a/scopes"))
+					throw new Error("Unexpected network request");
+				calls.push("state");
+				return Response.json(body, { status });
+			}),
+		);
+		// Act
+		const result = await reconcileConfiguredCoordinatorEnrollment(store, options);
+		// Assert
+		expect(result, label).toMatchObject({
+			failedGroups: 0,
+			membershipsAdded: membership === "active" ? 1 : 0,
+		});
+		expect(
+			store.db
+				.prepare("SELECT status FROM policy_team_memberships WHERE team_id = 'team-invited'")
+				.pluck()
+				.get(),
+		).toBe(membership);
+		if (!seenAdopted) expect(calls.indexOf("state")).toBeGreaterThan(calls.indexOf("invites"));
 	},
 );
 

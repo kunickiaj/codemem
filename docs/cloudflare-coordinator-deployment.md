@@ -339,6 +339,17 @@ answer counts as a failure, because the coordinator exposes nothing that proves 
 from before 0052, or a Worker deployed without the migration, therefore holds back new Team members on upgraded
 admin devices until the migration and Worker are in place. That is why the migration goes in before the Worker.
 
+In an adopted group, an accepted Team invitation doesn't make the person a member. The admin device records the
+person and their device, and an admin adds the person with
+`codemem coordinator team add-person <team> <person>`. To know whether the group is adopted, the Viewer reads its
+state after the invitations. If that read fails, or while the group is being adopted, the Viewer adds nobody from
+an invitation in that check, reports the invitation as on hold, and tries again at the next check. A coordinator
+that reports no state predates adoption, so its invitations still make members, unless the admin device has already
+seen the group as adopted.
+
+Another admin device doesn't learn that a person was added. If it refuses the devices of a person who is in the
+Team, for example because the person was removed from another Team, run the same `add-person` command on it.
+
 Removals take effect only on admin devices that run a version that reads them. Admin devices on 0.50.0-beta.2 or
 earlier ignore the list: they can still add a removed person back from an accepted invitation, and they keep
 serving that person's devices until the coordinator drops them from the Team's scopes. Upgrade every admin device
