@@ -206,6 +206,18 @@ export const EXCLUSIONS = [
 		reason: "local identity table of a device's own store",
 	},
 	{
+		file: "refused-memory-text.ts",
+		function: "count",
+		sql: /^INSERT INTO refused_memory_text\(peer_device_id, scope_id, entity_id, clock_rev,/u,
+		reason: "local memory store counts a memory it refused from a peer",
+	},
+	{
+		file: "refused-memory-text.ts",
+		function: "keepNewest",
+		sql: /^DELETE FROM refused_memory_text WHERE peer_device_id = @peer AND scope_id = @space /u,
+		reason: "local memory store trims its list of refused memories",
+	},
+	{
 		file: "coordinator-runtime.test.ts",
 		function: ["savePeerRotationSettings", ""],
 		sql: /^UPDATE sync_peers SET name = @name,/u,
