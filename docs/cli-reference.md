@@ -439,8 +439,8 @@ gets and who loses access, and ask before they save.
 - A device can also have direct access to a Space, as after an adoption.
   `exclude` removes that too: from Spaces with the Team's Projects
   without asking, from others after a question. `--keep-space <scope-id>` keeps one.
-- The choice is also recorded in this device's own review of the Team, which
-  decides what this device refuses.
+- Each admin device also records the choice in its own review of the Team, which
+  decides what that device refuses. See `add-person` below for when.
 - A change that would end a device's access only because the Team hasn't reviewed
   it isn't saved. Include that device in the same `include`.
 - When a device's key or owner changed since it was included, `exclude` can't
@@ -453,8 +453,9 @@ gets and who loses access, and ask before they save.
 Use `codemem coordinator team add-person <team> <person>` to add a person to a Team
 after an adoption. It shows who gains and loses access, and asks before it saves.
 After an adoption, accepting a Team invitation doesn't add the person: an admin does.
-Another admin device that still refuses the person's devices needs the same command.
-That helps only with Projects that this other device already records as shared with the Team.
+Every other admin device records the person and the device choices by itself, usually within
+a few minutes, while its Viewer or sync service runs. If it still refuses the person's devices
+after that, it doesn't record the Space's Projects as shared with the Team.
 The person can leave the Team only through a recorded removal, and a removed person
 can't be added again. In a Team that takes reviewed devices only, name their devices
 with `--include <device>`. Other devices of theirs wait. A change that would end a

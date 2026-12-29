@@ -12,6 +12,7 @@ import {
 	listTeamReviewDevices,
 	type MemoryStore,
 	readTeamDevices,
+	refreshDueTeamRosters,
 	reviewTeamDeviceChoices,
 	saveTeamDeviceChoices,
 	serializeRecipientPolicyTeamMutation,
@@ -109,21 +110,24 @@ async function managedGroup(coordinator: Coordinator, teamId: string): Promise<s
 	return binding?.state === "bound" && adopted.includes(binding.group_id) ? binding.group_id : null;
 }
 
+/** How this device asks the coordinator, or null when it has no key to sign with. */
+function signedTarget({ store, remoteUrl, adminSecret }: Coordinator) {
+	const identity = daemonSigningIdentity(store);
+	if (!identity) return null;
+	const { localDeviceId: deviceId, keysDir } = identity;
+	return { remoteUrl, adminSecret, device: { deviceId, dbPath: store.dbPath, keysDir } };
+}
+
 async function openTeam(coordinator: Coordinator, teamId: string) {
 	const groupId = await managedGroup(coordinator, teamId);
 	if (!groupId) return null;
 	const { store, remoteUrl, adminSecret } = coordinator;
-	const identity = daemonSigningIdentity(store);
-	if (!identity) throw new Refused("no_device_key");
-	const device = {
-		deviceId: identity.localDeviceId,
-		dbPath: store.dbPath,
-		keysDir: identity.keysDir,
-	};
+	const target = signedTarget(coordinator);
+	if (!target) throw new Refused("no_device_key");
 	const admin = { remoteUrl, adminSecret, groupId };
 	const enrolled = await coordinatorListDevicesAction({ ...admin, includeDisabled: true });
 	return {
-		context: { target: { remoteUrl, adminSecret, device }, db: store.db },
+		context: { target, db: store.db },
 		team: { groupId, teamId },
 		admin,
 		store,
@@ -527,6 +531,20 @@ async function commit(opened: OpenTeam, body: Record<string, unknown> | null) {
 		/** The name of the added person, when this device couldn't record them in the Team. */
 		unrecordedPerson: person && isUnrecorded(person.identityId) ? person.name : null,
 	};
+}
+
+/** The service's turn: reads the Teams of the adopted groups again. It never throws. */
+export async function refreshTeamRosterCopies(
+	store: MemoryStore,
+	options: SpaceAccessRouteOptions = {},
+): Promise<void> {
+	try {
+		const coordinator = coordinatorFor(() => store, options);
+		const target = coordinator && signedTarget(coordinator);
+		if (target) await refreshDueTeamRosters({ target, db: store.db }, coordinator.groups);
+	} catch {
+		// Maintenance goes on. The next turn tries again.
+	}
 }
 
 export function teamAccessRoutes(getStore: StoreFactory, options: SpaceAccessRouteOptions = {}) {

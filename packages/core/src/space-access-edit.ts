@@ -30,6 +30,7 @@ import {
 	type SpaceAccessChange,
 	SpaceAccessChangeError,
 } from "./space-access-entries.js";
+import { refreshTeamRosters } from "./team-roster-copy.js";
 
 /*
  * The one way for an admin device to change which devices, people and Teams have a Space of an
@@ -78,6 +79,8 @@ export interface SpaceAccessReview {
 		/** Without one, no Team or person can cover the device. */
 		readonly hasOwnershipRecord: boolean;
 	}[];
+	/** The Teams that the Space starts or stops naming. */
+	readonly changedTeamIds: readonly string[];
 	/** The Teams that the change adds. */
 	readonly addedTeams: readonly SharedTeam[];
 	/**
@@ -245,6 +248,7 @@ async function reviewSpace(
 		projects: preview.projects,
 		replacedDeviceIds,
 		keptOwnEntries: addsPeople ? keptOwnEntries(view, edit) : [],
+		changedTeamIds: [...teamIds, ...(change.removeTeamIds ?? [])],
 		addedTeams: preview.teams
 			? previewedTeams(preview.teams, teamIds)
 			: await readAddedTeams(target, change.groupId, teamIds),
@@ -427,11 +431,12 @@ export async function saveSpaceAccess(
 	for (const review of spaces) {
 		const { scopeId } = review.edit;
 		const isStopped = outcomes.some(({ state }) => state !== "saved");
-		outcomes.push(
-			isStopped
-				? { scopeId, state: "not_started" }
-				: await saveSpace(context, review, { confirmation, answerRequired }),
-		);
+		const outcome: SpaceSaveOutcome = isStopped
+			? { scopeId, state: "not_started" }
+			: await saveSpace(context, review, { confirmation, answerRequired });
+		if (outcome.state === "saved")
+			await refreshTeamRosters(context, review.edit.groupId, review.changedTeamIds);
+		outcomes.push(outcome);
 	}
 	return outcomes;
 }

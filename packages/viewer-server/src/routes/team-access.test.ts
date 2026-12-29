@@ -16,8 +16,10 @@ import {
 	giveOwner,
 	storeRoster,
 } from "../../../core/src/adopted-coordinator-test-fixture.js";
+import { rememberAdoptedCoordinatorGroup } from "../../../core/src/coordinator-adopted-groups.js";
+import { linkTeamToCoordinatorGroup } from "../../../core/src/team-member-removal-test-fixtures.js";
 import { insertActor } from "../../../core/src/team-recovery-test-fixtures.js";
-import { teamAccessRoutes } from "./team-access.js";
+import { refreshTeamRosterCopies, teamAccessRoutes } from "./team-access.js";
 
 vi.mock("@codemem/core", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@codemem/core")>();
@@ -36,6 +38,7 @@ let directory: string;
 let store: MemoryStore;
 let coordinator: AdoptedCoordinator;
 let app: ReturnType<typeof teamAccessRoutes>;
+let options: NonNullable<Parameters<typeof teamAccessRoutes>[1]>;
 
 beforeEach(async () => {
 	directory = mkdtempSync(join(tmpdir(), "team-access-"));
@@ -53,14 +56,15 @@ beforeEach(async () => {
 	const { device, remoteUrl, adminSecret } = coordinator.target;
 	vi.stubEnv("CODEMEM_KEYS_DIR", device.keysDir);
 	store = new MemoryStore(device.dbPath);
-	app = teamAccessRoutes(() => store, {
+	options = {
 		readCoordinatorConfig: () =>
 			({
 				syncCoordinatorUrl: remoteUrl,
 				syncCoordinatorAdminSecret: adminSecret,
 				syncCoordinatorGroups: ["group-a"],
 			}) as never,
-	});
+	};
+	app = teamAccessRoutes(() => store, options);
 });
 
 afterEach(() => {
@@ -107,6 +111,25 @@ it("says when this device hasn't recorded an inclusion that the coordinator has"
 	await expect(response.json()).resolves.toMatchObject({
 		devices: [{ deviceId: "phone", recordedHere: false }],
 	});
+});
+
+it("reads the group's Teams on the service's turn", async () => {
+	const group = { coordinatorId: coordinator.target.remoteUrl, groupId: "group-a" };
+	const teamId = linkTeamToCoordinatorGroup(store.db, { candidateId: "team-a", ...group });
+	knowAda();
+	store.db.prepare("UPDATE policy_teams SET team_id = ?").run(teamId);
+	coordinator.db
+		.prepare("INSERT INTO coordinator_team_group_bindings VALUES (?, 'group-a', 'then', 'admin')")
+		.run(teamId);
+	await storeRoster(coordinator, { groupId: "group-a", teamId }, { people: ["ada"] });
+	rememberAdoptedCoordinatorGroup(store.db, {
+		coordinatorUrl: group.coordinatorId,
+		groupId: "group-a",
+	});
+
+	await refreshTeamRosterCopies(store, options);
+
+	expect(localMembers()).toEqual(["ada"]);
 });
 
 it("says a Team that the coordinator doesn't connect isn't managed", async () => {
