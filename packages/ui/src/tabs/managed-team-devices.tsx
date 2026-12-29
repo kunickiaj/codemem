@@ -238,7 +238,7 @@ function SpaceChange({ space }: { space: TeamSpaceChange }) {
 			<Devices devices={space.loses} label="Loses access permanently:" />
 			<Devices devices={space.losesForNow} label="Loses access. An admin can give it back:" />
 			<Devices devices={space.staysRemoved} label="Stays removed from this Space:" />
-			<Devices devices={space.refusedHere} label="This device refuses:" />
+			<Devices devices={space.refusedHere} label="This device refuses to give access to:" />
 			{space.projects && space.projects.length > 0 ? (
 				<p className="space-access-project">Projects in this Space: {space.projects.join(", ")}</p>
 			) : null}

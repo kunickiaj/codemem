@@ -69,7 +69,7 @@ function spaceLines(
 			devices(space.staysRemoved),
 		),
 		...section(
-			"This device refuses:",
+			"This device refuses to give access to:",
 			refusedHereLines(
 				refusedHere.filter(({ scopeId }) => scopeId === space.scopeId),
 				names,

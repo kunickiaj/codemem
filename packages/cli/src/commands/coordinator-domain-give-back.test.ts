@@ -204,7 +204,9 @@ it("doesn't offer a device that this device refuses", async () => {
 		 VALUES ('https://git.example.test/acme/api.git', 'space-a', 'phone', 1, 'pending_revoke', 'then', 'then')`,
 	).run();
 	db.close();
-	expect(await giveBack()).toContain("This device refuses:\n  Work phone (phone): its access was");
+	expect(await giveBack()).toContain(
+		"This device refuses to give access to:\n  Work phone (phone): its access was",
+	);
 	expect(mocks.confirm).not.toHaveBeenCalled();
 	expect(members()).toEqual(["laptop"]);
 });

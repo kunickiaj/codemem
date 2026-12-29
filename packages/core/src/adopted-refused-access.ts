@@ -73,8 +73,9 @@ const PLAIN = /^\w[\w.:@/+=-]*$/u;
 const NO_COMMAND =
 	"No command is shown, because one of its IDs holds characters that a shell could read differently.";
 const THROUGH_OTHERS =
-	"No single command ends this: the Space admits the device through a person or a Team.";
-const LIST_UNREAD = "No command is shown, because this device couldn't read who the Space lists.";
+	"No single command ends this: the device has access through a person or a Team.";
+const LIST_UNREAD =
+	"No command is shown, because this device couldn't read who has access to the Space.";
 
 interface Admin {
 	readonly remoteUrl: string;

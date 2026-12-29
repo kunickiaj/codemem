@@ -409,7 +409,10 @@ const chooseDevices = (
 	});
 
 const addPersonCommand = () =>
-	teamCommand("add-person", "Add a person to a Team in an adopted group")
+	teamCommand(
+		"add-person",
+		"Add a person to a Team in a group whose access the coordinator manages",
+	)
 		.argument("<person>", "person ID")
 		.option("--include <device>", "include this device of the person", collect)
 		.action((team: string, person: string, options: Options) =>
@@ -424,9 +427,10 @@ const addPersonCommand = () =>
 
 export const buildCoordinatorTeamDeviceCommands = (): Command[] => [
 	addPersonCommand(),
-	teamCommand("devices", "Show which devices a Team includes, in an adopted group").action(
-		(team: string, options: Options) => run(team, options, show),
-	),
+	teamCommand(
+		"devices",
+		"Show which devices a Team includes, in a group whose access the coordinator manages",
+	).action((team: string, options: Options) => run(team, options, show)),
 	teamCommand("include", "Include devices in a Team")
 		.argument("<device...>", "device IDs")
 		.action((team: string, deviceIds: string[], options: Options) =>

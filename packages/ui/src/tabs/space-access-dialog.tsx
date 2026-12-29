@@ -457,7 +457,7 @@ function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 			<Names devices={preview.refusedHere} title="This device refuses to give access to" />
 			{refused ? <p className="small">To save, go back and unselect the refused devices.</p> : null}
 			<MissingReviews devices={needsReview} />
-			<Names devices={preview.gains} title="Gains access" />
+			<Names devices={preview.gains} title="Gets access" />
 			<Names
 				devices={loses}
 				note="Selecting a device again won't restore its access."
@@ -468,11 +468,7 @@ function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 				note="A Team excluded these or hasn't reviewed them. Adding one again won't give it access back. An admin can change that in the Team and then run codemem coordinator domain give-back, until this Space's access is edited again."
 				title="Loses access because of a Team"
 			/>
-			<Names
-				devices={preview.becomesPermanent}
-				note="Devices that lost access earlier can't get it back after you save."
-				title="Can't get this Space back after saving"
-			/>
+			<Names devices={preview.becomesPermanent} title="Can't get this Space back after saving" />
 			<Names devices={preview.deniedForGood} title="Can't be given access to this Space again" />
 			<Names devices={preview.withoutAccess} title="Still won't have access" />
 			<Names devices={preview.staysRemoved} title="Removed earlier, and still without access" />

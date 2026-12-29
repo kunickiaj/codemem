@@ -278,7 +278,9 @@ it("names a device that this device refuses, and doesn't offer to save", async (
 
 	const text = await access("--add-device", "phone");
 
-	expect(text).toContain("This device refuses:\n  Work phone (phone): its access was taken away");
+	expect(text).toContain(
+		"This device refuses to give access to:\n  Work phone (phone): its access was taken away",
+	);
 	expect(text).toContain("This device's own sharing records refuse phone. Nothing was saved.");
 	expect(process.exitCode).toBe(1);
 	expect(mocks.confirm).not.toHaveBeenCalled();
