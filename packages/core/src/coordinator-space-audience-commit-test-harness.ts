@@ -494,6 +494,112 @@ async function reviewedTeam(editor: Editor, name: string) {
 	return { teamId, member };
 }
 
+/**
+ * An ownership record never changes, so no release brings these about. The digest covers them all
+ * the same. `other` belongs to somebody else on the Team.
+ */
+const GAIN_CHANGES: [
+	string,
+	(
+		editor: Pick<Editor, "db" | "device">,
+		devices: { readonly gained: Device; readonly other: Device },
+	) => Promise<unknown>,
+][] = [
+	[
+		"has another key",
+		async ({ db, device }, { gained }) => {
+			const spare = await device("spare", { otherGroup: true, omitBinding: true });
+			const { publicKey, keyId, entry } = spare;
+			const keys = [publicKey, entry.keyFingerprint, keyId];
+			const columns = "public_key = ?, fingerprint = ?, key_id = ?";
+			await setEnrollment(db, gained.deviceId, columns, ...keys);
+			await setOwnership(db, gained, "key_id = ?", keyId);
+		},
+	],
+	[
+		"belongs to another person",
+		async ({ db }, { gained, other }) => {
+			await setEnrollment(db, gained.deviceId, "identity_id = ?", other.identityId);
+			await setOwnership(db, gained, "identity_id = ?", other.identityId);
+		},
+	],
+	[
+		"has another ownership record",
+		({ db }, { gained }) =>
+			setOwnership(db, gained, "binding_id = ?", `${gained.deviceId}-another`),
+	],
+];
+
+const setOwnership = (
+	db: AudienceFixture,
+	{ deviceId }: Device,
+	assignment: string,
+	value: string,
+) =>
+	db.query(
+		`UPDATE coordinator_device_ownership_bindings SET ${assignment} WHERE device_id = ?`,
+		value,
+		deviceId,
+	);
+
+const OWNERSHIP_TRIGGER = "coordinator_device_ownership_immutable_update";
+
+/** Lets `work` change ownership records, which the schema refuses. */
+async function withOwnershipChanges(db: AudienceFixture, work: () => Promise<void>) {
+	const [trigger] = (await db.query(
+		"SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = ?",
+		OWNERSHIP_TRIGGER,
+	)) as { sql: string }[];
+	if (!trigger) throw new Error("the ownership trigger is missing");
+	await db.query(`DROP TRIGGER ${OWNERSHIP_TRIGGER}`);
+	try {
+		await work();
+	} finally {
+		await db.query(trigger.sql);
+	}
+}
+
+function registerTeamGains(run: Run) {
+	const cells = GAIN_CHANGES.flatMap(([name, change]) =>
+		(["before the check", "between the check and the write"] as const).map((when) => ({
+			name,
+			change,
+			when,
+		})),
+	);
+	it.each(cells)(
+		"writes nothing when a device that gets access through a Team $name $when",
+		({ change, when }) =>
+			run(async (editor) => {
+				const { db, backend, device } = editor;
+				const [gained, other] = [await device("gained"), await device("other")];
+				const teamId = await editor.team(gained);
+				await db.query(
+					"INSERT INTO coordinator_team_members VALUES (?, ?)",
+					teamId,
+					other.identityId,
+				);
+				await withOwnershipChanges(db, async () => {
+					const request = await reviewed(editor, [team(teamId)]);
+					const makeChange = () => change(editor, { gained, other });
+					if (when === "before the check") await makeChange();
+					let before = await snapshot(db);
+					const batch: typeof backend.batch = async (statements) => {
+						if (when !== "before the check") await makeChange();
+						before = await snapshot(db);
+						return backend.batch(statements);
+					};
+					expect(await commitSpaceAudience({ ...backend, batch }, request)).toEqual(
+						refused("audience_plan_changed"),
+					);
+					expect(await snapshot(db)).toEqual(before);
+				});
+				const gains = [gained.deviceId, other.deviceId];
+				expect(await editor.edit([team(teamId)])).toMatchObject({ kind: "committed", gains });
+			}),
+	);
+}
+
 function registerGains(run: Run) {
 	it.each(OWNER_CHANGES)("writes nothing when a device with its own entry %s", (_name, change) =>
 		run(async (editor) => {
@@ -792,7 +898,10 @@ export function registerSpaceAudienceCommitTests(
 	describe("devices without access", () => registerSeveralSpaces(run));
 	describe("devices without access", () => registerRefusedDevices(run));
 	describe("stale plans", () => registerStale(run));
-	describe("devices that get access", () => registerGains(run));
+	describe("devices that get access", () => {
+		registerGains(run);
+		registerTeamGains(run);
+	});
 	describe("roster edits", () => {
 		registerRosterEdits(run);
 		registerOtherRosterEdits(run);

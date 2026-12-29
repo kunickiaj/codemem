@@ -17,6 +17,7 @@ import {
 } from "./coordinator-audience-derivation-test-harness.js";
 import type { AuthLinkStatement } from "./coordinator-auth-link.js";
 import type { DeviceRemovalBackend } from "./coordinator-device-removal.js";
+import { ed25519KeyIdForRevocation } from "./coordinator-ed25519-key-id-compat.js";
 import { commitSpaceAudience } from "./coordinator-space-audience-commit.js";
 import {
 	AUDIT,
@@ -1047,6 +1048,113 @@ function registerChangedEffects(run: Run) {
 	);
 }
 
+let unverifiedKeyIds = 0;
+/** A key ID that belongs to no key, and that no other test uses. */
+const unverifiedKeyId = () => String(++unverifiedKeyIds).padStart(64, "0");
+const setKeyId = ({ editor, target }: Seat, keyId: string) =>
+	setEnrollment(editor.db, target.deviceId, "key_id = ?", keyId);
+
+/** Each changes the key of a device whose own entry can keep its access. */
+const KEY_CHANGES: {
+	name: string;
+	verified: boolean;
+	change: (seated: Seat) => Promise<unknown>;
+	recorded: boolean;
+}[] = [
+	{
+		name: "is replaced by another verified key",
+		verified: true,
+		change: async ({ editor, target }) => {
+			const { publicKey, keyId, entry } = await editor.device("spare", {
+				otherGroup: true,
+				omitBinding: true,
+			});
+			const columns = "public_key = ?, fingerprint = ?, key_id = ?";
+			const values = [publicKey, entry.keyFingerprint, keyId];
+			await setEnrollment(editor.db, target.deviceId, columns, ...values);
+		},
+		recorded: false,
+	},
+	{
+		name: "can be verified now",
+		verified: false,
+		change: async (seated) => {
+			const keyId = await ed25519KeyIdForRevocation(seated.target.publicKey);
+			if (!keyId) throw new Error("invalid synthetic fixture key");
+			await setKeyId(seated, keyId);
+		},
+		recorded: false,
+	},
+	{
+		name: "is replaced by another one that can't be verified",
+		verified: false,
+		change: (seated) => setKeyId(seated, unverifiedKeyId()),
+		recorded: false,
+	},
+	{
+		// It counts as it did in the preview, so the removal ends what the admin reviewed.
+		name: "can't be verified anymore",
+		verified: true,
+		change: (seated) => setKeyId(seated, unverifiedKeyId()),
+		recorded: true,
+	},
+];
+
+/** Changes a key once, right after the removal has checked the keys or right before its write. */
+function changingKeys(db: AudienceFixture, when: string, change: () => Promise<unknown>) {
+	const state = { changed: false, before: [] as unknown };
+	const once = async () => {
+		if (state.changed) return;
+		state.changed = true;
+		await change();
+		state.before = await snapshot(db);
+	};
+	const operations = removalOperations({
+		batch: async (statements) => {
+			if (when === "the write" && statements.length > 1) await once();
+			const results = await db.batch(statements);
+			const checksKeys = statements.some(({ sql }) => sql.includes("AS publicKey"));
+			if (when === "the key check" && checksKeys) await once();
+			return results;
+		},
+	});
+	return { operations, state };
+}
+
+function registerKeyChanges(run: Run) {
+	const cells = KEY_CHANGES.flatMap((cell) => [
+		{ ...cell, moment: "right after the key check", when: "the key check" },
+		{ ...cell, moment: "right before the write", when: "the write" },
+	]);
+	it.each(cells)(
+		"ends only what was reviewed when a key $name $moment",
+		({ verified, change, recorded, when }) =>
+			run(async (editor) => {
+				const { db } = editor;
+				const options = verified ? {} : { keyIdOverride: unverifiedKeyId() };
+				const seated = await seat(editor, "person_all_devices", options);
+				await ownEntry(seated);
+				const { deviceId, identityId } = seated.target;
+				const lost = await editor.device("lost", { membership: true, identityId });
+				const { access, digest } = await reviewedRemoval(seated);
+				const kept = verified ? [deviceId] : [];
+				expect(access.ended).toBe(2 - kept.length);
+
+				const { operations, state } = changingKeys(db, when, () => change(seated));
+				const result = operations.recordTeamMemberRemoval({ ...removalOf(seated), digest });
+				if (recorded) {
+					expect(await result).toMatchObject({ status: "created", access });
+					expect(await activeIn(editor)).toEqual(kept);
+				} else {
+					await expect(result).rejects.toThrow(/^team_member_removal_changed$/u);
+					expect(await snapshot(db)).toEqual(state.before);
+					expect(await activeIn(editor)).toEqual([lost.deviceId, deviceId].sort());
+				}
+				expect(state.changed).toBe(true);
+			}),
+	);
+}
+
 function registerOtherPreviews(run: Run) {
 	it("records when only another person's access and another Team have changed", () =>
 		run(async (editor) => {
@@ -1239,6 +1347,7 @@ export function registerRemovalAccessTests(withFixture: WithFixture) {
 	describe("reviewed removals", () => {
 		registerReviewed(run);
 		registerChangedEffects(run);
+		registerKeyChanges(run);
 		registerOtherPreviews(run);
 	});
 	describe("damaged storage", () => {

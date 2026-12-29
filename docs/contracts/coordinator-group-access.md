@@ -638,8 +638,8 @@ batch also ends the person's memberships in every active Space that names the Te
   this removal has ended.
 - The number of Spaces and memberships has no set limit. With a `digest`, the coordinator reads and
   compares all of them, so an extremely large removal can fail on D1. Then nothing is recorded, and
-  the same request without the `digest` doesn't have this limit. The roster and the audiences stay as they
-  are, and so do memberships in a Space that isn't active.
+  the same request without the `digest` doesn't have this limit. The roster and the audiences stay
+  as they are, and so do memberships in a Space that isn't active.
 - An audience or roster edit that was previewed before the removal is refused with
   `409 audience_plan_changed`, unless it would still change exactly what the preview said. An
   audience edit is always refused when the person is on the roster of a Team in its `teams` and was
