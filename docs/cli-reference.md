@@ -332,8 +332,8 @@ preview doesn't need the file. `--json` prints `file`, `spaces`,
 `spaces_with_refusals`, `refused_devices`, `teams` and `sharing_records`.
 
 Use `codemem coordinator domain access <group> <scope-id>` to see who has access
-to a Space in a group whose Spaces the coordinator manages. In any other group it
-answers that the coordinator doesn't manage the group.
+to a Space when the coordinator manages access. Otherwise it answers that the
+coordinator doesn't manage access yet.
 Run it on an enrolled device that has the admin secret.
 
 - `--add-device <device>` gives a device access and `--remove-device <device>`
@@ -418,7 +418,7 @@ remove a person from a Team permanently. It shows their devices and the Team's u
 invitations, then asks before it changes anything. The removal is the same as
 **Remove member** in the Viewer.
 
-In a group whose Spaces the coordinator manages, it also ends the direct access that
+When the coordinator manages access, it also ends the direct access that
 the person's devices have. Spaces with the Team's Projects are included,
 and it asks about each other Space, and about each device that is also recorded as
 somebody else's. Use `--keep-space <scope-id>` to keep their devices' direct access to
@@ -440,7 +440,7 @@ command names the devices that may still have access and exits with 1. Run it ag
 to finish. With `--json`, or without a terminal, it only shows the preview.
 
 Use `codemem coordinator team devices <team>` to see which devices a Team includes
-in a group whose access the coordinator manages, and whose each one is. `team include <team> <device...>` and
+and whose each one is. `team include <team> <device...>` and
 `team exclude <team> <device>` change that. Both show for each Space of the Team who
 gets and who loses access, and ask before they save.
 

@@ -23,8 +23,7 @@ type Pending = { device: Device; decision: "included" | "excluded" };
 
 const ERROR_COPY: Record<api.TeamDeviceReviewApiError["errorCode"], string> = {
 	invalid_input: "That change could not be read. Refresh Sharing and try again.",
-	coordinator_admin_required:
-		"Only an admin device can change which devices receive a Team. Use the device that manages this group.",
+	coordinator_admin_required: "Use an admin device to change which devices receive a Team.",
 	team_not_found: "This Team is no longer available. Refresh Sharing and try again.",
 	team_not_reviewable:
 		"This Team doesn't use reviewed devices, or it is waiting for recovery. Every device of its members follows the Team's setup.",

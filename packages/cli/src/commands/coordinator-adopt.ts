@@ -244,7 +244,7 @@ function rememberAdoption(
 
 async function reportAdopted(shown: Shown, options: AdoptionOptions): Promise<void> {
 	const adopted =
-		"The coordinator now manages who is in this group's Spaces. Devices get the change the next time they sync.";
+		"The coordinator now manages access. Devices get the change the next time they sync.";
 	const problem = await leftToDo(shown, options);
 	if (!problem) return p.log.success(adopted, { output: process.stderr });
 	note(adopted);
@@ -278,7 +278,7 @@ async function adopt(group: string, options: AdoptionOptions): Promise<void> {
 
 export function buildCoordinatorAdoptCommand(): Command {
 	const command = new Command("adopt").description(
-		"Let the coordinator manage who is in a group's Spaces, after a preview",
+		"Let the coordinator manage access, after a preview",
 	);
 	return addAdoptionOptions(command).action(adopt);
 }

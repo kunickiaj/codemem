@@ -41,7 +41,8 @@ const say = { output: process.stderr };
 const AGAIN = "Nothing was saved. Run the command again to see the current state.";
 
 const COORDINATOR_ERRORS: Record<string, string> = {
-	group_not_adopted: "The coordinator doesn't manage who is in this group's Spaces yet.",
+	group_not_adopted:
+		"The coordinator doesn't manage access yet. To change that, run: codemem coordinator group adopt <group>",
 	team_not_found: "This group has no Team with this ID.",
 	roster_revision_conflict: `Somebody else changed this Team. ${AGAIN}`,
 	audience_plan_changed: `Something changed since the preview. ${AGAIN}`,
@@ -409,10 +410,7 @@ const chooseDevices = (
 	});
 
 const addPersonCommand = () =>
-	teamCommand(
-		"add-person",
-		"Add a person to a Team in a group whose access the coordinator manages",
-	)
+	teamCommand("add-person", "Add a person to a Team")
 		.argument("<person>", "person ID")
 		.option("--include <device>", "include this device of the person", collect)
 		.action((team: string, person: string, options: Options) =>
@@ -427,10 +425,9 @@ const addPersonCommand = () =>
 
 export const buildCoordinatorTeamDeviceCommands = (): Command[] => [
 	addPersonCommand(),
-	teamCommand(
-		"devices",
-		"Show which devices a Team includes, in a group whose access the coordinator manages",
-	).action((team: string, options: Options) => run(team, options, show)),
+	teamCommand("devices", "Show a Team's devices").action((team: string, options: Options) =>
+		run(team, options, show),
+	),
 	teamCommand("include", "Include devices in a Team")
 		.argument("<device...>", "device IDs")
 		.action((team: string, deviceIds: string[], options: Options) =>

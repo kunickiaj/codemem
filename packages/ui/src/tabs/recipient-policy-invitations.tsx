@@ -79,7 +79,7 @@ const NEXT_STEPS: Record<CreateKind, Partial<Record<Reader, NextSteps>>> = {
 			],
 		},
 		invited: {
-			lead: "Accepting may not give you access right away. If an admin manages access in this group:",
+			lead: "Accepting may not give you access right away. If an admin manages access:",
 			steps: [
 				"Accept this invitation.",
 				"Sign in on this device.",
@@ -96,7 +96,7 @@ const NEXT_STEPS: Record<CreateKind, Partial<Record<Reader, NextSteps>>> = {
 			],
 		},
 		invited: {
-			lead: "Accepting may not give this device access right away. If an admin manages access in this group:",
+			lead: "Accepting may not give this device access right away. If an admin manages access:",
 			steps: [
 				"Accept this invitation.",
 				"Sign in on this device.",
@@ -110,7 +110,7 @@ const ADMIN_SECRET_REMOVED =
 	"The saved admin secret was removed because the coordinator address changed. To manage a coordinator from this device, add its admin secret to the config as sync_coordinator_admin_secret.";
 
 const CONNECTION_ONLY_NOTE =
-	"This older code only connects this device to a coordinator group. It shares no Projects and adds you to no Team. Accept it only if you trust who sent it.";
+	"This older code only connects this device to a coordinator. It shares no Projects and adds you to no Team. Accept it only if you trust who sent it.";
 
 /**
  * Machine identifiers (device ids, identity ids, uuid fragments) make terrible
@@ -553,9 +553,9 @@ const ACCEPTANCE_TITLES: Record<RecipientAcceptance["kind"], string> = {
 
 const ACCEPTED_NEXT_STEPS: Record<CreateKind, string> = {
 	team_member:
-		"If an admin manages access in this group, sign in on this device next, under My Account in Sharing. Then the admin adds you to the Team.",
+		"If an admin manages access, sign in on this device next, under My Account in Sharing. Then the admin adds you to the Team.",
 	add_device:
-		"If an admin manages access in this group, sign in on this device next, under My Account in Sharing. The admin may also need to include it.",
+		"If an admin manages access, sign in on this device next, under My Account in Sharing. The admin may also need to include it.",
 };
 
 function acceptanceTitle(result: RecipientAcceptance): string {
@@ -900,8 +900,8 @@ function connectionAcceptanceFor(result: ImportInviteResult): RecipientAcceptanc
 		restartRequired: false,
 		approvalPending,
 		detail: approvalPending
-			? "An admin of that coordinator group must approve this device. Nothing was shared, and you were not added to a Team."
-			: "This device is connected to the coordinator group. Nothing was shared, and you were not added to a Team.",
+			? "A coordinator admin must approve this device. Nothing was shared, and you were not added to a Team."
+			: "This device is connected to the coordinator. Nothing was shared, and you were not added to a Team.",
 		deliveryPending: false,
 		adminSecretRemoved: result.admin_secret_removed === true,
 	};

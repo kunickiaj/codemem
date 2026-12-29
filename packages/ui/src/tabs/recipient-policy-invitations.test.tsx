@@ -1248,7 +1248,7 @@ it("accepts an older connection-only code and says it shares nothing", async () 
 	vi.mocked(api.importCoordinatorInvite).mockResolvedValue({ status: "joined", type: "team_join" });
 	const dialog = await reviewInvitationCode("older-code");
 	expect(dialog.textContent).toContain(
-		"This older code only connects this device to a coordinator group. It shares no Projects and adds you to no Team.",
+		"This older code only connects this device to a coordinator. It shares no Projects and adds you to no Team.",
 	);
 
 	// Act
@@ -1327,9 +1327,7 @@ it("reports an older code that waits for an admin's approval", async () => {
 	expect(document.getElementById("recipient-invitation-title")?.textContent).toBe(
 		"Join request sent",
 	);
-	expect(result.textContent).toContain(
-		"An admin of that coordinator group must approve this device.",
-	);
+	expect(result.textContent).toContain("A coordinator admin must approve this device.");
 });
 
 it("routes a pairing code to Devices without enabling invitation acceptance", async () => {

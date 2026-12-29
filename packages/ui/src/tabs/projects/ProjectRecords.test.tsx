@@ -449,7 +449,7 @@ describe("the preview", () => {
 		[
 			409,
 			"codemem_update_required",
-			"Update codemem before changing a Project's Space. This group's coordinator manages access.",
+			"Update codemem before changing a Project's Space. The coordinator manages access.",
 		],
 		[503, "coordinator_unavailable", "Can't reach the coordinator. Try again."],
 		[

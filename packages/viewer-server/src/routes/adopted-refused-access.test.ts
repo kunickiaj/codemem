@@ -37,7 +37,7 @@ it("answers from the stored check and asks the coordinator nothing", async () =>
 
 	expect(await response.json()).toEqual({
 		summary:
-			"Devices still had access in 1 place in a group whose access the coordinator manages, after a removal or exclusion, when checked just now.",
+			"Devices still had access in 1 place after a removal or exclusion, when checked just now.",
 		items: [
 			{
 				device: "Desktop",

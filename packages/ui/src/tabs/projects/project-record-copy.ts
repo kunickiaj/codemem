@@ -89,7 +89,7 @@ export const COORDINATOR_OUTDATED_MESSAGE =
 	"Update the coordinator before changing a Project's Space.";
 
 export const UPDATE_REQUIRED_MESSAGE =
-	"Update codemem before changing a Project's Space. This group's coordinator manages access.";
+	"Update codemem before changing a Project's Space. The coordinator manages access.";
 
 export const UNREACHABLE_MESSAGE = "Can't reach the coordinator. Try again.";
 

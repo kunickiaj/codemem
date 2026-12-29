@@ -41,7 +41,7 @@ export interface AdoptionOptions extends ExportOptions {
 }
 
 const MESSAGES: Record<string, string> = {
-	group_already_adopted: "The coordinator already manages this group's Spaces.",
+	group_already_adopted: "The coordinator already manages access.",
 	group_partly_managed:
 		"The coordinator already manages one of the group's Spaces or Teams, although the group isn't adopted.",
 	adoption_too_large: "The group has too many memberships or devices to preview.",
@@ -266,7 +266,7 @@ const collect = (value: string, previous: string[] = []) => [...previous, value]
 
 export function buildCoordinatorPreviewAdoptionCommand(): Command {
 	const command = new Command("preview-adoption").description(
-		"Show what changes if the coordinator manages who is in a group's Spaces",
+		"Show what changes if the coordinator manages access",
 	);
 	return addAdoptionOptions(command).action(previewAdoption);
 }

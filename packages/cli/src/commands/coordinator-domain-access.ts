@@ -56,7 +56,7 @@ const PREVIEW_AGAIN = "Nothing was saved. Run the command again to see the curre
 
 const COORDINATOR_ERRORS: Record<string, string> = {
 	group_not_adopted:
-		"The coordinator doesn't manage who is in this group's Spaces yet. Use domain grant and domain revoke.",
+		"The coordinator doesn't manage access yet. Use domain grant and domain revoke.",
 	group_not_found: "The coordinator doesn't have this group.",
 	group_archived: "This group is archived.",
 	space_not_found: "The group has no active Space with this ID.",
@@ -365,7 +365,7 @@ const collect = (value: string, previous: string[] = []) => [...previous, value]
 export function buildCoordinatorDomainAccessCommand(): Command {
 	const command = new Command("access")
 		.configureHelp(helpStyle)
-		.description("Show or change who has access in a group the coordinator manages")
+		.description("Show or change who has access to a Space")
 		.argument("<group>", "group ID")
 		.argument("<scope-id>", "Sharing domain ID")
 		.option("--add-device <device>", "device ID to give access, can be repeated", collect)

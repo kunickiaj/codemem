@@ -622,7 +622,7 @@ describe("status semantic index projection", () => {
 
 		const report = JSON.parse(stdout[0] ?? "{}") as OperationalStatusReport;
 		expect(report.attention.map((item) => item.message)).toContainEqual(
-			expect.stringContaining("hasn't been checked yet"),
+			expect.stringContaining("hasn't checked yet"),
 		);
 		expect(asked).not.toHaveBeenCalled();
 		for (const [url] of fetchMock.mock.calls)
