@@ -11,6 +11,18 @@ import {
 	startAccountLink,
 	validAccountBrowserUrl,
 } from "../lib/api/account";
+import { signedInNotice } from "./my-account-text";
+
+/** Fixed text, or text that needs the status loaded after the operation ended. */
+type Notice = string | ((view: AccountView | null) => string);
+
+function noticeText(notice: Notice | undefined, view: AccountView | null): string | undefined {
+	return typeof notice === "function" ? notice(view) : notice;
+}
+
+function signedIn(operation: AccountOperation): boolean {
+	return operation.intent === "sign_in" && operation.state === "succeeded";
+}
 
 const active = (op: AccountOperation) => op.state === "starting" || op.state === "awaiting_browser";
 
@@ -173,7 +185,9 @@ function operationMissing(error: unknown): boolean {
 	return error instanceof AccountRequestError && error.code === "account_operation_not_found";
 }
 
-function previousOutcomeNotice(operation: AccountOperation): string | undefined {
+function previousOutcomeNotice(operation: AccountOperation): Notice | undefined {
+	// A sign-in that switched this device ends in a new context, but it did work.
+	if (signedIn(operation)) return signedInNotice;
 	const { attempt } = accountOperationCopy(operation);
 	switch (operation.state) {
 		case "succeeded":
@@ -192,7 +206,7 @@ function previousOutcomeNotice(operation: AccountOperation): string | undefined 
 async function checkExpiredPendingOperation(
 	flow: Flow,
 	options: { epoch: number; signal: AbortSignal },
-): Promise<string | undefined> {
+): Promise<Notice | undefined> {
 	const pending = flow.pendingOperation;
 	if (!pending || Date.parse(pending.deadlineAt) > Date.now()) return;
 	try {
@@ -238,7 +252,7 @@ function closeCompletedAuthWindow(flow: Flow, result: AccountView): void {
 function showStatus(
 	flow: Flow,
 	result: AccountView,
-	options: { notice?: string; previousNotice?: string; excludeOperationId?: string },
+	options: { notice?: string; previousNotice?: Notice; excludeOperationId?: string },
 ): void {
 	rememberAuthWindowSuccess(flow, result.operation);
 	closeCompletedAuthWindow(flow, result);
@@ -269,7 +283,8 @@ function showStatus(
 			? result.operation
 			: null,
 	);
-	flow.setMessage(options.previousNotice ?? (verifiedLinked ? "" : (options.notice ?? "")));
+	const statusNotice = verifiedLinked ? "" : (options.notice ?? "");
+	flow.setMessage(noticeText(options.previousNotice, result) ?? statusNotice);
 }
 
 async function refresh(
@@ -277,7 +292,7 @@ async function refresh(
 	options: {
 		groupId?: string;
 		notice?: string;
-		previousNotice?: string;
+		previousNotice?: Notice;
 		excludeOperationId?: string;
 		terminalOperationId?: string;
 		checkExpiredPending?: boolean;
@@ -307,7 +322,8 @@ async function refresh(
 	} catch (error) {
 		if (epoch === flow.refs.current.generation) {
 			let message = errorText(error);
-			if (previousNotice) message = `${previousNotice} ${message}`;
+			const earlier = noticeText(previousNotice, null);
+			if (earlier) message = `${earlier} ${message}`;
 			flow.setMessage(message);
 		}
 	} finally {
@@ -682,6 +698,7 @@ function showPolledOperation(
 	// Fetch verified status, not the callback's claimed account data.
 	void refresh(flow, {
 		terminalOperationId: result.operation.operationId,
+		previousNotice: signedIn(result.operation) ? signedInNotice : undefined,
 		notice:
 			result.operation.state === "outcome_unknown" ? unknownAccountOutcome(result.operation) : "",
 	});
@@ -722,6 +739,7 @@ function showCancellation(flow: Flow, result: AccountOperation): void {
 	if (!active(result))
 		void refresh(flow, {
 			terminalOperationId: result.operationId,
+			previousNotice: signedIn(result) ? signedInNotice : undefined,
 			notice: result.state === "outcome_unknown" ? unknownAccountOutcome(result) : "",
 		});
 }
