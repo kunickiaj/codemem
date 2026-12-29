@@ -349,10 +349,12 @@ seen the group as adopted.
 
 In an adopted group, each device with the coordinator admin secret keeps a copy of the group's Teams: the people,
 the removals, the device choices, and the Spaces that name each Team. The sync service reads them again on its
-regular turn, about every two minutes by default. The device also reads a Team after it saves a change to it. It
-takes over new people and device choices into its own Team records, so an admin doesn't have to repeat a change on
-another device. The copy is a file beside the database whose name ends in `.team-rosters.json`. Only the owner of
-the database can read it, and deleting it is safe: the next read writes it again.
+regular turn, about every two minutes by default. The device also reads a Team after it saves a change to it, and
+when you open the Team's **People and devices** in the Viewer. It takes over new people and device choices into its own Team
+records, so an admin doesn't have to repeat a change on another device. The copy is a file beside the database
+whose name ends in `.team-rosters.json`. Only the owner of the database can read it, and deleting it is safe: the
+next read writes it again. While the coordinator can't be reached, the Viewer shows the copy with its time, and
+nothing can be changed.
 
 An admin device can still refuse the devices of a person who is in the Team, for example because the person was
 removed from another Team. The device lets them through only for Projects that it already records as shared with

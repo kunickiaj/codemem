@@ -16,7 +16,6 @@ const team: ManagedTeam = {
 			person: "Ada",
 			enabled: true,
 			state: "included",
-			recordedHere: true,
 		},
 	],
 	people: [
@@ -95,12 +94,11 @@ const button = (label: string) =>
 async function open(changes: Partial<ManagedTeamCalls> = {}) {
 	const calls: ManagedTeamCalls = {
 		load: vi.fn().mockResolvedValue(team),
+		loadCopy: vi.fn().mockResolvedValue(null),
 		preview: vi.fn().mockResolvedValue(preview()),
 		commit: vi.fn().mockResolvedValue({
 			ownEntriesDone: true,
 			ownEntriesUnread: [],
-			unrecorded: [],
-			unrecordedPerson: null,
 		}),
 		...changes,
 	};
@@ -205,6 +203,7 @@ describe("Adding a person", () => {
 	async function openPicker(changes: Partial<ManagedTeamCalls> = {}) {
 		const calls: ManagedTeamCalls = {
 			load: vi.fn().mockResolvedValue(team),
+			loadCopy: vi.fn().mockResolvedValue(null),
 			preview: vi
 				.fn()
 				.mockImplementation(async (_team, choices) =>
@@ -213,8 +212,6 @@ describe("Adding a person", () => {
 			commit: vi.fn().mockResolvedValue({
 				ownEntriesDone: true,
 				ownEntriesUnread: [],
-				unrecorded: [],
-				unrecordedPerson: null,
 			}),
 			...changes,
 		};
@@ -272,50 +269,6 @@ describe("Adding a person", () => {
 			adminDevicesUpgraded: false,
 		});
 	});
-
-	it("says when this device couldn't record the person", async () => {
-		await openPicker({
-			commit: vi.fn().mockResolvedValue({
-				ownEntriesDone: true,
-				ownEntriesUnread: [],
-				unrecorded: [],
-				unrecordedPerson: "Grace",
-			}),
-		});
-		await choose();
-
-		act(() => button("Add to Team")?.click());
-		await flush();
-
-		expect(mount.textContent).toContain("This device couldn't record Grace in the Team.");
-	});
-});
-
-describe("An inclusion that this device didn't record", () => {
-	it("can be recorded without leaving the device out", async () => {
-		const unrecorded: ManagedTeam = {
-			...team,
-			devices: team.devices.map((device) => ({ ...device, recordedHere: false })),
-		};
-		const calls: ManagedTeamCalls = {
-			load: vi.fn(),
-			preview: vi.fn().mockResolvedValue(preview({ spaces: [] })),
-			commit: vi.fn(),
-		};
-		function Harness() {
-			const state = useManagedTeam("team-a", calls);
-			return <ManagedTeamBody state={state} team={unrecorded} />;
-		}
-		act(() => render(<Harness />, mount));
-		act(() => button("Record on this device Laptop (device-l)")?.click());
-		await flush();
-
-		expect(calls.preview).toHaveBeenCalledWith(
-			"team-a",
-			[{ deviceId: "device-l", decision: "included" }],
-			undefined,
-		);
-	});
 });
 
 describe("A device that is excluded already", () => {
@@ -326,6 +279,7 @@ describe("A device that is excluded already", () => {
 		};
 		const calls: ManagedTeamCalls = {
 			load: vi.fn(),
+			loadCopy: vi.fn(),
 			preview: vi.fn().mockResolvedValue(preview({ spaces: [], changesTeam: false })),
 			commit: vi.fn(),
 		};
@@ -347,29 +301,65 @@ describe("A device that is excluded already", () => {
 });
 
 describe("Devices dialog of a Team", () => {
-	it("says why a managed Team can't be loaded, and doesn't show this device's own review", async () => {
-		const loadDevices = vi.fn();
-		const managedCalls: ManagedTeamCalls = {
-			load: vi.fn().mockRejectedValue(new SpaceAccessError("The coordinator couldn't be reached.")),
-			preview: vi.fn(),
-			commit: vi.fn(),
-		};
-		act(() =>
-			render(
-				<RecipientPolicyTeamDevices
-					disabled={false}
-					displayName="SRE"
-					loadDevices={loadDevices}
-					managedCalls={managedCalls}
-					teamId="team-a"
-				/>,
-				mount,
-			),
-		);
+	const loadDevices = vi.fn();
+	const unreachable = () =>
+		vi.fn().mockRejectedValue(new SpaceAccessError("The coordinator couldn't be reached."));
+	const copy = { ...team, readAt: "2026-12-29T10:00:00.000Z" };
+
+	async function openDialog(calls: Pick<ManagedTeamCalls, "load" | "loadCopy">) {
+		const managedCalls = { ...calls, preview: vi.fn(), commit: vi.fn() };
+		const props = { disabled: false, displayName: "SRE", loadDevices, teamId: "team-a" };
+		act(() => render(<RecipientPolicyTeamDevices {...props} managedCalls={managedCalls} />, mount));
 		act(() => button("People and devices in SRE")?.click());
 		await flush();
+	}
+
+	it("says why a managed Team can't be loaded, and doesn't show this device's own review", async () => {
+		const load = unreachable();
+		await openDialog({ load, loadCopy: vi.fn().mockResolvedValue(null) });
 
 		expect(document.body.textContent).toContain("The coordinator couldn't be reached.");
 		expect(loadDevices).not.toHaveBeenCalled();
+
+		load.mockResolvedValue(team);
+		act(() => button("Try again")?.click());
+		await flush();
+		expect(document.body.textContent).toContain("Laptop");
+	});
+
+	it("shows this device's copy without changes, until the coordinator has answered", async () => {
+		let answer = (_team: ManagedTeam) => {};
+		const load = () => new Promise<ManagedTeam>((resolve) => (answer = resolve));
+		await openDialog({ load, loadCopy: vi.fn().mockResolvedValue(copy) });
+
+		expect(document.body.textContent).toContain("Checking with the coordinator…");
+		expect(button("Exclude Laptop (device-l)")?.disabled).toBe(true);
+		expect(button("Add person")?.disabled).toBe(true);
+
+		answer(team);
+		await flush();
+		expect(document.body.textContent).not.toContain("Checking with the coordinator…");
+		expect(button("Exclude Laptop (device-l)")?.disabled).toBe(false);
+	});
+
+	it("keeps the copy with its time when the coordinator can't be reached", async () => {
+		await openDialog({ load: unreachable(), loadCopy: vi.fn().mockResolvedValue(copy) });
+
+		const alert = document.querySelector('[role="alert"]')?.textContent;
+		expect(alert).toContain("The coordinator couldn't be reached.");
+		expect(alert).toContain(`Last updated ${new Date(copy.readAt).toLocaleString()}.`);
+		expect(document.body.textContent).toContain("Laptop");
+		expect(button("Exclude Laptop (device-l)")?.disabled).toBe(true);
+		expect(button("Try again")).toBeDefined();
+	});
+
+	it("doesn't put a slow copy over the coordinator's answer", async () => {
+		let answer = (_team: ManagedTeam) => {};
+		const loadCopy = () => new Promise<ManagedTeam>((resolve) => (answer = resolve));
+		await openDialog({ load: vi.fn().mockResolvedValue(team), loadCopy });
+
+		answer(copy);
+		await flush();
+		expect(button("Exclude Laptop (device-l)")?.disabled).toBe(false);
 	});
 });

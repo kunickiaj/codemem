@@ -453,8 +453,8 @@ hooks and memory tools. It answers `403` with `viewer_network_admin_disabled` fo
 - every request under `/api/coordinator/admin`, reads included, because those use
   the coordinator admin secret and list other people's devices;
 - the other reads that use the admin secret or return an invitation link: one share
-  operation, a Project invitation, bootstrap grants, removed devices, and the device
-  inventory;
+  operation, a Project invitation, bootstrap grants, removed devices, the device
+  inventory, and the people and devices of a Team or Space;
 - every request that changes something under `/api/sync` or `/api/config`, which
   covers Teams, Spaces, invitations, pairing, Identities and settings;
 - changes to a memory's visibility, Project or ownership, which decide who receives it;

@@ -273,12 +273,17 @@ const loadErrorCopy = (cause: unknown) =>
 	cause instanceof SpaceAccessError ? cause.message : ERROR_COPY.team_device_review_failed;
 
 /** Shown in place of a screen, while it loads and when it can't be loaded. */
-function WaitingBody({ error }: { error: string }) {
+function WaitingBody({ error, onRetry }: { error: string; onRetry: () => void }) {
 	return (
 		<div className="modal-body">
 			<p id="recipient-policy-team-devices-description" role={error ? "alert" : "status"}>
 				{error || "Loading devices…"}
 			</p>
+			{error ? (
+				<button className="settings-button" onClick={onRetry} type="button">
+					Try again
+				</button>
+			) : null}
 		</div>
 	);
 }
@@ -301,15 +306,30 @@ function useManagedScreen(props: TeamDevicesProps, review: TeamDeviceReview) {
 	};
 	const load = async () => {
 		const id = ++opened.current;
+		const isCurrent = () => opened.current === id;
+		let isSettled = false;
 		setWaiting({ error: "" });
+		managed.setCopyError("");
+		const showCopy = async () => {
+			const copy = await managedCalls.loadCopy(teamId).catch(() => null);
+			if (!copy || isSettled || !isCurrent()) return false;
+			setWaiting(null);
+			managed.setTeam(copy);
+			return true;
+		};
+		const copyShown = showCopy();
 		try {
 			const team = await managedCalls.load(teamId);
-			if (opened.current !== id) return;
+			isSettled = true;
+			if (!isCurrent()) return;
 			setWaiting(null);
-			if (team) managed.setTeam(team);
-			else void review.load();
+			managed.setTeam(team);
+			if (!team) void review.load();
 		} catch (cause) {
-			if (opened.current === id) setWaiting({ error: loadErrorCopy(cause) });
+			const hasCopy = await copyShown;
+			if (!isCurrent()) return;
+			if (hasCopy) managed.setCopyError(loadErrorCopy(cause));
+			else setWaiting({ error: loadErrorCopy(cause) });
 		}
 	};
 	return { managed, waiting, load, reset };
@@ -325,8 +345,9 @@ function DialogScreen({
 	screen: ReturnType<typeof useManagedScreen>;
 }) {
 	const { managed, waiting } = screen;
-	if (waiting) return <WaitingBody error={waiting.error} />;
-	if (managed.team) return <ManagedTeamBody state={managed} team={managed.team} />;
+	const retry = () => void screen.load();
+	if (waiting) return <WaitingBody error={waiting.error} onRetry={retry} />;
+	if (managed.team) return <ManagedTeamBody onRetry={retry} state={managed} team={managed.team} />;
 	return <TeamDevicesBody displayName={displayName} review={review} />;
 }
 

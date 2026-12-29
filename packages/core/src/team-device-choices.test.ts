@@ -96,7 +96,6 @@ describe("a Team's devices in an adopted group", () => {
 
 		await expect(saveTeamDeviceChoices(context, reviewed, CONFIRMED)).resolves.toEqual({
 			state: "saved",
-			unrecorded: [],
 		});
 
 		expect(coordinator.membersOf(SPACE)).toEqual(["laptop"]);
@@ -182,7 +181,7 @@ describe("a Team's devices in an adopted group", () => {
 	it("has nothing to save for a choice that is already made", async () => {
 		await expect(review(include("phone"))).resolves.toMatchObject({
 			roster: null,
-			localReviews: [],
+			local: { member: null, reviews: [] },
 			ownEntries: [],
 		});
 	});

@@ -1,12 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-	listTeamReviewDevices,
-	MemoryStore,
-	reviewTeamDeviceChoices,
-	saveTeamDeviceChoices,
-} from "@codemem/core";
+import { MemoryStore } from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
 	type AdoptedCoordinator,
@@ -20,16 +15,6 @@ import { rememberAdoptedCoordinatorGroup } from "../../../core/src/coordinator-a
 import { linkTeamToCoordinatorGroup } from "../../../core/src/team-member-removal-test-fixtures.js";
 import { insertActor } from "../../../core/src/team-recovery-test-fixtures.js";
 import { refreshTeamRosterCopies, teamAccessRoutes } from "./team-access.js";
-
-vi.mock("@codemem/core", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("@codemem/core")>();
-	return {
-		...actual,
-		listTeamReviewDevices: vi.fn(actual.listTeamReviewDevices),
-		reviewTeamDeviceChoices: vi.fn(actual.reviewTeamDeviceChoices),
-		saveTeamDeviceChoices: vi.fn(actual.saveTeamDeviceChoices),
-	};
-});
 
 const TEAM = "/api/sync/team-access/team-a";
 const inTeam = { groupId: "group-a", teamId: "team-a", deviceId: "phone" };
@@ -72,10 +57,6 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 	vi.unstubAllEnvs();
 	vi.restoreAllMocks();
-	// Back to the real functions for the next test.
-	vi.mocked(listTeamReviewDevices).mockReset();
-	vi.mocked(reviewTeamDeviceChoices).mockReset();
-	vi.mocked(saveTeamDeviceChoices).mockReset();
 	rmSync(directory, { recursive: true, force: true });
 });
 
@@ -98,19 +79,20 @@ it("lists the Team's devices", async () => {
 	});
 });
 
-it("says when this device hasn't recorded an inclusion that the coordinator has", async () => {
-	const device = { deviceId: "phone", decision: null, leftOutByRecovery: false };
-	vi.mocked(listTeamReviewDevices).mockReturnValue({
-		state: "listed",
-		teamId: "team-a",
-		devices: [device as never],
-	});
+const readCopy = async () => (await app.request(`${TEAM}/copy`)).json();
 
-	const response = await app.request(TEAM);
+it("gives out what it read last with its time, and asks the coordinator nothing", async () => {
+	await expect(readCopy()).resolves.toEqual({ team: null });
+	await app.request(TEAM);
+	coordinator.fetch.mockClear();
 
-	await expect(response.json()).resolves.toMatchObject({
-		devices: [{ deviceId: "phone", recordedHere: false }],
+	await expect(readCopy()).resolves.toMatchObject({
+		team: {
+			devices: [{ deviceId: "phone", state: "included" }],
+			readAt: expect.stringMatching(/^\d{4}-.*Z$/),
+		},
 	});
+	expect(coordinator.fetch).not.toHaveBeenCalled();
 });
 
 it("reads the group's Teams on the service's turn", async () => {
@@ -146,7 +128,7 @@ it("previews who loses access, then saves with the preview's digest", async () =
 
 	const saved = await post("commit", { ...exclude, digest: preview.body.digest });
 
-	expect(saved.body).toMatchObject({ saved: true, ownEntriesDone: true, unrecorded: [] });
+	expect(saved.body).toMatchObject({ saved: true, ownEntriesDone: true });
 	expect(coordinator.membersOf("space-a")).toEqual([]);
 });
 
@@ -197,43 +179,6 @@ it("doesn't call an own entry saved when nothing confirms that it was taken out"
 		 SELECT 'space-a', 'device', device_id, fingerprint, NULL
 		 FROM enrolled_devices WHERE device_id = 'phone'`,
 	);
-	// This device's review already agrees, so the own entry is all that is left to change.
-	await post("commit", { ...exclude, digest: (await post("preview", exclude)).body.digest });
-	const preview = await post("preview", exclude);
-	const forward = coordinator.fetch.getMockImplementation();
-	coordinator.fetch.mockImplementation(async (url, init) => {
-		if (init.method === "POST" && /\/audience(\/reviewed-projects)?$/.test(url))
-			throw new Error("dropped");
-		return forward?.(url, init) as Promise<Response>;
-	});
-
-	const saved = await post("commit", {
-		...exclude,
-		digest: preview.body.digest,
-		takeOut: [{ spaceId: "space-a", deviceId: "phone" }],
-	});
-
-	expect(saved).toMatchObject({ status: 502, body: { error: "space_access_unconfirmed" } });
-});
-
-it("doesn't call it saved when this device couldn't record its only review either", async () => {
-	await decideInTeam(coordinator, inTeam, "excluded");
-	coordinator.db.exec(
-		`INSERT INTO coordinator_space_audience_entries
-		 SELECT 'space-a', 'device', device_id, fingerprint, NULL
-		 FROM enrolled_devices WHERE device_id = 'phone'`,
-	);
-	const actual = await vi.importActual<typeof import("@codemem/core")>("@codemem/core");
-	const pending = { deviceId: "phone", decision: "excluded" as const, assignmentVersion: 0 };
-	vi.mocked(reviewTeamDeviceChoices).mockImplementation(async (...args) => ({
-		...(await actual.reviewTeamDeviceChoices(...args)),
-		roster: null,
-		localReviews: [{ ...pending, before: null }],
-	}));
-	vi.mocked(saveTeamDeviceChoices).mockResolvedValueOnce({
-		state: "saved",
-		unrecorded: ["phone"],
-	});
 	const preview = await post("preview", exclude);
 	const forward = coordinator.fetch.getMockImplementation();
 	coordinator.fetch.mockImplementation(async (url, init) => {
@@ -338,7 +283,7 @@ it("previews a person's waiting devices, then adds them and records them here", 
 
 	const saved = await post("commit", confirmed);
 
-	expect(saved.body).toMatchObject({ saved: true, unrecorded: [], unrecordedPerson: null });
+	expect(saved.body).toMatchObject({ saved: true });
 	expect(coordinator.membersOf("space-a")).toEqual(["phone", "tablet"]);
 	expect(localMembers()).toEqual(["ada"]);
 });
@@ -444,18 +389,14 @@ it("saves nothing when a device of the person changes while it is saving", async
 	expect(localMembers()).toEqual([]);
 });
 
-it("doesn't claim that the person is in the Team when this device's record failed", async () => {
+it("has nothing to save for a person who is on the coordinator's list already", async () => {
 	knowAda();
 	await storeRoster(coordinator, inTeam, { people: ["phone-person", "ada"] });
-	const request = { addIdentityId: "ada", choices: [] };
-	const preview = await post("preview", request);
-	vi.mocked(saveTeamDeviceChoices).mockResolvedValue({ state: "saved", unrecorded: ["ada"] });
 
-	const saved = await post("commit", { ...request, digest: preview.body.digest });
+	const preview = await post("preview", { addIdentityId: "ada", choices: [] });
 
-	expect(saved.body).toMatchObject({
-		detail: "This device couldn't record Person ada. Reload the page to see who is in the Team.",
-	});
+	expect(preview.body).toMatchObject({ nothingToSave: true, changesTeam: false });
+	expect(localMembers()).toEqual(["ada"]);
 });
 
 it("doesn't offer a person whose devices have no ownership record", async () => {

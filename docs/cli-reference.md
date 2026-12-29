@@ -460,6 +460,8 @@ The person can leave the Team only through a recorded removal, and a removed per
 can't be added again. In a Team that takes reviewed devices only, name their devices
 with `--include <device>`. Other devices of theirs wait. A change that would end a
 device's access only because the Team hasn't reviewed it isn't saved.
+While an admin device refuses one of the person's devices, it doesn't add the person
+until it and the coordinator agree on who owns that device.
 
 The Viewer does the same from the Team's **People and devices** button on the Sharing tab, on
 a device that holds the coordinator admin secret. **Add person** lists the people
