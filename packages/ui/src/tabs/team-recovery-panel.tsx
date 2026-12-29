@@ -116,7 +116,7 @@ const DEVICE_REASONS: Record<string, string> = {
 	left_out_by_recovery: "excluded by an earlier recovery",
 	excluded_in_review: "excluded when the Team was set up",
 	not_included: "not included in the Team",
-	person_left_out: "its person is left out",
+	person_left_out: "its person is excluded",
 	not_eligible: "not eligible for the Team",
 };
 
@@ -189,7 +189,7 @@ function RecoveryReview({ preview }: { preview: TeamRecoveryPreviewV1 }) {
 			/>
 			<ReviewList
 				rows={people.filter((person) => person.outcome === "left_out").map(personRow)}
-				title="People left out"
+				title="People excluded"
 			/>
 			<ReviewList
 				rows={devices.filter((device) => device.outcome === "stays_out").map(deviceRow)}
