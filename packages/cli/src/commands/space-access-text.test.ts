@@ -26,7 +26,16 @@ it("says which losses an admin can still undo", () => {
 		deniedForGood: [],
 		becomesPermanent: [],
 	};
-	const review = { preview, projects: null, refusedHere: [] } as unknown as SpaceAccessReview;
+	const review = {
+		preview,
+		projects: null,
+		refusedHere: [],
+		replacedDeviceIds: [],
+		keptOwnEntries: [],
+		addedTeams: [],
+		// The admin takes the new device out by name.
+		needsReview: [],
+	} as unknown as SpaceAccessReview;
 	expect(spaceReviewText(review, names).split("\n")).toEqual([
 		"Loses access for good:",
 		"  taken-out",

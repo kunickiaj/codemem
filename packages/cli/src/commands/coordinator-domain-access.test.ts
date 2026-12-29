@@ -6,7 +6,10 @@ import { connect } from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
 	type AdoptedCoordinator,
+	addTeam,
 	adoptedCoordinator,
+	giveOwner,
+	storeRoster,
 } from "../../../core/src/adopted-coordinator-test-fixture.js";
 import { buildCoordinatorCommand } from "./coordinator.js";
 
@@ -27,7 +30,8 @@ let messages: string[];
 
 function setTerminal(isTTY: boolean) {
 	vi.spyOn(process, "stdin", "get").mockReturnValue({ isTTY } as typeof process.stdin);
-	Object.defineProperty(process.stderr, "isTTY", { value: isTTY, configurable: true });
+	for (const stream of [process.stdout, process.stderr])
+		Object.defineProperty(stream, "isTTY", { value: isTTY, configurable: true });
 }
 
 beforeEach(async () => {
@@ -60,7 +64,7 @@ beforeEach(async () => {
 
 afterEach(() => {
 	process.exitCode = initialExitCode;
-	Reflect.deleteProperty(process.stderr, "isTTY");
+	for (const stream of [process.stdout, process.stderr]) Reflect.deleteProperty(stream, "isTTY");
 	vi.unstubAllGlobals();
 	vi.unstubAllEnvs();
 	vi.restoreAllMocks();
@@ -213,6 +217,13 @@ it("only shows the preview without a terminal", async () => {
 	expect(members()).toEqual(["laptop"]);
 });
 
+it("asks nothing when the preview goes somewhere else than the terminal", async () => {
+	Object.defineProperty(process.stdout, "isTTY", { value: false, configurable: true });
+	expect(await access("--add-device", "phone")).toContain("This was a preview.");
+	expect(mocks.confirm).not.toHaveBeenCalled();
+	expect(members()).toEqual(["laptop"]);
+});
+
 it("prints the preview as JSON and saves nothing", async () => {
 	expect(JSON.parse(await access("--add-device", "phone", "--json"))).toMatchObject({
 		group_id: "group-a",
@@ -295,7 +306,86 @@ it("points to the older commands in a group that isn't adopted", async () => {
 	expect(process.exitCode).toBe(1);
 });
 
+const team = { groupId: "group-a", teamId: "team-a" };
+const ADA = "laptop-person";
+/** Puts the laptop's person on the roster, with the laptop included. */
+const teamOfAda = (deviceMode: "person_all_devices" | "reviewed_allowlist") =>
+	storeRoster(coordinator, team, {
+		deviceMode,
+		people: [ADA],
+		choices: { laptop: "included" },
+	});
+
+it("shares the Space with a Team, and says whom it covers now and later", async () => {
+	addTeam(coordinator, { ...team, deviceId: "laptop", scopeIds: [] });
+	await teamOfAda("reviewed_allowlist");
+
+	const text = await access("--add-team", "team-a", "--add-device", "phone");
+
+	expect(text).toContain("Gets access:\n  Work phone (phone)");
+	expect(text).toContain("instead of being listed on its own:\n  laptop");
+	expect(text).toContain("Work phone (phone): no Team or person can cover it until its owner");
+	expect(text).toContain(`People in Team team-a:\n  ${ADA}\n  A new device of these people gets`);
+	expect(text).toContain("once an admin includes it");
+	expect(text).toContain("Saved.");
+	expect(members()).toEqual(["laptop", "phone"]);
+
+	messages.length = 0;
+	expect(await access("--remove-team", "team-a")).toContain("name it with --add-device");
+	expect(members()).toEqual(["phone"]);
+});
+
+it("shares the Space with a person, and stops sharing", async () => {
+	giveOwner(coordinator, "laptop", ADA);
+	const text = await access("--add-person", ADA);
+	expect(text).toContain("Nobody gets or loses access.");
+	expect(text).toContain("only when an admin shares the Space with the person again");
+	messages.length = 0;
+	expect(await access()).toBe(`Has access:\n  laptop\nShared with people:\n  ${ADA}`);
+
+	await access("--remove-person", ADA);
+	expect(members()).toEqual([]);
+});
+
+it("doesn't offer to save while a Team still has to review a device, and says what to do", async () => {
+	addTeam(coordinator, { ...team, deviceId: "laptop", scopeIds: [] });
+	await teamOfAda("reviewed_allowlist");
+	await access("--add-device", "phone", "--add-team", "team-a");
+	giveOwner(coordinator, "phone", ADA);
+	messages.length = 0;
+	mocks.confirm.mockClear();
+
+	const text = await access("--add-device", "laptop");
+
+	expect(text).toContain("so nothing can be saved:\n  Work phone (phone) (Team team-a)");
+	expect(text).toContain("Include it in the Team, or take it out with --remove-device phone.");
+	expect(text).not.toContain("An admin can undo that");
+	expect(mocks.confirm).not.toHaveBeenCalled();
+	expect(process.exitCode).toBe(1);
+	expect(members()).toEqual(["laptop", "phone"]);
+	messages.length = 0;
+	expect(await access()).toContain("before this Space can be changed:\n  Work phone (phone)");
+	messages.length = 0;
+	expect(JSON.parse(await access("--add-team", "team-a", "--json"))).toMatchObject({
+		needs_review: [{ device_id: "phone", team_id: "team-a" }],
+		added_teams: [{ team_id: "team-a", device_mode: "reviewed_allowlist", identity_ids: [ADA] }],
+	});
+});
+
+it("names the device whose owner has to sign in before a person can be added", async () => {
+	giveOwner(coordinator, "laptop", ADA);
+	coordinator.db
+		.prepare("UPDATE enrolled_devices SET identity_id = ? WHERE device_id = 'phone'")
+		.run(ADA);
+	expect(await access("--add-person", ADA)).toContain(
+		"phone is enrolled for a person whom this change covers",
+	);
+	expect(process.exitCode).toBe(1);
+});
+
 it.each([
+	["a Team isn't listed", ["--remove-team", "team-x"], "isn't shared with Team team-x"],
+	["a person isn't listed", ["--remove-person", "eve"], "isn't shared with eve directly"],
 	["nothing changes", ["--add-device", "laptop"], "changes nothing"],
 	["a device isn't enrolled", ["--add-device", "tablet"], "tablet isn't enrolled"],
 	["a device isn't listed", ["--remove-device", "phone"], "phone isn't listed"],

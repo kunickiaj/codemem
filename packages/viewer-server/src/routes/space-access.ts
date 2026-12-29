@@ -59,6 +59,10 @@ const REFUSALS = {
 	upgrade_unconfirmed: [409, "Confirm that every admin device is updated, then save again."],
 	refused: [409, "The coordinator refused this change."],
 	device_refused_here: [409, "This device refuses to give one of these devices access."],
+	device_needs_review: [
+		409,
+		"This change would end a device's access only because nobody has reviewed it in its Team. Include it in the Team or take it out of the Space first.",
+	],
 	nothing_to_change: [409, "No device gains or loses access."],
 	projects_changed: [
 		409,
@@ -136,10 +140,14 @@ const COORDINATOR_REFUSALS: Record<string, Refusal> = {
 /** What the shared check before a save refuses. */
 const CHANGE_REFUSALS: Record<SpaceAccessProblem, Refusal> = {
 	nothing_to_change: "nothing_to_change",
-	device_added_and_removed: "invalid_input",
+	added_and_removed: "invalid_input",
 	device_not_enrolled: "device_unknown",
 	device_without_entry: "changed",
+	team_not_listed: "changed",
+	person_not_listed: "changed",
 	device_refused_here: "device_refused_here",
+	device_needs_review: "device_needs_review",
+	team_changed: "changed",
 	upgrade_confirmation_required: "upgrade_unconfirmed",
 };
 
@@ -446,6 +454,8 @@ export async function preview(opened: OpenSpace, edit: Edit) {
 		withoutAccess: names(change.withoutAccess),
 		staysRemoved: names(change.staysRemoved),
 		refusedHere: names(space.refusedHere.map((refused) => refused.deviceId)),
+		/** Nothing is saved while a Team still has to review one of these. */
+		needsReview: names([...new Set(space.needsReview.map(({ deviceId }) => deviceId))]),
 		/** False when this device has no records, so it can't refuse anybody. */
 		checkedHere: access.localCheck === "checked",
 		warnings: change.warnings

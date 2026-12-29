@@ -268,6 +268,8 @@ const PROBLEMS: Record<string, string> = {
 	outcome_unknown: "the coordinator didn't respond",
 	device_owner_changed: "the device may have a new owner",
 	device_refused_here: "this device refuses another device that would get access",
+	device_needs_review:
+		"another device in the Space would lose access, because nobody has reviewed it in its Team",
 };
 
 /** What the removal left in place, with names from the review. */

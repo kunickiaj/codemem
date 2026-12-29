@@ -7,6 +7,7 @@ import {
 	expandUserPath,
 	resolveDbPath,
 	reviewSpaceAccess,
+	type SpaceAccessChange,
 	SpaceAccessChangeError,
 	type SpaceAccessContext,
 	type SpaceAccessReview,
@@ -30,7 +31,9 @@ import {
 	type Options as ExportOptions,
 } from "./coordinator-export-refusals.js";
 import {
+	KEEP_WITH_ADD_DEVICE,
 	LOCAL_CHECK,
+	NEW_DEVICE_OF_PERSON,
 	PROJECTS_UNCHECKED,
 	spaceAccessText,
 	spaceReviewText,
@@ -43,6 +46,10 @@ export interface SpaceOptions extends ExportOptions {
 interface Options extends SpaceOptions {
 	addDevice?: string[];
 	removeDevice?: string[];
+	addTeam?: string[];
+	removeTeam?: string[];
+	addPerson?: string[];
+	removePerson?: string[];
 }
 
 const PREVIEW_AGAIN = "Nothing was saved. Run the command again to see the current state.";
@@ -69,34 +76,62 @@ const COORDINATOR_ERRORS: Record<string, string> = {
 		"The coordinator's answer can't be read. Update codemem on this device.",
 };
 
-const CHANGE_ERRORS: Record<SpaceAccessChangeError["code"], (device: string) => string> = {
-	nothing_to_change: () => "This changes nothing. The devices are already as you asked.",
-	device_added_and_removed: (device) => `You asked to both add and remove ${device}.`,
+const CHANGE_ERRORS: Record<SpaceAccessChangeError["code"], (subject: string) => string> = {
+	nothing_to_change: () => "This changes nothing. The Space is already as you asked.",
+	added_and_removed: (subject) => `You asked to both add and remove ${subject}.`,
+	team_not_listed: (team) => `This Space isn't shared with Team ${team}.`,
+	person_not_listed: (person) =>
+		`This Space isn't shared with ${person} directly. If their devices have access, that comes from a Team or from an entry of their own.`,
 	device_not_enrolled: (device) =>
 		`${device} isn't enrolled in this group. Check the ID with: codemem coordinator device list`,
 	device_without_entry: (device) =>
 		`${device} isn't listed for this Space on its own. If it has access, that comes from a person or a Team.`,
 	device_refused_here: (device) =>
 		`This device's own sharing records refuse ${device}. Nothing was saved.`,
+	device_needs_review: (device) =>
+		`${device} would lose access only because nobody has reviewed it in its Team. Nothing was saved. Include it in the Team, or take it out with --remove-device ${device}.`,
+	team_changed: (team) => `Somebody changed Team ${team} since the preview. ${PREVIEW_AGAIN}`,
 	upgrade_confirmation_required: () => "Nothing was saved. Update every admin device first.",
 };
 
+/** Records on the coordinator that don't allow a change, by its problem code. */
+const EVIDENCE_ERRORS: Record<string, (subject: string) => string> = {
+	ownership_unverified: (device) =>
+		`${device} is enrolled for a person whom this change covers, but the coordinator has no matching ownership record for it. Its owner has to sign in with Google in the Viewer on that device.`,
+	identity_unknown: (person) =>
+		`No device of ${person} has an ownership record on the coordinator, so the Space can't be shared with this person.`,
+	team_unavailable: (team) =>
+		`The coordinator has no usable roster for Team ${team} in this group.`,
+	team_choice_changed: (device) =>
+		`${device} has another key or owner than when it was reviewed in its Team. Review it there again.`,
+};
+
+function evidenceText({ problem, subjectId }: CoordinatorAccessEditError): string {
+	const subject = plain(subjectId ?? "");
+	const known = problem && Object.hasOwn(EVIDENCE_ERRORS, problem) && EVIDENCE_ERRORS[problem];
+	if (known && subjectId) return `${known(subject)} Nothing was saved.`;
+	return `The coordinator's records don't allow this change: ${problem ?? "incomplete"}${subjectId ? ` for ${subject}` : ""}. Nothing was saved.`;
+}
+
+/** The change was right, but something else keeps it from being saved. */
+const BLOCKED: ReadonlySet<string> = new Set([
+	"device_refused_here",
+	"device_needs_review",
+	"team_changed",
+]);
+
 function accessError(error: unknown): ExportError {
 	if (error instanceof SpaceAccessChangeError) {
-		const exitCode = error.code === "device_refused_here" ? 1 : 2;
+		const exitCode = BLOCKED.has(error.code) ? 1 : 2;
 		return new ExportError(
 			error.code,
-			CHANGE_ERRORS[error.code](plain(error.deviceId ?? "")),
+			CHANGE_ERRORS[error.code](plain(error.subjectId ?? "")),
 			exitCode,
 		);
 	}
 	if (!(error instanceof CoordinatorAccessEditError)) return asExportError(error);
-	const { code, status, problem, subjectId } = error;
-	if (code === "audience_evidence_incomplete")
-		return new ExportError(
-			code,
-			`The coordinator's records don't allow this change: ${problem ?? "incomplete"}${subjectId ? ` for ${plain(subjectId)}` : ""}. Nothing was saved.`,
-		);
+	const { code, status } = error;
+	if (code === "audience_evidence_incomplete") return new ExportError(code, evidenceText(error));
 	if (status === 404 && code === "coordinator_unavailable")
 		return new ExportError(
 			"coordinator_outdated",
@@ -137,7 +172,7 @@ function viewJson(view: SpaceAudienceView) {
 }
 
 function reviewJson(
-	{ edit, preview, projects, refusedHere }: SpaceAccessReview,
+	{ edit, preview, projects, refusedHere, ...review }: SpaceAccessReview,
 	{ localCheck }: AccessReview,
 ) {
 	return {
@@ -159,6 +194,20 @@ function reviewJson(
 		refused_here: refusedHere.map(({ deviceId, refusals }) => ({
 			device_id: deviceId,
 			refusals: refusals.map(({ reason, teamId }) => ({ reason, team_id: teamId })),
+		})),
+		replaced_device_ids: review.replacedDeviceIds,
+		kept_own_entries: review.keptOwnEntries.map(({ deviceId, hasOwnershipRecord }) => ({
+			device_id: deviceId,
+			has_ownership_record: hasOwnershipRecord,
+		})),
+		added_teams: review.addedTeams.map(({ teamId, deviceMode, identityIds }) => ({
+			team_id: teamId,
+			device_mode: deviceMode,
+			identity_ids: identityIds,
+		})),
+		needs_review: review.needsReview.map(({ deviceId, teamId }) => ({
+			device_id: deviceId,
+			team_id: teamId,
 		})),
 		local_check: localCheck,
 		needs_upgrade_confirmation: preview.needsUpgradeConfirmation,
@@ -235,22 +284,50 @@ async function showAccess(
 	console.log(spaceAccessText(view, await readAccessNames(request.groupId, request.options)));
 }
 
+const changeOf = ({ groupId, scopeId, options }: SpaceRequest<Options>): SpaceAccessChange => ({
+	groupId,
+	scopeId,
+	addDeviceIds: options.addDevice ?? [],
+	removeDeviceIds: options.removeDevice ?? [],
+	addTeamIds: options.addTeam ?? [],
+	removeTeamIds: options.removeTeam ?? [],
+	addIdentityIds: options.addPerson ?? [],
+	removeIdentityIds: options.removePerson ?? [],
+});
+
+/** Says what a person's entry does later, and how to keep a device when an entry goes. */
+function adviceFor({ options }: SpaceRequest<Options>, { preview }: SpaceAccessReview): string[] {
+	const takesOut = options.removeTeam ?? options.removePerson;
+	return [
+		...(options.addPerson ? [NEW_DEVICE_OF_PERSON] : []),
+		...(takesOut && preview.loses.length > 0 ? [KEEP_WITH_ADD_DEVICE] : []),
+	];
+}
+
+/** Throws while something keeps the change from being saved. */
+function requireSavable({ edit, refusedHere, needsReview }: SpaceAccessReview): void {
+	const [refused] = refusedHere;
+	if (refused)
+		throw new SpaceAccessChangeError("device_refused_here", edit.scopeId, refused.deviceId);
+	const [unreviewed] = needsReview;
+	if (unreviewed)
+		throw new SpaceAccessChangeError("device_needs_review", edit.scopeId, unreviewed.deviceId);
+}
+
 async function changeAccess(
 	context: SpaceAccessContext,
 	request: SpaceRequest<Options>,
 ): Promise<void> {
-	const { groupId, scopeId, options } = request;
-	const { addDevice: addDeviceIds = [], removeDevice: removeDeviceIds = [] } = options;
-	const reviewed = await reviewSpaceAccess(context, [
-		{ groupId, scopeId, addDeviceIds, removeDeviceIds },
-	]);
+	const { groupId, options } = request;
+	const reviewed = await reviewSpaceAccess(context, [changeOf(request)]);
 	const [review] = reviewed.spaces;
 	if (!review) return;
 	if (options.json) return console.log(JSON.stringify(reviewJson(review, reviewed), null, 2));
 	showReview(review, reviewed, await readAccessNames(groupId, options));
-	const [refused] = review.refusedHere;
-	if (refused) throw new SpaceAccessChangeError("device_refused_here", scopeId, refused.deviceId);
-	if (!process.stdin.isTTY || !process.stderr.isTTY)
+	for (const advice of adviceFor(request, review)) note(advice);
+	requireSavable(review);
+	// The preview goes to stdout. The admin has to see it to confirm the change.
+	if (![process.stdin, process.stdout, process.stderr].every(({ isTTY }) => isTTY))
 		return note("This was a preview. Nothing was saved. Run it in a terminal to save the change.");
 	await save(context, reviewed);
 }
@@ -290,14 +367,18 @@ export function buildCoordinatorDomainAccessCommand(): Command {
 		.argument("<scope-id>", "Sharing domain ID")
 		.option("--add-device <device>", "device ID to give access, can be repeated", collect)
 		.option("--remove-device <device>", "device ID to take out for good", collect)
+		.option("--add-team <team>", "Team ID to share the Space with", collect)
+		.option("--remove-team <team>", "Team ID to stop sharing with", collect)
+		.option("--add-person <person>", "person ID to share the Space with", collect)
+		.option("--remove-person <person>", "person ID to stop sharing with", collect)
 		.option("--keys-dir <path>", "signing-key directory");
 	addDbOption(command);
 	addConfigOption(command);
 	addJsonOption(command);
 	return command.action(
 		runSpaceCommand<Options>((context, request) => {
-			const { addDevice, removeDevice } = request.options;
-			const isChange = (addDevice ?? removeDevice) !== undefined;
+			const { groupId: _group, scopeId: _space, ...lists } = changeOf(request);
+			const isChange = Object.values(lists).some((ids) => Array.isArray(ids) && ids.length > 0);
 			return isChange ? changeAccess(context, request) : showAccess(context, request);
 		}),
 	);

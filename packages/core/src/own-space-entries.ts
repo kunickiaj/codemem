@@ -13,11 +13,11 @@ import type { Database } from "./db.js";
 import {
 	isSameProjects,
 	reviewSpaceAccess,
-	SpaceAccessChangeError,
 	type SpaceAccessContext,
 	type SpaceSaveOutcome,
 	saveSpaceAccess,
 } from "./space-access-edit.js";
+import { SpaceAccessChangeError } from "./space-access-entries.js";
 import { teamProjectsHeldInScope } from "./team-member-removal-admission.js";
 
 /*
@@ -274,10 +274,12 @@ async function takeOut(
 		const change = { groupId, scopeId, addDeviceIds: [], removeDeviceIds };
 		const review = await reviewSpaceAccess(context, [change]);
 		const [space] = review.spaces;
+		// When the admin reviewed it, a Team could still have kept one of these devices in the Space.
+		const mayLose = [...reviewed.loses, ...removeDeviceIds];
 		if (
 			!space ||
 			!isWithin(space.preview.gains, reviewed.gains) ||
-			!isWithin(space.preview.loses, reviewed.loses) ||
+			!isWithin(space.preview.loses, mayLose) ||
 			!isWithin(
 				space.preview.becomesPermanent.map(({ deviceId }) => deviceId),
 				reviewed.becomesPermanent,

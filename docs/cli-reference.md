@@ -338,6 +338,22 @@ Run it on an enrolled device that has the admin secret.
 
 - `--add-device <device>` gives a device access and `--remove-device <device>`
   takes it out for good. Repeat either one for several devices.
+- `--add-team <team>` and `--add-person <person>` share the Space with a Team or a
+  person. Devices that they cover are then no longer listed on their own, so removing
+  the person from the Team ends their access. To keep a device listed on its own as
+  well, name it with `--add-device`. A device without an ownership record isn't
+  covered, and keeps its own access.
+- `--remove-team <team>` and `--remove-person <person>` stop sharing. Devices that had
+  access only through the Team or person lose it for good. Name those that should stay
+  with `--add-device` in the same command.
+- A new device of a Team member gets access when its owner signs in on it, if the Team
+  takes all devices of its people. If it takes reviewed devices only, an admin has to
+  include the device in the Team. The first device that a group ever adds, and a new
+  device of a person who was added with `--add-person`, wait for an admin. Add the Team
+  or person again to give waiting devices access.
+- It saves nothing while a device would lose access only because nobody has reviewed it
+  in its Team. That happens when a device that is listed on its own gets its ownership
+  record later. Include the device in the Team, or take it out with `--remove-device`.
 - The command shows who gets and who loses access, and the Projects filed in the
   Space, then asks before it saves. It saves only while the same Projects are
   filed there. An older coordinator doesn't list them, and the command says that
