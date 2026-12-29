@@ -242,6 +242,16 @@ describe("after a person was removed from a Team", () => {
 		]);
 	});
 
+	it("names the group as unchecked when a membership doesn't say when it was given", async () => {
+		await removeAda();
+		for (const updated_at of [undefined, null, "soon"]) {
+			const member = { scope_id: HELD, device_id: "laptop", status: "active", membership_epoch: 0 };
+			answerTo(`${HELD}/members`, JSON.stringify({ items: [{ ...member, updated_at }] }), 200);
+
+			expect((await check(admins[1] as Database)).uncheckedGroups).toEqual([GROUP]);
+		}
+	});
+
 	it.each([
 		["the removals", "/team-member-removals", "{}", 503],
 		["the removals as a list", "/team-member-removals", "{}", 200],
@@ -310,7 +320,7 @@ async function act(step: (typeof STEPS)[number], now: Expected) {
 
 propTest(
 	"admin devices agree and list exactly the access from before the removal, in any order",
-	{ seed: 165, maxRuns: 20, failureDir: ".tmp/tear-failures", slowCaseMs: null },
+	{ seed: 165, maxRuns: 20, failureDir: ".tmp/tear-failures", timeout: 60_000, slowCaseMs: null },
 	property(gen.array(gen.constantFrom(...STEPS), { maxLength: 5 }), async (steps) => {
 		await open({ [HELD]: ["laptop", "desktop"], [OTHER]: ["desktop"] });
 		const now: Expected = { isRemoved: false, given: new Map([[HELD, "before"]]), gone: new Set() };

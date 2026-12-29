@@ -124,7 +124,10 @@ async function refusedInSpace(
 	const removedSince = (member: CoordinatorScopeMembership) =>
 		member.updated_at <= (removed.get(member.device_id) ?? "");
 	return members.flatMap((member) => {
-		if (member.scope_id !== scopeId) throw new Error("coordinator_member_list_malformed");
+		// Without the time, access from before a removal can't be told from access given again.
+		const isDated = Number.isFinite(Date.parse(member.updated_at));
+		if (member.scope_id !== scopeId || !isDated)
+			throw new Error("coordinator_member_list_malformed");
 		// Only a membership that the coordinator itself counts gives access.
 		if (!isCurrentScopeMember(space, member) || !on.has(member.device_id)) return [];
 		const { device_id: deviceId, updated_at: givenAt } = member;
