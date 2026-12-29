@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type AdoptionPreviewAnswer, CoordinatorAccessEditError, MemoryStore } from "@codemem/core";
@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
 	preview: vi.fn(),
 	refusesOldDevices: vi.fn(),
 	commit: vi.fn(),
+	record: vi.fn(),
+	listRemovals: vi.fn(),
 	confirm: vi.fn(),
 }));
 vi.mock("@codemem/core", async (original) => ({
@@ -22,6 +24,8 @@ vi.mock("@codemem/core", async (original) => ({
 	coordinatorPreviewGroupAdoptionAction: mocks.preview,
 	readCoordinatorRefusesJobEndings: mocks.refusesOldDevices,
 	coordinatorCommitGroupAdoptionAction: mocks.commit,
+	coordinatorRecordTeamMemberRemovalAction: mocks.record,
+	coordinatorListTeamMemberRemovalsAction: mocks.listRemovals,
 }));
 vi.mock("@clack/prompts", async (original) => ({
 	...(await original<typeof import("@clack/prompts")>()),
@@ -82,6 +86,8 @@ beforeEach(() => {
 	mocks.preview.mockReset().mockResolvedValue(ANSWER);
 	mocks.refusesOldDevices.mockReset().mockResolvedValue(false);
 	mocks.commit.mockReset().mockResolvedValue({ commitId: "commit" });
+	mocks.record.mockReset().mockResolvedValue({ status: "created" });
+	mocks.listRemovals.mockReset().mockResolvedValue([]);
 	mocks.confirm.mockReset().mockResolvedValue(true);
 	stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 	vi.spyOn(console, "log").mockImplementation(() => undefined);
@@ -101,11 +107,11 @@ const run = (...options: string[]) =>
 	);
 
 const STREAMS = [process.stdin, process.stdout, process.stderr];
-async function runInTerminal(terminals = STREAMS) {
+async function runInTerminal(terminals = STREAMS, ...options: string[]) {
 	const before = terminals.map((stream) => stream.isTTY);
 	for (const stream of terminals) stream.isTTY = true;
 	try {
-		await run();
+		await run(...options);
 	} finally {
 		terminals.forEach((stream, index) => {
 			stream.isTTY = before[index] as boolean;
@@ -233,7 +239,7 @@ it("doesn't ask while something stops the adoption", async () => {
 });
 
 it.each([
-	[409, "adoption_plan_changed", "Something changed since the preview. Nothing was saved."],
+	[409, "adoption_plan_changed", "Something changed since the preview. The group isn't adopted."],
 	[404, "coordinator_unavailable", "This coordinator can't adopt a group yet."],
 ])("explains the refusal %s %s", async (status, code, message) => {
 	mocks.commit.mockRejectedValue(failure(status, code, status === 404));
@@ -264,3 +270,187 @@ it.each([
 		expect(process.exitCode).toBe(exitCode);
 	},
 );
+
+/** The preview while the coordinator lacks these people's removals. */
+const withoutRemovals = (...people: string[]): AdoptionPreviewAnswer => ({
+	...ANSWER,
+	digest: `without-${people.join("-")}`,
+	teams: [
+		{
+			teamId: "team-a",
+			contents: {
+				deviceMode: "reviewed_allowlist",
+				memberIdentityIds: ["person-kept"],
+				deviceChoices: [],
+			},
+			withoutRoster: null,
+			peopleLeftOff: [
+				{ identityId: "person-new", reason: "no_ownership_record" },
+				...people.map((identityId) => ({ identityId, reason: "removal_not_recorded" })),
+			],
+			reviewsLeftOff: [],
+			deniedForGood: [],
+		},
+	],
+});
+const questions = () => mocks.confirm.mock.calls.map(([{ message }]) => message);
+
+it("records removals that only an admin device knows, and adopts what the next preview shows", async () => {
+	mocks.preview.mockResolvedValueOnce(withoutRemovals("person-b", "person-c"));
+	await runInTerminal();
+
+	const target = { remoteUrl: URL, adminSecret: "fixture-admin-secret" };
+	const removal = { groupId: "group-a", teamId: "team-a", removedByDeviceId: DEVICE };
+	expect(mocks.record.mock.calls).toEqual([
+		[target, { ...removal, identityId: "person-b" }],
+		[target, { ...removal, identityId: "person-c" }],
+	]);
+	expect(notes()).toContain('person-b, from Team "team-a"');
+	expect(questions()).toEqual([
+		expect.stringContaining("run 0.55 or newer?"),
+		expect.stringContaining("Record these removals"),
+		expect.stringContaining("Adopt this group?"),
+	]);
+	const [recorded, previewed] = [mocks.record, mocks.preview].map(
+		(mock) => mock.mock.invocationCallOrder.at(-1) ?? 0,
+	);
+	expect(previewed).toBeGreaterThan(recorded as number);
+	expect(vi.mocked(console.log)).toHaveBeenCalledTimes(2);
+	expect(mocks.commit.mock.lastCall?.[1].digest).toBe(ANSWER.digest);
+});
+
+it("also records the removals of a Team that gets no roster", async () => {
+	const file = join(dir, "other.json");
+	const team = {
+		teamId: "team-b",
+		state: "active",
+		// Only the coordinator knows that this Team is in the group.
+		group: "none",
+		deviceMode: "reviewed_allowlist",
+		memberIdentityIds: [],
+		removedIdentityIds: ["person-b", "person-c"],
+		choices: [],
+		permanentRefusals: [],
+	};
+	const exported = {
+		version: 1,
+		coordinatorId: URL,
+		groupId: "group-a",
+		deviceId: "other-admin",
+		exportedAt: "2026-01-01T00:00:00.000Z",
+		spaces: [],
+		teams: [team, { ...team, teamId: "team-c" }],
+	};
+	writeFileSync(file, JSON.stringify(exported));
+	const [listed] = withoutRemovals().teams;
+	if (!listed) throw new Error("no Team");
+	mocks.preview.mockResolvedValue({
+		...ANSWER,
+		teams: [
+			{
+				...listed,
+				teamId: "team-b",
+				contents: null,
+				withoutRoster: "not_active",
+				peopleLeftOff: [],
+			},
+		],
+	});
+	const onRecord = (identity_id: string) => ({ team_id: "team-b", identity_id });
+	mocks.listRemovals
+		.mockResolvedValueOnce([onRecord("person-c")])
+		.mockResolvedValue([onRecord("person-b"), onRecord("person-c")]);
+
+	await runInTerminal(STREAMS, "--export", file);
+
+	const recorded = mocks.record.mock.calls.map(([, { teamId, identityId }]) => [
+		teamId,
+		identityId,
+	]);
+	expect(recorded).toEqual([["team-b", "person-b"]]);
+	expect(mocks.commit).toHaveBeenCalledTimes(1);
+});
+
+it("asks again when the next preview has another removal to record", async () => {
+	mocks.preview
+		.mockResolvedValueOnce(withoutRemovals("person-b"))
+		.mockResolvedValueOnce(withoutRemovals("person-c"));
+	await runInTerminal();
+	expect(mocks.record.mock.calls.map(([, { identityId }]) => identityId)).toEqual([
+		"person-b",
+		"person-c",
+	]);
+	expect(mocks.commit).toHaveBeenCalledTimes(1);
+});
+
+it("says that the first removals stay when the admin declines the next ones", async () => {
+	mocks.preview
+		.mockResolvedValueOnce(withoutRemovals("person-b"))
+		.mockResolvedValueOnce(withoutRemovals("person-c"));
+	for (const answer of [true, true, false]) mocks.confirm.mockResolvedValueOnce(answer);
+	await runInTerminal();
+	expect(mocks.record).toHaveBeenCalledTimes(1);
+	expect(mocks.commit).not.toHaveBeenCalled();
+	expect(notes()).toContain("The group isn't adopted. The removals that you confirmed stay");
+	expect(notes()).not.toContain("Nothing was changed.");
+});
+
+it("neither records nor adopts when the admin doesn't want to record the removals", async () => {
+	mocks.preview.mockResolvedValue(withoutRemovals("person-b"));
+	mocks.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+	await runInTerminal();
+	expect(mocks.record).not.toHaveBeenCalled();
+	expect(mocks.commit).not.toHaveBeenCalled();
+	expect(notes()).toContain("Nothing was changed.");
+});
+
+it("doesn't adopt when a removal isn't confirmed", async () => {
+	mocks.preview.mockResolvedValue(withoutRemovals("person-b", "person-c"));
+	mocks.record.mockRejectedValueOnce(new Error("lost"));
+	await runInTerminal();
+	expect(mocks.record).toHaveBeenCalledTimes(1);
+	expect(mocks.commit).not.toHaveBeenCalled();
+	expect(notes()).toContain("may have only some of them on record. The group isn't adopted.");
+	expect(notes()).not.toContain("Nothing was");
+	expect(process.exitCode).toBe(1);
+});
+
+it("doesn't adopt when something stops the adoption after the removals are recorded", async () => {
+	mocks.preview
+		.mockResolvedValueOnce(withoutRemovals("person-b"))
+		.mockResolvedValue({ ...ANSWER, stops: [{ kind: "something_new" }] });
+	await runInTerminal();
+	expect(mocks.commit).not.toHaveBeenCalled();
+	expect(notes()).toContain("The removals that you confirmed stay on the coordinator.");
+	expect(notes()).toContain("Settle what stops the adoption first. The group isn't adopted.");
+	expect(notes()).not.toContain("Nothing was");
+	expect(process.exitCode).toBe(1);
+});
+
+it("says that the group isn't adopted when only the removals were recorded", async () => {
+	mocks.preview.mockResolvedValueOnce(withoutRemovals("person-b"));
+	for (const answer of [true, true, false]) mocks.confirm.mockResolvedValueOnce(answer);
+	await runInTerminal();
+	expect(mocks.commit).not.toHaveBeenCalled();
+	expect(notes()).toContain("The group isn't adopted.");
+	expect(notes()).not.toContain("Nothing was changed.");
+});
+
+it.each([
+	[null, "Nothing was saved."],
+	["person-b", "The removals that you confirmed stay on the coordinator."],
+])("says what was saved when the plan changed, with removal of %s", async (person, saved) => {
+	if (person) mocks.preview.mockResolvedValueOnce(withoutRemovals(person));
+	mocks.commit.mockRejectedValue(failure(409, "adoption_plan_changed", false));
+	await runInTerminal();
+	expect(notes()).toContain("The group isn't adopted.");
+	expect(notes()).toContain(saved);
+	expect(notes().includes("Nothing was saved.")).toBe(person === null);
+});
+
+it("records nothing outside a terminal", async () => {
+	mocks.preview.mockResolvedValue(withoutRemovals("person-b"));
+	await run();
+	expect(mocks.record).not.toHaveBeenCalled();
+	expect(String(vi.mocked(console.log).mock.lastCall?.[0])).toContain("asks to record that first");
+});

@@ -46,8 +46,9 @@ const MESSAGES: Record<string, string> = {
 	group_archived: "The group is archived.",
 	group_frozen_for_other_coordinator:
 		"An older version froze this group for another coordinator ID. Cancel that freeze first.",
-	adoption_plan_changed: "Something changed since the preview. Nothing was saved. Run it again.",
-	adoption_stopped: "Settle what stops the adoption first. Nothing was saved.",
+	adoption_plan_changed:
+		"Something changed since the preview. The group isn't adopted. Run it again.",
+	adoption_stopped: "Settle what stops the adoption first. The group isn't adopted.",
 	signer_not_current:
 		"This device is turned off, blocked or enrolled with another key, so it can't adopt the group.",
 	device_disabled: "This device is turned off in the group, so it can't sign the request.",
@@ -206,10 +207,11 @@ export async function requestPreview(group: string, options: AdoptionOptions) {
 export async function printPreview(
 	answered: Awaited<ReturnType<typeof requestPreview>>,
 	options: AdoptionOptions,
-): Promise<void> {
+): Promise<AdoptionNames> {
 	const names = await readNames(answered, options);
 	p.log.info(sourceLines(answered.exports, names), { output: process.stderr });
 	console.log(adoptionPreviewText(answered.preview, names));
+	return names;
 }
 
 export function reportAdoptionError(error: unknown, options: AdoptionOptions): void {

@@ -160,6 +160,10 @@ and signature as the preview. Its body is `{"exports": [...], "digest": "..."}`,
 - **It can't give anybody access.** Each device that keeps its access gets an entry of its own. The
   others lose their membership for good.
 - Each Space starts at revision 1. So does each Team's roster.
+- Only an adoption can put a person on a roster whose removal from the Team is already on record. A
+  preview lists a removal that the coordinator lacks in `people_left_off`, with the reason
+  `removal_not_recorded`. `codemem coordinator group adopt` records those removals first, after asking,
+  and previews again.
 - The record of each ending has the actor type `group_adoption`, and its request has `commitId`,
   `adoptionReason` and `teamIds`. It has no `reasons`, so nobody can take it for an ending that an
   admin can undo.

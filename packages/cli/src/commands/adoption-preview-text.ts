@@ -19,7 +19,7 @@ export const plain = (value: string) =>
 	value.replace(/[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/gu, " ").trim() || "(no name)";
 
 /** The name, with the ID when another one has the same name. */
-function nameOf(names: ReadonlyMap<string, string>, id = ""): string {
+export function nameOf(names: ReadonlyMap<string, string>, id = ""): string {
 	const name = names.get(id);
 	if (!name) return plain(id);
 	const shared = [...names.values()].filter((other) => other === name).length > 1;
@@ -174,7 +174,8 @@ const WITHOUT_ROSTER: Record<string, string> = {
 };
 const LEFT_OFF: Record<string, string> = {
 	no_ownership_record: "the coordinator has no ownership record for them",
-	removal_not_recorded: "removed on an admin device, but not on the coordinator",
+	removal_not_recorded:
+		"removed on an admin device, but not on the coordinator. `group adopt` asks to record that first",
 };
 
 const DEVICE_MODES = {
