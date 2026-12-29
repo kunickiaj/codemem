@@ -1,4 +1,7 @@
+import { homedir } from "node:os";
+import { relative } from "node:path";
 import {
+	AccountOwnerAssociationDirectoryError,
 	type CoordinatorAccountChangeCapabilitiesRead,
 	type CoordinatorAccountLinkStatusRead,
 	type CoordinatorResolvedAccountOwnerStatusRead,
@@ -57,6 +60,8 @@ export interface AccountLinkViewV1 {
 		| {
 				kind: "unavailable";
 				code: UnavailableCode | "context_changed" | "account_owner_association_invalid";
+				/** The command that fixes an unsafe state directory on this computer. */
+				message?: string;
 		  }
 		| {
 				kind: "status";
@@ -217,12 +222,21 @@ function applyRemote(
 			account: identityMatches && status.state === "linked" ? status.account : null,
 		},
 		canLink: status.state === "unlinked" && identityMatches,
-		canSignIn: identityMatches && signInState(status),
+		canSignIn: signInState(status, identityMatches),
 		blockedReason,
 	};
 }
-/** Sign-in starts unlinked, or linked when this device has no proof of its own (a self-bind). */
-function signInState(status: { state: string; account: unknown }): boolean {
+/**
+ * Sign-in starts unlinked, linked when this device has no proof of its own (a self-bind), or
+ * under review, for example after Team setup recorded the device. A review reports no
+ * Identity, so the coordinator alone decides after Google proof (ADR 0005 Section 8).
+ */
+function signInState(
+	status: { state: string; account: unknown },
+	identityMatches: boolean,
+): boolean {
+	if (status.state === "review_required") return true;
+	if (!identityMatches) return false;
 	return status.state === "unlinked" || (status.state === "linked" && !status.account);
 }
 type AccountStatusResult = AccountLinkViewV1 | Extract<AccountContextResult, { error: string }>;
@@ -422,14 +436,29 @@ async function finishAccountStatus(
 					ownerUnavailable(accountLocalView(fresh), "context_changed"),
 					options.registry,
 				);
-		} catch {
+		} catch (error) {
 			return attachOperation(
-				ownerUnavailable(accountLocalView(fresh), "account_owner_association_invalid"),
+				associationUnreadable(accountLocalView(fresh), error),
 				options.registry,
 			);
 		}
 	}
 	return attachOperation(currentView, options.registry);
+}
+
+/** Saved owner details can't be read; an unsafe directory has a command that fixes it. */
+function associationUnreadable(view: AccountLinkViewV1, error: unknown): AccountLinkViewV1 {
+	const unavailable = ownerUnavailable(view, "account_owner_association_invalid");
+	if (!(error instanceof AccountOwnerAssociationDirectoryError)) return unavailable;
+	return {
+		...unavailable,
+		remote: {
+			kind: "unavailable",
+			code: "account_owner_association_invalid",
+			// Browser responses carry no local paths, so name the directory from the home directory.
+			message: error.message.replaceAll(error.path, `~/${relative(homedir(), error.path)}`),
+		},
+	};
 }
 
 async function readAssociatedOwner(
@@ -477,8 +506,8 @@ async function readAssociatedOwner(
 		)
 			return ownerUnavailable(local, "context_changed");
 		return associatedOwnerView(local, context, association, remote);
-	} catch {
-		return ownerUnavailable(local, "account_owner_association_invalid");
+	} catch (error) {
+		return associationUnreadable(local, error);
 	}
 }
 

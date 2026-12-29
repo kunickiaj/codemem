@@ -77,7 +77,12 @@ describe("sign-in operations", () => {
 			"account_not_linked",
 		],
 		["the daily limit", { kind: "refused", reason: "daily_limit" }, "failed", "daily_limit"],
-		["a retry refusal", { kind: "refused", reason: "retry" }, "failed", "request_failed"],
+		[
+			"a refusal to finish the switch",
+			{ kind: "refused", reason: "retry" },
+			"failed",
+			"sign_in_not_confirmed",
+		],
 		[
 			"a start the coordinator won't rebind",
 			{ kind: "refused", reason: "unavailable", beforeBrowser: true },

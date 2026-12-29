@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
 	chmodSync,
 	copyFileSync,
+	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
@@ -1067,6 +1068,31 @@ describe("owner association after this device switched to its owner", () => {
 		const view = await f.read();
 		// Assert
 		expect(view).toMatchObject({ remote: { kind: "unavailable" } });
+	});
+});
+
+describe("unsafe state directory", () => {
+	it("says which command fixes a group-writable state directory", async () => {
+		// Arrange: some managed workspaces create ~/.codemem as drwxrwsr-x.
+		const home = mkdtempSync(join(tmpdir(), "viewer-owner-home-"));
+		cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+		vi.stubEnv("HOME", home);
+		const f = fixture({ associate: false });
+		const state = join(home, ".codemem");
+		mkdirSync(state, { recursive: true });
+		chmodSync(state, 0o2775);
+		// Act
+		const view = await f.read();
+		// Assert
+		expect(view).toMatchObject({
+			remote: {
+				kind: "unavailable",
+				code: "account_owner_association_invalid",
+				message:
+					"~/.codemem is writable by other users. Run `chmod go-w ~/.codemem`, then try again.",
+			},
+		});
+		expect(JSON.stringify(view)).not.toContain(home);
 	});
 });
 

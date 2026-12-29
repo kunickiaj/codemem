@@ -31,6 +31,8 @@ export type AccountLinkFailure =
 	| "current_identity_linked"
 	| "device_already_bound"
 	| "daily_limit"
+	/** The coordinator wouldn't finish the sign-in; nothing changed. */
+	| "sign_in_not_confirmed"
 	/** The coordinator can't switch this device (for example, no enrollment names its Identity). */
 	| "sign_in_unavailable"
 	/** The coordinator may have bound this device; the switch resumes on restart. */
@@ -166,6 +168,7 @@ const REBIND_REFUSALS: Partial<Record<string, AccountLinkFailure>> = {
 	current_identity_linked: "current_identity_linked",
 	device_already_bound: "device_already_bound",
 	daily_limit: "daily_limit",
+	retry: "sign_in_not_confirmed",
 };
 
 /** Maps a rebind result to the operation's terminal state and failure. */

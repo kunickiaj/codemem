@@ -27,7 +27,29 @@ const FAILURE_MESSAGES: Partial<Record<NonNullable<AccountOperation["failure"]>,
 		"That account’s Identity reached today’s limit for switching devices. Try again tomorrow.",
 	sign_in_unavailable:
 		"Signing in can’t switch this device’s Identity. Link a Google account to its current Identity instead.",
+	sign_in_not_confirmed:
+		"Sign-in didn’t finish, and this device’s Identity didn’t change. Try signing in again. If it fails the same way, ask the person who runs the coordinator to check this device.",
 };
+
+/** Replacements for failure text when linking to this device's current Identity isn't available. */
+const NO_LINK_FAILURE_MESSAGES: typeof FAILURE_MESSAGES = {
+	account_not_linked:
+		"That Google account isn’t linked to an Identity yet. Sign in with another account, or first link it on a device that uses your Identity.",
+	current_identity_linked:
+		"This device’s Identity already has its own Google account. Sign in with that account instead, or ask the person who runs the coordinator to check this device.",
+	device_already_bound:
+		"This device already switched accounts once and can’t switch again. Ask the person who runs the coordinator to check this device.",
+	sign_in_unavailable:
+		"Sign-in can’t switch this device’s Identity. Ask the person who runs the coordinator to check this device.",
+};
+
+function failureMessage(
+	view: AccountView,
+	failure: NonNullable<AccountOperation["failure"]>,
+): string | undefined {
+	const replacement = view.canLink ? undefined : NO_LINK_FAILURE_MESSAGES[failure];
+	return replacement ?? FAILURE_MESSAGES[failure];
+}
 
 const UNAVAILABLE_MESSAGES = new Map<string, string>([
 	[
@@ -105,6 +127,15 @@ function linkedSummary(view: AccountView): string {
 	return "Linked on another device. Refresh and Unlink work only on the device that linked this account.";
 }
 
+/** The coordinator has this device under review; sign-in is the next step where offered. */
+function reviewSummary(view: AccountView): string {
+	if (view.blockedReason === "operation_active" && view.canSignIn !== undefined)
+		return "Another account operation is in progress in this Viewer. Check its status before starting another.";
+	if (view.canSignIn)
+		return "Sign in with Google to connect this device to your account. If the device needs to switch Identities, you’ll confirm first.";
+	return "This device can’t link Google yet. Check that you opened the right Codemem profile, then ask the person who runs the coordinator to check this device.";
+}
+
 function remoteSummary(view: AccountView): string {
 	if (view.setup === "group_selection_required")
 		return "Choose a group under Technical details to check account status.";
@@ -114,14 +145,14 @@ function remoteSummary(view: AccountView): string {
 		return "Google linking is not available on this coordinator. Ask the person who runs it to enable or update its Google-linking service.";
 	if (view.remote.kind === "unavailable")
 		return (
+			view.remote.message ??
 			UNAVAILABLE_MESSAGES.get(view.remote.code) ??
 			"Google linking is unavailable. Check the selected coordinator, or ask the person who runs it for help."
 		);
 	if (view.ownerProjection) return ownerOnlySummary(view);
 	if (view.remote.kind === "not_checked")
 		return "Choose Check status to see whether you can link Google.";
-	if (view.remote.state === "review_required")
-		return "This device can’t link Google yet. Check that you opened the right Codemem profile, then ask the person who runs the coordinator to check this device.";
+	if (view.remote.state === "review_required") return reviewSummary(view);
 	if (view.remote.state === "conflict")
 		return "This Identity has a conflicting account link, so linking is off. Ask the person who runs the coordinator to resolve it.";
 	if (!view.remote.identityMatches)
@@ -178,7 +209,7 @@ function accountSummary(view: AccountView | null, operation: AccountOperation | 
 		return `${copy.subject} stopped. Check status before trying again.`;
 	if (operation?.state === "failed")
 		return (
-			FAILURE_MESSAGES[operation.failure ?? "request_failed"] ??
+			failureMessage(view, operation.failure ?? "request_failed") ??
 			`${copy.subject} did not finish. Check status before trying again.`
 		);
 	if (operation?.state === "cancelled")
@@ -195,6 +226,8 @@ function currentBlockGuidance(view: AccountView | null, operation: AccountOperat
 	)
 		return null;
 	const { state, identityMatches } = view.remote;
+	// The failure text already names the next step; don't repeat the sign-in offer under it.
+	if (state === "review_required" && view.canSignIn) return null;
 	if (["review_required", "conflict", "revoked"].includes(state) || !identityMatches)
 		return remoteSummary(view);
 	return null;
@@ -264,6 +297,7 @@ function VerifiedAccount({ view }: { view: AccountView }) {
 
 function DeviceLinkRecovery({ view }: { view: AccountView | null }) {
 	if (view?.remote.kind !== "status" || view.remote.state !== "review_required") return null;
+	if (view.canSignIn) return null;
 	return (
 		<details className="recipient-policy-management-details">
 			<summary>What to check before linking</summary>
