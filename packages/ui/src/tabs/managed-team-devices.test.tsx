@@ -333,13 +333,13 @@ describe("Devices dialog of a Team", () => {
 		await openDialog({ load, loadCopy: vi.fn().mockResolvedValue(copy) });
 
 		expect(document.body.textContent).toContain("Checking with the coordinator…");
-		expect(button("Leave out Laptop (device-l)")?.disabled).toBe(true);
+		expect(button("Exclude Laptop (device-l)")?.disabled).toBe(true);
 		expect(button("Add person")?.disabled).toBe(true);
 
 		answer(team);
 		await flush();
 		expect(document.body.textContent).not.toContain("Checking with the coordinator…");
-		expect(button("Leave out Laptop (device-l)")?.disabled).toBe(false);
+		expect(button("Exclude Laptop (device-l)")?.disabled).toBe(false);
 	});
 
 	it("keeps the copy with its time when the coordinator can't be reached", async () => {
@@ -349,7 +349,7 @@ describe("Devices dialog of a Team", () => {
 		expect(alert).toContain("The coordinator couldn't be reached.");
 		expect(alert).toContain(`Last updated ${new Date(copy.readAt).toLocaleString()}.`);
 		expect(document.body.textContent).toContain("Laptop");
-		expect(button("Leave out Laptop (device-l)")?.disabled).toBe(true);
+		expect(button("Exclude Laptop (device-l)")?.disabled).toBe(true);
 		expect(button("Try again")).toBeDefined();
 	});
 
@@ -360,6 +360,6 @@ describe("Devices dialog of a Team", () => {
 
 		answer(copy);
 		await flush();
-		expect(button("Leave out Laptop (device-l)")?.disabled).toBe(false);
+		expect(button("Exclude Laptop (device-l)")?.disabled).toBe(false);
 	});
 });
