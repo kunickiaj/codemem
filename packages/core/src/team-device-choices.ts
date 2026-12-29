@@ -121,6 +121,8 @@ export interface TeamChoiceReview {
 	readonly addedIdentityId: string | null;
 	/** Whether this device's own Team still has to get the person. */
 	readonly recordsMember: boolean;
+	/** The added person's enrolled devices, from the same read as the rest of the review. */
+	readonly addedDevices: readonly (RosterDevice & { readonly isLeftOut: boolean })[];
 	/** The added person's devices that a reviewed Team gives nothing until they are included. */
 	readonly waitingDeviceIds: readonly string[];
 	/**
@@ -428,6 +430,23 @@ function missingLocal(
 	return { member: joining, reviews };
 }
 
+/** The person's enrolled devices, with or without an ownership record. */
+function devicesOfAdded(
+	view: TeamRosterAccessView,
+	added: string | null,
+): TeamChoiceReview["addedDevices"] {
+	if (added === null) return [];
+	const leftOut = new Set(
+		requireRoster(view)
+			.deviceChoices.filter(({ decision }) => decision === "excluded")
+			.map(({ deviceId }) => deviceId),
+	);
+	return view.devices
+		.filter((device) => device.identityId === added)
+		.sort((a, b) => a.deviceId.localeCompare(b.deviceId))
+		.map((device) => ({ ...device, isLeftOut: leftOut.has(device.deviceId) }));
+}
+
 /** What the person's devices wait for, in a Team that takes reviewed devices only. */
 function waitingDevices(
 	view: TeamRosterAccessView,
@@ -546,6 +565,7 @@ export async function reviewTeamDeviceChoices(
 		localReviews: local.reviews,
 		addedIdentityId: added,
 		recordsMember: local.member !== null,
+		addedDevices: devicesOfAdded(view, added),
 		waitingDeviceIds: waitingDevices(view, added, choices),
 		missingReviews: lossesForMissingReview(roster, localChanges, choices),
 		localChanges,

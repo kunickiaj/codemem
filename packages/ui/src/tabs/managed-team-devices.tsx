@@ -14,9 +14,11 @@ import {
 	type TeamOwnEntry,
 	type TeamSpaceChange,
 } from "../lib/api/team-access";
+import { JoiningPerson, PeoplePicker } from "./managed-team-person";
 
 /*
- * Which devices a Team includes, in a group whose Spaces the coordinator manages. Every change is
+ * Who is in a Team and which of their devices it includes, in a group whose Spaces the
+ * coordinator manages. Every change is
  * previewed, with who gets and loses access in each Space, before it can be saved.
  */
 
@@ -30,6 +32,8 @@ export type ManagedTeamCalls = typeof managedTeamCalls;
 
 interface Review {
 	choices: TeamChoice[];
+	/** The person that the change adds. */
+	addIdentityId?: string;
 	preview: TeamAccessPreview;
 	/** Own entries to take out, as `spaceId` and `deviceId`. */
 	takeOut: ReadonlySet<string>;
@@ -53,8 +57,10 @@ const unfinished = ({ ownEntriesNeedReview }: TeamAccessSaved) =>
 		: "Some entries couldn't be confirmed as removed. Use Check own entries on the device to finish.";
 
 function savedMessage(saved: TeamAccessSaved): string {
-	const { ownEntriesDone, ownEntriesUnread, unrecorded } = saved;
+	const { ownEntriesDone, ownEntriesUnread, unrecorded, unrecordedPerson } = saved;
 	const open: string[] = [];
+	if (unrecordedPerson)
+		open.push(`This device couldn't record ${unrecordedPerson} in the Team. Use Add person again.`);
 	if (!ownEntriesDone) open.push(unfinished(saved));
 	if (ownEntriesUnread.length > 0)
 		open.push(
@@ -96,34 +102,46 @@ function useLatestRequest(onSettled: () => void) {
 	return { busy, error, run, stop };
 }
 
+/** What the dialog shows in place of the device list. */
+function useDialogPanel() {
+	const [review, setReview] = useState<Review | null>(null);
+	/** Set while the admin chooses a person to add. */
+	const [adding, setAdding] = useState(false);
+	return { review, setReview, adding, setAdding };
+}
+
 export function useManagedTeam(
 	teamId: string,
 	calls: ManagedTeamCalls,
 	onChanged?: () => Promise<unknown> | unknown,
 ) {
 	const [team, setTeam] = useState<ManagedTeam | null>(null);
-	const [review, setReview] = useState<Review | null>(null);
+	const panel = useDialogPanel();
+	const { review, setReview, setAdding } = panel;
 	const [saving, setSaving] = useState(false);
 	const [status, setStatus] = useState("");
 	const { busy, error, run, stop } = useLatestRequest(() => setSaving(false));
-	const propose = (choices: TeamChoice[]) =>
+	const propose = (choices: TeamChoice[], addIdentityId?: string) =>
 		run(async (isCurrent) => {
 			setStatus("");
-			const preview = await calls.preview(teamId, choices);
+			const preview = await calls.preview(teamId, choices, addIdentityId);
 			if (!isCurrent()) return;
 			const suggested = preview.ownEntries.filter((entry) => entry.suggested).map(entryKey);
-			setReview({ choices, preview, takeOut: new Set(suggested), upgraded: false });
+			const takeOut = new Set(suggested);
+			setReview({ choices, addIdentityId, preview, takeOut, upgraded: false });
+			setAdding(false);
 		});
 	const save = () =>
 		run(async (isCurrent) => {
 			if (!review) return;
 			setSaving(true);
-			const { choices, preview, takeOut, upgraded } = review;
+			const { choices, addIdentityId, preview, takeOut, upgraded } = review;
 			const rows = preview.ownEntries.filter((entry) => takeOut.has(entryKey(entry)));
 			// A refused save leaves nothing to approve, so the next try starts with a new preview.
 			setReview(null);
 			const saved = await calls.commit(teamId, {
 				choices,
+				addIdentityId,
 				digest: preview.digest,
 				takeOut: rows.map(({ spaceId, deviceId }) => ({ spaceId, deviceId })),
 				adminDevicesUpgraded: upgraded,
@@ -139,9 +157,10 @@ export function useManagedTeam(
 		setTeam(null);
 		setReview(null);
 		setSaving(false);
+		setAdding(false);
 		setStatus("");
 	};
-	return { team, setTeam, review, setReview, busy, saving, error, status, propose, save, reset };
+	return { ...panel, team, setTeam, busy, saving, error, status, propose, save, reset };
 }
 
 export type ManagedTeamState = ReturnType<typeof useManagedTeam>;
@@ -318,10 +337,13 @@ function Blocked({ review, state }: ReviewProps) {
 		(deviceId) => !chosen.has(deviceId),
 	);
 	const includeToo = () =>
-		void state.propose([
-			...review.choices,
-			...waiting.map((deviceId) => ({ deviceId, decision: "included" as const })),
-		]);
+		void state.propose(
+			[
+				...review.choices,
+				...waiting.map((deviceId) => ({ deviceId, decision: "included" as const })),
+			],
+			review.addIdentityId,
+		);
 	return (
 		<div role="alert">
 			{missingReviews.map(({ deviceId, device, space }) => (
@@ -347,7 +369,8 @@ function Blocked({ review, state }: ReviewProps) {
 	);
 }
 
-function choiceSummary({ choices }: Review, team: ManagedTeam): string {
+function choiceSummary({ choices, preview }: Review, team: ManagedTeam): string {
+	if (preview.person) return `Add ${preview.person.name} to the Team`;
 	return choices
 		.map(({ deviceId, decision }) => {
 			const device = team.devices.find((row) => row.deviceId === deviceId);
@@ -358,6 +381,7 @@ function choiceSummary({ choices }: Review, team: ManagedTeam): string {
 }
 
 function saveLabel(review: Review): string {
+	if (review.preview.person) return "Add to Team";
 	return review.takeOut.size > 0 ? "Save and remove entries" : "Save";
 }
 
@@ -372,6 +396,15 @@ function ReviewPanel({ review, state, team }: ReviewProps & { team: ManagedTeam 
 		<div className="team-access-review">
 			<h3>{choiceSummary(review, team)}</h3>
 			{preview.nothingToSave ? <p>This changes nothing.</p> : null}
+			{preview.person ? (
+				<JoiningPerson
+					addIdentityId={review.addIdentityId ?? ""}
+					choices={review.choices}
+					person={preview.person}
+					state={state}
+					takesReviewedOnly={team.takesReviewedOnly}
+				/>
+			) : null}
 			{preview.spaces.map((space) => (
 				<SpaceChange key={space.spaceId} space={space} />
 			))}
@@ -426,6 +459,16 @@ function ReviewPanel({ review, state, team }: ReviewProps & { team: ManagedTeam 
 function DeviceList({ team, state }: { team: ManagedTeam; state: ManagedTeamState }) {
 	return (
 		<>
+			<div className="recipient-policy-team-device-confirm">
+				<button
+					className="settings-button"
+					disabled={state.busy}
+					onClick={() => state.setAdding(true)}
+					type="button"
+				>
+					Add person
+				</button>
+			</div>
 			{team.devices.length === 0 ? <p>The Team's people have no enrolled devices.</p> : null}
 			<ul className="recipient-policy-team-devices">
 				{team.devices.map((device) => (
@@ -442,6 +485,7 @@ function DeviceList({ team, state }: { team: ManagedTeam; state: ManagedTeamStat
 
 function body(team: ManagedTeam, state: ManagedTeamState): ComponentChildren {
 	if (state.review) return <ReviewPanel review={state.review} state={state} team={team} />;
+	if (state.adding) return <PeoplePicker people={team.people} state={state} />;
 	return <DeviceList state={state} team={team} />;
 }
 

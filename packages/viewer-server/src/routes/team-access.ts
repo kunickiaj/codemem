@@ -4,8 +4,11 @@ import {
 	coordinatorListDevicesAction,
 	coordinatorListScopesAction,
 	coordinatorReadTeamGroupBindingsAction,
+	coordinatorReadTeamRosterAction,
 	endsForGood,
 	isStrictRecipientPolicyId,
+	isTeamMemberRemoved,
+	lacksTeamMember,
 	listTeamReviewDevices,
 	type MemoryStore,
 	readTeamDevices,
@@ -35,6 +38,7 @@ import { daemonSigningIdentity } from "./team-setup.js";
  * Which devices a Team includes, in a group whose Spaces the coordinator manages (an adopted
  * group). A change is previewed first. Saving reviews it again and takes the preview's digest,
  * which no longer matches once anything that the preview showed has changed.
+ * The same two requests add a person to the Team, with `addIdentityId`.
  */
 
 export const TEAM_ACCESS_PATH = "/api/sync/team-access";
@@ -58,13 +62,23 @@ const PROBLEMS: Record<TeamChoiceProblem, string> = {
 const OUTDATED_INCLUSION =
 	"Nothing was saved. A Team that a Space names includes a device for another key or owner than it has now. Include or leave out that device in its Team first.";
 
+const PERSON_UNKNOWN =
+	"The coordinator doesn't know this person yet. Their device has to sign in first.";
+
+/** What the coordinator says about a person who can't be added. */
+function personRefusal({ code, problem }: CoordinatorAccessEditError): string | null {
+	if (code === "member_removed") return PROBLEMS.person_removed;
+	return problem === "identity_unknown" ? PERSON_UNKNOWN : null;
+}
+
 /** Says what stopped a change, in the form that the Space access routes answer with. */
 function translated(error: unknown): unknown {
 	if (error instanceof TeamChoiceError)
 		return new Refused("refused", { detail: PROBLEMS[error.code] });
-	if (error instanceof CoordinatorAccessEditError && error.problem === "team_choice_changed")
-		return new Refused("refused", { detail: OUTDATED_INCLUSION });
-	return error;
+	if (!(error instanceof CoordinatorAccessEditError) || error.mayHaveApplied) return error;
+	const detail =
+		error.problem === "team_choice_changed" ? OUTDATED_INCLUSION : personRefusal(error);
+	return detail ? new Refused("refused", { detail }) : error;
 }
 
 const translating = async <T>(run: () => Promise<T>): Promise<T> => {
@@ -121,6 +135,46 @@ async function openTeam(coordinator: Coordinator, teamId: string) {
 
 type OpenTeam = NonNullable<Awaited<ReturnType<typeof openTeam>>>;
 
+const PEOPLE_SQL = `SELECT actor_id AS identityId, display_name AS name FROM actors
+	WHERE status = 'active' AND merged_into_actor_id IS NULL`;
+
+interface KnownPerson {
+	identityId: string;
+	name: string;
+}
+
+const knownPeople = (store: MemoryStore) => store.db.prepare(PEOPLE_SQL).all() as KnownPerson[];
+
+/**
+ * The people this device knows whom the Team can still take: those who aren't on the
+ * coordinator's list, those whom this device hasn't recorded, and the removed or not yet
+ * signed in, who are listed to say why they can't be added.
+ */
+async function peopleToAdd({ context, team, store }: OpenTeam) {
+	const view = await coordinatorReadTeamRosterAction(context.target, team);
+	const onRoster = new Set(view.contents?.memberIdentityIds);
+	const removedThere = new Set(view.removedIdentityIds);
+	// The coordinator takes a person only once one of their devices has an ownership record.
+	const signedIn = new Set(
+		view.devices.flatMap(({ identityId, ownershipBindingId }) =>
+			identityId && ownershipBindingId ? [identityId] : [],
+		),
+	);
+	const stateOf = (identityId: string) => {
+		if (removedThere.has(identityId) || isTeamMemberRemoved(store.db, team.teamId, identityId))
+			return "removed" as const;
+		if (!onRoster.has(identityId))
+			return signedIn.has(identityId) ? ("can_add" as const) : ("not_signed_in" as const);
+		return lacksTeamMember(store.db, team.teamId, identityId) ? ("not_recorded" as const) : null;
+	};
+	return knownPeople(store)
+		.flatMap(({ identityId, name }) => {
+			const state = stateOf(identityId);
+			return state ? [{ identityId, name: name.trim() || "Unnamed person", state }] : [];
+		})
+		.sort((a, b) => a.name.localeCompare(b.name) || a.identityId.localeCompare(b.identityId));
+}
+
 function personName(store: MemoryStore, identityId: string): string {
 	const name = store.db
 		.prepare("SELECT display_name FROM actors WHERE actor_id = ?")
@@ -144,7 +198,8 @@ function unrecordedHere(
 	return new Set(devices.filter(differs).map(({ deviceId }) => deviceId));
 }
 
-async function describeTeam({ context, team, store, label }: OpenTeam) {
+async function describeTeam(opened: OpenTeam) {
+	const { context, team, store, label } = opened;
 	const listed = await readTeamDevices(context, team);
 	const unrecorded = unrecordedHere(store, team.teamId, listed.devices);
 	const devices = listed.devices.map(({ deviceId, identityId, enabled, state }) => ({
@@ -160,6 +215,7 @@ async function describeTeam({ context, team, store, label }: OpenTeam) {
 		managed: true,
 		takesReviewedOnly: listed.deviceMode === "reviewed_allowlist",
 		devices,
+		people: await peopleToAdd(opened),
 		withoutOwner: listed.withoutOwner.map(label),
 	};
 }
@@ -173,12 +229,88 @@ const isChoice = (value: unknown): value is TeamDeviceChoice => {
 	);
 };
 
-function choicesFrom(body: Record<string, unknown> | null): TeamDeviceChoice[] {
+interface Change {
+	readonly choices: TeamDeviceChoice[];
+	/** A person to add to the Team in the same save. */
+	readonly addIdentityId?: string;
+}
+
+function personFrom(body: Record<string, unknown> | null): string | undefined {
+	const id = body?.addIdentityId;
+	if (id === undefined) return undefined;
+	if (typeof id !== "string" || !isStrictRecipientPolicyId(id)) throw new Refused("invalid_input");
+	return id;
+}
+
+function changeFrom(body: Record<string, unknown> | null): Change {
+	const addIdentityId = personFrom(body);
 	const choices = body?.choices;
-	if (!Array.isArray(choices) || choices.length === 0 || choices.length > MAX_CHOICES)
-		throw new Refused("invalid_input");
+	if (!Array.isArray(choices) || choices.length > MAX_CHOICES) throw new Refused("invalid_input");
+	if (choices.length === 0 && !addIdentityId) throw new Refused("invalid_input");
 	if (!choices.every(isChoice)) throw new Refused("invalid_input");
-	return choices.map(({ deviceId, decision }) => ({ deviceId, decision }));
+	// Adding a person only ever includes devices.
+	if (addIdentityId && choices.some(({ decision }) => decision !== "included"))
+		throw new Refused("invalid_input");
+	return {
+		choices: choices.map(({ deviceId, decision }) => ({ deviceId, decision })),
+		addIdentityId,
+	};
+}
+
+/** The person that the change adds, as this device knows them. */
+function joiningPerson({ store }: OpenTeam, identityId: string) {
+	const known = knownPeople(store).find((person) => person.identityId === identityId);
+	if (!known)
+		throw new Refused("refused", {
+			detail: "This device no longer has a record of this person. Reload the page.",
+		});
+	return { identityId, name: known.name.trim() || "Unnamed person" };
+}
+
+async function reviewChange(opened: OpenTeam, { choices, addIdentityId }: Change) {
+	const person = addIdentityId ? joiningPerson(opened, addIdentityId) : null;
+	const review = await reviewTeamDeviceChoices(opened.context, opened.team, choices, {
+		addIdentityId,
+	});
+	return { review, person };
+}
+
+/**
+ * A device that signed in since the review may get access that nobody was shown, so this reads
+ * the person's devices once more, right before the save.
+ */
+async function requireSameDevices(
+	{ context, team }: OpenTeam,
+	{ addedIdentityId, addedDevices }: TeamChoiceReview,
+) {
+	if (!addedIdentityId) return;
+	const view = await coordinatorReadTeamRosterAction(context.target, team);
+	const now = view.devices
+		.filter((device) => device.identityId === addedIdentityId)
+		.sort((a, b) => a.deviceId.localeCompare(b.deviceId));
+	const reviewed = addedDevices.map(({ isLeftOut, ...device }) => device);
+	if (JSON.stringify(now) !== JSON.stringify(reviewed)) throw new Refused("changed");
+}
+
+/** Each of the person's devices, and what the Team gives it once they are added. */
+function joiningDevices(
+	opened: OpenTeam,
+	{ addedDevices, waitingDeviceIds }: TeamChoiceReview,
+	choices: readonly TeamDeviceChoice[],
+) {
+	const chosen = new Set(choices.map(({ deviceId }) => deviceId));
+	const stateOf = ({ deviceId, ownershipBindingId, isLeftOut }: (typeof addedDevices)[number]) => {
+		if (ownershipBindingId === null) return "no_owner" as const;
+		if (chosen.has(deviceId)) return "chosen" as const;
+		if (waitingDeviceIds.includes(deviceId)) return "waiting" as const;
+		return isLeftOut ? ("left_out" as const) : ("included" as const);
+	};
+	return addedDevices.map((device) => ({
+		deviceId: device.deviceId,
+		...opened.label(device.deviceId),
+		enabled: device.enabled,
+		state: stateOf(device),
+	}));
 }
 
 /** Stands for all that the preview showed, and for the roster revision that it was read at. */
@@ -186,6 +318,10 @@ const digestOf = (review: TeamChoiceReview) =>
 	createHash("sha256")
 		.update(
 			JSON.stringify([
+				review.addedIdentityId,
+				review.recordsMember,
+				review.waitingDeviceIds,
+				review.addedDevices,
 				review.roster?.preview.digest ?? null,
 				review.roster?.preview.scopes ?? null,
 				review.roster?.preview.projects ?? null,
@@ -270,15 +406,20 @@ function ownEntries(opened: OpenTeam, review: TeamChoiceReview) {
 	);
 }
 
-async function preview(opened: OpenTeam, choices: readonly TeamDeviceChoice[]) {
-	const review = await reviewTeamDeviceChoices(opened.context, opened.team, choices);
+async function preview(opened: OpenTeam, change: Change) {
+	const { review, person } = await reviewChange(opened, change);
 	const name = await spaceNames(opened);
+	/** Whether saving changes the Team's choices or people, whatever happens to own entries. */
+	const changesTeam =
+		review.roster !== null || review.localReviews.length > 0 || review.recordsMember;
 	return {
 		digest: digestOf(review),
-		nothingToSave:
-			!review.roster && review.localReviews.length === 0 && review.ownEntries.length === 0,
-		/** Whether saving changes the Team's choice, whatever happens to own entries. */
-		changesTeam: review.roster !== null || review.localReviews.length > 0,
+		nothingToSave: !changesTeam && review.ownEntries.length === 0,
+		changesTeam,
+		person: person && {
+			name: person.name,
+			devices: joiningDevices(opened, review, change.choices),
+		},
 		spaces: spaceChanges(opened, review, name),
 		onThisDevice: review.localChanges.map(({ deviceId, scopeId, now }) => ({
 			device: opened.label(deviceId),
@@ -347,23 +488,31 @@ function whyNothingSaved(
 }
 
 async function commit(opened: OpenTeam, body: Record<string, unknown> | null) {
-	const choices = choicesFrom(body);
+	const change = changeFrom(body);
 	const takeOut = takeOutFrom(body);
-	const review = await reviewTeamDeviceChoices(opened.context, opened.team, choices);
+	const { review, person } = await reviewChange(opened, change);
 	if (body?.digest !== digestOf(review)) throw new Refused("changed");
 	const decisions = decisionsFor(review, takeOut);
+	await requireSameDevices(opened, review);
 	const outcome = await saveTeamDeviceChoices(opened.context, review, {
 		adminDevicesUpgraded: body.adminDevicesUpgraded === true,
 	});
 	if (outcome.state === "unknown") throw new Refused("unconfirmed");
 	const own = await takeOutExcludedEntries(opened.context, review, decisions).catch(() => null);
 	const hasOwn = decisions.some(({ decision }) => decision === "take_out");
-	// It is called saved only when something was: the roster, this device's review, or an entry.
-	const isRecorded = review.localReviews.some(
-		({ deviceId }) => !outcome.unrecorded.includes(deviceId),
-	);
-	if (!review.roster && !isRecorded && !(hasOwn && own?.complete))
+	const isUnrecorded = (id: string) => outcome.unrecorded.includes(id);
+	// It is called saved only when something was: the roster, this device's record, or an entry.
+	const isRecorded =
+		review.localReviews.some(({ deviceId }) => !isUnrecorded(deviceId)) ||
+		(review.recordsMember && person !== null && !isUnrecorded(person.identityId));
+	if (!review.roster && !isRecorded && !(hasOwn && own?.complete)) {
+		// Only this device's record was to change. Another admin may have removed them since.
+		if (person && review.recordsMember)
+			throw new Refused("refused", {
+				detail: `This device couldn't record ${person.name}. Reload the page to see who is in the Team.`,
+			});
 		throw new Refused(whyNothingSaved(decisions, own));
+	}
 	return {
 		saved: true,
 		/** False when an entry that the admin chose to take out is, or may be, still there. */
@@ -373,7 +522,9 @@ async function commit(opened: OpenTeam, body: Record<string, unknown> | null) {
 			own?.remaining.some(({ problem }) => problem === "device_needs_review") ?? false,
 		ownEntriesUnread: review.ownEntriesUnread.map(opened.label),
 		/** This device couldn't record the choice in its own review of the Team. */
-		unrecorded: outcome.unrecorded.map(opened.label),
+		unrecorded: outcome.unrecorded.filter((id) => id !== person?.identityId).map(opened.label),
+		/** The name of the added person, when this device couldn't record them in the Team. */
+		unrecordedPerson: person && isUnrecorded(person.identityId) ? person.name : null,
 	};
 }
 
@@ -401,8 +552,8 @@ export function teamAccessRoutes(getStore: StoreFactory, options: SpaceAccessRou
 	app.post(`${ONE}/preview`, (c) =>
 		answer(c, () =>
 			translating(async () => {
-				const choices = choicesFrom(await parseViewerJsonBody(c));
-				return preview(await requireOpen(c.req.param("team_id")), choices);
+				const change = changeFrom(await parseViewerJsonBody(c));
+				return preview(await requireOpen(c.req.param("team_id")), change);
 			}),
 		),
 	);

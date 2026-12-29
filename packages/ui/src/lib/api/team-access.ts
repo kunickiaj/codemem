@@ -19,9 +19,27 @@ export interface ManagedDevice extends DeviceLabel {
 	recordedHere: boolean;
 }
 
+export interface PersonToAdd {
+	identityId: string;
+	name: string;
+	/**
+	 * `not_recorded`: on the coordinator's list, and this device hasn't recorded them.
+	 * `not_signed_in`: no device of theirs has an ownership record, so they can't be added yet.
+	 */
+	state: "can_add" | "not_recorded" | "not_signed_in" | "removed";
+}
+
+export interface JoiningDevice extends DeviceLabel {
+	deviceId: string;
+	enabled: boolean;
+	/** `waiting` gets nothing from a Team that takes reviewed devices until it is chosen. */
+	state: "included" | "chosen" | "waiting" | "left_out" | "no_owner";
+}
+
 export interface ManagedTeam {
 	takesReviewedOnly: boolean;
 	devices: ManagedDevice[];
+	people: PersonToAdd[];
 	/** Enrolled devices that nobody is recorded as owning, so no Team can include them. */
 	withoutOwner: DeviceLabel[];
 }
@@ -60,6 +78,7 @@ export interface TeamAccessPreview {
 	digest: string;
 	nothingToSave: boolean;
 	changesTeam: boolean;
+	person: { name: string; devices: JoiningDevice[] } | null;
 	spaces: TeamSpaceChange[];
 	onThisDevice: { device: DeviceLabel; space: string; now: "shared" | "refused" }[];
 	ownEntries: TeamOwnEntry[];
@@ -73,6 +92,7 @@ export interface TeamAccessPreview {
 
 export interface TeamAccessCommit {
 	choices: TeamChoice[];
+	addIdentityId?: string;
 	digest: string;
 	takeOut: { spaceId: string; deviceId: string }[];
 	adminDevicesUpgraded: boolean;
@@ -83,6 +103,7 @@ export interface TeamAccessSaved {
 	ownEntriesNeedReview: boolean;
 	ownEntriesUnread: DeviceLabel[];
 	unrecorded: DeviceLabel[];
+	unrecordedPerson: string | null;
 }
 
 const teamPath = (teamId: string) => `/api/sync/team-access/${encodeURIComponent(teamId)}`;
@@ -101,12 +122,16 @@ export async function loadManagedTeam(teamId: string): Promise<ManagedTeam | nul
 	return body as ManagedTeam;
 }
 
-export async function previewTeamAccess(teamId: string, choices: TeamChoice[]) {
+export async function previewTeamAccess(
+	teamId: string,
+	choices: TeamChoice[],
+	addIdentityId?: string,
+) {
 	const failure = "Couldn't review the change. Nothing was saved.";
 	const body = await request<Partial<TeamAccessPreview>>(
 		`${teamPath(teamId)}/preview`,
 		failure,
-		post({ choices }),
+		post({ choices, addIdentityId }),
 		REVIEW_DEADLINE_MS,
 	);
 	if (typeof body.digest !== "string" || !Array.isArray(body.spaces))

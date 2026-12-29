@@ -19,11 +19,17 @@ const team: ManagedTeam = {
 			recordedHere: true,
 		},
 	],
+	people: [
+		{ identityId: "grace", name: "Grace", state: "can_add" },
+		{ identityId: "alan", name: "Alan", state: "removed" },
+		{ identityId: "mary", name: "Mary", state: "not_signed_in" },
+	],
 	withoutOwner: [],
 };
 
 const preview = (changes: Partial<TeamAccessPreview> = {}): TeamAccessPreview => ({
 	digest: "digest-1",
+	person: null,
 	nothingToSave: false,
 	changesTeam: true,
 	spaces: [
@@ -90,9 +96,12 @@ async function open(changes: Partial<ManagedTeamCalls> = {}) {
 	const calls: ManagedTeamCalls = {
 		load: vi.fn().mockResolvedValue(team),
 		preview: vi.fn().mockResolvedValue(preview()),
-		commit: vi
-			.fn()
-			.mockResolvedValue({ ownEntriesDone: true, ownEntriesUnread: [], unrecorded: [] }),
+		commit: vi.fn().mockResolvedValue({
+			ownEntriesDone: true,
+			ownEntriesUnread: [],
+			unrecorded: [],
+			unrecordedPerson: null,
+		}),
 		...changes,
 	};
 	function Harness() {
@@ -152,10 +161,14 @@ describe("Devices of a Team that the coordinator manages", () => {
 		act(() => button("Include these too and review again")?.click());
 		await flush();
 
-		expect(calls.preview).toHaveBeenLastCalledWith("team-a", [
-			{ deviceId: "device-l", decision: "excluded" },
-			{ deviceId: "device-p", decision: "included" },
-		]);
+		expect(calls.preview).toHaveBeenLastCalledWith(
+			"team-a",
+			[
+				{ deviceId: "device-l", decision: "excluded" },
+				{ deviceId: "device-p", decision: "included" },
+			],
+			undefined,
+		);
 	});
 
 	it("can't save before the other admin devices are confirmed as updated", async () => {
@@ -179,6 +192,105 @@ describe("Devices of a Team that the coordinator manages", () => {
 	});
 });
 
+const tablet = { deviceId: "device-t", name: "Tablet", shortId: "device-t", enabled: true };
+
+/** The preview of adding Grace, with her tablet as the server says it stands. */
+const addingGrace = (state: "waiting" | "chosen") =>
+	preview({
+		ownEntries: [],
+		person: { name: "Grace", devices: [{ ...tablet, state }] },
+	});
+
+describe("Adding a person", () => {
+	async function openPicker(changes: Partial<ManagedTeamCalls> = {}) {
+		const calls: ManagedTeamCalls = {
+			load: vi.fn().mockResolvedValue(team),
+			preview: vi
+				.fn()
+				.mockImplementation(async (_team, choices) =>
+					addingGrace(choices.length > 0 ? "chosen" : "waiting"),
+				),
+			commit: vi.fn().mockResolvedValue({
+				ownEntriesDone: true,
+				ownEntriesUnread: [],
+				unrecorded: [],
+				unrecordedPerson: null,
+			}),
+			...changes,
+		};
+		function Harness() {
+			const state = useManagedTeam("team-a", calls);
+			return <ManagedTeamBody state={state} team={state.team ?? team} />;
+		}
+		act(() => render(<Harness />, mount));
+		act(() => button("Add person")?.click());
+		return calls;
+	}
+
+	const choose = async () => {
+		act(() => button("Add Grace")?.click());
+		await flush();
+	};
+
+	it("lists people by name, and says why a removed person can't be added", async () => {
+		await openPicker();
+
+		expect(mount.textContent).toContain("Grace");
+		expect(mount.textContent).toContain("A removed person can't be added again.");
+		expect(button("Add Alan")).toBeUndefined();
+		expect(mount.textContent).toContain("Add them after their owner signs in");
+		expect(button("Add Mary")).toBeUndefined();
+	});
+
+	it("shows what joining gives before anything is saved", async () => {
+		const calls = await openPicker();
+		await choose();
+
+		expect(calls.preview).toHaveBeenCalledWith("team-a", [], "grace");
+		expect(mount.textContent).toContain("Add Grace to the Team");
+		expect(mount.textContent).toContain("only through a recorded removal");
+		expect(mount.textContent).toContain("Loses access for good:");
+		expect(calls.commit).not.toHaveBeenCalled();
+	});
+
+	it("includes a waiting device by reviewing again, and saves what was reviewed", async () => {
+		const calls = await openPicker();
+		await choose();
+
+		act(() => mount.querySelector<HTMLInputElement>('input[type="checkbox"]')?.click());
+		await flush();
+		act(() => button("Add to Team")?.click());
+		await flush();
+
+		const choices = [{ deviceId: "device-t", decision: "included" }];
+		expect(calls.preview).toHaveBeenLastCalledWith("team-a", choices, "grace");
+		expect(calls.commit).toHaveBeenCalledWith("team-a", {
+			choices,
+			addIdentityId: "grace",
+			digest: "digest-1",
+			takeOut: [],
+			adminDevicesUpgraded: false,
+		});
+	});
+
+	it("says when this device couldn't record the person", async () => {
+		await openPicker({
+			commit: vi.fn().mockResolvedValue({
+				ownEntriesDone: true,
+				ownEntriesUnread: [],
+				unrecorded: [],
+				unrecordedPerson: "Grace",
+			}),
+		});
+		await choose();
+
+		act(() => button("Add to Team")?.click());
+		await flush();
+
+		expect(mount.textContent).toContain("This device couldn't record Grace in the Team.");
+	});
+});
+
 describe("An inclusion that this device didn't record", () => {
 	it("can be recorded without leaving the device out", async () => {
 		const unrecorded: ManagedTeam = {
@@ -198,9 +310,11 @@ describe("An inclusion that this device didn't record", () => {
 		act(() => button("Record on this device Laptop (device-l)")?.click());
 		await flush();
 
-		expect(calls.preview).toHaveBeenCalledWith("team-a", [
-			{ deviceId: "device-l", decision: "included" },
-		]);
+		expect(calls.preview).toHaveBeenCalledWith(
+			"team-a",
+			[{ deviceId: "device-l", decision: "included" }],
+			undefined,
+		);
 	});
 });
 
@@ -223,9 +337,11 @@ describe("A device that is left out already", () => {
 		act(() => button("Check own entries Laptop (device-l)")?.click());
 		await flush();
 
-		expect(calls.preview).toHaveBeenCalledWith("team-a", [
-			{ deviceId: "device-l", decision: "excluded" },
-		]);
+		expect(calls.preview).toHaveBeenCalledWith(
+			"team-a",
+			[{ deviceId: "device-l", decision: "excluded" }],
+			undefined,
+		);
 		expect(button("Save and remove entries")?.disabled).toBe(false);
 	});
 });
