@@ -958,7 +958,7 @@ To link an account:
 
 The card starts Google sign-in only when you choose **Link Google account**. Do not paste a private sign-in link into another browser or computer.
 
-The Viewer and browser must run on the same computer. Account linking requires the Viewer to bind to `localhost`, `127.0.0.1`, or `::1`; wildcard bindings do not expose the account API. An SSH tunnel can show Viewer status on another computer, but its loopback callback reaches that other computer, so Viewer linking does not work there. Do not copy private sign-in links. To link a device that has no browser, such as a server reached over SSH or a NAS container, use [headless linking](#link-a-device-without-a-browser) instead.
+The Viewer and browser must run on the same computer, or, for **Sign in with Google**, be joined by two SSH port forwards as in [Sign in with Google through SSH](#sign-in-with-google-through-ssh). Account linking requires the Viewer to bind to `localhost`, `127.0.0.1`, or `::1`; wildcard bindings do not expose the account API. One SSH tunnel to the Viewer isn't enough, because Google's answer returns to a second port. Do not copy private sign-in links. To make an Identity's first link on a device that has no browser, such as a server reached over SSH or a NAS container, use [headless linking](#link-a-device-without-a-browser).
 
 The coordinator must support the signed account-status endpoint and have Google browser authentication enabled. A self-hosted operator performs any required coordinator upgrade and deployment separately; this client flow does not change coordinator schema. An older coordinator that returns unsupported is not asking for Google; the card cannot start linking against it. An unavailable or unknown status does not mean the Identity is unlinked—check status again.
 
@@ -1040,6 +1040,167 @@ example after a network failure, restart the Viewer and check status before tryi
 again; the Viewer resolves an unfinished switch by reading coordinator status.
 Devices that hand out Project access learn about the switch from the coordinator
 once they run 0.47.0, and keep sharing whatever the new Identity is allowed to see.
+
+### Sign in with Google through SSH
+
+A device with no browser can use **Sign in with Google** from another computer
+through two SSH port forwards. Use this when your Google account is already linked
+through another device, and the device you are connecting is enrolled and still
+runs as its default Identity. For an Identity's first link, use
+[headless linking](#link-a-device-without-a-browser).
+
+Signing in doesn't include the device in any Team. Afterwards an admin still has
+to include it in each Team the confirmation page lists under **Teams without
+access yet**, and in each of your Teams that takes reviewed devices only.
+
+#### Check the device first
+
+On the device, run this command. It only reads. In a container, put
+`docker exec <container>` in front of `codemem`.
+
+```fish
+codemem memory stats --json | head -6
+```
+
+The device runs as its default Identity when `actor_id` is `local:` followed by
+`device_id`. With any other value, including your account's Identity, this
+sign-in doesn't work. See
+[Add a device for an existing Identity](#add-a-device-for-an-existing-identity).
+If the Viewer runs as a service with its own environment, also check that it sets
+neither `CODEMEM_ACTOR_ID` nor `CODEMEM_DEVICE_ID`. Either one turns sign-in off.
+
+Then note the device's ID and key fingerprint, which you compare in the browser:
+
+```fish
+codemem sync pair --payload-only
+```
+
+#### Sign in
+
+The commands use port `38890` for the Viewer, because a computer that runs
+codemem already uses `38888`. The port must be the same on both ends of a forward.
+Replace `user@device` with your SSH login for the device.
+
+1. On the device, move the Viewer to that port:
+
+   ```fish
+   codemem service stop
+   codemem service start --port 38890
+   ```
+
+2. On your computer, forward the Viewer and leave this running:
+
+   ```fish
+   ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:38890:127.0.0.1:38890 user@device
+   ```
+
+3. On your computer, open `http://127.0.0.1:38890`, go to **Sharing**, and choose
+   **Sign in with Google** on the **My Account** card. You have ten minutes from
+   here to finish.
+4. In the browser window that opens, sign in to Google. Check that the page shows
+   your device's ID and key fingerprint, then choose **Switch this device**.
+5. The browser now says that the site can't be reached and `127.0.0.1` refused to
+   connect. This is expected. The address starts with `http://127.0.0.1:` and a
+   port number.
+6. In a second terminal on your computer, forward that port. Replace `PORT` with
+   the number in the address:
+
+   ```fish
+   ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:PORT:127.0.0.1:PORT user@device
+   ```
+
+7. Reload the browser page. It says **Your computer received the result. Return
+   to Codemem.**
+8. The **My Account** card says **The earlier sign-in finished for its original
+   Identity. Check status there to confirm.** To confirm, run the first command
+   above on the device again: `actor_id` is now your account's Identity.
+9. Stop both `ssh` commands, and move the device's Viewer back:
+
+   ```fish
+   codemem service stop --port 38890
+   codemem service start
+   ```
+
+What to check, because the sign-in happens on a different computer from the
+device:
+
+- Start the sign-in yourself, in your device's Viewer through your own forward.
+  Don't open a sign-in link that someone else sent you.
+- Don't send or paste the address of the page from step 5 anywhere. It belongs to
+  this sign-in.
+- If step 5 shows any other page, or `ssh` (or the relay below) says the port is
+  in use, another program on your computer holds that port. Choose **Cancel
+  sign-in** and start again.
+
+If more than ten minutes pass, start again from step 3.
+
+#### A device that runs in a container
+
+A plain SSH forward reaches the host's `127.0.0.1`, which isn't the container's,
+and a Viewer that listens on any other address doesn't offer accounts. A small
+relay on your computer reaches the container through `ssh` and `docker exec`
+instead. It listens only on your computer's `127.0.0.1`, and nothing new listens
+on the host or the network.
+
+You need Node.js on your computer and an SSH key login to a Linux or macOS host
+that runs the container. This must work without any prompt:
+
+```fish
+ssh user@host docker version
+```
+
+Save this on your computer as `codemem-relay.mjs`:
+
+```js
+import { spawn } from "node:child_process";
+import { createServer } from "node:net";
+
+const [host, container, port] = process.argv.slice(2);
+const inside = `const s=require("net").connect(${Number(port)},"127.0.0.1");process.stdin.pipe(s).pipe(process.stdout);s.on("close",()=>process.stdin.destroy());s.on("error",()=>process.exit(1))`;
+
+createServer((socket) => {
+  const ssh = spawn("ssh", [host, `docker exec -i ${container} node -e '${inside}'`], {
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  socket.pipe(ssh.stdin);
+  ssh.stdout.pipe(socket);
+  ssh.stdin.on("error", () => {});
+  socket.on("error", () => {});
+  socket.on("close", () => ssh.kill());
+}).listen(Number(port), "127.0.0.1", () => console.log(`Forwarding 127.0.0.1:${port} into ${container}`));
+```
+
+1. On the host, stop the usual container and start a temporary one from the same
+   image, with the same volumes and environment, so it uses the same database,
+   keys, and config. Publish no ports, and leave out the coordinator admin secret.
+
+   ```fish
+   docker stop <container>
+   docker run -d --name codemem-signin <volumes and environment> <image> codemem serve start --foreground --host 127.0.0.1 --port 38890
+   ```
+
+2. On your computer, start the relay in place of the first forward:
+
+   ```fish
+   node codemem-relay.mjs user@host codemem-signin 38890
+   ```
+
+3. Follow steps 3 to 8 under [Sign in](#sign-in). In step 6, start a second relay
+   in place of the second forward:
+
+   ```fish
+   node codemem-relay.mjs user@host codemem-signin PORT
+   ```
+
+   For the checks, use `docker exec codemem-signin codemem ...` on the host.
+4. Stop both relays. On the host, remove the temporary container and start the
+   usual one:
+
+   ```fish
+   docker stop codemem-signin
+   docker rm codemem-signin
+   docker start <container>
+   ```
 
 ### Repair a reviewed account owner
 

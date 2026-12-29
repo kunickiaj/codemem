@@ -1597,8 +1597,15 @@ Revocation denies every related session immediately on its next request and keep
 the account/Identity tombstone. Replacing that link requires a future reviewed
 workflow, not a fresh login or enrollment upsert.
 
-The browser session is never sync admission. No supported headless or remote-login
-flow is claimed.
+The browser session is never sync admission. Two ways serve a device without a browser:
+
+- `coordinator account link --headless` makes an Identity's first link with a short
+  code entered on another computer
+  ([user guide](../user-guide.md#link-a-device-without-a-browser)).
+- The rebind ceremony works when the person forwards the Viewer port and then the
+  device's loopback return port over SSH from the computer with the browser. The
+  coordinator sees an ordinary loopback return address
+  ([user guide](../user-guide.md#sign-in-with-google-through-ssh)).
 
 ## Display and test requirements
 
@@ -1610,8 +1617,8 @@ Required tests cover expiry boundaries; callback and finalization replay; mixed
 proofs; redirect downgrade and mutation; browser transaction-cookie theft; a compromised
 local host retaining callback material; no persistent Google tokens; logout not
 revoking a device; proof authority and source on every path; and transaction
-races or backend failures failing closed. Test plans must not describe a
-headless or remote-login path as supported.
+races or backend failures failing closed. Test plans must not describe a remote-login
+path other than those two as supported.
 Both backends must test revoked-link uniqueness and re-enrollment with another
 key between initiation and finalization (no link and no consumed attempt). Test
 cross-coordinator signed-body replay, one-shot confirmation, competing browser
