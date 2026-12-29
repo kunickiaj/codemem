@@ -2,6 +2,7 @@ import * as p from "@clack/prompts";
 import {
 	CoordinatorAccessEditError,
 	connect,
+	coordinatorReadTeamGroupBindingsAction,
 	type OwnEntriesResult,
 	type OwnEntryDecision,
 	readTeamDevices,
@@ -11,6 +12,7 @@ import {
 	type TeamChoiceContext,
 	TeamChoiceError,
 	type TeamChoiceReview,
+	type TeamDeviceChoice,
 	type TeamDevices,
 	takeOutExcludedEntries,
 } from "@codemem/core";
@@ -31,8 +33,6 @@ import { teamDevicesText, teamReviewText } from "./team-device-text.js";
 import { deviceNames, disputedQuestion, incompleteText, spaceName } from "./team-removal-text.js";
 
 interface Options extends SpaceOptions {
-	include?: string[];
-	exclude?: string[];
 	keepSpace?: string[];
 }
 
@@ -255,39 +255,55 @@ async function change(
 	await save(context, review, await decide(review, options.keepSpace ?? []));
 }
 
-async function showOrChange(context: TeamChoiceContext, request: Request) {
-	const { team, options, names } = request;
-	const choices = [
-		...(options.include ?? []).map((deviceId) => ({ deviceId, decision: "included" as const })),
-		...(options.exclude ?? []).map((deviceId) => ({ deviceId, decision: "excluded" as const })),
-	];
-	if (choices.length === 0) {
-		const listed = await readTeamDevices(context, team);
-		if (options.json) return console.log(JSON.stringify(listJson(team, listed), null, 2));
-		return console.log(teamDevicesText(listed, await names()));
-	}
-	const review = await reviewTeamDeviceChoices(context, team, choices);
-	if (options.json) return console.log(JSON.stringify(reviewJson(review), null, 2));
+async function show(context: TeamChoiceContext, { team, options, names }: Request) {
+	const listed = await readTeamDevices(context, team);
+	if (options.json) return console.log(JSON.stringify(listJson(team, listed), null, 2));
+	console.log(teamDevicesText(listed, await names()));
+}
+
+async function choose(context: TeamChoiceContext, request: Request, choice: TeamDeviceChoice) {
+	const review = await reviewTeamDeviceChoices(context, request.team, [choice]);
+	if (request.options.json) return console.log(JSON.stringify(reviewJson(review), null, 2));
 	if (hasNothingToSave(review))
 		throw new ExportError(
 			"nothing_to_change",
-			"This changes nothing. The devices are already as you asked.",
+			"This changes nothing. The device is already as you asked.",
 			2,
 		);
 	await change(context, review, request);
 }
 
-async function devices(group: string, team: string, options: Options): Promise<void> {
+/** The group that the coordinator connects the Team to. */
+async function teamGroup(target: TeamChoiceContext["target"], teamId: string): Promise<string> {
+	const { remoteUrl, adminSecret } = target;
+	const [binding] = await coordinatorReadTeamGroupBindingsAction({
+		remoteUrl,
+		adminSecret,
+		teamIds: [teamId],
+	});
+	if (binding?.state === "bound") return binding.group_id;
+	throw new ExportError(
+		"team_not_connected",
+		"The coordinator doesn't connect this Team to a group. Connect it with: codemem coordinator team connect",
+		2,
+	);
+}
+
+async function run(
+	team: string,
+	options: Options,
+	work: (context: TeamChoiceContext, request: Request) => Promise<void>,
+): Promise<void> {
 	try {
-		const ids = { groupId: group.trim(), teamId: team.trim() };
-		if (!ids.groupId || !ids.teamId)
-			throw new ExportError("usage_error", "Enter a group ID and a Team ID.", 2);
-		const target = coordinatorTarget(options);
+		const teamId = team.trim();
+		if (!teamId) throw new ExportError("usage_error", "Enter a Team ID.", 2);
+		const coordinator = coordinatorTarget(options);
 		const db = connect(resolveDbPath(resolveDbOpt(options)));
 		try {
-			const context = { target: { ...target, device: signingDevice(db, options) }, db };
-			const names = () => readAccessNames(ids.groupId, options);
-			await showOrChange(context, { team: ids, options, names });
+			const target = { ...coordinator, device: signingDevice(db, options) };
+			const groupId = await teamGroup(target, teamId);
+			const names = () => readAccessNames(groupId, options);
+			await work({ target, db }, { team: { groupId, teamId }, options, names });
 		} finally {
 			db.close();
 		}
@@ -301,18 +317,36 @@ async function devices(group: string, team: string, options: Options): Promise<v
 
 const collect = (value: string, previous: string[] = []) => [...previous, value];
 
-export function buildCoordinatorTeamDevicesCommand(): Command {
-	const command = new Command("devices")
+function teamCommand(name: string, description: string): Command {
+	const command = new Command(name)
 		.configureHelp(helpStyle)
-		.description("Show or change which devices a Team includes, in a group that is adopted")
-		.argument("<group>", "group ID")
+		.description(description)
 		.argument("<team>", "Team ID")
-		.option("--include <device>", "device ID to include", collect)
-		.option("--exclude <device>", "device ID to leave out", collect)
-		.option("--keep-space <scope-id>", "leave excluded devices in this Space", collect)
 		.option("--keys-dir <path>", "signing-key directory");
 	addDbOption(command);
 	addConfigOption(command);
 	addJsonOption(command);
-	return command.action(devices);
+	return command;
 }
+
+const decideCommand = (name: "include" | "exclude", description: string) =>
+	teamCommand(name, description)
+		.argument("<device>", "device ID")
+		.action((team: string, deviceId: string, options: Options) =>
+			run(team, options, (context, request) => {
+				const decision = name === "include" ? "included" : "excluded";
+				return choose(context, request, { deviceId: deviceId.trim(), decision });
+			}),
+		);
+
+export const buildCoordinatorTeamDeviceCommands = (): Command[] => [
+	teamCommand("devices", "Show which devices a Team includes, in an adopted group").action(
+		(team: string, options: Options) => run(team, options, show),
+	),
+	decideCommand("include", "Include a device in a Team"),
+	decideCommand("exclude", "Leave a device out of a Team").option(
+		"--keep-space <scope-id>",
+		"leave the device's own entry in this Space",
+		collect,
+	),
+];

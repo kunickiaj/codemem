@@ -75,7 +75,7 @@ import { buildCoordinatorRecordTokenFloorCommand } from "./coordinator-record-to
 import { buildCoordinatorReviewDeviceOwnerCommand } from "./coordinator-review-device-owner.js";
 import { buildCoordinatorRevokeDeviceCommand } from "./coordinator-revoke-device.js";
 import { buildCoordinatorTeamConnectCommand } from "./coordinator-team-connect.js";
-import { buildCoordinatorTeamDevicesCommand } from "./coordinator-team-devices.js";
+import { buildCoordinatorTeamDeviceCommands } from "./coordinator-team-devices.js";
 import { buildCoordinatorTeamRemovePersonCommand } from "./coordinator-team-remove-person.js";
 
 function readCoordinatorPublicKey(opts: { publicKey?: string; publicKeyFile?: string }): string {
@@ -352,8 +352,8 @@ function createCoordinatorResources() {
 	const domain = buildDomainResource();
 	const team = coordinatorResource("team", "Manage a Team's people and its coordinator group")
 		.addCommand(buildCoordinatorTeamRemovePersonCommand())
-		.addCommand(buildCoordinatorTeamConnectCommand())
-		.addCommand(buildCoordinatorTeamDevicesCommand());
+		.addCommand(buildCoordinatorTeamConnectCommand());
+	for (const command of buildCoordinatorTeamDeviceCommands()) team.addCommand(command);
 	const invitation = coordinatorResource(
 		"invitation",
 		"Create, review, and accept coordinator invitations",

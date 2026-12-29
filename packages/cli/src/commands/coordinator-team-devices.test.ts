@@ -73,24 +73,25 @@ afterEach(() => {
 	rmSync(directory, { recursive: true, force: true });
 });
 
-async function run(...options: string[]) {
+async function run(command: "devices" | "include" | "exclude", ...options: string[]) {
 	const { dbPath, keysDir = "" } = coordinator.target.device;
 	const paths = ["--db-path", dbPath, "--keys-dir", keysDir];
+	const device = command === "devices" ? [] : ["phone"];
 	await buildCoordinatorCommand().parseAsync(
-		["team", "devices", "group-a", "team-a", ...paths, ...options],
+		["team", command, "team-a", ...device, ...paths, ...options],
 		{ from: "user" },
 	);
 	return messages.join("\n");
 }
 
 it("lists the Team's devices by name", async () => {
-	expect(await run()).toContain("Work phone");
+	expect(await run("devices")).toContain("Work phone");
 	expect(messages.join("\n")).toContain(": included");
 	expect(mocks.confirm).not.toHaveBeenCalled();
 });
 
 it("shows who loses access, asks, then saves", async () => {
-	const output = await run("--exclude", "phone");
+	const output = await run("exclude");
 
 	expect(output).toContain("Space space-a\nLoses access. An admin can undo that");
 	expect(output).toContain("Work phone");
@@ -99,20 +100,20 @@ it("shows who loses access, asks, then saves", async () => {
 
 it("saves nothing without a yes", async () => {
 	mocks.confirm.mockResolvedValue(false);
-	await run("--exclude", "phone");
+	await run("exclude");
 	expect(coordinator.membersOf("space-a")).toEqual(["phone"]);
 });
 
 it("shows the person and the key that the choice is for", async () => {
 	mocks.confirm.mockResolvedValue(false);
-	expect(await run("--exclude", "phone")).toMatch(
+	expect(await run("exclude")).toMatch(
 		/Choices to save on the coordinator:\n {2}Work phone.*phone-person.*key [a-f0-9]{16}: left out/,
 	);
 });
 
 it("saves nothing when the preview doesn't go to the terminal", async () => {
 	Object.defineProperty(process.stdout, "isTTY", { value: false, configurable: true });
-	await run("--exclude", "phone");
+	await run("exclude");
 	expect(mocks.confirm).not.toHaveBeenCalled();
 	expect(coordinator.membersOf("space-a")).toEqual(["phone"]);
 });
@@ -122,12 +123,12 @@ it.each([
 	["as JSON", ["--json"]],
 ])("only previews %s", async (_name, options) => {
 	setTerminal(false);
-	await run("--exclude", "phone", ...options);
+	await run("exclude", ...options);
 	expect(mocks.confirm).not.toHaveBeenCalled();
 	expect(coordinator.membersOf("space-a")).toEqual(["phone"]);
 });
 
 it("says why a choice is refused", async () => {
-	expect(await run("--include", "phone")).toContain("This changes nothing.");
+	expect(await run("include")).toContain("This changes nothing.");
 	expect(process.exitCode).toBe(2);
 });
