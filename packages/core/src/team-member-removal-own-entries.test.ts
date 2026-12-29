@@ -137,6 +137,7 @@ it("lists the person's entries in every Space, and the devices without a known o
 				refusedHere: [],
 				becomesPermanent: [],
 				projects: [],
+				digest: expect.any(String),
 			},
 			{
 				scopeId: "work",
@@ -151,6 +152,7 @@ it("lists the person's entries in every Space, and the devices without a known o
 				refusedHere: [],
 				becomesPermanent: [],
 				projects: [],
+				digest: expect.any(String),
 			},
 		],
 		withoutOwner: [{ deviceId: "unknown", displayName: "unknown", scopeIds: ["work"] }],
