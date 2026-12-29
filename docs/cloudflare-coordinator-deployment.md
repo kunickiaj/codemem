@@ -341,14 +341,18 @@ admin devices until the migration and Worker are in place. That is why the migra
 
 In an adopted group, an accepted Team invitation doesn't make the person a member. The admin device records the
 person and their device, and an admin adds the person with
-`codemem coordinator team add-person <team> <person>`. To know whether the group is adopted, the Viewer reads its
+`codemem coordinator team add-person <team> <person>` or in the Viewer. To know whether the group is adopted, the Viewer reads its
 state after the invitations. If that read fails, or while the group is being adopted, the Viewer adds nobody from
 an invitation in that check, reports the invitation as on hold, and tries again at the next check. A coordinator
 that reports no state predates adoption, so its invitations still make members, unless the admin device has already
 seen the group as adopted.
 
 Another admin device doesn't learn that a person was added. If it refuses the devices of a person who is in the
-Team, for example because the person was removed from another Team, run the same `add-person` command on it.
+Team, for example because the person was removed from another Team, run the same `add-person` command on it, or
+choose **Record on this device** in its Viewer. In a Team that takes reviewed devices only, include the person's
+devices there too. This helps only with Projects that the admin device already records as shared with the Team. An
+adoption keeps those records, and no admin device adds new ones after it, so for other Projects that device keeps
+refusing.
 
 Removals take effect only on admin devices that run a version that reads them. Admin devices on 0.50.0-beta.2 or
 earlier ignore the list: they can still add a removed person back from an accepted invitation, and they keep

@@ -454,6 +454,7 @@ Use `codemem coordinator team add-person <team> <person>` to add a person to a T
 after an adoption. It shows who gains and loses access, and asks before it saves.
 After an adoption, accepting a Team invitation doesn't add the person: an admin does.
 Another admin device that still refuses the person's devices needs the same command.
+That helps only with Projects that this other device already records as shared with the Team.
 The person can leave the Team only through a recorded removal, and a removed person
 can't be added again. In a Team that takes reviewed devices only, name their devices
 with `--include <device>`. Other devices of theirs wait. A change that would end a
