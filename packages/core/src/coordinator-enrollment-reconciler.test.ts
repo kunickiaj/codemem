@@ -19,7 +19,8 @@ const DEVICE_NAMES_AND_BINDING_TIMES =
 
 /**
  * Each check here read the group's removals successfully, and the group has
- * none. The coordinator bound every Team its invitations name to that group.
+ * none. The coordinator bound every Team its invitations name to that group,
+ * which isn't adopted.
  */
 const reconcileCoordinatorEnrollmentSnapshot = (
 	db: DatabaseType,
@@ -27,6 +28,7 @@ const reconcileCoordinatorEnrollmentSnapshot = (
 ) =>
 	reconcileSnapshot(db, {
 		teamMemberRemovals: [],
+		groupAccess: "open",
 		teamGroupBindings: [
 			...new Set(
 				input.consumedTeamInvites

@@ -57,6 +57,7 @@ function reconcile(
 		coordinatorId: COORDINATOR,
 		groupId,
 		now: NOW,
+		groupAccess: "open",
 		localDeviceId: "device-local",
 		enrollments: [],
 		consumedTeamInvites: [

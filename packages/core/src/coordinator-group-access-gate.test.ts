@@ -224,6 +224,8 @@ describe("the state in the Space list", () => {
 
 			expect(listed).toMatchObject({ items: [{ scope_id: "route" }] });
 			expect(listed).not.toHaveProperty("group_access");
+			// Tells a client that this isn't an older coordinator, which has no state to report.
+			expect(listed).toHaveProperty("refuses_job_endings", true);
 		}));
 });
 

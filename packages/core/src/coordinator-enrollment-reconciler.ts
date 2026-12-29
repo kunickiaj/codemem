@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import type { CoordinatorConsumedTeamInvite } from "./coordinator-actions.js";
+import { isAdoptedCoordinatorGroup } from "./coordinator-adopted-groups.js";
 import { persistCoordinatorEnrollmentReconciliationIssues } from "./coordinator-enrollment-reconciliation-issues.js";
+import type { GroupAccessState } from "./coordinator-group-access-gate.js";
 import type { CoordinatorEnrollment } from "./coordinator-store-contract.js";
 import type { Database } from "./db.js";
 import {
@@ -12,6 +14,7 @@ import { normalizeIdentityDisplayName } from "./project-invite-identity.js";
 import {
 	canonicalRecipientPolicyJson,
 	compareCodepoints,
+	HELD_INVITE_PROVENANCE,
 	isStrictRecipientPolicyId,
 } from "./recipient-policy-identifiers.js";
 import { serializeRecipientPolicyPublicationMutation } from "./recipient-policy-team-metadata.js";
@@ -28,8 +31,10 @@ import {
 	type TeamMemberRemovalRecord,
 } from "./team-member-removal-policy.js";
 import {
+	type InvitationGroupState,
+	type InvitationTransition,
+	planInvitationInGroup,
 	planInviteDeviceDecisionTransition,
-	planInviteMembershipTransition,
 } from "./team-ownership-transitions.js";
 
 export interface CoordinatorEnrollmentReconcileIssue {
@@ -360,8 +365,122 @@ export interface CoordinatorEnrollmentSnapshotInput {
 	 * grants Team access.
 	 */
 	teamGroupBindings?: readonly CoordinatorTeamGroupBindingReport[];
+	/**
+	 * The group's state, read from the coordinator in this same check, after the
+	 * invitations. Without it, and while the group is being adopted, no accepted
+	 * invitation makes a person a member. This device's own record that the group
+	 * is adopted wins over it.
+	 */
+	groupAccess?: GroupAccessState | null;
 	localDeviceId?: string;
 	now?: string;
+}
+
+/** The state that decides what the group's invitations do. Read it inside the write. */
+function invitationGroupState(
+	db: Database,
+	{ coordinatorId, groupId, groupAccess }: CoordinatorEnrollmentSnapshotInput,
+): InvitationGroupState {
+	if (isAdoptedCoordinatorGroup(db, { coordinatorUrl: coordinatorId, groupId })) return "adopted";
+	return groupAccess === "adopted" || groupAccess === "open" ? groupAccess : "unknown";
+}
+
+/** Records the invited person in the Team. */
+function insertInvitedMembership(
+	db: Database,
+	invite: CoordinatorConsumedTeamInvite,
+	{
+		status,
+		provenance = "coordinator_invite",
+		now,
+	}: { status: "active" | "reviewed_active" | "revoked"; provenance?: string; now: string },
+): void {
+	const stableBinding = {
+		groupId: invite.group_id,
+		inviteId: invite.invite_id,
+		teamId: invite.policy_team_id,
+		identityId: invite.assigned_identity_id,
+	};
+	db.prepare(`INSERT INTO policy_team_memberships(
+		team_id, identity_id, role, status, provenance, revision, migration_state,
+		source_fingerprint, idempotency_key, created_at, updated_at
+	) VALUES (?, ?, 'member', ?, ?, ?, 'user_managed', ?, ?, ?, ?)`).run(
+		invite.policy_team_id,
+		invite.assigned_identity_id,
+		status,
+		provenance,
+		coordinatorEnrollmentDigest("coordinator-team-membership-revision-v1", stableBinding),
+		coordinatorEnrollmentDigest("coordinator-team-membership-source-v1", stableBinding),
+		coordinatorEnrollmentDigest("coordinator-team-membership-idempotency-v1", stableBinding),
+		now,
+		now,
+	);
+}
+
+/**
+ * Handles an invitation that makes nobody a member in this check: the person waits for an admin, or
+ * the invitation is held back. The person is then recorded as `revoked`. That gives no access, and
+ * the refusals that ask who belongs to the Team still find the person.
+ */
+function settledWithoutMember(
+	db: Database,
+	invite: CoordinatorConsumedTeamInvite,
+	transition: InvitationTransition,
+	now: string,
+): boolean {
+	const status = "revoked";
+	switch (transition) {
+		case "insert_waiting":
+			insertInvitedMembership(db, invite, { status, now });
+			return true;
+		case "insert_held":
+			insertInvitedMembership(db, invite, { status, provenance: HELD_INVITE_PROVENANCE, now });
+			return true;
+		case "wait":
+		case "hold_back":
+			return true;
+		default:
+			return false;
+	}
+}
+
+type ReviewedInviteMemberships = Map<
+	string,
+	{ identityId: string; inviteId: string; newlyAdded: boolean; teamId: string }
+>;
+
+/** For somebody who is a member already. The first invitation of theirs in this check counts. */
+function continueDeviceReview(
+	memberships: ReviewedInviteMemberships,
+	{
+		policy_team_id: teamId,
+		assigned_identity_id,
+		invite_id: inviteId,
+	}: CoordinatorConsumedTeamInvite,
+): void {
+	const key = `${teamId}\u0000${assigned_identity_id}`;
+	if (memberships.has(key)) return;
+	memberships.set(key, { teamId, identityId: assigned_identity_id, inviteId, newlyAdded: false });
+}
+
+/** For a new member of a Team that reviews devices. The Team's setup no longer describes it. */
+function startDeviceReview(
+	db: Database,
+	memberships: ReviewedInviteMemberships,
+	invite: CoordinatorConsumedTeamInvite,
+	now: string,
+): void {
+	const { policy_team_id: teamId, assigned_identity_id: identityId, invite_id: inviteId } = invite;
+	memberships.set(`${teamId}\u0000${identityId}`, {
+		teamId,
+		identityId,
+		inviteId,
+		newlyAdded: true,
+	});
+	db.prepare(
+		`UPDATE policy_teams SET source_fingerprint = NULL, updated_at = ?
+		 WHERE team_id = ? AND device_eligibility_mode = 'reviewed_allowlist'`,
+	).run(now, teamId);
 }
 
 /** Why an accepted invitation of this group cannot grant its Team, or null when it can. */
@@ -471,10 +590,7 @@ export async function reconcileCoordinatorEnrollmentSnapshot(
 
 	const apply = db.transaction(() => {
 		const changedIdentityIds = new Set<string>();
-		const reviewedInviteMemberships = new Map<
-			string,
-			{ identityId: string; inviteId: string; newlyAdded: boolean; teamId: string }
-		>();
+		const reviewedInviteMemberships: ReviewedInviteMemberships = new Map();
 		const activeRosterDevicesByIdentity = new Map<
 			string,
 			Map<string, { assignmentVersion: number; deviceId: string }>
@@ -482,6 +598,7 @@ export async function reconcileCoordinatorEnrollmentSnapshot(
 		const recordActiveRosterDevice = (identityId: string, deviceId: string, version: number) =>
 			addRosterDevice(activeRosterDevicesByIdentity, identityId, deviceId, version);
 
+		const groupState = invitationGroupState(db, input);
 		for (const invite of applyRemovalsBeforeInvites(db, input, now, issue)) {
 			const identityId = invite.assigned_identity_id;
 			const recipientDisplayName = displayNameOrFallback(
@@ -508,6 +625,21 @@ export async function reconcileCoordinatorEnrollmentSnapshot(
 				issue("team_membership", invite.invite_id, "policy_team_not_active");
 				continue;
 			}
+			const membership = db
+				.prepare(
+					`SELECT status, provenance FROM policy_team_memberships
+					 WHERE team_id = ? AND identity_id = ?`,
+				)
+				.get(invite.policy_team_id, identityId) as
+				| { status: string; provenance: string }
+				| undefined;
+			const reviewedTeam = team.device_eligibility_mode === "reviewed_allowlist";
+			const activeMembershipStatus = reviewedTeam ? "reviewed_active" : "active";
+			const membershipTransition = planInvitationInGroup(
+				membership,
+				activeMembershipStatus,
+				groupState,
+			);
 			const actor = db
 				.prepare("SELECT is_local, status, merged_into_actor_id FROM actors WHERE actor_id = ?")
 				.get(identityId) as
@@ -527,20 +659,11 @@ export async function reconcileCoordinatorEnrollmentSnapshot(
 				issue("team_membership", invite.invite_id, "identity_not_active");
 				continue;
 			}
-			const membership = db
-				.prepare(
-					`SELECT status, provenance FROM policy_team_memberships
-					 WHERE team_id = ? AND identity_id = ?`,
-				)
-				.get(invite.policy_team_id, identityId) as
-				| { status: string; provenance: string }
-				| undefined;
-			const reviewedTeam = team.device_eligibility_mode === "reviewed_allowlist";
-			const activeMembershipStatus = reviewedTeam ? "reviewed_active" : "active";
-			const membershipTransition = planInviteMembershipTransition(
-				membership,
-				activeMembershipStatus,
-			);
+			if (settledWithoutMember(db, invite, membershipTransition, now)) {
+				if (groupState === "unknown")
+					issue("team_membership", invite.invite_id, "team_group_state_unknown");
+				continue;
+			}
 			if (membership) {
 				if (membershipTransition === "preserve" || membershipTransition === "adopt_setup") {
 					if (membershipTransition === "adopt_setup") {
@@ -549,15 +672,7 @@ export async function reconcileCoordinatorEnrollmentSnapshot(
 					}
 					result.unchanged += 1;
 					if (reviewedTeam) {
-						const key = `${invite.policy_team_id}\u0000${identityId}`;
-						if (!reviewedInviteMemberships.has(key)) {
-							reviewedInviteMemberships.set(key, {
-								teamId: invite.policy_team_id,
-								identityId,
-								inviteId: invite.invite_id,
-								newlyAdded: false,
-							});
-						}
+						continueDeviceReview(reviewedInviteMemberships, invite);
 					}
 				} else if (membershipTransition === "normalize_invite") {
 					db.prepare(
@@ -567,15 +682,7 @@ export async function reconcileCoordinatorEnrollmentSnapshot(
 					).run(activeMembershipStatus, now, invite.policy_team_id, identityId);
 					result.unchanged += 1;
 					changedIdentityIds.add(identityId);
-					const key = `${invite.policy_team_id}\u0000${identityId}`;
-					if (!reviewedInviteMemberships.has(key)) {
-						reviewedInviteMemberships.set(key, {
-							teamId: invite.policy_team_id,
-							identityId,
-							inviteId: invite.invite_id,
-							newlyAdded: false,
-						});
-					}
+					continueDeviceReview(reviewedInviteMemberships, invite);
 				} else if (membershipTransition === "reauthorize_setup") {
 					const stableBinding = {
 						groupId: input.groupId,
@@ -603,54 +710,14 @@ export async function reconcileCoordinatorEnrollmentSnapshot(
 					);
 					result.membershipsAdded += 1;
 					changedIdentityIds.add(identityId);
-					if (reviewedTeam) {
-						reviewedInviteMemberships.set(`${invite.policy_team_id}\u0000${identityId}`, {
-							teamId: invite.policy_team_id,
-							identityId,
-							inviteId: invite.invite_id,
-							newlyAdded: true,
-						});
-						db.prepare(
-							`UPDATE policy_teams SET source_fingerprint = NULL, updated_at = ?
-							 WHERE team_id = ? AND device_eligibility_mode = 'reviewed_allowlist'`,
-						).run(now, invite.policy_team_id);
-					}
+					if (reviewedTeam) startDeviceReview(db, reviewedInviteMemberships, invite, now);
 				} else issue("team_membership", invite.invite_id, "membership_not_active");
 				continue;
 			}
-			const stableBinding = {
-				groupId: input.groupId,
-				inviteId: invite.invite_id,
-				teamId: invite.policy_team_id,
-				identityId,
-			};
-			db.prepare(`INSERT INTO policy_team_memberships(
-				team_id, identity_id, role, status, provenance, revision, migration_state,
-				source_fingerprint, idempotency_key, created_at, updated_at
-			) VALUES (?, ?, 'member', ?, 'coordinator_invite', ?, 'user_managed', ?, ?, ?, ?)`).run(
-				invite.policy_team_id,
-				identityId,
-				activeMembershipStatus,
-				coordinatorEnrollmentDigest("coordinator-team-membership-revision-v1", stableBinding),
-				coordinatorEnrollmentDigest("coordinator-team-membership-source-v1", stableBinding),
-				coordinatorEnrollmentDigest("coordinator-team-membership-idempotency-v1", stableBinding),
-				now,
-				now,
-			);
+			insertInvitedMembership(db, invite, { status: activeMembershipStatus, now });
 			result.membershipsAdded += 1;
 			changedIdentityIds.add(identityId);
-			if (reviewedTeam) {
-				reviewedInviteMemberships.set(`${invite.policy_team_id}\u0000${identityId}`, {
-					teamId: invite.policy_team_id,
-					identityId,
-					inviteId: invite.invite_id,
-					newlyAdded: true,
-				});
-				db.prepare(
-					`UPDATE policy_teams SET source_fingerprint = NULL, updated_at = ?
-					 WHERE team_id = ? AND device_eligibility_mode = 'reviewed_allowlist'`,
-				).run(now, invite.policy_team_id);
-			}
+			if (reviewedTeam) startDeviceReview(db, reviewedInviteMemberships, invite, now);
 		}
 
 		for (const enrollment of bindableEnrollments(db, input.enrollments)) {

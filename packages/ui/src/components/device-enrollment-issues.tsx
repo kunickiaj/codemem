@@ -43,6 +43,10 @@ const ISSUE_GUIDANCE = new Map<string, string>([
 	],
 	["policy_team_not_active", "Confirm that the invitation names an active Team."],
 	["membership_not_active", "Review the existing Team membership before accepting the invitation."],
+	[
+		"team_group_state_unknown",
+		"This device can't add the person to the Team yet. It tries again at the next check.",
+	],
 ]);
 
 const ISSUE_REASONS = new Map<string, string>([
@@ -53,6 +57,7 @@ const ISSUE_REASONS = new Map<string, string>([
 	["team_invite_invalid", "Invalid Team invitation"],
 	["policy_team_not_active", "Team unavailable"],
 	["membership_not_active", "Team membership conflict"],
+	["team_group_state_unknown", "Invitation on hold"],
 ]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {

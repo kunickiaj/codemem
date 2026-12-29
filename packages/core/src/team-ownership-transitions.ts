@@ -1,4 +1,5 @@
 import {
+	HELD_INVITE_PROVENANCE,
 	INVITE_DECISION_PROVENANCES,
 	TEAM_DEVICE_REVIEW_PROVENANCE,
 } from "./recipient-policy-identifiers.js";
@@ -28,6 +29,16 @@ export type InviteMembershipTransition =
 	| "normalize_invite"
 	| "preserve"
 	| "reject";
+
+/** The Team's group: adopted, not adopted (`open`), or not known in this check. */
+export type InvitationGroupState = "adopted" | "open" | "unknown";
+
+export type InvitationTransition =
+	| InviteMembershipTransition
+	| "insert_waiting"
+	| "wait"
+	| "insert_held"
+	| "hold_back";
 
 export type SetupDeviceDecisionTransition =
 	| "upsert_setup"
@@ -111,6 +122,29 @@ export function planInviteMembershipTransition(
 		return "normalize_invite";
 	}
 	return "reject";
+}
+
+/**
+ * The same, for what the coordinator says about the Team's group. In an adopted group, only an
+ * admin adds a person to a Team, so an invitation makes nobody a member: the person waits with an
+ * inactive membership. While the group's state isn't known, an invitation that would make a
+ * member is held back, also with an inactive membership, and a later check decides. Memberships
+ * that are active already are handled as in any group.
+ */
+export function planInvitationInGroup(
+	existing: ExistingTeamMembership | undefined,
+	targetStatus: "active" | "reviewed_active",
+	group: InvitationGroupState,
+): InvitationTransition {
+	const isActive = ["active", "reviewed_active"].includes(existing?.status ?? "");
+	if (group === "adopted" && !isActive) return existing ? "wait" : "insert_waiting";
+	const isHeld = !isActive && existing?.provenance === HELD_INVITE_PROVENANCE;
+	const transition = isHeld
+		? "reauthorize_setup"
+		: planInviteMembershipTransition(existing, targetStatus);
+	if (group !== "unknown") return transition;
+	if (transition === "insert_invite") return "insert_held";
+	return transition === "reauthorize_setup" ? "hold_back" : transition;
 }
 
 export function planSetupDeviceDecisionTransition(
