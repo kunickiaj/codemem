@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { rememberAdoptedCoordinatorGroup } from "./coordinator-adopted-groups.js";
 import { connect, type Database } from "./db.js";
 import { isScopeDeviceAdmissionRefused, scopeDeviceRefusals } from "./scope-device-admission.js";
+import { recordTeamCoordinatorLink } from "./team-member-removal-lookup.js";
 import { applyTeamMemberRemovals } from "./team-member-removal-policy.js";
 import {
 	bindDevice,
@@ -38,13 +39,13 @@ const setPerson = (change: string) =>
 const adopt = (to: Database, groupId = GROUP_ID) =>
 	rememberAdoptedCoordinatorGroup(to, { coordinatorUrl: COORDINATOR_ID, groupId });
 
-function removeFrom(team: string, identityId: string) {
+function removeFrom(team: string, identityId: string, groupId = GROUP_ID) {
 	applyTeamMemberRemovals(db, {
 		coordinatorId: COORDINATOR_ID,
-		groupId: GROUP_ID,
+		groupId,
 		removals: [
 			{
-				group_id: GROUP_ID,
+				group_id: groupId,
 				team_id: team,
 				identity_id: identityId,
 				removal_seq: 1,
@@ -55,6 +56,16 @@ function removeFrom(team: string, identityId: string) {
 		now: NOW,
 	});
 }
+
+const skipInRecovery = () =>
+	run(
+		`INSERT INTO policy_team_recovery_skipped_projects(
+		 team_id, project_identity, recovery_id, reason, skipped_at)
+		 VALUES (?, ?, 'recovery', 'changed', ?)`,
+		teamId,
+		PROJECT,
+		NOW,
+	);
 
 const reasons = (deviceId = LAPTOP.deviceId, scopeId = SPACE) =>
 	[...scopeDeviceRefusals(db, { scopeId, deviceId })].map(({ reason }) => reason);
@@ -176,18 +187,39 @@ const STILL_REFUSED: Array<[string, string, () => unknown]> = [
 		() => run("UPDATE project_recipients SET status = 'revoked', migration_state = 'needs_setup'"),
 	],
 	[
+		"in a Space with a Project that an admin stopped sharing with the Team",
+		"no_other_access",
+		() =>
+			run(
+				`UPDATE project_recipients SET status = 'revoked', provenance = 'user',
+				 migration_state = 'user_managed'`,
+			),
+	],
+	[
+		"of a person whose membership is pending",
+		"no_other_access",
+		() =>
+			run("UPDATE policy_team_memberships SET status = 'pending' WHERE identity_id = 'identity-a'"),
+	],
+	[
+		"of a Team that two groups claim, without a membership in the records",
+		"no_other_access",
+		() => {
+			recordTeamCoordinatorLink(db, {
+				teamId,
+				coordinatorId: COORDINATOR_ID,
+				groupId: "group-elsewhere",
+				now: NOW,
+			});
+			run("DELETE FROM policy_team_memberships WHERE identity_id = 'identity-a'");
+		},
+	],
+	[
 		"in a Space with a Project the last recovery skipped",
 		"no_other_access",
 		() => {
 			run("UPDATE project_recipients SET status = 'revoked'");
-			run(
-				`INSERT INTO policy_team_recovery_skipped_projects(
-					 team_id, project_identity, recovery_id, reason, skipped_at)
-					 VALUES (?, ?, 'recovery', 'changed', ?)`,
-				teamId,
-				PROJECT,
-				NOW,
-			);
+			skipInRecovery();
 		},
 	],
 	[
@@ -218,24 +250,42 @@ describe("a Team from the Team setup in an adopted group", () => {
 		expect(reasons()).toEqual([]);
 	});
 
+	it("does so for a Project that a recovery skipped and the Team shares again", () => {
+		skipInRecovery();
+
+		expect(reasons()).toEqual([]);
+	});
+
 	it.each(STILL_REFUSED)("still refuses the device %s", (_name, reason, change) => {
 		change();
 
 		expect(reasons()[0]).toBe(reason);
 	});
 
-	it("still refuses it in a Space of another group", () => {
-		insertScope(db, "scope-elsewhere", "group-elsewhere");
+	it.each([
+		["of another group", COORDINATOR_ID, "group-elsewhere", false],
+		["of another adopted group", COORDINATOR_ID, "group-elsewhere", true],
+		["of a group with the same ID elsewhere", "https://other.example.test", GROUP_ID, true],
+	])("still refuses it in a Space %s", (_name, coordinatorUrl, groupId, adopted) => {
+		const scopeId = "scope-elsewhere";
+		insertScope(db, scopeId, groupId);
+		run(
+			"UPDATE replication_scopes SET coordinator_id = ? WHERE scope_id = ?",
+			coordinatorUrl,
+			scopeId,
+		);
 		run(
 			`INSERT INTO project_scope_mappings(workspace_identity, project_pattern, scope_id,
-			 priority, source, created_at, updated_at) VALUES (?, ?, 'scope-elsewhere', 0, 'user', ?, ?)`,
+			 priority, source, created_at, updated_at) VALUES (?, ?, ?, 0, 'user', ?, ?)`,
 			PROJECT,
 			PROJECT,
+			scopeId,
 			NOW,
 			NOW,
 		);
+		if (adopted) rememberAdoptedCoordinatorGroup(db, { coordinatorUrl, groupId });
 
-		expect(reasons(LAPTOP.deviceId, "scope-elsewhere")).toContain("no_other_access");
+		expect(reasons(LAPTOP.deviceId, scopeId)).toContain("no_other_access");
 	});
 
 	it("changes nothing for the Team's other devices", () => {
@@ -256,6 +306,7 @@ describe("a person whose removal from this Team isn't recorded", () => {
 		["nothing about it", () => {}],
 		["a removal from another Team", () => removeFrom("another-team", "identity-a")],
 		["a removal of another person", () => removeFrom(teamId, "identity-b")],
+		["a removal by another group", () => removeFrom(teamId, "identity-a", "group-elsewhere")],
 	])("stays refused in an adopted group, with %s recorded", (_name, record) => {
 		adopt(db);
 		endMembership();

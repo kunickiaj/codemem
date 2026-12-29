@@ -5,11 +5,12 @@ import {
 	isMigratableLegacyTeamProjectIdentity,
 } from "./legacy-team-project-policy.js";
 import { deriveRecipientPolicyEffectiveDevicesFromDatabase } from "./recipient-policy-reconciliation.js";
+import { readScopeCoordinatorGroup } from "./scope-membership-evidence.js";
 import { projectsHeldInScope } from "./scope-project-mappings.js";
 import { hasRefusal, type ScopeRefusal, type ScopeRefusalReason } from "./scope-refusal.js";
 import { readTeamDeviceEligibility } from "./team-device-eligibility-read.js";
 import { outrightRefusalReason } from "./team-device-outright-refusal.js";
-import { isTeamMemberRemoved } from "./team-member-removal-lookup.js";
+import { isRemovedByTeamGroup } from "./team-member-removal-lookup.js";
 import { isTeamRecoveryExcluded } from "./team-recovery-exclusions.js";
 import { isTeamRecoveryHeld } from "./team-recovery-holds.js";
 import { teamRecoverySkippedProjectIdentities } from "./team-recovery-skipped-projects.js";
@@ -40,16 +41,18 @@ import { teamRecoverySkippedProjectIdentities } from "./team-recovery-skipped-pr
  * that is refused unless current policy gives it every Team Project the scope
  * holds some other way, such as a direct share.
  *
- * In a Space of an adopted group, the coordinator's member list decides about
- * the devices of a person removed from the Team. An `included` device that only
- * the recorded removal makes ineligible is treated there as an eligible one.
- *
  * An eligible device has the Team's Projects through the Team, so it is
  * checked only for a Project the Team no longer shares: one whose Team
  * recipient is still revoked as quarantine left it, and every Project the
  * Team's last recovery skipped, whoever revoked its recipient. The scope still
  * holds that Project's memories, so current policy has to give the device the
  * Project, through the Team once it shares the Project again or some other way.
+ *
+ * In a Space of the Team's own group, once that group is adopted, the
+ * coordinator's member list decides about the devices of a person removed from
+ * the Team. An `included` device that only the recorded removal makes
+ * ineligible is checked there only for a Project whose Team recipient is
+ * revoked, whoever revoked it.
  *
  * A setup draft can still carry an identity that setup never shares as a
  * Project: a workspace placeholder such as `shared:default`, or a filesystem
@@ -92,13 +95,19 @@ const INCLUDED_BEFORE_REASSIGNMENT_SQL = `SELECT 1 FROM policy_team_device_decis
 	 AND member.team_id = choice.team_id AND member.status IN ('active', 'reviewed_active')
 	WHERE choice.team_id = ? AND choice.device_id = ? AND choice.decision = 'included'`;
 
-/** The person an included device is for, while its binding is the one that was included. */
+/**
+ * The person a device with a decision is for, while its binding is the one that was decided and
+ * no membership of the person is left that a removal would have revoked.
+ */
 const INCLUDED_PERSON_SQL = `SELECT device.identity_id FROM policy_team_device_decisions AS choice
 	JOIN identity_devices AS device ON device.device_id = choice.device_id
 	 AND device.status = 'active' AND device.assignment_version = choice.assignment_version
 	JOIN actors AS person ON person.actor_id = device.identity_id
 	 AND person.status = 'active' AND person.merged_into_actor_id IS NULL
-	WHERE choice.team_id = ? AND choice.device_id = ? AND choice.decision = 'included'`;
+	WHERE choice.team_id = ? AND choice.device_id = ?
+	  AND NOT EXISTS (SELECT 1 FROM policy_team_memberships AS member
+	    WHERE member.team_id = choice.team_id AND member.identity_id = device.identity_id
+	      AND member.status <> 'revoked')`;
 
 // The Team's Projects, from its setup and its recipients, each as the identity
 // recipient policy knows it by and one identity its memories may carry. A
@@ -128,6 +137,9 @@ const TEAM_PROJECTS_SQL = `SELECT canonical_project_identity AS identity,
 const UNSHARED_PROJECTS_SQL = `SELECT canonical_project_identity FROM project_recipients
 	WHERE recipient_kind = 'team' AND recipient_id = ? AND status = 'revoked'
 	  AND provenance = 'reviewed_team_setup' AND migration_state = 'needs_setup'`;
+
+const REVOKED_PROJECTS_SQL = `SELECT canonical_project_identity FROM project_recipients
+	WHERE recipient_kind = 'team' AND recipient_id = ? AND status = 'revoked'`;
 
 // Whether a setup put the Project, by its resolved or source identity, in the scope.
 const SETUP_TARGET_PROJECT_SQL = `SELECT 1 FROM legacy_team_setup_draft_projects AS project
@@ -238,9 +250,24 @@ function isLeftToCoordinator(
 	db: Database,
 	{ teamId, scopeId, deviceId }: { teamId: string; scopeId: string; deviceId: string },
 ): boolean {
+	if (!isSpaceOfAdoptedGroup(db, scopeId)) return false;
+	const { coordinatorId, groupId } = readScopeCoordinatorGroup(db, scopeId);
 	const identityId = db.prepare(INCLUDED_PERSON_SQL).pluck().get(teamId, deviceId);
-	if (typeof identityId !== "string" || !isTeamMemberRemoved(db, teamId, identityId)) return false;
-	return isSpaceOfAdoptedGroup(db, scopeId);
+	if (!coordinatorId || !groupId || typeof identityId !== "string") return false;
+	return isRemovedByTeamGroup(db, { teamId, identityId }, { coordinatorId, groupId });
+}
+
+/** The Projects that an included device needs another path to, or null for every Team Project. */
+function projectsToCheck(
+	db: Database,
+	{ teamId, scopeId, deviceId }: { teamId: string; scopeId: string; deviceId: string },
+): Set<string> | null {
+	const eligibility = readTeamDeviceEligibility(db, teamId);
+	if (eligibility?.status !== "eligible") return null;
+	if (eligibility.eligibleDeviceIds.includes(deviceId))
+		return unsharedProjectIdentities(db, teamId);
+	if (!isLeftToCoordinator(db, { teamId, scopeId, deviceId })) return null;
+	return new Set(db.prepare(REVOKED_PROJECTS_SQL).pluck().all(teamId) as string[]);
 }
 
 /**
@@ -258,15 +285,11 @@ function activeTeamRefusal(
 		if (!scopeHoldsTeamProject(db, team, scopeId)) return null;
 		return outrightRefusalReason(db, { teamId: team.team_id, deviceId });
 	}
-	const eligibility = readTeamDeviceEligibility(db, team.team_id);
-	const eligible =
-		eligibility?.status === "eligible" &&
-		(eligibility.eligibleDeviceIds.includes(deviceId) ||
-			isLeftToCoordinator(db, { teamId: team.team_id, scopeId, deviceId }));
 	// An eligible device needs another path only to a Project the Team no longer shares.
-	// A device that is included, but whose person or binding no longer makes it a
-	// Team device, needs one to every Team Project.
-	const unshared = eligible ? unsharedProjectIdentities(db, team.team_id) : null;
+	// So does one that only a removal left to the coordinator makes ineligible. A device
+	// that is included, but whose person or binding no longer makes it a Team device for
+	// any other reason, needs one to every Team Project.
+	const unshared = projectsToCheck(db, { teamId: team.team_id, scopeId, deviceId });
 	if (unshared?.size === 0) return null;
 	const held = projectsHeldInScope(db, scopeId);
 	const lacksAccess = teamProjects(db, team)

@@ -197,11 +197,12 @@ so sharing goes on until an admin ends the access:
 
 - A removal from a Project that the sharing job never acted on.
 - **The removal of a person from a Team by itself**, in a Space of a group that this device has seen
-  as adopted. That also goes for a Team from the Team setup that includes the device. Such a Team
-  still refuses a device that it excludes or hasn't included, a device that was bound again since,
-  and a Space with a Project that the Team no longer shares. Otherwise the coordinator's member list
-  decides there. Admin devices record different Projects, so
-  a check of their own would let one of them share with the person's device while another refuses it.
+  as adopted. That also goes for a Team from the Team setup that includes the device, if the Space
+  belongs to the Team's own group. Such a Team still refuses a device that it excludes or hasn't
+  included, a device that was bound again since, and a Space with a Project whose sharing with the
+  Team was ended. Otherwise the coordinator's member list decides there. Admin devices record
+  different Projects, so a check of their own would let one of them share with the person's device
+  while another refuses it.
   In every other Space, the removal still refuses the person's devices.
 
 For the removed people, the list takes their devices from the coordinator's removals and ownership
