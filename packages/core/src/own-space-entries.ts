@@ -129,6 +129,20 @@ async function readActiveSpaces(
 	return read;
 }
 
+/** The group's active Spaces that each device is a member of, as the coordinator has them now. */
+export async function readSpaceMemberships(
+	context: SpaceAccessContext,
+	groupId: string,
+): Promise<ReadonlyArray<{ deviceId: string; scopeId: string }>> {
+	const spaces = await listSpaces(context, groupId);
+	const read = await readActiveSpaces(context, groupId, spaces);
+	return read.flatMap(({ space, view }) =>
+		view.members.flatMap(({ deviceId, status, current }) =>
+			status === "active" && current ? [{ deviceId, scopeId: space.scope_id }] : [],
+		),
+	);
+}
+
 const listEnrolled = ({ target }: SpaceAccessContext, groupId: string) =>
 	coordinatorListDevicesAction({
 		groupId,
