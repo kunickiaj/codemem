@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as p from "@clack/prompts";
@@ -180,4 +180,56 @@ it("says in JSON that the own entries are still open", async () => {
 		{ device_id: "phone", command: expect.stringContaining("team exclude team-a phone") },
 	]);
 	expect(process.exitCode).toBe(1);
+});
+
+it("says which review blocks the preview when another Team's inclusion is outdated", async () => {
+	await decideInTeam(coordinator, inTeam, "included");
+	const other = { ...inTeam, teamId: "team-b" };
+	coordinator.db
+		.prepare(
+			"INSERT INTO coordinator_team_group_bindings VALUES ('team-b', 'group-a', 'then', 'admin')",
+		)
+		.run();
+	await decideInTeam(coordinator, other, "included");
+	coordinator.db.exec(
+		`INSERT INTO coordinator_space_audience_entries
+		 SELECT 'space-a', 'device', device_id, key_fingerprint, NULL
+		 FROM coordinator_team_device_choices WHERE team_id = 'team-a';
+		 DELETE FROM coordinator_space_audience_entries WHERE kind = 'team';
+		 INSERT INTO coordinator_space_audience_entries VALUES ('space-a', 'team', 'team-b', NULL, NULL);
+		 UPDATE coordinator_team_device_choices SET key_fingerprint = '${"0".repeat(64)}'
+		 WHERE team_id = 'team-b'`,
+	);
+
+	const output = await run("exclude");
+
+	expect(output).toContain("Nothing was saved. A Team that a Space names includes phone");
+	expect(process.exitCode).toBe(1);
+});
+
+it("gives no command to copy when a path can't be quoted for every shell", async () => {
+	await decideInTeam(coordinator, inTeam, "included");
+	coordinator.db.exec(
+		`INSERT INTO coordinator_space_audience_entries
+		 SELECT 'space-a', 'device', device_id, key_fingerprint, NULL
+		 FROM coordinator_team_device_choices`,
+	);
+	coordinator.db.exec(
+		`UPDATE coordinator_team_device_choices SET key_fingerprint = '${"0".repeat(64)}'`,
+	);
+
+	const config = join(directory, "it's.json");
+	const { remoteUrl, adminSecret } = coordinator.target;
+	writeFileSync(
+		config,
+		JSON.stringify({
+			sync_coordinator_url: remoteUrl,
+			sync_coordinator_admin_secret: adminSecret,
+		}),
+		{ mode: 0o600 },
+	);
+
+	const json = JSON.parse(await run("exclude", "--json", "--config", config));
+
+	expect(json.own_entries_unread).toEqual([{ device_id: "phone", command: null }]);
 });

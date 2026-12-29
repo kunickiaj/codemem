@@ -374,15 +374,26 @@ async function excludedEntries(
 	return found;
 }
 
+/** Whether the Team includes the device for another key or owner than it has now. */
+const hasOutdatedInclusion = (contents: TeamRosterContents, device: Owned) =>
+	contents.deviceChoices.some(
+		(choice) =>
+			choice.deviceId === device.deviceId &&
+			choice.decision === "included" &&
+			(choice.ownershipBindingId !== device.ownershipBindingId ||
+				choice.keyFingerprint !== device.keyFingerprint),
+	);
+
 /**
  * The own entries of the excluded devices. A Team with an outdated inclusion can't be previewed
  * until the exclusion that replaces it is saved, and the entries are then read the next time.
+ * `replaced` names the devices whose outdated inclusion this save replaces: only that unblocks.
  */
 async function ownEntriesOf(
 	context: TeamChoiceContext,
 	team: TeamAccessTarget,
 	excluded: readonly TeamDevice[],
-	isRosterChanging: boolean,
+	replaced: ReadonlySet<string>,
 ): Promise<Pick<TeamChoiceReview, "ownEntries" | "ownEntriesUnread">> {
 	try {
 		return {
@@ -391,9 +402,9 @@ async function ownEntriesOf(
 		};
 	} catch (error) {
 		const isUnpreviewable =
-			isRosterChanging &&
 			error instanceof CoordinatorAccessEditError &&
-			error.problem === "team_choice_changed";
+			error.problem === "team_choice_changed" &&
+			replaced.has(error.subjectId ?? "");
 		if (!isUnpreviewable) throw error;
 		return { ownEntries: [], ownEntriesUnread: excluded.map(({ deviceId }) => deviceId) };
 	}
@@ -438,7 +449,11 @@ export async function reviewTeamDeviceChoices(
 			context,
 			team,
 			excluded.map(({ listed }) => listed),
-			roster !== null,
+			new Set(
+				excluded
+					.filter(({ device }) => hasOutdatedInclusion(requireRoster(view), device))
+					.map(({ device }) => device.deviceId),
+			),
 		)),
 	};
 }

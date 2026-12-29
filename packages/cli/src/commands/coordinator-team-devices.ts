@@ -68,6 +68,10 @@ const CHOICE_ERRORS: Record<TeamChoiceError["code"], (device: string) => string>
 	upgrade_confirmation_required: () => "Nothing was saved. Update every admin device first.",
 };
 
+/** A Team's outdated inclusion stops the coordinator from previewing its Spaces. */
+const outdatedInclusion = (device: string) =>
+	`Nothing was saved. A Team that a Space names includes ${device} for another key or owner than it has now. Review it first with: codemem coordinator team include or exclude`;
+
 function choiceError(error: unknown): ExportError {
 	if (error instanceof TeamChoiceError) {
 		const exitCode = error.code === "device_refused_here" ? 1 : 2;
@@ -75,6 +79,8 @@ function choiceError(error: unknown): ExportError {
 		return new ExportError(error.code, message(plain(error.deviceId ?? "")), exitCode);
 	}
 	if (!(error instanceof CoordinatorAccessEditError)) return asExportError(error);
+	if (error.problem === "team_choice_changed")
+		return new ExportError(error.code, outdatedInclusion(plain(error.subjectId ?? "a device")));
 	return new ExportError(
 		error.code,
 		COORDINATOR_ERRORS[error.code] ?? "The coordinator couldn't be reached, or it couldn't answer.",
@@ -112,18 +118,23 @@ const spacesJson = ({ roster }: TeamChoiceReview) =>
 				?.projects.map((project) => project.projectName) ?? null,
 	}));
 
-const shellWord = (value: string) =>
-	/^[\w./:@=-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+/** Shells read apostrophes and backslashes differently inside quotes, so no command has them. */
+const shellWord = (value: string) => {
+	if (/^[\w./:@=-]+$/.test(value)) return value;
+	return /['\\]/.test(value) ? null : `'${value}'`;
+};
 
-/** The command that takes out a left-out device's own entries, with the same files. */
-function nextCommand(teamId: string, deviceId: string, options: Options): string {
-	const files = [
-		["--db-path", resolveDbOpt(options)],
-		["--config", options.config],
-		["--keys-dir", options.keysDir],
-	].flatMap(([flag, value]) => (value ? [flag as string, shellWord(value)] : []));
-	const command = ["codemem coordinator team exclude", shellWord(teamId), shellWord(deviceId)];
-	return [...command, ...files].join(" ");
+/** The command that takes out a left-out device's own entries, or null when it can't be copied. */
+function nextCommand(teamId: string, deviceId: string, options: Options): string | null {
+	const words = [
+		...["codemem", "coordinator", "team", "exclude", teamId, deviceId],
+		...[
+			["--db-path", resolveDbOpt(options)],
+			["--config", options.config],
+			["--keys-dir", options.keysDir],
+		].flatMap(([flag, value]) => (value ? [flag as string, value] : [])),
+	].map(shellWord);
+	return words.includes(null) ? null : words.join(" ");
 }
 
 /** What still has to happen for devices whose own entries weren't previewed. */
@@ -135,10 +146,10 @@ const stillOpen = ({ team, ownEntriesUnread }: TeamChoiceReview, options: Option
 
 const stillOpenMessage = (open: ReturnType<typeof stillOpen>) =>
 	open
-		.map(
-			({ device_id, command }) =>
-				`${plain(device_id)} may still have access through its own entries in Spaces until they are taken out. To take them out, run: ${command}`,
-		)
+		.map(({ device_id, command }) => {
+			const next = command ? `run: ${command}` : "run the same team exclude command again.";
+			return `${plain(device_id)} may still have access through its own entries in Spaces until they are taken out. To take them out, ${next}`;
+		})
 		.join("\n");
 
 const reviewJson = (review: TeamChoiceReview, options: Options) => ({
