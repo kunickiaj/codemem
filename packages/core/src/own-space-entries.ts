@@ -45,6 +45,8 @@ export interface OwnEntriesInSpace {
 	/** Who gets and who loses access when all of these devices are taken out. */
 	readonly gains: readonly string[];
 	readonly loses: readonly string[];
+	/** Devices whose earlier loss could be given back now, and can't be after this. */
+	readonly becomesPermanent: readonly string[];
 	/** Devices that would get access and that this device refuses. The Space can't be saved then. */
 	readonly refusedHere: readonly string[];
 	/** The Project records filed in the Space. Null from a coordinator that doesn't list them. */
@@ -153,13 +155,19 @@ export interface OwnEntriesInput {
 	readonly teamId: string;
 	/** The person whose devices are looked for. */
 	readonly identityId: string;
+	/** Only these of the person's devices, or all of them. */
+	readonly deviceIds?: readonly string[];
 }
+
+const isWanted = ({ deviceIds }: OwnEntriesInput, deviceId: string) =>
+	deviceIds?.includes(deviceId) ?? true;
 
 /** Finds the entries of the person's devices, and what taking them out would do. Saves nothing. */
 export async function readOwnEntries(
 	context: SpaceAccessContext,
-	{ groupId, teamId, identityId }: OwnEntriesInput,
+	input: OwnEntriesInput,
 ): Promise<OwnEntries> {
+	const { groupId, teamId, identityId } = input;
 	const { db } = context;
 	const enrolled = await listEnrolled(context, groupId);
 	const all = await listSpaces(context, groupId);
@@ -181,7 +189,9 @@ export async function readOwnEntries(
 	});
 	const spaces: OwnEntriesInSpace[] = [];
 	for (const { space, deviceIds } of read) {
-		const removeDeviceIds = deviceIds.filter((id) => owners.get(id)?.has(identityId));
+		const removeDeviceIds = deviceIds.filter(
+			(id) => owners.get(id)?.has(identityId) && isWanted(input, id),
+		);
 		if (removeDeviceIds.length === 0) continue;
 		const scopeId = space.scope_id;
 		const change = { groupId, scopeId, addDeviceIds: [], removeDeviceIds };
@@ -193,6 +203,7 @@ export async function readOwnEntries(
 			holdsTeamProjects: teamProjectsHeldInScope(db, scopeId)(teamId).length > 0,
 			gains: review?.preview.gains ?? [],
 			loses: review?.preview.loses ?? [],
+			becomesPermanent: review?.preview.becomesPermanent.map(({ deviceId }) => deviceId) ?? [],
 			refusedHere: review?.refusedHere.map(({ deviceId }) => deviceId) ?? [],
 			projects: review?.projects ?? null,
 		});
@@ -266,7 +277,11 @@ async function takeOut(
 		if (
 			!space ||
 			!isWithin(space.preview.gains, reviewed.gains) ||
-			!isWithin(space.preview.loses, reviewed.loses)
+			!isWithin(space.preview.loses, reviewed.loses) ||
+			!isWithin(
+				space.preview.becomesPermanent.map(({ deviceId }) => deviceId),
+				reviewed.becomesPermanent,
+			)
 		)
 			return "audience_plan_changed";
 		// The save checks the list that was read just now, so it has to be the one the admin saw.
@@ -331,9 +346,10 @@ export async function takeOutOwnEntries(
  */
 async function readAgain(
 	context: SpaceAccessContext,
-	{ groupId, identityId }: OwnEntriesInput,
+	input: OwnEntriesInput,
 	chosen: readonly SpaceDevice[],
 ): Promise<{ entries: SpaceDevice[]; scopeIds: ReadonlySet<string> } | null> {
+	const { groupId, identityId } = input;
 	try {
 		const owners = ownersOf(context.db, await listEnrolled(context, groupId));
 		const read = await readActiveSpaces(context, groupId, await listSpaces(context, groupId));
@@ -341,7 +357,9 @@ async function readAgain(
 			deviceIds
 				.map((deviceId) => ({ scopeId: space.scope_id, deviceId }))
 				.filter(
-					(entry) => owners.get(entry.deviceId)?.has(identityId) || chosen.some(isSame(entry)),
+					(entry) =>
+						(owners.get(entry.deviceId)?.has(identityId) && isWanted(input, entry.deviceId)) ||
+						chosen.some(isSame(entry)),
 				),
 		);
 		return { entries, scopeIds: new Set(read.map(({ space }) => space.scope_id)) };

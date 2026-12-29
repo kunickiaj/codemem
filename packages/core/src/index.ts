@@ -2204,6 +2204,25 @@ export {
 } from "./sync-transport-policy.js";
 export { deriveTags, fileTags, normalizeTag } from "./tags.js";
 export {
+	type ExcludedOwnEntries,
+	endsForGood,
+	type LocalSharingChange,
+	type LocalTeamReview,
+	readTeamDevices,
+	reviewTeamDeviceChoices,
+	saveTeamDeviceChoices,
+	type TeamChoiceContext,
+	TeamChoiceError,
+	type TeamChoiceOutcome,
+	type TeamChoiceProblem,
+	type TeamChoiceReview,
+	type TeamDevice,
+	type TeamDeviceChoice,
+	type TeamDeviceDecision,
+	type TeamDevices,
+	takeOutExcludedEntries,
+} from "./team-device-choices.js";
+export {
 	commitTeamDeviceDecision,
 	listTeamReviewDevices,
 	TEAM_DEVICE_REVIEW_PROVENANCE,
