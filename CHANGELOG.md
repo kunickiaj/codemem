@@ -2,6 +2,50 @@
 
 ## [Unreleased]
 
+## [0.55.0-rc.2] - 2026-12-28
+
+This release candidate can adopt a group: the coordinator then manages who has access to the group's Spaces. Nothing changes for a group until an admin adopts it.
+
+**Adopting a group can't be undone.** Restoring an older copy of the coordinator's database isn't a clean way back either, because devices that have seen the adoption keep treating the group as adopted.
+
+### Upgrading
+
+- **Coordinator:** it needs this version to adopt a group. For Cloudflare deployments, update the Worker. There is no new D1 migration after `0067`. For a self-hosted coordinator, update codemem and restart it. After adopting a group, don't go back to an older version. An older coordinator answers `coordinator group adopt` with `This coordinator can't adopt a group yet. Update it.` and changes nothing.
+- **Devices on 0.55.0-rc.1:** update the CLI and integrations, run `codemem service restart` if you use the service, and reopen your apps. The database doesn't change.
+- **From 0.54.0 or earlier:** follow [the steps under 0.55.0-rc.1](#0550-rc1---2026-12-28).
+
+### Adopting a group
+
+1. Update the coordinator, and every device that has its admin secret. On an admin device with 0.54.0, `coordinator domain revoke` still ends access in an adopted group, and that access can't be given back.
+2. On each of the other admin devices, run `codemem coordinator group export-refusals <group> <file>`, and copy the files to the device where you adopt the group.
+3. Run `codemem coordinator group preview-adoption <group>`, with `--export <file>` for each file. Settle what it lists as a stop. Check who keeps access and who loses it for good.
+4. Run `codemem coordinator group adopt <group>` with the same files. It shows the preview again and asks before it saves.
+
+Devices on 0.55.0-rc.1 and 0.54.0 keep syncing after their group is adopted.
+
+### Added
+
+- `codemem coordinator group adopt <group>` adopts exactly what its preview showed. If anything has changed since, it saves nothing. Nobody gets access that they didn't have. See the [CLI reference](docs/cli-reference.md).
+- `codemem coordinator team connect <team> <group>` tells the coordinator which group a Team belongs to. Only a Team that never sent an invitation needs it, and `preview-adoption` names the command when it does. It gives nobody access. The connection can't be undone or changed.
+- `codemem coordinator domain give-back <group> <space>` gives a Space back to a device that lost it only because a Team left it out or hadn't reviewed it. It works until somebody changes who has access to the Space.
+- On an admin device, `codemem sync doctor` lists devices that this device refuses and that an adopted group still gives access, with the command that ends it where there is one. `codemem status` shows how many the last check found, and **Devices** in the Viewer lists them.
+
+In an adopted group, the Viewer on an admin device can now:
+
+- change which devices have access to a Space, with **Change access** under **Sharing**. It names the devices that lose access for good before you save.
+- share a new Project with **Share** in the Project's details. This creates a Space for the Project, and you choose the devices.
+- remove a person from a Team with **Remove member**. It asks about each device that has access of its own.
+
+### Changed
+
+- `codemem coordinator domain access` names each device that lost the Space earlier and could still get it back, because any change there makes that loss permanent.
+- A Space that was archived when its group was adopted can't be turned active again, because nobody could change who has access to it.
+- `POST /v1/admin/groups/:group_id/teams/:team_id/roster` on the coordinator saves nothing and answers `codemem_update_required`. A save has to name the Projects that the admin reviewed, on `roster/reviewed-projects`.
+
+### Not in this version
+
+In an adopted group, no command or screen shares a Space with a whole Team or person, or changes a Team's devices. Give access to each device instead. Until a Space can be shared with a Team, `domain give-back` finds nothing to give back.
+
 ## [0.55.0-rc.1] - 2026-12-28
 
 Codemem 0.55 prepares for the coordinator to manage who has access to a group's Spaces. Today, admin devices decide this from their own sharing records. Moving a group to the coordinator is called adopting it.

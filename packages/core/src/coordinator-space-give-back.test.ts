@@ -195,20 +195,24 @@ class Model {
 	}
 }
 
-propTest(
-	"gives the Space back only after a Team's decision that was undone, whatever happened before",
-	{ maxRuns: 40, failureDir: ".tmp/tear-failures" },
-	property(steps, (sequence) =>
-		inStore(async (editor, store) => {
-			const model = new Model(editor, store);
-			await model.decide(0, "excluded");
-			for (const step of sequence) {
-				if (step.kind === "decide") await model.decide(step.device, step.decision);
-				if (step.kind === "revoke") await model.revoke(step.device);
-				if (step.kind === "edit") await model.editAudience();
-				if (step.kind === "give back") await model.giveBack();
-				await model.check();
-			}
-		}),
-	),
+const followsTheModel = property(steps, (sequence) =>
+	inStore(async (editor, store) => {
+		const model = new Model(editor, store);
+		await model.decide(0, "excluded");
+		for (const step of sequence) {
+			if (step.kind === "decide") await model.decide(step.device, step.decision);
+			if (step.kind === "revoke") await model.revoke(step.device);
+			if (step.kind === "edit") await model.editAudience();
+			if (step.kind === "give back") await model.giveBack();
+			await model.check();
+		}
+	}),
 );
+
+// 40 sequences in four tests, so that a slow runner doesn't push one test past its time limit.
+for (const part of [1, 2, 3, 4])
+	propTest(
+		`gives the Space back only after a Team's decision that was undone, whatever happened before (${part} of 4)`,
+		{ maxRuns: 10, failureDir: ".tmp/tear-failures" },
+		followsTheModel,
+	);

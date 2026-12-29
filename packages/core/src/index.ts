@@ -5,7 +5,7 @@
  * and type definitions shared across the codemem TS backend.
  */
 
-export const VERSION = "0.55.0-rc.1";
+export const VERSION = "0.55.0-rc.2";
 
 export {
 	type AccountOwnerAssociation,
@@ -354,6 +354,7 @@ export {
 export type { GroupAccessState } from "./coordinator-group-access-gate.js";
 export {
 	type AdoptionPreviewAnswer,
+	coordinatorCommitGroupAdoptionAction,
 	coordinatorPreviewGroupAdoptionAction,
 } from "./coordinator-group-adoption-client.js";
 export type {

@@ -15,7 +15,7 @@ export interface AdoptionNames {
 	readonly spaceCoordinators: ReadonlyMap<string, string | null>;
 }
 
-const plain = (value: string) =>
+export const plain = (value: string) =>
 	value.replace(/[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/gu, " ").trim() || "(no name)";
 
 /** The name, with the ID when another one has the same name. */
@@ -177,10 +177,28 @@ const LEFT_OFF: Record<string, string> = {
 	removal_not_recorded: "removed on an admin device, but not on the coordinator",
 };
 
+const DEVICE_MODES = {
+	person_all_devices: "every device of these people, unless an admin left it out",
+	reviewed_allowlist: "only those that an admin includes",
+};
+
+function rosterLines(contents: NonNullable<Team["contents"]>, names: AdoptionNames): string[] {
+	const { deviceMode, memberIdentityIds, deviceChoices } = contents;
+	const chosen = (decision: string) =>
+		deviceChoices.filter((choice) => choice.decision === decision).map(({ deviceId }) => deviceId);
+	const [included, excluded] = [chosen("included"), chosen("excluded")];
+	const lines = [
+		`  On its roster: ${listed(names.people, memberIdentityIds) || "nobody"}`,
+		`  Its devices: ${DEVICE_MODES[deviceMode]}`,
+	];
+	if (included.length > 0) lines.push(`  Included by an admin: ${listed(names.devices, included)}`);
+	if (excluded.length > 0) lines.push(`  Left out by an admin: ${listed(names.devices, excluded)}`);
+	return lines;
+}
+
 function teamLines(team: Team, names: AdoptionNames): string[] {
 	const lines = [`Team ${quoted(names.teams, team.teamId)}`];
-	if (team.memberIdentityIds)
-		lines.push(`  On its roster: ${listed(names.people, team.memberIdentityIds) || "nobody"}`);
+	if (team.contents) lines.push(...rosterLines(team.contents, names));
 	else {
 		const why = team.withoutRoster ?? "";
 		lines.push(`  Gets no roster: ${WITHOUT_ROSTER[why] ?? plain(why)}`);
@@ -221,7 +239,7 @@ export function adoptionPreviewText(preview: AdoptionPreviewAnswer, names: Adopt
 				]
 			: []),
 		...(preview.archivedSpaces > 0
-			? [`Archived Spaces that stay as they are: ${preview.archivedSpaces}`]
+			? [`Archived Spaces, which can't be restored after the adoption: ${preview.archivedSpaces}`]
 			: []),
 	];
 	return [

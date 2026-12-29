@@ -16,9 +16,17 @@ import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
  * group refuses them while such a membership exists. It doesn't revoke the membership instead,
  * because a revoked membership can't be granted again.
  *
- * Each query below selects the groups in which the change would do that, so a change that
- * restores nothing is never refused.
+ * Each query below selects the groups in which the change would do that. A change that restores
+ * nothing is therefore allowed, except for a Space that `groupsRestoringSpace` describes.
  */
+
+export interface RestoringChange extends AuthLinkStatement {
+	/**
+	 * Replaces the query where the tables for audiences exist. The change needs to know those
+	 * tables, so it is refused while they are damaged, whether or not it restores access.
+	 */
+	readonly withAudiences?: AuthLinkStatement;
+}
 
 /** The device keeps counting when it is already on with this key. */
 export function groupsRestoringDevice(device: {
@@ -37,13 +45,21 @@ export function groupsRestoringDevice(device: {
 	};
 }
 
-export function groupsRestoringSpace(scopeId: string): AuthLinkStatement {
-	return {
-		sql: `SELECT s.group_id FROM main.coordinator_scopes s
-		 WHERE s.scope_id = ? AND EXISTS (SELECT 1 FROM main.coordinator_scope_memberships m
-		  WHERE m.scope_id = s.scope_id AND m.status = 'active')`,
+/**
+ * An adopted group also refuses a Space without an audience, which was inactive when the group was
+ * adopted. Nobody could change who is in it.
+ */
+export function groupsRestoringSpace(scopeId: string): RestoringChange {
+	const hasMember = `EXISTS (SELECT 1 FROM main.coordinator_scope_memberships m
+		  WHERE m.scope_id = s.scope_id AND m.status = 'active')`;
+	const hasNoAudience = `(EXISTS (SELECT 1 FROM main.coordinator_group_access g
+		  WHERE g.group_id = s.group_id AND g.state = 'adopted')
+		  AND NOT EXISTS (SELECT 1 FROM main.coordinator_managed_scopes a WHERE a.scope_id = s.scope_id))`;
+	const query = (condition: string): AuthLinkStatement => ({
+		sql: `SELECT s.group_id FROM main.coordinator_scopes s WHERE s.scope_id = ? AND ${condition}`,
 		values: [scopeId],
-	};
+	});
+	return { ...query(hasMember), withAudiences: query(`(${hasMember} OR ${hasNoAudience})`) };
 }
 
 export function groupsRestoringGroup(groupId: string): AuthLinkStatement {
@@ -57,17 +73,20 @@ export function groupsRestoringGroup(groupId: string): AuthLinkStatement {
 
 /**
  * The state that decides about the change: `open` when it restores nothing. Damaged access
- * tables therefore stop only a change that would restore access.
+ * tables therefore stop only a change that would restore access, or that needs an audience.
  */
 export function restoredAccessVerdict(
 	layout: unknown,
-	restored: AuthLinkStatement,
+	change: RestoringChange,
 	options: StorageLayoutOptions = {},
 ): AuthLinkStatement {
+	const { withAudiences } = change;
+	const restored = (layout === "present" && withAudiences) || change;
 	const state =
 		layout === "invalid"
-			? { sql: "SELECT 'invalid'", values: [] }
+			? { sql: "SELECT 'invalid' AS verdict", values: [] }
 			: groupAccessVerdict(layout, restored, options);
+	if (withAudiences) return state;
 	return {
 		sql: `SELECT CASE WHEN NOT EXISTS (${restored.sql}) THEN 'open' ELSE (${state.sql}) END AS verdict`,
 		values: [...restored.values, ...state.values],
@@ -84,7 +103,7 @@ export interface RestoredAccessGuard {
 /** Refuses the change now if it would restore access, and guards its batch against a race. */
 export async function guardRestoredAccess(
 	backend: Pick<AuthLinkBackend, "first">,
-	restored: AuthLinkStatement,
+	restored: RestoringChange,
 ): Promise<RestoredAccessGuard> {
 	const read = async <T>(statement: AuthLinkStatement) => {
 		try {

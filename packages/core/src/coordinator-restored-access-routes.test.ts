@@ -2,7 +2,11 @@ import { expect, it, vi } from "vitest";
 import { createCoordinatorApp } from "./coordinator-api.js";
 import { setupStore } from "./coordinator-auth-store-test-fixtures.js";
 import { closeGroup } from "./coordinator-group-access-gate-test-harness.js";
-import { arrangeRestoringChange, CHANGES } from "./coordinator-restored-access-test-harness.js";
+import {
+	addAudience,
+	arrangeRestoringChange,
+	CHANGES,
+} from "./coordinator-restored-access-test-harness.js";
 import type { CoordinatorStore } from "./coordinator-store-contract.js";
 
 /** The store calls that a restoring change makes, each sent as the request of its route. */
@@ -96,6 +100,7 @@ it.each(
 			);
 			const routes = overHttp(store, tokens);
 			await closeGroup(exec, groupId, state);
+			if (state === "adopted") await addAudience({ exec }, { groupId, scopeId });
 
 			// Act and assert
 			// A refused turn-on in an adopted group also names the Spaces.

@@ -420,6 +420,7 @@ import {
 	groupsRestoringDevice,
 	groupsRestoringGroup,
 	groupsRestoringSpace,
+	type RestoringChange,
 	restoredAccessVerdict,
 } from "./coordinator-restored-access.js";
 import {
@@ -671,7 +672,7 @@ function assertEndingAllowed(
 	assertJobMayEndAccess(groupAccessSync(db, jobEndingGroups(scopeId, deviceId)));
 }
 
-function assertRestoresNoAccess(db: DatabaseType, restored: AuthLinkStatement): void {
+function assertRestoresNoAccess(db: DatabaseType, restored: RestoringChange): void {
 	assertGroupAccessOpen(
 		readAccessStateSync(db, (layout, options) => restoredAccessVerdict(layout, restored, options)),
 	);

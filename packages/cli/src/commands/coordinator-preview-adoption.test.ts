@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
 	listSpaces: vi.fn(),
 	listDevices: vi.fn(),
 	preview: vi.fn(),
+	refusesOldDevices: vi.fn(),
 }));
 vi.mock("@codemem/core", async (original) => ({
 	...(await original<typeof import("@codemem/core")>()),
@@ -22,6 +23,7 @@ vi.mock("@codemem/core", async (original) => ({
 	coordinatorListScopesAction: mocks.listSpaces,
 	coordinatorListDevicesAction: mocks.listDevices,
 	coordinatorPreviewGroupAdoptionAction: mocks.preview,
+	readCoordinatorRefusesJobEndings: mocks.refusesOldDevices,
 }));
 
 const URL = "https://coordinator.example.test";
@@ -92,6 +94,7 @@ beforeEach(() => {
 	mocks.listSpaces.mockResolvedValue([{ scope_id: "space-a", label: "Work", coordinator_id: URL }]);
 	mocks.listDevices.mockResolvedValue([{ device_id: DEVICE, display_name: "Desktop" }]);
 	mocks.preview.mockReset().mockResolvedValue(ANSWER);
+	mocks.refusesOldDevices.mockReset().mockResolvedValue(false);
 	vi.spyOn(console, "log").mockImplementation(() => undefined);
 });
 
@@ -146,6 +149,28 @@ it("shows names, whose records were checked, and that nothing was changed", asyn
 	expect(notes).toContain("Nothing was changed.");
 });
 
+it.each([
+	["stops them", true, "An admin device that isn't updated may"],
+	[
+		"doesn't say that it stops them",
+		false,
+		"update every device with the coordinator's admin secret",
+	],
+])(
+	"says what admin devices that aren't updated mean when the coordinator %s",
+	async (_what, refuses, text) => {
+		const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+		mocks.refusesOldDevices.mockResolvedValue(refuses);
+		await run();
+		expect(stderr.mock.calls.join("").replace(/\s*│\s*|\s+/gu, " ")).toContain(text);
+		expect(mocks.refusesOldDevices).toHaveBeenCalledWith({
+			coordinatorUrl: URL,
+			adminSecret: "fixture-admin-secret",
+			groupId: "group-a",
+		});
+	},
+);
+
 it("shows the preview of a group whose Spaces are all archived", async () => {
 	mocks.listSpaces.mockResolvedValue([]);
 	mocks.preview.mockResolvedValue({ ...ANSWER, spaces: [], archivedSpaces: 2 });
@@ -159,6 +184,17 @@ it("shows IDs when the coordinator can't list the devices' names", async () => {
 	await run();
 	expect(printed()).toContain(`Keeps access: ${DEVICE}`);
 	expect(process.exitCode).toBeUndefined();
+});
+
+it("shows a device's name without control characters", async () => {
+	const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+	mocks.listDevices.mockResolvedValue([
+		{ device_id: "device-b", display_name: "Lap\u001b[2Jtop\u202e" },
+	]);
+
+	await run("--export", save("b.json", exported()));
+
+	expect(stderr.mock.calls.join("")).toContain("the files of Lap [2Jtop (");
 });
 
 it.each<[what: string, error: string, files: () => string[]]>([

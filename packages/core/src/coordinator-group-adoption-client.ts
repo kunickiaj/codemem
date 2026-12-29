@@ -7,6 +7,7 @@ import {
 	groupPath,
 	list,
 	object,
+	rosterContents,
 	same,
 	text,
 	textOrNull,
@@ -14,6 +15,7 @@ import {
 } from "./coordinator-access-edit-client.js";
 import type { CoordinatorAudienceEntry } from "./coordinator-audience-derivation.js";
 import type { AccessAdminTarget } from "./coordinator-signed-admin-request.js";
+import type { TeamRosterContents } from "./coordinator-team-roster.js";
 
 /**
  * Something that stops an adoption. The coordinator can be newer than this device, so the kind can
@@ -54,7 +56,7 @@ export interface AdoptionPreviewAnswer {
 	readonly teams: readonly {
 		readonly teamId: string;
 		/** Null when the Team gets no roster. `withoutRoster` then says why. */
-		readonly memberIdentityIds: readonly string[] | null;
+		readonly contents: TeamRosterContents | null;
 		readonly withoutRoster: string | null;
 		readonly peopleLeftOff: readonly { readonly identityId: string; readonly reason: string }[];
 		readonly reviewsLeftOff: readonly string[];
@@ -75,6 +77,8 @@ const ERRORS = [
 	"group_archived",
 	"group_frozen_for_other_coordinator",
 	"space_unusable",
+	"adoption_plan_changed",
+	"adoption_stopped",
 ];
 
 const optional = <T>(value: unknown, read: (value: unknown) => T): T | undefined =>
@@ -120,8 +124,7 @@ function team(value: unknown): AdoptionPreviewAnswer["teams"][number] {
 	const fields = object(value);
 	return {
 		teamId: text(fields.team_id),
-		memberIdentityIds:
-			fields.contents === null ? null : texts(object(fields.contents).member_identity_ids),
+		contents: fields.contents === null ? null : rosterContents(object(fields.contents)),
 		withoutRoster: textOrNull(fields.without_roster),
 		peopleLeftOff: list(fields.people_left_off, (item) => {
 			const person = object(item);
@@ -152,5 +155,28 @@ export function coordinatorPreviewGroupAdoptionAction(
 			digest: text(answer.digest),
 			answer,
 		}),
+	});
+}
+
+/**
+ * Adopts the group exactly as the preview with this digest showed it. The coordinator refuses when
+ * anything has changed since, and then stores nothing. This can't be undone.
+ */
+export function coordinatorCommitGroupAdoptionAction(
+	target: AccessAdminTarget,
+	input: { groupId: string; exports: readonly RefusalExport[]; digest: string },
+): Promise<{ commitId: string }> {
+	const { groupId, exports, digest } = input;
+	return ask(target, {
+		method: "POST",
+		path: `${groupPath(groupId)}/adoption`,
+		body: { exports, digest },
+		write: true,
+		errorCodes: ERRORS,
+		read: (answer) => {
+			same(answer.group_id, groupId);
+			same(answer.digest, digest);
+			return { commitId: text(answer.commit_id) };
+		},
 	});
 }
