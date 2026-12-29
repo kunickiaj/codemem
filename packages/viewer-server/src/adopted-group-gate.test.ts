@@ -110,6 +110,7 @@ const ANY_METHOD_PATHS = [
 	"/api/sync/space-access",
 	"/api/sync/space-access/*",
 	"/api/sync/status",
+	"/api/sync/team-access/*",
 	"/api/sync/team-setup/v1",
 	"/api/sync/team-setup/v1/*",
 ];
