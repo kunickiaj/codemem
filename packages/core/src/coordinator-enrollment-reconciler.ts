@@ -14,6 +14,7 @@ import { normalizeIdentityDisplayName } from "./project-invite-identity.js";
 import {
 	canonicalRecipientPolicyJson,
 	compareCodepoints,
+	HELD_INVITE_PROVENANCE,
 	isStrictRecipientPolicyId,
 } from "./recipient-policy-identifiers.js";
 import { serializeRecipientPolicyPublicationMutation } from "./recipient-policy-team-metadata.js";
@@ -31,6 +32,7 @@ import {
 } from "./team-member-removal-policy.js";
 import {
 	type InvitationGroupState,
+	type InvitationTransition,
 	planInvitationInGroup,
 	planInviteDeviceDecisionTransition,
 } from "./team-ownership-transitions.js";
@@ -383,15 +385,15 @@ function invitationGroupState(
 	return groupAccess === "adopted" || groupAccess === "open" ? groupAccess : "unknown";
 }
 
-/**
- * Records the invited person in the Team. A person who waits for an admin is recorded as
- * `revoked`. That gives no access, and the refusals that ask who belongs to the Team still find
- * the person.
- */
+/** Records the invited person in the Team. */
 function insertInvitedMembership(
 	db: Database,
 	invite: CoordinatorConsumedTeamInvite,
-	{ status, now }: { status: "active" | "reviewed_active" | "revoked"; now: string },
+	{
+		status,
+		provenance = "coordinator_invite",
+		now,
+	}: { status: "active" | "reviewed_active" | "revoked"; provenance?: string; now: string },
 ): void {
 	const stableBinding = {
 		groupId: invite.group_id,
@@ -402,16 +404,44 @@ function insertInvitedMembership(
 	db.prepare(`INSERT INTO policy_team_memberships(
 		team_id, identity_id, role, status, provenance, revision, migration_state,
 		source_fingerprint, idempotency_key, created_at, updated_at
-	) VALUES (?, ?, 'member', ?, 'coordinator_invite', ?, 'user_managed', ?, ?, ?, ?)`).run(
+	) VALUES (?, ?, 'member', ?, ?, ?, 'user_managed', ?, ?, ?, ?)`).run(
 		invite.policy_team_id,
 		invite.assigned_identity_id,
 		status,
+		provenance,
 		coordinatorEnrollmentDigest("coordinator-team-membership-revision-v1", stableBinding),
 		coordinatorEnrollmentDigest("coordinator-team-membership-source-v1", stableBinding),
 		coordinatorEnrollmentDigest("coordinator-team-membership-idempotency-v1", stableBinding),
 		now,
 		now,
 	);
+}
+
+/**
+ * Handles an invitation that makes nobody a member in this check: the person waits for an admin, or
+ * the invitation is held back. The person is then recorded as `revoked`. That gives no access, and
+ * the refusals that ask who belongs to the Team still find the person.
+ */
+function settledWithoutMember(
+	db: Database,
+	invite: CoordinatorConsumedTeamInvite,
+	transition: InvitationTransition,
+	now: string,
+): boolean {
+	const status = "revoked";
+	switch (transition) {
+		case "insert_waiting":
+			insertInvitedMembership(db, invite, { status, now });
+			return true;
+		case "insert_held":
+			insertInvitedMembership(db, invite, { status, provenance: HELD_INVITE_PROVENANCE, now });
+			return true;
+		case "wait":
+		case "hold_back":
+			return true;
+		default:
+			return false;
+	}
 }
 
 type ReviewedInviteMemberships = Map<
@@ -610,10 +640,6 @@ export async function reconcileCoordinatorEnrollmentSnapshot(
 				activeMembershipStatus,
 				groupState,
 			);
-			if (membershipTransition === "hold_back") {
-				issue("team_membership", invite.invite_id, "team_group_state_unknown");
-				continue;
-			}
 			const actor = db
 				.prepare("SELECT is_local, status, merged_into_actor_id FROM actors WHERE actor_id = ?")
 				.get(identityId) as
@@ -633,8 +659,9 @@ export async function reconcileCoordinatorEnrollmentSnapshot(
 				issue("team_membership", invite.invite_id, "identity_not_active");
 				continue;
 			}
-			if (membershipTransition === "wait") {
-				result.unchanged += 1;
+			if (settledWithoutMember(db, invite, membershipTransition, now)) {
+				if (groupState === "unknown")
+					issue("team_membership", invite.invite_id, "team_group_state_unknown");
 				continue;
 			}
 			if (membership) {
@@ -687,12 +714,7 @@ export async function reconcileCoordinatorEnrollmentSnapshot(
 				} else issue("team_membership", invite.invite_id, "membership_not_active");
 				continue;
 			}
-			const waits = membershipTransition === "insert_waiting";
-			insertInvitedMembership(db, invite, {
-				status: waits ? "revoked" : activeMembershipStatus,
-				now,
-			});
-			if (waits) continue;
+			insertInvitedMembership(db, invite, { status: activeMembershipStatus, now });
 			result.membershipsAdded += 1;
 			changedIdentityIds.add(identityId);
 			if (reviewedTeam) startDeviceReview(db, reviewedInviteMemberships, invite, now);

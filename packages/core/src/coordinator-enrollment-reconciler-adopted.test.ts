@@ -349,6 +349,9 @@ describe("an accepted Team invitation by the group's state", () => {
 	it("waits when the coordinator says the group is adopted", async () => {
 		const { identityId } = await joinX("adopted");
 		expect(membership(teamX, identityId)).toBe("revoked");
+		// Unlike an invitation that is held back, a later answer doesn't make this one count.
+		await reconcile("open");
+		expect(membership(teamX, identityId)).toBe("revoked");
 	});
 
 	it("makes the person a member while the group isn't adopted, and stays after it is", async () => {
@@ -365,9 +368,10 @@ describe("an accepted Team invitation by the group's state", () => {
 		"is held back, and handled by a later check, when the state is %s",
 		async (state) => {
 			const { identityId, result } = await joinX(state);
-			expect(codes(result)).toContain("team_group_state_unknown");
-			expect(count("actors")).toBe(0);
-			expect(membership(teamX, identityId)).toBeUndefined();
+			expect(codes(result)).toEqual(["team_group_state_unknown"]);
+			expect(result.membershipsAdded).toBe(0);
+			expect(membership(teamX, identityId)).toBe("revoked");
+			expect(codes(await reconcile(state))).toEqual(["team_group_state_unknown"]);
 
 			expect(codes(await reconcile("open"))).toEqual([]);
 			expect(membership(teamX, identityId)).toBe("active");
@@ -376,6 +380,49 @@ describe("an accepted Team invitation by the group's state", () => {
 			expect(membership(teamX, identityId)).toBe("active");
 		},
 	);
+
+	it.each([null, "frozen"] as const)(
+		"keeps a setup Team's refusal while it is held back (%s)",
+		async (state) => {
+			makeX(SETUP);
+			const { identityId } = await joinX(state);
+			expect(refusals()).toEqual([{ reason: "not_reviewed", teamId: teamX }]);
+			expect(syncs()).toBe(false);
+
+			await reconcile("open");
+			expect(membership(teamX, identityId)).toBe("reviewed_active");
+			expect(count("policy_team_device_decisions")).toBe(1);
+			expect(syncs()).toBe(false);
+		},
+	);
+
+	it("waits for an admin when the group turns out to be adopted after it was held back", async () => {
+		const { identityId } = await joinX(null);
+		adopt();
+
+		expect(codes(await reconcile("open"))).toEqual([]);
+		expect(membership(teamX, identityId)).toBe("revoked");
+		expect(addTo(teamX, identityId)).toBe(true);
+		expect(codes(await reconcile())).toEqual([]);
+		expect(membership(teamX, identityId)).toBe("active");
+	});
+
+	it("stays ended when the person is removed while it is held back", async () => {
+		const { identityId } = await joinX(null);
+		await removeFrom(teamX, identityId);
+
+		expect(codes(await reconcile("open"))).toEqual(["team_member_removed"]);
+		expect(membership(teamX, identityId)).toBe("revoked");
+		expect(syncs()).toBe(false);
+	});
+
+	it("doesn't take an ended membership of an invitation for one that was held back", async () => {
+		const { identityId } = await joinX("open");
+		db.prepare("UPDATE policy_team_memberships SET status = 'revoked'").run();
+
+		expect(codes(await reconcile("open"))).toEqual(["membership_not_active"]);
+		expect(membership(teamX, identityId)).toBe("revoked");
+	});
 
 	it("doesn't reactivate an ended setup membership while the state isn't known", async () => {
 		const { identityId } = await joinX("open");

@@ -666,11 +666,18 @@ it.each([
 	["an older coordinator, which has no state", 200, { items: [] }, false, "active"],
 	["adopted", 200, { items: [], group_access: "adopted" }, false, "revoked"],
 	["an older coordinator, after this device saw the adoption", 200, { items: [] }, true, "revoked"],
-	["being adopted", 200, { items: [], group_access: "frozen" }, false, undefined],
-	["a failed read", 503, { error: "unavailable" }, false, undefined],
+	["being adopted", 200, { items: [], group_access: "frozen" }, false, "held back"],
+	["a failed read", 503, { error: "unavailable" }, false, "held back"],
+	[
+		"a coordinator that couldn't read the state",
+		200,
+		{ items: [], refuses_job_endings: true },
+		false,
+		"held back",
+	],
 ] as const)(
 	"asks for the group's state after the invitations, and lets it decide what they do: %s",
-	async (label, status, body, seenAdopted, membership) => {
+	async (label, status, body, seenAdopted, outcome) => {
 		// Arrange: an accepted invitation for a Team of this group.
 		const group = { coordinatorUrl: "https://coord.example.test", groupId: "group-a" };
 		if (seenAdopted) rememberAdoptedCoordinatorGroup(store.db, group);
@@ -713,14 +720,23 @@ it.each([
 		// Assert
 		expect(result, label).toMatchObject({
 			failedGroups: 0,
-			membershipsAdded: membership === "active" ? 1 : 0,
+			membershipsAdded: outcome === "active" ? 1 : 0,
 		});
 		expect(
 			store.db
 				.prepare("SELECT status FROM policy_team_memberships WHERE team_id = 'team-invited'")
 				.pluck()
 				.get(),
-		).toBe(membership);
+		).toBe(outcome === "active" ? "active" : "revoked");
+		expect(
+			store.db
+				.prepare(
+					`SELECT code FROM coordinator_enrollment_reconciliation_issues
+					 WHERE kind = 'team_membership'`,
+				)
+				.pluck()
+				.all(),
+		).toEqual(outcome === "held back" ? ["team_group_state_unknown"] : []);
 		if (!seenAdopted) expect(calls.indexOf("state")).toBeGreaterThan(calls.indexOf("invites"));
 	},
 );

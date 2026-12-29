@@ -1132,8 +1132,8 @@ export async function readCoordinatorGroupAccess(
 
 /**
  * The group's state for what an accepted Team invitation may do. A coordinator that answers
- * without a state doesn't have adoption yet, so its group is `open`, unless this device has
- * recorded the group as adopted. Null when no usable answer came.
+ * without a state is older than adoption, so its group is `open`, unless this device has recorded
+ * the group as adopted. Null when no usable answer came, or the coordinator couldn't read the state.
  */
 export async function readGroupAccessForInvitations(
 	db: Database,
@@ -1155,7 +1155,9 @@ async function askForGroupAccess(
 	// Another read can have recorded the adoption while this one waited.
 	if (isAdoptedCoordinatorGroup(db, group)) return "adopted";
 	if (answer === "open" || answer === "frozen") return answer;
-	return answer === undefined && Array.isArray(list?.items) ? "not_reported" : null;
+	if (answer !== undefined || !Array.isArray(list?.items)) return null;
+	// A coordinator that reports states also says this, and leaves out a state it couldn't read.
+	return list.refuses_job_endings === undefined ? "not_reported" : null;
 }
 
 export async function coordinatorCreateScopeAction(opts: {

@@ -142,7 +142,18 @@ export function reviewedRecipientKeys(
  * hand-repeated literals with opposite polarity (allowlist vs denylist) are
  * how the two sides drift apart.
  */
-export const INVITE_DECISION_PROVENANCES = ["team_invite", "coordinator_invite"] as const;
+export const INVITE_DECISION_PROVENANCES = [
+	"team_invite",
+	"coordinator_invite",
+	"coordinator_invite_held",
+] as const;
+
+/**
+ * The membership of an accepted Team invitation that is held back, because this device doesn't know
+ * whether the group is adopted. It is written as ended, and only such a row may become active later.
+ */
+export const HELD_INVITE_PROVENANCE =
+	"coordinator_invite_held" satisfies (typeof INVITE_DECISION_PROVENANCES)[number];
 
 /**
  * A device decision an admin saved when reviewing a set-up Team's devices. Setup

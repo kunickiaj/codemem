@@ -78,6 +78,12 @@ describe("readGroupAccessForInvitations", () => {
 		["adopted", { items: [], group_access: "adopted" }, 200, "adopted"],
 		["an older coordinator, without a state", { items: [] }, 200, "open"],
 		["a state it doesn't know", { items: [], group_access: "closed" }, 200, null],
+		[
+			"a coordinator that couldn't read the state",
+			{ items: [], refuses_job_endings: true },
+			200,
+			null,
+		],
 		["an empty state", { items: [], group_access: null }, 200, null],
 		["an answer without the list", {}, 200, null],
 		["an error", { items: [] }, 500, null],
