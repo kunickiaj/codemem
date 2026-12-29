@@ -125,6 +125,7 @@ vi.mock("@codemem/server", () => ({
 	advancePendingProjectSharesOperation: vi.fn(async () => ({ processed: 0, failed: 0 })),
 	createRecipientPolicyReconcilerEffects: vi.fn(),
 	reconcileRecipientPolicyProjectsOperation: mocks.reconcilePolicies,
+	refreshTeamRosterCopies: vi.fn(async () => undefined),
 }));
 vi.mock("@hono/node-server", () => ({ serve: mocks.serve }));
 

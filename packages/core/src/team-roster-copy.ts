@@ -26,7 +26,9 @@ import { normalizedCoordinatorId } from "./sync-url.js";
 import {
 	commitTeamDeviceDecision,
 	listTeamReviewDevices,
+	setExcludedFromAllDevices,
 	type TeamReviewDevice,
+	takesAllDevices,
 } from "./team-device-review.js";
 import { recordTeamMember } from "./team-member-record.js";
 import {
@@ -162,11 +164,44 @@ const RECORDED_REVISION_SQL = `SELECT MAX(CAST(substr(revision, ${FROM_ROSTER.le
 const MARK_RECORDED_SQL = `UPDATE policy_team_device_decisions SET revision = @revision
 	WHERE team_id = @teamId AND revision <> @revision`;
 
+/** A Team that takes all devices of its people records only which ones it doesn't take. */
+function recordExclusions(
+	db: Database,
+	view: TeamRosterAccessView,
+	contents: TeamRosterContents,
+): void {
+	const { devices } = teamDevices(view, contents);
+	for (const { deviceId, decision } of contents.deviceChoices) {
+		// An inclusion for an earlier key or owner says nothing about the device as it is now.
+		const device = devices.find((each) => each.deviceId === deviceId);
+		if (decision === "included" && device?.state !== "included") continue;
+		setExcludedFromAllDevices(db, { teamId: view.teamId, deviceId, decision });
+	}
+}
+
+/** False for a Team that this device doesn't have, or that a recovery holds. */
+function recordReviews(
+	db: Database,
+	view: TeamRosterAccessView,
+	contents: TeamRosterContents,
+): boolean {
+	const { teamId } = view;
+	const listing = listTeamReviewDevices(db, teamId);
+	if (listing.state !== "listed") return false;
+	const { devices } = teamDevices(view, contents);
+	for (const device of listing.devices) {
+		const decision = choiceFor(device, contents, devices);
+		if (!decision || decision === device.decision) continue;
+		const { deviceId, assignmentVersion } = device;
+		commitTeamDeviceDecision(db, { teamId, deviceId, decision, assignmentVersion });
+	}
+	return true;
+}
+
 /**
  * Brings this device's Team records up to the roster. It adds each person whom this device knows
- * and hasn't recorded as removed, and takes over the device choices. A Team that this device
- * doesn't have, or that a recovery holds, is left as it is. A roster older than the recorded one
- * changes nothing.
+ * and hasn't recorded as removed, and takes over the device choices. A roster older than the
+ * recorded one changes nothing.
  */
 function recordRoster(db: Database, view: TeamRosterAccessView): void {
 	const { contents, teamId, revision } = view;
@@ -176,15 +211,8 @@ function recordRoster(db: Database, view: TeamRosterAccessView): void {
 	const removed = new Set(view.removedIdentityIds);
 	for (const identityId of contents.memberIdentityIds)
 		if (!removed.has(identityId)) recordTeamMember(db, teamId, identityId);
-	const listing = listTeamReviewDevices(db, teamId);
-	if (listing.state !== "listed") return;
-	const { devices } = teamDevices(view, contents);
-	for (const device of listing.devices) {
-		const decision = choiceFor(device, contents, devices);
-		if (!decision || decision === device.decision) continue;
-		const { deviceId, assignmentVersion } = device;
-		commitTeamDeviceDecision(db, { teamId, deviceId, decision, assignmentVersion });
-	}
+	if (takesAllDevices(db, teamId)) recordExclusions(db, view, contents);
+	else if (!recordReviews(db, view, contents)) return;
 	db.prepare(MARK_RECORDED_SQL).run({ teamId, revision: `${FROM_ROSTER}${revision}` });
 }
 

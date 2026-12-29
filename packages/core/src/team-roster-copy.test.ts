@@ -23,6 +23,7 @@ import { rememberAdoptedCoordinatorGroup } from "./coordinator-adopted-groups.js
 import { connect, type Database } from "./db.js";
 import { reviewSpaceAccess, saveSpaceAccess } from "./space-access-edit.js";
 import { reviewTeamDeviceChoices, saveTeamDeviceChoices } from "./team-device-choices.js";
+import { readTeamDeviceEligibility } from "./team-device-eligibility-read.js";
 import { commitTeamMemberRemoval, previewTeamMemberRemoval } from "./team-member-removal-review.js";
 import { linkTeamToCoordinatorGroup } from "./team-member-removal-test-fixtures.js";
 import { bindDevice, insertActor } from "./team-recovery-test-fixtures.js";
@@ -306,6 +307,47 @@ propTest(
 		},
 	),
 );
+
+it("adds a person without an excluded device to a Team that takes every device", async () => {
+	for (const db of [first, second])
+		db.exec("UPDATE policy_teams SET device_eligibility_mode = 'person_all_devices'");
+	bindDevice(second, "watch", "ada");
+	await addAda(first);
+	await decide(first, "excluded");
+
+	await turn(second);
+
+	expect(members(second)).toEqual(["ada"]);
+	expect(readTeamDeviceEligibility(second, team.teamId)).toMatchObject({
+		status: "eligible",
+		eligibleDeviceIds: ["watch"],
+	});
+	expect(choices(second)).toEqual([["tablet", "excluded"]]);
+
+	const older = await readTeamRoster(on(second), team);
+	second.exec(
+		"INSERT INTO policy_team_device_decisions SELECT team_id, 'watch', decision, 0, provenance, 'by hand', 'then', 'then' FROM policy_team_device_decisions",
+	);
+	await decide(first, "included");
+	const newer = await readTeamRoster(on(first), team);
+	const { contents } = newer;
+	const deviceChoices = contents?.deviceChoices.map((choice) => ({
+		...choice,
+		ownershipBindingId: "earlier",
+	}));
+	const forEarlierOwner = {
+		...newer,
+		contents: contents && { ...contents, deviceChoices: deviceChoices ?? [] },
+	};
+	keepTeamRoster(on(second), { view: forEarlierOwner, readAt: new Date().toISOString() });
+	expect(choices(second)).toContainEqual(["tablet", "excluded"]);
+
+	await turn(second, LATER());
+	expect(choices(second)).toEqual([["watch", "excluded"]]);
+
+	keepTeamRoster(on(second), { view: older, readAt: new Date().toISOString() });
+	expect(choices(second)).toEqual([["watch", "excluded"]]);
+});
 
 it("records only what the answer says, and not what the copy has", async () => {
 	const older = await readTeamRoster(on(second), team);
