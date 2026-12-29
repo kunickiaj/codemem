@@ -220,7 +220,8 @@ async function leftToDo(shown: Shown, options: AdoptionOptions): Promise<string 
 		const confirmed = new Set(shown.ofRemovedPeople.map(({ deviceId }) => deviceId));
 		const now = await removedPeoplesAccess(shown, options);
 		const unconfirmed = now.filter(({ deviceId }) => !confirmed.has(deviceId));
-		return unconfirmed.length > 0 ? unconfirmedAccessText(groupId, unconfirmed, names) : null;
+		if (unconfirmed.length === 0) return null;
+		return unconfirmedAccessText(groupId, unconfirmed, names, options);
 	} catch {
 		const same = options.db || options.dbPath || options.config;
 		const how = same ? " with the same --db-path and --config options" : "";

@@ -60,12 +60,28 @@ export async function removedPeoplesAccess(
 /** An ID that every shell passes on as it is. A command with another one could run something else. */
 const PLAIN = /^\w[\w.:@/+=-]*$/u;
 
+/** Which options the admin has to repeat, because the command would use other files without them. */
+function repeatOptionsText({ db, dbPath, config, keysDir }: AdoptionOptions): string[] {
+	const given = [
+		...(db || dbPath ? ["--db-path"] : []),
+		...(config ? ["--config"] : []),
+		...(keysDir ? ["--keys-dir"] : []),
+	];
+	if (given.length === 0) return [];
+	const names = new Intl.ListFormat("en").format(given);
+	return [
+		`    Run it with the same ${names} ${given.length > 1 ? "options" : "option"} as this one.`,
+	];
+}
+
 /** Access that nobody was asked about, with the command that ends it. */
 export function unconfirmedAccessText(
 	groupId: string,
 	access: readonly RemovedPersonsAccess[],
 	{ devices, people, spaces }: AdoptionNames,
+	options: AdoptionOptions,
 ): string {
+	const repeat = repeatOptionsText(options);
 	const lines = access.flatMap(({ deviceId, identityId, scopeIds }) =>
 		scopeIds.flatMap((scopeId) => {
 			const isPlain = [groupId, scopeId, deviceId].every((id) => PLAIN.test(id));
@@ -75,6 +91,7 @@ export function unconfirmedAccessText(
 			return [
 				`  ${nameOf(devices, deviceId)}, of ${nameOf(people, identityId)}: "${nameOf(spaces, scopeId)}"`,
 				`    To end the access: codemem coordinator domain access ${group} ${space} --remove-device ${device}`,
+				...repeat,
 			];
 		}),
 	);

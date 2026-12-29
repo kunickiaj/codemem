@@ -589,12 +589,13 @@ describe("somebody removed while the adoption is saved", () => {
 			mocks.listRemovals.mockResolvedValue([removal, { ...removal, identity_id: "me" }]);
 			return { commitId: "commit" };
 		});
-		await runInTerminal();
+		await runInTerminal(STREAMS, "--keys-dir", dir);
 		expect(notes()).toContain("You weren't asked about these devices");
 		expect(notes()).toContain('Desktop, of me: "Work"');
 		expect(notes()).toContain(
 			`codemem coordinator domain access group-a space-a --remove-device ${DEVICE}`,
 		);
+		expect(notes()).toContain("Run it with the same --db-path and --keys-dir options as this one.");
 		// The admin has said yes to this one.
 		expect(notes()).not.toContain(`--remove-device ${PHONE}`);
 		expect(process.exitCode).toBe(1);
