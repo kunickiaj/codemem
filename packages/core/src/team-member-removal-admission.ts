@@ -1,3 +1,4 @@
+import { isSpaceOfAdoptedGroup } from "./coordinator-adopted-groups.js";
 import type { Database } from "./db.js";
 import { deriveRecipientPolicyEffectiveDevicesFromDatabase } from "./recipient-policy-reconciliation.js";
 import { projectsHeldInScope } from "./scope-project-mappings.js";
@@ -15,6 +16,10 @@ import { teamMemberRemovalsForDevice } from "./team-member-removal-lookup.js";
  * is refused a scope that holds one of the Team's Projects, unless the policy
  * still gives the device that Project another way, such as a direct share or
  * another Team. A scope is shared as a whole, so one such Project is enough.
+ *
+ * A Space of an adopted group is left to the coordinator's member list. Admin
+ * devices record different Projects, so this rule would make them disagree.
+ * `adopted-refused-access.ts` lists the access that a removal left behind.
  */
 
 /** Active Projects shared with the Team. */
@@ -60,7 +65,7 @@ export function* teamMemberRemovalRefusals(
 	input: { scopeId: string; deviceId: string },
 ): Generator<ScopeRefusal> {
 	const removals = teamMemberRemovalsForDevice(db, input.deviceId);
-	if (removals.length === 0) return;
+	if (removals.length === 0 || isSpaceOfAdoptedGroup(db, input.scopeId)) return;
 	const heldProjects = teamProjectsHeldInScope(db, input.scopeId);
 	for (const { teamId } of removals) {
 		const refuses = heldProjects(teamId).some(

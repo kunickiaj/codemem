@@ -164,6 +164,7 @@ export {
 	reconcileConfiguredCoordinatorEnrollment,
 	reconcileRecipientPolicyProjects,
 } from "./routes/sync.js";
+export { refreshTeamRosterCopies } from "./routes/team-access.js";
 export type {
 	LegacyTeamSetupActionBlockedReasonV1,
 	LegacyTeamSetupActionGateV1,

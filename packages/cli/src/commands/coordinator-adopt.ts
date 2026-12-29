@@ -1,16 +1,21 @@
 import * as p from "@clack/prompts";
 import {
 	CoordinatorAccessEditError,
+	connect,
 	coordinatorCommitGroupAdoptionAction,
 	coordinatorPreviewGroupAdoptionAction,
 	OLD_ADMIN_DEVICE_NOTICE,
+	rememberAdoptedCoordinatorGroup,
+	resolveDbPath,
 } from "@codemem/core";
 import { Command } from "commander";
+import { resolveDbOpt } from "../shared-options.js";
 import {
 	missingRemovals,
 	missingRemovalsText,
 	recordMissingRemovals,
 } from "./coordinator-adopt-removals.js";
+import { removedPeoplesAccess, unconfirmedAccessText } from "./coordinator-adopt-removed-people.js";
 import { ExportError } from "./coordinator-export-refusals.js";
 import {
 	type AdoptionOptions,
@@ -57,6 +62,16 @@ async function settleAdminDevices(request: Request): Promise<AdminDevices> {
 	return updated ? "admin_confirmed_updated" : null;
 }
 
+/** Whether these are still the devices of removed people that the admin has seen. */
+async function hasSameRemovedPeople(
+	request: Request,
+	{ preview, ofRemovedPeople }: Pick<Shown, "preview" | "ofRemovedPeople">,
+	options: AdoptionOptions,
+): Promise<boolean> {
+	const now = await removedPeoplesAccess({ ...request, preview }, options);
+	return JSON.stringify(now) === JSON.stringify(ofRemovedPeople);
+}
+
 /**
  * Reads this device's records and the files again, so that the coordinator refuses when one of
  * them has changed since the preview.
@@ -64,12 +79,13 @@ async function settleAdminDevices(request: Request): Promise<AdminDevices> {
 async function commit(
 	group: string,
 	options: AdoptionOptions,
-	{
+	shown: Shown & { adminDevices: AdminDevices },
+): Promise<void> {
+	const {
 		target: previewed,
 		preview: { digest },
 		adminDevices,
-	}: Previewed & { adminDevices: AdminDevices },
-): Promise<void> {
+	} = shown;
 	const request = await adoptionRequest(group, options);
 	const { groupId, target, exports } = request;
 	if (target.remoteUrl !== previewed.remoteUrl)
@@ -82,6 +98,8 @@ async function commit(
 			"admin_devices_not_confirmed",
 			"The coordinator no longer says that it stops admin devices that aren't updated. The group isn't adopted. Run it again.",
 		);
+	if (!(await hasSameRemovedPeople(request, shown, options)))
+		throw new CoordinatorAccessEditError(409, "adoption_plan_changed", { mayHaveApplied: false });
 	try {
 		await coordinatorCommitGroupAdoptionAction(target, { groupId, exports, digest });
 	} catch (error) {
@@ -97,10 +115,15 @@ async function commit(
 
 /** Shows the preview, and fails while something has to be settled first. */
 async function show(previewed: Previewed, options: AdoptionOptions) {
-	const names = await printPreview(previewed, options);
+	const { names, ofRemovedPeople } = await printPreview(previewed, options);
 	if (previewed.preview.stops.length > 0)
 		throw new CoordinatorAccessEditError(409, "adoption_stopped", { mayHaveApplied: false });
-	return { ...previewed, names };
+	if (ofRemovedPeople === null)
+		throw new ExportError(
+			"removed_people_not_checked",
+			"The coordinator couldn't say which devices belong to removed people. The group isn't adopted. Run it again.",
+		);
+	return { ...previewed, names, ofRemovedPeople };
 }
 type Shown = Awaited<ReturnType<typeof show>>;
 
@@ -119,6 +142,7 @@ const NOT_ADOPTED = new Set([
 	"adoption_plan_changed",
 	"coordinator_changed",
 	"admin_devices_not_confirmed",
+	"removed_people_not_checked",
 ]);
 
 /** Follows the reason why the adoption failed. */
@@ -150,6 +174,84 @@ async function settleRemovals(
 	return settleRemovals(group, options, next, progress);
 }
 
+/** The questions whose answers the preview needs. Says why it stops, and returns null then. */
+async function settle(
+	group: string,
+	options: AdoptionOptions,
+	shown: Shown,
+	progress: Progress,
+): Promise<(Shown & { adminDevices: AdminDevices }) | null> {
+	const stop = (message: string) => {
+		note(message);
+		return null;
+	};
+	const adminDevices = await settleAdminDevices(shown);
+	if (!adminDevices)
+		return stop(
+			"Nothing was changed. Update those devices first, because an older one could end access that you give later.",
+		);
+	const hasEveryFile = await confirmed(
+		"Have you added the file of every other device with the coordinator's admin secret, or is this the only one?",
+	);
+	if (!hasEveryFile)
+		return stop(
+			"Nothing was changed. Run export-refusals on those devices first, because what only they refuse would get access.",
+		);
+	const settled = await settleRemovals(group, options, shown, progress);
+	if (!settled) return stop(cancelledText(progress));
+	if (settled.ofRemovedPeople.length > 0) {
+		const agreed = await confirmed("Give these devices of removed people access?");
+		if (!agreed)
+			return stop(
+				`${cancelledText(progress)} To end a device's access first, run: codemem coordinator domain revoke <group> <Space ID> <device ID> --effect-id <new ID>`,
+			);
+	}
+	return { ...settled, adminDevices };
+}
+
+/**
+ * What an admin still has to do about people who were removed since the last check. Null when there
+ * is nothing. The check and the save are two steps, so this one follows the save.
+ */
+async function leftToDo(shown: Shown, options: AdoptionOptions): Promise<string | null> {
+	const { groupId, target, names } = shown;
+	try {
+		rememberAdoption({ coordinatorUrl: target.remoteUrl, groupId }, options);
+		const confirmed = new Set(shown.ofRemovedPeople.map(({ deviceId }) => deviceId));
+		const now = await removedPeoplesAccess(shown, options);
+		const unconfirmed = now.filter(({ deviceId }) => !confirmed.has(deviceId));
+		if (unconfirmed.length === 0) return null;
+		return unconfirmedAccessText(groupId, unconfirmed, names, options);
+	} catch {
+		const same = options.db || options.dbPath || options.config;
+		const how = same ? " with the same --db-path and --config options" : "";
+		return `Couldn't check whether somebody was removed from a Team while the group was adopted. Run \`codemem sync doctor\`${how}. It lists the devices of removed people that still have access.`;
+	}
+}
+
+/** `sync doctor` checks only the groups that this device has seen as adopted. */
+function rememberAdoption(
+	group: Parameters<typeof rememberAdoptedCoordinatorGroup>[1],
+	options: AdoptionOptions,
+): void {
+	const db = connect(resolveDbPath(resolveDbOpt(options)));
+	try {
+		rememberAdoptedCoordinatorGroup(db, group);
+	} finally {
+		db.close();
+	}
+}
+
+async function reportAdopted(shown: Shown, options: AdoptionOptions): Promise<void> {
+	const adopted =
+		"The coordinator now manages who is in this group's Spaces. Devices get the change the next time they sync.";
+	const problem = await leftToDo(shown, options);
+	if (!problem) return p.log.success(adopted, { output: process.stderr });
+	note(adopted);
+	p.log.warn(problem, { output: process.stderr });
+	process.exitCode = 1;
+}
+
 async function adopt(group: string, options: AdoptionOptions): Promise<void> {
 	const progress: Progress = { hasRecordedRemovals: false };
 	try {
@@ -162,20 +264,12 @@ async function adopt(group: string, options: AdoptionOptions): Promise<void> {
 			return note(
 				"This was a preview. Nothing was changed. Run it in a terminal to adopt the group.",
 			);
-		const adminDevices = await settleAdminDevices(shown);
-		if (!adminDevices)
-			return note(
-				"Nothing was changed. Update those devices first, because an older one could end access that you give later.",
-			);
-		const settled = await settleRemovals(group, options, shown, progress);
-		if (!settled) return note(cancelledText(progress));
+		const settled = await settle(group, options, shown, progress);
+		if (!settled) return;
 		if (!(await confirmed("Adopt this group? This can't be undone.")))
 			return note(cancelledText(progress));
-		await commit(group, options, { ...settled, adminDevices });
-		p.log.success(
-			"The coordinator now manages who is in this group's Spaces. Devices get the change the next time they sync.",
-			{ output: process.stderr },
-		);
+		await commit(group, options, settled);
+		await reportAdopted(settled, options);
 	} catch (error) {
 		reportAdoptionError(error, options);
 		if (!options.json) noteWhatWasSaved(error, progress);

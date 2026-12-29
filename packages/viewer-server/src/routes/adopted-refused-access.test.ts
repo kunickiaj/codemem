@@ -37,12 +37,12 @@ it("answers from the stored check and asks the coordinator nothing", async () =>
 
 	expect(await response.json()).toEqual({
 		summary:
-			"Devices that this device refuses had access in 1 place in an adopted group when checked just now.",
+			"Devices still had access in 1 place in an adopted group after a removal or exclusion, when checked just now.",
 		items: [
 			{
 				device: "Desktop",
 				space: "Engineering",
-				why: "it's excluded in a Team's device review",
+				why: "although it's excluded in a Team's device review",
 				command: entry.command,
 				instead: null,
 			},

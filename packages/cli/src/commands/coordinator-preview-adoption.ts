@@ -23,6 +23,11 @@ import {
 } from "../shared-options.js";
 import { type AdoptionNames, adoptionPreviewText, plain } from "./adoption-preview-text.js";
 import {
+	type RemovedPersonsAccess,
+	removedPeoplesAccess,
+	removedPeoplesAccessText,
+} from "./coordinator-adopt-removed-people.js";
+import {
 	asExportError,
 	coordinatorTarget,
 	ExportError,
@@ -207,11 +212,16 @@ export async function requestPreview(group: string, options: AdoptionOptions) {
 export async function printPreview(
 	answered: Awaited<ReturnType<typeof requestPreview>>,
 	options: AdoptionOptions,
-): Promise<AdoptionNames> {
+): Promise<{ names: AdoptionNames; ofRemovedPeople: RemovedPersonsAccess[] | null }> {
 	const names = await readNames(answered, options);
+	const ofRemovedPeople = await removedPeoplesAccess(answered, options).catch(() => null);
 	p.log.info(sourceLines(answered.exports, names), { output: process.stderr });
-	console.log(adoptionPreviewText(answered.preview, names));
-	return names;
+	const text = [adoptionPreviewText(answered.preview, names)];
+	if (ofRemovedPeople === null)
+		text.push("Couldn't check whether devices of removed people would have access.");
+	else if (ofRemovedPeople.length > 0) text.push(removedPeoplesAccessText(ofRemovedPeople, names));
+	console.log(text.join("\n\n"));
+	return { names, ofRemovedPeople };
 }
 
 export function reportAdoptionError(error: unknown, options: AdoptionOptions): void {

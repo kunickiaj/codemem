@@ -1,9 +1,7 @@
 import {
-	type AccessDevice,
 	coordinatorCommitTeamRosterAction,
 	coordinatorCommitTeamRosterWithProjectsAction,
 	coordinatorPreviewTeamRosterAction,
-	coordinatorReadTeamRosterAction,
 	type TeamAccessTarget,
 	type TeamRosterAccessView,
 	type TeamRosterEditInput,
@@ -30,22 +28,28 @@ import {
 	readLocalCheck,
 	refusedHere,
 } from "./space-access-edit.js";
-import {
-	commitTeamDeviceDecision,
-	listTeamReviewDevices,
-	type TeamReviewDevice,
-} from "./team-device-review.js";
+import { commitTeamDeviceDecision, listTeamReviewDevices } from "./team-device-review.js";
 import { lacksTeamMember, recordTeamMember } from "./team-member-record.js";
 import { isTeamMemberRemoved } from "./team-member-removal-lookup.js";
+import { admitsDisputedDevice, readTeamRoster, refreshTeamRosters } from "./team-roster-copy.js";
+import {
+	isOwned,
+	type Owned,
+	type RosterDevice,
+	type TeamDevice,
+	type TeamDeviceDecision,
+	type TeamDevices,
+	teamDevices,
+} from "./team-roster-devices.js";
 
 /*
  * Which of a Team's devices are included, in an adopted group. Two records say so. The
  * coordinator's roster decides who gets access: a save writes the whole roster at the reviewed
  * revision, with the people, the device mode and every other choice as read. This device's review
- * of the Team decides whom this device refuses. It is written only once the coordinator has the
- * choice, because an include there alone already lets this device share with the device. What this
- * device would refuse afterwards is worked out in a transaction that is rolled back. A device also
- * keeps the access of its own entries, which an exclude can take out.
+ * of the Team decides whom this device refuses. It follows the roster with every read, and so only
+ * once the coordinator has the choice. What this device would refuse afterwards is worked out in a
+ * transaction that is rolled back. A device also keeps the access of its own entries, which an
+ * exclude can take out.
  */
 
 export interface TeamChoiceContext {
@@ -54,34 +58,20 @@ export interface TeamChoiceContext {
 	readonly db: Database;
 }
 
-export type TeamDeviceDecision = "included" | "excluded";
-
 export interface TeamDeviceChoice {
 	readonly deviceId: string;
 	readonly decision: TeamDeviceDecision;
 }
 
-export interface TeamDevice {
-	readonly deviceId: string;
-	readonly identityId: string;
-	readonly enabled: boolean;
-	/** `not_reviewed` devices of a Team with reviewed devices get nothing through it. */
-	readonly state: TeamDeviceDecision | "not_reviewed";
-}
-
-export interface TeamDevices {
-	readonly revision: number;
-	readonly deviceMode: TeamRosterContents["deviceMode"];
-	readonly devices: readonly TeamDevice[];
-	/** Enrolled devices that nobody is recorded as owning, so no Team can include them. */
-	readonly withoutOwner: readonly string[];
-}
-
 /** A record of this device's own review of the Team that the save writes. */
 export interface LocalTeamReview extends TeamDeviceChoice {
 	readonly assignmentVersion: number;
-	/** What this device recorded when the admin reviewed. */
-	readonly before: TeamReviewDevice["decision"];
+}
+
+/** What this device records once the coordinator has the change. */
+export interface LocalWrite {
+	readonly member: string | null;
+	readonly reviews: readonly LocalTeamReview[];
 }
 
 export interface LocalSharingChange {
@@ -114,13 +104,12 @@ export interface TeamChoiceReview {
 			readonly deviceIds: readonly string[];
 		}[];
 	} | null;
-	readonly localReviews: readonly LocalTeamReview[];
+	/** Used to work out what this device would refuse afterwards. */
+	readonly local: LocalWrite;
 	/** Where this device starts or stops sharing with a chosen device because of its own record. */
 	readonly localChanges: readonly LocalSharingChange[];
-	/** The person that the save adds to the Team, and records here. */
+	/** The person that the save adds to the Team. */
 	readonly addedIdentityId: string | null;
-	/** Whether this device's own Team still has to get the person. */
-	readonly recordsMember: boolean;
 	/** The added person's enrolled devices, from the same read as the rest of the review. */
 	readonly addedDevices: readonly (RosterDevice & { readonly isLeftOut: boolean })[];
 	/** The added person's devices that a reviewed Team gives nothing until they are included. */
@@ -141,7 +130,6 @@ export interface TeamChoiceReview {
 
 export type TeamChoiceProblem =
 	| "team_without_roster"
-	| "device_changed"
 	| "person_removed"
 	| "missing_review"
 	| "decisions_mismatch"
@@ -160,61 +148,19 @@ export class TeamChoiceError extends Error {
 	}
 }
 
-type Owned = AccessDevice & { readonly identityId: string; readonly ownershipBindingId: string };
-type RosterDevice = TeamRosterAccessView["devices"][number];
-
-const isOwned = (device: RosterDevice): device is Owned =>
-	device.identityId !== null && device.ownershipBindingId !== null;
-
 function requireRoster(view: TeamRosterAccessView): TeamRosterContents {
 	if (!view.contents) throw new TeamChoiceError("team_without_roster");
 	return view.contents;
 }
 
-/**
- * As the coordinator reads the choices: an exclusion holds whatever the device's key and owner
- * are now, and an inclusion only for the key and owner it was made for. An inclusion for another
- * key or owner stops the coordinator from saving the Team's Spaces until it is reviewed again.
- */
-function stateOf(device: Owned, contents: TeamRosterContents): TeamDevice["state"] {
-	const choice = contents.deviceChoices.find((row) => row.deviceId === device.deviceId);
-	if (choice?.decision === "excluded") return "excluded";
-	if (choice) {
-		const isAboutNow =
-			choice.ownershipBindingId === device.ownershipBindingId &&
-			choice.keyFingerprint === device.keyFingerprint;
-		return isAboutNow ? "included" : "not_reviewed";
-	}
-	return contents.deviceMode === "person_all_devices" ? "included" : "not_reviewed";
-}
-
-function teamDevices(view: TeamRosterAccessView, added: string | null = null): TeamDevices {
-	const contents = requireRoster(view);
-	// The roster keeps a removed person's ID and says separately that they were removed.
-	const members = new Set(contents.memberIdentityIds);
-	for (const removed of view.removedIdentityIds) members.delete(removed);
-	if (added) members.add(added);
-	return {
-		revision: view.revision,
-		deviceMode: contents.deviceMode,
-		devices: view.devices
-			.filter(isOwned)
-			.filter(({ identityId }) => members.has(identityId))
-			.map((device) => ({
-				deviceId: device.deviceId,
-				identityId: device.identityId,
-				enabled: device.enabled,
-				state: stateOf(device, contents),
-			})),
-		withoutOwner: view.devices.filter((device) => !isOwned(device)).map((row) => row.deviceId),
-	};
-}
+const devicesOn = (view: TeamRosterAccessView, added: string | null = null): TeamDevices =>
+	teamDevices(view, requireRoster(view), added);
 
 export async function readTeamDevices(
-	{ target }: TeamChoiceContext,
+	context: TeamChoiceContext,
 	team: TeamAccessTarget,
 ): Promise<TeamDevices> {
-	return teamDevices(await coordinatorReadTeamRosterAction(target, team));
+	return devicesOn(await readTeamRoster(context, team));
 }
 
 /** The choices for devices of the Team, each named once. */
@@ -223,7 +169,7 @@ function chosenDevices(
 	choices: readonly TeamDeviceChoice[],
 	added: string | null,
 ): { listed: TeamDevice; device: Owned; decision: TeamDeviceDecision }[] {
-	const { devices } = teamDevices(view, added);
+	const { devices } = devicesOn(view, added);
 	const seen = new Set<string>();
 	return choices.map(({ deviceId, decision }) => {
 		if (seen.has(deviceId)) throw new TeamChoiceError("device_chosen_twice", deviceId);
@@ -291,30 +237,14 @@ function missingReviews(
 	return choices.flatMap(({ deviceId, decision }) => {
 		const device = listing.devices.find((row) => row.deviceId === deviceId);
 		if (!device || device.leftOutByRecovery || device.decision === decision) return [];
-		const { assignmentVersion, decision: before } = device;
-		return [{ deviceId, decision, assignmentVersion, before }];
+		return [{ deviceId, decision, assignmentVersion: device.assignmentVersion }];
 	});
 }
 
-/** What a save records on this device. */
-interface LocalWrite {
-	readonly member: string | null;
-	readonly reviews: readonly LocalTeamReview[];
-}
-
-/** Writes them together and returns the devices whose review wasn't accepted. */
-function writeLocal(db: Database, teamId: string, { member, reviews }: LocalWrite) {
-	const write = db.transaction(() => {
-		const unknown = member && !recordTeamMember(db, teamId, member) ? [member] : [];
-		return [
-			...unknown,
-			...reviews.flatMap((review) => {
-				const result = commitTeamDeviceDecision(db, { teamId, ...review });
-				return result.state === "rejected" ? [review.deviceId] : [];
-			}),
-		];
-	});
-	return write.immediate();
+/** Writes them together. Call it inside a transaction. */
+function writeLocal(db: Database, teamId: string, { member, reviews }: LocalWrite): void {
+	if (member) recordTeamMember(db, teamId, member);
+	for (const review of reviews) commitTeamDeviceDecision(db, { teamId, ...review });
 }
 
 const refusalsIn = (
@@ -416,14 +346,19 @@ async function excludedEntries(
 	return found;
 }
 
-/** The records that this device doesn't have yet, for a new member also. */
+/** The records that this device doesn't have yet, for a new member also, as the copy adds them. */
 function missingLocal(
 	db: Database,
-	teamId: string,
+	view: TeamRosterAccessView,
 	member: string | null,
 	choices: readonly TeamDeviceChoice[],
 ): LocalWrite {
-	const joining = member !== null && lacksTeamMember(db, teamId, member) ? member : null;
+	const { teamId } = view;
+	const isAdded =
+		member !== null &&
+		lacksTeamMember(db, teamId, member) &&
+		!admitsDisputedDevice(db, view, member);
+	const joining = isAdded ? member : null;
 	const reviews = asReviewed(db, teamId, { member: joining, reviews: [] }, () =>
 		missingReviews(db, teamId, choices),
 	);
@@ -455,7 +390,7 @@ function waitingDevices(
 ): string[] {
 	if (added === null) return [];
 	const chosen = new Set(choices.map(({ deviceId }) => deviceId));
-	return teamDevices(view, added)
+	return devicesOn(view, added)
 		.devices.filter(
 			(device) =>
 				device.identityId === added &&
@@ -534,8 +469,7 @@ function lossesForMissingReview(
 
 /**
  * Works out what the choices would do, and which devices this device refuses. Saves nothing.
- * There is nothing to save when `roster` is null, `recordsMember` is false, and `localReviews`
- * and `ownEntries` are empty.
+ * There is nothing to save when `roster` is null and `ownEntries` is empty.
  */
 export async function reviewTeamDeviceChoices(
 	context: TeamChoiceContext,
@@ -545,7 +479,7 @@ export async function reviewTeamDeviceChoices(
 ): Promise<TeamChoiceReview> {
 	const { target, db } = context;
 	const team = { groupId, teamId };
-	const view = await coordinatorReadTeamRosterAction(target, team);
+	const view = await readTeamRoster(context, team);
 	const added = addIdentityId ?? null;
 	if (
 		added !== null &&
@@ -555,16 +489,15 @@ export async function reviewTeamDeviceChoices(
 	const chosen = chosenDevices(view, choices, added);
 	const changed = rosterEdit(view, chosen, added);
 	const roster = changed && (await previewRoster(target, changed));
-	const local = missingLocal(db, teamId, added, choices);
+	const local = missingLocal(db, view, added, choices);
 	const excluded = chosen.filter(({ decision }) => decision === "excluded");
 	const memberships = await membershipsFor(context, groupId, local);
 	const localChanges = localSharingChanges(db, teamId, local, memberships);
 	return {
 		team,
 		roster,
-		localReviews: local.reviews,
+		local,
 		addedIdentityId: added,
-		recordsMember: local.member !== null,
 		addedDevices: devicesOfAdded(view, added),
 		waitingDeviceIds: waitingDevices(view, added, choices),
 		missingReviews: lossesForMissingReview(roster, localChanges, choices),
@@ -587,8 +520,7 @@ export async function reviewTeamDeviceChoices(
 }
 
 export type TeamChoiceOutcome =
-	/** `unrecorded`: the coordinator has these devices' choices and this device couldn't record them. */
-	| { readonly state: "saved"; readonly unrecorded: readonly string[] }
+	| { readonly state: "saved" }
 	/** The coordinator didn't answer, so the choices may or may not be saved. */
 	| { readonly state: "unknown"; readonly error: Error };
 
@@ -613,109 +545,17 @@ async function commitRoster(
 	}
 }
 
-const memberToRecord = ({ addedIdentityId, recordsMember }: TeamChoiceReview) =>
-	recordsMember ? addedIdentityId : null;
-
-/** The records that the coordinator's roster still agrees with. */
-async function confirmedReviews(
-	target: AccessAdminTarget,
-	team: TeamAccessTarget,
-	review: TeamChoiceReview,
-): Promise<LocalWrite> {
-	const view = await coordinatorReadTeamRosterAction(target, team);
-	const { devices } = teamDevices(view);
-	const member = memberToRecord(review);
-	const isOnRoster =
-		member !== null &&
-		requireRoster(view).memberIdentityIds.includes(member) &&
-		!view.removedIdentityIds.includes(member);
-	return {
-		member: isOnRoster ? member : null,
-		reviews: review.localReviews.filter(
-			({ deviceId, decision }) =>
-				devices.find((device) => device.deviceId === deviceId)?.state === decision,
-		),
-	};
-}
-
-class Unreviewed extends Error {}
-
-/** The changes that the preview showed, and those of the Spaces that the roster change names. */
-function shownChanges({ localChanges, roster }: TeamChoiceReview): ReadonlySet<string> {
-	const scopes = roster?.preview.scopes ?? [];
-	return new Set(
-		[
-			...localChanges,
-			...scopes.flatMap(({ scopeId, gains, loses }) => [
-				...gains.map((deviceId) => ({ deviceId, scopeId, now: "shared" })),
-				...loses.map((deviceId) => ({ deviceId, scopeId, now: "refused" })),
-			]),
-		].map(({ deviceId, scopeId, now }) => JSON.stringify([deviceId, scopeId, now])),
-	);
-}
-
-/**
- * Writes the reviews in one transaction, unless this device's record has changed since the admin
- * reviewed, or sharing would now change somewhere that the preview didn't show.
- */
-function writeShownReviews(
-	db: Database,
-	review: TeamChoiceReview,
-	local: LocalWrite,
-	memberships: readonly Membership[],
-): string[] {
-	const { teamId } = review.team;
-	const write = db.transaction(() => {
-		const recorded = asReviewed(db, teamId, { member: local.member, reviews: [] }, () =>
-			listTeamReviewDevices(db, teamId),
-		);
-		const devices = recorded.state === "listed" ? recorded.devices : [];
-		const isUnchanged = ({ deviceId, before }: LocalTeamReview) =>
-			devices.find((device) => device.deviceId === deviceId)?.decision === before;
-		if (!local.reviews.every(isUnchanged)) throw new Unreviewed();
-		const shown = shownChanges(review);
-		const changes = localSharingChanges(db, teamId, local, memberships);
-		const isShown = ({ deviceId, scopeId, now }: LocalSharingChange) =>
-			shown.has(JSON.stringify([deviceId, scopeId, now]));
-		if (!changes.every(isShown)) throw new Unreviewed();
-		return writeLocal(db, teamId, local);
-	});
-	return write.immediate();
-}
-
-/**
- * Records the saved choices here and returns the devices whose choice it couldn't record. It
- * reads the roster first, because another save can have replaced a choice meanwhile.
- */
-async function record(context: TeamChoiceContext, review: TeamChoiceReview): Promise<string[]> {
-	const { team, localReviews } = review;
-	const member = memberToRecord(review);
-	if (localReviews.length === 0 && !member) return [];
-	const all = [...(member ? [member] : []), ...localReviews.map(({ deviceId }) => deviceId)];
-	try {
-		const confirmed = await confirmedReviews(context.target, team, review);
-		const kept = [confirmed.member, ...confirmed.reviews.map(({ deviceId }) => deviceId)];
-		const replaced = all.filter((id) => !kept.includes(id));
-		// Access can have changed since the review.
-		const memberships = await membershipsFor(context, team.groupId, confirmed);
-		return [...replaced, ...writeShownReviews(context.db, review, confirmed, memberships)];
-	} catch {
-		// The coordinator already has the choice, so this is reported and not thrown.
-		return all;
-	}
-}
-
 /** Throws when this device's records, which can have changed since the review, stop the save. */
 function requireAllowedHere(
 	db: Database,
-	{ team, addedIdentityId, localReviews }: TeamChoiceReview,
-	{ local, memberships }: { local: LocalWrite; memberships: readonly Membership[] },
+	{ team, addedIdentityId, local }: TeamChoiceReview,
+	memberships: readonly Membership[],
 	{ checked }: NonNullable<TeamChoiceReview["roster"]>,
 ): void {
 	if (addedIdentityId !== null && isTeamMemberRemoved(db, team.teamId, addedIdentityId))
 		throw new TeamChoiceError("person_removed");
 	const changes = localSharingChanges(db, team.teamId, local, memberships);
-	const [cutOff] = lossesForMissingReview(null, changes, localReviews);
+	const [cutOff] = lossesForMissingReview(null, changes, local.reviews);
 	if (cutOff) throw new TeamChoiceError("missing_review", cutOff.deviceId);
 	const [refused] = asReviewed(db, team.teamId, local, () => refusalsIn(db, checked, team));
 	if (refused) throw new TeamChoiceError("device_refused_here", refused.deviceId);
@@ -731,24 +571,19 @@ export async function saveTeamDeviceChoices(
 	{ adminDevicesUpgraded }: { readonly adminDevicesUpgraded: boolean },
 ): Promise<TeamChoiceOutcome> {
 	const { target, db } = context;
-	const { team, roster, localReviews } = review;
-	const local = { member: memberToRecord(review), reviews: localReviews };
+	const { team, roster, local } = review;
 	if (roster?.preview.needsUpgradeConfirmation && !adminDevicesUpgraded)
 		throw new TeamChoiceError("upgrade_confirmation_required");
 	const [missing] = review.missingReviews;
 	if (missing) throw new TeamChoiceError("missing_review", missing.deviceId);
 	if (roster) {
 		const memberships = await membershipsFor(context, team.groupId, local);
-		requireAllowedHere(db, review, { local, memberships }, roster);
+		requireAllowedHere(db, review, memberships, roster);
 		const outcome = await commitRoster(target, roster, adminDevicesUpgraded);
 		if (outcome.state === "unknown") return outcome;
-	} else {
-		// With no roster change, the record rests on what the coordinator says now.
-		const confirmed = await confirmedReviews(target, team, review);
-		const changed = localReviews.find((each) => !confirmed.reviews.includes(each));
-		if (changed) throw new TeamChoiceError("device_changed", changed.deviceId);
+		await refreshTeamRosters(context, team.groupId, [team.teamId]);
 	}
-	return { state: "saved", unrecorded: await record(context, review) };
+	return { state: "saved" };
 }
 
 /**

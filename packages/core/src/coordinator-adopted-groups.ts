@@ -4,6 +4,7 @@
  * otherwise, such as after the coordinator was restored from a backup.
  */
 import type { Database } from "./db.js";
+import { readScopeCoordinatorGroup } from "./scope-membership-evidence.js";
 import { buildBaseUrl, normalizedCoordinatorId } from "./sync-url.js";
 
 export interface CoordinatorGroupAddress {
@@ -30,6 +31,13 @@ export function adoptedCoordinatorGroupIds(db: Database, coordinatorUrl: string)
 	const sql =
 		"SELECT group_id FROM adopted_coordinator_groups WHERE coordinator_id = ? ORDER BY group_id";
 	return db.prepare(sql).pluck().all(coordinatorId) as string[];
+}
+
+/** Whether the Space belongs to a group seen as adopted. False when its group isn't known. */
+export function isSpaceOfAdoptedGroup(db: Database, scopeId: string): boolean {
+	const { coordinatorId, groupId } = readScopeCoordinatorGroup(db, scopeId);
+	if (!coordinatorId || !groupId) return false;
+	return adoptedCoordinatorGroupIds(db, coordinatorId).includes(groupId.trim());
 }
 
 export function rememberAdoptedCoordinatorGroup(

@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 	readConfig: vi.fn(),
 	listSpaces: vi.fn(),
 	listDevices: vi.fn(),
+	listRemovals: vi.fn(),
 	preview: vi.fn(),
 	refusesOldDevices: vi.fn(),
 }));
@@ -22,6 +23,7 @@ vi.mock("@codemem/core", async (original) => ({
 	readCodememConfigFile: mocks.readConfig,
 	coordinatorListScopesAction: mocks.listSpaces,
 	coordinatorListDevicesAction: mocks.listDevices,
+	coordinatorListTeamMemberRemovalsAction: mocks.listRemovals,
 	coordinatorPreviewGroupAdoptionAction: mocks.preview,
 	readCoordinatorRefusesJobEndings: mocks.refusesOldDevices,
 }));
@@ -93,6 +95,7 @@ beforeEach(() => {
 	});
 	mocks.listSpaces.mockResolvedValue([{ scope_id: "space-a", label: "Work", coordinator_id: URL }]);
 	mocks.listDevices.mockResolvedValue([{ device_id: DEVICE, display_name: "Desktop" }]);
+	mocks.listRemovals.mockReset().mockResolvedValue([]);
 	mocks.preview.mockReset().mockResolvedValue(ANSWER);
 	mocks.refusesOldDevices.mockReset().mockResolvedValue(false);
 	vi.spyOn(console, "log").mockImplementation(() => undefined);
@@ -183,7 +186,28 @@ it("shows IDs when the coordinator can't list the devices' names", async () => {
 	mocks.listDevices.mockRejectedValue(new Error("coordinator_response_too_large"));
 	await run();
 	expect(printed()).toContain(`Keeps access: ${DEVICE}`);
+	expect(printed()).toContain("Couldn't check whether devices of removed people");
 	expect(process.exitCode).toBeUndefined();
+});
+
+it("names a device of a person whom only another admin device has as removed", async () => {
+	mocks.listDevices.mockResolvedValue([
+		{ device_id: DEVICE, display_name: "Desktop", identity_id: "ada" },
+	]);
+	const team = {
+		teamId: "team-a",
+		state: "active" as const,
+		group: "this_group" as const,
+		deviceMode: "reviewed_allowlist",
+		memberIdentityIds: [],
+		removedIdentityIds: ["ada"],
+		choices: [],
+		permanentRefusals: [],
+	};
+	await run();
+	expect(printed()).not.toContain("removed from a Team");
+	await run("--export", save("b.json", exported({ teams: [team] })));
+	expect(printed()).toContain('would have access after the adoption:\n  Desktop, of ada: "Work"');
 });
 
 it("shows a device's name without control characters", async () => {

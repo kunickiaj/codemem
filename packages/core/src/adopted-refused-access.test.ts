@@ -38,6 +38,7 @@ let db: InstanceType<typeof Database>;
 let teamId: string;
 let members: ReturnType<typeof member>[];
 let off: string[];
+let removals: Parameters<typeof applyTeamMemberRemovals>[1]["removals"];
 let enrolledExtra: string;
 let space: string;
 
@@ -54,10 +55,12 @@ const member = (deviceId: string, membership_epoch = 2, status = "active", updat
 	manifest_hash: null,
 });
 
-/** The coordinator's answers to the three reads. `device-new` was added there by another admin. */
+/** The coordinator's answers to the four reads. `device-new` was added there by another admin. */
 function answer(url: string): unknown {
 	const { pathname } = new URL(url);
 	if (pathname.endsWith("/members")) return { items: members };
+	if (pathname.endsWith("/team-member-removals"))
+		return { version: 1, items: removals, next_after_seq: null };
 	if (pathname.endsWith("/scopes"))
 		return {
 			items: [{ scope_id: space, group_id: GROUP_ID, label: "Engineering", membership_epoch: 2 }],
@@ -110,6 +113,7 @@ beforeEach(async () => {
 	space = SPACE;
 	members = [member("device-b"), member("device-new")];
 	off = [];
+	removals = [];
 	enrolledExtra = "";
 	// Each member has its own entry, as after an adoption.
 	audience.mockImplementation(async () => ({
@@ -136,21 +140,19 @@ const removeUnsent = () =>
 const exclude = () =>
 	run("UPDATE policy_team_device_decisions SET decision = 'excluded' WHERE device_id = 'device-b'");
 
-const removePerson = () =>
-	applyTeamMemberRemovals(db, {
-		...TARGET,
-		removals: [
-			{
-				removal_seq: 1,
-				group_id: GROUP_ID,
-				team_id: teamId,
-				identity_id: "identity-b",
-				removed_by_device_id: null,
-				removed_at: NOW,
-			},
-		],
-		now: NOW,
-	});
+const removePerson = () => {
+	removals = [
+		{
+			removal_seq: 1,
+			group_id: GROUP_ID,
+			team_id: teamId,
+			identity_id: "identity-b",
+			removed_by_device_id: null,
+			removed_at: NOW,
+		},
+	];
+	applyTeamMemberRemovals(db, { ...TARGET, removals, now: NOW });
+};
 
 const check = () => checkAdoptedRefusedAccess(db, CONFIG);
 const listed = async () =>
@@ -372,25 +374,30 @@ describe("the command for an entry", () => {
 	});
 });
 
-describe("the kept check", () => {
-	const saved = { sync_coordinator_url: COORDINATOR_ID, sync_coordinator_admin_secret: "fixture" };
-	const withoutSecret = { sync_coordinator_url: COORDINATOR_ID };
-	const at = (time: string) => new Date(time);
-	const LATER = "2026-12-28T12:00:00.000Z";
-	let directory: string;
+const saved = { sync_coordinator_url: COORDINATOR_ID, sync_coordinator_admin_secret: "fixture" };
+const withoutSecret = { sync_coordinator_url: COORDINATOR_ID };
+const at = (time: string) => new Date(time);
+const LATER = "2026-12-28T12:00:00.000Z";
+let directory: string;
 
+const source = (config: Record<string, unknown> = saved, now = at(LATER)) => ({
+	db,
+	dbPath: join(directory, "mem.sqlite"),
+	config,
+	now,
+});
+
+/** A removal to find, and a folder for the kept check. */
+function keepingChecks() {
 	beforeEach(() => {
 		directory = mkdtempSync(join(tmpdir(), "refused-access-"));
 		removeUnsent();
 	});
 	afterEach(() => rmSync(directory, { recursive: true, force: true }));
+}
 
-	const source = (config: Record<string, unknown> = saved, now = at(LATER)) => ({
-		db,
-		dbPath: join(directory, "mem.sqlite"),
-		config,
-		now,
-	});
+describe("the kept check", () => {
+	keepingChecks();
 
 	it("is read back with its age, without asking the coordinator again", async () => {
 		const asked = coordinator();
@@ -403,7 +410,7 @@ describe("the kept check", () => {
 
 		expect(report).toMatchObject({ state: "checked", checkedAt: LATER });
 		expect(refusedAccessSummary(report, at("2026-12-28T15:00:00.000Z"))).toBe(
-			"Devices that this device refuses had access in 1 place in an adopted group when checked 3 hours ago.",
+			"Devices still had access in 1 place in an adopted group after a removal or exclusion, when checked 3 hours ago.",
 		);
 		expect(asked).not.toHaveBeenCalled();
 	});
@@ -414,7 +421,7 @@ describe("the kept check", () => {
 		const report = await checkAndKeepRefusedAccess(source());
 
 		expect(refusedAccessSummary(report, at(LATER))).toBe(
-			"The coordinator couldn't be asked just now whether refused devices still have access.",
+			"Couldn't fully check just now whether devices still have access after a removal or exclusion.",
 		);
 	});
 
@@ -465,5 +472,102 @@ describe("the kept check", () => {
 		expect(asked.mock.calls.filter(([url]) => String(url).includes("other.invalid"))).toEqual([]);
 		expect(readRefusedAccessReport(source(moved))).toEqual({ state: "not_checked" });
 		vi.unstubAllEnvs();
+	});
+});
+
+describe("the kept check for a group that this device doesn't know as adopted", () => {
+	keepingChecks();
+	const configured = { ...saved, sync_coordinator_groups: [GROUP_ID] };
+	const states = (group: object) =>
+		vi
+			.spyOn(globalThis, "fetch")
+			.mockImplementation(async (url) =>
+				Response.json({ ...(answer(String(url)) as object), ...group }),
+			);
+	const turn = async (config: Record<string, unknown>, time = LATER) => {
+		await refreshRefusedAccess(source(config, at(time)));
+		return readRefusedAccessReport(source(config));
+	};
+	beforeEach(() => run("DELETE FROM adopted_coordinator_groups"));
+
+	it.each([
+		["is open", { group_access: "open" }],
+		["is being adopted", { group_access: "frozen" }],
+		["has no state, as before adoption existed", {}],
+	])("says nothing while the group %s, and asks again on the next turn", async (_name, group) => {
+		const asked = states(group);
+
+		expect(await turn(configured)).toEqual({ state: "no_adopted_group" });
+		expect(asked).toHaveBeenCalledTimes(1);
+		// `sync doctor` uses this answer.
+		expect(await checkAndKeepRefusedAccess(source(configured))).toEqual({
+			state: "no_adopted_group",
+		});
+
+		asked.mockRestore();
+		states({ group_access: "adopted" });
+		expect(await turn(configured)).toMatchObject({
+			state: "checked",
+			entries: [{ deviceId: "device-b" }],
+		});
+	});
+
+	it("asks about the same groups as sync does", async () => {
+		const asked = states({ group_access: "open" });
+		const config = { ...saved, sync_coordinator_group: GROUP_ID };
+
+		await turn({ ...config, sync_coordinator_groups: [] });
+		expect(asked).toHaveBeenCalledTimes(1);
+
+		await turn({ ...config, sync_coordinator_groups: [{ toString: null }, "group-b"] });
+		expect(String(asked.mock.lastCall?.[0])).toContain("/group-b/");
+	});
+
+	it("records no adoption from an answer without a list of Spaces", async () => {
+		const asked = vi
+			.spyOn(globalThis, "fetch")
+			.mockImplementation(async () => Response.json({ group_access: "adopted" }));
+		expect(await turn(configured)).toMatchObject({ uncheckedGroups: [GROUP_ID] });
+
+		asked.mockRestore();
+		states({ group_access: "open" });
+		expect(await turn(configured, "2026-12-28T12:15:00.000Z")).toEqual({
+			state: "no_adopted_group",
+		});
+	});
+
+	it("says that the check is incomplete while the state can't be read", async () => {
+		const asked = states({ group_access: null, refuses_job_endings: true });
+		const report = await turn(configured);
+
+		expect(report).toMatchObject({ entries: [], uncheckedGroups: [GROUP_ID] });
+		expect(refusedAccessSummary(report, at(LATER))).toBe(
+			"Couldn't fully check just now whether devices still have access after a removal or exclusion.",
+		);
+
+		asked.mockRestore();
+		states({ group_access: "open" });
+		expect(await turn(configured, "2026-12-28T12:15:00.000Z")).toEqual({
+			state: "no_adopted_group",
+		});
+	});
+
+	it("asks nothing without the admin secret, and drops what it couldn't check before", async () => {
+		vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("unreachable"));
+		await turn(configured);
+		const asked = states({ group_access: "adopted" });
+		asked.mockClear();
+
+		const { sync_coordinator_admin_secret: _secret, ...without } = configured;
+		expect(await turn(without)).toEqual({ state: "no_adopted_group" });
+		expect(await checkAndKeepRefusedAccess(source(without))).toEqual({ state: "no_adopted_group" });
+		expect(asked).not.toHaveBeenCalled();
+	});
+
+	it("is incomplete when this device can't look up or record an adoption", async () => {
+		states({ group_access: "adopted" });
+		run("DROP TABLE adopted_coordinator_groups");
+
+		expect(await turn(configured)).toMatchObject({ uncheckedGroups: [GROUP_ID] });
 	});
 });

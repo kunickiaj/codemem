@@ -56,6 +56,8 @@ const EVERY_REQUEST = [
 	"/api/sync/bootstrap-grants/*",
 	"/api/sync/space-access",
 	"/api/sync/space-access/*",
+	// Its copy of a Team names the same people and devices without asking the coordinator.
+	"/api/sync/team-access/*",
 	"/api/sync/new-project",
 	"/api/sync/new-project/*",
 	// Named one by one: a wildcard here also matches the read-only list at the base path.

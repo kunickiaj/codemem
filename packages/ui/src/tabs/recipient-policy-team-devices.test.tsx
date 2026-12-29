@@ -79,6 +79,7 @@ async function openDevices(props: Partial<Parameters<typeof RecipientPolicyTeamD
 	// Most of these Teams aren't ones that the coordinator manages.
 	const managedCalls = props.managedCalls ?? {
 		load: vi.fn().mockResolvedValue(null),
+		loadCopy: vi.fn().mockResolvedValue(null),
 		preview: vi.fn(),
 		commit: vi.fn(),
 	};

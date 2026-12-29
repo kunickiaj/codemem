@@ -388,20 +388,30 @@ with the admin secret, run `export-refusals` there and add its file with
 `--export <file>`, once for each file. `--json` prints the coordinator's whole
 answer, described in
 [Preview an adoption](contracts/coordinator-group-access.md#preview-an-adoption).
+Without `--json`, it also names each device of a person who was removed from a Team
+and that would have access after the adoption, with the Space and the person.
 
 Use `codemem coordinator group adopt <group>` to let the coordinator manage who is
 in the group's Spaces. **This can't be undone.** It takes the same options as
 `preview-adoption` and shows the same preview. While something still has to be
 settled, it stops there. Otherwise it asks whether to adopt the group. If the
 coordinator can't stop an older admin device from ending access later, it first asks
-whether every device with the admin secret runs 0.55 or newer. When an admin device
+whether every device with the admin secret runs 0.55 or newer. It then asks whether
+you added the file of every other device with the admin secret, or this is the only
+one, and stops if not. When an admin device
 has a person as removed from a Team and the coordinator doesn't, it asks to record
 the removal first, and then shows the preview again. Without that record, nothing is
 adopted, because the Team could later let in a device of that person that nobody
-reviewed. It adopts exactly
-what it showed: if anything has changed since, nothing is saved. Nobody gets
-access that they didn't have. Outside a terminal and with `--json` it only shows
-the preview.
+reviewed. If devices of removed people would have access, it asks about them in a
+question of their own, because the removal alone no longer makes an admin device
+refuse them after the adoption. People who aren't on a Team's roster afterwards stay
+out until they have signed in and an admin adds them with `team add-person`. If the
+preview has changed since, nothing is saved. Nobody gets access that they didn't
+have. The check and the save are two steps, so it checks removed people's devices
+once more after the save. It names each device of a removed person that you weren't
+asked about, with the Space and the command that ends the access. If it can't check,
+it says so. In both cases it exits with status 1. Outside a terminal and with
+`--json` it only shows the preview.
 
 Use `codemem coordinator team remove-person <team> <person>` on an admin device to
 remove a person from a Team permanently. It shows their devices and the Team's unused
@@ -439,8 +449,8 @@ gets and who loses access, and ask before they save.
 - A device can also have direct access to a Space, as after an adoption.
   `exclude` removes that too: from Spaces with the Team's Projects
   without asking, from others after a question. `--keep-space <scope-id>` keeps one.
-- The choice is also recorded in this device's own review of the Team, which
-  decides what this device refuses.
+- Each admin device also records the choice in its own review of the Team, which
+  decides what that device refuses. See `add-person` below for when.
 - A change that would end a device's access only because the Team hasn't reviewed
   it isn't saved. Include that device in the same `include`.
 - When a device's key or owner changed since it was included, `exclude` can't
@@ -453,12 +463,14 @@ gets and who loses access, and ask before they save.
 Use `codemem coordinator team add-person <team> <person>` to add a person to a Team
 after an adoption. It shows who gains and loses access, and asks before it saves.
 After an adoption, accepting a Team invitation doesn't add the person: an admin does.
-Another admin device that still refuses the person's devices needs the same command.
-That helps only with Projects that this other device already records as shared with the Team.
+Every other admin device records the person and the device choices by itself, usually within
+a few minutes, while its Viewer or sync service runs.
 The person can leave the Team only through a recorded removal, and a removed person
 can't be added again. In a Team that takes reviewed devices only, name their devices
 with `--include <device>`. Other devices of theirs wait. A change that would end a
 device's access only because the Team hasn't reviewed it isn't saved.
+While an admin device refuses one of the person's devices, it doesn't add the person
+until it and the coordinator agree on who owns that device.
 
 The Viewer does the same from the Team's **People and devices** button on the Sharing tab, on
 a device that holds the coordinator admin secret. **Add person** lists the people

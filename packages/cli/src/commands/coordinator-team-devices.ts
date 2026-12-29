@@ -63,8 +63,6 @@ const CHOICE_ERRORS: Record<TeamChoiceError["code"], (device: string) => string>
 	missing_review: (device) =>
 		`Nothing was saved. ${device} would lose access only because the Team hasn't reviewed it. Include it in the same command (add-person takes --include), or first remove it from the Space with: codemem coordinator domain access --remove-device`,
 	decisions_mismatch: () => "The choices don't match what you were shown. Nothing was removed.",
-	device_changed: (device) =>
-		`${device} has a new owner or key since the preview. Run the command again.`,
 	device_chosen_twice: (device) => `You named ${device} twice.`,
 	device_not_in_team: (device) =>
 		`${device} isn't an enrolled device of a person in this Team with an ownership record.`,
@@ -176,10 +174,6 @@ const reviewJson = (review: TeamChoiceReview, options: Options) => ({
 		decision: row.decision,
 	})),
 	spaces: spacesJson(review),
-	local_reviews: review.localReviews.map(({ deviceId, decision }) => ({
-		device_id: deviceId,
-		decision,
-	})),
 	own_entries: ownSpaces(review).map((space) => ({
 		scope_id: space.scopeId,
 		device_ids: space.devices.map(({ deviceId }) => deviceId),
@@ -273,11 +267,6 @@ async function save(
 			"The coordinator didn't answer, so this may or may not be saved. Run the same command again.",
 		);
 	reportOwnEntries(await takeOutExcludedEntries(context, review, decisions), review);
-	if (outcome.unrecorded.length > 0)
-		throw new ExportError(
-			"review_not_recorded",
-			`The coordinator has the change, but this device couldn't record it in its own review for ${outcome.unrecorded.map(plain).join(", ")}. Run the command again.`,
-		);
 	const open = stillOpen(review, options);
 	if (open.length > 0)
 		throw new ExportError(
@@ -305,10 +294,7 @@ function requireKnownSpaces(review: TeamChoiceReview, keep: readonly string[]): 
 }
 
 const hasNothingToSave = (review: TeamChoiceReview) =>
-	!review.roster &&
-	!review.recordsMember &&
-	review.localReviews.length === 0 &&
-	review.ownEntries.length === 0;
+	!review.roster && review.ownEntries.length === 0;
 
 /** The preview and the questions have to reach the same person. */
 const isInTerminal = () => [process.stdin, process.stdout, process.stderr].every((s) => s.isTTY);

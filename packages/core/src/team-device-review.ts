@@ -188,6 +188,46 @@ function writeDecision(
 	);
 }
 
+const EXCLUDED_SQL = `SELECT 1 FROM policy_team_device_decisions
+	WHERE team_id = ? AND device_id = ? AND decision = 'excluded'`;
+
+const TAKES_ALL_SQL = `SELECT 1 FROM policy_teams
+	WHERE team_id = ? AND status = 'active' AND device_eligibility_mode = 'person_all_devices'`;
+
+/** Whether the Team takes all devices of its people, apart from excluded ones. */
+export const takesAllDevices = (db: Database, teamId: string): boolean =>
+	db.prepare(TAKES_ALL_SQL).get(teamId) !== undefined;
+
+/** Whether this device's records give the other one to this person. */
+export const isDeviceOf = (db: Database, deviceId: string, identityId: string | null): boolean =>
+	db
+		.prepare(
+			"SELECT 1 FROM identity_devices WHERE device_id = ? AND identity_id = ? AND status = 'active'",
+		)
+		.get(deviceId, identityId) !== undefined;
+
+/**
+ * Excludes a device from a Team that takes all devices, or ends the exclusion. There is no
+ * inclusion to record in such a Team. Call it inside a transaction.
+ */
+export function setExcludedFromAllDevices(
+	db: Database,
+	input: { teamId: string; deviceId: string; decision: TeamDeviceReviewDecision },
+): void {
+	const { teamId, deviceId, decision } = input;
+	const isExcluded = db.prepare(EXCLUDED_SQL).get(teamId, deviceId) !== undefined;
+	if (isExcluded === (decision === "excluded")) return;
+	const now = new Date().toISOString();
+	// The exclusion holds whoever has the device, so it isn't for one binding version.
+	if (decision === "excluded") writeDecision(db, input, 0, now);
+	else
+		db.prepare("DELETE FROM policy_team_device_decisions WHERE team_id = ? AND device_id = ?").run(
+			teamId,
+			deviceId,
+		);
+	wakeRecipientPoliciesForProjectIdentities(db, teamProjectIdentities(db, teamId), now);
+}
+
 /**
  * Includes or excludes one member device of a reviewed Team. `assignmentVersion`
  * is the version the reviewer saw; a device bound again since is refused.

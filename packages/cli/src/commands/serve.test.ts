@@ -63,6 +63,7 @@ function runCoordinatorMaintenance(
 describe("the check for refused devices in service maintenance", () => {
 	it("is kept up even when the turn ends in a failure", async () => {
 		const refreshRefusedAccess = vi.fn(async () => {});
+		const refreshTeamRosters = vi.fn(async () => {});
 		const store = {} as MemoryStore;
 
 		await expect(
@@ -74,10 +75,13 @@ describe("the check for refused devices in service maintenance", () => {
 				}),
 				reconcileRecipientPolicyProjects: async () => ({ processed: 0, failed: 0 }),
 				refreshRefusedAccess,
+				refreshTeamRosters,
 			}),
 		).rejects.toThrow("share operation maintenance failed");
 
 		expect(refreshRefusedAccess).toHaveBeenCalledWith(store);
+		// The check reads what this device has recorded about its Teams.
+		expect(refreshTeamRosters).toHaveBeenCalledBefore(refreshRefusedAccess);
 	});
 });
 

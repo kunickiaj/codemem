@@ -1728,6 +1728,7 @@ export {
 export * from "./release-discovery.js";
 export { localRemovedDeviceIds } from "./removed-device-local-ids.js";
 export { recheckRemovalFromSharing } from "./removed-device-peers.js";
+export { devicesOfRemovedPeople } from "./removed-people-devices.js";
 export {
 	ReplicationBackfillRunner,
 	runReplicationBackfillPass,
@@ -2212,7 +2213,6 @@ export {
 	type ExcludedOwnEntries,
 	endsForGood,
 	type LocalSharingChange,
-	type LocalTeamReview,
 	readTeamDevices,
 	reviewTeamDeviceChoices,
 	saveTeamDeviceChoices,
@@ -2222,10 +2222,7 @@ export {
 	type TeamChoiceOutcome,
 	type TeamChoiceProblem,
 	type TeamChoiceReview,
-	type TeamDevice,
 	type TeamDeviceChoice,
-	type TeamDeviceDecision,
-	type TeamDevices,
 	takeOutExcludedEntries,
 } from "./team-device-choices.js";
 export {
@@ -2238,7 +2235,6 @@ export {
 	type TeamDeviceReviewResult,
 	type TeamReviewDevice,
 } from "./team-device-review.js";
-export { lacksTeamMember } from "./team-member-record.js";
 export {
 	type CoordinatorTeamGroupBindingReport,
 	isTeamMemberRemoved,
@@ -2292,6 +2288,19 @@ export {
 } from "./team-recovery-preview.js";
 export type { TeamRecoveryProject } from "./team-recovery-projects.js";
 export type { LostThroughTeam, TeamAccess, TeamSpaceAccess } from "./team-removal-access.js";
+export {
+	readTeamRoster,
+	readTeamRosterCopy,
+	refreshDueTeamRosters,
+	type TeamRosterContext,
+	type TeamRosterCopy,
+} from "./team-roster-copy.js";
+export {
+	type TeamDevice,
+	type TeamDeviceDecision,
+	type TeamDevices,
+	teamDevices,
+} from "./team-roster-devices.js";
 // Test utilities (exported for consumer packages like viewer-server)
 export type { MixedScopeFixture } from "./test-utils.js";
 export { initTestSchema, insertTestSession, seedMixedScopeFixture } from "./test-utils.js";

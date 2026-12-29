@@ -5,6 +5,7 @@ import { type DeviceLabel, SpaceAccessError } from "../lib/api/space-access";
 import {
 	commitTeamAccess,
 	loadManagedTeam,
+	loadManagedTeamCopy,
 	type ManagedDevice,
 	type ManagedTeam,
 	previewTeamAccess,
@@ -14,6 +15,7 @@ import {
 	type TeamOwnEntry,
 	type TeamSpaceChange,
 } from "../lib/api/team-access";
+import { formatTimestamp } from "../lib/format";
 import { JoiningPerson, PeoplePicker } from "./managed-team-person";
 
 /*
@@ -24,6 +26,7 @@ import { JoiningPerson, PeoplePicker } from "./managed-team-person";
 
 export const managedTeamCalls = {
 	load: loadManagedTeam,
+	loadCopy: loadManagedTeamCopy,
 	preview: previewTeamAccess,
 	commit: commitTeamAccess,
 };
@@ -57,18 +60,12 @@ const unfinished = ({ ownEntriesNeedReview }: TeamAccessSaved) =>
 		: "Couldn't confirm that all direct access was removed. Choose Review direct access on the device to finish.";
 
 function savedMessage(saved: TeamAccessSaved): string {
-	const { ownEntriesDone, ownEntriesUnread, unrecorded, unrecordedPerson } = saved;
+	const { ownEntriesDone, ownEntriesUnread } = saved;
 	const open: string[] = [];
-	if (unrecordedPerson)
-		open.push(`This device couldn't record ${unrecordedPerson} in the Team. Use Add person again.`);
 	if (!ownEntriesDone) open.push(unfinished(saved));
 	if (ownEntriesUnread.length > 0)
 		open.push(
 			`${names(ownEntriesUnread)} may still have direct access. Choose Review direct access to remove it.`,
-		);
-	if (unrecorded.length > 0)
-		open.push(
-			`This device couldn't record the choice for ${names(unrecorded)}. Make the same change again.`,
 		);
 	return ["Saved. Devices get the change the next time they sync.", ...open].join(" ");
 }
@@ -116,6 +113,8 @@ export function useManagedTeam(
 	onChanged?: () => Promise<unknown> | unknown,
 ) {
 	const [team, setTeam] = useState<ManagedTeam | null>(null);
+	/** Why this device's copy is still shown, once the coordinator couldn't be asked. */
+	const [copyError, setCopyError] = useState("");
 	const panel = useDialogPanel();
 	const { review, setReview, setAdding } = panel;
 	const [saving, setSaving] = useState(false);
@@ -155,12 +154,14 @@ export function useManagedTeam(
 	const reset = () => {
 		stop();
 		setTeam(null);
+		setCopyError("");
 		setReview(null);
 		setSaving(false);
 		setAdding(false);
 		setStatus("");
 	};
-	return { ...panel, team, setTeam, busy, saving, error, status, propose, save, reset };
+	const shown = { team, setTeam, copyError, setCopyError };
+	return { ...panel, ...shown, busy, saving, error, status, propose, save, reset };
 }
 
 export type ManagedTeamState = ReturnType<typeof useManagedTeam>;
@@ -180,13 +181,8 @@ const ACTIONS: Record<ManagedDevice["state"], TeamChoice["decision"][]> = {
 
 const ACTION_LABEL = { included: "Include", excluded: "Exclude" } as const;
 
-/** An inclusion that this device didn't record can be saved again, which keeps the access. */
-const actionsFor = ({ state, recordedHere }: ManagedDevice): TeamChoice["decision"][] =>
-	state === "included" && !recordedHere ? ["included", ...ACTIONS[state]] : ACTIONS[state];
-
 function actionLabel({ state }: ManagedDevice, decision: TeamChoice["decision"]) {
-	if (state !== decision) return ACTION_LABEL[decision];
-	return decision === "included" ? "Record on this device" : "Review direct access";
+	return state === decision ? "Review direct access" : ACTION_LABEL[decision];
 }
 
 function DeviceRow({ device, state }: { device: ManagedDevice; state: ManagedTeamState }) {
@@ -205,7 +201,7 @@ function DeviceRow({ device, state }: { device: ManagedDevice; state: ManagedTea
 					{STATE_LABEL[device.state]}
 				</Chip>
 				<div className="team-access-actions">
-					{actionsFor(device).map((decision) => (
+					{ACTIONS[device.state].map((decision) => (
 						<button
 							aria-label={`${actionLabel(device, decision)} ${name} (${shortId})`}
 							className="settings-button recipient-policy-sharing-target recipient-policy-sharing-target-24"
@@ -297,7 +293,7 @@ function OwnEntry({ entry, review, state }: ReviewProps & { entry: TeamOwnEntry 
 			) : null}
 			{review.takeOut.has(key) && entry.endsForGood.length > 0 ? (
 				<p className="small">
-					An admin can no longer give back access that {names(entry.endsForGood)} lost.
+					If removed, an admin can no longer give back access that {names(entry.endsForGood)} lost.
 				</p>
 			) : null}
 		</div>
@@ -484,7 +480,41 @@ function body(team: ManagedTeam, state: ManagedTeamState): ComponentChildren {
 	return <DeviceList state={state} team={team} />;
 }
 
-export function ManagedTeamBody({ state, team }: { state: ManagedTeamState; team: ManagedTeam }) {
+/** This device's copy stays on screen when the coordinator can't be asked. */
+function CopyNotice({
+	team,
+	error,
+	onRetry,
+}: {
+	team: ManagedTeam;
+	error: string;
+	onRetry?: () => void;
+}) {
+	return (
+		<div role="alert">
+			<p className="recipient-policy-team-devices-message">{error}</p>
+			<p>
+				Last updated {formatTimestamp(team.readAt)}. You can't change this Team until the
+				coordinator can be reached.
+			</p>
+			<button className="settings-button" onClick={onRetry} type="button">
+				Try again
+			</button>
+		</div>
+	);
+}
+
+export function ManagedTeamBody({
+	state,
+	team,
+	onRetry,
+}: {
+	state: ManagedTeamState;
+	team: ManagedTeam;
+	onRetry?: () => void;
+}) {
+	const isCopy = team.readAt !== undefined;
+	const checking = state.busy || (isCopy && !state.copyError);
 	return (
 		<div className="modal-body">
 			<p className="small" id="recipient-policy-team-devices-description">
@@ -502,12 +532,15 @@ export function ManagedTeamBody({ state, team }: { state: ManagedTeamState; team
 					{state.status}
 				</p>
 			) : null}
-			{state.busy ? (
+			{state.copyError ? (
+				<CopyNotice error={state.copyError} onRetry={onRetry} team={team} />
+			) : null}
+			{checking ? (
 				<p aria-live="polite" role="status">
 					Checking with the coordinator…
 				</p>
 			) : null}
-			{body(team, state)}
+			{body(team, { ...state, busy: state.busy || isCopy })}
 		</div>
 	);
 }

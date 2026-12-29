@@ -189,19 +189,40 @@ coordinator can still give access that this device refuses, or removed, for one 
 - The access was taken away on this device and the coordinator never confirmed it.
 - A Team's setup or a Team recovery excluded the device.
 - The device is excluded in a Team's device review.
-- The device's person was removed from the Team.
+- The device's person was removed from a Team.
 - A person or Team was taken off a Project on this device, and the coordinator never heard of it.
 
-A device doesn't sync a Space with a device that it refuses. A removal that the sharing job never
-acted on refuses nothing, so sharing goes on until an admin ends the access.
+A device doesn't sync a Space with a device that it refuses. Two of these reasons refuse nothing,
+so sharing goes on until an admin ends the access:
 
-On an admin device that has seen an adopted group, a check lists each such device and Space. The
+- A removal from a Project that the sharing job never acted on.
+- **The removal of a person from a Team by itself**, in a Space of a group that this device has seen
+  as adopted. A Team's setup or device review can still refuse the person's devices. Otherwise the
+  coordinator's member list decides there. Admin devices record different Projects, so
+  a check of their own would let one of them share with the person's device while another refuses it.
+  In every other Space, the removal still refuses the person's devices.
+
+For the removed people, the list takes their devices from the coordinator's removals and ownership
+records. It has each of these devices that the Space lists on its own, unless access was given again
+after the person's last removal. So every admin device shows the same ones. An admin device adds
+those that only its own records give to a removed person. Access that an admin chose to keep is
+listed too, and can stay. When this device can't read who a Space lists, it shows every device of a
+removed person with access there and also says that it couldn't check the group. A device is missing when neither the coordinator nor this device knows
+whose it is.
+
+On an admin device of an adopted group, a check lists each such device and Space. The
 check asks the coordinator for the members and changes nothing there:
 
 - `codemem sync doctor` runs the check each time.
 - The background service runs it when the last one is more than 15 minutes old.
 - `codemem status` shows the count from the last check, and the Viewer's Devices tab shows its
   list. Both say how old it is, or that nothing was checked yet. They ask the coordinator nothing.
+
+For each group in the config that this device doesn't know as adopted, the check first asks the
+coordinator for the group's state and remembers an adoption. So an admin device without Teams or
+shared Projects also gets the list. While no group is adopted, the service asks on every turn. With
+an adopted group, it asks about the others together with the check, every 15 minutes. When a state
+can't be read, the check is shown as incomplete, and the service also asks again after 15 minutes.
 
 When the device is listed for the Space on its own, its line names a
 `codemem coordinator domain access … --remove-device` command, which shows who loses access and asks
@@ -214,11 +235,12 @@ Only the coordinator admin secret can list the members of a Space that the devic
 check runs only where `sync_coordinator_admin_secret` is saved in the config file. It doesn't read
 the secret from the environment. To read who a Space lists, the check also signs with this device's
 key. On a device without the secret, `codemem sync doctor` says that nothing
-was checked. The list covers only what this device's own records show, so another admin device can
-list something else.
+was checked. Apart from the devices of removed people, the list covers only what this device's own
+records show, so another admin device can list something else.
 
 A device that is off, or that was given access after a removal was saved, isn't listed for that
-removal. The two times come from different clocks, so check before ending access. A Viewer that
+removal. For a removal from a Project, the two times come from different clocks, so check before
+ending access. A Viewer that
 listens on the network refuses the list unless the person running it allows admin from the network.
 
 ## Edit who a Space admits

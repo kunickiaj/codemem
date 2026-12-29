@@ -38,6 +38,7 @@ import {
 	type TeamAccess,
 	teamAccessOf,
 } from "./team-removal-access.js";
+import { refreshTeamRosters } from "./team-roster-copy.js";
 
 /*
  * Removing a person from one Team, reviewed first. The preview names the
@@ -451,6 +452,7 @@ async function endOwnEntries(
 	const access = spaceAccess(db, context);
 	if (reviewed && access) {
 		const { teamId, identityId, ownEntryDecisions: decisions = [] } = input;
+		await refreshTeamRosters(access, groupId, [teamId]);
 		return takeOutOwnEntries(access, { groupId, teamId, identityId, reviewed, decisions });
 	}
 	if (!recorded.groupAdopted) return undefined;
