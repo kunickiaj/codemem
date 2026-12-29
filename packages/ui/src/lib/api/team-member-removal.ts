@@ -10,6 +10,12 @@ import {
 	type OwnEntriesResult,
 	type OwnEntryDecision,
 } from "./team-member-removal-own-entries";
+import {
+	type EndedTeamAccess,
+	isEndedTeamAccess,
+	isTeamAccess,
+	type TeamAccess,
+} from "./team-member-removal-team-access";
 
 export const TEAM_MEMBER_REMOVAL_ERROR_CODES = [
 	"invalid_input",
@@ -35,7 +41,7 @@ export class TeamMemberRemovalApiError extends Error {
 	constructor(
 		readonly statusCode: number,
 		readonly errorCode: TeamMemberRemovalErrorCode,
-		/** With `member_already_removed`: every Space was read and none of their devices has access of its own. */
+		/** With `member_already_removed`: every Space was read and nothing in them is left to end. */
 		readonly accessChecked = false,
 	) {
 		super(errorCode);
@@ -54,6 +60,8 @@ export interface TeamMemberRemovalPreview {
 	alreadyRemoved?: boolean;
 	/** Only in a group whose Spaces the coordinator manages. */
 	ownEntries?: OwnEntries;
+	/** What the coordinator ends when it records the removal. Only in such a group. */
+	teamAccess?: TeamAccess;
 }
 
 /** What happened to one invitation. `unknown`: the revoke failed and can be retried. */
@@ -82,6 +90,8 @@ export interface TeamMemberRemovalCommit {
 	incomplete?: boolean;
 	/** Only in a group whose Spaces the coordinator manages. Null when nobody could check. */
 	ownEntries?: OwnEntriesResult | null;
+	/** What the coordinator says it ended. Null when that couldn't be read. */
+	teamAccess?: EndedTeamAccess | null;
 }
 
 const isText = (value: unknown): value is string => typeof value === "string" && value.length > 0;
@@ -170,8 +180,10 @@ export async function previewTeamMemberRemoval(input: {
 	)
 		failed(200);
 	const ownEntries = optional(payload.ownEntries, isOwnEntries);
+	const teamAccess = optional(payload.teamAccess, isTeamAccess);
 	return {
 		...(ownEntries ? { ownEntries } : {}),
+		...(teamAccess ? { teamAccess } : {}),
 		...(payload.alreadyRemoved === true ? { alreadyRemoved: true } : {}),
 		teamName: payload.teamName,
 		identityId: input.identityId,
@@ -190,11 +202,14 @@ function parseCommit(payload: unknown): TeamMemberRemovalCommit {
 	// Null says that nobody could check the devices' own access.
 	const ownEntries =
 		payload.ownEntries === null ? null : optional(payload.ownEntries, isOwnEntriesResult);
+	const teamAccess =
+		payload.teamAccess === null ? null : optional(payload.teamAccess, isEndedTeamAccess);
 	return {
 		invitations,
 		appliedHere: payload.appliedHere,
 		...(payload.state === "incomplete" ? { incomplete: true } : {}),
 		...(ownEntries === undefined ? {} : { ownEntries }),
+		...(teamAccess === undefined ? {} : { teamAccess }),
 	};
 }
 

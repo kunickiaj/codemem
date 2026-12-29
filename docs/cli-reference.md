@@ -410,8 +410,16 @@ In a group whose Spaces the coordinator manages, it also ends the access that th
 person's devices have of their own. Spaces with the Team's Projects are included,
 and it asks about each other Space, and about each device that is also recorded as
 somebody else's. Use `--keep-space <scope-id>` not to take their devices out of a
-Space. Removing the person from the Team can still end a device's access there, so
-check it with `coordinator domain access`. **Remove member** in the Viewer works in
+Space.
+
+When a Space is shared with the Team, the coordinator ends the access that the Team
+gave as part of the removal. The preview names those devices, and those that lose
+access even if you keep them, with the reason. Fix the reason before you remove the
+person, because the loss is permanent. The preview also names Spaces that are shared
+with the person directly. The removal doesn't change that. End it with
+`coordinator domain access <group> <scope-id> --remove-person <person>`.
+
+**Remove member** in the Viewer works in
 these groups too, and asks you about each device in each Space. The preview lists the Projects filed in
 each Space, and a Space is saved only while the same Projects are filed there. An
 older coordinator doesn't list them, and the command says that they weren't

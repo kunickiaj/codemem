@@ -1,13 +1,18 @@
-import { readCoordinatorGroupAccess } from "./coordinator-actions.js";
+import {
+	RemoteCoordinatorRequestError,
+	readCoordinatorGroupAccess,
+} from "./coordinator-actions.js";
 import { rememberAdoptedCoordinatorGroup } from "./coordinator-adopted-groups.js";
 import type { AccessAdminTarget } from "./coordinator-signed-admin-request.js";
 import {
 	type CoordinatorAdminTarget,
 	coordinatorListPendingTeamInvitationsAction,
+	coordinatorPreviewTeamMemberRemovalAction,
 	coordinatorRecordTeamMemberRemovalAction,
 	coordinatorRevokeTeamInvitationAction,
 	type PendingTeamInvitation,
 	type TeamInvitationRevocation,
+	type TeamRemovalAccess,
 } from "./coordinator-team-member-removal-admin-client.js";
 import type { CoordinatorTeamMemberRemoval } from "./coordinator-team-member-removals.js";
 import type { Database } from "./db.js";
@@ -16,7 +21,7 @@ import {
 	type OwnEntries,
 	type OwnEntriesResult,
 	type OwnEntryDecision,
-	readOwnEntries,
+	readPersonAccess,
 	takeOutOwnEntries,
 } from "./own-space-entries.js";
 import { recipientPolicyDigest } from "./recipient-policy-identifiers.js";
@@ -27,6 +32,12 @@ import {
 	teamMemberRemovalCoordinatorKey,
 } from "./team-member-removal-lookup.js";
 import { applyTeamMemberRemovals } from "./team-member-removal-policy.js";
+import {
+	type LostThroughTeam,
+	lostThroughTeam,
+	type TeamAccess,
+	teamAccessOf,
+} from "./team-removal-access.js";
 
 /*
  * Removing a person from one Team, reviewed first. The preview names the
@@ -37,8 +48,9 @@ import { applyTeamMemberRemovals } from "./team-member-removal-policy.js";
  * removal is permanent for that identity, so the person can come back only
  * through a new Team invitation, under a new identity.
  *
- * In a group whose Spaces the coordinator manages, the person's devices can
- * have their own entries. The preview lists them, the admin decides about each
+ * In a group whose Spaces the coordinator manages, recording the removal ends
+ * the access that the Team gave. The preview names it. The person's devices can
+ * also have their own entries. The preview lists them, the admin decides about each
  * one, and the commit takes them out after it has recorded the removal. It
  * says `removed` only when none is left that the admin didn't keep. A removal
  * that stopped halfway can be run again.
@@ -71,6 +83,8 @@ export interface TeamMemberRemovalPreview {
 	alreadyRemoved?: true;
 	/** Only in a group whose Spaces the coordinator manages. */
 	ownEntries?: OwnEntries;
+	/** What the coordinator ends when it records the removal. Only in such a group. */
+	teamAccess?: TeamAccess;
 	expectedDigest: string;
 }
 
@@ -96,8 +110,8 @@ export interface TeamMemberRemovalRefusal {
 	state: "rejected";
 	error: TeamMemberRemovalRejection;
 	/**
-	 * Only with `member_already_removed`: every active Space was read, and no device of the person
-	 * has its own entry. An incomplete removal is finished then.
+	 * Only with `member_already_removed`: every active Space was read. None names the person or has
+	 * an own entry for one of their devices. An incomplete removal is finished then.
 	 */
 	accessChecked?: true;
 }
@@ -113,7 +127,17 @@ export type TeamMemberRemovalCommitResult =
 			appliedHere: boolean;
 			/** Only in a group whose Spaces the coordinator manages. Null when nobody could check. */
 			ownEntries?: OwnEntriesResult | null;
+			/** What the coordinator says it ended. Null when that couldn't be read. */
+			teamAccess?: EndedTeamAccess | null;
 	  };
+
+export interface EndedTeamAccess {
+	/** How many times a device lost access to a Space through this removal, now or earlier. */
+	readonly ended: number;
+	/** Devices that lost their access although another entry names them. */
+	readonly lost: readonly LostThroughTeam[];
+	readonly isTruncated: boolean;
+}
 
 const NOTHING_LEFT = "nothing_left";
 type NoPreview = TeamMemberRemovalRejection | typeof NOTHING_LEFT;
@@ -195,7 +219,7 @@ function previewDigest(
 	input: { teamId: string; identityId: string },
 	subject: Subject,
 	pending: readonly PendingTeamInvitation[],
-	ownEntries: OwnEntries | null,
+	access: FoundAccess | null,
 ): string {
 	return recipientPolicyDigest(PREVIEW_DIGEST_DOMAIN, {
 		groupId: subject.link.groupId,
@@ -203,8 +227,18 @@ function previewDigest(
 		identityId: input.identityId,
 		devices: subject.devices.map((device) => device.deviceId),
 		invitations: pending.map((invitation) => invitation.inviteId),
-		...(ownEntries ? { ownEntries } : {}),
+		...access?.shown,
+		...(access?.digest ? { coordinatorDigest: access.digest } : {}),
 	});
+}
+
+/** What the preview says about the Spaces of an adopted group. */
+type SpacesAccess = Required<Pick<TeamMemberRemovalPreview, "ownEntries" | "teamAccess">>;
+
+interface FoundAccess {
+	readonly shown: SpacesAccess;
+	/** The coordinator's name for everything that the removal ends, when it gives one. */
+	readonly digest: string | null;
 }
 
 /** The group's Spaces as this device can change them, or null when it can't sign requests. */
@@ -216,12 +250,12 @@ function spaceAccess(db: Database, context: TeamMemberRemovalContext): SpaceAcce
 }
 
 /** Null in a group that isn't adopted, as far as this device can tell. */
-async function findOwnEntries(
+async function findSpacesAccess(
 	db: Database,
 	input: { teamId: string; identityId: string },
 	{ link, alreadyRemoved }: Subject,
 	context: TeamMemberRemovalContext,
-): Promise<OwnEntries | null | NoPreview> {
+): Promise<FoundAccess | null | NoPreview> {
 	const { remoteUrl: coordinatorUrl, adminSecret } = context.coordinator;
 	const { groupId } = link;
 	const read = context.actions?.readGroupAccess ?? readCoordinatorGroupAccess;
@@ -230,8 +264,17 @@ async function findOwnEntries(
 	const access = spaceAccess(db, context);
 	if (!access) return "coordinator_unavailable";
 	try {
-		const entries = await readOwnEntries(access, { groupId, ...input });
-		return alreadyRemoved && entries.spaces.length === 0 ? NOTHING_LEFT : entries;
+		const found = await readPersonAccess(access, { groupId, ...input });
+		const ending = await coordinatorPreviewTeamMemberRemovalAction(context.coordinator, {
+			groupId,
+			...input,
+		});
+		const { entries: ownEntries, audiences, enrolled } = found;
+		const teamAccess = teamAccessOf(ending.access, audiences, enrolled, input);
+		const left = [ownEntries.spaces.length, teamAccess.ended, teamAccess.sharedDirectly.length];
+		return alreadyRemoved && left.every((count) => count === 0)
+			? NOTHING_LEFT
+			: { shown: { ownEntries, teamAccess }, digest: ending.digest };
 	} catch {
 		return "coordinator_unavailable";
 	}
@@ -253,15 +296,18 @@ async function buildPreview(
 	db: Database,
 	input: { teamId: string; identityId: string },
 	context: TeamMemberRemovalContext,
-): Promise<{ preview: TeamMemberRemovalPreview; subject: Subject } | NoPreview> {
+): Promise<
+	| { preview: TeamMemberRemovalPreview; subject: Subject; coordinatorDigest: string | null }
+	| NoPreview
+> {
 	const before = readSubject(db, input, context);
 	if (typeof before === "string") return before;
-	const ownEntries = await findOwnEntries(db, input, before, context);
-	if (ownEntries === NOTHING_LEFT) {
+	const access = await findSpacesAccess(db, input, before, context);
+	if (access === NOTHING_LEFT) {
 		const now = readSubjectAgain(db, input, before, context);
 		return typeof now === "string" ? now : NOTHING_LEFT;
 	}
-	if (typeof ownEntries === "string") return ownEntries;
+	if (typeof access === "string") return access;
 	const list =
 		context.actions?.listPendingInvitations ?? coordinatorListPendingTeamInvitationsAction;
 	let pending: PendingTeamInvitation[];
@@ -280,6 +326,7 @@ async function buildPreview(
 	if (typeof subject === "string") return subject;
 	return {
 		subject,
+		coordinatorDigest: access?.digest ?? null,
 		preview: {
 			state: "ready",
 			teamId: input.teamId,
@@ -289,8 +336,8 @@ async function buildPreview(
 			devices: subject.devices,
 			pendingInvitations: pending,
 			...(subject.alreadyRemoved ? { alreadyRemoved: true } : {}),
-			...(ownEntries ? { ownEntries } : {}),
-			expectedDigest: previewDigest(input, subject, pending, ownEntries),
+			...access?.shown,
+			expectedDigest: previewDigest(input, subject, pending, access),
 		},
 	};
 }
@@ -415,6 +462,12 @@ async function endOwnEntries(
 	return null;
 }
 
+/** The coordinator refuses the removal when it would now end something else. */
+const recordRejection = (error: unknown): TeamMemberRemovalRejection =>
+	error instanceof RemoteCoordinatorRequestError && error.code === "team_member_removal_changed"
+		? "removal_preview_stale"
+		: "coordinator_unavailable";
+
 /**
  * Removes the person if the preview is unchanged. The coordinator records the
  * removal first, so every admin device learns of it even if a later step fails,
@@ -436,7 +489,7 @@ export async function commitTeamMemberRemoval(
 ): Promise<TeamMemberRemovalCommitResult> {
 	const built = await buildPreview(db, input, context);
 	if (typeof built === "string") return rejectPreview(built);
-	const { preview, subject } = built;
+	const { preview, subject, coordinatorDigest } = built;
 	if (preview.expectedDigest !== input.expectedDigest) return reject("removal_preview_stale");
 	const pendingIds = new Set(preview.pendingInvitations.map((invitation) => invitation.inviteId));
 	const chosen = [...new Set(input.revokeInvitationIds)];
@@ -447,15 +500,17 @@ export async function commitTeamMemberRemoval(
 	const record = context.actions?.recordRemoval ?? coordinatorRecordTeamMemberRemovalAction;
 	let removal: CoordinatorTeamMemberRemoval;
 	let groupAdopted: boolean;
+	let access: TeamRemovalAccess | null;
 	try {
-		({ removal, groupAdopted } = await record(context.coordinator, {
+		({ removal, groupAdopted, access } = await record(context.coordinator, {
 			groupId: subject.link.groupId,
 			teamId: input.teamId,
 			identityId: input.identityId,
 			removedByDeviceId: context.localDeviceId,
+			...(coordinatorDigest ? { digest: coordinatorDigest } : {}),
 		}));
-	} catch {
-		return reject("coordinator_unavailable");
+	} catch (error) {
+		return reject(recordRejection(error));
 	}
 	// Enforce here before the slower invitation calls, so a stalled revoke cannot delay it.
 	const appliedHere = applyHere(db, subject.link, removal, context);
@@ -463,5 +518,12 @@ export async function commitTeamMemberRemoval(
 	const invitations = await revokeChosen(context, subject.link.groupId, chosen);
 	const state = ownEntries === undefined || ownEntries?.complete ? "removed" : "incomplete";
 	const result = { state, removal, invitations, appliedHere } as const;
-	return ownEntries === undefined ? result : { ...result, ownEntries };
+	if (ownEntries === undefined) return result;
+	return { ...result, ownEntries, teamAccess: access && endedTeamAccess(access) };
 }
+
+const endedTeamAccess = (access: TeamRemovalAccess): EndedTeamAccess => ({
+	ended: access.ended,
+	lost: lostThroughTeam(access),
+	isTruncated: access.truncated,
+});

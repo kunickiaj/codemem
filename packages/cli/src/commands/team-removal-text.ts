@@ -1,5 +1,11 @@
 /** The words for removing a person from a Team. */
-import type { OwnEntriesResult, SpaceDevice, TeamMemberRemovalPreview } from "@codemem/core";
+import type {
+	EndedTeamAccess,
+	OwnEntriesResult,
+	SpaceDevice,
+	TeamAccess,
+	TeamMemberRemovalPreview,
+} from "@codemem/core";
 import { plain, quotedProject } from "./access-names.js";
 
 type Names = ReadonlyMap<string, string>;
@@ -13,8 +19,9 @@ export const spaceName = ({ label, scopeId }: { label: string; scopeId: string }
 
 export const personName = ({ displayName }: { displayName: string }) => plain(displayName);
 
-export const deviceNames = (devices: OwnSpace["devices"]) =>
-	devices.map(({ displayName, deviceId }) => withId(displayName, deviceId)).join(", ");
+export const deviceNames = (
+	devices: readonly { readonly displayName: string; readonly deviceId: string }[],
+) => devices.map(({ displayName, deviceId }) => withId(displayName, deviceId)).join(", ");
 
 const block = (title: string, lines: readonly string[]) =>
 	lines.length > 0 ? [[title, ...lines.map((line) => `  ${line}`)].join("\n")] : [];
@@ -62,18 +69,66 @@ export function othersLines({
 	];
 }
 
+/** Why another entry of the Space doesn't keep a device's access. */
+const LOST: Record<string, string> = {
+	device_refused: "it is removed, blocked or denied",
+	device_excluded: "a Team excludes it",
+	device_not_reviewed: "a Team hasn't reviewed it",
+	device_changed: "its key or owner has changed since it was added",
+	device_key_unverified: "its stored key doesn't match",
+	device_not_enrolled: "it is no longer enrolled",
+	ownership_unverified: "it has no matching ownership record",
+	team_choice_changed: "its key or owner has changed since a Team reviewed it",
+	team_unavailable: "a Team in the Space can't be read",
+};
+const whyLost = (problems: readonly string[]) =>
+	problems.map((problem) => LOST[problem] ?? plain(problem)).join(", ");
+
+/** What the coordinator ends by itself when it records the removal. */
+function teamAccessBlocks({ spaces, lost, ended, ...access }: TeamAccess): string[] {
+	const inSpaces = (kind: "ends" | "throughOthers") =>
+		spaces
+			.filter((space) => space[kind].length > 0)
+			.map((space) => `${spaceName(space)}: ${deviceNames(space[kind])}`);
+	// A device that may keep access isn't one of the certain losses.
+	const more = ended - lost.length - spaces.flatMap(({ ends }) => ends).length;
+	return [
+		...block("Loses access for good, because only the Team gives it:", inSpaces("ends")),
+		...block(
+			"Loses access for good, even if you keep it in the Space. To keep one, fix this first:",
+			lost.map((loss) => `${deviceNames([loss])} in ${spaceName(loss)}: ${whyLost(loss.problems)}`),
+		),
+		...block(
+			access.otherTeamsKeep
+				? "Keeps access, because another Team gives it:"
+				: "May keep access, because another Team is in the Space:",
+			inSpaces("throughOthers"),
+		),
+		...(more > 0
+			? [
+					`Access also ends for good in ${more} more ${more === 1 ? "case" : "cases"}. The coordinator doesn't say which. A device that may keep access can be one of them.`,
+				]
+			: []),
+		...block(
+			"Is also shared with them directly, and stays so. To end it, use domain access --remove-person:",
+			access.sharedDirectly.map(spaceName),
+		),
+	];
+}
+
 export function removalPreviewText(preview: TeamMemberRemovalPreview): string {
 	const { ownEntries, pendingInvitations, devices } = preview;
 	const spaces = ownEntries?.spaces ?? [];
 	const person = plain(preview.displayName);
 	return [
 		preview.alreadyRemoved
-			? `${person} is already removed from ${plain(preview.teamName)}, but still has access to Spaces.`
+			? `${person} is already removed from ${plain(preview.teamName)}, but Spaces still name them or their devices.`
 			: `Remove ${person} from ${plain(preview.teamName)}`,
 		...block(
 			"Their devices:",
 			devices.map(({ displayName, deviceId }) => withId(displayName, deviceId)),
 		),
+		...(preview.teamAccess ? teamAccessBlocks(preview.teamAccess) : []),
 		...block(
 			"Has access to Spaces with this Team's Projects:",
 			spaces
@@ -123,13 +178,28 @@ const PROBLEMS: Record<string, string> = {
 const entryLine = ({ scopeId, deviceId }: SpaceDevice, spaces: Names) =>
 	`  ${plain(deviceId)} in ${withId(spaces.get(scopeId) ?? scopeId, scopeId)}`;
 
-/** `kept` lists choices. Recording the removal can still have ended such a device's access. */
 export const keptText = ({ kept }: OwnEntriesResult, spaces: Names) =>
-	[
-		"Not taken out, as you chose:",
-		...kept.map((entry) => entryLine(entry, spaces)),
-		"The removal from the Team can still end their access. Check each Space with: codemem coordinator domain access",
+	["Not taken out, as you chose:", ...kept.map((entry) => entryLine(entry, spaces))].join("\n");
+
+const CHECK_ACCESS = "Check each Space with: codemem coordinator domain access";
+
+/** What the removal ended through the Team, and which devices lost access although they were kept. */
+export function teamAccessText(
+	ended: EndedTeamAccess | null,
+	kept: readonly SpaceDevice[],
+	spaces: Names,
+): string {
+	if (!ended) return `The coordinator didn't say which access the removal ended. ${CHECK_ACCESS}`;
+	const lost = ended.lost.filter((loss) =>
+		kept.some((entry) => entry.scopeId === loss.scopeId && entry.deviceId === loss.deviceId),
+	);
+	return [
+		`Access that ended through the Team: ${ended.ended}`,
+		...(lost.length > 0 ? ["Lost access, although you kept it in the Space:"] : []),
+		...lost.map((loss) => `${entryLine(loss, spaces)}: ${whyLost(loss.problems)}`),
+		...(ended.isTruncated ? [`There may be more. ${CHECK_ACCESS}`] : []),
 	].join("\n");
+}
 
 /** What an incomplete removal left open. */
 export function incompleteText(result: OwnEntriesResult | null, spaces: Names): string {

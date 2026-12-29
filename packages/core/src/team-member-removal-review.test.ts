@@ -72,6 +72,7 @@ function context(overrides: Partial<TeamMemberRemovalContext> = {}) {
 			status: "created" as const,
 			removal: { ...REMOVAL, team_id: team },
 			groupAdopted: false,
+			access: null,
 		})),
 		revokeInvitation: vi.fn(async () => "revoked" as const),
 		readGroupAccess: vi.fn(async () => "open" as const),

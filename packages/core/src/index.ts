@@ -2246,6 +2246,7 @@ export {
 export { applyTeamMemberRemovals } from "./team-member-removal-policy.js";
 export {
 	commitTeamMemberRemoval,
+	type EndedTeamAccess,
 	previewTeamMemberRemoval,
 	revokePendingTeamInvitations,
 	type TeamMemberRemovalCommitResult,
@@ -2286,6 +2287,7 @@ export {
 	type TeamRecoveryRefusal,
 } from "./team-recovery-preview.js";
 export type { TeamRecoveryProject } from "./team-recovery-projects.js";
+export type { LostThroughTeam, TeamAccess, TeamSpaceAccess } from "./team-removal-access.js";
 // Test utilities (exported for consumer packages like viewer-server)
 export type { MixedScopeFixture } from "./test-utils.js";
 export { initTestSchema, insertTestSession, seedMixedScopeFixture } from "./test-utils.js";
