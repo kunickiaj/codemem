@@ -355,7 +355,7 @@ export function FiledProjects({ projects }: { projects: readonly string[] | null
 				coordinator to check them.
 			</p>
 		);
-	if (projects.length === 0) return <p>No Projects are in this Space.</p>;
+	if (projects.length === 0) return <p>No Projects in this Space.</p>;
 	return (
 		<div>
 			<strong>Projects in this Space</strong>
@@ -470,7 +470,7 @@ function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 			/>
 			<Names
 				devices={preview.becomesPermanent}
-				note="Access removed earlier becomes permanent when you save."
+				note="Devices that lost access earlier can't get it back after you save."
 				title="Can't get this Space back after saving"
 			/>
 			<Names devices={preview.deniedForGood} title="Can't be given access to this Space again" />

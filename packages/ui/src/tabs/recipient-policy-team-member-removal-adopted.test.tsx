@@ -375,7 +375,7 @@ describe("the Projects filed in each Space, before removing a person", () => {
 	it("says when no Projects are filed", async () => {
 		await reviewRemoval(previewWith([]));
 
-		expect(mount.textContent).toContain("No Projects are in this Space.");
+		expect(mount.textContent).toContain("No Projects in this Space.");
 		expect(mount.textContent).not.toContain(UNCHECKED);
 	});
 

@@ -179,7 +179,7 @@ it("saves nothing when a Project is filed in the Space during the questions", as
 		return true;
 	});
 	const text = await giveBack();
-	expect(text).toContain("No Projects are in this Space.");
+	expect(text).toContain("No Projects in this Space.");
 	expect(text).toContain("Something changed since the preview. Nothing was saved.");
 	expect(process.exitCode).toBe(1);
 	expect(members()).toEqual(["laptop"]);

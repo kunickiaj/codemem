@@ -303,7 +303,7 @@ describe("the Projects filed in a Space, before saving its access", () => {
 	it("says when no Projects are filed", async () => {
 		answerWith([]);
 		await choosePhoneInsteadOfLaptop();
-		expect(mount.textContent).toContain("No Projects are in this Space.");
+		expect(mount.textContent).toContain("No Projects in this Space.");
 		expect(mount.textContent).not.toContain(UNCHECKED);
 	});
 

@@ -74,7 +74,7 @@ export const PROJECTS_UNCHECKED =
 /** The Projects that a device with access receives, or nothing when they weren't listed. */
 function projectLines({ projects }: Pick<SpaceAccessReview, "projects">): string[] {
 	if (projects === null) return [];
-	if (projects.length === 0) return ["No Projects are in this Space."];
+	if (projects.length === 0) return ["No Projects in this Space."];
 	return section("Projects in this Space:", projects.map(quotedProject));
 }
 

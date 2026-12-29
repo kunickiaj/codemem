@@ -120,7 +120,7 @@ it("shows what a change does, asks, and saves it", async () => {
 
 it("shows the Projects filed in the Space, without control characters", async () => {
 	setTerminal(false);
-	expect(await access("--add-device", "phone")).toContain("No Projects are in this Space.");
+	expect(await access("--add-device", "phone")).toContain("No Projects in this Space.");
 	file("garden\u001b[2J");
 	messages.length = 0;
 	expect(await access("--add-device", "phone")).toContain(

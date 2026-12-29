@@ -206,7 +206,7 @@ function SpaceChoices(props: SpaceProps) {
 
 function FiledProjects({ projects }: { projects: OwnEntriesInSpace["projects"] }) {
 	if (projects === null) return null;
-	if (projects.length === 0) return <p className="small">No Projects are in this Space.</p>;
+	if (projects.length === 0) return <p className="small">No Projects in this Space.</p>;
 	return (
 		<>
 			<p className="small">Projects in this Space:</p>
