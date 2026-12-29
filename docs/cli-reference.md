@@ -332,8 +332,8 @@ preview doesn't need the file. `--json` prints `file`, `spaces`,
 `spaces_with_refusals`, `refused_devices`, `teams` and `sharing_records`.
 
 Use `codemem coordinator domain access <group> <scope-id>` to see who has access
-to a Space in a group whose Spaces the coordinator manages. No command adopts a
-group yet, so until then it answers that the coordinator doesn't manage the group.
+to a Space in a group whose Spaces the coordinator manages. In any other group it
+answers that the coordinator doesn't manage the group.
 Run it on an enrolled device that has the admin secret.
 
 - `--add-device <device>` gives a device access and `--remove-device <device>`
@@ -364,12 +364,22 @@ device before it saves, and saves only while the same Projects are filed there.
 Use `codemem coordinator group preview-adoption <group>` to see what would change
 if the coordinator managed who is in the group's Spaces: who keeps access, who
 loses it for good, and everything that has to be settled first. It changes
-nothing, and no command adopts a group yet. Run it on an enrolled device that has
+nothing. Run it on an enrolled device that has
 the admin secret. It reads that device's records itself. For every other device
 with the admin secret, run `export-refusals` there and add its file with
 `--export <file>`, once for each file. `--json` prints the coordinator's whole
 answer, described in
 [Preview an adoption](contracts/coordinator-group-access.md#preview-an-adoption).
+
+Use `codemem coordinator group adopt <group>` to let the coordinator manage who is
+in the group's Spaces. **This can't be undone.** It takes the same options as
+`preview-adoption` and shows the same preview. While something still has to be
+settled, it stops there. Otherwise it asks whether to adopt the group. If the
+coordinator can't stop an older admin device from ending access later, it first asks
+whether every device with the admin secret runs 0.55 or newer. It adopts exactly
+what it showed: if anything has changed since, nothing is saved. Nobody gets
+access that they didn't have. Outside a terminal and with `--json` it only shows
+the preview.
 
 Use `codemem coordinator team remove-person <team> <person>` on an admin device to
 remove a person from a Team for good. It shows their devices and the Team's unused

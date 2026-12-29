@@ -23,7 +23,14 @@ describe("coordinator resource discovery", () => {
 		{ group: "owner", children: ["enroll", "review", "qualify"] },
 		{
 			group: "group",
-			children: ["create", "list", "grant-identity", "export-refusals", "preview-adoption"],
+			children: [
+				"create",
+				"list",
+				"grant-identity",
+				"export-refusals",
+				"preview-adoption",
+				"adopt",
+			],
 		},
 		{
 			group: "device",

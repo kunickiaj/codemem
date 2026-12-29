@@ -50,6 +50,7 @@ import {
 	emitJsonError,
 	resolveDbOpt,
 } from "../shared-options.js";
+import { buildCoordinatorAdoptCommand } from "./coordinator-adopt.js";
 import {
 	buildCoordinatorAccountSchemaCommand,
 	buildCoordinatorAuthSchemaCommand,
@@ -343,6 +344,7 @@ function createCoordinatorResources() {
 	group.addCommand(buildCoordinatorGrantIdentityGroupCommand());
 	group.addCommand(buildCoordinatorExportRefusalsCommand());
 	group.addCommand(buildCoordinatorPreviewAdoptionCommand());
+	group.addCommand(buildCoordinatorAdoptCommand());
 	const device = coordinatorResource("device", "Manage device enrollment and revocation")
 		.addCommand(buildCoordinatorRevokeDeviceCommand())
 		.addCommand(buildCoordinatorEnableDeviceCommand());

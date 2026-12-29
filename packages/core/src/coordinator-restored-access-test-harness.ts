@@ -141,6 +141,18 @@ export async function arrangeRestoringChange(f: FenceFixture, change: string, pr
 	return { ...subject, act };
 }
 
+/** The empty audience that an adoption gives a Space. */
+export const addAudience = (
+	f: Pick<FenceFixture, "exec">,
+	{ groupId, scopeId }: Omit<Subject, "deviceId">,
+) =>
+	f.exec(
+		`INSERT INTO coordinator_managed_scopes (scope_id, coordinator_id, group_id, revision)
+		VALUES (?, 'coordinator', ?, 1)`,
+		scopeId,
+		groupId,
+	);
+
 const TABLES = [
 	"groups",
 	"enrolled_devices",
@@ -163,6 +175,7 @@ const outcome = (change: Promise<unknown>) =>
 /** The rules that both stores share. `prefix` keeps IDs apart in a database shared by tests. */
 export function registerRestoredAccessContract(withFixture: WithFixture, prefix: string) {
 	registerRefusals(withFixture, prefix);
+	registerSpaceWithoutAudience(withFixture, prefix);
 	registerAllowedChanges(withFixture, prefix);
 	registerRepeats(withFixture, prefix);
 }
@@ -173,6 +186,7 @@ function registerRefusals(withFixture: WithFixture, prefix: string) {
 			withFixture(async (f) => {
 				const s = await arrangeRestoringChange(f, change, `${prefix}-${state}`);
 				await closeGroup(f.exec, s.groupId, state);
+				if (state === "adopted") await addAudience(f, s);
 				const before = await groupRows(f, s);
 
 				expect(await outcome(s.act(f.store))).toBe(refusalCode(state));
@@ -184,6 +198,25 @@ function registerRefusals(withFixture: WithFixture, prefix: string) {
 				expect(await groupRows(f, s)).not.toEqual(before);
 			}),
 		);
+}
+
+function registerSpaceWithoutAudience(withFixture: WithFixture, prefix: string) {
+	it("keeps a Space without an audience inactive in an adopted group", () =>
+		withFixture(async (f) => {
+			const groupId = `${prefix}-no-audience`;
+			const scopeId = `${groupId}-space`;
+			await f.store.createGroup(groupId);
+			await f.store.createScope({ scopeId, label: "Space", groupId, coordinatorId: "coordinator" });
+			const turn = (status: string) => outcome(f.store.updateScope({ scopeId, status }));
+			await turn("inactive");
+			await closeGroup(f.exec, groupId, "adopted");
+
+			expect(await turn("active")).toBe("scope_membership_managed");
+			expect(await f.store.listScopes({ groupId })).toEqual([]);
+
+			await addAudience(f, { groupId, scopeId });
+			expect(await turn("active")).toBe("done");
+		}));
 }
 
 function registerAllowedChanges(withFixture: WithFixture, prefix: string) {

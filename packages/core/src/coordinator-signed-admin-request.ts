@@ -59,6 +59,8 @@ export interface CoordinatorAccessEditErrorDetail {
 	readonly scopeId?: string;
 	readonly spaces?: number;
 	readonly changes?: number;
+	/** The digest of the plan with which the group was adopted. */
+	readonly planDigest?: string;
 }
 
 export class CoordinatorAccessEditError extends RemoteCoordinatorRequestError {
@@ -67,6 +69,7 @@ export class CoordinatorAccessEditError extends RemoteCoordinatorRequestError {
 	readonly scopeId?: string;
 	readonly spaces?: number;
 	readonly changes?: number;
+	readonly planDigest?: string;
 	/**
 	 * The request was a write, and nothing says that the coordinator refused it. It may have been
 	 * saved, so read the state again before saying that nothing changed.
@@ -87,6 +90,7 @@ export class CoordinatorAccessEditError extends RemoteCoordinatorRequestError {
 		this.scopeId = options.scopeId;
 		this.spaces = options.spaces;
 		this.changes = options.changes;
+		this.planDigest = options.planDigest;
 	}
 }
 
@@ -118,6 +122,7 @@ const DETAILS: Record<string, readonly (keyof CoordinatorAccessEditErrorDetail)[
 	audience_too_large: ["spaces", "changes"],
 	audience_unavailable: ["scopeId"],
 	audience_projects_changed: ["scopeId"],
+	group_already_adopted: ["planDigest"],
 	member_removed: ["subjectId"],
 	member_not_removed: ["subjectId"],
 	space_unusable: ["scopeId"],
@@ -140,6 +145,7 @@ function refusalDetail(
 		scopeId: optionalId(payload?.scope_id),
 		spaces: optionalCount(payload?.spaces),
 		changes: optionalCount(payload?.changes),
+		planDigest: optionalId(payload?.plan_digest),
 	};
 	return Object.fromEntries(named.map((name) => [name, all[name]]));
 }

@@ -47,12 +47,17 @@ export type AdoptionRefusal =
 			readonly reason:
 				| "adoption_unavailable"
 				| "adoption_too_large"
-				| "group_already_adopted"
 				/** The group isn't adopted, but one of its Spaces or Teams is already managed here. */
 				| "group_partly_managed"
 				| "group_archived"
 				/** Freezing named another coordinator ID, and that can't be changed. */
 				| "group_frozen_for_other_coordinator";
+	  }
+	/** `planDigest` is the digest of the plan that was adopted. */
+	| {
+			readonly kind: "refused";
+			readonly reason: "group_already_adopted";
+			readonly planDigest: string | null;
 	  }
 	/** The Space's record is malformed, or the Space gets its members from somewhere else. */
 	| { readonly kind: "refused"; readonly reason: "space_unusable"; readonly scopeId: string };
@@ -75,7 +80,7 @@ export interface AdoptionPreview {
 type Rows = {
 	storage: { audiences: number; markers: number }[];
 	group: { archived: number }[];
-	access: { state: string; coordinatorId: string }[];
+	access: { state: string; coordinatorId: string; planDigest: string | null }[];
 	scopes: CoordinatorScope[];
 	members: MemberRow[];
 	archived: { spaces: number }[];
@@ -93,8 +98,9 @@ export interface AdoptionReading {
 	readonly guards: readonly AuthLinkStatement[];
 }
 
-const refused = (reason: Exclude<AdoptionRefusal["reason"], "space_unusable">) =>
-	({ kind: "refused", reason }) as const;
+const refused = (
+	reason: Exclude<AdoptionRefusal["reason"], "space_unusable" | "group_already_adopted">,
+) => ({ kind: "refused", reason }) as const;
 
 const activeSpaces = (groupId: string): IdSource => ({
 	sql: "SELECT scope_id FROM main.coordinator_scopes WHERE group_id = ? AND status = 'active'",
@@ -198,7 +204,8 @@ function groupRefusal(rows: Rows, coordinatorId: string | null): AdoptionRefusal
 	if (!group) return refused("adoption_unavailable");
 	if (group.archived === 1) return refused("group_archived");
 	const [access] = rows.access;
-	if (access?.state === "adopted") return refused("group_already_adopted");
+	if (access?.state === "adopted")
+		return { kind: "refused", reason: "group_already_adopted", planDigest: access.planDigest };
 	if (access && coordinatorId !== null && access.coordinatorId !== coordinatorId)
 		return refused("group_frozen_for_other_coordinator");
 	if (rows.headers.length > 0 || rows.rosters[0]?.stored !== 0)

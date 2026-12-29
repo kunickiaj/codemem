@@ -550,6 +550,10 @@ function inAnyOrder(value: unknown): unknown {
 	return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, inAnyOrder(item)]));
 }
 
+/**
+ * Names the facts, and the way this version works the plan out from them. Raise `plan` when a
+ * release would work out something else than the release before it.
+ */
 async function inputDigest({ snapshot, exports }: AdoptionInput): Promise<string> {
 	// An export made again from the same records is the same export.
 	const facts = exports.map(({ exportedAt: _time, ...exported }) => exported);

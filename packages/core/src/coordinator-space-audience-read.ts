@@ -71,7 +71,8 @@ type Rows = {
 };
 
 export const accessRead = (groupId: string): AuthRead => ({
-	sql: `SELECT json_object('state', state, 'coordinatorId', coordinator_id) AS row
+	sql: `SELECT json_object('state', state, 'coordinatorId', coordinator_id,
+	  'planDigest', plan_digest) AS row
 	 FROM main.coordinator_group_access WHERE group_id = ? ORDER BY row`,
 	values: [groupId],
 });

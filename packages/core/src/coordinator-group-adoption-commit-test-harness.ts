@@ -324,6 +324,43 @@ function registerDenials(run: AdopterRun) {
 		}));
 }
 
+function registerRepeatedDenial(run: AdopterRun) {
+	it("adopts when two admin devices refuse the same device with different keys", () =>
+		run(async (adopter) => {
+			const { db, backend, review, device } = adopter;
+			const { teamId, exports } = await seedTeam(adopter, await seedMembers(adopter));
+			const [first] = exports;
+			if (!first) throw new Error("no export");
+			const { deviceId } = await device("never");
+			const both = ["admin-1", "admin-2"].map((admin, index) => ({
+				...first,
+				deviceId: admin,
+				teams: [
+					exportedTeam(teamId, {
+						permanentRefusals: [
+							{
+								deviceId,
+								keyFingerprint: `${index}`.repeat(64),
+								reason: "left_out_by_recovery" as const,
+							},
+						],
+					}),
+				],
+			}));
+
+			const { plan } = committed(await commitGroupAdoption(backend, await review(both)));
+
+			expect(
+				await db.query(
+					`SELECT device_id FROM coordinator_team_recovery_denials
+					 WHERE team_id = ? AND evidence_digest = ?`,
+					teamId,
+					plan.digest,
+				),
+			).toEqual([{ device_id: deviceId }]);
+		}));
+}
+
 function registerRefusedDevices(run: AdopterRun) {
 	it.each([
 		"excluded",
@@ -467,6 +504,7 @@ export function registerGroupAdoptionCommitTests(run: AdopterRun) {
 	registerAfterwards(run);
 	registerTeamConnection(run);
 	registerDenials(run);
+	registerRepeatedDenial(run);
 	registerRefusedDevices(run);
 	registerConflicts(run);
 	registerRefusals(run);

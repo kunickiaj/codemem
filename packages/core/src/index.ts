@@ -354,6 +354,7 @@ export {
 export type { GroupAccessState } from "./coordinator-group-access-gate.js";
 export {
 	type AdoptionPreviewAnswer,
+	coordinatorCommitGroupAdoptionAction,
 	coordinatorPreviewGroupAdoptionAction,
 } from "./coordinator-group-adoption-client.js";
 export type {

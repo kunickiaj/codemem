@@ -25,7 +25,7 @@ works as it did before migration `0067`.
   only when they would do that. "Restores access" means:
   - for a device: it has an active membership in one of the group's Spaces, and it isn't
     already on with the same key
-  - for a Space: it has an active membership
+  - for a Space: it has an active membership, or it has no audience in an adopted group
   - for the group: one of its Spaces has an active membership
 - That covers every way to enroll a device: by an admin, by an approved join request, by
   any kind of invitation, by owner sign-in and by a rejoin. A new device without such a
@@ -47,7 +47,7 @@ works as it did before migration `0067`.
 - When the tables from migration `0067` don't match their definitions, these
   changes answer `503 scope_membership_authority_unavailable`. Source attachments
   answer `503 source_approval_unavailable`. Revokes still work, and so does enrolling a
-  device, turning a Space active or unarchiving a group when it restores no access.
+  device or unarchiving a group when it restores no access. A Space can't be turned active.
 - The check runs in the same transaction or D1 batch as the write, so a group that
   is frozen after the first read is respected. A new Space whose group changed in
   between answers `scope_create_conflict` and can be created again. Rows written to the
@@ -99,7 +99,7 @@ adds or lifts no local refusal and moves no memory.
 
 `POST /v1/admin/groups/:group_id/adoption/preview` returns what would change if the coordinator
 started to manage who is in the group's Spaces. It works for an open or a frozen group, and
-changes nothing but the record of used nonces. No route adopts a group yet.
+changes nothing but the record of used nonces.
 
 The request needs the admin secret and the signature of a device that is enrolled in the group.
 Its body is `{"exports": [...]}`, with the files that
@@ -113,7 +113,7 @@ when an export ends that device's access.
 | `stops` | Why the group can't be adopted yet. The other fields are worked out either way, so one preview lists every stop |
 | `spaces` | For each active Space: who keeps access (`entries`), who loses it for good and why (`endings`), who is refused for good (`denied_for_good`), and who a Team still has to review (`waiting_for_review`) |
 | `teams` | The roster that each Team would get, and the people and reviews that it can't store yet |
-| `archived_spaces` | How many Spaces aren't active. The adoption leaves them alone |
+| `archived_spaces` | How many Spaces aren't active. The adoption gives them no audience, so they can't become active afterwards |
 | `group_state` | `open` or `frozen` |
 | `digest` | Changes when anything that the preview was worked out from changes. The time of an export doesn't count |
 
@@ -129,7 +129,7 @@ when an export ends that device's access.
 | Error | Meaning |
 |---|---|
 | `400 adoption_invalid` | An export has another form or version, is from another group, or two are from the same device |
-| `409 group_already_adopted` | The coordinator manages the group already |
+| `409 group_already_adopted` | The coordinator manages the group already. `plan_digest` is the digest of the plan that was adopted |
 | `409 group_partly_managed` | The group isn't adopted, but one of its Spaces has an audience or one of its Teams a roster, even one that can't be read |
 | `409 group_archived` | The group is archived |
 | `409 group_frozen_for_other_coordinator` | An older version froze the group for another coordinator ID. Cancel the freeze first |
@@ -140,16 +140,20 @@ when an export ends that device's access.
 
 A request can have 50 exports. `coordinator-group-adoption-plan.ts` works out the plan,
 `coordinator-group-adoption-read.ts` reads the group, and `coordinator-group-adoption-route.ts`
-serves the preview.
+serves the preview and the adoption.
 
 ## Adopt a group
 
-`commitGroupAdoption` stores what a preview showed. **No route or command calls it yet.**
+`POST /v1/admin/groups/:group_id/adoption` stores what a preview showed. It needs the same secret
+and signature as the preview. Its body is `{"exports": [...], "digest": "..."}`, and it answers with
+`group_id`, `commit_id` and `digest`. **It can't be undone.**
 
-- It takes the preview's request, its `digest` and the device that signed. It reads the group and
-  works the plan out again. A changed digest answers `adoption_plan_changed`, and a plan with a stop
-  answers `adoption_stopped`. The signing device has to be enrolled, turned on and not blocked, with
-  the key that signed.
+- It reads the group and works the plan out again. The digest has to be the one of the preview.
+- An export's author can't be checked here either. The admin who signs vouches for the files.
+- An admin device older than 0.55 tries to end access that an admin gives later. When the coordinator
+  reports `refuses_job_endings: true`, it refuses that, and `codemem coordinator group adopt` shows a
+  notice. It asks the coordinator again right before the write. Without that report, it asks the
+  admin whether every admin device is updated.
 - There is no separate freeze. One transaction or D1 batch first checks that everything the plan was
   worked out from is unchanged, then freezes and adopts the group. If anything has changed, nothing is
   written, and the admin previews again. A group that was left frozen is adopted the same way.
@@ -163,7 +167,14 @@ serves the preview.
   plan's digest as its evidence.
 - The last statement compares what is stored with the plan, and undoes everything if they differ.
 
-`coordinator-group-adoption-commit.ts` decides, and `coordinator-group-adoption-write.ts` has the
+| Error | Meaning |
+|---|---|
+| `403 signer_not_current` | The signing device is turned off, removed or blocked, or has another key now |
+| `409 adoption_plan_changed` | Something has changed since the preview. Nothing was stored |
+| `409 adoption_stopped` | The plan still has a stop. A preview lists it |
+| `503 adoption_unavailable` | The coordinator can't say whether the adoption was stored. A new preview answers `group_already_adopted` with the same `plan_digest` if it was |
+
+The errors of the preview apply too. `coordinator-group-adoption-commit.ts` decides, and `coordinator-group-adoption-write.ts` has the
 statements.
 
 ## Access that a device refused or removed

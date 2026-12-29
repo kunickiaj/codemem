@@ -199,3 +199,78 @@ stores("names a Space it can't use, and says when it can't read the group", asyn
 	db.exec("DROP TABLE coordinator_scope_memberships");
 	expect(await send("POST", body)).toMatchObject(unavailable);
 });
+
+const COMMIT = pathOf().replace(/\/preview$/u, "");
+const audienceOf = `/v1/admin/groups/${encodeURIComponent(GROUP)}/scopes/${SPACE}/audience`;
+
+stores("adopts what the preview showed, once, and then serves the audience", async (fixture) => {
+	const { admin, candidate, member, members, send, store, db } = fixture;
+	const grant = { scopeId: SPACE, deviceId: candidate.deviceId, effectId: "grant-2" };
+	await store.grantScopeMembership(grant);
+	const refusals = [{ deviceId: "candidate", reason: "excluded" as const, teamId: null }];
+	const exports = [exported({ spaces: [{ scopeId: SPACE, refusals }] })];
+	const { digest } = (await send("POST", { exports })).body;
+
+	const answer = await send("POST", { exports, digest }, { path: COMMIT });
+
+	expect(answer).toMatchObject({ status: 200 });
+	expect(answer.body).toEqual({
+		group_id: GROUP,
+		commit_id: expect.any(String),
+		digest,
+		request_nonce: answer.nonce,
+	});
+	expect(members()).toEqual(["candidate revoked", "member active"]);
+	expect(
+		db.prepare("SELECT commit_id, signed_by_device_id FROM coordinator_access_commits").all(),
+	).toEqual([{ commit_id: answer.body.commit_id, signed_by_device_id: admin.deviceId }]);
+	const audience = await send("GET", undefined, { path: audienceOf });
+	expect(audience).toMatchObject({ status: 200, body: { revision: 1, entries: [entry(member)] } });
+
+	const after = stored(fixture);
+	expect(await answer.again()).toMatchObject({ status: 401, body: { error: "nonce_replay" } });
+	const repeated = await send("POST", { exports, digest }, { path: COMMIT });
+	expect(repeated).toMatchObject({
+		status: 409,
+		body: { error: "group_already_adopted", plan_digest: digest },
+	});
+	expect(stored(fixture)).toEqual(after);
+});
+
+stores("stores nothing for a request that it refuses", async (fixture) => {
+	const { send, store } = fixture;
+	const exports = [exported()];
+	const { digest } = (await send("POST", { exports })).body;
+	const stopped = (await send("POST", { exports: [] })).body.digest;
+	const before = stored(fixture);
+	const refusedWith = async (
+		status: number,
+		error: string,
+		body: object,
+		request: RouteRequest = {},
+	) => {
+		const answer = await send("POST", body, { path: COMMIT, ...request });
+		expect(answer).toMatchObject({ status, body: { error } });
+		expect(stored(fixture)).toEqual(before);
+	};
+
+	const body = { exports, digest };
+	await refusedWith(401, "invalid_admin_secret", body, { secret: "wrong" });
+	await refusedWith(401, "missing_admin_header", body, { secret: "" });
+	await refusedWith(401, "unknown_device", body, { key: deviceKey("stranger") });
+	const other = JSON.stringify({ exports, digest: "0".repeat(64) });
+	await refusedWith(401, "invalid_signature", body, { signedBody: other });
+	await refusedWith(400, "adoption_invalid", { exports });
+	await refusedWith(400, "adoption_invalid", { exports, digest: 1 });
+	await refusedWith(400, "adoption_invalid", { exports, digest, extra: true });
+	const foreign = [exported({ groupId: "group-b" })];
+	await refusedWith(400, "adoption_invalid", { exports: foreign, digest });
+	await refusedWith(409, "adoption_plan_changed", { exports, digest: "0".repeat(64) });
+	await refusedWith(409, "adoption_stopped", { exports: [], digest: stopped });
+
+	await store.enrollDevice(GROUP, deviceKey("later"));
+	expect(await send("POST", body, { path: COMMIT })).toMatchObject({
+		status: 409,
+		body: { error: "adoption_plan_changed" },
+	});
+});

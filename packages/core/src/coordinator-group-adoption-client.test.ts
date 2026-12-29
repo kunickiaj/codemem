@@ -6,7 +6,10 @@ import type { RefusalExport } from "./adoption-refusal-export.js";
 import { createCoordinatorApp } from "./coordinator-api.js";
 import { setupStore } from "./coordinator-auth-store-test-fixtures.js";
 import { deviceKey } from "./coordinator-device-headless-link-test-fixtures.js";
-import { coordinatorPreviewGroupAdoptionAction } from "./coordinator-group-adoption-client.js";
+import {
+	coordinatorCommitGroupAdoptionAction,
+	coordinatorPreviewGroupAdoptionAction,
+} from "./coordinator-group-adoption-client.js";
 import { connect } from "./db.js";
 import { verifySignature } from "./sync-auth.js";
 import { ensureDeviceIdentity } from "./sync-identity.js";
@@ -125,7 +128,7 @@ it("reads the whole plan of a coordinator", async () => {
 			},
 			{ scopeId: "space-2", entries: [{ deviceId: "excluded" }, { deviceId: "kept" }] },
 		],
-		teams: [{ teamId: TEAM, memberIdentityIds: null, withoutRoster: "not_bound" }],
+		teams: [{ teamId: TEAM, contents: null, withoutRoster: "not_bound" }],
 		archivedSpaces: 0,
 		digest: preview.answer.digest,
 	});
@@ -138,4 +141,43 @@ it("gives the coordinator's reason for a refusal", async () => {
 	await expect(
 		coordinatorPreviewGroupAdoptionAction(target, { groupId: GROUP, exports }),
 	).rejects.toMatchObject({ status: 400, code: "adoption_invalid" });
+});
+
+it("adopts the group with the digest of the preview", async () => {
+	const { target, deviceId } = await coordinator();
+	const spaces = ["space-1", "space-2"].map((scopeId) => ({ scopeId, refusals: [] }));
+	const exports = [exportOf(deviceId, { spaces, teams: [] })];
+	const request = { groupId: GROUP, exports };
+	const { digest } = await coordinatorPreviewGroupAdoptionAction(target, request);
+
+	const changed = { ...request, digest: "0".repeat(64) };
+	await expect(coordinatorCommitGroupAdoptionAction(target, changed)).rejects.toMatchObject({
+		code: "adoption_plan_changed",
+		mayHaveApplied: false,
+	});
+	expect(await coordinatorCommitGroupAdoptionAction(target, { ...request, digest })).toEqual({
+		commitId: expect.any(String),
+	});
+	await expect(coordinatorPreviewGroupAdoptionAction(target, request)).rejects.toMatchObject({
+		code: "group_already_adopted",
+		planDigest: digest,
+	});
+});
+
+it.each([
+	["another digest", { digest: "another" }],
+	["another group", { group_id: "another" }],
+	["no commit ID", { commit_id: undefined }],
+])("doesn't take an answer with %s for an adoption", async (_what, wrong) => {
+	const { target, deviceId } = await coordinator();
+	vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+		const nonce = new Headers(init.headers).get("X-Opencode-Nonce");
+		const right = { group_id: GROUP, digest: "d", commit_id: "commit", request_nonce: nonce };
+		return Response.json({ ...right, ...wrong });
+	});
+	const request = { groupId: GROUP, exports: [exportOf(deviceId)], digest: "d" };
+	await expect(coordinatorCommitGroupAdoptionAction(target, request)).rejects.toMatchObject({
+		code: "coordinator_response_invalid",
+		mayHaveApplied: true,
+	});
 });
