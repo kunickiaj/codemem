@@ -29,6 +29,7 @@ it("says which losses an admin can still undo", () => {
 	const review = {
 		preview,
 		projects: null,
+		teams: null,
 		refusedHere: [],
 		replacedDeviceIds: [],
 		keptOwnEntries: [],

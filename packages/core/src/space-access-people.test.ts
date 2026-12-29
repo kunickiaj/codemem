@@ -223,6 +223,91 @@ describe("a Team that another admin edits after the review", () => {
 	});
 });
 
+/** The coordinator's answers, with `teams` in a preview replaced, or left out as in an older one. */
+function previewsWithTeams(teams?: unknown[]) {
+	const send = coordinator.fetch.getMockImplementation();
+	coordinator.fetch.mockImplementation(async (url, init) => {
+		const response = (await send?.(url, init)) as Response;
+		if (!String(url).endsWith("/audience/preview")) return response;
+		const { teams: _, ...body } = await response.json();
+		return Response.json(teams ? { ...body, teams } : body, { status: response.status });
+	});
+}
+
+describe("a coordinator that checks an added Team in the save, or doesn't", () => {
+	it.each([
+		["lists no Teams", undefined],
+		["leaves the added Team out", [{ team_id: "other", roster: null }]],
+	])("refuses to add a Team when the preview %s", async (_what, teams) => {
+		await wholeTeam();
+		previewsWithTeams(teams);
+		await expect(review({ addTeamIds: [TEAM.teamId] })).rejects.toMatchObject({
+			code: "coordinator_outdated",
+			subjectId: TEAM.teamId,
+		});
+		expect(saves()).toBe(0);
+	});
+
+	it("still saves everything else with an older coordinator", async () => {
+		await wholeTeam();
+		await save({ addTeamIds: [TEAM.teamId] });
+		previewsWithTeams();
+		await save({ addTeamIds: [TEAM.teamId], addDeviceIds: ["tablet"] });
+		await save({ removeTeamIds: [TEAM.teamId], addIdentityIds: [ADA] });
+		expect(entries()).toEqual(["device bob", "device old", "device tablet", `identity ${ADA}`]);
+	});
+
+	it("shows the people whom the digest covers, not those of a later read", async () => {
+		await wholeTeam();
+		const send = coordinator.fetch.getMockImplementation();
+		let previews = 0;
+		coordinator.fetch.mockImplementation(async (url, init) => {
+			const response = (await send?.(url, init)) as Response;
+			// The first preview only finds the devices that the Team covers.
+			const isReal = String(url).endsWith("/audience/preview") && ++previews === 2;
+			if (isReal) await storeRoster(coordinator, TEAM, { people: [ADA, "bob-person"] });
+			return response;
+		});
+		const { reviewed, space } = await review({ addTeamIds: [TEAM.teamId] });
+		expect(space.addedTeams).toMatchObject([{ identityIds: [ADA] }]);
+		expect(await saveSpaceAccess(context(), reviewed, CONFIRMED)).toMatchObject([
+			{ state: "not_saved", error: { code: "team_changed" } },
+		]);
+	});
+
+	it("doesn't call a save without an answer saved when the Team is another one now", async () => {
+		await wholeTeam();
+		const { reviewed } = await review({ addTeamIds: [TEAM.teamId] });
+		const send = coordinator.fetch.getMockImplementation();
+		coordinator.fetch.mockImplementation(async (url, init) => {
+			const response = (await send?.(url, init)) as Response;
+			if (!String(url).endsWith("/audience/reviewed-projects")) return response;
+			await reviewedOnly("laptop", "phone");
+			throw new TypeError("fetch failed");
+		});
+		expect(await saveSpaceAccess(context(), reviewed, CONFIRMED)).toMatchObject([
+			{ state: "unknown" },
+		]);
+	});
+
+	it("saves nothing when the Team changes after the client's last look at it", async () => {
+		await wholeTeam();
+		const { reviewed } = await review({ addTeamIds: [TEAM.teamId] });
+		const before = entries();
+		const send = coordinator.fetch.getMockImplementation();
+		coordinator.fetch.mockImplementation(async (url, init) => {
+			if (String(url).endsWith("/audience/reviewed-projects"))
+				await reviewedOnly("laptop", "phone");
+			return (await send?.(url, init)) as Response;
+		});
+		expect(await saveSpaceAccess(context(), reviewed, CONFIRMED)).toMatchObject([
+			{ state: "not_saved", error: { code: "audience_plan_changed" } },
+		]);
+		expect(saves()).toBe(1);
+		expect(entries()).toEqual(before);
+	});
+});
+
 describe("a device that its Team hasn't reviewed", () => {
 	/** The Space is shared with the Team, and the old device gets its record afterwards. */
 	async function lateRecord() {

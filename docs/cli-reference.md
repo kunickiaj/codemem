@@ -342,7 +342,9 @@ Run it on an enrolled device that has the admin secret.
   person. Devices that they cover are then no longer listed on their own, so removing
   the person from the Team ends their access. To keep a device listed on its own as
   well, name it with `--add-device`. A device without an ownership record isn't
-  covered, and keeps its own access.
+  covered, and keeps its own access. Adding a Team needs a coordinator on 0.55 that
+  checks the Team again while it saves. With an older one, the command saves nothing
+  and asks you to update the coordinator.
 - `--remove-team <team>` and `--remove-person <person>` stop sharing. Devices that had
   access only through the Team or person lose it for good. Name those that should stay
   with `--add-device` in the same command.
