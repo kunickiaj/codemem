@@ -406,9 +406,57 @@ describe("what stops the adoption of a group", () => {
 	});
 });
 
-describe("the Teams' rosters", () => {
-	const onlyTeam = ({ teams }: AdoptionPlan) => teams[0];
+const onlyTeam = ({ teams }: AdoptionPlan) => teams[0];
 
+/** As it is stored for a device that the coordinator can't tie to a person. */
+const exclusionOf = (deviceId: string) => ({
+	deviceId,
+	keyFingerprint: "0".repeat(64),
+	ownershipBindingId: "no-ownership-record",
+	decision: "excluded",
+});
+
+describe("exclusions from a Team", () => {
+	it.each([
+		["has no ownership record", { ownershipBindingId: null, ownerIdentityId: null }],
+		["belongs to another coordinator's record", { ownerCoordinatorId: "coordinator-b" }],
+		["has a key that doesn't match its record", { keyFingerprint: OLD_KEY }],
+	])("keeps an exclusion of a device that %s, on any admin device", async (_what, changes) => {
+		const choice = (decision: "included" | "excluded") => [{ deviceId: "laptop", decision }];
+		const enrollments = [enrolled("laptop", changes), enrolled("desktop")];
+		const result = await plan({ enrollments, spaces: [] }, [
+			exported([], { spaces: [], teams: [exportedTeam({ choices: choice("included") })] }),
+			exported([], {
+				deviceId: "admin-2",
+				spaces: [],
+				teams: [exportedTeam({ state: "inactive", choices: choice("excluded") })],
+			}),
+		]);
+
+		expect(result.stops).toEqual([]);
+		expect(onlyTeam(result)).toMatchObject({
+			contents: { deviceChoices: [exclusionOf("laptop")] },
+			reviewsLeftOff: [],
+		});
+	});
+
+	it("stops when a Team would have more choices than an edit can hold", async () => {
+		const excluded = (count: number) => {
+			const choices = Array.from({ length: count }, (_, index) => ({
+				deviceId: `gone-${index}`,
+				decision: "excluded" as const,
+			}));
+			return [exported([], { teams: [exportedTeam({ choices })] })];
+		};
+
+		expect((await plan({}, excluded(500))).stops).toEqual([]);
+		expect((await plan({}, excluded(501))).stops).toEqual([
+			{ kind: "too_large", what: "reviews", count: 501, limit: 500 },
+		]);
+	});
+});
+
+describe("the Teams' rosters", () => {
 	it("puts people with an ownership record on the roster, and lists the others", async () => {
 		const exports = [
 			exported([], {
@@ -439,6 +487,7 @@ describe("the Teams' rosters", () => {
 				deviceMode: "reviewed_allowlist",
 				memberIdentityIds: ["person-gone", "person-laptop"],
 				deviceChoices: [
+					exclusionOf("gone"),
 					{ deviceId: "laptop", keyFingerprint, ownershipBindingId, decision: "included" },
 				],
 			},
@@ -447,7 +496,7 @@ describe("the Teams' rosters", () => {
 				{ identityId: "person-phone", reason: "removal_not_recorded" },
 				{ identityId: "person-unknown", reason: "no_ownership_record" },
 			],
-			reviewsLeftOff: ["desktop", "gone"],
+			reviewsLeftOff: ["desktop"],
 			deniedForGood: [],
 		});
 	});

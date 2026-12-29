@@ -112,7 +112,7 @@ when an export ends that device's access.
 |---|---|
 | `stops` | Why the group can't be adopted yet. The other fields are worked out either way, so one preview lists every stop |
 | `spaces` | For each active Space: who keeps access (`entries`), who loses it for good and why (`endings`), who is refused for good (`denied_for_good`), and who a Team still has to review (`waiting_for_review`) |
-| `teams` | The roster that each Team would get, and the people and reviews that it can't store yet |
+| `teams` | The roster that each Team would get, and the people and inclusions that it can't store yet |
 | `archived_spaces` | How many Spaces aren't active. The adoption gives them no audience, so they can't become active afterwards |
 | `group_state` | `open` or `frozen` |
 | `digest` | Changes when anything that the preview was worked out from changes. The time of an export doesn't count |
@@ -124,6 +124,11 @@ when an export ends that device's access.
   the Team through `POST /v1/admin/team-group-bindings`. That gives and ends no access on the
   coordinator.
 - `spaces_not_checked` counts the Spaces that an export lacks, and names the first 20.
+- **A roster has every device that an admin device excludes from the Team**, also one that isn't
+  enrolled or has no ownership record. Such a choice has the `ownership_binding_id`
+  `no-ownership-record` and a `key_fingerprint` of 64 zeros. It keeps the device out after sign-in,
+  until an admin includes the device. An inclusion of such a device is listed in
+  `reviews_left_off` instead, and an admin can include the device after it has signed in.
 - All facts come from one transaction or D1 batch.
 
 | Error | Meaning |

@@ -6,6 +6,7 @@ import {
 	addSpace,
 	audienceRun,
 	bindTeam,
+	claimDevice,
 	removePerson,
 	revoke,
 	snapshot,
@@ -26,7 +27,7 @@ import {
 import { commitBackend } from "./coordinator-space-audience-commit-test-harness.js";
 import { planSpaceAudience, readSpaceAudience } from "./coordinator-space-audience-plan.js";
 import { TeamGroupBindingOperations } from "./coordinator-team-group-bindings.js";
-import { readTeamRoster } from "./coordinator-team-roster-plan.js";
+import { planTeamRoster, readTeamRoster } from "./coordinator-team-roster-plan.js";
 
 type Device = Awaited<ReturnType<AudienceContext["device"]>>;
 type Result = Awaited<ReturnType<typeof commitGroupAdoption>>;
@@ -298,6 +299,73 @@ function registerRemovedPerson(run: AdopterRun) {
 	);
 }
 
+/** Adopts a group whose Team excludes a device without an owner, and one that isn't enrolled. */
+async function adoptWithExclusions(adopter: Adopter, deviceMode: string) {
+	const { db, scope, backend, review, device } = adopter;
+	const { groupId } = scope;
+	const member = await device("a-member", { membership: true });
+	const { identityId } = member;
+	const out = await device("b-out", { identityId, omitBinding: true });
+	const teamId = `${db.prefix}-team`;
+	await bindTeam(db, groupId, teamId);
+	const records = exportedTeam(teamId, {
+		deviceMode,
+		memberIdentityIds: [identityId],
+		choices: [
+			{ deviceId: member.deviceId, decision: "included" },
+			{ deviceId: out.deviceId, decision: "excluded" },
+			{ deviceId: `${db.prefix}-c-later`, decision: "excluded" },
+		],
+	});
+	committed(await commitGroupAdoption(backend, await review([exportFor(adopter, [], [records])])));
+
+	await claimDevice(adopter, out);
+	await device("c-later", { identityId });
+	return { member, out, team: { groupId, teamId } };
+}
+
+function registerExclusions(run: AdopterRun) {
+	it.each(["person_all_devices", "reviewed_allowlist"])(
+		"keeps a device excluded that gets its owner after the adoption, with %s",
+		(deviceMode) =>
+			run(async (adopter) => {
+				const { scope, backend } = adopter;
+				const { member, team } = await adoptWithExclusions(adopter, deviceMode);
+
+				const entries = [member.entry, { kind: "team", teamId: team.teamId }] as const;
+				const edit = { groupId: scope.groupId, scopeId: scope.scopeId, revision: 1, entries };
+				expect(await planSpaceAudience(backend, edit)).toMatchObject({
+					plan: { gains: [], loses: [], unchanged: [member.deviceId] },
+				});
+			}),
+	);
+
+	it("keeps the exclusion when the Team changes to all devices, until an admin lifts it", () =>
+		run(async (adopter) => {
+			const { db, scope, backend } = adopter;
+			const { out, team } = await adoptWithExclusions(adopter, "reviewed_allowlist");
+			await db.query(
+				"INSERT INTO coordinator_space_audience_entries VALUES (?, 'team', ?, NULL, NULL)",
+				scope.scopeId,
+				team.teamId,
+			);
+			const roster = await readTeamRoster(backend, team);
+			if (roster.kind === "refused" || !roster.contents) throw new Error("no roster");
+			const contents = { ...roster.contents, deviceMode: "person_all_devices" as const };
+			expect(await planTeamRoster(backend, { ...team, revision: 1, contents })).toMatchObject({
+				plan: { spaces: [{ gains: [], loses: [] }] },
+			});
+
+			const ownershipBindingId = `${out.deviceId}-later`;
+			const included = { ...out.entry, ownershipBindingId, decision: "included" as const };
+			const others = contents.deviceChoices.filter(({ deviceId }) => deviceId !== out.deviceId);
+			const lifted = { ...contents, deviceChoices: [...others, included] };
+			expect(
+				await planTeamRoster(backend, { ...team, revision: 1, contents: lifted }),
+			).toMatchObject({ plan: { spaces: [{ gains: [out.deviceId], loses: [] }] } });
+		}));
+}
+
 function registerDenials(run: AdopterRun) {
 	it("stores what an admin device refuses for good, for the Space and for the Team", () =>
 		run(async (adopter) => {
@@ -539,6 +607,7 @@ export function registerGroupAdoptionCommitTests(run: AdopterRun) {
 	registerAfterwards(run);
 	registerTeamConnection(run);
 	registerRemovedPerson(run);
+	registerExclusions(run);
 	registerDenials(run);
 	registerRepeatedDenial(run);
 	registerRefusedDevices(run);
