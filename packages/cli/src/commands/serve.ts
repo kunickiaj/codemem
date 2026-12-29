@@ -808,6 +808,7 @@ function createServeCoordinatorMaintenanceDependencies(
 			}),
 		reconcileConfiguredCoordinatorEnrollment: server.reconcileConfiguredCoordinatorEnrollment,
 		convertLegacyPairingAssignments: server.convertLegacyPairingAssignmentsOperation,
+		refreshTeamRosters: (store) => server.refreshTeamRosterCopies(store),
 		refreshRefusedAccess: ({ db, dbPath }) =>
 			refreshRefusedAccess({ db, dbPath, config: readCodememConfigFile() }),
 		reconcileRecipientPolicyProjects: async (store, options) => {
@@ -858,6 +859,8 @@ export async function runServeCoordinatorMaintenance(
 		convertLegacyPairingAssignments: (
 			store: MemoryStore,
 		) => Promise<{ status: string; waitingReason: string | null }>;
+		/** Reads the Teams of adopted groups again, for this device's copy. */
+		refreshTeamRosters?: (store: MemoryStore) => Promise<void>;
 		/** Keeps the check for refused devices that status and the Viewer read. */
 		refreshRefusedAccess?: (store: MemoryStore) => Promise<void>;
 	},
@@ -872,7 +875,8 @@ export async function runServeCoordinatorMaintenance(
 		limit: 3,
 		signal: options.signal,
 	});
-	// Before the failures below, which end the turn.
+	// Before the failures below, which end the turn. The check reads what the first one records.
+	await dependencies.refreshTeamRosters?.(store);
 	await dependencies.refreshRefusedAccess?.(store);
 	if (projectShares.failed > 0) {
 		throw new Error(

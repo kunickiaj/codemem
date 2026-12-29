@@ -100,7 +100,7 @@ it("records nothing before the coordinator has the include", async () => {
 	const seen: unknown[] = [];
 	const answer = globalThis.fetch;
 	vi.stubGlobal("fetch", (...request: Parameters<typeof fetch>) => {
-		seen.push(recorded());
+		if (coordinator.membersOf(scope).length === 0) seen.push(recorded());
 		return answer(...request);
 	});
 
@@ -141,7 +141,7 @@ const afterCommit = (meanwhile: () => unknown) => {
 	});
 };
 
-it("doesn't record an include that a newer exclusion replaced", async () => {
+it("records a newer exclusion in place of the saved include", async () => {
 	const reviewed = await reviewInclude();
 	afterCommit(() => decideInTeam(coordinator, { ...team, deviceId: "device-c" }, "excluded"));
 
@@ -149,7 +149,7 @@ it("doesn't record an include that a newer exclusion replaced", async () => {
 		state: "saved",
 		unrecorded: ["device-c"],
 	});
-	expect(recorded()).toBeNull();
+	expect(recorded()).toBe("excluded");
 });
 
 it("doesn't record an include that would start sharing a Space it didn't show", async () => {

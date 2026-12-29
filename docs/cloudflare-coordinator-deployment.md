@@ -347,12 +347,16 @@ an invitation in that check, reports the invitation as on hold, and tries again 
 that reports no state predates adoption, so its invitations still make members, unless the admin device has already
 seen the group as adopted.
 
-Another admin device doesn't learn that a person was added. If it refuses the devices of a person who is in the
-Team, for example because the person was removed from another Team, run the same `add-person` command on it, or
-choose **Record on this device** in its Viewer. In a Team that takes reviewed devices only, include the person's
-devices there too. This helps only with Projects that the admin device already records as shared with the Team. An
-adoption keeps those records, and no admin device adds new ones after it, so for other Projects that device keeps
-refusing.
+In an adopted group, each device with the coordinator admin secret keeps a copy of the group's Teams: the people,
+the removals, the device choices, and the Spaces that name each Team. The sync service reads them again on its
+regular turn, about every two minutes by default. The device also reads a Team after it saves a change to it. It
+takes over new people and device choices into its own Team records, so an admin doesn't have to repeat a change on
+another device. The copy is a file beside the database whose name ends in `.team-rosters.json`. Only the owner of
+the database can read it, and deleting it is safe: the next read writes it again.
+
+An admin device can still refuse the devices of a person who is in the Team, for example because the person was
+removed from another Team. The device lets them through only for Projects that it already records as shared with
+the Team. An adoption keeps those records, and no admin device adds new ones after it.
 
 Removals take effect only on admin devices that run a version that reads them. Admin devices on 0.50.0-beta.2 or
 earlier ignore the list: they can still add a removed person back from an accepted invitation, and they keep
