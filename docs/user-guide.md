@@ -978,7 +978,7 @@ Google account details (name, email, and picture) appear only on a device that h
 
 If these controls are absent, management is not currently available for this device and coordinator. Check status before retrying; do not use an external Google workaround or an operator credential.
 
-If the coordinator reports an Identity mismatch, conflict, revoked link, or required review, ask the coordinator operator to resolve it; the card does not merge or repair identities.
+If the coordinator reports an Identity mismatch, conflict, or revoked link, ask the coordinator operator to resolve it; the card does not merge or repair identities. A device under review, for example one that Team setup already recorded, offers **Sign in with Google**. The coordinator decides after you sign in with Google. If it refuses, the card names the next step.
 
 Use **Cancel linking** to ask to stop an in-progress request. Status updates continue if the cancellation request fails. An unknown outcome can still finish later; use **Check status** when it becomes available.
 
@@ -1051,7 +1051,16 @@ runs as its default Identity. For an Identity's first link, use
 
 Signing in doesn't include the device in any Team. Afterwards an admin still has
 to include it in each Team the confirmation page lists under **Teams without
-access yet**, and in each of your Teams that takes reviewed devices only.
+access yet**, and in each of your Teams that takes reviewed devices only. The
+device does get the Projects shared with you directly, and those of your Teams
+that take all of your devices.
+
+If Team setup already recorded the device, **My Account** says **Sign in with
+Google to connect this device to your account**, and you can use these steps.
+codemem 0.55.0 and newer offer this. A device that Team setup excluded stays
+excluded from that Team after you sign in. In a group whose sharing the
+coordinator doesn't manage yet, a Project shared with that Team and also with you
+directly can still reach the device from other members.
 
 #### Check the device first
 
@@ -1210,7 +1219,8 @@ upgrade and live rollout are separate operator steps.
 
 When available, **Review account ownership** appears in **My Account** only for a
 review-required, conflicting, or mismatched account state. It does not use the
-computer username or create a new Identity.
+computer username or create a new Identity. If the card also offers **Sign in with
+Google**, try that first. It needs no operator access.
 
 This state often follows an upgrade from the older model, where each install created
 its own Identity. Each machine then claimed your other devices under its own ID, so

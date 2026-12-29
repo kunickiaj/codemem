@@ -302,10 +302,15 @@ it("offers recovered-owner sign-in for NULL enrollments and the default local ac
 	});
 });
 
-it.each(["no-owner", "owner-unlinked"])(
-	"refuses null-authority sign-in with real review status and %s",
-	async (mode) => {
-		// Arrange: an ordinary review-required device needs a current, linked, verified owner.
+it.each([
+	// No saved owner: Team setup can leave a device like this, and Google proof decides.
+	{ mode: "no-owner", offered: true, status: 202 },
+	// A saved owner without a linked account has nothing to sign in to.
+	{ mode: "owner-unlinked", offered: false, status: 409 },
+])(
+	"handles null-authority sign-in with real review status and $mode",
+	async ({ mode, offered, status }) => {
+		// Arrange
 		const f = await recoveryFixture();
 		if (mode === "owner-unlinked") {
 			f.retain("identity-a");
@@ -346,12 +351,13 @@ it.each(["no-owner", "owner-unlinked"])(
 			authority: null,
 		});
 
-		// Assert: neither local enrollment nor an unlinked owner authorizes a switch.
-		expect(view).toMatchObject({ canSignIn: false, canLink: false });
+		// Assert: starting sign-in never links, and only Google proof can switch the device.
+		expect(view).toMatchObject({ canSignIn: offered, canLink: false });
 		expect(view).not.toHaveProperty("signIn");
-		expect(own).toMatchObject({ canSignIn: false, canLink: false });
-		expect(response.status).toBe(409);
-		expect(rebind).not.toHaveBeenCalled();
+		expect(own).toMatchObject({ canSignIn: offered, canLink: false });
+		expect(response.status).toBe(status);
+		await Promise.resolve();
+		expect(rebind).toHaveBeenCalledTimes(offered ? 1 : 0);
 		expect(f.link).not.toHaveBeenCalled();
 	},
 );

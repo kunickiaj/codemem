@@ -335,7 +335,8 @@ async function signFinal(
 
 /**
  * Finalize once, and once more after a `retry` refusal. Anything not clearly
- * committed or refused is resolved by reading status.
+ * committed or refused is resolved by reading status. Two `retry` refusals mean
+ * neither request committed, and nothing else sends finalize.
  */
 async function finalize(
 	c: Connection,
@@ -343,6 +344,7 @@ async function finalize(
 	body: { completion: string; signature: string },
 ): Promise<DeviceRebindOutcome> {
 	const path = `${ROOT}/${encodeURIComponent(pending.attemptId)}/finalize`;
+	let retries = 0;
 	for (let tries = 0; tries < 2; tries += 1) {
 		let reply: Reply;
 		try {
@@ -356,8 +358,11 @@ async function finalize(
 		const reason = refusal(reply);
 		if (reason && reason !== "retry") return { kind: "refused", reason };
 		if (reason !== "retry") break;
+		retries += 1;
 	}
-	return resolve(c, pending);
+	const resolved = await resolve(c, pending);
+	if (resolved.kind === "unknown" && retries === 2) return { kind: "refused", reason: "retry" };
+	return resolved;
 }
 
 async function resolve(c: Connection, pending: DeviceRebindPending): Promise<DeviceRebindOutcome> {

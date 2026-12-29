@@ -34,9 +34,11 @@ export function MyAccountOwnerRecovery({
 	return (
 		<>
 			{needsRecovery(view) || flow.open || flow.result ? (
-				<button ref={trigger} type="button" className="settings-button" onClick={flow.show}>
-					Review account ownership
-				</button>
+				<div className="peer-actions">
+					<button ref={trigger} type="button" className="settings-button" onClick={flow.show}>
+						Review account ownership
+					</button>
+				</div>
 			) : null}
 			<RadixDialog
 				open={loading}

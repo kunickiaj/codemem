@@ -452,3 +452,93 @@ describe("My Account after a sign-in", () => {
 		);
 	});
 });
+
+describe("My Account sign-in on a device under review", () => {
+	const underReview = (patch: Partial<AccountView> = {}) =>
+		status({
+			canSignIn: true,
+			canLink: false,
+			blockedReason: "review_required",
+			remote: {
+				kind: "status",
+				coordinatorId: "coordinator-one",
+				identityId: null,
+				authority: null,
+				identityMatches: false,
+				state: "review_required",
+				account: null,
+			},
+			...patch,
+		});
+	const failed = (failure: NonNullable<AccountOperation["failure"]>) =>
+		signInOperation({ state: "failed", failure, finishedAt: "2026-01-01T00:01:00Z" });
+	const starts = () =>
+		transport.mock.calls.filter(([url]) => String(url).endsWith("link-operations"));
+
+	it("offers Sign in with Google and starts it", async () => {
+		// Arrange
+		view = underReview();
+		await show();
+		// Act
+		await act(async () => {
+			button("Sign in with Google")?.click();
+		});
+		await settle();
+		// Assert
+		expect(starts()).toHaveLength(1);
+		expect(JSON.parse(String(starts()[0][1]?.body))).toMatchObject({
+			intent: "sign_in",
+			authority: null,
+		});
+	});
+
+	it("says what sign-in does instead of asking for a coordinator check", async () => {
+		// Arrange
+		view = underReview();
+		// Act
+		await show();
+		// Assert
+		expect(summary()).toBe(
+			"Sign in with Google to connect this device to your account. If the device needs to switch Identities, you’ll confirm first.",
+		);
+		expect(mount.textContent).not.toContain("What to check before linking");
+	});
+
+	it.each([
+		["sign_in_unavailable", "Ask the person who runs the coordinator to check this device."],
+		["device_already_bound", "Ask the person who runs the coordinator to check this device."],
+		["current_identity_linked", "Sign in with that account instead"],
+		["account_not_linked", "link it on a device that uses your Identity"],
+		["sign_in_not_confirmed", "didn’t change. Try signing in again."],
+	] as const)("names a next step it can take after %s", async (failure, text) => {
+		// Arrange
+		view = underReview({ operation: failed(failure) });
+		// Act
+		await show();
+		// Assert: linking to the current Identity isn't available here.
+		expect(summary()).toContain(text);
+		expect(mount.textContent).not.toContain("current Identity instead");
+		expect(mount.textContent).not.toContain("to connect this device to your account");
+		expect(button("Link this account")).toBeUndefined();
+		expect(button("Sign in with Google")?.disabled).toBe(false);
+	});
+
+	it("shows the command that fixes an unsafe state directory", async () => {
+		// Arrange
+		view = status({
+			canSignIn: false,
+			canLink: false,
+			blockedReason: "review_required",
+			remote: {
+				kind: "unavailable",
+				code: "account_owner_association_invalid",
+				message:
+					"/home/fixture/.codemem is writable by other users. Run `chmod go-w /home/fixture/.codemem`, then try again.",
+			},
+		});
+		// Act
+		await show();
+		// Assert
+		expect(summary()).toContain("chmod go-w /home/fixture/.codemem");
+	});
+});

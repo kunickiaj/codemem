@@ -955,8 +955,25 @@ describe("sign in with Google", () => {
 		},
 	);
 
-	it.each(["review_required", "conflict"] as const)(
-		"refuses null authority in %s without a verified linked owner",
+	it("starts on a device the coordinator has under review", async () => {
+		// Arrange: Team setup already recorded the device, so status reports no Identity.
+		const runner = vi.fn(rebind);
+		const f = await fixture({ rebind: runner });
+		f.readRemoteStatus.mockResolvedValue(remote("review_required"));
+		// Act
+		const response = await f.request(
+			PATH,
+			"POST",
+			JSON.stringify({ ...JSON.parse(signIn), authority: null }),
+		);
+		// Assert: the coordinator decides after Google proof.
+		expect(response.status).toBe(202);
+		await vi.waitFor(() => expect(runner).toHaveBeenCalledOnce());
+		expect(f.link).not.toHaveBeenCalled();
+	});
+
+	it.each(["conflict", "revoked"] as const)(
+		"refuses to start sign-in on a %s account",
 		async (state) => {
 			// Arrange
 			const runner = vi.fn(rebind);

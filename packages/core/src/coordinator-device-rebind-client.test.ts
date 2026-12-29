@@ -360,15 +360,30 @@ const refusedReply = (reason: string, status: number) =>
 	new Response(JSON.stringify({ error: "device_rebind_refused", reason }), { status });
 
 describe("device rebind client edge cases", () => {
-	it("repeats finalize once after a retry refusal, then reads status", async () => {
-		// Arrange: the coordinator asks to retry twice without committing.
+	it("repeats finalize once after a retry refusal, then reports the refusal", async () => {
+		// Arrange: the coordinator refuses twice, so neither request committed.
 		const f = await clientFixture();
 		f.transport.finalize = async () => refusedReply("retry", 409);
 		// Act
 		const outcome = await runDeviceRebind(options(f).input);
 		// Assert
-		expect(outcome).toMatchObject({ kind: "unknown" });
+		expect(outcome).toEqual({ kind: "refused", reason: "retry" });
 		expect(f.paths.filter((path) => path.endsWith("/finalize"))).toHaveLength(2);
+	});
+
+	it("keeps the outcome unknown when the request after a retry refusal gets no answer", async () => {
+		// Arrange: only the first request is known not to have committed.
+		const f = await clientFixture();
+		let sent = 0;
+		f.transport.finalize = async () => {
+			sent += 1;
+			if (sent === 1) return refusedReply("retry", 409);
+			throw new TypeError("connection lost");
+		};
+		// Act
+		const outcome = await runDeviceRebind(options(f).input);
+		// Assert
+		expect(outcome).toMatchObject({ kind: "unknown" });
 	});
 
 	it("returns a finalize refusal that needs the person to act", async () => {

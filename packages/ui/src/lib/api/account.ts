@@ -41,6 +41,7 @@ export type AccountOperation = {
 		| "current_identity_linked"
 		| "device_already_bound"
 		| "daily_limit"
+		| "sign_in_not_confirmed"
 		| "sign_in_unavailable"
 		| "switch_pending"
 		| "bind_unconfirmed";
@@ -89,7 +90,7 @@ export type AccountView = {
 	remote:
 		| { kind: "not_checked" }
 		| { kind: "unsupported" }
-		| { kind: "unavailable"; code: string }
+		| { kind: "unavailable"; code: string; message?: string }
 		| {
 				kind: "status";
 				coordinatorId: string;

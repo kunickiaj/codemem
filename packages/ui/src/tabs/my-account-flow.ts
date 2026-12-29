@@ -450,6 +450,14 @@ function startTarget(view: AccountView, intent: AccountIntent): StartTarget | nu
 	const signIn = intent === "sign_in" ? view.signIn : undefined;
 	if (signIn) return signIn;
 	const remote = view.remote;
+	// A review reports no Identity; the coordinator decides after Google proof.
+	if (
+		intent === "sign_in" &&
+		remote.kind === "status" &&
+		remote.state === "review_required" &&
+		view.contextId
+	)
+		return { contextId: view.contextId, coordinatorId: remote.coordinatorId, authority: null };
 	if (
 		remote.kind !== "status" ||
 		!expectedRemoteStates(intent).includes(remote.state) ||
