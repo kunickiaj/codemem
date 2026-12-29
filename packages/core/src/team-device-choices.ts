@@ -153,21 +153,26 @@ function requireRoster(view: TeamRosterAccessView): TeamRosterContents {
 
 /**
  * As the coordinator reads the choices: an exclusion holds whatever the device's key and owner
- * are now, and an inclusion only for the key and owner it was made for.
+ * are now, and an inclusion only for the key and owner it was made for. An inclusion for another
+ * key or owner stops the coordinator from saving the Team's Spaces until it is reviewed again.
  */
 function stateOf(device: Owned, contents: TeamRosterContents): TeamDevice["state"] {
 	const choice = contents.deviceChoices.find((row) => row.deviceId === device.deviceId);
 	if (choice?.decision === "excluded") return "excluded";
-	const isAboutNow =
-		choice?.ownershipBindingId === device.ownershipBindingId &&
-		choice?.keyFingerprint === device.keyFingerprint;
-	if (isAboutNow) return "included";
+	if (choice) {
+		const isAboutNow =
+			choice.ownershipBindingId === device.ownershipBindingId &&
+			choice.keyFingerprint === device.keyFingerprint;
+		return isAboutNow ? "included" : "not_reviewed";
+	}
 	return contents.deviceMode === "person_all_devices" ? "included" : "not_reviewed";
 }
 
 function teamDevices(view: TeamRosterAccessView): TeamDevices {
 	const contents = requireRoster(view);
+	// The roster keeps a removed person's ID and says separately that they were removed.
 	const members = new Set(contents.memberIdentityIds);
+	for (const removed of view.removedIdentityIds) members.delete(removed);
 	return {
 		revision: view.revision,
 		deviceMode: contents.deviceMode,

@@ -155,6 +155,29 @@ describe("a Team's devices in an adopted group", () => {
 		expect(await states()).toMatchObject({ phone: "included" });
 	});
 
+	it("asks for a review again of an inclusion made for another key", async () => {
+		await save(exclude("phone"));
+		await save(include("phone"));
+		coordinator.db.exec(
+			`UPDATE coordinator_team_device_choices SET key_fingerprint = '${"0".repeat(64)}'
+			 WHERE device_id = 'phone'`,
+		);
+		expect(await states()).toMatchObject({ phone: "not_reviewed" });
+		await save(include("phone"));
+		expect(await states()).toMatchObject({ phone: "included" });
+	});
+
+	it("leaves out the devices of a removed person", async () => {
+		coordinator.db
+			.prepare(
+				`INSERT INTO coordinator_team_member_removals(group_id, team_id, identity_id, removed_at)
+				 VALUES (?, ?, 'phone-person', 'then')`,
+			)
+			.run(GROUP, TEAM.teamId);
+		expect(await states()).toEqual({});
+		await expect(review(include("phone"))).rejects.toMatchObject({ code: "device_not_in_team" });
+	});
+
 	it("has nothing to save for a choice that is already made", async () => {
 		await expect(review(include("phone"))).resolves.toMatchObject({
 			roster: null,
