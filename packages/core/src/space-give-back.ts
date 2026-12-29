@@ -14,10 +14,10 @@ import {
 	type RefusedHere,
 	readLocalCheck,
 	refusedHere,
-	SpaceAccessChangeError,
 	type SpaceAccessContext,
 	type SpaceSaveOutcome,
 } from "./space-access-edit.js";
+import { SpaceAccessChangeError } from "./space-access-entries.js";
 
 export interface SpaceGiveBackReview {
 	readonly preview: SpaceGiveBackPreview;

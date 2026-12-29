@@ -7,10 +7,10 @@ import { type AdoptedCoordinator, adoptedCoordinator } from "./adopted-coordinat
 import {
 	type AccessReview,
 	reviewSpaceAccess,
-	type SpaceAccessChange,
 	type SpaceAccessContext,
 	saveSpaceAccess,
 } from "./space-access-edit.js";
+import type { SpaceAccessChange } from "./space-access-entries.js";
 import { GROUP_ID as GROUP, NOW, PROJECT, quarantinedTeam } from "./team-recovery-test-fixtures.js";
 import { initTestSchema } from "./test-utils.js";
 
@@ -179,7 +179,7 @@ it("saves nothing in any Space while this device refuses one of the devices", as
 	await expect(saveSpaceAccess(context, reviewed, CONFIRMED)).rejects.toMatchObject({
 		code: "device_refused_here",
 		scopeId: SPACE,
-		deviceId: "device-b",
+		subjectId: "device-b",
 	});
 	expect(saves()).toBe(0);
 });
@@ -425,17 +425,17 @@ it.each<[string, Partial<SpaceAccessChange>, object]>([
 	[
 		"a device that isn't enrolled",
 		{ addDeviceIds: ["device-x"] },
-		{ code: "device_not_enrolled", deviceId: "device-x" },
+		{ code: "device_not_enrolled", subjectId: "device-x" },
 	],
 	[
 		"taking out a device without an entry",
 		{ removeDeviceIds: ["device-b"] },
-		{ code: "device_without_entry", deviceId: "device-b" },
+		{ code: "device_without_entry", subjectId: "device-b" },
 	],
 	[
 		"adding and taking out the same device",
 		{ addDeviceIds: ["device-a"], removeDeviceIds: ["device-a"] },
-		{ code: "device_added_and_removed", deviceId: "device-a" },
+		{ code: "added_and_removed", subjectId: "device-a" },
 	],
 ])("refuses a change with %s", async (_what, changes, expected) => {
 	await expect(review(change(changes))).rejects.toMatchObject({ scopeId: SPACE, ...expected });

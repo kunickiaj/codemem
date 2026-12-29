@@ -116,6 +116,8 @@ const PROBLEMS: Record<string, string> = {
 	device_owner_changed:
 		"a device in this Space may have a new owner. Run the command again to see it",
 	device_refused_here: "this device refuses another device that would get access",
+	device_needs_review:
+		"another device in the Space would lose access, because nobody has reviewed it in its Team",
 };
 
 const entryLine = ({ scopeId, deviceId }: SpaceDevice, spaces: Names) =>

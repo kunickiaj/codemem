@@ -283,6 +283,8 @@ A preview and a commit return these lists of device IDs:
   happens when a device gets an ownership record, and its person is already on the roster of a Team
   with `reviewed_allowlist`. An admin can include the device in the Team before the next edit. A
   device of a person who was removed from the Team is listed too, but can't be included any more.
+  The coordinator accepts such an edit. The CLI and the Viewer don't send it unless the admin takes
+  the device out by name.
 - When the stored audience can't be worked out, `needs_review` is `null` and `needs_review_problem`
   has the `problem` and the `subject_id`. When the Teams' data is too large to read, the problem is
   `team_unavailable`, and the subject is one of the Space's Teams.

@@ -3,7 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { type AdoptedCoordinator, adoptedCoordinator } from "./adopted-coordinator-test-fixture.js";
+import {
+	type AdoptedCoordinator,
+	adoptedCoordinator,
+	giveOwner,
+	storeRoster,
+} from "./adopted-coordinator-test-fixture.js";
 import { isAdoptedCoordinatorGroup } from "./coordinator-adopted-groups.js";
 import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
 import type { OwnEntryDecision } from "./own-space-entries.js";
@@ -183,6 +188,28 @@ it("removes the person and ends the access of their devices", async () => {
 	expect(isTeamMemberRemoved(db, team, "ada")).toBe(true);
 	expect(coordinator.membersOf("work")).toEqual(["other", "unknown"]);
 	expect(coordinator.membersOf("family")).toEqual(["other"]);
+});
+
+it("takes out an own entry in a Space that is shared with the Team as well", async () => {
+	for (const deviceId of ["laptop", "phone"]) giveOwner(coordinator, deviceId, "ada");
+	coordinator.db
+		.prepare("INSERT INTO coordinator_team_group_bindings VALUES (?, ?, 'then', 'admin')")
+		.run(team, GROUP);
+	await storeRoster(coordinator, { groupId: GROUP, teamId: team }, { people: ["ada"] });
+	coordinator.db
+		.prepare(
+			"INSERT INTO coordinator_space_audience_entries VALUES ('work', 'team', ?, NULL, NULL)",
+		)
+		.run(team);
+	const preview = await ready();
+	// The Team still gives the devices access before the removal.
+	expect(preview.ownEntries?.spaces[1]).toMatchObject({ scopeId: "work", loses: [] });
+
+	expect(await commit(preview, decide(preview))).toMatchObject({
+		state: "removed",
+		ownEntries: { complete: true, remaining: [] },
+	});
+	expect(coordinator.membersOf("work")).toEqual(["other", "unknown"]);
 });
 
 it("keeps what the admin kept, and says so", async () => {

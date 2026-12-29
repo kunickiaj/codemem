@@ -3,6 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect, ensureDeviceIdentity, MemoryStore, verifySignature } from "@codemem/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	addTeam,
+	giveOwner,
+	storeRoster,
+} from "../../../core/src/adopted-coordinator-test-fixture.js";
 import { createCoordinatorApp } from "../../../core/src/coordinator-api.js";
 import { setupStore } from "../../../core/src/coordinator-auth-store-test-fixtures.js";
 import { deviceKey } from "../../../core/src/coordinator-device-headless-link-test-fixtures.js";
@@ -135,6 +140,7 @@ type Answer = Record<string, unknown> & {
 	revision?: number;
 	gains?: unknown[];
 	staysRemoved?: unknown[];
+	needsReview?: unknown[];
 	inventory?: string;
 	digest?: string;
 	projects?: string[] | null;
@@ -477,6 +483,36 @@ function intercept(
 		return (await answer(url, init)) ?? app.request(url, init);
 	});
 }
+
+describe("a device that its Team hasn't reviewed", () => {
+	it("stops a save about another device, and can be taken out by the person", async () => {
+		const { laptop, phone, selfId, remote, access } = await coordinator();
+		const device = { deviceId: selfId, dbPath: store.dbPath, keysDir: join(directory, "keys") };
+		const adopted = { db: remote.db, target: { remoteUrl: URL, adminSecret: SECRET, device } };
+		const team = { groupId: GROUP, teamId: "team-a" };
+		addTeam(adopted, { ...team, deviceId: phone.deviceId, scopeIds: [] });
+		await storeRoster(adopted, team, {
+			deviceMode: "reviewed_allowlist",
+			people: ["phone-person"],
+			choices: { [phone.deviceId]: "included" },
+		});
+		remote.db.exec(
+			`INSERT INTO coordinator_space_audience_entries VALUES ('${SPACE}', 'team', 'team-a', NULL, NULL)`,
+		);
+		giveOwner(adopted, laptop.deviceId, "phone-person");
+
+		const other = await review([laptop.deviceId, phone.deviceId]);
+		expect(other.preview.needsReview).toMatchObject([{ name: "Laptop" }]);
+		const refused = await call(`${ONE}/commit`, confirmed(other));
+		expect([refused.status, refused.body.error]).toEqual([409, "space_access_device_needs_review"]);
+		expect(access()).toEqual([laptop.deviceId]);
+
+		const without = await review([phone.deviceId]);
+		expect(without.preview.needsReview).toEqual([]);
+		expect((await call(`${ONE}/commit`, confirmed(without))).status).toBe(200);
+		expect(access()).toEqual([phone.deviceId]);
+	});
+});
 
 describe("the Projects filed in a Space", () => {
 	it("are in the preview, by name, and the save takes them as reviewed", async () => {

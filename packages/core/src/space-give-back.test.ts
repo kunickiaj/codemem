@@ -93,7 +93,7 @@ it("names a device that this device refuses, and never saves it", async () => {
 	});
 	await expect(saveSpaceGiveBack(context(), before, confirmation)).rejects.toMatchObject({
 		code: "device_refused_here",
-		deviceId: "phone",
+		subjectId: "phone",
 	});
 	expect(coordinator.membersOf("space-a")).toEqual(["laptop"]);
 });

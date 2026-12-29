@@ -1,27 +1,37 @@
 import { countSharingRecords } from "./adoption-refusal-export.js";
 import {
-	type AccessDevice,
 	coordinatorCommitSpaceAudienceAction,
 	coordinatorCommitSpaceAudienceWithProjectsAction,
 	coordinatorPreviewSpaceAudienceAction,
 	coordinatorReadSpaceAudienceAction,
+	coordinatorReadTeamRosterAction,
 	type SpaceAccessTarget,
 	type SpaceAudienceEditInput,
 	type SpaceAudiencePreview,
 	type SpaceAudienceView,
 } from "./coordinator-access-edit-client.js";
-import type { CoordinatorAudienceEntry } from "./coordinator-audience-derivation.js";
+import type { MissingReview } from "./coordinator-audience-derivation.js";
 import type { FiledProject } from "./coordinator-filed-projects.js";
 import {
 	type AccessAdminTarget,
 	CoordinatorAccessEditError,
 } from "./coordinator-signed-admin-request.js";
+import type { TeamRosterContents } from "./coordinator-team-roster.js";
 import type { Database } from "./db.js";
 import { scopeDeviceRefusals } from "./scope-device-admission.js";
 import type { ScopeRefusal } from "./scope-refusal.js";
+import {
+	addedPeople,
+	hasSameEntries,
+	namedWithoutEntry,
+	ownEntryDevices,
+	planEntries,
+	type SpaceAccessChange,
+	SpaceAccessChangeError,
+} from "./space-access-entries.js";
 
 /*
- * The one way for an admin device to change which devices have their own entry in a Space of an
+ * The one way for an admin device to change which devices, people and Teams have a Space of an
  * adopted group. The coordinator can't see what this device refuses, so this device applies its
  * own rule before it saves. No option skips that.
  */
@@ -32,15 +42,19 @@ export interface SpaceAccessContext {
 	readonly db: Database;
 }
 
-export interface SpaceAccessChange extends SpaceAccessTarget {
-	readonly addDeviceIds: readonly string[];
-	/** Taking a device out of a Space is permanent. */
-	readonly removeDeviceIds: readonly string[];
-}
-
 export interface RefusedHere {
 	readonly deviceId: string;
 	readonly refusals: readonly ScopeRefusal[];
+}
+
+/** Who can get the Space through a Team, now and later. */
+export interface SharedTeam {
+	readonly teamId: string;
+	readonly deviceMode: TeamRosterContents["deviceMode"];
+	/** The people on its roster who weren't removed. */
+	readonly identityIds: readonly string[];
+	/** The roster's own, which every edit moves, also one that only includes a device. */
+	readonly rosterRevision: number;
 }
 
 export interface SpaceAccessReview {
@@ -51,6 +65,24 @@ export interface SpaceAccessReview {
 	 * doesn't list them: the save then checks no Projects.
 	 */
 	readonly projects: readonly FiledProject[] | null;
+	/** Devices whose own entry a new Team or person replaces. */
+	readonly replacedDeviceIds: readonly string[];
+	/**
+	 * Devices that keep an entry of their own next to a new Team or person. Removing somebody from
+	 * the Team doesn't end that access. Empty when the change adds neither.
+	 */
+	readonly keptOwnEntries: readonly {
+		readonly deviceId: string;
+		/** Without one, no Team or person can cover the device. */
+		readonly hasOwnershipRecord: boolean;
+	}[];
+	/** The Teams that the change adds. */
+	readonly addedTeams: readonly SharedTeam[];
+	/**
+	 * Devices that would lose access only because nobody has reviewed them in this Team, and that
+	 * the change doesn't take out by name. Nothing is saved while this names a device.
+	 */
+	readonly needsReview: readonly MissingReview[];
 	/** The devices that this device's rule looks at: each new entry, and all who gain access. */
 	readonly checkedDeviceIds: readonly string[];
 	/** Nothing is saved while this names a device. */
@@ -72,77 +104,6 @@ export type SpaceSaveOutcome = { readonly scopeId: string } & (
 	| { readonly state: "not_started" }
 );
 
-export type SpaceAccessProblem =
-	| "nothing_to_change"
-	| "device_added_and_removed"
-	| "device_not_enrolled"
-	/** The device can still have access through a person or a Team. */
-	| "device_without_entry"
-	| "device_refused_here"
-	| "upgrade_confirmation_required";
-
-export class SpaceAccessChangeError extends Error {
-	constructor(
-		readonly code: SpaceAccessProblem,
-		readonly scopeId: string,
-		readonly deviceId?: string,
-	) {
-		super(code);
-		this.name = "SpaceAccessChangeError";
-	}
-}
-
-type DeviceEntry = Extract<CoordinatorAudienceEntry, { kind: "device" }>;
-
-const isEntryOf = (deviceId: string) => (entry: CoordinatorAudienceEntry) =>
-	entry.kind === "device" && entry.deviceId === deviceId;
-
-const entryFor = ({ deviceId, keyFingerprint, ownershipBindingId }: AccessDevice): DeviceEntry => ({
-	kind: "device",
-	deviceId,
-	keyFingerprint,
-	ownershipBindingId,
-});
-
-const isSameEntry = (a: DeviceEntry, b: CoordinatorAudienceEntry | undefined) =>
-	b?.kind === "device" &&
-	a.deviceId === b.deviceId &&
-	a.keyFingerprint === b.keyFingerprint &&
-	a.ownershipBindingId === b.ownershipBindingId;
-
-function requireEntries(view: SpaceAudienceView, change: SpaceAccessChange): void {
-	const { scopeId, addDeviceIds, removeDeviceIds } = change;
-	for (const deviceId of removeDeviceIds) {
-		if (addDeviceIds.includes(deviceId))
-			throw new SpaceAccessChangeError("device_added_and_removed", scopeId, deviceId);
-		if (!view.entries.some(isEntryOf(deviceId)))
-			throw new SpaceAccessChangeError("device_without_entry", scopeId, deviceId);
-	}
-}
-
-/** The entries that are new, or that name another key or owner than the stored one. */
-function newEntries(view: SpaceAudienceView, change: SpaceAccessChange): DeviceEntry[] {
-	return [...new Set(change.addDeviceIds)].flatMap((deviceId) => {
-		const device = view.devices.find((row) => row.deviceId === deviceId);
-		if (!device) throw new SpaceAccessChangeError("device_not_enrolled", change.scopeId, deviceId);
-		const entry = entryFor(device);
-		return isSameEntry(entry, view.entries.find(isEntryOf(deviceId))) ? [] : [entry];
-	});
-}
-
-function editFrom(view: SpaceAudienceView, change: SpaceAccessChange) {
-	requireEntries(view, change);
-	const added = newEntries(view, change);
-	if (added.length === 0 && change.removeDeviceIds.length === 0)
-		throw new SpaceAccessChangeError("nothing_to_change", change.scopeId);
-	const replaced = new Set([...added.map(({ deviceId }) => deviceId), ...change.removeDeviceIds]);
-	const kept = view.entries.filter(
-		(entry) => entry.kind !== "device" || !replaced.has(entry.deviceId),
-	);
-	const { groupId, scopeId, revision } = view;
-	return { added, edit: { groupId, scopeId, revision, entries: [...kept, ...added] } };
-}
-
 /** Which of these devices this device's own rule keeps out of the Space. */
 export function refusedHere(
 	db: Database,
@@ -155,19 +116,93 @@ export function refusedHere(
 	});
 }
 
+/**
+ * The devices that the added Teams and people admit, as the coordinator works it out for a Space
+ * with only them in it. The preview of the real change shows any difference.
+ */
+async function coveredDevices(
+	target: AccessAdminTarget,
+	{ groupId, scopeId, revision }: SpaceAudienceView,
+	change: SpaceAccessChange,
+): Promise<ReadonlySet<string>> {
+	const entries = addedPeople(change);
+	if (entries.length === 0) return new Set();
+	const only = await coordinatorPreviewSpaceAudienceAction(target, {
+		groupId,
+		scopeId,
+		revision,
+		entries,
+	});
+	return new Set([...only.gains, ...only.unchanged, ...only.staysRemoved]);
+}
+
+async function readAddedTeams(
+	target: AccessAdminTarget,
+	groupId: string,
+	teamIds: readonly string[],
+): Promise<SharedTeam[]> {
+	const teams: SharedTeam[] = [];
+	for (const teamId of new Set(teamIds)) {
+		const roster = await coordinatorReadTeamRosterAction(target, { groupId, teamId });
+		if (!roster.contents) continue;
+		const { deviceMode, memberIdentityIds } = roster.contents;
+		const removed = new Set(roster.removedIdentityIds);
+		const identityIds = memberIdentityIds.filter((id) => !removed.has(id));
+		teams.push({ teamId, deviceMode, identityIds, rosterRevision: roster.revision });
+	}
+	return teams;
+}
+
+function keptOwnEntries(
+	{ devices }: SpaceAudienceView,
+	edit: SpaceAudienceEditInput,
+): SpaceAccessReview["keptOwnEntries"] {
+	const records = new Map(devices.map((row) => [row.deviceId, row.ownershipBindingId]));
+	return ownEntryDevices(edit).map((deviceId) => ({
+		deviceId,
+		hasOwnershipRecord: (records.get(deviceId) ?? null) !== null,
+	}));
+}
+
+const missingReviews = (
+	{ lostAccess }: SpaceAudiencePreview,
+	{ removeDeviceIds }: SpaceAccessChange,
+): MissingReview[] =>
+	lostAccess
+		.filter(({ reason, deviceId }) => {
+			const isNamed = removeDeviceIds.includes(deviceId);
+			return reason === "device_not_reviewed" && !isNamed;
+		})
+		.map(({ deviceId, entryId }) => ({ deviceId, teamId: entryId }));
+
 async function reviewSpace(
 	{ target, db }: SpaceAccessContext,
 	change: SpaceAccessChange,
 ): Promise<SpaceAccessReview> {
 	const view = await coordinatorReadSpaceAudienceAction(target, change);
-	const { added, edit } = editFrom(view, change);
+	const addsPeople = addedPeople(change).length > 0;
+	// Finds what is wrong with the change before the coordinator is asked about it.
+	const uncovered = planEntries(view, change, new Set());
+	const planned =
+		addsPeople && !change.keepOwnEntries
+			? planEntries(view, change, await coveredDevices(target, view, change))
+			: uncovered;
+	const { edit, isUnchanged, newDeviceIds, replacedDeviceIds } = planned;
+	const nothing = new SpaceAccessChangeError("nothing_to_change", change.scopeId);
+	if (isUnchanged && !addsPeople && change.removeDeviceIds.length === 0) throw nothing;
 	const preview = await coordinatorPreviewSpaceAudienceAction(target, edit);
-	const named = added.map(({ deviceId }) => deviceId);
-	const checkedDeviceIds = [...new Set([...named, ...preview.gains])].sort();
+	const kept = namedWithoutEntry(view, change).find((id) => !preview.loses.includes(id));
+	if (kept) throw new SpaceAccessChangeError("device_without_entry", change.scopeId, kept);
+	if (isUnchanged && preview.gains.length === 0 && preview.loses.length === 0) throw nothing;
+	const checkedDeviceIds = [...new Set([...newDeviceIds, ...preview.gains])].sort();
 	return {
 		edit,
 		preview,
 		projects: preview.projects,
+		replacedDeviceIds,
+		keptOwnEntries: addsPeople ? keptOwnEntries(view, edit) : [],
+		addedTeams: await readAddedTeams(target, change.groupId, change.addTeamIds ?? []),
+		needsReview: missingReviews(preview, change),
 		checkedDeviceIds,
 		refusedHere: refusedHere(db, edit, checkedDeviceIds),
 	};
@@ -195,20 +230,21 @@ function requireAdmitted(db: Database, { edit, checkedDeviceIds }: SpaceAccessRe
 		throw new SpaceAccessChangeError("device_refused_here", edit.scopeId, refused.deviceId);
 }
 
-const entryKeys = (entries: readonly CoordinatorAudienceEntry[]) =>
-	entries
-		.map((entry) => {
-			if (entry.kind === "identity") return JSON.stringify([entry.kind, entry.identityId]);
-			if (entry.kind === "team") return JSON.stringify([entry.kind, entry.teamId]);
-			return JSON.stringify([
-				entry.kind,
-				entry.deviceId,
-				entry.keyFingerprint,
-				entry.ownershipBindingId,
-			]);
-		})
-		.sort()
-		.join();
+/**
+ * Another admin can have changed an added Team since the review without changing who has access
+ * now, only who can get it later. The coordinator's digest doesn't cover that.
+ */
+async function requireSameTeams(
+	target: AccessAdminTarget,
+	{ edit, addedTeams }: SpaceAccessReview,
+): Promise<void> {
+	const teamIds = addedTeams.map(({ teamId }) => teamId);
+	const now = await readAddedTeams(target, edit.groupId, teamIds);
+	const changed = addedTeams.find(
+		(team, index) => JSON.stringify(team) !== JSON.stringify(now[index]),
+	);
+	if (changed) throw new SpaceAccessChangeError("team_changed", edit.scopeId, changed.teamId);
+}
 
 /** Whether exactly the devices that the preview named have access. */
 function hasReviewedAccess({ members }: SpaceAudienceView, preview: SpaceAudiencePreview): boolean {
@@ -257,8 +293,7 @@ async function outcomeWithoutAnswer(
 		// At the old revision, the request can still be on its way. At a later one, it can have been
 		// saved before somebody else's edit.
 		if (view.revision !== edit.revision + 1) return { scopeId, state: "unknown", error };
-		if (entryKeys(view.entries) !== entryKeys(edit.entries))
-			return { scopeId, state: "not_saved", error };
+		if (!hasSameEntries(view.entries, edit.entries)) return { scopeId, state: "not_saved", error };
 		if (!hasReviewedAccess(view, preview)) return { scopeId, state: "unknown", error };
 		if (!(await hasReviewedProjects(target, review, view)))
 			return { scopeId, state: "unknown", error };
@@ -294,6 +329,7 @@ async function saveSpace(
 ): Promise<SpaceSaveOutcome> {
 	const { scopeId } = review.edit;
 	try {
+		await requireSameTeams(target, review);
 		requireAdmitted(db, review);
 		await commitReviewed(target, review, confirmation);
 		return { scopeId, state: "saved" };
@@ -309,8 +345,8 @@ async function saveSpace(
 
 /**
  * Saves what the admin reviewed, one Space after another, and stops at the first one that isn't
- * saved. It throws before it saves anything when this device refuses a device in any of the
- * Spaces, or when a confirmation is missing. With `answerRequired`, a save that got no answer
+ * saved. It throws before it saves anything when, in any of the Spaces, this device refuses a
+ * device, a device needs a review, or a confirmation is missing. With `answerRequired`, a save that got no answer
  * stays `unknown`: reading the Space can't tell this save from another admin's identical one.
  */
 export async function saveSpaceAccess(
@@ -321,6 +357,13 @@ export async function saveSpaceAccess(
 ): Promise<readonly SpaceSaveOutcome[]> {
 	for (const review of spaces) {
 		requireAdmitted(context.db, review);
+		const [unreviewed] = review.needsReview;
+		if (unreviewed)
+			throw new SpaceAccessChangeError(
+				"device_needs_review",
+				review.edit.scopeId,
+				unreviewed.deviceId,
+			);
 		if (review.preview.needsUpgradeConfirmation && !confirmation.adminDevicesUpgraded)
 			throw new SpaceAccessChangeError("upgrade_confirmation_required", review.edit.scopeId);
 	}

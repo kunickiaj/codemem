@@ -1927,14 +1927,17 @@ export {
 	type AccessReview,
 	type RefusedHere,
 	reviewSpaceAccess,
-	type SpaceAccessChange,
-	SpaceAccessChangeError,
+	type SharedTeam,
 	type SpaceAccessContext,
-	type SpaceAccessProblem,
 	type SpaceAccessReview,
 	type SpaceSaveOutcome,
 	saveSpaceAccess,
 } from "./space-access-edit.js";
+export {
+	type SpaceAccessChange,
+	SpaceAccessChangeError,
+	type SpaceAccessProblem,
+} from "./space-access-entries.js";
 export {
 	reviewSpaceGiveBack,
 	type SpaceGiveBackReview,

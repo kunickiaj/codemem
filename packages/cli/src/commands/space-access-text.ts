@@ -2,6 +2,7 @@
 import type {
 	AccessReview,
 	RefusedHere,
+	SharedTeam,
 	SpaceAccessReview,
 	SpaceAudienceView,
 	SpaceGiveBackReview,
@@ -36,6 +37,11 @@ const section = (title: string, lines: readonly string[]) =>
 const teamText = (names: AccessNames, teamId: string | null) =>
 	teamId ? ` (Team ${nameWithId(names.teams, teamId)})` : "";
 
+const reviewLines = (reviews: SpaceAccessReview["needsReview"], names: AccessNames) =>
+	reviews.map(
+		({ deviceId, teamId }) => `${nameWithId(names.devices, deviceId)}${teamText(names, teamId)}`,
+	);
+
 export function refusedHereLines(refused: readonly RefusedHere[], names: AccessNames): string[] {
 	return refused.flatMap(({ deviceId, refusals }) =>
 		refusals.map(
@@ -50,7 +56,10 @@ const canReturn = (losses: readonly Loss[]) =>
 	losses.length > 0 && losses.every(({ permanent }) => !permanent);
 
 function losesLines(review: SpaceAccessReview, names: AccessNames, returning: boolean): string[] {
-	return review.preview.loses.flatMap((deviceId) => {
+	// Those that need a review have a list of their own.
+	const blocked = new Set(review.needsReview.map(({ deviceId }) => deviceId));
+	const loses = review.preview.loses.filter((deviceId) => !blocked.has(deviceId));
+	return loses.flatMap((deviceId) => {
 		const found = review.preview.lostAccess.filter((loss) => loss.deviceId === deviceId);
 		if (canReturn(found) !== returning) return [];
 		const reasons = found.map(({ reason }) => LOST[reason]);
@@ -67,6 +76,47 @@ function projectLines({ projects }: Pick<SpaceAccessReview, "projects">): string
 	if (projects === null) return [];
 	if (projects.length === 0) return ["No Projects are filed in this Space."];
 	return section("Projects filed in this Space:", projects.map(quotedProject));
+}
+
+const LATER_DEVICES: Record<SharedTeam["deviceMode"], string> = {
+	person_all_devices: "A new device of these people gets access when its owner signs in on it.",
+	reviewed_allowlist:
+		"A new device of these people gets access once an admin includes it in the Team.",
+};
+
+export const NEW_DEVICE_OF_PERSON =
+	"A person's new device gets access only when an admin shares the Space with the person again.";
+export const KEEP_WITH_ADD_DEVICE =
+	"To keep a device that would lose access, name it with --add-device in the same command.";
+
+/** Who can get access through each Team that the change adds, now and later. */
+const teamLines = ({ addedTeams }: SpaceAccessReview, names: AccessNames) =>
+	addedTeams.flatMap(({ teamId, deviceMode, identityIds }) => {
+		const people = identityIds.map((id) => nameWithId(names.people, id));
+		return section(`People in Team ${nameWithId(names.teams, teamId)}:`, [
+			...(people.length > 0 ? people : ["nobody"]),
+			LATER_DEVICES[deviceMode],
+		]);
+	});
+
+/** How the devices' own entries change next to a new Team or person. */
+function ownEntryLines(review: SpaceAccessReview, names: AccessNames): string[] {
+	const { replacedDeviceIds, keptOwnEntries } = review;
+	return [
+		...section(
+			"Is covered by the new Team or person now, instead of being listed on its own:",
+			replacedDeviceIds.map((id) => nameWithId(names.devices, id)),
+		),
+		...section(
+			"Stays listed on its own, so removing somebody from a Team doesn't end its access:",
+			keptOwnEntries.map(({ deviceId, hasOwnershipRecord }) => {
+				const name = nameWithId(names.devices, deviceId);
+				return hasOwnershipRecord
+					? name
+					: `${name}: no Team or person can cover it until its owner signs in on it`;
+			}),
+		),
+	];
 }
 
 /** What a change to one Space does. */
@@ -95,8 +145,17 @@ export function spaceReviewText(review: SpaceAccessReview, names: AccessNames): 
 		),
 		...section("This device refuses:", refusedHereLines(refusedHere, names)),
 	];
-	const changes = lines.length > 0 ? lines : ["Nobody gets or loses access."];
-	return [...changes, ...projectLines(review)].join("\n");
+	const needsReview = section(
+		"Would lose access only because nobody has reviewed it in its Team, so nothing can be saved:",
+		reviewLines(review.needsReview, names),
+	);
+	const changes = [...lines, ...needsReview];
+	return [
+		...(changes.length > 0 ? changes : ["Nobody gets or loses access."]),
+		...ownEntryLines(review, names),
+		...teamLines(review, names),
+		...projectLines(review),
+	].join("\n");
 }
 
 export const LOCAL_CHECK: Record<AccessReview["localCheck"], string | null> = {
@@ -160,15 +219,15 @@ export function spaceAccessText(view: SpaceAudienceView, names: AccessNames): st
 	const teams = view.entries.flatMap((entry) =>
 		entry.kind === "team" ? [nameWithId(names.teams, entry.teamId)] : [],
 	);
-	const reviews = (view.needsReview ?? []).map(
-		({ deviceId, teamId }) => `${nameWithId(names.devices, deviceId)}${teamText(names, teamId)}`,
-	);
 	return [
 		...section("Has access:", hasAccess.size > 0 ? devices(hasAccess) : ["no device"]),
 		...section("Is listed, but has no access:", devices(waiting)),
 		...section("Shared with people:", people),
 		...section("Shared with Teams:", teams),
-		...section("Loses access at the next change unless it is reviewed in its Team:", reviews),
+		...section(
+			"Has to be reviewed in its Team, or taken out, before this Space can be changed:",
+			reviewLines(view.needsReview ?? [], names),
+		),
 		...(view.needsReviewProblem
 			? [
 					`The coordinator can't work out the next change: ${plain(view.needsReviewProblem.problem)}.`,
