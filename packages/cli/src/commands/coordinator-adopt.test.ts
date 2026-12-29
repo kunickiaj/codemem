@@ -1,8 +1,14 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type AdoptionPreviewAnswer, CoordinatorAccessEditError, MemoryStore } from "@codemem/core";
-import { afterEach, beforeEach, expect, it, type MockInstance, vi } from "vitest";
+import * as p from "@clack/prompts";
+import {
+	type AdoptionPreviewAnswer,
+	CoordinatorAccessEditError,
+	isAdoptedCoordinatorGroup,
+	MemoryStore,
+} from "@codemem/core";
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { buildCoordinatorCommand } from "./coordinator.js";
 
 const mocks = vi.hoisted(() => ({
@@ -124,7 +130,7 @@ const failure = (status: number, code: string, mayHaveApplied: boolean, planDige
 const adoptedAs = (digest: string) => failure(409, "group_already_adopted", false, digest);
 const withoutDigest = ({ digest: _digest, ...rest }: Record<string, unknown>) => rest;
 
-it("shows the preview, asks twice, and adopts what the preview showed", async () => {
+it("shows the preview, asks, and adopts what the preview showed", async () => {
 	await runInTerminal();
 
 	expect(String(vi.mocked(console.log).mock.calls)).toContain('Space "Work"');
@@ -132,6 +138,7 @@ it("shows the preview, asks twice, and adopts what the preview showed", async ()
 		mocks.confirm.mock.calls.map(([{ message, initialValue }]) => [message, initialValue]),
 	).toEqual([
 		[expect.stringContaining("run 0.55 or newer?"), false],
+		[expect.stringContaining("Have you added the file"), false],
 		[expect.stringContaining("This can't be undone."), false],
 	]);
 	const [target, request] = mocks.preview.mock.calls[0] ?? [];
@@ -153,6 +160,7 @@ it("doesn't ask about admin devices when the coordinator stops those that aren't
 	mocks.refusesOldDevices.mockResolvedValue(true);
 	await runInTerminal();
 	expect(mocks.confirm.mock.calls.map(([{ message }]) => message)).toEqual([
+		expect.stringContaining("Have you added the file"),
 		expect.stringContaining("This can't be undone."),
 	]);
 	expect(notes()).toContain("An admin device that isn't updated may");
@@ -185,6 +193,7 @@ it("sends this device's records as they are after the questions", async () => {
 it.each([
 	["the first question", [false]],
 	["the second question", [true, false]],
+	["the third question", [true, true, false]],
 	["a cancelled prompt", [Symbol("cancel")]],
 ])("changes nothing without a yes to %s", async (_what, answers) => {
 	for (const answer of answers) mocks.confirm.mockResolvedValueOnce(answer);
@@ -308,6 +317,7 @@ it("records removals that only an admin device knows, and adopts what the next p
 	expect(notes()).toContain('person-b, from Team "team-a"');
 	expect(questions()).toEqual([
 		expect.stringContaining("run 0.55 or newer?"),
+		expect.stringContaining("Have you added the file"),
 		expect.stringContaining("Record these removals"),
 		expect.stringContaining("Adopt this group?"),
 	]);
@@ -357,9 +367,10 @@ it("also records the removals of a Team that gets no roster", async () => {
 		],
 	});
 	const onRecord = (identity_id: string) => ({ team_id: "team-b", identity_id });
-	mocks.listRemovals
-		.mockResolvedValueOnce([onRecord("person-c")])
-		.mockResolvedValue([onRecord("person-b"), onRecord("person-c")]);
+	mocks.listRemovals.mockImplementation(async () => [
+		onRecord("person-c"),
+		...(mocks.record.mock.calls.length > 0 ? [onRecord("person-b")] : []),
+	]);
 
 	await runInTerminal(STREAMS, "--export", file);
 
@@ -387,7 +398,7 @@ it("says that the first removals stay when the admin declines the next ones", as
 	mocks.preview
 		.mockResolvedValueOnce(withoutRemovals("person-b"))
 		.mockResolvedValueOnce(withoutRemovals("person-c"));
-	for (const answer of [true, true, false]) mocks.confirm.mockResolvedValueOnce(answer);
+	for (const answer of [true, true, true, false]) mocks.confirm.mockResolvedValueOnce(answer);
 	await runInTerminal();
 	expect(mocks.record).toHaveBeenCalledTimes(1);
 	expect(mocks.commit).not.toHaveBeenCalled();
@@ -397,7 +408,7 @@ it("says that the first removals stay when the admin declines the next ones", as
 
 it("neither records nor adopts when the admin doesn't want to record the removals", async () => {
 	mocks.preview.mockResolvedValue(withoutRemovals("person-b"));
-	mocks.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+	for (const answer of [true, true, false]) mocks.confirm.mockResolvedValueOnce(answer);
 	await runInTerminal();
 	expect(mocks.record).not.toHaveBeenCalled();
 	expect(mocks.commit).not.toHaveBeenCalled();
@@ -429,7 +440,7 @@ it("doesn't adopt when something stops the adoption after the removals are recor
 
 it("says that the group isn't adopted when only the removals were recorded", async () => {
 	mocks.preview.mockResolvedValueOnce(withoutRemovals("person-b"));
-	for (const answer of [true, true, false]) mocks.confirm.mockResolvedValueOnce(answer);
+	for (const answer of [true, true, true, false]) mocks.confirm.mockResolvedValueOnce(answer);
 	await runInTerminal();
 	expect(mocks.commit).not.toHaveBeenCalled();
 	expect(notes()).toContain("The group isn't adopted.");
@@ -453,4 +464,177 @@ it("records nothing outside a terminal", async () => {
 	await run();
 	expect(mocks.record).not.toHaveBeenCalled();
 	expect(String(vi.mocked(console.log).mock.lastCall?.[0])).toContain("asks to record that first");
+});
+
+const PHONE = "device-phone";
+const enrolled = (device_id: string, display_name: string, identity_id: string | null) => ({
+	device_id,
+	display_name,
+	identity_id,
+});
+const removal = { team_id: "team-a", identity_id: "ada", removed_at: "2026-01-01T00:00:00.000Z" };
+const localDb = (sql: string) => {
+	const store = new MemoryStore(join(dir, "mem.sqlite"));
+	store.db.exec(sql);
+	store.close();
+};
+
+/** The coordinator still lists the phone of Ada, who was removed from a Team. */
+function keepPhoneOfAda() {
+	const [space] = ANSWER.spaces;
+	const [entry] = space?.entries ?? [];
+	if (!space || entry?.kind !== "device") throw new Error("no entry");
+	const entries = [entry, { ...entry, deviceId: PHONE, ownershipBindingId: null }];
+	mocks.preview.mockResolvedValue({ ...ANSWER, spaces: [{ ...space, entries }] });
+	mocks.listDevices.mockResolvedValue([
+		enrolled(DEVICE, "Desktop", "me"),
+		enrolled(PHONE, "Phone", "ada"),
+	]);
+	mocks.listRemovals.mockResolvedValue([removal]);
+	localDb(`INSERT INTO actors(actor_id, display_name, is_local, status, created_at, updated_at)
+		VALUES ('ada', 'Ada', 0, 'active', 'then', 'then')`);
+}
+
+describe("devices of people who were removed from a Team", () => {
+	beforeEach(keepPhoneOfAda);
+
+	it("names each one with its Space and person, and asks about them on their own", async () => {
+		await runInTerminal();
+
+		// A device that is off can be turned on after the adoption.
+		expect(mocks.listDevices.mock.calls.every(([{ includeDisabled }]) => includeDisabled)).toBe(
+			true,
+		);
+
+		expect(String(vi.mocked(console.log).mock.lastCall?.[0])).toContain(
+			'These devices belong to people who were removed from a Team, and would have access after the adoption:\n  Phone, of Ada: "Work"',
+		);
+		expect(questions()).toEqual([
+			expect.stringContaining("run 0.55 or newer?"),
+			expect.stringContaining("Have you added the file"),
+			"Give these devices of removed people access?",
+			expect.stringContaining("Adopt this group?"),
+		]);
+		expect(mocks.commit).toHaveBeenCalledTimes(1);
+	});
+
+	it("doesn't adopt the group without a yes to that question", async () => {
+		for (const answer of [true, true, false]) mocks.confirm.mockResolvedValueOnce(answer);
+		await runInTerminal();
+
+		expect(mocks.commit).not.toHaveBeenCalled();
+		expect(notes()).toContain("Nothing was changed.");
+		expect(notes()).toContain("codemem coordinator domain revoke");
+	});
+
+	it("finds a device whose owner only this device knows", async () => {
+		mocks.listDevices.mockResolvedValue([enrolled(PHONE, "Phone", null)]);
+		localDb(`INSERT INTO identity_devices(device_id, identity_id, display_name, status, provenance,
+			 revision, migration_state, idempotency_key, created_at, updated_at)
+			 VALUES ('${PHONE}', 'ada', 'Phone', 'active', 'test', 'r', 'user_managed', 'k', 'then', 'then')`);
+		await runInTerminal();
+		expect(questions()).toContain("Give these devices of removed people access?");
+	});
+
+	it("doesn't ask when they have no access", async () => {
+		mocks.preview.mockResolvedValue(ANSWER);
+		await runInTerminal();
+		expect(questions()).not.toContain("Give these devices of removed people access?");
+		expect(mocks.commit).toHaveBeenCalledTimes(1);
+	});
+
+	it("stops when another one appears after the questions", async () => {
+		mocks.confirm.mockImplementation(async () => {
+			mocks.listDevices.mockResolvedValue([
+				enrolled(DEVICE, "Desktop", "ada"),
+				enrolled(PHONE, "Phone", "ada"),
+			]);
+			return true;
+		});
+		await runInTerminal();
+		expect(mocks.commit).not.toHaveBeenCalled();
+		expect(notes()).toContain("Something changed since the preview.");
+		expect(process.exitCode).toBe(1);
+	});
+
+	it.each([
+		["the removals", mocks.listRemovals],
+		["the devices", mocks.listDevices],
+	])("neither asks nor adopts when it can't read %s", async (_name, read) => {
+		read.mockRejectedValue(new Error("unreachable"));
+		await runInTerminal();
+		expect(mocks.confirm).not.toHaveBeenCalled();
+		expect(mocks.commit).not.toHaveBeenCalled();
+		expect(process.exitCode).toBe(1);
+	});
+
+	it("only names them outside a terminal", async () => {
+		await run();
+		expect(String(vi.mocked(console.log).mock.lastCall?.[0])).toContain("Phone, of Ada");
+		expect(mocks.confirm).not.toHaveBeenCalled();
+		expect(mocks.commit).not.toHaveBeenCalled();
+	});
+});
+
+describe("somebody removed while the adoption is saved", () => {
+	beforeEach(keepPhoneOfAda);
+
+	it("names access that nobody was asked about, when somebody was removed meanwhile", async () => {
+		await runInTerminal();
+		expect(notes()).toContain("The coordinator now manages who is in this group's Spaces.");
+		expect(notes()).not.toContain("while the group was adopted");
+		expect(process.exitCode).toBeUndefined();
+
+		mocks.commit.mockImplementation(async () => {
+			mocks.listRemovals.mockResolvedValue([removal, { ...removal, identity_id: "me" }]);
+			return { commitId: "commit" };
+		});
+		await runInTerminal();
+		expect(notes()).toContain("You weren't asked about these devices");
+		expect(notes()).toContain('Desktop, of me: "Work"');
+		expect(notes()).toContain(
+			`codemem coordinator domain access group-a space-a --remove-device ${DEVICE}`,
+		);
+		// The admin has said yes to this one.
+		expect(notes()).not.toContain(`--remove-device ${PHONE}`);
+		expect(process.exitCode).toBe(1);
+	});
+
+	it("doesn't report a finished adoption when it can't check again", async () => {
+		const success = vi.spyOn(p.log, "success");
+		mocks.commit.mockImplementation(async () => {
+			mocks.listRemovals.mockRejectedValue(new Error("unreachable"));
+			return { commitId: "commit" };
+		});
+		await runInTerminal();
+		expect(success).not.toHaveBeenCalled();
+		expect(notes()).toContain("The coordinator now manages who is in this group's Spaces.");
+		expect(notes()).toContain("Couldn't check whether somebody was removed from a Team");
+		expect(notes()).toContain("`codemem sync doctor` with the same --db-path and --config options");
+		expect(process.exitCode).toBe(1);
+
+		// The command checks only the groups that this device has seen as adopted.
+		const store = new MemoryStore(join(dir, "mem.sqlite"));
+		const group = { coordinatorUrl: URL, groupId: "group-a" };
+		expect(isAdoptedCoordinatorGroup(store.db, group)).toBe(true);
+		store.close();
+	});
+
+	it("offers no command with an ID that a shell could run", async () => {
+		mocks.listRemovals.mockResolvedValue([]);
+		mocks.listDevices.mockResolvedValue([enrolled("$(id)", "Phone", "ada")]);
+		const [space] = ANSWER.spaces;
+		const [entry] = space?.entries ?? [];
+		mocks.preview.mockResolvedValue({
+			...ANSWER,
+			spaces: [{ ...space, entries: [{ ...entry, deviceId: "$(id)" }] }],
+		});
+		mocks.commit.mockImplementation(async () => {
+			mocks.listRemovals.mockResolvedValue([removal]);
+			return { commitId: "commit" };
+		});
+		await runInTerminal();
+		expect(notes()).toContain("--remove-device <device ID>");
+		expect(notes()).not.toContain("$(id)");
+	});
 });

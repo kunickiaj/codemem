@@ -388,20 +388,30 @@ with the admin secret, run `export-refusals` there and add its file with
 `--export <file>`, once for each file. `--json` prints the coordinator's whole
 answer, described in
 [Preview an adoption](contracts/coordinator-group-access.md#preview-an-adoption).
+Without `--json`, it also names each device of a person who was removed from a Team
+and that would have access after the adoption, with the Space and the person.
 
 Use `codemem coordinator group adopt <group>` to let the coordinator manage who is
 in the group's Spaces. **This can't be undone.** It takes the same options as
 `preview-adoption` and shows the same preview. While something still has to be
 settled, it stops there. Otherwise it asks whether to adopt the group. If the
 coordinator can't stop an older admin device from ending access later, it first asks
-whether every device with the admin secret runs 0.55 or newer. When an admin device
+whether every device with the admin secret runs 0.55 or newer. It then asks whether
+you added the file of every other device with the admin secret, or this is the only
+one, and stops if not. When an admin device
 has a person as removed from a Team and the coordinator doesn't, it asks to record
 the removal first, and then shows the preview again. Without that record, nothing is
 adopted, because the Team could later let in a device of that person that nobody
-reviewed. It adopts exactly
-what it showed: if anything has changed since, nothing is saved. Nobody gets
-access that they didn't have. Outside a terminal and with `--json` it only shows
-the preview.
+reviewed. If devices of removed people would have access, it asks about them in a
+question of their own, because the removal alone no longer makes an admin device
+refuse them after the adoption. People who aren't on a Team's roster afterwards stay
+out until they have signed in and an admin adds them with `team add-person`. If the
+preview has changed since, nothing is saved. Nobody gets access that they didn't
+have. The check and the save are two steps, so it checks removed people's devices
+once more after the save. It names each device of a removed person that you weren't
+asked about, with the Space and the command that ends the access. If it can't check,
+it says so. In both cases it exits with status 1. Outside a terminal and with
+`--json` it only shows the preview.
 
 Use `codemem coordinator team remove-person <team> <person>` on an admin device to
 remove a person from a Team for good. It shows their devices and the Team's unused
