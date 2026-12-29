@@ -214,7 +214,7 @@ it("says how to connect a Team that would get no roster, unless something else s
 	const teams = [
 		{
 			teamId: "t-1",
-			memberIdentityIds: null,
+			contents: null,
 			withoutRoster: "not_bound",
 			peopleLeftOff: [],
 			reviewsLeftOff: [],
