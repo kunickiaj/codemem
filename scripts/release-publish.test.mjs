@@ -33,7 +33,7 @@ function release({ listedAfter = () => 0, held = {}, failures = {}, broken = "no
 			const status = url.includes(broken) ? 503 : 200;
 			return { ok: status === 200, status, arrayBuffer: async () => new ArrayBuffer(1) };
 		}
-		const name = url.slice("https://registry.npmjs.org/".length).replace("%2f", "/");
+		const name = url.slice("https://registry.npmjs.org/".length).replaceAll("%2f", "/");
 		const listed = clock.ms >= (listedAt.get(name) ?? Infinity);
 		const versions = listed ? { [VERSION]: { dist: { tarball: `${url}/x.tgz` } } } : {};
 		return { ok: true, status: 200, json: async () => ({ versions }) };
@@ -165,7 +165,7 @@ describe("release-publish.mjs", () => {
 			`import { readFileSync } from "node:fs";
 			globalThis.fetch = async (url) => {
 				const published = readFileSync("published", "utf8").split("\\n");
-				const name = String(url).split("/").at(-1).replace("%2f", "/");
+				const name = String(url).split("/").at(-1).replaceAll("%2f", "/");
 				const versions = published.includes(name)
 					? { "${VERSION}": { dist: { tarball: "https://registry.npmjs.org/x.tgz" } } }
 					: {};
