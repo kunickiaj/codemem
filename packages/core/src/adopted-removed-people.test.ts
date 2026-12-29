@@ -46,7 +46,35 @@ function row(db: Database, table: string, values: Record<string, unknown>) {
 	).run(...Object.values(values));
 }
 
-function adminDevice(source: Database, index: number): Database {
+/** A Team that an admin made, or one from the Team setup, which reviewed Ada's laptop. */
+type TeamKind = "made by an admin" | "from the Team setup";
+const TEAM_KINDS: TeamKind[] = ["made by an admin", "from the Team setup"];
+
+/** What the Team setup writes about Ada and her laptop. */
+function includeLaptop(db: Database) {
+	db.prepare(
+		`UPDATE policy_teams SET provenance = 'reviewed_team_candidate',
+		 device_eligibility_mode = 'reviewed_allowlist' WHERE team_id = ?`,
+	).run(teamId);
+	const setup = { team_id: teamId, provenance: "reviewed_team_setup", revision: "r", ...dates };
+	row(db, "policy_team_memberships", {
+		identity_id: "ada",
+		role: "member",
+		status: "reviewed_active",
+		migration_state: "completed",
+		idempotency_key: "ada",
+		...setup,
+	});
+	const version = "SELECT assignment_version FROM identity_devices WHERE device_id = 'laptop'";
+	row(db, "policy_team_device_decisions", {
+		device_id: "laptop",
+		decision: "included",
+		assignment_version: db.prepare(version).pluck().get(),
+		...setup,
+	});
+}
+
+function adminDevice(source: Database, index: number, kind: TeamKind): Database {
 	const path = join(directory, `admin-${index}.sqlite`);
 	source.prepare("VACUUM INTO ?").run(path);
 	const db = connect(path);
@@ -63,6 +91,7 @@ function adminDevice(source: Database, index: number): Database {
 		...named,
 		...dates,
 	});
+	if (kind === "from the Team setup") includeLaptop(db);
 	if (index === 0)
 		row(db, "project_recipients", {
 			canonical_project_identity: PROJECT,
@@ -86,7 +115,7 @@ function adminDevice(source: Database, index: number): Database {
 }
 
 /** The laptop is Ada's. The coordinator has no owner for the spare. */
-async function open(spaces: Record<string, string[]>) {
+async function open(spaces: Record<string, string[]>, kind: TeamKind = "made by an admin") {
 	directory = mkdtempSync(join(tmpdir(), "codemem-removed-people-"));
 	const deviceIds = ["laptop", "spare", "desktop"];
 	coordinator = await adoptedCoordinator({ directory, groupId: GROUP, deviceIds, spaces });
@@ -94,7 +123,7 @@ async function open(spaces: Record<string, string[]>) {
 	giveOwner(coordinator, "desktop", "bob");
 	vi.stubEnv("CODEMEM_KEYS_DIR", coordinator.target.device.keysDir);
 	const source = connect(coordinator.target.device.dbPath);
-	admins = [0, 1, 2].map((index) => adminDevice(source, index));
+	admins = [0, 1, 2].map((index) => adminDevice(source, index, kind));
 	source.close();
 }
 
@@ -184,8 +213,8 @@ async function edit(scopeId: string, change: { add?: string[]; remove?: string[]
 beforeEach(() => vi.stubEnv("CODEMEM_SYNC_KEY_STORE", "file"));
 afterEach(() => vi.unstubAllEnvs());
 
-describe("after a person was removed from a Team", () => {
-	beforeEach(() => open({ [HELD]: ["laptop", "spare", "desktop"], [OTHER]: ["laptop"] }));
+describe.each(TEAM_KINDS)("after a person was removed from a Team %s", (kind) => {
+	beforeEach(() => open({ [HELD]: ["laptop", "spare", "desktop"], [OTHER]: ["laptop"] }, kind));
 	afterEach(close);
 
 	it("lets every admin device follow the member list, and lists the same access on each", async () => {
@@ -307,7 +336,9 @@ describe("after a person was removed from a Team", () => {
 		await syncTurn(first, { groupId });
 
 		const laptop = { scopeId: HELD, deviceId: "laptop" };
-		expect([...scopeDeviceRefusals(first, laptop)]).toEqual([{ reason: "person_removed", teamId }]);
+		const removal = { reason: "person_removed", teamId };
+		const setup = kind === "from the Team setup" ? [{ reason: "no_other_access", teamId }] : [];
+		expect([...scopeDeviceRefusals(first, laptop)]).toEqual([...setup, removal]);
 		expect(syncsWith(first, HELD, "laptop")).toBe(false);
 	});
 });
@@ -352,22 +383,32 @@ async function act(step: (typeof STEPS)[number], now: Expected) {
 propTest(
 	"admin devices agree and list exactly the access from before the removal, in any order",
 	{ seed: 165, maxRuns: 20, failureDir: ".tmp/tear-failures", timeout: 60_000, slowCaseMs: null },
-	property(gen.array(gen.constantFrom(...STEPS), { maxLength: 5 }), async (steps) => {
-		await open({ [HELD]: ["laptop", "desktop"], [OTHER]: ["desktop"] });
-		const now: Expected = { isRemoved: false, given: new Map([[HELD, "before"]]), gone: new Set() };
-		try {
-			for (const step of steps) {
-				await act(step, now);
-				const left = [HELD, OTHER].filter((id) => now.isRemoved && now.given.get(id) === "before");
-				for (const db of admins) {
-					await syncTurn(db);
-					for (const id of [HELD, OTHER])
-						expect(syncsWith(db, id, "laptop")).toBe(now.given.has(id));
-					expect(await listed(db)).toEqual(left.map((id) => `laptop in ${id}`));
+	property(
+		gen.constantFrom(...TEAM_KINDS),
+		gen.array(gen.constantFrom(...STEPS), { maxLength: 5 }),
+		async (kind, steps) => {
+			await open({ [HELD]: ["laptop", "desktop"], [OTHER]: ["desktop"] }, kind);
+			const now: Expected = {
+				isRemoved: false,
+				given: new Map([[HELD, "before"]]),
+				gone: new Set(),
+			};
+			try {
+				for (const step of steps) {
+					await act(step, now);
+					const left = [HELD, OTHER].filter(
+						(id) => now.isRemoved && now.given.get(id) === "before",
+					);
+					for (const db of admins) {
+						await syncTurn(db);
+						for (const id of [HELD, OTHER])
+							expect(syncsWith(db, id, "laptop")).toBe(now.given.has(id));
+						expect(await listed(db)).toEqual(left.map((id) => `laptop in ${id}`));
+					}
 				}
+			} finally {
+				close();
 			}
-		} finally {
-			close();
-		}
-	}),
+		},
+	),
 );
