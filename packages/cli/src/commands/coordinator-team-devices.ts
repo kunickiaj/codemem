@@ -33,6 +33,7 @@ import { teamDevicesText, teamReviewText } from "./team-device-text.js";
 import { deviceNames, disputedQuestion, incompleteText, spaceName } from "./team-removal-text.js";
 
 interface Options extends SpaceOptions {
+	include?: string[];
 	keepSpace?: string[];
 }
 
@@ -49,14 +50,18 @@ const COORDINATOR_ERRORS: Record<string, string> = {
 	codemem_update_required:
 		"Nothing was saved. Update codemem on this device, then run the command again.",
 	upgrade_confirmation_required: `The coordinator needs a confirmation that every admin device is updated. ${AGAIN}`,
+	member_removed: "A removed person can't be added again.",
+	audience_evidence_incomplete:
+		"The coordinator doesn't know enough about this person yet. Their device has to sign in first.",
 	invalid_admin_secret: "The coordinator refused the admin secret.",
 };
 
 const CHOICE_ERRORS: Record<TeamChoiceError["code"], (device: string) => string> = {
 	team_without_roster: () =>
 		"The coordinator has no list of people for this Team. Connect the Team with: codemem coordinator team connect",
+	person_removed: () => "This person was removed from the Team and can't be added again.",
 	missing_review: (device) =>
-		`Nothing was saved. ${device} would lose access only because the Team hasn't reviewed it. Include it in the same command as the others, or first remove it from the Space with: codemem coordinator domain access --remove-device`,
+		`Nothing was saved. ${device} would lose access only because the Team hasn't reviewed it. Include it in the same command (add-person takes --include), or first remove it from the Space with: codemem coordinator domain access --remove-device`,
 	decisions_mismatch: () => "The choices don't match what you were shown. Nothing was taken out.",
 	device_changed: (device) =>
 		`${device} has a new owner or key since the preview. Run the command again.`,
@@ -161,6 +166,8 @@ const reviewJson = (review: TeamChoiceReview, options: Options) => ({
 	group_id: review.team.groupId,
 	team_id: review.team.teamId,
 	saved: false,
+	added_identity_id: review.addedIdentityId,
+	waiting_device_ids: review.waitingDeviceIds,
 	choices: (review.roster?.changes ?? []).map((row) => ({
 		device_id: row.deviceId,
 		identity_id: row.identityId,
@@ -297,8 +304,11 @@ function requireKnownSpaces(review: TeamChoiceReview, keep: readonly string[]): 
 		);
 }
 
-const hasNothingToSave = ({ roster, localReviews, ownEntries }: TeamChoiceReview) =>
-	!roster && localReviews.length === 0 && ownEntries.length === 0;
+const hasNothingToSave = (review: TeamChoiceReview) =>
+	!review.roster &&
+	!review.recordsMember &&
+	review.localReviews.length === 0 &&
+	review.ownEntries.length === 0;
 
 /** The preview and the questions have to reach the same person. */
 const isInTerminal = () => [process.stdin, process.stdout, process.stderr].every((s) => s.isTTY);
@@ -334,8 +344,9 @@ async function choose(
 	context: TeamChoiceContext,
 	request: Request,
 	choices: readonly TeamDeviceChoice[],
+	addIdentityId?: string,
 ) {
-	const review = await reviewTeamDeviceChoices(context, request.team, choices);
+	const review = await reviewTeamDeviceChoices(context, request.team, choices, { addIdentityId });
 	if (request.options.json) {
 		if (review.ownEntriesUnread.length > 0) process.exitCode = 1;
 		return console.log(JSON.stringify(reviewJson(review, request.options), null, 2));
@@ -343,7 +354,7 @@ async function choose(
 	if (hasNothingToSave(review))
 		throw new ExportError(
 			"nothing_to_change",
-			"This changes nothing. The device is already as you asked.",
+			"This changes nothing. The Team is already as you asked.",
 			2,
 		);
 	await change(context, review, request);
@@ -415,7 +426,22 @@ const chooseDevices = (
 		return choose(context, request, choices);
 	});
 
+const addPersonCommand = () =>
+	teamCommand("add-person", "Add a person to a Team in an adopted group")
+		.argument("<person>", "person ID")
+		.option("--include <device>", "include this device of the person", collect)
+		.action((team: string, person: string, options: Options) =>
+			run(team, options, (context, request) => {
+				const choices = (options.include ?? []).map((deviceId) => ({
+					deviceId: deviceId.trim(),
+					decision: "included" as const,
+				}));
+				return choose(context, request, choices, person.trim());
+			}),
+		);
+
 export const buildCoordinatorTeamDeviceCommands = (): Command[] => [
+	addPersonCommand(),
 	teamCommand("devices", "Show which devices a Team includes, in an adopted group").action(
 		(team: string, options: Options) => run(team, options, show),
 	),

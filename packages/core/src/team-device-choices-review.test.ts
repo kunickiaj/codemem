@@ -8,6 +8,7 @@ import {
 	addTeam,
 	adoptedCoordinator,
 	decideInTeam,
+	giveOwner,
 } from "./adopted-coordinator-test-fixture.js";
 import {
 	reviewTeamDeviceChoices,
@@ -15,7 +16,12 @@ import {
 	type TeamChoiceContext,
 } from "./team-device-choices.js";
 import { listTeamReviewDevices } from "./team-device-review.js";
-import { bindDevice, GROUP_ID, quarantinedTeam } from "./team-recovery-test-fixtures.js";
+import {
+	bindDevice,
+	GROUP_ID,
+	insertActor,
+	quarantinedTeam,
+} from "./team-recovery-test-fixtures.js";
 
 /* This device's own review of a Team, which a save writes once the coordinator has the choice. */
 
@@ -180,4 +186,72 @@ it("only writes the record when the roster already has the choice", async () => 
 	expect(reviewed).toMatchObject({ roster: null, localReviews: [{ deviceId: "device-c" }] });
 	await saveTeamDeviceChoices(context, reviewed, CONFIRMED);
 	expect(recorded()).toBe("included");
+});
+
+it.each([
+	["this device's cache has", true],
+	["only the coordinator has", false],
+])("doesn't add a person whose device would lose a Space that %s", async (_, isCached) => {
+	insertActor(db, "identity-c");
+	bindDevice(db, "device-d", "identity-c");
+	coordinator = await adoptedCoordinator({
+		directory,
+		groupId: GROUP_ID,
+		deviceIds: ["device-c", "device-d"],
+		spaces: { "scope-engineering": isCached ? [] : ["device-d"] },
+	});
+	const named = { ...team, deviceId: "device-c" };
+	addTeam(coordinator, { ...named, scopeIds: [] });
+	await decideInTeam(coordinator, named, "included");
+	giveOwner(coordinator, "device-d", "identity-c");
+	context = { target: coordinator.target, db };
+	// It has this Space from somewhere else, and the Space holds the Team's Project.
+	if (isCached)
+		db.prepare(
+			`INSERT INTO scope_memberships(scope_id, device_id, updated_at) VALUES (?, ?, 'then')`,
+		).run("scope-engineering", "device-d");
+
+	const reviewed = await reviewTeamDeviceChoices(context, team, [], {
+		addIdentityId: "identity-c",
+	});
+
+	expect(reviewed.missingReviews).toEqual([{ scopeId: "scope-engineering", deviceId: "device-d" }]);
+	await expect(saveTeamDeviceChoices(context, reviewed, CONFIRMED)).rejects.toMatchObject({
+		code: "missing_review",
+	});
+	expect(
+		db.prepare("SELECT 1 FROM policy_team_memberships WHERE identity_id = 'identity-c'").all(),
+	).toEqual([]);
+});
+
+it("doesn't add a person whose device got a Space after the review", async () => {
+	insertActor(db, "identity-c");
+	bindDevice(db, "device-d", "identity-c");
+	coordinator = await adoptedCoordinator({
+		directory,
+		groupId: GROUP_ID,
+		deviceIds: ["device-c", "device-d"],
+		spaces: { "scope-engineering": ["device-d"] },
+	});
+	const access = (status: string) =>
+		coordinator.db.prepare("UPDATE coordinator_scope_memberships SET status = ?").run(status);
+	access("revoked");
+	const named = { ...team, deviceId: "device-c" };
+	addTeam(coordinator, { ...named, scopeIds: [] });
+	await decideInTeam(coordinator, named, "included");
+	giveOwner(coordinator, "device-d", "identity-c");
+	context = { target: coordinator.target, db };
+	const reviewed = await reviewTeamDeviceChoices(context, team, [], {
+		addIdentityId: "identity-c",
+	});
+	expect(reviewed.missingReviews).toEqual([]);
+
+	access("active");
+
+	await expect(saveTeamDeviceChoices(context, reviewed, CONFIRMED)).rejects.toMatchObject({
+		code: "missing_review",
+	});
+	expect(
+		db.prepare("SELECT 1 FROM policy_team_memberships WHERE identity_id = 'identity-c'").all(),
+	).toEqual([]);
 });

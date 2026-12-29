@@ -107,6 +107,9 @@ export function TeamAccessOutcome({
 	return (
 		<>
 			<p className="small">Access that ended through the Team: {ended.ended}</p>
+			{ended.isTruncated ? (
+				<p className="small">There may be more. Check each Space's access.</p>
+			) : null}
 			<Listed
 				items={lost.map((loss) => {
 					const named = names.get(`${loss.scopeId} ${loss.deviceId}`);
