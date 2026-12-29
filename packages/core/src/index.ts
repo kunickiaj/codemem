@@ -1728,6 +1728,7 @@ export {
 export * from "./release-discovery.js";
 export { localRemovedDeviceIds } from "./removed-device-local-ids.js";
 export { recheckRemovalFromSharing } from "./removed-device-peers.js";
+export { devicesOfRemovedPeople } from "./removed-people-devices.js";
 export {
 	ReplicationBackfillRunner,
 	runReplicationBackfillPass,
