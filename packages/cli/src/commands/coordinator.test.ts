@@ -226,6 +226,26 @@ describe("coordinator import-invite", () => {
 		expect(process.exitCode).toBe(1);
 	});
 
+	it.each(["team_member", "add_device"])(
+		"says what follows accepting a %s invitation",
+		async (kind) => {
+			const log = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+			mocks.coordinatorImportInviteAction.mockResolvedValueOnce({
+				group_id: "group-a",
+				coordinator_url: "https://coordinator.example.test",
+				status: "accepted",
+				invite_kind: kind,
+			});
+
+			await buildCoordinatorCommand().parseAsync(["invitation", "accept", "invite-value"], {
+				from: "user",
+			});
+
+			const output = log.mock.calls.map(([text]) => String(text)).join("");
+			expect(output).toContain("sign in on this device next");
+		},
+	);
+
 	it("explains how to review and explicitly confirm recipient invitations", async () => {
 		// Arrange
 		mocks.coordinatorImportInviteAction.mockRejectedValueOnce(

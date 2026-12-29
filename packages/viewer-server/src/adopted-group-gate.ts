@@ -248,7 +248,7 @@ export interface AdoptedGroupGateOptions {
 }
 
 /** Of these groups, the ones that are adopted, as far as this device can tell. */
-async function adoptedOf(
+export async function adoptedOf(
 	store: MemoryStore,
 	config: ReturnType<typeof readCoordinatorSyncConfig>,
 	groupIds: string[],

@@ -108,6 +108,8 @@ export type RecipientInvitePreviewRequest =
 export interface RecipientInvitePreviewResult {
 	kind: RecipientInvitationKind;
 	preview: RecipientOnboardingPreviewV1;
+	/** The invitation's group gives access only when an admin does, not on acceptance. */
+	admin_adds_access?: boolean;
 }
 
 export class RecipientPolicyTeamRenameApiError extends Error {

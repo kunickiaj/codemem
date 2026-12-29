@@ -2383,6 +2383,14 @@ function expectReceivedNameNobody(items: Array<{ origin_device_id: string }>): v
 	for (const item of received) expect(item).not.toHaveProperty("resolved_actor_display_name");
 }
 
+/** Answers the invitation preview's question about the group, and leaves the rest to `answer`. */
+function openGroup(answer: typeof fetch): typeof fetch {
+	return async (input, init) =>
+		String(input).endsWith("/scopes")
+			? new Response('{"items":[],"group_access":"open"}')
+			: answer(input, init);
+}
+
 describe("viewer-server", () => {
 	it("serves viewer shell and app bundle with cache-safe headers", async () => {
 		const tmpDir = mkdtempSync(join(tmpdir(), "codemem-viewer-static-cache-"));
@@ -16179,7 +16187,7 @@ describe("viewer-server", () => {
 			const coordinatorBodies: Record<string, unknown>[] = [];
 			const coordinatorUrls: string[] = [];
 			const coordinatorHeaders: Headers[] = [];
-			globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			globalThis.fetch = openGroup(async (input: RequestInfo | URL, init?: RequestInit) => {
 				const url = String(input);
 				const body = JSON.parse(
 					init?.body instanceof Uint8Array
@@ -16227,7 +16235,7 @@ describe("viewer-server", () => {
 					}),
 					{ status: 200 },
 				);
-			}) as typeof fetch;
+			});
 			const { app, ensureStore, cleanup } = createTestApp({ seedDevice: false });
 			try {
 				const store = ensureStore();
