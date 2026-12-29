@@ -187,7 +187,7 @@ A device that knows a group is adopted leaves its memberships to the coordinator
 coordinator can still give access that this device refuses, or removed, for one of these reasons:
 
 - The access was taken away on this device and the coordinator never confirmed it.
-- A Team's setup or a Team recovery left the device out.
+- A Team's setup or a Team recovery excluded the device.
 - The device is excluded in a Team's device review.
 - The device's person was removed from the Team.
 - A person or Team was taken off a Project on this device, and the coordinator never heard of it.

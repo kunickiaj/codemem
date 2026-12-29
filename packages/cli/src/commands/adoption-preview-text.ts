@@ -32,7 +32,7 @@ const listed = (names: ReadonlyMap<string, string>, ids: readonly string[]) =>
 
 const UNDECIDED: Record<string, (team: string) => string> = {
 	not_reviewed: (team) =>
-		`nobody has reviewed it in ${team}. Include it or leave it out in the Team's device review`,
+		`nobody has reviewed it in ${team}. Include or exclude it in the Team's device review`,
 	ending_unfinished: () =>
 		"an admin took it away and the coordinator hasn't confirmed that yet. Let the admin device sync, then try again",
 	team_held: (team) => `${team} is on hold. Finish its recovery or setup first`,
@@ -139,9 +139,9 @@ const ENDINGS: Record<string, string> = {
 	refused_by_coordinator: "removed, blocked or denied on the coordinator",
 	not_enrolled: "no longer enrolled",
 	membership_out_of_date: "its access is out of date and gives it nothing now either",
-	left_out_by_recovery: "left out when the Team was recovered",
-	left_out_by_setup: "left out when the Team was set up",
-	excluded: "left out by an admin",
+	left_out_by_recovery: "excluded when the Team was recovered",
+	left_out_by_setup: "excluded when the Team was set up",
+	excluded: "excluded by an admin",
 	person_removed: "its person was removed from the Team",
 	no_other_access: "its Team doesn't give it this Space",
 };
@@ -179,7 +179,7 @@ const LEFT_OFF: Record<string, string> = {
 };
 
 const DEVICE_MODES = {
-	person_all_devices: "every device of these people, unless an admin left it out",
+	person_all_devices: "every device of these people, unless an admin excluded it",
 	reviewed_allowlist: "only those that an admin includes",
 };
 
@@ -193,7 +193,7 @@ function rosterLines(contents: NonNullable<Team["contents"]>, names: AdoptionNam
 		`  Its devices: ${DEVICE_MODES[deviceMode]}`,
 	];
 	if (included.length > 0) lines.push(`  Included by an admin: ${listed(names.devices, included)}`);
-	if (excluded.length > 0) lines.push(`  Left out by an admin: ${listed(names.devices, excluded)}`);
+	if (excluded.length > 0) lines.push(`  Excluded by an admin: ${listed(names.devices, excluded)}`);
 	return lines;
 }
 

@@ -160,12 +160,12 @@ describe("Team devices", () => {
 		expect(button("Cancel")).toBeDefined();
 	});
 
-	it("offers no change for a device a Team recovery left out", async () => {
+	it("offers no change for a device a Team recovery excluded", async () => {
 		await openDevices({
 			loadDevices: vi.fn().mockResolvedValue([device({ leftOutByRecovery: true })]),
 		});
 
-		expect(document.body.textContent).toContain("Left out by a Team recovery");
+		expect(document.body.textContent).toContain("Excluded by a Team recovery");
 		expect(button("Include greenroom")).toBeUndefined();
 	});
 

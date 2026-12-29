@@ -12,7 +12,7 @@ import { deviceNames, othersLines, projectLines, spaceName } from "./team-remova
 
 const STATE: Record<TeamDevice["state"], string> = {
 	included: "included",
-	excluded: "left out",
+	excluded: "excluded",
 	not_reviewed: "not reviewed, so the Team gives it nothing",
 };
 

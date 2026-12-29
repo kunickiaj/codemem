@@ -33,9 +33,9 @@ const ERROR_COPY: Record<api.TeamDeviceReviewApiError["errorCode"], string> = {
 	device_assignment_changed:
 		"This device was moved to another person since you opened the list. Refresh the list and review it again.",
 	device_left_out_by_recovery:
-		"A Team recovery left this device out, so it can't receive this Team again.",
+		"A Team recovery excluded this device, so it can't receive this Team again.",
 	device_excluded_by_setup:
-		"This Team's setup left this device out, so it can't be included here. Team recovery checks devices against that setup.",
+		"This Team's setup excluded this device, so it can't be included here. Team recovery checks devices against that setup.",
 	team_device_review_failed: "Devices could not be loaded or saved. Try again.",
 };
 
@@ -49,7 +49,7 @@ function deviceLabel(device: Device): string {
 }
 
 function deviceStatus(device: Device): string {
-	if (device.leftOutByRecovery) return "Left out by a Team recovery";
+	if (device.leftOutByRecovery) return "Excluded by a Team recovery";
 	if (device.eligible) return "Receives this Team";
 	if (device.decision === "excluded") return "Excluded";
 	return "Not included";

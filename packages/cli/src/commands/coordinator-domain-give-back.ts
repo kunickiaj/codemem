@@ -111,7 +111,7 @@ async function giveBack(context: SpaceAccessContext, request: SpaceRequest): Pro
 export function buildCoordinatorDomainGiveBackCommand(): Command {
 	const command = new Command("give-back")
 		.configureHelp(helpStyle)
-		.description("Give a Space back to devices that lost it only because a Team left them out")
+		.description("Give a Space back to devices that lost it only because a Team excluded them")
 		.argument("<group>", "group ID")
 		.argument("<scope-id>", "Sharing domain ID")
 		.option("--keys-dir <path>", "signing-key directory");

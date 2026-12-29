@@ -60,7 +60,7 @@ const PROBLEMS: Record<TeamChoiceProblem, string> = {
 };
 
 const OUTDATED_INCLUSION =
-	"Nothing was saved. A Team that a Space names includes a device for another key or owner than it has now. Include or leave out that device in its Team first.";
+	"Nothing was saved. A Team that a Space names includes a device for another key or owner than it has now. Include or exclude that device in its Team first.";
 
 const PERSON_UNKNOWN =
 	"The coordinator doesn't know this person yet. Their device has to sign in first.";

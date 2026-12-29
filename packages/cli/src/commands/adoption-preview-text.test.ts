@@ -104,7 +104,7 @@ it("shows who keeps and who loses each Space, and each Team's roster", () => {
 Space "Work"
   Keeps access: Laptop, Desktop
   Loses access for good:
-    Tablet: left out by an admin (Team "Home")
+    Tablet: excluded by an admin (Team "Home")
     d-9: no longer enrolled
   Can never get access: d-8
   Without access, waiting for a review: d-7
@@ -116,7 +116,7 @@ Team "Home"
   On its roster: Ada
   Its devices: only those that an admin includes
   Included by an admin: Laptop
-  Left out by an admin: Tablet
+  Excluded by an admin: Tablet
   Not on its roster yet: p-2, the coordinator has no ownership record for them
   Reviews that can't be stored yet: Desktop. The coordinator can't tie these devices to a person
   Refuses for good: d-8
