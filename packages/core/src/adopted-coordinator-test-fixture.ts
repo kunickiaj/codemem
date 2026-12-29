@@ -17,6 +17,7 @@ import { initTestSchema } from "./test-utils.js";
 
 const SECRET = "fixture-admin";
 const COORDINATOR = "coordinator";
+const REMOTE_URL = "https://coordinator.invalid";
 
 interface AdoptedGroup {
 	readonly directory: string;
@@ -40,10 +41,11 @@ type Fixture = ReturnType<typeof setupStore>;
 type Run = (sql: string, ...values: unknown[]) => Promise<unknown>;
 
 /** Makes `fetch` ask the coordinator. */
-function answerFetch({ store }: Fixture) {
+function answerFetch({ store }: Fixture, coordinatorId: string) {
 	vi.spyOn(store, "close").mockResolvedValue();
 	const app = createCoordinatorApp({
 		storeFactory: () => store,
+		spaceCoordinatorId: coordinatorId,
 		runtime: { adminSecret: () => SECRET, now: () => new Date().toISOString() },
 		requestVerifier: async (input) =>
 			verifySignature({ ...input, bodyBytes: Buffer.from(input.bodyBytes) }),
@@ -66,9 +68,13 @@ function createAdminDevice(directory: string) {
 	}
 }
 
-async function grantAccess({ store }: Fixture, { groupId, spaces }: AdoptedGroup) {
+async function grantAccess(
+	{ store }: Fixture,
+	{ groupId, spaces }: AdoptedGroup,
+	coordinatorId: string,
+) {
 	for (const [scopeId, members] of Object.entries(spaces)) {
-		await store.createScope({ scopeId, label: scopeId, groupId, coordinatorId: COORDINATOR });
+		await store.createScope({ scopeId, label: scopeId, groupId, coordinatorId });
 		for (const deviceId of members)
 			await store.grantScopeMembership({ scopeId, deviceId, effectId: `${scopeId}-${deviceId}` });
 	}
@@ -96,25 +102,17 @@ async function storeAudiences(
 	}
 }
 
-/**
- * A coordinator with an adopted group, which answers `fetch`, and an admin device that signs. Set
- * `CODEMEM_SYNC_KEY_STORE` to `file` first, and undo the stubs of globals and mocks afterwards.
- */
-export async function adoptedCoordinator(group: AdoptedGroup): Promise<AdoptedCoordinator> {
+async function seedGroup(group: AdoptedGroup, coordinatorId: string) {
 	const fixture = setupStore("SQLite");
 	const { db } = fixture;
-	const fetch = answerFetch(fixture);
+	const fetch = answerFetch(fixture, coordinatorId);
 	const { device, enrollment } = createAdminDevice(group.directory);
 	await fixture.store.createGroup(group.groupId);
 	const keys = group.deviceIds.map((deviceId) => deviceKey(deviceId));
 	for (const key of [enrollment, ...keys]) await fixture.store.enrollDevice(group.groupId, key);
-	await grantAccess(fixture, group);
-	const run: Run = async (sql, ...values) => db.prepare(sql).run(...values);
-	await closeGroup(run, group.groupId, "adopted");
-	const fingerprints = new Map(keys.map((key) => [key.deviceId, key.fingerprint]));
-	await storeAudiences(run, group, fingerprints);
-	return {
-		target: { remoteUrl: "https://coordinator.invalid", adminSecret: SECRET, device },
+	await grantAccess(fixture, group, coordinatorId);
+	const coordinator: AdoptedCoordinator = {
+		target: { remoteUrl: REMOTE_URL, adminSecret: SECRET, device },
 		db,
 		fetch,
 		membersOf: (scopeId: string) =>
@@ -126,6 +124,25 @@ export async function adoptedCoordinator(group: AdoptedGroup): Promise<AdoptedCo
 				.pluck()
 				.all(scopeId) as string[],
 	};
+	return { coordinator, keys };
+}
+
+/** The same as `adoptedCoordinator`, but nobody has adopted the group yet. */
+export async function openCoordinator(group: AdoptedGroup): Promise<AdoptedCoordinator> {
+	return (await seedGroup(group, REMOTE_URL)).coordinator;
+}
+
+/**
+ * A coordinator with an adopted group, which answers `fetch`, and an admin device that signs. Set
+ * `CODEMEM_SYNC_KEY_STORE` to `file` first, and undo the stubs of globals and mocks afterwards.
+ */
+export async function adoptedCoordinator(group: AdoptedGroup): Promise<AdoptedCoordinator> {
+	const { coordinator, keys } = await seedGroup(group, COORDINATOR);
+	const run: Run = async (sql, ...values) => coordinator.db.prepare(sql).run(...values);
+	await closeGroup(run, group.groupId, "adopted");
+	const fingerprints = new Map(keys.map((key) => [key.deviceId, key.fingerprint]));
+	await storeAudiences(run, group, fingerprints);
+	return coordinator;
 }
 
 interface TeamDevice {
