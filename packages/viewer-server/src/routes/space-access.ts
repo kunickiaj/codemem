@@ -73,7 +73,7 @@ const REFUSALS = {
 	],
 	team_needs_newer_coordinator: [
 		409,
-		"This coordinator can't check yet that a Team stays as you reviewed it until the change is saved. Nothing was saved. Update the coordinator, then add the Team again.",
+		"This coordinator can't check yet that a Team stays as you reviewed it until the change is saved. No access changes were saved. Update the coordinator, then add the Team again.",
 	],
 	nothing_to_change: [409, "No device gains or loses access."],
 	projects_changed: [
@@ -486,8 +486,8 @@ function canReturn({ lostAccess }: SpaceAccessReview["preview"], deviceId: strin
 }
 
 /**
- * Stands for what the coordinator would change, and for the added Teams as the page shows them,
- * which are read separately.
+ * Stands for what the coordinator would change, and for the added Teams. An older coordinator's own
+ * digest doesn't cover those.
  */
 const digestOf = ({ preview: change, addedTeams }: SpaceAccessReview) =>
 	createHash("sha256")

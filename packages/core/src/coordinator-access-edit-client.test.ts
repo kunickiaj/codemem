@@ -527,11 +527,21 @@ describe("previews from an older coordinator", () => {
 		const notes = { warnings: [], needs_upgrade_confirmation: false };
 		const preview = () => coordinatorPreviewSpaceAudienceAction(target, edit);
 		answer({ ...change, ...notes });
-		await expect(preview()).resolves.toMatchObject({ checkedTeamIds: null });
+		await expect(preview()).resolves.toMatchObject({ teams: null });
 		answer({ ...change, ...notes, teams: [{ team_id: "team-a", roster: null }] });
-		await expect(preview()).resolves.toMatchObject({ checkedTeamIds: ["team-a"] });
-		answer({ ...change, ...notes, teams: [{ roster: null }] });
-		await expect(preview()).rejects.toMatchObject({ code: "coordinator_response_invalid" });
+		await expect(preview()).resolves.toMatchObject({ teams: [{ teamId: "team-a", roster: null }] });
+	});
+
+	it.each([
+		["an ID", { roster: null }],
+		["a roster", { team_id: "team-a" }],
+		["a whole roster", { team_id: "team-a", roster: { device_mode: "person_all_devices" } }],
+	])("rejects a preview with a Team without %s", async (_what, team) => {
+		const { target } = adminDevice();
+		answer({ ...change, warnings: [], needs_upgrade_confirmation: false, teams: [team] });
+		await expect(coordinatorPreviewSpaceAudienceAction(target, edit)).rejects.toMatchObject({
+			code: "coordinator_response_invalid",
+		});
 	});
 
 	it("takes a preview without a Project list as coming from an older coordinator", async () => {

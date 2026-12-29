@@ -641,7 +641,10 @@ describe("sharing a Space with a Team or a person", () => {
 describe("an older coordinator", () => {
 	it("doesn't add a Team on a coordinator that can't check it in the save", async () => {
 		const { app, laptop, access } = await withTeam("person_all_devices");
+		const reviewed = confirmed(await share({ teamIds: ["team-a"] }));
+		let saves = 0;
 		intercept(app, async (url, init) => {
+			if (init?.method === "POST" && !url.endsWith("/preview")) saves += 1;
 			if (!url.endsWith("/audience/preview")) return null;
 			const { teams: _, ...body } = (await (await app.request(url, init)).json()) as Record<
 				string,
@@ -649,11 +652,15 @@ describe("an older coordinator", () => {
 			>;
 			return Response.json(body);
 		});
-		const { status, edit, preview } = await share({ teamIds: ["team-a"] });
-		expect([status, preview.error]).toEqual([409, "space_access_team_needs_newer_coordinator"]);
-		expect(preview.detail).toContain("Nothing was saved. Update the coordinator");
-		const digests = { digest: "digest", projectsDigest: "projects", adminDevicesUpgraded: true };
-		expect((await call(`${ONE}/commit`, { ...edit, ...digests })).status).toBe(409);
+		const refusal = {
+			error: "space_access_team_needs_newer_coordinator",
+			detail: expect.stringContaining("No access changes were saved. Update the coordinator"),
+		};
+		const { status, preview } = await share({ teamIds: ["team-a"] });
+		expect(status).toBe(409);
+		expect(preview).toMatchObject(refusal);
+		expect(await call(`${ONE}/commit`, reviewed)).toMatchObject({ status: 409, body: refusal });
+		expect(saves).toBe(0);
 		expect(access()).toEqual([laptop.deviceId]);
 		expect((await share({ identityIds: ["laptop-person"] })).status).toBe(200);
 	});

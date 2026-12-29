@@ -257,6 +257,39 @@ describe("a coordinator that checks an added Team in the save, or doesn't", () =
 		expect(entries()).toEqual(["device bob", "device old", "device tablet", `identity ${ADA}`]);
 	});
 
+	it("shows the people whom the digest covers, not those of a later read", async () => {
+		await wholeTeam();
+		const send = coordinator.fetch.getMockImplementation();
+		let previews = 0;
+		coordinator.fetch.mockImplementation(async (url, init) => {
+			const response = (await send?.(url, init)) as Response;
+			// The first preview only finds the devices that the Team covers.
+			const isReal = String(url).endsWith("/audience/preview") && ++previews === 2;
+			if (isReal) await storeRoster(coordinator, TEAM, { people: [ADA, "bob-person"] });
+			return response;
+		});
+		const { reviewed, space } = await review({ addTeamIds: [TEAM.teamId] });
+		expect(space.addedTeams).toMatchObject([{ identityIds: [ADA] }]);
+		expect(await saveSpaceAccess(context(), reviewed, CONFIRMED)).toMatchObject([
+			{ state: "not_saved", error: { code: "team_changed" } },
+		]);
+	});
+
+	it("doesn't call a save without an answer saved when the Team is another one now", async () => {
+		await wholeTeam();
+		const { reviewed } = await review({ addTeamIds: [TEAM.teamId] });
+		const send = coordinator.fetch.getMockImplementation();
+		coordinator.fetch.mockImplementation(async (url, init) => {
+			const response = (await send?.(url, init)) as Response;
+			if (!String(url).endsWith("/audience/reviewed-projects")) return response;
+			await reviewedOnly("laptop", "phone");
+			throw new TypeError("fetch failed");
+		});
+		expect(await saveSpaceAccess(context(), reviewed, CONFIRMED)).toMatchObject([
+			{ state: "unknown" },
+		]);
+	});
+
 	it("saves nothing when the Team changes after the client's last look at it", async () => {
 		await wholeTeam();
 		const { reviewed } = await review({ addTeamIds: [TEAM.teamId] });

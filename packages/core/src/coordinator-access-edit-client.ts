@@ -133,6 +133,17 @@ interface PreviewNotes {
 	readonly needsUpgradeConfirmation: boolean;
 }
 
+export interface CheckedTeam {
+	readonly teamId: string;
+	/** Null for a Team without a roster, or with one that the coordinator can't read. */
+	readonly roster:
+		| (TeamRosterContents & {
+				/** The people on the roster whose removal is on record. */
+				readonly removedIdentityIds: readonly string[];
+		  })
+		| null;
+}
+
 export type SpaceAudiencePreview = SpaceAudienceChange &
 	PreviewNotes & {
 		/**
@@ -144,7 +155,7 @@ export type SpaceAudiencePreview = SpaceAudienceChange &
 		 * The Teams that the new or the stored entries name. The digest covers their rosters, so a
 		 * save is refused when one changed. Null from an older coordinator, which doesn't check them.
 		 */
-		readonly checkedTeamIds: readonly string[] | null;
+		readonly teams: readonly CheckedTeam[] | null;
 	};
 export type TeamRosterPreview = TeamRosterChange &
 	PreviewNotes & {
@@ -290,7 +301,14 @@ export const filedProject = (value: unknown): FiledProject => {
 	return { projectName: text(project.project_name), revision: count(project.revision) };
 };
 
-const teamIdOf = (value: unknown) => text(object(value).team_id);
+const checkedTeam = (value: unknown): CheckedTeam => {
+	const team = object(value);
+	const teamId = text(team.team_id);
+	if (team.roster === null) return { teamId, roster: null };
+	const roster = object(team.roster);
+	const removedIdentityIds = texts(roster.removed_identity_ids);
+	return { teamId, roster: { ...rosterContents(roster), removedIdentityIds } };
+};
 
 /** One list for each Space of the change, and no other. */
 function rosterProjects(value: unknown, { scopes }: TeamRosterChange): SpaceFiledProjects[] {
@@ -506,7 +524,7 @@ export function coordinatorPreviewSpaceAudienceAction(
 			...audienceChange(fields, input),
 			...previewNotes(fields),
 			projects: fields.projects === undefined ? null : list(fields.projects, filedProject),
-			checkedTeamIds: fields.teams === undefined ? null : list(fields.teams, teamIdOf),
+			teams: fields.teams === undefined ? null : list(fields.teams, checkedTeam),
 		}),
 	});
 }

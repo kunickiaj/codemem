@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect, ensureDeviceIdentity, MemoryStore, verifySignature } from "@codemem/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { addTeam, storeRoster } from "../../../core/src/adopted-coordinator-test-fixture.js";
 import { createCoordinatorApp } from "../../../core/src/coordinator-api.js";
 import { setupStore } from "../../../core/src/coordinator-auth-store-test-fixtures.js";
 import { deviceKey } from "../../../core/src/coordinator-device-headless-link-test-fixtures.js";
@@ -183,10 +184,10 @@ async function post(path: string, body: Record<string, unknown> = {}): Promise<A
 
 const start = () => post(BASE, { project_name: PROJECT });
 
-async function saveAccess(started: Answer, deviceIds: string[]) {
+async function saveAccess(started: Answer, deviceIds: string[], teamIds?: string[]) {
 	const path = `${BASE}/${started.setup?.id}`;
 	const { revision, inventory } = started.access ?? {};
-	const edit = { revision, inventory, deviceIds };
+	const edit = { revision, inventory, deviceIds, teamIds };
 	const preview = await post(`${path}/preview`, edit);
 	const saved = await post(`${path}/access`, {
 		...edit,
@@ -799,4 +800,40 @@ describe("a record write that got no answer, then a request for other remotes", 
 		expect(await confirm(other, second.digest)).toEqual(earlier);
 		expect((await remote.records()).map((record) => record.approved_remotes)).toEqual([sent]);
 	});
+});
+
+it("doesn't share a new Project with a Team that the coordinator can't check in the save", async () => {
+	const wire: Wire = {};
+	const remote = await coordinator("adopted", wire);
+	const device = {
+		deviceId: remote.selfId,
+		dbPath: store.dbPath,
+		keysDir: join(directory, "keys"),
+	};
+	const adopted = {
+		db: remote.remote.db,
+		target: { remoteUrl: URL, adminSecret: SECRET, device },
+	};
+	const team = { groupId: GROUP, teamId: "team-a" };
+	addTeam(adopted, { ...team, deviceId: remote.laptop.deviceId, scopeIds: [] });
+	await storeRoster(adopted, team, { people: ["laptop-person"] });
+	const started = await start();
+	let saves = 0;
+	wire.before = async (url, init) => {
+		if (init?.method === "POST" && !url.endsWith("/preview")) saves += 1;
+		if (!url.endsWith("/audience/preview")) return undefined;
+		const answer = (await (await remote.deliver(url, init)).json()) as Record<string, unknown>;
+		const { teams: _, ...body } = answer;
+		return Response.json(body);
+	};
+	const { preview, saved } = await saveAccess(started, [], ["team-a"]);
+	expect([preview.error, saved.error]).toEqual(
+		Array(2).fill("space_access_team_needs_newer_coordinator"),
+	);
+	expect(saves).toBe(0);
+	expect(remote.members(FIRST_SPACE)).toEqual([]);
+
+	wire.before = undefined;
+	expect((await saveAccess(started, [], ["team-a"])).saved.error).toBeUndefined();
+	expect(remote.members(FIRST_SPACE)).toEqual([remote.laptop.deviceId]);
 });
