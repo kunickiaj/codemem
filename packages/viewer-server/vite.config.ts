@@ -42,6 +42,7 @@ export default defineConfig({
 		name: "viewer-server",
 		// Core from source starts semantic worker threads; see test-worker-v8-flags.ts.
 		execArgv: testWorkerExecArgv(),
+		globalSetup: ["../core/src/test-temp-root.ts"],
 		setupFiles: ["../core/src/test-environment-isolation.ts"],
 	},
 });

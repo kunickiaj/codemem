@@ -21,6 +21,7 @@ export default defineConfig({
 				extends: true,
 				test: {
 					name: "e2e-unit",
+					globalSetup: ["./packages/core/src/test-temp-root.ts"],
 					setupFiles: ["./packages/core/src/test-environment-isolation.ts"],
 					environment: "node",
 					include: ["e2e/**/*.test.ts"],

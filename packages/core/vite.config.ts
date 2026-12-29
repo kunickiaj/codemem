@@ -54,6 +54,7 @@ export default defineConfig({
 		name: "core",
 		// Core from source starts semantic worker threads; see test-worker-v8-flags.ts.
 		execArgv: testWorkerExecArgv(),
+		globalSetup: ["./src/test-temp-root.ts"],
 		setupFiles: ["./src/test-environment-isolation.ts"],
 	},
 });
