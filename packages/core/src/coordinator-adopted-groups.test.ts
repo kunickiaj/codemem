@@ -77,6 +77,7 @@ describe("readGroupAccessForInvitations", () => {
 		["frozen", { items: [], group_access: "frozen" }, 200, "frozen"],
 		["adopted", { items: [], group_access: "adopted" }, 200, "adopted"],
 		["an older coordinator, without a state", { items: [] }, 200, "open"],
+		["an older coordinator with a Space", { items: [{ scope_id: "space" }] }, 200, "open"],
 		["a state it doesn't know", { items: [], group_access: "closed" }, 200, null],
 		[
 			"a coordinator that couldn't read the state",
@@ -86,6 +87,8 @@ describe("readGroupAccessForInvitations", () => {
 		],
 		["an empty state", { items: [], group_access: null }, 200, null],
 		["an answer without the list", {}, 200, null],
+		["a list with an entry that isn't a Space", { items: [null] }, 200, null],
+		["a list with a Space without an ID", { items: [{ label: "Space" }] }, 200, null],
 		["an error", { items: [] }, 500, null],
 	] as const)("reads %s", async (_name, body, status, state) => {
 		answers(body, status);

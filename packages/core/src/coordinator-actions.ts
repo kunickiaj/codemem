@@ -1143,6 +1143,9 @@ export async function readGroupAccessForInvitations(
 	return state === "not_reported" ? "open" : state;
 }
 
+const isSpaceList = (items: unknown) =>
+	Array.isArray(items) && items.every((space) => typeof space?.scope_id === "string");
+
 async function askForGroupAccess(
 	db: Database,
 	opts: { coordinatorUrl: string; adminSecret: string; groupId: string },
@@ -1155,7 +1158,7 @@ async function askForGroupAccess(
 	// Another read can have recorded the adoption while this one waited.
 	if (isAdoptedCoordinatorGroup(db, group)) return "adopted";
 	if (answer === "open" || answer === "frozen") return answer;
-	if (answer !== undefined || !Array.isArray(list?.items)) return null;
+	if (answer !== undefined || !list || !isSpaceList(list.items)) return null;
 	// A coordinator that reports states also says this, and leaves out a state it couldn't read.
 	return list.refuses_job_endings === undefined ? "not_reported" : null;
 }
