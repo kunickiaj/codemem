@@ -15,7 +15,7 @@ The visible roots are `memory`, `session`, `service`, `status`, `sync`,
 | `service` | `start`, `stop`, `restart`, `status` | Run and inspect the local viewer, sync, ingestion, and maintenance service. |
 | `status` | — | Alias for `service status`. |
 | `sync` | `enable`, `disable`, `peers`, `peers remove`, `peers confirm`, `peers approve-key`, `pair`, `once`, `attempts`, `doctor`, `relay-keys`, `approve-relay-key`, `bootstrap`, `connect`, `rejoin` | Configure and diagnose peer-to-peer sync. |
-| `coordinator` | `account link`; `owner enroll`, `review`, `qualify`; `group grant-identity`, `create`, `list`; `device revoke`, `enroll`, `list`, `rename`, `disable`, `enable`, `remove`; `domain list`, `create`, `update`, `members`, `grant`, `revoke`, `access`; `team remove-person`, `connect`; `grant list`, `revoke`; `invitation create`, `accept`; `request list`, `approve`, `deny`; `schema diagnose-team`, `upgrade-auth`, `upgrade-account`, `baseline-d1`; `serve` | Administer a self-hosted coordinator. |
+| `coordinator` | `account link`; `owner enroll`, `review`, `qualify`; `group grant-identity`, `create`, `list`; `device revoke`, `enroll`, `list`, `rename`, `disable`, `enable`, `remove`; `domain list`, `create`, `update`, `members`, `grant`, `revoke`, `access`; `team remove-person`, `connect`, `devices`; `grant list`, `revoke`; `invitation create`, `accept`; `request list`, `approve`, `deny`; `schema diagnose-team`, `upgrade-auth`, `upgrade-account`, `baseline-d1`; `serve` | Administer a self-hosted coordinator. |
 | `maintenance` | `database init`, `vacuum`, `stats`, `prune-events`, `prune-history`, `prune-retrieval-ledger`; `memory prune`, `deduplicate`, `redact-secrets`; `project rename <old> <new>`, `normalize`, `relabel`; `embeddings`; `backfill tags`, `dedup-keys`, `narrative`, `structured`; `status` | Run storage, memory, embedding, project, and backfill maintenance. |
 | `diagnostics` | `memory roles`, `compare`, `artifacts`, `relink`, `relink-plan`; `extraction report`, `replay`, `benchmark`; `capture status`, `retry`, `check`, `list-rejected`, `show-rejected`, `recover-rejected` | Inspect retrieval, extraction, and capture state. |
 | `config` | `workspace`, `where` | Update workspace configuration or show the configuration file path. |
@@ -398,6 +398,17 @@ older coordinator doesn't list them, and the command says that they weren't
 checked. If a Space can't be saved or checked, the
 command names the devices that may still have access and exits with 1. Run it again
 to finish. With `--json`, or without a terminal, it only shows the preview.
+
+Use `codemem coordinator team devices <group> <team>` to see which devices a Team
+includes in an adopted group, and whose each one is. With `--include <device>` or
+`--exclude <device>`, which can be repeated, the command shows for each Space of the
+Team who gets and who loses access, and asks before it saves.
+
+- Leaving a device out ends the access it had through the Team. Including it again
+  doesn't bring that access back. Use `coordinator domain give-back` for that.
+- A device without an ownership record can't be included. Its owner has to sign in
+  on it first.
+- With `--json`, or without a terminal, it only shows the preview.
 
 Use `codemem coordinator team connect <team> <group>` on an admin device to tell the
 coordinator which group a Team belongs to. The coordinator learns this from a Team's

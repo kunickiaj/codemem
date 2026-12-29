@@ -1,0 +1,119 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as p from "@clack/prompts";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+	type AdoptedCoordinator,
+	addTeam,
+	adoptedCoordinator,
+	decideInTeam,
+} from "../../../core/src/adopted-coordinator-test-fixture.js";
+import { buildCoordinatorCommand } from "./coordinator.js";
+
+const mocks = vi.hoisted(() => ({ readConfig: vi.fn(), confirm: vi.fn() }));
+vi.mock("@codemem/core", async (original) => ({
+	...(await original<typeof import("@codemem/core")>()),
+	readCodememConfigFile: mocks.readConfig,
+}));
+vi.mock("@clack/prompts", async (original) => ({
+	...(await original<typeof import("@clack/prompts")>()),
+	confirm: mocks.confirm,
+}));
+
+const inTeam = { groupId: "group-a", teamId: "team-a", deviceId: "phone" };
+const initialExitCode = process.exitCode;
+let directory: string;
+let coordinator: AdoptedCoordinator;
+let messages: string[];
+
+function setTerminal(isTTY: boolean) {
+	vi.spyOn(process, "stdin", "get").mockReturnValue({ isTTY } as typeof process.stdin);
+	for (const stream of [process.stdout, process.stderr])
+		Object.defineProperty(stream, "isTTY", { value: isTTY, configurable: true });
+}
+
+beforeEach(async () => {
+	directory = mkdtempSync(join(tmpdir(), "codemem-team-devices-"));
+	for (const name of Object.keys(process.env).filter((key) => key.startsWith("CODEMEM_SYNC_")))
+		vi.stubEnv(name, undefined);
+	vi.stubEnv("CODEMEM_SYNC_KEY_STORE", "file");
+	coordinator = await adoptedCoordinator({
+		directory,
+		groupId: "group-a",
+		deviceIds: ["phone"],
+		spaces: { "space-a": ["phone"] },
+	});
+	coordinator.db
+		.prepare("UPDATE enrolled_devices SET display_name = 'Work phone' WHERE device_id = 'phone'")
+		.run();
+	addTeam(coordinator, { ...inTeam, scopeIds: ["space-a"] });
+	coordinator.db.exec("DELETE FROM coordinator_space_audience_entries WHERE kind = 'device'");
+	await decideInTeam(coordinator, inTeam);
+	const { remoteUrl, adminSecret } = coordinator.target;
+	mocks.readConfig.mockReturnValue({
+		sync_coordinator_url: remoteUrl,
+		sync_coordinator_admin_secret: adminSecret,
+	});
+	mocks.confirm.mockReset().mockResolvedValue(true);
+	setTerminal(true);
+	process.exitCode = undefined;
+	messages = [];
+	vi.spyOn(console, "log").mockImplementation((line) => void messages.push(String(line)));
+	for (const level of ["info", "warn", "error", "success"] as const)
+		vi.spyOn(p.log, level).mockImplementation((line) => void messages.push(String(line)));
+});
+
+afterEach(() => {
+	process.exitCode = initialExitCode;
+	for (const stream of [process.stdout, process.stderr]) Reflect.deleteProperty(stream, "isTTY");
+	vi.unstubAllGlobals();
+	vi.unstubAllEnvs();
+	vi.restoreAllMocks();
+	rmSync(directory, { recursive: true, force: true });
+});
+
+async function run(...options: string[]) {
+	const { dbPath, keysDir = "" } = coordinator.target.device;
+	const paths = ["--db-path", dbPath, "--keys-dir", keysDir];
+	await buildCoordinatorCommand().parseAsync(
+		["team", "devices", "group-a", "team-a", ...paths, ...options],
+		{ from: "user" },
+	);
+	return messages.join("\n");
+}
+
+it("lists the Team's devices by name", async () => {
+	expect(await run()).toContain("Work phone");
+	expect(messages.join("\n")).toContain(": included");
+	expect(mocks.confirm).not.toHaveBeenCalled();
+});
+
+it("shows who loses access, asks, then saves", async () => {
+	const output = await run("--exclude", "phone");
+
+	expect(output).toContain("Space space-a\nLoses access. An admin can undo that");
+	expect(output).toContain("Work phone");
+	expect(coordinator.membersOf("space-a")).toEqual([]);
+});
+
+it("saves nothing without a yes", async () => {
+	mocks.confirm.mockResolvedValue(false);
+	await run("--exclude", "phone");
+	expect(coordinator.membersOf("space-a")).toEqual(["phone"]);
+});
+
+it.each([
+	["without a terminal", []],
+	["as JSON", ["--json"]],
+])("only previews %s", async (_name, options) => {
+	setTerminal(false);
+	await run("--exclude", "phone", ...options);
+	expect(mocks.confirm).not.toHaveBeenCalled();
+	expect(coordinator.membersOf("space-a")).toEqual(["phone"]);
+});
+
+it("says why a choice is refused", async () => {
+	expect(await run("--include", "phone")).toContain("This changes nothing.");
+	expect(process.exitCode).toBe(2);
+});

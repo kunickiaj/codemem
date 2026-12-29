@@ -36,7 +36,7 @@ import {
 	spaceReviewText,
 } from "./space-access-text.js";
 
-interface SpaceOptions extends ExportOptions {
+export interface SpaceOptions extends ExportOptions {
 	keysDir?: string;
 }
 
@@ -108,7 +108,7 @@ function accessError(error: unknown): ExportError {
 	);
 }
 
-function signingDevice(db: SpaceAccessContext["db"], options: SpaceOptions) {
+export function signingDevice(db: SpaceAccessContext["db"], options: SpaceOptions) {
 	const deviceId = db.prepare("SELECT device_id FROM sync_device LIMIT 1").pluck().get();
 	if (typeof deviceId !== "string") throw new Error("refusal_export_no_device");
 	const keysDir = options.keysDir ?? (process.env.CODEMEM_KEYS_DIR?.trim() || undefined);
