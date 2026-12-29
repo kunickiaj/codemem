@@ -1015,7 +1015,11 @@ function TeamSetupStatus({ options }: { options: TeamSetupOptions }) {
 		return () => read.abort();
 	}, [offersSetup, options.teamSetupSummary]);
 	if (off && offersSetup) {
-		return <p className="small recipient-policy-sharing-empty">{ADOPTED_TEAM_SETUP}</p>;
+		return (
+			<p className="small recipient-policy-sharing-empty recipient-policy-sharing-off">
+				{ADOPTED_TEAM_SETUP}
+			</p>
+		);
 	}
 	return (
 		<>
