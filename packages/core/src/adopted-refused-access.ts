@@ -1,6 +1,8 @@
 /**
  * In an adopted group this device no longer ends access by itself. What its records refuse or
- * removed on purpose, and the coordinator still allows, is listed here for an admin to end.
+ * removed on purpose, and the coordinator still allows, is listed here for an admin to end. So is
+ * the access of their own that the devices of removed people still have. That part comes from the
+ * coordinator, so every admin device lists the same.
  *
  * It's worked out when asked and nothing is stored or changed. This device only keeps the members
  * of Spaces it belongs to, so the member lists come from the coordinator.
@@ -17,24 +19,26 @@ import { adoptedCoordinatorGroupIds } from "./coordinator-adopted-groups.js";
 import type { CoordinatorSyncConfig } from "./coordinator-runtime.js";
 import { isCurrentScopeMember } from "./coordinator-scope-authorization.js";
 import type { CoordinatorScope, CoordinatorScopeMembership } from "./coordinator-store-contract.js";
+import { coordinatorListTeamMemberRemovalsAction } from "./coordinator-team-member-removal-client.js";
 import type { Database } from "./db.js";
+import { devicesOfRemovedPeople, type RemovedPersonsDevice } from "./removed-people-devices.js";
 import { scopeDeviceRefusals } from "./scope-device-admission.js";
 import type { ScopeRefusalReason } from "./scope-refusal.js";
 import { buildBaseUrl } from "./sync-http-client.js";
 
 /**
- * The refusals and removals that an admin chose. The other refusals can pass by themselves or
- * never gave access.
+ * The refusals and removals that an admin chose, as they follow "still has access". The other
+ * refusals can pass by themselves or never gave access.
  */
 const DELIBERATE = {
 	ending_unfinished:
-		"its access was taken away on this device and the coordinator never confirmed it",
-	excluded: "it's excluded in a Team's device review",
-	left_out_by_recovery: "a Team recovery excluded it",
-	left_out_by_setup: "a Team's setup excluded it",
-	person_removed: "its person was removed from a Team",
+		"although its access was taken away on this device and the coordinator never confirmed it",
+	excluded: "although it's excluded in a Team's device review",
+	left_out_by_recovery: "although a Team recovery excluded it",
+	left_out_by_setup: "although a Team's setup excluded it",
+	person_removed: "after its person was removed from a Team",
 	removed_from_project:
-		"it was taken off the Project on this device (check first that no admin gave it back since)",
+		"although it was taken off the Project on this device (check first that no admin gave it back since)",
 } satisfies Partial<Record<ScopeRefusalReason | "removed_from_project", string>>;
 
 export type RefusedAccessReason = keyof typeof DELIBERATE;
@@ -86,18 +90,27 @@ function deliberateReason(
 	return null;
 }
 
-/** The coordinator's devices of a group that are on. A device that is off has no access. */
-async function devicesThatAreOn(admin: Admin, groupId: string) {
+interface GroupDevices {
+	/** The names of the coordinator's devices that are on. A device that is off has no access. */
+	readonly on: ReadonlyMap<string, string | null>;
+	readonly ofRemovedPeople: ReadonlyMap<string, RemovedPersonsDevice>;
+}
+
+async function readDevices(db: Database, admin: Admin, groupId: string): Promise<GroupDevices> {
 	const enrolled = await coordinatorListDevicesAction({ ...admin, groupId, includeDisabled: true });
+	const removals = await coordinatorListTeamMemberRemovalsAction({ ...admin, groupId });
 	const on = enrolled.filter((device) => device.enabled === 1);
-	return new Map(on.map((device) => [device.device_id, device.display_name]));
+	return {
+		on: new Map(on.map((device) => [device.device_id, device.display_name])),
+		ofRemovedPeople: devicesOfRemovedPeople(db, enrolled, removals),
+	};
 }
 
 async function refusedInSpace(
 	db: Database,
 	admin: Admin,
 	space: CoordinatorScope,
-	isOn: (deviceId: string) => boolean,
+	{ on, ofRemovedPeople }: GroupDevices,
 ) {
 	const { scope_id: scopeId, group_id: groupId } = space;
 	const members = await coordinatorListScopeMembershipsAction({
@@ -112,11 +125,13 @@ async function refusedInSpace(
 	return members.flatMap((member) => {
 		if (member.scope_id !== scopeId) throw new Error("coordinator_member_list_malformed");
 		// Only a membership that the coordinator itself counts gives access.
-		if (!isCurrentScopeMember(space, member) || !isOn(member.device_id)) return [];
+		if (!isCurrentScopeMember(space, member) || !on.has(member.device_id)) return [];
+		const { device_id: deviceId, updated_at: givenAt } = member;
 		const reason =
-			deliberateReason(db, { scopeId, deviceId: member.device_id }) ??
+			deliberateReason(db, { scopeId, deviceId }) ??
 			(removedSince(member) ? ("removed_from_project" as const) : null);
-		return reason ? [{ deviceId: member.device_id, reason }] : [];
+		const isLeft = givenAt <= (ofRemovedPeople.get(deviceId)?.removedAt ?? "");
+		return reason || isLeft ? [{ deviceId, reason, isLeft }] : [];
 	});
 }
 
@@ -156,19 +171,22 @@ function howToEnd(
 }
 
 async function checkGroup(db: Database, admin: Admin, groupId: string): Promise<RefusedAccess[]> {
-	const on = await devicesThatAreOn(admin, groupId);
+	const devices = await readDevices(db, admin, groupId);
 	const paired = db.prepare("SELECT name FROM sync_peers WHERE peer_device_id = ?").pluck();
 	const nameOf = (deviceId: string) =>
-		printable(String(paired.get(deviceId) || on.get(deviceId) || deviceId));
+		printable(String(paired.get(deviceId) || devices.on.get(deviceId) || deviceId));
 	const found: RefusedAccess[] = [];
 	for (const space of await coordinatorListScopesAction({ ...admin, groupId })) {
 		const { scope_id: scopeId, label } = space;
-		const listed = await refusedInSpace(db, admin, space, (deviceId) => on.has(deviceId));
+		const listed = await refusedInSpace(db, admin, space, devices);
 		if (listed.length === 0) continue;
 		const where = { groupId, scopeId };
 		const own = await ownEntries(db, admin, where);
 		const spaceLabel = printable(label);
-		for (const { deviceId, reason } of listed) {
+		for (const { deviceId, isLeft, reason: refused } of listed) {
+			// Access through a person or a Team isn't left over. An unread list can't rule it out.
+			const reason = isLeft && (own?.has(deviceId) ?? true) ? "person_removed" : refused;
+			if (!reason) continue;
 			const deviceName = nameOf(deviceId);
 			const how = howToEnd(where, deviceId, own);
 			found.push({ ...where, spaceLabel, deviceId, deviceName, reason, ...how });
@@ -178,7 +196,7 @@ async function checkGroup(db: Database, admin: Admin, groupId: string): Promise<
 }
 
 /**
- * Lists the access that this device refuses on purpose in the groups it has seen as adopted. A
+ * Lists the access that was left after a removal or exclusion in the groups seen as adopted. A
  * device that can't end access, or has seen no adopted group, asks the coordinator nothing.
  */
 export async function checkAdoptedRefusedAccess(
@@ -204,5 +222,5 @@ export async function checkAdoptedRefusedAccess(
 export function refusedAccessLine(entry: RefusedAccess): string {
 	const why = refusedAccessReasonText(entry.reason);
 	const how = entry.command ? `To end the access: ${entry.command}` : entry.instead;
-	return `${entry.deviceName} still has access to "${entry.spaceLabel}" although ${why}. ${how}`;
+	return `${entry.deviceName} still has access to "${entry.spaceLabel}" ${why}. ${how}`;
 }

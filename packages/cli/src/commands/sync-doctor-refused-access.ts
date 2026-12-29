@@ -1,4 +1,4 @@
-/** The `sync doctor` lines for access that this device refuses and an adopted group still allows. */
+/** The `sync doctor` lines for access that an adopted group still allows after a removal or exclusion. */
 import {
 	checkAndKeepRefusedAccess,
 	type RefusedAccessReport,
@@ -14,13 +14,14 @@ export async function readRefusedAccess(
 ): Promise<RefusedAccessReport> {
 	const report = await checkAndKeepRefusedAccess(source);
 	if (report.state !== "checked") return report;
-	if (report.entries.length > 0) issues.push("refused devices still have access");
-	if (report.uncheckedGroups.length > 0) issues.push("refused devices not checked");
+	if (report.entries.length > 0)
+		issues.push("devices still have access after a removal or exclusion");
+	if (report.uncheckedGroups.length > 0) issues.push("access after a removal not checked");
 	return report;
 }
 
 const NO_SECRET =
-	"Whether refused devices still have access in an adopted group wasn't checked, because the coordinator admin secret isn't saved in this device's config.";
+	"Whether devices still have access to an adopted group after a removal or exclusion wasn't checked, because the coordinator admin secret isn't saved in this device's config.";
 
 export function printRefusedAccess(report: RefusedAccessReport): void {
 	const summary = report.state === "no_admin_secret" ? NO_SECRET : refusedAccessSummary(report);

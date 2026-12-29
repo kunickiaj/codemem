@@ -145,7 +145,7 @@ export function refusedAccessSummary(
 	now: Date = new Date(),
 ): string | null {
 	if (report.state === "not_checked")
-		return "Whether refused devices still have access in an adopted group hasn't been checked yet.";
+		return "Whether devices still have access to an adopted group after a removal or exclusion hasn't been checked yet.";
 	if (report.state !== "checked") return null;
 	const { entries, uncheckedGroups } = report;
 	const ago = checkedAgo(report.checkedAt, now);
@@ -153,12 +153,12 @@ export function refusedAccessSummary(
 	if (entries.length > 0) {
 		const places = entries.length === 1 ? "1 place" : `${entries.length} places`;
 		said.push(
-			`Devices that this device refuses had access in ${places} in an adopted group when checked ${ago}.`,
+			`Devices still had access in ${places} in an adopted group after a removal or exclusion, when checked ${ago}.`,
 		);
 	}
 	if (uncheckedGroups.length > 0)
 		said.push(
-			`The coordinator couldn't be asked ${ago} whether refused devices still have access.`,
+			`The coordinator couldn't be asked ${ago} whether devices still have access after a removal or exclusion.`,
 		);
 	return said.length > 0 ? said.join(" ") : null;
 }

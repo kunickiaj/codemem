@@ -236,7 +236,7 @@ function makeX(columns: Record<string, string>) {
 describe("an accepted Team invitation in an adopted group", () => {
 	beforeEach(adopt);
 
-	it("doesn't let a person sync again who was removed from another Team", async () => {
+	it("leaves a person who was removed from another Team to the coordinator's member list", async () => {
 		const { identityId } = await joinX();
 		// An admin adds the person to Y, and later removes them. Nobody adds them to X.
 		addTo(teamY, identityId);
@@ -244,8 +244,8 @@ describe("an accepted Team invitation in an adopted group", () => {
 		await removeFrom(teamY, identityId);
 		await reconcile();
 
-		expect(refusals()).toEqual([{ reason: "person_removed", teamId: teamY }]);
-		expect(syncs()).toBe(false);
+		expect(refusals()).toEqual([]);
+		expect(syncs()).toBe(true);
 	});
 
 	it("can't be for a person who was removed before, because each names a new person", async () => {
@@ -258,8 +258,6 @@ describe("an accepted Team invitation in an adopted group", () => {
 		expect(x.identityId).not.toBe(y.identityId);
 		for (const identityId of [x.identityId, y.identityId])
 			await expect(x.accept(identityId)).rejects.toThrow("invite_identity_conflict");
-		await reconcile();
-		expect(syncs()).toBe(false);
 	});
 
 	it.each([
@@ -295,8 +293,7 @@ describe("an accepted Team invitation in an adopted group", () => {
 
 	it.each([
 		["setup Team", SETUP, false, false, ["not_reviewed"]],
-		["setup Team, removed from Y", SETUP, true, false, ["not_reviewed", "person_removed"]],
-		["other reviewing Team, removed from Y", REVIEWED, true, false, ["person_removed"]],
+		["setup Team, removed from Y", SETUP, true, false, ["not_reviewed"]],
 		["all devices, in conflict", {}, false, true, ["team_in_conflict"]],
 	])("keeps the refusal: %s", async (_name, columns, removed, conflict, reasons) => {
 		makeX(columns);

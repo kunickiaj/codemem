@@ -38,6 +38,7 @@ let db: InstanceType<typeof Database>;
 let teamId: string;
 let members: ReturnType<typeof member>[];
 let off: string[];
+let removals: Parameters<typeof applyTeamMemberRemovals>[1]["removals"];
 let enrolledExtra: string;
 let space: string;
 
@@ -54,10 +55,12 @@ const member = (deviceId: string, membership_epoch = 2, status = "active", updat
 	manifest_hash: null,
 });
 
-/** The coordinator's answers to the three reads. `device-new` was added there by another admin. */
+/** The coordinator's answers to the four reads. `device-new` was added there by another admin. */
 function answer(url: string): unknown {
 	const { pathname } = new URL(url);
 	if (pathname.endsWith("/members")) return { items: members };
+	if (pathname.endsWith("/team-member-removals"))
+		return { version: 1, items: removals, next_after_seq: null };
 	if (pathname.endsWith("/scopes"))
 		return {
 			items: [{ scope_id: space, group_id: GROUP_ID, label: "Engineering", membership_epoch: 2 }],
@@ -110,6 +113,7 @@ beforeEach(async () => {
 	space = SPACE;
 	members = [member("device-b"), member("device-new")];
 	off = [];
+	removals = [];
 	enrolledExtra = "";
 	// Each member has its own entry, as after an adoption.
 	audience.mockImplementation(async () => ({
@@ -136,21 +140,19 @@ const removeUnsent = () =>
 const exclude = () =>
 	run("UPDATE policy_team_device_decisions SET decision = 'excluded' WHERE device_id = 'device-b'");
 
-const removePerson = () =>
-	applyTeamMemberRemovals(db, {
-		...TARGET,
-		removals: [
-			{
-				removal_seq: 1,
-				group_id: GROUP_ID,
-				team_id: teamId,
-				identity_id: "identity-b",
-				removed_by_device_id: null,
-				removed_at: NOW,
-			},
-		],
-		now: NOW,
-	});
+const removePerson = () => {
+	removals = [
+		{
+			removal_seq: 1,
+			group_id: GROUP_ID,
+			team_id: teamId,
+			identity_id: "identity-b",
+			removed_by_device_id: null,
+			removed_at: NOW,
+		},
+	];
+	applyTeamMemberRemovals(db, { ...TARGET, removals, now: NOW });
+};
 
 const check = () => checkAdoptedRefusedAccess(db, CONFIG);
 const listed = async () =>
@@ -403,7 +405,7 @@ describe("the kept check", () => {
 
 		expect(report).toMatchObject({ state: "checked", checkedAt: LATER });
 		expect(refusedAccessSummary(report, at("2026-12-28T15:00:00.000Z"))).toBe(
-			"Devices that this device refuses had access in 1 place in an adopted group when checked 3 hours ago.",
+			"Devices still had access in 1 place in an adopted group after a removal or exclusion, when checked 3 hours ago.",
 		);
 		expect(asked).not.toHaveBeenCalled();
 	});
@@ -414,7 +416,7 @@ describe("the kept check", () => {
 		const report = await checkAndKeepRefusedAccess(source());
 
 		expect(refusedAccessSummary(report, at(LATER))).toBe(
-			"The coordinator couldn't be asked just now whether refused devices still have access.",
+			"The coordinator couldn't be asked just now whether devices still have access after a removal or exclusion.",
 		);
 	});
 

@@ -17,18 +17,19 @@ const load = vi.fn<NonNullable<Parameters<typeof RefusedAccess>[0]["load"]>>();
 
 it("names each device, Space and the command that ends the access", async () => {
 	await show({
-		summary: "Devices that this device refuses still have access in 1 place in an adopted group.",
+		summary:
+			"Devices still had access in 1 place in an adopted group after a removal or exclusion.",
 		items: [
 			{
 				device: "Desktop",
 				space: "Engineering",
-				why: "it's excluded in a Team's device review",
+				why: "although it's excluded in a Team's device review",
 				command: "codemem coordinator domain access g s --remove-device d",
 			},
 		],
 	});
 
-	expect(mount.textContent).toContain("still have access in 1 place");
+	expect(mount.textContent).toContain("still had access in 1 place");
 	expect(mount.querySelector("li")?.textContent).toBe(
 		`Desktop still has access to "Engineering" although it's excluded in a Team's device review. To end the access, run codemem coordinator domain access g s --remove-device d`,
 	);

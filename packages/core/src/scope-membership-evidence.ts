@@ -336,3 +336,14 @@ export function groupsRestoredAfter(db: Database, time: string): string[] {
 		.pluck()
 		.all(time) as string[];
 }
+
+/** The coordinator and group that a Space's record names. Null for each that it doesn't. */
+export function readScopeCoordinatorGroup(db: Database, scopeId: string) {
+	const sql = `SELECT coordinator_id AS coordinatorId, group_id AS groupId
+		FROM replication_scopes WHERE scope_id = ?`;
+	const found = db.prepare(sql).get(scopeId);
+	return (found ?? { coordinatorId: null, groupId: null }) as {
+		readonly coordinatorId: string | null;
+		readonly groupId: string | null;
+	};
+}
