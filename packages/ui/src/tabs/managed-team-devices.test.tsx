@@ -238,7 +238,7 @@ describe("Adding a person", () => {
 		expect(mount.textContent).toContain("Grace");
 		expect(mount.textContent).toContain("A removed person can't be added again.");
 		expect(button("Add Alan")).toBeUndefined();
-		expect(mount.textContent).toContain("until their owner signs in");
+		expect(mount.textContent).toContain("Add them after their owner signs in");
 		expect(button("Add Mary")).toBeUndefined();
 	});
 

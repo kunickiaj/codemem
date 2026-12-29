@@ -506,10 +506,10 @@ async function commit(opened: OpenTeam, body: Record<string, unknown> | null) {
 		review.localReviews.some(({ deviceId }) => !isUnrecorded(deviceId)) ||
 		(review.recordsMember && person !== null && !isUnrecorded(person.identityId));
 	if (!review.roster && !isRecorded && !(hasOwn && own?.complete)) {
-		// The person is already on the coordinator's list, and only this device's record failed.
+		// Only this device's record was to change. Another admin may have removed them since.
 		if (person && review.recordsMember)
 			throw new Refused("refused", {
-				detail: `${person.name} is in the Team, but this device couldn't record them. Try again.`,
+				detail: `This device couldn't record ${person.name}. Reload the page to see who is in the Team.`,
 			});
 		throw new Refused(whyNothingSaved(decisions, own));
 	}

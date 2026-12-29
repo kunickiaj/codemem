@@ -421,7 +421,7 @@ it("saves nothing when a device of the person changes while it is saving", async
 	expect(localMembers()).toEqual([]);
 });
 
-it("says that the person is in the Team when only this device's record failed", async () => {
+it("doesn't claim that the person is in the Team when this device's record failed", async () => {
 	knowAda();
 	await storeRoster(coordinator, inTeam, { people: ["phone-person", "ada"] });
 	const request = { addIdentityId: "ada", choices: [] };
@@ -431,7 +431,7 @@ it("says that the person is in the Team when only this device's record failed", 
 	const saved = await post("commit", { ...request, digest: preview.body.digest });
 
 	expect(saved.body).toMatchObject({
-		detail: "Person ada is in the Team, but this device couldn't record them. Try again.",
+		detail: "This device couldn't record Person ada. Reload the page to see who is in the Team.",
 	});
 });
 
