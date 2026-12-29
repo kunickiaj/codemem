@@ -27,6 +27,7 @@ import {
 } from "./coordinator-space-audience-read.js";
 import { type EndingReason, endingReads, giveBackEvidence } from "./coordinator-space-endings.js";
 import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
+import type { TeamRosterContents } from "./coordinator-team-roster.js";
 import { compareCodepoints } from "./recipient-policy-identifiers.js";
 
 export interface SpaceTarget {
@@ -95,6 +96,8 @@ export interface AudiencePlan extends SpaceTarget, Omit<DerivedMembers, "kind" |
 	 * not once this edit is stored.
 	 */
 	readonly becomesPermanent: readonly LostEarlier[];
+	/** Each Team that the new or the stored audience names, as it is now. The digest covers them. */
+	readonly teams: readonly NamedTeam[];
 	/** Of the gains, those whose person's account has changed. No event would add them. */
 	readonly accountChanged: readonly ChangedAccount[];
 	/**
@@ -106,6 +109,21 @@ export interface AudiencePlan extends SpaceTarget, Omit<DerivedMembers, "kind" |
 	readonly batchMs: number;
 	/** Names exactly this plan. */
 	readonly digest: string;
+}
+
+/**
+ * Decides which devices get the Space later without another edit of its audience, so the admin
+ * reviews it with the edit.
+ */
+export interface NamedTeam {
+	readonly teamId: string;
+	/** Null for a Team without a roster, or with one that can't be read. */
+	readonly roster:
+		| (TeamRosterContents & {
+				/** The people on the roster whose removal from the Team is on record. */
+				readonly removedIdentityIds: readonly string[];
+		  })
+		| null;
 }
 
 export interface LostEarlier {
@@ -232,6 +250,21 @@ function changedPin(space: SpaceEvidence, entries: readonly CoordinatorAudienceE
 	});
 }
 
+const teamFacts = ({ teamId, roster }: NamedTeam) => [
+	teamId,
+	roster && [
+		roster.deviceMode,
+		roster.memberIdentityIds,
+		roster.removedIdentityIds,
+		roster.deviceChoices.map((choice) => [
+			choice.deviceId,
+			choice.ownershipBindingId,
+			choice.keyFingerprint,
+			choice.decision,
+		]),
+	],
+];
+
 async function planDigest(
 	plan: Omit<AudiencePlan, "digest" | "batchMs">,
 	space: Parameters<typeof ownersOf>[0],
@@ -241,7 +274,7 @@ async function planDigest(
 	const lostAccess = plan.lostAccess.map((loss) => Object.values(loss));
 	const accountChanged = plan.accountChanged.map((row) => [row.deviceId, row.identityId]);
 	const text = JSON.stringify([
-		"space-audience-plan-v2",
+		"space-audience-plan-v3",
 		[groupId, scopeId, coordinatorId, revision],
 		entries.map((entry) => Object.values(entryRow(entry))),
 		[gains, loses, unchanged, staysRemoved, withoutAccess, deniedForGood, lostAccess],
@@ -252,6 +285,7 @@ async function planDigest(
 			effectId,
 			reasons.map(({ teamId, reason }) => [teamId, reason]),
 		]),
+		plan.teams.map(teamFacts),
 	]);
 	const hash = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
 	return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -268,6 +302,25 @@ const teamsNeeded = (scopeId: string, entries: readonly CoordinatorAudienceEntry
 });
 
 export const storedTeams = (scopeId: string) => teamsNeeded(scopeId, []);
+
+function namedTeams(
+	{ snapshot, entries: stored }: SpaceEvidence,
+	entries: readonly CoordinatorAudienceEntry[],
+): NamedTeam[] {
+	const rosters = new Map(snapshot.teams.map((team) => [team.teamId, team]));
+	const teamIds = new Set([...teamsIn(stored), ...teamsIn(entries)]);
+	return [...teamIds].sort(compareCodepoints).map((teamId) => {
+		const team = rosters.get(teamId);
+		if (!team) return { teamId, roster: null };
+		const { deviceMode, memberIdentityIds, deviceChoices } = team;
+		const people = new Set(memberIdentityIds);
+		const removedIdentityIds = team.removedIdentityIds.filter((id) => people.has(id));
+		return {
+			teamId,
+			roster: { deviceMode, memberIdentityIds, removedIdentityIds, deviceChoices },
+		};
+	});
+}
 
 /** What the edit makes permanent, because an ending can only be undone at its own revision. */
 function lossesToSettle(space: OneSpace): LostEarlier[] {
@@ -384,6 +437,7 @@ export async function planSpaceAudience(
 		),
 		deniedForGood,
 		becomesPermanent: lossesToSettle(space),
+		teams: namedTeams(space.found, entries),
 		accountChanged: changedAccounts(space, gains),
 		needsUpgradeConfirmation: gains.length > 0 && !space.hasAdded,
 	};

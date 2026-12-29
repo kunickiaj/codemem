@@ -277,7 +277,9 @@ An admin device records that a person was removed from one Team with
 `removed_by_device_id` kept for display. A removal is permanent for that identity and numbered by one
 coordinator sequence. A new removal answers `201`. Removing the same person from the same Team again writes
 nothing and answers `200` with the first removal. An unknown group answers `404 group_not_found`, and a body with
-any other field or a malformed identifier `400 invalid_input`. No route restores, edits or deletes a removal.
+any other field or a malformed identifier `400 invalid_input`. The body can also have the `digest` of a preview, see
+[Remove a person from a Team](contracts/coordinator-group-access.md#remove-a-person-from-a-team). No route
+restores, edits or deletes a removal.
 
 A removed person comes back only through a new Team invitation, which assigns a new identity that no removal
 names. Add-device invitations, account linking, rejoin, owner enrollment and invitation-based device rejoin keep

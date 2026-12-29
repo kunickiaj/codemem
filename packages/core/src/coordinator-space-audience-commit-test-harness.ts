@@ -5,8 +5,10 @@ import {
 	type AudienceRun,
 	addSpace,
 	audienceRun,
+	choose,
 	claimDevice,
 	identity,
+	removePerson,
 	revoke,
 	setEnrollment,
 	setMembership,
@@ -455,6 +457,114 @@ function registerStale(run: Run) {
 		}));
 }
 
+/** Each changes who the Team can admit later. None changes who has access now. */
+const ROSTER_EDITS: [string, (editor: Editor, teamId: string) => Promise<unknown>][] = [
+	[
+		"the Team takes in another person",
+		({ db }, teamId) =>
+			db.query("INSERT INTO coordinator_team_members VALUES (?, 'newcomer')", teamId),
+	],
+	[
+		"a person without a device leaves the Team",
+		({ db, scope }, teamId) => removePerson(db, scope.groupId, teamId, "bystander"),
+	],
+	[
+		"the Team's device rule changes",
+		({ db }, teamId) =>
+			db.query(
+				"UPDATE coordinator_teams SET device_mode = 'person_all_devices' WHERE team_id = ?",
+				teamId,
+			),
+	],
+	[
+		"the Team decides about a device that isn't enrolled",
+		({ db }, teamId) => {
+			const pin = { deviceId: "absent", ownershipBindingId: "b", keyFingerprint: "f".repeat(64) };
+			return choose(db, teamId, pin, "excluded");
+		},
+	],
+];
+
+/** A Team with one reviewed device and one person without a device. */
+async function reviewedTeam(editor: Editor, name: string) {
+	const member = await editor.device(name);
+	const teamId = await editor.team(member, "reviewed_allowlist");
+	await choose(editor.db, teamId, member.entry, "included");
+	await editor.db.query("INSERT INTO coordinator_team_members VALUES (?, 'bystander')", teamId);
+	return { teamId, member };
+}
+
+function registerRosterEdits(run: Run) {
+	const named = [
+		["the edit adds", false],
+		["the Space already names", true],
+	] as const;
+	const cells = ROSTER_EDITS.flatMap(([name, change]) =>
+		named.map(([which, stored]) => ({ name, change, which, stored })),
+	);
+
+	it.each(cells)("writes nothing when $name, for a Team that $which", ({ change, stored }) =>
+		run(async (editor) => {
+			const { db, backend } = editor;
+			const { teamId, member } = await reviewedTeam(editor, "member");
+			if (stored) await storeEntry(editor, team(teamId));
+			const entries = [team(teamId)];
+			const request = await reviewed(editor, entries);
+
+			// Between the check of the digest and the write.
+			let raced = false;
+			const batch = async (statements: AuthLinkStatement[]) => {
+				raced = true;
+				await change(editor, teamId);
+				const before = await snapshot(db);
+				return backend.batch(statements).finally(async () => {
+					expect(await snapshot(db)).toEqual(before);
+				});
+			};
+			expect(await commitSpaceAudience({ ...backend, batch }, request)).toEqual(
+				refused("audience_plan_changed"),
+			);
+			expect(raced).toBe(true);
+
+			// The change is stored now, so it comes before the check.
+			await expectNothingWritten(editor, "audience_plan_changed", () =>
+				commitSpaceAudience(backend, request),
+			);
+			expect(await editor.edit(entries)).toMatchObject({ gains: [member.deviceId] });
+		}),
+	);
+
+	it("writes nothing when the roster of a Team that the edit takes out has changed", () =>
+		run(async (editor) => {
+			const { teamId } = await reviewedTeam(editor, "member");
+			await storeEntry(editor, team(teamId));
+			const request = await reviewed(editor, []);
+			await ROSTER_EDITS[0]?.[1](editor, teamId);
+			await expectNothingWritten(editor, "audience_plan_changed", () =>
+				commitSpaceAudience(editor.backend, request),
+			);
+		}));
+}
+
+function registerOtherRosterEdits(run: Run) {
+	it.each(ROSTER_EDITS)("writes when %s, but the Space doesn't name that Team", (_name, change) =>
+		run(async (editor) => {
+			const { backend } = editor;
+			const { teamId, member } = await reviewedTeam(editor, "member");
+			const other = await reviewedTeam(editor, "other");
+			const request = await reviewed(editor, [team(teamId)]);
+			const batch = async (statements: AuthLinkStatement[]) => {
+				await change(editor, other.teamId);
+				return backend.batch(statements);
+			};
+			expect(await commitSpaceAudience({ ...backend, batch }, request)).toMatchObject({
+				kind: "committed",
+				gains: [member.deviceId],
+			});
+		}),
+	);
+}
+
 /** Each changes whom a device without an ownership record belongs to. */
 export const OWNER_CHANGES: [
 	string,
@@ -665,6 +775,10 @@ export function registerSpaceAudienceCommitTests(
 	describe("devices without access", () => registerSeveralSpaces(run));
 	describe("devices without access", () => registerRefusedDevices(run));
 	describe("stale plans", () => registerStale(run));
+	describe("roster edits", () => {
+		registerRosterEdits(run);
+		registerOtherRosterEdits(run);
+	});
 	describe("requests", () => registerRequests(run));
 	describe("filed Projects", () => registerFiledProjects(run));
 }

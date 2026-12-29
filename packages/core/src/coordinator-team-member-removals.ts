@@ -9,8 +9,11 @@ import {
 import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
 import {
 	endRemovalAccess,
+	isRemovalChanged,
 	previewRemovalAccess,
 	type RemovalAccess,
+	type RemovalPreview,
+	reviewedEffectsGuard,
 	unverifiedKeys,
 } from "./coordinator-team-member-removal-access.js";
 import { isStrictRecipientPolicyId } from "./recipient-policy-identifiers.js";
@@ -133,6 +136,11 @@ export interface CoordinatorRecordTeamMemberRemovalInput {
 	teamId: string;
 	identityId: string;
 	removedByDeviceId?: string | null;
+	/**
+	 * The digest of the preview that the admin reviewed. The removal is recorded only while it would
+	 * end exactly that. A preview ignores it.
+	 */
+	digest?: string | null;
 }
 
 export interface CoordinatorRecordTeamMemberRemovalResult {
@@ -162,8 +170,9 @@ export interface CoordinatorTeamMemberRemovalPage {
 export interface CoordinatorTeamMemberRemovalStore {
 	/**
 	 * Records a removal unless the person was already removed from this Team.
-	 * Throws `group_not_found` for an unknown group and
-	 * `team_member_removal_unavailable` while the storage is missing or differs.
+	 * Throws `group_not_found` for an unknown group,
+	 * `team_member_removal_unavailable` while the storage is missing or differs, and
+	 * `team_member_removal_changed` when a given digest no longer holds. Nothing is recorded then.
 	 */
 	recordTeamMemberRemoval(
 		input: CoordinatorRecordTeamMemberRemovalInput,
@@ -171,7 +180,7 @@ export interface CoordinatorTeamMemberRemovalStore {
 	/** What recording this removal would end. Null when the group's Spaces aren't managed here. */
 	previewTeamMemberRemoval(
 		input: CoordinatorRecordTeamMemberRemovalInput,
-	): Promise<RemovalAccess | null>;
+	): Promise<RemovalPreview | null>;
 	/** Removals of one group, oldest first. Reads only. */
 	listTeamMemberRemovals(
 		input: CoordinatorListTeamMemberRemovalsInput,
@@ -192,18 +201,23 @@ function invalidInput(): never {
 	throw new Error("invalid_input");
 }
 
+export const isRemovalDigest = (value: unknown): value is string =>
+	typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
+
 function captureRecord(raw: CoordinatorRecordTeamMemberRemovalInput) {
 	if (!raw || typeof raw !== "object") return invalidInput();
 	const { groupId, teamId, identityId } = raw;
 	const removedByDeviceId = raw.removedByDeviceId ?? null;
+	const digest = raw.digest ?? null;
 	if (
 		!isStrictRecipientPolicyId(groupId) ||
 		!isStrictRecipientPolicyId(teamId) ||
 		!isStrictRecipientPolicyId(identityId) ||
-		(removedByDeviceId !== null && !isStrictRecipientPolicyId(removedByDeviceId))
+		(removedByDeviceId !== null && !isStrictRecipientPolicyId(removedByDeviceId)) ||
+		(digest !== null && !isRemovalDigest(digest))
 	)
 		return invalidInput();
-	return { groupId, teamId, identityId, removedByDeviceId };
+	return { groupId, teamId, identityId, removedByDeviceId, digest };
 }
 
 function captureList(raw: CoordinatorListTeamMemberRemovalsInput) {
@@ -355,18 +369,28 @@ export class TeamMemberRemovalOperations implements CoordinatorTeamMemberRemoval
 		layout: string | undefined,
 	): Promise<CoordinatorRecordTeamMemberRemovalResult> {
 		const { managesSpaces, guard } = await this.groupAccess(input.groupId, layout);
-		const ending = managesSpaces
-			? endRemovalAccess(input, {
-					commitId: randomUUID(),
-					actorId: input.removedByDeviceId,
-					now,
-					unverified: await unverifiedKeys(this.backend, input),
-				})
-			: null;
-		const batch = [...record, { ...guard, read: true as const }, ...(ending?.statements ?? [])];
-		const results = await this.backend.batch(batch);
-		const recorded = decodeRecord(results.slice(0, record.length));
-		const access = ending?.decode(results.slice(record.length + 1));
+		const { digest } = input;
+		// A coordinator without the audience tables previews nothing, so the digest is from elsewhere.
+		if (digest !== null && !managesSpaces) throw new Error("team_member_removal_changed");
+		const unverified = managesSpaces ? await unverifiedKeys(this.backend, input) : null;
+		const ending =
+			unverified === null
+				? null
+				: endRemovalAccess(input, {
+						commitId: randomUUID(),
+						actorId: input.removedByDeviceId,
+						now,
+						unverified,
+					});
+		const reviewed =
+			digest === null || unverified === null
+				? []
+				: [await reviewedEffectsGuard(this.backend, input, { digest, unverified })];
+		const guards = [{ ...guard, read: true as const }, ...reviewed];
+		const results = await this.backend.batch([...guards, ...record, ...(ending?.statements ?? [])]);
+		const written = results.slice(guards.length);
+		const recorded = decodeRecord(written.slice(0, record.length));
+		const access = ending?.decode(written.slice(record.length));
 		return access ? { ...recorded, access } : recorded;
 	}
 
@@ -392,6 +416,7 @@ export class TeamMemberRemovalOperations implements CoordinatorTeamMemberRemoval
 			try {
 				return await this.recordAndEndAccess(input, record, now, layout);
 			} catch (error) {
+				if (isRemovalChanged(error)) throw new Error("team_member_removal_changed");
 				if (!(await this.lostStorage(error, layout))) throw error;
 				// The removal goes on record all the same, and repeating it ends the access.
 				decodeRecord(await this.backend.batch(record));
@@ -402,7 +427,7 @@ export class TeamMemberRemovalOperations implements CoordinatorTeamMemberRemoval
 
 	async previewTeamMemberRemoval(
 		raw: CoordinatorRecordTeamMemberRemovalInput,
-	): Promise<RemovalAccess | null> {
+	): Promise<RemovalPreview | null> {
 		const input = captureRecord(raw);
 		return this.withStorage(async () => {
 			const [group] = resultRows<{ present: number }>(

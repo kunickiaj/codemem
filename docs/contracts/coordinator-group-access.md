@@ -330,6 +330,13 @@ A preview and a commit return these lists of device IDs:
   batch. Otherwise it answers `409 audience_plan_changed` or `409 audience_revision_conflict`,
   and the admin previews the edit again. The digest also covers whom each device that loses access
   belongs to, here and in a roster edit.
+- **The digest covers every Team that the new or the stored audience names,** because a Team can
+  give access later without another edit of the Space. The preview lists them in `teams`, each with
+  its `team_id` and `roster`: `device_mode`, `member_identity_ids`, `device_choices`, and
+  `removed_identity_ids` for the people on it whose removal is on record. `roster` is `null` for a
+  Team without one, or when it can't be read. When one of these has changed since the preview, the
+  save is refused, also when nobody would gain or lose access. A preview without `teams` comes from
+  an older coordinator, which doesn't check this.
 - The first edit in a group that adds a device needs `admin_devices_upgraded: true`, which says
   that every admin device runs 0.55 or newer. An older admin device could revoke the new
   membership. The preview says when this is needed, in `needs_upgrade_confirmation`.
@@ -607,6 +614,16 @@ batch also ends the person's memberships in every active Space that names the Te
   end and writes nothing. An admin can repair an entry it lists, or review a device, before
   recording the removal. Afterwards it is too late.
   **An admin device on 0.52 doesn't show this preview.**
+- **A removal can be tied to its preview.** The preview returns a `digest` of every membership that
+  would end and why, also of those that `lost_access` doesn't list. A request that sends it back as
+  `digest` is recorded only while it would end exactly that. Otherwise it answers
+  `409 team_member_removal_changed`, and nothing is recorded or ended. The check runs in the same
+  transaction or D1 batch as the write.
+- `digest` is optional in the request, and the preview's own request can't have it. A preview that
+  returns none comes from an older coordinator, which refuses the field with `400 invalid_input`.
+- A removal that was recorded has usually ended what its digest names, so repeating the request
+  with that digest answers `409 team_member_removal_changed`. When an answer is lost, list the
+  removals to see whether it was recorded.
 - The preview and the answer have the same `access` object. An open or frozen group's answer
   doesn't have it, and its preview answers `409 group_not_adopted`.
 
@@ -621,10 +638,12 @@ batch also ends the person's memberships in every active Space that names the Te
 - The number of Spaces and memberships has no limit. The roster and the audiences stay as they
   are, and so do memberships in a Space that isn't active.
 - An audience or roster edit that was previewed before the removal is refused with
-  `409 audience_plan_changed`, unless it would still change exactly what the preview said.
+  `409 audience_plan_changed`, unless it would still change exactly what the preview said. An
+  audience edit is always refused when the person is on the roster of a Team in its `teams` and was
+  removed from that Team.
 - When the tables from migration `0067` are lost or don't match their definitions, the
   coordinator can't tell whether the group is adopted. The same goes for damage that appears
-  while the request runs. It records the removal, ends nothing and answers
+  while the request runs. It records the removal, also one with a `digest`, ends nothing and answers
   `503 scope_membership_authority_unavailable`. Repeat the request after repairing the tables.
 
 `coordinator-team-member-removal-access.ts` holds these rules.
