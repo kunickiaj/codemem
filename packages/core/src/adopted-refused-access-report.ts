@@ -14,8 +14,8 @@ import {
 	type RefusedAccess,
 	type RefusedAccessCheck,
 } from "./adopted-refused-access.js";
-import { configuredCoordinatorGroups } from "./coordinator-actions.js";
 import { adoptedCoordinatorGroupIds } from "./coordinator-adopted-groups.js";
+import { coordinatorGroupsIn } from "./coordinator-sync-config.js";
 import { coordinatorUrlRefusal } from "./coordinator-url-policy.js";
 import type { Database } from "./db.js";
 
@@ -47,7 +47,7 @@ function target(config: Record<string, unknown>) {
 	return {
 		syncCoordinatorUrl: url && !coordinatorUrlRefusal(url) ? url : "",
 		syncCoordinatorAdminSecret: text(config.sync_coordinator_admin_secret),
-		syncCoordinatorGroups: configuredCoordinatorGroups(config),
+		syncCoordinatorGroups: coordinatorGroupsIn(config),
 	};
 }
 

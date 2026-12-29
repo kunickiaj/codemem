@@ -220,8 +220,9 @@ check asks the coordinator for the members and changes nothing there:
 
 For each group in the config that this device doesn't know as adopted, the check first asks the
 coordinator for the group's state and remembers an adoption. So an admin device without Teams or
-shared Projects also gets the list. While no group is adopted, the service asks on every turn. When
-a state can't be read, the check is shown as incomplete, and the service asks again after 15 minutes.
+shared Projects also gets the list. While no group is adopted, the service asks on every turn. With
+an adopted group, it asks about the others together with the check, every 15 minutes. When a state
+can't be read, the check is shown as incomplete, and the service also asks again after 15 minutes.
 
 When the device is listed for the Space on its own, its line names a
 `codemem coordinator domain access … --remove-device` command, which shows who loses access and asks

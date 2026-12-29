@@ -159,8 +159,7 @@ function enableInviteSync(config: Record<string, unknown>): Record<string, unkno
 	};
 }
 
-/** The groups that the config file names. */
-export function configuredCoordinatorGroups(config: Record<string, unknown>): string[] {
+function configuredCoordinatorGroups(config: Record<string, unknown>): string[] {
 	const plural = config.sync_coordinator_groups;
 	if (Array.isArray(plural)) return plural.map((group) => String(group).trim()).filter(Boolean);
 	if (typeof plural === "string") {
@@ -1155,11 +1154,13 @@ async function askForGroupAccess(
 	if (isAdoptedCoordinatorGroup(db, group)) return "adopted";
 	const list = await askForSpaceList(opts);
 	const answer = list?.group_access;
-	if (answer === "adopted") rememberAdoptedCoordinatorGroup(db, group);
+	// The record is permanent, so it takes a complete answer.
+	const isComplete = isSpaceList(list?.items);
+	if (answer === "adopted" && isComplete) rememberAdoptedCoordinatorGroup(db, group);
 	// Another read can have recorded the adoption while this one waited.
 	if (isAdoptedCoordinatorGroup(db, group)) return "adopted";
 	if (answer === "open" || answer === "frozen") return answer;
-	if (answer !== undefined || !list || !isSpaceList(list.items)) return null;
+	if (answer !== undefined || !list || !isComplete) return null;
 	// A coordinator that reports states also says this, and leaves out a state it couldn't read.
 	return list.refuses_job_endings === undefined ? "not_reported" : null;
 }

@@ -512,6 +512,30 @@ describe("the kept check for a group that this device doesn't know as adopted", 
 		});
 	});
 
+	it("asks about the same groups as sync does", async () => {
+		const asked = states({ group_access: "open" });
+		const config = { ...saved, sync_coordinator_group: GROUP_ID };
+
+		await turn({ ...config, sync_coordinator_groups: [] });
+		expect(asked).toHaveBeenCalledTimes(1);
+
+		await turn({ ...config, sync_coordinator_groups: [{ toString: null }, "group-b"] });
+		expect(String(asked.mock.lastCall?.[0])).toContain("/group-b/");
+	});
+
+	it("records no adoption from an answer without a list of Spaces", async () => {
+		const asked = vi
+			.spyOn(globalThis, "fetch")
+			.mockImplementation(async () => Response.json({ group_access: "adopted" }));
+		expect(await turn(configured)).toMatchObject({ uncheckedGroups: [GROUP_ID] });
+
+		asked.mockRestore();
+		states({ group_access: "open" });
+		expect(await turn(configured, "2026-12-28T12:15:00.000Z")).toEqual({
+			state: "no_adopted_group",
+		});
+	});
+
 	it("says that the check is incomplete while the state can't be read", async () => {
 		const asked = states({ group_access: null, refuses_job_endings: true });
 		const report = await turn(configured);
