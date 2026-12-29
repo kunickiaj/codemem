@@ -19,7 +19,7 @@ This release candidate finishes day-to-day management of an adopted group, a gro
 - **Add a person to a Team** with **Add person** in the Team's **People and devices** dialog, or `codemem coordinator team add-person <team> <person>`.
 - **Choose which devices a Team includes** in the same dialog, or with `codemem coordinator team devices`, `team include` and `team exclude`.
 - Admin devices keep a copy of each adopted group's Teams, so a change made on one admin device reaches the others without repeating it. The Viewer shows this copy while it asks the coordinator, and keeps showing it, without changes, when the coordinator can't be reached.
-- `codemem coordinator group adopt` names the devices of people who were removed from a Team and would have access after the adoption, and asks about them separately. It also records removals that only an admin device knew about, after asking.
+- `codemem coordinator group adopt` names the devices of people who were removed from a Team and would have access after the adoption, and asks about them separately. It also records removals that only an admin device knew about, after asking. It asks whether you've added the exported file of every other device with the coordinator's admin secret, and adopts nothing without a yes.
 - The user guide explains how to use **Sign in with Google** on a device with no browser, through SSH.
 
 ### Changed
