@@ -101,13 +101,17 @@ export function readRelayClientSettings(config?: ConfigRecord): RelayClientSetti
 	};
 }
 
+/** The groups that these config values name. The list wins over the single group. */
+export function coordinatorGroupsIn(raw: ConfigRecord): string[] {
+	const groups = parseStringList(raw.sync_coordinator_groups);
+	const single = clean(raw.sync_coordinator_group);
+	return groups.length === 0 && single ? [single] : groups;
+}
+
 export function readCoordinatorSyncConfig(config?: ConfigRecord): CoordinatorSyncConfig {
 	const raw = readRawSyncConfig(config);
 	const syncCoordinatorGroup = clean(raw.sync_coordinator_group);
-	const syncCoordinatorGroups = parseStringList(raw.sync_coordinator_groups);
-	if (syncCoordinatorGroups.length === 0 && syncCoordinatorGroup) {
-		syncCoordinatorGroups.push(syncCoordinatorGroup);
-	}
+	const syncCoordinatorGroups = coordinatorGroupsIn(raw);
 	const configuredCoordinatorUrl = clean(raw.sync_coordinator_url);
 	const syncCoordinatorUrlRefusal = configuredCoordinatorUrl
 		? coordinatorUrlRefusal(configuredCoordinatorUrl)
