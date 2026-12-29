@@ -18,6 +18,7 @@ import type { AudienceCommitRefusal } from "./coordinator-space-audience-commit.
 import type {
 	AudienceEdit,
 	AudiencePlan,
+	NamedTeam,
 	SpaceAudience,
 	SpaceTarget,
 } from "./coordinator-space-audience-plan.js";
@@ -143,6 +144,21 @@ const planJson = (plan: Omit<AudiencePlan, "kind">) => ({
 	digest: plan.digest,
 });
 
+const teamJson = ({ teamId, roster }: NamedTeam) => ({
+	team_id: teamId,
+	roster: roster && {
+		device_mode: roster.deviceMode,
+		member_identity_ids: roster.memberIdentityIds,
+		removed_identity_ids: roster.removedIdentityIds,
+		device_choices: roster.deviceChoices.map((choice) => ({
+			device_id: choice.deviceId,
+			ownership_binding_id: choice.ownershipBindingId,
+			key_fingerprint: choice.keyFingerprint,
+			decision: choice.decision,
+		})),
+	},
+});
+
 export type SpaceAnswer = Refusal | { kind: "answer"; json: Fields };
 export interface SpaceCall {
 	readonly operations: Operations;
@@ -171,6 +187,8 @@ async function preview({ operations, target, body }: SpaceCall): Promise<SpaceAn
 		kind: "answer",
 		json: {
 			...planJson(result),
+			// The digest covers these. A client can tell by the field that a save checks them.
+			teams: result.teams.map(teamJson),
 			// Outside the digest: a save checks this list by itself.
 			projects: projects.map(projectJson),
 			warnings: accessWarnings([result]),

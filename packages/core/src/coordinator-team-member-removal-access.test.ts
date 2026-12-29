@@ -99,11 +99,16 @@ it("records the removal while the audience tables are damaged, and ends the acce
 it("answers unavailable once the audience tables are lost after their migration", () =>
 	run(async (editor) => {
 		const { db } = editor;
-		const { target, record, preview } = await seed(editor);
+		const { target, input, record, preview } = await seed(editor);
+		const digest = (await preview())?.digest;
 		for (const table of SPACE_AUDIENCE_TABLES.toReversed()) await db.query(`DROP TABLE ${table}`);
 		await db.query("CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY, name TEXT UNIQUE)");
 		// Before the migration, no group can be managed here.
 		expect(await preview()).toBeNull();
+		await expect(
+			removalOperations(db).recordTeamMemberRemoval({ ...input, digest }),
+		).rejects.toThrow("team_member_removal_changed");
+		expect(await db.query("SELECT 1 FROM coordinator_team_member_removals")).toEqual([]);
 		expect(Object.keys(await record()).sort()).toEqual(["removal", "status"]);
 
 		await db.query("INSERT INTO d1_migrations (name) VALUES (?)", SPACE_AUDIENCE_MIGRATION);
@@ -401,8 +406,9 @@ propTest(
 			const removal = { groupId: editor.scope.groupId, teamId: first, identityId: person };
 			const operations = removalOperations(editor.db);
 			const previewed = await operations.previewTeamMemberRemoval(removal);
-			const { access } = await operations.recordTeamMemberRemoval(removal);
-			expect(access).toEqual(previewed);
+			const digest = previewed?.digest;
+			const { access } = await operations.recordTeamMemberRemoval({ ...removal, digest });
+			expect(access).toEqual(previewed?.access);
 
 			const kept: string[] = [];
 			for (const { device, spec } of seeded) {

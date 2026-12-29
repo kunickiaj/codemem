@@ -97,6 +97,55 @@ stores("reads, previews and commits an edit", async (fixture) => {
 	});
 });
 
+stores("previews the Teams that the save checks", async (fixture) => {
+	const { admin, adopt, send, db } = fixture;
+	await adopt();
+	const preview = (...teams: string[]) =>
+		send(
+			"POST",
+			{ revision: 1, entries: teams.map((team_id) => ({ kind: "team", team_id })) },
+			PREVIEW,
+		);
+	expect((await preview()).body.teams).toEqual([]);
+
+	const choice = [admin.deviceId, "record", "f".repeat(64), "excluded"];
+	db.exec(`INSERT INTO coordinator_team_group_bindings VALUES ('added', '${GROUP}', 'then', 'admin'),
+	  ('stored', '${GROUP}', 'then', 'admin');
+	 INSERT INTO coordinator_teams (team_id, revision, device_mode, adopted_by_device_id, adopted_at)
+	  VALUES ('added', 1, 'reviewed_allowlist', '${admin.deviceId}', '2026-01-01T00:00:00.000Z');
+	 INSERT INTO coordinator_team_members VALUES ('added', 'person-a'), ('added', 'person-b');
+	 INSERT INTO coordinator_team_member_removals (group_id, team_id, identity_id, removed_at)
+	  VALUES ('${GROUP}', 'added', 'person-b', 'then'), ('${GROUP}', 'added', 'stranger', 'then');
+	 INSERT INTO coordinator_space_audience_entries VALUES ('${SPACE}', 'team', 'stored', NULL, NULL)`);
+	db.prepare("INSERT INTO coordinator_team_device_choices VALUES ('added', ?, ?, ?, ?)").run(
+		...choice,
+	);
+	expect(await preview("added")).toMatchObject({
+		status: 200,
+		body: {
+			teams: [
+				{
+					team_id: "added",
+					roster: {
+						device_mode: "reviewed_allowlist",
+						member_identity_ids: ["person-a", "person-b"],
+						removed_identity_ids: ["person-b"],
+						device_choices: [
+							{
+								device_id: admin.deviceId,
+								ownership_binding_id: "record",
+								key_fingerprint: "f".repeat(64),
+								decision: "excluded",
+							},
+						],
+					},
+				},
+				{ team_id: "stored", roster: null },
+			],
+		},
+	});
+});
+
 stores("lists the devices that a Team still has to review, to an admin only", async (fixture) => {
 	const { member, admin, adopt, send, db } = fixture;
 	await adopt();

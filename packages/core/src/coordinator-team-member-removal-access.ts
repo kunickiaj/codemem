@@ -17,6 +17,7 @@ import {
 	revocationStatements,
 	revocationsAppliedSql,
 } from "./coordinator-space-membership-write.js";
+import { compareCodepoints } from "./recipient-policy-identifiers.js";
 
 /**
  * What a removal from a Team ends in a group that manages its Spaces on the coordinator: the
@@ -49,6 +50,12 @@ export interface LostAccess {
 	readonly problem: AudienceProblem | RefusalReason;
 	/** This device ID never gets the Space back, whatever is repaired or reviewed later. */
 	readonly permanent: true;
+}
+
+export interface RemovalPreview {
+	readonly access: RemovalAccess;
+	/** Names everything that the removal would end and why, also beyond what `access` lists. */
+	readonly digest: string;
 }
 
 export interface RemovalAccess {
@@ -230,18 +237,86 @@ const groupState = (groupId: string) =>
 const isAdopted = (result: unknown) =>
 	resultRows<{ state: string }>(result)[0]?.state === "adopted";
 
+/** D1 refuses a bound value above 2 MB. */
+const MAX_VALUE_BYTES = 1_900_000;
+const CHANGED = "team_member_removal_changed";
+
+/** Every membership that ends with each of its reasons, or once with null when it has none. */
+const EFFECTS_SQL = `SELECT json_array(l.scope_id, l.device_id, json(o.value)) AS effect
+ FROM (${LOST_SQL}) l LEFT JOIN json_each(l.reasons) o`;
+
+const decodeEffects = (result: unknown) =>
+	resultRows<{ effect: string }>(result)
+		.map(({ effect }) => effect)
+		.sort(compareCodepoints);
+
+async function effectsDigest(
+	{ groupId, teamId, identityId }: RemovedMember,
+	effects: readonly string[],
+): Promise<string> {
+	const text = JSON.stringify(["team-member-removal-v1", [groupId, teamId, identityId], effects]);
+	const hash = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+	return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 /** What the removal would end, or null when the group isn't adopted. */
 export async function previewRemovalAccess(
 	backend: DeviceRemovalBackend,
 	member: RemovedMember,
-): Promise<RemovalAccess | null> {
+): Promise<RemovalPreview | null> {
 	const values = lostValues(member, await unverifiedKeys(backend, member));
-	const results = await backend.batch([
+	const [state, effects, ...lists] = await backend.batch([
 		groupState(member.groupId),
+		read(EFFECTS_SQL, values),
 		...accessReads(LOST_SQL, values),
 	]);
-	return isAdopted(results[0]) ? decodeAccess(results.slice(1)) : null;
+	if (!isAdopted(state)) return null;
+	const digest = await effectsDigest(member, decodeEffects(effects));
+	return { access: decodeAccess(lists), digest };
 }
+
+/** The effects as JSON lists, each small enough to bind. */
+function effectLists(effects: readonly string[]): string[] {
+	const encoder = new TextEncoder();
+	const lists: string[][] = [];
+	let size = Number.POSITIVE_INFINITY;
+	for (const effect of effects) {
+		const text = JSON.stringify(effect);
+		const bytes = encoder.encode(text).length + 1;
+		if (size + bytes > MAX_VALUE_BYTES) {
+			lists.push([]);
+			size = 1;
+		}
+		lists.at(-1)?.push(text);
+		size += bytes;
+	}
+	return lists.map((texts) => `[${texts.join(",")}]`);
+}
+
+/**
+ * Checks that the removal still ends what the admin reviewed. Put the statement that this returns
+ * before the writes in their transaction or batch: it raises when that has changed by then. No two
+ * effects are equal, so the same number of them, all known, means the same effects.
+ */
+export async function reviewedEffectsGuard(
+	backend: Pick<DeviceRemovalBackend, "all">,
+	member: RemovedMember,
+	{ digest, unverified }: { readonly digest: string; readonly unverified: string },
+): Promise<RemovalStatement> {
+	const values = lostValues(member, unverified);
+	const effects = decodeEffects(await backend.all(read(EFFECTS_SQL, values)));
+	if ((await effectsDigest(member, effects)) !== digest) throw new Error(CHANGED);
+	const known = effectLists(effects);
+	const unknown = ["1", ...known.map(() => "effect NOT IN (SELECT value FROM json_each(?))")];
+	return read(
+		`SELECT CASE WHEN count(*) = ? AND count(*) FILTER (WHERE ${unknown.join(" AND ")}) = 0
+		 THEN 1 ELSE json_extract('{}', '${CHANGED}') END AS reviewed FROM (${EFFECTS_SQL})`,
+		[effects.length, ...known, ...values],
+	);
+}
+
+export const isRemovalChanged = (error: unknown) =>
+	error instanceof Error && error.message.includes(CHANGED);
 
 export interface RemovalAccessWrite {
 	readonly commitId: string;

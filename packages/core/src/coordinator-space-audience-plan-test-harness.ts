@@ -289,6 +289,7 @@ function registerPlans(adopted: Run) {
 				withoutAccess: [off.deviceId],
 				deniedForGood: [],
 				becomesPermanent: [],
+				teams: [],
 				accountChanged: [],
 				needsUpgradeConfirmation: true,
 				batchMs: expect.any(Number),

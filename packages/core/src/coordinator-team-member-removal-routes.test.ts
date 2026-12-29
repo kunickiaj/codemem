@@ -84,6 +84,8 @@ describe("recording a Team member removal", () => {
 		["a missing identity", { group_id: "group-a", team_id: "team-a" }],
 		["a padded Team", { ...body, team_id: " team-a" }],
 		["a numeric device", { ...body, removed_by_device_id: 7 }],
+		["a short digest", { ...body, digest: "abc" }],
+		["a digest that is null", { ...body, digest: null }],
 	])("refuses a body with %s", async (_name, invalid) => {
 		const response = await post(invalid);
 
@@ -178,10 +180,20 @@ describe("a Team member removal in a group that manages its Spaces", () => {
 		await adoptGroup();
 		const previewed = await preview(body);
 		expect(previewed.status).toBe(200);
-		expect(await previewed.json()).toEqual({ version: 1, access });
+		const { digest, ...shown } = await previewed.json();
+		expect(shown).toEqual({ version: 1, access });
+		expect(digest).toMatch(/^[a-f0-9]{64}$/u);
 		expect(active()).toBe(1);
 
-		const created = await post(body);
+		const stale = await post({ ...body, digest: "f".repeat(64) });
+		expect([stale.status, await stale.json()]).toEqual([
+			409,
+			{ error: "team_member_removal_changed" },
+		]);
+		expect(await (await list("?group_id=group-a")).json()).toMatchObject({ items: [] });
+		expect(active()).toBe(1);
+
+		const created = await post({ ...body, digest });
 		expect(created.status).toBe(201);
 		expect(await created.json()).toEqual({ version: 1, status: "created", removal, access });
 		expect(active()).toBe(0);
@@ -194,6 +206,7 @@ describe("a Team member removal in a group that manages its Spaces", () => {
 		const unknown = await preview({ ...body, group_id: "group-missing" });
 		expect([unknown.status, await unknown.json()]).toEqual([404, { error: "group_not_found" }]);
 		expect((await preview({ ...body, role: "member" })).status).toBe(400);
+		expect((await preview({ ...body, digest: "f".repeat(64) })).status).toBe(400);
 	});
 
 	it("answers 503 when it can't tell whether the group manages its Spaces", async () => {

@@ -1,16 +1,18 @@
 import type { Context, Hono } from "hono";
 import type { DeviceAuthLinkDeps } from "./coordinator-device-auth-link.js";
 import type { CoordinatorStore } from "./coordinator-store-contract.js";
-import type {
-	CoordinatorListTeamMemberRemovalsInput,
-	CoordinatorRecordTeamMemberRemovalInput,
+import {
+	type CoordinatorListTeamMemberRemovalsInput,
+	type CoordinatorRecordTeamMemberRemovalInput,
+	isRemovalDigest,
 } from "./coordinator-team-member-removals.js";
 import { isStrictRecipientPolicyId } from "./recipient-policy-identifiers.js";
 
 export const TEAM_MEMBER_REMOVALS_PATH = "/v1/admin/team-member-removals";
 const PREVIEW_PATH = `${TEAM_MEMBER_REMOVALS_PATH}/preview`;
 const MAX_BODY_BYTES = 4 * 1024;
-const RECORD_FIELDS = new Set(["group_id", "team_id", "identity_id", "removed_by_device_id"]);
+const PREVIEW_FIELDS = ["group_id", "team_id", "identity_id", "removed_by_device_id"];
+const RECORD_FIELDS = [...PREVIEW_FIELDS, "digest"];
 
 interface TeamMemberRemovalRouteDeps extends Pick<DeviceAuthLinkDeps, "rateLimitedResponse"> {
 	storeFactory(): CoordinatorStore;
@@ -19,21 +21,24 @@ interface TeamMemberRemovalRouteDeps extends Pick<DeviceAuthLinkDeps, "rateLimit
 	parseJsonObject(raw: Uint8Array): Record<string, unknown> | null;
 }
 
-/** Exactly the known fields, each a strict identifier; null for anything else. */
+/** Exactly the known fields, each in its strict form; null for anything else. */
 function parseRecordBody(
 	data: Record<string, unknown> | null,
+	fields: readonly string[],
 ): CoordinatorRecordTeamMemberRemovalInput | null {
-	if (!data || Object.keys(data).some((key) => !RECORD_FIELDS.has(key))) return null;
+	if (!data || Object.keys(data).some((key) => !fields.includes(key))) return null;
 	const { group_id: groupId, team_id: teamId, identity_id: identityId } = data;
 	const removedBy = data.removed_by_device_id ?? null;
+	const digest = isRemovalDigest(data.digest) ? data.digest : null;
 	if (
 		!isStrictRecipientPolicyId(groupId) ||
 		!isStrictRecipientPolicyId(teamId) ||
 		!isStrictRecipientPolicyId(identityId) ||
-		(removedBy !== null && !isStrictRecipientPolicyId(removedBy))
+		(removedBy !== null && !isStrictRecipientPolicyId(removedBy)) ||
+		("digest" in data && digest === null)
 	)
 		return null;
-	return { groupId, teamId, identityId, removedByDeviceId: removedBy };
+	return { groupId, teamId, identityId, removedByDeviceId: removedBy, digest };
 }
 
 const LIST_QUERY_NAMES = new Set(["group_id", "team_id", "after_seq"]);
@@ -62,6 +67,7 @@ function storeFailure(c: Context, error: unknown): Response {
 	if (code === "team_member_removal_unavailable") return c.json({ error: code }, 503);
 	if (code === "scope_membership_authority_unavailable") return c.json({ error: code }, 503);
 	if (code === "group_not_found") return c.json({ error: code }, 404);
+	if (code === "team_member_removal_changed") return c.json({ error: code }, 409);
 	if (code === "invalid_input") return c.json({ error: code }, 400);
 	throw error;
 }
@@ -83,6 +89,7 @@ export function registerCoordinatorTeamMemberRemovalRoutes(
 
 	const withRecord = async (
 		c: Context,
+		fields: readonly string[],
 		answer: (
 			store: CoordinatorStore,
 			input: CoordinatorRecordTeamMemberRemovalInput,
@@ -92,7 +99,7 @@ export function registerCoordinatorTeamMemberRemovalRoutes(
 		if (refusal) return refusal;
 		const raw = await deps.readRequestBytes(c, MAX_BODY_BYTES);
 		if (raw == null) return c.json({ error: "body_too_large" }, 413);
-		const input = parseRecordBody(deps.parseJsonObject(raw));
+		const input = parseRecordBody(deps.parseJsonObject(raw), fields);
 		if (!input) return c.json({ error: "invalid_input" }, 400);
 		const store = deps.storeFactory();
 		try {
@@ -105,17 +112,17 @@ export function registerCoordinatorTeamMemberRemovalRoutes(
 	};
 
 	app.post(TEAM_MEMBER_REMOVALS_PATH, (c) =>
-		withRecord(c, async (store, input) => {
+		withRecord(c, RECORD_FIELDS, async (store, input) => {
 			const recorded = await store.recordTeamMemberRemoval(input);
 			return c.json({ version: 1, ...recorded }, recorded.status === "created" ? 201 : 200);
 		}),
 	);
 
 	app.post(PREVIEW_PATH, (c) =>
-		withRecord(c, async (store, input) => {
-			const access = await store.previewTeamMemberRemoval(input);
-			if (!access) return c.json({ error: "group_not_adopted" }, 409);
-			return c.json({ version: 1, access });
+		withRecord(c, PREVIEW_FIELDS, async (store, input) => {
+			const previewed = await store.previewTeamMemberRemoval(input);
+			if (!previewed) return c.json({ error: "group_not_adopted" }, 409);
+			return c.json({ version: 1, ...previewed });
 		}),
 	);
 

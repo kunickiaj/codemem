@@ -17,6 +17,7 @@ import {
 } from "./coordinator-audience-derivation-test-harness.js";
 import type { AuthLinkStatement } from "./coordinator-auth-link.js";
 import type { DeviceRemovalBackend } from "./coordinator-device-removal.js";
+import { ed25519KeyIdForRevocation } from "./coordinator-ed25519-key-id-compat.js";
 import { commitSpaceAudience } from "./coordinator-space-audience-commit.js";
 import {
 	AUDIT,
@@ -76,17 +77,21 @@ const removalOf = ({ editor, teamId, target }: Seat) => ({
 	identityId: target.identityId,
 	removedByDeviceId: editor.admin.deviceId,
 });
+const recordReviewed = (seated: Seat, digest: string) =>
+	removalOperations(seated.editor.db).recordTeamMemberRemoval({ ...removalOf(seated), digest });
 const record = (seated: Seat) =>
 	removalOperations(seated.editor.db).recordTeamMemberRemoval(removalOf(seated));
 
 /** Previews the removal, and checks that nothing was written. */
-async function preview(seated: Seat) {
+async function reviewedRemoval(seated: Seat) {
 	const { db } = seated.editor;
 	const before = await snapshot(db);
-	const access = await removalOperations(db).previewTeamMemberRemoval(removalOf(seated));
+	const previewed = await removalOperations(db).previewTeamMemberRemoval(removalOf(seated));
 	expect(await snapshot(db)).toEqual(before);
-	return access;
+	if (!previewed) throw new Error("the group isn't adopted");
+	return previewed;
 }
+const preview = async (seated: Seat) => (await reviewedRemoval(seated)).access;
 
 export async function activeIn({ db, scope }: Pick<AudienceContext, "db" | "scope">) {
 	const rows = (await db.query(
@@ -544,7 +549,7 @@ function registerUnenrolled(run: Run) {
 			const { deviceId, identityId } = seated.target;
 			await storeEntry(editor, identity(identityId));
 			await revoke(db, seated.target, "device_id");
-			expect((await preview(seated))?.lost_access).toEqual([
+			expect((await preview(seated)).lost_access).toEqual([
 				expect.objectContaining(byPerson(seated, "device_refused")),
 			]);
 
@@ -723,9 +728,9 @@ function registerScope(run: Run) {
 const numbers = (count: number) =>
 	`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${count})`;
 
-/** Adds this many Spaces that name the Team. SQL that joins `n` can use their IDs. */
+/** Adds this many Spaces with long IDs that name the Team. SQL that joins `n` can use their IDs. */
 async function manySpaces({ editor: { db, scope }, teamId }: Seat, count: number) {
-	const id = `'${db.prefix}-many-' || i`;
+	const id = `'${db.prefix}-many-${"字".repeat(200)}' || i`;
 	await db.query(
 		`INSERT INTO coordinator_scopes (scope_id, label, kind, authority_type, coordinator_id,
 		  group_id, membership_epoch, status, created_at, updated_at) ${numbers(count)}
@@ -763,29 +768,61 @@ async function joinMany({ db }: Editor, id: string, count: number, { deviceId }:
 }
 
 function registerLarge(run: Run) {
-	it("ends more memberships in one request than an edit can change", () =>
-		run(async (editor) => {
-			const { db } = editor;
-			const seated = await seat(editor);
-			const { identityId } = seated.target;
-			const id = await manySpaces(seated, 500);
-			await joinMany(editor, id, 500, seated.target);
-			for (const name of ["b", "c", "d", "e"])
-				await joinMany(editor, id, 500, await editor.device(name, { identityId }));
+	it(
+		"ends more memberships in one request than an edit can change",
+		() =>
+			run(async (editor) => {
+				const { db } = editor;
+				const seated = await seat(editor);
+				const { identityId } = seated.target;
+				const id = await manySpaces(seated, 500);
+				await joinMany(editor, id, 500, seated.target);
+				// Long IDs, so that what the write compares needs more than one of D1's largest values.
+				const quotes = '"'.repeat(220);
+				for (const name of ["b", "c", "d"])
+					await joinMany(editor, id, 500, await editor.device(name + quotes, { identityId }));
+				const last = await editor.device(`e${quotes}`, { identityId });
+				await joinMany(editor, id, 500, last);
 
-			const previewed = await preview(seated);
+				const { access: previewed, digest } = await reviewedRemoval(seated);
 
-			expect(previewed).toMatchObject({ ended: 2_501, truncated: true });
-			expect(previewed?.lost_access).toHaveLength(1_000);
-			expect(await record(seated)).toMatchObject({ access: previewed });
-			expect(
+				expect(previewed).toMatchObject({ ended: 2_501, truncated: true });
+				expect(previewed.lost_access).toHaveLength(1_000);
+				// Changes one reason that is past those that the preview lists.
 				await db.query(
-					`SELECT count(*) AS active FROM coordinator_scope_memberships
+					`DELETE FROM coordinator_space_audience_entries WHERE kind = 'device' AND subject_id = ?
+				 AND scope_id = (SELECT max(scope_id) FROM coordinator_space_audience_entries
+				  WHERE subject_id = ?)`,
+					last.deviceId,
+					last.deviceId,
+				);
+				await expect(recordReviewed(seated, digest)).rejects.toThrow("team_member_removal_changed");
+				const again = await reviewedRemoval(seated);
+				expect(again.access).toEqual(previewed);
+				const sizes: number[] = [];
+				const operations = removalOperations({
+					batch: (statements) => {
+						for (const value of statements.flatMap(({ values }) => values))
+							if (typeof value === "string") sizes.push(new TextEncoder().encode(value).length);
+						return db.batch(statements);
+					},
+				});
+				const reviewed = { ...removalOf(seated), digest: again.digest };
+				expect(await operations.recordTeamMemberRemoval(reviewed)).toMatchObject({
+					access: previewed,
+				});
+				expect(Math.max(...sizes)).toBeLessThanOrEqual(2_000_000);
+				expect(sizes.filter((size) => size > 100_000).length).toBeGreaterThan(1);
+				expect(
+					await db.query(
+						`SELECT count(*) AS active FROM coordinator_scope_memberships
 					 WHERE status = 'active' AND scope_id LIKE ? || '%'`,
-					db.prefix,
-				),
-			).toEqual([{ active: 0 }]);
-		}));
+						db.prefix,
+					),
+				).toEqual([{ active: 0 }]);
+			}),
+		20_000,
+	);
 }
 
 /** A device that the Team would admit, in a Space that doesn't name the Team yet. */
@@ -938,6 +975,215 @@ function registerRaces(run: Run) {
 		}));
 }
 
+const takeOut = ({ editor }: Seat, { deviceId }: Device) =>
+	editor.db.query(
+		"DELETE FROM coordinator_space_audience_entries WHERE scope_id = ? AND subject_id = ?",
+		editor.scope.scopeId,
+		deviceId,
+	);
+
+/** The person's other devices: one with its own entry in the Space, and one without access. */
+type Others = { readonly kept: Device; readonly idle: Device };
+
+/** Each changes what the removal would end, or why. */
+const EFFECT_CHANGES: [string, (seated: Seat, others: Others) => Promise<unknown>][] = [
+	["another device of the person gets access", ({ editor }, { idle }) => join(editor, idle)],
+	["a device that was going to lose access keeps it", (seated) => ownEntry(seated)],
+	[
+		"a device is going to lose access for another reason",
+		(seated) => ownEntry(seated, { keyFingerprint: earlier.keyFingerprint }),
+	],
+	["a device that was going to keep access loses it", (seated, { kept }) => takeOut(seated, kept)],
+];
+
+function registerReviewed(run: Run) {
+	it("records and ends exactly what the preview named", () =>
+		run(async (editor) => {
+			const seated = await seat(editor);
+			await ownEntry(seated, { keyFingerprint: earlier.keyFingerprint });
+			const { access, digest } = await reviewedRemoval(seated);
+			expect(access).toMatchObject({ ended: 1, lost_access: [{ problem: "device_changed" }] });
+			const result = await recordReviewed(seated, digest);
+			expect(result).toMatchObject({ status: "created", access });
+			expect(await activeIn(editor)).toEqual([]);
+		}));
+}
+
+function registerChangedEffects(run: Run) {
+	it.each(EFFECT_CHANGES)("records nothing when %s", (_name, change) =>
+		run(async (editor) => {
+			const { db } = editor;
+			const seated = await seat(editor);
+			const { identityId } = seated.target;
+			const kept = await editor.device("kept", { membership: true, identityId });
+			await storeEntry(editor, kept.entry);
+			const others = { kept, idle: await editor.device("idle", { identityId }) };
+			const { digest } = await reviewedRemoval(seated);
+
+			// Between the check of the digest and the write.
+			let raced = false;
+			const operations = removalOperations({
+				batch: async (statements) => {
+					if (statements.length === 1) return db.batch(statements);
+					raced = true;
+					await change(seated, others);
+					const before = await snapshot(db);
+					return db.batch(statements).finally(async () => {
+						expect(await snapshot(db)).toEqual(before);
+					});
+				},
+			});
+			await expect(
+				operations.recordTeamMemberRemoval({ ...removalOf(seated), digest }),
+			).rejects.toThrow(/^team_member_removal_changed$/u);
+			expect(raced).toBe(true);
+
+			// The change is stored now, so it comes before the check.
+			const before = await snapshot(db);
+			await expect(recordReviewed(seated, digest)).rejects.toThrow("team_member_removal_changed");
+			expect(await snapshot(db)).toEqual(before);
+			const { digest: current } = await reviewedRemoval(seated);
+			expect(await recordReviewed(seated, current)).toMatchObject({ status: "created" });
+		}),
+	);
+}
+
+let unverifiedKeyIds = 0;
+/** A key ID that belongs to no key, and that no other test uses. */
+const unverifiedKeyId = () => String(++unverifiedKeyIds).padStart(64, "0");
+const setKeyId = ({ editor, target }: Seat, keyId: string) =>
+	setEnrollment(editor.db, target.deviceId, "key_id = ?", keyId);
+
+/** Each changes the key of a device whose own entry can keep its access. */
+const KEY_CHANGES: {
+	name: string;
+	verified: boolean;
+	change: (seated: Seat) => Promise<unknown>;
+	recorded: boolean;
+}[] = [
+	{
+		name: "is replaced by another verified key",
+		verified: true,
+		change: async ({ editor, target }) => {
+			const { publicKey, keyId, entry } = await editor.device("spare", {
+				otherGroup: true,
+				omitBinding: true,
+			});
+			const columns = "public_key = ?, fingerprint = ?, key_id = ?";
+			const values = [publicKey, entry.keyFingerprint, keyId];
+			await setEnrollment(editor.db, target.deviceId, columns, ...values);
+		},
+		recorded: false,
+	},
+	{
+		name: "can be verified now",
+		verified: false,
+		change: async (seated) => {
+			const keyId = await ed25519KeyIdForRevocation(seated.target.publicKey);
+			if (!keyId) throw new Error("invalid synthetic fixture key");
+			await setKeyId(seated, keyId);
+		},
+		recorded: false,
+	},
+	{
+		name: "is replaced by another one that can't be verified",
+		verified: false,
+		change: (seated) => setKeyId(seated, unverifiedKeyId()),
+		recorded: false,
+	},
+	{
+		// It counts as it did in the preview, so the removal ends what the admin reviewed.
+		name: "can't be verified anymore",
+		verified: true,
+		change: (seated) => setKeyId(seated, unverifiedKeyId()),
+		recorded: true,
+	},
+];
+
+/** Changes a key once, right after the removal has checked the keys or right before its write. */
+function changingKeys(db: AudienceFixture, when: string, change: () => Promise<unknown>) {
+	const state = { changed: false, before: [] as unknown };
+	const once = async () => {
+		if (state.changed) return;
+		state.changed = true;
+		await change();
+		state.before = await snapshot(db);
+	};
+	const operations = removalOperations({
+		batch: async (statements) => {
+			if (when === "the write" && statements.length > 1) await once();
+			const results = await db.batch(statements);
+			const checksKeys = statements.some(({ sql }) => sql.includes("AS publicKey"));
+			if (when === "the key check" && checksKeys) await once();
+			return results;
+		},
+	});
+	return { operations, state };
+}
+
+function registerKeyChanges(run: Run) {
+	const cells = KEY_CHANGES.flatMap((cell) => [
+		{ ...cell, moment: "right after the key check", when: "the key check" },
+		{ ...cell, moment: "right before the write", when: "the write" },
+	]);
+	it.each(cells)(
+		"ends only what was reviewed when a key $name $moment",
+		({ verified, change, recorded, when }) =>
+			run(async (editor) => {
+				const { db } = editor;
+				const options = verified ? {} : { keyIdOverride: unverifiedKeyId() };
+				const seated = await seat(editor, "person_all_devices", options);
+				await ownEntry(seated);
+				const { deviceId, identityId } = seated.target;
+				const lost = await editor.device("lost", { membership: true, identityId });
+				const { access, digest } = await reviewedRemoval(seated);
+				const kept = verified ? [deviceId] : [];
+				expect(access.ended).toBe(2 - kept.length);
+
+				const { operations, state } = changingKeys(db, when, () => change(seated));
+				const result = operations.recordTeamMemberRemoval({ ...removalOf(seated), digest });
+				if (recorded) {
+					expect(await result).toMatchObject({ status: "created", access });
+					expect(await activeIn(editor)).toEqual(kept);
+				} else {
+					await expect(result).rejects.toThrow(/^team_member_removal_changed$/u);
+					expect(await snapshot(db)).toEqual(state.before);
+					expect(await activeIn(editor)).toEqual([lost.deviceId, deviceId].sort());
+				}
+				expect(state.changed).toBe(true);
+			}),
+	);
+}
+
+function registerOtherPreviews(run: Run) {
+	it("records when only another person's access and another Team have changed", () =>
+		run(async (editor) => {
+			const { db } = editor;
+			const seated = await seat(editor);
+			const { digest } = await reviewedRemoval(seated);
+			const stranger = await editor.device("stranger", { membership: true });
+			await storeEntry(editor, stranger.entry);
+			const unrelated = await editor.team(stranger);
+			await db.query("INSERT INTO coordinator_team_members VALUES (?, 'newcomer')", unrelated);
+			expect(await recordReviewed(seated, digest)).toMatchObject({ access: { ended: 1 } });
+			expect(await activeIn(editor)).toEqual([stranger.deviceId]);
+		}));
+
+	it("records nothing for a preview of another removal", () =>
+		run(async (editor) => {
+			const seated = await seat(editor);
+			const stranger = await editor.device("stranger");
+			const other = { ...seated, target: stranger };
+			const { digest } = await reviewedRemoval({ ...seated, teamId: await editor.team(stranger) });
+			const before = await snapshot(editor.db);
+			for (const removal of [seated, other])
+				await expect(recordReviewed(removal, digest)).rejects.toThrow(
+					"team_member_removal_changed",
+				);
+			expect(await snapshot(editor.db)).toEqual(before);
+		}));
+}
+
 const DENIALS = "coordinator_space_device_denials";
 /** Damage that leaves the SQL of the removal working, and damage that breaks it. */
 const DAMAGE: [name: string, damage: string][] = [
@@ -960,12 +1206,16 @@ const denialDefinitions = async (db: AudienceFixture) =>
 	)) as Definition[];
 
 function registerDamage(run: Run) {
-	it.each(DAMAGE)(
-		"records the removal, and ends the access after the repair, when %s after the check",
-		(_name, damage) =>
+	const cells = [false, true].flatMap((withDigest) =>
+		DAMAGE.map(([name, damage]) => ({ name, damage, withDigest })),
+	);
+	it.each(cells)(
+		"records the removal, and ends the access after the repair, when $name after the check (with a digest: $withDigest)",
+		({ damage, withDigest }) =>
 			run(async (editor) => {
 				const { db } = editor;
 				const seated = await seat(editor);
+				const digest = withDigest ? (await reviewedRemoval(seated)).digest : null;
 				const definitions = await denialDefinitions(db);
 				let damaged = false;
 				const operations = removalOperations({
@@ -978,9 +1228,9 @@ function registerDamage(run: Run) {
 					},
 				});
 				try {
-					await expect(operations.recordTeamMemberRemoval(removalOf(seated))).rejects.toThrow(
-						"scope_membership_authority_unavailable",
-					);
+					await expect(
+						operations.recordTeamMemberRemoval({ ...removalOf(seated), digest }),
+					).rejects.toThrow("scope_membership_authority_unavailable");
 					expect(damaged).toBe(true);
 					expect(
 						await db.query(
@@ -1042,6 +1292,11 @@ function registerOtherGroups(withFixture: WithFixture) {
 
 			expect(await removalOperations(db).previewTeamMemberRemoval(input)).toBeNull();
 			expect(await snapshot(db)).toEqual(before);
+			const reviewed = { ...input, digest: "f".repeat(64) };
+			await expect(removalOperations(db).recordTeamMemberRemoval(reviewed)).rejects.toThrow(
+				"team_member_removal_changed",
+			);
+			expect(await snapshot(db)).toEqual(before);
 			const result = await removalOperations(db).recordTeamMemberRemoval(input);
 
 			expect(Object.keys(result).sort()).toEqual(["removal", "status"]);
@@ -1053,9 +1308,13 @@ function registerOtherGroups(withFixture: WithFixture) {
 		}),
 	);
 
-	it("previews nothing for an unknown group", () =>
+	it("previews and records nothing for an unknown group", () =>
 		run(async ({ db }) => {
 			const input = { groupId: "nowhere", teamId: "team", identityId: "person" };
+			const reviewed = { ...input, digest: "f".repeat(64) };
+			await expect(removalOperations(db).recordTeamMemberRemoval(reviewed)).rejects.toThrow(
+				"group_not_found",
+			);
 			await expect(removalOperations(db).previewTeamMemberRemoval(input)).rejects.toThrow(
 				"group_not_found",
 			);
@@ -1085,6 +1344,12 @@ export function registerRemovalAccessTests(withFixture: WithFixture) {
 		registerBecomesMembers(run);
 	});
 	describe("edits at the same time", () => registerRaces(run));
+	describe("reviewed removals", () => {
+		registerReviewed(run);
+		registerChangedEffects(run);
+		registerKeyChanges(run);
+		registerOtherPreviews(run);
+	});
 	describe("damaged storage", () => {
 		registerDamage(run);
 		registerQuickRepair(run);

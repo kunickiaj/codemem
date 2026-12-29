@@ -238,6 +238,26 @@ export function ownersOf(
 	});
 }
 
+/**
+ * Which key and which owner each of the devices has. A digest covers it for the devices that get
+ * access, so that none gets in with another key or owner than it had in the preview.
+ */
+export function keysAndOwnersOf(
+	{ evidence }: Pick<AudienceReading, "evidence">,
+	deviceIds: readonly string[],
+): (string | null)[][] {
+	const listed = new Set(deviceIds);
+	return evidence.enrollments
+		.filter(({ deviceId }) => listed.has(deviceId))
+		.map((row) => [
+			row.deviceId,
+			row.keyFingerprint,
+			row.identityId,
+			row.ownerIdentityId,
+			row.ownershipBindingId,
+		]);
+}
+
 /** The coordinator of an adopted group. */
 function groupCoordinator({ access }: Pick<Rows, "access">): string | null {
 	const [group] = access;
