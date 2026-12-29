@@ -1,8 +1,8 @@
 # Direct access changes and group state
 
-A coordinator group is open unless `coordinator_group_access` has a row for it. No
-command or route writes that row yet. In an open group, everything on this page
-works as it did before migration `0067`.
+A coordinator group is open unless `coordinator_group_access` has a row for it.
+`codemem coordinator group adopt` writes that row. In an open group, everything on
+this page works as it did before migration `0067`.
 
 | Change | Open group | Frozen group | Adopted group |
 |---|---|---|---|
