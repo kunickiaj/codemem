@@ -10,7 +10,7 @@ This release candidate lets you sign in with Google on a device that Team setup 
 
 - **From 0.55.0-rc.1, rc.2 or rc.3:** the database doesn't change.
 - **Coordinator:** update it before you run `group adopt`, because the coordinator keeps the exclusions. For Cloudflare deployments, deploy the Worker. There is no new D1 migration after `0067`. For a self-hosted coordinator, update codemem and restart it. If you made a `group preview-adoption` before the update, run it again.
-- **If you already ran `group adopt`:** the update doesn't restore exclusions that the adoption left out. After people have signed in, check each Team with `codemem coordinator team devices <team>` and exclude any device that shouldn't be in it.
+- **If you already ran `group adopt`:** the update doesn't restore exclusions that the adoption left out. Signing in alone gives such a device nothing, but the next sharing change that names the Team can. Before you make one, check each Team with `codemem coordinator team devices <team>` and exclude any device that shouldn't be in it. Check again after more people have signed in.
 
 ### Fixed
 
