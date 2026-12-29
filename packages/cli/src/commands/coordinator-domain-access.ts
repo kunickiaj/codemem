@@ -90,6 +90,8 @@ const CHANGE_ERRORS: Record<SpaceAccessChangeError["code"], (subject: string) =>
 		`This device's own sharing records refuse ${device}. Nothing was saved.`,
 	device_needs_review: (device) =>
 		`${device} would lose access only because nobody has reviewed it in its Team. Nothing was saved. Include it in the Team, or take it out with --remove-device ${device}.`,
+	coordinator_outdated: (team) =>
+		`This coordinator can't check yet that Team ${team} stays as you reviewed it until the change is saved. Nothing was saved. Update the coordinator, then run the command again.`,
 	team_changed: (team) => `Somebody changed Team ${team} since the preview. ${PREVIEW_AGAIN}`,
 	upgrade_confirmation_required: () => "Nothing was saved. Update every admin device first.",
 };
@@ -118,6 +120,7 @@ const BLOCKED: ReadonlySet<string> = new Set([
 	"device_refused_here",
 	"device_needs_review",
 	"team_changed",
+	"coordinator_outdated",
 ]);
 
 function accessError(error: unknown): ExportError {

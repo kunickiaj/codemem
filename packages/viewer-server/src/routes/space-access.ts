@@ -71,6 +71,10 @@ const REFUSALS = {
 		409,
 		"This change would end a device's access only because nobody has reviewed it in its Team. Include it in the Team or take it out of the Space first.",
 	],
+	team_needs_newer_coordinator: [
+		409,
+		"This coordinator can't check yet that a Team stays as you reviewed it until the change is saved. No access changes were saved. Update the coordinator, then add the Team again.",
+	],
 	nothing_to_change: [409, "No device gains or loses access."],
 	projects_changed: [
 		409,
@@ -156,6 +160,7 @@ const CHANGE_REFUSALS: Record<SpaceAccessProblem, Refusal> = {
 	device_refused_here: "device_refused_here",
 	device_needs_review: "device_needs_review",
 	team_changed: "changed",
+	coordinator_outdated: "team_needs_newer_coordinator",
 	upgrade_confirmation_required: "upgrade_unconfirmed",
 };
 
@@ -481,8 +486,8 @@ function canReturn({ lostAccess }: SpaceAccessReview["preview"], deviceId: strin
 }
 
 /**
- * Stands for what the coordinator would change, and for the added Teams, which its own digest
- * doesn't cover.
+ * Stands for what the coordinator would change, and for the added Teams. An older coordinator's own
+ * digest doesn't cover those.
  */
 const digestOf = ({ preview: change, addedTeams }: SpaceAccessReview) =>
 	createHash("sha256")

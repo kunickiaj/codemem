@@ -1,5 +1,6 @@
 import { countSharingRecords } from "./adoption-refusal-export.js";
 import {
+	type CheckedTeam,
 	coordinatorCommitSpaceAudienceAction,
 	coordinatorCommitSpaceAudienceWithProjectsAction,
 	coordinatorPreviewSpaceAudienceAction,
@@ -53,8 +54,9 @@ export interface SharedTeam {
 	readonly deviceMode: TeamRosterContents["deviceMode"];
 	/** The people on its roster who weren't removed. */
 	readonly identityIds: readonly string[];
-	/** The roster's own, which every edit moves, also one that only includes a device. */
-	readonly rosterRevision: number;
+	/** Removed people who are still on the roster. */
+	readonly removedIdentityIds: readonly string[];
+	readonly deviceChoices: TeamRosterContents["deviceChoices"];
 }
 
 export interface SpaceAccessReview {
@@ -136,6 +138,30 @@ async function coveredDevices(
 	return new Set([...only.gains, ...only.unchanged, ...only.staysRemoved]);
 }
 
+/** In a fixed order, so that two of them can be compared as text. */
+function sharedTeam(
+	teamId: string,
+	{ deviceMode, memberIdentityIds, deviceChoices }: TeamRosterContents,
+	removedIdentityIds: readonly string[],
+): SharedTeam {
+	const removed = new Set(removedIdentityIds);
+	const people = [...memberIdentityIds].sort();
+	return {
+		teamId,
+		deviceMode,
+		identityIds: people.filter((id) => !removed.has(id)),
+		removedIdentityIds: people.filter((id) => removed.has(id)),
+		deviceChoices: deviceChoices
+			.map(({ deviceId, ownershipBindingId, keyFingerprint, decision }) => ({
+				deviceId,
+				ownershipBindingId,
+				keyFingerprint,
+				decision,
+			}))
+			.sort((a, b) => (a.deviceId < b.deviceId ? -1 : 1)),
+	};
+}
+
 async function readAddedTeams(
 	target: AccessAdminTarget,
 	groupId: string,
@@ -144,14 +170,17 @@ async function readAddedTeams(
 	const teams: SharedTeam[] = [];
 	for (const teamId of new Set(teamIds)) {
 		const roster = await coordinatorReadTeamRosterAction(target, { groupId, teamId });
-		if (!roster.contents) continue;
-		const { deviceMode, memberIdentityIds } = roster.contents;
-		const removed = new Set(roster.removedIdentityIds);
-		const identityIds = memberIdentityIds.filter((id) => !removed.has(id));
-		teams.push({ teamId, deviceMode, identityIds, rosterRevision: roster.revision });
+		if (roster.contents) teams.push(sharedTeam(teamId, roster.contents, roster.removedIdentityIds));
 	}
 	return teams;
 }
+
+/** From the preview itself, so that the admin sees the people whom its digest covers. */
+const previewedTeams = (teams: readonly CheckedTeam[], teamIds: readonly string[]): SharedTeam[] =>
+	[...new Set(teamIds)].flatMap((teamId) => {
+		const roster = teams.find((team) => team.teamId === teamId)?.roster;
+		return roster ? [sharedTeam(teamId, roster, roster.removedIdentityIds)] : [];
+	});
 
 function keptOwnEntries(
 	{ devices }: SpaceAudienceView,
@@ -175,6 +204,17 @@ const missingReviews = (
 		})
 		.map(({ deviceId, entryId }) => ({ deviceId, teamId: entryId }));
 
+/** A Team that the Space doesn't list yet, and that the coordinator wouldn't check in the save. */
+function uncheckedTeam(
+	{ entries }: SpaceAudienceView,
+	{ teams }: SpaceAudiencePreview,
+	{ addTeamIds = [] }: SpaceAccessChange,
+): string | undefined {
+	const known = new Set(teams?.map(({ teamId }) => teamId));
+	for (const entry of entries) if (entry.kind === "team") known.add(entry.teamId);
+	return addTeamIds.find((teamId) => !known.has(teamId));
+}
+
 async function reviewSpace(
 	{ target, db }: SpaceAccessContext,
 	change: SpaceAccessChange,
@@ -191,9 +231,13 @@ async function reviewSpace(
 	const nothing = new SpaceAccessChangeError("nothing_to_change", change.scopeId);
 	if (isUnchanged && !addsPeople && change.removeDeviceIds.length === 0) throw nothing;
 	const preview = await coordinatorPreviewSpaceAudienceAction(target, edit);
+	const unchecked = uncheckedTeam(view, preview, change);
+	if (unchecked)
+		throw new SpaceAccessChangeError("coordinator_outdated", change.scopeId, unchecked);
 	const kept = namedWithoutEntry(view, change).find((id) => !preview.loses.includes(id));
 	if (kept) throw new SpaceAccessChangeError("device_without_entry", change.scopeId, kept);
 	if (isUnchanged && preview.gains.length === 0 && preview.loses.length === 0) throw nothing;
+	const teamIds = change.addTeamIds ?? [];
 	const checkedDeviceIds = [...new Set([...newDeviceIds, ...preview.gains])].sort();
 	return {
 		edit,
@@ -201,7 +245,9 @@ async function reviewSpace(
 		projects: preview.projects,
 		replacedDeviceIds,
 		keptOwnEntries: addsPeople ? keptOwnEntries(view, edit) : [],
-		addedTeams: await readAddedTeams(target, change.groupId, change.addTeamIds ?? []),
+		addedTeams: preview.teams
+			? previewedTeams(preview.teams, teamIds)
+			: await readAddedTeams(target, change.groupId, teamIds),
 		needsReview: missingReviews(preview, change),
 		checkedDeviceIds,
 		refusedHere: refusedHere(db, edit, checkedDeviceIds),
@@ -230,19 +276,27 @@ function requireAdmitted(db: Database, { edit, checkedDeviceIds }: SpaceAccessRe
 		throw new SpaceAccessChangeError("device_refused_here", edit.scopeId, refused.deviceId);
 }
 
+/** An added Team that isn't as the admin reviewed it any more. */
+async function changedTeam(
+	target: AccessAdminTarget,
+	{ edit, addedTeams }: SpaceAccessReview,
+): Promise<SharedTeam | undefined> {
+	const teamIds = addedTeams.map(({ teamId }) => teamId);
+	const now = await readAddedTeams(target, edit.groupId, teamIds);
+	const same = new Set(now.map((team) => JSON.stringify(team)));
+	return addedTeams.find((team) => !same.has(JSON.stringify(team)));
+}
+
 /**
- * Another admin can have changed an added Team since the review without changing who has access
- * now, only who can get it later. The coordinator's digest doesn't cover that.
+ * Another admin can have changed an added Team since the review. The coordinator refuses the save
+ * then too, because its digest covers the rosters. This check can say which Team changed.
  */
 async function requireSameTeams(
 	target: AccessAdminTarget,
-	{ edit, addedTeams }: SpaceAccessReview,
+	review: SpaceAccessReview,
 ): Promise<void> {
-	const teamIds = addedTeams.map(({ teamId }) => teamId);
-	const now = await readAddedTeams(target, edit.groupId, teamIds);
-	const changed = addedTeams.find(
-		(team, index) => JSON.stringify(team) !== JSON.stringify(now[index]),
-	);
+	const { edit } = review;
+	const changed = await changedTeam(target, review);
 	if (changed) throw new SpaceAccessChangeError("team_changed", edit.scopeId, changed.teamId);
 }
 
@@ -297,6 +351,8 @@ async function outcomeWithoutAnswer(
 		if (!hasReviewedAccess(view, preview)) return { scopeId, state: "unknown", error };
 		if (!(await hasReviewedProjects(target, review, view)))
 			return { scopeId, state: "unknown", error };
+		// Another admin can have added the same Team with other people on it.
+		if (await changedTeam(target, review)) return { scopeId, state: "unknown", error };
 		return { scopeId, state: "saved" };
 	} catch {
 		return { scopeId, state: "unknown", error };

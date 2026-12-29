@@ -133,6 +133,17 @@ interface PreviewNotes {
 	readonly needsUpgradeConfirmation: boolean;
 }
 
+export interface CheckedTeam {
+	readonly teamId: string;
+	/** Null for a Team without a roster, or with one that the coordinator can't read. */
+	readonly roster:
+		| (TeamRosterContents & {
+				/** The people on the roster whose removal is on record. */
+				readonly removedIdentityIds: readonly string[];
+		  })
+		| null;
+}
+
 export type SpaceAudiencePreview = SpaceAudienceChange &
 	PreviewNotes & {
 		/**
@@ -140,6 +151,11 @@ export type SpaceAudiencePreview = SpaceAudienceChange &
 		 * doesn't list them, which also can't save with them checked.
 		 */
 		readonly projects: readonly FiledProject[] | null;
+		/**
+		 * The Teams that the new or the stored entries name. The digest covers their rosters, so a
+		 * save is refused when one changed. Null from an older coordinator, which doesn't check them.
+		 */
+		readonly teams: readonly CheckedTeam[] | null;
 	};
 export type TeamRosterPreview = TeamRosterChange &
 	PreviewNotes & {
@@ -283,6 +299,15 @@ const accessChanges = (fields: Fields): AccessChanges => ({
 export const filedProject = (value: unknown): FiledProject => {
 	const project = object(value);
 	return { projectName: text(project.project_name), revision: count(project.revision) };
+};
+
+const checkedTeam = (value: unknown): CheckedTeam => {
+	const team = object(value);
+	const teamId = text(team.team_id);
+	if (team.roster === null) return { teamId, roster: null };
+	const roster = object(team.roster);
+	const removedIdentityIds = texts(roster.removed_identity_ids);
+	return { teamId, roster: { ...rosterContents(roster), removedIdentityIds } };
 };
 
 /** One list for each Space of the change, and no other. */
@@ -499,6 +524,7 @@ export function coordinatorPreviewSpaceAudienceAction(
 			...audienceChange(fields, input),
 			...previewNotes(fields),
 			projects: fields.projects === undefined ? null : list(fields.projects, filedProject),
+			teams: fields.teams === undefined ? null : list(fields.teams, checkedTeam),
 		}),
 	});
 }

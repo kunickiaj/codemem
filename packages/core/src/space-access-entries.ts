@@ -46,6 +46,8 @@ export type SpaceAccessProblem =
 	| "device_needs_review"
 	/** An added Team has other people or takes other devices than the review showed. */
 	| "team_changed"
+	/** The coordinator is too old to check an added Team's roster in the save. */
+	| "coordinator_outdated"
 	| "upgrade_confirmation_required";
 
 export class SpaceAccessChangeError extends Error {

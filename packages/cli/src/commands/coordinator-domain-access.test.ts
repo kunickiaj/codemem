@@ -335,6 +335,23 @@ it("shares the Space with a Team, and says whom it covers now and later", async 
 	expect(members()).toEqual(["phone"]);
 });
 
+it("refuses to add a Team on a coordinator that can't check it in the save", async () => {
+	addTeam(coordinator, { ...team, deviceId: "laptop", scopeIds: [] });
+	await teamOfAda("person_all_devices");
+	const send = coordinator.fetch.getMockImplementation();
+	coordinator.fetch.mockImplementation(async (url, init) => {
+		const response = (await send?.(url, init)) as Response;
+		if (!String(url).endsWith("/audience/preview")) return response;
+		const { teams: _, ...body } = (await response.json()) as Record<string, unknown>;
+		return Response.json(body);
+	});
+	const text = await access("--add-team", "team-a");
+	expect(text).toContain("Nothing was saved. Update the coordinator, then run the command again.");
+	expect(mocks.confirm).not.toHaveBeenCalled();
+	expect(process.exitCode).toBe(1);
+	expect(await access()).not.toContain("Shared with");
+});
+
 it("shares the Space with a person, and stops sharing", async () => {
 	giveOwner(coordinator, "laptop", ADA);
 	const text = await access("--add-person", ADA);
