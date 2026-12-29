@@ -67,6 +67,30 @@ const skipInRecovery = () =>
 		NOW,
 	);
 
+/** A Project that an admin shared with the Team when its setup was long finished. */
+const LATER_PROJECT = "git:https://example.test/acme/later.git";
+const shareLater = (status: "active" | "revoked") =>
+	run(
+		`INSERT INTO project_recipients(canonical_project_identity, recipient_kind, recipient_id,
+		 status, provenance, policy_revision, migration_state, idempotency_key, created_at, updated_at)
+		 VALUES (?, 'team', ?, ?, 'user', 'later', 'user_managed', 'later', ?, ?)`,
+		LATER_PROJECT,
+		teamId,
+		status,
+		NOW,
+		NOW,
+	);
+const mapToSpace = (project: string, scopeId: string) =>
+	run(
+		`INSERT INTO project_scope_mappings(workspace_identity, project_pattern, scope_id,
+		 priority, source, created_at, updated_at) VALUES (?, ?, ?, 0, 'user', ?, ?)`,
+		project,
+		project,
+		scopeId,
+		NOW,
+		NOW,
+	);
+
 const reasons = (deviceId = LAPTOP.deviceId, scopeId = SPACE) =>
 	[...scopeDeviceRefusals(db, { scopeId, deviceId })].map(({ reason }) => reason);
 
@@ -196,6 +220,14 @@ const STILL_REFUSED: Array<[string, string, () => unknown]> = [
 			),
 	],
 	[
+		"in a Space that also has a Project shared with the Team after the setup and ended since",
+		"no_other_access",
+		() => {
+			shareLater("revoked");
+			mapToSpace(LATER_PROJECT, SPACE);
+		},
+	],
+	[
 		"of a person whose membership is pending",
 		"no_other_access",
 		() =>
@@ -256,6 +288,16 @@ describe("a Team from the Team setup in an adopted group", () => {
 		expect(reasons()).toEqual([]);
 	});
 
+	it.each<[string, "active" | "revoked", string | null]>([
+		["that the Team still shares", "active", SPACE],
+		["that isn't in the Space", "revoked", null],
+	])("does so with a later Project %s", (_name, status, scopeId) => {
+		shareLater(status);
+		if (scopeId) mapToSpace(LATER_PROJECT, scopeId);
+
+		expect(reasons()).toEqual([]);
+	});
+
 	it.each(STILL_REFUSED)("still refuses the device %s", (_name, reason, change) => {
 		change();
 
@@ -274,15 +316,7 @@ describe("a Team from the Team setup in an adopted group", () => {
 			coordinatorUrl,
 			scopeId,
 		);
-		run(
-			`INSERT INTO project_scope_mappings(workspace_identity, project_pattern, scope_id,
-			 priority, source, created_at, updated_at) VALUES (?, ?, ?, 0, 'user', ?, ?)`,
-			PROJECT,
-			PROJECT,
-			scopeId,
-			NOW,
-			NOW,
-		);
+		mapToSpace(PROJECT, scopeId);
 		if (adopted) rememberAdoptedCoordinatorGroup(db, { coordinatorUrl, groupId });
 
 		expect(reasons(LAPTOP.deviceId, scopeId)).toContain("no_other_access");

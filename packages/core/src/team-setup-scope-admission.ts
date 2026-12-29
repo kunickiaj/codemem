@@ -257,17 +257,35 @@ function isLeftToCoordinator(
 	return isRemovedByTeamGroup(db, { teamId, identityId }, { coordinatorId, groupId });
 }
 
-/** The Projects that an included device needs another path to, or null for every Team Project. */
+/** Projects whose sharing with the Team was ended, by anyone, whether the setup knew them or not. */
+function endedProjects(db: Database, team: SetupTeam): TeamProject[] {
+	const ended = db.prepare(REVOKED_PROJECTS_SQL).pluck().all(team.team_id) as string[];
+	const known = new Map(teamProjects(db, team).map((project) => [project.identity, project]));
+	return ended
+		.filter(isProjectIdentity)
+		.map((identity) => known.get(identity) ?? { identity, aliases: [identity] });
+}
+
+/**
+ * The Projects that an included device needs another path to. An eligible device needs one only
+ * to a Project the Team no longer shares. So does one that only a removal left to the coordinator
+ * makes ineligible. A device whose person or binding no longer makes it a Team device for any
+ * other reason needs one to every Team Project.
+ */
 function projectsToCheck(
 	db: Database,
-	{ teamId, scopeId, deviceId }: { teamId: string; scopeId: string; deviceId: string },
-): Set<string> | null {
-	const eligibility = readTeamDeviceEligibility(db, teamId);
-	if (eligibility?.status !== "eligible") return null;
-	if (eligibility.eligibleDeviceIds.includes(deviceId))
-		return unsharedProjectIdentities(db, teamId);
-	if (!isLeftToCoordinator(db, { teamId, scopeId, deviceId })) return null;
-	return new Set(db.prepare(REVOKED_PROJECTS_SQL).pluck().all(teamId) as string[]);
+	team: SetupTeam,
+	input: { scopeId: string; deviceId: string },
+): TeamProject[] {
+	const eligibility = readTeamDeviceEligibility(db, team.team_id);
+	if (eligibility?.status !== "eligible") return teamProjects(db, team);
+	if (eligibility.eligibleDeviceIds.includes(input.deviceId)) {
+		const unshared = unsharedProjectIdentities(db, team.team_id);
+		if (unshared.size === 0) return [];
+		return teamProjects(db, team).filter((project) => unshared.has(project.identity));
+	}
+	const leftToCoordinator = isLeftToCoordinator(db, { teamId: team.team_id, ...input });
+	return leftToCoordinator ? endedProjects(db, team) : teamProjects(db, team);
 }
 
 /**
@@ -285,15 +303,10 @@ function activeTeamRefusal(
 		if (!scopeHoldsTeamProject(db, team, scopeId)) return null;
 		return outrightRefusalReason(db, { teamId: team.team_id, deviceId });
 	}
-	// An eligible device needs another path only to a Project the Team no longer shares.
-	// So does one that only a removal left to the coordinator makes ineligible. A device
-	// that is included, but whose person or binding no longer makes it a Team device for
-	// any other reason, needs one to every Team Project.
-	const unshared = projectsToCheck(db, { teamId: team.team_id, scopeId, deviceId });
-	if (unshared?.size === 0) return null;
+	const projects = projectsToCheck(db, team, { scopeId, deviceId });
+	if (projects.length === 0) return null;
 	const held = projectsHeldInScope(db, scopeId);
-	const lacksAccess = teamProjects(db, team)
-		.filter((project) => !unshared || unshared.has(project.identity))
+	const lacksAccess = projects
 		.filter((project) => scopeHoldsProject(db, team, scopeId, project, held))
 		.some((project) => !policyAuthorizes(db, project.identity, deviceId));
 	if (!lacksAccess) return null;
