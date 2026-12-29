@@ -2,7 +2,6 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-	connect,
 	ensureDeviceIdentity,
 	fingerprintPublicKey,
 	initTestSchema,
@@ -10,6 +9,7 @@ import {
 	MemoryStore,
 	recordPairAcceptance,
 } from "@codemem/core";
+import Database from "better-sqlite3";
 import { vi } from "vitest";
 import type { OwnedPeerHttpConnection } from "../../core/src/peer-http-client.js";
 import { servePeerHttpConnection } from "../../core/src/peer-http-server.js";
@@ -66,15 +66,23 @@ export interface LaneDevice {
 	pin: string;
 }
 
+/**
+ * A device with its own keys and store. SQLite flushes the database to disk only while the store
+ * opens it. Otherwise a test waits for dozens of flushes, which can take over 10 seconds on a busy
+ * disk. No test here needs a store that survives a crash of the machine.
+ */
 export function laneDevice(name: string): LaneDevice {
 	const keysDir = join(directory, `${name}-keys`);
 	const dbPath = join(directory, `${name}.sqlite`);
-	const db = connect(dbPath);
+	const db = new Database(dbPath);
+	db.pragma("synchronous = OFF");
+	db.pragma("journal_mode = WAL");
 	initTestSchema(db);
 	const [deviceId] = ensureDeviceIdentity(db, { keysDir });
 	db.close();
 	const publicKey = loadPublicKey(keysDir) ?? "";
 	const store = new MemoryStore(dbPath, { keysDir });
+	store.db.pragma("synchronous = OFF");
 	cleanups.push(() => store.close());
 	const pin = publicKey.trim().split(/\s+/).slice(0, 2).join(" ");
 	return { name, store, keysDir, dbPath, deviceId, publicKey, pin };
