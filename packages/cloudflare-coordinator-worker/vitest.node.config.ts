@@ -20,6 +20,7 @@ export default defineConfig({
 	test: {
 		environment: "node",
 		name: "cloudflare-coordinator-worker-node",
+		globalSetup: ["../core/src/test-temp-root.ts"],
 		setupFiles: ["../core/src/test-environment-isolation.ts"],
 		// PR test selection (`--changed`) runs everything when one of these changes.
 		forceRerunTriggers: [
