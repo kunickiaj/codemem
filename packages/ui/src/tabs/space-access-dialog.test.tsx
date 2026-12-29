@@ -20,13 +20,17 @@ const device = (deviceId: string, name: string, selected: boolean) => ({
 	keyChanged: false,
 	ownershipChanged: false,
 	hasAccess: selected,
+	needsReview: false,
 });
 const ACCESS = {
 	revision: 3,
 	inventory: "keys-1",
 	devices: [device("laptop", "Laptop", true), device("phone", "Phone", false)],
-	personAndTeamEntries: 0,
+	teams: [],
+	people: [],
 };
+/** No Team or person is chosen. */
+const NOBODY = { teamIds: [], identityIds: [] };
 const label = (name: string) => ({ name, shortId: `id-${name.toLowerCase()}` });
 const PREVIEW = {
 	revision: 3,
@@ -39,6 +43,11 @@ const PREVIEW = {
 	withoutAccess: [],
 	staysRemoved: [],
 	refusedHere: [],
+	coveredNow: [],
+	stillOnTheirOwn: [],
+	withoutOwnershipRecord: [],
+	addedTeams: [],
+	needsReview: [],
 	checkedHere: true,
 	warnings: [],
 	needsUpgradeConfirmation: false,
@@ -147,7 +156,13 @@ describe("changing who has access to a Space", () => {
 		expect(sent).toEqual([
 			[
 				`${PATH}/preview`,
-				{ revision: 3, inventory: "keys-1", deviceIds: ["phone"], removeOldEntries: [] },
+				{
+					revision: 3,
+					inventory: "keys-1",
+					deviceIds: ["phone"],
+					removeOldEntries: [],
+					...NOBODY,
+				},
 			],
 		]);
 		expect(mount.textContent).not.toContain("Access saved.");
@@ -161,6 +176,7 @@ describe("changing who has access to a Space", () => {
 				inventory: "keys-1",
 				deviceIds: ["phone"],
 				removeOldEntries: [],
+				...NOBODY,
 				digest: "digest-1",
 				projectsDigest: "projects-1",
 				adminDevicesUpgraded: false,
@@ -378,6 +394,104 @@ describe("a device whose ownership record changed", () => {
 		});
 		await click("Review changes");
 		expect(sent[0]?.[1]).toMatchObject({ deviceIds: [], removeOldEntries: ["laptop"] });
+	});
+});
+
+describe("sharing a Space with a Team or a person", () => {
+	const team = { teamId: "team-a", name: "Core", shortId: "team-a", selected: true };
+	const person = { identityId: "ada", name: "Ada", shortId: "ada", selected: false };
+	const withPeople = { ...ACCESS, teams: [team], people: [person] };
+
+	it("sends the chosen Teams and people, and says what they change", async () => {
+		answers[PATH] = () => Response.json(withPeople);
+		answers[`${PATH}/preview`] = () =>
+			Response.json({
+				...PREVIEW,
+				coveredNow: [label("Laptop")],
+				withoutOwnershipRecord: [label("Tablet")],
+				addedTeams: [
+					{ ...label("Core"), people: [label("Ada")], takesReviewedOnly: true },
+					{ name: "Core", shortId: "second", people: [label("Bo")], takesReviewedOnly: false },
+				],
+			});
+		await open();
+		expect([checkbox("Core").checked, checkbox("Ada").checked]).toEqual([true, false]);
+		expect(mount.textContent).toContain("clears the devices it covers that were selected before.");
+		for (const name of ["Core", "Ada"]) await act(async () => checkbox(name).click());
+		await click("Review changes");
+
+		expect(sent[0]?.[1]).toMatchObject({ teamIds: [], identityIds: ["ada"] });
+		expect(mount.textContent).toContain(
+			"People in the TeamCoreid-coreA new device of these people gets access once",
+		);
+		expect(mount.textContent).toContain("People in the TeamCoresecondA new device");
+		expect(mount.textContent).toContain("comes from the Team or person.Laptop");
+		expect(mount.textContent).toContain("They keep their own access.Tablet");
+		await click("Save access");
+		expect(sent[1]?.[1]).toMatchObject({ teamIds: [], identityIds: ["ada"] });
+	});
+
+	it("offers no save while a device waits for a review in its Team", async () => {
+		answers[`${PATH}/preview`] = () =>
+			Response.json({
+				...PREVIEW,
+				needsReview: [{ ...label("Laptop"), deviceId: "laptop", team: label("Core") }],
+			});
+		await choosePhoneInsteadOfLaptop();
+		expect(mount.querySelector('[role="alert"]')?.textContent).toContain(
+			"Laptopid-laptopTeamCoreid-core",
+		);
+		expect(mount.textContent).not.toContain("Loses access for good");
+		expect(button("Save access")?.disabled).toBe(true);
+	});
+
+	it("can take out a device that has access without an entry of its own", async () => {
+		const waiting = { ...device("laptop", "Laptop", false), hasAccess: true, needsReview: true };
+		answers[PATH] = () => Response.json({ ...ACCESS, devices: [waiting] });
+		await open();
+		expect(mount.textContent).toContain("Nobody has reviewed this device in its Team.");
+		await act(async () => checkbox("Take this device out").click());
+		await click("Review changes");
+		expect(sent[0]?.[1]).toMatchObject({ deviceIds: [], removeOldEntries: ["laptop"] });
+	});
+});
+
+describe("a device that a newly added Team hasn't reviewed", () => {
+	const team = { teamId: "team-a", name: "Core", shortId: "team-a", selected: false };
+	beforeEach(() => {
+		const laptop = { ...device("laptop", "Laptop", false), hasAccess: true };
+		answers[PATH] = () => Response.json({ ...ACCESS, teams: [team], devices: [laptop] });
+		answers[`${PATH}/preview`] = () => {
+			const edit = sent.at(-1)?.[1] as { removeOldEntries: string[] };
+			const isTakenOut = edit.removeOldEntries.includes("laptop");
+			const waiting = { ...label("Laptop"), deviceId: "laptop", team: label("Core") };
+			return Response.json({ ...PREVIEW, needsReview: isTakenOut ? [] : [waiting] });
+		};
+	});
+	async function reviewWithTeam() {
+		await open();
+		expect(mount.textContent).not.toContain("Take this device out");
+		await act(async () => checkbox("Core").click());
+		await click("Review changes");
+		await click("Back");
+		await act(async () => checkbox("Take this device out").click());
+	}
+
+	it("can be taken out after the review names it, also after going back again", async () => {
+		await reviewWithTeam();
+		await click("Review changes");
+		expect(sent.at(-1)?.[1]).toMatchObject({ teamIds: ["team-a"], removeOldEntries: ["laptop"] });
+		expect(button("Save access")?.disabled).toBe(false);
+		await click("Back");
+		expect(checkbox("Take this device out").checked).toBe(true);
+	});
+
+	it("stays when the Team isn't added after all", async () => {
+		await reviewWithTeam();
+		await act(async () => checkbox("Core").click());
+		expect(mount.textContent).not.toContain("Take this device out");
+		await click("Review changes");
+		expect(sent.at(-1)?.[1]).toMatchObject({ teamIds: [], removeOldEntries: [] });
 	});
 });
 

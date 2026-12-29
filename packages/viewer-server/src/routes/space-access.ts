@@ -19,21 +19,29 @@ import {
 	saveSpaceAccess,
 } from "@codemem/core";
 import { type Context, Hono } from "hono";
+import {
+	describeSharing,
+	entryPeople,
+	entryTeams,
+	evidenceDetail,
+	labelsFor,
+	readSubjects,
+} from "./space-access-people.js";
 import { parseViewerJsonBody, type StoreFactory } from "./sync.js";
 import { daemonSigningIdentity } from "./team-setup.js";
 
 /*
  * Who has access to a Space, in a group whose Spaces the coordinator manages (an adopted group).
- * The page sends the devices that should have access. This server builds the Space's new list of
- * entries from what the coordinator has now, so the page never handles device keys, and entries
- * for a person or a Team are kept as they are. A change is previewed first, and saving it takes
+ * The page sends the devices, Teams and people that should have access. This server builds the
+ * Space's new list of entries from what the coordinator has now, so the page never handles device
+ * keys. A change is previewed first, and saving it takes
  * the preview's digest, which no longer matches once anything behind it changed. That digest
  * doesn't cover the Projects filed in the Space, so the preview has a second one for their list.
  */
 
 export const SPACE_ACCESS_PATH = "/api/sync/space-access";
 const SPACE = `${SPACE_ACCESS_PATH}/:group_id/:space_id`;
-const MAX_DEVICES = 500;
+const MAX_CHOSEN = 500;
 
 export interface SpaceAccessRouteOptions {
 	readCoordinatorConfig?: typeof readCoordinatorSyncConfig;
@@ -220,28 +228,16 @@ async function listSpaces(coordinator: Coordinator) {
 	return { spaces: spaces.flat() };
 }
 
-/**
- * How the page shows a device: its name, which anyone who enrolled it chose, and apart from that
- * the start of its ID, long enough that no other device's starts the same way.
- */
-function deviceLabels(
+/** How the page shows a device: its name, which anyone who enrolled it chose, and part of its ID. */
+const deviceLabels = (
 	enrolled: ReadonlyArray<{ device_id: string; display_name: string | null }>,
 	ids: readonly string[],
-) {
-	const names = new Map(enrolled.map((row) => [row.device_id, row.display_name?.trim()]));
-	const all = [...new Set([...names.keys(), ...ids])];
-	const shortId = (deviceId: string) => {
-		let length = 8;
-		const shared = () =>
-			all.some((other) => other !== deviceId && other.startsWith(deviceId.slice(0, length)));
-		while (length < deviceId.length && shared()) length += 1;
-		return deviceId.slice(0, length);
-	};
-	return (deviceId: string) => ({
-		name: names.get(deviceId) || "Unnamed device",
-		shortId: shortId(deviceId),
-	});
-}
+) =>
+	labelsFor(
+		new Map(enrolled.map((row) => [row.device_id, row.display_name])),
+		ids,
+		"Unnamed device",
+	);
 
 /** One Space on the coordinator, and the request-signing device that may ask about it. */
 export async function openSpace(
@@ -269,7 +265,7 @@ export async function openSpace(
 	const known = [...view.devices.map((row) => row.deviceId), ...entryDevices(view.entries)];
 	const label = deviceLabels(enrolled, known);
 	const context: { target: typeof target; db: MemoryStore["db"] } = { target, db: store.db };
-	return { context, space, view, label, selfId: identity.localDeviceId };
+	return { context, space, view, label, enrolled, store, selfId: identity.localDeviceId };
 }
 
 type OpenSpace = Awaited<ReturnType<typeof openSpace>>;
@@ -309,7 +305,12 @@ function changedDevices({ entries, devices }: SpaceAudienceView) {
 	return { key, ownership, all: new Set([...key, ...ownership]) };
 }
 
-export function describeSpace({ view, label, selfId }: OpenSpace) {
+export async function describeSpace(opened: OpenSpace) {
+	const { view, label, selfId, store, enrolled, context, space } = opened;
+	const { groupId } = space;
+	const { entries } = view;
+	const subjects = await readSubjects(store, context.target, { groupId, entries, enrolled });
+	const unreviewed = new Set((view.needsReview ?? []).map(({ deviceId }) => deviceId));
 	const chosen = new Set(entryDevices(view.entries));
 	const changed = changedDevices(view);
 	const active = view.members.filter((member) => member.status === "active" && member.current);
@@ -326,13 +327,15 @@ export function describeSpace({ view, label, selfId }: OpenSpace) {
 		keyChanged: changed.key.has(deviceId),
 		ownershipChanged: changed.ownership.has(deviceId),
 		hasAccess: withAccess.has(deviceId),
+		/** The next change would end its access, because nobody has reviewed it in its Team. */
+		needsReview: unreviewed.has(deviceId),
 	}));
 	devices.sort((a, b) => a.name.localeCompare(b.name) || a.deviceId.localeCompare(b.deviceId));
 	return {
 		revision: view.revision,
 		inventory: inventoryOf(view),
 		devices,
-		personAndTeamEntries: view.entries.filter((entry) => entry.kind !== "device").length,
+		...subjects,
 	};
 }
 
@@ -340,13 +343,16 @@ interface Edit {
 	readonly revision: number;
 	readonly inventory: string;
 	readonly deviceIds: ReadonlySet<string>;
-	/** Devices with an outdated entry, which the person chose to remove. */
+	/** Devices to take out that have an outdated entry, or none and need a review in their Team. */
 	readonly removeOldEntries: ReadonlySet<string>;
+	/** The Teams and people to share with. Null keeps those that are listed. */
+	readonly teamIds: ReadonlySet<string> | null;
+	readonly identityIds: ReadonlySet<string> | null;
 }
 
-const isDeviceList = (ids: unknown): ids is string[] =>
+const isIdList = (ids: unknown): ids is string[] =>
 	Array.isArray(ids) &&
-	ids.length <= MAX_DEVICES &&
+	ids.length <= MAX_CHOSEN &&
 	ids.every((id) => typeof id === "string" && id !== "");
 
 export function editFrom(body: Record<string, unknown> | null): Edit {
@@ -354,12 +360,16 @@ export function editFrom(body: Record<string, unknown> | null): Edit {
 	const ids = body?.deviceIds;
 	const inventory = body?.inventory;
 	const old = body?.removeOldEntries ?? [];
+	const teams = body?.teamIds ?? null;
+	const people = body?.identityIds ?? null;
 	if (
 		typeof inventory !== "string" ||
 		!Number.isSafeInteger(revision) ||
 		(revision as number) < 0 ||
-		!isDeviceList(ids) ||
-		!isDeviceList(old)
+		!isIdList(ids) ||
+		!isIdList(old) ||
+		!(teams === null || isIdList(teams)) ||
+		!(people === null || isIdList(people))
 	)
 		throw new Refused("invalid_input");
 	return {
@@ -367,6 +377,17 @@ export function editFrom(body: Record<string, unknown> | null): Edit {
 		inventory,
 		deviceIds: new Set(ids),
 		removeOldEntries: new Set(old),
+		teamIds: teams && new Set(teams),
+		identityIds: people && new Set(people),
+	};
+}
+
+/** What to add and take out so that exactly the chosen ones are listed. */
+function difference(chosen: ReadonlySet<string> | null, listed: readonly string[]) {
+	if (!chosen) return { add: [], remove: [] };
+	return {
+		add: [...chosen].filter((id) => !listed.includes(id)),
+		remove: listed.filter((id) => !chosen.has(id)),
 	};
 }
 
@@ -374,7 +395,11 @@ export function editFrom(body: Record<string, unknown> | null): Edit {
  * Which devices get a new entry and which lose theirs. A selected device keeps its entry as stored
  * unless its key or ownership record changed, and then gets one for what it has now. The
  * coordinator takes no such outdated entry, so dropping one is the person's choice and is never
- * implied. Entries for a person or a Team aren't touched.
+ * implied.
+ *
+ * Saving a Space without a change gives access to devices that wait for it, such as a person's new
+ * one. So when nothing else changes, the listed Teams and people are named again, and every device
+ * keeps its entry as stored.
  */
 function changeFor({ space, view }: OpenSpace, edit: Edit): SpaceAccessChange {
 	if (view.revision !== edit.revision || inventoryOf(view) !== edit.inventory)
@@ -387,11 +412,28 @@ function changeFor({ space, view }: OpenSpace, edit: Edit): SpaceAccessChange {
 	const enrolled = new Set(view.devices.map((device) => device.deviceId));
 	if ([...deviceIds].some((id) => !enrolled.has(id) && !current.has(id)))
 		throw new Refused("device_unknown");
-	return {
+	const listed = { teams: entryTeams(view.entries), people: entryPeople(view.entries) };
+	const teams = difference(edit.teamIds, listed.teams);
+	const people = difference(edit.identityIds, listed.people);
+	// Has access through a Team or a person. The review refuses one that would keep it.
+	const takenOut = [...removeOldEntries].filter((id) => !current.has(id));
+	const change = {
 		...space,
 		// Naming a device writes its entry anew, so one with a good entry isn't named.
 		addDeviceIds: [...deviceIds].filter((id) => !current.has(id) || changed.has(id)),
-		removeDeviceIds: [...current].filter((id) => !deviceIds.has(id)),
+		removeDeviceIds: [...[...current].filter((id) => !deviceIds.has(id)), ...takenOut],
+		addTeamIds: teams.add,
+		removeTeamIds: teams.remove,
+		addIdentityIds: people.add,
+		removeIdentityIds: people.remove,
+	};
+	const { groupId: _group, scopeId: _scope, ...lists } = change;
+	if (Object.values(lists).some((ids) => ids.length > 0)) return change;
+	return {
+		...change,
+		keepOwnEntries: true,
+		addTeamIds: listed.teams,
+		addIdentityIds: listed.people,
 	};
 }
 
@@ -413,7 +455,12 @@ function sameDevices({ view }: OpenSpace, { edit }: SpaceAccessReview): boolean 
 }
 
 async function reviewEdit(opened: OpenSpace, edit: Edit) {
-	const access = await reviewSpaceAccess(opened.context, [changeFor(opened, edit)]);
+	const { context, store, label } = opened;
+	const access = await reviewSpaceAccess(context, [changeFor(opened, edit)]).catch((error) => {
+		if (!(error instanceof CoordinatorAccessEditError)) throw error;
+		const detail = evidenceDetail(store, error, label);
+		throw detail ? new Refused("refused", { detail }) : error;
+	});
 	const [space] = access.spaces;
 	if (!space || space.edit.revision !== edit.revision || !sameDevices(opened, space))
 		throw new Refused("changed");
@@ -433,6 +480,15 @@ function canReturn({ lostAccess }: SpaceAccessReview["preview"], deviceId: strin
 	return losses.length > 0 && losses.every((loss) => !loss.permanent);
 }
 
+/**
+ * Stands for what the coordinator would change, and for the added Teams, which its own digest
+ * doesn't cover.
+ */
+const digestOf = ({ preview: change, addedTeams }: SpaceAccessReview) =>
+	createHash("sha256")
+		.update(JSON.stringify([change.digest, addedTeams]))
+		.digest("hex");
+
 export async function preview(opened: OpenSpace, edit: Edit) {
 	const { access, space } = await reviewEdit(opened, edit);
 	const change = space.preview;
@@ -440,7 +496,7 @@ export async function preview(opened: OpenSpace, edit: Edit) {
 		ids.map(opened.label).sort((a, b) => a.name.localeCompare(b.name));
 	return {
 		revision: change.revision,
-		digest: change.digest,
+		digest: digestOf(space),
 		/** Null from a coordinator that doesn't list them. */
 		projects: space.projects?.map((project) => project.projectName) ?? null,
 		projectsDigest: projectsDigestOf(space),
@@ -454,8 +510,7 @@ export async function preview(opened: OpenSpace, edit: Edit) {
 		withoutAccess: names(change.withoutAccess),
 		staysRemoved: names(change.staysRemoved),
 		refusedHere: names(space.refusedHere.map((refused) => refused.deviceId)),
-		/** Nothing is saved while a Team still has to review one of these. */
-		needsReview: names([...new Set(space.needsReview.map(({ deviceId }) => deviceId))]),
+		...describeSharing(opened.store, space, opened.label),
 		/** False when this device has no records, so it can't refuse anybody. */
 		checkedHere: access.localCheck === "checked",
 		warnings: change.warnings
@@ -480,7 +535,7 @@ export async function commit(
 	if (typeof projectsDigest !== "string") throw new Refused("invalid_input");
 	const { access, space } = await reviewEdit(opened, edit);
 	options.requireProjects?.(space.projects?.map((project) => project.projectName) ?? null);
-	if (space.preview.digest !== digest) throw new Refused("changed");
+	if (digestOf(space) !== digest) throw new Refused("changed");
 	if (projectsDigestOf(space) !== projectsDigest) throw new Refused("projects_changed");
 	const confirmation = { adminDevicesUpgraded: adminDevicesUpgraded === true };
 	const [outcome] = await saveSpaceAccess(opened.context, access, confirmation, options);
@@ -512,7 +567,7 @@ export function spaceAccessRoutes(getStore: StoreFactory, options: SpaceAccessRo
 		}),
 	);
 	app.get(SPACE, (c) =>
-		answer(c, async () => describeSpace(await openSpace(coordinator(), spaceOf(c)))),
+		answer(c, async () => await describeSpace(await openSpace(coordinator(), spaceOf(c)))),
 	);
 	app.post(`${SPACE}/preview`, (c) =>
 		answer(c, async () => {

@@ -183,7 +183,7 @@ async function start(routes: Routes, c: Context): Promise<object> {
 	if (record) return existingSpace(group, records, record.scope_id);
 	if (!accessRevisions) throw new Refused("coordinator_outdated");
 	const { opened, scopeId, name, reused } = await emptySpace(group, records, projectName);
-	const access = describeSpace(opened);
+	const access = await describeSpace(opened);
 	const id = remember(routes, {
 		projectName,
 		...configuredTarget(group),

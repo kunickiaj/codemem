@@ -182,7 +182,7 @@ describe("Space access in an adopted group", () => {
 	it("says which devices are chosen and have access, by name", async () => {
 		const { laptop, phone, selfId } = await coordinator();
 		const { body } = await call(ONE);
-		expect(body).toMatchObject({ revision: 1, personAndTeamEntries: 0 });
+		expect(body).toMatchObject({ revision: 1, teams: [], people: [] });
 		expect(body.devices).toEqual([
 			expect.objectContaining({ deviceId: selfId, name: "Admin Mac", thisDevice: true }),
 			expect.objectContaining({ deviceId: laptop.deviceId, selected: true, hasAccess: true }),
@@ -484,6 +484,160 @@ function intercept(
 	});
 }
 
+/** Names for a Team and people on this device. */
+function nameHere() {
+	const now = "2026-01-01T00:00:00.000Z";
+	store.db
+		.prepare(
+			`INSERT INTO policy_teams(team_id, display_name, status, idempotency_key, provenance,
+			  revision, migration_state, created_at, updated_at)
+			 VALUES ('team-a', 'Core', 'active', 'key', 'test', 'r1', 'user_managed', ?, ?)`,
+		)
+		.run(now, now);
+	store.db
+		.prepare(
+			`INSERT INTO actors(actor_id, display_name, is_local, status, created_at, updated_at)
+			 VALUES ('laptop-person', 'Ada', 0, 'active', ?, ?)`,
+		)
+		.run(now, now);
+}
+
+/** The Space shared with Teams and people as named, starting from what is chosen now. */
+async function share(chosen: {
+	teamIds?: string[];
+	identityIds?: string[];
+	removeOldEntries?: string[];
+}) {
+	const { body: space } = await call(ONE);
+	const devices = space.devices as { deviceId: string; selected: boolean }[];
+	const edit = {
+		revision: space.revision,
+		inventory: space.inventory,
+		deviceIds: devices.filter(({ selected }) => selected).map(({ deviceId }) => deviceId),
+		...chosen,
+	};
+	const { status, body: preview } = await call(`${ONE}/preview`, edit);
+	return { status, edit, preview };
+}
+
+describe("sharing a Space with a Team or a person", () => {
+	const team = { groupId: GROUP, teamId: "team-a" };
+
+	async function withTeam(deviceMode: "person_all_devices" | "reviewed_allowlist") {
+		const real = await coordinator();
+		const { laptop, phone, selfId, remote } = real;
+		const device = { deviceId: selfId, dbPath: store.dbPath, keysDir: join(directory, "keys") };
+		const adopted = { db: remote.db, target: { remoteUrl: URL, adminSecret: SECRET, device } };
+		addTeam(adopted, { ...team, deviceId: laptop.deviceId, scopeIds: [] });
+		await storeRoster(adopted, team, {
+			deviceMode,
+			people: ["laptop-person"],
+			choices: { [laptop.deviceId]: "included" },
+		});
+		nameHere();
+		const saveNow = async (reviewed: Awaited<ReturnType<typeof share>>) =>
+			(await call(`${ONE}/commit`, confirmed(reviewed))).status;
+		return { ...real, adopted, laptop, phone, saveNow };
+	}
+
+	it("offers the connected Team and the person, and replaces the device's own entry", async () => {
+		const { laptop, access, saveNow } = await withTeam("reviewed_allowlist");
+		expect((await call(ONE)).body).toMatchObject({
+			teams: [{ teamId: "team-a", name: "Core", selected: false }],
+			people: [{ identityId: "laptop-person", name: "Ada", selected: false }],
+		});
+
+		const shared = await share({ teamIds: ["team-a"], identityIds: [] });
+		expect(shared.preview).toMatchObject({
+			gains: [],
+			loses: [],
+			coveredNow: [{ name: "Laptop" }],
+			addedTeams: [{ name: "Core", people: [{ name: "Ada" }], takesReviewedOnly: true }],
+		});
+		expect(await saveNow(shared)).toBe(200);
+		expect(access()).toEqual([laptop.deviceId]);
+		const { body } = await call(ONE);
+		expect(body.teams).toMatchObject([{ selected: true }]);
+		expect(body.devices).toContainEqual(
+			expect.objectContaining({ deviceId: laptop.deviceId, selected: false, hasAccess: true }),
+		);
+
+		const ended = await share({ teamIds: [], identityIds: [] });
+		expect(ended.preview).toMatchObject({ loses: [{ name: "Laptop" }] });
+		expect(await saveNow(ended)).toBe(200);
+		expect(access()).toEqual([]);
+	});
+
+	it("gives a waiting device access when nothing else changes, and keeps own entries", async () => {
+		const { adopted, laptop, phone, selfId, access, saveNow } =
+			await withTeam("person_all_devices");
+		const { body: space } = await call(ONE);
+		const both = {
+			revision: space.revision,
+			inventory: space.inventory,
+			deviceIds: [laptop.deviceId, selfId],
+			identityIds: ["laptop-person"],
+		};
+		const { body: preview } = await call(`${ONE}/preview`, both);
+		await call(`${ONE}/commit`, confirmed({ edit: both, preview }));
+		giveOwner(adopted, phone.deviceId, "laptop-person");
+		// Its entry was written without an ownership record, and stays that way.
+		giveOwner(adopted, selfId, "self-person");
+		const stored = () =>
+			adopted.db.prepare("SELECT * FROM coordinator_space_audience_entries").all();
+		const before = stored();
+
+		const again = await share({});
+
+		expect(again.preview).toMatchObject({ gains: [{ name: "Phone" }], loses: [], coveredNow: [] });
+		expect(await saveNow(again)).toBe(200);
+		expect(access()).toEqual([laptop.deviceId, phone.deviceId, selfId].sort());
+		expect(stored()).toEqual(before);
+		expect(await share({})).toMatchObject({
+			status: 409,
+			preview: { error: "space_access_nothing_to_change" },
+		});
+	});
+
+	it("saves nothing when the Team's device rule changed after the review", async () => {
+		const { adopted, laptop, saveNow } = await withTeam("reviewed_allowlist");
+		const shared = await share({ teamIds: ["team-a"] });
+		await storeRoster(adopted, team, {
+			deviceMode: "person_all_devices",
+			people: ["laptop-person"],
+			choices: { [laptop.deviceId]: "included" },
+		});
+		expect(await saveNow(shared)).toBe(409);
+		expect((await call(ONE)).body.teams).toMatchObject([{ selected: false }]);
+	});
+
+	it("takes out a device by name that the new Team hasn't reviewed", async () => {
+		const { laptop, access, adopted, saveNow } = await withTeam("reviewed_allowlist");
+		const identityIds = ["laptop-person"];
+		expect(await saveNow(await share({ identityIds }))).toBe(200);
+		await storeRoster(adopted, team, { deviceMode: "reviewed_allowlist", people: identityIds });
+
+		const both = { teamIds: ["team-a"], identityIds };
+		const { deviceId } = laptop;
+		expect((await share(both)).preview.needsReview).toMatchObject([{ deviceId, name: "Laptop" }]);
+		expect(access()).toEqual([deviceId]);
+		const without = await share({ ...both, removeOldEntries: [deviceId] });
+		expect(without.preview).toMatchObject({ needsReview: [], losesForNow: [{ name: "Laptop" }] });
+		expect(await saveNow(without)).toBe(200);
+		expect(access()).toEqual([]);
+	});
+
+	it("names the device whose owner has to sign in first", async () => {
+		const { phone, remote } = await withTeam("person_all_devices");
+		remote.db
+			.prepare("UPDATE enrolled_devices SET identity_id = 'laptop-person' WHERE device_id = ?")
+			.run(phone.deviceId);
+		const { status, preview } = await share({ teamIds: ["team-a"] });
+		expect(status).toBe(409);
+		expect(preview.detail).toContain(`Phone (${phone.deviceId.slice(0, 8)}) is enrolled`);
+	});
+});
+
 describe("a device that its Team hasn't reviewed", () => {
 	it("stops a save about another device, and can be taken out by the person", async () => {
 		const { laptop, phone, selfId, remote, access } = await coordinator();
@@ -502,7 +656,9 @@ describe("a device that its Team hasn't reviewed", () => {
 		giveOwner(adopted, laptop.deviceId, "phone-person");
 
 		const other = await review([laptop.deviceId, phone.deviceId]);
-		expect(other.preview.needsReview).toMatchObject([{ name: "Laptop" }]);
+		expect(other.preview.needsReview).toMatchObject([
+			{ name: "Laptop", team: { shortId: "team-a" } },
+		]);
 		const refused = await call(`${ONE}/commit`, confirmed(other));
 		expect([refused.status, refused.body.error]).toEqual([409, "space_access_device_needs_review"]);
 		expect(access()).toEqual([laptop.deviceId]);
