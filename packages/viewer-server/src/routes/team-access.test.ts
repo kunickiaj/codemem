@@ -13,7 +13,10 @@ import {
 	addTeam,
 	adoptedCoordinator,
 	decideInTeam,
+	giveOwner,
+	storeRoster,
 } from "../../../core/src/adopted-coordinator-test-fixture.js";
+import { insertActor } from "../../../core/src/team-recovery-test-fixtures.js";
 import { teamAccessRoutes } from "./team-access.js";
 
 vi.mock("@codemem/core", async (importOriginal) => {
@@ -257,4 +260,138 @@ it("keeps an own entry whose removal would cut off another Team's unreviewed dev
 			takeOut: [{ spaceId: "space-b", deviceId: "phone" }],
 		}),
 	).resolves.toMatchObject({ status: 409, body: { error: "space_access_device_needs_review" } });
+});
+
+/** Ada, whom this device knows, owns the tablet and isn't in the Team. */
+function knowAda() {
+	insertActor(store.db, "ada");
+	giveOwner(coordinator, "tablet", "ada");
+	store.db
+		.prepare(
+			`INSERT OR IGNORE INTO policy_teams(team_id, display_name, status, provenance, revision,
+			 migration_state, idempotency_key, created_at, updated_at)
+			 VALUES ('team-a', 'Team', 'active', 'test', 'r', 'user_managed', 'k', 'then', 'then')`,
+		)
+		.run();
+}
+
+const localMembers = () =>
+	store.db.prepare("SELECT identity_id FROM policy_team_memberships").pluck().all();
+const includeTablet = [{ deviceId: "tablet", decision: "included" }];
+const addAda = { addIdentityId: "ada", choices: includeTablet };
+
+it("lists the people whom the Team can still take", async () => {
+	knowAda();
+
+	const response = await app.request(TEAM);
+
+	await expect(response.json()).resolves.toMatchObject({
+		people: expect.arrayContaining([{ identityId: "ada", name: "Person ada", state: "can_add" }]),
+	});
+});
+
+it("previews a person's waiting devices, then adds them and records them here", async () => {
+	knowAda();
+	await storeRoster(coordinator, inTeam, {
+		deviceMode: "reviewed_allowlist",
+		people: ["phone-person"],
+		choices: { phone: "included" },
+	});
+	const waiting = await post("preview", { addIdentityId: "ada", choices: [] });
+	expect(waiting.body).toMatchObject({
+		nothingToSave: false,
+		person: { name: "Person ada", devices: [{ deviceId: "tablet", state: "waiting" }] },
+	});
+	const preview = await post("preview", addAda);
+	expect(preview.body).toMatchObject({
+		person: { devices: [{ deviceId: "tablet", state: "chosen" }] },
+		spaces: [{ spaceId: "space-a", gains: [{ shortId: "tablet" }] }],
+	});
+	expect(coordinator.membersOf("space-a")).toEqual(["phone"]);
+	expect(localMembers()).toEqual([]);
+
+	expect(preview.body).toMatchObject({ needsUpgradeConfirmation: true });
+	const confirmed = { ...addAda, digest: preview.body.digest, adminDevicesUpgraded: true };
+
+	const saved = await post("commit", confirmed);
+
+	expect(saved.body).toMatchObject({ saved: true, unrecorded: [], unrecordedPerson: null });
+	expect(coordinator.membersOf("space-a")).toEqual(["phone", "tablet"]);
+	expect(localMembers()).toEqual(["ada"]);
+});
+
+it("saves nothing when the person's devices changed after the preview", async () => {
+	knowAda();
+	const preview = await post("preview", { addIdentityId: "ada", choices: [] });
+	coordinator.db.exec("UPDATE enrolled_devices SET enabled = 0 WHERE device_id = 'tablet'");
+
+	const saved = await post("commit", {
+		addIdentityId: "ada",
+		choices: [],
+		digest: preview.body.digest,
+	});
+
+	expect(saved).toMatchObject({ status: 409, body: { error: "space_access_changed" } });
+	expect(localMembers()).toEqual([]);
+});
+
+it("doesn't save one person with another person's preview", async () => {
+	knowAda();
+	insertActor(store.db, "bea");
+	const preview = await post("preview", { addIdentityId: "ada", choices: [] });
+
+	const saved = await post("commit", {
+		addIdentityId: "bea",
+		choices: [],
+		digest: preview.body.digest,
+	});
+
+	expect(saved.status).toBe(409);
+	expect(localMembers()).toEqual([]);
+});
+
+it("says why a removed person can't be added", async () => {
+	knowAda();
+	coordinator.db.exec(
+		`INSERT INTO coordinator_team_member_removals(group_id, team_id, identity_id, removed_at)
+		 VALUES ('group-a', 'team-a', 'ada', 'then')`,
+	);
+	const listed = await app.request(TEAM);
+	await expect(listed.json()).resolves.toMatchObject({
+		people: expect.arrayContaining([{ identityId: "ada", name: "Person ada", state: "removed" }]),
+	});
+
+	const preview = await post("preview", { addIdentityId: "ada", choices: [] });
+
+	expect(preview.body).toMatchObject({
+		detail: "This person was removed from the Team and can't be added again.",
+	});
+});
+
+it("says that the coordinator doesn't know a person yet", async () => {
+	insertActor(store.db, "bea");
+
+	const preview = await post("preview", { addIdentityId: "bea", choices: [] });
+
+	expect(preview.body).toMatchObject({
+		detail: "The coordinator doesn't know this person yet. Their device has to sign in first.",
+	});
+});
+
+it("only includes devices while adding a person", async () => {
+	knowAda();
+	const body = { addIdentityId: "ada", choices: [{ deviceId: "tablet", decision: "excluded" }] };
+
+	await expect(post("preview", body)).resolves.toMatchObject({ status: 400 });
+});
+
+it("says that later devices get access in a Team that takes all of them", async () => {
+	knowAda();
+
+	const preview = await post("preview", { addIdentityId: "ada", choices: [] });
+
+	expect(preview.body).toMatchObject({
+		person: { devices: [{ deviceId: "tablet", state: "included" }] },
+		spaces: [{ spaceId: "space-a", gains: [{ shortId: "tablet" }] }],
+	});
 });

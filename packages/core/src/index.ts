@@ -2237,8 +2237,10 @@ export {
 	type TeamDeviceReviewResult,
 	type TeamReviewDevice,
 } from "./team-device-review.js";
+export { lacksTeamMember } from "./team-member-record.js";
 export {
 	type CoordinatorTeamGroupBindingReport,
+	isTeamMemberRemoved,
 	teamCoordinatorLinkConflicts,
 	teamCoordinatorLinkState,
 	teamIdsForBindingRead,
