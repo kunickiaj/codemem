@@ -308,6 +308,28 @@ function rejectConflictingInviteReviewOptions(opts: {
 	return true;
 }
 
+/** Acceptance alone gives no access where an admin manages it, and this device can't tell. */
+const ACCEPTED_NEXT_STEPS = new Map<unknown, string>([
+	[
+		"team_member",
+		"If an admin manages access in this group, sign in on this device next (codemem coordinator account link <group>). Then the admin adds you on the Team.",
+	],
+	[
+		"add_device",
+		"If an admin manages access in this group, sign in on this device next (codemem coordinator account link <group>). The admin may also need to include it.",
+	],
+]);
+
+function printInviteAccepted(result: Awaited<ReturnType<typeof coordinatorImportInviteAction>>) {
+	p.intro("codemem coordinator invitation accept");
+	p.log.success(`Invitation accepted for ${result.group_id}`);
+	p.log.message(`- coordinator: ${result.coordinator_url}`);
+	p.log.message(`- status: ${result.status}`);
+	const nextSteps = ACCEPTED_NEXT_STEPS.get(result.invite_kind);
+	if (nextSteps) p.log.message(nextSteps);
+	p.outro("Coordinator config updated");
+}
+
 function printInviteReview(
 	review: Awaited<ReturnType<typeof coordinatorReviewInviteAction>>,
 	opts: { json?: boolean },
@@ -315,7 +337,7 @@ function printInviteReview(
 	console.log(JSON.stringify(review, null, 2));
 	if (opts.json) return;
 	p.outro(
-		"Review only: no invitation accepted or local profile changed. To accept, rerun with --reviewed-onboarding-digest <digest> and the same profile and device name. A Team recipient display name is cosmetic and may be changed before acceptance.",
+		"Review only: no invitation accepted or local profile changed. To accept, rerun with --reviewed-onboarding-digest <digest> and the same profile and device name. A Team recipient display name is cosmetic and may be changed before acceptance. Accepting may not give access right away: where an admin manages access, sign in on this device after accepting, and the admin then adds you.",
 	);
 }
 
@@ -1366,11 +1388,7 @@ export function buildCoordinatorCommand(): Command {
 				console.log(JSON.stringify(result, null, 2));
 				return;
 			}
-			p.intro("codemem coordinator invitation accept");
-			p.log.success(`Invitation accepted for ${result.group_id}`);
-			p.log.message(`- coordinator: ${result.coordinator_url}`);
-			p.log.message(`- status: ${result.status}`);
-			p.outro("Coordinator config updated");
+			printInviteAccepted(result);
 		} catch (err) {
 			reportInviteAcceptFailure(err, opts);
 		}
