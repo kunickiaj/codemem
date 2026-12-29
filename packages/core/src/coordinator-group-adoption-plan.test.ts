@@ -48,6 +48,7 @@ beforeAll(async () => {
 			ownerKeyId: keyId,
 			ownershipBindingId: `binding-${deviceId}`,
 			keyRefused: 0,
+			removedBefore: 0,
 		});
 	}
 });

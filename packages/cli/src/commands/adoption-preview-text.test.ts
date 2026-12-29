@@ -173,7 +173,10 @@ it.each<[stop: AdoptionPreviewAnswer["stops"][number], shown: string]>([
 	[{ kind: "team_held", teamId: "t-1" }, 'Team "Home" is on hold until its recovery is verified.'],
 	[{ kind: "team_quarantined", teamId: "t-1" }, 'Team "Home" has to be set up again.'],
 	[{ kind: "team_in_conflict", teamId: "t-1" }, "is connected to more than one group."],
-	[{ kind: "team_not_bound", teamId: "t-1" }, "the coordinator doesn't have it in this group."],
+	[
+		{ kind: "team_not_bound", teamId: "t-1" },
+		"the coordinator doesn't have it in this group. Run: codemem coordinator team connect t-1 group-a\n",
+	],
 	[
 		{ kind: "too_large", what: "devices", count: 501, limit: 500 },
 		"The group has 501 devices. An adoption can handle 500.",
@@ -194,6 +197,23 @@ it("says that the coordinator's own ID is probably wrong when every Space has th
 	expect(text({ spaces, stops: [foreign("s-1")] })).not.toContain(hint);
 });
 
+it("says how to connect a Team that would get no roster, unless something else stops the Team", () => {
+	const teams = [
+		{
+			teamId: "t-1",
+			memberIdentityIds: null,
+			withoutRoster: "not_bound",
+			peopleLeftOff: [],
+			reviewsLeftOff: [],
+			deniedForGood: [],
+		},
+	];
+	const hint = "To connect it first, run: codemem coordinator team connect t-1 group-a";
+	expect(text({ teams })).toContain(hint);
+	const stops = [{ kind: "team_in_conflict", teamId: "t-1" }];
+	expect(text({ teams, stops })).not.toContain("team connect");
+});
+
 it("shows IDs of devices with the same name, and prints no control characters", () => {
 	const devices = new Map([
 		["d-1", "Laptop"],
@@ -208,6 +228,8 @@ it("shows IDs of devices with the same name, and prints no control characters", 
 it.each([
 	["space 1", "'space 1'"],
 	["space'; rm -rf ~; '", "<ID>"],
+	["--json", "<ID>"],
+	["space\u20281", "<ID>"],
 ])("suggests a command that is safe to paste for the ID %s", (scopeId, word) => {
 	const shown = text({ stops: [{ kind: "space_without_coordinator", scopeId }] });
 	expect(shown).toContain(`fill-coordinator-id group-a ${word}\n`);

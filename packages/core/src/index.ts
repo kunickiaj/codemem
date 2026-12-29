@@ -47,7 +47,9 @@ export {
 	type RefusalExport,
 	type RefusalExportInput,
 	readRefusalExport,
+	readTeamRecords,
 	type SharingRecordCounts,
+	type TeamRecords,
 } from "./adoption-refusal-export.js";
 export { isRefusalExport } from "./adoption-refusal-export-format.js";
 export * as Api from "./api-types.js";
@@ -95,6 +97,8 @@ export {
 	coordinatorPreviewTeamRosterAction,
 	coordinatorReadSpaceAudienceAction,
 	coordinatorReadTeamRosterAction,
+	type EndedByTeam,
+	type LostSpaceDevice,
 	type SpaceAccessTarget,
 	type SpaceAudienceChange,
 	type SpaceAudienceCommit,
@@ -503,6 +507,13 @@ export {
 	SpaceCoordinatorIdError,
 	type SpaceCoordinatorIdPreview,
 } from "./coordinator-space-coordinator-id-client.js";
+export {
+	coordinatorCommitSpaceGiveBackAction,
+	coordinatorPreviewSpaceGiveBackAction,
+	type ReturnableSpaceDevice,
+	type SpaceGiveBackInput,
+	type SpaceGiveBackPreview,
+} from "./coordinator-space-give-back-client.js";
 export type {
 	CoordinatorAuthorizedNonceResult,
 	CoordinatorBootstrapGrantAuthorizationError,
@@ -564,7 +575,11 @@ export {
 	coordinatorAdminReadiness,
 	isCoordinatorAdminDevice,
 } from "./coordinator-sync-config.js";
-export { coordinatorReadTeamGroupBindingsAction } from "./coordinator-team-group-binding-client.js";
+export {
+	coordinatorBindTeamGroupAction,
+	coordinatorHasTeamInvitationsAction,
+	coordinatorReadTeamGroupBindingsAction,
+} from "./coordinator-team-group-binding-client.js";
 export { coordinatorListTeamMemberRemovalsAction } from "./coordinator-team-member-removal-client.js";
 export type { CoordinatorTeamMemberRemoval } from "./coordinator-team-member-removals.js";
 export type { TeamRosterContents } from "./coordinator-team-roster.js";
@@ -1918,6 +1933,11 @@ export {
 	type SpaceSaveOutcome,
 	saveSpaceAccess,
 } from "./space-access-edit.js";
+export {
+	reviewSpaceGiveBack,
+	type SpaceGiveBackReview,
+	saveSpaceGiveBack,
+} from "./space-give-back.js";
 export { type StaleGroup, staleGroups } from "./stale-groups.js";
 export { type CreatedMemory, MemoryStore, type MemoryStoreOptions } from "./store.js";
 export { removeNamesFromMetadata } from "./stored-memory-author.js";

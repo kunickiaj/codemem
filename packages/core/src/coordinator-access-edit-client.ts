@@ -42,7 +42,7 @@ export interface TeamRosterEditInput extends TeamAccessTarget {
 	readonly contents: TeamRosterContents;
 }
 
-interface ReviewedInput {
+export interface ReviewedInput {
 	/** The digest of the preview that the admin confirmed. */
 	readonly digest: string;
 	/** The admin confirmed that every admin device is updated. Needed for the first added device. */
@@ -60,7 +60,7 @@ export interface SpaceAudienceView extends SpaceAccessTarget {
 	readonly coordinatorId: string;
 	readonly revision: number;
 	readonly entries: readonly CoordinatorAudienceEntry[];
-	readonly members: readonly AudienceMember[];
+	readonly members: readonly Omit<AudienceMember, "sameSource">[];
 	readonly devices: readonly AccessDevice[];
 	/** Null when the stored audience can't be worked out. `needsReviewProblem` then says why. */
 	readonly needsReview: readonly MissingReview[] | null;
@@ -94,11 +94,24 @@ interface AccessChanges {
 	readonly accountChanged: readonly ChangedAccount[];
 }
 
+/** Why a Team kept a device out. An admin can undo both. */
+export interface EndedByTeam {
+	readonly teamId: string;
+	readonly reason: "device_excluded" | "device_not_reviewed";
+}
+
+export interface LostSpaceDevice {
+	readonly deviceId: string;
+	readonly reasons: readonly EndedByTeam[];
+}
+
 export interface SpaceAudienceChange extends SpaceAccessTarget, AccessChanges {
 	readonly revision: number;
 	readonly entries: readonly CoordinatorAudienceEntry[];
 	readonly withoutAccess: readonly string[];
 	readonly deniedForGood: readonly string[];
+	/** Devices that an admin could still have given the Space back, and can't after this edit. */
+	readonly becomesPermanent: readonly LostSpaceDevice[];
 	readonly digest: string;
 }
 
@@ -237,6 +250,19 @@ const accessLoss = (value: unknown): AccessLoss => {
 		entryKind: oneOf(loss.entry_kind, ["device", "identity", "team"]),
 		entryId: text(loss.entry_id),
 		reason: oneOf(loss.problem, ["device_refused", "device_excluded", "device_not_reviewed"]),
+		permanent: flag(loss.permanent),
+	};
+};
+
+export const lostSpaceDevice = (value: unknown): LostSpaceDevice => {
+	const lost = object(value);
+	return {
+		deviceId: text(lost.device_id),
+		reasons: list(lost.reasons, (item) => {
+			const ended = object(item);
+			const reason = oneOf(ended.problem, ["device_excluded", "device_not_reviewed"]);
+			return { teamId: text(ended.team_id), reason };
+		}),
 	};
 };
 
@@ -254,7 +280,7 @@ const accessChanges = (fields: Fields): AccessChanges => ({
 	accountChanged: list(fields.account_changed, changedAccount),
 });
 
-const filedProject = (value: unknown): FiledProject => {
+export const filedProject = (value: unknown): FiledProject => {
 	const project = object(value);
 	return { projectName: text(project.project_name), revision: count(project.revision) };
 };
@@ -271,11 +297,14 @@ function rosterProjects(value: unknown, { scopes }: TeamRosterChange): SpaceFile
 	return spaces;
 }
 
-const previewNotes = (fields: Fields): PreviewNotes => ({
-	warnings: list(fields.warnings, (value) => {
-		const warning = object(value);
+export const accessWarnings = (value: unknown): AccessWarning[] =>
+	list(value, (item) => {
+		const warning = object(item);
 		return { code: text(warning.code), message: text(warning.message) };
-	}),
+	});
+
+const previewNotes = (fields: Fields): PreviewNotes => ({
+	warnings: accessWarnings(fields.warnings),
 	needsUpgradeConfirmation: flag(fields.needs_upgrade_confirmation),
 });
 
@@ -321,6 +350,8 @@ function audienceChange(fields: Fields, target: SpaceAccessTarget): SpaceAudienc
 		entries: list(fields.entries, audienceEntry),
 		withoutAccess: texts(fields.without_access),
 		deniedForGood: texts(fields.denied_for_good),
+		// An older coordinator can't give a Space back, so there every loss is permanent already.
+		becomesPermanent: list(fields.becomes_permanent ?? [], lostSpaceDevice),
 		digest: text(fields.digest),
 	};
 }
@@ -361,7 +392,7 @@ function rosterChange(fields: Fields, target: TeamAccessTarget): TeamRosterChang
 	};
 }
 
-const SPACE_ERRORS = [
+export const SPACE_ERRORS = [
 	"audience_invalid",
 	"audience_unavailable",
 	"space_not_found",
@@ -411,7 +442,7 @@ export async function ask<T>(target: AccessAdminTarget, call: Call<T>): Promise<
 }
 
 export const groupPath = (groupId: string) => `/v1/admin/groups/${encodeURIComponent(groupId)}`;
-const audiencePath = ({ groupId, scopeId }: SpaceAccessTarget) =>
+export const audiencePath = ({ groupId, scopeId }: SpaceAccessTarget) =>
 	`${groupPath(groupId)}/scopes/${encodeURIComponent(scopeId)}/audience`;
 const rosterPath = ({ groupId, teamId }: TeamAccessTarget) =>
 	`${groupPath(groupId)}/teams/${encodeURIComponent(teamId)}/roster`;
@@ -428,7 +459,7 @@ const projectBody = ({ projectName, revision }: FiledProject) => ({
 	project_name: projectName,
 	revision,
 });
-const reviewedBody = ({ digest, adminDevicesUpgraded }: ReviewedInput): Fields => ({
+export const reviewedBody = ({ digest, adminDevicesUpgraded }: ReviewedInput): Fields => ({
 	digest,
 	admin_devices_upgraded: adminDevicesUpgraded,
 });

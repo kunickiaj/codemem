@@ -82,16 +82,26 @@ const STOPS: Record<string, (stop: Stop, context: StopContext) => string> = {
 		`Team ${quoted(names.teams, teamId)} has to be set up again.`,
 	team_in_conflict: ({ teamId }, { names }) =>
 		`Team ${quoted(names.teams, teamId)} is connected to more than one group.`,
-	team_not_bound: ({ teamId }, { names }) =>
-		`Team ${quoted(names.teams, teamId)} refuses devices for good, but the coordinator doesn't have it in this group.`,
+	team_not_bound: ({ teamId = "" }, { names, preview }) =>
+		`Team ${quoted(names.teams, teamId)} refuses devices for good, but the coordinator doesn't have it in this group. Run: ${connectCommand(teamId, preview.groupId)}`,
 	too_large: (stop) =>
 		`The group has ${stop.count ?? "too many"} ${plain(stop.what ?? "records")}. An adoption can handle ${stop.limit ?? "fewer"}.`,
 };
 
 /** An ID as one word of a command. Shells differ in how they escape a quote, so one is left out. */
 function shellWord(id: string): string {
-	if (/^[\w./:@-]+$/u.test(id)) return id;
-	return /['\\]/u.test(id) ? "<ID>" : `'${plain(id)}'`;
+	if (/^[\w./:@][\w./:@-]*$/u.test(id)) return id;
+	return /^-|['\\]/u.test(id) || plain(id) !== id ? "<ID>" : `'${id}'`;
+}
+
+const connectCommand = (teamId: string, groupId: string) =>
+	`codemem coordinator team connect ${shellWord(teamId)} ${shellWord(groupId)}`;
+
+/** How a Team gets a roster. A Team with a stop has to be settled first. */
+function connectHint({ teamId, withoutRoster }: Team, preview: AdoptionPreviewAnswer): string[] {
+	if (withoutRoster !== "not_bound" || preview.stops.some((stop) => stop.teamId === teamId))
+		return [];
+	return [`  To connect it first, run: ${connectCommand(teamId, preview.groupId)}`];
 }
 
 const stopText = (stop: Stop, context: StopContext) =>
@@ -217,7 +227,7 @@ export function adoptionPreviewText(preview: AdoptionPreviewAnswer, names: Adopt
 	return [
 		stopLines(context),
 		...preview.spaces.map((space) => spaceLines(space, names)),
-		...preview.teams.map((team) => teamLines(team, names)),
+		...preview.teams.map((team) => [...teamLines(team, names), ...connectHint(team, preview)]),
 		notes,
 	]
 		.filter((lines) => lines.length > 0)

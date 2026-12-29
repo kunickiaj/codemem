@@ -36,6 +36,8 @@ export interface AudienceEnrollment {
 	readonly ownershipBindingId: string | null;
 	/** The key is blocked, or belongs to a device removed from this group. */
 	readonly keyRefused: number;
+	/** The group once removed this device or one with its key, also when a rejoin has lifted that. */
+	readonly removedBefore: number;
 }
 
 export interface AudienceTeam extends TeamRosterContents {
@@ -50,6 +52,8 @@ export interface AudienceMember {
 	readonly status: "active" | "revoked";
 	/** False when the Space's epoch or source moved on, so the membership gives no access. */
 	readonly current: boolean;
+	/** Whether it names exactly the Space's own source. A current one can leave that out. */
+	readonly sameSource: boolean;
 }
 
 /**
@@ -94,6 +98,8 @@ export interface AccessLoss {
 	readonly entryKind: CoordinatorAudienceEntry["kind"];
 	readonly entryId: string;
 	readonly reason: RefusalReason;
+	/** False when an admin can undo this and then give the Space back, until its next edit. */
+	readonly permanent: boolean;
 }
 
 /** A Team that takes reviewed devices only, and a device of its people that it hasn't reviewed. */
@@ -196,7 +202,7 @@ function checkEvidence(snapshot: AudienceSnapshot, hasKey: KeyCheck): Evidence {
 	uniqueIds(teams.map((team) => team.teamId));
 	if (
 		![scopeId, groupId, coordinatorId].every(isAudienceId) ||
-		!enrollments.every((row) => [row.enabled, row.keyRefused].every(isFlag)) ||
+		!enrollments.every((row) => [row.enabled, row.keyRefused, row.removedBefore].every(isFlag)) ||
 		!members.every(({ status }) => status === "active" || status === "revoked") ||
 		!snapshot.refusedDeviceIds.every(isAudienceId)
 	)
@@ -479,6 +485,20 @@ function keptByNewReview(
 	return kept;
 }
 
+/** Whether something other than a Team's review keeps the device from ever getting the Space back. */
+function endsForGood(
+	{ inventory, snapshot }: Evidence,
+	teams: readonly TeamRefusals[],
+	id: string,
+) {
+	const row = inventory.get(id);
+	if (!row || row.removedBefore === 1) return true;
+	if (!snapshot.members.every((member) => member.deviceId !== id || member.sameSource)) return true;
+	return teams.some(({ teamId }) =>
+		mayBelongTo(row, new Set(teamIn(snapshot, teamId)?.removedIdentityIds)),
+	);
+}
+
 /** Why each of these devices has no access, for those that the audience still names. */
 function explainLosses(
 	{ evidence, teams }: { evidence: Evidence; teams: readonly TeamRefusals[] },
@@ -496,10 +516,11 @@ function explainLosses(
 			reason === "device_refused"
 				? named.map((entry) => ({ entryKind: entry.kind, entryId: entryId(entry) }))
 				: teamIds.map((teamId) => ({ entryKind: "team", entryId: teamId }));
+		const permanent = reason === "device_refused" || endsForGood(evidence, teams, deviceId);
 		const order = (entry: (typeof entries)[number]) => `${entry.entryKind} ${entry.entryId}`;
 		return entries
 			.sort((a, b) => compareCodepoints(order(a), order(b)))
-			.map((entry) => ({ deviceId, ...entry, reason }));
+			.map((entry) => ({ deviceId, ...entry, reason, permanent }));
 	});
 }
 

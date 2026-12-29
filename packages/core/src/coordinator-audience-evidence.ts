@@ -80,7 +80,10 @@ const ENROLLMENTS = `SELECT e.device_id AS deviceId, e.identity_id AS identityId
  e.enabled, e.key_id AS keyId, e.public_key AS publicKey, e.fingerprint AS keyFingerprint,
  b.identity_id AS ownerIdentityId, b.coordinator_id AS ownerCoordinatorId,
  b.key_id AS ownerKeyId, b.binding_id AS ownershipBindingId,
- ${KEY_REFUSED_SQL} AS keyRefused
+ ${KEY_REFUSED_SQL} AS keyRefused,
+ EXISTS (SELECT 1 FROM main.coordinator_device_removals r WHERE r.group_id = e.group_id
+  AND (r.device_id = e.device_id OR r.public_key = e.public_key OR r.fingerprint = e.fingerprint
+   OR r.key_id = e.key_id)) AS removedBefore
  FROM main.enrolled_devices e
  LEFT JOIN main.coordinator_device_ownership_bindings b ON b.device_id = e.device_id
  WHERE e.group_id = ?`;
@@ -182,6 +185,7 @@ const ENROLLMENT_COLUMNS = [
 	"ownerKeyId",
 	"ownershipBindingId",
 	"keyRefused",
+	"removedBefore",
 ];
 const REMOVAL_COLUMNS = [
 	"removal_seq",
@@ -312,6 +316,13 @@ export type MemberRow = Parameters<typeof isCurrentScopeMember>[1] & {
 /** Every stored membership of the Spaces, the revoked ones included. */
 export const memberRead = (spaces: IdSource) => selectIn(MEMBER_FIELDS, MEMBERS, spaces);
 
+const SOURCE = [
+	"coordinator_id",
+	"group_id",
+	"manifest_issuer_device_id",
+	"manifest_hash",
+] as const;
+
 export function decodeMembers(
 	scope: CoordinatorScope,
 	members: readonly MemberRow[],
@@ -320,7 +331,8 @@ export function decodeMembers(
 		requireScopeAuthorizationRecord(member, MEMBER_FIELDS);
 		const { device_id: deviceId, status } = member;
 		if (status !== "active" && status !== "revoked") throw new Error("audience_read_incomplete");
-		return { deviceId, status, current: isCurrentScopeMember(scope, member) };
+		const sameSource = SOURCE.every((field) => member[field] === scope[field]);
+		return { deviceId, status, current: isCurrentScopeMember(scope, member), sameSource };
 	});
 }
 

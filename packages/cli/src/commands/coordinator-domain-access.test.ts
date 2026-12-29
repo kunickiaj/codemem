@@ -104,11 +104,11 @@ it("shows what a change does, asks, and saves it", async () => {
 	const text = await access("--add-device", "phone", "--remove-device", "laptop");
 
 	expect(text).toContain("Gets access:\n  Work phone (phone)\nLoses access for good:\n  laptop");
-	expect(text).toContain("loses it for good");
+	expect(text).toContain("doesn't get it back when somebody adds it again");
 	expect(text).toContain("couldn't check whether a device was left out before");
 	expect(text).toContain("Saved.");
 	expect(mocks.confirm.mock.calls.map(([{ message }]) => message)).toEqual([
-		"Does every device with the coordinator's admin secret run 0.53 or newer?",
+		"Does every device with the coordinator's admin secret run 0.55 or newer?",
 		"Save this change?",
 	]);
 	expect(members()).toEqual(["phone"]);

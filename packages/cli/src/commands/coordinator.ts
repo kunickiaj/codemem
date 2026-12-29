@@ -57,6 +57,7 @@ import {
 import { buildCoordinatorD1BaselineCommand } from "./coordinator-d1-baseline.js";
 import { buildCoordinatorDiagnoseTeamSetupCommand } from "./coordinator-diagnose-team-setup.js";
 import { buildCoordinatorDomainAccessCommand } from "./coordinator-domain-access.js";
+import { buildCoordinatorDomainGiveBackCommand } from "./coordinator-domain-give-back.js";
 import { buildCoordinatorEnableDeviceCommand } from "./coordinator-enable-device.js";
 import { buildCoordinatorEnrollOwnerCommand } from "./coordinator-enroll-owner.js";
 import { buildCoordinatorExportRefusalsCommand } from "./coordinator-export-refusals.js";
@@ -72,6 +73,7 @@ import { buildCoordinatorQualifyOwnerCommand } from "./coordinator-qualify-owner
 import { buildCoordinatorRecordTokenFloorCommand } from "./coordinator-record-token-floor.js";
 import { buildCoordinatorReviewDeviceOwnerCommand } from "./coordinator-review-device-owner.js";
 import { buildCoordinatorRevokeDeviceCommand } from "./coordinator-revoke-device.js";
+import { buildCoordinatorTeamConnectCommand } from "./coordinator-team-connect.js";
 import { buildCoordinatorTeamRemovePersonCommand } from "./coordinator-team-remove-person.js";
 
 function readCoordinatorPublicKey(opts: { publicKey?: string; publicKeyFile?: string }): string {
@@ -324,9 +326,9 @@ function coordinatorResource(name: string, description: string): Command {
 }
 
 function buildDomainResource(): Command {
-	return coordinatorResource("domain", "Manage Sharing domains and device access").addCommand(
-		buildCoordinatorDomainAccessCommand(),
-	);
+	return coordinatorResource("domain", "Manage Sharing domains and device access")
+		.addCommand(buildCoordinatorDomainAccessCommand())
+		.addCommand(buildCoordinatorDomainGiveBackCommand());
 }
 
 function createCoordinatorResources() {
@@ -345,9 +347,9 @@ function createCoordinatorResources() {
 		.addCommand(buildCoordinatorRevokeDeviceCommand())
 		.addCommand(buildCoordinatorEnableDeviceCommand());
 	const domain = buildDomainResource();
-	const team = coordinatorResource("team", "Manage the people in a Team").addCommand(
-		buildCoordinatorTeamRemovePersonCommand(),
-	);
+	const team = coordinatorResource("team", "Manage a Team's people and its coordinator group")
+		.addCommand(buildCoordinatorTeamRemovePersonCommand())
+		.addCommand(buildCoordinatorTeamConnectCommand());
 	const invitation = coordinatorResource(
 		"invitation",
 		"Create, review, and accept coordinator invitations",

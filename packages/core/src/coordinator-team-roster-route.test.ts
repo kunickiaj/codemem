@@ -1,10 +1,10 @@
 import { expect } from "vitest";
 import {
+	ACCESS_LOST,
 	ACCOUNT_CHANGED,
 	changeAccount,
 	commitOf,
 	GROUP,
-	LOST_FOR_GOOD,
 	type RouteFixture,
 	type RouteRequest,
 	routeTest,
@@ -122,7 +122,7 @@ stores("reads, previews and commits an edit", async (fixture) => {
 		digest: expect.any(String),
 		projects: [{ scope_id: SPACE, projects: [] }],
 		warnings: [
-			LOST_FOR_GOOD,
+			ACCESS_LOST,
 			{
 				code: "people_leave_only_by_removal",
 				message:
@@ -163,7 +163,7 @@ stores("names an added device whose person's account has changed", async (fixtur
 	expect(preview.body.warnings).toContainEqual(ACCOUNT_CHANGED);
 });
 
-stores("says before an exclusion is committed that it ends access for good", async (fixture) => {
+stores("says before an exclusion is committed that it ends access", async (fixture) => {
 	const { candidate, send, members } = fixture;
 	await nameTeam(fixture);
 	const first = editOf(fixture);
@@ -186,12 +186,12 @@ stores("says before an exclusion is committed that it ends access for good", asy
 						entry_kind: "team",
 						entry_id: TEAM,
 						problem: "device_excluded",
-						permanent: true,
+						permanent: false,
 					},
 				],
 			},
 		],
-		warnings: [LOST_FOR_GOOD],
+		warnings: [ACCESS_LOST],
 	});
 	expect(members()).toContain("candidate active");
 	await send("POST", saveOf(excluding, preview.body.digest), SAVE);

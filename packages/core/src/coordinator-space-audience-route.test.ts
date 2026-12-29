@@ -1,10 +1,10 @@
 import { expect } from "vitest";
 import {
+	ACCESS_LOST,
 	ACCOUNT_CHANGED,
 	changeAccount,
 	commitOf,
 	GROUP,
-	LOST_FOR_GOOD,
 	type RouteRequest,
 	routeTest,
 	SPACE,
@@ -66,6 +66,7 @@ stores("reads, previews and commits an edit", async (fixture) => {
 		stays_removed: [],
 		without_access: [],
 		denied_for_good: [],
+		becomes_permanent: [],
 		account_changed: [],
 	};
 	const preview = await send("POST", edit, PREVIEW);
@@ -74,7 +75,7 @@ stores("reads, previews and commits an edit", async (fixture) => {
 		body: {
 			revision: 1,
 			...lists,
-			warnings: [LOST_FOR_GOOD],
+			warnings: [ACCESS_LOST],
 			needs_upgrade_confirmation: true,
 			batch_ms: 0,
 			request_nonce: preview.nonce,

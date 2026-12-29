@@ -1,21 +1,17 @@
 import type { AudienceEnrollment } from "./coordinator-audience-derivation.js";
 import type { AuthLinkBackend, AuthLinkStatement } from "./coordinator-auth-link.js";
-import { requireReadBatch, writeGuarded } from "./coordinator-auth-read-set.js";
+import { writeGuarded } from "./coordinator-auth-read-set.js";
 import {
 	type FiledProject,
 	filedProjectsAsReviewed,
 	filedProjectsGuard,
 	filedProjectsProblem,
-	readFiledProjects,
 } from "./coordinator-filed-projects.js";
 import {
 	type AudienceEdit,
 	type AudiencePlan,
 	type AudienceRefusal,
 	planSpaceAudience,
-	readSpaceAudience,
-	type SpaceAudience,
-	type SpaceTarget,
 } from "./coordinator-space-audience-plan.js";
 import { entryRow } from "./coordinator-space-audience-read.js";
 import { AUDIENCE_ACTOR_TYPE, membershipStatements } from "./coordinator-space-membership-write.js";
@@ -26,7 +22,7 @@ import { matchesEnrollmentKeyEvidence } from "./coordinator-team-roster-choice-e
 export interface ReviewedEdit {
 	/** The digest of the plan the admin reviewed. */
 	readonly digest: string;
-	/** The admin's word that every admin device runs 0.53 or newer. */
+	/** The admin's word that every admin device runs 0.55 or newer. */
 	readonly adminDevicesUpgraded: boolean;
 	/** The device that signed the request, with the key that was checked. */
 	readonly signedBy: { readonly deviceId: string; readonly publicKey: string };
@@ -145,7 +141,7 @@ export const editor = ({ signedBy }: { readonly signedBy: string }) => ({
 	id: signedBy,
 });
 
-type Backend = Required<Pick<AuthLinkBackend, "first" | "readBatch" | "batch">>;
+export type CommitBackend = Required<Pick<AuthLinkBackend, "first" | "readBatch" | "batch">>;
 
 /** Why the reviewed list of Projects can't be checked, if it can't. */
 function projectsFormRefusal({ reviewedProjects }: AudienceCommit): AudienceRefusal | null {
@@ -157,7 +153,7 @@ function projectsFormRefusal({ reviewedProjects }: AudienceCommit): AudienceRefu
 
 /** Which of the batch's guards a refused write is reported as. */
 async function writeRefusal(
-	backend: Backend,
+	backend: CommitBackend,
 	{ reviewedProjects, ...space }: AudienceCommit,
 ): Promise<CommitRefusal | ProjectsRefusal> {
 	if (!reviewedProjects) return refuse("audience_plan_changed");
@@ -172,7 +168,7 @@ async function writeRefusal(
  * It works the plan out again, and writes only the plan the admin reviewed.
  */
 export async function commitSpaceAudience(
-	backend: Backend,
+	backend: CommitBackend,
 	input: AudienceCommit,
 	options: StorageLayoutOptions = {},
 ): Promise<CommittedAudience | AudienceCommitRefusal> {
@@ -204,30 +200,4 @@ export async function commitSpaceAudience(
 	);
 	if (written !== "committed") return writeRefusal(backend, input);
 	return { ...plan, kind: "committed", commitId };
-}
-
-/** What a store offers the audience routes. */
-export interface SpaceAudienceOperations {
-	read(target: SpaceTarget): Promise<SpaceAudience | AudienceRefusal>;
-	/** Writes nothing. */
-	preview(edit: AudienceEdit): Promise<AudiencePlan | AudienceRefusal>;
-	/** The Project records that name the Space. */
-	filedProjects(target: SpaceTarget): Promise<FiledProject[]>;
-	commit(request: AudienceCommit): Promise<CommittedAudience | AudienceCommitRefusal>;
-}
-
-export function spaceAudienceOperations(
-	backend: AuthLinkBackend,
-	options: StorageLayoutOptions = {},
-): SpaceAudienceOperations {
-	const atomic: Backend = { ...backend, readBatch: requireReadBatch(backend).readBatch };
-	return {
-		read: (target) => readSpaceAudience(atomic, target, options),
-		preview: async (edit) => {
-			const planned = await planSpaceAudience(atomic, edit, options);
-			return "plan" in planned ? planned.plan : planned;
-		},
-		filedProjects: (target) => readFiledProjects(atomic, target),
-		commit: (request) => commitSpaceAudience(atomic, request, options),
-	};
 }

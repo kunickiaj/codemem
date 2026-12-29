@@ -3,7 +3,7 @@ import type { AuthLinkStatement } from "./coordinator-auth-link.js";
 
 /**
  * The actor type of a membership change that an audience or Team edit made. A grant that has it
- * shows that an admin confirmed that every admin device runs 0.53 or newer.
+ * shows that an admin confirmed that every admin device runs 0.55 or newer.
  */
 export const AUDIENCE_ACTOR_TYPE = "space_audience";
 
@@ -38,17 +38,14 @@ export interface ReceiptRange {
 	readonly values: string[];
 }
 
-/**
- * Writes an audit row for each of these receipts, and ends the memberships that a receipt says
- * end. The receipts hold the values that a membership has afterwards.
- */
-export function revocationStatements(
-	own: ReceiptRange,
-	actor: { readonly type: string; readonly id: string | null },
-): AuthLinkStatement[] {
-	return [
-		{
-			sql: `INSERT INTO main.coordinator_scope_membership_audit_log(
+interface Actor {
+	readonly type: string;
+	readonly id: string | null;
+}
+
+/** Writes an audit row for each of these receipts. It has to run before the memberships change. */
+export const auditStatement = (own: ReceiptRange, actor: Actor): AuthLinkStatement => ({
+	sql: `INSERT INTO main.coordinator_scope_membership_audit_log(
 			 effect_id, action, scope_id, device_id, role, status, membership_epoch, previous_role,
 			 previous_status, previous_membership_epoch, coordinator_id, group_id, actor_type, actor_id,
 			 manifest_hash, created_at)
@@ -59,8 +56,16 @@ export function revocationStatements(
 			 LEFT JOIN main.coordinator_scope_memberships m
 			  ON m.scope_id = r.scope_id AND m.device_id = r.device_id
 			 WHERE ${own.sql}`,
-			values: [actor.type, actor.id, ...own.values],
-		},
+	values: [actor.type, actor.id, ...own.values],
+});
+
+/**
+ * Writes the audit rows, and ends the memberships that a receipt says end. The receipts hold the
+ * values that a membership has afterwards.
+ */
+export function revocationStatements(own: ReceiptRange, actor: Actor): AuthLinkStatement[] {
+	return [
+		auditStatement(own, actor),
 		{
 			sql: `UPDATE main.coordinator_scope_memberships AS m
 			 SET status = 'revoked', membership_epoch = r.membership_epoch, updated_at = r.updated_at
