@@ -58,6 +58,8 @@ const SECRET_READS = [
 	["GET", "/api/sync/devices/removals"],
 	["GET", "/api/sync/devices/refused-access"],
 	["GET", "/api/sync/recipient-policy/v1/device-inventory"],
+	["GET", "/api/sync/team-access/team-a"],
+	["GET", "/api/sync/team-access/team-a/copy"],
 ] as const;
 const ADMIN = [
 	["GET", "/api/coordinator/admin"],
