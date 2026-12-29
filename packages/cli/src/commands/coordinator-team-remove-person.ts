@@ -175,7 +175,7 @@ async function remove(request: Request, preview: TeamMemberRemovalPreview): Prom
 		invitations.length > 0 && (await confirmed("Revoke the Team's unused invitations too?", true));
 	const count = ownEntryDecisions.filter(({ decision }) => decision === "take_out").length;
 	const isEnding = count > 0 || (preview.teamAccess?.ended ?? 0) > 0;
-	const ending = isEnding ? " and end their devices' access to these Spaces for good" : "";
+	const ending = isEnding ? " and end their devices' access to these Spaces permanently" : "";
 	if (
 		!(await confirmed(
 			`Remove ${personName(preview)} from ${plain(preview.teamName)}${ending}? This can't be undone.`,

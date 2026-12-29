@@ -57,7 +57,7 @@ function spaceLines(
 	const changes = [
 		...section("Gets access:", devices(space.gains)),
 		...section(
-			"Loses access for good:",
+			"Loses access permanently:",
 			devices(space.loses.filter((id) => !canReturn(space, id))),
 		),
 		...section(
@@ -79,7 +79,7 @@ function spaceLines(
 	return [
 		`Space ${space.scopeId}`,
 		...(changes.length > 0 ? changes : ["No access changes."]),
-		...section("Projects filed in this Space:", (projects ?? []).map(quotedProject)),
+		...section("Projects in this Space:", (projects ?? []).map(quotedProject)),
 	];
 }
 

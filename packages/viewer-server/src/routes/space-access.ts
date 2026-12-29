@@ -61,7 +61,7 @@ const REFUSALS = {
 	device_unknown: [409, "A selected device is no longer in the group. Reload the page."],
 	key_choice_needed: [
 		409,
-		"A device's key or ownership record changed. For each one, select the device to renew its access, or remove its outdated access.",
+		"A device's key or sign-in changed. For each one, select the device to renew its access, or remove its outdated access.",
 	],
 	changed: [409, "Access to this Space changed while you were reviewing it. Review it again."],
 	upgrade_unconfirmed: [
@@ -78,10 +78,10 @@ const REFUSALS = {
 		409,
 		"This coordinator can't check yet that a Team stays as you reviewed it until the change is saved. No access changes were saved. Update the coordinator, then add the Team again.",
 	],
-	nothing_to_change: [409, "No device gains or loses access."],
+	nothing_to_change: [409, "No access changes."],
 	projects_changed: [
 		409,
-		"The Projects filed in this Space changed while you were reviewing it. Review it again.",
+		"The Projects in this Space changed while you were reviewing it. Review it again.",
 	],
 	update_required: [
 		409,

@@ -150,7 +150,7 @@ const worktreePreview: RecipientOnboardingPreviewV1 = {
 };
 
 function expectGroupedProjectList(dialog: Element): void {
-	const rows = [...dialog.querySelectorAll("li")];
+	const rows = [...dialog.querySelectorAll("ul li")];
 	expect(rows).toHaveLength(2);
 	expect(rows[0].textContent).toBe(
 		"Codemem — 7 existing memories and future activity (3 Project identities)",
@@ -335,9 +335,7 @@ it("inspects and accepts add-device access with direct, inherited, and excluded 
 	);
 
 	await vi.waitFor(() => expect(dialog.textContent).toContain("Direct Projects"));
-	expect(dialog.querySelector('[role="status"]')?.textContent).toBe(
-		"Review ready. Existing shared Projects sync to the invited device only after the owner’s device completes access setup. Confirm before accepting.",
-	);
+	expect(dialog.querySelector('[role="status"]')?.textContent).toBe("Review ready.");
 	expect(dialog.textContent).toContain("Direct work — 3 existing memories");
 	expect(dialog.textContent).toContain("Team work — 7 existing memories");
 	expect(dialog.textContent).toContain("through Example Team");
@@ -397,9 +395,7 @@ it("omits the delivery expectation when an add-device invitation shares no Proje
 	act(() => button("Review invitation", dialog).click());
 	await vi.waitFor(() => expect(api.inspectCoordinatorInvite).toHaveBeenCalledOnce());
 	await vi.waitFor(() => expect(dialog.textContent).toContain("No Projects are shared directly"));
-	expect(dialog.querySelector('[role="status"]')?.textContent).toBe(
-		"Review ready. Confirm before accepting.",
-	);
+	expect(dialog.querySelector('[role="status"]')?.textContent).toBe("Review ready.");
 	expect(dialog.textContent).not.toContain("describe access, not delivery");
 
 	act(() => button("Accept invitation", dialog).click());
@@ -427,9 +423,7 @@ it("persists a Team completion, prevents repeat acceptance, and resets after clo
 	});
 	act(() => button("Review invitation", dialog).click());
 	await vi.waitFor(() => expect(dialog.textContent).toContain("Projects shared with"));
-	expect(dialog.querySelector('[role="status"]')?.textContent).toBe(
-		"Review ready. Confirm before accepting.",
-	);
+	expect(dialog.querySelector('[role="status"]')?.textContent).toBe("Review ready.");
 	const acceptButton = button("Accept invitation", dialog);
 	act(() => {
 		acceptButton.click();
@@ -547,7 +541,7 @@ it("surfaces restart guidance when Team acceptance enables sync", async () => {
 	const result = dialog.querySelector<HTMLElement>("#recipient-invitation-result");
 	if (!result) throw new Error("Team restart completion missing");
 	expect(result.classList.contains("recipient-policy-invitation-result")).toBe(true);
-	expect(result.getAttribute("aria-labelledby")).toBe("recipient-invitation-result-title");
+	expect(result.getAttribute("aria-labelledby")).toBe("recipient-invitation-title");
 	expect(result.getAttribute("aria-describedby")).toBe(
 		"recipient-invitation-result-detail recipient-invitation-result-next",
 	);
@@ -658,9 +652,7 @@ it("reviews and accepts direct exact-Project access in the same dialog without r
 		),
 	);
 	expect(dialog.textContent).toContain("Invitation from Adam");
-	expect(dialog.querySelector('[role="status"]')?.textContent).toBe(
-		"Review ready. Confirm the exact Projects before accepting.",
-	);
+	expect(dialog.querySelector('[role="status"]')?.textContent).toBe("Review ready.");
 	expect(dialog.textContent).toContain("direct access only");
 	expect(dialog.textContent).toContain("Codemem — 41 existing memories and future activity");
 	expect(dialog.textContent).toContain("Viewer — 1 existing memory and future activity");
@@ -1257,7 +1249,9 @@ it("accepts an older connection-only code and says it shares nothing", async () 
 	// Assert
 	const result = await acceptanceResult();
 	expect(api.importCoordinatorInvite).toHaveBeenCalledWith("older-code", {}, "legacy_team_invite");
-	expect(result.querySelector("h3")?.textContent).toBe("Device connected");
+	expect(document.getElementById("recipient-invitation-title")?.textContent).toBe(
+		"Device connected",
+	);
 	expect(result.textContent).toContain("Nothing was shared, and you were not added to a Team.");
 	expect(document.querySelector('[role="dialog"]')?.textContent).not.toMatch(
 		/Advanced|legacy|enrollment/,
@@ -1290,7 +1284,9 @@ it("reports an older code that waits for an admin's approval", async () => {
 	await act(async () => button("Accept invitation", dialog).click());
 
 	const result = await acceptanceResult();
-	expect(result.querySelector("h3")?.textContent).toBe("Join request sent");
+	expect(document.getElementById("recipient-invitation-title")?.textContent).toBe(
+		"Join request sent",
+	);
 	expect(result.textContent).toContain(
 		"An admin of that coordinator group must approve this device.",
 	);
@@ -1382,6 +1378,11 @@ it.each([true, false])(
 		await vi.waitFor(() => expect(dialog.textContent).toContain("Team members also get"));
 
 		expect(dialog.textContent?.includes("gives no access by itself")).toBe(adminAddsAccess);
+		const notes = dialog.querySelector('[role="note"]')?.parentElement?.firstElementChild;
+		expect(notes?.getAttribute("role") === "note").toBe(adminAddsAccess);
+		expect(dialog.textContent?.includes("No other Projects will be shared")).toBe(!adminAddsAccess);
+		const status = dialog.querySelector('[role="status"]');
+		expect([status?.textContent, status?.className]).toEqual(["Review ready.", "sr-only"]);
 		expect(dialog.textContent).not.toContain("If an admin manages access");
 	},
 );

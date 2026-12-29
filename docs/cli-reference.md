@@ -117,7 +117,7 @@ To take a device away, use **Remove device** or **Block device permanently** in 
 | `coordinator device disable <group> <device-id>` | Stops that group's Projects from reaching the device. The enrollment stays, and `coordinator device enable` turns it back on. Accepting a legacy invitation again does not. | **Remove device** ends the enrollment. |
 | `coordinator device revoke <group> <device>` | For a coordinator operator: revokes the device ID with any key, and its key under any device ID, in every group, after a preview and a confirmation. See [Operator device revocation](user-guide.md#operator-device-revocation). | **Block device permanently** removes the device and then applies this revocation, tied to that removal. |
 
-Block has no CLI command. To block a device for good, use **Block device permanently** in **Devices**.
+Block has no CLI command. Use **Block device permanently** in **Devices**.
 
 ### Prune memories
 
@@ -346,7 +346,7 @@ Run it on an enrolled device that has the admin secret.
   checks the Team again while it saves. With an older one, the command saves nothing
   and asks you to update the coordinator.
 - `--remove-team <team>` and `--remove-person <person>` stop sharing. Devices that had
-  access only through the Team or person lose it for good. Name those that should stay
+  access only through the Team or person lose it permanently. Name those that should stay
   with `--add-device` in the same command.
 - A new device of a Team member gets access when its owner signs in on it, if the Team
   takes all devices of its people. If it takes reviewed devices only, an admin has to
@@ -356,7 +356,7 @@ Run it on an enrolled device that has the admin secret.
 - It saves nothing while a device would lose access only because nobody has reviewed it
   in its Team. That happens when a device that is listed on its own gets its ownership
   record later. Include the device in the Team, or remove it with `--remove-device`.
-- The command shows who gets and who loses access, and the Projects filed in the
+- The command shows who gets and who loses access, and the Projects in the
   Space, then asks before it saves. It saves only while the same Projects are
   filed there. An older coordinator doesn't list them, and the command says that
   they weren't checked.
@@ -369,7 +369,7 @@ Run it on an enrolled device that has the admin secret.
 Use `codemem coordinator domain give-back <group> <scope-id>` when a device lost a
 Space because a Team excluded it or hadn't reviewed it. First include the device by
 name in every Team of the Space. The command then shows which devices can get the
-Space back, why others can't, and the Projects filed in the Space. It asks about each
+Space back, why others can't, and the Projects in the Space. It asks about each
 device before it saves, and saves only while the same Projects are filed there.
 
 - It has to happen before anybody changes who has access to the Space. After that,
@@ -381,7 +381,7 @@ device before it saves, and saves only while the same Projects are filed there.
 
 Use `codemem coordinator group preview-adoption <group>` to see what would change
 if the coordinator managed who is in the group's Spaces: who keeps access, who
-loses it for good, and everything that has to be settled first. It changes
+loses it permanently, and everything that has to be settled first. It changes
 nothing. Run it on an enrolled device that has
 the admin secret. It reads that device's records itself. For every other device
 with the admin secret, run `export-refusals` there and add its file with
@@ -414,7 +414,7 @@ it says so. In both cases it exits with status 1. Outside a terminal and with
 `--json` it only shows the preview.
 
 Use `codemem coordinator team remove-person <team> <person>` on an admin device to
-remove a person from a Team for good. It shows their devices and the Team's unused
+remove a person from a Team permanently. It shows their devices and the Team's unused
 invitations, then asks before it changes anything. The removal is the same as
 **Remove member** in the Viewer.
 
@@ -432,7 +432,7 @@ with the person directly. The removal doesn't change that. End it with
 `coordinator domain access <group> <scope-id> --remove-person <person>`.
 
 **Remove member** in the Viewer works in
-these groups too, and asks you about each device in each Space. The preview lists the Projects filed in
+these groups too, and asks you about each device in each Space. The preview lists the Projects in
 each Space, and a Space is saved only while the same Projects are filed there. An
 older coordinator doesn't list them, and the command says that they weren't
 checked. If a Space can't be saved or checked, the
@@ -488,7 +488,7 @@ or would get no roster.
 - It shows the Team, the group and the coordinator, then asks. **The connection can't
   be undone or changed.** Use the same `--config` and `--db-path` as for the preview.
 - Connecting a Team gives nobody access. An adoption that comes later stores the
-  Team's roster and the devices that the Team refuses for good.
+  Team's roster and the devices that the Team refuses permanently.
 - It refuses a Team that is connected to another group, or that this device has in
   another group. It also refuses an unconnected Team with invitations from this group
   or from several groups, because connecting it could give those people access.

@@ -39,7 +39,7 @@ export function disputedQuestion(
 }
 
 export const PROJECTS_UNCHECKED =
-	"This coordinator is older, so the Projects filed in these Spaces weren't checked. Update it to add that check.";
+	"This coordinator is older, so the Projects in these Spaces weren't checked. Update it to add that check.";
 
 /** What the devices receive in a Space, or nothing when its Projects weren't listed. */
 export function projectLines({ projects, ...space }: OwnSpace): string[] {
@@ -93,9 +93,9 @@ function teamAccessBlocks({ spaces, lost, ended, ...access }: TeamAccess): strin
 	// A device that may keep access isn't one of the certain losses.
 	const more = ended - lost.length - spaces.flatMap(({ ends }) => ends).length;
 	return [
-		...block("Loses access for good, because only the Team gives it:", inSpaces("ends")),
+		...block("Loses access permanently, because only the Team gives it:", inSpaces("ends")),
 		...block(
-			"Loses access for good, even if you keep its direct access. To keep one, fix this first:",
+			"Loses access permanently, even if you keep its direct access. To keep one, fix this first:",
 			lost.map((loss) => `${deviceNames([loss])} in ${spaceName(loss)}: ${whyLost(loss.problems)}`),
 		),
 		...block(
@@ -106,7 +106,7 @@ function teamAccessBlocks({ spaces, lost, ended, ...access }: TeamAccess): strin
 		),
 		...(more > 0
 			? [
-					`Access also ends for good in ${more} more ${more === 1 ? "case" : "cases"}. The coordinator doesn't say which. A device that may keep access can be one of them.`,
+					`Access also ends permanently in ${more} more ${more === 1 ? "case" : "cases"}. The coordinator doesn't say which. A device that may keep access can be one of them.`,
 				]
 			: []),
 		...block(
@@ -141,7 +141,7 @@ export function removalPreviewText(preview: TeamMemberRemovalPreview): string {
 				.filter((space) => !space.holdsTeamProjects)
 				.map((space) => `${spaceName(space)}: ${deviceNames(space.devices)}`),
 		),
-		...block("Projects filed in these Spaces:", spaces.flatMap(projectLines)),
+		...block("Projects in these Spaces:", spaces.flatMap(projectLines)),
 		...block("Also changes:", spaces.flatMap(othersLines)),
 		...block(
 			"Devices with no known owner. If one is theirs, remove it with domain access:",
@@ -164,7 +164,7 @@ export function removalPreviewText(preview: TeamMemberRemovalPreview): string {
 const PROBLEMS: Record<string, string> = {
 	audience_plan_changed: "the change would now do more than you were shown",
 	audience_revision_conflict: "somebody else changed the Space",
-	audience_projects_changed: "the Projects filed in the Space changed. Review them again",
+	audience_projects_changed: "the Projects in the Space changed. Review them again",
 	codemem_update_required: "update codemem on this device",
 	coordinator_unavailable: "the coordinator didn't answer",
 	outcome_unknown: "the coordinator didn't answer",

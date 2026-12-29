@@ -165,7 +165,7 @@ function reviewText(ids: Ids, { target, team }: Checked, groupName: string): str
 		`Team:        ${nameWithId(new Map([[ids.teamId, team.displayName]]), ids.teamId)}`,
 		`Group:       ${nameWithId(new Map([[ids.groupId, groupName]]), ids.groupId)}`,
 		`Coordinator: ${plain(target.remoteUrl)}`,
-		`On this device, the Team has ${count(team.people, "person", "people")} and refuses ${refused} for good.`,
+		`On this device, the Team has ${count(team.people, "person", "people")} and refuses ${refused} permanently.`,
 		"",
 		"Connecting the Team gives nobody access.",
 		"If the group has a record that somebody was removed from the Team, more devices can start to apply it.",
@@ -237,7 +237,7 @@ async function run(team: string, group: string, options: Options): Promise<void>
 export function buildCoordinatorTeamConnectCommand(): Command {
 	const command = new Command("connect")
 		.configureHelp(helpStyle)
-		.description("Connect a Team to its coordinator group for good")
+		.description("Connect a Team to its coordinator group permanently")
 		.argument("<team>", "Team ID")
 		.argument("<group>", "group ID");
 	addDbOption(command);

@@ -150,7 +150,7 @@ describe("changing who has access to a Space", () => {
 		await choosePhoneInsteadOfLaptop();
 		expect(mount.textContent).toContain("Gains accessPhoneid-phone");
 		expect(mount.textContent).toContain(
-			"Loses access for goodAdding one of these again won't give it access back.Laptopid-laptop",
+			"Loses access permanentlySelecting a device again won't restore its access.Laptopid-laptop",
 		);
 		expect(mount.textContent).toContain("Can't be given access to this Space againLaptopid-laptop");
 		expect(sent).toEqual([
@@ -257,7 +257,7 @@ describe("changing who has access to a Space", () => {
 
 const projectLines = () =>
 	[...mount.querySelectorAll(".space-access-project")].map((item) => item.textContent);
-const UNCHECKED = "the Projects filed in this Space weren't checked.";
+const UNCHECKED = "the Projects in this Space weren't checked.";
 
 describe("the Projects filed in a Space, before saving its access", () => {
 	const answerWith = (projects: unknown) => {
@@ -266,7 +266,7 @@ describe("the Projects filed in a Space, before saving its access", () => {
 
 	it("lists each Project on its own line, in quotes", async () => {
 		await choosePhoneInsteadOfLaptop();
-		expect(mount.textContent).toContain("Projects filed in this Space");
+		expect(mount.textContent).toContain("Projects in this Space");
 		expect(projectLines()).toEqual(['"garden"', '"orchard"']);
 		expect(mount.textContent).not.toContain(UNCHECKED);
 	});
@@ -303,7 +303,7 @@ describe("the Projects filed in a Space, before saving its access", () => {
 	it("says when no Projects are filed", async () => {
 		answerWith([]);
 		await choosePhoneInsteadOfLaptop();
-		expect(mount.textContent).toContain("No Projects are filed in this Space.");
+		expect(mount.textContent).toContain("No Projects in this Space.");
 		expect(mount.textContent).not.toContain(UNCHECKED);
 	});
 
@@ -386,7 +386,7 @@ describe("a device whose ownership record changed", () => {
 		const changed = { ...device("laptop", "Laptop", false), ownershipChanged: true };
 		answers[PATH] = () => Response.json({ ...ACCESS, devices: [changed] });
 		await open();
-		expect(mount.textContent).toContain("Ownership record changed.");
+		expect(mount.textContent).toContain("Sign-in changed.");
 		expect(mount.textContent).not.toContain("Key changed.");
 		expect(button("Review changes")?.disabled).toBe(true);
 		await act(async () => {
@@ -441,7 +441,7 @@ describe("sharing a Space with a Team or a person", () => {
 		expect(mount.querySelector('[role="alert"]')?.textContent).toContain(
 			"Laptopid-laptopTeamCoreid-core",
 		);
-		expect(mount.textContent).not.toContain("Loses access for good");
+		expect(mount.textContent).not.toContain("Loses access permanently");
 		expect(button("Save access")?.disabled).toBe(true);
 	});
 
@@ -507,7 +507,7 @@ describe("what a change to access takes away", () => {
 		const under = (title: string) =>
 			[...mount.querySelectorAll("strong")].find((node) => node.textContent === title)
 				?.parentElement?.textContent;
-		expect(under("Loses access for good")).toContain("Laptop");
+		expect(under("Loses access permanently")).toContain("Laptop");
 		expect(under("Loses access because of a Team")).toContain("Tablet");
 		expect(under("Can't get this Space back after saving")).toContain("Desktop");
 	});

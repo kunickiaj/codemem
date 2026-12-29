@@ -56,11 +56,11 @@ export function TeamAccessReview({
 		<>
 			<Listed
 				items={inSpace("ends")}
-				title="These devices lose access for good, because only the Team gives it:"
+				title="These devices lose access permanently, because only the Team gives it:"
 			/>
 			<Listed
 				items={lost.map((loss) => `${nameOf(loss)} in ${spaceOf(loss)}: ${why(loss.problems)}`)}
-				title="These devices lose access for good, even if you choose Keep direct access. To keep one, fix this before you remove the person:"
+				title="These devices lose access permanently, even if you choose Keep direct access. To keep one, fix this before you remove the person:"
 			/>
 			<Listed
 				items={inSpace("throughOthers")}
@@ -72,8 +72,8 @@ export function TeamAccessReview({
 			/>
 			{more > 0 ? (
 				<p className="small">
-					Access also ends for good in {more} more {more === 1 ? "case" : "cases"}. The coordinator
-					doesn't say which. A device that may keep access can be one of them.
+					Access also ends permanently in {more} more {more === 1 ? "case" : "cases"}. The
+					coordinator doesn't say which. A device that may keep access can be one of them.
 				</p>
 			) : null}
 			<Listed

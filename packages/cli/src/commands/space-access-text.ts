@@ -69,13 +69,13 @@ function losesLines(review: SpaceAccessReview, names: AccessNames, returning: bo
 }
 
 export const PROJECTS_UNCHECKED =
-	"This coordinator is older, so the Projects filed in this Space weren't checked. Update it to add that check.";
+	"This coordinator is older, so the Projects in this Space weren't checked. Update it to add that check.";
 
 /** The Projects that a device with access receives, or nothing when they weren't listed. */
 function projectLines({ projects }: Pick<SpaceAccessReview, "projects">): string[] {
 	if (projects === null) return [];
-	if (projects.length === 0) return ["No Projects are filed in this Space."];
-	return section("Projects filed in this Space:", projects.map(quotedProject));
+	if (projects.length === 0) return ["No Projects in this Space."];
+	return section("Projects in this Space:", projects.map(quotedProject));
 }
 
 const LATER_DEVICES: Record<SharedTeam["deviceMode"], string> = {
@@ -123,7 +123,7 @@ export function spaceReviewText(review: SpaceAccessReview, names: AccessNames): 
 	const devices = (ids: readonly string[]) => ids.map((id) => nameWithId(names.devices, id));
 	const lines = [
 		...section("Gets access:", devices(preview.gains)),
-		...section("Loses access for good:", losesLines(review, names, false)),
+		...section("Loses access permanently:", losesLines(review, names, false)),
 		...section(
 			"Loses access because of a Team. An admin can undo that and give the Space back:",
 			losesLines(review, names, true),
@@ -168,7 +168,7 @@ const NOT_RETURNABLE: Record<string, string> = {
 	person_removed: "its person was removed from a Team of the Space",
 	device_removed_before: "the device or its key was removed from the group before",
 	space_source_changed: "the Space belongs to another group or coordinator now",
-	ended_for_good: "its access was ended for good",
+	ended_for_good: "its access was ended permanently",
 };
 
 function notReturnableLines({ preview }: SpaceGiveBackReview, names: AccessNames): string[] {

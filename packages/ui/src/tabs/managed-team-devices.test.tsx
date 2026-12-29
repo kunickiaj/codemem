@@ -116,7 +116,7 @@ describe("Devices of a Team that the coordinator manages", () => {
 	it("shows who loses access before anything is saved", async () => {
 		const calls = await open();
 
-		expect(mount.textContent).toContain("Loses access for good: Laptop (device-l)");
+		expect(mount.textContent).toContain("Loses access permanently: Laptop (device-l)");
 		expect(mount.textContent).toContain("Also remove Laptop (device-l)'s direct access to Docs");
 		expect(mount.textContent).toContain("Removing it also gives access to Phone (device-p).");
 		expect(mount.textContent).toContain("this device keeps access through a person or Team");
@@ -246,7 +246,7 @@ describe("Adding a person", () => {
 		expect(calls.preview).toHaveBeenCalledWith("team-a", [], "grace");
 		expect(mount.textContent).toContain("Add Grace to the Team");
 		expect(mount.textContent).toContain("from this Team is permanent");
-		expect(mount.textContent).toContain("Loses access for good:");
+		expect(mount.textContent).toContain("Loses access permanently:");
 		expect(calls.commit).not.toHaveBeenCalled();
 	});
 

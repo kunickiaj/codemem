@@ -378,7 +378,7 @@ function ChooseStep({ busy, chosen, error, members, onChoose, onClose, onReview 
 		<>
 			<div className="modal-body">
 				<p className="small" id="recipient-policy-team-member-removal-description">
-					Choose a person. You review the changes before anything is removed.
+					Choose a member. You review the changes before anything is removed.
 				</p>
 				<fieldset className="recipient-policy-team-member-removal-members">
 					<legend>Members</legend>
@@ -478,7 +478,7 @@ function ReviewStep({
 }
 
 function DeviceList({ devices }: { devices: api.TeamMemberRemovalPreview["devices"] }) {
-	if (devices.length === 0) return <p className="small">They have no registered devices.</p>;
+	if (devices.length === 0) return <p className="small">No enrolled devices.</p>;
 	return (
 		<>
 			<p className="small">These devices stop receiving the Team's Projects:</p>

@@ -62,18 +62,46 @@ type RecipientAcceptance = {
 type Reader = "admin_managed" | "sender" | "invited";
 
 /** What happens after acceptance, where acceptance alone doesn't give access. */
-const NEXT_STEPS: Record<CreateKind, Partial<Record<Reader, string>>> = {
+interface NextSteps {
+	lead: string;
+	steps: readonly string[];
+}
+
+const NEXT_STEPS: Record<CreateKind, Partial<Record<Reader, NextSteps>>> = {
 	team_member: {
-		admin_managed:
-			"Accepting this invitation gives no access by itself. After they accept, they sign in on their device, and then you add them to the Team.",
-		invited:
-			"Accepting may not give you access right away. If an admin manages access in this group, sign in on this device after you accept, and then the admin adds you to the Team.",
+		admin_managed: {
+			lead: "Accepting this invitation gives no access by itself.",
+			steps: [
+				"They accept the invitation.",
+				"They sign in on their device.",
+				"You add them to the Team.",
+			],
+		},
+		invited: {
+			lead: "Accepting may not give you access right away. If an admin manages access in this group:",
+			steps: [
+				"Accept this invitation.",
+				"Sign in on this device.",
+				"The admin adds you to the Team.",
+			],
+		},
 	},
 	add_device: {
-		admin_managed:
-			"Accepting gives the new device no access by itself. Sign in on it next. An admin may also need to include it in a Team or share a Space again.",
-		invited:
-			"Accepting may not give this device access right away. If an admin manages access in this group, sign in on this device after you accept. The admin may also need to include it.",
+		admin_managed: {
+			lead: "Accepting gives the new device no access by itself.",
+			steps: [
+				"Sign in on the new device.",
+				"If needed, an admin includes it in a Team or shares a Space again.",
+			],
+		},
+		invited: {
+			lead: "Accepting may not give this device access right away. If an admin manages access in this group:",
+			steps: [
+				"Accept this invitation.",
+				"Sign in on this device.",
+				"If needed, the admin includes this device.",
+			],
+		},
 	},
 };
 
@@ -215,19 +243,37 @@ interface ConfirmationProps {
 	reader: Reader;
 }
 
+function NextStepsNote({ note }: { note: NextSteps | undefined }) {
+	if (!note) return null;
+	return (
+		<div role="note">
+			<p>
+				<strong>{note.lead}</strong>
+			</p>
+			<ol>
+				{note.steps.map((step) => (
+					<li key={step}>{step}</li>
+				))}
+			</ol>
+		</div>
+	);
+}
+
 function TeamConfirmation({ preview, reader }: ConfirmationProps) {
 	const nextSteps = NEXT_STEPS.team_member[reader];
 	return (
 		<div className="sync-dialog-stack">
+			<NextStepsNote note={nextSteps} />
 			<p>
 				<strong>Projects shared with {preview.team?.displayName ?? "this Team"}</strong>
 			</p>
 			<ProjectList preview={preview} />
 			<p>Team members also get Projects that are shared with the Team later.</p>
-			{nextSteps ? <p role="note">{nextSteps}</p> : null}
-			<p>
-				<strong>No other Projects will be shared through this invitation.</strong>
-			</p>
+			{reader === "admin_managed" ? null : (
+				<p>
+					<strong>No other Projects will be shared through this invitation.</strong>
+				</p>
+			)}
 		</div>
 	);
 }
@@ -242,6 +288,7 @@ function AddDeviceConfirmation({ preview, reader }: ConfirmationProps) {
 	);
 	return (
 		<div className="sync-dialog-stack">
+			<NextStepsNote note={nextSteps} />
 			<section aria-labelledby="add-device-direct-projects">
 				<h3 id="add-device-direct-projects">Direct Projects</h3>
 				{direct.length ? (
@@ -293,7 +340,6 @@ function AddDeviceConfirmation({ preview, reader }: ConfirmationProps) {
 				)}
 				<p className="small">This device will not receive the Projects listed here.</p>
 			</section>
-			{nextSteps ? <p role="note">{nextSteps}</p> : null}
 			{preview.projects.length > 0 ? (
 				<p className="small" role="note">
 					The lists above describe access, not delivery: Project data does not sync to the invited
@@ -452,10 +498,7 @@ function ProjectShareResult({ result }: { result: ProjectShareAcceptance }) {
 		result.restart_required === true || result.setup_state === "restart_required";
 	const pending = result.type === "project_share" && result.status === "pending_setup";
 	return (
-		<div className="sync-dialog-stack">
-			<h3 id="project-share-invitation-result" tabIndex={-1}>
-				Project invitation accepted
-			</h3>
+		<div className="sync-dialog-stack" id="project-share-invitation-result" tabIndex={-1}>
 			<ProjectShareResultMessage pending={pending} restartRequired={restartRequired} />
 		</div>
 	);
@@ -511,7 +554,6 @@ function acceptanceTitle(result: RecipientAcceptance): string {
 }
 
 function RecipientAcceptanceResult({ result }: { result: RecipientAcceptance }) {
-	const title = acceptanceTitle(result);
 	const showDetail = result.restartRequired || result.kind === "connection";
 	const nextSteps = result.kind === "connection" ? null : ACCEPTED_NEXT_STEPS[result.kind];
 	const describedBy =
@@ -525,7 +567,7 @@ function RecipientAcceptanceResult({ result }: { result: RecipientAcceptance }) 
 	return (
 		<section
 			aria-describedby={describedBy}
-			aria-labelledby="recipient-invitation-result-title"
+			aria-labelledby="recipient-invitation-title"
 			className="recipient-policy-invitation-result"
 			id="recipient-invitation-result"
 			tabIndex={-1}
@@ -534,7 +576,6 @@ function RecipientAcceptanceResult({ result }: { result: RecipientAcceptance }) 
 				✓
 			</span>
 			<div className="recipient-policy-invitation-result-copy">
-				<h3 id="recipient-invitation-result-title">{title}</h3>
 				{showDetail ? <p id="recipient-invitation-result-detail">{result.detail}</p> : null}
 				{nextSteps ? <p id="recipient-invitation-result-next">{nextSteps}</p> : null}
 				{result.deliveryPending ? (
@@ -702,7 +743,7 @@ async function reviewCreateInvitation(state: InvitationState): Promise<void> {
 		const result = await api.previewRecipientInvite(request(state.kind, state.targetId));
 		state.setPreview(result.preview);
 		state.setAdminAddsAccess(result.admin_adds_access === true);
-		state.setStatus("Review ready. Confirm the invitation details.");
+		state.setStatus(REVIEW_READY);
 	} catch (cause) {
 		state.setError(errorMessage(cause, "Unable to review this invitation."));
 		state.setStatus("");
@@ -734,21 +775,14 @@ async function createRecipientInvitation(state: InvitationState): Promise<void> 
 	}
 }
 
+/** Read out by screen readers. On screen, the review itself is the status. */
+const REVIEW_READY = "Review ready.";
+
 function inspectionStatus(result: InspectInviteResult): string {
 	if (result.kind === "pair") {
 		return "This is a device pairing code. Review it in Devices before trusting that device.";
 	}
-	if (result.kind === "add_device") {
-		if ((result.onboarding?.projects?.length ?? 0) > 0) {
-			return "Review ready. Existing shared Projects sync to the invited device only after the owner’s device completes access setup. Confirm before accepting.";
-		}
-		return "Review ready. Confirm before accepting.";
-	}
-	if (result.kind === "team_member") return "Review ready. Confirm before accepting.";
-	if (result.kind === "project_share_invite") {
-		return "Review ready. Confirm the exact Projects before accepting.";
-	}
-	return "Review ready. Confirm before accepting.";
+	return REVIEW_READY;
 }
 
 function applyInspectedNames(state: InvitationState, result: InspectInviteResult): void {
@@ -1175,7 +1209,11 @@ function InvitationDialogMessages({
 					</button>
 				</div>
 			) : null}
-			<p aria-live="polite" className="small" role="status">
+			<p
+				aria-live="polite"
+				className={state.status === REVIEW_READY ? "sr-only" : "small"}
+				role="status"
+			>
 				{state.status}
 			</p>
 			{state.error ? (
@@ -1202,11 +1240,6 @@ function InvitationDialogBody({
 }) {
 	return (
 		<div className="modal-body">
-			<p className="small" id="recipient-invitation-description">
-				{state.recipientAcceptance
-					? "The invitation has been accepted."
-					: "Confirm exactly what this invitation includes before continuing."}
-			</p>
 			<InvitationDialogInput
 				controls={controls}
 				identities={identities}
@@ -1220,7 +1253,8 @@ function InvitationDialogBody({
 }
 
 function invitationDialogTitle(state: InvitationState): string {
-	if (state.recipientAcceptance) return "Invitation accepted";
+	if (state.recipientAcceptance) return acceptanceTitle(state.recipientAcceptance);
+	if (state.projectAcceptance) return "Project invitation accepted";
 	if (state.mode === "create") return "Create invitation";
 	return "Review invitation";
 }
@@ -1360,7 +1394,6 @@ function InvitationDialog({
 }) {
 	return (
 		<RadixDialog
-			ariaDescribedby="recipient-invitation-description"
 			ariaLabelledby="recipient-invitation-title"
 			contentClassName="modal recipient-policy-invitation-dialog"
 			contentId="recipientInvitationDialog"
