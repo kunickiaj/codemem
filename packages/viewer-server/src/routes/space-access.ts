@@ -416,6 +416,15 @@ async function reviewEdit(opened: OpenSpace, edit: Edit) {
 const projectsDigestOf = ({ projects }: SpaceAccessReview) =>
 	createHash("sha256").update(JSON.stringify(projects)).digest("hex");
 
+/** The warnings that the dialog's own headings say, so it doesn't show them as well. */
+const SAID_BY_HEADINGS: ReadonlySet<string> = new Set(["access_lost", "becomes_permanent"]);
+
+/** Lost because of a Team only, which an admin can still undo. Every other loss is for good. */
+function canReturn({ lostAccess }: SpaceAccessReview["preview"], deviceId: string) {
+	const losses = lostAccess.filter((loss) => loss.deviceId === deviceId);
+	return losses.length > 0 && losses.every((loss) => !loss.permanent);
+}
+
 export async function preview(opened: OpenSpace, edit: Edit) {
 	const { access, space } = await reviewEdit(opened, edit);
 	const change = space.preview;
@@ -428,14 +437,20 @@ export async function preview(opened: OpenSpace, edit: Edit) {
 		projects: space.projects?.map((project) => project.projectName) ?? null,
 		projectsDigest: projectsDigestOf(space),
 		gains: names(change.gains),
-		loses: names(change.loses),
+		/** For good. */
+		loses: names(change.loses.filter((id) => !canReturn(change, id))),
+		losesForNow: names(change.loses.filter((id) => canReturn(change, id))),
+		/** Lost access earlier, and can't be given it back after this change. */
+		becomesPermanent: names(change.becomesPermanent.map(({ deviceId }) => deviceId)),
 		deniedForGood: names(change.deniedForGood),
 		withoutAccess: names(change.withoutAccess),
 		staysRemoved: names(change.staysRemoved),
 		refusedHere: names(space.refusedHere.map((refused) => refused.deviceId)),
 		/** False when this device has no records, so it can't refuse anybody. */
 		checkedHere: access.localCheck === "checked",
-		warnings: change.warnings.map((warning) => warning.message),
+		warnings: change.warnings
+			.filter((warning) => !SAID_BY_HEADINGS.has(warning.code))
+			.map((warning) => warning.message),
 		needsUpgradeConfirmation: change.needsUpgradeConfirmation,
 	};
 }

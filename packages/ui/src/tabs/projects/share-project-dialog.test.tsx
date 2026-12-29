@@ -35,6 +35,8 @@ const ACCESS_PREVIEW = {
 	digest: "access-1",
 	gains: [{ name: "Laptop", shortId: "laptop" }],
 	loses: [],
+	losesForNow: [],
+	becomesPermanent: [],
 	deniedForGood: [],
 	withoutAccess: [],
 	staysRemoved: [],

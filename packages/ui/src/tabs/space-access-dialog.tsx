@@ -197,11 +197,18 @@ function ChooseDevices({ step, flow }: { step: Choose; flow: Flow }) {
 	);
 }
 
-function Names({ title, devices }: { title: string; devices: readonly DeviceLabel[] }) {
+interface NamesProps {
+	title: string;
+	note?: string;
+	devices: readonly DeviceLabel[];
+}
+
+function Names({ title, note, devices }: NamesProps) {
 	if (devices.length === 0) return null;
 	return (
 		<div>
 			<strong>{title}</strong>
+			{note ? <p className="small">{note}</p> : null}
 			<ul>
 				{devices.map((device) => (
 					<li className="space-access-device" key={device.shortId}>
@@ -251,7 +258,8 @@ export function FiledProjects({ projects }: { projects: readonly string[] | null
 function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 	const { preview } = step;
 	const [upgraded, setUpgraded] = useState(false);
-	const unchanged = preview.gains.length === 0 && preview.loses.length === 0;
+	const { gains, loses, losesForNow } = preview;
+	const unchanged = gains.length + loses.length + losesForNow.length === 0;
 	const unconfirmed = preview.needsUpgradeConfirmation && !upgraded;
 	const refused = preview.refusedHere.length > 0;
 	return (
@@ -260,7 +268,21 @@ function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 			<Names devices={preview.refusedHere} title="This device refuses to give access to" />
 			{refused ? <p className="small">Go back and clear those devices to save.</p> : null}
 			<Names devices={preview.gains} title="Gains access" />
-			<Names devices={preview.loses} title="Loses access" />
+			<Names
+				devices={preview.loses}
+				note="Adding one of these again won't give it access back."
+				title="Loses access for good"
+			/>
+			<Names
+				devices={preview.losesForNow}
+				note="A Team left these out or hasn't reviewed them. Adding one again won't give it access back. An admin can change that in the Team and then run codemem coordinator domain give-back, until this Space's access is edited again."
+				title="Loses access because of a Team"
+			/>
+			<Names
+				devices={preview.becomesPermanent}
+				note="These lost access earlier. After you save, nobody can give it back."
+				title="Can't get this Space back after saving"
+			/>
 			<Names devices={preview.deniedForGood} title="Can't be given access to this Space again" />
 			<Names devices={preview.withoutAccess} title="Still won't have access" />
 			<Names devices={preview.staysRemoved} title="Removed earlier, and still without access" />
