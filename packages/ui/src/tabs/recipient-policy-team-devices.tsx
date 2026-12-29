@@ -3,6 +3,13 @@ import { Chip } from "../components/primitives/chip";
 import { DialogCloseButton } from "../components/primitives/dialog-close-button";
 import { RadixDialog } from "../components/primitives/radix-dialog";
 import * as api from "../lib/api";
+import { SpaceAccessError } from "../lib/api/space-access";
+import {
+	ManagedTeamBody,
+	type ManagedTeamCalls,
+	managedTeamCalls,
+	useManagedTeam,
+} from "./managed-team-devices";
 
 /*
  * Which of a Team member's devices receive the Team's Projects. A Team set up
@@ -73,6 +80,7 @@ interface TeamDevicesProps {
 	teamId: string;
 	loadDevices?: typeof api.loadTeamReviewDevices;
 	saveDecision?: typeof api.saveTeamDeviceDecision;
+	managedCalls?: ManagedTeamCalls;
 }
 
 /** The dialog's state: the loaded devices, the change awaiting confirmation, and progress. */
@@ -261,23 +269,86 @@ function TeamDevicesBody({
 	);
 }
 
+const loadErrorCopy = (cause: unknown) =>
+	cause instanceof SpaceAccessError ? cause.message : ERROR_COPY.team_device_review_failed;
+
+/** Shown in place of a screen, while it loads and when it can't be loaded. */
+function WaitingBody({ error }: { error: string }) {
+	return (
+		<div className="modal-body">
+			<p id="recipient-policy-team-devices-description" role={error ? "alert" : "status"}>
+				{error || "Loading devices…"}
+			</p>
+		</div>
+	);
+}
+
+/**
+ * Which of the two screens the open dialog shows: the coordinator's for a Team that it manages,
+ * and this device's review otherwise. A slow answer for a closed dialog is dropped.
+ */
+function useManagedScreen(props: TeamDevicesProps, review: TeamDeviceReview) {
+	const { teamId, onChanged, managedCalls = managedTeamCalls } = props;
+	const managed = useManagedTeam(teamId, managedCalls, onChanged);
+	const opened = useRef(0);
+	/** Set until it is known which screen to show, and when that can't be found out. */
+	const [waiting, setWaiting] = useState<{ error: string } | null>(null);
+	const reset = () => {
+		opened.current += 1;
+		setWaiting(null);
+		review.reset();
+		managed.reset();
+	};
+	const load = async () => {
+		const id = ++opened.current;
+		setWaiting({ error: "" });
+		try {
+			const team = await managedCalls.load(teamId);
+			if (opened.current !== id) return;
+			setWaiting(null);
+			if (team) managed.setTeam(team);
+			else void review.load();
+		} catch (cause) {
+			if (opened.current === id) setWaiting({ error: loadErrorCopy(cause) });
+		}
+	};
+	return { managed, waiting, load, reset };
+}
+
+function DialogScreen({
+	displayName,
+	review,
+	screen,
+}: {
+	displayName: string;
+	review: TeamDeviceReview;
+	screen: ReturnType<typeof useManagedScreen>;
+}) {
+	const { managed, waiting } = screen;
+	if (waiting) return <WaitingBody error={waiting.error} />;
+	if (managed.team) return <ManagedTeamBody state={managed} team={managed.team} />;
+	return <TeamDevicesBody displayName={displayName} review={review} />;
+}
+
 export function RecipientPolicyTeamDevices(props: TeamDevicesProps) {
 	const { disabled, displayName } = props;
 	const [open, setOpen] = useState(false);
 	const review = useTeamDeviceReview(props);
+	const screen = useManagedScreen(props, review);
+	const { managed } = screen;
 	const trigger = useRef<HTMLButtonElement>(null);
 	// Only a save in progress holds the dialog open; a slow list load can be closed.
-	const saving = review.busy && Boolean(review.pending);
+	const saving = (review.busy && Boolean(review.pending)) || managed.saving;
 	const close = () => {
 		if (saving) return;
 		setOpen(false);
-		review.reset();
+		screen.reset();
 	};
 	const openDialog = () => {
 		if (disabled) return;
 		setOpen(true);
-		review.reset();
-		void review.load();
+		screen.reset();
+		void screen.load();
 	};
 	return (
 		<>
@@ -318,7 +389,7 @@ export function RecipientPolicyTeamDevices(props: TeamDevicesProps) {
 						<h2 id="recipient-policy-team-devices-title">Devices for {displayName}</h2>
 						<DialogCloseButton ariaLabel="Close Devices" disabled={saving} onClick={close} />
 					</div>
-					<TeamDevicesBody displayName={displayName} review={review} />
+					<DialogScreen displayName={displayName} review={review} screen={screen} />
 				</div>
 			</RadixDialog>
 		</>

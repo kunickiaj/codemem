@@ -1,0 +1,126 @@
+/* Viewer calls for which devices a Team includes, in a group whose Spaces the coordinator
+ * manages. A refusal carries the server's own sentence, which the dialog shows as it is. */
+
+import {
+	type DeviceLabel,
+	post,
+	REVIEW_DEADLINE_MS,
+	request,
+	SAVE_DEADLINE_MS,
+	SpaceAccessError,
+} from "./space-access";
+
+export interface ManagedDevice extends DeviceLabel {
+	deviceId: string;
+	person: string;
+	enabled: boolean;
+	state: "included" | "excluded" | "not_reviewed";
+}
+
+export interface ManagedTeam {
+	takesReviewedOnly: boolean;
+	devices: ManagedDevice[];
+	/** Enrolled devices that nobody is recorded as owning, so no Team can include them. */
+	withoutOwner: DeviceLabel[];
+}
+
+export interface TeamChoice {
+	deviceId: string;
+	decision: "included" | "excluded";
+}
+
+export interface TeamSpaceChange {
+	spaceId: string;
+	name: string;
+	gains: DeviceLabel[];
+	loses: DeviceLabel[];
+	losesForNow: DeviceLabel[];
+	staysRemoved: DeviceLabel[];
+	refusedHere: DeviceLabel[];
+	projects: string[] | null;
+}
+
+export interface TeamOwnEntry {
+	spaceId: string;
+	spaceName: string;
+	deviceId: string;
+	device: DeviceLabel;
+	otherOwners: string[];
+	suggested: boolean;
+	endsForGood: DeviceLabel[];
+	access: "loses" | "keeps" | "depends";
+	alsoGains: DeviceLabel[];
+	alsoLoses: DeviceLabel[];
+	projects: string[] | null;
+}
+
+export interface TeamAccessPreview {
+	digest: string;
+	nothingToSave: boolean;
+	changesTeam: boolean;
+	spaces: TeamSpaceChange[];
+	onThisDevice: { device: DeviceLabel; space: string; now: "shared" | "refused" }[];
+	ownEntries: TeamOwnEntry[];
+	ownEntriesUnread: DeviceLabel[];
+	missingReviews: { deviceId: string; device: DeviceLabel; space: string }[];
+	refusedHere: DeviceLabel[];
+	checkedHere: boolean;
+	warnings: string[];
+	needsUpgradeConfirmation: boolean;
+}
+
+export interface TeamAccessCommit {
+	choices: TeamChoice[];
+	digest: string;
+	takeOut: { spaceId: string; deviceId: string }[];
+	adminDevicesUpgraded: boolean;
+}
+
+export interface TeamAccessSaved {
+	ownEntriesDone: boolean;
+	ownEntriesNeedReview: boolean;
+	ownEntriesUnread: DeviceLabel[];
+	unrecorded: DeviceLabel[];
+}
+
+const teamPath = (teamId: string) => `/api/sync/team-access/${encodeURIComponent(teamId)}`;
+
+/** Null when the coordinator doesn't manage this Team's group, or this device can't ask. */
+export async function loadManagedTeam(teamId: string): Promise<ManagedTeam | null> {
+	const failure = "Couldn't load this Team's devices.";
+	const body = await request<Partial<ManagedTeam> & { managed?: unknown }>(
+		teamPath(teamId),
+		failure,
+		undefined,
+		REVIEW_DEADLINE_MS,
+	);
+	if (body.managed === false) return null;
+	if (body.managed !== true || !Array.isArray(body.devices)) throw new SpaceAccessError(failure);
+	return body as ManagedTeam;
+}
+
+export async function previewTeamAccess(teamId: string, choices: TeamChoice[]) {
+	const failure = "Couldn't review the change. Nothing was saved.";
+	const body = await request<Partial<TeamAccessPreview>>(
+		`${teamPath(teamId)}/preview`,
+		failure,
+		post({ choices }),
+		REVIEW_DEADLINE_MS,
+	);
+	if (typeof body.digest !== "string" || !Array.isArray(body.spaces))
+		throw new SpaceAccessError(failure);
+	return body as TeamAccessPreview;
+}
+
+export async function commitTeamAccess(teamId: string, change: TeamAccessCommit) {
+	const failure = "Couldn't confirm the change. Reload the page to see who has access now.";
+	const body = await request<Partial<TeamAccessSaved> & { saved?: unknown }>(
+		`${teamPath(teamId)}/commit`,
+		failure,
+		post(change),
+		SAVE_DEADLINE_MS,
+	);
+	// A success that isn't the server's own, such as a proxy's page, says nothing about the save.
+	if (body.saved !== true) throw new SpaceAccessError(failure);
+	return body as TeamAccessSaved;
+}
