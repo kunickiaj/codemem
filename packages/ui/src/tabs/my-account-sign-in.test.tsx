@@ -381,3 +381,74 @@ describe("My Account sign-in from the owner-only state", () => {
 		expect(popup.close).not.toHaveBeenCalled();
 	});
 });
+
+describe("My Account after a sign-in", () => {
+	const unavailable = () => new Response("{}", { status: 503 });
+	const switched = (identityLabel: string) =>
+		status({
+			canSignIn: false,
+			contextId: "context-two",
+			local: {
+				deviceId: "device-one",
+				fingerprint: "fingerprint",
+				identityId: "identity-owner",
+				identityLabel,
+				deviceLabel: "Laptop",
+			},
+		});
+	/** A running sign-in that the next poll reports as succeeded. */
+	async function finishSignIn(options: { current: boolean; after: () => Response }) {
+		view = status({ canSignIn: true, operation: signInOperation() });
+		let finished = false;
+		transport.mockImplementation(async (url) => {
+			if (url === "/api/account/session") return response({ version: 1, csrfToken: "token" });
+			if (String(url).includes("link-status")) return finished ? options.after() : response(view);
+			finished = true;
+			return response({
+				version: 1,
+				operation: signInOperation({ state: "succeeded", finishedAt: "2026-01-01T00:01:00Z" }),
+				current: options.current,
+			});
+		});
+		await show();
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(1000);
+		});
+		await settle();
+	}
+
+	it("says it worked and names the Identity the device switched to", async () => {
+		// Arrange / Act
+		await finishSignIn({ current: false, after: () => response(switched("Owner")) });
+		// Assert
+		expect(summary()).toBe(
+			"Sign-in worked. This device’s Identity is Owner (identity-owner). An admin may still have to include this device in a Team.",
+		);
+		expect(mount.textContent).not.toContain("original Identity");
+	});
+
+	it("says it worked when the device keeps its Identity", async () => {
+		// Arrange / Act
+		await finishSignIn({ current: true, after: () => response(status({ canSignIn: false })) });
+		// Assert
+		expect(summary()).toContain(
+			"Sign-in worked. This device’s Identity is Local identity (identity-one).",
+		);
+	});
+
+	it("names the Identity by its ID when the only name is a default one", async () => {
+		// Arrange / Act
+		await finishSignIn({ current: false, after: () => response(switched("local:device-one")) });
+		// Assert
+		expect(summary()).toContain("This device’s Identity is identity-owner.");
+	});
+
+	it("still says it worked when the new status can't be loaded", async () => {
+		// Arrange / Act
+		await finishSignIn({ current: false, after: unavailable });
+		// Assert
+		expect(summary()).toBe(
+			"Sign-in worked. An admin may still have to include this device in a Team. Account status is unavailable right now. Check status again later.",
+		);
+	});
+});

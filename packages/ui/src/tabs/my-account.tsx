@@ -7,6 +7,7 @@ import {
 } from "../lib/api/account";
 import { accountOperationCopy, unknownAccountOutcome, useMyAccount } from "./my-account-flow";
 import { MyAccountOwnerRecovery } from "./my-account-owner-recovery";
+import { safeProfileText } from "./my-account-text";
 
 const SCHEMA_UPGRADE_MESSAGE =
 	"The coordinator needs a database schema upgrade before Google account changes can work. Ask the person who runs it to back up and upgrade the coordinator. Normal device sync is still available.";
@@ -57,12 +58,6 @@ const UNAVAILABLE_MESSAGES = new Map<string, string>([
 		"The coordinator returned an unexpected account-linking response. Ask the person who runs it to check that the coordinator and Viewer are up to date.",
 	],
 ]);
-
-function safeProfileText(value: unknown): string | undefined {
-	if (typeof value !== "string" || value.length > 512 || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(value))
-		return undefined;
-	return value;
-}
 
 type ConfirmedOwnerStatus = NonNullable<AccountView["ownerProjection"]>["status"];
 

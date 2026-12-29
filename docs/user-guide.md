@@ -1111,9 +1111,9 @@ Replace `user@device` with your SSH login for the device.
 
 7. Reload the browser page. It says **Your computer received the result. Return
    to Codemem.**
-8. The **My Account** card says **The earlier sign-in finished for its original
-   Identity. Check status there to confirm.** To confirm, run the first command
-   above on the device again: `actor_id` is now your account's Identity.
+8. The **My Account** card says **Sign-in worked** and shows the Identity the
+   device has now. The first command above, run again on the device, shows the
+   same Identity as `actor_id`.
 9. Stop both `ssh` commands, and move the device's Viewer back:
 
    ```fish
