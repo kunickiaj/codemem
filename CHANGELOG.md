@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- After a person is removed from a Team that was made with the Team setup, an admin device now follows the coordinator's member list in the Spaces of every group whose access the coordinator manages. Before, it did so only in the Spaces of the Team's own group.
+
+### Known limits
+
+- In one rare case, an admin device still refuses a removed person's device while your other admin devices sync with it: it had started to end the access and hadn't finished when it learned that the group was adopted. `codemem sync doctor` shows direct access that the person's device still has and how to end it. The second case listed under 0.55.0-rc.3 is fixed.
+
 ## [0.55.0-rc.3] - 2026-12-29
 
 This release candidate finishes day-to-day management of a group whose access the coordinator manages, after you've adopted it. An admin can share a Space with a whole Team or person, add people to a Team, and choose which of their devices the Team includes, in the Viewer or the CLI. Groups that aren't adopted work as before.

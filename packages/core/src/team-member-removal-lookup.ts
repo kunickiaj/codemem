@@ -338,16 +338,15 @@ export function isTeamMemberRemoved(db: Database, teamId: string, identityId: st
 }
 
 /**
- * Whether the group removed the identity from the Team, and is the Team's own group now. False
- * while the Team's group is a conflict, also for a removal that this machine enforced.
+ * Whether the Team's one group recorded the removal. False while the Team's group is a conflict,
+ * also for a removal that this machine enforced.
  */
 export function isRemovedByTeamGroup(
 	db: Database,
 	pair: { teamId: string; identityId: string },
-	group: { coordinatorId: string; groupId: string },
 ): boolean {
-	const key = teamMemberRemovalLinkKey(group.coordinatorId, group.groupId);
-	if (key === null || !teamCoordinatorLinks(db, pair.teamId).has(key)) return false;
+	const [key] = teamCoordinatorLinks(db, pair.teamId);
+	if (key === undefined) return false;
 	const sql = `SELECT coordinator_id, group_id FROM policy_team_member_removals
 		WHERE team_id = ? AND identity_id = ?`;
 	const removals = db.prepare(sql).all(pair.teamId, pair.identityId) as Array<{

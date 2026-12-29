@@ -5,7 +5,6 @@ import {
 	isMigratableLegacyTeamProjectIdentity,
 } from "./legacy-team-project-policy.js";
 import { deriveRecipientPolicyEffectiveDevicesFromDatabase } from "./recipient-policy-reconciliation.js";
-import { readScopeCoordinatorGroup } from "./scope-membership-evidence.js";
 import { projectsHeldInScope } from "./scope-project-mappings.js";
 import { hasRefusal, type ScopeRefusal, type ScopeRefusalReason } from "./scope-refusal.js";
 import { readTeamDeviceEligibility } from "./team-device-eligibility-read.js";
@@ -48,9 +47,8 @@ import { teamRecoverySkippedProjectIdentities } from "./team-recovery-skipped-pr
  * holds that Project's memories, so current policy has to give the device the
  * Project, through the Team once it shares the Project again or some other way.
  *
- * In a Space of the Team's own group, once that group is adopted, the
- * coordinator's member list decides about the devices of a person removed from
- * the Team. An `included` device that only the recorded removal makes
+ * In a Space of an adopted group, the coordinator's member list decides about
+ * the devices of a person removed from the Team. An `included` device that only the recorded removal makes
  * ineligible is checked there only for a Project whose Team recipient is
  * revoked, whoever revoked it.
  *
@@ -251,10 +249,8 @@ function isLeftToCoordinator(
 	{ teamId, scopeId, deviceId }: { teamId: string; scopeId: string; deviceId: string },
 ): boolean {
 	if (!isSpaceOfAdoptedGroup(db, scopeId)) return false;
-	const { coordinatorId, groupId } = readScopeCoordinatorGroup(db, scopeId);
 	const identityId = db.prepare(INCLUDED_PERSON_SQL).pluck().get(teamId, deviceId);
-	if (!coordinatorId || !groupId || typeof identityId !== "string") return false;
-	return isRemovedByTeamGroup(db, { teamId, identityId }, { coordinatorId, groupId });
+	return typeof identityId === "string" && isRemovedByTeamGroup(db, { teamId, identityId });
 }
 
 /** Projects whose sharing with the Team was ended, by anyone, whether the setup knew them or not. */
