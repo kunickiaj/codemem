@@ -15,6 +15,18 @@ const sharedNames = (people: readonly PersonToAdd[]) =>
 		people.map(({ name }) => name).filter((name, index, names) => names.indexOf(name) !== index),
 	);
 
+/** Why a listed person has no button. */
+const CANT_ADD = {
+	removed: {
+		chip: "Removed",
+		why: "Removed from this Team. A removed person can't be added again.",
+	},
+	not_signed_in: {
+		chip: "Not yet",
+		why: "Can't be added until their owner signs in on one of their devices.",
+	},
+} as const;
+
 function PersonRow({
 	person,
 	showId,
@@ -26,24 +38,22 @@ function PersonRow({
 }) {
 	const { identityId, name } = person;
 	const action = person.state === "not_recorded" ? "Record on this device" : "Add";
+	const cant =
+		person.state === "removed" || person.state === "not_signed_in" ? CANT_ADD[person.state] : null;
 	return (
 		<li className="recipient-policy-team-device">
 			<div className="recipient-policy-team-device-summary">
 				<div className="recipient-policy-team-device-name">
 					<strong>{name}</strong>
 					{showId ? <code className="small">{identityId}</code> : null}
-					{person.state === "removed" ? (
-						<span className="small">
-							Removed from this Team. A removed person can't be added again.
-						</span>
-					) : null}
+					{cant ? <span className="small">{cant.why}</span> : null}
 					{person.state === "not_recorded" ? (
 						<span className="small">In the Team, but not recorded on this device.</span>
 					) : null}
 				</div>
-				{person.state === "removed" ? (
+				{cant ? (
 					<Chip tone="badge-offline" variant="badge">
-						Removed
+						{cant.chip}
 					</Chip>
 				) : (
 					<button
@@ -105,6 +115,7 @@ const DEVICE_NOTE: Record<JoiningDevice["state"], string> = {
 	chosen: "Included",
 	waiting: "Gets nothing through this Team",
 	left_out: "Left out of this Team",
+	no_owner: "Gets nothing until its owner signs in on it",
 };
 
 interface JoiningProps {

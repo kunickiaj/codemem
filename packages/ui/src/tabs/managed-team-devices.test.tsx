@@ -22,6 +22,7 @@ const team: ManagedTeam = {
 	people: [
 		{ identityId: "grace", name: "Grace", state: "can_add" },
 		{ identityId: "alan", name: "Alan", state: "removed" },
+		{ identityId: "mary", name: "Mary", state: "not_signed_in" },
 	],
 	withoutOwner: [],
 };
@@ -237,6 +238,8 @@ describe("Adding a person", () => {
 		expect(mount.textContent).toContain("Grace");
 		expect(mount.textContent).toContain("A removed person can't be added again.");
 		expect(button("Add Alan")).toBeUndefined();
+		expect(mount.textContent).toContain("until their owner signs in");
+		expect(button("Add Mary")).toBeUndefined();
 	});
 
 	it("shows what joining gives before anything is saved", async () => {

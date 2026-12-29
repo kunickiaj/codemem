@@ -395,3 +395,54 @@ it("says that later devices get access in a Team that takes all of them", async 
 		spaces: [{ spaceId: "space-a", gains: [{ shortId: "tablet" }] }],
 	});
 });
+
+it("saves nothing when a device of the person changes while it is saving", async () => {
+	knowAda();
+	const request = { addIdentityId: "ada", choices: [] };
+	const preview = await post("preview", request);
+	const forward = coordinator.fetch.getMockImplementation();
+	let reads = 0;
+	coordinator.fetch.mockImplementation(async (url, init) => {
+		const response = await (forward?.(url, init) as Promise<Response>);
+		// Right after the commit's review has read the roster.
+		if (init.method === "GET" && url.endsWith("/roster") && ++reads === 1)
+			coordinator.db.exec("UPDATE enrolled_devices SET enabled = 0 WHERE device_id = 'tablet'");
+		return response;
+	});
+
+	const saved = await post("commit", {
+		...request,
+		digest: preview.body.digest,
+		adminDevicesUpgraded: true,
+	});
+
+	expect(saved).toMatchObject({ status: 409, body: { error: "space_access_changed" } });
+	expect(coordinator.membersOf("space-a")).toEqual(["phone"]);
+	expect(localMembers()).toEqual([]);
+});
+
+it("says that the person is in the Team when only this device's record failed", async () => {
+	knowAda();
+	await storeRoster(coordinator, inTeam, { people: ["phone-person", "ada"] });
+	const request = { addIdentityId: "ada", choices: [] };
+	const preview = await post("preview", request);
+	vi.mocked(saveTeamDeviceChoices).mockResolvedValue({ state: "saved", unrecorded: ["ada"] });
+
+	const saved = await post("commit", { ...request, digest: preview.body.digest });
+
+	expect(saved.body).toMatchObject({
+		detail: "Person ada is in the Team, but this device couldn't record them. Try again.",
+	});
+});
+
+it("doesn't offer a person whose devices have no ownership record", async () => {
+	insertActor(store.db, "bea");
+
+	const response = await app.request(TEAM);
+
+	await expect(response.json()).resolves.toMatchObject({
+		people: expect.arrayContaining([
+			{ identityId: "bea", name: "Person bea", state: "not_signed_in" },
+		]),
+	});
+});

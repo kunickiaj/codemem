@@ -22,15 +22,18 @@ export interface ManagedDevice extends DeviceLabel {
 export interface PersonToAdd {
 	identityId: string;
 	name: string;
-	/** `not_recorded`: on the coordinator's list, and this device hasn't recorded them. */
-	state: "can_add" | "not_recorded" | "removed";
+	/**
+	 * `not_recorded`: on the coordinator's list, and this device hasn't recorded them.
+	 * `not_signed_in`: no device of theirs has an ownership record, so they can't be added yet.
+	 */
+	state: "can_add" | "not_recorded" | "not_signed_in" | "removed";
 }
 
 export interface JoiningDevice extends DeviceLabel {
 	deviceId: string;
 	enabled: boolean;
 	/** `waiting` gets nothing from a Team that takes reviewed devices until it is chosen. */
-	state: "included" | "chosen" | "waiting" | "left_out";
+	state: "included" | "chosen" | "waiting" | "left_out" | "no_owner";
 }
 
 export interface ManagedTeam {
