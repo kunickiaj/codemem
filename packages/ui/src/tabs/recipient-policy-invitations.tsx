@@ -1131,7 +1131,9 @@ function CreatedInvitation({
 		<div>
 			<p>Share the invitation with the recipient.</p>
 			{state.adminAddsAccess && state.kind === "team_member" ? (
-				<p>After they accept and sign in, open Devices on the Team and choose Add person.</p>
+				<p>
+					After they accept and sign in, open People and devices on the Team and choose Add person.
+				</p>
 			) : null}
 			<button className="settings-button" onClick={() => void actions.copy()} type="button">
 				Copy invitation

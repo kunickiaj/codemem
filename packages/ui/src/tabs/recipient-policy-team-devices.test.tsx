@@ -96,7 +96,7 @@ async function openDevices(props: Partial<Parameters<typeof RecipientPolicyTeamD
 			mount,
 		);
 	});
-	act(() => button("Devices for SRE")?.click());
+	act(() => button("People and devices in SRE")?.click());
 	await flush();
 	return { loadDevices, saveDecision, onChanged };
 }
@@ -173,7 +173,7 @@ describe("Team devices", () => {
 		await openDevices({ loadDevices: vi.fn(() => new Promise<TeamReviewDevice[]>(() => {})) });
 
 		expect(document.body.textContent).toContain("Loading devices…");
-		act(() => button("Close Devices")?.click());
+		act(() => button("Close People and devices")?.click());
 
 		expect(document.getElementById("recipientPolicyTeamDevicesDialog")).toBeNull();
 	});
@@ -184,8 +184,8 @@ describe("Team devices", () => {
 			() => new Promise<TeamReviewDevice[]>((resolve) => resolvers.push(resolve)),
 		);
 		await openDevices({ loadDevices });
-		act(() => button("Close Devices")?.click());
-		act(() => button("Devices for SRE")?.click());
+		act(() => button("Close People and devices")?.click());
+		act(() => button("People and devices in SRE")?.click());
 		await flush();
 
 		await act(async () => resolvers[1]?.([device({ displayName: "current list" })]));

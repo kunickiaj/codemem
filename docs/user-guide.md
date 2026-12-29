@@ -1303,7 +1303,7 @@ access by itself. To bring a new person into a Team:
 2. The new person accepts it on their device.
 3. The new person [signs in with Google](#sign-in-with-google-on-a-device) on that
    device.
-4. The admin opens **Devices** on the Team, chooses **Add person**, and adds them.
+4. The admin opens **People and devices** on the Team, chooses **Add person**, and adds them.
    In a Team that takes reviewed devices only, the admin also includes the device.
 
 Their device gets the Team's Spaces after step 4.

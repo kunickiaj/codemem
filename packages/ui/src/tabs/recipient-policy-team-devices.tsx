@@ -354,13 +354,13 @@ export function RecipientPolicyTeamDevices(props: TeamDevicesProps) {
 		<>
 			<button
 				aria-disabled={disabled ? "true" : undefined}
-				aria-label={`Devices for ${displayName}`}
+				aria-label={`People and devices in ${displayName}`}
 				className="settings-button recipient-policy-sharing-target recipient-policy-sharing-target-24"
 				onClick={openDialog}
 				ref={trigger}
 				type="button"
 			>
-				Devices
+				People and devices
 			</button>
 			<RadixDialog
 				ariaDescribedby="recipient-policy-team-devices-description"
@@ -386,8 +386,12 @@ export function RecipientPolicyTeamDevices(props: TeamDevicesProps) {
 			>
 				<div aria-busy={review.busy ? "true" : "false"} className="modal-card sync-dialog-card">
 					<div className="modal-header">
-						<h2 id="recipient-policy-team-devices-title">Devices for {displayName}</h2>
-						<DialogCloseButton ariaLabel="Close Devices" disabled={saving} onClick={close} />
+						<h2 id="recipient-policy-team-devices-title">People and devices in {displayName}</h2>
+						<DialogCloseButton
+							ariaLabel="Close People and devices"
+							disabled={saving}
+							onClick={close}
+						/>
 					</div>
 					<DialogScreen displayName={displayName} review={review} screen={screen} />
 				</div>

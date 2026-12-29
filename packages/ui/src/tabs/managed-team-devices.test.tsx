@@ -238,7 +238,7 @@ describe("Adding a person", () => {
 		expect(mount.textContent).toContain("Grace");
 		expect(mount.textContent).toContain("A removed person can't be added again.");
 		expect(button("Add Alan")).toBeUndefined();
-		expect(mount.textContent).toContain("Add them after their owner signs in");
+		expect(mount.textContent).toContain("You can add them once they sign in");
 		expect(button("Add Mary")).toBeUndefined();
 	});
 
@@ -366,7 +366,7 @@ describe("Devices dialog of a Team", () => {
 				mount,
 			),
 		);
-		act(() => button("Devices for SRE")?.click());
+		act(() => button("People and devices in SRE")?.click());
 		await flush();
 
 		expect(document.body.textContent).toContain("The coordinator couldn't be reached.");

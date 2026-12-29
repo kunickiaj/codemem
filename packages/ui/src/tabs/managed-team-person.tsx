@@ -23,7 +23,7 @@ const CANT_ADD = {
 	},
 	not_signed_in: {
 		chip: "Not yet",
-		why: "Add them after their owner signs in on one of their devices.",
+		why: "You can add them once they sign in on one of their devices.",
 	},
 } as const;
 

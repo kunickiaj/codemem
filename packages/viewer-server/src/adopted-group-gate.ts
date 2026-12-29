@@ -53,7 +53,7 @@ const RECIPIENTS =
 const TEAM_SETUP =
 	"Team setup and Team recovery don't apply to a group whose Spaces the coordinator manages.";
 const TEAM_DEVICES =
-	"The coordinator manages this group's Spaces. Change this Team's devices with Devices on the Sharing tab.";
+	"The coordinator manages this group's Spaces. Change this Team's devices with People and devices on the Sharing tab.";
 const GRANT =
 	"The coordinator manages this group's Spaces, so a device can't be added to a Space here.";
 const SPACE_FIELDS =
