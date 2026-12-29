@@ -15,6 +15,8 @@ export interface ManagedDevice extends DeviceLabel {
 	person: string;
 	enabled: boolean;
 	state: "included" | "excluded" | "not_reviewed";
+	/** False when this device's own review of the Team doesn't have the choice yet. */
+	recordedHere: boolean;
 }
 
 export interface ManagedTeam {

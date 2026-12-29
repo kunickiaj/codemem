@@ -6,6 +6,7 @@ import {
 	coordinatorReadTeamGroupBindingsAction,
 	endsForGood,
 	isStrictRecipientPolicyId,
+	listTeamReviewDevices,
 	type MemoryStore,
 	readTeamDevices,
 	reviewTeamDeviceChoices,
@@ -127,14 +128,31 @@ function personName(store: MemoryStore, identityId: string): string {
 	return name?.trim() || "Unnamed person";
 }
 
+/** The devices whose choice differs in this device's own review of the Team, when it has one. */
+function unrecordedHere(
+	store: MemoryStore,
+	teamId: string,
+	devices: Awaited<ReturnType<typeof readTeamDevices>>["devices"],
+): ReadonlySet<string> {
+	const listing = listTeamReviewDevices(store.db, teamId);
+	if (listing.state !== "listed") return new Set();
+	const differs = ({ deviceId, state }: (typeof devices)[number]) => {
+		const here = listing.devices.find((row) => row.deviceId === deviceId);
+		return here !== undefined && !here.leftOutByRecovery && here.decision !== state;
+	};
+	return new Set(devices.filter(differs).map(({ deviceId }) => deviceId));
+}
+
 async function describeTeam({ context, team, store, label }: OpenTeam) {
 	const listed = await readTeamDevices(context, team);
+	const unrecorded = unrecordedHere(store, team.teamId, listed.devices);
 	const devices = listed.devices.map(({ deviceId, identityId, enabled, state }) => ({
 		deviceId,
 		...label(deviceId),
 		person: personName(store, identityId),
 		enabled,
 		state,
+		recordedHere: !unrecorded.has(deviceId),
 	}));
 	devices.sort((a, b) => a.name.localeCompare(b.name) || a.deviceId.localeCompare(b.deviceId));
 	return {

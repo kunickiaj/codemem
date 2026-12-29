@@ -1,7 +1,12 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MemoryStore, reviewTeamDeviceChoices, saveTeamDeviceChoices } from "@codemem/core";
+import {
+	listTeamReviewDevices,
+	MemoryStore,
+	reviewTeamDeviceChoices,
+	saveTeamDeviceChoices,
+} from "@codemem/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
 	type AdoptedCoordinator,
@@ -15,6 +20,7 @@ vi.mock("@codemem/core", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@codemem/core")>();
 	return {
 		...actual,
+		listTeamReviewDevices: vi.fn(actual.listTeamReviewDevices),
 		reviewTeamDeviceChoices: vi.fn(actual.reviewTeamDeviceChoices),
 		saveTeamDeviceChoices: vi.fn(actual.saveTeamDeviceChoices),
 	};
@@ -60,6 +66,7 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 	vi.restoreAllMocks();
 	// Back to the real functions for the next test.
+	vi.mocked(listTeamReviewDevices).mockReset();
 	vi.mocked(reviewTeamDeviceChoices).mockReset();
 	vi.mocked(saveTeamDeviceChoices).mockReset();
 	rmSync(directory, { recursive: true, force: true });
@@ -81,6 +88,21 @@ it("lists the Team's devices", async () => {
 	await expect(response.json()).resolves.toMatchObject({
 		managed: true,
 		devices: [{ deviceId: "phone", state: "included" }],
+	});
+});
+
+it("says when this device hasn't recorded an inclusion that the coordinator has", async () => {
+	const device = { deviceId: "phone", decision: null, leftOutByRecovery: false };
+	vi.mocked(listTeamReviewDevices).mockReturnValue({
+		state: "listed",
+		teamId: "team-a",
+		devices: [device as never],
+	});
+
+	const response = await app.request(TEAM);
+
+	await expect(response.json()).resolves.toMatchObject({
+		devices: [{ deviceId: "phone", recordedHere: false }],
 	});
 });
 

@@ -9,7 +9,16 @@ import { RecipientPolicyTeamDevices } from "./recipient-policy-team-devices";
 const laptop = { name: "Laptop", shortId: "device-l" };
 const team: ManagedTeam = {
 	takesReviewedOnly: true,
-	devices: [{ deviceId: "device-l", ...laptop, person: "Ada", enabled: true, state: "included" }],
+	devices: [
+		{
+			deviceId: "device-l",
+			...laptop,
+			person: "Ada",
+			enabled: true,
+			state: "included",
+			recordedHere: true,
+		},
+	],
 	withoutOwner: [],
 };
 
@@ -167,6 +176,31 @@ describe("Devices of a Team that the coordinator manages", () => {
 
 		expect(document.querySelector('[role="alert"]')?.textContent).toBe("This Team changed.");
 		expect(button("Save and remove entries")).toBeUndefined();
+	});
+});
+
+describe("An inclusion that this device didn't record", () => {
+	it("can be recorded without leaving the device out", async () => {
+		const unrecorded: ManagedTeam = {
+			...team,
+			devices: team.devices.map((device) => ({ ...device, recordedHere: false })),
+		};
+		const calls: ManagedTeamCalls = {
+			load: vi.fn(),
+			preview: vi.fn().mockResolvedValue(preview({ spaces: [] })),
+			commit: vi.fn(),
+		};
+		function Harness() {
+			const state = useManagedTeam("team-a", calls);
+			return <ManagedTeamBody state={state} team={unrecorded} />;
+		}
+		act(() => render(<Harness />, mount));
+		act(() => button("Record on this device Laptop (device-l)")?.click());
+		await flush();
+
+		expect(calls.preview).toHaveBeenCalledWith("team-a", [
+			{ deviceId: "device-l", decision: "included" },
+		]);
 	});
 });
 

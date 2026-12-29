@@ -161,8 +161,14 @@ const ACTIONS: Record<ManagedDevice["state"], TeamChoice["decision"][]> = {
 
 const ACTION_LABEL = { included: "Include", excluded: "Leave out" } as const;
 
-const actionLabel = ({ state }: ManagedDevice, decision: TeamChoice["decision"]) =>
-	state === "excluded" && decision === "excluded" ? "Check own entries" : ACTION_LABEL[decision];
+/** An inclusion that this device didn't record can be saved again, which keeps the access. */
+const actionsFor = ({ state, recordedHere }: ManagedDevice): TeamChoice["decision"][] =>
+	state === "included" && !recordedHere ? ["included", ...ACTIONS[state]] : ACTIONS[state];
+
+function actionLabel({ state }: ManagedDevice, decision: TeamChoice["decision"]) {
+	if (state !== decision) return ACTION_LABEL[decision];
+	return decision === "included" ? "Record on this device" : "Check own entries";
+}
 
 function DeviceRow({ device, state }: { device: ManagedDevice; state: ManagedTeamState }) {
 	const { deviceId, name, shortId, person, enabled } = device;
@@ -180,7 +186,7 @@ function DeviceRow({ device, state }: { device: ManagedDevice; state: ManagedTea
 					{STATE_LABEL[device.state]}
 				</Chip>
 				<div className="team-access-actions">
-					{ACTIONS[device.state].map((decision) => (
+					{actionsFor(device).map((decision) => (
 						<button
 							aria-label={`${actionLabel(device, decision)} ${name} (${shortId})`}
 							className="settings-button recipient-policy-sharing-target recipient-policy-sharing-target-24"
