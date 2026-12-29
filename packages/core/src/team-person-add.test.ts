@@ -15,7 +15,7 @@ import {
 	saveTeamDeviceChoices,
 	type TeamChoiceContext,
 } from "./team-device-choices.js";
-import { insertActor } from "./team-recovery-test-fixtures.js";
+import { bindDevice, insertActor } from "./team-recovery-test-fixtures.js";
 import { initTestSchema } from "./test-utils.js";
 
 const GROUP = "group-a";
@@ -120,6 +120,25 @@ it("records nothing here when the coordinator saves nothing", async () => {
 	});
 
 	await expect(saveTeamDeviceChoices(context, reviewed, CONFIRMED)).rejects.toThrow();
+	expect(localMembers()).toEqual([]);
+});
+
+it("announces no record here for a person whose device the coordinator doesn't have as theirs", async () => {
+	await setUp("reviewed_allowlist", []);
+	expect((await add("tablet")).local.member).toBe(NEW);
+
+	db.exec("UPDATE policy_teams SET device_eligibility_mode = 'reviewed_allowlist'");
+	bindDevice(db, "spare", NEW);
+	db.prepare(
+		`INSERT INTO policy_team_device_decisions(team_id, device_id, decision, assignment_version,
+		 provenance, revision, created_at, updated_at)
+		 VALUES (?, 'spare', 'included', 1, 'test', 'r', 'then', 'then')`,
+	).run(TEAM.teamId);
+	const reviewed = await add("tablet");
+	expect(reviewed.local.member).toBeNull();
+
+	await saveTeamDeviceChoices(context, reviewed, CONFIRMED);
+	expect(coordinator.membersOf(SPACE)).toEqual(["phone", "tablet"]);
 	expect(localMembers()).toEqual([]);
 });
 

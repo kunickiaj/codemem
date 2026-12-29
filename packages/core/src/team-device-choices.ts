@@ -31,7 +31,7 @@ import {
 import { commitTeamDeviceDecision, listTeamReviewDevices } from "./team-device-review.js";
 import { lacksTeamMember, recordTeamMember } from "./team-member-record.js";
 import { isTeamMemberRemoved } from "./team-member-removal-lookup.js";
-import { readTeamRoster, refreshTeamRosters } from "./team-roster-copy.js";
+import { admitsDisputedDevice, readTeamRoster, refreshTeamRosters } from "./team-roster-copy.js";
 import {
 	isOwned,
 	type Owned,
@@ -346,14 +346,19 @@ async function excludedEntries(
 	return found;
 }
 
-/** The records that this device doesn't have yet, for a new member also. */
+/** The records that this device doesn't have yet, for a new member also, as the copy adds them. */
 function missingLocal(
 	db: Database,
-	teamId: string,
+	view: TeamRosterAccessView,
 	member: string | null,
 	choices: readonly TeamDeviceChoice[],
 ): LocalWrite {
-	const joining = member !== null && lacksTeamMember(db, teamId, member) ? member : null;
+	const { teamId } = view;
+	const isAdded =
+		member !== null &&
+		lacksTeamMember(db, teamId, member) &&
+		!admitsDisputedDevice(db, view, member);
+	const joining = isAdded ? member : null;
 	const reviews = asReviewed(db, teamId, { member: joining, reviews: [] }, () =>
 		missingReviews(db, teamId, choices),
 	);
@@ -484,7 +489,7 @@ export async function reviewTeamDeviceChoices(
 	const chosen = chosenDevices(view, choices, added);
 	const changed = rosterEdit(view, chosen, added);
 	const roster = changed && (await previewRoster(target, changed));
-	const local = missingLocal(db, teamId, added, choices);
+	const local = missingLocal(db, view, added, choices);
 	const excluded = chosen.filter(({ decision }) => decision === "excluded");
 	const memberships = await membershipsFor(context, groupId, local);
 	const localChanges = localSharingChanges(db, teamId, local, memberships);
