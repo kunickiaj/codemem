@@ -457,12 +457,12 @@ can't be added again. In a Team that takes reviewed devices only, name their dev
 with `--include <device>`. Other devices of theirs wait. A change that would end a
 device's access only because the Team hasn't reviewed it isn't saved.
 
-The Viewer does the same from the Team's **Devices** button on the Sharing tab, on
+The Viewer does the same from the Team's **People and devices** button on the Sharing tab, on
 a device that holds the coordinator admin secret. **Add person** lists the people
 this device knows by name. The preview shows their devices and what each Space
 changes, and a box beside each waiting device includes it in the same save. A
 person with no signed-in device in the Team's group is listed without a button.
-Add them after they sign in on one of their devices.
+You can add them once they sign in on one of their devices.
 
 Use `codemem coordinator team connect <team> <group>` on an admin device to tell the
 coordinator which group a Team belongs to. The coordinator learns this from a Team's
