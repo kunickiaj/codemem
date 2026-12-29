@@ -95,7 +95,7 @@ it("shows who can return and why, asks about each device, and saves it", async (
 	fileGarden();
 	const text = await giveBack();
 
-	expect(text).toContain('Projects filed in this Space:\n  "garden"');
+	expect(text).toContain('Projects in this Space:\n  "garden"');
 	expect(text).toContain(
 		"Can get this Space back:\n  Work phone (phone), phone-person: excluded in team-a, included now, key ",
 	);
@@ -179,7 +179,7 @@ it("saves nothing when a Project is filed in the Space during the questions", as
 		return true;
 	});
 	const text = await giveBack();
-	expect(text).toContain("No Projects are filed in this Space.");
+	expect(text).toContain("No Projects are in this Space.");
 	expect(text).toContain("Something changed since the preview. Nothing was saved.");
 	expect(process.exitCode).toBe(1);
 	expect(members()).toEqual(["laptop"]);

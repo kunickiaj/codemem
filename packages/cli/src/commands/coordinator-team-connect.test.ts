@@ -139,7 +139,7 @@ it("shows the Team and the group, asks, and connects them", async () => {
 	expect(text).toContain(
 		`Team:        Core (${TEAM})\nGroup:       ${GROUP}\nCoordinator: https://coordinator.invalid\n`,
 	);
-	expect(text).toContain("the Team has 0 people and refuses 0 devices for good");
+	expect(text).toContain("the Team has 0 people and refuses 0 devices permanently");
 	expect(
 		mocks.confirm.mock.calls.map(([{ message, initialValue }]) => [message, initialValue]),
 	).toEqual([

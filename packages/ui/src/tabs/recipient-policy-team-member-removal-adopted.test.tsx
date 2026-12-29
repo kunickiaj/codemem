@@ -162,7 +162,7 @@ describe("removing a person in an adopted group", () => {
 		await press("Remove Casey");
 
 		expect(mount.textContent).toContain("access to Spaces isn't finished");
-		expect(mount.textContent).toContain("couldn't be read again");
+		expect(mount.textContent).toContain("Couldn't read the Spaces again");
 		expect(mount.textContent).toContain(
 			"Casey's laptop (device-c) in Team notes: the coordinator didn't respond",
 		);
@@ -295,7 +295,7 @@ describe("what the removal review remembers and claims", () => {
 				sharedDirectly: [],
 			},
 		});
-		expect(mount.textContent).toContain("Access also ends for good in 1 more case.");
+		expect(mount.textContent).toContain("Access also ends permanently in 1 more case.");
 	});
 
 	it("tells Spaces with the same name apart by ID", async () => {
@@ -317,7 +317,7 @@ describe("what the removal review remembers and claims", () => {
 
 const projectLines = () =>
 	[...mount.querySelectorAll(".team-removal-project")].map((item) => item.textContent);
-const UNCHECKED = "the Projects filed in these Spaces weren't checked.";
+const UNCHECKED = "the Projects in these Spaces weren't checked.";
 
 /** A preview whose Spaces list these filed Projects. */
 const previewWith = (...lists: unknown[]) => ({
@@ -342,7 +342,7 @@ describe("the Projects filed in each Space, before removing a person", () => {
 			.filter((items) => items.length > 0)
 			.map((items) => [...items].map((item) => item.textContent));
 		expect(lists).toEqual([['"garden"', '"orchard"'], ['"pond"']]);
-		expect(mount.textContent).toContain("Projects filed in this Space");
+		expect(mount.textContent).toContain("Projects in this Space");
 		expect(mount.textContent).not.toContain(UNCHECKED);
 	});
 
@@ -375,7 +375,7 @@ describe("the Projects filed in each Space, before removing a person", () => {
 	it("says when no Projects are filed", async () => {
 		await reviewRemoval(previewWith([]));
 
-		expect(mount.textContent).toContain("No Projects are filed in this Space.");
+		expect(mount.textContent).toContain("No Projects are in this Space.");
 		expect(mount.textContent).not.toContain(UNCHECKED);
 	});
 
@@ -401,7 +401,7 @@ describe("the Projects filed in each Space, before removing a person", () => {
 	});
 
 	it.each([
-		["audience_projects_changed", "the Projects filed in the Space changed. Check again to review"],
+		["audience_projects_changed", "the Projects in the Space changed. Check again to review"],
 		["codemem_update_required", "update codemem on this device, then check again"],
 	])("says %s in words", async (problem, words) => {
 		await reviewRemoval(previewWith(["garden"]));

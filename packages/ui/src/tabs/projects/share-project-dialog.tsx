@@ -337,10 +337,7 @@ function NewProjectDialog({ projectName, started, onClose }: NewProjectProps) {
 	const saved = access.step.name === "saved";
 	return (
 		<Frame busy={access.busy || record.busy} onClose={onClose} title={`Share ${projectName}`}>
-			<p>
-				The Space is recorded for the Project name {projectName}. Every Project with this name uses
-				it.
-			</p>
+			<p>Every Project named {projectName} uses this Space.</p>
 			{saved ? (
 				<NewRecord flow={record} projectName={projectName} setup={setup()} />
 			) : (

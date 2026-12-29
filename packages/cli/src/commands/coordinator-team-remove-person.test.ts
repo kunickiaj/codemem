@@ -104,7 +104,7 @@ it("shows the Spaces, asks about those without the Team's Projects, and removes 
 	expect(text).toContain("Devices with no known owner.");
 	expect(questions()).toEqual([
 		"family has none of this Team's Projects. Remove direct access to it for Ada's devices (laptop) too?",
-		"Remove Ada from Core and end their devices' access to these Spaces for good? This can't be undone.",
+		"Remove Ada from Core and end their devices' access to these Spaces permanently? This can't be undone.",
 	]);
 	expect(text).toContain("Ada is removed.");
 	expect(process.exitCode).toBeUndefined();
@@ -315,7 +315,7 @@ it("counts a loss that another Team doesn't prevent, and that can't be named", (
 		},
 	});
 	expect(text).toContain("May keep access");
-	expect(text).toContain("Access also ends for good in 1 more case.");
+	expect(text).toContain("Access also ends permanently in 1 more case.");
 });
 
 it("shows the Projects filed in each Space, without control characters", async () => {
@@ -325,7 +325,7 @@ it("shows the Projects filed in each Space, without control characters", async (
 	const text = await removePerson();
 
 	expect(text).toContain(
-		'Projects filed in these Spaces:\n  family: no Projects\n  work:\n    "garden\\u{1b}[2J"',
+		'Projects in these Spaces:\n  family: no Projects\n  work:\n    "garden\\u{1b}[2J"',
 	);
 	expect(text).not.toContain("weren't checked");
 });
@@ -344,7 +344,7 @@ it("says to review again when a Project was filed during the removal", async () 
 
 	const text = await removePerson();
 
-	expect(text).toContain("laptop in work: the Projects filed in the Space changed");
+	expect(text).toContain("laptop in work: the Projects in the Space changed");
 	expect(process.exitCode).toBe(1);
 	expect(coordinator.membersOf("work")).toContain("laptop");
 });
@@ -390,6 +390,6 @@ it("says once that an older coordinator doesn't check Projects, and removes the 
 	const text = await removePerson();
 
 	expect(text.split("weren't checked")).toHaveLength(2);
-	expect(text).not.toContain("Projects filed in these Spaces:");
+	expect(text).not.toContain("Projects in these Spaces:");
 	expect(text).toContain("Ada is removed.");
 });

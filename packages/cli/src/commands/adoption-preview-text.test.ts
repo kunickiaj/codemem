@@ -103,7 +103,7 @@ it("shows who keeps and who loses each Space, and each Team's roster", () => {
 
 Space "Work"
   Keeps access: Laptop, Desktop
-  Loses access for good:
+  Loses access permanently:
     Tablet: excluded by an admin (Team "Home")
     d-9: no longer enrolled
   Can never get access: d-8
@@ -119,7 +119,7 @@ Team "Home"
   Excluded by an admin: Tablet
   Not on its roster yet: p-2, the coordinator has no ownership record for them
   Reviews that can't be stored yet: Desktop. The coordinator can't tie these devices to a person
-  Refuses for good: d-8
+  Refuses permanently: d-8
 
 Team "t-2"
   Gets no roster: no admin device has records of it

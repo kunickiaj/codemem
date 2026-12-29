@@ -78,10 +78,10 @@ const REFUSALS = {
 		409,
 		"This coordinator can't check yet that a Team stays as you reviewed it until the change is saved. No access changes were saved. Update the coordinator, then add the Team again.",
 	],
-	nothing_to_change: [409, "No device gains or loses access."],
+	nothing_to_change: [409, "No access changes."],
 	projects_changed: [
 		409,
-		"The Projects filed in this Space changed while you were reviewing it. Review it again.",
+		"The Projects in this Space changed while you were reviewing it. Review it again.",
 	],
 	update_required: [
 		409,

@@ -83,7 +83,7 @@ const STOPS: Record<string, (stop: Stop, context: StopContext) => string> = {
 	team_in_conflict: ({ teamId }, { names }) =>
 		`Team ${quoted(names.teams, teamId)} is connected to more than one group.`,
 	team_not_bound: ({ teamId = "" }, { names, preview }) =>
-		`Team ${quoted(names.teams, teamId)} refuses devices for good, but the coordinator doesn't have it in this group. Run: ${connectCommand(teamId, preview.groupId)}`,
+		`Team ${quoted(names.teams, teamId)} refuses devices permanently, but the coordinator doesn't have it in this group. Run: ${connectCommand(teamId, preview.groupId)}`,
 	too_large: (stop) =>
 		`The group has ${stop.count ?? "too many"} ${plain(stop.what ?? "records")}. An adoption can handle ${stop.limit ?? "fewer"}.`,
 };
@@ -152,7 +152,7 @@ function spaceLines(space: Space, names: AdoptionNames): string[] {
 		`Space ${quoted(names.spaces, space.scopeId)}`,
 		`  Keeps access: ${listed(names.devices, keeps) || "no device"}`,
 	];
-	if (space.endings.length > 0) lines.push("  Loses access for good:");
+	if (space.endings.length > 0) lines.push("  Loses access permanently:");
 	for (const { deviceId, reason, teamIds } of space.endings) {
 		const why = Object.hasOwn(ENDINGS, reason) ? ENDINGS[reason] : plain(reason);
 		const by = teamIds.length > 0 ? ` (${teamsText(names, teamIds)})` : "";
@@ -213,7 +213,7 @@ function teamLines(team: Team, names: AdoptionNames): string[] {
 			`  Reviews that can't be stored yet: ${listed(names.devices, team.reviewsLeftOff)}. The coordinator can't tie these devices to a person`,
 		);
 	if (team.deniedForGood.length > 0)
-		lines.push(`  Refuses for good: ${listed(names.devices, team.deniedForGood)}`);
+		lines.push(`  Refuses permanently: ${listed(names.devices, team.deniedForGood)}`);
 	return lines;
 }
 

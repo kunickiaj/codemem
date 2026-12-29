@@ -107,7 +107,7 @@ it("shows who has access", async () => {
 it("shows what a change does, asks, and saves it", async () => {
 	const text = await access("--add-device", "phone", "--remove-device", "laptop");
 
-	expect(text).toContain("Gets access:\n  Work phone (phone)\nLoses access for good:\n  laptop");
+	expect(text).toContain("Gets access:\n  Work phone (phone)\nLoses access permanently:\n  laptop");
 	expect(text).toContain("doesn't get it back when somebody adds it again");
 	expect(text).toContain("couldn't check whether a device was excluded before");
 	expect(text).toContain("Saved.");
@@ -120,11 +120,11 @@ it("shows what a change does, asks, and saves it", async () => {
 
 it("shows the Projects filed in the Space, without control characters", async () => {
 	setTerminal(false);
-	expect(await access("--add-device", "phone")).toContain("No Projects are filed in this Space.");
+	expect(await access("--add-device", "phone")).toContain("No Projects are in this Space.");
 	file("garden\u001b[2J");
 	messages.length = 0;
 	expect(await access("--add-device", "phone")).toContain(
-		'Projects filed in this Space:\n  "garden\\u{1b}[2J"',
+		'Projects in this Space:\n  "garden\\u{1b}[2J"',
 	);
 	messages.length = 0;
 	expect(JSON.parse(await access("--add-device", "phone", "--json"))).toMatchObject({
@@ -137,14 +137,14 @@ it("prints names that differ only by an invisible character differently", async 
 	file("garden");
 	file("garden\u034f");
 	expect(await access("--add-device", "phone")).toContain(
-		'Projects filed in this Space:\n  "garden"\n  "garden\\u{34f}"',
+		'Projects in this Space:\n  "garden"\n  "garden\\u{34f}"',
 	);
 });
 
 it.each<[string[], string]>([
-	[["none"], 'Projects filed in this Space:\n  "none"'],
-	[["alpha, beta"], 'Projects filed in this Space:\n  "alpha, beta"'],
-	[["alpha", "beta"], 'Projects filed in this Space:\n  "alpha"\n  "beta"'],
+	[["none"], 'Projects in this Space:\n  "none"'],
+	[["alpha, beta"], 'Projects in this Space:\n  "alpha, beta"'],
+	[["alpha", "beta"], 'Projects in this Space:\n  "alpha"\n  "beta"'],
 ])("shows %j so that it can't be read as another list", async (projects, shown) => {
 	setTerminal(false);
 	for (const project of projects) file(project);
@@ -158,7 +158,7 @@ it("says to review again when the filed Projects changed", async () => {
 		return true;
 	});
 	expect(await access("--add-device", "phone")).toContain(
-		"The Projects filed in this Space changed since the preview. Nothing was saved.",
+		"The Projects in this Space changed since the preview. Nothing was saved.",
 	);
 	expect(process.exitCode).toBe(1);
 	expect(members()).toEqual(["laptop"]);
@@ -196,7 +196,7 @@ it("says once that an older coordinator doesn't check Projects, and saves", asyn
 	const text = await access("--add-device", "phone");
 
 	expect(occurrences(text, "weren't checked")).toBe(1);
-	expect(text).not.toContain("Projects filed in this Space:");
+	expect(text).not.toContain("Projects in this Space:");
 	expect(text).toContain("Saved.");
 });
 

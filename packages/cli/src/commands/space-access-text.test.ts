@@ -38,7 +38,7 @@ it("says which losses an admin can still undo", () => {
 		needsReview: [],
 	} as unknown as SpaceAccessReview;
 	expect(spaceReviewText(review, names).split("\n")).toEqual([
-		"Loses access for good:",
+		"Loses access permanently:",
 		"  taken-out",
 		"  blocked: it is removed, blocked or denied",
 		"  removed-before: a Team excludes it",

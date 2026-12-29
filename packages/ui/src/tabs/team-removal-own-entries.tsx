@@ -136,8 +136,8 @@ export function OwnEntriesReview(props: ReviewProps) {
 		<>
 			{entries.spaces.some((space) => space.projects === null) ? (
 				<p className="small">
-					This coordinator is older, so the Projects filed in these Spaces weren't checked. Update
-					the coordinator to check them.
+					This coordinator is older, so the Projects in these Spaces weren't checked. Update the
+					coordinator to check them.
 				</p>
 			) : null}
 			{group("Spaces with this Team's Projects", teamSpaces)}
@@ -206,10 +206,10 @@ function SpaceChoices(props: SpaceProps) {
 
 function FiledProjects({ projects }: { projects: OwnEntriesInSpace["projects"] }) {
 	if (projects === null) return null;
-	if (projects.length === 0) return <p className="small">No Projects are filed in this Space.</p>;
+	if (projects.length === 0) return <p className="small">No Projects are in this Space.</p>;
 	return (
 		<>
-			<p className="small">Projects filed in this Space:</p>
+			<p className="small">Projects in this Space:</p>
 			<ul>
 				{projects.map(({ projectName }) => (
 					<li key={projectName}>
@@ -263,7 +263,7 @@ export function choose(
 const PROBLEMS: Record<string, string> = {
 	audience_plan_changed: "the change would now affect more devices than you reviewed",
 	audience_revision_conflict: "someone else changed the Space",
-	audience_projects_changed: "the Projects filed in the Space changed. Check again to review them",
+	audience_projects_changed: "the Projects in the Space changed. Check again to review them",
 	codemem_update_required: "update codemem on this device, then check again",
 	coordinator_unavailable: "the coordinator didn't respond",
 	outcome_unknown: "the coordinator didn't respond",
@@ -289,7 +289,7 @@ export function OwnEntriesOutcome({
 		<>
 			{result.checked ? null : (
 				<p className="small" role="alert">
-					The Spaces couldn't be read again to check the remaining access.
+					Couldn't read the Spaces again, so remaining access wasn't checked.
 				</p>
 			)}
 			{result.remaining.length > 0 ? (

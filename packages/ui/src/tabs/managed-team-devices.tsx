@@ -239,7 +239,7 @@ function SpaceChange({ space }: { space: TeamSpaceChange }) {
 			<h4>{space.name}</h4>
 			{changes ? null : <p>No access changes.</p>}
 			<Devices devices={space.gains} label="Gets access:" />
-			<Devices devices={space.loses} label="Loses access for good:" />
+			<Devices devices={space.loses} label="Loses access permanently:" />
 			<Devices devices={space.losesForNow} label="Loses access. An admin can give it back:" />
 			<Devices devices={space.staysRemoved} label="Stays removed from this Space:" />
 			<Devices devices={space.refusedHere} label="This device refuses:" />

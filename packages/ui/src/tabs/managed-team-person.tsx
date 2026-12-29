@@ -173,7 +173,7 @@ export function JoiningPerson({ person, takesReviewedOnly, ...rest }: JoiningPro
 			<p className="small">
 				{takesReviewedOnly
 					? "Devices they add later get no access until you include them."
-					: "Devices that they add later get this Team's access too."}
+					: "Devices they add later also get this Team's access."}
 			</p>
 		</section>
 	);

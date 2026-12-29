@@ -65,7 +65,7 @@ const COORDINATOR_ERRORS: Record<string, string> = {
 	device_not_returnable: `One of these devices can't have the Space back any more. ${PREVIEW_AGAIN}`,
 	audience_too_large: "The change is too large for the coordinator. Nothing was saved.",
 	audience_unavailable: "The coordinator can't read this Space. Check its migrations.",
-	audience_projects_changed: `The Projects filed in this Space changed since the preview. ${PREVIEW_AGAIN}`,
+	audience_projects_changed: `The Projects in this Space changed since the preview. ${PREVIEW_AGAIN}`,
 	codemem_update_required:
 		"Nothing was saved. Update codemem on this device, then run the command again.",
 	upgrade_confirmation_required: `The coordinator needs a confirmation that every admin device is updated. ${PREVIEW_AGAIN}`,

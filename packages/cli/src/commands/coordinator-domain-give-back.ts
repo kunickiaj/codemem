@@ -101,7 +101,7 @@ async function giveBack(context: SpaceAccessContext, request: SpaceRequest): Pro
 		!(await confirmed("Does every device with the coordinator's admin secret run 0.55 or newer?"))
 	)
 		return note(
-			"Nothing was saved. Update those devices first, because an older one could end the access again for good.",
+			"Nothing was saved. Update those devices first, because an older one could end the access again permanently.",
 		);
 	const chosen = await confirmDevices(offered, names);
 	if (chosen.length === 0) return note("Nothing was saved.");

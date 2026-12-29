@@ -45,7 +45,7 @@ const COORDINATOR_ERRORS: Record<string, string> = {
 	team_not_found: "This group has no Team with this ID.",
 	roster_revision_conflict: `Somebody else changed this Team. ${AGAIN}`,
 	audience_plan_changed: `Something changed since the preview. ${AGAIN}`,
-	audience_projects_changed: `The Projects filed in the Team's Spaces changed since the preview. ${AGAIN}`,
+	audience_projects_changed: `The Projects in the Team's Spaces changed since the preview. ${AGAIN}`,
 	audience_too_large: "The change is too large for the coordinator. Nothing was saved.",
 	codemem_update_required:
 		"Nothing was saved. Update codemem on this device, then run the command again.",

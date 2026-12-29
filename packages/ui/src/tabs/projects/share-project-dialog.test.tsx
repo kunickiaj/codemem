@@ -202,7 +202,7 @@ describe("the Share button", () => {
 		await settle();
 
 		expect(text()).toContain("Access to Docs");
-		expect(text()).toContain("Projects filed in this Space");
+		expect(text()).toContain("Projects in this Space");
 		// Quoted as the Change access dialog quotes them, so a hidden character shows.
 		expect(text()).toContain('"orch\\u200bard"');
 		expect(text()).toContain("A change in access applies to every Project in the Space.");
@@ -213,7 +213,7 @@ describe("the Share button", () => {
 describe("sharing a Project that has no Space", () => {
 	it("saves access, then adds the Project, and only then says so", async () => {
 		await share();
-		expect(text()).toContain("recorded for the Project name garden");
+		expect(text()).toContain("Every Project named garden uses this Space.");
 
 		await giveLaptopAccess();
 		expect(text()).toContain("Saved on the coordinator: the Space garden and who has access");
@@ -290,7 +290,7 @@ describe("sharing a Project that has no Space", () => {
 		await further();
 
 		expect(text()).toContain("A Project was added.");
-		expect(text()).toContain("Projects filed in this Space");
+		expect(text()).toContain("Projects in this Space");
 		expect(text()).toContain('"yard"');
 	});
 });

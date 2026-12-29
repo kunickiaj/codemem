@@ -197,7 +197,7 @@ function DeviceChoice({ step, flow, device }: { step: Choose; flow: Flow; device
 					<p className="small">Key changed. Select the device to give the new key access.</p>
 				) : null}
 				{device.ownershipChanged ? (
-					<p className="small">Ownership record changed. Select the device to renew its access.</p>
+					<p className="small">Sign-in changed. Select the device to renew its access.</p>
 				) : null}
 				{unreviewed ? (
 					<p className="small">
@@ -351,14 +351,14 @@ export function FiledProjects({ projects }: { projects: readonly string[] | null
 	if (projects === null)
 		return (
 			<p className="small">
-				This coordinator is older, so the Projects filed in this Space weren't checked. Update the
+				This coordinator is older, so the Projects in this Space weren't checked. Update the
 				coordinator to check them.
 			</p>
 		);
-	if (projects.length === 0) return <p>No Projects are filed in this Space.</p>;
+	if (projects.length === 0) return <p>No Projects are in this Space.</p>;
 	return (
 		<div>
-			<strong>Projects filed in this Space</strong>
+			<strong>Projects in this Space</strong>
 			<ul>
 				{projects.map((name) => (
 					<li key={name}>
@@ -399,7 +399,7 @@ function SharingChanges({ preview }: { preview: SpaceAccessPreview }) {
 			/>
 			<Names
 				devices={preview.stillOnTheirOwn}
-				note="These keep access when their owner leaves a Team."
+				note="They keep access when their owner leaves a Team."
 				title="Keep direct access"
 			/>
 			<Names
@@ -455,13 +455,13 @@ function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 		<>
 			{unchanged ? <p>No access changes.</p> : null}
 			<Names devices={preview.refusedHere} title="This device refuses to give access to" />
-			{refused ? <p className="small">Go back and clear those devices to save.</p> : null}
+			{refused ? <p className="small">To save, go back and unselect the refused devices.</p> : null}
 			<MissingReviews devices={needsReview} />
 			<Names devices={preview.gains} title="Gains access" />
 			<Names
 				devices={loses}
-				note="Adding one of these again won't give it access back."
-				title="Loses access for good"
+				note="Selecting a device again won't restore its access."
+				title="Loses access permanently"
 			/>
 			<Names
 				devices={losesForNow}
@@ -470,7 +470,7 @@ function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 			/>
 			<Names
 				devices={preview.becomesPermanent}
-				note="These lost access earlier. After you save, nobody can give it back."
+				note="Access removed earlier becomes permanent when you save."
 				title="Can't get this Space back after saving"
 			/>
 			<Names devices={preview.deniedForGood} title="Can't be given access to this Space again" />
@@ -479,9 +479,7 @@ function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 			<SharingChanges preview={preview} />
 			<FiledProjects projects={preview.projects} />
 			{preview.checkedHere ? null : (
-				<p className="small">
-					This device has no sharing records, so it can't check these devices against them.
-				</p>
+				<p className="small">This device has no sharing records to check this change against.</p>
 			)}
 			{preview.warnings.map((warning) => (
 				<p className="small" key={warning}>
