@@ -406,6 +406,11 @@ Team who gets and who loses access, and asks before it saves.
 
 - Leaving a device out ends the access it had through the Team. Including it again
   doesn't bring that access back. Use `coordinator domain give-back` for that.
+- A device can also have an entry of its own in a Space, as after an adoption.
+  Leaving it out takes those entries out too: from Spaces with the Team's Projects
+  without asking, from others after a question. `--keep-space <scope-id>` keeps one.
+- The command also records the choice in this device's own review of the Team,
+  which decides what this device refuses.
 - A device without an ownership record can't be included. Its owner has to sign in
   on it first.
 - With `--json`, or without a terminal, it only shows the preview.

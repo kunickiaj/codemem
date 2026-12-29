@@ -15,7 +15,10 @@ import {
 	saveTeamDeviceChoices,
 	type TeamChoiceContext,
 	type TeamDeviceChoice,
+	takeOutExcludedEntries,
 } from "./team-device-choices.js";
+import { listTeamReviewDevices } from "./team-device-review.js";
+import { bindDevice, GROUP_ID, quarantinedTeam } from "./team-recovery-test-fixtures.js";
 import { initTestSchema } from "./test-utils.js";
 
 const GROUP = "group-a";
@@ -86,7 +89,7 @@ describe("a Team's devices in an adopted group", () => {
 
 	it("previews an exclusion as a loss that can be undone, then saves it", async () => {
 		const reviewed = await review(exclude("phone"));
-		expect(reviewed.preview.scopes).toMatchObject([
+		expect(reviewed.roster?.preview.scopes).toMatchObject([
 			{ scopeId: SPACE, loses: ["phone"], lostAccess: [{ permanent: false }] },
 		]);
 		expect(coordinator.membersOf(SPACE)).toEqual(["laptop", "phone"]);
@@ -102,7 +105,7 @@ describe("a Team's devices in an adopted group", () => {
 	it("says that including a device again doesn't bring its access back", async () => {
 		await save(exclude("phone"));
 		const reviewed = await review(include("phone"));
-		expect(reviewed.preview.scopes).toMatchObject([{ gains: [], staysRemoved: ["phone"] }]);
+		expect(reviewed.roster?.preview.scopes).toMatchObject([{ gains: [], staysRemoved: ["phone"] }]);
 	});
 
 	it("keeps the other choices as they are", async () => {
@@ -135,11 +138,29 @@ describe("a Team's devices in an adopted group", () => {
 	});
 
 	it.each([
-		["nothing_to_change", [include("phone")]],
 		["device_chosen_twice", [exclude("phone"), include("phone")]],
 		["device_not_in_team", [exclude("spare")]],
 	])("refuses with %s", async (code, choices) => {
 		await expect(review(...choices)).rejects.toMatchObject({ code });
+	});
+
+	it("shows an exclusion made for another key as in force, and replaces it on include", async () => {
+		await save(exclude("phone"));
+		coordinator.db.exec(
+			`UPDATE coordinator_team_device_choices SET key_fingerprint = '${"0".repeat(64)}'
+			 WHERE device_id = 'phone'`,
+		);
+		expect(await states()).toMatchObject({ phone: "excluded" });
+		await save(include("phone"));
+		expect(await states()).toMatchObject({ phone: "included" });
+	});
+
+	it("has nothing to save for a choice that is already made", async () => {
+		await expect(review(include("phone"))).resolves.toMatchObject({
+			roster: null,
+			localReviews: [],
+			ownEntries: [],
+		});
 	});
 
 	it("refuses a Team that isn't on the coordinator", async () => {
@@ -150,5 +171,103 @@ describe("a Team's devices in an adopted group", () => {
 		await expect(readTeamDevices(context, other)).rejects.toMatchObject({
 			code: "team_without_roster",
 		});
+	});
+});
+
+it("offers to take out the excluded device's own entries, which keep its access", async () => {
+	coordinator = await adoptedCoordinator({
+		directory: mkdtempSync(join(directory, "own-")),
+		groupId: GROUP,
+		deviceIds: ["laptop", "phone"],
+		spaces: { [SPACE]: ["laptop", "phone"] },
+	});
+	addTeam(coordinator, { ...inTeam, scopeIds: [] });
+	await decideInTeam(coordinator, inTeam);
+	context = { target: coordinator.target, db };
+
+	const reviewed = await review(exclude("phone"));
+	expect(reviewed.ownEntries).toMatchObject([
+		{ deviceIds: ["phone"], entries: { spaces: [{ scopeId: SPACE }] } },
+	]);
+	await saveTeamDeviceChoices(context, reviewed, CONFIRMED);
+	expect(coordinator.membersOf(SPACE)).toEqual(["laptop", "phone"]);
+
+	const decisions = [{ scopeId: SPACE, deviceId: "phone", decision: "take_out" as const }];
+	await expect(takeOutExcludedEntries(context, reviewed, decisions)).resolves.toMatchObject({
+		complete: true,
+		remaining: [],
+	});
+	expect(coordinator.membersOf(SPACE)).toEqual(["laptop"]);
+});
+
+describe("this device's own review of the Team", () => {
+	const scope = "scope-engineering";
+	let team: { groupId: string; teamId: string };
+
+	/** This device reviewed the Team's devices and not `device-c`, which the roster leaves out. */
+	beforeEach(async () => {
+		db.close();
+		db = new Database(":memory:");
+		await quarantinedTeam(db);
+		const teamId = db.prepare("SELECT team_id FROM policy_teams").pluck().get() as string;
+		db.exec("UPDATE policy_teams SET status = 'active', migration_state = 'completed'");
+		db.exec("UPDATE project_recipients SET status = 'active', migration_state = 'completed'");
+		bindDevice(db, "device-c", "identity-b");
+		team = { groupId: GROUP_ID, teamId };
+		coordinator = await adoptedCoordinator({
+			directory: mkdtempSync(join(directory, "local-")),
+			groupId: GROUP_ID,
+			deviceIds: ["device-c"],
+			spaces: { [scope]: [] },
+		});
+		const named = { ...team, deviceId: "device-c" };
+		addTeam(coordinator, { ...named, scopeIds: [] });
+		await decideInTeam(coordinator, named, "excluded");
+		coordinator.db
+			.prepare("INSERT INTO coordinator_space_audience_entries VALUES (?, 'team', ?, NULL, NULL)")
+			.run(scope, teamId);
+		context = { target: coordinator.target, db };
+	});
+
+	const recorded = () => {
+		const listing = listTeamReviewDevices(db, team.teamId);
+		if (listing.state !== "listed") throw new Error(listing.error);
+		return listing.devices.find((row) => row.deviceId === "device-c")?.decision;
+	};
+	const reviewInclude = () => reviewTeamDeviceChoices(context, team, [include("device-c")]);
+
+	it("previews an include without writing it, then writes it with the roster", async () => {
+		const reviewed = await reviewInclude();
+		expect(reviewed).toMatchObject({
+			localReviews: [{ deviceId: "device-c", decision: "included" }],
+			refusedHere: [],
+		});
+		expect(recorded()).toBeNull();
+
+		await saveTeamDeviceChoices(context, reviewed, CONFIRMED);
+
+		expect(recorded()).toBe("included");
+		expect(coordinator.membersOf(scope)).toEqual(["device-c"]);
+	});
+
+	it("takes the record back when the roster isn't saved", async () => {
+		const reviewed = await reviewInclude();
+		// Somebody else saves the roster after the review.
+		await decideInTeam(coordinator, { ...team, deviceId: "device-c" }, "included");
+
+		await expect(saveTeamDeviceChoices(context, reviewed, CONFIRMED)).rejects.toMatchObject({
+			code: "roster_revision_conflict",
+		});
+		expect(recorded()).toBeNull();
+	});
+
+	it("only writes the record when the roster already has the choice", async () => {
+		await saveTeamDeviceChoices(context, await reviewInclude(), CONFIRMED);
+		db.exec("DELETE FROM policy_team_device_decisions WHERE device_id = 'device-c'");
+
+		const reviewed = await reviewInclude();
+		expect(reviewed).toMatchObject({ roster: null, localReviews: [{ deviceId: "device-c" }] });
+		await saveTeamDeviceChoices(context, reviewed, CONFIRMED);
+		expect(recorded()).toBe("included");
 	});
 });

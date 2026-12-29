@@ -1,7 +1,8 @@
 /** The words for which devices a Team includes, and for what a change to that does. */
-import type { TeamChoiceReview, TeamDevice, TeamDevices } from "@codemem/core";
+import type { ExcludedOwnEntries, TeamChoiceReview, TeamDevice, TeamDevices } from "@codemem/core";
 import { type AccessNames, nameWithId, quotedProject } from "./access-names.js";
 import { refusedHereLines } from "./space-access-text.js";
+import { deviceNames, othersLines, projectLines, spaceName } from "./team-removal-text.js";
 
 const STATE: Record<TeamDevice["state"], string> = {
 	included: "included",
@@ -29,7 +30,8 @@ export function teamDevicesText(
 	].join("\n");
 }
 
-type Space = TeamChoiceReview["preview"]["scopes"][number];
+type Roster = NonNullable<TeamChoiceReview["roster"]>;
+type Space = Roster["preview"]["scopes"][number];
 
 /** Lost only because of a Team, which an admin can still undo. */
 const canReturn = ({ lostAccess }: Space, deviceId: string) => {
@@ -37,10 +39,15 @@ const canReturn = ({ lostAccess }: Space, deviceId: string) => {
 	return losses.length > 0 && losses.every(({ permanent }) => !permanent);
 };
 
-function spaceLines(review: TeamChoiceReview, space: Space, names: AccessNames): string[] {
-	const { preview, refusedHere } = review;
+function spaceLines(
+	{ roster, refusedHere }: TeamChoiceReview,
+	space: Space,
+	names: AccessNames,
+): string[] {
 	const devices = (ids: readonly string[]) => ids.map((id) => nameWithId(names.devices, id));
-	const projects = preview.projects?.find(({ scopeId }) => scopeId === space.scopeId)?.projects;
+	const projects = roster?.preview.projects?.find(
+		({ scopeId }) => scopeId === space.scopeId,
+	)?.projects;
 	const changes = [
 		...section("Gets access:", devices(space.gains)),
 		...section(
@@ -70,8 +77,45 @@ function spaceLines(review: TeamChoiceReview, space: Space, names: AccessNames):
 	];
 }
 
+/** Each choice with the person and the key it is made for. */
+const choiceLines = ({ changes }: Roster, names: AccessNames) =>
+	section(
+		"Choices to save on the coordinator:",
+		changes.map(
+			({ deviceId, identityId, keyFingerprint, decision }) =>
+				`${nameWithId(names.devices, deviceId)}, of ${nameWithId(names.people, identityId)}, key ${keyFingerprint.slice(0, 16)}: ${STATE[decision]}`,
+		),
+	);
+
+function rosterLines(review: TeamChoiceReview, names: AccessNames): string[] {
+	if (!review.roster) return ["The coordinator already has these choices."];
+	const { scopes } = review.roster.preview;
+	return [
+		...choiceLines(review.roster, names),
+		...(scopes.length === 0
+			? ["No Space names this Team, so the choice itself gives and ends no access."]
+			: scopes.flatMap((space) => spaceLines(review, space, names))),
+	];
+}
+
+const ownLines = ({ entries }: ExcludedOwnEntries) => [
+	...entries.spaces.map((space) => `${spaceName(space)}: ${deviceNames(space.devices)}`),
+	...entries.spaces.flatMap(projectLines),
+	...entries.spaces.flatMap(othersLines),
+];
+
 export function teamReviewText(review: TeamChoiceReview, names: AccessNames): string {
-	const { scopes } = review.preview;
-	if (scopes.length === 0) return "No Space names this Team, so nobody gets or loses access.";
-	return scopes.flatMap((space) => spaceLines(review, space, names)).join("\n");
+	return [
+		...rosterLines(review, names),
+		...section(
+			"This device records in its own review of the Team:",
+			review.localReviews.map(
+				({ deviceId, decision }) => `${nameWithId(names.devices, deviceId)}: ${STATE[decision]}`,
+			),
+		),
+		...section(
+			"Keeps access through an entry of its own, unless you take it out:",
+			review.ownEntries.flatMap(ownLines),
+		),
+	].join("\n");
 }

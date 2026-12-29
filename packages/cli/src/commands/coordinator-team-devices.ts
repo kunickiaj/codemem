@@ -1,7 +1,9 @@
 import * as p from "@clack/prompts";
 import {
 	CoordinatorAccessEditError,
-	connectReadOnly,
+	connect,
+	type OwnEntriesResult,
+	type OwnEntryDecision,
 	readTeamDevices,
 	resolveDbPath,
 	reviewTeamDeviceChoices,
@@ -10,6 +12,7 @@ import {
 	TeamChoiceError,
 	type TeamChoiceReview,
 	type TeamDevices,
+	takeOutExcludedEntries,
 } from "@codemem/core";
 import { Command } from "commander";
 import { helpStyle } from "../help-style.js";
@@ -25,10 +28,12 @@ import { confirmed, note, type SpaceOptions, signingDevice } from "./coordinator
 import { asExportError, coordinatorTarget, ExportError } from "./coordinator-export-refusals.js";
 import { LOCAL_CHECK } from "./space-access-text.js";
 import { teamDevicesText, teamReviewText } from "./team-device-text.js";
+import { deviceNames, disputedQuestion, incompleteText, spaceName } from "./team-removal-text.js";
 
 interface Options extends SpaceOptions {
 	include?: string[];
 	exclude?: string[];
+	keepSpace?: string[];
 }
 
 const say = { output: process.stderr };
@@ -50,7 +55,8 @@ const COORDINATOR_ERRORS: Record<string, string> = {
 const CHOICE_ERRORS: Record<TeamChoiceError["code"], (device: string) => string> = {
 	team_without_roster: () =>
 		"The coordinator has no list of people for this Team. Connect the Team with: codemem coordinator team connect",
-	nothing_to_change: () => "This changes nothing. The devices are already as you asked.",
+	device_changed: (device) =>
+		`${device} has a new owner or key since the preview. Run the command again.`,
 	device_chosen_twice: (device) => `You named ${device} twice.`,
 	device_not_in_team: (device) =>
 		`${device} isn't an enrolled device of a person in this Team with an ownership record.`,
@@ -86,11 +92,8 @@ const listJson = (team: { groupId: string; teamId: string }, listed: TeamDevices
 	without_owner: listed.withoutOwner,
 });
 
-const reviewJson = ({ edit, preview, refusedHere, localCheck }: TeamChoiceReview) => ({
-	group_id: edit.groupId,
-	team_id: edit.teamId,
-	saved: false,
-	spaces: preview.scopes.map((space) => ({
+const spacesJson = ({ roster }: TeamChoiceReview) =>
+	(roster?.preview.scopes ?? []).map((space) => ({
 		scope_id: space.scopeId,
 		gains: space.gains,
 		loses: space.loses,
@@ -101,21 +104,93 @@ const reviewJson = ({ edit, preview, refusedHere, localCheck }: TeamChoiceReview
 		})),
 		stays_removed: space.staysRemoved,
 		projects:
-			preview.projects
+			roster?.preview.projects
 				?.find(({ scopeId }) => scopeId === space.scopeId)
 				?.projects.map((project) => project.projectName) ?? null,
+	}));
+
+const reviewJson = (review: TeamChoiceReview) => ({
+	group_id: review.team.groupId,
+	team_id: review.team.teamId,
+	saved: false,
+	choices: (review.roster?.changes ?? []).map((row) => ({
+		device_id: row.deviceId,
+		identity_id: row.identityId,
+		key_fingerprint: row.keyFingerprint,
+		decision: row.decision,
 	})),
-	refused_here: refusedHere.map(({ deviceId, scopeId, refusals }) => ({
+	spaces: spacesJson(review),
+	local_reviews: review.localReviews.map(({ deviceId, decision }) => ({
+		device_id: deviceId,
+		decision,
+	})),
+	own_entries: ownSpaces(review).map((space) => ({
+		scope_id: space.scopeId,
+		device_ids: space.devices.map(({ deviceId }) => deviceId),
+		gains: space.gains,
+		loses: space.loses,
+	})),
+	refused_here: review.refusedHere.map(({ deviceId, scopeId, refusals }) => ({
 		device_id: deviceId,
 		scope_id: scopeId,
 		refusals: refusals.map(({ reason, teamId }) => ({ reason, team_id: teamId })),
 	})),
-	local_check: localCheck,
-	warnings: preview.warnings,
+	local_check: review.localCheck,
+	warnings: review.roster?.preview.warnings ?? [],
 });
 
-async function save(context: TeamChoiceContext, review: TeamChoiceReview): Promise<void> {
-	const { needsUpgradeConfirmation: needsUpgrade } = review.preview;
+const ownSpaces = ({ ownEntries }: TeamChoiceReview) =>
+	ownEntries.flatMap(({ entries }) => entries.spaces);
+
+/**
+ * A Space with the Team's Projects is taken along. The admin is asked about every other one, and
+ * about each device that may be somebody else's.
+ */
+async function decide(
+	review: TeamChoiceReview,
+	keepSpaces: readonly string[],
+): Promise<OwnEntryDecision[]> {
+	const decisions: OwnEntryDecision[] = [];
+	for (const space of ownSpaces(review)) {
+		const { scopeId, devices, holdsTeamProjects } = space;
+		const isTaken =
+			!keepSpaces.includes(scopeId) &&
+			(holdsTeamProjects ||
+				(await confirmed(
+					`${spaceName(space)} has none of this Team's Projects. Take ${deviceNames(devices)} out of it too?`,
+				)));
+		for (const device of devices) {
+			const question = isTaken ? disputedQuestion(device, space) : null;
+			const isOut = isTaken && (question === null || (await confirmed(question)));
+			const { deviceId } = device;
+			decisions.push({ scopeId, deviceId, decision: isOut ? "take_out" : "keep" });
+		}
+	}
+	return decisions;
+}
+
+function reportOwnEntries(result: OwnEntriesResult | null, review: TeamChoiceReview): void {
+	if (!result) return;
+	const labels = new Map(ownSpaces(review).map((space) => [space.scopeId, space.label]));
+	if (result.kept.length > 0) {
+		const kept = result.kept.map(
+			({ deviceId, scopeId }) => `${plain(deviceId)} in ${plain(scopeId)}`,
+		);
+		p.log.info(`Kept access through its own entry, as you chose: ${kept.join(", ")}`, say);
+	}
+	if (!result.complete)
+		throw new ExportError(
+			"removal_incomplete",
+			`The choice is saved, but ${incompleteText(result, labels)}\nRun this command again to finish.`,
+		);
+}
+
+async function save(
+	context: TeamChoiceContext,
+	review: TeamChoiceReview,
+	decisions: readonly OwnEntryDecision[],
+): Promise<void> {
+	const needsUpgrade = review.roster?.preview.needsUpgradeConfirmation ?? false;
 	if (
 		needsUpgrade &&
 		!(await confirmed("Does every device with the coordinator's admin secret run 0.55 or newer?"))
@@ -123,15 +198,20 @@ async function save(context: TeamChoiceContext, review: TeamChoiceReview): Promi
 		return note(
 			"Nothing was saved. Update those devices first, because an older one could undo it.",
 		);
-	if (!(await confirmed("Save this change?"))) return note("Nothing was saved.");
+	const takingOut = decisions.some(({ decision }) => decision === "take_out");
+	const question = takingOut
+		? "Save this change and take the devices out of those Spaces? Access taken out this way is gone for good."
+		: "Save this change?";
+	if (!(await confirmed(question))) return note("Nothing was saved.");
 	const outcome = await saveTeamDeviceChoices(context, review, {
 		adminDevicesUpgraded: needsUpgrade,
 	});
 	if (outcome.state === "unknown")
 		throw new ExportError(
 			"outcome_unknown",
-			"The coordinator didn't answer, so this may or may not be saved. Run the command again without a change to see the Team's devices.",
+			"The coordinator didn't answer, so this may or may not be saved. Run the same command again.",
 		);
+	reportOwnEntries(await takeOutExcludedEntries(context, review, decisions), review);
 	p.log.success("Saved. Devices get the change the next time they sync.", say);
 }
 
@@ -141,7 +221,42 @@ interface Request {
 	readonly names: () => Promise<AccessNames>;
 }
 
-async function showOrChange(context: TeamChoiceContext, { team, options, names }: Request) {
+function requireKnownSpaces(review: TeamChoiceReview, keep: readonly string[]): void {
+	const known = new Set(ownSpaces(review).map(({ scopeId }) => scopeId));
+	const unknown = keep.find((scopeId) => !known.has(scopeId));
+	if (unknown)
+		throw new ExportError(
+			"usage_error",
+			`These devices have no entry of their own in the Space ${plain(unknown)}. Check --keep-space.`,
+			2,
+		);
+}
+
+const hasNothingToSave = ({ roster, localReviews, ownEntries }: TeamChoiceReview) =>
+	!roster && localReviews.length === 0 && ownEntries.length === 0;
+
+/** The preview and the questions have to reach the same person. */
+const isInTerminal = () => [process.stdin, process.stdout, process.stderr].every((s) => s.isTTY);
+
+async function change(
+	context: TeamChoiceContext,
+	review: TeamChoiceReview,
+	{ options, names }: Request,
+): Promise<void> {
+	console.log(teamReviewText(review, await names()));
+	for (const { message } of review.roster?.preview.warnings ?? []) p.log.warn(plain(message), say);
+	const unchecked = LOCAL_CHECK[review.localCheck];
+	if (unchecked) p.log.warn(unchecked, say);
+	const [refused] = review.refusedHere;
+	if (refused) throw new TeamChoiceError("device_refused_here", refused.deviceId);
+	requireKnownSpaces(review, options.keepSpace ?? []);
+	if (!isInTerminal())
+		return note("This was a preview. Nothing was saved. Run it in a terminal to save the change.");
+	await save(context, review, await decide(review, options.keepSpace ?? []));
+}
+
+async function showOrChange(context: TeamChoiceContext, request: Request) {
+	const { team, options, names } = request;
 	const choices = [
 		...(options.include ?? []).map((deviceId) => ({ deviceId, decision: "included" as const })),
 		...(options.exclude ?? []).map((deviceId) => ({ deviceId, decision: "excluded" as const })),
@@ -153,15 +268,13 @@ async function showOrChange(context: TeamChoiceContext, { team, options, names }
 	}
 	const review = await reviewTeamDeviceChoices(context, team, choices);
 	if (options.json) return console.log(JSON.stringify(reviewJson(review), null, 2));
-	console.log(teamReviewText(review, await names()));
-	for (const { message } of review.preview.warnings) p.log.warn(plain(message), say);
-	const unchecked = LOCAL_CHECK[review.localCheck];
-	if (unchecked) p.log.warn(unchecked, say);
-	const [refused] = review.refusedHere;
-	if (refused) throw new TeamChoiceError("device_refused_here", refused.deviceId);
-	if (!process.stdin.isTTY || !process.stderr.isTTY)
-		return note("This was a preview. Nothing was saved. Run it in a terminal to save the change.");
-	await save(context, review);
+	if (hasNothingToSave(review))
+		throw new ExportError(
+			"nothing_to_change",
+			"This changes nothing. The devices are already as you asked.",
+			2,
+		);
+	await change(context, review, request);
 }
 
 async function devices(group: string, team: string, options: Options): Promise<void> {
@@ -170,7 +283,7 @@ async function devices(group: string, team: string, options: Options): Promise<v
 		if (!ids.groupId || !ids.teamId)
 			throw new ExportError("usage_error", "Enter a group ID and a Team ID.", 2);
 		const target = coordinatorTarget(options);
-		const db = connectReadOnly(resolveDbPath(resolveDbOpt(options)));
+		const db = connect(resolveDbPath(resolveDbOpt(options)));
 		try {
 			const context = { target: { ...target, device: signingDevice(db, options) }, db };
 			const names = () => readAccessNames(ids.groupId, options);
@@ -196,6 +309,7 @@ export function buildCoordinatorTeamDevicesCommand(): Command {
 		.argument("<team>", "Team ID")
 		.option("--include <device>", "device ID to include", collect)
 		.option("--exclude <device>", "device ID to leave out", collect)
+		.option("--keep-space <scope-id>", "leave excluded devices in this Space", collect)
 		.option("--keys-dir <path>", "signing-key directory");
 	addDbOption(command);
 	addConfigOption(command);

@@ -103,6 +103,20 @@ it("saves nothing without a yes", async () => {
 	expect(coordinator.membersOf("space-a")).toEqual(["phone"]);
 });
 
+it("shows the person and the key that the choice is for", async () => {
+	mocks.confirm.mockResolvedValue(false);
+	expect(await run("--exclude", "phone")).toMatch(
+		/Choices to save on the coordinator:\n {2}Work phone.*phone-person.*key [a-f0-9]{16}: left out/,
+	);
+});
+
+it("saves nothing when the preview doesn't go to the terminal", async () => {
+	Object.defineProperty(process.stdout, "isTTY", { value: false, configurable: true });
+	await run("--exclude", "phone");
+	expect(mocks.confirm).not.toHaveBeenCalled();
+	expect(coordinator.membersOf("space-a")).toEqual(["phone"]);
+});
+
 it.each([
 	["without a terminal", []],
 	["as JSON", ["--json"]],

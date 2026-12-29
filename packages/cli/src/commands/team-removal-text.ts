@@ -35,14 +35,21 @@ export const PROJECTS_UNCHECKED =
 	"This coordinator is older, so the Projects filed in these Spaces weren't checked. Update it to add that check.";
 
 /** What the devices receive in a Space, or nothing when its Projects weren't listed. */
-function projectLines({ projects, ...space }: OwnSpace): string[] {
+export function projectLines({ projects, ...space }: OwnSpace): string[] {
 	if (projects === null) return [];
 	if (projects.length === 0) return [`${spaceName(space)}: no Projects`];
 	return [`${spaceName(space)}:`, ...projects.map((project) => `  ${quotedProject(project)}`)];
 }
 
 /** Others who get or lose access when the person's devices are taken out. */
-function othersLines({ label, scopeId, devices, gains, loses, refusedHere }: OwnSpace): string[] {
+export function othersLines({
+	label,
+	scopeId,
+	devices,
+	gains,
+	loses,
+	refusedHere,
+}: OwnSpace): string[] {
 	const theirs = new Set(devices.map(({ deviceId }) => deviceId));
 	const others = loses.filter((deviceId) => !theirs.has(deviceId));
 	const space = spaceName({ label, scopeId });

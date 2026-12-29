@@ -2204,6 +2204,8 @@ export {
 } from "./sync-transport-policy.js";
 export { deriveTags, fileTags, normalizeTag } from "./tags.js";
 export {
+	type ExcludedOwnEntries,
+	type LocalTeamReview,
 	readTeamDevices,
 	reviewTeamDeviceChoices,
 	saveTeamDeviceChoices,
@@ -2216,6 +2218,7 @@ export {
 	type TeamDeviceChoice,
 	type TeamDeviceDecision,
 	type TeamDevices,
+	takeOutExcludedEntries,
 } from "./team-device-choices.js";
 export {
 	commitTeamDeviceDecision,
