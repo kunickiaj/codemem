@@ -86,7 +86,6 @@ it("previews who gains access, then adds the person and records them here", asyn
 
 	await expect(saveTeamDeviceChoices(context, reviewed, CONFIRMED)).resolves.toEqual({
 		state: "saved",
-		unrecorded: [],
 	});
 
 	expect(coordinator.membersOf(SPACE)).toEqual(["phone", "tablet"]);
@@ -141,7 +140,6 @@ it("doesn't write a member that this device doesn't know", async () => {
 
 	await expect(saveTeamDeviceChoices(context, await add(), CONFIRMED)).resolves.toEqual({
 		state: "saved",
-		unrecorded: [NEW],
 	});
 	expect(localMembers()).toEqual([]);
 });

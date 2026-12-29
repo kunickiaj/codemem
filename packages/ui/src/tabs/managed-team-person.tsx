@@ -37,9 +37,7 @@ function PersonRow({
 	state: ManagedTeamState;
 }) {
 	const { identityId, name } = person;
-	const action = person.state === "not_recorded" ? "Record on this device" : "Add";
-	const cant =
-		person.state === "removed" || person.state === "not_signed_in" ? CANT_ADD[person.state] : null;
+	const cant = person.state === "can_add" ? null : CANT_ADD[person.state];
 	return (
 		<li className="recipient-policy-team-device">
 			<div className="recipient-policy-team-device-summary">
@@ -47,9 +45,6 @@ function PersonRow({
 					<strong>{name}</strong>
 					{showId ? <code className="small">{identityId}</code> : null}
 					{cant ? <span className="small">{cant.why}</span> : null}
-					{person.state === "not_recorded" ? (
-						<span className="small">In the Team, but not recorded on this device.</span>
-					) : null}
 				</div>
 				{cant ? (
 					<Chip tone="badge-offline" variant="badge">
@@ -57,13 +52,13 @@ function PersonRow({
 					</Chip>
 				) : (
 					<button
-						aria-label={`${action} ${name}`}
+						aria-label={`Add ${name}`}
 						className="settings-button recipient-policy-sharing-target recipient-policy-sharing-target-24"
 						disabled={state.busy}
 						onClick={() => void state.propose([], identityId)}
 						type="button"
 					>
-						{action}
+						Add
 					</button>
 				)}
 			</div>

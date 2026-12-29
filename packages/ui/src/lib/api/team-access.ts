@@ -15,18 +15,15 @@ export interface ManagedDevice extends DeviceLabel {
 	person: string;
 	enabled: boolean;
 	state: "included" | "excluded" | "not_reviewed";
-	/** False when this device's own review of the Team doesn't have the choice yet. */
-	recordedHere: boolean;
 }
 
 export interface PersonToAdd {
 	identityId: string;
 	name: string;
 	/**
-	 * `not_recorded`: on the coordinator's list, and this device hasn't recorded them.
 	 * `not_signed_in`: no device of theirs has an ownership record, so they can't be added yet.
 	 */
-	state: "can_add" | "not_recorded" | "not_signed_in" | "removed";
+	state: "can_add" | "not_signed_in" | "removed";
 }
 
 export interface JoiningDevice extends DeviceLabel {
@@ -42,6 +39,8 @@ export interface ManagedTeam {
 	people: PersonToAdd[];
 	/** Enrolled devices that nobody is recorded as owning, so no Team can include them. */
 	withoutOwner: DeviceLabel[];
+	/** Only in this device's copy: when the coordinator was asked. A copy can't be changed. */
+	readAt?: string;
 }
 
 export interface TeamChoice {
@@ -102,8 +101,6 @@ export interface TeamAccessSaved {
 	ownEntriesDone: boolean;
 	ownEntriesNeedReview: boolean;
 	ownEntriesUnread: DeviceLabel[];
-	unrecorded: DeviceLabel[];
-	unrecordedPerson: string | null;
 }
 
 const teamPath = (teamId: string) => `/api/sync/team-access/${encodeURIComponent(teamId)}`;
@@ -120,6 +117,18 @@ export async function loadManagedTeam(teamId: string): Promise<ManagedTeam | nul
 	if (body.managed === false) return null;
 	if (body.managed !== true || !Array.isArray(body.devices)) throw new SpaceAccessError(failure);
 	return body as ManagedTeam;
+}
+
+/** The Team as this device read it last. The server asks nobody. Null without a copy. */
+export async function loadManagedTeamCopy(teamId: string): Promise<ManagedTeam | null> {
+	const failure = "Couldn't load this Team's devices.";
+	const { team } = await request<{ team?: ManagedTeam | null }>(
+		`${teamPath(teamId)}/copy`,
+		failure,
+		undefined,
+		REVIEW_DEADLINE_MS,
+	);
+	return team?.readAt && Array.isArray(team.devices) ? team : null;
 }
 
 export async function previewTeamAccess(

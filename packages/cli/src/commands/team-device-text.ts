@@ -154,12 +154,6 @@ export function teamReviewText(review: TeamChoiceReview, names: AccessNames): st
 			review.ownEntriesUnread.map((deviceId) => nameWithId(names.devices, deviceId)),
 		),
 		...section(
-			"This device records in its own review of the Team:",
-			review.localReviews.map(
-				({ deviceId, decision }) => `${nameWithId(names.devices, deviceId)}: ${STATE[decision]}`,
-			),
-		),
-		...section(
 			"Keeps direct access, unless you remove it:",
 			review.ownEntries.flatMap((own) => [...ownLines(own), ...permanentLines(own, review)]),
 		),

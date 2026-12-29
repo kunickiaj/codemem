@@ -9,6 +9,7 @@ import {
 	adoptedCoordinator,
 	decideInTeam,
 	giveOwner,
+	storeRoster,
 } from "./adopted-coordinator-test-fixture.js";
 import {
 	reviewTeamDeviceChoices,
@@ -61,15 +62,20 @@ beforeEach(async () => {
 		deviceIds: ["device-c"],
 		spaces: { [scope]: [] },
 	});
-	const named = { ...team, deviceId: "device-c" };
-	addTeam(coordinator, { ...named, scopeIds: [] });
-	await decideInTeam(coordinator, named, "excluded");
+	coordinator.db
+		.prepare("INSERT INTO coordinator_team_group_bindings VALUES (?, ?, 'then', 'admin')")
+		.run(teamId, GROUP_ID);
+	giveOwner(coordinator, "device-c", "identity-b");
+	await decide("excluded");
 	coordinator.db
 		.prepare("INSERT INTO coordinator_space_audience_entries VALUES (?, 'team', ?, NULL, NULL)")
 		.run(scope, teamId);
 	context = { target: coordinator.target, db };
 });
 
+/** Another admin's choice for `device-c` on the coordinator. */
+const decide = (decision: "included" | "excluded") =>
+	storeRoster(coordinator, team, { people: ["identity-b"], choices: { "device-c": decision } });
 const recorded = () => {
 	const listing = listTeamReviewDevices(db, team.teamId);
 	if (listing.state !== "listed") throw new Error(listing.error);
@@ -80,10 +86,10 @@ const reviewInclude = () => reviewTeamDeviceChoices(context, team, [include("dev
 it("previews an include without writing it, then writes it with the roster", async () => {
 	const reviewed = await reviewInclude();
 	expect(reviewed).toMatchObject({
-		localReviews: [{ deviceId: "device-c", decision: "included" }],
+		local: { reviews: [{ deviceId: "device-c", decision: "included" }] },
 		refusedHere: [],
 	});
-	expect(recorded()).toBeNull();
+	expect(recorded()).toBe("excluded");
 
 	await saveTeamDeviceChoices(context, reviewed, CONFIRMED);
 
@@ -107,11 +113,11 @@ it("records nothing before the coordinator has the include", async () => {
 	await saveTeamDeviceChoices(context, reviewed, CONFIRMED);
 
 	expect(seen.length).toBeGreaterThan(0);
-	expect(seen.filter(Boolean)).toEqual([]);
+	expect(new Set(seen)).toEqual(new Set(["excluded"]));
 	expect(recorded()).toBe("included");
 });
 
-it("reports a record that this device can't write after the save", async () => {
+it("is saved also when this device can't record it", async () => {
 	const reviewed = await reviewInclude();
 	const answer = globalThis.fetch;
 	vi.stubGlobal("fetch", async (...request: Parameters<typeof fetch>) => {
@@ -122,7 +128,6 @@ it("reports a record that this device can't write after the save", async () => {
 
 	await expect(saveTeamDeviceChoices(context, reviewed, CONFIRMED)).resolves.toEqual({
 		state: "saved",
-		unrecorded: ["device-c"],
 	});
 });
 
@@ -143,49 +148,23 @@ const afterCommit = (meanwhile: () => unknown) => {
 
 it("records a newer exclusion in place of the saved include", async () => {
 	const reviewed = await reviewInclude();
-	afterCommit(() => decideInTeam(coordinator, { ...team, deviceId: "device-c" }, "excluded"));
+	afterCommit(() => decide("excluded"));
 
 	await expect(saveTeamDeviceChoices(context, reviewed, CONFIRMED)).resolves.toEqual({
 		state: "saved",
-		unrecorded: ["device-c"],
 	});
 	expect(recorded()).toBe("excluded");
-});
-
-it("doesn't record an include that would start sharing a Space it didn't show", async () => {
-	coordinator.db.exec("DELETE FROM coordinator_space_audience_entries WHERE kind = 'team'");
-	const reviewed = await reviewInclude();
-	expect(reviewed.localChanges).toEqual([]);
-	db.prepare(
-		`INSERT INTO scope_memberships(scope_id, device_id, updated_at) VALUES (?, ?, 'then')`,
-	).run(scope, "device-c");
-
-	await expect(saveTeamDeviceChoices(context, reviewed, CONFIRMED)).resolves.toEqual({
-		state: "saved",
-		unrecorded: ["device-c"],
-	});
-	expect(recorded()).toBeNull();
 });
 
 it("records nothing when the roster isn't saved", async () => {
 	const reviewed = await reviewInclude();
 	// Somebody else saves the roster after the review.
-	await decideInTeam(coordinator, { ...team, deviceId: "device-c" }, "included");
+	await decide("included");
 
 	await expect(saveTeamDeviceChoices(context, reviewed, CONFIRMED)).rejects.toMatchObject({
 		code: "roster_revision_conflict",
 	});
-	expect(recorded()).toBeNull();
-});
-
-it("only writes the record when the roster already has the choice", async () => {
-	await saveTeamDeviceChoices(context, await reviewInclude(), CONFIRMED);
-	db.exec("DELETE FROM policy_team_device_decisions WHERE device_id = 'device-c'");
-
-	const reviewed = await reviewInclude();
-	expect(reviewed).toMatchObject({ roster: null, localReviews: [{ deviceId: "device-c" }] });
-	await saveTeamDeviceChoices(context, reviewed, CONFIRMED);
-	expect(recorded()).toBe("included");
+	expect(recorded()).toBe("excluded");
 });
 
 it.each([
