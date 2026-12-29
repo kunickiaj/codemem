@@ -57,33 +57,38 @@ function startWorker(job: ProjectReadWorkerJob): Worker {
 	});
 }
 
+/**
+ * Resolves with the thread's answer once it has ended, or with null when it gave none in time.
+ *
+ * After its answer the thread ends by itself. Stopping it right then would cut off what it still
+ * writes: from source, tsx saves its compiled files in the background, and each later thread would
+ * find them empty and compile everything again. The limit still applies until the thread has ended.
+ */
 function waitForRead(
 	worker: Worker,
 	signal: AbortSignal,
 	remainingMs: number,
 ): Promise<ProjectReadAnswer | null> {
 	return new Promise((resolve) => {
-		let settled = false;
-		const finish = (result: ProjectReadAnswer | null) => {
-			if (settled) return;
-			settled = true;
+		let answer: ProjectReadAnswer | null = null;
+		const finish = () => {
 			clearTimeout(timeout);
-			signal.removeEventListener("abort", abort);
-			const termination = worker.terminate();
-			if (result === null) resolve(null);
-			void termination.then(
-				() => resolve(result),
-				() => resolve(null),
-			);
+			signal.removeEventListener("abort", stop);
+			resolve(answer);
 		};
-		const abort = () => finish(null);
-		const timeout = setTimeout(abort, remainingMs);
-		worker.once("message", finish);
-		worker.once("messageerror", abort);
-		worker.once("error", abort);
-		worker.once("exit", abort);
-		signal.addEventListener("abort", abort, { once: true });
-		if (signal.aborted) abort();
+		const stop = () => {
+			void worker.terminate().catch(() => undefined);
+			finish();
+		};
+		const timeout = setTimeout(stop, remainingMs);
+		worker.once("message", (message: ProjectReadAnswer) => {
+			answer = message;
+		});
+		worker.once("messageerror", stop);
+		worker.once("error", stop);
+		worker.once("exit", finish);
+		signal.addEventListener("abort", stop, { once: true });
+		if (signal.aborted) stop();
 	});
 }
 
