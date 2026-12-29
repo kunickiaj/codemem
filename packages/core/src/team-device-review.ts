@@ -198,6 +198,14 @@ const TAKES_ALL_SQL = `SELECT 1 FROM policy_teams
 export const takesAllDevices = (db: Database, teamId: string): boolean =>
 	db.prepare(TAKES_ALL_SQL).get(teamId) !== undefined;
 
+/** Whether this device's records give the other one to this person. */
+export const isDeviceOf = (db: Database, deviceId: string, identityId: string | null): boolean =>
+	db
+		.prepare(
+			"SELECT 1 FROM identity_devices WHERE device_id = ? AND identity_id = ? AND status = 'active'",
+		)
+		.get(deviceId, identityId) !== undefined;
+
 /**
  * Excludes a device from a Team that takes all devices, or ends the exclusion. There is no
  * inclusion to record in such a Team. Call it inside a transaction.

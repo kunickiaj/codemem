@@ -25,6 +25,7 @@ import type { Database } from "./db.js";
 import { normalizedCoordinatorId } from "./sync-url.js";
 import {
 	commitTeamDeviceDecision,
+	isDeviceOf,
 	listTeamReviewDevices,
 	setExcludedFromAllDevices,
 	type TeamReviewDevice,
@@ -172,9 +173,10 @@ function recordExclusions(
 ): void {
 	const { devices } = teamDevices(view, contents);
 	for (const { deviceId, decision } of contents.deviceChoices) {
-		// An inclusion for an earlier key or owner says nothing about the device as it is now.
 		const device = devices.find((each) => each.deviceId === deviceId);
-		if (decision === "included" && device?.state !== "included") continue;
+		// An inclusion for an earlier key or owner says nothing about the device as it is now.
+		const isIncluded = device?.state === "included" && isDeviceOf(db, deviceId, device.identityId);
+		if (decision === "included" && !isIncluded) continue;
 		setExcludedFromAllDevices(db, { teamId: view.teamId, deviceId, decision });
 	}
 }

@@ -24,6 +24,7 @@ import { connect, type Database } from "./db.js";
 import { reviewSpaceAccess, saveSpaceAccess } from "./space-access-edit.js";
 import { reviewTeamDeviceChoices, saveTeamDeviceChoices } from "./team-device-choices.js";
 import { readTeamDeviceEligibility } from "./team-device-eligibility-read.js";
+import { recordTeamMember } from "./team-member-record.js";
 import { commitTeamMemberRemoval, previewTeamMemberRemoval } from "./team-member-removal-review.js";
 import { linkTeamToCoordinatorGroup } from "./team-member-removal-test-fixtures.js";
 import { bindDevice, insertActor } from "./team-recovery-test-fixtures.js";
@@ -347,6 +348,29 @@ it("adds a person without an excluded device to a Team that takes every device",
 
 	keepTeamRoster(on(second), { view: older, readAt: new Date().toISOString() });
 	expect(choices(second)).toEqual([["watch", "excluded"]]);
+});
+
+it("keeps a device out that this device has with somebody else, until both agree", async () => {
+	for (const db of [first, second])
+		db.exec("UPDATE policy_teams SET device_eligibility_mode = 'person_all_devices'");
+	await addAda(first);
+	await decide(first, "excluded");
+	await turn(second);
+	insertActor(second, "bob");
+	recordTeamMember(second, team.teamId, "bob");
+	second.exec("UPDATE identity_devices SET identity_id = 'bob' WHERE device_id = 'tablet'");
+
+	// The coordinator includes Ada's tablet. Here it is Bob's, and nobody has reviewed that.
+	await decide(first, "included");
+	await turn(second, LATER());
+	expect(choices(second)).toEqual([["tablet", "excluded"]]);
+	expect(readTeamDeviceEligibility(second, team.teamId)).not.toMatchObject({
+		eligibleDeviceIds: ["tablet"],
+	});
+
+	second.exec("UPDATE identity_devices SET identity_id = 'ada' WHERE device_id = 'tablet'");
+	await readTeamRoster(on(second), team);
+	expect(choices(second)).toEqual([]);
 });
 
 it("records only what the answer says, and not what the copy has", async () => {
