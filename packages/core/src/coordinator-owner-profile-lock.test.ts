@@ -207,6 +207,31 @@ it.each(["published", "renamed"])(
 	},
 );
 
+it.each([
+	{ saved: undefined, removed: true },
+	{ saved: "https://coordinator.example", removed: false },
+])(
+	"adopts the profile with the saved address $saved and the admin secret removed: $removed",
+	({ saved, removed }) => {
+		// Arrange
+		const address = saved === undefined ? {} : { sync_coordinator_url: saved };
+		writeFileSync(
+			input.paths.configPath,
+			JSON.stringify({ ...address, sync_coordinator_admin_secret: "test-admin-secret" }),
+		);
+		// Act
+		const result = applyOwnerProfileConfig({
+			...input,
+			snapshot: ownerFileSnapshot(input.paths.configPath),
+		});
+		// Assert
+		expect(result).toEqual({ adminSecretRemoved: removed });
+		const config = JSON.parse(configText());
+		expect(config.sync_coordinator_url).toBe(input.coordinatorOrigin);
+		expect(config.sync_coordinator_admin_secret).toBe(removed ? undefined : "test-admin-secret");
+	},
+);
+
 it.each(["empty", "generic", "foreign", "unverifiable", "live", "reused PID", "inaccessible PID"])(
 	"preserves a %s lock and refuses config recovery",
 	(kind) => {

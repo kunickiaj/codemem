@@ -11,6 +11,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { withCoordinatorAddress } from "./coordinator-address-config.js";
 import { parseSshEd25519PublicKey } from "./coordinator-ed25519-key-id.js";
 import {
 	type OwnerProfileReview,
@@ -394,8 +395,13 @@ function ownerConfigMetadata(path: string, snapshot: OwnerFileSnapshot): ConfigF
 	assertOwnerFileSnapshot(path, snapshot);
 	return { mode: Number(node.mode & 0o7777n), uid: Number(node.uid), gid: Number(node.gid) };
 }
-/** Config CAS preserves every unrelated value, including nested config. DB is already committed. */
-export function applyOwnerProfileConfig(input: OwnerProfileConfigInput): void {
+/**
+ * Config CAS preserves every unrelated value, including nested config. DB is already committed.
+ * A saved admin secret stays only if the config already named this coordinator.
+ */
+export function applyOwnerProfileConfig(input: OwnerProfileConfigInput): {
+	adminSecretRemoved: boolean;
+} {
 	const path = input.paths.configPath;
 	const lockPath = `${path}.lock`;
 	const lock = acquireOwnerConfigLock(input, lockPath);
@@ -410,14 +416,16 @@ export function applyOwnerProfileConfig(input: OwnerProfileConfigInput): void {
 		const config = ownerObject(
 			JSON.parse(stripTrailingCommas(stripJsonComments(input.snapshot.text))),
 		);
+		const addressed = withCoordinatorAddress(config, input.coordinatorOrigin);
 		atomicReplaceConfigFile(
 			path,
-			`${JSON.stringify({ ...config, actor_id: input.identityId, sync_coordinator_url: input.coordinatorOrigin, sync_coordinator_group: input.groupId }, null, 2)}\n`,
+			`${JSON.stringify({ ...addressed.config, actor_id: input.identityId, sync_coordinator_group: input.groupId }, null, 2)}\n`,
 			metadata,
 			undefined,
 			verify,
 			{ followSymlink: false },
 		);
+		return { adminSecretRemoved: addressed.adminSecretRemoved };
 	} finally {
 		assertOwnerFileSnapshot(lockPath, lock);
 		unlinkSync(lockPath);

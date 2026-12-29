@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as p from "@clack/prompts";
 import {
+	ADMIN_SECRET_VARIABLE_MESSAGE,
 	connect,
 	ensureDeviceIdentity,
 	fingerprintPublicKey,
@@ -742,6 +743,88 @@ describe("sync config mutation errors", () => {
 			}
 		});
 	}
+});
+
+describe("sync connect and the saved admin secret", () => {
+	it.each([
+		{ next: "https://other.example.test", removed: true },
+		{ next: "", removed: true },
+		{ next: "https://COORD.example.test/", removed: false },
+	])("connects to '$next' with the admin secret removed: $removed", async ({ next, removed }) => {
+		// Arrange
+		const root = mkdtempSync(join(tmpdir(), "sync-connect-secret-"));
+		const configPath = join(root, "config.json");
+		writeFileSync(
+			configPath,
+			JSON.stringify({
+				sync_coordinator_url: "https://coord.example.test",
+				sync_coordinator_admin_secret: "test-admin-secret",
+			}),
+		);
+		vi.stubEnv("CODEMEM_CONFIG", join(root, "runtime.json"));
+		const warn = vi.spyOn(p.log, "warn").mockImplementation(() => {});
+		vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+		try {
+			// Act
+			await syncCommand.commands
+				.find((candidate) => candidate.name() === "connect")
+				?.parseAsync(
+					[
+						next,
+						"--confirm-coordinator-join",
+						"--config",
+						configPath,
+						"--db-path",
+						join(root, "db"),
+					],
+					{ from: "user" },
+				);
+
+			// Assert
+			const config = JSON.parse(readFileSync(configPath, "utf8"));
+			expect(config.sync_coordinator_url).toBe(next);
+			expect(config.sync_coordinator_admin_secret).toBe(removed ? undefined : "test-admin-secret");
+			const told = warn.mock.calls.some(([text]) => text.includes("admin secret was removed"));
+			expect(told).toBe(removed);
+		} finally {
+			vi.restoreAllMocks();
+			vi.unstubAllEnvs();
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("sync connect and the admin secret variable", () => {
+	it.each([
+		{ next: "https://other.example.test", warned: true },
+		{ next: "https://COORD.example.test/", warned: false },
+		{ next: "", warned: false },
+	])("connects to '$next' with a warning: $warned", async ({ next, warned }) => {
+		const root = mkdtempSync(join(tmpdir(), "sync-connect-variable-"));
+		const configPath = join(root, "config.json");
+		writeFileSync(
+			configPath,
+			JSON.stringify({ sync_coordinator_url: "https://coord.example.test" }),
+		);
+		vi.stubEnv("CODEMEM_CONFIG", join(root, "runtime.json"));
+		vi.stubEnv("CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET", "test-admin-secret");
+		const warn = vi.spyOn(p.log, "warn").mockImplementation(() => {});
+		vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+		const files = ["--config", configPath, "--db-path", join(root, "db")];
+		try {
+			await syncCommand.commands
+				.find((candidate) => candidate.name() === "connect")
+				?.parseAsync([next, "--confirm-coordinator-join", ...files], { from: "user" });
+
+			expect(JSON.parse(readFileSync(configPath, "utf8")).sync_coordinator_url).toBe(next);
+			const told = warn.mock.calls.some(([text]) => text === ADMIN_SECRET_VARIABLE_MESSAGE);
+			expect(told).toBe(warned);
+		} finally {
+			vi.restoreAllMocks();
+			vi.unstubAllEnvs();
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
 });
 
 /** A paired, bound device with sync progress in both cursor tables. */

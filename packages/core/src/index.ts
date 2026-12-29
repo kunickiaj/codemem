@@ -214,6 +214,14 @@ export {
 	readGroupAccessForInvitations,
 } from "./coordinator-actions.js";
 export {
+	ADMIN_SECRET_REMOVED_MESSAGE,
+	ADMIN_SECRET_VARIABLE_MESSAGE,
+	assertInviteKeepsSecretVariable,
+	INVITE_ADMIN_SECRET_VARIABLE_SET,
+	secretVariableGetsNewAddress,
+	withCoordinatorAddress,
+} from "./coordinator-address-config.js";
+export {
 	CoordinatorAdminRefusedError,
 	coordinatorAdminRefusedHere,
 	runWithoutCoordinatorAdmin,

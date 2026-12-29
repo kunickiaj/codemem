@@ -13,6 +13,7 @@ import { readFileSync } from "node:fs";
 
 import * as p from "@clack/prompts";
 import {
+	ADMIN_SECRET_REMOVED_MESSAGE,
 	COORDINATOR_FREE_BINDING_UNVERIFIED,
 	COORDINATOR_FREE_WITNESS_UNAVAILABLE,
 	COORDINATOR_JOIN_CONFIRMATION_REQUIRED,
@@ -39,6 +40,7 @@ import {
 	createBetterSqliteCoordinatorApp,
 	DEFAULT_COORDINATOR_DB_PATH,
 	fingerprintPublicKey,
+	INVITE_ADMIN_SECRET_VARIABLE_SET,
 } from "@codemem/core";
 import { serve as honoServe } from "@hono/node-server";
 import { Command, Option } from "commander";
@@ -119,6 +121,8 @@ function formatImportInviteError(error: unknown): string {
 			return "Another device already uses this Identity. On that device, run codemem coordinator invitation create --add-device and accept that invitation here. Then accept this invitation again.";
 		case "invite_coordinator_url_refused":
 			return "This invitation points to a coordinator address codemem does not use. Ask the owner for an invitation from an https:// coordinator.";
+		case INVITE_ADMIN_SECRET_VARIABLE_SET:
+			return "CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET is set, but this device has no saved coordinator address. Unset the variable, then run this command again.";
 		case "device_disabled":
 			return "An admin turned this device off in this coordinator group. Ask them to turn it on with codemem coordinator device enable.";
 		case "device_display_name_invalid":
@@ -325,6 +329,7 @@ function printInviteAccepted(result: Awaited<ReturnType<typeof coordinatorImport
 	p.log.success(`Invitation accepted for ${result.group_id}`);
 	p.log.message(`- coordinator: ${result.coordinator_url}`);
 	p.log.message(`- status: ${result.status}`);
+	if (result.admin_secret_removed) p.log.warn(ADMIN_SECRET_REMOVED_MESSAGE);
 	const nextSteps = ACCEPTED_NEXT_STEPS.get(result.invite_kind);
 	if (nextSteps) p.log.message(nextSteps);
 	p.outro("Coordinator config updated");

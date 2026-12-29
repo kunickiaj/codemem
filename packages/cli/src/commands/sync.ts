@@ -8,6 +8,8 @@ import net from "node:net";
 
 import * as p from "@clack/prompts";
 import {
+	ADMIN_SECRET_REMOVED_MESSAGE,
+	ADMIN_SECRET_VARIABLE_MESSAGE,
 	assertCoordinatorUrlAccepted,
 	authorTriggerWarning,
 	coordinatorJoinPairedPreview,
@@ -37,10 +39,12 @@ import {
 	resolveDbPath,
 	runSyncPass,
 	schema,
+	secretVariableGetsNewAddress,
 	staleGroups,
 	syncPassPreflight,
 	type UnappliedReport,
 	unappliedLines,
+	withCoordinatorAddress,
 } from "@codemem/core";
 import { Command, Option } from "commander";
 import { desc, eq } from "drizzle-orm";
@@ -1147,15 +1151,19 @@ addConfigOption(connectCmd);
 addDbOption(connectCmd);
 connectCmd.action(async (url: string, opts: SyncConnectOptions) => {
 	const nextUrl = url.trim();
+	let adminSecretRemoved = false;
+	let secretVariableMoved = false;
 	try {
 		// An empty URL disconnects. Any other must be one this device will use.
 		if (nextUrl) assertCoordinatorUrlAccepted(nextUrl);
 		if (!(await connectConfirmed(nextUrl, opts))) return;
 		mutateCliConfig((config) => {
 			if (!nextUrl) rememberCoordinatorBeforeDisconnect(config, opts);
-			config.sync_coordinator_url = nextUrl;
-			if (opts.group) config.sync_coordinator_group = opts.group.trim();
-			return config;
+			secretVariableMoved = secretVariableGetsNewAddress(config, nextUrl);
+			const addressed = withCoordinatorAddress(config, nextUrl);
+			adminSecretRemoved = addressed.adminSecretRemoved;
+			if (opts.group) addressed.config.sync_coordinator_group = opts.group.trim();
+			return addressed.config;
 		}, opts.config);
 	} catch (error) {
 		const message = error instanceof Error ? error.message : "Failed to configure coordinator sync";
@@ -1165,6 +1173,8 @@ connectCmd.action(async (url: string, opts: SyncConnectOptions) => {
 	}
 	p.intro("codemem sync connect");
 	p.log.success(`Coordinator: ${nextUrl}`);
+	if (adminSecretRemoved) p.log.warn(ADMIN_SECRET_REMOVED_MESSAGE);
+	if (secretVariableMoved) p.log.warn(ADMIN_SECRET_VARIABLE_MESSAGE);
 	if (opts.group) p.log.info(`Group: ${opts.group.trim()}`);
 	p.outro("Restart `codemem serve` to activate coordinator sync");
 });

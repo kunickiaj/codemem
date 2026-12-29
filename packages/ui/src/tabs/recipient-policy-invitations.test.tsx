@@ -1082,6 +1082,10 @@ it.each([
 		"This invitation points to a coordinator address codemem does not use. Ask the owner for an invitation from an https:// coordinator.",
 	],
 	[
+		"invite_admin_secret_variable_set",
+		"CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET is set for codemem, but this device has no saved coordinator address. Unset the variable, restart codemem, then review the invitation again.",
+	],
+	[
 		"recipient_identity_in_use",
 		"Another device already uses this Identity. On that device, choose Add a device and accept that invitation here. Then accept this invitation again.",
 	],
@@ -1162,6 +1166,10 @@ it.each([
 	[
 		"invite_coordinator_url_refused",
 		"This invitation points to a coordinator address codemem does not use. Ask the owner for an invitation from an https:// coordinator.",
+	],
+	[
+		"invite_admin_secret_variable_set",
+		"CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET is set for codemem, but this device has no saved coordinator address. Unset the variable, restart codemem, then review the invitation again.",
 	],
 ] as const)("shows contextual guidance for %s", async (code, guidance) => {
 	vi.mocked(api.inspectCoordinatorInvite).mockRejectedValue(new Error(code));
@@ -1257,6 +1265,38 @@ it("accepts an older connection-only code and says it shares nothing", async () 
 		/Advanced|legacy|enrollment/,
 	);
 });
+
+it.each([
+	{
+		invite: { kind: "legacy_team_invite" as const },
+		accept: "Accept invitation",
+		result: "recipient-invitation-result",
+	},
+	{
+		invite: projectShareInspection,
+		accept: "Accept Project access",
+		result: "project-share-invitation-result",
+	},
+])(
+	"says when accepting a $invite.kind removed the saved admin secret",
+	async ({ invite, accept, result }) => {
+		// Arrange
+		vi.mocked(api.inspectCoordinatorInvite).mockResolvedValue(invite);
+		vi.mocked(api.importCoordinatorInvite).mockResolvedValue({
+			status: "joined",
+			admin_secret_removed: true,
+		});
+		const dialog = await reviewInvitationCode("code");
+		await vi.waitFor(() => button(accept, dialog));
+
+		// Act
+		await act(async () => button(accept, dialog).click());
+
+		// Assert
+		await vi.waitFor(() => expect(document.getElementById(result)).not.toBeNull());
+		expect(dialog.textContent).toContain("The saved admin secret was removed");
+	},
+);
 
 it("names the next step when an older code can't be accepted and keeps retry available", async () => {
 	// Arrange: the coordinator became unreachable after the review.

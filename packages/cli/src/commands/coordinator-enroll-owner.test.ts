@@ -44,6 +44,31 @@ it("passes explicit capability without printing it and displays only verified re
 	);
 	expect([process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")]).toEqual(listeners);
 });
+it.each([{ removed: true }, { removed: false }])(
+	"says that enrollment removed the saved admin secret: $removed",
+	async ({ removed }) => {
+		// Arrange
+		mocks.enrollOwnerProfile.mockResolvedValueOnce({
+			kind: "adopted",
+			identityId: "verified-identity",
+			bindingId: "verified-binding",
+			groups: ["group"],
+			...(removed ? { adminSecretRemoved: true } : {}),
+		});
+		// Act
+		await parse([
+			"--resume",
+			"--review-digest",
+			preparedReviewDigest,
+			"--capability",
+			"private-capability",
+		]);
+		// Assert
+		expect(mocks.log.success).toHaveBeenCalledOnce();
+		const printed = JSON.stringify(mocks.log.warn.mock.calls);
+		expect(printed.includes("admin secret was removed")).toBe(removed);
+	},
+);
 it("sanitizes credential-bearing operation failures without reporting an Identity", async () => {
 	// Arrange: the operation rejects with credential-bearing exception text.
 	mocks.enrollOwnerProfile.mockRejectedValueOnce(new Error("private-capability"));

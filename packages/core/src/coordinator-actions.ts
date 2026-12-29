@@ -4,6 +4,11 @@ import {
 } from "./better-sqlite-coordinator-store.js";
 import { normalizeCoordinatorAccountLinkOrigin } from "./coordinator-account-link-receiver.js";
 import {
+	assertInviteKeepsSecretVariable,
+	isSecretVariableRefusal,
+	withCoordinatorAddress,
+} from "./coordinator-address-config.js";
+import {
 	isAdoptedCoordinatorGroup,
 	rememberAdoptedCoordinatorGroup,
 } from "./coordinator-adopted-groups.js";
@@ -183,6 +188,7 @@ function assertInviteConfigCompatibility(
 		identity?: { actorId: string; compatibleExistingActorIds: readonly string[] };
 	},
 ): void {
+	assertInviteKeepsSecretVariable(config);
 	const existingCoordinator = normalizeCoordinatorUrl(String(config.sync_coordinator_url ?? ""));
 	const incomingCoordinator = normalizeCoordinatorUrl(constraint.coordinatorUrl);
 	if (existingCoordinator && existingCoordinator !== incomingCoordinator) {
@@ -230,9 +236,12 @@ function updateInviteConfig(opts: {
 	revision: string;
 	groups: string[];
 	created: boolean;
+	/** What the acceptance result says about the saved coordinator. */
+	saved: { coordinator_url: string; admin_secret_removed?: true };
 } {
 	let previous: Record<string, unknown> = {};
 	let created = false;
+	let adminSecretRemoved = false;
 	let groups: string[] = [];
 	const result = mutateCodememConfigFile((current, outcome) => {
 		assertInviteConfigCompatibility(current, {
@@ -241,8 +250,9 @@ function updateInviteConfig(opts: {
 		});
 		previous = { ...current };
 		created = outcome.status === "missing";
-		const next = opts.enableSync ? enableInviteSync({ ...current }) : { ...current };
-		next.sync_coordinator_url = opts.coordinatorUrl;
+		const addressed = withCoordinatorAddress(current, opts.coordinatorUrl);
+		adminSecretRemoved = addressed.adminSecretRemoved;
+		const next = opts.enableSync ? enableInviteSync(addressed.config) : addressed.config;
 		if (opts.identity) {
 			next.actor_id = opts.identity.actorId;
 			next.actor_display_name = opts.identity.actorName;
@@ -260,6 +270,10 @@ function updateInviteConfig(opts: {
 		revision: result.revision,
 		groups,
 		created,
+		saved: {
+			coordinator_url: opts.coordinatorUrl,
+			...(adminSecretRemoved ? { admin_secret_removed: true } : {}),
+		},
 	};
 }
 
@@ -3099,13 +3113,7 @@ export async function coordinatorImportInviteAction(opts: {
 		recipientActorId,
 		acceptingDeviceId: deviceId,
 	});
-	const existingCoordinator = normalizeCoordinatorUrl(String(config.sync_coordinator_url ?? ""));
-	const incomingCoordinator = normalizeCoordinatorUrl(coordinatorUrl);
-	if (existingCoordinator && existingCoordinator !== incomingCoordinator) {
-		throw new Error(
-			`This device is already enrolled with coordinator ${existingCoordinator}. Multi-team joining is only supported across groups on the same coordinator.`,
-		);
-	}
+	assertInviteConfigCompatibility(config, { coordinatorUrl });
 	if (recipientInvite) {
 		const inspection = await inspectRecipientInvite(coordinatorUrl, String(payload.token));
 		await validateRecipientInviteReview({
@@ -3224,7 +3232,7 @@ export async function coordinatorImportInviteAction(opts: {
 			identityConstraint: inviteIdentityConstraint(configIdentity, config, payload, deviceId),
 		});
 	} catch (error) {
-		if (projectInvite) {
+		if (projectInvite && !isSecretVariableRefusal(error)) {
 			throw new ProjectSyncEnablementError({ cause: error });
 		}
 		throw error;
@@ -3259,8 +3267,8 @@ export async function coordinatorImportInviteAction(opts: {
 	}).catch(() => false);
 	if (recipientInvite) {
 		return {
+			...configMutation.saved,
 			group_id: response?.group_id ?? payload.group_id,
-			coordinator_url: payload.coordinator_url,
 			status: response?.status ?? null,
 			invite_kind: response?.kind ?? payload.kind,
 			identity_id: recipientActorId,
@@ -3278,8 +3286,8 @@ export async function coordinatorImportInviteAction(opts: {
 		};
 	}
 	return {
+		...configMutation.saved,
 		group_id: payload.group_id,
-		coordinator_url: payload.coordinator_url,
 		status: projectInvite ? PROJECT_INVITE_PENDING_STATUS : (response?.status ?? null),
 		...(projectInvite
 			? {

@@ -47,6 +47,7 @@ import {
 	addSyncScopeToBoundary,
 	applyPeerReplicationOps,
 	arrivedWithoutPersonSql,
+	assertInviteKeepsSecretVariable,
 	buildAuthHeaders,
 	buildBaseUrl,
 	buildDirectPeerAuthHeaders,
@@ -124,6 +125,7 @@ import {
 	getCoordinatorGroupPreference,
 	getRecipientPolicyAuthorityState,
 	getSyncResetState,
+	INVITE_ADMIN_SECRET_VARIABLE_SET,
 	type InboundScopeRejectionPeerSummary,
 	type InvitePayload,
 	inOneSnapshot,
@@ -979,6 +981,8 @@ function projectInviteAcceptanceFailure(error: unknown): {
 			"This invitation was accepted by another device. Ask the owner to create a new invitation.",
 		invite_coordinator_url_refused:
 			"This invitation points to a coordinator address codemem does not use. Ask the owner for an invitation from an https:// coordinator.",
+		invite_admin_secret_variable_set:
+			"CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET is set for codemem, but this device has no saved coordinator address. Unset the variable, restart codemem, then review the invitation again.",
 		invite_expired: "This invitation expired. Ask the owner to create a new invitation.",
 		invite_identity_conflict:
 			"This invitation does not match this Identity. Ask the owner to create a new invitation for this recipient.",
@@ -1236,6 +1240,7 @@ const SAFE_RECIPIENT_INVITE_ERRORS = new Set([
 	"device_display_name_invalid",
 	"device_display_name_required",
 	"device_display_name_too_long",
+	INVITE_ADMIN_SECRET_VARIABLE_SET,
 	"invite_already_bound",
 	"invite_coordinator_url_refused",
 	"invite_expired",
@@ -3846,6 +3851,13 @@ const COORDINATOR_RECORD_UNAVAILABLE = {
 /** Refuses an invitation to specific Projects while they're paused, before this device acts on it. */
 function refusePausedInvite(payload: InvitePayload): InvitePayload {
 	if (EXACT_PROJECT_SHARES_PAUSED && payload.operation_id) throw new ProjectSharesPausedError();
+	return payload;
+}
+
+/** Refuses an invitation whose coordinator address this device will not use or save. */
+function decodeInviteToInspect(inviteValue: string): InvitePayload {
+	const payload = refusePausedInvite(decodeInviteForImport(inviteValue));
+	assertInviteKeepsSecretVariable(readCodememConfigFile());
 	return payload;
 }
 
@@ -9188,8 +9200,7 @@ export function syncRoutes(
 		const body = await parseViewerJsonBody(c);
 		if (!body || typeof body.invite !== "string") return c.json({ error: "invite_invalid" }, 400);
 		try {
-			// Refuses an invitation whose coordinator address this device will not use.
-			const payload = refusePausedInvite(decodeInviteForImport(body.invite));
+			const payload = decodeInviteToInspect(body.invite);
 			const recipientInvite = payload.kind === "team_member" || payload.kind === "add_device";
 			if (recipientInvite) ensureStableStoreDeviceIdentity(store);
 			else ensureStableStoreIdentity(store);

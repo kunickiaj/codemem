@@ -1,6 +1,7 @@
 import { dirname, join, resolve } from "node:path";
 import * as p from "@clack/prompts";
 import {
+	ADMIN_SECRET_REMOVED_MESSAGE,
 	enrollOwnerProfile,
 	expandUserPath,
 	OwnerProfileEnrollmentError,
@@ -294,6 +295,9 @@ function showResult(
 		`Verified coordinator Identity: ${result.identityId}\nOwner binding: ${result.bindingId}`,
 		{ output: process.stderr },
 	);
+	if (result.adminSecretRemoved) {
+		p.log.warn(ADMIN_SECRET_REMOVED_MESSAGE, { output: process.stderr });
+	}
 }
 export function buildCoordinatorEnrollOwnerCommand(): Command {
 	const command = new Command("enroll")
