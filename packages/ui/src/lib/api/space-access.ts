@@ -47,7 +47,12 @@ export interface SpaceAccessPreview {
 	revision: number;
 	digest: string;
 	gains: DeviceLabel[];
+	/** Lose access for good. */
 	loses: DeviceLabel[];
+	/** Lose access because of a Team, which an admin can still undo. */
+	losesForNow: DeviceLabel[];
+	/** Lost access earlier, and can't be given it back after this change. */
+	becomesPermanent: DeviceLabel[];
 	deniedForGood: DeviceLabel[];
 	withoutAccess: DeviceLabel[];
 	/** Removed from the Space earlier, and without access whatever is chosen. */
@@ -104,6 +109,8 @@ function isPreview(value: Partial<SpaceAccessPreview>): value is SpaceAccessPrev
 		[
 			value.gains,
 			value.loses,
+			value.losesForNow,
+			value.becomesPermanent,
 			value.deniedForGood,
 			value.withoutAccess,
 			value.staysRemoved,

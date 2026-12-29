@@ -202,6 +202,46 @@ describe("Space access in an adopted group", () => {
 		expect(access()).toEqual([phone.deviceId]);
 	});
 
+	it("separates losses that a Team can undo, and earlier ones that become permanent", async () => {
+		const { laptop, phone, app } = await coordinator();
+		const lost = (permanent: boolean) => ({
+			device_id: laptop.deviceId,
+			entry_kind: "team",
+			entry_id: "team-a",
+			problem: "device_excluded",
+			permanent,
+		});
+		const reasons = [{ team_id: "team-a", problem: "device_excluded" }];
+		let permanent = false;
+		// The coordinator's own answer, with what a Team's exclusion would add to it.
+		vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+			const response = await app.request(url, init);
+			const body = (await response.clone().json()) as Record<string, unknown>;
+			if (!("becomes_permanent" in body)) return response;
+			return Response.json({
+				...body,
+				lost_access: [lost(permanent)],
+				becomes_permanent: [{ device_id: phone.deviceId, reasons }],
+			});
+		});
+
+		const forNow = await review([phone.deviceId]);
+		expect(forNow.preview).toMatchObject({
+			loses: [],
+			losesForNow: [{ name: "Laptop" }],
+			becomesPermanent: [{ name: "Phone" }],
+		});
+		permanent = true;
+		const forGood = await review([phone.deviceId]);
+		expect(forGood.preview).toMatchObject({ loses: [{ name: "Laptop" }], losesForNow: [] });
+	});
+
+	it("leaves out the warnings that the dialog's headings say", async () => {
+		const { phone } = await coordinator();
+		const { preview } = await review([phone.deviceId]);
+		expect(preview).toMatchObject({ loses: [{ name: "Laptop" }], warnings: [] });
+	});
+
 	it("gives no access to a device that this device refuses", async () => {
 		const { phone, laptop, access } = await coordinator();
 		const { edit, preview } = await review([laptop.deviceId, phone.deviceId]);

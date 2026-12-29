@@ -33,6 +33,8 @@ const PREVIEW = {
 	digest: "digest-1",
 	gains: [label("Phone")],
 	loses: [label("Laptop")],
+	losesForNow: [],
+	becomesPermanent: [],
 	deniedForGood: [label("Laptop")],
 	withoutAccess: [],
 	staysRemoved: [],
@@ -138,7 +140,9 @@ describe("changing who has access to a Space", () => {
 	it("reviews the chosen devices, says what is permanent, and saves the reviewed change", async () => {
 		await choosePhoneInsteadOfLaptop();
 		expect(mount.textContent).toContain("Gains accessPhoneid-phone");
-		expect(mount.textContent).toContain("Loses accessLaptopid-laptop");
+		expect(mount.textContent).toContain(
+			"Loses access for goodAdding one of these again won't give it access back.Laptopid-laptop",
+		);
 		expect(mount.textContent).toContain("Can't be given access to this Space againLaptopid-laptop");
 		expect(sent).toEqual([
 			[
@@ -374,5 +378,23 @@ describe("a device whose ownership record changed", () => {
 		});
 		await click("Review changes");
 		expect(sent[0]?.[1]).toMatchObject({ deviceIds: [], removeOldEntries: ["laptop"] });
+	});
+});
+
+describe("what a change to access takes away", () => {
+	it("lists losses for good, losses a Team can undo, and earlier losses apart", async () => {
+		answers[`${PATH}/preview`] = () =>
+			Response.json({
+				...PREVIEW,
+				losesForNow: [label("Tablet")],
+				becomesPermanent: [label("Desktop")],
+			});
+		await choosePhoneInsteadOfLaptop();
+		const under = (title: string) =>
+			[...mount.querySelectorAll("strong")].find((node) => node.textContent === title)
+				?.parentElement?.textContent;
+		expect(under("Loses access for good")).toContain("Laptop");
+		expect(under("Loses access because of a Team")).toContain("Tablet");
+		expect(under("Can't get this Space back after saving")).toContain("Desktop");
 	});
 });
