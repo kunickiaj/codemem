@@ -26,6 +26,7 @@ import {
  * from it, and the group is adopted. The Project's Space belongs to that group.
  */
 const SPACE = "scope-engineering";
+const OTHER_GROUP = "group-elsewhere";
 
 let directory: string;
 let db: Database;
@@ -240,7 +241,7 @@ const STILL_REFUSED: Array<[string, string, () => unknown]> = [
 			recordTeamCoordinatorLink(db, {
 				teamId,
 				coordinatorId: COORDINATOR_ID,
-				groupId: "group-elsewhere",
+				groupId: OTHER_GROUP,
 				now: NOW,
 			});
 			run("DELETE FROM policy_team_memberships WHERE identity_id = 'identity-a'");
@@ -304,11 +305,11 @@ describe("a Team from the Team setup in an adopted group", () => {
 		expect(reasons()[0]).toBe(reason);
 	});
 
-	it.each([
-		["of another group", COORDINATOR_ID, "group-elsewhere", false],
-		["of another adopted group", COORDINATOR_ID, "group-elsewhere", true],
-		["of a group with the same ID elsewhere", "https://other.example.test", GROUP_ID, true],
-	])("still refuses it in a Space %s", (_name, coordinatorUrl, groupId, adopted) => {
+	it.each<[string, string, string, boolean, string[]]>([
+		["of another group", COORDINATOR_ID, OTHER_GROUP, false, ["no_other_access", "person_removed"]],
+		["of another adopted group", COORDINATOR_ID, OTHER_GROUP, true, []],
+		["of an adopted group elsewhere", "https://other.example.test", GROUP_ID, true, []],
+	])("answers in a Space %s", (_name, coordinatorUrl, groupId, adopted, expected) => {
 		const scopeId = "scope-elsewhere";
 		insertScope(db, scopeId, groupId);
 		run(
@@ -319,7 +320,7 @@ describe("a Team from the Team setup in an adopted group", () => {
 		mapToSpace(PROJECT, scopeId);
 		if (adopted) rememberAdoptedCoordinatorGroup(db, { coordinatorUrl, groupId });
 
-		expect(reasons(LAPTOP.deviceId, scopeId)).toContain("no_other_access");
+		expect(reasons(LAPTOP.deviceId, scopeId)).toEqual(expected);
 	});
 
 	it("changes nothing for the Team's other devices", () => {
@@ -340,7 +341,7 @@ describe("a person whose removal from this Team isn't recorded", () => {
 		["nothing about it", () => {}],
 		["a removal from another Team", () => removeFrom("another-team", "identity-a")],
 		["a removal of another person", () => removeFrom(teamId, "identity-b")],
-		["a removal by another group", () => removeFrom(teamId, "identity-a", "group-elsewhere")],
+		["a removal by another group", () => removeFrom(teamId, "identity-a", OTHER_GROUP)],
 	])("stays refused in an adopted group, with %s recorded", (_name, record) => {
 		adopt(db);
 		endMembership();
