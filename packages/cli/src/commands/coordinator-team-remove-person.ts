@@ -39,6 +39,7 @@ import {
 	personName,
 	removalPreviewText,
 	spaceName,
+	teamAccessText,
 } from "./team-removal-text.js";
 
 interface Options extends ExportOptions {
@@ -152,8 +153,10 @@ function report(result: Recorded, preview: TeamMemberRemovalPreview): void {
 		p.log.warn("Somebody accepted an invitation meanwhile. Check the Team's members.", say);
 	if (!result.appliedHere)
 		p.log.warn("This device applies the removal the next time it syncs.", say);
-	const { ownEntries = null } = result;
-	if (ownEntries && ownEntries.kept.length > 0) p.log.info(keptText(ownEntries, labels), say);
+	const { ownEntries = null, teamAccess } = result;
+	const kept = ownEntries?.kept ?? [];
+	if (ownEntries && kept.length > 0) p.log.info(keptText(ownEntries, labels), say);
+	if (teamAccess !== undefined) p.log.info(teamAccessText(teamAccess, kept, labels), say);
 	if (result.state === "removed") {
 		p.log.success(`${personName(preview)} is removed.`, say);
 		return;
@@ -171,7 +174,8 @@ async function remove(request: Request, preview: TeamMemberRemovalPreview): Prom
 	const isRevoking =
 		invitations.length > 0 && (await confirmed("Revoke the Team's unused invitations too?", true));
 	const count = ownEntryDecisions.filter(({ decision }) => decision === "take_out").length;
-	const ending = count > 0 ? " and end their devices' access to these Spaces for good" : "";
+	const isEnding = count > 0 || (preview.teamAccess?.ended ?? 0) > 0;
+	const ending = isEnding ? " and end their devices' access to these Spaces for good" : "";
 	if (
 		!(await confirmed(
 			`Remove ${personName(preview)} from ${plain(preview.teamName)}${ending}? This can't be undone.`,
@@ -193,7 +197,9 @@ async function remove(request: Request, preview: TeamMemberRemovalPreview): Prom
 }
 
 function previewJson(preview: TeamMemberRemovalPreview) {
-	const { ownEntries } = preview;
+	const { ownEntries, teamAccess } = preview;
+	const ids = (devices: readonly { readonly deviceId: string }[]) =>
+		devices.map(({ deviceId }) => deviceId);
 	return {
 		team_id: preview.teamId,
 		identity_id: preview.identityId,
@@ -229,6 +235,24 @@ function previewJson(preview: TeamMemberRemovalPreview) {
 					archived_scope_ids: ownEntries.archivedSpaces.map(({ scopeId }) => scopeId),
 				}
 			: null,
+		team_access: teamAccess
+			? {
+					ended: teamAccess.ended,
+					spaces: teamAccess.spaces.map(({ scopeId, ends, throughOthers }) => ({
+						scope_id: scopeId,
+						ends: ids(ends),
+						through_other_teams: ids(throughOthers),
+					})),
+					other_teams_keep: teamAccess.otherTeamsKeep,
+					lost: teamAccess.lost.map(({ scopeId, deviceId, problems }) => ({
+						scope_id: scopeId,
+						device_id: deviceId,
+						problems,
+					})),
+					truncated: teamAccess.isTruncated,
+					shared_directly_scope_ids: teamAccess.sharedDirectly.map(({ scopeId }) => scopeId),
+				}
+			: null,
 	};
 }
 
@@ -237,7 +261,7 @@ async function reviewAndRemove(request: Request): Promise<void> {
 	const preview = await previewTeamMemberRemoval(store.db, person, context);
 	if (preview.state === "rejected" && preview.accessChecked && !options.json) {
 		const done =
-			"This person is already removed, and none of their known devices has its own access.";
+			"This person is already removed, and no Space names them or one of their known devices.";
 		return p.log.success(done, say);
 	}
 	if (preview.state === "rejected") throw refused(preview.error);
@@ -246,7 +270,8 @@ async function reviewAndRemove(request: Request): Promise<void> {
 	console.log(removalPreviewText(preview));
 	if (preview.ownEntries?.spaces.some(({ projects }) => projects === null))
 		p.log.warn(PROJECTS_UNCHECKED, say);
-	if (!process.stdin.isTTY || !process.stderr.isTTY)
+	// The preview goes to stdout. The admin has to see it to confirm the removal.
+	if (![process.stdin, process.stdout, process.stderr].every(({ isTTY }) => isTTY))
 		return p.log.info(
 			"This was a preview. Nothing was changed. Run it in a terminal to remove the person.",
 			say,

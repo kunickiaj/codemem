@@ -620,7 +620,7 @@ batch also ends the person's memberships in every active Space that names the Te
 - `POST /v1/admin/team-member-removals/preview` with the same body returns what the removal would
   end and writes nothing. An admin can repair an entry it lists, or review a device, before
   recording the removal. Afterwards it is too late.
-  **An admin device on 0.52 doesn't show this preview.**
+  The CLI and the Viewer show it before they ask. **An admin device on 0.54 or older doesn't.**
 - **A removal can be tied to its preview.** The preview returns a `digest` of every membership that
   would end and why, also of those that `lost_access` doesn't list. A request that sends it back as
   `digest` is recorded only while it would end exactly that. Otherwise it answers

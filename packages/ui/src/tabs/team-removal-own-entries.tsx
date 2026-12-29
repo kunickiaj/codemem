@@ -312,10 +312,6 @@ export function OwnEntriesOutcome({
 							<li key={choiceKey(entry)}>{where(entry)}</li>
 						))}
 					</ul>
-					<p className="small">
-						Removing someone from a Team can still end a device's access. Review each Space's access
-						to confirm who has it.
-					</p>
 				</>
 			) : null}
 		</>

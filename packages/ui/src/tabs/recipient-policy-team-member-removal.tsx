@@ -13,6 +13,7 @@ import {
 	OwnEntriesReview,
 	presetChoices,
 } from "./team-removal-own-entries";
+import { TeamAccessOutcome, TeamAccessReview } from "./team-removal-team-access";
 
 export interface TeamMemberRemovalActions {
 	preview: typeof api.previewTeamMemberRemoval;
@@ -58,7 +59,7 @@ function errorCode(cause: unknown): string {
 
 function errorMessage(cause: unknown): string {
 	if (cause instanceof api.TeamMemberRemovalApiError && cause.accessChecked)
-		return "This person was already removed, and none of their devices has its own access to a Space.";
+		return "This person was already removed, and no Space names them or one of their known devices.";
 	return (
 		ERRORS[errorCode(cause)] ?? "The removal couldn't be completed. Nothing changed. Try again."
 	);
@@ -431,10 +432,13 @@ function ReviewStep({
 			<div className="modal-body">
 				<p id="recipient-policy-team-member-removal-description">
 					{preview.alreadyRemoved
-						? `${preview.displayName} was already removed from ${teamName}, but their devices still have access to Spaces.`
+						? `${preview.displayName} was already removed from ${teamName}, but Spaces still name them or their devices.`
 						: `${preview.displayName} stops receiving ${teamName}'s Projects. This can't be undone: they can rejoin only through a new Team invitation, as a new person.`}
 				</p>
 				<DeviceList devices={preview.devices} />
+				{preview.teamAccess ? (
+					<TeamAccessReview access={preview.teamAccess} personName={preview.displayName} />
+				) : null}
 				{preview.ownEntries ? (
 					<OwnEntriesReview
 						busy={busy}
@@ -581,6 +585,13 @@ function DoneStep({
 				) : null}
 				{left && step.reviewed.ownEntries ? (
 					<OwnEntriesOutcome result={left} reviewed={step.reviewed.ownEntries} />
+				) : null}
+				{step.result.teamAccess !== undefined && step.reviewed.teamAccess ? (
+					<TeamAccessOutcome
+						ended={step.result.teamAccess}
+						kept={left?.kept ?? []}
+						reviewed={step.reviewed.teamAccess}
+					/>
 				) : null}
 				{step.result.appliedHere ? null : (
 					<p className="small">

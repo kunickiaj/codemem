@@ -194,7 +194,7 @@ describe("removing a person in an adopted group", () => {
 		const error = { error: "member_already_removed", accessChecked: true };
 		answers.preview?.push(Response.json(error, { status: 409 }));
 		await press("Check again");
-		expect(mount.textContent).toContain("none of their devices has its own access to a Space");
+		expect(mount.textContent).toContain("no Space names them or one of their known devices");
 	});
 });
 
@@ -238,15 +238,63 @@ describe("what the removal review remembers and claims", () => {
 		expect(radio("Team notes", "Remove access").checked).toBe(false);
 	});
 
-	it("doesn't say that a device not removed still has access", async () => {
-		await reviewRemoval(twoSpaces);
+	it("shows what ends through the Team, also for a device that isn't removed", async () => {
+		const casey = { deviceId: "device-casey", displayName: "Casey's laptop" };
+		const loss = {
+			scopeId: "space-Team notes",
+			deviceId: casey.deviceId,
+			problems: ["device_not_reviewed"],
+		};
+		const inSpace = (label: string) => ({ scopeId: `space-${label}`, label });
+		await reviewRemoval({
+			...twoSpaces,
+			teamAccess: {
+				ended: 2,
+				spaces: [
+					{ ...inSpace("Shared"), ends: [casey], throughOthers: [] },
+					{ ...inSpace("Two Teams"), ends: [], throughOthers: [casey] },
+				],
+				otherTeamsKeep: true,
+				lost: [{ ...loss, ...casey, label: "Team notes" }],
+				isTruncated: false,
+				sharedDirectly: [inSpace("Family")],
+			},
+		});
+		expect(mount.textContent).toContain("only the Team gives it:Shared: Casey's laptop");
+		expect(mount.textContent).toContain("another Team gives it:Two Teams: Casey's laptop");
+		expect(mount.textContent).toContain("Casey directly. This removal doesn't change that:Family");
 		act(() => radio("Team notes", "Don't remove").click());
-		answers.commit?.push(Response.json(failedInOther));
+		answers.commit?.push(
+			Response.json({
+				...failedInOther,
+				teamAccess: { ended: 2, lost: [loss], isTruncated: false },
+			}),
+		);
 		await press("Remove Casey");
 
+		expect(mount.textContent).toContain(
+			"you chose Don't remove:Casey's laptop in Team notes: a Team hasn't reviewed it",
+		);
+
 		expect(mount.textContent).toContain("Not removed, as you chose:");
-		expect(mount.textContent).toContain("Removing someone from a Team can still end");
 		expect(mount.textContent).not.toContain("Access you kept");
+	});
+
+	it("counts a loss that another Team doesn't prevent, and that can't be named", async () => {
+		const casey = { deviceId: "device-casey", displayName: "Casey's laptop" };
+		const inTwoTeams = { scopeId: "both", label: "Two Teams", ends: [], throughOthers: [casey] };
+		await reviewRemoval({
+			...twoSpaces,
+			teamAccess: {
+				ended: 1,
+				spaces: [inTwoTeams],
+				otherTeamsKeep: false,
+				lost: [],
+				isTruncated: false,
+				sharedDirectly: [],
+			},
+		});
+		expect(mount.textContent).toContain("Access also ends for good in 1 more case.");
 	});
 
 	it("tells Spaces with the same name apart by ID", async () => {

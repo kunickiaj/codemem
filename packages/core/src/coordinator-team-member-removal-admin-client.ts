@@ -24,6 +24,9 @@ const KNOWN_ERRORS = new Set([
 	"group_not_found",
 	"invalid_input",
 	"team_member_removal_unavailable",
+	"team_member_removal_changed",
+	"group_not_adopted",
+	"scope_membership_authority_unavailable",
 	"invite_not_found",
 	"invite_consumed",
 	"invite_kind_unsupported",
@@ -56,25 +59,96 @@ function invalid(): never {
 	throw new Error("team_member_removal_response_invalid");
 }
 
+/** What a removal ends, or has ended, in a group whose Spaces the coordinator manages. */
+export interface TeamRemovalAccess {
+	/** How many times a device loses access to a Space. */
+	readonly ended: number;
+	/** Why another entry of the Space doesn't keep a device's access. */
+	readonly lostAccess: readonly {
+		readonly scopeId: string;
+		readonly deviceId: string;
+		readonly problem: string;
+	}[];
+	/** The coordinator lists only the first reasons. */
+	readonly truncated: boolean;
+}
+
+/** Null for an answer that can't be read. */
+function removalAccess(value: unknown): TeamRemovalAccess | null {
+	const access = capture(value, ["ended", "lost_access", "truncated"]);
+	if (!access || !Number.isSafeInteger(access.ended) || (access.ended as number) < 0) return null;
+	if (typeof access.truncated !== "boolean" || !Array.isArray(access.lost_access)) return null;
+	const lostAccess = access.lost_access.map((item) => {
+		const loss = capture(item, ["scope_id", "device_id", "problem"]);
+		const { scope_id: scopeId, device_id: deviceId, problem } = loss ?? {};
+		return [scopeId, deviceId, problem].every((text) => typeof text === "string" && text)
+			? { scopeId: scopeId as string, deviceId: deviceId as string, problem: problem as string }
+			: null;
+	});
+	if (lostAccess.includes(null)) return null;
+	return {
+		ended: access.ended as number,
+		lostAccess: lostAccess as TeamRemovalAccess["lostAccess"],
+		truncated: access.truncated,
+	};
+}
+
+export interface TeamRemovalPreview {
+	readonly access: TeamRemovalAccess;
+	/**
+	 * Names everything that the removal would end, also what `access` doesn't list. Null from an
+	 * older coordinator, which refuses a removal that is sent with one.
+	 */
+	readonly digest: string | null;
+}
+
+/** What recording the removal would end. Writes nothing. Only an adopted group has an answer. */
+export async function coordinatorPreviewTeamMemberRemovalAction(
+	target: CoordinatorAdminTarget,
+	input: { groupId: string; teamId: string; identityId: string },
+): Promise<TeamRemovalPreview> {
+	const path = "/v1/admin/team-member-removals/preview";
+	const { status, payload } = await adminRequest(target, "POST", path, {
+		group_id: input.groupId,
+		team_id: input.teamId,
+		identity_id: input.identityId,
+	});
+	if (status !== 200) remoteFailure(status, payload);
+	const access = removalAccess(payload?.access);
+	const digest = payload?.digest ?? null;
+	if (!access || !(digest === null || (typeof digest === "string" && digest))) invalid();
+	return { access, digest };
+}
+
 /**
  * Records that the person was removed from the Team. Recording the same removal
  * again answers with the first one. Returns the removal as the coordinator
  * stores it, and whether the group is adopted: only then the answer says which
- * access has ended.
+ * access has ended. `access` is null when that part can't be read, because the
+ * removal is recorded all the same. With a preview's `digest`, the coordinator records nothing and
+ * answers `team_member_removal_changed` when the removal would now end something else.
  */
 export async function coordinatorRecordTeamMemberRemovalAction(
 	target: CoordinatorAdminTarget,
-	input: { groupId: string; teamId: string; identityId: string; removedByDeviceId: string | null },
+	input: {
+		groupId: string;
+		teamId: string;
+		identityId: string;
+		removedByDeviceId: string | null;
+		digest?: string;
+	},
 ): Promise<{
 	status: "created" | "existing";
 	removal: CoordinatorTeamMemberRemoval;
 	groupAdopted: boolean;
+	access: TeamRemovalAccess | null;
 }> {
 	const { status, payload } = await adminRequest(target, "POST", "/v1/admin/team-member-removals", {
 		group_id: input.groupId,
 		team_id: input.teamId,
 		identity_id: input.identityId,
 		removed_by_device_id: input.removedByDeviceId,
+		...(input.digest ? { digest: input.digest } : {}),
 	});
 	if (status !== 200 && status !== 201) remoteFailure(status, payload);
 	const reply = capture(payload, ["version", "status", "removal"]);
@@ -108,6 +182,7 @@ export async function coordinatorRecordTeamMemberRemovalAction(
 		status: reply.status,
 		removal: removal as unknown as CoordinatorTeamMemberRemoval,
 		groupAdopted: payload?.access !== undefined,
+		access: removalAccess(payload?.access),
 	};
 }
 

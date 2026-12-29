@@ -19,6 +19,7 @@ import {
 } from "./space-access-edit.js";
 import { SpaceAccessChangeError } from "./space-access-entries.js";
 import { teamProjectsHeldInScope } from "./team-member-removal-admission.js";
+import type { AudienceOfSpace } from "./team-removal-access.js";
 
 /*
  * The entries that devices have of their own in the Spaces of an adopted group. Removing a person
@@ -106,7 +107,7 @@ function ownersOf(db: Database, enrolled: readonly CoordinatorEnrollment[]): Own
 const ownEntries = ({ entries }: SpaceAudienceView) =>
 	entries.flatMap((entry) => (entry.kind === "device" ? [entry.deviceId] : []));
 
-interface ReadSpace {
+interface ReadSpace extends AudienceOfSpace {
 	readonly space: CoordinatorScope;
 	readonly deviceIds: readonly string[];
 }
@@ -123,7 +124,7 @@ async function readActiveSpaces(
 			groupId,
 			scopeId: space.scope_id,
 		});
-		read.push({ space, deviceIds: ownEntries(view) });
+		read.push({ space, view, deviceIds: ownEntries(view) });
 	}
 	return read;
 }
@@ -162,11 +163,18 @@ export interface OwnEntriesInput {
 const isWanted = ({ deviceIds }: OwnEntriesInput, deviceId: string) =>
 	deviceIds?.includes(deviceId) ?? true;
 
+/** The person's own entries, and every audience that was read to find them. */
+export interface PersonAccess {
+	readonly entries: OwnEntries;
+	readonly audiences: readonly AudienceOfSpace[];
+	readonly enrolled: readonly CoordinatorEnrollment[];
+}
+
 /** Finds the entries of the person's devices, and what taking them out would do. Saves nothing. */
-export async function readOwnEntries(
+export async function readPersonAccess(
 	context: SpaceAccessContext,
 	input: OwnEntriesInput,
-): Promise<OwnEntries> {
+): Promise<PersonAccess> {
 	const { groupId, teamId, identityId } = input;
 	const { db } = context;
 	const enrolled = await listEnrolled(context, groupId);
@@ -212,7 +220,7 @@ export async function readOwnEntries(
 	const unowned = new Set(
 		read.flatMap(({ deviceIds }) => deviceIds).filter((id) => !owners.has(id)),
 	);
-	return {
+	const entries: OwnEntries = {
 		spaces,
 		withoutOwner: [...unowned].sort().map((deviceId) => ({
 			...named(deviceId),
@@ -224,6 +232,7 @@ export async function readOwnEntries(
 			.filter(({ status }) => status !== "active")
 			.map(({ scope_id, label }) => ({ scopeId: scope_id, label })),
 	};
+	return { entries, audiences: read, enrolled };
 }
 
 const isSame = (a: SpaceDevice) => (b: SpaceDevice) =>

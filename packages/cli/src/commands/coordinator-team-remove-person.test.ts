@@ -7,9 +7,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
 	type AdoptedCoordinator,
 	adoptedCoordinator,
+	giveOwner,
+	storeRoster,
 } from "../../../core/src/adopted-coordinator-test-fixture.js";
 import { teamWithAda } from "../../../core/src/team-with-ada-test-fixture.js";
 import { buildCoordinatorCommand } from "./coordinator.js";
+import { removalPreviewText } from "./team-removal-text.js";
 
 const mocks = vi.hoisted(() => ({ readConfig: vi.fn(), confirm: vi.fn() }));
 vi.mock("@codemem/core", async (original) => ({
@@ -30,7 +33,8 @@ let messages: string[];
 
 function setTerminal(isTTY: boolean) {
 	vi.spyOn(process, "stdin", "get").mockReturnValue({ isTTY } as typeof process.stdin);
-	Object.defineProperty(process.stderr, "isTTY", { value: isTTY, configurable: true });
+	for (const stream of [process.stdout, process.stderr])
+		Object.defineProperty(stream, "isTTY", { value: isTTY, configurable: true });
 }
 
 beforeEach(async () => {
@@ -65,7 +69,7 @@ beforeEach(async () => {
 
 afterEach(() => {
 	process.exitCode = initialExitCode;
-	Reflect.deleteProperty(process.stderr, "isTTY");
+	for (const stream of [process.stdout, process.stderr]) Reflect.deleteProperty(stream, "isTTY");
 	vi.unstubAllGlobals();
 	vi.unstubAllEnvs();
 	vi.restoreAllMocks();
@@ -111,7 +115,7 @@ it("leaves the devices in a Space that the admin keeps, and says so", async () =
 	const text = await removePerson("--keep-space", "family");
 	expect(questions()).toHaveLength(1);
 	expect(text).toContain("Not taken out, as you chose:\n  laptop in family");
-	expect(text).toContain("can still end their access. Check each Space");
+	expect(text).toContain("Access that ended through the Team: 0");
 	expect(text).not.toContain("Kept access");
 	expect(access()).toEqual([["other"], ["laptop"]]);
 });
@@ -143,12 +147,14 @@ it("names the devices that may still have access, exits with 1, and finishes in 
 	if (send) coordinator.fetch.mockImplementation(send);
 	process.exitCode = undefined;
 	const again = await removePerson();
-	expect(again).toContain("Ada is already removed from Core, but still has access to Spaces.");
+	expect(again).toContain(
+		"Ada is already removed from Core, but Spaces still name them or their devices.",
+	);
 	expect(again).toContain("Ada is removed.");
 	expect(process.exitCode).toBeUndefined();
 	expect(access()).toEqual([["other"], []]);
 
-	expect(await removePerson()).toContain("none of their known devices has its own access");
+	expect(await removePerson()).toContain("no Space names them or one of their known devices");
 	expect(process.exitCode).toBeUndefined();
 });
 
@@ -189,6 +195,44 @@ it("only shows the preview without a terminal", async () => {
 	expect(access()).toEqual(UNCHANGED);
 });
 
+it("asks nothing when the preview goes somewhere else than the terminal", async () => {
+	Object.defineProperty(process.stdout, "isTTY", { value: false, configurable: true });
+	expect(await removePerson()).toContain("This was a preview.");
+	expect(mocks.confirm).not.toHaveBeenCalled();
+	expect(access()).toEqual(UNCHANGED);
+});
+
+it("says what the removal itself ends, also where the admin keeps the device", async () => {
+	const { db } = coordinator;
+	const sharing = { groupId: GROUP, teamId: team };
+	giveOwner(coordinator, "other", "ada");
+	db.prepare("INSERT INTO coordinator_team_group_bindings VALUES (?, ?, 'then', 'admin')").run(
+		team,
+		GROUP,
+	);
+	await storeRoster(coordinator, sharing, {
+		deviceMode: "reviewed_allowlist",
+		people: ["ada"],
+		choices: { other: "included" },
+	});
+	db.exec("DELETE FROM coordinator_space_audience_entries WHERE subject_id = 'other'");
+	const share = db.prepare(
+		"INSERT INTO coordinator_space_audience_entries VALUES (?, ?, ?, NULL, NULL)",
+	);
+	for (const scopeId of ["work", "family"]) share.run(scopeId, "team", team);
+	giveOwner(coordinator, "laptop", "ada");
+
+	const text = await removePerson("--keep-space", "family");
+
+	expect(text).toContain("because only the Team gives it:\n  work: other");
+	expect(text).toContain("fix this first:\n  laptop in family: a Team hasn't reviewed it");
+	expect(text).toContain("Access that ended through the Team: 3");
+	expect(text).toContain(
+		"although you kept it in the Space:\n  laptop in family: a Team hasn't reviewed it",
+	);
+	expect(access()).toEqual([[], []]);
+});
+
 it("prints the preview as JSON", async () => {
 	expect(JSON.parse(await removePerson("--json"))).toEqual({
 		team_id: team,
@@ -223,6 +267,14 @@ it("prints the preview as JSON", async () => {
 			without_owner: [{ device_id: "other", scope_ids: ["work"] }],
 			archived_scope_ids: [],
 		},
+		team_access: {
+			ended: 0,
+			spaces: [],
+			other_teams_keep: true,
+			lost: [],
+			truncated: false,
+			shared_directly_scope_ids: [],
+		},
 	});
 	expect(access()).toEqual(UNCHANGED);
 });
@@ -240,6 +292,30 @@ it("doesn't let the person of the config given with --config remove themselves",
 	expect(mocks.confirm).not.toHaveBeenCalled();
 	expect(process.exitCode).toBe(1);
 	expect(access()).toEqual(UNCHANGED);
+});
+
+it("counts a loss that another Team doesn't prevent, and that can't be named", () => {
+	const laptop = { deviceId: "laptop", displayName: "Laptop" };
+	const text = removalPreviewText({
+		state: "ready",
+		teamId: "team",
+		identityId: "ada",
+		teamName: "Core",
+		displayName: "Ada",
+		devices: [laptop],
+		pendingInvitations: [],
+		expectedDigest: "digest",
+		teamAccess: {
+			ended: 1,
+			spaces: [{ scopeId: "both", label: "Both", ends: [], throughOthers: [laptop] }],
+			otherTeamsKeep: false,
+			lost: [],
+			isTruncated: false,
+			sharedDirectly: [],
+		},
+	});
+	expect(text).toContain("May keep access");
+	expect(text).toContain("Access also ends for good in 1 more case.");
 });
 
 it("shows the Projects filed in each Space, without control characters", async () => {

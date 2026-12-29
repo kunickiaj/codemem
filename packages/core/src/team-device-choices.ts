@@ -18,7 +18,7 @@ import {
 	type OwnEntries,
 	type OwnEntriesResult,
 	type OwnEntryDecision,
-	readOwnEntries,
+	readPersonAccess,
 	takeOutOwnEntries,
 } from "./own-space-entries.js";
 import { scopeDeviceRefusals } from "./scope-device-admission.js";
@@ -368,7 +368,7 @@ async function excludedEntries(
 		const deviceIds = excluded
 			.filter((device) => device.identityId === identityId)
 			.map(({ deviceId }) => deviceId);
-		const entries = await readOwnEntries(context, { ...team, identityId, deviceIds });
+		const { entries } = await readPersonAccess(context, { ...team, identityId, deviceIds });
 		if (entries.spaces.length > 0) found.push({ identityId, deviceIds, entries });
 	}
 	return found;

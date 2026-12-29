@@ -69,6 +69,7 @@ function app(options: { adminSecret?: string } = {}) {
 				removed_at: NOW,
 			},
 			groupAdopted: false,
+			access: null,
 		})),
 		revokeInvitation: vi.fn(async () => "revoked" as const),
 		readGroupAccess: vi.fn(async () => "open" as const),
