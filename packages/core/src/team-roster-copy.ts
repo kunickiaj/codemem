@@ -35,8 +35,14 @@ import { recordTeamMember } from "./team-member-record.js";
 import {
 	teamCoordinatorLinkState,
 	teamMemberRemovalLinkKey,
+	teamMemberRemovalsForDevice,
 } from "./team-member-removal-lookup.js";
-import { type TeamDevice, type TeamDeviceDecision, teamDevices } from "./team-roster-devices.js";
+import {
+	isOwned,
+	type TeamDevice,
+	type TeamDeviceDecision,
+	teamDevices,
+} from "./team-roster-devices.js";
 
 /** Below the service's usual turn of 2 minutes, so that every such turn asks again. */
 const READ_AGAIN_AFTER_MS = 90_000;
@@ -200,6 +206,36 @@ function recordReviews(
 	return true;
 }
 
+const DEVICES_OF_SQL = `SELECT device.device_id AS deviceId, choice.decision
+	FROM identity_devices AS device
+	LEFT JOIN policy_team_device_decisions AS choice
+	  ON choice.device_id = device.device_id AND choice.team_id = ?
+	WHERE device.identity_id = ? AND device.status = 'active'`;
+
+/**
+ * Whether adding the person would let a device through that this device refuses, although the
+ * coordinator doesn't say that it is theirs. A member's devices count as this device has them.
+ */
+export function admitsDisputedDevice(
+	db: Database,
+	{ teamId, devices }: TeamRosterAccessView,
+	identityId: string,
+): boolean {
+	const agreed = new Set(
+		devices.flatMap((each) =>
+			isOwned(each) && each.identityId === identityId ? [each.deviceId] : [],
+		),
+	);
+	const isRefusedNow = takesAllDevices(db, teamId)
+		? ({ deviceId }: { deviceId: string }) => teamMemberRemovalsForDevice(db, deviceId).length > 0
+		: ({ decision }: { decision: string | null }) => decision === "included";
+	const theirs = db.prepare(DEVICES_OF_SQL).all(teamId, identityId) as {
+		deviceId: string;
+		decision: string | null;
+	}[];
+	return theirs.some((device) => !agreed.has(device.deviceId) && isRefusedNow(device));
+}
+
 /**
  * Brings this device's Team records up to the roster. It adds each person whom this device knows
  * and hasn't recorded as removed, and takes over the device choices. A roster older than the
@@ -212,7 +248,8 @@ function recordRoster(db: Database, view: TeamRosterAccessView): void {
 	if (recorded !== null && revision < recorded) return;
 	const removed = new Set(view.removedIdentityIds);
 	for (const identityId of contents.memberIdentityIds)
-		if (!removed.has(identityId)) recordTeamMember(db, teamId, identityId);
+		if (!removed.has(identityId) && !admitsDisputedDevice(db, view, identityId))
+			recordTeamMember(db, teamId, identityId);
 	if (takesAllDevices(db, teamId)) recordExclusions(db, view, contents);
 	else if (!recordReviews(db, view, contents)) return;
 	db.prepare(MARK_RECORDED_SQL).run({ teamId, revision: `${FROM_ROSTER}${revision}` });

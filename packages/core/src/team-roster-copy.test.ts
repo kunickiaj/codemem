@@ -19,15 +19,19 @@ import {
 	giveOwner,
 	storeRoster,
 } from "./adopted-coordinator-test-fixture.js";
+import type { TeamRosterAccessView } from "./coordinator-access-edit-client.js";
 import { rememberAdoptedCoordinatorGroup } from "./coordinator-adopted-groups.js";
 import { connect, type Database } from "./db.js";
+import { deterministicPolicyTeamId } from "./recipient-policy-identifiers.js";
+import { isScopeDeviceAdmissionRefused } from "./scope-device-admission.js";
 import { reviewSpaceAccess, saveSpaceAccess } from "./space-access-edit.js";
 import { reviewTeamDeviceChoices, saveTeamDeviceChoices } from "./team-device-choices.js";
 import { readTeamDeviceEligibility } from "./team-device-eligibility-read.js";
 import { recordTeamMember } from "./team-member-record.js";
+import { applyTeamMemberRemovals } from "./team-member-removal-policy.js";
 import { commitTeamMemberRemoval, previewTeamMemberRemoval } from "./team-member-removal-review.js";
 import { linkTeamToCoordinatorGroup } from "./team-member-removal-test-fixtures.js";
-import { bindDevice, insertActor } from "./team-recovery-test-fixtures.js";
+import { bindDevice, insertActor, insertScope } from "./team-recovery-test-fixtures.js";
 import {
 	keepTeamRoster,
 	readTeamRoster,
@@ -371,6 +375,80 @@ it("keeps a device out that this device has with somebody else, until both agree
 	second.exec("UPDATE identity_devices SET identity_id = 'ada' WHERE device_id = 'tablet'");
 	await readTeamRoster(on(second), team);
 	expect(choices(second)).toEqual([]);
+});
+
+const PROJECT = "https://git.example.invalid/team/project.git";
+const HELD = "space-held";
+
+/** Ada was removed from another Team, whose Project this Team has too. */
+function refuseAda(db: Database) {
+	const group = { coordinatorId: coordinator.target.remoteUrl, groupId: GROUP };
+	knowAnotherTeam(db);
+	const other = deterministicPolicyTeamId("team-b");
+	const share = db.prepare(
+		`INSERT INTO project_recipients(canonical_project_identity, recipient_kind, recipient_id, status,
+		 provenance, policy_revision, migration_state, idempotency_key, created_at, updated_at)
+		 VALUES ('${PROJECT}', 'team', ?, 'active', 'test', 'r', 'user_managed', ?, 'then', 'then')`,
+	);
+	for (const teamId of [team.teamId, other]) share.run(teamId, `share-${teamId}`);
+	// Of a group that nobody adopted, so that this device decides.
+	insertScope(db, HELD, "group-other");
+	db.exec(`INSERT INTO project_scope_mappings(workspace_identity, project_pattern, scope_id, priority,
+		source, created_at, updated_at)
+		VALUES ('${PROJECT}', '${PROJECT}', '${HELD}', 0, 'user', 'then', 'then')`);
+	const removal = { group_id: GROUP, team_id: other, identity_id: "ada", removed_at: "then" };
+	const removals = [{ ...removal, removal_seq: 1, removed_by_device_id: null }];
+	applyTeamMemberRemovals(db, { ...group, removals, now: "then" });
+}
+
+const refuses = (deviceId: string) =>
+	isScopeDeviceAdmissionRefused(second, { scopeId: HELD, deviceId });
+
+type Row = TeamRosterAccessView["devices"][number];
+
+it.each<[string, (tablet: Row) => Row[]]>([
+	["with somebody else", (tablet) => [{ ...tablet, identityId: "bob" }]],
+	["with nobody", (tablet) => [{ ...tablet, identityId: null, ownershipBindingId: null }]],
+	["without an ownership record", (tablet) => [{ ...tablet, ownershipBindingId: null }]],
+	["not at all", () => []],
+])("keeps refusing a device that the coordinator has %s", async (_what, change) => {
+	second.exec("UPDATE policy_teams SET device_eligibility_mode = 'person_all_devices'");
+	refuseAda(second);
+	expect(refuses("tablet")).toBe(true);
+	await addAda(first);
+	const view = await readTeamRoster(on(first), team);
+	const devices = view.devices.flatMap((row) => (row.deviceId === "tablet" ? change(row) : [row]));
+	const readAt = new Date().toISOString();
+
+	keepTeamRoster(on(second), { view: { ...view, devices }, readAt });
+	expect(refuses("tablet")).toBe(true);
+
+	keepTeamRoster(on(second), { view, readAt });
+	expect(refuses("tablet")).toBe(false);
+});
+
+it("doesn't let an earlier inclusion count for a device that the coordinator has elsewhere", async () => {
+	await addAda(first);
+	const view = await readTeamRoster(on(first), team);
+	const devices = view.devices.map((row) =>
+		row.deviceId === "tablet" ? { ...row, identityId: "bob" } : row,
+	);
+	second
+		.prepare(
+			`INSERT INTO policy_team_device_decisions(team_id, device_id, decision, assignment_version,
+			 provenance, revision, created_at, updated_at)
+			 VALUES (?, 'tablet', 'included', (SELECT assignment_version FROM identity_devices
+			 WHERE device_id = 'tablet'), 'test', 'by hand', 'then', 'then')`,
+		)
+		.run(team.teamId);
+	const eligible = () => readTeamDeviceEligibility(second, team.teamId);
+	const readAt = new Date().toISOString();
+
+	keepTeamRoster(on(second), { view: { ...view, devices }, readAt });
+	expect(eligible()).toMatchObject({ eligibleDeviceIds: [] });
+
+	keepTeamRoster(on(second), { view, readAt });
+	expect(eligible()).toMatchObject({ eligibleDeviceIds: ["tablet"] });
 });
 
 it("records only what the answer says, and not what the copy has", async () => {
