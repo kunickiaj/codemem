@@ -37,6 +37,9 @@ import { type TeamDevice, type TeamDeviceDecision, teamDevices } from "./team-ro
 /** Below the service's usual turn of 2 minutes, so that every such turn asks again. */
 const READ_AGAIN_AFTER_MS = 90_000;
 
+/** How long one turn may ask. The service has more to do in it, and the next turn goes on. */
+const TURN_MS = 20_000;
+
 export interface TeamRosterContext {
 	readonly target: AccessAdminTarget;
 	readonly db: Database;
@@ -86,7 +89,7 @@ export function readTeamRosterCopies(db: Database, coordinatorUrl: string): Team
 		const stored = JSON.parse(readFileSync(path, "utf8")) as Partial<Stored>;
 		if (stored.coordinator !== coordinatorOf(coordinatorUrl)) return [];
 		if (stored.deviceId !== localDeviceId(db) || !Array.isArray(stored.teams)) return [];
-		return stored.teams.every(isCopy) ? stored.teams : [];
+		return stored.teams.filter(isCopy);
 	} catch {
 		return [];
 	}
@@ -129,12 +132,25 @@ function choiceFor(
 	return theirs?.state === "included" && theirs.identityId === identityId ? "included" : null;
 }
 
+/** Team records go by the Team's ID alone, so a Team of another group here isn't the same one. */
+function isOfAnotherGroup(db: Database, coordinatorUrl: string, team: TeamAccessTarget): boolean {
+	const link = teamCoordinatorLinkState(db, team.teamId);
+	if (link.state === "none") return false;
+	if (link.state === "conflict") return true;
+	const here = teamMemberRemovalLinkKey(link.coordinatorId, link.groupId);
+	return here !== teamMemberRemovalLinkKey(coordinatorUrl, team.groupId);
+}
+
+const RECORDED_SINCE_SQL = `SELECT device_id FROM policy_team_device_decisions
+	WHERE team_id = ? AND updated_at > ? AND updated_at <= ?`;
+
 /**
  * Brings this device's Team records up to the roster. It adds each person whom this device knows
  * and hasn't recorded as removed, and takes over the device choices. A Team that this device
- * doesn't have, or that a recovery holds, is left as it is.
+ * doesn't have, or that a recovery holds, is left as it is. A choice that was recorded after the
+ * coordinator was asked stays, because the answer can be older.
  */
-function recordRoster(db: Database, view: TeamRosterAccessView): void {
+function recordRoster(db: Database, { view, readAt }: TeamRosterCopy): void {
 	const { contents, teamId } = view;
 	if (!contents) return;
 	const removed = new Set(view.removedIdentityIds);
@@ -143,7 +159,10 @@ function recordRoster(db: Database, view: TeamRosterAccessView): void {
 	const listing = listTeamReviewDevices(db, teamId);
 	if (listing.state !== "listed") return;
 	const { devices } = teamDevices(view, contents);
+	const now = new Date().toISOString();
+	const since = new Set(db.prepare(RECORDED_SINCE_SQL).pluck().all(teamId, readAt, now));
 	for (const device of listing.devices) {
+		if (since.has(device.deviceId)) continue;
 		const decision = choiceFor(device, contents, devices);
 		if (!decision || decision === device.decision) continue;
 		const { deviceId, assignmentVersion } = device;
@@ -151,27 +170,37 @@ function recordRoster(db: Database, view: TeamRosterAccessView): void {
 	}
 }
 
+/** The answer with the removals that were read before, which can't be undone. */
+function withKeptRemovals(answer: TeamRosterCopy, kept: TeamRosterCopy | undefined) {
+	if (!kept) return answer;
+	const removed = [...answer.view.removedIdentityIds, ...kept.view.removedIdentityIds];
+	return { ...answer, view: { ...answer.view, removedIdentityIds: [...new Set(removed)].sort() } };
+}
+
 /**
- * Keeps an answer about a Team, unless a newer one is kept already. The transaction also keeps
- * another process from replacing the file in between.
+ * Keeps an answer about a Team. When a newer one is kept already, only its removals count. The
+ * transaction also keeps another process from replacing the file in between.
  */
 export function keepTeamRoster({ db, target }: TeamRosterContext, answer: TeamRosterCopy): void {
 	const keep = db.transaction(() => {
 		const copies = readTeamRosterCopies(db, target.remoteUrl);
 		const isThis = isSameTeam(answer.view);
 		const kept = copies.find(isThis);
-		if (kept && isOutdated(answer, kept, new Date().toISOString())) return;
-		// A removal can't be undone, so one that was read once stays.
-		const removed = [...answer.view.removedIdentityIds, ...(kept?.view.removedIdentityIds ?? [])];
-		const view = { ...answer.view, removedIdentityIds: [...new Set(removed)].sort() };
-		recordRoster(db, view);
+		const isOld = kept !== undefined && isOutdated(answer, kept, new Date().toISOString());
+		const copy = isOld ? withKeptRemovals(kept, answer) : withKeptRemovals(answer, kept);
+		if (!isOfAnotherGroup(db, target.remoteUrl, answer.view)) recordRoster(db, copy);
 		const path = storedPath(db);
 		if (!path) return;
-		writeCopies(path, {
+		const stored = {
 			coordinator: coordinatorOf(target.remoteUrl),
 			deviceId: target.device.deviceId,
-			teams: [...copies.filter((copy) => !isThis(copy)), { view, readAt: answer.readAt }],
-		});
+			teams: [...copies.filter((each) => !isThis(each)), copy],
+		};
+		try {
+			writeCopies(path, stored);
+		} catch {
+			// The records above don't depend on the file. The next read writes it again.
+		}
 	});
 	keep.immediate();
 }
@@ -216,25 +245,39 @@ function teamsOfGroup(db: Database, coordinatorUrl: string, groupId: string): st
 const stopsTurn = (error: unknown) =>
 	!(error instanceof CoordinatorAccessEditError) || error.status === 0 || error.status === 429;
 
+/** The Teams of the adopted groups whose copy is missing or old. */
+function dueTeams(
+	{ db, target }: TeamRosterContext,
+	groupIds: readonly string[],
+	now: Date,
+): TeamAccessTarget[] {
+	const coordinatorUrl = target.remoteUrl;
+	const isDue = (team: TeamAccessTarget) => {
+		const kept = readTeamRosterCopy(db, coordinatorUrl, team);
+		const age = kept ? now.getTime() - Date.parse(kept.readAt) : -1;
+		return age < 0 || age >= READ_AGAIN_AFTER_MS;
+	};
+	return groupIds
+		.filter((groupId) => isAdoptedCoordinatorGroup(db, { coordinatorUrl, groupId }))
+		.flatMap((groupId) =>
+			teamsOfGroup(db, coordinatorUrl, groupId).map((teamId) => ({ groupId, teamId })),
+		)
+		.filter(isDue);
+}
+
 /** The service's turn: asks again about each Team of the adopted groups. It never throws. */
 export async function refreshDueTeamRosters(
 	context: TeamRosterContext,
 	groupIds: readonly string[],
 	now: Date = new Date(),
 ): Promise<void> {
-	const { db, target } = context;
-	const coordinatorUrl = target.remoteUrl;
+	const deadline = Date.now() + TURN_MS;
 	try {
-		for (const groupId of groupIds) {
-			if (!isAdoptedCoordinatorGroup(db, { coordinatorUrl, groupId })) continue;
-			for (const teamId of teamsOfGroup(db, coordinatorUrl, groupId)) {
-				const kept = readTeamRosterCopy(db, coordinatorUrl, { groupId, teamId });
-				const age = kept ? now.getTime() - Date.parse(kept.readAt) : -1;
-				if (age >= 0 && age < READ_AGAIN_AFTER_MS) continue;
-				await readTeamRoster(context, { groupId, teamId }).catch((error: unknown) => {
-					if (stopsTurn(error)) throw error;
-				});
-			}
+		for (const team of dueTeams(context, groupIds, now)) {
+			if (Date.now() > deadline) return;
+			await readTeamRoster(context, team).catch((error: unknown) => {
+				if (stopsTurn(error)) throw error;
+			});
 		}
 	} catch {
 		// The next turn tries again.
