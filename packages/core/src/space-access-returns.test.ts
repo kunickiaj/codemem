@@ -9,6 +9,7 @@ import {
 	adoptedCoordinator,
 	decideInTeam,
 	giveOwner,
+	storeRoster,
 } from "./adopted-coordinator-test-fixture.js";
 import { coordinatorReadSpaceAudienceAction } from "./coordinator-access-edit-client.js";
 import { reviewSpaceAccess, saveSpaceAccess } from "./space-access-edit.js";
@@ -243,6 +244,39 @@ describe("devices that stay out", () => {
 			code: "device_refused_here",
 		});
 		expect(members()).toEqual(["laptop"]);
+	});
+
+	it("stops when somebody changes an added Team during the review", async () => {
+		await phoneThroughTeam([]);
+		giveOwner(coordinator, "tablet", "ada");
+		endAccess("phone");
+		const send = coordinator.fetch.getMockImplementation();
+		let isChanged = false;
+		coordinator.fetch.mockImplementation(async (url, init) => {
+			if (!isChanged && String(init.body).includes("returning_devices")) {
+				isChanged = true;
+				await storeRoster(coordinator, TEAM, { people: ["phone-person", "ada"] });
+			}
+			return (await send?.(url, init)) as Response;
+		});
+		await expect(review({ addTeamIds: ["team-a"] })).rejects.toMatchObject({
+			code: "team_changed",
+			subjectId: "team-a",
+		});
+	});
+
+	it("calls a save unknown when the answer names other returning devices", async () => {
+		endAccess("phone");
+		const reviewed = await review({ addDeviceIds: ["phone"] });
+		const send = coordinator.fetch.getMockImplementation();
+		coordinator.fetch.mockImplementation(async (url, init) => {
+			const response = (await send?.(url, init)) as Response;
+			if (!url.endsWith("/reviewed-projects")) return response;
+			return Response.json({ ...((await response.json()) as object), returning: [] });
+		});
+		expect(await saveSpaceAccess(context(), reviewed, CONFIRMED)).toMatchObject([
+			{ state: "unknown", error: { code: "coordinator_response_invalid" } },
+		]);
 	});
 
 	it("saves nothing when the device loses the Space once more after the review", async () => {
