@@ -143,7 +143,7 @@ const REFUSAL_COPY: Record<DeviceRebindNotice, [string, string]> = {
 	device_already_bound: ["This device already switched", "A device can switch accounts only once."],
 	account_not_linked: [
 		"This Google account isn’t set up",
-		"Link this Google account from a device that uses the Identity you want, then try again.",
+		"Return to Codemem to link it to this device’s Identity. To move this device to another Identity, first link the account on a device that uses it.",
 	],
 	already_this_identity: [
 		"Already using this account",

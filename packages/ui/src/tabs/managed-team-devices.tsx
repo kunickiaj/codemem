@@ -48,7 +48,7 @@ interface Review {
 const entryKey = ({ spaceId, deviceId }: { spaceId: string; deviceId: string }) =>
 	JSON.stringify([spaceId, deviceId]);
 
-const messageFor = (cause: unknown) =>
+export const messageFor = (cause: unknown) =>
 	cause instanceof SpaceAccessError
 		? cause.message
 		: "Couldn't finish the request. Reload the page to see who has access now.";
@@ -382,7 +382,12 @@ function saveLabel(review: Review): string {
 	return review.takeOut.size > 0 ? "Save and remove direct access" : "Save";
 }
 
-function ReviewPanel({ review, state, team }: ReviewProps & { team: ManagedTeam }) {
+export function ReviewPanel({
+	review,
+	state,
+	team,
+	saveText = saveLabel(review),
+}: ReviewProps & { team: ManagedTeam; saveText?: string }) {
 	const { addIdentityId, preview, upgraded } = review;
 	const heading = useRef<HTMLHeadingElement>(null);
 	useEffect(() => {
@@ -452,7 +457,7 @@ function ReviewPanel({ review, state, team }: ReviewProps & { team: ManagedTeam 
 					onClick={() => void state.save()}
 					type="button"
 				>
-					{saveLabel(review)}
+					{saveText}
 				</button>
 			</div>
 		</div>

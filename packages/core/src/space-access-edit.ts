@@ -66,6 +66,8 @@ export interface SpaceAccessReview {
 	readonly projects: readonly FiledProject[] | null;
 	/** Devices whose own entry a new Team or person replaces. */
 	readonly replacedDeviceIds: readonly string[];
+	/** Covered as well, but the change says that they keep their own entry. */
+	readonly keptCoveredDeviceIds: readonly string[];
 	/**
 	 * Devices that keep an entry of their own next to a new Team or person. Removing somebody from
 	 * the Team doesn't end that access. Empty when the change adds neither.
@@ -268,7 +270,7 @@ async function reviewSpace(
 	if (asksNothing && !(addsBack && addsLostDevice(view, change)))
 		throw new SpaceAccessChangeError("nothing_to_change", change.scopeId);
 	const { planned, preview } = await planAndPreview(target, view, change, addsBack);
-	const { edit, isUnchanged, newDeviceIds, replacedDeviceIds } = planned;
+	const { edit, isUnchanged, newDeviceIds, replacedDeviceIds, keptCoveredDeviceIds } = planned;
 	const unchecked = uncheckedTeam(view, preview, change);
 	if (unchecked)
 		throw new SpaceAccessChangeError("coordinator_outdated", change.scopeId, unchecked);
@@ -283,6 +285,7 @@ async function reviewSpace(
 		preview,
 		projects: preview.projects,
 		replacedDeviceIds,
+		keptCoveredDeviceIds,
 		keptOwnEntries: addsPeople ? keptOwnEntries(view, edit) : [],
 		changedTeamIds: [...teamIds, ...(change.removeTeamIds ?? [])],
 		addedTeams: preview.teams

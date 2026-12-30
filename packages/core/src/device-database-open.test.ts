@@ -17,6 +17,8 @@ const reviewedConstructors: Record<string, string> = {
 	"core/src/coordinator-auth-schema-operator.ts": "Upgrades a selected coordinator database.",
 	"core/src/coordinator-legacy-owner-resolution-upgrade.ts":
 		"Upgrades a selected coordinator database.",
+	"viewer-server/src/device-harness/relay-host.ts":
+		"Opens the coordinator database of the device model test.",
 };
 
 const packagesRoot = join(import.meta.dirname, "..", "..");

@@ -23,8 +23,13 @@ import { connectUpgraded } from "../../../core/src/db.js";
 import { HeldPullWaits } from "../../../core/src/held-pull-waits.js";
 import { memoryWrittenHere } from "../../../core/src/memory-copy-provenance.js";
 import { REPOSITORY_IDENTITY_METADATA_KEY } from "../../../core/src/project.js";
+import type { RelayGroupClientConfig } from "../../../core/src/relay-client-config.js";
+import { simulatedRelayPairPacing } from "../../../core/src/relay-pair-pacing-test-fixtures.js";
 import { runTickOnce } from "../../../core/src/sync-daemon.js";
+import { maintainSyncReachability } from "../../../core/src/sync-reachability-pass.js";
+import { pruneReplicationOps } from "../../../core/src/sync-replication.js";
 import type { PairingPayload } from "../../../core/src/sync-transport-evidence.js";
+import { createViewerRelayReachability } from "../relay-reachability.js";
 import { createSyncApp } from "../sync-app.js";
 import { createGuardedSyncServer, createSyncListenerLimiter } from "../sync-listener-guard.js";
 import { serveChannel } from "./process-channel.js";
@@ -48,6 +53,36 @@ process.env.CODEMEM_CONFIG = join(spec.dir, "config.json");
 
 const store = openStore();
 const heldPulls = new HeldPullWaits();
+
+let relayConfig: RelayGroupClientConfig | null = null;
+/** The relay clients as `serve` builds them, without the real seconds they wait between two connections. */
+const relay = createViewerRelayReachability({
+	store,
+	keysDir,
+	allowLoopback: true,
+	resolveGroup: async (_db, groupId) =>
+		relayConfig
+			? { status: "ready", config: relayConfig }
+			: { status: "disabled", groupId, reason: "relay_opt_out" },
+	pairPacingByGroup: new Map([[spec.group, simulatedRelayPairPacing().pairPacing]]),
+	log: (message) => console.error(message),
+});
+
+async function useRelay(config: RelayGroupClientConfig | null): Promise<void> {
+	relayConfig = config;
+	await relay?.refresh();
+	const clients = relay?.reachability.clients() ?? [];
+	await Promise.all(clients.map((client) => maintainSyncReachability({ relay: client })));
+}
+
+/** Retention goes by age. The size limit deletes the same entries without moving the clock by weeks. */
+function prune(): void {
+	const spaces = store.db.prepare("SELECT DISTINCT scope_id FROM replication_ops").pluck().all();
+	for (const scopeId of spaces as (string | null)[])
+		pruneReplicationOps(store.db, { scopeId, maxSizeBytes: 1 });
+	const left = store.db.prepare("SELECT COUNT(*) FROM replication_ops").pluck().get();
+	if (spaces.length === 0 || left !== 0) throw new Error(`${spec.id} pruned nothing, or not all`);
+}
 
 /** The first open gives the device its id and key pair. Later ones find them. */
 function openStore(): MemoryStore {
@@ -274,13 +309,17 @@ await serveChannel<DeviceCommand>((command) => {
 			return duplicate(command);
 		case "removeDuplicate":
 			return removeDuplicate(command);
+		case "prune":
+			return prune();
+		case "relay":
+			return useRelay(command.config);
 		case "pass":
 			return runTickOnce(
 				dbPath,
 				keysDir,
 				store.scanner,
 				undefined,
-				undefined,
+				relay?.reachability,
 				undefined,
 				heldPulls,
 			);

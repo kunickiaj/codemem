@@ -216,8 +216,8 @@ anything, and on a filesystem without hard links it asks for a configured key in
   reach each other but still exchange no memories.
 - Giving a Project you have never shared to a Team or a person in **Projects → Update sharing** now sets it up for
   sharing, as **Share exact Projects** does. Before, the recipient was saved but nothing synced. Projects refuses
-  the change, and saves nothing, when the Project has no Git remote, when its details already keep its memories
-  somewhere else, when its sharing setup is already used by a different Project, or when the device manages more
+  the change, and saves nothing, when the Project has no Git remote, when its settings already send its memories
+  somewhere else, when the Space for sharing it already holds a different Project, or when the device manages more
   than one coordinator group. See the [Sharing guide](sharing-guide.md).
 - **Share exact Projects** now refuses a Project with no Git remote, as **Projects → Update sharing** does. Before,
   the invitation was sent but none of the Project's memories reached the recipient. The review's existing-memory
@@ -958,7 +958,7 @@ To link an account:
 
 The card starts Google sign-in only when you choose **Link Google account**. Do not paste a private sign-in link into another browser or computer.
 
-The Viewer and browser must run on the same computer, or, for **Sign in with Google**, be joined by two SSH port forwards as in [Sign in with Google through SSH](#sign-in-with-google-through-ssh). Account linking requires the Viewer to bind to `localhost`, `127.0.0.1`, or `::1`; wildcard bindings do not expose the account API. One SSH tunnel to the Viewer isn't enough, because Google's answer returns to a second port. Do not copy private sign-in links. To make an Identity's first link on a device that has no browser, such as a server reached over SSH or a NAS container, use [headless linking](#link-a-device-without-a-browser).
+The Viewer and browser must run on the same computer, or, for signing in on a device, be joined by two SSH port forwards as in [Sign in with Google through SSH](#sign-in-with-google-through-ssh). Account linking requires the Viewer to bind to `localhost`, `127.0.0.1`, or `::1`; wildcard bindings do not expose the account API. One SSH tunnel to the Viewer isn't enough, because Google's answer returns to a second port. Do not copy private sign-in links. To make an Identity's first link on a device that has no browser, such as a server reached over SSH or a NAS container, use [headless linking](#link-a-device-without-a-browser).
 
 The coordinator must support the signed account-status endpoint and have Google browser authentication enabled. A self-hosted operator performs any required coordinator upgrade and deployment separately; this client flow does not change coordinator schema. An older coordinator that returns unsupported is not asking for Google; the card cannot start linking against it. An unavailable or unknown status does not mean the Identity is unlinked—check status again.
 
@@ -970,7 +970,7 @@ Account linking is optional. It does not grant Team or Project access, move an I
 
 When the coordinator advertises account-management capability, a linked account can show **Refresh profile** and **Unlink Google account**. **Check status** only reads the signed coordinator result; it does not refresh a profile. Refresh requires fresh Google proof and has no extra confirmation.
 
-Unlink asks once in the Viewer and uses this device’s existing authorization; it does not open Google sign-in or another tab. Cancel leaves the account unchanged. Confirming ends the current link, its browser sessions and display profile, while preserving your Identity, device keys, history, memberships and access grants. To link again—whether to the same or another Google account—choose **Link Google account** (or **Sign in with Google**) and complete Google verification. Unlinking never switches this device to another Identity.
+Unlink asks once in the Viewer and uses this device’s existing authorization; it does not open Google sign-in or another tab. Cancel leaves the account unchanged. Confirming ends the current link, its browser sessions and display profile, while preserving your Identity, device keys, history, memberships and access grants. To link again—whether to the same or another Google account—choose **Link Google account** and complete Google verification. Unlinking never switches this device to another Identity.
 
 If this device runs as a different Identity than the account owner the coordinator confirmed, the card names both and does not show the owner's Google profile. Refresh and Unlink work only on a device that runs as the account owner; **Sign in with Google** can switch this device to the owner (see below).
 
@@ -1020,9 +1020,11 @@ If you approved a code that you did not start yourself, your Google account is n
 
 ### Sign in with Google on a device
 
-Starting in 0.47.0, a Viewer whose coordinator supports it shows **Sign in with Google**
-instead of **Link Google account**. Signing in sets this device's Identity from your
-Google account:
+A Viewer whose coordinator supports it can also sign in with Google to set this
+device's Identity from your Google account. When no account is linked to this
+device's Identity, **My Account** shows **Link Google account** first and
+**Switch this device with Google** next to it. In other cases the button reads
+**Sign in with Google**. Signing in does one of these:
 
 - **The account is linked to another Identity.** The browser shows both Identities
   and the Teams this device would stop syncing with, and asks you to confirm. This
@@ -1032,7 +1034,7 @@ Google account:
 - **The account is linked to this device's Identity on another device.** Confirming
   gives this device its own proof, so it can refresh or unlink the account too. Its
   Identity stays the same.
-- **The account isn't linked yet.** Choose **Link this account** to link it to this
+- **The account isn't linked yet.** Choose **Link Google account** to link it to this
   device's current Identity, as in [Link a Google account](#link-a-google-account).
 
 Each device can switch or bind this way only once. If the result is unclear, for
@@ -1043,7 +1045,7 @@ once they run 0.47.0, and keep sharing whatever the new Identity is allowed to s
 
 ### Sign in with Google through SSH
 
-A device with no browser can use **Sign in with Google** from another computer
+A device with no browser can sign in with Google from another computer
 through two SSH port forwards. Use this when your Google account is already linked
 through another device, and the device you are connecting is enrolled and still
 runs as its default Identity. For an Identity's first link, use
@@ -1104,8 +1106,8 @@ Replace `user@device` with your SSH login for the device.
    ```
 
 3. On your computer, open `http://127.0.0.1:38890`, go to **Sharing**, and choose
-   **Sign in with Google** on the **My Account** card. You have ten minutes from
-   here to finish.
+   **Switch this device with Google** or **Sign in with Google** on the
+   **My Account** card. You have ten minutes from here to finish.
 4. In the browser window that opens, sign in to Google. Check that the page shows
    your device's ID and key fingerprint, then choose **Switch this device**.
 5. The browser now says that the site can't be reached and `127.0.0.1` refused to
@@ -1342,7 +1344,7 @@ To rename an active Team, open **Sharing → Teams**, choose **Team settings**, 
 
 To remove a person from one Team, open **Sharing → Teams** and choose **Remove member** on the Team's card. On the command line, use `codemem coordinator team remove-person <team> <person>`. Only a device that holds the coordinator admin secret shows it, and you can't remove yourself. Choose the person and select **Review removal**. The review lists the devices that stop receiving the Team's Projects and the Team's pending invitations. The coordinator can't tell whose invitation is whose, so all of them start selected for revoking. Clear any you want to keep, then confirm with the button that names the person. The removal is recorded on the coordinator first, so every admin device honors it, and it can't be undone: the person can rejoin only through a new Team invitation, as a new person. Access they have through a direct share or another Team stays. If an invitation couldn't be revoked, the dialog says so and offers **Retry revoking**. If someone accepted an invitation before it could be revoked, the dialog names it and asks you to check the Team's members, because that person joined under a new identity that the removal doesn't cover. If codemem can't confirm whether the removal was recorded, it says so; close the dialog to refresh Sharing and check the Team before trying again.
 
-When the coordinator manages access, open **Sharing**, find the Space and choose **Change access** to pick the Teams, people and devices that get it. The review names who gains and who loses access before you save. A device that lost access is marked **Lost access**. Select it to give it access again, or choose **Give access again** when it is still selected. The review then shows when and how it lost access, whether it was removed from the group or its person from a Team, and its key, next to the earlier one when that is on record. It gets the whole Space again, including earlier memories. A new Team or person also gives access again to the devices that they cover and that lost it. This needs a coordinator that can add devices back, and an older one saves no access changes from this dialog. Devices that a new Team or person covers are no longer listed on their own, so their access ends when their owner is removed from the Team. A device without an ownership record keeps its own access until its owner signs in with Google on it. For a Team, the review says whether a member's new device gets access by itself or once an admin includes it in the Team. A new device of a person you shared with directly waits until you review and save the Space again. Nothing is saved while a device would lose access only because nobody has reviewed it in its Team: include it in the Team, or take it out of the Space. The same choices appear when you share a new Project.
+When the coordinator manages access, open **Sharing**, find the Space and choose **Change access** to pick the Teams, people and devices that get it. The review names who gains and who loses access before you save. A device that lost access is marked **Lost access**. Select it to give it access again, or choose **Give access again** when it is still selected. The review then shows when and how it lost access, whether it was removed from the group or its person from a Team, and its key, next to the earlier one when that is on record. It gets the whole Space again, including earlier memories. A new Team or person also gives access again to the devices that they cover and that lost it. This needs a coordinator that can add devices back, and an older one saves no access changes from this dialog. Devices that a new Team or person covers lose their direct access, so their access ends when their owner is removed from the Team. To prevent that for a device, select **Keep direct access** next to it in the review. A device without an ownership record keeps its own access until its owner signs in with Google on it. For a Team, the review says whether a member's new device gets access by itself or once an admin includes it in the Team. A new device of a person you shared with directly waits until you review and save the Space again. Nothing is saved while a device would lose access only because nobody has reviewed it in its Team: choose **Include in Team** next to it in the review, or go back and take it out of the Space. Including it changes the Team, which has its own review and is saved first. You then review the change to the Space again and save it. The same choices appear when you share a new Project.
 
 When the coordinator manages access, a Team's device list shows which devices the Team includes. **Include** adds a device back to every Space of the Team that it lost and that no other rule keeps it out of. For a device that is already included, choose **Review lost access** to do the same. Adding a person also gives their devices back the Spaces of the Team that they lost. The review shows each Space, and when and how the device lost it, before you save.
 
@@ -1807,6 +1809,8 @@ Optional legacy filters can narrow an already-authorized peer's data; they canno
 - `codemem sync pair --accept '<payload>' --exclude private-repo`
 
 Any device can change these filters so that a pairing receives less. A store that has never used a coordinator can also widen them. Once the store is managed, widening requires a configured coordinator and its admin secret, including with `--all` or `--default`. Clearing the coordinator URL stops coordinator sync and keeps this requirement. Use `codemem sync connect '' --db-path <path>` when disconnecting a store at a nondefault database path.
+
+A peer that you stop sending a Project to keeps the memories it already has, and it doesn't get your later deletions of them.
 
 Filter permissions use the runtime configuration that supplies the inherited filters. Choosing another `--config` file cannot grant permission to widen them. If that runtime configuration is damaged or unreadable, repair it before saving filters.
 

@@ -7,7 +7,7 @@ import { DeviceHarness } from "./harness.js";
 const dir = mkdtempSync(join(tmpdir(), "codemem-harness-"));
 
 /** One setup for every command, because starting the devices takes longest. */
-it("plants and removes a second copy, and filters a Project for one peer", async () => {
+it("plants a second copy, filters a Project, and changes how devices connect", async () => {
 	const harness = await DeviceHarness.open({
 		dir,
 		devices: ["ada", "bix"],
@@ -42,6 +42,27 @@ it("plants and removes a second copy, and filters a Project for one peer", async
 		expect(await harness.settle()).toBe(true);
 
 		expect(Object.keys((await harness.report("bix")).memories)).toEqual(["one", "three"]);
+
+		// Relay carries one Space per pass, so each device needs one for each.
+		await harness.connect("relay");
+		await harness.write("ada", { title: "four", project: "alpha", text: "version 1" });
+		expect(await harness.settle()).toBe(true);
+
+		const overRelay = await harness.report("bix");
+		expect(overRelay.attempts.ada).toEqual({ error: null, transport: "relay" });
+		expect(overRelay.memories).toHaveProperty("four");
+
+		await harness.connect("direct");
+		await harness.coordinatorReachable(false);
+		await harness.write("ada", { title: "five", project: "alpha", text: "version 1" });
+		expect(await harness.settle()).toBe(true);
+		const inOutage = await harness.report("bix");
+		expect(inOutage.attempts.ada?.transport).toBe("direct");
+		expect(inOutage.memories).not.toHaveProperty("five");
+
+		await harness.coordinatorReachable(true);
+		expect(await harness.settle()).toBe(true);
+		expect((await harness.report("bix")).memories).toHaveProperty("five");
 	} finally {
 		await harness.close();
 		rmSync(dir, { recursive: true, force: true });
