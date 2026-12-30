@@ -84,6 +84,7 @@ const commit = { digest: "x", admin_devices_upgraded: true };
 const member = { group_id: GROUP, team_id: "team-1", identity_id: "device-a-person" };
 const onDevice = { group_id: GROUP, device_id: "device-a" };
 const REFUSED = "409 group_archived";
+const SIGN_IN_UNAVAILABLE = "503 person_invitation_sign_in_unavailable";
 
 /**
  * Every admin write route, with its answer for an archived group. Only the removal of access was
@@ -113,12 +114,12 @@ const WRITES: ReadonlyArray<readonly [route: string, body: object, answer: strin
 			intended_email: "invitee@example.test",
 			expires_at: "2099-01-01T00:00:00.000Z",
 		},
-		"409 destination_unavailable",
+		SIGN_IN_UNAVAILABLE,
 	],
 	[
 		"POST /v1/admin/person-invitations/copy",
 		{ version: 1, group_id: GROUP, invitation_id: "missing-invitation" },
-		"404 invitation_not_found",
+		SIGN_IN_UNAVAILABLE,
 	],
 	[
 		"POST /v1/admin/person-invitations/cancel",
