@@ -12,6 +12,7 @@ export interface TeamActions {
 	renameTeam?: typeof renameRecipientPolicyTeam;
 	onTeamMemberRemoved?: () => Promise<unknown> | unknown;
 	teamMemberRemovalActions?: TeamMemberRemovalActions;
+	onInviteTeammate?: (teamId: string) => void;
 }
 
 export function SharingTeamActions({
@@ -53,6 +54,7 @@ export function SharingTeamActions({
 				disabled={disabled}
 				displayName={team.displayName}
 				onChanged={actions.onTeamRenamed}
+				onInvite={actions.onInviteTeammate && (() => actions.onInviteTeammate?.(team.teamId))}
 				teamId={team.teamId}
 			/>
 		</>

@@ -478,8 +478,8 @@ While an admin device refuses one of the person's devices, it doesn't add the pe
 until it and the coordinator agree on who owns that device.
 
 The Viewer does the same from the Team's **People and devices** button on the Sharing tab, on
-a device that holds the coordinator admin secret. **Add person** lists the people
-this device knows by name. The preview shows their devices and what each Space
+a device that holds the coordinator admin secret. **Add people** lets you search
+for people this device knows. The preview shows their devices and what each Space
 changes, and a box beside each waiting device includes it in the same save. A
 person with no signed-in device in the Team's group is listed without a button.
 You can add them once they sign in on one of their devices.

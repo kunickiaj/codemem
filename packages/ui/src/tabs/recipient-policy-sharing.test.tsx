@@ -226,6 +226,75 @@ function cleanupSharingMount(): void {
 	document.body.innerHTML = "";
 }
 
+describe("Add people invitation handoff", () => {
+	beforeEach(() => {
+		setupSharingMount();
+		const routes: Record<string, unknown> = {
+			"/api/sync/team-access/team-example": {
+				managed: true,
+				takesReviewedOnly: false,
+				people: [],
+				devices: [],
+				withoutOwner: [],
+			},
+			"/api/sync/team-access/team-example/copy": { team: null },
+			"/api/sync/space-placement": { spaces: [], localLabel: "Only me", localProjects: [] },
+			"/api/sync/space-access": {
+				spaces: [{ groupId: "group-a", spaceId: "notes", name: "Notes" }],
+			},
+			"/api/sync/space-access/group-a/notes": {
+				revision: 1,
+				inventory: "keys",
+				people: [],
+				devices: [],
+				teams: [],
+			},
+		};
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (path: string) => {
+				return path in routes ? Response.json(routes[path]) : new Response(null, { status: 404 });
+			}),
+		);
+	});
+
+	afterEach(() => {
+		cleanupSharingMount();
+		vi.unstubAllGlobals();
+	});
+
+	async function choose(label: string, within: ParentNode = document) {
+		await vi.waitFor(() => {
+			const button = [...within.querySelectorAll("button")].find(
+				(item) => (item.getAttribute("aria-label") ?? item.textContent) === label,
+			);
+			if (!button) throw new Error(`Missing button: ${label}`);
+			act(() => button.click());
+		});
+	}
+
+	it.each([
+		{ trigger: "People and devices in ExampleCo", expectedTeam: "team-example" },
+		{ trigger: "Change access to Notes", expectedTeam: "" },
+	])("opens today's invitation dialog from $trigger", async ({ trigger, expectedTeam }) => {
+		const original = intent();
+		const otherTeam = { ...original.teams[0], teamId: "another-team", displayName: "Another Team" };
+		mount(intent({ teams: [otherTeam, ...original.teams] }));
+		await choose(trigger);
+		await choose("Add people");
+		const access = document.querySelector('[role="dialog"]');
+		if (!access) throw new Error("Missing access dialog");
+		await choose("Invite a teammate", access);
+
+		await vi.waitFor(() => {
+			const target = document.querySelector<HTMLSelectElement>("#recipient-invitation-target");
+			expect(target?.value).toBe(expectedTeam);
+		});
+		expect(access.isConnected).toBe(false);
+		expect(tab("Invitations").getAttribute("aria-selected")).toBe("true");
+	});
+});
+
 function rendersReceivedProjectSources(): void {
 	mount(intent(), {
 		received: [

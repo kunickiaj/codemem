@@ -227,7 +227,7 @@ const addingGrace = (state: "waiting" | "chosen") =>
 	});
 
 describe("Adding a person", () => {
-	async function openPicker(changes: Partial<ManagedTeamCalls> = {}) {
+	async function openPicker(onInvite = vi.fn()) {
 		const calls: ManagedTeamCalls = {
 			load: vi.fn().mockResolvedValue(team),
 			loadCopy: vi.fn().mockResolvedValue(null),
@@ -240,14 +240,13 @@ describe("Adding a person", () => {
 				ownEntriesDone: true,
 				ownEntriesUnread: [],
 			}),
-			...changes,
 		};
 		function Harness() {
 			const state = useManagedTeam("team-a", calls);
-			return <ManagedTeamBody state={state} team={state.team ?? team} />;
+			return <ManagedTeamBody onInvite={onInvite} state={state} team={state.team ?? team} />;
 		}
 		act(() => render(<Harness />, mount));
-		act(() => button("Add person")?.click());
+		act(() => button("Add people")?.click());
 		return calls;
 	}
 
@@ -260,10 +259,41 @@ describe("Adding a person", () => {
 		await openPicker();
 
 		expect(mount.textContent).toContain("Grace");
-		expect(mount.textContent).toContain("You can't add them again.");
+		expect(mount.textContent).toContain("They can rejoin as a new person with a new invitation.");
 		expect(button("Add Alan")).toBeUndefined();
 		expect(mount.textContent).toContain("You can add them once they sign in");
 		expect(button("Add Mary")).toBeUndefined();
+	});
+
+	it("filters people by name and offers an invitation when nobody matches", async () => {
+		const onInvite = vi.fn();
+		const calls = await openPicker(onInvite);
+		const input = mount.querySelector<HTMLInputElement>('input[type="search"]');
+		if (!input) throw new Error("people search missing");
+		expect(document.activeElement).toBe(input);
+		act(() => {
+			input.value = "  GRAC ";
+			input.dispatchEvent(new Event("input"));
+		});
+		expect(button("Add Grace")).toBeDefined();
+		expect(mount.textContent).not.toContain("Alan");
+		act(() => {
+			input.value = "Not found";
+			input.dispatchEvent(new Event("input"));
+		});
+		expect(mount.textContent).toContain("No matching people.");
+		act(() => button("Invite a teammate")?.click());
+		expect(onInvite).toHaveBeenCalledOnce();
+		expect(calls.preview).not.toHaveBeenCalled();
+		expect(calls.commit).not.toHaveBeenCalled();
+	});
+
+	it("returns focus to Add people when going back to the Team", async () => {
+		await openPicker();
+
+		act(() => button("Back")?.click());
+
+		await vi.waitFor(() => expect(document.activeElement).toBe(button("Add people")));
 	});
 
 	it("shows what joining gives before anything is saved", async () => {
@@ -272,7 +302,7 @@ describe("Adding a person", () => {
 
 		expect(calls.preview).toHaveBeenCalledWith("team-a", [], "grace");
 		expect(mount.textContent).toContain("Add Grace to the Team");
-		expect(mount.textContent).toContain("from this Team is permanent");
+		expect(mount.textContent).toContain("Removing Grace from this Team is permanent.");
 		expect(mount.textContent).toContain("Loses access:");
 		expect(calls.commit).not.toHaveBeenCalled();
 	});
@@ -361,7 +391,7 @@ describe("Devices dialog of a Team", () => {
 
 		expect(document.body.textContent).toContain("Checking with the coordinator…");
 		expect(button("Exclude Laptop (device-l)")?.disabled).toBe(true);
-		expect(button("Add person")?.disabled).toBe(true);
+		expect(button("Add people")?.disabled).toBe(true);
 
 		answer(team);
 		await flush();

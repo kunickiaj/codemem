@@ -26,7 +26,10 @@ import {
 	type ReceivedProjectActions,
 	ReceivedProjectOnThisDevice,
 } from "./received-project-on-this-device";
-import { RecipientPolicyInvitations } from "./recipient-policy-invitations";
+import {
+	RecipientPolicyInvitations,
+	requestInvitationCreate,
+} from "./recipient-policy-invitations";
 import {
 	openRecipientPolicyManagement,
 	type RecipientPolicyManagementProject,
@@ -264,6 +267,14 @@ export function requestSharingNavigation(tab: SharingTab): void {
 	window.dispatchEvent(new CustomEvent("codemem:navigate-sharing", { detail: tab }));
 }
 
+function inviteFromAddPeople(teamId?: string): void {
+	// Let the access dialog close before moving focus into the invitation dialog.
+	setTimeout(() => {
+		requestSharingNavigation("invitations");
+		requestInvitationCreate("team_member", { teamId });
+	}, 0);
+}
+
 const SHARING_TABS: Array<{ id: SharingTab; label: string }> = [
 	{ id: "teams", label: "Teams" },
 	{ id: "identities", label: "Identities" },
@@ -373,7 +384,13 @@ function loadedSharingPanels(
 			<TeamsView
 				{...recipients}
 				conflicts={new Set(options.teamGroupConflicts)}
-				actions={{ onTeamRenamed, renameTeam, onTeamMemberRemoved, teamMemberRemovalActions }}
+				actions={{
+					onTeamRenamed,
+					renameTeam,
+					onTeamMemberRemoved,
+					teamMemberRemovalActions,
+					onInviteTeammate: inviteFromAddPeople,
+				}}
 			>
 				<RecipientPolicyTeamCreate
 					access={options.coordinatorAccess ?? "unknown"}
@@ -1197,7 +1214,10 @@ function RecipientPolicySharing(props: SharingProps) {
 					disabled until a refresh succeeds.
 				</p>
 			) : null}
-			<SharingSpaces refreshRevision={options.refreshRevision} />
+			<SharingSpaces
+				onInvite={!options.loading && !options.loadError ? inviteFromAddPeople : undefined}
+				refreshRevision={options.refreshRevision}
+			/>
 			<div
 				aria-label="Sharing views"
 				className="recipient-policy-sharing-tabs recipient-policy-sharing-responsive-tabs"
