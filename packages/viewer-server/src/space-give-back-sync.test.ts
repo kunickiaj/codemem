@@ -136,17 +136,51 @@ async function sync(from: Device, to: Device) {
 const sees = (from: Device, who: Device) =>
 	core.getCachedScopeAuthorization(from.db, { deviceId: who.deviceId, scopeId: SPACE }).state;
 
+/** A coordinator that can go on with a copy of its database. */
+async function coordinatorHost() {
+	const open = (dbPath: string) => {
+		const store = new core.BetterSqliteCoordinatorStore(dbPath);
+		cleanups.push(() => store.close());
+		const runtime = { adminSecret: () => "fixture", now: () => new Date().toISOString() };
+		return { store, app: core.createBetterSqliteCoordinatorApp({ dbPath, runtime }) };
+	};
+	let running = open(join(directory, "coordinator.sqlite"));
+	const remoteUrl = await listen({ fetch: (request) => running.app.fetch(request) });
+	return {
+		remoteUrl,
+		get store() {
+			return running.store;
+		},
+		/** Copies the coordinator's database. The result makes the coordinator run on that copy. */
+		async backUp() {
+			const path = join(directory, "coordinator-backup.sqlite");
+			await running.store.db.backup(path);
+			return () => {
+				running = open(path);
+			};
+		},
+		/** Removes the device from the group, and stores what a sign-in with its own key stores. */
+		async removeAndRejoin({ deviceId }: Device) {
+			const { db } = running.store;
+			const row = db.prepare("SELECT * FROM enrolled_devices WHERE device_id = ?").get(deviceId);
+			expect(await running.store.removeDevice(GROUP, deviceId)).toBe(true);
+			db.prepare(
+				`UPDATE coordinator_device_removals SET lifted_at = 'later', lifted_by_attempt_id = 'a'
+				 WHERE device_id = ?`,
+			).run(deviceId);
+			const values = Object.values(row as Record<string, unknown>);
+			db.prepare(`INSERT INTO enrolled_devices VALUES (${values.map(() => "?")})`).run(values);
+		},
+	};
+}
+
 /**
  * An adopted group. `p` has the Space by an entry of its own, and `x` through the Team. `y` belongs
  * to a person who isn't in the Team yet.
  */
 async function group() {
-	const dbPath = join(directory, "coordinator.sqlite");
-	const coordinator = new core.BetterSqliteCoordinatorStore(dbPath);
-	cleanups.push(() => coordinator.close());
-	const runtime = { adminSecret: () => "fixture", now: () => new Date().toISOString() };
-	const app = core.createBetterSqliteCoordinatorApp({ dbPath, runtime });
-	const remoteUrl = await listen({ fetch: (request) => app.fetch(request) });
+	const host = await coordinatorHost();
+	const { store: coordinator, remoteUrl } = host;
 	const [p, x, y] = [await device("p"), await device("x"), await device("y")];
 	await coordinator.createGroup(GROUP);
 	for (const item of [p, x, y]) await coordinator.enrollDevice(GROUP, item);
@@ -193,13 +227,34 @@ async function group() {
 		p,
 		x,
 		y,
+		backUp: host.backUp,
+		removeAndRejoin: host.removeAndRejoin,
 		async refresh({ db, keysDir, dbPath: path }: Device) {
 			const options = { groupIds: [GROUP], remoteUrl, keysDir, dbPath: path };
 			return (await core.refreshScopeMembershipCache(db, options)).groups[0]?.status;
 		},
 		async endAccess({ name, deviceId }: Device) {
 			const ending = { effectId: `end-${name}`, ...target, deviceId };
-			expect(await coordinator.revokeScopeMembership(ending)).toBe(true);
+			expect(await host.store.revokeScopeMembership(ending)).toBe(true);
+		},
+		/** Stores who has the Space, by entries of their own. Those in `returning` had lost it. */
+		async edit(devices: Device[], returning: Device[] = []) {
+			const { spaceAudiences } = host.store;
+			const audience = await spaceAudiences.read(target);
+			if (audience.kind === "refused") throw new Error(audience.reason);
+			const listed = new Map(audience.devices.map((row) => [row.deviceId, row]));
+			const entries = devices.map(({ deviceId, fingerprint: keyFingerprint }) => {
+				const ownershipBindingId = listed.get(deviceId)?.ownershipBindingId ?? null;
+				return { kind: "device" as const, deviceId, keyFingerprint, ownershipBindingId };
+			});
+			const names = returning.map(({ deviceId }) => deviceId);
+			const change = { ...target, revision: audience.revision, entries, returning: names };
+			const plan = await spaceAudiences.preview(change);
+			if (plan.kind === "refused") throw new Error(plan.reason);
+			const review = { digest: plan.digest, adminDevicesUpgraded: true, signedBy };
+			expect(await spaceAudiences.commit({ ...change, ...review })).toMatchObject({
+				kind: "committed",
+			});
 		},
 		/** Stores the Team with these people, and what it says about `x`. */
 		async decide(decision: "included" | "excluded", ...people: Device[]) {
@@ -335,3 +390,55 @@ it.each(["nothing", "a memory that was forgotten"])(
 	},
 	60_000,
 );
+
+it("syncs with a device that was removed, has rejoined, and was added back to the Space", async () => {
+	const { p, x, y, refresh, edit, removeAndRejoin } = await group();
+	await edit([p, x]);
+	for (const item of [p, x]) expect(await refresh(item)).toBe("refreshed");
+	write(p, "from before");
+	write(x, "own");
+	expect(await sync(x, p)).toBe(true);
+	await removeAndRejoin(x);
+	for (const item of [p, x]) expect(await refresh(item)).toBe("refreshed");
+	expect(sees(p, x)).toBe("revoked");
+	await sync(x, p);
+	expect(shown(x)).toEqual([]);
+	write(p, "written while out");
+
+	await edit([p, x, y], [x]);
+
+	for (const item of [p, x]) expect(await refresh(item)).toBe("refreshed");
+	expect([sees(p, x), sees(p, y), sees(x, x)]).toEqual(Array(3).fill("authorized"));
+	for (const [from, to] of [
+		[x, p],
+		[p, x],
+	] as const)
+		expect(await sync(from, to)).toBe(true);
+	for (const item of [p, x])
+		expect(shown(item)).toEqual(["from before", "own", "written while out"]);
+	// A later edit and another loss still reach the other devices.
+	await edit([p, y]);
+	for (const item of [p, x]) expect(await refresh(item)).toBe("refreshed");
+	expect([sees(p, x), sees(p, y)]).toEqual(["revoked", "authorized"]);
+}, 60_000);
+
+it("admits a device that is added back after the coordinator was restored from a backup", async () => {
+	// Arrange: the backup is from before the device got the Space back and lost it again.
+	const { p, x, y, refresh, edit, backUp } = await group();
+	await edit([p]);
+	const restore = await backUp();
+	await edit([p, x], [x]);
+	expect(await refresh(p)).toBe("refreshed");
+	expect(sees(p, x)).toBe("authorized");
+	await edit([p]);
+	expect(await refresh(p)).toBe("refreshed");
+	restore();
+	expect(await refresh(p)).toBe("refreshed");
+
+	// Act
+	await edit([p, x, y], [x]);
+
+	// Assert
+	expect(await refresh(p)).toBe("refreshed");
+	expect([sees(p, x), sees(p, y)]).toEqual(["authorized", "authorized"]);
+}, 60_000);

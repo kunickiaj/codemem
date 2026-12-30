@@ -54,11 +54,12 @@ export interface Editor extends AudienceContext {
 export async function reviewed(
 	{ db, scope, admin }: Pick<Editor, "db" | "scope" | "admin">,
 	entries: Entries,
+	returning?: readonly string[],
 ): Promise<AudienceCommit> {
 	const { groupId, scopeId } = scope;
 	const audience = await readSpaceAudience(audienceBackend(db), scope);
 	const revision = audience.kind === "audience" ? audience.revision : 0;
-	const edit = { groupId, scopeId, revision, entries };
+	const edit = { groupId, scopeId, revision, entries, ...(returning && { returning }) };
 	const preview = await planSpaceAudience(audienceBackend(db), edit);
 	return {
 		...edit,
@@ -86,7 +87,7 @@ export async function storedEndings({ db, scope }: Pick<Editor, "db" | "scope">)
 	return rows.map((row) => ({ deviceId: row.device_id, ...JSON.parse(row.request_json) }));
 }
 
-type Run = (test: (editor: Editor) => Promise<void>) => Promise<void>;
+export type EditorRun = (test: (editor: Editor) => Promise<void>) => Promise<void>;
 
 export const refused = (reason: string) => expect.objectContaining({ kind: "refused", reason });
 
@@ -113,7 +114,7 @@ async function editThree(editor: Editor) {
 	return { kept, lost, gained, result };
 }
 
-function registerWrites(run: Run) {
+function registerWrites(run: EditorRun) {
 	it("replaces the audience and records the edit", () =>
 		run(async (editor) => {
 			const { db, scope, admin } = editor;
@@ -167,7 +168,7 @@ function registerWrites(run: Run) {
 		}));
 }
 
-function registerRecords(run: Run) {
+function registerRecords(run: EditorRun) {
 	it("writes a receipt and an audit row for each changed membership", () =>
 		run(async (editor) => {
 			const { db, scope, admin } = editor;
@@ -199,7 +200,7 @@ function registerRecords(run: Run) {
 		}));
 }
 
-function registerEndings(run: Run) {
+function registerEndings(run: EditorRun) {
 	it("stores no reason for a device that no entry names any more, and none for a grant", () =>
 		run(async (editor) => {
 			const { lost, result } = await editThree(editor);
@@ -249,7 +250,7 @@ function registerEndings(run: Run) {
 		}));
 }
 
-function registerOtherWrites(run: Run) {
+function registerOtherWrites(run: EditorRun) {
 	it("records an edit that changes no membership", () =>
 		run(async ({ db, scope, device, edit }) => {
 			const a = await device("a", { membership: true });
@@ -313,7 +314,7 @@ export const writeMemberships = (
 		}),
 	);
 
-function registerSeveralSpaces(run: Run) {
+function registerSeveralSpaces(run: EditorRun) {
 	it("writes the changes of several Spaces, or none of them", () =>
 		run(async (editor) => {
 			const { db, scope, device } = editor;
@@ -361,7 +362,7 @@ function registerSeveralSpaces(run: Run) {
 		}));
 }
 
-function registerRefusedDevices(run: Run) {
+function registerRefusedDevices(run: EditorRun) {
 	it("never brings back a revoked membership", () =>
 		run(async ({ db, scope, device, edit }) => {
 			const a = await device("a", { membership: true });
@@ -397,7 +398,7 @@ function registerRefusedDevices(run: Run) {
 		}));
 }
 
-function registerStale(run: Run) {
+function registerStale(run: EditorRun) {
 	it.each(CHANGES)("writes nothing after a change to %s since the preview", (_name, change) =>
 		run(async (editor) => {
 			const { db, device, backend } = editor;
@@ -559,7 +560,7 @@ async function withOwnershipChanges(db: AudienceFixture, work: () => Promise<voi
 	}
 }
 
-function registerTeamGains(run: Run) {
+function registerTeamGains(run: EditorRun) {
 	const cells = GAIN_CHANGES.flatMap(([name, change]) =>
 		(["before the check", "between the check and the write"] as const).map((when) => ({
 			name,
@@ -600,7 +601,7 @@ function registerTeamGains(run: Run) {
 	);
 }
 
-function registerGains(run: Run) {
+function registerGains(run: EditorRun) {
 	it.each(OWNER_CHANGES)("writes nothing when a device with its own entry %s", (_name, change) =>
 		run(async (editor) => {
 			const gained = await editor.device("gained", { omitBinding: true });
@@ -617,7 +618,7 @@ function registerGains(run: Run) {
 	);
 }
 
-function registerRosterEdits(run: Run) {
+function registerRosterEdits(run: EditorRun) {
 	const named = [
 		["the edit adds", false],
 		["the Space already names", true],
@@ -669,7 +670,7 @@ function registerRosterEdits(run: Run) {
 		}));
 }
 
-function registerOtherRosterEdits(run: Run) {
+function registerOtherRosterEdits(run: EditorRun) {
 	it.each(ROSTER_EDITS)("writes when %s, but the Space doesn't name that Team", (_name, change) =>
 		run(async (editor) => {
 			const { backend } = editor;
@@ -749,7 +750,7 @@ export const SIGNERS: [
 	],
 ];
 
-function registerRequests(run: Run) {
+function registerRequests(run: EditorRun) {
 	it.each(SIGNERS)("refuses a request signed by a device that %s", (_name, change) =>
 		run(async (editor) => {
 			await change(editor);
@@ -812,7 +813,7 @@ export const fileProject = (
 		scope.scopeId,
 	);
 
-function registerFiledProjects(run: Run) {
+function registerFiledProjects(run: EditorRun) {
 	it("writes while the records naming the Space are the reviewed ones", () =>
 		run(async (editor) => {
 			const { device, edit, scope } = editor;
@@ -869,7 +870,7 @@ function registerFiledProjects(run: Run) {
 }
 
 /** Gives each test an adopted group with an admin device that is not in the Space. */
-export function editorRun(run: AudienceRun): Run {
+export function editorRun(run: AudienceRun): EditorRun {
 	return (test) =>
 		run(async (context) => {
 			await adoptSpace(context);
@@ -879,7 +880,10 @@ export function editorRun(run: AudienceRun): Run {
 			await test({
 				...editor,
 				edit: async (entries, change) =>
-					commitSpaceAudience(backend, { ...(await reviewed(editor, entries)), ...change }),
+					commitSpaceAudience(backend, {
+						...(await reviewed(editor, entries, change?.returning)),
+						...change,
+					}),
 			});
 		});
 }

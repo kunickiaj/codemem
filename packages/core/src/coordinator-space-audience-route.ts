@@ -24,6 +24,7 @@ import type {
 } from "./coordinator-space-audience-plan.js";
 import type { EndingReason } from "./coordinator-space-endings.js";
 import type { GiveBackRefusal } from "./coordinator-space-give-back.js";
+import type { ReturningDevice } from "./coordinator-space-returns.js";
 import type { CoordinatorEnrollment, CoordinatorStore } from "./coordinator-store-contract.js";
 
 export const SPACE_AUDIENCE_PATH = "/v1/admin/groups/:group_id/scopes/:scope_id/audience";
@@ -47,6 +48,7 @@ const REFUSAL_STATUS = {
 	codemem_update_required: 409,
 	upgrade_confirmation_required: 409,
 	signer_not_current: 403,
+	coordinator_clock_wrong: 503,
 	device_not_returnable: 409,
 } as const satisfies Record<Refusal["reason"], number>;
 
@@ -69,15 +71,22 @@ function entryFrom(value: unknown): CoordinatorAudienceEntry | null {
 }
 
 function editFrom(fields: Fields, target: SpaceTarget): AudienceEdit | null {
-	const { revision, entries: list } = fields;
+	const { revision, entries: list, returning_devices: returning } = fields;
 	if (typeof revision !== "number" || !Array.isArray(list)) return null;
 	const entries = list.map(entryFrom).filter((entry) => entry !== null);
-	return entries.length === list.length ? { ...target, revision, entries } : null;
+	if (entries.length !== list.length) return null;
+	if (!("returning_devices" in fields)) return { ...target, revision, entries };
+	if (!Array.isArray(returning) || !returning.every(isText)) return null;
+	return { ...target, revision, entries, returning };
 }
 
 const EDIT_FIELDS = ["revision", "entries"];
 const COMMIT_FIELDS = [...EDIT_FIELDS, "digest", "admin_devices_upgraded"];
 const PROJECT_COMMIT_FIELDS = [...COMMIT_FIELDS, "reviewed_projects"];
+
+/** Whether the request has these fields. A client that knows returns also sends the devices. */
+const hasEditFields = ({ returning_devices: _returning, ...fields }: Fields, names: string[]) =>
+	hasOnly(fields, names);
 
 function entryJson(entry: CoordinatorAudienceEntry) {
 	switch (entry.kind) {
@@ -127,6 +136,38 @@ const audienceJson = (audience: SpaceAudience) => ({
 export const endingReasonsJson = (reasons: readonly EndingReason[]) =>
 	reasons.map(({ teamId, reason }) => ({ team_id: teamId, problem: reason }));
 
+const returningJson = (device: ReturningDevice) => ({
+	device_id: device.deviceId,
+	identity_id: device.identityId,
+	owner_identity_id: device.ownerIdentityId,
+	key_fingerprint: device.keyFingerprint,
+	ownership_binding_id: device.ownershipBindingId,
+	ended_at: device.endedAt,
+	recorded_as: device.recordedAs,
+	reasons: device.reasons.map(({ entryKind, entryId, reason }) => ({
+		entry_kind: entryKind,
+		entry_id: entryId,
+		problem: reason,
+	})),
+	earlier_key_fingerprint: device.earlierKeyFingerprint,
+	removal: device.removal && {
+		removed_at: device.removal.removedAt,
+		lifted_at: device.removal.liftedAt,
+	},
+	team_removals: device.teamRemovals.map(({ teamId, identityId, removedAt }) => ({
+		team_id: teamId,
+		identity_id: identityId,
+		removed_at: removedAt,
+	})),
+});
+
+/** Only for a client that knows returns. */
+const returnsJson = ({ returning, canReturn }: Pick<AudiencePlan, "returning" | "canReturn">) =>
+	returning && {
+		returning: returning.map(returningJson),
+		can_return: canReturn?.map(returningJson) ?? [],
+	};
+
 const planJson = (plan: Omit<AudiencePlan, "kind">) => ({
 	...headerJson(plan),
 	gains: plan.gains,
@@ -141,6 +182,7 @@ const planJson = (plan: Omit<AudiencePlan, "kind">) => ({
 		reasons: endingReasonsJson(reasons),
 	})),
 	account_changed: accountChangedJson(plan.accountChanged),
+	...returnsJson(plan),
 	digest: plan.digest,
 });
 
@@ -177,7 +219,7 @@ async function read({ operations, target }: SpaceCall): Promise<SpaceAnswer> {
 }
 
 async function preview({ operations, target, body }: SpaceCall): Promise<SpaceAnswer> {
-	const edit = hasOnly(body, EDIT_FIELDS) ? editFrom(body, target) : null;
+	const edit = hasEditFields(body, EDIT_FIELDS) ? editFrom(body, target) : null;
 	if (!edit) return INVALID;
 	const result = await operations.preview(edit);
 	if (result.kind === "refused") return result;
@@ -219,7 +261,7 @@ async function commitWithProjects({
 	body,
 	caller,
 }: SpaceCall): Promise<SpaceAnswer> {
-	const request = hasOnly(body, PROJECT_COMMIT_FIELDS) ? commitFrom(body, target) : null;
+	const request = hasEditFields(body, PROJECT_COMMIT_FIELDS) ? commitFrom(body, target) : null;
 	const reviewedProjects = projectsFrom(body.reviewed_projects);
 	if (!request || !reviewedProjects) return INVALID;
 	const signedBy = { deviceId: caller.device_id, publicKey: caller.public_key };
@@ -233,7 +275,9 @@ function respond(c: Context, answer: SpaceAnswer): Response {
 		return c.json({ ...answer.json, request_nonce: c.req.header("X-Opencode-Nonce") });
 	const { reason } = answer;
 	const detail =
-		"problem" in answer ? { problem: answer.problem, subject_id: answer.subjectId ?? null } : {};
+		"problem" in answer || "subjectId" in answer
+			? { problem: answer.problem, subject_id: answer.subjectId ?? null }
+			: {};
 	return c.json({ error: reason, ...detail }, REFUSAL_STATUS[reason]);
 }
 

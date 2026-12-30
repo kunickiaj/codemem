@@ -27,6 +27,12 @@ import {
 	withinLimits,
 } from "./coordinator-space-audience-read.js";
 import { type EndingReason, endingReads, giveBackEvidence } from "./coordinator-space-endings.js";
+import {
+	type ReturnEvidence,
+	type ReturningDevice,
+	returnEvidence,
+	returnReads,
+} from "./coordinator-space-returns.js";
 import type { StorageLayoutOptions } from "./coordinator-storage-layout.js";
 import type { TeamRosterContents } from "./coordinator-team-roster.js";
 import { compareCodepoints } from "./recipient-policy-identifiers.js";
@@ -41,6 +47,11 @@ export interface AudienceEdit extends SpaceTarget {
 	readonly revision: number;
 	/** The whole new audience. */
 	readonly entries: readonly CoordinatorAudienceEntry[];
+	/**
+	 * The devices to add back that have lost the Space. An older client leaves the field out, and
+	 * then gets the plan without anything about returns.
+	 */
+	readonly returning?: readonly string[];
 }
 
 export type AudienceRefusal = {
@@ -52,9 +63,12 @@ export type AudienceRefusal = {
 		| "space_not_found"
 		| "audience_revision_conflict"
 		| "audience_too_large"
-		| "audience_evidence_incomplete";
+		| "audience_evidence_incomplete"
+		/** The edit names a device to add back that it doesn't admit, or that hasn't lost the Space. */
+		| "device_not_returnable";
 	/** For incomplete evidence: what is wrong, and with which device, person or Team. */
 	readonly problem?: AudienceProblem;
+	/** For a device that can't return: its ID. */
 	readonly subjectId?: string | null;
 };
 
@@ -97,6 +111,10 @@ export interface AudiencePlan extends SpaceTarget, Omit<DerivedMembers, "kind" |
 	 * not once this edit is stored.
 	 */
 	readonly becomesPermanent: readonly LostEarlier[];
+	/** Of the gains, those that the edit names because they had lost the Space. */
+	readonly returning?: readonly ReturningDevice[];
+	/** The devices in `staysRemoved` that the edit could name. */
+	readonly canReturn?: readonly ReturningDevice[];
 	/** Each Team that the new or the stored audience names, as it is now. The digest covers them. */
 	readonly teams: readonly NamedTeam[];
 	/** Of the gains, those whose person's account has changed. No event would add them. */
@@ -141,6 +159,8 @@ export interface PinnedAudiencePlan {
 	/** Removed from the group or blocked, without the devices only this Space denies. */
 	readonly refusedInGroup: readonly string[];
 	readonly guards: readonly AuthLinkStatement[];
+	/** Numbers the memberships that become active again. */
+	numbered(now: number): ReturnType<ReturnEvidence["numbered"]>;
 }
 
 const refuse = (
@@ -158,13 +178,16 @@ function validEntry(entry: CoordinatorAudienceEntry): boolean {
 	);
 }
 
-function editRefusal({ revision, entries }: AudienceEdit): AudienceRefusal | null {
+const areReturnNames = (names: readonly string[]) =>
+	names.every(isStorableId) && new Set(names).size === names.length;
+
+function editRefusal({ revision, entries, returning = [] }: AudienceEdit): AudienceRefusal | null {
 	const teams = entries.filter(({ kind }) => kind === "team").length;
 	if (entries.length > AUDIENCE_LIMITS.entries || teams > AUDIENCE_LIMITS.teams)
 		return refuse("audience_too_large");
 	const valid = Number.isSafeInteger(revision) && revision >= 1 && entries.every(validEntry);
 	const unique = valid && new Set(entries.map(entryKey)).size === entries.length;
-	return unique ? null : refuse("audience_invalid");
+	return unique && areReturnNames(returning) ? null : refuse("audience_invalid");
 }
 
 export type OneSpace = AudienceReading & { readonly found: SpaceEvidence };
@@ -269,6 +292,8 @@ const teamFacts = ({ teamId, roster }: NamedTeam) => [
 async function planDigest(
 	plan: Omit<AudiencePlan, "digest" | "batchMs">,
 	space: Parameters<typeof ownersOf>[0],
+	/** What is on record about the devices that come back, unless the client doesn't know returns. */
+	returnRecords: unknown,
 ): Promise<string> {
 	const { groupId, scopeId, coordinatorId, revision, entries } = plan;
 	const { gains, loses, unchanged, staysRemoved, withoutAccess, deniedForGood } = plan;
@@ -288,6 +313,9 @@ async function planDigest(
 			reasons.map(({ teamId, reason }) => [teamId, reason]),
 		]),
 		plan.teams.map(teamFacts),
+		...(plan.returning
+			? [["returning", plan.returning.map(({ deviceId }) => deviceId), returnRecords]]
+			: []),
 	]);
 	const hash = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
 	return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -395,6 +423,42 @@ async function membersAfter(
 	return lists;
 }
 
+/** Moves the devices that the edit names from those that stay removed to those that get access. */
+function withReturns(
+	lists: DerivedMembers,
+	names: AudienceEdit["returning"],
+	{ returnOf }: ReturnEvidence,
+): (DerivedMembers & Pick<AudiencePlan, "returning" | "canReturn">) | AudienceRefusal {
+	if (!names) return lists;
+	const removed = new Set(lists.staysRemoved);
+	const returning: ReturningDevice[] = [];
+	for (const deviceId of [...names].sort(compareCodepoints)) {
+		const device = removed.delete(deviceId) ? returnOf(deviceId) : null;
+		if (!device) return refuse("device_not_returnable", { subjectId: deviceId });
+		returning.push(device);
+	}
+	const staysRemoved = [...removed];
+	return {
+		...lists,
+		gains: [...lists.gains, ...names].sort(compareCodepoints),
+		staysRemoved,
+		// An admin can add a device back unless it is removed, blocked or denied.
+		lostAccess: lists.lostAccess.map((loss) => ({
+			...loss,
+			permanent: loss.reason === "device_refused",
+		})),
+		returning,
+		canReturn: staysRemoved.flatMap((deviceId) => returnOf(deviceId) ?? []),
+	};
+}
+
+function withoutAccess(entries: readonly CoordinatorAudienceEntry[], listed: readonly string[]) {
+	const others = new Set(listed);
+	return entries.flatMap((entry) =>
+		entry.kind === "device" && !others.has(entry.deviceId) ? [entry.deviceId] : [],
+	);
+}
+
 /**
  * Works out what an edit would change. It writes nothing and authorizes nothing: a write has to
  * run the guards in its own batch.
@@ -406,22 +470,26 @@ export async function planSpaceAudience(
 ): Promise<PinnedAudiencePlan | AudienceRefusal> {
 	const invalid = editRefusal(input);
 	if (invalid) return invalid;
-	const { groupId, scopeId, revision } = input;
+	const { groupId, scopeId, revision, returning: names } = input;
 	const entries = sortedEntries(input.entries);
 	const target = { groupId, scopeId };
-	const reads = { teams: teamsNeeded(scopeId, entries), extras: endingReads(target) };
+	// Only a client that doesn't know returns still needs to hear what an edit makes permanent.
+	const extras = names ? returnReads(groupId, idList([scopeId])) : endingReads(target);
+	const reads = { teams: teamsNeeded(scopeId, entries), extras };
 	const space = await readSpace(backend, target, reads, options);
 	if ("kind" in space) return space;
 	if (space.found.revision !== revision) return refuse("audience_revision_conflict");
 
 	const deniedForGood = denialsToStore(space, entries);
 	if ("kind" in deniedForGood) return deniedForGood;
-	const lists = await membersAfter(space, entries, deniedForGood);
+	const derived = await membersAfter(space, entries, deniedForGood);
+	if (derived.kind === "refused") return derived;
+	const returns = returnEvidence(space.found, space, names ? space.extras : []);
+	const lists = withReturns(derived, names, returns);
 	if (lists.kind === "refused") return lists;
 	if (!withinLimits(space, [{ scopeId, ...lists }])) return refuse("audience_too_large");
 
-	const { gains, loses, lostAccess, unchanged, staysRemoved } = lists;
-	const listed = new Set([...gains, ...unchanged, ...staysRemoved]);
+	const { gains, loses, lostAccess, unchanged, staysRemoved, returning, canReturn } = lists;
 	const plan = {
 		kind: "plan" as const,
 		groupId,
@@ -434,19 +502,21 @@ export async function planSpaceAudience(
 		lostAccess,
 		unchanged,
 		staysRemoved,
-		withoutAccess: entries.flatMap((entry) =>
-			entry.kind === "device" && !listed.has(entry.deviceId) ? [entry.deviceId] : [],
-		),
+		withoutAccess: withoutAccess(entries, [...gains, ...unchanged, ...staysRemoved]),
 		deniedForGood,
-		becomesPermanent: lossesToSettle(space),
+		becomesPermanent: names ? [] : lossesToSettle(space),
 		teams: namedTeams(space.found, entries),
 		accountChanged: changedAccounts(space, gains),
 		needsUpgradeConfirmation: gains.length > 0 && !space.hasAdded,
+		returning,
+		canReturn,
 	};
+	const digest = await planDigest(plan, space, returns.recordsOf(names ?? []));
 	return {
-		plan: { ...plan, batchMs: space.batchMs, digest: await planDigest(plan, space) },
+		plan: { ...plan, batchMs: space.batchMs, digest },
 		enrollments: space.evidence.enrollments,
 		refusedInGroup: space.evidence.refusedDeviceIds,
 		guards: space.guards,
+		numbered: (now) => returns.numbered(names ?? [], now),
 	};
 }

@@ -41,12 +41,22 @@ export interface CommitRefusal {
 	readonly reason: "audience_plan_changed" | "upgrade_confirmation_required" | "signer_not_current";
 }
 
+/** The number of a membership that returns comes from the coordinator's clock. */
+export interface ClockRefusal {
+	readonly kind: "refused";
+	readonly reason: "coordinator_clock_wrong";
+}
+
 export interface ProjectsRefusal {
 	readonly kind: "refused";
 	readonly reason: "audience_projects_changed";
 }
 
-export type AudienceCommitRefusal = AudienceRefusal | CommitRefusal | ProjectsRefusal;
+export type AudienceCommitRefusal =
+	| AudienceRefusal
+	| CommitRefusal
+	| ProjectsRefusal
+	| ClockRefusal;
 
 export interface CommittedAudience extends Omit<AudiencePlan, "kind"> {
 	readonly kind: "committed";
@@ -179,6 +189,8 @@ export async function commitSpaceAudience(
 	const { plan: reviewed, guards } = planned;
 	const refusal = await reviewRefusal(planned, input);
 	if (refusal) return refusal;
+	const returns = planned.numbered(Date.now());
+	if (!returns) return { kind: "refused", reason: "coordinator_clock_wrong" };
 
 	const plan = { ...reviewed, revision: reviewed.revision + 1 };
 	const commitId = globalThis.crypto.randomUUID();
@@ -195,7 +207,7 @@ export async function commitSpaceAudience(
 		[...guards, ...filed],
 		[
 			...audienceStatements(write),
-			...membershipStatements({ ...write, actor: editor(write), spaces: [plan] }),
+			...membershipStatements({ ...write, actor: editor(write), spaces: [{ ...plan, returns }] }),
 		],
 	);
 	if (written !== "committed") return writeRefusal(backend, input);

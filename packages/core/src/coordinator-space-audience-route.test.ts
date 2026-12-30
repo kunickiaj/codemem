@@ -97,6 +97,56 @@ stores("reads, previews and commits an edit", async (fixture) => {
 	});
 });
 
+stores("adds a device back that the request names", async (fixture) => {
+	const { candidate, member, adopt, send, members } = fixture;
+	await adopt();
+	const save = async (edit: object) => {
+		const { body } = await send("POST", edit, PREVIEW);
+		return send("POST", saveOf(edit, body.digest), SAVE);
+	};
+	const first = await save({ revision: 1, entries: [entry(candidate)], returning_devices: [] });
+	expect(first).toMatchObject({ status: 200, body: { loses: [member.deviceId], returning: [] } });
+
+	const edit = { revision: 2, entries: [entry(candidate), entry(member)] };
+	// A client that doesn't send the field gets the answer that it knows.
+	const known = (await send("POST", edit, PREVIEW)).body;
+	expect(known).toMatchObject({ gains: [], stays_removed: [member.deviceId], warnings: [] });
+	for (const name of ["returning", "can_return"]) expect(known).not.toHaveProperty(name);
+	const facts = {
+		device_id: member.deviceId,
+		identity_id: null,
+		owner_identity_id: null,
+		key_fingerprint: member.fingerprint,
+		ownership_binding_id: null,
+		ended_at: expect.any(String),
+		recorded_as: "space_audience",
+		reasons: [],
+		earlier_key_fingerprint: null,
+		removal: null,
+		team_removals: [],
+	};
+	const unnamed = await send("POST", { ...edit, returning_devices: [] }, PREVIEW);
+	expect(unnamed.body).toMatchObject({ gains: [], returning: [], can_return: [facts] });
+	const named = { ...edit, returning_devices: [member.deviceId] };
+	const preview = await send("POST", named, PREVIEW);
+	const lists = { gains: [member.deviceId], stays_removed: [], can_return: [] };
+	expect(preview.body).toMatchObject({ ...lists, returning: [facts] });
+	expect(members()).toEqual(["candidate active", "member revoked"]);
+
+	const wrong = { ...edit, returning_devices: [candidate.deviceId] };
+	expect(await send("POST", wrong, PREVIEW)).toMatchObject({
+		status: 409,
+		body: { error: "device_not_returnable", subject_id: candidate.deviceId },
+	});
+	expect(await send("POST", saveOf(edit, preview.body.digest), SAVE)).toMatchObject({
+		status: 409,
+		body: { error: "audience_plan_changed" },
+	});
+	const commit = await send("POST", saveOf(named, preview.body.digest), SAVE);
+	expect(commit).toMatchObject({ status: 200, body: { ...lists, returning: [facts] } });
+	expect(members()).toEqual(["candidate active", "member active"]);
+});
+
 stores("previews the Teams that the save checks", async (fixture) => {
 	const { admin, adopt, send, db } = fixture;
 	await adopt();
@@ -271,12 +321,16 @@ stores("refuses a request of another form", async (fixture) => {
 		{ ...edit, entries: [{ kind: "identity", identity_id: 1 }] },
 		{ ...edit, entries: [{ kind: "team", identity_id: "a" }] },
 		{ ...edit, entries: [{ kind: "group", group_id: "a" }] },
+		{ ...edit, returning_devices: null },
+		{ ...edit, returning_devices: "a" },
+		{ ...edit, returning_devices: [1] },
 	];
 	const commits = [
 		edit,
 		{ ...commit, digest: 1 },
 		{ ...commit, admin_devices_upgraded: "true" },
 		{ ...commit, extra: true },
+		{ ...commit, returning_devices: {} },
 	];
 	const invalid = { status: 400, body: { error: "audience_invalid" } };
 	for (const body of previews) expect(await send("POST", body, PREVIEW)).toMatchObject(invalid);

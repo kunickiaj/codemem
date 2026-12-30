@@ -24,6 +24,8 @@ import {
 	teamSpace,
 } from "./coordinator-event-grants-test-fixture.js";
 import { closeGroup } from "./coordinator-group-access-gate-test-harness.js";
+import { commitSpaceAudience } from "./coordinator-space-audience-commit.js";
+import { planSpaceAudience } from "./coordinator-space-audience-plan.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
 type Fixture = RejoinConfirmationFixture & { batch: AuthLinkBackend["batch"] };
@@ -169,6 +171,25 @@ async function rejoinTeam(db: Fixture) {
 	return { readBatch, query, group, scopeId: await teamSpace(query, group) };
 }
 
+/** An admin adds the device that has rejoined back to the Space where its access had ended. */
+async function addBack(store: Parameters<typeof commitSpaceAudience>[0]) {
+	const entries = [{ kind: "team", teamId: "group-a-event-team" }] as const;
+	const returning = ["removed"];
+	const edit = { groupId: "group-a", scopeId: "ended", revision: 1, entries, returning };
+	const planned = await planSpaceAudience(store, edit);
+	if (!("plan" in planned)) throw new Error(planned.reason);
+	expect(planned.plan).toMatchObject({
+		returning: [{ deviceId: "removed", removal: { liftedAt: expect.any(String) } }],
+	});
+	const { publicKey } = planned.enrollments.find((row) => row.deviceId === "removed") ?? {};
+	const signedBy = { deviceId: "removed", publicKey: publicKey ?? "" };
+	const review = { digest: planned.plan.digest, adminDevicesUpgraded: true, signedBy };
+	expect(await commitSpaceAudience(store, { ...edit, ...review })).toMatchObject({
+		kind: "committed",
+		gains: ["removed"],
+	});
+}
+
 function registerFinalizeAccess(
 	withFixture: (use: (db: Fixture) => Promise<void>) => Promise<void>,
 ) {
@@ -200,6 +221,7 @@ function registerFinalizeAccess(
 				{ deviceId: "removed", status: "active", event: "device_rejoined" },
 			]);
 			expect(await addedByEvent(query, "ended")).toMatchObject([{ status: "revoked" }]);
+			await addBack({ first: db.first, readBatch, batch: db.batch });
 		}));
 
 	it.each([
