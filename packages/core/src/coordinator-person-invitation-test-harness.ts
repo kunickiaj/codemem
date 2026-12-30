@@ -3,6 +3,11 @@ import { expect, vi } from "vitest";
 import { createCoordinatorApp } from "./coordinator-api.js";
 import type { InviteTokenKeyInput } from "./coordinator-invite-token-seal.js";
 import {
+	type PersonSignInStore,
+	personSignInApp,
+	SIGN_IN_ORIGIN,
+} from "./coordinator-person-invitation-app-test-harness.js";
+import {
 	PERSON_CLAIM,
 	PERSON_CLEARED,
 	PERSON_INVITATION_SEED,
@@ -10,7 +15,6 @@ import {
 	startSignIn,
 	updateInvitation,
 } from "./coordinator-person-invitation-schema-test-harness.js";
-import type { CoordinatorStore } from "./coordinator-store-contract.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 
 interface Json {
@@ -22,7 +26,7 @@ type Query = (sql: string) => Promise<Record<string, unknown>[]>;
 
 interface Setup {
 	/** Without keys, the store has a usable token key. */
-	storeFactory(inviteTokenKeys?: InviteTokenKeyInput): CoordinatorStore;
+	storeFactory(inviteTokenKeys?: InviteTokenKeyInput): PersonSignInStore;
 	query: Query;
 }
 
@@ -31,14 +35,8 @@ const at = (offsetMs: number) => new Date(Date.parse(NOW) + offsetMs).toISOStrin
 
 async function harness({ storeFactory, query }: Setup) {
 	for (const sql of PERSON_INVITATION_SEED) await query(sql);
-	const secret = crypto.randomUUID();
 	let keys: InviteTokenKeyInput | undefined;
-	const app = createCoordinatorApp({
-		storeFactory: () => storeFactory(keys),
-		runtime: { adminSecret: () => secret, now: () => new Date().toISOString() },
-		requestVerifier: async () => false,
-		requestRateLimit: { mutationLimit: 1000, unauthenticatedMutationLimit: 1000 },
-	});
+	const { app, secret } = await personSignInApp(() => storeFactory(keys));
 	const send = async (path: string, body?: unknown, admin = true) => {
 		const response = await app.request(path, {
 			method: body === undefined ? "GET" : "POST",
@@ -215,7 +213,8 @@ async function checkOpenInvitation(t: Harness, query: Query) {
 	const token = tokenOf(link);
 	const id = String(invitation.invitation_id);
 	expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/u);
-	expect(new URL(link).pathname + new URL(link).search).toBe("/person-invitations/v1");
+	// The configured origin, whatever host the admin's request named.
+	expect(link).toBe(`${SIGN_IN_ORIGIN}/person-invitations/v1#${token}`);
 	const stored = await query("SELECT * FROM coordinator_person_invitations");
 	expect(JSON.stringify(stored)).not.toContain(token);
 	expect(stored[0]).toMatchObject({ coordinator_id: "coordinator", issued_after_removal_seq: 0 });
@@ -346,11 +345,49 @@ async function checkApproved(t: Harness, query: Query) {
 	});
 }
 
+/** Without the browser sign-in, no link is issued or copied, and no request names an origin. */
+async function checkNoSignIn({ storeFactory }: Setup, id: string) {
+	const secret = crypto.randomUUID();
+	const app = createCoordinatorApp({
+		storeFactory: () => storeFactory(),
+		runtime: { adminSecret: () => secret, now: () => new Date().toISOString() },
+		requestVerifier: async () => false,
+	});
+	const one = { version: 1, group_id: "adopted", invitation_id: id };
+	const create = {
+		version: 1,
+		group_id: "adopted",
+		destination_kind: "team",
+		destination_id: "team-adopted",
+		intended_email: "person@example.test",
+		expires_at: at(60_000),
+	};
+	for (const [path, body] of [
+		["", create],
+		["/copy", one],
+	] as const) {
+		const response = await app.request(
+			`https://attacker.example.test/v1/admin/person-invitations${path}`,
+			{
+				method: "POST",
+				headers: {
+					"X-Codemem-Coordinator-Admin": secret,
+					Origin: "https://attacker.example.test",
+				},
+				body: JSON.stringify(body),
+			},
+		);
+		expect(response.status).toBe(503);
+		expect(await response.json()).toEqual({ error: "person_invitation_sign_in_unavailable" });
+	}
+}
+
 export async function checkPersonInvitations(setup: Setup) {
 	const { query } = setup;
 	await withClock(async () => {
 		const t = await harness(setup);
 		const open = await checkOpenInvitation(t, query);
+		await checkNoSignIn(setup, open.id);
 		await checkLegacyRoutes(t, open.token, query);
 		await checkRefusedRequests(t);
 		await checkCancelled(t, query, open);

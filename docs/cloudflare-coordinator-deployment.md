@@ -721,9 +721,15 @@ The Worker seals with `CODEMEM_INVITE_TOKEN_KEY` and also opens ciphertext of
 If the current value was never kept, set a new key without a previous one. Open invitations stay acceptable, but
 their links can no longer be copied (`503 invite_token_key_unavailable`). Revoke and re-create those you still need.
 
-Before offering person invitations, verify in each deployment that creating and copying
-a link returns the trusted public HTTPS origin, including when requests reach the Worker
-through a proxy. Use a test invitation and cancel it afterward.
+Person invitation links use the origin of the configured browser sign-in redirect URI, never
+the request's. Without browser sign-in, creating or copying a link fails with
+`503 person_invitation_sign_in_unavailable`. Before offering person invitations, verify in
+each deployment that a new link has the expected origin. Use a test invitation and cancel it
+afterward.
+
+A person invitation link allows 8 unfinished sign-ins at once. Anyone who holds the link can
+use all of them, which blocks the recipient until they expire after 10 minutes. To recover
+sooner, or if it keeps happening, cancel the invitation and send a new link.
 
 ### Device rebind storage (0038)
 

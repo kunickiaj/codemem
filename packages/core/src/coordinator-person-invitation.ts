@@ -99,7 +99,7 @@ const shareableRevision = (kind: string, destinationId: string) => `CASE ${kind}
  END`;
 
 /** Whether the destination of the invitation `p` can still be shared. */
-const DESTINATION_ACTIVE = `EXISTS (SELECT 1 FROM ${ADOPTED_GROUP}
+export const DESTINATION_ACTIVE = `EXISTS (SELECT 1 FROM ${ADOPTED_GROUP}
  WHERE g.group_id = p.group_id AND a.coordinator_id = p.coordinator_id
  AND ${shareableRevision("p.destination_kind", "p.destination_id")} IS NOT NULL)`;
 
@@ -118,23 +118,25 @@ const INSERT_SQL = `INSERT INTO ${TABLE} (invitation_id, version, group_id, dest
    json_extract(value, '$[2]') AS kind, json_extract(value, '$[3]') AS destination_id,
    json_extract(value, '$[4]') AS email, json_extract(value, '$[5]') AS token_digest,
    json_extract(value, '$[6]') AS ciphertext, json_extract(value, '$[7]') AS key_id,
-   json_extract(value, '$[8]') AS created_at, json_extract(value, '$[9]') AS expires_at
+   json_extract(value, '$[8]') AS created_at, json_extract(value, '$[9]') AS expires_at,
+   json_extract(value, '$[10]') AS coordinator_id
    FROM json_each(?)) i
  JOIN ${ADOPTED_GROUP} AND g.group_id = i.group_id
- WHERE ${shareableRevision("i.kind", "i.destination_id")} IS NOT NULL`;
+ WHERE a.coordinator_id = i.coordinator_id
+  AND ${shareableRevision("i.kind", "i.destination_id")} IS NOT NULL`;
 
 const hex = (bytes: ArrayBuffer) =>
 	Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
 
 /** Its own digest domain, so no lookup of another kind of invitation can match this token. */
-async function personTokenDigest(token: string): Promise<string> {
+export async function personTokenDigest(token: string): Promise<string> {
 	const input = new TextEncoder().encode(`codemem-person-invitation-v1:${token}`);
 	return hex(await crypto.subtle.digest("SHA-256", input));
 }
 
 const sealContext = (invitationId: string) => `person-invitation:${invitationId}`;
 
-const randomText = () => base64UrlEncode(crypto.getRandomValues(new Uint8Array(32)));
+export const randomText = () => base64UrlEncode(crypto.getRandomValues(new Uint8Array(32)));
 
 const rowsOf = <T>(result: unknown) => (result as { results: T[] }).results;
 
@@ -159,11 +161,21 @@ export class PersonInvitationOperations {
 		return row?.present === 1;
 	}
 
+	/** For the recipient's sign-in, which shares this storage and its readiness check. */
+	storage() {
+		return {
+			backend: this.backend,
+			ready: () => this.ready(),
+			clock: this.options.clock ?? Date.now,
+		};
+	}
+
 	private expire(groupId: string, now: string) {
 		return { sql: EXPIRE_SQL, values: [now, groupId, now] };
 	}
 
-	async create(input: PersonInvitationInput) {
+	/** `coordinatorId` is the one whose sign-in settings the link will be opened with. */
+	async create(input: PersonInvitationInput, coordinatorId: string) {
 		const createdAt = this.now();
 		const expires = new Date(input.expiresAt);
 		// Only the stored format: 24 characters, as `Date.toISOString` writes a four-digit year.
@@ -196,6 +208,7 @@ export class PersonInvitationOperations {
 				sealed.keyId,
 				createdAt,
 				input.expiresAt,
+				coordinatorId,
 			],
 		]);
 		const results = await this.backend.batch([
@@ -226,13 +239,13 @@ export class PersonInvitationOperations {
 	}
 
 	/** The token of a pending, unexpired invitation, for its link. */
-	async copy(groupId: string, invitationId: string) {
+	async copy(groupId: string, invitationId: string, coordinatorId: string) {
 		if (!(await this.ready())) return refuse("person_invitations_unavailable");
 		const result = await this.backend.all({
-			sql: `SELECT CASE WHEN ${PENDING} AND expires_at > ? AND ${DESTINATION_ACTIVE}
-			 THEN token_ciphertext END AS ciphertext, token_key_id AS keyId FROM ${TABLE} p
+			sql: `SELECT CASE WHEN ${PENDING} AND expires_at > ? AND coordinator_id = ?
+			 AND ${DESTINATION_ACTIVE} THEN token_ciphertext END AS ciphertext, token_key_id AS keyId FROM ${TABLE} p
 			 WHERE version = ${PERSON_INVITATION_VERSION} AND invitation_id = ? AND group_id = ?`,
-			values: [this.now(), invitationId, groupId],
+			values: [this.now(), coordinatorId, invitationId, groupId],
 		});
 		const [row] = rowsOf<{ ciphertext: string | null; keyId: string | null }>(result);
 		if (!row) return refuse("invitation_not_found");
@@ -276,6 +289,11 @@ interface PersonInvitationRouteDeps
 	extends Pick<DeviceAuthLinkDeps, "rateLimitedResponse" | "parseJsonObject"> {
 	storeFactory(): CoordinatorStore;
 	authorizeAdmin(secret: string | undefined): { ok: boolean; error: string };
+	/**
+	 * Where a link can be signed in with, from the static sign-in settings and never from a request.
+	 * Null while the browser sign-in isn't offered, which stops links being issued or copied.
+	 */
+	signIn: { origin: string; coordinatorId: string } | null;
 	readRequestBytes(c: Context, maxBytes: number): Promise<Uint8Array | null>;
 }
 
@@ -331,8 +349,11 @@ function inputFrom(data: Fields): PersonInvitationInput | null {
 	};
 }
 
-const linkFor = (c: Context, token: string) =>
-	`${new URL(c.req.url).origin}${PERSON_INVITATION_LINK_PATH}#${token}`;
+const linkFor = (origin: string, token: string) =>
+	`${origin}${PERSON_INVITATION_LINK_PATH}#${token}`;
+
+const signInUnavailable = (c: Context) =>
+	c.json({ error: "person_invitation_sign_in_unavailable" }, 503);
 
 const refused = (c: Context, { reason }: Refused) =>
 	c.json({ error: reason }, REFUSAL_STATUS[reason]);
@@ -370,10 +391,12 @@ function registerCreateAndList(app: Hono, deps: PersonInvitationRouteDeps): void
 			if (data instanceof Response) return data;
 			const input = inputFrom(data);
 			if (!input) return c.json({ error: "invalid_input" }, 400);
-			const result = await operations.create(input);
+			if (!deps.signIn) return signInUnavailable(c);
+			const { origin, coordinatorId } = deps.signIn;
+			const result = await operations.create(input, coordinatorId);
 			if (result.kind === "refused") return refused(c, result);
 			const { invitation, token } = result;
-			return c.json({ version: 1, invitation, link: linkFor(c, token) });
+			return c.json({ version: 1, invitation, link: linkFor(origin, token) });
 		}),
 	);
 	app.get(PERSON_INVITATIONS_PATH, (c) =>
@@ -389,11 +412,19 @@ function registerCreateAndList(app: Hono, deps: PersonInvitationRouteDeps): void
 	);
 }
 
+type Named = (
+	c: Context,
+	operations: PersonInvitationOperations,
+	groupId: string,
+	invitationId: string,
+) => Promise<Response>;
+
 /** `copy` and `cancel` name one invitation of one group. */
 function registerOneInvitation(
 	app: Hono,
 	deps: PersonInvitationRouteDeps,
 	action: "copy" | "cancel",
+	answer: Named,
 ): void {
 	app.post(`${PERSON_INVITATIONS_PATH}/${action}`, (c) =>
 		serveAdmin(c, deps, async (_c, operations) => {
@@ -402,12 +433,24 @@ function registerOneInvitation(
 			const { group_id: groupId, invitation_id: invitationId } = data;
 			if (!isStrictRecipientPolicyId(groupId) || !isStrictRecipientPolicyId(invitationId))
 				return c.json({ error: "invalid_input" }, 400);
-			const result = await operations[action](groupId, invitationId);
-			if (result.kind === "refused") return refused(c, result);
-			if (result.kind === "cancelled") return c.json({ version: 1, invitation: result.invitation });
-			return c.json({ version: 1, link: linkFor(c, result.token) });
+			return answer(c, operations, groupId, invitationId);
 		}),
 	);
+}
+
+function registerCopyAndCancel(app: Hono, deps: PersonInvitationRouteDeps): void {
+	registerOneInvitation(app, deps, "copy", async (c, operations, groupId, invitationId) => {
+		if (!deps.signIn) return signInUnavailable(c);
+		const { origin, coordinatorId } = deps.signIn;
+		const result = await operations.copy(groupId, invitationId, coordinatorId);
+		if (result.kind === "refused") return refused(c, result);
+		return c.json({ version: 1, link: linkFor(origin, result.token) });
+	});
+	registerOneInvitation(app, deps, "cancel", async (c, operations, groupId, invitationId) => {
+		const result = await operations.cancel(groupId, invitationId);
+		if (result.kind === "refused") return refused(c, result);
+		return c.json({ version: 1, invitation: result.invitation });
+	});
 }
 
 /** The admin's create, list, copy and cancel routes, and the redacted look at a link. */
@@ -416,8 +459,7 @@ export function registerCoordinatorPersonInvitationRoutes(
 	deps: PersonInvitationRouteDeps,
 ): void {
 	registerCreateAndList(app, deps);
-	registerOneInvitation(app, deps, "copy");
-	registerOneInvitation(app, deps, "cancel");
+	registerCopyAndCancel(app, deps);
 	app.post(PERSON_INVITATION_INSPECT_PATH, async (c) => {
 		const limited = deps.rateLimitedResponse(c, c.req.path, { authenticated: false });
 		if (limited) return limited;
