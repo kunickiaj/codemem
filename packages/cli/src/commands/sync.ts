@@ -630,7 +630,7 @@ doctorCmd.action(
 			const daemonError = currentDaemonError(daemonState);
 			if (daemonError) issues.push("daemon error");
 			if (peers.length === 0) issues.push("no peers");
-			const transportIssues = directSyncPeerIssues(store.db);
+			const transportIssues = directSyncPeerIssues(store.db, readCoordinatorSyncConfig(config));
 			issues.push(...transportIssues);
 			if (!config.sync_enabled) issues.push("sync is disabled");
 			const coordinator = checkCoordinatorTransport(config, issues);

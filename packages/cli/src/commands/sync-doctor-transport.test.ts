@@ -7,6 +7,7 @@ import { CANONICAL_PUBLIC_KEY } from "../../../core/src/coordinator-ed25519-key-
 import { promotePeerToNoiseRequired } from "../../../core/src/sync-transport-policy.js";
 import { directSyncPeerIssues } from "./sync-doctor-transport.js";
 
+const INTERVAL = { syncIntervalS: 120 };
 const cleanups: (() => void)[] = [];
 afterEach(() => {
 	for (const cleanup of cleanups.splice(0).reverse()) cleanup();
@@ -58,7 +59,7 @@ it("names each peer that direct sync can't reach as saved, and what to do", () =
 	s.attempt("older", false);
 	s.attempt("tls-older", false);
 
-	expect(directSyncPeerIssues(s.db)).toEqual([
+	expect(directSyncPeerIssues(s.db, INTERVAL)).toEqual([
 		"peer keyless has no saved public key. Import its pairing payload again with `codemem sync pair --accept-file`.",
 		"peer older hasn't synced over an encrypted connection yet, so it may need a newer codemem. Check that it's on and that both devices run the latest codemem. Then try `codemem sync once`.",
 		"peer pathed: Peer address http://10.0.0.4:7337/codemem has a path. codemem needs the address without a path, such as http://10.0.0.4:7337.",
@@ -75,7 +76,7 @@ it("still flags a peer without encrypted sync, and one at an https:// address, w
 	s.attempt("older", false);
 	s.attempt("tls", false);
 
-	expect(directSyncPeerIssues(s.db)).toHaveLength(3);
+	expect(directSyncPeerIssues(s.db, INTERVAL)).toHaveLength(3);
 });
 
 it("gives no version advice to a peer that syncs, or was last reached through the relay", () => {
@@ -92,10 +93,10 @@ it("gives no version advice to a peer that syncs, or was last reached through th
 		.run(new Date().toISOString());
 	s.add("untried", CANONICAL_PUBLIC_KEY, []);
 
-	expect(directSyncPeerIssues(s.db)).toEqual([]);
+	expect(directSyncPeerIssues(s.db, INTERVAL)).toEqual([]);
 
 	s.db.prepare("UPDATE sync_attempts SET finished_at = '2026-01-02T00:00:00Z'").run();
-	expect(directSyncPeerIssues(s.db)).toEqual([
+	expect(directSyncPeerIssues(s.db, INTERVAL)).toEqual([
 		expect.stringMatching(/^peer recent .*may need a newer codemem/),
 	]);
 });
@@ -112,7 +113,18 @@ it("says to update a peer whose latest attempt was refused as an earlier release
 			"all addresses failed | http://10.0.0.5:7337: noise_rejected: peer refused the encrypted connection (status 400); plaintext refused",
 		);
 
-	expect(directSyncPeerIssues(s.db)).toEqual([
+	expect(directSyncPeerIssues(s.db, INTERVAL)).toEqual([
 		"peer older runs a version of codemem that can't sync with this one. Update codemem on it.",
 	]);
+});
+
+it("counts a success as recent by the sync interval the doctor was given", () => {
+	const s = store();
+	s.add("slow", CANONICAL_PUBLIC_KEY, []);
+	s.attempt("slow", true, "direct");
+	const fifteenMinutesAgo = new Date(Date.now() - 15 * 60_000).toISOString();
+	s.db.prepare("UPDATE sync_attempts SET finished_at = ?").run(fifteenMinutesAgo);
+
+	expect(directSyncPeerIssues(s.db, { syncIntervalS: 600 })).toEqual([]);
+	expect(directSyncPeerIssues(s.db, INTERVAL)).toHaveLength(1);
 });

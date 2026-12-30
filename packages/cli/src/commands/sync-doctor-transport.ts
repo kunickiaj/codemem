@@ -9,7 +9,6 @@ import {
 	peerAddressPathMessage,
 	peerTransportBlocker,
 	peerUpdateAdvice,
-	readCoordinatorSyncConfig,
 	readPeerTransportPolicy,
 	syncStaleAfterMs,
 } from "@codemem/core";
@@ -55,11 +54,11 @@ function peerIssues(db: Database, row: PeerRow, staleAfterMs: number): string[] 
 }
 
 /** Peers direct sync can't reach as saved, and what to do about each. */
-export function directSyncPeerIssues(db: Database): string[] {
+export function directSyncPeerIssues(db: Database, config: { syncIntervalS: number }): string[] {
 	const rows = db
 		.prepare("SELECT peer_device_id, name, addresses_json FROM sync_peers ORDER BY peer_device_id")
 		.all() as PeerRow[];
 	const outdated = outdatedPeers(db).map((peer) => `peer ${outdatedPeerMessage(peer.label)}`);
-	const staleAfterMs = syncStaleAfterMs(readCoordinatorSyncConfig().syncIntervalS);
+	const staleAfterMs = syncStaleAfterMs(config.syncIntervalS);
 	return [...outdated, ...rows.flatMap((row) => peerIssues(db, row, staleAfterMs))];
 }
