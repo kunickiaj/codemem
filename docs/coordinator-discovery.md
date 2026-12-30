@@ -8,12 +8,13 @@ the network boundary you care about (for example VPNs).
 - gives devices a stable discovery/presence plane through a self-hosted coordinator
 - lets devices publish current dialable addresses
 - lets peers look up fresh addresses before direct sync
-- keeps direct peer-to-peer sync as the data path
+- keeps direct peer-to-peer sync as the normal data path
+- can [relay](relay.md) encrypted sync traffic between devices that can't reach each other, when its operator turns relay on
 - can make same-group devices visible for operator review and future onboarding flows
 
 ## What it does not do
 
-- it does not relay memory payloads
+- it does not store memory payloads, including the ones it relays
 - it does not queue offline sync data
 - it does not replace local SQLite as the source of truth
 - it is not a codemem-hosted public service
@@ -322,7 +323,7 @@ For an ongoing group, use two separate steps:
 
 That onboarding invitation does not create Project-to-Team assignments. It links the Identity and device, then inherits every current and future Project already assigned to the Team. Review those Projects before sending or accepting the invitation.
 
-For a direct share, which is [paused in 0.52](user-guide.md#share-exact-projects):
+For a direct share, which is [paused](user-guide.md#share-exact-projects):
 
 1. Choose **Share exact Projects** and select one Identity and the exact Projects.
 2. Review existing-memory counts and future sharing, then send the expiring invitation.
@@ -502,7 +503,6 @@ Sharing-domain grants and its own local SQLite database. See
 
 ## Current limitations
 
-- no relay/proxy transport yet
 - no offline buffered delivery yet
 - no central search or server-side memory store
 - no richer enrollment UX beyond explicit operator setup
