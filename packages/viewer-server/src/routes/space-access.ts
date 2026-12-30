@@ -129,11 +129,11 @@ const REFUSALS = {
 	invalid_remote: [400, "Not a Git remote URL."],
 	destination_changed: [
 		409,
-		"Access to the Space changed after you saved it. The Project wasn't added. Check who has access on the Sharing tab.",
+		"Access to the Space changed after you saved it. The Project wasn't added. Check who has access, then share the Project again.",
 	],
 	access_unconfirmed: [
 		502,
-		"The coordinator didn't confirm the access change. Start again. The Sharing tab shows who has access now.",
+		"The coordinator didn't confirm the access change. Check who has access, then start again.",
 	],
 	space_taken: [409, "Another Project is now in this Space. Close this, then share again."],
 	record_conflict: [409, "This Project changed on the coordinator. Reload the page."],

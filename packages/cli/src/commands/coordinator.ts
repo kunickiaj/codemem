@@ -346,10 +346,17 @@ function printInviteReview(
 	review: Awaited<ReturnType<typeof coordinatorReviewInviteAction>>,
 	opts: { json?: boolean },
 ): void {
-	console.log(JSON.stringify(review, null, 2));
+	// The reviewed list holds only a Team's direct Projects. A Space can give its members more.
+	const team = review.journey === "team";
+	console.log(
+		JSON.stringify(team ? { ...review, projects_may_be_incomplete: true } : review, null, 2),
+	);
 	if (opts.json) return;
+	const incomplete = team
+		? " The Project list may be incomplete. Where an admin manages access, Team members also get Projects in Spaces shared with the Team, and those aren't listed."
+		: "";
 	p.outro(
-		"Review only: no invitation accepted or local profile changed. To accept, rerun with --reviewed-onboarding-digest <digest> and the same profile and device name. A Team recipient display name is cosmetic and may be changed before acceptance. Accepting may not give access right away: where an admin manages access, sign in on this device after accepting, and the admin then adds you.",
+		`Review only: no invitation accepted or local profile changed. To accept, rerun with --reviewed-onboarding-digest <digest> and the same profile and device name. A Team recipient display name is cosmetic and may be changed before acceptance. Accepting may not give access right away: where an admin manages access, sign in on this device after accepting, and the admin then adds you.${incomplete}`,
 	);
 }
 
