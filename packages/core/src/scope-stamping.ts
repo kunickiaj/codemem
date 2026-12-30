@@ -299,6 +299,19 @@ export function resolveSessionScope(
 	return resolveWithContext(session, context, options);
 }
 
+/**
+ * Resolves each session's mapping from its own folder and remote only, so that no other session,
+ * such as one this device may not read, takes part in the answer.
+ */
+export function createOwnEvidenceScopeResolver(db: Database) {
+	const mappings = loadProjectScopeMappings(db);
+	return (sessionId: number) => {
+		const session = loadSessionScopeRow(db, sessionId);
+		const context = emptyRepositoryScopeContext(session, mappings);
+		return resolveWithContext(session, context, { sessionId });
+	};
+}
+
 /** Use only within one split review. Branch and project still participate in every vote. */
 export function createReviewScopeResolver(db: Database) {
 	const mappings = loadProjectScopeMappings(db);

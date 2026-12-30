@@ -12,10 +12,7 @@ const item = (overrides: Partial<ProjectKeptLocal> = {}): ProjectKeptLocal => ({
 	newest_at: "2026-12-29T10:00:00.000Z",
 	reason: "no_record",
 	name_source: "remote",
-	space_id: "space-a",
-	space_label: "Workshop",
 	remote: "example.test/team/garden",
-	command: "codemem coordinator project set garden space-a --group group-a",
 	...overrides,
 });
 
@@ -28,30 +25,22 @@ describe("keptLocalLines", () => {
 		expect(keptLocalLines([item()])).toEqual([
 			"- New memories of 1 Project stay on this device only, so other devices don't get them.",
 			"  garden: 2 memories in the last 30 days, newest 2026-12-29T10:00:00.000Z. This device has no Project record for it.",
-			"    An admin chooses its Space in Projects.",
-			"    If `codemem coordinator project list` shows no record for it, the admin can run: codemem coordinator project set garden space-a --group group-a",
+			"    An admin chooses its Space in Projects, or with `codemem coordinator project set`.",
+			"    The record must approve the remote example.test/team/garden.",
 		]);
 	});
 
 	it.each([
-		[
-			"folder_name",
-			{ command: null },
-			'To share it, set CODEMEM_PROJECT to "garden" where you work on it.',
-		],
-		["no_access", { command: null }, "An admin gives this device access to that Space."],
-		[
-			"remote_not_approved",
-			{ command: null },
-			"An admin approves that remote in Projects, under Choose Space.",
-		],
-		["groups_disagree", { command: null }, "An admin files it in one Space in every group."],
-	] as const)("gives the step for %s", (reason, overrides, step) => {
-		expect(keptLocalLines([item({ reason, ...overrides })]).at(-1)).toBe(`    ${step}`);
+		["folder_name", 'To share it, set CODEMEM_PROJECT to "garden" where you work on it.'],
+		["no_access", "An admin gives this device access to that Space."],
+		["remote_not_approved", "An admin approves that remote in Projects, under Choose Space."],
+		["groups_disagree", "An admin files it in one Space in every group."],
+	] as const)("gives the step for %s", (reason, step) => {
+		expect(keptLocalLines([item({ reason })]).at(-1)).toBe(`    ${step}`);
 	});
 
 	it("says a folder name needs confirming as well as a record", () => {
-		expect(keptLocalLines([item({ name_source: "folder" })]).at(-1)).toBe(
+		expect(keptLocalLines([item({ name_source: "folder", remote: null })]).at(-1)).toBe(
 			'    Its name comes from a folder, so also set CODEMEM_PROJECT to "garden" where you work on it.',
 		);
 	});
@@ -126,9 +115,6 @@ describe("sync doctor", () => {
 
 		expect(lines).toContain(
 			"- New memories of 1 Project stay on this device only, so other devices don't get them.",
-		);
-		expect(lines).toContain(
-			"  On this device, run these commands with the same --db-path and --config as this one.",
 		);
 		expect(lines.at(-1)).toMatch(/^WARN: /);
 	});

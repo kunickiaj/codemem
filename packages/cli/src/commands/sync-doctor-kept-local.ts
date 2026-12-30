@@ -27,11 +27,10 @@ function stepLines(item: ProjectKeptLocal): string[] {
 	if (item.reason === "folder_name") return [`To share it, ${confirmName(item.project_name)}`];
 	if (item.reason === "remote_not_approved")
 		return ["An admin approves that remote in Projects, under Choose Space."];
-	const steps = ["An admin chooses its Space in Projects."];
-	if (item.command)
-		steps.push(
-			`If \`codemem coordinator project list\` shows no record for it, the admin can run: ${item.command}`,
-		);
+	const steps = [
+		"An admin chooses its Space in Projects, or with `codemem coordinator project set`.",
+	];
+	if (item.remote) steps.push(`The record must approve the remote ${item.remote}.`);
 	if (item.name_source === "folder")
 		steps.push(`Its name comes from a folder, so also ${confirmName(item.project_name)}`);
 	return steps;
@@ -55,14 +54,6 @@ export function keptLocalLines(items: readonly ProjectKeptLocal[]): string[] {
 	];
 }
 
-export function printKeptLocal(
-	items: readonly ProjectKeptLocal[],
-	{ db, dbPath, config }: { db?: string; dbPath?: string; config?: string },
-): void {
+export function printKeptLocal(items: readonly ProjectKeptLocal[]): void {
 	for (const line of keptLocalLines(items)) console.log(line);
-	const given = [...(db || dbPath ? ["--db-path"] : []), ...(config ? ["--config"] : [])];
-	if (given.length > 0 && items.some(({ command }) => command !== null))
-		console.log(
-			`  On this device, run these commands with the same ${given.join(" and ")} as this one.`,
-		);
 }

@@ -7,10 +7,10 @@ import { CANONICAL_PUBLIC_KEY } from "./coordinator-ed25519-key-id-test-fixtures
 import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import { refreshProjectSpaceCache } from "./project-space-cache.js";
 import {
+	EARLIER_SHARED_SQL,
 	listProjectsKeptLocal,
 	type ProjectKeptLocal,
 	RECENT_LOCAL_SESSIONS_SQL,
-	SESSION_SPACE_SQL,
 } from "./projects-kept-local.js";
 import { refreshTestScopeRows } from "./scope-membership-cache-test-fixtures.js";
 import { refuseDevice } from "./space-denial-test-fixtures.js";
@@ -145,10 +145,7 @@ describe("listing the Projects whose new memories stay on this device", () => {
 				newest_at: stored.created_at,
 				reason: "no_record",
 				name_source: "folder",
-				space_id: SPACE,
-				space_label: "Workshop",
 				remote: null,
-				command: `codemem coordinator project set garden ${SPACE} --group ${GROUP}`,
 			},
 		]);
 	});
@@ -157,9 +154,7 @@ describe("listing the Projects whose new memories stay on this device", () => {
 		shareEarlier("garden");
 		capture("garden");
 
-		expect(report()).toEqual([
-			expect.objectContaining({ project_name: "garden", memories: 1, space_id: SPACE }),
-		]);
+		expect(report()).toEqual([expect.objectContaining({ project_name: "garden", memories: 1 })]);
 	});
 
 	it("leaves out a Project that was never shared", () => {
@@ -187,8 +182,8 @@ describe("listing the Projects whose new memories stay on this device", () => {
 	});
 });
 
-describe("the reason and the command for a Project kept on this device", () => {
-	it("says which remote the record does not approve, without a command that replaces it", async () => {
+describe("why a Project is kept on this device", () => {
+	it("says which remote the record does not approve", async () => {
 		map("garden", SPACE);
 		await record({ garden: ["example.test/team/other"] });
 		capture("garden", { remote: `git@example.test:team/garden.git` });
@@ -198,8 +193,6 @@ describe("the reason and the command for a Project kept on this device", () => {
 				reason: "remote_not_approved",
 				name_source: "remote",
 				remote: REMOTE,
-				space_id: SPACE,
-				command: null,
 			}),
 		]);
 	});
@@ -209,21 +202,14 @@ describe("the reason and the command for a Project kept on this device", () => {
 		await record({ garden: [REMOTE] });
 		capture("garden");
 
-		expect(report()).toEqual([
-			expect.objectContaining({ reason: "folder_name", remote: null, command: null }),
-		]);
+		expect(report()).toEqual([expect.objectContaining({ reason: "folder_name", remote: null })]);
 	});
 
-	it("offers to approve the remote along with a first record", () => {
+	it("names the remote a first record must approve", () => {
 		map("garden", SPACE);
 		capture("garden", { remote: `https://${REMOTE}.git` });
 
-		expect(report()).toEqual([
-			expect.objectContaining({
-				reason: "no_record",
-				command: `codemem coordinator project set garden ${SPACE} --remote ${REMOTE} --group ${GROUP}`,
-			}),
-		]);
+		expect(report()).toEqual([expect.objectContaining({ reason: "no_record", remote: REMOTE })]);
 	});
 
 	it("leaves out a Project mapped to this device only, even with earlier shared memories", () => {
@@ -233,27 +219,6 @@ describe("the reason and the command for a Project kept on this device", () => {
 
 		expect(names()).toEqual([]);
 	});
-
-	it("offers no command when it can't name the one group", () => {
-		useConfig({
-			sync_coordinator_url: COORDINATOR,
-			sync_coordinator_groups: [GROUP, "group-b"],
-		});
-		map("garden", SPACE);
-		capture("garden");
-
-		expect(report()).toEqual([expect.objectContaining({ reason: "no_record", command: null })]);
-	});
-
-	it.each(["gar\\den", "gar\u202eden", "--force"])(
-		"offers no command for a name a shell or the CLI would read differently: %j",
-		(project) => {
-			map(project, SPACE);
-			capture(project);
-
-			expect(report()).toEqual([expect.objectContaining({ project_name: project, command: null })]);
-		},
-	);
 });
 
 describe("what the report reads", () => {
@@ -276,15 +241,26 @@ describe("what the report reads", () => {
 		expect(names()).toEqual([]);
 	});
 
-	it("reads the sessions once for all Projects without a mapping", () => {
+	it("takes no repository evidence for a mapping from another session", () => {
+		const remote = `https://${REMOTE}.git`;
+		map("elsewhere", SPACE);
+		store.db.prepare("UPDATE project_scope_mappings SET workspace_identity = ?").run(remote);
+		// Another session says what remote this folder has. The held session doesn't.
+		store.startSession({ project: "other", cwd: "/work/garden", gitRemote: remote });
+		capture("garden");
+
+		expect(names()).toEqual([]);
+	});
+
+	it("looks for earlier memories in one statement for all Projects", () => {
 		for (const project of ["garden", "notes", "orchard"]) capture(project);
 		const prepare = vi.spyOn(store.db, "prepare");
 
 		expect(names()).toEqual([]);
-		const sessionScans = prepare.mock.calls.filter(([sql]) =>
-			String(sql).includes("FROM sessions WHERE project IN"),
+		const lookups = prepare.mock.calls.filter(([sql]) =>
+			String(sql).includes("WHERE s.project IN"),
 		);
-		expect(sessionScans).toHaveLength(1);
+		expect(lookups).toHaveLength(1);
 	});
 
 	it("counts neither private memories nor ones older than the window", () => {
@@ -318,9 +294,10 @@ describe("what the report reads", () => {
 		);
 	});
 
-	it("looks for an earlier shared memory through one session's index", () => {
-		expect(plan(SESSION_SPACE_SQL("1", "1"), 1, store.deviceId)).toContainEqual(
-			"SEARCH m USING INDEX idx_memory_items_session (session_id=?)",
-		);
+	it("looks for an earlier shared memory through the Projects' sessions only", () => {
+		const details = plan(EARLIER_SHARED_SQL("1", "1"), '["garden"]', store.deviceId);
+
+		expect(details).toContainEqual("SCAN s");
+		expect(details).toContainEqual("SEARCH m USING INDEX idx_memory_items_session (session_id=?)");
 	});
 });

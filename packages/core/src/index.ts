@@ -1947,7 +1947,6 @@ export {
 	planShareProvisioning,
 	projectIdentityLocal,
 } from "./share-provisioning.js";
-export { shellWord } from "./shell-word.js";
 export {
 	shownAuthors,
 	uncheckedAuthorCondition,

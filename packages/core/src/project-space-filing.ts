@@ -177,16 +177,21 @@ export interface ProjectFilingDecision extends ProjectFiling {
 	record: CachedProjectSpace | null;
 }
 
+interface RecordLookup {
+	config: CoordinatorSyncConfig;
+	/** Reads a group's cached records. A report that decides many Projects reads each group once. */
+	readRecords?: typeof readCachedProjectSpaces;
+}
+
 /** The record each configured group caches for this Project. */
 function groupRecords(
 	db: Database,
-	project: string,
-	config: CoordinatorSyncConfig,
+	{ project, config, readRecords = readCachedProjectSpaces }: RecordLookup & { project: string },
 ): CachedProjectSpace[] {
 	const coordinatorId = authorityId(config.syncCoordinatorUrl);
 	const groups = new Set(config.syncCoordinatorGroups.map((group) => group.trim()));
 	return [...groups].filter(Boolean).flatMap((groupId) => {
-		return readCachedProjectSpaces(db, { coordinatorId, groupId }).get(project) ?? [];
+		return readRecords(db, { coordinatorId, groupId }).get(project) ?? [];
 	});
 }
 
@@ -198,9 +203,9 @@ function groupRecords(
  */
 function decidingRecord(
 	db: Database,
-	input: SpaceAccess & { project: string; config: CoordinatorSyncConfig },
+	input: SpaceAccess & RecordLookup & { project: string },
 ): CachedProjectSpace | ProjectHold {
-	const all = groupRecords(db, input.project, input.config);
+	const all = groupRecords(db, input);
 	const records = all.filter(
 		({ scopeId }) =>
 			isReservedSpaceId(scopeId) || input.canWrite(scopeId) || input.isRefused(scopeId),
@@ -228,7 +233,7 @@ export interface SpaceAccess {
  */
 export function decideProjectFiling(
 	db: Database,
-	input: SpaceAccess & { session: SessionProjectEvidence; config: CoordinatorSyncConfig },
+	input: SpaceAccess & RecordLookup & { session: SessionProjectEvidence },
 ): ProjectFilingDecision | null {
 	if (!coordinatorEnabled(input.config)) return null;
 	const nameSource = sessionProjectNameSource(input.session);

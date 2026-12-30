@@ -527,7 +527,7 @@ function printWaiting(
 	printUnappliedChanges(waiting.unapplied);
 	printWithheldText(waiting.withheld);
 	printStaleGroups(waiting.stale, waiting.unapplied);
-	printKeptLocal(waiting.keptLocal, opts);
+	printKeptLocal(waiting.keptLocal);
 	printRefusedAccess(waiting.refused, opts);
 }
 
