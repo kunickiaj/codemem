@@ -87,7 +87,9 @@ describe("a Team's devices in an adopted group", () => {
 	});
 
 	it("previews an exclusion as a loss that can be undone, then saves it", async () => {
-		const reviewed = await review(exclude("phone"));
+		const reviewed = await reviewTeamDeviceChoices(context, TEAM, [exclude("phone")], {
+			addsBack: true,
+		});
 		expect(reviewed.roster?.preview.scopes).toMatchObject([
 			{ scopeId: SPACE, loses: ["phone"], lostAccess: [{ permanent: false }] },
 		]);

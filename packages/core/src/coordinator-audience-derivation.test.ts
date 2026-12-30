@@ -171,7 +171,7 @@ propTest(
 				entryKind,
 				entryId,
 				reason: why,
-				permanent: why === "device_refused",
+				permanent: true,
 			});
 			const naming = [
 				...(spec.named ? [["device", spec.id] as const] : []),

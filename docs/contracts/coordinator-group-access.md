@@ -302,8 +302,9 @@ A preview and a commit return these lists of device IDs:
   reviewing the device later doesn't give the membership back by itself. An admin then has to
   [add the device back](#add-a-device-back). The preview and the commit list each such device in
   `lost_access`, with `device_id`, `entry_kind`, `entry_id`, `permanent` and a `problem`.
-  `permanent` is `true` for `device_refused` only, because an admin can add a device back in the
-  other two cases:
+  With `returning_devices` in the request, `permanent` is `true` for `device_refused` only, because
+  an admin can add a device back in the other two cases. Without the field it is always `true`,
+  because an earlier client can't add a device back:
   - `device_excluded` or `device_not_reviewed`: the entry is the Team that excludes the device, or
     hasn't reviewed it.
   - `device_refused`: the device is removed, blocked, or denied for the Space or a Team. Each entry

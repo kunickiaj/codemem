@@ -94,7 +94,7 @@ export interface AccessLoss {
 	readonly entryKind: CoordinatorAudienceEntry["kind"];
 	readonly entryId: string;
 	readonly reason: RefusalReason;
-	/** Whether nothing that an admin edits lifts it. Otherwise an admin can add the device back. */
+	/** Whether the client that asks can't undo it. `withReturns` decides for one that can. */
 	readonly permanent: boolean;
 }
 
@@ -498,11 +498,10 @@ function explainLosses(
 			reason === "device_refused"
 				? named.map((entry) => ({ entryKind: entry.kind, entryId: entryId(entry) }))
 				: teamIds.map((teamId) => ({ entryKind: "team", entryId: teamId }));
-		const permanent = reason === "device_refused";
 		const order = (entry: (typeof entries)[number]) => `${entry.entryKind} ${entry.entryId}`;
 		return entries
 			.sort((a, b) => compareCodepoints(order(a), order(b)))
-			.map((entry) => ({ deviceId, ...entry, reason, permanent }));
+			.map((entry) => ({ deviceId, ...entry, reason, permanent: true }));
 	});
 }
 

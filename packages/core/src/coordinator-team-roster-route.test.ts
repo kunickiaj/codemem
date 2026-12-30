@@ -186,7 +186,8 @@ stores("says before an exclusion is committed that it ends access", async (fixtu
 						entry_kind: "team",
 						entry_id: TEAM,
 						problem: "device_excluded",
-						permanent: false,
+						// The client doesn't name returning devices, so it can't undo this.
+						permanent: true,
 					},
 				],
 			},
