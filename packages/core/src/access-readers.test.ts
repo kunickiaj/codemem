@@ -144,13 +144,12 @@ it("lists every mention of a paired device's Project filters", () => {
 		"core/src/coordinator-group-preferences.ts": 10,
 		"core/src/db.ts": 2,
 		"core/src/peer-project-filter-retention.ts": 20,
-		"core/src/share-provisioning.ts": 6,
-		"core/src/store.ts": 8,
+		"core/src/share-provisioning.ts": 2,
 		"core/src/sync-discovery.ts": 2,
 		"core/src/sync-replication.ts": 8,
 		"core/src/types.ts": 2,
 		"viewer-server/src/application/sync-status.ts": 2,
-		"viewer-server/src/routes/sync.ts": 24,
+		"viewer-server/src/routes/sync.ts": 16,
 	});
 });
 
