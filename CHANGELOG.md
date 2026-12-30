@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- **Coordinator sign-in:** a device no longer finishes connecting its account if its enrollment was turned off, or its Team archived, while the last step was being saved. Deploy the Worker for this.
 - An admin device with its coordinator admin secret only in `CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET` now notices when its group is adopted, and checks for devices that still have access after a removal. Before, the service did both only with a secret in the config. `codemem sync doctor` now also says when it didn't send the secret, and why.
 - **Devices** shows the version of a device that runs an alpha, beta, or release candidate, instead of a dash.
 - **Coordinator services in Devices:** a device without the admin secret now lists the relay health probe under **Coordinator services**, instead of **Devices waiting for review**. Update the coordinator for this to work.
