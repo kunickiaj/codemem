@@ -221,6 +221,59 @@ describe("why a Project is kept on this device", () => {
 	});
 });
 
+describe("which memories the report takes as shared from this device", () => {
+	const set = (id: number, columns: string) =>
+		store.db.prepare(`UPDATE memory_items SET ${columns} WHERE id = ?`).run(id);
+	/** Marks the memory as one `memory import` brought in, which names no author. */
+	const asImport = (id: number) =>
+		set(id, `origin_device_id = 'local', metadata_json = '{"source":"export"}'`);
+	/** Marks the memory's session as one sync created, so the memory is a received copy. */
+	const asReceived = (id: number) => {
+		set(id, "origin_device_id = NULL");
+		store.db
+			.prepare(`UPDATE sessions SET tool_version = 'sync_replication'
+				WHERE id = (SELECT session_id FROM memory_items WHERE id = ?)`)
+			.run(id);
+	};
+
+	it("takes no evidence from an earlier private memory in a Space", () => {
+		set(capture("garden", { visibility: "private" }), `scope_id = '${SPACE}'`);
+		capture("garden");
+
+		expect(names()).toEqual([]);
+	});
+
+	it.each([
+		["an imported", asImport],
+		["a received", asReceived],
+	])("doesn't count %s memory that names no author", (_case, mark) => {
+		map("garden", SPACE);
+		mark(capture("garden"));
+
+		expect(names()).toEqual([]);
+	});
+
+	it.each([
+		["an imported", asImport],
+		["a received", asReceived],
+	])("takes no evidence from %s memory that names no author", (_case, mark) => {
+		const earlier = capture("garden");
+		mark(earlier);
+		set(earlier, `scope_id = '${SPACE}'`);
+		capture("garden");
+
+		expect(names()).toEqual([]);
+	});
+
+	it("counts a memory captured here before this device had an identity", () => {
+		const earlier = capture("garden");
+		set(earlier, `origin_device_id = 'local', scope_id = '${SPACE}'`);
+		set(capture("garden"), "origin_device_id = NULL");
+
+		expect(report()).toEqual([expect.objectContaining({ project_name: "garden", memories: 1 })]);
+	});
+});
+
 describe("what the report reads", () => {
 	it("leaves out a Project whose record was removed, even with an old mapping", async () => {
 		map("garden", SPACE);
@@ -289,7 +342,7 @@ describe("what the report reads", () => {
 	it("reads only the window's Local only memories, by index", () => {
 		expect(plan(RECENT_LOCAL_SESSIONS_SQL("1", "1"), STAMP, store.deviceId)).toContainEqual(
 			expect.stringContaining(
-				"SEARCH m USING INDEX idx_memory_items_scope_visibility_created (scope_id=? AND visibility=? AND created_at>?)",
+				"SEARCH memory_items USING INDEX idx_memory_items_scope_visibility_created (scope_id=? AND visibility=? AND created_at>?)",
 			),
 		);
 	});
@@ -298,6 +351,8 @@ describe("what the report reads", () => {
 		const details = plan(EARLIER_SHARED_SQL("1", "1"), '["garden"]', store.deviceId);
 
 		expect(details).toContainEqual("SCAN s");
-		expect(details).toContainEqual("SEARCH m USING INDEX idx_memory_items_session (session_id=?)");
+		expect(details).toContainEqual(
+			"SEARCH memory_items USING INDEX idx_memory_items_session (session_id=?)",
+		);
 	});
 });

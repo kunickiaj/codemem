@@ -1,6 +1,6 @@
 /**
  * The Projects whose new memories stay on this device although they look shared: a mapping on this
- * device names a Space for them, or earlier memories of theirs from this device are in one. With a
+ * device names a Space for them, or earlier shared memories of theirs from this device are in one. With a
  * coordinator only its Project record files a memory (ADR 0009), so nothing else tells the owner
  * that other devices stopped receiving them. This only reads; it never changes where a memory goes.
  */
@@ -9,6 +9,7 @@ import {
 	coordinatorEnabled,
 	readCoordinatorSyncConfig,
 } from "./coordinator-sync-config.js";
+import { MADE_HERE_WITHOUT_ORIGIN_SQL } from "./local-origin-claim.js";
 import { readableMemorySql, readContextOf } from "./local-read-context.js";
 import { inOneSnapshot } from "./memory-reads.js";
 import { readCachedProjectSpaces } from "./project-space-cache.js";
@@ -60,23 +61,32 @@ interface HeldSession {
 type Store = Pick<MemoryStore, "db" | "localReader" | "deviceId" | "spaceAccess">;
 
 /**
+ * A memory this device wrote: it names this device, or names none and is neither a received copy
+ * nor an import. Takes the device's ID; without one, only the second test can pass.
+ */
+const WRITTEN_HERE_SQL = `(TRIM(memory_items.origin_device_id) = NULLIF(?, 'local')
+	OR (${MADE_HERE_WITHOUT_ORIGIN_SQL}))`;
+
+/**
  * This device's recent shared memories in Local only, counted by session. The `+` keeps SQLite on
  * the (scope_id, visibility, created_at) index, so it reads the window and not the whole store.
  */
 export const RECENT_LOCAL_SESSIONS_SQL = (readable: string, shown: string) => `
 	SELECT s.id AS sessionId, s.project AS project, s.git_remote AS gitRemote,
-		s.metadata_json AS metadataJson, COUNT(*) AS memories, MAX(m.created_at) AS newestAt
-	FROM memory_items m JOIN sessions s ON s.id = +m.session_id AND ${shown}
-	WHERE m.scope_id = '${LOCAL_DEFAULT_SCOPE_ID}' AND m.visibility = 'shared' AND m.created_at >= ?
-		AND m.active = 1 AND COALESCE(+m.origin_device_id, '') IN ('', 'local', ?)
+		s.metadata_json AS metadataJson, COUNT(*) AS memories,
+		MAX(memory_items.created_at) AS newestAt
+	FROM memory_items JOIN sessions s ON s.id = +memory_items.session_id AND ${shown}
+	WHERE memory_items.scope_id = '${LOCAL_DEFAULT_SCOPE_ID}'
+		AND memory_items.visibility = 'shared' AND memory_items.created_at >= ?
+		AND memory_items.active = 1 AND ${WRITTEN_HERE_SQL}
 		AND ${readable}
-	GROUP BY +m.session_id
+	GROUP BY +memory_items.session_id
 	ORDER BY newestAt DESC, sessionId DESC`;
 
 function recentLocalSessions(store: Store, since: string): HeldSessionRow[] {
 	const context = readContextOf(store.db, store.localReader());
 	const shown = shownSessionSql(context);
-	const readable = readableMemorySql(context, "m");
+	const readable = readableMemorySql(context);
 	return store.db
 		.prepare(RECENT_LOCAL_SESSIONS_SQL(readable.sql, shown.sql))
 		.all(...shown.params, since, store.deviceId, ...readable.params) as HeldSessionRow[];
@@ -151,23 +161,25 @@ function mappedSessions(
 }
 
 /**
- * The Projects with an earlier memory of this device's in a Space that it may still read. One
- * statement, so the withheld sessions are worked out once. `CROSS JOIN` keeps SQLite on each
+ * The Projects with an earlier shared memory of this device's in a Space that it may still read.
+ * One statement, so the withheld sessions are worked out once. `CROSS JOIN` keeps SQLite on each
  * Project's sessions instead of every memory in the store.
  */
 export const EARLIER_SHARED_SQL = (readable: string, shown: string) => `
 	SELECT DISTINCT s.project
-	FROM sessions s CROSS JOIN memory_items m ON m.session_id = s.id
-	WHERE s.project IN (SELECT value FROM json_each(?)) AND ${shown} AND +m.active = 1
-		AND +m.scope_id NOT IN ('${LOCAL_DEFAULT_SCOPE_ID}', '${LEGACY_SHARED_REVIEW_SCOPE_ID}')
-		AND COALESCE(+m.origin_device_id, '') IN ('', 'local', ?)
+	FROM sessions s CROSS JOIN memory_items ON memory_items.session_id = s.id
+	WHERE s.project IN (SELECT value FROM json_each(?)) AND ${shown}
+		AND +memory_items.active = 1 AND +memory_items.visibility = 'shared'
+		AND +memory_items.scope_id NOT IN
+			('${LOCAL_DEFAULT_SCOPE_ID}', '${LEGACY_SHARED_REVIEW_SCOPE_ID}')
+		AND ${WRITTEN_HERE_SQL}
 		AND ${readable}`;
 
 function earlierShared(store: Store, projects: string[]): Set<string> {
 	if (projects.length === 0) return new Set();
 	const context = readContextOf(store.db, store.localReader());
 	const shown = shownSessionSql(context);
-	const readable = readableMemorySql(context, "m");
+	const readable = readableMemorySql(context);
 	const found = store.db
 		.prepare(EARLIER_SHARED_SQL(readable.sql, shown.sql))
 		.pluck()
