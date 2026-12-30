@@ -55,6 +55,9 @@ export interface UpdateStatus {
 	install_kind: InstallKind;
 	auto_update_eligible: boolean;
 	recommended_action: string;
+	/** A stable release newer than an installed prerelease and everything on its channel. */
+	newer_stable_version: string | null;
+	newer_stable_action: string | null;
 	error: string | null;
 }
 
@@ -74,6 +77,8 @@ interface ReleaseCacheRecord {
 	latest_version: string;
 	checked_at: string;
 	first_seen_at: string;
+	/** The stable release seen in the same check. Only prerelease channels record it. */
+	stable_version?: string;
 }
 
 export interface ReleaseCacheIo {
@@ -106,6 +111,7 @@ export interface ReleaseDiscovery {
 
 interface ReleaseResolution {
 	record: ReleaseCacheRecord | null;
+	stableVersion: string | null;
 	stale: boolean;
 	error: string | null;
 }
@@ -194,6 +200,15 @@ function parseIsoTimestamp(value: unknown): string | null {
 	return Number.isFinite(timestamp.getTime()) && timestamp.toISOString() === value ? value : null;
 }
 
+function cachedStableVersion(
+	candidate: Record<string, unknown>,
+	channel: ReleaseChannel,
+): Pick<ReleaseCacheRecord, "stable_version"> {
+	const { stable_version: stableVersion } = candidate;
+	if (channel === "latest" || !isStableReleaseVersion(stableVersion)) return {};
+	return { stable_version: stableVersion };
+}
+
 function parseCache(
 	contents: string | null,
 	now: Date,
@@ -226,6 +241,7 @@ function parseCache(
 			latest_version: latestVersion,
 			checked_at: checkedAt,
 			first_seen_at: firstSeenAt,
+			...cachedStableVersion(candidate, channel),
 		};
 	} catch {
 		return null;
@@ -345,6 +361,10 @@ function recommendedAction(
 		const releaseLabel = channel === "latest" ? "stable" : channel;
 		return `No action required; codemem is on the latest ${releaseLabel} release.`;
 	}
+	return installAction(installKind, latestVersion);
+}
+
+function installAction(installKind: InstallKind, latestVersion: string): string {
 	switch (installKind) {
 		case "npm-global":
 			return `${process.platform === "linux" ? "env ONNXRUNTIME_NODE_INSTALL=skip " : ""}npm install -g codemem@${latestVersion}`;
@@ -375,6 +395,21 @@ function hasNewerPackageRelease(
 	return comparison !== null && comparison > 0;
 }
 
+function newerStableVersion(
+	resolution: ReleaseResolution,
+	options: ReleaseCheckOptions,
+	channel: ReleaseChannel | null,
+): string | null {
+	const { stableVersion } = resolution;
+	if (!channel || channel === "latest" || stableVersion === null) return null;
+	if (!hasNewerPackageRelease(options.installKind, options.currentVersion, stableVersion)) {
+		return null;
+	}
+	const channelVersion = resolution.record?.latest_version;
+	if (channelVersion && compareSemver(stableVersion, channelVersion) !== 1) return null;
+	return stableVersion;
+}
+
 function toStatus(
 	resolution: ReleaseResolution,
 	options: ReleaseCheckOptions,
@@ -386,6 +421,7 @@ function toStatus(
 		options.currentVersion,
 		latestVersion,
 	);
+	const stableVersion = newerStableVersion(resolution, options, channel);
 	return {
 		current_version: options.currentVersion,
 		channel,
@@ -410,6 +446,8 @@ function toStatus(
 			updateAvailable,
 			channel,
 		),
+		newer_stable_version: stableVersion,
+		newer_stable_action: stableVersion && installAction(options.installKind, stableVersion),
 		error: resolution.error,
 	};
 }
@@ -427,14 +465,28 @@ function canReuseMemoryResolution(
 	return resolution.error !== null && ageMs < FAILURE_RETRY_DELAY_MS;
 }
 
+/** A failed lookup only hides the stable release. It never fails the channel's own check. */
+async function fetchStableVersion(
+	deps: ReleaseDiscoveryDependencies,
+	cached: ReleaseCacheRecord | null,
+): Promise<string | null> {
+	try {
+		return await fetchLatestVersion(deps, "latest");
+	} catch {
+		return cached?.stable_version ?? null;
+	}
+}
+
 async function refreshRelease(
 	deps: ReleaseDiscoveryDependencies,
 	cached: ReleaseCacheRecord | null,
 	now: Date,
 	channel: ReleaseChannel,
 ): Promise<ReleaseResolution> {
+	const stableRequest = channel === "latest" ? null : fetchStableVersion(deps, cached);
 	try {
 		const latestVersion = await fetchLatestVersion(deps, channel);
+		const stableVersion = await stableRequest;
 		const timestamp = now.toISOString();
 		const record: ReleaseCacheRecord = {
 			schema_version: RELEASE_CACHE_SCHEMA_VERSION,
@@ -442,15 +494,26 @@ async function refreshRelease(
 			latest_version: latestVersion,
 			checked_at: timestamp,
 			first_seen_at: cached?.latest_version === latestVersion ? cached.first_seen_at : timestamp,
+			...(stableVersion && { stable_version: stableVersion }),
 		};
 		try {
 			await deps.writeCacheAtomic(JSON.stringify(record));
-			return { record, stale: false, error: null };
+			return { record, stableVersion, stale: false, error: null };
 		} catch (error) {
-			return { record, stale: false, error: `cache write failed: ${errorMessage(error)}` };
+			return {
+				record,
+				stableVersion,
+				stale: false,
+				error: `cache write failed: ${errorMessage(error)}`,
+			};
 		}
 	} catch (error) {
-		return { record: cached, stale: cached !== null, error: errorMessage(error) };
+		return {
+			record: cached,
+			stableVersion: await stableRequest,
+			stale: cached !== null,
+			error: errorMessage(error),
+		};
 	}
 }
 
@@ -484,14 +547,28 @@ async function checkRelease(
 	const channel = releaseChannelForVersion(options.currentVersion);
 	if (!channel) {
 		return toStatus(
-			{ record: null, stale: false, error: "unsupported installed release channel" },
+			{
+				record: null,
+				stableVersion: null,
+				stale: false,
+				error: "unsupported installed release channel",
+			},
 			options,
 			null,
 		);
 	}
 	const cache = await readReleaseCache(deps, now, channel);
 	if (!options.refresh && cache.cached && isFresh(cache.cached, now)) {
-		return toStatus({ record: cache.cached, stale: false, error: null }, options, channel);
+		return toStatus(
+			{
+				record: cache.cached,
+				stableVersion: cache.cached.stable_version ?? null,
+				stale: false,
+				error: null,
+			},
+			options,
+			channel,
+		);
 	}
 	const memoryResolution = state.memoryResolutions.get(channel);
 	if (!options.refresh && memoryResolution && canReuseMemoryResolution(state, channel, now)) {

@@ -487,6 +487,112 @@ describe("release discovery registry contract", () => {
 	});
 });
 
+describe("newer stable release for a prerelease installation", () => {
+	function registry(tags: Partial<Record<ReleaseChannel, string>>, cache: string | null = null) {
+		const deps = dependencies({ cache });
+		deps.fetch.mockImplementation(async (url: string) => {
+			const version = tags[url.split("/").at(-1) as ReleaseChannel];
+			return version ? response({ version }) : new Response("{}", { status: 404 });
+		});
+		return deps;
+	}
+
+	it("reports stable when it has passed the newest beta", async () => {
+		const deps = registry({ beta: "0.50.0-beta.6", latest: "0.55.1" });
+
+		const status = await check(deps, { currentVersion: "0.50.0-beta.6", installKind: "npx" });
+
+		expect(status).toMatchObject({
+			channel: "beta",
+			latest_version: "0.50.0-beta.6",
+			update_available: false,
+			newer_stable_version: "0.55.1",
+			error: null,
+		});
+		expect(status.newer_stable_action).toContain("codemem@0.55.1");
+	});
+
+	it("reports the stable release of the same version as a release candidate", async () => {
+		const deps = registry({ rc: "0.55.0-rc.4", latest: "0.55.0" });
+
+		const status = await check(deps, { currentVersion: "0.55.0-rc.4" });
+
+		expect(status.newer_stable_version).toBe("0.55.0");
+	});
+
+	it("still reports stable when the channel's tag was removed", async () => {
+		const status = await check(registry({ latest: "0.55.1" }), {
+			currentVersion: "0.50.0-beta.6",
+		});
+
+		expect(status).toMatchObject({ latest_version: null, newer_stable_version: "0.55.1" });
+		expect(status.error).toContain("404");
+	});
+
+	it.each([
+		{ reason: "the installed beta is newer", current: "0.56.0-beta.1", beta: "0.56.0-beta.1" },
+		{ reason: "the channel has a newer beta", current: "0.50.0-beta.6", beta: "0.56.0-beta.1" },
+	])("stays quiet when $reason", async ({ current, beta }) => {
+		const status = await check(registry({ beta, latest: "0.55.1" }), { currentVersion: current });
+
+		expect(status).toMatchObject({ newer_stable_version: null, newer_stable_action: null });
+	});
+
+	it("keeps the channel result when the stable lookup fails", async () => {
+		const status = await check(registry({ beta: "0.50.0-beta.6" }), {
+			currentVersion: "0.50.0-beta.5",
+		});
+
+		expect(status).toMatchObject({
+			latest_version: "0.50.0-beta.6",
+			update_available: true,
+			newer_stable_version: null,
+			error: null,
+		});
+	});
+
+	it("never lets the stable release authorize an automatic or explicit install", async () => {
+		const cache = JSON.stringify({
+			...cacheRecord({
+				schema_version: 2,
+				channel: "beta",
+				latest_version: "0.50.0-beta.6",
+				first_seen_at: "2026-08-01T00:00:00.000Z",
+			}),
+			stable_version: "0.55.1",
+		});
+		const status = await check(registry({ beta: "0.50.0-beta.6", latest: "0.55.1" }, cache), {
+			currentVersion: "0.50.0-beta.6",
+			refresh: true,
+		});
+
+		expect(status.newer_stable_version).toBe("0.55.1");
+		expect(status.auto_update_eligible).toBe(false);
+		expect(isExplicitUpdateInstallEligible(status)).toBe(false);
+	});
+
+	it("remembers the stable release in the cache", async () => {
+		const deps = registry({ beta: "0.50.0-beta.6", latest: "0.55.1" });
+		await check(deps, { currentVersion: "0.50.0-beta.6" });
+		const written = deps.writeCacheAtomic.mock.calls[0]?.[0] as string;
+
+		const cached = registry({}, written);
+		const status = await check(cached, { currentVersion: "0.50.0-beta.6" });
+
+		expect(status.newer_stable_version).toBe("0.55.1");
+		expect(cached.fetch).not.toHaveBeenCalled();
+	});
+
+	it("makes no second request for a stable installation", async () => {
+		const deps = registry({ latest: "0.55.1" });
+
+		const status = await check(deps, { currentVersion: "0.55.0" });
+
+		expect(deps.fetch).toHaveBeenCalledTimes(1);
+		expect(status.newer_stable_version).toBeNull();
+	});
+});
+
 describe("repository-source release status", () => {
 	it("keeps registry metadata informational", async () => {
 		const status = await check(dependencies({ payload: { version: "0.44.2" } }), {
@@ -640,39 +746,6 @@ describe("release discovery cache contract", () => {
 		expect(status).toMatchObject({ channel: "latest", latest_version: "0.41.0" });
 		expect(deps.fetch).not.toHaveBeenCalled();
 	});
-
-	it.each([
-		{
-			label: "alpha installation with stable legacy cache",
-			currentVersion: "0.44.0-alpha.1",
-			cache: cacheRecord({ checked_at: "2026-08-10T11:00:00.000Z" }),
-			registryVersion: "0.44.0-alpha.2",
-		},
-		{
-			label: "stable installation with alpha cache",
-			currentVersion: "0.43.0",
-			cache: cacheRecord({
-				schema_version: 2,
-				channel: "alpha",
-				latest_version: "0.44.0-alpha.2",
-				checked_at: "2026-08-10T11:00:00.000Z",
-			}),
-			registryVersion: "0.44.0",
-		},
-	])(
-		"never reuses a cache across channels: $label",
-		async ({ currentVersion, cache, registryVersion }) => {
-			const deps = dependencies({
-				cache: JSON.stringify(cache),
-				payload: { version: registryVersion },
-			});
-
-			const status = await check(deps, { currentVersion });
-
-			expect(status.latest_version).toBe(registryVersion);
-			expect(deps.fetch).toHaveBeenCalledTimes(1);
-		},
-	);
 
 	it("preserves first-seen time while the same latest release remains current", async () => {
 		// Arrange
@@ -859,24 +932,6 @@ describe("release discovery cache contract", () => {
 		expect(second).toEqual(first);
 	});
 
-	it("does not reuse an in-memory result across channels", async () => {
-		const deps = dependencies();
-		deps.fetch.mockImplementation(async (url: string) =>
-			response({ version: url.endsWith("/alpha") ? "0.44.0-alpha.2" : "0.44.0" }),
-		);
-		const discovery = createReleaseDiscovery(deps);
-
-		const alpha = await discovery.check({
-			currentVersion: "0.44.0-alpha.1",
-			installKind: "npm-global",
-		});
-		const stable = await discovery.check({ currentVersion: "0.43.0", installKind: "npm-global" });
-
-		expect(alpha.latest_version).toBe("0.44.0-alpha.2");
-		expect(stable.latest_version).toBe("0.44.0");
-		expect(deps.fetch).toHaveBeenCalledTimes(2);
-	});
-
 	it("backs off sequential registry failures when no cache exists", async () => {
 		// Arrange
 		const deps = dependencies({ fetchError: new Error("registry offline") });
@@ -961,6 +1016,68 @@ describe("release discovery cache contract", () => {
 		// Assert
 		expect(deps.fetch).toHaveBeenCalledTimes(1);
 		expect(statuses[0]).toEqual(statuses[1]);
+	});
+});
+
+describe("release discovery cache across channels", () => {
+	it.each([
+		{
+			label: "alpha installation with stable legacy cache",
+			currentVersion: "0.44.0-alpha.1",
+			cache: cacheRecord({ checked_at: "2026-08-10T11:00:00.000Z" }),
+			registryVersion: "0.44.0-alpha.2",
+			lookups: ["alpha", "latest"],
+		},
+		{
+			label: "stable installation with alpha cache",
+			currentVersion: "0.43.0",
+			cache: cacheRecord({
+				schema_version: 2,
+				channel: "alpha",
+				latest_version: "0.44.0-alpha.2",
+				checked_at: "2026-08-10T11:00:00.000Z",
+			}),
+			registryVersion: "0.44.0",
+			lookups: ["latest"],
+		},
+	] satisfies Array<{
+		label: string;
+		currentVersion: string;
+		cache: CacheRecord;
+		registryVersion: string;
+		lookups: ReleaseChannel[];
+	}>)(
+		"never reuses a cache across channels: $label",
+		async ({ currentVersion, cache, registryVersion, lookups }) => {
+			const deps = dependencies({
+				cache: JSON.stringify(cache),
+				payload: { version: registryVersion },
+			});
+
+			const status = await check(deps, { currentVersion });
+
+			expect(status.latest_version).toBe(registryVersion);
+			expect(deps.fetch.mock.calls.map(([url]) => url).sort()).toEqual(lookups.map(registryUrl));
+		},
+	);
+
+	it("does not reuse an in-memory result across channels", async () => {
+		const deps = dependencies();
+		deps.fetch.mockImplementation(async (url: string) =>
+			response({ version: url.endsWith("/alpha") ? "0.44.0-alpha.2" : "0.44.0" }),
+		);
+		const discovery = createReleaseDiscovery(deps);
+
+		const alpha = await discovery.check({
+			currentVersion: "0.44.0-alpha.1",
+			installKind: "npm-global",
+		});
+		const stable = await discovery.check({ currentVersion: "0.43.0", installKind: "npm-global" });
+
+		expect(alpha.latest_version).toBe("0.44.0-alpha.2");
+		expect(stable.latest_version).toBe("0.44.0");
+		// The alpha check reads the alpha and stable tags, and the stable check reads its own.
+		expect(deps.fetch).toHaveBeenCalledTimes(3);
 	});
 });
 

@@ -160,7 +160,7 @@ type UpdateBannerCopy = {
 	label: string;
 	title: string;
 	tone?: string;
-	showCopy?: boolean;
+	command?: string | null;
 };
 
 function withUpdateError(title: string, status: UpdateStatus): string {
@@ -171,6 +171,15 @@ function withUpdateError(title: string, status: UpdateStatus): string {
 function withUpdateGuidance(title: string, status: UpdateStatus): string {
 	if (!status.recommended_action) return title;
 	return `${title} ${status.recommended_action}`;
+}
+
+function newerStableBannerCopy(status: UpdateStatus): UpdateBannerCopy {
+	return {
+		label: `Stable update available · ${status.newer_stable_version}`,
+		title: `Stable Codemem ${status.newer_stable_version} is newer than the installed ${status.channel} release, ${status.current_version}.`,
+		tone: "badge-online",
+		command: status.newer_stable_action,
+	};
 }
 
 function updateBannerCopy(status: UpdateStatus): UpdateBannerCopy {
@@ -207,6 +216,8 @@ function updateBannerCopy(status: UpdateStatus): UpdateBannerCopy {
 		};
 	}
 
+	if (status.newer_stable_version) return newerStableBannerCopy(status);
+
 	if (!status.latest_version) {
 		return {
 			label: "Update check unavailable",
@@ -223,7 +234,7 @@ function updateBannerCopy(status: UpdateStatus): UpdateBannerCopy {
 				status,
 			),
 			tone: "badge-online",
-			showCopy: Boolean(status.recommended_action),
+			command: status.recommended_action,
 		};
 	}
 
@@ -249,8 +260,8 @@ function UpdateBanner({ status }: { status: UpdateStatus }) {
 		: copy.title;
 	let copyButton: HTMLButtonElement | null = null;
 	function handleCopy() {
-		if (!status.recommended_action || !copyButton) return;
-		copyToClipboard(status.recommended_action, copyButton);
+		if (!copy.command || !copyButton) return;
+		copyToClipboard(copy.command, copyButton);
 	}
 	return h(
 		"section",
@@ -267,9 +278,7 @@ function UpdateBanner({ status }: { status: UpdateStatus }) {
 		}),
 		h(Chip, { variant: "badge", tone: copy.tone, title: copy.title }, copy.label),
 		showDetail ? h("span", { class: "health-update-detail" }, detail) : null,
-		copy.showCopy && status.recommended_action
-			? h(UpdateCommand, { command: status.recommended_action })
-			: null,
+		copy.command ? h(UpdateCommand, { command: copy.command }) : null,
 		status.stale
 			? h(
 					Chip,
@@ -282,7 +291,7 @@ function UpdateBanner({ status }: { status: UpdateStatus }) {
 					"Cached",
 				)
 			: null,
-		copy.showCopy && status.recommended_action
+		copy.command
 			? h(
 					"button",
 					{
@@ -292,7 +301,7 @@ function UpdateBanner({ status }: { status: UpdateStatus }) {
 						ref: (node: HTMLButtonElement | null) => {
 							copyButton = node;
 						},
-						title: status.recommended_action,
+						title: copy.command,
 						type: "button",
 					},
 					"Copy command",

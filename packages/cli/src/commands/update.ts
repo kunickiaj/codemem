@@ -348,6 +348,9 @@ function renderHumanStatus(status: Awaited<ReturnType<typeof getUpdateStatus>>):
 	if (status.install_kind === "repo-dev") {
 		return `Running from repository source (package metadata: ${status.current_version}). ${status.recommended_action}${warning}`;
 	}
+	if (status.newer_stable_version) {
+		return `A newer stable release is available${cacheQualifier(status.stale)}: ${status.current_version} → ${status.newer_stable_version}. ${status.newer_stable_action}`;
+	}
 	if (status.update_available) {
 		return `Update available${cacheQualifier(status.stale)}: ${status.current_version} → ${status.latest_version}. ${status.recommended_action}${warning}`;
 	}
@@ -373,7 +376,7 @@ const checkCommand = addJsonOption(
 				installKind,
 				refresh: options.refresh,
 			});
-			if (status.latest_version === null) {
+			if (status.latest_version === null && !status.newer_stable_version) {
 				const message = status.error ?? "release status is unavailable";
 				if (options.json) emitJsonError("update_check_unavailable", message);
 				else {
@@ -825,6 +828,11 @@ async function proveGlobalMiseOwnership(plan: ExplicitUpdatePlan): Promise<MiseT
 	return globalState;
 }
 
+function installRefusal(status: Awaited<ReturnType<typeof getUpdateStatus>>): string {
+	if (!status.newer_stable_version || status.update_available) return status.recommended_action;
+	return `codemem update install stays on the ${status.channel} channel. To switch to stable ${status.newer_stable_version}: ${status.newer_stable_action}`;
+}
+
 async function resolveExplicitUpdatePlan(
 	options: UpdateInstallOptions,
 ): Promise<ExplicitUpdatePlan | null> {
@@ -838,7 +846,7 @@ async function resolveExplicitUpdatePlan(
 		refresh: true,
 	});
 	if (!isExplicitUpdateInstallEligible(status) || !status.latest_version) {
-		failInstall(options, "update_install_refused", status.recommended_action);
+		failInstall(options, "update_install_refused", installRefusal(status));
 		return null;
 	}
 	if (!status.channel || !isReleaseVersionForChannel(status.latest_version, status.channel)) {

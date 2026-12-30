@@ -89,6 +89,8 @@ export interface UpdateStatus {
 		| "unknown";
 	auto_update_eligible: boolean;
 	recommended_action: string;
+	newer_stable_version: string | null;
+	newer_stable_action: string | null;
 	error: string | null;
 }
 
