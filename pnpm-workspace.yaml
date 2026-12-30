@@ -23,7 +23,7 @@ overrides:
   'express>qs': 6.16.1
   'router>path-to-regexp': 8.4.2
   'miniflare>sharp': 0.35.5
-  'miniflare>ws': 8.23.1
+  'miniflare>ws': 8.23.4
   '@rollup/pluginutils@5>picomatch': 4.0.4
   '@esbuild-kit/core-utils>esbuild': 0.28.1
   'drizzle-kit>esbuild': 0.28.1
