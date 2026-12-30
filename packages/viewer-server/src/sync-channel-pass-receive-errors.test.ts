@@ -94,6 +94,28 @@ it("counts a pass with nothing to send as a send check, keeping a stored send er
 	expect(Date.parse(f.activity()?.send.lastSuccessAt ?? "")).toBeGreaterThan(old.getTime());
 });
 
+it("records no send check for a device paired again during the pass", async () => {
+	const f = await fixture();
+	const old = new Date(Date.now() - 3_600_000);
+	recordSyncTransferObservation(f.client.db, f.peer, "send", { now: old });
+	const prepare = f.client.db.prepare.bind(f.client.db);
+	const repair = prepare("UPDATE sync_peers SET pinned_fingerprint = 'other'");
+	let repaired = false;
+	vi.spyOn(f.client.db, "prepare").mockImplementation((sql: string) => {
+		// The last read before the check is recorded.
+		if (sql.startsWith("SELECT created_at || '|' || op_id") && !repaired) {
+			repaired = true;
+			repair.run();
+		}
+		return prepare(sql);
+	});
+
+	await f.pass();
+
+	expect(repaired).toBe(true);
+	expect(f.activity()?.send.lastSuccessAt).toBe(old.toISOString());
+});
+
 it("records no send check while changes still wait to be sent", async () => {
 	const f = await fixture();
 	f.seed("client", "waiting");

@@ -251,3 +251,30 @@ it("drops an unshared Space's error on a pass with no relay route", async () => 
 	await runSyncPass(db, PEER, { keysDir: directory });
 	expect(rowCount()).toBe(0);
 });
+
+it("restores the Space of an unwritten error, also when the relay doesn't serve it", () => {
+	fail("a");
+	db.exec(`CREATE TRIGGER refuse_b BEFORE INSERT ON sync_transfer_scope_pulls
+		WHEN NEW.scope_id = 'b' BEGIN SELECT RAISE(ABORT, 'refused'); END`);
+	fail("b");
+	db.exec("DROP TRIGGER refuse_b");
+
+	complete("a", ["a"]);
+	expect(receiveError()).toBe("apply_failed");
+});
+
+it("leaves everything when deleting the rows rolls back a removal", () => {
+	fail("a");
+	db.prepare("INSERT INTO replication_cursors(peer_device_id, updated_at) VALUES (?, 'now')").run(
+		PEER,
+	);
+	db.exec(`CREATE TRIGGER undo BEFORE DELETE ON sync_transfer_scope_pulls
+		BEGIN SELECT RAISE(ROLLBACK, 'undone'); END`);
+
+	expect(() =>
+		removePairingState(db, { reason: "local", deviceIds: [PEER], localDeviceId: "local" }),
+	).toThrow();
+
+	for (const table of ["sync_peers", "replication_cursors"])
+		expect(db.prepare(`SELECT COUNT(*) FROM ${table}`).pluck().get()).toBe(1);
+});

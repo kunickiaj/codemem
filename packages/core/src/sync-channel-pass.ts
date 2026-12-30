@@ -977,9 +977,17 @@ async function pushOutboundPages(
  * error may belong to another Space, so it is kept.
  */
 function recordNothingToSend(context: Context, acked: string | null) {
-	const end = outboundEnd(context);
-	if (end && (!acked || laterCursor(acked, end) !== acked)) return;
-	recordSyncTransferObservation(context.db, context.peerDeviceId, "send", { preserveError: true });
+	context.db
+		.transaction(() => {
+			const end = outboundEnd(context);
+			if (end && (!acked || laterCursor(acked, end) !== acked)) return;
+			// A device paired again meanwhile hasn't had this check.
+			checkAuthorization(context);
+			recordSyncTransferObservation(context.db, context.peerDeviceId, "send", {
+				preserveError: true,
+			});
+		})
+		.immediate();
 }
 
 async function pushOutbound(

@@ -20,8 +20,11 @@ export const TABLE = "sync_transfer_scope_pulls";
 export const UNKNOWN_SPACE = "";
 export const OWN_RECEIVE = "direction = 'receive' AND source = 'initiated'";
 
-/** Devices with an error whose Space couldn't be written, so no row accounts for it. */
-const unrecorded = new WeakMap<Database, Set<string>>();
+/**
+ * The Spaces of errors that couldn't be written, by device. A later write restores them.
+ * This lives in memory, so a restart before that write loses which Space failed.
+ */
+const unrecorded = new WeakMap<Database, Map<string, Set<string>>>();
 
 export interface ScopePullTarget {
 	peerDeviceId: string;
@@ -46,15 +49,16 @@ export function noteScopeReceiveError(
 		writeRow(db, peerDeviceId, scopeId, errorCode, null);
 	});
 	if (written) return;
-	const devices = unrecorded.get(db) ?? new Set<string>();
-	unrecorded.set(db, devices.add(peerDeviceId));
+	const devices = unrecorded.get(db) ?? new Map<string, Set<string>>();
+	const scopes = devices.get(peerDeviceId) ?? new Set<string>();
+	unrecorded.set(db, devices.set(peerDeviceId, scopes.add(scopeId)));
 }
 
 export function hasUnrecordedError(db: Database, peerDeviceId: string): boolean {
 	return unrecorded.get(db)?.has(peerDeviceId) ?? false;
 }
 
-/** Call once an error of no known Space has been written in its place. */
+/** Call once the unwritten errors have rows. */
 export function markErrorRecorded(db: Database, peerDeviceId: string): void {
 	unrecorded.get(db)?.delete(peerDeviceId);
 }
@@ -73,7 +77,10 @@ export function forgetPeerScopePulls(db: Database, peerDeviceId: string): void {
 export function discardPeerScopePulls(db: Database, peerDeviceId: string): void {
 	try {
 		deletePeerScopePulls(db, peerDeviceId);
-	} catch {}
+	} catch (error) {
+		// A rolled-back removal must fail as a whole, not go on deleting.
+		if (!db.inTransaction) throw error;
+	}
 }
 
 /** `db.js` imports the recorder of transfers, so this module can't import from it. */
@@ -158,9 +165,11 @@ export function adoptStoredError(db: Database, peerDeviceId: string, stored: str
 		deletePeerScopePulls(db, peerDeviceId);
 		return;
 	}
-	if (errorRow(db, peerDeviceId) && !hasUnrecordedError(db, peerDeviceId)) return;
+	const unwritten = unrecorded.get(db)?.get(peerDeviceId);
+	if (errorRow(db, peerDeviceId) && !unwritten) return;
 	forgetCompletions(db, peerDeviceId);
-	writeRow(db, peerDeviceId, UNKNOWN_SPACE, stored, null);
+	for (const scopeId of unwritten ?? [UNKNOWN_SPACE])
+		writeRow(db, peerDeviceId, scopeId, stored, null);
 }
 
 function forgetCompletions(db: Database, peerDeviceId: string): void {
