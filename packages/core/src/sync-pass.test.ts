@@ -252,6 +252,8 @@ async function proveScopesForSyncPass(db: InstanceType<typeof Database>): Promis
 // cursorAdvances
 // ---------------------------------------------------------------------------
 
+const RELEASE_VERSIONS = ["0.40.2", "0.56.0-rc.1", "0.56.0-beta.2", "0.56.0-alpha.3"];
+
 describe("cursorAdvances", () => {
 	it("returns true when current is null and candidate is valid", () => {
 		expect(cursorAdvances(null, "2026-01-01T00:00:00Z|op-1")).toBe(true);
@@ -710,7 +712,7 @@ describe("syncOnce", () => {
 		}
 	});
 
-	it("persists a stable runtime version only for the requested peer identity", async () => {
+	it.each(RELEASE_VERSIONS)("keeps the peer's runtime version %s", async (version) => {
 		pinPeer(db, "peer-version");
 		db.prepare(
 			"INSERT INTO replication_cursors (peer_device_id, last_applied_cursor, updated_at) VALUES (?, ?, ?)",
@@ -727,7 +729,7 @@ describe("syncOnce", () => {
 					device_id: "peer-version",
 					fingerprint: FINGERPRINT,
 					protocol_version: "2",
-					runtime_version: "0.40.2",
+					runtime_version: version,
 					sync_capability: "legacy",
 					sync_reset: {
 						generation: 1,
@@ -749,7 +751,7 @@ describe("syncOnce", () => {
 			runtime_version: string | null;
 			runtime_version_observed_at: string | null;
 		};
-		expect(row.runtime_version).toBe("0.40.2");
+		expect(row.runtime_version).toBe(version);
 		expect(new Date(row.runtime_version_observed_at ?? "").toISOString()).toBe(
 			row.runtime_version_observed_at,
 		);
@@ -759,7 +761,7 @@ describe("syncOnce", () => {
 		["missing", undefined],
 		["malformed", "not-a-version"],
 		["oversized", `1.2.3+${"a".repeat(129)}`],
-		["prerelease", "0.41.0-beta.1"],
+		["unknown channel", "0.41.0-nightly.1"],
 	])(
 		"clears peer runtime metadata when a matching status reports %s version data",
 		async (_, value) => {

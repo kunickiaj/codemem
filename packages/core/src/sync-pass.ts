@@ -31,7 +31,7 @@ import { readPairingInstanceId } from "./pairing-instance.js";
 import { isProjectScopeWithdrawn } from "./project-scope-withdrawal.js";
 import { rereadProjectSpaces } from "./project-space-sync-refresh.js";
 import type { RelayFailureReason } from "./relay-failure-reason.js";
-import { isStableReleaseVersion } from "./release-discovery.js";
+import { releaseChannelForVersion } from "./release-discovery.js";
 import { runReplicationBackfillSlice } from "./replication-backfill.js";
 import * as schema from "./schema.js";
 import { type PinnedKeyBinding, pinnedKeyBinding } from "./scope-membership-cache-read.js";
@@ -382,10 +382,10 @@ function persistPeerRuntimeVersion(
 	statusPayload: Record<string, unknown>,
 ): void {
 	const matchingDevice = statusPayload.device_id === peerDeviceId;
+	const reported = statusPayload.runtime_version;
+	// Stable releases and alpha, beta and rc prereleases have a channel; anything else is dropped.
 	const runtimeVersion =
-		matchingDevice && isStableReleaseVersion(statusPayload.runtime_version)
-			? statusPayload.runtime_version
-			: null;
+		matchingDevice && releaseChannelForVersion(reported) !== null ? (reported as string) : null;
 	// A status reply without the field is an older peer: store an empty list, which
 	// is a known answer, so relay fallback can tell "no relay" from "never seen".
 	const features = matchingDevice
