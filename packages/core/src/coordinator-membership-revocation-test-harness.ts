@@ -170,15 +170,24 @@ function registerUnaffectedGrants(test: RemovalTest) {
 }
 
 function registerFinalRevocations(test: RemovalTest) {
-	test("another revoke of a revoked member succeeds and rewrites nothing", async ({
-		fixture: f,
-	}) => {
+	test("another revoke of a revoked member adds only its own records", async ({ fixture: f }) => {
 		const c = await revokedMember(f);
 		for (const epoch of [undefined, 1, 50]) {
 			const again = { ...c.request(`again-${epoch}`, epoch), manifestHash: "other-hash" };
 			expect(await f.store.revokeScopeMembership(again)).toBe(true);
 		}
-		expect(await c.records()).toEqual(c.revoked);
+		const { memberships, receipts, audit } = await c.records();
+		expect(memberships).toEqual(c.revoked.memberships);
+		const [{ status, membership_epoch }] = memberships as [Record<string, unknown>];
+		for (const [rows, before] of [
+			[receipts, c.revoked.receipts],
+			[audit, c.revoked.audit],
+		] as const) {
+			expect(rows.slice(0, before.length)).toEqual(before);
+			// They have the ended membership's epoch, whatever the request asked for.
+			const added = { action: "revoke", status, membership_epoch };
+			expect(rows.slice(before.length)).toMatchObject([added, added, added]);
+		}
 	});
 
 	test("a revoke or grant with a value that later reads reject writes nothing", async ({
