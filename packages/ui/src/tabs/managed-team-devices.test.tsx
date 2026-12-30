@@ -96,7 +96,7 @@ async function open(changes: Partial<ManagedTeamCalls> = {}) {
 		loadCopy: vi.fn().mockResolvedValue(null),
 		preview: vi.fn().mockResolvedValue(preview()),
 		commit: vi.fn().mockResolvedValue({
-			ownEntriesDone: true,
+			...{ saved: true, ownEntriesDone: true, ownEntriesLeft: [] },
 			ownEntriesUnread: [],
 		}),
 		...changes,
@@ -232,6 +232,106 @@ const addingGrace = (state: "waiting" | "chosen") =>
 		person: { name: "Grace", devices: [{ ...tablet, state }] },
 	});
 
+describe("when a save leaves direct access", () => {
+	const [docs] = preview().ownEntries;
+	if (!docs) throw new Error("fixture");
+	const notes = { ...docs, spaceId: "space-c", spaceName: "Notes" };
+	const only = (...ownEntries: TeamAccessPreview["ownEntries"]) =>
+		preview({ spaces: [], changesTeam: false, ownEntries });
+	const saved = { saved: true, ownEntriesDone: true, ownEntriesLeft: [], ownEntriesUnread: [] };
+	const box = (space: string) =>
+		[...mount.querySelectorAll("label")]
+			.find((label) => label.textContent?.includes(`direct access to ${space}`))
+			?.querySelector("input");
+	const failed = (problem: string | null) => ({
+		...{ ...saved, ownEntriesDone: false },
+		ownEntriesLeft: [{ spaceId: "space-b", deviceId: "device-l", problem }],
+	});
+	const UNREAD =
+		"Couldn't check for remaining direct access. To check, choose Review direct access on the device.";
+	const NOW = "Saved. Devices get the change the next time they sync.";
+	async function save(first: TeamAccessPreview, answer: unknown, second: unknown) {
+		const calls = await open({
+			preview: vi
+				.fn()
+				.mockResolvedValueOnce(first)
+				.mockImplementationOnce(async () => second),
+			commit: vi.fn().mockResolvedValue(answer),
+		});
+		act(() => (button("Save and remove direct access") ?? button("Save"))?.click());
+		await flush();
+		await flush();
+		return calls;
+	}
+
+	it("opens the review of what couldn't be read before, and removes nothing by itself", async () => {
+		const unread = { ownEntries: [], ownEntriesUnread: [laptop] };
+		const calls = await save(preview(unread), { ...saved, ...unread }, only(docs));
+
+		expect(calls.preview).toHaveBeenLastCalledWith(
+			"team-a",
+			[{ deviceId: "device-l", decision: "excluded" }],
+			undefined,
+			expect.anything(),
+		);
+		expect(calls.commit).toHaveBeenCalledOnce();
+		expect(mount.textContent).toContain(NOW);
+		expect(mount.textContent).toContain("Remaining direct access");
+		expect(mount.textContent).toContain("Remove Laptop (device-l)'s direct access to Docs");
+		expect(mount.textContent).not.toContain("No access changes.");
+		expect(button("Save and remove direct access")?.disabled).toBe(false);
+	});
+
+	it("says why an entry is still there, and keeps the choice not to remove one", async () => {
+		const kept = { ...notes, suggested: false };
+		const both = only(docs, { ...notes, suggested: true });
+		await save(only(docs, kept), failed("audience_revision_conflict"), both);
+
+		expect(mount.textContent).toContain("Not removed: someone else changed the Space.");
+		expect(box("Docs")?.checked).toBe(true);
+		expect(box("Notes")?.checked).toBe(false);
+	});
+
+	it("doesn't say saved when only direct access was to be removed and it is still there", async () => {
+		await save(only(docs), { ...failed(null), saved: false }, only(docs));
+		expect(mount.textContent).toContain("Couldn't confirm the removal.");
+		expect(mount.textContent).not.toContain("Saved.");
+	});
+
+	it("asks again when another owner is recorded for the device since", async () => {
+		const claimed = { ...docs, otherOwners: ["Bea"], suggested: false };
+		await save(only(docs), failed("device_owner_changed"), only(claimed));
+		expect(box("Docs")?.checked).toBe(false);
+	});
+
+	it("shows no review when nothing is left except what the admin kept", async () => {
+		const kept = { ...notes, suggested: false };
+		const unconfirmed = { ...saved, saved: false, ownEntriesDone: false };
+		await save(only(docs, kept), unconfirmed, only(kept));
+		expect(mount.textContent).toContain(NOW);
+		expect(button("Exclude Laptop (device-l)")).toBeDefined();
+	});
+
+	it("says how to check when the direct access can't be read", async () => {
+		await save(only(docs), failed(null), Promise.reject(new Error("offline")));
+		expect(mount.textContent).toContain(NOW);
+		expect(mount.querySelector('[role="alert"]')?.textContent).toBe(UNREAD);
+	});
+
+	it("doesn't take an entry for removed when the second review leaves it out", async () => {
+		const left = { ...failed("audience_plan_changed"), saved: false };
+		await save(only(docs, notes), left, only(notes));
+		expect(mount.querySelector('[role="alert"]')?.textContent).toBe(UNREAD);
+		expect(mount.textContent).not.toContain("Saved.");
+	});
+
+	it("says so too when the second review couldn't check the device either", async () => {
+		const unread = { ownEntries: [], ownEntriesUnread: [laptop] };
+		await save(only(docs), { ...saved, ...unread }, { ...only(), ...unread });
+		expect(mount.querySelector('[role="alert"]')?.textContent).toBe(UNREAD);
+	});
+});
+
 describe("Adding a person", () => {
 	async function openPicker(onInvite = vi.fn()) {
 		const calls: ManagedTeamCalls = {
@@ -243,7 +343,7 @@ describe("Adding a person", () => {
 					addingGrace(choices.length > 0 ? "chosen" : "waiting"),
 				),
 			commit: vi.fn().mockResolvedValue({
-				ownEntriesDone: true,
+				...{ saved: true, ownEntriesDone: true, ownEntriesLeft: [] },
 				ownEntriesUnread: [],
 			}),
 		};

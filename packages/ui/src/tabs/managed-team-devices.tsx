@@ -21,6 +21,7 @@ import { AdminWorkProgress, useAdminWork } from "./admin-work-progress";
 import { JoiningPerson, PeoplePicker } from "./managed-team-person";
 import { Name, nameWithId } from "./name-with-id";
 import { ReturningDevices } from "./returning-devices";
+import { problemText } from "./team-removal-own-entries";
 
 /*
  * Who is in a Team and which of their devices it includes, in a group whose Spaces the
@@ -45,6 +46,8 @@ interface Review {
 	/** Own entries to take out, as `spaceId` and `deviceId`. */
 	takeOut: ReadonlySet<string>;
 	upgraded: boolean;
+	/** Set after a save that left direct access: why each entry is still there. */
+	left?: LeftEntries;
 }
 
 const entryKey = ({ spaceId, deviceId }: { spaceId: string; deviceId: string }) =>
@@ -57,20 +60,65 @@ const messageFor = (cause: unknown) =>
 
 const names = (devices: readonly DeviceLabel[]) => devices.map(nameWithId).join(", ");
 
-const unfinished = ({ ownEntriesNeedReview }: TeamAccessSaved) =>
-	ownEntriesNeedReview
-		? "Some direct access wasn't removed, because a device that its Team hasn't reviewed would lose access. Include that device in its Team, then choose Review direct access."
-		: "Couldn't confirm that all direct access was removed. Choose Review direct access on the device to finish.";
+const SAVED = "Saved. Devices get the change the next time they sync.";
+const NOT_CHECKED =
+	"Couldn't check for remaining direct access. To check, choose Review direct access on the device.";
 
-function savedMessage(saved: TeamAccessSaved): string {
-	const { ownEntriesDone, ownEntriesUnread } = saved;
-	const open: string[] = [];
-	if (!ownEntriesDone) open.push(unfinished(saved));
-	if (ownEntriesUnread.length > 0)
-		open.push(
-			`${names(ownEntriesUnread)} may still have direct access. Choose Review direct access to remove it.`,
-		);
-	return ["Saved. Devices get the change the next time they sync.", ...open].join(" ");
+type Rest = Review | null | "unread";
+type LeftEntries = ReadonlyMap<string, string | null>;
+
+const exclusionsOf = ({ choices }: Review) =>
+	choices.filter(({ decision }) => decision === "excluded");
+
+function changeOf({ choices, addIdentityId, preview, takeOut, upgraded }: Review) {
+	const rows = preview.ownEntries.filter((entry) => takeOut.has(entryKey(entry)));
+	return {
+		choices,
+		addIdentityId,
+		digest: preview.digest,
+		takeOut: rows.map(({ spaceId, deviceId }) => ({ spaceId, deviceId })),
+		adminDevicesUpgraded: upgraded,
+	};
+}
+
+/** The direct access that a save left, for the admin to review. Null when none is left. */
+function reviewOfRest(
+	before: Review,
+	preview: TeamAccessPreview,
+	{ ownEntriesLeft }: TeamAccessSaved,
+): Rest {
+	const listed = new Set(preview.ownEntries.map(entryKey));
+	// A Space that was archived since isn't read, so nobody knows whether the entry is gone.
+	if (ownEntriesLeft.some((entry) => !listed.has(entryKey(entry)))) return "unread";
+	const seen = new Map(before.preview.ownEntries.map((entry) => [entryKey(entry), entry]));
+	const isKept = (entry: TeamOwnEntry) =>
+		seen.has(entryKey(entry)) && !before.takeOut.has(entryKey(entry));
+	if (preview.ownEntries.every(isKept))
+		return preview.ownEntriesUnread.length > 0 ? "unread" : null;
+	/** Selected as before, unless somebody else is now recorded as an owner of the device. */
+	const isSelected = (entry: TeamOwnEntry) => {
+		const earlier = seen.get(entryKey(entry));
+		if (!earlier) return entry.suggested;
+		return !isKept(entry) && `${earlier.otherOwners}` === `${entry.otherOwners}`;
+	};
+	return {
+		choices: exclusionsOf(before),
+		preview,
+		takeOut: new Set(preview.ownEntries.filter(isSelected).map(entryKey)),
+		upgraded: false,
+		left: new Map(ownEntriesLeft.map((entry) => [entryKey(entry), entry.problem])),
+	};
+}
+
+/** Reads the direct access again when the save couldn't read or remove all of it. */
+async function readRest(
+	read: () => Promise<TeamAccessPreview>,
+	before: Review,
+	saved: TeamAccessSaved,
+): Promise<Rest> {
+	if (saved.ownEntriesDone && saved.ownEntriesUnread.length === 0) return null;
+	const preview = await read().catch(() => null);
+	return preview ? reviewOfRest(before, preview, saved) : "unread";
 }
 
 /** One request at a time. A slow answer for a dialog that has since closed is dropped. */
@@ -136,27 +184,27 @@ export function useManagedTeam(
 			setReview({ choices, addIdentityId, preview, takeOut, upgraded: false });
 			setAdding(false);
 		});
+	const showSaved = async (rest: Rest, isCurrent: () => boolean) => {
+		if (!rest) setStatus(SAVED);
+		if (rest !== "unread") setReview(rest);
+		const reloaded = await calls.load(teamId);
+		if (isCurrent()) setTeam(reloaded);
+		await onChanged?.();
+		if (rest === "unread") throw new SpaceAccessError(NOT_CHECKED);
+	};
 	const save = () =>
 		run(async (isCurrent, follow) => {
 			if (!review) return;
 			setSaving(true);
-			const { choices, addIdentityId, preview, takeOut, upgraded } = review;
-			const rows = preview.ownEntries.filter((entry) => takeOut.has(entryKey(entry)));
+			setStatus("");
 			// A refused save leaves nothing to approve, so the next try starts with a new preview.
 			setReview(null);
-			const change = {
-				choices,
-				addIdentityId,
-				digest: preview.digest,
-				takeOut: rows.map(({ spaceId, deviceId }) => ({ spaceId, deviceId })),
-				adminDevicesUpgraded: upgraded,
-			};
-			const saved = await calls.commit(teamId, change, follow);
+			const saved = await calls.commit(teamId, changeOf(review), follow);
 			if (!isCurrent()) return;
-			setStatus(savedMessage(saved));
-			const reloaded = await calls.load(teamId);
-			if (isCurrent()) setTeam(reloaded);
-			await onChanged?.();
+			if (saved.saved) setStatus(SAVED);
+			const read = () => calls.preview(teamId, exclusionsOf(review), undefined, follow);
+			const rest = await readRest(read, review, saved);
+			if (isCurrent()) await showSaved(rest, isCurrent);
 		});
 	const reset = () => {
 		stop();
@@ -282,15 +330,22 @@ function OwnEntry({ entry, review, state }: ReviewProps & { entry: TeamOwnEntry 
 		state.setReview({ ...review, takeOut });
 	};
 	const projects = entry.projects?.join(", ");
+	const problem = review.left?.get(key);
 	return (
 		<div>
 			<label className="space-access-device">
 				<input checked={review.takeOut.has(key)} onChange={toggle} type="checkbox" />
 				<span>
-					Also remove {names([entry.device])}'s direct access to {entry.spaceName}
+					{review.preview.changesTeam ? "Also remove" : "Remove"} {names([entry.device])}'s direct
+					access to {entry.spaceName}
 					{projects ? ` (${projects})` : ""}
 				</span>
 			</label>
+			{problem === undefined ? null : (
+				<p role="note">
+					{problem ? `Not removed: ${problemText(problem)}.` : "Couldn't confirm the removal."}
+				</p>
+			)}
 			<p className="small">{ACCESS_WITHOUT[entry.access]}</p>
 			{entry.otherOwners.length > 0 ? (
 				<p className="small">Also recorded as a device of {entry.otherOwners.join(", ")}.</p>
@@ -324,8 +379,8 @@ function OwnEntries({ review, state }: ReviewProps) {
 			) : null}
 			{ownEntriesUnread.length > 0 ? (
 				<p role="note">
-					Can't check direct access for {names(ownEntriesUnread)} yet. Save, then exclude the device
-					again to remove its direct access.
+					Can't check direct access for {names(ownEntriesUnread)} until this change is saved. You
+					can review it after saving.
 				</p>
 			) : null}
 		</>
@@ -389,11 +444,11 @@ function saveLabel(review: Review): string {
 }
 
 function ReviewPanel({ review, state, team }: ReviewProps & { team: ManagedTeam }) {
-	const { addIdentityId, preview, upgraded } = review;
+	const { addIdentityId, left, preview, upgraded } = review;
 	const heading = useRef<HTMLHeadingElement>(null);
 	useEffect(() => {
-		if (addIdentityId) heading.current?.focus();
-	}, [addIdentityId]);
+		if (addIdentityId || left) heading.current?.focus();
+	}, [addIdentityId, left]);
 	const blocked = preview.missingReviews.length > 0 || preview.refusedHere.length > 0;
 	const unconfirmed = preview.needsUpgradeConfirmation && !upgraded;
 	// Only entries of its own are left, and none is selected.
@@ -402,7 +457,7 @@ function ReviewPanel({ review, state, team }: ReviewProps & { team: ManagedTeam 
 	return (
 		<div className="team-access-review">
 			<h3 ref={heading} tabIndex={-1}>
-				{choiceSummary(review, team)}
+				{left && !preview.changesTeam ? "Remaining direct access" : choiceSummary(review, team)}
 			</h3>
 			{preview.nothingToSave ? <p>No changes.</p> : null}
 			{preview.person ? (
@@ -417,7 +472,7 @@ function ReviewPanel({ review, state, team }: ReviewProps & { team: ManagedTeam 
 			{preview.spaces.map((space) => (
 				<SpaceChange key={space.spaceId} space={space} />
 			))}
-			{preview.spaces.length === 0 && !preview.nothingToSave ? <p>No access changes.</p> : null}
+			{preview.spaces.length === 0 && preview.changesTeam ? <p>No access changes.</p> : null}
 			{preview.onThisDevice.map(({ device, space, now }) => (
 				<p key={`${device.shortId} ${space}`}>
 					This device {now === "shared" ? "starts" : "stops"} sharing {space} with {names([device])}

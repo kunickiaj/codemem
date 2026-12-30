@@ -646,7 +646,8 @@ function DoneStep({
 				<AcceptedInvitations step={step} />
 				{incomplete ? (
 					<p className="small">
-						To finish after closing this dialog, run codemem coordinator team remove-person.
+						You can close this dialog. codemem checks every 15 minutes and lists the access that
+						their devices still have under Devices.
 					</p>
 				) : null}
 				{failed > 0 ? (
@@ -669,7 +670,7 @@ function DoneStep({
 						onClick={() => onCheckAgain(step)}
 						type="button"
 					>
-						Check again
+						Review remaining access
 					</button>
 				) : null}
 				{failed > 0 ? (
