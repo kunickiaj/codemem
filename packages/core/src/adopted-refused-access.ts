@@ -19,12 +19,26 @@ import {
 import { adoptedCoordinatorGroupIds } from "./coordinator-adopted-groups.js";
 import type { CoordinatorSyncConfig } from "./coordinator-runtime.js";
 import { isCurrentScopeMember } from "./coordinator-scope-authorization.js";
-import type { CoordinatorScope, CoordinatorScopeMembership } from "./coordinator-store-contract.js";
+import type {
+	CoordinatorEnrollment,
+	CoordinatorScope,
+	CoordinatorScopeMembership,
+} from "./coordinator-store-contract.js";
 import { coordinatorListTeamMemberRemovalsAction } from "./coordinator-team-member-removal-client.js";
 import type { Database } from "./db.js";
 import { devicesOfRemovedPeople, type RemovedPersonsDevice } from "./removed-people-devices.js";
 import { scopeDeviceRefusals } from "./scope-device-admission.js";
 import type { ScopeRefusalReason } from "./scope-refusal.js";
+import {
+	type AccessEnding,
+	type AccessSource,
+	endingText,
+	howToEndSharedAccess,
+	isPlain,
+	NO_COMMAND,
+	printable,
+	readAccessSources,
+} from "./space-access-sources.js";
 import { buildBaseUrl } from "./sync-http-client.js";
 
 /**
@@ -44,16 +58,13 @@ const DELIBERATE = {
 
 export type RefusedAccessReason = keyof typeof DELIBERATE;
 
-export interface RefusedAccess {
+export interface RefusedAccess extends AccessEnding {
 	readonly groupId: string;
 	readonly scopeId: string;
 	readonly spaceLabel: string;
 	readonly deviceId: string;
 	readonly deviceName: string;
 	readonly reason: RefusedAccessReason;
-	/** Ends the access that was listed. Null when no one command does, and `instead` says why. */
-	readonly command: string | null;
-	readonly instead: string | null;
 }
 
 export interface RefusedAccessCheck {
@@ -64,16 +75,8 @@ export interface RefusedAccessCheck {
 
 export const refusedAccessReasonText = (reason: RefusedAccessReason): string => DELIBERATE[reason];
 
-/** Names come from other devices and reach a terminal. */
-const printable = (value: string) => value.replace(/[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/gu, " ");
-
-/** A value that every shell passes on as it is, and no command reads as an option. */
-const PLAIN = /^\w[\w.:@/+=-]*$/u;
-
-const NO_COMMAND =
-	"No command is shown, because one of its IDs holds characters that a shell could read differently.";
-const THROUGH_OTHERS =
-	"No single command ends this: the device has access through a person or a Team.";
+const SOURCE_UNKNOWN =
+	"No command is shown, because this device couldn't tell which Team or person gives the access.";
 const LIST_UNREAD =
 	"No command is shown, because this device couldn't read who has access to the Space.";
 
@@ -95,6 +98,7 @@ function deliberateReason(
 interface GroupDevices {
 	/** The names of the coordinator's devices that are on. A device that is off has no access. */
 	readonly on: ReadonlyMap<string, string | null>;
+	readonly enrolled: readonly CoordinatorEnrollment[];
 	readonly ofRemovedPeople: ReadonlyMap<string, RemovedPersonsDevice>;
 }
 
@@ -104,6 +108,7 @@ async function readDevices(db: Database, admin: Admin, groupId: string): Promise
 	const on = enrolled.filter((device) => device.enabled === 1);
 	return {
 		on: new Map(on.map((device) => [device.device_id, device.display_name])),
+		enrolled,
 		ofRemovedPeople: devicesOfRemovedPeople(db, enrolled, removals),
 	};
 }
@@ -141,38 +146,53 @@ async function refusedInSpace(
 	});
 }
 
-/** The devices with their own entry in the Space. Null when this device can't read the list. */
-async function ownEntries(
+interface SpaceList {
+	/** The devices with their own entry. */
+	readonly own: ReadonlySet<string>;
+	/** What else admits each device. Null when a Team's list couldn't be read. */
+	readonly shared: ReadonlyMap<string, AccessSource> | null;
+}
+
+/** Whom the Space lists. Null when this device can't read it. */
+async function readSpaceList(
 	db: Database,
 	{ remoteUrl, adminSecret }: Admin,
 	space: { groupId: string; scopeId: string },
-): Promise<ReadonlySet<string> | null> {
+	enrolled: readonly CoordinatorEnrollment[],
+): Promise<SpaceList | null> {
 	try {
 		const deviceId = String(db.prepare("SELECT device_id FROM sync_device LIMIT 1").pluck().get());
 		const keysDir = process.env.CODEMEM_KEYS_DIR?.trim() || undefined;
 		const device = { deviceId, dbPath: db.name, ...(keysDir ? { keysDir } : {}) };
 		const target = { remoteUrl: buildBaseUrl(remoteUrl), adminSecret, device };
 		const { entries } = await coordinatorReadSpaceAudienceAction(target, space);
-		return new Set(entries.flatMap((entry) => (entry.kind === "device" ? [entry.deviceId] : [])));
+		const own = entries.flatMap((entry) => (entry.kind === "device" ? [entry.deviceId] : []));
+		const from = { groupId: space.groupId, entries };
+		const shared = await readAccessSources(target, from, enrolled).catch(() => null);
+		return { own: new Set(own), shared };
 	} catch {
 		return null;
 	}
 }
 
 /**
- * `domain access --remove-device` shows who loses access and asks before it saves. It ends only a
- * device's own entry, so no command is offered for access through a person or a Team.
+ * `domain access --remove-device` ends only a device's own entry, so it's offered only when no
+ * Team or person admits the device too. It shows who loses access and asks before it saves.
  */
 function howToEnd(
-	{ groupId, scopeId }: { groupId: string; scopeId: string },
-	deviceId: string,
-	own: ReadonlySet<string> | null,
-): Pick<RefusedAccess, "command" | "instead"> {
-	if (![groupId, scopeId, deviceId].every((value) => PLAIN.test(value)))
-		return { command: null, instead: NO_COMMAND };
+	db: Database,
+	where: { groupId: string; scopeId: string; deviceId: string },
+	list: SpaceList | null,
+): AccessEnding {
+	const { groupId, scopeId, deviceId } = where;
+	const hasOwnEntry = list?.own.has(deviceId) ?? false;
+	const source = list?.shared?.get(deviceId);
+	if (source) return howToEndSharedAccess(db, where, source, { hasOwnEntry });
+	if (!isPlain(groupId, scopeId, deviceId)) return { command: null, instead: NO_COMMAND };
 	const show = `codemem coordinator domain access ${groupId} ${scopeId}`;
-	if (own?.has(deviceId)) return { command: `${show} --remove-device ${deviceId}`, instead: null };
-	const why = own ? THROUGH_OTHERS : LIST_UNREAD;
+	if (hasOwnEntry && list?.shared)
+		return { command: `${show} --remove-device ${deviceId}`, instead: null };
+	const why = list ? SOURCE_UNKNOWN : LIST_UNREAD;
 	return { command: null, instead: `${why} To see who has access: ${show}` };
 }
 
@@ -194,16 +214,16 @@ async function checkGroup(db: Database, admin: Admin, groupId: string): Promise<
 		const listed = await refusedInSpace(db, admin, space, devices);
 		if (listed.length === 0) continue;
 		const where = { groupId, scopeId };
-		const own = await ownEntries(db, admin, where);
+		const list = await readSpaceList(db, admin, where, devices.enrolled);
 		// Access through a person or a Team isn't left over. An unread list can't rule it out.
-		const isOwn = (deviceId: string) => own?.has(deviceId) ?? true;
-		if (!own && listed.some(({ isLeft }) => isLeft)) isCertain = false;
+		const isOwn = (deviceId: string) => list?.own.has(deviceId) ?? true;
+		if (!list && listed.some(({ isLeft }) => isLeft)) isCertain = false;
 		const spaceLabel = printable(label);
 		for (const { deviceId, isLeft, reason: refused } of listed) {
 			const reason = isLeft && isOwn(deviceId) ? "person_removed" : refused;
 			if (!reason) continue;
 			const deviceName = nameOf(deviceId);
-			const how = howToEnd(where, deviceId, own);
+			const how = howToEnd(db, { ...where, deviceId }, list);
 			entries.push({ ...where, spaceLabel, deviceId, deviceName, reason, ...how });
 		}
 	}
@@ -261,6 +281,5 @@ export async function checkAdoptedRefusedAccess(
 /** One line that says who still has access where, why, and how to end it. */
 export function refusedAccessLine(entry: RefusedAccess): string {
 	const why = refusedAccessReasonText(entry.reason);
-	const how = entry.command ? `To end the access: ${entry.command}` : entry.instead;
-	return `${entry.deviceName} still has access to "${entry.spaceLabel}" ${why}. ${how}`;
+	return `${entry.deviceName} still has access to "${entry.spaceLabel}" ${why}. ${endingText(entry)}`;
 }

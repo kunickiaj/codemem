@@ -875,9 +875,13 @@ function restoredAccessReaders(
 /** The CLI option that sends a command to the coordinator of this action. */
 function coordinatorCliOption({ remoteUrl, dbPath }: ActionTarget): string {
 	if (!remoteUrl) return `--db-path ${shellWord(dbPath ?? DEFAULT_COORDINATOR_DB_PATH)}`;
-	// Without any user name, password or query that the address carries.
+	return `--remote-url ${shellWord(shownCoordinatorUrl(remoteUrl))}`;
+}
+
+/** The coordinator's address without any user name, password or query that it carries. */
+export function shownCoordinatorUrl(remoteUrl: string): string {
 	const { origin, pathname } = new URL(buildBaseUrl(remoteUrl));
-	return `--remote-url ${shellWord(`${origin}${pathname.replace(/\/+$/u, "")}`)}`;
+	return `${origin}${pathname.replace(/\/+$/u, "")}`;
 }
 
 const MAX_READ_WAITS = 10;

@@ -213,6 +213,7 @@ export {
 	readCoordinatorGroupAccess,
 	readCoordinatorRefusesJobEndings,
 	readGroupAccessForInvitations,
+	shownCoordinatorUrl,
 } from "./coordinator-actions.js";
 export {
 	ADMIN_SECRET_REMOVED_MESSAGE,
