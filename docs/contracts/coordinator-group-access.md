@@ -302,10 +302,10 @@ A preview and a commit return these lists of device IDs:
 | List | Meaning |
 |---|---|
 | `gains` | Gets a membership |
-| `loses` | Its membership ends. Only [giving the Space back](#give-a-space-back) can undo that |
+| `loses` | Its membership ends. An admin can [add the device back](#add-a-device-back) or [give the Space back](#give-a-space-back) |
 | `lost_access` | Why a device in `loses` has no access although an entry still names it. See below |
 | `unchanged` | Keeps its membership |
-| `stays_removed` | The audience admits it, but its membership was revoked. An edit never makes a revoked membership active again |
+| `stays_removed` | The audience admits it, but its membership was revoked. An edit makes it active only when the request [names the device](#add-a-device-back) |
 | `without_access` | Has its own entry, but is removed, blocked, denied for this Space, refused by a Team that the Space names, or turned off |
 | `account_changed` | A device in `gains` whose person has been linked to more than one account. See below |
 | `denied_for_good` | Will never be admitted to this Space again, because the edit takes out a Team that has a denial for it. Nothing lifts this |
@@ -436,6 +436,63 @@ admin device checks its own records before it saves an edit:
 `coordinator-space-audience-plan.ts` works out an edit, `coordinator-space-audience-commit.ts`
 writes it, and `coordinator-space-audience-route.ts` serves both.
 
+### Add a device back
+
+An admin can add a device back to a Space that it lost, with an ordinary edit. It doesn't matter why
+it lost the Space: an edit took it out, it was removed from the group and has rejoined, or the
+adoption ended its access. Rejoining alone gives no Space back.
+
+A preview and a save on `reviewed-projects` can carry `returning_devices`, a list of device IDs. The
+edit adds back exactly these devices. Each has to be one that the new audience admits and whose
+membership in this Space has ended. Otherwise the answer is `409 device_not_returnable` with the
+`subject_id`, and nothing is written. So a device that is removed, blocked, turned off, denied for
+the Space, or refused by a Team that the Space names can't be added back.
+
+With the field, also when it is `[]`, the answer has two more lists:
+
+| List | Meaning |
+|---|---|
+| `returning` | The named devices. They are in `gains` too |
+| `can_return` | The devices in `stays_removed` that a request can name |
+
+Each device in them has:
+
+- `device_id`, `identity_id`, `owner_identity_id`, `key_fingerprint` and `ownership_binding_id`, as
+  they are now
+- `ended_at`, `recorded_as` and `reasons`: when and how the access ended. `recorded_as` is the actor
+  type of the audit row, or `null`. `reasons` is empty when none is on record. Each has a `problem`,
+  and `entry_kind` and `entry_id`, which are `null` when the adoption ended the access without a Team
+- `earlier_key_fingerprint`: the key in the device's own stored entry, or the one it was last removed
+  with, or `null` when neither is known
+- `removal`: the latest removal of the device or its key from the group, with `removed_at` and
+  `lifted_at`
+- `team_removals`: the recorded removals of its person from any Team of the group. They don't stop
+  the return, and the person stays out of the Team
+
+The rules:
+
+- **Without the field, the answers and the result are what they were before it existed.** A device
+  whose membership ended is only listed in `stays_removed`.
+- An earlier coordinator answers `400 audience_invalid` to a request with the field, and writes
+  nothing. A client must not leave the field out and try again, because the save would then store
+  the list without giving access.
+- The `digest` covers the names and everything on record about these devices. When a device was
+  removed and has rejoined, changed its key, or lost another membership since the preview, the save
+  answers `409 audience_plan_changed`.
+- The new membership's epoch is one above the highest of the ended membership's, the Space's and the
+  coordinator's clock in milliseconds. An epoch that another device has already stored would make it
+  refuse every new grant in the group. After the database was restored from a backup, only the clock
+  is above those. It can't be when an admin had set a higher epoch with `--membership-epoch`, or when
+  the clock ran ahead before. Then take the device out and add it back again, until the other devices
+  accept the group's grants. Later losses add 1 to it, and other devices of the Space keep their epochs.
+- When the coordinator's clock is past the year 2099, the save answers `503 coordinator_clock_wrong`
+  and writes nothing, so that no such epoch is stored for good.
+- `becomes_permanent` is always empty with the field, and `permanent` in `lost_access` is `true` only
+  for `device_refused`.
+- The device receives the whole Space again. Memories that it recorded while it was out stay private.
+
+`coordinator-space-returns.ts` reads what is on record and works out the epochs.
+
 ## Access and filed Projects
 
 Who is in a Space and which Projects are filed in it are written separately. A device in a Space
@@ -476,8 +533,9 @@ of the other**. The check runs in the same transaction or D1 batch as the write.
 ## Give a Space back
 
 An admin can give a Space back to a device that lost it only because a Team excluded it or hadn't
-reviewed it, once every Team of the Space includes the device by name. Nothing else makes a
-revoked membership active again.
+reviewed it, once every Team of the Space includes the device by name. Apart from
+[an edit that names the device](#add-a-device-back), nothing else makes a revoked membership active
+again.
 
 | Request | Does |
 |---|---|

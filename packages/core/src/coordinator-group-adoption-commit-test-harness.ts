@@ -24,6 +24,7 @@ import {
 	seedMembers,
 	seedTeam,
 } from "./coordinator-group-adoption-read-test-harness.js";
+import { commitSpaceAudience } from "./coordinator-space-audience-commit.js";
 import { commitBackend } from "./coordinator-space-audience-commit-test-harness.js";
 import { planSpaceAudience, readSpaceAudience } from "./coordinator-space-audience-plan.js";
 import { TeamGroupBindingOperations } from "./coordinator-team-group-bindings.js";
@@ -196,7 +197,48 @@ function registerAfterwards(run: AdopterRun) {
 				},
 			});
 		}));
+}
 
+function registerReturns(run: AdopterRun) {
+	it("leaves devices whose access it ended for an admin to add back", () =>
+		run(async (adopter) => {
+			const { db, scope, admin, backend, review, access } = adopter;
+			const members = await seedMembers(adopter);
+			const { exports } = await seedTeam(adopter, members);
+			committed(await commitGroupAdoption(backend, await review(exports)));
+			// One had an old membership, and the other wasn't enrolled at the time.
+			const enrolled = await adopter.device(members.goneId.slice(db.prefix.length + 1));
+			const back = [members.old, enrolled].map(({ deviceId }) => deviceId).sort();
+			const entries = [members.kept.entry, members.old.entry, enrolled.entry];
+
+			const change = { entries, returning: back };
+			const signedBy = { deviceId: admin.deviceId, publicKey: admin.publicKey };
+			const edit = { groupId: scope.groupId, scopeId: scope.scopeId, revision: 1, ...change };
+			const planned = await planSpaceAudience(backend, edit);
+			if (!("plan" in planned)) throw new Error(planned.reason);
+			const why = new Map([
+				[members.old.deviceId, "membership_out_of_date"],
+				[enrolled.deviceId, "not_enrolled"],
+			]);
+			expect(planned.plan.returning).toMatchObject(
+				back.map((deviceId) => ({
+					deviceId,
+					recordedAs: "group_adoption",
+					reasons: [{ entryKind: null, entryId: null, reason: why.get(deviceId) }],
+				})),
+			);
+			const reviewed = { digest: planned.plan.digest, adminDevicesUpgraded: true, signedBy };
+			expect(await commitSpaceAudience(backend, { ...edit, ...reviewed })).toMatchObject({
+				kind: "committed",
+				gains: back,
+			});
+
+			const active = [members.kept.deviceId, ...back].sort();
+			expect(await access()).toEqual(active.map((deviceId) => [scope.scopeId, deviceId]));
+		}));
+}
+
+function registerFrozenGroup(run: AdopterRun) {
 	it("adopts a group that was left frozen, and every Space of it", () =>
 		run(async (adopter) => {
 			const { db, scope, backend, review, device, access } = adopter;
@@ -605,6 +647,8 @@ export function registerGroupAdoptionCommitTests(run: AdopterRun) {
 	registerWholeAdoption(run);
 	registerRecord(run);
 	registerAfterwards(run);
+	registerReturns(run);
+	registerFrozenGroup(run);
 	registerTeamConnection(run);
 	registerRemovedPerson(run);
 	registerExclusions(run);

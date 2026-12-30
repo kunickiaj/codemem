@@ -7,6 +7,15 @@ import type { AuthLinkStatement } from "./coordinator-auth-link.js";
  */
 export const AUDIENCE_ACTOR_TYPE = "space_audience";
 
+/** An ended membership that becomes active again. */
+export interface MembershipReturn {
+	readonly deviceId: string;
+	/** The number (epoch) of the ended membership. The write needs to find exactly this one. */
+	readonly endedEpoch: number;
+	/** The number of the active one. */
+	readonly epoch: number;
+}
+
 /** What a commit changes in one Space. */
 export interface SpaceMembershipChanges {
 	readonly scopeId: string;
@@ -15,6 +24,8 @@ export interface SpaceMembershipChanges {
 	/** Why, for each device in `loses` that an entry still names. Stored with the change. */
 	readonly lostAccess: readonly AccessLoss[];
 	readonly unchanged: readonly string[];
+	/** Those of the gains whose membership had ended. Only an admin's save names any. */
+	readonly returns?: readonly MembershipReturn[];
 }
 
 export interface MembershipWrite {
@@ -90,11 +101,37 @@ const endingRequestSql = (row: "m" | "r") => `json_object('commitId', ?,
  'reasons', json(json_extract(c.value, '$[3]')), 'audienceRevision', ${audienceRevisionSql(row)})`;
 
 /**
+ * Makes the ended memberships active that the save names. `effectIds` are the receipts of these
+ * changes. Whoever adds a device in another way uses the insert, which can't do this.
+ */
+const returnStatement = (effectIds: string): AuthLinkStatement => ({
+	sql: `UPDATE main.coordinator_scope_memberships AS m
+	 SET role = r.role, status = r.status, membership_epoch = r.membership_epoch,
+	  coordinator_id = r.coordinator_id, group_id = r.group_id,
+	  manifest_issuer_device_id = r.manifest_issuer_device_id, manifest_hash = r.manifest_hash,
+	  signed_manifest_json = r.signed_manifest_json, updated_at = r.updated_at
+	 FROM main.coordinator_scope_membership_effect_receipts r
+	 WHERE r.effect_id IN (SELECT value FROM json_each(?)) AND r.action = 'grant'
+	  AND m.scope_id = r.scope_id AND m.device_id = r.device_id AND m.status = 'revoked'
+	  AND m.membership_epoch < r.membership_epoch`,
+	values: [effectIds],
+});
+
+/** The receipts of the changes that make an ended membership active. */
+function returnReceipts({ commitId }: MembershipWrite, changes: string): string {
+	const rows: unknown[][] = JSON.parse(changes);
+	return JSON.stringify(
+		rows.flatMap((change, index) => (change[5] ? [`${effectPrefix(commitId)}${index}`] : [])),
+	);
+}
+
+/**
  * A grant copies the Space's values and a revocation keeps the membership's own. The insert has
  * no conflict clause, so it can't bring back a membership that was revoked.
  */
 function changeStatements(write: MembershipWrite, changes: string): AuthLinkStatement[] {
 	const { commitId, actor, now } = write;
+	const returns = returnReceipts(write, changes);
 	const receiptValues = [effectPrefix(commitId), commitId, now, now, changes];
 	const receipts = (sql: string) => `INSERT INTO main.coordinator_scope_membership_effect_receipts(
 	 effect_id, action, request_json, outcome_applied, scope_id, device_id, role, status,
@@ -103,11 +140,15 @@ function changeStatements(write: MembershipWrite, changes: string): AuthLinkStat
 	return [
 		{
 			sql: receipts(`SELECT ? || c.key, 'grant', json_object('commitId', ?), 1, s.scope_id,
-			 json_extract(c.value, '$[1]'), 'member', 'active', s.membership_epoch, s.coordinator_id,
+			 json_extract(c.value, '$[1]'), 'member', 'active',
+			 coalesce(json_extract(c.value, '$[5]'), s.membership_epoch), s.coordinator_id,
 			 s.group_id, s.manifest_issuer_device_id, s.manifest_hash, NULL, ?, ?
 			 FROM json_each(?) c JOIN main.coordinator_scopes s
 			  ON s.scope_id = json_extract(c.value, '$[0]')
-			 WHERE json_extract(c.value, '$[2]') = 'grant'`),
+			 WHERE json_extract(c.value, '$[2]') = 'grant' AND (json_extract(c.value, '$[5]') IS NULL
+			  OR EXISTS (SELECT 1 FROM main.coordinator_scope_memberships m WHERE m.scope_id = s.scope_id
+			   AND m.device_id = json_extract(c.value, '$[1]') AND m.status = 'revoked'
+			   AND m.membership_epoch = json_extract(c.value, '$[4]')))`),
 			values: receiptValues,
 		},
 		{
@@ -122,6 +163,7 @@ function changeStatements(write: MembershipWrite, changes: string): AuthLinkStat
 			values: receiptValues,
 		},
 		...revocationStatements({ sql: OWN_RECEIPTS, values: ownReceipts(commitId) }, actor),
+		returnStatement(returns),
 		{
 			sql: `INSERT INTO main.coordinator_scope_memberships(
 			 scope_id, device_id, role, status, membership_epoch, coordinator_id, group_id,
@@ -130,8 +172,9 @@ function changeStatements(write: MembershipWrite, changes: string): AuthLinkStat
 			  r.group_id, r.manifest_issuer_device_id, r.manifest_hash, r.signed_manifest_json,
 			  r.updated_at
 			 FROM main.coordinator_scope_membership_effect_receipts r
-			 WHERE ${OWN_RECEIPTS} AND r.action = 'grant'`,
-			values: ownReceipts(commitId),
+			 WHERE ${OWN_RECEIPTS} AND r.action = 'grant'
+			  AND r.effect_id NOT IN (SELECT value FROM json_each(?))`,
+			values: [...ownReceipts(commitId), returns],
 		},
 	];
 }
@@ -177,11 +220,15 @@ function completeStatement(
 		  AND r.device_id = json_extract(c.value, '$[1]')
 		  AND r.action = json_extract(c.value, '$[2]')
 		  AND r.status = CASE r.action WHEN 'grant' THEN 'active' ELSE 'revoked' END
+		  AND r.membership_epoch = coalesce(json_extract(c.value, '$[5]'), r.membership_epoch)
 		  AND r.request_json = CASE r.action WHEN 'grant' THEN json_object('commitId', ?)
 		   ELSE ${endingRequestSql("r")} END
 		  AND (r.action = 'grant' OR ${audienceRevisionSql("r")} IS NOT NULL)
 		 JOIN main.coordinator_scope_membership_audit_log a ON a.effect_id = r.effect_id
 		  AND a.scope_id = r.scope_id AND a.device_id = r.device_id AND a.action = r.action
+		  AND a.status = r.status AND a.membership_epoch = r.membership_epoch
+		  AND a.previous_membership_epoch IS
+		   coalesce(json_extract(c.value, '$[4]'), a.previous_membership_epoch)
 		 JOIN main.coordinator_scope_memberships m ON m.scope_id = r.scope_id
 		  AND m.device_id = r.device_id AND ${WRITTEN_COLUMNS}) = json_array_length(?)
 		 AND NOT EXISTS (SELECT 1 FROM json_each(?) s
@@ -199,15 +246,27 @@ const reasonsFor = (losses: readonly AccessLoss[], deviceId: string) =>
 		.filter((loss) => loss.deviceId === deviceId)
 		.map(({ entryKind, entryId, reason }) => [entryKind, entryId, reason]);
 
+function grantOf({ scopeId, returns = [] }: SpaceMembershipChanges) {
+	const returning = new Map(returns.map((row) => [row.deviceId, row]));
+	return (deviceId: string) => {
+		const row = returning.get(deviceId);
+		const grant = [scopeId, deviceId, "grant"];
+		return row ? [...grant, null, row.endedEpoch, row.epoch] : grant;
+	};
+}
+
 /**
- * `[Space ID, device ID, action]`, as JSON, and the reasons of a revocation. The position names
- * the change's receipt.
+ * `[Space ID, device ID, action]`, as JSON. A revocation has its reasons next, and the grant of an
+ * ended membership has null, the ended number and the new one. The position names the receipt.
  */
 export const changesOf = (spaces: MembershipWrite["spaces"]) =>
 	JSON.stringify(
-		spaces.flatMap(({ scopeId, gains, loses, lostAccess }) => [
-			...loses.map((deviceId) => [scopeId, deviceId, "revoke", reasonsFor(lostAccess, deviceId)]),
-			...gains.map((deviceId) => [scopeId, deviceId, "grant"]),
+		spaces.flatMap((space) => [
+			...space.loses.map((deviceId) => [
+				...[space.scopeId, deviceId, "revoke"],
+				reasonsFor(space.lostAccess, deviceId),
+			]),
+			...space.gains.map(grantOf(space)),
 		]),
 	);
 

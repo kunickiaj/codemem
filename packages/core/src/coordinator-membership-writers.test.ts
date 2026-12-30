@@ -33,7 +33,7 @@ function matches(pattern: RegExp) {
 
 /**
  * Each of these decides who can read a Space. Before adding one, make sure that it respects a
- * managed Space and never makes a revoked membership active again.
+ * managed Space, and that only an admin who names the device makes a revoked membership active again.
  */
 it("lists every statement that writes a Space membership", () => {
 	const writes =
@@ -47,9 +47,10 @@ it("lists every statement that writes a Space membership", () => {
 		"core/src/coordinator-project-move-commit.ts": ["INSERT INTO"],
 		// Sets only the coordinator ID. It refuses a managed or frozen group, and a member who would become current.
 		"core/src/coordinator-space-coordinator-id.ts": ["UPDATE"],
-		// Makes an ended membership active again. Nothing else does.
+		// Makes an ended membership active again. Only the first UPDATE of the next file does that too.
 		"core/src/coordinator-space-give-back.ts": ["UPDATE"],
-		"core/src/coordinator-space-membership-write.ts": ["UPDATE", "INSERT INTO"],
+		// The first UPDATE is for the devices that an admin's save names. The second ends memberships.
+		"core/src/coordinator-space-membership-write.ts": ["UPDATE", "UPDATE", "INSERT INTO"],
 		"core/src/d1-coordinator-store.ts": ["UPDATE"],
 	});
 });

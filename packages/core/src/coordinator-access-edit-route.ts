@@ -67,6 +67,13 @@ const ACCESS_LOST = {
 		"A device that loses access to a Space doesn't get it back when somebody adds it again. If a Team excluded it or didn't review it, and the preview doesn't call the loss permanent, an admin can undo that and then give the Space back, but only until the Space's access is edited again. In every other case the loss is permanent.",
 };
 
+/** For a client that can add the device back. */
+const ACCESS_LOST_FOR_NOW = {
+	code: "access_lost",
+	message:
+		"A device that loses access to a Space deletes the memories that it received there. An admin can add it again later, unless it is blocked, removed from the group or refused for good.",
+};
+
 const BECOMES_PERMANENT = {
 	code: "becomes_permanent",
 	message: "After this change, a device that lost this Space earlier can't get it back.",
@@ -84,9 +91,12 @@ export const accessWarnings = (
 		readonly loses: readonly string[];
 		readonly accountChanged: readonly ChangedAccount[];
 		readonly becomesPermanent?: readonly unknown[];
+		readonly returning?: readonly unknown[];
 	}[],
 ) => [
-	...(spaces.some(({ loses }) => loses.length > 0) ? [ACCESS_LOST] : []),
+	...(spaces.some(({ loses }) => loses.length > 0)
+		? [spaces.some(({ returning }) => returning) ? ACCESS_LOST_FOR_NOW : ACCESS_LOST]
+		: []),
 	...(spaces.some(({ becomesPermanent = [] }) => becomesPermanent.length > 0)
 		? [BECOMES_PERMANENT]
 		: []),

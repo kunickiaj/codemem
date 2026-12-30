@@ -9,6 +9,7 @@ import {
 	observeRelayWrites,
 	relayDeadline,
 } from "../../core/src/relay-peer-client-test-fixtures.js";
+import { refreshTestScopeRows } from "../../core/src/scope-membership-cache-test-fixtures.js";
 import { syncScopedChannelOnce } from "../../core/src/sync-channel-pass.js";
 import { getSyncChannelProgress } from "../../core/src/sync-channel-progress.js";
 import { runSyncPass } from "../../core/src/sync-orchestration.js";
@@ -156,6 +157,19 @@ it("gets a Space back over the relay with a memory that the peer has only in its
 
 	// Act
 	setStatus.run("active", f.remote.peerDeviceId);
+	// The coordinator numbers such a membership by its clock, and both devices receive that.
+	const { localDeviceId, localPublicKey, peerDeviceId, peerPublicKey, peerKeysDir } = f.remote;
+	const keys = { [localDeviceId]: localPublicKey, [peerDeviceId]: peerPublicKey };
+	const sides = [
+		[db, peerKeysDir],
+		[f.remote.store.db, join(dirname(peerKeysDir), "local-keys")],
+	] as const;
+	for (const [side, keysDir] of sides) {
+		side
+			.prepare("UPDATE scope_memberships SET membership_epoch = ? WHERE device_id = ?")
+			.run(Date.UTC(2027, 0, 1), peerDeviceId);
+		await refreshTestScopeRows(side, keys, { keysDir });
+	}
 	const result = await syncScopedChannelOnce(f.options);
 
 	// Assert
