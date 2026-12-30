@@ -1,4 +1,6 @@
+import { sendWithin, withoutWaiting } from "./admin-work.js";
 import {
+	isRequestLimit,
 	RemoteCoordinatorRequestError,
 	readCoordinatorGroupAccess,
 } from "./coordinator-actions.js";
@@ -70,7 +72,8 @@ export type TeamMemberRemovalRejection =
 	| "cannot_remove_yourself"
 	| "invitations_unavailable"
 	| "removal_preview_stale"
-	| "coordinator_unavailable";
+	| "coordinator_unavailable"
+	| "rate_limited";
 
 export interface TeamMemberRemovalPreview {
 	state: "ready";
@@ -139,6 +142,10 @@ export interface EndedTeamAccess {
 	readonly lost: readonly LostThroughTeam[];
 	readonly isTruncated: boolean;
 }
+
+/** The coordinator can be asked, but it takes no more requests for a while. */
+const unlessLimited = (error: unknown, otherwise: TeamMemberRemovalRejection) =>
+	isRequestLimit(error) ? "rate_limited" : otherwise;
 
 const NOTHING_LEFT = "nothing_left";
 type NoPreview = TeamMemberRemovalRejection | typeof NOTHING_LEFT;
@@ -246,8 +253,8 @@ interface FoundAccess {
 function spaceAccess(db: Database, context: TeamMemberRemovalContext): SpaceAccessContext | null {
 	const { coordinator, localDeviceId: deviceId, signer } = context;
 	if (!deviceId || !signer) return null;
-	const { remoteUrl, adminSecret } = coordinator;
-	return { db, target: { remoteUrl, adminSecret, device: { deviceId, ...signer } } };
+	const { remoteUrl, adminSecret, work } = coordinator;
+	return { db, target: { remoteUrl, adminSecret, device: { deviceId, ...signer }, work } };
 }
 
 /** Null in a group that isn't adopted, as far as this device can tell. */
@@ -257,27 +264,26 @@ async function findSpacesAccess(
 	{ link, alreadyRemoved }: Subject,
 	context: TeamMemberRemovalContext,
 ): Promise<FoundAccess | null | NoPreview> {
-	const { remoteUrl: coordinatorUrl, adminSecret } = context.coordinator;
+	const { remoteUrl: coordinatorUrl, adminSecret, work } = context.coordinator;
 	const { groupId } = link;
 	const read = context.actions?.readGroupAccess ?? readCoordinatorGroupAccess;
-	const isAdopted = (await read(db, { coordinatorUrl, adminSecret, groupId })) === "adopted";
-	if (!isAdopted) return alreadyRemoved ? "member_already_removed" : null;
-	const access = spaceAccess(db, context);
-	if (!access) return "coordinator_unavailable";
 	try {
+		const state = await read(db, { coordinatorUrl, adminSecret, groupId, work });
+		if (state !== "adopted") return alreadyRemoved ? "member_already_removed" : null;
+		const access = spaceAccess(db, context);
+		if (!access) return "coordinator_unavailable";
 		const found = await readPersonAccess(access, { groupId, ...input });
-		const ending = await coordinatorPreviewTeamMemberRemovalAction(context.coordinator, {
-			groupId,
-			...input,
-		});
+		const ending = await sendWithin(context.coordinator.work, () =>
+			coordinatorPreviewTeamMemberRemovalAction(context.coordinator, { groupId, ...input }),
+		);
 		const { entries: ownEntries, audiences, enrolled } = found;
 		const teamAccess = teamAccessOf(ending.access, audiences, enrolled, input);
 		const left = [ownEntries.spaces.length, teamAccess.ended, teamAccess.sharedDirectly.length];
 		return alreadyRemoved && left.every((count) => count === 0)
 			? NOTHING_LEFT
 			: { shown: { ownEntries, teamAccess }, digest: ending.digest };
-	} catch {
-		return "coordinator_unavailable";
+	} catch (error) {
+		return unlessLimited(error, "coordinator_unavailable");
 	}
 }
 
@@ -293,14 +299,19 @@ function readSubjectAgain(
 	return now.link.groupId === before.link.groupId ? now : "removal_preview_stale";
 }
 
+interface BuiltPreview {
+	readonly preview: TeamMemberRemovalPreview;
+	readonly subject: Subject;
+	readonly coordinatorDigest: string | null;
+	/** Whether this device's records still say what the preview says. */
+	readonly isSameHere: () => boolean;
+}
+
 async function buildPreview(
 	db: Database,
 	input: { teamId: string; identityId: string },
 	context: TeamMemberRemovalContext,
-): Promise<
-	| { preview: TeamMemberRemovalPreview; subject: Subject; coordinatorDigest: string | null }
-	| NoPreview
-> {
+): Promise<BuiltPreview | NoPreview> {
 	const before = readSubject(db, input, context);
 	if (typeof before === "string") return before;
 	const access = await findSpacesAccess(db, input, before, context);
@@ -313,21 +324,30 @@ async function buildPreview(
 		context.actions?.listPendingInvitations ?? coordinatorListPendingTeamInvitationsAction;
 	let pending: PendingTeamInvitation[];
 	try {
-		pending = await list(context.coordinator, {
-			groupId: before.link.groupId,
-			teamId: input.teamId,
-			now: (context.now ?? (() => new Date().toISOString()))(),
-		});
-	} catch {
-		return "invitations_unavailable";
+		pending = await sendWithin(context.coordinator.work, () =>
+			list(context.coordinator, {
+				groupId: before.link.groupId,
+				teamId: input.teamId,
+				now: (context.now ?? (() => new Date().toISOString()))(),
+			}),
+		);
+	} catch (error) {
+		return unlessLimited(error, "invitations_unavailable");
 	}
 	// Read again after the coordinator call: a device, membership or Team link
 	// that changed meanwhile must change the digest or refuse the removal.
 	const subject = readSubjectAgain(db, input, before, context);
 	if (typeof subject === "string") return subject;
+	const expectedDigest = previewDigest(input, subject, pending, access);
 	return {
 		subject,
 		coordinatorDigest: access?.digest ?? null,
+		isSameHere: () => {
+			const now = readSubjectAgain(db, input, before, context);
+			return (
+				typeof now !== "string" && previewDigest(input, now, pending, access) === expectedDigest
+			);
+		},
 		preview: {
 			state: "ready",
 			teamId: input.teamId,
@@ -338,7 +358,7 @@ async function buildPreview(
 			pendingInvitations: pending,
 			...(subject.alreadyRemoved ? { alreadyRemoved: true } : {}),
 			...access?.shown,
-			expectedDigest: previewDigest(input, subject, pending, access),
+			expectedDigest,
 		},
 	};
 }
@@ -361,7 +381,10 @@ async function revokeChosen(
 	const results: Array<{ inviteId: string; result: TeamInvitationRevocation | "unknown" }> = [];
 	for (const inviteId of inviteIds) {
 		try {
-			results.push({ inviteId, result: await revoke(context.coordinator, { groupId, inviteId }) });
+			const result = await sendWithin(context.coordinator.work, () =>
+				revoke(context.coordinator, { groupId, inviteId }),
+			);
+			results.push({ inviteId, result });
 		} catch {
 			results.push({ inviteId, result: "unknown" });
 		}
@@ -415,14 +438,16 @@ export async function revokePendingTeamInvitations(
 		context.actions?.listPendingInvitations ?? coordinatorListPendingTeamInvitationsAction;
 	let pending: Set<string>;
 	try {
-		const invitations = await list(context.coordinator, {
-			groupId: link.groupId,
-			teamId: input.teamId,
-			now: (context.now ?? (() => new Date().toISOString()))(),
-		});
+		const invitations = await sendWithin(context.coordinator.work, () =>
+			list(context.coordinator, {
+				groupId: link.groupId,
+				teamId: input.teamId,
+				now: (context.now ?? (() => new Date().toISOString()))(),
+			}),
+		);
 		pending = new Set(invitations.map((invitation) => invitation.inviteId));
-	} catch {
-		return reject("invitations_unavailable");
+	} catch (error) {
+		return reject(unlessLimited(error, "invitations_unavailable"));
 	}
 	const requested = [...new Set(input.inviteIds)];
 	const revoked = await revokeChosen(
@@ -464,11 +489,36 @@ async function endOwnEntries(
 	return null;
 }
 
+/** This device's records changed while the removal waited for the coordinator's limit. */
+class ChangedHereError extends Error {}
+
 /** The coordinator refuses the removal when it would now end something else. */
 const recordRejection = (error: unknown): TeamMemberRemovalRejection =>
-	error instanceof RemoteCoordinatorRequestError && error.code === "team_member_removal_changed"
+	error instanceof ChangedHereError ||
+	(error instanceof RemoteCoordinatorRequestError && error.code === "team_member_removal_changed")
 		? "removal_preview_stale"
-		: "coordinator_unavailable";
+		: unlessLimited(error, "coordinator_unavailable");
+
+/** Records the removal on the coordinator, unless this device's records say something else now. */
+function recordReviewed(
+	{ teamId, identityId }: { teamId: string; identityId: string },
+	{ subject, coordinatorDigest, isSameHere }: BuiltPreview,
+	context: TeamMemberRemovalContext,
+) {
+	const record = context.actions?.recordRemoval ?? coordinatorRecordTeamMemberRemovalAction;
+	const { work } = context.coordinator;
+	// Without a digest the coordinator can't refuse when the group was adopted during a wait.
+	return sendWithin(coordinatorDigest ? work : withoutWaiting(work), async () => {
+		if (!isSameHere()) throw new ChangedHereError();
+		return record(context.coordinator, {
+			groupId: subject.link.groupId,
+			teamId,
+			identityId,
+			removedByDeviceId: context.localDeviceId,
+			...(coordinatorDigest ? { digest: coordinatorDigest } : {}),
+		});
+	});
+}
 
 /**
  * Removes the person if the preview is unchanged. The coordinator records the
@@ -491,7 +541,7 @@ export async function commitTeamMemberRemoval(
 ): Promise<TeamMemberRemovalCommitResult> {
 	const built = await buildPreview(db, input, context);
 	if (typeof built === "string") return rejectPreview(built);
-	const { preview, subject, coordinatorDigest } = built;
+	const { preview, subject } = built;
 	if (preview.expectedDigest !== input.expectedDigest) return reject("removal_preview_stale");
 	const pendingIds = new Set(preview.pendingInvitations.map((invitation) => invitation.inviteId));
 	const chosen = [...new Set(input.revokeInvitationIds)];
@@ -499,25 +549,19 @@ export async function commitTeamMemberRemoval(
 	const decisions = input.ownEntryDecisions ?? [];
 	if (!decisionsMatch(preview.ownEntries ?? { spaces: [] }, decisions))
 		return reject("invalid_input");
-	const record = context.actions?.recordRemoval ?? coordinatorRecordTeamMemberRemovalAction;
 	let removal: CoordinatorTeamMemberRemoval;
 	let groupAdopted: boolean;
 	let access: TeamRemovalAccess | null;
 	try {
-		({ removal, groupAdopted, access } = await record(context.coordinator, {
-			groupId: subject.link.groupId,
-			teamId: input.teamId,
-			identityId: input.identityId,
-			removedByDeviceId: context.localDeviceId,
-			...(coordinatorDigest ? { digest: coordinatorDigest } : {}),
-		}));
+		({ removal, groupAdopted, access } = await recordReviewed(input, built, context));
 	} catch (error) {
 		return reject(recordRejection(error));
 	}
 	// Enforce here before the slower invitation calls, so a stalled revoke cannot delay it.
 	const appliedHere = applyHere(db, subject.link, removal, context);
-	const ownEntries = await endOwnEntries(db, input, { preview, subject, groupAdopted }, context);
+	// Before the entries, which can take minutes: the person could use one to join again.
 	const invitations = await revokeChosen(context, subject.link.groupId, chosen);
+	const ownEntries = await endOwnEntries(db, input, { preview, subject, groupAdopted }, context);
 	const state = ownEntries === undefined || ownEntries?.complete ? "removed" : "incomplete";
 	const result = { state, removal, invitations, appliedHere } as const;
 	if (ownEntries === undefined) return result;

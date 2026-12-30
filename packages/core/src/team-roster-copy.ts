@@ -7,9 +7,11 @@
  * and the choices from the answers themselves, and the database says which answer is the newest.
  * The records never lose a row here: a removal has its own record.
  */
+
 import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { withoutWaiting } from "./admin-work.js";
 import {
 	coordinatorReadTeamRosterAction,
 	type TeamAccessTarget,
@@ -316,8 +318,9 @@ export async function refreshTeamRosters(
 	groupId: string,
 	teamIds: Iterable<string>,
 ): Promise<void> {
+	const target = { ...context.target, work: withoutWaiting(context.target.work) };
 	for (const teamId of new Set(teamIds))
-		await readTeamRoster(context, { groupId, teamId }).catch(() => null);
+		await readTeamRoster({ ...context, target }, { groupId, teamId }).catch(() => null);
 }
 
 /** The Teams that this device has in the group. */

@@ -5,6 +5,7 @@ import {
 	connectReadOnly,
 	coordinatorReadSpaceAudienceAction,
 	expandUserPath,
+	isRequestLimit,
 	resolveDbPath,
 	reviewSpaceAccess,
 	type SpaceAccessChange,
@@ -40,6 +41,7 @@ import {
 	spaceAccessText,
 	spaceReviewText,
 } from "./space-access-text.js";
+import { waitingWork } from "./waiting-work.js";
 
 export interface SpaceOptions extends ExportOptions {
 	keysDir?: string;
@@ -144,7 +146,8 @@ function accessError(error: unknown): ExportError {
 			exitCode,
 		);
 	}
-	if (!(error instanceof CoordinatorAccessEditError)) return asExportError(error);
+	if (isRequestLimit(error) || !(error instanceof CoordinatorAccessEditError))
+		return asExportError(error);
 	const { code, status } = error;
 	if (code === "audience_evidence_incomplete") return new ExportError(code, evidenceText(error));
 	if (status === 404 && code === "coordinator_unavailable")
@@ -293,7 +296,12 @@ async function showAccess(
 ): Promise<void> {
 	const view = await coordinatorReadSpaceAudienceAction(context.target, request);
 	if (request.options.json) return console.log(JSON.stringify(viewJson(view), null, 2));
-	console.log(spaceAccessText(view, await readAccessNames(request.groupId, request.options)));
+	console.log(
+		spaceAccessText(
+			view,
+			await readAccessNames(request.groupId, request.options, context.target.work),
+		),
+	);
 }
 
 const changeOf = ({ groupId, scopeId, options }: SpaceRequest<Options>): SpaceAccessChange => ({
@@ -335,7 +343,7 @@ export async function changeAccess(
 	const [review] = reviewed.spaces;
 	if (!review) return;
 	if (options.json) return console.log(JSON.stringify(reviewJson(review, reviewed), null, 2));
-	const names = await readAccessNames(groupId, options);
+	const names = await readAccessNames(groupId, options, context.target.work);
 	console.log(`Coordinator: ${shownCoordinatorUrl(context.target.remoteUrl)}`);
 	showReview(review, reviewed, names);
 	for (const line of keptAccessLines(review, options.removeDevice ?? [], names)) console.log(line);
@@ -357,7 +365,7 @@ export const runSpaceCommand =
 			const request = { groupId: group.trim(), scopeId: space.trim(), options };
 			if (!request.groupId || !request.scopeId)
 				throw new ExportError("usage_error", "Enter a group ID and a Space ID.", 2);
-			const target = coordinatorTarget(options);
+			const target = { ...coordinatorTarget(options), work: waitingWork() };
 			const db = connectReadOnly(resolveDbPath(resolveDbOpt(options)));
 			try {
 				await run({ target: { ...target, device: signingDevice(db, options) }, db }, request);

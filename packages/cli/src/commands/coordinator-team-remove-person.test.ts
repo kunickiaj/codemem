@@ -8,6 +8,7 @@ import {
 	type AdoptedCoordinator,
 	adoptedCoordinator,
 	giveOwner,
+	limiterWithClock,
 	storeRoster,
 } from "../../../core/src/adopted-coordinator-test-fixture.js";
 import { teamWithAda } from "../../../core/src/team-with-ada-test-fixture.js";
@@ -30,6 +31,7 @@ let directory: string;
 let coordinator: AdoptedCoordinator;
 let team: string;
 let messages: string[];
+let clock: ReturnType<typeof limiterWithClock>;
 
 function setTerminal(isTTY: boolean) {
 	vi.spyOn(process, "stdin", "get").mockReturnValue({ isTTY } as typeof process.stdin);
@@ -43,7 +45,9 @@ beforeEach(async () => {
 		vi.stubEnv(name, undefined);
 	vi.stubEnv("CODEMEM_SYNC_KEY_STORE", "file");
 	vi.stubEnv("CODEMEM_CONFIG", undefined);
+	clock = limiterWithClock();
 	coordinator = await adoptedCoordinator({
+		limiter: clock.limiter,
 		directory,
 		groupId: GROUP,
 		deviceIds: ["laptop", "other"],
@@ -392,4 +396,37 @@ it("says once that an older coordinator doesn't check Projects, and removes the 
 	expect(text.split("weren't checked")).toHaveLength(2);
 	expect(text).not.toContain("Projects in these Spaces:");
 	expect(text).toContain("Ada is removed.");
+});
+
+const LIMIT = "The coordinator limits how many requests a device can send in a minute.";
+
+it("waits for the coordinator's request limit, and says how many Spaces are done", async () => {
+	clock.skipWaits();
+	let isRefused = false;
+	clock.limiter.check = () => {
+		const isFirstDone = coordinator.membersOf("family").length === 0;
+		const allowed = isRefused || !isFirstDone;
+		isRefused ||= isFirstDone;
+		return { allowed, retryAfterS: 2 };
+	};
+
+	const text = await removePerson();
+
+	expect(text).toContain(
+		`${LIMIT} This continues in about a minute. To stop, press Ctrl+C.\nSpaces done: 1 of 2`,
+	);
+	expect(text).toContain("Ada is removed.");
+	expect(process.exitCode).toBeUndefined();
+	expect(access()).toEqual([["other"], []]);
+});
+
+it("names the limit when the coordinator still refuses after the wait", async () => {
+	clock.skipWaits();
+	clock.limiter.check = () => ({ allowed: false, retryAfterS: 2 });
+
+	const text = await removePerson();
+
+	expect(text).toContain(`${LIMIT} Wait about a minute, then run the command again.`);
+	expect(process.exitCode).toBe(1);
+	expect(access()).toEqual(UNCHANGED);
 });

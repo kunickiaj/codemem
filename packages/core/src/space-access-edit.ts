@@ -1,3 +1,4 @@
+import { sendWithin } from "./admin-work.js";
 import { countSharingRecords } from "./adoption-refusal-export.js";
 import {
 	type CheckedTeam,
@@ -418,22 +419,29 @@ function commitReviewed(
 	return coordinatorCommitSpaceAudienceWithProjectsAction(target, reviewed);
 }
 
+interface SaveOptions {
+	readonly answerRequired?: boolean;
+	/** Runs before each time that a save is sent, and throws to stop it. */
+	readonly checkAgain?: () => Promise<void>;
+}
+
 async function saveSpace(
 	{ target, db }: SpaceAccessContext,
 	review: SpaceAccessReview,
 	{
 		confirmation,
 		answerRequired,
-	}: {
-		confirmation: { readonly adminDevicesUpgraded: boolean };
-		answerRequired: boolean;
-	},
+		checkAgain,
+	}: SaveOptions & { readonly confirmation: { readonly adminDevicesUpgraded: boolean } },
 ): Promise<SpaceSaveOutcome> {
 	const { scopeId } = review.edit;
 	try {
-		await requireSameTeams(target, review);
-		requireAdmitted(db, review);
-		await commitReviewed(target, review, confirmation);
+		await sendWithin(target.work, async () => {
+			await checkAgain?.();
+			await requireSameTeams(target, review);
+			requireAdmitted(db, review);
+			await commitReviewed(target, review, confirmation);
+		});
 		return { scopeId, state: "saved" };
 	} catch (cause) {
 		const error = cause instanceof Error ? cause : new Error("save_failed");
@@ -458,7 +466,7 @@ export async function saveSpaceAccess(
 	context: SpaceAccessContext,
 	{ spaces }: AccessReview,
 	confirmation: { readonly adminDevicesUpgraded: boolean },
-	{ answerRequired = false }: { readonly answerRequired?: boolean } = {},
+	options: SaveOptions = {},
 ): Promise<readonly SpaceSaveOutcome[]> {
 	for (const review of spaces) {
 		requireAdmitted(context.db, review);
@@ -478,7 +486,7 @@ export async function saveSpaceAccess(
 		const isStopped = outcomes.some(({ state }) => state !== "saved");
 		const outcome: SpaceSaveOutcome = isStopped
 			? { scopeId, state: "not_started" }
-			: await saveSpace(context, review, { confirmation, answerRequired });
+			: await saveSpace(context, review, { ...options, confirmation });
 		if (outcome.state === "saved")
 			await refreshTeamRosters(context, review.edit.groupId, review.changedTeamIds);
 		outcomes.push(outcome);

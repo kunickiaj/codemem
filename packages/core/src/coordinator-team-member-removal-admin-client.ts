@@ -1,3 +1,4 @@
+import type { AdminWork } from "./admin-work.js";
 import { RemoteCoordinatorRequestError } from "./coordinator-actions.js";
 import { capture } from "./coordinator-auth-link-input.js";
 import type { CoordinatorTeamMemberRemoval } from "./coordinator-team-member-removals.js";
@@ -15,6 +16,8 @@ export interface CoordinatorAdminTarget {
 	remoteUrl: string;
 	adminSecret: string;
 	timeoutS?: number;
+	/** Set for a change that an admin waits for, which goes on after the coordinator's limit. */
+	work?: AdminWork;
 }
 
 const MAX_RESPONSE_BYTES = 2_000_000;
@@ -39,6 +42,7 @@ async function adminRequest(
 	body?: Record<string, unknown>,
 ): Promise<{ status: number; payload: Record<string, unknown> | null }> {
 	if (!target.adminSecret) throw new Error("Admin secret required.");
+	target.work?.countRequest();
 	const [status, payload] = await requestJson(method, `${buildBaseUrl(target.remoteUrl)}${path}`, {
 		headers: { "X-Codemem-Coordinator-Admin": target.adminSecret },
 		body,

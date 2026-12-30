@@ -1,8 +1,10 @@
 import * as p from "@clack/prompts";
 import {
+	askWithin,
 	CoordinatorAccessEditError,
 	connect,
 	coordinatorReadTeamGroupBindingsAction,
+	isRequestLimit,
 	type OwnEntriesResult,
 	type OwnEntryDecision,
 	readTeamDevices,
@@ -39,6 +41,7 @@ import { returningJson } from "./returning-device-text.js";
 import { LOCAL_CHECK } from "./space-access-text.js";
 import { teamDevicesText, teamReviewText } from "./team-device-text.js";
 import { deviceNames, disputedQuestion, incompleteText, spaceName } from "./team-removal-text.js";
+import { waitingWork } from "./waiting-work.js";
 
 interface Options extends SpaceOptions {
 	include?: string[];
@@ -93,7 +96,8 @@ function choiceError(error: unknown): ExportError {
 		const message = CHOICE_ERRORS[error.code];
 		return new ExportError(error.code, message(plain(error.deviceId ?? "")), exitCode);
 	}
-	if (!(error instanceof CoordinatorAccessEditError)) return asExportError(error);
+	if (isRequestLimit(error) || !(error instanceof CoordinatorAccessEditError))
+		return asExportError(error);
 	if (error.problem === "team_choice_changed")
 		return new ExportError(error.code, outdatedInclusion(plain(error.subjectId ?? "a device")));
 	return new ExportError(
@@ -361,12 +365,10 @@ async function choose(
 
 /** The group that the coordinator connects the Team to. */
 async function teamGroup(target: TeamChoiceContext["target"], teamId: string): Promise<string> {
-	const { remoteUrl, adminSecret } = target;
-	const [binding] = await coordinatorReadTeamGroupBindingsAction({
-		remoteUrl,
-		adminSecret,
-		teamIds: [teamId],
-	});
+	const { remoteUrl, adminSecret, work } = target;
+	const [binding] = await askWithin(work, () =>
+		coordinatorReadTeamGroupBindingsAction({ remoteUrl, adminSecret, teamIds: [teamId] }),
+	);
 	if (binding?.state === "bound") return binding.group_id;
 	throw new ExportError(
 		"team_not_connected",
@@ -386,9 +388,13 @@ async function run(
 		const coordinator = coordinatorTarget(options);
 		const db = connect(resolveDbPath(resolveDbOpt(options)));
 		try {
-			const target = { ...coordinator, device: signingDevice(db, options) };
+			const target = {
+				...coordinator,
+				device: signingDevice(db, options),
+				work: waitingWork(),
+			};
 			const groupId = await teamGroup(target, teamId);
-			const names = () => readAccessNames(groupId, options);
+			const names = () => readAccessNames(groupId, options, target.work);
 			await work({ target, db }, { team: { groupId, teamId }, options, names });
 		} finally {
 			db.close();

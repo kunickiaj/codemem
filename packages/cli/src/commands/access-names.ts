@@ -1,5 +1,11 @@
 /** Display names of devices, people and Teams, as this device and the coordinator know them. */
-import { connectReadOnly, coordinatorListDevicesAction, resolveDbPath } from "@codemem/core";
+import {
+	type AdminWork,
+	askWithin,
+	connectReadOnly,
+	coordinatorListDevicesAction,
+	resolveDbPath,
+} from "@codemem/core";
 import { resolveDbOpt } from "../shared-options.js";
 import { coordinatorTarget, type Options } from "./coordinator-export-refusals.js";
 
@@ -21,12 +27,15 @@ export function nameWithId(names: Names, id: string): string {
 }
 
 /** A device's name on the coordinator comes before the one that this device gave it. */
-export async function readAccessNames(groupId: string, options: Options): Promise<AccessNames> {
-	const enrolled = await coordinatorListDevicesAction({
-		groupId,
-		includeDisabled: true,
-		...coordinatorTarget(options),
-	});
+export async function readAccessNames(
+	groupId: string,
+	options: Options,
+	work?: AdminWork,
+): Promise<AccessNames> {
+	const target = coordinatorTarget(options);
+	const enrolled = await askWithin(work, () =>
+		coordinatorListDevicesAction({ groupId, includeDisabled: true, ...target }),
+	);
 	const db = connectReadOnly(resolveDbPath(resolveDbOpt(options)));
 	const read = (sql: string) => new Map(db.prepare(sql).raw().all() as [string, string][]);
 	try {

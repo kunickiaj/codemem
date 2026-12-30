@@ -10,6 +10,7 @@
  * other approved remotes than the ones asked for now is reported with the record's remotes.
  */
 import { createHash } from "node:crypto";
+import { isRequestLimit } from "./coordinator-actions.js";
 import type { Database } from "./db.js";
 import type { CheckedReadContext } from "./filters.js";
 import {
@@ -86,7 +87,10 @@ async function existingRecord(
 	for (const [effectId, write] of sent) {
 		if (remotesKey(write.approvedRemotes) !== remotes) continue;
 		// A refusal says that this write never happened, so the record is somebody else's.
-		const result = await send(target, effectId, write).catch(() => "conflict" as const);
+		const result = await send(target, effectId, write).catch((error: unknown) => {
+			if (isRequestLimit(error)) throw error;
+			return "conflict" as const;
+		});
 		if (result === "unconfirmed") return result;
 		if (result !== "recorded") continue;
 		if (remotesKey(proposed.approved_remotes) === remotes) return result;

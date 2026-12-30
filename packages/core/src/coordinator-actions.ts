@@ -1,3 +1,4 @@
+import type { AdminWork } from "./admin-work.js";
 import {
 	BetterSqliteCoordinatorStore,
 	DEFAULT_COORDINATOR_DB_PATH,
@@ -318,6 +319,12 @@ export class RemoteCoordinatorRequestError extends Error {
 		this.name = "RemoteCoordinatorRequestError";
 	}
 }
+
+/** The coordinator takes no more requests from this device for a while. */
+export const isRequestLimit = (error: unknown): boolean =>
+	error instanceof RemoteCoordinatorRequestError &&
+	error.status === 429 &&
+	error.code === "rate_limited";
 
 function isAlreadyArchivedRemoteError(error: unknown): boolean {
 	return (
@@ -1320,17 +1327,31 @@ export async function coordinatorListScopesAction(opts: {
 	}
 }
 
+interface GroupQuestion {
+	readonly coordinatorUrl: string;
+	readonly adminSecret: string;
+	readonly groupId: string;
+	readonly work?: AdminWork;
+}
+
 /** The coordinator's Space list for a group, or null when there is no usable answer. */
-async function askForSpaceList(opts: {
-	coordinatorUrl: string;
-	adminSecret: string;
-	groupId: string;
-}) {
+async function askForSpaceList(opts: GroupQuestion) {
 	// A query or fragment would take in the route, and the secret would go to another path.
 	const base = normalizedCoordinatorId(opts.coordinatorUrl);
 	if (!base || /[?#]/.test(opts.coordinatorUrl)) return null;
 	const url = `${base}/v1/admin/groups/${encodeURIComponent(opts.groupId.trim())}/scopes`;
-	return remoteRequest("GET", url, opts.adminSecret).catch(() => null);
+	const { work } = opts;
+	const read = () => remoteRequest("GET", url, opts.adminSecret);
+	if (!work) return read().catch(() => null);
+	return work
+		.send(() => {
+			work.countRequest();
+			return read();
+		})
+		.catch((error: unknown) => {
+			if (isRequestLimit(error)) throw error;
+			return null;
+		});
 }
 
 /** What an admin reads where a confirmation that every admin device is updated isn't needed. */
@@ -1353,11 +1374,12 @@ export async function readCoordinatorRefusesJobEndings(opts: {
 
 /**
  * The group's state for this device: `adopted` when the coordinator says so now or ever did. Null
- * when there is nothing to go by, because no answer came or it has no state.
+ * when there is nothing to go by, because no answer came or it has no state. With `work`, it waits
+ * for the coordinator's request limit, and throws when that wait didn't help.
  */
 export async function readCoordinatorGroupAccess(
 	db: Database,
-	opts: { coordinatorUrl: string; adminSecret: string; groupId: string },
+	opts: GroupQuestion,
 ): Promise<GroupAccessState | null> {
 	const state = await askForGroupAccess(db, opts);
 	return state === "not_reported" ? null : state;
@@ -1389,7 +1411,7 @@ function rememberAdoption(db: Database, group: CoordinatorGroupAddress, answer: 
 
 async function askForGroupAccess(
 	db: Database,
-	opts: { coordinatorUrl: string; adminSecret: string; groupId: string },
+	opts: GroupQuestion,
 ): Promise<GroupAccessState | "not_reported" | null> {
 	const group = { coordinatorUrl: opts.coordinatorUrl, groupId: opts.groupId.trim() };
 	if (isAdoptedCoordinatorGroup(db, group)) return "adopted";

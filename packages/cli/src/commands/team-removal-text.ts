@@ -169,6 +169,7 @@ const PROBLEMS: Record<string, string> = {
 	audience_projects_changed: "the Projects in the Space changed. Review them again",
 	codemem_update_required: "update codemem on this device",
 	coordinator_unavailable: "the coordinator didn't answer",
+	rate_limited: "the coordinator took no more requests. Wait about a minute",
 	outcome_unknown: "the coordinator didn't answer",
 	device_owner_changed:
 		"a device in this Space may have a new owner. Run the command again to see it",

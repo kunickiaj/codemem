@@ -25,6 +25,12 @@ export {
 	peerAddressPathMessage,
 } from "./address-utils.js";
 export {
+	type AdminWork,
+	type AdminWorkProgress,
+	askWithin,
+	createAdminWork,
+} from "./admin-work.js";
+export {
 	checkAdoptedRefusedAccess,
 	type RefusedAccess,
 	type RefusedAccessCheck,
@@ -207,6 +213,7 @@ export {
 	coordinatorUnarchiveGroupAction,
 	coordinatorUpdateScopeAction,
 	isPeerTrustBindingCompatible,
+	isRequestLimit,
 	OLD_ADMIN_DEVICE_NOTICE,
 	RemoteCoordinatorRequestError,
 	readCoordinatorGroupAccess,
