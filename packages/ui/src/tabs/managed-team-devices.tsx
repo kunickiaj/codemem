@@ -1,5 +1,5 @@
-import type { ComponentChildren } from "preact";
-import { useRef, useState } from "preact/hooks";
+import type { ComponentChildren, Ref } from "preact";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { Chip } from "../components/primitives/chip";
 import { type DeviceLabel, SpaceAccessError } from "../lib/api/space-access";
 import {
@@ -383,7 +383,11 @@ function saveLabel(review: Review): string {
 }
 
 function ReviewPanel({ review, state, team }: ReviewProps & { team: ManagedTeam }) {
-	const { preview, upgraded } = review;
+	const { addIdentityId, preview, upgraded } = review;
+	const heading = useRef<HTMLHeadingElement>(null);
+	useEffect(() => {
+		if (addIdentityId) heading.current?.focus();
+	}, [addIdentityId]);
 	const blocked = preview.missingReviews.length > 0 || preview.refusedHere.length > 0;
 	const unconfirmed = preview.needsUpgradeConfirmation && !upgraded;
 	// Only entries of its own are left, and none is selected.
@@ -391,7 +395,9 @@ function ReviewPanel({ review, state, team }: ReviewProps & { team: ManagedTeam 
 		!preview.changesTeam && preview.ownEntries.length > 0 && review.takeOut.size === 0;
 	return (
 		<div className="team-access-review">
-			<h3>{choiceSummary(review, team)}</h3>
+			<h3 ref={heading} tabIndex={-1}>
+				{choiceSummary(review, team)}
+			</h3>
 			{preview.nothingToSave ? <p>No changes.</p> : null}
 			{preview.person ? (
 				<JoiningPerson
@@ -453,7 +459,15 @@ function ReviewPanel({ review, state, team }: ReviewProps & { team: ManagedTeam 
 	);
 }
 
-function DeviceList({ team, state }: { team: ManagedTeam; state: ManagedTeamState }) {
+function DeviceList({
+	team,
+	state,
+	addPeople,
+}: {
+	team: ManagedTeam;
+	state: ManagedTeamState;
+	addPeople: Ref<HTMLButtonElement>;
+}) {
 	return (
 		<>
 			<div className="recipient-policy-team-device-confirm">
@@ -461,9 +475,10 @@ function DeviceList({ team, state }: { team: ManagedTeam; state: ManagedTeamStat
 					className="settings-button"
 					disabled={state.busy}
 					onClick={() => state.setAdding(true)}
+					ref={addPeople}
 					type="button"
 				>
-					Add person
+					Add people
 				</button>
 			</div>
 			{team.devices.length === 0 ? <p>The Team's people have no enrolled devices.</p> : null}
@@ -477,10 +492,25 @@ function DeviceList({ team, state }: { team: ManagedTeam; state: ManagedTeamStat
 	);
 }
 
-function body(team: ManagedTeam, state: ManagedTeamState): ComponentChildren {
+function BodyPanel({
+	team,
+	state,
+	onInvite,
+}: {
+	team: ManagedTeam;
+	state: ManagedTeamState;
+	onInvite?: () => void;
+}): ComponentChildren {
+	const addPeople = useRef<HTMLButtonElement>(null);
 	if (state.review) return <ReviewPanel review={state.review} state={state} team={team} />;
-	if (state.adding) return <PeoplePicker people={team.people} state={state} />;
-	return <DeviceList state={state} team={team} />;
+	if (state.adding) {
+		const back = () => {
+			state.setAdding(false);
+			setTimeout(() => addPeople.current?.focus(), 0);
+		};
+		return <PeoplePicker onBack={back} onInvite={onInvite} people={team.people} state={state} />;
+	}
+	return <DeviceList addPeople={addPeople} state={state} team={team} />;
 }
 
 /** This device's copy stays on screen when the coordinator can't be asked. */
@@ -510,14 +540,20 @@ function CopyNotice({
 export function ManagedTeamBody({
 	state,
 	team,
+	onInvite,
 	onRetry,
 }: {
 	state: ManagedTeamState;
 	team: ManagedTeam;
+	onInvite?: () => void;
 	onRetry?: () => void;
 }) {
 	const isCopy = team.readAt !== undefined;
 	const checking = state.busy || (isCopy && !state.copyError);
+	const saved = useRef<HTMLParagraphElement>(null);
+	useEffect(() => {
+		if (!state.busy && state.status) saved.current?.focus();
+	}, [state.busy, state.status]);
 	return (
 		<div className="modal-body">
 			<p className="small" id="recipient-policy-team-devices-description">
@@ -531,7 +567,12 @@ export function ManagedTeamBody({
 				</p>
 			) : null}
 			{state.status ? (
-				<p className="recipient-policy-team-devices-message" role="status">
+				<p
+					className="recipient-policy-team-devices-message"
+					ref={saved}
+					role="status"
+					tabIndex={-1}
+				>
 					{state.status}
 				</p>
 			) : null}
@@ -543,7 +584,7 @@ export function ManagedTeamBody({
 					Checking with the coordinator…
 				</p>
 			) : null}
-			{body(team, { ...state, busy: state.busy || isCopy })}
+			<BodyPanel onInvite={onInvite} state={{ ...state, busy: state.busy || isCopy }} team={team} />
 		</div>
 	);
 }

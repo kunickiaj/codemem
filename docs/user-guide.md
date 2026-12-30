@@ -216,8 +216,8 @@ anything, and on a filesystem without hard links it asks for a configured key in
   reach each other but still exchange no memories.
 - Giving a Project you have never shared to a Team or a person in **Projects → Update sharing** now sets it up for
   sharing, as **Share exact Projects** does. Before, the recipient was saved but nothing synced. Projects refuses
-  the change, and saves nothing, when the Project has no Git remote, when its details already keep its memories
-  somewhere else, when its sharing setup is already used by a different Project, or when the device manages more
+  the change, and saves nothing, when the Project has no Git remote, when its settings already send its memories
+  somewhere else, when the Space for sharing it already holds a different Project, or when the device manages more
   than one coordinator group. See the [Sharing guide](sharing-guide.md).
 - **Share exact Projects** now refuses a Project with no Git remote, as **Projects → Update sharing** does. Before,
   the invitation was sent but none of the Project's memories reached the recipient. The review's existing-memory
@@ -958,7 +958,7 @@ To link an account:
 
 The card starts Google sign-in only when you choose **Link Google account**. Do not paste a private sign-in link into another browser or computer.
 
-The Viewer and browser must run on the same computer, or, for **Sign in with Google**, be joined by two SSH port forwards as in [Sign in with Google through SSH](#sign-in-with-google-through-ssh). Account linking requires the Viewer to bind to `localhost`, `127.0.0.1`, or `::1`; wildcard bindings do not expose the account API. One SSH tunnel to the Viewer isn't enough, because Google's answer returns to a second port. Do not copy private sign-in links. To make an Identity's first link on a device that has no browser, such as a server reached over SSH or a NAS container, use [headless linking](#link-a-device-without-a-browser).
+The Viewer and browser must run on the same computer, or, for signing in on a device, be joined by two SSH port forwards as in [Sign in with Google through SSH](#sign-in-with-google-through-ssh). Account linking requires the Viewer to bind to `localhost`, `127.0.0.1`, or `::1`; wildcard bindings do not expose the account API. One SSH tunnel to the Viewer isn't enough, because Google's answer returns to a second port. Do not copy private sign-in links. To make an Identity's first link on a device that has no browser, such as a server reached over SSH or a NAS container, use [headless linking](#link-a-device-without-a-browser).
 
 The coordinator must support the signed account-status endpoint and have Google browser authentication enabled. A self-hosted operator performs any required coordinator upgrade and deployment separately; this client flow does not change coordinator schema. An older coordinator that returns unsupported is not asking for Google; the card cannot start linking against it. An unavailable or unknown status does not mean the Identity is unlinked—check status again.
 
@@ -970,7 +970,7 @@ Account linking is optional. It does not grant Team or Project access, move an I
 
 When the coordinator advertises account-management capability, a linked account can show **Refresh profile** and **Unlink Google account**. **Check status** only reads the signed coordinator result; it does not refresh a profile. Refresh requires fresh Google proof and has no extra confirmation.
 
-Unlink asks once in the Viewer and uses this device’s existing authorization; it does not open Google sign-in or another tab. Cancel leaves the account unchanged. Confirming ends the current link, its browser sessions and display profile, while preserving your Identity, device keys, history, memberships and access grants. To link again—whether to the same or another Google account—choose **Link Google account** (or **Sign in with Google**) and complete Google verification. Unlinking never switches this device to another Identity.
+Unlink asks once in the Viewer and uses this device’s existing authorization; it does not open Google sign-in or another tab. Cancel leaves the account unchanged. Confirming ends the current link, its browser sessions and display profile, while preserving your Identity, device keys, history, memberships and access grants. To link again—whether to the same or another Google account—choose **Link Google account** and complete Google verification. Unlinking never switches this device to another Identity.
 
 If this device runs as a different Identity than the account owner the coordinator confirmed, the card names both and does not show the owner's Google profile. Refresh and Unlink work only on a device that runs as the account owner; **Sign in with Google** can switch this device to the owner (see below).
 
@@ -1020,9 +1020,11 @@ If you approved a code that you did not start yourself, your Google account is n
 
 ### Sign in with Google on a device
 
-Starting in 0.47.0, a Viewer whose coordinator supports it shows **Sign in with Google**
-instead of **Link Google account**. Signing in sets this device's Identity from your
-Google account:
+A Viewer whose coordinator supports it can also sign in with Google to set this
+device's Identity from your Google account. When no account is linked to this
+device's Identity, **My Account** shows **Link Google account** first and
+**Switch this device with Google** next to it. In other cases the button reads
+**Sign in with Google**. Signing in does one of these:
 
 - **The account is linked to another Identity.** The browser shows both Identities
   and the Teams this device would stop syncing with, and asks you to confirm. This
@@ -1032,7 +1034,7 @@ Google account:
 - **The account is linked to this device's Identity on another device.** Confirming
   gives this device its own proof, so it can refresh or unlink the account too. Its
   Identity stays the same.
-- **The account isn't linked yet.** Choose **Link this account** to link it to this
+- **The account isn't linked yet.** Choose **Link Google account** to link it to this
   device's current Identity, as in [Link a Google account](#link-a-google-account).
 
 Each device can switch or bind this way only once. If the result is unclear, for
@@ -1043,7 +1045,7 @@ once they run 0.47.0, and keep sharing whatever the new Identity is allowed to s
 
 ### Sign in with Google through SSH
 
-A device with no browser can use **Sign in with Google** from another computer
+A device with no browser can sign in with Google from another computer
 through two SSH port forwards. Use this when your Google account is already linked
 through another device, and the device you are connecting is enrolled and still
 runs as its default Identity. For an Identity's first link, use
@@ -1104,8 +1106,8 @@ Replace `user@device` with your SSH login for the device.
    ```
 
 3. On your computer, open `http://127.0.0.1:38890`, go to **Sharing**, and choose
-   **Sign in with Google** on the **My Account** card. You have ten minutes from
-   here to finish.
+   **Switch this device with Google** or **Sign in with Google** on the
+   **My Account** card. You have ten minutes from here to finish.
 4. In the browser window that opens, sign in to Google. Check that the page shows
    your device's ID and key fingerprint, then choose **Switch this device**.
 5. The browser now says that the site can't be reached and `127.0.0.1` refused to
@@ -1314,10 +1316,19 @@ access by itself. To bring a new person into a Team:
 2. The new person accepts it on their device.
 3. The new person [signs in with Google](#sign-in-with-google-on-a-device) on that
    device.
-4. The admin opens **People and devices** on the Team, chooses **Add person**, and adds them.
+4. The admin opens **People and devices** on the Team and chooses **Add people**.
+   They pick the person, review the changes, and save.
    In a Team that takes reviewed devices only, the admin also includes the device.
 
 Their device gets the Team's Spaces after step 4.
+
+For someone who has already signed in, start at **Add people**. If you can't
+find them, **Invite a teammate** opens the invitation dialog. Team removal is
+permanent. A removed person can rejoin as a new person through a new invitation.
+To share one Space directly, open
+**Change access → Add people** on the Space and review the changes before
+saving. Invitations are for Teams, so invite the person to a Team first if
+they're new, then add them to the Space after they join.
 
 Local Identity suggestions are optional: no action is needed to preserve your current setup. They collect under one line above the Projects table, such as **2 optional sharing suggestions**, which opens to list them. The **Sharing review** card above **Projects** lists only the items that need a decision, and it's hidden when there are none. **Review this suggestion** shows the recorded evidence. **Apply** records the selected review decision only; it does not grant or revoke access, assign an Identity, or change project mappings. Recording a local preference does not remove existing recipients. Use **Update sharing** in the project list to change recipients explicitly, or **Devices** for Identity and device setup; these actions are not review responses. If the suggested action requires input elsewhere, choose a review response before applying anything. Select items with their checkboxes, or every ready item with **Select all ready decisions**, then choose **Apply selected**.
 
@@ -2466,6 +2477,11 @@ The review shows the coordinator, group, invitation kind, target Identity, devic
 ID and key fingerprint, Team membership, included/excluded Projects, and whether
 future memories or Team Projects are shared. It returns
 `reviewed_onboarding_digest` without the invitation token or signing key.
+
+The Project list in a Team review holds only the Projects shared with the Team
+directly. Where an admin manages access, Team members also get Projects in Spaces
+shared with the Team. The review says the list may be incomplete, and
+`projects_may_be_incomplete` is `true` in the output.
 
 After checking those details, accept explicitly:
 

@@ -1,5 +1,5 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useId, useMemo, useState } from "preact/hooks";
+import { useEffect, useId, useMemo, useRef, useState } from "preact/hooks";
 import { DialogCloseButton } from "../components/primitives/dialog-close-button";
 import { RadixDialog } from "../components/primitives/radix-dialog";
 import {
@@ -15,6 +15,7 @@ import {
 	SpaceAccessError,
 	type SpaceAccessPreview,
 } from "../lib/api/space-access";
+import { AddPeoplePicker } from "./add-people-picker";
 import { Name, nameWithId } from "./name-with-id";
 import { ReturningDevices } from "./returning-devices";
 
@@ -34,9 +35,9 @@ interface Choices {
 type Step =
 	| { name: "loading" }
 	| ({ name: "choose" } & Choices)
-	| ({ name: "review"; preview: SpaceAccessPreview } & Choices)
+	| ({ name: "review"; preview: SpaceAccessPreview; addedPerson?: DeviceLabel } & Choices)
 	| { name: "saved" }
-	| { name: "failed"; message: string; projects?: readonly string[] };
+	| { name: "failed"; message: string; projects?: readonly string[]; code?: string };
 
 type Device = SpaceAccess["devices"][number];
 type Choose = Extract<Step, { name: "choose" }>;
@@ -58,6 +59,7 @@ const failed = (error: unknown): Step => ({
 	name: "failed",
 	message: messageFor(error),
 	projects: error instanceof SpaceAccessError ? error.projects : undefined,
+	code: error instanceof SpaceAccessError ? error.code : undefined,
 });
 
 const idsOf = <T extends { selected: boolean }>(items: readonly T[], id: (item: T) => string) =>
@@ -118,10 +120,10 @@ export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 		setStep,
 		busy,
 		reload: () => setAttempt((previous) => previous + 1),
-		review: (choose: Choose) =>
+		review: (choose: Choose, addedPerson?: DeviceLabel) =>
 			run(async () => {
 				const preview = await calls.preview(editOf(choose));
-				return { ...choose, name: "review", preview };
+				return { ...choose, name: "review", preview, addedPerson };
 			}),
 		save: (review: Review, adminDevicesUpgraded: boolean) =>
 			run(async () => {
@@ -174,7 +176,7 @@ function withSubjects(step: Choose, chosen: Partial<Pick<Choose, "teamIds" | "id
 }
 
 /** Back to the choices, where the devices that the review named can be taken out. */
-const backToChoices = ({ preview, ...step }: Review): Choose => ({
+const backToChoices = ({ preview, addedPerson: _addedPerson, ...step }: Review): Choose => ({
 	...step,
 	name: "choose",
 	unreviewed: new Set([
@@ -287,14 +289,78 @@ function SubjectChoices({ legend, note, busy, subjects, chosen, onToggle }: Subj
 	);
 }
 
-function ChooseDevices({ step, flow }: { step: Choose; flow: Flow }) {
-	const { teams, people } = step.space;
+function ChooseDevices({
+	step,
+	flow,
+	onInvite,
+}: {
+	step: Choose;
+	flow: Flow;
+	onInvite?: () => void;
+}) {
+	const [adding, setAdding] = useState(false);
+	const addPeople = useRef<HTMLButtonElement>(null);
 	const undecided = step.space.devices.some(
 		(device) =>
 			isOutdated(device) &&
 			!step.selected.has(device.deviceId) &&
 			!step.removed.has(device.deviceId),
 	);
+	if (adding && onInvite) {
+		const candidates = step.space.people;
+		return (
+			<AddPeoplePicker
+				busy={flow.busy}
+				emptyNote="People appear here after they sign in on one of their devices."
+				inviteNote="An invitation is for a Team. Add the person to this Space after they join."
+				onBack={() => {
+					setAdding(false);
+					setTimeout(() => addPeople.current?.focus(), 0);
+				}}
+				onInvite={onInvite}
+				onPick={(identityId) => {
+					const person = candidates.find((candidate) => candidate.identityId === identityId);
+					if (!person || step.identityIds.has(identityId)) return;
+					const chosen = withSubjects(step, {
+						identityIds: new Set([...step.identityIds, identityId]),
+					});
+					void flow.review(chosen, person);
+				}}
+				people={candidates.map((person) => ({
+					...person,
+					unavailable: step.identityIds.has(person.identityId) ? "Already selected" : undefined,
+				}))}
+			/>
+		);
+	}
+	return (
+		<>
+			{onInvite ? (
+				<button
+					className="settings-button"
+					disabled={flow.busy || undecided}
+					onClick={() => setAdding(true)}
+					ref={addPeople}
+					type="button"
+				>
+					Add people
+				</button>
+			) : null}
+			<AccessChoices flow={flow} step={step} undecided={undecided} />
+		</>
+	);
+}
+
+function AccessChoices({
+	step,
+	flow,
+	undecided,
+}: {
+	step: Choose;
+	flow: Flow;
+	undecided: boolean;
+}) {
+	const { teams, people } = step.space;
 	return (
 		<>
 			<SubjectChoices
@@ -479,7 +545,9 @@ const exceptUnreviewed = (
 	devices.filter((device) => !needsReview.some(({ shortId }) => shortId === device.shortId));
 
 function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
-	const { preview } = step;
+	const { addedPerson, preview } = step;
+	const heading = useRef<HTMLHeadingElement>(null);
+	useEffect(() => heading.current?.focus(), []);
 	const [upgraded, setUpgraded] = useState(false);
 	const { gains, returning, needsReview } = preview;
 	const loses = exceptUnreviewed(preview, preview.loses);
@@ -489,6 +557,11 @@ function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 	const blocked = refused || needsReview.length > 0;
 	return (
 		<>
+			{addedPerson ? (
+				<h3 ref={heading} tabIndex={-1}>
+					Add <Name name={addedPerson.name} /> (<code>{addedPerson.shortId}</code>) to this Space
+				</h3>
+			) : null}
 			{unchanged ? <p>No access changes.</p> : null}
 			<Names devices={preview.refusedHere} title="This device refuses to give access to" />
 			{refused ? <p className="small">To save, go back and unselect the refused devices.</p> : null}
@@ -541,17 +614,31 @@ function ReviewChanges({ step, flow }: { step: Review; flow: Flow }) {
 	);
 }
 
-export function AccessSteps({ flow }: { flow: Flow }): ComponentChildren {
+export function AccessSteps({
+	flow,
+	onInvite,
+}: {
+	flow: Flow;
+	onInvite?: () => void;
+}): ComponentChildren {
 	const { step } = flow;
+	const saved = useRef<HTMLParagraphElement>(null);
+	useEffect(() => {
+		if (step.name === "saved") saved.current?.focus();
+	}, [step.name]);
 	switch (step.name) {
 		case "loading":
 			return <p role="status">Loading devices…</p>;
 		case "choose":
-			return <ChooseDevices flow={flow} step={step} />;
+			return <ChooseDevices flow={flow} onInvite={onInvite} step={step} />;
 		case "review":
 			return <ReviewChanges flow={flow} step={step} />;
 		case "saved":
-			return <p role="status">Access saved.</p>;
+			return (
+				<p ref={saved} role="status" tabIndex={-1}>
+					Access saved.
+				</p>
+			);
 		case "failed":
 			return (
 				<>
@@ -569,12 +656,14 @@ export function SpaceAccessDialog({
 	target,
 	note,
 	onClose,
+	onInvite,
 	onSaved,
 }: {
 	target: ManagedSpace;
 	/** Shown above the devices. */
 	note?: ComponentChildren;
 	onClose: () => void;
+	onInvite?: () => void;
 	onSaved: () => void;
 }) {
 	const calls = useMemo<AccessCalls>(
@@ -610,7 +699,7 @@ export function SpaceAccessDialog({
 				</div>
 				<div aria-busy={flow.busy} className="modal-body">
 					{note}
-					<AccessSteps flow={flow} />
+					<AccessSteps flow={flow} onInvite={onInvite} />
 				</div>
 			</div>
 		</RadixDialog>

@@ -177,11 +177,11 @@ const READ_ONLY_ADDITIONS =
 const ADDITION_REFUSALS: Readonly<Record<string, string>> = {
 	recipient_policy_project_identity_local: PROJECT_IDENTITY_LOCAL_REFUSAL,
 	recipient_policy_boundary_assigned_elsewhere:
-		"This Project can't be shared this way because its sharing setup is already used by a different Project. Change that Project's settings in Projects, then try again. Nothing changed.",
+		"The Space for sharing this Project already holds a different Project, and codemem can't change that yet. You can't share this Project here. Nothing changed.",
 	recipient_policy_group_selection_required:
 		"Sharing this Project needs this device to manage exactly one coordinator group. Nothing changed.",
 	recipient_policy_project_mapping_conflict:
-		"This Project's settings already keep its memories somewhere else. Change them in the Project's details in Projects, then share it again. Nothing changed.",
+		"This Project's settings already send its memories somewhere else, and codemem can't change them yet. You can't share this Project here. Nothing changed.",
 };
 
 function additionRefusal(code: string | null | undefined): string | null {

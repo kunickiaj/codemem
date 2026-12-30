@@ -25,17 +25,23 @@ import {
 import { openProjectShareFlow } from "./project-sharing";
 
 type CreateKind = "team_member" | "add_device";
+type CreateRequest = { kind: CreateKind; fromAddPeople?: { teamId?: string } };
 
 const OPEN_INVITATION_CREATE_EVENT = "codemem:open-invitation-create";
-let pendingInvitationCreate: CreateKind | null = null;
+let pendingInvitationCreate: CreateRequest | null = null;
 
 /**
  * Opens the invitation creator, even if Sharing has not mounted yet. Advanced
  * screens use this so new invitations are always Team or add-device invitations.
  */
-export function requestInvitationCreate(kind: CreateKind): void {
-	pendingInvitationCreate = kind;
-	window.dispatchEvent(new CustomEvent<CreateKind>(OPEN_INVITATION_CREATE_EVENT, { detail: kind }));
+export function requestInvitationCreate(
+	kind: CreateKind,
+	fromAddPeople?: { teamId?: string },
+): void {
+	const detail = { kind, fromAddPeople };
+	// This handoff comes from Sharing itself. Don't queue it if that view just closed.
+	if (!fromAddPeople) pendingInvitationCreate = detail;
+	window.dispatchEvent(new CustomEvent<CreateRequest>(OPEN_INVITATION_CREATE_EVENT, { detail }));
 }
 type DialogMode = "create" | "accept";
 type ProjectShareInvite = Extract<InspectInviteResult, { kind: "project_share_invite" }>;
@@ -61,6 +67,14 @@ type RecipientAcceptance = {
  * admin manages access in the group, so what they read has to be true either way.
  */
 type Reader = "admin_managed" | "sender" | "invited";
+
+/** The reviewed list holds only the Team's direct Projects. A Space can give its members more. */
+const UNLISTED_SPACE_PROJECTS: Partial<Record<Reader, string>> = {
+	admin_managed:
+		"Team members also get Projects in Spaces shared with this Team. Those aren’t listed here.",
+	invited:
+		"This list may be incomplete. Where an admin manages access, Team members also get Projects in Spaces shared with the Team, and those aren’t listed here.",
+};
 
 /** What happens after acceptance, where acceptance alone doesn't give access. */
 interface NextSteps {
@@ -223,9 +237,12 @@ function memoryLabel(count: number): string {
 	return `${count.toLocaleString()} existing ${count === 1 ? "memory" : "memories"}`;
 }
 
-function ProjectList({ preview }: { preview: RecipientOnboardingPreviewV1 }) {
+function ProjectList({ preview, reader }: ConfirmationProps) {
 	if (preview.projects.length === 0) {
-		return <p className="small">No Projects are currently shared with this Team.</p>;
+		const none = UNLISTED_SPACE_PROJECTS[reader]
+			? "No Projects are shared with this Team directly."
+			: "No Projects are currently shared with this Team.";
+		return <p className="small">{none}</p>;
 	}
 	const groups = projectIdentityMemorySummaryGroups(
 		preview.projects.map((project) => ({
@@ -270,15 +287,18 @@ function NextStepsNote({ note }: { note: NextSteps | undefined }) {
 
 function TeamConfirmation({ preview, reader }: ConfirmationProps) {
 	const nextSteps = NEXT_STEPS.team_member[reader];
+	const unlisted = UNLISTED_SPACE_PROJECTS[reader];
 	return (
 		<div className="sync-dialog-stack">
 			<NextStepsNote note={nextSteps} />
 			<p>
 				<strong>Projects shared with {preview.team?.displayName ?? "this Team"}</strong>
 			</p>
-			<ProjectList preview={preview} />
+			<ProjectList preview={preview} reader={reader} />
 			<p>Team members also get Projects that are shared with the Team later.</p>
-			{reader === "admin_managed" ? null : (
+			{unlisted ? (
+				<p>{unlisted}</p>
+			) : (
 				<p>
 					<strong>No other Projects will be shared through this invitation.</strong>
 				</p>
@@ -736,10 +756,11 @@ function useInvitationControls(
 		state.inviteValue.current = nextInvite;
 		state.setInvite(nextInvite);
 	};
-	const chooseKind = (nextKind: CreateKind) => {
+	const chooseKind = (nextKind: CreateKind, target?: string) => {
 		state.setKind(nextKind);
 		state.setTargetId(
-			nextKind === "team_member" ? (teams[0]?.teamId ?? "") : (identities[0]?.identityId ?? ""),
+			target ??
+				(nextKind === "team_member" ? (teams[0]?.teamId ?? "") : (identities[0]?.identityId ?? "")),
 		);
 		reset();
 	};
@@ -1078,6 +1099,11 @@ function InvitationDialogInput({
 					onChange={(event) => state.setTargetId(event.currentTarget.value)}
 					value={state.targetId}
 				>
+					{state.kind === "team_member" && !state.targetId ? (
+						<option disabled value="">
+							{teams.length > 0 ? "Choose a Team" : "No active Teams"}
+						</option>
+					) : null}
 					{choices.map((item) => (
 						<option
 							key={"teamId" in item ? item.teamId : item.identityId}
@@ -1182,7 +1208,7 @@ function CreatedInvitation({
 			<p>Share the invitation with the recipient.</p>
 			{state.adminAddsAccess && state.kind === "team_member" ? (
 				<p>
-					After they accept and sign in, open People and devices on the Team and choose Add person.
+					After they accept and sign in, open People and devices on the Team and choose Add people.
 				</p>
 			) : null}
 			<button className="settings-button" onClick={() => void actions.copy()} type="button">
@@ -1456,20 +1482,23 @@ function InvitationDialog({
 
 function useInvitationCreateRequests(
 	controls: InvitationControls,
-	hasTargets: (kind: CreateKind) => boolean,
+	teams: RecipientPolicyIntentGraphV1["teams"],
+	identities: RecipientPolicyIntentGraphV1["identities"],
 ) {
 	useEffect(() => {
-		const openCreate = (kind: CreateKind) => {
+		const openCreate = ({ kind, fromAddPeople }: CreateRequest) => {
 			pendingInvitationCreate = null;
-			// Without a Team or person to invite to, the landing explains what to do first.
-			if (!hasTargets(kind)) return;
-			controls.chooseKind(kind);
+			const hasTargets = kind === "team_member" ? teams.length > 0 : identities.length > 0;
+			if (!fromAddPeople && !hasTargets) return;
+			// A Space isn't an invitation target. Only preselect the exact Team the admin came from.
+			const team = fromAddPeople && teams.find(({ teamId }) => teamId === fromAddPeople.teamId);
+			controls.chooseKind(kind, fromAddPeople ? (team?.teamId ?? "") : undefined);
 			controls.open(
 				"create",
 				document.getElementById("recipient-policy-sharing-tab-invitations") ?? document.body,
 			);
 		};
-		const onRequest = (event: Event) => openCreate((event as CustomEvent<CreateKind>).detail);
+		const onRequest = (event: Event) => openCreate((event as CustomEvent<CreateRequest>).detail);
 		window.addEventListener(OPEN_INVITATION_CREATE_EVENT, onRequest);
 		if (pendingInvitationCreate) openCreate(pendingInvitationCreate);
 		return () => window.removeEventListener(OPEN_INVITATION_CREATE_EVENT, onRequest);
@@ -1481,9 +1510,7 @@ export function RecipientPolicyInvitations({ intent }: { intent: RecipientPolicy
 	const identities = intent.identities.filter((identity) => identity.status === "active");
 	const state = useInvitationState(teams);
 	const controls = useInvitationControls(state, teams, identities);
-	useInvitationCreateRequests(controls, (kind) =>
-		kind === "team_member" ? teams.length > 0 : identities.length > 0,
-	);
+	useInvitationCreateRequests(controls, teams, identities);
 	const actions = useInvitationActions(state);
 	const dialog = state.mode ? (
 		<InvitationDialog

@@ -1399,6 +1399,43 @@ it("stays on the landing when there is no Team to invite to", () => {
 	expect(document.querySelector('[role="dialog"]')).toBeNull();
 });
 
+it("uses the exact Team selected in Add people", () => {
+	mount({
+		...intent,
+		teams: [...intent.teams, { ...intent.teams[0], teamId: "team-two", displayName: "Team Two" }],
+	});
+
+	act(() => requestInvitationCreate("team_member", { teamId: "team-two" }));
+
+	expect(document.querySelector<HTMLSelectElement>("#recipient-invitation-target")?.value).toBe(
+		"team-two",
+	);
+});
+
+it("doesn't open a late dialog when the Add people handoff no longer has a listener", () => {
+	requestInvitationCreate("team_member", { teamId: "team-one" });
+
+	mount();
+
+	expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it.each([false, true])(
+	"requires a Team choice when Add people did not supply one (%s missing)",
+	(missing) => {
+		mount();
+
+		act(() => requestInvitationCreate("team_member", missing ? { teamId: "missing-team" } : {}));
+
+		const dialog = document.querySelector('[role="dialog"]');
+		expect(dialog?.querySelector<HTMLSelectElement>("#recipient-invitation-target")?.value).toBe(
+			"",
+		);
+		expect(dialog && button("Review invitation", dialog).disabled).toBe(true);
+		expect(api.previewRecipientInvite).not.toHaveBeenCalled();
+	},
+);
+
 it.each([true, false])(
 	"tells the sender what follows acceptance when an admin adds access: %s",
 	async (adminAddsAccess) => {
@@ -1419,6 +1456,10 @@ it.each([true, false])(
 		const notes = dialog.querySelector('[role="note"]')?.parentElement?.firstElementChild;
 		expect(notes?.getAttribute("role") === "note").toBe(adminAddsAccess);
 		expect(dialog.textContent?.includes("No other Projects will be shared")).toBe(!adminAddsAccess);
+		// The list holds only direct Projects, so an adopted group's Spaces are named as missing.
+		expect(dialog.textContent?.includes("Projects in Spaces shared with this Team")).toBe(
+			adminAddsAccess,
+		);
 		const status = dialog.querySelector('[role="status"]');
 		expect([status?.textContent, status?.className]).toEqual(["Review ready.", "sr-only"]);
 		expect(dialog.textContent).not.toContain("If an admin manages access");

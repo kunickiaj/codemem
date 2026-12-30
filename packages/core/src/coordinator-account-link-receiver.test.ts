@@ -291,6 +291,24 @@ describe("device rejoin terminal delivery", () => {
 		}
 	});
 
+	it("says the device didn't switch when the browser delivers a rebind refusal", async () => {
+		// Arrange
+		const receiver = await createCoordinatorDeviceRebindReceiver({ attemptId: "attempt-a" });
+		const path = new URL(receiver.destination).pathname;
+		try {
+			// Act
+			const page = await request(
+				receiver,
+				`${path}?attempt_id=attempt-a&refused=account_not_linked`,
+			);
+			// Assert: a refusal must not read like a finished sign-in.
+			expect(page).toContain("This device didn’t switch. Return to Codemem to see the next step.");
+			expect(page).not.toContain("received the result");
+		} finally {
+			await receiver.close();
+		}
+	});
+
 	it("preserves rebind refusal allowlisting and confirmation delivery", async () => {
 		const receiver = await createCoordinatorDeviceRebindReceiver({ attemptId: "attempt-a" });
 		const path = new URL(receiver.destination).pathname;

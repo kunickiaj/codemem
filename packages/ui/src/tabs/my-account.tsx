@@ -9,6 +9,8 @@ import { accountOperationCopy, unknownAccountOutcome, useMyAccount } from "./my-
 import { MyAccountOwnerRecovery } from "./my-account-owner-recovery";
 import { safeProfileText } from "./my-account-text";
 
+const SWITCH_LABEL = "Switch this device with Google";
+
 const SCHEMA_UPGRADE_MESSAGE =
 	"The coordinator needs a database schema upgrade before Google account changes can work. Ask the person who runs it to back up and upgrade the coordinator. Normal device sync is still available.";
 
@@ -17,7 +19,7 @@ const FAILURE_MESSAGES: Partial<Record<NonNullable<AccountOperation["failure"]>,
 	link_conflict:
 		"The account change conflicts with an existing or revoked link. Ask the coordinator operator; this action cannot replace links or move Identities.",
 	account_not_linked:
-		"That Google account isn’t linked to an Identity yet. Link it to this device’s Identity, or sign in with another account.",
+		"That Google account isn’t linked to an Identity yet. Choose Link Google account to link it to this device’s Identity, or switch with another account.",
 	already_this_identity: "This device already uses that Google account’s Identity.",
 	current_identity_linked:
 		"This device’s Identity already has its own Google account. Unlink it first, then sign in again.",
@@ -162,7 +164,13 @@ function remoteSummary(view: AccountView): string {
 	if (view.blockedReason === "operation_active")
 		return "Another account operation is in progress in this Viewer. Check its status before starting another.";
 	if (view.remote.state === "linked") return linkedSummary(view);
-	return "No Google account is linked to this Identity. Sign in to link one, or to switch this device to your account’s Identity.";
+	return unlinkedSummary(view);
+}
+
+function unlinkedSummary(view: AccountView): string {
+	const link = "No Google account is linked to this Identity. Link Google account adds one to it.";
+	if (!view.canSignIn) return link;
+	return `${link} If your account is already linked to another Identity, ${SWITCH_LABEL} moves this device there after you confirm.`;
 }
 
 function unknownOutcomeSummary(operation: AccountOperation): string {
@@ -431,41 +439,62 @@ function PrimaryAccountAction({
 	);
 }
 
-/** Sign-in failures where linking to this device's current Identity is the next step. */
-const LINK_FALLBACK_FAILURES = new Set([
-	"account_not_linked",
-	"sign_in_unavailable",
-	"device_already_bound",
-]);
-
-/** After sign-in can't switch the device, offer to link an account to its current Identity. */
-function offerLinkFallback(view: AccountView | null, operation: AccountOperation | null): boolean {
+/** No account is linked to this Identity, so linking is the first step and signing in only switches. */
+function isUnlinked(view: AccountView): boolean {
 	return (
-		operation?.intent === "sign_in" &&
-		operation.state === "failed" &&
-		LINK_FALLBACK_FAILURES.has(operation.failure ?? "") &&
-		view?.canLink === true
+		!view.ownerProjection &&
+		view.remote.kind === "status" &&
+		view.remote.state === "unlinked" &&
+		view.remote.identityMatches
 	);
 }
 
-function LinkFallbackAction({
+function UnlinkedAccountActions({
 	flow,
 	blocked,
 }: {
 	flow: ReturnType<typeof useMyAccount>;
 	blocked: boolean;
 }) {
-	if (!offerLinkFallback(flow.view, flow.operation)) return null;
 	return (
-		<button
-			className="settings-button"
-			type="button"
-			disabled={blocked || !flow.view?.canLink || Boolean(flow.view?.ownerProjection)}
-			onClick={() => void flow.link()}
-		>
-			Link this account
-		</button>
+		<>
+			<button
+				className="settings-save"
+				type="button"
+				disabled={blocked || !flow.view?.canLink}
+				aria-describedby="my-account-summary"
+				onClick={() => void flow.link()}
+			>
+				Link Google account
+			</button>
+			{flow.view?.canSignIn ? (
+				<button
+					className="settings-button"
+					type="button"
+					disabled={blocked}
+					aria-describedby="my-account-summary"
+					onClick={() => void flow.signIn()}
+				>
+					{SWITCH_LABEL}
+				</button>
+			) : null}
+		</>
 	);
+}
+
+function StartAccountActions({
+	flow,
+	blocked,
+}: {
+	flow: ReturnType<typeof useMyAccount>;
+	blocked: boolean;
+}) {
+	const view = flow.view;
+	if (!view) return null;
+	if (isUnlinked(view)) return <UnlinkedAccountActions flow={flow} blocked={blocked} />;
+	const linked = view.remote.kind === "status" && view.remote.state === "linked";
+	if (linked && !view.canSignIn) return null;
+	return <PrimaryAccountAction flow={flow} blocked={blocked} />;
 }
 
 function AccountActions({ flow }: { flow: ReturnType<typeof useMyAccount> }) {
@@ -480,10 +509,7 @@ function AccountActions({ flow }: { flow: ReturnType<typeof useMyAccount> }) {
 		view?.blockedReason === "operation_active";
 	return (
 		<div className="peer-actions">
-			{view && !running && (!linked || view.canSignIn) ? (
-				<PrimaryAccountAction flow={flow} blocked={blocked} />
-			) : null}
-			{running ? null : <LinkFallbackAction flow={flow} blocked={blocked} />}
+			{running ? null : <StartAccountActions flow={flow} blocked={blocked} />}
 			{linked && !running && !view?.ownerProjection ? (
 				<ManagementActions flow={flow} blocked={blocked} />
 			) : null}

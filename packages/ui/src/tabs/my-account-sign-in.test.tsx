@@ -106,7 +106,7 @@ describe("My Account device connection", () => {
 			await show();
 			// Assert
 			expect(button("Connect this device")).toBeUndefined();
-			expect(button("Sign in with Google")?.disabled).toBe(false);
+			expect(button("Switch this device with Google")?.disabled).toBe(false);
 			expect(window.open).not.toHaveBeenCalled();
 		},
 	);
@@ -130,18 +130,43 @@ describe("My Account device connection", () => {
 });
 
 describe("My Account sign-in", () => {
-	it("starts a sign-in from one 'Sign in with Google' button", async () => {
+	it("puts linking first on an unlinked Identity and says what switching does", async () => {
+		// Act
+		await show();
+		// Assert: signing in can't link an account that no Identity has.
+		expect(button("Link Google account")?.className).toBe("settings-save");
+		expect(button("Switch this device with Google")?.className).toBe("settings-button");
+		expect(button("Sign in with Google")).toBeUndefined();
+		expect(summary()).toBe(
+			"No Google account is linked to this Identity. Link Google account adds one to it. If your account is already linked to another Identity, Switch this device with Google moves this device there after you confirm.",
+		);
+	});
+
+	it.each([
+		["Link Google account", "connect"],
+		["Switch this device with Google", "sign_in"],
+	])("starts %s as its own operation", async (label, intent) => {
 		// Arrange
 		await show();
 		// Act
 		await act(async () => {
-			button("Sign in with Google")?.click();
+			button(label)?.click();
 		});
 		await settle();
 		// Assert
-		expect(button("Link Google account")).toBeUndefined();
 		const start = transport.mock.calls.find(([url]) => String(url).endsWith("link-operations"));
-		expect(JSON.parse(String(start?.[1]?.body))).toMatchObject({ intent: "sign_in" });
+		expect(JSON.parse(String(start?.[1]?.body))).toMatchObject({ intent });
+	});
+
+	it("offers no switch where the Viewer can't switch this device", async () => {
+		// Arrange
+		view = status({ canSignIn: false });
+		// Act
+		await show();
+		// Assert
+		expect(button("Link Google account")?.disabled).toBe(false);
+		expect(button("Switch this device with Google")).toBeUndefined();
+		expect(summary()).not.toContain("Switch this device");
 	});
 
 	it("offers linking to a device that already switched once", async () => {
@@ -158,7 +183,7 @@ describe("My Account sign-in", () => {
 		await show();
 		// Assert
 		expect(summary()).toContain("You can still link a Google account");
-		expect(button("Link this account")?.disabled).toBe(false);
+		expect(button("Link Google account")?.disabled).toBe(false);
 	});
 
 	it("offers linking when the coordinator can't switch this device", async () => {
@@ -175,7 +200,7 @@ describe("My Account sign-in", () => {
 		await show();
 		// Assert
 		expect(summary()).toContain("Link a Google account to its current Identity instead");
-		expect(button("Link this account")?.disabled).toBe(false);
+		expect(button("Link Google account")?.disabled).toBe(false);
 	});
 
 	it("offers to link the account when sign-in finds it isn't linked yet", async () => {
@@ -191,8 +216,8 @@ describe("My Account sign-in", () => {
 		// Act
 		await show();
 		// Assert
-		expect(summary()).toContain("isn’t linked to an Identity yet");
-		expect(button("Link this account")?.disabled).toBe(false);
+		expect(summary()).toContain("isn’t linked to an Identity yet. Choose Link Google account");
+		expect(button("Link Google account")?.disabled).toBe(false);
 	});
 
 	it.each([
