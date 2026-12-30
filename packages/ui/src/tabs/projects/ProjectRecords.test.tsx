@@ -589,17 +589,15 @@ describe("a Project whose new memories stay on this device", () => {
 	const cell = () => mount.querySelector(".project-inventory-space")?.textContent;
 
 	it.each([
-		["admin", true, "Choose its Space to share them."],
-		["member", false, "An admin chooses its Space."],
+		["admin", true, "Choose its Space and approve example.com/team/garden."],
+		["member", false, "An admin chooses its Space and approves example.com/team/garden."],
 	])("says so in the %s's row, with the step", async (_role, admin, step) => {
 		routes[`GET ${PATH}`] = { body: { ...LIST, admin, records: [] } };
 		routes[`GET ${PATH}/kept-local`] = { body: { items: [kept] } };
 
 		await renderTab();
 
-		expect(cell()).toContain(
-			`New memories stay on this device${step} The record must approve example.com/team/garden.`,
-		);
+		expect(cell()).toContain(`New memories stay on this device${step}`);
 	});
 
 	it("says nothing for another Project, or once the report can't be read", async () => {
@@ -632,7 +630,7 @@ describe("a Project whose new memories stay on this device", () => {
 			"a record that covers it",
 			{ reason: "remote_not_approved" },
 			["example.com/team/garden"],
-			"This device applies the record at its next sync.",
+			"This device applies the change at its next sync.",
 		],
 		[
 			"a record and a name from a folder",

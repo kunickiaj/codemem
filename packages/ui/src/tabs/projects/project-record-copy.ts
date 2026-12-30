@@ -20,12 +20,16 @@ export const KEPT_LOCAL_TITLE = "New memories stay on this device";
 const projectOverride = (project: string) =>
 	`set CODEMEM_PROJECT to “${project}” where you work on it.`;
 
+function chooseSpaceStep(item: KeptLocalProject, canChoose: boolean): string {
+	const choose = canChoose ? "Choose its Space" : "An admin chooses its Space";
+	if (item.remote) return `${choose} and ${canChoose ? "approve" : "approves"} ${item.remote}.`;
+	return canChoose ? `${choose} to share them.` : `${choose}.`;
+}
+
 function firstRecordStep(item: KeptLocalProject, canChoose: boolean): string {
-	const steps = [canChoose ? "Choose its Space to share them." : "An admin chooses its Space."];
-	if (item.remote) steps.push(`The record must approve ${item.remote}.`);
-	if (item.name_source === "folder")
-		steps.push(`Its name comes from a folder, so also ${projectOverride(item.project_name)}`);
-	return steps.join(" ");
+	const step = chooseSpaceStep(item, canChoose);
+	if (item.name_source !== "folder") return step;
+	return `${step} Its name comes from a folder, so also ${projectOverride(item.project_name)}`;
 }
 
 /** What to do so a kept-local Project's new memories are shared again. */
@@ -59,7 +63,7 @@ export function keptLocalRowStep(
 		return keptLocalStep({ ...item, reason: "remote_not_approved" }, canChoose);
 	if (item.name_source === "folder")
 		return keptLocalStep({ ...item, reason: "folder_name" }, canChoose);
-	return "This device applies the record at its next sync.";
+	return "This device applies the change at its next sync.";
 }
 
 /** Health's line for the kept-local Projects. */
