@@ -426,8 +426,8 @@ it("moves the focus to each new step", async () => {
 });
 
 it("names the IDs in the notice for two Spaces with the same name", async () => {
-	await open([SITE, { ...SITE, spaceId: "other-site" }]);
-	await toggle("Siteid", "Siteother");
+	await open([SITE, { ...SITE, spaceId: 'x"). Shared: "Pay' }]);
+	await toggle("Siteid", "Sitex");
 	await click("Review changes");
 	calls.commit.mockImplementationOnce(
 		(_space, _change, { onProgress }: Follow) =>
@@ -438,7 +438,7 @@ it("names the IDs in the notice for two Spaces with the same name", async () => 
 	await click("Share 2 Spaces");
 	mocks.close();
 	expect(mocks.notice).toHaveBeenCalledWith(
-		'Couldn\'t confirm: "Site" (id-Site). Check the Space on the Sharing tab. Not started: "Site" (other-site).',
+		'Couldn\'t confirm: "Site" ("id-Site"). Check the Space on the Sharing tab. Not started: "Site" ("x\\"). Shared: \\"Pay").',
 		"warning",
 	);
 });
@@ -449,4 +449,31 @@ it("reviews nothing while only a Space is chosen that the list no longer has", a
 	await open([SITE, DOCS]);
 	const button = buttons().find((item) => item.textContent === "Review changes");
 	expect(button?.disabled).toBe(true);
+});
+
+it("still tells Spaces with the same name apart after both left the list", async () => {
+	await open([SITE, { ...SITE, spaceId: "other-site" }]);
+	await toggle("Siteid", "Siteother");
+	await click("Review changes");
+	calls.commit.mockResolvedValueOnce(undefined).mockRejectedValueOnce(CHANGED);
+	await click("Share 2 Spaces");
+	await open([DOCS]);
+	expect(text()).toContain("SharedSiteid-SiteNot sharedSiteother-site: ");
+});
+
+it("reviews a renamed Space under its new name", async () => {
+	await review("Site", "App");
+	calls.commit.mockResolvedValueOnce(undefined).mockRejectedValueOnce(CHANGED);
+	await click("Share 2 Spaces");
+	await open([SITE, { ...APP, name: "Billing" }]);
+	await click("Review remaining Spaces");
+	expect(section("Billing")).toContain("project-Billing");
+	expect(section("App")).toBe("");
+});
+
+it("moves the focus to the message when a group has no Teams", async () => {
+	calls.load.mockResolvedValueOnce({ teams: [] });
+	await open();
+	expect(document.activeElement?.tagName).toBe("P");
+	expect(document.activeElement?.textContent).toContain("No Teams are connected to this group.");
 });

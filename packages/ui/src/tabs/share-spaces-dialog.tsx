@@ -51,7 +51,7 @@ interface LeftOut {
 
 const LOSES = "A device would lose access.";
 const count = (spaces: number) => (spaces === 1 ? "1 Space" : `${spaces} Spaces`);
-/** Whether only the ID tells this Space from another one in the list. */
+/** Whether only the ID tells this Space from another one. */
 const needsId = (space: ManagedSpace, all: readonly ManagedSpace[]) =>
 	all.some(
 		(other) => other.spaceId !== space.spaceId && shownName(other.name) === shownName(space.name),
@@ -61,7 +61,7 @@ const spaceNames = (spaces: readonly ManagedSpace[], all: readonly ManagedSpace[
 	spaces
 		.map((space) => {
 			const name = quotedProject(space.name);
-			return needsId(space, all) ? `${name} (${shownName(space.spaceId)})` : name;
+			return needsId(space, all) ? `${name} (${quotedProject(space.spaceId)})` : name;
 		})
 		.join(", ");
 const messageFor = (error: unknown) =>
@@ -120,12 +120,21 @@ function useSteps(stop: () => void) {
 	};
 }
 
+/** Every record of the group's Spaces since the dialog opened, also of those the list has lost. */
+function useSeenSpaces(spaces: readonly ManagedSpace[], groupId: string): ManagedSpace[] {
+	const seen = useRef(new Map<string, ManagedSpace>());
+	for (const space of spaces)
+		seen.current.set(JSON.stringify([spaceKey(space), space.name]), space);
+	return [...seen.current.values()].filter((space) => space.groupId === groupId);
+}
+
 function useShareSpaces(all: readonly ManagedSpace[], calls: ShareCalls, onSaved: () => void) {
 	const { run, stop, progress } = useAdminWork();
 	const [groupId, setGroupId] = useState(all[0]?.groupId ?? "");
 	const { step, setStep, working, setWorking, isClosed, work, leave } = useSteps(stop);
 	const [attempt, setAttempt] = useState(0);
 	const spaces = all.filter((space) => space.groupId === groupId);
+	const seen = useSeenSpaces(spaces, groupId);
 	useEffect(() => {
 		let isCurrent = true;
 		const show = (next: Step) => {
@@ -145,10 +154,11 @@ function useShareSpaces(all: readonly ManagedSpace[], calls: ShareCalls, onSaved
 			stop();
 		};
 	}, [calls, groupId, attempt]);
-	const review = (
-		{ teams, teamId, spaces: keys }: Chosen,
-		named = spaces.filter((space) => keys.has(spaceKey(space))),
-	) => {
+	/** A Space that the list has lost is reviewed too, so that the answer says what became of it. */
+	const review = ({ teams, teamId, spaces: keys }: Chosen, rest: readonly ManagedSpace[] = []) => {
+		const listed = new Set(spaces.map(spaceKey));
+		const lost = rest.filter((space) => !listed.has(spaceKey(space)));
+		const named = [...spaces.filter((space) => keys.has(spaceKey(space))), ...lost];
 		const chosen = { teams, teamId, spaces: new Set(named.map(spaceKey)) };
 		return work(chosen, async () => {
 			const onSpace = (index: number) => setWorking({ doing: "Reviewing", spaces: named, index });
@@ -170,7 +180,7 @@ function useShareSpaces(all: readonly ManagedSpace[], calls: ShareCalls, onSaved
 		});
 	};
 	return {
-		...{ step, setStep, working, progress, spaces, groupId, setGroupId, review, save, leave },
+		...{ step, setStep, working, progress, spaces, seen, groupId, setGroupId, review, save, leave },
 		/** Reads the group's Teams again. */
 		reload: () => setAttempt((last) => last + 1),
 	};
@@ -182,7 +192,7 @@ type Flow = ReturnType<typeof useShareSpaces>;
  * For a dialog that closes while a save waits. The save may be under way again by then, so the page
  * says what is known of each Space. Returns whether there was a save.
  */
-function leaveUnconfirmed({ working, spaces: all }: Flow): boolean {
+function leaveUnconfirmed({ working, seen: all }: Flow): boolean {
 	if (working?.doing !== "Saving") return false;
 	const { spaces, index } = working;
 	const saved = spaces.slice(0, index);
@@ -226,9 +236,7 @@ function SpaceName({ space, flow }: { space: ManagedSpace; flow: Flow }) {
 			<span>
 				<Name name={space.name} />
 			</span>
-			{needsId(space, flow.spaces) ? (
-				<code className="small">{shownName(space.spaceId)}</code>
-			) : null}
+			{needsId(space, flow.seen) ? <code className="small">{shownName(space.spaceId)}</code> : null}
 		</>
 	);
 }
@@ -241,12 +249,16 @@ function useFocusOnce<T extends HTMLElement>() {
 }
 
 function ChooseStep({ step, flow }: { step: Choose; flow: Flow }) {
-	const start = useFocusOnce<HTMLElement>();
+	const start = useFocusOnce<HTMLElement & HTMLParagraphElement>();
 	const radio = useId();
 	const busy = flow.working !== null;
 	const hasSpace = flow.spaces.some((space) => step.spaces.has(spaceKey(space)));
 	if (step.teams.length === 0)
-		return <p>No Teams are connected to this group. Set up a Team on the Sharing tab first.</p>;
+		return (
+			<p ref={start} tabIndex={-1}>
+				No Teams are connected to this group. Set up a Team on the Sharing tab first.
+			</p>
+		);
 	return (
 		<section aria-label="Team and Spaces" ref={start} tabIndex={-1}>
 			<fieldset disabled={busy}>
@@ -488,7 +500,7 @@ function ResultStep({ step, flow }: { step: Result; flow: Flow }) {
 				<button
 					className="settings-button"
 					disabled={flow.working !== null}
-					onClick={() => void flow.review(step, rest)}
+					onClick={() => void flow.review({ ...step, spaces: new Set(rest.map(spaceKey)) }, rest)}
 					type="button"
 				>
 					Review remaining Spaces
