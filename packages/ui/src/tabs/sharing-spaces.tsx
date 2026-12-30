@@ -1,13 +1,79 @@
-import { useEffect, useRef, useState } from "preact/hooks";
-import { SpacesPanel, type SpacesPanelState } from "../components/spaces-panel";
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import {
+	SpacesPanel,
+	type SpacesPanelData,
+	type SpacesPanelState,
+} from "../components/spaces-panel";
 import { loadManagedSpaces, type ManagedSpace } from "../lib/api/space-access";
 import { loadSpacePlacement } from "../lib/api/space-placement";
 import { SpaceAccessDialog } from "./space-access-dialog";
 
-export function SharingSpaces() {
-	const [state, setState] = useState<SpacesPanelState>({ status: "loading" });
-	const [attempt, setAttempt] = useState(0);
-	const [managed, setManaged] = useState<ManagedSpace[]>([]);
+/** The list counts the memories of every Space, which takes a while in a large store. */
+const PLACEMENT_MAX_AGE_MS = 30_000;
+
+type ReadState<T> = { value: T | null; failed: boolean };
+
+/**
+ * Reads when the page first shows, and again with its refreshes once the value is older than
+ * `maxAgeMs`. A failed read keeps the last value, and the next refresh tries again. A refresh leaves a read that is still running alone. Otherwise a
+ * read slower than the time between two refreshes would never finish.
+ */
+function usePageRead<T>(
+	load: (signal: AbortSignal) => Promise<T>,
+	{ revision, maxAgeMs }: { revision: number | undefined; maxAgeMs: number },
+) {
+	const [state, setState] = useState<ReadState<T>>({ value: null, failed: false });
+	const running = useRef<AbortController | null>(null);
+	const loadedAt = useRef(Number.NEGATIVE_INFINITY);
+	const read = useCallback(() => {
+		running.current?.abort();
+		const controller = new AbortController();
+		running.current = controller;
+		void load(controller.signal).then(
+			(value) => {
+				if (controller.signal.aborted) return;
+				running.current = null;
+				loadedAt.current = Date.now();
+				setState({ value, failed: false });
+			},
+			() => {
+				if (controller.signal.aborted) return;
+				running.current = null;
+				setState(({ value }) => ({ value, failed: true }));
+			},
+		);
+	}, [load]);
+	// `revision` isn't used inside. A new one is what asks for a read.
+	useEffect(() => {
+		if (running.current || Date.now() - loadedAt.current < maxAgeMs) return;
+		read();
+	}, [maxAgeMs, read, revision]);
+	useEffect(() => () => running.current?.abort(), []);
+	const retry = () => {
+		setState(({ value }) => ({ value, failed: false }));
+		read();
+	};
+	return { ...state, read, retry };
+}
+
+const readPlacement = (signal: AbortSignal) => loadSpacePlacement({ signal });
+
+function panelState({ value, failed }: ReadState<SpacesPanelData>): SpacesPanelState {
+	if (value) return { status: "ready", data: value };
+	return { status: failed ? "unavailable" : "loading" };
+}
+
+/** `refreshRevision` changes with each refresh of the page. */
+export function SharingSpaces({ refreshRevision }: { refreshRevision?: number }) {
+	const placement = usePageRead(readPlacement, {
+		revision: refreshRevision,
+		maxAgeMs: PLACEMENT_MAX_AGE_MS,
+	});
+	// This list comes from the coordinator, so refreshes read it only until it has loaded.
+	const managed = usePageRead(loadManagedSpaces, {
+		revision: refreshRevision,
+		maxAgeMs: Number.POSITIVE_INFINITY,
+	});
 	const [editing, setEditing] = useState<ManagedSpace | null>(null);
 	// The dialog has no trigger of its own to hand focus back to.
 	const opener = useRef<HTMLElement | null>(null);
@@ -19,36 +85,19 @@ export function SharingSpaces() {
 		setEditing(null);
 		setTimeout(() => opener.current?.focus(), 0);
 	};
-	useEffect(() => {
-		const read = new AbortController();
-		void loadManagedSpaces(read.signal).then((spaces) => {
-			if (!read.signal.aborted) setManaged(spaces);
-		});
-		return () => read.abort();
-	}, [attempt]);
-	useEffect(() => {
-		const controller = new AbortController();
-		void loadSpacePlacement({ signal: controller.signal }).then(
-			(data) => {
-				if (!controller.signal.aborted) setState({ status: "ready", data });
-			},
-			() => {
-				if (!controller.signal.aborted) setState({ status: "unavailable" });
-			},
-		);
-		return () => controller.abort();
-	}, [attempt]);
-
-	const reload = () => setAttempt((previous) => previous + 1);
+	const reload = () => {
+		placement.read();
+		managed.read();
+	};
 	return (
 		<>
 			<SpacesPanel
-				access={{ spaces: managed, onChange: open }}
+				access={{ spaces: managed.value ?? [], onChange: open }}
 				onRetry={() => {
-					setState({ status: "loading" });
-					reload();
+					placement.retry();
+					managed.retry();
 				}}
-				state={state}
+				state={panelState(placement)}
 			/>
 			{editing ? <SpaceAccessDialog onClose={close} onSaved={reload} target={editing} /> : null}
 		</>

@@ -128,28 +128,35 @@ describe("relay health through the SQLite coordinator factory", () => {
 			})),
 		);
 	});
-	it("labels the configured probe device in the admin device list", async () => {
-		const f = healthFixture();
-		const app = createBetterSqliteCoordinatorApp({
-			dbPath,
-			runtime: { now: () => new Date(f.now()).toISOString(), adminSecret: () => "admin" },
-			relayHealth: {
-				...f.options,
-				enabled: true,
-				authorityId: METADATA_CONTEXT.authority,
-				onMonitor: () => undefined,
-			},
-		});
+	it.each([
+		["its own key", CANONICAL_PUBLIC_KEY, "relay_health_probe"],
+		["no configured key", undefined, undefined],
+	])(
+		"labels the probe device in the admin device list with %s",
+		async (_label, probePublicKey, role) => {
+			const f = healthFixture();
+			const app = createBetterSqliteCoordinatorApp({
+				dbPath,
+				runtime: { now: () => new Date(f.now()).toISOString(), adminSecret: () => "admin" },
+				relayHealth: {
+					...f.options,
+					probePublicKey,
+					enabled: true,
+					authorityId: METADATA_CONTEXT.authority,
+					onMonitor: () => undefined,
+				},
+			});
 
-		const response = await app.request("/v1/admin/devices?group_id=group-a", {
-			headers: { "X-Codemem-Coordinator-Admin": "admin" },
-		});
+			const response = await app.request("/v1/admin/devices?group_id=group-a", {
+				headers: { "X-Codemem-Coordinator-Admin": "admin" },
+			});
 
-		const body = (await response.json()) as { items: Array<Record<string, unknown>> };
-		expect(body.items).toMatchObject([
-			{ device_id: f.options.probeDeviceId, service_role: "relay_health_probe" },
-		]);
-	});
+			const body = (await response.json()) as { items: Array<Record<string, unknown>> };
+			expect(body.items.map((item) => [item.device_id, item.service_role])).toEqual([
+				[f.options.probeDeviceId, role],
+			]);
+		},
+	);
 
 	it("does not count unknown devices or invalid signatures as server successes", async () => {
 		// Arrange

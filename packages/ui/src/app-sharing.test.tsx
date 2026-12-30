@@ -86,6 +86,27 @@ afterEach(() => {
 });
 
 describe("Sharing app data refresh", () => {
+	it("tells the page's own reads about each refresh, also when it fails", async () => {
+		document.body.innerHTML = '<div id="recipientPolicySharingMount"></div>';
+		const mountSharing = vi.fn();
+		const load = createRecipientPolicySharingLoader({
+			loadIntent: vi.fn().mockResolvedValue(intent),
+			loadProjects: vi
+				.fn()
+				.mockRejectedValueOnce(new Error("unavailable"))
+				.mockResolvedValue({ manageable: projects, received: [] }),
+			loadTeamSetupSummary: vi.fn().mockResolvedValue({ version: 1, candidates: [] }),
+			mountSharing,
+		});
+		const revisions = () => mountSharing.mock.calls.map((call) => call[3].refreshRevision);
+
+		await load({ awaitTeamSetupSummary: true });
+		expect(new Set(revisions())).toEqual(new Set([1]));
+		mountSharing.mockClear();
+		await load({ awaitTeamSetupSummary: true });
+		expect(new Set(revisions())).toEqual(new Set([2]));
+	});
+
 	it("refreshes Sharing and setup names after a Team rename", async () => {
 		document.body.innerHTML = '<div id="recipientPolicySharingMount"></div>';
 		const oldIntent = {

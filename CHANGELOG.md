@@ -5,6 +5,9 @@
 ### Fixed
 
 - **Devices** shows the version of a device that runs an alpha, beta, or release candidate, instead of a dash.
+- **Coordinator services in Devices:** a device without the admin secret now lists the relay health probe under **Coordinator services**, instead of **Devices waiting for review**. Update the coordinator for this to work.
+- **Coordinator setup in Devices:** a device that has a coordinator URL and group no longer shows **Complete coordinator setup** because it doesn't have the admin secret.
+- **Spaces in Sharing:** the list now updates about every 30 seconds while the page is open. After a failed read it keeps the last list and tries again with the next refresh. Before, it showed **Could not load Spaces.** until you clicked **Retry** or reloaded the page.
 
 ### Changed
 

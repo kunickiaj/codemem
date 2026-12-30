@@ -5,8 +5,10 @@ import {
 } from "./coordinator-account-link-signer.js";
 import { isAuthControllerId } from "./coordinator-auth-controller.js";
 import { ed25519KeyId } from "./coordinator-ed25519-key-id.js";
+import { ed25519KeyIdForRevocation } from "./coordinator-ed25519-key-id-compat.js";
 import { isRejoinTimestamp } from "./coordinator-rejoin-timestamp.js";
 import type { CoordinatorSyncConfig } from "./coordinator-sync-config.js";
+import type { DeviceIdentityServiceEvidence } from "./device-identity-inventory.js";
 import { fingerprintPublicKey } from "./sync-fingerprint.js";
 import { requestJson } from "./sync-http-client.js";
 
@@ -18,6 +20,15 @@ type Options = {
 	signal?: AbortSignal;
 };
 type Proof = { fingerprint: string; rejoinedAtMs: number | null };
+type ListedDevice = Record<string, unknown> & { device_id: string };
+type Discovery = {
+	proofs: Map<string, Proof | null>;
+	services: DeviceIdentityServiceEvidence[];
+};
+
+function emptyDiscovery(): Discovery {
+	return { proofs: new Map(), services: [] };
+}
 
 function capturedTarget(options: Options) {
 	const origin = normalizeCoordinatorAccountLinkOrigin(options.config.syncCoordinatorUrl);
@@ -67,12 +78,18 @@ async function extractPeerProof(record: Record<string, unknown>): Promise<Proof 
 	return { fingerprint, rejoinedAtMs: isRejoinTimestamp(timestamp) ? timestamp : null };
 }
 
-async function collectProofs(rows: unknown[], peerIds: ReadonlySet<string>) {
+function listedDevices(rows: unknown[]): ListedDevice[] {
+	return rows.filter(
+		(row): row is ListedDevice =>
+			row !== null &&
+			typeof row === "object" &&
+			isAuthControllerId((row as Record<string, unknown>).device_id),
+	);
+}
+
+async function collectProofs(records: ListedDevice[], peerIds: ReadonlySet<string>) {
 	const proofs = new Map<string, Proof | null>();
-	for (const value of rows) {
-		if (!value || typeof value !== "object") continue;
-		const record = value as Record<string, unknown>;
-		if (!isAuthControllerId(record.device_id)) continue;
+	for (const record of records) {
 		if (!peerIds.has(record.device_id)) continue;
 		const proof = mergedProof(proofs.get(record.device_id), await extractPeerProof(record));
 		proofs.set(record.device_id, proof);
@@ -86,24 +103,64 @@ function mergedProof(prior: Proof | null | undefined, proof: Proof | null): Proo
 	return (proof.rejoinedAtMs ?? -1) > (prior.rejoinedAtMs ?? -1) ? proof : prior;
 }
 
-/** Advisory evidence only. Its key digest is for internal comparison in the Viewer. */
-export async function readCoordinatorRejoinDiscovery(options: Options) {
+async function listedKeyId(record: ListedDevice): Promise<string | null> {
+	if (typeof record.public_key !== "string") return null;
+	return await ed25519KeyIdForRevocation(record.public_key);
+}
+
+function isLabeledService(record: ListedDevice): boolean {
+	return record.service_role === "relay_health_probe";
+}
+
+/**
+ * The devices the coordinator labels as its own services. A device ID or key that any group
+ * also lists without the label belongs to a person's device as well, so it isn't a service.
+ * Keys are compared by the coordinator's own key ID, because one key can be written in
+ * several ways.
+ */
+async function collectServices(records: ListedDevice[]): Promise<DeviceIdentityServiceEvidence[]> {
+	const unlabeled = records.filter((record) => !isLabeledService(record));
+	const deviceIds = new Set(unlabeled.map((record) => record.device_id));
+	const keyIds = new Set(await Promise.all(unlabeled.map(listedKeyId)));
+	const services: DeviceIdentityServiceEvidence[] = [];
+	for (const record of records.filter(isLabeledService)) {
+		if (deviceIds.has(record.device_id) || keyIds.has(await listedKeyId(record))) continue;
+		const proof = await extractPeerProof(record);
+		if (!proof) continue;
+		services.push({
+			deviceId: record.device_id,
+			displayName: typeof record.display_name === "string" ? record.display_name : "",
+			publicKey: String(record.public_key),
+			fingerprint: proof.fingerprint,
+		});
+	}
+	return services;
+}
+
+/**
+ * Advisory evidence from the coordinator's signed peer listing: rejoin times for the given
+ * peers, and the coordinator's own service devices. The key digests are for internal
+ * comparison in the Viewer.
+ */
+export async function readCoordinatorDiscovery(options: Options): Promise<Discovery> {
 	try {
 		const target = capturedTarget(options);
-		if (!target) return new Map<string, Proof | null>();
+		if (!target) return emptyDiscovery();
 		const rows = (
 			await Promise.all(target.groups.map((group) => readGroup(options, target, group)))
 		).flat();
-		const proofs = await collectProofs(rows, options.peerIds);
+		const records = listedDevices(rows);
+		const proofs = await collectProofs(records, options.peerIds);
+		const services = await collectServices(records);
 		const current = readAccountLinkDevice(options.dbPath);
 		if (
 			options.signal?.aborted ||
 			current.deviceId !== target.device.deviceId ||
 			current.publicKey !== target.device.publicKey
 		)
-			return new Map<string, Proof | null>();
-		return proofs;
+			return emptyDiscovery();
+		return { proofs, services };
 	} catch {
-		return new Map<string, Proof | null>();
+		return emptyDiscovery();
 	}
 }

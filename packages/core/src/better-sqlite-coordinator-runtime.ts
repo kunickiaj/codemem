@@ -11,6 +11,7 @@ import {
 import type { CoordinatorDeviceRevocationContext } from "./coordinator-device-revocation-route.js";
 import type { CoordinatorRelayAdmissionRuntimeOptions } from "./coordinator-relay-admission-route.js";
 import {
+	configuredProbe,
 	RelayHealthMonitor,
 	type RelayHealthRuntimeOptions,
 	type RelayHealthServerHook,
@@ -64,7 +65,7 @@ export function createBetterSqliteCoordinatorApp(
 		relayHealth,
 		relayHealthProbes: healthGroups(opts.relayHealth)
 			.filter((group) => group.enabled)
-			.map((group) => ({ groupId: group.groupId, deviceId: group.probeDeviceId })),
+			.flatMap(configuredProbe),
 		storeFactory: (options) => new BetterSqliteCoordinatorStore(dbPath, options),
 		deviceRevocation: opts.deviceRevocation,
 		runtime,

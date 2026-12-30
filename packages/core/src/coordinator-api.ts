@@ -121,6 +121,7 @@ import type {
 	CoordinatorInviteKind,
 	CoordinatorScope,
 	CoordinatorScopeMembership,
+	CoordinatorServiceRole,
 	CoordinatorStore,
 } from "./coordinator-store-contract.js";
 import { CoordinatorReciprocalApprovalRequestChangedError } from "./coordinator-store-contract.js";
@@ -990,11 +991,13 @@ async function enableAdminDevice(
 async function peerDiscoveryResponse(
 	c: Context,
 	store: CoordinatorStore,
-	groupId: string,
-	requestingDeviceId: string,
+	requester: CoordinatorEnrollment,
+	relayHealthProbes?: readonly RelayHealthProbeEnrollment[],
 ): Promise<Response> {
+	const groupId = requester.group_id;
 	try {
-		const items = await store.listGroupPeers(groupId, requestingDeviceId);
+		const peers = await store.listGroupPeers(groupId, requester.device_id);
+		const items = await withServiceRoles(peers, () => groupId, relayHealthProbes);
 		return c.json({ items: await withDeviceRejoinDisplay(store, groupId, items) });
 	} catch {
 		return c.json({ error: "peer_discovery_unavailable" }, 503);
@@ -1337,22 +1340,45 @@ function isEnabledQueryFlag(value: string | undefined): boolean {
 	return ["1", "true", "yes"].includes((value ?? "0").trim().toLowerCase());
 }
 
-/** A probe device in one group it monitors. Device IDs are caller-chosen, so both must match. */
+/**
+ * A probe device in one group it monitors. Device IDs are caller-chosen, so an enrollment is
+ * the probe only when its group, ID and key all match.
+ */
 export interface RelayHealthProbeEnrollment {
 	readonly groupId: string;
 	readonly deviceId: string;
+	/** SSH text of the probe's public key. */
+	readonly publicKey: string;
 }
 
-/** Labels this coordinator's own configured infrastructure devices in admin listings. */
-function withServiceRoles(
-	enrollments: CoordinatorEnrollment[],
-	relayHealthProbes: readonly RelayHealthProbeEnrollment[] = [],
-): CoordinatorEnrollment[] {
-	const probes = new Set(relayHealthProbes.map((probe) => `${probe.groupId}\n${probe.deviceId}`));
-	return enrollments.map((enrollment) =>
-		probes.has(`${enrollment.group_id}\n${enrollment.device_id}`)
-			? { ...enrollment, service_role: "relay_health_probe" }
-			: enrollment,
+async function isConfiguredProbe(
+	device: { device_id: string; public_key: string },
+	groupId: string,
+	probes: readonly RelayHealthProbeEnrollment[],
+): Promise<boolean> {
+	const probe = probes.find(
+		(item) => item.groupId === groupId && item.deviceId === device.device_id,
+	);
+	if (!probe) return false;
+	const keyId = await ed25519KeyIdForRevocation(device.public_key);
+	return keyId !== null && keyId === (await ed25519KeyIdForRevocation(probe.publicKey));
+}
+
+/**
+ * Labels this coordinator's own configured infrastructure devices in a listing. The label
+ * comes only from the coordinator's settings, never from what a device sent about itself.
+ */
+async function withServiceRoles<T extends { device_id: string; public_key: string }>(
+	devices: T[],
+	groupIdOf: (device: T) => string,
+	probes: readonly RelayHealthProbeEnrollment[] = [],
+): Promise<(T & { service_role?: CoordinatorServiceRole })[]> {
+	return await Promise.all(
+		devices.map(async (device) =>
+			(await isConfiguredProbe(device, groupIdOf(device), probes))
+				? { ...device, service_role: "relay_health_probe" as const }
+				: device,
+		),
 	);
 }
 
@@ -1391,7 +1417,8 @@ async function adminDeviceListing(
 	relayHealthProbes: readonly RelayHealthProbeEnrollment[] = [],
 ): Promise<Response> {
 	const enrollments = await store.listEnrolledDevices(groupId, includeDisabled);
-	const listed = await withRevocationMarks(store, withServiceRoles(enrollments, relayHealthProbes));
+	const labeled = await withServiceRoles(enrollments, (row) => row.group_id, relayHealthProbes);
+	const listed = await withRevocationMarks(store, labeled);
 	return c.json({ items: await withDeviceRejoinDisplay(store, groupId, listed) });
 }
 
@@ -1773,7 +1800,7 @@ export function createCoordinatorApp(
 			const limited = rateLimitedResponse(c, String(auth.enrollment.device_id), true);
 			if (limited) return limited;
 
-			return await peerDiscoveryResponse(c, store, groupId, String(auth.enrollment.device_id));
+			return await peerDiscoveryResponse(c, store, auth.enrollment, opts.relayHealthProbes);
 		} finally {
 			await store.close();
 		}

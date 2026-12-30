@@ -24,7 +24,7 @@ import type { RelayHealthState } from "../../core/src/relay-health.js";
 import { relayAudienceId, relayRealmId } from "../../core/src/relay-service-proof.js";
 import type { CloudflareCoordinatorEnv } from "../src/index.js";
 import { captureRelayEnv, RELAY_ADMISSION_PATH, readRelayConfig } from "../src/relay-config.js";
-import { RELAY_HEALTH_OBJECT_NAME } from "../src/relay-health-config.js";
+import { RELAY_HEALTH_OBJECT_NAME, relayHealthProbesFor } from "../src/relay-health-config.js";
 import type { RelayHealthContext } from "../src/relay-health-link.js";
 import { RELAY_ADMISSION_ADMIN_PATH, RELAY_QUOTA_ADMIN_PATH } from "../src/relay-route.js";
 import {
@@ -269,6 +269,14 @@ beforeAll(async () => {
 	await vi.waitUntil(() => state.alarms === 1 && state.samples >= 2 * groups.length, {
 		timeout: 5000,
 	});
+});
+
+it("names the enrolled probe by the key that the Worker derives from its secret", async () => {
+	const settings = { ...env, CODEMEM_RELAY_ENABLED: "true", ...state.settings };
+	const probes = await relayHealthProbesFor(new Request(`${base}/v1/peers`), settings);
+	expect(probes).toEqual(
+		groups.map((groupId) => ({ groupId, deviceId: PROBE, publicKey: probe.publicKey })),
+	);
 });
 
 describe("relay health Durable Object", () => {

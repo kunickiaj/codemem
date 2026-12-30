@@ -2257,6 +2257,18 @@ function DevicesSummaryBar({
 	);
 }
 
+/** Codes for a device that simply has no coordinator or no admin secret, so nothing failed. */
+const EXPECTED_UNAVAILABLE_CODES = new Set([
+	"coordinator_not_configured",
+	"coordinator_admin_secret_missing",
+]);
+
+function coordinatorNeedsAttention(inventory: DeviceIdentityInventoryV1 | undefined): boolean {
+	const evidence = inventory?.coordinatorEvidence;
+	if (evidence?.availability !== "unavailable") return false;
+	return !EXPECTED_UNAVAILABLE_CODES.has(evidence.safeErrorCode ?? "");
+}
+
 function CoordinatorStatus({ options }: { options: DevicesRendererOptions }) {
 	if (options.inventory?.coordinatorEvidence.availability !== "unavailable") return null;
 	if (
@@ -2268,8 +2280,7 @@ function CoordinatorStatus({ options }: { options: DevicesRendererOptions }) {
 					Complete coordinator setup
 				</Chip>
 				<span className="small">
-					Configure a coordinator URL, administrator secret, and at least one group locally, then
-					refresh Devices. Identity setup remains disabled until setup is complete.
+					Set the coordinator URL and group in Settings, then refresh Devices.
 				</span>
 			</div>
 		);
@@ -2593,10 +2604,7 @@ function DevicesView({
 		(item) => !item.isLocal && item.state !== "service" && item.state !== "retired",
 	);
 	const coordinatorServices = <CoordinatorServices items={serviceDeviceItems(options.inventory)} />;
-	const coordinatorUnavailable =
-		options.inventory?.coordinatorEvidence.availability === "unavailable" &&
-		options.inventory.coordinatorEvidence.safeErrorCode !== "coordinator_not_configured";
-	const connectivityStatus = coordinatorUnavailable ? (
+	const connectivityStatus = coordinatorNeedsAttention(options.inventory) ? (
 		<CoordinatorStatus options={options} />
 	) : (
 		<DevicesSummaryBar

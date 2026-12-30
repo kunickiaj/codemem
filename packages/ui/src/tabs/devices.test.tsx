@@ -1020,12 +1020,26 @@ describe("Device pairing availability", () => {
 		mount(intent(), reconciliation(), { inventory: setupInventory, onRetry: vi.fn() });
 		expect(document.body.textContent).toContain("Complete coordinator setup");
 		expect(document.body.textContent).toContain(
-			"URL, administrator secret, and at least one group",
+			"Set the coordinator URL and group in Settings, then refresh Devices.",
 		);
+		expect(document.body.textContent).not.toMatch(/admin(istrator)? secret/);
 		expect(document.body.textContent).not.toContain("Coordinator unreachable");
 		expect(
 			[...document.querySelectorAll("button")].some((button) => button.textContent === "Retry"),
 		).toBe(false);
+	});
+
+	it("shows the device summary when only the admin secret is missing", () => {
+		const memberInventory = inventory([]);
+		memberInventory.coordinatorEvidence = {
+			availability: "unavailable",
+			safeErrorCode: "coordinator_admin_secret_missing",
+		};
+		mount(intent(), reconciliation(), { inventory: memberInventory });
+
+		expect(document.querySelector(".devices-summary-bar")).not.toBeNull();
+		expect(document.querySelector(".devices-coordinator-status")).toBeNull();
+		expect(document.body.textContent).not.toContain("Complete coordinator setup");
 	});
 
 	it("replaces the summary with a retryable coordinator status while unreachable", () => {

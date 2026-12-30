@@ -316,7 +316,7 @@ import { adoptedOf } from "../adopted-group-gate.js";
 import { queryBool, queryInt, safeJsonList } from "../helpers.js";
 import { networkAdminRefused } from "../network-admin-guard.js";
 import type { InMemoryRequestRateLimiter } from "../request-rate-limit.js";
-import { readInventoryWithRejoinEvidence } from "./device-rejoin-evidence.js";
+import { readInventoryWithDiscovery } from "./device-rejoin-evidence.js";
 import { deviceRenameRoutes, listAllEnrollments } from "./device-rename.js";
 import { legacyTeamCandidateGroupDescriptors, normalizedCoordinatorId } from "./team-setup.js";
 
@@ -6562,6 +6562,10 @@ export function syncProtocolRoutes(getStore: StoreFactory, opts: SyncProtocolRou
 	return app;
 }
 
+function unavailableCoordinatorEvidence(safeErrorCode: string): DeviceIdentityCoordinatorEvidence {
+	return { availability: "unavailable", safeErrorCode, enrollments: [] };
+}
+
 async function loadConfiguredDeviceIdentityCoordinatorEvidence(): Promise<DeviceIdentityCoordinatorEvidence> {
 	const config = readCoordinatorSyncConfig();
 	const hasCoordinatorConfiguration =
@@ -6580,13 +6584,9 @@ async function loadConfiguredDeviceIdentityCoordinatorEvidence(): Promise<Device
 			enrollments: [],
 		};
 	}
-	if (!remoteUrl || !adminSecret || groupIds.length === 0) {
-		return {
-			availability: "unavailable",
-			safeErrorCode: "coordinator_configuration_required",
-			enrollments: [],
-		};
-	}
+	if (!remoteUrl || groupIds.length === 0)
+		return unavailableCoordinatorEvidence("coordinator_configuration_required");
+	if (!adminSecret) return unavailableCoordinatorEvidence("coordinator_admin_secret_missing");
 	if (groupIds.length > 25) {
 		return {
 			availability: "unavailable",
@@ -7930,7 +7930,7 @@ function registerViewerDeviceInventory(
 	app.get("/api/sync/recipient-policy/v1/device-inventory", async (c) => {
 		const store = getStore();
 		ensureStableStoreIdentityForRead(store);
-		const inventory = await readInventoryWithRejoinEvidence(
+		const inventory = await readInventoryWithDiscovery(
 			store,
 			await readInput(store),
 			options.readCoordinatorConfig,

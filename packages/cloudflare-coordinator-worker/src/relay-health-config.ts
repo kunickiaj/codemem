@@ -1,5 +1,10 @@
 import type { RelayHealthClockStamp } from "@codemem/core/internal/cloudflare-coordinator";
-import { captureRelayEnv, type RelayRealmConfig, readRelayConfig } from "./relay-config.js";
+import {
+	captureRelayEnv,
+	ed25519PublicKeyOf,
+	type RelayRealmConfig,
+	readRelayConfig,
+} from "./relay-config.js";
 
 /**
  * The only env keys relay health reads besides the relay keys. The probe key is a
@@ -78,19 +83,27 @@ export function readRelayHealthConfig(
 	return Object.freeze({ relay, origin: `${origin.origin}/`, probeDeviceId, probeKey, scopes });
 }
 
+/** The listings that label the probe as a service device. */
+const SERVICE_ROLE_PATHS = new Set(["/v1/admin/devices", "/v1/peers"]);
+
 /**
- * The configured probe enrollment in each monitored group, for the admin device
- * listing that labels it as a service device. Other requests skip parsing the config.
+ * The configured probe enrollment in each monitored group, for the listings that
+ * label it as a service device. Other requests skip parsing the config. An unusable probe
+ * key labels nothing, because an enrollment counts as the probe only with the probe's key.
  */
-export function relayHealthProbesFor(
+export async function relayHealthProbesFor(
 	request: Request,
 	env: Readonly<Record<string, unknown>>,
-): { groupId: string; deviceId: string }[] | undefined {
-	if (request.method !== "GET" || new URL(request.url).pathname !== "/v1/admin/devices")
+): Promise<{ groupId: string; deviceId: string; publicKey: string }[] | undefined> {
+	if (request.method !== "GET" || !SERVICE_ROLE_PATHS.has(new URL(request.url).pathname))
 		return undefined;
 	const config = readRelayHealthConfig(env);
 	if (!config) return undefined;
-	return [...config.scopes.keys()].map((groupId) => ({ groupId, deviceId: config.probeDeviceId }));
+	const probe = await ed25519PublicKeyOf(config.probeKey).catch(() => null);
+	if (!probe) return undefined;
+	const { publicKey } = probe;
+	const deviceId = config.probeDeviceId;
+	return [...config.scopes.keys()].map((groupId) => ({ groupId, deviceId, publicKey }));
 }
 
 /**
