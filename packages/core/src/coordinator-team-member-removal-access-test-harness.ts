@@ -1357,6 +1357,56 @@ function registerHistoryTrigger(run: Run, insertChanges: number) {
 		}));
 }
 
+/** A history that can't take the copy, or that says what nothing may yet write. */
+function registerUnusableHistory(run: Run) {
+	it("keeps neither a removal nor its effects when its history copy fails", () =>
+		run(async (editor) => {
+			const { db } = editor;
+			const seated = await seat(editor);
+			const operations = removalOperations(db);
+			const earlier = { ...removalOf(seated), identityId: "earlier-person" };
+			await operations.recordTeamMemberRemoval(earlier);
+			const history = () => db.query("SELECT * FROM coordinator_team_membership_events");
+			await db.query(`CREATE TRIGGER history_copy_fails
+			 BEFORE INSERT ON coordinator_team_membership_events
+			 BEGIN SELECT RAISE(ABORT, 'history_copy_failed'); END`);
+			const before = [await snapshot(db), await history()];
+
+			await expect(record(seated)).rejects.toThrow("history_copy_failed");
+
+			expect([await snapshot(db), await history()]).toEqual(before);
+			await db.query("DROP TRIGGER history_copy_fails");
+			expect(await record(seated)).toMatchObject({ status: "created", access: { ended: 1 } });
+			expect(await activeIn(editor)).toEqual([]);
+		}));
+
+	it("gives a removed person nothing back for a readmission in the history", () =>
+		run(async (editor) => {
+			const seated = await seat(editor);
+			await record(seated);
+			// The plan of a fresh read of the Space.
+			const audit = async () => {
+				const answer = await auditSpace(editor);
+				if (!("plan" in answer)) throw new Error(answer.reason);
+				// How long the reads took isn't part of what they say.
+				return { ...answer.plan, batchMs: 0 };
+			};
+			const before = await audit();
+
+			await editor.db.query(
+				`INSERT INTO coordinator_team_membership_events (group_id, team_id, identity_id, kind,
+				 occurred_at) VALUES (?, ?, ?, 'readmitted', 'at')`,
+				editor.scope.groupId,
+				seated.teamId,
+				seated.target.identityId,
+			);
+
+			expect(await audit()).toEqual(before);
+			expect(await record(seated)).toMatchObject({ status: "existing" });
+			expect(await activeIn(editor)).toEqual([]);
+		}));
+}
+
 export function registerRemovalAccessTests(withFixture: WithFixture, insertChanges: number) {
 	const run = editorRun(audienceRun(withFixture, 160_000));
 	describe("entries", () => {
@@ -1368,6 +1418,7 @@ export function registerRemovalAccessTests(withFixture: WithFixture, insertChang
 		registerRecords(run);
 		registerRepeats(run);
 		registerHistoryTrigger(run, insertChanges);
+		registerUnusableHistory(run);
 	});
 	describe("Spaces", () => {
 		registerScope(run);

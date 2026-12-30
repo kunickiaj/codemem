@@ -20,6 +20,11 @@ import {
 	SQLITE_PERSON_INVITATION_PRESENT_SQL,
 } from "./coordinator-person-invitation-schema.js";
 import type { CoordinatorStore } from "./coordinator-store-contract.js";
+import {
+	TEAM_MEMBERSHIP_HISTORY_HEAD,
+	teamMembershipHistoryInstalled,
+	teamMembershipHistoryTrusted,
+} from "./coordinator-team-membership-history-read.js";
 import { isStrictRecipientPolicyId } from "./recipient-policy-identifiers.js";
 
 export const PERSON_INVITATION_VERSION = 1;
@@ -103,15 +108,17 @@ export const DESTINATION_ACTIVE = `EXISTS (SELECT 1 FROM ${ADOPTED_GROUP}
  WHERE g.group_id = p.group_id AND a.coordinator_id = p.coordinator_id
  AND ${shareableRevision("p.destination_kind", "p.destination_id")} IS NOT NULL)`;
 
-// Writes only while the destination can be shared. The `issued_` values order the invitation
-// against later removals and edits, in the same statement that issues it.
-const INSERT_SQL = `INSERT INTO ${TABLE} (invitation_id, version, group_id, destination_kind,
+// Writes only while the destination can be shared and the history can be trusted. The `issued_`
+// values order the invitation against later removals and edits, in the same statement that issues it.
+const insertSql = (
+	trusted: string,
+) => `INSERT INTO ${TABLE} (invitation_id, version, group_id, destination_kind,
  destination_id, coordinator_id, intended_email, token_digest, token_ciphertext, token_key_id,
  state, issued_after_removal_seq, issued_after_membership_event_id, issued_destination_revision,
  created_at, expires_at)
  SELECT i.invitation_id, ${PERSON_INVITATION_VERSION}, g.group_id, i.kind, i.destination_id,
   a.coordinator_id, i.email, i.token_digest, i.ciphertext, i.key_id, 'invited',
-  (SELECT COALESCE(max(removal_seq), 0) FROM main.coordinator_team_member_removals),
+  ${TEAM_MEMBERSHIP_HISTORY_HEAD},
   (SELECT COALESCE(max(event_id), 0) FROM main.coordinator_scope_membership_audit_log),
   ${shareableRevision("i.kind", "i.destination_id")}, i.created_at, i.expires_at
  FROM (SELECT json_extract(value, '$[0]') AS invitation_id, json_extract(value, '$[1]') AS group_id,
@@ -123,7 +130,8 @@ const INSERT_SQL = `INSERT INTO ${TABLE} (invitation_id, version, group_id, dest
    FROM json_each(?)) i
  JOIN ${ADOPTED_GROUP} AND g.group_id = i.group_id
  WHERE a.coordinator_id = i.coordinator_id
-  AND ${shareableRevision("i.kind", "i.destination_id")} IS NOT NULL`;
+  AND ${shareableRevision("i.kind", "i.destination_id")} IS NOT NULL
+  AND ${trusted}`;
 
 const hex = (bytes: ArrayBuffer) =>
 	Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -170,6 +178,13 @@ export class PersonInvitationOperations {
 		};
 	}
 
+	/** False before migrations 0052 and 0069, or while their storage isn't exactly as shipped. */
+	private async historyInstalled(): Promise<boolean> {
+		const sql = `SELECT ${teamMembershipHistoryInstalled(this.options.checkTemp === true)} AS present`;
+		const [row] = rowsOf<{ present: number }>(await this.backend.all({ sql, values: [] }));
+		return row?.present === 1;
+	}
+
 	private expire(groupId: string, now: string) {
 		return { sql: EXPIRE_SQL, values: [now, groupId, now] };
 	}
@@ -185,17 +200,14 @@ export class PersonInvitationOperations {
 			expires.toISOString() === input.expiresAt;
 		if (!canonical || input.expiresAt <= createdAt) return refuse("invalid_expires_at");
 		if (!(await this.ready())) return refuse("person_invitations_unavailable");
+		// Its own write, because what has expired ends even when nothing can be issued. It needs only
+		// 0068, so a missing or changing history can't roll it back.
+		await this.backend.batch([this.expire(input.groupId, createdAt)]);
 		const invitationId = randomText();
 		const token = randomText();
-		let sealed: Awaited<ReturnType<InviteTokenKeyring["seal"]>>;
-		try {
-			const keyring = await InviteTokenKeyring.from(this.keys());
-			sealed = await keyring.seal(token, sealContext(invitationId));
-		} catch (error) {
-			// Nothing can be issued, but what has expired still ends.
-			await this.backend.batch([this.expire(input.groupId, createdAt)]);
-			throw error;
-		}
+		const keyring = await InviteTokenKeyring.from(this.keys());
+		const sealed = await keyring.seal(token, sealContext(invitationId));
+		if (!(await this.historyInstalled())) return refuse("person_invitations_unavailable");
 		const row = JSON.stringify([
 			[
 				invitationId,
@@ -211,17 +223,23 @@ export class PersonInvitationOperations {
 				coordinatorId,
 			],
 		]);
+		const trusted = teamMembershipHistoryTrusted(this.options.checkTemp === true);
 		const results = await this.backend.batch([
-			this.expire(input.groupId, createdAt),
-			{ sql: INSERT_SQL, values: [row] },
+			{ sql: insertSql(trusted), values: [row] },
 			{
 				sql: `${SELECT_SQL} AND invitation_id = ?`,
 				values: [input.groupId, invitationId],
 				read: true,
 			},
+			{ sql: `SELECT ${trusted} AS trusted`, values: [], read: true },
 		]);
-		const [invitation] = rowsOf<PersonInvitation>(results[2]);
-		if (!invitation) return refuse("destination_unavailable");
+		const [invitation] = rowsOf<PersonInvitation>(results[1]);
+		if (!invitation) {
+			const [history] = rowsOf<{ trusted: number }>(results[2]);
+			return refuse(
+				history?.trusted === 1 ? "destination_unavailable" : "person_invitations_unavailable",
+			);
+		}
 		return { kind: "created" as const, invitation, token };
 	}
 

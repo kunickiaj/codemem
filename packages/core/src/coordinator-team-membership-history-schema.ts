@@ -1,18 +1,11 @@
 /*
  * The ordered history of removals from a Team and, later, readmissions to it. Migration 0069 and
  * SQLite startup install it. It only adds objects: the removals of migration 0052 stay as they
- * are, and a trigger copies each new one here. Nothing records a readmission yet, and nothing
- * reads the history yet.
+ * are, and a trigger copies each new one here. Nothing records a readmission yet.
  *
- * For the readers that will use it:
- * - `seq` orders every event. It is `removal_seq` until the first readmission and is never below
- *   the highest `removal_seq` afterwards.
- * - A person is removed from a Team when their event with the highest `seq` is 'removed'.
- * - The number an invitation is issued after is `COALESCE(max(seq), 0)` over the whole table, all
- *   groups and kinds. A removal came after it when `kind = 'removed' AND seq >` that number.
- * - A check for changes in one group compares `max(seq) WHERE group_id = ?`.
- * - Never use `max(removal_seq)` or `sqlite_sequence` for either.
- * - Refuse unless the storage is present, and on SQLite also check for temporary triggers.
+ * `seq` orders every event. It is `removal_seq` until the first readmission and is never below
+ * the highest `removal_seq` afterwards. Don't use `max(removal_seq)` or `sqlite_sequence` in its
+ * place. `coordinator-team-membership-history-read.ts` says how to read it.
  */
 
 export const TEAM_MEMBERSHIP_HISTORY_MIGRATION = "0069_add_team_membership_history.sql";
@@ -114,6 +107,10 @@ END`,
 
 /** Every object 0069 installs. */
 export const TEAM_MEMBERSHIP_HISTORY_OBJECTS = definitions.map(([type, name]) => ({ type, name }));
+/** How many of them sit on the removals table of 0052. */
+export const TEAM_MEMBERSHIP_HISTORY_ON_REMOVALS = definitions.filter(
+	([, , table]) => table === REMOVALS,
+).length;
 
 export const TEAM_MEMBERSHIP_HISTORY_SCHEMA_SQL = `${definitions
 	.map(
