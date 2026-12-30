@@ -779,6 +779,10 @@ removal or block. Only the list reads it. It counts while all of this holds:
 - Every save of the Space since then carried the row on to its new revision. A save by a coordinator
   from before 0071 doesn't. The row also stops counting when carrying it on fails.
 
+The list has no entry without access, so an entry is left out while its device is off or its
+membership doesn't count. The admin's answer can't be stored then either. Turning a device off
+deletes no row.
+
 A save that takes the entry out deletes the row, right after it is stored. So do the removal or block
 of the device, the removal of its enrollment, a direct revoke, and a Team edit or a removal from a
 Team that ends the device's membership. None of them fails because of the table. The coordinator

@@ -281,6 +281,46 @@ function registerScope(run: KeptAccessRun) {
 		}));
 }
 
+function registerWithoutAccess(run: KeptAccessRun) {
+	it("neither lists nor stores an entry while its device is off, and keeps the answer", () =>
+		run(async (context) => {
+			const { db, laptop, removeFrom, review, keep, kept, rows } = context;
+			const reviewed = await review();
+			const removalSeq = await removeFrom("first");
+			await turnOff(db, laptop);
+			expect((await review()).entries).toEqual([]);
+			expect(await keep({ ...reviewed, removalSeq })).toEqual([]);
+			expect(await rows()).toBe(0);
+
+			await setEnrollment(db, laptop.deviceId, "enabled = 1");
+			expect(await keep({ ...reviewed, removalSeq })).toEqual([laptop.deviceId]);
+			await turnOff(db, laptop);
+			expect(await kept()).toEqual([]);
+			await setEnrollment(db, laptop.deviceId, "enabled = 1");
+			expect(await kept()).toEqual([laptop.deviceId]);
+		}));
+
+	it.each([
+		["is from before the Space's current number", "membership_epoch = -1"],
+		["names another group", "group_id = 'another'"],
+		["names another coordinator", "coordinator_id = 'another'"],
+		["names another issuer", "manifest_issuer_device_id = 'another'"],
+		["names another manifest", "manifest_hash = 'another'"],
+	])("neither lists nor stores an entry whose membership %s", (_what, change) =>
+		run(async ({ db, laptop, removeFrom, review, keep, rows }) => {
+			const reviewed = await review();
+			const removalSeq = await removeFrom("first");
+			await setMembership(db, laptop, change);
+			expect((await review()).entries).toEqual([]);
+			const entries = reviewed.entries.map((entry) =>
+				change.startsWith("membership_epoch") ? { ...entry, membershipEpoch: -1 } : entry,
+			);
+			expect(await keep({ ...reviewed, entries, removalSeq })).toEqual([]);
+			expect(await rows()).toBe(0);
+		}),
+	);
+}
+
 function registerLapses(run: KeptAccessRun) {
 	it("still counts after a save that leaves the entry as it is", () =>
 		run(async (context) => {
@@ -481,6 +521,7 @@ export function registerKeptAccessTests(withStore: WithStore, firstKey = 90_000)
 		registerReviewedEntry(run);
 		registerSigner(run);
 		registerScope(run);
+		registerWithoutAccess(run);
 	});
 	describe("lapses", () => {
 		registerLapses(run);

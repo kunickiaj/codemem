@@ -82,16 +82,19 @@ const presentSql = ({ checkTemp }: StorageLayoutOptions) =>
 			: ""
 	}`;
 
-/** The own entries `x` whose device has access through them now, in group `a`. */
+const SOURCE_FIELDS = ["group_id", "coordinator_id", "manifest_issuer_device_id", "manifest_hash"];
+
+/** The own entries `x` whose device is on and has access now (`isCurrentScopeMember`), in group `a`. */
 const DIRECT_ENTRIES = `main.coordinator_group_access a
  JOIN main.coordinator_scopes s ON s.group_id = a.group_id AND s.coordinator_id = a.coordinator_id
   AND s.status = 'active' AND s.authority_type = 'coordinator'
  JOIN main.coordinator_managed_scopes g ON g.scope_id = s.scope_id
  JOIN main.coordinator_space_audience_entries x ON x.scope_id = s.scope_id AND x.kind = 'device'
  JOIN main.enrolled_devices e ON e.group_id = a.group_id AND e.device_id = x.subject_id
-  AND e.fingerprint = x.key_fingerprint
+  AND e.fingerprint = x.key_fingerprint AND e.enabled = 1
  JOIN main.coordinator_scope_memberships m ON m.scope_id = s.scope_id AND m.device_id = x.subject_id
-  AND m.status = 'active'`;
+  AND m.status = 'active' AND m.membership_epoch >= s.membership_epoch
+  AND ${SOURCE_FIELDS.map((field) => `(m.${field} IS NULL OR m.${field} = s.${field})`).join(" AND ")}`;
 
 /** Whether row `k` counts for entry `x`. */
 const COUNTS = `k.scope_id = x.scope_id AND k.device_id = x.subject_id AND k.group_id = a.group_id

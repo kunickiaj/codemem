@@ -141,6 +141,25 @@ const WRITES: ReadonlyArray<readonly [route: string, body: object, answer: strin
 	],
 	[`POST ${AT_SPACE}/coordinator-id/preview`, { undo: false }, REFUSED],
 	[`POST ${AT_SPACE}/coordinator-id`, { undo: false, digest: "x" }, REFUSED],
+	[
+		`POST ${BASE}/kept-access`,
+		{
+			identity_id: "person-1",
+			reviewed_removal: 0,
+			removal_seq: 1,
+			entries: [
+				{
+					scope_id: SPACE,
+					device_id: "device-a",
+					key_fingerprint: "key",
+					ownership_binding_id: null,
+					membership_epoch: 1,
+					audience_revision: 1,
+				},
+			],
+		},
+		REFUSED,
+	],
 	[`POST ${BASE}/adoption/preview`, { exports: [] }, REFUSED],
 	[`POST ${BASE}/adoption`, { exports: [], digest: "x" }, REFUSED],
 	[`POST ${ROSTER}/preview`, roster, REFUSED],
