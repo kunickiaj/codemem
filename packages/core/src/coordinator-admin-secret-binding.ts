@@ -48,6 +48,8 @@ const text = (value: unknown): string => (typeof value === "string" ? value.trim
 
 const hashes = new Map<string, string>();
 const typed = new Set<string>();
+const loaded = new Set<string>();
+const loadedKey = (secret: string) => `${configInUse ?? getCodememConfigPath()}\0${secret}`;
 
 let configInUse: string | undefined;
 
@@ -59,6 +61,22 @@ export function useAdminSecretConfig(path: string | undefined): void {
 /** Marks a secret that the user typed for this command, which may go where the user points it. */
 export function allowTypedAdminSecret(secret: string): void {
 	typed.add(secret.trim());
+}
+
+/**
+ * Remembers a secret that a sender has just read, when the config holds it. It stays checked for
+ * this process, also after another process removes it from the config. The environment can't
+ * lose a secret while the process runs.
+ */
+export function noteLoadedAdminSecret(secret: string | null): void {
+	const value = secret?.trim();
+	if (!value || loaded.has(loadedKey(value))) return;
+	try {
+		if (String(readConfig().sync_coordinator_admin_secret ?? "").trim() === value)
+			loaded.add(loadedKey(value));
+	} catch {
+		// An unreadable config is refused when a request is made.
+	}
 }
 
 /** scrypt, because a secret from the environment may be weak and wasn't on disk before. */
@@ -82,7 +100,8 @@ const isBinding = (value: unknown): value is Binding => {
 		isHex(entry?.salt, 32) &&
 		isHex(entry?.hash, 64) &&
 		typeof entry?.url === "string" &&
-		normalizedCoordinatorId(entry.url) === entry.url
+		// Not compared with its own normal form, which changes again for a path such as `/a/.`.
+		normalizedCoordinatorId(entry.url) !== null
 	);
 };
 
@@ -175,9 +194,8 @@ export function assertAdminSecretAddress(requestUrl: string, secret: string): vo
 	const value = secret.trim();
 	if (typed.has(value)) return;
 	const config = readConfig();
-	// The record holds even for a secret that another process has since removed from the config.
 	if (allowedByRecord(config, requestUrl, value)) return;
-	if (!heldSecrets(config).includes(value)) return;
+	if (!loaded.has(loadedKey(value)) && !heldSecrets(config).includes(value)) return;
 	const { chosen, invited } = chosenAddresses(config);
 	const address = chosen.find((url) => goesTo(requestUrl, url));
 	if (address) {

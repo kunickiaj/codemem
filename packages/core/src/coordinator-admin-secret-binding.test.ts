@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { coordinatorImportInviteAction } from "./coordinator-actions.js";
+import { coordinatorImportInviteAction, coordinatorRemoteTarget } from "./coordinator-actions.js";
 import { withCoordinatorAddress } from "./coordinator-address-config.js";
 import {
 	ADMIN_SECRET_BINDINGS_KEY,
@@ -13,6 +13,7 @@ import {
 	useAdminSecretConfig,
 } from "./coordinator-admin-secret-binding.js";
 import { encodeInvitePayload } from "./coordinator-invites.js";
+import { readCoordinatorSyncConfig } from "./coordinator-sync-config.js";
 import { mutateCodememConfigFile } from "./observer-config.js";
 import { requestJson } from "./sync-http-client.js";
 
@@ -276,7 +277,7 @@ const validEntry = { salt: "a".repeat(32), hash: "b".repeat(64), url: HOME };
 it.each([
 	["a salt that isn't hex", { salt: "z".repeat(32) }],
 	["a short hash", { hash: "b".repeat(10) }],
-	["an address that isn't one", { url: "nonsense://" }],
+	["an address that isn't one", { url: "ftp://coord.example.test" }],
 ])("doesn't record again over %s", async (_name, damage) => {
 	const record = { [ADMIN_SECRET_BINDINGS_KEY]: [{ ...validEntry, ...damage }] };
 	save({ sync_coordinator_url: HOME, ...record });
@@ -319,6 +320,33 @@ it("keeps to the record for a secret that has left the config", async () => {
 	await expect(send(OTHER)).rejects.toThrow("belongs to another coordinator address");
 
 	expect(sent()).toHaveLength(1);
+});
+
+it.each([
+	["a command", () => coordinatorRemoteTarget()],
+	["the service", () => readCoordinatorSyncConfig()],
+])("checks a secret that %s loaded before it left the config", async (name, load) => {
+	const secret = `loaded-by-${name}`;
+	vi.stubEnv("CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET", undefined);
+	save({ sync_coordinator_admin_secret: secret });
+	load();
+	// Another process saves an address, which removes the secret before anything recorded it.
+	save({ sync_coordinator_url: HOME });
+
+	await expect(send(OTHER, secret)).rejects.toThrow("belongs to another coordinator address");
+
+	expect(sent()).toEqual([]);
+});
+
+it("keeps working for an address whose normal form changes twice", async () => {
+	const address = `${HOME}/team/.`;
+	save({ sync_coordinator_url: address });
+	serviceHasSecret();
+
+	await send(address);
+	await send(address);
+
+	expect(sent()).toHaveLength(2);
 });
 
 it("doesn't send when another process records a different address first", async () => {

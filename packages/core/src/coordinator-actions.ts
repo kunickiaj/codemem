@@ -8,6 +8,7 @@ import {
 	isSecretVariableRefusal,
 	withCoordinatorAddress,
 } from "./coordinator-address-config.js";
+import { noteLoadedAdminSecret } from "./coordinator-admin-secret-binding.js";
 import {
 	isAdoptedCoordinatorGroup,
 	rememberAdoptedCoordinatorGroup,
@@ -291,6 +292,7 @@ export function coordinatorRemoteTarget(config = readCodememConfigFile()): {
 				config.sync_coordinator_admin_secret ??
 				"",
 		).trim() || null;
+	noteLoadedAdminSecret(adminSecret);
 	return { remoteUrl, adminSecret };
 }
 
