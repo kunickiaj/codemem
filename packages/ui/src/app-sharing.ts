@@ -166,12 +166,14 @@ function createInitialTeamSetupRenderer(
 					...sharedSharingOptions(context, refresh),
 					received: cached.inventory.received,
 					...(state.lastRequiredRefreshError ? { refreshError: true } : {}),
+					refreshRevision: state.loadRevision,
 					teamSetupSummary: state.teamSetupSummary,
 					teamSetupLoading: state.teamSetupLoading,
 					teamSetupUnavailable: state.teamSetupUnavailable,
 				}
 			: {
 					loading: true,
+					refreshRevision: state.loadRevision,
 					teamSetupSummary: state.teamSetupSummary,
 					teamSetupLoading: state.teamSetupLoading,
 					teamSetupUnavailable: state.teamSetupUnavailable,
@@ -314,6 +316,7 @@ function renderSharingLoad(
 	const renderSharing = () => {
 		dependencies.mountSharing(sharingMount, data.projects, data.intent, {
 			...data.options,
+			refreshRevision: state.loadRevision,
 			teamSetupSummary: state.teamSetupSummary,
 			teamSetupLoading: state.teamSetupLoading,
 			teamSetupUnavailable: state.teamSetupUnavailable,
