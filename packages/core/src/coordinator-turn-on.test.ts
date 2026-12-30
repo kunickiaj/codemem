@@ -100,7 +100,7 @@ describe.each(["SQLite", "D1"] as const)("%s turning a device on in a managed gr
 			.mockImplementation(async (url, init) => app.request(String(url), init));
 		const remote = { remoteUrl: "http://127.0.0.1:9", adminSecret: "fixture" };
 		try {
-			return await coordinatorEnableDeviceAction({ ...device, ...remote });
+			return await coordinatorEnableDeviceAction({ ...device, ...remote, deviceDb: null });
 		} finally {
 			fetching.mockRestore();
 			vi.mocked((store as CoordinatorStore).close).mockRestore();

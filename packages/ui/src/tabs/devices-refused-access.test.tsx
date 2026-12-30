@@ -35,6 +35,25 @@ it("names each device, Space and the command that ends the access", async () => 
 	);
 });
 
+it("says which Team gives the access and what the command ends", async () => {
+	await show({
+		summary: "Devices still had access in 1 place.",
+		items: [
+			{
+				device: "Desktop",
+				space: "Engineering",
+				why: "although it's excluded in a Team's device review",
+				through: "It has access through Team t.",
+				command: "codemem coordinator team exclude t d",
+			},
+		],
+	});
+
+	expect(mount.querySelector("li")?.textContent).toContain(
+		"device review. It has access through Team t. To end the access, run codemem coordinator team exclude t d",
+	);
+});
+
 it("shows nothing when there is nothing to end", async () => {
 	await show({ summary: null, items: [] });
 

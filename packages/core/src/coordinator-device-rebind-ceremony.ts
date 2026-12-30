@@ -41,6 +41,7 @@ import {
 	type DeviceRebindReceipt,
 	NO_OWN_PROOF_SQL,
 	readDeviceRebindReceipt,
+	SIGNING_ENROLLMENT_LIVE_SQL,
 } from "./coordinator-device-rebind-commit.js";
 import {
 	type DeviceRebindAttempt,
@@ -882,6 +883,7 @@ async function finalize(
 		backend: ctx.deps.backend,
 		coordinatorId: ctx.c.coordinatorId,
 		attemptId: input.attemptId,
+		signingGroupId: input.signer.groupId,
 		revision: ctx.c.revision,
 		now: ctx.deps.now(),
 		completionSecret: input.completionSecret,
@@ -899,7 +901,12 @@ async function finalize(
  */
 async function finalizeRefusal(
 	ctx: DeviceCtx,
-	input: { attemptId: string; completionSecret: string; signature: string },
+	input: {
+		attemptId: string;
+		signer: DeviceRebindSigner;
+		completionSecret: string;
+		signature: string;
+	},
 	row: DeviceRebindAttempt,
 ): Promise<DeviceRebindRefusal> {
 	const after = await readAttempt(ctx, input.attemptId);
@@ -929,20 +936,21 @@ async function finalizeRefusal(
 	if ((recent?.n ?? 0) >= DEVICE_REBIND_DAILY_LIMIT) return "daily_limit";
 	const reason = await currentRefusal(ctx, row);
 	if (reason !== "unavailable") return reason;
-	return pinnedFactsHold(ctx, after);
+	return pinnedFactsHold(ctx, after, input.signer.groupId);
 }
 
 /** The attempt pins its link and enrollments; once those change, retrying cannot succeed. */
 async function pinnedFactsHold(
 	ctx: DeviceCtx,
 	a: DeviceRebindAttempt,
+	signingGroupId: string,
 ): Promise<DeviceRebindRefusal> {
 	const facts = await ctx.deps.backend.first<{ linked: number; enrollments: number }>({
 		sql: `SELECT ${TARGET_LINK_SQL} AS linked,
  ((SELECT count(*) FROM enrolled_devices e WHERE e.device_id = a.device_id) = a.enrollment_count
- AND ${ENROLLMENTS_CURRENT_SQL}) AS enrollments
+ AND ${ENROLLMENTS_CURRENT_SQL} AND ${SIGNING_ENROLLMENT_LIVE_SQL}) AS enrollments
  FROM ${ATTEMPT} a WHERE a.coordinator_id = ? AND a.attempt_id = ?`,
-		values: [ctx.c.coordinatorId, a.attempt_id],
+		values: [signingGroupId, ctx.c.coordinatorId, a.attempt_id],
 	});
 	if (facts?.linked !== 1) return "account_not_linked";
 	if (facts.enrollments !== 1) return "unavailable";

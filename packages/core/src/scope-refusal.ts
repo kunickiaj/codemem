@@ -26,5 +26,16 @@ export interface ScopeRefusal {
 	readonly teamId: string | null;
 }
 
+/** The Space and device that a rule is asked about. */
+export interface ScopeDevice {
+	readonly scopeId: string;
+	readonly deviceId: string;
+	/**
+	 * Set when the coordinator says that the Space's group is adopted. This device's own records
+	 * can't always tell, for a Space that it has no copy of.
+	 */
+	readonly inAdoptedGroup?: boolean;
+}
+
 /** Whether there is a refusal. It stops at the first one, so the rest is never worked out. */
 export const hasRefusal = (refusals: Iterator<ScopeRefusal>): boolean => !refusals.next().done;

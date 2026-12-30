@@ -1,1 +1,1 @@
-export { readSpacePlacementPanel } from "../space-placement-projection.js";
+export { readSpacePlacement } from "../project-inventory-worker.js";

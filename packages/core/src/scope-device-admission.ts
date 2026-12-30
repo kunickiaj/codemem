@@ -1,6 +1,6 @@
 import type { Database } from "./db.js";
 import { getAnyRecipientPolicyDenyOverlayForScopeDevice } from "./recipient-policy-deny-overlay.js";
-import type { ScopeRefusal } from "./scope-refusal.js";
+import type { ScopeDevice, ScopeRefusal } from "./scope-refusal.js";
 import {
 	teamGroupConflictRefusals,
 	teamGroupConflictRefusesScope,
@@ -46,10 +46,7 @@ export function isRefusedApartFromTeamRemoval(
  * Every reason that refuses the device the scope, by rule and Team. There is one exactly when
  * `isScopeDeviceAdmissionRefused` is true: each rule there asks whether its list here has an entry.
  */
-export function* scopeDeviceRefusals(
-	db: Database,
-	input: { scopeId: string; deviceId: string },
-): Generator<ScopeRefusal> {
+export function* scopeDeviceRefusals(db: Database, input: ScopeDevice): Generator<ScopeRefusal> {
 	if (getAnyRecipientPolicyDenyOverlayForScopeDevice(db, input))
 		yield { reason: "ending_unfinished", teamId: null };
 	yield* teamSetupRefusals(db, input);

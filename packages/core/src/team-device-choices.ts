@@ -20,14 +20,10 @@ import {
 	readSpaceMemberships,
 	takeOutOwnEntries,
 } from "./own-space-entries.js";
+import { type RefusedHere, refusedHere } from "./restored-access-local-check.js";
 import { scopeDeviceRefusals } from "./scope-device-admission.js";
 import { hasRefusal } from "./scope-refusal.js";
-import {
-	type AccessReview,
-	type RefusedHere,
-	readLocalCheck,
-	refusedHere,
-} from "./space-access-edit.js";
+import { type AccessReview, readLocalCheck } from "./space-access-edit.js";
 import { commitTeamDeviceDecision, listTeamReviewDevices } from "./team-device-review.js";
 import { lacksTeamMember, recordTeamMember } from "./team-member-record.js";
 import { isTeamMemberRemoved } from "./team-member-removal-lookup.js";

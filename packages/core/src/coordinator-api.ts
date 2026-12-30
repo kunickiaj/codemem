@@ -1440,22 +1440,68 @@ function inviteCreateRefusal(error: unknown): { error: string; status: 409 | 503
 	return status ? { error: code, status } : null;
 }
 
+const queryFlag = (value: string | undefined | null) =>
+	["1", "true", "yes"].includes(
+		String(value ?? "")
+			.trim()
+			.toLowerCase(),
+	);
+
+/** `allowArchived` is for removing access, and for the reads made before unarchiving a group. */
+async function requireActiveAdminGroup(
+	store: CoordinatorStore,
+	groupId: string,
+	c: Context,
+	{ allowArchived = false } = {},
+) {
+	if (!groupId) return c.json({ error: "group_id_required" }, 400);
+	const group = await store.getGroup(groupId);
+	if (!group) return c.json({ error: "group_not_found" }, 404);
+	if (group.archived_at && !allowArchived) return c.json({ error: "group_archived" }, 409);
+	return null;
+}
+
+async function findAdminScope(
+	store: CoordinatorStore,
+	groupId: string,
+	scopeId: string,
+	c: Context,
+	options: { allowArchived?: boolean } = {},
+): Promise<{ scope: CoordinatorScope | null; response: Response | null }> {
+	const groupError = await requireActiveAdminGroup(store, groupId, c, options);
+	if (groupError) return { scope: null, response: groupError };
+	if (!scopeId) return { scope: null, response: c.json({ error: "scope_id_required" }, 400) };
+	const matching = await store.listScopes({ groupId, includeInactive: true });
+	const scope = matching.find((item) => item.scope_id === scopeId) ?? null;
+	if (!scope) return { scope: null, response: c.json({ error: "scope_not_found" }, 404) };
+	return { scope, response: null };
+}
+
+/** An archived group is listed only when asked, and the answer says whether it is archived. */
+const archivedRead = (c: Context) => ({
+	allowArchived: queryFlag(c.req.query("archived_group")),
+});
+
+const groupArchivedField = async (c: Context, store: CoordinatorStore, groupId: string) =>
+	archivedRead(c).allowArchived
+		? { group_archived: Boolean((await store.getGroup(groupId))?.archived_at) }
+		: {};
+
 /**
  * A group's Spaces and its state. An unreadable state is left out, so that the list still answers.
  * `refuses_job_endings` tells a client that this coordinator refuses the background sharing job's
  * revokes in an adopted group, so an admin device that isn't updated can't end access there. It
  * speaks for this instance now, so the route doesn't let the answer be cached.
  */
-async function spaceList(
-	c: Context,
-	store: CoordinatorStore,
-	groupId: string,
-	includeInactive: boolean,
-) {
+async function spaceList(c: Context, store: CoordinatorStore, groupId: string) {
+	const groupError = await requireActiveAdminGroup(store, groupId, c, archivedRead(c));
+	if (groupError) return groupError;
+	const includeInactive = queryFlag(c.req.query("include_inactive"));
+	const extra = await groupArchivedField(c, store, groupId);
 	const items = await store.listScopes({ groupId, includeInactive });
 	const groupAccess = await store.readGroupAccessState(groupId).catch(() => undefined);
 	c.header("Cache-Control", "no-store");
-	return c.json({ items, group_access: groupAccess, refuses_job_endings: true });
+	return c.json({ items, group_access: groupAccess, refuses_job_endings: true, ...extra });
 }
 
 function adminMembershipErrorResponse(c: Context, action: "grant" | "revoke", error: unknown) {
@@ -1618,14 +1664,6 @@ export function createCoordinatorApp(
 		return Number.isFinite(number) ? Math.trunc(number) : Number.NaN;
 	}
 
-	function queryFlag(value: string | undefined | null): boolean {
-		return ["1", "true", "yes"].includes(
-			String(value ?? "")
-				.trim()
-				.toLowerCase(),
-		);
-	}
-
 	function storedProjectIntent(value: string | null | undefined) {
 		try {
 			return parseAcceptedProjectIntent(JSON.parse(value ?? ""));
@@ -1667,29 +1705,6 @@ export function createCoordinatorApp(
 		} catch {
 			throw new Error("operation_intent_invalid");
 		}
-	}
-
-	async function requireActiveAdminGroup(store: CoordinatorStore, groupId: string, c: Context) {
-		if (!groupId) return c.json({ error: "group_id_required" }, 400);
-		const group = await store.getGroup(groupId);
-		if (!group) return c.json({ error: "group_not_found" }, 404);
-		if (group.archived_at) return c.json({ error: "group_archived" }, 409);
-		return null;
-	}
-
-	async function findAdminScope(
-		store: CoordinatorStore,
-		groupId: string,
-		scopeId: string,
-		c: Context,
-	): Promise<{ scope: CoordinatorScope | null; response: Response | null }> {
-		const groupError = await requireActiveAdminGroup(store, groupId, c);
-		if (groupError) return { scope: null, response: groupError };
-		if (!scopeId) return { scope: null, response: c.json({ error: "scope_id_required" }, 400) };
-		const matching = await store.listScopes({ groupId, includeInactive: true });
-		const scope = matching.find((item) => item.scope_id === scopeId) ?? null;
-		if (!scope) return { scope: null, response: c.json({ error: "scope_not_found" }, 404) };
-		return { scope, response: null };
 	}
 
 	// -----------------------------------------------------------------------
@@ -2222,10 +2237,7 @@ export function createCoordinatorApp(
 		const groupId = String(c.req.param("group_id") ?? "").trim();
 		const store = createStore();
 		try {
-			const groupError = await requireActiveAdminGroup(store, groupId, c);
-			if (groupError) return groupError;
-			const includeInactive = queryFlag(c.req.query("include_inactive"));
-			return await spaceList(c, store, groupId, includeInactive);
+			return await spaceList(c, store, groupId);
 		} finally {
 			await store.close();
 		}
@@ -2341,10 +2353,11 @@ export function createCoordinatorApp(
 		const scopeId = String(c.req.param("scope_id") ?? "").trim();
 		const store = createStore();
 		try {
-			const lookup = await findAdminScope(store, groupId, scopeId, c);
+			const lookup = await findAdminScope(store, groupId, scopeId, c, archivedRead(c));
 			if (lookup.response) return lookup.response;
 			return c.json({
 				items: await store.listScopeMemberships(scopeId, queryFlag(c.req.query("include_revoked"))),
+				...(await groupArchivedField(c, store, groupId)),
 			});
 		} finally {
 			await store.close();
@@ -2427,7 +2440,9 @@ export function createCoordinatorApp(
 
 		const store = createStore();
 		try {
-			const lookup = await findAdminScope(store, groupId, scopeId, c);
+			// An archived group takes this one write: it only ends access, and a group can need it
+			// before it can be unarchived. Adopted and frozen groups keep their rules, in the store.
+			const lookup = await findAdminScope(store, groupId, scopeId, c, { allowArchived: true });
 			if (lookup.response) return lookup.response;
 			const ok = await store.revokeScopeMembership({
 				effectId,

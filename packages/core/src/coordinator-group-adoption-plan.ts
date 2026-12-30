@@ -72,6 +72,11 @@ export interface AdoptionSnapshot {
 	readonly archivedSpaces: number;
 	/** The group's Teams, and each exported Team that is bound to another group. */
 	readonly teams: readonly AdoptionTeam[];
+	/**
+	 * The number of the group's newest removal, from any Team. Removals are only ever added, so
+	 * this changes with each one. 0 when there is none.
+	 */
+	readonly newestRemoval: number;
 }
 
 export interface AdoptionInput {

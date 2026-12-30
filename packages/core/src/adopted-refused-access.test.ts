@@ -234,7 +234,20 @@ describe("access that this device refuses in an adopted group", () => {
 	});
 
 	it.each([
-		["the access is through a person or a Team", "through a person or a Team", [{ kind: "team" }]],
+		["nothing on the Space's list admits it", "couldn't tell which Team or person", []],
+		[
+			"a Team's list can't be read",
+			"couldn't tell which Team or person",
+			[{ kind: "team", teamId: "team-x" }],
+		],
+		[
+			"a Team's list can't be read, also with its own entry",
+			"couldn't tell which Team or person",
+			[
+				{ kind: "team", teamId: "team-x" },
+				{ kind: "device", deviceId: "device-b" },
+			],
+		],
 		["the Space's list can't be read", "couldn't read who has access to the Space", null],
 	])("offers no command to remove a device when %s", async (_name, said, entries) => {
 		coordinator();
@@ -250,6 +263,36 @@ describe("access that this device refuses in an adopted group", () => {
 		expect(entry && refusedAccessLine(entry)).toContain(said);
 		expect(entry?.instead).toMatch(`codemem coordinator domain access ${GROUP_ID} ${SPACE}`);
 		expect(entry?.instead).not.toContain("--remove-device");
+	});
+
+	it("shows names and IDs from elsewhere without control characters or shell syntax", async () => {
+		const answers = coordinator();
+		const answered = answers.getMockImplementation();
+		answers.mockImplementation(async (url, init) => {
+			const response = (await answered?.(url, init)) as Response;
+			if (!String(url).includes("/devices")) return response;
+			const { items } = (await response.json()) as { items: object[] };
+			return Response.json({
+				items: items.map((row) => ({ ...row, ownership_identity_id: "ada;id" })),
+			});
+		});
+		audience.mockResolvedValue({ entries: [{ kind: "identity", identityId: "ada;id" }] });
+		run(
+			`INSERT INTO actors(actor_id, display_name, is_local, status, created_at, updated_at)
+			 VALUES ('ada;id', ?, 0, 'active', ?, ?)`,
+			"Ada\u001b[2J",
+			NOW,
+			NOW,
+		);
+		removeUnsent();
+
+		const [entry] = (await check()).entries;
+
+		expect(entry).toMatchObject({
+			command: null,
+			through: 'It has access because the Space is shared with its owner, "Ada [2J" (ada;id).',
+			instead: expect.stringContaining("No command is shown"),
+		});
 	});
 
 	it("lists a device that the Team's setup left out", async () => {
