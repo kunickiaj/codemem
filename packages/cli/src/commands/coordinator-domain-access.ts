@@ -117,15 +117,17 @@ const EVIDENCE_ERRORS: Record<string, (subject: string) => string> = {
 		`No device of ${person} has an ownership record on the coordinator, so the Space can't be shared with this person.`,
 	team_unavailable: (team) =>
 		`The coordinator has no usable roster for Team ${team} in this group.`,
+	device_changed: (device) =>
+		`The Space lists ${device} with another key or owner than it has now. Renew its direct access or take it out first, with --add-device or --remove-device of: codemem coordinator domain access`,
 	team_choice_changed: (device) =>
 		`${device} has another key or owner than when it was reviewed in its Team. Review it there again.`,
 };
 
-function evidenceText({ problem, subjectId }: CoordinatorAccessEditError): string {
+export function evidenceText({ problem, subjectId }: CoordinatorAccessEditError): string {
 	const subject = plain(subjectId ?? "");
 	const known = problem && Object.hasOwn(EVIDENCE_ERRORS, problem) && EVIDENCE_ERRORS[problem];
-	if (known && subjectId) return `${known(subject)} Nothing was saved.`;
-	return `The coordinator's records don't allow this change: ${problem ?? "incomplete"}${subjectId ? ` for ${subject}` : ""}. Nothing was saved.`;
+	if (known && subjectId) return known(subject);
+	return `The coordinator's records don't allow this change: ${problem ?? "incomplete"}${subjectId ? ` for ${subject}` : ""}.`;
 }
 
 /** The change was right, but something else keeps it from being saved. */
@@ -137,7 +139,7 @@ const BLOCKED: ReadonlySet<string> = new Set([
 	"device_kept_out",
 ]);
 
-function accessError(error: unknown): ExportError {
+export function accessError(error: unknown): ExportError {
 	if (error instanceof SpaceAccessChangeError) {
 		const exitCode = BLOCKED.has(error.code) ? 1 : 2;
 		return new ExportError(
@@ -149,7 +151,8 @@ function accessError(error: unknown): ExportError {
 	if (isRequestLimit(error) || !(error instanceof CoordinatorAccessEditError))
 		return asExportError(error);
 	const { code, status } = error;
-	if (code === "audience_evidence_incomplete") return new ExportError(code, evidenceText(error));
+	if (code === "audience_evidence_incomplete")
+		return new ExportError(code, `${evidenceText(error)} Nothing was saved.`);
 	if (status === 404 && code === "coordinator_unavailable")
 		return new ExportError(
 			"coordinator_outdated",
@@ -189,10 +192,10 @@ function viewJson(view: SpaceAudienceView) {
 	};
 }
 
-function reviewJson(
+export function reviewJson(
 	{ edit, preview, projects, refusedHere, ...review }: SpaceAccessReview,
 	{ localCheck }: AccessReview,
-) {
+): Record<string, unknown> {
 	return {
 		group_id: edit.groupId,
 		scope_id: edit.scopeId,

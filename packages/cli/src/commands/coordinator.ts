@@ -76,6 +76,7 @@ import { buildCoordinatorRevokeDeviceCommand } from "./coordinator-revoke-device
 import { buildCoordinatorTeamConnectCommand } from "./coordinator-team-connect.js";
 import { buildCoordinatorTeamDeviceCommands } from "./coordinator-team-devices.js";
 import { buildCoordinatorTeamRemovePersonCommand } from "./coordinator-team-remove-person.js";
+import { buildCoordinatorTeamShareCommand } from "./coordinator-team-share.js";
 import {
 	enrollDeviceHere,
 	grantDeviceHere,
@@ -368,6 +369,15 @@ function coordinatorResource(name: string, description: string): Command {
 	return new Command(name).configureHelp(helpStyle).description(description);
 }
 
+function buildTeamResource(): Command {
+	const team = coordinatorResource("team", "Manage a Team's people and its coordinator group")
+		.addCommand(buildCoordinatorTeamRemovePersonCommand())
+		.addCommand(buildCoordinatorTeamConnectCommand())
+		.addCommand(buildCoordinatorTeamShareCommand());
+	for (const command of buildCoordinatorTeamDeviceCommands()) team.addCommand(command);
+	return team;
+}
+
 function buildDomainResource(): Command {
 	return coordinatorResource("domain", "Manage Sharing domains and device access")
 		.addCommand(buildCoordinatorDomainAccessCommand())
@@ -391,10 +401,7 @@ function createCoordinatorResources() {
 		.addCommand(buildCoordinatorRevokeDeviceCommand())
 		.addCommand(buildCoordinatorEnableDeviceCommand());
 	const domain = buildDomainResource();
-	const team = coordinatorResource("team", "Manage a Team's people and its coordinator group")
-		.addCommand(buildCoordinatorTeamRemovePersonCommand())
-		.addCommand(buildCoordinatorTeamConnectCommand());
-	for (const command of buildCoordinatorTeamDeviceCommands()) team.addCommand(command);
+	const team = buildTeamResource();
 	const invitation = coordinatorResource(
 		"invitation",
 		"Create, review, and accept coordinator invitations",

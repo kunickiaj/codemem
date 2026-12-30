@@ -56,7 +56,15 @@ describe("coordinator resource discovery", () => {
 		},
 		{
 			group: "team",
-			children: ["remove-person", "connect", "add-person", "devices", "include", "exclude"],
+			children: [
+				"remove-person",
+				"connect",
+				"add-person",
+				"devices",
+				"include",
+				"exclude",
+				"share",
+			],
 		},
 		{ group: "grant", children: ["list", "revoke"] },
 		{ group: "invitation", children: ["create", "accept", "record-floor"] },

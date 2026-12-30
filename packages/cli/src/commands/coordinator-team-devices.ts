@@ -38,6 +38,7 @@ import {
 } from "./coordinator-domain-access.js";
 import { asExportError, coordinatorTarget, ExportError } from "./coordinator-export-refusals.js";
 import { returningJson } from "./returning-device-text.js";
+import { shownCommand } from "./shown-command.js";
 import { LOCAL_CHECK } from "./space-access-text.js";
 import { teamDevicesText, teamReviewText } from "./team-device-text.js";
 import { deviceNames, disputedQuestion, incompleteText, spaceName } from "./team-removal-text.js";
@@ -139,30 +140,11 @@ const spacesJson = ({ roster }: TeamChoiceReview) =>
 				?.projects.map((project) => project.projectName) ?? null,
 	}));
 
-/** Shells read apostrophes and backslashes differently inside quotes, so no command has them. */
-const shellWord = (value: string) => {
-	if (/^[\w./:@=-]+$/.test(value)) return value;
-	return /['\\]/.test(value) ? null : `'${value}'`;
-};
-
-/** The command that takes out a left-out device's own entries, or null when it can't be copied. */
-function nextCommand(teamId: string, deviceId: string, options: Options): string | null {
-	const words = [
-		...["codemem", "coordinator", "team", "exclude", teamId, deviceId],
-		...[
-			["--db-path", resolveDbOpt(options)],
-			["--config", options.config],
-			["--keys-dir", options.keysDir],
-		].flatMap(([flag, value]) => (value ? [flag as string, value] : [])),
-	].map(shellWord);
-	return words.includes(null) ? null : words.join(" ");
-}
-
 /** What still has to happen for devices whose own entries weren't previewed. */
 const stillOpen = ({ team, ownEntriesUnread }: TeamChoiceReview, options: Options) =>
 	ownEntriesUnread.map((deviceId) => ({
 		device_id: deviceId,
-		command: nextCommand(team.teamId, deviceId, options),
+		command: shownCommand(["team", "exclude", team.teamId, deviceId], options),
 	}));
 
 const stillOpenMessage = (open: ReturnType<typeof stillOpen>) =>
@@ -364,7 +346,10 @@ async function choose(
 }
 
 /** The group that the coordinator connects the Team to. */
-async function teamGroup(target: TeamChoiceContext["target"], teamId: string): Promise<string> {
+export async function teamGroup(
+	target: TeamChoiceContext["target"],
+	teamId: string,
+): Promise<string> {
 	const { remoteUrl, adminSecret, work } = target;
 	const [binding] = await askWithin(work, () =>
 		coordinatorReadTeamGroupBindingsAction({ remoteUrl, adminSecret, teamIds: [teamId] }),

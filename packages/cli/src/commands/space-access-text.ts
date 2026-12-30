@@ -37,7 +37,7 @@ export const section = (title: string, lines: readonly string[]) =>
 const teamText = (names: AccessNames, teamId: string | null) =>
 	teamId ? ` (Team ${nameWithId(names.teams, teamId)})` : "";
 
-const reviewLines = (reviews: SpaceAccessReview["needsReview"], names: AccessNames) =>
+export const reviewLines = (reviews: SpaceAccessReview["needsReview"], names: AccessNames) =>
 	reviews.map(
 		({ deviceId, teamId }) => `${nameWithId(names.devices, deviceId)}${teamText(names, teamId)}`,
 	);
@@ -64,7 +64,7 @@ function losesLines({ preview, needsReview }: SpaceAccessReview, names: AccessNa
 }
 
 /** The Projects that a device with access receives, or nothing when they weren't listed. */
-function projectLines({ projects }: Pick<SpaceAccessReview, "projects">): string[] {
+export function projectLines({ projects }: Pick<SpaceAccessReview, "projects">): string[] {
 	if (projects === null) return [];
 	if (projects.length === 0) return ["No Projects in this Space."];
 	return section("Projects in this Space:", projects.map(quotedProject));
@@ -82,7 +82,10 @@ export const KEEP_WITH_ADD_DEVICE =
 	"To keep a device that would lose access, name it with --add-device in the same command.";
 
 /** Who can get access through each Team that the change adds, now and later. */
-const teamLines = ({ addedTeams }: SpaceAccessReview, names: AccessNames) =>
+export const teamLines = (
+	{ addedTeams }: Pick<SpaceAccessReview, "addedTeams">,
+	names: AccessNames,
+) =>
 	addedTeams.flatMap(({ teamId, deviceMode, identityIds }) => {
 		const people = identityIds.map((id) => nameWithId(names.people, id));
 		return section(`People in Team ${nameWithId(names.teams, teamId)}:`, [
@@ -91,23 +94,24 @@ const teamLines = ({ addedTeams }: SpaceAccessReview, names: AccessNames) =>
 		]);
 	});
 
+/** The devices that keep their own entries next to a new Team or person. */
+export const keptOwnLines = ({ keptOwnEntries }: SpaceAccessReview, names: AccessNames): string[] =>
+	section(
+		"Keeps direct access, so removing a person from a Team doesn't end its access:",
+		keptOwnEntries.map(({ deviceId, hasOwnershipRecord }) => {
+			const name = nameWithId(names.devices, deviceId);
+			return hasOwnershipRecord ? name : `${name}: sign-in required for Team or person access`;
+		}),
+	);
+
 /** How the devices' own entries change next to a new Team or person. */
-function ownEntryLines(review: SpaceAccessReview, names: AccessNames): string[] {
-	const { replacedDeviceIds, keptOwnEntries } = review;
-	return [
-		...section(
-			"Direct access is removed, because the new Team or person covers the device:",
-			replacedDeviceIds.map((id) => nameWithId(names.devices, id)),
-		),
-		...section(
-			"Keeps direct access, so removing a person from a Team doesn't end its access:",
-			keptOwnEntries.map(({ deviceId, hasOwnershipRecord }) => {
-				const name = nameWithId(names.devices, deviceId);
-				return hasOwnershipRecord ? name : `${name}: sign-in required for Team or person access`;
-			}),
-		),
-	];
-}
+const ownEntryLines = (review: SpaceAccessReview, names: AccessNames): string[] => [
+	...section(
+		"Direct access is removed, because the new Team or person covers the device:",
+		review.replacedDeviceIds.map((id) => nameWithId(names.devices, id)),
+	),
+	...keptOwnLines(review, names),
+];
 
 /** Why taking out these devices' own entries ends no access, and what does. */
 export function keptAccessLines(
@@ -139,20 +143,24 @@ export function keptAccessLines(
 	];
 }
 
-/** What a change to one Space does. */
-export function spaceReviewText(review: SpaceAccessReview, names: AccessNames): string {
+const STAYS_OUT =
+	"Lost this Space before, and stays without access unless you name it with --add-device:";
+
+/** Whose access a change to one Space gives or ends. `staysOut` is about those it leaves out. */
+export function accessLines(
+	review: SpaceAccessReview,
+	names: AccessNames,
+	staysOut = STAYS_OUT,
+): string[] {
 	const { preview, refusedHere } = review;
 	const devices = (ids: readonly string[]) => ids.map((id) => nameWithId(names.devices, id));
 	const returning = new Set(preview.returning.map(({ deviceId }) => deviceId));
-	const lines = [
+	return [
 		...section("Gets access:", devices(preview.gains.filter((id) => !returning.has(id)))),
 		...section("Gets access again:", returningLines(preview.returning, names)),
 		...(returning.size > 0 ? [WHOLE_SPACE] : []),
 		...section("Loses access:", losesLines(review, names)),
-		...section(
-			"Lost this Space before, and stays without access unless you name it with --add-device:",
-			devices(preview.staysRemoved),
-		),
+		...section(staysOut, devices(preview.staysRemoved)),
 		...section(
 			"Is listed, but gets no access, because it is turned off, removed, blocked, or refused by a Team:",
 			devices(preview.withoutAccess),
@@ -160,11 +168,15 @@ export function spaceReviewText(review: SpaceAccessReview, names: AccessNames): 
 		...section("Can never get access again:", devices(preview.deniedForGood)),
 		...section("This device refuses to give access to:", refusedHereLines(refusedHere, names)),
 	];
+}
+
+/** What a change to one Space does. */
+export function spaceReviewText(review: SpaceAccessReview, names: AccessNames): string {
 	const needsReview = section(
 		"Would lose access only because nobody has reviewed it in its Team, so nothing can be saved:",
 		reviewLines(review.needsReview, names),
 	);
-	const changes = [...lines, ...needsReview];
+	const changes = [...accessLines(review, names), ...needsReview];
 	return [
 		...(changes.length > 0 ? changes : ["No access changes."]),
 		...ownEntryLines(review, names),
