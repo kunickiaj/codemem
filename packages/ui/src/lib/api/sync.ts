@@ -110,6 +110,17 @@ export interface RecipientInvitePreviewResult {
 	preview: RecipientOnboardingPreviewV1;
 	/** The invitation's group gives access only when an admin does, not on acceptance. */
 	admin_adds_access?: boolean;
+	/**
+	 * The Spaces shared with the Team, in a group whose access the coordinator manages. Null when
+	 * the coordinator's list can't be read or is incomplete.
+	 */
+	team_spaces?: InvitationSpace[] | null;
+}
+
+export interface InvitationSpace {
+	space_id: string;
+	name: string;
+	projects: string[];
 }
 
 export class RecipientPolicyTeamRenameApiError extends Error {

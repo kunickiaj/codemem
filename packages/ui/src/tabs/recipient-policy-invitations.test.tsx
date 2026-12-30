@@ -1456,13 +1456,67 @@ it.each([true, false])(
 		const notes = dialog.querySelector('[role="note"]')?.parentElement?.firstElementChild;
 		expect(notes?.getAttribute("role") === "note").toBe(adminAddsAccess);
 		expect(dialog.textContent?.includes("No other Projects will be shared")).toBe(!adminAddsAccess);
-		// The list holds only direct Projects, so an adopted group's Spaces are named as missing.
-		expect(dialog.textContent?.includes("Projects in Spaces shared with this Team")).toBe(
-			adminAddsAccess,
-		);
+		expect(dialog.textContent?.includes("Spaces")).toBe(adminAddsAccess);
 		const status = dialog.querySelector('[role="status"]');
 		expect([status?.textContent, status?.className]).toEqual(["Review ready.", "sr-only"]);
 		expect(dialog.textContent).not.toContain("If an admin manages access");
+	},
+);
+
+/** Reviews a Team invitation before creating it, and gives the dialog. */
+async function reviewTeam(result: Partial<Awaited<ReturnType<typeof api.previewRecipientInvite>>>) {
+	vi.mocked(api.previewRecipientInvite).mockResolvedValue({
+		kind: "team_member",
+		preview: teamPreview,
+		admin_adds_access: true,
+		...result,
+	});
+	mount();
+	act(() => button("Invite Team member").click());
+	const dialog = document.querySelector('[role="dialog"]');
+	if (!dialog) throw new Error("dialog missing");
+	act(() => button("Review invitation", dialog).click());
+	await vi.waitFor(() => expect(dialog.textContent).toContain("Team members also get"));
+	return dialog;
+}
+
+it("lists the Projects of the Team's Spaces for the sender", async () => {
+	const dialog = await reviewTeam({
+		team_spaces: [
+			{ space_id: "space-a", name: escapedName, projects: ["api", "we\u200Bb"] },
+			{ space_id: "space-b", name: "Design", projects: [] },
+		],
+	});
+
+	expect(dialog.textContent).toContain(`Projects shared with ${escapedName} directly`);
+	expect(dialog.textContent).toContain("Projects in Spaces shared with this Team");
+	expect(dialog.textContent).toContain(`${escapedName}"api""we\\u200bb"`);
+	expect(dialog.textContent).toContain("DesignNo Projects in this Space.");
+	expect(dialog.textContent).toContain("shared with the Team or added to its Spaces later");
+	expect(dialog.textContent).not.toContain("couldn’t read");
+	expect(dialog.textContent).not.toContain("No other Projects");
+	expect(dialog.querySelector("img")).toBeNull();
+	expect(button("Create invitation", dialog).disabled).toBe(false);
+});
+
+it("says when the Team has no Spaces", async () => {
+	const dialog = await reviewTeam({ team_spaces: [] });
+
+	expect(dialog.textContent).toContain("No Spaces are shared with this Team.");
+	expect(dialog.textContent).not.toContain("couldn’t read");
+});
+
+it.each([true, false])(
+	"says when the Projects of the Team's Spaces can't be read, admin adds access: %s",
+	async (adminAddsAccess) => {
+		const dialog = await reviewTeam({ admin_adds_access: adminAddsAccess, team_spaces: null });
+
+		expect(dialog.textContent).toContain(
+			"codemem couldn’t read which Projects are in Spaces shared with this Team.",
+		);
+		expect(dialog.textContent).not.toContain("No other Projects");
+		expect(dialog.textContent).not.toContain("No Spaces are shared");
+		expect(button("Create invitation", dialog).disabled).toBe(false);
 	},
 );
 

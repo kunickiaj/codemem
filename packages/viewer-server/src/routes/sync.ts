@@ -326,6 +326,7 @@ import { networkAdminRefused } from "../network-admin-guard.js";
 import type { InMemoryRequestRateLimiter } from "../request-rate-limit.js";
 import { readInventoryWithDiscovery } from "./device-rejoin-evidence.js";
 import { deviceRenameRoutes, listAllEnrollments } from "./device-rename.js";
+import { type TeamInvitationAccess, teamInvitationAccess } from "./invitation-spaces.js";
 import { legacyTeamCandidateGroupDescriptors, normalizedCoordinatorId } from "./team-setup.js";
 
 export type StoreFactory = () => MemoryStore;
@@ -7767,8 +7768,7 @@ function recipientInvitationTarget(
 
 /**
  * Previews a Team or add-device invitation from this device: the Projects it
- * shares and the digest that `createRecipientInvitation` must be given. The
- * Viewer route and `codemem coordinator invitation create --review` share it.
+ * shares and the digest that `createRecipientInvitation` must be given.
  */
 export function previewRecipientInvitation(
 	store: MemoryStore,
@@ -7797,31 +7797,45 @@ export function previewRecipientInvitation(
 /**
  * Whether an admin gives access after the invitation is accepted, because the
  * invitation's group has its Spaces managed by the coordinator (an adopted group).
- * False when the group can't be resolved: creating the invitation reports why.
+ * A Team invitation then also lists the Projects of the Team's Spaces.
+ * When the group can't be resolved, neither is known: creating the invitation reports why.
  */
-async function invitationNeedsAdminAccess(store: MemoryStore, body: Record<string, unknown>) {
+async function invitationAccess(
+	store: MemoryStore,
+	body: Record<string, unknown>,
+): Promise<TeamInvitationAccess> {
+	const kind = recipientInviteKind(body.kind ?? body.invite_kind);
+	const unknown = {
+		admin_adds_access: false,
+		...(kind === "team_member" ? { team_spaces: null } : {}),
+	};
 	try {
 		const config = readCoordinatorSyncConfig();
-		const kind = recipientInviteKind(body.kind ?? body.invite_kind);
-		const groupId = recipientInvitationGroup(store, {
-			body,
-			kind,
-			targetId: recipientInvitationTarget(store, body, kind),
-			config,
-			status: coordinatorAdminStatusPayload(config),
-		});
-		return groupId ? (await adoptedOf(store, config, [groupId])).length > 0 : false;
+		const targetId = recipientInvitationTarget(store, body, kind);
+		const status = coordinatorAdminStatusPayload(config);
+		const groupId = recipientInvitationGroup(store, { body, kind, targetId, config, status });
+		if (!groupId) return unknown;
+		if (kind === "team_member")
+			return await teamInvitationAccess(store, config, { groupId, teamId: targetId });
+		return { admin_adds_access: (await adoptedOf(store, config, [groupId])).length > 0 };
 	} catch {
-		return false;
+		return unknown;
 	}
 }
 
-/** The Viewer's preview, which also says what follows acceptance. */
-async function previewWithNextSteps(store: MemoryStore, body: Record<string, unknown>) {
+/**
+ * The preview with what the coordinator says: what follows acceptance, and the
+ * Projects of the Team's Spaces. The Viewer route and
+ * `codemem coordinator invitation create --review` share it.
+ */
+export async function reviewRecipientInvitation(
+	store: MemoryStore,
+	body: Record<string, unknown>,
+): Promise<RecipientInvitationOutcome> {
 	const outcome = previewRecipientInvitation(store, body);
 	if (outcome.httpStatus !== 200) return outcome;
-	const adminAddsAccess = await invitationNeedsAdminAccess(store, body);
-	return { ...outcome, body: { ...outcome.body, admin_adds_access: adminAddsAccess } };
+	const access = await invitationAccess(store, body);
+	return { ...outcome, body: { ...outcome.body, ...access } };
 }
 
 /**
@@ -8475,7 +8489,7 @@ export function syncRoutes(
 	app.post("/api/sync/recipient-policy/v1/invites/preview", async (c) => {
 		const body = await parseViewerJsonBody(c);
 		if (!body) return c.json({ error: "request_invalid" }, 400);
-		const outcome = await previewWithNextSteps(getStore(), body);
+		const outcome = await reviewRecipientInvitation(getStore(), body);
 		return c.json(outcome.body, outcome.httpStatus);
 	});
 
