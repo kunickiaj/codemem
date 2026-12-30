@@ -298,6 +298,8 @@ import {
 } from "../sync-server-mode.js";
 import {
 	enableDeviceHere,
+	grantAnswer,
+	grantDeviceHere,
 	jsonChecked,
 	reviewJoinRequestHere,
 	unarchiveGroupHere,
@@ -9763,7 +9765,7 @@ export function syncRoutes(
 				signedManifestJson,
 			});
 		try {
-			const membership = await coordinatorGrantScopeMembershipAction({
+			const membership = await grantDeviceHere(getStore, {
 				effectId,
 				groupId,
 				scopeId,
@@ -9777,7 +9779,7 @@ export function syncRoutes(
 				remoteUrl: config.syncCoordinatorUrl || null,
 				adminSecret: config.syncCoordinatorAdminSecret || null,
 			});
-			return c.json({ ok: true, membership, group_id: groupId, scope_id: scopeId, status });
+			return grantAnswer(c, getStore, { membership, groupId, scopeId, status });
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			return c.json({ error: message, status }, coordinatorAdminMutationStatus(message));

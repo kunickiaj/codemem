@@ -125,6 +125,7 @@ import {
 	hasSharingRecords,
 	type RestoredAccess,
 	type RestoredAccessReaders,
+	requireGrantAdmitted,
 	requireRestoredAccessAdmitted,
 	shellWord,
 } from "./restored-access-local-check.js";
@@ -1806,6 +1807,39 @@ export async function coordinatorGrantScopeMembershipAction(
 	} finally {
 		await store.close();
 	}
+}
+
+/**
+ * A grant that an admin makes by hand, which this device's sharing records are asked about first.
+ * Sharing's own grants already follow those records, so they call the grant action itself.
+ */
+export async function coordinatorDirectGrantAction(
+	opts: Parameters<typeof coordinatorGrantScopeMembershipAction>[0] & {
+		/** This device's database, which holds what it refuses. Null when it has none. */
+		deviceDb: Database | null;
+	},
+): Promise<CoordinatorScopeMembership> {
+	const { deviceDb, ...grant } = opts;
+	await checkDirectGrant(deviceDb, grant);
+	return coordinatorGrantScopeMembershipAction(grant);
+}
+
+async function checkDirectGrant(
+	deviceDb: Database | null,
+	grant: Parameters<typeof coordinatorGrantScopeMembershipAction>[0],
+): Promise<void> {
+	if (!hasSharingRecords(deviceDb)) return;
+	const ids = [grant.groupId, grant.scopeId, grant.deviceId].map((id) => String(id ?? "").trim());
+	const [groupId = "", scopeId = "", deviceId = ""] = ids;
+	// The grant itself says that one of these is missing.
+	if (ids.includes("")) return;
+	const configured = coordinatorRemoteTarget();
+	const remote = grant.remoteUrl ?? (grant.dbPath ? null : configured.remoteUrl);
+	const adminSecret = grant.adminSecret ?? configured.adminSecret;
+	const target = actionTarget(remote, adminSecret, grant.dbPath);
+	const readers = restoredAccessReaders(deviceDb, target, groupId);
+	const access = { scopeId, deviceId };
+	await requireGrantAdmitted(deviceDb, readers, access).catch(rethrowArchivedGroup);
 }
 
 /** False when there was no access to remove. Only an older coordinator refuses an archived group. */

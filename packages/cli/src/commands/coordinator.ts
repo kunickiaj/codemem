@@ -22,7 +22,6 @@ import {
 	coordinatorCreateGroupAction,
 	coordinatorCreateScopeAction,
 	coordinatorDisableDeviceAction,
-	coordinatorGrantScopeMembershipAction,
 	coordinatorImportInviteAction,
 	coordinatorListBootstrapGrantsAction,
 	coordinatorListGroupsAction,
@@ -77,7 +76,12 @@ import { buildCoordinatorRevokeDeviceCommand } from "./coordinator-revoke-device
 import { buildCoordinatorTeamConnectCommand } from "./coordinator-team-connect.js";
 import { buildCoordinatorTeamDeviceCommands } from "./coordinator-team-devices.js";
 import { buildCoordinatorTeamRemovePersonCommand } from "./coordinator-team-remove-person.js";
-import { enrollDeviceHere, reviewJoinRequestHere, updateScopeHere } from "./this-device-db.js";
+import {
+	enrollDeviceHere,
+	grantDeviceHere,
+	reviewJoinRequestHere,
+	updateScopeHere,
+} from "./this-device-db.js";
 
 function readCoordinatorPublicKey(opts: { publicKey?: string; publicKeyFile?: string }): string {
 	const inline = String(opts.publicKey ?? "").trim();
@@ -922,7 +926,7 @@ export function buildCoordinatorCommand(): Command {
 			},
 		) => {
 			try {
-				const membership = await coordinatorGrantScopeMembershipAction({
+				const membership = await grantDeviceHere({
 					effectId: opts.effectId,
 					groupId,
 					scopeId,
