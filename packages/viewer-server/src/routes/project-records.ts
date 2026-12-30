@@ -14,6 +14,7 @@ import {
 	coordinatorListScopesAction,
 	createSplitReviewReader,
 	inOneSnapshot,
+	keptLocalBasis,
 	listCachedProjectRecords,
 	listProjectsKeptLocal,
 	type MemoryStore,
@@ -265,29 +266,22 @@ async function applyChange(c: Context, store: MemoryStore, target: ProjectRecord
 const KEPT_LOCAL_CACHE_MS = 60_000;
 
 /**
- * The Projects whose new memories stay on this device, read at most once a minute because the
- * report walks the device's recent memories. A record change or new settings read it again.
+ * The Projects whose new memories stay on this device. The report walks the device's recent
+ * memories, so it is reused for a minute, unless what this device may read or the records changed.
  */
-function keptLocalReport(getStore: StoreFactory, readConfig: ReadConfig) {
-	let cached: { key: string; at: number; items: ReturnType<typeof listProjectsKeptLocal> } | null =
-		null;
-	return {
-		read(c: Context) {
-			const config = readConfig();
-			const store = getStore();
-			const key = JSON.stringify([
-				store.dbPath,
-				config.syncCoordinatorUrl,
-				config.syncCoordinatorGroups,
-			]);
-			const fresh = cached?.key === key && Date.now() - cached.at < KEPT_LOCAL_CACHE_MS;
-			if (!cached || !fresh)
-				cached = { key, at: Date.now(), items: listProjectsKeptLocal(store, config) };
-			return c.json({ items: cached.items });
-		},
-		forget() {
-			cached = null;
-		},
+function keptLocalReader(getStore: StoreFactory, readConfig: ReadConfig) {
+	let cached: {
+		basis: string;
+		at: number;
+		items: ReturnType<typeof listProjectsKeptLocal>;
+	} | null = null;
+	return (c: Context) => {
+		const config = readConfig();
+		const store = getStore();
+		const basis = JSON.stringify([store.dbPath, keptLocalBasis(store, config)]);
+		if (cached?.basis !== basis || Date.now() - cached.at >= KEPT_LOCAL_CACHE_MS)
+			cached = { basis, at: Date.now(), items: listProjectsKeptLocal(store, config) };
+		return c.json({ items: cached.items });
 	};
 }
 
@@ -325,15 +319,10 @@ export function projectRecordRoutes(
 		`${PROJECT_RECORDS_PATH}/preview`,
 		withAdmin((c, target) => previewChange(c, getStore(), target)),
 	);
-	const keptLocal = keptLocalReport(getStore, readConfig);
-	app.get(`${PROJECT_RECORDS_PATH}/kept-local`, (c) => keptLocal.read(c));
+	app.get(`${PROJECT_RECORDS_PATH}/kept-local`, keptLocalReader(getStore, readConfig));
 	app.post(
 		`${PROJECT_RECORDS_PATH}/apply`,
-		withAdmin(async (c, target) => {
-			const response = await applyChange(c, getStore(), target);
-			keptLocal.forget();
-			return response;
-		}),
+		withAdmin((c, target) => applyChange(c, getStore(), target)),
 	);
 	return app;
 }

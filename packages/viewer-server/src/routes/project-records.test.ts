@@ -1009,13 +1009,8 @@ describe("a record write whose answer says nothing", () => {
 describe("the Projects kept on this device", () => {
 	const items = async () => (await json(await request("/kept-local"))).items;
 
-	/** A garden memory that a mapping puts in a Space the coordinator has no record for. */
-	function holdGarden(): void {
-		store.db
-			.prepare(`INSERT INTO project_scope_mappings(workspace_identity, project_pattern, scope_id,
-				priority, source, created_at, updated_at) VALUES ('/work/garden', 'garden', 'space-a', 0,
-				'user', 'now', 'now')`)
-			.run();
+	/** Stores a garden memory the way a hook on a device with a coordinator does. */
+	function captureGarden(): number {
 		const dir = mkdtempSync(join(tmpdir(), "codemem-kept-local-route-"));
 		const path = join(dir, "config.json");
 		writeFileSync(
@@ -1024,9 +1019,31 @@ describe("the Projects kept on this device", () => {
 		);
 		vi.stubEnv("CODEMEM_CONFIG", path);
 		const session = store.startSession({ project: "garden", cwd: "/work/garden" });
-		store.remember(session, "discovery", "Watering", "Water the beds at dawn.");
+		const id = store.remember(session, "discovery", "Watering", "Water the beds at dawn.");
 		vi.unstubAllEnvs();
 		rmSync(dir, { recursive: true, force: true });
+		return id;
+	}
+
+	/** A garden memory that a mapping puts in a Space the coordinator has no record for. */
+	function holdGarden(): void {
+		store.db
+			.prepare(`INSERT INTO project_scope_mappings(workspace_identity, project_pattern, scope_id,
+				priority, source, created_at, updated_at) VALUES ('/work/garden', 'garden', 'space-a', 0,
+				'user', 'now', 'now')`)
+			.run();
+		captureGarden();
+	}
+
+	/** One app for several reads, so they share the report it keeps. */
+	function viewer() {
+		const app = projectRecordRoutes(
+			() => store,
+			() => ({ ...readCoordinatorSyncConfig({}), ...ADMIN }),
+		);
+		const read = async () =>
+			(await json(await app.request(`${PROJECT_RECORDS_PATH}/kept-local`))).items;
+		return { app, read };
 	}
 
 	it("lists a held Project, and nothing without a coordinator", async () => {
@@ -1042,23 +1059,51 @@ describe("the Projects kept on this device", () => {
 		expect(await alone.json()).toEqual({ items: [] });
 	});
 
-	it("reads the report once a minute, and again after a record change", async () => {
-		const app = projectRecordRoutes(
-			() => store,
-			() => ({ ...readCoordinatorSyncConfig({}), ...ADMIN }),
-		);
-		const read = async () =>
-			(await json(await app.request(`${PROJECT_RECORDS_PATH}/kept-local`))).items;
+	it("reuses the report for a minute", async () => {
+		const { read } = viewer();
 		holdGarden();
+		const start = Date.now();
+		const clock = vi.spyOn(Date, "now").mockReturnValue(start);
 		expect(await read()).toHaveLength(1);
 		store.db.exec("DELETE FROM memory_items");
 
+		clock.mockReturnValue(start + 59_000);
 		expect(await read()).toHaveLength(1);
-		await app.request(`${PROJECT_RECORDS_PATH}/apply`, {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(garden("space-a")),
+		clock.mockReturnValue(start + 60_000);
+		expect(await read()).toEqual([]);
+		clock.mockRestore();
+	});
+
+	it("reads the report again as soon as the device caches a record", async () => {
+		const { read } = viewer();
+		holdGarden();
+		expect(await read()).toEqual([expect.objectContaining({ reason: "no_record" })]);
+
+		// The next sync caches the record. The kept report is less than a minute old.
+		await confirmTestProjectSpaces(store.db, {
+			coordinatorUrl: ORIGIN,
+			groupId: GROUP,
+			records: { garden: "space-a" },
 		});
+
+		expect(await read()).toEqual([expect.objectContaining({ reason: "no_access" })]);
+	});
+
+	it("stops naming a Project once this device can't read its earlier memories", async () => {
+		const { read } = viewer();
+		addReadableTestSpace(store.db, "space-a");
+		store.db
+			.prepare("UPDATE memory_items SET scope_id = 'space-a' WHERE id = ?")
+			.run(captureGarden());
+		captureGarden();
+		expect(await read()).toHaveLength(1);
+
+		// The Space becomes a coordinator's, and this device is no member of it.
+		store.db
+			.prepare(`UPDATE replication_scopes SET authority_type = 'coordinator', coordinator_id = ?,
+				group_id = ? WHERE scope_id = 'space-a'`)
+			.run(ORIGIN, GROUP);
+
 		expect(await read()).toEqual([]);
 	});
 });

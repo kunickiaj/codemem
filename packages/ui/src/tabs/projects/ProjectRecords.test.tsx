@@ -603,9 +603,10 @@ describe("a Project whose new memories stay on this device", () => {
 	});
 
 	it("says nothing for another Project, or once the report can't be read", async () => {
+		routes[`GET ${PATH}`] = { body: { ...LIST, records: [] } };
 		routes[`GET ${PATH}/kept-local`] = { body: { items: [{ ...kept, project_name: "notes" }] } };
 		await renderTab();
-		expect(cell()).toBe("Personal");
+		expect(cell()).not.toContain("New memories");
 
 		routes[`GET ${PATH}/kept-local`] = { body: { items: [kept] } };
 		await act(async () => {
@@ -617,6 +618,21 @@ describe("a Project whose new memories stay on this device", () => {
 		await act(async () => {
 			await refreshProjectRecords();
 		});
-		expect(cell()).toBe("Personal");
+		expect(cell()).not.toContain("New memories");
+	});
+
+	it.each([
+		["no_record", []],
+		["remote_not_approved", ["example.com/team/garden"]],
+	])("drops the %s step once the listed record covers it", async (reason, approved_remotes) => {
+		const [record] = LIST.records;
+		routes[`GET ${PATH}`] = {
+			body: { ...LIST, records: [{ ...record, project_name: "garden", approved_remotes }] },
+		};
+		routes[`GET ${PATH}/kept-local`] = { body: { items: [{ ...kept, reason }] } };
+
+		await renderTab();
+
+		expect(cell()).not.toContain("New memories stay on this device");
 	});
 });

@@ -1506,6 +1506,7 @@ export {
 export {
 	KEPT_LOCAL_WINDOW_DAYS,
 	type KeptLocalReason,
+	keptLocalBasis,
 	listProjectsKeptLocal,
 	type ProjectKeptLocal,
 } from "./projects-kept-local.js";

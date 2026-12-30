@@ -1,3 +1,4 @@
+import type { KeptLocalProject } from "../../lib/api/project-records";
 import { showGlobalNotice } from "../../lib/notice";
 import {
 	KEPT_LOCAL_TITLE,
@@ -93,10 +94,21 @@ function SpaceName({
 	);
 }
 
+/**
+ * Whether the listed record already does what the step asks. This device files by it after its
+ * next sync, and until then the report still names the Project.
+ */
+function recordCovers({ project_name, reason, remote }: KeptLocalProject): boolean {
+	const record = recordFor(project_name);
+	if (reason === "no_record") return record !== null;
+	if (reason !== "remote_not_approved" || !remote) return false;
+	return record?.approved_remotes.includes(remote) ?? false;
+}
+
 /** Says that the Project's new memories aren't shared, and what changes that. */
 function KeptLocalNote({ projectName }: { projectName: string }) {
 	const item = keptLocalProjects.value.find((kept) => kept.project_name === projectName);
-	if (!item) return null;
+	if (!item || recordCovers(item)) return null;
 	return (
 		<span className="project-space-kept-local">
 			<strong>{KEPT_LOCAL_TITLE}</strong>
