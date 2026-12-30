@@ -611,6 +611,24 @@ describe("Devices direct sync refusals", () => {
 		});
 		expect(document.querySelector(".device-sync-refusal")).toBeNull();
 	});
+
+	it("shows the update hint only while sync is failing or stale", () => {
+		const updateHint = "This device may need a newer codemem.";
+		const peer = { ...peerEvidence(), updateHint };
+		const next = () => document.querySelector(".device-sync-refusal")?.textContent ?? null;
+
+		mount(intent(), reconciliation(), {
+			peerSyncMetadata: [{ ...peer, syncHealth: { ...peer.syncHealth, state: "stale" as const } }],
+		});
+		expect(next()).toBe(updateHint);
+
+		mount(intent(), reconciliation(), {
+			peerSyncMetadata: [
+				{ ...peer, syncHealth: { ...peer.syncHealth, state: "exchange_succeeded" as const } },
+			],
+		});
+		expect(next()).toBeNull();
+	});
 });
 
 describe("Devices sync peer identity", () => {

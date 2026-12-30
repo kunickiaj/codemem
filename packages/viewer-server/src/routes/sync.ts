@@ -154,6 +154,7 @@ import {
 	loadRuntimeSigningPublicKey,
 	lookupCoordinatorPeers,
 	markCoordinatorManaged,
+	mayNeedUpdateMessage,
 	mergeAddresses,
 	mutateCodememConfigFile,
 	newPairingFiltersNeedAdmin,
@@ -171,6 +172,7 @@ import {
 	parseSyncScopeRequest,
 	peerAddressPathMessage,
 	peerTransportExecutor,
+	peerUpdateAdvice,
 	persistShareOperation,
 	personalScopeGrantStatusForPeer,
 	planShareOperation,
@@ -244,6 +246,7 @@ import {
 	spaceDecision,
 	summarizeInboundScopeRejections,
 	supportsSyncFeature,
+	syncStaleAfterMs,
 	TRANSFER_PAUSED_ERROR,
 	TRANSFER_PAUSED_STATUS,
 	TransferPausedError,
@@ -4672,6 +4675,13 @@ function missingArchivedCoordinatorGroupResponse(
 	};
 }
 
+/** An outdated answer is already a refusal, so this adds only the uncertain case. */
+function peerUpdateHintFields(store: MemoryStore, peerId: string) {
+	const staleAfterMs = syncStaleAfterMs(readCoordinatorSyncConfig().syncIntervalS);
+	if (peerUpdateAdvice(store.db, peerId, { staleAfterMs }) !== "may_need_update") return {};
+	return { update_hint: mayNeedUpdateMessage("This device") };
+}
+
 /** The refusal code names no address, so it is shown with diagnostics hidden. */
 function peerRefusalFields(row: Record<string, unknown>) {
 	if (isOutdatedPeerError(row.latest_attempt_error))
@@ -4717,6 +4727,7 @@ function mapPeerRow(
 		pairing_saved_at: row.pairing_saved_at,
 		last_error: showDiag ? row.last_error : null,
 		...peerRefusalFields(row),
+		...peerUpdateHintFields(store, peerId),
 		runtime_version: row.runtime_version ?? null,
 		runtime_version_observed_at: row.runtime_version_observed_at ?? null,
 		claimed_local_actor: Boolean(row.claimed_local_actor),

@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fingerprintPublicKey, MemoryStore } from "@codemem/core";
+import { fingerprintPublicKey, MemoryStore, mayNeedUpdateMessage } from "@codemem/core";
 import { afterEach, expect, it, vi } from "vitest";
 import { createApp } from "./index.js";
 
@@ -193,6 +193,26 @@ it("names a peer that needs an update from its latest attempt, with no error on 
 		has_error: true,
 		direct_sync_refusal: "peer_outdated",
 	});
+});
+
+// The doctor's own test expects the same sentence for the same stored state.
+it("says a failing peer never reached over encryption may need an update", async () => {
+	const f = fixture();
+	const attempt = (ok: number, transport: string | null) => {
+		const at = new Date().toISOString();
+		f.store.db
+			.prepare(
+				"INSERT INTO sync_attempts(peer_device_id, started_at, finished_at, ok, ops_in, ops_out, transport) VALUES (?, ?, ?, ?, 0, 0, ?)",
+			)
+			.run(peerId, at, at, ok, transport);
+	};
+	attempt(0, null);
+	expect(await f.status()).toMatchObject({
+		update_hint: mayNeedUpdateMessage("This device"),
+	});
+
+	attempt(1, "relay");
+	expect(await f.status()).not.toHaveProperty("update_hint");
 });
 
 it("never records an acceptance for a pairing saved in the Viewer", async () => {

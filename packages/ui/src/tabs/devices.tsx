@@ -99,6 +99,7 @@ export interface DevicePeerSyncInput {
 	statusAvailable: boolean;
 	/** Why this device refused to sync with the peer directly, as the server's code. */
 	directSyncRefusal?: string | null;
+	updateHint?: string | null;
 	unapplied?: SyncPeerUnapplied | null;
 	unappliedEarlier?: string | null;
 }
@@ -1884,6 +1885,9 @@ function DeviceSyncCell({
 	const peer = device.syncPeer;
 	const showCounts = peer?.paired && !statusUnavailable && !isLocal;
 	const refusal = showCounts ? directSyncRefusalView(peer?.directSyncRefusal) : null;
+	// A refusal already says what to fix, and a working device needs no advice.
+	const working = peer?.syncHealth?.state === "exchange_succeeded";
+	const nextStep = refusal?.description ?? (showCounts && !working ? peer.updateHint : null);
 	return (
 		<td className="devices-table-sync" data-label="Sync">
 			{busy ? (
@@ -1894,9 +1898,9 @@ function DeviceSyncCell({
 			{!isLocal && peer?.paired ? (
 				<DirectionalSyncHealth health={showCounts ? peer.syncHealth : null} />
 			) : null}
-			{refusal ? (
+			{nextStep ? (
 				<span className="small device-sync-refusal" data-tone="warning">
-					{refusal.description}
+					{nextStep}
 				</span>
 			) : null}
 			{feedback ? (

@@ -2097,8 +2097,11 @@ export { runSyncPass } from "./sync-orchestration.js";
 export {
 	isOutdatedPeerError,
 	LATEST_PEER_ATTEMPT_ERROR_SQL,
+	mayNeedUpdateMessage,
 	outdatedPeerMessage,
 	outdatedPeers,
+	peerUpdateAdvice,
+	syncStaleAfterMs,
 } from "./sync-outdated-peers.js";
 export type {
 	SyncAttemptFailureCategory,
