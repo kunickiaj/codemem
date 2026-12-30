@@ -1,6 +1,7 @@
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Follow } from "../lib/api/admin-work";
 import { SpaceAccessError } from "../lib/api/space-access";
 import type { ManagedTeam, TeamAccessPreview } from "../lib/api/team-access";
 import { ManagedTeamBody, type ManagedTeamCalls, useManagedTeam } from "./managed-team-devices";
@@ -142,6 +143,7 @@ describe("Devices of a Team that the coordinator manages", () => {
 			"team-a",
 			[{ deviceId: "device-l", decision: "included" }],
 			undefined,
+			expect.anything(),
 		);
 		expect(mount.textContent).toContain("Gets access again");
 		expect(mount.textContent).toContain("Lost access then: a Team excluded it.");
@@ -165,13 +167,27 @@ describe("Devices of a Team that the coordinator manages", () => {
 		act(() => button("Save and remove direct access")?.click());
 		await flush();
 
-		expect(calls.commit).toHaveBeenCalledWith("team-a", {
-			choices: [{ deviceId: "device-l", decision: "excluded" }],
-			digest: "digest-1",
-			takeOut: [{ spaceId: "space-b", deviceId: "device-l" }],
-			adminDevicesUpgraded: false,
-		});
+		expect(calls.commit).toHaveBeenCalledWith(
+			"team-a",
+			{
+				choices: [{ deviceId: "device-l", decision: "excluded" }],
+				digest: "digest-1",
+				takeOut: [{ spaceId: "space-b", deviceId: "device-l" }],
+				adminDevicesUpgraded: false,
+			},
+			expect.anything(),
+		);
 		expect(mount.textContent).toContain("Saved.");
+	});
+
+	it("stops reading the saved Team when it closes", async () => {
+		const load = vi.fn((_teamId: string, _follow?: Follow) => new Promise<never>(() => {}));
+		await open({ load });
+		act(() => button("Save and remove direct access")?.click());
+		await flush();
+		act(() => render(null, mount));
+
+		expect(load.mock.lastCall?.[1]?.signal?.aborted).toBe(true);
 	});
 
 	it("can't save while a device would lose access for want of a review", async () => {
@@ -193,6 +209,7 @@ describe("Devices of a Team that the coordinator manages", () => {
 				{ deviceId: "device-p", decision: "included" },
 			],
 			undefined,
+			expect.anything(),
 		);
 	});
 
@@ -300,7 +317,7 @@ describe("Adding a person", () => {
 		const calls = await openPicker();
 		await choose();
 
-		expect(calls.preview).toHaveBeenCalledWith("team-a", [], "grace");
+		expect(calls.preview).toHaveBeenCalledWith("team-a", [], "grace", expect.anything());
 		expect(mount.textContent).toContain("Add Grace to the Team");
 		expect(mount.textContent).toContain("Removing Grace from this Team is permanent.");
 		expect(mount.textContent).toContain("Loses access:");
@@ -317,14 +334,18 @@ describe("Adding a person", () => {
 		await flush();
 
 		const choices = [{ deviceId: "device-t", decision: "included" }];
-		expect(calls.preview).toHaveBeenLastCalledWith("team-a", choices, "grace");
-		expect(calls.commit).toHaveBeenCalledWith("team-a", {
-			choices,
-			addIdentityId: "grace",
-			digest: "digest-1",
-			takeOut: [],
-			adminDevicesUpgraded: false,
-		});
+		expect(calls.preview).toHaveBeenLastCalledWith("team-a", choices, "grace", expect.anything());
+		expect(calls.commit).toHaveBeenCalledWith(
+			"team-a",
+			{
+				choices,
+				addIdentityId: "grace",
+				digest: "digest-1",
+				takeOut: [],
+				adminDevicesUpgraded: false,
+			},
+			expect.anything(),
+		);
 	});
 });
 
@@ -352,6 +373,7 @@ describe("A device that is excluded already", () => {
 			"team-a",
 			[{ deviceId: "device-l", decision: "excluded" }],
 			undefined,
+			expect.anything(),
 		);
 		expect(button("Save and remove direct access")?.disabled).toBe(false);
 	});

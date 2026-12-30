@@ -1,4 +1,6 @@
 import {
+	type AdminWork,
+	askWithin,
 	type CoordinatorAudienceEntry,
 	type CoordinatorEnrollment,
 	coordinatorReadTeamGroupBindingsAction,
@@ -63,10 +65,16 @@ export function subjectLabels(store: MemoryStore, ids: readonly string[] = []) {
 	};
 }
 
+interface CoordinatorTarget {
+	readonly remoteUrl: string;
+	readonly adminSecret: string;
+	readonly work?: AdminWork;
+}
+
 /** This device's active Teams that the coordinator has connected to the group. */
 async function connectedTeams(
 	store: MemoryStore,
-	target: { readonly remoteUrl: string; readonly adminSecret: string },
+	target: CoordinatorTarget,
 	groupId: string,
 ): Promise<string[]> {
 	const teamIds = store.db
@@ -75,7 +83,10 @@ async function connectedTeams(
 		.all() as string[];
 	const known = teamIds.filter((id) => isStrictRecipientPolicyId(id));
 	if (known.length === 0) return [];
-	const bindings = await coordinatorReadTeamGroupBindingsAction({ ...target, teamIds: known });
+	const { remoteUrl, adminSecret, work } = target;
+	const bindings = await askWithin(work, () =>
+		coordinatorReadTeamGroupBindingsAction({ remoteUrl, adminSecret, teamIds: known }),
+	);
 	return bindings.flatMap((row) =>
 		row.state === "bound" && row.group_id === groupId ? [row.team_id] : [],
 	);
@@ -84,7 +95,7 @@ async function connectedTeams(
 /** What the dialog offers. One that is listed already is offered whatever else is known of it. */
 export async function readSubjects(
 	store: MemoryStore,
-	target: { readonly remoteUrl: string; readonly adminSecret: string },
+	target: CoordinatorTarget,
 	{
 		groupId,
 		entries,

@@ -1,6 +1,7 @@
 /* Viewer calls for which devices a Team includes, in a group whose Spaces the coordinator
  * manages. A refusal carries the server's own sentence, which the dialog shows as it is. */
 
+import type { Follow } from "./admin-work";
 import {
 	type DeviceLabel,
 	isReturning,
@@ -108,13 +109,16 @@ export interface TeamAccessSaved {
 const teamPath = (teamId: string) => `/api/sync/team-access/${encodeURIComponent(teamId)}`;
 
 /** Null when the coordinator doesn't manage this Team's group, or this device can't ask. */
-export async function loadManagedTeam(teamId: string): Promise<ManagedTeam | null> {
+export async function loadManagedTeam(
+	teamId: string,
+	follow?: Follow,
+): Promise<ManagedTeam | null> {
 	const failure = "Couldn't load this Team's devices.";
 	const body = await request<Partial<ManagedTeam> & { managed?: unknown }>(
 		teamPath(teamId),
 		failure,
-		undefined,
-		REVIEW_DEADLINE_MS,
+		{},
+		{ deadlineMs: REVIEW_DEADLINE_MS, follow },
 	);
 	if (body.managed === false) return null;
 	if (body.managed !== true || !Array.isArray(body.devices)) throw new SpaceAccessError(failure);
@@ -127,8 +131,8 @@ export async function loadManagedTeamCopy(teamId: string): Promise<ManagedTeam |
 	const { team } = await request<{ team?: ManagedTeam | null }>(
 		`${teamPath(teamId)}/copy`,
 		failure,
-		undefined,
-		REVIEW_DEADLINE_MS,
+		{},
+		{ deadlineMs: REVIEW_DEADLINE_MS },
 	);
 	return team?.readAt && Array.isArray(team.devices) ? team : null;
 }
@@ -137,13 +141,14 @@ export async function previewTeamAccess(
 	teamId: string,
 	choices: TeamChoice[],
 	addIdentityId?: string,
+	follow?: Follow,
 ) {
 	const failure = "Couldn't review the change. Nothing was saved.";
 	const body = await request<Partial<TeamAccessPreview>>(
 		`${teamPath(teamId)}/preview`,
 		failure,
 		post({ choices, addIdentityId }),
-		REVIEW_DEADLINE_MS,
+		{ deadlineMs: REVIEW_DEADLINE_MS, follow },
 	);
 	const isComplete = (spaces: unknown) =>
 		Array.isArray(spaces) && spaces.every((space) => isReturning(space?.returning));
@@ -152,13 +157,13 @@ export async function previewTeamAccess(
 	return body as TeamAccessPreview;
 }
 
-export async function commitTeamAccess(teamId: string, change: TeamAccessCommit) {
+export async function commitTeamAccess(teamId: string, change: TeamAccessCommit, follow?: Follow) {
 	const failure = "Couldn't confirm the change. Reload the page to see who has access now.";
 	const body = await request<Partial<TeamAccessSaved> & { saved?: unknown }>(
 		`${teamPath(teamId)}/commit`,
 		failure,
 		post(change),
-		SAVE_DEADLINE_MS,
+		{ deadlineMs: SAVE_DEADLINE_MS, follow },
 	);
 	// A success that isn't the server's own, such as a proxy's page, says nothing about the save.
 	if (body.saved !== true) throw new SpaceAccessError(failure);

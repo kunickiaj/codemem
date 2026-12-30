@@ -263,6 +263,7 @@ export function choose(
 const PROBLEMS: Record<string, string> = {
 	audience_plan_changed: "the change would now affect more devices than you reviewed",
 	audience_revision_conflict: "someone else changed the Space",
+	rate_limited: "the coordinator took no more requests. Wait about a minute, then check again",
 	audience_projects_changed: "the Projects in the Space changed. Check again to review them",
 	codemem_update_required: "update codemem on this device, then check again",
 	coordinator_unavailable: "the coordinator didn't respond",

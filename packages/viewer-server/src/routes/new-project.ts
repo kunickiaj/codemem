@@ -1,9 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+	type AdminWork,
 	applyNewSpaceRecord,
+	askWithin,
 	coordinatorCreateScopeAction,
 	coordinatorListScopesAction,
 	coordinatorReadProjectSpaceAction,
+	isRequestLimit,
 	normalizedCoordinatorId,
 	previewNewSpaceRecord,
 	RemoteCoordinatorRequestError,
@@ -60,7 +63,7 @@ interface Setup {
 }
 
 interface Routes {
-	readonly coordinator: () => Coordinator | null;
+	readonly coordinator: (work: AdminWork) => Coordinator | null;
 	readonly setups: Map<string, Setup>;
 }
 
@@ -77,9 +80,11 @@ async function adoptedGroup(coordinator: Coordinator | null) {
 
 type Group = Awaited<ReturnType<typeof adoptedGroup>>;
 
-async function readRecords({ target }: Group, projectName: string) {
+async function readRecords({ coordinator, target }: Group, projectName: string) {
 	try {
-		return await coordinatorReadProjectSpaceAction({ ...target, projectName });
+		return await askWithin(coordinator.work, () =>
+			coordinatorReadProjectSpaceAction({ ...target, projectName }),
+		);
 	} catch (error) {
 		// Only a coordinator without Project records answers 404 here.
 		if (error instanceof RemoteCoordinatorRequestError && error.status === 404)
@@ -90,8 +95,10 @@ async function readRecords({ target }: Group, projectName: string) {
 
 type Records = Awaited<ReturnType<typeof readRecords>>["records"];
 
-const listSpaces = ({ target }: Group) =>
-	coordinatorListScopesAction({ ...target, includeInactive: true, requireList: true });
+const listSpaces = ({ coordinator, target }: Group) =>
+	askWithin(coordinator.work, () =>
+		coordinatorListScopesAction({ ...target, includeInactive: true, requireList: true }),
+	);
 
 /** The Space of the record, with the Projects filed in it. */
 async function existingSpace(group: Group, records: Records, scopeId: string) {
@@ -114,20 +121,28 @@ function spaceId(groupId: string, projectName: string, attempt: number): string 
 	return attempt === 1 ? base : `${base}-${attempt}`;
 }
 
-async function createSpace({ target }: Group, scopeId: string, label: string): Promise<void> {
+async function createSpace(
+	{ coordinator, target }: Group,
+	scopeId: string,
+	label: string,
+): Promise<void> {
 	const { groupId, remoteUrl, adminSecret } = target;
 	try {
-		await coordinatorCreateScopeAction({
-			groupId,
-			scopeId,
-			label,
-			kind: "user",
-			authorityType: "coordinator",
-			status: "active",
-			remoteUrl,
-			adminSecret,
-		});
+		// It has no members, and its ID is always the same, so it can be asked for again.
+		await askWithin(coordinator.work, () =>
+			coordinatorCreateScopeAction({
+				groupId,
+				scopeId,
+				label,
+				kind: "user",
+				authorityType: "coordinator",
+				status: "active",
+				remoteUrl,
+				adminSecret,
+			}),
+		);
 	} catch (error) {
+		if (isRequestLimit(error)) throw error;
 		const refused =
 			error instanceof RemoteCoordinatorRequestError && error.status >= 400 && error.status < 500;
 		throw new Refused(refused ? "refused" : "create_unconfirmed");
@@ -173,11 +188,11 @@ function remember({ setups }: Routes, setup: Setup): string {
 	return id;
 }
 
-async function start(routes: Routes, c: Context): Promise<object> {
+async function start(routes: Routes, c: Context, work: AdminWork): Promise<object> {
 	const body = await parseViewerJsonBody(c);
 	const projectName = typeof body?.project_name === "string" ? body.project_name.trim() : "";
 	if (!projectName || projectName.length > MAX_NAME) throw new Refused("invalid_input");
-	const group = await adoptedGroup(routes.coordinator());
+	const group = await adoptedGroup(routes.coordinator(work));
 	const { records, accessRevisions } = await readRecords(group, projectName);
 	const record = records.find((item) => item.project_name === projectName);
 	if (record) return existingSpace(group, records, record.scope_id);
@@ -229,9 +244,9 @@ async function requireOnlyProject(group: Group, { projectName, scopeId }: Setup)
 }
 
 /** The setup that the request names, while the coordinator and group are still its own. */
-async function setupFor(routes: Routes, c: Context) {
+async function setupFor(routes: Routes, c: Context, work: AdminWork) {
 	const setup = routes.setups.get(c.req.param("setup") ?? "");
-	const group = await adoptedGroup(routes.coordinator());
+	const group = await adoptedGroup(routes.coordinator(work));
 	const { coordinatorId, groupId } = configuredTarget(group);
 	if (!setup || setup.groupId !== groupId || setup.coordinatorId !== coordinatorId)
 		throw new Refused("setup_expired");
@@ -239,24 +254,24 @@ async function setupFor(routes: Routes, c: Context) {
 }
 
 /** The Space of a setup that has no saved access yet, and the edit, which starts from empty. */
-async function accessEdit(routes: Routes, c: Context) {
+async function accessEdit(routes: Routes, c: Context, work: AdminWork) {
 	const body = await parseViewerJsonBody(c);
 	const edit = editFrom(body);
-	const { setup, group } = await setupFor(routes, c);
+	const { setup, group } = await setupFor(routes, c, work);
 	if (setup.saved || edit.revision !== setup.emptyRevision) throw new Refused("changed");
 	const opened = await openIn(group, setup.scopeId);
 	return { setup, opened, edit, body: body ?? {} };
 }
 
-async function previewAccess(routes: Routes, c: Context): Promise<object> {
-	const { setup, opened, edit } = await accessEdit(routes, c);
+async function previewAccess(routes: Routes, c: Context, work: AdminWork): Promise<object> {
+	const { setup, opened, edit } = await accessEdit(routes, c, work);
 	const reviewed = await preview(opened, edit);
 	requireUnfiled(setup.projectName)(reviewed.projects);
 	return reviewed;
 }
 
-async function saveAccess(routes: Routes, c: Context): Promise<object> {
-	const { setup, opened, edit, body } = await accessEdit(routes, c);
+async function saveAccess(routes: Routes, c: Context, work: AdminWork): Promise<object> {
+	const { setup, opened, edit, body } = await accessEdit(routes, c, work);
 	const { revision, gained } = await commit(opened, edit, body, {
 		answerRequired: true,
 		requireProjects: requireUnfiled(setup.projectName),
@@ -269,16 +284,21 @@ async function saveAccess(routes: Routes, c: Context): Promise<object> {
 	return { revision };
 }
 
-async function recordRequest(routes: Routes, c: Context, store: StoreFactory) {
+interface Given {
+	readonly store: StoreFactory;
+	readonly work: AdminWork;
+}
+
+async function recordRequest(routes: Routes, c: Context, { store, work }: Given) {
 	const body = await parseViewerJsonBody(c);
 	const approvedRemotes = parseRemotes(body?.approved_remotes ?? []);
 	if (!approvedRemotes) throw new Refused("invalid_remote");
-	const { setup, group } = await setupFor(routes, c);
+	const { setup, group } = await setupFor(routes, c, work);
 	const { projectName, scopeId, saved, sent } = setup;
 	if (!saved) throw new Refused("access_not_saved");
 	await requireOnlyProject(group, setup);
 	const proposal = { projectName, scopeId, approvedRemotes };
-	return { body, proposal, saved, sent, target: group.target, store: store() };
+	return { body, proposal, saved, sent, target: { ...group.target, work }, store: store() };
 }
 
 const RECORD_REFUSALS = {
@@ -299,7 +319,7 @@ const RECORD_REFUSALS = {
 function recordFailure(error: unknown): never {
 	if ((error as Error | null)?.message === "project_space_scope_not_found")
 		throw new Refused("space_not_found");
-	if (!(error instanceof RemoteCoordinatorRequestError)) throw error;
+	if (isRequestLimit(error) || !(error instanceof RemoteCoordinatorRequestError)) throw error;
 	if (error.code === "project_space_scope_not_found") throw new Refused("space_not_found");
 	throw error.status >= 400 && error.status < 500 ? new Refused("refused") : error;
 }
@@ -310,22 +330,27 @@ const recordedEarlier = ({ savedRemotes }: { savedRemotes: string[] }) => ({
 	approved_remotes: savedRemotes,
 });
 
-async function previewRecord(routes: Routes, c: Context, store: StoreFactory): Promise<object> {
-	const request = await recordRequest(routes, c, store);
+async function previewRecord(routes: Routes, c: Context, given: Given): Promise<object> {
+	const request = await recordRequest(routes, c, given);
 	const { proposal, saved, sent, target } = request;
-	const result = await previewNewSpaceRecord(request.store.db, target, proposal, {
-		saved,
-		sent,
-		readContext: () => request.store.ownershipFilterContext(),
-	}).catch(recordFailure);
+	// Safe to repeat: it writes nothing new, and asks about an earlier write with that write's ID.
+	const result = await given.work
+		.send(() =>
+			previewNewSpaceRecord(request.store.db, target, proposal, {
+				saved,
+				sent,
+				readContext: () => request.store.ownershipFilterContext(),
+			}),
+		)
+		.catch(recordFailure);
 	if (result === "recorded") return { result };
 	if (typeof result === "string") throw new Refused(RECORD_REFUSALS[result]);
 	if ("savedRemotes" in result) return recordedEarlier(result);
 	return { preview: withUncountedEvidence(result, request.store) };
 }
 
-async function writeNewRecord(routes: Routes, c: Context, store: StoreFactory): Promise<object> {
-	const request = await recordRequest(routes, c, store);
+async function writeNewRecord(routes: Routes, c: Context, given: Given): Promise<object> {
+	const request = await recordRequest(routes, c, given);
 	const { body, proposal, saved, sent, target } = request;
 	const reviewDigest = body?.review_digest;
 	if (typeof reviewDigest !== "string" || !reviewDigest) throw new Refused("invalid_input");
@@ -343,13 +368,17 @@ async function writeNewRecord(routes: Routes, c: Context, store: StoreFactory): 
 export function newProjectRoutes(getStore: StoreFactory, options: SpaceAccessRouteOptions = {}) {
 	const app = new Hono();
 	const routes: Routes = {
-		coordinator: () => coordinatorFor(getStore, options),
+		coordinator: (work) => coordinatorFor(getStore, options, work),
 		setups: new Map(),
 	};
-	app.post(NEW_PROJECT_PATH, (c) => answer(c, () => start(routes, c)));
-	app.post(`${SETUP}/preview`, (c) => answer(c, () => previewAccess(routes, c)));
-	app.post(`${SETUP}/access`, (c) => answer(c, () => saveAccess(routes, c)));
-	app.post(`${SETUP}/record/preview`, (c) => answer(c, () => previewRecord(routes, c, getStore)));
-	app.post(`${SETUP}/record`, (c) => answer(c, () => writeNewRecord(routes, c, getStore)));
+	app.post(NEW_PROJECT_PATH, (c) => answer(c, (work) => start(routes, c, work)));
+	app.post(`${SETUP}/preview`, (c) => answer(c, (work) => previewAccess(routes, c, work)));
+	app.post(`${SETUP}/access`, (c) => answer(c, (work) => saveAccess(routes, c, work)));
+	app.post(`${SETUP}/record/preview`, (c) =>
+		answer(c, (work) => previewRecord(routes, c, { store: getStore, work })),
+	);
+	app.post(`${SETUP}/record`, (c) =>
+		answer(c, (work) => writeNewRecord(routes, c, { store: getStore, work })),
+	);
 	return app;
 }

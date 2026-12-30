@@ -2,10 +2,12 @@ import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("../lib/notice", () => ({ showGlobalNotice: vi.fn() }));
 vi.mock("../components/primitives/radix-dialog", () => ({
 	RadixDialog: ({ children }: { children: preact.ComponentChildren }) => <div>{children}</div>,
 }));
 
+import { showGlobalNotice } from "../lib/notice";
 import { SpaceAccessDialog } from "./space-access-dialog";
 
 const SPACE = "/api/sync/space-access/group-a/space-1";
@@ -77,18 +79,26 @@ const TEAM_VIEW = {
 	people: [],
 	withoutOwner: [],
 };
+const WORK = "/api/sync/admin-work";
+const LIMIT = "The coordinator limits how many requests a device can send in a minute.";
 const refusal = (detail: string) => Response.json({ detail }, { status: 409 });
 
 let mount: HTMLDivElement;
 let included: boolean;
 let sent: Array<[string, Record<string, unknown>]>;
 let answers: Record<string, () => Response | Promise<Response>>;
+/** Every request except the questions about progress, with what ends it. */
+let requests: Array<[string, AbortSignal | null | undefined]>;
 const onClose = vi.fn();
+const onSaved = vi.fn();
 
 beforeEach(async () => {
 	included = false;
 	sent = [];
+	requests = [];
 	onClose.mockReset();
+	onSaved.mockReset();
+	vi.mocked(showGlobalNotice).mockReset();
 	const devices = () => ACCESS.devices.map((row) => ({ ...row, needsReview: !included }));
 	answers = {
 		[SPACE]: () => Response.json({ ...ACCESS, devices: devices() }),
@@ -106,6 +116,8 @@ beforeEach(async () => {
 		"fetch",
 		vi.fn(async (path: string, init?: RequestInit) => {
 			if (init?.method === "POST") sent.push([path, JSON.parse(String(init.body))]);
+			if (path.startsWith(WORK)) return answers[WORK]?.() ?? Response.json({ progress: null });
+			requests.push([path, init?.signal]);
 			return answers[path]?.() ?? new Response("", { status: 404 });
 		}),
 	);
@@ -113,7 +125,7 @@ beforeEach(async () => {
 	document.body.append(mount);
 	const target = { groupId: "group-a", spaceId: "space-1", name: "Team code" };
 	await act(async () => {
-		render(<SpaceAccessDialog onClose={onClose} onSaved={vi.fn()} target={target} />, mount);
+		render(<SpaceAccessDialog onClose={onClose} onSaved={onSaved} target={target} />, mount);
 	});
 	await settle();
 	await act(async () => mount.querySelectorAll<HTMLInputElement>("fieldset input")[1]?.click());
@@ -401,5 +413,138 @@ describe("an unknown Team outcome later in the dialog", () => {
 		await click("Include in Team");
 		await click("Save access");
 		expect(mount.querySelector('[role="status"]')?.textContent).toBe("Access saved.");
+	});
+});
+
+describe("while the coordinator limits requests", () => {
+	const limited = () =>
+		Response.json({ error: "space_access_rate_limited", detail: LIMIT }, { status: 429 });
+	const last = () => requests.at(-1) as (typeof requests)[number];
+
+	/** The page asks every two seconds. */
+	async function askForProgress() {
+		await act(async () => void (await vi.advanceTimersByTimeAsync(2_500)));
+	}
+	/** Presses the button whose request to this path waits. Returns what answers that request. */
+	async function pressAndWait(label: string, path: string) {
+		let answer: (response: Response) => void = () => {};
+		answers[path] = () => new Promise((resolve) => (answer = resolve));
+		answers[WORK] = () =>
+			Response.json({
+				progress: { step: null, done: 0, total: 0, isWaiting: true, requests: 3 },
+			});
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		await click(label);
+		expect(last()[0]).toBe(path);
+		await askForProgress();
+		expect(text()).toContain(LIMIT);
+		expect(button("Close")?.disabled).toBe(false);
+		return async (response: Response) => {
+			answer(response);
+			await settle();
+		};
+	}
+	const closeDialog = async () => {
+		await act(async () => button("Close")?.click());
+		expect(onClose).toHaveBeenCalledOnce();
+		act(() => render(null, mount));
+	};
+	afterEach(() => void vi.useRealTimers());
+
+	it.each([
+		["opening the Team", INCLUDE, TEAM, () => Response.json(TEAM_VIEW)],
+		["the Team's review", INCLUDE, `${TEAM}/preview`, () => Response.json(TEAM_PREVIEW)],
+	])("sends nothing after closing during %s", async (_what, label, path, late) => {
+		const answer = await pressAndWait(label, path);
+		await closeDialog();
+		expect(last()[1]?.aborted).toBe(true);
+
+		await answer(late());
+		expect(last()[0]).toBe(path);
+		expect(showGlobalNotice).not.toHaveBeenCalled();
+	});
+
+	it("sends nothing after closing during the Team's save, not even the Space's review", async () => {
+		await click(INCLUDE);
+		const answer = await pressAndWait("Include in Team", `${TEAM}/commit`);
+		await closeDialog();
+		expect(last()[1]?.aborted).toBe(true);
+
+		await answer(Response.json({ saved: true, ownEntriesDone: true, ownEntriesUnread: [] }));
+		expect(last()[0]).toBe(`${TEAM}/commit`);
+		expect(showGlobalNotice).toHaveBeenCalledExactlyOnceWith(UNKNOWN, "warning");
+		expect(onSaved).toHaveBeenCalledOnce();
+	});
+
+	it("stops saying that it waits once the Team is saved and the Space is under review", async () => {
+		await click(INCLUDE);
+		const answer = await pressAndWait("Include in Team", `${TEAM}/commit`);
+		answers[`${SPACE}/preview`] = () => new Promise(() => {});
+		await answer(Response.json({ saved: true, ownEntriesDone: true, ownEntriesUnread: [] }));
+		expect(last()[0]).toBe(`${SPACE}/preview`);
+		expect(text()).toContain(INCLUDED);
+		expect(text()).not.toContain(LIMIT);
+		expect(button("Close")?.disabled).toBe(true);
+	});
+
+	it("can't be closed any more once the Team's save goes on", async () => {
+		await click(INCLUDE);
+		await pressAndWait("Include in Team", `${TEAM}/commit`);
+		answers[WORK] = () =>
+			Response.json({
+				progress: { step: null, done: 0, total: 0, isWaiting: false, requests: 4 },
+			});
+		await askForProgress();
+		expect(button("Close")?.disabled).toBe(true);
+	});
+
+	it("goes on to the Space as soon as the Team is saved, without reading the Team again", async () => {
+		await click(INCLUDE);
+		const before = requests.length;
+		await click("Include in Team");
+		expect(requests.slice(before).map(([path]) => path)).toEqual([
+			`${TEAM}/commit`,
+			`${SPACE}/preview`,
+		]);
+	});
+
+	it("leaves no doubt about the Team when its save gives up, because nothing was saved", async () => {
+		await click(INCLUDE);
+		answers[`${TEAM}/commit`] = limited;
+		await click("Include in Team");
+		expect(alert()).toBe(LIMIT);
+		await click("Back");
+		expect(text()).toContain("Not reviewed in their Team");
+		expect(text()).not.toContain("Couldn't confirm that");
+	});
+
+	it("keeps the Team's outcome while the Space's save waits and after it gives up", async () => {
+		await click(INCLUDE);
+		await click("Include in Team");
+		const answer = await pressAndWait("Save access", `${SPACE}/commit`);
+		expect(text()).toContain(INCLUDED);
+
+		await answer(limited());
+		expect(alert()).toBe(`${INCLUDED} For this Space: ${LIMIT}`);
+	});
+
+	it("keeps the Team's outcome when the Space's review gives up", async () => {
+		await click(INCLUDE);
+		answers[`${SPACE}/preview`] = limited;
+		await click("Include in Team");
+		expect(alert()).toBe(`${INCLUDED} For this Space: ${LIMIT}`);
+	});
+
+	it("sends nothing after closing during the Space's save", async () => {
+		await click(INCLUDE);
+		await click("Include in Team");
+		await pressAndWait("Save access", `${SPACE}/commit`);
+		await closeDialog();
+		expect(last()).toMatchObject([`${SPACE}/commit`, { aborted: true }]);
+		expect(showGlobalNotice).toHaveBeenCalledExactlyOnceWith(
+			"Couldn't confirm that the change to Space Team code was saved. Check the Space on the Sharing tab.",
+			"warning",
+		);
+		expect(onSaved).toHaveBeenCalledOnce();
 	});
 });

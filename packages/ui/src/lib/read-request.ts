@@ -43,6 +43,8 @@ export function waitForAbort<T>(operation: Promise<T>, signal: AbortSignal): Pro
 export interface ReadDeadline {
 	abort: (reason?: unknown) => void;
 	dispose: () => void;
+	/** Starts the time again. */
+	restart: (timeoutMs: number) => void;
 	signal: AbortSignal;
 }
 
@@ -57,16 +59,19 @@ export function createReadDeadline(
 	} else {
 		parentSignal?.addEventListener("abort", abortFromParent, { once: true });
 	}
-	const timeoutId = window.setTimeout(
-		() => controller.abort(new ReadTimeoutError(timeoutMs)),
-		timeoutMs,
-	);
+	const start = (ms: number) =>
+		window.setTimeout(() => controller.abort(new ReadTimeoutError(ms)), ms);
+	let timeoutId = start(timeoutMs);
 	return {
 		abort: (reason = new DOMException("The request was aborted", "AbortError")) =>
 			controller.abort(reason),
 		dispose: () => {
 			window.clearTimeout(timeoutId);
 			parentSignal?.removeEventListener("abort", abortFromParent);
+		},
+		restart: (ms) => {
+			window.clearTimeout(timeoutId);
+			timeoutId = start(ms);
 		},
 		signal: controller.signal,
 	};

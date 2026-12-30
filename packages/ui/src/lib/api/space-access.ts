@@ -1,7 +1,8 @@
 /* Viewer calls for who has access to a Space in a group whose Spaces the coordinator manages.
  * A refusal carries the server's own sentence, which the dialog shows as it is. */
 
-import { createReadDeadline, waitForAbort } from "../read-request";
+import { DEFAULT_READ_DEADLINE_MS, waitForAbort } from "../read-request";
+import { type Follow, followWork } from "./admin-work";
 import { readJsonPayload } from "./internal";
 
 const PATH = "/api/sync/space-access";
@@ -208,27 +209,36 @@ function isPreview(value: Partial<SpaceAccessPreview>): value is SpaceAccessPrev
 	);
 }
 
-/** `deadlineMs` covers the answer and the reading of its body. */
-async function answerFrom<T>(url: string, init: RequestInit = {}, deadlineMs?: number) {
-	const deadline = createReadDeadline(deadlineMs, init.signal);
-	try {
-		const { signal } = deadline;
-		const response = await waitForAbort(fetch(url, { ...init, signal }), signal);
-		const { payload } = await waitForAbort(readJsonPayload<T>(response), signal);
-		return { response, payload };
-	} finally {
-		deadline.dispose();
-	}
+interface RequestOptions {
+	/** For the answer and the reading of its body, until the server says how far it is. */
+	deadlineMs?: number;
+	follow?: Follow;
 }
+
+const answerFrom = <T>(
+	url: string,
+	init: RequestInit,
+	{ deadlineMs = DEFAULT_READ_DEADLINE_MS, follow = {} }: RequestOptions,
+) =>
+	followWork(
+		async ({ headers, signal }) => {
+			const sent = { ...init, headers: { ...init.headers, ...headers }, signal };
+			const response = await waitForAbort(fetch(url, sent), signal);
+			const { payload } = await waitForAbort(readJsonPayload<T>(response), signal);
+			return { response, payload };
+		},
+		follow,
+		deadlineMs,
+	);
 
 export async function request<T>(
 	url: string,
 	failure: string,
-	init?: RequestInit,
-	deadlineMs?: number,
+	init: RequestInit = {},
+	options: RequestOptions = {},
 ): Promise<T> {
 	type Answer = T & { detail?: unknown; projects?: unknown; error?: unknown };
-	const answer = await answerFrom<Answer>(url, init, deadlineMs).catch(() => {
+	const answer = await answerFrom<Answer>(url, init, options).catch(() => {
 		throw new SpaceAccessError(failure);
 	});
 	const { response, payload } = answer;
@@ -252,13 +262,13 @@ const spacePath = ({ groupId, spaceId }: ManagedSpace) =>
 
 /** Empty on a device that can't change access. */
 export async function loadManagedSpaces(signal?: AbortSignal): Promise<ManagedSpace[]> {
-	const body = await request<{ spaces?: unknown }>(PATH, "", { signal });
+	const body = await request<{ spaces?: unknown }>(PATH, "", {}, { follow: { signal } });
 	return Array.isArray(body.spaces) ? (body.spaces as ManagedSpace[]) : [];
 }
 
-export async function loadSpaceAccess(space: ManagedSpace, signal?: AbortSignal) {
+export async function loadSpaceAccess(space: ManagedSpace, follow?: Follow) {
 	const failure = "Couldn't load who has access to this Space.";
-	const body = await request<Partial<SpaceAccess>>(spacePath(space), failure, { signal });
+	const body = await request<Partial<SpaceAccess>>(spacePath(space), failure, {}, { follow });
 	const lists = [body.devices, body.teams, body.people];
 	const complete = typeof body.inventory === "string" && lists.every(Array.isArray);
 	if (typeof body.revision !== "number" || !complete) throw new SpaceAccessError(failure);
@@ -266,23 +276,32 @@ export async function loadSpaceAccess(space: ManagedSpace, signal?: AbortSignal)
 }
 
 /** Reviews a change at this address, which is a Space's or a new Project's. */
-export async function previewAccessAt(url: string, edit: SpaceAccessEdit) {
+export async function previewAccessAt(url: string, edit: SpaceAccessEdit, follow?: Follow) {
 	const failure = "Couldn't review the change. Nothing was saved.";
 	type Answer = Partial<SpaceAccessPreview>;
-	const body = await request<Answer>(url, failure, post(edit), REVIEW_DEADLINE_MS);
+	const body = await request<Answer>(url, failure, post(edit), {
+		deadlineMs: REVIEW_DEADLINE_MS,
+		follow,
+	});
 	if (!isPreview(body)) throw new SpaceAccessError(failure);
 	return body;
 }
 
-export async function commitAccessAt(url: string, change: SpaceAccessCommit) {
+export async function commitAccessAt(url: string, change: SpaceAccessCommit, follow?: Follow) {
 	const failure = "Couldn't confirm the change. Reload the page to see who has access now.";
-	const saved = await request<{ revision?: unknown }>(url, failure, post(change), SAVE_DEADLINE_MS);
+	const saved = await request<{ revision?: unknown }>(url, failure, post(change), {
+		deadlineMs: SAVE_DEADLINE_MS,
+		follow,
+	});
 	// A success that isn't the server's own, such as a proxy's page, says nothing about the save.
 	if (saved.revision !== change.revision + 1) throw new SpaceAccessError(failure);
 }
 
-export const previewSpaceAccess = (space: ManagedSpace, edit: SpaceAccessEdit) =>
-	previewAccessAt(`${spacePath(space)}/preview`, edit);
+export const previewSpaceAccess = (space: ManagedSpace, edit: SpaceAccessEdit, follow?: Follow) =>
+	previewAccessAt(`${spacePath(space)}/preview`, edit, follow);
 
-export const commitSpaceAccess = (space: ManagedSpace, change: SpaceAccessCommit) =>
-	commitAccessAt(`${spacePath(space)}/commit`, change);
+export const commitSpaceAccess = (
+	space: ManagedSpace,
+	change: SpaceAccessCommit,
+	follow?: Follow,
+) => commitAccessAt(`${spacePath(space)}/commit`, change, follow);

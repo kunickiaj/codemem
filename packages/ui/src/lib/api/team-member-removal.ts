@@ -2,6 +2,7 @@
  * coordinator group is a conflict. Answers are checked before use, and only
  * known error codes reach the UI. */
 
+import { type Follow, followWork } from "./admin-work";
 import { fetchJson, readJsonPayload } from "./internal";
 import {
 	isOwnEntries,
@@ -30,6 +31,7 @@ export const TEAM_MEMBER_REMOVAL_ERROR_CODES = [
 	"invitations_unavailable",
 	"removal_preview_stale",
 	"coordinator_unavailable",
+	"rate_limited",
 	"team_member_removal_failed",
 ] as const;
 
@@ -102,18 +104,22 @@ function failed(status: number): never {
 	throw new TeamMemberRemovalApiError(status, "team_member_removal_failed");
 }
 
-async function post(path: string, body: unknown): Promise<unknown> {
-	let response: Response;
-	try {
-		response = await fetch(path, {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(body),
-		});
-	} catch {
-		failed(0);
-	}
-	const { payload } = await readJsonPayload<unknown>(response);
+const DEADLINE_MS = 90_000;
+
+async function post(path: string, body: unknown, follow: Follow = {}): Promise<unknown> {
+	const { response, payload } = await followWork(
+		async ({ headers, signal }) => {
+			const sent = await fetch(path, {
+				method: "POST",
+				headers: { "Content-Type": "application/json", ...headers },
+				body: JSON.stringify(body),
+				signal,
+			});
+			return { response: sent, ...(await readJsonPayload<unknown>(sent)) };
+		},
+		follow,
+		DEADLINE_MS,
+	).catch(() => failed(0));
 	if (!response.ok) {
 		const code = isObject(payload) && typeof payload.error === "string" ? payload.error : "";
 		throw new TeamMemberRemovalApiError(
@@ -145,13 +151,12 @@ function parseInvitationResults(value: unknown): TeamMemberRemovalCommit["invita
 }
 
 /** Reviews removing the person: their devices, the Team's pending invitations and a digest. */
-export async function previewTeamMemberRemoval(input: {
-	teamId: string;
-	identityId: string;
-}): Promise<TeamMemberRemovalPreview> {
-	const payload = await post(`${teamPath(input.teamId)}/member-removals/preview`, {
-		identityId: input.identityId,
-	});
+export async function previewTeamMemberRemoval(
+	input: { teamId: string; identityId: string },
+	follow?: Follow,
+): Promise<TeamMemberRemovalPreview> {
+	const { teamId, identityId } = input;
+	const payload = await post(`${teamPath(teamId)}/member-removals/preview`, { identityId }, follow);
 	if (
 		!isObject(payload) ||
 		payload.state !== "ready" ||
@@ -214,30 +219,33 @@ function parseCommit(payload: unknown): TeamMemberRemovalCommit {
 }
 
 /** Removes the person if the reviewed preview is unchanged, and revokes the chosen invitations. */
-export async function commitTeamMemberRemoval(input: {
-	teamId: string;
-	identityId: string;
-	expectedDigest: string;
-	revokeInvitationIds: string[];
-	ownEntryDecisions?: OwnEntryDecision[];
-}): Promise<TeamMemberRemovalCommit> {
-	const payload = await post(`${teamPath(input.teamId)}/member-removals/commit`, {
+export async function commitTeamMemberRemoval(
+	input: {
+		teamId: string;
+		identityId: string;
+		expectedDigest: string;
+		revokeInvitationIds: string[];
+		ownEntryDecisions?: OwnEntryDecision[];
+	},
+	follow?: Follow,
+): Promise<TeamMemberRemovalCommit> {
+	const body = {
 		identityId: input.identityId,
 		expectedDigest: input.expectedDigest,
 		revokeInvitationIds: input.revokeInvitationIds,
 		...(input.ownEntryDecisions ? { ownEntryDecisions: input.ownEntryDecisions } : {}),
-	});
+	};
+	const payload = await post(`${teamPath(input.teamId)}/member-removals/commit`, body, follow);
 	return parseCommit(payload);
 }
 
 /** Retries revoking invitations whose revoke failed. Only ones still pending are revoked. */
-export async function retryTeamInvitationRevokes(input: {
-	teamId: string;
-	inviteIds: string[];
-}): Promise<TeamMemberRemovalCommit["invitations"]> {
-	const payload = await post(`${teamPath(input.teamId)}/invitations/revoke`, {
-		inviteIds: input.inviteIds,
-	});
+export async function retryTeamInvitationRevokes(
+	input: { teamId: string; inviteIds: string[] },
+	follow?: Follow,
+): Promise<TeamMemberRemovalCommit["invitations"]> {
+	const { teamId, inviteIds } = input;
+	const payload = await post(`${teamPath(teamId)}/invitations/revoke`, { inviteIds }, follow);
 	if (!isObject(payload) || payload.state !== "revoked") failed(200);
 	const invitations = parseInvitationResults(payload.invitations);
 	if (!invitations) failed(200);

@@ -3,6 +3,7 @@
  * preview needs, compute it, and write the change for the revision and recipients it showed.
  */
 import { randomUUID } from "node:crypto";
+import type { AdminWork } from "./admin-work.js";
 import {
 	coordinatorListDevicesAction,
 	coordinatorListScopeMembershipsAction,
@@ -37,6 +38,8 @@ export interface ProjectRecordAdminTarget {
 	remoteUrl: string;
 	adminSecret: string;
 	groupId: string;
+	/** The change that the requests belong to. They don't wait, and none is sent once it stopped. */
+	work?: AdminWork;
 }
 
 /** The coordinator has no active Space by this id. `scopeId` names which one. */
@@ -60,6 +63,11 @@ export type ProjectRecordWriteResult =
 	/** The group manages access, and this write doesn't check it. A newer codemem does. */
 	| "update_required";
 
+async function listMemberships(target: ProjectRecordAdminTarget, scopeId: string) {
+	target.work?.countRequest();
+	return coordinatorListScopeMembershipsAction({ ...target, scopeId });
+}
+
 /**
  * Memberships of the Spaces this device's memories of the Project sit in beyond the old and new
  * ones, as before a first record. A Space whose memberships fail to read is reported, so the
@@ -70,7 +78,7 @@ async function sourceSpaceMemberships(
 	scopeIds: readonly string[],
 ): Promise<{ memberships: CoordinatorScopeMembership[]; unreadableScopeIds: string[] }> {
 	const reads = await Promise.allSettled(
-		scopeIds.map((scopeId) => coordinatorListScopeMembershipsAction({ ...target, scopeId })),
+		scopeIds.map((scopeId) => listMemberships(target, scopeId)),
 	);
 	return {
 		memberships: reads.flatMap((read) => (read.status === "fulfilled" ? read.value : [])),
@@ -86,10 +94,12 @@ export async function readProjectRecordEvidence(
 ): Promise<ProjectRecordEvidence> {
 	const { projectName } = proposal;
 	// Read before the members, so a later change of access shows as another revision.
+	target.work?.countRequest();
 	const { records, lastChange, accessRevisions } = await coordinatorReadProjectSpaceAction({
 		...target,
 		projectName,
 	});
+	target.work?.countRequest();
 	const scopes = await coordinatorListScopesAction({ ...target, includeInactive: true });
 	// An older coordinator may list a Space with a reserved ID, which no Project may enter.
 	const usable = scopes.filter((scope) => !isReservedSpaceId(scope.scope_id));
@@ -100,9 +110,7 @@ export async function readProjectRecordEvidence(
 		(scopeId): scopeId is string => !!scopeId,
 	);
 	const memberships = (
-		await Promise.all(
-			affected.map((scopeId) => coordinatorListScopeMembershipsAction({ ...target, scopeId })),
-		)
+		await Promise.all(affected.map((scopeId) => listMemberships(target, scopeId)))
 	).flat();
 	const listed = new Set(scopes.map((scope) => scope.scope_id));
 	const extras = proposal.extraSourceScopeIds ?? [];
@@ -117,6 +125,7 @@ export async function readProjectRecordEvidence(
 			(scopeId) => listed.has(scopeId) && !affected.includes(scopeId),
 		),
 	);
+	target.work?.countRequest();
 	const devices = await coordinatorListDevicesAction({ ...target, includeDisabled: true });
 	const localDeviceId =
 		(db.prepare("SELECT device_id FROM sync_device LIMIT 1").pluck().get() as string | undefined) ??
@@ -282,6 +291,8 @@ export async function writeRecord(
 	change: RecordWrite,
 	effectId = `project-record:${randomUUID()}`,
 ): Promise<ProjectRecordWriteResult> {
+	// Outside of the try, because a write that was never sent isn't an unconfirmed one.
+	target.work?.countRequest();
 	try {
 		return await coordinatorSetProjectSpaceAction({ ...target, ...change, effectId });
 	} catch (error) {

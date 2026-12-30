@@ -2,6 +2,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useId, useMemo, useRef, useState } from "preact/hooks";
 import { DialogCloseButton } from "../components/primitives/dialog-close-button";
 import { RadixDialog } from "../components/primitives/radix-dialog";
+import type { Follow, WorkProgress } from "../lib/api/admin-work";
 import {
 	type AddedTeam,
 	commitSpaceAccess,
@@ -15,7 +16,9 @@ import {
 	SpaceAccessError,
 	type SpaceAccessPreview,
 } from "../lib/api/space-access";
+import { showGlobalNotice } from "../lib/notice";
 import { AddPeoplePicker } from "./add-people-picker";
+import { AdminWorkProgress, useAdminWork } from "./admin-work-progress";
 import {
 	IncludeInTeam,
 	outcomeText,
@@ -67,9 +70,9 @@ const messageFor = (error: unknown) =>
 
 /** The calls behind the steps. It has to keep its identity, or the steps start again. */
 export interface AccessCalls {
-	load(signal: AbortSignal): Promise<SpaceAccess>;
-	preview(edit: SpaceAccessEdit): Promise<SpaceAccessPreview>;
-	commit(change: SpaceAccessCommit): Promise<void>;
+	load(follow: Follow): Promise<SpaceAccess>;
+	preview(edit: SpaceAccessEdit, follow: Follow): Promise<SpaceAccessPreview>;
+	commit(change: SpaceAccessCommit, follow: Follow): Promise<void>;
 }
 
 /** What the Team saves came to, before anything that is said about the Space's change. */
@@ -108,22 +111,24 @@ const firstChoice = (space: SpaceAccess, teamOutcomes: readonly TeamOutcome[]): 
  * The step, which starts with reading who has access. `reload` starts again. What the Team saves
  * came to stays, because reading the Space doesn't settle it.
  */
-function useSteps(calls: AccessCalls) {
+function useSteps(calls: AccessCalls, { run, stop }: ReturnType<typeof useAdminWork>) {
 	const [step, setStep] = useState<Step>({ name: "loading" });
 	const [start, setStart] = useState<Pick<Choices, "teamOutcomes">>({ teamOutcomes: [] });
 	useEffect(() => {
-		const read = new AbortController();
+		let isCurrent = true;
 		setStep({ name: "loading" });
-		void calls.load(read.signal).then(
+		void run(calls.load).then(
 			(space) => {
-				if (read.signal.aborted) return;
-				setStep(firstChoice(space, start.teamOutcomes));
+				if (isCurrent) setStep(firstChoice(space, start.teamOutcomes));
 			},
 			(error) => {
-				if (!read.signal.aborted) setStep(failed(error, start.teamOutcomes));
+				if (isCurrent) setStep(failed(error, start.teamOutcomes));
 			},
 		);
-		return () => read.abort();
+		return () => {
+			isCurrent = false;
+			stop();
+		};
 	}, [calls, start]);
 	const reload = ({ teamOutcomes }: Failed) => setStart({ teamOutcomes });
 	return { step, setStep, reload };
@@ -148,17 +153,20 @@ function afterTeamSave(step: Review, outcome: TeamOutcome): Review {
 }
 
 export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
-	const { step, setStep, reload } = useSteps(calls);
+	const adminWork = useAdminWork();
+	const { run: runWork } = adminWork;
+	const { step, setStep, reload } = useSteps(calls, adminWork);
 	const [busy, setBusy] = useState<false | "reviewing" | "saving">(false);
-	const [savingTeam, setSavingTeam] = useState(false);
+	const [savingTeam, setSavingTeam] = useState<TeamOutcome | null>(null);
+	const [teamProgress, setTeamProgress] = useState<WorkProgress | null>(null);
 	const run = async (
 		doing: "reviewing" | "saving",
 		{ teamOutcomes }: Choices,
-		work: () => Promise<Step>,
+		work: (follow: Follow) => Promise<Step>,
 	) => {
 		setBusy(doing);
 		try {
-			setStep(await work());
+			setStep(await runWork(work));
 		} catch (error) {
 			setStep(failed(error, teamOutcomes));
 		} finally {
@@ -176,8 +184,8 @@ export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 		identityIds: [...chosen.identityIds],
 	});
 	const review = (choices: Choices, addedPerson?: DeviceLabel) =>
-		run("reviewing", choices, async () => {
-			const preview = await calls.preview(editOf(choices));
+		run("reviewing", choices, async (follow) => {
+			const preview = await calls.preview(editOf(choices), follow);
 			return { ...choices, name: "review", preview, addedPerson };
 		});
 	/** Another version of the change in the review. Only its own review allows a save. */
@@ -188,17 +196,21 @@ export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 	return {
 		step,
 		setStep,
-		busy: busy !== false || savingTeam,
+		busy: busy !== false || savingTeam !== null,
+		savingTeam,
 		setSavingTeam,
 		saving: busy === "saving",
 		reload,
 		review,
 		reviewAgain,
+		/** Of the Space's request, or the Team's while a device is being included. */
+		progress: adminWork.progress ?? teamProgress,
+		setTeamProgress,
 		save: (review: Review, adminDevicesUpgraded: boolean) =>
-			run("saving", review, async () => {
+			run("saving", review, async (follow) => {
 				const { digest, projectsDigest } = review.preview;
 				const reviewed = { digest, projectsDigest, adminDevicesUpgraded };
-				await calls.commit({ ...editOf(review), ...reviewed });
+				await calls.commit({ ...editOf(review), ...reviewed }, follow);
 				onSaved();
 				return { name: "saved", teamOutcomes: review.teamOutcomes };
 			}),
@@ -206,6 +218,19 @@ export function useSpaceAccess(calls: AccessCalls, onSaved: () => void) {
 }
 
 type Flow = ReturnType<typeof useSpaceAccess>;
+
+/**
+ * For a dialog that closes. A save that waited may be under way again by then, so the page says what
+ * it doesn't know, in place of the dialog. Returns whether there was a save.
+ */
+export function leaveUnconfirmed({ saving, savingTeam }: Flow, spaceName: string): boolean {
+	if (!saving && !savingTeam) return false;
+	const unconfirmed = savingTeam
+		? outcomeText(savingTeam)
+		: `Couldn't confirm that the change to Space ${spaceName} was saved. Check the Space on the Sharing tab.`;
+	showGlobalNotice(unconfirmed, "warning");
+	return true;
+}
 
 function toggled(ids: ReadonlySet<string>, id: string): Set<string> {
 	const next = new Set(ids);
@@ -681,6 +706,7 @@ function ReviewStep({ step, flow }: { step: Review; flow: Flow }) {
 				void flow.reviewAgain(afterTeamSave(step, outcome));
 			}}
 			onSaving={flow.setSavingTeam}
+			onProgress={flow.setTeamProgress}
 		/>
 	);
 }
@@ -827,17 +853,20 @@ export function SpaceAccessDialog({
 }) {
 	const calls = useMemo<AccessCalls>(
 		() => ({
-			load: (signal) => loadSpaceAccess(target, signal),
-			preview: (edit) => previewSpaceAccess(target, edit),
-			commit: (change) => commitSpaceAccess(target, change),
+			load: (follow) => loadSpaceAccess(target, follow),
+			preview: (edit, follow) => previewSpaceAccess(target, edit, follow),
+			commit: (change, follow) => commitSpaceAccess(target, change, follow),
 		}),
 		[target],
 	);
 	const flow = useSpaceAccess(calls, onSaved);
+	const isLocked = flow.busy && !flow.progress?.isWaiting;
 	const titleId = useId();
 	const close = () => {
 		// A save in progress is waited for, so that its result is seen.
-		if (!flow.busy) onClose();
+		if (isLocked) return;
+		if (leaveUnconfirmed(flow, target.name)) onSaved();
+		onClose();
 	};
 	return (
 		<RadixDialog
@@ -854,11 +883,12 @@ export function SpaceAccessDialog({
 			<div className="modal-card sync-dialog-card">
 				<div className="modal-header">
 					<h2 id={titleId}>Access to {target.name}</h2>
-					<DialogCloseButton ariaLabel="Close" disabled={flow.busy} onClick={close} />
+					<DialogCloseButton ariaLabel="Close" disabled={isLocked} onClick={close} />
 				</div>
 				<div aria-busy={flow.busy} className="modal-body">
 					{note}
 					<AccessSteps flow={flow} onInvite={onInvite} />
+					<AdminWorkProgress progress={flow.progress} />
 				</div>
 			</div>
 		</RadixDialog>

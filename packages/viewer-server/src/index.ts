@@ -38,6 +38,7 @@ import { accountLearningRoutes } from "./routes/account-learning.js";
 import { accountOperationRoutes } from "./routes/account-operations.js";
 import { accountOwnerRecoveryRoutes } from "./routes/account-owner-recovery.js";
 import { accountStatusRoutes } from "./routes/account-status.js";
+import { adminWorkRoutes } from "./routes/admin-work.js";
 import { adoptedRefusedAccessRoutes } from "./routes/adopted-refused-access.js";
 import type { CheckoutSnapshot } from "./routes/checkout-attempts.js";
 import { type CheckoutShadowOptions, checkoutShadowRoutes } from "./routes/checkout-shadow.js";
@@ -456,6 +457,7 @@ function registerTeamAdminRoutes(app: Hono, storeFactory: () => MemoryStore, opt
 	app.route("/", spaceAccessRoutes(storeFactory, options));
 	app.route("/", teamAccessRoutes(storeFactory, options));
 	app.route("/", newProjectRoutes(storeFactory, options));
+	app.route("/", adminWorkRoutes());
 }
 
 function registerViewerDeviceRemoval(

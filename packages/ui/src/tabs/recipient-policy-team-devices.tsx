@@ -3,7 +3,9 @@ import { Chip } from "../components/primitives/chip";
 import { DialogCloseButton } from "../components/primitives/dialog-close-button";
 import { RadixDialog } from "../components/primitives/radix-dialog";
 import * as api from "../lib/api";
+import type { WorkProgress } from "../lib/api/admin-work";
 import { SpaceAccessError } from "../lib/api/space-access";
+import { AdminWorkProgress, useAdminWork } from "./admin-work-progress";
 import {
 	ManagedTeamBody,
 	type ManagedTeamCalls,
@@ -273,12 +275,21 @@ const loadErrorCopy = (cause: unknown) =>
 	cause instanceof SpaceAccessError ? cause.message : ERROR_COPY.team_device_review_failed;
 
 /** Shown in place of a screen, while it loads and when it can't be loaded. */
-function WaitingBody({ error, onRetry }: { error: string; onRetry: () => void }) {
+function WaitingBody({
+	error,
+	onRetry,
+	progress,
+}: {
+	error: string;
+	onRetry: () => void;
+	progress: WorkProgress | null;
+}) {
 	return (
 		<div className="modal-body">
 			<p id="recipient-policy-team-devices-description" role={error ? "alert" : "status"}>
 				{error || "Loading devices…"}
 			</p>
+			<AdminWorkProgress progress={progress} />
 			{error ? (
 				<button className="settings-button" onClick={onRetry} type="button">
 					Try again
@@ -296,10 +307,12 @@ function useManagedScreen(props: TeamDevicesProps, review: TeamDeviceReview) {
 	const { teamId, onChanged, managedCalls = managedTeamCalls } = props;
 	const managed = useManagedTeam(teamId, managedCalls, onChanged);
 	const opened = useRef(0);
+	const opening = useAdminWork();
 	/** Set until it is known which screen to show, and when that can't be found out. */
 	const [waiting, setWaiting] = useState<{ error: string } | null>(null);
 	const reset = () => {
 		opened.current += 1;
+		opening.stop();
 		setWaiting(null);
 		review.reset();
 		managed.reset();
@@ -319,7 +332,7 @@ function useManagedScreen(props: TeamDevicesProps, review: TeamDeviceReview) {
 		};
 		const copyShown = showCopy();
 		try {
-			const team = await managedCalls.load(teamId);
+			const team = await opening.run((follow) => managedCalls.load(teamId, follow));
 			isSettled = true;
 			if (!isCurrent()) return;
 			setWaiting(null);
@@ -332,7 +345,7 @@ function useManagedScreen(props: TeamDevicesProps, review: TeamDeviceReview) {
 			else setWaiting({ error: loadErrorCopy(cause) });
 		}
 	};
-	return { managed, waiting, load, reset };
+	return { managed, waiting, progress: opening.progress, load, reset };
 }
 
 function DialogScreen({
@@ -348,7 +361,8 @@ function DialogScreen({
 }) {
 	const { managed, waiting } = screen;
 	const retry = () => void screen.load();
-	if (waiting) return <WaitingBody error={waiting.error} onRetry={retry} />;
+	if (waiting)
+		return <WaitingBody error={waiting.error} onRetry={retry} progress={screen.progress} />;
 	if (managed.team)
 		return (
 			<ManagedTeamBody onInvite={onInvite} onRetry={retry} state={managed} team={managed.team} />
@@ -364,11 +378,15 @@ function useTeamDevicesDialog(props: TeamDevicesProps) {
 	const { managed } = screen;
 	const trigger = useRef<HTMLButtonElement>(null);
 	// Only a save in progress holds the dialog open; a slow list load can be closed.
-	const saving = (review.busy && Boolean(review.pending)) || managed.saving;
+	const isSavingManaged = managed.saving && !managed.isWaiting;
+	const saving = (review.busy && Boolean(review.pending)) || isSavingManaged;
 	const close = () => {
 		if (saving) return;
+		// Stopped while it waited, so a part of it may be saved.
+		const mayHaveChanged = managed.saving;
 		setOpen(false);
 		screen.reset();
+		if (mayHaveChanged) void props.onChanged?.();
 	};
 	const openDialog = () => {
 		if (disabled) return;

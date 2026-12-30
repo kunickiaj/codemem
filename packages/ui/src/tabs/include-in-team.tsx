@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
+import type { WorkProgress } from "../lib/api/admin-work";
 import { SpaceAccessError, type SpaceAccessPreview } from "../lib/api/space-access";
+import { useAdminWork } from "./admin-work-progress";
 import {
 	type ManagedTeamCalls,
 	managedTeamCalls,
@@ -29,8 +31,10 @@ export const outcomeText = ({ device: { team, ...device }, isKnown }: TeamOutcom
 
 interface Props {
 	device: UnreviewedDevice;
-	/** Called before the Team's save is sent and after its outcome is passed on. */
-	onSaving: (saving: boolean) => void;
+	/** Called before the Team's save is sent, with what is known of it, and with null once it's passed on. */
+	onSaving: (unconfirmed: TeamOutcome | null) => void;
+	/** How far the Team's requests are, for the dialog to show. It can close while they wait. */
+	onProgress: (progress: WorkProgress | null) => void;
 	/** `triedSave`: the Space may need another review, whether or not the Team was saved. */
 	onBack: (triedSave: boolean, outcome?: TeamOutcome) => void;
 	onIncluded: (outcome: TeamOutcome) => void;
@@ -50,31 +54,39 @@ function useRecordedCalls(device: UnreviewedDevice) {
 			throw cause;
 		}
 	};
-	return { outcome, calls: { ...managedTeamCalls, commit } };
+	// The Space's review comes next and needs nothing of the Team, so a save isn't followed by a read.
+	const load: ManagedTeamCalls["load"] = async () => null;
+	return { outcome, calls: { ...managedTeamCalls, commit, load } };
 }
 
-export function IncludeInTeam({ device, onSaving, onBack, onIncluded }: Props) {
+export function IncludeInTeam({ device, onSaving, onProgress, onBack, onIncluded }: Props) {
 	const { deviceId, team } = device;
 	const { outcome, calls } = useRecordedCalls(device);
 	const state = useManagedTeam(team.teamId, calls);
+	const opening = useAdminWork();
 	const [loadError, setLoadError] = useState("");
 	const [triedSave, setTriedSave] = useState(false);
 	const heading = useRef<HTMLHeadingElement>(null);
 	const { setTeam, propose } = state;
+	const progress = opening.progress ?? state.progress;
+	useEffect(() => onProgress(progress), [progress]);
+	useEffect(() => () => onProgress(null), []);
 	useEffect(() => {
 		let isCurrent = true;
 		heading.current?.focus();
-		void managedTeamCalls.load(team.teamId).then(
-			(loaded) => {
-				if (!isCurrent) return;
-				setTeam(loaded);
-				if (loaded) void propose([{ deviceId, decision: "included" }]);
-				else setLoadError("The coordinator doesn't manage this Team.");
-			},
-			(cause) => {
-				if (isCurrent) setLoadError(messageFor(cause));
-			},
-		);
+		void opening
+			.run((follow) => managedTeamCalls.load(team.teamId, follow))
+			.then(
+				(loaded) => {
+					if (!isCurrent) return;
+					setTeam(loaded);
+					if (loaded) void propose([{ deviceId, decision: "included" }]);
+					else setLoadError("The coordinator doesn't manage this Team.");
+				},
+				(cause) => {
+					if (isCurrent) setLoadError(messageFor(cause));
+				},
+			);
 		return () => {
 			isCurrent = false;
 		};
@@ -84,11 +96,11 @@ export function IncludeInTeam({ device, onSaving, onBack, onIncluded }: Props) {
 	const back = () => onBack(triedSave, outcome.current);
 	/** The dialog stays open from before the request until the outcome is passed on. */
 	const save = async () => {
-		onSaving(true);
+		onSaving({ device, isKnown: false });
 		setTriedSave(true);
 		await state.save();
 		if (outcome.current?.isKnown) onIncluded(outcome.current);
-		onSaving(false);
+		onSaving(null);
 	};
 	/** The panel goes back by closing its review, which here leads to the Space's review. */
 	const setReview: typeof state.setReview = (next) =>
