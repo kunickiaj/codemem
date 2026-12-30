@@ -66,6 +66,8 @@ interface Memory {
 	withheldFrom: string[];
 	/** The peers that the author no longer sent this Project to when it wrote or forgot this version. */
 	filteredFrom: string[];
+	/** What each peer that the author stopped sending the Project to held then. Null means nothing. */
+	keptBy: Record<string, string | null>;
 	/** Whether this version was written or forgotten while no device reached the coordinator. */
 	duringOutage: boolean;
 	/** The devices that hold a planted second copy, with the text both copies had at that time. */
@@ -289,6 +291,7 @@ function writeVersion(ledger: Ledger, action: Extract<Action, { op: "write" | "e
 		deletedOn: [],
 		withheldFrom: outsiders(ledger, project).filter((outsider) => outsider !== device),
 		filteredFrom: filteredPeers(ledger, device, project),
+		keptBy: before?.keptBy ?? {},
 		duringOutage: !ledger.coordinatorReachable,
 		twiceOn: before?.twiceOn ?? {},
 		changedWhileTwice: Object.keys(before?.twiceOn ?? {}),
@@ -378,15 +381,25 @@ function notePlanted(memory: Memory, title: string, seen: Observation): void {
 		memory.twiceOn[device] ??= liveCopies(seen, device, title)[0]?.text ?? null;
 }
 
+/** Notes what a peer held when the author stopped sending the Project to it. */
+function noteFiltered(ledger: Ledger, title: string, seen: Observation): void {
+	const memory = ledger.memories[title];
+	if (!memory) return;
+	for (const peer of filteredPeers(ledger, memory.author, memory.project))
+		if (!(peer in memory.keptBy))
+			memory.keptBy[peer] = liveCopies(seen, peer, title)[0]?.text ?? null;
+}
+
 /**
  * Notes what later checks compare with: which devices know that a memory was forgotten, and what a
- * device held when its second copy was planted.
+ * device held when its second copy was planted or it was filtered.
  */
 export function noteSeen(ledger: Ledger, seen: Observation): void {
 	const { devices } = seen;
 	for (const [title, memory] of Object.entries(ledger.memories)) {
 		memory.key = devices[memory.author]?.memories[title]?.key ?? memory.key;
 		notePlanted(memory, title, seen);
+		noteFiltered(ledger, title, seen);
 		if (!memory.forgotten) continue;
 		for (const [device, { memories, deletions }] of Object.entries(devices)) {
 			const copy = memories[title];
@@ -423,6 +436,13 @@ const ALWAYS: Record<string, Check> = {
 			(forgotten ? [] : filteredFrom)
 				.filter((device) => liveCopies(seen, device, title).some((copy) => copy.text === text))
 				.map((device) => `${device} received "${text}"`),
+		),
+	"filtered-peer-keeps-its-copy": (ledger, seen) =>
+		memoriesOf(ledger).flatMap(([title, { keptBy, project }]) =>
+			Object.entries(keptBy)
+				.filter(([device, text]) => text !== null && isMember(ledger, device, project))
+				.filter(([device, text]) => liveCopies(seen, device, title)[0]?.text !== text)
+				.map(([device]) => `${device} lost or changed ${title}`),
 		),
 	"local-only-stays-with-its-author": (ledger, seen) =>
 		memoriesOf(ledger)

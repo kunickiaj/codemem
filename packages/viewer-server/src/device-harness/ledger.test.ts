@@ -254,6 +254,16 @@ describe("a Project that its author stopped sending to one peer", () => {
 		expect(broken(ledger, seen(ledger, { bix: copy() }))).toEqual([]);
 	});
 
+	it("breaks filtered-peer-keeps-its-copy when the peer gets the later deletion", () => {
+		const ledger = after(write, settle, filter);
+		noteSeen(ledger, seen(ledger, EVERYONE));
+		for (const action of [edit, forget, settle]) record(ledger, action);
+		expect(broken(ledger, seen(ledger, { bix: copy() }))).toEqual([]);
+		expect(broken(ledger, seen(ledger, {}))).toEqual(["filtered-peer-keeps-its-copy"]);
+		record(ledger, revoke);
+		expect(broken(ledger, seen(ledger, {}))).toEqual([]);
+	});
+
 	it("breaks filtered-project-stays-away when the peer gets a later version", () => {
 		const ledger = after(write, settle, filter, edit, settle);
 		const observation = seen(ledger, { ada: edited, bix: edited, cal: edited });

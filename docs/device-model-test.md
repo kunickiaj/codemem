@@ -80,13 +80,13 @@ Checked after every action:
 - The coordinator lists the members that its admin calls set.
 - A device stores one copy of a memory, unless the test planted a second one.
 - While a device holds a planted second copy in another Space, a change that could mean either copy alters neither.
-- A peer that the author stopped sending a Project to doesn't receive a later version.
+- A peer that the author stopped sending a Project to doesn't receive a later version. While it's a member, it keeps the copy it had, also when the author deletes the memory.
 
 Checked after `settle`, which starts every device and runs passes until nothing changes:
 
 - Only a Space's members, and the author, can read a memory.
 - A device outside the Space holds no copy of a memory whose author is still in the Team.
-- Every member holds the author's latest version. A device with a planted second copy is left out until that copy is removed. So is a peer that the author stopped sending the Project to, which keeps what it has, also when the author deletes the memory.
+- Every member holds the author's latest version. A device with a planted second copy is left out until that copy is removed. So is a peer that the author stopped sending the Project to.
 
 Checked instead after `settle` while no device reaches the coordinator:
 
