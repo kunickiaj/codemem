@@ -56,7 +56,9 @@ export const reviewJoinRequestHere = (input: Input<typeof coordinatorReviewJoinR
 	);
 
 export const grantDeviceHere = (input: Input<typeof coordinatorDirectGrantAction>) =>
-	withThisDeviceDb(true, (deviceDb) => coordinatorDirectGrantAction({ ...input, deviceDb }));
+	withThisDeviceDb({ warnsWithoutRecords: true }, (deviceDb) =>
+		coordinatorDirectGrantAction({ ...input, deviceDb }),
+	);
 
 export const updateScopeHere = (input: Input<typeof coordinatorUpdateScopeAction>) =>
 	withThisDeviceDb({ warnsWithoutRecords: input.status === "active" }, (deviceDb) =>
