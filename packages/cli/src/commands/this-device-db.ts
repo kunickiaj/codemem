@@ -19,7 +19,8 @@ type DeviceDb = ReturnType<typeof connectForWrite> | null;
  * Says so when there are no records to check against.
  */
 async function withThisDeviceDb<T>(
-	checks: boolean,
+	/** Set for an action that gives access back, and so runs the check. */
+	{ warnsWithoutRecords }: { warnsWithoutRecords: boolean },
 	run: (deviceDb: DeviceDb) => Promise<T>,
 ): Promise<T> {
 	// The resolved path can be an older install's store, which holds the records then.
@@ -28,7 +29,7 @@ async function withThisDeviceDb<T>(
 	const db = existsSync(path) ? connectForWrite(path) : null;
 	try {
 		const result = await run(db);
-		if (checks && !hasSharingRecords(db) && LOCAL_CHECK.no_records)
+		if (warnsWithoutRecords && !hasSharingRecords(db) && LOCAL_CHECK.no_records)
 			p.log.warn(LOCAL_CHECK.no_records, { output: process.stderr });
 		return result;
 	} finally {
@@ -39,17 +40,21 @@ async function withThisDeviceDb<T>(
 type Input<Action extends (input: never) => unknown> = Omit<Parameters<Action>[0], "deviceDb">;
 
 export const enableDeviceHere = (input: Input<typeof coordinatorEnableDeviceAction>) =>
-	withThisDeviceDb(true, (deviceDb) => coordinatorEnableDeviceAction({ ...input, deviceDb }));
+	withThisDeviceDb({ warnsWithoutRecords: true }, (deviceDb) =>
+		coordinatorEnableDeviceAction({ ...input, deviceDb }),
+	);
 
 export const enrollDeviceHere = (input: Input<typeof coordinatorEnrollDeviceAction>) =>
-	withThisDeviceDb(true, (deviceDb) => coordinatorEnrollDeviceAction({ ...input, deviceDb }));
+	withThisDeviceDb({ warnsWithoutRecords: true }, (deviceDb) =>
+		coordinatorEnrollDeviceAction({ ...input, deviceDb }),
+	);
 
 export const reviewJoinRequestHere = (input: Input<typeof coordinatorReviewJoinRequestAction>) =>
-	withThisDeviceDb(input.approve, (deviceDb) =>
+	withThisDeviceDb({ warnsWithoutRecords: input.approve }, (deviceDb) =>
 		coordinatorReviewJoinRequestAction({ ...input, deviceDb }),
 	);
 
 export const updateScopeHere = (input: Input<typeof coordinatorUpdateScopeAction>) =>
-	withThisDeviceDb(input.status === "active", (deviceDb) =>
+	withThisDeviceDb({ warnsWithoutRecords: input.status === "active" }, (deviceDb) =>
 		coordinatorUpdateScopeAction({ ...input, deviceDb }),
 	);
