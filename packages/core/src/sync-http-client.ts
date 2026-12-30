@@ -10,6 +10,7 @@ import {
 	coordinatorAdminRefusedHere,
 } from "./coordinator-admin-context.js";
 import { assertAdminSecretAddress } from "./coordinator-admin-secret-binding.js";
+import { replySecretRemover } from "./coordinator-reply-secret.js";
 import { assertCoordinatorUrlAccepted } from "./coordinator-url-policy.js";
 
 export { buildBaseUrl, normalizedCoordinatorId } from "./sync-url.js";
@@ -153,6 +154,11 @@ function requestSignal(timeoutS: number, signal?: AbortSignal): AbortSignal {
 	return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
+function nonJsonReply(raw: string): { error: string } {
+	const snippet = raw.slice(0, 240).trim();
+	return { error: snippet ? `non_json_response: ${snippet}` : "non_json_response" };
+}
+
 /**
  * Send an HTTP request and parse the JSON response.
  *
@@ -173,6 +179,7 @@ export async function requestJson(
 	}
 
 	const requestHeaders = buildRequestHeaders({ headers, bodyBytes });
+	const removeSecret = replySecretRemover(requestHeaders);
 	assertAdminSecretDestination(url, requestHeaders);
 	const requestBody = (bodyBytes ?? null) as RequestInit["body"] | null;
 
@@ -220,15 +227,12 @@ export async function requestJson(
 	try {
 		payload = JSON.parse(raw);
 	} catch {
-		const snippet = raw.slice(0, 240).trim();
-		return [
-			response.status,
-			{ error: snippet ? `non_json_response: ${snippet}` : "non_json_response" },
-		];
+		// The secret comes out before the text is cut, so that no part of it is left at the cut.
+		return [response.status, nonJsonReply(removeSecret(raw))];
 	}
 
 	if (typeof payload === "object" && payload !== null && !Array.isArray(payload)) {
-		return [response.status, payload as Record<string, unknown>];
+		return [response.status, removeSecret(payload as Record<string, unknown>)];
 	}
 	return [
 		response.status,

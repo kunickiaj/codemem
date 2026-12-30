@@ -440,6 +440,22 @@ describe("an admin secret whose config is rewritten while the command runs", () 
 	});
 });
 
+describe("a coordinator reply that repeats the admin secret", () => {
+	it.each([
+		["the error code", 400, { error: `refused ${SECRET}` }],
+		["a field", 200, { items: [{ project_name: SECRET, scope_id: SECRET, revision: 1 }] }],
+	])("isn't printed when it is in %s", async (_, status, reply) => {
+		vi.stubGlobal("fetch", async () => Response.json(reply, { status }));
+
+		await runList("--json");
+		await runList();
+
+		const all = JSON.stringify([vi.mocked(console.log).mock.calls, mocks.log.error.mock.calls]);
+		expect(all).not.toContain(SECRET);
+		expect(all).not.toBe("[[],[]]");
+	});
+});
+
 describe("losing the local database at the prompt", () => {
 	/** Answers yes to the prompt, after making the local database impossible to open. */
 	function loseDatabaseAtPrompt(): void {
