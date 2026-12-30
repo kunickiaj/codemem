@@ -4,12 +4,12 @@ import { BetterSqliteCoordinatorStore } from "./better-sqlite-coordinator-store.
 
 const DOCS = new URL("../../../docs/cloudflare-coordinator-deployment.md", import.meta.url);
 
-/** The statements that an admin runs after a restore, as the docs print them. */
-function documentedStatements(): string {
+/** The statements that an admin runs after a restore, as the docs print them: to close, to compare. */
+function documentedStatements(): [close: string, compare: string] {
 	const [, section = ""] = readFileSync(DOCS, "utf8").split("### Restore a backup");
-	const [, sql] = /```sql\n([\s\S]*?)```/u.exec(section) ?? [];
-	if (!sql) throw new Error("The docs have no statements for a restore.");
-	return sql;
+	const [close, compare] = [...section.matchAll(/```sql\n([\s\S]*?)```/gu)].map(([, sql]) => sql);
+	if (!close || !compare) throw new Error("The docs have no statements for a restore.");
+	return [close, compare];
 }
 
 let store: BetterSqliteCoordinatorStore;
@@ -35,7 +35,9 @@ it("closes what a restored backup opens again", async () => {
 	  1000, 28801000, NULL)`);
 
 	// Act
-	store.db.exec(documentedStatements());
+	const [close, compare] = documentedStatements();
+	store.db.exec(close);
+	store.db.exec(compare);
 
 	// Assert
 	expect(await store.getInviteByToken(invite.token)).toBeNull();

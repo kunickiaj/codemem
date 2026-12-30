@@ -302,34 +302,57 @@ down first, and enter them again before any other device reaches the coordinator
 5. Enter the later decisions again, from an admin device that is the only one to reach the coordinator. On Cloudflare,
    run the Worker with `wrangler dev` from a copy of its config whose D1 binding has `remote = true`. It
    needs the Worker's secrets in a `.dev.vars` file that only you can read. Delete that file afterwards. Start a
-   self-hosted coordinator with `--coordinator-host 127.0.0.1`. Set `CODEMEM_SYNC_COORDINATOR_URL` to the local address
-   for the admin commands.
+   self-hosted coordinator with `--coordinator-host 127.0.0.1`.
+
+   Every command below has to reach this local address. Some of them read the address only from the config file, so
+   `CODEMEM_SYNC_COORDINATOR_URL` isn't enough. Copy the admin device's config to a file that only you can read. In the
+   copy, set `sync_coordinator_url` to the local address, put the admin secret in `sync_coordinator_admin_secret`, and
+   remove `sync_coordinator_admin_secret_bindings`. Then use the copy in the terminal where you run the commands, and
+   delete it after step 7:
+
+   ```fish
+   set -gx CODEMEM_CONFIG ~/codemem-restore.json
+   set -e CODEMEM_SYNC_COORDINATOR_URL
+   set -e CODEMEM_SYNC_COORDINATOR_ADMIN_SECRET
+   codemem coordinator domain list <group> --include-inactive
+   ```
+
+   The public address is offline, so the last command only lists the Spaces when it reaches the local one. If it fails,
+   stop here.
 
    | Decision | Command |
    |---|---|
    | Block | `codemem coordinator device revoke <group> <device>` |
-   | Removal from a group | On the coordinator's own machine, `codemem coordinator device remove <group> <device>`. For a Worker, **Remove device** in the Viewer |
+   | Removal from a group | On the coordinator's own machine, `codemem coordinator device remove <group> <device>`. For a Worker, turn the device off now as in the next row, and use **Remove device** in the Viewer after step 7 |
    | Device turned off | `codemem coordinator device disable <group> <device>` |
    | Person removed from a Team | `codemem coordinator team remove-person <team> <person>` |
    | Device excluded from a Team | `codemem coordinator team exclude <team> <device>` |
    | Device, person or Team taken out of a Space | `codemem coordinator domain access <group> <space>` with `--remove-device`, `--remove-person` or `--remove-team` |
    | Project moved to another Space | `codemem coordinator project set <project> <space>` |
    | Space whose status was changed | `codemem coordinator domain update <group> <space> --status <status>` |
-   | Archived group | The statement `UPDATE groups SET archived_at = '<time>' WHERE group_id = '<group>'`, run like those in step 4 |
+   | Archived group | The statement `UPDATE groups SET archived_at = '<time>' WHERE group_id = '<group>'`, run like those in step 4. Do this last, because an archived group refuses the other commands |
 
    No command enters a permanent refusal again. End the device's access to each Space instead, and do the same with every
    device whose status you aren't sure about:
    `codemem coordinator domain revoke <group> <space> <device> --effect-id <new-id>`. This also works when the Space
    lists the device's person or Team and not the device. The device then stays out until an admin adds it back.
 
-   A Google account that a person unlinked since the backup is linked again, and only that person can unlink it. Ask them
-   to do that right after step 7. When somebody else may have that account, let only this person's network reach the
-   coordinator first, and open it for everybody once the account is unlinked.
-6. Compare the result with your list. Read who has access with `codemem coordinator domain access <group> <space>` for
-   each Space, the devices and whether they are turned on with
-   `codemem coordinator device list <group> --include-disabled`, the groups with `codemem coordinator group list`, and the
-   Spaces' status with `codemem coordinator domain list <group> --include-inactive`. When a decision is missing and can't
-   be entered, leave the coordinator unreachable.
+   A Google account that a person unlinked since the backup is linked again, and somebody with that account could sign in
+   as this person. Only the person can unlink it, on one of their own devices. Let only that person's network reach the
+   coordinator, and ask them to unlink it. If that isn't possible, leave the coordinator unreachable.
+6. Compare the result with your list. Run these statements like those in step 4, so that they read the restored database
+   itself:
+
+   ```sql
+   SELECT group_id, archived_at FROM groups;
+   SELECT group_id, device_id, enabled FROM enrolled_devices;
+   SELECT group_id, scope_id, status FROM coordinator_scopes;
+   SELECT scope_id, device_id FROM coordinator_scope_memberships WHERE status = 'active';
+   SELECT scope_id, project_name FROM coordinator_project_spaces;
+   SELECT identity_id, link_id FROM coordinator_auth_account_links WHERE revoked_at_ms IS NULL;
+   ```
+
+   When a decision is missing and can't be entered, leave the coordinator unreachable.
 7. Make the coordinator reachable again.
 8. Run `codemem sync doctor` on each device. When a device reports that it can't refresh the group's member list, take
    the device that it's about out of the Space. To add it back is a separate decision, see
