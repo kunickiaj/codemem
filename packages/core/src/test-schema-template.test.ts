@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as mocked from "./schema-bootstrap.js";
 import { SCHEMA_MIGRATIONS, type SchemaMigration } from "./schema-migrations.js";
+import { readStoreCopy, writeStoreCopy } from "./test-schema-template.js";
 
 const real = await vi.importActual<typeof import("./schema-bootstrap.js")>("./schema-bootstrap.js");
 const open: Database.Database[] = [];
@@ -41,6 +42,17 @@ afterEach(() => {
 });
 
 describe("schema template", () => {
+	it("preserves the next generated ID when the last allocated row is gone", () => {
+		const source = build((db) =>
+			db.exec(`CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT);
+				INSERT INTO items VALUES (1), (2);
+				DELETE FROM items WHERE id = 2;`),
+		);
+		const copy = build((db) => writeStoreCopy(db, readStoreCopy(source), () => {}));
+
+		expect(copy.prepare("INSERT INTO items DEFAULT VALUES").run().lastInsertRowid).toBe(3);
+	});
+
 	it.each([
 		["with", "0"],
 		["without", "1"],

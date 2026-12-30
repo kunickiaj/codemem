@@ -20,6 +20,8 @@ export interface StoreCopy {
 	triggers: string;
 	/** Rows the real build seeds that are the same in every store. */
 	seeds: { insert: string; rows: unknown[][] }[];
+	/** AUTOINCREMENT state can exist even when there are no seed rows. */
+	sequence: unknown[][] | null;
 	userVersion: number;
 }
 
@@ -69,6 +71,13 @@ export function readStoreCopy(db: Database): StoreCopy {
 		seeds: objects
 			.filter((object) => object.type === "table" && !isVirtual(object))
 			.flatMap(({ name }) => readSeeds(db, name)),
+		sequence: all.some(({ name }) => name === "sqlite_sequence")
+			? (db
+					.prepare("SELECT name, seq FROM sqlite_sequence")
+					.safeIntegers()
+					.raw()
+					.all() as unknown[][])
+			: null,
 		userVersion: db.pragma("user_version", { simple: true }) as number,
 	};
 }
@@ -79,6 +88,15 @@ export function writeStoreCopy(db: Database, copy: StoreCopy, renew: (db: Databa
 	for (const { insert, rows } of copy.seeds) {
 		const statement = db.prepare(insert);
 		for (const row of rows) statement.run(...row);
+	}
+	if (
+		copy.sequence &&
+		db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_sequence'").get()
+	) {
+		// Inserting seeds can generate different sequence rows from the original startup.
+		db.exec("DELETE FROM sqlite_sequence");
+		const insert = db.prepare("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)");
+		for (const row of copy.sequence) insert.run(...row);
 	}
 	renew(db);
 	db.exec(copy.triggers);
